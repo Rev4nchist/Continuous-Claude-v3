@@ -38,6 +38,8 @@ export default defineConfig({
     'db-guard-config.spec.ts',
     'db-guard-next-env.spec.ts',
     'harness-remote-server.spec.ts',
+    // card agentic-os-redesign, phase D card 1: the weekly limit reset time of the session state file
+    'hud-parse.spec.ts',
     // card agentic-os-redesign, carried CLI findings: a cancelled run drops its scratch database; a refusing run keeps the saved log
     'harness-cancel.spec.ts',
   ],
