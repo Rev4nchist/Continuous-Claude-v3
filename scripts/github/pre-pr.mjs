@@ -168,6 +168,7 @@ export const SCRIPTS_WINDOWS_TESTS = [
   'scripts/scheduled/backup-state.test.mjs', 'scripts/scheduled/scheduled-state-backup.test.mjs', 'scripts/coordination/reminder-tick.test.mjs',
   'scripts/coordination/reminder-core.test.mjs', 'scripts/coordination/lane-dash-project.test.mjs', 'scripts/coordination/lane-dash-metrics.test.mjs',
   'scripts/coordination/lane-dash-flow.test.mjs', 'scripts/coordination/lane-dash-config.test.mjs', 'scripts/coordination/export-dash-data.test.mjs',
+  'scripts/coordination/seat-facts.test.mjs',
   'scripts/pricing/refresh-prices.test.mjs', 'scripts/measurement/cost-reconcile.test.mjs', 'scripts/measurement/cost-reconcile-parity.test.mjs',
   'scripts/scheduled/scheduled-cost-reconcile.test.mjs', 'scripts/scheduled/scheduled-blocklist-update.test.mjs', 'scripts/msys/reap-retire.test.mjs',
   '.claude/scripts/security/cf-validate.test.mjs', '.claude/scripts/security/sink-spy.test.mjs', 'scripts/coordination/factory-rows.test.mjs',
