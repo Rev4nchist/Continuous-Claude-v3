@@ -170,7 +170,7 @@ function row3(pairs, bands, o, sources) {
 function row4(cal, sources) {
   const fams = Object.values(cal?.byFamily ?? {});
   const below = fams.some((f) => !(f.tpr >= 0.8 && f.tnr >= 0.8));
-  const short = !cal || cal.n < MIN_CALIBRATION_LABELS || fams.length < 2;
+  const short = !cal || typeof cal.n !== 'number' || !(cal.n >= MIN_CALIBRATION_LABELS) || fams.length < 2; // a missing or non-number n is short: it never passes
   const status = below ? 'FAIL' : short ? 'NOTE' : 'PASS';
   return { row: 4, status, n: cal?.n ?? 0, byBand: {}, source: sources[4] };
 }

@@ -258,6 +258,8 @@ async function labelBatch(family, batch, ctx) {
  * A holdout or reserve PR is refused before any call. The cap is read before each Cursor run; at the cap the run stops and keeps its rows.
  */
 export async function runLabels({ findings, deps }) {
+  // Fail closed: the dataset PRs stay holdout, so a run needs that list (an array, even an empty one) and the name of its source, before any call.
+  if (!Array.isArray(deps.holdoutPrs) || !nonEmpty(deps.holdoutSource)) throw fail('refused: a run needs the holdout list read from the dataset (deps.holdoutPrs, an array) and its source (deps.holdoutSource)');
   for (const f of findings) assertDevPr(f.pr, deps.cfg, deps.setOf, liveOf(f, deps));
   if (!nonEmpty(deps.judgeVersion)) throw fail('a run needs a non-empty judgeVersion');
   const state = { written: 0, skipped: 0, cursorRuns: 0, stopped: null };
@@ -419,7 +421,7 @@ export async function main(argv, deps = {}) {
     if (!a.run) { out(`${dryReport(findings).join('\n')}\n`); return 0; }
     if (env.LABEL_RUN_OK !== '1') { err('refused: a real run needs --run and LABEL_RUN_OK=1\n'); return 2; }
     const real = await (deps.realDeps ?? realDeps)(env);
-    const res = await runLabels({ findings, deps: { ...real, holdoutPrs: held, ...(a.labelFile ? { labelFile: a.labelFile } : {}) } });
+    const res = await runLabels({ findings, deps: { ...real, holdoutPrs: held, holdoutSource: a.dataset ?? 'injected deps', ...(a.labelFile ? { labelFile: a.labelFile } : {}) } });
     out(`written ${res.written}, skipped ${res.skipped}, Cursor runs ${res.cursorRuns}, stopped ${res.stopped ?? 'no'}\n`);
     return res.stopped === 'cap' ? 3 : 0;
   } catch (e) { err(`${e.message}\n`); return 2; }
