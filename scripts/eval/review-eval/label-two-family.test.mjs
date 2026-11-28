@@ -347,7 +347,7 @@ function cliRun(findings, over = {}) {
   const made = labelDeps();
   const deps = {
     out: (s) => out.push(String(s)), err: (s) => err.push(String(s)), readFile: () => JSON.stringify(findings), cfg: CFG, env: {},
-    realDeps: async () => { spy.real += 1; return made.deps; }, ...over,
+    realDeps: async () => { spy.real += 1; return made.deps; }, holdoutPrs: [], ...over,
   };
   return { deps, out, err, spy, made };
 }
@@ -405,9 +405,9 @@ test('LT30 parseBatchAnswer maps item numbers to finding ids; an unknown item, a
 });
 
 test('LT31 labelModelFor allows grok-4.7 and composer-2.5 only; auto, a fast variant and any other name are refused (breaks if the list grows or the fast check is dropped)', () => {
-  assert.equal(labelModelFor('grok-4.7'), 'grok-4.7');
+  assert.equal(labelModelFor('grok-4.7'), 'grok-4.7-high', 'the CLI has no bare grok-4.7 id');
   assert.equal(labelModelFor('composer-2.5'), 'composer-2.5');
-  for (const bad of ['auto', 'Auto', 'grok-4.7-fast', 'composer-2.5-fast', 'grok-4.7-high', 'opus', 'gpt-9', '', undefined]) {
+  for (const bad of ['auto', 'Auto', 'grok-4.7-fast', 'composer-2.5-fast', 'grok-4.7-high', 'grok-4.7-high-fast', 'opus', 'gpt-9', '', undefined]) {
     assert.throws(() => labelModelFor(bad), /label-two-family/, String(bad));
   }
 });
@@ -438,4 +438,19 @@ test('LT34 runLabels hands setOf the merge time of each finding and the dataset 
   deps.setOf = (pr, cfg, live) => { seen.push([pr, live]); return 'dev'; };
   await runLabels({ findings: [finding({ id: 'm1', mergedAt: '2026-11-20T12:00:00Z' })], deps });
   assert.deepEqual(seen[0][1], { mergedAt: '2026-11-20T12:00:00Z', holdoutPrs: [9000600] });
+});
+
+test('LT35 LT36 a real run needs the dataset PR list; a PR in the dataset file is refused as holdout, an unreadable file refuses (breaks if the list is skipped or fails open)', async () => {
+  const noList = cliRun([finding({ id: 'c1' })], { holdoutPrs: undefined, env: { LABEL_RUN_OK: '1' } });
+  assert.equal(await main(['--findings', 'f.json', '--run'], noList.deps), 2);
+  assert.match(noList.err.join(''), /--dataset/);
+  assert.ok(idle(noList));
+  const inList = cliRun([finding({ id: 'c1' })], { holdoutPrs: undefined, env: { LABEL_RUN_OK: '1' }, setOf: undefined, cfg: { holdoutExclude: [], reserve: [], liveDev: { mergedOnOrBefore: '2026-11-28' } } });
+  inList.deps.readFile = (f) => (f === 'ds.json' ? JSON.stringify({ prs: [{ pr: DEV }] }) : JSON.stringify([finding({ id: 'c1', mergedAt: '2026-11-01T12:00:00Z' })]));
+  assert.equal(await main(['--findings', 'f.json', '--dataset', 'ds.json'], inList.deps), 2);
+  assert.match(inList.err.join(''), /holdout/);
+  const bad = cliRun([finding({ id: 'c1' })], { holdoutPrs: undefined });
+  bad.deps.readFile = (f) => (f === 'ds.json' ? '{"nope":1}' : JSON.stringify([finding({ id: 'c1' })]));
+  assert.equal(await main(['--findings', 'f.json', '--dataset', 'ds.json'], bad.deps), 2);
+  assert.ok(idle(bad));
 });

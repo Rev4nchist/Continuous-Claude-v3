@@ -20,7 +20,8 @@ export const FAMILIES = Object.freeze(['opus', 'grok-4.7', 'composer-2.5']);
 export const VERDICTS = Object.freeze(['real', 'noise', 'unclear']);
 export const LABEL_VERSION = 'two-family-v1';
 /** The Cursor models of this lane. Never auto, never a fast variant. */
-const LABEL_MODELS = Object.freeze({ 'grok-4.7': 'grok-4.7', 'composer-2.5': 'composer-2.5' });
+// The Cursor CLI model ids (read from cursor-agent --list-models, 2026-11-28): there is no bare grok-4.7 id; the lane uses grok-4.7-high, as the review lane does.
+const LABEL_MODELS = Object.freeze({ 'grok-4.7': 'grok-4.7-high', 'composer-2.5': 'composer-2.5' });
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_LABEL_FILE = path.join(HERE, 'label-two-family.labels.jsonl');
 const MAX_HUNK = 2000;
@@ -305,9 +306,22 @@ function parseArgs(argv) {
     if (argv[i] === '--run') a.run = true;
     else if (argv[i] === '--findings' && argv[i + 1]) { i += 1; a.findings = argv[i]; }
     else if (argv[i] === '--label-file' && argv[i + 1]) { i += 1; a.labelFile = argv[i]; }
+    else if (argv[i] === '--dataset' && argv[i + 1]) { i += 1; a.dataset = argv[i]; }
     else return { error: `unknown or incomplete flag ${argv[i]}` };
   }
   return a.findings ? a : { error: 'missing --findings' };
+}
+
+/** The dataset PRs (they stay holdout). From deps.holdoutPrs, else the --dataset file ({ prs: [{ pr }] }). A real run without either is refused: fail closed. */
+function datasetPrs(a, deps, read) {
+  if (Array.isArray(deps.holdoutPrs)) return deps.holdoutPrs;
+  if (!a.dataset) {
+    if (a.run) throw fail('refused: a real run needs --dataset <file> so the dataset PRs stay holdout');
+    return [];
+  }
+  const ds = JSON.parse(read(a.dataset));
+  if (!Array.isArray(ds?.prs)) throw fail('refused: the dataset file has no prs list');
+  return ds.prs.map((p) => p?.pr);
 }
 
 function dryReport(findings) {
@@ -328,13 +342,15 @@ export async function main(argv, deps = {}) {
   const env = deps.env ?? process.env;
   const a = parseArgs(argv);
   if (a.error) { err(`${a.error}\n${USAGE}`); return 2; }
-  const findings = JSON.parse((deps.readFile ?? ((f) => readFileSync(f, 'utf8')))(a.findings));
+  const read = deps.readFile ?? ((f) => readFileSync(f, 'utf8'));
+  const findings = JSON.parse(read(a.findings));
   try {
-    for (const f of findings) assertDevPr(f.pr, deps.cfg ?? loadConfig(), deps.setOf, liveOf(f, deps));
+    const held = datasetPrs(a, deps, read);
+    for (const f of findings) assertDevPr(f.pr, deps.cfg ?? loadConfig(), deps.setOf, liveOf(f, { holdoutPrs: held }));
     if (!a.run) { out(`${dryReport(findings).join('\n')}\n`); return 0; }
     if (env.LABEL_RUN_OK !== '1') { err('refused: a real run needs --run and LABEL_RUN_OK=1\n'); return 2; }
     const real = await (deps.realDeps ?? realDeps)(env);
-    const res = await runLabels({ findings, deps: { ...real, ...(a.labelFile ? { labelFile: a.labelFile } : {}) } });
+    const res = await runLabels({ findings, deps: { ...real, holdoutPrs: held, ...(a.labelFile ? { labelFile: a.labelFile } : {}) } });
     out(`written ${res.written}, skipped ${res.skipped}, Cursor runs ${res.cursorRuns}, stopped ${res.stopped ?? 'no'}\n`);
     return res.stopped === 'cap' ? 3 : 0;
   } catch (e) { err(`${e.message}\n`); return 2; }
