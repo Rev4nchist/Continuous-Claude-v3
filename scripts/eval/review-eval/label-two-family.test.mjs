@@ -587,6 +587,13 @@ test('LT49 parseBatchAnswer reads markdown forms of the reply: bold, bullet, cod
   assert.deepEqual(got.map((g) => `${g.findingId}=${g.verdict}`), ['id0=real', 'id1=noise', 'id2=unclear', 'id3=real', 'id4=noise']);
 });
 
+test('LT52 an item glued to a preamble sentence with no line break still parses: "...reply form.1: unclear" (breaks if item 1 is skipped, as in both Grok batches of the v4 run)', () => {
+  const batch = [{ findingId: 'id0', prompt: 'p' }, { findingId: 'id1', prompt: 'p' }];
+  const got = parseBatchAnswer("I'll read `batch.md` and follow its reply form exactly.1: unclear\n2: real", batch);
+  assert.deepEqual(got.map((g) => `${g.findingId}=${g.verdict}`), ['id0=unclear', 'id1=real']);
+  assert.deepEqual(parseBatchAnswer('See version 2: real values below.', batch), [], 'a number inside a sentence is not an item');
+});
+
 test('LT50 the Cursor runner and the Opus judge keep the raw reply, so a missing row can be read later (breaks if the reply is dropped)', async () => {
   const batch = [{ findingId: 'id0', prompt: 'p' }, { findingId: 'id1', prompt: 'p' }];
   const logged = [];
