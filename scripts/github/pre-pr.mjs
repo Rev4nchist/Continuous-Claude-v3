@@ -127,7 +127,7 @@ import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.m
 import { checkSummary } from './lib/pr-summary.mjs';
 import { classify, matchGlob } from './review-router.mjs';
 import { parseProof, proofProblems } from './review-status.mjs';
-import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend } from './cr-paid.mjs';
+import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservation, reserveCliSpend } from './cr-paid.mjs';
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
@@ -1328,8 +1328,9 @@ const NO_FILES_TO_REVIEW = /No files to review/i;
  */
 function crVerdict(p, { exitProblem, base, docsOnly = false }) {
   const notes = streamNotes(p);
-  const fail = (detail) => result('coderabbit', 'FAIL', detail, notes);
   const c = p.complete;
+  // A billed run that fails (a complete record with a cost, then an INCOMPLETE outcome or a bad exit) already wrote its ledger row: the FAIL line says the cost too.
+  const fail = (detail) => result('coderabbit', 'FAIL', c && p.usageCost ? `${detail.replace(/\.$/, '')}${billedText(p.usageCost)}.` : detail, notes);
   if (p.awaiting) return fail(`the CLI ended ${p.awaiting}: stop and report to Dave; do not confirm anything.`);
   // The real CLI exits 1 on "No files to review" (seen 11-06), so exit 1 or a clean exit is allowed. Any other exit, a timeout or a spawn error is a stopped review: FAIL.
   if (docsOnly && (!exitProblem || exitProblem === 'exit 1') && !c && p.errors.length > 0 && p.errors.every((e) => NO_FILES_TO_REVIEW.test(String(e.message ?? '')))) {
@@ -1633,7 +1634,8 @@ function savedReviewFor(e2e, short) {
 
 /** The verdict of a saved review, as a PASS or FAIL step that says why no run was made. */
 function reusedReview({ root, e2e, saved, base, why }) {
-  const verdict = crVerdict(parseAgentStream(readFileSync(path.join(e2e, saved), 'utf8')), { exitProblem: null, base });
+  // The cost of the saved run was logged when it was paid. A reused line that said "billed" again would read as new spend.
+  const verdict = crVerdict({ ...parseAgentStream(readFileSync(path.join(e2e, saved), 'utf8')), usageCost: null }, { exitProblem: null, base });
   return { ...verdict, detail: `${why}: ${verdict.detail} Output: ${rel(root, path.join(e2e, saved))}` };
 }
 
@@ -1923,65 +1925,81 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     const overCap = cliCapBlock(cliCapUsd, now, ledgerPath, estimate);
     if (overCap) return overCap;
   }
-  const storeBefore = snapshotStore(crStore);
-  const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}) };
-  // Every write re-reads the counter and changes only this run's row: the copy read at the start of the step is old, and writing it back
-  // would erase a gateFailed mark that another run of this branch wrote in the meantime (see markRunGateFailed).
-  // The first write always appends (a fixed clock gives an older row of the same head the same time); later writes find the LAST row of this head and time.
-  const putRun = (keep) => updateCounter(counterFile, branch, (doc) => {
-    const at = doc.runs.findLastIndex((r) => r.head === run.head && r.at === run.at);
-    if (at < 0 && keep) doc.runs.push(run);
-    else if (at >= 0) doc.runs.splice(at, 1, ...(keep ? [run] : []));
-  });
-  const giveBack = () => putRun(false);
-  updateCounter(counterFile, branch, (doc) => { doc.runs.push(run); });
-  mkdirSync(e2e, { recursive: true });
-  const running = path.join(e2e, `${dayOf(now)}-pre-pr-cr-${short}-${process.pid}.running.txt`);
-  const onTick = (t) => log(`pre-pr: cr review still running (${t.elapsedSec}s${t.lastEvent ? `, last event: ${t.lastEvent}` : ''}); limit ${Math.round(timeoutMs / MIN)} min`);
-  const moved = headMoved(headGit, { head });
-  if (moved) { giveBack(); return moved; }
-  // Dave's tap for the cap override: claimed once, as the very last step before the CLI starts (after every skip and the head check), so a stop
-  // before this point leaves the tap unused. A refusal gives the slot back and starts no CLI.
-  let capRecord = null;
-  if (capOverride && (capOverride.usd != null || capOverride.extraRun === true)) {
-    const claim = claimOverride({ branch, head, usd: capOverride.usd ?? null, extraRun: capOverride.extraRun === true });
-    if (!claim.ok) {
-      giveBack();
-      return result('coderabbit', 'FAIL', `the cap override was refused (${claim.reason ?? 'no tap'}): ${noTapText(capFlagText({ usd: capOverride.usd ?? null, extraRun: capOverride.extraRun === true }))}. No CLI review was started`);
+  // D1 (card re-prepr-bundle): a run that may bill (the usage read gave no count) reserves its estimate under a lock before it starts, so two runs on two
+  // branches cannot both read an empty ledger and both bill. The reservation ends in the finally below, after the ledger row is written.
+  let reservationId = null;
+  if (probe.remaining === null && cliCapUsd !== null && cliCapUsd !== undefined && estimate) {
+    try {
+      const got = reserveCliSpend({ branch, head, cents: estimate.cents, capUsd: cliCapUsd, staleMs: timeoutMs + 5 * MIN }, { ...ledgerDeps(now, ledgerPath), reserveNow: () => new Date() });
+      if (!got.ok) return skipped('cli-cap', `estimated cost ${estimate.files} file(s) x $0.25 = ${usdOf(estimate.cents)} plus today's paid CLI spend ${usdOf(Math.round(got.total * 100))} plus ${usdOf(Math.round(got.reserved * 100))} reserved by runs in work would pass the daily cap of ${usdOf(Math.round(cliCapUsd * 100))}, so no CLI review this time and no run was spent. Run it when the other run ends, raise the cap, or ask Dave`);
+      reservationId = got.id;
+    } catch (err) {
+      return result('coderabbit', 'FAIL', `the CLI cap could not be reserved (${String(err.message).split('\n')[0]}), so the CLI spend is unknown and no CLI review was started: repair the ledger or its reservation file, then re-run`);
     }
-    capRecord = { usd: capOverride.usd ?? null, extraRun: capOverride.extraRun === true, tapAt: claim.tapAt ?? null };
   }
-  let r;
   try {
-    const pending = runner({ cwd: root, args: CR_ARGS(baseCommit), timeoutMs, streamTo: running, onTick, fileStdio: true });
-    onSpawned?.(true); // the runner started the child when it was called (defaultCrRunner spawns in its executor): the caller may go on. true: a review really starts
-    r = await pending;
-  } catch (err) { removeRunningFiles(running); throw err; } // the runner threw before a child ran: its two files are of no use
-  if (r.error && !r.timedOut && NOT_STARTED.test(String(r.errorCode ?? r.error))) {
+    const storeBefore = snapshotStore(crStore);
+    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}) };
+    // Every write re-reads the counter and changes only this run's row: the copy read at the start of the step is old, and writing it back
+    // would erase a gateFailed mark that another run of this branch wrote in the meantime (see markRunGateFailed).
+    // The first write always appends (a fixed clock gives an older row of the same head the same time); later writes find the LAST row of this head and time.
+    const putRun = (keep) => updateCounter(counterFile, branch, (doc) => {
+      const at = doc.runs.findLastIndex((r) => r.head === run.head && r.at === run.at);
+      if (at < 0 && keep) doc.runs.push(run);
+      else if (at >= 0) doc.runs.splice(at, 1, ...(keep ? [run] : []));
+    });
+    const giveBack = () => putRun(false);
+    updateCounter(counterFile, branch, (doc) => { doc.runs.push(run); });
+    mkdirSync(e2e, { recursive: true });
+    const running = path.join(e2e, `${dayOf(now)}-pre-pr-cr-${short}-${process.pid}.running.txt`);
+    const onTick = (t) => log(`pre-pr: cr review still running (${t.elapsedSec}s${t.lastEvent ? `, last event: ${t.lastEvent}` : ''}); limit ${Math.round(timeoutMs / MIN)} min`);
+    const moved = headMoved(headGit, { head });
+    if (moved) { giveBack(); return moved; }
+    // Dave's tap for the cap override: claimed once, as the very last step before the CLI starts (after every skip and the head check), so a stop
+    // before this point leaves the tap unused. A refusal gives the slot back and starts no CLI.
+    let capRecord = null;
+    if (capOverride && (capOverride.usd != null || capOverride.extraRun === true)) {
+      const claim = claimOverride({ branch, head, usd: capOverride.usd ?? null, extraRun: capOverride.extraRun === true });
+      if (!claim.ok) {
+        giveBack();
+        return result('coderabbit', 'FAIL', `the cap override was refused (${claim.reason ?? 'no tap'}): ${noTapText(capFlagText({ usd: capOverride.usd ?? null, extraRun: capOverride.extraRun === true }))}. No CLI review was started`);
+      }
+      capRecord = { usd: capOverride.usd ?? null, extraRun: capOverride.extraRun === true, tapAt: claim.tapAt ?? null };
+    }
+    let r;
+    try {
+      const pending = runner({ cwd: root, args: CR_ARGS(baseCommit), timeoutMs, streamTo: running, onTick, fileStdio: true });
+      onSpawned?.(true); // the runner started the child when it was called (defaultCrRunner spawns in its executor): the caller may go on. true: a review really starts
+      r = await pending;
+    } catch (err) { removeRunningFiles(running); throw err; } // the runner threw before a child ran: its two files are of no use
+    if (r.error && !r.timedOut && NOT_STARTED.test(String(r.errorCode ?? r.error))) {
+      removeRunningFiles(running);
+      giveBack();
+      const missing = MISSING.test(String(r.errorCode ?? r.error));
+      return skipped(missing ? 'cli-missing' : 'cli-error', `the CLI did not start (${r.error}); no run was spent. ${missing ? 'Install cr or ask Dave' : 'Check the cr install; a retry costs nothing'}`);
+    }
+    const exitProblem = r.timedOut ? `timed out after ${Math.round(timeoutMs / MIN)} min` : r.error ? `could not run (${r.error})` : r.status !== 0 ? `exit ${r.status}` : null;
+    const stdout = r.stdout ?? '';
+    const parsed = parseAgentStream(stdout);
+    const verdict = crVerdict(parsed, { exitProblem, base, docsOnly });
+    const out = path.join(e2e, `${dayOf(now)}-pre-pr-cr-${short}${verdict.status === 'PASS' ? '' : '.failed'}.txt`);
+    writeFileSync(out, r.stderr && verdict.status !== 'PASS' ? `${stdout}\n[stderr]\n${r.stderr}` : stdout);
     removeRunningFiles(running);
-    giveBack();
-    const missing = MISSING.test(String(r.errorCode ?? r.error));
-    return skipped(missing ? 'cli-missing' : 'cli-error', `the CLI did not start (${r.error}); no run was spent. ${missing ? 'Install cr or ask Dave' : 'Check the cr install; a retry costs nothing'}`);
+    const logNote = logCliSpend({ branch, head, parsed, now, ledgerPath, capOverride: capRecord });
+    const storeLine = storeNote(crStore, storeBefore, { verdict, parsed, root });
+    verdict.notes = [...(verdict.notes ?? []), estimateText.replace(/^pre-pr: /, ''), ...(logNote ? [logNote] : []), ...(storeLine ? [storeLine] : [])];
+    if (verdict.skipReason === 'no-changes' || verdict.skipReason === 'docs-only') giveBack();
+    else {
+      run.outcome = verdict.status === 'PASS' ? 'finished' : 'failed';
+      run.complete = verdict.status === 'PASS';
+      Object.assign(run, partialRowOf({ verdict, parsed, exitProblem, changedPaths: changedPaths ?? [] }) ?? {});
+      if (reviewedNothing(parsed, verdict, exitProblem)) run.reviewedNothing = true;
+      putRun(true);
+    }
+    return { ...withOutput(verdict, rel(root, out)), ...(run.outcome === 'started' ? {} : { runAt: run.at }) };
+  } finally {
+    if (reservationId) releaseCliReservation(reservationId, ledgerDeps(now, ledgerPath));
   }
-  const exitProblem = r.timedOut ? `timed out after ${Math.round(timeoutMs / MIN)} min` : r.error ? `could not run (${r.error})` : r.status !== 0 ? `exit ${r.status}` : null;
-  const stdout = r.stdout ?? '';
-  const parsed = parseAgentStream(stdout);
-  const verdict = crVerdict(parsed, { exitProblem, base, docsOnly });
-  const out = path.join(e2e, `${dayOf(now)}-pre-pr-cr-${short}${verdict.status === 'PASS' ? '' : '.failed'}.txt`);
-  writeFileSync(out, r.stderr && verdict.status !== 'PASS' ? `${stdout}\n[stderr]\n${r.stderr}` : stdout);
-  removeRunningFiles(running);
-  const logNote = logCliSpend({ branch, head, parsed, now, ledgerPath, capOverride: capRecord });
-  const storeLine = storeNote(crStore, storeBefore, { verdict, parsed, root });
-  verdict.notes = [...(verdict.notes ?? []), estimateText.replace(/^pre-pr: /, ''), ...(logNote ? [logNote] : []), ...(storeLine ? [storeLine] : [])];
-  if (verdict.skipReason === 'no-changes' || verdict.skipReason === 'docs-only') giveBack();
-  else {
-    run.outcome = verdict.status === 'PASS' ? 'finished' : 'failed';
-    run.complete = verdict.status === 'PASS';
-    Object.assign(run, partialRowOf({ verdict, parsed, exitProblem, changedPaths: changedPaths ?? [] }) ?? {});
-    if (reviewedNothing(parsed, verdict, exitProblem)) run.reviewedNothing = true;
-    putRun(true);
-  }
-  return { ...withOutput(verdict, rel(root, out)), ...(run.outcome === 'started' ? {} : { runAt: run.at }) };
 }
 
 // ---------- the whole run ----------
