@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { expect, test, type APIRequestContext } from '@playwright/test';
 
-import { IDENTITY_DIR } from './state-fixture';
+import { clearStateDir, IDENTITY_DIR, writeState } from './state-fixture';
 
 /**
  * Database-backed checks of the seat compacts (card agentic-os-redesign, Phase D card 2b): compacts in 24 h, the last compact and the
@@ -41,6 +41,8 @@ type SeatView =
       handoffAtMs: number | null;
       handoffOutcome: string | null;
       inbox: { unread: number | null; rows: { id: number; sentence: string; unread: boolean | null }[]; more: boolean } | null;
+      weeklyPct: number | null;
+      weeklyResetsAtMs: number | null;
     }
   | { ok: false; reason: string };
 
@@ -153,5 +155,43 @@ test.describe('seat inbox feed from the lane event table (card 4, rows SI)', () 
     expect(seat?.ok && seat.inbox, 'the inbox is read, so the body check means something').toBeTruthy();
     expect(text).not.toContain(need('E2E_RD_INBOX_CANARY'));
     expect(text).not.toContain(need('E2E_RD_INBOX_SENDER_SID'));
+  });
+});
+
+test.describe('seat weekly limit from the state file of the seat (PR 2, rows SW)', () => {
+  const RESET_ISO = '2026-12-05T05:00:00.000Z';
+  const hud = (pct: number) => ({ costUsd: 1.5, limits: [{ kind: 'seven_day', percentUsed: pct, resetsAt: RESET_ISO }] });
+
+  test('SW1 the weekly percent and the reset time are those of the state file of the seat, not of another session', async ({ request }) => {
+    // Breaks when the reader takes the newest file, ignores the session id, or leaves the reset time out of the seat view.
+    clearStateDir();
+    try {
+      writeState(need('E2E_RD_OWNER_SID'), { hud: hud(37) });
+      writeState('cccccccc-1111-4222-8333-444444444444', { hud: hud(91) });
+      const { seat } = await snapshot(request);
+      expect(seat?.ok).toBe(true);
+      if (seat?.ok) {
+        expect(seat.weeklyPct).toBe(37);
+        expect(seat.weeklyResetsAtMs).toBe(Date.parse(RESET_ISO));
+      }
+    } finally {
+      clearStateDir();
+    }
+  });
+
+  test('SW2 no state file of the seat gives null and null, never 0', async ({ request }) => {
+    // Breaks when a missing file reads as 0 percent.
+    clearStateDir();
+    writeState('cccccccc-1111-4222-8333-444444444444', { hud: hud(91) });
+    try {
+      const { seat } = await snapshot(request);
+      expect(seat?.ok).toBe(true);
+      if (seat?.ok) {
+        expect(seat.weeklyPct).toBeNull();
+        expect(seat.weeklyResetsAtMs).toBeNull();
+      }
+    } finally {
+      clearStateDir();
+    }
   });
 });
