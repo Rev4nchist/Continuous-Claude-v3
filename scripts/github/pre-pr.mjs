@@ -1930,7 +1930,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   let reservationId = null;
   if (probe.remaining === null && cliCapUsd !== null && cliCapUsd !== undefined && estimate) {
     try {
-      const got = reserveCliSpend({ branch, head, cents: estimate.cents, capUsd: cliCapUsd, staleMs: timeoutMs + 5 * MIN }, ledgerDeps(now, ledgerPath));
+      const got = reserveCliSpend({ branch, head, cents: estimate.cents, capUsd: cliCapUsd, staleMs: timeoutMs + 5 * MIN }, { ...ledgerDeps(now, ledgerPath), reserveNow: () => new Date() });
       if (!got.ok) return skipped('cli-cap', `estimated cost ${estimate.files} file(s) x $0.25 = ${usdOf(estimate.cents)} plus today's paid CLI spend ${usdOf(Math.round(got.total * 100))} plus ${usdOf(Math.round(got.reserved * 100))} reserved by runs in work would pass the daily cap of ${usdOf(Math.round(cliCapUsd * 100))}, so no CLI review this time and no run was spent. Run it when the other run ends, raise the cap, or ask Dave`);
       reservationId = got.id;
     } catch (err) {
