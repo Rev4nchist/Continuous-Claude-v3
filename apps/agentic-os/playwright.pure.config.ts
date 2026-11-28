@@ -36,6 +36,7 @@ export default defineConfig({
     // card agentic-os-redesign, phase A: no e2e run can reach the live database (the guard and the real config's refusal)
     'db-guard.spec.ts',
     'db-guard-config.spec.ts',
+    'db-guard-next-env.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,

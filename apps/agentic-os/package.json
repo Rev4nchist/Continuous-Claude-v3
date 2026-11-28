@@ -13,7 +13,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:check": "node scripts/check-migration-sql.mjs",
-    "e2e": "playwright test"
+    "e2e": "node e2e/harness/run-scratch.mjs --"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",
