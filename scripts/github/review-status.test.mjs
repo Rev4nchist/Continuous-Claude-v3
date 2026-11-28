@@ -4409,7 +4409,7 @@ const MT_CMP = (over = {}) => ({
   commits: [{ sha: HEAD, parents: [{ sha: OLD }, { sha: MT_MAIN }] }], ...over,
 });
 const mtCarry = (over = {}) => carryOf({ compare: MT_CMP(), prFiles: [{ filename: MT_CRIT }], tail: { reasons: [] }, ...over });
-const mtEval = ({ carry = mtCarry(), labels = ['review:coderabbit', 'risk:high'], commits = [{ sha: OLD }, { sha: HEAD }], evalOver = {}, ...over } = {}) =>
+const mtEval = ({ carry = mtCarry(), labels = ['review:coderabbit', 'risk:high'], commits = [{ sha: 'c'.repeat(40) }, { sha: OLD }, { sha: HEAD }], evalOver = {}, ...over } = {}) =>
   carryEval({ cli: null, labels, carry, evalOver: { commits, ...evalOver }, ...over });
 
 test('MT1: a merge tail that passed carries a PR with a critical file and a risk:high label, with no CLI fix line and no 30-line limit', () => {

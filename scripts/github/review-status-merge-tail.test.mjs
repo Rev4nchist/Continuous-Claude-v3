@@ -8,11 +8,11 @@
 //   G4  a second parent that is not on the base tip carries
 //   G5  a chain whose parent 1 does not reach the reviewed commit carries
 //   G6  a single-parent commit after the reviewed commit carries (row d)
-//   G7  a hand-resolved merge whose PR files are NOT blob-equal at R and H carries; one whose PR files are blob-equal carries (path a)
+//   G7  a hand-resolved merge never carries (G7a: a hand edit outside the PR files; G7b: the reviewed version of a PR file kept). Path (a) is dropped (seat 14:18)
 //   G8  an old git carries
 //   G9  a commit missing from the clone carries, or the fetch is not tried, or a failed fetch gives another reason
 //   G10 a fetch that works lets the carry go on; the fetch names refs (the PR head ref and the base branch) and writes no local branch
-//   G11 the two sides of path (a) are read against different base tips (row k): one tip is used for both
+//   G11 the ancestor test of each merge reads a different base tip (row k): the one tip given is used for all
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -53,9 +53,9 @@ function setup(r, { main = 'next', mergeMessage = 'merge main' } = {}) {
   r.g('commit', '-q', '-am', 'branch change');
   const R = sha(r, 'HEAD');
   r.g('checkout', '-q', 'main');
-  if (main === 'next') r.put('list.txt', r.lines(40).replace('line 19\n', 'line 19 CHANGED BY MAIN\n').replace('line 21\n', 'line 21 CHANGED BY MAIN\n'));
+  if (main === 'next') r.put('list.txt', r.lines(40).replace('line 18\n', 'line 18 CHANGED BY MAIN\n').replace('line 22\n', 'line 22 CHANGED BY MAIN\n')); // one unchanged line between each change and the branch line: git merges it alone
   if (main === 'same') r.put('list.txt', r.lines(40).replace('line 20\n', 'line 20 CHANGED BY MAIN\n'));
-  r.g('commit', '-q', '-am', 'main change');
+  if (main !== 'none') r.g('commit', '-q', '-am', 'main change');
   const baseTip = sha(r, 'HEAD');
   r.g('checkout', '-q', 'feature');
   return { R, baseTip };
@@ -111,7 +111,11 @@ test('G4: a second parent that is not on the base tip does not carry', () => {
     r.g('checkout', '-q', 'feature');
     r.g('merge', '-q', '--no-edit', 'side');
     const out = verify(r, { ...t, H: sha(r, 'HEAD') });
-    assert.match(out.reasons.join(' '), /not on the base tip/);
+    // The side commit is a PR commit of its own (GitHub lists it) and has one parent, so row d may stop it first; the base-tip test stops it too.
+    assert.match(out.reasons.join(' '), /not a merge|not on the base tip/);
+    // With the side commit left out of the PR list (a branch that main also holds), the base-tip test itself says it.
+    const only = verify(r, { ...t, H: sha(r, 'HEAD'), over: { prCommits: prCommitsOf(r, sha(r, 'HEAD'), sha(r, 'side')).filter((c) => c.sha !== sha(r, 'side')) } });
+    assert.match(only.reasons.join(' '), /not on the base tip/);
   } finally { r.done(); }
 });
 
@@ -155,7 +159,7 @@ test('G7a: a hand edit of a file the PR does not touch makes that file a PR file
   } finally { r.done(); }
 });
 
-test('G7b: a hand-resolved merge carries by path (a) when every PR file has the same blob at R and H (taking the reviewed version of a PR file)', () => {
+test('G7b: a hand-resolved merge does not carry, even when it keeps the reviewed version of every PR file (seat ruling 14:18: path (a) is dropped, main\'s change in that file would be lost unseen)', () => {
   const r = repo();
   try {
     const t = setup(r, { main: 'none' });
@@ -167,7 +171,8 @@ test('G7b: a hand-resolved merge carries by path (a) when every PR file has the 
     r.g('checkout', t.R, '--', 'list.txt');
     r.g('commit', '-q', '-am', 'merge main (the reviewed version of the PR file kept)');
     const out = verify(r, { R: t.R, baseTip, H: sha(r, 'HEAD') });
-    assert.deepEqual(out.reasons, [], 'the PR files are blob-equal at R and H: path (a) carries');
+    assert.ok(out.reasons.length > 0, 'the PR files are blob-equal at R and H, but only the automatic merge carries');
+    assert.match(out.reasons.join(' '), /not the automatic merge/);
   } finally { r.done(); }
 });
 
@@ -218,19 +223,20 @@ test('G10: the fetch names refs (the PR head ref and the base branch), writes no
   } finally { r.done(); }
 });
 
-test('G11: path (a) reads both sides against ONE base tip (row k): the same tip is passed to both diffs', () => {
+test('G11: the ancestor test of every merge uses the ONE base tip given (row k): two merges, one tip, no new read', () => {
   const r = repo();
   try {
     const t = setup(r);
-    r.g('merge', '-q', '--no-commit', '--no-edit', 'main');
-    r.put('other.txt', 'edited by hand\n');
-    r.g('commit', '-q', '-am', 'merge main (hand edit)');
-    const diffs = [];
-    const run = (args, o) => { if (args[0] === 'diff') diffs.push(args.join(' ')); return r.run(args, o); };
-    verify(r, { ...t, H: sha(r, 'HEAD'), over: { run } });
-    const tips = diffs.map((d) => /([0-9a-f]{40})\.\.\./.exec(d)?.[1]).filter(Boolean);
-    assert.ok(tips.length >= 2, 'both sides were diffed');
-    assert.equal(new Set(tips).size, 1, 'one base tip for both sides');
-    assert.equal(tips[0], t.baseTip);
+    r.g('merge', '-q', '--no-edit', 'main');
+    r.g('checkout', '-q', 'main'); r.put('other.txt', 'main two\n'); r.g('commit', '-q', '-am', 'main two');
+    const baseTip = sha(r, 'HEAD');
+    r.g('checkout', '-q', 'feature');
+    assert.equal(r.g('merge', '-q', '--no-edit', 'main').status, 0);
+    const asked = [];
+    const run = (args, o) => { if (args[0] === 'merge-base') asked.push(args); return r.run(args, o); };
+    const out = verify(r, { R: t.R, baseTip, H: sha(r, 'HEAD'), over: { run } });
+    assert.deepEqual(out.reasons, []);
+    assert.equal(asked.length, 2, 'one ancestor test for each of the two merges');
+    for (const a of asked) assert.equal(a[a.length - 1], baseTip, 'the same base tip each time');
   } finally { r.done(); }
 });
