@@ -5,7 +5,7 @@
  * Round 2 turned the check into an allow list: in a CCv3 checkout a counted review passes only as ONE plain call with a literal
  * --base or --base-commit (the second describe block). Tests 1 to 37 keep their round-1 meaning with that shape.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -26,7 +26,14 @@ vi.mock('../../../../scripts/github/lib/answer-paths.mjs', async (importOriginal
   };
 });
 
-import { answerKeyDeny, classifyCommand, decide, effectiveCwd, gitEnv, invocationOf, logDeny, parseShape, readCommand, readState, repoBranchKey } from '../coderabbit-guard.js';
+import { answerKeyDeny, classifyCommand, decide, effectiveCwd, gitEnv, invocationOf, logDeny, parseShape, readCommand, readState, repoBranchKey, setReaderSeam } from '../coderabbit-guard.js';
+
+// The real PowerShell walker (a pwsh child) has a 3000 ms default budget. On a loaded runner one start passes it and the guard fails closed
+// (CI run 46108261428, attempt 1: "the PowerShell reader timed out after 3007 ms"). This file keeps the real walker and gives it a long budget.
+// A read under a seam is not memoised, so each row reads again. RED: 1 ms stands in for a slow start.
+const PWSH_READER_BUDGET_MS = 1;
+beforeAll(() => setReaderSeam({ timeoutMs: PWSH_READER_BUDGET_MS }));
+afterAll(() => setReaderSeam({}));
 
 /** The Invocation of the outermost call of `text`, read by the parser (invocationOf). It replaces the old hand parseInvocation: the rows keep their expected values. `ps` is the shell the text is written for (a PowerShell text passes true). */
 async function invocationOfText(text: string, ps = false) {
