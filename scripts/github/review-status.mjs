@@ -64,10 +64,10 @@
  * Uses `gh api`; set GH_CONFIG_DIR for the repo's account (default: ~/.config/gh-personal when it
  * exists, else gh's own default login).
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
@@ -1351,6 +1351,144 @@ export function deltaLinesOf(compare, prFiles) {
   return mine.reduce((sum, f) => sum + Math.max(1, f.additions + f.deletions), 0);
 }
 
+/**
+ * True when the head only merges main over the reviewed commit: the compare is "ahead" (the reviewed commit is an ancestor of the head) and every commit of
+ * the PR's OWN list (pulls/N/commits: `prCommits`, [{ sha }]) that the compare holds has 2 or more parents. The compare also lists the commits that the merge
+ * brought in from main (one parent each, live PR 685: 9 of 12); the PR list leaves those out, so only the author's commits decide. Accepted limit: a merge commit
+ * that hides a real change inside it (an evil merge) passes THIS test; the merge-tail carry adds verifyMergeTail, which reads each merge in the local clone.
+ * Fail closed: no own commit since the review, an unreadable or empty PR list (readPrCommits gives [] past its cap), a missing or non-list parents field, an empty
+ * or cut compare list (GitHub lists 250 at most; total_commits above the list) and another status all give false. Pure.
+ * Moved here from cr-paid.mjs (card prflow-merge-head-review); cr-paid.mjs still exports the same function.
+ */
+export function mergeOnlyOf(compare, prCommits) {
+  if (compare?.status !== 'ahead') return false;
+  const listed = compare.commits;
+  if (!Array.isArray(listed) || listed.length === 0) return false;
+  if (!Array.isArray(prCommits) || prCommits.length === 0) return false;
+  if (Number.isInteger(compare.total_commits) && compare.total_commits > listed.length) return false;
+  const own = new Set(prCommits.map((c) => String(c?.sha ?? '').toLowerCase()));
+  const mine = listed.filter((c) => own.has(String(c?.sha ?? '').toLowerCase()));
+  return mine.length > 0 && mine.every((c) => Array.isArray(c.parents) && c.parents.length >= 2);
+}
+
+// ---- the merge tail (card prflow-merge-head-review; seat rulings 2026-11-28 14:05 to 14:18) ----
+const SHA40_STRICT = /^[0-9a-f]{40}$/;
+const shortSha = (s) => String(s ?? '').slice(0, 7);
+/** The time limit of the one best-effort fetch for a commit that the local clone lacks. */
+export const MERGE_TAIL_FETCH_MS = 20000;
+
+/** A git runner for verifyMergeTail: `(args, { timeout }) => { status, stdout, stderr }`. Runs git in `cwd`. Never throws; a spawn error is status 1. */
+export function gitRunner(cwd = process.cwd()) {
+  return (args, opts = {}) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: opts.timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    return { status: typeof r.status === 'number' ? r.status : 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  };
+}
+
+/**
+ * A git runner that reads the clone's OBJECTS and nothing else (aegis pass, card prflow-merge-head-review). Git reads more than objects:
+ * merge attributes (`merge=union` makes a conflicted merge exit 0), merge drivers in config, refs/replace and info/grafts all change what
+ * `merge-tree`, `merge-base` and `rev-parse` answer. So the checks run in a new bare repository that borrows the clone's objects through
+ * objects/info/alternates, with no system or global config, no replace objects and no graft file. A new bare repository has no HEAD
+ * commit, so it also reads no .gitattributes from a tree. The environment is built from an allow list (PATH, SystemRoot, TEMP, TMP) plus an
+ * empty HOME and XDG_CONFIG_HOME, never copied from the caller: no GIT_CONFIG_PARAMETERS or user attributes file reaches git. `real` is the runner of the clone (gitRunner). The fetch stays in the clone:
+ * a bare repository with no remote cannot fetch for it. `.close()` removes the temporary folder.
+ */
+export function isolatedGitRunner(real) {
+  const objects = real(['rev-parse', '--path-format=absolute', '--git-path', 'objects']).stdout.trim();
+  if (!objects) throw new Error('the object folder of the clone could not be read');
+  const root = mkdtempSync(path.join(os.tmpdir(), 'mt-iso-'));
+  const cleanup = () => { try { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); } catch { /* a locked temp folder must not replace the result */ } };
+  try {
+    const dir = path.join(root, 'repo');
+    const home = path.join(root, 'home');
+    const template = path.join(root, 'template');
+    const emptyConfig = path.join(root, 'empty.gitconfig');
+    for (const d of [home, template]) mkdirSync(d);
+    writeFileSync(emptyConfig, '');
+    // The environment is BUILT, never copied: only the variables that let git start (PATH, SystemRoot, TEMP, TMP) come from the parent, so no
+    // GIT_CONFIG_*, GIT_COMMON_DIR, XDG_CONFIG_HOME or other setting of the caller can change what git answers (critic round, PR 797).
+    const env = {};
+    for (const key of Object.keys(process.env)) if (/^(PATH|SystemRoot|TEMP|TMP)$/i.test(key)) env[key] = process.env[key];
+    Object.assign(env, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: emptyConfig, GIT_NO_REPLACE_OBJECTS: '1', GIT_ATTR_NOSYSTEM: '1', GIT_GRAFT_FILE: path.join(root, 'no-grafts') });
+    if (spawnSync('git', ['init', '--bare', '-q', `--template=${template}`, dir], { env, encoding: 'utf8', windowsHide: true }).status !== 0) throw new Error('git init --bare failed');
+    mkdirSync(path.join(dir, 'objects', 'info'), { recursive: true });
+    writeFileSync(path.join(dir, 'objects', 'info', 'alternates'), `${objects}\n`);
+    const runEnv = { ...env, GIT_DIR: dir };
+    const run = (args, opts = {}) => {
+      if (args[0] === 'fetch') return real(args, opts);
+      const r = spawnSync('git', args, { cwd: dir, env: runEnv, encoding: 'utf8', timeout: opts.timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+      return { status: typeof r.status === 'number' ? r.status : 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    };
+    run.close = cleanup;
+    return run;
+  } catch (err) { cleanup(); throw err; }
+}
+
+/**
+ * Why the merges after the reviewed commit R do not make the head H inherit the CodeRabbit review of R. { reasons }: [] means they do.
+ * Every PR commit after R is a merge (mergeOnlyOf), the parent-1 chain from H reaches R, and each merge equals the AUTOMATIC merge of its two
+ * parents: `git merge-tree --write-tree parent1 parent2` exits 0 (no conflict) and its tree is the tree of the merge, and parent 2 is an
+ * ancestor of the base tip. A merge that was resolved or edited by hand, whatever it keeps, is never carried (seat ruling 14:18): a hand
+ * edit can drop a change of main inside a PR file, and no review saw that. Fail closed on: git older than 2.38, a compare of 300 files
+ * or more, a commit that is not in the local clone after one fetch, a chain that does not reach R, a merge with other than 2 parents.
+ *
+ * `run(args, { timeout })` is a git runner (gitRunner). `baseTip` is the sha of the base branch tip, read ONCE by the caller (row k): every
+ * ancestor test uses it. The fetch names refs, never a bare sha: `git fetch --no-tags --quiet --no-write-fetch-head <remote> refs/pull/N/head refs/heads/<base>`.
+ * It writes no local branch, no FETCH_HEAD and no worktree: it adds objects, and git may move the remote-tracking ref refs/remotes/<remote>/<base>.
+ * `git merge-tree --write-tree` also only adds tree objects
+ * to the object store, no ref and no worktree file. No help command is run: `git <x> --help` opens a browser on Git for Windows.
+ */
+export function verifyMergeTail({ run, reviewed, head, compare, prCommits, baseTip, prNumber, baseRef, remote } = {}) {
+  const fail = (reason) => ({ reasons: [reason] });
+  if (typeof run !== 'function') return fail('no git runner');
+  if (![reviewed, head, baseTip].every((s) => SHA40_STRICT.test(String(s ?? '')))) return fail('the reviewed commit, the head or the base tip is not a full sha');
+  if (!mergeOnlyOf(compare, prCommits)) return fail('a PR commit after the reviewed commit is not a merge');
+  if (compare.base_commit?.sha !== reviewed) return fail('the compare does not start at the reviewed commit');
+  if (!Array.isArray(compare.files)) return fail('the compare has no file list, so its size cannot be checked');
+  if (compare.files.length >= COMPARE_FILE_CAP) return fail(`the compare lists ${COMPARE_FILE_CAP} files or more and may be cut off`);
+
+  const version = run(['--version']);
+  const v = /git version (\d+)\.(\d+)/.exec(version.stdout ?? '');
+  if (version.status !== 0 || !v) return fail('the git version could not be read (merge-tree --write-tree needs git 2.38 or newer)');
+  if (Number(v[1]) < 2 || (Number(v[1]) === 2 && Number(v[2]) < 38)) return fail(`git is older than 2.38 (${v[1]}.${v[2]}): merge-tree --write-tree is missing`);
+
+  // The chain, read from the compare data alone: parent 1 of H, of that, and so on, down to R. Each step must be a two-parent commit of the PR.
+  const parentsOf = new Map(compare.commits.map((c) => [String(c.sha).toLowerCase(), (c.parents ?? []).map((p) => String(p?.sha ?? '').toLowerCase())]));
+  const own = new Set(prCommits.map((c) => String(c?.sha ?? '').toLowerCase()));
+  const merges = [];
+  for (let at = head; at !== reviewed;) {
+    const ps = parentsOf.get(at);
+    if (!ps || merges.length > parentsOf.size) return fail(`the parent-1 chain from the head does not reach the reviewed commit ${shortSha(reviewed)}`);
+    if (ps.length !== 2 || !own.has(at)) return fail(`the commit ${shortSha(at)} on the chain is not a plain two-parent merge of the PR`);
+    merges.push({ sha: at, p1: ps[0], p2: ps[1] });
+    at = ps[0];
+  }
+
+  // Every commit the checks touch must be in the local clone. One best-effort fetch of named refs, then no carry.
+  const wanted = [...new Set([reviewed, head, baseTip, ...merges.flatMap((m) => [m.sha, m.p1, m.p2])])];
+  const absent = () => wanted.some((s) => run(['cat-file', '-e', `${s}^{commit}`]).status !== 0);
+  if (absent()) {
+    if (remote && Number.isInteger(prNumber) && baseRef) run(['fetch', '--no-tags', '--quiet', '--no-write-fetch-head', remote, `refs/pull/${prNumber}/head`, `refs/heads/${baseRef}`], { timeout: MERGE_TAIL_FETCH_MS });
+    if (absent()) return fail('a commit is not in the local clone');
+  }
+
+  const reasons = [];
+  for (const m of merges) {
+    const label = shortSha(m.sha);
+    const anc = run(['merge-base', '--is-ancestor', m.p2, baseTip]);
+    if (anc.status === 1) reasons.push(`the second parent ${shortSha(m.p2)} of the merge ${label} is not on the base tip`);
+    else if (anc.status !== 0) reasons.push(`the second parent ${shortSha(m.p2)} of the merge ${label} could not be tested against the base tip`);
+    const auto = run(['merge-tree', '--write-tree', m.p1, m.p2]);
+    if (auto.status === 1) { reasons.push(`the merge ${label} is not the automatic merge of its parents (git merge-tree finds a conflict)`); continue; }
+    if (auto.status !== 0) { reasons.push(`git merge-tree could not merge the parents of ${label}`); continue; }
+    const made = String(auto.stdout).split('\n')[0].trim();
+    const have = run(['rev-parse', `${m.sha}^{tree}`]).stdout.trim();
+    if (!SHA40_STRICT.test(made) || made !== have) reasons.push(`the merge ${label} is not the automatic merge of its parents`);
+  }
+  return { reasons };
+}
+
 // The CLI fix review line (cr-fix.mjs prints it; the author pastes it into the PR body): `CLI fix review: <from>..<head> <verdict>`.
 // Verdict is clean, "N major", "N critical" or incomplete. Fences and HTML comments are skipped, as in parseProof.
 const CLI_FIX_LINE = /^(?:[-*+]\s+)?CLI fix review:\s*([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})\s+(\S.*?)\s*$/i;
@@ -1436,10 +1574,11 @@ function fileBlockers({ prFiles, config, matchGlob }) {
   } catch { return ['a critical or parser glob could not be matched']; }
 }
 
-function scopeBlockers({ state, labels, cr }, head) {
+// skipRisk: the merge-tail path (seat ruling 14:05) carries an r3 or risk:high PR; the router must still name the head.
+function scopeBlockers({ state, labels, cr }, head, { skipRisk = false } = {}) {
   const blocks = [];
   if (!state || state.head !== head) blocks.push('the review router has not classified this head');
-  if (state?.class === 'r3' || (labels || []).some((n) => n === 'risk:high' || n === 'risk:r3')) blocks.push('the PR is class r3 or risk:high');
+  if (!skipRisk && (state?.class === 'r3' || (labels || []).some((n) => n === 'risk:high' || n === 'risk:r3'))) blocks.push('the PR is class r3 or risk:high');
   if (!cr || cr.status === 'pending') blocks.push('the CodeRabbit status is pending or unread');
   return blocks;
 }
@@ -1449,25 +1588,55 @@ function scopeBlockers({ state, labels, cr }, head) {
  * is a reason: a failed fetch never makes a PR eligible. Needs the newest review, its inline comments, the compare of
  * that commit to the head, the PR files, the BASE branch's router config and a matchGlob (review-router.mjs).
  */
-export function carryBlockers({ head, newest, reviewComments, compare, prFiles, config, state, labels, cr, matchGlob, body } = {}) {
-  return [
+export function carryBlockers(args = {}) {
+  return carryDecision(args).blockers;
+}
+
+/**
+ * { blockers, mergeTail }. Two paths to a carry:
+ * - the merge tail (card prflow-merge-head-review): `tail` ({ reasons }, from verifyMergeTail) is given with no reason, the compare starts at the reviewed
+ *   commit (row j: a carry never chains), every own commit after it is a merge (mergeOnlyOf over `commits`), and the review of that commit passes the
+ *   head-review test (`reviewedR`). It then skips the 30-line limit, the CLI fix line, the critical or parser file block and the r3 or risk:high block;
+ *   it keeps the review, router and status blocks. A tail with a reason never carries by this path and adds its reasons to the old path's blockers.
+ * - the old carry: a small push, a CLI fix review line, no critical or parser file, not r3 or risk:high.
+ * No `tail`, or a head that is not a merge-only tail, takes the old path alone.
+ */
+function carryDecision({ head, newest, reviewComments, compare, prFiles, config, state, labels, cr, matchGlob, body, tail, commits, reviewedR } = {}) {
+  const tailRead = Array.isArray(tail?.reasons);
+  const mergeOnly = tailRead && compare?.base_commit?.sha === newest?.commit_id && mergeOnlyOf(compare, commits);
+  if (mergeOnly && tail.reasons.length === 0) {
+    const blockers = [
+      ...reviewBlockers({ newest, reviewComments }, head),
+      ...(reviewedR === true ? [] : ['the review of the earlier commit is not a CodeRabbit review of that commit']),
+      ...scopeBlockers({ state, labels, cr }, head, { skipRisk: true }),
+    ];
+    return { blockers, mergeTail: true, old: [] };
+  }
+  const old = [
     ...reviewBlockers({ newest, reviewComments }, head),
     ...deltaBlockers(compare, prFiles),
     ...cliFixBlockers({ body, newest }, head),
     ...fileBlockers({ prFiles, config, matchGlob }),
     ...scopeBlockers({ state, labels, cr }, head),
   ];
+  // A merge tail that did not pass explains itself, but never blocks a head that the old carry accepts on its own terms.
+  // `old` is returned apart: cliOnly reads it, so a failed tail never turns "run cr-fix" into "post a paid review".
+  return { blockers: mergeOnly && old.length > 0 ? [...tail.reasons, ...old] : old, mergeTail: false, old };
 }
 
 /**
  * { carried, cliOnly }. carried is { from, deltaLines } when the newest CodeRabbit review stands for the head (see carryBlockers), else null.
+ * A merge-tail carry is { from, deltaLines: 0, mergeTail: true }: the merges added nothing the review did not see.
  * cliOnly is true when the CLI fix review line is the ONLY blocker: every other carry condition holds, so the author needs cr-fix.mjs, not a PR review.
  */
 function carriedReview({ carry, reviews, head, comments, commentEdits, labels, cr, body, commits }) {
   const newest = newestCodeRabbitRound({ reviews, comments, commentEdits, head, commits });
-  const blocks = carryBlockers({ ...carry, head, newest, state: routerState(comments), labels, cr, body });
-  const carried = blocks.length === 0 ? { from: newest.commit_id, deltaLines: deltaLinesOf(carry.compare, carry.prFiles) } : null;
-  return { carried, blockers: blocks, cliOnly: blocks.length > 0 && blocks.length === cliFixBlockers({ body, newest }, head).length };
+  // The head-review test READY applies to a head, applied to the reviewed commit (R): a notice or a missing review of R is no review.
+  const reviewedR = SHA40_STRICT.test(String(newest?.commit_id ?? '')) && codeRabbitHeadReview({ head: newest.commit_id, reviews, comments, commentEdits }).reviewedHead;
+  const { blockers, mergeTail, old } = carryDecision({ ...carry, head, newest, state: routerState(comments), labels, cr, body, commits, reviewedR });
+  const from = newest?.commit_id;
+  const carried = blockers.length > 0 ? null : mergeTail ? { from, deltaLines: 0, mergeTail: true } : { from, deltaLines: deltaLinesOf(carry.compare, carry.prFiles) };
+  return { carried, blockers, cliOnly: !mergeTail && old.length > 0 && old.length === cliFixBlockers({ body, newest }, head).length };
 }
 
 /** The reasons a head with no CodeRabbit review carries. The first two are for a draft and an unrouted PR; a person must not post a review request for either. */
@@ -1726,14 +1895,49 @@ function attempt(fn) {
  * The four reads the carry needs, only for a PR whose CodeRabbit review does not name the head. Each read that fails is null,
  * and carryBlockers turns a null into "not eligible". The router config comes from the BASE branch: a PR must not lower its own bar.
  */
+/** The remote of the local clone that points at THIS repo (owner/name), or '' when none does. Never guesses: origin may be another owner's repo. */
+export function remoteOfRepo(run, repoOwner, repoName) {
+  const out = run(['remote', '-v']);
+  if (out.status !== 0) return '';
+  const want = `${repoOwner}/${repoName}`.toLowerCase();
+  for (const line of String(out.stdout).split('\n')) {
+    // Only the (fetch) url: a remote that fetches from another owner and pushes here must not be fetched (aegis F1). Host must be github.com (F2).
+    const [remote, rawUrl, kind] = line.split(/\s+/);
+    if (!remote || !rawUrl || kind !== '(fetch)') continue;
+    const url = rawUrl.toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '');
+    if (/^(?:https?:\/\/(?:[^/@]*@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])/.test(url) && (url.endsWith(`/${want}`) || url.endsWith(`:${want}`))) return remote;
+  }
+  return '';
+}
+
+/** The merge-tail check of a merge-only head, in the local clone. { reasons }; any read or git failure is a reason, never a throw. */
+function readMergeTail({ compare, commits, reviewed, head, base }) {
+  let run = null;
+  try {
+    // The base tip is read ONCE here (row k); every ancestor test of verifyMergeTail uses this sha.
+    const baseTip = gh([`repos/${owner}/${name}/git/ref/heads/${base.split('/').map(encodeURIComponent).join('/')}`])?.object?.sha;
+    const real = gitRunner();
+    run = isolatedGitRunner(real); // objects only: no attributes, drivers, replace refs or grafts of the clone (see isolatedGitRunner)
+    return verifyMergeTail({ run, reviewed, head, compare, prCommits: commits, baseTip, prNumber: pr, baseRef: base, remote: remoteOfRepo(real, owner, name) });
+  } catch (err) {
+    return { reasons: [`the merge tail could not be checked: ${String(err?.message ?? err).split('\n')[0].slice(0, 120)}`] };
+  } finally { run?.close?.(); }
+}
+
 function readCarry({ pull, reviews, comments, commentEdits, commits }) {
   const newest = newestCodeRabbitRound({ reviews, comments, commentEdits, head: pull.head.sha, commits });
   if (!newest?.commit_id || (!newest.id && !newest.summaryOnly)) return null;
   const files = attempt(() => gh(['--paginate', '--slurp', `repos/${owner}/${name}/pulls/${pr}/files?per_page=100`]).flat());
+  const compare = attempt(() => gh([`repos/${owner}/${name}/compare/${newest.commit_id}...${pull.head.sha}`]));
+  // Only a head whose own commits after the review are all merges pays for the local git reads. Any other head takes the old carry alone.
+  const tail = compare && compare.base_commit?.sha === newest.commit_id && mergeOnlyOf(compare, commits)
+    ? readMergeTail({ compare, commits, reviewed: newest.commit_id, head: pull.head.sha, base: pull.base.ref })
+    : undefined;
   return {
+    tail,
     // A summary-only round has no review object and no inline comments: nothing to read.
     reviewComments: newest.summaryOnly ? [] : attempt(() => gh(['--paginate', '--slurp', `repos/${owner}/${name}/pulls/${pr}/reviews/${newest.id}/comments?per_page=100`]).flat()),
-    compare: attempt(() => gh([`repos/${owner}/${name}/compare/${newest.commit_id}...${pull.head.sha}`])),
+    compare,
     // changed_files must match the list read: a short or long list is not the PR's files. Above 300 files: not eligible.
     prFiles: files && files.length === pull.changed_files && files.length <= 300 ? files : null,
     config: attempt(() => JSON.parse(Buffer.from(gh([`repos/${owner}/${name}/contents/review-router.config.json?ref=${encodeURIComponent(pull.base.ref)}`]).content ?? '', 'base64').toString('utf8'))),

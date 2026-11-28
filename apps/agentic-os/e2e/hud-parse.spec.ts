@@ -54,6 +54,16 @@ test.describe('parseResetsAt', () => {
     expect(parseResetsAt('2026-13-45T00:00:00Z')).toBeNull();
   });
 
+  // Breaks when a day that the month does not have is let through: Date.parse rolls 2026-02-31 over to 3 March, so the page would show a wrong reset time.
+  test('H10 a day the month does not have is null, and a real last day is kept', () => {
+    for (const bad of ['2026-02-31T05:00:00Z', '2026-02-30T05:00:00Z', '2026-04-31T05:00:00Z', '2026-11-31T05:00:00Z', '2027-02-29T05:00:00Z', '2026-06-00T05:00:00Z']) {
+      expect(parseResetsAt(bad), bad).toBeNull();
+    }
+    expect(parseResetsAt('2028-02-29T05:00:00Z')).toBe(Date.parse('2028-02-29T05:00:00Z')); // a leap day is real
+    expect(parseResetsAt('2026-04-30T05:00:00Z')).toBe(Date.parse('2026-04-30T05:00:00Z'));
+    expect(parseResetsAt('2026-12-31T23:59:59-06:00')).toBe(Date.parse('2026-12-31T23:59:59-06:00')); // the offset does not change the day check
+  });
+
   // Breaks when a year far from now is accepted: a reset in year 1 or 9999 is a bad write, not a reset time.
   test('H8 a year outside 2020 to 2100 is null', () => {
     expect(parseResetsAt('0001-01-01T00:00:00Z')).toBeNull();

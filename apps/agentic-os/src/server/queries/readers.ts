@@ -7,7 +7,7 @@ import { sql } from 'drizzle-orm';
 
 import { db } from '@/db';
 import { clockOf, type ClockEntry } from '@/lib/clock';
-import { foldCompacts } from '@/lib/compacts';
+import { COMPACT_WINDOW_MS, foldCompacts } from '@/lib/compacts';
 import { DECISIONS_MAX_BYTES, decisionsOpenCount, parseDecisionsStore, type DecisionsView } from '@/lib/decisions-parse';
 import { noteFlags } from '@/lib/note-flags';
 import { foldOpenQuestions, type OpenQuestion, type QuestionSnapshot } from '@/lib/open-question';
@@ -117,7 +117,9 @@ async function readLaneRows(): Promise<{ rows: LaneRaw[]; truncated: boolean }> 
   return capRows(rows, LANE_LIMIT); // one row more than the limit proves a cut (card agentic-os-readers-edge-limits)
 }
 
-const COMPACT_ROW_LIMIT = 500; // far more compact events than a session writes in a week; the newest are the ones that count
+const COMPACT_ROW_LIMIT = 5000; // a safety cap on the window read, far above what a session writes in a day
+const COMPACT_MARGIN_MS = 60 * 60 * 1000;
+const COMPACT_NEWEST_ROWS = 50;
 
 /** The holder of the re-program lane, or null. Server side only: this id never leaves the query functions below. */
 async function readSeatSessionId(): Promise<string | null> {
@@ -128,11 +130,17 @@ async function readSeatSessionId(): Promise<string | null> {
 }
 
 /** Time and kind only, for one session: never body, detail or lane. */
-async function readCompactTimes(sessionId: string): Promise<number[]> {
+async function readCompactTimes(sessionId: string, nowMs: number): Promise<number[]> {
+  // Every compact event of the 24 h window plus a margin, and the newest few at any age (for "last compact"). Never a bare count of newest
+  // events: one compact writes one event for each lane the seat holds, so a count can cut inside the newest compact.
+  const since = new Date(nowMs - COMPACT_WINDOW_MS - COMPACT_MARGIN_MS).toISOString();
   const { rows } = await db.execute<{ at_ms: string | number }>(sql`
     SELECT EXTRACT(EPOCH FROM e.occurred_at) * 1000 AS at_ms
     FROM agentic_os.lane_event e
     WHERE e.kind = 'compact' AND e.session_id = ${sessionId}
+      AND (e.occurred_at >= ${since}::timestamptz
+        OR e.id IN (SELECT n.id FROM agentic_os.lane_event n WHERE n.kind = 'compact' AND n.session_id = ${sessionId}
+                    ORDER BY n.occurred_at DESC LIMIT ${COMPACT_NEWEST_ROWS}))
     ORDER BY e.occurred_at DESC
     LIMIT ${COMPACT_ROW_LIMIT}
   `);
@@ -154,7 +162,7 @@ async function readSeat(stateFiles: StateFiles | null, nowMs: number): Promise<S
   const sessionId = await readSeatSessionId();
   if (sessionId === null) return { ok: false, reason: 'no seat holder' };
   const [times, breakpointAtMs, handoff, inbox] = await Promise.all([
-    readCompactTimes(sessionId),
+    readCompactTimes(sessionId, nowMs),
     readBreakpointAtMs(sessionId),
     readSeatHandoff(sessionId),
     readSeatInbox(sessionId, nowMs),
