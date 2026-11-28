@@ -5,7 +5,7 @@
 //   finding: { id, pr, file, line, text, hunk, source: 'cli-only' | 'engine-only' | 'both' }
 //   label row: { findingId, by, verdict: 'real' | 'noise' | 'unclear', judgeVersion, labeledAt }
 //   batch request: { family, batch: [{ findingId, prompt }] }. The answer is [{ findingId, verdict }].
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,14 +18,16 @@ export const LABEL_CAP = 20; // Cursor runs of this lane. The other 20 stay for 
 export const BATCH_SIZE = 10;
 export const FAMILIES = Object.freeze(['opus', 'grok-4.7', 'composer-2.5']);
 export const VERDICTS = Object.freeze(['real', 'noise', 'unclear']);
-export const LABEL_VERSION = 'two-family-v2'; // v1: a 20-line file slice (50 percent unclear). v2: the PR diff hunk of the finding plus 30 lines around it.
+export const LABEL_VERSION = 'two-family-v3'; // v1: a 20-line file slice (50 percent unclear). v2: the whole PR diff hunk, clipped from the start (40 percent unclear). v3: 30 diff lines each side of the finding line.
+const CUT_RADIUS = 30;
 /** The Cursor models of this lane. Never auto, never a fast variant. */
 // The Cursor CLI model ids (read from cursor-agent --list-models, 2026-11-28): there is no bare grok-4.7 id; the lane uses grok-4.7-high, as the review lane does.
 const LABEL_MODELS = Object.freeze({ 'grok-4.7': 'grok-4.7-high', 'composer-2.5': 'composer-2.5' });
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_LABEL_FILE = path.join(HERE, 'label-two-family.labels.jsonl');
 const MAX_HUNK = 8000;
-const MAX_PROMPT = 28_000; // a Windows command line holds about 32,000 characters
+const BATCH_FILE = 'batch.md';
+const FILE_PROMPT = `Read the file ${BATCH_FILE} in the current folder. It holds numbered items and the reply form. Answer as the file says, one line per item, with no other text.`;
 
 const fail = (msg) => new Error(`label-two-family: ${msg}`);
 
@@ -52,12 +54,33 @@ export function familiesFor(finding) {
 /** Tool names in the finding text would show the source. They are replaced. */
 const scrub = (text) => String(text ?? '').replace(/\b(coderabbit|code rabbit|cursor|grok|composer|opus|sonnet|claude)\b/gi, 'the reviewer');
 
-/** STUB (RED): the hunk cut to 30 diff lines each side of the finding line. */
-export function cutHunk(hunk) { return String(hunk ?? ''); }
+/**
+ * The hunk cut to CUT_RADIUS diff lines each side of the finding line (a new-file line number). The header stays.
+ * Context and added lines carry a new-file number, removed lines carry none. A line outside the hunk takes the nearest numbered line.
+ * A text with no "@@" header, or no numbered line, is returned whole.
+ */
+export function cutHunk(hunk, line) {
+  const text = String(hunk ?? '');
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(l));
+  const want = Number(line);
+  if (at < 0 || !Number.isFinite(want)) return text;
+  let next = Number(/\+(\d+)/.exec(lines[at])[1]);
+  const numbered = [];
+  for (let i = at + 1; i < lines.length; i += 1) {
+    if (lines[i].startsWith('-') || lines[i].startsWith('\\')) continue;
+    numbered.push({ i, n: next });
+    next += 1;
+  }
+  if (numbered.length === 0) return text;
+  const centre = numbered.reduce((best, x) => (Math.abs(x.n - want) < Math.abs(best.n - want) ? x : best));
+  const keep = lines.slice(at + 1).filter((_, k) => Math.abs(at + 1 + k - centre.i) <= CUT_RADIUS);
+  return [...lines.slice(0, at + 1), ...keep].join('\n');
+}
 
 /** The blind prompt. Only file, line, text and hunk go in. The source and every other field stay out. */
 export function buildPrompt(finding) {
-  const hunk = String(finding.hunk ?? '').slice(0, MAX_HUNK);
+  const hunk = cutHunk(finding.hunk, finding.line).slice(0, MAX_HUNK);
   return [
     'You label one code review finding. Judge it against the diff hunk only.',
     `File: ${finding.file}`,
@@ -268,8 +291,7 @@ export function makeCursorRunner({ env = process.env, ledgerPath, timeoutMs = 1_
   return async ({ family, batch }) => {
     const c = cursor ?? await import('../../github/cursor-review.mjs');
     const model = labelModelFor(family);
-    const prompt = batchPrompt(batch);
-    if (prompt.length > MAX_PROMPT) throw fail('the batch prompt is too long for one command line: use a smaller batch');
+    const prompt = FILE_PROMPT; // the batch itself goes in batch.md in the run folder, so the command line stays short
     const agent = c.resolveAgent({ env });
     if (agent.error) throw fail(agent.error);
     const file = ledgerPath ?? c.defaultLedgerPath(env);
@@ -279,6 +301,7 @@ export function makeCursorRunner({ env = process.env, ledgerPath, timeoutMs = 1_
     const cwd = mkdtempSync(path.join(os.tmpdir(), 'label-run-'));
     let run;
     try {
+      writeFileSync(path.join(cwd, BATCH_FILE), batchPrompt(batch));
       const args = [...(agent.prefixArgs ?? []), '-p', '--mode', 'ask', '--trust', '--output-format', 'stream-json', '--model', model, prompt];
       run = await c.runAgent({ command: agent.cmd, args, cwd, timeoutMs, env: c.buildAgentEnv(env) });
     } finally { try { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); } catch { /* left for the OS */ } }

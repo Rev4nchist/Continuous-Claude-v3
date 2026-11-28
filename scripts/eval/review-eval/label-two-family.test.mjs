@@ -478,8 +478,8 @@ const bigHunk = (n, pad = 0, removed = 0) => [`@@ -1,${removed} +1,${n} @@`, ...
 
 test('LT39 the prompt keeps 30 diff lines each side of the finding line and drops the rest (breaks if the cut is missing, off by one, or clips from the start)', () => {
   const p = buildPrompt(finding({ id: 'c', line: 100, hunk: bigHunk(200) }));
-  for (const n of [70, 100, 130]) assert.match(p, new RegExp(`\+L${n}\b`), `L${n}`);
-  for (const n of [69, 131, 1, 200]) assert.doesNotMatch(p, new RegExp(`\+L${n}\b`), `L${n}`);
+  for (const n of [70, 100, 130]) assert.ok(p.includes(`+L${n} `), `L${n}`);
+  for (const n of [69, 131, 1, 200]) assert.ok(!p.includes(`+L${n} `), `L${n}`);
   assert.match(p, /@@ -1,0 \+1,200 @@/, 'the hunk header stays');
 });
 
