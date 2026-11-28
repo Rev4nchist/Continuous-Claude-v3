@@ -38,7 +38,7 @@ const pair = (over = {}) => ({ pr: 9000101, head: head(1), mergedAt: OLD, cliOnl
 const CAL_OK = { n: 60, byFamily: { opus: { tpr: 0.85, tnr: 0.8 }, 'grok-4.7': { tpr: 0.8, tnr: 0.9 } } };
 
 const inputs = (over = {}) => ({
-  pairs: [pair()], labels: [], bands: { [head(1)]: 'LOW' }, now: NOW, linkWriterRan: true, lastMergeAt: OLD, judgeCalibration: CAL_OK, ...over,
+  pairs: [pair()], labels: [], judgeVersion: 'jv-test', bands: { [head(1)]: 'LOW' }, now: NOW, linkWriterRan: true, lastMergeAt: OLD, judgeCalibration: CAL_OK, ...over,
 });
 const rowOf = (rows, n) => rows.find((r) => r.row === n);
 
@@ -293,4 +293,25 @@ test('GT24 a missing --inputs flag or a bad inputs file throws, and main then pr
   assert.equal(main(['--inputs', 'in.json'], { out: (s) => out.push(s), err: (s) => err.push(s), readFile: () => '{not json', now: () => NOW }), 2);
   assert.deepEqual(out, []);
   assert.match(err.join(''), /usage/);
+});
+
+test('GT25 only rows of the scored judgeVersion count: a finding with a v-old row and no row of the scored version for one family is unlabeled, not scored on the old label (breaks if newestLabels reads rows of every version)', () => {
+  const pairs = [pair({ head: head(1), cliOnlyMajors: ['a1'] })];
+  const old = { findingId: 'a1', by: 'grok-4.7', verdict: 'real', judgeVersion: 'jv-old', labeledAt: '2026-12-02T00:00:00.000Z' };
+  const mixed = [lab('a1', 'opus', 'noise'), old];
+  const r1 = rowOf(rowsOneToFour(inputs({ pairs, labels: mixed })), 1);
+  assert.equal(r1.unlabeled, 1, 'the old grok row is not a label of this version');
+  assert.equal(r1.byBand.LOW.events, 0, 'the old real verdict does not make an event');
+  const none = rowOf(rowsOneToFour(inputs({ pairs, labels: cliLabels('a1', 'real', 'real'), judgeVersion: 'jv-other' })), 1);
+  assert.equal(none.unlabeled, 1, 'rows of another version give no verdict at all');
+  const full = rowOf(rowsOneToFour(inputs({ pairs, labels: [...mixed, lab('a1', 'grok-4.7', 'noise')] })), 1);
+  assert.equal(full.unlabeled, 0, 'both rows of the scored version give a verdict');
+});
+
+test('GT26 with no judgeVersion named the gate scores the lane version, two-family-v4 (breaks if the default is dropped and every version counts)', () => {
+  const pairs = [pair({ head: head(1), cliOnlyMajors: ['a1'] })];
+  const v4 = (by, verdict) => ({ findingId: 'a1', by, verdict, judgeVersion: 'two-family-v4', labeledAt: '2026-12-01T00:00:00.000Z' });
+  const r1 = rowOf(rowsOneToFour(inputs({ pairs, judgeVersion: undefined, labels: [v4('opus', 'noise'), v4('grok-4.7', 'noise'), lab('a1', 'grok-4.7', 'real')] })), 1);
+  assert.equal(r1.unlabeled, 0);
+  assert.equal(r1.byBand.LOW.events, 0, 'both v4 rows say noise; the jv-test row is not read');
 });
