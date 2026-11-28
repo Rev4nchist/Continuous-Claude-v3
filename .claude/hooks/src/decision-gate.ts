@@ -238,7 +238,9 @@ import { blankInertQuotes, docAppendReadable, isDocAppend, isTextOnlyCommand } f
 import { maskQuoted, quotedSpans } from './shared/mask-quotes.js';
 import { routerFlag } from './shared/router-config.js';
 import { readShellCommand, mayRunUnderCmd } from './shared/shell-tools.js';
-import { parseCalls, progName, type Call, type ParseOpts, type ParseResult } from './shared/shell-ast.js';
+import { WALKER_BUDGET_MS, parseCalls, progName, watchWalkerChildren, type Call, type ParseOpts, type ParseResult } from './shared/shell-ast.js';
+import { fileURLToPath } from 'node:url';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { defaultEntry, PROGRAM_WORDS, VERB_WORDS } from './shared/shell-judge.js';
 import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
@@ -308,6 +310,8 @@ export interface Deps {
   parseOpts?: ParseOpts;
   /** The time budget of the whole parse in withParsed, in ms (CodeRabbit CLI run 1 finding 2). Absent: 7000. Past it there is no `parsed` and the hand reader decides. */
   parseBudgetMs?: number;
+  /** Card coord-gate-deadline PR 2: the ms left of the whole gate (GATE_TOTAL_MS from the hook start). withParsed gives each walker read walkerTimeoutFor(this). Absent (tests): the walker keeps its own default. */
+  gateLeft?: () => number;
 }
 /**
  * Which flag decides a deny: `push` is decisions.enforcePush, `other` is decisions.enforce, `app-push` is a push in a covered folder
@@ -4444,6 +4448,82 @@ export class GitDeadlineError extends Error {
 
 /** Every git call of one hook run ends by this many ms after the hook start (the hook itself is killed at 10 s). */
 const HOOK_BUDGET_MS = 7000;
+/**
+ * Card coord-gate-deadline PR 2: the total time limit of the whole gate, in ms from the hook start. The harness kills the hook at 10 s and a killed
+ * hook gives no answer, so the call runs. 8500 sits above HOOK_BUDGET_MS (7000, the git calls and the push scan) and above PARSE_BUDGET_MS (7000,
+ * the parse): no inner budget outlives the total, and 1500 ms stay for the deny to be written. The CCv3 git path has no deadline of its own (card
+ * decision-gate-slow-patterns owns it): a git child of that path is a sync call in the Worker, and the main thread cannot kill it.
+ */
+export const GATE_TOTAL_MS = 8500;
+/** The walker ends this long before the gate does, so the gate can still read its answer and write it. */
+export const WALKER_MARGIN_MS = 500;
+/** The ms a walker read may take when `left` ms of the gate remain: its own limit, or the time left minus the margin. Never below 0 (0: no child starts). */
+export function walkerTimeoutFor(left: number): number {
+  return Math.max(0, Math.min(WALKER_BUDGET_MS, left - WALKER_MARGIN_MS));
+}
+const GATE_DEADLINE_WHY = `the gate did not finish inside its time limit of ${GATE_TOTAL_MS} ms (the harness kills a hook at 10 s, and a killed hook lets the call run), so this call is refused unread. A busy machine can cause it. Run the command again. If it repeats, make the text shorter: write the data to a file with the Write tool and run a short command that reads the file.`;
+
+/** The part of a Worker that runGate uses. A fake in the tests. */
+export interface GateWorker {
+  on(event: 'message' | 'error' | 'exit', fn: (arg: unknown) => void): unknown;
+  terminate(): unknown;
+}
+export interface GateRun {
+  raw: string;
+  /** The hook start, epoch ms. The limit counts from here, not from the Worker start. */
+  start: number;
+  spawnWorker: (raw: string, start: number) => GateWorker;
+  totalMs?: number;
+  now?: () => number;
+  kill?: (pid: number) => void;
+  log?: (message: string) => void;
+}
+/**
+ * Card coord-gate-deadline PR 2. The main thread runs this and holds the timer; the Worker runs handle() and withParsed(), so a busy or hung Worker
+ * cannot stop the timer. The text comes back by one of three ways: the Worker's answer, a DENY when the timer passes (V7.6: the gate never allows because it
+ * ran out of time), or an ALLOW with one log row when the Worker broke (an error, an exit with no answer, a start that threw: the verdict of main().catch). Each exit kills the walker children that are still open and ends the Worker. The Worker
+ * is not awaited: a thread inside a sync git call may not stop at once, and the hook exits after the write.
+ */
+export function runGate(run: GateRun): Promise<string> {
+  const now = run.now ?? Date.now;
+  const kill = run.kill ?? ((pid: number): void => { process.kill(pid); });
+  const log = run.log ?? ((m: string): void => logGuardError(HOOK, new Error(m)));
+  const total = run.totalMs ?? GATE_TOTAL_MS;
+  return new Promise<string>((resolve) => {
+    const open = new Set<number>();
+    let done = false;
+    let timer: NodeJS.Timeout | undefined;
+    let worker: GateWorker | undefined;
+    const finish = (text: string, row?: string): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (row !== undefined) { try { log(row); } catch { /* the log never blocks */ } }
+      for (const pid of open) { try { kill(pid); } catch { /* the child is gone already */ } }
+      open.clear();
+      try { void Promise.resolve(worker?.terminate()).catch(() => undefined); } catch { /* the hook exits after the write */ }
+      resolve(text);
+    };
+    // The time limit denies (ruling 11:02). A Worker that broke ALLOWS with one log row (ruling 12:17): that is the verdict of main().catch today, and a deny
+    // here would turn one Worker bug into a deny of every command in every session.
+    const deadline = (row: string): void => finish(denyOut(GATE_DEADLINE_WHY), row);
+    const broke = (why: string): void => finish('{}', `gate-worker: ${why}`);
+    timer = setTimeout(() => deadline(`gate-deadline: ${now() - run.start}`), Math.max(0, total - (now() - run.start)));
+    try {
+      worker = run.spawnWorker(run.raw, run.start);
+    } catch (e) {
+      broke(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    worker.on('message', (m) => {
+      const msg = m as { type?: string; text?: unknown; pid?: unknown; state?: unknown };
+      if (msg.type === 'walker' && typeof msg.pid === 'number') { if (msg.state === 'start') open.add(msg.pid); else open.delete(msg.pid); return; }
+      if (msg.type === 'out' && typeof msg.text === 'string') finish(msg.text);
+    });
+    worker.on('error', (e) => broke(e instanceof Error ? e.message : String(e)));
+    worker.on('exit', (code) => broke(`exit ${String(code)} with no answer`));
+  });
+}
 type Spawn = (cmd: string, args: string[], opts: { cwd?: string; encoding: 'utf8'; timeout?: number; windowsHide?: boolean; maxBuffer?: number }) => { status: number | null; stdout?: string | null; error?: Error };
 export interface GitOptions {
   /** Epoch ms after which no git call starts (GitDeadlineError). Absent: no deadline, each call keeps its own 2 s timeout. */
@@ -4483,6 +4563,7 @@ export function realDeps(opts: { start?: number } & Pick<GitOptions, 'now' | 'sp
   return {
     git: makeGit(run),
     scanLeft: () => t0 + HOOK_BUDGET_MS - clock(),
+    gateLeft: () => t0 + GATE_TOTAL_MS - clock(),
     appGit: makeGit({ ...run, deadline: t0 + HOOK_BUDGET_MS }),
     readFile: (p) => { try { return existsSync(p) ? readFileSync(p, 'utf8') : null; } catch { return null; } },
     env: process.env,
@@ -4524,8 +4605,12 @@ export async function withParsed(raw: string, deps: Deps): Promise<Deps> {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<'late'>((res) => { timer = setTimeout(() => res('late'), deps.parseBudgetMs ?? PARSE_BUDGET_MS); timer.unref?.(); });
     const parse = (async (): Promise<'done'> => {
-      for (const d of dialects) byDialect[d] = await parseCalls(cmd.text, d, deps.parseOpts);
-      innerBad = await innerTextBad(byDialect, deps.parseOpts);
+      // PR 2 (coord-gate-deadline): each dialect read gets the time the gate has left at its own start. innerTextBad gets one value, taken at its start
+      // (its inner reads share it). The total is held by the timer of runGate, not by this sum.
+      // A timeoutMs that the caller set stays when it is the smaller one.
+      const opts = (): ParseOpts | undefined => (deps.gateLeft ? { ...deps.parseOpts, timeoutMs: Math.min(deps.parseOpts?.timeoutMs ?? Infinity, walkerTimeoutFor(deps.gateLeft())) } : deps.parseOpts);
+      for (const d of dialects) byDialect[d] = await parseCalls(cmd.text, d, opts());
+      innerBad = await innerTextBad(byDialect, opts());
       return 'done';
     })();
     parse.catch(() => undefined);
@@ -4544,17 +4629,32 @@ export async function withParsed(raw: string, deps: Deps): Promise<Deps> {
 }
 
 async function main(): Promise<void> {
-  const start = Date.now(); // before the stdin read: the deadline counts from the hook start
+  // The deadline counts from the process start (performance.timeOrigin, epoch ms), so node start-up and the bundle load are inside the 8500 ms (aegis, 11-28).
+  const start = Math.floor(performance.timeOrigin);
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString('utf-8');
   // Card coord-gate-timeout-hole: a gated text too big to judge in time is refused from the raw text, before the parse (no walker, no git read).
   const big = tooBigOut(raw);
   if (big !== null) { console.log(big); return; }
-  console.log(handle(raw, await withParsed(raw, realDeps({ start }))));
+  // Card coord-gate-deadline PR 2: the work runs in a Worker (this same file), this thread holds the 8500 ms timer. The Worker is not awaited at the end.
+  const text = await runGate({ raw, start, spawnWorker: (r, s) => new Worker(fileURLToPath(import.meta.url), { workerData: { raw: r, start: s } }) });
+  process.stdout.write(`${text}\n`, () => process.exit(0));
+}
+
+/** The Worker side: the work of the old main(). The text and the pid of each walker child go to the main thread by message. A throw is a Worker error: the main thread allows with one gate-worker row (seat ruling 12:17). */
+async function workerMain(): Promise<void> {
+  const { raw, start } = workerData as { raw: string; start: number };
+  watchWalkerChildren((pid, state) => parentPort?.postMessage({ type: 'walker', pid, state }));
+  const text = handle(raw, await withParsed(raw, realDeps({ start })));
+  parentPort?.postMessage({ type: 'out', text });
 }
 
 // Auto-run only as a hook; VITEST imports the pure functions above.
 if (!process.env.VITEST) {
-  main().catch((err) => { logGuardError(HOOK, err); console.error('decision-gate: stdin could not be read; the call is allowed.'); console.log('{}'); });
+  if (isMainThread) {
+    main().catch((err) => { logGuardError(HOOK, err); console.error('decision-gate: stdin could not be read; the call is allowed.'); console.log('{}'); });
+  } else {
+    workerMain().catch((err) => { setImmediate(() => { throw err; }); });
+  }
 }

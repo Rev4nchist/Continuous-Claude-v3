@@ -23,8 +23,8 @@ function walkerNeverAnswering(): unknown {
 }
 
 /** A fake Worker: the test emits its events. */
-function fakeWorker(): EventEmitter & { terminate: ReturnType<typeof vi.fn> } {
-  return Object.assign(new EventEmitter(), { terminate: vi.fn(async () => 0) });
+function fakeWorker(): EventEmitter & { terminate: ReturnType<typeof vi.fn<() => Promise<number>>> } {
+  return Object.assign(new EventEmitter(), { terminate: vi.fn<() => Promise<number>>(async () => 0) });
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -131,25 +131,37 @@ test('the walker children are killed on the answer path too', async () => {
   expect(kill.mock.calls.map((c) => c[0])).toEqual([4242]);
 });
 
-test('a Worker that fails with an error gives a deny with a guard-log row, not an allow', async () => {
-  // Breaks when: a Worker crash falls through to the allow of main().catch. A crash would then be a way to run a gated call.
+test('a Worker that fails with an error gives an allow and exactly one gate-worker guard-log row (the verdict of main().catch, seat ruling 12:17)', async () => {
+  // Breaks when: a Worker bug turns into a deny of every command (the harm this card stops), or the row is not written, or it is written twice.
   const worker = fakeWorker();
-  const { result, log } = run(worker);
+  const { result, log, kill } = run(worker);
+  worker.emit('message', { type: 'walker', pid: 4242, state: 'start' });
   worker.emit('error', new Error('boom'));
-  const out = await result;
-  expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe('deny');
+  expect(await result).toBe('{}');
   expect(log).toHaveBeenCalledTimes(1);
-  expect(String(log.mock.calls[0][0])).toMatch(/boom/);
+  expect(String(log.mock.calls[0][0])).toMatch(/^gate-worker: .*boom/);
+  expect(kill.mock.calls.map((c) => c[0])).toEqual([4242]);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(log).toHaveBeenCalledTimes(1);
 });
 
-test('a Worker that exits with no answer gives a deny with a guard-log row', async () => {
-  // Breaks when: an exit with no message leaves the promise open until the harness kills the hook (the call then runs).
+test('a Worker that exits with no answer gives an allow and exactly one gate-worker row', async () => {
+  // Breaks when: an exit with no message leaves the promise open until the harness kills the hook, or it is denied.
   const worker = fakeWorker();
   const { result, log } = run(worker);
   worker.emit('exit', 1);
-  const out = await result;
-  expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe('deny');
+  expect(await result).toBe('{}');
   expect(log).toHaveBeenCalledTimes(1);
+  expect(String(log.mock.calls[0][0])).toMatch(/^gate-worker: exit 1/);
+});
+
+test('a Worker that cannot start gives an allow and one gate-worker row', async () => {
+  // Breaks when: the throw of the Worker constructor is not caught (the main thread then ends with no answer).
+  const log = vi.fn();
+  const out = await runGate({ raw: PAYLOAD, start: Date.now(), spawnWorker: () => { throw new Error('no thread'); }, kill: vi.fn(), log });
+  expect(out).toBe('{}');
+  expect(log).toHaveBeenCalledTimes(1);
+  expect(String(log.mock.calls[0][0])).toMatch(/^gate-worker: no thread/);
 });
 
 test('an exit after the answer changes nothing', async () => {

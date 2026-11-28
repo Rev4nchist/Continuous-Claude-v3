@@ -1658,15 +1658,33 @@ function stdinOf(s) {
   if (last.op === RedirOperator.WordHdoc) return { lit: last.word ? wordLit(last.word) : null };
   return { lit: null };
 }
+var walkerWatch = null;
+function watchWalkerChildren(fn) {
+  walkerWatch = fn;
+}
 function runWalker(text, timeoutMs) {
+  if (timeoutMs <= 0) return Promise.resolve({ error: "pwsh timeout" });
   return new Promise((resolve4) => {
     const cp = spawn("pwsh", ["-NoProfile", "-NonInteractive", "-File", WALKER], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const pid = cp.pid;
+    if (walkerWatch && pid !== void 0) {
+      try {
+        walkerWatch(pid, "start");
+      } catch {
+      }
+    }
     let out3 = "";
     let done = false;
     const fin = (v) => {
       if (!done) {
         done = true;
         clearTimeout(timer);
+        if (walkerWatch && pid !== void 0) {
+          try {
+            walkerWatch(pid, "end");
+          } catch {
+          }
+        }
         resolve4(v);
       }
     };
@@ -1894,6 +1912,10 @@ async function parseCalls(text, dialect, opts = {}) {
   const r = await parseLevel(text, dialect, opts, 0);
   return { ...r, kinds: [...r.kinds] };
 }
+
+// src/decision-gate.ts
+import { fileURLToPath as fileURLToPath3 } from "node:url";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 // src/shared/shell-judge.ts
 init_trace_boot();
@@ -5081,6 +5103,69 @@ var GitDeadlineError = class extends Error {
   args;
 };
 var HOOK_BUDGET_MS = 7e3;
+var GATE_TOTAL_MS = 8500;
+var WALKER_MARGIN_MS = 500;
+function walkerTimeoutFor(left) {
+  return Math.max(0, Math.min(WALKER_BUDGET_MS, left - WALKER_MARGIN_MS));
+}
+var GATE_DEADLINE_WHY = `the gate did not finish inside its time limit of ${GATE_TOTAL_MS} ms (the harness kills a hook at 10 s, and a killed hook lets the call run), so this call is refused unread. A busy machine can cause it. Run the command again. If it repeats, make the text shorter: write the data to a file with the Write tool and run a short command that reads the file.`;
+function runGate(run) {
+  const now = run.now ?? Date.now;
+  const kill = run.kill ?? ((pid) => {
+    process.kill(pid);
+  });
+  const log = run.log ?? ((m) => logGuardError(HOOK, new Error(m)));
+  const total = run.totalMs ?? GATE_TOTAL_MS;
+  return new Promise((resolve4) => {
+    const open = /* @__PURE__ */ new Set();
+    let done = false;
+    let timer;
+    let worker;
+    const finish = (text, row) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (row !== void 0) {
+        try {
+          log(row);
+        } catch {
+        }
+      }
+      for (const pid of open) {
+        try {
+          kill(pid);
+        } catch {
+        }
+      }
+      open.clear();
+      try {
+        void Promise.resolve(worker?.terminate()).catch(() => void 0);
+      } catch {
+      }
+      resolve4(text);
+    };
+    const deadline = (row) => finish(denyOut(GATE_DEADLINE_WHY), row);
+    const broke = (why) => finish("{}", `gate-worker: ${why}`);
+    timer = setTimeout(() => deadline(`gate-deadline: ${now() - run.start}`), Math.max(0, total - (now() - run.start)));
+    try {
+      worker = run.spawnWorker(run.raw, run.start);
+    } catch (e) {
+      broke(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    worker.on("message", (m) => {
+      const msg = m;
+      if (msg.type === "walker" && typeof msg.pid === "number") {
+        if (msg.state === "start") open.add(msg.pid);
+        else open.delete(msg.pid);
+        return;
+      }
+      if (msg.type === "out" && typeof msg.text === "string") finish(msg.text);
+    });
+    worker.on("error", (e) => broke(e instanceof Error ? e.message : String(e)));
+    worker.on("exit", (code) => broke(`exit ${String(code)} with no answer`));
+  });
+}
 function makeGit(opts = {}) {
   const now = opts.now ?? Date.now;
   const spawn2 = opts.spawn ?? ((_cmd, args, o) => spawnSync("git", args, o));
@@ -5103,6 +5188,7 @@ function realDeps(opts = {}) {
   return {
     git: makeGit(run),
     scanLeft: () => t0 + HOOK_BUDGET_MS - clock(),
+    gateLeft: () => t0 + GATE_TOTAL_MS - clock(),
     appGit: makeGit({ ...run, deadline: t0 + HOOK_BUDGET_MS }),
     readFile: (p) => {
       try {
@@ -5143,8 +5229,9 @@ async function withParsed(raw, deps) {
       timer.unref?.();
     });
     const parse = (async () => {
-      for (const d of dialects) byDialect[d] = await parseCalls(cmd.text, d, deps.parseOpts);
-      innerBad = await innerTextBad(byDialect, deps.parseOpts);
+      const opts = () => deps.gateLeft ? { ...deps.parseOpts, timeoutMs: Math.min(deps.parseOpts?.timeoutMs ?? Infinity, walkerTimeoutFor(deps.gateLeft())) } : deps.parseOpts;
+      for (const d of dialects) byDialect[d] = await parseCalls(cmd.text, d, opts());
+      innerBad = await innerTextBad(byDialect, opts());
       return "done";
     })();
     parse.catch(() => void 0);
@@ -5169,7 +5256,7 @@ async function withParsed(raw, deps) {
   }
 }
 async function main2() {
-  const start = Date.now();
+  const start = Math.floor(performance.timeOrigin);
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf-8");
@@ -5178,21 +5265,39 @@ async function main2() {
     console.log(big);
     return;
   }
-  console.log(handle(raw, await withParsed(raw, realDeps({ start }))));
+  const text = await runGate({ raw, start, spawnWorker: (r, s) => new Worker(fileURLToPath3(import.meta.url), { workerData: { raw: r, start: s } }) });
+  process.stdout.write(`${text}
+`, () => process.exit(0));
+}
+async function workerMain() {
+  const { raw, start } = workerData;
+  watchWalkerChildren((pid, state) => parentPort?.postMessage({ type: "walker", pid, state }));
+  const text = handle(raw, await withParsed(raw, realDeps({ start })));
+  parentPort?.postMessage({ type: "out", text });
 }
 if (!process.env.VITEST) {
-  main2().catch((err) => {
-    logGuardError(HOOK, err);
-    console.error("decision-gate: stdin could not be read; the call is allowed.");
-    console.log("{}");
-  });
+  if (isMainThread) {
+    main2().catch((err) => {
+      logGuardError(HOOK, err);
+      console.error("decision-gate: stdin could not be read; the call is allowed.");
+      console.log("{}");
+    });
+  } else {
+    workerMain().catch((err) => {
+      setImmediate(() => {
+        throw err;
+      });
+    });
+  }
 }
 export {
   COMMAND_TOOLS2 as COMMAND_TOOLS,
+  GATE_TOTAL_MS,
   GitDeadlineError,
   MissingCwdError,
   SCRIPT_RUNNERS,
   TOO_BIG,
+  WALKER_MARGIN_MS,
   WRITE_TOOLS,
   astCreates,
   astMerges,
@@ -5208,10 +5313,12 @@ export {
   parseErrorDenies,
   pushShapesOf,
   realDeps,
+  runGate,
   scriptRunnerDenies,
   scriptRunnerLateDenies,
   tooBigOut,
   tooBigReason,
+  walkerTimeoutFor,
   withParsed
 };
 /*! Bundled license information:
