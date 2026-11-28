@@ -752,7 +752,7 @@ Why: Finding 19. The verifier gets a false-refute check before it joins the engi
 - Depends on: re-prepr-bundle, re-cr-keys, re-land-ledger, re-test-escapes
 - Unblocks: re-retire-prepr-cli, re-gate-shadow-run, re-repromote-auto, re-rule-docs
 - Related: re-retire-prepr-cli, re-repromote-auto, re-test-escapes
-- Owns: `scripts/github/pre-pr.mjs`, `scripts/github/pre-pr.test.mjs`, `scripts/eval/review-eval/band-state.mjs` (new), `scripts/eval/review-eval/band-state.test.mjs` (new)
+- Owns: `scripts/github/pre-pr.mjs`, `scripts/github/pre-pr.cases.mjs`, `scripts/eval/review-eval/band-state.mjs` (new), `scripts/eval/review-eval/band-state.test.mjs` (new)
 - Do not touch: `scripts/github/pr-checkpoint.mjs`, `review-router.config.json`, `scripts/eval/review-eval/escape.mjs`
 - Cost: 0 cursor; claude -p up to 2 a day for escape severity labels
 - Needs Dave: merge tap (pre-pr.mjs is checkpoint.critical).
