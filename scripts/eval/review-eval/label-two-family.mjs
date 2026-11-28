@@ -18,7 +18,7 @@ export const LABEL_CAP = 20; // Cursor runs of this lane. The other 20 stay for 
 export const BATCH_SIZE = 10;
 export const FAMILIES = Object.freeze(['opus', 'grok-4.7', 'composer-2.5']);
 export const VERDICTS = Object.freeze(['real', 'noise', 'unclear']);
-export const LABEL_VERSION = 'two-family-v3'; // v1: a 20-line file slice (50 percent unclear). v2: the whole PR diff hunk, clipped from the start (40 percent unclear). v3: 30 diff lines each side of the finding line.
+export const LABEL_VERSION = 'two-family-v4'; // v1: a 20-line file slice (50 percent unclear). v2: the whole PR diff hunk, clipped from the start (40 percent). v3: 30 diff lines each side of the finding line, title only (35 percent). v4: v3 plus the finding body, scrubbed of source marks.
 const CUT_RADIUS = 30;
 /** The Cursor models of this lane. Never auto, never a fast variant. */
 // The Cursor CLI model ids (read from cursor-agent --list-models, 2026-11-28): there is no bare grok-4.7 id; the lane uses grok-4.7-high, as the review lane does.
@@ -52,14 +52,15 @@ export function familiesFor(finding) {
 }
 
 /** Tool names in the finding text would show the source. They are replaced. */
-const scrub = (text) => String(text ?? '').replace(/\b(coderabbit|code rabbit|cursor|grok|composer|opus|sonnet|claude)\b/gi, 'the reviewer');
+// A name inside a path (.claude/hooks/x.ts, tools/cursor/a.mjs) is a path, not a tool name: it stays.
+const scrub = (text) => String(text ?? '').replace(/(?<![\w./-])(coderabbit|code rabbit|cursor|grok|composer|opus|sonnet|claude)(?![\w/-])/gi, 'the reviewer');
 
 /**
  * The hunk cut to CUT_RADIUS diff lines each side of the finding line (a new-file line number). The header stays.
  * Context and added lines carry a new-file number, removed lines carry none. A line outside the hunk takes the nearest numbered line.
  * A text with no "@@" header, or no numbered line, is returned whole.
  */
-export function cutHunk(hunk, line) {
+export function cutHunk(hunk, line, radius = CUT_RADIUS) {
   const text = String(hunk ?? '');
   const lines = text.split('\n');
   const at = lines.findIndex((l) => /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(l));
@@ -74,18 +75,43 @@ export function cutHunk(hunk, line) {
   }
   if (numbered.length === 0) return text;
   const centre = numbered.reduce((best, x) => (Math.abs(x.n - want) < Math.abs(best.n - want) ? x : best));
-  const keep = lines.slice(at + 1).filter((_, k) => Math.abs(at + 1 + k - centre.i) <= CUT_RADIUS);
+  const keep = lines.slice(at + 1).filter((_, k) => Math.abs(at + 1 + k - centre.i) <= radius);
   return [...lines.slice(0, at + 1), ...keep].join('\n');
 }
 
-/** The blind prompt. Only file, line, text and hunk go in. The source and every other field stay out. */
+const MAX_BODY = 1500;
+
+/**
+ * The finding body with its source marks removed, trimmed to MAX_BODY. Both forms (a CLI comment, an engine body) come out the same:
+ * the title line, severity tags and lines, emoji, details blocks (suggestion, agent prompt), suggestion fences and sign-offs go.
+ */
+export function scrubBody(body) {
+  const noBlocks = String(body ?? '').replace(/<details[\s\S]*?(?:<\/details>|$)/gi, '').replace(/```suggestion[\s\S]*?```/gi, '');
+  const kept = [];
+  for (const raw of noBlocks.split('\n')) {
+    const line = raw.replace(/\p{Extended_Pictographic}️?/gu, '').replace(/^\s*#+\s*/, '').trim();
+    if (/^[_\s|]*(?:(?:potential issue|refactor suggestion|nitpick|trivial|minor|major|critical)[_\s|]*)+$/i.test(line)) continue;
+    if (/^severity\s*:/i.test(line) || /generated with|reviewed by|^[-—–]+\s*(reviewed|generated)/i.test(raw)) continue;
+    kept.push(line);
+  }
+  const first = kept.findIndex((l) => l !== '');
+  if (first >= 0 && (/^\*\*.*\*\*$/.test(kept[first]) || /^(critical|major|minor|nitpick)\s*:/i.test(kept[first]))) kept.splice(first, 1);
+  return scrub(kept.join('\n').replace(/\*\*/g, '').replace(/\n{3,}/g, '\n\n').trim()).slice(0, MAX_BODY);
+}
+
+/** The blind prompt. Only file, line, text, body and hunk go in. The source and every other field stay out. */
 export function buildPrompt(finding) {
-  const hunk = cutHunk(finding.hunk, finding.line).slice(0, MAX_HUNK);
+  let radius = CUT_RADIUS;
+  let hunk = cutHunk(finding.hunk, finding.line, radius);
+  while (hunk.length > MAX_HUNK && radius > 0) { radius = Math.max(0, radius - 3); hunk = cutHunk(finding.hunk, finding.line, radius); } // shrink toward the finding line, never cut from the start
+  hunk = hunk.slice(0, MAX_HUNK);
+  const body = scrubBody(finding.body);
   return [
     'You label one code review finding. Judge it against the diff hunk only.',
     `File: ${finding.file}`,
     `Line: ${finding.line}`,
     `Finding: ${scrub(finding.text)}`,
+    ...(body ? [`Details: ${body}`] : []),
     'Diff hunk:',
     hunk,
     'Is the finding a real defect in this code? Answer with one word: real (a true defect), noise (a false alarm or harmless), or unclear (you cannot tell).',
@@ -256,7 +282,7 @@ export function batchPrompt(batch) {
 export function parseBatchAnswer(text, batch) {
   const seen = new Map();
   for (const line of String(text ?? '').split(/\r?\n/)) {
-    const m = /^\s*(?:item\s*)?(\d+)\s*[:.)-]\s*\W*(real|noise|unclear)\b/i.exec(line);
+    const m = /^[\s>*_`#-]*(?:item\s*)?(\d+)\s*[:.)\-–—=]\s*\W*(real|noise|unclear)\b/i.exec(line);
     const at = m ? Number(m[1]) - 1 : -1;
     if (m && at >= 0 && at < batch.length && !seen.has(at)) seen.set(at, m[2].toLowerCase());
   }
@@ -272,11 +298,12 @@ export function labelModelFor(family) {
 
 // ---------- real dependencies (never used by a test) ----------
 /** The Opus judge: Opus at effort high through lib/headless.mjs runJudge (it checks the served model). */
-export function makeOpusJudge({ timeoutMs = 300_000, headless } = {}) {
+export function makeOpusJudge({ timeoutMs = 300_000, headless, rawLog } = {}) {
   return async ({ batch }) => {
     const { runJudge } = headless ?? await import('../../lib/headless.mjs');
     const res = await runJudge(batchPrompt(batch), { timeoutMs });
     if (!res.ok) throw fail(`the opus judge failed: ${res.reason ?? res.error ?? 'unknown'}`);
+    rawLog?.({ family: 'opus', at: Date.now(), reply: String(res.result ?? '') });
     return parseBatchAnswer(res.result, batch);
   };
 }
@@ -287,7 +314,7 @@ function resultText(stdout, cursor) {
 }
 
 /** The Cursor runner, composed from the exports of cursor-review.mjs. One reserved run per batch, under the lane's own session id. */
-export function makeCursorRunner({ env = process.env, ledgerPath, timeoutMs = 1_200_000, sessionId = LABEL_SESSION, cursor } = {}) {
+export function makeCursorRunner({ env = process.env, ledgerPath, timeoutMs = 1_200_000, sessionId = LABEL_SESSION, cursor, rawLog } = {}) {
   return async ({ family, batch }) => {
     const c = cursor ?? await import('../../github/cursor-review.mjs');
     const model = labelModelFor(family);
@@ -308,7 +335,9 @@ export function makeCursorRunner({ env = process.env, ledgerPath, timeoutMs = 1_
     const ok = run.status === 0 && !run.timedOut && !run.error;
     c.finishRun(file, reserved.id, { ref, model, sessionId, exit: ok ? 0 : 1, timedOut: Boolean(run.timedOut), durationMs: run.durationMs ?? null, ...(run.notStarted ? { notStarted: true } : {}) });
     if (!ok) throw fail(`the Cursor run failed: ${run.error ?? `status ${run.status}`}`);
-    return parseBatchAnswer(resultText(run.stdout, c), batch);
+    const reply = resultText(run.stdout, c);
+    rawLog?.({ family, at: Date.now(), reply });
+    return parseBatchAnswer(reply, batch);
   };
 }
 
@@ -319,9 +348,11 @@ const readJsonl = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split
 export async function realDeps(env = process.env) {
   const c = await import('../../github/cursor-review.mjs');
   const ledgerPath = c.defaultLedgerPath(env);
+  const rawFile = path.join(path.dirname(ledgerPath), 'review-label-raw.jsonl'); // the raw reply of every batch, so a missing row can be read later
+  const rawLog = (entry) => appendText(rawFile, `${JSON.stringify(entry)}\n`);
   return {
     cfg: loadConfig(), sessionId: LABEL_SESSION, judgeVersion: LABEL_VERSION, now: Date.now, append: appendText, readLines: readJsonl,
-    ledger: () => c.readLedger(ledgerPath).entries, judge: makeOpusJudge(), runCursor: makeCursorRunner({ env, ledgerPath, cursor: c }),
+    ledger: () => c.readLedger(ledgerPath).entries, judge: makeOpusJudge({ rawLog }), runCursor: makeCursorRunner({ env, ledgerPath, cursor: c, rawLog }),
   };
 }
 
