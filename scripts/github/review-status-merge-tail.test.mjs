@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as RS from './review-status.mjs';
 
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
@@ -43,7 +44,7 @@ const sha = (r, rev) => r.g('rev-parse', rev).stdout;
 /** The compare of R...H as GitHub lists it: every commit R..H with its parents (main's commits too). */
 function compareOf(r, R, H) {
   const rows = r.g('rev-list', '--parents', '--reverse', `${R}..${H}`).stdout.split('\n').filter(Boolean).map((l) => l.split(' '));
-  return { status: 'ahead', base_commit: { sha: R }, total_commits: rows.length, commits: rows.map(([s, ...p]) => ({ sha: s, parents: p.map((x) => ({ sha: x })) })) };
+  return { status: 'ahead', base_commit: { sha: R }, total_commits: rows.length, files: [], commits: rows.map(([s, ...p]) => ({ sha: s, parents: p.map((x) => ({ sha: x })) })) };
 }
 /** The PR's own commits: reachable from H and not from the base tip (what pulls/N/commits lists). */
 const prCommitsOf = (r, H, baseTip) => r.g('rev-list', H, '--not', baseTip).stdout.split('\n').filter(Boolean).map((s) => ({ sha: s }));
@@ -372,4 +373,43 @@ test('G18: a compare that does not start at R, a compare of 300 files and a chai
     const out = RS.verifyMergeTail({ run: r.run, reviewed: t.R, head: H, compare: compareOf(r, t.R, H), prCommits: own, baseTip: tip2, prNumber: 649, baseRef: 'main', remote: 'fork' });
     assert.match(out.reasons.join(' '), /not a plain two-parent merge of the PR/);
   } finally { r.done(); }
+});
+
+// ---- PR 797, CLI run 2 (seat ruling 16:43): the last attribute source, a compare that was never sized, a caller GIT_DIR in the fixtures ----
+//   G19 the isolated runner turns off system attributes (GIT_ATTR_NOSYSTEM=1: GIT_CONFIG_NOSYSTEM does not)
+//   G20 a compare with no file list fails closed: the 300-file guard cannot be skipped by a missing list
+//   G21 a GIT_DIR exported by the caller never reaches a fixture command of this file
+test('G19: the isolated runner turns off system attributes', () => {
+  const r = repo();
+  let iso;
+  try {
+    iso = RS.isolatedGitRunner(r.run);
+    const seen = iso(['-c', 'alias.seen=!echo "$GIT_ATTR_NOSYSTEM"', 'seen']);
+    assert.equal(seen.stdout.trim(), '1', seen.stderr);
+  } finally { iso?.close(); r.done(); }
+});
+
+test('G20: a compare with no file list does not carry (the 300-file guard needs a list to measure)', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.g('merge', '-q', '--no-edit', 'main');
+    const H = sha(r, 'HEAD');
+    assert.deepEqual(verify(r, { ...t, H }).reasons, [], 'precondition: with a file list the merge carries');
+    for (const files of [undefined, null, 'x']) {
+      const out = verify(r, { ...t, H, over: { compare: { ...compareOf(r, t.R, H), files } } });
+      assert.match(out.reasons.join(' '), /file list/, `files: ${String(files)}`);
+    }
+  } finally { r.done(); }
+});
+
+test('G21: a GIT_DIR exported by the caller does not reach a fixture command', () => {
+  const decoy = mkdtempSync(path.join(tmpdir(), 'mt-decoy-'));
+  try {
+    assert.equal(spawnSync('git', ['init', '--bare', '-q', decoy], { encoding: 'utf8' }).status, 0);
+    const child = spawnSync(process.execPath, ['--test', '--test-name-pattern=G1:', fileURLToPath(import.meta.url)], { encoding: 'utf8', env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT')), GIT_DIR: decoy } });
+    const config = readFileSync(path.join(decoy, 'config'), 'utf8');
+    assert.ok(!/autocrlf/.test(config), `the fixture wrote into the caller's GIT_DIR:\n${config}`);
+    assert.equal(child.status, 0, child.stdout.slice(-600));
+  } finally { rmSync(decoy, { recursive: true, force: true }); }
 });
