@@ -13,9 +13,12 @@
 //   row 3 passes with a linked escape                                                    -> GT18
 //   row 4 passes below 60 labels or below 80% TPR or TNR, or for one family only         -> GT19
 //   main stops with a non-zero exit when a row fails, or hides an uncovered band         -> GT20
+//   a head with no stored stream is counted, or a stored stream is left out of the re-audit plan -> GT21
+//   a matched CLI finding, or a Minor, is taken as a CLI-only Major                        -> GT22
+//   the inputs file is read by a wrong path, a bad file is taken as empty, or inline labels lose -> GT23, GT24
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { countsPair, frozenBandOf, main, newestLines, replayRowOk, rowsOneToFour } from './cli-gate.mjs';
+import { cliOnlyMajors, countsPair, defaultLoadInputs, frozenBandOf, main, newestLines, reauditPlan, replayRowOk, rowsOneToFour } from './cli-gate.mjs';
 
 // ---------- fixtures ----------
 const DAY = 86_400_000;
@@ -238,4 +241,56 @@ test('GT20 main prints rows 1 to 4 with status and source, names an uncovered ba
   const text = out.join('');
   assert.match(text, /LOW/);
   assert.match(text, /HIGH/); // the band the sample does not cover
+});
+
+// ---------- re-audit plan, CLI-only Majors, inputs file (GT21 to GT24) ----------
+test('GT21 reauditPlan lists every stored stream with the read-audit argv; a head with no stream is listed as missing and has no plan entry (breaks if a missing head is planned, or a second stream is dropped)', () => {
+  const streams = { h1: 's1.gz', h2: ['s2a.gz', 's2b.gz'], h3: null, h4: [] };
+  const got = reauditPlan({ strictHeads: ['h1', 'h2', 'h3', 'h4'], streamPathOf: (h) => streams[h], statePath: 'lane-reaudit.jsonl' });
+  assert.deepEqual(got.plan.map((p) => [p.head, p.streamPath]), [['h1', 's1.gz'], ['h2', 's2a.gz'], ['h2', 's2b.gz']]);
+  assert.deepEqual(got.plan[0].argv, ['s1.gz', '--kind', 'cli-gate', '--head', 'h1', '--state', 'lane-reaudit.jsonl']);
+  assert.deepEqual(got.missing, ['h3', 'h4']);
+  const bare = reauditPlan({ strictHeads: ['h1'], streamPathOf: () => 's1.gz' });
+  assert.deepEqual(bare.plan[0].argv, ['s1.gz', '--kind', 'cli-gate', '--head', 'h1']);
+  assert.deepEqual(reauditPlan({ strictHeads: [], streamPathOf: () => 'x' }), { plan: [], missing: [] });
+});
+
+test('GT22 cliOnlyMajors keeps the Majors with no engine match (a Critical too, and one that waits for a judge) and drops a matched one and every Minor (breaks if a matched finding, or a Minor, stays in)', () => {
+  const cr = [
+    { id: 'matched', file: 'a.mjs', start: 10, end: 10, sev: 'major' },
+    { id: 'alone', file: 'b.mjs', start: 5, end: 5, sev: 'major' },
+    { id: 'minor', file: 'b.mjs', start: 9, end: 9, sev: 'minor' },
+    { id: 'nit', file: 'b.mjs', start: 20, end: 20, sev: 'nitpick' },
+    { id: 'critical', file: 'd.mjs', start: 1, end: 1, sev: 'critical' },
+    { id: 'judge', file: 'c.mjs', start: 90, end: 90, sev: 'major' },
+  ];
+  const eng = [{ id: 'e1', file: 'a.mjs', start: 10, end: 10, sev: 'major' }, { id: 'e2', file: 'c.mjs', start: 1, end: 1, sev: 'minor' }];
+  assert.deepEqual(cliOnlyMajors(cr, eng).map((f) => f.id).sort(), ['alone', 'critical', 'judge']);
+  assert.deepEqual(cliOnlyMajors([], eng), []);
+});
+
+test('GT23 defaultLoadInputs reads the --inputs file with the injected reader; labels come from the file, else from labelFile (breaks if the path is wrong, or the inline labels lose to labelFile)', () => {
+  const seen = [];
+  const readFile = (f) => { seen.push(f); return JSON.stringify({ pairs: [], bands: { h: 'LOW' }, labelFile: 'labels.jsonl', labels: [{ findingId: 'inline' }] }); };
+  const readLines = () => { throw new Error('the labelFile must not be read when labels are inline'); };
+  const got = defaultLoadInputs(['--other', 'x', '--inputs', 'in.json'], { readFile, readLines });
+  assert.deepEqual(seen, ['in.json']);
+  assert.deepEqual(got.labels, [{ findingId: 'inline' }]);
+  assert.deepEqual(got.bands, { h: 'LOW' });
+  const fromFile = defaultLoadInputs(['--inputs', 'in.json'], { readFile: () => '{"pairs":[],"labelFile":"labels.jsonl"}', readLines: (f) => (f === 'labels.jsonl' ? [{ findingId: 'f1' }] : []) });
+  assert.deepEqual(fromFile.labels, [{ findingId: 'f1' }]);
+  assert.deepEqual(defaultLoadInputs(['--inputs', 'in.json'], { readFile: () => '{"pairs":[]}' }).labels, []);
+});
+
+test('GT24 a missing --inputs flag or a bad inputs file throws, and main then prints nothing to out and returns 2 (breaks if a bad file reads as empty inputs)', () => {
+  assert.deepEqual(defaultLoadInputs(['--inputs', 'in.json'], { readFile: () => '{"pairs":[]}' }).pairs, []);
+  assert.throws(() => defaultLoadInputs([], { readFile: () => '{}' }), /--inputs/);
+  assert.throws(() => defaultLoadInputs(['--inputs'], { readFile: () => '{}' }), /--inputs/);
+  assert.throws(() => defaultLoadInputs(['--inputs', 'in.json'], { readFile: () => '{not json' }));
+  assert.throws(() => defaultLoadInputs(['--inputs', 'in.json'], { readFile: () => { throw new Error('ENOENT'); } }), /ENOENT/);
+  const out = [];
+  const err = [];
+  assert.equal(main(['--inputs', 'in.json'], { out: (s) => out.push(s), err: (s) => err.push(s), readFile: () => '{not json', now: () => NOW }), 2);
+  assert.deepEqual(out, []);
+  assert.match(err.join(''), /usage/);
 });

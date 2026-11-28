@@ -13,10 +13,15 @@
 //   the run cap counts another session, or counts a non-start line, or is off by 1  -> LT17, LT18, LT23, LT26
 //   a batch holds more than 10, or two families                                     -> LT19, LT20, LT24
 //   a holdout PR reaches a model before the refusal                                 -> LT21
+//   the command line runs for real without --run and LABEL_RUN_OK=1, or writes in a dry run -> LT27, LT28
+//   the command line labels a holdout or reserve PR                                 -> LT29
+//   a reply line is read for an unknown item or an invalid word, or the second line for an item wins -> LT30
+//   a Cursor model outside the lane list, auto, or a fast variant is accepted       -> LT31
+//   the batch prompt carries a finding id (a hint of the source)                    -> LT32
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  assertDevPr, buildPrompt, familiesFor, labelRunsUsed, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
+  assertDevPr, batchPrompt, buildPrompt, familiesFor, labelModelFor, labelRunsUsed, main, parseBatchAnswer, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
 } from './label-two-family.mjs';
 
 // ---------- fixtures ----------
@@ -330,4 +335,86 @@ test('LT26 at the cap already (20 used) no Cursor run is made and the run stops 
   assert.equal(res.stopped, 'cap');
   assert.equal(calls.cursor.length, 0);
   assert.equal(res.cursorRuns, 0);
+});
+
+// ---------- command line, answers, models (LT27 to LT32) ----------
+/** Deps for main. realDeps is a spy: a dry run or a refusal must never call it. */
+function cliRun(findings, over = {}) {
+  const out = [];
+  const err = [];
+  const spy = { real: 0 };
+  const made = labelDeps();
+  const deps = {
+    out: (s) => out.push(String(s)), err: (s) => err.push(String(s)), readFile: () => JSON.stringify(findings), cfg: CFG, env: {},
+    realDeps: async () => { spy.real += 1; return made.deps; }, ...over,
+  };
+  return { deps, out, err, spy, made };
+}
+const idle = (r) => r.spy.real === 0 && r.made.calls.judge.length === 0 && r.made.calls.cursor.length === 0 && r.made.store.calls.length === 0;
+const THREE = () => [finding({ id: 'c1' }), finding({ id: 'c2' }), finding({ id: 'e1', source: 'engine-only' })];
+
+test('LT27 main is a dry run by default: it prints the counts and writes nothing, calls no judge and no runner, even with LABEL_RUN_OK=1 (breaks if --run is not needed)', async () => {
+  const r = cliRun(THREE());
+  assert.equal(await main(['--findings', 'f.json'], r.deps), 0);
+  const text = r.out.join('');
+  assert.match(text, /dry run/);
+  assert.match(text, /findings: 3/);
+  assert.match(text, /grok-4\.7: 2 findings in 1 batch/);
+  assert.match(text, /composer-2\.5: 1 findings in 1 batch/);
+  assert.match(text, /Cursor runs needed: 2/);
+  assert.ok(idle(r));
+  const ok = cliRun(THREE(), { env: { LABEL_RUN_OK: '1' } });
+  assert.equal(await main(['--findings', 'f.json'], ok.deps), 0);
+  assert.ok(idle(ok));
+});
+
+test('LT28 --run without LABEL_RUN_OK=1 is refused and calls nothing; with both it runs and writes rows (breaks if the env check is "set" instead of "1", or is dropped)', async () => {
+  const run = cliRun(THREE(), { env: { LABEL_RUN_OK: '1' } });
+  assert.equal(await main(['--findings', 'f.json', '--run'], run.deps), 0);
+  assert.ok(run.made.calls.judge.length > 0 && run.made.store.all().length > 0);
+  for (const env of [{}, { LABEL_RUN_OK: '0' }, { LABEL_RUN_OK: 'yes' }, { LABEL_RUN_OK: '' }]) {
+    const r = cliRun(THREE(), { env });
+    assert.equal(await main(['--findings', 'f.json', '--run'], r.deps), 2, JSON.stringify(env));
+    assert.match(r.err.join(''), /LABEL_RUN_OK/);
+    assert.ok(idle(r));
+  }
+});
+
+test('LT29 main refuses a holdout or reserve PR, for a dry run and for --run, and calls nothing (breaks if the check runs only for --run)', async () => {
+  assert.equal(await main(['--findings', 'f.json'], cliRun(THREE()).deps), 0);
+  for (const [pr, word] of [[HOLDOUT, /holdout/], [RESERVE, /reserve/]]) {
+    const dry = cliRun([...THREE(), finding({ id: 'x', pr })]);
+    assert.equal(await main(['--findings', 'f.json'], dry.deps), 2);
+    assert.match(dry.err.join(''), word);
+    const live = cliRun([...THREE(), finding({ id: 'x', pr })], { env: { LABEL_RUN_OK: '1' } });
+    assert.equal(await main(['--findings', 'f.json', '--run'], live.deps), 2);
+    assert.ok(idle(live));
+  }
+});
+
+test('LT30 parseBatchAnswer maps item numbers to finding ids; an unknown item, an invalid word and a repeated item are skipped (breaks if the first line does not win, or a bad word is kept)', () => {
+  const batch = [{ findingId: 'ZZ-1', prompt: 'p' }, { findingId: 'ZZ-2', prompt: 'p' }, { findingId: 'ZZ-3', prompt: 'p' }];
+  assert.deepEqual(parseBatchAnswer('1: real\n3: noise\n2: unclear', batch), [
+    { findingId: 'ZZ-1', verdict: 'real' }, { findingId: 'ZZ-3', verdict: 'noise' }, { findingId: 'ZZ-2', verdict: 'unclear' },
+  ]);
+  const got = parseBatchAnswer('1: real\n2: maybe\n7: noise\nItem 3: unclear\n1: noise\n0: real', batch);
+  assert.deepEqual(got, [{ findingId: 'ZZ-1', verdict: 'real' }, { findingId: 'ZZ-3', verdict: 'unclear' }]);
+  assert.deepEqual(parseBatchAnswer('no labels here', batch), []);
+  assert.deepEqual(parseBatchAnswer(null, batch), []);
+});
+
+test('LT31 labelModelFor allows grok-4.7 and composer-2.5 only; auto, a fast variant and any other name are refused (breaks if the list grows or the fast check is dropped)', () => {
+  assert.equal(labelModelFor('grok-4.7'), 'grok-4.7');
+  assert.equal(labelModelFor('composer-2.5'), 'composer-2.5');
+  for (const bad of ['auto', 'Auto', 'grok-4.7-fast', 'composer-2.5-fast', 'grok-4.7-high', 'opus', 'gpt-9', '', undefined]) {
+    assert.throws(() => labelModelFor(bad), /label-two-family/, String(bad));
+  }
+});
+
+test('LT32 batchPrompt numbers the items, holds each prompt and the reply form, and holds no finding id (breaks if an id or a family name is copied into the text)', () => {
+  const batch = [{ findingId: 'ZZ-SECRET-ID-1', prompt: 'PROMPT-ONE' }, { findingId: 'ZZ-SECRET-ID-2', prompt: 'PROMPT-TWO' }];
+  const p = batchPrompt(batch);
+  for (const part of ['PROMPT-ONE', 'PROMPT-TWO', 'Item 1', 'Item 2', 'real', 'noise', 'unclear']) assert.ok(p.includes(part), part);
+  assert.ok(!p.includes('ZZ-SECRET-ID'));
+  assert.doesNotMatch(p, FORBIDDEN);
 });
