@@ -659,7 +659,7 @@ Why: Finding 10: judge agreement is n=0 on real findings. Route J of the CLI gat
 - Depends on: re-test-globs
 - Unblocks: re-prepr-cli-consumer
 - Related: scanner-tuning, engine-trusted-findings, re-prepr-cli-consumer
-- Owns: `scripts/github/pre-pr.mjs`, `scripts/github/pre-pr.test.mjs`
+- Owns: `scripts/github/pre-pr.mjs`, `scripts/github/pre-pr.cases.mjs`, `scripts/github/cr-paid.mjs`, `scripts/github/cr-paid.test.mjs`
 - Do not touch: `scripts/ratchets/**`, `scripts/github/local-review.mjs`, `.github/workflows/ccv3-checks.yml`
 - Cost: 0 cursor, 0 claude -p
 - Needs Dave: merge tap (pre-pr.mjs is checkpoint.critical).

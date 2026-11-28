@@ -438,3 +438,123 @@ test('CP27: the `month` subcommand needs no --pr, and its line says the count un
   assert.match(text, /free/i);
   h.done();
 });
+
+// ---- CLI reservations (card re-prepr-bundle, D1) ----
+// How the reservation can fail, and the row that catches it:
+//   two processes reserve at once with room for one and both win (no lock)      -> RV1
+//   a dead run holds the cap for ever (a stale reservation counts)             -> RV2
+//   a finished run keeps its reservation, so the day counts the run twice       -> RV3
+//   a bad reservation file is read as empty and the spend is taken as unknown   -> RV4
+import { spawn } from 'node:child_process';
+
+const PAID_URL = new URL('./cr-paid.mjs', import.meta.url).href;
+const tempLedgerPath = () => path.join(mkdtempSync(path.join(os.tmpdir(), 'crpaid-rv-')), 'coderabbit-paid.jsonl');
+const reserve = (ledgerPath, at, extra = {}) => PAID.reserveCliSpend({ branch: 'feat/a', head: HEAD, cents: 200, capUsd: 3, staleMs: 10 * 60_000, ...extra }, { ledgerPath, now: () => at });
+
+test('RV1: two processes reserve at the same moment with room for one: exactly one wins', async () => {
+  // Breaks when: reserveCliSpend runs without the exclusive lock, so both processes read an empty file and both write a reservation.
+  const ledgerPath = tempLedgerPath();
+  const startAt = Date.now() + 1500;
+  const child = (branch) => new Promise((resolve, reject) => {
+    const code = `const P = await import(${JSON.stringify(PAID_URL)}); while (Date.now() < ${startAt}) {} const r = P.reserveCliSpend({ branch: ${JSON.stringify(branch)}, head: ${JSON.stringify(HEAD)}, cents: 200, capUsd: 3, staleMs: 600000 }, { ledgerPath: ${JSON.stringify(ledgerPath)} }); process.stdout.write(JSON.stringify({ ok: r.ok }));`;
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const proc = spawn(process.execPath, ['--input-type=module', '-e', code], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    proc.stdout.on('data', (b) => { out += b; });
+    proc.stderr.on('data', (b) => { err += b; });
+    proc.on('error', reject);
+    proc.on('close', (status) => (status === 0 ? resolve(JSON.parse(out)) : reject(new Error(`child exit ${status}: ${err}`))));
+  });
+  const results = await Promise.all([child('feat/a'), child('feat/b')]);
+  assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results));
+  assert.equal(JSON.parse(readFileSync(`${ledgerPath}.reserve.json`, 'utf8')).length, 1, 'one reservation on disk');
+});
+
+test('RV2: a reservation older than staleMs does not count; a fresh one does', () => {
+  // Breaks when: the age check is missing (a killed run holds the cap for ever) or reversed (a live run does not hold its share).
+  const ledgerPath = tempLedgerPath();
+  const t0 = new Date('2026-10-30T15:00:00Z');
+  assert.equal(reserve(ledgerPath, t0).ok, true);
+  const soon = reserve(ledgerPath, new Date(t0.getTime() + 60_000));
+  assert.equal(soon.ok, false);
+  assert.equal(soon.reserved, 2);
+  assert.equal(reserve(ledgerPath, new Date(t0.getTime() + 11 * 60_000)).ok, true);
+});
+
+test('RV3: a release frees the share; the ledger rows of the day count with the reservations', () => {
+  // Breaks when: release leaves the row, or the check reads only the reservation file and forgets the ledger.
+  const ledgerPath = tempLedgerPath();
+  const t0 = new Date('2026-10-30T15:00:00Z');
+  const first = reserve(ledgerPath, t0);
+  assert.equal(reserve(ledgerPath, t0).ok, false);
+  assert.equal(PAID.releaseCliReservation(first.id, { ledgerPath, now: () => t0 }), true);
+  assert.equal(PAID.releaseCliReservation('no-such-id', { ledgerPath, now: () => t0 }), true, 'an unknown id is harmless');
+  PAID.recordCliSpend({ branch: 'feat/a', head: HEAD, usageCost: { files: 4, costCents: 200 } }, { ledgerPath, now: () => t0 });
+  assert.equal(reserve(ledgerPath, t0).ok, false, 'ledger $2.00 plus $2.00 is over the cap of $3.00');
+  assert.equal(reserve(ledgerPath, t0, { cents: 100 }).ok, true, 'ledger $2.00 plus $1.00 fits');
+});
+
+test('RV4: an unreadable reservation file stops the reservation with an error; release never throws', () => {
+  // Breaks when: a bad file is read as an empty list, which would let a run bill with the spend unknown.
+  const ledgerPath = tempLedgerPath();
+  writeFileSync(`${ledgerPath}.reserve.json`, '{not json');
+  assert.throws(() => reserve(ledgerPath, NOW));
+  assert.equal(PAID.releaseCliReservation('x', { ledgerPath, now: () => NOW }), false);
+});
+
+// ---- CLI reservations, second round (CLI run 1 of the first head: three points) ----
+//   a run with a short timeout drops a reservation of a run with a long timeout   -> RV5, RV8
+//   a reservation is stamped with the run start, not the time it is taken        -> RV6, RP5
+//   a failed write empties the file and the next run sees no reservation         -> RV7, RV4 (empty file)
+const reserveAs = (ledgerPath, at, extra = {}, depsExtra = {}) => PAID.reserveCliSpend({ branch: 'feat/a', head: HEAD, cents: 200, capUsd: 3, staleMs: 10 * 60_000, ...extra }, { ledgerPath, now: () => at, ...depsExtra });
+
+test('RV5: each reservation keeps its own expiry: a run with a 20-minute limit does not drop the reservation of a run with a 35-minute limit', () => {
+  // Breaks when: the age filter uses the staleMs of the caller, so a short-limit run discards a long-limit run's share and the cap is passed.
+  const ledgerPath = tempLedgerPath();
+  const t0 = new Date('2026-10-30T15:00:00Z');
+  assert.equal(reserveAs(ledgerPath, t0, { staleMs: 35 * 60_000 }).ok, true);
+  const later = reserveAs(ledgerPath, new Date(t0.getTime() + 21 * 60_000), { staleMs: 20 * 60_000 });
+  assert.equal(later.ok, false, 'the first reservation still runs until minute 35');
+  assert.equal(reserveAs(ledgerPath, new Date(t0.getTime() + 36 * 60_000), { staleMs: 20 * 60_000 }).ok, true, 'and it ends at minute 35');
+});
+
+test('RV6: a reservation is stamped with the clock at the time it is taken, not the start of the run', () => {
+  // Breaks when: the reservation uses deps.now, the start of the run, so a review that starts minutes later expires early (serial mode).
+  const ledgerPath = tempLedgerPath();
+  const start = new Date('2026-10-30T15:00:00Z');
+  const taken = new Date('2026-10-30T15:08:00Z');
+  assert.equal(reserveAs(ledgerPath, start, {}, { reserveNow: () => taken }).ok, true);
+  const row = JSON.parse(readFileSync(`${ledgerPath}.reserve.json`, 'utf8'))[0];
+  assert.equal(row.at, taken.toISOString());
+  assert.equal(row.expiresAt, new Date(taken.getTime() + 10 * 60_000).toISOString());
+});
+
+test('RV7: a write that fails after it truncated its target leaves the earlier reservations in place', () => {
+  // Breaks when: the reservation file is written in place, so a failed write leaves an empty file and the next run counts no reservation.
+  const ledgerPath = tempLedgerPath();
+  const t0 = new Date('2026-10-30T15:00:00Z');
+  assert.equal(reserveAs(ledgerPath, t0).ok, true);
+  const failing = (file) => { writeFileSync(file, ''); throw new Error('disk full'); };
+  assert.throws(() => reserveAs(ledgerPath, new Date(t0.getTime() + 60_000), { cents: 50 }, { writeFile: failing }), /disk full/);
+  const rows = JSON.parse(readFileSync(`${ledgerPath}.reserve.json`, 'utf8'));
+  assert.equal(rows.length, 1, 'the first reservation is still on disk');
+  assert.equal(reserveAs(ledgerPath, new Date(t0.getTime() + 2 * 60_000)).ok, false, 'and it still holds its share');
+});
+
+test('RV8: a row with no expiresAt (an old file) counts for 35 minutes from its start, whatever limit the caller has', () => {
+  // Breaks when: an old row is judged by the caller's staleMs (it can end too early) or never ends.
+  const ledgerPath = tempLedgerPath();
+  const t0 = new Date('2026-10-30T15:00:00Z');
+  writeFileSync(`${ledgerPath}.reserve.json`, `${JSON.stringify([{ id: 'old', cents: 200, at: t0.toISOString(), branch: 'feat/x', head: HEAD }])}\n`);
+  assert.equal(reserveAs(ledgerPath, new Date(t0.getTime() + 34 * 60_000), { staleMs: 15 * 60_000 }).ok, false);
+  assert.equal(reserveAs(ledgerPath, new Date(t0.getTime() + 36 * 60_000), { staleMs: 15 * 60_000 }).ok, true);
+});
+
+test('RV9: an empty reservation file is a bad file, not an empty list', () => {
+  // Breaks when: a truncated file reads as no reservations and a run bills past the cap.
+  const ledgerPath = tempLedgerPath();
+  writeFileSync(`${ledgerPath}.reserve.json`, '');
+  assert.throws(() => reserveAs(ledgerPath, NOW));
+});

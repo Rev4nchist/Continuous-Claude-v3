@@ -36,7 +36,8 @@
  * coderabbit.monthly_file_cap. The ledger records paid rounds only, so the count misses reviews that used a free slot: it undercounts.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,6 +145,78 @@ export function cliCapOf(config, { override } = {}) {
 export function cliCapCheck(capUsd, deps) {
   const { date, total } = cliTodayOf(deps);
   return { capped: Math.round(total * 100) >= Math.round(capUsd * 100), total, cap: capUsd, date };
+}
+
+// ---- CLI reservations (card re-prepr-bundle, D1) ----
+// The daily cap reads the ledger, and the ledger row of a run is written after the run. Two pre-pr runs on two branches could both read an empty
+// ledger and both bill. A run that may bill therefore reserves its estimate first, under an exclusive lock (`<ledger>.reserve.lock`), in a small
+// file beside the ledger (`<ledger>.reserve.json`). The cap check counts the ledger and every live reservation. The ledger format does not
+// change, so every other reader of the ledger is untouched. A reservation older than staleMs (the run timeout plus a margin) does not count:
+// a run that was killed cannot hold the cap for ever.
+const reserveFileOf = (ledgerPath) => `${ledgerPath}.reserve.json`;
+const RESERVE_LOCK = Object.freeze({ lockWaitMs: 5000, lockStaleMs: 30_000 });
+
+function readReservations(file) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (err) { if (err.code === 'ENOENT') return []; throw err; }
+  if (text.trim() === '') throw new Error(`the reservation file ${file} is empty (a cut write): the reserved spend is unknown`);
+  const rows = JSON.parse(text);
+  if (!Array.isArray(rows) || rows.some((r) => typeof r?.id !== 'string' || !Number.isInteger(r.cents) || r.cents < 0 || !Number.isFinite(Date.parse(r.at)))) throw new Error(`the reservation file ${file} is not a list of reservations`);
+  return rows;
+}
+
+// Each row carries its own expiry, written when it was taken: a run with a short limit never judges the row of a run with a long one. A row with no
+// expiresAt (an older file) counts for the default run limit plus 5 minutes from its start, never shorter.
+const LEGACY_RESERVE_MS = 35 * 60_000;
+const expiryOf = (r) => (Number.isFinite(Date.parse(r.expiresAt)) ? Date.parse(r.expiresAt) : Date.parse(r.at) + LEGACY_RESERVE_MS);
+const liveOf = (rows, nowMs) => rows.filter((r) => nowMs <= expiryOf(r));
+
+/** Writes the list through a temp file in the same folder and renames it over the target, so a failed write keeps the earlier list. */
+function writeReservations(file, rows, d) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    (d.writeFile ?? writeFileSync)(tmp, `${JSON.stringify(rows)}\n`);
+    renameSync(tmp, file);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch { /* left behind: harmless */ }
+    throw err;
+  }
+}
+
+/**
+ * Reserves `cents` of today's CLI cap for one run. Returns { ok: true, id } or { ok: false, total, reserved, cap, date } when the ledger total plus the
+ * live reservations plus these cents would pass the cap. Throws when the ledger or the reservation file cannot be read or the lock stays held
+ * (the spend is unknown: the caller stops the run). `staleMs` is how long a reservation counts.
+ */
+export function reserveCliSpend({ branch, head, cents, capUsd, staleMs }, deps) {
+  const d = withDefaults(deps);
+  const file = reserveFileOf(d.ledgerPath);
+  mkdirSync(path.dirname(file), { recursive: true });
+  const out = withLock(file, RESERVE_LOCK, () => {
+    const { date, total } = cliTodayOf(d);
+    const taken = (d.reserveNow ?? d.now)(); // the clock at the time of the reservation: d.now is the start of the run, and a review can start minutes later
+    const live = liveOf(readReservations(file), taken.getTime());
+    const reserved = live.reduce((sum, r) => sum + r.cents, 0);
+    if (Math.round(total * 100) + reserved + cents > Math.round(capUsd * 100)) return { ok: false, total, reserved: reserved / 100, cap: capUsd, date };
+    const id = randomUUID();
+    writeReservations(file, [...live, { id, cents, at: taken.toISOString(), expiresAt: new Date(taken.getTime() + staleMs).toISOString(), branch: String(branch || 'unknown'), head: String(head || '') }], d);
+    return { ok: true, id };
+  });
+  if (out?.reason === 'lock') throw new Error(`could not reserve the CLI cap: ${out.detail}`);
+  return out;
+}
+
+/** Ends a reservation. It never throws: a failed release only leaves a reservation that goes stale by itself. Returns true when it ran. */
+export function releaseCliReservation(id, deps) {
+  try {
+    const d = withDefaults(deps);
+    const file = reserveFileOf(d.ledgerPath);
+    const out = withLock(file, RESERVE_LOCK, () => {
+      writeReservations(file, readReservations(file).filter((r) => r.id !== id), d);
+      return true;
+    });
+    return out === true;
+  } catch { return false; }
 }
 
 /** The line that names the CLI total, the cap and the day. */
