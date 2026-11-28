@@ -148,3 +148,47 @@ test('realMajors and zeroMajorPrs read the dataset', () => {
   assert.equal(realMajors(ds.findings).length, 4);
   assert.deepEqual(zeroMajorPrs(ds), [201]);
 });
+
+// Failure modes (card re-label-two-family, Dave 2026-11-28 "Live PRs count as dev, cut date"): setOf(pr, cfg, live) for a live-sweep PR.
+//  a PR merged on the cut day is not dev                       -> LD1 (compare the UTC day, or use < for <=)
+//  a PR merged the day after is dev                            -> LD2
+//  a PR of the dataset (holdout) is dev by date                -> LD3
+//  a reserve PR is dev by date                                 -> LD4
+//  an unreadable merge time is dev (fail open)                 -> LD5
+//  a config with no rule, or a bad cut date, is dev            -> LD6
+//  a holdoutExclude PR is cut by date                          -> LD7
+//  a call with no live argument changes                        -> LD8
+const cfgLive = { holdoutExclude: [217], reserve: [{ pr: 200, answerKeySource: null }], liveDev: { mergedOnOrBefore: '2026-11-28', timezone: 'America/Chicago' } };
+const liveOf = (mergedAt, extra = {}) => ({ mergedAt, holdoutPrs: [300], ...extra });
+
+test('LD1 LD2 a PR merged on the cut day (Chicago) is dev; one merged the next Chicago day is holdout', () => {
+  assert.equal(setOf(500, cfgLive, liveOf('2026-11-29T05:30:00Z')), 'dev', '23:30 Chicago on the cut day');
+  assert.equal(setOf(500, cfgLive, liveOf('2026-11-29T03:00:00Z')), 'dev', '21:00 Chicago, the UTC day is already the 29th');
+  assert.equal(setOf(500, cfgLive, liveOf('2026-11-27T12:00:00Z')), 'dev', 'the day before');
+  assert.equal(setOf(500, cfgLive, liveOf('2026-11-29T06:30:00Z')), 'holdout', '00:30 Chicago, the day after');
+  assert.equal(setOf(500, cfgLive, liveOf('2026-12-03T12:00:00Z')), 'holdout');
+});
+
+test('LD3 LD4 LD7 a dataset PR stays holdout, a reserve PR stays reserve, a holdoutExclude PR stays dev', () => {
+  assert.equal(setOf(300, cfgLive, liveOf('2026-11-20T12:00:00Z')), 'holdout');
+  assert.equal(setOf(200, cfgLive, liveOf('2026-11-20T12:00:00Z', { holdoutPrs: [200] })), 'reserve');
+  assert.equal(setOf(217, cfgLive, liveOf('2026-12-20T12:00:00Z')), 'dev');
+});
+
+test('LD5 an unreadable merge time is holdout', () => {
+  for (const bad of [undefined, null, '', 'not a date', 12345, '2026-13-45T00:00:00Z', {}]) assert.equal(setOf(500, cfgLive, liveOf(bad)), 'holdout', String(bad));
+  assert.equal(setOf(500, cfgLive, {}), 'holdout');
+});
+
+test('LD6 no liveDev rule, or a bad cut date, is holdout', () => {
+  const { liveDev, ...none } = cfgLive;
+  assert.equal(liveDev.mergedOnOrBefore, '2026-11-28');
+  assert.equal(setOf(500, none, liveOf('2026-11-01T12:00:00Z')), 'holdout');
+  for (const cut of ['2026-13-45', 'yesterday', '', null, 20261128]) {
+    assert.equal(setOf(500, { ...cfgLive, liveDev: { mergedOnOrBefore: cut } }, liveOf('2026-11-01T12:00:00Z')), 'holdout', String(cut));
+  }
+});
+
+test('LD8 a call with no live argument is unchanged: only holdoutExclude and reserve decide', () => {
+  assert.deepEqual([200, 217, 500].map((p) => setOf(p, cfgLive)), ['reserve', 'dev', 'holdout']);
+});
