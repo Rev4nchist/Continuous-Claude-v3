@@ -356,3 +356,27 @@ test('PSH3: a current Head, and a Head that is not a commit, get no fix note', (
   const bad = check(dir, textOf(FIELDS('zzzzzzz')));
   assert.ok(!(bad.result.notes ?? []).some((n) => /^fix:/.test(n)), all(bad));
 });
+
+// ---- card rename-readers-both-paths, half 2: a moved file lists both paths (as PR 778 does for the changed-file lists) ----
+// How it can fail: the diff read pairs a move into its new path only, so a summary that names the OLD path of a moved file gets "is not a file in this diff". (RN-PS1)
+function makeMoveRepo() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'prsummary-mv-'));
+  sh(dir, 'init', '-q', '-b', 'main');
+  mkdirSync(path.join(dir, 'scripts', 'old'), { recursive: true });
+  writeFileSync(path.join(dir, 'scripts', 'old', 'mover.mjs'), Array.from({ length: 12 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n');
+  sh(dir, 'add', '.');
+  sh(dir, 'commit', '-q', '-m', 'base');
+  sh(dir, 'checkout', '-q', '-b', 'feat/x');
+  mkdirSync(path.join(dir, 'scripts', 'new'), { recursive: true });
+  sh(dir, 'mv', 'scripts/old/mover.mjs', 'scripts/new/mover.mjs');
+  sh(dir, 'commit', '-q', '-m', 'move');
+  return dir;
+}
+
+test('RN-PS1: a summary that names the old path of a moved file is not told "not a file in this diff"; the new path stays known', () => {
+  const dir = makeMoveRepo();
+  const head = headOf(dir);
+  const r = check(dir, textOf(FIELDS(head, { Change: 'Moves `scripts/old/mover.mjs` to `scripts/new/mover.mjs`.' })));
+  assert.equal(r.result.status, 'PASS', all(r));
+  assert.doesNotMatch(all(r), /not a file in this diff/);
+});

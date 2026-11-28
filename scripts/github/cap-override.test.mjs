@@ -483,3 +483,23 @@ test('I3a (item 3): a checkout cap above fork/main shows the cap pre-pr enforces
 test('I3b (item 3): when the checkout cap is the stricter one, the question shows it', () => {
   assert.match(capQuestionText(capRepo({ mainCap: 6, checkoutCap: 3 })), /\$3\.00 daily cap/);
 });
+
+// ---- card rename-readers-both-paths, half 2: the cap question counts both paths of a moved file (as the changed-file lists of PR 778 do) ----
+// How it can fail: `git diff --name-only` pairs a move into its new path, so one moved file counts as 1 file and the cost estimate is half of what the review bills. (RN-Q1)
+test('RN-Q1: one moved file counts as 2 files in the cap question (old path and new path)', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'rn-cap-'));
+  gitIn(root, 'init', '-q', '-b', 'main');
+  gitIn(root, 'config', 'user.email', 't@example.com');
+  gitIn(root, 'config', 'user.name', 't');
+  writeFileSync(path.join(root, 'review-router.config.json'), capConfig(3));
+  mkdirSync(path.join(root, 'src'), { recursive: true });
+  writeFileSync(path.join(root, 'src', 'mover.mjs'), Array.from({ length: 12 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n');
+  gitIn(root, 'add', '.');
+  gitIn(root, 'commit', '-q', '-m', 'main');
+  gitIn(root, 'update-ref', 'refs/remotes/fork/main', 'HEAD');
+  gitIn(root, 'checkout', '-q', '-b', 'feat/x');
+  mkdirSync(path.join(root, 'lib'), { recursive: true });
+  gitIn(root, 'mv', 'src/mover.mjs', 'lib/mover.mjs');
+  gitIn(root, 'commit', '-q', '-m', 'move');
+  assert.match(capQuestionText(root), /2 files/);
+});
