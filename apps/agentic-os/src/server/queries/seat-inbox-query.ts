@@ -26,11 +26,16 @@ export async function readDirectedEvents(seatSid: string): Promise<{ events: Omi
   return { events };
 }
 
-/** The last event id the seat has read, or null when it has no cursor row. */
+/**
+ * The last event id the seat has read, or null when it has no cursor row. The seat has two kinds of row (lane-board rule M4.1): the board row
+ * (the plain uuid) and the DM sentinel rows (the uuid and an @, maybe a board key after it). A read of a direct message moves only the sentinel,
+ * so the cursor is the highest across all of them, as the lane hook reads it (lane-context.ts UNREAD_SQL).
+ */
 export async function readSeatCursor(seatSid: string): Promise<number | null> {
-  const { rows } = await db.execute<{ last: string | number }>(sql`
-    SELECT w.last_event_id AS last FROM agentic_os.lane_watermark w WHERE w.session_id = ${seatSid} LIMIT 1
+  const { rows } = await db.execute<{ last: string | number | null }>(sql`
+    SELECT MAX(w.last_event_id) AS last FROM agentic_os.lane_watermark w
+    WHERE w.session_id = ${seatSid} OR starts_with(w.session_id, ${seatSid} || '@')
   `);
   const value = rows[0]?.last;
-  return value === undefined ? null : Number(value);
+  return value === undefined || value === null ? null : Number(value);
 }
