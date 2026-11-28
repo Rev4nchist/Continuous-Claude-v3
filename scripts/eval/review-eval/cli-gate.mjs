@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { newestLabels, verdictOf } from './label-two-family.mjs';
+import { LABEL_VERSION, newestLabels, verdictOf } from './label-two-family.mjs';
 import { isMajor, matchFindings } from './match.mjs';
 import { newestByRunId, readLines } from './read-audit.mjs';
 
@@ -92,10 +92,10 @@ function clusters(pairs, bands) {
 const emptyBands = () => Object.fromEntries(BANDS.map((b) => [b, { n: 0, events: 0 }]));
 
 // ---------- labels ----------
-/** { findingId: [{ by, verdict }] } over the newest labels. */
-function labelIndex(labels) {
+/** { findingId: [{ by, verdict }] } over the newest labels of ONE judgeVersion (default: the lane version). Rows of another version never score. */
+function labelIndex(labels, judgeVersion = LABEL_VERSION) {
   const idx = {};
-  for (const r of newestLabels(labels ?? [])) (idx[r.findingId] ??= []).push({ by: r.by, verdict: r.verdict });
+  for (const r of newestLabels((labels ?? []).filter((l) => l.judgeVersion === judgeVersion))) (idx[r.findingId] ??= []).push({ by: r.by, verdict: r.verdict });
   return idx;
 }
 
@@ -178,7 +178,7 @@ function row4(cal, sources) {
 /** Rows 1 to 4. now is epoch ms. lastMergeAt is ISO text. bar({ byBand, n }) is the row 1 table row Dave picks (DP3): none gives NOTE. sources overrides the source texts. */
 export function rowsOneToFour(o) {
   const sources = { ...SOURCES, ...(o.sources ?? {}) };
-  const idx = labelIndex(o.labels);
+  const idx = labelIndex(o.labels, o.judgeVersion ?? LABEL_VERSION);
   const bands = o.bands ?? {};
   return [row1(o.pairs, idx, bands, o.bar, sources), row2(o.pairs, idx, bands, sources), row3(o.pairs, bands, o, sources), row4(o.judgeCalibration, sources)];
 }
