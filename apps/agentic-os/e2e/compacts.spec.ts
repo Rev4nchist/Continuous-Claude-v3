@@ -45,7 +45,7 @@ test.describe('foldCompacts', () => {
 
   // Breaks when the 24 hour window is gone or its edge moves. The last compact still shows an old one.
   test('F5 a compact older than 24 hours is not counted but is still the last compact', () => {
-    const old = row(SEAT, '2026-11-27T20:28:00Z'); // 24 h 1 min before NOW
+    const old = row(SEAT, '2026-11-27T20:10:00Z'); // 24 h 19 min before NOW, and not within 60 s of the edge row
     const edge = row(SEAT, '2026-11-27T20:29:00Z'); // exactly 24 h before NOW: counted
     expect(COMPACT_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
     expect(foldCompacts([old], SEAT, NOW)).toEqual({ count: 0, lastAtMs: old.atMs });
