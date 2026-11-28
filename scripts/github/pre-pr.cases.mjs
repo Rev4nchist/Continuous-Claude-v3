@@ -4006,7 +4006,7 @@ test('A23: runPrePr pins the base: the CLI gets --base-commit <merge-base of HEA
     reviewArgs.push(o.args);
     return { status: 0, stdout: NDJSON_OK, stderr: '' };
   };
-  const run = await prePr(repo, { crRunner, git: (args) => { if (args.includes('--no-renames')) ranges.push(args.at(-1)); return real(args); } });
+  const run = await prePr(repo, { crRunner, git: (args) => { if (args.includes('--no-renames') && args.includes('-z')) ranges.push(args.at(-1)); return real(args); } });
   assert.equal(crStep(run).status, 'PASS', run.result.lines.join('\n'));
   assert.deepEqual(reviewArgs, [['review', '--agent', '--committed', '--base-commit', pinned]]);
   assert.ok(ranges.length >= 1 && ranges.every((r) => r === `${pinned}...HEAD`), `the guard reads ${pinned}...HEAD: ${ranges.join(', ')}`);
@@ -5305,6 +5305,7 @@ test('AO5: a top-level app file with any code extension (ts, tsx, js, cjs, mjs, 
 //   changedFiles lists only the new path of a rename (default rename detection)           -> CF1, CF2 (drop --no-renames in changedFiles)
 //   the opc pytest gate is handed a path that was deleted or moved away                    -> CF3, CF4 (drop the exists filter of resolveGate)
 //   a call without the exists argument changes: every older caller keeps its argument list -> CF3
+//   an edited test file that stays in opc is dropped, or the moved one is kept                 -> CF4b
 const MOVE_BODY = 'a long enough file body so that git sees the rename\nline two\nline three\nline four\n';
 
 /** A repo whose main holds `rel`; the branch feat/y makes its own RED commit, then moves `rel` to `dest`. */
@@ -5350,4 +5351,30 @@ test('CF4: a test file moved OUT of opc never reaches pytest, and the dropped ga
   const { result } = await prePr(repo, { skipCr: true, exec, bodyText: featureBody(repo.head, repo.red) });
   assert.equal(specs.some((s) => s.id === 'opc-pytest'), false, 'no pytest run on a deleted file');
   assert.ok(result.lines.some((l) => /opc changed with no test file touched/.test(l)), result.lines.join('\n'));
+});
+
+/** A repo whose main holds two opc test files; the branch moves test_a.py out of opc and edits test_b.py in place. */
+function repoWithMoveAndEdit() {
+  const repo = makeRepo({ files: { 'opc/tests/test_a.py': MOVE_BODY, 'opc/tests/test_b.py': MOVE_BODY } });
+  git(repo.dir, 'checkout', '-q', 'main');
+  git(repo.dir, 'merge', '-q', '--ff-only', 'feat/x');
+  git(repo.dir, 'checkout', '-q', '-b', 'feat/y');
+  git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'red');
+  const red = git(repo.dir, 'rev-parse', 'HEAD');
+  mkdirSync(path.join(repo.dir, 'scripts'), { recursive: true });
+  git(repo.dir, 'mv', 'opc/tests/test_a.py', 'scripts/a_check.py');
+  writeFileSync(path.join(repo.dir, 'opc/tests/test_b.py'), `${MOVE_BODY}line five\n`);
+  git(repo.dir, 'add', '.');
+  git(repo.dir, 'commit', '-q', '-m', 'move and edit');
+  return { dir: repo.dir, head: git(repo.dir, 'rev-parse', 'HEAD'), red };
+}
+
+test('CF4b: an edited test file that stays in opc is the only pytest argument; the moved one is dropped', async () => {
+  const repo = repoWithMoveAndEdit();
+  const specs = [];
+  const exec = (spec) => { specs.push(spec); return { status: 0, stdout: 'ran\n', stderr: '' }; };
+  await prePr(repo, { skipCr: true, exec, bodyText: featureBody(repo.head, repo.red) });
+  const pytest = specs.find((s) => s.id === 'opc-pytest');
+  assert.ok(pytest, `opc-pytest ran: ${specs.map((s) => s.id).join(',')}`);
+  assert.deepEqual(pytest.args, ['run', 'pytest', 'tests/test_b.py']);
 });
