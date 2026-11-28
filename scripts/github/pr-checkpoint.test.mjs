@@ -1249,3 +1249,121 @@ test('TB10 (critic): the facts (head, files, config drift, CLI output) come from
   assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
   assert.equal(JSON.parse(r.stdout).head, tempHead, 'head is the cwd checkout head, not the script checkout head');
 });
+
+// re-cr-rule2 (P5.6): at HIGH and CRITICAL the engine record is a third cause for CodeRabbit, after the risk:high label and the
+// CRITICAL trust-boundary file. facts.engine is the list of the records at the head, or null/absent (no record). Same cuts in front.
+// How it can fail, and the row that catches it:
+//   a trigger in the record does not give coderabbit at HIGH                      -> EC1, EC2, EC3
+//   a policy-tagged UNCERTAIN row alone gives coderabbit                          -> EC4
+//   CRITICAL with no old cause and an engine trigger gives none                   -> EC5
+//   the band floor, the docs-only cut or the month cap loses to the trigger       -> EC6, EC7, EC8
+//   an absent, null, empty or clean engine fact changes any old result (byte-identical) -> EC9
+//   readEngine throws, reads another head or another branch, or an unreadable file hides the others -> EC10, EC11
+//   the cause line does not say it came from the engine                           -> EC1
+const HIGH_FILE = 'scripts/github/land-recheck.mjs';
+const CRIT_R3 = 'db/migrations/001_init.sql';
+const erec = (over = {}) => ({ status: 'ok', coverage: { complete: true }, verify: [], uncertainMajors: 0, overallCorrectness: null, ...over });
+const UNC = { findingId: 'f1', verdict: 'UNCERTAIN' };
+const live = async (files, over = {}) => { const { recommend } = await load(); return recommend(facts(files, over), LIVE); };
+const whyText = (r) => r.why.join(' | ');
+
+test('EC1: HIGH with a non-policy UNCERTAIN row recommends coderabbit, and the cause says engine', async () => {
+  const base = await live([file(HIGH_FILE, 20)]);
+  assert.equal(base.recommended, 'none', `the file alone is HIGH with no old cause: ${whyText(base)}`);
+  assert.match(whyText(base), /Band HIGH/);
+  const r = await live([file(HIGH_FILE, 20)], { engine: [erec({ verify: [UNC] })] });
+  assert.equal(r.recommended, 'coderabbit', whyText(r));
+  assert.match(whyText(r), /engine/i);
+  assert.match(whyText(r), /UNCERTAIN/);
+  assert.deepEqual(r.budget, LIVE.matrix.bot_budget.HIGH);
+});
+
+test('EC2: HIGH with overallCorrectness incorrect recommends coderabbit', async () => {
+  const r = await live([file(HIGH_FILE, 20)], { engine: [erec({ overallCorrectness: 'incorrect' })] });
+  assert.equal(r.recommended, 'coderabbit', whyText(r));
+  assert.match(whyText(r), /incorrect/);
+});
+
+test('EC3: an UNCERTAIN row with unverified true (a failed verifier call) recommends coderabbit', async () => {
+  const r = await live([file(HIGH_FILE, 20)], { engine: [erec({ verify: [{ ...UNC, unverified: true }] })] });
+  assert.equal(r.recommended, 'coderabbit', whyText(r));
+});
+
+test('EC4: policy-tagged UNCERTAIN rows alone leave the result as it is with no record (D2)', async () => {
+  const none = await live([file(HIGH_FILE, 20)]);
+  const r = await live([file(HIGH_FILE, 20)], { engine: [erec({ uncertainMajors: 1, verify: [{ ...UNC, policy: true }] })] });
+  assert.equal(r.recommended, 'none');
+  assert.equal(JSON.stringify(r), JSON.stringify(none));
+});
+
+test('EC5: CRITICAL from an r3 path alone has no old cause; an engine trigger gives coderabbit', async () => {
+  const base = await live([file(CRIT_R3, 20)]);
+  assert.match(whyText(base), /Band CRITICAL/, whyText(base));
+  assert.equal(base.recommended, 'none', whyText(base));
+  const r = await live([file(CRIT_R3, 20)], { engine: [erec({ overallCorrectness: 'incorrect' })] });
+  assert.equal(r.recommended, 'coderabbit', whyText(r));
+});
+
+test('EC6: below HIGH an engine trigger changes nothing (band floor)', async () => {
+  const files = [file('apps/x/src/a.ts', 10)];
+  const base = await live(files);
+  assert.match(whyText(base), /Band MID/);
+  const r = await live(files, { engine: [erec({ verify: [UNC], overallCorrectness: 'incorrect' })] });
+  assert.equal(r.recommended, base.recommended);
+  assert.equal(JSON.stringify(r.why), JSON.stringify(base.why));
+});
+
+test('EC7: a docs-only PR gets none, though the label and the engine both ask for CodeRabbit', async () => {
+  const r = await live([file('docs/a.md', 20)], { labels: ['risk:high'], engine: [erec({ verify: [UNC] })] });
+  assert.equal(r.recommended, 'none', whyText(r));
+});
+
+test('EC8: with the month cap over, an engine trigger recommends no CodeRabbit', async () => {
+  const r = await live([file(HIGH_FILE, 20)], { ledger_month_files: LIVE.coderabbit.monthly_file_cap, engine: [erec({ verify: [UNC] })] });
+  assert.equal(r.recommended, 'none', whyText(r));
+  assert.match(whyText(r), /Month cap/);
+});
+
+test('EC9: an absent, null, empty or clean engine fact leaves every old result byte-identical', async () => {
+  const sets = [[file(HIGH_FILE, 20)], [file(CRIT_R3, 20)], [file('scripts/github/local-review.mjs', 20)], [file('apps/x/src/a.ts', 10)], [file('docs/a.md', 20)], [file(CRITICAL, 30)]];
+  for (const files of sets) {
+    for (const over of [{}, { labels: ['risk:high'] }]) {
+      const want = JSON.stringify(await live(files, over));
+      for (const engine of [null, [], [erec()], [erec({ verify: [{ findingId: 'f1', verdict: 'CONFIRMED' }], overallCorrectness: 'correct' })]]) {
+        assert.equal(JSON.stringify(await live(files, { ...over, engine })), want, `${files[0].filename} ${JSON.stringify(over)} engine ${JSON.stringify(engine)}`);
+      }
+    }
+  }
+});
+
+test('EC10: readEngine reads the records of one head and branch; no record gives null', async () => {
+  const { readEngine } = await load();
+  const { writeRecord } = await import('./local-review/record.mjs');
+  const stateRoot = makeTempDir('rule2-');
+  const head = 'c'.repeat(40);
+  const base = { schema: 2, head, branch: 're/x', status: 'ok', coverage: { complete: true }, findings: [], verify: [UNC], uncertainMajors: 1, overallCorrectness: null };
+  writeRecord({ ...base, runId: 'run-1' }, { stateRoot });
+  writeRecord({ ...base, runId: 'run-2', overallCorrectness: 'incorrect' }, { stateRoot });
+  writeRecord({ ...base, runId: 'run-3', head: 'd'.repeat(40) }, { stateRoot });
+  writeRecord({ ...base, runId: 'run-4', branch: 're/other' }, { stateRoot });
+  const got = readEngine({ head, branch: 're/x' }, { stateRoot });
+  assert.equal(got.length, 2);
+  assert.deepEqual(got.map((r) => r.runId).sort(), ['run-1', 'run-2']);
+  assert.equal(readEngine({ head: 'e'.repeat(40), branch: 're/x' }, { stateRoot }), null);
+  assert.equal(readEngine({ head, branch: 're/none' }, { stateRoot }), null);
+});
+
+test('EC11: readEngine never throws: a bad head, an unreadable file and a missing state folder give null or the readable records', async () => {
+  const { readEngine } = await load();
+  const stateRoot = makeTempDir('rule2-');
+  const head = 'c'.repeat(40);
+  assert.equal(readEngine({ head: 'nope', branch: 're/x' }, { stateRoot }), null);
+  assert.equal(readEngine({ head, branch: '..' }, { stateRoot }), null);
+  assert.equal(readEngine({ head, branch: 're/x' }, { stateRoot: path.join(stateRoot, 'missing') }), null);
+  const dir = path.join(stateRoot, 're-x', head);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'bad.json'), '{not json');
+  writeFileSync(path.join(dir, 'good.json'), JSON.stringify(erec({ runId: 'good', verify: [UNC] })));
+  const got = readEngine({ head, branch: 're/x' }, { stateRoot });
+  assert.deepEqual(got.map((r) => r.runId), ['good']);
+});

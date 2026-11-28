@@ -1360,3 +1360,85 @@ test('C1h (CLI): two fresh markers for the head: the highest id is saved as cons
   const older = runCli(c1Fix([marked(HEAD, 'none', { id: 95 }), marked(HEAD, 'coderabbit', { id: 80 })], consumedState(90)), ['--event', READY]);
   assert.match(older, consumedAfter('pathway=none pclass=infra', 95), 'a marker at or below the consumed id never counts, so it cannot raise the saved id');
 });
+
+// re-cr-rule2 (P5.6): engineTriggerOf(records) names why the engine record asks for CodeRabbit at HIGH and CRITICAL, or gives null.
+// It reads complete runs only (status ok, coverage.complete true) and takes the union over every run at the head.
+// How it can fail, and the row that catches it:
+//   a non-policy UNCERTAIN row gives no cause                                  -> ER1
+//   an UNCERTAIN row with unverified true (the verifier call failed) gives none -> ER2
+//   a policy-tagged UNCERTAIN row counts (D2 says it must not)                 -> ER3
+//   overallCorrectness incorrect gives no cause                                -> ER4
+//   correct, unsure, null, CONFIRMED or REFUTED rows give a cause              -> ER5
+//   an error or incomplete run counts                                          -> ER6
+//   a re-run erases the trigger of an earlier run at the head                  -> ER7
+//   no record, an empty list or a bad argument throws or gives a cause         -> ER8, ER9
+//   the helper changes its input                                               -> ER10
+const engRec = (over = {}) => ({ status: 'ok', coverage: { complete: true }, verify: [], uncertainMajors: 0, overallCorrectness: null, ...over });
+const eng = async () => (await import('./review-router.mjs')).engineTriggerOf;
+
+test('ER1: a non-policy UNCERTAIN row after the verifier gives a cause', async () => {
+  const cause = (await eng())([engRec({ verify: [{ findingId: 'f1', verdict: 'UNCERTAIN' }] })]);
+  assert.equal(typeof cause, 'string');
+  assert.match(cause, /UNCERTAIN/);
+});
+
+test('ER2: an UNCERTAIN row with unverified true (the verifier call failed) gives a cause', async () => {
+  const cause = (await eng())([engRec({ verify: [{ findingId: 'f1', verdict: 'UNCERTAIN', unverified: true }] })]);
+  assert.equal(typeof cause, 'string');
+  assert.match(cause, /UNCERTAIN/);
+});
+
+test('ER3: policy-tagged UNCERTAIN rows alone give null, though uncertainMajors counts them (D2)', async () => {
+  const rec = engRec({ uncertainMajors: 2, verify: [{ findingId: 'f1', verdict: 'UNCERTAIN', policy: true }, { findingId: 'f2', verdict: 'UNCERTAIN', policy: true }] });
+  assert.equal((await eng())([rec]), null);
+});
+
+test('ER3b: one policy row and one plain UNCERTAIN row give a cause', async () => {
+  const rec = engRec({ verify: [{ findingId: 'f1', verdict: 'UNCERTAIN', policy: true }, { findingId: 'f2', verdict: 'UNCERTAIN' }] });
+  assert.match((await eng())([rec]), /UNCERTAIN/);
+});
+
+test('ER4: overallCorrectness incorrect gives a cause', async () => {
+  const cause = (await eng())([engRec({ overallCorrectness: 'incorrect' })]);
+  assert.equal(typeof cause, 'string');
+  assert.match(cause, /incorrect/);
+});
+
+test('ER5: correct, unsure, null and CONFIRMED or REFUTED rows give null', async () => {
+  const f = await eng();
+  const rows = [{ findingId: 'f1', verdict: 'CONFIRMED' }, { findingId: 'f2', verdict: 'REFUTED', refutedAt: 'a.mjs:1' }];
+  for (const overallCorrectness of ['correct', 'unsure', null, undefined]) assert.equal(f([engRec({ overallCorrectness, verify: rows })]), null, String(overallCorrectness));
+});
+
+test('ER6: an error run and an incomplete run are ignored, also when they hold a trigger', async () => {
+  const f = await eng();
+  const trigger = { verify: [{ findingId: 'f1', verdict: 'UNCERTAIN' }], overallCorrectness: 'incorrect' };
+  assert.equal(f([engRec({ ...trigger, status: 'error' })]), null);
+  assert.equal(f([engRec({ ...trigger, coverage: { complete: false } })]), null);
+  assert.equal(f([engRec({ ...trigger, coverage: undefined })]), null);
+});
+
+test('ER7: the trigger of an older run stays when a newer run at the same head has none', async () => {
+  const older = engRec({ verify: [{ findingId: 'f1', verdict: 'UNCERTAIN' }] });
+  const newer = engRec({ verify: [{ findingId: 'f1', verdict: 'CONFIRMED' }], overallCorrectness: 'correct' });
+  assert.match((await eng())([older, newer]), /UNCERTAIN/);
+  assert.match((await eng())([newer, older]), /UNCERTAIN/);
+});
+
+test('ER8: no record, an empty list and a non-list give null', async () => {
+  const f = await eng();
+  for (const input of [undefined, null, [], {}, 'x', 7]) assert.equal(f(input), null, String(input));
+});
+
+test('ER9: bad entries (null, a number, verify that is no list, a null row) give null and never throw', async () => {
+  const f = await eng();
+  assert.equal(f([null, 5, 'x', engRec({ verify: 'UNCERTAIN' }), engRec({ verify: [null, 3, {}] })]), null);
+});
+
+test('ER10: the helper never changes its input', async () => {
+  const recs = [engRec({ verify: [{ findingId: 'f1', verdict: 'UNCERTAIN' }], overallCorrectness: 'incorrect' })];
+  const frozen = JSON.stringify(recs);
+  (function deepFreeze(o) { Object.freeze(o); for (const v of Object.values(o)) if (v && typeof v === 'object') deepFreeze(v); })(recs);
+  (await eng())(recs);
+  assert.equal(JSON.stringify(recs), frozen);
+});
