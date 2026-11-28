@@ -469,7 +469,7 @@ function capRepo({ mainCap, checkoutCap }) {
   return root;
 }
 function capQuestionText(root) {
-  const r = spawnSync(process.execPath, [path.join(HERE, 'ship-ask.mjs'), 'cap-override', '--branch', 'feat/x', '--usd', '7', '--json'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, CCV3_PAID_LEDGER: path.join(root, 'no-ledger.jsonl') } });
+  const r = spawnSync(process.execPath, [path.join(HERE, 'ship-ask.mjs'), 'cap-override', '--branch', 'feat/x', '--usd', '7', '--json'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, CCV3_PAID_LEDGER: path.join(root, 'no-ledger.jsonl'), [DECISIONS_ENV]: path.join(root, 'decisions.json') } });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   return JSON.stringify(JSON.parse(r.stdout));
 }
