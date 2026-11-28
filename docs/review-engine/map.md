@@ -1232,6 +1232,7 @@ Why: P4 spends the holdout. The CRITICAL gate needs a fresh one (bar row 7). Sec
 - Related: re-p4-ab, re-score-paired, re-retire-critical
 - Owns: `.claudedocs/review-engine-p4-winner-evidence.md` (new)
 - Do not touch: `scripts/**`, `scripts/eval/review-eval/config.json`
+- Fresh holdout start (DECIDED, Dave 2026-11-28, seat session tap): the fresh holdout is drawn only from PRs merged after 2026-11-28 (Chicago day). A PR merged on or before it may be labelled dev by `re-label-two-family`, so none of them reaches the fresh holdout.
 - Cost: on a keep, about 4 Cursor runs per fresh-holdout PR (2 arms, 2 runs each), about 32 starts in all (DECIDED, Dave, 2026-11-10; before: about 16). On a kill, about 2 runs per PR. All starts are inside the P4 scope of 120. Plus 30 shadow runs (shadow scope, 6 a day); holds the Cursor eval slot
 - Needs Dave: the paid CRITICAL sample, its owner and its budget. Dave decides them when this lane is done on the frozen version (DP1.14, 2026-11-09). DP1.2 is decided: the P4 scope of 120 and the 30 shadow runs are approved.
 

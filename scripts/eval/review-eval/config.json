@@ -5,6 +5,10 @@
     225,
     238
   ],
+  "liveDev": {
+    "mergedOnOrBefore": "2026-11-28",
+    "timezone": "America/Chicago"
+  },
   "shadowFromPr": 250,
   "shadowDays": 21,
   "cursorEvalBudget": 120,

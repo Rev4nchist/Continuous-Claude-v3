@@ -51,10 +51,34 @@ function reservePrs(cfg) {
   return new Set(list.map((r) => r.pr));
 }
 
-/** 'reserve' | 'dev' | 'holdout' for one of our own PRs. Reserve wins over holdoutExclude: a reserve PR is never replayed. */
-export function setOf(pr, cfg) {
+/** The Chicago calendar day (YYYY-MM-DD) of a merge time, or null when the time cannot be read. */
+function chicagoDay(mergedAt) {
+  if (typeof mergedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(mergedAt)) return null;
+  const t = new Date(mergedAt);
+  if (Number.isNaN(t.getTime())) return null;
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(t);
+}
+
+/** The cut day of cfg.liveDev.mergedOnOrBefore, or null when the rule is missing or not a real calendar day. */
+function liveCutDay(cfg) {
+  const day = cfg.liveDev?.mergedOnOrBefore;
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  return chicagoDay(`${day}T12:00:00Z`) === day ? day : null;
+}
+
+/**
+ * 'reserve' | 'dev' | 'holdout' for one of our own PRs. Reserve wins over holdoutExclude: a reserve PR is never replayed.
+ * live (optional, a live-sweep PR; Dave 2026-11-28): { mergedAt, holdoutPrs }. Such a PR is dev when it is merged on or before
+ * cfg.liveDev.mergedOnOrBefore (a Chicago day) and is not in holdoutPrs. Fails closed: no rule, no live argument, an unreadable
+ * merge time or a PR in holdoutPrs stays holdout.
+ */
+export function setOf(pr, cfg, live = null) {
   if (reservePrs(cfg).has(pr)) return 'reserve';
-  return (cfg.holdoutExclude ?? []).includes(pr) ? 'dev' : 'holdout';
+  if ((cfg.holdoutExclude ?? []).includes(pr)) return 'dev';
+  if (!live || (live.holdoutPrs ?? []).includes(pr)) return 'holdout';
+  const cut = liveCutDay(cfg);
+  const day = chicagoDay(live.mergedAt);
+  return cut !== null && day !== null && day <= cut ? 'dev' : 'holdout';
 }
 
 /**

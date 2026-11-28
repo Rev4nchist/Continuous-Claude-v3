@@ -18,10 +18,11 @@
 //   a reply line is read for an unknown item or an invalid word, or the second line for an item wins -> LT30
 //   a Cursor model outside the lane list, auto, or a fast variant is accepted       -> LT31
 //   the batch prompt carries a finding id (a hint of the source)                    -> LT32
+//   a live PR is judged without its merge time or the dataset PR list (cut-date rule, Dave 2026-11-28) -> LT33, LT34
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  assertDevPr, batchPrompt, buildPrompt, familiesFor, labelModelFor, labelRunsUsed, main, parseBatchAnswer, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
+  assertDevPr, batchPrompt, liveOf, buildPrompt, familiesFor, labelModelFor, labelRunsUsed, main, parseBatchAnswer, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
 } from './label-two-family.mjs';
 
 // ---------- fixtures ----------
@@ -417,4 +418,24 @@ test('LT32 batchPrompt numbers the items, holds each prompt and the reply form, 
   for (const part of ['PROMPT-ONE', 'PROMPT-TWO', 'Item 1', 'Item 2', 'real', 'noise', 'unclear']) assert.ok(p.includes(part), part);
   assert.ok(!p.includes('ZZ-SECRET-ID'));
   assert.doesNotMatch(p, FORBIDDEN);
+});
+
+// ---------- live PRs (cut-date rule) ----------
+const cfgCut = { holdoutExclude: [], reserve: [], liveDev: { mergedOnOrBefore: '2026-11-28', timezone: 'America/Chicago' } };
+
+test('LT33 the real setOf with live facts: a live PR merged before the cut passes; after the cut, in the dataset list, or with no merge time it throws (breaks if liveOf drops a fact)', () => {
+  const live = (mergedAt, holdoutPrs = []) => liveOf({ mergedAt }, { holdoutPrs });
+  assert.doesNotThrow(() => assertDevPr(9000500, cfgCut, undefined, live('2026-11-20T12:00:00Z')));
+  assert.throws(() => assertDevPr(9000500, cfgCut, undefined, live('2026-12-01T12:00:00Z')), /holdout/);
+  assert.throws(() => assertDevPr(9000500, cfgCut, undefined, live('2026-11-20T12:00:00Z', [9000500])), /holdout/);
+  assert.throws(() => assertDevPr(9000500, cfgCut, undefined, live(undefined)), /holdout/);
+});
+
+test('LT34 runLabels hands setOf the merge time of each finding and the dataset PR list (breaks if runLabels calls setOf with two arguments)', async () => {
+  const seen = [];
+  const { deps } = labelDeps();
+  deps.holdoutPrs = [9000600];
+  deps.setOf = (pr, cfg, live) => { seen.push([pr, live]); return 'dev'; };
+  await runLabels({ findings: [finding({ id: 'm1', mergedAt: '2026-11-20T12:00:00Z' })], deps });
+  assert.deepEqual(seen[0][1], { mergedAt: '2026-11-20T12:00:00Z', holdoutPrs: [9000600] });
 });

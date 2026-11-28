@@ -30,12 +30,15 @@ const fail = (msg) => new Error(`label-two-family: ${msg}`);
 
 // ---------- dev PRs only ----------
 /** Throw unless the PR is a dev PR. setOf has the semantics of dataset.setOf. The text holds the set name, never the PR id. */
-export function assertDevPr(pr, cfg, setOf = realSetOf) {
-  const set = setOf(pr, cfg);
+export function assertDevPr(pr, cfg, setOf = realSetOf, live = null) {
+  const set = setOf(pr, cfg, live);
   if (set === 'dev') return;
   if (set === 'holdout' || set === 'reserve') throw fail(`refused: the PR is in the ${set} set; only dev PRs are labelled`);
   throw fail('refused: the PR set is not dev');
 }
+
+/** The live-PR facts for setOf: the merge time of the finding's PR and the dataset PRs that stay holdout (deps.holdoutPrs). */
+export const liveOf = (finding, deps = {}) => ({ mergedAt: finding?.mergedAt, holdoutPrs: deps.holdoutPrs ?? [] });
 
 // ---------- families and prompt ----------
 /** The labellers of a finding. The engine runs on Grok 4.7, so an engine finding never goes to Grok. */
@@ -200,7 +203,7 @@ async function labelBatch(family, batch, ctx) {
  * A holdout or reserve PR is refused before any call. The cap is read before each Cursor run; at the cap the run stops and keeps its rows.
  */
 export async function runLabels({ findings, deps }) {
-  for (const f of findings) assertDevPr(f.pr, deps.cfg, deps.setOf);
+  for (const f of findings) assertDevPr(f.pr, deps.cfg, deps.setOf, liveOf(f, deps));
   if (!nonEmpty(deps.judgeVersion)) throw fail('a run needs a non-empty judgeVersion');
   const state = { written: 0, skipped: 0, cursorRuns: 0, stopped: null };
   const ctx = { deps, state, file: deps.labelFile ?? DEFAULT_LABEL_FILE };
@@ -327,7 +330,7 @@ export async function main(argv, deps = {}) {
   if (a.error) { err(`${a.error}\n${USAGE}`); return 2; }
   const findings = JSON.parse((deps.readFile ?? ((f) => readFileSync(f, 'utf8')))(a.findings));
   try {
-    for (const f of findings) assertDevPr(f.pr, deps.cfg ?? loadConfig(), deps.setOf);
+    for (const f of findings) assertDevPr(f.pr, deps.cfg ?? loadConfig(), deps.setOf, liveOf(f, deps));
     if (!a.run) { out(`${dryReport(findings).join('\n')}\n`); return 0; }
     if (env.LABEL_RUN_OK !== '1') { err('refused: a real run needs --run and LABEL_RUN_OK=1\n'); return 2; }
     const real = await (deps.realDeps ?? realDeps)(env);
