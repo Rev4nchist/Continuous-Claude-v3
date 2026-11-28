@@ -44,7 +44,7 @@ g add .
 g commit -q -m move
 
 # One path per line, sorted, from the NUL-separated output.
-listed() { bash "$script" "$@" | tr '\0' '\n' | sort; }
+listed() { bash "$script" "$@" | tr '\0' '\n' | LC_ALL=C sort; }
 
 check() {
   local name="$1" want="$2" got="$3"
