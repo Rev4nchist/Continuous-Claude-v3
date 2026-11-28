@@ -318,16 +318,41 @@ async function main() {
   // Postgres version or rewrite ever makes `prior` see the winner, this check
   // fails loudly and tells the next person the workaround may be removable --
   // rather than leaving a mysterious extra query nobody dares touch.
-  // How MANY losers are blind is timing-dependent, and measuring it taught me
-  // my own first guess was wrong: I asserted all 23 and observed 4. A racer is
-  // blind only if its snapshot was taken before the winner COMMITTED; racers
-  // that arrive later see the row and report it correctly. So the honest
-  // assertion is that the blind spot is demonstrable, not that it is universal.
-  const losers = raced.filter((r) => r.outcome === 'blocked');
-  const blindLosers = losers.filter((r) => r.row.prior_owner === null).length;
-  console.log(`      of ${losers.length} blocked racers, ${blindLosers} could not name the winner`);
+  // How MANY losers are blind in the 24-racer race above is timing-dependent: a racer is blind only if its snapshot was taken before the
+  // winner COMMITTED, and racers that arrive later see the row. On a slow runner no racer overlaps the winner, so the count was 0 and this
+  // row failed on code that had not changed (main CI after PR 783, and PR 791; `--serial-race` runs that arrival order on demand).
+  // So the blind spot is built here, not hoped for. The winner claims the file inside a transaction that stays OPEN. The loser then
+  // starts its statement: it takes its snapshot (no row yet), reaches the ON CONFLICT, and waits on the winner's uncommitted insert.
+  // We wait until Postgres says the loser waits on a lock, and only then commit the winner. The loser's `prior` CTE read the old
+  // snapshot and its conflict WHERE reads the committed row, so it is blocked and cannot name the winner. Certain, in any arrival order.
+  const winnerConn = await connect();
+  const loserConn = await connect();
+  await admin.query(
+    `INSERT INTO sessions (id, project, last_heartbeat, last_activity_at)
+     VALUES ('fxprobe-blind-win', $1, NOW(), NOW()), ('fxprobe-blind-lose', $1, NOW(), NOW())
+     ON CONFLICT (id) DO UPDATE SET last_heartbeat = NOW(), last_activity_at = NOW()`,
+    [PROJECT],
+  );
+  await winnerConn.query('BEGIN');
+  const blindWinner = await resolve(winnerConn, '/fx/blind.ts', 'fxprobe-blind-win'); // granted, not committed yet
+  const loserPending = resolve(loserConn, '/fx/blind.ts', 'fxprobe-blind-lose');
+  let loserWaits = false;
+  for (let i = 0; i < 200 && !loserWaits; i++) { // up to 10 s
+    const w = await admin.query(
+      `SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`,
+    );
+    loserWaits = w.rows[0].n >= 1;
+    if (!loserWaits) await new Promise((r) => setTimeout(r, 50));
+  }
+  await winnerConn.query('COMMIT');
+  const blindLoser = await loserPending;
+  await Promise.all([winnerConn.end().catch(() => {}), loserConn.end().catch(() => {})]);
+  console.log(`      blind pair: winner ${blindWinner.outcome}, loser ${blindLoser.outcome}, loser waited on the winner's lock: ${loserWaits}`);
+  check('5b the loser waited on the winner\'s open insert (the setup held)', loserWaits, true);
+  check('5b the winner was granted', blindWinner.outcome, 'granted');
   check('5b at least one racer proves the raw statement CANNOT name the winner',
-    blindLosers >= 1, true);
+    blindLoser.outcome === 'blocked' && blindLoser.row.prior_owner === null, true);
 
   // --- teardown ---------------------------------------------------------
   if (!process.argv.includes('--keep')) {
