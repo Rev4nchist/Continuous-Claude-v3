@@ -971,15 +971,30 @@ function stdinOf(s) {
   if (last.op === RedirOperator.WordHdoc) return { lit: last.word ? wordLit(last.word) : null };
   return { lit: null };
 }
+var walkerWatch = null;
 function runWalker(text, timeoutMs) {
+  if (timeoutMs <= 0) return Promise.resolve({ error: "pwsh timeout" });
   return new Promise((resolve4) => {
     const cp = spawn("pwsh", ["-NoProfile", "-NonInteractive", "-File", WALKER], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const pid = cp.pid;
+    if (walkerWatch && pid !== void 0) {
+      try {
+        walkerWatch(pid, "start");
+      } catch {
+      }
+    }
     let out = "";
     let done = false;
     const fin = (v) => {
       if (!done) {
         done = true;
         clearTimeout(timer);
+        if (walkerWatch && pid !== void 0) {
+          try {
+            walkerWatch(pid, "end");
+          } catch {
+          }
+        }
         resolve4(v);
       }
     };
