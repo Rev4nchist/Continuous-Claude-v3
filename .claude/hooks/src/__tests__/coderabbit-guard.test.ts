@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { execFileSync, spawnSync } from 'child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -13,9 +13,17 @@ import {
   checkRunCap,
   repoBranchKey,
   joinContinuations,
+  setReaderSeam,
 } from '../coderabbit-guard.js';
 
 const HOOK = resolve(__dirname, '../../dist/coderabbit-guard.mjs');
+
+// The real PowerShell walker (a pwsh child) has a 3000 ms default budget. On a loaded runner one start passes it and the guard fails closed
+// (CI run 46108261428, attempt 1: "the PowerShell reader timed out after 3007 ms"). This file keeps the real walker and gives it a long budget.
+// A seam that holds only this budget keeps the read memo (the budget is in the memo key), so rows read each text once.
+const PWSH_READER_BUDGET_MS = 30_000;
+beforeAll(() => setReaderSeam({ timeoutMs: PWSH_READER_BUDGET_MS }));
+afterAll(() => setReaderSeam({}));
 
 // A folder outside any git repo. The guard checks a review run against the git repo it runs in (answer-key check), and these tests are
 // about parsing and counting: they run in a folder where that check has nothing to read, so it never depends on this checkout.

@@ -1,6 +1,6 @@
 // Rows for the parser-based reader of coderabbit-guard.ts (coord-guard-shell-parser PR A commit 2, group G1).
 // The first block repeats the expectations of the old parseInvocation rows (coderabbit-guard-answer-paths.test.ts) over the new reader.
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { readCommand, invocationOf, resetReadings, quoteSpans, lexedFromReading, classifyCommand, setReaderSeam } from '../coderabbit-guard.js';
 
 vi.setConfig({ testTimeout: 60000 });
@@ -335,5 +335,49 @@ describe('readCommand: one parse per text, and a failed read is told apart from 
     expect(r.reader).toBe(true);
     expect(r.msg).toMatch(/wasm gone/);
     expect(r.ms).toBeGreaterThanOrEqual(0);
+  });
+});
+
+// A reader seam that holds only a budget (timeoutMs) keeps the memo, with the budget in the key (card coord-guard-slow-rows). Any other seam
+// key (a provider, noNested, a second key) is read every time. A read is the same promise when the memo served it.
+describe('readCommand memo under a budget-only seam', () => {
+  beforeEach(() => resetReadings());
+  afterEach(() => setReaderSeam({}));
+
+  it('a budget-only seam reads one text once: the second call is the same read', async () => {
+    setReaderSeam({ timeoutMs: 30000 });
+    const first = readCommand('git status', false);
+    expect(readCommand('git status', false)).toBe(first);
+    expect(readCommand('git status', false, { timeoutMs: 30000 })).toBe(first);
+    expect((await first).ok).toBe(true);
+  });
+
+  it('two budgets never share a memo entry, and neither shares the entry of no seam', () => {
+    const none = readCommand('git status', false);
+    const short = readCommand('git status', false, { timeoutMs: 1000 });
+    const long = readCommand('git status', false, { timeoutMs: 2000 });
+    expect(short).not.toBe(long);
+    expect(short).not.toBe(none);
+    expect(long).not.toBe(none);
+    expect(readCommand('git status', false, { timeoutMs: 1000 })).toBe(short);
+  });
+
+  it('a provider seam is read every time, also with a budget beside it', async () => {
+    let calls = 0;
+    const bashProvider = async () => { calls++; throw new Error('counted'); };
+    await readCommand('git status', false, { bashProvider });
+    await readCommand('git status', false, { bashProvider });
+    await readCommand('git status', false, { bashProvider, timeoutMs: 30000 });
+    await readCommand('git status', false, { bashProvider, timeoutMs: 30000 });
+    expect(calls).toBe(4);
+  });
+
+  it('no seam keeps its memo and gives the same result as a budget-only read', async () => {
+    const none = readCommand('git status', false);
+    expect(readCommand('git status', false)).toBe(none);
+    const budget = await readCommand('git status', false, { timeoutMs: 30000 });
+    const plain = await none;
+    expect(budget.ok).toBe(plain.ok);
+    expect(budget.result?.calls.length).toBe(plain.result?.calls.length);
   });
 });
