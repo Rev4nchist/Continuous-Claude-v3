@@ -276,6 +276,29 @@ test('HP17 a staged-only change is a changed file', () => {
   } finally { cleanup(root); }
 });
 
+// Card rename-readers-both-paths, half 2. How it can fail: `git diff --name-only` pairs a move into its new path, so a hook source moved
+// out of .claude/hooks/src is not a changed file and its fixtures are not selected. Both paths of a move are changed files (as in PR 778).
+test('HP17b a moved file lists both paths, committed or staged', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'hp-mv-'));
+  const git = (...args) => execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', ...args], { cwd: root, encoding: 'utf8' });
+  const body = Array.from({ length: 12 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n';
+  try {
+    git('init', '-q', '-b', 'main');
+    mkdirSync(path.join(root, '.claude', 'hooks', 'src'), { recursive: true });
+    writeFileSync(path.join(root, '.claude', 'hooks', 'src', 'a-guard.ts'), body);
+    writeFileSync(path.join(root, '.claude', 'hooks', 'src', 'b-guard.ts'), `${body}// b\n`);
+    git('add', '.');
+    git('commit', '-q', '-m', 'base');
+    git('checkout', '-q', '-b', 'feat/x');
+    mkdirSync(path.join(root, 'moved'), { recursive: true });
+    git('mv', '.claude/hooks/src/a-guard.ts', 'moved/a-guard.ts');
+    git('commit', '-q', '-m', 'move a');
+    git('mv', '.claude/hooks/src/b-guard.ts', 'moved/b-guard.ts'); // staged only
+    const changed = hp.changedFromGit(root, 'main');
+    for (const p of ['.claude/hooks/src/a-guard.ts', 'moved/a-guard.ts', '.claude/hooks/src/b-guard.ts', 'moved/b-guard.ts']) assert.ok(changed.includes(p), `${p} in ${JSON.stringify(changed)}`);
+  } finally { cleanup(root); }
+});
+
 test('HP18 an output with no hookEventName is not a gate or an inject result', async () => {
   assert.equal(classifyOutput('{"hookSpecificOutput":{"permissionDecision":"deny"}}'), 'other');
   assert.equal(classifyOutput('{"hookSpecificOutput":{"hookEventName":"","permissionDecision":"deny"}}'), 'other');

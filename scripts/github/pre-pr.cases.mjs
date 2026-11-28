@@ -4262,10 +4262,9 @@ test('R4: an error after a status or a heartbeat event: the review began, so the
   }
 });
 
-test('R5: an error stream that also holds a complete event, or a billed cost, is not marked and counts', async () => {
+test('R5: an error stream that also holds a complete event is not marked and counts (a billed cost is tested on the pure function in R10: usageCost only comes with a complete event)', async () => {
   const complete = '{"type":"complete","status":"review_completed","outcome":"failed","unreviewedFileCount":0}';
-  const billed = '{"type":"complete","status":"review_completed","usageCost":{"costCents":50,"method":"usage_credits"}}';
-  for (const tail of [complete, billed]) {
+  for (const tail of [complete]) {
     const { row } = await rowAfter(`${REVIEW_CONTEXT}\n${PROVIDER_ERROR}\n${tail}\n`);
     assert.notEqual(row.reviewedNothing, true, tail);
     assert.equal(PRE.countedRuns([row]), 1, tail);
@@ -4284,10 +4283,7 @@ test('R7: a timeout with no error event and no output is not marked and counts',
   assert.equal(PRE.countedRuns([row]), 1);
 });
 
-test('R8: a marked row is never a finished run and never earns a partial cap skip', () => {
-  const f = crFixture();
-  seedCounter(f, [rnRow('1'), okRow('2', MORNING)]);
-  assert.equal(finishedRuns(f.root, 'feat/x'), 1, 'only the normal row finished');
+test('R8: a marked row never earns a partial cap skip (finishedRuns needs no row here: a marked row has complete false, so no change of finishedRuns could fail this)', () => {
   const repo = makeRepo();
   const partial = { head: repo.head, partial: true, reviewed: 3, unreviewed: 1, findings: [], reviewedNothing: true };
   assert.deepEqual(PRE.partialEarnedFor(repo.dir, [partial], repo.head), { earned: 0, unreviewed: 0 });
@@ -4308,6 +4304,63 @@ test('R10: reviewedNothing on the parsed stream and the verdict: a SKIP verdict,
   assert.equal(PRE.reviewedNothing({ ...base, usageCost: { costCents: 50 } }, fail), false, 'a billed cost');
   assert.equal(PRE.reviewedNothing({ ...base, progress: undefined }, fail), false, 'a parse with no progress count is a doubt');
   assert.equal(PRE.reviewedNothing(null, fail), false);
+});
+
+// ---------- card rename-readers-both-paths, half 1: the reviewedNothing class (internal pass of PR 782, seat ruling V7.5) ----------
+// How it can fail, one test each, with the source change that makes it fail:
+//   RN11  a stream with a garbled line is marked                                 (no unparsed check, as partialRowOf has)
+//   RN12  a stream with an unknown event type is marked                          (no unknown-type check)
+//   RN13  a stream with a severity none finding is marked                        (the none finding is dropped before the progress count)
+//   RN14  a time-out or a bad exit with an error event is marked                 (exitProblem is not read)
+//   RN15  exit 1 with the stream of PR 774 is no longer marked                   (the exit check is too strict: control)
+//   RN16  a marked row that is also gateFailed takes a marked slot and leaves the day slot free (bound is 2 plus one per day)
+
+test('RN11: the stream of PR 774 plus one line that is not JSON: the line may have been a finding, so the row is not marked and counts', async () => {
+  const { row } = await rowAfter(`${PROVIDER_ONLY}this line is not json\n`);
+  assert.notEqual(row.reviewedNothing, true, JSON.stringify(row));
+  assert.equal(PRE.countedRuns([row]), 1);
+});
+
+test('RN12: the stream of PR 774 plus an event of an unknown type: not marked and counts', async () => {
+  const { row } = await rowAfter(`${REVIEW_CONTEXT}\n{"type":"mystery_event","x":1}\n${PROVIDER_ERROR}\n`);
+  assert.notEqual(row.reviewedNothing, true, JSON.stringify(row));
+  assert.equal(PRE.countedRuns([row]), 1);
+});
+
+test('RN13: a finding event of severity none is progress: the review began, so the row is not marked and counts', async () => {
+  const none = '{"type":"finding","severity":"none","fileName":"a.mjs","startLine":1,"endLine":1,"title":"t"}';
+  assert.ok(parseAgentStream(`${REVIEW_CONTEXT}\n${none}\n${PROVIDER_ERROR}\n`).progress >= 1, 'parseAgentStream counts it as progress');
+  const { row } = await rowAfter(`${REVIEW_CONTEXT}\n${none}\n${PROVIDER_ERROR}\n`);
+  assert.notEqual(row.reviewedNothing, true, JSON.stringify(row));
+  assert.equal(PRE.countedRuns([row]), 1);
+});
+
+test('RN14: an error event and then a time-out or an exit other than 1: the run did not stop on the error alone, so it is not marked and counts', async () => {
+  const { row } = await rowAfter(PROVIDER_ONLY, { status: null, timedOut: true });
+  assert.notEqual(row.reviewedNothing, true, JSON.stringify(row));
+  assert.equal(PRE.countedRuns([row]), 1);
+  const base = parseAgentStream(PROVIDER_ONLY);
+  const fail = { status: 'FAIL' };
+  for (const problem of ['timed out after 30 min', 'exit 2', 'exit 137', 'spawn error: ENOENT']) {
+    assert.equal(PRE.reviewedNothing(base, fail, problem), false, problem);
+  }
+});
+
+test('RN15: the stream of PR 774 with no exit problem, or with exit 1 (the real CLI exit), stays marked', () => {
+  const base = parseAgentStream(PROVIDER_ONLY);
+  const fail = { status: 'FAIL' };
+  assert.equal(PRE.reviewedNothing(base, fail, null), true);
+  assert.equal(PRE.reviewedNothing(base, fail, undefined), true);
+  assert.equal(PRE.reviewedNothing(base, fail, 'exit 1'), true);
+});
+
+test('RN16: a row that is both marked and gateFailed takes the day path first, and still counts against the limit of two marked rows', () => {
+  const both = (c) => rnRow(c, MORNING, { gateFailed: true });
+  const plainGateFailed = { head: hexOf('3'), at: MORNING, outcome: 'failed', complete: false, newCode: true, gateFailed: true };
+  // Old code: both marked rows take the marked path and the plain row takes the day path: 0 slots. A marked row now takes the day path first.
+  assert.equal(PRE.countedRuns([both('1'), both('2'), plainGateFailed]), 1, 'the day slot is used by the first marked row, so the plain row counts');
+  assert.equal(PRE.countedRuns([both('1'), both('2'), both('4')]), 1, 'a third marked row is over the limit of two and counts');
+  assert.equal(PRE.countedRuns([both('1'), both('2'), plainGateFailed, both('4')]), 2, 'the bound is two marked rows in all, whatever path they take');
 });
 
 // ---------- card prflow-prepr-speed: the review runs beside the test gates ----------
