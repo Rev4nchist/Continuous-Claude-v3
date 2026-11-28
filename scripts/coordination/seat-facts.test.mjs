@@ -540,3 +540,101 @@ test('E10: the file header says a digest catches drift and typing errors, not fo
   assert.ok(existsSync(SCRIPT), 'seat-facts.mjs exists');
   assert.match(readFileSync(SCRIPT, 'utf8').slice(0, 4000), /drift and typing errors, not forgery/i);
 });
+
+// ---------- seat read notes 16:26 CST: one next commit per go row, and a direct go-kept row needs its anchor ----------
+
+test('T7h: one next-commit keep per go row: a second next commit on top of a kept one is NO GO', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G, ['--next-files', 'card.mjs', '--next-max-lines', '50']);
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\n`);
+  const N1 = commit(repo.dir, 'first next');
+  const first = checkGo(e, N1);
+  assert.equal(first.status, 0, first.out);
+  assert.match(first.out, /GO KEPT next-commit/);
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\ntwo\n`);
+  const N2 = commit(repo.dir, 'second next');
+  const r = checkGo(e, N2);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /NO GO/);
+  assert.match(r.out, /the go row allows one next commit/);
+  assert.equal(e.rowsOf('go-kept').filter((x) => x.row.head === N2).length, 0, 'no row for the second commit');
+  assert.equal(e.rowsOf('go-kept').length, 1, 'only the first next commit is kept');
+});
+
+test('T7i: a merge of main on top of the kept next commit is kept, and a next commit after that merge is still NO GO', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G, ['--next-files', 'card.mjs', '--next-max-lines', '50']);
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\n`);
+  const N1 = commit(repo.dir, 'first next');
+  assert.equal(checkGo(e, N1).status, 0);
+  repo.mainStep(); const H = repo.mergeMain();
+  const merged = checkGo(e, H);
+  assert.equal(merged.status, 0, merged.out);
+  assert.match(merged.out, /GO KEPT v7\.10/);
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\ntwo\n`);
+  const N3 = commit(repo.dir, 'next after the merge');
+  const r = checkGo(e, N3);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /the go row allows one next commit/);
+});
+
+test('T7j: a new go row (the seat names another next commit) starts a new allowance', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G, ['--next-files', 'card.mjs', '--next-max-lines', '50']);
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\n`);
+  const N1 = commit(repo.dir, 'first next');
+  assert.equal(checkGo(e, N1).status, 0);
+  assert.equal(go(e, N1, ['--next-files', 'card.mjs', '--next-max-lines', '50']).status, 0, 'the seat records a new GO at the kept head');
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\ntwo\n`);
+  const N2 = commit(repo.dir, 'second next, after a new GO');
+  const r = checkGo(e, N2);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /GO KEPT next-commit/);
+});
+
+test('T5b: a direct go-kept row needs its anchor: with the go row edited, check-go on the kept head is NO GO', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep(); const H1 = repo.mergeMain();
+  assert.equal(checkGo(e, H1).status, 0);
+  const goName = e.rowsOf('go')[0].name;
+  const file = path.join(e.store, goName);
+  const row = JSON.parse(readFileSync(file, 'utf8'));
+  row.files = ['changed.mjs'];
+  writeFileSync(file, `${JSON.stringify(row, null, 2)}\n`);
+  const r = checkGo(e, H1);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /NO GO/);
+  assert.match(r.out, /anchor/i);
+});
+
+test('T5c: a direct go-kept row whose anchor is missing, or belongs to another lane, is NO GO', async () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  const goName = e.rowsOf('go')[0].name;
+  const X = repo.edit('card.mjs', 11, 'x-head');
+  const Y = repo.edit('card.mjs', 12, 'y-head');
+  const mod = await import(`${pathToFileURL(SCRIPT).href}?t5c`);
+  const saved = { ...process.env };
+  Object.assign(process.env, { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: e.store });
+  try {
+    const base = { kind: 'go-kept', head: X, files: ['card.mjs'], result: 'PASS', writer: 'w' };
+    mod.writeRow({ ...base, lane: LANE, facts: { via: 'v7.10', previous: repo.G, anchor: 'no-such-row.json' } });
+    mod.writeRow({ ...base, lane: 'coord-other-lane', head: Y, facts: { via: 'v7.10', previous: repo.G, anchor: goName } });
+  } finally {
+    for (const k of ['SEAT_FACTS_ALLOW_ENV', 'SEAT_FACTS_DIR']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+  const missing = checkGo(e, X);
+  assert.equal(missing.status, 1, missing.out);
+  assert.match(missing.out, /NO GO/);
+  assert.match(missing.out, /anchor/i);
+  const crossLane = checkGo(e, Y, 'coord-other-lane');
+  assert.equal(crossLane.status, 1, crossLane.out);
+  assert.match(crossLane.out, /anchor/i);
+});
+
+test('E11: the header says the store is cooperative and that writeRow does not test the holder', () => {
+  const head = readFileSync(SCRIPT, 'utf8').slice(0, 5000);
+  assert.match(head, /cooperative/i);
+  assert.match(head, /writeRow[^.]*does not test the holder/i);
+});
