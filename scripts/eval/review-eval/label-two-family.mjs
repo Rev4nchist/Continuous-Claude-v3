@@ -18,13 +18,13 @@ export const LABEL_CAP = 20; // Cursor runs of this lane. The other 20 stay for 
 export const BATCH_SIZE = 10;
 export const FAMILIES = Object.freeze(['opus', 'grok-4.7', 'composer-2.5']);
 export const VERDICTS = Object.freeze(['real', 'noise', 'unclear']);
-export const LABEL_VERSION = 'two-family-v1';
+export const LABEL_VERSION = 'two-family-v2'; // v1: a 20-line file slice (50 percent unclear). v2: the PR diff hunk of the finding plus 30 lines around it.
 /** The Cursor models of this lane. Never auto, never a fast variant. */
 // The Cursor CLI model ids (read from cursor-agent --list-models, 2026-11-28): there is no bare grok-4.7 id; the lane uses grok-4.7-high, as the review lane does.
 const LABEL_MODELS = Object.freeze({ 'grok-4.7': 'grok-4.7-high', 'composer-2.5': 'composer-2.5' });
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_LABEL_FILE = path.join(HERE, 'label-two-family.labels.jsonl');
-const MAX_HUNK = 2000;
+const MAX_HUNK = 8000;
 const MAX_PROMPT = 28_000; // a Windows command line holds about 32,000 characters
 
 const fail = (msg) => new Error(`label-two-family: ${msg}`);
@@ -135,8 +135,10 @@ function figures(ids, labelsOf) {
 }
 
 /** { n, agreement, kappa, engine: { n, agreement, kappa } }. Only findings with an opus label and a second label count. */
-export function report(rows) {
-  const labelsOf = byFinding(rows);
+export function report(rows, { judgeVersion } = {}) {
+  const versions = [...new Set(rows.map((r) => r.judgeVersion))];
+  if (judgeVersion === undefined && versions.length > 1) throw fail(`rows hold ${versions.length} judgeVersions: name the one to score`); // never mix two versions in one score
+  const labelsOf = byFinding(judgeVersion === undefined ? rows : rows.filter((r) => r.judgeVersion === judgeVersion));
   const two = Object.keys(labelsOf).filter((id) => labelsOf[id].opus && (labelsOf[id]['grok-4.7'] || labelsOf[id]['composer-2.5']));
   const engine = two.filter((id) => labelsOf[id]['composer-2.5']);
   return { ...figures(two, labelsOf), engine: figures(engine, labelsOf) };

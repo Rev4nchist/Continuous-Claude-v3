@@ -18,6 +18,7 @@
 //   a reply line is read for an unknown item or an invalid word, or the second line for an item wins -> LT30
 //   a Cursor model outside the lane list, auto, or a fast variant is accepted       -> LT31
 //   the batch prompt carries a finding id (a hint of the source)                    -> LT32
+//   a score mixes two judgeVersions, or the prompt clips the hunk too short            -> LT37, LT38
 //   a live PR is judged without its merge time or the dataset PR list (cut-date rule, Dave 2026-11-28) -> LT33, LT34
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -453,4 +454,18 @@ test('LT35 LT36 a real run needs the dataset PR list; a PR in the dataset file i
   bad.deps.readFile = (f) => (f === 'ds.json' ? '{"nope":1}' : JSON.stringify([finding({ id: 'c1' })]));
   assert.equal(await main(['--findings', 'f.json', '--dataset', 'ds.json'], bad.deps), 2);
   assert.ok(idle(bad));
+});
+
+test('LT37 report never mixes two judgeVersions: with two in the rows it throws until one is named, then it counts only that version (breaks if a v1 row enters a v2 score)', () => {
+  const pair = (id, version, v2 = 'real') => [row({ findingId: id, by: 'opus', verdict: 'real', judgeVersion: version }), row({ findingId: id, by: 'grok-4.7', verdict: v2, judgeVersion: version })];
+  const rows = [...pair('a', 'jv-1'), ...pair('b', 'jv-2'), ...pair('c', 'jv-2')];
+  assert.throws(() => report(rows), /judgeVersions/);
+  assert.equal(report(rows, { judgeVersion: 'jv-2' }).n, 2);
+  assert.equal(report(rows, { judgeVersion: 'jv-1' }).n, 1);
+  assert.equal(report(pair('a', 'jv-1')).n, 1, 'one version in the rows needs no name');
+});
+
+test('LT38 the prompt keeps a hunk of 6000 characters whole (breaks if the clip goes back to 2000)', () => {
+  const hunk = 'x'.repeat(6000);
+  assert.ok(buildPrompt(finding({ id: 'h', hunk })).includes(hunk));
 });
