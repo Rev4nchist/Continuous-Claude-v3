@@ -4300,6 +4300,16 @@ test('R9: at most two marked rows per counter file are free: three count 1, four
   assert.equal(PRE.countedRuns([rnRow('1'), rnRow('2'), rnRow('3', MORNING, { newCode: false })]), 0, 'a row with no new code is no run at all');
 });
 
+test('R10: reviewedNothing on the parsed stream and the verdict: a SKIP verdict, a cost and a missing field all give false', () => {
+  const base = parseAgentStream(PROVIDER_ONLY);
+  const fail = { status: 'FAIL' };
+  assert.equal(PRE.reviewedNothing(base, fail), true, 'the control: the stream of PR 774 with a FAIL verdict');
+  assert.equal(PRE.reviewedNothing(base, { status: 'SKIP' }), false, 'a SKIP verdict (docs-only, no changes) is not a failed run');
+  assert.equal(PRE.reviewedNothing({ ...base, usageCost: { costCents: 50 } }, fail), false, 'a billed cost');
+  assert.equal(PRE.reviewedNothing({ ...base, progress: undefined }, fail), false, 'a parse with no progress count is a doubt');
+  assert.equal(PRE.reviewedNothing(null, fail), false);
+});
+
 // ---------- card prflow-prepr-speed: the review runs beside the test gates ----------
 // A test gate is a blocking spawnSync: while it runs, the event loop of pre-pr does not run. The review child must not need the loop.
 // The review call (fileStdio: true) gives the child a FILE for stdout and one for stderr, so nobody has to read a pipe. The usage call keeps pipes.
