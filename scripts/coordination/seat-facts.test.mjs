@@ -293,13 +293,13 @@ test('T7d: two commits after the go head exit 1 with the cause', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
   go(e, repo.G, ['--next-files', 'card.mjs', '--next-max-lines', '50']);
   write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\n`);
-  commit(repo.dir, 'first');
+  const first = commit(repo.dir, 'first');
   write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\ntwo\n`);
   const second = commit(repo.dir, 'second');
   const r = checkGo(e, second);
   assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /one commit/i);
-  assert.deepEqual(e.rowsOf('go-kept'), []);
+  assert.match(r.out, /allows one next commit/i);
+  assert.deepEqual(e.rowsOf('go-kept').map((x) => x.row.head), [first], 'the first commit is kept, the second is not');
 });
 
 test('T7e: a go row with no next files keeps no next commit (the default)', () => {
@@ -534,6 +534,7 @@ test('E9: a go row at a head that is not an ancestor of the checked head keeps n
   const r = checkGo(e, X);
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /NO GO/);
+  assert.match(r.out, /no go row of/i, 'the cause says no row is on the line of the head');
 });
 
 test('E10: the file header says a digest catches drift and typing errors, not forgery', () => {
@@ -637,4 +638,269 @@ test('E11: the header says the store is cooperative and that writeRow does not t
   const head = readFileSync(SCRIPT, 'utf8').slice(0, 5000);
   assert.match(head, /cooperative/i);
   assert.match(head, /writeRow[^.]*does not test the holder/i);
+});
+
+// ---------- critic pass on daf62411, seat ruling 16:35 CST: items 1 to 4 ----------
+
+/** A repo whose go head P holds a control-plane file scripts/github/pre-pr.mjs. */
+function repoWithControlFile() {
+  const repo = makeRepo();
+  write(repo.dir, 'scripts/github/pre-pr.mjs', lines(5, 'p'));
+  const P = commit(repo.dir, 'control file');
+  return { repo, P };
+}
+
+/** Writes a row through the exported writeRow in this process (store and seams set only for the call). */
+async function writeRowHere(e, row, tag) {
+  const mod = await import(`${pathToFileURL(SCRIPT).href}?${tag}`);
+  const saved = { ...process.env };
+  Object.assign(process.env, { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: e.store });
+  try { return mod.writeRow(row); } finally {
+    for (const k of ['SEAT_FACTS_ALLOW_ENV', 'SEAT_FACTS_DIR']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+}
+
+test('C1: a rename of a control-plane file to a named next file is NO GO (renames are not detected)', () => {
+  const { repo, P } = repoWithControlFile(); const e = makeEnv(repo);
+  assert.equal(go(e, P, ['--next-files', 'renamed.mjs', '--next-max-lines', '50']).status, 0);
+  git(repo.dir, 'mv', 'scripts/github/pre-pr.mjs', 'renamed.mjs');
+  const N = commit(repo.dir, 'rename a control-plane file');
+  const r = checkGo(e, N);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /control-plane|critical/i);
+  assert.match(r.out, /pre-pr\.mjs/);
+  assert.deepEqual(e.rowsOf('go-kept'), []);
+});
+
+test('C2a: a late go-kept row at an older head never overrides a re-GO', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G, ['--next-files', 'card.mjs', '--next-max-lines', '50']);
+  repo.mainStep(); const H1 = repo.mergeMain();
+  repo.mainStep(); const H2 = repo.mergeMain();
+  assert.equal(go(e, H2).status, 0, 're-GO at H2 with no next files');
+  assert.equal(checkGo(e, H1).status, 0, 'a late check of the older head writes the newest row');
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\n`);
+  const N = commit(repo.dir, 'next after the re-GO');
+  const r = checkGo(e, N);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /no next files/i);
+});
+
+test('C2b: a go row that sits only on a second parent does not block the valid row on the first-parent line', async () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  const M = repo.mainStep();
+  assert.equal(go(e, M).status, 0, 'a go row at a fork/main commit (newest name)');
+  const H = repo.mergeMain();
+  const r = checkGo(e, H);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /GO KEPT v7\.10/);
+  assert.equal(e.rowsOf('go-kept')[0].row.facts.previous, repo.G);
+});
+
+test('C2c: a row whose head is not in this checkout (lost by gc) does not stop the lane', async () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  await writeRowHere(e, { kind: 'go', lane: LANE, head: 'e'.repeat(40), files: ['card.mjs'], result: 'PASS', facts: {}, writer: 'w' }, 'c2c');
+  repo.mainStep(); const H1 = repo.mergeMain();
+  const r = checkGo(e, H1);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /GO KEPT v7\.10/);
+});
+
+test('C3: the answer does not depend on the order of the checks: GO, next commit, merge, checked on the merge alone', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G, ['--next-files', 'card.mjs', '--next-max-lines', '50']);
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\n`);
+  const N = commit(repo.dir, 'next');
+  repo.mainStep(); const H = repo.mergeMain();
+  const r = checkGo(e, H);
+  assert.equal(r.status, 0, r.out);
+  const vias = e.rowsOf('go-kept').map((x) => `${x.row.head === N ? 'N' : 'H'}:${x.row.facts.via}`).sort();
+  assert.deepEqual(vias, ['H:v7.10', 'N:next-commit']);
+  assert.equal(checkGo(e, N).status, 0);
+});
+
+test('C3b: two next commits checked together keep the first and refuse the second, in either order of checks', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G, ['--next-files', 'card.mjs', '--next-max-lines', '50']);
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\n`);
+  const N1 = commit(repo.dir, 'first');
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}one\ntwo\n`);
+  const N2 = commit(repo.dir, 'second');
+  const r = checkGo(e, N2);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /allows one next commit/);
+  assert.deepEqual(e.rowsOf('go-kept').map((x) => x.row.head), [N1], 'the first one is kept, the second is not');
+  assert.equal(checkGo(e, N1).status, 0);
+});
+
+test('C4a: a merge after a kept next commit on a file outside --files is kept (v710 gets files plus next files)', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G, ['--next-files', 'extra.mjs', '--next-max-lines', '50']);
+  write(repo.dir, 'extra.mjs', lines(3, 'x'));
+  const N = commit(repo.dir, 'add the next file');
+  assert.equal(checkGo(e, N).status, 0);
+  repo.mainStep(); const H = repo.mergeMain();
+  const r = checkGo(e, H);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /GO KEPT v7\.10/);
+});
+
+test('C4b: a git error inside v710Check (no fork/main ref) exits 2, not NO GO', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep(); const H = repo.mergeMain();
+  git(repo.dir, 'update-ref', '-d', 'refs/remotes/fork/main');
+  const r = checkGo(e, H);
+  assert.equal(r.status, 2, r.out);
+  assert.deepEqual(e.rowsOf('go-kept'), []);
+});
+
+test('C4c: a row whose facts hold an undefined value still verifies (the digest is of the stored JSON)', async () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const { name } = await writeRowHere(e, { kind: 'probe', lane: 'x', head: 'a'.repeat(40), files: [], result: 'PASS', facts: { gone: undefined, kept: 1 }, writer: 'w' }, 'c4c');
+  assert.equal(e.run(['verify']).status, 0, e.run(['verify']).out);
+  assert.deepEqual(e.readRow(name).facts, { kept: 1 });
+});
+
+test('C4d: a failed rename leaves no temp file and throws', async () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  mkdirSync(e.store, { recursive: true });
+  const mod = await import(`${pathToFileURL(SCRIPT).href}?c4d`);
+  const saved = { ...process.env };
+  Object.assign(process.env, { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: e.store });
+  try {
+    let calls = 0;
+    const renameFn = () => { calls += 1; throw new Error('EPERM simulated'); };
+    assert.throws(() => mod.writeRow({ kind: 'probe', lane: 'x', head: 'a'.repeat(40), files: [], result: 'PASS', facts: {}, writer: 'w' }, { renameFn }), /EPERM simulated/);
+    assert.ok(calls > 1, 'the rename is tried more than once');
+  } finally {
+    for (const k of ['SEAT_FACTS_ALLOW_ENV', 'SEAT_FACTS_DIR']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+  assert.deepEqual(readdirSync(e.store), [], 'no temp file is left');
+});
+
+test('C4e: a next commit never covers review-router.config.json, seat-facts.mjs or v710-check.mjs; the go verb needs the flag for them', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  for (const f of ['scripts/coordination/seat-facts.mjs', 'scripts/coordination/v710-check.mjs', 'review-router.config.json']) {
+    const refused = go(e, repo.G, ['--next-files', f, '--next-max-lines', '5']);
+    assert.equal(refused.status, 3, `${f}: ${refused.out}`);
+  }
+  assert.deepEqual(e.rows(), []);
+  assert.equal(go(e, repo.G, ['--next-files', 'scripts/coordination/seat-facts.mjs', '--next-max-lines', '50', '--allow-control-plane']).status, 0);
+  write(repo.dir, 'scripts/coordination/seat-facts.mjs', 'changed\n');
+  const N = commit(repo.dir, 'touch seat-facts');
+  const r = checkGo(e, N);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /seat-facts\.mjs/);
+  assert.deepEqual(e.rowsOf('go-kept'), []);
+});
+
+test('C4f: a control-plane file that is only in matrix.control_plane (not in checkpoint.critical) is refused as a next file', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const r = go(e, repo.G, ['--next-files', 'scripts/github/pr-checkpoint.mjs', '--next-max-lines', '5']);
+  assert.equal(r.status, 3, r.out);
+});
+
+test('C4g: an unknown head is NO GO with the cause from the exported checkGo (the CLI exits 2 before it)', async () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  const mod = await import(`${pathToFileURL(SCRIPT).href}?c4g`);
+  const saved = { ...process.env };
+  Object.assign(process.env, { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: e.store });
+  try {
+    const r = mod.checkGo({ lane: LANE, head: 'f'.repeat(40), cwd: repo.dir, env: process.env });
+    assert.equal(r.exitCode, 1);
+    assert.match(r.lines.join('\n'), /not a commit in this checkout/);
+  } finally {
+    for (const k of ['SEAT_FACTS_ALLOW_ENV', 'SEAT_FACTS_DIR']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+});
+
+// ---------- aegis pass on daf62411 / 9188473b, added to the same ruling ----------
+
+test('A1: a next-commit allowance used on another branch does not count on this one (the used row must be on the head\'s first-parent line)', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G, ['--next-files', 'card.mjs', '--next-max-lines', '50']);
+  git(repo.dir, 'checkout', '-q', '-b', 'alt', repo.G);
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}alt\n`);
+  const alt = commit(repo.dir, 'alt next');
+  assert.equal(checkGo(e, alt).status, 0, 'kept on the alt branch');
+  git(repo.dir, 'checkout', '-q', 'work');
+  write(repo.dir, 'card.mjs', `${lines(10, 'c')}work\n`);
+  const work = commit(repo.dir, 'work next');
+  const r = checkGo(e, work);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /GO KEPT next-commit/);
+});
+
+test('A2: git diff.relative true and a check-go run from a subfolder do not hide an edit of a control-plane file', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  write(repo.dir, 'sub/card.mjs', lines(5, 's'));
+  const P = commit(repo.dir, 'sub file');
+  assert.equal(go(e, P, ['--next-files', 'sub/card.mjs', '--next-max-lines', '50']).status, 0);
+  write(repo.dir, 'scripts/github/pre-pr.mjs', lines(3, 'p'));
+  const N = commit(repo.dir, 'edit a control file');
+  git(repo.dir, 'config', 'diff.relative', 'true');
+  const sub = path.join(repo.dir, 'sub');
+  const r = spawnSync(process.execPath, [SCRIPT, 'check-go', '--lane', LANE, '--head', N], { cwd: sub, encoding: 'utf8', env: e.env() });
+  assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+  assert.match(`${r.stdout}${r.stderr}`, /pre-pr\.mjs/);
+});
+
+test('A3: the control-plane match ignores letter case and backslashes in --next-files', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  for (const f of ['.claude/hooks/src/Foo-Guard.ts', 'Scripts/Github/Pre-PR.mjs', '.claude\\hooks\\src\\x-guard.ts']) {
+    assert.equal(go(e, repo.G, ['--next-files', f, '--next-max-lines', '5']).status, 3, f);
+  }
+  assert.deepEqual(e.rows(), []);
+});
+
+test('A4: one deeply nested row is reported by verify as bad (exit 1, named), and read and check-go still work', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  const deep = '['.repeat(20000) + ']'.repeat(20000);
+  writeFileSync(path.join(e.store, '0000-deep.json'), `{"schema":1,"kind":"x","lane":"x","head":"${'a'.repeat(40)}","files":[],"result":"PASS","facts":{"d":${deep}},"writer":"w","at":"2026-11-28T00:00:00.000Z","script":"seat-facts.mjs","digest":"${'0'.repeat(64)}"}`);
+  const v = e.run(['verify']);
+  assert.equal(v.status, 1, v.out.slice(0, 300));
+  assert.match(v.out, /0000-deep\.json/);
+  assert.equal(e.run(['read', '--json']).status, 0);
+  assert.equal(checkGo(e, repo.G).status, 0);
+});
+
+test('A5: a --files or --next-files value that starts with a colon (git pathspec magic) is refused with exit 2', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  assert.equal(e.run(['go', '--lane', LANE, '--head', repo.G, '--files', ':(exclude)card.mjs,card.test.mjs']).status, 2);
+  assert.equal(e.run(['go', '--lane', LANE, '--head', repo.G, '--files', FILES, '--next-files', ':/card.mjs', '--next-max-lines', '5']).status, 2);
+  assert.deepEqual(e.rows(), []);
+});
+
+test('A6: read and check-go print no terminal control characters from a row', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  const file = path.join(e.store, e.rows()[0]);
+  const row = JSON.parse(readFileSync(file, 'utf8'));
+  row.writer = 'evil\u001b[31mred\u0007';
+  delete row.digest;
+  // recompute the digest with the real module so the row passes verify
+  return import(`${pathToFileURL(SCRIPT).href}?a6`).then((mod) => {
+    const saved = { ...process.env };
+    Object.assign(process.env, { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: e.store });
+    try { mod.writeRow({ kind: 'go', lane: LANE, head: repo.G, files: row.files, result: 'PASS', facts: row.facts, writer: row.writer }); } finally {
+      for (const k of ['SEAT_FACTS_ALLOW_ENV', 'SEAT_FACTS_DIR']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    }
+    const r = e.run(['read']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(!/[\u0000-\u0008\u000b-\u001f\u007f]/.test(r.stdout), 'no control character in the read output');
+    assert.match(r.stdout, /evil/);
+  });
+});
+
+test('A7: a go-kept row records the fork/main sha it was checked against', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  go(e, repo.G);
+  repo.mainStep(); const H = repo.mergeMain();
+  assert.equal(checkGo(e, H).status, 0);
+  assert.equal(e.rowsOf('go-kept')[0].row.facts.forkMain, git(repo.dir, 'rev-parse', 'refs/remotes/fork/main'));
 });
