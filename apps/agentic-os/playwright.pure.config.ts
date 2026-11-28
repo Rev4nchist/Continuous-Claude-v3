@@ -48,6 +48,8 @@ export default defineConfig({
     'seat-limits.spec.ts',
     // card agentic-os-redesign, PR 2: the words of the Seat page
     'seat-words.spec.ts',
+    // card aos-tracker, step aos-tracker-a: the project rule, the plain line and the state words of a Work card
+    'work-cards.spec.ts',
     // card agentic-os-redesign, carried CLI findings: a cancelled run drops its scratch database; a refusing run keeps the saved log
     'harness-cancel.spec.ts',
   ],
