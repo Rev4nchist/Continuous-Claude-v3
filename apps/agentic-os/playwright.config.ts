@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 import { defineConfig } from '@playwright/test';
+
+import { assertScratchDatabase } from './e2e/db-guard';
 
 /**
  * READ-ONLY smoke check for Agentic OS. See e2e/smoke.spec.ts.
@@ -19,19 +20,14 @@ import { defineConfig } from '@playwright/test';
  * @playwright/test comes from the repo root package.json, not from this app. Run
  * `npm ci` at the repo root before `npm run e2e`.
  *
- * The app needs AGENTIC_OS_DATABASE_URL (the SELECT-only agentic_os_app role). Next
- * reads it from apps/agentic-os/.env.local, or from the environment. Fail here with a
- * clear message instead of page failures that all say "500".
+ * The app needs AGENTIC_OS_DATABASE_URL, and for a test run it must name a SCRATCH
+ * database on this machine. The url comes from the process environment only: this config
+ * never falls back to apps/agentic-os/.env.local, which holds the LIVE url (card
+ * agentic-os-redesign, phase A). The harness e2e/harness/run-scratch.mjs makes the
+ * scratch database and passes its url; `npm run e2e` runs it. A run with no scratch url
+ * fails here, before the dev server starts, with a message that says why.
  */
-const appDir = dirname(fileURLToPath(import.meta.url));
-
-if (!process.env.AGENTIC_OS_DATABASE_URL && !existsSync(join(appDir, '.env.local'))) {
-  throw new Error(
-    'AGENTIC_OS_DATABASE_URL is not set and apps/agentic-os/.env.local does not exist.\n' +
-      'Create .env.local (see scripts/seed-projects.mjs and drizzle.config.ts for the roles) ' +
-      'or export the variable. The e2e check needs the SELECT-only agentic_os_app URL.',
-  );
-}
+assertScratchDatabase(process.env);
 
 const PORT = 3011;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -98,6 +94,10 @@ export default defineConfig({
   webServer: {
     command: `npx next dev --port ${PORT} --hostname 127.0.0.1`,
     env: {
+      // Set here, so Next never fills them from apps/agentic-os/.env.local (@next/env sets a key from a file only when the
+      // key is undefined in the initial process.env; an empty string is defined). The indexer role has no use in a test run.
+      AGENTIC_OS_DATABASE_URL: process.env.AGENTIC_OS_DATABASE_URL ?? '',
+      AGENTIC_OS_INDEXER_DATABASE_URL: '',
       AGENTIC_OS_DIST_DIR: '.next-e2e',
       AGENTIC_OS_STATE_DIR: E2E_STATE_DIR,
       AGENTIC_OS_IDENTITY_DIR: E2E_IDENTITY_DIR,

@@ -1,0 +1,230 @@
+#!/usr/bin/env node
+/**
+ * run-scratch.mjs -- the ONE way to run the database-backed e2e specs of apps/agentic-os (card agentic-os-redesign, phase A;
+ * seat ruling 2026-11-28 08:49). `npm run e2e` runs this file.
+ *
+ *   node e2e/harness/run-scratch.mjs [--log <file>] [--timeout-ms <n>] [-- <playwright args>]
+ *
+ * Moved into the repo from .claudedocs/e2e-agentic-os-readers/harness/run-scratch.mjs (itself a slim copy of
+ * .claudedocs/e2e-prflow-pr-row/harness/run-scratch.mjs). Kept:
+ *   1. refuses to start when port 3011 is busy (it never stops a process it did not start);
+ *   2. makes a scratch database with scripts/coordination/scratch-db.mjs `create` (child process, stdout piped, never inherited);
+ *   3. asserts the url with assertScratchUrl AND assertLocalHost BEFORE any write, then seeds with plain parameterized INSERTs;
+ *   4. runs the app's Playwright (its own config, port 3011) as a child with the scratch url in that child's explicit env;
+ *   5. drops the scratch database in a finally block.
+ * Changed: every path comes from this file's own location (no worktree name), the scripts are imported from the same checkout,
+ * the artifacts go to .claude/cache/e2e/agentic-os (gitignored; AGENTIC_OS_E2E_OUT overrides), and while the run lasts it polls
+ * pg_stat_activity and prints the peak count of OTHER connections to the scratch database, by database NAME only: the proof that
+ * the server under test used the scratch database. It never prints a url, never reads a .env file and never runs a lane.mjs verb.
+ *
+ * Only the seed of e2e/readers-db.spec.ts lives here. A spec that needs another seed waits for its own card: with no seed the
+ * scratch database holds the schema and nothing else. The default spec is e2e/readers-db.spec.ts.
+ * Run it with run_in_background: a foreground call dies at 10 minutes and would skip the finally block.
+ */
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const APP = join(HERE, '..', '..');
+const ROOT = join(APP, '..', '..');
+const SCRATCH_DB = join(ROOT, 'scripts', 'coordination', 'scratch-db.mjs');
+const OUT = process.env.AGENTIC_OS_E2E_OUT || join(ROOT, '.claude', 'cache', 'e2e', 'agentic-os');
+const PORT = 3011;
+
+const argv = process.argv.slice(2);
+const dash = argv.indexOf('--');
+const own = dash < 0 ? argv : argv.slice(0, dash);
+const passthrough = dash < 0 || dash === argv.length - 1 ? ['e2e/readers-db.spec.ts'] : argv.slice(dash + 1);
+const opt = (name, fallback) => { const i = own.indexOf(name); return i >= 0 ? own[i + 1] : fallback; };
+mkdirSync(OUT, { recursive: true });
+const LOG = opt('--log', join(OUT, 'last-run.txt'));
+const TIMEOUT_MS = Number(opt('--timeout-ms', '1800000'));
+
+let secrets = [];
+const mask = (text) => secrets.reduce((t, s) => t.split(s).join('***'), String(text));
+const logStream = createWriteStream(LOG, { flags: 'w' });
+function out(text) {
+  const line = mask(text);
+  logStream.write(line.endsWith('\n') ? line : `${line}\n`);
+  process.stdout.write(line.endsWith('\n') ? line : `${line}\n`);
+}
+function registerSecrets(url) {
+  const u = new URL(url);
+  secrets = [url, u.password, decodeURIComponent(u.password), u.username && u.password ? `${u.username}:${u.password}` : ''].filter((s) => s && s.length >= 4);
+}
+const portBusy = (port) => new Promise((resolve) => {
+  const s = net.connect({ port, host: '127.0.0.1' });
+  s.once('connect', () => { s.destroy(); resolve(true); });
+  s.once('error', () => resolve(false));
+});
+function run(command, args, options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    child.stdout.on('data', (d) => { stdout += d; options.onStdout?.(String(d)); });
+    child.stderr.on('data', (d) => options.onStderr?.(String(d)));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout }));
+  });
+}
+
+// --- the seed of e2e/readers-db.spec.ts: ids are fixed names, so the spec env can name them -------------------------
+const OWNER_SID = randomUUID(); // the full owner id: the spec asserts it never reaches the snapshot
+const NOTE_CANARY = 'RD_NOTE_CANARY_7f3a';
+const LANE = {
+  lease: 'rd-lease-lane', waits: 'rd-waits-lane', start: 'rd-start-lane', parked: 'rd-parked-note-lane', reprogram: 're-program',
+  reviewWaits: 'rd-review-waits-lane', doneLease: 'rd-done-lease-lane', park: 'rd-park-lane', leaseEnd: 'rd-leaseend-lane',
+  unowned: 'rd-unowned-lane', remindFuture: 'rd-remind-future', remindAcked: 'rd-remind-acked', remindPast: 'rd-remind-past',
+};
+/** [id, state, owner?, leaseMinutesFromNow, noteText, updatedMinutesAgo, dueMinutesFromNow, remindState] */
+const ROWS = [
+  [LANE.lease, 'active', true, -20, `GOAL: x ${NOTE_CANARY}`, 30, null, null],
+  [LANE.waits, 'active', true, 60, `WAITS ON: seat GO ${NOTE_CANARY}`, 30, null, null],
+  [LANE.start, 'active', true, 60, `PRE-PR START 06:47 ${NOTE_CANARY}`, 40, null, null],
+  [LANE.parked, 'active', true, 60, `PARKED until 18:00 -- WAITS ON: seat GO ${NOTE_CANARY}`, 40, null, null],
+  [LANE.reprogram, 'active', true, 60, `WAITS ON: seat GO ${NOTE_CANARY}`, 40, null, null],
+  [LANE.reviewWaits, 'review', true, 60, `WAITS ON: seat GO ${NOTE_CANARY}`, 40, null, null],
+  [LANE.doneLease, 'done', true, -20, `GOAL: x ${NOTE_CANARY}`, 40, null, null],
+  [LANE.park, 'active', true, 360, 'GOAL: x', 1, null, null],
+  [LANE.leaseEnd, 'active', true, 40, 'GOAL: x', 1, null, null],
+  [LANE.unowned, 'ready', false, 40, 'GOAL: x', 1, null, null],
+  [LANE.remindFuture, 'ready', false, null, 'GOAL: x', 1, 24 * 60, 'scheduled'],
+  [LANE.remindAcked, 'ready', false, null, 'GOAL: x', 1, 24 * 60, 'acked'],
+  [LANE.remindPast, 'ready', false, null, 'GOAL: x', 1, -60, 'scheduled'],
+  ...Array.from({ length: 22 }, (_, i) => [`rd-rem-${String(i).padStart(2, '0')}`, 'ready', false, null, 'GOAL: x', 1, 26 * 60 + i, 'scheduled']),
+];
+
+async function seed(client) {
+  await client.query('BEGIN');
+  try {
+    for (const [id, state, owned, lease, note, updated, due, remind] of ROWS) {
+      await client.query(
+        `INSERT INTO agentic_os.lane (id, title, track, state, priority, owner_session_id, claimed_at, lease_expires_at, fence, note,
+                                      due_at, remind_state, project_key)
+         VALUES ($1, $2, 'harness', $3, 50, $4::text, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END,
+                 CASE WHEN $5::int IS NULL THEN NULL ELSE now() + ($5::int * interval '1 minute') END,
+                 CASE WHEN $4::text IS NULL THEN 0 ELSE 1 END, $6,
+                 CASE WHEN $7::int IS NULL THEN NULL ELSE now() + ($7::int * interval '1 minute') END, $8::text, 'continuous-claude')`,
+        // The park lane shows in the snapshot with its title (coord.rows): it holds made-up listed ids so the spec can prove the boundary mask.
+        [id, id === LANE.park ? `E2E scratch lane ${id} PR 4242 and 9000000123` : `E2E scratch lane ${id}`, state, owned ? OWNER_SID : null, lease, note, due, remind],
+      );
+      await client.query(`UPDATE agentic_os.lane SET updated_at = now() - ($2::int * interval '1 minute') WHERE id = $1`, [id, updated]);
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
+
+function fixtureFiles() {
+  const dir = join(tmpdir(), `agentic-os-rd-${randomUUID().slice(0, 8)}`);
+  mkdirSync(dir, { recursive: true });
+  const tasksFile = join(dir, 'tasks.json');
+  const real = JSON.parse(readFileSync(join(ROOT, 'scripts', 'scheduled', 'tasks.json'), 'utf8'));
+  real.tasks.push({ name: 'CCv3-State-Backup', script: 'x', trigger: 'daily 03:10', catchUp: 'daily 07:40', maxAgeHours: 30 });
+  writeFileSync(tasksFile, JSON.stringify(real));
+  // A fixture ROOT for the listed-id list (card agentic-os-listed-id-mask): made-up files in the shape of the real ones. The app reads
+  // AGENTIC_OS_LISTED_ID_ROOT, never the real answer-key files, in this run. No real listed id is typed here.
+  const listRoot = join(dir, 'listed-root');
+  for (const rel of ['.claudedocs', 'scripts/eval/review-eval/gold']) mkdirSync(join(listRoot, rel), { recursive: true });
+  writeFileSync(join(listRoot, '.claudedocs/2026-11-01-pr-review-dataset.json'), JSON.stringify({ prs: [{ pr: 4242 }], findings: [{ pr: 4242, comment_id: 9000000123, round: 'abcdef1234567890abcdef1234567890abcdef12' }] }));
+  writeFileSync(join(listRoot, 'scripts/eval/review-eval/config.json'), '{}');
+  writeFileSync(join(listRoot, 'scripts/eval/review-eval/gold/rows.json'), JSON.stringify([{ target: { pr: 6161 }, head: '1234abcd5678ef901234abcd5678ef90' }]));
+  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot };
+}
+
+/** Polls pg_stat_activity while the run lasts. The peak count of OTHER connections to the scratch database is the proof of which database the server used. */
+function watchConnections(client, name) {
+  const proof = { peak: 0, polls: 0 };
+  const poll = async () => {
+    try {
+      const r = await client.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()', [name]);
+      proof.polls += 1;
+      proof.peak = Math.max(proof.peak, r.rows[0].n);
+    } catch { /* a poll that fails counts as no poll */ }
+  };
+  const timer = setInterval(poll, 2000);
+  return { proof, stop: () => clearInterval(timer) };
+}
+
+async function main() {
+  const scratch = await import(pathToFileURL(SCRATCH_DB).href);
+  // The server that `create` will use is the first of CONTINUOUS_CLAUDE_DB_URL, DATABASE_URL, OPC_POSTGRES_URL, else the local default.
+  // `create` itself does not test its host, so test it here, before anything is created (CLI run 1, finding 3).
+  try {
+    scratch.assertLocalHost(scratch.scratchUrlFor('postgres'));
+  } catch (error) {
+    out(`refusing to create a scratch database: the server named by CONTINUOUS_CLAUDE_DB_URL, DATABASE_URL or OPC_POSTGRES_URL is not local (${error.message})`);
+    return 2;
+  }
+  if (await portBusy(PORT)) { out(`port ${PORT} is busy: stop. This script never stops a process it did not start.`); return 2; }
+  const playwrightCli = createRequire(import.meta.url).resolve('@playwright/test/cli');
+  let created = null;
+  let client = null;
+  let code = 1;
+  try {
+    const made = await run(process.execPath, [SCRATCH_DB, 'create', '--through', '6'], { cwd: ROOT, env: process.env, onStderr: (t) => out(t) });
+    if (made.code !== 0) throw new Error(`scratch create failed (exit ${made.code})`);
+    const { url, name } = JSON.parse(made.stdout.trim().split('\n').pop());
+    registerSecrets(url);
+    created = { url, name };
+    out(`scratch database: ${scratch.assertScratchUrl(url)} on ${scratch.assertLocalHost(url)}`);
+    const { Client } = scratch.loadPg();
+    client = new Client({ connectionString: url });
+    await client.connect();
+    await seed(client);
+    out('seeded');
+    const files = fixtureFiles();
+    const env = {
+      ...process.env,
+      AGENTIC_OS_DATABASE_URL: url, AGENTIC_OS_INDEXER_DATABASE_URL: '', NEXT_TELEMETRY_DISABLED: '1',
+      AGENTIC_OS_DECISIONS_FILE: files.decisionsFile, E2E_RD_DECISIONS_FILE: files.decisionsFile, AGENTIC_OS_TASKS_FILE: files.tasksFile,
+      E2E_RD_OWNER_SID: OWNER_SID, AGENTIC_OS_LISTED_ID_ROOT: files.listRoot,
+      E2E_RD_SNAPSHOT_FILE: join(OUT, 'snapshot.json'), E2E_RD_CORRUPT_FILE: join(OUT, 'corrupt-decisions.json'),
+      E2E_RD_LEASE_LANE: LANE.lease, E2E_RD_WAITS_LANE: LANE.waits, E2E_RD_START_LANE: LANE.start,
+      E2E_RD_PARK_LANE: LANE.park, E2E_RD_LEASEEND_LANE: LANE.leaseEnd, E2E_RD_UNOWNED_LANE: LANE.unowned,
+      E2E_RD_REMIND_FUTURE: LANE.remindFuture, E2E_RD_REMIND_ACKED: LANE.remindAcked, E2E_RD_REMIND_PAST: LANE.remindPast,
+    };
+    for (const key of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) delete env[key];
+    const args = [playwrightCli, 'test', `--global-timeout=${TIMEOUT_MS}`, ...passthrough];
+    out(`playwright: ${args.slice(1).join(' ')}`);
+    const watch = watchConnections(client, name);
+    const result = await run(process.execPath, args, { cwd: APP, env, onStdout: out, onStderr: out });
+    watch.stop();
+    out(`playwright exit code: ${result.code}`);
+    out(`database used by the server under test: ${name} (peak ${watch.proof.peak} other connections in ${watch.proof.polls} polls; a peak of 0 means the proof failed)`);
+    code = result.code ?? 1;
+  } catch (error) {
+    out(`FAILED: ${error.message}`);
+    code = 1;
+  } finally {
+    if (client) await client.end().catch(() => {});
+    if (created) {
+      try {
+        const u = new URL(created.url);
+        u.pathname = '/postgres';
+        await scratch.dropDatabase(u.toString(), created.name);
+        out(`dropped: ${created.name}`);
+      } catch (error) {
+        out(`DROP FAILED for ${created.name}: ${error.message}`);
+        code = code || 1;
+      }
+    }
+  }
+  return code;
+}
+
+// process.exit can cut a write that is still queued, so end the log stream and wait for it on every way out (CLI run 1, finding 2).
+const closeLog = () => new Promise((resolve) => logStream.end(resolve));
+process.stdout.on('error', () => {}); // a closed pipe must not skip the finally block (drop)
+main().then(
+  async (c) => { await closeLog(); process.exit(c); },
+  async (error) => { console.error(mask(error.message)); await closeLog(); process.exit(1); },
+);
