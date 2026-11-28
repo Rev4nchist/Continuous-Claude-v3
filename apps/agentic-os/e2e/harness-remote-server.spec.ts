@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,17 +22,41 @@ import { expect, test } from '@playwright/test';
  */
 const HARNESS = join(dirname(fileURLToPath(import.meta.url)), 'harness', 'run-scratch.mjs');
 
+/** A temp output folder per probe: a refusing run must never touch the saved log of a real run (CodeRabbit CLI run 2, harness-remote-server.spec.ts:25). */
+function probe(variable: string, extra: string[] = []) {
+  const out = mkdtempSync(join(tmpdir(), 'aos-harness-probe-'));
+  const env: NodeJS.ProcessEnv = { ...process.env, AGENTIC_OS_E2E_OUT: out };
+  for (const key of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) delete env[key];
+  env[variable] = 'postgresql://nobody:marker_value_91c4@db-host.invalid:5432/continuous_claude';
+  const run = spawnSync(process.execPath, [HARNESS, ...extra, '--', 'e2e/readers-db.spec.ts'], { env, encoding: 'utf8', timeout: 25_000, windowsHide: true });
+  return { run, out, output: `${run.stdout}\n${run.stderr}` };
+}
+
 for (const variable of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) {
   test(`the harness refuses a non-local server named by ${variable}, before it creates a database`, () => {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const key of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) delete env[key];
-    env[variable] = 'postgresql://nobody:marker_value_91c4@db-host.invalid:5432/continuous_claude';
-    const run = spawnSync(process.execPath, [HARNESS, '--', 'e2e/readers-db.spec.ts'], { env, encoding: 'utf8', timeout: 25_000, windowsHide: true });
-    const output = `${run.stdout}\n${run.stderr}`;
-    expect(run.status, 'a remote server must stop the run').not.toBe(0);
-    expect(output).toContain('refusing');
-    expect(output).toContain('not local');
-    expect(output, 'nothing may be created').not.toContain('creating scratch database');
-    expect(output, 'the url is never printed').not.toContain('marker_value_91c4');
+    const { run, out, output } = probe(variable);
+    try {
+      expect(run.status, 'a remote server must stop the run').not.toBe(0);
+      expect(output).toContain('refusing');
+      expect(output).toContain('not local');
+      expect(output, 'nothing may be created').not.toContain('creating scratch database');
+      expect(output, 'the url is never printed').not.toContain('marker_value_91c4');
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
   });
 }
+
+test('a refusing run leaves the saved log of an earlier run alone', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aos-harness-log-'));
+  const log = join(dir, 'last-run.txt');
+  writeFileSync(log, 'EVIDENCE OF AN EARLIER RUN\n');
+  const { run, out } = probe('CONTINUOUS_CLAUDE_DB_URL', ['--log', log]);
+  try {
+    expect(run.status, 'a remote server must stop the run').not.toBe(0);
+    expect(readFileSync(log, 'utf8'), 'the refusal must not truncate the log of an earlier run').toBe('EVIDENCE OF AN EARLIER RUN\n');
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
