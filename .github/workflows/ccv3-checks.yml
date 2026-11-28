@@ -170,6 +170,10 @@ jobs:
       - name: Install root dev dependencies (Playwright test runner, no scripts, no browser download)
         timeout-minutes: 5
         run: npm ci --ignore-scripts
+      - name: Install agentic-os dependencies (lockfile, no scripts; db-guard-next-env.spec.ts runs the loader of @next/env)
+        timeout-minutes: 5
+        working-directory: apps/agentic-os
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Path scrubber grid (C1 part A, pure Node, no server, no database, no browser)
         timeout-minutes: 5
         run: npx playwright test --config apps/agentic-os/playwright.pure.config.ts
