@@ -275,11 +275,18 @@ async function main() {
     [PROJECT, N],
   );
 
-  const raced = await Promise.all(
-    racers.map((c, i) => resolve(c, '/fx/race.ts', `fxprobe-race-${i + 1}`)
-      .then((r) => ({ outcome: r.outcome, row: r.row }))
-      .catch((e) => ({ outcome: `error:${e.message}`, row: {} }))),
-  );
+  // --serial-race: the racers arrive one after another instead of together. A slow CI runner does the same by accident (racer 1 commits
+  // before racer 2 has connected). Every row below must hold in either order; row 5b used to hold only when the racers overlapped.
+  const one = (c, i) => resolve(c, '/fx/race.ts', `fxprobe-race-${i + 1}`)
+    .then((r) => ({ outcome: r.outcome, row: r.row }))
+    .catch((e) => ({ outcome: `error:${e.message}`, row: {} }));
+  let raced;
+  if (process.argv.includes('--serial-race')) {
+    raced = [];
+    for (let i = 0; i < racers.length; i++) raced.push(await one(racers[i], i));
+  } else {
+    raced = await Promise.all(racers.map(one));
+  }
   await Promise.all(racers.map((c) => c.end().catch(() => {})));
 
   const outcomes = raced.map((r) => r.outcome);
