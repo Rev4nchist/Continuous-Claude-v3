@@ -1,0 +1,333 @@
+// Tests for label-two-family.mjs (re-label-two-family). No model, no Cursor, no network, no real path: every outside call is a fake.
+// The PR numbers are made up (9000001 and up). They name no real set.
+// How it can fail, and the test that catches it:
+//   a holdout or reserve PR is labelled (or a PR in no list counts as dev)         -> LT1, LT2, LT3, LT21 (assertDevPr drops a set; setOf not used)
+//   the error text holds the PR id                                                 -> LT2
+//   an engine finding gets a Grok label (the reviewer family judges itself)         -> LT4, LT5, LT22 (familiesFor sends engine to grok-4.7)
+//   the prompt names the source, the engine, CodeRabbit, the CLI or a label         -> LT7 (buildPrompt adds a field that leaks)
+//   the prompt drops the file, line, text or hunk                                   -> LT6
+//   the tie rule leans the wrong way                                                -> LT8, LT9, LT10
+//   a row has no judgeVersion, or the lane writes an escape file                    -> LT12, LT13, LT25
+//   a write replaces or drops an older row                                          -> LT14
+//   report counts a one-label finding, or mixes engine into the CLI figure          -> LT15, LT16
+//   the run cap counts another session, or counts a non-start line, or is off by 1  -> LT17, LT18, LT23, LT26
+//   a batch holds more than 10, or two families                                     -> LT19, LT20, LT24
+//   a holdout PR reaches a model before the refusal                                 -> LT21
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  assertDevPr, buildPrompt, familiesFor, labelRunsUsed, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
+} from './label-two-family.mjs';
+
+// ---------- fixtures ----------
+const DEV = 9000001;
+const RESERVE_AND_EXCLUDED = 9000002;
+const RESERVE = 9000003;
+const HOLDOUT = 9000004; // in no list: dataset.setOf calls a PR in no list a holdout
+const CFG = { holdoutExclude: [DEV, RESERVE_AND_EXCLUDED], reserve: [{ pr: RESERVE, answerKeySource: 'x' }, { pr: RESERVE_AND_EXCLUDED, answerKeySource: 'x' }] };
+const NOW = Date.parse('2026-12-01T10:00:00Z');
+const SESSION = 'review-label';
+
+const finding = (over = {}) => ({
+  id: 'f1', pr: DEV, file: 'src/alpha/widget.mjs', line: 42, source: 'cli-only', sev: 'major',
+  text: 'The loop reads one past the end of the buffer.', hunk: '@@ -40,3 +40,4 @@\n+  for (let i = 0; i <= buf.length; i += 1) {', ...over,
+});
+const lab = (a, b) => [{ by: 'opus', verdict: a }, { by: 'other', verdict: b }];
+
+/** In-memory label store: only append and readLines exist, so a rewrite or a truncate cannot happen. */
+function fakeStore() {
+  const files = new Map();
+  const calls = [];
+  return {
+    calls,
+    append: (file, text) => { calls.push(file); files.set(file, `${files.get(file) ?? ''}${text}`); },
+    readLines: (file) => (files.get(file) ?? '').split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l)),
+    text: (file) => files.get(file) ?? '',
+    all: () => [...files.values()].flatMap((t) => t.split('\n')).filter((l) => l.trim() !== '').map((l) => JSON.parse(l)),
+  };
+}
+
+/** Deps for runLabels. The fake Cursor runner adds a ledger start line, as the real runner does. */
+function labelDeps(over = {}) {
+  const store = fakeStore();
+  const ledger = over.preload ?? [];
+  const calls = { judge: [], cursor: [] };
+  const answer = (req) => req.batch.map((b) => ({ findingId: b.findingId, verdict: 'real' }));
+  const deps = {
+    cfg: CFG, sessionId: SESSION, judgeVersion: 'jv-test', now: () => NOW, append: store.append, readLines: store.readLines, ledger: () => ledger,
+    judge: async (req) => { calls.judge.push(req); return answer(req); },
+    runCursor: async (req) => { calls.cursor.push(req); ledger.push({ phase: 'start', sessionId: SESSION, id: `run-${ledger.length}` }); return answer(req); },
+    ...over.deps,
+  };
+  return { deps, store, ledger, calls };
+}
+
+const starts = (n, sessionId = SESSION, from = 0) => Array.from({ length: n }, (_, i) => ({ phase: 'start', sessionId, id: `${sessionId}-${from + i}` }));
+const FORBIDDEN = /engine|coderabbit|code rabbit|\bcli\b|cursor|opus|grok|composer|sonnet|claude/i;
+
+// ---------- assertDevPr ----------
+test('LT1 a dev PR passes; a holdout PR and a PR in no list throw (breaks if a set is dropped, or if "no list" counts as dev)', () => {
+  assert.doesNotThrow(() => assertDevPr(DEV, CFG));
+  assert.throws(() => assertDevPr(HOLDOUT, CFG), /holdout/);
+});
+
+test('LT2 a reserve PR throws, reserve wins over holdoutExclude, and the error text holds no PR id (breaks if the order of the checks changes, or the id leaks into a log)', () => {
+  assert.doesNotThrow(() => assertDevPr(DEV, CFG));
+  assert.throws(() => assertDevPr(RESERVE, CFG), /reserve/);
+  assert.throws(() => assertDevPr(RESERVE_AND_EXCLUDED, CFG), /reserve/);
+  for (const pr of [HOLDOUT, RESERVE]) {
+    try { assertDevPr(pr, CFG); assert.fail('no throw'); } catch (e) { assert.doesNotMatch(String(e.message), new RegExp(String(pr))); }
+  }
+});
+
+test('LT3 the injected setOf decides: only the answer dev passes; any other answer throws (breaks if the code calls the real setOf, or fails open on an unknown answer)', () => {
+  const seen = [];
+  const asDev = (pr, cfg) => { seen.push([pr, cfg]); return 'dev'; };
+  assert.doesNotThrow(() => assertDevPr(HOLDOUT, CFG, asDev));
+  assert.deepEqual(seen, [[HOLDOUT, CFG]]);
+  assert.throws(() => assertDevPr(DEV, CFG, () => 'holdout'), /holdout/);
+  assert.throws(() => assertDevPr(DEV, CFG, () => 'weird'), /dev|set/);
+});
+
+// ---------- familiesFor ----------
+test('LT4 a CLI-only finding gets opus and grok-4.7', () => {
+  assert.deepEqual(familiesFor(finding({ source: 'cli-only' })), ['opus', 'grok-4.7']);
+});
+
+test('LT5 an engine-only or both finding gets opus and composer-2.5, never grok-4.7; an unknown source throws (breaks if the engine family judges its own finding)', () => {
+  for (const source of ['engine-only', 'both']) {
+    const list = familiesFor(finding({ source }));
+    assert.deepEqual(list, ['opus', 'composer-2.5']);
+    assert.ok(!list.includes('grok-4.7'));
+  }
+  assert.throws(() => familiesFor(finding({ source: 'mystery' })), /source/);
+});
+
+// ---------- buildPrompt ----------
+test('LT6 the prompt holds the file, the line, the finding text and the hunk text, and asks for real, noise or unclear', () => {
+  const f = finding();
+  const p = buildPrompt(f);
+  for (const part of [f.file, String(f.line), f.text, f.hunk]) assert.ok(p.includes(part), part);
+  assert.match(p, /real/);
+  assert.match(p, /noise/);
+  assert.match(p, /unclear/);
+});
+
+test('LT7 the prompt is blind: no engine, CodeRabbit, CLI, source, family or label words; the three sources give the same prompt (breaks if any finding field is copied into the prompt)', () => {
+  const extra = { rationale: 'QQ-SECRET-MARK', priorLabels: [{ by: 'opus', verdict: 'noise' }], by: 'opus' };
+  const prompts = ['cli-only', 'engine-only', 'both'].map((source) => buildPrompt(finding({ source, ...extra })));
+  for (const p of prompts) {
+    assert.doesNotMatch(p, FORBIDDEN);
+    assert.ok(!p.includes('QQ-SECRET-MARK'));
+    assert.ok(!p.includes('cli-only') && !p.includes('engine-only'));
+  }
+  assert.equal(prompts[0], prompts[1]);
+  assert.equal(prompts[1], prompts[2]);
+  assert.equal(prompts[0], buildPrompt(finding()));
+});
+
+// ---------- verdictOf ----------
+test('LT8 CLI-only tie rule: real unless BOTH say noise; a split counts real (breaks if the rule needs both to say real)', () => {
+  assert.equal(verdictOf(lab('real', 'real'), 'cli-only'), 'real');
+  assert.equal(verdictOf(lab('real', 'noise'), 'cli-only'), 'real');
+  assert.equal(verdictOf(lab('noise', 'real'), 'cli-only'), 'real');
+  assert.equal(verdictOf(lab('noise', 'noise'), 'cli-only'), 'noise');
+});
+
+test('LT9 engine tie rule: real only when both say real; unclear is not noise (breaks if a split counts real, or unclear folds into noise)', () => {
+  for (const source of ['engine-only', 'both']) {
+    assert.equal(verdictOf(lab('real', 'real'), source), 'real');
+    assert.notEqual(verdictOf(lab('real', 'noise'), source), 'real');
+    assert.notEqual(verdictOf(lab('noise', 'real'), source), 'real');
+    assert.equal(verdictOf(lab('real', 'unclear'), source), 'unclear');
+    assert.equal(verdictOf(lab('noise', 'noise'), source), 'noise');
+  }
+});
+
+test('LT10 a verdict needs exactly two labels (breaks if one label is enough, so a single noise label reads as "both noise")', () => {
+  assert.equal(verdictOf(lab('real', 'real'), 'cli-only'), 'real');
+  assert.throws(() => verdictOf([{ by: 'opus', verdict: 'noise' }], 'cli-only'), /two labels/);
+  assert.throws(() => verdictOf([], 'engine-only'), /two labels/);
+});
+
+// ---------- writeLabel and readLabels ----------
+const row = (over = {}) => ({ findingId: 'f1', by: 'opus', verdict: 'real', judgeVersion: 'jv-1', labeledAt: '2026-12-01T10:00:00.000Z', ...over });
+const FILE = 'C:/fake/dir/label-two-family.labels.jsonl';
+
+test('LT11 writeLabel appends one JSON line with the five fields, and readLabels returns the row', () => {
+  const s = fakeStore();
+  writeLabel(FILE, row(), s);
+  const text = s.text(FILE);
+  assert.ok(text.endsWith('\n'));
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['by', 'findingId', 'judgeVersion', 'labeledAt', 'verdict']);
+  assert.deepEqual(readLabels(FILE, s), [row()]);
+});
+
+test('LT12 a row with no judgeVersion (empty, blank, missing, not text) is refused and nothing is written (breaks if the check is only "not undefined")', () => {
+  const s = fakeStore();
+  writeLabel(FILE, row(), s);
+  for (const bad of ['', '   ', undefined, null, 2]) {
+    assert.throws(() => writeLabel(FILE, row({ judgeVersion: bad }), s), /judgeVersion/);
+  }
+  assert.equal(s.all().length, 1);
+});
+
+test('LT13 the lane never writes an escape file: an escape file name is refused and nothing is written', () => {
+  const s = fakeStore();
+  writeLabel(FILE, row(), s);
+  for (const f of ['C:/fake/gold/escapes.jsonl', 'C:/fake/escape-labels.jsonl', 'C:/fake/ESCAPE.json']) {
+    assert.throws(() => writeLabel(f, row(), s), /escape/);
+  }
+  assert.deepEqual(s.calls, [FILE]);
+});
+
+test('LT14 the store is append-only: a second write for the same finding and labeller keeps the first line unchanged (breaks if a write dedupes or replaces)', () => {
+  const s = fakeStore();
+  writeLabel(FILE, row({ verdict: 'noise' }), s);
+  const first = s.text(FILE);
+  writeLabel(FILE, row({ verdict: 'real', judgeVersion: 'jv-2' }), s);
+  assert.ok(s.text(FILE).startsWith(first));
+  assert.deepEqual(readLabels(FILE, s).map((r) => r.verdict), ['noise', 'real']);
+});
+
+// ---------- report ----------
+/** Two labels per finding. engine: opus + composer-2.5. CLI: opus + grok-4.7. */
+function pairRows(prefix, other, pairs) {
+  return pairs.flatMap(([a, b], i) => [row({ findingId: `${prefix}${i}`, by: 'opus', verdict: a }), row({ findingId: `${prefix}${i}`, by: other, verdict: b })]);
+}
+const ENGINE_PAIRS = [['real', 'real'], ['real', 'real'], ['real', 'noise'], ['noise', 'noise'], ['noise', 'noise']];
+const CLI_PAIRS = [['real', 'real'], ['real', 'noise'], ['noise', 'noise'], ['noise', 'real'], ['real', 'real']];
+
+test('LT15 report gives n, agreement and kappa over all findings, and the same three for the engine findings (breaks if the engine figure is the pooled one)', () => {
+  const rows = [...pairRows('e', 'composer-2.5', ENGINE_PAIRS), ...pairRows('c', 'grok-4.7', CLI_PAIRS)];
+  const got = report(rows);
+  assert.equal(got.n, 10);
+  assert.ok(Math.abs(got.agreement - 0.7) < 1e-12, String(got.agreement));
+  assert.ok(Math.abs(got.kappa - 0.4) < 1e-12, String(got.kappa));
+  assert.equal(got.engine.n, 5);
+  assert.ok(Math.abs(got.engine.agreement - 0.8) < 1e-12, String(got.engine.agreement));
+  assert.ok(Math.abs(got.engine.kappa - 8 / 13) < 1e-12, String(got.engine.kappa));
+});
+
+test('LT16 report counts only findings with two labels, and an empty list gives n 0 with null figures (breaks if a one-label finding counts, or if it divides by zero)', () => {
+  const rows = [...pairRows('e', 'composer-2.5', ENGINE_PAIRS), ...pairRows('c', 'grok-4.7', CLI_PAIRS), row({ findingId: 'solo', by: 'opus', verdict: 'real' })];
+  assert.equal(report(rows).n, 10);
+  const none = report([]);
+  assert.deepEqual([none.n, none.agreement, none.kappa, none.engine.n], [0, null, null, 0]);
+});
+
+// ---------- run cap ----------
+test('LT17 labelRunsUsed counts start lines of the named session only (breaks if another session, or an end line, counts)', () => {
+  const ledger = [...starts(20), ...starts(7, 'review-eval'), { phase: 'end', sessionId: SESSION, id: `${SESSION}-0` }, { phase: 'done', sessionId: SESSION, id: 'x' }];
+  assert.equal(labelRunsUsed(ledger, SESSION), 20);
+  assert.equal(labelRunsUsed(ledger, 'review-eval'), 7);
+  assert.equal(labelRunsUsed([], SESSION), 0);
+});
+
+test('LT18 refuseAtCap: 19 of 20 is allowed, 20 throws, 21 throws, a custom cap is used (breaks if the test is > instead of >=)', () => {
+  assert.doesNotThrow(() => refuseAtCap(19));
+  assert.throws(() => refuseAtCap(20), /cap/);
+  assert.throws(() => refuseAtCap(21), /cap/);
+  assert.doesNotThrow(() => refuseAtCap(4, 5));
+  assert.throws(() => refuseAtCap(5, 5), /cap/);
+  assert.equal(labelRunsUsed(starts(19), SESSION), 19);
+  assert.equal(labelRunsUsed(starts(20), SESSION), 20);
+});
+
+// ---------- planBatches ----------
+const mixed = () => [
+  ...Array.from({ length: 12 }, (_, i) => finding({ id: `c${i}`, source: 'cli-only' })),
+  ...Array.from({ length: 13 }, (_, i) => finding({ id: `e${i}`, source: i % 2 ? 'both' : 'engine-only' })),
+];
+
+test('LT19 planBatches gives groups of up to 10 of one family; grok gets only CLI-only findings, composer only engine ones (breaks if a family gets the other family\'s finding)', () => {
+  const grok = planBatches(mixed(), 'grok-4.7');
+  assert.deepEqual(grok.map((b) => b.length), [10, 2]);
+  assert.ok(grok.flat().every((f) => f.id.startsWith('c')));
+  const comp = planBatches(mixed(), 'composer-2.5');
+  assert.deepEqual(comp.map((b) => b.length), [10, 3]);
+  assert.ok(comp.flat().every((f) => f.id.startsWith('e')));
+  assert.deepEqual(planBatches(mixed(), 'opus').map((b) => b.length), [10, 10, 5]);
+});
+
+test('LT20 planBatches: a custom size is used, an empty list gives no group, an unknown family throws', () => {
+  assert.deepEqual(planBatches(mixed(), 'grok-4.7', 5).map((b) => b.length), [5, 5, 2]);
+  assert.deepEqual(planBatches([], 'opus'), []);
+  assert.throws(() => planBatches(mixed(), 'gpt-9'), /family/);
+});
+
+// ---------- runLabels ----------
+test('LT21 a holdout PR in the list is refused before any call: no judge call, no Cursor run, no write (breaks if the check runs per batch, after the first call)', async () => {
+  const ok = labelDeps();
+  await runLabels({ findings: [finding({ id: 'd1' })], deps: ok.deps });
+  assert.equal(ok.calls.judge.length, 1);
+  const bad = labelDeps();
+  await assert.rejects(runLabels({ findings: [finding({ id: 'd1' }), finding({ id: 'h1', pr: HOLDOUT })], deps: bad.deps }), /holdout/);
+  assert.deepEqual([bad.calls.judge.length, bad.calls.cursor.length, bad.store.calls.length], [0, 0, 0]);
+  const res = labelDeps();
+  await assert.rejects(runLabels({ findings: [finding({ id: 'r1', pr: RESERVE })], deps: res.deps }), /reserve/);
+  assert.deepEqual([res.calls.judge.length, res.calls.cursor.length, res.store.calls.length], [0, 0, 0]);
+});
+
+test('LT22 each finding gets a row from each family of familiesFor, with judgeVersion and labeledAt; an engine finding never gets grok; every prompt is blind', async () => {
+  const fs = [finding({ id: 'c1' }), finding({ id: 'c2' }), finding({ id: 'e1', source: 'engine-only' }), finding({ id: 'b1', source: 'both' })];
+  const { deps, store, calls } = labelDeps();
+  const res = await runLabels({ findings: fs, deps });
+  assert.equal(res.stopped, null);
+  const by = (id) => store.all().filter((r) => r.findingId === id).map((r) => r.by).sort();
+  assert.deepEqual(by('c1'), ['grok-4.7', 'opus']);
+  assert.deepEqual(by('c2'), ['grok-4.7', 'opus']);
+  assert.deepEqual(by('e1'), ['composer-2.5', 'opus']);
+  assert.deepEqual(by('b1'), ['composer-2.5', 'opus']);
+  assert.equal(res.written, 8);
+  assert.ok(store.all().every((r) => r.judgeVersion === 'jv-test' && r.labeledAt === new Date(NOW).toISOString()));
+  const grokIds = calls.cursor.filter((c) => c.family === 'grok-4.7').flatMap((c) => c.batch.map((b) => b.findingId));
+  assert.deepEqual(grokIds.sort(), ['c1', 'c2']);
+  const prompts = [...calls.judge, ...calls.cursor].flatMap((c) => c.batch.map((b) => b.prompt));
+  assert.ok(prompts.length >= 8);
+  for (const p of prompts) assert.doesNotMatch(p, FORBIDDEN);
+});
+
+test('LT23 the lane stops at the cap: with 19 runs used, one more Cursor run is made, then it stops cleanly and keeps the rows (breaks if the cap is checked once, or after the run)', async () => {
+  const preload = [...starts(19), ...starts(25, 'review-eval-P6')];
+  const fs = Array.from({ length: 25 }, (_, i) => finding({ id: `c${i}`, source: 'cli-only' }));
+  const { deps, store, calls, ledger } = labelDeps({ preload });
+  const res = await runLabels({ findings: fs, deps });
+  assert.equal(res.stopped, 'cap');
+  assert.equal(calls.cursor.length, 1);
+  assert.equal(res.cursorRuns, 1);
+  assert.equal(labelRunsUsed(ledger, SESSION), 20);
+  assert.equal(store.all().filter((r) => r.by === 'grok-4.7').length, 10);
+});
+
+test('LT24 a Cursor batch holds up to 10 findings of one family: a mixed list never shares a batch across families', async () => {
+  const { deps, calls } = labelDeps();
+  const res = await runLabels({ findings: mixed(), deps });
+  assert.equal(res.stopped, null);
+  assert.ok(calls.cursor.length >= 4);
+  for (const c of calls.cursor) {
+    assert.ok(c.batch.length >= 1 && c.batch.length <= 10);
+    const kinds = new Set(c.batch.map((b) => b.findingId[0]));
+    assert.equal(kinds.size, 1);
+    assert.equal(c.family === 'grok-4.7' ? 'c' : 'e', [...kinds][0]);
+  }
+});
+
+test('LT25 the default label file is the lane\'s own: not an escape file and not under gold (breaks if rows go to an escape or answer-key path)', async () => {
+  const { deps, store } = labelDeps();
+  await runLabels({ findings: [finding({ id: 'c1' })], deps });
+  assert.ok(store.calls.length > 0);
+  for (const f of new Set(store.calls)) {
+    assert.doesNotMatch(f, /escape/i);
+    assert.doesNotMatch(f, /gold/i);
+    assert.match(f, /label/);
+  }
+});
+
+test('LT26 at the cap already (20 used) no Cursor run is made and the run stops cleanly (breaks if the first run is made before the cap check)', async () => {
+  const { deps, calls } = labelDeps({ preload: starts(20) });
+  const res = await runLabels({ findings: [finding({ id: 'c1' })], deps });
+  assert.equal(res.stopped, 'cap');
+  assert.equal(calls.cursor.length, 0);
+  assert.equal(res.cursorRuns, 0);
+});
