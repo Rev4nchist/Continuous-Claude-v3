@@ -41,7 +41,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rena
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanSummaryCommit, codeRabbitHeadReview, codeRabbitNotice, coderabbitRequestComments, deltaLinesOf, isCodeRabbitUser, newestCodeRabbitRound, readIssueComments, readPrCommits, summaryCoversHead, trustedCodeRabbitSummary } from './review-status.mjs';
+import { cleanSummaryCommit, codeRabbitHeadReview, codeRabbitNotice, coderabbitRequestComments, deltaLinesOf, isCodeRabbitUser, mergeOnlyOf, newestCodeRabbitRound, readIssueComments, readPrCommits, summaryCoversHead, trustedCodeRabbitSummary } from './review-status.mjs';
 import { capacityFact, pathFiltersFrom, reviewableFiles, sameForm } from './pr-checkpoint.mjs';
 import { ghApi } from './cr-fix.mjs';
 import { withLock } from './lib/file-lock.mjs';
@@ -287,24 +287,8 @@ function reviewedRounds(facts) {
   return commits.size;
 }
 
-/**
- * True when the head only merges main over the reviewed commit: the compare is "ahead" (the reviewed commit is an ancestor of the head) and every commit of
- * the PR's OWN list (pulls/N/commits: `prCommits`, [{ sha }]) that the compare holds has 2 or more parents. The compare also lists the commits that the merge
- * brought in from main (one parent each, live PR 685: 9 of 12); the PR list leaves those out, so only the author's commits decide. Accepted limit: a merge commit
- * that hides a real change inside it (an evil merge) passes; the fix limits cannot see it, as for deltaLinesOf.
- * Fail closed: no own commit since the review, an unreadable or empty PR list (readPrCommits gives [] past its cap), a missing or non-list parents field, an empty
- * or cut compare list (GitHub lists 250 at most; total_commits above the list) and another status all give false. Pure.
- */
-export function mergeOnlyOf(compare, prCommits) {
-  if (compare?.status !== 'ahead') return false;
-  const listed = compare.commits;
-  if (!Array.isArray(listed) || listed.length === 0) return false;
-  if (!Array.isArray(prCommits) || prCommits.length === 0) return false;
-  if (Number.isInteger(compare.total_commits) && compare.total_commits > listed.length) return false;
-  const own = new Set(prCommits.map((c) => String(c?.sha ?? '').toLowerCase()));
-  const mine = listed.filter((c) => own.has(String(c?.sha ?? '').toLowerCase()));
-  return mine.length > 0 && mine.every((c) => Array.isArray(c.parents) && c.parents.length >= 2);
-}
+// mergeOnlyOf moved to review-status.mjs (card prflow-merge-head-review: the READY carry needs it too); this file still exports the same function.
+export { mergeOnlyOf };
 
 /**
  * { round, from, head, mergeOnly, list, fix }: the files this round bills and, for round 2 or later, the fix size.
