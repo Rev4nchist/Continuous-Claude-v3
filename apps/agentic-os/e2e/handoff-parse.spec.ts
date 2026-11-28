@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { HANDOFF_OUTCOMES, parseHandoff, pickNewestHandoff, type HandoffFile } from '../src/lib/handoff-parse';
+import { HANDOFF_OUTCOMES, handoffCandidates, parseHandoff, pickNewestHandoff, type HandoffFile } from '../src/lib/handoff-parse';
 
 /**
  * Pure checks of the handoff check of the Seat page (card agentic-os-redesign, Phase D card 3).
@@ -105,5 +105,31 @@ test.describe('pickNewestHandoff', () => {
   test('P5 a file with a time beats a file with none', () => {
     const pick = pickNewestHandoff([{ name: 'z.yaml', text: front('', SID, 'FAILED') }, file('2026-11-28_13-16_3f08eeb1_a.yaml')], SID);
     expect(pick?.outcome).toBe('SUCCEEDED');
+  });
+});
+
+test.describe('handoffCandidates (minor 2 of PR 795)', () => {
+  const SID8 = '3f08eeb1';
+  // 450 older files of other sessions sort BEFORE the three newest files of the seat (names start with the date), so a cut by count in
+  // directory order keeps the old files and drops the new ones.
+  const old = Array.from({ length: 450 }, (_, i) => `2026-10-${String((i % 28) + 1).padStart(2, '0')}_${String(i).padStart(3, '0')}_aaaaaaaa_x${i}.yaml`);
+  const mine = ['2026-11-28_13-16_3f08eeb1_a.yaml', '2026-11-28_14-18_3f08eeb1_b.yaml', '2026-11-27_09-00_3f08eeb1_c.yaml'];
+
+  // Breaks when the cap is taken before the filter: the three newest files of the seat sit after index 400 and are dropped.
+  test('C1 the cap counts only the files of the seat: the newest are kept however many other files come first', () => {
+    const names = [...old].sort().concat(mine.slice().sort());
+    expect(names.length).toBeGreaterThan(400);
+    expect(handoffCandidates(names, SID8, 400).sort()).toEqual(mine.slice().sort());
+  });
+
+  // Breaks when the order is oldest first, so a small cap keeps the old files.
+  test('C2 newest first, and a cap of 2 keeps the 2 newest', () => {
+    expect(handoffCandidates(mine, SID8, 2)).toEqual(['2026-11-28_14-18_3f08eeb1_b.yaml', '2026-11-28_13-16_3f08eeb1_a.yaml']);
+  });
+
+  // Breaks when the sid8 is matched without its underscores, in another case, or on a file that is not .yaml.
+  test('C3 only .yaml files with _sid8_ in the name; the sid8 matches in any case; a part of a longer id does not', () => {
+    const names = ['2026-11-28_13-16_3F08EEB1_a.yaml', '2026-11-28_13-16_3f08eeb1_a.md', '2026-11-28_13-16_x3f08eeb1y_a.yaml', '2026-11-28_13-16_3f08eeb1a_a.yaml'];
+    expect(handoffCandidates(names, SID8, 10)).toEqual(['2026-11-28_13-16_3F08EEB1_a.yaml']);
   });
 });

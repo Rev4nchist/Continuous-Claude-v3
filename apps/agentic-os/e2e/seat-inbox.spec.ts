@@ -36,6 +36,16 @@ test.describe('buildInbox', () => {
     expect(buildInbox([ev(10, { kind: 'handoff' })], 5, NOW).rows[0]?.sentence).toContain('sent the seat a handoff,');
   });
 
+  // Breaks when the kind is read from the word table with no own-property check: "constructor" and "__proto__" are found on every object.
+  test('I3b a kind that is a property of every object reads "an event", never the property text', () => {
+    for (const kind of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      const sentence = buildInbox([ev(10, { kind })], 5, NOW).rows[0]?.sentence ?? '';
+      expect(sentence, kind).toContain('sent the seat an event,');
+      expect(sentence, kind).not.toContain('function');
+      expect(sentence, kind).not.toContain('[object');
+    }
+  });
+
   // Breaks when the age boundaries move or a future time shows a negative age.
   test('I4 age words: just now, minutes, hours, days, and a future time is just now', () => {
     expect(ageWords(NOW - 30_000, NOW)).toBe('just now');
