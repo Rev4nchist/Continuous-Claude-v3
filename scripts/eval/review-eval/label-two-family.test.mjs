@@ -63,7 +63,7 @@ function labelDeps(over = {}) {
   const calls = { judge: [], cursor: [] };
   const answer = (req) => req.batch.map((b) => ({ findingId: b.findingId, verdict: 'real' }));
   const deps = {
-    cfg: CFG, sessionId: SESSION, judgeVersion: 'jv-test', now: () => NOW, append: store.append, readLines: store.readLines, ledger: () => ledger,
+    cfg: CFG, holdoutPrs: [], holdoutSource: 'test-dataset', sessionId: SESSION, judgeVersion: 'jv-test', now: () => NOW, append: store.append, readLines: store.readLines, ledger: () => ledger,
     judge: async (req) => { calls.judge.push(req); return answer(req); },
     runCursor: async (req) => { calls.cursor.push(req); ledger.push({ phase: 'start', sessionId: SESSION, id: `run-${ledger.length}` }); return answer(req); },
     ...over.deps,
@@ -624,4 +624,17 @@ test('LT50 the Cursor runner and the Opus judge keep the raw reply, so a missing
   await judge({ batch });
   assert.equal(logged.length, 2);
   assert.equal(logged[1].family, 'opus');
+});
+
+test('LT55 runLabels refuses to start without a holdout list read from the dataset (an array) and its named source, before any call (breaks if a missing list counts as empty, so every live PR before the cut day passes as dev)', async () => {
+  const findings = [finding({ id: 'h1', mergedAt: '2026-11-20T12:00:00Z' })];
+  const cut = { holdoutExclude: [], reserve: [], liveDev: { mergedOnOrBefore: '2026-11-28' } };
+  for (const [name, over] of [['no list', { holdoutPrs: undefined }], ['list is not an array', { holdoutPrs: '9000600' }], ['no source', { holdoutSource: undefined }], ['blank source', { holdoutSource: '  ' }]]) {
+    const { deps, calls, store } = labelDeps({ deps: { cfg: cut, ...over } });
+    await assert.rejects(() => runLabels({ findings, deps }), /holdout/, name);
+    assert.deepEqual([calls.judge.length, calls.cursor.length, store.all().length], [0, 0, 0], `${name}: nothing ran`);
+  }
+  const ok = labelDeps({ deps: { cfg: cut, holdoutPrs: [], holdoutSource: 'dataset.json' } });
+  await runLabels({ findings, deps: ok.deps });
+  assert.ok(ok.calls.judge.length > 0, 'a named list, even an empty one, starts the run');
 });

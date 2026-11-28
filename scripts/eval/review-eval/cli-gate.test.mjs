@@ -315,3 +315,11 @@ test('GT26 with no judgeVersion named the gate scores the lane version, two-fami
   assert.equal(r1.unlabeled, 0);
   assert.equal(r1.byBand.LOW.events, 0, 'both v4 rows say noise; the jv-test row is not read');
 });
+
+test('GT27 row 4 is NOTE when the calibration has no label count or a count that is not a number (breaks if undefined < 60 reads as "not short", so a bar row passes vacuously)', () => {
+  const byFamily = CAL_OK.byFamily;
+  for (const cal of [{ byFamily }, { n: '60', byFamily }, { n: null, byFamily }, { n: NaN, byFamily }]) {
+    assert.equal(rowOf(rowsOneToFour(inputs({ judgeCalibration: cal })), 4).status, 'NOTE', JSON.stringify(cal));
+  }
+  assert.equal(rowOf(rowsOneToFour(inputs({ judgeCalibration: { n: 60, byFamily } })), 4).status, 'PASS');
+});
