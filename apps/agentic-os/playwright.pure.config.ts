@@ -40,6 +40,8 @@ export default defineConfig({
     'harness-remote-server.spec.ts',
     // card agentic-os-redesign, phase D card 1: the weekly limit reset time of the session state file
     'hud-parse.spec.ts',
+    // phase D card 2a: the compact count and the breakpoint time of the Seat page
+    'compacts.spec.ts',
     // card agentic-os-redesign, carried CLI findings: a cancelled run drops its scratch database; a refusing run keeps the saved log
     'harness-cancel.spec.ts',
   ],
