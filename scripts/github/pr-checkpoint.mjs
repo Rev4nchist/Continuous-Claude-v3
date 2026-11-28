@@ -48,7 +48,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_REPO, bandOf, classify, creditsState, matchGlob, renderPathwayMarker, route } from './review-router.mjs';
+import { DEFAULT_REPO, bandOf, classify, creditsState, engineTriggerOf, matchGlob, renderPathwayMarker, route } from './review-router.mjs';
+import { listRecords } from './local-review/record.mjs';
 import { STAMP_REL, parseAgentStream } from './pre-pr.mjs';
 import { monthOf } from './cr-paid.mjs';
 import { answerKeyHitsOf } from './lib/answer-key.mjs';
@@ -311,13 +312,15 @@ function smallRule(c) {
 
 /**
  * The CodeRabbit PR bot is scarce ($0.25 a file, $50 a month). Interim rule (Dave 2026-11-04): a HIGH or CRITICAL PR earns it only through
- * (a) the risk:high label, or (b) band CRITICAL plus a changed matrix.security_tier or CRITICAL_TRUST_BOUNDARY file. Returns the cause text, or null.
- * Band CRITICAL from an r3 path alone, or from a checkpoint.critical file, earns nothing. Docs-only PRs are cut before this (docsOnlyReason); a zero-line code PR is not.
+ * (a) the risk:high label, or (b) band CRITICAL plus a changed matrix.security_tier or CRITICAL_TRUST_BOUNDARY file, or (c, re-cr-rule2) the engine record:
+ * an UNCERTAIN Major that the verifier left (not policy-tagged), or overallCorrectness incorrect (engineCause, from engineTriggerOf). Returns the cause text, or null.
+ * Band CRITICAL from an r3 path alone, or from a checkpoint.critical file, earns nothing without (c). Docs-only PRs are cut before this (docsOnlyReason); a zero-line code PR is not.
  */
-function crTrigger(b) {
+function crTrigger(b, engineCause = null) {
   if (b.labelHigh) return 'the risk:high label';
   const named = [...new Set([...(b.securityTier ?? []), ...(b.trustFiles ?? [])])];
-  return b.band === 'CRITICAL' && named.length ? `band CRITICAL with ${list(named)} (security-tier or trust-boundary file)` : null;
+  if (b.band === 'CRITICAL' && named.length) return `band CRITICAL with ${list(named)} (security-tier or trust-boundary file)`;
+  return engineCause;
 }
 
 /** The cap in files from coderabbit.monthly_file_cap, or null (no cap) when the key is missing or not a whole number of 0 or more. */
@@ -365,7 +368,7 @@ function bandRule(c) {
   }
   const docs = docsOnlyReason(c);
   if (docs) return hit('RB', 'none', [0, 0], [`${head}: ${docs} A docs-only PR gets no CodeRabbit PR bot, even with risk:high (interim rule).`]);
-  const cause = crTrigger(b);
+  const cause = crTrigger(b, c.engineCause);
   if (!cause) {
     return hit('RB', 'none', [0, 0], [`${head}: no CodeRabbit PR bot under the interim rule (trigger: ${triggerOf(c)}). It needs the risk:high label, or band CRITICAL with a trust-boundary or security-tier file. The internal review stack covers it.`]);
   }
@@ -581,7 +584,7 @@ function contextOf(facts, policy) {
   const budgetClass = classify(pathsOf(reviewable), policy).class;
   return {
     cls, matched, paths, credits, cli: facts.cli ?? null, dependabot: Boolean(facts.dependabot), answerKey: answerKeyHitsOf(paths),
-    band: bandOf(facts.files, policy, { labels: facts.labels ?? [] }), botBudget: policy.matrix?.bot_budget ?? {},
+    band: bandOf(facts.files, policy, { labels: facts.labels ?? [] }), botBudget: policy.matrix?.bot_budget ?? {}, engineCause: engineTriggerOf(facts.engine),
     critical: tagged(paths, policy.checkpoint?.critical), parser: tagged(paths, policy.checkpoint?.parser),
     monthFiles: facts.ledger_month_files, monthCap: monthCapOf(policy),
     size: sizeOf(reviewable, facts.files), budgetClass, classBudget: classBudget(policy, budgetClass), greptile: greptileOf(cls, policy, credits), capacity: resultCapacity(policy, facts),
@@ -649,6 +652,18 @@ function defaultStateDir() {
 export function cliFromStream(text) {
   const p = parseAgentStream(text);
   return p.complete && !p.awaiting && p.errors.length === 0 ? { bySeverity: p.bySeverity } : null;
+}
+
+/**
+ * The local review engine records at one head and branch (record.mjs listRecords), a list of record objects, or null when there is none or the
+ * read fails (a bad head, a bad branch name, a missing state folder). An unreadable record file is skipped. Never throws. opts.stateRoot is a test seam.
+ * Rule 2 (re-cr-rule2) reads these through engineTriggerOf; no record means no change to any result.
+ */
+export function readEngine({ head, branch }, opts = {}) {
+  try {
+    const { records } = listRecords({ branch, head }, opts);
+    return records.length ? records.map((r) => r.record) : null;
+  } catch { return null; }
 }
 
 /** The saved CLI review output of the head (pre-pr.mjs keeps it as <date>-pre-pr-cr-<sha7>.txt). null = not found or not complete. */
@@ -775,7 +790,11 @@ function gatherFacts(configText, stateDir, readMonth = ledgerMonthFiles, opts = 
   const view = stamp ? readPrView() : viewFields('');
   const labels = hasMatrix(configText) && stamp ? { labels: view.labels } : {};
   const now = new Date().toISOString();
-  const facts = { head, now, stamp, files: readFiles(base), cli: readCli(head), dependabot, config_drift: configDrift(base, configText), ledger_month_files: readMonth(now), ...labels, notes };
+  // The engine records join the facts only when a record exists, so a head with none gives the same facts as before (re-cr-rule2).
+  let branch = '';
+  try { branch = git(['branch', '--show-current']).trim(); } catch { /* no branch name: no engine read */ }
+  const engine = branch ? readEngine({ head, branch }) : null;
+  const facts = { head, now, stamp, files: readFiles(base), cli: readCli(head), dependabot, config_drift: configDrift(base, configText), ledger_month_files: readMonth(now), ...labels, ...(engine ? { engine } : {}), notes };
   const policy = opts.policy ?? parsedOr(configText, {});
   const asDependabot = dependabot || opts.dependabot === true;
   const gate = probeGate({ opts, view, facts: { ...facts, dependabot: asDependabot }, policy });

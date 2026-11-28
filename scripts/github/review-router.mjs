@@ -209,6 +209,30 @@ export function bandOf(files, config, { labels = [], r = 0 } = {}) {
   return { band, score, G, C, K, L, labelHigh, trustFiles, tapFiles, gateFiles, securityTier, forceHighFiles, forcedHigh };
 }
 
+// ---------- engine cause (CodeRabbit rule 2, re-cr-rule2) ----------
+
+const isRecord = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Why the local review engine record asks for CodeRabbit at HIGH and CRITICAL, or null. Input: the records of one head (a list). Only complete runs
+ * count (status ok, coverage.complete true), and the union over every run at the head counts, so a re-run cannot erase an earlier trigger.
+ * Trigger A: a verify row with verdict UNCERTAIN that is not policy-tagged (policy true is Dave's D2: it never counts). A row with unverified true
+ * (the verifier call failed) counts. The count of verify rows is read here: uncertainMajors also counts policy rows. Trigger B: overallCorrectness
+ * "incorrect". Pure: any other input gives null, and nothing throws.
+ */
+export function engineTriggerOf(records) {
+  if (!Array.isArray(records)) return null;
+  const complete = records.filter((r) => isRecord(r) && r.status === 'ok' && r.coverage?.complete === true);
+  if (complete.some((r) => r.overallCorrectness === 'incorrect')) return 'the engine record says the change is incorrect (overallCorrectness)';
+  const open = new Set();
+  for (const rec of complete) {
+    for (const row of Array.isArray(rec.verify) ? rec.verify : []) {
+      if (isRecord(row) && row.verdict === 'UNCERTAIN' && row.policy !== true) open.add(row.findingId ?? JSON.stringify(row));
+    }
+  }
+  return open.size > 0 ? `the engine verifier left ${open.size} UNCERTAIN Major finding(s)` : null;
+}
+
 // ---------- credits ----------
 
 /** credits_used_manual: a non-negative integer, else unknown. Unknown skips the u1 and u2 steps. */
