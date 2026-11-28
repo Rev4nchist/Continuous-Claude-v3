@@ -1390,28 +1390,39 @@ export function gitRunner(cwd = process.cwd()) {
  * merge attributes (`merge=union` makes a conflicted merge exit 0), merge drivers in config, refs/replace and info/grafts all change what
  * `merge-tree`, `merge-base` and `rev-parse` answer. So the checks run in a new bare repository that borrows the clone's objects through
  * objects/info/alternates, with no system or global config, no replace objects and no graft file. A new bare repository has no HEAD
- * commit, so it also reads no .gitattributes from a tree. `real` is the runner of the clone (gitRunner). The fetch stays in the clone:
+ * commit, so it also reads no .gitattributes from a tree. The environment is built from an allow list (PATH, SystemRoot, TEMP, TMP) plus an
+ * empty HOME and XDG_CONFIG_HOME, never copied from the caller: no GIT_CONFIG_PARAMETERS or user attributes file reaches git. `real` is the runner of the clone (gitRunner). The fetch stays in the clone:
  * a bare repository with no remote cannot fetch for it. `.close()` removes the temporary folder.
  */
 export function isolatedGitRunner(real) {
   const objects = real(['rev-parse', '--path-format=absolute', '--git-path', 'objects']).stdout.trim();
   if (!objects) throw new Error('the object folder of the clone could not be read');
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'mt-iso-'));
+  const root = mkdtempSync(path.join(os.tmpdir(), 'mt-iso-'));
+  const cleanup = () => { try { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); } catch { /* a locked temp folder must not replace the result */ } };
   try {
-    if (spawnSync('git', ['init', '--bare', '-q', dir], { encoding: 'utf8', windowsHide: true }).status !== 0) throw new Error('git init --bare failed');
+    const dir = path.join(root, 'repo');
+    const home = path.join(root, 'home');
+    const template = path.join(root, 'template');
+    const emptyConfig = path.join(root, 'empty.gitconfig');
+    for (const d of [home, template]) mkdirSync(d);
+    writeFileSync(emptyConfig, '');
+    // The environment is BUILT, never copied: only the variables that let git start (PATH, SystemRoot, TEMP, TMP) come from the parent, so no
+    // GIT_CONFIG_*, GIT_COMMON_DIR, XDG_CONFIG_HOME or other setting of the caller can change what git answers (critic round, PR 797).
+    const env = {};
+    for (const key of Object.keys(process.env)) if (/^(PATH|SystemRoot|TEMP|TMP)$/i.test(key)) env[key] = process.env[key];
+    Object.assign(env, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: emptyConfig, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(root, 'no-grafts') });
+    if (spawnSync('git', ['init', '--bare', '-q', `--template=${template}`, dir], { env, encoding: 'utf8', windowsHide: true }).status !== 0) throw new Error('git init --bare failed');
     mkdirSync(path.join(dir, 'objects', 'info'), { recursive: true });
     writeFileSync(path.join(dir, 'objects', 'info', 'alternates'), `${objects}\n`);
-    const emptyConfig = path.join(dir, 'empty.gitconfig');
-    writeFileSync(emptyConfig, '');
-    const env = { ...process.env, GIT_DIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: emptyConfig, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(dir, 'no-grafts') };
+    const runEnv = { ...env, GIT_DIR: dir };
     const run = (args, opts = {}) => {
       if (args[0] === 'fetch') return real(args, opts);
-      const r = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8', timeout: opts.timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+      const r = spawnSync('git', args, { cwd: dir, env: runEnv, encoding: 'utf8', timeout: opts.timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
       return { status: typeof r.status === 'number' ? r.status : 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
     };
-    run.close = () => rmSync(dir, { recursive: true, force: true });
+    run.close = cleanup;
     return run;
-  } catch (err) { rmSync(dir, { recursive: true, force: true }); throw err; }
+  } catch (err) { cleanup(); throw err; }
 }
 
 /**
@@ -1598,7 +1609,7 @@ function carryDecision({ head, newest, reviewComments, compare, prFiles, config,
       ...(reviewedR === true ? [] : ['the review of the earlier commit is not a CodeRabbit review of that commit']),
       ...scopeBlockers({ state, labels, cr }, head, { skipRisk: true }),
     ];
-    return { blockers, mergeTail: true };
+    return { blockers, mergeTail: true, old: [] };
   }
   const old = [
     ...reviewBlockers({ newest, reviewComments }, head),
@@ -1608,7 +1619,8 @@ function carryDecision({ head, newest, reviewComments, compare, prFiles, config,
     ...scopeBlockers({ state, labels, cr }, head),
   ];
   // A merge tail that did not pass explains itself, but never blocks a head that the old carry accepts on its own terms.
-  return { blockers: mergeOnly && old.length > 0 ? [...tail.reasons, ...old] : old, mergeTail: false };
+  // `old` is returned apart: cliOnly reads it, so a failed tail never turns "run cr-fix" into "post a paid review".
+  return { blockers: mergeOnly && old.length > 0 ? [...tail.reasons, ...old] : old, mergeTail: false, old };
 }
 
 /**
@@ -1620,10 +1632,10 @@ function carriedReview({ carry, reviews, head, comments, commentEdits, labels, c
   const newest = newestCodeRabbitRound({ reviews, comments, commentEdits, head, commits });
   // The head-review test READY applies to a head, applied to the reviewed commit (R): a notice or a missing review of R is no review.
   const reviewedR = SHA40_STRICT.test(String(newest?.commit_id ?? '')) && codeRabbitHeadReview({ head: newest.commit_id, reviews, comments, commentEdits }).reviewedHead;
-  const { blockers, mergeTail } = carryDecision({ ...carry, head, newest, state: routerState(comments), labels, cr, body, commits, reviewedR });
+  const { blockers, mergeTail, old } = carryDecision({ ...carry, head, newest, state: routerState(comments), labels, cr, body, commits, reviewedR });
   const from = newest?.commit_id;
   const carried = blockers.length > 0 ? null : mergeTail ? { from, deltaLines: 0, mergeTail: true } : { from, deltaLines: deltaLinesOf(carry.compare, carry.prFiles) };
-  return { carried, blockers, cliOnly: !mergeTail && blockers.length > 0 && blockers.length === cliFixBlockers({ body, newest }, head).length };
+  return { carried, blockers, cliOnly: !mergeTail && old.length > 0 && old.length === cliFixBlockers({ body, newest }, head).length };
 }
 
 /** The reasons a head with no CodeRabbit review carries. The first two are for a draft and an unrouted PR; a person must not post a review request for either. */
