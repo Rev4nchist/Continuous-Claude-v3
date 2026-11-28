@@ -230,11 +230,7 @@ function fixtureFiles(nowMs, inbox) {
   const otherSid = randomUUID();
   writeFileSync(join(handoffSub, `${stamp(nowMs - 10 * MIN_MS)}_${otherSid.slice(0, 8)}_other.yaml`), handoff(otherSid, 'SUCCEEDED', 'other'));
   writeFileSync(join(handoffSub, `${stamp(nowMs - 5 * MIN_MS)}_${seatSid8}_same-sid8.yaml`), handoff(`${seatSid8}-0000-4000-8000-000000000000`, 'SUCCEEDED', 'same sid8, other id'));
-  // The identity folder of card 4 (the app reads AGENTIC_OS_IDENTITY_DIR): the named sender has a file, the other has none.
-  const identityDir = join(dir, 'identity');
-  mkdirSync(identityDir, { recursive: true });
-  writeFileSync(join(identityDir, `${inbox.senderA}.json`), JSON.stringify({ uuid: inbox.senderA, short: inbox.senderA.slice(0, 8), name: 'Coord hooks' }));
-  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs, handoffsDir, handoffAtMs, identityDir };
+  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs, handoffsDir, handoffAtMs };
 }
 
 /** Polls pg_stat_activity while the run lasts. The peak count of OTHER connections to the scratch database is the proof of which database the server used. */
@@ -320,8 +316,9 @@ async function main() {
       // card 3: the folder the app reads handoffs from, and the facts the handoff rows expect
       AGENTIC_OS_HANDOFFS_DIR: files.handoffsDir, E2E_RD_HANDOFF_AT_MS: String(files.handoffAtMs), E2E_RD_HANDOFF_OUTCOME: 'PARTIAL_PLUS',
       E2E_RD_HANDOFF_CANARY: HANDOFF_CANARY,
-      // card 4: the identity folder (sender names) and the facts the inbox rows expect
-      AGENTIC_OS_IDENTITY_DIR: files.identityDir, E2E_RD_INBOX_COUNT: String(inbox.count), E2E_RD_INBOX_UNREAD: String(inbox.unread),
+      // card 4: the facts the inbox rows expect. The server's identity folder is set by playwright.config.ts (a temp folder); the spec writes
+      // the name file of the named sender there itself.
+      E2E_RD_INBOX_COUNT: String(inbox.count), E2E_RD_INBOX_UNREAD: String(inbox.unread),
       E2E_RD_INBOX_STARTS_WITH: inbox.startsWith, E2E_RD_INBOX_SENDER_SID: inbox.senderA, E2E_RD_INBOX_CANARY: INBOX_CANARY,
     };
     for (const key of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) delete env[key];

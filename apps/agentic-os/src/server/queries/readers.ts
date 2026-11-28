@@ -16,6 +16,7 @@ import { computeStalls, createGreenTracker, type Stall, type StallLane, type Sta
 import { parseTasksFile, type ScheduledTask, type TasksView } from '@/lib/tasks-parse';
 
 import type { HandoffOutcome } from '@/lib/handoff-parse';
+import { buildInbox, type SeatInbox } from '@/lib/seat-inbox';
 import { readBreakpointAtMs } from '@/server/sources/breakpoint-file';
 import { readSeatHandoff } from '@/server/sources/handoff-files';
 import { readOpenPrRows } from '@/server/sources/pr-feed';
@@ -24,6 +25,7 @@ import { readSmallFile } from '@/server/sources/small-file';
 import type { StateFiles } from '@/server/sources/state-files';
 
 import { cleanText } from './lane-coord';
+import { readDirectedEvents, readSeatCursor } from './seat-inbox-query';
 import type { OpenPrFeed } from './pr-feed-parse';
 
 /**
@@ -56,6 +58,8 @@ export type SeatView =
       /** Card 3: time (from the file name) and outcome of the newest handoff of the seat; null when none is readable. */
       handoffAtMs: number | null;
       handoffOutcome: HandoffOutcome | null;
+      /** Card 4: the events directed to the seat as fixed sentences (no message text), or null when the read failed ([not checked]). */
+      inbox: SeatInbox | null;
     }
   | { ok: false; reason: string };
 
@@ -131,10 +135,26 @@ async function readCompactTimes(sessionId: string): Promise<number[]> {
   return rows.map((r) => Number(r.at_ms)).filter((n) => Number.isFinite(n));
 }
 
+/** The seat inbox feed. Read only: no cursor write. A failed read is null, never an empty inbox. */
+async function readSeatInbox(sessionId: string, nowMs: number): Promise<SeatInbox | null> {
+  try {
+    const [{ events }, cursor] = await Promise.all([readDirectedEvents(sessionId), readSeatCursor(sessionId)]);
+    const names = await readSessionNames(events.map((e) => e.senderSid));
+    return buildInbox(events.map((e) => ({ ...e, senderName: names.get(e.senderSid) ?? null })), cursor, nowMs);
+  } catch {
+    return null;
+  }
+}
+
 async function readSeat(nowMs: number): Promise<SeatView> {
   const sessionId = await readSeatSessionId();
   if (sessionId === null) return { ok: false, reason: 'no seat holder' };
-  const [times, breakpointAtMs, handoff] = await Promise.all([readCompactTimes(sessionId), readBreakpointAtMs(sessionId), readSeatHandoff(sessionId)]);
+  const [times, breakpointAtMs, handoff, inbox] = await Promise.all([
+    readCompactTimes(sessionId),
+    readBreakpointAtMs(sessionId),
+    readSeatHandoff(sessionId),
+    readSeatInbox(sessionId, nowMs),
+  ]);
   const fold = foldCompacts(times.map((atMs) => ({ sessionId, atMs })), sessionId, nowMs);
   return {
     ok: true,
@@ -143,6 +163,7 @@ async function readSeat(nowMs: number): Promise<SeatView> {
     breakpointAtMs,
     handoffAtMs: handoff?.atMs ?? null,
     handoffOutcome: handoff?.outcome ?? null,
+    inbox,
   };
 }
 

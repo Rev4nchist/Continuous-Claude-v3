@@ -1,4 +1,9 @@
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { expect, test, type APIRequestContext } from '@playwright/test';
+
+import { IDENTITY_DIR } from './state-fixture';
 
 /**
  * Database-backed checks of the seat compacts (card agentic-os-redesign, Phase D card 2b): compacts in 24 h, the last compact and the
@@ -16,7 +21,7 @@ const need = (name: string): string => {
   return value;
 };
 
-const SCRATCH_VARS = ['AGENTIC_OS_DATABASE_URL', 'AGENTIC_OS_BREAKPOINT_DIR', 'E2E_RD_OWNER_SID', 'E2E_RD_COMPACT_COUNT', 'E2E_RD_COMPACT_LAST_MS', 'E2E_RD_BREAKPOINT_AT_MS', 'AGENTIC_OS_HANDOFFS_DIR', 'E2E_RD_HANDOFF_AT_MS', 'E2E_RD_HANDOFF_OUTCOME', 'E2E_RD_HANDOFF_CANARY', 'AGENTIC_OS_IDENTITY_DIR', 'E2E_RD_INBOX_COUNT', 'E2E_RD_INBOX_UNREAD', 'E2E_RD_INBOX_STARTS_WITH', 'E2E_RD_INBOX_SENDER_SID', 'E2E_RD_INBOX_CANARY'];
+const SCRATCH_VARS = ['AGENTIC_OS_DATABASE_URL', 'AGENTIC_OS_BREAKPOINT_DIR', 'E2E_RD_OWNER_SID', 'E2E_RD_COMPACT_COUNT', 'E2E_RD_COMPACT_LAST_MS', 'E2E_RD_BREAKPOINT_AT_MS', 'AGENTIC_OS_HANDOFFS_DIR', 'E2E_RD_HANDOFF_AT_MS', 'E2E_RD_HANDOFF_OUTCOME', 'E2E_RD_HANDOFF_CANARY', 'E2E_RD_INBOX_COUNT', 'E2E_RD_INBOX_UNREAD', 'E2E_RD_INBOX_STARTS_WITH', 'E2E_RD_INBOX_SENDER_SID', 'E2E_RD_INBOX_CANARY'];
 
 // The skip keys on the harness marker, never on the database url: a live url with no E2E_RD_* variable must send no request.
 test.skip(!Object.keys(process.env).some((k) => k.startsWith('E2E_RD_')), 'runs only through the scratch harness run-scratch.mjs (no E2E_RD_* variable is set)');
@@ -110,8 +115,17 @@ test.describe('seat handoff check from the handoff folder (card 3, rows SH)', ()
 
 test.describe('seat inbox feed from the lane event table (card 4, rows SI)', () => {
   test('SI1 the feed has the 3 events directed to the seat, newest first: not the other session, not the broadcast, not the seat compacts to itself', async ({ request }) => {
-    // Breaks when the recipient filter is gone (5 or more rows), the self-sent filter is gone (compacts show), or the order is oldest first.
-    const { seat } = await snapshot(request);
+    // Breaks when the recipient filter is gone (5 or more rows), the self-sent filter is gone (compacts show), the order is oldest first,
+    // or the sender name is not looked up. The name file goes in the server's temp identity folder (playwright.config.ts), for this row only.
+    const sender = need('E2E_RD_INBOX_SENDER_SID');
+    const nameFile = join(IDENTITY_DIR, `${sender}.json`);
+    writeFileSync(nameFile, JSON.stringify({ uuid: sender, short: sender.slice(0, 8), name: 'Coord hooks' }));
+    let seat: SeatView | undefined;
+    try {
+      ({ seat } = await snapshot(request));
+    } finally {
+      rmSync(nameFile, { force: true });
+    }
     expect(seat?.ok).toBe(true);
     if (seat?.ok) {
       expect(seat.inbox, 'the inbox is read').not.toBeNull();
