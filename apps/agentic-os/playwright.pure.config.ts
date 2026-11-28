@@ -37,6 +37,7 @@ export default defineConfig({
     'db-guard.spec.ts',
     'db-guard-config.spec.ts',
     'db-guard-next-env.spec.ts',
+    'harness-remote-server.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
