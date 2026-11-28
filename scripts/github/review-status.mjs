@@ -1410,7 +1410,7 @@ export function isolatedGitRunner(real) {
     // GIT_CONFIG_*, GIT_COMMON_DIR, XDG_CONFIG_HOME or other setting of the caller can change what git answers (critic round, PR 797).
     const env = {};
     for (const key of Object.keys(process.env)) if (/^(PATH|SystemRoot|TEMP|TMP)$/i.test(key)) env[key] = process.env[key];
-    Object.assign(env, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: emptyConfig, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(root, 'no-grafts') });
+    Object.assign(env, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: emptyConfig, GIT_NO_REPLACE_OBJECTS: '1', GIT_ATTR_NOSYSTEM: '1', GIT_GRAFT_FILE: path.join(root, 'no-grafts') });
     if (spawnSync('git', ['init', '--bare', '-q', `--template=${template}`, dir], { env, encoding: 'utf8', windowsHide: true }).status !== 0) throw new Error('git init --bare failed');
     mkdirSync(path.join(dir, 'objects', 'info'), { recursive: true });
     writeFileSync(path.join(dir, 'objects', 'info', 'alternates'), `${objects}\n`);
@@ -1445,7 +1445,8 @@ export function verifyMergeTail({ run, reviewed, head, compare, prCommits, baseT
   if (![reviewed, head, baseTip].every((s) => SHA40_STRICT.test(String(s ?? '')))) return fail('the reviewed commit, the head or the base tip is not a full sha');
   if (!mergeOnlyOf(compare, prCommits)) return fail('a PR commit after the reviewed commit is not a merge');
   if (compare.base_commit?.sha !== reviewed) return fail('the compare does not start at the reviewed commit');
-  if (Array.isArray(compare.files) && compare.files.length >= COMPARE_FILE_CAP) return fail(`the compare lists ${COMPARE_FILE_CAP} files or more and may be cut off`);
+  if (!Array.isArray(compare.files)) return fail('the compare has no file list, so its size cannot be checked');
+  if (compare.files.length >= COMPARE_FILE_CAP) return fail(`the compare lists ${COMPARE_FILE_CAP} files or more and may be cut off`);
 
   const version = run(['--version']);
   const v = /git version (\d+)\.(\d+)/.exec(version.stdout ?? '');

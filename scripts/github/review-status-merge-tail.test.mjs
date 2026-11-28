@@ -22,7 +22,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as RS from './review-status.mjs';
 
-const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+// Built, never spread from process.env: a GIT_DIR or GIT_CONFIG_* of the caller must not reach a fixture command (G21).
+const GIT_ENV = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|SystemRoot|TEMP|TMP)$/i.test(k))), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 function repo() {
   const dir = mkdtempSync(path.join(tmpdir(), 'mt-'));
   const g = (...args) => {
