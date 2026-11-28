@@ -131,6 +131,10 @@ jobs:
       - name: no-pg-lookup unit tests
         timeout-minutes: 5
         run: node --test scripts/ratchets/no-pg-lookup.test.mjs
+      # changed-files.sh feeds the changed-file list of every scan job. The test builds a scratch git repo (no dependencies).
+      - name: changed-files.sh shell test (scratch git repo)
+        timeout-minutes: 5
+        run: bash scripts/ratchets/changed-files.test.sh
       # Every tracked test file is in a gate or on the named skip list (scripts/github/gate-coverage-skip.json). The check reads git ls-files, pre-pr.mjs and the workflows.
       - name: gate coverage (every test file is in a gate or on the skip list)
         timeout-minutes: 5
@@ -207,6 +211,11 @@ jobs:
           # The committed dist files hold CRLF (Windows autocrlf) and Linux writes LF: compare content, not line endings.
           git diff --exit-code --ignore-cr-at-eol -- dist
           test -z "$(git ls-files --others --exclude-standard -- dist)"
+      # The pre-commit build guard test drives scratch git repos through every guard branch. The guard asks esbuild (installed above) to prove a comment-only change.
+      - name: Pre-commit build guard shell test (scratch git repos)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: bash scripts/precommit-build-guard.test.sh
       # The package-install-guard tests spawn dist/*.mjs, so this step runs after the build.
       # The flake ledger reporter (card coord-flake-ledger) prints a FLAKE LEDGER line per retry pass and copies only those lines
       # (file:line and counts, never a test name) to the job summary. The runner keeps no history, so the 7-day fail rule acts in pre-pr only.
