@@ -135,7 +135,8 @@ const MIN_MS = 60_000;
 /**
  * The seat is the owner of the re-program lane (seeded above). Its compacts: one compact 20 minutes ago that wrote two lane events
  * 3 seconds apart (the hook writes one event for each lane it holds), one 3 hours ago, one 30 hours ago (outside the 24 hour window),
- * and one of ANOTHER session 10 minutes ago (newer than every seat compact: counted, it would change the last compact). Every body holds
+ * one of ANOTHER session 10 minutes ago and a note of the seat 5 minutes ago (both newer than every seat compact: counted, either would
+ * change the count or the last compact). Every body holds
  * a canary: no body may reach the snapshot. Returns the facts the spec expects, as the harness knows them.
  */
 async function seedCompacts(client, nowMs) {
@@ -154,6 +155,12 @@ async function seedCompacts(client, nowMs) {
       [lane, sid, `Compacting (manual) at 12:00 local. ${COMPACT_CANARY}`, at],
     );
   }
+  // A lane event of another kind, of the SEAT session, newer than its compacts: a query with no kind filter counts it.
+  await client.query(
+    `INSERT INTO agentic_os.lane_event (lane_id, kind, session_id, to_session_id, body, detail, project_key, occurred_at)
+     VALUES ($1, 'note', $2::text, NULL, $3, '{}'::jsonb, 'continuous-claude', to_timestamp($4::double precision / 1000))`,
+    [LANE.reprogram, OWNER_SID, `a note, not a compact. ${COMPACT_CANARY}`, nowMs - 5 * MIN_MS],
+  );
   return { count: 2, lastMs: nowMs - 20 * MIN_MS };
 }
 

@@ -7,6 +7,7 @@ import { sql } from 'drizzle-orm';
 
 import { db } from '@/db';
 import { clockOf, type ClockEntry } from '@/lib/clock';
+import { foldCompacts } from '@/lib/compacts';
 import { DECISIONS_MAX_BYTES, decisionsOpenCount, parseDecisionsStore, type DecisionsView } from '@/lib/decisions-parse';
 import { noteFlags } from '@/lib/note-flags';
 import { foldOpenQuestions, type OpenQuestion, type QuestionSnapshot } from '@/lib/open-question';
@@ -14,6 +15,7 @@ import { buildReaderSources, capRows, prFeedFresh, prFeedPartial, settleReader, 
 import { computeStalls, createGreenTracker, type Stall, type StallLane, type StallPr } from '@/lib/stalls';
 import { parseTasksFile, type ScheduledTask, type TasksView } from '@/lib/tasks-parse';
 
+import { readBreakpointAtMs } from '@/server/sources/breakpoint-file';
 import { readOpenPrRows } from '@/server/sources/pr-feed';
 import { readSessionNames } from '@/server/sources/identity-names';
 import { readSmallFile } from '@/server/sources/small-file';
@@ -39,7 +41,16 @@ const LANE_LIMIT = 500;
 /** The first-seen clock of pr-green lives in this process: a restart can only delay a stall, never invent one. */
 const greenTracker = createGreenTracker();
 
+/**
+ * The seat's compacts (card agentic-os-redesign, Phase D card 2b). The seat is the holder of the re-program lane. Numbers and times only: the
+ * session id and the event text stay on the server. `ok: false` is [not checked] on the Seat page; it is never 0 compacts.
+ */
+export type SeatView =
+  | { ok: true; compactsIn24h: number; lastCompactAtMs: number | null; breakpointAtMs: number | null }
+  | { ok: false; reason: string };
+
 export type ReadersSnapshot = {
+  seat: SeatView;
   stalls: Stall[];
   clock: ClockEntry[];
   openQuestions: OpenQuestion[];
@@ -86,6 +97,36 @@ async function readLaneRows(): Promise<{ rows: LaneRaw[]; truncated: boolean }> 
     LIMIT ${LANE_LIMIT + 1}
   `);
   return capRows(rows, LANE_LIMIT); // one row more than the limit proves a cut (card agentic-os-readers-edge-limits)
+}
+
+const COMPACT_ROW_LIMIT = 500; // far more compact events than a session writes in a week; the newest are the ones that count
+
+/** The holder of the re-program lane, or null. Server side only: this id never leaves the query functions below. */
+async function readSeatSessionId(): Promise<string | null> {
+  const { rows } = await db.execute<{ sid: string }>(sql`
+    SELECT l.owner_session_id AS sid FROM agentic_os.lane l WHERE l.id = 're-program' AND l.owner_session_id IS NOT NULL LIMIT 1
+  `);
+  return rows[0]?.sid ?? null;
+}
+
+/** Time and kind only, for one session: never body, detail or lane. */
+async function readCompactTimes(sessionId: string): Promise<number[]> {
+  const { rows } = await db.execute<{ at_ms: string | number }>(sql`
+    SELECT EXTRACT(EPOCH FROM e.occurred_at) * 1000 AS at_ms
+    FROM agentic_os.lane_event e
+    WHERE e.kind = 'compact' AND e.session_id = ${sessionId}
+    ORDER BY e.occurred_at DESC
+    LIMIT ${COMPACT_ROW_LIMIT}
+  `);
+  return rows.map((r) => Number(r.at_ms)).filter((n) => Number.isFinite(n));
+}
+
+async function readSeat(nowMs: number): Promise<SeatView> {
+  const sessionId = await readSeatSessionId();
+  if (sessionId === null) return { ok: false, reason: 'no seat holder' };
+  const [times, breakpointAtMs] = await Promise.all([readCompactTimes(sessionId), readBreakpointAtMs(sessionId)]);
+  const fold = foldCompacts(times.map((atMs) => ({ sessionId, atMs })), sessionId, nowMs);
+  return { ok: true, compactsIn24h: fold.count, lastCompactAtMs: fold.lastAtMs, breakpointAtMs };
 }
 
 function decisionsPath(): string {
@@ -151,12 +192,13 @@ const failed = (reason: string, nowMs: number): ReaderOutcome => ({ ok: false, r
 
 /** All readers in one pass. Never throws: one reader's failure is its own source row and the others still return data. */
 export async function readReaders(stateFiles: StateFiles | null, nowMs: number = Date.now()): Promise<ReadersSnapshot> {
-  const [laneRead, feedRead, decisionsRead, tasksRead, questionsRead] = await Promise.all([
+  const [laneRead, feedRead, decisionsRead, tasksRead, questionsRead, seatRead] = await Promise.all([
     settleReader(readLaneRows),
     settleReader(readOpenPrRows),
     settleReader(readDecisions),
     settleReader(() => readTasks(nowMs)),
     settleReader(() => openQuestions(stateFiles, nowMs)),
+    settleReader(() => readSeat(nowMs)),
   ]);
 
   const laneRows = laneRead.ok ? laneRead.value.rows : [];
@@ -195,6 +237,7 @@ export async function readReaders(stateFiles: StateFiles | null, nowMs: number =
   );
 
   return {
+    seat: seatRead.ok ? seatRead.value : { ok: false, reason: 'unreadable' }, // a fixed word: the error text can hold a path or a query
     stalls,
     clock,
     openQuestions: questionsRead.ok ? questionsRead.value : [],
