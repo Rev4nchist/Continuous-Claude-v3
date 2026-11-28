@@ -291,10 +291,10 @@ export async function runPayloadGate({ root, changed, runId = randomUUID().slice
   return { failed, lines, summary, count: fixtures.length, hooks: plan.hooks };
 }
 
-/** Committed (base...HEAD), staged, unstaged and untracked paths. A staged-only file is in none of the other three. */
+/** Committed (base...HEAD), staged, unstaged and untracked paths. A staged-only file is in none of the other three. A move lists both paths (--no-renames, as PR 778). */
 export function changedFromGit(root, base) {
   const run = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\n').map((s) => s.trim()).filter(Boolean);
-  return [...new Set([...run(['diff', '--name-only', `${base}...HEAD`]), ...run(['diff', '--name-only', '--cached']), ...run(['diff', '--name-only']), ...run(['ls-files', '--others', '--exclude-standard'])])];
+  return [...new Set([...run(['diff', '--no-renames', '--name-only', `${base}...HEAD`]), ...run(['diff', '--no-renames', '--name-only', '--cached']), ...run(['diff', '--no-renames', '--name-only']), ...run(['ls-files', '--others', '--exclude-standard'])])];
 }
 
 async function main(argv) {

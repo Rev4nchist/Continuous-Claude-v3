@@ -1293,7 +1293,7 @@ export function parseAgentStream(text) {
     if ((o.type === 'status' || o.type === 'complete') && AWAITING_STATUS.test(String(o.status ?? ''))) p.awaiting ??= String(o.status).toLowerCase();
     if (o.type === 'finding') {
       const severity = String(o.severity ?? 'info').toLowerCase();
-      if (severity === 'none') continue;
+      if (severity === 'none') { p.progress += 1; continue; } // a none finding is a review event: the review began (card rename-readers-both-paths)
       p.bySeverity[severity] = (p.bySeverity[severity] ?? 0) + 1;
       p.findings.push({ severity, file: o.fileName ?? o.path ?? o.file ?? '?', start: o.startLine, end: o.endLine, text: [o.title, o.comment, o.codegenInstructions].find((v) => typeof v === 'string' && v.trim() !== '') ?? '' });
     } else if (o.type === 'complete') { p.complete = o; p.usageCost = usageCostOf(o); }
@@ -1351,10 +1351,14 @@ function crVerdict(p, { exitProblem, base, docsOnly = false }) {
 
 /**
  * True when the run reviewed nothing and nothing was billed: the verdict is FAIL and the stream holds an error event and no complete event, no finding,
- * no status or heartbeat event and no cost (a provider failure before the review began; card prepr-cli-slot-provider-failure). Any doubt gives false.
+ * no status, heartbeat or none-severity event, no cost, no line that was not JSON and no unknown event type, and the process ended on its own error
+ * (`exitProblem` is null or "exit 1", as partialRowOf reads it). A time-out, another exit or a spawn error gives false. Any doubt gives false:
+ * a missing field in `parsed` reads as a doubt (cards prepr-cli-slot-provider-failure and rename-readers-both-paths).
  */
-export function reviewedNothing(parsed, verdict) {
+export function reviewedNothing(parsed, verdict, exitProblem = null) {
   if (verdict?.status !== 'FAIL' || !parsed) return false;
+  if (exitProblem && exitProblem !== 'exit 1') return false;
+  if ((parsed.unparsed ?? 1) !== 0 || !Array.isArray(parsed.unknown) || parsed.unknown.length > 0) return false;
   return !parsed.complete && (parsed.errors?.length ?? 0) > 0 && (parsed.findings?.length ?? 0) === 0 && (parsed.progress ?? 1) === 0 && !parsed.usageCost;
 }
 
@@ -1483,7 +1487,7 @@ const CHICAGO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicag
 /** The Chicago calendar day of an ISO time ("2026-10-27"), or '' when the time cannot be read. An explicit zone: the machine zone is not the rule. */
 const chicagoDay = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? CHICAGO_DAY.format(t) : ''; };
 
-/** How many rows marked reviewedNothing use no slot, per counter file. The cap bounds paid spend, and "not billed" rests on the stream text. */
+/** How many rows marked reviewedNothing use no slot, per counter file, by either free path. The cap bounds paid spend, and "not billed" rests on the stream text. */
 const RN_FREE_LIMIT = 2;
 
 /**
@@ -1491,16 +1495,24 @@ const RN_FREE_LIMIT = 2;
  * review (complete is not true: killed, cut off, nothing reviewed) uses none, but only the first such row of each Chicago day: the next one counts as a normal slot.
  * A review that finished always counts, whatever a later gate said (card prepr-cli-cap-count, Dave 2026-11-25). A time that cannot be read counts (fail closed).
  * A row of an extra run (the extra-run flag after Dave's tap, extraRun true) uses no slot: the override is for that one run, so the next run is capped again.
+ * A row marked reviewedNothing (a provider failure, cards prepr-cli-slot-provider-failure and rename-readers-both-paths) uses no slot while fewer than
+ * RN_FREE_LIMIT marked rows were free in this counter file. It takes the day path first when it is gateFailed and the day is free, else the marked path:
+ * every free marked row counts against RN_FREE_LIMIT, whatever path it takes, so the bound is two marked rows in all, not two plus one per day.
+ * A row that is not marked keeps the day path only. The copy in ship-ask.mjs follows this text.
  */
 export function countedRuns(rows) {
   const freeDays = new Set();
   let counted = 0;
   let freeNothing = 0;
   for (const r of rows.filter((x) => x.newCode !== false && x.extraRun !== true)) {
-    // A run that reviewed nothing (a provider failure, card prepr-cli-slot-provider-failure) uses no slot: at most RN_FREE_LIMIT such rows per counter file.
-    if (r.reviewedNothing === true && freeNothing < RN_FREE_LIMIT) { freeNothing += 1; continue; }
     const day = r.gateFailed === true && r.complete !== true ? chicagoDay(r.at) : '';
-    if (day !== '' && !freeDays.has(day)) { freeDays.add(day); continue; }
+    const dayFree = day !== '' && !freeDays.has(day);
+    if (r.reviewedNothing === true && freeNothing < RN_FREE_LIMIT) {
+      if (dayFree) freeDays.add(day);
+      freeNothing += 1;
+      continue;
+    }
+    if (dayFree) { freeDays.add(day); continue; }
     counted += 1;
   }
   return counted;
@@ -1966,7 +1978,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     run.outcome = verdict.status === 'PASS' ? 'finished' : 'failed';
     run.complete = verdict.status === 'PASS';
     Object.assign(run, partialRowOf({ verdict, parsed, exitProblem, changedPaths: changedPaths ?? [] }) ?? {});
-    if (reviewedNothing(parsed, verdict)) run.reviewedNothing = true;
+    if (reviewedNothing(parsed, verdict, exitProblem)) run.reviewedNothing = true;
     putRun(true);
   }
   return { ...withOutput(verdict, rel(root, out)), ...(run.outcome === 'started' ? {} : { runAt: run.at }) };

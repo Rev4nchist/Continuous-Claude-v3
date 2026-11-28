@@ -457,10 +457,17 @@ export function countedRuns(rows) {
   let counted = 0;
   let freeNothing = 0;
   for (const r of rows.filter((x) => x?.newCode !== false && x?.extraRun !== true)) {
-    // A run that reviewed nothing (a provider failure) uses no slot: at most 2 such rows per counter file (card prepr-cli-slot-provider-failure).
-    if (r?.reviewedNothing === true && freeNothing < 2) { freeNothing += 1; continue; }
+    // Same rule as countedRuns in pre-pr.mjs: a row marked reviewedNothing uses no slot while fewer than 2 marked rows were free in this counter file.
+    // It takes the day path first when it is gateFailed and the day is free, else the marked path. Every free marked row counts against the 2,
+    // whatever path it takes: the bound is two marked rows in all (cards prepr-cli-slot-provider-failure and rename-readers-both-paths).
     const day = r?.gateFailed === true && r?.complete !== true ? chicagoDay(r.at) : '';
-    if (day !== '' && !freeDays.has(day)) { freeDays.add(day); continue; }
+    const dayFree = day !== '' && !freeDays.has(day);
+    if (r?.reviewedNothing === true && freeNothing < 2) {
+      if (dayFree) freeDays.add(day);
+      freeNothing += 1;
+      continue;
+    }
+    if (dayFree) { freeDays.add(day); continue; }
     counted += 1;
   }
   return counted;
@@ -488,7 +495,7 @@ export async function gatherCliSkip({ branch }) {
 /**
  * The cost facts of the cap-override question: { total, files, estimateUsd }. A read that fails or gives nothing usable is null (unknown), never zero:
  * Dave must not tap on a made-up $0.00 or 0 files (CLI finding 3). A real zero (no spend today, an empty diff) stays zero.
- * `readTotal()` is today's paid CLI spend in dollars; `readNames()` is the text of `git diff --name-only`, or null when the diff could not be read.
+ * `readTotal()` is today's paid CLI spend in dollars; `readNames()` is the text of `git diff --no-renames --name-only` (a moved file is 2 names, as in PR 778), or null when the diff could not be read.
  */
 export function capFactsOf({ readTotal, readNames }) {
   let total = null;
@@ -504,7 +511,7 @@ export async function gatherCapOverride({ branch, usd, extraRun }) {
   const { cliTodayOf } = await import('./cr-paid.mjs');
   const { cap, kind: capWhy, crFixCap, mainSource } = capStateOf(topOf());
   const base = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], topOf()));
-  const facts = capFactsOf({ readTotal: () => cliTodayOf().total, readNames: () => (base && t.head ? gitText(['diff', '--name-only', `${base}...${t.head}`], topOf()) : null) });
+  const facts = capFactsOf({ readTotal: () => cliTodayOf().total, readNames: () => (base && t.head ? gitText(['diff', '--no-renames', '--name-only', `${base}...${t.head}`], topOf()) : null) });
   return { branch: t.name, head: t.head, missing: t.missing === true, usd: usd ?? null, extraRun: extraRun === true, cap, capWhy, crFixCap, mainSource, ...facts };
 }
 
