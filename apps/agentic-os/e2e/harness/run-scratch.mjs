@@ -17,8 +17,8 @@
  * pg_stat_activity and prints the peak count of OTHER connections to the scratch database, by database NAME only: the proof that
  * the server under test used the scratch database. It never prints a url, never reads a .env file and never runs a lane.mjs verb.
  *
- * Only the seed of e2e/readers-db.spec.ts lives here. A spec that needs another seed waits for its own card: with no seed the
- * scratch database holds the schema and nothing else. The default spec is e2e/readers-db.spec.ts.
+ * Only the seeds of e2e/readers-db.spec.ts and e2e/seat-compacts-db.spec.ts live here. A spec that needs another seed waits for its
+ * own card: with no seed the scratch database holds the schema and nothing else. The default specs are those two.
  * Run it with run_in_background: a foreground call dies at 10 minutes and would skip the finally block.
  */
 import { spawn } from 'node:child_process';
@@ -42,7 +42,7 @@ const PORT = 3011;
 const argv = process.argv.slice(2);
 const dash = argv.indexOf('--');
 const own = dash < 0 ? argv : argv.slice(0, dash);
-const passthrough = dash < 0 || dash === argv.length - 1 ? ['e2e/readers-db.spec.ts'] : argv.slice(dash + 1);
+const passthrough = dash < 0 || dash === argv.length - 1 ? ['e2e/readers-db.spec.ts', 'e2e/seat-compacts-db.spec.ts'] : argv.slice(dash + 1);
 const opt = (name, fallback) => { const i = own.indexOf(name); return i >= 0 ? own[i + 1] : fallback; };
 mkdirSync(OUT, { recursive: true });
 const LOG = opt('--log', join(OUT, 'last-run.txt'));
@@ -129,7 +129,35 @@ async function seed(client) {
   }
 }
 
-function fixtureFiles() {
+// --- the seed of e2e/seat-compacts-db.spec.ts (Phase D card 2b): compact events of the seat session, written as the PreCompact hook writes them ---
+const COMPACT_CANARY = 'RD_COMPACT_CANARY_91d2';
+const MIN_MS = 60_000;
+/**
+ * The seat is the owner of the re-program lane (seeded above). Its compacts: one compact 20 minutes ago that wrote two lane events
+ * 3 seconds apart (the hook writes one event for each lane it holds), one 3 hours ago, one 30 hours ago (outside the 24 hour window),
+ * and one of ANOTHER session 10 minutes ago (newer than every seat compact: counted, it would change the last compact). Every body holds
+ * a canary: no body may reach the snapshot. Returns the facts the spec expects, as the harness knows them.
+ */
+async function seedCompacts(client, nowMs) {
+  const seatEvents = [
+    [LANE.reprogram, nowMs - 20 * MIN_MS],
+    [LANE.waits, nowMs - 20 * MIN_MS + 3000],
+    [LANE.reprogram, nowMs - 180 * MIN_MS],
+    [LANE.reprogram, nowMs - 30 * 60 * MIN_MS],
+  ];
+  const otherSid = randomUUID();
+  const events = [...seatEvents.map(([lane, at]) => [lane, OWNER_SID, at]), [LANE.reprogram, otherSid, nowMs - 10 * MIN_MS]];
+  for (const [lane, sid, at] of events) {
+    await client.query(
+      `INSERT INTO agentic_os.lane_event (lane_id, kind, session_id, to_session_id, body, detail, project_key, occurred_at)
+       VALUES ($1, 'compact', $2::text, $2::text, $3, '{}'::jsonb, 'continuous-claude', to_timestamp($4::double precision / 1000))`,
+      [lane, sid, `Compacting (manual) at 12:00 local. ${COMPACT_CANARY}`, at],
+    );
+  }
+  return { count: 2, lastMs: nowMs - 20 * MIN_MS };
+}
+
+function fixtureFiles(nowMs) {
   const dir = join(tmpdir(), `agentic-os-rd-${randomUUID().slice(0, 8)}`);
   mkdirSync(dir, { recursive: true });
   const tasksFile = join(dir, 'tasks.json');
@@ -143,7 +171,15 @@ function fixtureFiles() {
   writeFileSync(join(listRoot, '.claudedocs/2026-11-01-pr-review-dataset.json'), JSON.stringify({ prs: [{ pr: 4242 }], findings: [{ pr: 4242, comment_id: 9000000123, round: 'abcdef1234567890abcdef1234567890abcdef12' }] }));
   writeFileSync(join(listRoot, 'scripts/eval/review-eval/config.json'), '{}');
   writeFileSync(join(listRoot, 'scripts/eval/review-eval/gold/rows.json'), JSON.stringify([{ target: { pr: 6161 }, head: '1234abcd5678ef901234abcd5678ef90' }]));
-  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot };
+  // The breakpoint folder of card 2b (the app reads AGENTIC_OS_BREAKPOINT_DIR, never ~/.claude): the seat's file, written at a whole minute as the
+  // plugin writes it, and the file of another session at a different time. The seat session line has the shape of the real file.
+  const breakpointDir = join(dir, 'breakpoint');
+  mkdirSync(breakpointDir, { recursive: true });
+  const minuteIso = (ms) => `${new Date(Math.floor(ms / MIN_MS) * MIN_MS).toISOString().slice(0, 16)}Z`;
+  const seatAtMs = Math.floor((nowMs - 25 * MIN_MS) / MIN_MS) * MIN_MS;
+  writeFileSync(join(breakpointDir, `${OWNER_SID}.md`), `# Session breakpoint\nsession: ${OWNER_SID} | trigger: manual | at: ${minuteIso(seatAtMs)}\nbranch: x\n`);
+  writeFileSync(join(breakpointDir, `${randomUUID()}.md`), `# Session breakpoint\nsession: other | trigger: auto | at: ${minuteIso(nowMs - 5 * MIN_MS)}\n`);
+  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs };
 }
 
 /** Polls pg_stat_activity while the run lasts. The peak count of OTHER connections to the scratch database is the proof of which database the server used. */
@@ -209,8 +245,10 @@ async function main() {
     client = new Client({ connectionString: url });
     await client.connect();
     await seed(client);
+    const nowMs = Date.now();
+    const compacts = await seedCompacts(client, nowMs);
     out('seeded');
-    const files = fixtureFiles();
+    const files = fixtureFiles(nowMs);
     const env = {
       ...process.env,
       AGENTIC_OS_DATABASE_URL: url, AGENTIC_OS_INDEXER_DATABASE_URL: '', NEXT_TELEMETRY_DISABLED: '1',
@@ -220,6 +258,9 @@ async function main() {
       E2E_RD_LEASE_LANE: LANE.lease, E2E_RD_WAITS_LANE: LANE.waits, E2E_RD_START_LANE: LANE.start,
       E2E_RD_PARK_LANE: LANE.park, E2E_RD_LEASEEND_LANE: LANE.leaseEnd, E2E_RD_UNOWNED_LANE: LANE.unowned,
       E2E_RD_REMIND_FUTURE: LANE.remindFuture, E2E_RD_REMIND_ACKED: LANE.remindAcked, E2E_RD_REMIND_PAST: LANE.remindPast,
+      // card 2b: the folder the app reads the breakpoint file from, and the facts the seat-compacts spec expects
+      AGENTIC_OS_BREAKPOINT_DIR: files.breakpointDir, E2E_RD_COMPACT_COUNT: String(compacts.count), E2E_RD_COMPACT_LAST_MS: String(compacts.lastMs),
+      E2E_RD_BREAKPOINT_AT_MS: String(files.breakpointAtMs),
     };
     for (const key of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) delete env[key];
     const args = [playwrightCli, 'test', `--global-timeout=${TIMEOUT_MS}`, ...passthrough];

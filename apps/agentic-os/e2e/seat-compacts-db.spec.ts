@@ -1,0 +1,70 @@
+import { expect, test, type APIRequestContext } from '@playwright/test';
+
+/**
+ * Database-backed checks of the seat compacts (card agentic-os-redesign, Phase D card 2b): compacts in 24 h, the last compact and the
+ * time of the breakpoint file, read through GET /api/mission-control as `seat`.
+ *
+ * Runs ONLY through the scratch harness (e2e/harness/run-scratch.mjs, `npm run e2e`): it makes a scratch database, seeds compact events of the
+ * seat session (the owner of the re-program lane) and of another session, writes a breakpoint folder, and drops the database after. It must
+ * never read the live board: a plain run (no E2E_RD_* variable) skips the whole file; a harness run with a missing variable, or a database
+ * that is not a lanes_pr1_ scratch database, fails in beforeAll, before any request. Each test names the source change that breaks it.
+ */
+
+const need = (name: string): string => {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set: run this spec through the scratch harness (run-scratch.mjs)`);
+  return value;
+};
+
+const SCRATCH_VARS = ['AGENTIC_OS_DATABASE_URL', 'AGENTIC_OS_BREAKPOINT_DIR', 'E2E_RD_OWNER_SID', 'E2E_RD_COMPACT_COUNT', 'E2E_RD_COMPACT_LAST_MS', 'E2E_RD_BREAKPOINT_AT_MS'];
+
+// The skip keys on the harness marker, never on the database url: a live url with no E2E_RD_* variable must send no request.
+test.skip(!Object.keys(process.env).some((k) => k.startsWith('E2E_RD_')), 'runs only through the scratch harness run-scratch.mjs (no E2E_RD_* variable is set)');
+
+test.beforeAll(() => {
+  for (const name of SCRATCH_VARS) need(name);
+  const database = new URL(need('AGENTIC_OS_DATABASE_URL')).pathname.replace(/^\//, '');
+  if (!database.startsWith('lanes_pr1_')) throw new Error(`AGENTIC_OS_DATABASE_URL names "${database}", not a lanes_pr1_ scratch database: no request is sent`);
+});
+
+type SeatView = { ok: true; compactsIn24h: number; lastCompactAtMs: number | null; breakpointAtMs: number | null } | { ok: false; reason: string };
+
+async function snapshot(request: APIRequestContext): Promise<{ seat: SeatView | undefined; text: string }> {
+  const response = await request.get('/api/mission-control');
+  expect(response.status(), 'GET /api/mission-control').toBe(200);
+  const text = await response.text();
+  return { seat: (JSON.parse(text) as { seat?: SeatView }).seat, text };
+}
+
+const COMPACT_CANARY = 'RD_COMPACT_CANARY_91d2';
+
+test.describe('seat compacts from the lane event table (SC)', () => {
+  test('SC1 the seat has 2 compacts in 24 h: two lane events of one compact count once, 30 hours ago and another session do not', async ({ request }) => {
+    // Breaks when the count is one per event (3), the window is gone (3), or the session filter is gone (3 with another session's event).
+    const { seat } = await snapshot(request);
+    expect(seat, 'the snapshot has a seat view').toBeDefined();
+    expect(seat?.ok).toBe(true);
+    if (seat?.ok) expect(seat.compactsIn24h).toBe(Number(need('E2E_RD_COMPACT_COUNT')));
+  });
+
+  test('SC2 the last compact is the first event of the newest seat compact, not another session newer event', async ({ request }) => {
+    // Breaks when the last compact is the end of the cluster (3 seconds later), or another session's event (newer) is let in.
+    const { seat } = await snapshot(request);
+    expect(seat?.ok).toBe(true);
+    if (seat?.ok) expect(Math.abs((seat.lastCompactAtMs ?? 0) - Number(need('E2E_RD_COMPACT_LAST_MS')))).toBeLessThanOrEqual(2);
+  });
+
+  test('SC3 the breakpoint time is read from the seat file in the breakpoint folder, not from the file of another session', async ({ request }) => {
+    // Breaks when the reader takes the newest file of the folder, ignores the session id, or reads the wrong line.
+    const { seat } = await snapshot(request);
+    expect(seat?.ok).toBe(true);
+    if (seat?.ok) expect(seat.breakpointAtMs).toBe(Number(need('E2E_RD_BREAKPOINT_AT_MS')));
+  });
+
+  test('SC4 no compact body and no seat session id reach the snapshot', async ({ request }) => {
+    // Breaks when the query selects body or detail, or the seat view carries the session id.
+    const { text } = await snapshot(request);
+    expect(text).not.toContain(COMPACT_CANARY);
+    expect(text).not.toContain(need('E2E_RD_OWNER_SID'));
+  });
+});
