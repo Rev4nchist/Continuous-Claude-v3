@@ -146,6 +146,10 @@ test('S7: the runs spent in the question follow the cap rule of the run counter:
     assert.equal(await spent([row({ gateFailed: true, complete: true, outcome: 'finished' }), row()]), 2, 'a FINISHED review counts even when a gate failed after it (card prepr-cli-cap-count)');
     assert.equal(await spent([row(), row({ newCode: false, gateFailed: true })]), 1, 'a row with no new code is not a spent run, whatever else it says');
     assert.equal(await spent([row(), row()]), 2, 'two ordinary rows are two runs');
+    // Card prepr-cli-slot-provider-failure: a run that reviewed nothing (a provider failure) uses no slot, two per counter file at most.
+    assert.equal(await spent([row({ reviewedNothing: true }), row({ reviewedNothing: true }), row()]), 1, 'two reviewedNothing rows use no slot');
+    assert.equal(await spent([row({ reviewedNothing: true }), row({ reviewedNothing: true }), row({ reviewedNothing: true })]), 1, 'the third reviewedNothing row counts');
+    assert.equal(await spent([row({ reviewedNothing: 'yes' }), row()]), 2, 'only the value true frees a row (fail closed)');
     // The sentence and the recommended option follow the count.
     writeFileSync(counter, JSON.stringify({ branch: 'feat/s7', runs: [row({ gateFailed: true }), row({ unreviewed: 3 })] }));
     const spec = cliSkipSpec(await gatherCliSkip({ branch: undefined }));

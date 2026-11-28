@@ -1287,7 +1287,7 @@ const KNOWN_EVENTS = new Set(['review_context', 'status', 'heartbeat', 'finding'
  * comment, codegenInstructions). Severity "none" is not a finding.
  */
 export function parseAgentStream(text) {
-  const p = { findings: [], bySeverity: {}, complete: null, errors: [], awaiting: null, unknown: [], reviewContext: false, unparsed: 0, usageCost: null };
+  const p = { findings: [], bySeverity: {}, complete: null, errors: [], awaiting: null, unknown: [], reviewContext: false, unparsed: 0, usageCost: null, progress: 0 };
   for (const o of jsonObjects(text)) {
     if (o === null) { p.unparsed += 1; continue; }
     if ((o.type === 'status' || o.type === 'complete') && AWAITING_STATUS.test(String(o.status ?? ''))) p.awaiting ??= String(o.status).toLowerCase();
@@ -1299,6 +1299,7 @@ export function parseAgentStream(text) {
     } else if (o.type === 'complete') { p.complete = o; p.usageCost = usageCostOf(o); }
     else if (o.type === 'error') p.errors.push(o);
     else if (o.type === 'review_context') p.reviewContext = true;
+    else if (o.type === 'status' || o.type === 'heartbeat') p.progress += 1;
     else if (!KNOWN_EVENTS.has(o.type) && !p.unknown.includes(String(o.type))) p.unknown.push(String(o.type));
   }
   return p;
@@ -1346,6 +1347,15 @@ function crVerdict(p, { exitProblem, base, docsOnly = false }) {
   }
   const words = SEVERITIES.filter((s) => p.bySeverity[s]).map((s) => `${p.bySeverity[s]} ${s}`).join(', ');
   return result('coderabbit', 'PASS', `${p.findings.length} finding(s)${words ? ` (${words})` : ''}${billedText(p.usageCost)}${c.reused ? ', a reused result (not a new review)' : ''}, advisory only (fix real ones, then re-run the Evidence GREEN).`, notes);
+}
+
+/**
+ * True when the run reviewed nothing and nothing was billed: the verdict is FAIL and the stream holds an error event and no complete event, no finding,
+ * no status or heartbeat event and no cost (a provider failure before the review began; card prepr-cli-slot-provider-failure). Any doubt gives false.
+ */
+export function reviewedNothing(parsed, verdict) {
+  if (verdict?.status !== 'FAIL' || !parsed) return false;
+  return !parsed.complete && (parsed.errors?.length ?? 0) > 0 && (parsed.findings?.length ?? 0) === 0 && (parsed.progress ?? 1) === 0 && !parsed.usageCost;
 }
 
 /**
@@ -1398,7 +1408,7 @@ export function partialEarnedFor(root, rows, head) {
   let earned = 0;
   let unreviewed = 0;
   for (const row of Array.isArray(rows) ? rows : []) {
-    if (row?.partial !== true || row.gateFailed === true) continue;
+    if (row?.partial !== true || row.gateFailed === true || row.reviewedNothing === true) continue;
     if (!Number.isInteger(row.reviewed) || row.reviewed < 1) continue;
     if (!Number.isInteger(row.unreviewed) || row.unreviewed < 1) continue;
     if (typeof row.head !== 'string' || !/^[0-9a-f]{40}$/.test(row.head)) continue;
@@ -1473,6 +1483,9 @@ const CHICAGO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicag
 /** The Chicago calendar day of an ISO time ("2026-10-27"), or '' when the time cannot be read. An explicit zone: the machine zone is not the rule. */
 const chicagoDay = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? CHICAGO_DAY.format(t) : ''; };
 
+/** How many rows marked reviewedNothing use no slot, per counter file. The cap bounds paid spend, and "not billed" rests on the stream text. */
+const RN_FREE_LIMIT = 2;
+
 /**
  * How many rows use a slot of the cap. A row on a head with no new code uses none. A row whose run failed a test gate (gateFailed) and did NOT finish its
  * review (complete is not true: killed, cut off, nothing reviewed) uses none, but only the first such row of each Chicago day: the next one counts as a normal slot.
@@ -1482,7 +1495,10 @@ const chicagoDay = (iso) => { const t = Date.parse(iso); return Number.isFinite(
 export function countedRuns(rows) {
   const freeDays = new Set();
   let counted = 0;
+  let freeNothing = 0;
   for (const r of rows.filter((x) => x.newCode !== false && x.extraRun !== true)) {
+    // A run that reviewed nothing (a provider failure, card prepr-cli-slot-provider-failure) uses no slot: at most RN_FREE_LIMIT such rows per counter file.
+    if (r.reviewedNothing === true && freeNothing < RN_FREE_LIMIT) { freeNothing += 1; continue; }
     const day = r.gateFailed === true && r.complete !== true ? chicagoDay(r.at) : '';
     if (day !== '' && !freeDays.has(day)) { freeDays.add(day); continue; }
     counted += 1;
@@ -1950,6 +1966,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     run.outcome = verdict.status === 'PASS' ? 'finished' : 'failed';
     run.complete = verdict.status === 'PASS';
     Object.assign(run, partialRowOf({ verdict, parsed, exitProblem, changedPaths: changedPaths ?? [] }) ?? {});
+    if (reviewedNothing(parsed, verdict)) run.reviewedNothing = true;
     putRun(true);
   }
   return { ...withOutput(verdict, rel(root, out)), ...(run.outcome === 'started' ? {} : { runAt: run.at }) };

@@ -4203,6 +4203,113 @@ test('Q1e: markGateFailed marks only the row of this run: it needs BOTH the head
   assert.equal(PRE.markGateFailed(paths.counter, { head: hexOf('2'), at: LATER }), false, 'a head and a time that no single row has');
 });
 
+// ---------- card prepr-cli-slot-provider-failure: a run that reviewed nothing uses no slot ----------
+// The real stream of PR 774 (2026-11-27): one review_context line and one connection error, no status, no finding, no complete event. The run row said
+// outcome failed, complete false, and countedRuns used a slot for it. A row marked reviewedNothing: true uses no slot, at most TWO per counter file
+// (the cap bounds paid spend, and "not billed" rests on the stream text, not on the bill). A row with no such field counts (old rows, any doubt).
+//
+// How it can fail, one test each, with the source change that makes it fail:
+//   R1  the run row of a provider failure is not marked                      (no reviewedNothing in the row writer)
+//   R2  two marked rows and one normal row count 3                            (countedRuns ignores the mark)
+//   R3  a stream with a finding and then an error is marked                   (any error row is free)
+//   R4  a stream with a status or heartbeat event is marked                   (the review began: no progress check)
+//   R5  a stream with a complete event or a billed cost is marked              (no complete or cost check)
+//   R6  a row with no reviewedNothing field is free                           (the field is read as default true)
+//   R7  a timeout with no error event is marked                               (a stop with no error event is read as a provider failure)
+//   R8  a marked row is a finished run or earns a partial skip                (no exclusion)
+//   R9  every marked row is free, with no bound                               (no limit of two)
+const PROVIDER_ERROR = '{"type":"error","errorType":"connection","message":"Connection failed: Provider identity verification timed out. Please try again.","recoverable":true}';
+const REVIEW_CONTEXT = '{"type":"review_context","reviewType":"committed","currentBranch":"feat/x","baseBranch":"main"}';
+const PROVIDER_ONLY = `${REVIEW_CONTEXT}\n${PROVIDER_ERROR}\n`;
+const rnRow = (c, at = MORNING, extra = {}) => ({ head: hexOf(c), at, outcome: 'failed', complete: false, newCode: true, reviewedNothing: true, ...extra });
+const lastRow = (f) => JSON.parse(readFileSync(crPaths(f.root, 'feat/x').counter, 'utf8')).runs.at(-1);
+async function rowAfter(stdout, over = {}) {
+  const f = crFixture();
+  f.runner.next = { status: 1, stdout, stderr: 'Error: Provider identity verification timed out.', ...over };
+  const r = await runCodeRabbit(crOpts(f));
+  return { r, row: lastRow(f), f };
+}
+
+test('R1: the stream of PR 774 (one review_context, one connection error) gives a row marked reviewedNothing that uses no slot', async () => {
+  const { r, row } = await rowAfter(PROVIDER_ONLY);
+  assert.equal(r.status, 'FAIL');
+  assert.equal(row.reviewedNothing, true, JSON.stringify(row));
+  assert.equal(PRE.countedRuns([row]), 0, 'the row alone uses no slot');
+});
+
+test('R2: two marked rows and one normal row use ONE slot: the next head is still reviewed', async () => {
+  const f = crFixture();
+  seedCounter(f, [rnRow('1'), rnRow('2'), okRow('3', MORNING)]);
+  assert.equal(PRE.countedRuns(readCounterRows(f)), 1);
+  const r = await runCodeRabbit(crOpts(f, { head: hexOf('4') }));
+  assert.equal(r.status, 'PASS', r.detail);
+  assert.equal(f.calls.length, 1);
+});
+const readCounterRows = (f) => JSON.parse(readFileSync(crPaths(f.root, 'feat/x').counter, 'utf8')).runs;
+
+test('R3: a finding and then an error: the review reviewed something, so the row is not marked and counts', async () => {
+  const finding = '{"type":"finding","severity":"minor","fileName":"a.mjs","startLine":1,"endLine":1,"title":"t"}';
+  const { row } = await rowAfter(`${REVIEW_CONTEXT}\n${finding}\n${PROVIDER_ERROR}\n`);
+  assert.notEqual(row.reviewedNothing, true);
+  assert.equal(PRE.countedRuns([row]), 1);
+});
+
+test('R4: an error after a status or a heartbeat event: the review began, so the row is not marked and counts', async () => {
+  for (const progress of ['{"type":"status","status":"reviewing"}', '{"type":"heartbeat"}']) {
+    const { row } = await rowAfter(`${REVIEW_CONTEXT}\n${progress}\n${PROVIDER_ERROR}\n`);
+    assert.notEqual(row.reviewedNothing, true, progress);
+    assert.equal(PRE.countedRuns([row]), 1, progress);
+  }
+});
+
+test('R5: an error stream that also holds a complete event, or a billed cost, is not marked and counts', async () => {
+  const complete = '{"type":"complete","status":"review_completed","outcome":"failed","unreviewedFileCount":0}';
+  const billed = '{"type":"complete","status":"review_completed","usageCost":{"costCents":50,"method":"usage_credits"}}';
+  for (const tail of [complete, billed]) {
+    const { row } = await rowAfter(`${REVIEW_CONTEXT}\n${PROVIDER_ERROR}\n${tail}\n`);
+    assert.notEqual(row.reviewedNothing, true, tail);
+    assert.equal(PRE.countedRuns([row]), 1, tail);
+  }
+});
+
+test('R6: a row with no reviewedNothing field counts, whatever else it says (rows written before this card)', () => {
+  const old = { head: hexOf('1'), at: MORNING, outcome: 'failed', complete: false, newCode: true };
+  assert.equal(PRE.countedRuns([old]), 1);
+  assert.equal(PRE.countedRuns([{ ...old, reviewedNothing: 'yes' }, { ...old, reviewedNothing: 1 }]), 2, 'only the value true is read');
+});
+
+test('R7: a timeout with no error event and no output is not marked and counts', async () => {
+  const { row } = await rowAfter('', { status: null, timedOut: true, stderr: '' });
+  assert.notEqual(row.reviewedNothing, true);
+  assert.equal(PRE.countedRuns([row]), 1);
+});
+
+test('R8: a marked row is never a finished run and never earns a partial cap skip', () => {
+  const f = crFixture();
+  seedCounter(f, [rnRow('1'), okRow('2', MORNING)]);
+  assert.equal(finishedRuns(f.root, 'feat/x'), 1, 'only the normal row finished');
+  const repo = makeRepo();
+  const partial = { head: repo.head, partial: true, reviewed: 3, unreviewed: 1, findings: [], reviewedNothing: true };
+  assert.deepEqual(PRE.partialEarnedFor(repo.dir, [partial], repo.head), { earned: 0, unreviewed: 0 });
+});
+
+test('R9: at most two marked rows per counter file are free: three count 1, four count 2', () => {
+  assert.equal(PRE.countedRuns([rnRow('1'), rnRow('2')]), 0);
+  assert.equal(PRE.countedRuns([rnRow('1'), rnRow('2'), rnRow('3')]), 1);
+  assert.equal(PRE.countedRuns([rnRow('1'), rnRow('2'), rnRow('3'), rnRow('4')]), 2);
+  assert.equal(PRE.countedRuns([rnRow('1'), rnRow('2'), rnRow('3', MORNING, { newCode: false })]), 0, 'a row with no new code is no run at all');
+});
+
+test('R10: reviewedNothing on the parsed stream and the verdict: a SKIP verdict, a cost and a missing field all give false', () => {
+  const base = parseAgentStream(PROVIDER_ONLY);
+  const fail = { status: 'FAIL' };
+  assert.equal(PRE.reviewedNothing(base, fail), true, 'the control: the stream of PR 774 with a FAIL verdict');
+  assert.equal(PRE.reviewedNothing(base, { status: 'SKIP' }), false, 'a SKIP verdict (docs-only, no changes) is not a failed run');
+  assert.equal(PRE.reviewedNothing({ ...base, usageCost: { costCents: 50 } }, fail), false, 'a billed cost');
+  assert.equal(PRE.reviewedNothing({ ...base, progress: undefined }, fail), false, 'a parse with no progress count is a doubt');
+  assert.equal(PRE.reviewedNothing(null, fail), false);
+});
+
 // ---------- card prflow-prepr-speed: the review runs beside the test gates ----------
 // A test gate is a blocking spawnSync: while it runs, the event loop of pre-pr does not run. The review child must not need the loop.
 // The review call (fileStdio: true) gives the child a FILE for stdout and one for stderr, so nobody has to read a pipe. The usage call keeps pipes.

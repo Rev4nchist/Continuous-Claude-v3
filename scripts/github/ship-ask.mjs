@@ -455,7 +455,10 @@ const chicagoDay = (iso) => { const t = Date.parse(iso); return Number.isFinite(
 export function countedRuns(rows) {
   const freeDays = new Set();
   let counted = 0;
+  let freeNothing = 0;
   for (const r of rows.filter((x) => x?.newCode !== false && x?.extraRun !== true)) {
+    // A run that reviewed nothing (a provider failure) uses no slot: at most 2 such rows per counter file (card prepr-cli-slot-provider-failure).
+    if (r?.reviewedNothing === true && freeNothing < 2) { freeNothing += 1; continue; }
     const day = r?.gateFailed === true && r?.complete !== true ? chicagoDay(r.at) : '';
     if (day !== '' && !freeDays.has(day)) { freeDays.add(day); continue; }
     counted += 1;
