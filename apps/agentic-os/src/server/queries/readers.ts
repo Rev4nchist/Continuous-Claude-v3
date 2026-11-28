@@ -17,6 +17,7 @@ import { parseTasksFile, type ScheduledTask, type TasksView } from '@/lib/tasks-
 
 import type { HandoffOutcome } from '@/lib/handoff-parse';
 import { buildInbox, type SeatInbox } from '@/lib/seat-inbox';
+import { seatWeekly } from '@/lib/seat-limits';
 import { readBreakpointAtMs } from '@/server/sources/breakpoint-file';
 import { readSeatHandoff } from '@/server/sources/handoff-files';
 import { readOpenPrRows } from '@/server/sources/pr-feed';
@@ -60,6 +61,9 @@ export type SeatView =
       handoffOutcome: HandoffOutcome | null;
       /** Card 4: the events directed to the seat as fixed sentences (no message text), or null when the read failed ([not checked]). */
       inbox: SeatInbox | null;
+      /** PR 2: the seven_day window of the state file of the seat. Null ([not checked]) when the file, the window, a valid percent or the reset time is missing; never 0. */
+      weeklyPct: number | null;
+      weeklyResetsAtMs: number | null;
     }
   | { ok: false; reason: string };
 
@@ -146,7 +150,7 @@ async function readSeatInbox(sessionId: string, nowMs: number): Promise<SeatInbo
   }
 }
 
-async function readSeat(nowMs: number): Promise<SeatView> {
+async function readSeat(stateFiles: StateFiles | null, nowMs: number): Promise<SeatView> {
   const sessionId = await readSeatSessionId();
   if (sessionId === null) return { ok: false, reason: 'no seat holder' };
   const [times, breakpointAtMs, handoff, inbox] = await Promise.all([
@@ -155,6 +159,7 @@ async function readSeat(nowMs: number): Promise<SeatView> {
     readSeatHandoff(sessionId),
     readSeatInbox(sessionId, nowMs),
   ]);
+  const weekly = seatWeekly(stateFiles?.snapshots ?? null, sessionId);
   const fold = foldCompacts(times.map((atMs) => ({ sessionId, atMs })), sessionId, nowMs);
   return {
     ok: true,
@@ -164,6 +169,8 @@ async function readSeat(nowMs: number): Promise<SeatView> {
     handoffAtMs: handoff?.atMs ?? null,
     handoffOutcome: handoff?.outcome ?? null,
     inbox,
+    weeklyPct: weekly.pct,
+    weeklyResetsAtMs: weekly.resetsAtMs,
   };
 }
 
@@ -236,7 +243,7 @@ export async function readReaders(stateFiles: StateFiles | null, nowMs: number =
     settleReader(readDecisions),
     settleReader(() => readTasks(nowMs)),
     settleReader(() => openQuestions(stateFiles, nowMs)),
-    settleReader(() => readSeat(nowMs)),
+    settleReader(() => readSeat(stateFiles, nowMs)),
   ]);
 
   const laneRows = laneRead.ok ? laneRead.value.rows : [];

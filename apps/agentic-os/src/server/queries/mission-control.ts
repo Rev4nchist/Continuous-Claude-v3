@@ -91,7 +91,7 @@ export type StatTiles = {
 
 export type { CoordRow, DetailUnavailable, LaneBoard, PrRow, ReadyCoord, ReadyItem, SessionCard, SessionDetail };
 
-export const VIEW_IDS = ['overview', 'board', 'sessions', 'flow', 'spend'] as const;
+export const VIEW_IDS = ['overview', 'board', 'sessions', 'seat', 'flow', 'spend'] as const;
 export type ViewName = (typeof VIEW_IDS)[number];
 
 /** A `view` from a query string: one of the known values, else null. Never an error. */
