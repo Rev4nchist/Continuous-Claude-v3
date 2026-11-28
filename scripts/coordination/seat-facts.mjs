@@ -10,6 +10,8 @@
  *   digest: sha256 over the canonical JSON of every other field. A digest catches drift and typing errors, not forgery: any session that can write
  *   the folder can write a row with a right digest. Only kind "go" is limited, to the holder of lane re-program. Kinds are an open list.
  *   go-kept rows are written by check-go (any session). Their facts name the anchor go row, the previous kept head and the way (v7.10 or next-commit).
+ *   The store is cooperative, like the lane board: any session can write a row file by hand, and the exported writeRow does not test the holder
+ *   (only the go verb does). Rule V7.8 rests on the seat and the builders using the verbs, not on this file keeping a forger out.
  *
  * Verbs (a bare command, run in the checkout that holds the heads):
  *   go --lane L --head <40 hex> --files a,b [--next-files x,y --next-max-lines N] [--allow-control-plane]
@@ -21,7 +23,10 @@
  *       It walks the first-parent chain from the newest go or go-kept row that is an ancestor of the head. A merge must pass v710Check against the
  *       previous kept head with the files of the go row. One commit after a kept head is kept only when the go row named next files and a line
  *       limit, the commit stays inside them and the limit, and it touches no control-plane or critical file (the go row's allow flag never covers
- *       a kept commit). It reads and writes rows only: it never calls a lane verb, writes a note or sends a message.
+ *       a kept commit). One next-commit keep per go row: when a next-commit row of the same anchor is already an ancestor, the next plain commit
+ *       is NO GO ("the go row allows one next commit"); a merge of main on top is still kept by V7.10. A new go row starts a new allowance.
+ *       A go-kept row counts only with its anchor: the anchor go row must exist, pass its digest and match the lane.
+ *       It reads and writes rows only: it never calls a lane verb, writes a note or sends a message.
  *   read [--kind K] [--lane L] [--head H] [--json]     verify     (exit 1 on any row that fails its digest or cannot be parsed)
  * Exits: 0 ok, 1 NO GO or a failed check, 2 usage or git error, 3 control-plane refusal, 4 not the holder.
  *
@@ -296,7 +301,10 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
   const noGo = (...causes) => ({ exitCode: 1, lines: [`NO GO ${lane} ${headIn.slice(0, 8)}`, ...causes.map((c) => `  cause: ${c}`), ...badText.map((c) => `  cause: ${c}`)] });
   const direct = mine.find((e) => e.row.head === headIn && e.row.kind === 'go') ?? mine.find((e) => e.row.head === headIn);
   if (direct?.row.kind === 'go') return { exitCode: 0, lines: [`GO HELD ${lane} ${headIn.slice(0, 8)} (${direct.name})`] };
-  if (direct) return { exitCode: 0, lines: [`GO KEPT ${direct.row.facts.via} ${lane} ${headIn.slice(0, 8)} (${direct.name})`] };
+  if (direct) {
+    if (!anchorOf(direct, store.good)) return noGo(`the anchor go row of ${direct.name} is missing, fails its digest or belongs to another lane`);
+    return { exitCode: 0, lines: [`GO KEPT ${direct.row.facts.via} ${lane} ${headIn.slice(0, 8)} (${direct.name})`] };
+  }
   const commit = git(['rev-parse', '--verify', '--quiet', `${headIn}^{commit}`], [0, 1]).stdout.trim();
   if (!commit) return noGo(`${headIn.slice(0, 8)} is not a commit in this checkout`);
   const ancestors = mine.filter((e) => isAncestor(git, e.row.head, commit)).sort((a, b) => a.name.localeCompare(b.name));
@@ -316,6 +324,8 @@ export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process
       facts = { via: 'v7.10', previous: step.prev, anchor: anchor.name };
     } else if (step.parents.length === 1) {
       if (!isLast) return noGo(`more than one commit after the kept head ${step.prev.slice(0, 8)}: a named next commit is one commit`);
+      const used = mine.find((e) => e.row.kind === 'go-kept' && e.row.facts.via === 'next-commit' && e.row.facts.anchor === anchor.name && isAncestor(git, e.row.head, step.prev));
+      if (used) return noGo(`the go row allows one next commit, and ${used.row.head.slice(0, 8)} already used it (${used.name}): the seat records a new GO for more`);
       const n = nextCommitProblems(git, step, anchor.row);
       if (n.problems.length) return noGo(...n.problems);
       facts = { via: 'next-commit', previous: step.prev, anchor: anchor.name, lines: n.lines };
