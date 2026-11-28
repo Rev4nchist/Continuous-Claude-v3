@@ -57,7 +57,7 @@ function factsOf(git, base) {
 }
 
 function diffPaths(git, base) {
-  const r = git(['diff', '--name-only', `${base}...HEAD`]);
+  const r = git(['diff', '--no-renames', '--name-only', `${base}...HEAD`]); // both paths of a move are in the diff (as PR 778 lists them)
   return r.status === 0 ? String(r.stdout ?? '').split('\n').map((p) => p.trim()).filter(Boolean) : null;
 }
 

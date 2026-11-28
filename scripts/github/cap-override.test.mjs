@@ -483,3 +483,44 @@ test('I3a (item 3): a checkout cap above fork/main shows the cap pre-pr enforces
 test('I3b (item 3): when the checkout cap is the stricter one, the question shows it', () => {
   assert.match(capQuestionText(capRepo({ mainCap: 6, checkoutCap: 3 })), /\$3\.00 daily cap/);
 });
+
+// ---- card rename-readers-both-paths, half 2: the cap question counts both paths of a moved file (as the changed-file lists of PR 778 do) ----
+// How it can fail: `git diff --name-only` pairs a move into its new path, so one moved file counts as 1 file and the cost estimate is half of what the review bills. (RN-Q1)
+test('RN-Q1: one moved file counts as 2 files in the cap question (old path and new path)', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'rn-cap-'));
+  gitIn(root, 'init', '-q', '-b', 'main');
+  gitIn(root, 'config', 'user.email', 't@example.com');
+  gitIn(root, 'config', 'user.name', 't');
+  writeFileSync(path.join(root, 'review-router.config.json'), capConfig(3));
+  mkdirSync(path.join(root, 'src'), { recursive: true });
+  writeFileSync(path.join(root, 'src', 'mover.mjs'), Array.from({ length: 12 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n');
+  gitIn(root, 'add', '.');
+  gitIn(root, 'commit', '-q', '-m', 'main');
+  gitIn(root, 'update-ref', 'refs/remotes/fork/main', 'HEAD');
+  gitIn(root, 'checkout', '-q', '-b', 'feat/x');
+  mkdirSync(path.join(root, 'lib'), { recursive: true });
+  gitIn(root, 'mv', 'src/mover.mjs', 'lib/mover.mjs');
+  gitIn(root, 'commit', '-q', '-m', 'move');
+  assert.match(capQuestionText(root), /2 files/);
+});
+
+// ---- card rename-readers-both-paths, half 1, item 5: one table of rows goes to BOTH countedRuns copies ----
+// How it can fail: one copy changes its rule (the day path, the limit of two marked rows, the extra-run row) and the other does not, so the question shows
+// a different count than the cap pre-pr enforces. This row passes while the copies agree; its proof of failing is a mutation of one copy (mutation-check.txt).
+test('RN-Q2: pre-pr.mjs and ship-ask.mjs count the same marked, gateFailed, extra-run and plain rows the same', () => {
+  const at = '2026-11-28T15:00:00.000Z';
+  const next = '2026-11-29T15:00:00.000Z';
+  let n = 0;
+  const row = (over) => ({ head: String(++n).padStart(40, '0'), at, outcome: 'failed', complete: false, newCode: true, ...over });
+  const tables = {
+    'marked rows only': [row({ reviewedNothing: true }), row({ reviewedNothing: true }), row({ reviewedNothing: true }), row({ reviewedNothing: true })],
+    'marked and gateFailed': [row({ reviewedNothing: true, gateFailed: true }), row({ reviewedNothing: true, gateFailed: true }), row({ gateFailed: true })],
+    'marked and gateFailed over the limit': [row({ reviewedNothing: true, gateFailed: true }), row({ reviewedNothing: true, gateFailed: true }), row({ gateFailed: true }), row({ reviewedNothing: true, gateFailed: true })],
+    'two days': [row({ gateFailed: true }), row({ gateFailed: true }), row({ gateFailed: true, at: next }), row({ gateFailed: true, at: next })],
+    'extra run and no new code': [row({ extraRun: true }), row({ newCode: false }), row({ reviewedNothing: true, extraRun: true }), row({ complete: true, outcome: 'finished' })],
+    'bad mark values': [row({ reviewedNothing: 'yes' }), row({ reviewedNothing: 1 }), row({ reviewedNothing: true })],
+  };
+  for (const [name, rows] of Object.entries(tables)) assert.equal(shipCountedRuns(rows), countedRuns(rows), name);
+  assert.equal(countedRuns(tables['marked and gateFailed']), 1, 'the table is not trivial: the rule gives 1 here');
+  assert.equal(countedRuns(tables['marked and gateFailed over the limit']), 2);
+});

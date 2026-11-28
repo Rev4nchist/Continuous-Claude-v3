@@ -245,7 +245,10 @@ test('pwsh: pipe, chain, background and function body', async () => {
 test('pwsh: depth in a subexpression and a script block', async () => {
   const r = await PS('echo $(git status); & { git log }');
   assert.equal(r.ok, true);
-  for (const c of r.calls.filter((c) => c.words[0].lit === 'git')) assert.ok(c.depth >= 1);
+  // Breaks when: the walker drops both nested calls. The loop below then runs over an empty list and passes with no check.
+  const git = r.calls.filter((c) => c.words[0].lit === 'git');
+  assert.equal(git.length, 2, 'both nested git calls are read');
+  for (const c of git) assert.ok(c.depth >= 1);
 });
 
 test('pwsh: F3 -Command, -EncodedCommand, iex literal and dynamic, cmd /c, bash -c', async () => {
@@ -273,7 +276,8 @@ test('pwsh: parse error gives ok false and an offset', async () => {
 test('pwsh: a timeout is a parse error', async () => {
   const r = await PS('git status', { timeoutMs: 1 });
   assert.equal(r.ok, false);
-  assert.match(r.errors[0].msg, /timeout|exit|spawn/i);
+  // Breaks when: a spawn failure or a bad exit stands in for the timeout (the old pattern also took `exit` and `spawn`).
+  assert.match(r.errors[0].msg, /pwsh timeout/);
 });
 
 test('pwsh: comments are free ranges and kinds list names the node types', async () => {
