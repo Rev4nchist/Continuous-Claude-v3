@@ -287,7 +287,16 @@ export function parseBatchAnswer(text, batch) {
     const at = m ? Number(m[1]) - 1 : -1;
     if (m && at >= 0 && at < batch.length && !seen.has(at)) seen.set(at, m[2].toLowerCase());
   }
+  if (seen.size === 0) return bareAnswer(text, batch);
   return [...seen].map(([at, verdict]) => ({ findingId: batch[at].findingId, verdict }));
+}
+
+/** A reply of bare verdict words, one per line, no numbers (Composer did this twice in v4). Read by position, and only when the count equals the batch size. */
+function bareAnswer(text, batch) {
+  const words = String(text ?? '').split(/\r?\n/).map((l) => /^[\s>*_`#-]*(real|noise|unclear)\W*$/i.exec(l)?.[1]?.toLowerCase()).filter(Boolean);
+  const lines = String(text ?? '').split(/\r?\n/).filter((l) => l.trim() !== '');
+  if (words.length !== batch.length || lines.length !== batch.length) return [];
+  return words.map((verdict, at) => ({ findingId: batch[at].findingId, verdict }));
 }
 
 /** The Cursor model of a lane family. Never auto, never a fast variant, nothing outside the lane list. */
