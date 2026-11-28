@@ -131,6 +131,7 @@ async function seed(client) {
 
 // --- the seed of e2e/seat-compacts-db.spec.ts (Phase D card 2b): compact events of the seat session, written as the PreCompact hook writes them ---
 const COMPACT_CANARY = 'RD_COMPACT_CANARY_91d2';
+const HANDOFF_CANARY = 'RD_HANDOFF_CANARY_5c3e';
 const MIN_MS = 60_000;
 /**
  * The seat is the owner of the re-program lane (seeded above). Its compacts: one compact 20 minutes ago that wrote two lane events
@@ -186,7 +187,23 @@ function fixtureFiles(nowMs) {
   const seatAtMs = Math.floor((nowMs - 25 * MIN_MS) / MIN_MS) * MIN_MS;
   writeFileSync(join(breakpointDir, `${OWNER_SID}.md`), `# Session breakpoint\nsession: ${OWNER_SID} | trigger: manual | at: ${minuteIso(seatAtMs)}\nbranch: x\n`);
   writeFileSync(join(breakpointDir, `${randomUUID()}.md`), `# Session breakpoint\nsession: other | trigger: auto | at: ${minuteIso(nowMs - 5 * MIN_MS)}\n`);
-  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs };
+  // The handoff folder of card 3 (the app reads AGENTIC_OS_HANDOFFS_DIR, never the real thoughts/ folder): one sub folder with four files.
+  // The seat's old file (FAILED), the seat's newest file (PARTIAL_PLUS, with a body canary), the file of another session (newer, SUCCEEDED),
+  // and a file whose NAME holds the seat sid8 but whose session_id is another id (newest, SUCCEEDED): only the second is the answer.
+  const handoffsDir = join(dir, 'handoffs');
+  const handoffSub = join(handoffsDir, 'agentic-os-builder');
+  mkdirSync(handoffSub, { recursive: true });
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = (ms) => { const d = new Date(Math.floor(ms / MIN_MS) * MIN_MS); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}`; };
+  const handoff = (sid, outcome, body) => `---\nsession: agentic-os-builder\nsession_id: ${sid}\ndate: 2026-11-28\nstatus: partial\noutcome: ${outcome}\n---\n\ngoal: ${body}\n`;
+  const seatSid8 = OWNER_SID.slice(0, 8);
+  const handoffAtMs = Math.floor((nowMs - 40 * MIN_MS) / MIN_MS) * MIN_MS;
+  writeFileSync(join(handoffSub, `${stamp(nowMs - 3 * 60 * MIN_MS)}_${seatSid8}_old.yaml`), handoff(OWNER_SID, 'FAILED', 'old'));
+  writeFileSync(join(handoffSub, `${stamp(handoffAtMs)}_${seatSid8}_seat-newest.yaml`), handoff(OWNER_SID, 'PARTIAL_PLUS', `the seat body ${HANDOFF_CANARY}`));
+  const otherSid = randomUUID();
+  writeFileSync(join(handoffSub, `${stamp(nowMs - 10 * MIN_MS)}_${otherSid.slice(0, 8)}_other.yaml`), handoff(otherSid, 'SUCCEEDED', 'other'));
+  writeFileSync(join(handoffSub, `${stamp(nowMs - 5 * MIN_MS)}_${seatSid8}_same-sid8.yaml`), handoff(`${seatSid8}-0000-4000-8000-000000000000`, 'SUCCEEDED', 'same sid8, other id'));
+  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs, handoffsDir, handoffAtMs };
 }
 
 /** Polls pg_stat_activity while the run lasts. The peak count of OTHER connections to the scratch database is the proof of which database the server used. */
@@ -268,6 +285,9 @@ async function main() {
       // card 2b: the folder the app reads the breakpoint file from, and the facts the seat-compacts spec expects
       AGENTIC_OS_BREAKPOINT_DIR: files.breakpointDir, E2E_RD_COMPACT_COUNT: String(compacts.count), E2E_RD_COMPACT_LAST_MS: String(compacts.lastMs),
       E2E_RD_BREAKPOINT_AT_MS: String(files.breakpointAtMs),
+      // card 3: the folder the app reads handoffs from, and the facts the handoff rows expect
+      AGENTIC_OS_HANDOFFS_DIR: files.handoffsDir, E2E_RD_HANDOFF_AT_MS: String(files.handoffAtMs), E2E_RD_HANDOFF_OUTCOME: 'PARTIAL_PLUS',
+      E2E_RD_HANDOFF_CANARY: HANDOFF_CANARY,
     };
     for (const key of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) delete env[key];
     const args = [playwrightCli, 'test', `--global-timeout=${TIMEOUT_MS}`, ...passthrough];

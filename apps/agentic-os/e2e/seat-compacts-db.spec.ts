@@ -16,7 +16,7 @@ const need = (name: string): string => {
   return value;
 };
 
-const SCRATCH_VARS = ['AGENTIC_OS_DATABASE_URL', 'AGENTIC_OS_BREAKPOINT_DIR', 'E2E_RD_OWNER_SID', 'E2E_RD_COMPACT_COUNT', 'E2E_RD_COMPACT_LAST_MS', 'E2E_RD_BREAKPOINT_AT_MS'];
+const SCRATCH_VARS = ['AGENTIC_OS_DATABASE_URL', 'AGENTIC_OS_BREAKPOINT_DIR', 'E2E_RD_OWNER_SID', 'E2E_RD_COMPACT_COUNT', 'E2E_RD_COMPACT_LAST_MS', 'E2E_RD_BREAKPOINT_AT_MS', 'AGENTIC_OS_HANDOFFS_DIR', 'E2E_RD_HANDOFF_AT_MS', 'E2E_RD_HANDOFF_OUTCOME', 'E2E_RD_HANDOFF_CANARY'];
 
 // The skip keys on the harness marker, never on the database url: a live url with no E2E_RD_* variable must send no request.
 test.skip(!Object.keys(process.env).some((k) => k.startsWith('E2E_RD_')), 'runs only through the scratch harness run-scratch.mjs (no E2E_RD_* variable is set)');
@@ -27,7 +27,9 @@ test.beforeAll(() => {
   if (!database.startsWith('lanes_pr1_')) throw new Error(`AGENTIC_OS_DATABASE_URL names "${database}", not a lanes_pr1_ scratch database: no request is sent`);
 });
 
-type SeatView = { ok: true; compactsIn24h: number; lastCompactAtMs: number | null; breakpointAtMs: number | null } | { ok: false; reason: string };
+type SeatView =
+  | { ok: true; compactsIn24h: number; lastCompactAtMs: number | null; breakpointAtMs: number | null; handoffAtMs: number | null; handoffOutcome: string | null }
+  | { ok: false; reason: string };
 
 async function snapshot(request: APIRequestContext): Promise<{ seat: SeatView | undefined; text: string }> {
   const response = await request.get('/api/mission-control');
@@ -66,5 +68,34 @@ test.describe('seat compacts from the lane event table (SC)', () => {
     const { text } = await snapshot(request);
     expect(text).not.toContain(COMPACT_CANARY);
     expect(text).not.toContain(need('E2E_RD_OWNER_SID'));
+  });
+});
+
+test.describe('seat handoff check from the handoff folder (card 3, rows SH)', () => {
+  test('SH1 the handoff is the newest file of the seat: its outcome and its file name time, not an older file', async ({ request }) => {
+    // Breaks when the oldest file wins, the outcome is read from the wrong file, or the time is not taken from the file name.
+    const { seat } = await snapshot(request);
+    expect(seat?.ok).toBe(true);
+    if (seat?.ok) {
+      expect(seat.handoffOutcome).toBe(need('E2E_RD_HANDOFF_OUTCOME'));
+      expect(seat.handoffAtMs).toBe(Number(need('E2E_RD_HANDOFF_AT_MS')));
+    }
+  });
+
+  test('SH2 a newer file of another session, and a newer file with the seat sid8 but another session id, are not the seat handoff', async ({ request }) => {
+    // Breaks when the session check is gone (SUCCEEDED of another session wins) or only the sid8 in the file name is compared.
+    const { seat } = await snapshot(request);
+    expect(seat?.ok).toBe(true);
+    if (seat?.ok) {
+      expect(seat.handoffOutcome, 'a handoff outcome is read').not.toBeUndefined();
+      expect(seat.handoffOutcome).not.toBe('SUCCEEDED');
+    }
+  });
+
+  test('SH3 no handoff body reaches the snapshot', async ({ request }) => {
+    // Breaks when the reader returns more than the outcome and the time.
+    const { seat, text } = await snapshot(request);
+    expect(seat?.ok && seat.handoffOutcome, 'the handoff is read, so the body check means something').toBeTruthy();
+    expect(text).not.toContain(need('E2E_RD_HANDOFF_CANARY'));
   });
 });
