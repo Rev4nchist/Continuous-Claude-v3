@@ -16,7 +16,7 @@ const need = (name: string): string => {
   return value;
 };
 
-const SCRATCH_VARS = ['AGENTIC_OS_DATABASE_URL', 'AGENTIC_OS_BREAKPOINT_DIR', 'E2E_RD_OWNER_SID', 'E2E_RD_COMPACT_COUNT', 'E2E_RD_COMPACT_LAST_MS', 'E2E_RD_BREAKPOINT_AT_MS', 'AGENTIC_OS_HANDOFFS_DIR', 'E2E_RD_HANDOFF_AT_MS', 'E2E_RD_HANDOFF_OUTCOME', 'E2E_RD_HANDOFF_CANARY'];
+const SCRATCH_VARS = ['AGENTIC_OS_DATABASE_URL', 'AGENTIC_OS_BREAKPOINT_DIR', 'E2E_RD_OWNER_SID', 'E2E_RD_COMPACT_COUNT', 'E2E_RD_COMPACT_LAST_MS', 'E2E_RD_BREAKPOINT_AT_MS', 'AGENTIC_OS_HANDOFFS_DIR', 'E2E_RD_HANDOFF_AT_MS', 'E2E_RD_HANDOFF_OUTCOME', 'E2E_RD_HANDOFF_CANARY', 'AGENTIC_OS_IDENTITY_DIR', 'E2E_RD_INBOX_COUNT', 'E2E_RD_INBOX_UNREAD', 'E2E_RD_INBOX_STARTS_WITH', 'E2E_RD_INBOX_SENDER_SID', 'E2E_RD_INBOX_CANARY'];
 
 // The skip keys on the harness marker, never on the database url: a live url with no E2E_RD_* variable must send no request.
 test.skip(!Object.keys(process.env).some((k) => k.startsWith('E2E_RD_')), 'runs only through the scratch harness run-scratch.mjs (no E2E_RD_* variable is set)');
@@ -28,7 +28,15 @@ test.beforeAll(() => {
 });
 
 type SeatView =
-  | { ok: true; compactsIn24h: number; lastCompactAtMs: number | null; breakpointAtMs: number | null; handoffAtMs: number | null; handoffOutcome: string | null }
+  | {
+      ok: true;
+      compactsIn24h: number;
+      lastCompactAtMs: number | null;
+      breakpointAtMs: number | null;
+      handoffAtMs: number | null;
+      handoffOutcome: string | null;
+      inbox: { unread: number | null; rows: { id: number; sentence: string; unread: boolean | null }[]; more: boolean } | null;
+    }
   | { ok: false; reason: string };
 
 async function snapshot(request: APIRequestContext): Promise<{ seat: SeatView | undefined; text: string }> {
@@ -97,5 +105,39 @@ test.describe('seat handoff check from the handoff folder (card 3, rows SH)', ()
     const { seat, text } = await snapshot(request);
     expect(seat?.ok && seat.handoffOutcome, 'the handoff is read, so the body check means something').toBeTruthy();
     expect(text).not.toContain(need('E2E_RD_HANDOFF_CANARY'));
+  });
+});
+
+test.describe('seat inbox feed from the lane event table (card 4, rows SI)', () => {
+  test('SI1 the feed has the 3 events directed to the seat, newest first: not the other session, not the broadcast, not the seat compacts to itself', async ({ request }) => {
+    // Breaks when the recipient filter is gone (5 or more rows), the self-sent filter is gone (compacts show), or the order is oldest first.
+    const { seat } = await snapshot(request);
+    expect(seat?.ok).toBe(true);
+    if (seat?.ok) {
+      expect(seat.inbox, 'the inbox is read').not.toBeNull();
+      expect(seat.inbox?.rows).toHaveLength(Number(need('E2E_RD_INBOX_COUNT')));
+      expect(seat.inbox?.rows[0]?.sentence).toContain(need('E2E_RD_INBOX_STARTS_WITH'));
+      expect(seat.inbox?.rows[0]?.sentence).toMatch(/, [0-9]+ min ago$/);
+      expect(seat.inbox?.rows[1]?.sentence).toMatch(/^#[0-9a-f]{8} sent the seat a handoff, /); // the unnamed sender shows as its handle only
+      expect(seat.inbox?.more).toBe(false);
+    }
+  });
+
+  test('SI2 unread is the events above the cursor of the seat: 1 of 3', async ({ request }) => {
+    // Breaks when unread is decided by time, the cursor row of another session is read, or a missing cursor reads as all unread.
+    const { seat } = await snapshot(request);
+    expect(seat?.ok).toBe(true);
+    if (seat?.ok) {
+      expect(seat.inbox?.unread).toBe(Number(need('E2E_RD_INBOX_UNREAD')));
+      expect(seat.inbox?.rows.map((r) => r.unread)).toEqual([true, false, false]);
+    }
+  });
+
+  test('SI3 no message body, no detail text and no sender session id reach the snapshot', async ({ request }) => {
+    // Breaks when the query selects body or detail (the canary is in both), or a row carries the full sender id.
+    const { seat, text } = await snapshot(request);
+    expect(seat?.ok && seat.inbox, 'the inbox is read, so the body check means something').toBeTruthy();
+    expect(text).not.toContain(need('E2E_RD_INBOX_CANARY'));
+    expect(text).not.toContain(need('E2E_RD_INBOX_SENDER_SID'));
   });
 });
