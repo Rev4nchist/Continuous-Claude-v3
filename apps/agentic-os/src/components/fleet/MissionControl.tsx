@@ -19,6 +19,7 @@ import { ReadyCoord, ReadyForDave } from './ReadyForDave';
 import { SessionCards } from './SessionCards';
 import { SessionDetail, SessionUnavailable } from './SessionDetail';
 import { SessionsTable } from './SessionsTable';
+import { SeatPage } from './SeatPage';
 import { SpendView } from './SpendView';
 import { SourceHealth } from './SourceHealth';
 import { StatTiles } from './StatTiles';
@@ -237,6 +238,9 @@ export function MissionControl({
               Loading flow
             </p>
           )
+        ) : view === 'seat' ? (
+          // The seat and the stalls are in every poll, so the Seat view needs no endpoint of its own.
+          <SeatPage seat={data.seat} stalls={data.stalls} nowMs={Date.parse(data.generatedAt)} />
         ) : view === 'sessions' ? (
           <div className="space-y-6">
             <SessionsTable
