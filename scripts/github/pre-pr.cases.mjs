@@ -577,6 +577,12 @@ test('TG5: a change to lane-context.ts or its db test runs the lane-context-db g
   assert.equal(ids(gatesFor(['.claude/hooks/src/pre-pr-gate.ts'], REPO_ROOT)).includes('lane-context-db'), false);
 });
 
+test('TG5b (F1, card test-globs-followups): a change to scripts/lib/resolve-deps.mjs runs the lane-context-db gate, because the gate and scratch-db.mjs find pg through it (breaks if the file leaves the row)', async () => {
+  const g = gatesFor(['scripts/lib/resolve-deps.mjs'], REPO_ROOT).find((x) => x.id === 'lane-context-db');
+  assert.ok(g, 'scripts/lib/resolve-deps.mjs -> lane-context-db');
+  assert.deepEqual([g.cmd, g.args, g.cwd], ['node', ['scripts/github/lane-context-db-gate.mjs'], '.']);
+});
+
 test('TG7: each file that scratch-db.mjs create --through 6 reads runs the lane-context-db gate; a rollback file does not (breaks if a schema glob is dropped or widened)', async () => {
   // The list comes from scratch-db.mjs: init-schema.sql (:173), the three coordination migrations (:207-208), the journal (:133)
   // and each journal tag up to 6 (:211). A new tag changes the journal, so the gate runs for it too.

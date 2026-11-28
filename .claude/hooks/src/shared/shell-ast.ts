@@ -19,6 +19,12 @@ const SHIPPED_WASM = `${HERE}sh-syntax.wasm`;
 const SHIPPED_WASM_EXEC = `${HERE}sh-syntax-wasm_exec.cjs`;
 const SHIPPED: boolean = existsSync(SHIPPED_WASM) && existsSync(SHIPPED_WASM_EXEC);
 const WALKER: string = existsSync(`${HERE}shell-ast-walk.ps1`) ? `${HERE}shell-ast-walk.ps1` : `${HERE}../shell-ast-walk.ps1`;
+/**
+ * The default time limit of one PowerShell walker child, in ms. A cold pwsh start takes 0.4 to 1 s; under load a start took more than 3 s
+ * (PR 781 CI: 3007 ms), and a read that overruns fails closed, so a valid command was denied. A caller that passes `timeoutMs` keeps its value.
+ * The decision gate passes the smaller of this and its time left (card coord-gate-deadline PR 2), so no walker outlives the gate.
+ */
+export const WALKER_BUDGET_MS = 6000;
 
 // The package folder, with forward slashes. Empty in a dist run, where only the shipped files exist.
 function packageDir(): string {
@@ -346,11 +352,28 @@ function stdinOf(s: N): { lit: string | null } | null {
 
 // ---- PowerShell
 type WalkerOut = { json?: N; error?: string };
+/**
+ * Card coord-gate-deadline PR 2: a watcher of the walker children. The decision gate runs in a Worker and its main thread holds the time limit, so
+ * the main thread must know which children are open to end them when the limit passes. The watcher gets the pid when a child starts and when it ends.
+ */
+let walkerWatch: ((pid: number, state: 'start' | 'end') => void) | null = null;
+export function watchWalkerChildren(fn: ((pid: number, state: 'start' | 'end') => void) | null): void { walkerWatch = fn; }
+
 function runWalker(text: string, timeoutMs: number): Promise<WalkerOut> {
+  // No time left (the gate passes 0 when its limit is near): no child starts, and the read fails closed as a timeout does.
+  if (timeoutMs <= 0) return Promise.resolve({ error: 'pwsh timeout' });
   return new Promise((resolve) => {
     const cp = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-File', WALKER], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const pid = cp.pid;
+    if (walkerWatch && pid !== undefined) { try { walkerWatch(pid, 'start'); } catch { /* the watcher never blocks a read */ } }
     let out = ''; let done = false;
-    const fin = (v: WalkerOut): void => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const fin = (v: WalkerOut): void => {
+      if (!done) {
+        done = true; clearTimeout(timer);
+        if (walkerWatch && pid !== undefined) { try { walkerWatch(pid, 'end'); } catch { /* the watcher never blocks a read */ } }
+        resolve(v);
+      }
+    };
     const timer = setTimeout(() => { cp.kill(); fin({ error: 'pwsh timeout' }); }, timeoutMs);
     cp.stdout.setEncoding('utf8');
     cp.stdout.on('data', (d: string) => { out += d; });
@@ -561,7 +584,7 @@ async function levelBash(text: string, opts: ParseOpts = {}): Promise<Raw> {
   return { ok: true, errors: [], kinds: w.kinds, events: w.events, free: w.free, heredocs: w.heredocs, spans: w.spans };
 }
 async function levelPwsh(text: string, opts: ParseOpts): Promise<Raw> {
-  const { json, error } = opts.pwshProvider ? opts.pwshProvider(text) : await runWalker(text, opts.timeoutMs ?? 3000);
+  const { json, error } = opts.pwshProvider ? opts.pwshProvider(text) : await runWalker(text, opts.timeoutMs ?? WALKER_BUDGET_MS);
   if (error || !json) return { ok: false, errors: [{ msg: error ?? 'pwsh no result', offset: 0, line: 1, reader: true }], kinds: new Set() };
   if (json.errors.length) return { ok: false, errors: json.errors.map((e: N) => ({ msg: e.msg, offset: e.offset, line: lineOf(text, e.offset) })), kinds: new Set<string>(json.kinds) };
   const w = walkPwsh(json, text);

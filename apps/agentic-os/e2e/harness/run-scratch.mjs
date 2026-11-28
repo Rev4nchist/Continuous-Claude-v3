@@ -30,6 +30,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { createCancellation } from './cancel.mjs';
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = join(HERE, '..', '..');
 const ROOT = join(APP, '..', '..');
@@ -48,10 +50,13 @@ const TIMEOUT_MS = Number(opt('--timeout-ms', '1800000'));
 
 let secrets = [];
 const mask = (text) => secrets.reduce((t, s) => t.split(s).join('***'), String(text));
-const logStream = createWriteStream(LOG, { flags: 'w' });
+// The saved log opens only after the refusal checks pass: a run that refuses at once must not replace the evidence of an earlier
+// run (CodeRabbit CLI run 3, finding at run-scratch.mjs:51). Until then `out` writes to the console only.
+let logStream = null;
+const openLog = () => { logStream = createWriteStream(LOG, { flags: 'w' }); };
 function out(text) {
   const line = mask(text);
-  logStream.write(line.endsWith('\n') ? line : `${line}\n`);
+  logStream?.write(line.endsWith('\n') ? line : `${line}\n`);
   process.stdout.write(line.endsWith('\n') ? line : `${line}\n`);
 }
 function registerSecrets(url) {
@@ -66,6 +71,7 @@ const portBusy = (port) => new Promise((resolve) => {
 function run(command, args, options) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    options.onChild?.(child);
     let stdout = '';
     child.stdout.on('data', (d) => { stdout += d; options.onStdout?.(String(d)); });
     child.stderr.on('data', (d) => options.onStderr?.(String(d)));
@@ -168,7 +174,30 @@ async function main() {
   const playwrightCli = createRequire(import.meta.url).resolve('@playwright/test/cli');
   let created = null;
   let client = null;
+  let child = null;
   let code = 1;
+  // Both ways out share one drop: the finally block below, and a cancellation by Ctrl+C or SIGTERM (carried CLI findings, :207 and :227).
+  // The drop runs once. A second call gets the same answer.
+  let dropped = null;
+  const dropScratch = () => (dropped ??= (async () => {
+    if (client) await client.end().catch(() => {});
+    if (!created) return true;
+    try {
+      const u = new URL(created.url);
+      u.pathname = '/postgres';
+      await scratch.dropDatabase(u.toString(), created.name);
+      out(`dropped: ${created.name}`);
+      return true;
+    } catch (error) {
+      out(`DROP FAILED for ${created.name}: ${error.message}`);
+      return false;
+    }
+  })());
+  openLog(); // the refusal checks are over: from here the saved log is this run's
+  cancel = createCancellation();
+  cancel.add(closeLog); // runs last
+  cancel.add(dropScratch);
+  cancel.add(() => { child?.kill(); }); // runs first
   try {
     const made = await run(process.execPath, [SCRATCH_DB, 'create', '--through', '6'], { cwd: ROOT, env: process.env, onStderr: (t) => out(t) });
     if (made.code !== 0) throw new Error(`scratch create failed (exit ${made.code})`);
@@ -196,7 +225,7 @@ async function main() {
     const args = [playwrightCli, 'test', `--global-timeout=${TIMEOUT_MS}`, ...passthrough];
     out(`playwright: ${args.slice(1).join(' ')}`);
     const watch = watchConnections(client, name);
-    const result = await run(process.execPath, args, { cwd: APP, env, onStdout: out, onStderr: out });
+    const result = await run(process.execPath, args, { cwd: APP, env, onStdout: out, onStderr: out, onChild: (c) => { child = c; } });
     watch.stop();
     out(`playwright exit code: ${result.code}`);
     out(`database used by the server under test: ${name} (peak ${watch.proof.peak} other connections in ${watch.proof.polls} polls; a peak of 0 means the proof failed)`);
@@ -205,26 +234,16 @@ async function main() {
     out(`FAILED: ${error.message}`);
     code = 1;
   } finally {
-    if (client) await client.end().catch(() => {});
-    if (created) {
-      try {
-        const u = new URL(created.url);
-        u.pathname = '/postgres';
-        await scratch.dropDatabase(u.toString(), created.name);
-        out(`dropped: ${created.name}`);
-      } catch (error) {
-        out(`DROP FAILED for ${created.name}: ${error.message}`);
-        code = code || 1;
-      }
-    }
+    if (!(await dropScratch())) code = code || 1;
   }
   return code;
 }
 
 // process.exit can cut a write that is still queued, so end the log stream and wait for it on every way out (CLI run 1, finding 2).
-const closeLog = () => new Promise((resolve) => logStream.end(resolve));
+const closeLog = () => new Promise((resolve) => (logStream ? logStream.end(resolve) : resolve()));
+let cancel = null; // set by main once the refusal checks pass
 process.stdout.on('error', () => {}); // a closed pipe must not skip the finally block (drop)
 main().then(
-  async (c) => { await closeLog(); process.exit(c); },
-  async (error) => { console.error(mask(error.message)); await closeLog(); process.exit(1); },
+  async (c) => { if (cancel?.cancelled) return; cancel?.dispose(); await closeLog(); process.exit(c); },
+  async (error) => { if (cancel?.cancelled) return; console.error(mask(error.message)); cancel?.dispose(); await closeLog(); process.exit(1); },
 );

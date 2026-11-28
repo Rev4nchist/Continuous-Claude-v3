@@ -469,7 +469,7 @@ function capRepo({ mainCap, checkoutCap }) {
   return root;
 }
 function capQuestionText(root) {
-  const r = spawnSync(process.execPath, [path.join(HERE, 'ship-ask.mjs'), 'cap-override', '--branch', 'feat/x', '--usd', '7', '--json'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, CCV3_PAID_LEDGER: path.join(root, 'no-ledger.jsonl') } });
+  const r = spawnSync(process.execPath, [path.join(HERE, 'ship-ask.mjs'), 'cap-override', '--branch', 'feat/x', '--usd', '7', '--json'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, CCV3_PAID_LEDGER: path.join(root, 'no-ledger.jsonl'), [DECISIONS_ENV]: path.join(root, 'decisions.json') } });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   return JSON.stringify(JSON.parse(r.stdout));
 }
@@ -523,4 +523,31 @@ test('RN-Q2: pre-pr.mjs and ship-ask.mjs count the same marked, gateFailed, extr
   for (const [name, rows] of Object.entries(tables)) assert.equal(shipCountedRuns(rows), countedRuns(rows), name);
   assert.equal(countedRuns(tables['marked and gateFailed']), 1, 'the table is not trivial: the rule gives 1 here');
   assert.equal(countedRuns(tables['marked and gateFailed over the limit']), 2);
+});
+
+// ---- card test-globs-followups, item 1: capQuestionText must give the ship-ask child a temp decisions store, also when this file runs alone ----
+// How it can fail: the helper passes process.env on, and CCV3_DECISIONS_FILE is set only by tempStore() inside earlier tests. Run alone, the child writes one
+// offer row to the real store (os.userInfo().homedir, so a temp HOME does not redirect it). The row starts the file alone with a preload that records the store
+// value of each ship-ask.mjs child and, when it is unset, ends that child before it can write. (RN-Q3)
+test('RN-Q3: with this file run alone and no decisions store set, every ship-ask child of capQuestionText gets a store path under the temp folder', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'capq3-'));
+  const spy = path.join(dir, 'spy.cjs');
+  const log = path.join(dir, 'spy.log');
+  writeFileSync(spy, [
+    "const path = require('node:path');",
+    "if (path.basename(String(process.argv[1] || '')) === 'ship-ask.mjs') {",
+    `  require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify({ store: process.env.CCV3_DECISIONS_FILE ?? null }) + String.fromCharCode(10));`,
+    '  if (!process.env.CCV3_DECISIONS_FILE) process.exit(0); // the old code: end the child before it writes the real store',
+    '}',
+    '',
+  ].join('\n'));
+  const env = { ...process.env, NODE_OPTIONS: `--require ${spy.split(path.sep).join('/')}` };
+  delete env[DECISIONS_ENV];
+  delete env.NODE_TEST_CONTEXT; // set by the outer test run: with it the inner node --test would run no file of its own
+  spawnSync(process.execPath, ['--test', '--test-name-pattern=^I3a', path.join(HERE, 'cap-override.test.mjs')], { encoding: 'utf8', windowsHide: true, env });
+  const rows = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  assert.ok(rows.length >= 1, 'the helper started no ship-ask child');
+  for (const r of rows) {
+    assert.ok(typeof r.store === 'string' && path.resolve(r.store).startsWith(path.resolve(os.tmpdir())), `the child got store ${JSON.stringify(r.store)}`);
+  }
 });

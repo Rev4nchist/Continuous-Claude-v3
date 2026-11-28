@@ -458,8 +458,8 @@ export function countedRuns(rows) {
   let freeNothing = 0;
   for (const r of rows.filter((x) => x?.newCode !== false && x?.extraRun !== true)) {
     // Same rule as countedRuns in pre-pr.mjs: a row marked reviewedNothing uses no slot while fewer than 2 marked rows were free in this counter file.
-    // It takes the day path first when it is gateFailed and the day is free, else the marked path. Every free marked row counts against the 2,
-    // whatever path it takes: the bound is two marked rows in all (cards prepr-cli-slot-provider-failure and rename-readers-both-paths).
+    // It takes the day path first when it is gateFailed and the day is free, else the marked path. Every free marked row counts against the 2.
+    // The true bound is two marked rows plus one day slot per Chicago day: a marked row over the limit of two still falls to the day check, as an unfinished gateFailed row does (Dave, 2026-11-25) (cards prepr-cli-slot-provider-failure and rename-readers-both-paths).
     const day = r?.gateFailed === true && r?.complete !== true ? chicagoDay(r.at) : '';
     const dayFree = day !== '' && !freeDays.has(day);
     if (r?.reviewedNothing === true && freeNothing < 2) {

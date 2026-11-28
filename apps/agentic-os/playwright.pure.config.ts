@@ -38,6 +38,8 @@ export default defineConfig({
     'db-guard-config.spec.ts',
     'db-guard-next-env.spec.ts',
     'harness-remote-server.spec.ts',
+    // card agentic-os-redesign, carried CLI findings: a cancelled run drops its scratch database; a refusing run keeps the saved log
+    'harness-cancel.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
