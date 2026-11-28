@@ -46,6 +46,8 @@ export default defineConfig({
     'seat-inbox.spec.ts',
     // card agentic-os-redesign, PR 2: the weekly limit of the seat
     'seat-limits.spec.ts',
+    // card agentic-os-redesign, PR 2: the words of the Seat page
+    'seat-words.spec.ts',
     // card agentic-os-redesign, carried CLI findings: a cancelled run drops its scratch database; a refusing run keeps the saved log
     'harness-cancel.spec.ts',
   ],
