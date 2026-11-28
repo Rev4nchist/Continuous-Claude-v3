@@ -109,7 +109,7 @@ export interface ProjectGroup {
 }
 
 /** Projects in the order of the rules, then "No project". A project with no card has no group. */
-export function groupByProject(cards: WorkCard[], rules: ProjectRules | null): ProjectGroup[] {
+export function groupByProject(cards: WorkCard[], rules: { projects: { key: string; name: string }[] } | null): ProjectGroup[] {
   const groups: ProjectGroup[] = [];
   for (const rule of rules?.projects ?? []) {
     const mine = cards.filter((card) => card.project.key === rule.key);

@@ -12,6 +12,7 @@ import { ActiveSessionsStrip } from './ActiveSessionsStrip';
 import { FleetGrid } from './FleetGrid';
 import { FlowView } from './FlowView';
 import { LaneBoard } from './LaneBoard';
+import { WorkBoard } from './WorkBoard';
 import { NavTabs, type ViewId } from './NavTabs';
 import { OpenPrTable } from './OpenPrTable';
 import { PrPanel } from './PrPanel';
@@ -51,10 +52,11 @@ const BASE_ENDPOINT = '/api/mission-control';
 function endpointFor(view: ViewId, session: string | null, project: string | null): string {
   const params = new URLSearchParams();
   if (view === 'board') params.set('view', 'board');
+  if (view === 'work') params.set('view', 'work');
   if (view === 'spend') params.set('view', 'spend');
   if (view === 'flow') params.set('view', 'flow');
   // Without the board key every poll would fall back to the default board.
-  if (view === 'board' && project !== null) params.set('project', project);
+  if ((view === 'board' || view === 'work') && project !== null) params.set('project', project);
   if (session !== null) params.set('session', session);
   const query = params.toString();
   return query === '' ? BASE_ENDPOINT : `${BASE_ENDPOINT}?${query}`;
@@ -212,6 +214,18 @@ export function MissionControl({
               className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground"
             >
               Loading board
+            </p>
+          )
+        ) : view === 'work' ? (
+          // Same rule as the Board: the old data stays until the answer for this view lands.
+          data.work !== null ? (
+            <WorkBoard work={data.work} />
+          ) : (
+            <p
+              data-testid="work-loading"
+              className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground"
+            >
+              Loading work
             </p>
           )
         ) : view === 'spend' ? (
