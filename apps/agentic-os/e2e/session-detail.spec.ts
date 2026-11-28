@@ -333,6 +333,7 @@ const TABS: { tab: string; label: string; tag: 'NEXT' | 'LATER' | null }[] = [
   { tab: 'overview', label: 'Overview', tag: null },
   { tab: 'board', label: 'Board', tag: null },
   { tab: 'sessions', label: 'Sessions', tag: null },
+  { tab: 'seat', label: 'Seat', tag: null },
   { tab: 'workflows', label: 'Workflows', tag: 'NEXT' },
   { tab: 'flow', label: 'Flow', tag: null },
   { tab: 'notes', label: 'Notes', tag: 'NEXT' },
@@ -341,7 +342,7 @@ const TABS: { tab: string; label: string; tag: 'NEXT' | 'LATER' | null }[] = [
 ];
 
 test.describe('nav shell', () => {
-  test('eight tabs in order; Overview, Board, Sessions, Flow and Spend live; the rest disabled with NEXT or LATER', async ({
+  test('nine tabs in order; Overview, Board, Sessions, Seat, Flow and Spend live; the rest disabled with NEXT or LATER', async ({
     page,
   }) => {
     const errors = watchErrors(page);
@@ -349,7 +350,7 @@ test.describe('nav shell', () => {
     await waitForHydration(page);
 
     const tabs = page.getByTestId('nav-tabs').getByTestId('nav-tab');
-    await expect(tabs).toHaveCount(8);
+    await expect(tabs).toHaveCount(9);
     expect(await tabs.evaluateAll((els) => els.map((el) => el.getAttribute('data-tab')))).toEqual(
       TABS.map((t) => t.tab),
     );

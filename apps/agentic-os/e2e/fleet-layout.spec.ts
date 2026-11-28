@@ -309,7 +309,7 @@ test.describe('layout at 1440 px', () => {
     expect(Math.abs(nav.y - refresh.y), `nav top ${nav.y}, refresh top ${refresh.y}`).toBeLessThanOrEqual(10);
     // The refresh text is on the right of the tabs, not under them.
     expect(refresh.x).toBeGreaterThan(nav.x + nav.width - 1);
-    await expect(page.getByTestId('nav-tab')).toHaveCount(8);
+    await expect(page.getByTestId('nav-tab')).toHaveCount(9);
   });
 
   test('the Pull requests panel sits directly under the session detail (no gap)', async ({
