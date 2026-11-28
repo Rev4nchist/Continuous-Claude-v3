@@ -4454,6 +4454,23 @@ test('MT6: a Major finding in R, a router that has not named H and a pending Cod
   assert.equal(pending.coderabbitCarried, null, 'pending status');
 });
 
+test('MT8: the merge-tail path needs the review of R to pass the head-review test (reviewedR): delete the gate and this row fails', () => {
+  const args = (reviewedR) => ({
+    head: HEAD, newest: CR_OLD_REVIEW, reviewComments: [{ id: 1, body: MINOR_205 }], compare: MT_CMP(), prFiles: [{ filename: MT_CRIT }], config: REAL_CONFIG, matchGlob: matchGlobFn,
+    state: { head: HEAD, class: 'r3' }, labels: ['risk:high'], cr: { status: 'success' }, body: '', tail: { reasons: [] }, commits: [{ sha: OLD }, { sha: HEAD }], reviewedR,
+  });
+  assert.deepEqual(RS.carryBlockers(args(true)), [], 'with the gate open the tail carries (r3, risk:high and a critical file are skipped on this path)');
+  assert.deepEqual(RS.carryBlockers(args(false)), ['the review of the earlier commit is not a CodeRabbit review of that commit']);
+});
+
+test('MT9: a failed tail never turns the cr-fix advice into the paid-review advice (critic finding 1)', () => {
+  const small = MT_CMP({ files: [{ filename: 'scripts/x.mjs', additions: 5, deletions: 0 }] });
+  const tail = { reasons: ['the merge c5b3a19 is not the automatic merge of its parents'] };
+  const r = carryEval({ cli: null, carry: carryOf({ compare: small, tail }), evalOver: { commits: [{ sha: OLD }, { sha: HEAD }] } });
+  assert.equal(r.ready, false);
+  assert.equal(r.reasons.find((x) => CARRY_REASON.test(x)), RS.noReviewCliReason(r.pr), 'only the CLI fix line is missing on the old path: say cr-fix, never "post @coderabbitai review"');
+});
+
 test('MT7: mergeOnlyOf lives in review-status.mjs and cr-paid.mjs still exports the same function', async () => {
   const paid = await import('./cr-paid.mjs');
   assert.equal(typeof RS.mergeOnlyOf, 'function', 'review-status.mjs must export mergeOnlyOf');

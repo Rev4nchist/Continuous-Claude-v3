@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as RS from './review-status.mjs';
@@ -296,4 +296,80 @@ test('G14: remoteOfRepo takes only a (fetch) url on github.com that names this r
   assert.equal(A(lines('x\thttps://github.com/Rev4nchist/Continuous-Claude-v3-fork.git (fetch)\n'), 'Rev4nchist', 'Continuous-Claude-v3'), '', 'a near-miss name');
   assert.equal(A(lines('s\tgit@github.com:Rev4nchist/Continuous-Claude-v3.git (fetch)\n'), 'Rev4nchist', 'Continuous-Claude-v3'), 's');
   assert.equal(A(() => ({ status: 1, stdout: '', stderr: '' }), 'a', 'b'), '');
+});
+
+// ---- PR 797 review round (critic 2026-11-28, seat ruling 16:11): git settings from OUTSIDE must not reach the checks ----
+//   G15 GIT_CONFIG_PARAMETERS in the parent environment (a `git -c core.attributesFile=...` caller) turns a conflict into a clean merge
+//   G16 XDG_CONFIG_HOME in the parent environment points at a user attributes file with merge=union (card prflow-merge-tail-xdg)
+//   G17 a merge committed with its conflict markers does not carry (merge-tree exit 1 prints a tree, but it is no answer)
+//   G18 the guards: a compare that does not start at R, a compare of 300 files, a chain commit that is not a PR commit
+function conflictedPair(r) {
+  r.g('checkout', '-q', '-b', 'feature');
+  r.put('list.txt', r.lines(40).replace('line 20\n', 'PR LINE 20\n')); r.g('commit', '-q', '-am', 'branch change');
+  const R = sha(r, 'HEAD');
+  r.g('checkout', '-q', 'main');
+  r.put('list.txt', r.lines(40).replace('line 20\n', 'MAIN LINE 20\n')); r.g('commit', '-q', '-am', 'main changes the same line');
+  const baseTip = sha(r, 'HEAD');
+  r.g('checkout', '-q', 'feature');
+  return { R, baseTip };
+}
+/** A parent environment variable that makes git apply a merge=union attribute from OUTSIDE the repository. */
+function unionFromOutside(envName, valueOf) {
+  const r = repo();
+  const outside = mkdtempSync(path.join(tmpdir(), 'mt-out-'));
+  const was = process.env[envName];
+  let iso;
+  try {
+    const attrs = path.join(outside, 'git', 'attributes');
+    mkdirSync(path.dirname(attrs), { recursive: true });
+    writeFileSync(attrs, 'list.txt merge=union\n');
+    const fwd = attrs.split(path.sep).join('/');
+    const value = valueOf(outside, fwd);
+    const t = conflictedPair(r);
+    assert.equal(r.g('-c', `core.attributesFile=${fwd}`, 'merge', '-q', '--no-edit', 'main').status, 0, 'union resolves the conflict');
+    const H = sha(r, 'HEAD');
+    const seen = spawnSync('git', ['merge-tree', '--write-tree', t.R, t.baseTip], { cwd: r.dir, encoding: 'utf8', env: { ...GIT_ENV, [envName]: value } });
+    assert.equal(seen.status, 0, 'precondition: with this variable set, git merges the conflict away (the hole)');
+    process.env[envName] = value;
+    iso = RS.isolatedGitRunner(r.run);
+    assert.match(verify(r, { ...t, H, over: { run: iso } }).reasons.join(' '), /conflict|not the automatic merge/, 'the isolated runner ignores the variable');
+  } finally {
+    if (was === undefined) delete process.env[envName]; else process.env[envName] = was;
+    iso?.close(); rmSync(outside, { recursive: true, force: true }); r.done();
+  }
+}
+test('G15: GIT_CONFIG_PARAMETERS in the parent environment does not reach the isolated runner', () => {
+  unionFromOutside('GIT_CONFIG_PARAMETERS', (_, attrs) => `'core.attributesfile'='${attrs}'`);
+});
+test('G16: XDG_CONFIG_HOME in the parent environment (a user attributes file) does not reach the isolated runner', () => {
+  unionFromOutside('XDG_CONFIG_HOME', (outside) => outside);
+});
+
+test('G17: a merge committed with its conflict markers does not carry (merge-tree exit 1)', () => {
+  const r = repo();
+  try {
+    const t = conflictedPair(r);
+    assert.equal(r.g('merge', '-q', '--no-edit', 'main').status, 1, 'precondition: a real conflict');
+    r.g('add', '-A'); r.g('commit', '-q', '-m', 'merge main with its markers');
+    assert.match(verify(r, { ...t, H: sha(r, 'HEAD') }).reasons.join(' '), /finds a conflict/);
+  } finally { r.done(); }
+});
+
+test('G18: a compare that does not start at R, a compare of 300 files and a chain commit that is not a PR commit do not carry', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.g('merge', '-q', '--no-edit', 'main');
+    const M1 = sha(r, 'HEAD');
+    const cmp = compareOf(r, t.R, M1);
+    assert.match(verify(r, { ...t, H: M1, over: { compare: { ...cmp, base_commit: { sha: 'c'.repeat(40) } } } }).reasons.join(' '), /does not start at the reviewed commit/);
+    assert.match(verify(r, { ...t, H: M1, over: { compare: { ...cmp, files: Array.from({ length: 300 }, (_, k) => ({ filename: `f${k}.txt` })) } } }).reasons.join(' '), /300 files or more/);
+    r.g('checkout', '-q', 'main'); r.put('other.txt', 'y\n'); r.g('commit', '-q', '-am', 'main again');
+    const tip2 = sha(r, 'HEAD');
+    r.g('checkout', '-q', 'feature'); r.g('merge', '-q', '--no-edit', 'main');
+    const H = sha(r, 'HEAD');
+    const own = prCommitsOf(r, H, tip2).filter((c) => c.sha !== M1);
+    const out = RS.verifyMergeTail({ run: r.run, reviewed: t.R, head: H, compare: compareOf(r, t.R, H), prCommits: own, baseTip: tip2, prNumber: 649, baseRef: 'main', remote: 'fork' });
+    assert.match(out.reasons.join(' '), /not a plain two-parent merge of the PR/);
+  } finally { r.done(); }
 });
