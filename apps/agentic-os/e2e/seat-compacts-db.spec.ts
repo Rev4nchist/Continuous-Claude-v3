@@ -87,7 +87,7 @@ test.describe('seat handoff check from the handoff folder (card 3, rows SH)', ()
     const { seat } = await snapshot(request);
     expect(seat?.ok).toBe(true);
     if (seat?.ok) {
-      expect(seat.handoffOutcome, 'a handoff outcome is read').not.toBeUndefined();
+      expect(seat.handoffOutcome, 'a handoff outcome is read (not missing, not null)').toBeTruthy();
       expect(seat.handoffOutcome).not.toBe('SUCCEEDED');
     }
   });

@@ -15,7 +15,9 @@ import { buildReaderSources, capRows, prFeedFresh, prFeedPartial, settleReader, 
 import { computeStalls, createGreenTracker, type Stall, type StallLane, type StallPr } from '@/lib/stalls';
 import { parseTasksFile, type ScheduledTask, type TasksView } from '@/lib/tasks-parse';
 
+import type { HandoffOutcome } from '@/lib/handoff-parse';
 import { readBreakpointAtMs } from '@/server/sources/breakpoint-file';
+import { readSeatHandoff } from '@/server/sources/handoff-files';
 import { readOpenPrRows } from '@/server/sources/pr-feed';
 import { readSessionNames } from '@/server/sources/identity-names';
 import { readSmallFile } from '@/server/sources/small-file';
@@ -46,7 +48,15 @@ const greenTracker = createGreenTracker();
  * session id and the event text stay on the server. `ok: false` is [not checked] on the Seat page; it is never 0 compacts.
  */
 export type SeatView =
-  | { ok: true; compactsIn24h: number; lastCompactAtMs: number | null; breakpointAtMs: number | null }
+  | {
+      ok: true;
+      compactsIn24h: number;
+      lastCompactAtMs: number | null;
+      breakpointAtMs: number | null;
+      /** Card 3: time (from the file name) and outcome of the newest handoff of the seat; null when none is readable. */
+      handoffAtMs: number | null;
+      handoffOutcome: HandoffOutcome | null;
+    }
   | { ok: false; reason: string };
 
 export type ReadersSnapshot = {
@@ -124,9 +134,16 @@ async function readCompactTimes(sessionId: string): Promise<number[]> {
 async function readSeat(nowMs: number): Promise<SeatView> {
   const sessionId = await readSeatSessionId();
   if (sessionId === null) return { ok: false, reason: 'no seat holder' };
-  const [times, breakpointAtMs] = await Promise.all([readCompactTimes(sessionId), readBreakpointAtMs(sessionId)]);
+  const [times, breakpointAtMs, handoff] = await Promise.all([readCompactTimes(sessionId), readBreakpointAtMs(sessionId), readSeatHandoff(sessionId)]);
   const fold = foldCompacts(times.map((atMs) => ({ sessionId, atMs })), sessionId, nowMs);
-  return { ok: true, compactsIn24h: fold.count, lastCompactAtMs: fold.lastAtMs, breakpointAtMs };
+  return {
+    ok: true,
+    compactsIn24h: fold.count,
+    lastCompactAtMs: fold.lastAtMs,
+    breakpointAtMs,
+    handoffAtMs: handoff?.atMs ?? null,
+    handoffOutcome: handoff?.outcome ?? null,
+  };
 }
 
 function decisionsPath(): string {
