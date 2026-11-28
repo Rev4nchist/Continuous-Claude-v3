@@ -2784,6 +2784,59 @@ test('CE7: an unknown count with no cap, or with no file list, runs as on main (
   assert.equal(noCap.calls.length + noList.calls.length, 2);
 });
 
+test('RP1: a reused result of a billed run prints no billed figure (the cost was logged when the run was paid)', async () => {
+  // Breaks when: reusedReview keeps the usageCost of the saved stream, so every later PASS line says "billed" again and reads as new spend (card re-prepr-bundle, D3).
+  const f = crFixture();
+  f.runner.next = { status: 0, stdout: BILLED_OK, stderr: '' };
+  const first = await runCodeRabbit(crOpts(f));
+  assert.equal(first.status, 'PASS');
+  assert.match(first.detail, /billed \$1\.00/, 'the run itself says it was billed');
+  const again = await runCodeRabbit(crOpts(f, { now: new Date('2026-10-29T10:00:00Z') }));
+  assert.equal(f.calls.length, 1, 'no second run');
+  assert.match(again.detail, /reus/i);
+  assert.doesNotMatch(again.detail, /billed/i);
+});
+
+test('RP2: a billed run that ends INCOMPLETE says what it cost in its FAIL line', async () => {
+  // Breaks when: a FAIL verdict drops billedText while the ledger row is written, so the line and the ledger disagree (card re-prepr-bundle, D2).
+  const f = crFixture();
+  const failed = { ...BILLED, outcome: 'failed', findings: 0 };
+  f.runner.next = { status: 0, stdout: ev(CONTEXT, failed), stderr: '' };
+  const r = await runCodeRabbit(crOpts(f));
+  assert.equal(r.status, 'FAIL');
+  assert.match(r.detail, /INCOMPLETE/);
+  assert.match(r.detail, /billed \$1\.00/);
+  assert.equal(cliRows(f.ledgerPath).length, 1, 'the ledger holds the same cost');
+});
+
+test('RP3: two runs on two branches check the daily cap at the same time with room for one: exactly one starts the CLI (card re-prepr-bundle, D1)', async () => {
+  // Breaks when: the cap check reads the ledger with no reservation, so both runs see an empty ledger and both bill.
+  const f = crFixture();
+  usageDown(f);
+  f.runner.next = { status: 0, stdout: BILLED_OK, stderr: '' };
+  const [a, b] = await Promise.all([
+    runCodeRabbit(crOpts(f, { branch: 'feat/x', cliCapUsd: 3, changedPaths: srcFiles(8) })),
+    runCodeRabbit(crOpts(f, { branch: 'feat/y', cliCapUsd: 3, changedPaths: srcFiles(8) })),
+  ]);
+  assert.equal(f.calls.length, 1, `${a.status} ${a.skipReason ?? ''} / ${b.status} ${b.skipReason ?? ''}`);
+  const skipped = [a, b].filter((r) => r.status === 'SKIP');
+  assert.equal(skipped.length, 1);
+  assert.equal(skipped[0].skipReason, 'cli-cap');
+  assert.equal(cliRows(f.ledgerPath).length, 1, 'one paid row');
+});
+
+test('RP4: the reservation ends with the run: the next run on the same day sees only the ledger row', async () => {
+  // Breaks when: the reservation stays after the run (the cap would count the run twice) or the release throws.
+  const f = crFixture();
+  usageDown(f);
+  f.runner.next = { status: 0, stdout: BILLED_OK, stderr: '' };
+  assert.equal((await runCodeRabbit(crOpts(f, { branch: 'feat/x', cliCapUsd: 3.5, changedPaths: srcFiles(4) }))).status, 'PASS');
+  const second = await runCodeRabbit(crOpts(f, { branch: 'feat/y', head: '2'.repeat(40), cliCapUsd: 3.5, changedPaths: srcFiles(8) }));
+  // The ledger holds $1.00. With the first run's estimate ($1.00) still reserved the sum would be $4.00, over the cap of $3.50; the ledger alone gives $3.00.
+  assert.equal(second.status, 'PASS', `${second.status} ${second.detail}`);
+  assert.equal(f.calls.length, 2);
+});
+
 test('CE8: runPrePr passes the changed files: an unknown count over the cap stamps cli-cap (P8 covers the hook accepting it)', async () => {
   // Breaks when: runPrePr does not give runCodeRabbit the changed file list.
   const repo = withFork(makeRepo({ files: { 'src/a.ts': 'a\n', 'src/b.ts': 'b\n' } }));
