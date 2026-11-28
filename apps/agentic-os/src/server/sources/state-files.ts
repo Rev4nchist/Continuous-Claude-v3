@@ -3,6 +3,7 @@ import 'server-only';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { parseResetsAt } from './hud-parse';
 import { redact } from './redact';
 import { scrubPathsInText, stripControl } from './safe-message';
 
@@ -125,7 +126,7 @@ export type StateSnapshot = {
     resumed: boolean;
   } | null;
   /** The HUD's session cost and rate-limit windows (writer: `hud` in writeSnapshot). Null when the file has none. */
-  hud: { costUsd: number | null; limits: { kind: string; percentUsed: number }[] } | null;
+  hud: { costUsd: number | null; limits: { kind: string; percentUsed: number; resetsAtMs: number | null }[] } | null;
 };
 
 export type StateFileStats = {
@@ -367,12 +368,12 @@ function parseCache(value: unknown): StateSnapshot['cache'] {
 
 function parseHud(value: unknown): StateSnapshot['hud'] {
   if (!isRecord(value)) return null;
-  const limits: { kind: string; percentUsed: number }[] = [];
+  const limits: { kind: string; percentUsed: number; resetsAtMs: number | null }[] = [];
   for (const item of list(value.limits, 8)) {
     if (!isRecord(item)) continue;
     const kind = str(item.kind, CLIP.kind);
     const percentUsed = num(item.percentUsed);
-    if (kind !== null && percentUsed !== null) limits.push({ kind, percentUsed });
+    if (kind !== null && percentUsed !== null) limits.push({ kind, percentUsed, resetsAtMs: parseResetsAt(item.resetsAt) });
   }
   return { costUsd: num(value.costUsd), limits };
 }
