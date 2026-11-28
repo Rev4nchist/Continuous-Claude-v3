@@ -503,3 +503,24 @@ test('RN-Q1: one moved file counts as 2 files in the cap question (old path and 
   gitIn(root, 'commit', '-q', '-m', 'move');
   assert.match(capQuestionText(root), /2 files/);
 });
+
+// ---- card rename-readers-both-paths, half 1, item 5: one table of rows goes to BOTH countedRuns copies ----
+// How it can fail: one copy changes its rule (the day path, the limit of two marked rows, the extra-run row) and the other does not, so the question shows
+// a different count than the cap pre-pr enforces. This row passes while the copies agree; its proof of failing is a mutation of one copy (mutation-check.txt).
+test('RN-Q2: pre-pr.mjs and ship-ask.mjs count the same marked, gateFailed, extra-run and plain rows the same', () => {
+  const at = '2026-11-28T15:00:00.000Z';
+  const next = '2026-11-29T15:00:00.000Z';
+  let n = 0;
+  const row = (over) => ({ head: String(++n).padStart(40, '0'), at, outcome: 'failed', complete: false, newCode: true, ...over });
+  const tables = {
+    'marked rows only': [row({ reviewedNothing: true }), row({ reviewedNothing: true }), row({ reviewedNothing: true }), row({ reviewedNothing: true })],
+    'marked and gateFailed': [row({ reviewedNothing: true, gateFailed: true }), row({ reviewedNothing: true, gateFailed: true }), row({ gateFailed: true })],
+    'marked and gateFailed over the limit': [row({ reviewedNothing: true, gateFailed: true }), row({ reviewedNothing: true, gateFailed: true }), row({ gateFailed: true }), row({ reviewedNothing: true, gateFailed: true })],
+    'two days': [row({ gateFailed: true }), row({ gateFailed: true }), row({ gateFailed: true, at: next }), row({ gateFailed: true, at: next })],
+    'extra run and no new code': [row({ extraRun: true }), row({ newCode: false }), row({ reviewedNothing: true, extraRun: true }), row({ complete: true, outcome: 'finished' })],
+    'bad mark values': [row({ reviewedNothing: 'yes' }), row({ reviewedNothing: 1 }), row({ reviewedNothing: true })],
+  };
+  for (const [name, rows] of Object.entries(tables)) assert.equal(shipCountedRuns(rows), countedRuns(rows), name);
+  assert.equal(countedRuns(tables['marked and gateFailed']), 1, 'the table is not trivial: the rule gives 1 here');
+  assert.equal(countedRuns(tables['marked and gateFailed over the limit']), 2);
+});

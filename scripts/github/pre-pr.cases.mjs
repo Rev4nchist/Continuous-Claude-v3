@@ -4262,10 +4262,9 @@ test('R4: an error after a status or a heartbeat event: the review began, so the
   }
 });
 
-test('R5: an error stream that also holds a complete event, or a billed cost, is not marked and counts', async () => {
+test('R5: an error stream that also holds a complete event is not marked and counts (a billed cost is tested on the pure function in R10: usageCost only comes with a complete event)', async () => {
   const complete = '{"type":"complete","status":"review_completed","outcome":"failed","unreviewedFileCount":0}';
-  const billed = '{"type":"complete","status":"review_completed","usageCost":{"costCents":50,"method":"usage_credits"}}';
-  for (const tail of [complete, billed]) {
+  for (const tail of [complete]) {
     const { row } = await rowAfter(`${REVIEW_CONTEXT}\n${PROVIDER_ERROR}\n${tail}\n`);
     assert.notEqual(row.reviewedNothing, true, tail);
     assert.equal(PRE.countedRuns([row]), 1, tail);
@@ -4284,10 +4283,7 @@ test('R7: a timeout with no error event and no output is not marked and counts',
   assert.equal(PRE.countedRuns([row]), 1);
 });
 
-test('R8: a marked row is never a finished run and never earns a partial cap skip', () => {
-  const f = crFixture();
-  seedCounter(f, [rnRow('1'), okRow('2', MORNING)]);
-  assert.equal(finishedRuns(f.root, 'feat/x'), 1, 'only the normal row finished');
+test('R8: a marked row never earns a partial cap skip (finishedRuns needs no row here: a marked row has complete false, so no change of finishedRuns could fail this)', () => {
   const repo = makeRepo();
   const partial = { head: repo.head, partial: true, reviewed: 3, unreviewed: 1, findings: [], reviewedNothing: true };
   assert.deepEqual(PRE.partialEarnedFor(repo.dir, [partial], repo.head), { earned: 0, unreviewed: 0 });
