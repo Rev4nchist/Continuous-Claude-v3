@@ -4389,3 +4389,73 @@ test('R19: with an unknown commit list, RED <anchor>~N gives no new problem (onl
   assert.deepEqual(redProblems(r), [], readyOrWhy(r));
   assert.equal(r.ready, true, readyOrWhy(r));
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Card prflow-merge-head-review: a CodeRabbit review of R stands for the head H when every PR commit after R is a merge of main and the
+// local-git check verifyMergeTail (review-status-merge-tail.test.mjs) found nothing. Seat rulings 2026-11-28 14:05 to 14:11.
+// READY level, with the git result given as data (`carry.tail = { reasons }`; [] means the check passed). Rows:
+//   MT1  a merge tail that passed carries a PR with a critical file and a risk:high label, with no CLI fix line and no line limit
+//   MT2  a tail with a reason does not carry, and the reason reaches coderabbitCarryBlockers
+//   MT3  no tail read (carry.tail absent) falls back to the old carry: the critical file blocks it
+//   MT4  a single-parent commit after R (row d), or an unknown PR commit list, does not carry
+//   MT5  the compare must start at the reviewed commit (row j: a carry never chains)
+//   MT6  a Major finding in the review of R, a notice, the router not naming H and a pending status all stop a merge-tail carry
+//   MT7  mergeOnlyOf lives in review-status.mjs and cr-paid.mjs still exports the same function
+// ---------------------------------------------------------------------------------------------------------------------------------
+const MT_MAIN = 'e'.repeat(40);
+const MT_CRIT = '.claude/hooks/src/decision-gate.ts'; // a file of checkpoint.critical: the old carry never carries a PR that changes it
+const MT_CMP = (over = {}) => ({
+  status: 'ahead', ahead_by: 1, total_commits: 1, base_commit: { sha: OLD }, files: [{ filename: MT_CRIT, additions: 400, deletions: 400 }],
+  commits: [{ sha: HEAD, parents: [{ sha: OLD }, { sha: MT_MAIN }] }], ...over,
+});
+const mtCarry = (over = {}) => carryOf({ compare: MT_CMP(), prFiles: [{ filename: MT_CRIT }], tail: { reasons: [] }, ...over });
+const mtEval = ({ carry = mtCarry(), labels = ['review:coderabbit', 'risk:high'], commits = [{ sha: OLD }, { sha: HEAD }], evalOver = {}, ...over } = {}) =>
+  carryEval({ cli: null, labels, carry, evalOver: { commits, ...evalOver }, ...over });
+
+test('MT1: a merge tail that passed carries a PR with a critical file and a risk:high label, with no CLI fix line and no 30-line limit', () => {
+  const r = mtEval();
+  assert.equal(r.ready, true, r.reasons.join('; '));
+  assert.deepEqual(r.coderabbitCarried, { from: OLD, deltaLines: 0, mergeTail: true });
+  assert.equal(r.coderabbitReviewedHead, false, 'the head itself was not reviewed');
+  assert.equal(r.routedReviewed, true);
+});
+
+test('MT2: a tail with a reason does not carry, and the reason is listed as a carry blocker', () => {
+  const r = mtEval({ carry: mtCarry({ tail: { reasons: ['the merge c5b3a19 is not the automatic merge of its parents'] } }) });
+  assert.equal(r.coderabbitCarried, null);
+  assert.equal(r.ready, false);
+  assert.ok(r.coderabbitCarryBlockers.some((b) => /not the automatic merge/.test(b)), r.coderabbitCarryBlockers.join('; '));
+});
+
+test('MT3: with no tail read the old carry decides: a PR that changes a critical file does not carry', () => {
+  const r = mtEval({ carry: carryOf({ compare: MT_CMP(), prFiles: [{ filename: MT_CRIT }] }), cli: CLI_LINE() });
+  assert.equal(r.coderabbitCarried, null);
+});
+
+test('MT4: a single-parent commit after R never carries (row d), nor does an unknown PR commit list', () => {
+  const F = 'f'.repeat(40);
+  const cmp = MT_CMP({ total_commits: 2, commits: [{ sha: F, parents: [{ sha: OLD }] }, { sha: HEAD, parents: [{ sha: F }, { sha: MT_MAIN }] }] });
+  assert.equal(mtEval({ carry: mtCarry({ compare: cmp }), commits: [{ sha: OLD }, { sha: F }, { sha: HEAD }] }).coderabbitCarried, null);
+  assert.equal(mtEval({ commits: [] }).coderabbitCarried, null, 'no PR commit list');
+  assert.equal(mtEval({ commits: [{ sha: OLD }] }).coderabbitCarried, null, 'no own commit after R');
+});
+
+test('MT5: the compare must start at the reviewed commit (row j): a review is never carried twice', () => {
+  assert.equal(mtEval({ carry: mtCarry({ compare: MT_CMP({ base_commit: { sha: 'c'.repeat(40) } }) }) }).coderabbitCarried, null);
+  assert.equal(mtEval({ carry: mtCarry({ compare: MT_CMP({ base_commit: undefined }) }) }).coderabbitCarried, null, 'no base commit read');
+  assert.equal(mtEval({ carry: mtCarry({ compare: MT_CMP({ status: 'diverged' }) }) }).coderabbitCarried, null, 'R is not an ancestor of H');
+});
+
+test('MT6: a Major finding in R, a router that has not named H and a pending CodeRabbit status stop a merge-tail carry', () => {
+  assert.equal(mtEval({ carry: mtCarry({ reviewComments: [{ id: 1, body: MAJOR_206 }] }) }).coderabbitCarried, null, 'a Major');
+  assert.equal(mtEval({ router: false }).coderabbitCarried, null, 'no router state');
+  assert.equal(mtEval({ router: OLD }).coderabbitCarried, null, 'router state names another head');
+  const pending = mtEval({ input: { ...NO_GREPTILE, statuses: [{ context: 'CodeRabbit', state: 'pending', description: 'Review in progress' }] } });
+  assert.equal(pending.coderabbitCarried, null, 'pending status');
+});
+
+test('MT7: mergeOnlyOf lives in review-status.mjs and cr-paid.mjs still exports the same function', async () => {
+  const paid = await import('./cr-paid.mjs');
+  assert.equal(typeof RS.mergeOnlyOf, 'function', 'review-status.mjs must export mergeOnlyOf');
+  assert.equal(paid.mergeOnlyOf, RS.mergeOnlyOf);
+});

@@ -1,0 +1,236 @@
+// Card prflow-merge-head-review: verifyMergeTail, the local-git half of the merge-tail carry. Real git, real temp repositories, no network.
+// Seat rulings 2026-11-28 14:05, 14:08, 14:09 and 14:11. Run: node --test scripts/github/review-status-merge-tail.test.mjs
+//
+// How it can fail, one row each:
+//   G1  a merge of main that git makes by itself carries (main changed a line NEXT to a branch line: the PR 649 shape)
+//   G2  a merge edited by hand (a branch line moved or rewritten) carries
+//   G3  a conflict in the merge carries (merge-tree exit 1)
+//   G4  a second parent that is not on the base tip carries
+//   G5  a chain whose parent 1 does not reach the reviewed commit carries
+//   G6  a single-parent commit after the reviewed commit carries (row d)
+//   G7  a hand-resolved merge whose PR files are NOT blob-equal at R and H carries; one whose PR files are blob-equal carries (path a)
+//   G8  an old git carries
+//   G9  a commit missing from the clone carries, or the fetch is not tried, or a failed fetch gives another reason
+//   G10 a fetch that works lets the carry go on; the fetch names refs (the PR head ref and the base branch) and writes no local branch
+//   G11 the two sides of path (a) are read against different base tips (row k): one tip is used for both
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import * as RS from './review-status.mjs';
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+function repo() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mt-'));
+  const g = (...args) => {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: GIT_ENV });
+    if (r.status !== 0 && !String(args[0]).startsWith('merge')) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr };
+  };
+  const put = (file, text) => writeFileSync(path.join(dir, file), text);
+  const lines = (n) => Array.from({ length: n }, (_, k) => `line ${k + 1}`).join('\n') + '\n';
+  g('init', '-q', '-b', 'main');
+  g('config', 'core.autocrlf', 'false');
+  put('list.txt', lines(40));
+  put('other.txt', 'x\n');
+  g('add', '-A'); g('commit', '-q', '-m', 'base');
+  const run = (args, opts = {}) => { const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: GIT_ENV, timeout: opts.timeout }); return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }; };
+  return { dir, g, put, lines, run, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+const sha = (r, rev) => r.g('rev-parse', rev).stdout;
+/** The compare of R...H as GitHub lists it: every commit R..H with its parents (main's commits too). */
+function compareOf(r, R, H) {
+  const rows = r.g('rev-list', '--parents', '--reverse', `${R}..${H}`).stdout.split('\n').filter(Boolean).map((l) => l.split(' '));
+  return { status: 'ahead', base_commit: { sha: R }, total_commits: rows.length, commits: rows.map(([s, ...p]) => ({ sha: s, parents: p.map((x) => ({ sha: x })) })) };
+}
+/** The PR's own commits: reachable from H and not from the base tip (what pulls/N/commits lists). */
+const prCommitsOf = (r, H, baseTip) => r.g('rev-list', H, '--not', baseTip).stdout.split('\n').filter(Boolean).map((s) => ({ sha: s }));
+function setup(r, { main = 'next', mergeMessage = 'merge main' } = {}) {
+  r.g('checkout', '-q', '-b', 'feature');
+  r.put('list.txt', r.lines(40).replace('line 20\n', 'line 20\nBRANCH LINE\n'));
+  r.g('commit', '-q', '-am', 'branch change');
+  const R = sha(r, 'HEAD');
+  r.g('checkout', '-q', 'main');
+  if (main === 'next') r.put('list.txt', r.lines(40).replace('line 19\n', 'line 19 CHANGED BY MAIN\n').replace('line 21\n', 'line 21 CHANGED BY MAIN\n'));
+  if (main === 'same') r.put('list.txt', r.lines(40).replace('line 20\n', 'line 20 CHANGED BY MAIN\n'));
+  r.g('commit', '-q', '-am', 'main change');
+  const baseTip = sha(r, 'HEAD');
+  r.g('checkout', '-q', 'feature');
+  return { R, baseTip };
+}
+const verify = (r, { R, baseTip, H, over = {} }) => RS.verifyMergeTail({
+  run: r.run, reviewed: R, head: H, compare: compareOf(r, R, H), prCommits: prCommitsOf(r, H, baseTip), baseTip, prNumber: 649, baseRef: 'main', remote: 'fork', ...over,
+});
+
+test('G1: a merge of main that git makes by itself carries, though main changed lines next to the branch line (the PR 649 shape)', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    assert.equal(r.g('merge', '-q', '--no-edit', 'main').status, 0);
+    const H = sha(r, 'HEAD');
+    const out = verify(r, { ...t, H });
+    assert.deepEqual(out.reasons, []);
+  } finally { r.done(); }
+});
+
+test('G2: a merge edited by hand (the branch line moved to another place) does not carry', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.g('merge', '-q', '--no-commit', '--no-edit', 'main');
+    const moved = readFileSync(path.join(r.dir, 'list.txt'), 'utf8').replace('BRANCH LINE\n', '').replace('line 35\n', 'line 35\nBRANCH LINE\n');
+    r.put('list.txt', moved);
+    r.g('commit', '-q', '-am', 'merge main (hand edit)');
+    const out = verify(r, { ...t, H: sha(r, 'HEAD') });
+    assert.ok(out.reasons.length > 0, 'a moved branch line must not carry');
+    assert.match(out.reasons.join(' '), /not the automatic merge/);
+  } finally { r.done(); }
+});
+
+test('G3: a merge with a conflict (main changed the branch line itself) does not carry', () => {
+  const r = repo();
+  try {
+    const t = setup(r, { main: 'same' });
+    // The branch line sits after line 20; main changed line 20: git merges these without a conflict. Make a real conflict on line 21.
+    r.g('checkout', '-q', 'main'); r.g('checkout', '-q', 'feature');
+    r.g('merge', '-q', '--no-commit', '--no-edit', 'main');
+    r.put('list.txt', readFileSync(path.join(r.dir, 'list.txt'), 'utf8').replace('line 21\n', 'line 21 BY HAND\n'));
+    r.g('commit', '-q', '-am', 'merge main (hand resolved)');
+    const out = verify(r, { ...t, H: sha(r, 'HEAD') });
+    assert.ok(out.reasons.length > 0);
+  } finally { r.done(); }
+});
+
+test('G4: a second parent that is not on the base tip does not carry', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.g('checkout', '-q', '-b', 'side', 'main~1'); r.put('other.txt', 'side\n'); r.g('commit', '-q', '-am', 'side work');
+    r.g('checkout', '-q', 'feature');
+    r.g('merge', '-q', '--no-edit', 'side');
+    const out = verify(r, { ...t, H: sha(r, 'HEAD') });
+    assert.match(out.reasons.join(' '), /not on the base tip/);
+  } finally { r.done(); }
+});
+
+test('G5: a chain whose parent 1 does not reach the reviewed commit does not carry', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.g('merge', '-q', '--no-edit', 'main');
+    const H = sha(r, 'HEAD');
+    const cmp = compareOf(r, t.R, H);
+    cmp.commits[cmp.commits.length - 1].parents[0] = { sha: 'c'.repeat(40) };
+    const out = RS.verifyMergeTail({ run: r.run, reviewed: t.R, head: H, compare: cmp, prCommits: prCommitsOf(r, H, t.baseTip), baseTip: t.baseTip, prNumber: 649, baseRef: 'main', remote: 'fork' });
+    assert.match(out.reasons.join(' '), /chain/);
+  } finally { r.done(); }
+});
+
+test('G6: a single-parent commit after the reviewed commit does not carry, even when the net trees match (row d)', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.put('other.txt', 'y\n'); r.g('commit', '-q', '-am', 'a real fix'); r.put('other.txt', 'x\n'); r.g('commit', '-q', '-am', 'undo it');
+    r.g('merge', '-q', '--no-edit', 'main');
+    const out = verify(r, { ...t, H: sha(r, 'HEAD') });
+    assert.match(out.reasons.join(' '), /not a merge/);
+  } finally { r.done(); }
+});
+
+test('G7a: a hand edit of a file the PR does not touch makes that file a PR file at H: the file sets differ and it does not carry', () => {
+  const r = repo();
+  try {
+    const t = setup(r, { main: 'none' });
+    r.g('checkout', '-q', 'main'); r.put('other.txt', 'main change\n'); r.g('commit', '-q', '-am', 'main other');
+    const baseTip = sha(r, 'HEAD');
+    r.g('checkout', '-q', 'feature');
+    r.g('merge', '-q', '--no-commit', '--no-edit', 'main');
+    r.put('other.txt', 'main change, edited by hand\n');
+    r.g('commit', '-q', '-am', 'merge main (hand edit of a file that is not the PR\'s)');
+    const out = verify(r, { R: t.R, baseTip, H: sha(r, 'HEAD') });
+    assert.ok(out.reasons.length > 0);
+    assert.match(out.reasons.join(' '), /not the automatic merge/);
+  } finally { r.done(); }
+});
+
+test('G7b: a hand-resolved merge carries by path (a) when every PR file has the same blob at R and H (taking the reviewed version of a PR file)', () => {
+  const r = repo();
+  try {
+    const t = setup(r, { main: 'none' });
+    r.g('checkout', '-q', 'main');
+    r.put('list.txt', r.lines(40).replace('line 5\n', 'line 5 CHANGED BY MAIN\n')); r.g('commit', '-q', '-am', 'main changes the PR file far away');
+    const baseTip = sha(r, 'HEAD');
+    r.g('checkout', '-q', 'feature');
+    r.g('merge', '-q', '--no-commit', '--no-edit', 'main');
+    r.g('checkout', t.R, '--', 'list.txt');
+    r.g('commit', '-q', '-am', 'merge main (the reviewed version of the PR file kept)');
+    const out = verify(r, { R: t.R, baseTip, H: sha(r, 'HEAD') });
+    assert.deepEqual(out.reasons, [], 'the PR files are blob-equal at R and H: path (a) carries');
+  } finally { r.done(); }
+});
+
+test('G8: a git older than 2.38 does not carry (merge-tree --write-tree is missing)', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.g('merge', '-q', '--no-edit', 'main');
+    const old = (args, o) => (args[0] === '--version' ? { status: 0, stdout: 'git version 2.30.1\n', stderr: '' } : r.run(args, o));
+    const out = verify(r, { ...t, H: sha(r, 'HEAD'), over: { run: old } });
+    assert.match(out.reasons.join(' '), /git is older than 2\.38/);
+  } finally { r.done(); }
+});
+
+test('G9: a commit missing from the clone, with a fetch that fails, gives no carry and the reason "a commit is not in the local clone"', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.g('merge', '-q', '--no-edit', 'main');
+    const calls = [];
+    const missing = (args, o) => {
+      calls.push(args.join(' '));
+      if (args[0] === 'cat-file') return { status: 128, stdout: '', stderr: 'fatal: Not a valid object name' };
+      if (args[0] === 'fetch') return { status: 1, stdout: '', stderr: 'fatal: could not read from remote' };
+      return r.run(args, o);
+    };
+    const out = verify(r, { ...t, H: sha(r, 'HEAD'), over: { run: missing } });
+    assert.match(out.reasons.join(' '), /a commit is not in the local clone/);
+    assert.equal(calls.filter((c) => c.startsWith('fetch')).length, 1, 'one fetch only');
+  } finally { r.done(); }
+});
+
+test('G10: the fetch names refs (the PR head ref and the base branch), writes no branch and no FETCH_HEAD, has a 20 s limit; a fetch that works lets the carry go on', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.g('merge', '-q', '--no-edit', 'main');
+    const seen = { fetch: null, timeout: null }; let fetched = false;
+    const run = (args, o) => {
+      if (args[0] === 'cat-file' && !fetched) return { status: 128, stdout: '', stderr: 'missing' };
+      if (args[0] === 'fetch') { seen.fetch = args; seen.timeout = o?.timeout; fetched = true; return { status: 0, stdout: '', stderr: '' }; }
+      return r.run(args, o);
+    };
+    const out = verify(r, { ...t, H: sha(r, 'HEAD'), over: { run } });
+    assert.deepEqual(out.reasons, []);
+    assert.deepEqual(seen.fetch, ['fetch', '--no-tags', '--quiet', '--no-write-fetch-head', 'fork', 'refs/pull/649/head', 'refs/heads/main']);
+    assert.equal(seen.timeout, 20000);
+  } finally { r.done(); }
+});
+
+test('G11: path (a) reads both sides against ONE base tip (row k): the same tip is passed to both diffs', () => {
+  const r = repo();
+  try {
+    const t = setup(r);
+    r.g('merge', '-q', '--no-commit', '--no-edit', 'main');
+    r.put('other.txt', 'edited by hand\n');
+    r.g('commit', '-q', '-am', 'merge main (hand edit)');
+    const diffs = [];
+    const run = (args, o) => { if (args[0] === 'diff') diffs.push(args.join(' ')); return r.run(args, o); };
+    verify(r, { ...t, H: sha(r, 'HEAD'), over: { run } });
+    const tips = diffs.map((d) => /([0-9a-f]{40})\.\.\./.exec(d)?.[1]).filter(Boolean);
+    assert.ok(tips.length >= 2, 'both sides were diffed');
+    assert.equal(new Set(tips).size, 1, 'one base tip for both sides');
+    assert.equal(tips[0], t.baseTip);
+  } finally { r.done(); }
+});
