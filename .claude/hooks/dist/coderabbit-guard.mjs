@@ -1462,11 +1462,13 @@ function setReaderSeam(opts) {
 }
 function readCommand(text, ps, opts = {}) {
   const eff = { ...readerSeam, ...opts };
-  if (Object.keys(eff).length > 0) return readUncached(text, ps, eff);
-  const key = `${ps ? "p" : "b"}:${text}`;
+  const seamKeys = Object.keys(eff);
+  const budgetOnly = seamKeys.length === 1 && typeof eff.timeoutMs === "number";
+  if (seamKeys.length > 0 && !budgetOnly) return readUncached(text, ps, eff);
+  const key = `${ps ? "p" : "b"}:${budgetOnly ? `t${eff.timeoutMs}:` : ""}${text}`;
   let p = readMemo.get(key);
   if (!p) {
-    p = readUncached(text, ps, opts);
+    p = readUncached(text, ps, budgetOnly ? eff : opts);
     readMemo.set(key, p);
   }
   return p;

@@ -420,14 +420,19 @@ export function setReaderSeam(opts: ParseOpts): void {
   resetLexCache();
 }
 
-/** Read `text` with the shell parser. A read with test seams (`opts`, or the reader seam) is not memoised. Never throws. */
+/**
+ * Read `text` with the shell parser. A read with test seams (`opts`, or the reader seam) is not memoised, except a seam that holds only a
+ * budget (`timeoutMs`): it is memoised with the budget in the key, so two budgets never share an entry. No seam keeps its own key. Never throws.
+ */
 export function readCommand(text: string, ps: boolean, opts: ParseOpts = {}): Promise<Reading> {
   const eff = { ...readerSeam, ...opts };
-  if (Object.keys(eff).length > 0) return readUncached(text, ps, eff);
-  const key = `${ps ? 'p' : 'b'}:${text}`;
+  const seamKeys = Object.keys(eff);
+  const budgetOnly = seamKeys.length === 1 && typeof eff.timeoutMs === 'number';
+  if (seamKeys.length > 0 && !budgetOnly) return readUncached(text, ps, eff);
+  const key = `${ps ? 'p' : 'b'}:${budgetOnly ? `t${eff.timeoutMs}:` : ''}${text}`;
   let p = readMemo.get(key);
   if (!p) {
-    p = readUncached(text, ps, opts);
+    p = readUncached(text, ps, budgetOnly ? eff : opts);
     readMemo.set(key, p);
   }
   return p;
