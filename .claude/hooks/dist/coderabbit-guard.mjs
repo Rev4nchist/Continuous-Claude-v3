@@ -1465,7 +1465,7 @@ function readCommand(text, ps, opts = {}) {
   const seamKeys = Object.keys(eff);
   const budgetOnly = seamKeys.length === 1 && typeof eff.timeoutMs === "number";
   if (seamKeys.length > 0 && !budgetOnly) return readUncached(text, ps, eff);
-  const key = `${ps ? "p" : "b"}:${budgetOnly ? `t${eff.timeoutMs}:` : ""}${text}`;
+  const key = `${budgetOnly ? `t${eff.timeoutMs}|` : ""}${ps ? "p" : "b"}:${text}`;
   let p = readMemo.get(key);
   if (!p) {
     p = readUncached(text, ps, budgetOnly ? eff : opts);
@@ -2479,14 +2479,31 @@ function logDeny(input, result, env = process.env) {
   if (result.answerKey) logGuardDecision("coderabbit-guard", { ...input, cwd: void 0 }, "deny", result.reason || "blocked", { env });
   else logGuardDecision("coderabbit-guard", input, "deny", result.reason || "blocked", { command: input.tool_input?.command, env });
 }
-async function main() {
-  let input;
+function parsePayload(raw) {
+  let value;
   try {
-    input = JSON.parse(readStdin());
+    value = JSON.parse(raw);
   } catch {
+    return { bad: "not JSON" };
+  }
+  if (value === null) return { bad: "null" };
+  if (Array.isArray(value)) return { bad: "array" };
+  if (typeof value !== "object") return { bad: typeof value };
+  return { input: value };
+}
+async function main() {
+  let raw = "";
+  try {
+    raw = readStdin();
+  } catch {
+  }
+  const parsed = parsePayload(raw);
+  if ("bad" in parsed) {
+    logGuardDecision("coderabbit-guard", null, "warn", `payload-malformed-allowed: ${parsed.bad}`);
     outputContinue();
     return;
   }
+  const input = parsed.input;
   const result = await decide(input);
   if (!result.allow) {
     logDeny(input, result);
@@ -2525,6 +2542,7 @@ export {
   lexedFromReading,
   logDeny,
   normalizeRemote,
+  parsePayload,
   parseShape,
   parsedOptionCount,
   prepareLex,
