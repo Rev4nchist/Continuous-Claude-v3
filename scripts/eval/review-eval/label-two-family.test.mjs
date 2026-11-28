@@ -25,7 +25,7 @@ import { test } from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  assertDevPr, batchPrompt, cutHunk, LABEL_VERSION, makeCursorRunner, liveOf, buildPrompt, familiesFor, labelModelFor, labelRunsUsed, main, parseBatchAnswer, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
+  assertDevPr, batchPrompt, cutHunk, LABEL_VERSION, makeCursorRunner, liveOf, buildPrompt, familiesFor, labelModelFor, labelRunsUsed, main, makeOpusJudge, parseBatchAnswer, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
 } from './label-two-family.mjs';
 
 // ---------- fixtures ----------
@@ -525,6 +525,81 @@ test('LT42 the Cursor batch goes in a file batch.md in the run folder and the co
   assert.deepEqual(out.map((o) => o.findingId), ['id0', 'id1']);
 });
 
-test('LT43 the judgeVersion of this prompt is two-family-v3 (breaks if v2 rows can join the v3 score)', () => {
-  assert.equal(LABEL_VERSION, 'two-family-v3');
+test('LT43 the judgeVersion of this prompt is two-family-v4 (breaks if v2 or v3 rows can join the v4 score)', () => {
+  assert.equal(LABEL_VERSION, 'two-family-v4');
+});
+
+// ---------- v4: the finding body, blind ----------
+const REASON = 'If a configured database URL uses postgres://, the scratch URL keeps its credentials, so the proof prints a password.';
+const CLI_BODY = [
+  '**`proof.mjs:41` does not mask `postgres://` passwords.**', '', '_⚠️ Potential issue_ | _🟠 Major_', '', REASON, '',
+  '<details>', '<summary>📝 Committable suggestion</summary>', '', '```suggestion', 'const x = mask(url);', '```', '', '</details>', '',
+  '<details>', '<summary>🤖 Prompt for AI agents</summary>', '', '```', 'Verify each finding against the current code.', '```', '', '</details>', '', '🤖 Generated with Claude Code',
+].join('\n');
+const ENGINE_BODY = ['### 🟠 Major: the proof prints a password', '', 'Severity: major | Confidence: 4/5', '', REASON, '', '— reviewed by the engine'].join('\n');
+const SOURCE_MARKS = ['Potential issue', 'Major', 'Committable', 'Prompt for AI', 'suggestion', '🤖', '⚠️', '🟠', '📝', 'Generated with', 'Confidence', 'Severity', 'reviewed by', '<details', '```'];
+
+test('LT44 the body goes in the prompt and keeps the reasoning (breaks if the body is dropped, so the model sees a title only)', () => {
+  const p = buildPrompt(finding({ id: 'b', body: CLI_BODY }));
+  assert.ok(p.includes('the scratch URL keeps its credentials'));
+});
+
+test('LT45 after the scrub neither a CLI-style nor an engine-style body shows its source: no severity tag, emoji header, suggestion block, agent prompt, sign-off (breaks if one marker survives)', () => {
+  for (const body of [CLI_BODY, ENGINE_BODY]) {
+    const p = buildPrompt(finding({ id: 'b', body }));
+    for (const mark of SOURCE_MARKS) assert.ok(!p.includes(mark), `${mark} survived`);
+    assert.ok(p.includes('the scratch URL keeps its credentials'));
+  }
+});
+
+test('LT46 the same reasoning gives the same prompt whatever the source form of the body (breaks if the form of the prompt shows the source)', () => {
+  assert.equal(buildPrompt(finding({ id: 'b', body: CLI_BODY, source: 'cli-only' })), buildPrompt(finding({ id: 'b', body: ENGINE_BODY, source: 'engine-only' })));
+});
+
+test('LT47 a long body is trimmed to the same limit for both forms (breaks if only one form is trimmed, or no limit holds)', () => {
+  const long = `${REASON} ${'filler words. '.repeat(600)}`;
+  const a = buildPrompt(finding({ id: 'b', body: `_⚠️ Potential issue_\n\n${long}` }));
+  const b = buildPrompt(finding({ id: 'b', body: `Severity: major\n\n${long}` }));
+  assert.equal(a, b);
+  assert.ok(a.length < buildPrompt(finding({ id: 'b' })).length + 1700, 'the body adds at most about 1500 characters');
+  assert.ok(a.includes(REASON));
+});
+
+test('LT48 the cut text never loses the finding line to the 8000 slice: 61 long lines shrink toward the finding line, never cut from the start (breaks if the slice drops the centre)', () => {
+  const hunk = ['@@ -1,0 +1,200 @@', ...Array.from({ length: 200 }, (_, i) => `+L${i + 1} ${'q'.repeat(300)}`)].join('\n');
+  const p = buildPrompt(finding({ id: 'c', line: 100, hunk }));
+  assert.ok(p.includes('+L100 '), 'the finding line is in');
+  assert.ok(p.includes('+L99 ') && p.includes('+L101 '), 'its neighbours are in');
+  assert.ok(p.length < 8000 + 1500, 'the hunk fits the slice');
+});
+
+test('LT51 the scrub keeps a path that holds a tool name (.claude/hooks/x.ts) and an unclosed details block is dropped with bold marks (breaks if the path is mangled, or a half block survives)', () => {
+  const p = buildPrompt(finding({ id: 'b', body: `The guard in .claude/hooks/src/x.ts skips **both** shapes.\n\n<details>\n<summary>Prompt for AI agents</summary>\nVerify it.` }));
+  assert.ok(p.includes('.claude/hooks/src/x.ts'));
+  assert.ok(!p.includes('<details') && !p.includes('Verify it') && !p.includes('**'));
+  assert.ok(p.includes('skips both shapes'));
+  assert.ok(!buildPrompt(finding({ id: 'b', body: 'Claude and CodeRabbit say this fails.' })).match(/claude|coderabbit/i));
+});
+
+test('LT49 parseBatchAnswer reads markdown forms of the reply: bold, bullet, code, dash, bold word (breaks if a decorated line is skipped, as two Grok rows were)', () => {
+  const batch = Array.from({ length: 5 }, (_, i) => ({ findingId: `id${i}`, prompt: 'p' }));
+  const got = parseBatchAnswer(['**1: real**', '- 2: noise', '`3: unclear`', '4 - real', 'Item 5: **noise**'].join('\n'), batch);
+  assert.deepEqual(got.map((g) => `${g.findingId}=${g.verdict}`), ['id0=real', 'id1=noise', 'id2=unclear', 'id3=real', 'id4=noise']);
+});
+
+test('LT50 the Cursor runner and the Opus judge keep the raw reply, so a missing row can be read later (breaks if the reply is dropped)', async () => {
+  const batch = [{ findingId: 'id0', prompt: 'p' }, { findingId: 'id1', prompt: 'p' }];
+  const logged = [];
+  const cursor = {
+    resolveAgent: () => ({ cmd: 'x', prefixArgs: [] }), defaultLedgerPath: () => 'l.jsonl', reserveRun: () => ({ ok: true, id: 'r' }), finishRun: () => {},
+    buildAgentEnv: (e) => e, resultFromStream: () => JSON.stringify({ result: '1: real\nweird line' }), runAgent: async () => ({ status: 0, stdout: 'x' }),
+  };
+  await makeCursorRunner({ cursor, env: {}, ledgerPath: 'l.jsonl', rawLog: (e) => logged.push(e) })({ family: 'grok-4.7', batch });
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].family, 'grok-4.7');
+  assert.ok(logged[0].reply.includes('weird line'));
+  const judge = makeOpusJudge({ headless: { runJudge: async () => ({ ok: true, result: '1: real\n2: noise' }) }, rawLog: (e) => logged.push(e) });
+  await judge({ batch });
+  assert.equal(logged.length, 2);
+  assert.equal(logged[1].family, 'opus');
 });
