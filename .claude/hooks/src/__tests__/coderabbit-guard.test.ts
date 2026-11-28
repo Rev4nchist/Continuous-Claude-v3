@@ -18,7 +18,7 @@ import {
 
 const HOOK = resolve(__dirname, '../../dist/coderabbit-guard.mjs');
 
-// The real PowerShell walker (a pwsh child) has a 3000 ms default budget. On a loaded runner one start passes it and the guard fails closed
+// The real PowerShell walker (a pwsh child) had a 3000 ms default budget (WALKER_BUDGET_MS is 6000 now). On a loaded runner one start passed it and the guard failed closed
 // (CI run 46108261428, attempt 1: "the PowerShell reader timed out after 3007 ms"). This file keeps the real walker and gives it a long budget.
 // A seam that holds only this budget keeps the read memo (the budget is in the memo key), so rows read each text once.
 const PWSH_READER_BUDGET_MS = 30_000;

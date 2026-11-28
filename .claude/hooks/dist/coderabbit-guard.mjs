@@ -681,6 +681,7 @@ var SHIPPED_WASM = `${HERE}sh-syntax.wasm`;
 var SHIPPED_WASM_EXEC = `${HERE}sh-syntax-wasm_exec.cjs`;
 var SHIPPED = existsSync(SHIPPED_WASM) && existsSync(SHIPPED_WASM_EXEC);
 var WALKER = existsSync(`${HERE}shell-ast-walk.ps1`) ? `${HERE}shell-ast-walk.ps1` : `${HERE}../shell-ast-walk.ps1`;
+var WALKER_BUDGET_MS = 6e3;
 function packageDir() {
   if (process.env.SH_SYNTAX_DIR) return process.env.SH_SYNTAX_DIR.replace(/\\/g, "/");
   try {
@@ -1196,7 +1197,7 @@ async function levelBash(text, opts = {}) {
   return { ok: true, errors: [], kinds: w.kinds, events: w.events, free: w.free, heredocs: w.heredocs, spans: w.spans };
 }
 async function levelPwsh(text, opts) {
-  const { json, error } = opts.pwshProvider ? opts.pwshProvider(text) : await runWalker(text, opts.timeoutMs ?? 3e3);
+  const { json, error } = opts.pwshProvider ? opts.pwshProvider(text) : await runWalker(text, opts.timeoutMs ?? WALKER_BUDGET_MS);
   if (error || !json) return { ok: false, errors: [{ msg: error ?? "pwsh no result", offset: 0, line: 1, reader: true }], kinds: /* @__PURE__ */ new Set() };
   if (json.errors.length) return { ok: false, errors: json.errors.map((e) => ({ msg: e.msg, offset: e.offset, line: lineOf(text, e.offset) })), kinds: new Set(json.kinds) };
   const w = walkPwsh(json, text);

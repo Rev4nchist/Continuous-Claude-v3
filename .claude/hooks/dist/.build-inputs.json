@@ -175,7 +175,7 @@
     "shared/session-source.ts": "79d61930cde143cc1e95e53b4d07095e18d1adcbc1e3647dd0ef0cc0a17ec022",
     "shared/session-start-output.ts": "0139d266e60005ce6cb62daacfac1885ba94c7b65d5ccfc30c0c2bede7ec232d",
     "shared/session-touch.ts": "8459cb524f9081205eda9fdd84ba487ff20293bb43b4355e9a97c852ece161f4",
-    "shared/shell-ast.ts": "98b42ec73eafbc17b12ef1f1ece1ae708f2089f2c029279e897860115f4ac791",
+    "shared/shell-ast.ts": "793fe0d306485eb467d3c23d02720abcaac455d04f6bb445a40978ad77666cda",
     "shared/shell-judge.ts": "4604e935552da32d5abbe3618b91a9114a9e2d6024ca135780d7180fbd547a00",
     "shared/shell-tools.ts": "880b99cb17a91a4b3fcfeeddc2ebccd32ae71c29fdbe8c8d4583cdbf23de2a2a",
     "shared/skill-router-types.ts": "3c4f9be674b7a75273c983a249a90bb4e90d445fcb448e0b62bf953dfe8ccf9c",
