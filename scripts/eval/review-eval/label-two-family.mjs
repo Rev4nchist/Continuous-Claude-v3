@@ -52,6 +52,9 @@ export function familiesFor(finding) {
 /** Tool names in the finding text would show the source. They are replaced. */
 const scrub = (text) => String(text ?? '').replace(/\b(coderabbit|code rabbit|cursor|grok|composer|opus|sonnet|claude)\b/gi, 'the reviewer');
 
+/** STUB (RED): the hunk cut to 30 diff lines each side of the finding line. */
+export function cutHunk(hunk) { return String(hunk ?? ''); }
+
 /** The blind prompt. Only file, line, text and hunk go in. The source and every other field stay out. */
 export function buildPrompt(finding) {
   const hunk = String(finding.hunk ?? '').slice(0, MAX_HUNK);
@@ -261,7 +264,7 @@ function resultText(stdout, cursor) {
 }
 
 /** The Cursor runner, composed from the exports of cursor-review.mjs. One reserved run per batch, under the lane's own session id. */
-export function makeCursorRunner({ env = process.env, ledgerPath, timeoutMs = 600_000, sessionId = LABEL_SESSION, cursor } = {}) {
+export function makeCursorRunner({ env = process.env, ledgerPath, timeoutMs = 1_200_000, sessionId = LABEL_SESSION, cursor } = {}) {
   return async ({ family, batch }) => {
     const c = cursor ?? await import('../../github/cursor-review.mjs');
     const model = labelModelFor(family);

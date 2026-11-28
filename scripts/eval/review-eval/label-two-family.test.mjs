@@ -22,8 +22,10 @@
 //   a live PR is judged without its merge time or the dataset PR list (cut-date rule, Dave 2026-11-28) -> LT33, LT34
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import {
-  assertDevPr, batchPrompt, liveOf, buildPrompt, familiesFor, labelModelFor, labelRunsUsed, main, parseBatchAnswer, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
+  assertDevPr, batchPrompt, cutHunk, LABEL_VERSION, makeCursorRunner, liveOf, buildPrompt, familiesFor, labelModelFor, labelRunsUsed, main, parseBatchAnswer, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
 } from './label-two-family.mjs';
 
 // ---------- fixtures ----------
@@ -468,4 +470,61 @@ test('LT37 report never mixes two judgeVersions: with two in the rows it throws 
 test('LT38 the prompt keeps a hunk of 6000 characters whole (breaks if the clip goes back to 2000)', () => {
   const hunk = 'x'.repeat(6000);
   assert.ok(buildPrompt(finding({ id: 'h', hunk })).includes(hunk));
+});
+
+// ---------- v3: the cut hunk, the file batch, the version ----------
+/** A diff hunk of n added lines, "@@ -0,0 +1,n @@", every body line carrying its own number: L1 ... Ln. Extra: lines to put in front as removed lines. */
+const bigHunk = (n, pad = 0, removed = 0) => [`@@ -1,${removed} +1,${n} @@`, ...Array.from({ length: removed }, (_, i) => `-gone${i}`), ...Array.from({ length: n }, (_, i) => `+L${i + 1} ${'p'.repeat(pad)}`)].join('\n');
+
+test('LT39 the prompt keeps 30 diff lines each side of the finding line and drops the rest (breaks if the cut is missing, off by one, or clips from the start)', () => {
+  const p = buildPrompt(finding({ id: 'c', line: 100, hunk: bigHunk(200) }));
+  for (const n of [70, 100, 130]) assert.match(p, new RegExp(`\+L${n}\b`), `L${n}`);
+  for (const n of [69, 131, 1, 200]) assert.doesNotMatch(p, new RegExp(`\+L${n}\b`), `L${n}`);
+  assert.match(p, /@@ -1,0 \+1,200 @@/, 'the hunk header stays');
+});
+
+test('LT40 removed lines take no new-file number: the cut centres on the finding line, and a long hunk keeps the finding line (breaks if a "-" line counts, or the 8000 clip still drops the line)', () => {
+  const p = buildPrompt(finding({ id: 'c', line: 40, hunk: bigHunk(100, 0, 20) }));
+  assert.match(p, /\+L40\b/);
+  assert.match(p, /\+L10\b/);
+  assert.doesNotMatch(p, /\+L9\b/);
+  assert.match(p, /\+L70\b/);
+  assert.doesNotMatch(p, /\+L71\b/);
+  const long = buildPrompt(finding({ id: 'c', line: 290, hunk: bigHunk(300, 120) }));
+  assert.match(long, /\+L290 /, 'the finding line of a 36000 character hunk is in the prompt');
+});
+
+test('LT41 the cut at the edges: a finding near the start keeps lines 1 to 35; a line outside the hunk takes the nearest line; a text with no hunk header is kept whole (breaks if the window slides past the ends or a plain text is cut)', () => {
+  const near = buildPrompt(finding({ id: 'c', line: 5, hunk: bigHunk(200) }));
+  assert.match(near, /\+L1\b/);
+  assert.match(near, /\+L35\b/);
+  assert.doesNotMatch(near, /\+L36\b/);
+  const out = buildPrompt(finding({ id: 'c', line: 9999, hunk: bigHunk(200) }));
+  assert.match(out, /\+L200\b/);
+  assert.equal(cutHunk('plain text, no header'), 'plain text, no header');
+});
+
+test('LT42 the Cursor batch goes in a file batch.md in the run folder and the command line is short, whatever the batch size (breaks if the prompt rides on the command line, or the file is written elsewhere)', async () => {
+  const batch = Array.from({ length: 10 }, (_, i) => ({ findingId: `id${i}`, prompt: `BIGPROMPT${i} ${'z'.repeat(6000)}` }));
+  let seen = null;
+  const cursor = {
+    resolveAgent: () => ({ cmd: 'fake-agent', prefixArgs: [] }), defaultLedgerPath: () => 'ledger.jsonl', reserveRun: () => ({ ok: true, id: 'r1' }), finishRun: () => {},
+    buildAgentEnv: (e) => e, resultFromStream: () => JSON.stringify({ result: '1: real\n2: noise' }),
+    runAgent: async ({ args, cwd }) => {
+      const file = path.join(cwd, 'batch.md');
+      seen = { args, existed: existsSync(file), body: existsSync(file) ? readFileSync(file, 'utf8') : '' };
+      return { status: 0, stdout: 'x' };
+    },
+  };
+  const out = await makeCursorRunner({ cursor, env: {}, ledgerPath: 'ledger.jsonl' })({ family: 'grok-4.7', batch });
+  assert.ok(seen.existed, 'batch.md is in the run folder');
+  assert.equal(seen.body, batchPrompt(batch));
+  assert.ok(seen.args.join(' ').length < 2000, 'the command line is short');
+  assert.ok(!seen.args.join(' ').includes('BIGPROMPT0'));
+  assert.match(seen.args.at(-1), /batch\.md/);
+  assert.deepEqual(out.map((o) => o.findingId), ['id0', 'id1']);
+});
+
+test('LT43 the judgeVersion of this prompt is two-family-v3 (breaks if v2 rows can join the v3 score)', () => {
+  assert.equal(LABEL_VERSION, 'two-family-v3');
 });
