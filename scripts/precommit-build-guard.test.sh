@@ -13,8 +13,15 @@
 
 set -u
 
+# A hook or a CI step can export these: git would then work in another repo.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUARD="$SCRIPT_DIR/precommit-build-guard.sh"
+
+# Every scratch repo lives under one folder that the EXIT trap removes (card coord-shell-test-wiring).
+TMP_ROOT="$(mktemp -d)" && [ -d "$TMP_ROOT" ] || { echo "FAIL mktemp -d gave no folder"; exit 2; }
+trap 'rm -rf "$TMP_ROOT"' EXIT
 
 PASS=0
 FAIL=0
@@ -25,7 +32,7 @@ pass() { echo "  [PASS] $1"; PASS=$((PASS + 1)); }
 # Create an isolated temp git repo for each case (clean index every time).
 new_repo() {
   local d
-  d="$(mktemp -d 2>/dev/null || mktemp -d -t guardtest)"
+  d="$(mktemp -d "$TMP_ROOT/repo.XXXXXX")"
   git -C "$d" init -q
   git -C "$d" config user.email "t@t.t"
   git -C "$d" config user.name "t"
