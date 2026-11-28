@@ -20,8 +20,12 @@
  *       refused (exit 3) without --allow-control-plane.
  *   check-go --lane L --head <40 hex>
  *       GO HELD (a go row for the head), GO KEPT <via> (a go-kept row, or a new one written now) or NO GO with the cause (exit 1).
- *       It walks the first-parent chain from the newest go or go-kept row that is an ancestor of the head. A merge must pass v710Check against the
- *       previous kept head with the files of the go row. One commit after a kept head is kept only when the go row named next files and a line
+ *       It walks the first-parent line from the head and starts at the first commit that holds a row (a go row over a go-kept row, the newest of
+ *       its kind): a late row at an older head never overrides a re-GO, and a row at a lost head or on a side branch is never asked about. A merge
+ *       must pass v710Check against the previous kept head with the files of the go row plus its next files; a git error inside v710Check is exit 2.
+ *       The next-commit diffs do not detect renames (a moved control-plane file is a delete and an add). Git runs from the top of the checkout.
+ *       A next commit never covers review-router.config.json, seat-facts.mjs or v710-check.mjs, whatever the config lists say. Control-plane
+ *       matches ignore letter case and backslashes. The unknown-head exit is 2 from the command line (the head is checked first) and NO GO from checkGo. One commit after a kept head is kept only when the go row named next files and a line
  *       limit, the commit stays inside them and the limit, and it touches no control-plane or critical file (the go row's allow flag never covers
  *       a kept commit). One next-commit keep per go row: when a next-commit row of the same anchor is already an ancestor, the next plain commit
  *       is NO GO ("the go row allows one next commit"); a merge of main on top is still kept by V7.10. A new go row starts a new allowance.
@@ -36,7 +40,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +55,10 @@ const HEAD40 = /^[0-9a-f]{40}$/;
 const KIND = /^[a-z0-9][a-z0-9._-]*$/;
 const MASTER_LANE = 're-program';
 const RENAME_TRIES = 8;
+const GIT_TIMEOUT_MS = 120_000;
+const WALK_MAX = 5000;
+/** A next commit never covers these, whatever the config lists say (the files that decide the check itself). */
+const FIXED_REFUSE = Object.freeze(['review-router.config.json', 'scripts/coordination/seat-facts.mjs', 'scripts/coordination/v710-check.mjs']);
 
 class UsageError extends Error {}
 
@@ -77,6 +85,12 @@ function canon(v) {
 }
 
 const digestOf = (row) => { const { digest, ...rest } = row; return createHash('sha256').update(canon(rest)).digest('hex'); };
+
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+/** One line of printable text: control characters of a stored value never reach the terminal (and a newline never starts a fake line). */
+const oneLine = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+/** Output text: control characters other than a newline and a tab are replaced. */
+const printable = (s) => String(s).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -112,7 +126,8 @@ export function writeRow(input, opts = {}) {
   const env = opts.env ?? process.env;
   const bad = shapeProblems(input);
   if (bad.length) throw new Error(`seat-facts: ${bad.join('; ')}`);
-  const base = { schema: SCHEMA, kind: input.kind, lane: input.lane, head: input.head, files: [...input.files], result: input.result, facts: input.facts, writer: input.writer, at: opts.now ?? new Date().toISOString(), script: SCRIPT_NAME };
+  // The digest is of the JSON that is stored (a key with an undefined value is dropped by JSON, so it must not count).
+  const base = JSON.parse(JSON.stringify({ schema: SCHEMA, kind: input.kind, lane: input.lane, head: input.head, files: input.files, result: input.result, facts: input.facts, writer: input.writer, at: opts.now ?? new Date().toISOString(), script: SCRIPT_NAME }));
   const row = { ...base, digest: digestOf(base) };
   const dir = storeDir(env);
   mkdirSync(dir, { recursive: true });
@@ -121,8 +136,12 @@ export function writeRow(input, opts = {}) {
   const name = `${stamp}-${row.kind}-${row.head.slice(0, 8)}-${nonce}.json`;
   const tmp = path.join(dir, `.tmp-${nonce}`);
   writeFileSync(tmp, `${JSON.stringify(row, null, 2)}\n`);
+  const rename = opts.renameFn ?? renameSync;
   for (let i = 1; ; i += 1) {
-    try { renameSync(tmp, path.join(dir, name)); break; } catch (err) { if (i >= RENAME_TRIES) throw err; }
+    try { rename(tmp, path.join(dir, name)); break; } catch (err) {
+      if (i >= RENAME_TRIES) { rmSync(tmp, { force: true }); throw err; }
+      sleepMs(20 * i);
+    }
   }
   return { name, path: path.join(dir, name), row };
 }
@@ -135,8 +154,9 @@ function scanStore(env) {
   for (const name of readdirSync(dir).filter((n) => n.endsWith('.json')).sort()) {
     let row;
     try { row = JSON.parse(readFileSync(path.join(dir, name), 'utf8')); } catch (err) { out.bad.push({ name, problems: [`cannot be parsed: ${String(err.message).split('\n')[0]}`] }); continue; }
-    const v = verifyRow(row);
-    if (v.ok) out.good.push({ name, row }); else out.bad.push({ name, problems: v.problems, row });
+    let v;
+    try { v = verifyRow(row); } catch (err) { v = { ok: false, problems: [`cannot be checked: ${String(err.message).split('\n')[0]}`] }; }
+    if (v.ok) out.good.push({ name, row }); else out.bad.push({ name, problems: v.problems, row: isObject(row) ? row : undefined });
   }
   return out;
 }
@@ -151,7 +171,7 @@ export function readRows(filter = {}, opts = {}) {
 
 function gitRunner(cwd) {
   return (args, okStatus = [0]) => {
-    const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: GIT_TIMEOUT_MS });
     if (r.error || !okStatus.includes(r.status)) throw new Error(`git ${args[0]} failed: ${String(r.stderr || r.error?.message || '').split('\n')[0]}`);
     return { status: r.status, stdout: r.stdout };
   };
@@ -186,7 +206,13 @@ function controlGlobs() {
   return [...new Set([...(cfg.matrix?.control_plane ?? []), ...(cfg.checkpoint?.critical ?? [])])];
 }
 
-const controlHits = (files) => { const globs = controlGlobs(); return files.filter((f) => globs.some((g) => matchGlob(g, f))); };
+/** Letter case and backslashes never hide a file: both the glob and the path are lower case with forward slashes (review-router lowercases paths too). */
+const norm = (s) => String(s).replaceAll('\\', '/').toLowerCase();
+
+const controlHits = (files) => {
+  const globs = [...controlGlobs(), ...FIXED_REFUSE].map(norm);
+  return files.filter((f) => globs.some((g) => matchGlob(g, norm(f))));
+};
 
 // ---------- args ----------
 
@@ -225,6 +251,8 @@ function goVerb(opts, ctx) {
   if (!lane) throw new UsageError('go needs --lane');
   if (!files.length) throw new UsageError('go needs --files a,b (the exact card files)');
   const nextFiles = listOf(opts['next-files']);
+  const magic = [...files, ...nextFiles].filter((f) => f.startsWith(':'));
+  if (magic.length) throw new UsageError(`a file name that starts with a colon is a git pathspec, not a file: ${magic.join(', ')}`);
   const maxLines = opts['next-max-lines'] === undefined ? null : Number(opts['next-max-lines']);
   if (nextFiles.length && !(Number.isInteger(maxLines) && maxLines > 0)) throw new UsageError('--next-files needs --next-max-lines N (a whole number above 0)');
   if (!nextFiles.length && maxLines !== null) throw new UsageError('--next-max-lines needs --next-files');
@@ -248,35 +276,18 @@ function anchorOf(entry, all) {
   return all.find((e) => e.row.kind === 'go' && e.name === entry.row.facts.anchor && e.row.lane === entry.row.lane) ?? null;
 }
 
-const isAncestor = (git, a, b) => git(['merge-base', '--is-ancestor', a, b], [0, 1]).status === 0;
-
-/** The kept steps from `from` (a kept head) to `head`, first-parent chain, oldest first. Returns { steps } or { problem }. */
-function chainSteps(git, from, head) {
-  const list = git(['rev-list', '--first-parent', '--reverse', `${from}..${head}`]).stdout.split('\n').filter(Boolean);
-  if (!list.length) return { problem: 'the head is the kept head itself' };
-  let prev = from;
-  const steps = [];
-  for (const c of list) {
-    const parents = git(['rev-list', '--parents', '-n', '1', c]).stdout.trim().split(/\s+/).slice(1);
-    if (parents[0] !== prev) return { problem: `the first-parent chain does not reach the kept head ${from.slice(0, 8)}` };
-    steps.push({ commit: c, parents, prev });
-    prev = c;
-  }
-  return { steps };
-}
-
-/** One next-commit step: the causes it fails with (empty: kept) and its changed line count. */
+/** One next-commit step: the causes it fails with (empty: kept) and its changed line count. Renames are not detected: a moved file counts as a delete and an add. */
 function nextCommitProblems(git, step, goRow) {
   const nextFiles = goRow.facts.nextFiles ?? [];
   const max = goRow.facts.nextMaxLines;
   if (!nextFiles.length || !Number.isInteger(max)) return { problems: [`${step.commit.slice(0, 8)} is not a merge, and the go row names no next files: the seat must read it`] };
-  const changed = git(['diff', '--name-only', '-z', step.prev, step.commit]).stdout.split('\0').filter(Boolean);
+  const changed = git(['diff', '--no-renames', '--name-only', '-z', step.prev, step.commit]).stdout.split('\0').filter(Boolean);
   const problems = [];
   const control = controlHits(changed);
   if (control.length) problems.push(`the commit touches control-plane or critical file(s): ${control.join(', ')} (a kept commit never covers them)`);
   const outside = changed.filter((f) => !nextFiles.includes(f));
   if (outside.length) problems.push(`file(s) outside the named next files (${nextFiles.join(', ')}): ${outside.join(', ')}`);
-  const numstat = git(['diff', '--numstat', step.prev, step.commit]).stdout.split('\n').filter(Boolean);
+  const numstat = git(['diff', '--no-renames', '--numstat', step.prev, step.commit]).stdout.split('\n').filter(Boolean);
   let lines = 0;
   for (const l of numstat) {
     const [a, d] = l.split('\t');
@@ -287,52 +298,63 @@ function nextCommitProblems(git, step, goRow) {
   return { problems, lines };
 }
 
+const newestFirst = (a, b) => b.name.localeCompare(a.name);
+
 /**
  * The check of one head. Returns { exitCode, lines }. Reads and writes rows only (env: the store seam). cwd: the checkout with the heads.
+ * The walk follows the first-parent line from the head and starts at the first commit that holds a row (a go row over a go-kept row, the newest
+ * row of that kind), so a late row at an older head never overrides a re-GO and a row at a lost head or on a side branch is never asked about.
+ * A git error inside v710Check throws (exit 2): it is no answer about the head.
  */
 export function checkGo({ lane, head: headIn, cwd = process.cwd(), env = process.env }) {
-  const git = gitRunner(cwd);
   if (!lane) throw new UsageError('check-go needs --lane');
   if (typeof headIn !== 'string' || !HEAD40.test(headIn)) throw new UsageError('--head must be a full 40-character sha');
+  // One working folder for every git call: the top of the checkout, so a diff.relative setting or a subfolder cannot hide a changed path.
+  const top = gitRunner(cwd)(['rev-parse', '--show-toplevel']).stdout.trim() || cwd;
+  const git = gitRunner(top);
   const store = scanStore(env);
   const mine = store.good.filter((e) => e.row.lane === lane && (e.row.kind === 'go' || e.row.kind === 'go-kept'));
-  const badLane = store.bad.filter((b) => b.row?.lane === lane || !b.row);
-  const badText = badLane.map((b) => `row ${b.name} fails its checks (${b.problems.join('; ')}) and is ignored`);
+  const badText = store.bad.filter((b) => !b.row || b.row.lane === lane).map((b) => `row ${b.name} fails its checks (${b.problems.join('; ')}) and is ignored`);
   const noGo = (...causes) => ({ exitCode: 1, lines: [`NO GO ${lane} ${headIn.slice(0, 8)}`, ...causes.map((c) => `  cause: ${c}`), ...badText.map((c) => `  cause: ${c}`)] });
-  const direct = mine.find((e) => e.row.head === headIn && e.row.kind === 'go') ?? mine.find((e) => e.row.head === headIn);
-  if (direct?.row.kind === 'go') return { exitCode: 0, lines: [`GO HELD ${lane} ${headIn.slice(0, 8)} (${direct.name})`] };
-  if (direct) {
-    if (!anchorOf(direct, store.good)) return noGo(`the anchor go row of ${direct.name} is missing, fails its digest or belongs to another lane`);
-    return { exitCode: 0, lines: [`GO KEPT ${direct.row.facts.via} ${lane} ${headIn.slice(0, 8)} (${direct.name})`] };
-  }
   const commit = git(['rev-parse', '--verify', '--quiet', `${headIn}^{commit}`], [0, 1]).stdout.trim();
   if (!commit) return noGo(`${headIn.slice(0, 8)} is not a commit in this checkout`);
-  const ancestors = mine.filter((e) => isAncestor(git, e.row.head, commit)).sort((a, b) => a.name.localeCompare(b.name));
-  if (!ancestors.length) return noGo(`no go row of ${lane} is at this head or at an ancestor of it`);
-  let from = ancestors.at(-1);
-  const anchor = anchorOf(from, store.good);
-  if (!anchor) return noGo(`the anchor go row of ${from.name} is missing or fails its digest`);
-  const walked = chainSteps(git, from.row.head, commit);
-  if (walked.problem) return noGo(walked.problem);
+  const line = git(['rev-list', '--first-parent', `--max-count=${WALK_MAX}`, commit]).stdout.split('\n').filter(Boolean);
+  const rowsAt = new Map();
+  for (const e of mine) rowsAt.set(e.row.head, [...(rowsAt.get(e.row.head) ?? []), e]);
+  const at = line.findIndex((c) => rowsAt.has(c));
+  if (at < 0) return noGo(`no go row of ${lane} is at this head or on its first-parent line`);
+  const here = [...rowsAt.get(line[at])];
+  const pick = here.filter((e) => e.row.kind === 'go').sort(newestFirst)[0] ?? here.sort(newestFirst)[0];
+  const anchor = anchorOf(pick, store.good);
+  if (!anchor) return noGo(`the anchor go row of ${pick.name} is missing, fails its digest or belongs to another lane`);
+  if (at === 0) {
+    return { exitCode: 0, lines: [pick.row.kind === 'go' ? `GO HELD ${lane} ${headIn.slice(0, 8)} (${pick.name})` : `GO KEPT ${pick.row.facts.via} ${lane} ${headIn.slice(0, 8)} (${pick.name})`] };
+  }
+  const onLine = new Set(line);
+  let used = mine.find((e) => e.row.kind === 'go-kept' && e.row.facts.via === 'next-commit' && e.row.facts.anchor === anchor.name && onLine.has(e.row.head)) ?? null;
+  const mergeFiles = [...new Set([...anchor.row.files, ...(anchor.row.facts.nextFiles ?? [])])];
+  const forkMain = git(['rev-parse', '--verify', '--quiet', 'refs/remotes/fork/main'], [0, 1]).stdout.trim();
   const lines = [];
-  for (const step of walked.steps) {
-    const isLast = step.commit === commit;
+  let prev = pick.row.head;
+  for (const c of line.slice(0, at).reverse()) {
+    const parents = git(['rev-list', '--parents', '-n', '1', c]).stdout.trim().split(/\s+/).slice(1);
+    const step = { commit: c, parents, prev };
     let facts;
-    if (step.parents.length === 2) {
-      const r = v710Check({ cwd, go: step.prev, head: step.commit, files: anchor.row.files });
-      if (r.exitCode !== 0) return noGo(`${step.commit.slice(0, 8)} is a merge that V7.10 does not keep`, ...r.lines);
-      facts = { via: 'v7.10', previous: step.prev, anchor: anchor.name };
-    } else if (step.parents.length === 1) {
-      if (!isLast) return noGo(`more than one commit after the kept head ${step.prev.slice(0, 8)}: a named next commit is one commit`);
-      const used = mine.find((e) => e.row.kind === 'go-kept' && e.row.facts.via === 'next-commit' && e.row.facts.anchor === anchor.name && isAncestor(git, e.row.head, step.prev));
+    if (parents.length === 2) {
+      const r = v710Check({ cwd: top, go: prev, head: c, files: mergeFiles });
+      if (r.exitCode === 2) throw new Error(`v710Check could not run: ${r.lines.join(' ')}`);
+      if (r.exitCode !== 0) return noGo(`${c.slice(0, 8)} is a merge that V7.10 does not keep`, ...r.lines);
+      facts = { via: 'v7.10', previous: prev, anchor: anchor.name, forkMain };
+    } else if (parents.length === 1) {
       if (used) return noGo(`the go row allows one next commit, and ${used.row.head.slice(0, 8)} already used it (${used.name}): the seat records a new GO for more`);
       const n = nextCommitProblems(git, step, anchor.row);
       if (n.problems.length) return noGo(...n.problems);
-      facts = { via: 'next-commit', previous: step.prev, anchor: anchor.name, lines: n.lines };
-    } else return noGo(`${step.commit.slice(0, 8)} has no parent to keep from`);
-    const written = writeRow({ kind: 'go-kept', lane, head: step.commit, files: anchor.row.files, result: 'PASS', facts, writer: `${SCRIPT_NAME} check-go` }, { env });
-    from = { name: written.name, row: written.row };
-    lines.push(`GO KEPT ${facts.via} ${lane} ${step.commit.slice(0, 8)} (from ${step.prev.slice(0, 8)}, ${written.name})`);
+      facts = { via: 'next-commit', previous: prev, anchor: anchor.name, lines: n.lines, forkMain };
+    } else return noGo(`${c.slice(0, 8)} has ${parents.length} parents: only a merge of two or a plain commit can be kept`);
+    const written = writeRow({ kind: 'go-kept', lane, head: c, files: anchor.row.files, result: 'PASS', facts, writer: `${SCRIPT_NAME} check-go` }, { env });
+    if (facts.via === 'next-commit') used = { name: written.name, row: written.row };
+    prev = c;
+    lines.push(`GO KEPT ${facts.via} ${lane} ${c.slice(0, 8)} (from ${step.prev.slice(0, 8)}, ${written.name})`);
   }
   return { exitCode: 0, lines };
 }
@@ -342,7 +364,7 @@ function readVerb(opts, ctx) {
   const rows = good.filter(({ row }) => (!opts.kind || row.kind === opts.kind) && (!opts.lane || row.lane === opts.lane) && (!opts.head || row.head === opts.head));
   const warn = bad.map((b) => `skipped ${b.name}: ${b.problems.join('; ')}`);
   if (opts.json) return { exitCode: 0, lines: [JSON.stringify(rows.map((r) => r.row), null, 2)], warn };
-  return { exitCode: 0, lines: rows.map(({ name, row }) => `${name}  ${row.kind}  ${row.lane}  ${row.head.slice(0, 8)}  ${row.result}  ${row.writer}`), warn };
+  return { exitCode: 0, lines: rows.map(({ name, row }) => [name, row.kind, row.lane, row.head.slice(0, 8), row.result, row.writer].map(oneLine).join('  ')), warn };
 }
 
 function verifyVerb(ctx) {
@@ -371,10 +393,10 @@ function main() {
   let r;
   try { r = run(process.argv.slice(2)); } catch (err) {
     console.error(`seat-facts: ${err.message}`);
-    process.exit(err instanceof UsageError ? 2 : 2);
+    process.exit(2);
   }
-  for (const w of r.warn ?? []) console.error(w);
-  for (const l of r.lines) console.log(l);
+  for (const w of r.warn ?? []) console.error(printable(w));
+  for (const l of r.lines) console.log(printable(l));
   process.exit(r.exitCode);
 }
 
