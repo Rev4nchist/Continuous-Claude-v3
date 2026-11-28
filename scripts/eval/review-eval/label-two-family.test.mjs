@@ -25,7 +25,7 @@ import { test } from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  assertDevPr, batchPrompt, cutHunk, LABEL_VERSION, makeCursorRunner, liveOf, buildPrompt, familiesFor, labelModelFor, labelRunsUsed, main, makeOpusJudge, parseBatchAnswer, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
+  assertDevPr, batchPrompt, cutHunk, LABEL_CAP, LABEL_VERSION, makeCursorRunner, liveOf, buildPrompt, familiesFor, labelModelFor, labelRunsUsed, main, makeOpusJudge, parseBatchAnswer, planBatches, readLabels, refuseAtCap, report, runLabels, verdictOf, writeLabel,
 } from './label-two-family.mjs';
 
 // ---------- fixtures ----------
@@ -234,13 +234,13 @@ test('LT17 labelRunsUsed counts start lines of the named session only (breaks if
 });
 
 test('LT18 refuseAtCap: 19 of 20 is allowed, 20 throws, 21 throws, a custom cap is used (breaks if the test is > instead of >=)', () => {
-  assert.doesNotThrow(() => refuseAtCap(19));
-  assert.throws(() => refuseAtCap(20), /cap/);
-  assert.throws(() => refuseAtCap(21), /cap/);
+  assert.doesNotThrow(() => refuseAtCap(LABEL_CAP - 1));
+  assert.throws(() => refuseAtCap(LABEL_CAP), /cap/);
+  assert.throws(() => refuseAtCap(LABEL_CAP + 1), /cap/);
   assert.doesNotThrow(() => refuseAtCap(4, 5));
   assert.throws(() => refuseAtCap(5, 5), /cap/);
-  assert.equal(labelRunsUsed(starts(19), SESSION), 19);
-  assert.equal(labelRunsUsed(starts(20), SESSION), 20);
+  assert.equal(labelRunsUsed(starts(LABEL_CAP - 1), SESSION), LABEL_CAP - 1);
+  assert.equal(labelRunsUsed(starts(LABEL_CAP), SESSION), LABEL_CAP);
 });
 
 // ---------- planBatches ----------
@@ -298,14 +298,14 @@ test('LT22 each finding gets a row from each family of familiesFor, with judgeVe
 });
 
 test('LT23 the lane stops at the cap: with 19 runs used, one more Cursor run is made, then it stops cleanly and keeps the rows (breaks if the cap is checked once, or after the run)', async () => {
-  const preload = [...starts(19), ...starts(25, 'review-eval-P6')];
+  const preload = [...starts(LABEL_CAP - 1), ...starts(25, 'review-eval-P6')];
   const fs = Array.from({ length: 25 }, (_, i) => finding({ id: `c${i}`, source: 'cli-only' }));
   const { deps, store, calls, ledger } = labelDeps({ preload });
   const res = await runLabels({ findings: fs, deps });
   assert.equal(res.stopped, 'cap');
   assert.equal(calls.cursor.length, 1);
   assert.equal(res.cursorRuns, 1);
-  assert.equal(labelRunsUsed(ledger, SESSION), 20);
+  assert.equal(labelRunsUsed(ledger, SESSION), LABEL_CAP);
   assert.equal(store.all().filter((r) => r.by === 'grok-4.7').length, 10);
 });
 
@@ -334,7 +334,7 @@ test('LT25 the default label file is the lane\'s own: not an escape file and not
 });
 
 test('LT26 at the cap already (20 used) no Cursor run is made and the run stops cleanly (breaks if the first run is made before the cap check)', async () => {
-  const { deps, calls } = labelDeps({ preload: starts(20) });
+  const { deps, calls } = labelDeps({ preload: starts(LABEL_CAP) });
   const res = await runLabels({ findings: [finding({ id: 'c1' })], deps });
   assert.equal(res.stopped, 'cap');
   assert.equal(calls.cursor.length, 0);
@@ -585,6 +585,12 @@ test('LT49 parseBatchAnswer reads markdown forms of the reply: bold, bullet, cod
   const batch = Array.from({ length: 5 }, (_, i) => ({ findingId: `id${i}`, prompt: 'p' }));
   const got = parseBatchAnswer(['**1: real**', '- 2: noise', '`3: unclear`', '4 - real', 'Item 5: **noise**'].join('\n'), batch);
   assert.deepEqual(got.map((g) => `${g.findingId}=${g.verdict}`), ['id0=real', 'id1=noise', 'id2=unclear', 'id3=real', 'id4=noise']);
+});
+
+test('LT53 the Cursor run cap of this lane is 25 (Dave, seat session tap, full stage 2): 24 used still allows one run, 25 stops (breaks if the cap stays 20 or the check is off by one)', () => {
+  assert.equal(LABEL_CAP, 25);
+  assert.doesNotThrow(() => refuseAtCap(24));
+  assert.throws(() => refuseAtCap(25), /label-two-family/);
 });
 
 test('LT52 an item glued to a preamble sentence with no line break still parses: "...reply form.1: unclear" (breaks if item 1 is skipped, as in both Grok batches of the v4 run)', () => {

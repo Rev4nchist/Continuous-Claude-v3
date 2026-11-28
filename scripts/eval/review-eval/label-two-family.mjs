@@ -14,7 +14,7 @@ import { loadConfig } from './config.mjs';
 import { setOf as realSetOf } from './dataset.mjs';
 
 export const LABEL_SESSION = 'review-label';
-export const LABEL_CAP = 20; // Cursor runs of this lane. The other 20 stay for the gate's label runs.
+export const LABEL_CAP = 25; // Cursor runs of this lane (Dave, seat session tap 2026-11-28 12:37 CST, full stage 2). 15 of the cap of 40 stay for the gate's label runs.
 export const BATCH_SIZE = 10;
 export const FAMILIES = Object.freeze(['opus', 'grok-4.7', 'composer-2.5']);
 export const VERDICTS = Object.freeze(['real', 'noise', 'unclear']);
