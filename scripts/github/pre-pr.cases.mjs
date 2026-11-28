@@ -2837,6 +2837,20 @@ test('RP4: the reservation ends with the run: the next run on the same day sees 
   assert.equal(f.calls.length, 2);
 });
 
+test('RP5: the reservation is stamped when it is taken, not with the start time of the run (a review that starts late keeps its share)', async () => {
+  // Breaks when: pre-pr reserves with the run clock (`now`, the start of the run): in serial mode the CLI starts minutes later and the reservation can end while it runs.
+  const f = crFixture();
+  usageDown(f);
+  const seen = [];
+  const spy = (opts) => {
+    if (opts.args[0] === 'review') seen.push(JSON.parse(readFileSync(`${f.ledgerPath}.reserve.json`, 'utf8')));
+    return f.runner(opts);
+  };
+  assert.equal((await runCodeRabbit(crOpts(f, { runner: spy, cliCapUsd: 3, changedPaths: srcFiles(4) }))).status, 'PASS');
+  assert.equal(seen.length, 1, 'the reservation is on disk while the CLI runs');
+  assert.ok(Math.abs(Date.parse(seen[0][0].at) - Date.now()) < 5 * 60_000, `at ${seen[0][0].at} is the time of the reservation, not the fixed run start ${f.now.toISOString()}`);
+});
+
 test('CE8: runPrePr passes the changed files: an unknown count over the cap stamps cli-cap (P8 covers the hook accepting it)', async () => {
   // Breaks when: runPrePr does not give runCodeRabbit the changed file list.
   const repo = withFork(makeRepo({ files: { 'src/a.ts': 'a\n', 'src/b.ts': 'b\n' } }));
