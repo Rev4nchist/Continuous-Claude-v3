@@ -587,6 +587,15 @@ test('LT49 parseBatchAnswer reads markdown forms of the reply: bold, bullet, cod
   assert.deepEqual(got.map((g) => `${g.findingId}=${g.verdict}`), ['id0=real', 'id1=noise', 'id2=unclear', 'id3=real', 'id4=noise']);
 });
 
+test('LT54 a reply of bare verdict words, one per line with no numbers, parses by position only when the count equals the batch size (breaks if the 20 rows of the two bare Composer batches are lost, or a wrong count is guessed)', () => {
+  const batch = Array.from({ length: 3 }, (_, i) => ({ findingId: `id${i}`, prompt: 'p' }));
+  assert.deepEqual(parseBatchAnswer('real\nnoise\nunclear', batch).map((g) => `${g.findingId}=${g.verdict}`), ['id0=real', 'id1=noise', 'id2=unclear']);
+  assert.deepEqual(parseBatchAnswer('**real**\n- noise\n`unclear`', batch).map((g) => g.verdict), ['real', 'noise', 'unclear']);
+  assert.deepEqual(parseBatchAnswer('real\nnoise', batch), [], 'two words for three items: no guess');
+  assert.deepEqual(parseBatchAnswer('real\nnoise\nunclear\nreal', batch), [], 'four words for three items: no guess');
+  assert.deepEqual(parseBatchAnswer('1: real\nnoise\nunclear', batch).map((g) => g.findingId), ['id0'], 'a numbered reply is never read by position');
+});
+
 test('LT53 the Cursor run cap of this lane is 25 (Dave, seat session tap, full stage 2): 24 used still allows one run, 25 stops (breaks if the cap stays 20 or the check is off by one)', () => {
   assert.equal(LABEL_CAP, 25);
   assert.doesNotThrow(() => refuseAtCap(24));
