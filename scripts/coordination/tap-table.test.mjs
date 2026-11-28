@@ -1,0 +1,121 @@
+// Tests for scripts/coordination/tap-table.mjs (card coord-seat-rules-a).
+// They run the real script as a child process on temp copies of the doc, and import the real code constants (never a copy of them).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { STORE_STEP } from '../github/ship-ask.mjs';
+import { STEPS } from '../github/lib/decisions.mjs';
+import { checkDoc, codeSteps, renderTable, WORD_ONLY, START_MARK, END_MARK } from './tap-table.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT = path.join(HERE, 'tap-table.mjs');
+const REAL_DOC = path.resolve(HERE, '..', '..', 'docs', 'coordination', 'seat-rules.md');
+
+const tmp = mkdtempSync(path.join(tmpdir(), 'tap-table-'));
+test.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 60_000 });
+const TEMPLATE = `# Seat rules\n\nText before the table.\n\n${START_MARK}\n${END_MARK}\n\nText after the table.\n`;
+const docWith = (name, text) => { const f = path.join(tmp, name); writeFileSync(f, text); return f; };
+/** A good doc: the template with the generated table written by the real script. */
+const goodDoc = (name) => { const f = docWith(name, TEMPLATE); assert.equal(run('--write', '--file', f).status, 0); return f; };
+const dropRow = (text, key) => text.split('\n').filter((l) => !l.startsWith(`| ${key} |`)).join('\n');
+
+test('R1: --check exits 0 on the tracked doc docs/coordination/seat-rules.md', () => {
+  const r = run('--check');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /tap-table: OK/);
+  assert.ok(readFileSync(REAL_DOC, 'utf8').includes(START_MARK));
+});
+
+test('R2: --write fills the markers of a template and --check then exits 0', () => {
+  const f = goodDoc('r2.md');
+  const r = run('--check', '--file', f);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test('R3: removing the row of one code step exits 1 and names the step', () => {
+  const f = goodDoc('r3.md');
+  writeFileSync(f, dropRow(readFileSync(f, 'utf8'), 'land'));
+  const r = run('--check', '--file', f);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /missing row: land/);
+});
+
+test('R4: removing a word-only row exits 1 and names it (the check never drops a word-only tap)', () => {
+  const f = goodDoc('r4.md');
+  writeFileSync(f, dropRow(readFileSync(f, 'utf8'), 'cli-run-2'));
+  const r = run('--check', '--file', f);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /missing row: cli-run-2/);
+});
+
+test('R5: a changed source cell is drift, names the row and exits 1', () => {
+  const f = goodDoc('r5.md');
+  writeFileSync(f, readFileSync(f, 'utf8').split('\n').map((l) => (l.startsWith('| open-pr |') ? l.replace(/\| [^|]*\|\s*$/, '| somewhere else |') : l)).join('\n'));
+  const r = run('--check', '--file', f);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /drift in row: open-pr/);
+});
+
+test('R6: a row that is neither a code step nor a word-only tap is unexpected and exits 1', () => {
+  const f = goodDoc('r6.md');
+  writeFileSync(f, readFileSync(f, 'utf8').replace(END_MARK, `| made-up-step | code | nothing | nowhere |\n${END_MARK}`));
+  const r = run('--check', '--file', f);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /unexpected row: made-up-step/);
+});
+
+test('R7: a doc with no markers is a format error, exit 2', () => {
+  const f = docWith('r7.md', '# Seat rules\n\nNo table here.\n');
+  assert.equal(run('--check', '--file', f).status, 2);
+  assert.equal(run('--write', '--file', f).status, 2);
+});
+
+test('R8: --write leaves the text outside the markers alone and a second --write changes nothing', () => {
+  const f = docWith('r8.md', TEMPLATE);
+  assert.equal(run('--write', '--file', f).status, 0);
+  const once = readFileSync(f, 'utf8');
+  assert.ok(once.startsWith('# Seat rules\n\nText before the table.\n\n'));
+  assert.ok(once.endsWith('\n\nText after the table.\n'));
+  assert.equal(run('--write', '--file', f).status, 0);
+  assert.equal(readFileSync(f, 'utf8'), once);
+});
+
+test('R9: a code step with no row fails the check; a word-only tap with no code step does not', () => {
+  const steps = [...codeSteps(), { step: 'brand-new-step', askedBy: ['ship-ask brand-new'], source: 'scripts/github/ship-ask.mjs STORE_STEP' }];
+  const doc = `${START_MARK}\n${renderTable(codeSteps(), WORD_ONLY)}\n${END_MARK}\n`;
+  const grown = checkDoc(doc, { steps, words: WORD_ONLY });
+  assert.equal(grown.ok, false);
+  assert.ok(grown.problems.some((p) => p === 'missing row: brand-new-step'), grown.problems.join('; '));
+  const idsOfCode = new Set(codeSteps().map((s) => s.step));
+  assert.ok(WORD_ONLY.some((w) => !idsOfCode.has(w.id)), 'the hand list holds a tap that has no code step');
+  assert.deepEqual(checkDoc(doc, { steps: codeSteps(), words: WORD_ONLY }), { ok: true, problems: [] });
+});
+
+test('R10: the code steps are read from the real code: every STORE_STEP value and every decision STEP has a row', () => {
+  const have = new Set(codeSteps().map((s) => s.step));
+  for (const v of Object.values(STORE_STEP)) assert.ok(have.has(v), `no row for STORE_STEP value ${v}`);
+  for (const s of STEPS) assert.ok(have.has(s), `no row for decision step ${s}`);
+  assert.equal(have.size, new Set([...Object.values(STORE_STEP), ...STEPS]).size);
+});
+
+test('R11: a doc with CRLF line endings passes the check', () => {
+  const f = goodDoc('r11.md');
+  writeFileSync(f, readFileSync(f, 'utf8').replace(/\n/g, '\r\n'));
+  const r = run('--check', '--file', f);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test('R12: a missing file and an unknown flag are usage errors, exit 2', () => {
+  assert.equal(run('--check', '--file', path.join(tmp, 'nope.md')).status, 2);
+  assert.equal(run('--frobnicate').status, 2);
+});
+
+test('R13: the code steps never include a ship-ask word that has no store step', () => {
+  for (const s of codeSteps()) assert.ok(s.askedBy.length > 0 && s.source.length > 0, `row ${s.step} has no asker or source`);
+});
