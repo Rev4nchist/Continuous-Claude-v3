@@ -36,7 +36,8 @@
  * coderabbit.monthly_file_cap. The ledger records paid rounds only, so the count misses reviews that used a free slot: it undercounts.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,6 +145,63 @@ export function cliCapOf(config, { override } = {}) {
 export function cliCapCheck(capUsd, deps) {
   const { date, total } = cliTodayOf(deps);
   return { capped: Math.round(total * 100) >= Math.round(capUsd * 100), total, cap: capUsd, date };
+}
+
+// ---- CLI reservations (card re-prepr-bundle, D1) ----
+// The daily cap reads the ledger, and the ledger row of a run is written after the run. Two pre-pr runs on two branches could both read an empty
+// ledger and both bill. A run that may bill therefore reserves its estimate first, under an exclusive lock (`<ledger>.reserve.lock`), in a small
+// file beside the ledger (`<ledger>.reserve.json`). The cap check counts the ledger and every live reservation. The ledger format does not
+// change, so every other reader of the ledger is untouched. A reservation older than staleMs (the run timeout plus a margin) does not count:
+// a run that was killed cannot hold the cap for ever.
+const reserveFileOf = (ledgerPath) => `${ledgerPath}.reserve.json`;
+const RESERVE_LOCK = Object.freeze({ lockWaitMs: 5000, lockStaleMs: 30_000 });
+
+function readReservations(file) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (err) { if (err.code === 'ENOENT') return []; throw err; }
+  if (text.trim() === '') return [];
+  const rows = JSON.parse(text);
+  if (!Array.isArray(rows) || rows.some((r) => typeof r?.id !== 'string' || !Number.isInteger(r.cents) || r.cents < 0 || !Number.isFinite(Date.parse(r.at)))) throw new Error(`the reservation file ${file} is not a list of reservations`);
+  return rows;
+}
+
+const liveOf = (rows, nowMs, staleMs) => rows.filter((r) => nowMs - Date.parse(r.at) <= staleMs);
+
+/**
+ * Reserves `cents` of today's CLI cap for one run. Returns { ok: true, id } or { ok: false, total, reserved, cap, date } when the ledger total plus the
+ * live reservations plus these cents would pass the cap. Throws when the ledger or the reservation file cannot be read or the lock stays held
+ * (the spend is unknown: the caller stops the run). `staleMs` is how long a reservation counts.
+ */
+export function reserveCliSpend({ branch, head, cents, capUsd, staleMs }, deps) {
+  const d = withDefaults(deps);
+  const file = reserveFileOf(d.ledgerPath);
+  mkdirSync(path.dirname(file), { recursive: true });
+  const out = withLock(file, RESERVE_LOCK, () => {
+    const { date, total } = cliTodayOf(d);
+    const nowMs = d.now().getTime();
+    const live = liveOf(readReservations(file), nowMs, staleMs);
+    const reserved = live.reduce((sum, r) => sum + r.cents, 0);
+    if (Math.round(total * 100) + reserved + cents > Math.round(capUsd * 100)) return { ok: false, total, reserved: reserved / 100, cap: capUsd, date };
+    const id = randomUUID();
+    writeFileSync(file, `${JSON.stringify([...live, { id, cents, at: d.now().toISOString(), branch: String(branch || 'unknown'), head: String(head || '') }])}\n`);
+    return { ok: true, id };
+  });
+  if (out?.reason === 'lock') throw new Error(`could not reserve the CLI cap: ${out.detail}`);
+  return out;
+}
+
+/** Ends a reservation. It never throws: a failed release only leaves a reservation that goes stale by itself. Returns true when it ran. */
+export function releaseCliReservation(id, deps) {
+  try {
+    const d = withDefaults(deps);
+    const file = reserveFileOf(d.ledgerPath);
+    const out = withLock(file, RESERVE_LOCK, () => {
+      const rows = readReservations(file).filter((r) => r.id !== id);
+      writeFileSync(file, `${JSON.stringify(rows)}\n`);
+      return true;
+    });
+    return out === true;
+  } catch { return false; }
 }
 
 /** The line that names the CLI total, the cap and the day. */
