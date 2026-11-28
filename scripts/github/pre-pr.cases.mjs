@@ -75,6 +75,8 @@ import { REGISTRY } from '../checks/parser-fixtures/registry.mjs';
 import { MARKER } from './lib/pssa-advisory.mjs';
 import { cliCapOf } from './cr-paid.mjs';
 import { envStep } from './lib/env-step.mjs';
+import { bandOf } from './review-router.mjs';
+import { writeRecord } from './local-review/record.mjs';
 import {
   SURFACES, ALWAYS_GATES, CATCHER_PARSER_FILES, BASE_TOKEN, withBase, CR_ARGS, CR_RUN_LIMIT, STAMP_REL, gatesFor, summaryLine, checkGit, checkEvidence,
   runCodeRabbit as runCodeRabbitLive, runPrePr as runPrePrLive, assertSafeCrArgs, changedFiles, makeGit, notesFor,
@@ -103,7 +105,10 @@ process.env.PRE_PR_GATE_LOG = path.join(mkdtempSync(path.join(os.tmpdir(), 'prep
 process.env.RUN_LOCK_DIR = mkdtempSync(path.join(os.tmpdir(), 'prepr-runlock-env-'));
 // O1: a child run takes the lock with its three samples at once (hook at run-lock.mjs, works only with a temp RUN_LOCK_DIR): no real 6 s + 30 s + 6 s
 // machine read per spawn. The children here check exit codes and START and END rows, never the samples.
-const LOCK_SAMPLES_ENV = { ...process.env, RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
+// Card re-prepr-cli-consumer: a passing CLI run copies its output to <records root>/cli-pairs. The default records root is this variable, so a run
+// that forgets to inject one writes to a temp folder, never to the live ~/.claude/state/local-review. Children inherit process.env.
+process.env.LOCAL_REVIEW_STATE_DIR = mkdtempSync(path.join(os.tmpdir(), 'prepr-records-env-'));
+const LOCK_SAMPLES_ENV ={ ...process.env, RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
 const tempLedger = () =>path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-ledger-')), 'coderabbit-paid.jsonl');
 
 const HEAD = 'a'.repeat(40);
@@ -5450,4 +5455,212 @@ test('CF4b: an edited test file that stays in opc is the only pytest argument; t
   const pytest = specs.find((s) => s.id === 'opc-pytest');
   assert.ok(pytest, `opc-pytest ran: ${specs.map((s) => s.id).join(',')}`);
   assert.deepEqual(pytest.args, ['run', 'pytest', 'tests/test_b.py']);
+});
+
+// ---------- re-prepr-cli-consumer, part A: the demoted CLI skip and the pair copy ----------
+// How it can fail, one row each (BC = band consumer):
+//   BC1   an empty list skips, or a listed band with a record does not skip              BC2   the skip stamps another reason, or still starts the CLI or the usage call
+//   BC3   a listed band with no engine record skips                                      BC4   a later version skips with no proof, or a proved one does not skip
+//   BC5   a band outside the list skips                                                  BC6   LOW skips, or LOW in the list is ignored without a printed reason
+//   BC7   a re-promoted band still skips, or one band's re-promotion stops another band  BC8   a missing or damaged band-state file stops the skip
+//   BC9   an unparsable decisions.md line, or a counted sha with no version, still skips BC10  a record that is not trusted, complete, ok or of this head counts
+//   BC11  the skip runs before the answer-key guard, or after the saved-output reuse     BC12  the pair copy is missing, rewrites a pair, or a copy problem changes the step
+//   BC13  runPrePr does not pass the rule through: the stamp and the printed line        BC14  the default records root is not the LOCAL_REVIEW_STATE_DIR contract
+const BC_COUNTED = 'c'.repeat(40);
+const BC_SAME = '1'.repeat(40);
+const BC_LATER = '2'.repeat(40);
+const BC_VERSIONS = { [BC_COUNTED]: 'v-counted', [BC_SAME]: 'v-counted', [BC_LATER]: 'v-later' };
+const BC_LINE = (sha) => `- (b) DECIDED (Dave, 2026-11-10). The frozen engine SHA for path F is the \`main\` SHA right after \`re-critical-model-check\` lands. RECORDED (seat, 2026-11-11): \`${sha}\`. It is the merge commit of pull request #900001 on \`main\`.\n`;
+const BC_PATHS = ['src/clean.mjs'];
+const bcCfg = (list) => ({ ...CONFIG, coderabbit: { ...CONFIG.coderabbit, demoted: { ...CONFIG.coderabbit.demoted, prepr_cli: list } } });
+const bcRecord = (head, over = {}) => ({ runId: 'r1', branch: 'feat/x', head, status: 'ok', coverage: { complete: true }, trusted: true, engineSha: BC_SAME, ts: '2026-10-27T09:00:00Z', ...over });
+
+/** crFixture plus: a decisions.md in the root, a records root with one record for HEAD, and the injected deps. */
+function bcFixture({ list = ['MID'], decisions = BC_LINE(BC_COUNTED), record = {}, state, proved, versions = BC_VERSIONS } = {}) {
+  assert.equal(bandOf(BC_PATHS, CONFIG).band, 'MID', 'the fixture paths are a MID head');
+  const f = crFixture();
+  const st = mkdtempSync(path.join(os.tmpdir(), 'prepr-bc-'));
+  if (decisions !== null) { mkdirSync(path.join(f.root, 'docs', 'review-engine'), { recursive: true }); writeFileSync(path.join(f.root, 'docs', 'review-engine', 'decisions.md'), decisions); }
+  const recordsRoot = path.join(st, 'records');
+  if (record !== null) writeRecord(bcRecord(HEAD, record), { stateRoot: recordsRoot });
+  const bandStatePath = path.join(st, 'band-state.json');
+  if (state !== undefined) writeFileSync(bandStatePath, typeof state === 'string' ? state : JSON.stringify(state));
+  if (proved !== undefined) writeFileSync(path.join(st, 'band-proved-versions.json'), typeof proved === 'string' ? proved : JSON.stringify(proved));
+  const logs = [];
+  const versionCalls = [];
+  const computeVersions = ({ sha }) => { versionCalls.push(sha); if (!(sha in versions)) throw new Error(`${sha} is not a commit`); return { engineVersion: versions[sha] }; };
+  const bandDeps = { bandStatePath, recordsRoot, computeVersions };
+  const run = (extra = {}) => runCodeRabbit(crOpts(f, { config: bcCfg(list), changedPaths: BC_PATHS, log: (l) => logs.push(String(l)), bandDeps, ...extra }));
+  return { ...f, st, logs, versionCalls, bandDeps, recordsRoot, bandStatePath, run };
+}
+const bcRuns = (r, f) => { assert.equal(r.status, 'PASS', r.detail); assert.equal(f.calls.length, 1, 'the CLI ran'); };
+const bcSkips = (r, f) => { assert.equal(r.status, 'SKIP', r.detail); assert.equal(r.skipReason, 'demoted'); assert.equal(f.calls.length, 0, 'no CLI call'); assert.equal(f.usageCalls.length, 0, 'no usage call'); };
+
+test('BC1: the same head, band and record: an empty list runs the CLI, a list with the band skips it', async () => {
+  const off = bcFixture({ list: [] });
+  bcRuns(await off.run(), off);
+  assert.deepEqual(off.versionCalls, [], 'an empty list reads nothing: no version is computed');
+  const on = bcFixture({ list: ['MID'] });
+  bcSkips(await on.run(), on);
+});
+
+test('BC2: a skip is a SKIP with reason demoted and a detail that says why; no counter row, no lock, no output file', async () => {
+  const f = bcFixture();
+  const r = await f.run();
+  bcSkips(r, f);
+  assert.match(r.detail, /demoted/);
+  assert.match(r.detail, /MID/);
+  assert.match(r.detail, /v-counted/);
+  assert.equal(existsSync(path.join(f.root, '.claude', 'cache', 'pre-pr')), false, 'no counter written, no lock');
+  assert.equal(existsSync(path.join(f.root, '.claude', 'cache', 'e2e')), false, 'no output file');
+  assert.equal(existsSync(path.join(f.recordsRoot, 'cli-pairs')), false, 'no pair for a head with no CLI output');
+});
+
+test('BC3: a listed band with no engine record for the head runs the CLI and says why', async () => {
+  const f = bcFixture({ record: null });
+  bcRuns(await f.run(), f);
+  assert.ok(f.logs.some((l) => /demoted skip not used.*no engine record/i.test(l)), f.logs.join('\n'));
+});
+
+test('BC4: a record of a later version skips only when that version is in the proved list', async () => {
+  const proved = bcFixture({ record: { engineSha: BC_LATER }, proved: ['v-later'] });
+  bcSkips(await proved.run(), proved);
+  const none = bcFixture({ record: { engineSha: BC_LATER } });
+  bcRuns(await none.run(), none);
+  assert.ok(none.logs.some((l) => /not proved/i.test(l)), none.logs.join('\n'));
+  const other = bcFixture({ record: { engineSha: BC_LATER }, proved: ['v-else'] });
+  bcRuns(await other.run(), other);
+  const empty = bcFixture({ record: { engineSha: BC_LATER }, proved: [] });
+  bcRuns(await empty.run(), empty);
+  const damaged = bcFixture({ record: { engineSha: BC_LATER }, proved: '{ nope' });
+  bcRuns(await damaged.run(), damaged);
+  const counted = bcFixture({ record: { engineSha: BC_SAME }, proved: '{ nope' });
+  bcSkips(await counted.run(), counted); // the counted version needs no proof
+});
+
+test('BC5: a band outside the list runs the CLI, also with a record of the counted version', async () => {
+  const f = bcFixture({ list: ['HIGH', 'CRITICAL'] });
+  bcRuns(await f.run(), f);
+  assert.ok(f.logs.some((l) => /MID is not in/.test(l)), f.logs.join('\n'));
+});
+
+test('BC6: LOW in the list is ignored with a printed reason: a LOW head runs, and a MID head still skips', async () => {
+  assert.equal(bandOf(['docs/a.md'], CONFIG).band, 'LOW');
+  const low = bcFixture({ list: ['LOW'] });
+  bcRuns(await low.run({ changedPaths: ['docs/a.md'] }), low);
+  assert.ok(low.logs.some((l) => /LOW.*ignored/i.test(l) && /local_review\.bands/.test(l)), low.logs.join('\n'));
+  assert.deepEqual(low.versionCalls, [], 'a LOW head reads no record');
+  const both = bcFixture({ list: ['LOW', 'MID'] });
+  bcSkips(await both.run(), both);
+  assert.ok(both.logs.some((l) => /LOW.*ignored/i.test(l)), 'the reason prints on every run that has LOW in the list');
+});
+
+test('BC7: a re-promoted band runs the CLI; the re-promotion of another band changes nothing', async () => {
+  const f = bcFixture({ state: { MID: { mode: 'full', since: '2026-12-01T00:00:00Z', reason: 'trigger 1' } } });
+  bcRuns(await f.run(), f);
+  assert.ok(f.logs.some((l) => /MID is re-promoted/.test(l)), f.logs.join('\n'));
+  const other = bcFixture({ state: { HIGH: { mode: 'full', since: '2026-12-01T00:00:00Z', reason: 'trigger 2' } } });
+  bcSkips(await other.run(), other);
+});
+
+test('BC8: a missing band-state file means no change (the skip stands); a damaged or foreign-shaped one runs the CLI (it may hide a re-promotion)', async () => {
+  const missing = bcFixture();
+  assert.equal(existsSync(missing.bandStatePath), false);
+  bcSkips(await missing.run(), missing);
+  const damaged = bcFixture({ state: '{ not json' });
+  bcRuns(await damaged.run(), damaged);
+  assert.ok(damaged.logs.some((l) => /band-state\.json/.test(l) && /(damaged|cannot be read|not a)/i.test(l)), damaged.logs.join('\n'));
+  const foreign = bcFixture({ state: '[1,2]' });
+  bcRuns(await foreign.run(), foreign);
+});
+
+test('BC9: a decisions.md line that does not parse, or a counted sha with no version, runs the CLI (fail closed)', async () => {
+  const reworded = bcFixture({ decisions: BC_LINE(BC_COUNTED).replace('RECORDED', 'NOTED') });
+  bcRuns(await reworded.run(), reworded);
+  assert.ok(reworded.logs.some((l) => /decisions\.md/.test(l)), reworded.logs.join('\n'));
+  const absent = bcFixture({ decisions: null });
+  bcRuns(await absent.run(), absent);
+  const twice = bcFixture({ decisions: BC_LINE(BC_COUNTED) + BC_LINE(BC_SAME) });
+  bcRuns(await twice.run(), twice);
+  const noVersion = bcFixture({ versions: { [BC_SAME]: 'v-counted' } });
+  bcRuns(await noVersion.run(), noVersion);
+  assert.ok(noVersion.logs.some((l) => /counted/i.test(l)), noVersion.logs.join('\n'));
+});
+
+test('BC10: a record that is not ok, not complete, not trusted, not of a known engine, or of another head does not count', async () => {
+  const flaws = [{ status: 'failed' }, { coverage: { complete: false } }, { coverage: undefined }, { trusted: false }, { trusted: undefined }, { engineSha: null }, { engineSha: 'e'.repeat(40) }, { head: 'b'.repeat(40) }];
+  for (const flaw of flaws) {
+    const f = bcFixture({ record: flaw });
+    bcRuns(await f.run(), f);
+  }
+  const f = bcFixture({ record: { runId: 'r0', trusted: false } });
+  writeRecord(bcRecord(HEAD, { runId: 'r2', ts: '2026-10-27T09:05:00Z' }), { stateRoot: f.recordsRoot });
+  bcSkips(await f.run(), f); // one good record among the runs of the head is enough
+});
+
+test('BC11: the answer-key guard comes first, and a saved output of the head does not come before the skip', async () => {
+  const key = bcFixture();
+  const r = await key.run({ changedPaths: [GOLD, ...BC_PATHS] });
+  assert.equal(r.skipReason, 'answer-key');
+  const f = bcFixture({ list: [] });
+  bcRuns(await f.run(), f); // saves the output for HEAD
+  const again = await f.run({ config: bcCfg(['MID']) });
+  assert.equal(again.skipReason, 'demoted', again.detail);
+  assert.equal(f.calls.length, 1, 'the second step called nothing');
+});
+
+test('BC12: a passing CLI run copies its output to cli-pairs/<pr>/<sha>.txt; an existing pair stays; a copy problem changes nothing', async () => {
+  const f = bcFixture({ list: [] });
+  const r = await f.run();
+  bcRuns(r, f);
+  const out = path.join(f.root, '.claude', 'cache', 'e2e', '2026-10-27-pre-pr-cr-aaaaaaa.txt');
+  const pair = path.join(f.recordsRoot, 'cli-pairs', 'none', `${HEAD}.txt`);
+  assert.ok(existsSync(pair), 'the pair is written under pr dir none');
+  assert.equal(readFileSync(pair, 'utf8'), readFileSync(out, 'utf8'));
+  const withPr = bcFixture({ list: [] });
+  withPr.bandDeps.pr = 900042;
+  bcRuns(await withPr.run(), withPr);
+  assert.ok(existsSync(path.join(withPr.recordsRoot, 'cli-pairs', '900042', `${HEAD}.txt`)));
+  const seeded = bcFixture({ list: [] });
+  mkdirSync(path.join(seeded.recordsRoot, 'cli-pairs', 'none'), { recursive: true });
+  writeFileSync(path.join(seeded.recordsRoot, 'cli-pairs', 'none', `${HEAD}.txt`), 'OLD');
+  bcRuns(await seeded.run(), seeded);
+  assert.equal(readFileSync(path.join(seeded.recordsRoot, 'cli-pairs', 'none', `${HEAD}.txt`), 'utf8'), 'OLD', 'a second write of one head changes nothing');
+  const blocked = bcFixture({ list: [] });
+  mkdirSync(blocked.recordsRoot, { recursive: true });
+  writeFileSync(path.join(blocked.recordsRoot, 'cli-pairs'), 'a file where the folder goes');
+  const br = await blocked.run();
+  bcRuns(br, blocked);
+  assert.equal(br.detail, r.detail, 'the step result is the same with and without the copy');
+  assert.ok(blocked.logs.some((l) => /pair/i.test(l)), blocked.logs.join('\n'));
+  assert.ok(existsSync(path.join(blocked.root, '.claude', 'cache', 'e2e', '2026-10-27-pre-pr-cr-aaaaaaa.txt')), 'the output file stands');
+  const failed = bcFixture({ list: [] });
+  failed.runner.next = { status: 1, stdout: '', stderr: 'boom' };
+  assert.equal((await failed.run()).status, 'FAIL');
+  assert.equal(existsSync(path.join(failed.recordsRoot, 'cli-pairs')), false, 'only a PASS output is a pair');
+});
+
+test('BC13: runPrePr passes the rule through: SKIP demoted in the printed lines and in the stamp, no CLI call', async () => {
+  const repo = makeRepo({ files: { 'src/a.mjs': 'export const a = 1;\n', 'docs/review-engine/decisions.md': BC_LINE(BC_COUNTED) } });
+  const recordsRoot = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-bc13-')), 'records');
+  writeRecord(bcRecord(repo.head), { stateRoot: recordsRoot });
+  const bandDeps = { bandStatePath: path.join(recordsRoot, '..', 'band-state.json'), recordsRoot, computeVersions: ({ sha }) => ({ engineVersion: BC_VERSIONS[sha] }) };
+  const run = await prePr(repo, { config: bcCfg(['MID']), bandDeps, bodyText: featureBody(repo.head, repo.red) });
+  assert.equal(run.result.ok, true, run.result.lines.join('\n'));
+  assert.equal(crStep(run).status, 'SKIP', run.result.lines.join('\n'));
+  assert.equal(crStep(run).skipReason, 'demoted');
+  assert.ok(run.result.lines.some((l) => /^SKIP coderabbit - .*demoted/.test(l)), run.result.lines.join('\n'));
+  assert.equal(run.crCalls.length, 0);
+  const stamp = stampOf(repo);
+  assert.equal(stamp.cr_skipped, true);
+  assert.equal(stamp.cr_skip_reason, 'demoted');
+});
+
+test('BC14: with no injected records root no pair is written anywhere (a test or library caller never writes the live state; only the CLI entry passes the live root)', async () => {
+  const f = bcFixture({ list: [] });
+  delete f.bandDeps.recordsRoot;
+  const head = 'd'.repeat(40);
+  bcRuns(await f.run({ head }), f);
+  assert.equal(existsSync(path.join(process.env.LOCAL_REVIEW_STATE_DIR, 'cli-pairs', 'none', `${head}.txt`)), false, 'not under LOCAL_REVIEW_STATE_DIR');
+  assert.equal(existsSync(path.join(f.recordsRoot, 'cli-pairs')), false, 'not under the fixture root');
 });
