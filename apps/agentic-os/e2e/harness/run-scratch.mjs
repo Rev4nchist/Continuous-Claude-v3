@@ -169,7 +169,8 @@ async function seedCompacts(client, nowMs) {
 const INBOX_CANARY = 'RD_INBOX_CANARY_8e41';
 /**
  * Three events directed to the seat: from a NAMED sender 30 minutes ago (note), from an unnamed sender 20 minutes ago (handoff), and from the
- * named sender 5 minutes ago (note). The cursor of the seat stands at the second event: one unread. Noise that must not show: a note directed to
+ * named sender 5 minutes ago (note). The seat has TWO cursor rows (lane-board rule M4.1): the board row (plain uuid) stands at the FIRST event, the DM sentinel
+ * row (uuid and an @) at the SECOND. A DM read moves only the sentinel row, so the second event is read and only the third is unread: one unread. Noise that must not show: a note directed to
  * ANOTHER session, a broadcast (no recipient), and the seat's own compacts (addressed to itself, seeded above). Every body and detail holds a canary.
  */
 async function seedInbox(client, nowMs) {
@@ -183,13 +184,13 @@ async function seedInbox(client, nowMs) {
     );
     return Number(rows[0].id);
   };
-  await insert('note', senderA, OWNER_SID, nowMs - 30 * MIN_MS);
+  const first = await insert('note', senderA, OWNER_SID, nowMs - 30 * MIN_MS);
   const second = await insert('handoff', senderB, OWNER_SID, nowMs - 20 * MIN_MS);
   await insert('note', senderA, OWNER_SID, nowMs - 5 * MIN_MS);
   await insert('note', senderA, randomUUID(), nowMs - 4 * MIN_MS); // to another session
   await insert('note', senderA, null, nowMs - 3 * MIN_MS); // a broadcast
-  await client.query(`INSERT INTO agentic_os.lane_watermark (session_id, last_event_id) VALUES ($1, $2)`, [OWNER_SID, second]);
-  return { count: 3, unread: 1, cursor: second, senderA, startsWith: `Coord hooks #${senderA.slice(0, 8)} sent the seat a message,` };
+  await client.query(`INSERT INTO agentic_os.lane_watermark (session_id, last_event_id) VALUES ($1, $2), ($3, $4)`, [OWNER_SID, first, `${OWNER_SID}@`, second]);
+  return { count: 3, unread: 1, cursor: first, sentinel: second, senderA, startsWith: `Coord hooks #${senderA.slice(0, 8)} sent the seat a message,` };
 }
 
 function fixtureFiles(nowMs, inbox) {
@@ -330,9 +331,10 @@ async function main() {
     out(`playwright exit code: ${result.code}`);
     out(`database used by the server under test: ${name} (peak ${watch.proof.peak} other connections in ${watch.proof.polls} polls; a peak of 0 means the proof failed)`);
     code = result.code ?? 1;
-    // The feed only reads: the cursor of the seat must stand where the seed put it (card 4: no cursor write).
-    const after = await client.query(`SELECT last_event_id FROM agentic_os.lane_watermark WHERE session_id = $1`, [OWNER_SID]);
-    const unchanged = after.rows.length === 1 && Number(after.rows[0].last_event_id) === inbox.cursor;
+    // The feed only reads: both cursor rows of the seat must stand where the seed put them (card 4: no cursor write).
+    const after = await client.query(`SELECT session_id, last_event_id FROM agentic_os.lane_watermark WHERE session_id = $1 OR session_id = $2`, [OWNER_SID, `${OWNER_SID}@`]);
+    const at = (sid) => after.rows.filter((r) => r.session_id === sid).map((r) => Number(r.last_event_id));
+    const unchanged = after.rows.length === 2 && at(OWNER_SID)[0] === inbox.cursor && at(`${OWNER_SID}@`)[0] === inbox.sentinel;
     out(`seat cursor unchanged after the run: ${unchanged}`);
     if (!unchanged) code = code || 1;
   } catch (error) {
