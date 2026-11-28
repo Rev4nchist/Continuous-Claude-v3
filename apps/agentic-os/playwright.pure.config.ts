@@ -33,6 +33,9 @@ export default defineConfig({
     'readers-edge-limits.spec.ts',
     // card fleet-stale-parsed-asks: a parsed closing-line ask does not count while the session works
     'fleet-parsed-asks.spec.ts',
+    // card agentic-os-redesign, phase A: no e2e run can reach the live database (the guard and the real config's refusal)
+    'db-guard.spec.ts',
+    'db-guard-config.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
