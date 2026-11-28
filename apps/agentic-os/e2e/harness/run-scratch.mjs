@@ -17,8 +17,8 @@
  * pg_stat_activity and prints the peak count of OTHER connections to the scratch database, by database NAME only: the proof that
  * the server under test used the scratch database. It never prints a url, never reads a .env file and never runs a lane.mjs verb.
  *
- * Only the seed of e2e/readers-db.spec.ts lives here. A spec that needs another seed waits for its own card: with no seed the
- * scratch database holds the schema and nothing else. The default spec is e2e/readers-db.spec.ts.
+ * Only the seeds of e2e/readers-db.spec.ts and e2e/seat-compacts-db.spec.ts live here. A spec that needs another seed waits for its
+ * own card: with no seed the scratch database holds the schema and nothing else. The default specs are those two.
  * Run it with run_in_background: a foreground call dies at 10 minutes and would skip the finally block.
  */
 import { spawn } from 'node:child_process';
@@ -42,7 +42,7 @@ const PORT = 3011;
 const argv = process.argv.slice(2);
 const dash = argv.indexOf('--');
 const own = dash < 0 ? argv : argv.slice(0, dash);
-const passthrough = dash < 0 || dash === argv.length - 1 ? ['e2e/readers-db.spec.ts'] : argv.slice(dash + 1);
+const passthrough = dash < 0 || dash === argv.length - 1 ? ['e2e/readers-db.spec.ts', 'e2e/seat-compacts-db.spec.ts'] : argv.slice(dash + 1);
 const opt = (name, fallback) => { const i = own.indexOf(name); return i >= 0 ? own[i + 1] : fallback; };
 mkdirSync(OUT, { recursive: true });
 const LOG = opt('--log', join(OUT, 'last-run.txt'));
@@ -129,7 +129,71 @@ async function seed(client) {
   }
 }
 
-function fixtureFiles() {
+// --- the seed of e2e/seat-compacts-db.spec.ts (Phase D card 2b): compact events of the seat session, written as the PreCompact hook writes them ---
+const COMPACT_CANARY = 'RD_COMPACT_CANARY_91d2';
+const HANDOFF_CANARY = 'RD_HANDOFF_CANARY_5c3e';
+const MIN_MS = 60_000;
+/**
+ * The seat is the owner of the re-program lane (seeded above). Its compacts: one compact 20 minutes ago that wrote two lane events
+ * 3 seconds apart (the hook writes one event for each lane it holds), one 3 hours ago, one 30 hours ago (outside the 24 hour window),
+ * one of ANOTHER session 10 minutes ago and a note of the seat 5 minutes ago (both newer than every seat compact: counted, either would
+ * change the count or the last compact). Every body holds
+ * a canary: no body may reach the snapshot. Returns the facts the spec expects, as the harness knows them.
+ */
+async function seedCompacts(client, nowMs) {
+  const seatEvents = [
+    [LANE.reprogram, nowMs - 20 * MIN_MS],
+    [LANE.waits, nowMs - 20 * MIN_MS + 3000],
+    [LANE.reprogram, nowMs - 180 * MIN_MS],
+    [LANE.reprogram, nowMs - 30 * 60 * MIN_MS],
+  ];
+  const otherSid = randomUUID();
+  const events = [...seatEvents.map(([lane, at]) => [lane, OWNER_SID, at]), [LANE.reprogram, otherSid, nowMs - 10 * MIN_MS]];
+  for (const [lane, sid, at] of events) {
+    await client.query(
+      `INSERT INTO agentic_os.lane_event (lane_id, kind, session_id, to_session_id, body, detail, project_key, occurred_at)
+       VALUES ($1, 'compact', $2::text, $2::text, $3, '{}'::jsonb, 'continuous-claude', to_timestamp($4::double precision / 1000))`,
+      [lane, sid, `Compacting (manual) at 12:00 local. ${COMPACT_CANARY}`, at],
+    );
+  }
+  // A lane event of another kind, of the SEAT session, newer than its compacts: a query with no kind filter counts it.
+  await client.query(
+    `INSERT INTO agentic_os.lane_event (lane_id, kind, session_id, to_session_id, body, detail, project_key, occurred_at)
+     VALUES ($1, 'note', $2::text, NULL, $3, '{}'::jsonb, 'continuous-claude', to_timestamp($4::double precision / 1000))`,
+    [LANE.reprogram, OWNER_SID, `a note, not a compact. ${COMPACT_CANARY}`, nowMs - 5 * MIN_MS],
+  );
+  return { count: 2, lastMs: nowMs - 20 * MIN_MS };
+}
+
+// --- the seed of the seat inbox rows (Phase D card 4) ---
+const INBOX_CANARY = 'RD_INBOX_CANARY_8e41';
+/**
+ * Three events directed to the seat: from a NAMED sender 30 minutes ago (note), from an unnamed sender 20 minutes ago (handoff), and from the
+ * named sender 5 minutes ago (note). The seat has TWO cursor rows (lane-board rule M4.1): the board row (plain uuid) stands at the FIRST event, the DM sentinel
+ * row (uuid and an @) at the SECOND. A DM read moves only the sentinel row, so the second event is read and only the third is unread: one unread. Noise that must not show: a note directed to
+ * ANOTHER session, a broadcast (no recipient), and the seat's own compacts (addressed to itself, seeded above). Every body and detail holds a canary.
+ */
+async function seedInbox(client, nowMs) {
+  const senderA = randomUUID();
+  const senderB = randomUUID();
+  const insert = async (kind, sid, to, at) => {
+    const { rows } = await client.query(
+      `INSERT INTO agentic_os.lane_event (lane_id, kind, session_id, to_session_id, body, detail, project_key, occurred_at)
+       VALUES ($1, $2, $3::text, $4::text, $5, $6::jsonb, 'continuous-claude', to_timestamp($7::double precision / 1000)) RETURNING id`,
+      [LANE.reprogram, kind, sid, to, `a message body. ${INBOX_CANARY}`, JSON.stringify({ note: INBOX_CANARY }), at],
+    );
+    return Number(rows[0].id);
+  };
+  const first = await insert('note', senderA, OWNER_SID, nowMs - 30 * MIN_MS);
+  const second = await insert('handoff', senderB, OWNER_SID, nowMs - 20 * MIN_MS);
+  await insert('note', senderA, OWNER_SID, nowMs - 5 * MIN_MS);
+  await insert('note', senderA, randomUUID(), nowMs - 4 * MIN_MS); // to another session
+  await insert('note', senderA, null, nowMs - 3 * MIN_MS); // a broadcast
+  await client.query(`INSERT INTO agentic_os.lane_watermark (session_id, last_event_id) VALUES ($1, $2), ($3, $4)`, [OWNER_SID, first, `${OWNER_SID}@`, second]);
+  return { count: 3, unread: 1, cursor: first, sentinel: second, senderA, startsWith: `Coord hooks #${senderA.slice(0, 8)} sent the seat a message,` };
+}
+
+function fixtureFiles(nowMs, inbox) {
   const dir = join(tmpdir(), `agentic-os-rd-${randomUUID().slice(0, 8)}`);
   mkdirSync(dir, { recursive: true });
   const tasksFile = join(dir, 'tasks.json');
@@ -143,7 +207,31 @@ function fixtureFiles() {
   writeFileSync(join(listRoot, '.claudedocs/2026-11-01-pr-review-dataset.json'), JSON.stringify({ prs: [{ pr: 4242 }], findings: [{ pr: 4242, comment_id: 9000000123, round: 'abcdef1234567890abcdef1234567890abcdef12' }] }));
   writeFileSync(join(listRoot, 'scripts/eval/review-eval/config.json'), '{}');
   writeFileSync(join(listRoot, 'scripts/eval/review-eval/gold/rows.json'), JSON.stringify([{ target: { pr: 6161 }, head: '1234abcd5678ef901234abcd5678ef90' }]));
-  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot };
+  // The breakpoint folder of card 2b (the app reads AGENTIC_OS_BREAKPOINT_DIR, never ~/.claude): the seat's file, written at a whole minute as the
+  // plugin writes it, and the file of another session at a different time. The seat session line has the shape of the real file.
+  const breakpointDir = join(dir, 'breakpoint');
+  mkdirSync(breakpointDir, { recursive: true });
+  const minuteIso = (ms) => `${new Date(Math.floor(ms / MIN_MS) * MIN_MS).toISOString().slice(0, 16)}Z`;
+  const seatAtMs = Math.floor((nowMs - 25 * MIN_MS) / MIN_MS) * MIN_MS;
+  writeFileSync(join(breakpointDir, `${OWNER_SID}.md`), `# Session breakpoint\nsession: ${OWNER_SID} | trigger: manual | at: ${minuteIso(seatAtMs)}\nbranch: x\n`);
+  writeFileSync(join(breakpointDir, `${randomUUID()}.md`), `# Session breakpoint\nsession: other | trigger: auto | at: ${minuteIso(nowMs - 5 * MIN_MS)}\n`);
+  // The handoff folder of card 3 (the app reads AGENTIC_OS_HANDOFFS_DIR, never the real thoughts/ folder): one sub folder with four files.
+  // The seat's old file (FAILED), the seat's newest file (PARTIAL_PLUS, with a body canary), the file of another session (newer, SUCCEEDED),
+  // and a file whose NAME holds the seat sid8 but whose session_id is another id (newest, SUCCEEDED): only the second is the answer.
+  const handoffsDir = join(dir, 'handoffs');
+  const handoffSub = join(handoffsDir, 'agentic-os-builder');
+  mkdirSync(handoffSub, { recursive: true });
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = (ms) => { const d = new Date(Math.floor(ms / MIN_MS) * MIN_MS); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}`; };
+  const handoff = (sid, outcome, body) => `---\nsession: agentic-os-builder\nsession_id: ${sid}\ndate: 2026-11-28\nstatus: partial\noutcome: ${outcome}\n---\n\ngoal: ${body}\n`;
+  const seatSid8 = OWNER_SID.slice(0, 8);
+  const handoffAtMs = Math.floor((nowMs - 40 * MIN_MS) / MIN_MS) * MIN_MS;
+  writeFileSync(join(handoffSub, `${stamp(nowMs - 3 * 60 * MIN_MS)}_${seatSid8}_old.yaml`), handoff(OWNER_SID, 'FAILED', 'old'));
+  writeFileSync(join(handoffSub, `${stamp(handoffAtMs)}_${seatSid8}_seat-newest.yaml`), handoff(OWNER_SID, 'PARTIAL_PLUS', `the seat body ${HANDOFF_CANARY}`));
+  const otherSid = randomUUID();
+  writeFileSync(join(handoffSub, `${stamp(nowMs - 10 * MIN_MS)}_${otherSid.slice(0, 8)}_other.yaml`), handoff(otherSid, 'SUCCEEDED', 'other'));
+  writeFileSync(join(handoffSub, `${stamp(nowMs - 5 * MIN_MS)}_${seatSid8}_same-sid8.yaml`), handoff(`${seatSid8}-0000-4000-8000-000000000000`, 'SUCCEEDED', 'same sid8, other id'));
+  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs, handoffsDir, handoffAtMs };
 }
 
 /** Polls pg_stat_activity while the run lasts. The peak count of OTHER connections to the scratch database is the proof of which database the server used. */
@@ -209,8 +297,11 @@ async function main() {
     client = new Client({ connectionString: url });
     await client.connect();
     await seed(client);
+    const nowMs = Date.now();
+    const compacts = await seedCompacts(client, nowMs);
     out('seeded');
-    const files = fixtureFiles();
+    const inbox = await seedInbox(client, nowMs);
+    const files = fixtureFiles(nowMs, inbox);
     const env = {
       ...process.env,
       AGENTIC_OS_DATABASE_URL: url, AGENTIC_OS_INDEXER_DATABASE_URL: '', NEXT_TELEMETRY_DISABLED: '1',
@@ -220,6 +311,16 @@ async function main() {
       E2E_RD_LEASE_LANE: LANE.lease, E2E_RD_WAITS_LANE: LANE.waits, E2E_RD_START_LANE: LANE.start,
       E2E_RD_PARK_LANE: LANE.park, E2E_RD_LEASEEND_LANE: LANE.leaseEnd, E2E_RD_UNOWNED_LANE: LANE.unowned,
       E2E_RD_REMIND_FUTURE: LANE.remindFuture, E2E_RD_REMIND_ACKED: LANE.remindAcked, E2E_RD_REMIND_PAST: LANE.remindPast,
+      // card 2b: the folder the app reads the breakpoint file from, and the facts the seat-compacts spec expects
+      AGENTIC_OS_BREAKPOINT_DIR: files.breakpointDir, E2E_RD_COMPACT_COUNT: String(compacts.count), E2E_RD_COMPACT_LAST_MS: String(compacts.lastMs),
+      E2E_RD_BREAKPOINT_AT_MS: String(files.breakpointAtMs),
+      // card 3: the folder the app reads handoffs from, and the facts the handoff rows expect
+      AGENTIC_OS_HANDOFFS_DIR: files.handoffsDir, E2E_RD_HANDOFF_AT_MS: String(files.handoffAtMs), E2E_RD_HANDOFF_OUTCOME: 'PARTIAL_PLUS',
+      E2E_RD_HANDOFF_CANARY: HANDOFF_CANARY,
+      // card 4: the facts the inbox rows expect. The server's identity folder is set by playwright.config.ts (a temp folder); the spec writes
+      // the name file of the named sender there itself.
+      E2E_RD_INBOX_COUNT: String(inbox.count), E2E_RD_INBOX_UNREAD: String(inbox.unread),
+      E2E_RD_INBOX_STARTS_WITH: inbox.startsWith, E2E_RD_INBOX_SENDER_SID: inbox.senderA, E2E_RD_INBOX_CANARY: INBOX_CANARY,
     };
     for (const key of ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL']) delete env[key];
     const args = [playwrightCli, 'test', `--global-timeout=${TIMEOUT_MS}`, ...passthrough];
@@ -230,6 +331,12 @@ async function main() {
     out(`playwright exit code: ${result.code}`);
     out(`database used by the server under test: ${name} (peak ${watch.proof.peak} other connections in ${watch.proof.polls} polls; a peak of 0 means the proof failed)`);
     code = result.code ?? 1;
+    // The feed only reads: both cursor rows of the seat must stand where the seed put them (card 4: no cursor write).
+    const after = await client.query(`SELECT session_id, last_event_id FROM agentic_os.lane_watermark WHERE session_id = $1 OR session_id = $2`, [OWNER_SID, `${OWNER_SID}@`]);
+    const at = (sid) => after.rows.filter((r) => r.session_id === sid).map((r) => Number(r.last_event_id));
+    const unchanged = after.rows.length === 2 && at(OWNER_SID)[0] === inbox.cursor && at(`${OWNER_SID}@`)[0] === inbox.sentinel;
+    out(`seat cursor unchanged after the run: ${unchanged}`);
+    if (!unchanged) code = code || 1;
   } catch (error) {
     out(`FAILED: ${error.message}`);
     code = 1;

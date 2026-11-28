@@ -156,6 +156,8 @@ export type MissionControlSnapshot = {
    * no `view` (the Overview and Sessions polls), else null, so the Board, Spend and Flow polls carry none of it.
    */
   prFeed: PrFeedSnapshot | null;
+  /** The seat's compacts in 24 h, last compact and breakpoint time (card agentic-os-redesign, Phase D card 2b). Numbers only. */
+  seat: ReadersSnapshot['seat'];
   /** Stalls, clock entries, open Question flags, the open offer count and the scheduled tasks (card agentic-os-readers). Every poll. */
   stalls: ReadersSnapshot['stalls'];
   clock: ReadersSnapshot['clock'];
@@ -367,6 +369,7 @@ export async function getMissionControlSnapshot(
     spend,
     flow,
     prFeed: withPrFeed ? prFeedRead : null,
+    seat: readers.seat,
     stalls: readers.stalls,
     clock: readers.clock,
     openQuestions: readers.openQuestions,
