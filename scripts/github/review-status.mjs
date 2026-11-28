@@ -67,7 +67,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
@@ -1386,6 +1386,35 @@ export function gitRunner(cwd = process.cwd()) {
 }
 
 /**
+ * A git runner that reads the clone's OBJECTS and nothing else (aegis pass, card prflow-merge-head-review). Git reads more than objects:
+ * merge attributes (`merge=union` makes a conflicted merge exit 0), merge drivers in config, refs/replace and info/grafts all change what
+ * `merge-tree`, `merge-base` and `rev-parse` answer. So the checks run in a new bare repository that borrows the clone's objects through
+ * objects/info/alternates, with no system or global config, no replace objects and no graft file. A new bare repository has no HEAD
+ * commit, so it also reads no .gitattributes from a tree. `real` is the runner of the clone (gitRunner). The fetch stays in the clone:
+ * a bare repository with no remote cannot fetch for it. `.close()` removes the temporary folder.
+ */
+export function isolatedGitRunner(real) {
+  const objects = real(['rev-parse', '--path-format=absolute', '--git-path', 'objects']).stdout.trim();
+  if (!objects) throw new Error('the object folder of the clone could not be read');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mt-iso-'));
+  try {
+    if (spawnSync('git', ['init', '--bare', '-q', dir], { encoding: 'utf8', windowsHide: true }).status !== 0) throw new Error('git init --bare failed');
+    mkdirSync(path.join(dir, 'objects', 'info'), { recursive: true });
+    writeFileSync(path.join(dir, 'objects', 'info', 'alternates'), `${objects}\n`);
+    const emptyConfig = path.join(dir, 'empty.gitconfig');
+    writeFileSync(emptyConfig, '');
+    const env = { ...process.env, GIT_DIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: emptyConfig, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(dir, 'no-grafts') };
+    const run = (args, opts = {}) => {
+      if (args[0] === 'fetch') return real(args, opts);
+      const r = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8', timeout: opts.timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+      return { status: typeof r.status === 'number' ? r.status : 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    };
+    run.close = () => rmSync(dir, { recursive: true, force: true });
+    return run;
+  } catch (err) { rmSync(dir, { recursive: true, force: true }); throw err; }
+}
+
+/**
  * Why the merges after the reviewed commit R do not make the head H inherit the CodeRabbit review of R. { reasons }: [] means they do.
  * Every PR commit after R is a merge (mergeOnlyOf), the parent-1 chain from H reaches R, and each merge equals the AUTOMATIC merge of its two
  * parents: `git merge-tree --write-tree parent1 parent2` exits 0 (no conflict) and its tree is the tree of the merge, and parent 2 is an
@@ -1395,7 +1424,8 @@ export function gitRunner(cwd = process.cwd()) {
  *
  * `run(args, { timeout })` is a git runner (gitRunner). `baseTip` is the sha of the base branch tip, read ONCE by the caller (row k): every
  * ancestor test uses it. The fetch names refs, never a bare sha: `git fetch --no-tags --quiet --no-write-fetch-head <remote> refs/pull/N/head refs/heads/<base>`.
- * It writes no local branch, no FETCH_HEAD and no worktree: it only adds objects. `git merge-tree --write-tree` also only adds tree objects
+ * It writes no local branch, no FETCH_HEAD and no worktree: it adds objects, and git may move the remote-tracking ref refs/remotes/<remote>/<base>.
+ * `git merge-tree --write-tree` also only adds tree objects
  * to the object store, no ref and no worktree file. No help command is run: `git <x> --help` opens a browser on Git for Windows.
  */
 export function verifyMergeTail({ run, reviewed, head, compare, prCommits, baseTip, prNumber, baseRef, remote } = {}) {
@@ -1858,24 +1888,27 @@ export function remoteOfRepo(run, repoOwner, repoName) {
   if (out.status !== 0) return '';
   const want = `${repoOwner}/${repoName}`.toLowerCase();
   for (const line of String(out.stdout).split('\n')) {
-    const [remote, rawUrl] = line.split(/\s+/);
-    if (!remote || !rawUrl) continue;
+    // Only the (fetch) url: a remote that fetches from another owner and pushes here must not be fetched (aegis F1). Host must be github.com (F2).
+    const [remote, rawUrl, kind] = line.split(/\s+/);
+    if (!remote || !rawUrl || kind !== '(fetch)') continue;
     const url = rawUrl.toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '');
-    if (url.endsWith(`/${want}`) || url.endsWith(`:${want}`)) return remote;
+    if (/^(?:https?:\/\/(?:[^/@]*@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])/.test(url) && (url.endsWith(`/${want}`) || url.endsWith(`:${want}`))) return remote;
   }
   return '';
 }
 
 /** The merge-tail check of a merge-only head, in the local clone. { reasons }; any read or git failure is a reason, never a throw. */
 function readMergeTail({ compare, commits, reviewed, head, base }) {
+  let run = null;
   try {
     // The base tip is read ONCE here (row k); every ancestor test of verifyMergeTail uses this sha.
     const baseTip = gh([`repos/${owner}/${name}/git/ref/heads/${base.split('/').map(encodeURIComponent).join('/')}`])?.object?.sha;
-    const run = gitRunner();
-    return verifyMergeTail({ run, reviewed, head, compare, prCommits: commits, baseTip, prNumber: pr, baseRef: base, remote: remoteOfRepo(run, owner, name) });
+    const real = gitRunner();
+    run = isolatedGitRunner(real); // objects only: no attributes, drivers, replace refs or grafts of the clone (see isolatedGitRunner)
+    return verifyMergeTail({ run, reviewed, head, compare, prCommits: commits, baseTip, prNumber: pr, baseRef: base, remote: remoteOfRepo(real, owner, name) });
   } catch (err) {
     return { reasons: [`the merge tail could not be checked: ${String(err?.message ?? err).split('\n')[0].slice(0, 120)}`] };
-  }
+  } finally { run?.close?.(); }
 }
 
 function readCarry({ pull, reviews, comments, commentEdits, commits }) {

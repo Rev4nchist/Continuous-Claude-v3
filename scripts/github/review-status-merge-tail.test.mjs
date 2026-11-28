@@ -240,3 +240,60 @@ test('G11: the ancestor test of every merge uses the ONE base tip given (row k):
     for (const a of asked) assert.equal(a[a.length - 1], baseTip, 'the same base tip each time');
   } finally { r.done(); }
 });
+
+// ---- aegis pass (2026-11-28): git must read the clone's OBJECTS only ----
+//   G12 a merge=union attribute makes a conflicted merge exit 0: the plain runner carries it, the isolated runner does not
+//   G13 a replace graft that makes main an ancestor of R hides a `-s ours` merge: the plain runner carries it, the isolated runner does not
+//   G14 remoteOfRepo takes only a (fetch) url on github.com that names this repo
+function unionSetup(r) {
+  r.g('checkout', '-q', '-b', 'feature');
+  r.put('.gitattributes', 'list.txt merge=union\n');
+  r.put('list.txt', r.lines(40).replace('line 20\n', 'PR LINE 20\n'));
+  r.g('add', '-A'); r.g('commit', '-q', '-m', 'branch change with a union attribute');
+  const R = sha(r, 'HEAD');
+  r.g('checkout', '-q', 'main');
+  r.put('list.txt', r.lines(40).replace('line 20\n', 'MAIN LINE 20\n')); r.g('commit', '-q', '-am', 'main changes the same line');
+  const baseTip = sha(r, 'HEAD');
+  r.g('checkout', '-q', 'feature');
+  return { R, baseTip };
+}
+
+test('G12: a merge=union attribute turns a conflict into a clean merge; only the isolated runner refuses it', () => {
+  const r = repo();
+  let iso;
+  try {
+    const t = unionSetup(r);
+    assert.equal(r.g('merge', '-q', '--no-edit', 'main').status, 0, 'union resolves the conflict');
+    const H = sha(r, 'HEAD');
+    assert.deepEqual(verify(r, { ...t, H }).reasons, [], 'precondition: the plain runner reads the attribute and carries (the hole)');
+    iso = RS.isolatedGitRunner(r.run);
+    const out = verify(r, { ...t, H, over: { run: iso } });
+    assert.match(out.reasons.join(' '), /conflict|not the automatic merge/);
+  } finally { iso?.close(); r.done(); }
+});
+
+test('G13: a replace graft hides a "-s ours" merge from the plain runner; the isolated runner reads the real history', () => {
+  const r = repo();
+  let iso;
+  try {
+    const t = setup(r);
+    assert.equal(r.g('merge', '-q', '-s', 'ours', '--no-edit', 'main').status, 0);
+    const H = sha(r, 'HEAD');
+    assert.ok(verify(r, { ...t, H }).reasons.length > 0, 'before the graft the merge is refused');
+    r.g('replace', '--graft', t.R, `${t.R}~1`, t.baseTip);
+    assert.deepEqual(verify(r, { ...t, H }).reasons, [], 'precondition: the plain runner is fooled by the graft (the hole)');
+    iso = RS.isolatedGitRunner(r.run);
+    assert.ok(verify(r, { ...t, H, over: { run: iso } }).reasons.length > 0, 'the isolated runner ignores refs/replace');
+  } finally { iso?.close(); r.done(); }
+});
+
+test('G14: remoteOfRepo takes only a (fetch) url on github.com that names this repo', () => {
+  const lines = (text) => () => ({ status: 0, stdout: text, stderr: '' });
+  const A = RS.remoteOfRepo;
+  assert.equal(A(lines('fork\thttps://github.com/Rev4nchist/Continuous-Claude-v3.git (fetch)\nfork\thttps://github.com/Rev4nchist/Continuous-Claude-v3.git (push)\n'), 'Rev4nchist', 'Continuous-Claude-v3'), 'fork');
+  assert.equal(A(lines('origin\thttps://github.com/parcadei/Continuous-Claude-v3.git (fetch)\norigin\thttps://github.com/Rev4nchist/Continuous-Claude-v3.git (push)\n'), 'Rev4nchist', 'Continuous-Claude-v3'), '', 'a remote that fetches from another owner and pushes here');
+  assert.equal(A(lines('x\thttps://evil.example/Rev4nchist/Continuous-Claude-v3.git (fetch)\n'), 'Rev4nchist', 'Continuous-Claude-v3'), '', 'another host');
+  assert.equal(A(lines('x\thttps://github.com/Rev4nchist/Continuous-Claude-v3-fork.git (fetch)\n'), 'Rev4nchist', 'Continuous-Claude-v3'), '', 'a near-miss name');
+  assert.equal(A(lines('s\tgit@github.com:Rev4nchist/Continuous-Claude-v3.git (fetch)\n'), 'Rev4nchist', 'Continuous-Claude-v3'), 's');
+  assert.equal(A(() => ({ status: 1, stdout: '', stderr: '' }), 'a', 'b'), '');
+});
