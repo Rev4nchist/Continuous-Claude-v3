@@ -429,7 +429,8 @@ export function readCommand(text: string, ps: boolean, opts: ParseOpts = {}): Pr
   const seamKeys = Object.keys(eff);
   const budgetOnly = seamKeys.length === 1 && typeof eff.timeoutMs === 'number';
   if (seamKeys.length > 0 && !budgetOnly) return readUncached(text, ps, eff);
-  const key = `${ps ? 'p' : 'b'}:${budgetOnly ? `t${eff.timeoutMs}:` : ''}${text}`;
+  // A seamless key starts with p: or b:. A budget key starts with t<budget>|, so no command text can make the two meet.
+  const key = `${budgetOnly ? `t${eff.timeoutMs}|` : ''}${ps ? 'p' : 'b'}:${text}`;
   let p = readMemo.get(key);
   if (!p) {
     p = readUncached(text, ps, budgetOnly ? eff : opts);
@@ -1940,14 +1941,35 @@ export function logDeny(input: PreToolUseInput, result: DecideResult, env: NodeJ
   else logGuardDecision('coderabbit-guard', input, 'deny', result.reason || 'blocked', { command: input.tool_input?.command, env });
 }
 
-async function main(): Promise<void> {
-  let input: PreToolUseInput;
+/**
+ * The hook payload as an object, or the cause when it is not one: not JSON (also empty input), null, an array, or a number, string or
+ * boolean. The hook allows such a payload (Dave 2026-11-24) and logs one row, so a weekly count shows it.
+ */
+export function parsePayload(raw: string): { input: PreToolUseInput } | { bad: string } {
+  let value: unknown;
   try {
-    input = JSON.parse(readStdin());
+    value = JSON.parse(raw);
   } catch {
+    return { bad: 'not JSON' };
+  }
+  if (value === null) return { bad: 'null' };
+  if (Array.isArray(value)) return { bad: 'array' };
+  if (typeof value !== 'object') return { bad: typeof value };
+  return { input: value as PreToolUseInput };
+}
+
+async function main(): Promise<void> {
+  let raw = '';
+  try {
+    raw = readStdin();
+  } catch { /* an unreadable stdin is read as empty input: not JSON */ }
+  const parsed = parsePayload(raw);
+  if ('bad' in parsed) {
+    logGuardDecision('coderabbit-guard', null, 'warn', `payload-malformed-allowed: ${parsed.bad}`);
     outputContinue();
     return;
   }
+  const input = parsed.input;
 
   const result = await decide(input);
   if (!result.allow) {

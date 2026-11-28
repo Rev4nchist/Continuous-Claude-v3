@@ -1717,3 +1717,42 @@ describe('coderabbit-guard: the git and gh exemption covers only text that is no
     expect(existsSync(stateFile)).toBe(false);
   });
 });
+
+// A payload that is not a JSON object keeps the allow (Dave 2026-11-24) and writes exactly one `payload-malformed-allowed` row, so a weekly
+// count shows it. A good payload writes none. The built hook runs with its own log file (never the real one).
+describe('coderabbit-guard: a malformed hook payload is allowed and logged once', () => {
+  const dirs: string[] = [];
+  afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+  function runRaw(raw: string): { allowed: boolean; rows: Array<Record<string, unknown>> } {
+    const dir = mkdtempSync(join(tmpdir(), 'cr-guard-payload-'));
+    dirs.push(dir);
+    const log = join(dir, 'guard.jsonl');
+    const env: NodeJS.ProcessEnv = { ...process.env, CCV3_GUARD_DECISIONS_LOG: log };
+    delete env.VITEST;
+    delete env.VITEST_WORKER_ID;
+    const res = spawnSync('node', [HOOK], { input: raw, encoding: 'utf8', timeout: 15000, env, cwd: NEUTRAL_CWD });
+    const rows = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
+    return { allowed: res.status === 0 && !deny(res.stdout.trim()), rows };
+  }
+
+  it.each([
+    ['null', 'null', 'null'],
+    ['not JSON', '{not json', 'not JSON'],
+    ['an array', '[1,2]', 'array'],
+    ['a number', '42', 'number'],
+    ['empty input', '', 'not JSON'],
+  ])('%s: allowed, one row', (_name, raw, cause) => {
+    const r = runRaw(raw);
+    expect(r.allowed).toBe(true);
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0]).toMatchObject({ hook: 'coderabbit-guard', decision: 'warn', source: 'probe' });
+    expect(String(r.rows[0].reason)).toBe(`payload-malformed-allowed: ${cause}`);
+  });
+
+  it('a good payload writes no row', () => {
+    const r = runRaw(JSON.stringify(bash('git status')));
+    expect(r.allowed).toBe(true);
+    expect(r.rows).toHaveLength(0);
+  });
+});

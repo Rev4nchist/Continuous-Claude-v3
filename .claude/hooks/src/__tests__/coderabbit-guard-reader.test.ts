@@ -381,3 +381,22 @@ describe('readCommand memo under a budget-only seam', () => {
     expect(budget.result?.calls.length).toBe(plain.result?.calls.length);
   });
 });
+
+// The budget key must not collide with a seamless key: a command text that starts with "t30000:" is a different text from the one the
+// budget read of the rest stands for (CodeRabbit CLI minor on PR 781, coderabbit-guard.ts:432).
+describe('readCommand memo key: a budget key never equals a seamless key', () => {
+  beforeEach(() => resetReadings());
+  afterEach(() => setReaderSeam({}));
+
+  it('a no-seam text that starts with the budget prefix is its own read', () => {
+    const budget = readCommand('git status', false, { timeoutMs: 30000 });
+    const lookalike = readCommand('t30000:git status', false);
+    expect(lookalike).not.toBe(budget);
+  });
+
+  it('the same holds for a PowerShell text and for a second budget', () => {
+    const budget = readCommand('git status', true, { timeoutMs: 5 });
+    expect(readCommand('t5:git status', true)).not.toBe(budget);
+    expect(readCommand('t5|p:git status', true)).not.toBe(budget);
+  });
+});
