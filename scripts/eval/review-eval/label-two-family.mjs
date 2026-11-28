@@ -282,7 +282,8 @@ export function batchPrompt(batch) {
 export function parseBatchAnswer(text, batch) {
   const seen = new Map();
   for (const line of String(text ?? '').split(/\r?\n/)) {
-    const m = /^[\s>*_`#-]*(?:item\s*)?(\d+)\s*[:.)\-–—=]\s*\W*(real|noise|unclear)\b/i.exec(line);
+    // A line start, or an item glued to a preamble sentence with no line break ("...reply form.1: unclear"): the number then follows . ! or ?.
+    const m = /^[\s>*_`#-]*(?:item\s*)?(\d+)\s*[:.)\-–—=]\s*\W*(real|noise|unclear)\b/i.exec(line) ?? /[.!?](\d+)\s*[:=]\s*\W*(real|noise|unclear)\b/i.exec(line);
     const at = m ? Number(m[1]) - 1 : -1;
     if (m && at >= 0 && at < batch.length && !seen.has(at)) seen.set(at, m[2].toLowerCase());
   }
