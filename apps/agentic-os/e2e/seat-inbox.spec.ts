@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
 
@@ -87,7 +87,7 @@ test.describe('buildInbox', () => {
 test.describe('the inbox query', () => {
   // Breaks when the query selects a body, a detail or every column (seat ruling 14:04: no body column in the query at all).
   test('Q1 the query file selects no body, no detail and no star', () => {
-    const source = readFileSync(join(__dirname, '..', 'src', 'server', 'queries', 'seat-inbox-query.ts'), 'utf8');
+    const source = readFileSync(fileURLToPath(new URL('../src/server/queries/seat-inbox-query.ts', import.meta.url)), 'utf8');
     const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     expect(code).toMatch(/lane_event/); // the file really holds the query
     expect(code).not.toMatch(/\bbody\b/i);
