@@ -155,8 +155,16 @@ function watchConnections(client, name) {
 }
 
 async function main() {
-  if (await portBusy(PORT)) { out(`port ${PORT} is busy: stop. This script never stops a process it did not start.`); return 2; }
   const scratch = await import(pathToFileURL(SCRATCH_DB).href);
+  // The server that `create` will use is the first of CONTINUOUS_CLAUDE_DB_URL, DATABASE_URL, OPC_POSTGRES_URL, else the local default.
+  // `create` itself does not test its host, so test it here, before anything is created (CLI run 1, finding 3).
+  try {
+    scratch.assertLocalHost(scratch.scratchUrlFor('postgres'));
+  } catch (error) {
+    out(`refusing to create a scratch database: the server named by CONTINUOUS_CLAUDE_DB_URL, DATABASE_URL or OPC_POSTGRES_URL is not local (${error.message})`);
+    return 2;
+  }
+  if (await portBusy(PORT)) { out(`port ${PORT} is busy: stop. This script never stops a process it did not start.`); return 2; }
   const playwrightCli = createRequire(import.meta.url).resolve('@playwright/test/cli');
   let created = null;
   let client = null;
@@ -209,10 +217,14 @@ async function main() {
         code = code || 1;
       }
     }
-    logStream.end();
   }
   return code;
 }
 
+// process.exit can cut a write that is still queued, so end the log stream and wait for it on every way out (CLI run 1, finding 2).
+const closeLog = () => new Promise((resolve) => logStream.end(resolve));
 process.stdout.on('error', () => {}); // a closed pipe must not skip the finally block (drop)
-main().then((c) => process.exit(c), (error) => { console.error(mask(error.message)); process.exit(1); });
+main().then(
+  async (c) => { await closeLog(); process.exit(c); },
+  async (error) => { console.error(mask(error.message)); await closeLog(); process.exit(1); },
+);

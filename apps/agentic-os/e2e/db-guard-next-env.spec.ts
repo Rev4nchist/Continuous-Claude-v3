@@ -42,7 +42,8 @@ test('a variable set in the environment is never filled from .env.local, an empt
       join(dir, '.env.local'),
       `AGENTIC_OS_DATABASE_URL=${LIVE}\nAGENTIC_OS_INDEXER_DATABASE_URL=${LIVE}\nAGENTIC_OS_LOADER_CONTROL=from_file\n`,
     );
-    const env: NodeJS.ProcessEnv = { ...process.env, AGENTIC_OS_DATABASE_URL: SCRATCH, AGENTIC_OS_INDEXER_DATABASE_URL: '' };
+    // NODE_ENV is fixed: with NODE_ENV=test inherited from the parent, Next skips .env.local and the control key would stay unset.
+    const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'development', AGENTIC_OS_DATABASE_URL: SCRATCH, AGENTIC_OS_INDEXER_DATABASE_URL: '' };
     delete env.AGENTIC_OS_LOADER_CONTROL;
     delete env.__NEXT_PROCESSED_ENV;
     const run = spawnSync(process.execPath, ['-e', PROBE, loader, dir], { env, encoding: 'utf8', timeout: 20_000, windowsHide: true });
