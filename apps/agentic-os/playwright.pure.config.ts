@@ -43,6 +43,7 @@ export default defineConfig({
     // phase D card 2a: the compact count and the breakpoint time of the Seat page
     'compacts.spec.ts',
     'handoff-parse.spec.ts',
+    'seat-inbox.spec.ts',
     // card agentic-os-redesign, carried CLI findings: a cancelled run drops its scratch database; a refusing run keeps the saved log
     'harness-cancel.spec.ts',
   ],
