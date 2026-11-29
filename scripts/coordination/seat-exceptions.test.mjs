@@ -13,6 +13,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, exist
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -207,6 +208,10 @@ test('Q18: resume names each builder lane, head and wait, and the read count', (
 });
 
 // ---- CLI rows: the real script as a child process, every input a stub or a temp folder ----
+// The facts store drops a row whose digest is wrong (seat-facts.mjs digestOf): the stub rows carry the real digest.
+const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : (JSON.stringify(v) ?? 'null'));
+const storedRow = (row) => { const base = { schema: 1, files: [], script: 'seat-facts.mjs', ...row }; return { ...base, digest: createHash('sha256').update(canon(base)).digest('hex') }; };
+
 function world(over = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'seat-exc-'));
   const mk = (name) => { const p = path.join(dir, name); mkdirSync(p, { recursive: true }); return p; };
@@ -217,7 +222,7 @@ function world(over = {}) {
   writeFileSync(path.join(dir, 'taps.json'), JSON.stringify(input.taps));
   writeFileSync(path.join(dir, 'ci.json'), JSON.stringify(input.ci));
   writeFileSync(path.join(dir, 'gate.md'), over.gate ?? 'GATE 2026-11-29T03:00:00Z kind=NOTE to=all head=- ask=-\n');
-  for (const { name, row } of input.rows) writeFileSync(path.join(w.facts, name), JSON.stringify({ schema: 1, files: [], digest: 'x', script: 'seat-facts.mjs', ...row }));
+  for (const { name, row } of input.rows) writeFileSync(path.join(w.facts, name), JSON.stringify(storedRow(row)));
   writeFileSync(path.join(w.locks, 'runs.jsonl'), input.runs.map((r) => JSON.stringify(r)).join('\n'));
   w.env = {
     ...process.env, SEAT_QUEUE_ALLOW_ENV: '1', SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: w.facts, RUN_LOCK_DIR: w.locks, SEAT_VIEW_DIR: w.view,

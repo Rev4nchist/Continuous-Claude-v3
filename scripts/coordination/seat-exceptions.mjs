@@ -1,0 +1,361 @@
+#!/usr/bin/env node
+/**
+ * seat-exceptions: the seat queue, part 1 (card coord-seat-queue). One read-only look at every builder and a screen of exceptions.
+ *
+ *   node scripts/coordination/seat-exceptions.mjs [--json]          the screen: the read count first, then each exception once
+ *   node scripts/coordination/seat-exceptions.mjs resume            a block for a new seat: lane, label, head and wait of each builder
+ *   node scripts/coordination/seat-exceptions.mjs ack <row name>    mark one self-certified fact row as audited by the seat
+ *
+ * It reads: the board (lane.mjs board --json, a child process), the seat-facts rows (import of readRows), runs.jsonl and the .lock files
+ * of the run-lock folder (parsed here, never run-lock.mjs list(), which can sweep a lock), open-prs.json, the open taps (import of
+ * tapsOf), the GATE lines of the seat log in the PRIMARY checkout (never a worktree copy: the path it read is printed), the CI of the
+ * fork/main head as git has it on disk (no fetch; paged check runs plus the combined status) and the free memory.
+ * It writes only inside ~/.claude/state/seat-view/: snapshot.json (--json), audited.json (ack) and ready-seen.json. Nothing else.
+ * No lane verb is run except `board --json`. No inbox call, no watermark, no seat-facts write.
+ *
+ * Exit: 0 read, no exception; 1 at least one exception; 2 usage error (unknown flag or command, an ack of a row that is not in the store).
+ * A kind that cannot be tested is printed as "not checked: ...", never as clean. Part 2 (--watch, stats) is a later card step.
+ *
+ * Test seams, read ONLY when SEAT_QUEUE_ALLOW_ENV is exactly "1": SEAT_VIEW_DIR (the state folder), SEAT_QUEUE_BOARD, SEAT_QUEUE_OPEN_PRS,
+ * SEAT_QUEUE_TAPS, SEAT_QUEUE_CI (json files), SEAT_QUEUE_GATE_LOG (a log file), SEAT_QUEUE_FREE_GB, SEAT_QUEUE_NOW (an ISO time).
+ * The facts store and the run-lock folder follow their own seams (SEAT_FACTS_ALLOW_ENV with SEAT_FACTS_DIR, RUN_LOCK_DIR).
+ */
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+// The thresholds of the old stall watch (.claudedocs/re-execution/stall-watch.mjs, apps/agentic-os/src/lib/stalls.ts). Named here, copied nowhere else.
+export const STALL_MIN = { readyNoPrecheck: 5, startNoEnd: 25, waitsOnSeat: 10, tapOpen: 5, seatWord: 10, noteAge: 3 };
+export const MIN_FREE_GB = 5;
+const FAIL_WINDOW = 6 * HOUR; // a FAIL row older than this is history
+const RUN_WINDOW = 3 * HOUR; // a START older than this with no END is a dead run, not a live one
+const AUDIT_WINDOW = 24 * HOUR;
+const WORD_WINDOW = 3 * HOUR;
+// Words that ask the builder for an event (GATE kinds). WRAP, RESUME, LIFT, PATH, READ, NOTE, LAND-DONE and LAND-HOLD ask for none.
+const ASKING_WORDS = ['GO', 'RULING', 'LAND-WORD', 'NEXT-CARD', 'CARD'];
+const REPO = 'Rev4nchist/Continuous-Claude-v3';
+
+// COPY of the WAITS ON clause of apps/agentic-os/src/lib/note-flags.ts (stall-watch.mjs:89): only the clause counts, "seat" only as the actor.
+const WAITS_ON_SEAT = /WAITS ON:(?:(?!NEXT:|MS:|\bthen\b)[^|])*(?:(?<!\bto )(?<!\bfrom )\bthe seat\b(?![- ]page)|\bseat's\b|\bseat\s+(?:GO|word|ruling|read|reply|land|line|switch|answer\b(?! slots)))/i;
+const START_KINDS = ['PRE-PR', 'HOOK BUILD'];
+
+const ms = (t) => { const v = Date.parse(t); return Number.isNaN(v) ? null : v; };
+const sid8 = (s) => String(s ?? '').slice(0, 8);
+const head8 = (h) => String(h ?? '').toLowerCase().slice(0, 8);
+const label = (l) => `${l.owner_name || 'unnamed'} #${sid8(l.owner_session_id)}`;
+const sameHead = (a, b) => { const x = head8(a); const y = head8(b); return x.length >= 7 && y.length >= 7 && (x.startsWith(y.slice(0, 7)) || y.startsWith(x.slice(0, 7))); };
+const ageMin = (nowMs, thenMs) => Math.floor((nowMs - thenMs) / MIN);
+
+/** A START in a lane note that stands before NEXT: and has no END of its kind (the rule of stall-watch.mjs:94-96). */
+const noteStartsNoEnd = (note) => {
+  const before = String(note ?? '').split(/\bNEXT:/)[0];
+  return START_KINDS.filter((k) => before.includes(`${k} START`) && !String(note).includes(`${k} END`));
+};
+
+const builderLanes = (lanes) => lanes.filter((l) => l.owner_session_id && l.id !== 're-program');
+const seatHolder = (lanes) => lanes.find((l) => l.id === 're-program')?.owner_session_id ?? null;
+
+/** Open runs of runs.jsonl: START rows with no END of the same pid and head, inside the window. */
+function openRuns(runs, nowMs) {
+  const ends = new Set(runs.filter((r) => r.event === 'end').map((r) => `${r.pid}|${head8(r.head)}`));
+  return runs.filter((r) => r.event === 'start' && nowMs - r.ts <= RUN_WINDOW && !ends.has(`${r.pid}|${head8(r.head)}`));
+}
+
+/** The pure screen. input: see the fields used below; every field is data, nothing is read from disk here. */
+export function exceptionsOf(input) {
+  const { nowMs, lanes = [], rows = [], runs = [], locks = [], openPrs = null, taps = null, gateLines = [], ci = null, freeGB = null, gatePath = '' } = input;
+  const audited = input.audited ?? new Set();
+  const readySeen = input.readySeen ?? {};
+  const isAlive = input.isAlive ?? (() => false);
+  const ex = [];
+  const notChecked = [];
+  const add = (kind, key, text) => ex.push({ kind, key, text });
+  const kinds = [...new Set(rows.map((r) => r.row.kind))].sort();
+  const prRows = openPrs?.rows ?? [];
+  const landed = openPrs?.landed?.rows ?? [];
+  const holder = seatHolder(lanes);
+  const rowMs = (r) => ms(r.row.at) ?? 0;
+
+  // 1. a FAIL row that no later row of the same lane and kind has replaced
+  for (const r of rows) {
+    if (r.row.result !== 'FAIL' || nowMs - rowMs(r) > FAIL_WINDOW) continue;
+    const later = rows.some((o) => o.row.lane === r.row.lane && o.row.kind === r.row.kind && o.row.result !== 'FAIL' && rowMs(o) > rowMs(r));
+    if (!later) add('fail-row', r.name, `${r.row.kind} row of ${r.row.lane} is FAIL at ${r.row.at}`);
+  }
+  // 2. READY with no land-precheck row for 5 minutes (needs the row kind in the store)
+  const readySeenNext = {};
+  for (const p of prRows) if (p.ready === true) readySeenNext[`${p.pr}:${String(p.head ?? '').slice(0, 7)}`] = readySeen[`${p.pr}:${String(p.head ?? '').slice(0, 7)}`] ?? nowMs;
+  if (!kinds.includes('land-precheck')) notChecked.push('READY check not run: no land-precheck row exists in the store (land-tail has not landed)');
+  else {
+    for (const p of prRows) {
+      if (p.ready !== true) continue;
+      const key = `${p.pr}:${String(p.head ?? '').slice(0, 7)}`;
+      const seen = readySeen[key];
+      if (seen === undefined || nowMs - seen < STALL_MIN.readyNoPrecheck * MIN) continue;
+      if (!rows.some((r) => r.row.kind === 'land-precheck' && sameHead(r.row.head, p.head))) add('ready-no-precheck', key, `PR ${p.pr} is READY for ${ageMin(nowMs, seen)} min with no land-precheck row for head ${head8(p.head)}`);
+    }
+  }
+  // 3. a merge with no land-recheck row
+  if (!kinds.includes('land-recheck')) notChecked.push('merge check not run: no land-recheck row exists in the store (land-tail has not landed)');
+  else {
+    for (const m of landed) {
+      const at = ms(m.mergedAt);
+      if (at === null || nowMs - at > AUDIT_WINDOW || nowMs - at < STALL_MIN.readyNoPrecheck * MIN) continue;
+      const has = rows.some((r) => r.row.kind === 'land-recheck' && (sameHead(r.row.head, m.sha) || sameHead(r.row.facts?.sha, m.sha)));
+      if (!has) add('merge-no-recheck', String(m.pr), `PR ${m.pr} merged ${ageMin(nowMs, at)} min ago (${head8(m.sha)}) with no land-recheck row`);
+    }
+  }
+  // 4. a START with no END for 25 minutes
+  const open = openRuns(runs, nowMs);
+  for (const r of open) {
+    if (nowMs - r.ts >= STALL_MIN.startNoEnd * MIN) add('start-no-end', `${r.pid}:${head8(r.head)}`, `run START of head ${head8(r.head)} (pid ${r.pid}) has no END for ${ageMin(nowMs, r.ts)} min`);
+  }
+  // 5. a lock and a note that disagree
+  const live = locks.filter((l) => isAlive(l.pid));
+  const notes = lanes.map((l) => String(l.note ?? ''));
+  for (const l of live) {
+    const h = head8(l.head);
+    if (!notes.some((n) => n.toLowerCase().includes(h))) add('lock-note-disagree', `lock:${l.pid}`, `live lock (pid ${l.pid}, head ${h}) and no lane note names that head`);
+  }
+  for (const l of builderLanes(lanes)) {
+    const started = noteStartsNoEnd(l.note);
+    const updated = ms(l.updated_at);
+    if (!started.length || updated === null || nowMs - updated < STALL_MIN.noteAge * MIN) continue;
+    const named = (String(l.note).toLowerCase().match(/\b[0-9a-f]{8}\b/g) ?? []);
+    const agree = named.length
+      ? open.some((r) => named.includes(head8(r.head))) || live.some((k) => named.includes(head8(k.head)))
+      : open.length > 0 || live.length > 0;
+    if (!agree) add('lock-note-disagree', `note:${l.id}`, `note of ${l.id} says ${started[0]} START with no END, the run log and the locks show no open run`);
+  }
+  // 6. main CI red or unreadable in full
+  if (!ci || ci.state === 'not-checked') notChecked.push(`main CI not checked${ci?.detail ? ` (${ci.detail})` : ''}`);
+  else if (ci.state === 'red' || ci.state === 'short') add('ci-red', 'ci', `main CI: ${ci.detail}`);
+  // 7. free memory
+  if (freeGB === null) notChecked.push('free memory not checked');
+  else if (freeGB < MIN_FREE_GB) add('low-memory', 'memory', `${freeGB.toFixed(1)} GB free, under ${MIN_FREE_GB} GB`);
+  // 8. a go row whose writer is not the re-program holder
+  if (holder === null) notChecked.push('go-row writers not checked: no session holds re-program');
+  else {
+    for (const r of rows) {
+      if (r.row.kind !== 'go' || nowMs - rowMs(r) > FAIL_WINDOW) continue;
+      if (r.row.facts?.sessionId !== holder) add('go-writer-not-holder', r.name, `go row of ${r.row.lane} written by ${r.row.writer}, not the current holder of re-program`);
+    }
+  }
+  // 9. a self-certified row not yet audited (every kind except go)
+  for (const r of rows) {
+    if (r.row.kind === 'go' || audited.has(r.name) || nowMs - rowMs(r) > AUDIT_WINDOW) continue;
+    add('unaudited-row', r.name, `${r.row.kind} row of ${r.row.lane} (${r.row.result}) is not audited: run ack ${r.name}`);
+  }
+  // 10. a seat word with no builder event in the 10 minutes after it
+  notChecked.push('seat DMs not read: no read-only verb gives the seat\'s sent DMs (GATE lines only)');
+  for (const w of gateLines) {
+    if (!ASKING_WORDS.includes(w.kind) || w.to === 'all' || nowMs - w.timeMs > WORD_WINDOW || nowMs - w.timeMs < STALL_MIN.seatWord * MIN) continue;
+    const who = w.to.replace(/_/g, ' ').toLowerCase();
+    const theirs = lanes.filter((l) => String(l.owner_name ?? '').toLowerCase() === who);
+    if (!theirs.length) continue;
+    const event = theirs.some((l) => (ms(l.updated_at) ?? 0) > w.timeMs) || rows.some((r) => theirs.some((l) => l.id === r.row.lane) && rowMs(r) > w.timeMs);
+    if (!event) add('seat-word-no-event', `${w.timeMs}|${w.kind}|${w.to}`, `${w.kind} word to ${w.to} ${ageMin(nowMs, w.timeMs)} min ago: no lane update or fact row since`);
+  }
+  // 11. a note that has waited on the seat for 10 minutes
+  for (const l of builderLanes(lanes)) {
+    const updated = ms(l.updated_at);
+    const note = String(l.note ?? '');
+    if (l.state !== 'active' || note.startsWith('PARKED') || !WAITS_ON_SEAT.test(note) || updated === null) continue;
+    if (nowMs - updated >= STALL_MIN.waitsOnSeat * MIN) add('note-waits-on-seat', l.id, `note of ${l.id} has waited on the seat for ${ageMin(nowMs, updated)} min`);
+  }
+  // 12. a tap open for more than 5 minutes
+  if (!taps) notChecked.push('open taps not checked');
+  else {
+    for (const o of taps.offers ?? []) {
+      if (o.ageMin > STALL_MIN.tapOpen) add('tap-open', `${o.session}|${o.step}|${o.pr}`, `${o.step} tap for PR ${o.pr} (head ${o.head7}) is open for ${o.ageMin} min`);
+    }
+  }
+  const read = {
+    lanes: lanes.length, rows: rows.length, kinds, runs: runs.length, locks: locks.length, openPrs: prRows.length,
+    taps: taps ? (taps.offers ?? []).length : null, gateLines: gateLines.length, gatePath,
+  };
+  return { read, exceptions: ex, notChecked, readySeen: readySeenNext };
+}
+
+const readLine = (r) => `read: ${r.lanes} lane(s), ${r.rows} fact row(s) (kinds: ${r.kinds.join(', ') || 'none'}), ${r.runs} run(s), ${r.locks} lock(s), ${r.openPrs} open PR(s), ${r.taps === null ? 'taps not read' : `${r.taps} tap(s)`}, ${r.gateLines} GATE line(s) from ${r.gatePath || 'no log'}`;
+
+export function renderText(result) {
+  const out = [readLine(result.read)];
+  if (!result.exceptions.length) out.push('no exceptions');
+  for (const e of result.exceptions) out.push(`EXCEPTION ${e.kind}: ${e.text}`);
+  for (const n of result.notChecked) out.push(`not checked: ${n}`);
+  return out.join('\n');
+}
+
+/** One row per builder (a lane with a holder, not the seat). */
+export function snapshotOf(input) {
+  const { nowMs, lanes = [], rows = [], runs = [], openPrs = null, taps = null } = input;
+  const prRows = openPrs?.rows ?? [];
+  const open = openRuns(runs, nowMs);
+  const res = exceptionsOf(input);
+  const builders = builderLanes(lanes).map((l) => {
+    const mine = rows.filter((r) => r.row.lane === l.id).sort((a, b) => (ms(a.row.at) ?? 0) - (ms(b.row.at) ?? 0));
+    const last = mine[mine.length - 1]?.row ?? null;
+    const head = last?.head ?? null;
+    const run = head ? open.find((r) => head8(r.head) === head8(head)) : null;
+    const pr = l.branch ? prRows.find((p) => p.headRef === l.branch) : null;
+    const updated = ms(l.updated_at);
+    const waits = WAITS_ON_SEAT.test(String(l.note ?? '')) && updated !== null ? ageMin(nowMs, updated) : null;
+    const tapCount = (taps?.offers ?? []).filter((o) => (pr && o.pr === pr.pr) || (l.owner_session_id && String(o.session).startsWith(sid8(l.owner_session_id)))).length;
+    return {
+      lane: l.id, label: label(l), head, lastFact: last ? { kind: last.kind, result: last.result, at: last.at } : null,
+      openRun: run ? { pid: run.pid, head: run.head, ageMin: ageMin(nowMs, run.ts) } : null,
+      ready: pr ? pr.ready ?? null : null, waitsOnAgeMin: waits, taps: tapCount,
+    };
+  });
+  return { exportedAt: new Date(nowMs).toISOString(), read: res.read, builders };
+}
+
+export function resumeText(input) {
+  const snap = snapshotOf(input);
+  const out = [readLine(snap.read), 'builders (lane | label | head | wait):'];
+  for (const b of snap.builders) out.push(`${b.lane} | ${b.label} | head ${String(b.head ?? 'none').slice(0, 7)} | ${b.waitsOnAgeMin === null ? 'no wait on the seat' : `waits ${b.waitsOnAgeMin} min`}`);
+  if (!snap.builders.length) out.push('no builder holds a lane');
+  return out.join('\n');
+}
+
+// ---------------- the real inputs ----------------
+
+const seamsOn = (env) => env.SEAT_QUEUE_ALLOW_ENV === '1';
+const seam = (env, name) => (seamsOn(env) ? env[name] || '' : '');
+const home = (...p) => path.join(os.homedir(), ...p);
+const stateDir = (env) => seam(env, 'SEAT_VIEW_DIR') || home('.claude', 'state', 'seat-view');
+const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+
+function writeJsonAtomic(file, data) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(data, null, 1)}\n`);
+  renameSync(tmp, file);
+}
+
+function primaryRoot() {
+  const r = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', windowsHide: true });
+  const common = r.status === 0 ? r.stdout.trim().replace(/\\/g, '/') : '';
+  return common ? common.replace(/\/\.git\/?$/, '') : process.cwd();
+}
+
+function boardLanes(env) {
+  const stub = seam(env, 'SEAT_QUEUE_BOARD');
+  if (stub) { const d = readJson(stub); return Array.isArray(d) ? d : d?.lanes ?? null; }
+  const r = spawnSync(process.execPath, [home('.claude', 'scripts', 'lane.mjs'), 'board', '--json'], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) return null;
+  try { const d = JSON.parse(r.stdout); return Array.isArray(d) ? d : d.lanes ?? null; } catch { return null; }
+}
+
+function runLockInputs(env) {
+  const dir = env.RUN_LOCK_DIR || home('.claude', 'state', 'run-locks');
+  const runs = [];
+  const locks = [];
+  if (existsSync(path.join(dir, 'runs.jsonl'))) {
+    for (const line of readFileSync(path.join(dir, 'runs.jsonl'), 'utf8').split(/\r?\n/)) { try { if (line.trim()) runs.push(JSON.parse(line)); } catch { /* a bad line is skipped */ } }
+  }
+  if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith('.lock')) { const d = readJson(path.join(dir, f)); if (d) locks.push(d); }
+  return { runs, locks };
+}
+
+const pidAlive = (pid) => { try { process.kill(Number(pid), 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+/** CI of the fork/main head as git has it on disk: paged check runs (a short list is "short") plus the combined status. */
+function ciOf(env) {
+  const stub = seam(env, 'SEAT_QUEUE_CI');
+  if (stub) return readJson(stub) ?? { state: 'not-checked', detail: 'stub unreadable' };
+  const sha = spawnSync('git', ['rev-parse', 'fork/main'], { encoding: 'utf8', windowsHide: true });
+  if (sha.status !== 0) return { state: 'not-checked', detail: 'no fork/main ref on disk' };
+  const head = sha.stdout.trim();
+  const gh = (args) => spawnSync('gh', ['api', ...args], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+  const total = gh([`repos/${REPO}/commits/${head}/check-runs?per_page=1`, '--jq', '.total_count']);
+  const list = gh([`repos/${REPO}/commits/${head}/check-runs?per_page=100`, '--paginate', '--jq', '.check_runs[] | [.name,.status,.conclusion] | @tsv']);
+  const status = gh([`repos/${REPO}/commits/${head}/status`, '--jq', '.state']);
+  if (total.status !== 0 || list.status !== 0) return { state: 'not-checked', detail: 'gh check-runs read failed' };
+  const runs = list.stdout.split(/\r?\n/).filter(Boolean).map((l) => l.split('\t'));
+  const want = Number(total.stdout.trim());
+  if (!Number.isInteger(want) || runs.length < want) return { state: 'short', detail: `listed ${runs.length} of ${total.stdout.trim()} check runs on ${head.slice(0, 8)}` };
+  const bad = runs.filter(([, , c]) => ['failure', 'cancelled', 'timed_out', 'action_required'].includes(c));
+  const st = status.status === 0 ? status.stdout.trim() : '';
+  if (bad.length || st === 'failure' || st === 'error') return { state: 'red', detail: `${bad.map(([n]) => n).join(', ') || `combined status ${st}`} on ${head.slice(0, 8)}` };
+  return { state: 'ok', detail: `${runs.length} check run(s) on ${head.slice(0, 8)}, none failing` };
+}
+
+async function tapsOf(env, nowMs) {
+  const stub = seam(env, 'SEAT_QUEUE_TAPS');
+  if (stub) return readJson(stub);
+  try {
+    const m = await import('./open-taps.mjs');
+    const t = m.tapsOf({ now: new Date(nowMs) });
+    return t && Array.isArray(t.offers) ? t : null;
+  } catch { return null; }
+}
+
+async function loadInput(env) {
+  const nowMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
+  const lanes = boardLanes(env);
+  if (!lanes) throw new Error('the board could not be read (lane.mjs board --json)');
+  const facts = await import('./seat-facts.mjs');
+  const rows = facts.readRows({}, { env });
+  const { runs, locks } = runLockInputs(env);
+  const openPrs = readJson(seam(env, 'SEAT_QUEUE_OPEN_PRS') || home('.claude', 'state', 'lane-dash', 'open-prs.json'));
+  const gatePath = seam(env, 'SEAT_QUEUE_GATE_LOG') || path.join(primaryRoot(), '.claudedocs', 'coordination', 'milestones', 're-program.md');
+  const gate = await import('./gate-lines.mjs');
+  const gateLines = existsSync(gatePath) ? gate.readGateLines(readFileSync(gatePath, 'utf8')).lines : [];
+  const dir = stateDir(env);
+  const audited = new Set(readJson(path.join(dir, 'audited.json'))?.names ?? []);
+  const readySeen = readJson(path.join(dir, 'ready-seen.json')) ?? {};
+  const free = seam(env, 'SEAT_QUEUE_FREE_GB');
+  return {
+    nowMs, lanes, rows, runs, locks, openPrs, taps: await tapsOf(env, nowMs), gateLines, gatePath, ci: ciOf(env),
+    freeGB: free ? Number(free) : os.freemem() / 2 ** 30, audited, readySeen, isAlive: pidAlive,
+  };
+}
+
+const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name>';
+
+/** run(argv, env) -> { code, out, err }. */
+export async function run(argv, env = process.env) {
+  const args = [...argv];
+  let cmd = 'screen';
+  let json = false;
+  let name = null;
+  if (args[0] && !args[0].startsWith('--')) cmd = args.shift();
+  if (!['screen', 'resume', 'ack'].includes(cmd)) return { code: 2, out: '', err: `unknown command "${cmd.slice(0, 20)}"\n${USAGE}` };
+  for (const a of args) {
+    if (a === '--json' && cmd === 'screen') json = true;
+    else if (cmd === 'ack' && !a.startsWith('--') && name === null) name = a;
+    else return { code: 2, out: '', err: `unexpected argument "${a.slice(0, 20)}"\n${USAGE}` };
+  }
+  if (cmd === 'ack' && name === null) return { code: 2, out: '', err: `ack needs a row name\n${USAGE}` };
+  let input;
+  try { input = await loadInput(env); } catch (e) { return { code: 2, out: '', err: `seat-exceptions: ${String(e.message).split('\n')[0]}` }; }
+  const dir = stateDir(env);
+  if (cmd === 'ack') {
+    if (!input.rows.some((r) => r.name === name)) return { code: 2, out: '', err: `no fact row named "${name.slice(0, 80)}" in the store` };
+    writeJsonAtomic(path.join(dir, 'audited.json'), { names: [...new Set([...input.audited, name])].sort() });
+    return { code: 0, out: `acked ${name}`, err: '' };
+  }
+  if (cmd === 'resume') return { code: 0, out: resumeText(input), err: '' };
+  const res = exceptionsOf(input);
+  writeJsonAtomic(path.join(dir, 'ready-seen.json'), res.readySeen);
+  if (json) {
+    const doc = { ...snapshotOf(input), exceptions: res.exceptions, notChecked: res.notChecked };
+    writeJsonAtomic(path.join(dir, 'snapshot.json'), doc);
+    return { code: res.exceptions.length ? 1 : 0, out: JSON.stringify(doc), err: '' };
+  }
+  return { code: res.exceptions.length ? 1 : 0, out: renderText(res), err: '' };
+}
+
+const isMain = process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+if (isMain || (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url)) {
+  const r = await run(process.argv.slice(2));
+  if (r.out) process.stdout.write(`${r.out}\n`);
+  if (r.err) process.stderr.write(`${r.err}\n`);
+  process.exit(r.code);
+}
