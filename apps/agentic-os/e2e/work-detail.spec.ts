@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { milestonePath, parseNote, parseScope } from '../src/lib/work-detail';
+import { detailState, milestonePath, parseNote, parseScope } from '../src/lib/work-detail';
 
 /**
  * Pure checks of the opened card of the Work tab (card aos-tracker, step aos-tracker-a 3). A lane scope is free text with labelled parts
@@ -86,6 +86,21 @@ test.describe('parseNote', () => {
     const n = parseNote(`${'s'.repeat(900)} NEXT: ${'n'.repeat(900)}`);
     expect(n.status?.length).toBe(600);
     expect(n.next?.length).toBe(600);
+  });
+});
+
+test.describe('detailState', () => {
+  // Breaks when a failed read is told apart from a read that is still running: the card would say "Loading" for ever (Phase E, PR 803 minor).
+  test('S1 no answer yet is loading, a failed read is failed, a missing lane is missing, a found lane is ready', () => {
+    expect(detailState(null)).toBe('loading');
+    expect(detailState({ found: true, failed: true })).toBe('failed');
+    expect(detailState({ found: false, failed: false })).toBe('missing');
+    expect(detailState({ found: true, failed: false })).toBe('ready');
+  });
+
+  // Breaks when a failed read that also says found:false is shown as a lane that left the board: a read error is not a missing lane.
+  test('S2 failed wins over missing', () => {
+    expect(detailState({ found: false, failed: true })).toBe('failed');
   });
 });
 
