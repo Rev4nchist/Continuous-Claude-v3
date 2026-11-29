@@ -52,6 +52,12 @@ import path from 'node:path';
 const dir = process.env.FAKE_DIR;
 const argv = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify(argv) + '\\n');
+if (argv[0] === 'board') {
+  // The stub board for group targets: FAKE_BOARD names a JSON file; no file means a failing board read.
+  if (!process.env.FAKE_BOARD) { console.error('fake board failure'); process.exit(1); }
+  process.stdout.write(fs.readFileSync(process.env.FAKE_BOARD, 'utf8'));
+  process.exit(0);
+}
 const to = argv[argv.indexOf('--to') + 1];
 const fail = (process.env.FAKE_SAY_FAIL || '').split(',').filter(Boolean);
 if (process.env.FAKE_SAY_SLEEP) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SAY_SLEEP)));
@@ -68,6 +74,7 @@ import path from 'node:path';
 const dir = process.env.FAKE_DIR;
 fs.writeFileSync(path.join(dir, 'scan-in.txt'), fs.readFileSync(0));
 fs.appendFileSync(path.join(dir, 'scan-args.txt'), process.argv.slice(2).join(' ') + '\\n');
+if (process.env.FAKE_SCAN_OUT) process.stdout.write(fs.readFileSync(process.env.FAKE_SCAN_OUT, 'utf8'));
 process.exit(Number(process.env.FAKE_SCAN_EXIT || 0));
 `;
 
@@ -127,7 +134,7 @@ describe('W2 the scan sees the filled text', () => {
     assert.match(seen, /14:06 CST/);
     assert.match(seen, /14:06:08 CST/);
     assert.doesNotMatch(seen, /\bTIME(_S)?\b/);
-    assert.match(fs.readFileSync(path.join(c.dir, 'scan-args.txt'), 'utf8'), /^-$/m);
+    assert.match(fs.readFileSync(path.join(c.dir, 'scan-args.txt'), 'utf8'), /^--json -$/m);
   });
 });
 
@@ -479,5 +486,141 @@ describe('W23 the longest receiver is the one with the most escaped units', () =
   it('with plain names the longest raw name still wins (guard)', async () => {
     const { commandUnits } = await import(pathToFileURL(SEND).href);
     assert.equal(commandUnits('x', ['aa', 'bbbb'], 'l'), commandUnits('x', ['bbbb'], 'l'));
+  });
+});
+
+// ---- card coord-seat-send-a: group targets, a scan reason without the token, an inline source time ----
+const sayCalls = (c) => callsOf(c).filter((a) => a[0] === 'say');
+const sayNames = (c) => sayCalls(c).map((a) => a[a.indexOf('--to') + 1]).sort();
+function boardFile(c, lanes, me = 'Sender') {
+  const f = path.join(c.dir, 'board.json');
+  fs.writeFileSync(f, JSON.stringify({ board: 'continuous-claude', lanes, me_name: me }));
+  return f;
+}
+const lane = (id, owner_name, state = 'active') => ({ id, owner_name, state });
+const STUB = [
+  lane('l-1', 'Alpha'), lane('l-2', 'Beta'), lane('l-3', 'Gamma'), lane('l-4', 'Alpha'),
+  lane('l-5', 'Sender'), lane('l-6', null, 'ready'), lane('l-7', 'Delta', 'done'),
+];
+
+describe('W24 --to holders sends to every live holder and not to the sender', () => {
+  it('3 of 3 holders get one say call each; the sender, a duplicate owner, an ownerless lane and a done lane get none', () => {
+    const c = newCase('Wrap word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'holders', '--lane', 'coord-seat-send-a', '--log', c.logFile], { FAKE_BOARD: boardFile(c, STUB) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(sayNames(c), ['Alpha', 'Beta', 'Gamma']);
+    const log = fs.readFileSync(c.logFile, 'utf8');
+    for (const n of ['Alpha', 'Beta', 'Gamma']) assert.match(log, new RegExp(n));
+    assert.doesNotMatch(log, /Sender|Delta/);
+    assert.equal(log.split('\n').filter((l) => l.includes('send-word to')).length, 1);
+  });
+  it('a board that cannot be read refuses (exit 2) with nothing sent and no log', () => {
+    const c = newCase('Wrap word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'holders', '--lane', 'x', '--log', c.logFile]);
+    assert.equal(r.code, 2);
+    assert.equal(sayCalls(c).length, 0);
+    assert.equal(fs.existsSync(c.logFile), false);
+  });
+  it('no holder besides the sender refuses (exit 2): nobody to send to', () => {
+    const c = newCase('Wrap word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'holders', '--lane', 'x'], { FAKE_BOARD: boardFile(c, [lane('l-5', 'Sender')]) });
+    assert.equal(r.code, 2);
+    assert.equal(sayCalls(c).length, 0);
+  });
+  it('holders next to named receivers sends to the union, each once', () => {
+    const c = newCase('Wrap word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'holders', '--to', 'Beta', '--to', 'Zeta', '--lane', 'x'], { FAKE_BOARD: boardFile(c, STUB) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(sayNames(c), ['Alpha', 'Beta', 'Gamma', 'Zeta']);
+  });
+});
+
+describe('W25 --to owner-of LANE names one receiver', () => {
+  it('sends one say call to the owner of that lane', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'owner-of', 'l-2', '--lane', 'x'], { FAKE_BOARD: boardFile(c, STUB) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(sayNames(c), ['Beta']);
+  });
+  it('an unknown lane, a lane with no owner and a missing lane id each refuse (exit 2) with nothing sent', () => {
+    for (const argv of [['--to', 'owner-of', 'no-such-lane'], ['--to', 'owner-of', 'l-6'], ['--to', 'owner-of']]) {
+      const c = newCase('Word at TIME.\n');
+      const r = run(c, ['--file', c.file, ...argv, '--lane', 'x'], { FAKE_BOARD: boardFile(c, STUB) });
+      assert.equal(r.code, 2, argv.join(' '));
+      assert.equal(sayCalls(c).length, 0);
+    }
+  });
+});
+
+describe('W26 a stopped scan prints the rule names and the hit count, never a place or the token', () => {
+  const SCAN_OUT = JSON.stringify({
+    files: [{ file: '<stdin>', gate: 2, strict: 2, hits: [
+      { line: 71234, col: 90517, rule: 'pr-ref', ctx: 'see PR ####SECRETCTX####' },
+      { line: 71240, col: 90611, rule: 'bare', ctx: 'and ####SECRETCTX####' }] }], gate: 2, strict: 2,
+  });
+  it('names pr-ref and bare, says 2 hits, and prints no line, no column and no context', () => {
+    const c = newCase('Word at TIME.\n');
+    const out = path.join(c.dir, 'scan-out.json');
+    fs.writeFileSync(out, SCAN_OUT);
+    const r = run(c, baseArgs(c), { FAKE_SCAN_EXIT: '1', FAKE_SCAN_OUT: out });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /pr-ref/);
+    assert.match(r.err, /bare/);
+    assert.match(r.err, /\b2 hits?\b/);
+    for (const hidden of ['71234', '90517', '71240', '90611', 'SECRETCTX']) {
+      assert.equal((r.out + r.err).includes(hidden), false, `${hidden} must not appear`);
+    }
+    assert.equal(r.out, '');
+    assert.equal(sayCalls(c).length, 0);
+    assert.equal(fs.existsSync(c.logFile), false);
+  });
+  it('a scan that prints nothing readable keeps the plain stop line (exit 1, nothing sent)', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, baseArgs(c), { FAKE_SCAN_EXIT: '1' });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /scan/i);
+    assert.equal(sayCalls(c).length, 0);
+  });
+  it('a rule name with odd characters is not echoed', () => {
+    const c = newCase('Word at TIME.\n');
+    const out = path.join(c.dir, 'scan-out.json');
+    fs.writeFileSync(out, JSON.stringify({ files: [{ hits: [{ line: 1, col: 1, rule: 'EVIL id 9999999', ctx: 'x' }] }], gate: 1, strict: 1 }));
+    const r = run(c, baseArgs(c), { FAKE_SCAN_EXIT: '1', FAKE_SCAN_OUT: out });
+    assert.equal(r.code, 1);
+    assert.equal(r.err.includes('9999999'), false);
+    assert.equal(r.err.includes('EVIL'), false);
+  });
+});
+
+describe('W27 SRCTIME{HH:MM} exempts that one time and no other', () => {
+  it('passes, and the sent text holds the plain time with no token', () => {
+    const c = newCase('Merged at SRCTIME{14:03} on GitHub. Sent at TIME.\n');
+    const r = run(c, baseArgs(c));
+    assert.equal(r.code, 0, r.err);
+    const sent = sayCalls(c)[0][1];
+    assert.match(sent, /Merged at 14:03 on GitHub\./);
+    assert.match(sent, /Sent at 14:06 CST\./);
+    assert.doesNotMatch(sent, /SRCTIME/);
+    assert.equal(printedText(r.out).trim(), sent);
+  });
+  it('a bare typed time next to it still exits 2, also the same time written bare', () => {
+    for (const text of ['Merged at SRCTIME{14:03}, then 15:44 and TIME.\n', 'Merged at SRCTIME{14:03} and again 14:03, TIME.\n']) {
+      const c = newCase(text);
+      const r = run(c, baseArgs(c));
+      assert.equal(r.code, 2, text);
+      assert.equal(sayCalls(c).length, 0);
+    }
+  });
+  it('a token that is not a valid HH:MM exits 2 and sends nothing', () => {
+    for (const text of ['At SRCTIME{25:99} and TIME.\n', 'At SRCTIME{noon} and TIME.\n', 'At SRCTIME{} and TIME.\n']) {
+      const c = newCase(text);
+      const r = run(c, baseArgs(c));
+      assert.equal(r.code, 2, text);
+      assert.equal(sayCalls(c).length, 0);
+    }
+  });
+  it('--allow-typed keeps its old meaning (every time passes)', () => {
+    const c = newCase('Typed 15:44 and TIME.\n');
+    assert.equal(run(c, baseArgs(c, ['--allow-typed'])).code, 0);
   });
 });

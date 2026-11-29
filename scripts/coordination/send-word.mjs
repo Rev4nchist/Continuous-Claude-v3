@@ -6,6 +6,13 @@
  *
  *   --file         a text file with the token TIME (HH:MM and zone, e.g. "14:06 CST") and optionally TIME_S (HH:MM:SS and zone).
  *   --to           a receiver, one or more. Each gets one `lane.mjs say "<text>" --to <name> --lane <lane>` call.
+ *                  --to holders      the owners of open lanes on the board (lane.mjs board --json, field owner_name), without the sender (me_name).
+ *                  --to owner-of ID  the owner of lane ID. An unknown lane or one with no owner is a refusal (exit 2).
+ *                  A group can sit next to named receivers; one name gets one call. The log line names every receiver.
+ *                  A board that cannot be read, or no receiver left, is a refusal (exit 2): nothing sent.
+ *   SRCTIME{HH:MM} in the text marks one time read from a source (a GitHub merge time). It passes the typed-time check, only that time, and the sent
+ *                  text holds the plain HH:MM. A bare time elsewhere, also the same time, still exits 2. A token that is not HH:MM exits 2.
+ *   A scan stop prints the scan rule names and the hit count only: never a line, a column or the token (the scan runs with --json).
  *   --lane         your lane id, passed to every say call.
  *   --log          a milestone file. One line is appended after the sends, never after a stop.
  *   --no-time      allow a text with no TIME token.
@@ -117,7 +124,7 @@ export function fillTokens(text, d) {
 }
 
 function parseArgs(argv) {
-  const a = { file: null, to: [], lane: null, log: null, noTime: false, allowTyped: false };
+  const a = { file: null, to: [], holders: false, ownerOf: [], lane: null, log: null, noTime: false, allowTyped: false };
   const value = (i) => {
     if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) throw new Refusal(USAGE);
     return argv[i + 1];
@@ -125,15 +132,75 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--file') a.file = value(i++);
-    else if (k === '--to') a.to.push(value(i++));
-    else if (k === '--lane') a.lane = value(i++);
+    else if (k === '--to') {
+      const v = value(i++);
+      if (v === 'holders') a.holders = true;
+      else if (v === 'owner-of') { a.ownerOf.push(value(i)); i += 1; }
+      else a.to.push(v);
+    } else if (k === '--lane') a.lane = value(i++);
     else if (k === '--log') a.log = value(i++);
     else if (k === '--no-time') a.noTime = true;
     else if (k === '--allow-typed') a.allowTyped = true;
     else throw new Refusal(USAGE);
   }
-  if (!a.file || a.to.length === 0 || !a.lane) throw new Refusal(USAGE);
+  if (!a.file || (a.to.length === 0 && !a.holders && a.ownerOf.length === 0) || !a.lane) throw new Refusal(USAGE);
   return a;
+}
+
+/** The board as lane.mjs prints it (`board --json`). A board that cannot be read is a refusal: no group target is guessed. */
+function readBoard(env) {
+  const r = spawnSync(process.execPath, [laneCliPath(env), 'board', '--json'], { encoding: 'utf8', timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error || r.status !== 0) throw new Refusal('send-word: the board cannot be read (lane.mjs board --json failed): no group target resolved, nothing sent');
+  try {
+    const board = JSON.parse(r.stdout);
+    if (!board || !Array.isArray(board.lanes)) throw new Error('shape');
+    return board;
+  } catch { throw new Refusal('send-word: the board output is not the expected JSON: no group target resolved, nothing sent'); }
+}
+
+/**
+ * The receivers: the named ones, then `holders` (the owners of open lanes, without the sender) and `owner-of <lane>`. One name once, in first-seen order.
+ * An open lane has an owner name and a state other than done.
+ */
+export function resolveReceivers(a, env) {
+  const names = [...a.to];
+  if (a.holders || a.ownerOf.length > 0) {
+    const board = readBoard(env);
+    if (a.holders) {
+      for (const l of board.lanes) if (l.owner_name && l.state !== 'done' && l.owner_name !== board.me_name) names.push(l.owner_name);
+    }
+    for (const id of a.ownerOf) {
+      const l = board.lanes.find((x) => x.id === id);
+      if (!l || !l.owner_name) throw new Refusal('send-word: owner-of names a lane that is not on the board or has no owner: nothing sent');
+      names.push(l.owner_name);
+    }
+  }
+  const unique = [...new Set(names)];
+  if (unique.length === 0) throw new Refusal('send-word: no receiver (holders names no one besides you): nothing sent');
+  return unique;
+}
+
+const SRC_TIME = /SRCTIME\{([^}]*)\}/g;
+const SRC_TIME_VALUE = /^(?:[01]?\d|2[0-3]):[0-5]\d$/;
+
+/** SRCTIME{HH:MM} marks one time read from a source. Every token must hold a valid time. Returns the text with each token cut out, for the typed-time check. */
+function checkSourceTimes(template) {
+  for (const m of template.matchAll(SRC_TIME)) {
+    if (!SRC_TIME_VALUE.test(m[1])) throw new Refusal('send-word: SRCTIME{...} must hold one time as HH:MM (for example SRCTIME{14:03})');
+  }
+  return template.replace(SRC_TIME, '');
+}
+
+/** The scan stop line: the rule names and the hit count only. A place, a context or a name that is not a plain rule word is never printed. */
+function scanStopLine(scan) {
+  const base = `send-word: the scan stopped the send (${scan.status})`;
+  const tail = ': nothing sent, no log line, no text printed';
+  if (scan.status !== 'exit 1') return `${base}${tail}\n`;
+  try {
+    const hits = JSON.parse(scan.stdout).files.flatMap((f) => (Array.isArray(f.hits) ? f.hits : []));
+    const rules = [...new Set(hits.map((h) => h.rule).filter((r) => typeof r === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(r)))];
+    return `${base}; rules ${rules.length ? rules.join(', ') : 'unnamed'}; ${hits.length} ${hits.length === 1 ? 'hit' : 'hits'}${tail}\n`;
+  } catch { return `${base}${tail}\n`; }
 }
 
 /** The first words of the text, cut at a space so no number is split. */
@@ -145,8 +212,8 @@ function snippet(text) {
 }
 
 function scanAllows(filled, env) {
-  const r = spawnSync(process.execPath, [scanCliPath(env), '-'], { input: filled, encoding: 'utf8', timeout: 60000 });
-  return { ok: r.status === 0, status: r.error ? 'could not start' : `exit ${r.status}` };
+  const r = spawnSync(process.execPath, [scanCliPath(env), '--json', '-'], { input: filled, encoding: 'utf8', timeout: 60000 });
+  return { ok: r.status === 0, status: r.error ? 'could not start' : `exit ${r.status}`, stdout: r.stdout ?? '' };
 }
 
 /**
@@ -167,11 +234,13 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
     try { raw = fs.readFileSync(a.file, 'utf8'); } catch { throw new Refusal(`send-word: cannot read ${a.file}`); }
     const template = raw.replace(/\n+$/, '');
     if (!a.noTime && !/\bTIME(_S)?\b/.test(template)) throw new Refusal('send-word: no TIME token in the text (add TIME, or pass --no-time)');
-    if (!a.allowTyped && TYPED_TIME.test(template)) throw new Refusal('send-word: a typed clock time is in the text: use TIME, or pass --allow-typed for a time read from a source');
+    const withoutSource = checkSourceTimes(template);
+    if (!a.allowTyped && TYPED_TIME.test(withoutSource)) throw new Refusal('send-word: a typed clock time is in the text: use TIME, or SRCTIME{HH:MM} for one time read from a source, or pass --allow-typed for every time');
+    const receivers = resolveReceivers(a, env);
 
     const now = readClock(env);
-    const filled = fillTokens(template, now);
-    const units = commandUnits(filled, a.to, a.lane, env);
+    const filled = fillTokens(template, now).replace(SRC_TIME, '$1');
+    const units = commandUnits(filled, receivers, a.lane, env);
     if (units > MAX_COMMAND_UNITS) throw new Refusal(`send-word: the say command line would be ${units} units, over ${MAX_COMMAND_UNITS} (one Windows command line holds 32767, quotes and backslashes count extra): shorten the text`);
 
     // A text that starts with two hyphens would be the first word after `say` and could read as a flag.
@@ -179,14 +248,14 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
 
     const scan = scanAllows(filled, env);
     if (!scan.ok) {
-      io.err(`send-word: the scan stopped the send (${scan.status}): nothing sent, no log line, no text printed\n`);
+      io.err(scanStopLine(scan));
       return 1;
     }
 
     const sent = [];
     const failed = [];
     const unconfirmed = [];
-    for (const name of a.to) {
+    for (const name of receivers) {
       const result = say(name, a.lane, filled, env);
       (result === 'sent' ? sent : result === 'unconfirmed' ? unconfirmed : failed).push(name);
     }
@@ -196,7 +265,7 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
     if (a.log) {
       try {
         const c = chicago(now);
-        const line = `- ${c.date} ${c.hm} ${c.zone} send-word to ${a.to.join(', ')} lane ${a.lane}: ${snippet(filled)}`
+        const line = `- ${c.date} ${c.hm} ${c.zone} send-word to ${receivers.join(', ')} lane ${a.lane}: ${snippet(filled)}`
           + `${a.allowTyped ? ' [typed-time allowed]' : ''}${failed.length ? ` FAILED: ${failed.join(', ')}` : ''}`
           + `${unconfirmed.length ? ` UNCONFIRMED: ${unconfirmed.join(', ')}` : ''}`;
         fs.mkdirSync(path.dirname(path.resolve(a.log)), { recursive: true });
