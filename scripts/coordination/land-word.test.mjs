@@ -193,6 +193,13 @@ describe('go', () => {
     assert.equal(rows[0].row.facts.pr, 807);
   });
 
+  test('L9c the sent text has no carriage return and no trailing newline, and no unfilled {FIELD}', () => {
+    const f = fixture(); f.go();
+    landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(f.calls.texts.length, 1);
+    assert.doesNotMatch(f.calls.texts[0], /\r|\n$|\{[A-Z0-9]+\}/);
+  });
+
   test('L9b go runs a fresh precheck first: a head that moved since the last PASS is a FAIL', () => {
     const f = fixture({ pull: { state: 'open', merged: false, mergeable_state: 'clean', head: { sha: OTHER_HEAD } } }); f.go();
     const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);

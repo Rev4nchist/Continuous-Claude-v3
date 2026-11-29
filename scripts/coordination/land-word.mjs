@@ -111,7 +111,8 @@ export function precheck({ pr, lane, repo }, deps) {
 /** The text of a word file with its {PR}, {HEAD8} and {LANE} fields filled. TIME stays: send-word fills it from one clock read. */
 function renderWord(name, fields) {
   const file = path.join(HERE, 'words', name);
-  return fs.readFileSync(file, 'utf8').replace(/\{(PR|HEAD8|LANE)\}/g, (_, k) => String(fields[k]));
+  // The tree mixes CRLF and LF: the sent text never carries a carriage return or a trailing newline.
+  return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim().replace(/\{(PR|HEAD8|LANE)\}/g, (_, k) => String(fields[k]));
 }
 
 /** Sends one text through send-word.mjs (a child). Returns { ok, detail }. */
