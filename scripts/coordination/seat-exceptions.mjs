@@ -70,6 +70,7 @@ function openRuns(runs, nowMs) {
 /** The pure screen. input: see the fields used below; every field is data, nothing is read from disk here. */
 export function exceptionsOf(input) {
   const { nowMs, lanes = [], rows = [], runs = [], locks = [], openPrs = null, taps = null, gateLines = [], ci = null, freeGB = null, gatePath = '' } = input;
+  const gateRead = input.gateRead !== false; // false: the GATE log was missing or unreadable, which is not the same as an empty log
   const audited = input.audited ?? new Set();
   const readySeen = input.readySeen ?? {};
   const isAlive = input.isAlive ?? (() => false);
@@ -157,7 +158,8 @@ export function exceptionsOf(input) {
   }
   // 10. a seat word with no builder event in the 10 minutes after it
   notChecked.push('seat DMs not read: no read-only verb gives the seat\'s sent DMs (GATE lines only)');
-  for (const w of gateLines) {
+  if (!gateRead) notChecked.push(`GATE log not checked: ${gatePath || 'no path'} is missing or unreadable, so the seat-word check did not run`);
+  for (const w of gateRead ? gateLines : []) {
     if (!ASKING_WORDS.includes(w.kind) || w.to === 'all' || nowMs - w.timeMs > WORD_WINDOW || nowMs - w.timeMs < STALL_MIN.seatWord * MIN) continue;
     const who = w.to.replace(/_/g, ' ').toLowerCase();
     const theirs = lanes.filter((l) => String(l.owner_name ?? '').toLowerCase() === who);
@@ -181,12 +183,12 @@ export function exceptionsOf(input) {
   }
   const read = {
     lanes: lanes.length, rows: rows.length, kinds, runs: runs.length, locks: locks.length, openPrs: prsRead ? prRows.length : null,
-    taps: taps ? (taps.offers ?? []).length : null, gateLines: gateLines.length, gatePath,
+    taps: taps ? (taps.offers ?? []).length : null, gateLines: gateRead ? gateLines.length : null, gatePath,
   };
   return { read, exceptions: ex, notChecked, readySeen: readySeenNext };
 }
 
-const readLine = (r) => `read: ${r.lanes} lane(s), ${r.rows} fact row(s) (kinds: ${r.kinds.join(', ') || 'none'}), ${r.runs} run(s), ${r.locks} lock(s), ${r.openPrs === null ? 'open PRs not read' : `${r.openPrs} open PR(s)`}, ${r.taps === null ? 'taps not read' : `${r.taps} tap(s)`}, ${r.gateLines} GATE line(s) from ${r.gatePath || 'no log'}`;
+const readLine = (r) => `read: ${r.lanes} lane(s), ${r.rows} fact row(s) (kinds: ${r.kinds.join(', ') || 'none'}), ${r.runs} run(s), ${r.locks} lock(s), ${r.openPrs === null ? 'open PRs not read' : `${r.openPrs} open PR(s)`}, ${r.taps === null ? 'taps not read' : `${r.taps} tap(s)`}, ${r.gateLines === null ? 'GATE log not read' : `${r.gateLines} GATE line(s)`} from ${r.gatePath || 'no log'}`;
 
 export function renderText(result) {
   const out = [readLine(result.read)];
@@ -316,13 +318,15 @@ async function loadInput(env) {
   const openPrs = readJson(seam(env, 'SEAT_QUEUE_OPEN_PRS') || home('.claude', 'state', 'lane-dash', 'open-prs.json'));
   const gatePath = seam(env, 'SEAT_QUEUE_GATE_LOG') || path.join(primaryRoot(), '.claudedocs', 'coordination', 'milestones', 're-program.md');
   const gate = await import('./gate-lines.mjs');
-  const gateLines = existsSync(gatePath) ? gate.readGateLines(readFileSync(gatePath, 'utf8')).lines : [];
+  let gateLines = [];
+  let gateRead = true;
+  try { gateLines = gate.readGateLines(readFileSync(gatePath, 'utf8')).lines; } catch { gateRead = false; }
   const dir = stateDir(env);
   const audited = new Set(readJson(path.join(dir, 'audited.json'))?.names ?? []);
   const readySeen = readJson(path.join(dir, 'ready-seen.json')) ?? {};
   const free = seam(env, 'SEAT_QUEUE_FREE_GB');
   return {
-    nowMs, lanes, rows, runs, locks, openPrs, taps: await tapsOf(env, nowMs), gateLines, gatePath, ci: ciOf(env),
+    nowMs, lanes, rows, runs, locks, openPrs, taps: await tapsOf(env, nowMs), gateLines, gateRead, gatePath, ci: ciOf(env),
     freeGB: free ? Number(free) : os.freemem() / 2 ** 30, audited, readySeen, isAlive: pidAlive,
   };
 }
