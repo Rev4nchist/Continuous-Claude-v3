@@ -122,20 +122,24 @@ export function capLines(cwd, head) {
   const branch = cur.status === 0 ? cur.stdout.trim() : '';
   if (!root) return ['cap state not checked: this folder is not a git checkout'];
   if (!branch) return ['cap state not checked: detached head, no branch name for the run counter'];
-  let rows;
+  // The counter is the counter of the branch of this checkout. The head must be on that branch, else the seat (check-go runs in its own checkout) would read another branch's counter.
+  const onBranch = spawnSync('git', ['merge-base', '--is-ancestor', head, 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true });
+  if (onBranch.status === 1) return [`cap state not checked: ${head.slice(0, 8)} is not on ${branch}, the branch of this checkout`];
+  if (onBranch.status !== 0) return [`cap state not checked: git could not place ${head.slice(0, 8)} on ${branch}`];
+  let used;
   try {
     const file = crPaths(root, branch).counter;
-    rows = [];
+    let rows = [];
     if (existsSync(file)) {
       const doc = JSON.parse(readFileSync(file, 'utf8'));
       if (!doc || !Array.isArray(doc.runs)) throw new Error('no runs list');
       rows = doc.runs;
     }
+    used = countedRuns(rows);
+    if (used < CR_RUN_LIMIT || finishedRuns(root, branch) > 0 || partialEarnedFor(root, rows, head).earned > 0) return [];
   } catch (err) {
     return [`cap state not checked: the run counter of ${branch} is unreadable (${String(err.message).split('\n')[0].slice(0, 80)})`];
   }
-  const used = countedRuns(rows);
-  if (used < CR_RUN_LIMIT || finishedRuns(root, branch) > 0 || partialEarnedFor(root, rows, head).earned > 0) return [];
   return [`STOP cap: ${used} CLI runs are used on ${branch} and none finished with a PASS or earned the cap: the next pre-pr skips the CLI at the cap and the Open is denied. The seat orders the work so the last CLI run reviews the head that opens.`];
 }
 
