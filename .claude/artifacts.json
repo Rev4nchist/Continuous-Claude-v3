@@ -397,6 +397,31 @@
       "notes": [
         "The source folder .claudedocs/coordination/diagram is git-ignored and lives in the primary checkout: model.json is the content, src/ and build.mjs make index.html, harness/preview.mjs renders it in headless Chromium."
       ]
+    },
+    {
+      "id": "tracker-lane-cards",
+      "url": "https://claude.ai/artifact/7JTr7NPuU3HQrdjFGdxGFo",
+      "source": "scripts/coordination/tracker-page.mjs",
+      "render": "node scripts/coordination/tracker-page.mjs --out .claude/cache/tracker-page/tracker-page.html",
+      "publish_from": ".claude/cache/tracker-page/tracker-page.html",
+      "title": "Lane cards (Draft)",
+      "favicon": "list",
+      "description": "A read-only page of the open lane cards: title, plain line, project, band and state. Draft until Dave accepts it.",
+      "session": "agentic-os-builder",
+      "refresh": "on-request",
+      "content_model": "generated",
+      "last_published": "2026-11-28",
+      "verified": {
+        "on": "2026-11-28",
+        "by_session": "3f08eeb1",
+        "listing": "Artifact read returned version 1 (private, no capabilities) and action list shows it as Lane cards (Draft); first publish on the seat's word, 129 cards in 10 projects, scan listed 0"
+      },
+      "notes": [
+        "Card aos-tracker-b. Front fields only (Dave, decisions 2 and 3 of 2026-11-28, and his decision of the same evening that the lane title is the card heading): title, plain line, project, band, state and one as-of time. No lane id, scope, note, holder or branch. Lanes on track reminders and done lanes are left out.",
+        "To refresh (a session, by hand at a handoff; no timer, no Stop gate): run the render command from the primary checkout. It exits 3 and writes no file when the listed-id scan finds anything. Read the live url with the Artifact tool first, then publish publish_from to this same url with NO capabilities. Headless claude -p cannot publish.",
+        "The page says Draft until Dave accepts it: DRAFT in scripts/coordination/tracker-page.mjs, one word. The Lane Board view is retired only on Dave's word after three days beside this page (card aos-tracker-b).",
+        "Never publish this file to another artifact's url, and never publish another page to this url."
+      ]
     }
   ]
 }
