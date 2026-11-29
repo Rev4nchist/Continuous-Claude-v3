@@ -478,3 +478,35 @@ test('Q40: a tap with no PR counts for one builder only; an ambiguous name (two 
   const total = (session) => counts(session).reduce((n, [, t]) => n + t, 0);
   for (const s of ['card-a', 'coord/card-a', 'other/card-a', 'card-b', 'nobody']) assert.ok(total(s) <= 1, `${s} counted ${total(s)} times`);
 });
+
+// CLI run 1 of PR 813, finding (a): stale-lock recovery must never delete a replacement lock.
+test('Q41: taking over a stale lock removes only the stale one that was seen; a replacement lock stays, and a release removes only its own token', async () => {
+  const { utimesSync, mkdtempSync: mk } = await import('node:fs');
+  const { lockTakeOverStale, lockRelease } = mod;
+  assert.equal(typeof lockTakeOverStale, 'function');
+  assert.equal(typeof lockRelease, 'function');
+  const dir = mk(path.join(tmpdir(), 'seat-lock-'));
+  const lock = path.join(dir, 'audited.lock');
+  const age = () => { const old = new Date(Date.now() - 120_000); utimesSync(lock, old, old); };
+  const left = () => readdirSync(dir).filter((f) => f !== 'audited.lock');
+  // the lock is the stale one that was seen: removed
+  writeFileSync(lock, 'T1'); age();
+  assert.equal(lockTakeOverStale(lock, { text: 'T1' }), true);
+  assert.ok(!existsSync(lock));
+  assert.deepEqual(left(), []);
+  // another process replaced it after the stale check: it stays, untouched
+  writeFileSync(lock, 'T2');
+  assert.equal(lockTakeOverStale(lock, { text: 'T1' }), false);
+  assert.equal(readFileSync(lock, 'utf8'), 'T2');
+  assert.deepEqual(left(), [], 'no stale-named leftover');
+  // a lock that is gone is not an error
+  lockRelease(lock, 'T2');
+  assert.ok(!existsSync(lock));
+  assert.equal(lockTakeOverStale(lock, { text: 'T1' }), false);
+  // a release removes only its own token
+  writeFileSync(lock, 'T3');
+  lockRelease(lock, 'T2');
+  assert.equal(readFileSync(lock, 'utf8'), 'T3');
+  lockRelease(lock, 'T3');
+  assert.ok(!existsSync(lock));
+});
