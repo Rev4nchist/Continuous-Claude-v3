@@ -681,3 +681,24 @@ test('Q49: the watch reads CI on the first tick and then once per 5 minutes; bet
   assert.deepEqual(reads, [0, 6], 'minutes at which CI was read: tick 0, then the first tick 5 or more minutes later');
   assert.equal(seen.filter((l) => /^WATCH ci-red /.test(l)).length, 1, 'a carried red CI is the same key: one line');
 });
+
+test('Q50: the watch carries the READY first-seen time into later ticks: a PR READY at tick 0 with no land-precheck row prints ready-no-precheck once, at the first tick 5 or more minutes later, and a failed read in between keeps that state', async () => {
+  const { watchLoop } = mod;
+  const pre = { name: '4-land-precheck-dddddddd-1-x.json', row: { kind: 'land-precheck', lane: 'other', head: 'b'.repeat(40), result: 'PASS', facts: {}, writer: 'x', at: iso(ago(60)) } };
+  // every load reads an empty first-seen map, as the screen does when ready-seen.json has nothing: the loop alone must remember it
+  const ok = () => base({
+    rows: [...base().rows, pre], audited: new Set(['1-go-aaaaaaaa-1-x.json', pre.name]),
+    openPrs: { rows: [{ pr: 7, headRef: 'coord/card-a', head: H40, ready: true }], landed: { rows: [] } },
+    readySeen: {},
+  });
+  const loads = [ok, () => { throw new Error('the board could not be read'); }, ok, ok];
+  const lines = [];
+  let sent = {};
+  await watchLoop({
+    load: async (tick) => loads[tick](), nowOf: (tick) => NOW + tick * 3 * MIN, emit: (l) => lines.push(l), maxTicks: 4, intervalMs: 0,
+    readState: () => sent, writeState: (s) => { sent = s; },
+  });
+  const ready = lines.filter((l) => /^WATCH ready-no-precheck /.test(l));
+  assert.equal(ready.length, 1, `one ready line over 4 ticks:\n${lines.join('\n')}`);
+  assert.match(ready[0], /READY for [5-9] min/, 'the age counts from tick 0, not from the tick that printed it');
+});
