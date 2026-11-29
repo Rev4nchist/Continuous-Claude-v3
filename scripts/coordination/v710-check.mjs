@@ -83,7 +83,8 @@ function shapeProblems(git, go, head) {
 
 /** Check 2: the names the merge brings against fork/main are card files or their dist files. */
 function namesCheck(git, head, files) {
-  const names = git(['diff', '--name-only', '-z', `${FORK_MAIN}...${head}`]).stdout.split('\0').filter(Boolean);
+  // --no-renames: with rename detection on, a control-plane file renamed into a card file lists only the new name and check 2 passes.
+  const names = git(['diff', '--name-only', '--no-renames', '-z', `${FORK_MAIN}...${head}`]).stdout.split('\0').filter(Boolean);
   const allowed = new Set([...files, ...files.flatMap(distOf)]);
   const extra = names.filter((n) => !allowed.has(n));
   const line = extra.length ? `FAIL check 2 (names): not card files: ${extra.join(', ')}` : `PASS check 2 (names): ${names.length} file(s), all card files or their dist files`;
@@ -93,7 +94,7 @@ function namesCheck(git, head, files) {
 /** Check 1: the branch's own lines and file-mode changes on the card files (the card paths only, no dist files), before and after the merge. */
 function ownLinesCheck(git, go, head, second, paths) {
   const base = git(['merge-base', go, second]).stdout.trim();
-  const text = (a, b) => git(['diff', '-U0', '--no-color', '--no-ext-diff', a, b, '--', ...paths]).stdout;
+  const text = (a, b) => git(['diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', a, b, '--', ...paths]).stdout;
   const [textBefore, textAfter] = [text(base, go), text(second, head)];
   const binary = [textBefore, textAfter].flatMap((t) => linesOf(t).filter((l) => /^Binary files .* differ$|^GIT binary patch/.test(l)));
   if (binary.length) return { ok: false, lines: ['FAIL check 1 (own lines): a card file is binary, so its lines cannot be compared: the seat must read it', ...unique(binary).slice(0, 5).map((l) => `    ${l}`)] };
