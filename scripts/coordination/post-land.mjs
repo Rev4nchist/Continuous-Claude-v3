@@ -211,7 +211,7 @@ function sameContent(blob, live) {
   return normalize(blob) === normalize(live);
 }
 
-function check4({ files, git, cursor, env }) {
+function check4({ files, git, cursor, env, changedFiles }) {
   const dir = liveDir(env);
   let checked = 0;
   let notMapped = 0;
@@ -226,6 +226,8 @@ function check4({ files, git, cursor, env }) {
     if (!fs.existsSync(live)) { problems.push(`${f.filename} is not in the live folder`); continue; }
     if (!sameContent(blob.stdout, fs.readFileSync(live, 'utf8'))) problems.push(`${f.filename} differs from the live copy`);
   }
+  // A files list shorter than the PR's own count leaves files unchecked: fail closed (critic finding).
+  if (Number.isInteger(changedFiles) && files.length < changedFiles) problems.push(`file list is incomplete (read ${files.length} of ${changedFiles})`);
   const tail = `${checked} checked, ${notMapped} not in the sync map`;
   return problems.length ? { ok: false, detail: `${problems.join('; ')} (${tail})` } : { ok: true, detail: tail };
 }
@@ -246,8 +248,8 @@ function check5({ gh, repo, mergeSha, wait, sleep }) {
 }
 
 function guardOf(file) {
-  const m = /^\.claude\/hooks\/(?:src\/(.+)\.ts|dist\/(.+)\.mjs)$/.exec(file.replace(/\\/g, '/'));
-  const name = m && (m[1] ?? m[2]);
+  const m = /^\.claude\/hooks\/(?:src\/(.+)\.ts|dist\/(.+)\.mjs|fixtures\/([^/]+)\/.+)$/.exec(file.replace(/\\/g, '/'));
+  const name = m && (m[1] ?? m[2] ?? m[3]);
   return name && REQUIRES_FIXTURE.includes(name) ? name : null;
 }
 
@@ -259,7 +261,7 @@ function checkoutHooks(git, mergeSha) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'post-land-guard-'));
   try {
     // dist must exist at the merge commit. fixtures may be missing: hook-payload then names "requires a fixture", which is the true cause.
-    for (const [sub, required] of [['dist', true], ['fixtures', false]]) {
+    for (const [sub, required] of [['dist', true], ['src', true], ['fixtures', false]]) {
       const tarName = `${sub}.tar`;
       try { git(['archive', '--format=tar', '-o', path.join(tmp, tarName), mergeSha, `.claude/hooks/${sub}`]); } catch (err) { if (required) throw err; continue; }
       const x = spawnSync('tar', ['-xf', tarName], { cwd: tmp, encoding: 'utf8', windowsHide: true, timeout: 120_000 });
@@ -319,7 +321,7 @@ function runChecks(o, d, pull, mergeSha) {
   const c3 = check3(d.git, mergeSha, d.env);
   results.push({ n: 3, name: 'sync cursor', ...c3 });
   const files = prFiles(d.gh, o.repo, o.pr);
-  if (c3.cursor) results.push({ n: 4, name: 'synced files', ...check4({ files, git: d.git, cursor: c3.cursor, env: d.env }) });
+  if (c3.cursor) results.push({ n: 4, name: 'synced files', ...check4({ files, git: d.git, cursor: c3.cursor, env: d.env, changedFiles: pull.changed_files }) });
   else results.push({ n: 4, name: 'synced files', ok: false, detail: 'not compared: the cursor is unusable' });
   results.push({ n: 5, name: 'main CI', ...check5({ gh: d.gh, repo: o.repo, mergeSha, wait: o.wait ?? 0, sleep: d.sleep }) });
   results.push({ n: 6, name: 'guard payload', ...check6({ files, run: d.run, git: d.git, mergeSha }) });
@@ -339,7 +341,8 @@ export function postLand(opts, deps) {
     const ok = results.length === 6 && results.every((r) => r.ok);
     const head = pull.head.sha;
     const on = builderRecheckOn(d.env);
-    writeRow({ kind: 'land-recheck', lane: o.lane, head, files: [], result: ok ? 'PASS' : 'FAIL', facts: { pr: o.pr, mergeSha, builder: true, standsIn: on, failed: results.filter((r) => !r.ok).map((r) => r.n) }, writer: `post-land recheck PR ${o.pr}` }, { env: d.env, now: d.now().toISOString() });
+    // No row for a PR that is not merged: land-word counts any land-recheck row as the end of a land, so a FAIL row would release an open PR's block.
+    if (results[0].ok) writeRow({ kind: 'land-recheck', lane: o.lane, head, files: [], result: ok ? 'PASS' : 'FAIL', facts: { pr: o.pr, mergeSha, builder: true, standsIn: on, failed: results.filter((r) => !r.ok).map((r) => r.n) }, writer: `post-land recheck PR ${o.pr}` }, { env: d.env, now: d.now().toISOString() });
     const lines = [ok ? `PASS recheck PR ${o.pr}: merge ${short(mergeSha)}, all six checks hold` : `FAIL recheck PR ${o.pr}: ${results.filter((r) => !r.ok).map((r) => `check ${r.n}`).join(', ')}`, ...results.map(lineOf)];
     if (results.length < 6) lines.push(`SKIP checks ${results.length + 1} to 6: the merge commit is not known`);
     if (!ok) return { exitCode: 1, lines };

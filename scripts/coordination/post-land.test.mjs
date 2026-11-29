@@ -377,7 +377,7 @@ describe('check 6, the guard payload', () => {
   });
 
   test('P13h (critic) a PR that changes only a fixture file of a guard is a guard change: hook-payload runs', () => {
-    const f = fixture({ files: [{ filename: '.claude/hooks/fixtures/decision-gate/case1.json', status: 'modified' }], payload: 0 });
+    const f = fixture({ files: [{ filename: '.claude/hooks/fixtures/decision-gate/case1.json', status: 'modified' }, { filename: '.claude/hooks/src/lane-context.ts', status: 'modified' }, { filename: '.claude/hooks/dist/lane-context.mjs', status: 'modified' }], payload: 0 });
     const r = postLand(OPTS, f.deps);
     assert.ok(f.calls.run.some((c) => c.file === 'hook-payload.mjs'), 'hook-payload ran');
     assert.match(text(r), /PASS check 6 \(guard payload\): PASS decision-gate/);
