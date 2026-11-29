@@ -22,6 +22,7 @@
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -284,24 +285,56 @@ const ACK_LOCK_WAIT_MS = 10_000;
 const ACK_LOCK_STALE_MS = 30_000;
 const sleepMs = (n) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
 
+const LOCK_BUSY = ['EEXIST', 'EPERM', 'EACCES', 'EBUSY']; // Windows: EPERM while the last holder's delete is pending
+const readText = (file) => { try { return readFileSync(file, 'utf8'); } catch { return null; } };
+
+/**
+ * Take over a lock that was seen stale (CLI finding of PR 813: a delete after the stale check could remove a replacement lock).
+ * The lock is renamed to a name of our own (atomic: it moves whatever is there now), and the moved file is read. It is deleted only if
+ * it holds the text that was seen. A replacement lock is put back with create-exclusive. Returns true when the stale lock is gone.
+ */
+export function lockTakeOverStale(lock, seen) {
+  const mine = `${lock}.stale.${process.pid}.${randomUUID()}`;
+  try { renameSync(lock, mine); } catch { return false; } // gone already, or busy: the caller loops
+  const text = readText(mine);
+  if (text === seen.text) { rmSync(mine, { force: true }); return true; }
+  try { if (text !== null) writeFileSync(lock, text, { flag: 'wx' }); } catch { /* a newer lock exists already: leave it */ }
+  rmSync(mine, { force: true });
+  return false;
+}
+
+/** Remove the lock only when it still holds our token: a lock another process took over is not ours to delete. */
+export function lockRelease(lock, token) {
+  if (readText(lock) === token) rmSync(lock, { force: true });
+}
+
+/** Take lock: create-exclusive with a token of our own. A stale lock (not touched for staleMs) is taken over by lockTakeOverStale. */
+function lockTake(lock, waitMs, staleMs = ACK_LOCK_STALE_MS) {
+  const token = `${process.pid}:${randomUUID()}`;
+  const began = Date.now();
+  for (;;) {
+    try { writeFileSync(lock, token, { flag: 'wx' }); return token; } catch (e) {
+      if (!LOCK_BUSY.includes(e.code)) throw e;
+      try {
+        const seen = { text: readText(lock), mtimeMs: statSync(lock).mtimeMs };
+        if (seen.text !== null && Date.now() - seen.mtimeMs > staleMs) lockTakeOverStale(lock, seen);
+      } catch { /* the holder just released it */ }
+      if (Date.now() - began > waitMs) throw new Error(`${path.basename(lock)} is locked by another run: try again`);
+      sleepMs(20);
+    }
+  }
+}
+
 /** Add one name to audited.json under an exclusive lock file: the file is read again inside the lock, so two acks never drop each other's name. */
 function ackName(dir, name, waitMs = ACK_LOCK_WAIT_MS) {
   mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, 'audited.lock');
-  const began = Date.now();
-  for (;;) {
-    try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; } catch (e) {
-      if (!['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; // Windows: EPERM while the last holder's delete is pending
-      try { if (Date.now() - statSync(lock).mtimeMs > ACK_LOCK_STALE_MS) rmSync(lock, { force: true }); } catch { /* the holder just released it */ }
-      if (Date.now() - began > waitMs) throw new Error('audited.json is locked by another ack: try again');
-      sleepMs(20);
-    }
-  }
+  const token = lockTake(lock, waitMs);
   try {
     const names = new Set(readJson(path.join(dir, 'audited.json'))?.names ?? []);
     names.add(name);
     writeJsonAtomic(path.join(dir, 'audited.json'), { names: [...names].sort() });
-  } finally { rmSync(lock, { force: true }); }
+  } finally { lockRelease(lock, token); }
 }
 
 function primaryRoot() {
