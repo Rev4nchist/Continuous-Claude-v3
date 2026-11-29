@@ -307,4 +307,31 @@ describe('command line', () => {
     assert.equal(r.status, 2);
     assert.equal(fs.existsSync(store), false);
   });
+
+  // The board read takes LANE_CLI as another program only under PLAIN_LINES_TEST=1 (seat finding, 2026-11-28).
+  const markerCli = (dir) => {
+    const marker = path.join(dir, 'ran.txt');
+    const cli = path.join(dir, 'fake-lane.mjs');
+    fs.writeFileSync(cli, `import * as fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(marker)}, 'ran');\nconsole.log(JSON.stringify({ lanes: [] }));\n`);
+    return { marker, cli };
+  };
+
+  it('X5 LANE_CLI is ignored when PLAIN_LINES_TEST is not 1', () => {
+    // Breaks when the board read takes LANE_CLI from the environment with no test gate: any set variable runs another program.
+    const dir = tmp();
+    const { marker, cli } = markerCli(dir);
+    const env = { ...process.env, LANE_CLI: cli };
+    delete env.PLAIN_LINES_TEST;
+    spawnSync(process.execPath, [CLI, 'plan', '--file', path.join(dir, 'lines.json')], { encoding: 'utf8', env });
+    assert.equal(fs.existsSync(marker), false);
+  });
+
+  it('X6 LANE_CLI still works under PLAIN_LINES_TEST=1', () => {
+    // Breaks when the gate removes the seam for tests too.
+    const dir = tmp();
+    const { marker, cli } = markerCli(dir);
+    const env = { ...process.env, LANE_CLI: cli, PLAIN_LINES_TEST: '1', PLAIN_LINES_LISTED_IDS: JSON.stringify(FAKE_IDS) };
+    spawnSync(process.execPath, [CLI, 'plan', '--file', path.join(dir, 'lines.json')], { encoding: 'utf8', env });
+    assert.equal(fs.existsSync(marker), true);
+  });
 });

@@ -205,7 +205,7 @@ function readLanes(lanesFile) {
     const parsed = JSON.parse(fs.readFileSync(lanesFile, 'utf8'));
     return Array.isArray(parsed) ? parsed : parsed.lanes;
   }
-  const cli = process.env.LANE_CLI || path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
+  const cli = (process.env.PLAIN_LINES_TEST === '1' && process.env.LANE_CLI) || path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
   const run = spawnSync(process.execPath, [cli, 'board', '--json'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (run.status !== 0) throw new Error('the lane board could not be read');
   return JSON.parse(run.stdout).lanes;
