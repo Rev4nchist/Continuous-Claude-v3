@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { cn } from '@/lib/utils';
+import { detailState } from '@/lib/work-detail';
 import { groupByProject, groupByState, type WorkCard } from '@/lib/work-view';
 import type { WorkView } from '@/server/queries/work';
 import type { WorkCardDetail } from '@/server/queries/work-card';
@@ -175,6 +176,7 @@ function Field({ id, label, value }: { id: string; label: string; value: string 
  * relates to. A part the lane has no text for says "Not written", never blank. The holder shows as name and handle: the builder facts live here.
  */
 function WorkDetail({ card, detail, onClose }: { card: WorkCard; detail: WorkCardDetail | null; onClose: () => void }) {
+  const dialogRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -182,11 +184,25 @@ function WorkDetail({ card, detail, onClose }: { card: WorkCard; detail: WorkCar
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  const loading = detail === null;
-  const val = (v: string | null | undefined): string | null => (loading ? 'Loading…' : (v ?? null));
+  // Keyboard focus (Phase E): move into the dialog when it opens, give it back to the button that opened it when it closes.
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogRef.current?.focus();
+    return () => {
+      if (opener !== null && opener.isConnected) opener.focus();
+    };
+  }, []);
+  const state = detailState(detail);
+  const waiting = state === 'loading' || state === 'failed';
+  // A read that failed says so. It must never read "Loading…" for ever (PR 803 minor).
+  const pending = state === 'failed' ? 'Could not be read' : 'Loading…';
+  const val = (v: string | null | undefined): string | null => (waiting ? pending : (v ?? null));
   return (
     <aside
+      ref={dialogRef}
+      tabIndex={-1}
       data-testid="work-detail"
+      data-detail-state={state}
       role="dialog"
       aria-label={`Card ${card.heading}`}
       className="fixed inset-x-0 bottom-0 z-40 max-h-[80vh] space-y-4 overflow-y-auto rounded-t-xl border border-border bg-card p-4 shadow-xl sm:inset-y-0 sm:left-auto sm:right-0 sm:max-h-none sm:w-[26rem] sm:rounded-none"
@@ -197,23 +213,28 @@ function WorkDetail({ card, detail, onClose }: { card: WorkCard; detail: WorkCar
           Close
         </button>
       </div>
-      {detail !== null && !detail.found && <p className="text-xs text-warn">This lane is no longer on the board.</p>}
+      {state === 'failed' && (
+        <p data-testid="work-detail-failed" role="alert" className="text-xs text-warn">
+          This card could not be read. Close it and open it again.
+        </p>
+      )}
+      {state === 'missing' && <p className="text-xs text-warn">This lane is no longer on the board.</p>}
       <dl className="space-y-3">
         <Field id="what-for" label="What it is for" value={card.kept ? 'The title says it.' : card.line} />
         <Field id="project" label="Project" value={card.project.name} />
         <Field id="stands" label="Where it stands" value={`${card.stateWords} ${DOT} ${card.bandWords}`} />
         <Field id="goal" label="Goal" value={val(detail?.goal)} />
         <Field id="next" label="Next step" value={val(detail?.next)} />
-        <Field id="waits-on" label="Waits on" value={loading ? 'Loading…' : (detail.waitsOn ?? card.waitsWords)} />
+        <Field id="waits-on" label="Waits on" value={detail === null || waiting ? pending : (detail.waitsOn ?? card.waitsWords)} />
         <Field id="done-when" label="Done when" value={val(detail?.doneWhen)} />
         <Field id="owns" label="Owns" value={val(detail?.owns)} />
         <Field id="never" label="Never touches" value={val(detail?.never)} />
         <Field id="status" label="Last note" value={val(detail?.status)} />
-        <Field id="holder" label="Held by" value={loading ? 'Loading…' : detail.holder === null ? 'Nobody holds it' : `${detail.holder}${card.holderWords !== null ? ` ${DOT} ${card.holderWords}` : ''}`} />
+        <Field id="holder" label="Held by" value={detail === null || waiting ? pending : detail.holder === null ? 'Nobody holds it' : `${detail.holder}${card.holderWords !== null ? ` ${DOT} ${card.holderWords}` : ''}`} />
         <Field
           id="related"
           label="Related lanes"
-          value={loading ? 'Loading…' : detail.related.length === 0 ? null : detail.related.map((r) => `${r.id} (${r.holder ?? 'no holder'})`).join(', ')}
+          value={detail === null || waiting ? pending : detail.related.length === 0 ? null : detail.related.map((r) => `${r.id} (${r.holder ?? 'no holder'})`).join(', ')}
         />
         <Field id="branch" label="Branch" value={val(detail?.branch)} />
         <Field id="milestone" label="Milestone file" value={val(detail?.milestone)} />

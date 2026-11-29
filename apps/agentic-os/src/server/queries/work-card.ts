@@ -23,6 +23,8 @@ export type WorkCardDetail = {
   id: string;
   /** False when the lane does not exist on this board. */
   found: boolean;
+  /** True when the read threw: the panel says "could not be read" and never waits for ever. */
+  failed: boolean;
   goal: string | null;
   owns: string | null;
   never: string | null;
@@ -49,7 +51,7 @@ const handleOf = (sessionId: string, names: Map<string, string>): string => {
 
 type Row = { id: string; scope: string | null; note: string | null; branch: string | null; owner_session_id: string | null };
 
-/** Null when the read fails: the panel says so. A lane that does not exist is `found: false`. */
+/** A read that fails gives `failed: true` (the panel says so). A lane that does not exist is `found: false`. */
 export async function getWorkCardDetail(id: string, projectKey: string): Promise<WorkCardDetail | null> {
   try {
     const { rows } = await db.execute<Row>(sql`
@@ -59,7 +61,7 @@ export async function getWorkCardDetail(id: string, projectKey: string): Promise
     `);
     const row = rows[0];
     if (!row) {
-      return { id, found: false, goal: null, owns: null, never: null, doneWhen: null, waitsOn: null, status: null, next: null, branch: null, holder: null, related: [], milestone: null };
+      return { id, found: false, failed: false, goal: null, owns: null, never: null, doneWhen: null, waitsOn: null, status: null, next: null, branch: null, holder: null, related: [], milestone: null };
     }
     const scope = parseScope(cleanText(row.scope, TEXT_CLIP));
     const note = parseNote(cleanText(row.note, TEXT_CLIP));
@@ -76,6 +78,7 @@ export async function getWorkCardDetail(id: string, projectKey: string): Promise
     return {
       id,
       found: true,
+      failed: false,
       goal: scope.goal,
       owns: scope.owns,
       never: scope.never,
@@ -92,6 +95,6 @@ export async function getWorkCardDetail(id: string, projectKey: string): Promise
       milestone: milestonePath(id),
     };
   } catch {
-    return null;
+    return { id, found: false, failed: true, goal: null, owns: null, never: null, doneWhen: null, waitsOn: null, status: null, next: null, branch: null, holder: null, related: [], milestone: null };
   }
 }
