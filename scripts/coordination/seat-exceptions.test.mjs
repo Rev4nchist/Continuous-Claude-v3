@@ -1,0 +1,288 @@
+// Tests of scripts/coordination/seat-exceptions.mjs part 1 (card coord-seat-queue): snapshot, exceptions, --json, resume, ack.
+// How each part can fail, and the row that catches it (written before the code):
+//   a clean fixture prints no read count, or "no exceptions" is a vacuous pass            -> Q1, Q2
+//   one exception kind is missed, or prints twice, or another kind fires with it          -> Q3..Q14 (one row each)
+//   a row kind that is not in the store (land-*) is read as a failure or as clean         -> Q15, Q16
+//   the snapshot has no row for a builder, or a wrong head, run, ready or wait            -> Q17
+//   resume does not name lane, head and wait                                              -> Q18
+//   ack writes outside the state folder, or an unknown row is accepted                    -> Q19, Q20
+//   the CLI exits 0 with an exception, takes an unknown flag, or writes outside its folder-> Q21..Q24
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT = path.join(HERE, 'seat-exceptions.mjs');
+const mod = await import('./seat-exceptions.mjs');
+const { exceptionsOf, snapshotOf, resumeText, renderText, STALL_MIN } = mod;
+
+const MIN = 60_000;
+const NOW = Date.parse('2026-11-29T04:00:00Z');
+const iso = (ms) => new Date(ms).toISOString();
+const ago = (min) => NOW - min * MIN;
+const H40 = 'a'.repeat(40);
+const SEAT_SID = '1dcd1fc7-0000-4000-8000-000000000001';
+const BLD_SID = '74bbfc88-0000-4000-8000-000000000002';
+
+/** A clean input: the seat holds re-program, one builder holds one lane, nothing is wrong. */
+function base(over = {}) {
+  return {
+    nowMs: NOW,
+    lanes: [
+      { id: 're-program', owner_session_id: SEAT_SID, owner_name: 'RE program seat', state: 'active', note: 'seat note', updated_at: iso(ago(1)), branch: null },
+      { id: 'card-a', owner_session_id: BLD_SID, owner_name: 'Coord standard', state: 'active', note: 'working on it', updated_at: iso(ago(2)), branch: 'coord/card-a' },
+    ],
+    rows: [{ name: '1-go-aaaaaaaa-1-x.json', row: { kind: 'go', lane: 'card-a', head: H40, result: 'PASS', facts: { sessionId: SEAT_SID }, writer: 'RE program seat #1dcd1fc7', at: iso(ago(30)) } }],
+    runs: [], locks: [], openPrs: { rows: [], landed: { rows: [] } }, taps: { offers: [], unused: [] }, gateLines: [],
+    ci: { state: 'ok', detail: '3 of 3 check runs success' }, freeGB: 9, audited: new Set(['1-go-aaaaaaaa-1-x.json']), readySeen: {}, isAlive: () => false,
+    gatePath: 'C:/primary/.claudedocs/coordination/milestones/re-program.md',
+    ...over,
+  };
+}
+const kindsOf = (input) => exceptionsOf(input).exceptions.map((e) => e.kind);
+const only = (input, kind) => {
+  const r = exceptionsOf(input);
+  assert.deepEqual(r.exceptions.map((e) => e.kind), [kind], JSON.stringify(r.exceptions));
+  return r.exceptions[0];
+};
+
+test('Q1: a clean fixture prints the read count first and "no exceptions"', () => {
+  const r = exceptionsOf(base());
+  assert.deepEqual(r.exceptions, []);
+  const lines = renderText(r).split('\n');
+  assert.match(lines[0], /^read: 2 lane\(s\), 1 fact row\(s\)/);
+  assert.ok(lines.includes('no exceptions'), lines.join('\n'));
+});
+
+test('Q2: the read line names every input with its count and the GATE log path it read', () => {
+  const r = exceptionsOf(base({ gateLines: [{ timeMs: ago(60), kind: 'NOTE', to: 'all', head: '-', askMs: null }] }));
+  const first = renderText(r).split('\n')[0];
+  for (const part of ['1 GATE line(s)', 're-program.md', '0 run(s)', '0 lock(s)', '0 open PR(s)', '0 tap(s)']) assert.ok(first.includes(part), `${part} in: ${first}`);
+});
+
+test('Q3: a FAIL fact row is one fail-row exception, and a later PASS of the same lane and kind clears it', () => {
+  const failRow = { name: '2-head-report-bbbbbbbb-1-x.json', row: { kind: 'head-report', lane: 'card-a', head: H40, result: 'FAIL', facts: {}, writer: 'x', at: iso(ago(20)) } };
+  const e = only(base({ rows: [...base().rows, failRow], audited: new Set(['1-go-aaaaaaaa-1-x.json', failRow.name]) }), 'fail-row');
+  assert.equal(e.key, failRow.name);
+  const later = { name: '3-head-report-cccccccc-1-x.json', row: { ...failRow.row, result: 'PASS', at: iso(ago(5)) } };
+  assert.deepEqual(kindsOf(base({ rows: [...base().rows, failRow, later], audited: new Set(['1-go-aaaaaaaa-1-x.json', failRow.name, later.name]) })), []);
+});
+
+test('Q4: READY with no land-precheck row for 5 minutes is one ready-no-precheck exception', () => {
+  const pre = { name: '4-land-precheck-dddddddd-1-x.json', row: { kind: 'land-precheck', lane: 'other', head: 'b'.repeat(40), result: 'PASS', facts: {}, writer: 'x', at: iso(ago(60)) } };
+  const input = base({
+    rows: [...base().rows, pre], audited: new Set(['1-go-aaaaaaaa-1-x.json', pre.name]),
+    openPrs: { rows: [{ pr: 7, headRef: 'coord/card-a', head: H40, ready: true }], landed: { rows: [] } },
+    readySeen: { [`7:${H40.slice(0, 7)}`]: ago(STALL_MIN.readyNoPrecheck + 1) },
+  });
+  only(input, 'ready-no-precheck');
+  assert.deepEqual(kindsOf({ ...input, readySeen: { [`7:${H40.slice(0, 7)}`]: ago(STALL_MIN.readyNoPrecheck - 1) } }), [], 'under 5 minutes is no exception');
+});
+
+test('Q5: a merge with no land-recheck row is one merge-no-recheck exception', () => {
+  const rec = { name: '5-land-recheck-eeeeeeee-1-x.json', row: { kind: 'land-recheck', lane: 'other', head: 'c'.repeat(40), result: 'PASS', facts: { sha: 'c'.repeat(40) }, writer: 'x', at: iso(ago(90)) } };
+  const input = base({
+    rows: [...base().rows, rec], audited: new Set(['1-go-aaaaaaaa-1-x.json', rec.name]),
+    openPrs: { rows: [], landed: { rows: [{ pr: 9, mergedAt: iso(ago(20)), sha: 'd'.repeat(40) }] } },
+  });
+  only(input, 'merge-no-recheck');
+});
+
+test('Q6: a START with no END for 25 minutes is one start-no-end exception; an END or a younger START is none', () => {
+  const start = { ts: ago(STALL_MIN.startNoEnd + 1), event: 'start', pid: 111, head: 'aaaaaaaa' };
+  const e = only(base({ runs: [start] }), 'start-no-end');
+  assert.match(e.text, /aaaaaaaa/);
+  assert.deepEqual(kindsOf(base({ runs: [start, { ts: ago(3), event: 'end', pid: 111, head: 'aaaaaaaa', result: 'PASS' }] })), []);
+  assert.deepEqual(kindsOf(base({ runs: [{ ...start, ts: ago(STALL_MIN.startNoEnd - 1) }] })), []);
+});
+
+test('Q7: a live lock whose head no lane note names is one lock-note-disagree exception', () => {
+  const lock = { kind: 'pre-pr', pid: 222, head: 'f'.repeat(40), session: 'x', holder: 'x', startedAt: ago(8), expiresAt: NOW + 20 * MIN };
+  const e = only(base({ locks: [lock], runs: [{ ts: ago(8), event: 'start', pid: 222, head: 'ffffffff' }], isAlive: () => true }), 'lock-note-disagree');
+  assert.match(e.text, /lock/);
+});
+
+test('Q8: a note that says PRE-PR START with no END, and no run or lock in the log, is one lock-note-disagree exception', () => {
+  const lanes = base().lanes.map((l) => (l.id === 'card-a' ? { ...l, note: 'PRE-PR START sent 21:00 on head 9e19b938. WAITS ON: END of the run.', updated_at: iso(ago(12)) } : l));
+  const e = only(base({ lanes }), 'lock-note-disagree');
+  assert.match(e.text, /note/);
+  const planned = base().lanes.map((l) => (l.id === 'card-a' ? { ...l, note: 'WAITS ON: CI. NEXT: PRE-PR START later.', updated_at: iso(ago(12)) } : l));
+  assert.deepEqual(kindsOf(base({ lanes: planned })), [], 'a START after NEXT: is a plan');
+});
+
+test('Q9: main CI red, or a short check list, is one ci-red exception; "not checked" is a notChecked line, not an exception', () => {
+  only(base({ ci: { state: 'red', detail: 'ccv3-checks failure' } }), 'ci-red');
+  only(base({ ci: { state: 'short', detail: 'listed 100 of 130 check runs' } }), 'ci-red');
+  const r = exceptionsOf(base({ ci: { state: 'not-checked', detail: 'gh failed' } }));
+  assert.deepEqual(r.exceptions, []);
+  assert.ok(r.notChecked.some((l) => /CI/.test(l)), r.notChecked.join('\n'));
+});
+
+test('Q10: free memory under 5 GB is one low-memory exception; exactly 5 is none; unknown is not checked', () => {
+  only(base({ freeGB: 4.9 }), 'low-memory');
+  assert.deepEqual(kindsOf(base({ freeGB: 5 })), []);
+  assert.ok(exceptionsOf(base({ freeGB: null })).notChecked.some((l) => /memory/.test(l)));
+});
+
+test('Q11: a go row whose writer session is not the re-program holder is one go-writer-not-holder exception', () => {
+  const bad = { name: '6-go-ffffffff-1-x.json', row: { kind: 'go', lane: 'card-a', head: 'e'.repeat(40), result: 'PASS', facts: { sessionId: 'other-sid' }, writer: 'Someone #other', at: iso(ago(10)) } };
+  const e = only(base({ rows: [...base().rows, bad], audited: new Set(['1-go-aaaaaaaa-1-x.json', bad.name]) }), 'go-writer-not-holder');
+  assert.equal(e.key, bad.name);
+});
+
+test('Q12: a row of a self-certified kind that is not acked is one unaudited-row exception; ack clears it', () => {
+  const kept = { name: '7-go-kept-11111111-1-x.json', row: { kind: 'go-kept', lane: 'card-a', head: H40, result: 'PASS', facts: { via: 'v7.10' }, writer: 'seat-facts.mjs check-go', at: iso(ago(15)) } };
+  const e = only(base({ rows: [...base().rows, kept] }), 'unaudited-row');
+  assert.equal(e.key, kept.name);
+  assert.deepEqual(kindsOf(base({ rows: [...base().rows, kept], audited: new Set(['1-go-aaaaaaaa-1-x.json', kept.name]) })), []);
+});
+
+test('Q13: a seat word with no builder event in the 10 minutes after it is one seat-word-no-event exception', () => {
+  const word = { timeMs: ago(STALL_MIN.seatWord + 5), kind: 'LAND-WORD', to: 'Coord_standard', head: H40.slice(0, 8), askMs: null };
+  const lanes = base().lanes.map((l) => (l.id === 'card-a' ? { ...l, updated_at: iso(ago(60)) } : l));
+  only(base({ gateLines: [word], lanes }), 'seat-word-no-event');
+  assert.deepEqual(kindsOf(base({ gateLines: [word], lanes: base().lanes })), [], 'a lane update after the word is a builder event');
+  assert.deepEqual(kindsOf(base({ gateLines: [{ ...word, timeMs: ago(3) }], lanes })), [], 'under 10 minutes is none');
+  assert.deepEqual(kindsOf(base({ gateLines: [{ ...word, kind: 'NOTE' }], lanes })), [], 'a NOTE word asks for no event');
+});
+
+test('Q14: a note that waited on the seat for 10 minutes is one note-waits-on-seat exception; a PARKED lane and a young note are none', () => {
+  const mk = (note, min) => base().lanes.map((l) => (l.id === 'card-a' ? { ...l, note, updated_at: iso(ago(min)) } : l));
+  only(base({ lanes: mk('WAITS ON: seat land word, then Dave. NEXT: land.', 12) }), 'note-waits-on-seat');
+  assert.deepEqual(kindsOf(base({ lanes: mk('PARKED until 2026-11-30 -- WAITS ON: seat word', 12) })), []);
+  assert.deepEqual(kindsOf(base({ lanes: mk('WAITS ON: seat land word', 4) })), []);
+  assert.deepEqual(kindsOf(base({ lanes: mk('WAITS ON: CI on PR 9. NEXT: send the seat READY', 40) })), [], 'work for the seat is not a wait on the seat');
+});
+
+test('Q15: a tap open for more than 5 minutes is one tap-open exception', () => {
+  const e = only(base({ taps: { offers: [{ session: 'sid', step: 'open-pr', pr: 7, head7: 'aaaaaaa', ageMin: 6 }], unused: [] } }), 'tap-open');
+  assert.match(e.text, /open-pr/);
+  assert.deepEqual(kindsOf(base({ taps: { offers: [{ session: 'sid', step: 'open-pr', pr: 7, head7: 'aaaaaaa', ageMin: 4 }], unused: [] } })), []);
+});
+
+test('Q16: with no land-precheck or land-recheck kind in the store, the READY and merge checks are "not checked", never clean and never a failure', () => {
+  const r = exceptionsOf(base({
+    openPrs: { rows: [{ pr: 7, headRef: 'x', head: H40, ready: true }], landed: { rows: [{ pr: 9, mergedAt: iso(ago(30)), sha: 'd'.repeat(40) }] } },
+    readySeen: { [`7:${H40.slice(0, 7)}`]: ago(30) },
+  }));
+  assert.deepEqual(r.exceptions, []);
+  assert.ok(r.notChecked.some((l) => /land-precheck/.test(l)), r.notChecked.join('\n'));
+  assert.ok(r.notChecked.some((l) => /land-recheck/.test(l)), r.notChecked.join('\n'));
+  assert.match(renderText(r), /land-tail has not landed/);
+});
+
+test('Q17: the snapshot has one row per builder (not the seat) with lane, label, head, last fact, open run, ready, wait and taps', () => {
+  const input = base({
+    runs: [{ ts: ago(4), event: 'start', pid: 5, head: 'aaaaaaaa' }],
+    openPrs: { rows: [{ pr: 7, headRef: 'coord/card-a', head: H40, ready: true }], landed: { rows: [] } },
+    taps: { offers: [{ session: 'sid', step: 'land', pr: 7, head7: 'aaaaaaa', ageMin: 2 }], unused: [] },
+    lanes: base().lanes.map((l) => (l.id === 'card-a' ? { ...l, note: 'WAITS ON: seat word', updated_at: iso(ago(7)) } : l)),
+  });
+  const snap = snapshotOf(input);
+  assert.equal(snap.builders.length, 1);
+  const b = snap.builders[0];
+  assert.equal(b.lane, 'card-a');
+  assert.equal(b.label, 'Coord standard #74bbfc88');
+  assert.equal(b.head, H40);
+  assert.deepEqual({ kind: b.lastFact.kind, result: b.lastFact.result }, { kind: 'go', result: 'PASS' });
+  assert.equal(b.openRun.head, 'aaaaaaaa');
+  assert.equal(b.ready, true);
+  assert.equal(b.waitsOnAgeMin, 7);
+  assert.equal(b.taps, 1);
+  assert.equal(snap.read.lanes, 2);
+});
+
+test('Q18: resume names each builder lane, head and wait, and the read count', () => {
+  const input = base({ lanes: base().lanes.map((l) => (l.id === 'card-a' ? { ...l, note: 'WAITS ON: seat word', updated_at: iso(ago(7)) } : l)) });
+  const text = resumeText(input);
+  assert.match(text, /^read:/);
+  assert.match(text, /card-a/);
+  assert.match(text, /Coord standard #74bbfc88/);
+  assert.match(text, /head aaaaaaa/);
+  assert.match(text, /waits 7 min/);
+});
+
+// ---- CLI rows: the real script as a child process, every input a stub or a temp folder ----
+function world(over = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'seat-exc-'));
+  const mk = (name) => { const p = path.join(dir, name); mkdirSync(p, { recursive: true }); return p; };
+  const w = { dir, view: mk('view'), facts: mk('facts'), locks: mk('locks'), other: mk('other') };
+  const input = base(over.input ?? {});
+  writeFileSync(path.join(dir, 'board.json'), JSON.stringify({ lanes: input.lanes }));
+  writeFileSync(path.join(dir, 'open-prs.json'), JSON.stringify(input.openPrs));
+  writeFileSync(path.join(dir, 'taps.json'), JSON.stringify(input.taps));
+  writeFileSync(path.join(dir, 'ci.json'), JSON.stringify(input.ci));
+  writeFileSync(path.join(dir, 'gate.md'), over.gate ?? 'GATE 2026-11-29T03:00:00Z kind=NOTE to=all head=- ask=-\n');
+  for (const { name, row } of input.rows) writeFileSync(path.join(w.facts, name), JSON.stringify({ schema: 1, files: [], digest: 'x', script: 'seat-facts.mjs', ...row }));
+  writeFileSync(path.join(w.locks, 'runs.jsonl'), input.runs.map((r) => JSON.stringify(r)).join('\n'));
+  w.env = {
+    ...process.env, SEAT_QUEUE_ALLOW_ENV: '1', SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: w.facts, RUN_LOCK_DIR: w.locks, SEAT_VIEW_DIR: w.view,
+    SEAT_QUEUE_BOARD: path.join(dir, 'board.json'), SEAT_QUEUE_OPEN_PRS: path.join(dir, 'open-prs.json'), SEAT_QUEUE_TAPS: path.join(dir, 'taps.json'),
+    SEAT_QUEUE_CI: path.join(dir, 'ci.json'), SEAT_QUEUE_GATE_LOG: path.join(dir, 'gate.md'), SEAT_QUEUE_FREE_GB: String(input.freeGB), SEAT_QUEUE_NOW: iso(NOW),
+  };
+  return w;
+}
+const cli = (w, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: w.env, windowsHide: true });
+const listing = (dir) => readdirSync(dir, { recursive: true }).sort().join('|');
+
+test('Q19: ack writes the audit file in the state folder only, and clears the unaudited-row exception', () => {
+  const kept = { name: '7-go-kept-11111111-1-x.json', row: { kind: 'go-kept', lane: 'card-a', head: H40, result: 'PASS', facts: { via: 'v7.10' }, writer: 'seat-facts.mjs check-go', at: iso(ago(15)) } };
+  const w = world({ input: { rows: [...base().rows, kept] } });
+  const before = [listing(w.facts), listing(w.locks), listing(w.other)];
+  const first = cli(w);
+  assert.equal(first.status, 1, first.stdout + first.stderr);
+  assert.match(first.stdout, /unaudited-row/);
+  const ack = cli(w, 'ack', kept.name);
+  assert.equal(ack.status, 0, ack.stdout + ack.stderr);
+  assert.ok(existsSync(path.join(w.view, 'audited.json')));
+  assert.equal(cli(w).status, 0);
+  assert.deepEqual([listing(w.facts), listing(w.locks), listing(w.other)], before, 'no write outside the state folder');
+});
+
+test('Q20: ack of a row name that is not in the store is a usage error (exit 2) and writes nothing', () => {
+  const w = world();
+  const r = cli(w, 'ack', 'no-such-row.json');
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal(existsSync(path.join(w.view, 'audited.json')), false);
+});
+
+test('Q21: the CLI on a clean world exits 0, prints the read line first and "no exceptions"', () => {
+  const r = cli(world());
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.split('\n');
+  assert.match(lines[0], /^read: /);
+  assert.ok(lines.includes('no exceptions'), r.stdout);
+});
+
+test('Q22: the CLI with one exception exits 1 and prints it once', () => {
+  const w = world({ input: { freeGB: 3 } });
+  const r = cli(w);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal((r.stdout.match(/low-memory/g) ?? []).length, 1, r.stdout);
+});
+
+test('Q23: an unknown flag or command is a usage error (exit 2) and nothing runs', () => {
+  const w = world();
+  assert.equal(cli(w, '--bogus').status, 2);
+  assert.equal(cli(w, 'nonsense').status, 2);
+  assert.deepEqual(readdirSync(w.view), [], 'the state folder stays empty');
+});
+
+test('Q24: --json writes snapshot.json in the state folder with the read counts and one row per builder, and resume prints the block', () => {
+  const w = world();
+  const before = [listing(w.facts), listing(w.locks), listing(w.other)];
+  const r = cli(w, '--json');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const snap = JSON.parse(readFileSync(path.join(w.view, 'snapshot.json'), 'utf8'));
+  assert.equal(snap.builders.length, 1);
+  assert.equal(snap.read.lanes, 2);
+  assert.equal(JSON.parse(r.stdout).builders[0].lane, 'card-a');
+  const res = cli(w, 'resume');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /card-a/);
+  assert.deepEqual([listing(w.facts), listing(w.locks), listing(w.other)], before, 'no write outside the state folder');
+});
