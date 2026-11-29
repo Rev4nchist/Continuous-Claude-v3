@@ -1,0 +1,1 @@
+LAND DONE {PR} {MERGE8} ({WHO}, TIME): {LANE} merged on GitHub, {MERGE8} on fork/main, sync cursor {CURSOR8}. Main CI on {MERGE8}: {CIN} check-runs complete, none failed, combined status success. Take main by V7.10 before your next PRE-PR START. No reply needed.

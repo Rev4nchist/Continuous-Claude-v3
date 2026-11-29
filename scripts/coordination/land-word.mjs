@@ -67,16 +67,38 @@ const realRun = (file, args) => spawnSync(process.execPath, [file, ...args], { e
 
 const short = (sha) => String(sha).slice(0, 8);
 
-/** All check-runs of a head, every page: the first page tells the total, the loop stops at the total or an empty page. */
-function allCheckRuns(gh, repo, head) {
+/** All check-runs of a head, every page: { runs, total }. The loop stops at the total or an empty page; runs shorter than total is an incomplete read. */
+export function allCheckRuns(gh, repo, head) {
   const runs = [];
+  let total = 0;
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     const body = gh(`repos/${repo}/commits/${head}/check-runs?per_page=${PER_PAGE}&page=${page}`);
     const got = body.check_runs ?? [];
+    total = body.total_count ?? 0;
     runs.push(...got);
-    if (!got.length || runs.length >= (body.total_count ?? 0)) break;
+    if (!got.length || runs.length >= total) break;
   }
-  return runs;
+  return { runs, total };
+}
+
+/**
+ * The CI facts of a head, shared with post-land.mjs: { hard, running }. hard: causes that never clear by waiting (a completed failure, a check-run
+ * list shorter than total_count, a failed commit status). A missing run could be a failing one, so an incomplete list fails closed (seat ruling).
+ * running: causes that clear when a check ends (a run not completed, a pending commit status that has statuses).
+ */
+export function ciFacts(gh, repo, head) {
+  const { runs, total } = allCheckRuns(gh, repo, head);
+  const hard = [];
+  const running = [];
+  if (runs.length < total) hard.push(`check-run list is incomplete (read ${runs.length} of ${total})`);
+  for (const run of runs) {
+    if (run.status !== 'completed') running.push(`check-run ${run.name} is still ${run.status}`);
+    else if (!GOOD_RUN.has(run.conclusion)) hard.push(`check-run ${run.name} concluded ${run.conclusion}`);
+  }
+  const status = gh(`repos/${repo}/commits/${head}/status`);
+  if (status.total_count !== 0 && status.state === 'pending') running.push('commit status is pending');
+  else if (status.total_count !== 0 && status.state !== 'success') hard.push(`commit status is ${status.state}`);
+  return { runs, hard, running, statuses: status.total_count ?? 0 };
 }
 
 const isGoHead = (env, lane, head) => ['go', 'go-kept'].some((kind) => readRows({ kind, lane, head }, { env }).length > 0);
@@ -89,12 +111,8 @@ function causesOf({ pull, pr, lane, repo }, gh, env) {
   const causes = [];
   if (!isGoHead(env, lane, head)) causes.push(`head ${short(head)} is not a GO head for lane ${lane} (no go or go-kept row)`);
   if (pull.mergeable_state !== 'clean') causes.push(`mergeable_state is ${pull.mergeable_state}, not clean`);
-  for (const run of allCheckRuns(gh, repo, head)) {
-    if (run.status !== 'completed') causes.push(`check-run ${run.name} is still ${run.status}`);
-    else if (!GOOD_RUN.has(run.conclusion)) causes.push(`check-run ${run.name} concluded ${run.conclusion}`);
-  }
-  const status = gh(`repos/${repo}/commits/${head}/status`);
-  if (status.state !== 'success' && status.total_count !== 0) causes.push(`commit status is ${status.state}`);
+  const ci = ciFacts(gh, repo, head);
+  causes.push(...ci.hard, ...ci.running);
   return causes;
 }
 
@@ -190,17 +208,33 @@ function goMode(o, deps) {
   return { exitCode: 0, lines: [`PASS go PR ${pr}: the go was sent for head ${short(pre.head)}`, ...blockLines(sent.out)] };
 }
 
+/** One PR of a word action: its lines and its result ('ok', 'failed'). A read error is the caller's: it becomes that PR's UNREADABLE line only. */
+function wordOne(item, o, deps) {
+  const pre = precheck({ pr: item.pr, lane: item.lane, repo: o.repo }, deps);
+  if (!pre.ok) return { failed: true, lines: [`PR ${item.pr}: FAIL ${pre.causes.join('; ')}`] };
+  const sent = sendText(renderWord('land-word.txt', { PR: item.pr, HEAD8: short(pre.head), LANE: item.lane }), { lane: item.lane, senderLane: o.senderLane, kind: 'LAND-WORD', head: pre.head }, deps);
+  return { failed: !sent.ok, lines: [`PR ${item.pr}: ${sent.ok ? 'PASS word sent' : `FAIL ${sent.detail}`}`, ...(sent.ok ? blockLines(sent.out) : [])] };
+}
+
+/**
+ * One action for several PRs. A failed read of one PR is that PR's UNREADABLE line (exit 2 at the end): the text blocks of the PRs sent before it
+ * are kept, and the PRs after it still go (seat ruling, CLI run 1 minor on part 1).
+ */
 function wordMode(o, deps) {
   const lines = [];
   let failed = false;
+  let unreadable = false;
   for (const item of o.items) {
-    const pre = precheck({ pr: item.pr, lane: item.lane, repo: o.repo }, deps);
-    if (!pre.ok) { failed = true; lines.push(`PR ${item.pr}: FAIL ${pre.causes.join('; ')}`); continue; }
-    const sent = sendText(renderWord('land-word.txt', { PR: item.pr, HEAD8: short(pre.head), LANE: item.lane }), { lane: item.lane, senderLane: o.senderLane, kind: 'LAND-WORD', head: pre.head }, deps);
-    if (!sent.ok) failed = true;
-    lines.push(`PR ${item.pr}: ${sent.ok ? 'PASS word sent' : `FAIL ${sent.detail}`}`, ...(sent.ok ? blockLines(sent.out) : []));
+    try {
+      const one = wordOne(item, o, deps);
+      failed = failed || one.failed;
+      lines.push(...one.lines);
+    } catch (err) {
+      unreadable = true;
+      lines.push(`PR ${item.pr}: UNREADABLE ${err.message}`);
+    }
   }
-  return { exitCode: failed ? 1 : 0, lines };
+  return { exitCode: unreadable ? 2 : failed ? 1 : 0, lines };
 }
 
 /** { exitCode, lines }. opts: { mode, pr, lane, repo, to, self, ignoreReview, senderLane, items }. deps: { gh, run, env, now }. */
