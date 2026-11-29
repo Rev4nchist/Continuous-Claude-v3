@@ -337,6 +337,20 @@ describe('check 6, the guard payload', () => {
     assert.equal(fs.existsSync(seen.root), false, 'the temp checkout is removed');
   });
 
+  test('P13f the temp copy is taken at the merge sha, not at the tip of the repo: a later commit that edits the guard does not reach it', () => {
+    const f = fixture({ files: guardFiles, payload: 0 });
+    const guardRel = '.claude/hooks/dist/decision-gate.mjs';
+    f.write(guardRel, 'A LATER COMMIT AFTER THE MERGE\n');
+    git(f.repo, 'add', '-A'); git(f.repo, 'commit', '-q', '-m', 'later');
+    let body = null;
+    const run = (file, args) => {
+      if (/hook-payload/.test(file)) body = fs.readFileSync(path.join(args[args.indexOf('--root') + 1], guardRel), 'utf8');
+      return f.deps.run(file, args);
+    };
+    assert.equal(postLand(OPTS, { ...f.deps, run }).exitCode, 0);
+    assert.equal(body, bodyOf(guardRel));
+  });
+
   test('P13e (major b) when no clean checkout of the merge commit can be made, check 6 is a FAIL with the cause and hook-payload does not run', () => {
     const f = fixture({ files: guardFiles, payload: 0 });
     const git = (args, o) => { if (args[0] === 'archive') throw new Error('git archive failed: bad object'); return f.deps.git(args, o); };
