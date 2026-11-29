@@ -73,18 +73,23 @@ function fixture(world = {}) {
     if (/\/pulls\/\d+$/.test(endpoint)) return w.pull;
     const f = /\/pulls\/\d+\/files\?per_page=(\d+)&page=(\d+)$/.exec(endpoint);
     if (f) return w.files.slice((Number(f[2]) - 1) * Number(f[1]), Number(f[2]) * Number(f[1]));
-    const m = /\/check-runs\?per_page=(\d+)&page=(\d+)$/.exec(endpoint);
+    // bySha: a map sha -> facts of a commit other than the merge commit (the later commits of the cancelled-run rows).
+    const m = /\/commits\/([0-9a-f]{40})\/check-runs\?per_page=(\d+)&page=(\d+)$/.exec(endpoint);
     if (m) {
       runsReads += 1;
-      const list = typeof w.runs === 'function' ? w.runs(runsReads) : w.runs;
-      return { total_count: w.runsTotal ?? list.length, check_runs: list.slice((Number(m[2]) - 1) * Number(m[1]), Number(m[2]) * Number(m[1])) };
+      const other = w.bySha?.[m[1]]?.runs;
+      const list = other ?? (typeof w.runs === 'function' ? w.runs(runsReads) : w.runs);
+      return { total_count: other ? other.length : (w.runsTotal ?? list.length), check_runs: list.slice((Number(m[3]) - 1) * Number(m[2]), Number(m[3]) * Number(m[2])) };
     }
-    if (/\/actions\/runs\?head_sha=[0-9a-f]{40}&per_page=\d+$/.test(endpoint)) {
+    const wf = /\/actions\/runs\?head_sha=([0-9a-f]{40})&per_page=\d+$/.exec(endpoint);
+    if (wf) {
       workflowReads += 1;
-      const list = typeof w.workflows === 'function' ? w.workflows(workflowReads) : (w.workflows ?? [{ name: 'ccv3-checks', status: 'completed', conclusion: 'success' }]);
+      const other = w.bySha?.[wf[1]]?.workflows;
+      const list = other ?? (typeof w.workflows === 'function' ? w.workflows(workflowReads) : (w.workflows ?? [{ name: 'ccv3-checks', status: 'completed', conclusion: 'success' }]));
       return { total_count: list.length, workflow_runs: list };
     }
-    if (/\/status$/.test(endpoint)) return w.status;
+    const st = /\/commits\/([0-9a-f]{40})\/status$/.exec(endpoint);
+    if (st) return w.bySha?.[st[1]]?.status ?? w.status;
     throw new Error(`unexpected gh call ${endpoint}`);
   };
   const run = (file, args) => {
@@ -523,6 +528,153 @@ describe('the sync path table and its drift test', () => {
     const script = fs.readFileSync(SYNC_SCRIPT, 'utf8').replace('opc/scripts/core/project_memory.py)', 'opc/scripts/core/renamed_memory.py)');
     const problems = driftProblems(script);
     assert.ok(problems.some((p) => /project_memory/.test(p)), problems.join('; '));
+  });
+});
+
+// ---------- card post-land-followups: three fail-closed errors found by CLI run 2 and the first live rechecks of PR 814 ----------
+
+const cancelledRun = { name: 'ccv3-checks', status: 'completed', conclusion: 'cancelled' };
+const goodRun = { name: 'ccv3-checks', status: 'completed', conclusion: 'success' };
+const greenFacts = { runs: [goodRun], workflows: [goodRun], status: { state: 'success', total_count: 3 } };
+
+/** A later commit on fork/main (the cursor moves with it, as the sync does). Returns its sha. */
+function commitLater(f, change) {
+  change();
+  git(f.repo, 'add', '-A'); git(f.repo, 'commit', '-q', '-m', 'a later commit');
+  const sha = git(f.repo, 'rev-parse', 'HEAD');
+  git(f.repo, 'update-ref', 'refs/remotes/fork/main', sha);
+  fs.writeFileSync(f.env.POST_LAND_CURSOR, `${sha}\n`);
+  return sha;
+}
+const addLater = (f, rel = 'docs/later.md') => commitLater(f, () => f.write(rel, `later ${rel}\n`));
+const deleteLater = (f, rel) => commitLater(f, () => fs.rmSync(path.join(f.repo, rel)));
+
+describe('F-a: a failed send keeps what send-word printed', () => {
+  test('F1 one holder got LAND DONE and a later send failed: the FAIL output keeps the partial-send lines (stdout and every stderr line), so the seat can send to the rest', () => {
+    const f = fixture();
+    fs.writeFileSync(f.env.POST_LAND_FLAGS, JSON.stringify({ seat: { builderRecheck: true } }));
+    const base = f.deps.run;
+    f.deps.run = (file, args) => (/send-word/.test(file)
+      ? { status: 1, stdout: 'SENT to holder-a\nFAILED holder-b: pipe closed\n', stderr: 'send-word: 1 of 2 holders failed\nretry the rest by hand\n' }
+      : base(file, args));
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /FAIL LAND DONE not sent: send-word exit 1/);
+    assert.match(text(r), /SENT to holder-a/, 'the holder that got the word is named');
+    assert.match(text(r), /FAILED holder-b: pipe closed/);
+    assert.match(text(r), /retry the rest by hand/, 'every stderr line, not only the first');
+  });
+
+  test('F1b a send that fails with no output at all is still the one FAIL line and exit 1', () => {
+    const f = fixture();
+    fs.writeFileSync(f.env.POST_LAND_FLAGS, JSON.stringify({ seat: { builderRecheck: true } }));
+    const base = f.deps.run;
+    f.deps.run = (file, args) => (/send-word/.test(file) ? { status: 1, stdout: '', stderr: '' } : base(file, args));
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(r.lines.at(-1), /^FAIL LAND DONE not sent: send-word exit 1$/);
+  });
+});
+
+describe('F-c: a file that a later commit deletes is not a check 4 failure', () => {
+  test('F2 a PR file that the cursor commit no longer holds because a later commit on main deleted it is skipped and counted, not a FAIL', () => {
+    const f = fixture();
+    deleteLater(f, TOOL);
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), /PASS check 4 \(synced files\): 1 checked, 1 not in the sync map, 1 deleted by a later commit/);
+  });
+
+  test('F2b a deleted file does not hide a real difference in another file', () => {
+    const f = fixture();
+    deleteLater(f, TOOL);
+    fs.writeFileSync(livePath(f, SKILL), 'someone edited the live copy\n');
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /\.claude\/skills\/demo\/SKILL\.md differs from the live copy/);
+  });
+
+  test('F2c a file that the merge commit never held stays a FAIL when a later commit exists: only a file the merge held and a later commit deleted is skipped', () => {
+    const f = fixture({ listOnly: [{ filename: '.claude/skills/ghost/SKILL.md', status: 'added' }] });
+    addLater(f);
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /\.claude\/skills\/ghost\/SKILL\.md is not in the cursor commit/);
+  });
+
+  test('F2d a cursor that is behind the merge never reads as "deleted later": the file is absent there only because the cursor has not reached the merge', () => {
+    const f = fixture({ files: [{ filename: '.claude/scripts/added.mjs', status: 'added' }] });
+    fs.writeFileSync(f.env.POST_LAND_CURSOR, `${f.baseSha}\n`);
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /\.claude\/scripts\/added\.mjs is not in the cursor commit/);
+    assert.doesNotMatch(text(r), /deleted by a later commit/);
+  });
+});
+
+describe('F-new: check 5 when a later commit cancelled the run of the land sha', () => {
+  const cancelledWorld = () => ({ runs: [cancelledRun], workflows: [cancelledRun] });
+
+  test('F3 the run of the merge commit was cancelled and a later commit on fork/main holds it with green CI: PASS, and the line names the later commit', () => {
+    const f = fixture(cancelledWorld());
+    const later = addLater(f);
+    f.w.bySha = { [later]: greenFacts };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), new RegExp(`PASS check 5 \\(main CI\\): .*cancelled.*later commit ${later.slice(0, 8)}`));
+  });
+
+  test('F4 the later commit CI failed: FAIL, and the later commit is named with its cause', () => {
+    const f = fixture(cancelledWorld());
+    const later = addLater(f);
+    f.w.bySha = { [later]: { ...greenFacts, workflows: [{ ...goodRun, conclusion: 'failure' }] } };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), new RegExp(`FAIL check 5 \\(main CI\\): .*${later.slice(0, 8)}.*workflow ccv3-checks concluded failure`));
+  });
+
+  test('F5 a cancelled run and no later commit on fork/main (nothing cancelled it) is still a FAIL', () => {
+    const f = fixture(cancelledWorld());
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /FAIL check 5 \(main CI\): .*concluded cancelled/);
+  });
+
+  test('F6 the later commit CI still runs: FAIL without --wait, "still in_progress", never a pass', () => {
+    const f = fixture(cancelledWorld());
+    const later = addLater(f);
+    f.w.bySha = { [later]: { ...greenFacts, runs: [{ ...goodRun, status: 'in_progress', conclusion: null }], workflows: [{ ...goodRun, status: 'in_progress', conclusion: null }] } };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /still in_progress/);
+  });
+
+  test('F7 the first later commit was cancelled too (a third push): the next later commit with green CI decides', () => {
+    const f = fixture(cancelledWorld());
+    const first = addLater(f, 'docs/later-1.md');
+    const second = addLater(f, 'docs/later-2.md');
+    f.w.bySha = { [first]: { runs: [cancelledRun], workflows: [cancelledRun], status: greenFacts.status }, [second]: greenFacts };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), new RegExp(`later commit ${second.slice(0, 8)}`));
+  });
+
+  test('F8 a real failure on the merge commit next to the cancelled run is still a FAIL, whatever the later commit shows', () => {
+    const f = fixture({ runs: [cancelledRun, { name: 'unit', status: 'completed', conclusion: 'failure' }], workflows: [cancelledRun] });
+    const later = addLater(f);
+    f.w.bySha = { [later]: greenFacts };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /check-run unit concluded failure/);
+  });
+
+  test('F9 every later commit up to the tip was cancelled: FAIL (no commit holds the land with a finished CI)', () => {
+    const f = fixture(cancelledWorld());
+    const later = addLater(f);
+    f.w.bySha = { [later]: { runs: [cancelledRun], workflows: [cancelledRun], status: greenFacts.status } };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /concluded cancelled/);
   });
 });
 
