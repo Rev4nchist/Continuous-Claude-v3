@@ -146,3 +146,13 @@ test('R16: an extra argument or a --file with no value is a usage error, exit 2'
   assert.equal(run('--check', '--file', f, '--bogus').status, 2);
   assert.equal(run('--check', '--file').status, 2);
 });
+
+test('R17: a Greptile review is a word-only tap: dropping its row fails the check, and the real doc holds it', () => {
+  assert.ok(WORD_ONLY.some((w) => w.id === 'greptile'), 'the hand list has no greptile tap');
+  const f = goodDoc('r17.md');
+  writeFileSync(f, dropRow(readFileSync(f, 'utf8'), 'greptile'));
+  const r = run('--check', '--file', f);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /missing row: greptile/);
+  assert.match(readFileSync(REAL_DOC, 'utf8'), /^\| greptile \| word \|/m);
+});

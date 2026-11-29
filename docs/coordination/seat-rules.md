@@ -10,7 +10,7 @@ Each row names its source by rule id or by section. The source holds the full ru
 | Step | Rule | Source |
 | --- | --- | --- |
 | GO on a head | The seat reads the changed lines and sends GO for one full head sha. A head that is the GO head plus one merge of fork/main keeps the GO when `v710-check.mjs` exits 0. | docs/coordination/standard.md, rule V7.10 |
-| PRE-PR START | The builder sends it after the V7.3 reads (5 GB free and load under 70 percent, twice, 30 seconds apart) and a GO on the head. | docs/coordination/standard.md, rules V7.2 and V7.3 |
+| PRE-PR START | The builder sends it after the V7.3 reads (5 GB free and load under 70 percent, twice, 30 seconds apart), 0 commits behind fork/main after `git fetch fork`, and a GO on the head. | docs/coordination/standard.md, rules V7.2 and V7.3 |
 | CLI run 1 | Pre-pr runs CodeRabbit CLI run 1 by default, with no question. A skip of run 1 needs Dave's tap. | .claudedocs/coordination/seat-standing-rules.md, Version 21 item 1 |
 | CLI run 2 | A run after a fix push needs Dave's tap. | .claudedocs/coordination/seat-standing-rules.md, Version 21 item 1 |
 | Fix push on a critical file | Plan one review and no fix push after it. A fix push needs the seat's word. | docs/coordination/standard.md, rule V7.5 |
@@ -42,4 +42,5 @@ The check fails when a code step has no row, when a row is missing, changed or u
 | cli-run-2 | word | CLI run 2 after a fix push: Dave taps; no code step asks it yet (decision D1) | .claudedocs/coordination/seat-standing-rules.md, Version 21 item 1 |
 | headless-run | word | A headless run: his tap in the session that spends | .claudedocs/coordination/seat-standing-rules.md, Version 7 line on offline work |
 | spend | word | Every paid step (CodeRabbit CLI, paid review, headless run) | docs/coordination/standard.md, rule O3.5 |
+| greptile | word | A Greptile review on a PR: Dave taps yes per PR, the tier is Plus | .claude/rules-src/on-demand-rules.md, decision list; .claudedocs/coordination/greptile-plan.md |
 <!-- tap-table:end -->

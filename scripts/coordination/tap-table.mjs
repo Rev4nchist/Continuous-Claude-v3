@@ -43,6 +43,7 @@ export const WORD_ONLY = Object.freeze([
   { id: 'cli-run-2', tap: 'CLI run 2 after a fix push: Dave taps; no code step asks it yet (decision D1)', source: `${SEAT_STANDING}, Version 21 item 1` },
   { id: 'headless-run', tap: 'A headless run: his tap in the session that spends', source: `${SEAT_STANDING}, Version 7 line on offline work` },
   { id: 'spend', tap: 'Every paid step (CodeRabbit CLI, paid review, headless run)', source: 'docs/coordination/standard.md, rule O3.5' },
+  { id: 'greptile', tap: 'A Greptile review on a PR: Dave taps yes per PR, the tier is Plus', source: '.claude/rules-src/on-demand-rules.md, decision list; .claudedocs/coordination/greptile-plan.md' },
 ]);
 
 /** The code steps, read from the real code: [{ step, askedBy: [text], source }]. Order: decision STEPS first, then any other STORE_STEP value. */
