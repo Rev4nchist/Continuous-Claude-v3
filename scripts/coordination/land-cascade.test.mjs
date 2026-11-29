@@ -156,6 +156,29 @@ test('C9 stats counts, per land, the branches that merged main within 30 minutes
   } finally { f.done(); }
 });
 
+test('C9b stats does not count a merge before the land, a merge whose first parent has the land, or a merge that does not hold the land', () => {
+  const f = repoFixture();
+  try {
+    const L = land(f);
+    const at = (iso) => ({ ...ENV, GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso });
+    const mergeAt = (iso, ref, msg) => execFileSync('git', ['merge', '-q', '--no-ff', '-m', msg, ref], { cwd: f.dir, env: at(iso) });
+    // early: takes the landed merge, but the merge commit is dated 30 minutes BEFORE the land (11:00)
+    f.g('checkout', '-q', '-b', 'early', 'landed'); f.put('c.txt', 'early c\n'); f.commit('early work', '2026-11-29T10:40:00Z');
+    mergeAt('2026-11-29T10:30:00Z', L.merge, 'Merge main into early');
+    // already: starts from the landed merge, so its first parent holds the land; a merge of a side branch inside the window is not a take-main
+    f.g('checkout', '-q', 'main'); f.branch('side', { 'b.txt': 'side b\n' }, '2026-11-29T10:10:00Z');
+    f.g('checkout', '-q', '-b', 'already', L.merge); f.put('c.txt', 'already c\n'); f.commit('already work', '2026-11-29T10:50:00Z');
+    mergeAt('2026-11-29T11:10:00Z', 'side', 'Merge side into already');
+    // other: from base, merges the side branch inside the window; neither side holds the land
+    f.g('checkout', '-q', '-b', 'other', f.base); f.put('c.txt', 'other c\n'); f.commit('other work', '2026-11-29T10:50:00Z');
+    mergeAt('2026-11-29T11:10:00Z', 'side', 'Merge side into other');
+    f.g('checkout', '-q', 'main');
+    const s = C.statsOf({ repo: f.dir, ledgerLines: [JSON.stringify({ schema: 1, ts: '2026-11-29T11:00:00Z', pr: 901, mergeSha: L.merge })], nowMs: Date.parse('2026-11-29T15:00:00Z'), sinceMs: Date.parse('2026-11-22T15:00:00Z'), branches: ['early', 'already', 'other'] });
+    assert.equal(s.lands[0].count, 0);
+    assert.deepEqual(s.lands[0].branches, []);
+  } finally { f.done(); }
+});
+
 test('C10 the CLI: affected prints one line per open branch and writes nothing; a missing open-prs.json exits 3', () => {
   const f = repoFixture();
   try {
