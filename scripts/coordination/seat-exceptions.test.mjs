@@ -710,3 +710,29 @@ test('Q51: an open-prs list that cannot be read keeps the last READY first-seen 
   const dropped = exceptionsOf(base({ openPrs: { rows: [{ pr: 7, headRef: 'coord/card-a', head: H40, ready: false }], landed: { rows: [] } }, readySeen: { [key]: ago(9) } }));
   assert.deepEqual(dropped.readySeen, {});
 });
+
+test('Q52: resume is a block for a new seat: each builder line has the last fact, the open run, READY and the taps; then the open PRs, the exceptions (or "exceptions: none"), what was not checked, and the checked CI line', () => {
+  const pre = { name: '4-land-precheck-dddddddd-1-x.json', row: { kind: 'land-precheck', lane: 'other', head: 'b'.repeat(40), result: 'PASS', facts: {}, writer: 'x', at: iso(ago(60)) } };
+  const input = base({
+    rows: [...base().rows, pre], audited: new Set(['1-go-aaaaaaaa-1-x.json', pre.name]),
+    openPrs: { rows: [{ pr: 7, headRef: 'coord/card-a', head: H40, ready: true, lastTap: { step: 'land' } }], landed: { rows: [] } },
+    readySeen: { [`7:${H40.slice(0, 7)}`]: ago(STALL_MIN.readyNoPrecheck + 1) },
+  });
+  const text = resumeText(input);
+  const lines = text.split('\n');
+  const builder = lines.find((l) => l.startsWith('card-a |'));
+  assert.match(builder, /last go PASS/);
+  assert.match(builder, /no open run/);
+  assert.match(builder, /READY/);
+  assert.match(builder, /0 tap\(s\)/);
+  assert.ok(lines.some((l) => /^open PRs: /.test(l) && /PR 7 coord\/card-a head aaaaaaa READY/.test(l) && /tap on record/.test(l)), text);
+  assert.ok(lines.some((l) => /^exceptions: 1$/.test(l)), text);
+  assert.ok(lines.some((l) => /^ {2}ready-no-precheck /.test(l)), text);
+  assert.ok(lines.some((l) => /^checked: main CI ok/.test(l)), text);
+  const clean = resumeText(base()).split('\n');
+  assert.ok(clean.includes('exceptions: none'), clean.join('\n'));
+  assert.ok(clean.includes('open PRs: none'), clean.join('\n'));
+  const unread = resumeText(base({ openPrs: null })).split('\n');
+  assert.ok(unread.includes('open PRs: not read'), unread.join('\n'));
+  assert.ok(unread.some((l) => /^not checked: open PRs not checked/.test(l)), unread.join('\n'));
+});
