@@ -28,7 +28,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 import { readRows, writeRow } from './seat-facts.mjs';
-import { DATASET_REL, EVAL_CONFIG_REL } from './board-mask.mjs';
+import { DATASET_REL, EVAL_CONFIG_REL, GOLD_DIR_REL } from './board-mask.mjs';
 
 registerTempCleanup();
 
@@ -79,17 +79,18 @@ function makeRepo() {
   };
   const mergeMain = () => { git(dir, 'fetch', '-q', 'fork'); git(dir, 'merge', '-q', '--no-ff', '-m', 'merge main', 'refs/remotes/fork/main'); return git(dir, 'rev-parse', 'HEAD'); };
   const edit = (rel, count, msg) => { write(dir, rel, lines(count, `e${msg}`)); return commit(dir, msg); };
-  const dropRemote = () => git(dir, 'remote', 'remove', 'fork');
-  return { root, dir, A, G, mainStep, mergeMain, edit, dropRemote };
+  /** The fork remote now points at a folder that is not a repo: git fetch fork fails, the old fork/main ref stays. */
+  const breakRemote = () => git(dir, 'remote', 'set-url', 'fork', path.join(root, 'no-such-remote.git'));
+  return { root, dir, A, G, mainStep, mergeMain, edit, breakRemote };
 }
 
 /** A synthetic list root for scan-listed (one holdout PR). */
 function listRoot() {
   const root = makeTempDir('head-report-list-');
-  write(root, DATASET_REL, JSON.stringify({ prs: [{ pr: Number(HOLD4) }], findings: [] }));
-  write(root, EVAL_CONFIG_REL, JSON.stringify({ reserve: [], holdoutExclude: [] }));
-  mkdirSync(path.join(root, 'scripts/eval/review-eval/gold'), { recursive: true });
-  write(root, 'scripts/eval/review-eval/gold/rows.json', JSON.stringify([]));
+  write(root, DATASET_REL, JSON.stringify({ prs: [{ pr: Number(HOLD4) }], findings: [{ pr: Number(HOLD4), comment_id: 1234567890 }] }));
+  write(root, EVAL_CONFIG_REL, JSON.stringify({ reserve: [{ pr: 555 }], holdoutExclude: [] }));
+  mkdirSync(path.join(root, GOLD_DIR_REL), { recursive: true });
+  write(root, `${GOLD_DIR_REL}/rows.json`, JSON.stringify([{ target: { pr: 9876, sha40: 'abcdef0123456789abcdef0123456789abcdef01' } }]));
   return root;
 }
 
@@ -148,8 +149,10 @@ test('H1: a merge-only head prints GO KEPT, writes one go-kept row and exits 0',
   repo.mergeMain();
   const r = e.run(['--body', e.body]);
   assert.equal(r.status, 0, r.all);
-  assert.match(r.stdout, /GO KEPT/);
+  assert.match(r.stdout, /^GO KEPT v7\.10 /m, 'GO KEPT is a line of its own, above STEPS');
+  assert.ok(idx(r, /^GO KEPT/) < idx(r, /^STEPS$/));
   assert.equal(e.rowsOf('go-kept').length, 1, 'one go-kept row');
+  assert.equal(e.rowsOf('head-report').length, 0, 'a kept head writes no head-report row');
 });
 
 test('H2: a named next commit inside its limit prints GO KEPT and writes a go-kept row', () => {
@@ -158,7 +161,8 @@ test('H2: a named next commit inside its limit prints GO KEPT and writes a go-ke
   repo.edit('card.mjs', 10, 'next');
   const r = e.run(['--body', e.body]);
   assert.equal(r.status, 0, r.all);
-  assert.match(r.stdout, /GO KEPT next-commit/);
+  assert.match(r.stdout, /^GO KEPT next-commit /m, 'GO KEPT is a line of its own');
+  assert.equal(e.rowsOf('head-report').length, 0, 'a kept head writes no head-report row');
   const kept = e.rowsOf('go-kept');
   assert.equal(kept.length, 1);
   assert.equal(kept[0].row.facts.via, 'next-commit');
@@ -183,6 +187,8 @@ test('H4: a first head with no go row lists every file and says no file list yet
   const r = e.run(['--body', e.body]);
   assert.equal(r.status, 0, r.all);
   assert.match(r.stdout, /no file list yet/);
+  assert.match(r.stdout, /scan summary PASS/, 'the scan really ran on the summary');
+  assert.match(r.stdout, /scan diff PASS/, 'the scan really ran on the diff');
   assert.match(r.stdout, /card\.mjs/);
   assert.match(r.stdout, /card\.test\.mjs/);
   assert.match(r.stdout, /^HEAD [0-9a-f]{8} on work, 0 behind fork\/main$/m);
@@ -234,7 +240,7 @@ test('H7: a head behind fork/main prints STOP on line one and exits 1', () => {
 
 test('H8: a failed fetch is a STOP on line one, exit 1', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
-  repo.dropRemote();
+  repo.breakRemote();
   const r = e.run(['--body', e.body]);
   assert.equal(r.status, 1, r.all);
   assert.match(r.lines[0], /^STOP .*fetch/i);
