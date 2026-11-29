@@ -62,7 +62,8 @@ export function buildCards(lanes, lines, rules) {
   const ruleList = Array.isArray(rules?.projects) ? rules.projects : [];
   const cards = [];
   (Array.isArray(lanes) ? lanes : []).forEach((lane, index) => {
-    if (!lane || typeof lane.id !== 'string' || lane.state === 'done') return;
+    // A done lane is not open. A lane on track "reminders" is a timed nudge with an instruction title, not work (seat finding at the first publish).
+    if (!lane || typeof lane.id !== 'string' || lane.state === 'done' || lane.track === 'reminders') return;
     const key = ruleProjectOf(lane, rules);
     const at = ruleList.findIndex((p) => p.key === key);
     const kept = lines?.has(lane.id) && lines.get(lane.id) === null;
