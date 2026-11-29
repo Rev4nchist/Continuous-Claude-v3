@@ -389,3 +389,13 @@ test('Q33: a tap on a branch before a PR exists (no pr, session = the branch or 
   assert.deepEqual(byTree.map((b) => [b.lane, b.taps]), [['card-a', 1], ['card-b', 0]], 'a worktree folder named for the card');
   assert.deepEqual(mk('somebody-else').map((b) => b.taps), [0, 0]);
 });
+
+test('Q34: gate.lock and a .lock file with no kind or no pid are no run record; a real record (kind and pid) is one lock', () => {
+  const w = world();
+  writeFileSync(path.join(w.locks, 'gate.lock'), JSON.stringify({ pid: 4242, pidStart: 1, nonce: 'n' }));
+  writeFileSync(path.join(w.locks, 'junk.lock'), JSON.stringify({ pid: 4243 }));
+  writeFileSync(path.join(w.locks, 'junk2.lock'), JSON.stringify({ kind: 'pre-pr' }));
+  assert.match(cli(w).stdout.split('\n')[0], /, 0 lock\(s\),/);
+  writeFileSync(path.join(w.locks, 'real.lock'), JSON.stringify({ kind: 'pre-pr', pid: 4244, head: 'aaaaaaaa' }));
+  assert.match(cli(w).stdout.split('\n')[0], /, 1 lock\(s\),/);
+});
