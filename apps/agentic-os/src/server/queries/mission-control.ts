@@ -17,6 +17,7 @@ import { stateFilesSource } from '@/server/queries/fleet-join';
 import type { FlowView } from '@/server/queries/lane-dash-parse';
 import { DEFAULT_BOARD, getLaneBoard, getReadyCoord, type LaneBoard } from '@/server/queries/lane-board';
 import { getWork, type WorkView } from '@/server/queries/work';
+import { getWorkCardDetail, type WorkCardDetail } from '@/server/queries/work-card';
 import { coordError, type CoordRow, type ReadyCoord } from '@/server/queries/lane-coord';
 import { getFleetOverview, type FleetOverview } from '@/server/queries/projects';
 import {
@@ -150,6 +151,8 @@ export type MissionControlSnapshot = {
   board: LaneBoard | null;
   /** The Work tab (card aos-tracker). Computed only when the request carries `view=work`, else null. */
   work: WorkView | null;
+  /** The opened card of the Work tab. Computed only when the request carries `view=work&card=<id>`, else null. */
+  workCard: WorkCardDetail | null;
   /** The Spend tab. Computed only when the request carries `view=spend`, else null. Not `tiles.spend`. */
   spend: SpendView | null;
   /** The Flow tab: the lane-dashboard export, read only. Computed only when the request carries `view=flow`, else null. */
@@ -263,7 +266,7 @@ async function buildSpendView(
  * `withBoard` is true only for a request that carries `view=board`.
  * `withSpend` is true only for a request that carries `view=spend`.
  * `withFlow` is true only for a request that carries `view=flow`.
- * `withWork` is true only for a request that carries `view=work`.
+ * `withWork` is true only for a request that carries `view=work`. `cardId` is a plain lane id (parseCardId) or null.
  * `project` is the board key for that view; it must already pass parseProjectKey(). Default: continuous-claude.
  * The active-lane tile (getActiveLaneCount) stays machine-wide: it counts every board.
  */
@@ -274,12 +277,13 @@ export async function getMissionControlSnapshot(
   withSpend = false,
   withFlow = false,
   withWork = false,
+  cardId: string | null = null,
 ): Promise<MissionControlSnapshot> {
   const withPrFeed = !withBoard && !withSpend && !withFlow && !withWork;
   // The two core reads are settled like every other source (fault C11): one failed query used to throw out of
   // Promise.all and turn the whole poll into a 503 with no reason on screen. Now the snapshot still arrives, the
   // failed part reads empty, and `sources` names the failure.
-  const [databaseRaw, fleetRead, activeRead, files, lanes, heldLanes, board, flow, work, coordRead, prFeedRead] = await Promise.all([
+  const [databaseRaw, fleetRead, activeRead, files, lanes, heldLanes, board, flow, work, workCard, coordRead, prFeedRead] = await Promise.all([
     checkDatabaseReady(),
     settle(getFleetOverview),
     settle(getActiveSessions),
@@ -289,6 +293,7 @@ export async function getMissionControlSnapshot(
     withBoard ? getLaneBoard(project) : Promise.resolve(null),
     withFlow ? readLaneDash() : Promise.resolve(null),
     withWork ? getWork(project) : Promise.resolve(null),
+    withWork && cardId !== null ? getWorkCardDetail(cardId, project) : Promise.resolve(null),
     // The Ready strip shows on every view, so this read runs on every poll.
     settle(getReadyCoord),
     // readPrFeed never throws: a missing file is "absent", a failed lane lookup shows dashes.
@@ -373,6 +378,7 @@ export async function getMissionControlSnapshot(
     prs: sessions.prs,
     board,
     work,
+    workCard,
     spend,
     flow,
     prFeed: withPrFeed ? prFeedRead : null,

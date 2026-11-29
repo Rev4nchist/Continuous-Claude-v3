@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 
 import { getMissionControlSnapshot, parseProjectKey, parseViewName } from '@/server/queries/mission-control';
 import { parseSessionId } from '@/server/queries/session-detail';
+import { parseCardId } from '@/server/queries/work-card';
 import { safeMessage } from '@/server/sources/safe-message';
 
 /**
@@ -16,7 +17,7 @@ import { safeMessage } from '@/server/sources/safe-message';
  * `?session=<id>` adds the detail of that session to the snapshot. An id of the wrong
  * format is ignored (never a 400): both detail fields stay null.
  *
- * `?view=work` adds the Work tab, `?view=board` adds the lane Board, `?view=spend` adds the Spend tab and `?view=flow` adds the Flow tab. Any other
+ * `?view=work` adds the Work tab (`&card=<lane id>` adds one opened card; an id that is not a plain lane id is ignored), `?view=board` adds the lane Board, `?view=spend` adds the Spend tab and `?view=flow` adds the Flow tab. Any other
  * `view` value is ignored (board, spend and flow stay null), never an error. Without them the 5 second poll stays small.
  *
  * `?project=<key>` picks the board for `view=board` (default continuous-claude). A key that does not
@@ -50,6 +51,7 @@ export async function GET(request: NextRequest) {
       view === 'spend',
       view === 'flow',
       view === 'work',
+      parseCardId(request.nextUrl.searchParams.get('card')),
     );
     return NextResponse.json(snapshot, {
       headers: { 'cache-control': 'no-store' },

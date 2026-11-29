@@ -19,7 +19,7 @@ const need = (name: string): string => {
 test.skip(!Object.keys(process.env).some((k) => k.startsWith('E2E_RD_')), 'runs only through the scratch harness run-scratch.mjs (no E2E_RD_* variable is set)');
 
 test.beforeAll(() => {
-  for (const name of ['AGENTIC_OS_DATABASE_URL', 'E2E_RD_OWNER_SID', 'E2E_RD_LEASE_LANE', 'E2E_RD_NOTE_CANARY', 'E2E_RD_RULES_PROJECT_NAME']) need(name);
+  for (const name of ['AGENTIC_OS_DATABASE_URL', 'E2E_RD_OWNER_SID', 'E2E_RD_LEASE_LANE', 'E2E_RD_WAITS_LANE', 'E2E_RD_NOTE_CANARY', 'E2E_RD_RULES_PROJECT_NAME']) need(name);
   const database = new URL(need('AGENTIC_OS_DATABASE_URL')).pathname.replace(/^\//, '');
   if (!database.startsWith('lanes_pr1_')) throw new Error(`AGENTIC_OS_DATABASE_URL names "${database}", not a lanes_pr1_ scratch database`);
 });
@@ -129,9 +129,62 @@ test.describe('Work tab (WK)', () => {
     expect(errors).toEqual([]);
   });
 
-  test('WK7 the page only reads: a card has no button, link or input', async ({ page }) => {
-    // Breaks when a card gets a write control: a click on this page is no approval.
+  test('WK7 the page only reads: a card has one open control and no input, link or select', async ({ page }) => {
+    // Breaks when a card gets a write control: a click on this page is no approval. The one button opens the detail.
     await openWork(page);
-    await expect(page.locator('[data-testid="work-card"] :is(button, a, input, select, textarea)')).toHaveCount(0);
+    await expect(page.locator('[data-testid="work-card"] :is(a, input, select, textarea)')).toHaveCount(0);
+    const cards = await page.locator('[data-testid="work-card"]').count();
+    await expect(page.locator('[data-testid="work-card"] button')).toHaveCount(cards);
+    await expect(page.locator('[data-testid="work-card"] [data-testid="work-card-open"]')).toHaveCount(cards);
+  });
+
+  const detail = (page: Page, field: string) => page.locator(`[data-testid="work-detail"] [data-field="${field}"]`);
+
+  test('WK8 opening a card shows its detail: the wait, the builder facts, and "Not written" where the lane has no text', async ({ page }) => {
+    // Breaks when the open button does nothing, the note part WAITS ON is not read, a missing part is blank, or the full session id is shown.
+    await openWork(page);
+    await card(page, need('E2E_RD_WAITS_LANE')).locator('[data-testid="work-card-open"]').click();
+    const dialog = page.getByTestId('work-detail');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute('role', 'dialog');
+    await expect(detail(page, 'id')).toContainText(need('E2E_RD_WAITS_LANE'));
+    await expect(detail(page, 'waits-on')).toContainText('seat GO');
+    await expect(detail(page, 'owns')).toContainText('Not written');
+    await expect(detail(page, 'what-for')).toContainText('No plain line yet');
+    const sid = need('E2E_RD_OWNER_SID');
+    await expect(detail(page, 'holder')).toContainText(`#${sid.slice(0, 8)}`);
+    expect(await dialog.innerText()).not.toContain(sid);
+    expect(await dialog.innerText()).not.toContain('active');
+  });
+
+  test('WK9 the detail closes with the close button and with Escape, and has no input or link', async ({ page }) => {
+    // Breaks when the panel cannot be closed, or gets a write control.
+    await openWork(page);
+    const open = card(page, need('E2E_RD_WAITS_LANE')).locator('[data-testid="work-card-open"]');
+    await open.click();
+    await expect(page.getByTestId('work-detail')).toBeVisible();
+    await expect(page.locator('[data-testid="work-detail"] :is(a, input, select, textarea)')).toHaveCount(0);
+    await page.locator('[data-testid="work-detail-close"]').click();
+    await expect(page.getByTestId('work-detail')).toHaveCount(0);
+    await open.click();
+    await expect(page.getByTestId('work-detail')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('work-detail')).toHaveCount(0);
+  });
+
+  test('WK10 the open detail fits the screen: no sideways scroll, the panel inside the viewport', async ({ page }, testInfo) => {
+    // Breaks when the panel is wider than the screen or pushes the page sideways.
+    await openWork(page);
+    await card(page, need('E2E_RD_WAITS_LANE')).locator('[data-testid="work-card-open"]').click();
+    const dialog = page.getByTestId('work-detail');
+    await expect(dialog).toBeVisible();
+    const box = await dialog.boundingBox();
+    const view = page.viewportSize();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual((view?.width ?? 0) + 1);
+    const scroll = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
+    expect(scroll.sw).toBeLessThanOrEqual(scroll.cw);
+    await testInfo.attach(`work-detail-${testInfo.project.name}`, { body: await page.screenshot(), contentType: 'image/png' });
   });
 });

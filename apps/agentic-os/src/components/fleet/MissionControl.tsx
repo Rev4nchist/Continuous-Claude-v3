@@ -49,10 +49,11 @@ export type { ViewId } from './NavTabs';
 const BASE_ENDPOINT = '/api/mission-control';
 
 /** The one endpoint. The Board and the Spend tab are asked for only while their tab is active. */
-function endpointFor(view: ViewId, session: string | null, project: string | null): string {
+function endpointFor(view: ViewId, session: string | null, project: string | null, card: string | null): string {
   const params = new URLSearchParams();
   if (view === 'board') params.set('view', 'board');
   if (view === 'work') params.set('view', 'work');
+  if (view === 'work' && card !== null) params.set('card', card);
   if (view === 'spend') params.set('view', 'spend');
   if (view === 'flow') params.set('view', 'flow');
   // Without the board key every poll would fall back to the default board.
@@ -88,10 +89,12 @@ export function MissionControl({
   // selection, so the next poll brings the detail of that session.
   const [view, setView] = useState<ViewId>(initialView);
   const [selected, setSelected] = useState<string | null>(initialSession);
+  // The opened card of the Work tab. The endpoint carries it, so the next poll brings the detail of that lane.
+  const [openCard, setOpenCard] = useState<string | null>(null);
 
   const { data, status, error, ageMs, consecutiveFailures, refresh } =
     useLiveData<MissionControlSnapshot>({
-      endpoint: endpointFor(view, selected, initialProject),
+      endpoint: endpointFor(view, selected, initialProject, openCard),
       initialData: initial,
     });
 
@@ -219,7 +222,7 @@ export function MissionControl({
         ) : view === 'work' ? (
           // Same rule as the Board: the old data stays until the answer for this view lands.
           data.work !== null ? (
-            <WorkBoard work={data.work} />
+            <WorkBoard work={data.work} detail={data.workCard} openId={openCard} onOpen={setOpenCard} onClose={() => setOpenCard(null)} />
           ) : (
             <p
               data-testid="work-loading"
