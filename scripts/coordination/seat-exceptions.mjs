@@ -208,13 +208,28 @@ export function renderText(result) {
   return out.join('\n');
 }
 
+/**
+ * The builder that owns a tap with no PR (CLI finding of PR 813). The session of such a tap is the worktree folder or the branch name
+ * (open-taps.mjs sessionOf). An exact branch match wins. A folder name or a lane id is weaker: it counts only when it names one builder.
+ * A name that fits two builders belongs to none: one tap never counts twice.
+ */
+function tapOwnerOf(offer, builders) {
+  const s = String(offer.session);
+  const withBranch = builders.filter((l) => l.branch);
+  const strong = withBranch.filter((l) => String(l.branch).slice(0, 40) === s);
+  if (strong.length) return strong.length === 1 ? strong[0].id : null;
+  const weak = withBranch.filter((l) => String(l.branch).split('/').pop().slice(0, 40) === s || l.id === s);
+  return weak.length === 1 ? weak[0].id : null;
+}
+
 /** One row per builder (a lane with a holder, not the seat). */
 export function snapshotOf(input) {
   const { nowMs, lanes = [], rows = [], runs = [], openPrs = null, taps = null } = input;
   const prRows = openPrs?.rows ?? [];
   const open = openRuns(runs, nowMs);
   const res = exceptionsOf(input);
-  const builders = builderLanes(lanes).map((l) => {
+  const blds = builderLanes(lanes);
+  const builders = blds.map((l) => {
     const mine = rows.filter((r) => r.row.lane === l.id).sort((a, b) => (ms(a.row.at) ?? 0) - (ms(b.row.at) ?? 0));
     const last = mine[mine.length - 1]?.row ?? null;
     const head = last?.head ?? null;
@@ -222,11 +237,10 @@ export function snapshotOf(input) {
     const pr = l.branch ? prRows.find((p) => p.headRef === l.branch) : null;
     const updated = ms(l.updated_at);
     const waits = WAITS_ON_SEAT.test(String(l.note ?? '')) && updated !== null ? ageMin(nowMs, updated) : null;
-    // A tap before a PR exists has no pr: its session is the worktree folder or the branch name (open-taps.mjs sessionOf).
-    const tree = String(l.branch ?? '').split('/').pop();
+    // A tap before a PR exists has no pr: tapOwnerOf names its one builder, or none.
     const tapCount = (taps?.offers ?? []).filter((o) => (pr && o.pr === pr.pr)
       || (l.owner_session_id && String(o.session).startsWith(sid8(l.owner_session_id)))
-      || (o.pr == null && l.branch && [String(l.branch).slice(0, 40), tree.slice(0, 40), l.id].includes(String(o.session)))).length;
+      || (o.pr == null && tapOwnerOf(o, blds) === l.id)).length;
     return {
       lane: l.id, label: label(l), head, lastFact: last ? { kind: last.kind, result: last.result, at: last.at } : null,
       openRun: run ? { pid: run.pid, head: run.head, ageMin: ageMin(nowMs, run.ts) } : null,
