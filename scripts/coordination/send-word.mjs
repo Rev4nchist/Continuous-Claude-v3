@@ -10,6 +10,15 @@
  *                  --to owner-of ID  the owner of lane ID. An unknown lane or one with no owner is a refusal (exit 2).
  *                  A group can sit next to named receivers; one name gets one call. The log line names every receiver.
  *                  A board that cannot be read, or no receiver left, is a refusal (exit 2): nothing sent.
+ *   --kind K [--head H] [--reply-to EVENT_ID]  also appends one GATE line (gate-lines.mjs form) to --log, at column 0, after the log line, from
+ *                  the same clock read as TIME. to= is the receiver, or "all" for more than one. head= is H or "-". ask= is the occurred_at of
+ *                  \`lane.mjs inbox --id EVENT_ID --json\`, or "-" with no --reply-to. --kind needs --log; --head and --reply-to need --kind. A bad
+ *                  value, or an event that cannot be read, is a refusal (exit 2) with nothing sent. A word that reached nobody writes no GATE line.
+ *   A receiver on the board is addressed by the first 8 hex of its owner_session_id when the board gives one (two live sessions can share a
+ *                  name). Names are compared the way lane.mjs reads them (trimmed, lower case): Alpha and alpha are one receiver.
+ *   Flag words.laneDmOnlyWhenWatched in ~/.claude/state/seat-flags.json (off unless it is exactly true): a receiver whose DM was sent and whose
+ *                  wake-watch heartbeat is live (lib/heartbeat.mjs) needs no SendMessage copy. stderr names who gets the lane DM only and who needs
+ *                  SendMessage; with every receiver watched the text block is not printed. The lane DM itself always goes to every receiver.
  *   SRCTIME{HH:MM} in the text marks one time read from a source (a GitHub merge time). It passes the typed-time check, only that time, and the sent
  *                  text holds the plain HH:MM. A bare time elsewhere, also the same time, still exits 2. A token that is not HH:MM exits 2.
  *   A scan stop prints the scan rule names and the hit count only: never a line, a column or the token (the scan runs with --json).
@@ -34,6 +43,8 @@
  *   SEND_WORD_LANE_CLI  a script that stands in for lane.mjs.
  *   SEND_WORD_SCAN_CLI  a script that stands in for scan-listed.mjs.
  *   SEND_WORD_SAY_TIMEOUT_MS  a shorter say timeout in ms (default 60000).
+ *   SEND_WORD_FLAGS     a JSON file that stands in for seat-flags.json.
+ *   SEND_WORD_HEARTBEAT_DIR  a folder that stands in for ~/.claude/state/wake-watch.
  *
  * It never edits lane.mjs or scan-listed.mjs: both run as child processes.
  */
@@ -42,6 +53,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { KINDS, formatLine, formatTime } from './gate-lines.mjs';
+import { isLive } from './lib/heartbeat.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MARKER = '=== SEND-WORD TEXT (copy this into SendMessage, nothing else) ===';
@@ -124,7 +137,7 @@ export function fillTokens(text, d) {
 }
 
 function parseArgs(argv) {
-  const a = { file: null, to: [], holders: false, ownerOf: [], lane: null, log: null, noTime: false, allowTyped: false };
+  const a = { file: null, to: [], holders: false, ownerOf: [], lane: null, log: null, noTime: false, allowTyped: false, kind: null, head: null, replyTo: null };
   const value = (i) => {
     if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) throw new Refusal(USAGE);
     return argv[i + 1];
@@ -139,12 +152,60 @@ function parseArgs(argv) {
       else a.to.push(v);
     } else if (k === '--lane') a.lane = value(i++);
     else if (k === '--log') a.log = value(i++);
+    else if (k === '--kind') a.kind = value(i++);
+    else if (k === '--head') a.head = value(i++);
+    else if (k === '--reply-to') a.replyTo = value(i++);
     else if (k === '--no-time') a.noTime = true;
     else if (k === '--allow-typed') a.allowTyped = true;
     else throw new Refusal(USAGE);
   }
   if (!a.file || (a.to.length === 0 && !a.holders && a.ownerOf.length === 0) || !a.lane) throw new Refusal(USAGE);
+  checkKindFlags(a);
   return a;
+}
+
+/** --kind writes one GATE line into --log; --head and --reply-to only describe that line. Every bad value is a refusal before any send. */
+function checkKindFlags(a) {
+  if (a.kind === null) {
+    if (a.head !== null || a.replyTo !== null) throw new Refusal('send-word: --head and --reply-to go with --kind');
+    return;
+  }
+  if (!KINDS.includes(a.kind)) throw new Refusal(`send-word: unknown --kind: use ${KINDS.join(', ')}`);
+  if (!a.log) throw new Refusal('send-word: --kind writes a GATE line into the log: give --log <the seat log>');
+  if (a.head !== null && !/^[0-9a-f]{7,40}$/i.test(a.head)) throw new Refusal('send-word: --head must be 7 to 40 hex characters');
+  if (a.replyTo !== null && !/^[1-9]\d{0,17}$/.test(a.replyTo)) throw new Refusal('send-word: --reply-to must be an event id (a whole number)');
+}
+
+/** When the builder's request arrived: occurred_at of `lane.mjs inbox --id N --json`. A read that fails is a refusal: no GATE line is guessed. */
+function askTimeMs(eventId, env) {
+  const r = spawnSync(process.execPath, [laneCliPath(env), 'inbox', '--id', eventId, '--json'], { encoding: 'utf8', timeout: 60000 });
+  if (r.error || r.status !== 0) throw new Refusal('send-word: the event of --reply-to cannot be read (lane.mjs inbox --id failed): nothing sent');
+  try {
+    const ms = Date.parse(JSON.parse(r.stdout).occurred_at);
+    if (Number.isNaN(ms)) throw new Error('time');
+    return ms;
+  } catch { throw new Refusal('send-word: the event of --reply-to has no readable occurred_at: nothing sent'); }
+}
+
+/** Offset of America/Chicago from UTC at one instant, in minutes (a GATE time is written in the seat's zone, never the machine's). */
+function chicagoOffsetMin(ms) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: ZONE, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  const wall = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+  return Math.round((wall - Math.floor(ms / 1000) * 1000) / 60000);
+}
+
+/** The one GATE line of this word. It uses the clock read of the word, so the word and the line agree. Throws on a bad field (a refusal, before any send). */
+function gateLineFor(a, receivers, now, env) {
+  const nowMs = now.getTime();
+  const offsetAt = chicagoOffsetMin;
+  const to = receivers.length === 1 ? receivers[0].name : 'all';
+  const askMs = a.replyTo === null ? null : askTimeMs(a.replyTo, env);
+  const ask = askMs === null ? undefined : formatTime(askMs, offsetAt(askMs));
+  try {
+    return formatLine({ kind: a.kind, to, head: a.head ?? undefined, ask }, { nowMs, offsetMin: offsetAt(nowMs), offsetAt });
+  } catch (err) { throw new Refusal(`send-word: the GATE line cannot be written: ${err.message}`); }
 }
 
 /** The board as lane.mjs prints it (`board --json`). A board that cannot be read is a refusal: no group target is guessed. */
@@ -158,26 +219,74 @@ function readBoard(env) {
   } catch { throw new Refusal('send-word: the board output is not the expected JSON: no group target resolved, nothing sent'); }
 }
 
+/** lane.mjs trims and lowercases a name before it looks the session up, so two spellings of a name are one receiver. */
+const foldName = (name) => String(name).trim().toLowerCase();
+const SID_PREFIX = /^[0-9a-f]{8}/i;
+
+/** The first 8 hex of the one session that owns an open lane under this folded name, or null (no lane, or two sessions share the name). */
+function sessionIdOfName(board, key) {
+  if (!board) return null;
+  const ids = new Set(board.lanes
+    .filter((l) => l.state !== 'done' && l.owner_name && foldName(l.owner_name) === key && typeof l.owner_session_id === 'string' && SID_PREFIX.test(l.owner_session_id))
+    .map((l) => l.owner_session_id.slice(0, 8).toLowerCase()));
+  return ids.size === 1 ? [...ids][0] : null;
+}
+
 /**
- * The receivers: the named ones, then `holders` (the owners of open lanes, without the sender) and `owner-of <lane>`. One name once, in first-seen order.
- * An open lane has an owner name and a state other than done.
+ * The receivers, as { name, address, sid8 }: the named ones, then `holders` (the owners of open lanes, without the sender) and `owner-of <lane>`.
+ * A board entry is addressed by the first 8 hex of owner_session_id when the board gives one (two live sessions can share a name), else by name.
+ * A named receiver whose folded name a board entry already carries is covered by that entry. One receiver once, in first-seen order; the first
+ * spelling of a named receiver is the one addressed. An open lane has an owner name and a state other than done.
  */
-export function resolveReceivers(a, env) {
-  const names = [...a.to];
+export function resolveReceivers(a, env, { needIds = false } = {}) {
+  const named = a.to.map((n) => ({ name: n.trim(), address: n.trim(), sid8: null, key: foldName(n) }));
+  const fromBoard = [];
+  if (needIds && named.length > 0 && !a.holders && a.ownerOf.length === 0) {
+    // Only the watch flag needs the id of a named receiver, so a board that cannot be read here is not a refusal: the receiver is just not watched.
+    let board = null;
+    try { board = readBoard(env); } catch { /* not watched */ }
+    for (const n of named) n.sid8 = sessionIdOfName(board, n.key);
+  }
   if (a.holders || a.ownerOf.length > 0) {
     const board = readBoard(env);
+    if (needIds) for (const n of named) n.sid8 = sessionIdOfName(board, n.key);
+    const entry = (l) => {
+      const sid8 = typeof l.owner_session_id === 'string' && SID_PREFIX.test(l.owner_session_id) ? l.owner_session_id.slice(0, 8).toLowerCase() : null;
+      return { name: String(l.owner_name), address: sid8 ?? String(l.owner_name), sid8, key: sid8 ? `id:${sid8}` : foldName(l.owner_name) };
+    };
     if (a.holders) {
-      for (const l of board.lanes) if (l.owner_name && l.state !== 'done' && l.owner_name !== board.me_name) names.push(l.owner_name);
+      const me = board.me_name ? foldName(board.me_name) : null;
+      for (const l of board.lanes) {
+        if (!l.owner_name || l.state === 'done') continue;
+        if (foldName(l.owner_name) === me || (board.me && l.owner_session_id === board.me)) continue;
+        fromBoard.push(entry(l));
+      }
     }
     for (const id of a.ownerOf) {
       const l = board.lanes.find((x) => x.id === id);
       if (!l || !l.owner_name) throw new Refusal('send-word: owner-of names a lane that is not on the board or has no owner: nothing sent');
-      names.push(l.owner_name);
+      fromBoard.push(entry(l));
     }
   }
-  const unique = [...new Set(names)];
-  if (unique.length === 0) throw new Refusal('send-word: no receiver (holders names no one besides you): nothing sent');
-  return unique;
+  const coveredNames = new Set(fromBoard.filter((e) => e.sid8).map((e) => foldName(e.name)));
+  const seen = new Set();
+  const out = [];
+  for (const e of [...named.filter((n) => !coveredNames.has(n.key)), ...fromBoard]) {
+    if (seen.has(e.key)) continue;
+    seen.add(e.key);
+    out.push({ name: e.name, address: e.address, sid8: e.sid8 });
+  }
+  if (out.length === 0) throw new Refusal('send-word: no receiver (holders names no one besides you): nothing sent');
+  return out;
+}
+
+/** The heartbeat folder (seam SEND_WORD_HEARTBEAT_DIR); undefined means the default folder of lib/heartbeat.mjs. */
+const heartbeatDir = (env) => (seamsOn(env) && env.SEND_WORD_HEARTBEAT_DIR) || undefined;
+
+/** The flag words.laneDmOnlyWhenWatched, from ~/.claude/state/seat-flags.json (seam SEND_WORD_FLAGS). Off unless the file says exactly true. */
+export function laneDmOnlyWhenWatched(env = process.env) {
+  const file = (seamsOn(env) && env.SEND_WORD_FLAGS) || path.join(os.homedir(), '.claude', 'state', 'seat-flags.json');
+  try { return JSON.parse(fs.readFileSync(file, 'utf8'))?.words?.laneDmOnlyWhenWatched === true; } catch { return false; }
 }
 
 const SRC_TIME = /SRCTIME\{([^}]*)\}/g;
@@ -236,15 +345,19 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
     if (!a.noTime && !/\bTIME(_S)?\b/.test(template)) throw new Refusal('send-word: no TIME token in the text (add TIME, or pass --no-time)');
     const withoutSource = checkSourceTimes(template);
     if (!a.allowTyped && TYPED_TIME.test(withoutSource)) throw new Refusal('send-word: a typed clock time is in the text: use TIME, or SRCTIME{HH:MM} for one time read from a source, or pass --allow-typed for every time');
-    const receivers = resolveReceivers(a, env);
+    const watchFlag = laneDmOnlyWhenWatched(env);
+    const receivers = resolveReceivers(a, env, { needIds: watchFlag });
 
     const now = readClock(env);
     const filled = fillTokens(template, now).replace(SRC_TIME, '$1');
-    const units = commandUnits(filled, receivers, a.lane, env);
+    const units = commandUnits(filled, receivers.map((r) => r.address), a.lane, env);
     if (units > MAX_COMMAND_UNITS) throw new Refusal(`send-word: the say command line would be ${units} units, over ${MAX_COMMAND_UNITS} (one Windows command line holds 32767, quotes and backslashes count extra): shorten the text`);
 
     // A text that starts with two hyphens would be the first word after `say` and could read as a flag.
     if (filled.startsWith('--')) throw new Refusal('send-word: the text starts with two hyphens (the say command could read it as a flag): change the first words');
+
+    // The GATE line is built before any send, so a bad field or an unreadable event refuses with nothing sent.
+    const gateLine = a.kind === null ? null : gateLineFor(a, receivers, now, env);
 
     const scan = scanAllows(filled, env);
     if (!scan.ok) {
@@ -255,30 +368,42 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
     const sent = [];
     const failed = [];
     const unconfirmed = [];
-    for (const name of receivers) {
-      const result = say(name, a.lane, filled, env);
-      (result === 'sent' ? sent : result === 'unconfirmed' ? unconfirmed : failed).push(name);
+    for (const r of receivers) {
+      const result = say(r.address, a.lane, filled, env);
+      (result === 'sent' ? sent : result === 'unconfirmed' ? unconfirmed : failed).push(r);
     }
+    const names = (list) => list.map((r) => r.name).join(', ');
 
     // The sends are done. A log write that fails must not lose their result: name the error, still print the text, exit 1.
     let logError = null;
     if (a.log) {
       try {
         const c = chicago(now);
-        const line = `- ${c.date} ${c.hm} ${c.zone} send-word to ${receivers.join(', ')} lane ${a.lane}: ${snippet(filled)}`
-          + `${a.allowTyped ? ' [typed-time allowed]' : ''}${failed.length ? ` FAILED: ${failed.join(', ')}` : ''}`
-          + `${unconfirmed.length ? ` UNCONFIRMED: ${unconfirmed.join(', ')}` : ''}`;
+        const line = `- ${c.date} ${c.hm} ${c.zone} send-word to ${names(receivers)} lane ${a.lane}: ${snippet(filled)}`
+          + `${a.allowTyped ? ' [typed-time allowed]' : ''}${failed.length ? ` FAILED: ${names(failed)}` : ''}`
+          + `${unconfirmed.length ? ` UNCONFIRMED: ${names(unconfirmed)}` : ''}`;
         fs.mkdirSync(path.dirname(path.resolve(a.log)), { recursive: true });
         fs.appendFileSync(a.log, `\n${line}\n`);
+        // One GATE line at column 0, only for a word that reached someone.
+        if (gateLine && sent.length > 0) fs.appendFileSync(a.log, `${gateLine}\n`);
       } catch (err) { logError = err.message; }
     }
 
-    const sentText = sent.length ? sent.join(', ') : 'nobody';
-    if (failed.length) io.err(`send-word: say failed for ${failed.join(', ')}; sent to ${sentText}\n`);
-    if (unconfirmed.length) io.err(`send-word: say unconfirmed for ${unconfirmed.join(', ')}: it may already be on the board, so check the board before you resend; sent to ${sentText}\n`);
-    if (!failed.length && !unconfirmed.length) io.err(`send-word: sent to ${sent.join(', ')}\n`);
+    const sentText = sent.length ? names(sent) : 'nobody';
+    if (failed.length) io.err(`send-word: say failed for ${names(failed)}; sent to ${sentText}\n`);
+    if (unconfirmed.length) io.err(`send-word: say unconfirmed for ${names(unconfirmed)}: it may already be on the board, so check the board before you resend; sent to ${sentText}\n`);
+    if (!failed.length && !unconfirmed.length) io.err(`send-word: sent to ${names(sent)}\n`);
     if (logError) io.err(`send-word: the log line was NOT written (${logError}); the sends above are done\n`);
-    io.out(`${MARKER}\n${filled}\n`);
+
+    // Flag words.laneDmOnlyWhenWatched (off unless the flag file says true): a receiver whose DM was sent and whose heartbeat is live gets the lane DM only.
+    // Everyone else, a failed or unconfirmed send included, still needs the SendMessage copy. With every receiver watched the block is left out.
+    const watched = watchFlag ? sent.filter((r) => r.sid8 && isLive(r.sid8, { dir: heartbeatDir(env) }).live) : [];
+    const needsMessage = receivers.filter((r) => !watched.includes(r));
+    if (watched.length > 0) {
+      io.err(`send-word: lane DM only: ${names(watched)}\n`);
+      io.err(needsMessage.length ? `send-word: SendMessage: ${names(needsMessage)}\n` : 'send-word: no SendMessage needed: every receiver has a live heartbeat\n');
+    }
+    if (needsMessage.length > 0) io.out(`${MARKER}\n${filled}\n`);
     return failed.length || unconfirmed.length || logError ? 1 : 0;
   } catch (err) {
     if (!(err instanceof Refusal)) { io.err(`send-word: internal error: ${err.message}\n`); return 1; }
