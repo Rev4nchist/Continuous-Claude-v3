@@ -191,6 +191,7 @@ const COORDINATION_TESTS = [
   'land-word',
   'post-land',
   'seat-exceptions',
+  'land-cascade',
   'run-probes',
   'tracker-page',
 ];
