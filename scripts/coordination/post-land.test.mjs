@@ -779,7 +779,9 @@ describe('F-new: check 5 when a later commit cancelled the run of the land sha',
     f.w.bySha = { [later]: greenFacts };
     const r = postLand(OPTS, f.deps);
     assert.equal(r.exitCode, 0, text(r));
-    assert.match(text(r), /NOTE main CI of the merge commit was cancelled.*scans cover only the later commit's own changes/);
+    assert.match(text(r), new RegExp(`NOTE main CI of the merge commit ${f.mergeSha.slice(0, 8)} was cancelled by a later push; the deciding commit is ${later.slice(0, 8)}`), 'the NOTE names the merge commit and the deciding commit');
+    assert.match(text(r), /The scans of the merge commit did not finish, so their cover is the PR head CI/);
+    assert.match(text(r), /the later scans cover only the later commit's own changes/);
   });
 
   test('F9 every later commit up to the tip was cancelled: FAIL (no commit holds the land with a finished CI)', () => {
