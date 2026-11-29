@@ -55,16 +55,28 @@ export function affectedOf({ repo, mergeSha, rows, waits = {}, landedLane = null
 }
 
 /**
- * Per land of the ledger inside [sinceMs, nowMs]: the branches (refs) that took main within WINDOW_MIN after it. A branch took main when it has a
- * merge commit made inside the window whose second side holds the landed merge and whose first parent does not.
+ * Per land of the ledger inside [sinceMs, nowMs]: the take-main merges made in the WINDOW_MIN minutes after it. A take-main merge is a merge commit
+ * made inside the window, that is not the land itself, whose parents hold the landed merge on one side only (the first parent does not).
+ * A merge is counted once, though it sits in many logs (a branch that landed keeps its merge in main, and every later branch holds main).
+ * It is named by the "into <branch>" end of its subject, else by its short sha. refs are scanned for merges: pass the open branches and main.
  * Returns { lands: [{ pr, mergeSha, ts, count, branches }], badLines, outsideWindow }.
  */
 export function statsOf({ repo, ledgerLines, nowMs, sinceMs, branches, windowMin = WINDOW_MIN }) {
   let badLines = 0;
   let outsideWindow = 0;
   const lands = [];
-  const merges = new Map();
-  const seen = new Map(); // "ancestor descendant" -> bool: the same merge commits sit in many branch logs, so each pair is asked once
+  const merges = new Map(); // sha -> { sha, at, p1, name }, every merge of every ref, read once
+  for (const ref of branches) {
+    const log = git(repo, ['log', '--merges', `--since=${new Date(sinceMs).toISOString()}`, '--format=%H %ct %P%x09%s', ref]);
+    for (const l of lines(log.out)) {
+      const [head, subject = ''] = l.split('\t');
+      const [sha, ct, p1] = head.split(' ');
+      if (merges.has(sha)) continue;
+      const into = /\binto (\S+)$/.exec(subject);
+      merges.set(sha, { sha, at: Number(ct) * 1000, p1, name: into ? into[1] : sha.slice(0, 8) });
+    }
+  }
+  const seen = new Map(); // "ancestor descendant" -> bool: each pair is asked once
   const has = (ancestor, sha) => {
     const k = `${ancestor} ${sha}`;
     if (!seen.has(k)) seen.set(k, git(repo, ['merge-base', '--is-ancestor', ancestor, sha]).code === 0);
@@ -78,17 +90,12 @@ export function statsOf({ repo, ledgerLines, nowMs, sinceMs, branches, windowMin
     if (!rec || !Number.isFinite(ts) || typeof rec.mergeSha !== 'string') { badLines++; continue; }
     if (ts < sinceMs || ts > nowMs) { outsideWindow++; continue; }
     const hit = [];
-    for (const ref of branches) {
-      if (!merges.has(ref)) merges.set(ref, lines(git(repo, ['log', '--merges', '--max-count=300', '--format=%H %ct %P', ref]).out)); // one log read for each branch, not for each land
-      for (const l of merges.get(ref)) {
-        const [sha, ct, p1] = l.split(' ');
-        const at = Number(ct) * 1000;
-        if (at < ts || at > ts + windowMin * MIN) continue;
-        if (!has(rec.mergeSha, sha)) continue;
-        if (has(rec.mergeSha, p1)) continue;
-        hit.push(ref.replace(/^refs\/remotes\/[^/]+\//, ''));
-        break;
-      }
+    for (const m of merges.values()) {
+      if (m.sha === rec.mergeSha) continue; // the land itself
+      if (m.at < ts || m.at > ts + windowMin * MIN) continue;
+      if (!has(rec.mergeSha, m.sha)) continue;
+      if (has(rec.mergeSha, m.p1)) continue;
+      hit.push(m.name);
     }
     hit.sort();
     lands.push({ pr: rec.pr ?? null, mergeSha: rec.mergeSha, ts: rec.ts, count: hit.length, branches: hit });
@@ -105,7 +112,7 @@ function sinceOf(text, nowMs) {
   return nowMs - Number(m[1]) * (m[2] === 'd' ? DAY : 60 * MIN);
 }
 
-const USAGE = 'usage: land-cascade.mjs affected <MERGE_SHA> [--repo dir] [--prs file] [--waits file] [--landed-lane id] [--json] | stats [--since 7d|36h] [--repo dir] [--ledger file] [--prs file] [--json]';
+const USAGE = 'usage: land-cascade.mjs affected <MERGE_SHA> [--repo dir] [--prs file] [--waits file] [--landed-lane id] [--json] | stats [--since 7d|36h] [--repo dir] [--ledger file] [--json]';
 
 /** CLI core: returns the exit code (0 read, 2 usage, 3 an input cannot be read). emit prints one line. */
 export function run(argv, env = process.env, emit = (l) => process.stdout.write(`${l}\n`)) {
@@ -141,18 +148,14 @@ export function run(argv, env = process.env, emit = (l) => process.stdout.write(
     if (sinceMs === null) { emit(`bad --since "${String(opt.since).slice(0, 20)}": use 7d or 36h\n${USAGE}`); return 2; }
     let text;
     try { text = readFileSync(opt.ledger, 'utf8'); } catch { emit(`not checked: ${opt.ledger} cannot be read`); return 3; }
-    let branches;
-    const prs = readJson(opt.prs);
-    if (prs && Array.isArray(prs.rows) && rest.includes('--prs')) branches = prs.rows.map((r) => `refs/remotes/fork/${r.headRef}`);
-    else {
-      const refs = git(opt.repo, ['for-each-ref', '--format=%(refname)', 'refs/remotes/fork']);
-      if (refs.code !== 0) { emit('not checked: the fork refs cannot be read'); return 3; }
-      branches = lines(refs.out).filter((r) => !/\/(main|HEAD)$/.test(r));
-    }
+    // every fork ref, main included: a branch that landed keeps its take-main merge in main, and each merge is counted once
+    const refs = git(opt.repo, ['for-each-ref', '--format=%(refname)', 'refs/remotes/fork']);
+    if (refs.code !== 0) { emit('not checked: the fork refs cannot be read'); return 3; }
+    const branches = lines(refs.out).filter((r) => !/\/HEAD$/.test(r));
     const s = statsOf({ repo: opt.repo, ledgerLines: text.split(/\r?\n/), nowMs, sinceMs, branches });
     if (opt.json) { emit(JSON.stringify({ since: opt.since, branchesRead: branches.length, ...s })); return 0; }
     emit(`stats: ${s.lands.length} land(s) in the last ${opt.since}, ${branches.length} branch ref(s) read, ${s.badLines} bad ledger line(s), ${s.outsideWindow} older`);
-    for (const l of s.lands) emit(`PR ${l.pr} merge ${l.mergeSha.slice(0, 8)}: ${l.count} branch(es) took main within ${WINDOW_MIN} minutes${l.count ? `: ${l.branches.join(', ')}` : ''}`);
+    for (const l of s.lands) emit(`PR ${l.pr} merge ${l.mergeSha.slice(0, 8)}: ${l.count} branch(es) took main within ${WINDOW_MIN} minutes after it${l.count ? `: ${l.branches.join(', ')}` : ''}`);
     emit(`total: ${s.lands.reduce((n, l) => n + l.count, 0)} take-main merge(s) after ${s.lands.length} land(s)`);
     return 0;
   }
