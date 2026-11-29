@@ -12,8 +12,11 @@
  *   4 synced files  each file of the PR that the sync script copies (PATH_TABLE, with a drift test against sync-to-active.sh): the blob at the cursor
  *                   commit equals the live file under ~/.claude, with CR stripped at each line end (text files only, as eol_only_diff does). The primary
  *                   work tree is never read, so a local edit there changes nothing. A removed file is not compared. A live file that is missing fails.
+ *                   A file that the merge commit held and a later commit deleted (the cursor holds the merge, the file is gone at the cursor) is skipped and counted.
  *   5 main CI       every check-run of the merge commit (all pages; a list shorter than total_count fails closed) and the combined commit status.
  *                   Each REQUIRED_WORKFLOWS name (ccv3-checks) must have a finished, passing Actions run on the merge commit: a missing run is not finished.
+ *                   When every hard cause is a cancelled run (a later push to main cancels the run of the land sha), the later commits on fork/main that contain the
+ *                   merge are read, oldest first: the first with a finished CI decides and the line names it; none, or a cancelled-only tail, stays a FAIL.
  *                   No check-run and no commit status at all fails (missing CI fails closed; --wait polls it). A completed failure fails at once. A check that is not complete fails, unless --wait SECONDS: then it is polled every 20 s.
  *   6 guard payload for a PR file of a guard hook (REQUIRES_FIXTURE in scripts/github/hook-payload.mjs): `hook-payload.mjs --paths <files>` as a child on a clean temp copy of the hooks at the merge commit (never the primary tree)
  *                   exits 0. A guard with no fixture fails; the FAIL line names the guard.
@@ -212,34 +215,39 @@ function sameContent(blob, live) {
   return normalize(blob) === normalize(live);
 }
 
-function check4({ files, git, cursor, env, changedFiles }) {
+function check4({ files, git, cursor, env, changedFiles, mergeSha }) {
   const dir = liveDir(env);
   let checked = 0;
   let notMapped = 0;
+  let deletedLater = 0;
   const problems = [];
+  // A file that is absent at the cursor is "deleted by a later commit" only when the cursor holds the merge (a cursor behind it has not reached the file) and the merge held it.
+  const cursorHoldsMerge = git(['merge-base', '--is-ancestor', mergeSha, cursor], { okStatus: [0, 1] }).status === 0;
   for (const f of files) {
     if (f.status === 'removed') continue;
     const live = mapToLive(f.filename, dir);
     if (!live) { notMapped += 1; continue; }
-    checked += 1;
     const blob = git(['show', `${cursor}:${f.filename}`], { okStatus: [0, 128] });
+    if (blob.status !== 0 && cursorHoldsMerge && git(['cat-file', '-e', `${mergeSha}:${f.filename}`], { okStatus: [0, 128] }).status === 0) { deletedLater += 1; continue; }
+    checked += 1;
     if (blob.status !== 0) { problems.push(`${f.filename} is not in the cursor commit`); continue; }
     if (!fs.existsSync(live)) { problems.push(`${f.filename} is not in the live folder`); continue; }
     if (!sameContent(blob.stdout, fs.readFileSync(live, 'utf8'))) problems.push(`${f.filename} differs from the live copy`);
   }
   // A files list shorter than the PR's own count leaves files unchecked: fail closed (critic finding).
   if (Number.isInteger(changedFiles) && files.length < changedFiles) problems.push(`file list is incomplete (read ${files.length} of ${changedFiles})`);
-  const tail = `${checked} checked, ${notMapped} not in the sync map`;
+  const tail = `${checked} checked, ${notMapped} not in the sync map${deletedLater ? `, ${deletedLater} deleted by a later commit` : ''}`;
   return problems.length ? { ok: false, detail: `${problems.join('; ')} (${tail})` } : { ok: true, detail: tail };
 }
 
 /** Workflows that must have run on the merge commit (name of the workflow file's `name:`). A missing one is not finished (seat ruling): another app's passing check-run must not stand in for it. */
 const REQUIRED_WORKFLOWS = ['ccv3-checks'];
 
-/** Cause lists for the required workflows of a head, read from the Actions runs by head_sha: { hard, running }. */
-function workflowFacts(gh, repo, mergeSha) {
+/** Cause lists for the required workflows of a head, read from the Actions runs by head_sha: { hard, running }. strict: only `success` passes (skipped and neutral do not). */
+function workflowFacts(gh, repo, mergeSha, strict = false) {
   const body = gh(`repos/${repo}/actions/runs?head_sha=${mergeSha}&per_page=100`);
   const runs = body.workflow_runs ?? [];
+  const passing = strict ? ['success'] : ['success', 'skipped', 'neutral'];
   const hard = [];
   const running = [];
   for (const name of REQUIRED_WORKFLOWS) {
@@ -247,24 +255,77 @@ function workflowFacts(gh, repo, mergeSha) {
     if (!mine.length) { running.push(`required workflow ${name} has no run on the merge commit yet`); continue; }
     for (const r of mine) {
       if (r.status !== 'completed') running.push(`workflow ${name} is still ${r.status}`);
-      else if (!['success', 'skipped', 'neutral'].includes(r.conclusion)) hard.push(`workflow ${name} concluded ${r.conclusion}`);
+      else if (!passing.includes(r.conclusion)) hard.push(`workflow ${name} concluded ${r.conclusion}`);
     }
   }
   return { hard, running };
 }
 
+/** The facts of one commit: check-runs, commit status and the required workflows. `label` names the commit in the missing-CI cause ("merge commit", "later commit"). */
+function ciOf(gh, repo, sha, label, strict = false) {
+  const ci = ciFacts(gh, repo, sha);
+  // Missing CI fails closed (seat ruling): no check-run and no commit status is not a pass. It can clear while CI registers, so --wait polls it.
+  if (!ci.runs.length && !ci.statuses) ci.running.push(`no CI recorded for the ${label} (0 check-runs, 0 commit statuses)`);
+  const wf = workflowFacts(gh, repo, sha, strict);
+  ci.hard.push(...wf.hard);
+  ci.running.push(...wf.running);
+  return ci;
+}
+
+const MAX_LATER_COMMITS = 20;
+const CANCELLED_CAUSE = /^(check-run|workflow) (.+) concluded cancelled$/;
+const isCancelled = (cause) => CANCELLED_CAUSE.test(cause);
+
+/** Extra FAIL causes of a later commit that would otherwise decide: it edits the workflows, or something between the merge and it reverts the merge. */
+function laterTrustCauses(git, mergeSha, sha) {
+  const causes = [];
+  const files = git(['diff', '--name-only', `${mergeSha}..${sha}`]).stdout.split(/\r?\n/);
+  if (files.some((f) => f.startsWith('.github/workflows/'))) causes.push('changes .github/workflows, so its own CI is not the CI of the land');
+  if (git(['log', '--format=%B', `${mergeSha}..${sha}`]).stdout.includes(`This reverts commit ${mergeSha}`)) causes.push('reverts the merge commit');
+  return causes;
+}
+
+/**
+ * A push to main cancels the ccv3-checks run of the commit before it (concurrency group), so the land sha can show only cancelled runs although CI held.
+ * Only when the merge commit has NO running cause and its hard causes are all cancelled runs, with the required workflow itself among them (a lone cancelled
+ * check-run is a manual or runner cancel), are the later commits on fork/main that contain it read: first-parent history, oldest first, at most 20. A later
+ * commit whose own runs were cancelled is passed over. The first with a finished CI decides: a failure is a FAIL naming the commit, a running one waits, and a
+ * clean one passes only when its required workflow concluded success, every cancelled check-run name has a passing run on it, it does not edit the workflows
+ * and nothing before it reverts the merge. No later commit, or none with a finished CI: the cancelled run stays a FAIL.
+ * Limit (the PASS carries a NOTE): the push run diffs from the commit before it, so the later scans cover only the later commit's own changes.
+ */
+function ciFactsOrLater({ gh, git, repo, mergeSha }) {
+  const own = ciOf(gh, repo, mergeSha, 'merge commit');
+  const workflowCancelled = REQUIRED_WORKFLOWS.some((n) => own.hard.includes(`workflow ${n} concluded cancelled`));
+  if (own.running.length || !own.hard.length || !own.hard.every(isCancelled) || !workflowCancelled) return own;
+  const cancelledRuns = own.hard.map((c) => CANCELLED_CAUSE.exec(c)).filter((m) => m[1] === 'check-run').map((m) => m[2]);
+  const later = git(['rev-list', '--reverse', '--first-parent', '--ancestry-path', `${mergeSha}..refs/remotes/fork/main`]).stdout.split(/\r?\n/).filter(Boolean).slice(0, MAX_LATER_COMMITS);
+  for (const sha of later) {
+    const ci = ciOf(gh, repo, sha, 'later commit', true);
+    if (ci.hard.length && ci.hard.every(isCancelled)) continue;
+    const name = short(sha);
+    const prefixed = (list) => list.map((c) => `later commit ${name}: ${c}`);
+    if (ci.hard.length) return { ...own, hard: [...own.hard, ...prefixed(ci.hard)], running: [] };
+    if (ci.running.length) return { ...own, hard: [], running: prefixed(ci.running) };
+    const missing = cancelledRuns.filter((n) => !ci.runs.some((r) => r.name === n && r.status === 'completed' && r.conclusion === 'success'));
+    const untrusted = [...laterTrustCauses(git, mergeSha, sha), ...missing.map((n) => `has no passing check-run ${n} (the merge commit's was cancelled)`)];
+    if (untrusted.length) return { ...own, hard: [...own.hard, ...prefixed(untrusted)], running: [] };
+    return {
+      ...own, hard: [], running: [], runs: ci.runs,
+      via: `the run of the merge commit ${short(mergeSha)} was cancelled; the later commit ${name} on fork/main holds it and its CI passed`,
+      note: `NOTE main CI of the merge commit ${short(mergeSha)} was cancelled by a later push; the deciding commit is ${name} (${ci.runs.length} check-runs counted). The scans of the merge commit did not finish, so their cover is the PR head CI: the later scans cover only the later commit's own changes (a push run diffs from the commit before it)`,
+    };
+  }
+  return own;
+}
+
 /** Check 5: polls only while checks run (--wait). A hard cause (a failure, a short list, a failed status) ends it at once. */
-function check5({ gh, repo, mergeSha, wait, sleep }) {
+function check5({ gh, git, repo, mergeSha, wait, sleep }) {
   let waited = 0;
   for (;;) {
-    const ci = ciFacts(gh, repo, mergeSha);
-    // Missing CI fails closed (seat ruling): no check-run and no commit status is not a pass. It can clear while CI registers, so --wait polls it.
-    if (!ci.runs.length && !ci.statuses) ci.running.push('no CI recorded for the merge commit (0 check-runs, 0 commit statuses)');
-    const wf = workflowFacts(gh, repo, mergeSha);
-    ci.hard.push(...wf.hard);
-    ci.running.push(...wf.running);
+    const ci = ciFactsOrLater({ gh, git, repo, mergeSha });
     if (ci.hard.length) return { ok: false, detail: [...ci.hard, ...ci.running].join('; ') };
-    if (!ci.running.length) return { ok: true, detail: `${ci.runs.length} check-runs complete, none failed, combined status success`, runs: ci.runs.length };
+    if (!ci.running.length) return { ok: true, detail: ci.via ? `${ci.via} (${ci.runs.length} check-runs complete)` : `${ci.runs.length} check-runs complete, none failed, combined status success`, runs: ci.runs.length, note: ci.note };
     if (waited >= wait) return { ok: false, detail: `${ci.running.join('; ')}${wait ? ` after ${wait} s` : ''}` };
     sleep(POLL_SECONDS * 1000);
     waited += POLL_SECONDS;
@@ -329,7 +390,7 @@ function sendDone(text, { merge8, senderLane }, deps) {
     const file = path.join(dir, 'word.txt');
     fs.writeFileSync(file, text);
     const r = deps.run(path.join(HERE, 'send-word.mjs'), ['--file', file, '--to', 'holders', '--lane', senderLane || 're-program', '--log', milestoneLog(deps.env), '--kind', 'LAND-DONE', '--head', merge8]);
-    return { ok: r.status === 0, detail: `send-word exit ${r.status}${r.stderr ? `: ${String(r.stderr).split('\n')[0]}` : ''}`, out: r.stdout };
+    return { ok: r.status === 0, detail: `send-word exit ${r.status}`, out: r.stdout, err: r.stderr };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -345,9 +406,9 @@ function runChecks(o, d, pull, mergeSha) {
   const c3 = check3(d.git, mergeSha, d.env);
   results.push({ n: 3, name: 'sync cursor', ...c3 });
   const files = prFiles(d.gh, o.repo, o.pr);
-  if (c3.cursor) results.push({ n: 4, name: 'synced files', ...check4({ files, git: d.git, cursor: c3.cursor, env: d.env, changedFiles: pull.changed_files }) });
+  if (c3.cursor) results.push({ n: 4, name: 'synced files', ...check4({ files, git: d.git, cursor: c3.cursor, env: d.env, changedFiles: pull.changed_files, mergeSha }) });
   else results.push({ n: 4, name: 'synced files', ok: false, detail: 'not compared: the cursor is unusable' });
-  results.push({ n: 5, name: 'main CI', ...check5({ gh: d.gh, repo: o.repo, mergeSha, wait: o.wait ?? 0, sleep: d.sleep }) });
+  results.push({ n: 5, name: 'main CI', ...check5({ gh: d.gh, git: d.git, repo: o.repo, mergeSha, wait: o.wait ?? 0, sleep: d.sleep }) });
   results.push({ n: 6, name: 'guard payload', ...check6({ files, run: d.run, git: d.git, mergeSha }) });
   return { results, files, cursor: c3.cursor ?? null };
 }
@@ -373,10 +434,12 @@ export function postLand(opts, deps) {
     const ci = results[4];
     const text = renderDone({ PR: o.pr, LANE: o.lane, MERGE8: short(mergeSha), CURSOR8: short(cursor), WHO: on ? 'builder recheck and main CI' : 'seat recheck and main CI', CIN: ci.runs ?? '' });
     if (!on) lines.push("NOTE builder recheck, not the seat's: seat.builderRecheck is off, so the seat sends LAND DONE (send-word fills TIME)");
+    if (ci.note) lines.push(ci.note);
     lines.push(text);
     if (on && o.send) {
       const sent = sendDone(text, { merge8: short(mergeSha), senderLane: o.senderLane }, d);
-      if (!sent.ok) return { exitCode: 1, lines: [...lines, `FAIL LAND DONE not sent: ${sent.detail}`] };
+      // A send that fails after one holder got the word is a partial send: keep everything send-word printed, so the seat can send to the rest.
+      if (!sent.ok) return { exitCode: 1, lines: [...lines, `FAIL LAND DONE not sent: ${sent.detail}`, ...blockLines(sent.out), ...blockLines(sent.err)] };
       lines.push('SENT LAND DONE to every holder', ...blockLines(sent.out));
     }
     return { exitCode: 0, lines };
