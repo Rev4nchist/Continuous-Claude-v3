@@ -84,6 +84,7 @@ function run(command, args, options) {
 const OWNER_SID = randomUUID(); // the full owner id: the spec asserts it never reaches the snapshot
 const NOTE_CANARY = 'RD_NOTE_CANARY_7f3a';
 const RULES_PROJECT_NAME = 'Harness lanes';
+const PLAIN_TEXT = 'Shows the harness lane in plain words.';
 const LANE = {
   lease: 'rd-lease-lane', waits: 'rd-waits-lane', start: 'rd-start-lane', parked: 'rd-parked-note-lane', reprogram: 're-program',
   reviewWaits: 'rd-review-waits-lane', doneLease: 'rd-done-lease-lane', park: 'rd-park-lane', leaseEnd: 'rd-leaseend-lane',
@@ -238,7 +239,12 @@ function fixtureFiles(nowMs, inbox) {
   // run): one project for every lane id that starts with rd-. The lane re-program matches no rule and reads "No project".
   const rulesFile = join(dir, 'lane-projects.json');
   writeFileSync(rulesFile, JSON.stringify({ version: 1, projects: [{ key: 'harness-lanes', name: RULES_PROJECT_NAME, idRe: '^rd-' }] }));
-  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs, handoffsDir, handoffAtMs, rulesFile };
+  // The plain lines file of the Work tab (card aos-plain-lines; the app reads AGENTIC_OS_PLAIN_LINES_FILE, never ~/.claude/state): one stored line for
+  // the lease lane, one keep-the-title record for the waits lane. The unowned lane has none and reads "No plain line yet".
+  const plainFile = join(dir, 'plain-lines.json');
+  const rec = (line, extra = {}) => ({ hash: 'h', line, at: new Date(nowMs).toISOString(), by: 'batch', ...extra });
+  writeFileSync(plainFile, JSON.stringify({ version: 1, lines: { [LANE.lease]: rec(PLAIN_TEXT), [LANE.waits]: rec(null, { keep: true }) } }));
+  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs, handoffsDir, handoffAtMs, rulesFile, plainFile };
 }
 
 /** Polls pg_stat_activity while the run lasts. The peak count of OTHER connections to the scratch database is the proof of which database the server used. */
@@ -326,6 +332,7 @@ async function main() {
       E2E_RD_HANDOFF_CANARY: HANDOFF_CANARY,
       // the Work tab: the rules file the app reads, the project name in it and the note canary the front must never show
       AGENTIC_OS_PROJECT_RULES_FILE: files.rulesFile, E2E_RD_RULES_PROJECT_NAME: RULES_PROJECT_NAME, E2E_RD_NOTE_CANARY: NOTE_CANARY,
+      AGENTIC_OS_PLAIN_LINES_FILE: files.plainFile, E2E_RD_PLAIN_TEXT: PLAIN_TEXT,
       // card 4: the facts the inbox rows expect. The server's identity folder is set by playwright.config.ts (a temp folder); the spec writes
       // the name file of the named sender there itself.
       E2E_RD_INBOX_COUNT: String(inbox.count), E2E_RD_INBOX_UNREAD: String(inbox.unread),
