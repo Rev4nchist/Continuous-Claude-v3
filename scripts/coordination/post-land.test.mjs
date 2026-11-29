@@ -678,6 +678,110 @@ describe('F-new: check 5 when a later commit cancelled the run of the land sha',
     assert.match(text(r), /check-run unit concluded failure/);
   });
 
+  // ---- critic pass: holes of the later-commit path ----
+  const wfCancelled = { name: 'ccv3-checks', status: 'completed', conclusion: 'cancelled' };
+
+  test('G1 a cancelled run next to a running cause of the merge commit (a pending commit status) is not covered by a later commit: FAIL', () => {
+    const f = fixture({ runs: [cancelledRun], workflows: [wfCancelled], status: { state: 'pending', total_count: 1 } });
+    const later = addLater(f);
+    f.w.bySha = { [later]: greenFacts };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.match(text(r), /commit status is pending/);
+  });
+
+  test('G2 a cancelled check-run of another name (a manual or runner cancel) that the later commit never ran is a FAIL', () => {
+    const f = fixture({ runs: [cancelledRun, { name: 'gitleaks', status: 'completed', conclusion: 'cancelled' }], workflows: [wfCancelled] });
+    const later = addLater(f);
+    f.w.bySha = { [later]: greenFacts };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.match(text(r), /check-run gitleaks concluded cancelled/);
+  });
+
+  test('G2b a cancelled check-run with no cancelled workflow ccv3-checks (nothing cancelled it by concurrency) is a FAIL even with a green later commit', () => {
+    const f = fixture({ runs: [{ name: 'gitleaks', status: 'completed', conclusion: 'cancelled' }], workflows: [goodRun] });
+    const later = addLater(f);
+    f.w.bySha = { [later]: greenFacts };
+    assert.equal(postLand(OPTS, f.deps).exitCode, 1);
+  });
+
+  test('G3 a skipped required workflow on the later commit does not cover the land (success only on this path)', () => {
+    const f = fixture(cancelledWorld());
+    const later = addLater(f);
+    f.w.bySha = { [later]: { ...greenFacts, workflows: [{ ...goodRun, conclusion: 'skipped' }] } };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+  });
+
+  test('G4 a later commit that changes .github/workflows is not trusted: FAIL', () => {
+    const f = fixture(cancelledWorld());
+    const later = addLater(f, '.github/workflows/ccv3-checks.yml');
+    f.w.bySha = { [later]: greenFacts };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.match(text(r), /changes \.github\/workflows/);
+  });
+
+  test('G5 a later commit that reverts the merge commit is a FAIL', () => {
+    const f = fixture(cancelledWorld());
+    const later = commitLater(f, () => f.write('docs/revert.md', 'x\n'));
+    git(f.repo, 'commit', '-q', '--amend', '-m', `Revert "the merge"\n\nThis reverts commit ${f.mergeSha}.`);
+    const amended = git(f.repo, 'rev-parse', 'HEAD');
+    git(f.repo, 'update-ref', 'refs/remotes/fork/main', amended);
+    fs.writeFileSync(f.env.POST_LAND_CURSOR, `${amended}\n`);
+    f.w.bySha = { [amended]: greenFacts, [later]: greenFacts };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.match(text(r), /reverts the merge commit/);
+  });
+
+  test('G6 only first-parent history decides: a side-branch commit that main merged later does not stand in for the main commit', () => {
+    const f = fixture(cancelledWorld());
+    git(f.repo, 'checkout', '-q', '-b', 'side');
+    f.write('docs/side.md', 'side\n'); git(f.repo, 'add', '-A'); git(f.repo, 'commit', '-q', '-m', 'side work');
+    const side = git(f.repo, 'rev-parse', 'HEAD');
+    git(f.repo, 'checkout', '-q', 'main');
+    f.write('docs/main-work.md', 'main\n'); git(f.repo, 'add', '-A'); git(f.repo, 'commit', '-q', '-m', 'main work');
+    const mainWork = git(f.repo, 'rev-parse', 'HEAD');
+    git(f.repo, 'merge', '-q', '--no-ff', '-m', 'merge side', 'side');
+    const tip = git(f.repo, 'rev-parse', 'HEAD');
+    git(f.repo, 'update-ref', 'refs/remotes/fork/main', tip);
+    fs.writeFileSync(f.env.POST_LAND_CURSOR, `${tip}\n`);
+    f.w.bySha = { [side]: greenFacts, [mainWork]: { ...greenFacts, workflows: [{ ...goodRun, conclusion: 'failure' }] }, [tip]: greenFacts };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.match(text(r), new RegExp(`later commit ${mainWork.slice(0, 8)}`));
+  });
+
+  test('G7 the walk stops at 20 later commits: a green commit after 20 cancelled ones is not read, FAIL', () => {
+    const f = fixture(cancelledWorld());
+    const shas = [];
+    for (let i = 0; i < 21; i += 1) shas.push(addLater(f, `docs/many-${i}.md`));
+    f.w.bySha = Object.fromEntries(shas.map((s, i) => [s, i < 20 ? { runs: [cancelledRun], workflows: [wfCancelled], status: greenFacts.status } : greenFacts]));
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.ok(f.calls.gh.filter((e) => /actions\/runs\?head_sha=/.test(e)).length <= 22, 'no more than the merge commit and 20 later commits are read');
+  });
+
+  test('G8 --wait on a running later commit polls (sleeps) and still FAILs at the limit', () => {
+    const f = fixture(cancelledWorld());
+    const later = addLater(f);
+    f.w.bySha = { [later]: { ...greenFacts, runs: [{ ...goodRun, status: 'in_progress', conclusion: null }], workflows: [{ ...goodRun, status: 'in_progress', conclusion: null }] } };
+    const r = postLand({ ...OPTS, wait: 40 }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.ok(f.calls.sleeps >= 2, 'it polled the later commit');
+  });
+
+  test('G9 a PASS through the later commit carries a NOTE: the scans of the merge commit did not run to the end', () => {
+    const f = fixture(cancelledWorld());
+    const later = addLater(f);
+    f.w.bySha = { [later]: greenFacts };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), /NOTE main CI of the merge commit was cancelled.*scans cover only the later commit's own changes/);
+  });
+
   test('F9 every later commit up to the tip was cancelled: FAIL (no commit holds the land with a finished CI)', () => {
     const f = fixture(cancelledWorld());
     const later = addLater(f);
