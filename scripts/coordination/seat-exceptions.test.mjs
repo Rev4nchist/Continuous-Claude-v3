@@ -582,3 +582,84 @@ test('Q44: stats with a missing or unreadable log, or no word in the window, is 
   assert.equal(cli(w, 'stats', '--bogus').status, 2);
   assert.equal(cli(w, 'stats', '--since').status, 2);
 });
+
+// Part 2b: --watch. One line per NEW exception; a key repeats only after 60 minutes; a failed read never goes quiet.
+test('Q45: watchTick prints one line per new exception key, repeats a key only after 60 minutes, prints a second lane of the same kind at once, and does not repeat a key that cleared and came back inside the hour', () => {
+  const { watchTick, WATCH_REPEAT_MIN } = mod;
+  assert.equal(WATCH_REPEAT_MIN, 60);
+  const ex = (kind, key) => ({ kind, key, text: `${kind} of ${key}` });
+  const run = (sent, nowMin, exceptions, notChecked = []) => watchTick({ exceptions, notChecked }, sent, NOW + nowMin * MIN, WATCH_REPEAT_MIN * MIN);
+  let r = run({}, 0, [ex('note-waits-on-seat', 'card-a')]);
+  assert.deepEqual(r.lines, ['WATCH note-waits-on-seat card-a: note-waits-on-seat of card-a']);
+  r = run(r.sent, 30, [ex('note-waits-on-seat', 'card-a')]);
+  assert.deepEqual(r.lines, [], 'the same key 30 minutes later');
+  r = run(r.sent, 31, [ex('note-waits-on-seat', 'card-a'), ex('note-waits-on-seat', 'card-b')]);
+  assert.deepEqual(r.lines, ['WATCH note-waits-on-seat card-b: note-waits-on-seat of card-b'], 'a second lane of the same kind prints at once');
+  r = run(r.sent, 40, []);
+  assert.deepEqual(r.lines, [], 'a clean tick prints nothing');
+  r = run(r.sent, 45, [ex('note-waits-on-seat', 'card-a')]);
+  assert.deepEqual(r.lines, [], 'cleared and back inside the hour: no repeat');
+  r = run(r.sent, 60, [ex('note-waits-on-seat', 'card-a')]);
+  assert.equal(r.lines.length, 1, 'a full 60 minutes after the first print');
+  const old = run({ 'x|y': NOW - 2 * 60 * MIN }, 0, []);
+  assert.deepEqual(old.sent, {}, 'a record older than 60 minutes is dropped');
+});
+
+test('Q46: a read that fails never goes quiet: not-checked lines print once per 60 minutes, the always-on seat-DM line is skipped, and a log that turns unreadable mid-watch prints "WATCH not-checked"', async () => {
+  const { watchTick, watchLoop, WATCH_REPEAT_MIN } = mod;
+  const perm = { exceptions: [], notChecked: ['seat DMs not read: no read-only verb gives the seat\'s sent DMs (GATE lines only)'] };
+  assert.deepEqual(watchTick(perm, {}, NOW, WATCH_REPEAT_MIN * MIN).lines, [], 'the permanent line is no news');
+  const lines = [];
+  const clean = base();
+  const loads = [
+    () => ({ ...clean }),                                                   // tick 0: clean, log read
+    () => ({ ...clean, gateLines: [], gateRead: false }),                   // tick 1: the seat log turned unreadable
+    () => ({ ...clean, gateLines: [], gateRead: false }),                   // tick 2: still unreadable, 10 minutes later
+    () => { throw new Error('the board could not be read'); },              // tick 3: the whole read fails
+  ];
+  let sent = {};
+  await watchLoop({
+    load: async (tick) => loads[tick](), nowOf: (tick) => NOW + tick * 10 * MIN, emit: (l) => lines.push(l), maxTicks: 4, intervalMs: 0,
+    readState: () => sent, writeState: (s) => { sent = s; },
+  });
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.match(lines[0], /^WATCH not-checked GATE log not checked/);
+  assert.match(lines[1], /^WATCH not-checked read failed: the board could not be read/);
+});
+
+test('Q47: the CLI --watch prints one line for one exception over ticks 25 minutes apart (two prints in 75 minutes), nothing on a clean world, writes only inside its state folder and leaves no lock', () => {
+  const run = (w, extra = []) => spawnSync(process.execPath, [SCRIPT, '--watch', '--interval', '0.01', '--max-ticks', '4', ...extra], { encoding: 'utf8', env: { ...w.env, SEAT_QUEUE_NOW_STEP_MIN: '25' }, windowsHide: true });
+  const bad = world({ input: { freeGB: 3 } });
+  const others = [listing(bad.facts), listing(bad.locks), listing(bad.other)];
+  const r = run(bad);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const out = r.stdout.split('\n').filter(Boolean);
+  assert.equal(out.length, 2, r.stdout);
+  assert.ok(out.every((l) => /^WATCH low-memory /.test(l)), r.stdout);
+  assert.ok(existsSync(path.join(bad.view, 'watch-state.json')));
+  assert.ok(!readdirSync(bad.view).some((f) => f.endsWith('.lock') || f.endsWith('.tmp')), readdirSync(bad.view).join('|'));
+  assert.deepEqual([listing(bad.facts), listing(bad.locks), listing(bad.other)], others, 'no write outside the state folder');
+  const quiet = run(world());
+  assert.equal(quiet.status, 0, quiet.stdout + quiet.stderr);
+  assert.equal(quiet.stdout.trim(), '', 'a clean world prints nothing');
+});
+
+test('Q48: a second --watch while watch.lock is fresh is refused (exit 2); a stale watch.lock is taken over; a bad --interval or --max-ticks is exit 2', async () => {
+  const { utimesSync } = await import('node:fs');
+  const w = world();
+  const lock = path.join(w.view, 'watch.lock');
+  const go = (...a) => spawnSync(process.execPath, [SCRIPT, '--watch', '--max-ticks', '1', '--interval', '0.01', ...a], { encoding: 'utf8', env: w.env, windowsHide: true });
+  writeFileSync(lock, 'someone-else');
+  const refused = go();
+  assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /locked/);
+  assert.equal(readFileSync(lock, 'utf8'), 'someone-else', 'the other watch keeps its lock');
+  const old = new Date(Date.now() - 10 * 60_000);
+  utimesSync(lock, old, old);
+  assert.equal(go().status, 0);
+  assert.ok(!existsSync(lock));
+  for (const bad of [['--interval', '0'], ['--interval', 'x'], ['--max-ticks', '0'], ['--max-ticks', 'x']]) {
+    assert.equal(spawnSync(process.execPath, [SCRIPT, '--watch', ...bad], { encoding: 'utf8', env: w.env, windowsHide: true }).status, 2, bad.join(' '));
+  }
+  assert.equal(spawnSync(process.execPath, [SCRIPT, '--interval', '5'], { encoding: 'utf8', env: w.env, windowsHide: true }).status, 2, '--interval needs --watch');
+});
