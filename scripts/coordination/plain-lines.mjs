@@ -4,7 +4,7 @@
  *
  * One plain sentence for each open lane, written once by a batch that runs inside a Claude Code session (no headless `claude -p`, no paid API).
  * The store is a side file, ~/.claude/state/plain-lines/lines.json, never committed:
- *   { "version": 1, "lines": { "<lane id>": { "hash": "<16 hex>", "line": "<= 25 words" | null, "keep": true?, "at": "<ISO>", "by": "batch" | "holder" } } }
+ *   { "version": 1, "lines": { "<lane id>": { "hash": "<16 letters a-p>", "line": "<= 25 words" | null, "keep": true?, "at": "<ISO>", "by": "batch" | "holder" } } }
  * The hash is the first 16 hex of sha256 over title, NUL, scope (the done-when text sits inside the scope). It says whether the lane text moved
  * since the line was written. The Work tab reads the file by lane id and shows the line whether or not the hash still matches.
  *
@@ -34,9 +34,13 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_FILE = path.join(os.homedir(), '.claude', 'state', 'plain-lines', 'lines.json');
 const EMPTY = () => ({ version: 1, lines: {} });
 
-/** First 16 hex of sha256 over title, NUL, scope. A missing scope is the empty text. */
+/**
+ * First 16 hex digits of sha256 over title, NUL, scope, written as the letters a to p (a for 0, p for 15). A missing scope is the empty text.
+ * Letters only: a digit run in a stored hash could equal a listed number and fail the strict scan of the file.
+ */
 export function lineHash(title, scope) {
-  return createHash('sha256').update(`${title ?? ''}\u0000${scope ?? ''}`).digest('hex').slice(0, 16);
+  const hex = createHash('sha256').update(`${title ?? ''}\u0000${scope ?? ''}`).digest('hex').slice(0, 16);
+  return [...hex].map((digit) => String.fromCharCode(97 + Number.parseInt(digit, 16))).join('');
 }
 
 /** One plain line: not empty, no line break or control character, at most 25 words, no listed id. The reason never holds the id. */
@@ -259,7 +263,9 @@ function main(argv) {
   }
   try {
     const result = withLock(file, () => {
-      const outcome = applyBatch(rows, lanes, readStore(file), ids, new Date().toISOString());
+      // No milliseconds: one batch writes one value to every row, and 3 digits can equal a listed number (strict scan).
+      const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+      const outcome = applyBatch(rows, lanes, readStore(file), ids, now);
       if (outcome.written.length > 0) writeStore(file, outcome.store);
       return outcome;
     });

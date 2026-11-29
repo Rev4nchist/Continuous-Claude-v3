@@ -34,10 +34,11 @@ const hashOf = (l) => lineHash(l.title, l.scope);
 const words = (n) => Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
 
 describe('lineHash', () => {
-  it('H1 16 hex characters, stable, and it moves with the title or the scope', () => {
-    // Breaks when the hash ignores the title or the scope, or has another width.
+  it('H1 16 letters a to p, stable, and it moves with the title or the scope', () => {
+    // Breaks when the hash ignores the title or the scope, or has another width, or holds a digit: a digit run in a stored hash can equal a
+    // listed number and fail the strict scan of the file (seat ruling: the live file scans gate 0, strict 0).
     const a = lineHash('T', 'S');
-    assert.match(a, /^[0-9a-f]{16}$/);
+    assert.match(a, /^[a-p]{16}$/);
     assert.equal(a, lineHash('T', 'S'));
     assert.notEqual(a, lineHash('T2', 'S'));
     assert.notEqual(a, lineHash('T', 'S2'));
@@ -48,6 +49,22 @@ describe('lineHash', () => {
     assert.notEqual(lineHash('ab', ''), lineHash('a', 'b'));
     assert.equal(lineHash('T', null), lineHash('T', ''));
     assert.equal(lineHash('T', undefined), lineHash('T', ''));
+  });
+});
+
+describe('stored time', () => {
+  it('H3 the time written by the command line has no milliseconds', () => {
+    // Breaks when the stored time keeps its milliseconds: one batch writes one value to every row, and 3 digits can equal a listed number.
+    const dir = tmp();
+    const l = lane('a');
+    const lanesFile = path.join(dir, 'lanes.json');
+    const batch = path.join(dir, 'batch.json');
+    const store = path.join(dir, 'lines.json');
+    fs.writeFileSync(lanesFile, JSON.stringify({ lanes: [l] }));
+    fs.writeFileSync(batch, JSON.stringify([{ id: 'a', hash: hashOf(l), line: 'A plain line.' }]));
+    const r = spawnSync(process.execPath, [CLI, 'apply', batch, '--lanes-file', lanesFile, '--file', store], { encoding: 'utf8', env: { ...process.env, PLAIN_LINES_TEST: '1', PLAIN_LINES_LISTED_IDS: JSON.stringify(FAKE_IDS) } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(readStore(store).lines.a.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   });
 });
 
