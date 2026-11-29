@@ -181,6 +181,25 @@ test('C9b stats does not count a merge before the land, a merge whose first pare
   } finally { f.done(); }
 });
 
+test('C9c stats counts one take-main merge once, named by its branch, though main and every later branch hold it', () => {
+  const f = repoFixture();
+  try {
+    const L = land(f);
+    const at = (iso) => ({ ...ENV, GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso });
+    // taker: takes main 10 minutes after the land, then lands itself (its merge commit is now in main's history)
+    f.g('checkout', '-q', '-b', 'taker', 'landed'); f.put('c.txt', 'taker c\n'); f.commit('taker work', '2026-11-29T10:50:00Z');
+    execFileSync('git', ['merge', '-q', '--no-ff', '-m', 'Merge main into taker', L.merge], { cwd: f.dir, env: at('2026-11-29T11:10:00Z') });
+    f.g('checkout', '-q', 'main');
+    execFileSync('git', ['merge', '-q', '--no-ff', '-m', 'Merge pull request #9 from x/taker', 'taker'], { cwd: f.dir, env: at('2026-11-29T11:50:00Z') });
+    // bystander: starts from main after that, so it holds the same history
+    f.g('checkout', '-q', '-b', 'bystander', 'main'); f.put('b.txt', 'by b\n'); f.commit('bystander work', '2026-11-29T12:00:00Z');
+    f.g('checkout', '-q', 'main');
+    const s = C.statsOf({ repo: f.dir, ledgerLines: [JSON.stringify({ schema: 1, ts: '2026-11-29T11:00:00Z', pr: 902, mergeSha: L.merge })], nowMs: Date.parse('2026-11-29T15:00:00Z'), sinceMs: Date.parse('2026-11-22T15:00:00Z'), branches: ['main', 'bystander'] });
+    assert.equal(s.lands[0].count, 1);
+    assert.deepEqual(s.lands[0].branches, ['taker']);
+  } finally { f.done(); }
+});
+
 test('C10 the CLI: affected prints one line per open branch and writes nothing; a missing open-prs.json exits 3', () => {
   const f = repoFixture();
   try {
