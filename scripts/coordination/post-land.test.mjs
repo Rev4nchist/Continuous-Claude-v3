@@ -273,6 +273,25 @@ describe('check 5, main CI', () => {
     const none = fixture({ status: { state: 'pending', total_count: 0 } });
     assert.equal(postLand(OPTS, none.deps).exitCode, 0);
   });
+
+  test('P12c (major a) a merge commit with zero check-runs and no commit statuses is a FAIL: missing CI fails closed', () => {
+    const f = fixture({ runs: [], status: { state: 'pending', total_count: 0 } });
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.match(text(r), /FAIL check 5 \(main CI\): no CI recorded for the merge commit \(0 check-runs, 0 commit statuses\)/);
+  });
+
+  test('P12d zero check-runs but one commit status is not "no CI": the status decides', () => {
+    const f = fixture({ runs: [], status: { state: 'success', total_count: 1 } });
+    assert.equal(postLand(OPTS, f.deps).exitCode, 0);
+  });
+
+  test('P12e --wait polls while no CI is recorded yet, then passes when the check-runs appear', () => {
+    const f = fixture({ runs: (n) => (n < 3 ? [] : [{ name: 'ccv3-checks', status: 'completed', conclusion: 'success' }]), status: { state: 'pending', total_count: 0 } });
+    const r = postLand({ ...OPTS, wait: 120 }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.ok(f.calls.sleeps >= 1);
+  });
 });
 
 describe('check 6, the guard payload', () => {
@@ -293,6 +312,38 @@ describe('check 6, the guard payload', () => {
     const r = postLand(OPTS, f.deps);
     assert.match(text(r), /PASS check 6 \(guard payload\): PASS decision-gate/);
     assert.equal(r.exitCode, 0, text(r));
+  });
+
+  test('P13d (major b) hook-payload runs against a clean temp checkout of the merge commit, not the primary tree, and the temp folder is removed', () => {
+    const f = fixture({ files: guardFiles, payload: 0 });
+    const guardRel = '.claude/hooks/dist/decision-gate.mjs';
+    let seen = null;
+    const run = (file, args) => {
+      if (/hook-payload/.test(file)) {
+        const root = args[args.indexOf('--root') + 1];
+        seen = { root, body: fs.readFileSync(path.join(root, guardRel), 'utf8') };
+      }
+      return f.deps.run(file, args);
+    };
+    const primary = fs.mkdtempSync(path.join(os.tmpdir(), 'post-land-primary-'));
+    dirs.push(primary);
+    fs.mkdirSync(path.join(primary, '.claude', 'hooks', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(primary, guardRel), 'LOCAL EDIT IN THE PRIMARY TREE\n');
+    const r = postLand(OPTS, { ...f.deps, run, primaryRoot: () => primary });
+    assert.equal(r.exitCode, 0, text(r));
+    assert.ok(seen, 'hook-payload ran');
+    assert.notEqual(path.resolve(seen.root), path.resolve(primary), 'not the primary tree');
+    assert.equal(seen.body, bodyOf(guardRel), 'the guard file is the one of the merge commit');
+    assert.equal(fs.existsSync(seen.root), false, 'the temp checkout is removed');
+  });
+
+  test('P13e (major b) when no clean checkout of the merge commit can be made, check 6 is a FAIL with the cause and hook-payload does not run', () => {
+    const f = fixture({ files: guardFiles, payload: 0 });
+    const git = (args, o) => { if (args[0] === 'archive') throw new Error('git archive failed: bad object'); return f.deps.git(args, o); };
+    const r = postLand(OPTS, { ...f.deps, git });
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /FAIL check 6 \(guard payload\): decision-gate: no clean checkout of the merge commit .*git archive failed: bad object/);
+    assert.equal(f.calls.run.some((c) => c.file === 'hook-payload.mjs'), false);
   });
 
   test('P13c a hook that is not a guard does not run hook-payload', () => {
