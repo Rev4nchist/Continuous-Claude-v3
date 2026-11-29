@@ -510,3 +510,72 @@ test('Q41: taking over a stale lock removes only the stale one that was seen; a 
   lockRelease(lock, 'T3');
   assert.ok(!existsSync(lock));
 });
+
+// Part 2b: stats --since. Seeded words with exact waits (the clock of every row is UTC: the offset seam is 0).
+const T = (hhmm) => `2026-11-29T${hhmm}:00Z`;
+const GATE_SEED = [
+  `GATE ${T('03:30')} kind=GO to=Coord_hooks head=-  ask=${T('03:15')}`.replace('head=-  ask', 'head=- ask'),
+  `GATE ${T('03:50')} kind=LAND-WORD to=Coord_hooks head=- ask=${T('03:46')}`,
+  `GATE ${T('02:10')} kind=GO to=Agentic_OS_builder head=- ask=${T('01:50')}`,
+  `GATE ${T('03:20')} kind=NOTE to=all head=- ask=-`,
+  `GATE ${T('01:00')} kind=GO to=Coord_hooks head=- ask=${T('00:40')}`,
+  `GATE ${T('03:40')} kind=RULING to=Coord_hooks head=- ask=${T('03:55')}`,
+].join('\n') + '\n';
+
+test('Q42: statsOf returns the seeded ask-to-word waits exactly, per kind, per builder and per hour; a no-ask word and an ask after the word are no wait; words outside the window are out', async () => {
+  const { statsOf } = mod;
+  assert.equal(typeof statsOf, 'function');
+  const gate = await import('./gate-lines.mjs');
+  const { lines } = gate.readGateLines(GATE_SEED);
+  const s = statsOf({ lines, nowMs: NOW, sinceMs: NOW - 2 * 60 * MIN, tzOffsetMin: 0, gatePath: 'G' });
+  assert.deepEqual(s.read, { lines: 6, inWindow: 5, withWait: 3, askAfterWord: 1, noAsk: 1, gatePath: 'G', sinceMs: NOW - 120 * MIN });
+  assert.deepEqual(s.byKind, [
+    { key: 'GO', n: 2, totalMin: 35, meanMin: 17.5, maxMin: 20 },
+    { key: 'LAND-WORD', n: 1, totalMin: 4, meanMin: 4, maxMin: 4 },
+  ]);
+  assert.deepEqual(s.byBuilder, [
+    { key: 'Agentic_OS_builder', n: 1, totalMin: 20, meanMin: 20, maxMin: 20 },
+    { key: 'Coord_hooks', n: 2, totalMin: 19, meanMin: 9.5, maxMin: 15 },
+  ]);
+  assert.deepEqual(s.byHour, [
+    { key: '2026-11-29 02:00', n: 1, totalMin: 20, meanMin: 20, maxMin: 20 },
+    { key: '2026-11-29 03:00', n: 2, totalMin: 19, meanMin: 9.5, maxMin: 15 },
+  ]);
+  const shifted = statsOf({ lines, nowMs: NOW, sinceMs: NOW - 120 * MIN, tzOffsetMin: -360, gatePath: 'G' });
+  assert.deepEqual(shifted.byHour.map((h) => h.key), ['2026-11-28 20:00', '2026-11-28 21:00'], 'the hour is in the offset given');
+});
+
+test('Q43: the CLI stats prints the read count first, then the seeded waits; --json has the same numbers; nothing is written', () => {
+  const w = world({ gate: GATE_SEED });
+  w.env.SEAT_QUEUE_TZ_OFFSET_MIN = '0';
+  const before = [listing(w.view), listing(w.facts), listing(w.locks)];
+  const r = cli(w, 'stats', '--since', '2h');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const out = r.stdout.split('\n');
+  assert.match(out[0], /^stats: 6 GATE line\(s\) read from .*gate\.md, 5 in the window, 3 with a wait/);
+  assert.ok(out.includes('by kind: GO n=2 total=35 mean=17.5 max=20'), r.stdout);
+  assert.ok(out.includes('by kind: LAND-WORD n=1 total=4 mean=4 max=4'), r.stdout);
+  assert.ok(out.includes('by builder: Coord_hooks n=2 total=19 mean=9.5 max=15'), r.stdout);
+  assert.ok(out.includes('by hour: 2026-11-29 03:00 n=2 total=19 mean=9.5 max=15'), r.stdout);
+  const j = JSON.parse(cli(w, 'stats', '--since', '2h', '--json').stdout);
+  assert.equal(j.byKind[0].totalMin, 35);
+  assert.equal(j.read.inWindow, 5);
+  assert.deepEqual([listing(w.view), listing(w.facts), listing(w.locks)], before, 'stats writes nothing');
+});
+
+test('Q44: stats with a missing or unreadable log, or no word in the window, is "not checked" (exit 3), never "0 waits"; a bad --since or flag is exit 2', () => {
+  const w = world({ gate: GATE_SEED });
+  w.env.SEAT_QUEUE_TZ_OFFSET_MIN = '0';
+  for (const gate of [path.join(w.dir, 'absent.md'), w.dir]) {
+    const r = spawnSync(process.execPath, [SCRIPT, 'stats', '--since', '2h'], { encoding: 'utf8', env: { ...w.env, SEAT_QUEUE_GATE_LOG: gate }, windowsHide: true });
+    assert.equal(r.status, 3, r.stdout + r.stderr);
+    assert.match(r.stdout, /not checked: GATE log/);
+    assert.ok(!/0 waits/.test(r.stdout));
+  }
+  const empty = cli(w, 'stats', '--since', '5m');
+  assert.equal(empty.status, 3, empty.stdout + empty.stderr);
+  assert.match(empty.stdout, /not checked: no GATE line in the window/);
+  assert.equal(cli(w, 'stats', '--since', 'soon').status, 2);
+  assert.equal(cli(w, 'stats', '--bogus').status, 2);
+  assert.equal(cli(w, 'stats', '--since').status, 2);
+});
