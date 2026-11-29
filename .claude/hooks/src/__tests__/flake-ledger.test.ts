@@ -172,7 +172,8 @@ function runFixture(ledger: string, env: Record<string, string> = {}) {
   const r = spawnSync(process.execPath, [VITEST, 'run', '--root', FIXTURE, '--config', join(FIXTURE, 'vitest.fixture.config.mjs'), '--retry=2',
     '--includeTaskLocation', '--reporter=default', `--reporter=${join(SUPPORT, 'flake-ledger-reporter.mjs')}`], {
     cwd: FIXTURE, encoding: 'utf8', windowsHide: true, timeout: 90_000,
-    env: { ...process.env, FLAKE_LEDGER_PATH: ledger, GITHUB_STEP_SUMMARY: '', ...env },
+    // STRICT: these rows prove the plain gate (a second retry fails). The fixture file is in this branch's diff today and is not after the land, so the WARN rule must not decide them.
+    env: { ...process.env, FLAKE_LEDGER_PATH: ledger, GITHUB_STEP_SUMMARY: '', FLAKE_LEDGER_STRICT: '1', ...env },
   });
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   const flakeLines = out.split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').trim()).filter((l) => l.startsWith('FLAKE LEDGER'));
