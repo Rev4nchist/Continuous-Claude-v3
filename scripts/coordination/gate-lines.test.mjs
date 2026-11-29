@@ -421,3 +421,19 @@ test('H13 count still reads a later HH:mm as the day before (the window rule is 
   const r = m.resolveTime('12:54', NOW12, -360);
   assert.equal(r.ms, Date.parse('2026-11-21T12:54-06:00'));
 });
+
+// Card coord-seat-send-b: the KINDS list grows by WRAP, RESUME, LIFT, CARD, PATH, READ and NOTE. The grammar and the count parser stay as they are.
+test('K1 the new kinds parse, count by kind and round trip through the line helper; an unknown kind still fails', async () => {
+  const m = await lib();
+  assert.deepEqual(m.KINDS, ['GO', 'RULING', 'LAND-WORD', 'LAND-HOLD', 'LAND-DONE', 'RECHECK', 'NEXT-CARD', 'WRAP', 'RESUME', 'LIFT', 'CARD', 'PATH', 'READ', 'NOTE']);
+  for (const k of ['WRAP', 'RESUME', 'LIFT', 'CARD', 'PATH', 'READ', 'NOTE']) {
+    const r = m.parseGateLine(gate('18:10', k, 'A', '-', '-'));
+    assert.equal(r.ok, true, `${k}: ${JSON.stringify(r)}`);
+    assert.equal(r.line.kind, k);
+  }
+  const c = await counted([gate('18:10', 'WRAP', 'all', '-', '-'), gate('18:11', 'NOTE', 'A', '-', '18:05')].join('\n') + '\n');
+  assert.equal(c.byKind.WRAP, 1);
+  assert.equal(c.byKind.NOTE, 1);
+  assert.equal(c.waits.count, 1);
+  assert.equal(m.parseGateLine(gate('18:10', 'PING', 'A', '-', '-')).ok, false);
+});
