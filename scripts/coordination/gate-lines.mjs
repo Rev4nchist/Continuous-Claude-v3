@@ -8,7 +8,7 @@
  *   GATE 2026-11-22T18:22-06:00 kind=LAND-WORD to=Coord_hooks head=c40558c4 ask=2026-11-22T18:08-06:00
  *
  *   time     ISO 8601 with an offset (Z or +hh:mm), minutes or seconds. Read as an instant.
- *   kind     GO, RULING, LAND-WORD, LAND-HOLD, LAND-DONE, RECHECK or NEXT-CARD.
+ *   kind     GO, RULING, LAND-WORD, LAND-HOLD, LAND-DONE, RECHECK, NEXT-CARD, WRAP, RESUME, LIFT, CARD, PATH, READ or NOTE.
  *   to       the receiver: the session name with spaces as "_" (Coord_hooks), or "all" for a broadcast.
  *   head     7 to 40 hex characters of the head the word is about, or "-" when there is none.
  *   ask      the time the builder's request ARRIVED in the seat's inbox (not when the seat began to read it), or "-" when the
@@ -37,7 +37,7 @@ import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const KINDS = ['GO', 'RULING', 'LAND-WORD', 'LAND-HOLD', 'LAND-DONE', 'RECHECK', 'NEXT-CARD'];
+export const KINDS = ['GO', 'RULING', 'LAND-WORD', 'LAND-HOLD', 'LAND-DONE', 'RECHECK', 'NEXT-CARD', 'WRAP', 'RESUME', 'LIFT', 'CARD', 'PATH', 'READ', 'NOTE'];
 const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})$/;
 const CLOCK_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 const HEAD_RE = /^[0-9a-f]{7,40}$/i;

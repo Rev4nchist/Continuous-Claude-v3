@@ -780,7 +780,9 @@ describe('W31 words.laneDmOnlyWhenWatched leaves out the SendMessage block for a
     return dir;
   }
   const holdersArgs = (c) => ['--file', c.file, '--to', 'Beta', '--to', 'Gamma', '--lane', 'x'];
-  const envOf = (c, extra = {}) => ({ FAKE_BOARD: boardFile(c, BOARD_IDS), SEND_WORD_HEARTBEAT_DIR: path.join(c.dir, 'wake-watch'), ...extra });
+  // One session for each name here: Beta is ambiguous on BOARD_IDS (two sessions share it), and an ambiguous name is never watched.
+  const BOARD_W31 = [withId(lane('l-2', 'Beta'), SID_B1), withId(lane('l-3', 'Gamma'), SID_G), lane('l-5', 'Sender')];
+  const envOf = (c, extra = {}) => ({ FAKE_BOARD: boardFile(c, BOARD_W31), SEND_WORD_HEARTBEAT_DIR: path.join(c.dir, 'wake-watch'), ...extra });
 
   it('flag off (no file, or false): the SendMessage block is printed, whoever is watched', async () => {
     const c = newCase('Word at TIME.\n');
@@ -813,6 +815,16 @@ describe('W31 words.laneDmOnlyWhenWatched leaves out the SendMessage block for a
     assert.equal(r.out.includes(MARKER), false);
     assert.match(r.err, /no SendMessage needed/);
     assert.equal(sayCalls(c).length, 2);
+  });
+  it('flag on, two sessions share the name Beta: the name is ambiguous, so the receiver is not watched', async () => {
+    const c = newCase('Word at TIME.\n');
+    await watch(c, SID_B1);
+    const env = envOf(c, { SEND_WORD_FLAGS: flagFile(c, true) });
+    env.FAKE_BOARD = boardFile(c, BOARD_IDS); // after envOf: both write the same board.json, and this board must be the last
+    const r = run(c, ['--file', c.file, '--to', 'Beta', '--lane', 'x'], env);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(r.out.startsWith(`${MARKER}\n`));
+    assert.doesNotMatch(r.err, /lane DM only/);
   });
   it('flag on, a stale or missing heartbeat, or a receiver not on the board: not watched, so the block stays', async () => {
     const c = newCase('Word at TIME.\n');
