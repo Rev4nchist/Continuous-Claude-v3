@@ -13,8 +13,8 @@
  *                   commit equals the live file under ~/.claude, with CR stripped at each line end (text files only, as eol_only_diff does). The primary
  *                   work tree is never read, so a local edit there changes nothing. A removed file is not compared. A live file that is missing fails.
  *   5 main CI       every check-run of the merge commit (all pages; a list shorter than total_count fails closed) and the combined commit status.
- *                   A completed failure fails at once. A check that is not complete fails, unless --wait SECONDS: then it is polled every 20 s.
- *   6 guard payload for a PR file of a guard hook (REQUIRES_FIXTURE in scripts/github/hook-payload.mjs): `hook-payload.mjs --paths <files>` as a child
+ *                   No check-run and no commit status at all fails (missing CI fails closed; --wait polls it). A completed failure fails at once. A check that is not complete fails, unless --wait SECONDS: then it is polled every 20 s.
+ *   6 guard payload for a PR file of a guard hook (REQUIRES_FIXTURE in scripts/github/hook-payload.mjs): `hook-payload.mjs --paths <files>` as a child on a clean temp copy of the hooks at the merge commit (never the primary tree)
  *                   exits 0. A guard with no fixture fails; the FAIL line names the guard.
  *   It writes one land-recheck row in the seat facts store (head = the PR head, so land-word matches its land-go row), and on PASS prints the LAND DONE text
  *   (words/land-done.txt). The flag seat.builderRecheck in seat-flags.json (off unless exactly true) lets the builder's PASS row stand in for the seat's
@@ -235,6 +235,8 @@ function check5({ gh, repo, mergeSha, wait, sleep }) {
   let waited = 0;
   for (;;) {
     const ci = ciFacts(gh, repo, mergeSha);
+    // Missing CI fails closed (seat ruling): no check-run and no commit status is not a pass. It can clear while CI registers, so --wait polls it.
+    if (!ci.runs.length && !ci.statuses) ci.running.push('no CI recorded for the merge commit (0 check-runs, 0 commit statuses)');
     if (ci.hard.length) return { ok: false, detail: [...ci.hard, ...ci.running].join('; ') };
     if (!ci.running.length) return { ok: true, detail: `${ci.runs.length} check-runs complete, none failed, combined status success`, runs: ci.runs.length };
     if (waited >= wait) return { ok: false, detail: `${ci.running.join('; ')}${wait ? ` after ${wait} s` : ''}` };
@@ -249,15 +251,43 @@ function guardOf(file) {
   return name && REQUIRES_FIXTURE.includes(name) ? name : null;
 }
 
-function check6({ files, run, deps }) {
+/**
+ * A clean copy of the hooks of the merge commit in a new temp folder: only dist and fixtures, which is all hook-payload reads.
+ * `git archive` reads the object store and writes no ref, index or worktree entry. Throws with the cause when it cannot.
+ */
+function checkoutHooks(git, mergeSha) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'post-land-guard-'));
+  try {
+    // dist must exist at the merge commit. fixtures may be missing: hook-payload then names "requires a fixture", which is the true cause.
+    for (const [sub, required] of [['dist', true], ['fixtures', false]]) {
+      const tarName = `${sub}.tar`;
+      try { git(['archive', '--format=tar', '-o', path.join(tmp, tarName), mergeSha, `.claude/hooks/${sub}`]); } catch (err) { if (required) throw err; continue; }
+      const x = spawnSync('tar', ['-xf', tarName], { cwd: tmp, encoding: 'utf8', windowsHide: true, timeout: 120_000 });
+      if (x.error || x.status !== 0) throw new Error(`tar failed: ${String(x.stderr || x.error?.message || '').split('\n')[0]}`);
+      fs.rmSync(path.join(tmp, tarName), { force: true });
+    }
+    return tmp;
+  } catch (err) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+/** Check 6 tests the guard of the merge commit (a clean temp copy), never the primary tree, which may hold local edits or another branch. */
+function check6({ files, run, git, mergeSha }) {
   const changed = files.filter((f) => guardOf(f.filename));
   const guards = [...new Set(changed.map((f) => guardOf(f.filename)))];
   if (!guards.length) return { ok: true, detail: 'no guard hook changed' };
-  const root = deps.primaryRoot ? deps.primaryRoot() : primaryRoot();
-  const r = run(path.join(REPO_ROOT, 'scripts', 'github', 'hook-payload.mjs'), ['--root', root, '--paths', changed.map((f) => f.filename).join(',')]);
-  return r.status === 0
-    ? { ok: true, detail: `PASS ${guards.join(', ')} (hook-payload exit 0)` }
-    : { ok: false, detail: `${guards.join(', ')} fixture failed (hook-payload exit ${r.status})` };
+  let root;
+  try { root = checkoutHooks(git, mergeSha); } catch (err) {
+    return { ok: false, detail: `${guards.join(', ')}: no clean checkout of the merge commit ${short(mergeSha)} (${String(err.message).split('\n')[0]})` };
+  }
+  try {
+    const r = run(path.join(REPO_ROOT, 'scripts', 'github', 'hook-payload.mjs'), ['--root', root, '--paths', changed.map((f) => f.filename).join(',')]);
+    return r.status === 0
+      ? { ok: true, detail: `PASS ${guards.join(', ')} (hook-payload exit 0 on the merge commit ${short(mergeSha)})` }
+      : { ok: false, detail: `${guards.join(', ')} fixture failed (hook-payload exit ${r.status})` };
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
 // ---------- the word ----------
@@ -292,7 +322,7 @@ function runChecks(o, d, pull, mergeSha) {
   if (c3.cursor) results.push({ n: 4, name: 'synced files', ...check4({ files, git: d.git, cursor: c3.cursor, env: d.env }) });
   else results.push({ n: 4, name: 'synced files', ok: false, detail: 'not compared: the cursor is unusable' });
   results.push({ n: 5, name: 'main CI', ...check5({ gh: d.gh, repo: o.repo, mergeSha, wait: o.wait ?? 0, sleep: d.sleep }) });
-  results.push({ n: 6, name: 'guard payload', ...check6({ files, run: d.run, deps: d }) });
+  results.push({ n: 6, name: 'guard payload', ...check6({ files, run: d.run, git: d.git, mergeSha }) });
   return { results, files, cursor: c3.cursor ?? null };
 }
 

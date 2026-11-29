@@ -98,7 +98,7 @@ export function ciFacts(gh, repo, head) {
   const status = gh(`repos/${repo}/commits/${head}/status`);
   if (status.total_count !== 0 && status.state === 'pending') running.push('commit status is pending');
   else if (status.total_count !== 0 && status.state !== 'success') hard.push(`commit status is ${status.state}`);
-  return { runs, hard, running };
+  return { runs, hard, running, statuses: status.total_count ?? 0 };
 }
 
 const isGoHead = (env, lane, head) => ['go', 'go-kept'].some((kind) => readRows({ kind, lane, head }, { env }).length > 0);
