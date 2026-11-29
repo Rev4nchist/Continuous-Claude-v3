@@ -71,3 +71,16 @@ export function pickNewestHandoff(files: HandoffFile[], sessionId: string): Hand
   }
   return best;
 }
+
+/**
+ * The files of one session to open: .yaml files whose name holds _<sid8>_ in any case, newest name first, cut to `limit` AFTER the filter.
+ * The name starts with the date, so a descending sort of the names is newest first.
+ */
+export function handoffCandidates(names: string[], sid8: string, limit: number): string[] {
+  const needle = `_${sid8.toLowerCase()}_`;
+  return names
+    .filter((name) => name.endsWith('.yaml') && name.toLowerCase().includes(needle))
+    .sort()
+    .reverse()
+    .slice(0, limit);
+}

@@ -51,7 +51,7 @@ export function ageWords(atMs: number, nowMs: number): string {
 }
 
 function sentence(event: InboxEvent, nowMs: number): string {
-  const word = KIND_WORDS[event.kind] ?? 'event';
+  const word = Object.hasOwn(KIND_WORDS, event.kind) ? KIND_WORDS[event.kind] : 'event';
   return `${senderLabel(event.senderSid, event.senderName)} sent the seat ${article(word)} ${word}, ${ageWords(event.atMs, nowMs)}`;
 }
 

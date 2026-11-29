@@ -142,9 +142,11 @@ const MIN_MS = 60_000;
  * a canary: no body may reach the snapshot. Returns the facts the spec expects, as the harness knows them.
  */
 async function seedCompacts(client, nowMs) {
+  // Minor 3 of PR 795: the newest compact wrote 600 lane events 50 ms apart (the hook writes one for each lane it holds), so a read of the
+  // newest 500 events would cut inside it: the older compact would fall out of the count and the compact would start 5 seconds late.
+  const burst = Array.from({ length: 600 }, (_, i) => [i % 2 === 0 ? LANE.reprogram : LANE.waits, nowMs - 20 * MIN_MS + i * 50]);
   const seatEvents = [
-    [LANE.reprogram, nowMs - 20 * MIN_MS],
-    [LANE.waits, nowMs - 20 * MIN_MS + 3000],
+    ...burst,
     [LANE.reprogram, nowMs - 180 * MIN_MS],
     [LANE.reprogram, nowMs - 30 * 60 * MIN_MS],
   ];

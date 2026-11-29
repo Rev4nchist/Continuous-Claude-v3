@@ -53,7 +53,7 @@ jobs:
         run: node --test scripts/skills/tdd-tidy.test.mjs
       - name: review-status unit tests
         timeout-minutes: 5
-        run: node --test scripts/github/review-status.test.mjs
+        run: node --test scripts/github/review-status.test.mjs scripts/github/review-status-merge-tail.test.mjs
       - name: pr-checkpoint unit tests
         timeout-minutes: 5
         run: node --test scripts/github/pr-checkpoint.test.mjs

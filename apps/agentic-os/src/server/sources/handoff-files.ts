@@ -3,7 +3,7 @@ import 'server-only';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { pickNewestHandoff, type HandoffFile, type HandoffInfo } from '@/lib/handoff-parse';
+import { handoffCandidates, pickNewestHandoff, type HandoffFile, type HandoffInfo } from '@/lib/handoff-parse';
 
 import { readSmallFile } from './small-file';
 
@@ -24,9 +24,9 @@ export function handoffsDir(): string {
   return process.env.AGENTIC_OS_HANDOFFS_DIR || join(process.cwd(), '..', '..', 'thoughts', 'shared', 'handoffs');
 }
 
-async function names(dir: string, limit: number): Promise<string[]> {
+async function names(dir: string): Promise<string[]> {
   try {
-    return (await readdir(dir)).slice(0, limit);
+    return await readdir(dir);
   } catch {
     return [];
   }
@@ -38,9 +38,8 @@ export async function readSeatHandoff(sessionId: string): Promise<HandoffInfo | 
   const sid8 = sessionId.slice(0, 8).toLowerCase();
   const root = handoffsDir();
   const files: HandoffFile[] = [];
-  for (const folder of await names(root, MAX_FOLDERS)) {
-    for (const name of await names(join(root, folder), MAX_FILES_PER_FOLDER)) {
-      if (!name.endsWith('.yaml') || !name.toLowerCase().includes(`_${sid8}_`)) continue;
+  for (const folder of (await names(root)).slice(0, MAX_FOLDERS)) {
+    for (const name of handoffCandidates(await names(join(root, folder)), sid8, MAX_FILES_PER_FOLDER)) {
       const file = await readSmallFile(join(root, folder, name), MAX_FILE_BYTES);
       if (file.text) files.push({ name, text: file.text });
     }
