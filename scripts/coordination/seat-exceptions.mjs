@@ -77,8 +77,11 @@ export function exceptionsOf(input) {
   const notChecked = [];
   const add = (kind, key, text) => ex.push({ kind, key, text });
   const kinds = [...new Set(rows.map((r) => r.row.kind))].sort();
-  const prRows = openPrs?.rows ?? [];
-  const landed = openPrs?.landed?.rows ?? [];
+  // A list that could not be read (missing, corrupt, no rows array) is not an empty list: it is "not checked".
+  const prsRead = !!openPrs && Array.isArray(openPrs.rows);
+  const prRows = prsRead ? openPrs.rows : [];
+  const landed = prsRead ? openPrs.landed?.rows ?? [] : [];
+  if (!prsRead) notChecked.push('open PRs not checked: open-prs.json is missing or unreadable');
   const holder = seatHolder(lanes);
   const rowMs = (r) => ms(r.row.at) ?? 0;
 
@@ -177,13 +180,13 @@ export function exceptionsOf(input) {
     }
   }
   const read = {
-    lanes: lanes.length, rows: rows.length, kinds, runs: runs.length, locks: locks.length, openPrs: prRows.length,
+    lanes: lanes.length, rows: rows.length, kinds, runs: runs.length, locks: locks.length, openPrs: prsRead ? prRows.length : null,
     taps: taps ? (taps.offers ?? []).length : null, gateLines: gateLines.length, gatePath,
   };
   return { read, exceptions: ex, notChecked, readySeen: readySeenNext };
 }
 
-const readLine = (r) => `read: ${r.lanes} lane(s), ${r.rows} fact row(s) (kinds: ${r.kinds.join(', ') || 'none'}), ${r.runs} run(s), ${r.locks} lock(s), ${r.openPrs} open PR(s), ${r.taps === null ? 'taps not read' : `${r.taps} tap(s)`}, ${r.gateLines} GATE line(s) from ${r.gatePath || 'no log'}`;
+const readLine = (r) => `read: ${r.lanes} lane(s), ${r.rows} fact row(s) (kinds: ${r.kinds.join(', ') || 'none'}), ${r.runs} run(s), ${r.locks} lock(s), ${r.openPrs === null ? 'open PRs not read' : `${r.openPrs} open PR(s)`}, ${r.taps === null ? 'taps not read' : `${r.taps} tap(s)`}, ${r.gateLines} GATE line(s) from ${r.gatePath || 'no log'}`;
 
 export function renderText(result) {
   const out = [readLine(result.read)];
