@@ -20,7 +20,7 @@
  * SEAT_QUEUE_TAPS, SEAT_QUEUE_CI (json files), SEAT_QUEUE_GATE_LOG (a log file), SEAT_QUEUE_FREE_GB, SEAT_QUEUE_NOW (an ISO time).
  * The facts store and the run-lock folder follow their own seams (SEAT_FACTS_ALLOW_ENV with SEAT_FACTS_DIR, RUN_LOCK_DIR).
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync, rmSync, statSync, utimesSync } from 'node:fs';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -315,10 +315,12 @@ function lockTake(lock, waitMs, staleMs = ACK_LOCK_STALE_MS) {
   for (;;) {
     try { writeFileSync(lock, token, { flag: 'wx' }); return token; } catch (e) {
       if (!LOCK_BUSY.includes(e.code)) throw e;
+      let tookOver = false;
       try {
         const seen = { text: readText(lock), mtimeMs: statSync(lock).mtimeMs };
-        if (seen.text !== null && Date.now() - seen.mtimeMs > staleMs) lockTakeOverStale(lock, seen);
+        if (seen.text !== null && Date.now() - seen.mtimeMs > staleMs) tookOver = lockTakeOverStale(lock, seen);
       } catch { /* the holder just released it */ }
+      if (tookOver) continue; // the stale lock is gone: create ours at once, even with no wait left
       if (Date.now() - began > waitMs) throw new Error(`${path.basename(lock)} is locked by another run: try again`);
       sleepMs(20);
     }
@@ -460,7 +462,7 @@ function sinceOf(text, nowMs) {
   return null;
 }
 
-async function loadInput(env) {
+async function loadInput(env, opts = {}) {
   const nowMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
   const lanes = boardLanes(env);
   if (!lanes) throw new Error('the board could not be read (lane.mjs board --json)');
@@ -474,12 +476,90 @@ async function loadInput(env) {
   const readySeen = readJson(path.join(dir, 'ready-seen.json')) ?? {};
   const free = seam(env, 'SEAT_QUEUE_FREE_GB');
   return {
-    nowMs, lanes, rows, runs, locks, openPrs, taps: await tapsOf(env, nowMs), gateLines, gateRead, gatePath, ci: ciOf(env),
+    nowMs, lanes, rows, runs, locks, openPrs, taps: await tapsOf(env, nowMs), gateLines, gateRead, gatePath, ci: opts.ci ?? ciOf(env),
     freeGB: free ? Number(free) : os.freemem() / 2 ** 30, audited, readySeen, isAlive: pidAlive,
   };
 }
 
-const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name> | stats [--since <200m|6h|2d|ISO time>] [--json]';
+const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name> | stats [--since <200m|6h|2d|ISO time>] [--json] | --watch [--interval S] [--max-ticks N]';
+
+export const WATCH_REPEAT_MIN = 60;
+export const WATCH_CI_EVERY_MIN = 5;
+// Not-checked lines that are true on every tick (the screen prints them too): a watch line for them would be noise, not news.
+const WATCH_KNOWN_GAPS = /^seat DMs not read|^(READY|merge) check not run: no land-/;
+
+/**
+ * One watch tick (pure). res is the screen result. sent maps "kind|key" to the time it was last printed. A key prints when it is new or when
+ * its last print is at least repeatMs old. A key that cleared and came back inside repeatMs does not print again. A not-checked line prints
+ * as "WATCH not-checked <text>" under the same rule, so a failed read never goes quiet. Returns { lines, sent }.
+ */
+export function watchTick(res, sent, nowMs, repeatMs) {
+  const next = {};
+  for (const [k, at] of Object.entries(sent)) if (nowMs - at < repeatMs) next[k] = at;
+  const lines = [];
+  const consider = (key, line) => {
+    if (key in next) return;
+    next[key] = nowMs;
+    lines.push(line);
+  };
+  for (const e of res.exceptions) consider(`${e.kind}|${e.key}`, `WATCH ${e.kind} ${e.key}: ${e.text}`);
+  for (const n of res.notChecked) if (!WATCH_KNOWN_GAPS.test(n)) consider(`not-checked|${n.slice(0, 80)}`, `WATCH not-checked ${n}`);
+  return { lines, sent: next };
+}
+
+/**
+ * The watch loop. load(tick, { readCi }) returns the screen input (it may throw); nowOf(tick) is the time of the tick; emit(line) prints.
+ * CI is read on the first tick and then once per WATCH_CI_EVERY_MIN: between reads the last CI result is carried. A load that throws is a
+ * "read failed" not-checked line, never silence.
+ */
+export async function watchLoop({ load, nowOf, emit, readState, writeState, intervalMs, maxTicks = null, onTick = () => {} }) {
+  let lastCi = null;
+  let lastCiAt = null;
+  for (let tick = 0; maxTicks === null || tick < maxTicks; tick++) {
+    const nowMs = nowOf(tick);
+    onTick(tick);
+    const readCi = lastCiAt === null || nowMs - lastCiAt >= WATCH_CI_EVERY_MIN * MIN;
+    let res;
+    try {
+      const input = await load(tick, { readCi });
+      if (readCi) { lastCi = input.ci ?? null; lastCiAt = nowMs; } else input.ci = lastCi;
+      res = exceptionsOf({ ...input, nowMs });
+    } catch (e) {
+      res = { exceptions: [], notChecked: [`read failed: ${String(e.message).split('\n')[0]}`] };
+    }
+    const before = readState();
+    const r = watchTick(res, before, nowMs, WATCH_REPEAT_MIN * MIN);
+    for (const l of r.lines) emit(l);
+    if (JSON.stringify(r.sent) !== JSON.stringify(before)) writeState(r.sent);
+    if (maxTicks === null || tick + 1 < maxTicks) await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
+async function watchRun(env, { intervalS, maxTicks }, emit) {
+  const dir = stateDir(env);
+  mkdirSync(dir, { recursive: true });
+  const intervalMs = intervalS * 1000;
+  const lock = path.join(dir, 'watch.lock');
+  let token;
+  try { token = lockTake(lock, 0, Math.max(120_000, 3 * intervalMs)); } catch (e) { return { code: 2, out: '', err: `seat-exceptions: ${String(e.message).split('\n')[0]} (another --watch runs)` }; }
+  const stop = () => { lockRelease(lock, token); process.exit(0); };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  const stateFile = path.join(dir, 'watch-state.json');
+  const startMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
+  const stepMin = Number(seam(env, 'SEAT_QUEUE_NOW_STEP_MIN')) || null;
+  const nowOf = (tick) => (stepMin ? startMs + tick * stepMin * MIN : Date.now());
+  try {
+    await watchLoop({
+      load: (tick, { readCi }) => loadInput(env, readCi ? {} : { ci: { state: 'ok', detail: 'carried' } }),
+      nowOf, emit, intervalMs, maxTicks,
+      onTick: () => { try { utimesSync(lock, new Date(), new Date()); } catch { /* the lock is ours; a touch that fails is not fatal */ } },
+      readState: () => readJson(stateFile)?.sent ?? {},
+      writeState: (sent) => writeJsonAtomic(stateFile, { sent }),
+    });
+  } finally { lockRelease(lock, token); process.off('SIGINT', stop); process.off('SIGTERM', stop); }
+  return { code: 0, out: '', err: '' };
+}
 
 /** stats [--since X] [--json]: read-only. Exit 0 counted, 2 usage, 3 not checked (no log, or no word in the window). */
 async function statsRun(args, env) {
@@ -502,14 +582,31 @@ async function statsRun(args, env) {
 }
 
 /** run(argv, env) -> { code, out, err }. */
-export async function run(argv, env = process.env) {
+export async function run(argv, env = process.env, emit = null) {
   const args = [...argv];
   let cmd = 'screen';
   let json = false;
   let name = null;
+  let watch = false;
+  let intervalS = null;
+  let maxTicks = null;
   if (args[0] && !args[0].startsWith('--')) cmd = args.shift();
   if (!['screen', 'resume', 'ack', 'stats'].includes(cmd)) return { code: 2, out: '', err: `unknown command "${cmd.slice(0, 20)}"\n${USAGE}` };
   if (cmd === 'stats') return statsRun(args, env);
+  if (cmd === 'screen') {
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '--watch') { watch = true; args.splice(i--, 1); } else if (args[i] === '--interval' && i + 1 < args.length) { intervalS = Number(args[i + 1]); args.splice(i--, 2); } else if (args[i] === '--max-ticks' && i + 1 < args.length) { maxTicks = Number(args[i + 1]); args.splice(i--, 2); }
+    }
+    if ((intervalS !== null || maxTicks !== null) && !watch) return { code: 2, out: '', err: `--interval and --max-ticks need --watch\n${USAGE}` };
+    if (watch && args.length) return { code: 2, out: '', err: `--watch takes only --interval and --max-ticks\n${USAGE}` };
+    if (watch) {
+      const minS = seamsOn(env) ? 0.01 : 5;
+      if (intervalS === null) intervalS = 60;
+      if (!Number.isFinite(intervalS) || intervalS < minS) return { code: 2, out: '', err: `bad --interval: seconds, at least ${minS}\n${USAGE}` };
+      if (maxTicks !== null && (!Number.isInteger(maxTicks) || maxTicks < 1)) return { code: 2, out: '', err: `bad --max-ticks: a whole number from 1\n${USAGE}` };
+      return watchRun(env, { intervalS, maxTicks }, emit ?? ((l) => process.stdout.write(`${l}\n`)));
+    }
+  }
   for (const a of args) {
     if (a === '--json' && cmd === 'screen') json = true;
     else if (cmd === 'ack' && !a.startsWith('--') && name === null) name = a;

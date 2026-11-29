@@ -663,3 +663,21 @@ test('Q48: a second --watch while watch.lock is fresh is refused (exit 2); a sta
   }
   assert.equal(spawnSync(process.execPath, [SCRIPT, '--interval', '5'], { encoding: 'utf8', env: w.env, windowsHide: true }).status, 2, '--interval needs --watch');
 });
+
+test('Q49: the watch reads CI on the first tick and then once per 5 minutes; between reads the last CI result is carried (a red CI stays seen, a carried ok stays ok)', async () => {
+  const { watchLoop, WATCH_CI_EVERY_MIN } = mod;
+  assert.equal(WATCH_CI_EVERY_MIN, 5);
+  const reads = [];
+  const seen = [];
+  let sent = {};
+  await watchLoop({
+    load: async (tick, { readCi }) => {
+      if (readCi) reads.push(tick * 2);
+      return { ...base(), ci: readCi ? { state: 'red', detail: `read at tick ${tick}` } : undefined };
+    },
+    nowOf: (tick) => NOW + tick * 2 * MIN, emit: (l) => seen.push(l), maxTicks: 6, intervalMs: 0,
+    readState: () => sent, writeState: (s) => { sent = s; },
+  });
+  assert.deepEqual(reads, [0, 6], 'minutes at which CI was read: tick 0, then the first tick 5 or more minutes later');
+  assert.equal(seen.filter((l) => /^WATCH ci-red /.test(l)).length, 1, 'a carried red CI is the same key: one line');
+});
