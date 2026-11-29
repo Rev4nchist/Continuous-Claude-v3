@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-type Row = { at: string; key: string; file: string; line: number | null; retryCount: number; head: string; branch: string; source: string };
+type Row = { at: string; key: string; file: string; line: number | null; retryCount: number; head: string; branch: string; source: string; failKind?: string; failMessage?: string; durationMs?: number };
 type Lib = {
   WINDOW_MS: number;
   isRunRetry: (ownRetry: unknown, runRetry: unknown) => boolean;
@@ -25,6 +25,8 @@ type Lib = {
   appendRow: (path: string, row: Row) => { ok: boolean; error?: string };
   printedLines: (o: { thisRun: Row[]; failing: Array<{ row: Row; count: number }>; warn: string | null; bad: number; path: string }) => string[];
   ledgerPath: (env: Record<string, string | undefined>) => string;
+  classifyFailure: (errors: ReadonlyArray<{ name?: string; message?: string }> | undefined) => { kind: string; message: string } | null;
+  MESSAGE_MAX: number;
 };
 
 const HOOKS = fileURLToPath(new URL('../..', import.meta.url));
@@ -109,6 +111,44 @@ describe('flake-ledger lib', () => {
     expect(lines[lines.length - 1]).toMatch(/^FLAKE LEDGER: 1 retry pass\(es\) this run, 1 at the limit/);
   });
 
+  // Seat ruling 2026-11-29 (Dave: "Yes, add the fields"): a row names the first failure, so a flake is no longer a row without a cause.
+  it('F17: classifyFailure names the kind of the first error (timeout, assertion, error) and cuts the message to 300 characters on one line', () => {
+    expect(lib.classifyFailure([{ name: 'Error', message: 'Test timed out in 30000ms.\nIf this is a long-running test, pass a timeout value' }])).toEqual({ kind: 'timeout', message: 'Test timed out in 30000ms. If this is a long-running test, pass a timeout value' });
+    expect(lib.classifyFailure([{ name: 'AssertionError', message: 'expected 1 to be greater than 1' }])?.kind).toBe('assertion');
+    expect(lib.classifyFailure([{ name: 'Error', message: 'git remote add up: already exists' }])?.kind).toBe('error');
+    expect(lib.classifyFailure([{ name: 'AssertionError', message: 'x'.repeat(900) }])?.message).toHaveLength(lib.MESSAGE_MAX);
+    expect(lib.MESSAGE_MAX).toBe(300);
+    // The FIRST error counts: a later error of the same test is not the cause.
+    expect(lib.classifyFailure([{ name: 'AssertionError', message: 'first' }, { name: 'Error', message: 'Test timed out in 5000ms.' }])).toEqual({ kind: 'assertion', message: 'first' });
+  });
+
+  it('F17b: no errors means no facts (a retry pass whose errors vitest did not report), never a throw', () => {
+    expect(lib.classifyFailure(undefined)).toBeNull();
+    expect(lib.classifyFailure([])).toBeNull();
+    expect(lib.classifyFailure([{}])).toEqual({ kind: 'error', message: '' });
+  });
+
+  it('F18: an old row without the new fields still counts as before, and its printed lines have no CAUSE line', () => {
+    const now = Date.now();
+    const old = row('src/a.test.ts > case', 1, now);
+    expect('failKind' in old).toBe(false);
+    const fresh = { ...old, at: new Date(now).toISOString() };
+    const failing = lib.verdict([fresh], [old, fresh], now);
+    expect(failing).toHaveLength(1);
+    const lines = lib.printedLines({ thisRun: [fresh], failing, warn: null, bad: 0, path: '/p' });
+    expect(lines.some((l) => l.startsWith('FLAKE LEDGER CAUSE'))).toBe(false);
+    expect(lines).toContain('FLAKE LEDGER FAIL src/a.test.ts:3 (2 in 7 days)');
+  });
+
+  it('F19: a retry pass with the new fields prints one CAUSE line (file:line, kind, duration) and never the message or the test name', () => {
+    const now = Date.now();
+    const r = { ...row(`src/a.test.ts > ${MARKER} case`, 0, now), file: 'src/a.test.ts', line: 12, failKind: 'timeout', failMessage: `Test timed out ${MARKER}`, durationMs: 42800 };
+    const lines = lib.printedLines({ thisRun: [r], failing: [], warn: null, bad: 0, path: '/p' });
+    expect(lines).toContain('FLAKE LEDGER CAUSE src/a.test.ts:12 kind=timeout duration=42.8 s');
+    expect(lines.join('\n')).not.toContain(MARKER);
+    expect(lines[lines.length - 1]).toMatch(/^FLAKE LEDGER: 1 retry pass\(es\) this run, 0 at the limit/);
+  });
+
   it('F15: only a retry of the run counts; a test that declares its own retry does not (CHR, RTR in decision-gate-app-repos-*)', () => {
     expect(lib.isRunRetry(2, 2)).toBe(true);
     expect(lib.isRunRetry({ count: 2 }, 2)).toBe(true);
@@ -175,6 +215,21 @@ describe('flake-ledger reporter, real vitest on the fixture (F2-F5, F8, F9, C1, 
     expect(r4.status, r4.out).toBe(1);
     expect(r4.rows.map((r) => r.key)).toEqual([`retry-once.fixture.mjs > ${MARKER} passes on try 2`]);
   }, 300_000);
+
+  it('F17 end to end: the row of a retry pass holds the first failure (kind, message, duration), the printed CAUSE line holds the kind and the duration only', () => {
+    const ledger = join(attemptDir(), 'cause.jsonl');
+    const r = runFixture(ledger);
+    expect(r.status, r.out).toBe(0);
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0].failKind).toBe('assertion');
+    expect(r.rows[0].failMessage).toMatch(/expected 1 to be greater than 1/);
+    expect(r.rows[0].failMessage!.length).toBeLessThanOrEqual(300);
+    expect(typeof r.rows[0].durationMs).toBe('number');
+    const cause = r.flakeLines.find((l) => l.startsWith('FLAKE LEDGER CAUSE'));
+    expect(cause, r.out).toMatch(/^FLAKE LEDGER CAUSE retry-once\.fixture\.mjs:\d+ kind=assertion duration=\d+(\.\d)? s$/);
+    expect(r.flakeLines.join('\n')).not.toContain('expected 1 to be greater');
+    expect(r.flakeLines.at(-1)).toMatch(/^FLAKE LEDGER: 1 retry pass/);
+  }, 120_000);
 
   it('F10 end to end: an unwritable ledger warns and leaves the result at pass', () => {
     const dirAsLedger = join(attemptDir(), 'ledger-dir');
