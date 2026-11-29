@@ -63,8 +63,10 @@ const builderLanes = (lanes) => lanes.filter((l) => l.owner_session_id && l.id !
 
 /** Open runs of runs.jsonl: START rows with no END of the same pid and head, inside the window. */
 function openRuns(runs, nowMs) {
-  const ends = new Set(runs.filter((r) => r.event === 'end').map((r) => `${r.pid}|${head8(r.head)}`));
-  return runs.filter((r) => r.event === 'start' && nowMs - r.ts <= RUN_WINDOW && !ends.has(`${r.pid}|${head8(r.head)}`));
+  // An END closes a START of the same pid and head only when it is not older than the START: a reused pid must not hide a later run.
+  const endsAt = new Map();
+  for (const r of runs) if (r.event === 'end') { const k = `${r.pid}|${head8(r.head)}`; endsAt.set(k, [...(endsAt.get(k) ?? []), r.ts]); }
+  return runs.filter((r) => r.event === 'start' && nowMs - r.ts <= RUN_WINDOW && !(endsAt.get(`${r.pid}|${head8(r.head)}`) ?? []).some((e) => e >= r.ts));
 }
 
 /** The pure screen. input: see the fields used below; every field is data, nothing is read from disk here. */
