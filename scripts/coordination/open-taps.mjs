@@ -37,13 +37,19 @@ const ageOf = (iso, now) => {
   const t = Date.parse(iso);
   return Number.isFinite(t) ? Math.max(0, Math.floor((now.getTime() - t) / 60_000)) : null;
 };
+const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isOffer = (o) => o && typeof o === 'object' && typeof o.step === 'string' && typeof o.key === 'string' && typeof o.head === 'string';
 
 /** 'ok' when the store file is absent (nothing was ever asked) or parses to an object; 'not checked' otherwise. */
 function storeState(file) {
   let text;
   try { text = readFileSync(file, 'utf8'); } catch (err) { return err.code === 'ENOENT' ? 'ok' : NOT_CHECKED; }
-  try { const v = JSON.parse(text); return v && typeof v === 'object' ? 'ok' : NOT_CHECKED; } catch { return NOT_CHECKED; }
+  try {
+    const v = JSON.parse(text);
+    if (!isPlain(v)) return NOT_CHECKED;
+    // offerList treats a section that is not a plain object as empty, so a bad section must not read as zero. A missing section is fine.
+    return ['offers', 'decisions', 'misses'].every((k) => v[k] === undefined || isPlain(v[k])) ? 'ok' : NOT_CHECKED;
+  } catch { return NOT_CHECKED; }
 }
 
 function openPrsRows(file) {
@@ -53,8 +59,10 @@ function openPrsRows(file) {
   } catch { return null; }
 }
 
-const prOfKey = (key) => { const m = /#(\d+)$/.exec(key); return m ? Number(m[1]) : null; };
-const branchOfKey = (key) => { const i = key.indexOf('@'); return i >= 0 ? key.slice(i + 1) : null; };
+// A key is `repo#pr` or `repo@branch` (decisionKey). The repo holds neither mark, so the first one decides; a branch name may end in #N.
+const markOf = (key) => key.search(/[@#]/);
+const prOfKey = (key) => { const i = markOf(key); const m = i >= 0 && key[i] === '#' ? /^(\d+)$/.exec(key.slice(i + 1)) : null; return m ? Number(m[1]) : null; };
+const branchOfKey = (key) => { const i = markOf(key); return i >= 0 && key[i] === '@' ? key.slice(i + 1) : null; };
 
 /** The session name of an offer: the worktree folder of its cwd, else the headRef of its PR row, else the PR number. */
 function sessionOf(offer, row) {
@@ -118,16 +126,19 @@ export function spendOf({ now = new Date(), ledgerPath = defaultLedgerPath(), co
     const deps = { now: () => now, ledgerPath };
     const cli = cliTodayOf(deps);
     const pr = todayOf(deps);
-    return { state: 'ok', date: cli.date, cliUsd: cli.total, prUsd: pr.total, capUsd: cliCapOf(config) };
+    // config null means the router config could not be read: the cap is then unknown, which is not the same as "no cap set".
+    const capState = isPlain(config) ? 'ok' : NOT_CHECKED;
+    return { state: 'ok', date: cli.date, cliUsd: cli.total, prUsd: pr.total, capState, capUsd: capState === 'ok' ? cliCapOf(config) : null };
   } catch { return { state: NOT_CHECKED }; }
 }
 
-function configOf() {
-  try { return JSON.parse(readFileSync(path.join(HERE, '..', '..', 'review-router.config.json'), 'utf8')); } catch { return {}; }
+/** The router config, or null when it cannot be read or parsed. */
+function configOf(file = path.join(HERE, '..', '..', 'review-router.config.json')) {
+  try { const v = JSON.parse(readFileSync(file, 'utf8')); return isPlain(v) ? v : null; } catch { return null; }
 }
 
-export function reportOf({ now = new Date(), openPrsFile, ledgerPath, config } = {}) {
-  return { taps: tapsOf({ now, openPrsFile }), spend: spendOf({ now, ledgerPath, config: config ?? configOf() }) };
+export function reportOf({ now = new Date(), openPrsFile, ledgerPath, config, configFile } = {}) {
+  return { taps: tapsOf({ now, openPrsFile }), spend: spendOf({ now, ledgerPath, config: config !== undefined ? config : configOf(configFile) }) };
 }
 
 export function renderText({ taps, spend }) {
@@ -146,7 +157,7 @@ export function renderText({ taps, spend }) {
   out.push(WORD_ONLY_LINE);
   if (spend.state !== 'ok') out.push('spend today: not checked (the paid ledger cannot be read)');
   else {
-    const cap = spend.capUsd === null ? 'no daily cap set' : `of ${usd(spend.capUsd)} cap`;
+    const cap = spend.capState === NOT_CHECKED ? 'cap not checked (review-router.config.json cannot be read)' : spend.capUsd === null ? 'no daily cap set' : `of ${usd(spend.capUsd)} cap`;
     out.push(`spend today (${spend.date}, America/Chicago): CLI ${usd(spend.cliUsd)} ${cap}; paid PR reviews ${usd(spend.prUsd)}`);
   }
   return out.join('\n');
@@ -171,7 +182,7 @@ export function jsonOf({ taps, spend }, now = new Date()) {
     offers: taps.offers.map((o) => ({ session: o.session, step: o.step, pr: o.pr, head7: o.head7, ageMin: o.ageMin, label: o.label, stale: o.stale })),
     unused: (taps.unused ?? []).map((u) => ({ pr: u.pr, step: u.step, label: u.label, ageMin: u.ageMin, headMatches: u.headMatches })),
     spend: spend.state === 'ok'
-      ? { state: 'ok', date: spend.date, cliUsd: spend.cliUsd, prUsd: spend.prUsd, capUsd: spend.capUsd }
+      ? { state: 'ok', date: spend.date, cliUsd: spend.cliUsd, prUsd: spend.prUsd, capState: spend.capState, capUsd: spend.capUsd }
       : { state: NOT_CHECKED },
     wordOnly: WORD_ONLY_LINE,
   };
