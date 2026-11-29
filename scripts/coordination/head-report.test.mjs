@@ -508,6 +508,7 @@ test('F9: with no fork/main ref the base-bound checks do not run and STAT is unk
   repo.breakRemote();
   const r = e.run(['--body', e.body], { lane: 're-demo' });
   assert.equal(r.status, 1, r.all);
+  assert.match(r.stdout, /^ {2}go NOT RUN/m, 'the go check does not run against a missing base');
   assert.match(r.stdout, /^STAT unknown/m, 'no false count of 0 files');
   assert.ok(!/^FILES .*0 outside/m.test(r.stdout), 'no false claim of 0 outside files');
   assert.ok(!/program check/.test(r.logText), `program.mjs must not run against a missing base: ${r.logText}`);
