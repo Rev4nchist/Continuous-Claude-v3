@@ -379,3 +379,13 @@ test('Q32: a tap store in the "not checked" state is "open taps not checked" and
   const ok = exceptionsOf(base({ taps: { store: 'ok', prs: 'ok', offers: [], unused: [] } }));
   assert.ok(!ok.notChecked.some((l) => /open taps/.test(l)) && renderText(ok).split('\n')[0].includes('0 tap(s)'));
 });
+
+test('Q33: a tap on a branch before a PR exists (no pr, session = the branch or its worktree) counts for the builder that holds that branch, and for no other', () => {
+  const lanes = [...base().lanes, { id: 'card-b', owner_session_id: '99999999-0000-4000-8000-000000000003', owner_name: 'Other builder', state: 'active', note: 'x', updated_at: iso(ago(2)), branch: 'coord/card-b' }];
+  const mk = (session) => snapshotOf(base({ lanes, taps: { offers: [{ session, step: 'open', pr: null, head7: 'aaaaaaa', ageMin: 2 }], unused: [] } })).builders;
+  const byBranch = mk('coord/card-a');
+  assert.deepEqual(byBranch.map((b) => [b.lane, b.taps]), [['card-a', 1], ['card-b', 0]]);
+  const byTree = mk('card-a');
+  assert.deepEqual(byTree.map((b) => [b.lane, b.taps]), [['card-a', 1], ['card-b', 0]], 'a worktree folder named for the card');
+  assert.deepEqual(mk('somebody-else').map((b) => b.taps), [0, 0]);
+});
