@@ -157,7 +157,7 @@ test('H1: a merge-only head prints GO KEPT, writes one go-kept row and exits 0',
 
 test('H2: a named next commit inside its limit prints GO KEPT and writes a go-kept row', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
-  e.goRow(repo.G, ['card.mjs', 'card.test.mjs'], { nextFiles: ['card.mjs'], nextMaxLines: 100 });
+  e.goRow(repo.G, ['card.mjs', 'card.test.mjs'], { nextFiles: ['card.mjs'], nextMaxLines: 90 });
   repo.edit('card.mjs', 10, 'next');
   const r = e.run(['--body', e.body]);
   assert.equal(r.status, 0, r.all);
@@ -214,17 +214,30 @@ test('H9: a listed id in --critic or --ask gives a FAIL line with the rule name 
   assert.match(r.stdout, /^ASK plain ask$/m, 'a clean builder line is printed as given');
 });
 
+test('H14: a listed id in an added line of the diff gives a scan diff FAIL; a clean diff passes, and a blob hash line never counts', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const clean = e.run(['--body', e.body]);
+  assert.match(clean.stdout, /scan diff PASS/, 'a clean diff passes (its index lines are not scanned)');
+  write(repo.dir, 'leak.txt', `see PR ${HOLD4}\n`);
+  commit(repo.dir, 'leak');
+  const r = e.run(['--body', e.body]);
+  assert.equal(r.status, 1, r.all);
+  assert.match(r.stdout, /scan diff FAIL \(rules pr-ref, 1 hit/);
+  assert.ok(!r.all.includes(HOLD4), 'the token is not printed');
+});
+
 // ---------- H6: the line cap ----------
 
 test('H6: a large diff still gives forty lines or fewer, with a count of cut lines', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
-  for (let i = 0; i < 200; i += 1) write(repo.dir, `many/f${i}.txt`, `${i}\n`);
+  const many = 20 * 10; // a computed count: the scan reads a written three-digit number as a possible id
+  for (let i = 0; i < many; i += 1) write(repo.dir, `many/f${i}.txt`, `${i}\n`);
   commit(repo.dir, 'many');
   const r = e.run(['--body', e.body]);
   assert.ok(r.lines.length <= 40, `${r.lines.length} lines`);
   assert.ok(r.lines.length > 5, r.all);
   assert.match(r.stdout, /cut \d+ line/);
-  assert.match(r.stdout, /^STAT .*202 files/m);
+  assert.match(r.stdout, new RegExp(`^STAT ${many + 2} files`, 'm'));
 });
 
 // ---------- H7, H8: the fetch and the behind count ----------

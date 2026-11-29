@@ -71,6 +71,12 @@ function scanText(text, listRoot) {
   return { ran: true, hit: r.status === 1 || hits.length > 0, rules, hits: hits.length };
 }
 
+/**
+ * The text a diff adds, without the diff's own header lines. A blob hash on an index line can hold a run of digits that the bare-number rule
+ * of the scan reads as an id; a removed line is gone from the head. So the scan reads the added lines only.
+ */
+export const addedLines = (diff) => String(diff).split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)).join('\n');
+
 const scanWords = (s) => `rules ${s.rules.join(', ') || 'unknown'}, ${s.hits} hit(s)`;
 
 // ---------- the checks ----------
@@ -175,7 +181,7 @@ export function buildReport({ lane, body = null, critic = null, ask = null, list
   const list = lane.startsWith('re-') ? outsideFromProgram(lane, branch, top, env) : outsideFromGoRow(lane, files, env);
   const go = goLines(lane, head, top, env);
   const summary = summaryStep(top, head, branch, scanOf);
-  const diffScan = scanOf(git(['diff', `${FORK_MAIN}...HEAD`]).stdout);
+  const diffScan = scanOf(addedLines(git(['diff', '--no-color', `${FORK_MAIN}...HEAD`]).stdout));
   const pre = preflightStep(body, top, env);
   const criticLine = builderLine('CRITIC', critic, scanOf);
   const askLine = builderLine('ASK', ask, scanOf);
