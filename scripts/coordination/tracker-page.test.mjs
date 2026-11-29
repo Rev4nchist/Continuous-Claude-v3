@@ -57,6 +57,12 @@ describe('buildCards', () => {
     assert.deepEqual(cards.map((c) => c.heading), ['c', 'b', 'a']);
   });
 
+  it('C6 a lane on track reminders is left out: its long instruction title is not a card', () => {
+    // Breaks when a reminder lane (a timed nudge with an instruction title and a session handle) becomes a card (seat finding at the first publish).
+    const lanes = [lane({ id: 'one-a', title: 'kept', track: 'x' }), lane({ id: 'one-r', title: 'Reminder: park the lane of session #12345678 and ...', track: 'reminders' })];
+    assert.deepEqual(buildCards(lanes, new Map(), RULES).map((c) => c.heading), ['kept']);
+  });
+
   it('C4 the project comes by the two passes: id regex or id list first, then the track, else No project', () => {
     // Breaks when the track pass runs first, or a lane with no rule gets a rule project.
     const lanes = [lane({ id: 'one-a', title: 'by regex' }), lane({ id: 'special-lane', title: 'by list', track: 'zzz' }), lane({ id: 'z-1', title: 'by track', track: 'trk-two' }), lane({ id: 'z-2', title: 'none', track: 'zzz' })];
