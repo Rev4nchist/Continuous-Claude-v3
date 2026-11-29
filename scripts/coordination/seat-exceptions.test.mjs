@@ -339,3 +339,25 @@ test('Q28: ciFrom never reports ok when the combined-status read failed; ok, red
   // red wins over a failed status read: a failing run is known whatever the status read did
   assert.equal(ciFrom({ ...good, runs: [['a', 'completed', 'failure'], ['b', 'completed', 'success']], statusOk: false, status: '' }).state, 'red');
 });
+
+test('Q29: a GATE log that was not read makes the seat-word check "not checked" and the read line says "GATE log not read", never "0 GATE line(s)"', () => {
+  const word = { timeMs: ago(30), kind: 'GO', to: 'COORD_STANDARD', head: '-', askMs: null };
+  const old = base({ gateLines: [word] });
+  old.lanes = old.lanes.map((l) => (l.id === 'card-a' ? { ...l, owner_name: 'Coord standard', updated_at: iso(ago(60)) } : l));
+  assert.deepEqual(kindsOf(old), ['seat-word-no-event'], 'the check fires when the log was read');
+  const r = exceptionsOf({ ...old, gateLines: [], gateRead: false });
+  assert.deepEqual(r.exceptions, []);
+  assert.ok(r.notChecked.some((l) => /GATE log not checked/.test(l)), r.notChecked.join('\n'));
+  const first = renderText(r).split('\n')[0];
+  assert.ok(first.includes('GATE log not read') && !first.includes('0 GATE line(s)'), first);
+});
+
+test('Q30: the CLI with an absent or unreadable GATE log exits 0 and prints "not checked: GATE log not checked"', () => {
+  const w = world();
+  for (const gate of [path.join(w.dir, 'absent-gate.md'), w.dir]) {
+    const r = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', env: { ...w.env, SEAT_QUEUE_GATE_LOG: gate }, windowsHide: true });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /not checked: GATE log not checked/);
+    assert.match(r.stdout.split('\n')[0], /GATE log not read/);
+  }
+});
