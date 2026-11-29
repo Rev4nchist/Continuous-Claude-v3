@@ -299,3 +299,166 @@ test('Q24: --json writes snapshot.json in the state folder with the read counts 
   assert.match(res.stdout, /card-a/);
   assert.deepEqual([listing(w.facts), listing(w.locks), listing(w.other)], before, 'no write outside the state folder');
 });
+
+// Part 2a (card coord-seat-queue): a failed read must print "not checked", never a clean count.
+test('Q26: an unread open-PR list is "not checked" and the read line says "open PRs not read", never "0 open PR(s)"', () => {
+  for (const bad of [null, {}, []]) {
+    const r = exceptionsOf(base({ openPrs: bad }));
+    assert.deepEqual(r.exceptions, []);
+    assert.ok(r.notChecked.some((l) => /open PRs not checked/.test(l)), JSON.stringify(bad) + r.notChecked.join('\n'));
+    const first = renderText(r).split('\n')[0];
+    assert.ok(first.includes('open PRs not read') && !first.includes('0 open PR(s)'), first);
+  }
+});
+
+test('Q27: the CLI with a corrupt or a missing open-prs.json exits 0 and prints "not checked: open PRs not checked", not a clean count', () => {
+  const corrupt = world();
+  writeFileSync(corrupt.env.SEAT_QUEUE_OPEN_PRS, '{ not json');
+  const missing = world();
+  writeFileSync(missing.env.SEAT_QUEUE_OPEN_PRS + '.gone', '');
+  const env = { ...missing.env, SEAT_QUEUE_OPEN_PRS: path.join(missing.dir, 'absent-open-prs.json') };
+  for (const r of [cli(corrupt), spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', env, windowsHide: true })]) {
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /not checked: open PRs not checked/);
+    assert.match(r.stdout.split('\n')[0], /open PRs not read/);
+  }
+});
+
+test('Q28: ciFrom never reports ok when the combined-status read failed; ok, red and short keep their old verdicts', () => {
+  const { ciFrom } = mod;
+  const head = 'c'.repeat(40);
+  const runs = [['a', 'completed', 'success'], ['b', 'completed', 'skipped']];
+  const good = { head, total: '2', runs, status: 'success', statusOk: true };
+  assert.equal(ciFrom(good).state, 'ok');
+  const failed = ciFrom({ ...good, statusOk: false, status: '' });
+  assert.equal(failed.state, 'not-checked');
+  assert.match(failed.detail, /combined status/);
+  assert.equal(ciFrom({ ...good, status: 'failure' }).state, 'red');
+  assert.equal(ciFrom({ ...good, runs: [['a', 'completed', 'failure']] }).state, 'short');
+  assert.equal(ciFrom({ ...good, runs: [['a', 'completed', 'failure'], ['b', 'completed', 'success']] }).state, 'red');
+  // red wins over a failed status read: a failing run is known whatever the status read did
+  assert.equal(ciFrom({ ...good, runs: [['a', 'completed', 'failure'], ['b', 'completed', 'success']], statusOk: false, status: '' }).state, 'red');
+});
+
+test('Q29: a GATE log that was not read makes the seat-word check "not checked" and the read line says "GATE log not read", never "0 GATE line(s)"', () => {
+  const word = { timeMs: ago(30), kind: 'GO', to: 'COORD_STANDARD', head: '-', askMs: null };
+  const old = base({ gateLines: [word] });
+  old.lanes = old.lanes.map((l) => (l.id === 'card-a' ? { ...l, owner_name: 'Coord standard', updated_at: iso(ago(60)) } : l));
+  assert.deepEqual(kindsOf(old), ['seat-word-no-event'], 'the check fires when the log was read');
+  const r = exceptionsOf({ ...old, gateLines: [], gateRead: false });
+  assert.deepEqual(r.exceptions, []);
+  assert.ok(r.notChecked.some((l) => /GATE log not checked/.test(l)), r.notChecked.join('\n'));
+  const first = renderText(r).split('\n')[0];
+  assert.ok(first.includes('GATE log not read') && !first.includes('0 GATE line(s)'), first);
+});
+
+test('Q30: the CLI with an absent or unreadable GATE log exits 0 and prints "not checked: GATE log not checked"', () => {
+  const w = world();
+  for (const gate of [path.join(w.dir, 'absent-gate.md'), w.dir]) {
+    const r = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', env: { ...w.env, SEAT_QUEUE_GATE_LOG: gate }, windowsHide: true });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /not checked: GATE log not checked/);
+    assert.match(r.stdout.split('\n')[0], /GATE log not read/);
+  }
+});
+
+test('Q31: an END that is older than a START of the same pid and head does not close it (a reused pid); a later END does', () => {
+  const key = { pid: 111, head: 'aaaaaaaa' };
+  const oldEnd = { ts: ago(120), event: 'end', ...key };
+  const start = { ts: ago(STALL_MIN.startNoEnd + 5), event: 'start', ...key };
+  assert.equal(only(base({ runs: [oldEnd, start] }), 'start-no-end').key, '111:aaaaaaaa');
+  assert.deepEqual(kindsOf(base({ runs: [start, { ts: ago(2), event: 'end', ...key }] })), []);
+  assert.deepEqual(kindsOf(base({ runs: [{ ts: start.ts, event: 'end', ...key }, start] })), [], 'an END at the same time closes it');
+});
+
+test('Q32: a tap store in the "not checked" state is "open taps not checked" and "taps not read", never "0 tap(s)"', () => {
+  const r = exceptionsOf(base({ taps: { store: 'not checked', prs: 'ok', offers: [], unused: [] } }));
+  assert.deepEqual(r.exceptions, []);
+  assert.ok(r.notChecked.some((l) => /open taps not checked/.test(l)), r.notChecked.join('\n'));
+  assert.ok(renderText(r).split('\n')[0].includes('taps not read'));
+  const ok = exceptionsOf(base({ taps: { store: 'ok', prs: 'ok', offers: [], unused: [] } }));
+  assert.ok(!ok.notChecked.some((l) => /open taps/.test(l)) && renderText(ok).split('\n')[0].includes('0 tap(s)'));
+});
+
+test('Q33: a tap on a branch before a PR exists (no pr, session = the branch or its worktree) counts for the builder that holds that branch, and for no other', () => {
+  const lanes = [...base().lanes, { id: 'card-b', owner_session_id: '99999999-0000-4000-8000-000000000003', owner_name: 'Other builder', state: 'active', note: 'x', updated_at: iso(ago(2)), branch: 'coord/card-b' }];
+  const mk = (session) => snapshotOf(base({ lanes, taps: { offers: [{ session, step: 'open', pr: null, head7: 'aaaaaaa', ageMin: 2 }], unused: [] } })).builders;
+  const byBranch = mk('coord/card-a');
+  assert.deepEqual(byBranch.map((b) => [b.lane, b.taps]), [['card-a', 1], ['card-b', 0]]);
+  const byTree = mk('card-a');
+  assert.deepEqual(byTree.map((b) => [b.lane, b.taps]), [['card-a', 1], ['card-b', 0]], 'a worktree folder named for the card');
+  assert.deepEqual(mk('somebody-else').map((b) => b.taps), [0, 0]);
+});
+
+test('Q34: gate.lock and a .lock file with no kind or no pid are no run record; a real record (kind and pid) is one lock', () => {
+  const w = world();
+  writeFileSync(path.join(w.locks, 'gate.lock'), JSON.stringify({ pid: 4242, pidStart: 1, nonce: 'n' }));
+  writeFileSync(path.join(w.locks, 'junk.lock'), JSON.stringify({ pid: 4243 }));
+  writeFileSync(path.join(w.locks, 'junk2.lock'), JSON.stringify({ kind: 'pre-pr' }));
+  assert.match(cli(w).stdout.split('\n')[0], /, 0 lock\(s\),/);
+  writeFileSync(path.join(w.locks, 'real.lock'), JSON.stringify({ kind: 'pre-pr', pid: 4244, head: 'aaaaaaaa' }));
+  assert.match(cli(w).stdout.split('\n')[0], /, 1 lock\(s\),/);
+});
+
+test('Q35: six acks at the same time all reach audited.json (the read-modify-write is serialized), and no lock file is left', async () => {
+  const mkRow = (i) => ({ name: `${i}-head-report-${String(i).repeat(8)}-1-x.json`, row: { kind: 'head-report', lane: 'card-a', head: H40, result: 'PASS', facts: {}, writer: 'x', at: iso(ago(20 + i)) } });
+  const rows = [1, 2, 3, 4, 5, 6].map(mkRow);
+  const w = world({ input: { rows } });
+  const { spawn } = await import('node:child_process');
+  const errs = [];
+  const runAck = (name) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [SCRIPT, 'ack', name], { env: w.env, windowsHide: true });
+    let err = ""; c.stderr.on("data", (d) => { err += d; }); c.on("close", (code) => { errs.push(err); resolve(code); });
+  });
+  const codes = await Promise.all(rows.map((r) => runAck(r.name)));
+  assert.deepEqual(codes, [0, 0, 0, 0, 0, 0], errs.join("|"));
+  const names = JSON.parse(readFileSync(path.join(w.view, 'audited.json'), 'utf8')).names;
+  assert.deepEqual(names, rows.map((r) => r.name).sort());
+  assert.ok(!readdirSync(w.view).some((f) => f.endsWith('.lock') || f.endsWith('.tmp')), readdirSync(w.view).join('|'));
+});
+
+test('Q36: a seat word to the builder that is newer than its note clears note-waits-on-seat; an older word, a word to another builder and an unread GATE log do not', () => {
+  const lanes = base().lanes.map((l) => (l.id === 'card-a' ? { ...l, owner_name: 'Coord standard', note: 'WAITS ON: seat land word. NEXT: land.', updated_at: iso(ago(40)) } : l));
+  const word = (to, min, kind = 'LAND-WORD') => ({ timeMs: ago(min), kind, to, head: '-', askMs: null });
+  only(base({ lanes }), 'note-waits-on-seat');
+  assert.deepEqual(kindsOf(base({ lanes, gateLines: [word('COORD_STANDARD', 5)] })), [], 'a seat word 5 min ago, note 40 min ago');
+  assert.deepEqual(kindsOf(base({ lanes, gateLines: [word('COORD_STANDARD', 20)] })), ['seat-word-no-event'], 'the wait is answered; the builder is now the silent one');
+  only(base({ lanes, gateLines: [word('COORD_STANDARD', 50)] }), 'note-waits-on-seat');
+  only(base({ lanes, gateLines: [word('AGENTIC_OS_BUILDER', 20)] }), 'note-waits-on-seat');
+  only(base({ lanes, gateLines: [word('COORD_STANDARD', 20)], gateRead: false }), 'note-waits-on-seat');
+  only(base({ lanes, gateLines: [{ ...word('COORD_STANDARD', 20), kind: 'NOTE' }] }), 'note-waits-on-seat');
+});
+
+test('Q37: a green main CI prints one "checked: main CI ok" line with the sha, so silence never means unknown; a red or unread CI prints no ok line', () => {
+  const ok = renderText(exceptionsOf(base({ ci: { state: 'ok', detail: '3 check run(s) on abcdef12, none failing' } })));
+  assert.equal(ok.split('\n').filter((l) => /^checked: main CI ok/.test(l)).length, 1, ok);
+  assert.match(ok, /checked: main CI ok: 3 check run\(s\) on abcdef12/);
+  for (const ci of [{ state: 'red', detail: 'x on abcdef12' }, { state: 'short', detail: 'y' }, { state: 'not-checked', detail: 'z' }, null]) {
+    assert.ok(!/checked: main CI ok/.test(renderText(exceptionsOf(base({ ci })))), JSON.stringify(ci));
+  }
+});
+
+test('Q38: gate.lock is no run record even when it carries a kind and a pid', () => {
+  const w = world();
+  writeFileSync(path.join(w.locks, 'gate.lock'), JSON.stringify({ kind: 'pre-pr', pid: 4242, head: 'aaaaaaaa' }));
+  assert.match(cli(w).stdout.split('\n')[0], /, 0 lock\(s\),/);
+});
+
+test('Q39: ack waits for a fresh audited.lock and gives up with exit 2 and no write; a stale audited.lock is removed and the ack goes through', async () => {
+  const { utimesSync } = await import('node:fs');
+  const rows = [{ name: '1-head-report-11111111-1-x.json', row: { kind: 'head-report', lane: 'card-a', head: H40, result: 'PASS', facts: {}, writer: 'x', at: iso(ago(20)) } }];
+  const w = world({ input: { rows } });
+  const env = { ...w.env, SEAT_QUEUE_ACK_WAIT_MS: '300' };
+  const lock = path.join(w.view, 'audited.lock');
+  writeFileSync(lock, '1');
+  const blocked = spawnSync(process.execPath, [SCRIPT, 'ack', rows[0].name], { encoding: 'utf8', env, windowsHide: true });
+  assert.equal(blocked.status, 2, blocked.stdout + blocked.stderr);
+  assert.match(blocked.stderr, /locked/);
+  assert.ok(!existsSync(path.join(w.view, 'audited.json')), 'no write while the lock is held');
+  const old = new Date(Date.now() - 120_000);
+  utimesSync(lock, old, old);
+  const freed = spawnSync(process.execPath, [SCRIPT, 'ack', rows[0].name], { encoding: 'utf8', env, windowsHide: true });
+  assert.equal(freed.status, 0, freed.stdout + freed.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(w.view, 'audited.json'), 'utf8')).names, [rows[0].name]);
+  assert.ok(!existsSync(lock));
+});

@@ -378,6 +378,7 @@ jobs:
           scripts/coordination/v710-check.test.mjs
           scripts/coordination/tap-table.test.mjs
           scripts/coordination/land-word.test.mjs
+          scripts/coordination/post-land.test.mjs
           scripts/coordination/seat-exceptions.test.mjs
           scripts/coordination/run-probes.test.mjs
           scripts/coordination/coord-drill-2/abort.test.mjs
@@ -386,6 +387,7 @@ jobs:
           scripts/coordination/coord-drill-2/metrics.test.mjs
           scripts/coordination/coord-drill-2/scenarios.test.mjs
           scripts/coordination/lib/heartbeat.test.mjs
+          scripts/coordination/tracker-page.test.mjs
       # The privacy test of the --counts mode of failure-audit and ask-rate (card coord-seat-counts). The other tests of that folder run in no gate yet.
       - name: self-improvement tests (counts-mode, append-digest, ask-rate, failure-audit, triage assemble)
         if: ${{ !cancelled() }}

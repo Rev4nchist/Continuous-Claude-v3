@@ -189,8 +189,10 @@ const COORDINATION_TESTS = [
   'v710-check',
   'tap-table',
   'land-word',
+  'post-land',
   'seat-exceptions',
   'run-probes',
+  'tracker-page',
 ];
 const COORDINATION_DB_TESTS = [
   'render-board',
