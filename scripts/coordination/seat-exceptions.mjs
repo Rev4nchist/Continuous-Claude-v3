@@ -259,12 +259,13 @@ function writeJsonAtomic(file, data) {
   // On Windows a rename onto a file that another process has open for reading fails with EPERM, EBUSY or EACCES: retry for 2 s.
   for (let i = 0; ; i++) {
     try { renameSync(tmp, file); return; } catch (e) {
-      if (i >= 100 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) { rmSync(tmp, { force: true }); throw e; }
+      if (i >= RENAME_TRIES || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) { rmSync(tmp, { force: true }); throw e; }
       sleepMs(20);
     }
   }
 }
 
+const RENAME_TRIES = 5 * 20; // 20 ms apart: about 2 s
 const ACK_LOCK_WAIT_MS = 10_000;
 const ACK_LOCK_STALE_MS = 30_000;
 const sleepMs = (n) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
