@@ -50,9 +50,15 @@ test.beforeAll(() => {
   pageFile = files.out;
 });
 
+// Dave's decision (2026-11-29): every fold starts closed. A closed fold hides its cards, so a check on card text opens them first (page-side only).
+async function openAllFolds(page: import('@playwright/test').Page) {
+  await page.evaluate(() => document.querySelectorAll('details').forEach((d) => ((d as HTMLDetailsElement).open = true)));
+}
+
 test('L1 no sideways scroll: a very long word in a title and in a line wraps', async ({ page }, testInfo) => {
   // Breaks when the body loses overflow-wrap, or a card gets a fixed width wider than the phone.
   await page.goto(`file:///${pageFile.replace(/\\/g, '/')}`);
+  await openAllFolds(page);
   const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth, body: document.body.scrollWidth }));
   expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
   expect(widths.body).toBeLessThanOrEqual(widths.inner);
@@ -74,6 +80,7 @@ test('L2 the Draft label, the as-of time and the project folds are on the page',
 test('L3 a stored line shows, a kept card shows no line, a card with no line says so', async ({ page }) => {
   // Breaks when the three card kinds read the same, or a keep row prints "No plain line yet".
   await page.goto(`file:///${pageFile.replace(/\\/g, '/')}`);
+  await openAllFolds(page);
   await expect(page.getByText('Shows the short title lane in a plain sentence of a few words.')).toBeVisible();
   const kept = page.locator('.card', { hasText: 'Keeps its title' });
   await expect(kept).toBeVisible();
@@ -93,12 +100,19 @@ test('L5 a fold closes and opens by keyboard, with no script', async ({ page }) 
   // Breaks when the fold becomes a div that needs a script, or loses its focus ring target.
   await page.goto(`file:///${pageFile.replace(/\\/g, '/')}`);
   const first = page.locator('details').first();
-  await expect(first).toHaveAttribute('open', '');
+  await expect(first).not.toHaveAttribute('open', '');
   await first.locator('summary').focus();
   await page.keyboard.press('Enter');
-  await expect(first).not.toHaveAttribute('open', '');
-  await page.keyboard.press('Enter');
   await expect(first).toHaveAttribute('open', '');
+  await page.keyboard.press('Enter');
+  await expect(first).not.toHaveAttribute('open', '');
+});
+
+test('L7 every fold starts closed and no card shows until a fold opens', async ({ page }) => {
+  // Breaks when a fold gets the open attribute again: the phone page would be 129 cards long on first view.
+  await page.goto(`file:///${pageFile.replace(/\\/g, '/')}`);
+  expect(await page.locator('details[open]').count()).toBe(0);
+  expect(await page.locator('.card:visible').count()).toBe(0);
 });
 
 test('L6 the page runs no script and makes no request', async ({ page }) => {

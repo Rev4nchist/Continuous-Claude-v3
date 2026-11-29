@@ -112,6 +112,14 @@ describe('renderPage', () => {
     assert.match(html, /Project One[^<]*<[^>]*>[^<]*1 card/);
   });
 
+  it('R6 every project fold starts closed (Dave, 2026-11-29)', () => {
+    // Breaks when a details tag carries the open attribute: the phone page opens as one long list.
+    const c = buildCards([lane({ id: 'one-a', title: 't1' }), lane({ id: 'z-9', title: 'n', track: 'zzz' })], new Map(), RULES);
+    const html = renderPage({ cards: c, asOf: 'x' });
+    assert.equal((html.match(/<details/g) || []).length, 2);
+    assert.equal(/<details[^>]*\bopen\b/.test(html), false);
+  });
+
   it('R5 an empty list still renders a page that says so', () => {
     // Breaks when no cards gives a blank page that looks like success.
     assert.match(renderPage({ cards: [], asOf: 'x' }), /No open lanes/);
