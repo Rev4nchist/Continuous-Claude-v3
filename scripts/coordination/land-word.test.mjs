@@ -1,0 +1,252 @@
+// Tests for land-word.mjs (card coord-seat-land-tail, part 1: precheck, word, go).
+// Every row uses a stubbed gh (an injected function), a temp seat-facts store, a temp land lock path and a stubbed child runner.
+// Run: node --test scripts/coordination/land-word.test.mjs
+import { afterEach, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { landWord } from './land-word.mjs';
+import { readRows, writeRow } from './seat-facts.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = 'Rev4nchist/Continuous-Claude-v3';
+const GO_HEAD = 'a'.repeat(40);
+const OTHER_HEAD = 'b'.repeat(40);
+const LANE = 'coord-test-lane';
+const dirs = [];
+afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop(), { recursive: true, force: true }); });
+
+/** A fixture: temp store, lock path, flags file, a gh stub fed by `world`, and a child runner that records every call. */
+function fixture(world = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'land-word-'));
+  dirs.push(dir);
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: path.join(dir, 'rows'), LAND_WORD_ALLOW_ENV: '1', LAND_WORD_LOCK: path.join(dir, 'land.lock'), LAND_WORD_FLAGS: path.join(dir, 'seat-flags.json') };
+  const w = {
+    pull: { state: 'open', merged: false, mergeable_state: 'clean', head: { sha: GO_HEAD } },
+    runs: [{ name: 'ccv3-checks', status: 'completed', conclusion: 'success' }],
+    status: { state: 'success', total_count: 1 },
+    tap: 0,
+    ...world,
+  };
+  const calls = { gh: [], run: [], texts: [] };
+  const gh = (endpoint) => {
+    calls.gh.push(endpoint);
+    if (/\/pulls\/\d+$/.test(endpoint)) return w.pull;
+    const m = /\/check-runs\?per_page=(\d+)&page=(\d+)$/.exec(endpoint);
+    if (m) { const per = Number(m[1]); const page = Number(m[2]); return { total_count: w.runs.length, check_runs: w.runs.slice((page - 1) * per, page * per) }; }
+    if (/\/status$/.test(endpoint)) return w.status;
+    throw new Error(`unexpected gh call ${endpoint}`);
+  };
+  const run = (file, args) => {
+    calls.run.push({ file: path.basename(file), args });
+    if (/land-decision/.test(file)) return { status: w.tap, stdout: w.tap === 0 ? 'LAND TAP OK' : 'no land tap for this head', stderr: '' };
+    if (/send-word/.test(file)) {
+      const f = args[args.indexOf('--file') + 1];
+      calls.texts.push(fs.readFileSync(f, 'utf8'));
+      return { status: 0, stdout: 'sent', stderr: '' };
+    }
+    throw new Error(`unexpected child ${file}`);
+  };
+  const go = (head = GO_HEAD, lane = LANE) => writeRow({ kind: 'go', lane, head, files: ['a.mjs'], result: 'PASS', facts: {}, writer: 'seat' }, { env });
+  return { dir, env, w, calls, deps: { gh, run, env, now: () => new Date('2026-11-28T20:00:00Z') }, go };
+}
+
+const text = (r) => r.lines.join('\n');
+
+describe('precheck', () => {
+  test('L1 PASS on a clean open PR at the GO head, and a land-precheck row is written', () => {
+    const f = fixture(); f.go();
+    const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(r.lines[0], /^PASS precheck PR 807/);
+    const rows = readRows({ kind: 'land-precheck', lane: LANE }, { env: f.env });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].row.result, 'PASS');
+    assert.equal(rows[0].row.head, GO_HEAD);
+  });
+
+  test('L2 FAIL when the head is not a GO head (no go row for it)', () => {
+    const f = fixture(); f.go(OTHER_HEAD);
+    const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /head .* is not a GO head/);
+    assert.equal(readRows({ kind: 'land-precheck' }, { env: f.env })[0].row.result, 'FAIL');
+  });
+
+  test('L2b a go-kept head counts as the GO head', () => {
+    const f = fixture();
+    writeRow({ kind: 'go-kept', lane: LANE, head: GO_HEAD, files: [], result: 'PASS', facts: { anchor: 'x' }, writer: 't' }, { env: f.env });
+    const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+  });
+
+  test('L3 FAIL when mergeable_state is not clean', () => {
+    const f = fixture({ pull: { state: 'open', merged: false, mergeable_state: 'behind', head: { sha: GO_HEAD } } }); f.go();
+    const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /mergeable_state is behind, not clean/);
+  });
+
+  test('L4 FAIL on a failed check-run on page two of 101 check-runs', () => {
+    const runs = Array.from({ length: 100 }, (_, i) => ({ name: `ok-${i}`, status: 'completed', conclusion: 'success' }));
+    runs.push({ name: 'late-failure', status: 'completed', conclusion: 'failure' });
+    const f = fixture({ runs }); f.go();
+    const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /late-failure/);
+    assert.ok(f.calls.gh.some((e) => /page=2$/.test(e)), 'page two was read');
+    assert.ok(f.calls.gh.some((e) => /per_page=100&/.test(e)), 'per_page is the most, 100');
+  });
+
+  test('L4b skipped and success check-runs both pass; a run still in progress fails', () => {
+    const f = fixture({ runs: [{ name: 'a', status: 'completed', conclusion: 'success' }, { name: 'b', status: 'completed', conclusion: 'skipped' }] }); f.go();
+    assert.equal(landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps).exitCode, 0);
+    const g = fixture({ runs: [{ name: 'slow', status: 'in_progress', conclusion: null }] }); g.go();
+    const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, g.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /slow/);
+  });
+
+  test('L5 FAIL on a failed combined commit status', () => {
+    const f = fixture({ status: { state: 'failure', total_count: 2 } }); f.go();
+    const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /commit status is failure/);
+  });
+
+  test('L5b a commit status with no statuses at all (pending, total 0) does not block', () => {
+    const f = fixture({ status: { state: 'pending', total_count: 0 } }); f.go();
+    assert.equal(landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps).exitCode, 0);
+  });
+
+  test('L6 FAIL when the PR is closed or already merged', () => {
+    const closed = fixture({ pull: { state: 'closed', merged: false, mergeable_state: 'clean', head: { sha: GO_HEAD } } }); closed.go();
+    const a = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, closed.deps);
+    assert.equal(a.exitCode, 1);
+    assert.match(text(a), /is not open/);
+    const merged = fixture({ pull: { state: 'closed', merged: true, mergeable_state: 'unknown', head: { sha: GO_HEAD } } }); merged.go();
+    assert.match(text(landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, merged.deps)), /already merged/);
+  });
+
+  test('L6b an unreadable PR (gh throws) is exit 2, never a PASS', () => {
+    const f = fixture(); f.go();
+    f.deps.gh = () => { throw new Error('gh: HTTP 502'); };
+    const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps);
+    assert.equal(r.exitCode, 2);
+    assert.match(text(r), /HTTP 502/);
+    assert.equal(readRows({ kind: 'land-precheck' }, { env: f.env }).length, 0);
+  });
+});
+
+describe('go', () => {
+  test('L7 go with no Land tap for this head: FAIL, nothing sent', () => {
+    const f = fixture({ tap: 1 }); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /no Land tap on record for this head/);
+    assert.equal(f.calls.texts.length, 0);
+    assert.ok(f.calls.run.some((c) => /land-decision/.test(c.file) && c.args.includes('check') && c.args.includes(GO_HEAD)), 'land-decision check ran as a child with the head');
+  });
+
+  test('L8 go while a land lock is live: WAIT, names the land in flight, nothing sent', () => {
+    const f = fixture(); f.go();
+    fs.writeFileSync(f.env.LAND_WORD_LOCK, JSON.stringify({ pr: 812, who: 'Other builder' }));
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 3);
+    assert.match(r.lines[0], /^WAIT/);
+    assert.match(text(r), /another land is in flight/);
+    assert.equal(f.calls.texts.length, 0);
+  });
+
+  test('L8b go while an earlier land-go row has no land-recheck row: WAIT naming that PR', () => {
+    const f = fixture(); f.go();
+    writeRow({ kind: 'land-go', lane: 'coord-other', head: OTHER_HEAD, files: [], result: 'PASS', facts: { pr: 811 }, writer: 'seat' }, { env: f.env });
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 3);
+    assert.match(text(r), /PR 811/);
+  });
+
+  test('L8c a land-go row that has its land-recheck row is not in flight', () => {
+    const f = fixture(); f.go();
+    writeRow({ kind: 'land-go', lane: 'coord-other', head: OTHER_HEAD, files: [], result: 'PASS', facts: { pr: 811 }, writer: 'seat' }, { env: f.env });
+    writeRow({ kind: 'land-recheck', lane: 'coord-other', head: OTHER_HEAD, files: [], result: 'PASS', facts: { pr: 811 }, writer: 'seat' }, { env: f.env });
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+  });
+
+  test('L9 go with a fresh PASS, a tap and no land in flight sends the go text with the retry rule and writes a land-go row', () => {
+    const f = fixture(); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.equal(f.calls.texts.length, 1);
+    const sent = f.calls.texts[0];
+    assert.match(sent, /GO LAND 807/);
+    assert.match(sent, /another land is in progress/);
+    assert.match(sent, /wait 60 s/);
+    assert.match(sent, /three times/);
+    assert.match(sent, /TIME/, 'the clock token is left for send-word to fill');
+    const rows = readRows({ kind: 'land-go', lane: LANE }, { env: f.env });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].row.facts.pr, 807);
+  });
+
+  test('L9b go runs a fresh precheck first: a head that moved since the last PASS is a FAIL', () => {
+    const f = fixture({ pull: { state: 'open', merged: false, mergeable_state: 'clean', head: { sha: OTHER_HEAD } } }); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /is not a GO head/);
+    assert.equal(f.calls.texts.length, 0);
+  });
+
+  test('L10 go --self with the flag off: WARN, nothing sent', () => {
+    const f = fixture(); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, self: true }, f.deps);
+    assert.equal(r.exitCode, 0);
+    assert.match(r.lines[0], /^WARN/);
+    assert.match(text(r), /seat\.builderSelfGo is off/);
+    assert.equal(f.calls.texts.length, 0);
+    assert.equal(readRows({ kind: 'land-go' }, { env: f.env }).length, 0);
+  });
+
+  test('L10b go --self with the flag exactly true still needs the tap and the precheck, and never skips the seat for an ignore-review land', () => {
+    const f = fixture({ tap: 1 }); f.go();
+    fs.writeFileSync(f.env.LAND_WORD_FLAGS, JSON.stringify({ seat: { builderSelfGo: true } }));
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, self: true }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /no Land tap on record for this head/);
+    const g = fixture(); g.go();
+    fs.writeFileSync(g.env.LAND_WORD_FLAGS, JSON.stringify({ seat: { builderSelfGo: true } }));
+    const ign = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, self: true, ignoreReview: true }, g.deps);
+    assert.equal(ign.exitCode, 1);
+    assert.match(text(ign), /-IgnoreReview .* needs the seat go/);
+  });
+});
+
+describe('word', () => {
+  test('L11 word sends one text per PASS PR to the owner of its lane and sends nothing for a FAIL PR', () => {
+    const f = fixture(); f.go();
+    const calls = [];
+    const r = landWord({ mode: 'word', repo: REPO, items: [{ pr: 807, lane: LANE }, { pr: 808, lane: 'coord-missing' }] }, {
+      ...f.deps,
+      run: (file, args) => { calls.push(args); return f.deps.run(file, args); },
+    });
+    assert.equal(f.calls.texts.length, 1, text(r));
+    assert.match(f.calls.texts[0], /LAND WORD PR 807/);
+    assert.ok(calls.some((a) => a.includes('owner-of') && a.includes(LANE)), 'sent to the owner of the lane');
+    assert.match(text(r), /PR 808: FAIL/);
+    assert.equal(r.exitCode, 1, 'one PR failed its precheck, so the action is not clean');
+  });
+});
+
+describe('command line', () => {
+  test('L12 a bad mode or a missing --pr is exit 2 with a usage line', () => {
+    const run = (args) => spawnSync(process.execPath, [path.join(HERE, 'land-word.mjs'), ...args], { encoding: 'utf8' });
+    const a = run(['frobnicate', '--pr', '1']);
+    assert.equal(a.status, 2);
+    assert.match(a.stderr, /usage: node scripts\/coordination\/land-word.mjs/);
+    assert.equal(run(['precheck']).status, 2);
+  });
+});
