@@ -154,7 +154,7 @@ function goLines(lane, head, top, env) {
   }
 }
 
-/** The file and line counts of the summary detail, "(4 files, +698 -1)", are not ids: a count can equal a listed number, so the scan of the detail does not read them. */
+/** The file and line counts of the summary detail, "(4 files, +12 -1)", are not ids: a count can equal a listed number, so the scan of the detail does not read them. */
 const maskCounts = (text) => String(text).replace(/\(\d+ files?, \+\d+ -\d+\)/g, '(counts)');
 
 /** The summary check, with the scan of the summary text and of its detail line. The head sha of the run is masked before each scan (maskHead). */
