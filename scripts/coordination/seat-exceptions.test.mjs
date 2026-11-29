@@ -736,3 +736,11 @@ test('Q52: resume is a block for a new seat: each builder line has the last fact
   assert.ok(unread.includes('open PRs: not read'), unread.join('\n'));
   assert.ok(unread.some((l) => /^not checked: open PRs not checked/.test(l)), unread.join('\n'));
 });
+
+test('Q53: the resume builder line shows an open run of its head with its age, and "no open run" once an END closes it', () => {
+  const open = base({ runs: [{ ts: ago(12), event: 'start', pid: 111, head: 'aaaaaaaa' }] });
+  const line = (input) => resumeText(input).split('\n').find((l) => l.startsWith('card-a |'));
+  assert.match(line(open), /run open 12 min/);
+  const closed = base({ runs: [{ ts: ago(12), event: 'start', pid: 111, head: 'aaaaaaaa' }, { ts: ago(3), event: 'end', pid: 111, head: 'aaaaaaaa', result: 'PASS' }] });
+  assert.match(line(closed), /no open run/);
+});
