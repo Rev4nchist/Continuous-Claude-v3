@@ -270,7 +270,7 @@ const ACK_LOCK_STALE_MS = 30_000;
 const sleepMs = (n) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
 
 /** Add one name to audited.json under an exclusive lock file: the file is read again inside the lock, so two acks never drop each other's name. */
-function ackName(dir, name) {
+function ackName(dir, name, waitMs = ACK_LOCK_WAIT_MS) {
   mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, 'audited.lock');
   const began = Date.now();
@@ -278,7 +278,7 @@ function ackName(dir, name) {
     try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; } catch (e) {
       if (!['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; // Windows: EPERM while the last holder's delete is pending
       try { if (Date.now() - statSync(lock).mtimeMs > ACK_LOCK_STALE_MS) rmSync(lock, { force: true }); } catch { /* the holder just released it */ }
-      if (Date.now() - began > ACK_LOCK_WAIT_MS) throw new Error('audited.json is locked by another ack: try again');
+      if (Date.now() - began > waitMs) throw new Error('audited.json is locked by another ack: try again');
       sleepMs(20);
     }
   }
@@ -397,7 +397,7 @@ export async function run(argv, env = process.env) {
   const dir = stateDir(env);
   if (cmd === 'ack') {
     if (!input.rows.some((r) => r.name === name)) return { code: 2, out: '', err: `no fact row named "${name.slice(0, 80)}" in the store` };
-    try { ackName(dir, name); } catch (e) { return { code: 2, out: '', err: `seat-exceptions: ${String(e.message).split('\n')[0]}` }; }
+    try { ackName(dir, name, Number(seam(env, 'SEAT_QUEUE_ACK_WAIT_MS')) || ACK_LOCK_WAIT_MS); } catch (e) { return { code: 2, out: '', err: `seat-exceptions: ${String(e.message).split('\n')[0]}` }; }
     return { code: 0, out: `acked ${name}`, err: '' };
   }
   if (cmd === 'resume') return { code: 0, out: resumeText(input), err: '' };

@@ -437,3 +437,28 @@ test('Q37: a green main CI prints one "checked: main CI ok" line with the sha, s
     assert.ok(!/checked: main CI ok/.test(renderText(exceptionsOf(base({ ci })))), JSON.stringify(ci));
   }
 });
+
+test('Q38: gate.lock is no run record even when it carries a kind and a pid', () => {
+  const w = world();
+  writeFileSync(path.join(w.locks, 'gate.lock'), JSON.stringify({ kind: 'pre-pr', pid: 4242, head: 'aaaaaaaa' }));
+  assert.match(cli(w).stdout.split('\n')[0], /, 0 lock\(s\),/);
+});
+
+test('Q39: ack waits for a fresh audited.lock and gives up with exit 2 and no write; a stale audited.lock is removed and the ack goes through', async () => {
+  const { utimesSync } = await import('node:fs');
+  const rows = [{ name: '1-head-report-11111111-1-x.json', row: { kind: 'head-report', lane: 'card-a', head: H40, result: 'PASS', facts: {}, writer: 'x', at: iso(ago(20)) } }];
+  const w = world({ input: { rows } });
+  const env = { ...w.env, SEAT_QUEUE_ACK_WAIT_MS: '300' };
+  const lock = path.join(w.view, 'audited.lock');
+  writeFileSync(lock, '1');
+  const blocked = spawnSync(process.execPath, [SCRIPT, 'ack', rows[0].name], { encoding: 'utf8', env, windowsHide: true });
+  assert.equal(blocked.status, 2, blocked.stdout + blocked.stderr);
+  assert.match(blocked.stderr, /locked/);
+  assert.ok(!existsSync(path.join(w.view, 'audited.json')), 'no write while the lock is held');
+  const old = new Date(Date.now() - 120_000);
+  utimesSync(lock, old, old);
+  const freed = spawnSync(process.execPath, [SCRIPT, 'ack', rows[0].name], { encoding: 'utf8', env, windowsHide: true });
+  assert.equal(freed.status, 0, freed.stdout + freed.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(w.view, 'audited.json'), 'utf8')).names, [rows[0].name]);
+  assert.ok(!existsSync(lock));
+});
