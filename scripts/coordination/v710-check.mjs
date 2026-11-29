@@ -16,11 +16,14 @@
 // Check 1 also compares the file-mode changes (git diff --raw): a lost executable bit is in the diff header, not in a hunk.
 // A binary card file gives no text lines: any binary notice in the card paths fails check 1, so the seat reads it.
 // Known limit: it compares lines, not positions. The same +/- pair moved between two places in a file looks equal. The seat read is the backstop.
+// When check 1 fails it also prints one cap line: STOP cap when the next pre-pr will skip the CLI at the cap and the Open will be denied (see capLines), or
+//   "cap state not checked: <why>" when the counter or the branch cannot be read. The exit code is not changed by it.
 // Read-only: it changes nothing.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CR_RUN_LIMIT, countedRuns, crPaths, finishedRuns, partialEarnedFor } from '../github/pre-pr.mjs';
 
 const FORK_MAIN = 'refs/remotes/fork/main';
 const SHOW_MAX = 60;
@@ -106,6 +109,40 @@ function ownLinesCheck(git, go, head, second, paths) {
   return { ok: false, lines: [`FAIL check 1 (own lines): the merge changed the branch's own lines`, ...show('before the merge', before), ...show('after the merge', after)] };
 }
 
+/**
+ * Part B (card prepr-test-list-one-per-line): when check 1 fails, will the next pre-pr skip the CodeRabbit CLI at the cap, so that the pre-pr gate
+ * denies the Open? That is so when the branch used all its counted CLI runs, no run finished with a PASS and no partial run earned the cap: the same
+ * three facts the gate reads (countedRuns, finishedRuns, partialEarnedFor of pre-pr.mjs). A missing counter file is zero runs. A read that fails says
+ * "cap state not checked: <why>": a failed read never goes quiet. Returns the lines to print (none when the cap holds no problem).
+ */
+export function capLines(cwd, head) {
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', windowsHide: true });
+  const cur = spawnSync('git', ['branch', '--show-current'], { cwd, encoding: 'utf8', windowsHide: true });
+  const root = top.status === 0 ? top.stdout.trim() : '';
+  const branch = cur.status === 0 ? cur.stdout.trim() : '';
+  if (!root) return ['cap state not checked: this folder is not a git checkout'];
+  if (!branch) return ['cap state not checked: detached head, no branch name for the run counter'];
+  // The counter is the counter of the branch of this checkout. The head must be on that branch, else the seat (check-go runs in its own checkout) would read another branch's counter.
+  const onBranch = spawnSync('git', ['merge-base', '--is-ancestor', head, 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true });
+  if (onBranch.status === 1) return [`cap state not checked: ${head.slice(0, 8)} is not on ${branch}, the branch of this checkout`];
+  if (onBranch.status !== 0) return [`cap state not checked: git could not place ${head.slice(0, 8)} on ${branch}`];
+  let used;
+  try {
+    const file = crPaths(root, branch).counter;
+    let rows = [];
+    if (existsSync(file)) {
+      const doc = JSON.parse(readFileSync(file, 'utf8'));
+      if (!doc || !Array.isArray(doc.runs)) throw new Error('no runs list');
+      rows = doc.runs;
+    }
+    used = countedRuns(rows);
+    if (used < CR_RUN_LIMIT || finishedRuns(root, branch) > 0 || partialEarnedFor(root, rows, head).earned > 0) return [];
+  } catch (err) {
+    return [`cap state not checked: the run counter of ${branch} is unreadable (${String(err.message).split('\n')[0].slice(0, 80)})`];
+  }
+  return [`STOP cap: ${used} CLI runs are used on ${branch} and none finished with a PASS or earned the cap: the next pre-pr skips the CLI at the cap and the Open is denied. The seat orders the work so the last CLI run reviews the head that opens.`];
+}
+
 /** { exitCode, lines }: 0 keeps the GO, 1 needs a seat read, 2 is a usage or git error. */
 export function v710Check({ cwd, go, head, files }) {
   if (!Array.isArray(files) || files.length === 0) return { exitCode: 2, lines: ['v710-check: --files is required: pass the card files (a,b)'] };
@@ -119,7 +156,8 @@ export function v710Check({ cwd, go, head, files }) {
     const names = namesCheck(git, headSha, files);
     const own = ownLinesCheck(git, goSha, headSha, shape.second, files);
     const ok = names.ok && own.ok;
-    return { exitCode: ok ? 0 : 1, lines: [own.lines, names.line, ok ? 'V7.10: the GO stays' : 'V7.10: the seat must read this head'].flat() };
+    const cap = own.ok ? [] : capLines(cwd, headSha);
+    return { exitCode: ok ? 0 : 1, lines: [own.lines, names.line, cap, ok ? 'V7.10: the GO stays' : 'V7.10: the seat must read this head'].flat() };
   } catch (err) {
     return { exitCode: 2, lines: [`v710-check: ${err.message}`] };
   }
