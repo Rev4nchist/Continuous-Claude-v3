@@ -72,6 +72,8 @@ function openRuns(runs, nowMs) {
 /** The pure screen. input: see the fields used below; every field is data, nothing is read from disk here. */
 export function exceptionsOf(input) {
   const { nowMs, lanes = [], rows = [], runs = [], locks = [], openPrs = null, taps = null, gateLines = [], ci = null, freeGB = null, gatePath = '' } = input;
+  // The tap store has a "not checked" state of its own (open-taps.mjs): its empty offer list is then no proof of zero taps.
+  const tapsRead = !!taps && Array.isArray(taps.offers) && taps.store !== 'not checked';
   const gateRead = input.gateRead !== false; // false: the GATE log was missing or unreadable, which is not the same as an empty log
   const audited = input.audited ?? new Set();
   const readySeen = input.readySeen ?? {};
@@ -177,7 +179,7 @@ export function exceptionsOf(input) {
     if (nowMs - updated >= STALL_MIN.waitsOnSeat * MIN) add('note-waits-on-seat', l.id, `note of ${l.id} has waited on the seat for ${ageMin(nowMs, updated)} min`);
   }
   // 12. a tap open for more than 5 minutes
-  if (!taps) notChecked.push('open taps not checked');
+  if (!tapsRead) notChecked.push(`open taps not checked${taps?.store === 'not checked' ? ': the tap store is in the "not checked" state' : ''}`);
   else {
     for (const o of taps.offers ?? []) {
       if (o.ageMin > STALL_MIN.tapOpen) add('tap-open', `${o.session}|${o.step}|${o.pr}`, `${o.step} tap for PR ${o.pr} (head ${o.head7}) is open for ${o.ageMin} min`);
@@ -185,7 +187,7 @@ export function exceptionsOf(input) {
   }
   const read = {
     lanes: lanes.length, rows: rows.length, kinds, runs: runs.length, locks: locks.length, openPrs: prsRead ? prRows.length : null,
-    taps: taps ? (taps.offers ?? []).length : null, gateLines: gateRead ? gateLines.length : null, gatePath,
+    taps: tapsRead ? taps.offers.length : null, gateLines: gateRead ? gateLines.length : null, gatePath,
   };
   return { read, exceptions: ex, notChecked, readySeen: readySeenNext };
 }
