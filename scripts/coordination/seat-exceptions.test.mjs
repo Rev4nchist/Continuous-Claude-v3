@@ -370,3 +370,12 @@ test('Q31: an END that is older than a START of the same pid and head does not c
   assert.deepEqual(kindsOf(base({ runs: [start, { ts: ago(2), event: 'end', ...key }] })), []);
   assert.deepEqual(kindsOf(base({ runs: [{ ts: start.ts, event: 'end', ...key }, start] })), [], 'an END at the same time closes it');
 });
+
+test('Q32: a tap store in the "not checked" state is "open taps not checked" and "taps not read", never "0 tap(s)"', () => {
+  const r = exceptionsOf(base({ taps: { store: 'not checked', prs: 'ok', offers: [], unused: [] } }));
+  assert.deepEqual(r.exceptions, []);
+  assert.ok(r.notChecked.some((l) => /open taps not checked/.test(l)), r.notChecked.join('\n'));
+  assert.ok(renderText(r).split('\n')[0].includes('taps not read'));
+  const ok = exceptionsOf(base({ taps: { store: 'ok', prs: 'ok', offers: [], unused: [] } }));
+  assert.ok(!ok.notChecked.some((l) => /open taps/.test(l)) && renderText(ok).split('\n')[0].includes('0 tap(s)'));
+});
