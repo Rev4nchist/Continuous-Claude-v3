@@ -102,6 +102,10 @@
       "reason": "needs a running app (apps/agentic-os/playwright.config.ts: server and database); CI and pre-pr run only the pure config; run through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs"
     },
     {
+      "path": "apps/agentic-os/e2e/tracker-page-layout.spec.ts",
+      "reason": "needs a browser and runs through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs (the main playwright config starts the app); CI and pre-pr run only the pure config"
+    },
+    {
       "path": "apps/agentic-os/e2e/session-detail-review.spec.ts",
       "reason": "needs a running app (apps/agentic-os/playwright.config.ts: server and database); CI and pre-pr run only the pure config"
     },
