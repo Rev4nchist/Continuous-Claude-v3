@@ -57,8 +57,9 @@ const noteStartsNoEnd = (note) => {
   return START_KINDS.filter((k) => before.includes(`${k} START`) && !String(note).includes(`${k} END`));
 };
 
-const builderLanes = (lanes) => lanes.filter((l) => l.owner_session_id && l.id !== 're-program');
 const seatHolder = (lanes) => lanes.find((l) => l.id === 're-program')?.owner_session_id ?? null;
+// A builder row is a lane with a holder that is not the seat session: a card the seat holds (factory-eval) is the seat's own.
+const builderLanes = (lanes) => lanes.filter((l) => l.owner_session_id && l.id !== 're-program' && l.owner_session_id !== seatHolder(lanes));
 
 /** Open runs of runs.jsonl: START rows with no END of the same pid and head, inside the window. */
 function openRuns(runs, nowMs) {
