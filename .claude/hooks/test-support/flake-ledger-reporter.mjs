@@ -8,11 +8,22 @@
  */
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
-import { appendRow, isRunRetry, ledgerPath, parseLedger, printedLines, recordKey, relFile, verdict } from './flake-ledger.mjs';
+import { appendRow, classifyFailure, isRunRetry, ledgerPath, parseLedger, printedLines, recordKey, relFile, verdict } from './flake-ledger.mjs';
 
 function gitValue(cwd, args) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000 });
   return r.status === 0 ? r.stdout.trim() : '';
+}
+
+/** { failKind, failMessage, passMs } of a retry pass; an empty object when vitest gives no error. Never throws: a row without them is still a row. */
+function failureFacts(testCase, diag) {
+  try {
+    const facts = classifyFailure(testCase.result?.().errors);
+    if (!facts) return {};
+    return { failKind: facts.kind, failMessage: facts.message, ...(Number.isFinite(diag.duration) ? { passMs: Math.round(diag.duration) } : {}) };
+  } catch {
+    return {};
+  }
 }
 
 export default class FlakeLedgerReporter {
@@ -46,6 +57,8 @@ export default class FlakeLedgerReporter {
       file: relFile(this.root, file),
       line: testCase.location?.line ?? null,
       retryCount: diag.retryCount,
+      // The first failure (seat ruling 2026-11-29): additive, so an old row without these fields still reads and counts the same.
+      ...failureFacts(testCase, diag),
       ...this.gitFacts(),
       source: process.env.GITHUB_ACTIONS ? 'ci' : 'local',
     };

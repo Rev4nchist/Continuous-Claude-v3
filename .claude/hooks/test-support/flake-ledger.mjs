@@ -99,11 +99,35 @@ export function appendRow(path, row) {
   }
 }
 
+/** Longest first-failure message a row keeps (seat ruling 2026-11-29, Dave's tap). */
+export const MESSAGE_MAX = 300;
+
+/**
+ * The first error of a retry pass, as the facts a row keeps: { kind, message }, or null when vitest reported no error. vitest keeps the errors
+ * of the failed tries on a passed test (TestResultPassed.errors). kind: 'timeout' (a row limit), 'assertion' (an expect failed), else 'error'.
+ * The message is local text (it can name paths and test words): it goes into the ledger row only, never into a printed line.
+ */
+export function classifyFailure(errors) {
+  const first = Array.isArray(errors) ? errors[0] : undefined;
+  if (!first || typeof first !== 'object') return null;
+  const message = String(first.message ?? '').replace(/\s+/g, ' ').trim().slice(0, MESSAGE_MAX);
+  const name = String(first.name ?? '');
+  const kind = /timed out/i.test(String(first.message ?? '')) ? 'timeout' : /assertion/i.test(name) ? 'assertion' : 'error';
+  return { kind, message };
+}
+
 const where = (row) => (row.line ? `${row.file}:${row.line}` : row.file);
+const seconds = (ms) => `${Math.round(ms / 100) / 10}`;
 
 /** The lines the reporter prints, and the job summary copies. The run line is always last (the pre-pr alsoLine reads it). */
 export function printedLines({ thisRun, failing, warn, bad, path }) {
   const lines = failing.map(({ row, count }) => `FLAKE LEDGER FAIL ${where(row)} (${count} in 7 days)`);
+  // One CAUSE line per retry pass that has the new fields: file:line, the kind of the first failure and how long the passing retry took (vitest gives no duration for the failed try). Never the message or the name.
+  for (const row of thisRun) {
+    if (typeof row.failKind !== 'string') continue;
+    const dur = Number.isFinite(row.passMs) ? ` retry_pass=${seconds(row.passMs)} s` : '';
+    lines.push(`FLAKE LEDGER CAUSE ${where(row)} kind=${row.failKind}${dur}`);
+  }
   if (warn) lines.push(`FLAKE LEDGER WARN write failed (${warn}); the run result is unchanged`);
   if (bad > 0) lines.push(`FLAKE LEDGER WARN ${bad} unreadable ledger line(s) skipped`);
   lines.push(`FLAKE LEDGER: ${thisRun.length} retry pass(es) this run, ${failing.length} at the limit, ledger ${path}`);

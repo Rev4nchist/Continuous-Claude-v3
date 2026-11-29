@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-type Row = { at: string; key: string; file: string; line: number | null; retryCount: number; head: string; branch: string; source: string; failKind?: string; failMessage?: string; durationMs?: number };
+type Row = { at: string; key: string; file: string; line: number | null; retryCount: number; head: string; branch: string; source: string; failKind?: string; failMessage?: string; passMs?: number };
 type Lib = {
   WINDOW_MS: number;
   isRunRetry: (ownRetry: unknown, runRetry: unknown) => boolean;
@@ -140,11 +140,11 @@ describe('flake-ledger lib', () => {
     expect(lines).toContain('FLAKE LEDGER FAIL src/a.test.ts:3 (2 in 7 days)');
   });
 
-  it('F19: a retry pass with the new fields prints one CAUSE line (file:line, kind, duration) and never the message or the test name', () => {
+  it('F19: a retry pass with the new fields prints one CAUSE line (file:line, kind, retry pass time) and never the message or the test name', () => {
     const now = Date.now();
-    const r = { ...row(`src/a.test.ts > ${MARKER} case`, 0, now), file: 'src/a.test.ts', line: 12, failKind: 'timeout', failMessage: `Test timed out ${MARKER}`, durationMs: 42800 };
+    const r = { ...row(`src/a.test.ts > ${MARKER} case`, 0, now), file: 'src/a.test.ts', line: 12, failKind: 'timeout', failMessage: `Test timed out ${MARKER}`, passMs: 42800 };
     const lines = lib.printedLines({ thisRun: [r], failing: [], warn: null, bad: 0, path: '/p' });
-    expect(lines).toContain('FLAKE LEDGER CAUSE src/a.test.ts:12 kind=timeout duration=42.8 s');
+    expect(lines).toContain('FLAKE LEDGER CAUSE src/a.test.ts:12 kind=timeout retry_pass=42.8 s');
     expect(lines.join('\n')).not.toContain(MARKER);
     expect(lines[lines.length - 1]).toMatch(/^FLAKE LEDGER: 1 retry pass\(es\) this run, 0 at the limit/);
   });
@@ -224,9 +224,9 @@ describe('flake-ledger reporter, real vitest on the fixture (F2-F5, F8, F9, C1, 
     expect(r.rows[0].failKind).toBe('assertion');
     expect(r.rows[0].failMessage).toMatch(/expected 1 to be greater than 1/);
     expect(r.rows[0].failMessage!.length).toBeLessThanOrEqual(300);
-    expect(typeof r.rows[0].durationMs).toBe('number');
+    expect(r.rows[0].passMs).toBeGreaterThanOrEqual(20);
     const cause = r.flakeLines.find((l) => l.startsWith('FLAKE LEDGER CAUSE'));
-    expect(cause, r.out).toMatch(/^FLAKE LEDGER CAUSE retry-once\.fixture\.mjs:\d+ kind=assertion duration=\d+(\.\d)? s$/);
+    expect(cause, r.out).toMatch(/^FLAKE LEDGER CAUSE retry-once\.fixture\.mjs:\d+ kind=assertion retry_pass=\d+(\.\d)? s$/);
     expect(r.flakeLines.join('\n')).not.toContain('expected 1 to be greater');
     expect(r.flakeLines.at(-1)).toMatch(/^FLAKE LEDGER: 1 retry pass/);
   }, 120_000);

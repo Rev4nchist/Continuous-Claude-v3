@@ -4,8 +4,10 @@ import { expect, test } from 'vitest';
 
 let tries = 0;
 
-test('ZEBRAQUOKKA passes on try 2', () => {
+test('ZEBRAQUOKKA passes on try 2', async () => {
   tries += 1;
+  // A short wait on every try, so the ledger row's pass time is a real measured number (a row test checks it is above 20 ms).
+  await new Promise((resolve) => setTimeout(resolve, 30));
   if (!process.env.FIXTURE_NO_FLAKE) expect(tries).toBeGreaterThan(1);
 });
 
