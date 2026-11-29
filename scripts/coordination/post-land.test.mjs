@@ -700,7 +700,8 @@ describe('F-new: check 5 when a later commit cancelled the run of the land sha',
   });
 
   test('G2b a cancelled check-run with no cancelled workflow ccv3-checks (nothing cancelled it by concurrency) is a FAIL even with a green later commit', () => {
-    const f = fixture({ runs: [{ name: 'gitleaks', status: 'completed', conclusion: 'cancelled' }], workflows: [goodRun] });
+    // The cancelled check-run name (ccv3-checks) DOES pass on the later commit: only the missing workflow cancel can reject this land.
+    const f = fixture({ runs: [cancelledRun], workflows: [goodRun] });
     const later = addLater(f);
     f.w.bySha = { [later]: greenFacts };
     assert.equal(postLand(OPTS, f.deps).exitCode, 1);
