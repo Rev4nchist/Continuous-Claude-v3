@@ -52,6 +52,7 @@ export default defineConfig({
     'work-cards.spec.ts',
     'work-view.spec.ts',
     'work-detail.spec.ts',
+    'plain-lines-parse.spec.ts',
     // card agentic-os-redesign, carried CLI findings: a cancelled run drops its scratch database; a refusing run keeps the saved log
     'harness-cancel.spec.ts',
   ],

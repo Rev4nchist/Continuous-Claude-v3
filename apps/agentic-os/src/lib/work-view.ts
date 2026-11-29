@@ -38,6 +38,8 @@ export interface WorkCard {
   /** The plain line, or "No plain line yet". */
   line: string;
   hasPlainLine: boolean;
+  /** The lane keeps its title: no plain line is shown. */
+  kept: boolean;
   project: ProjectChip;
   state: string;
   stateWords: string;
@@ -78,7 +80,7 @@ function waitsWords(ids: string[], more: number): string | null {
 export function buildWorkCards(
   columns: WorkColumnInput[],
   rules: ProjectRules | null,
-  plainLines: ReadonlyMap<string, string> | null,
+  plainLines: ReadonlyMap<string, string | null> | null,
 ): WorkCard[] {
   const cards: WorkCard[] = [];
   for (const column of columns) {
@@ -89,6 +91,7 @@ export function buildWorkCards(
         heading: front.heading,
         line: front.line,
         hasPlainLine: front.hasPlainLine,
+        kept: front.kept,
         project: projectOf(lane, rules),
         state: column.state,
         stateWords: stateWords(column.state),
