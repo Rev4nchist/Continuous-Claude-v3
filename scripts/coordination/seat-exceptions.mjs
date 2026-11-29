@@ -37,6 +37,7 @@ const AUDIT_WINDOW = 24 * HOUR;
 const WORD_WINDOW = 3 * HOUR;
 // Words that ask the builder for an event (GATE kinds). WRAP, RESUME, LIFT, PATH, READ, NOTE, LAND-DONE and LAND-HOLD ask for none.
 const ASKING_WORDS = ['GO', 'RULING', 'LAND-WORD', 'NEXT-CARD', 'CARD'];
+const PER_PAGE = 10 * 10; // the largest page the check-runs endpoint gives
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 
 // COPY of the WAITS ON clause of apps/agentic-os/src/lib/note-flags.ts (stall-watch.mjs:89): only the clause counts, "seat" only as the actor.
@@ -274,7 +275,7 @@ function ciOf(env) {
   const head = sha.stdout.trim();
   const gh = (args) => spawnSync('gh', ['api', ...args], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
   const total = gh([`repos/${REPO}/commits/${head}/check-runs?per_page=1`, '--jq', '.total_count']);
-  const list = gh([`repos/${REPO}/commits/${head}/check-runs?per_page=100`, '--paginate', '--jq', '.check_runs[] | [.name,.status,.conclusion] | @tsv']);
+  const list = gh([`repos/${REPO}/commits/${head}/check-runs?per_page=${PER_PAGE}`, '--paginate', '--jq', '.check_runs[] | [.name,.status,.conclusion] | @tsv']);
   const status = gh([`repos/${REPO}/commits/${head}/status`, '--jq', '.state']);
   if (total.status !== 0 || list.status !== 0) return { state: 'not-checked', detail: 'gh check-runs read failed' };
   const runs = list.stdout.split(/\r?\n/).filter(Boolean).map((l) => l.split('\t'));

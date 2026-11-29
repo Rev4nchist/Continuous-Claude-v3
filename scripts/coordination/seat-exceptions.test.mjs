@@ -102,8 +102,8 @@ test('Q6: a START with no END for 25 minutes is one start-no-end exception; an E
 });
 
 test('Q7: a live lock whose head no lane note names is one lock-note-disagree exception', () => {
-  const lock = { kind: 'pre-pr', pid: 222, head: 'f'.repeat(40), session: 'x', holder: 'x', startedAt: ago(8), expiresAt: NOW + 20 * MIN };
-  const e = only(base({ locks: [lock], runs: [{ ts: ago(8), event: 'start', pid: 222, head: 'ffffffff' }], isAlive: () => true }), 'lock-note-disagree');
+  const lock = { kind: 'pre-pr', pid: 4242, head: 'f'.repeat(40), session: 'x', holder: 'x', startedAt: ago(8), expiresAt: NOW + 20 * MIN };
+  const e = only(base({ locks: [lock], runs: [{ ts: ago(8), event: 'start', pid: 4242, head: 'ffffffff' }], isAlive: () => true }), 'lock-note-disagree');
   assert.match(e.text, /lock/);
 });
 
@@ -117,7 +117,7 @@ test('Q8: a note that says PRE-PR START with no END, and no run or lock in the l
 
 test('Q9: main CI red, or a short check list, is one ci-red exception; "not checked" is a notChecked line, not an exception', () => {
   only(base({ ci: { state: 'red', detail: 'ccv3-checks failure' } }), 'ci-red');
-  only(base({ ci: { state: 'short', detail: 'listed 100 of 130 check runs' } }), 'ci-red');
+  only(base({ ci: { state: 'short', detail: 'listed 90 of 95 check runs' } }), 'ci-red');
   const r = exceptionsOf(base({ ci: { state: 'not-checked', detail: 'gh failed' } }));
   assert.deepEqual(r.exceptions, []);
   assert.ok(r.notChecked.some((l) => /CI/.test(l)), r.notChecked.join('\n'));
