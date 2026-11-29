@@ -65,7 +65,8 @@ const cell = (text) => String(text).replace(/\s+/g, ' ').replace(/\|/g, '/').tri
 /** The expected rows as [key, line] pairs. */
 function expectedRows(steps, words) {
   return [
-    ...steps.map((s) => [s.step, `| ${cell(s.step)} | code | ${cell(s.askedBy.join(', '))} | ${cell(s.source)} |`]),
+    // " or ", never a comma: ship-ask-texts.test.mjs reads "ship-ask cli-skip," as a mention with no --json.
+    ...steps.map((s) => [s.step, `| ${cell(s.step)} | code | ${cell(s.askedBy.join(' or '))} | ${cell(s.source)} |`]),
     ...words.map((w) => [w.id, `| ${cell(w.id)} | word | ${cell(w.tap)} | ${cell(w.source)} |`]),
   ];
 }
@@ -75,15 +76,14 @@ export function renderTable(steps = codeSteps(), words = WORD_ONLY) {
   return [HEADER, SEPARATOR, ...expectedRows(steps, words).map(([, line]) => line)].join('\n');
 }
 
-const toLf = (text) => String(text).replace(/\r\n/g, '\n');
 const keyOf = (line) => line.split('|')[1]?.trim() ?? '';
 
-/** The lines between the markers, or null when a marker is missing or the end comes first. */
-function regionOf(lf) {
-  const a = lf.indexOf(START_MARK);
-  const b = lf.indexOf(END_MARK);
+/** The marker positions and the trimmed lines between them (a CR is trimmed), or null when a marker is missing or the end comes first. */
+function regionOf(text) {
+  const a = text.indexOf(START_MARK);
+  const b = text.indexOf(END_MARK);
   if (a < 0 || b < 0 || b < a) return null;
-  return { a, b, lines: lf.slice(a + START_MARK.length, b).split('\n').map((l) => l.trim()).filter(Boolean) };
+  return { a, b, lines: text.slice(a + START_MARK.length, b).split('\n').map((l) => l.trim()).filter(Boolean) };
 }
 
 /**
@@ -91,11 +91,13 @@ function regionOf(lf) {
  * `duplicate row: X`, or `format: ...` (no markers; the CLI exits 2 for it).
  */
 export function checkDoc(text, { steps = codeSteps(), words = WORD_ONLY } = {}) {
-  const region = regionOf(toLf(text));
+  const region = regionOf(String(text));
   if (!region) return { ok: false, problems: [`format: the doc needs the lines ${START_MARK} and ${END_MARK}, in that order`] };
   const want = new Map(expectedRows(steps, words));
   const seen = new Map();
   const problems = [];
+  if (region.lines[0] !== HEADER) problems.push('missing header row');
+  if (region.lines[1] !== SEPARATOR) problems.push('missing separator row');
   for (const line of region.lines) {
     if (!line.startsWith('|') || line === HEADER || /^\|[\s:|-]+\|$/.test(line)) continue;
     const key = keyOf(line);
@@ -110,14 +112,17 @@ export function checkDoc(text, { steps = codeSteps(), words = WORD_ONLY } = {}) 
   return { ok: problems.length === 0, problems };
 }
 
-/** writeDoc(text, opts) -> the text with the generated table between the markers, in the line endings of the input. Null: no markers. */
+/**
+ * writeDoc(text, opts) -> the text with the generated table between the markers. Null: no markers. Every byte outside the markers stays as it
+ * was. The region takes the line ending that follows the start marker (CRLF or LF), so a doc with mixed endings keeps each part as it was.
+ */
 export function writeDoc(text, { steps = codeSteps(), words = WORD_ONLY } = {}) {
-  const eol = String(text).includes('\r\n') ? '\r\n' : '\n';
-  const lf = toLf(text);
-  const region = regionOf(lf);
+  const original = String(text);
+  const region = regionOf(original);
   if (!region) return null;
-  const out = `${lf.slice(0, region.a)}${START_MARK}\n${renderTable(steps, words)}\n${lf.slice(region.b)}`;
-  return eol === '\n' ? out : out.replace(/\n/g, eol);
+  const eol = original.startsWith('\r\n', region.a + START_MARK.length) ? '\r\n' : '\n';
+  const table = renderTable(steps, words).replace(/\n/g, eol);
+  return `${original.slice(0, region.a)}${START_MARK}${eol}${table}${eol}${original.slice(region.b)}`;
 }
 
 function usage(why) {
@@ -130,7 +135,8 @@ export function run(argv) {
   const rest = argv.filter((a) => !verbs.includes(a));
   const at = rest.indexOf('--file');
   const file = at >= 0 ? rest[at + 1] : DEFAULT_DOC;
-  const leftover = rest.filter((a, i) => i !== at && i !== at + 1);
+  const consumed = at >= 0 ? new Set([at, at + 1]) : new Set();
+  const leftover = rest.filter((a, i) => !consumed.has(i));
   if (verbs.length !== 1) return usage('give exactly one of --print, --check, --write');
   if (leftover.length > 0 || (at >= 0 && !file)) return usage(`unknown or incomplete argument: ${leftover.join(' ') || '--file'}`);
   if (verbs[0] === '--print') { process.stdout.write(`${renderTable()}\n`); return 0; }
