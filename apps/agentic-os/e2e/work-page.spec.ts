@@ -75,15 +75,20 @@ test.describe('Work tab (WK)', () => {
     await expect(none.locator('[data-testid="work-card"][data-id="re-program"]')).toBeVisible();
   });
 
-  test('WK3 a card front: the title, "No plain line yet", the project chip and the state in plain words', async ({ page }) => {
-    // Breaks when the line shows the raw title or nothing, the chip is missing, or the state keeps its database word (active, backlog).
+  test('WK3 a card front: the title, "No plain line yet", the state in plain words; the project chip only where the group does not say it', async ({ page }) => {
+    // Breaks when the line shows the raw title or nothing, the state keeps its database word (active, backlog), or a chip repeats its group heading
+    // (by project the group names the project: no project chip; by state the group names the state: no state chip, the project chip shows).
     await openWork(page);
     const c = card(page, need('E2E_RD_LEASE_LANE'));
     await expect(c.locator('[data-testid="work-card-heading"]')).not.toHaveText('');
     await expect(c.locator('[data-testid="work-card-line"]')).toHaveText('No plain line yet');
-    await expect(c.locator('[data-testid="work-card-project"]')).toHaveText(need('E2E_RD_RULES_PROJECT_NAME'));
     await expect(c.locator('[data-testid="work-card-state"]')).toHaveText('In progress');
-    expect(await c.innerText()).not.toMatch(/\b(active|backlog|ready|review|blocked)\b/);
+    await expect(c.locator('[data-testid="work-card-project"]')).toHaveCount(0);
+    expect(await c.innerText()).not.toMatch(/(active|backlog|ready|review|blocked)/);
+    await page.locator('[data-testid="work-group-toggle"][data-group="state"]').click();
+    const s = card(page, need('E2E_RD_LEASE_LANE'));
+    await expect(s.locator('[data-testid="work-card-project"]')).toHaveText(need('E2E_RD_RULES_PROJECT_NAME'));
+    await expect(s.locator('[data-testid="work-card-state"]')).toHaveCount(0);
     await expect(card(page, 're-program').locator('[data-testid="work-card-project"]')).toHaveText('No project');
   });
 
