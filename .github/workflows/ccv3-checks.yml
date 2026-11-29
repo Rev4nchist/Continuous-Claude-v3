@@ -373,6 +373,7 @@ jobs:
           scripts/coordination/gate-lines.test.mjs
           scripts/coordination/run-wrap.test.mjs
           scripts/coordination/wrap-all-table.test.mjs
+          scripts/coordination/plain-lines.test.mjs
           scripts/coordination/v710-check.test.mjs
           scripts/coordination/tap-table.test.mjs
           scripts/coordination/run-probes.test.mjs

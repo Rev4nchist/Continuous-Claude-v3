@@ -40,12 +40,14 @@ function Card({ card, group, onOpen }: { card: WorkCard; group: GroupId; onOpen:
           {card.heading}
         </button>
       </h3>
-      <p
-        data-testid="work-card-line"
-        className={cn('text-xs leading-snug [overflow-wrap:anywhere]', card.hasPlainLine ? 'text-foreground' : 'text-muted-foreground')}
-      >
-        {card.line}
-      </p>
+      {!card.kept && (
+        <p
+          data-testid="work-card-line"
+          className={cn('text-xs leading-snug [overflow-wrap:anywhere]', card.hasPlainLine ? 'text-foreground' : 'text-muted-foreground')}
+        >
+          {card.line}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
         {group === 'state' && (
           <span data-testid="work-card-project" className="rounded-[3px] border border-border px-1.5 py-0.5">{card.project.name}</span>
@@ -127,6 +129,9 @@ export function WorkBoard({
       {work.rulesProblem !== null && (
         <p data-testid="work-rules-problem" role="status" className="text-xs text-warn">{`${work.rulesProblem} Every card reads "No project".`}</p>
       )}
+      {work.plainLinesProblem !== null && (
+        <p data-testid="work-plain-problem" role="status" className="text-xs text-warn">{`${work.plainLinesProblem} Every card says "No plain line yet".`}</p>
+      )}
       {work.status === 'ok' && work.truncated && (
         <p data-testid="work-cut" role="status" className="text-xs text-warn">
           Some open lanes are not shown: the read stops at 500 open lanes. The counts are the true counts.
@@ -194,7 +199,7 @@ function WorkDetail({ card, detail, onClose }: { card: WorkCard; detail: WorkCar
       </div>
       {detail !== null && !detail.found && <p className="text-xs text-warn">This lane is no longer on the board.</p>}
       <dl className="space-y-3">
-        <Field id="what-for" label="What it is for" value={card.line} />
+        <Field id="what-for" label="What it is for" value={card.kept ? 'The title says it.' : card.line} />
         <Field id="project" label="Project" value={card.project.name} />
         <Field id="stands" label="Where it stands" value={`${card.stateWords} ${DOT} ${card.bandWords}`} />
         <Field id="goal" label="Goal" value={val(detail?.goal)} />

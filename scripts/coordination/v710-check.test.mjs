@@ -264,3 +264,52 @@ test('V8: a missing argument and an unknown commit exit 2', () => {
     assert.equal(bad.status, 2, bad.stdout + bad.stderr);
   } finally { r.done(); }
 });
+
+// ---- card coord-seat-v710-renames (aegis pass on coord-seat-go-row): rename detection must not hide a name from check 2 ----
+
+test('V9: a control-plane file renamed into a card file fails check 2 (rename detection off lists the old name)', () => {
+  const r = makeRepo();
+  try {
+    r.moveMain(() => { r.put('ctl.mjs', TWENTY.map((l) => `control plane ${l}`)); }); // a control-plane file that lives on main
+    r.git('merge', '-q', '--no-edit', 'fork/main');
+    r.git('mv', 'ctl.mjs', 'card.mjs'); // the branch renames it into the card file: git shows only the new name with rename detection on
+    const go = r.commit('rename ctl.mjs into the card file');
+    assert.equal(r.git('diff', '--name-only', 'fork/main...' + go), 'card.mjs', 'with rename detection on, only the new name shows (the evasion)');
+    r.moveMain(() => { r.put('c.mjs', ['new on main']); });
+    r.git('merge', '-q', '--no-edit', 'fork/main');
+    const head = r.git('rev-parse', 'HEAD');
+    const res = v710Check({ cwd: r.dir, go, head, files: ['card.mjs'] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.ok(res.lines.join('\n').includes('ctl.mjs'), 'the output names the old file that disappeared');
+  } finally { r.done(); }
+});
+
+test('V10: a rename between two card files still keeps the GO (both names are card files)', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    r.git('mv', 'a.mjs', 'a2.mjs');
+    const go = r.commit('rename a.mjs to a2.mjs');
+    r.moveMain(() => { r.put('c.mjs', ['new on main']); });
+    r.git('merge', '-q', '--no-edit', 'fork/main');
+    const head = r.git('rev-parse', 'HEAD');
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs', 'a2.mjs'] });
+    assert.equal(res.exitCode, 0, res.lines.join('\n'));
+  } finally { r.done(); }
+});
+
+test('V11: a card file renamed on the branch while main edits it elsewhere fails check 1 closed (the price of --no-renames; the seat reads it)', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    r.git('mv', 'a.mjs', 'a2.mjs');
+    const go = r.commit('rename a.mjs to a2.mjs');
+    r.moveMain(() => { r.edit('a.mjs', 18, 'main change at line 18'); });
+    r.git('merge', '-q', '--no-commit', '--no-edit', 'fork/main');
+    r.git('add', '-A');
+    r.git('commit', '-q', '-m', 'merge');
+    const head = r.git('rev-parse', 'HEAD');
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs', 'a2.mjs'] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n')); // exit 1 means "read it": never a keep
+  } finally { r.done(); }
+});
