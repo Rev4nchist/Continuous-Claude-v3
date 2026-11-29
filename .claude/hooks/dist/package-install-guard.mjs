@@ -26847,6 +26847,18 @@ var malicious_packages_default = {
       reason: "Malware in coingeco (GHSA-43cg-hx85-45wq)",
       date: "2026-11-27",
       advisory: "https://github.com/advisories/GHSA-43cg-hx85-45wq"
+    },
+    "lilith-skill": {
+      blocked_all: true,
+      reason: "Malware in lilith-skill (GHSA-7mj6-995p-927j)",
+      date: "2026-11-28",
+      advisory: "https://github.com/advisories/GHSA-7mj6-995p-927j"
+    },
+    "skilldrop-cli": {
+      blocked_all: true,
+      reason: "Malware in skilldrop-cli (GHSA-m84r-3742-mc89)",
+      date: "2026-11-28",
+      advisory: "https://github.com/advisories/GHSA-m84r-3742-mc89"
     }
   }
 };
