@@ -299,3 +299,27 @@ test('Q24: --json writes snapshot.json in the state folder with the read counts 
   assert.match(res.stdout, /card-a/);
   assert.deepEqual([listing(w.facts), listing(w.locks), listing(w.other)], before, 'no write outside the state folder');
 });
+
+// Part 2a (card coord-seat-queue): a failed read must print "not checked", never a clean count.
+test('Q26: an unread open-PR list is "not checked" and the read line says "open PRs not read", never "0 open PR(s)"', () => {
+  for (const bad of [null, {}, []]) {
+    const r = exceptionsOf(base({ openPrs: bad }));
+    assert.deepEqual(r.exceptions, []);
+    assert.ok(r.notChecked.some((l) => /open PRs not checked/.test(l)), JSON.stringify(bad) + r.notChecked.join('\n'));
+    const first = renderText(r).split('\n')[0];
+    assert.ok(first.includes('open PRs not read') && !first.includes('0 open PR(s)'), first);
+  }
+});
+
+test('Q27: the CLI with a corrupt or a missing open-prs.json exits 0 and prints "not checked: open PRs not checked", not a clean count', () => {
+  const corrupt = world();
+  writeFileSync(corrupt.env.SEAT_QUEUE_OPEN_PRS, '{ not json');
+  const missing = world();
+  writeFileSync(missing.env.SEAT_QUEUE_OPEN_PRS + '.gone', '');
+  const env = { ...missing.env, SEAT_QUEUE_OPEN_PRS: path.join(missing.dir, 'absent-open-prs.json') };
+  for (const r of [cli(corrupt), spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', env, windowsHide: true })]) {
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /not checked: open PRs not checked/);
+    assert.match(r.stdout.split('\n')[0], /open PRs not read/);
+  }
+});
