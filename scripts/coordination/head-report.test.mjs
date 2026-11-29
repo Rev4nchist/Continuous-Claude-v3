@@ -367,7 +367,7 @@ test('H16: program.mjs that exits 1 with no RESULT line is a FLAG, not an empty 
 test('H17: program.mjs gets --base refs/remotes/fork/main, so a stale local main changes nothing', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
   e.run(['--body', e.body], { lane: 're-demo' });
-  assert.match(readFileSync(e.log, 'utf8'), /program check --diff re-demo --branch work --base refs\/remotes\/fork\/main/);
+  assert.match(readFileSync(e.log, 'utf8'), /program check --diff re-demo --branch [0-9a-f]{40} --base refs\/remotes\/fork\/main/);
 });
 
 test('H18: a refusal from a linked worktree prints its cause and the way out', () => {
