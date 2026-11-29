@@ -202,11 +202,12 @@ const NAME_WITHHELD = '[name withheld: a listed id, or the scan did not run]';
 function guardNames(names, scanOf) {
   const all = [...new Set(names)];
   if (!all.length) return { show: (n) => printable(n), withheld: 0 };
-  const batch = scanOf(all.join('\n'));
+  // The scan reads the printed form (cut at MAX_TEXT, control characters gone): a cut can make an id that the raw name does not hold.
+  const batch = scanOf(all.map(printable).join('\n'));
   let bad = new Set();
   if (!batch.ran) bad = new Set(all);
   else if (batch.hit) {
-    bad = new Set(all.filter((n) => { const s = scanOf(n); return !s.ran || s.hit; }));
+    bad = new Set(all.filter((n) => { const s = scanOf(printable(n)); return !s.ran || s.hit; }));
     if (!bad.size) bad = new Set(all); // a hit that no single name explains: withhold all (fail closed)
   }
   return { show: (n) => (bad.has(n) ? NAME_WITHHELD : printable(n)), withheld: bad.size };
@@ -237,11 +238,14 @@ export function buildReport({ lane, body = null, critic = null, ask = null, list
   const net = fetchAndBehind(git, head);
   const files = net.baseMissing ? [] : diffFiles(git, head);
   const scanOf = (t) => scanText(t, listRoot);
-  const list = lane.startsWith('re-') ? outsideFromProgram(lane, head, top, env) : outsideFromGoRow(lane, files, env);
-  const go = goLines(lane, head, top, env);
+  // No base ref: the checks that read fork/main do not run. A false "0 files" or "0 outside" would look like a pass.
+  const list = net.baseMissing ? { source: 'unknown', outside: [], goHead: null, error: null }
+    : lane.startsWith('re-') ? outsideFromProgram(lane, head, top, env) : outsideFromGoRow(lane, files, env);
+  const go = net.baseMissing ? { kept: false, lines: [], error: null, notRun: true } : goLines(lane, head, top, env);
   const summary = summaryStep(top, head, branch, scanOf);
-  const diffScan = net.baseMissing ? { ran: false, hit: false, rules: [], hits: 0 } : scanOf(addedLines(git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', `${FORK_MAIN}...${head}`]).stdout));
-  const names = guardNames([...files.map((x) => x.file), ...list.outside], scanOf);
+  // --text: a file that git treats as binary (a NUL byte, a -diff attribute) has no hunk without it, so its added lines would go unread.
+  const diffScan = net.baseMissing ? { ran: false, hit: false, rules: [], hits: 0 } : scanOf(addedLines(git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--text', `${FORK_MAIN}...${head}`]).stdout));
+  const names = guardNames([...files.map((x) => x.file), ...list.outside, branch], scanOf);
   const pre = preflightStep(body, top, env);
   const criticLine = builderLine('CRITIC', critic, scanOf);
   const askLine = builderLine('ASK', ask, scanOf);
@@ -254,7 +258,7 @@ export function buildReport({ lane, body = null, critic = null, ask = null, list
   flag.push(...limitOutside(list.outside.map(names.show)));
   if (names.withheld) flag.push(`FLAG file name withheld: ${names.withheld} path(s) hold a listed id, or the scan did not run`);
   steps.push(`  fetch ${net.fetchFailed ? 'FAIL' : 'PASS'} ${net.fetchFailed ? net.detail : `${net.behind} behind`}`);
-  steps.push(`  go ${go.error ? `ERROR ${go.error}` : go.lines[0] ?? 'no answer'}`);
+  steps.push(`  go ${go.notRun ? 'NOT RUN: no fork/main ref' : go.error ? `ERROR ${go.error}` : go.lines[0] ?? 'no answer'}`);
   // A GO check that throws is a failed check, not a missing GO: an ordinary NO GO of a first head stays non-fatal.
   if (go.error) flag.push(`FLAG go check error: ${go.error}`);
   steps.push(`  summary ${summary.status} ${summary.detail}`);
@@ -276,10 +280,11 @@ export function buildReport({ lane, body = null, critic = null, ask = null, list
   for (const l of [criticLine, askLine]) if (l) { bottom.push(l.line); if (l.fail) flag.push(`FLAG ${l.line}`); }
   const sum = (k) => files.reduce((n, f) => n + f[k], 0);
   const goTop = go.kept ? go.lines.slice(0, 3) : [];
-  const fileHead = list.source === 'none' ? ['FILES no file list yet: every changed file is listed'] : [`FILES go row ${list.goHead?.slice(0, 8) ?? 'list'}: ${list.outside.length} outside`];
+  const fileHead = list.source === 'unknown' ? ['FILES unknown: no fork/main ref to compare with']
+    : list.source === 'none' ? ['FILES no file list yet: every changed file is listed'] : [`FILES go row ${list.goHead?.slice(0, 8) ?? 'list'}: ${list.outside.length} outside`];
   const headTop = [
-    `HEAD ${head.slice(0, 8)} on ${branch}, ${net.behind === null ? 'behind count unknown' : `${net.behind} behind fork/main`}`,
-    `STAT ${files.length} files, +${sum('add')} -${sum('del')}`,
+    `HEAD ${head.slice(0, 8)} on ${names.show(branch)}, ${net.behind === null ? 'behind count unknown' : `${net.behind} behind fork/main`}`,
+    net.baseMissing ? 'STAT unknown: no fork/main ref' : `STAT ${files.length} files, +${sum('add')} -${sum('del')}`,
     ...goTop, 'STEPS', ...steps, ...fileHead,
   ];
   const exitCode = stop.length || flag.length ? 1 : 0;
