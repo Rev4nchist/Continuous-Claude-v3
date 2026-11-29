@@ -462,3 +462,251 @@ test('Q39: ack waits for a fresh audited.lock and gives up with exit 2 and no wr
   assert.deepEqual(JSON.parse(readFileSync(path.join(w.view, 'audited.json'), 'utf8')).names, [rows[0].name]);
   assert.ok(!existsSync(lock));
 });
+
+// Part 2b (card coord-seat-queue). CLI run 1 of PR 813, finding (b): one tap must never count for two builders.
+test('Q40: a tap with no PR counts for one builder only; an ambiguous name (two builders share the folder name) counts for none, an exact branch match wins', () => {
+  const mkLane = (id, sid, branch) => ({ id, owner_session_id: sid, owner_name: id, state: 'active', note: 'x', updated_at: iso(ago(2)), branch });
+  const lanes = [...base().lanes.filter((l) => l.id === 're-program'),
+    mkLane('card-a', '11111111-0000-4000-8000-000000000001', 'coord/card-a'),
+    mkLane('card-b', '22222222-0000-4000-8000-000000000002', 'other/card-a')];
+  const taps = (session) => ({ offers: [{ session, step: 'open', pr: null, head7: 'aaaaaaa', ageMin: 2 }], unused: [] });
+  const counts = (session) => snapshotOf(base({ lanes, taps: taps(session) })).builders.map((b) => [b.lane, b.taps]);
+  assert.deepEqual(counts('card-a'), [['card-a', 0], ['card-b', 0]], 'both trees are named card-a: ambiguous');
+  assert.deepEqual(counts('coord/card-a'), [['card-a', 1], ['card-b', 0]], 'the exact branch wins');
+  assert.deepEqual(counts('other/card-a'), [['card-a', 0], ['card-b', 1]]);
+  assert.deepEqual(counts('card-b'), [['card-a', 0], ['card-b', 1]], 'the lane id names one builder');
+  const total = (session) => counts(session).reduce((n, [, t]) => n + t, 0);
+  for (const s of ['card-a', 'coord/card-a', 'other/card-a', 'card-b', 'nobody']) assert.ok(total(s) <= 1, `${s} counted ${total(s)} times`);
+});
+
+// CLI run 1 of PR 813, finding (a): stale-lock recovery must never delete a replacement lock.
+test('Q41: taking over a stale lock removes only the stale one that was seen; a replacement lock stays, and a release removes only its own token', async () => {
+  const { utimesSync, mkdtempSync: mk } = await import('node:fs');
+  const { lockTakeOverStale, lockRelease } = mod;
+  assert.equal(typeof lockTakeOverStale, 'function');
+  assert.equal(typeof lockRelease, 'function');
+  const dir = mk(path.join(tmpdir(), 'seat-lock-'));
+  const lock = path.join(dir, 'audited.lock');
+  const age = () => { const old = new Date(Date.now() - 120_000); utimesSync(lock, old, old); };
+  const left = () => readdirSync(dir).filter((f) => f !== 'audited.lock');
+  // the lock is the stale one that was seen: removed
+  writeFileSync(lock, 'T1'); age();
+  assert.equal(lockTakeOverStale(lock, { text: 'T1' }), true);
+  assert.ok(!existsSync(lock));
+  assert.deepEqual(left(), []);
+  // another process replaced it after the stale check: it stays, untouched
+  writeFileSync(lock, 'T2');
+  assert.equal(lockTakeOverStale(lock, { text: 'T1' }), false);
+  assert.equal(readFileSync(lock, 'utf8'), 'T2');
+  assert.deepEqual(left(), [], 'no stale-named leftover');
+  // a lock that is gone is not an error
+  lockRelease(lock, 'T2');
+  assert.ok(!existsSync(lock));
+  assert.equal(lockTakeOverStale(lock, { text: 'T1' }), false);
+  // a release removes only its own token
+  writeFileSync(lock, 'T3');
+  lockRelease(lock, 'T2');
+  assert.equal(readFileSync(lock, 'utf8'), 'T3');
+  lockRelease(lock, 'T3');
+  assert.ok(!existsSync(lock));
+});
+
+// Part 2b: stats --since. Seeded words with exact waits (the clock of every row is UTC: the offset seam is 0).
+const T = (hhmm) => `2026-11-29T${hhmm}:00Z`;
+const GATE_SEED = [
+  `GATE ${T('03:30')} kind=GO to=Coord_hooks head=-  ask=${T('03:15')}`.replace('head=-  ask', 'head=- ask'),
+  `GATE ${T('03:50')} kind=LAND-WORD to=Coord_hooks head=- ask=${T('03:46')}`,
+  `GATE ${T('02:10')} kind=GO to=Agentic_OS_builder head=- ask=${T('01:50')}`,
+  `GATE ${T('03:20')} kind=NOTE to=all head=- ask=-`,
+  `GATE ${T('01:00')} kind=GO to=Coord_hooks head=- ask=${T('00:40')}`,
+].join('\n') + '\n';
+
+test('Q42: statsOf returns the seeded ask-to-word waits exactly, per kind, per builder and per hour; a no-ask word and an ask after the word are no wait; words outside the window are out', async () => {
+  const { statsOf } = mod;
+  assert.equal(typeof statsOf, 'function');
+  const gate = await import('./gate-lines.mjs');
+  const parsed = gate.readGateLines(GATE_SEED);
+  assert.equal(parsed.bad.length, 0);
+  // the parser refuses an ask later than the word (a bad line), so that case is fed by hand: statsOf must not trust it
+  const lines = [...parsed.lines, { timeMs: Date.parse(T('03:40')), kind: 'RULING', to: 'Coord_hooks', head: '-', askMs: Date.parse(T('03:55')) }];
+  const s = statsOf({ lines, nowMs: NOW, sinceMs: NOW - 2 * 60 * MIN, tzOffsetMin: 0, gatePath: 'G' });
+  assert.deepEqual(s.read, { lines: 6, inWindow: 5, withWait: 3, askAfterWord: 1, noAsk: 1, gatePath: 'G', sinceMs: NOW - 120 * MIN });
+  assert.deepEqual(s.byKind, [
+    { key: 'GO', n: 2, totalMin: 35, meanMin: 17.5, maxMin: 20 },
+    { key: 'LAND-WORD', n: 1, totalMin: 4, meanMin: 4, maxMin: 4 },
+  ]);
+  assert.deepEqual(s.byBuilder, [
+    { key: 'Agentic_OS_builder', n: 1, totalMin: 20, meanMin: 20, maxMin: 20 },
+    { key: 'Coord_hooks', n: 2, totalMin: 19, meanMin: 9.5, maxMin: 15 },
+  ]);
+  assert.deepEqual(s.byHour, [
+    { key: '2026-11-29 02:00', n: 1, totalMin: 20, meanMin: 20, maxMin: 20 },
+    { key: '2026-11-29 03:00', n: 2, totalMin: 19, meanMin: 9.5, maxMin: 15 },
+  ]);
+  const shifted = statsOf({ lines, nowMs: NOW, sinceMs: NOW - 120 * MIN, tzOffsetMin: -360, gatePath: 'G' });
+  assert.deepEqual(shifted.byHour.map((h) => h.key), ['2026-11-28 20:00', '2026-11-28 21:00'], 'the hour is in the offset given');
+});
+
+test('Q43: the CLI stats prints the read count first, then the seeded waits; --json has the same numbers; nothing is written', () => {
+  const w = world({ gate: GATE_SEED });
+  w.env.SEAT_QUEUE_TZ_OFFSET_MIN = '0';
+  const before = [listing(w.view), listing(w.facts), listing(w.locks)];
+  const r = cli(w, 'stats', '--since', '2h');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const out = r.stdout.split('\n');
+  assert.match(out[0], /^stats: 5 GATE line\(s\) read from .*gate\.md, 4 in the window, 3 with a wait/);
+  assert.ok(out.includes('by kind: GO n=2 total=35 mean=17.5 max=20'), r.stdout);
+  assert.ok(out.includes('by kind: LAND-WORD n=1 total=4 mean=4 max=4'), r.stdout);
+  assert.ok(out.includes('by builder: Coord_hooks n=2 total=19 mean=9.5 max=15'), r.stdout);
+  assert.ok(out.includes('by hour: 2026-11-29 03:00 n=2 total=19 mean=9.5 max=15'), r.stdout);
+  const j = JSON.parse(cli(w, 'stats', '--since', '2h', '--json').stdout);
+  assert.equal(j.byKind[0].totalMin, 35);
+  assert.equal(j.read.inWindow, 4);
+  assert.equal(j.bad, 0);
+  assert.deepEqual([listing(w.view), listing(w.facts), listing(w.locks)], before, 'stats writes nothing');
+});
+
+test('Q44: stats with a missing or unreadable log, or no word in the window, is "not checked" (exit 3), never "0 waits"; a bad --since or flag is exit 2', () => {
+  const w = world({ gate: GATE_SEED });
+  w.env.SEAT_QUEUE_TZ_OFFSET_MIN = '0';
+  for (const gate of [path.join(w.dir, 'absent.md'), w.dir]) {
+    const r = spawnSync(process.execPath, [SCRIPT, 'stats', '--since', '2h'], { encoding: 'utf8', env: { ...w.env, SEAT_QUEUE_GATE_LOG: gate }, windowsHide: true });
+    assert.equal(r.status, 3, r.stdout + r.stderr);
+    assert.match(r.stdout, /not checked: GATE log/);
+    assert.ok(!/0 waits/.test(r.stdout));
+  }
+  const empty = cli(w, 'stats', '--since', '5m');
+  assert.equal(empty.status, 3, empty.stdout + empty.stderr);
+  assert.match(empty.stdout, /not checked: no GATE line in the window/);
+  assert.equal(cli(w, 'stats', '--since', 'soon').status, 2);
+  assert.equal(cli(w, 'stats', '--bogus').status, 2);
+  assert.equal(cli(w, 'stats', '--since').status, 2);
+});
+
+// Part 2b: --watch. One line per NEW exception; a key repeats only after 60 minutes; a failed read never goes quiet.
+test('Q45: watchTick prints one line per new exception key, repeats a key only after 60 minutes, prints a second lane of the same kind at once, and does not repeat a key that cleared and came back inside the hour', () => {
+  const { watchTick, WATCH_REPEAT_MIN } = mod;
+  assert.equal(WATCH_REPEAT_MIN, 60);
+  const ex = (kind, key) => ({ kind, key, text: `${kind} of ${key}` });
+  const run = (sent, nowMin, exceptions, notChecked = []) => watchTick({ exceptions, notChecked }, sent, NOW + nowMin * MIN, WATCH_REPEAT_MIN * MIN);
+  let r = run({}, 0, [ex('note-waits-on-seat', 'card-a')]);
+  assert.deepEqual(r.lines, ['WATCH note-waits-on-seat card-a: note-waits-on-seat of card-a']);
+  r = run(r.sent, 30, [ex('note-waits-on-seat', 'card-a')]);
+  assert.deepEqual(r.lines, [], 'the same key 30 minutes later');
+  r = run(r.sent, 31, [ex('note-waits-on-seat', 'card-a'), ex('note-waits-on-seat', 'card-b')]);
+  assert.deepEqual(r.lines, ['WATCH note-waits-on-seat card-b: note-waits-on-seat of card-b'], 'a second lane of the same kind prints at once');
+  r = run(r.sent, 40, []);
+  assert.deepEqual(r.lines, [], 'a clean tick prints nothing');
+  r = run(r.sent, 45, [ex('note-waits-on-seat', 'card-a')]);
+  assert.deepEqual(r.lines, [], 'cleared and back inside the hour: no repeat');
+  r = run(r.sent, 60, [ex('note-waits-on-seat', 'card-a')]);
+  assert.equal(r.lines.length, 1, 'a full 60 minutes after the first print');
+  const old = run({ 'x|y': NOW - 2 * 60 * MIN }, 0, []);
+  assert.deepEqual(old.sent, {}, 'a record older than 60 minutes is dropped');
+});
+
+test('Q46: a read that fails never goes quiet: not-checked lines print once per 60 minutes, the always-on seat-DM line is skipped, and a log that turns unreadable mid-watch prints "WATCH not-checked"', async () => {
+  const { watchTick, watchLoop, WATCH_REPEAT_MIN } = mod;
+  const perm = { exceptions: [], notChecked: ['seat DMs not read: no read-only verb gives the seat\'s sent DMs (GATE lines only)'] };
+  assert.deepEqual(watchTick(perm, {}, NOW, WATCH_REPEAT_MIN * MIN).lines, [], 'the permanent line is no news');
+  const lines = [];
+  const clean = base();
+  const loads = [
+    () => ({ ...clean }),                                                   // tick 0: clean, log read
+    () => ({ ...clean, gateLines: [], gateRead: false }),                   // tick 1: the seat log turned unreadable
+    () => ({ ...clean, gateLines: [], gateRead: false }),                   // tick 2: still unreadable, 10 minutes later
+    () => { throw new Error('the board could not be read'); },              // tick 3: the whole read fails
+  ];
+  let sent = {};
+  await watchLoop({
+    load: async (tick) => loads[tick](), nowOf: (tick) => NOW + tick * 10 * MIN, emit: (l) => lines.push(l), maxTicks: 4, intervalMs: 0,
+    readState: () => sent, writeState: (s) => { sent = s; },
+  });
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.match(lines[0], /^WATCH not-checked GATE log not checked/);
+  assert.match(lines[1], /^WATCH not-checked read failed: the board could not be read/);
+});
+
+test('Q47: the CLI --watch prints one line for one exception over ticks 25 minutes apart (two prints in 75 minutes), nothing on a clean world, writes only inside its state folder and leaves no lock', () => {
+  const run = (w, extra = []) => spawnSync(process.execPath, [SCRIPT, '--watch', '--interval', '0.01', '--max-ticks', '4', ...extra], { encoding: 'utf8', env: { ...w.env, SEAT_QUEUE_NOW_STEP_MIN: '25' }, windowsHide: true });
+  const bad = world({ input: { freeGB: 3 } });
+  const others = [listing(bad.facts), listing(bad.locks), listing(bad.other)];
+  const r = run(bad);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const out = r.stdout.split('\n').filter(Boolean);
+  assert.equal(out.length, 2, r.stdout);
+  assert.ok(out.every((l) => /^WATCH low-memory /.test(l)), r.stdout);
+  assert.ok(existsSync(path.join(bad.view, 'watch-state.json')));
+  assert.ok(!readdirSync(bad.view).some((f) => f.endsWith('.lock') || f.endsWith('.tmp')), readdirSync(bad.view).join('|'));
+  assert.deepEqual([listing(bad.facts), listing(bad.locks), listing(bad.other)], others, 'no write outside the state folder');
+  const quiet = run(world());
+  assert.equal(quiet.status, 0, quiet.stdout + quiet.stderr);
+  assert.equal(quiet.stdout.trim(), '', 'a clean world prints nothing');
+});
+
+test('Q48: a second --watch while watch.lock is fresh is refused (exit 2); a stale watch.lock is taken over; a bad --interval or --max-ticks is exit 2', async () => {
+  const { utimesSync } = await import('node:fs');
+  const w = world();
+  const lock = path.join(w.view, 'watch.lock');
+  const go = (...a) => spawnSync(process.execPath, [SCRIPT, '--watch', '--max-ticks', '1', '--interval', '0.01', ...a], { encoding: 'utf8', env: w.env, windowsHide: true });
+  writeFileSync(lock, 'someone-else');
+  const refused = go();
+  assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /locked/);
+  assert.equal(readFileSync(lock, 'utf8'), 'someone-else', 'the other watch keeps its lock');
+  const old = new Date(Date.now() - 10 * 60_000);
+  utimesSync(lock, old, old);
+  assert.equal(go().status, 0);
+  assert.ok(!existsSync(lock));
+  for (const bad of [['--interval', '0'], ['--interval', 'x'], ['--max-ticks', '0'], ['--max-ticks', 'x']]) {
+    assert.equal(spawnSync(process.execPath, [SCRIPT, '--watch', ...bad], { encoding: 'utf8', env: w.env, windowsHide: true }).status, 2, bad.join(' '));
+  }
+  assert.equal(spawnSync(process.execPath, [SCRIPT, '--interval', '5'], { encoding: 'utf8', env: w.env, windowsHide: true }).status, 2, '--interval needs --watch');
+});
+
+test('Q49: the watch reads CI on the first tick and then once per 5 minutes; between reads the last CI result is carried (a red CI stays seen, a carried ok stays ok)', async () => {
+  const { watchLoop, WATCH_CI_EVERY_MIN } = mod;
+  assert.equal(WATCH_CI_EVERY_MIN, 5);
+  const reads = [];
+  const seen = [];
+  let sent = {};
+  await watchLoop({
+    load: async (tick, { readCi }) => {
+      if (readCi) reads.push(tick * 2);
+      return { ...base(), ci: readCi ? { state: 'red', detail: `read at tick ${tick}` } : undefined };
+    },
+    nowOf: (tick) => NOW + tick * 2 * MIN, emit: (l) => seen.push(l), maxTicks: 6, intervalMs: 0,
+    readState: () => sent, writeState: (s) => { sent = s; },
+  });
+  assert.deepEqual(reads, [0, 6], 'minutes at which CI was read: tick 0, then the first tick 5 or more minutes later');
+  assert.equal(seen.filter((l) => /^WATCH ci-red /.test(l)).length, 1, 'a carried red CI is the same key: one line');
+});
+
+test('Q50: the watch carries the READY first-seen time into later ticks: a PR READY at tick 0 with no land-precheck row prints ready-no-precheck once, at the first tick 5 or more minutes later, and a failed read in between keeps that state', async () => {
+  const { watchLoop } = mod;
+  const pre = { name: '4-land-precheck-dddddddd-1-x.json', row: { kind: 'land-precheck', lane: 'other', head: 'b'.repeat(40), result: 'PASS', facts: {}, writer: 'x', at: iso(ago(60)) } };
+  // every load reads an empty first-seen map, as the screen does when ready-seen.json has nothing: the loop alone must remember it
+  const ok = () => base({
+    rows: [...base().rows, pre], audited: new Set(['1-go-aaaaaaaa-1-x.json', pre.name]),
+    openPrs: { rows: [{ pr: 7, headRef: 'coord/card-a', head: H40, ready: true }], landed: { rows: [] } },
+    readySeen: {},
+  });
+  const loads = [ok, () => { throw new Error('the board could not be read'); }, ok, ok];
+  const lines = [];
+  let sent = {};
+  await watchLoop({
+    load: async (tick) => loads[tick](), nowOf: (tick) => NOW + tick * 3 * MIN, emit: (l) => lines.push(l), maxTicks: 4, intervalMs: 0,
+    readState: () => sent, writeState: (s) => { sent = s; },
+  });
+  const ready = lines.filter((l) => /^WATCH ready-no-precheck /.test(l));
+  assert.equal(ready.length, 1, `one ready line over 4 ticks:\n${lines.join('\n')}`);
+  assert.match(ready[0], /READY for [5-9] min/, 'the age counts from tick 0, not from the tick that printed it');
+});
+
+test('Q51: an open-prs list that cannot be read keeps the last READY first-seen times (it says nothing about READY), and a list that is read drops a PR that is no longer READY', () => {
+  const key = `7:${H40.slice(0, 7)}`;
+  const kept = exceptionsOf(base({ openPrs: null, readySeen: { [key]: ago(9) } }));
+  assert.deepEqual(kept.readySeen, { [key]: ago(9) });
+  const dropped = exceptionsOf(base({ openPrs: { rows: [{ pr: 7, headRef: 'coord/card-a', head: H40, ready: false }], landed: { rows: [] } }, readySeen: { [key]: ago(9) } }));
+  assert.deepEqual(dropped.readySeen, {});
+});

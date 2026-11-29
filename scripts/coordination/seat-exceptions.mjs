@@ -20,8 +20,9 @@
  * SEAT_QUEUE_TAPS, SEAT_QUEUE_CI (json files), SEAT_QUEUE_GATE_LOG (a log file), SEAT_QUEUE_FREE_GB, SEAT_QUEUE_NOW (an ISO time).
  * The facts store and the run-lock folder follow their own seams (SEAT_FACTS_ALLOW_ENV with SEAT_FACTS_DIR, RUN_LOCK_DIR).
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync, rmSync, statSync, utimesSync } from 'node:fs';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -99,6 +100,7 @@ export function exceptionsOf(input) {
   // 2. READY with no land-precheck row for 5 minutes (needs the row kind in the store)
   const readySeenNext = {};
   for (const p of prRows) if (p.ready === true) readySeenNext[`${p.pr}:${String(p.head ?? '').slice(0, 7)}`] = readySeen[`${p.pr}:${String(p.head ?? '').slice(0, 7)}`] ?? nowMs;
+  if (!prsRead) Object.assign(readySeenNext, readySeen); // an unread list says nothing about READY: keep the last first-seen times
   if (!kinds.includes('land-precheck')) notChecked.push('READY check not run: no land-precheck row exists in the store (land-tail has not landed)');
   else {
     for (const p of prRows) {
@@ -208,13 +210,28 @@ export function renderText(result) {
   return out.join('\n');
 }
 
+/**
+ * The builder that owns a tap with no PR (CLI finding of PR 813). The session of such a tap is the worktree folder or the branch name
+ * (open-taps.mjs sessionOf). An exact branch match wins. A folder name or a lane id is weaker: it counts only when it names one builder.
+ * A name that fits two builders belongs to none: one tap never counts twice.
+ */
+function tapOwnerOf(offer, builders) {
+  const s = String(offer.session);
+  const withBranch = builders.filter((l) => l.branch);
+  const strong = withBranch.filter((l) => String(l.branch).slice(0, 40) === s);
+  if (strong.length) return strong.length === 1 ? strong[0].id : null;
+  const weak = withBranch.filter((l) => String(l.branch).split('/').pop().slice(0, 40) === s || l.id === s);
+  return weak.length === 1 ? weak[0].id : null;
+}
+
 /** One row per builder (a lane with a holder, not the seat). */
 export function snapshotOf(input) {
   const { nowMs, lanes = [], rows = [], runs = [], openPrs = null, taps = null } = input;
   const prRows = openPrs?.rows ?? [];
   const open = openRuns(runs, nowMs);
   const res = exceptionsOf(input);
-  const builders = builderLanes(lanes).map((l) => {
+  const blds = builderLanes(lanes);
+  const builders = blds.map((l) => {
     const mine = rows.filter((r) => r.row.lane === l.id).sort((a, b) => (ms(a.row.at) ?? 0) - (ms(b.row.at) ?? 0));
     const last = mine[mine.length - 1]?.row ?? null;
     const head = last?.head ?? null;
@@ -222,11 +239,10 @@ export function snapshotOf(input) {
     const pr = l.branch ? prRows.find((p) => p.headRef === l.branch) : null;
     const updated = ms(l.updated_at);
     const waits = WAITS_ON_SEAT.test(String(l.note ?? '')) && updated !== null ? ageMin(nowMs, updated) : null;
-    // A tap before a PR exists has no pr: its session is the worktree folder or the branch name (open-taps.mjs sessionOf).
-    const tree = String(l.branch ?? '').split('/').pop();
+    // A tap before a PR exists has no pr: tapOwnerOf names its one builder, or none.
     const tapCount = (taps?.offers ?? []).filter((o) => (pr && o.pr === pr.pr)
       || (l.owner_session_id && String(o.session).startsWith(sid8(l.owner_session_id)))
-      || (o.pr == null && l.branch && [String(l.branch).slice(0, 40), tree.slice(0, 40), l.id].includes(String(o.session)))).length;
+      || (o.pr == null && tapOwnerOf(o, blds) === l.id)).length;
     return {
       lane: l.id, label: label(l), head, lastFact: last ? { kind: last.kind, result: last.result, at: last.at } : null,
       openRun: run ? { pid: run.pid, head: run.head, ageMin: ageMin(nowMs, run.ts) } : null,
@@ -270,24 +286,58 @@ const ACK_LOCK_WAIT_MS = 10_000;
 const ACK_LOCK_STALE_MS = 30_000;
 const sleepMs = (n) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
 
+const LOCK_BUSY = ['EEXIST', 'EPERM', 'EACCES', 'EBUSY']; // Windows: EPERM while the last holder's delete is pending
+const readText = (file) => { try { return readFileSync(file, 'utf8'); } catch { return null; } };
+
+/**
+ * Take over a lock that was seen stale (CLI finding of PR 813: a delete after the stale check could remove a replacement lock).
+ * The lock is renamed to a name of our own (atomic: it moves whatever is there now), and the moved file is read. It is deleted only if
+ * it holds the text that was seen. A replacement lock is put back with create-exclusive. Returns true when the stale lock is gone.
+ */
+export function lockTakeOverStale(lock, seen) {
+  const mine = `${lock}.stale.${process.pid}.${randomUUID()}`;
+  try { renameSync(lock, mine); } catch { return false; } // gone already, or busy: the caller loops
+  const text = readText(mine);
+  if (text === seen.text) { rmSync(mine, { force: true }); return true; }
+  try { if (text !== null) writeFileSync(lock, text, { flag: 'wx' }); } catch { /* a newer lock exists already: leave it */ }
+  rmSync(mine, { force: true });
+  return false;
+}
+
+/** Remove the lock only when it still holds our token: a lock another process took over is not ours to delete. */
+export function lockRelease(lock, token) {
+  if (readText(lock) === token) rmSync(lock, { force: true });
+}
+
+/** Take lock: create-exclusive with a token of our own. A stale lock (not touched for staleMs) is taken over by lockTakeOverStale. */
+function lockTake(lock, waitMs, staleMs = ACK_LOCK_STALE_MS) {
+  const token = `${process.pid}:${randomUUID()}`;
+  const began = Date.now();
+  for (;;) {
+    try { writeFileSync(lock, token, { flag: 'wx' }); return token; } catch (e) {
+      if (!LOCK_BUSY.includes(e.code)) throw e;
+      let tookOver = false;
+      try {
+        const seen = { text: readText(lock), mtimeMs: statSync(lock).mtimeMs };
+        if (seen.text !== null && Date.now() - seen.mtimeMs > staleMs) tookOver = lockTakeOverStale(lock, seen);
+      } catch { /* the holder just released it */ }
+      if (tookOver) continue; // the stale lock is gone: create ours at once, even with no wait left
+      if (Date.now() - began > waitMs) throw new Error(`${path.basename(lock)} is locked by another run: try again`);
+      sleepMs(20);
+    }
+  }
+}
+
 /** Add one name to audited.json under an exclusive lock file: the file is read again inside the lock, so two acks never drop each other's name. */
 function ackName(dir, name, waitMs = ACK_LOCK_WAIT_MS) {
   mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, 'audited.lock');
-  const began = Date.now();
-  for (;;) {
-    try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; } catch (e) {
-      if (!['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; // Windows: EPERM while the last holder's delete is pending
-      try { if (Date.now() - statSync(lock).mtimeMs > ACK_LOCK_STALE_MS) rmSync(lock, { force: true }); } catch { /* the holder just released it */ }
-      if (Date.now() - began > waitMs) throw new Error('audited.json is locked by another ack: try again');
-      sleepMs(20);
-    }
-  }
+  const token = lockTake(lock, waitMs);
   try {
     const names = new Set(readJson(path.join(dir, 'audited.json'))?.names ?? []);
     names.add(name);
     writeJsonAtomic(path.join(dir, 'audited.json'), { names: [...names].sort() });
-  } finally { rmSync(lock, { force: true }); }
+  } finally { lockRelease(lock, token); }
 }
 
 function primaryRoot() {
@@ -354,7 +404,66 @@ async function tapsOf(env, nowMs) {
   } catch { return null; }
 }
 
-async function loadInput(env) {
+/** Read the seat log once: { gatePath, lines, bad, ok }. ok is false when the file is missing or unreadable (not the same as an empty log). */
+async function gateLogOf(env) {
+  const gatePath = seam(env, 'SEAT_QUEUE_GATE_LOG') || path.join(primaryRoot(), '.claudedocs', 'coordination', 'milestones', 're-program.md');
+  const gate = await import('./gate-lines.mjs');
+  try {
+    const r = gate.readGateLines(readFileSync(gatePath, 'utf8'));
+    return { gatePath, lines: r.lines, bad: r.bad.length, ok: true };
+  } catch { return { gatePath, lines: [], bad: 0, ok: false }; }
+}
+
+const round1 = (n) => Math.round(n * 10) / 10;
+const hourKey = (ms, offMin) => { const iso = new Date(ms + offMin * MIN).toISOString(); return `${iso.slice(0, 10)} ${iso.slice(11, 13)}:00`; };
+
+/**
+ * Ask-to-word waits from GATE lines (card coord-seat-queue part 2b). A word is in the window when its time is in [sinceMs, nowMs]. Its wait is
+ * word time minus ask time, when it has an ask that is not after the word. Groups: kind, builder (the receiver), hour of the word in the
+ * offset given (tzOffsetMin: minutes to add to UTC; null = the local offset at that instant).
+ */
+export function statsOf({ lines, nowMs, sinceMs, tzOffsetMin = null, gatePath = '' }) {
+  const inWin = lines.filter((l) => l.timeMs >= sinceMs && l.timeMs <= nowMs);
+  const waits = [];
+  let askAfterWord = 0;
+  let noAsk = 0;
+  for (const l of inWin) {
+    if (l.askMs === null || l.askMs === undefined) { noAsk++; continue; }
+    if (l.askMs > l.timeMs) { askAfterWord++; continue; }
+    waits.push({ kind: l.kind, to: l.to, min: (l.timeMs - l.askMs) / MIN, hour: hourKey(l.timeMs, tzOffsetMin ?? -new Date(l.timeMs).getTimezoneOffset()) });
+  }
+  const group = (field) => {
+    const m = new Map();
+    for (const w of waits) m.set(w[field], [...(m.get(w[field]) ?? []), w.min]);
+    return [...m.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, v]) => {
+      const total = v.reduce((a, b) => a + b, 0);
+      return { key, n: v.length, totalMin: round1(total), meanMin: round1(total / v.length), maxMin: round1(Math.max(...v)) };
+    });
+  };
+  return {
+    read: { lines: lines.length, inWindow: inWin.length, withWait: waits.length, askAfterWord, noAsk, gatePath, sinceMs },
+    byKind: group('kind'), byBuilder: group('to'), byHour: group('hour'),
+  };
+}
+
+export function renderStats(s, bad = 0) {
+  const r = s.read;
+  const out = [`stats: ${r.lines} GATE line(s) read from ${r.gatePath || 'no log'}, ${r.inWindow} in the window, ${r.withWait} with a wait (no ask: ${r.noAsk}, ask after the word: ${r.askAfterWord}, bad lines: ${bad}), since ${new Date(r.sinceMs).toISOString()}`];
+  for (const [label, rows] of [['kind', s.byKind], ['builder', s.byBuilder], ['hour', s.byHour]]) {
+    for (const g of rows) out.push(`by ${label}: ${g.key} n=${g.n} total=${g.totalMin} mean=${g.meanMin} max=${g.maxMin}`);
+  }
+  return out.join('\n');
+}
+
+/** "90m", "6h", "2d" or an ISO time with an offset -> ms, or null. */
+function sinceOf(text, nowMs) {
+  const m = /^(\d+)([mhd])$/.exec(String(text));
+  if (m) return nowMs - Number(m[1]) * { m: MIN, h: 60 * MIN, d: 24 * 60 * MIN }[m[2]];
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})$/.test(String(text))) { const v = Date.parse(text); return Number.isNaN(v) ? null : v; }
+  return null;
+}
+
+async function loadInput(env, opts = {}) {
   const nowMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
   const lanes = boardLanes(env);
   if (!lanes) throw new Error('the board could not be read (lane.mjs board --json)');
@@ -362,31 +471,146 @@ async function loadInput(env) {
   const rows = facts.readRows({}, { env });
   const { runs, locks } = runLockInputs(env);
   const openPrs = readJson(seam(env, 'SEAT_QUEUE_OPEN_PRS') || home('.claude', 'state', 'lane-dash', 'open-prs.json'));
-  const gatePath = seam(env, 'SEAT_QUEUE_GATE_LOG') || path.join(primaryRoot(), '.claudedocs', 'coordination', 'milestones', 're-program.md');
-  const gate = await import('./gate-lines.mjs');
-  let gateLines = [];
-  let gateRead = true;
-  try { gateLines = gate.readGateLines(readFileSync(gatePath, 'utf8')).lines; } catch { gateRead = false; }
+  const { gatePath, lines: gateLines, ok: gateRead } = await gateLogOf(env);
   const dir = stateDir(env);
   const audited = new Set(readJson(path.join(dir, 'audited.json'))?.names ?? []);
   const readySeen = readJson(path.join(dir, 'ready-seen.json')) ?? {};
   const free = seam(env, 'SEAT_QUEUE_FREE_GB');
   return {
-    nowMs, lanes, rows, runs, locks, openPrs, taps: await tapsOf(env, nowMs), gateLines, gateRead, gatePath, ci: ciOf(env),
+    nowMs, lanes, rows, runs, locks, openPrs, taps: await tapsOf(env, nowMs), gateLines, gateRead, gatePath, ci: opts.ci ?? ciOf(env),
     freeGB: free ? Number(free) : os.freemem() / 2 ** 30, audited, readySeen, isAlive: pidAlive,
   };
 }
 
-const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name>';
+const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name> | stats [--since <90m|6h|2d|ISO time>] [--json] | --watch [--interval S] [--max-ticks N]';
+
+export const WATCH_REPEAT_MIN = 60;
+export const WATCH_CI_EVERY_MIN = 5;
+// Not-checked lines that are true on every tick (the screen prints them too): a watch line for them would be noise, not news.
+const WATCH_KNOWN_GAPS = /^seat DMs not read|^(READY|merge) check not run: no land-/;
+
+/**
+ * One watch tick (pure). res is the screen result. sent maps "kind|key" to the time it was last printed. A key prints when it is new or when
+ * its last print is at least repeatMs old. A key that cleared and came back inside repeatMs does not print again. A not-checked line prints
+ * as "WATCH not-checked <text>" under the same rule, so a failed read never goes quiet. Returns { lines, sent }.
+ */
+export function watchTick(res, sent, nowMs, repeatMs) {
+  const next = {};
+  for (const [k, at] of Object.entries(sent)) if (nowMs - at < repeatMs) next[k] = at;
+  const lines = [];
+  const consider = (key, line) => {
+    if (key in next) return;
+    next[key] = nowMs;
+    lines.push(line);
+  };
+  for (const e of res.exceptions) consider(`${e.kind}|${e.key}`, `WATCH ${e.kind} ${e.key}: ${e.text}`);
+  for (const n of res.notChecked) if (!WATCH_KNOWN_GAPS.test(n)) consider(`not-checked|${n.slice(0, 80)}`, `WATCH not-checked ${n}`);
+  return { lines, sent: next };
+}
+
+/**
+ * The watch loop. load(tick, { readCi }) returns the screen input (it may throw); nowOf(tick) is the time of the tick; emit(line) prints.
+ * CI is read on the first tick and then once per WATCH_CI_EVERY_MIN: between reads the last CI result is carried. A load that throws is a
+ * "read failed" not-checked line, never silence.
+ */
+export async function watchLoop({ load, nowOf, emit, readState, writeState, intervalMs, maxTicks = null, onTick = () => {} }) {
+  let lastCi = null;
+  let lastCiAt = null;
+  let carriedSeen = null; // READY first-seen times of the last good tick: a loader that reads an empty map each tick must not restart the 5 minutes
+  for (let tick = 0; maxTicks === null || tick < maxTicks; tick++) {
+    const nowMs = nowOf(tick);
+    onTick(tick);
+    const readCi = lastCiAt === null || nowMs - lastCiAt >= WATCH_CI_EVERY_MIN * MIN;
+    let res;
+    try {
+      const input = await load(tick, { readCi });
+      if (readCi) { lastCi = input.ci ?? null; lastCiAt = nowMs; } else input.ci = lastCi;
+      if (carriedSeen !== null) input.readySeen = carriedSeen;
+      res = exceptionsOf({ ...input, nowMs });
+      carriedSeen = res.readySeen ?? carriedSeen; // a failed read (the catch below) leaves the last good state
+    } catch (e) {
+      res = { exceptions: [], notChecked: [`read failed: ${String(e.message).split('\n')[0]}`] };
+    }
+    const before = readState();
+    const r = watchTick(res, before, nowMs, WATCH_REPEAT_MIN * MIN);
+    for (const l of r.lines) emit(l);
+    if (JSON.stringify(r.sent) !== JSON.stringify(before)) writeState(r.sent);
+    if (maxTicks === null || tick + 1 < maxTicks) await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
+async function watchRun(env, { intervalS, maxTicks }, emit) {
+  const dir = stateDir(env);
+  mkdirSync(dir, { recursive: true });
+  const intervalMs = intervalS * 1000;
+  const lock = path.join(dir, 'watch.lock');
+  let token;
+  try { token = lockTake(lock, 0, Math.max(120_000, 3 * intervalMs)); } catch (e) { return { code: 2, out: '', err: `seat-exceptions: ${String(e.message).split('\n')[0]} (another --watch runs)` }; }
+  const stop = () => { lockRelease(lock, token); process.exit(0); };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  const stateFile = path.join(dir, 'watch-state.json');
+  const startMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
+  const stepMin = Number(seam(env, 'SEAT_QUEUE_NOW_STEP_MIN')) || null;
+  const nowOf = (tick) => (stepMin ? startMs + tick * stepMin * MIN : Date.now());
+  try {
+    await watchLoop({
+      load: (tick, { readCi }) => loadInput(env, readCi ? {} : { ci: { state: 'ok', detail: 'carried' } }),
+      nowOf, emit, intervalMs, maxTicks,
+      onTick: () => { try { utimesSync(lock, new Date(), new Date()); } catch { /* the lock is ours; a touch that fails is not fatal */ } },
+      readState: () => readJson(stateFile)?.sent ?? {},
+      writeState: (sent) => writeJsonAtomic(stateFile, { sent }),
+    });
+  } finally { lockRelease(lock, token); process.off('SIGINT', stop); process.off('SIGTERM', stop); }
+  return { code: 0, out: '', err: '' };
+}
+
+/** stats [--since X] [--json]: read-only. Exit 0 counted, 2 usage, 3 not checked (no log, or no word in the window). */
+async function statsRun(args, env) {
+  const nowMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
+  let sinceText = '24h';
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--json') json = true;
+    else if (args[i] === '--since' && i + 1 < args.length) sinceText = args[++i];
+    else return { code: 2, out: '', err: `unexpected argument "${String(args[i]).slice(0, 20)}"\n${USAGE}` };
+  }
+  const sinceMs = sinceOf(sinceText, nowMs);
+  if (sinceMs === null) return { code: 2, out: '', err: `bad --since "${sinceText.slice(0, 20)}": use 90m, 6h, 2d or an ISO time with an offset\n${USAGE}` };
+  const log = await gateLogOf(env);
+  if (!log.ok) return { code: 3, out: `not checked: GATE log ${log.gatePath} is missing or unreadable`, err: '' };
+  const tz = seam(env, 'SEAT_QUEUE_TZ_OFFSET_MIN');
+  const s = statsOf({ lines: log.lines, nowMs, sinceMs, tzOffsetMin: tz === '' ? null : Number(tz), gatePath: log.gatePath });
+  if (s.read.inWindow === 0) return { code: 3, out: `not checked: no GATE line in the window since ${new Date(sinceMs).toISOString()} (${log.lines.length} line(s) read from ${log.gatePath})`, err: '' };
+  return { code: 0, out: json ? JSON.stringify({ ...s, bad: log.bad }) : renderStats(s, log.bad), err: '' };
+}
 
 /** run(argv, env) -> { code, out, err }. */
-export async function run(argv, env = process.env) {
+export async function run(argv, env = process.env, emit = null) {
   const args = [...argv];
   let cmd = 'screen';
   let json = false;
   let name = null;
+  let watch = false;
+  let intervalS = null;
+  let maxTicks = null;
   if (args[0] && !args[0].startsWith('--')) cmd = args.shift();
-  if (!['screen', 'resume', 'ack'].includes(cmd)) return { code: 2, out: '', err: `unknown command "${cmd.slice(0, 20)}"\n${USAGE}` };
+  if (!['screen', 'resume', 'ack', 'stats'].includes(cmd)) return { code: 2, out: '', err: `unknown command "${cmd.slice(0, 20)}"\n${USAGE}` };
+  if (cmd === 'stats') return statsRun(args, env);
+  if (cmd === 'screen') {
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '--watch') { watch = true; args.splice(i--, 1); } else if (args[i] === '--interval' && i + 1 < args.length) { intervalS = Number(args[i + 1]); args.splice(i--, 2); } else if (args[i] === '--max-ticks' && i + 1 < args.length) { maxTicks = Number(args[i + 1]); args.splice(i--, 2); }
+    }
+    if ((intervalS !== null || maxTicks !== null) && !watch) return { code: 2, out: '', err: `--interval and --max-ticks need --watch\n${USAGE}` };
+    if (watch && args.length) return { code: 2, out: '', err: `--watch takes only --interval and --max-ticks\n${USAGE}` };
+    if (watch) {
+      const minS = seamsOn(env) ? 0.01 : 5;
+      if (intervalS === null) intervalS = 60;
+      if (!Number.isFinite(intervalS) || intervalS < minS) return { code: 2, out: '', err: `bad --interval: seconds, at least ${minS}\n${USAGE}` };
+      if (maxTicks !== null && (!Number.isInteger(maxTicks) || maxTicks < 1)) return { code: 2, out: '', err: `bad --max-ticks: a whole number from 1\n${USAGE}` };
+      return watchRun(env, { intervalS, maxTicks }, emit ?? ((l) => process.stdout.write(`${l}\n`)));
+    }
+  }
   for (const a of args) {
     if (a === '--json' && cmd === 'screen') json = true;
     else if (cmd === 'ack' && !a.startsWith('--') && name === null) name = a;
