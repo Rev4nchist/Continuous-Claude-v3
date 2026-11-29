@@ -1,6 +1,6 @@
 import { cn } from '@/lib/utils';
 
-export type ViewId = 'overview' | 'board' | 'sessions' | 'seat' | 'flow' | 'spend';
+export type ViewId = 'overview' | 'board' | 'work' | 'sessions' | 'seat' | 'flow' | 'spend';
 
 type Tab = { id: string; label: string; tag: 'NEXT' | 'LATER' | null };
 
@@ -8,6 +8,7 @@ type Tab = { id: string; label: string; tag: 'NEXT' | 'LATER' | null };
 const TABS: Tab[] = [
   { id: 'overview', label: 'Overview', tag: null },
   { id: 'board', label: 'Board', tag: null },
+  { id: 'work', label: 'Work', tag: null },
   { id: 'sessions', label: 'Sessions', tag: null },
   { id: 'seat', label: 'Seat', tag: null },
   { id: 'workflows', label: 'Workflows', tag: 'NEXT' },
