@@ -80,8 +80,10 @@ export function parseNote(note: string | null): NoteParts {
  */
 export type DetailState = 'loading' | 'failed' | 'missing' | 'ready';
 
-export function detailState(_detail: { found: boolean; failed: boolean } | null): DetailState {
-  return 'ready';
+export function detailState(detail: { found: boolean; failed: boolean } | null): DetailState {
+  if (detail === null) return 'loading';
+  if (detail.failed) return 'failed';
+  return detail.found ? 'ready' : 'missing';
 }
 
 /** The milestone file of a lane (rule M4.16). Only a plain lane id builds a path: an id with a slash or dots does not. */
