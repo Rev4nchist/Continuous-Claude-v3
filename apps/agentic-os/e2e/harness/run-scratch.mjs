@@ -42,7 +42,7 @@ const PORT = 3011;
 const argv = process.argv.slice(2);
 const dash = argv.indexOf('--');
 const own = dash < 0 ? argv : argv.slice(0, dash);
-const passthrough = dash < 0 || dash === argv.length - 1 ? ['e2e/readers-db.spec.ts', 'e2e/seat-compacts-db.spec.ts', 'e2e/seat-page.spec.ts', 'e2e/work-page.spec.ts'] : argv.slice(dash + 1);
+const passthrough = dash < 0 || dash === argv.length - 1 ? ['e2e/readers-db.spec.ts', 'e2e/seat-compacts-db.spec.ts', 'e2e/seat-page.spec.ts', 'e2e/work-page.spec.ts', 'e2e/tracker-page-layout.spec.ts'] : argv.slice(dash + 1);
 const opt = (name, fallback) => { const i = own.indexOf(name); return i >= 0 ? own[i + 1] : fallback; };
 mkdirSync(OUT, { recursive: true });
 const LOG = opt('--log', join(OUT, 'last-run.txt'));
