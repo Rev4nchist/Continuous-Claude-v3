@@ -35,9 +35,10 @@ function fixture(world = {}) {
   const gh = (endpoint) => {
     calls.gh.push(endpoint);
     const pullNo = /\/pulls\/(\d+)$/.exec(endpoint);
+    if (pullNo && w.pullFails?.includes(Number(pullNo[1]))) throw new Error(`gh: HTTP 502 for PR ${pullNo[1]}`);
     if (pullNo) return (w.pulls && w.pulls[pullNo[1]]) || w.pull;
     const m = /\/check-runs\?per_page=(\d+)&page=(\d+)$/.exec(endpoint);
-    if (m) { const per = Number(m[1]); const page = Number(m[2]); return { total_count: w.runs.length, check_runs: w.runs.slice((page - 1) * per, page * per) }; }
+    if (m) { const per = Number(m[1]); const page = Number(m[2]); return { total_count: w.runsTotal ?? w.runs.length, check_runs: w.runs.slice((page - 1) * per, page * per) }; }
     if (/\/status$/.test(endpoint)) return w.status;
     throw new Error(`unexpected gh call ${endpoint}`);
   };
@@ -102,6 +103,19 @@ describe('precheck', () => {
     assert.match(text(r), /late-failure/);
     assert.ok(f.calls.gh.some((e) => /page=2$/.test(e)), 'page two was read');
     assert.ok(f.calls.gh.some((e) => /per_page=100&/.test(e)), 'per_page is the most, 100');
+  });
+
+  test('L4c (fix b) a check-run list shorter than total_count is a FAIL: a missing run could be a failing one', () => {
+    const f = fixture({ runs: [{ name: 'a', status: 'completed', conclusion: 'success' }, { name: 'b', status: 'completed', conclusion: 'success' }], runsTotal: 3 }); f.go();
+    const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /check-run list is incomplete \(read 2 of 3\)/);
+    assert.equal(readRows({ kind: 'land-precheck' }, { env: f.env })[0].row.result, 'FAIL');
+  });
+
+  test('L4d (fix b) a list that holds exactly total_count runs still passes', () => {
+    const f = fixture({ runs: [{ name: 'a', status: 'completed', conclusion: 'success' }, { name: 'b', status: 'completed', conclusion: 'success' }], runsTotal: 2 }); f.go();
+    assert.equal(landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, f.deps).exitCode, 0);
   });
 
   test('L4b skipped and success check-runs both pass; a run still in progress fails', () => {
@@ -296,6 +310,25 @@ describe('word', () => {
     assert.equal(a[a.indexOf('--head') + 1], GO_HEAD);
     assert.equal(a[a.indexOf('--log') + 1], f.env.LAND_WORD_LOG);
     assert.ok(r.lines.some((l) => l.startsWith('=== SEND-WORD TEXT')), 'the text block of the sent word is printed');
+  });
+});
+
+describe('word, a failed read', () => {
+  test('L11b (fix c) a failed read of one PR is that PR\'s line; the text blocks of the PRs sent before it are kept; exit 2', () => {
+    const f = fixture({ pullFails: [808] }); f.go();
+    const r = landWord({ mode: 'word', repo: REPO, items: [{ pr: 807, lane: LANE }, { pr: 808, lane: LANE }] }, f.deps);
+    assert.equal(r.exitCode, 2, text(r));
+    assert.equal(f.calls.texts.length, 1, 'the word for PR 807 was sent');
+    assert.ok(r.lines.some((l) => l.startsWith('=== SEND-WORD TEXT')), 'its text block is kept');
+    assert.match(text(r), /PR 808: UNREADABLE .*HTTP 502/);
+  });
+
+  test('L11c a failed read of the first PR does not stop the PRs after it', () => {
+    const f = fixture({ pullFails: [807] }); f.go();
+    const r = landWord({ mode: 'word', repo: REPO, items: [{ pr: 807, lane: LANE }, { pr: 808, lane: LANE }] }, f.deps);
+    assert.equal(f.calls.texts.length, 1);
+    assert.match(text(r), /PR 807: UNREADABLE/);
+    assert.match(text(r), /PR 808: PASS word sent/);
   });
 });
 

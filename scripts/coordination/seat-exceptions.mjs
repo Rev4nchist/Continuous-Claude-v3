@@ -20,7 +20,7 @@
  * SEAT_QUEUE_TAPS, SEAT_QUEUE_CI (json files), SEAT_QUEUE_GATE_LOG (a log file), SEAT_QUEUE_FREE_GB, SEAT_QUEUE_NOW (an ISO time).
  * The facts store and the run-lock folder follow their own seams (SEAT_FACTS_ALLOW_ENV with SEAT_FACTS_DIR, RUN_LOCK_DIR).
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -63,13 +63,18 @@ const builderLanes = (lanes) => lanes.filter((l) => l.owner_session_id && l.id !
 
 /** Open runs of runs.jsonl: START rows with no END of the same pid and head, inside the window. */
 function openRuns(runs, nowMs) {
-  const ends = new Set(runs.filter((r) => r.event === 'end').map((r) => `${r.pid}|${head8(r.head)}`));
-  return runs.filter((r) => r.event === 'start' && nowMs - r.ts <= RUN_WINDOW && !ends.has(`${r.pid}|${head8(r.head)}`));
+  // An END closes a START of the same pid and head only when it is not older than the START: a reused pid must not hide a later run.
+  const endsAt = new Map();
+  for (const r of runs) if (r.event === 'end') { const k = `${r.pid}|${head8(r.head)}`; endsAt.set(k, [...(endsAt.get(k) ?? []), r.ts]); }
+  return runs.filter((r) => r.event === 'start' && nowMs - r.ts <= RUN_WINDOW && !(endsAt.get(`${r.pid}|${head8(r.head)}`) ?? []).some((e) => e >= r.ts));
 }
 
 /** The pure screen. input: see the fields used below; every field is data, nothing is read from disk here. */
 export function exceptionsOf(input) {
   const { nowMs, lanes = [], rows = [], runs = [], locks = [], openPrs = null, taps = null, gateLines = [], ci = null, freeGB = null, gatePath = '' } = input;
+  // The tap store has a "not checked" state of its own (open-taps.mjs): its empty offer list is then no proof of zero taps.
+  const tapsRead = !!taps && Array.isArray(taps.offers) && taps.store !== 'not checked';
+  const gateRead = input.gateRead !== false; // false: the GATE log was missing or unreadable, which is not the same as an empty log
   const audited = input.audited ?? new Set();
   const readySeen = input.readySeen ?? {};
   const isAlive = input.isAlive ?? (() => false);
@@ -77,8 +82,11 @@ export function exceptionsOf(input) {
   const notChecked = [];
   const add = (kind, key, text) => ex.push({ kind, key, text });
   const kinds = [...new Set(rows.map((r) => r.row.kind))].sort();
-  const prRows = openPrs?.rows ?? [];
-  const landed = openPrs?.landed?.rows ?? [];
+  // A list that could not be read (missing, corrupt, no rows array) is not an empty list: it is "not checked".
+  const prsRead = !!openPrs && Array.isArray(openPrs.rows);
+  const prRows = prsRead ? openPrs.rows : [];
+  const landed = prsRead ? openPrs.landed?.rows ?? [] : [];
+  if (!prsRead) notChecked.push('open PRs not checked: open-prs.json is missing or unreadable');
   const holder = seatHolder(lanes);
   const rowMs = (r) => ms(r.row.at) ?? 0;
 
@@ -134,6 +142,8 @@ export function exceptionsOf(input) {
     if (!agree) add('lock-note-disagree', `note:${l.id}`, `note of ${l.id} says ${started[0]} START with no END, the run log and the locks show no open run`);
   }
   // 6. main CI red or unreadable in full
+  const checked = [];
+  if (ci?.state === 'ok') checked.push(`main CI ok: ${ci.detail}`);
   if (!ci || ci.state === 'not-checked') notChecked.push(`main CI not checked${ci?.detail ? ` (${ci.detail})` : ''}`);
   else if (ci.state === 'red' || ci.state === 'short') add('ci-red', 'ci', `main CI: ${ci.detail}`);
   // 7. free memory
@@ -154,7 +164,8 @@ export function exceptionsOf(input) {
   }
   // 10. a seat word with no builder event in the 10 minutes after it
   notChecked.push('seat DMs not read: no read-only verb gives the seat\'s sent DMs (GATE lines only)');
-  for (const w of gateLines) {
+  if (!gateRead) notChecked.push(`GATE log not checked: ${gatePath || 'no path'} is missing or unreadable, so the seat-word check did not run`);
+  for (const w of gateRead ? gateLines : []) {
     if (!ASKING_WORDS.includes(w.kind) || w.to === 'all' || nowMs - w.timeMs > WORD_WINDOW || nowMs - w.timeMs < STALL_MIN.seatWord * MIN) continue;
     const who = w.to.replace(/_/g, ' ').toLowerCase();
     const theirs = lanes.filter((l) => String(l.owner_name ?? '').toLowerCase() === who);
@@ -167,28 +178,32 @@ export function exceptionsOf(input) {
     const updated = ms(l.updated_at);
     const note = String(l.note ?? '');
     if (l.state !== 'active' || note.startsWith('PARKED') || !WAITS_ON_SEAT.test(note) || updated === null) continue;
-    if (nowMs - updated >= STALL_MIN.waitsOnSeat * MIN) add('note-waits-on-seat', l.id, `note of ${l.id} has waited on the seat for ${ageMin(nowMs, updated)} min`);
+    // A seat word (GATE line) to this builder that is newer than the note is the answer the note waits for: the note is stale, not the seat.
+    const who = String(l.owner_name ?? '').toLowerCase();
+    const answered = gateRead && gateLines.some((w) => ASKING_WORDS.includes(w.kind) && w.to !== 'all' && w.to.replace(/_/g, ' ').toLowerCase() === who && w.timeMs > updated);
+    if (!answered && nowMs - updated >= STALL_MIN.waitsOnSeat * MIN) add('note-waits-on-seat', l.id, `note of ${l.id} has waited on the seat for ${ageMin(nowMs, updated)} min`);
   }
   // 12. a tap open for more than 5 minutes
-  if (!taps) notChecked.push('open taps not checked');
+  if (!tapsRead) notChecked.push(`open taps not checked${taps?.store === 'not checked' ? ': the tap store is in the "not checked" state' : ''}`);
   else {
     for (const o of taps.offers ?? []) {
       if (o.ageMin > STALL_MIN.tapOpen) add('tap-open', `${o.session}|${o.step}|${o.pr}`, `${o.step} tap for PR ${o.pr} (head ${o.head7}) is open for ${o.ageMin} min`);
     }
   }
   const read = {
-    lanes: lanes.length, rows: rows.length, kinds, runs: runs.length, locks: locks.length, openPrs: prRows.length,
-    taps: taps ? (taps.offers ?? []).length : null, gateLines: gateLines.length, gatePath,
+    lanes: lanes.length, rows: rows.length, kinds, runs: runs.length, locks: locks.length, openPrs: prsRead ? prRows.length : null,
+    taps: tapsRead ? taps.offers.length : null, gateLines: gateRead ? gateLines.length : null, gatePath,
   };
-  return { read, exceptions: ex, notChecked, readySeen: readySeenNext };
+  return { read, exceptions: ex, notChecked, checked, readySeen: readySeenNext };
 }
 
-const readLine = (r) => `read: ${r.lanes} lane(s), ${r.rows} fact row(s) (kinds: ${r.kinds.join(', ') || 'none'}), ${r.runs} run(s), ${r.locks} lock(s), ${r.openPrs} open PR(s), ${r.taps === null ? 'taps not read' : `${r.taps} tap(s)`}, ${r.gateLines} GATE line(s) from ${r.gatePath || 'no log'}`;
+const readLine = (r) => `read: ${r.lanes} lane(s), ${r.rows} fact row(s) (kinds: ${r.kinds.join(', ') || 'none'}), ${r.runs} run(s), ${r.locks} lock(s), ${r.openPrs === null ? 'open PRs not read' : `${r.openPrs} open PR(s)`}, ${r.taps === null ? 'taps not read' : `${r.taps} tap(s)`}, ${r.gateLines === null ? 'GATE log not read' : `${r.gateLines} GATE line(s)`} from ${r.gatePath || 'no log'}`;
 
 export function renderText(result) {
   const out = [readLine(result.read)];
   if (!result.exceptions.length) out.push('no exceptions');
   for (const e of result.exceptions) out.push(`EXCEPTION ${e.kind}: ${e.text}`);
+  for (const c of result.checked ?? []) out.push(`checked: ${c}`);
   for (const n of result.notChecked) out.push(`not checked: ${n}`);
   return out.join('\n');
 }
@@ -207,7 +222,11 @@ export function snapshotOf(input) {
     const pr = l.branch ? prRows.find((p) => p.headRef === l.branch) : null;
     const updated = ms(l.updated_at);
     const waits = WAITS_ON_SEAT.test(String(l.note ?? '')) && updated !== null ? ageMin(nowMs, updated) : null;
-    const tapCount = (taps?.offers ?? []).filter((o) => (pr && o.pr === pr.pr) || (l.owner_session_id && String(o.session).startsWith(sid8(l.owner_session_id)))).length;
+    // A tap before a PR exists has no pr: its session is the worktree folder or the branch name (open-taps.mjs sessionOf).
+    const tree = String(l.branch ?? '').split('/').pop();
+    const tapCount = (taps?.offers ?? []).filter((o) => (pr && o.pr === pr.pr)
+      || (l.owner_session_id && String(o.session).startsWith(sid8(l.owner_session_id)))
+      || (o.pr == null && l.branch && [String(l.branch).slice(0, 40), tree.slice(0, 40), l.id].includes(String(o.session)))).length;
     return {
       lane: l.id, label: label(l), head, lastFact: last ? { kind: last.kind, result: last.result, at: last.at } : null,
       openRun: run ? { pid: run.pid, head: run.head, ageMin: ageMin(nowMs, run.ts) } : null,
@@ -237,7 +256,38 @@ function writeJsonAtomic(file, data) {
   mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(data, null, 1)}\n`);
-  renameSync(tmp, file);
+  // On Windows a rename onto a file that another process has open for reading fails with EPERM, EBUSY or EACCES: retry for 2 s.
+  for (let i = 0; ; i++) {
+    try { renameSync(tmp, file); return; } catch (e) {
+      if (i >= RENAME_TRIES || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) { rmSync(tmp, { force: true }); throw e; }
+      sleepMs(20);
+    }
+  }
+}
+
+const RENAME_TRIES = 5 * 20; // 20 ms apart: about 2 s
+const ACK_LOCK_WAIT_MS = 10_000;
+const ACK_LOCK_STALE_MS = 30_000;
+const sleepMs = (n) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
+
+/** Add one name to audited.json under an exclusive lock file: the file is read again inside the lock, so two acks never drop each other's name. */
+function ackName(dir, name, waitMs = ACK_LOCK_WAIT_MS) {
+  mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, 'audited.lock');
+  const began = Date.now();
+  for (;;) {
+    try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; } catch (e) {
+      if (!['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; // Windows: EPERM while the last holder's delete is pending
+      try { if (Date.now() - statSync(lock).mtimeMs > ACK_LOCK_STALE_MS) rmSync(lock, { force: true }); } catch { /* the holder just released it */ }
+      if (Date.now() - began > waitMs) throw new Error('audited.json is locked by another ack: try again');
+      sleepMs(20);
+    }
+  }
+  try {
+    const names = new Set(readJson(path.join(dir, 'audited.json'))?.names ?? []);
+    names.add(name);
+    writeJsonAtomic(path.join(dir, 'audited.json'), { names: [...names].sort() });
+  } finally { rmSync(lock, { force: true }); }
 }
 
 function primaryRoot() {
@@ -261,11 +311,22 @@ function runLockInputs(env) {
   if (existsSync(path.join(dir, 'runs.jsonl'))) {
     for (const line of readFileSync(path.join(dir, 'runs.jsonl'), 'utf8').split(/\r?\n/)) { try { if (line.trim()) runs.push(JSON.parse(line)); } catch { /* a bad line is skipped */ } }
   }
-  if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith('.lock')) { const d = readJson(path.join(dir, f)); if (d) locks.push(d); }
+  // Same filter as run-lock.mjs lockRecords: gate.lock is the gate mutex, and a run record has a kind and a pid.
+  if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith('.lock') && f !== 'gate.lock') { const d = readJson(path.join(dir, f)); if (d && d.kind && d.pid) locks.push(d); }
   return { runs, locks };
 }
 
 const pidAlive = (pid) => { try { process.kill(Number(pid), 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+/** The CI verdict from the reads: a short list, a red run or status, or ok. A failed combined-status read is "not-checked", never ok. */
+export function ciFrom({ head, total, runs, status, statusOk }) {
+  const want = Number(total);
+  if (!Number.isInteger(want) || runs.length < want) return { state: 'short', detail: `listed ${runs.length} of ${total} check runs on ${head.slice(0, 8)}` };
+  const bad = runs.filter(([, , c]) => ['failure', 'cancelled', 'timed_out', 'action_required'].includes(c));
+  if (bad.length || status === 'failure' || status === 'error') return { state: 'red', detail: `${bad.map(([n]) => n).join(', ') || `combined status ${status}`} on ${head.slice(0, 8)}` };
+  if (!statusOk) return { state: 'not-checked', detail: `combined status read failed on ${head.slice(0, 8)}` };
+  return { state: 'ok', detail: `${runs.length} check run(s) on ${head.slice(0, 8)}, none failing` };
+}
 
 /** CI of the fork/main head as git has it on disk: paged check runs (a short list is "short") plus the combined status. */
 function ciOf(env) {
@@ -280,12 +341,7 @@ function ciOf(env) {
   const status = gh([`repos/${REPO}/commits/${head}/status`, '--jq', '.state']);
   if (total.status !== 0 || list.status !== 0) return { state: 'not-checked', detail: 'gh check-runs read failed' };
   const runs = list.stdout.split(/\r?\n/).filter(Boolean).map((l) => l.split('\t'));
-  const want = Number(total.stdout.trim());
-  if (!Number.isInteger(want) || runs.length < want) return { state: 'short', detail: `listed ${runs.length} of ${total.stdout.trim()} check runs on ${head.slice(0, 8)}` };
-  const bad = runs.filter(([, , c]) => ['failure', 'cancelled', 'timed_out', 'action_required'].includes(c));
-  const st = status.status === 0 ? status.stdout.trim() : '';
-  if (bad.length || st === 'failure' || st === 'error') return { state: 'red', detail: `${bad.map(([n]) => n).join(', ') || `combined status ${st}`} on ${head.slice(0, 8)}` };
-  return { state: 'ok', detail: `${runs.length} check run(s) on ${head.slice(0, 8)}, none failing` };
+  return ciFrom({ head, total: total.stdout.trim(), runs, status: status.status === 0 ? status.stdout.trim() : '', statusOk: status.status === 0 });
 }
 
 async function tapsOf(env, nowMs) {
@@ -308,13 +364,15 @@ async function loadInput(env) {
   const openPrs = readJson(seam(env, 'SEAT_QUEUE_OPEN_PRS') || home('.claude', 'state', 'lane-dash', 'open-prs.json'));
   const gatePath = seam(env, 'SEAT_QUEUE_GATE_LOG') || path.join(primaryRoot(), '.claudedocs', 'coordination', 'milestones', 're-program.md');
   const gate = await import('./gate-lines.mjs');
-  const gateLines = existsSync(gatePath) ? gate.readGateLines(readFileSync(gatePath, 'utf8')).lines : [];
+  let gateLines = [];
+  let gateRead = true;
+  try { gateLines = gate.readGateLines(readFileSync(gatePath, 'utf8')).lines; } catch { gateRead = false; }
   const dir = stateDir(env);
   const audited = new Set(readJson(path.join(dir, 'audited.json'))?.names ?? []);
   const readySeen = readJson(path.join(dir, 'ready-seen.json')) ?? {};
   const free = seam(env, 'SEAT_QUEUE_FREE_GB');
   return {
-    nowMs, lanes, rows, runs, locks, openPrs, taps: await tapsOf(env, nowMs), gateLines, gatePath, ci: ciOf(env),
+    nowMs, lanes, rows, runs, locks, openPrs, taps: await tapsOf(env, nowMs), gateLines, gateRead, gatePath, ci: ciOf(env),
     freeGB: free ? Number(free) : os.freemem() / 2 ** 30, audited, readySeen, isAlive: pidAlive,
   };
 }
@@ -340,14 +398,14 @@ export async function run(argv, env = process.env) {
   const dir = stateDir(env);
   if (cmd === 'ack') {
     if (!input.rows.some((r) => r.name === name)) return { code: 2, out: '', err: `no fact row named "${name.slice(0, 80)}" in the store` };
-    writeJsonAtomic(path.join(dir, 'audited.json'), { names: [...new Set([...input.audited, name])].sort() });
+    try { ackName(dir, name, Number(seam(env, 'SEAT_QUEUE_ACK_WAIT_MS')) || ACK_LOCK_WAIT_MS); } catch (e) { return { code: 2, out: '', err: `seat-exceptions: ${String(e.message).split('\n')[0]}` }; }
     return { code: 0, out: `acked ${name}`, err: '' };
   }
   if (cmd === 'resume') return { code: 0, out: resumeText(input), err: '' };
   const res = exceptionsOf(input);
   writeJsonAtomic(path.join(dir, 'ready-seen.json'), res.readySeen);
   if (json) {
-    const doc = { ...snapshotOf(input), exceptions: res.exceptions, notChecked: res.notChecked };
+    const doc = { ...snapshotOf(input), exceptions: res.exceptions, notChecked: res.notChecked, checked: res.checked };
     writeJsonAtomic(path.join(dir, 'snapshot.json'), doc);
     return { code: res.exceptions.length ? 1 : 0, out: JSON.stringify(doc), err: '' };
   }
