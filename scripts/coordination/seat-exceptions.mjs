@@ -216,7 +216,11 @@ export function snapshotOf(input) {
     const pr = l.branch ? prRows.find((p) => p.headRef === l.branch) : null;
     const updated = ms(l.updated_at);
     const waits = WAITS_ON_SEAT.test(String(l.note ?? '')) && updated !== null ? ageMin(nowMs, updated) : null;
-    const tapCount = (taps?.offers ?? []).filter((o) => (pr && o.pr === pr.pr) || (l.owner_session_id && String(o.session).startsWith(sid8(l.owner_session_id)))).length;
+    // A tap before a PR exists has no pr: its session is the worktree folder or the branch name (open-taps.mjs sessionOf).
+    const tree = String(l.branch ?? '').split('/').pop();
+    const tapCount = (taps?.offers ?? []).filter((o) => (pr && o.pr === pr.pr)
+      || (l.owner_session_id && String(o.session).startsWith(sid8(l.owner_session_id)))
+      || (o.pr == null && l.branch && [String(l.branch).slice(0, 40), tree.slice(0, 40), l.id].includes(String(o.session)))).length;
     return {
       lane: l.id, label: label(l), head, lastFact: last ? { kind: last.kind, result: last.result, at: last.at } : null,
       openRun: run ? { pid: run.pid, head: run.head, ageMin: ageMin(nowMs, run.ts) } : null,
