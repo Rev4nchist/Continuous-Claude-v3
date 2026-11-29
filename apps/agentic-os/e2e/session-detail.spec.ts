@@ -332,6 +332,7 @@ async function openByUrl(page: Page, id: string, view: 'overview' | 'sessions' =
 const TABS: { tab: string; label: string; tag: 'NEXT' | 'LATER' | null }[] = [
   { tab: 'overview', label: 'Overview', tag: null },
   { tab: 'board', label: 'Board', tag: null },
+  { tab: 'work', label: 'Work', tag: null },
   { tab: 'sessions', label: 'Sessions', tag: null },
   { tab: 'seat', label: 'Seat', tag: null },
   { tab: 'workflows', label: 'Workflows', tag: 'NEXT' },
@@ -350,7 +351,7 @@ test.describe('nav shell', () => {
     await waitForHydration(page);
 
     const tabs = page.getByTestId('nav-tabs').getByTestId('nav-tab');
-    await expect(tabs).toHaveCount(9);
+    await expect(tabs).toHaveCount(10);
     expect(await tabs.evaluateAll((els) => els.map((el) => el.getAttribute('data-tab')))).toEqual(
       TABS.map((t) => t.tab),
     );

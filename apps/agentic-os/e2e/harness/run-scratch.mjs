@@ -42,7 +42,7 @@ const PORT = 3011;
 const argv = process.argv.slice(2);
 const dash = argv.indexOf('--');
 const own = dash < 0 ? argv : argv.slice(0, dash);
-const passthrough = dash < 0 || dash === argv.length - 1 ? ['e2e/readers-db.spec.ts', 'e2e/seat-compacts-db.spec.ts', 'e2e/seat-page.spec.ts'] : argv.slice(dash + 1);
+const passthrough = dash < 0 || dash === argv.length - 1 ? ['e2e/readers-db.spec.ts', 'e2e/seat-compacts-db.spec.ts', 'e2e/seat-page.spec.ts', 'e2e/work-page.spec.ts'] : argv.slice(dash + 1);
 const opt = (name, fallback) => { const i = own.indexOf(name); return i >= 0 ? own[i + 1] : fallback; };
 mkdirSync(OUT, { recursive: true });
 const LOG = opt('--log', join(OUT, 'last-run.txt'));
@@ -83,6 +83,7 @@ function run(command, args, options) {
 // --- the seed of e2e/readers-db.spec.ts: ids are fixed names, so the spec env can name them -------------------------
 const OWNER_SID = randomUUID(); // the full owner id: the spec asserts it never reaches the snapshot
 const NOTE_CANARY = 'RD_NOTE_CANARY_7f3a';
+const RULES_PROJECT_NAME = 'Harness lanes';
 const LANE = {
   lease: 'rd-lease-lane', waits: 'rd-waits-lane', start: 'rd-start-lane', parked: 'rd-parked-note-lane', reprogram: 're-program',
   reviewWaits: 'rd-review-waits-lane', doneLease: 'rd-done-lease-lane', park: 'rd-park-lane', leaseEnd: 'rd-leaseend-lane',
@@ -233,7 +234,11 @@ function fixtureFiles(nowMs, inbox) {
   const otherSid = randomUUID();
   writeFileSync(join(handoffSub, `${stamp(nowMs - 10 * MIN_MS)}_${otherSid.slice(0, 8)}_other.yaml`), handoff(otherSid, 'SUCCEEDED', 'other'));
   writeFileSync(join(handoffSub, `${stamp(nowMs - 5 * MIN_MS)}_${seatSid8}_same-sid8.yaml`), handoff(`${seatSid8}-0000-4000-8000-000000000000`, 'SUCCEEDED', 'same sid8, other id'));
-  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs, handoffsDir, handoffAtMs };
+  // The project rules file of the Work tab (card aos-tracker; the app reads AGENTIC_OS_PROJECT_RULES_FILE, never the real lane-projects.json in this
+  // run): one project for every lane id that starts with rd-. The lane re-program matches no rule and reads "No project".
+  const rulesFile = join(dir, 'lane-projects.json');
+  writeFileSync(rulesFile, JSON.stringify({ version: 1, projects: [{ key: 'harness-lanes', name: RULES_PROJECT_NAME, idRe: '^rd-' }] }));
+  return { decisionsFile: join(dir, 'decisions.json'), tasksFile, listRoot, breakpointDir, breakpointAtMs: seatAtMs, handoffsDir, handoffAtMs, rulesFile };
 }
 
 /** Polls pg_stat_activity while the run lasts. The peak count of OTHER connections to the scratch database is the proof of which database the server used. */
@@ -319,6 +324,8 @@ async function main() {
       // card 3: the folder the app reads handoffs from, and the facts the handoff rows expect
       AGENTIC_OS_HANDOFFS_DIR: files.handoffsDir, E2E_RD_HANDOFF_AT_MS: String(files.handoffAtMs), E2E_RD_HANDOFF_OUTCOME: 'PARTIAL_PLUS',
       E2E_RD_HANDOFF_CANARY: HANDOFF_CANARY,
+      // the Work tab: the rules file the app reads, the project name in it and the note canary the front must never show
+      AGENTIC_OS_PROJECT_RULES_FILE: files.rulesFile, E2E_RD_RULES_PROJECT_NAME: RULES_PROJECT_NAME, E2E_RD_NOTE_CANARY: NOTE_CANARY,
       // card 4: the facts the inbox rows expect. The server's identity folder is set by playwright.config.ts (a temp folder); the spec writes
       // the name file of the named sender there itself.
       E2E_RD_INBOX_COUNT: String(inbox.count), E2E_RD_INBOX_UNREAD: String(inbox.unread),
