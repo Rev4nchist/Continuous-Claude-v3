@@ -73,26 +73,45 @@ function scanText(text, listRoot) {
 
 /**
  * The text a diff adds, without the diff's own header lines. A blob hash on an index line can hold a run of digits that the bare-number rule
- * of the scan reads as an id; a removed line is gone from the head. So the scan reads the added lines only.
+ * of the scan reads as an id; a removed line is gone from the head. So the scan reads the added lines only. Inside a hunk every line that starts
+ * with a plus sign is content, also one that starts with two plus signs (`++counter;` is `+++counter;` in the diff); the header lines come before the first hunk.
  */
-export const addedLines = (diff) => String(diff).split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)).join('\n');
+export function addedLines(diff) {
+  const out = [];
+  let inHunk = false;
+  for (const line of String(diff).split('\n')) {
+    if (line.startsWith('diff --git ')) inHunk = false;
+    else if (line.startsWith('@@')) inHunk = true;
+    else if (inHunk && line.startsWith('+')) out.push(line.slice(1));
+  }
+  return out.join('\n');
+}
+
+/**
+ * The text with the head sha of this run replaced by a marker, so the scan does not read the digits of our own commit hash as a listed number.
+ * Only whole tokens of seven to forty hex characters that are the start of the head count: the full sha or a prefix of it. All other digits stay.
+ */
+export function maskHead(text, head) {
+  const full = String(head).toLowerCase();
+  return String(text).replace(/(?<![0-9a-zA-Z])[0-9a-fA-F]{7,40}(?![0-9a-zA-Z])/g, (token) => (full.startsWith(token.toLowerCase()) ? '<head>' : token));
+}
 
 const scanWords = (s) => `rules ${s.rules.join(', ') || 'unknown'}, ${s.hits} hit(s)`;
 
 // ---------- the checks ----------
 
-function fetchAndBehind(git) {
+function fetchAndBehind(git, head) {
   const f = spawnSync('git', ['fetch', 'fork'], { cwd: git.top, encoding: 'utf8', windowsHide: true, timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   const fetchFailed = f.error || f.status !== 0;
   const detail = String(f.stderr || f.error?.message || '').split('\n').find((l) => l.trim()) ?? 'no detail';
   const ref = git(['rev-parse', '--verify', '--quiet', FORK_MAIN], [0, 1]).stdout.trim();
   if (!ref) throw new Error(`${FORK_MAIN} does not exist: add the fork remote and fetch it`);
-  const behind = fetchFailed ? null : Number(git(['rev-list', '--count', `HEAD..${FORK_MAIN}`]).stdout.trim());
+  const behind = fetchFailed ? null : Number(git(['rev-list', '--count', `${head}..${FORK_MAIN}`]).stdout.trim());
   return { fetchFailed, detail: printable(detail), behind };
 }
 
-function diffFiles(git) {
-  const rows = git(['diff', '--numstat', '--no-renames', `${FORK_MAIN}...HEAD`]).stdout.split('\n').filter(Boolean).map((l) => l.split('\t'));
+function diffFiles(git, head) {
+  const rows = git(['diff', '--numstat', '--no-renames', `${FORK_MAIN}...${head}`]).stdout.split('\n').filter(Boolean).map((l) => l.split('\t'));
   return rows.map(([a, d, ...p]) => ({ add: Number(a) || 0, del: Number(d) || 0, file: p.join('\t') }));
 }
 
@@ -112,10 +131,18 @@ function outsideFromGoRow(lane, files, env) {
 /** program.mjs check --diff for a review-engine lane: the OUTSIDE lines of its output. */
 function outsideFromProgram(lane, branch, top, env) {
   const cli = (seamsOn(env) && env.HEAD_REPORT_PROGRAM_CLI) || path.join(REPO, 'scripts', 'review-engine', 'program.mjs');
-  const r = spawnSync(process.execPath, [cli, 'check', '--diff', lane, '--branch', branch], { cwd: top, encoding: 'utf8', windowsHide: true, timeout: 120_000, env });
-  const outside = String(r.stdout ?? '').split('\n').map((l) => /^OUTSIDE (.+)$/.exec(l.trim())?.[1]).filter(Boolean);
-  const failed = r.status !== 0 && r.status !== 1;
-  return { source: 'program', outside, goHead: null, error: failed ? `program.mjs check --diff exited ${r.status}` : null };
+  const r = spawnSync(process.execPath, [cli, 'check', '--diff', lane, '--branch', branch, '--base', FORK_MAIN], { cwd: top, encoding: 'utf8', windowsHide: true, timeout: 120_000, env });
+  const stdout = String(r.stdout ?? '');
+  const outside = stdout.split('\n').map((l) => /^OUTSIDE (.+)$/.exec(l.trim())?.[1]).filter(Boolean);
+  return { source: 'program', outside, goHead: null, error: programError(r, stdout) };
+}
+
+/** The reason that the outside list of program.mjs cannot be trusted, or null. Exit 1 with no RESULT line is an error of the program, not a clean list. */
+function programError(r, stdout) {
+  if (/linked worktree/.test(String(r.stderr ?? ''))) return 'program.mjs refuses a linked worktree: run head-report from the primary checkout for a re- lane';
+  if (r.status !== 0 && r.status !== 1) return `program.mjs check --diff exited ${r.status}`;
+  if (!/^RESULT /m.test(stdout)) return `program.mjs check --diff gave no result (exit ${r.status}): the outside list is unknown`;
+  return null;
 }
 
 function goLines(lane, head, top, env) {
@@ -127,11 +154,14 @@ function goLines(lane, head, top, env) {
   }
 }
 
+/** The summary check, with the scan of the summary text and of its detail line. The head sha of the run is masked before each scan (maskHead). */
 function summaryStep(top, head, branch, scanOf) {
   const s = checkSummary({ root: top, head, branch, base: 'fork/main', git: softGit(top) });
   let text = null;
   try { text = readFileSync(path.join(top, SUMMARY_REL), 'utf8'); } catch { /* the summary check already says it is missing */ }
-  return { status: s.result.status, detail: printable(s.result.detail), scan: text === null ? null : scanOf(text) };
+  const detailScan = scanOf(maskHead(printable(s.result.detail), head));
+  const detail = detailScan.ran && !detailScan.hit ? printable(s.result.detail) : '[detail withheld: a listed id, or the scan did not run]';
+  return { status: s.result.status, detail, scan: text === null ? null : scanOf(maskHead(text, head)) };
 }
 
 function preflightStep(body, top, env) {
@@ -175,13 +205,13 @@ export function buildReport({ lane, body = null, critic = null, ask = null, list
   const git = Object.assign(gitIn(top), { top });
   const head = git(['rev-parse', 'HEAD']).stdout.trim();
   const branch = git(['branch', '--show-current']).stdout.trim() || '(detached)';
-  const net = fetchAndBehind(git);
-  const files = diffFiles(git);
+  const net = fetchAndBehind(git, head);
+  const files = diffFiles(git, head);
   const scanOf = (t) => scanText(t, listRoot);
   const list = lane.startsWith('re-') ? outsideFromProgram(lane, branch, top, env) : outsideFromGoRow(lane, files, env);
   const go = goLines(lane, head, top, env);
   const summary = summaryStep(top, head, branch, scanOf);
-  const diffScan = scanOf(addedLines(git(['diff', '--no-color', `${FORK_MAIN}...HEAD`]).stdout));
+  const diffScan = scanOf(addedLines(git(['diff', '--no-color', `${FORK_MAIN}...${head}`]).stdout));
   const pre = preflightStep(body, top, env);
   const criticLine = builderLine('CRITIC', critic, scanOf);
   const askLine = builderLine('ASK', ask, scanOf);
