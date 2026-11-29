@@ -156,3 +156,42 @@ test('R17: a Greptile review is a word-only tap: dropping its row fails the chec
   assert.match(r.stdout + r.stderr, /missing row: greptile/);
   assert.match(readFileSync(REAL_DOC, 'utf8'), /^\| greptile \| word \|/m);
 });
+
+test('R18: an unknown first argument with no --file is a usage error, exit 2 (the check never runs on the default doc)', () => {
+  const r = run('--check', '--bogus');
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal(run('--bogus', '--check').status, 2);
+  assert.equal(run('--check').status, 0);
+});
+
+test('R19: --write leaves every byte outside the markers alone, also when the table region has other line endings than the text around it', () => {
+  const before = '# Seat rules\n\nPrefix with LF.\n\n';
+  const after = '\n\nSuffix with LF.\n';
+  const region = `${START_MARK}\r\n| stale | table |\r\n${END_MARK}`;
+  const f = docWith('r19.md', `${before}${region}${after}`);
+  assert.equal(run('--write', '--file', f).status, 0);
+  const text = readFileSync(f, 'utf8');
+  assert.ok(text.startsWith(before), 'the text before the markers changed');
+  assert.ok(text.endsWith(`${END_MARK}${after}`), 'the text after the markers changed');
+  assert.ok(!/(^|[^\r])\n/.test(text.slice(before.length, text.length - after.length)), 'a bare LF is left in the CRLF region');
+  assert.equal(run('--check', '--file', f).status, 0);
+});
+
+test('R20: a doc whose table has lost its header or its separator row fails the check and names the row', () => {
+  const header = goodDoc('r20a.md');
+  writeFileSync(header, readFileSync(header, 'utf8').split('\n').filter((l) => !l.startsWith('| step | kind |')).join('\n'));
+  const a = run('--check', '--file', header);
+  assert.equal(a.status, 1, a.stdout + a.stderr);
+  assert.match(a.stdout + a.stderr, /missing header row/);
+  const sep = goodDoc('r20b.md');
+  writeFileSync(sep, readFileSync(sep, 'utf8').split('\n').filter((l) => !l.startsWith('| --- |')).join('\n'));
+  const b = run('--check', '--file', sep);
+  assert.equal(b.status, 1, b.stdout + b.stderr);
+  assert.match(b.stdout + b.stderr, /missing separator row/);
+});
+
+test('R21: the generated table joins ship-ask words with "or", never a comma: a comma after a step reads as a mention with no --json', () => {
+  const table = renderTable();
+  assert.ok(!/ship-ask [a-z-]+,/.test(table), 'a ship-ask word is followed by a comma');
+  assert.match(table, /ship-ask cli-skip or ship-ask cap-override/);
+});
