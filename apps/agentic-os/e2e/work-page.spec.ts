@@ -180,6 +180,22 @@ test.describe('Work tab (WK)', () => {
     await expect(page.getByTestId('work-detail')).toHaveCount(0);
   });
 
+  test('WK11 the keyboard follows the dialog: focus moves in on open and back to the card button on close', async ({ page }) => {
+    // Breaks when the dialog opens with focus left on the card behind it, or Escape / Close leaves focus on the page body.
+    await openWork(page);
+    const open = card(page, need('E2E_RD_WAITS_LANE')).locator('[data-testid="work-card-open"]');
+    await open.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('work-detail')).toBeVisible();
+    await expect(page.getByTestId('work-detail')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('work-detail')).toHaveCount(0);
+    await expect(open).toBeFocused();
+    await open.click();
+    await page.locator('[data-testid="work-detail-close"]').click();
+    await expect(open).toBeFocused();
+  });
+
   test('WK10 the open detail fits the screen: no sideways scroll, the panel inside the viewport', async ({ page }, testInfo) => {
     // Breaks when the panel is wider than the screen or pushes the page sideways.
     await openWork(page);

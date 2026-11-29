@@ -74,6 +74,18 @@ export function parseNote(note: string | null): NoteParts {
   return { status: clean(head), waitsOn: first(list, 'WAITS ON'), next: first(list, 'NEXT') };
 }
 
+/**
+ * What the opened card can say about its read. `loading`: no answer yet. `failed`: the read threw (the panel says so, it does not wait for ever).
+ * `missing`: the lane is no longer on the board. `ready`: the fields are real. A failed read wins over a missing lane.
+ */
+export type DetailState = 'loading' | 'failed' | 'missing' | 'ready';
+
+export function detailState(detail: { found: boolean; failed: boolean } | null): DetailState {
+  if (detail === null) return 'loading';
+  if (detail.failed) return 'failed';
+  return detail.found ? 'ready' : 'missing';
+}
+
 /** The milestone file of a lane (rule M4.16). Only a plain lane id builds a path: an id with a slash or dots does not. */
 export function milestonePath(id: string): string | null {
   return LANE_ID.test(id) ? `.claudedocs/coordination/milestones/${id}.md` : null;
