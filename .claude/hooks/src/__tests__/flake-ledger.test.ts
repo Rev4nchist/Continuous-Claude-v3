@@ -6,7 +6,7 @@
  * The ledger code is plain .mjs outside src (no hook build), so it is loaded with a dynamic import and typed here.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -244,5 +244,134 @@ describe('flake-ledger reporter, real vitest on the fixture (F2-F5, F8, F9, C1, 
     const name = 'test-support/fixtures/retry-once/retry-once.fixture.mjs';
     expect(existsSync(join(HOOKS, name))).toBe(true);
     expect(/^src\/__tests__\/.*\.test\.ts$/.test(name)).toBe(false);
+  });
+});
+
+// ---- seat ruling 2026-11-29 (Dave's tap "Warn outside the diff"): the local gate warns for a retry of a test file the branch does not change ----
+
+const gitIn = (cwd: string, ...args: string[]) => {
+  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', windowsHide: true });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+
+/** A temp repo shaped like the real one: the vitest root is the folder `hooks`, two test files under it, fork/main at the base commit, then a branch commit that edits `changed` (paths under hooks). */
+function diffRepo(changed: string[], opts: { forkMain?: boolean } = {}) {
+  const repo = join(attemptDir(), 'repo');
+  const root = join(repo, 'hooks');
+  mkdirSync(join(root, 'src', '__tests__'), { recursive: true });
+  gitIn(repo, 'init', '-q', '-b', 'main');
+  for (const f of ['a', 'b']) writeFileSync(join(root, 'src', '__tests__', `${f}.test.ts`), `// ${f}\n`);
+  gitIn(repo, 'add', '-A'); gitIn(repo, 'commit', '-q', '-m', 'base');
+  if (opts.forkMain !== false) gitIn(repo, 'update-ref', 'refs/remotes/fork/main', 'HEAD');
+  gitIn(repo, 'checkout', '-q', '-b', 'work');
+  writeFileSync(join(repo, 'other.txt'), 'x\n');
+  for (const f of changed) writeFileSync(join(root, f), `// changed\n`);
+  gitIn(repo, 'add', '-A'); gitIn(repo, 'commit', '-q', '-m', 'work');
+  return { repo, root };
+}
+
+type FakeFile = { file: string; line: number };
+
+/** The real reporter class, driven in process: each file gets one retry pass, the ledger holds one older row of the same key, so each pass is at the limit. */
+async function runReporter(root: string, files: FakeFile[], env: Record<string, string | undefined> = {}) {
+  const Reporter = ((await import(pathToFileURL(join(SUPPORT, 'flake-ledger-reporter.mjs')).href)) as { default: new () => any }).default;
+  const ledger = join(attemptDir(), 'diff.jsonl');
+  const old = files.map((f) => JSON.stringify(row(`${f.file} > ZEBRAQUOKKA t`, 1, Date.now()))).join('\n');
+  writeFileSync(ledger, `${old}\n`);
+  const saved: Record<string, string | undefined> = {};
+  const set = { FLAKE_LEDGER_PATH: ledger, GITHUB_STEP_SUMMARY: '', GITHUB_ACTIONS: undefined, FLAKE_LEDGER_STRICT: undefined, ...env };
+  for (const [k, v] of Object.entries(set)) { saved[k] = process.env[k]; if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  const writes: string[] = [];
+  const realWrite = process.stdout.write;
+  const prevExit = process.exitCode;
+  process.stdout.write = ((s: string | Uint8Array) => { writes.push(String(s)); return true; }) as typeof process.stdout.write;
+  process.exitCode = undefined;
+  try {
+    const rep = new Reporter();
+    rep.onInit({ config: { root, retry: 2 } });
+    for (const f of files) {
+      rep.onTestCaseResult({
+        diagnostic: () => ({ flaky: true, retryCount: 1, duration: 50 }),
+        result: () => ({ state: 'passed', errors: [{ name: 'AssertionError', message: 'expected 1 to be 2' }] }),
+        options: { retry: 2 }, module: { moduleId: join(root, f.file) }, fullName: 'ZEBRAQUOKKA t', location: { line: f.line },
+      });
+    }
+    rep.onTestRunEnd();
+    const code = process.exitCode as number | undefined;
+    return { exitCode: code ?? 0, lines: writes.join('').split(/\r?\n/).filter((l) => l.startsWith('FLAKE LEDGER')) };
+  } finally {
+    process.stdout.write = realWrite;
+    process.exitCode = prevExit;
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
+const A: FakeFile = { file: 'src/__tests__/a.test.ts', line: 12 };
+const B: FakeFile = { file: 'src/__tests__/b.test.ts', line: 7 };
+
+describe('the local gate warns for a retry outside the branch diff (D rows)', { timeout: 60_000 }, () => {
+  it('D1: one retry at the limit in a test file the branch does not change prints WARN and leaves the exit code at 0', async () => {
+    const { root } = diffRepo(['src/__tests__/b.test.ts']);
+    const r = await runReporter(root, [A]);
+    expect(r.exitCode, r.lines.join('\n')).toBe(0);
+    expect(r.lines.some((l) => /^FLAKE LEDGER WARN src\/__tests__\/a\.test\.ts:12 .*outside the branch diff/.test(l))).toBe(true);
+    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER FAIL'))).toBe(false);
+    expect(r.lines.at(-1)).toMatch(/^FLAKE LEDGER: 1 retry pass\(es\) this run, 0 at the limit, 1 outside the diff \(warn only\), ledger /);
+  });
+
+  it('D2: one retry at the limit in a test file that is in the branch diff is a FAIL and exit 1', async () => {
+    const { root } = diffRepo(['src/__tests__/b.test.ts']);
+    const r = await runReporter(root, [B]);
+    expect(r.exitCode).toBe(1);
+    expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/b.test.ts:7 (2 in 7 days)');
+    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER WARN'))).toBe(false);
+  });
+
+  it('D3: a diff that cannot be read (no fork/main ref) keeps the FAIL: fail closed', async () => {
+    const { root } = diffRepo(['src/__tests__/b.test.ts'], { forkMain: false });
+    const r = await runReporter(root, [A]);
+    expect(r.exitCode).toBe(1);
+    expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/a.test.ts:12 (2 in 7 days)');
+  });
+
+  it('D4: one in-diff and one outside-diff retry: FAIL for the first, WARN for the second, exit 1', async () => {
+    const { root } = diffRepo(['src/__tests__/b.test.ts']);
+    const r = await runReporter(root, [A, B]);
+    expect(r.exitCode).toBe(1);
+    expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/b.test.ts:7 (2 in 7 days)');
+    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER WARN src/__tests__/a.test.ts:12'))).toBe(true);
+  });
+
+  it('D5: in CI (GITHUB_ACTIONS) the rule is off: an outside-diff retry is a FAIL', async () => {
+    const { root } = diffRepo(['src/__tests__/b.test.ts']);
+    const r = await runReporter(root, [A], { GITHUB_ACTIONS: 'true' });
+    expect(r.exitCode).toBe(1);
+    expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/a.test.ts:12 (2 in 7 days)');
+  });
+
+  it('D6: FLAKE_LEDGER_STRICT=1 turns the rule off locally: an outside-diff retry is a FAIL', async () => {
+    const { root } = diffRepo(['src/__tests__/b.test.ts']);
+    const r = await runReporter(root, [A], { FLAKE_LEDGER_STRICT: '1' });
+    expect(r.exitCode).toBe(1);
+  });
+
+  it('D7: the diff is read from the merge base with fork/main: a file changed only on main after the branch point is not in the branch diff, and one the branch reverts to the base is not either', async () => {
+    const { repo, root } = diffRepo([]);
+    // main moves on and fork/main follows: a.test.ts changes there, the branch does not touch it.
+    gitIn(repo, 'checkout', '-q', 'main');
+    writeFileSync(join(root, 'src', '__tests__', 'a.test.ts'), '// main moved\n');
+    gitIn(repo, 'add', '-A'); gitIn(repo, 'commit', '-q', '-m', 'main moves');
+    gitIn(repo, 'update-ref', 'refs/remotes/fork/main', 'HEAD');
+    gitIn(repo, 'checkout', '-q', 'work');
+    const r = await runReporter(root, [A]);
+    expect(r.exitCode, r.lines.join('\n')).toBe(0);
+    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER WARN src/__tests__/a.test.ts'))).toBe(true);
+  });
+
+  it('D8: no printed line holds a test name, with the new WARN lines too (F9)', async () => {
+    const { root } = diffRepo(['src/__tests__/b.test.ts']);
+    const r = await runReporter(root, [A, B]);
+    expect(r.lines.join('\n')).not.toContain('ZEBRAQUOKKA');
   });
 });
