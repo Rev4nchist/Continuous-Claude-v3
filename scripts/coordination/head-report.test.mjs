@@ -409,3 +409,78 @@ test('H20: a summary detail that holds a listed id is withheld, the FLAG line st
   assert.match(r.stdout, /^FLAG summary /m);
   assert.match(r.stdout, /withheld/);
 });
+
+// ---------- F1 to F6: CLI run 3 findings (card head-report-fail-closed) ----------
+//   F1  a GO check that throws still passes the report                              (drop the go.error flag)
+//   F2  a file name that holds a listed id is printed or stored                     (print or store the raw path)
+//   F3  a path with non-ASCII characters is compared in its quoted form              (drop numstat -z)
+//   F4  an external diff driver hides an added line from the scan                    (drop --no-ext-diff)
+//   F5  a failed fetch with no fork/main ref gives exit 2 and no STOP block          (throw before the STOP line)
+//   F6  the child check gets the branch name, not the captured head                  (pass the branch)
+
+const NAME_ID = `PR ${HOLD4} notes.txt`; // a file name that holds a listed id
+
+test('F1: a GO check that throws is a FLAG and exit 1, and a FAIL head-report row is written', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  e.goRow(repo.G, []); // no card files: the V7.10 check of a merge head cannot run and checkGo throws
+  repo.mainStep();
+  repo.mergeMain();
+  const r = e.run(['--body', e.body]);
+  assert.match(r.stdout, /^ {2}go ERROR /m, `the setup must make checkGo throw: ${r.all}`);
+  assert.equal(r.status, 1, r.all);
+  assert.match(r.stdout, /^FLAG go check error/m);
+  assert.equal(e.rowsOf('head-report')[0]?.row.result, 'FAIL');
+});
+
+test('F2: a file name that holds a listed id is withheld in FILES, in OUTSIDE and in the stored row', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  e.goRow(repo.G, ['card.mjs']);
+  write(repo.dir, NAME_ID, 'plain text\n');
+  commit(repo.dir, 'named');
+  const r = e.run(['--body', e.body]);
+  assert.equal(r.status, 1, r.all);
+  assert.ok(!r.all.includes(HOLD4), `the token is not printed: ${r.all}`);
+  assert.match(r.stdout, /^FLAG file name withheld/m);
+  assert.match(r.stdout, /^OUTSIDE \[name withheld/m, 'the outside file is still counted, with a placeholder');
+  assert.ok(!JSON.stringify(e.rowsOf('head-report')).includes(HOLD4), 'the row does not hold the token');
+});
+
+test('F3: a path with a non-ASCII character is compared and stored as it is', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const name = 'caf\u00e9.md';
+  e.goRow(repo.G, ['card.mjs', 'card.test.mjs', name]);
+  write(repo.dir, name, 'x\n');
+  commit(repo.dir, 'accent');
+  const r = e.run(['--body', e.body]);
+  assert.equal(r.status, 0, `an allowed file is not OUTSIDE: ${r.all}`);
+  assert.ok(!/OUTSIDE/.test(r.stdout));
+  assert.ok(e.rowsOf('head-report')[0].row.files.includes(name), 'the row holds the literal path');
+});
+
+test('F4: an external diff driver cannot hide an added line from the scan', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const ext = path.join(e.root, 'ext-diff.mjs');
+  writeFileSync(ext, '// prints nothing: a driver that replaces the patch\n');
+  write(repo.dir, 'leak.txt', `see PR ${HOLD4}\n`);
+  commit(repo.dir, 'leak');
+  const r = e.run(['--body', e.body], { extraEnv: { GIT_EXTERNAL_DIFF: `node ${ext.split(path.sep).join('/')}` } });
+  assert.equal(r.status, 1, r.all);
+  assert.match(r.stdout, /scan diff FAIL/);
+});
+
+test('F5: a failed fetch with no fork/main ref prints the STOP block and exits 1', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  git(repo.dir, 'update-ref', '-d', 'refs/remotes/fork/main');
+  repo.breakRemote();
+  const r = e.run(['--body', e.body]);
+  assert.equal(r.status, 1, r.all);
+  assert.match(r.lines[0], /^STOP .*fetch/i);
+  assert.match(r.stdout, /^HEAD [0-9a-f]{8} on work, behind count unknown$/m);
+});
+
+test('F6: the child check of a review-engine lane gets the captured head sha as --branch', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  e.run(['--body', e.body], { lane: 're-demo' });
+  const head = git(repo.dir, 'rev-parse', 'HEAD');
+  assert.match(readFileSync(e.log, 'utf8'), new RegExp(`program check --diff re-demo --branch ${head} --base refs/remotes/fork/main`));
+});
