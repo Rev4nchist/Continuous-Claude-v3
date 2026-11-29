@@ -462,3 +462,19 @@ test('Q39: ack waits for a fresh audited.lock and gives up with exit 2 and no wr
   assert.deepEqual(JSON.parse(readFileSync(path.join(w.view, 'audited.json'), 'utf8')).names, [rows[0].name]);
   assert.ok(!existsSync(lock));
 });
+
+// Part 2b (card coord-seat-queue). CLI run 1 of PR 813, finding (b): one tap must never count for two builders.
+test('Q40: a tap with no PR counts for one builder only; an ambiguous name (two builders share the folder name) counts for none, an exact branch match wins', () => {
+  const mkLane = (id, sid, branch) => ({ id, owner_session_id: sid, owner_name: id, state: 'active', note: 'x', updated_at: iso(ago(2)), branch });
+  const lanes = [...base().lanes.filter((l) => l.id === 're-program'),
+    mkLane('card-a', '11111111-0000-4000-8000-000000000001', 'coord/card-a'),
+    mkLane('card-b', '22222222-0000-4000-8000-000000000002', 'other/card-a')];
+  const taps = (session) => ({ offers: [{ session, step: 'open', pr: null, head7: 'aaaaaaa', ageMin: 2 }], unused: [] });
+  const counts = (session) => snapshotOf(base({ lanes, taps: taps(session) })).builders.map((b) => [b.lane, b.taps]);
+  assert.deepEqual(counts('card-a'), [['card-a', 0], ['card-b', 0]], 'both trees are named card-a: ambiguous');
+  assert.deepEqual(counts('coord/card-a'), [['card-a', 1], ['card-b', 0]], 'the exact branch wins');
+  assert.deepEqual(counts('other/card-a'), [['card-a', 0], ['card-b', 1]]);
+  assert.deepEqual(counts('card-b'), [['card-a', 0], ['card-b', 1]], 'the lane id names one builder');
+  const total = (session) => counts(session).reduce((n, [, t]) => n + t, 0);
+  for (const s of ['card-a', 'coord/card-a', 'other/card-a', 'card-b', 'nobody']) assert.ok(total(s) <= 1, `${s} counted ${total(s)} times`);
+});
