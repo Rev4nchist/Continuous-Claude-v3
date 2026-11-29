@@ -361,3 +361,12 @@ test('Q30: the CLI with an absent or unreadable GATE log exits 0 and prints "not
     assert.match(r.stdout.split('\n')[0], /GATE log not read/);
   }
 });
+
+test('Q31: an END that is older than a START of the same pid and head does not close it (a reused pid); a later END does', () => {
+  const key = { pid: 111, head: 'aaaaaaaa' };
+  const oldEnd = { ts: ago(120), event: 'end', ...key };
+  const start = { ts: ago(STALL_MIN.startNoEnd + 5), event: 'start', ...key };
+  assert.equal(only(base({ runs: [oldEnd, start] }), 'start-no-end').key, '111:aaaaaaaa');
+  assert.deepEqual(kindsOf(base({ runs: [start, { ts: ago(2), event: 'end', ...key }] })), []);
+  assert.deepEqual(kindsOf(base({ runs: [{ ts: start.ts, event: 'end', ...key }, start] })), [], 'an END at the same time closes it');
+});
