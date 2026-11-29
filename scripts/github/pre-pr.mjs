@@ -30,7 +30,8 @@
  *              evidence checks always report, the gates run cheap ones first (`cheap: true`), and after a FAIL each later gate is a
  *              SKIP line "not run: <step> failed" and the zizmor, osv and pssa advisories do not start. One FAIL does not stop the
  *              gates: a stale GREEN sha that a clean merge of the base made and updateGreen can rewrite (the gates settle it).
- *   --json     print one JSON document, not lines.
+ *              A git:behind FAIL still ends the run with --keep-going (a behind head gets no stamp): merge fork/<base> by V7.10 first.
+ *   --json    print one JSON document, not lines.
  * Steps, one PASS / FAIL / SKIP / NOTE line each: git:branch, git:clean, git:behind, changes, evidence,
  * env (only when something is wrong, see below), gate:<id> (the gates of every surface the diff touches, SURFACES below), coderabbit, git:stable (the last step: HEAD
  * and the tracked files are unchanged since the start; a failed git call is a FAIL). NOTE lines follow the
@@ -1049,6 +1050,8 @@ function withAlso(detail, gate, clean) {
 export const CR_RUN_LIMIT = 2;
 /** The hard time limit of one review. Set --cr-timeout-min or PRE_PR_CR_TIMEOUT_MIN to change it. */
 export const CR_TIMEOUT_MIN_DEFAULT = 30;
+// Steps whose FAIL ends the run even with --keep-going (card prepr-behind-stops-run): the head cannot get a stamp, so no gate result counts.
+const ALWAYS_STOP_STEPS = ['git:behind'];
 /** How often a running review prints a progress line. */
 export const CR_TICK_MS = 60_000;
 const USAGE_TIMEOUT_MS = 60_000;
@@ -2149,7 +2152,10 @@ async function runPrePrSteps({ root, base = 'main', bodyText, bodyPath = null, s
   // Fail-fast (Dave, 2026-11-04): the first FAIL stops the rest of the gates, which take minutes. One FAIL does not stop them: an evidence
   // FAIL that only a gate pass can settle (a stale GREEN sha after a clean merge of the base, see greenRewriteCandidate).
   const settledByGates = head && bodyPath && greenRewriteCandidate({ git, base, bodyText, head, evidence: results[evidenceAt] }) ? results[evidenceAt] : null;
-  const stopCause = () => (keepGoing ? undefined : results.find((r) => r.status === 'FAIL' && r !== settledByGates));
+  // Card prepr-behind-stops-run (Dave, 2026-11-28): a git:behind FAIL ends the run even with --keep-going. A behind head gets no stamp,
+  // so its gate results prove nothing (three runs spent 6.5 to 7.7 minutes on gates after a 2 second git:behind FAIL).
+  const stopsEvenKeepGoing = (r) => ALWAYS_STOP_STEPS.includes(r.step);
+  const stopCause = () => results.find((r) => r.status === 'FAIL' && r !== settledByGates && (!keepGoing || stopsEvenKeepGoing(r)));
   // The env step (after git:clean, before the gates): each gate that will run must find its packages. A missing one is ONE FAIL
   // line that names the package, the folders tried and the fix, and that gate does not run. A clean primary or CI adds no line.
   const envRes = envCheck({ root, gates: gatesFor(changes.paths, buildInputExternals(root), onDisk(root)), changed: changes.paths });
@@ -2160,7 +2166,9 @@ async function runPrePrSteps({ root, base = 'main', bodyText, bodyPath = null, s
   const runOneGate = async (gate) => {
     const cause = stopCause();
     const gateResult = envRes.blocked.has(gate.id) ? result(`gate:${gate.id}`, 'SKIP', 'not run: env failed, a package this gate needs is missing (see the env line)')
-      : cause ? result(`gate:${gate.id}`, 'SKIP', `not run: ${cause.step} failed, and a run stops at the first FAIL (pass --keep-going to run every gate)`)
+      : cause ? result(`gate:${gate.id}`, 'SKIP', stopsEvenKeepGoing(cause)
+        ? `not run: ${cause.step} failed, and a head that is behind gets no stamp, also with --keep-going (merge fork/${base} by V7.10, then run pre-pr again)`
+        : `not run: ${cause.step} failed, and a run stops at the first FAIL (pass --keep-going to run every gate)`)
         : await measureAsync(() => runGate(withBase(gate, base), { root, exec, git }));
     results.push(gateResult);
     if (ctl.cr && !ctl.cr.done && gateResult.status === 'FAIL' && !warnedGate) { warnedGate = true; log(gateFailedWhileReviewLine(gate.id)); }
@@ -2193,7 +2201,7 @@ async function runPrePrSteps({ root, base = 'main', bodyText, bodyPath = null, s
   }
   results.push(...notesFor(changes.paths, cfg, onDisk(root)));
   // The advisories run scanners (osv needs the network). A run that stopped at a FAIL does not start them.
-  if (keepGoing || !results.some((r) => r.status === 'FAIL')) {
+  if (!results.some((r) => r.status === 'FAIL' && (!keepGoing || stopsEvenKeepGoing(r)))) {
     // Advisory only (one-week trial): a NOTE line when the diff touches .github/workflows/*, never a FAIL.
     const zizmor = measure(() => zizmorAdvisory({ root, paths: changes.paths, bin: findZizmor(), run: zizmorRun }));
     if (zizmor) results.push(zizmor);

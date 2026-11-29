@@ -3023,14 +3023,57 @@ test('FF1: by default a git:behind FAIL stops the gates: each is a SKIP line, no
 });
 
 test('FF2: --keep-going (keepGoing) runs every gate after a FAIL, as before', async () => {
+  // The FAIL is an evidence FAIL (a code change with a body that has no Evidence block, and it is not a stale GREEN), not git:behind:
+  // card prepr-behind-stops-run makes a git:behind FAIL end the run even with --keep-going (FB1).
+  const repo = makeRepo({ files: { 'scripts/a.mjs': 'export const a = 1;\n' } });
+  const runs = [];
+  const { result } = await prePr(repo, { exec: recordingExec(runs), keepGoing: true });
+  assert.equal(result.ok, false);
+  assert.ok(runs.length > 0, 'the gates ran');
+  assert.ok(result.lines.some((l) => /^FAIL evidence/.test(l)), result.lines.join('\n'));
+  assert.ok(!result.lines.some((l) => /^FAIL git:behind/.test(l)), result.lines.join('\n'));
+  assert.ok(!result.lines.some((l) => /^SKIP gate:/.test(l)), result.lines.join('\n'));
+});
+
+// ---------- prepr-behind-stops-run (Dave, 2026-11-28): a git:behind FAIL ends the run even with --keep-going ----------
+// Three runs failed on git:behind in about 2 seconds and still ran every gate for 6.5 to 7.7 minutes. A behind head gets no stamp.
+//   --keep-going runs the gates on a behind head                                            -> FB1
+//   the fix stops every FAIL under --keep-going, not only git:behind                        -> FB2
+//   --keep-going starts the zizmor advisory, or the CLI review, on a behind head            -> FB3
+// FB1 and FB3 fail on the code before the fix; FB2 and FF2 pass on it.
+
+test('FB1: --keep-going on a behind head runs no gate: each gate is a SKIP line that names git:behind and the merge by V7.10', async () => {
   const repo = makeRepo();
   forkAhead(repo);
   const runs = [];
   const { result } = await prePr(repo, { exec: recordingExec(runs), keepGoing: true });
   assert.equal(result.ok, false);
-  assert.deepEqual(runs, ['context-budget']);
-  assert.ok(result.lines.some((l) => /^FAIL git:behind/.test(l)));
+  assert.deepEqual(runs, [], 'no gate ran');
+  assert.ok(result.lines.some((l) => /^FAIL git:behind/.test(l)), result.lines.join('\n'));
+  assert.match(result.lines.find((l) => /^SKIP gate:context-budget/.test(l)) ?? '', /git:behind.*V7\.10/, result.lines.join('\n'));
+  assert.equal(existsSync(stampFile(repo)), false);
+});
+
+test('FB2: --keep-going without git:behind still runs every gate after another FAIL', async () => {
+  const repo = makeRepo({ files: { 'scripts/a.mjs': 'export const a = 1;\n' } });
+  const runs = [];
+  const { result } = await prePr(repo, { exec: recordingExec(runs), keepGoing: true });
+  assert.equal(result.ok, false);
+  assert.ok(result.lines.some((l) => /^FAIL evidence/.test(l)), result.lines.join('\n'));
+  assert.ok(runs.length > 1, `more than one gate ran: ${runs.join(',')}`);
   assert.ok(!result.lines.some((l) => /^SKIP gate:/.test(l)), result.lines.join('\n'));
+});
+
+test('FB3: --keep-going on a behind head starts no zizmor advisory and no CLI review', async () => {
+  const repo = makeRepo({ files: { '.github/workflows/a.yml': 'name: a\n' } });
+  forkAhead(repo);
+  let ran = 0;
+  const { result, crCalls } = await prePr(repo, { keepGoing: true, findZizmor: () => 'ZBIN', zizmorRun: () => { ran += 1; return { status: 0, stdout: '[]', stderr: '' }; } });
+  assert.equal(result.ok, false);
+  assert.equal(ran, 0, 'zizmor did not run');
+  assert.equal(result.results.some((r) => r.step === 'zizmor'), false);
+  assert.equal(crCalls.length, 0);
+  assert.match(result.lines.find((l) => /^SKIP coderabbit/.test(l)) ?? '', /earlier step failed/);
 });
 
 test('FF3: cheap gates come before the costly ones, in every change set', () => {
