@@ -191,3 +191,51 @@ test('T13 an unreadable open-prs.json marks stale as not checked, offers still s
     assert.equal(r.offers[0].stale, null);
   } finally { f.done(); }
 });
+
+// ---- CLI run 1 minors (seat ruling): rows 14 to 16 fail on b550f6d2 ----
+
+test('T14 a branch key that ends in #801 is a branch key, not PR 801', () => {
+  const f = fixture();
+  try {
+    const r0 = offerWrite({ step: 'ship', key: `${REPO}@fix/issue#801`, head: HEAD_A, spec: spec(['Commit and push (Recommended)', 'Keep open']) });
+    assert.equal(r0.ok, true);
+    const rows = [{ pr: 801, headRef: 'other-branch', head: HEAD_B, lastTap: null }];
+    const r = T.tapsOf({ now: new Date(), openPrsFile: f.openPrs(rows) });
+    assert.equal(r.offers.length, 1);
+    assert.equal(r.offers[0].pr, null);
+    assert.equal(r.offers[0].stale, null); // no PR row has this branch: unknown, not STALE
+    const own = T.tapsOf({ now: new Date(), openPrsFile: f.openPrs([{ pr: 9, headRef: 'fix/issue#801', head: HEAD_B, lastTap: null }]) });
+    assert.equal(own.offers[0].stale, true); // the row of the same branch still matches by branch
+  } finally { f.done(); }
+});
+
+test('T15 a store whose sections are not plain objects is not checked; {} and empty sections are ok', () => {
+  const f = fixture();
+  try {
+    for (const bad of ['{"offers":[]}', '{"offers":{},"decisions":[]}', '{"offers":"x"}', '[]', '{"misses":5}']) {
+      writeFileSync(f.store, bad);
+      assert.equal(T.tapsOf({ now: new Date(), openPrsFile: f.openPrs([]) }).store, 'not checked', bad);
+    }
+    for (const good of ['{}', '{"offers":{},"decisions":{},"misses":{}}']) {
+      writeFileSync(f.store, good);
+      assert.equal(T.tapsOf({ now: new Date(), openPrsFile: f.openPrs([]) }).store, 'ok', good);
+    }
+  } finally { f.done(); }
+});
+
+test('T16 an unreadable router config prints the cap as not checked, not "no daily cap set"', () => {
+  const f = fixture();
+  try {
+    const ledger = f.ledger([{ kind: 'cli', date: '2026-11-28', cost: 1, branch: 'a' }]);
+    const s = T.spendOf({ now: NOW, ledgerPath: ledger, config: null });
+    assert.equal(s.capState, 'not checked');
+    const text = T.renderText({ taps: { store: 'ok', offers: [], unused: [], prs: 'ok' }, spend: s });
+    assert.match(text, /cap not checked/);
+    assert.doesNotMatch(text, /no daily cap set/);
+    const rep = T.reportOf({ now: NOW, openPrsFile: f.openPrs([]), ledgerPath: ledger, configFile: path.join(f.dir, 'missing-config.json') });
+    assert.equal(rep.spend.capState, 'not checked');
+    const okCfg = path.join(f.dir, 'cfg.json'); writeFileSync(okCfg, JSON.stringify({ coderabbit: {} }));
+    assert.equal(T.reportOf({ now: NOW, openPrsFile: f.openPrs([]), ledgerPath: ledger, configFile: okCfg }).spend.capState, 'ok');
+    assert.match(T.renderText({ taps: { store: 'ok', offers: [], unused: [], prs: 'ok' }, spend: T.reportOf({ now: NOW, openPrsFile: f.openPrs([]), ledgerPath: ledger, configFile: okCfg }).spend }), /no daily cap set/);
+  } finally { f.done(); }
+});
