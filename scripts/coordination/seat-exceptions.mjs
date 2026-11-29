@@ -270,6 +270,16 @@ function runLockInputs(env) {
 
 const pidAlive = (pid) => { try { process.kill(Number(pid), 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
+/** The CI verdict from the reads: a short list, a red run or status, or ok. A failed combined-status read is "not-checked", never ok. */
+export function ciFrom({ head, total, runs, status, statusOk }) {
+  const want = Number(total);
+  if (!Number.isInteger(want) || runs.length < want) return { state: 'short', detail: `listed ${runs.length} of ${total} check runs on ${head.slice(0, 8)}` };
+  const bad = runs.filter(([, , c]) => ['failure', 'cancelled', 'timed_out', 'action_required'].includes(c));
+  if (bad.length || status === 'failure' || status === 'error') return { state: 'red', detail: `${bad.map(([n]) => n).join(', ') || `combined status ${status}`} on ${head.slice(0, 8)}` };
+  if (!statusOk) return { state: 'not-checked', detail: `combined status read failed on ${head.slice(0, 8)}` };
+  return { state: 'ok', detail: `${runs.length} check run(s) on ${head.slice(0, 8)}, none failing` };
+}
+
 /** CI of the fork/main head as git has it on disk: paged check runs (a short list is "short") plus the combined status. */
 function ciOf(env) {
   const stub = seam(env, 'SEAT_QUEUE_CI');
@@ -283,12 +293,7 @@ function ciOf(env) {
   const status = gh([`repos/${REPO}/commits/${head}/status`, '--jq', '.state']);
   if (total.status !== 0 || list.status !== 0) return { state: 'not-checked', detail: 'gh check-runs read failed' };
   const runs = list.stdout.split(/\r?\n/).filter(Boolean).map((l) => l.split('\t'));
-  const want = Number(total.stdout.trim());
-  if (!Number.isInteger(want) || runs.length < want) return { state: 'short', detail: `listed ${runs.length} of ${total.stdout.trim()} check runs on ${head.slice(0, 8)}` };
-  const bad = runs.filter(([, , c]) => ['failure', 'cancelled', 'timed_out', 'action_required'].includes(c));
-  const st = status.status === 0 ? status.stdout.trim() : '';
-  if (bad.length || st === 'failure' || st === 'error') return { state: 'red', detail: `${bad.map(([n]) => n).join(', ') || `combined status ${st}`} on ${head.slice(0, 8)}` };
-  return { state: 'ok', detail: `${runs.length} check run(s) on ${head.slice(0, 8)}, none failing` };
+  return ciFrom({ head, total: total.stdout.trim(), runs, status: status.status === 0 ? status.stdout.trim() : '', statusOk: status.status === 0 });
 }
 
 async function tapsOf(env, nowMs) {
