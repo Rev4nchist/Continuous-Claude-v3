@@ -405,12 +405,13 @@ test('Q35: six acks at the same time all reach audited.json (the read-modify-wri
   const rows = [1, 2, 3, 4, 5, 6].map(mkRow);
   const w = world({ input: { rows } });
   const { spawn } = await import('node:child_process');
+  const errs = [];
   const runAck = (name) => new Promise((resolve) => {
     const c = spawn(process.execPath, [SCRIPT, 'ack', name], { env: w.env, windowsHide: true });
-    c.on('close', (code) => resolve(code));
+    let err = ""; c.stderr.on("data", (d) => { err += d; }); c.on("close", (code) => { errs.push(err); resolve(code); });
   });
   const codes = await Promise.all(rows.map((r) => runAck(r.name)));
-  assert.deepEqual(codes, [0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(codes, [0, 0, 0, 0, 0, 0], errs.join("|"));
   const names = JSON.parse(readFileSync(path.join(w.view, 'audited.json'), 'utf8')).names;
   assert.deepEqual(names, rows.map((r) => r.name).sort());
   assert.ok(!readdirSync(w.view).some((f) => f.endsWith('.lock') || f.endsWith('.tmp')), readdirSync(w.view).join('|'));

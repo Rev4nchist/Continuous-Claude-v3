@@ -20,7 +20,7 @@
  * SEAT_QUEUE_TAPS, SEAT_QUEUE_CI (json files), SEAT_QUEUE_GATE_LOG (a log file), SEAT_QUEUE_FREE_GB, SEAT_QUEUE_NOW (an ISO time).
  * The facts store and the run-lock folder follow their own seams (SEAT_FACTS_ALLOW_ENV with SEAT_FACTS_DIR, RUN_LOCK_DIR).
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -250,7 +250,37 @@ function writeJsonAtomic(file, data) {
   mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(data, null, 1)}\n`);
-  renameSync(tmp, file);
+  // On Windows a rename onto a file that another process has open for reading fails with EPERM, EBUSY or EACCES: retry for 2 s.
+  for (let i = 0; ; i++) {
+    try { renameSync(tmp, file); return; } catch (e) {
+      if (i >= 100 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) { rmSync(tmp, { force: true }); throw e; }
+      sleepMs(20);
+    }
+  }
+}
+
+const ACK_LOCK_WAIT_MS = 10_000;
+const ACK_LOCK_STALE_MS = 30_000;
+const sleepMs = (n) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
+
+/** Add one name to audited.json under an exclusive lock file: the file is read again inside the lock, so two acks never drop each other's name. */
+function ackName(dir, name) {
+  mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, 'audited.lock');
+  const began = Date.now();
+  for (;;) {
+    try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; } catch (e) {
+      if (!['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; // Windows: EPERM while the last holder's delete is pending
+      try { if (Date.now() - statSync(lock).mtimeMs > ACK_LOCK_STALE_MS) rmSync(lock, { force: true }); } catch { /* the holder just released it */ }
+      if (Date.now() - began > ACK_LOCK_WAIT_MS) throw new Error('audited.json is locked by another ack: try again');
+      sleepMs(20);
+    }
+  }
+  try {
+    const names = new Set(readJson(path.join(dir, 'audited.json'))?.names ?? []);
+    names.add(name);
+    writeJsonAtomic(path.join(dir, 'audited.json'), { names: [...names].sort() });
+  } finally { rmSync(lock, { force: true }); }
 }
 
 function primaryRoot() {
@@ -361,7 +391,7 @@ export async function run(argv, env = process.env) {
   const dir = stateDir(env);
   if (cmd === 'ack') {
     if (!input.rows.some((r) => r.name === name)) return { code: 2, out: '', err: `no fact row named "${name.slice(0, 80)}" in the store` };
-    writeJsonAtomic(path.join(dir, 'audited.json'), { names: [...new Set([...input.audited, name])].sort() });
+    try { ackName(dir, name); } catch (e) { return { code: 2, out: '', err: `seat-exceptions: ${String(e.message).split('\n')[0]}` }; }
     return { code: 0, out: `acked ${name}`, err: '' };
   }
   if (cmd === 'resume') return { code: 0, out: resumeText(input), err: '' };
