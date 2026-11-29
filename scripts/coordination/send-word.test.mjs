@@ -52,6 +52,12 @@ import path from 'node:path';
 const dir = process.env.FAKE_DIR;
 const argv = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify(argv) + '\\n');
+if (argv[0] === 'inbox' && argv.includes('--id')) {
+  // The stub for inbox --id N --json: FAKE_EVENT_AT is the occurred_at of every event; FAKE_EVENT_MISSING makes the read fail.
+  if (process.env.FAKE_EVENT_MISSING) { console.error('REFUSED inbox no-such-event'); process.exit(1); }
+  process.stdout.write(JSON.stringify({ id: argv[argv.indexOf('--id') + 1], kind: 'note', occurred_at: process.env.FAKE_EVENT_AT || '2026-11-27T19:55:00.000Z' }));
+  process.exit(0);
+}
 if (argv[0] === 'board') {
   // The stub board for group targets: FAKE_BOARD names a JSON file; no file means a failing board read.
   if (!process.env.FAKE_BOARD) { console.error('fake board failure'); process.exit(1); }
@@ -622,5 +628,221 @@ describe('W27 SRCTIME{HH:MM} exempts that one time and no other', () => {
   it('--allow-typed keeps its old meaning (every time passes)', () => {
     const c = newCase('Typed 15:44 and TIME.\n');
     assert.equal(run(c, baseArgs(c, ['--allow-typed'])).code, 0);
+  });
+});
+
+// ---- card coord-seat-send-b: names folded like lane.mjs, owner by session id, --kind GATE lines, the heartbeat flag ----
+const SID_B1 = 'bbbbbbbb-1111-4111-8111-111111111111';
+const SID_B2 = 'cccccccc-2222-4222-8222-222222222222';
+const SID_G = 'dddddddd-3333-4333-8333-333333333333';
+const withId = (l, owner_session_id) => ({ ...l, owner_session_id });
+const BOARD_IDS = [
+  withId(lane('l-2', 'Beta'), SID_B1), withId(lane('l-8', 'Beta'), SID_B2), withId(lane('l-3', 'Gamma'), SID_G),
+  lane('l-5', 'Sender'),
+];
+const sayTargets = (c) => sayCalls(c).map((a) => a[a.indexOf('--to') + 1]).sort();
+
+describe('W28 receiver names fold the way lane.mjs folds them', () => {
+  it('Alpha and alpha are one receiver; the first spelling is the one addressed', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'Alpha', '--to', 'alpha', '--to', '  ALPHA ', '--lane', 'x']);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(sayCalls(c).map((a) => a[a.indexOf('--to') + 1]), ['Alpha']);
+  });
+  it('a named receiver that the board also gives as a holder is one receiver, not two', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'alpha', '--to', 'holders', '--lane', 'x'], { FAKE_BOARD: boardFile(c, STUB) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(sayTargets(c), ['Beta', 'Gamma', 'alpha']); // the first spelling (alpha) is the one addressed
+  });
+  it('two names that differ only by case are not two log entries', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'Beta', '--to', 'beta', '--lane', 'x', '--log', c.logFile]);
+    assert.equal(r.code, 0, r.err);
+    const line = fs.readFileSync(c.logFile, 'utf8').split('\n').find((l) => l.includes('send-word to'));
+    assert.equal((line.match(/beta/gi) || []).length, 1);
+  });
+});
+
+describe('W29 a group receiver is addressed by its session id when the board gives one', () => {
+  it('owner-of sends --to the first 8 hex of owner_session_id, even when two sessions share the name', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'owner-of', 'l-2', '--lane', 'x', '--log', c.logFile], { FAKE_BOARD: boardFile(c, BOARD_IDS) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(sayTargets(c), ['bbbbbbbb']);
+    assert.match(fs.readFileSync(c.logFile, 'utf8'), /Beta/);
+  });
+  it('holders reaches both sessions that share a name, one call each', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'holders', '--lane', 'x'], { FAKE_BOARD: boardFile(c, BOARD_IDS) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(sayTargets(c), ['bbbbbbbb', 'cccccccc', 'dddddddd']);
+  });
+  it('a lane with no owner_session_id falls back to the name', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'owner-of', 'l-2', '--lane', 'x'], { FAKE_BOARD: boardFile(c, STUB) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(sayTargets(c), ['Beta']);
+  });
+});
+
+const gateLinesOf = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter((l) => /^GATE /.test(l)) : []);
+const kindArgs = (c, extra = []) => ['--file', c.file, '--to', 'alpha', '--lane', 'coord-seat-send-b', '--log', c.logFile, ...extra];
+
+describe('W30 --kind appends one GATE line from the same clock read', () => {
+  it('--kind GO --reply-to --head: one line at column 0, the ask from the event, and gate-lines reads it as a wait', async () => {
+    const c = newCase('Go word at TIME.\n', { clock: [T_CST, T_CST_LATE] });
+    const r = run(c, kindArgs(c, ['--kind', 'GO', '--head', 'abc1234', '--reply-to', '77']));
+    assert.equal(r.code, 0, r.err);
+    const lines = gateLinesOf(c.logFile);
+    assert.deepEqual(lines, ['GATE 2026-11-27T14:06-06:00 kind=GO to=alpha head=abc1234 ask=2026-11-27T13:55-06:00']);
+    assert.equal(fs.readFileSync(c.seq, 'utf8').split('\n').filter(Boolean).length, 1, 'one clock read, so the word time and the GATE time agree');
+    assert.match(sayCalls(c)[0][1], /14:06 CST/);
+    const { parseGateLine, countText } = await import(pathToFileURL(path.join(HERE, 'gate-lines.mjs')).href);
+    assert.equal(parseGateLine(lines[0]).ok, true);
+    const c2 = countText(fs.readFileSync(c.logFile, 'utf8'), { fromMs: Date.parse('2026-11-27T00:00:00Z'), toMs: Date.parse('2026-11-28T00:00:00Z') });
+    assert.equal(c2.inWindow, 1);
+    assert.equal(c2.waits.count, 1);
+  });
+  it('a word with no head writes head=-, and with no --reply-to writes ask=-', () => {
+    const c = newCase('Word at TIME.\n');
+    assert.equal(run(c, kindArgs(c, ['--kind', 'NOTE'])).code, 0);
+    assert.deepEqual(gateLinesOf(c.logFile), ['GATE 2026-11-27T14:06-06:00 kind=NOTE to=alpha head=- ask=-']);
+  });
+  it('the new kinds WRAP, RESUME, LIFT, CARD, PATH and READ are accepted', () => {
+    for (const k of ['WRAP', 'RESUME', 'LIFT', 'CARD', 'PATH', 'READ']) {
+      const c = newCase('Word at TIME.\n');
+      assert.equal(run(c, kindArgs(c, ['--kind', k])).code, 0, k);
+      assert.match(gateLinesOf(c.logFile)[0], new RegExp(`kind=${k} `));
+    }
+  });
+  it('more than one receiver writes to=all; a name with a space writes an underscore', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'RE program seat', '--lane', 'x', '--log', c.logFile, '--kind', 'RULING']);
+    assert.equal(r.code, 0, r.err);
+    assert.match(gateLinesOf(c.logFile)[0], / kind=RULING to=RE_program_seat head=- ask=-$/);
+    const c2 = newCase('Word at TIME.\n');
+    assert.equal(run(c2, ['--file', c2.file, '--to', 'a', '--to', 'b', '--lane', 'x', '--log', c2.logFile, '--kind', 'RULING']).code, 0);
+    assert.match(gateLinesOf(c2.logFile)[0], / to=all /);
+  });
+  it('refuses (exit 2, nothing sent) with no --log, an unknown kind, a bad head or a bad --reply-to', () => {
+    const base = (c) => ['--file', c.file, '--to', 'alpha', '--lane', 'x'];
+    const cases = [
+      (c) => [...base(c), '--kind', 'GO'],
+      (c) => [...base(c), '--log', c.logFile, '--kind', 'MAYBE'],
+      (c) => [...base(c), '--log', c.logFile, '--kind', 'GO', '--head', 'zzz'],
+      (c) => [...base(c), '--log', c.logFile, '--kind', 'GO', '--reply-to', 'abc'],
+      (c) => [...base(c), '--log', c.logFile, '--head', 'abc1234'],
+      (c) => [...base(c), '--log', c.logFile, '--reply-to', '5'],
+    ];
+    for (const build of cases) {
+      const c = newCase('Word at TIME.\n');
+      const r = run(c, build(c));
+      assert.equal(r.code, 2, build(c).join(' '));
+      assert.equal(sayCalls(c).length, 0);
+      assert.equal(gateLinesOf(c.logFile).length, 0);
+    }
+  });
+  it('an event that cannot be read refuses (exit 2) before any send', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, kindArgs(c, ['--kind', 'GO', '--reply-to', '77']), { FAKE_EVENT_MISSING: '1' });
+    assert.equal(r.code, 2);
+    assert.equal(sayCalls(c).length, 0);
+    assert.equal(gateLinesOf(c.logFile).length, 0);
+  });
+  it('a scan stop and a word that reached nobody write no GATE line', () => {
+    const c = newCase('Word at TIME.\n');
+    assert.equal(run(c, kindArgs(c, ['--kind', 'GO']), { FAKE_SCAN_EXIT: '1' }).code, 1);
+    assert.equal(gateLinesOf(c.logFile).length, 0);
+    const c2 = newCase('Word at TIME.\n');
+    assert.equal(run(c2, kindArgs(c2, ['--kind', 'GO']), { FAKE_SAY_FAIL: 'alpha' }).code, 1);
+    assert.equal(gateLinesOf(c2.logFile).length, 0);
+  });
+  it('without --kind no GATE line is written (the old log line only)', () => {
+    const c = newCase('Word at TIME.\n');
+    assert.equal(run(c, baseArgs(c)).code, 0);
+    assert.equal(gateLinesOf(c.logFile).length, 0);
+  });
+});
+
+describe('W31 words.laneDmOnlyWhenWatched leaves out the SendMessage block for a watched receiver', () => {
+  const flagFile = (c, on) => {
+    const f = path.join(c.dir, 'seat-flags.json');
+    fs.writeFileSync(f, JSON.stringify({ words: { laneDmOnlyWhenWatched: on } }));
+    return f;
+  };
+  async function watch(c, sid) {
+    const { realPidStart } = await import(pathToFileURL(path.join(HERE, 'run-lock.mjs')).href);
+    const { writeHeartbeat } = await import(pathToFileURL(path.join(HERE, 'lib', 'heartbeat.mjs')).href);
+    const dir = path.join(c.dir, 'wake-watch');
+    // The test process is alive while the child runs, so its pid and start time stand for a live watcher.
+    writeHeartbeat({ sid, pid: process.pid, pidStart: realPidStart(process.pid), now: Date.now() }, { dir });
+    return dir;
+  }
+  const holdersArgs = (c) => ['--file', c.file, '--to', 'Beta', '--to', 'Gamma', '--lane', 'x'];
+  // One session for each name here: Beta is ambiguous on BOARD_IDS (two sessions share it), and an ambiguous name is never watched.
+  const BOARD_W31 = [withId(lane('l-2', 'Beta'), SID_B1), withId(lane('l-3', 'Gamma'), SID_G), lane('l-5', 'Sender')];
+  const envOf = (c, extra = {}) => ({ FAKE_BOARD: boardFile(c, BOARD_W31), SEND_WORD_HEARTBEAT_DIR: path.join(c.dir, 'wake-watch'), ...extra });
+
+  it('flag off (no file, or false): the SendMessage block is printed, whoever is watched', async () => {
+    const c = newCase('Word at TIME.\n');
+    await watch(c, SID_B1);
+    const noFile = run(c, holdersArgs(c), envOf(c, { SEND_WORD_FLAGS: path.join(c.dir, 'no-such-flags.json') }));
+    assert.equal(noFile.code, 0, noFile.err);
+    assert.ok(noFile.out.startsWith(`${MARKER}\n`));
+    const c2 = newCase('Word at TIME.\n');
+    await watch(c2, SID_B1);
+    const off = run(c2, holdersArgs(c2), envOf(c2, { SEND_WORD_FLAGS: flagFile(c2, false) }));
+    assert.ok(off.out.startsWith(`${MARKER}\n`));
+    assert.equal(sayCalls(c2).length, 2);
+  });
+  it('flag on, one of two receivers watched: the block stays, and stderr names who needs SendMessage and who does not', async () => {
+    const c = newCase('Word at TIME.\n');
+    await watch(c, SID_B1);
+    const r = run(c, holdersArgs(c), envOf(c, { SEND_WORD_FLAGS: flagFile(c, true) }));
+    assert.equal(r.code, 0, r.err);
+    assert.ok(r.out.startsWith(`${MARKER}\n`));
+    assert.match(r.err, /lane DM only: Beta/);
+    assert.match(r.err, /SendMessage: Gamma/);
+    assert.equal(sayCalls(c).length, 2, 'the lane DM goes to every receiver');
+  });
+  it('flag on, every receiver watched: no SendMessage block at all', async () => {
+    const c = newCase('Word at TIME.\n');
+    await watch(c, SID_B1);
+    await watch(c, SID_G);
+    const r = run(c, holdersArgs(c), envOf(c, { SEND_WORD_FLAGS: flagFile(c, true) }));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out.includes(MARKER), false);
+    assert.match(r.err, /no SendMessage needed/);
+    assert.equal(sayCalls(c).length, 2);
+  });
+  it('flag on, two sessions share the name Beta: the name is ambiguous, so the receiver is not watched', async () => {
+    const c = newCase('Word at TIME.\n');
+    await watch(c, SID_B1);
+    const env = envOf(c, { SEND_WORD_FLAGS: flagFile(c, true) });
+    env.FAKE_BOARD = boardFile(c, BOARD_IDS); // after envOf: both write the same board.json, and this board must be the last
+    const r = run(c, ['--file', c.file, '--to', 'Beta', '--lane', 'x'], env);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(r.out.startsWith(`${MARKER}\n`));
+    assert.doesNotMatch(r.err, /lane DM only/);
+  });
+  it('flag on, a stale or missing heartbeat, or a receiver not on the board: not watched, so the block stays', async () => {
+    const c = newCase('Word at TIME.\n');
+    const { writeHeartbeat } = await import(pathToFileURL(path.join(HERE, 'lib', 'heartbeat.mjs')).href);
+    const { realPidStart } = await import(pathToFileURL(path.join(HERE, 'run-lock.mjs')).href);
+    writeHeartbeat({ sid: SID_B1, pid: process.pid, pidStart: realPidStart(process.pid), now: Date.now() - 120_000 }, { dir: path.join(c.dir, 'wake-watch') });
+    const r = run(c, ['--file', c.file, '--to', 'Beta', '--to', 'Zeta', '--lane', 'x'], envOf(c, { SEND_WORD_FLAGS: flagFile(c, true) }));
+    assert.equal(r.code, 0, r.err);
+    assert.ok(r.out.startsWith(`${MARKER}\n`));
+    assert.doesNotMatch(r.err, /lane DM only/);
+  });
+  it('flag on but the flag file is damaged: off', async () => {
+    const c = newCase('Word at TIME.\n');
+    await watch(c, SID_B1);
+    const f = path.join(c.dir, 'seat-flags.json');
+    fs.writeFileSync(f, '{broken');
+    const r = run(c, ['--file', c.file, '--to', 'Beta', '--lane', 'x'], envOf(c, { SEND_WORD_FLAGS: f }));
+    assert.equal(r.code, 0, r.err);
+    assert.ok(r.out.startsWith(`${MARKER}\n`));
   });
 });
