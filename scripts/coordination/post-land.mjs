@@ -13,6 +13,7 @@
  *                   commit equals the live file under ~/.claude, with CR stripped at each line end (text files only, as eol_only_diff does). The primary
  *                   work tree is never read, so a local edit there changes nothing. A removed file is not compared. A live file that is missing fails.
  *   5 main CI       every check-run of the merge commit (all pages; a list shorter than total_count fails closed) and the combined commit status.
+ *                   Each REQUIRED_WORKFLOWS name (ccv3-checks) must have a finished, passing Actions run on the merge commit: a missing run is not finished.
  *                   No check-run and no commit status at all fails (missing CI fails closed; --wait polls it). A completed failure fails at once. A check that is not complete fails, unless --wait SECONDS: then it is polled every 20 s.
  *   6 guard payload for a PR file of a guard hook (REQUIRES_FIXTURE in scripts/github/hook-payload.mjs): `hook-payload.mjs --paths <files>` as a child on a clean temp copy of the hooks at the merge commit (never the primary tree)
  *                   exits 0. A guard with no fixture fails; the FAIL line names the guard.
@@ -232,6 +233,26 @@ function check4({ files, git, cursor, env, changedFiles }) {
   return problems.length ? { ok: false, detail: `${problems.join('; ')} (${tail})` } : { ok: true, detail: tail };
 }
 
+/** Workflows that must have run on the merge commit (name of the workflow file's `name:`). A missing one is not finished (seat ruling): another app's passing check-run must not stand in for it. */
+const REQUIRED_WORKFLOWS = ['ccv3-checks'];
+
+/** Cause lists for the required workflows of a head, read from the Actions runs by head_sha: { hard, running }. */
+function workflowFacts(gh, repo, mergeSha) {
+  const body = gh(`repos/${repo}/actions/runs?head_sha=${mergeSha}&per_page=100`);
+  const runs = body.workflow_runs ?? [];
+  const hard = [];
+  const running = [];
+  for (const name of REQUIRED_WORKFLOWS) {
+    const mine = runs.filter((r) => r.name === name);
+    if (!mine.length) { running.push(`required workflow ${name} has no run on the merge commit yet`); continue; }
+    for (const r of mine) {
+      if (r.status !== 'completed') running.push(`workflow ${name} is still ${r.status}`);
+      else if (!['success', 'skipped', 'neutral'].includes(r.conclusion)) hard.push(`workflow ${name} concluded ${r.conclusion}`);
+    }
+  }
+  return { hard, running };
+}
+
 /** Check 5: polls only while checks run (--wait). A hard cause (a failure, a short list, a failed status) ends it at once. */
 function check5({ gh, repo, mergeSha, wait, sleep }) {
   let waited = 0;
@@ -239,6 +260,9 @@ function check5({ gh, repo, mergeSha, wait, sleep }) {
     const ci = ciFacts(gh, repo, mergeSha);
     // Missing CI fails closed (seat ruling): no check-run and no commit status is not a pass. It can clear while CI registers, so --wait polls it.
     if (!ci.runs.length && !ci.statuses) ci.running.push('no CI recorded for the merge commit (0 check-runs, 0 commit statuses)');
+    const wf = workflowFacts(gh, repo, mergeSha);
+    ci.hard.push(...wf.hard);
+    ci.running.push(...wf.running);
     if (ci.hard.length) return { ok: false, detail: [...ci.hard, ...ci.running].join('; ') };
     if (!ci.running.length) return { ok: true, detail: `${ci.runs.length} check-runs complete, none failed, combined status success`, runs: ci.runs.length };
     if (waited >= wait) return { ok: false, detail: `${ci.running.join('; ')}${wait ? ` after ${wait} s` : ''}` };
