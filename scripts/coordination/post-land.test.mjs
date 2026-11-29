@@ -18,6 +18,8 @@ const PR_HEAD = 'c'.repeat(40);
 const LANE = 'coord-test-lane';
 const SKILL = '.claude/skills/demo/SKILL.md';
 const TOOL = '.claude/scripts/tool.mjs';
+const DEFAULT_FILES = [{ filename: SKILL, status: 'modified' }, { filename: TOOL, status: 'modified' }, { filename: 'docs/not-synced.md', status: 'added' }];
+const bodyOf = (rel) => `${rel} line one\n${rel} line two\n`;
 const dirs = [];
 afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop(), { recursive: true, force: true }); });
 
@@ -32,30 +34,34 @@ function fixture(world = {}) {
   fs.mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
   const write = (rel, body) => { const f = path.join(repo, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); };
-  write(SKILL, 'old line\n'); write(TOOL, 'old tool\n');
+  const files = world.files ?? DEFAULT_FILES;
+  write('README.md', 'base\n');
+  for (const f of files) if (f.status === 'modified') write(f.filename, 'old\n');
   git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', 'base');
   const baseSha = git(repo, 'rev-parse', 'HEAD');
-  write(SKILL, 'skill line one\nskill line two\n'); write(TOOL, 'tool body\n');
-  write('docs/not-synced.md', 'repo root docs are not in the sync map\n');
+  for (const f of files) if (f.status !== 'removed') write(f.filename, bodyOf(f.filename));
+  write('docs/merge-marker.md', 'keeps the merge commit non-empty when every PR file is a removal\n');
   git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', 'the merge of the PR');
   const mergeSha = git(repo, 'rev-parse', 'HEAD');
   git(repo, 'update-ref', 'refs/remotes/fork/main', world.forkMain ?? mergeSha);
   const live = path.join(dir, 'live');
-  for (const [rel, body] of [[SKILL, 'skill line one\nskill line two\n'], [TOOL, 'tool body\n']]) {
-    const dest = path.join(live, rel.replace(/^\.claude\//, ''));
+  fs.mkdirSync(live);
+  for (const f of files) {
+    const dest = f.status === 'removed' ? null : mapToLive(f.filename, live);
+    if (!dest) continue;
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, body);
+    fs.writeFileSync(dest, bodyOf(f.filename));
   }
   const cursor = path.join(dir, 'sync-cursor');
   fs.writeFileSync(cursor, `${world.cursor ?? mergeSha}\n`);
   const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: path.join(dir, 'rows'), POST_LAND_ALLOW_ENV: '1', POST_LAND_CURSOR: cursor, POST_LAND_LIVE: live, POST_LAND_FLAGS: path.join(dir, 'seat-flags.json'), POST_LAND_LOG: path.join(dir, 're-program.md') };
   const w = {
     pull: { state: 'closed', merged: true, merge_commit_sha: mergeSha, merged_at: '2026-11-28T21:43:00Z', head: { sha: PR_HEAD } },
-    files: [{ filename: SKILL, status: 'modified' }, { filename: TOOL, status: 'modified' }, { filename: 'docs/not-synced.md', status: 'added' }],
     runs: [{ name: 'ccv3-checks', status: 'completed', conclusion: 'success' }],
     status: { state: 'success', total_count: 3 },
     payload: 0,
     ...world,
+    files: [...files, ...(world.listOnly ?? [])],
   };
   const calls = { gh: [], run: [], sleeps: 0, texts: [] };
   let runsReads = 0;
@@ -120,6 +126,13 @@ describe('the six checks', () => {
     assert.match(text(r), /check 1 \(merged\): PR 810 is not merged/);
   });
 
+  test('P2b an open PR that GitHub already gives a test-merge sha is not merged: merged false is a FAIL whatever the sha says', () => {
+    const f = fixture({ pull: { state: 'open', merged: false, merge_commit_sha: 'd'.repeat(40), head: { sha: PR_HEAD } } });
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /check 1 \(merged\): PR 810 is not merged/);
+  });
+
   test('P3 check 2: a merge sha that is not an ancestor of fork/main is a FAIL', () => {
     const f = fixture({ forkMain: 'HEAD~1' });
     const r = postLand(OPTS, f.deps);
@@ -154,7 +167,7 @@ describe('the six checks', () => {
 describe('check 4, the synced files', () => {
   test('P5 (d) an LF blob and a CRLF live copy is a PASS', () => {
     const f = fixture();
-    fs.writeFileSync(livePath(f, SKILL), 'skill line one\r\nskill line two\r\n');
+    fs.writeFileSync(livePath(f, SKILL), bodyOf(SKILL).replace(/\n/g, '\r\n'));
     const r = postLand(OPTS, f.deps);
     assert.equal(r.exitCode, 0, text(r));
   });
@@ -169,7 +182,7 @@ describe('check 4, the synced files', () => {
 
   test('P6b a CRLF live copy with a real change is still a FAIL (the CR strip is for the compare only)', () => {
     const f = fixture();
-    fs.writeFileSync(livePath(f, SKILL), 'skill line one\r\nCHANGED\r\n');
+    fs.writeFileSync(livePath(f, SKILL), `${SKILL} line one\r\nCHANGED\r\n`);
     assert.equal(postLand(OPTS, f.deps).exitCode, 1);
   });
 
@@ -179,6 +192,13 @@ describe('check 4, the synced files', () => {
     const r = postLand(OPTS, f.deps);
     assert.equal(r.exitCode, 1);
     assert.match(text(r), /\.claude\/skills\/demo\/SKILL\.md is not in the live folder/);
+  });
+
+  test('P7b a PR file that the cursor commit does not hold is a FAIL ("not in the cursor commit"): the cursor is not at or past the merge for that file', () => {
+    const f = fixture({ listOnly: [{ filename: '.claude/skills/ghost/SKILL.md', status: 'added' }] });
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /\.claude\/skills\/ghost\/SKILL\.md is not in the cursor commit/);
   });
 
   test('P8 (f) a local edit in the primary work tree does not change the result (the blob at the cursor commit is compared)', () => {
@@ -271,7 +291,7 @@ describe('check 6, the guard payload', () => {
   test('P13b a guard whose fixture passes is a PASS', () => {
     const f = fixture({ files: guardFiles, payload: 0 });
     const r = postLand(OPTS, f.deps);
-    assert.match(text(r), /check 6 \(guard payload\): PASS decision-gate/);
+    assert.match(text(r), /PASS check 6 \(guard payload\): PASS decision-gate/);
     assert.equal(r.exitCode, 0, text(r));
   });
 
@@ -345,6 +365,15 @@ describe('the sync path table and its drift test', () => {
     assert.equal(mapToLive('.claude/project-registry.json', '/live'), path.join('/live', 'project-registry.json'));
     assert.equal(mapToLive('docs/x.md', '/live'), null);
     assert.equal(mapToLive('.claude/CLAUDE.md', '/live'), null, 'NEVER_SYNC');
+  });
+
+  test('P17b the exclusions of changed_is_excluded: node_modules, cache, a lock file, an archived skill and a never-sync name map to nothing', () => {
+    assert.equal(mapToLive('.claude/skills/x/node_modules/y.js', '/live'), null);
+    assert.equal(mapToLive('.claude/scripts/cache/state.json', '/live'), null);
+    assert.equal(mapToLive('.claude/scripts/run.lock', '/live'), null);
+    assert.equal(mapToLive('.claude/skills/archive/old/SKILL.md', '/live'), null);
+    assert.equal(mapToLive('.claude/scripts/settings.json', '/live'), null, 'a never-sync base name inside a synced folder');
+    assert.equal(mapToLive('.claude/scripts/ok.mjs', '/live'), path.join('/live', 'scripts/ok.mjs'));
   });
 
   test('P18 drift: the real sync script and the table agree (SYNC_DIRS, SYNC_SUBDIRS and every case line of changed_map_target)', () => {

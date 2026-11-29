@@ -1,0 +1,362 @@
+#!/usr/bin/env node
+/**
+ * post-land.mjs: the recheck after a land, as code (card coord-seat-land-tail, part 2; plan .claudedocs/coordination/seat-scale/plan-v2.md).
+ *
+ * Why: the seat's scratch recheck hashed the primary work tree, mapped only .claude/ paths, read no main CI and skipped the guard payload of row V7.4.
+ *
+ * Usage: post-land.mjs recheck --pr N --lane L [--repo o/r] [--wait SECONDS] [--send] [--sender-lane ID]
+ *   Six checks, all run (a failed one does not hide the others):
+ *   1 merged        the PR is merged on GitHub and names a merge commit.
+ *   2 fork/main     after one `git fetch fork`, the merge commit is an ancestor of refs/remotes/fork/main.
+ *   3 sync cursor   ~/.claude/state/sync-cursor names a commit that is the merge commit or a descendant of it.
+ *   4 synced files  each file of the PR that the sync script copies (PATH_TABLE, with a drift test against sync-to-active.sh): the blob at the cursor
+ *                   commit equals the live file under ~/.claude, with CR stripped at each line end (text files only, as eol_only_diff does). The primary
+ *                   work tree is never read, so a local edit there changes nothing. A removed file is not compared. A live file that is missing fails.
+ *   5 main CI       every check-run of the merge commit (all pages; a list shorter than total_count fails closed) and the combined commit status.
+ *                   A completed failure fails at once. A check that is not complete fails, unless --wait SECONDS: then it is polled every 20 s.
+ *   6 guard payload for a PR file of a guard hook (REQUIRES_FIXTURE in scripts/github/hook-payload.mjs): `hook-payload.mjs --paths <files>` as a child
+ *                   exits 0. A guard with no fixture fails; the FAIL line names the guard.
+ *   It writes one land-recheck row in the seat facts store (head = the PR head, so land-word matches its land-go row), and on PASS prints the LAND DONE text
+ *   (words/land-done.txt). The flag seat.builderRecheck in seat-flags.json (off unless exactly true) lets the builder's PASS row stand in for the seat's
+ *   recheck: only with the flag on and --send is the text sent, through send-word.mjs to every holder, with --kind LAND-DONE. Off: the seat sends it.
+ * Exits: 0 PASS, 1 a FAIL, 2 usage or an unreadable fact (gh or git error; no row is written).
+ * It never merges or pushes and writes nothing but the seat facts row. It reads GitHub and git, and runs hook-payload.mjs and send-word.mjs as children.
+ *
+ * Known limits: skills that the machine profile skips (SKIP_SKILLS in the sync script) are not known here and show as "not in the live folder".
+ * Test seams, read ONLY when POST_LAND_ALLOW_ENV is exactly "1": POST_LAND_CURSOR (the cursor file), POST_LAND_LIVE (stands in for ~/.claude),
+ * POST_LAND_FLAGS (stands in for seat-flags.json), POST_LAND_LOG (the milestone log). postLand(opts, deps) takes gh, git, run, sleep, env and now.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { ciFacts } from './land-word.mjs';
+import { writeRow } from './seat-facts.mjs';
+import { REQUIRES_FIXTURE } from '../github/hook-payload.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..');
+const DEFAULT_REPO = 'Rev4nchist/Continuous-Claude-v3';
+const USAGE = 'usage: node scripts/coordination/post-land.mjs recheck --pr N --lane L [--repo o/r] [--wait SECONDS] [--send] [--sender-lane ID]';
+const POLL_SECONDS = 20;
+const FILES_PER_PAGE = 100;
+const MAX_FILE_PAGES = 30;
+const MILESTONE_LOG = path.join('.claudedocs', 'coordination', 'milestones', 're-program.md');
+const NEVER_SYNC = ['CLAUDE.md', 'RULES.md', '.env', '.credentials.json', 'settings.json', 'history.jsonl', 'knowledge-tree.json'];
+
+const seamsOn = (env) => env.POST_LAND_ALLOW_ENV === '1';
+const seam = (env, name) => (seamsOn(env) ? env[name] || '' : '');
+const short = (sha) => String(sha).slice(0, 8);
+
+// ---------- the sync path table ----------
+
+const stripPrefix = (p, prefix) => p.slice(prefix.length);
+const topLevel = (rest) => (rest.includes('/') ? null : rest);
+
+/**
+ * The cases of changed_map_target in scripts/sync-to-active.sh, in the script's order (the first case that matches wins: a bash glob `*` spans `/`).
+ * cases: the label text of the script, verbatim. map(path): the destination under ~/.claude, or null (the script echoes nothing).
+ * excluded: the script runs changed_is_excluded for this case. The drift test (driftProblems) fails when the script gets a case this table lacks.
+ */
+export const PATH_TABLE = [
+  { cases: ['.claude/rules-src/*'], excluded: true, map: (p) => `rules/${stripPrefix(p, '.claude/rules-src/')}` },
+  { cases: ['.claude/commands-src/*'], excluded: true, map: (p) => `commands/${stripPrefix(p, '.claude/commands-src/')}` },
+  {
+    cases: ['.claude/agents/*', '.claude/skills/*', '.claude/scripts/*', '.claude/docs/*', '.claude/rules-ondemand/*', '.claude/plugins/claude-hud/*', '.claude/plugins/ccv3-mods/*'],
+    excluded: true,
+    map: (p) => stripPrefix(p, '.claude/'),
+  },
+  {
+    cases: ['.claude/hooks/dist/*.mjs', '.claude/hooks/dist/sh-syntax.wasm', '.claude/hooks/dist/sh-syntax-wasm_exec.cjs', '.claude/hooks/dist/shell-ast-walk.ps1'],
+    map: (p) => { const rest = topLevel(stripPrefix(p, '.claude/hooks/dist/')); return rest && `hooks/dist/${rest}`; },
+  },
+  {
+    cases: ['.claude/hooks/*.sh', '.claude/hooks/*.py', '.claude/hooks/*.mjs', '.claude/hooks/*.ps1', '.claude/hooks/package.json', '.claude/hooks/package-lock.json', '.claude/hooks/tsconfig.json'],
+    map: (p) => { const rest = topLevel(stripPrefix(p, '.claude/hooks/')); return rest && `hooks/${rest}`; },
+  },
+  { cases: ['.claude/templates/ralph/*'], map: (p) => { const rest = topLevel(stripPrefix(p, '.claude/templates/ralph/')); return rest && `templates/ralph/${rest}`; } },
+  { cases: ['.claude/*.md'], map: (p) => { const rest = topLevel(stripPrefix(p, '.claude/')); return rest && !NEVER_SYNC.includes(rest) ? rest : null; } },
+  { cases: ['opc/scripts/core/project_memory.py'], map: () => 'scripts/core/project_memory.py' },
+  { cases: ['.claude/project-registry.json'], map: () => 'project-registry.json' },
+  { cases: ['.claude/templates/CLAUDE.md.template', '.claude/templates/RULES.md.template'], map: (p) => stripPrefix(p, '.claude/templates/').replace(/\.template$/, '') },
+];
+
+const globToRegExp = (glob) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\?]/g, '\\$&').replace(/\*/g, '.*')}$`);
+
+/** changed_is_excluded of the script: the files that a sync of a mapped case still skips. */
+function isExcluded(p) {
+  const base = p.split('/').pop();
+  if (/\.(pid|lock)$/.test(base) || NEVER_SYNC.includes(base)) return true;
+  if (['_eval-progress.json', '_parse-validation.js'].includes(base)) return true;
+  const slashed = `/${p}/`;
+  const parts = ['/.tldr/', '/node_modules/', '/cache/', '/dist/', '/.claude-plugin/types/', '/skills/_snapshots/', '/skills/_archive/', '/skills/.archive/', '/skills/archive/', '/skills/_eval/', '/skills/_sandbox/', '/hooks/archive/'];
+  return parts.some((part) => slashed.includes(part));
+}
+
+/** The live path of a repo-relative path under liveDir, or null when the sync script does not copy it. */
+export function mapToLive(repoPath, liveDir) {
+  const p = repoPath.replace(/\\/g, '/');
+  for (const entry of PATH_TABLE) {
+    if (!entry.cases.some((c) => globToRegExp(c).test(p))) continue;
+    if (entry.excluded && isExcluded(p)) return null;
+    const dest = entry.map(p);
+    return dest ? path.join(liveDir, dest) : null;
+  }
+  return null;
+}
+
+/**
+ * The drift test: the sync script (its text) against PATH_TABLE. Returns a list of problems (empty: they agree). Checks that every folder of SYNC_DIRS
+ * and SYNC_SUBDIRS has a case in the table, and that the case labels of changed_map_target equal the labels of the table, both ways.
+ */
+export function driftProblems(scriptText) {
+  const problems = [];
+  const tableCases = new Set(PATH_TABLE.flatMap((e) => e.cases));
+  const list = (name) => { const m = new RegExp(`^${name}="([^"]*)"`, 'm').exec(scriptText); return m ? m[1].split(/\s+/).filter(Boolean) : null; };
+  for (const name of ['SYNC_DIRS', 'SYNC_SUBDIRS']) {
+    const dirs = list(name);
+    if (!dirs) { problems.push(`${name} was not found in the sync script`); continue; }
+    for (const d of dirs) if (![...tableCases].some((c) => c.startsWith(`.claude/${d}/`))) problems.push(`${name} folder ${d} has no case in PATH_TABLE`);
+  }
+  const start = scriptText.indexOf('changed_map_target() {');
+  if (start < 0) return [...problems, 'changed_map_target was not found in the sync script'];
+  const body = scriptText.slice(start).split(/\r?\n/);
+  const end = body.findIndex((l, i) => i > 0 && /^ {4}\}\s*$/.test(l));
+  const scriptCases = new Set();
+  for (const line of body.slice(0, end < 0 ? body.length : end)) {
+    const m = /^ {12}(\S.*)\)\s*$/.exec(line);
+    if (m && !m[1].startsWith('#')) for (const c of m[1].split('|')) scriptCases.add(c.trim());
+  }
+  if (!scriptCases.size) problems.push('no case line was read from changed_map_target');
+  for (const c of scriptCases) if (!tableCases.has(c)) problems.push(`the sync script has the case ${c} that PATH_TABLE lacks`);
+  for (const c of tableCases) if (!scriptCases.has(c)) problems.push(`PATH_TABLE has the case ${c} that the sync script no longer has`);
+  return problems;
+}
+
+// ---------- reads ----------
+
+class Unreadable extends Error {}
+
+function primaryRoot() {
+  const r = spawnSync('git', ['-C', REPO_ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', windowsHide: true });
+  const common = r.status === 0 ? r.stdout.trim() : '';
+  return common ? path.dirname(common) : REPO_ROOT;
+}
+
+function realGit(args, { okStatus = [0] } = {}) {
+  const r = spawnSync('git', args, { cwd: primaryRoot(), encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 120_000 });
+  if (r.error || !okStatus.includes(r.status)) throw new Unreadable(`git ${args[0]} failed: ${String(r.stderr || r.error?.message || '').split('\n')[0]}`);
+  return { status: r.status, stdout: r.stdout };
+}
+
+function realGh(endpoint) {
+  const personal = path.join(os.homedir(), '.config', 'gh-personal');
+  const env = fs.existsSync(personal) ? { ...process.env, GH_CONFIG_DIR: personal } : process.env;
+  const r = spawnSync('gh', ['api', endpoint], { encoding: 'utf8', windowsHide: true, env, maxBuffer: 32 * 1024 * 1024, timeout: 60_000 });
+  if (r.error || r.status !== 0) throw new Unreadable(`gh api ${endpoint.split('?')[0]} failed: ${String(r.stderr || r.error?.message || '').split('\n')[0]}`);
+  return JSON.parse(r.stdout);
+}
+
+const realRun = (file, args) => spawnSync(process.execPath, [file, ...args], { encoding: 'utf8', windowsHide: true, timeout: 180_000 });
+const realSleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+const cursorPath = (env) => seam(env, 'POST_LAND_CURSOR') || path.join(os.homedir(), '.claude', 'state', 'sync-cursor');
+const liveDir = (env) => seam(env, 'POST_LAND_LIVE') || path.join(os.homedir(), '.claude');
+const flagsPath = (env) => seam(env, 'POST_LAND_FLAGS') || path.join(os.homedir(), '.claude', 'state', 'seat-flags.json');
+const milestoneLog = (env) => seam(env, 'POST_LAND_LOG') || path.join(primaryRoot(), MILESTONE_LOG);
+
+/** seat.builderRecheck from seat-flags.json: off unless the file says exactly true. */
+export function builderRecheckOn(env = process.env) {
+  try { return JSON.parse(fs.readFileSync(flagsPath(env), 'utf8'))?.seat?.builderRecheck === true; } catch { return false; }
+}
+
+/** Every file of a PR, all pages. */
+function prFiles(gh, repo, pr) {
+  const all = [];
+  for (let page = 1; page <= MAX_FILE_PAGES; page += 1) {
+    const got = gh(`repos/${repo}/pulls/${pr}/files?per_page=${FILES_PER_PAGE}&page=${page}`);
+    all.push(...got);
+    if (got.length < FILES_PER_PAGE) break;
+  }
+  return all;
+}
+
+// ---------- the checks: each returns { ok, detail } ----------
+
+const check1 = (pr, pull) => (pull.merged && /^[0-9a-f]{40}$/.test(pull.merge_commit_sha ?? '')
+  ? { ok: true, detail: `PR ${pr} is merged as ${short(pull.merge_commit_sha)}` }
+  : { ok: false, detail: `PR ${pr} is not merged` });
+
+function check2(git, mergeSha) {
+  const onMain = git(['merge-base', '--is-ancestor', mergeSha, 'refs/remotes/fork/main'], { okStatus: [0, 1] }).status === 0;
+  return onMain ? { ok: true, detail: `${short(mergeSha)} is on fork/main` } : { ok: false, detail: `${short(mergeSha)} is not an ancestor of fork/main` };
+}
+
+/** { ok, detail, cursor }: the cursor file, its commit, and whether the merge commit is the cursor or an ancestor of it. */
+function check3(git, mergeSha, env) {
+  let raw;
+  try { raw = fs.readFileSync(cursorPath(env), 'utf8').trim().split(/\s+/)[0]; } catch (err) { return { ok: false, detail: `the sync cursor file cannot be read (${err.code ?? err.message})` }; }
+  const r = raw ? git(['rev-parse', '--verify', '--quiet', `${raw}^{commit}`], { okStatus: [0, 1, 128] }) : { status: 1, stdout: '' };
+  if (r.status !== 0) return { ok: false, detail: `the sync cursor ${JSON.stringify(raw).slice(0, 24)} is not a commit of this repo` };
+  const cursor = r.stdout.trim();
+  const reached = git(['merge-base', '--is-ancestor', mergeSha, cursor], { okStatus: [0, 1] }).status === 0;
+  return reached ? { ok: true, detail: `cursor ${short(cursor)} holds the merge`, cursor } : { ok: false, detail: `cursor ${short(cursor)} is behind the merge ${short(mergeSha)}`, cursor };
+}
+
+const normalize = (text) => text.replace(/\r$/gm, '');
+
+function sameContent(blob, live) {
+  if (blob.includes('\0') || live.includes('\0')) return blob === live;
+  return normalize(blob) === normalize(live);
+}
+
+function check4({ files, git, cursor, env }) {
+  const dir = liveDir(env);
+  let checked = 0;
+  let notMapped = 0;
+  const problems = [];
+  for (const f of files) {
+    if (f.status === 'removed') continue;
+    const live = mapToLive(f.filename, dir);
+    if (!live) { notMapped += 1; continue; }
+    checked += 1;
+    const blob = git(['show', `${cursor}:${f.filename}`], { okStatus: [0, 128] });
+    if (blob.status !== 0) { problems.push(`${f.filename} is not in the cursor commit`); continue; }
+    if (!fs.existsSync(live)) { problems.push(`${f.filename} is not in the live folder`); continue; }
+    if (!sameContent(blob.stdout, fs.readFileSync(live, 'utf8'))) problems.push(`${f.filename} differs from the live copy`);
+  }
+  const tail = `${checked} checked, ${notMapped} not in the sync map`;
+  return problems.length ? { ok: false, detail: `${problems.join('; ')} (${tail})` } : { ok: true, detail: tail };
+}
+
+/** Check 5: polls only while checks run (--wait). A hard cause (a failure, a short list, a failed status) ends it at once. */
+function check5({ gh, repo, mergeSha, wait, sleep }) {
+  let waited = 0;
+  for (;;) {
+    const ci = ciFacts(gh, repo, mergeSha);
+    if (ci.hard.length) return { ok: false, detail: [...ci.hard, ...ci.running].join('; ') };
+    if (!ci.running.length) return { ok: true, detail: `${ci.runs.length} check-runs complete, none failed, combined status success`, runs: ci.runs.length };
+    if (waited >= wait) return { ok: false, detail: `${ci.running.join('; ')}${wait ? ` after ${wait} s` : ''}` };
+    sleep(POLL_SECONDS * 1000);
+    waited += POLL_SECONDS;
+  }
+}
+
+function guardOf(file) {
+  const m = /^\.claude\/hooks\/(?:src\/(.+)\.ts|dist\/(.+)\.mjs)$/.exec(file.replace(/\\/g, '/'));
+  const name = m && (m[1] ?? m[2]);
+  return name && REQUIRES_FIXTURE.includes(name) ? name : null;
+}
+
+function check6({ files, run, deps }) {
+  const changed = files.filter((f) => guardOf(f.filename));
+  const guards = [...new Set(changed.map((f) => guardOf(f.filename)))];
+  if (!guards.length) return { ok: true, detail: 'no guard hook changed' };
+  const root = deps.primaryRoot ? deps.primaryRoot() : primaryRoot();
+  const r = run(path.join(REPO_ROOT, 'scripts', 'github', 'hook-payload.mjs'), ['--root', root, '--paths', changed.map((f) => f.filename).join(',')]);
+  return r.status === 0
+    ? { ok: true, detail: `PASS ${guards.join(', ')} (hook-payload exit 0)` }
+    : { ok: false, detail: `${guards.join(', ')} fixture failed (hook-payload exit ${r.status})` };
+}
+
+// ---------- the word ----------
+
+function renderDone(fields) {
+  const file = path.join(HERE, 'words', 'land-done.txt');
+  return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim().replace(/\{(PR|LANE|MERGE8|CURSOR8|WHO|CIN)\}/g, (_, k) => String(fields[k]));
+}
+
+function sendDone(text, { merge8, senderLane }, deps) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-land-send-'));
+  try {
+    const file = path.join(dir, 'word.txt');
+    fs.writeFileSync(file, text);
+    const r = deps.run(path.join(HERE, 'send-word.mjs'), ['--file', file, '--to', 'holders', '--lane', senderLane || 're-program', '--log', milestoneLog(deps.env), '--kind', 'LAND-DONE', '--head', merge8]);
+    return { ok: r.status === 0, detail: `send-word exit ${r.status}${r.stderr ? `: ${String(r.stderr).split('\n')[0]}` : ''}`, out: r.stdout };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+const blockLines = (out) => String(out ?? '').split(/\r?\n/).filter((l, i, all) => l !== '' || i < all.length - 1);
+
+// ---------- the recheck ----------
+
+function runChecks(o, d, pull, mergeSha) {
+  const results = [{ n: 1, name: 'merged', ...check1(o.pr, pull) }];
+  if (!results[0].ok) return { results, files: [], cursor: null };
+  d.git(['fetch', 'fork']);
+  results.push({ n: 2, name: 'fork/main', ...check2(d.git, mergeSha) });
+  const c3 = check3(d.git, mergeSha, d.env);
+  results.push({ n: 3, name: 'sync cursor', ...c3 });
+  const files = prFiles(d.gh, o.repo, o.pr);
+  if (c3.cursor) results.push({ n: 4, name: 'synced files', ...check4({ files, git: d.git, cursor: c3.cursor, env: d.env }) });
+  else results.push({ n: 4, name: 'synced files', ok: false, detail: 'not compared: the cursor is unusable' });
+  results.push({ n: 5, name: 'main CI', ...check5({ gh: d.gh, repo: o.repo, mergeSha, wait: o.wait ?? 0, sleep: d.sleep }) });
+  results.push({ n: 6, name: 'guard payload', ...check6({ files, run: d.run, deps: d }) });
+  return { results, files, cursor: c3.cursor ?? null };
+}
+
+const lineOf = (r) => `${r.ok ? 'PASS' : 'FAIL'} check ${r.n} (${r.name}): ${r.detail}`;
+
+/** { exitCode, lines }. opts: { pr, lane, repo, wait, send, senderLane }. deps: { gh, git, run, sleep, env, now }. */
+export function postLand(opts, deps) {
+  const o = { repo: DEFAULT_REPO, ...opts };
+  const d = { gh: realGh, git: realGit, run: realRun, sleep: realSleep, env: process.env, now: () => new Date(), ...deps };
+  try {
+    const pull = d.gh(`repos/${o.repo}/pulls/${o.pr}`);
+    const mergeSha = pull.merge_commit_sha ?? '';
+    const { results, cursor } = runChecks(o, d, pull, mergeSha);
+    const ok = results.length === 6 && results.every((r) => r.ok);
+    const head = pull.head.sha;
+    const on = builderRecheckOn(d.env);
+    writeRow({ kind: 'land-recheck', lane: o.lane, head, files: [], result: ok ? 'PASS' : 'FAIL', facts: { pr: o.pr, mergeSha, builder: true, standsIn: on, failed: results.filter((r) => !r.ok).map((r) => r.n) }, writer: `post-land recheck PR ${o.pr}` }, { env: d.env, now: d.now().toISOString() });
+    const lines = [ok ? `PASS recheck PR ${o.pr}: merge ${short(mergeSha)}, all six checks hold` : `FAIL recheck PR ${o.pr}: ${results.filter((r) => !r.ok).map((r) => `check ${r.n}`).join(', ')}`, ...results.map(lineOf)];
+    if (results.length < 6) lines.push(`SKIP checks ${results.length + 1} to 6: the merge commit is not known`);
+    if (!ok) return { exitCode: 1, lines };
+    const ci = results[4];
+    const text = renderDone({ PR: o.pr, LANE: o.lane, MERGE8: short(mergeSha), CURSOR8: short(cursor), WHO: on ? 'builder recheck and main CI' : 'seat recheck and main CI', CIN: ci.runs ?? '' });
+    if (!on) lines.push("NOTE builder recheck, not the seat's: seat.builderRecheck is off, so the seat sends LAND DONE (send-word fills TIME)");
+    lines.push(text);
+    if (on && o.send) {
+      const sent = sendDone(text, { merge8: short(mergeSha), senderLane: o.senderLane }, d);
+      if (!sent.ok) return { exitCode: 1, lines: [...lines, `FAIL LAND DONE not sent: ${sent.detail}`] };
+      lines.push('SENT LAND DONE to every holder', ...blockLines(sent.out));
+    }
+    return { exitCode: 0, lines };
+  } catch (err) {
+    return { exitCode: 2, lines: [`post-land: ${err.message}`] };
+  }
+}
+
+/** Command line to options. A bad line throws Error (exit 2). */
+export function parseArgs(argv) {
+  const [mode, ...rest] = argv;
+  const o = {};
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    const value = () => { if (i + 1 >= rest.length) throw new Error(`${a} needs a value`); i += 1; return rest[i]; };
+    if (a === '--pr') o.pr = Number(value());
+    else if (a === '--lane') o.lane = value();
+    else if (a === '--repo') o.repo = value();
+    else if (a === '--wait') o.wait = Number(value());
+    else if (a === '--sender-lane') o.senderLane = value();
+    else if (a === '--send') o.send = true;
+    else throw new Error(`unknown argument: ${a}`);
+  }
+  if (mode !== 'recheck') throw new Error(`unknown mode ${JSON.stringify(mode)}`);
+  if (!Number.isInteger(o.pr) || o.pr < 1) throw new Error('--pr N is required');
+  if (!o.lane) throw new Error('--lane is required');
+  if (o.wait !== undefined && (!Number.isInteger(o.wait) || o.wait < 0)) throw new Error('--wait takes whole seconds');
+  return o;
+}
+
+function main() {
+  let opts;
+  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(`post-land: ${err.message}\n${USAGE}`); process.exit(2); }
+  const r = postLand(opts, {});
+  for (const l of r.lines) console.log(l);
+  process.exit(r.exitCode);
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) main();
