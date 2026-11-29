@@ -401,6 +401,65 @@ async function tapsOf(env, nowMs) {
   } catch { return null; }
 }
 
+/** Read the seat log once: { gatePath, lines, bad, ok }. ok is false when the file is missing or unreadable (not the same as an empty log). */
+async function gateLogOf(env) {
+  const gatePath = seam(env, 'SEAT_QUEUE_GATE_LOG') || path.join(primaryRoot(), '.claudedocs', 'coordination', 'milestones', 're-program.md');
+  const gate = await import('./gate-lines.mjs');
+  try {
+    const r = gate.readGateLines(readFileSync(gatePath, 'utf8'));
+    return { gatePath, lines: r.lines, bad: r.bad.length, ok: true };
+  } catch { return { gatePath, lines: [], bad: 0, ok: false }; }
+}
+
+const round1 = (n) => Math.round(n * 10) / 10;
+const hourKey = (ms, offMin) => { const iso = new Date(ms + offMin * MIN).toISOString(); return `${iso.slice(0, 10)} ${iso.slice(11, 13)}:00`; };
+
+/**
+ * Ask-to-word waits from GATE lines (card coord-seat-queue part 2b). A word is in the window when its time is in [sinceMs, nowMs]. Its wait is
+ * word time minus ask time, when it has an ask that is not after the word. Groups: kind, builder (the receiver), hour of the word in the
+ * offset given (tzOffsetMin: minutes to add to UTC; null = the local offset at that instant).
+ */
+export function statsOf({ lines, nowMs, sinceMs, tzOffsetMin = null, gatePath = '' }) {
+  const inWin = lines.filter((l) => l.timeMs >= sinceMs && l.timeMs <= nowMs);
+  const waits = [];
+  let askAfterWord = 0;
+  let noAsk = 0;
+  for (const l of inWin) {
+    if (l.askMs === null || l.askMs === undefined) { noAsk++; continue; }
+    if (l.askMs > l.timeMs) { askAfterWord++; continue; }
+    waits.push({ kind: l.kind, to: l.to, min: (l.timeMs - l.askMs) / MIN, hour: hourKey(l.timeMs, tzOffsetMin ?? -new Date(l.timeMs).getTimezoneOffset()) });
+  }
+  const group = (field) => {
+    const m = new Map();
+    for (const w of waits) m.set(w[field], [...(m.get(w[field]) ?? []), w.min]);
+    return [...m.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, v]) => {
+      const total = v.reduce((a, b) => a + b, 0);
+      return { key, n: v.length, totalMin: round1(total), meanMin: round1(total / v.length), maxMin: round1(Math.max(...v)) };
+    });
+  };
+  return {
+    read: { lines: lines.length, inWindow: inWin.length, withWait: waits.length, askAfterWord, noAsk, gatePath, sinceMs },
+    byKind: group('kind'), byBuilder: group('to'), byHour: group('hour'),
+  };
+}
+
+export function renderStats(s, bad = 0) {
+  const r = s.read;
+  const out = [`stats: ${r.lines} GATE line(s) read from ${r.gatePath || 'no log'}, ${r.inWindow} in the window, ${r.withWait} with a wait (no ask: ${r.noAsk}, ask after the word: ${r.askAfterWord}, bad lines: ${bad}), since ${new Date(r.sinceMs).toISOString()}`];
+  for (const [label, rows] of [['kind', s.byKind], ['builder', s.byBuilder], ['hour', s.byHour]]) {
+    for (const g of rows) out.push(`by ${label}: ${g.key} n=${g.n} total=${g.totalMin} mean=${g.meanMin} max=${g.maxMin}`);
+  }
+  return out.join('\n');
+}
+
+/** "200m", "6h", "2d" or an ISO time with an offset -> ms, or null. */
+function sinceOf(text, nowMs) {
+  const m = /^(\d+)([mhd])$/.exec(String(text));
+  if (m) return nowMs - Number(m[1]) * { m: MIN, h: 60 * MIN, d: 24 * 60 * MIN }[m[2]];
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})$/.test(String(text))) { const v = Date.parse(text); return Number.isNaN(v) ? null : v; }
+  return null;
+}
+
 async function loadInput(env) {
   const nowMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
   const lanes = boardLanes(env);
@@ -409,11 +468,7 @@ async function loadInput(env) {
   const rows = facts.readRows({}, { env });
   const { runs, locks } = runLockInputs(env);
   const openPrs = readJson(seam(env, 'SEAT_QUEUE_OPEN_PRS') || home('.claude', 'state', 'lane-dash', 'open-prs.json'));
-  const gatePath = seam(env, 'SEAT_QUEUE_GATE_LOG') || path.join(primaryRoot(), '.claudedocs', 'coordination', 'milestones', 're-program.md');
-  const gate = await import('./gate-lines.mjs');
-  let gateLines = [];
-  let gateRead = true;
-  try { gateLines = gate.readGateLines(readFileSync(gatePath, 'utf8')).lines; } catch { gateRead = false; }
+  const { gatePath, lines: gateLines, ok: gateRead } = await gateLogOf(env);
   const dir = stateDir(env);
   const audited = new Set(readJson(path.join(dir, 'audited.json'))?.names ?? []);
   const readySeen = readJson(path.join(dir, 'ready-seen.json')) ?? {};
@@ -424,7 +479,27 @@ async function loadInput(env) {
   };
 }
 
-const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name>';
+const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name> | stats [--since <200m|6h|2d|ISO time>] [--json]';
+
+/** stats [--since X] [--json]: read-only. Exit 0 counted, 2 usage, 3 not checked (no log, or no word in the window). */
+async function statsRun(args, env) {
+  const nowMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
+  let sinceText = '24h';
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--json') json = true;
+    else if (args[i] === '--since' && i + 1 < args.length) sinceText = args[++i];
+    else return { code: 2, out: '', err: `unexpected argument "${String(args[i]).slice(0, 20)}"\n${USAGE}` };
+  }
+  const sinceMs = sinceOf(sinceText, nowMs);
+  if (sinceMs === null) return { code: 2, out: '', err: `bad --since "${sinceText.slice(0, 20)}": use 200m, 6h, 2d or an ISO time with an offset\n${USAGE}` };
+  const log = await gateLogOf(env);
+  if (!log.ok) return { code: 3, out: `not checked: GATE log ${log.gatePath} is missing or unreadable`, err: '' };
+  const tz = seam(env, 'SEAT_QUEUE_TZ_OFFSET_MIN');
+  const s = statsOf({ lines: log.lines, nowMs, sinceMs, tzOffsetMin: tz === '' ? null : Number(tz), gatePath: log.gatePath });
+  if (s.read.inWindow === 0) return { code: 3, out: `not checked: no GATE line in the window since ${new Date(sinceMs).toISOString()} (${log.lines.length} line(s) read from ${log.gatePath})`, err: '' };
+  return { code: 0, out: json ? JSON.stringify({ ...s, bad: log.bad }) : renderStats(s, log.bad), err: '' };
+}
 
 /** run(argv, env) -> { code, out, err }. */
 export async function run(argv, env = process.env) {
@@ -433,7 +508,8 @@ export async function run(argv, env = process.env) {
   let json = false;
   let name = null;
   if (args[0] && !args[0].startsWith('--')) cmd = args.shift();
-  if (!['screen', 'resume', 'ack'].includes(cmd)) return { code: 2, out: '', err: `unknown command "${cmd.slice(0, 20)}"\n${USAGE}` };
+  if (!['screen', 'resume', 'ack', 'stats'].includes(cmd)) return { code: 2, out: '', err: `unknown command "${cmd.slice(0, 20)}"\n${USAGE}` };
+  if (cmd === 'stats') return statsRun(args, env);
   for (const a of args) {
     if (a === '--json' && cmd === 'screen') json = true;
     else if (cmd === 'ack' && !a.startsWith('--') && name === null) name = a;
