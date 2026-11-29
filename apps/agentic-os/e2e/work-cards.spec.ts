@@ -90,7 +90,15 @@ test.describe('cardFront', () => {
       heading: 'Fix the seat page',
       line: 'No plain line yet',
       hasPlainLine: false,
+      kept: false,
     });
+  });
+
+  // Breaks when a "keep the title" record (null in the map) reads as a missing line: the card would say "No plain line yet" under a title that is
+  // already clear (Dave's ten-card read: the raw title was easier on one card).
+  test('F6 a keep-the-title record gives no line and no "No plain line yet", and says the title is kept', () => {
+    const lines = new Map<string, string | null>([['aos-x', null]]);
+    expect(cardFront({ id: 'aos-x', title: 'Fix the seat page' }, lines)).toEqual({ heading: 'Fix the seat page', line: '', hasPlainLine: false, kept: true });
   });
 
   // Breaks when the stored line is ignored or looked up by the title instead of the lane id.

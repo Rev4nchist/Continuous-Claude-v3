@@ -97,6 +97,8 @@ export interface CardFront {
   /** The plain line, or "No plain line yet". Never the raw title in its place. */
   line: string;
   hasPlainLine: boolean;
+  /** True when the lane keeps its title: the batch found the title already says it. No "No plain line yet" then. */
+  kept: boolean;
 }
 
 function clipWords(text: string): string {
@@ -104,12 +106,16 @@ function clipWords(text: string): string {
   return words.length <= FRONT_MAX_WORDS ? words.join(' ') : `${words.slice(0, FRONT_MAX_WORDS).join(' ')}…`;
 }
 
-/** `plainLines` maps lane id to its stored plain line (written once by a session batch). A blank or missing line reads as none. */
-export function cardFront(lane: { id: string; title: string }, plainLines: ReadonlyMap<string, string> | null): CardFront {
+/**
+ * `plainLines` maps lane id to its stored plain line (written once by a session batch), or to null when the lane keeps its title.
+ * A blank or missing line reads as none.
+ */
+export function cardFront(lane: { id: string; title: string }, plainLines: ReadonlyMap<string, string | null> | null): CardFront {
+  if (plainLines?.has(lane.id) && plainLines.get(lane.id) === null) return { heading: lane.title, line: '', hasPlainLine: false, kept: true };
   const stored = plainLines?.get(lane.id)?.trim() ?? '';
   return stored === ''
-    ? { heading: lane.title, line: NO_PLAIN_LINE, hasPlainLine: false }
-    : { heading: lane.title, line: clipWords(stored), hasPlainLine: true };
+    ? { heading: lane.title, line: NO_PLAIN_LINE, hasPlainLine: false, kept: false }
+    : { heading: lane.title, line: clipWords(stored), hasPlainLine: true, kept: false };
 }
 
 const STATE_WORDS: Record<string, string> = {

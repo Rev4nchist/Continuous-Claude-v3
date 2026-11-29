@@ -19,7 +19,7 @@ const need = (name: string): string => {
 test.skip(!Object.keys(process.env).some((k) => k.startsWith('E2E_RD_')), 'runs only through the scratch harness run-scratch.mjs (no E2E_RD_* variable is set)');
 
 test.beforeAll(() => {
-  for (const name of ['AGENTIC_OS_DATABASE_URL', 'E2E_RD_OWNER_SID', 'E2E_RD_LEASE_LANE', 'E2E_RD_WAITS_LANE', 'E2E_RD_NOTE_CANARY', 'E2E_RD_RULES_PROJECT_NAME']) need(name);
+  for (const name of ['AGENTIC_OS_DATABASE_URL', 'E2E_RD_OWNER_SID', 'E2E_RD_LEASE_LANE', 'E2E_RD_WAITS_LANE', 'E2E_RD_UNOWNED_LANE', 'E2E_RD_PLAIN_TEXT', 'E2E_RD_NOTE_CANARY', 'E2E_RD_RULES_PROJECT_NAME']) need(name);
   const database = new URL(need('AGENTIC_OS_DATABASE_URL')).pathname.replace(/^\//, '');
   if (!database.startsWith('lanes_pr1_')) throw new Error(`AGENTIC_OS_DATABASE_URL names "${database}", not a lanes_pr1_ scratch database`);
 });
@@ -81,7 +81,8 @@ test.describe('Work tab (WK)', () => {
     await openWork(page);
     const c = card(page, need('E2E_RD_LEASE_LANE'));
     await expect(c.locator('[data-testid="work-card-heading"]')).not.toHaveText('');
-    await expect(c.locator('[data-testid="work-card-line"]')).toHaveText('No plain line yet');
+    await expect(c.locator('[data-testid="work-card-line"]')).toHaveText(need('E2E_RD_PLAIN_TEXT'));
+    await expect(card(page, need('E2E_RD_UNOWNED_LANE')).locator('[data-testid="work-card-line"]')).toHaveText('No plain line yet');
     await expect(c.locator('[data-testid="work-card-state"]')).toHaveText('In progress');
     await expect(c.locator('[data-testid="work-card-project"]')).toHaveCount(0);
     expect(await c.innerText()).not.toMatch(/(active|backlog|ready|review|blocked)/);
@@ -90,6 +91,13 @@ test.describe('Work tab (WK)', () => {
     await expect(s.locator('[data-testid="work-card-project"]')).toHaveText(need('E2E_RD_RULES_PROJECT_NAME'));
     await expect(s.locator('[data-testid="work-card-state"]')).toHaveCount(0);
     await expect(card(page, 're-program').locator('[data-testid="work-card-project"]')).toHaveText('No project');
+  });
+
+  test('WK3b a keep-the-title lane shows no line under its title, and a stored line shows as text', async ({ page }) => {
+    // Breaks when a keep record shows "No plain line yet" or an empty paragraph, or the stored file is not read.
+    await openWork(page);
+    await expect(card(page, need('E2E_RD_WAITS_LANE')).locator('[data-testid="work-card-line"]')).toHaveCount(0);
+    await expect(card(page, need('E2E_RD_LEASE_LANE')).locator('[data-testid="work-card-line"]')).toContainText(need('E2E_RD_PLAIN_TEXT'));
   });
 
   test('WK4 by state: six columns in the fixed order, in plain words, the same cards', async ({ page }) => {
@@ -150,7 +158,7 @@ test.describe('Work tab (WK)', () => {
     await expect(detail(page, 'id')).toContainText(need('E2E_RD_WAITS_LANE'));
     await expect(detail(page, 'waits-on')).toContainText('seat GO');
     await expect(detail(page, 'owns')).toContainText('Not written');
-    await expect(detail(page, 'what-for')).toContainText('No plain line yet');
+    await expect(detail(page, 'what-for')).toContainText('The title says it.');
     const sid = need('E2E_RD_OWNER_SID');
     await expect(detail(page, 'holder')).toContainText(`#${sid.slice(0, 8)}`);
     expect(await dialog.innerText()).not.toContain(sid);
