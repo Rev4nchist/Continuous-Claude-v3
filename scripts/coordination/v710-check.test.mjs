@@ -320,7 +320,7 @@ test('V11: a card file renamed on the branch while main edits it elsewhere fails
 //   PART A (the three test lists of pre-pr.mjs)
 //   two branches that each add one name at different places of COORDINATION_TESTS still conflict, because the list is one line   -> L1
 //   a list is not one name per line (a name shares its line, or the list is one line)                                            -> L2
-//   a name is dropped or doubled, or names a file that does not exist: the list runs other tests than before                    -> L3
+//   a name is doubled, or names a file that does not exist (a dropped name is caught by CO1, which compares with the CI job)    -> L3
 //   PART B (v710-check says when the Open will be denied)
 //   a capped branch with no finished PASS run and a conflicted merge gets no STOP line                                           -> L4
 //   one finished PASS run, or an earned partial run, still gets the STOP line (a false alarm)                                    -> L5, L6
@@ -350,15 +350,15 @@ test('L1: two branches that each add one name at different places of COORDINATIO
     r.put('scripts/github/pre-pr.mjs', base.split('\n'));
     r.git('add', '-A'); r.git('commit', '-q', '-m', 'pre-pr.mjs as it is in this checkout');
     const names = namesOf(base, 'COORDINATION_TESTS');
-    const [first, last] = [names[2], names[names.length - 1]];
+    const [first, near] = [names[2], names[names.length - 2]];
     r.git('checkout', '-q', '-b', 'one');
     r.put('scripts/github/pre-pr.mjs', addAfter(base, 'COORDINATION_TESTS', first, 'zz-added-one').split('\n'));
     r.git('add', '-A'); r.git('commit', '-q', '-m', 'one adds a name near the top');
     r.git('checkout', '-q', 'main'); r.git('checkout', '-q', '-b', 'two');
-    r.put('scripts/github/pre-pr.mjs', addAfter(base, 'COORDINATION_TESTS', names[names.length - 2], 'zz-added-two').split('\n'));
+    r.put('scripts/github/pre-pr.mjs', addAfter(base, 'COORDINATION_TESTS', near, 'zz-added-two').split('\n'));
     r.git('add', '-A'); r.git('commit', '-q', '-m', 'two adds a name near the end');
     const tree = spawnSync('git', ['merge-tree', '--write-tree', 'one', 'two'], { cwd: r.dir, encoding: 'utf8' });
-    assert.equal(tree.status, 0, `merge-tree exit ${tree.status}: ${tree.stdout.slice(0, 400)} (anchors ${first}, ${last})`);
+    assert.equal(tree.status, 0, `merge-tree exit ${tree.status}: ${tree.stdout.slice(0, 400)} (anchors ${first}, ${near})`);
   } finally { r.done(); }
 });
 
@@ -432,7 +432,7 @@ test('L5: one CLI run finished with a PASS: no cap line, the gate opens that cap
 test('L6: a partial CLI run earned the cap (every finding fixed): no cap line', () => {
   const { r, go, head } = conflictedMerge();
   try {
-    const partial = { partial: true, reviewed: 1, unreviewed: 1, findings: [], complete: false };
+    const partial = { partial: true, reviewed: 1, unreviewed: 1, findings: [{ file: 'a.mjs', start: 2, end: 2 }], complete: false };
     writeCounter(r, [counted(go, { gateFailed: true }), counted(go, partial)]);
     const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
     assert.deepEqual(capLines(res), [], res.lines.join('\n'));
@@ -484,5 +484,30 @@ test('L10: a detached head prints "cap state not checked", never silence', () =>
     const lines = capLines(res);
     assert.equal(lines.length, 1, res.lines.join('\n'));
     assert.match(lines[0], /^cap state not checked: .*detached/);
+  } finally { r.done(); }
+});
+
+test('L11: the head is not on the branch of this checkout (the seat runs check-go in its own branch): "cap state not checked", never another branch\'s counter', () => {
+  const { r, go, head } = conflictedMerge();
+  try {
+    writeCounter(r, [counted(go, { gateFailed: true }), counted(head, { gateFailed: true })]);
+    r.git('checkout', '-q', '-b', 'other', 'main');
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1);
+    const lines = capLines(res);
+    assert.equal(lines.length, 1, res.lines.join('\n'));
+    assert.match(lines[0], /^cap state not checked: .*not on other/);
+  } finally { r.done(); }
+});
+
+test('L12: a counter row of a wrong shape does not turn the check into an error: exit 1 and "cap state not checked"', () => {
+  const { r, go, head } = conflictedMerge();
+  try {
+    writeCounter(r, '{"branch":"card","runs":[null]}');
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    const lines = capLines(res);
+    assert.equal(lines.length, 1, res.lines.join('\n'));
+    assert.match(lines[0], /^cap state not checked: /);
   } finally { r.done(); }
 });
