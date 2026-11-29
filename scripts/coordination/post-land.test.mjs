@@ -659,6 +659,16 @@ describe('F-new: check 5 when a later commit cancelled the run of the land sha',
     assert.match(text(r), new RegExp(`later commit ${second.slice(0, 8)}`));
   });
 
+  test('F7b the OLDEST later commit with a finished CI decides: a green first commit passes even when a newer commit failed (that failure is the newer commit own)', () => {
+    const f = fixture(cancelledWorld());
+    const first = addLater(f, 'docs/later-1.md');
+    const second = addLater(f, 'docs/later-2.md');
+    f.w.bySha = { [first]: greenFacts, [second]: { ...greenFacts, workflows: [{ ...goodRun, conclusion: 'failure' }] } };
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), new RegExp(`later commit ${first.slice(0, 8)}`));
+  });
+
   test('F8 a real failure on the merge commit next to the cancelled run is still a FAIL, whatever the later commit shows', () => {
     const f = fixture({ runs: [cancelledRun, { name: 'unit', status: 'completed', conclusion: 'failure' }], workflows: [cancelledRun] });
     const later = addLater(f);
