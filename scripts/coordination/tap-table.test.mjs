@@ -119,3 +119,30 @@ test('R12: a missing file and an unknown flag are usage errors, exit 2', () => {
 test('R13: the code steps never include a ship-ask word that has no store step', () => {
   for (const s of codeSteps()) assert.ok(s.askedBy.length > 0 && s.source.length > 0, `row ${s.step} has no asker or source`);
 });
+
+test('R14: a row that appears twice is a duplicate, exit 1', () => {
+  const f = goodDoc('r14.md');
+  const text = readFileSync(f, 'utf8');
+  const row = text.split('\n').find((l) => l.startsWith('| band |'));
+  writeFileSync(f, text.replace(row, `${row}\n${row}`));
+  const r = run('--check', '--file', f);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /duplicate row: band/);
+});
+
+test('R15: --write on a CRLF doc keeps CRLF on every line, adds no stray CR and the check then passes', () => {
+  const f = docWith('r15.md', TEMPLATE.replace(/\n/g, '\r\n'));
+  assert.equal(run('--write', '--file', f).status, 0);
+  const text = readFileSync(f, 'utf8');
+  assert.ok(text.includes('\r\n'));
+  assert.ok(!/(^|[^\r])\n/.test(text), 'a bare LF is left in a CRLF doc');
+  assert.ok(!text.includes('\r\r'), 'a double CR is left in the doc');
+  assert.ok(text.startsWith('# Seat rules\r\n\r\nText before the table.\r\n'));
+  assert.equal(run('--check', '--file', f).status, 0);
+});
+
+test('R16: an extra argument or a --file with no value is a usage error, exit 2', () => {
+  const f = goodDoc('r16.md');
+  assert.equal(run('--check', '--file', f, '--bogus').status, 2);
+  assert.equal(run('--check', '--file').status, 2);
+});
