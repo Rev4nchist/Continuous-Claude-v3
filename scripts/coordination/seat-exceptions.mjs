@@ -100,6 +100,7 @@ export function exceptionsOf(input) {
   // 2. READY with no land-precheck row for 5 minutes (needs the row kind in the store)
   const readySeenNext = {};
   for (const p of prRows) if (p.ready === true) readySeenNext[`${p.pr}:${String(p.head ?? '').slice(0, 7)}`] = readySeen[`${p.pr}:${String(p.head ?? '').slice(0, 7)}`] ?? nowMs;
+  if (!prsRead) Object.assign(readySeenNext, readySeen); // an unread list says nothing about READY: keep the last first-seen times
   if (!kinds.includes('land-precheck')) notChecked.push('READY check not run: no land-precheck row exists in the store (land-tail has not landed)');
   else {
     for (const p of prRows) {
@@ -515,6 +516,7 @@ export function watchTick(res, sent, nowMs, repeatMs) {
 export async function watchLoop({ load, nowOf, emit, readState, writeState, intervalMs, maxTicks = null, onTick = () => {} }) {
   let lastCi = null;
   let lastCiAt = null;
+  let carriedSeen = null; // READY first-seen times of the last good tick: a loader that reads an empty map each tick must not restart the 5 minutes
   for (let tick = 0; maxTicks === null || tick < maxTicks; tick++) {
     const nowMs = nowOf(tick);
     onTick(tick);
@@ -523,7 +525,9 @@ export async function watchLoop({ load, nowOf, emit, readState, writeState, inte
     try {
       const input = await load(tick, { readCi });
       if (readCi) { lastCi = input.ci ?? null; lastCiAt = nowMs; } else input.ci = lastCi;
+      if (carriedSeen !== null) input.readySeen = carriedSeen;
       res = exceptionsOf({ ...input, nowMs });
+      carriedSeen = res.readySeen ?? carriedSeen; // a failed read (the catch below) leaves the last good state
     } catch (e) {
       res = { exceptions: [], notChecked: [`read failed: ${String(e.message).split('\n')[0]}`] };
     }

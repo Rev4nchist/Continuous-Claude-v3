@@ -702,3 +702,11 @@ test('Q50: the watch carries the READY first-seen time into later ticks: a PR RE
   assert.equal(ready.length, 1, `one ready line over 4 ticks:\n${lines.join('\n')}`);
   assert.match(ready[0], /READY for [5-9] min/, 'the age counts from tick 0, not from the tick that printed it');
 });
+
+test('Q51: an open-prs list that cannot be read keeps the last READY first-seen times (it says nothing about READY), and a list that is read drops a PR that is no longer READY', () => {
+  const key = `7:${H40.slice(0, 7)}`;
+  const kept = exceptionsOf(base({ openPrs: null, readySeen: { [key]: ago(9) } }));
+  assert.deepEqual(kept.readySeen, { [key]: ago(9) });
+  const dropped = exceptionsOf(base({ openPrs: { rows: [{ pr: 7, headRef: 'coord/card-a', head: H40, ready: false }], landed: { rows: [] } }, readySeen: { [key]: ago(9) } }));
+  assert.deepEqual(dropped.readySeen, {});
+});
