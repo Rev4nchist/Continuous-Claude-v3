@@ -323,3 +323,19 @@ test('Q27: the CLI with a corrupt or a missing open-prs.json exits 0 and prints 
     assert.match(r.stdout.split('\n')[0], /open PRs not read/);
   }
 });
+
+test('Q28: ciFrom never reports ok when the combined-status read failed; ok, red and short keep their old verdicts', () => {
+  const { ciFrom } = mod;
+  const head = 'c'.repeat(40);
+  const runs = [['a', 'completed', 'success'], ['b', 'completed', 'skipped']];
+  const good = { head, total: '2', runs, status: 'success', statusOk: true };
+  assert.equal(ciFrom(good).state, 'ok');
+  const failed = ciFrom({ ...good, statusOk: false, status: '' });
+  assert.equal(failed.state, 'not-checked');
+  assert.match(failed.detail, /combined status/);
+  assert.equal(ciFrom({ ...good, status: 'failure' }).state, 'red');
+  assert.equal(ciFrom({ ...good, runs: [['a', 'completed', 'failure']] }).state, 'short');
+  assert.equal(ciFrom({ ...good, runs: [['a', 'completed', 'failure'], ['b', 'completed', 'success']] }).state, 'red');
+  // red wins over a failed status read: a failing run is known whatever the status read did
+  assert.equal(ciFrom({ ...good, runs: [['a', 'completed', 'failure'], ['b', 'completed', 'success']], statusOk: false, status: '' }).state, 'red');
+});
