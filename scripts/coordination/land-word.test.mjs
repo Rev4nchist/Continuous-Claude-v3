@@ -107,7 +107,7 @@ describe('precheck', () => {
     const g = fixture({ runs: [{ name: 'slow', status: 'in_progress', conclusion: null }] }); g.go();
     const r = landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO }, g.deps);
     assert.equal(r.exitCode, 1);
-    assert.match(text(r), /slow/);
+    assert.match(text(r), /check-run slow is still in_progress/);
   });
 
   test('L5 FAIL on a failed combined commit status', () => {

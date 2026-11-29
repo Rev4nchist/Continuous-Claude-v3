@@ -1,0 +1,228 @@
+#!/usr/bin/env node
+/**
+ * land-word.mjs: the seat's pre-land read and the land words, as code (card coord-seat-land-tail, plan .claudedocs/coordination/seat-scale/plan-v2.md).
+ *
+ * Why: a scratchpad script did both reads. It took the head as typed text, typed policy text into the word, read one page of check-runs and no
+ * commit status. This tool reads the facts and renders the text from files in words/.
+ *
+ * Usage:
+ *   land-word.mjs precheck --pr N --lane L [--repo o/r]
+ *       PASS only when: the PR is open and not merged; its head is a GO head of lane L (a go or go-kept row in the seat facts store); mergeable_state is
+ *       clean; every check-run of the head (all pages, per_page 100) is completed with success or skipped; the combined commit status is success, or
+ *       has no statuses at all. It writes a land-precheck row (PASS or FAIL). A PR that gh cannot read is exit 2 and writes no row.
+ *   land-word.mjs word --pr N --lane L [--pr M --lane K ...] [--repo o/r] [--sender-lane ID]
+ *       One action for several READY PRs: a precheck for each, then words/land-word.txt to the owner of the lane (send-word, owner-of). A PR that
+ *       fails its precheck gets no word and is named. Exit 1 when any PR failed.
+ *   land-word.mjs go --pr N --lane L [--to NAME ...] [--self] [--ignore-review] [--repo o/r] [--sender-lane ID]
+ *       A fresh precheck, then a Land tap on record for this head (land-decision.mjs check, run as a child), then no land in flight (a live land lock,
+ *       or a land-go row with no land-recheck row for its head). Else FAIL, or WAIT (exit 3) naming the land in flight. It sends words/land-go.txt
+ *       and writes a land-go row. The go text holds the retry rule: wait 60 s and try again, at most three times, on "another land is in progress".
+ *       That is safe because the tap is used only after a merge.
+ *       --self is the builder's own go. It needs the flag seat.builderSelfGo, exactly true in seat-flags.json (off: WARN, nothing sent, exit 0), and it
+ *       never covers a land with -IgnoreReview: that always needs the seat go.
+ * Exits: 0 ok (or WARN), 1 a FAIL or a failed send, 2 usage or an unreadable fact, 3 WAIT.
+ * It never merges, pushes or writes a tap. It reads GitHub and git only, and runs land-decision.mjs and send-word.mjs as child processes.
+ *
+ * Test seams, read ONLY when LAND_WORD_ALLOW_ENV is exactly "1": LAND_WORD_LOCK (the land lock path), LAND_WORD_FLAGS (stands in for seat-flags.json).
+ * landWord(opts, deps) takes the gh function, the child runner, the env and the clock as deps. The seat facts store has its own seams.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { readRows, writeRow } from './seat-facts.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..');
+const DEFAULT_REPO = 'Rev4nchist/Continuous-Claude-v3';
+const USAGE = 'usage: node scripts/coordination/land-word.mjs <precheck|word|go> --pr N --lane L [--pr M --lane K ...] [--to NAME ...] [--self] [--ignore-review] [--repo o/r] [--sender-lane ID]';
+const GOOD_RUN = new Set(['success', 'skipped']);
+const PER_PAGE = 100;
+const MAX_PAGES = 30;
+
+class Unreadable extends Error {}
+
+const seam = (env, name) => (env.LAND_WORD_ALLOW_ENV === '1' ? env[name] || '' : '');
+const lockPath = (env) => seam(env, 'LAND_WORD_LOCK') || env.CCV3_LAND_LOCK || path.join(os.homedir(), '.claude', 'state', 'land.lock');
+const flagsPath = (env) => seam(env, 'LAND_WORD_FLAGS') || path.join(os.homedir(), '.claude', 'state', 'seat-flags.json');
+
+/** seat.<name> from seat-flags.json: off unless the file says exactly true. */
+export function seatFlag(name, env = process.env) {
+  try { return JSON.parse(fs.readFileSync(flagsPath(env), 'utf8'))?.seat?.[name] === true; } catch { return false; }
+}
+
+/** The real gh: one `gh api` call, parsed. A failure throws Unreadable with the first line of stderr. */
+function realGh(endpoint) {
+  const personal = path.join(os.homedir(), '.config', 'gh-personal');
+  const env = fs.existsSync(personal) ? { ...process.env, GH_CONFIG_DIR: personal } : process.env;
+  const r = spawnSync('gh', ['api', endpoint], { encoding: 'utf8', windowsHide: true, env, maxBuffer: 32 * 1024 * 1024, timeout: 60_000 });
+  if (r.error || r.status !== 0) throw new Unreadable(`gh api ${endpoint.split('?')[0]} failed: ${String(r.stderr || r.error?.message || '').split('\n')[0]}`);
+  return JSON.parse(r.stdout);
+}
+
+const realRun = (file, args) => spawnSync(process.execPath, [file, ...args], { encoding: 'utf8', windowsHide: true, timeout: 120_000 });
+
+const short = (sha) => String(sha).slice(0, 8);
+
+/** All check-runs of a head, every page: the first page tells the total, the loop stops at the total or an empty page. */
+function allCheckRuns(gh, repo, head) {
+  const runs = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const body = gh(`repos/${repo}/commits/${head}/check-runs?per_page=${PER_PAGE}&page=${page}`);
+    const got = body.check_runs ?? [];
+    runs.push(...got);
+    if (!got.length || runs.length >= (body.total_count ?? 0)) break;
+  }
+  return runs;
+}
+
+const isGoHead = (env, lane, head) => ['go', 'go-kept'].some((kind) => readRows({ kind, lane, head }, { env }).length > 0);
+
+/** The causes (a list of short texts) that stop a land for this pull, read from GitHub: empty means every fact holds. */
+function causesOf({ pull, pr, lane, repo }, gh, env) {
+  if (pull.merged) return [`PR ${pr} is already merged`];
+  if (pull.state !== 'open') return [`PR ${pr} is not open (${pull.state})`];
+  const head = pull.head.sha;
+  const causes = [];
+  if (!isGoHead(env, lane, head)) causes.push(`head ${short(head)} is not a GO head for lane ${lane} (no go or go-kept row)`);
+  if (pull.mergeable_state !== 'clean') causes.push(`mergeable_state is ${pull.mergeable_state}, not clean`);
+  for (const run of allCheckRuns(gh, repo, head)) {
+    if (run.status !== 'completed') causes.push(`check-run ${run.name} is still ${run.status}`);
+    else if (!GOOD_RUN.has(run.conclusion)) causes.push(`check-run ${run.name} concluded ${run.conclusion}`);
+  }
+  const status = gh(`repos/${repo}/commits/${head}/status`);
+  if (status.state !== 'success' && status.total_count !== 0) causes.push(`commit status is ${status.state}`);
+  return causes;
+}
+
+/** { ok, head, causes, lines }: one precheck, and its land-precheck row. Throws Unreadable when gh cannot answer. */
+export function precheck({ pr, lane, repo }, deps) {
+  const { gh, env } = deps;
+  const pull = gh(`repos/${repo}/pulls/${pr}`);
+  const head = pull.head.sha;
+  const causes = causesOf({ pull, pr, lane, repo }, gh, env);
+  const ok = causes.length === 0;
+  writeRow({ kind: 'land-precheck', lane, head, files: [], result: ok ? 'PASS' : 'FAIL', facts: { pr, causes }, writer: `land-word precheck PR ${pr}` }, { env, now: deps.now().toISOString() });
+  const lines = ok ? [`PASS precheck PR ${pr} at head ${short(head)} (lane ${lane})`] : [`FAIL precheck PR ${pr}: ${causes.join('; ')}`];
+  return { ok, head, causes, lines };
+}
+
+/** The text of a word file with its {PR}, {HEAD8} and {LANE} fields filled. TIME stays: send-word fills it from one clock read. */
+function renderWord(name, fields) {
+  const file = path.join(HERE, 'words', name);
+  return fs.readFileSync(file, 'utf8').replace(/\{(PR|HEAD8|LANE)\}/g, (_, k) => String(fields[k]));
+}
+
+/** Sends one text through send-word.mjs (a child). Returns { ok, detail }. */
+function sendText(text, { to, lane, senderLane }, deps) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'land-word-send-'));
+  try {
+    const file = path.join(dir, 'word.txt');
+    fs.writeFileSync(file, text);
+    const receivers = to?.length ? to.flatMap((n) => ['--to', n]) : ['--to', 'owner-of', lane];
+    const r = deps.run(path.join(HERE, 'send-word.mjs'), ['--file', file, ...receivers, '--lane', senderLane || 're-program']);
+    return { ok: r.status === 0, detail: `send-word exit ${r.status}${r.stderr ? `: ${String(r.stderr).split('\n')[0]}` : ''}` };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** The land in flight, as text, or null: a live land lock first, then a land-go row whose head has no land-recheck row. */
+function landInFlight(deps, pr, head) {
+  const lock = lockPath(deps.env);
+  if (fs.existsSync(lock)) {
+    let who = '';
+    try { const l = JSON.parse(fs.readFileSync(lock, 'utf8')); who = ` (PR ${l.pr ?? '?'}, ${l.who ?? 'unknown'})`; } catch { who = ' (lock file present)'; }
+    return `another land is in flight${who}`;
+  }
+  const rechecked = new Set(readRows({ kind: 'land-recheck' }, { env: deps.env }).map(({ row }) => row.head));
+  const open = readRows({ kind: 'land-go' }, { env: deps.env }).map(({ row }) => row).find((row) => !rechecked.has(row.head) && row.head !== head && row.facts?.pr !== pr);
+  return open ? `another land is in flight (PR ${open.facts?.pr ?? '?'}, a land-go row with no land-recheck row)` : null;
+}
+
+function tapOnRecord({ pr, repo, head }, deps) {
+  const r = deps.run(path.join(REPO_ROOT, 'scripts', 'github', 'land-decision.mjs'), ['check', String(pr), '--repo', repo, '--head', head]);
+  return r.status;
+}
+
+function goMode(o, deps) {
+  const { pr, lane, repo } = o;
+  if (o.self && !seatFlag('builderSelfGo', deps.env)) return { exitCode: 0, lines: ['WARN go --self: seat.builderSelfGo is off; nothing sent (the seat sends the go)'] };
+  if (o.self && o.ignoreReview) return { exitCode: 1, lines: [`FAIL go --self: a land with -IgnoreReview always needs the seat go`] };
+  const pre = precheck({ pr, lane, repo }, deps);
+  if (!pre.ok) return { exitCode: 1, lines: pre.lines };
+  const tap = tapOnRecord({ pr, repo, head: pre.head }, deps);
+  if (tap === 2) throw new Unreadable('land-decision check could not read the tap store');
+  if (tap !== 0) return { exitCode: 1, lines: [`FAIL go PR ${pr}: no Land tap on record for this head ${short(pre.head)}`] };
+  const flight = landInFlight(deps, pr, pre.head);
+  if (flight) return { exitCode: 3, lines: [`WAIT go PR ${pr}: ${flight}`] };
+  const sent = sendText(renderWord('land-go.txt', { PR: pr, HEAD8: short(pre.head), LANE: lane }), o, deps);
+  if (!sent.ok) return { exitCode: 1, lines: [`FAIL go PR ${pr}: ${sent.detail}`] };
+  writeRow({ kind: 'land-go', lane, head: pre.head, files: [], result: 'PASS', facts: { pr }, writer: `land-word go PR ${pr}` }, { env: deps.env, now: deps.now().toISOString() });
+  return { exitCode: 0, lines: [`PASS go PR ${pr}: the go was sent for head ${short(pre.head)}`] };
+}
+
+function wordMode(o, deps) {
+  const lines = [];
+  let failed = false;
+  for (const item of o.items) {
+    const pre = precheck({ pr: item.pr, lane: item.lane, repo: o.repo }, deps);
+    if (!pre.ok) { failed = true; lines.push(`PR ${item.pr}: FAIL ${pre.causes.join('; ')}`); continue; }
+    const sent = sendText(renderWord('land-word.txt', { PR: item.pr, HEAD8: short(pre.head), LANE: item.lane }), { lane: item.lane, senderLane: o.senderLane }, deps);
+    if (!sent.ok) failed = true;
+    lines.push(`PR ${item.pr}: ${sent.ok ? 'PASS word sent' : `FAIL ${sent.detail}`}`);
+  }
+  return { exitCode: failed ? 1 : 0, lines };
+}
+
+/** { exitCode, lines }. opts: { mode, pr, lane, repo, to, self, ignoreReview, senderLane, items }. deps: { gh, run, env, now }. */
+export function landWord(opts, deps) {
+  const o = { repo: DEFAULT_REPO, ...opts };
+  const d = { gh: realGh, run: realRun, env: process.env, now: () => new Date(), ...deps };
+  try {
+    if (o.mode === 'precheck') { const p = precheck(o, d); return { exitCode: p.ok ? 0 : 1, lines: p.lines }; }
+    if (o.mode === 'go') return goMode(o, d);
+    if (o.mode === 'word') return wordMode(o, d);
+    return { exitCode: 2, lines: [`land-word: unknown mode ${JSON.stringify(o.mode)}`, USAGE] };
+  } catch (err) {
+    return { exitCode: 2, lines: [`land-word: ${err.message}`] };
+  }
+}
+
+/** Command line to options. A bad line throws Error (exit 2). --pr and --lane pair up in order. */
+export function parseArgs(argv) {
+  const [mode, ...rest] = argv;
+  const o = { mode, to: [], items: [] };
+  const prs = [];
+  const lanes = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    const value = () => { if (i + 1 >= rest.length) throw new Error(`${a} needs a value`); i += 1; return rest[i]; };
+    if (a === '--pr') prs.push(Number(value()));
+    else if (a === '--lane') lanes.push(value());
+    else if (a === '--repo') o.repo = value();
+    else if (a === '--to') o.to.push(value());
+    else if (a === '--sender-lane') o.senderLane = value();
+    else if (a === '--self') o.self = true;
+    else if (a === '--ignore-review') o.ignoreReview = true;
+    else throw new Error(`unknown argument: ${a}`);
+  }
+  if (!['precheck', 'word', 'go'].includes(mode)) throw new Error(`unknown mode ${JSON.stringify(mode)}`);
+  if (!prs.length || prs.some((n) => !Number.isInteger(n) || n < 1)) throw new Error('--pr N is required');
+  if (lanes.length !== prs.length) throw new Error('each --pr needs one --lane');
+  if (mode !== 'word' && prs.length !== 1) throw new Error(`${mode} takes one --pr`);
+  o.pr = prs[0];
+  o.lane = lanes[0];
+  o.items = prs.map((pr, i) => ({ pr, lane: lanes[i] }));
+  return o;
+}
+
+function main() {
+  let opts;
+  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(`land-word: ${err.message}\n${USAGE}`); process.exit(2); }
+  const r = landWord(opts, {});
+  for (const l of r.lines) console.log(l);
+  process.exit(r.exitCode);
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) main();
