@@ -34,7 +34,7 @@ const edited = (n, text) => LINES.map((l, i) => (i === n ? text : l)).join('\n')
 // the landed change: a.txt line 1 edited, merged with a merge commit on main
 function land(f) {
   const head = f.branch('landed', { 'a.txt': edited(0, 'landed first line') });
-  f.g('merge', '-q', '--no-ff', '-m', 'Merge landed', 'landed');
+  execFileSync('git', ['merge', '-q', '--no-ff', '-m', 'Merge landed', 'landed'], { cwd: f.dir, env: { ...ENV, GIT_AUTHOR_DATE: '2026-11-29T11:00:00Z', GIT_COMMITTER_DATE: '2026-11-29T11:00:00Z' } }); // the land is dated like its ledger row
   return { head, merge: f.g('rev-parse', 'HEAD') };
 }
 const row = (pr, headRef, head, extra = {}) => ({ pr, headRef, head, lastTap: null, status: 'ok', ...extra });
@@ -172,8 +172,10 @@ test('C9b stats does not count a merge before the land, a merge whose first pare
     // other: from base, merges the side branch inside the window; neither side holds the land
     f.g('checkout', '-q', '-b', 'other', f.base); f.put('c.txt', 'other c\n'); f.commit('other work', '2026-11-29T10:50:00Z');
     mergeAt('2026-11-29T11:10:00Z', 'side', 'Merge side into other');
+    // based: branches off main after the land, so the land merge itself is in its log, dated at the land time: that is the land, not a take-main
+    f.g('checkout', '-q', '-b', 'based', L.merge); f.put('c.txt', 'based c\n'); f.commit('based work', '2026-11-29T11:20:00Z');
     f.g('checkout', '-q', 'main');
-    const s = C.statsOf({ repo: f.dir, ledgerLines: [JSON.stringify({ schema: 1, ts: '2026-11-29T11:00:00Z', pr: 901, mergeSha: L.merge })], nowMs: Date.parse('2026-11-29T15:00:00Z'), sinceMs: Date.parse('2026-11-22T15:00:00Z'), branches: ['early', 'already', 'other'] });
+    const s = C.statsOf({ repo: f.dir, ledgerLines: [JSON.stringify({ schema: 1, ts: '2026-11-29T11:00:00Z', pr: 901, mergeSha: L.merge })], nowMs: Date.parse('2026-11-29T15:00:00Z'), sinceMs: Date.parse('2026-11-22T15:00:00Z'), branches: ['early', 'already', 'other', 'based'] });
     assert.equal(s.lands[0].count, 0);
     assert.deepEqual(s.lands[0].branches, []);
   } finally { f.done(); }

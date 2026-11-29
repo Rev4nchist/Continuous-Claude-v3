@@ -63,6 +63,13 @@ export function statsOf({ repo, ledgerLines, nowMs, sinceMs, branches, windowMin
   let badLines = 0;
   let outsideWindow = 0;
   const lands = [];
+  const merges = new Map();
+  const seen = new Map(); // "ancestor descendant" -> bool: the same merge commits sit in many branch logs, so each pair is asked once
+  const has = (ancestor, sha) => {
+    const k = `${ancestor} ${sha}`;
+    if (!seen.has(k)) seen.set(k, git(repo, ['merge-base', '--is-ancestor', ancestor, sha]).code === 0);
+    return seen.get(k);
+  };
   for (const line of ledgerLines) {
     if (!String(line).trim()) continue;
     let rec;
@@ -72,13 +79,13 @@ export function statsOf({ repo, ledgerLines, nowMs, sinceMs, branches, windowMin
     if (ts < sinceMs || ts > nowMs) { outsideWindow++; continue; }
     const hit = [];
     for (const ref of branches) {
-      const log = git(repo, ['log', '--merges', '--max-count=300', '--format=%H %ct %P', ref]);
-      for (const l of lines(log.out)) {
+      if (!merges.has(ref)) merges.set(ref, lines(git(repo, ['log', '--merges', '--max-count=300', '--format=%H %ct %P', ref]).out)); // one log read for each branch, not for each land
+      for (const l of merges.get(ref)) {
         const [sha, ct, p1] = l.split(' ');
         const at = Number(ct) * 1000;
         if (at < ts || at > ts + windowMin * MIN) continue;
-        if (git(repo, ['merge-base', '--is-ancestor', rec.mergeSha, sha]).code !== 0) continue;
-        if (git(repo, ['merge-base', '--is-ancestor', rec.mergeSha, p1]).code === 0) continue;
+        if (!has(rec.mergeSha, sha)) continue;
+        if (has(rec.mergeSha, p1)) continue;
         hit.push(ref.replace(/^refs\/remotes\/[^/]+\//, ''));
         break;
       }
