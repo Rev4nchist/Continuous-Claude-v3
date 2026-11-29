@@ -274,7 +274,8 @@ function runLockInputs(env) {
   if (existsSync(path.join(dir, 'runs.jsonl'))) {
     for (const line of readFileSync(path.join(dir, 'runs.jsonl'), 'utf8').split(/\r?\n/)) { try { if (line.trim()) runs.push(JSON.parse(line)); } catch { /* a bad line is skipped */ } }
   }
-  if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith('.lock')) { const d = readJson(path.join(dir, f)); if (d) locks.push(d); }
+  // Same filter as run-lock.mjs lockRecords: gate.lock is the gate mutex, and a run record has a kind and a pid.
+  if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.endsWith('.lock') && f !== 'gate.lock') { const d = readJson(path.join(dir, f)); if (d && d.kind && d.pid) locks.push(d); }
   return { runs, locks };
 }
 
