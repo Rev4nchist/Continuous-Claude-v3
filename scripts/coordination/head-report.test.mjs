@@ -478,6 +478,41 @@ test('F5: a failed fetch with no fork/main ref prints the STOP block and exits 1
   assert.match(r.stdout, /^HEAD [0-9a-f]{8} on work, behind count unknown$/m);
 });
 
+// ---------- F7 to F9: critic pass on b84265cf (card head-report-fail-closed) ----------
+//   F7  a binary file has no hunk, so an added id in it passed the diff scan          (drop --text)
+//   F8  the branch name is printed in the HEAD line with no scan                       (print the raw branch)
+//   F9  with no fork/main ref the base-bound checks still run and STAT says 0 files    (run them, print counts)
+
+test('F7: an added id in a file that git treats as binary gives a scan diff FAIL', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  write(repo.dir, 'leak.txt', `see PR ${HOLD4}\n\0 binary tail\n`); // a NUL byte: git prints "Binary files differ" and no hunk
+  commit(repo.dir, 'binary leak');
+  const r = e.run(['--body', e.body]);
+  assert.equal(r.status, 1, r.all);
+  assert.match(r.stdout, /scan diff FAIL/);
+  assert.ok(!r.all.includes(HOLD4), 'the token is not printed');
+});
+
+test('F8: a branch name that holds a listed id is withheld in the HEAD line', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  git(repo.dir, 'checkout', '-q', '-b', `fix/pr-${HOLD4}`);
+  const r = e.run(['--body', e.body]);
+  assert.equal(r.status, 1, r.all);
+  assert.ok(!r.all.includes(HOLD4), `the token is not printed: ${r.all}`);
+  assert.match(r.stdout, /^HEAD [0-9a-f]{8} on \[name withheld/m);
+});
+
+test('F9: with no fork/main ref the base-bound checks do not run and STAT is unknown', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  git(repo.dir, 'update-ref', '-d', 'refs/remotes/fork/main');
+  repo.breakRemote();
+  const r = e.run(['--body', e.body], { lane: 're-demo' });
+  assert.equal(r.status, 1, r.all);
+  assert.match(r.stdout, /^STAT unknown/m, 'no false count of 0 files');
+  assert.ok(!/^FILES .*0 outside/m.test(r.stdout), 'no false claim of 0 outside files');
+  assert.ok(!/program check/.test(r.logText), `program.mjs must not run against a missing base: ${r.logText}`);
+});
+
 test('F6: the child check of a review-engine lane gets the captured head sha as --branch', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
   e.run(['--body', e.body], { lane: 're-demo' });
