@@ -421,7 +421,8 @@ test('Q36: a seat word to the builder that is newer than its note clears note-wa
   const lanes = base().lanes.map((l) => (l.id === 'card-a' ? { ...l, owner_name: 'Coord standard', note: 'WAITS ON: seat land word. NEXT: land.', updated_at: iso(ago(40)) } : l));
   const word = (to, min, kind = 'LAND-WORD') => ({ timeMs: ago(min), kind, to, head: '-', askMs: null });
   only(base({ lanes }), 'note-waits-on-seat');
-  assert.deepEqual(kindsOf(base({ lanes, gateLines: [word('COORD_STANDARD', 20)] })), [], 'a seat word 20 min ago, note 40 min ago');
+  assert.deepEqual(kindsOf(base({ lanes, gateLines: [word('COORD_STANDARD', 5)] })), [], 'a seat word 5 min ago, note 40 min ago');
+  assert.deepEqual(kindsOf(base({ lanes, gateLines: [word('COORD_STANDARD', 20)] })), ['seat-word-no-event'], 'the wait is answered; the builder is now the silent one');
   only(base({ lanes, gateLines: [word('COORD_STANDARD', 50)] }), 'note-waits-on-seat');
   only(base({ lanes, gateLines: [word('AGENTIC_OS_BUILDER', 20)] }), 'note-waits-on-seat');
   only(base({ lanes, gateLines: [word('COORD_STANDARD', 20)], gateRead: false }), 'note-waits-on-seat');

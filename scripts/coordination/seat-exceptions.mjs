@@ -142,6 +142,8 @@ export function exceptionsOf(input) {
     if (!agree) add('lock-note-disagree', `note:${l.id}`, `note of ${l.id} says ${started[0]} START with no END, the run log and the locks show no open run`);
   }
   // 6. main CI red or unreadable in full
+  const checked = [];
+  if (ci?.state === 'ok') checked.push(`main CI ok: ${ci.detail}`);
   if (!ci || ci.state === 'not-checked') notChecked.push(`main CI not checked${ci?.detail ? ` (${ci.detail})` : ''}`);
   else if (ci.state === 'red' || ci.state === 'short') add('ci-red', 'ci', `main CI: ${ci.detail}`);
   // 7. free memory
@@ -176,7 +178,10 @@ export function exceptionsOf(input) {
     const updated = ms(l.updated_at);
     const note = String(l.note ?? '');
     if (l.state !== 'active' || note.startsWith('PARKED') || !WAITS_ON_SEAT.test(note) || updated === null) continue;
-    if (nowMs - updated >= STALL_MIN.waitsOnSeat * MIN) add('note-waits-on-seat', l.id, `note of ${l.id} has waited on the seat for ${ageMin(nowMs, updated)} min`);
+    // A seat word (GATE line) to this builder that is newer than the note is the answer the note waits for: the note is stale, not the seat.
+    const who = String(l.owner_name ?? '').toLowerCase();
+    const answered = gateRead && gateLines.some((w) => ASKING_WORDS.includes(w.kind) && w.to !== 'all' && w.to.replace(/_/g, ' ').toLowerCase() === who && w.timeMs > updated);
+    if (!answered && nowMs - updated >= STALL_MIN.waitsOnSeat * MIN) add('note-waits-on-seat', l.id, `note of ${l.id} has waited on the seat for ${ageMin(nowMs, updated)} min`);
   }
   // 12. a tap open for more than 5 minutes
   if (!tapsRead) notChecked.push(`open taps not checked${taps?.store === 'not checked' ? ': the tap store is in the "not checked" state' : ''}`);
@@ -189,7 +194,7 @@ export function exceptionsOf(input) {
     lanes: lanes.length, rows: rows.length, kinds, runs: runs.length, locks: locks.length, openPrs: prsRead ? prRows.length : null,
     taps: tapsRead ? taps.offers.length : null, gateLines: gateRead ? gateLines.length : null, gatePath,
   };
-  return { read, exceptions: ex, notChecked, readySeen: readySeenNext };
+  return { read, exceptions: ex, notChecked, checked, readySeen: readySeenNext };
 }
 
 const readLine = (r) => `read: ${r.lanes} lane(s), ${r.rows} fact row(s) (kinds: ${r.kinds.join(', ') || 'none'}), ${r.runs} run(s), ${r.locks} lock(s), ${r.openPrs === null ? 'open PRs not read' : `${r.openPrs} open PR(s)`}, ${r.taps === null ? 'taps not read' : `${r.taps} tap(s)`}, ${r.gateLines === null ? 'GATE log not read' : `${r.gateLines} GATE line(s)`} from ${r.gatePath || 'no log'}`;
@@ -198,6 +203,7 @@ export function renderText(result) {
   const out = [readLine(result.read)];
   if (!result.exceptions.length) out.push('no exceptions');
   for (const e of result.exceptions) out.push(`EXCEPTION ${e.kind}: ${e.text}`);
+  for (const c of result.checked ?? []) out.push(`checked: ${c}`);
   for (const n of result.notChecked) out.push(`not checked: ${n}`);
   return out.join('\n');
 }
@@ -398,7 +404,7 @@ export async function run(argv, env = process.env) {
   const res = exceptionsOf(input);
   writeJsonAtomic(path.join(dir, 'ready-seen.json'), res.readySeen);
   if (json) {
-    const doc = { ...snapshotOf(input), exceptions: res.exceptions, notChecked: res.notChecked };
+    const doc = { ...snapshotOf(input), exceptions: res.exceptions, notChecked: res.notChecked, checked: res.checked };
     writeJsonAtomic(path.join(dir, 'snapshot.json'), doc);
     return { code: res.exceptions.length ? 1 : 0, out: JSON.stringify(doc), err: '' };
   }
