@@ -416,3 +416,23 @@ test('Q35: six acks at the same time all reach audited.json (the read-modify-wri
   assert.deepEqual(names, rows.map((r) => r.name).sort());
   assert.ok(!readdirSync(w.view).some((f) => f.endsWith('.lock') || f.endsWith('.tmp')), readdirSync(w.view).join('|'));
 });
+
+test('Q36: a seat word to the builder that is newer than its note clears note-waits-on-seat; an older word, a word to another builder and an unread GATE log do not', () => {
+  const lanes = base().lanes.map((l) => (l.id === 'card-a' ? { ...l, owner_name: 'Coord standard', note: 'WAITS ON: seat land word. NEXT: land.', updated_at: iso(ago(40)) } : l));
+  const word = (to, min, kind = 'LAND-WORD') => ({ timeMs: ago(min), kind, to, head: '-', askMs: null });
+  only(base({ lanes }), 'note-waits-on-seat');
+  assert.deepEqual(kindsOf(base({ lanes, gateLines: [word('COORD_STANDARD', 20)] })), [], 'a seat word 20 min ago, note 40 min ago');
+  only(base({ lanes, gateLines: [word('COORD_STANDARD', 50)] }), 'note-waits-on-seat');
+  only(base({ lanes, gateLines: [word('AGENTIC_OS_BUILDER', 20)] }), 'note-waits-on-seat');
+  only(base({ lanes, gateLines: [word('COORD_STANDARD', 20)], gateRead: false }), 'note-waits-on-seat');
+  only(base({ lanes, gateLines: [{ ...word('COORD_STANDARD', 20), kind: 'NOTE' }] }), 'note-waits-on-seat');
+});
+
+test('Q37: a green main CI prints one "checked: main CI ok" line with the sha, so silence never means unknown; a red or unread CI prints no ok line', () => {
+  const ok = renderText(exceptionsOf(base({ ci: { state: 'ok', detail: '3 check run(s) on abcdef12, none failing' } })));
+  assert.equal(ok.split('\n').filter((l) => /^checked: main CI ok/.test(l)).length, 1, ok);
+  assert.match(ok, /checked: main CI ok: 3 check run\(s\) on abcdef12/);
+  for (const ci of [{ state: 'red', detail: 'x on abcdef12' }, { state: 'short', detail: 'y' }, { state: 'not-checked', detail: 'z' }, null]) {
+    assert.ok(!/checked: main CI ok/.test(renderText(exceptionsOf(base({ ci })))), JSON.stringify(ci));
+  }
+});
