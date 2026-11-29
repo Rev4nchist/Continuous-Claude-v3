@@ -195,3 +195,14 @@ test('R21: the generated table joins ship-ask words with "or", never a comma: a 
   assert.ok(!/ship-ask [a-z-]+,/.test(table), 'a ship-ask word is followed by a comma');
   assert.match(table, /ship-ask cli-skip or ship-ask cap-override/);
 });
+
+test('R22: --write gives the table region the line ending of its own start marker, not the one of the rest of the file', () => {
+  const before = '# Seat rules\r\n\r\nPrefix with CRLF.\r\n\r\n';
+  const after = '\r\n\r\nSuffix with CRLF.\r\n';
+  const f = docWith('r22.md', `${before}${START_MARK}\n| stale | table |\n${END_MARK}${after}`);
+  assert.equal(run('--write', '--file', f).status, 0);
+  const text = readFileSync(f, 'utf8');
+  assert.ok(text.startsWith(before) && text.endsWith(`${END_MARK}${after}`), 'the text outside the markers changed');
+  assert.ok(!text.slice(before.length, text.length - after.length).includes('\r'), 'a CR was added inside the LF region');
+  assert.equal(run('--check', '--file', f).status, 0);
+});
