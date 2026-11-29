@@ -23,7 +23,7 @@ afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop(), { recursive: true, f
 function fixture(world = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'land-word-'));
   dirs.push(dir);
-  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: path.join(dir, 'rows'), LAND_WORD_ALLOW_ENV: '1', LAND_WORD_LOCK: path.join(dir, 'land.lock'), LAND_WORD_FLAGS: path.join(dir, 'seat-flags.json') };
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: path.join(dir, 'rows'), LAND_WORD_ALLOW_ENV: '1', LAND_WORD_LOCK: path.join(dir, 'land.lock'), LAND_WORD_FLAGS: path.join(dir, 'seat-flags.json'), LAND_WORD_LOG: path.join(dir, 're-program.md') };
   const w = {
     pull: { state: 'open', merged: false, mergeable_state: 'clean', head: { sha: GO_HEAD } },
     runs: [{ name: 'ccv3-checks', status: 'completed', conclusion: 'success' }],
@@ -34,7 +34,8 @@ function fixture(world = {}) {
   const calls = { gh: [], run: [], texts: [] };
   const gh = (endpoint) => {
     calls.gh.push(endpoint);
-    if (/\/pulls\/\d+$/.test(endpoint)) return w.pull;
+    const pullNo = /\/pulls\/(\d+)$/.exec(endpoint);
+    if (pullNo) return (w.pulls && w.pulls[pullNo[1]]) || w.pull;
     const m = /\/check-runs\?per_page=(\d+)&page=(\d+)$/.exec(endpoint);
     if (m) { const per = Number(m[1]); const page = Number(m[2]); return { total_count: w.runs.length, check_runs: w.runs.slice((page - 1) * per, page * per) }; }
     if (/\/status$/.test(endpoint)) return w.status;
@@ -45,8 +46,10 @@ function fixture(world = {}) {
     if (/land-decision/.test(file)) return { status: w.tap, stdout: w.tap === 0 ? 'LAND TAP OK' : 'no land tap for this head', stderr: '' };
     if (/send-word/.test(file)) {
       const f = args[args.indexOf('--file') + 1];
-      calls.texts.push(fs.readFileSync(f, 'utf8'));
-      return { status: 0, stdout: 'sent', stderr: '' };
+      const body = fs.readFileSync(f, 'utf8');
+      calls.texts.push(body);
+      calls.sendArgs = args;
+      return { status: 0, stdout: `=== SEND-WORD TEXT (copy this into SendMessage, nothing else) ===\n${body}\n`, stderr: '' };
     }
     throw new Error(`unexpected child ${file}`);
   };
@@ -161,12 +164,37 @@ describe('go', () => {
     assert.equal(f.calls.texts.length, 0);
   });
 
-  test('L8b go while an earlier land-go row has no land-recheck row: WAIT naming that PR', () => {
-    const f = fixture(); f.go();
-    writeRow({ kind: 'land-go', lane: 'coord-other', head: OTHER_HEAD, files: [], result: 'PASS', facts: { pr: 811 }, writer: 'seat' }, { env: f.env });
+  // The fixed clock of every fixture is 2026-11-28T20:00:00Z. A land-go row blocks only while its PR is open AND the row is under 30 minutes old.
+  const landGoRow = (f, atIso) => writeRow({ kind: 'land-go', lane: 'coord-other', head: OTHER_HEAD, files: [], result: 'PASS', facts: { pr: 811 }, writer: 'seat' }, { env: f.env, now: atIso });
+  const OPEN_811 = { state: 'open', merged: false, mergeable_state: 'clean', head: { sha: OTHER_HEAD } };
+
+  test('L8b an open PR with a land-go row under 30 minutes old and no land-recheck row: WAIT naming that PR', () => {
+    const f = fixture({ pulls: { 811: OPEN_811 } }); f.go();
+    landGoRow(f, '2026-11-28T19:50:00.000Z');
     const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
     assert.equal(r.exitCode, 3);
     assert.match(text(r), /PR 811/);
+    assert.equal(f.calls.texts.length, 0);
+  });
+
+  test('L8d a land-go row whose PR is merged does not block (the land is over)', () => {
+    const f = fixture({ pulls: { 811: { ...OPEN_811, state: 'closed', merged: true } } }); f.go();
+    landGoRow(f, '2026-11-28T19:50:00.000Z');
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+  });
+
+  test('L8e a land-go row over 30 minutes old does not block, even for an open PR (a failed land leaves no recheck row)', () => {
+    const f = fixture({ pulls: { 811: OPEN_811 } }); f.go();
+    landGoRow(f, '2026-11-28T19:29:00.000Z');
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+  });
+
+  test('L8f a land-go row whose PR is closed without a merge does not block', () => {
+    const f = fixture({ pulls: { 811: { ...OPEN_811, state: 'closed', merged: false } } }); f.go();
+    landGoRow(f, '2026-11-28T19:55:00.000Z');
+    assert.equal(landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps).exitCode, 0);
   });
 
   test('L8c a land-go row that has its land-recheck row is not in flight', () => {
@@ -198,6 +226,24 @@ describe('go', () => {
     landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
     assert.equal(f.calls.texts.length, 1);
     assert.doesNotMatch(f.calls.texts[0], /\r|\n$|\{[A-Z0-9]+\}/);
+  });
+
+  test('L9d the send-word text block is printed after the result line (the seat pastes it into SendMessage)', () => {
+    const f = fixture(); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.match(r.lines[0], /^PASS go PR 807/);
+    const marker = r.lines.findIndex((l) => l.startsWith('=== SEND-WORD TEXT'));
+    assert.ok(marker > 0, 'the marker line follows the result line');
+    assert.match(r.lines[marker + 1], /^GO LAND 807/);
+  });
+
+  test('L9e go passes --log (the re-program milestone file), --kind GO and --head to send-word, so the GATE line has the same clock read', () => {
+    const f = fixture(); f.go();
+    landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    const a = f.calls.sendArgs;
+    assert.equal(a[a.indexOf('--log') + 1], f.env.LAND_WORD_LOG);
+    assert.equal(a[a.indexOf('--kind') + 1], 'GO');
+    assert.equal(a[a.indexOf('--head') + 1], GO_HEAD);
   });
 
   test('L9b go runs a fresh precheck first: a head that moved since the last PASS is a FAIL', () => {
@@ -245,6 +291,11 @@ describe('word', () => {
     assert.ok(calls.some((a) => a.includes('owner-of') && a.includes(LANE)), 'sent to the owner of the lane');
     assert.match(text(r), /PR 808: FAIL/);
     assert.equal(r.exitCode, 1, 'one PR failed its precheck, so the action is not clean');
+    const a = f.calls.sendArgs;
+    assert.equal(a[a.indexOf('--kind') + 1], 'LAND-WORD');
+    assert.equal(a[a.indexOf('--head') + 1], GO_HEAD);
+    assert.equal(a[a.indexOf('--log') + 1], f.env.LAND_WORD_LOG);
+    assert.ok(r.lines.some((l) => l.startsWith('=== SEND-WORD TEXT')), 'the text block of the sent word is printed');
   });
 });
 

@@ -40,6 +40,8 @@ const USAGE = 'usage: node scripts/coordination/land-word.mjs <precheck|word|go>
 const GOOD_RUN = new Set(['success', 'skipped']);
 const PER_PAGE = 100;
 const MAX_PAGES = 30;
+const IN_FLIGHT_MS = 30 * 60 * 1000;
+const MILESTONE_LOG = path.join('.claudedocs', 'coordination', 'milestones', 're-program.md');
 
 class Unreadable extends Error {}
 
@@ -115,20 +117,40 @@ function renderWord(name, fields) {
   return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim().replace(/\{(PR|HEAD8|LANE)\}/g, (_, k) => String(fields[k]));
 }
 
-/** Sends one text through send-word.mjs (a child). Returns { ok, detail }. */
-function sendText(text, { to, lane, senderLane }, deps) {
+/** The primary checkout: the milestone log lives there, not in a worktree. */
+function primaryRoot() {
+  const r = spawnSync('git', ['-C', REPO_ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', windowsHide: true });
+  const common = r.status === 0 ? r.stdout.trim() : '';
+  return common ? path.dirname(common) : REPO_ROOT;
+}
+
+const milestoneLog = (env) => seam(env, 'LAND_WORD_LOG') || path.join(primaryRoot(), MILESTONE_LOG);
+
+/** The send-word text block (marker line and text), kept whole: the seat pastes it into SendMessage for an idle builder. */
+const blockLines = (out) => String(out ?? '').split(/\r?\n/).filter((l, i, all) => l !== '' || i < all.length - 1);
+
+/**
+ * Sends one text through send-word.mjs (a child), with --log and --kind so the word writes its GATE line from the same clock read.
+ * Returns { ok, detail, out }: out is the stdout of send-word (the text block).
+ */
+function sendText(text, { to, lane, senderLane, kind, head }, deps) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'land-word-send-'));
   try {
     const file = path.join(dir, 'word.txt');
     fs.writeFileSync(file, text);
     const receivers = to?.length ? to.flatMap((n) => ['--to', n]) : ['--to', 'owner-of', lane];
-    const r = deps.run(path.join(HERE, 'send-word.mjs'), ['--file', file, ...receivers, '--lane', senderLane || 're-program']);
-    return { ok: r.status === 0, detail: `send-word exit ${r.status}${r.stderr ? `: ${String(r.stderr).split('\n')[0]}` : ''}` };
+    const gate = ['--log', milestoneLog(deps.env), '--kind', kind, '--head', head];
+    const r = deps.run(path.join(HERE, 'send-word.mjs'), ['--file', file, ...receivers, '--lane', senderLane || 're-program', ...gate]);
+    return { ok: r.status === 0, detail: `send-word exit ${r.status}${r.stderr ? `: ${String(r.stderr).split('\n')[0]}` : ''}`, out: r.stdout };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** The land in flight, as text, or null: a live land lock first, then a land-go row whose head has no land-recheck row. */
-function landInFlight(deps, pr, head) {
+/**
+ * The land in flight, as text, or null: a live land lock first, then a land-go row that blocks. A land-go row blocks only when ALL hold: its head has
+ * no land-recheck row, it is under 30 minutes old, and its PR is still open and not merged on GitHub (seat ruling): a land that failed or finished
+ * never blocks a later go for ever.
+ */
+function landInFlight(deps, pr, head, repo) {
   const lock = lockPath(deps.env);
   if (fs.existsSync(lock)) {
     let who = '';
@@ -136,8 +158,14 @@ function landInFlight(deps, pr, head) {
     return `another land is in flight${who}`;
   }
   const rechecked = new Set(readRows({ kind: 'land-recheck' }, { env: deps.env }).map(({ row }) => row.head));
-  const open = readRows({ kind: 'land-go' }, { env: deps.env }).map(({ row }) => row).find((row) => !rechecked.has(row.head) && row.head !== head && row.facts?.pr !== pr);
-  return open ? `another land is in flight (PR ${open.facts?.pr ?? '?'}, a land-go row with no land-recheck row)` : null;
+  const blocks = (row) => {
+    if (rechecked.has(row.head) || row.head === head || row.facts?.pr === pr) return false;
+    if (!(deps.now().getTime() - Date.parse(row.at) <= IN_FLIGHT_MS)) return false;
+    const other = deps.gh(`repos/${repo}/pulls/${row.facts?.pr}`);
+    return other.state === 'open' && !other.merged;
+  };
+  const open = readRows({ kind: 'land-go' }, { env: deps.env }).map(({ row }) => row).find(blocks);
+  return open ? `another land is in flight (PR ${open.facts?.pr ?? '?'}, a land-go row under 30 minutes old with no land-recheck row)` : null;
 }
 
 function tapOnRecord({ pr, repo, head }, deps) {
@@ -154,12 +182,12 @@ function goMode(o, deps) {
   const tap = tapOnRecord({ pr, repo, head: pre.head }, deps);
   if (tap === 2) throw new Unreadable('land-decision check could not read the tap store');
   if (tap !== 0) return { exitCode: 1, lines: [`FAIL go PR ${pr}: no Land tap on record for this head ${short(pre.head)}`] };
-  const flight = landInFlight(deps, pr, pre.head);
+  const flight = landInFlight(deps, pr, pre.head, repo);
   if (flight) return { exitCode: 3, lines: [`WAIT go PR ${pr}: ${flight}`] };
-  const sent = sendText(renderWord('land-go.txt', { PR: pr, HEAD8: short(pre.head), LANE: lane }), o, deps);
+  const sent = sendText(renderWord('land-go.txt', { PR: pr, HEAD8: short(pre.head), LANE: lane }), { ...o, kind: 'GO', head: pre.head }, deps);
   if (!sent.ok) return { exitCode: 1, lines: [`FAIL go PR ${pr}: ${sent.detail}`] };
   writeRow({ kind: 'land-go', lane, head: pre.head, files: [], result: 'PASS', facts: { pr }, writer: `land-word go PR ${pr}` }, { env: deps.env, now: deps.now().toISOString() });
-  return { exitCode: 0, lines: [`PASS go PR ${pr}: the go was sent for head ${short(pre.head)}`] };
+  return { exitCode: 0, lines: [`PASS go PR ${pr}: the go was sent for head ${short(pre.head)}`, ...blockLines(sent.out)] };
 }
 
 function wordMode(o, deps) {
@@ -168,9 +196,9 @@ function wordMode(o, deps) {
   for (const item of o.items) {
     const pre = precheck({ pr: item.pr, lane: item.lane, repo: o.repo }, deps);
     if (!pre.ok) { failed = true; lines.push(`PR ${item.pr}: FAIL ${pre.causes.join('; ')}`); continue; }
-    const sent = sendText(renderWord('land-word.txt', { PR: item.pr, HEAD8: short(pre.head), LANE: item.lane }), { lane: item.lane, senderLane: o.senderLane }, deps);
+    const sent = sendText(renderWord('land-word.txt', { PR: item.pr, HEAD8: short(pre.head), LANE: item.lane }), { lane: item.lane, senderLane: o.senderLane, kind: 'LAND-WORD', head: pre.head }, deps);
     if (!sent.ok) failed = true;
-    lines.push(`PR ${item.pr}: ${sent.ok ? 'PASS word sent' : `FAIL ${sent.detail}`}`);
+    lines.push(`PR ${item.pr}: ${sent.ok ? 'PASS word sent' : `FAIL ${sent.detail}`}`, ...(sent.ok ? blockLines(sent.out) : []));
   }
   return { exitCode: failed ? 1 : 0, lines };
 }
