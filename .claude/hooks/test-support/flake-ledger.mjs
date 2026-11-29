@@ -88,6 +88,21 @@ export function verdict(thisRun, rows, now) {
   return out;
 }
 
+/**
+ * The local rule "warn outside the diff" (seat ruling 2026-11-29, Dave's tap): of the failing retry passes, those in a test file the branch does not
+ * change only warn. `changed` is { files: the repo-relative names the branch changes, prefix: the vitest root's folder inside the repo }, or null when the
+ * diff could not be read: then every pass keeps failing (fail closed). Names compare case-insensitively, so a case difference can only keep a FAIL.
+ * Temporary: the card decision-gate-git-read-cache removes it.
+ */
+export function splitByDiff(failing, changed) {
+  if (!changed) return { failing, warned: [] };
+  const lower = (s) => String(s).toLowerCase();
+  const names = new Set([...changed.files].map(lower));
+  const out = { failing: [], warned: [] };
+  for (const item of failing) (names.has(lower(`${changed.prefix}${item.row.file}`)) ? out.failing : out.warned).push(item);
+  return out;
+}
+
 /** Appends one row. Never throws: { ok: false, error } on any write error (seat Q2: warn and pass). */
 export function appendRow(path, row) {
   try {
@@ -99,13 +114,39 @@ export function appendRow(path, row) {
   }
 }
 
+/** Longest first-failure message a row keeps (seat ruling 2026-11-29, Dave's tap). */
+export const MESSAGE_MAX = 300;
+
+/**
+ * The first error of a retry pass, as the facts a row keeps: { kind, message }, or null when vitest reported no error. vitest keeps the errors
+ * of the failed tries on a passed test (TestResultPassed.errors). kind: 'timeout' (a row limit), 'assertion' (an expect failed), else 'error'.
+ * The message is local text (it can name paths and test words): it goes into the ledger row only, never into a printed line.
+ */
+export function classifyFailure(errors) {
+  const first = Array.isArray(errors) ? errors[0] : undefined;
+  if (!first || typeof first !== 'object') return null;
+  const message = String(first.message ?? '').replace(/\s+/g, ' ').trim().slice(0, MESSAGE_MAX);
+  const name = String(first.name ?? '');
+  const kind = /timed out/i.test(String(first.message ?? '')) ? 'timeout' : /assertion/i.test(name) ? 'assertion' : 'error';
+  return { kind, message };
+}
+
 const where = (row) => (row.line ? `${row.file}:${row.line}` : row.file);
+const seconds = (ms) => `${Math.round(ms / 100) / 10}`;
 
 /** The lines the reporter prints, and the job summary copies. The run line is always last (the pre-pr alsoLine reads it). */
-export function printedLines({ thisRun, failing, warn, bad, path }) {
+export function printedLines({ thisRun, failing, warned = [], warn, bad, path }) {
   const lines = failing.map(({ row, count }) => `FLAKE LEDGER FAIL ${where(row)} (${count} in 7 days)`);
+  // A retry at the limit in a test file the branch does not change: a warning, not a failure (local gate only).
+  for (const { row, count } of warned) lines.push(`FLAKE LEDGER WARN ${where(row)} retry outside the branch diff (${count} in 7 days), not a failure on the local gate`);
+  // One CAUSE line per retry pass that has the new fields: file:line, the kind of the first failure and how long the passing retry took (vitest gives no duration for the failed try). Never the message or the name.
+  for (const row of thisRun) {
+    if (typeof row.failKind !== 'string') continue;
+    const dur = Number.isFinite(row.passMs) ? ` retry_pass=${seconds(row.passMs)} s` : '';
+    lines.push(`FLAKE LEDGER CAUSE ${where(row)} kind=${row.failKind}${dur}`);
+  }
   if (warn) lines.push(`FLAKE LEDGER WARN write failed (${warn}); the run result is unchanged`);
   if (bad > 0) lines.push(`FLAKE LEDGER WARN ${bad} unreadable ledger line(s) skipped`);
-  lines.push(`FLAKE LEDGER: ${thisRun.length} retry pass(es) this run, ${failing.length} at the limit, ledger ${path}`);
+  lines.push(`FLAKE LEDGER: ${thisRun.length} retry pass(es) this run, ${failing.length} at the limit${warned.length ? `, ${warned.length} outside the diff (warn only)` : ''}, ledger ${path}`);
   return lines;
 }
