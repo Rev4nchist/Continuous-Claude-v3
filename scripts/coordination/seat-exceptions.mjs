@@ -454,7 +454,7 @@ export function renderStats(s, bad = 0) {
   return out.join('\n');
 }
 
-/** "200m", "6h", "2d" or an ISO time with an offset -> ms, or null. */
+/** "90m", "6h", "2d" or an ISO time with an offset -> ms, or null. */
 function sinceOf(text, nowMs) {
   const m = /^(\d+)([mhd])$/.exec(String(text));
   if (m) return nowMs - Number(m[1]) * { m: MIN, h: 60 * MIN, d: 24 * 60 * MIN }[m[2]];
@@ -481,7 +481,7 @@ async function loadInput(env, opts = {}) {
   };
 }
 
-const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name> | stats [--since <200m|6h|2d|ISO time>] [--json] | --watch [--interval S] [--max-ticks N]';
+const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name> | stats [--since <90m|6h|2d|ISO time>] [--json] | --watch [--interval S] [--max-ticks N]';
 
 export const WATCH_REPEAT_MIN = 60;
 export const WATCH_CI_EVERY_MIN = 5;
@@ -572,7 +572,7 @@ async function statsRun(args, env) {
     else return { code: 2, out: '', err: `unexpected argument "${String(args[i]).slice(0, 20)}"\n${USAGE}` };
   }
   const sinceMs = sinceOf(sinceText, nowMs);
-  if (sinceMs === null) return { code: 2, out: '', err: `bad --since "${sinceText.slice(0, 20)}": use 200m, 6h, 2d or an ISO time with an offset\n${USAGE}` };
+  if (sinceMs === null) return { code: 2, out: '', err: `bad --since "${sinceText.slice(0, 20)}": use 90m, 6h, 2d or an ISO time with an offset\n${USAGE}` };
   const log = await gateLogOf(env);
   if (!log.ok) return { code: 3, out: `not checked: GATE log ${log.gatePath} is missing or unreadable`, err: '' };
   const tz = seam(env, 'SEAT_QUEUE_TZ_OFFSET_MIN');
