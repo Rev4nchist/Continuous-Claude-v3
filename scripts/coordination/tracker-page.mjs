@@ -140,7 +140,7 @@ export function renderPage({ cards, asOf }) {
   }
   const body = groups.length === 0
     ? '<p class="empty">No open lanes.</p>'
-    : groups.map((g) => `<details open><summary>${escapeHtml(g.name)} <small>${g.cards.length} ${g.cards.length === 1 ? 'card' : 'cards'}</small></summary>${g.cards.map((c) => {
+    : groups.map((g) => `<details><summary>${escapeHtml(g.name)} <small>${g.cards.length} ${g.cards.length === 1 ? 'card' : 'cards'}</small></summary>${g.cards.map((c) => {
       const line = c.kept ? '' : `<p class="line${c.line === NO_PLAIN_LINE ? ' none' : ''}">${escapeHtml(c.line)}</p>`;
       return `<div class="card"><h3>${escapeHtml(c.heading)}</h3>${line}<div class="chips"><span class="chip band">${escapeHtml(c.band)}</span><span class="chip state">${escapeHtml(c.state)}</span></div></div>`;
     }).join('')}</details>`).join('');
