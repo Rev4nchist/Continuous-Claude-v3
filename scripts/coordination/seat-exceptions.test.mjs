@@ -399,3 +399,19 @@ test('Q34: gate.lock and a .lock file with no kind or no pid are no run record; 
   writeFileSync(path.join(w.locks, 'real.lock'), JSON.stringify({ kind: 'pre-pr', pid: 4244, head: 'aaaaaaaa' }));
   assert.match(cli(w).stdout.split('\n')[0], /, 1 lock\(s\),/);
 });
+
+test('Q35: six acks at the same time all reach audited.json (the read-modify-write is serialized), and no lock file is left', async () => {
+  const mkRow = (i) => ({ name: `${i}-head-report-${String(i).repeat(8)}-1-x.json`, row: { kind: 'head-report', lane: 'card-a', head: H40, result: 'PASS', facts: {}, writer: 'x', at: iso(ago(20 + i)) } });
+  const rows = [1, 2, 3, 4, 5, 6].map(mkRow);
+  const w = world({ input: { rows } });
+  const { spawn } = await import('node:child_process');
+  const runAck = (name) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [SCRIPT, 'ack', name], { env: w.env, windowsHide: true });
+    c.on('close', (code) => resolve(code));
+  });
+  const codes = await Promise.all(rows.map((r) => runAck(r.name)));
+  assert.deepEqual(codes, [0, 0, 0, 0, 0, 0]);
+  const names = JSON.parse(readFileSync(path.join(w.view, 'audited.json'), 'utf8')).names;
+  assert.deepEqual(names, rows.map((r) => r.name).sort());
+  assert.ok(!readdirSync(w.view).some((f) => f.endsWith('.lock') || f.endsWith('.tmp')), readdirSync(w.view).join('|'));
+});
