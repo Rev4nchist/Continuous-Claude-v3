@@ -67,6 +67,7 @@ function fixture(world = {}) {
   };
   const calls = { gh: [], run: [], sleeps: 0, texts: [] };
   let runsReads = 0;
+  let workflowReads = 0;
   const gh = (endpoint) => {
     calls.gh.push(endpoint);
     if (/\/pulls\/\d+$/.test(endpoint)) return w.pull;
@@ -77,6 +78,11 @@ function fixture(world = {}) {
       runsReads += 1;
       const list = typeof w.runs === 'function' ? w.runs(runsReads) : w.runs;
       return { total_count: w.runsTotal ?? list.length, check_runs: list.slice((Number(m[2]) - 1) * Number(m[1]), Number(m[2]) * Number(m[1])) };
+    }
+    if (/\/actions\/runs\?head_sha=[0-9a-f]{40}&per_page=\d+$/.test(endpoint)) {
+      workflowReads += 1;
+      const list = typeof w.workflows === 'function' ? w.workflows(workflowReads) : (w.workflows ?? [{ name: 'ccv3-checks', status: 'completed', conclusion: 'success' }]);
+      return { total_count: list.length, workflow_runs: list };
     }
     if (/\/status$/.test(endpoint)) return w.status;
     throw new Error(`unexpected gh call ${endpoint}`);
@@ -295,6 +301,29 @@ describe('check 5, main CI', () => {
     const r = postLand(OPTS, f.deps);
     assert.equal(r.exitCode, 1, text(r));
     assert.match(text(r), /FAIL check 5 \(main CI\): no CI recorded for the merge commit \(0 check-runs, 0 commit statuses\)/);
+  });
+
+  test('P12f (critic, seat ruling) a required workflow with no run on the merge commit is not finished: a plain run FAILs even when another app posted a passing check-run', () => {
+    const f = fixture({ workflows: [], runs: [{ name: 'some-other-app', status: 'completed', conclusion: 'success' }] });
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.match(text(r), /FAIL check 5 \(main CI\): required workflow ccv3-checks has no run on the merge commit yet/);
+    assert.equal(f.calls.sleeps, 0);
+  });
+
+  test('P12g --wait polls until the required workflow run appears and completes, then passes', () => {
+    const f = fixture({ workflows: (n) => (n < 2 ? [] : [{ name: 'ccv3-checks', status: n < 3 ? 'in_progress' : 'completed', conclusion: n < 3 ? null : 'success' }]) });
+    const r = postLand({ ...OPTS, wait: 120 }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.ok(f.calls.sleeps >= 2, 'it slept while the run was missing and while it ran');
+  });
+
+  test('P12h a required workflow run that concluded failure is a FAIL at once, even if every check-run is green', () => {
+    const f = fixture({ workflows: [{ name: 'ccv3-checks', status: 'completed', conclusion: 'failure' }] });
+    const r = postLand({ ...OPTS, wait: 120 }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /workflow ccv3-checks concluded failure/);
+    assert.equal(f.calls.sleeps, 0);
   });
 
   test('P12d zero check-runs but one commit status is not "no CI": the status decides', () => {
