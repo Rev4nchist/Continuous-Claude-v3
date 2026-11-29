@@ -13,6 +13,7 @@ import { readRows } from './seat-facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SYNC_SCRIPT = path.join(HERE, '..', 'sync-to-active.sh');
+const REAL_ROOT = path.join(HERE, '..', '..');
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 const PR_HEAD = 'c'.repeat(40);
 const LANE = 'coord-test-lane';
@@ -41,6 +42,7 @@ function fixture(world = {}) {
   const baseSha = git(repo, 'rev-parse', 'HEAD');
   for (const f of files) if (f.status !== 'removed') write(f.filename, bodyOf(f.filename));
   write('docs/merge-marker.md', 'keeps the merge commit non-empty when every PR file is a removal\n');
+  for (const rel of world.realDirs ?? []) fs.cpSync(path.join(REAL_ROOT, rel), path.join(repo, rel), { recursive: true });
   git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', 'the merge of the PR');
   const mergeSha = git(repo, 'rev-parse', 'HEAD');
   git(repo, 'update-ref', 'refs/remotes/fork/main', world.forkMain ?? mergeSha);
@@ -124,6 +126,12 @@ describe('the six checks', () => {
     const r = postLand(OPTS, f.deps);
     assert.equal(r.exitCode, 1);
     assert.match(text(r), /check 1 \(merged\): PR 810 is not merged/);
+  });
+
+  test('P2c (critic) a recheck of a PR that is not merged writes no row: a FAIL row would release the land block of an open PR', () => {
+    const f = fixture({ pull: { state: 'open', merged: false, merge_commit_sha: null, head: { sha: PR_HEAD } } });
+    postLand(OPTS, f.deps);
+    assert.equal(readRows({ kind: 'land-recheck' }, { env: f.env }).length, 0);
   });
 
   test('P2b an open PR that GitHub already gives a test-merge sha is not merged: merged false is a FAIL whatever the sha says', () => {
@@ -217,6 +225,14 @@ describe('check 4, the synced files', () => {
     const f = fixture({ files: [{ filename: '.claude/skills/gone/SKILL.md', status: 'removed' }] });
     const r = postLand(OPTS, f.deps);
     assert.equal(r.exitCode, 0, text(r));
+  });
+
+  test('P9d (critic) a files list shorter than changed_files fails check 4 closed: unread files are unchecked files', () => {
+    const f = fixture();
+    f.w.pull.changed_files = f.w.files.length + 2;
+    const r = postLand(OPTS, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(text(r), /FAIL check 4 \(synced files\): file list is incomplete \(read 3 of 5\)/);
   });
 
   test('P9c the files list is paged: 101 files are all read', () => {
@@ -325,14 +341,10 @@ describe('check 6, the guard payload', () => {
       }
       return f.deps.run(file, args);
     };
-    const primary = fs.mkdtempSync(path.join(os.tmpdir(), 'post-land-primary-'));
-    dirs.push(primary);
-    fs.mkdirSync(path.join(primary, '.claude', 'hooks', 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(primary, guardRel), 'LOCAL EDIT IN THE PRIMARY TREE\n');
-    const r = postLand(OPTS, { ...f.deps, run, primaryRoot: () => primary });
+    const r = postLand(OPTS, { ...f.deps, run });
     assert.equal(r.exitCode, 0, text(r));
     assert.ok(seen, 'hook-payload ran');
-    assert.notEqual(path.resolve(seen.root), path.resolve(primary), 'not the primary tree');
+    assert.notEqual(path.resolve(seen.root), path.resolve(REAL_ROOT), 'not the repo this script runs from');
     assert.equal(seen.body, bodyOf(guardRel), 'the guard file is the one of the merge commit');
     assert.equal(fs.existsSync(seen.root), false, 'the temp checkout is removed');
   });
@@ -349,6 +361,26 @@ describe('check 6, the guard payload', () => {
     };
     assert.equal(postLand(OPTS, { ...f.deps, run }).exitCode, 0);
     assert.equal(body, bodyOf(guardRel));
+  });
+
+  test('P13g (critic major) the REAL hook-payload passes on the temp copy: the copy holds what it reads (src, dist, fixtures of the guard)', () => {
+    const f = fixture({ files: [{ filename: '.claude/hooks/src/decision-gate.ts', status: 'modified' }], realDirs: ['.claude/hooks/dist', '.claude/hooks/fixtures/decision-gate'] });
+    fs.cpSync(path.join(REAL_ROOT, '.claude/hooks/src/decision-gate.ts'), path.join(f.repo, '.claude/hooks/src/decision-gate.ts'));
+    git(f.repo, 'add', '-A'); git(f.repo, 'commit', '-q', '-m', 'real hook files');
+    const sha = git(f.repo, 'rev-parse', 'HEAD');
+    f.w.pull.merge_commit_sha = sha;
+    git(f.repo, 'update-ref', 'refs/remotes/fork/main', sha);
+    fs.writeFileSync(f.env.POST_LAND_CURSOR, `${sha}\n`);
+    const { run, ...noRun } = f.deps;
+    const r = postLand(OPTS, { ...noRun, run: (file, args) => (/hook-payload/.test(file) ? spawnSync(process.execPath, [file, ...args], { encoding: 'utf8' }) : run(file, args)) });
+    assert.match(text(r), /PASS check 6 \(guard payload\): PASS decision-gate/, text(r));
+  });
+
+  test('P13h (critic) a PR that changes only a fixture file of a guard is a guard change: hook-payload runs', () => {
+    const f = fixture({ files: [{ filename: '.claude/hooks/fixtures/decision-gate/case1.json', status: 'modified' }], payload: 0 });
+    const r = postLand(OPTS, f.deps);
+    assert.ok(f.calls.run.some((c) => c.file === 'hook-payload.mjs'), 'hook-payload ran');
+    assert.match(text(r), /PASS check 6 \(guard payload\): PASS decision-gate/);
   });
 
   test('P13e (major b) when no clean checkout of the merge commit can be made, check 6 is a FAIL with the cause and hook-payload does not run', () => {
