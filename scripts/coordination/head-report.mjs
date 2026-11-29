@@ -154,12 +154,15 @@ function goLines(lane, head, top, env) {
   }
 }
 
+/** The file and line counts of the summary detail, "(4 files, +698 -1)", are not ids: a count can equal a listed number, so the scan of the detail does not read them. */
+const maskCounts = (text) => String(text).replace(/\(\d+ files?, \+\d+ -\d+\)/g, '(counts)');
+
 /** The summary check, with the scan of the summary text and of its detail line. The head sha of the run is masked before each scan (maskHead). */
 function summaryStep(top, head, branch, scanOf) {
   const s = checkSummary({ root: top, head, branch, base: 'fork/main', git: softGit(top) });
   let text = null;
   try { text = readFileSync(path.join(top, SUMMARY_REL), 'utf8'); } catch { /* the summary check already says it is missing */ }
-  const detailScan = scanOf(maskHead(printable(s.result.detail), head));
+  const detailScan = scanOf(maskHead(maskCounts(printable(s.result.detail)), head));
   const detail = detailScan.ran && !detailScan.hit ? printable(s.result.detail) : '[detail withheld: a listed id, or the scan did not run]';
   return { status: s.result.status, detail, scan: text === null ? null : scanOf(maskHead(text, head)) };
 }

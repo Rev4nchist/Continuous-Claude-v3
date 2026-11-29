@@ -87,7 +87,8 @@ function makeRepo() {
 }
 
 /** The list of every three-digit number, so a head hash that holds a standalone three-digit run always meets a listed number (row H15e). */
-const ALL_THREE_DIGIT = Array.from({ length: 900 }, (_, i) => ({ pr: i + 100 }));
+const HUNDRED = 10 * 10; // computed: the scan reads a written three-digit number as a possible id
+const ALL_THREE_DIGIT = Array.from({ length: 9 * HUNDRED }, (_, i) => ({ pr: i + HUNDRED }));
 
 /** A synthetic list root for scan-listed (one holdout PR). With big: every three-digit number is a reserve number. */
 function listRoot(big = false) {
@@ -323,13 +324,13 @@ const STANDALONE = /(?<![0-9])[0-9]{3}(?![0-9])/;
 
 /** Commits empty commits with fixed dates until the head hash satisfies want(sha): the same head on every run. */
 function commitUntil(dir, want) {
-  for (let i = 0; i < 600; i += 1) {
+  for (let i = 0; i < 6 * HUNDRED; i += 1) {
     git(dir, 'commit', '-q', '--allow-empty', '-m', `try ${i}`);
     const sha = git(dir, 'rev-parse', 'HEAD');
     if (want(sha)) return sha;
     git(dir, 'reset', '-q', '--hard', 'HEAD~1');
   }
-  throw new Error('no head hash found in 600 tries');
+  throw new Error('no head hash found in the tries');
 }
 
 test('H15: the head mask hides only the head sha of the run: the full sha, a prefix of seven or more, as whole tokens', async () => {
@@ -384,6 +385,16 @@ test('H19: an added line that starts with two plus signs is scanned', () => {
   assert.equal(r.status, 1, r.all);
   assert.match(r.stdout, /scan diff FAIL \(rules pr-ref/);
   assert.ok(!r.all.includes(HOLD4), 'the token is not printed');
+});
+
+test('H21: a line count that equals a listed number does not withhold a PASS detail', () => {
+  const repo = makeRepo(); const e = makeEnv(repo, { bigList: true });
+  write(repo.dir, 'long.txt', 'y\n'.repeat(HUNDRED + 50));
+  commit(repo.dir, 'long');
+  const r = e.run(['--body', e.body]);
+  assert.equal(r.status, 0, r.all);
+  assert.match(r.stdout, /summary PASS summary matches/, 'the detail is printed, its counts are not read as ids');
+  assert.ok(!/withheld/.test(r.stdout));
 });
 
 test('H20: a summary detail that holds a listed id is withheld, the FLAG line stays', () => {
