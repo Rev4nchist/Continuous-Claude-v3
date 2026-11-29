@@ -207,6 +207,14 @@ test('Q18: resume names each builder lane, head and wait, and the read count', (
   assert.match(text, /waits 7 min/);
 });
 
+test('Q25: a lane that the re-program holder also holds (a seat-held card) is not a builder row, and its note is no wait on the seat', () => {
+  const lanes = [...base().lanes, { id: 'factory-eval', owner_session_id: SEAT_SID, owner_name: 'RE program seat', state: 'active', note: 'WAITS ON: seat word', updated_at: iso(ago(60)), branch: null }];
+  const input = base({ lanes });
+  assert.deepEqual(snapshotOf(input).builders.map((b) => b.lane), ['card-a']);
+  assert.deepEqual(kindsOf(input), []);
+  assert.doesNotMatch(resumeText(input), /factory-eval/);
+});
+
 // ---- CLI rows: the real script as a child process, every input a stub or a temp folder ----
 // The facts store drops a row whose digest is wrong (seat-facts.mjs digestOf): the stub rows carry the real digest.
 const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : (JSON.stringify(v) ?? 'null'));
