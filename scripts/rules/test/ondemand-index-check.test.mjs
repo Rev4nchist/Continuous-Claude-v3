@@ -144,8 +144,14 @@ const group = (aChars, bChars, over = {}) => checkIndex({
   knownCofire: [],
 });
 
-test('two inject rules that share a trigger and join over the hook cap are reported', () => {
-  assert.match(group(4000, 6000).join('\n'), /a and b fire on one call and join to 11002 characters/);
+// Card rule-router-inject-cap: the router sends the first rule of a co-fired group in full and each later rule as one
+// pointer line, so the group is safe when that capped text fits. Only a first rule that is too big by itself is over.
+test('two inject rules that share a trigger and join over the hook cap are not reported: the router caps the text', () => {
+  assert.deepEqual(group(4000, 6000), []);
+});
+
+test('a group whose first rule with one pointer line is over the cap is reported (9,300 fits alone, 10,100 with the line)', () => {
+  assert.match(group(9300, 1000).join('\n'), /a and b fire on one call.*first rule in full and the rest as pointer lines.*over the 10,000 character hook cap/);
 });
 
 test('two inject rules that share a trigger and join under the hook cap are not reported', () => {
@@ -171,7 +177,7 @@ test('a known over-cap group is not reported while it is over, and is reported w
     indexText: index(['| `a.md` | x | inject |', '| `b.md` | x | inject |']),
     files: ['a.md', 'b.md'], sizes: { 'a.md': a, 'b.md': b }, knownCofire: ['a+b'],
   });
-  assert.deepEqual(run(4000, 6000), []);
+  assert.deepEqual(run(9300, 1000), []);
   assert.match(run(1000, 1000).join('\n'), /a\+b: listed in KNOWN_COFIRE_OVER.*not over the cap now/);
 });
 

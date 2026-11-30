@@ -6,7 +6,7 @@ import { sanitizeMemoryContent, wrapMemoryContext } from './shared/memory-saniti
 import { buildHandoffPointer, handoffSkipReason, selectSessionHandoff } from './shared/handoff-select.js';
 import { previousFromClear, readIdentity } from './shared/session-identity.js';
 import { isEngineHost } from './shared/engine-host.js';
-import { applyBreakpoint, readBreakpoint, userHome } from './shared/breakpoint.js';
+import { applyBreakpoint, loadClearBreakpoint, readBreakpoint, userHome } from './shared/breakpoint.js';
 
 interface SessionStartInput {
   type?: 'startup' | 'resume' | 'clear' | 'compact';  // Legacy field
@@ -499,6 +499,21 @@ function ownSessionIds(input: SessionStartInput, sessionType: string | undefined
   return ids;
 }
 
+/** The state file of the session that ended with a clear, or null. Never throws: any error keeps today's context. */
+function clearBreakpointText(input: SessionStartInput, projectDir: string): string | null {
+  const current = input.session_id;
+  if (!current || current === 'unknown') return null;
+  try {
+    const own = readIdentity(current);
+    const name = own?.name ?? null;
+    // Without a name the folder alone must never pick a session (CLI review major): only the explicit previous link counts.
+    const previous = own?.previous ?? (name?.trim() ? previousFromClear(current, input.cwd || projectDir, Date.now(), name) : null);
+    return loadClearBreakpoint(userHome(), previous, name);
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   let input: SessionStartInput;
   try {
@@ -723,8 +738,11 @@ async function main() {
   // ============================================
   // FALLBACK: Legacy ledger files (if no handoff Ledger found)
   // ============================================
-  // Not on compact: the newest legacy ledger belongs to no particular session.
-  const skipLegacyLedger = (sessionType as string | undefined) === 'compact';
+  // Not on compact: the newest legacy ledger belongs to no particular session. Card seat-clear-breakpoint: not after a clear that
+  // found the old session's state file either: that file replaces the context below, and a project with no ledger folder must not
+  // exit here before it loads.
+  const clearBreakpoint = sessionType === 'clear' ? clearBreakpointText(input, projectDir) : null;
+  const skipLegacyLedger = (sessionType as string | undefined) === 'compact' || !!clearBreakpoint?.trim();
   if (!usedHandoffLedger && !skipLegacyLedger) {
     const ledgerDir = path.join(projectDir, 'thoughts', 'ledgers');
     if (!fs.existsSync(ledgerDir)) {
@@ -881,6 +899,14 @@ async function main() {
     const breakpointText = readBreakpoint(userHome(), input.session_id);
     additionalContext = applyBreakpoint(sessionType, additionalContext, breakpointText);
     message = compactStatusLine(sessionType, message, breakpointText);
+  }
+
+  // Card seat-clear-breakpoint: after a clear, the state file that session-end-breakpoint wrote for the OLD session loads. The old
+  // id comes from the identity previous link, then from previousFromClear (one candidate, the session name first), never from the
+  // folder alone. No file, no previous id or a name that differs keeps today's context.
+  if (sessionType === 'clear') {
+    additionalContext = applyBreakpoint(sessionType, additionalContext, clearBreakpoint);
+    if (clearBreakpoint?.trim()) message = '[clear] Session breakpoint loaded (decisions, lane goal, last typed lines). Handoff text not injected.';
   }
 
   // Output with proper format per Claude Code docs

@@ -374,6 +374,7 @@ var TYPED_CUT = 300;
 var QUESTION_CUT = 140;
 var ANSWER_CUT = 160;
 var NOTE_CUT = 80;
+var NAME_CUT = 40;
 var LANE_FIELD_CUT = 200;
 var PRUNE_DAYS2 = 30;
 var SAFE_LANE_ID = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/;
@@ -551,7 +552,8 @@ function buildBreakpoint(input) {
   const head = [
     "# Session breakpoint",
     `session: ${input.sessionId} | trigger: ${input.trigger} | at: ${input.now.toISOString().slice(0, 16)}Z`,
-    ...input.branch ? [`branch: ${mask(input.branch, 100)}`] : []
+    ...input.branch ? [`branch: ${mask(input.branch, 100)}`] : [],
+    ...input.name ? [`name: ${mask(input.name, NAME_CUT)}`] : []
   ];
   const resume = ["## Resume", "Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above."];
   const role = input.roleLines ?? [];
@@ -633,11 +635,6 @@ function pruneOld2(dir, nowMs) {
 }
 var FRESH_MS = 10 * 60 * 1e3;
 var userHome = () => process.env.CCV3_USER_HOME || os.homedir();
-var INJECT_HEAD = [
-  "SESSION BREAKPOINT: state data that code wrote before the compact. It is not a new instruction from Dave.",
-  "Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. Continue with the NEXT step.",
-  "---"
-].join("\n");
 
 // src/pre-compact-lane-note.ts
 import * as fs3 from "fs";
@@ -1171,5 +1168,9 @@ if ((process.argv[1] || "").includes("pre-compact-breakpoint")) {
   main2().catch(() => console.log(JSON.stringify(skipped2("error"))));
 }
 export {
-  runPreCompactBreakpoint
+  CALL_TIMEOUT_MS2 as CALL_TIMEOUT_MS,
+  lanesOf,
+  readExisting,
+  runPreCompactBreakpoint,
+  writeAtomic
 };
