@@ -1085,6 +1085,46 @@ function logFire(input, d, fired, extra = {}) {
   } catch {
   }
 }
+var epochFile = (input) => join3(blockedDir(input), "rearm-epoch");
+function epochRead(input) {
+  try {
+    return Number.parseInt(readFileSync(epochFile(input), "utf8"), 10) || 0;
+  } catch {
+    return 0;
+  }
+}
+function epochBump(input) {
+  try {
+    mkdirSync2(blockedDir(input), { recursive: true });
+    writeFileSync(epochFile(input), String(epochRead(input) + 1));
+  } catch {
+  }
+}
+function mainBlockCause(input, ruleId) {
+  try {
+    const marker = join3(blockedDir(input), `main-${ruleId.replace(/[^A-Za-z0-9_-]/g, "_")}`);
+    const now = epochRead(input);
+    if (claim(blockedDir(input), `main-${ruleId.replace(/[^A-Za-z0-9_-]/g, "_")}`)) {
+      writeFileSync(marker, String(now));
+      return "first-block";
+    }
+    const then = Number.parseInt(readFileSync(marker, "utf8"), 10) || 0;
+    if (now > then) {
+      writeFileSync(marker, String(now));
+      return "after-rearm";
+    }
+    return void 0;
+  } catch {
+    return void 0;
+  }
+}
+function ruleLoadOf(input, shown) {
+  const blocking = shown.filter((r) => r.mode === "deny-first");
+  if (blocking.length === 0) return void 0;
+  const causes = blocking.map((r) => isSubagent(input) ? "subagent" : mainBlockCause(input, r.id));
+  if (causes.some((c) => c === void 0)) return void 0;
+  return [...new Set(causes)].sort().join(",");
+}
 function rearm(input) {
   const dir = stateDir({ session_id: input.session_id });
   let ids;
@@ -1107,6 +1147,7 @@ function onSessionStart(input) {
   if (REARM_SOURCES.has(input.source || "")) {
     if (input.source === "clear") ledgerDrop(input);
     const removed = rearm(input);
+    if (input.session_id) epochBump(input);
     logFire(input, { kind: "rearm", ids: [], text: "" }, [], { source: input.source, removed });
   }
   console.log("{}");
@@ -1172,7 +1213,9 @@ function run(raw) {
   if (!isSubagent(input)) {
     for (const r of toShow) if (r.mode === "inject" && !pointed.has(r.id)) ledgerWrite(input, r.id);
   }
+  const ruleLoad = d.kind === "deny" ? ruleLoadOf(input, toShow) : void 0;
   logFire(input, d, won, {
+    ...ruleLoad ? { ruleLoad } : {},
     ...downgraded.length ? { downgraded } : {},
     ...pointed.size ? { pointed: [...pointed] } : {},
     bytes: d.text.length

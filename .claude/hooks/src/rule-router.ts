@@ -357,6 +357,49 @@ function logFire(input: HookInput, d: Decision, fired: RuleEntry[], extra: Recor
   } catch { /* logging never blocks a tool call */ }
 }
 
+/** Why a block happened: it loaded a rule into a context that lacked it. Log field `ruleLoad`; no field means no known cause. */
+export type RuleLoad = 'first-block' | 'after-rearm' | 'subagent';
+
+const epochFile = (input: HookInput): string => join(blockedDir(input), 'rearm-epoch');
+
+/** How many compact or clear re-arms this session has had. Bookkeeping for the log only; a read error is zero. */
+function epochRead(input: HookInput): number {
+  try { return Number.parseInt(readFileSync(epochFile(input), 'utf8'), 10) || 0; } catch { return 0; }
+}
+
+function epochBump(input: HookInput): void {
+  try {
+    mkdirSync(blockedDir(input), { recursive: true });
+    writeFileSync(epochFile(input), String(epochRead(input) + 1));
+  } catch { /* a missed bump only hides the cause of one block in the log */ }
+}
+
+/**
+ * The cause of a main-thread block of one rule. The first block of the rule in this session id is `first-block`.
+ * A later block is `after-rearm` when a re-arm ran since the last block of that rule. A later block with no re-arm
+ * between has no known cause (a lost marker folder, say), so it returns undefined: it is a refusal, not a load.
+ * The marker sits in the session folder, which a re-arm never clears. It changes nothing about what is blocked.
+ */
+function mainBlockCause(input: HookInput, ruleId: string): RuleLoad | undefined {
+  try {
+    const marker = join(blockedDir(input), `main-${ruleId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+    const now = epochRead(input);
+    if (claim(blockedDir(input), `main-${ruleId.replace(/[^A-Za-z0-9_-]/g, '_')}`)) { writeFileSync(marker, String(now)); return 'first-block'; }
+    const then = Number.parseInt(readFileSync(marker, 'utf8'), 10) || 0;
+    if (now > then) { writeFileSync(marker, String(now)); return 'after-rearm'; }
+    return undefined;
+  } catch { return undefined; }
+}
+
+/** The one value for a block that carries several rules: all must have a cause, else none (a refusal stays visible). */
+function ruleLoadOf(input: HookInput, shown: RuleEntry[]): string | undefined {
+  const blocking = shown.filter((r) => r.mode === 'deny-first');
+  if (blocking.length === 0) return undefined;
+  const causes = blocking.map((r) => (isSubagent(input) ? 'subagent' as RuleLoad : mainBlockCause(input, r.id)));
+  if (causes.some((c) => c === undefined)) return undefined;
+  return [...new Set(causes as RuleLoad[])].sort().join(',');
+}
+
 /**
  * After /compact or /clear the summary no longer holds the rule texts, but the markers still say
  * "shown", so the rules would never fire again this session. Remove the MAIN agent's markers only:
@@ -378,6 +421,7 @@ function onSessionStart(input: HookInput): void {
     // /clear leaves no summary at all, so every rule must come back in full: drop the ledger. /compact keeps it.
     if (input.source === 'clear') ledgerDrop(input);
     const removed = rearm(input);
+    if (input.session_id) epochBump(input);
     logFire(input, { kind: 'rearm', ids: [], text: '' }, [], { source: input.source, removed });
   }
   console.log('{}');
@@ -423,7 +467,9 @@ export function run(raw: string): void {
   if (!isSubagent(input)) {
     for (const r of toShow) if (r.mode === 'inject' && !pointed.has(r.id)) ledgerWrite(input, r.id);
   }
+  const ruleLoad = d.kind === 'deny' ? ruleLoadOf(input, toShow) : undefined;
   logFire(input, d, won, {
+    ...(ruleLoad ? { ruleLoad } : {}),
     ...(downgraded.length ? { downgraded } : {}),
     ...(pointed.size ? { pointed: [...pointed] } : {}),
     bytes: d.text.length,
