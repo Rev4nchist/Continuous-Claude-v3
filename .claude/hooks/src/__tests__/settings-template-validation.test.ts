@@ -16,10 +16,12 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import * as path from 'path';
-// @ts-expect-error TS7016: render-settings.mjs has no declaration file; the test calls it as plain JS.
-import { renderSettings } from '../../../../scripts/settings/render-settings.mjs';
+import { loadNativeModule } from './native-module.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));      // .claude/hooks/src/__tests__
+// Loaded by Node, not by Vitest: a checkout that holds this script (a shebang line) with CRLF line ends fails to load under Vitest's transform
+// (card settings-template-load-fail, native-module.test.ts).
+const { renderSettings } = loadNativeModule<{ renderSettings: (options: unknown) => unknown }>(path.resolve(here, '../../../../scripts/settings/render-settings.mjs'));
 const claudeDir = path.resolve(here, '../../../');               // .claude
 const distDir = path.resolve(here, '../../dist');                // .claude/hooks/dist
 const tplPath = path.join(claudeDir, 'settings.json.template');
