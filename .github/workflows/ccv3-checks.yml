@@ -13,8 +13,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ccv3-checks-${{ github.ref }}
-  cancel-in-progress: true
+  # A push to main gets its own group (its sha) and is never cancelled: two lands close together each keep a CI run of their own commit.
+  # GitHub keeps one pending run per group, so one group per ref with cancel-in-progress false would still let a third push cancel the queued second.
+  # A pull request keeps one group per ref and cancels the older run on a new push. The workflow runs on these two events only.
+  group: ccv3-checks-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ratchets:
