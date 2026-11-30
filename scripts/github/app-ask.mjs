@@ -4,13 +4,17 @@
  * It builds the AskUserQuestion spec of one action and writes the offer to the decision store, so the AskUserQuestion hook can record Dave's tap.
  * ship-ask.mjs does the same for CCv3 only; this script refuses a CCv3 checkout. Tests: scripts/github/app-ask.test.mjs.
  *
- * Usage: node scripts/github/app-ask.mjs <push|open-pr|merge> [--dir D] [--remote R] [--branch B] [--src S] [--base B] [--pr N] [--json]
+ * Usage: node scripts/github/app-ask.mjs <push|open-pr|merge|ready> [--dir D] [--remote R] [--branch B] [--src S] [--base B] [--pr N] [--json]
  *   push     [--remote R] [--branch B] [--src S]: store step `ship`, key repo@B, head = the commit of S, tree = the index tree (`git write-tree`)
  *            when S is the checked-out HEAD and files are staged, else the tree of S. B is the DESTINATION branch the push updates; S is the
  *            source ref (default: HEAD for the current branch, else B). A Push only offer is written even when nothing is ahead.
  *   open-pr  [--remote R] [--branch B] [--base B]: store step `open-pr`, key repo@branch (plus :base with --base B, fix round 5 F8:
  *            lib/repo-identity.mjs openPrKey, the rule the gate reads), head = the branch tip, no tree.
  *   merge    --pr N [--remote R]: store step `land`, key repo#N, head = the PR head sha (gh pr view N -R repo). A draft or a closed PR is refused.
+ *   ready    --pr N [--remote R]: store step `ready`, key repo#N (lower case, the key of the land tap), head = the PR head sha. Only an OPEN DRAFT PR
+ *            is offered. It writes the offer only: no --apply and no gh call that changes the PR. Until the decision gate reads a ready tap
+ *            (repo-from-folder part B) the offer is an audit record and authorizes nothing; the `next:` line names the plain command
+ *            (lane app-pr-ready-land, seat ruling 2026-11-30).
  *   --dir    the folder of the checkout (default: the cwd). --json prints the spec only ({ header, question, options }), to pass to AskUserQuestion.
  * Key repo: ONE rule with the decision gate, in lib/repo-identity.mjs (pushKey, ghKey), over the same git questions.
  *   push     the push URLs of the remote (every pushurl; two repos: refused). The remote is --remote R (a remote name, resolved by git first,
@@ -37,8 +41,8 @@ const CCV3_SLUG = 'rev4nchist/continuous-claude-v3';
 const RECOMMENDED = ' (Recommended)';
 const NOT_NOW = 'Not now';
 /** The store step of each sub-command. */
-export const STORE_STEP = Object.freeze({ push: 'ship', 'open-pr': 'open-pr', merge: 'land' });
-const FLAGS = { push: ['dir', 'remote', 'branch', 'src'], 'open-pr': ['dir', 'remote', 'branch', 'base'], merge: ['dir', 'remote', 'pr', 'facts'] };
+export const STORE_STEP = Object.freeze({ push: 'ship', 'open-pr': 'open-pr', merge: 'land', ready: 'ready' });
+const FLAGS = { push: ['dir', 'remote', 'branch', 'src'], 'open-pr': ['dir', 'remote', 'branch', 'base'], merge: ['dir', 'remote', 'pr', 'facts'], ready: ['dir', 'remote', 'pr', 'facts'] };
 
 /** A reason that no question can be asked: exit 1. */
 class Refuse extends Error {}
@@ -81,6 +85,19 @@ export function mergeSpec({ repo, pr, head, title }) {
 
 /** The next step the model runs after the tap. It always names the repo and the head. */
 export const mergeNext = ({ repo, pr, head }) => `gh pr merge ${pr} -R ${repo} --match-head-commit ${head}`;
+
+/**
+ * ready (lane app-pr-ready-land, seat ruling 2026-11-30). data: { repo, pr, head, title }. The offer only: this script runs no gh call that changes the PR.
+ * Until the decision gate reads a ready tap (repo-from-folder part B: key repo#PR, step ready, head) the offer is an audit record and authorizes
+ * nothing; the question says so. The `next:` line names the plain command the model runs from the app folder after the tap.
+ */
+export function readySpec({ repo, pr, head, title }) {
+  const first = `Mark PR #${pr} "${plain(title, 80)}" ready for review in ${plain(repo, 80)}?`;
+  const state = `State: PR #${pr} is an open draft, head ${short(head)}.`;
+  const go = opt('Mark ready for review', 'Records your answer for this head as an audit record. Nothing reads it yet: the decision gate does not check a ready tap until a later change, so it authorizes nothing. No pre-pr, CI or review check runs in this step.');
+  return { header: 'App ready', question: [first, state].join('\n'), options: [go, notNow()] };
+}
+export const readyNext = ({ repo, pr }) => `gh pr ready ${pr} -R ${repo}`;
 
 // ---------- git: one runner per folder, the shape of the gate's Deps git ----------
 
@@ -217,6 +234,16 @@ function planMerge(git, o, id, view) {
   return { spec: mergeSpec({ repo, pr: o.pr, head, title: f.title }), key: decisionKey({ repo, pr: o.pr }), head, tree: null, next };
 }
 
+function planReady(git, o, id, view) {
+  const { repo } = ghRepoOf(git, o, id);
+  const f = view(o.pr, repo);
+  const head = String(f?.headRefOid ?? '').toLowerCase();
+  if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refuse(`PR #${o.pr} has no readable head sha.`);
+  if (String(f.state).toUpperCase() !== 'OPEN') throw new Refuse(`PR #${o.pr} is ${plain(String(f.state).toLowerCase(), 20)}, not open.`);
+  if (f.isDraft !== true) throw new Refuse(`PR #${o.pr} is not a draft. Only a draft PR is marked ready.`);
+  return { spec: readySpec({ repo, pr: o.pr, head, title: f.title }), key: decisionKey({ repo, pr: o.pr }), head, tree: null, next: readyNext({ repo, pr: o.pr }) };
+}
+
 /**
  * { spec, key, head, tree, next? } for a parsed command (parseArgs), from the git facts of one folder. Throws Refuse.
  * deps: { git: (args) -> { status, stdout } in the folder, entry: { key, github } of its registry entry or null, view: (pr, repo) -> gh facts }.
@@ -226,6 +253,7 @@ export function planWith(o, { git, entry = null, view }) {
   const current = outOf(git, ['branch', '--show-current']) ?? '';
   if (o.sub === 'push') return planPush(git, o, id, current);
   if (o.sub === 'open-pr') return planOpenPr(git, o, id, current);
+  if (o.sub === 'ready') return planReady(git, o, id, view);
   return planMerge(git, o, id, view);
 }
 
@@ -315,12 +343,12 @@ export function parseArgs(argv) {
     if ((name === 'src' || name === 'remote') && rest[i + 1].startsWith('-')) return { error: `the --${name} value must not start with -` };
     o[name] = rest[++i];
   }
-  if (sub === 'merge' && !/^[1-9]\d*$/.test(o.pr ?? '')) return { error: 'merge needs --pr N' };
+  if ((sub === 'merge' || sub === 'ready') && !/^[1-9]\d*$/.test(o.pr ?? '')) return { error: `${sub} needs --pr N` };
   return { o: { ...o, pr: o.pr === undefined ? undefined : Number(o.pr) } };
 }
 
 const textOf = (spec) => [`${spec.header}: ${spec.question}`, ...spec.options.map((x, i) => `  ${i + 1}. ${x.label} - ${x.description}`)].join('\n');
-const USAGE = 'node scripts/github/app-ask.mjs <push|open-pr|merge> [--dir D] [--remote R] [--branch B] [--src S] [--base B] [--pr N] [--json]';
+const USAGE = 'node scripts/github/app-ask.mjs <push|open-pr|merge|ready> [--dir D] [--remote R] [--branch B] [--src S] [--base B] [--pr N] [--json]';
 
 function main() {
   const parsed = parseArgs(process.argv.slice(2));

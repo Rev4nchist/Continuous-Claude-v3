@@ -206,3 +206,10 @@ test('R22: --write gives the table region the line ending of its own start marke
   assert.ok(!text.slice(before.length, text.length - after.length).includes('\r'), 'a CR was added inside the LF region');
   assert.equal(run('--check', '--file', f).status, 0);
 });
+
+// Lane app-pr-ready-land: the step `ready` (app-ask ready) joined STEPS. Change that breaks it: drop the asker of ready from tap-table.mjs.
+test('R23: no code row is left with "no asker known": the step ready is asked by app-ask ready, and the real doc holds the row', () => {
+  for (const s of codeSteps()) assert.ok(!s.askedBy.some((a) => a.startsWith('no asker known')), `row ${s.step}: ${s.askedBy.join(' or ')}`);
+  assert.deepEqual(codeSteps().find((s) => s.step === 'ready')?.askedBy, ['app-ask ready']);
+  assert.ok(readFileSync(REAL_DOC, 'utf8').split('\n').some((l) => l.startsWith('| ready | code | app-ask ready |')), 'the doc has no ready row');
+});

@@ -188,6 +188,18 @@ test('D10: a malformed offer is refused and stored nowhere', async () => {
   for (const step of ['ship', 'open-pr', 'review', 'land', 'paid-round']) assert.equal(offer(d, { step }).ok, true, step);
 });
 
+// Lane app-pr-ready-land (seat ruling 2026-11-30): `ready` is the step of the tap that marks an app PR ready. Change that breaks it: drop ready from STEPS.
+test('D14: the step ready is a store step: an offer and a tap bound to it work, and a tap for the land step of the same key does not read it', async () => {
+  fresh();
+  const d = await load();
+  assert.ok(d.STEPS.includes('ready'), 'STEPS lists ready');
+  const key = 'acme/app#7';
+  assert.equal(offer(d, { step: 'ready', key }).ok, true);
+  assert.deepEqual(d.decisionRecord({ ...triple({ step: 'ready', key }), label: 'Keep open' }), { ok: true });
+  assert.equal(d.decisionRead(triple({ step: 'ready', key })).label, 'Keep open');
+  assert.equal(d.decisionRead(triple({ step: 'land', key })), null, 'a ready tap is not a land tap');
+});
+
 test('D11: an offer older than a week is dropped on the next write', async () => {
   const file = fresh();
   const d = await load();
