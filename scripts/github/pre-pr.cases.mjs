@@ -144,7 +144,8 @@ test('S1: every node script and cwd named in the surface table exists', async ()
     for (const a of g.args.filter((x) => /^scripts\/[^*]*\.(mjs|sh)$/.test(x))) {
       assert.ok(existsSync(path.join(cwd, a)), `${g.id}: ${a} is missing`);
     }
-    if (g.args.some((x) => x.includes('*'))) {
+    // Only a node gate names a test glob here: the vitest gates use --exclude globs, and their file names are checked by pre-pr-gate-limits.test.mjs (HG3 to HG5).
+    if (g.cmd === 'node' && g.args.some((x) => x.includes('*'))) {
       // The folder is the part before the first wildcard segment, so `scripts/github/local-review/**/*.test.mjs` is checked in scripts/github/local-review.
       const glob = g.args.find((x) => x.includes('*'));
       const dir = path.join(cwd, glob.split('/').slice(0, glob.split('/').findIndex((seg) => seg.includes('*'))).join('/'));
@@ -155,7 +156,8 @@ test('S1: every node script and cwd named in the surface table exists', async ()
 
 test('S2: hooks source runs tsc, the build with a dist check, the payload gate, vitest, the Semgrep pack and the always gate', async () => {
   const got = gatesFor(['.claude/hooks/src/pre-pr-gate.ts'], REPO_ROOT);
-  assert.deepEqual(ids(got).sort(), ['context-budget', 'hook-payload', 'hooks-build', 'hooks-tsc', 'hooks-vitest', 'semgrep-ccv3']);
+  // hooks-vitest-git is the second pass of the same suite (card prepr-hooks-git-heavy): the eleven serial files, one at a time.
+  assert.deepEqual(ids(got).sort(), ['context-budget', 'hook-payload', 'hooks-build', 'hooks-tsc', 'hooks-vitest', 'hooks-vitest-git', 'semgrep-ccv3']);
   const build = got.find((g) => g.id === 'hooks-build');
   assert.ok(build.postCheck.argv.every((a) => a.includes('.claude/hooks/dist')));
   assert.deepEqual(build.postCheck.argv.map((a) => a[0]), ['diff', 'ls-files'], 'content changes and new files; never git status');
@@ -2270,7 +2272,7 @@ test('FL3: a gate without alsoLine keeps today\'s PASS detail, the summary line 
   const out = '      Tests  9 passed (9)\nFLAKE LEDGER: 0 retry pass(es) this run, 0 at the limit, ledger /x\n';
   const r = runGate(g, { root: REPO_ROOT, exec: execOut(0, out), git: fakeGit({}) });
   assert.equal(r.detail, summaryLine(out));
-  assert.equal(SURFACES.flatMap((s) => s.gates ?? []).filter((x) => x.alsoLine).map((x) => x.id).join(','), 'hooks-vitest', 'only hooks-vitest sets alsoLine');
+  assert.equal(SURFACES.flatMap((s) => s.gates ?? []).filter((x) => x.alsoLine).map((x) => x.id).join(','), 'hooks-vitest,hooks-vitest-git', 'only the two vitest passes set alsoLine');
 });
 
 test('RR3: mods-validate PASSes with a NOTE when only the typecheck could not run', () => {
@@ -2700,7 +2702,8 @@ test('P8: runPrePr reads the cap from the config, stamps cli-cap, and the built 
   assert.equal(crCalls.length, 0);
   assert.equal(JSON.parse(readFileSync(path.join(repo.dir, STAMP_REL), 'utf8')).cr_skip_reason, 'cli-cap');
   assert.equal(hookVerdict(repo.dir).allow, true);
-  assert.notEqual(cliCapOf(CONFIG), null, 'the shipped config sets a cap');
+  // The shipped config sets no cap since 2026-11-30 (Dave, card cli-cap-remove): cap-override.test.mjs R8 holds that. This row passes its own cap above.
+  assert.equal(typeof cliCapOf(config), 'number', 'the cap of the config of this row is read');
 });
 
 // ---------- cost estimate before a run (Dave, 2026-11-06) ----------
