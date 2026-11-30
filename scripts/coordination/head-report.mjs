@@ -105,14 +105,19 @@ function fetchAndBehind(git, head) {
   const fetchFailed = f.error || f.status !== 0;
   const detail = String(f.stderr || f.error?.message || '').split('\n').find((l) => l.trim()) ?? 'no detail';
   const ref = git(['rev-parse', '--verify', '--quiet', FORK_MAIN], [0, 1]).stdout.trim();
-  if (!ref) throw new Error(`${FORK_MAIN} does not exist: add the fork remote and fetch it`);
-  const behind = fetchFailed ? null : Number(git(['rev-list', '--count', `${head}..${FORK_MAIN}`]).stdout.trim());
-  return { fetchFailed, detail: printable(detail), behind };
+  // A failed fetch is the primary result, also when no base ref exists: the STOP block must still print (the checks that need the base do not run).
+  if (!ref && !fetchFailed) throw new Error(`${FORK_MAIN} does not exist: add the fork remote and fetch it`);
+  const behind = fetchFailed || !ref ? null : Number(git(['rev-list', '--count', `${head}..${FORK_MAIN}`]).stdout.trim());
+  return { fetchFailed, detail: printable(detail), behind, baseMissing: !ref };
 }
 
 function diffFiles(git, head) {
-  const rows = git(['diff', '--numstat', '--no-renames', `${FORK_MAIN}...${head}`]).stdout.split('\n').filter(Boolean).map((l) => l.split('\t'));
-  return rows.map(([a, d, ...p]) => ({ add: Number(a) || 0, del: Number(d) || 0, file: p.join('\t') }));
+  // -z: each record is NUL-ended and the path is literal (no quoting of non-ASCII characters). The path starts after the second tab.
+  const rows = git(['diff', '--numstat', '-z', '--no-renames', `${FORK_MAIN}...${head}`]).stdout.split('\0').filter(Boolean);
+  return rows.map((rec) => {
+    const [a, d, ...p] = rec.split('\t');
+    return { add: Number(a) || 0, del: Number(d) || 0, file: p.join('\t') };
+  });
 }
 
 function newestGoRow(lane, env) {
@@ -129,9 +134,9 @@ function outsideFromGoRow(lane, files, env) {
 }
 
 /** program.mjs check --diff for a review-engine lane: the OUTSIDE lines of its output. */
-function outsideFromProgram(lane, branch, top, env) {
+function outsideFromProgram(lane, head, top, env) {
   const cli = (seamsOn(env) && env.HEAD_REPORT_PROGRAM_CLI) || path.join(REPO, 'scripts', 'review-engine', 'program.mjs');
-  const r = spawnSync(process.execPath, [cli, 'check', '--diff', lane, '--branch', branch, '--base', FORK_MAIN], { cwd: top, encoding: 'utf8', windowsHide: true, timeout: 120_000, env });
+  const r = spawnSync(process.execPath, [cli, 'check', '--diff', lane, '--branch', head, '--base', FORK_MAIN], { cwd: top, encoding: 'utf8', windowsHide: true, timeout: 120_000, env });
   const stdout = String(r.stdout ?? '');
   const outside = stdout.split('\n').map((l) => /^OUTSIDE (.+)$/.exec(l.trim())?.[1]).filter(Boolean);
   return { source: 'program', outside, goHead: null, error: programError(r, stdout) };
@@ -186,6 +191,28 @@ function builderLine(label, text, scanOf) {
   return { fail: false, line: `${label} ${printable(text)}` };
 }
 
+// ---------- file names ----------
+
+const NAME_WITHHELD = '[name withheld: a listed id, or the scan did not run]';
+
+/**
+ * A file name can hold a listed id although no added line does. Every name that is printed or stored goes through the same scan as the text.
+ * One scan of all names; only when it hits (or does not run) is each name scanned alone. The literal path stays for the scope comparison.
+ */
+function guardNames(names, scanOf) {
+  const all = [...new Set(names)];
+  if (!all.length) return { show: (n) => printable(n), withheld: 0 };
+  // The scan reads the printed form (cut at MAX_TEXT, control characters gone): a cut can make an id that the raw name does not hold.
+  const batch = scanOf(all.map(printable).join('\n'));
+  let bad = new Set();
+  if (!batch.ran) bad = new Set(all);
+  else if (batch.hit) {
+    bad = new Set(all.filter((n) => { const s = scanOf(printable(n)); return !s.ran || s.hit; }));
+    if (!bad.size) bad = new Set(all); // a hit that no single name explains: withhold all (fail closed)
+  }
+  return { show: (n) => (bad.has(n) ? NAME_WITHHELD : printable(n)), withheld: bad.size };
+}
+
 // ---------- the block ----------
 
 function assemble({ flagged, notes, head }) {
@@ -209,12 +236,16 @@ export function buildReport({ lane, body = null, critic = null, ask = null, list
   const head = git(['rev-parse', 'HEAD']).stdout.trim();
   const branch = git(['branch', '--show-current']).stdout.trim() || '(detached)';
   const net = fetchAndBehind(git, head);
-  const files = diffFiles(git, head);
+  const files = net.baseMissing ? [] : diffFiles(git, head);
   const scanOf = (t) => scanText(t, listRoot);
-  const list = lane.startsWith('re-') ? outsideFromProgram(lane, branch, top, env) : outsideFromGoRow(lane, files, env);
-  const go = goLines(lane, head, top, env);
+  // No base ref: the checks that read fork/main do not run. A false "0 files" or "0 outside" would look like a pass.
+  const list = net.baseMissing ? { source: 'unknown', outside: [], goHead: null, error: null }
+    : lane.startsWith('re-') ? outsideFromProgram(lane, head, top, env) : outsideFromGoRow(lane, files, env);
+  const go = net.baseMissing ? { kept: false, lines: [], error: null, notRun: true } : goLines(lane, head, top, env);
   const summary = summaryStep(top, head, branch, scanOf);
-  const diffScan = scanOf(addedLines(git(['diff', '--no-color', `${FORK_MAIN}...${head}`]).stdout));
+  // --text: a file that git treats as binary (a NUL byte, a -diff attribute) has no hunk without it, so its added lines would go unread.
+  const diffScan = net.baseMissing ? { ran: false, hit: false, rules: [], hits: 0 } : scanOf(addedLines(git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--text', `${FORK_MAIN}...${head}`]).stdout));
+  const names = guardNames([...files.map((x) => x.file), ...list.outside, branch], scanOf);
   const pre = preflightStep(body, top, env);
   const criticLine = builderLine('CRITIC', critic, scanOf);
   const askLine = builderLine('ASK', ask, scanOf);
@@ -224,9 +255,12 @@ export function buildReport({ lane, body = null, critic = null, ask = null, list
   if (net.fetchFailed) stop.push(`STOP git fetch fork failed (${net.detail}): the behind count is unknown and every check below used old refs`);
   else if (net.behind > 0) stop.push(`STOP ${net.behind} behind fork/main: take main by V7.10 (v710-check.mjs), push, then run head-report again`);
   if (list.error) flag.push(`FLAG ${list.error}`);
-  flag.push(...limitOutside(list.outside));
+  flag.push(...limitOutside(list.outside.map(names.show)));
+  if (names.withheld) flag.push(`FLAG file name withheld: ${names.withheld} path(s) hold a listed id, or the scan did not run`);
   steps.push(`  fetch ${net.fetchFailed ? 'FAIL' : 'PASS'} ${net.fetchFailed ? net.detail : `${net.behind} behind`}`);
-  steps.push(`  go ${go.error ? `ERROR ${go.error}` : go.lines[0] ?? 'no answer'}`);
+  steps.push(`  go ${go.notRun ? 'NOT RUN: no fork/main ref' : go.error ? `ERROR ${go.error}` : go.lines[0] ?? 'no answer'}`);
+  // A GO check that throws is a failed check, not a missing GO: an ordinary NO GO of a first head stays non-fatal.
+  if (go.error) flag.push(`FLAG go check error: ${go.error}`);
   steps.push(`  summary ${summary.status} ${summary.detail}`);
   if (summary.status !== 'PASS') flag.push(`FLAG summary ${summary.status}: ${summary.detail}`);
   const scans = [['summary', summary.scan], ['diff', diffScan]].filter(([, s]) => s);
@@ -246,22 +280,23 @@ export function buildReport({ lane, body = null, critic = null, ask = null, list
   for (const l of [criticLine, askLine]) if (l) { bottom.push(l.line); if (l.fail) flag.push(`FLAG ${l.line}`); }
   const sum = (k) => files.reduce((n, f) => n + f[k], 0);
   const goTop = go.kept ? go.lines.slice(0, 3) : [];
-  const fileHead = list.source === 'none' ? ['FILES no file list yet: every changed file is listed'] : [`FILES go row ${list.goHead?.slice(0, 8) ?? 'list'}: ${list.outside.length} outside`];
+  const fileHead = list.source === 'unknown' ? ['FILES unknown: no fork/main ref to compare with']
+    : list.source === 'none' ? ['FILES no file list yet: every changed file is listed'] : [`FILES go row ${list.goHead?.slice(0, 8) ?? 'list'}: ${list.outside.length} outside`];
   const headTop = [
-    `HEAD ${head.slice(0, 8)} on ${branch}, ${net.behind === null ? 'behind count unknown' : `${net.behind} behind fork/main`}`,
-    `STAT ${files.length} files, +${sum('add')} -${sum('del')}`,
+    `HEAD ${head.slice(0, 8)} on ${names.show(branch)}, ${net.behind === null ? 'behind count unknown' : `${net.behind} behind fork/main`}`,
+    net.baseMissing ? 'STAT unknown: no fork/main ref' : `STAT ${files.length} files, +${sum('add')} -${sum('del')}`,
     ...goTop, 'STEPS', ...steps, ...fileHead,
   ];
   const exitCode = stop.length || flag.length ? 1 : 0;
-  const lines = assemble({ flagged: { stop, flag }, notes, head: { top: headTop, files: files.map((f) => `  +${f.add} -${f.del} ${f.file}`), bottom } });
-  if (!go.kept) writeHeadRow({ lane, head, files, exitCode, net, list, env });
+  const lines = assemble({ flagged: { stop, flag }, notes, head: { top: headTop, files: files.map((f) => `  +${f.add} -${f.del} ${names.show(f.file)}`), bottom } });
+  if (!go.kept) writeHeadRow({ lane, head, files, exitCode, net, list, env, show: names.show });
   return { exitCode, lines };
 }
 
-function writeHeadRow({ lane, head, files, exitCode, net, list, env }) {
+function writeHeadRow({ lane, head, files, exitCode, net, list, env, show }) {
   writeRow({
-    kind: 'head-report', lane, head, files: files.map((f) => f.file), result: exitCode === 0 ? 'PASS' : 'FAIL',
-    facts: { behind: net.behind, fetchFailed: net.fetchFailed, outside: list.outside.slice(0, 50), listSource: list.source },
+    kind: 'head-report', lane, head, files: files.map((f) => show(f.file)), result: exitCode === 0 ? 'PASS' : 'FAIL',
+    facts: { behind: net.behind, fetchFailed: net.fetchFailed, outside: list.outside.slice(0, 50).map(show), listSource: list.source },
     writer: 'head-report.mjs',
   }, { env });
 }
