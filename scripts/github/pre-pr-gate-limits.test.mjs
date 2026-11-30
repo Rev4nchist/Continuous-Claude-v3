@@ -104,7 +104,8 @@ test('GL7: the per-file limit stops a slow file and names it', () => {
 //   HG4 the two passes together miss a test file or run one twice;  HG5 the flags do not select the files they claim (a real vitest list);
 //   HG6 the CI step changes (the premise: CI runs one plain run).
 const HOOKS_TESTS_DIR = path.join(ROOT, '.claude/hooks/src/__tests__');
-const hooksTestFiles = () => readdirSync(HOOKS_TESTS_DIR).filter((f) => f.endsWith('.test.ts')).map((f) => `src/__tests__/${f}`).sort();
+// Recursive, like the vitest include 'src/__tests__/**/*.test.ts': a test in a subfolder must be counted by HG4 too (CodeRabbit CLI run 1, minor).
+const hooksTestFiles = () => readdirSync(HOOKS_TESTS_DIR, { recursive: true }).map((f) => String(f).replaceAll('\\', '/')).filter((f) => f.endsWith('.test.ts')).map((f) => `src/__tests__/${f}`).sort();
 // The second pass names each file as src/__tests__/<name>.test (no '.ts': gate-coverage.mjs reads a '*.test.ts' word as a tracked repo path); the exclude flags are globs '**/<name>'.
 const serialNames = () => (PrePr.HOOKS_SERIAL_FILES ?? []).slice().sort();
 const excludedNames = (args) => args.flatMap((a, i) => (args[i - 1] === '--exclude' ? [a.replace(/^\*\*\//, '')] : [])).sort();

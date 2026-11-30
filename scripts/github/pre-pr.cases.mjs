@@ -144,7 +144,8 @@ test('S1: every node script and cwd named in the surface table exists', async ()
     for (const a of g.args.filter((x) => /^scripts\/[^*]*\.(mjs|sh)$/.test(x))) {
       assert.ok(existsSync(path.join(cwd, a)), `${g.id}: ${a} is missing`);
     }
-    if (g.args.some((x) => x.includes('*'))) {
+    // Only a node gate names a test glob here: the vitest gates use --exclude globs, and their file names are checked by pre-pr-gate-limits.test.mjs (HG3 to HG5).
+    if (g.cmd === 'node' && g.args.some((x) => x.includes('*'))) {
       // The folder is the part before the first wildcard segment, so `scripts/github/local-review/**/*.test.mjs` is checked in scripts/github/local-review.
       const glob = g.args.find((x) => x.includes('*'));
       const dir = path.join(cwd, glob.split('/').slice(0, glob.split('/').findIndex((seg) => seg.includes('*'))).join('/'));
