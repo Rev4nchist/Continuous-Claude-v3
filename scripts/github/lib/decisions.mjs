@@ -5,7 +5,8 @@
 // A DECISION is Dave's tap: the exact label of an open offer. A decision is bound to (step, key, head) and is used up once.
 // The AskUserQuestion hook calls decisionRecord. The engine, the mod and the gates call decisionRead and decisionUse.
 //
-// Steps: ship (commit and push), open-pr, review, land, paid-round. Key: the repo plus a PR number or a branch (decisionKey).
+// Steps: ship (commit and push), open-pr, review, land, paid-round, cli-skip, ready (mark an app PR ready: app-ask.mjs ready, lane app-pr-ready-land).
+// Key: the repo plus a PR number or a branch (decisionKey).
 // File: one JSON object { version, offers, decisions, misses }, each a map keyed by the triple. Writes run under file-lock.mjs and
 // replace the file by a rename. Reads take no lock and never throw: a missing or corrupt file reads as empty (fail closed: no decision).
 // Corrupt includes a section that is not a plain object (an array, a string, null): the whole store reads as empty and the next write repairs it.
@@ -24,7 +25,7 @@ import { withLock } from './file-lock.mjs';
 
 /** The env var that moves the store (tests). */
 export const DECISIONS_ENV = 'CCV3_DECISIONS_FILE';
-export const STEPS = Object.freeze(['ship', 'open-pr', 'review', 'land', 'paid-round', 'cli-skip']);
+export const STEPS = Object.freeze(['ship', 'open-pr', 'review', 'land', 'paid-round', 'cli-skip', 'ready']);
 /** Dave may be asked again this many times after a miss. Miss 1 and 2 re-ask; miss 3 stops (missBump returns 3). */
 export const MAX_REASKS = 2;
 const REPO = 'Rev4nchist/Continuous-Claude-v3';

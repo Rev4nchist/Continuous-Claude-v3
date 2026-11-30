@@ -8,7 +8,7 @@
 
 export const DECISIONS_MAX_BYTES = 1024 * 1024;
 /** decisions.mjs:27: the steps of an offer. Any other step name is counted as "other" so file text never leaves. */
-const STEPS = new Set(['ship', 'open-pr', 'review', 'land', 'paid-round', 'cli-skip']);
+const STEPS = new Set(['ship', 'open-pr', 'review', 'land', 'paid-round', 'cli-skip', 'ready']);
 
 export type DecisionsFailure = 'missing' | 'unreadable' | 'not-object' | 'bad-shape' | 'bad-version' | 'too-large';
 export type DecisionsView =

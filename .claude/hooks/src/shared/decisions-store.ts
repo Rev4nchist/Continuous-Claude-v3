@@ -9,7 +9,7 @@ import { readFileSync } from 'fs';
 // @ts-ignore TS7016: decisions.mjs has no declaration file.
 import * as store from '../../../../scripts/github/lib/decisions.mjs';
 
-export type Step = 'ship' | 'open-pr' | 'review' | 'land' | 'paid-round' | 'cli-skip';
+export type Step = 'ship' | 'open-pr' | 'review' | 'land' | 'paid-round' | 'cli-skip' | 'ready';
 export interface Triple { step: Step; key: string; head: string }
 export interface Offer extends Triple {
   nonce: string;
