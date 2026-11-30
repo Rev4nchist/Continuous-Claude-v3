@@ -2346,3 +2346,69 @@ describe('C1-12 (round 3) a flag-first gh call with a corrupt registry', () => {
     }
   });
 });
+
+/**
+ * Card repo-from-folder part B (seat rulings 2026-11-30, 17:4x CST). Each row names the source change that turns it red:
+ *   PB1 a ship-ask land tap ("Land now", "Land when READY") under owner/name#pr licenses a raw merge that names the tapped 40-hex head, in a covered folder
+ *       -> appMergeIn keeps accepting only "Merge now (no READY check)"
+ *   PB2 the PR-ready step in a covered folder needs a ready tap keyed owner/name#N; its deny names the full path of app-ask.mjs
+ *       -> no ready shape in decision-gate.ts (the step is never judged)
+ *   PB3 the ready tap is used once: the same command a second time is denied
+ *       -> allow without decisionUse
+ *   PB4 undo, another PR, another repo, an unreadable PR number, an uncovered folder and a CCv3 checkout keep their results
+ *       -> a ready rule that reads the whole text without the undo test, the PR number or the route
+ */
+describe('PB repo-from-folder part B: the app land key and the app ready tap', () => {
+  const READY = 'gh pr ready 7';
+  const readyX = (repo = 'acme/app-x', label = 'Mark ready for review', head = HEAD) => tap('ready', `${repo}#7`, head, label);
+  // Change that breaks it: appMergeIn tests isMergeNowLabel only.
+  it('PB1 a ship-ask "Land now" or "Land when READY" tap licenses a raw merge that names the tapped head, and nothing else', () => {
+    expect(denyOf(bash(MERGE))?.pattern).toBe('land');
+    tap('land', 'acme/app-x#7', HEAD, 'Land now (Recommended)');
+    expect(passes(bash(MERGE))).toBe(true);
+    expect(passes(bash(`gh api -X PUT repos/acme/app-x/pulls/7/merge -f sha=${HEAD}`))).toBe(true);
+    expect(denyOf(bash(`gh pr merge 7 --squash --match-head-commit ${HEAD2}`))?.pattern, 'a moved head').toBe('land');
+    expect(denyOf(bash('gh pr merge 7 --squash'))?.pattern, 'no head').toBe('merge-no-head');
+    expect(denyOf(bash(MERGE, '/work/app-y'))?.pattern, 'another repo').toBe('land');
+    rmSync(storeFile, { force: true });
+    tap('land', 'acme/app-x#7', HEAD, 'Land when READY');
+    expect(passes(bash(MERGE))).toBe(true);
+    rmSync(storeFile, { force: true });
+    tap('land', 'acme/app-x#7', HEAD, 'Keep open');
+    expect(denyOf(bash(MERGE))?.pattern, 'a label that does not land').toBe('land');
+  });
+  // Change that breaks it: decision-gate.ts has no ready shape, or its text names a relative or CCv3 script.
+  it('PB2 a ready in a covered folder is denied with no tap, and the deny names the full path of app-ask.mjs and the PR', () => {
+    const d = denyOf(bash(READY));
+    expect(d).toMatchObject({ pattern: 'ready', scope: 'other' });
+    expect(d!.reason).toContain("node '/home/tester/continuous-claude/scripts/github/app-ask.mjs' ready --pr 7");
+    expect(d!.reason).not.toMatch(/node scripts\/github\/ship-ask\.mjs/);
+    readyX();
+    expect(passes(bash(READY))).toBe(true);
+  });
+  it('PB2b a ready that names its own repo with -R is judged by that repo', () => {
+    readyX();
+    expect(passes(bash(`${READY} -R acme/app-x`))).toBe(true);
+  });
+  // Change that breaks it: the allow path never uses the tap up.
+  it('PB3 the ready tap is single use', () => {
+    readyX();
+    expect(passes(bash(READY))).toBe(true);
+    expect(denyOf(bash(READY))?.pattern).toBe('ready');
+  });
+  // Change that breaks it: the key keeps the case of the remote URL.
+  it('PB3b a mixed-case remote finds the lowercase ready tap', () => {
+    readyX('acme/mixed-case');
+    expect(passes(bash(READY, '/work/mixed'))).toBe(true);
+  });
+  it('PB4 undo, another PR, another repo, no PR number, an uncovered folder and a CCv3 checkout', () => {
+    expect(passes(bash(`${READY} --undo`)), 'back to draft needs no tap').toBe(true);
+    readyX();
+    expect(denyOf(bash('gh pr ready 8'))?.pattern, 'a tap for PR 7 does not cover PR 8').toBe('ready');
+    expect(denyOf(bash(READY, '/work/app-y'))?.pattern, 'a tap for repo X does not cover repo Y').toBe('ready');
+    expect(denyOf(bash(`${READY} -R other/lib`))?.pattern).toBe('repo-differs');
+    expect(denyOf(bash('gh pr ready'))?.pattern, 'no PR number').toBe('no-pr');
+    expect(passes(bash(READY, '/work/stray')), 'an uncovered folder is not judged here').toBe(true);
+    expect(passes(bash(READY, '/work/cc')), 'the CCv3 checkout is judged by pre-pr-gate, not here').toBe(true);
+  });
+});
