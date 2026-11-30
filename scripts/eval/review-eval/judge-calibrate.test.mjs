@@ -223,19 +223,19 @@ test('JC12 the default run is a dry run: runJudge is called 0 times, nothing is 
   assert.match(h.outText, /dry run: nothing written, no model called/);
 });
 
-test('JC13 the dry run prints the Cursor-run count (35 missing real labels -> 4 batches of 10) and the judge slot line (breaks if the arithmetic or the text changes)', async () => {
+test('JC13 the dry run prints the Cursor-run count (20 missing grok labels -> 2 batches of 10; opus labels are not a Cursor run) and the judge slot line (breaks if the arithmetic or the text changes, or if opus counts as a Cursor run)', async () => {
   const real = (family, n) => Array.from({ length: n }, (_, i) => input(`${family}-${i}`, { family, slice: 'real' }));
-  const rows = [...real('opus', 25), ...real('grok-4.7', 60), ...real('composer-2.5', 60), input('s1', { slice: 'seeded' })]; // a seeded row is not a real label
+  const rows = [...real('opus', 25), ...real('grok-4.7', 40), ...real('composer-2.5', 60), input('s1', { slice: 'seeded' })]; // a seeded row is not a real label
   const verdicts = [{ id: 'opus-0', verdict: 'real', judgeVersion: 'jv1', servedModel: OPUS, effort: 'high' }];
   const ledger = [ledgerRow('a'), ledgerRow('b'), ledgerRow('c', { purpose: 'other' }), ledgerRow('d', { ts: '2026-12-01T12:00:00Z' })];
   const h = harness({ rows, verdicts, ledger });
   const code = await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl'], h.deps);
   assert.equal(code, 0);
-  assert.match(h.outText, /^Cursor runs needed: 4 \(cap 25\)$/m);
-  assert.match(h.outText, /^judge calls needed: 145, slot today: used 2 of 6 \(ledger count of purpose eval-judge for today\)$/m);
+  assert.match(h.outText, /^Cursor runs needed: 2 \(cap 25\)$/m);
+  assert.match(h.outText, /^judge calls needed: 125, slot today: used 2 of 6 \(ledger count of purpose eval-judge for today\)$/m);
   const empty = harness({ rows: [input('x1')] });
   await main(['--rows', 'rows.jsonl'], empty.deps);
-  assert.match(empty.outText, /^Cursor runs needed: 18 \(cap 25\)$/m); // 0 labels in 3 families: 6 batches each
+  assert.match(empty.outText, /^Cursor runs needed: 12 \(cap 25\)$/m); // 0 labels: 6 batches each for grok and composer; opus is no Cursor run
 });
 
 test('JC14 --run without JUDGE_CALIBRATE_RUN_OK=1 exits 2 and calls nothing (breaks if the env check is dropped)', async () => {
@@ -513,4 +513,45 @@ test('JC31 the shared headless cap stops the run with exit 3, writes no row for 
   assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], first.deps), 3);
   assert.match(first.outText, /judge calls made: 0\b/);
   assert.equal(first.appended.length, 0);
+});
+
+test('JC32 a second run that logs judge calls during this run counts: the day count is read again under the lock before each later call (breaks if the count is read once at the start)', async () => {
+  const ledger = [];
+  const h = harness({ rows: ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'].map((id) => input(id)), ledger, env: RUN_ENV });
+  h.runJudge = async (p) => {
+    h.calls.push(p);
+    if (h.calls.length === 1) for (const id of ['x1', 'x2', 'x3', 'x4', 'x5']) ledger.push(ledgerRow(id)); // another process logs five calls now
+    return OK_RES();
+  };
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], h.deps), 3);
+  assert.equal(h.calls.length, 2); // 5 foreign + this run's own 1 = 6 after call 1 would pass 6 on a 3rd call: call 2 is the 6th, call 3 is refused
+  assert.equal(h.appended.length, 2);
+  assert.match(h.outText, /stopped: cap/);
+  assert.equal(h.events.filter((e) => e === 'lock-enter').length, 3); // the start count, then one re-read before call 2 and one before call 3; none before call 1
+});
+
+test('JC34 only rows of the gate rubric are judged; rows of other rubrics stay unjudged and the dry report counts them by rubric (breaks if pendingRows takes any rubric)', async () => {
+  const rows = [input('g1'), input('g2'), input('m1', { rubric: 'missed-bug' }), input('m2', { rubric: 'missed-bug' }), input('s1', { rubric: 'severity' })];
+  const dry = harness({ rows });
+  assert.equal(await main(['--rows', 'rows.jsonl'], dry.deps), 0);
+  assert.match(dry.outText, /^judge calls needed: 2, slot today/m);
+  assert.match(dry.outText, /^rows left unjudged, rubric is not false-positive: 3 \(missed-bug 2, severity 1\)$/m);
+  const clean = harness({ rows: [input('g1')] });
+  await main(['--rows', 'rows.jsonl'], clean.deps);
+  assert.doesNotMatch(clean.outText, /left unjudged/);
+  const run = harness({ rows, env: RUN_ENV });
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], run.deps), 0);
+  assert.equal(run.calls.length, 2);
+  assert.equal(run.appended.length, 2);
+});
+
+test('JC33 a busy ledger lock at a later count stops the run with exit 2 and keeps the rows it wrote (breaks if a busy re-read is read as a number or ignored)', async () => {
+  const h = harness({ rows: ['f1', 'f2', 'f3'].map((id) => input(id)), env: RUN_ENV });
+  const open = h.deps.withLock;
+  let n = 0;
+  h.deps.withLock = (f, fn) => { n += 1; return n === 1 ? open(f, fn) : { ok: false, reason: 'lock' }; };
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], h.deps), 2);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.appended.length, 1);
+  assert.match(h.outText, /stopped: lock/);
 });

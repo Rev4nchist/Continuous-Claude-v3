@@ -246,19 +246,29 @@ function validateRows(rows) {
 }
 
 // ---------- plan numbers ----------
-/** Extra Cursor labelling runs to bring the real slice to MIN_LABELS labels in each of the three families (batches of BATCH_SIZE). */
+/** Extra Cursor labelling runs to bring the real slice to MIN_LABELS labels in each Cursor family (batches of BATCH_SIZE). Opus labels through the headless judge: it is no Cursor run (label-two-family.mjs). */
 export function cursorRunsNeeded(rows) {
-  return FAMILIES.reduce((sum, family) => {
+  return FAMILIES.filter((family) => family !== 'opus').reduce((sum, family) => {
     const have = rows.filter((r) => r.slice === 'real' && r.family === family).length;
     return sum + Math.ceil(Math.max(0, MIN_LABELS - have) / BATCH_SIZE);
   }, 0);
 }
 
-/** Rows to judge: no verdict row, or a last verdict row that is not a verdict or whose served model is not Opus 5.5. */
+/**
+ * Rows to judge: rows of the gate rubric with no verdict row, or a last verdict row that is not a verdict or whose served model is not Opus 5.5.
+ * The judge prompt asks one question (is the engine finding a real defect), which is the false-positive question only: a row of another rubric stays unjudged.
+ */
 const pendingRows = (rows, verdictRows) => {
   const byId = latestById(verdictRows);
   const done = (v) => v && v.verdict !== null && v.verdict !== undefined && servedMatches('opus', servedOf(v));
-  return rows.filter((r) => !done(byId.get(String(r.id))));
+  return rows.filter((r) => r.rubric === GATE_RUBRIC && !done(byId.get(String(r.id))));
+};
+
+/** "missed-bug 2, severity 1" for the rows of other rubrics, or '' when there are none. */
+const unjudgedByRubric = (rows) => {
+  const by = new Map();
+  for (const r of rows) if (r.rubric !== GATE_RUBRIC) by.set(r.rubric, (by.get(r.rubric) ?? 0) + 1);
+  return [...by].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, n]) => `${k} ${n}`).join(', ');
 };
 
 /** The eval-judge start rows of the Chicago day of ms. Other purposes and other days do not count. */
@@ -310,7 +320,9 @@ function checkPaths(a, root, defaultOut) {
 }
 
 function dryReport(rows, verdictRows, used, skipped) {
+  const other = rows.filter((r) => r.rubric !== GATE_RUBRIC).length;
   return [
+    ...(other > 0 ? [`rows left unjudged, rubric is not ${GATE_RUBRIC}: ${other} (${unjudgedByRubric(rows)})`] : []),
     `rows: ${rows.length}`,
     ...(skipped > 0 ? [`verdict lines skipped: ${skipped}`] : []),
     `Cursor runs needed: ${cursorRunsNeeded(rows)} (cap ${LABEL_CAP})`,
@@ -324,10 +336,15 @@ function dryReport(rows, verdictRows, used, skipped) {
  * It stops before the call that would pass JUDGE_CALLS_PER_DAY. A call that the shared headless cap refused ran nothing: it is not counted
  * and writes no row. Each answer is appended to the verdict file at once. Returns { made, stopped: 'cap' | null }.
  */
-async function judgeRows({ pending, used, runJudge, append, verdictFile, verdictRows, now }) {
+async function judgeRows({ pending, used, runJudge, append, verdictFile, verdictRows, now, recount }) {
   let count = used;
   let made = 0;
   for (const row of pending) {
+    if (made > 0) { // a second run may have logged calls since: read the day count again under the lock; our own tally never goes down
+      const fresh = recount();
+      if (typeof fresh !== 'number') return { made, stopped: 'lock' };
+      count = Math.max(count, fresh);
+    }
     if (count + 1 > JUDGE_CALLS_PER_DAY) return { made, stopped: 'cap' };
     let served = null;
     const wrapped = async (prompt) => { const res = await runJudge(prompt); served = servedOf(res); return res; };
@@ -377,11 +394,12 @@ export async function main(argv, deps = {}) {
   const countToday = () => judgeCallsToday(readEntries(), now());
   if (!a.run) { out(`${dryReport(rows, verdictRows, countToday(), verdicts.skipped).join('\n')}\n`); return 0; }
 
-  const used = (deps.withLock ?? defaultLock)(ledgerFile, countToday); // the count is taken under the ledger lock, as reserveHeadless does
+  const recount = () => (deps.withLock ?? defaultLock)(ledgerFile, countToday); // the count is taken under the ledger lock, as reserveHeadless does
+  const used = recount();
   if (typeof used !== 'number') { err('refused: the ledger lock is busy, try again\n'); return 2; }
   const run = await judgeRows({
     pending: pendingRows(rows, verdictRows), used, runJudge: deps.runJudge ?? realRunJudge, append: deps.append ?? appendText,
-    verdictFile: a.verdicts, verdictRows, now,
+    verdictFile: a.verdicts, verdictRows, now, recount,
   });
   const joined = joinVerdicts(rows, verdictRows);
   const report = { generatedAt: new Date(now()).toISOString(), ...calibrate(joined.rows, { faults: joined.faults }) };
@@ -389,7 +407,7 @@ export async function main(argv, deps = {}) {
   const lines = [`judge calls made: ${run.made}`, `faults: ${joined.faults.length}`, `stopped: ${run.stopped ?? 'no'}`, `report: ${checked.out}`];
   if (verdicts.skipped > 0) lines.push(`verdict lines skipped: ${verdicts.skipped}`);
   out(`${lines.join('\n')}\n`);
-  return run.stopped === 'cap' ? 3 : 0;
+  return run.stopped === 'cap' ? 3 : run.stopped === 'lock' ? 2 : 0;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).then((c) => { process.exitCode = c; });
