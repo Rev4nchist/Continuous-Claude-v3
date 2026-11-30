@@ -16,8 +16,8 @@
       "docs/memory-architecture.md"
     ],
     "stats": {
-      "hookRegistrations": 85,
-      "hookFiles": 69,
+      "hookRegistrations": 86,
+      "hookFiles": 70,
       "hookEvents": 9,
       "hookUnparsed": 0,
       "skills": 88,
@@ -272,8 +272,8 @@
         "y": 150
       },
       "stats": {
-        "registrations": 85,
-        "files": 69,
+        "registrations": 86,
+        "files": 70,
         "events": 9,
         "unparsed": 0
       },
@@ -1944,6 +1944,11 @@
           "event": "SessionEnd",
           "matcher": "",
           "file": "coordination-release.mjs"
+        },
+        {
+          "event": "SessionEnd",
+          "matcher": "",
+          "file": "session-end-breakpoint.mjs"
         },
         {
           "event": "SessionEnd",

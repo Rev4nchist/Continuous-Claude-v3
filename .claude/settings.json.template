@@ -584,6 +584,14 @@
           {
             "type": "command",
             "command": "node",
+            "timeout": 10,
+            "args": [
+              "{{CLAUDE_HOME}}/hooks/dist/session-end-breakpoint.mjs"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "node",
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/coordination-release.mjs"
             ],
