@@ -2700,7 +2700,8 @@ test('P8: runPrePr reads the cap from the config, stamps cli-cap, and the built 
   assert.equal(crCalls.length, 0);
   assert.equal(JSON.parse(readFileSync(path.join(repo.dir, STAMP_REL), 'utf8')).cr_skip_reason, 'cli-cap');
   assert.equal(hookVerdict(repo.dir).allow, true);
-  assert.notEqual(cliCapOf(CONFIG), null, 'the shipped config sets a cap');
+  // The shipped config sets no cap since 2026-11-30 (Dave, card cli-cap-remove): cap-override.test.mjs R8 holds that. This row passes its own cap above.
+  assert.equal(typeof cliCapOf(config), 'number', 'the cap of the config of this row is read');
 });
 
 // ---------- cost estimate before a run (Dave, 2026-11-06) ----------
