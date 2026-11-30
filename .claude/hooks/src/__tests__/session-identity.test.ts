@@ -151,6 +151,18 @@ describe('previous session', () => {
     expect(resolvePrevious('clear', C, undefined, 'C:/r', now, 'trex')).toBe(A);
   });
 
+  it('I13: requireName takes only a clear with the same non-empty name; the lane adopt keeps its lone-candidate rule', () => {
+    writeIdentity(A, { name: null });
+    ended(A, 10000, 'C:/r');
+    expect(previousFromClear(C, 'C:/r', now, 'trex')).toBe(A);
+    expect(previousFromClear(C, 'C:/r', now, 'trex', true)).toBeNull();
+    expect(previousFromClear(C, 'C:/r', now, null, true)).toBeNull();
+    writeIdentity(A, { name: 'other' });
+    expect(previousFromClear(C, 'C:/r', now, 'trex', true)).toBeNull();
+    writeIdentity(A, { name: 'Trex' });
+    expect(previousFromClear(C, 'C:/r', now, ' trex ', true)).toBe(A);
+  });
+
   it('I8: resume never names the current session as the previous one', () => {
     const f = join(dir, 't.jsonl');
     writeFileSync(f, jsonl([{ sessionId: C }]));
