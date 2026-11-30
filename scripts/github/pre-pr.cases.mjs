@@ -4849,13 +4849,15 @@ test('PH2: an onPhase that throws (a lock file busy) changes no result: the revi
   assert.ok(lines.some((l) => /could not set the run lock phase \(EBUSY/.test(l)), lines.join('\n'));
 });
 
-test('F23: an error exit (exit 3) stops the live review child: the exit handler calls killActiveCr', { timeout: 120_000 }, async () => {
+// slowMs > 0: the fake cr and its grandchild create each pid file EMPTY and write the pid text slowMs later (a slow disk or a loaded machine).
+async function runF23(slowMs) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'prepr-f23-'));
   const pidFile = path.join(dir, 'cr.pid');
   const sleeper = path.join(dir, 'fake-cr.mjs');
   // The grandchild breaks away from the job object of Windows (detached): only a real tree kill reaches it, as in pre-pr-signal.test.mjs.
   writeFileSync(sleeper, `import { spawn } from 'node:child_process'; import { writeFileSync } from 'node:fs';
-spawn(process.execPath, ['-e', 'require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => process.exit(0), 60000); setInterval(() => {}, 1000)', ${JSON.stringify(`${pidFile}.gc`)}], { stdio: 'ignore', detached: process.platform === 'win32' }).unref();
+spawn(process.execPath, ['-e', 'const fs = require("fs"), f = process.argv[1], put = () => fs.writeFileSync(f, String(process.pid)); if (${slowMs}) { fs.writeFileSync(f, ""); setTimeout(put, ${slowMs}); } else put(); setTimeout(() => process.exit(0), 60000); setInterval(() => {}, 1000)', ${JSON.stringify(`${pidFile}.gc`)}], { stdio: 'ignore', detached: process.platform === 'win32' }).unref();
+if (${slowMs}) { writeFileSync(${JSON.stringify(pidFile)}, ''); await new Promise((r) => setTimeout(r, ${slowMs})); }
 writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => process.exit(0), 60000); setInterval(() => {}, 1000);`);
   const script = path.join(dir, 'child.mjs');
   writeFileSync(script, `import { existsSync } from 'node:fs';
@@ -4879,7 +4881,13 @@ process.exit(3);
     await sleep(300);
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* a process still holds a file: the temp folder is cleaned by the system */ }
   }
-});
+}
+
+test('F23: an error exit (exit 3) stops the live review child: the exit handler calls killActiveCr', { timeout: 120_000 }, () => runF23(0));
+
+// F23S: the same check when each pid file is created empty and filled 1500 ms later. Break: the child waits for the files to exist (existsSync)
+// and not for a pid number in them: it exits 3 at once, both pids read 0 and "the fake cr and its grandchild started" fails (the CI flake of 2026-11-29).
+test('F23S: the same check with a slow pid write: the child waits for the pid text, not only the pid file', { timeout: 120_000 }, () => runF23(1500));
 
 // ---------- seat finding 14:30 CST: no test run of the check script may reach the live run-lock store ----------
 // How it fails: RL-ISO a test file that starts scripts/github/pre-pr.mjs as a process sets no RUN_LOCK_DIR, so the child writes lock files and
