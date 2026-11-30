@@ -73,6 +73,11 @@ test.describe('parseDecisionsStore: valid stores', () => {
     expect(parseDecisionsStore(json(store))).toEqual({ ok: true, offers: 3, decisions: 1, openByStep: { land: 2, 'open-pr': 1 } });
   });
 
+  test('D6c an open offer of the step ready is counted under ready, not "other" (lane app-pr-ready-land: decisions.mjs STEPS has ready)', () => {
+    const store = { ...EMPTY, offers: { 'ready\nacme/app#7\nh': offer('ready', 'acme/app#7'), 'land\nr#1\nh': offer('land', 'r#1') } };
+    expect(parseDecisionsStore(json(store))).toEqual({ ok: true, offers: 2, decisions: 0, openByStep: { ready: 1, land: 1 } });
+  });
+
   test('D6b extra top-level fields are allowed; an offer with no string step is counted under "other"', () => {
     const store = { ...EMPTY, futureField: 1, offers: { x: { nonce: 'n' } } };
     expect(parseDecisionsStore(json(store))).toEqual({ ok: true, offers: 1, decisions: 0, openByStep: { other: 1 } });

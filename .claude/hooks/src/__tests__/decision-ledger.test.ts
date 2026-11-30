@@ -196,6 +196,38 @@ describe('decision-ledger', () => {
     expect(contextOf(out)).toMatch(/does not match/);
   });
 
+  // Lane app-pr-ready-land (seat ruling 2026-11-30): the step `ready` is the tap for marking an app PR ready (app-ask.mjs ready).
+  // Change that breaks it: drop `ready` from STEPS (decisions.mjs, the bundled copy of this hook): offerWrite refuses the offer, the tap records nothing.
+  const readySpec = (pr: number) => ({
+    header: 'App ready',
+    question: `Mark PR #${pr} "fix: x" ready for review in acme/app?\nState: PR #${pr} is an open draft, head aaaaaaa.`,
+    options: [{ label: 'Mark ready for review', description: 'Marks this head ready.' }, { label: 'Not now', description: 'Nothing runs.' }],
+  });
+  const readyTriple = (pr: number) => ({ step: 'ready' as const, key: `acme/app#${pr}`, head: HEAD });
+
+  it('LR1 a tap on a ready offer records, bound to step ready, the lower case repo#PR key and the head', () => {
+    offer('ready', 'acme/app#7', readySpec(7) as unknown as ReturnType<typeof landSpec>);
+    const out = handle(payload(readySpec(7) as unknown as ReturnType<typeof landSpec>, 'Mark ready for review'));
+    expect(decisionRead(readyTriple(7))?.label).toBe('Mark ready for review');
+    expect(decisionRead({ ...readyTriple(7), step: 'land' })).toBeNull();
+    expect(contextOf(out)).toContain('Recorded');
+  });
+
+  it('LR2 a ready offer is hook-owned, not engine-owned: a free answer bumps the count and says to ask again with AskUserQuestion; the stop text keeps the PR a draft', () => {
+    offer('ready', 'acme/app#7', readySpec(7) as unknown as ReturnType<typeof landSpec>);
+    const spec = readySpec(7) as unknown as ReturnType<typeof landSpec>;
+    const first = contextOf(handle(payload(spec, 'sure')));
+    expect(first).toMatch(/1 of 2/);
+    expect(first).toContain('AskUserQuestion');
+    expect(first).not.toContain('pr_checkpoint');
+    expect(missCount(readyTriple(7))).toBe(1);
+    handle(payload(spec, 'yes'));
+    const stop = contextOf(handle(payload(spec, 'do it')));
+    expect(stop).toMatch(/^Stop\./m);
+    expect(stop).toContain('The PR stays a draft.');
+    expect(decisionRead(readyTriple(7))).toBeNull();
+  });
+
   it('parseAnswers reads the object form and ignores junk', () => {
     expect(parseAnswers({ answers: { q: 'a' } }, [])).toEqual({ q: 'a' });
     expect(parseAnswers(null, [])).toEqual({});
