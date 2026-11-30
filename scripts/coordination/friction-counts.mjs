@@ -107,7 +107,8 @@ export function runCounts(rows, now, days, live = new Set()) {
   for (const r of rows) {
     if (!inWindow(r.ts, now, days)) continue;
     const key = `${r.kind}:${r.pid}`;
-    open.set(key, (open.get(key) || 0) + (r.event === 'start' ? 1 : -1));
+    const was = open.get(key) || 0;
+    open.set(key, r.event === 'start' ? was + 1 : Math.max(0, was - 1)); // an end whose start is before the window must not cancel a later start
     const side = r.kind === 'hook-build' ? out.hook : out;
     if (r.event === 'start') { side.starts += 1; continue; }
     side.ends += 1;
@@ -189,12 +190,12 @@ function collided(line, fields, ids) {
 }
 
 /** The `${kind}:${pid}` of each lock file beside the runs log (run-lock.mjs names it <kind>-<pid>-<start>.lock). A folder that cannot be read has none. */
-function liveLocks(runsFile) {
+function liveLocks(runsFile, now) {
   const live = new Set();
   try {
     for (const f of fs.readdirSync(path.dirname(runsFile))) {
-      const m = /^(pre-pr|hook-build)-(\d+)-\d+\.lock$/.exec(f);
-      if (m) live.add(`${m[1]}:${Number(m[2])}`);
+      const m = /^(pre-pr|hook-build)-(\d+)-(\d+)\.lock$/.exec(f);
+      if (m && Number(m[3]) <= now) live.add(`${m[1]}:${Number(m[2])}`); // a lock that started after the --now time was not a live run then
     }
   } catch { /* no folder, no live runs */ }
   return live;
@@ -211,8 +212,8 @@ function build(a, root, err) {
   const skipped = (d ? d.skipped : 0) + (r ? r.skipped : 0);
   if (skipped) err.push(`friction-counts: skipped ${skipped} rows (not JSON or not the expected shape)`);
   const taps = d ? tapCounts(d.rows, now, a.days) : null;
-  const runs = r ? runCounts(r.rows, now, a.days, liveLocks(a.runs || path.join(home, '.claude', 'state', 'run-locks', 'runs.jsonl'))) : null;
-  const any = (taps && taps.some(([, , all]) => all > 0)) || (runs && (runs.starts > 0 || runs.ends > 0));
+  const runs = r ? runCounts(r.rows, now, a.days, liveLocks(a.runs || path.join(home, '.claude', 'state', 'run-locks', 'runs.jsonl'), now)) : null;
+  const any = (taps && taps.some(([, , all]) => all > 0)) || (runs && (runs.starts > 0 || runs.ends > 0 || runs.hook.starts > 0 || runs.hook.ends > 0));
   if (!any) { err.push(`friction-counts: no row in the log for the last ${a.days} days`); return { code: 2 }; }
   return { code: 0, ...buildLine(taps, runs, a.days) };
 }
