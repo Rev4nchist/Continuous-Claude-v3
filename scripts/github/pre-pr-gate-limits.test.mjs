@@ -19,6 +19,7 @@ import { mkdtempSync, writeFileSync, readdirSync, readFileSync, existsSync, rmSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import * as PrePr from './pre-pr.mjs';
 import { SURFACES, runGate } from './pre-pr.mjs';
 
@@ -90,4 +91,79 @@ test('GL7: the per-file limit stops a slow file and names it', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Card prepr-hooks-git-heavy. On 2026-11-30 the hooks-vitest gate failed for every hook PR on this Windows machine: ten git-heavy hook test
+// files ran side by side with the rest, a row needed 45 to 70 s under load against a 30 s test limit, and the flake ledger fails the run on
+// the second retry row in 7 days. Measured (.claudedocs/e2e-prepr-hooks-git-heavy/): the ten files run alone and one after another take
+// 430 s with no test over 7 s; the other 257 files take 190 s. flake-ledger.test.ts (it starts real vitest runs, 15 s alone) took 29.0 s beside
+// the others, so it joins the list: eleven files. So pre-pr runs two passes of the same vitest args: the main pass without the eleven files,
+// then the eleven files with --no-file-parallelism. CI keeps its one run. Ways the card can fail:
+//   HG1 the main pass still runs a listed file;  HG2 no second pass, or it runs in parallel or with other args;  HG3 a listed name is gone;
+//   HG4 the two passes together miss a test file or run one twice;  HG5 the flags do not select the files they claim (a real vitest list);
+//   HG6 the CI step changes (the premise: CI runs one plain run).
+const HOOKS_TESTS_DIR = path.join(ROOT, '.claude/hooks/src/__tests__');
+const hooksTestFiles = () => readdirSync(HOOKS_TESTS_DIR).filter((f) => f.endsWith('.test.ts')).map((f) => `src/__tests__/${f}`).sort();
+const excludedBy = (args) => args.flatMap((a, i) => (args[i - 1] === '--exclude' ? [a] : []));
+const sharedArgs = (args) => args.filter((a) => a.startsWith('--retry=') || a.startsWith('--testTimeout=') || a.startsWith('--reporter=') || a === '--includeTaskLocation');
+const vitestMjs = () => path.join(path.dirname(createRequire(path.join(ROOT, '.claude/hooks/package.json')).resolve('vitest/package.json')), 'vitest.mjs');
+
+test('HG1: the main hooks-vitest pass excludes the eleven serial files and keeps its retry, time limit and reporters', () => {
+  const g = gateById('hooks-vitest');
+  const names = (PrePr.HOOKS_SERIAL_FILES ?? []).map((n) => `src/__tests__/${n}`).sort();
+  assert.equal(names.length, 11, `HOOKS_SERIAL_FILES lists ${names.length} files`);
+  assert.deepEqual(excludedBy(g.args).sort(), names, `exclude flags in: ${g.args.join(' ')}`);
+  for (const a of ['--retry=2', '--testTimeout=30000', '--includeTaskLocation']) assert.ok(g.args.includes(a), `${a} is gone: ${g.args.join(' ')}`);
+  assert.ok(g.args.includes('--reporter=./test-support/flake-ledger-reporter.mjs'), 'the flake ledger reporter is gone');
+  assert.ok(!g.args.includes('--no-file-parallelism'), 'the main pass stays parallel');
+});
+
+test('HG2: a second pass hooks-vitest-git runs the eleven files one after another with the same retry, time limit and reporters', () => {
+  const main = gateById('hooks-vitest');
+  const g = gateById('hooks-vitest-git');
+  assert.ok(g, 'no gate hooks-vitest-git');
+  assert.deepEqual([g.cmd, g.cwd], ['npx', '.claude/hooks']);
+  assert.deepEqual(g.args.slice(0, 2), ['vitest', 'run']);
+  assert.ok(g.args.includes('--no-file-parallelism'), `the second pass must be serial: ${g.args.join(' ')}`);
+  assert.deepEqual(sharedArgs(g.args).sort(), sharedArgs(main.args).sort(), 'the passes must share retry, test limit and reporters');
+  assert.ok(g.args.every((a) => a !== '--exclude'), 'the second pass excludes nothing');
+  assert.ok(g.timeoutMs <= 20 * MIN && main.timeoutMs + g.timeoutMs <= 40 * MIN, `limits ${main.timeoutMs} + ${g.timeoutMs}`);
+  assert.ok(Boolean(g.alsoLine), 'the FLAKE LEDGER lines must reach the detail of this pass too');
+});
+
+test('HG3: every listed file exists (a rename must not leave a dead name that vitest skips without a word)', () => {
+  assert.ok((PrePr.HOOKS_SERIAL_FILES ?? []).length > 0, 'HOOKS_SERIAL_FILES is missing');
+  for (const n of PrePr.HOOKS_SERIAL_FILES ?? []) assert.ok(existsSync(path.join(HOOKS_TESTS_DIR, n)), `${n} is not in .claude/hooks/src/__tests__`);
+});
+
+test('HG4: the two passes together run every hooks test file exactly once', () => {
+  const all = hooksTestFiles();
+  const main = new Set(all.filter((f) => !excludedBy(gateById('hooks-vitest').args).includes(f)));
+  const git = (gateById('hooks-vitest-git')?.args ?? []).filter((a) => a.endsWith('.test.ts'));
+  assert.ok(git.length > 0, 'the second pass names no file');
+  assert.equal(git.filter((f) => main.has(f)).length, 0, 'a file runs in both passes');
+  assert.deepEqual([...main, ...git].sort(), all);
+});
+
+test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the eleven files, the second pass runs only them', () => {
+  const hooks = path.join(ROOT, '.claude/hooks');
+  const list = (args) => {
+    const r = spawnSync('node', [vitestMjs(), 'list', '--filesOnly', ...args.filter((a) => a === '--exclude' || !a.startsWith('--') || a.endsWith('.test.ts'))], { cwd: hooks, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.split(/\r?\n/).map((l) => l.trim().replaceAll('\\', '/')).filter((l) => l.endsWith('.test.ts')).sort();
+  };
+  const all = hooksTestFiles();
+  const mainFiles = list(gateById('hooks-vitest').args.slice(2));
+  const gitFiles = list((gateById('hooks-vitest-git')?.args ?? ['x']).slice(2));
+  const listed = (PrePr.HOOKS_SERIAL_FILES ?? []).map((n) => `src/__tests__/${n}`).sort();
+  assert.deepEqual(gitFiles, listed, 'the second pass must run exactly the listed files');
+  assert.deepEqual(mainFiles, all.filter((f) => !listed.includes(f)));
+});
+
+test('HG6: CI still runs one plain vitest run (no exclude, no second pass): the card changes pre-pr only', () => {
+  const yml = readFileSync(path.join(ROOT, '.github/workflows/ccv3-checks.yml'), 'utf8');
+  const line = yml.split('\n').find((l) => l.includes('vitest run'));
+  assert.ok(line, 'the CI step is gone');
+  assert.ok(!line.includes('--exclude') && !line.includes('--no-file-parallelism'), line);
+  assert.equal(yml.split('\n').filter((l) => l.includes('vitest run')).length, 1, 'CI must have one vitest run');
 });
