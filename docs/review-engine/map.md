@@ -965,8 +965,8 @@ Why: Finding 25: the 11-05 lane had 10 files and 8 dependencies.
 - Related: re-label-two-family, re-retire-prepr-cli, re-shadow-retro
 - Owns: `scripts/eval/review-eval/judge-calibrate.mjs` (new), `scripts/eval/review-eval/judge-calibrate.test.mjs` (new)
 - Do not touch: `scripts/eval/review-eval/judge.mjs`, `scripts/eval/review-eval/labels.mjs`
-- Cost: about 40 sonnet calls via claude -p, 6 a day; the Claude-cell judge (2x2 only) is in the P4 scope
-- Needs Dave: no
+- Cost: about 40 judge calls through `runJudge` (Opus 5.5, effort high, `scripts/lib/headless.mjs`), 6 a day; the Claude-cell judge (2x2 only) is in the P4 scope. Labelling more real findings needs Cursor runs: the dry run prints the count.
+- Needs Dave: yes. His tap on the Cursor run count and on the first judge batch. No judge batch and no Cursor run before it. The 20 runs kept for the gate stay untouched.
 
 Scope:
 - Compute per-rubric TPR and TNR on 60 or more labels, for the judges of both reviewer families.
