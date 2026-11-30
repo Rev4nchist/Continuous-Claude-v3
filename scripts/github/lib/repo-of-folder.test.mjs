@@ -5,11 +5,12 @@
 //   two remotes with no push target are guessed instead of stopped                                    -> RF3
 //   a folder with no remote, or no git, gets the CCv3 default instead of a loud stop naming --repo    -> RF4, RF5
 //   a remote that is not on github.com is read as an owner/name                                       -> RF6
+//   a link to the CCv3 clone is read as another folder (the paths differ as text)                      -> RF11
 // Every folder is a scratch git folder in the temp dir. No network: a remote is only a URL in the config.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -77,4 +78,12 @@ test('RF6 a remote that is not on github.com is no owner/name: a loud stop (brea
   const ccv3 = repoWith('rf-ccv3');
   const app = repoWith('rf-gitlab', { origin: 'https://gitlab.com/acme/app.git' });
   assert.throws(() => repoOfFolder(app, { ccv3Root: ccv3, defaultRepo: DEFAULT }), /--repo/);
+});
+
+test('RF11 a link to the CCv3 clone keeps the CCv3 default (breaks if the git common dirs are compared as text, not as files)', async () => {
+  const { repoOfFolder } = await load();
+  const ccv3 = repoWith('rf-ccv3', { origin: 'https://github.com/someone/else.git' });
+  const link = path.join(temp('rf-link-parent'), 'link');
+  symlinkSync(ccv3, link, 'junction');
+  assert.equal(repoOfFolder(link, { ccv3Root: ccv3, defaultRepo: DEFAULT }), DEFAULT);
 });

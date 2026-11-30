@@ -12,11 +12,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 const HERE = import.meta.dirname;
 const SHIP_ASK = path.join(HERE, 'ship-ask.mjs');
-const ROUTER = path.join(HERE, 'review-router.mjs');
 const HEAD = 'a'.repeat(40);
 
 const temp = (name) => mkdtempSync(path.join(os.tmpdir(), `${name}-`));
@@ -35,15 +33,16 @@ const appFolder = (remoteUrl) => {
 };
 
 /** Runs `ship-ask land` in `cwd` with a fake review-status that records its arguments. */
-function land(cwd) {
+function land(cwd, extra = []) {
   const scratch = temp('rff-land');
   const record = path.join(scratch, 'argv.json');
   const fake = path.join(scratch, 'fake-status.mjs');
   const body = { pr: 7, head: HEAD, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [] };
   writeFileSync(fake, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(record)}, JSON.stringify(process.argv.slice(2))); process.stdout.write(${JSON.stringify(JSON.stringify(body))});`);
   const env = { ...process.env, SHIP_ASK_TEST: '1', SHIP_ASK_STATUS_SCRIPT: fake, CCV3_DECISIONS_FILE: path.join(scratch, 'decisions.json') };
-  const r = spawnSync(process.execPath, [SHIP_ASK, 'land', '--pr', '7', '--json'], { cwd, encoding: 'utf8', env });
-  return { ...r, argv: existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')) : null };
+  const r = spawnSync(process.execPath, [SHIP_ASK, 'land', '--pr', '7', ...extra, '--json'], { cwd, encoding: 'utf8', env });
+  const store = path.join(scratch, 'decisions.json');
+  return { ...r, argv: existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')) : null, store: existsSync(store) ? readFileSync(store, 'utf8') : '' };
 }
 
 test('RF7 ship-ask land in an app folder asks review-status about the repo of the folder (breaks if the CCv3 default is passed)', () => {
@@ -62,18 +61,21 @@ test('RF8 ship-ask land in a folder with no git or no remote stops loudly, names
   }
 });
 
-test('RF9 review-router reads the repo in this order: --repo, GITHUB_REPOSITORY, the folder (breaks if the order changes or the folder is skipped)', async () => {
-  const { repoFromArgs } = await import(pathToFileURL(ROUTER).href);
-  assert.equal(typeof repoFromArgs, 'function', 'review-router.mjs exports repoFromArgs(args, env, cwd)');
-  const app = appFolder('https://github.com/acme/app-one.git');
-  assert.equal(repoFromArgs(['7', '--repo', 'x/named'], { GITHUB_REPOSITORY: 'y/env' }, app), 'x/named');
-  assert.equal(repoFromArgs(['7'], { GITHUB_REPOSITORY: 'y/env' }, app), 'y/env');
-  assert.equal(repoFromArgs(['7'], {}, app), 'acme/app-one');
+
+test('RF9 --repo in another case of the CCv3 name makes the CCv3 key, and an app repo makes one lowercase key (breaks if the key keeps the typed case)', () => {
+  const same = land(appFolder('https://github.com/acme/app-one.git'), ['--repo', 'REV4NCHIST/CONTINUOUS-CLAUDE-V3']);
+  assert.equal(same.status, 0, same.stderr);
+  assert.ok(same.store.includes('Rev4nchist/Continuous-Claude-v3#7'), 'the CCv3 default key');
+  assert.ok(!same.store.includes('REV4NCHIST'), 'the typed case is not in a key');
+  const app = land(appFolder('https://github.com/acme/app-one.git'), ['--repo', 'Acme/App-One']);
+  assert.equal(app.status, 0, app.stderr);
+  assert.ok(app.store.includes('acme/app-one#7'), 'one lowercase app key');
+  assert.ok(!app.store.includes('Acme/App-One'), 'the typed case is not in a key');
 });
 
-test('RF10 review-router in a folder with no git or no remote stops loudly and names --repo (breaks if the CCv3 default is used)', async () => {
-  const { repoFromArgs } = await import(pathToFileURL(ROUTER).href);
-  assert.equal(typeof repoFromArgs, 'function');
-  assert.throws(() => repoFromArgs(['7'], {}, temp('rff-nogit')), /--repo/);
-  assert.throws(() => repoFromArgs(['7'], {}, appFolder(null)), /--repo/);
+test('RF10 the land ask of an app folder asks review-status about the lowercase repo and keys the tap by it (breaks if the folder repo keeps its case or is not in the key)', () => {
+  const r = land(appFolder('https://github.com/Acme/App-One.git'));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.argv[r.argv.indexOf('--repo') + 1], 'acme/app-one');
+  assert.ok(r.store.includes('acme/app-one#7'), 'the key names the app repo');
 });
