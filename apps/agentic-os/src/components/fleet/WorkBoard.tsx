@@ -188,8 +188,8 @@ function WorkDetail({ card, detail, onClose }: { card: WorkCard; detail: WorkCar
   // card that is open when the dialog closes. The dialog stays mounted on a switch, so the opener is looked up at close time by card id
   // (focus minor, PR 803): the first opener would be the wrong card after a switch.
   const openId = useRef(card.id);
-  openId.current = card.id;
   useEffect(() => {
+    openId.current = card.id;
     dialogRef.current?.focus();
   }, [card.id]);
   useEffect(() => {
