@@ -39,6 +39,8 @@ const dir = process.env.FAKE_DIR;
 const calls = path.join(dir, 'calls.txt');
 const n = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\\n').filter(Boolean).length : 0;
 fs.appendFileSync(calls, process.argv.slice(2).join(' ') + '\\n');
+const delay = Number(process.env.FAKE_DELAY_MS || 0);
+if (delay > 0) await new Promise((done) => setTimeout(done, delay)); // a slow start of the child, as under load
 const lines = fs.readFileSync(path.join(dir, 'seq.txt'), 'utf8').split('\\n').filter(Boolean);
 const row = lines[Math.min(n, lines.length - 1)];
 const tab = row.indexOf('\\t');
@@ -119,7 +121,7 @@ describe('wait-ci: what ends the wait', () => {
   it('C4: the time limit gives exit 75, nothing on stdout, one line on stderr', async () => {
     const dir = newCase([seqRow(1, { reasons: ['check "ci" is in_progress/null'] })]);
     const t0 = Date.now();
-    const r = await run(dir, ['9', '--timeout', '1']);
+    const r = await run(dir, ['9', '--timeout', '1'], { FAKE_DELAY_MS: '500' }); // a child that starts slowly, as under the parallel load of the gate
     assert.equal(r.code, 75);
     assert.equal(r.out, '');
     assert.equal(r.err.trim().split('\n').filter((l) => l.startsWith('wait-ci:')).length >= 1, true);
