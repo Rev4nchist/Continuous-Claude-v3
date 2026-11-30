@@ -191,14 +191,17 @@ function collided(line, fields, ids) {
 }
 
 // run-lock.mjs names a lock file <kind>-<pid>-<start>.lock. The start is epoch milliseconds, or "unknown" after a failed start read of the process.
+const START_MARGIN_MS = 5000; // a lock start and the start of its holder read from one source agree to the millisecond; the margin covers the second-level start of ps on Linux
 const LOCK_NAME = /^(pre-pr|hook-build)-(\d+)-(\d+|unknown)\.lock$/;
 
-/** The `${kind}:${pid}` of each lock file name in `names`. A lock that started after the --now time was not a live run then. */
+/** A Map of `${kind}:${pid}` to the starts in the lock file names (a number, or null for "unknown"). A lock that started after the --now time was not a live run then. */
 export function lockKeys(names, now) {
-  const keys = new Set();
+  const keys = new Map();
   for (const f of names) {
     const m = LOCK_NAME.exec(f);
-    if (m && (m[3] === 'unknown' || Number(m[3]) <= now)) keys.add(`${m[1]}:${Number(m[2])}`);
+    if (!m || (m[3] !== 'unknown' && Number(m[3]) > now)) continue;
+    const key = `${m[1]}:${Number(m[2])}`;
+    keys.set(key, [...(keys.get(key) || []), m[3] === 'unknown' ? null : Number(m[3])]);
   }
   return keys;
 }
@@ -214,17 +217,25 @@ export function snapshot(readNames, readLog, now) {
   const before = lockKeys(readNames(), now);
   const text = readLog();
   const after = lockKeys(readNames(), now);
-  return { text, keys: new Set([...before, ...after]) };
+  const keys = new Map(before);
+  for (const [key, starts] of after) keys.set(key, [...(keys.get(key) || []), ...starts]);
+  return { text, keys };
 }
 
-/** A set-like of the keys whose holder process runs. The process is read only when a key is asked (a start with no end). A read that failed keeps the lock, as run-lock.mjs does: only "no such process" says gone. */
-export function aliveKeys(keys, pidStart = realPidStart) {
+/**
+ * A set-like of the keys whose holder process runs. The process is read only when a key is asked (a start with no end). A read that failed keeps the lock,
+ * as run-lock.mjs does: only "no such process" says gone. Windows reuses pids: a lock whose start in the name is not the start of the process now
+ * on that pid (more than the margin apart) is not held by that process. A lock with an unknown start is held by the pid alone.
+ */
+export function aliveKeys(keys, pidStart = realPidStart, margin = START_MARGIN_MS) {
   const cache = new Map();
   return {
     has: (key) => {
       if (!keys.has(key)) return false;
-      if (!cache.has(key)) cache.set(key, pidStart(Number(key.split(':')[1])) !== null);
-      return cache.get(key);
+      if (!cache.has(key)) cache.set(key, pidStart(Number(key.split(':')[1])));
+      const s = cache.get(key);
+      if (s === null) return false;
+      return s === 'unknown' || keys.get(key).some((start) => start === null || Math.abs(s - start) <= margin);
     },
   };
 }
