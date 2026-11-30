@@ -397,6 +397,7 @@ function fakeStatus(dir, body) {
 test('SA9: land runs review-status.mjs for the PR, reads READY and the recorded pathway, and a draft writes no offer', async () => {
   const repo = temp('shipask-land-');
   spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  spawnSync('git', ['remote', 'add', 'fork', 'https://github.com/Rev4nchist/Continuous-Claude-v3.git'], { cwd: repo }); // land takes the repo from the folder
   mkdirSync(path.join(repo, '.claude', 'cache', 'pre-pr'), { recursive: true });
   writeFileSync(path.join(repo, '.claude', 'cache', 'pre-pr', 'pathway.json'), JSON.stringify({ head: HEAD, pathway: 'coderabbit', decided_by: 'dave' }));
   const status = { pr: 349, head: HEAD, ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [{ name: 'review:coderabbit' }] };
@@ -544,6 +545,7 @@ function landRepo() {
   };
   const commit = (cwd, name) => { writeFileSync(path.join(cwd, name), '1\n'); g(cwd, 'add', name); g(cwd, 'commit', '-q', '-m', name); return g(cwd, 'rev-parse', 'HEAD'); };
   g(repo, 'init', '-q', '-b', 'main');
+  g(repo, 'remote', 'add', 'fork', 'https://github.com/Rev4nchist/Continuous-Claude-v3.git'); // land takes the repo from the folder: this folder stands for the CCv3 repo
   writeFileSync(path.join(repo, '.gitignore'), '.claude/\nstatus-*.mjs\n*.mjs\n');
   g(repo, 'add', '.gitignore');
   const a = commit(repo, 'a.txt');

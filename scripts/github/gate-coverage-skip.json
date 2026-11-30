@@ -484,6 +484,10 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/github/lib/repo-of-folder.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
       "path": "scripts/github/lib/zizmor-advisory.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
@@ -537,6 +541,10 @@
     },
     {
       "path": "scripts/github/reply-thread.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
+      "path": "scripts/github/repo-from-folder.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
     {
