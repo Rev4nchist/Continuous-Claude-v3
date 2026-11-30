@@ -196,6 +196,26 @@ test.describe('Work tab (WK)', () => {
     await expect(open).toBeFocused();
   });
 
+  test('WK12 a switch between cards keeps the keyboard with the dialog, and close gives focus to the card now open', async ({ page }) => {
+    // Breaks when the dialog stays mounted across a switch and keeps the FIRST opener (close then focuses the wrong card button),
+    // or a switch leaves focus on the card button behind the dialog. Keys, not clicks: the phone sheet can cover the second card.
+    await openWork(page);
+    const first = card(page, need('E2E_RD_WAITS_LANE')).locator('[data-testid="work-card-open"]');
+    const second = card(page, need('E2E_RD_UNOWNED_LANE')).locator('[data-testid="work-card-open"]');
+    await first.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('work-detail')).toBeFocused();
+    await second.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('work-detail')).toHaveAttribute('aria-label', new RegExp(`^Card `));
+    await expect(detail(page, 'id')).toContainText(need('E2E_RD_UNOWNED_LANE'));
+    await expect(page.getByTestId('work-detail')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('work-detail')).toHaveCount(0);
+    await expect(second).toBeFocused();
+    await expect(first).not.toBeFocused();
+  });
+
   test('WK10 the open detail fits the screen: no sideways scroll, the panel inside the viewport', async ({ page }, testInfo) => {
     // Breaks when the panel is wider than the screen or pushes the page sideways.
     await openWork(page);
