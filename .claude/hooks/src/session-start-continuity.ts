@@ -506,7 +506,8 @@ function clearBreakpointText(input: SessionStartInput, projectDir: string): stri
   try {
     const own = readIdentity(current);
     const name = own?.name ?? null;
-    const previous = own?.previous ?? previousFromClear(current, input.cwd || projectDir, Date.now(), name);
+    // Without a name the folder alone must never pick a session (CLI review major): only the explicit previous link counts.
+    const previous = own?.previous ?? (name?.trim() ? previousFromClear(current, input.cwd || projectDir, Date.now(), name) : null);
     return loadClearBreakpoint(userHome(), previous, name);
   } catch {
     return null;

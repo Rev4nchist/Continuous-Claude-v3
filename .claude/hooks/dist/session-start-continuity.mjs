@@ -1124,7 +1124,7 @@ function clearBreakpointText(input, projectDir) {
   try {
     const own = readIdentity(current);
     const name = own?.name ?? null;
-    const previous = own?.previous ?? previousFromClear(current, input.cwd || projectDir, Date.now(), name);
+    const previous = own?.previous ?? (name?.trim() ? previousFromClear(current, input.cwd || projectDir, Date.now(), name) : null);
     return loadClearBreakpoint(userHome(), previous, name);
   } catch {
     return null;
