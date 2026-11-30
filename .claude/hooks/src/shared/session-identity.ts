@@ -200,12 +200,15 @@ export const normCwd = (p: string): string => p.replace(/\\/g, '/').replace(/\/+
  * Candidates another identity already names as `previous` are taken. With a name, same-name
  * candidates win. Null unless exactly one candidate remains: a wrong adopt moves another
  * session's lanes, so no adopt beats a guess.
+ * `requireName` (the clear breakpoint load only, never the lane adopt): only a candidate with
+ * the same non-empty name counts, so the folder alone never picks a session.
  */
 export function previousFromClear(
   current: string,
   cwd: string | null | undefined,
   now = Date.now(),
   name?: string | null,
+  requireName = false,
 ): string | null {
   if (!cwd) return null;
   let cands: Identity[] = [];
@@ -225,9 +228,10 @@ export function previousFromClear(
   } catch { /* no identity folder yet */ }
   cands = cands.filter((c) => !claimed.has(c.uuid));
   const want = clipName(name)?.toLowerCase();
+  if (requireName && !want) return null;
   if (want) {
     const same = cands.filter((c) => clipName(c.name)?.toLowerCase() === want);
-    if (same.length) cands = same;
+    if (same.length || requireName) cands = same;
   }
   return cands.length === 1 ? cands[0].uuid : null;
 }
