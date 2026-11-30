@@ -550,6 +550,10 @@ test('MAP3: a hook source file, a note beside the map and an unrelated script do
   }
 });
 
+test('MAP5: a change to .mcp.json alone selects system-map-check (the generator reads it as repoMcpJsonServers; build-system-map.mjs line 146)', async () => {
+  assert.ok(ids(gatesFor(['.mcp.json'], REPO_ROOT)).includes('system-map-check'));
+});
+
 test('MAP4: a hook registration added with no rebuild of the map makes the gate command exit 1 and name the rebuild command (the PR that passed pre-pr and failed G13)', async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sm4-'));
   try {
