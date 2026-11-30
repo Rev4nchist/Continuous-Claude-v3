@@ -37,6 +37,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ciFacts } from './land-word.mjs';
 import { writeRow } from './seat-facts.mjs';
+import { affectedOf } from './land-cascade.mjs';
 import { REQUIRES_FIXTURE } from '../github/hook-payload.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -173,6 +174,48 @@ const milestoneLog = (env) => seam(env, 'POST_LAND_LOG') || path.join(primaryRoo
 /** seat.builderRecheck from seat-flags.json: off unless the file says exactly true. */
 export function builderRecheckOn(env = process.env) {
   try { return JSON.parse(fs.readFileSync(flagsPath(env), 'utf8'))?.seat?.builderRecheck === true; } catch { return false; }
+}
+
+/** seat.landDoneTargeted from seat-flags.json: off unless the file says exactly true (card coord-seat-cascade; Dave's D4 and D8 come first). */
+export function landDoneTargetedOn(env = process.env) {
+  try { return JSON.parse(fs.readFileSync(flagsPath(env), 'utf8'))?.seat?.landDoneTargeted === true; } catch { return false; }
+}
+
+const defaultCascadeRows = (env) => {
+  const file = seam(env, 'POST_LAND_OPEN_PRS') || path.join(os.homedir(), '.claude', 'state', 'lane-dash', 'open-prs.json');
+  const rows = JSON.parse(fs.readFileSync(file, 'utf8'))?.rows;
+  if (!Array.isArray(rows)) throw new Error(`${path.basename(file)} has no rows`);
+  return rows;
+};
+
+/**
+ * The LAND DONE target section. Returns { lines, to }: the CASCADE lines and the send arguments for the receivers.
+ * The landed lane's owner and the owner of each NOW branch get the word. Any NOW or NOT-CHECKED branch with no known lane,
+ * or a failed read, sends to every holder: a builder is never dropped.
+ */
+function cascadeSection({ mergeSha, lane }, d) {
+  const everyone = ['--to', 'holders'];
+  try {
+    const rows = (d.cascadeRows ?? (() => defaultCascadeRows(d.env)))();
+    const out = affectedOf({ repo: d.cascadeRepo ?? REPO_ROOT, mergeSha, rows, waits: d.cascadeWaits ?? {}, landedLane: lane });
+    const lanes = d.branchLanes ?? {};
+    const lines = [];
+    const owners = new Set([lane]);
+    let fallback = false;
+    for (const r of out) {
+      const verdict = r.verdict === 'NOT-CHECKED' ? 'NOT CHECKED' : r.verdict;
+      let line = `CASCADE ${verdict} ${r.headRef} (PR ${r.pr}): ${r.reason}`;
+      if (r.verdict === 'NOW' || r.verdict === 'NOT-CHECKED') {
+        if (lanes[r.headRef]) owners.add(lanes[r.headRef]);
+        else { fallback = true; line += ` (lane not known for ${r.headRef}: sent to every holder)`; }
+      }
+      lines.push(line);
+    }
+    if (!lines.length) lines.push('CASCADE none: no open branch');
+    return { lines, to: fallback ? everyone : [...owners].flatMap((l) => ['--to', 'owner-of', l]) };
+  } catch (err) {
+    return { lines: [`CASCADE NOT CHECKED: ${String(err.message).split('\n')[0]} (sent to every holder)`], to: everyone };
+  }
 }
 
 /** Every file of a PR, all pages. */
@@ -384,12 +427,12 @@ function renderDone(fields) {
   return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim().replace(/\{(PR|LANE|MERGE8|CURSOR8|WHO|CIN)\}/g, (_, k) => String(fields[k]));
 }
 
-function sendDone(text, { merge8, senderLane }, deps) {
+function sendDone(text, { merge8, senderLane, to = ['--to', 'holders'] }, deps) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-land-send-'));
   try {
     const file = path.join(dir, 'word.txt');
     fs.writeFileSync(file, text);
-    const r = deps.run(path.join(HERE, 'send-word.mjs'), ['--file', file, '--to', 'holders', '--lane', senderLane || 're-program', '--log', milestoneLog(deps.env), '--kind', 'LAND-DONE', '--head', merge8]);
+    const r = deps.run(path.join(HERE, 'send-word.mjs'), ['--file', file, ...to, '--lane', senderLane || 're-program', '--log', milestoneLog(deps.env), '--kind', 'LAND-DONE', '--head', merge8]);
     return { ok: r.status === 0, detail: `send-word exit ${r.status}`, out: r.stdout, err: r.stderr };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
@@ -432,15 +475,17 @@ export function postLand(opts, deps) {
     if (results.length < 6) lines.push(`SKIP checks ${results.length + 1} to 6: the merge commit is not known`);
     if (!ok) return { exitCode: 1, lines };
     const ci = results[4];
-    const text = renderDone({ PR: o.pr, LANE: o.lane, MERGE8: short(mergeSha), CURSOR8: short(cursor), WHO: on ? 'builder recheck and main CI' : 'seat recheck and main CI', CIN: ci.runs ?? '' });
+    let text = renderDone({ PR: o.pr, LANE: o.lane, MERGE8: short(mergeSha), CURSOR8: short(cursor), WHO: on ? 'builder recheck and main CI' : 'seat recheck and main CI', CIN: ci.runs ?? '' });
+    const cascade = landDoneTargetedOn(d.env) ? cascadeSection({ mergeSha, lane: o.lane }, d) : null;
+    if (cascade) text = `${text}\n${cascade.lines.join('\n')}`;
     if (!on) lines.push("NOTE builder recheck, not the seat's: seat.builderRecheck is off, so the seat sends LAND DONE (send-word fills TIME)");
     if (ci.note) lines.push(ci.note);
     lines.push(text);
     if (on && o.send) {
-      const sent = sendDone(text, { merge8: short(mergeSha), senderLane: o.senderLane }, d);
+      const sent = sendDone(text, { merge8: short(mergeSha), senderLane: o.senderLane, to: cascade?.to }, d);
       // A send that fails after one holder got the word is a partial send: keep everything send-word printed, so the seat can send to the rest.
       if (!sent.ok) return { exitCode: 1, lines: [...lines, `FAIL LAND DONE not sent: ${sent.detail}`, ...blockLines(sent.out), ...blockLines(sent.err)] };
-      lines.push('SENT LAND DONE to every holder', ...blockLines(sent.out));
+      lines.push(cascade ? 'SENT LAND DONE to the targets of the cascade section' : 'SENT LAND DONE to every holder', ...blockLines(sent.out));
     }
     return { exitCode: 0, lines };
   } catch (err) {
