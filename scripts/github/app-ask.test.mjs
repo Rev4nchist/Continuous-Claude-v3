@@ -265,6 +265,18 @@ test('AAR6: ready with no --pr, a bad --pr or a flag it does not take is exit 2 
   assert.equal(run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '3', '--facts', factsFile(w, DRAFT_FACTS)]).code, 0, 'the same command with a good --pr is accepted');
 });
 
+// CodeRabbit finding on PR 843 (app-ask.mjs:95): until the decision gate reads a ready tap (repo-from-folder part B) the offer is an audit record. The question
+// must not tell Dave that the tap gates the action or that a push needs a new tap. Change that breaks it: put the gate claim back into the option text.
+test('AAR7: the ready option text says the offer is an audit record that nothing reads yet, and claims no gate and no new-tap rule', () => {
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: ACME } });
+  assert.equal(run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS)]).code, 0);
+  const text = offers(w)[0].spec.options[0].description;
+  assert.match(text, /audit record/);
+  assert.match(text, /authorizes nothing/);
+  assert.doesNotMatch(text, /only gate|new tap|gates/i);
+});
+
 test('AA6: a CCv3 checkout is refused with a text that names ship-ask.mjs, for every sub-command and every remote name', () => {
   for (const url of ['https://github.com/Rev4nchist/Continuous-Claude-v3.git', 'git@github.com:rev4nchist/continuous-claude-v3', 'ssh://git@github.com/REV4NCHIST/Continuous-Claude-V3/']) {
     const w = world();
