@@ -526,9 +526,8 @@ test('TG3: a change under scripts/eval/review-eval (code, fixtures, config) runs
   for (const p of ['scripts/eval/review-eval/score.mjs', 'scripts/eval/review-eval/fixtures/x.json']) {
     assert.ok(ids(gatesFor([p], REPO_ROOT)).includes('review-eval-tests'), p);
   }
-  const { r, picked } = runGlobGate('review-eval-tests', 'scripts/eval/review-eval/score.mjs', ['scripts/eval/review-eval/t.test.mjs']);
-  assert.equal(r.status, 'PASS', `${r.detail}\n${r.output}`);
-  assert.deepEqual(picked, ['t']);
+  // Card prepr-review-eval-ci-only: the gate names its files (no glob), so the file list is read from a folder. A temp folder stands in for the repo.
+  assert.deepEqual(reviewEvalFilesIn(['t.test.mjs', 'score.mjs'], []), ['scripts/eval/review-eval/t.test.mjs']);
   assert.equal(notesFor(['scripts/eval/review-eval/config.json'], CONFIG).some((n) => n.step.startsWith('unowned:')), false);
 });
 
@@ -542,11 +541,23 @@ test('TG3b: a change to a reviewer-set or band-set file runs review-eval-tests, 
 });
 
 test('TG3c: review-eval-tests also runs the tests of the rubrics folder, which the top-level pattern does not reach (breaks if the second pattern is dropped)', async () => {
-  const { r, picked } = runGlobGate('review-eval-tests', 'scripts/eval/review-eval/rubrics/rubric-lint.mjs',
-    ['scripts/eval/review-eval/t.test.mjs', 'scripts/eval/review-eval/rubrics/r.test.mjs']);
-  assert.equal(r.status, 'PASS', `${r.detail}\n${r.output}`);
-  assert.deepEqual(picked, ['r', 't']);
+  assert.deepEqual(reviewEvalFilesIn(['t.test.mjs'], ['r.test.mjs', 'rubric-lint.mjs']), ['scripts/eval/review-eval/rubrics/r.test.mjs', 'scripts/eval/review-eval/t.test.mjs']);
+  // The six git-heavy files are left to CI, whatever folder lists them.
+  assert.deepEqual(reviewEvalFilesIn(['t.test.mjs', 'seed-shard-1.test.mjs', 'mine-szz.test.mjs'], []), ['scripts/eval/review-eval/t.test.mjs']);
 });
+
+function reviewEvalFilesIn(top, rubrics) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'tg3-'));
+  try {
+    for (const [dir, names] of [['scripts/eval/review-eval', top], ['scripts/eval/review-eval/rubrics', rubrics]]) {
+      mkdirSync(path.join(root, dir), { recursive: true });
+      for (const n of names) writeFileSync(path.join(root, dir, n), '');
+    }
+    return PRE.reviewEvalFiles(root).sort();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
 
 test('TG4: CI job ratchets runs the same three glob patterns as pre-pr, each in single quotes (breaks if a pattern drifts or loses its quotes)', async () => {
   const wf = readFileSync(path.join(REPO_ROOT, '.github/workflows/ccv3-checks.yml'), 'utf8');
@@ -558,10 +569,11 @@ test('TG4: CI job ratchets runs the same three glob patterns as pre-pr, each in 
   const runs = job.split('\n').filter((l) => /^\s*run:/.test(l));
   assert.ok(runs.length > 10, 'the ratchets job has run lines');
   const gates = SURFACES.flatMap((s) => s.gates ?? []);
-  for (const id of ['local-review-tests', 'resolve-deps-tests', 'review-eval-tests']) {
+  // review-eval-tests names its files now (card prepr-review-eval-ci-only); pre-pr-gate-limits.test.mjs GL6 pins its CI glob line.
+  for (const id of ['local-review-tests', 'resolve-deps-tests']) {
     const g = gates.find((x) => x.id === id);
     assert.ok(g, id);
-    // Every pattern of the gate (review-eval-tests has two: the folder and its rubrics subfolder).
+    // Every pattern of the gate.
     for (const pattern of g.args.slice(1)) {
       assert.ok(pattern.includes('*'), `${id}: ${pattern} is a glob`);
       // Unquoted, bash reads ** as * (no globstar) and drops the top-level files with no error. Node expands a quoted pattern.
