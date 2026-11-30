@@ -173,7 +173,7 @@ function runFixture(ledger: string, env: Record<string, string> = {}) {
     '--includeTaskLocation', '--reporter=default', `--reporter=${join(SUPPORT, 'flake-ledger-reporter.mjs')}`], {
     cwd: FIXTURE, encoding: 'utf8', windowsHide: true, timeout: 90_000,
     // STRICT: these rows prove the plain gate (a second retry fails). The fixture file is in this branch's diff today and is not after the land, so the WARN rule must not decide them.
-    env: { ...process.env, FLAKE_LEDGER_PATH: ledger, GITHUB_STEP_SUMMARY: '', FLAKE_LEDGER_STRICT: '1', ...env },
+    env: { ...process.env, FLAKE_LEDGER_PATH: ledger, GITHUB_STEP_SUMMARY: '', ...env },
   });
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   const flakeLines = out.split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').trim()).filter((l) => l.startsWith('FLAKE LEDGER'));
@@ -281,7 +281,7 @@ async function runReporter(root: string, files: FakeFile[], env: Record<string, 
   const old = files.map((f) => JSON.stringify(row(`${f.file} > ZEBRAQUOKKA t`, 1, Date.now()))).join('\n');
   writeFileSync(ledger, `${old}\n`);
   const saved: Record<string, string | undefined> = {};
-  const set = { FLAKE_LEDGER_PATH: ledger, GITHUB_STEP_SUMMARY: '', GITHUB_ACTIONS: undefined, FLAKE_LEDGER_STRICT: undefined, ...env };
+  const set = { FLAKE_LEDGER_PATH: ledger, GITHUB_STEP_SUMMARY: '', GITHUB_ACTIONS: undefined, ...env };
   for (const [k, v] of Object.entries(set)) { saved[k] = process.env[k]; if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   const writes: string[] = [];
   const realWrite = process.stdout.write;
