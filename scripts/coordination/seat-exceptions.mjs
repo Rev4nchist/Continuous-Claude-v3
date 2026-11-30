@@ -3,7 +3,7 @@
  * seat-exceptions: the seat queue, part 1 (card coord-seat-queue). One read-only look at every builder and a screen of exceptions.
  *
  *   node scripts/coordination/seat-exceptions.mjs [--json]          the screen: the read count first, then each exception once
- *   node scripts/coordination/seat-exceptions.mjs resume            a block for a new seat: lane, label, head and wait of each builder
+ *   node scripts/coordination/seat-exceptions.mjs resume            a block for a new seat: each builder (lane, label, head, wait, last fact, run, READY, taps), the open PRs, the exceptions and what was or was not checked
  *   node scripts/coordination/seat-exceptions.mjs ack <row name>    mark one self-certified fact row as audited by the seat
  *
  * It reads: the board (lane.mjs board --json, a child process), the seat-facts rows (import of readRows), runs.jsonl and the .lock files
@@ -252,11 +252,31 @@ export function snapshotOf(input) {
   return { exportedAt: new Date(nowMs).toISOString(), read: res.read, builders };
 }
 
+/**
+ * The block a new seat reads first (a seat that compacts or wraps). It has the read count, one line for each builder (lane, label, head, wait,
+ * last fact, open run, READY, taps), the open PRs, the exceptions, what was not checked and what was checked. Every part prints, also when empty
+ * ("none"), and an unread list says "not read": no part is silent.
+ */
 export function resumeText(input) {
   const snap = snapshotOf(input);
-  const out = [readLine(snap.read), 'builders (lane | label | head | wait):'];
-  for (const b of snap.builders) out.push(`${b.lane} | ${b.label} | head ${String(b.head ?? 'none').slice(0, 7)} | ${b.waitsOnAgeMin === null ? 'no wait on the seat' : `waits ${b.waitsOnAgeMin} min`}`);
+  const res = exceptionsOf(input);
+  const out = [readLine(snap.read), 'builders (lane | label | head | wait | last fact | run | READY | taps):'];
+  for (const b of snap.builders) {
+    const wait = b.waitsOnAgeMin === null ? 'no wait on the seat' : `waits ${b.waitsOnAgeMin} min`;
+    const last = b.lastFact ? `last ${b.lastFact.kind} ${b.lastFact.result}` : 'no fact row';
+    const run = b.openRun ? `run open ${b.openRun.ageMin} min` : 'no open run';
+    const ready = b.ready === true ? 'READY' : b.ready === false ? 'not ready' : 'no PR';
+    out.push(`${b.lane} | ${b.label} | head ${String(b.head ?? 'none').slice(0, 7)} | ${wait} | ${last} | ${run} | ${ready} | ${b.taps} tap(s)`);
+  }
   if (!snap.builders.length) out.push('no builder holds a lane');
+  const prs = input.openPrs;
+  if (!prs || !Array.isArray(prs.rows)) out.push('open PRs: not read');
+  else if (!prs.rows.length) out.push('open PRs: none');
+  else out.push(`open PRs: ${prs.rows.map((p) => `PR ${p.pr} ${p.headRef} head ${String(p.head ?? '').slice(0, 7)}${p.ready === true ? ' READY' : ''}${p.lastTap ? ' tap on record' : ''}`).join('; ')}`);
+  out.push(res.exceptions.length ? `exceptions: ${res.exceptions.length}` : 'exceptions: none');
+  for (const e of res.exceptions) out.push(`  ${e.kind} ${e.key}: ${e.text}`);
+  for (const c of res.checked ?? []) out.push(`checked: ${c}`);
+  for (const n of res.notChecked) out.push(`not checked: ${n}`);
   return out.join('\n');
 }
 
