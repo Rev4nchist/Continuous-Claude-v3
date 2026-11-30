@@ -153,7 +153,8 @@ describe('the two real pairs', () => {
     return found;
   };
 
-  it.each([['git-merge', 'pr-review-loop'], ['coderabbit-cli', 'pr-review-loop']])('C6. %s with %s comes out at 9,000 bytes or fewer', (a, b) => {
+  // The router matches in manifest order: git-merge, then pr-review-loop, then coderabbit-cli.
+  it.each([['git-merge', 'pr-review-loop'], ['pr-review-loop', 'coderabbit-cli']])('C6. %s with %s comes out at 9,000 bytes or fewer', (a, b) => {
     const d = decide([entry(a), entry(b)], [], REAL_RULES);
     expect(d.kind).toBe('inject');
     expect(bytes(d.text)).toBeLessThanOrEqual(CAP_BYTES);

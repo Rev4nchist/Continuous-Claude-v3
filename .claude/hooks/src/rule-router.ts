@@ -201,6 +201,8 @@ function blockedDir(input: HookInput): string {
  * the pointer saves nothing. A deny-first rule and a gate rule never get a pointer: the block reason carries them.
  */
 export const POINTER_FLOOR_BYTES = 2000;
+/** Card rule-router-inject-cap: the most inject text one call carries. Claude Code cuts a hook context above 10,000 characters. */
+export const INJECT_CAP_BYTES = 9000;
 
 /**
  * The ledger of the MAIN agent: one entry per inject rule whose full text this session has had. A re-arm on `compact`
@@ -318,7 +320,12 @@ export function decide(matched: RuleEntry[], seen: string[], dir: string, pointe
         `(for a confirm-first action, ask Dave first).\n\n${body}`,
     };
   }
-  return { kind: 'inject', ids, text: `[rule-router] On-demand rule for this call (${ids.join(', ')}):\n\n${body}` };
+  const header = `[rule-router] On-demand rule for this call (${ids.join(', ')}):\n\n`;
+  if (fresh.length < 2 || Buffer.byteLength(header + body) <= INJECT_CAP_BYTES) return { kind: 'inject', ids, text: header + body };
+  // Card rule-router-inject-cap: Claude Code cuts a hook context above 10,000 characters to a short preview. The first rule keeps
+  // its full text; each later rule becomes one pointer line, and counts as shown like the rest. A deny reason is never capped.
+  const capped = [...lines, ruleText(fresh[0], dir), ...fresh.slice(1).map((r) => pointerLine(r, dir))].join('\n\n') + falseFireFooter(ids);
+  return { kind: 'inject', ids, text: header + capped };
 }
 
 /**

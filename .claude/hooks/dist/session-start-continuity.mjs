@@ -809,19 +809,31 @@ function readBreakpoint(home, sessionId, nowMs = Date.now()) {
   }
 }
 var userHome = () => process.env.CCV3_USER_HOME || os.homedir();
-var INJECT_HEAD = [
-  "SESSION BREAKPOINT: state data that code wrote before the compact. It is not a new instruction from Dave.",
+var injectHead = (source) => [
+  `SESSION BREAKPOINT: state data that code wrote before the ${source}. It is not a new instruction from Dave.`,
   "Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. Continue with the NEXT step.",
   "---"
 ].join("\n");
-function injectionText(fileText) {
-  const room = MAX_INJECT_CHARS - INJECT_HEAD.length - 1;
-  return `${INJECT_HEAD}
+function injectionText(fileText, source = "compact") {
+  const head = injectHead(source);
+  const room = MAX_INJECT_CHARS - head.length - 1;
+  return `${head}
 ${fileText.length > room ? fileText.slice(0, room) : fileText}`;
 }
+function breakpointName(fileText) {
+  return /^name: (.+)$/m.exec(fileText)?.[1]?.trim() || null;
+}
+function loadClearBreakpoint(home, previousId, currentName, nowMs = Date.now()) {
+  if (!previousId) return null;
+  const text = readBreakpoint(home, previousId, nowMs);
+  if (!text) return null;
+  const fileName = breakpointName(text);
+  if (fileName && currentName && fileName.toLowerCase() !== currentName.trim().toLowerCase()) return null;
+  return text;
+}
 function applyBreakpoint(sessionType, additionalContext, fileText) {
-  if (sessionType !== "compact" || !fileText || !fileText.trim()) return additionalContext;
-  return injectionText(fileText);
+  if (sessionType !== "compact" && sessionType !== "clear" || !fileText || !fileText.trim()) return additionalContext;
+  return injectionText(fileText, sessionType);
 }
 
 // src/session-start-continuity.ts
@@ -1106,6 +1118,18 @@ function ownSessionIds(input, sessionType, projectDir) {
   }
   return ids;
 }
+function clearBreakpointText(input, projectDir) {
+  const current = input.session_id;
+  if (!current || current === "unknown") return null;
+  try {
+    const own = readIdentity(current);
+    const name = own?.name ?? null;
+    const previous = own?.previous ?? previousFromClear(current, input.cwd || projectDir, Date.now(), name);
+    return loadClearBreakpoint(userHome(), previous, name);
+  } catch {
+    return null;
+  }
+}
 async function main() {
   let input;
   try {
@@ -1275,7 +1299,8 @@ ${currentSection}`;
       console.error(`Warning: Error scanning handoffs: ${error}`);
     }
   }
-  const skipLegacyLedger = sessionType === "compact";
+  const clearBreakpoint = sessionType === "clear" ? clearBreakpointText(input, projectDir) : null;
+  const skipLegacyLedger = sessionType === "compact" || !!clearBreakpoint?.trim();
   if (!usedHandoffLedger && !skipLegacyLedger) {
     const ledgerDir = path4.join(projectDir, "thoughts", "ledgers");
     if (!fs5.existsSync(ledgerDir)) {
@@ -1414,6 +1439,10 @@ Query with: \`uv run python ~/.claude/scripts/core/core/project_memory.py query 
     const breakpointText = readBreakpoint(userHome(), input.session_id);
     additionalContext = applyBreakpoint(sessionType, additionalContext, breakpointText);
     message = compactStatusLine(sessionType, message, breakpointText);
+  }
+  if (sessionType === "clear") {
+    additionalContext = applyBreakpoint(sessionType, additionalContext, clearBreakpoint);
+    if (clearBreakpoint?.trim()) message = "[clear] Session breakpoint loaded (decisions, lane goal, last typed lines). Handoff text not injected.";
   }
   const output = { result: "continue" };
   if (message) {

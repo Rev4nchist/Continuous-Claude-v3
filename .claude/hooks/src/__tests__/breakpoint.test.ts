@@ -436,7 +436,15 @@ describe('applyBreakpoint: the SessionStart context', () => {
     expect(applyBreakpoint('compact', ledger, null)).toBe(ledger);
     expect(applyBreakpoint('compact', ledger, '')).toBe(ledger);
   });
-  it.each(['startup', 'resume', 'clear', 'fork', 'cli', undefined])('does not change the context after %s', (src) => {
+  // Card seat-clear-breakpoint: a clear loads the file of the session that cleared, like a compact. Other sources stay as they were.
+  it('after a clear it replaces the ledger dump and says "before the clear"', () => {
+    const out = applyBreakpoint('clear', ledger, bp);
+    expect(out).toContain('Land PR 571?');
+    expect(out).toContain('before the clear');
+    expect(out).not.toContain('Continuity ledger');
+    expect(applyBreakpoint('clear', ledger, null)).toBe(ledger);
+  });
+  it.each(['startup', 'resume', 'fork', 'cli', undefined])('does not change the context after %s', (src) => {
     expect(applyBreakpoint(src as string | undefined, ledger, bp)).toBe(ledger);
   });
 });
