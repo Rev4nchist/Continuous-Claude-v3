@@ -25608,6 +25608,48 @@
       "reason": "Malware in skilldrop-cli (GHSA-m84r-3742-mc89)",
       "date": "2026-11-28",
       "advisory": "https://github.com/advisories/GHSA-m84r-3742-mc89"
+    },
+    "feature-orchestra": {
+      "blocked_all": true,
+      "reason": "Malware in feature-orchestra (GHSA-fv56-w5qm-36fj)",
+      "date": "2026-11-30",
+      "advisory": "https://github.com/advisories/GHSA-fv56-w5qm-36fj"
+    },
+    "@ngp-ui/context-providers": {
+      "blocked_all": true,
+      "reason": "Malicious code in @ngp-ui/context-providers (npm) (GHSA-vjp3-2cfc-w899)",
+      "date": "2026-11-30",
+      "advisory": "https://github.com/advisories/GHSA-vjp3-2cfc-w899"
+    },
+    "@ngp-ui/api-client": {
+      "blocked_all": true,
+      "reason": "Malicious code in @ngp-ui/api-client (npm) (GHSA-3m8m-wj7p-9r57)",
+      "date": "2026-11-30",
+      "advisory": "https://github.com/advisories/GHSA-3m8m-wj7p-9r57"
+    },
+    "@ngp-ui/auth-client": {
+      "blocked_all": true,
+      "reason": "Malicious code in @ngp-ui/auth-client (npm) (GHSA-4gv6-7m9h-x7m2)",
+      "date": "2026-11-30",
+      "advisory": "https://github.com/advisories/GHSA-4gv6-7m9h-x7m2"
+    },
+    "@kui-react/checkbox": {
+      "blocked_all": true,
+      "reason": "Malicious code in @kui-react/checkbox (npm) (GHSA-8999-7qfj-v5cm)",
+      "date": "2026-11-30",
+      "advisory": "https://github.com/advisories/GHSA-8999-7qfj-v5cm"
+    },
+    "@whuthj/dsh-frpc-darwin-arm64": {
+      "blocked_all": true,
+      "reason": "Malware in @whuthj/dsh-frpc-darwin-arm64 (GHSA-wh6x-wm4x-mjw8)",
+      "date": "2026-11-30",
+      "advisory": "https://github.com/advisories/GHSA-wh6x-wm4x-mjw8"
+    },
+    "wechaty-puppet-bridge": {
+      "blocked_all": true,
+      "reason": "Malware in wechaty-puppet-bridge (GHSA-wj8q-4753-qc4p)",
+      "date": "2026-11-29",
+      "advisory": "https://github.com/advisories/GHSA-wj8q-4753-qc4p"
     }
   }
 }
