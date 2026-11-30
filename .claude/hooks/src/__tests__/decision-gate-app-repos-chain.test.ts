@@ -40,7 +40,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { handle as ledger } from '../decision-ledger.js';
 import { decide, realDeps } from '../decision-gate.js';
-import { wideGitSpawn } from './wide-git-spawn.js';
+import { frozenClock, wideGitSpawn } from './wide-git-spawn.js';
 
 const APP_ASK = fileURLToPath(new URL('../../../../scripts/github/app-ask.mjs', import.meta.url));
 // An empty global git config and no system config: a developer's commit.gpgsign or hooksPath cannot break the fixture commits.
@@ -107,7 +107,7 @@ afterAll(() => {
 });
 
 /** The real Deps with the temp folder as home, so the gate never reads the developer's home config (absent on a CI runner). */
-const deps = () => ({ ...realDeps({ spawn: wideGitSpawn() }), home });
+const deps = () => ({ ...realDeps({ spawn: wideGitSpawn(), now: frozenClock() }), home });
 const verdict = (cwd: string, command: string) => decide({ tool_name: 'Bash', tool_input: { command }, cwd, session_id: 's-ch' }, deps());
 type Verdict = ReturnType<typeof verdict>;
 const denied = (v: Verdict): { reason: string; pattern: string } => {

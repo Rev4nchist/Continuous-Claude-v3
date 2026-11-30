@@ -15,6 +15,17 @@ export type GitSpawn = (cmd: string, args: string[], opts: Opts) => Res;
 
 const realGit: GitSpawn = (_cmd, args, opts) => spawnSync('git', args, opts);
 
+/**
+ * A clock that stays at the time it was made. Pass it as `now` to realDeps in a real-git file, one per deps() call: the 7 s hook budget
+ * (HOOK_BUDGET_MS) then never runs out inside a row, because realDeps takes t0 and `now` from the same instant. Without it, one git read
+ * that takes over 7 s (the child now has 15 s) makes every later read of the row throw GitDeadlineError. The real 7 s stop stays proved
+ * by decision-gate-app-repos-git.test.ts item 5, which passes `start` in the past.
+ */
+export function frozenClock(): () => number {
+  const t0 = Date.now();
+  return () => t0;
+}
+
 /** `base` (default: the real git) with each read's limit raised to at least WIDE_GIT_TIMEOUT_MS. A read with no limit keeps none. */
 export function wideGitSpawn(base: GitSpawn = realGit): GitSpawn {
   return (cmd, args, opts) => base(cmd, args, opts.timeout === undefined ? opts : { ...opts, timeout: Math.max(opts.timeout, WIDE_GIT_TIMEOUT_MS) });
