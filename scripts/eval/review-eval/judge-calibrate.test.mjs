@@ -555,3 +555,27 @@ test('JC33 a busy ledger lock at a later count stops the run with exit 2 and kee
   assert.equal(h.appended.length, 1);
   assert.match(h.outText, /stopped: lock/);
 });
+
+test('JC35 a judge that logs its own call in the ledger, as the real runJudge does, stops the run after one local call (breaks if neither the own tally nor the ledger count raises the day count after a call)', async () => {
+  const ledger = ['x1', 'x2', 'x3', 'x4', 'x5'].map((id) => ledgerRow(id)); // five calls of the day are already logged
+  const h = harness({ rows: ['f1', 'f2', 'f3'].map((id) => input(id)), ledger, env: RUN_ENV });
+  h.runJudge = async (p) => { h.calls.push(p); ledger.push(ledgerRow(`own${h.calls.length}`)); return OK_RES(); }; // the real call writes its start row
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], h.deps), 3);
+  assert.equal(h.calls.length, 1); // 5 logged + 1 local = 6: the 2nd call would be the 7th
+  assert.equal(h.appended.length, 1);
+  assert.match(h.outText, /stopped: cap/);
+});
+
+test('JC36 a run that crosses Chicago midnight counts the new day from its own ledger rows: the old day count does not stop it (breaks if the tally keeps the old day maximum)', async () => {
+  const BEFORE = Date.parse('2026-12-03T05:59:00Z'); // 23:59 in Chicago, day 2026-12-02
+  const AFTER = Date.parse('2026-12-03T06:01:00Z'); // 00:01 in Chicago, day 2026-12-03
+  const ledger = ['x1', 'x2', 'x3', 'x4', 'x5'].map((id) => ledgerRow(id, { ts: new Date(BEFORE).toISOString() })); // five calls of the old day
+  const h = harness({ rows: ['f1', 'f2', 'f3', 'f4'].map((id) => input(id)), ledger, env: RUN_ENV });
+  let clock = BEFORE;
+  h.deps.now = () => clock;
+  h.runJudge = async (p) => { h.calls.push(p); if (h.calls.length === 1) clock = AFTER; return OK_RES(); }; // the first call ends after midnight
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], h.deps), 0);
+  assert.equal(h.calls.length, 4); // call 1 was the 6th of the old day; calls 2 to 4 are the 1st to 3rd of the new day
+  assert.equal(h.appended.length, 4);
+  assert.match(h.outText, /stopped: no/);
+});

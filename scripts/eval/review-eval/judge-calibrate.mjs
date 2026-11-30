@@ -338,12 +338,15 @@ function dryReport(rows, verdictRows, used, skipped) {
  */
 async function judgeRows({ pending, used, runJudge, append, verdictFile, verdictRows, now, recount }) {
   let count = used;
+  let day = chicagoDay(now());
   let made = 0;
   for (const row of pending) {
-    if (made > 0) { // a second run may have logged calls since: read the day count again under the lock; our own tally never goes down
+    if (made > 0) { // a second run may have logged calls since: read the day count again under the lock; our own tally never goes down within one Chicago day
       const fresh = recount();
       if (typeof fresh !== 'number') return { made, stopped: 'lock' };
-      count = Math.max(count, fresh);
+      const today = chicagoDay(now());
+      count = today === day ? Math.max(count, fresh) : fresh; // past Chicago midnight the old day's tally is not the new day's count
+      day = today;
     }
     if (count + 1 > JUDGE_CALLS_PER_DAY) return { made, stopped: 'cap' };
     let served = null;
