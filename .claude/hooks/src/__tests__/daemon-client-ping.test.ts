@@ -31,6 +31,8 @@ const state = vi.hoisted(() => ({
   probeSpawn: null as null | 'error' | 'throw',
   // Simulates a loaded machine: node needs this many ms to start before the probe script runs.
   bootDelayMs: 0,
+  // Extra ms on the probe's kill timer, so a slow node start-up is not killed and reported 'unknown'. R5 sets 0 to show the real limit.
+  killBonusMs: 30000,
 }));
 
 vi.mock('child_process', async (importOriginal) => {
@@ -52,10 +54,15 @@ vi.mock('child_process', async (importOriginal) => {
         status: null, signal: 'SIGTERM', stdout: '', stderr: '', output: null, pid: 0,
       };
     }
-    // A slow node start-up: the probe script waits first, as a loaded machine makes node do.
-    if (state.bootDelayMs > 0 && file === process.execPath && args?.[0] === '-e') {
-      const slow = ['-e', `const t0=Date.now();while(Date.now()-t0<${state.bootDelayMs});${args[1]}`, ...args.slice(2)];
-      return (actual.spawnSync as Function)(file, slow, opts);
+    // The probe child of daemon-client. Two seams, both outside the hook source:
+    // bootDelayMs makes node start slowly (a loaded machine); killBonusMs adds to the probe's kill timer (timeoutMs + 750), which is too short for that start-up.
+    if (file === process.execPath && args?.[0] === '-e') {
+      const slowArgs = state.bootDelayMs > 0
+        ? ['-e', `const t0=Date.now();while(Date.now()-t0<${state.bootDelayMs});${args[1]}`, ...args.slice(2)]
+        : args;
+      const o = opts as { timeout?: number } | undefined;
+      const withBonus = o?.timeout !== undefined ? { ...o, timeout: o.timeout + state.killBonusMs } : opts;
+      return (actual.spawnSync as Function)(file, slowArgs, withBonus);
     }
     return (actual.spawnSync as Function)(file, args, opts);
   }) as typeof actual.spawnSync;
@@ -87,6 +94,7 @@ function removeSocketFile(endpoint: string): void {
 
 afterEach(() => {
   state.bootDelayMs = 0;
+  state.killBonusMs = 30000;
   for (const ep of touchedEndpoints) removeSocketFile(ep);
   touchedEndpoints.clear();
 });
@@ -187,8 +195,8 @@ describe('probeUnixSocket', () => {
     ({ stop } = await startChildServer(ep, 'silent'));
     const t0 = Date.now();
     expect(probeUnixSocket(ep, 400)).toBe('live');
-    // Budget: inner timeout (400) plus node start-up and the 750 ms kill slack.
-    expect(Date.now() - t0).toBeLessThan(400 + 750 + 1500);
+    // Budget: the probe returns before its kill timer (inner timeout 400 plus 750 ms slack plus the test's bonus), so the answer came from the probe script, not from a kill.
+    expect(Date.now() - t0).toBeLessThan(400 + 750 + state.killBonusMs);
   });
 
   it("returns 'unknown', not 'stale', when the probe child fails to run", () => {
@@ -237,6 +245,14 @@ describe('probeUnixSocket with a slow node start-up (R rows)', () => {
     ({ stop } = await startChildServer(ep, 'silent'));
     state.bootDelayMs = SLOW_BOOT_MS;
     expect(probeUnixSocket(ep, 400)).toBe('live');
+  });
+
+  it("R5: with no kill bonus the real limit shows: a start-up slower than the 750 ms slack is killed and reported 'unknown'", { timeout: 30000 }, async () => {
+    const ep = uniqueEndpoint();
+    ({ stop } = await startChildServer(ep, 'silent'));
+    state.bootDelayMs = SLOW_BOOT_MS;
+    state.killBonusMs = 0;
+    expect(probeUnixSocket(ep, 400)).toBe('unknown');
   });
 });
 
