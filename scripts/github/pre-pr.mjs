@@ -395,7 +395,7 @@ export const SURFACES = [
   // a hook, skill, agent or rule change with a stale map fails pre-pr, not CI. Never rebuilds the map: the message names the --apply command.
   {
     id: 'system-map',
-    globs: ['.claude/settings.json.template', '.claude/skills/*/SKILL.md', '.claude/agents/*.md', '.claude/rules-src/**', '.claude/rules-ondemand/**', 'docs/review-engine/map.md',
+    globs: ['.mcp.json', '.claude/settings.json.template', '.claude/skills/*/SKILL.md', '.claude/agents/*.md', '.claude/rules-src/**', '.claude/rules-ondemand/**', 'docs/review-engine/map.md',
       'docs/architecture/system-visualization/*.json', 'docs/architecture/system-visualization/index.html'],
     gates: [cheapGate('system-map-check', 'scripts/architecture/build-system-map.mjs', ['--check', '--skip-listed'])],
   },
