@@ -248,7 +248,7 @@ describe('flake-ledger reporter, real vitest on the fixture (F2-F5, F8, F9, C1, 
   });
 });
 
-// ---- seat ruling 2026-11-29 (Dave's tap "Warn outside the diff"): the local gate warns for a retry of a test file the branch does not change ----
+// ---- the "warn outside the diff" rule is removed (card hooks-flake-git-under-load, 2026-11-30): every retry at the limit fails the local gate ----
 
 const gitIn = (cwd: string, ...args: string[]) => {
   const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', windowsHide: true });
@@ -311,66 +311,57 @@ async function runReporter(root: string, files: FakeFile[], env: Record<string, 
 const A: FakeFile = { file: 'src/__tests__/a.test.ts', line: 12 };
 const B: FakeFile = { file: 'src/__tests__/b.test.ts', line: 7 };
 
-describe('the local gate warns for a retry outside the branch diff (D rows)', { timeout: 60_000 }, () => {
-  it('D1: one retry at the limit in a test file the branch does not change prints WARN and leaves the exit code at 0', async () => {
+describe('a retry at the limit fails the local gate in every test file, in the branch diff or not (E rows)', { timeout: 60_000 }, () => {
+  it('E1: one retry at the limit in a test file the branch does not change is a FAIL and exit 1, with no WARN line', async () => {
     const { root } = diffRepo(['src/__tests__/b.test.ts']);
     const r = await runReporter(root, [A]);
-    expect(r.exitCode, r.lines.join('\n')).toBe(0);
-    expect(r.lines.some((l) => /^FLAKE LEDGER WARN src\/__tests__\/a\.test\.ts:12 .*outside the branch diff/.test(l))).toBe(true);
-    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER FAIL'))).toBe(false);
-    expect(r.lines.at(-1)).toMatch(/^FLAKE LEDGER: 1 retry pass\(es\) this run, 0 at the limit, 1 outside the diff \(warn only\), ledger /);
+    expect(r.exitCode, r.lines.join('\n')).toBe(1);
+    expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/a.test.ts:12 (2 in 7 days)');
+    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER WARN'))).toBe(false);
   });
 
-  it('D2: one retry at the limit in a test file that is in the branch diff is a FAIL and exit 1', async () => {
+  it('E2: one retry at the limit in a test file that is in the branch diff is a FAIL and exit 1', async () => {
     const { root } = diffRepo(['src/__tests__/b.test.ts']);
     const r = await runReporter(root, [B]);
     expect(r.exitCode).toBe(1);
     expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/b.test.ts:7 (2 in 7 days)');
-    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER WARN'))).toBe(false);
   });
 
-  it('D3: a diff that cannot be read (no fork/main ref) keeps the FAIL: fail closed', async () => {
-    const { root } = diffRepo(['src/__tests__/b.test.ts'], { forkMain: false });
-    const r = await runReporter(root, [A]);
-    expect(r.exitCode).toBe(1);
-    expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/a.test.ts:12 (2 in 7 days)');
-  });
-
-  it('D4: one in-diff and one outside-diff retry: FAIL for the first, WARN for the second, exit 1', async () => {
+  it('E3: an in-diff and an outside-diff retry both FAIL, and the run line counts both at the limit', async () => {
     const { root } = diffRepo(['src/__tests__/b.test.ts']);
     const r = await runReporter(root, [A, B]);
     expect(r.exitCode).toBe(1);
-    expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/b.test.ts:7 (2 in 7 days)');
-    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER WARN src/__tests__/a.test.ts:12'))).toBe(true);
-  });
-
-  it('D5: in CI (GITHUB_ACTIONS) the rule is off: an outside-diff retry is a FAIL', async () => {
-    const { root } = diffRepo(['src/__tests__/b.test.ts']);
-    const r = await runReporter(root, [A], { GITHUB_ACTIONS: 'true' });
-    expect(r.exitCode).toBe(1);
     expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/a.test.ts:12 (2 in 7 days)');
+    expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/b.test.ts:7 (2 in 7 days)');
+    expect(r.lines.at(-1)).toMatch(/^FLAKE LEDGER: 2 retry pass\(es\) this run, 2 at the limit, ledger /);
   });
 
-  it('D6: FLAKE_LEDGER_STRICT=1 turns the rule off locally: an outside-diff retry is a FAIL', async () => {
-    const { root } = diffRepo(['src/__tests__/b.test.ts']);
-    const r = await runReporter(root, [A], { FLAKE_LEDGER_STRICT: '1' });
-    expect(r.exitCode).toBe(1);
-  });
-
-  it('D7: the diff is read from the merge base with fork/main: a file changed only on main after the branch point is not in the branch diff, and one the branch reverts to the base is not either', async () => {
+  it('E4: a file that only main changed after the branch point is a FAIL too: the branch diff is not read', async () => {
     const { repo, root } = diffRepo([]);
-    // main moves on and fork/main follows: a.test.ts changes there, the branch does not touch it.
     gitIn(repo, 'checkout', '-q', 'main');
     writeFileSync(join(root, 'src', '__tests__', 'a.test.ts'), '// main moved\n');
     gitIn(repo, 'add', '-A'); gitIn(repo, 'commit', '-q', '-m', 'main moves');
     gitIn(repo, 'update-ref', 'refs/remotes/fork/main', 'HEAD');
     gitIn(repo, 'checkout', '-q', 'work');
     const r = await runReporter(root, [A]);
-    expect(r.exitCode, r.lines.join('\n')).toBe(0);
-    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER WARN src/__tests__/a.test.ts'))).toBe(true);
+    expect(r.exitCode, r.lines.join('\n')).toBe(1);
+    expect(r.lines.some((l) => l.startsWith('FLAKE LEDGER WARN'))).toBe(false);
   });
 
-  it('D8: no printed line holds a test name, with the new WARN lines too (F9)', async () => {
+  it('E5: FLAKE_LEDGER_STRICT no longer changes the result: an outside-diff retry is a FAIL with it unset or set to 0', async () => {
+    const { root } = diffRepo(['src/__tests__/b.test.ts']);
+    expect((await runReporter(root, [A])).exitCode).toBe(1);
+    expect((await runReporter(root, [A], { FLAKE_LEDGER_STRICT: '0' })).exitCode).toBe(1);
+  });
+
+  it('E6: in CI (GITHUB_ACTIONS) an outside-diff retry is a FAIL', async () => {
+    const { root } = diffRepo(['src/__tests__/b.test.ts']);
+    const r = await runReporter(root, [A], { GITHUB_ACTIONS: 'true' });
+    expect(r.exitCode).toBe(1);
+    expect(r.lines).toContain('FLAKE LEDGER FAIL src/__tests__/a.test.ts:12 (2 in 7 days)');
+  });
+
+  it('E7: no printed line holds a test name', async () => {
     const { root } = diffRepo(['src/__tests__/b.test.ts']);
     const r = await runReporter(root, [A, B]);
     expect(r.lines.join('\n')).not.toContain('ZEBRAQUOKKA');
