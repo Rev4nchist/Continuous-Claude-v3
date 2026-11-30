@@ -23,6 +23,8 @@
 //   - the dead trex-tests gate comes back, or the trex surface loses its manual note                                 -> GW4b
 //   - an app file changes and agentic-os-lint or agentic-os-typecheck does not run, or runs for drizzle or outside   -> AO1, AO2
 //   - a new code folder in apps/agentic-os is owned by no app gate                                                   -> AO3
+//   - a source of the system map changes and the gate system-map-check does not run, or runs for a hook source or a note -> MAP1..MAP3
+//   - a hook registration is added with no map rebuild and the gate command still exits 0                        -> SM4
 //   - the CI job agentic-os and the two app gates drift apart (command, folder, limit)                               -> AO4
 //   - a top-level app file of a code extension (tsx, js, cjs, mts, cts) runs no app gate                             -> AO5
 // summaryLine
@@ -164,10 +166,10 @@ test('S2: hooks source runs tsc, the build with a dist check, the payload gate, 
 });
 
 test('S3: rules, skills, agents each run their own gates', async () => {
-  assert.deepEqual(ids(gatesFor(['.claude/rules-ondemand/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe']);
-  assert.deepEqual(ids(gatesFor(['.claude/rules-src/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe']);
-  assert.deepEqual(ids(gatesFor(['.claude/skills/tdd/SKILL.md'], REPO_ROOT)).sort(), ['audit-skills', 'context-budget']);
-  assert.deepEqual(ids(gatesFor(['.claude/agents/kraken.md'], REPO_ROOT)).sort(), ['agent-body', 'agent-model-drift', 'context-budget']);
+  assert.deepEqual(ids(gatesFor(['.claude/rules-ondemand/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe', 'system-map-check']);
+  assert.deepEqual(ids(gatesFor(['.claude/rules-src/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe', 'system-map-check']);
+  assert.deepEqual(ids(gatesFor(['.claude/skills/tdd/SKILL.md'], REPO_ROOT)).sort(), ['audit-skills', 'context-budget', 'system-map-check']);
+  assert.deepEqual(ids(gatesFor(['.claude/agents/kraken.md'], REPO_ROOT)).sort(), ['agent-body', 'agent-model-drift', 'context-budget', 'system-map-check']);
 });
 
 test('S4: scripts/github runs node --test on its test files; the mod runs its validate gate', async () => {
@@ -522,6 +524,63 @@ test('TG2: resolve-deps-tests runs every scripts/lib test file, not only resolve
   const { r, picked } = runGlobGate('resolve-deps-tests', 'scripts/lib/headless.mjs', ['scripts/lib/a.test.mjs', 'scripts/lib/b.test.mjs']);
   assert.equal(r.status, 'PASS', `${r.detail}\n${r.output}`);
   assert.deepEqual(picked, ['a', 'b']);
+});
+
+const MAP_SOURCES = ['.claude/settings.json.template', '.claude/skills/tdd/SKILL.md', '.claude/agents/kraken.md', '.claude/rules-src/x.md', '.claude/rules-ondemand/x.md',
+  'docs/review-engine/map.md', 'docs/architecture/system-visualization/architecture.src.json', 'docs/architecture/system-visualization/architecture.json',
+  'docs/architecture/system-visualization/index.html'];
+
+test('MAP1: a change to a source of the system map, or to a generated file of it, runs the gate system-map-check (breaks if one source path is left out)', async () => {
+  for (const p of MAP_SOURCES) assert.ok(ids(gatesFor([p], REPO_ROOT)).includes('system-map-check'), p);
+});
+
+test('MAP2: the gate is the committed check of CI row G13: the generator, --check --skip-listed, from the repo root, cheap so a stale map fails first', async () => {
+  const gate = gatesFor(['.claude/settings.json.template'], REPO_ROOT).find((g) => g.id === 'system-map-check');
+  assert.ok(gate, 'the gate runs for a hook registration change');
+  assert.equal(gate.cmd, 'node');
+  assert.deepEqual(gate.args, ['scripts/architecture/build-system-map.mjs', '--check', '--skip-listed']);
+  assert.equal(gate.cwd, '.');
+  assert.equal(gate.cheap, true);
+  assert.ok(existsSync(path.join(REPO_ROOT, gate.args[0])), 'the script exists');
+});
+
+test('MAP3: a hook source file, a note beside the map and an unrelated script do not run it', async () => {
+  for (const p of ['.claude/hooks/src/pre-pr-gate.ts', 'docs/architecture/system-visualization/README.md', 'scripts/github/review-status.mjs', 'docs/coordination/standard.md']) {
+    assert.ok(!ids(gatesFor([p], REPO_ROOT)).includes('system-map-check'), p);
+  }
+});
+
+test('MAP5: a change to .mcp.json alone selects system-map-check (the generator reads it as repoMcpJsonServers; build-system-map.mjs line 146)', async () => {
+  assert.ok(ids(gatesFor(['.mcp.json'], REPO_ROOT)).includes('system-map-check'));
+});
+
+test('MAP4: a hook registration added with no rebuild of the map makes the gate command exit 1 and name the rebuild command (the PR that passed pre-pr and failed G13)', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sm4-'));
+  try {
+    // Only the files the generator reads: every SKILL.md, the agents, the rules, the review map, the authored map and the two generated files.
+    const copy = (rel) => { mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); writeFileSync(path.join(root, rel), readFileSync(path.join(REPO_ROOT, rel))); };
+    const walk = (dir, keep) => readdirSync(path.join(REPO_ROOT, dir), { withFileTypes: true }).forEach((e) => {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(rel, keep); else if (keep(e.name)) copy(rel);
+    });
+    for (const d of ['.claude/skills']) walk(d, (n) => n === 'SKILL.md');
+    for (const d of ['.claude/agents', '.claude/rules-src', '.claude/rules-ondemand']) walk(d, (n) => n.endsWith('.md'));
+    for (const rel of ['.mcp.json', '.claude/settings.json.template', 'docs/review-engine/map.md', 'docs/architecture/system-visualization/architecture.src.json',
+      'docs/architecture/system-visualization/architecture.json', 'docs/architecture/system-visualization/index.html']) copy(rel);
+    const gate = gatesFor(['.claude/settings.json.template'], REPO_ROOT).find((g) => g.id === 'system-map-check');
+    assert.ok(gate, 'the gate runs for a hook registration change');
+    const run = () => spawnSync(process.execPath, [path.join(REPO_ROOT, gate.args[0]), '--root', root, ...gate.args.slice(1)], { encoding: 'utf8' });
+    assert.equal(run().status, 0, 'the copy of the fresh tree passes the gate command');
+    const tpl = path.join(root, '.claude/settings.json.template');
+    const json = JSON.parse(readFileSync(tpl, 'utf8'));
+    json.hooks.Stop.push({ hooks: [{ type: 'command', command: 'node', timeout: 5, args: ['{{CLAUDE_HOME}}/hooks/dist/sm4-new-hook.mjs'] }] });
+    writeFileSync(tpl, JSON.stringify(json, null, 2));
+    const stale = run();
+    assert.equal(stale.status, 1, `${stale.stdout}${stale.stderr}`);
+    assert.match(`${stale.stdout}${stale.stderr}`, /build-system-map\.mjs --apply/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('TG3: a change under scripts/eval/review-eval (code, fixtures, config) runs review-eval-tests, and no path there is unowned', async () => {
@@ -3093,7 +3152,7 @@ test('FB3: --keep-going on a behind head starts no zizmor advisory and no CLI re
 
 test('FF3: cheap gates come before the costly ones, in every change set', () => {
   const got = ids(gatesFor(['.claude/hooks/src/a.ts', '.claude/rules-src/a.md', '.claude/skills/x/SKILL.md', '.claude/agents/a.md', 'scripts/github/x.mjs']));
-  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup'];
+  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup', 'system-map-check'];
   for (const id of cheap) assert.ok(got.includes(id), id);
   const lastCheap = Math.max(...cheap.map((id) => got.indexOf(id)));
   const firstCostly = Math.min(...got.map((id, i) => (cheap.includes(id) ? Infinity : i)));
