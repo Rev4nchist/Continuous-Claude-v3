@@ -39,8 +39,6 @@ const dir = process.env.FAKE_DIR;
 const calls = path.join(dir, 'calls.txt');
 const n = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\\n').filter(Boolean).length : 0;
 fs.appendFileSync(calls, process.argv.slice(2).join(' ') + '\\n');
-const delay = Number(process.env.FAKE_DELAY_MS || 0);
-if (delay > 0) await new Promise((done) => setTimeout(done, delay)); // a slow start of the child, as under load
 const lines = fs.readFileSync(path.join(dir, 'seq.txt'), 'utf8').split('\\n').filter(Boolean);
 const row = lines[Math.min(n, lines.length - 1)];
 const tab = row.indexOf('\\t');
@@ -121,13 +119,41 @@ describe('wait-ci: what ends the wait', () => {
   it('C4: the time limit gives exit 75, nothing on stdout, one line on stderr', async () => {
     const dir = newCase([seqRow(1, { reasons: ['check "ci" is in_progress/null'] })]);
     const t0 = Date.now();
-    const r = await run(dir, ['9', '--timeout', '1'], { FAKE_DELAY_MS: '500' }); // a child that starts slowly, as under the parallel load of the gate
+    // What only the real process shows: the exit code, the empty stdout and the stderr line. The poll count and the wait time are proved on a
+    // fake clock in C4b: a child process on a loaded machine starts late, and a wall-time count of its polls fails then (card wait-ci-c4-timing).
+    const r = await run(dir, ['9', '--timeout', '1']);
     assert.equal(r.code, 75);
     assert.equal(r.out, '');
     assert.equal(r.err.trim().split('\n').filter((l) => l.startsWith('wait-ci:')).length >= 1, true);
     assert.match(r.err, /no READY in 1 s/);
-    assert.ok(Date.now() - t0 >= 900, 'it waited the limit');
-    assert.ok(callsOf(dir).length >= 3, 'polled at once, every step, and once at the limit');
+    assert.ok(callsOf(dir).length >= 1, 'it polled at least once');
+  });
+
+  it('C4b: on a fake clock the wait polls at once, every step and once at the limit, then gives exit 75 (no child process, no wall time)', async () => {
+    const { waitForReady } = await import(pathToFileURL(WAIT_CI).href);
+    let t = 0;
+    const polls = [];
+    const sleeps = [];
+    const r = await waitForReady({
+      pr: 9, timeoutS: 1, step: 200,
+      now: () => t,
+      sleep: async (ms) => { sleeps.push(ms); t += ms; },
+      poll: () => { polls.push(t); return { code: 1, json: { ready: false, headShort: 'h1', reasons: ['check "ci" is in_progress/null'] }, stderr: '' }; },
+    });
+    assert.deepEqual(polls, [0, 200, 400, 600, 800, 1000], 'a poll at once, one each step, one at the limit');
+    assert.deepEqual(sleeps, [200, 200, 200, 200, 200]);
+    assert.deepEqual(r, { exit: 75, out: '', err: 'wait-ci: no READY in 1 s (PR 9)' });
+    // A slow read (500 ms of the fake clock) cuts the count but never skips the poll at the limit: the last poll starts at or after the limit.
+    let u = 0;
+    const slow = [];
+    const r2 = await waitForReady({
+      pr: 9, timeoutS: 1, step: 200,
+      now: () => u,
+      sleep: async (ms) => { u += ms; },
+      poll: () => { slow.push(u); u += 500; return { code: 1, json: { ready: false, headShort: 'h1', reasons: ['check "ci" is in_progress/null'] }, stderr: '' }; },
+    });
+    assert.deepEqual(slow, [0, 700], 'each read takes 500 ms: polls at 0 and 700, and the second ends past the limit');
+    assert.equal(r2.exit, 75);
   });
 
   it('C5: not ready for a reason that is not CI keeps waiting and never exits 0', async () => {
