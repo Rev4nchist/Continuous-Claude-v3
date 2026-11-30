@@ -19,16 +19,30 @@
 //   a served-model fault of a real run is hidden or counted as a verdict                  -> JC17
 //   the report is not written to the default path, or it leaks the pair text              -> JC18
 //   a bad flag, a bad row or a duplicate id runs on, or the error shows row content       -> JC19
-//   the module reaches a Cursor path                                                      -> JC20
+//   the module reaches a Cursor path, or judgeRows calls anything but the injected judge  -> JC20, JC31
+//   round 2 (critic review):
+//   a per-rate Rogan-Gladen 'corrected' rate is reported, or correctedPrevalence is wrong -> JC21
+//   a family under 60 labels or with a null rate keeps real numbers in byFamily (row 4)   -> JC22
+//   --rows, --verdicts and --out share a path, or --out leaves .claude/cache/e2e          -> JC23
+//   the day count runs outside the ledger lock, or a busy lock does not stop the run      -> JC24
+//   a verdict from a wrong served model stays done, or a number servedModel throws        -> JC25, JC26
+//   a truncated verdict line breaks the read, or an append glues onto it                  -> JC27
+//   a PR id and a row id collide as one cluster, or one cluster gates                     -> JC28
+//   coverage (judged, unclear, unjudged) is missing from a cell                           -> JC29
+//   a flag value that starts with -- is taken as a value                                  -> JC30
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { rowsOneToFour } from './cli-gate.mjs';
-import { calibrate, confusion, joinVerdicts, main, rates, rogenGladen } from './judge-calibrate.mjs';
+import { appendText, calibrate, confusion, joinVerdicts, main, rates, rogenGladen } from './judge-calibrate.mjs';
 
 // ---------- fixtures ----------
-const NOW = Date.parse('2026-12-02T18:00:00Z'); // noon in Chicago: the Chicago day is 2026-12-02
+const NOW = Date.parse('2026-12-03T02:00:00Z'); // 20:00 in Chicago: the Chicago day is 2026-12-02, the UTC day is 12-03
+const ROOT = path.resolve('/fake/repo');
+const E2E = path.join(ROOT, '.claude', 'cache', 'e2e');
 const HUNK = 'SECRET-HUNK-TEXT-9f3';
 const OPUS = 'claude-opus-5-5';
 
@@ -56,15 +70,17 @@ const ledgerRow = (id, o = {}) => ({ phase: 'start', id, ts: new Date(NOW).toISO
 const jsonl = (rows) => `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
 
 /** Every main() test goes through here: nothing reaches the real judge, the real ledger or the disk. */
-function harness({ rows = [], verdicts = null, ledger = [], runJudge, env = {} } = {}) {
-  const h = { calls: [], appended: [], written: [], outText: '', errText: '' };
-  const files = { 'rows.jsonl': jsonl(rows), ...(verdicts ? { 'verdicts.jsonl': jsonl(verdicts) } : {}) };
+function harness({ rows = [], verdicts = null, ledger = [], runJudge, env = {}, lockResult, verdictsText = null } = {}) {
+  const h = { calls: [], appended: [], written: [], events: [], outText: '', errText: '' };
+  const files = { 'rows.jsonl': jsonl(rows), ...(verdictsText !== null ? { 'verdicts.jsonl': verdictsText } : verdicts ? { 'verdicts.jsonl': jsonl(verdicts) } : {}) };
   h.runJudge = runJudge ?? (async (prompt) => { h.calls.push(prompt); return OK_RES(); });
   h.deps = {
     out: (s) => { h.outText += s; }, err: (s) => { h.errText += s; }, env, now: () => NOW,
     readFile: (f) => { if (!(f in files)) throw Object.assign(new Error('no such file'), { code: 'ENOENT' }); return files[f]; },
     runJudge: async (prompt, ...rest) => h.runJudge(prompt, ...rest),
-    ledger: () => ledger,
+    ledger: () => { h.events.push('ledger-read'); return ledger; },
+    ledgerFile: 'ledger.jsonl', repoRoot: ROOT,
+    withLock: (f, fn) => { h.events.push('lock-enter'); if (lockResult) return lockResult; try { return fn(); } finally { h.events.push('lock-exit'); } },
     append: (f, text) => { h.appended.push({ f, text }); },
     writeFile: (f, text) => { h.written.push({ f, text }); },
   };
@@ -247,7 +263,7 @@ test('JC15 the 6th call of the Chicago day is allowed and the 7th is refused wit
   const six = harness({ rows, ledger: [...four, ledgerRow('e'), ledgerRow('f')], env: RUN_ENV });
   assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], six.deps), 3);
   assert.equal(six.calls.length, 0);
-  const noise = [ledgerRow('p', { purpose: 'other' }), ledgerRow('q', { ts: '2026-12-01T12:00:00Z' }), ledgerRow('r', { phase: 'end' }), ledgerRow('s', { purpose: 'other' }), ledgerRow('t', { ts: '2026-12-01T01:00:00Z' })];
+  const noise = [ledgerRow('p', { purpose: 'other' }), ledgerRow('q', { ts: '2026-12-01T12:00:00Z' }), ledgerRow('r', { phase: 'end' }), ledgerRow('s', { purpose: 'other' }), ledgerRow('t', { ts: '2026-12-01T01:00:00Z' }), ledgerRow('u', { ts: '2026-12-02T05:30:00Z' })]; // u: Chicago 12-01 23:30, UTC 12-02: must not count
   const other = harness({ rows: rows.slice(0, 2), ledger: noise, env: RUN_ENV });
   assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], other.deps), 0);
   assert.equal(other.calls.length, 2);
@@ -278,12 +294,12 @@ test('JC17 a served-model failure of a run is written as an error row, listed as
     h.calls.push(prompt);
     return h.calls.length === 1 ? { ok: false, reason: 'served-model', servedModel: 'claude-opus-4-1', stdout: '' } : OK_RES();
   };
-  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run', '--out', 'out.json'], h.deps), 0);
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run', '--out', '.claude/cache/e2e/out.json'], h.deps), 0);
   const first = JSON.parse(h.appended[0].text);
   assert.equal(first.verdict, null);
   assert.equal(first.error, 'served-model');
   assert.equal(first.servedModel, 'claude-opus-4-1');
-  const rep = JSON.parse(h.written.find((w) => w.f === 'out.json').text);
+  const rep = JSON.parse(h.written.find((w) => w.f === path.join(E2E, 'out.json')).text);
   assert.deepEqual(rep.faults.map((f) => f.id), ['f1']);
   assert.equal(rep.n, 1);
   assert.match(h.outText, /faults: 1/);
@@ -294,7 +310,7 @@ test('JC18 the report goes to .claude/cache/e2e/<Chicago date>-re-judge-calibrat
   assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], h.deps), 0);
   const rep = h.written.find((w) => w.f.endsWith('-re-judge-calibrate.json'));
   assert.ok(rep, 'no report written');
-  assert.equal(rep.f.replace(/\\/g, '/'), '.claude/cache/e2e/2026-12-02-re-judge-calibrate.json');
+  assert.equal(rep.f, path.join(E2E, '2026-12-02-re-judge-calibrate.json')); // the Chicago day (12-02), not the UTC day (12-03)
   assert.ok(!rep.text.includes(HUNK));
   assert.ok(!h.outText.includes(HUNK));
   assert.equal(JSON.parse(rep.text).servedModel[0], OPUS);
@@ -318,7 +334,183 @@ test('JC19 a bad flag, a bad row, a duplicate id or a real run with no --verdict
   assert.ok(!leak.err.includes('"x"'));
 });
 
-test('JC20 the module imports no Cursor path (breaks if a cursor import or runCursor call is added)', () => {
+test('JC20 the module imports no Cursor path: the import list is exact, the source has no Cursor call, and a real run calls only the injected judge (breaks if an import or a Cursor call is added)', async () => {
   const src = readFileSync(fileURLToPath(new URL('./judge-calibrate.mjs', import.meta.url)), 'utf8');
   assert.ok(!/cursor-review|runCursor|cursor-agent/i.test(src.replace(/Cursor runs needed/g, '')));
+  const specs = [...src.matchAll(/^import .* from '([^']+)'/gm)].map((m) => m[1]).sort();
+  const allowed = ['node:fs', 'node:path', 'node:url', '../../github/lib/file-lock.mjs', '../../lib/headless.mjs', './bootstrap.mjs', './judge.mjs', './label-two-family.mjs', './rubrics/rubric-lint.mjs'].sort();
+  assert.deepEqual(specs, allowed);
+  const h = harness({ rows: [input('f1'), input('f2')], env: RUN_ENV });
+  const poison = () => { throw new Error('a Cursor or label path was called'); };
+  for (const k of ['runCursor', 'cursor', 'judge', 'runLabels', 'realDeps', 'label']) h.deps[k] = poison;
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], h.deps), 0);
+  assert.equal(h.calls.length, 2); // only the injected runJudge ran
+});
+
+// ---------- round 2 ----------
+test('JC21 correctedPrevalence is Rogan-Gladen of the judge real-rate with the judge own TPR and TNR; there is no per-rate corrected and no label flag (breaks if the formula or the inputs change)', async () => {
+  const c = calibrate(cell({ tp: 27, fn: 3, tn: 56, fp: 14 })).bySlice.real; // prevalence 0.3, TPR 0.9, TNR 0.8
+  assert.ok(Math.abs(c.apparentRealRate - 0.41) < 1e-12);
+  assert.ok(Math.abs(c.correctedPrevalence - 0.3) < 1e-12);
+  assert.equal('corrected' in c, false);
+  assert.equal(calibrate(cell({ tp: 10, fn: 40, tn: 30, fp: 20 })).bySlice.real.correctedPrevalence, null); // TPR + TNR = 0.8 <= 1
+  assert.equal(calibrate(cell({ tp: 70 }, { slice: 'seeded' })).bySlice.seeded.correctedPrevalence, null); // TNR is null
+  for (const flag of ['--label-sens', '--label-spec']) {
+    const h = harness({ rows: [input('f1')] });
+    assert.equal(await main(['--rows', 'rows.jsonl', flag, '0.9'], h.deps), 2);
+  }
+});
+
+test('JC22 a family under 60 labels, or with a null rate, has tpr null and tnr null in byFamily with its reason, so cli-gate row 4 fails it (breaks if byFamily keeps the real numbers)', () => {
+  const rows = [...cell({ tp: 45, fn: 5, tn: 45, fp: 5 }, { family: 'opus' }), ...cell({ tp: 1, tn: 1 }, { family: 'grok-4.7' }), ...cell({ tp: 70 }, { family: 'composer-2.5' })];
+  const rep = calibrate(rows);
+  assert.equal(rep.byFamily.opus.tpr, 0.9);
+  assert.equal(rep.byFamily.opus.notGating, false);
+  const grok = rep.byFamily['grok-4.7'];
+  assert.equal(grok.tpr, null);
+  assert.equal(grok.tnr, null);
+  assert.equal(grok.notGating, true);
+  assert.match(grok.reason, /fewer than 60 labels/);
+  assert.equal(grok.observed.tpr, 1); // the measured value stays visible
+  const comp = rep.byFamily['composer-2.5'];
+  assert.equal(comp.tpr, null); // 70 labels but no negatives: both rates are blanked
+  assert.match(comp.reason, /no negatives in slice/);
+  const gate = rowsOneToFour({ pairs: [], labels: [], judgeVersion: 'x', bands: {}, now: NOW, linkWriterRan: true, lastMergeAt: '2026-01-01T00:00:00Z', judgeCalibration: rep });
+  assert.equal(gate.find((r) => r.row === 4).status, 'FAIL');
+  assert.equal(rep.gateViews.pooled.byFamily['grok-4.7'].tpr, null);
+});
+
+test('JC23 equal paths among --rows, --verdicts and --out exit 2, and --out outside .claude/cache/e2e exits 2, with nothing written and no call (breaks if either check is dropped)', async () => {
+  const same = path.join(E2E, 'x.jsonl');
+  const confine = /\.claude\/cache\/e2e/;
+  const refused = [
+    [['--rows', 'a.jsonl', '--verdicts', './a.jsonl', '--run'], /same path/],
+    [['--rows', same, '--verdicts', 'v.jsonl', '--out', same, '--run'], /same path/],
+    [['--rows', 'rows.jsonl', '--verdicts', same, '--out', same, '--run'], /same path/],
+    [['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--out', path.resolve('/elsewhere/out.json'), '--run'], confine],
+    [['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--out', '../out.json', '--run'], confine],
+    [['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--out', '.claude/cache/e2e/../../x.json', '--run'], confine],
+    [['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--out', '.claude/cache/e2e', '--run'], confine],
+  ];
+  for (const [argv, why] of refused) {
+    const h = harness({ rows: [input('f1')], env: RUN_ENV });
+    assert.equal(await main(argv, h.deps), 2, argv.join(' '));
+    assert.match(h.errText.replace(/\\/g, '/'), why);
+    assert.equal(h.calls.length + h.appended.length + h.written.length, 0);
+  }
+  const ok = harness({ rows: [input('f1')], env: RUN_ENV });
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--out', '.claude/cache/e2e/sub/ok.json', '--run'], ok.deps), 0);
+  assert.equal(ok.written[0].f, path.join(E2E, 'sub', 'ok.json'));
+});
+
+test('JC24 a real run counts the day inside the ledger lock; a busy lock stops it with exit 2; a dry run takes no lock (breaks if the count leaves the lock)', async () => {
+  const h = harness({ rows: [input('f1')], ledger: [ledgerRow('a')], env: RUN_ENV });
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], h.deps), 0);
+  assert.deepEqual(h.events, ['lock-enter', 'ledger-read', 'lock-exit']);
+  assert.equal(h.calls.length, 1);
+  const busy = harness({ rows: [input('f1')], env: RUN_ENV, lockResult: { ok: false, reason: 'lock' } });
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], busy.deps), 2);
+  assert.equal(busy.calls.length, 0);
+  assert.match(busy.errText, /lock/);
+  const dry = harness({ rows: [input('f1')] });
+  assert.equal(await main(['--rows', 'rows.jsonl'], dry.deps), 0);
+  assert.deepEqual(dry.events, ['ledger-read']);
+});
+
+test('JC25 a verdict row from a wrong served model is pending again, and stays a fault until a good answer replaces it (breaks if resume trusts any verdict row)', async () => {
+  const bad = { id: 'f1', verdict: 'real', judgeVersion: 'jv1', servedModel: 'claude-opus-4-1', effort: 'high' };
+  const good = { id: 'f2', verdict: 'real', judgeVersion: 'jv1', servedModel: OPUS, effort: 'high' };
+  const dry = harness({ rows: [input('f1'), input('f2')], verdicts: [bad, good] });
+  await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl'], dry.deps);
+  assert.match(dry.outText, /judge calls needed: 1,/);
+  const again = harness({ rows: [input('f1'), input('f2')], verdicts: [bad, good], env: RUN_ENV });
+  again.runJudge = async (p) => { again.calls.push(p); return { ok: false, reason: 'served-model', servedModel: 'claude-sonnet-4-5', stdout: '' }; };
+  await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run', '--out', '.claude/cache/e2e/a.json'], again.deps);
+  assert.equal(again.calls.length, 1);
+  assert.deepEqual(JSON.parse(again.written[0].text).faults.map((f) => f.id), ['f1']);
+  const fixed = harness({ rows: [input('f1'), input('f2')], verdicts: [bad, good], env: RUN_ENV });
+  await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], fixed.deps);
+  const rep = JSON.parse(fixed.written[0].text);
+  assert.equal(rep.faults.length, 0);
+  assert.equal(rep.n, 2);
+});
+
+test('JC26 a servedModel that is not a string is treated as missing: a fault, never a throw (breaks if servedMatches gets the raw value)', async () => {
+  const { rows, faults } = joinVerdicts([input('f1'), input('f2')], [{ id: 'f1', verdict: 'real', servedModel: 42 }, { id: 'f2', verdict: 'real', servedModel: { a: 1 } }]);
+  assert.deepEqual(faults.map((f) => [f.id, f.servedModel, f.reason]), [['f1', null, 'served model missing'], ['f2', null, 'served model missing']]);
+  assert.equal(rows.every((r) => r.verdict === null), true);
+  const h = harness({ rows: [input('f1')], verdicts: [{ id: 'f1', verdict: 'real', servedModel: 42 }] });
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl'], h.deps), 0);
+  assert.match(h.outText, /judge calls needed: 1,/);
+});
+
+test('JC27 a truncated last verdict line is skipped and counted, an old cut line in the middle is too (the run never dead-ends), and an append starts a new line when the file does not end in one (breaks if either guard is dropped)', async () => {
+  const text = `${jsonl([{ id: 'f1', verdict: 'real', servedModel: OPUS }])}{"id":"f2","verd`;
+  const h = harness({ rows: [input('f1'), input('f2')], verdictsText: text });
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl'], h.deps), 0);
+  assert.match(h.outText, /judge calls needed: 1,/);
+  assert.match(h.outText, /verdict lines skipped: 1/);
+  const mid = harness({ rows: [input('f1'), input('f2')], verdictsText: `{"id":"f1","ve\n${jsonl([{ id: 'f2', verdict: 'real', servedModel: OPUS }])}` });
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl'], mid.deps), 0);
+  assert.match(mid.outText, /judge calls needed: 1,/);
+  assert.match(mid.outText, /verdict lines skipped: 1/);
+  const badRows = harness({ rows: [input('f1')] });
+  badRows.deps.readFile = () => '{"id":"f1","fam\n';
+  assert.equal(await main(['--rows', 'rows.jsonl'], badRows.deps), 2); // a cut line in the ROWS file is an error
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'jc-test-'));
+  try {
+    const f = path.join(dir, 'v.jsonl');
+    writeFileSync(f, '{"id":"f1","verdict":"real"}\n{"id":"f2","ver');
+    appendText(f, '{"id":"f3","verdict":"noise"}\n');
+    const lines = readFileSync(f, 'utf8').split('\n');
+    assert.equal(lines[1], '{"id":"f2","ver');
+    assert.equal(JSON.parse(lines[2]).id, 'f3');
+    appendText(f, '{"id":"f4"}\n');
+    assert.equal(readFileSync(f, 'utf8').includes('\n\n'), false); // a file that ends in a newline gets no blank line
+    appendText(path.join(dir, 'sub', 'new.jsonl'), '{"id":"f5"}\n'); // a new file in a new folder
+    assert.equal(readFileSync(path.join(dir, 'sub', 'new.jsonl'), 'utf8'), '{"id":"f5"}\n');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('JC28 a PR id and a row id do not collide as one cluster, and a cell with one cluster is notGating with "under 2 clusters" (breaks if the key has no kind prefix or the check is dropped)', () => {
+  const mixed = [row('x', { truth: 'real', verdict: 'real' }), ...Array.from({ length: 59 }, (_, i) => ({ ...row(`m${i}`, { truth: i % 2 ? 'real' : 'noise', verdict: i % 2 ? 'real' : 'noise' }), pr: 'x' }))];
+  const c = calibrate(mixed).cells['false-positive/opus/real'];
+  assert.equal(c.n, 60);
+  assert.equal(c.clusters, 2);
+  assert.equal(c.notGating, false);
+  const one = calibrate(Array.from({ length: 70 }, (_, i) => ({ ...row(`o${i}`, { truth: i % 2 ? 'real' : 'noise', verdict: i % 2 ? 'real' : 'noise' }), pr: 'p1' }))).cells['false-positive/opus/real'];
+  assert.equal(one.clusters, 1);
+  assert.equal(one.notGating, true);
+  assert.match(one.reason, /under 2 clusters/);
+});
+
+test('JC29 each cell has coverage { judged, unclear, unjudged, total }; unclear stays out of the rate denominators (breaks if coverage is missing or counts the wrong rows)', () => {
+  const rows = [...cell({ tp: 2, tn: 2 }), row('u1', { truth: 'noise', verdict: 'unclear' }), row('u2', { truth: 'real', verdict: 'unclear' }), row('m1', { truth: 'real', verdict: null })];
+  const rep = calibrate(rows);
+  assert.deepEqual(rep.cells['false-positive/opus/real'].coverage, { judged: 4, unclear: 2, unjudged: 1, total: 7 });
+  assert.deepEqual(rep.bySlice.real.coverage, { judged: 4, unclear: 2, unjudged: 1, total: 7 });
+  assert.equal(rep.cells['false-positive/opus/real'].tpr, 1);
+});
+
+test('JC30 a flag value that starts with -- is a usage error, exit 2, no call (breaks if parseArgs takes the next flag as a value)', async () => {
+  for (const argv of [['--rows', '--run'], ['--rows', 'rows.jsonl', '--out', '--run'], ['--rows', 'rows.jsonl', '--verdicts', '--run'], ['--rows', 'rows.jsonl', '--verdicts']]) {
+    const h = harness({ rows: [input('f1')], env: RUN_ENV });
+    assert.equal(await main(argv, h.deps), 2, argv.join(' '));
+    assert.equal(h.calls.length + h.appended.length + h.written.length, 0);
+  }
+});
+
+test('JC31 the shared headless cap stops the run with exit 3, writes no row for the capped call and does not count it in "judge calls made" (breaks if made counts before the cap check)', async () => {
+  const h = harness({ rows: ['f1', 'f2', 'f3'].map((id) => input(id)), env: RUN_ENV });
+  h.runJudge = async (p) => { h.calls.push(p); return h.calls.length === 1 ? OK_RES() : { ok: false, reason: 'cap' }; };
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], h.deps), 3);
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.appended.length, 1);
+  assert.match(h.outText, /judge calls made: 1\b/);
+  assert.match(h.outText, /stopped: cap/);
+  const first = harness({ rows: [input('f1')], env: RUN_ENV });
+  first.runJudge = async (p) => { first.calls.push(p); return { ok: false, reason: 'cap' }; };
+  assert.equal(await main(['--rows', 'rows.jsonl', '--verdicts', 'verdicts.jsonl', '--run'], first.deps), 3);
+  assert.match(first.outText, /judge calls made: 0\b/);
+  assert.equal(first.appended.length, 0);
 });
