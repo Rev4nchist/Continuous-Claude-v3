@@ -267,4 +267,33 @@ describe('the built hooks', () => {
     const cleared = spawn(dist('session-start-continuity.mjs'), { hook_event_name: 'SessionStart', source: 'clear', session_id: NEW, cwd: root });
     expect(cleared.stdout).toContain('SESSION BREAKPOINT');
   }, 80000);
+
+  // Card clear-breakpoint-name-match (CLI run 2 major on the hook PR): a NAMED new session with no previous link must not take
+  // the lone recent clear of the folder when that clear carries no name or another name.
+  it('D16. the built SessionStart hook loads nothing when the new session has a name and the one clear in the folder has none', () => {
+    const at = new Date(Date.now() - 20_000).toISOString();
+    spawn(dist('session-end-breakpoint.mjs'), endInput({ cwd: root }));
+    writeIdentity(OLD, { name: null, cwd: root, endedAt: at, endReason: 'clear' });
+    writeIdentity(NEW, { name: 'Agentic OS builder', previous: null, cwd: root });
+    const cleared = spawn(dist('session-start-continuity.mjs'), { hook_event_name: 'SessionStart', source: 'clear', session_id: NEW, cwd: root });
+    expect(cleared.stdout).not.toContain('SESSION BREAKPOINT');
+  }, 80000);
+
+  it('D16. the built SessionStart hook loads nothing when the one clear in the folder has another name', () => {
+    const at = new Date(Date.now() - 20_000).toISOString();
+    spawn(dist('session-end-breakpoint.mjs'), endInput({ cwd: root }));
+    writeIdentity(OLD, { name: 'Coord hooks', cwd: root, endedAt: at, endReason: 'clear' });
+    writeIdentity(NEW, { name: 'Agentic OS builder', previous: null, cwd: root });
+    const cleared = spawn(dist('session-start-continuity.mjs'), { hook_event_name: 'SessionStart', source: 'clear', session_id: NEW, cwd: root });
+    expect(cleared.stdout).not.toContain('SESSION BREAKPOINT');
+  }, 80000);
+
+  it('D16. the built SessionStart hook still loads the file of the one clear with the same name when there is no previous link', () => {
+    const at = new Date(Date.now() - 20_000).toISOString();
+    spawn(dist('session-end-breakpoint.mjs'), endInput({ cwd: root }));
+    writeIdentity(OLD, { name: 'Agentic OS builder', cwd: root, endedAt: at, endReason: 'clear' });
+    writeIdentity(NEW, { name: 'Agentic OS builder', previous: null, cwd: root });
+    const cleared = spawn(dist('session-start-continuity.mjs'), { hook_event_name: 'SessionStart', source: 'clear', session_id: NEW, cwd: root });
+    expect(cleared.stdout).toContain('SESSION BREAKPOINT');
+  }, 80000);
 });
