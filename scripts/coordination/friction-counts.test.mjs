@@ -66,7 +66,7 @@ describe('counts and shape', () => {
     const r = put(dir, 'r.jsonl', [start(), start(), start(), start(), end('PASS', null, 10), end('FAIL', 'evidence', 0.8), end('FAIL', 'summary', 2.1)]);
     const out = run(args(dir, d, r));
     assert.equal(out.code, 0, out.err);
-    assert.equal(oneLine(out), 'taps (land, open-pr, review) 1d recommended/all: land: 2/3 open-pr: 1/1 review: 0/0 | pre-pr (1d): starts 4 ends 3 FAIL 2 (evidence=1, summary=1) FAIL<1min 1 (evidence=1) ERROR 0');
+    assert.equal(oneLine(out), 'taps (land, open-pr, review) 1d recommended/all: land: 2/3 open-pr: 1/1 review: 0/0 | pre-pr (1d): starts 4 ends 3 FAIL 2 (evidence=1, summary=1) FAIL<1min 1 (evidence=1) ERROR 0 lost 1 | hook-build (1d): starts 0 ends 0 lost 0');
   });
 
   it('C2: a label without the (Recommended) ending is not a recommended tap', () => {
@@ -81,8 +81,8 @@ describe('counts and shape', () => {
     const dir = listRoot();
     const d = put(dir, 'd.jsonl', [tap('land'), tap('land', { msAgo: 2 * 24 * HOUR }), tap('land', { msAgo: -3 * HOUR })]);
     const r = put(dir, 'r.jsonl', [start(), start({ msAgo: 3 * 24 * HOUR }), end('FAIL', 'evidence', 0.5, { msAgo: 3 * 24 * HOUR })]);
-    assert.match(oneLine(run(args(dir, d, r))), /^taps \(land, open-pr, review\) 1d recommended\/all: land: 1\/1 .* \| pre-pr \(1d\): starts 1 ends 0 FAIL 0 FAIL<1min 0 ERROR 0$/);
-    assert.match(oneLine(run(args(dir, d, r, '--days', '7'))), /^taps \(land, open-pr, review\) 7d recommended\/all: land: 2\/2 .* \| pre-pr \(7d\): starts 2 ends 1 FAIL 1 \(evidence=1\) FAIL<1min 1 \(evidence=1\) ERROR 0$/);
+    assert.match(oneLine(run(args(dir, d, r))), /^taps \(land, open-pr, review\) 1d recommended\/all: land: 1\/1 .* \| pre-pr \(1d\): starts 1 ends 0 FAIL 0 FAIL<1min 0 ERROR 0 lost 1 | hook-build (1d): starts 0 ends 0 lost 0$/);
+    assert.match(oneLine(run(args(dir, d, r, '--days', '7'))), /^taps \(land, open-pr, review\) 7d recommended\/all: land: 2\/2 .* \| pre-pr \(7d\): starts 2 ends 1 FAIL 1 \(evidence=1\) FAIL<1min 1 \(evidence=1\) ERROR 0 lost 1 | hook-build (7d): starts 0 ends 0 lost 0$/);
   });
 
   it('C11: a step with no row still prints 0/0, so the line keeps one shape; the line begins with the sources', () => {
@@ -93,7 +93,7 @@ describe('counts and shape', () => {
     const line = oneLine(out);
     assert.ok(line.startsWith('taps (land, open-pr, review)'), line);
     assert.match(line, /land: 0\/0 open-pr: 1\/1 review: 0\/0/);
-    assert.match(line, /FAIL 0 FAIL<1min 0 ERROR 0$/);
+    assert.match(line, /FAIL 0 FAIL<1min 0 ERROR 0 lost 1 | hook-build (1d): starts 0 ends 0 lost 0$/);
   });
 
   it('C14: an ERROR end row (pre-pr.mjs writes it when a run dies) counts as an end and prints apart from FAIL as "ERROR n"', () => {
@@ -102,7 +102,7 @@ describe('counts and shape', () => {
     const r = put(dir, 'r.jsonl', [start(), start(), start(), end('PASS', null, 9), end('FAIL', 'evidence', 0.5), { ...end('ERROR', null, 6), exitCode: 130 }]);
     const out = run(args(dir, d, r));
     assert.equal(out.code, 0, out.err);
-    assert.match(oneLine(out), /starts 3 ends 3 FAIL 1 \(evidence=1\) FAIL<1min 1 \(evidence=1\) ERROR 1$/);
+    assert.match(oneLine(out), /starts 3 ends 3 FAIL 1 \(evidence=1\) FAIL<1min 1 \(evidence=1\) ERROR 1 lost 0 | hook-build (1d): starts 0 ends 0 lost 0$/);
     assert.ok(!out.err.includes('skipped'), 'an ERROR row is a known shape, not a skipped row');
   });
 
@@ -112,7 +112,7 @@ describe('counts and shape', () => {
     const r = put(dir, 'r.jsonl', [start(), end('FAIL', 'constructor', 0.4), end('FAIL', 'constructor', 5), end('FAIL', '__proto__', 0.2)]);
     const out = run(args(dir, d, r));
     assert.equal(out.code, 0, out.err);
-    assert.match(oneLine(out), /FAIL 3 \(constructor=2, other=1\) FAIL<1min 2 \(constructor=1, other=1\) ERROR 0$/);
+    assert.match(oneLine(out), /FAIL 3 \(constructor=2, other=1\) FAIL<1min 2 \(constructor=1, other=1\) ERROR 0 lost 0 | hook-build (1d): starts 0 ends 0 lost 0$/);
   });
 
   it('C16: no printed number sits right after "pr " (the listed-id matcher reads that as a PR number): a list with 19, 1 and 7 does not stop the live line shape', () => {
@@ -142,7 +142,7 @@ describe('counts and shape', () => {
     const dir = listRoot();
     const d = put(dir, 'd.jsonl', [tap('land')]);
     const r = put(dir, 'r.jsonl', [start(), end('FAIL', 'git:clean', 5), end('FAIL', 'evidence', 5), end('FAIL', 'summary', 5), end('FAIL', 'summary', 5)]);
-    assert.match(oneLine(run(args(dir, d, r))), /FAIL 4 \(summary=2, evidence=1, git:clean=1\) FAIL<1min 0 ERROR 0$/);
+    assert.match(oneLine(run(args(dir, d, r))), /FAIL 4 \(summary=2, evidence=1, git:clean=1\) FAIL<1min 0 ERROR 0 lost 0 | hook-build (1d): starts 0 ends 0 lost 0$/);
   });
 
   it('C19: steps after the fixed three print in name order, "other" last (ship, paid-round and cli-skip are real steps of the decision log)', () => {
@@ -165,7 +165,7 @@ describe('counts and shape', () => {
     const r = put(dir, 'r.jsonl', [start(), end('FAIL', 'pr', 0.5), end('FAIL', 'open-pr', 5), end('FAIL', 'gate:pre-pr', 5)]);
     const out = run(args(dir, d, r));
     assert.equal(out.code, 0, out.err);
-    assert.match(oneLine(out), /FAIL 3 \(gate:pre-pr=1, open-pr=1, pr=1\) FAIL<1min 1 \(pr=1\) ERROR 0$/);
+    assert.match(oneLine(out), /FAIL 3 \(gate:pre-pr=1, open-pr=1, pr=1\) FAIL<1min 1 \(pr=1\) ERROR 0 lost 0 | hook-build (1d): starts 0 ends 0 lost 0$/);
   });
 });
 
@@ -275,5 +275,31 @@ describe('inputs and errors', () => {
       assert.match(out.err, /^friction-counts: /, 'the script names itself in the usage message (a missing module also exits 1)');
       assert.equal(out.out, '');
     }
+  });
+});
+
+describe('run kinds and lost starts (card friction-counts-kind)', () => {
+  // Rows as run-lock.mjs writes them: every row has kind and pid; a hook-build end row has result and minutes but NO failing key.
+  const kstart = (kind, pid, { msAgo = HOUR } = {}) => ({ ts: NOW - msAgo, event: 'start', kind, pid, head: 'cafe1234' });
+  const kend = (kind, pid, result, failing, { msAgo = HOUR - 1000 } = {}) => ({ ts: NOW - msAgo, event: 'end', kind, pid, head: 'cafe1234', result, ...(failing === undefined ? {} : { failing }), minutes: failing === 'evidence' ? 0.8 : 3 });
+
+  it('C22: a hook-build end row with no failing key is an end, pre-pr and hook-build counts print apart, and lost counts a start with no end and no live lock file (breaks if parseRuns skips the end row or ignores kind)', () => {
+    const dir = listRoot();
+    const d = put(dir, 'd.jsonl', [tap('land')]);
+    const r = put(dir, 'r.jsonl', [
+      kstart('pre-pr', 101), kend('pre-pr', 101, 'PASS', null),
+      kstart('pre-pr', 102), kend('pre-pr', 102, 'FAIL', 'evidence'),
+      kstart('pre-pr', 103), kend('pre-pr', 103, 'PASS', null),
+      kstart('pre-pr', 104), // in flight: its lock file is below
+      kstart('pre-pr', 105), // no end and no lock file: lost
+      kstart('hook-build', 201), kend('hook-build', 201, 'PASS'),
+      kstart('hook-build', 202), kend('hook-build', 202, 'PASS'),
+      kstart('hook-build', 203), // no end and no lock file: lost
+    ]);
+    fs.writeFileSync(path.join(dir, 'pre-pr-104-1795000000000.lock'), '{}');
+    const out = run(args(dir, d, r));
+    assert.equal(out.code, 0, out.err);
+    assert.ok(!out.err.includes('skipped'), `a hook-build end row is a known shape, not a skipped row: ${out.err}`);
+    assert.match(oneLine(out), /\| pre-pr \(1d\): starts 5 ends 3 FAIL 1 \(evidence=1\) FAIL<1min 1 \(evidence=1\) ERROR 0 lost 1 \| hook-build \(1d\): starts 3 ends 2 lost 1$/);
   });
 });
