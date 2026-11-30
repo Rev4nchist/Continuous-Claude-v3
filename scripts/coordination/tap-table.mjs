@@ -33,6 +33,8 @@ const SHIP_ASK_SRC = 'scripts/github/ship-ask.mjs STORE_STEP';
 const STEPS_SRC = 'scripts/github/lib/decisions.mjs STEPS';
 /** Decision steps that no ship-ask word asks: pr_checkpoint asks them. */
 const CHECKPOINT_STEPS = Object.freeze(['review']);
+/** Decision steps that only app-ask.mjs asks (an app repo, not ship-ask): step -> asker text. Lane app-pr-ready-land. */
+const APP_ASK_STEPS = Object.freeze({ ready: 'app-ask ready' });
 
 const SEAT_STANDING = '.claudedocs/coordination/seat-standing-rules.md';
 /** Taps that have no code step. Each row: id (the row key), tap (what Dave taps or says), source (file:line that holds the rule). */
@@ -52,7 +54,7 @@ export function codeSteps() {
   for (const [word, step] of Object.entries(STORE_STEP)) words.set(step, [...(words.get(step) ?? []), `ship-ask ${word}`]);
   const order = [...new Set([...STEPS, ...words.keys()])];
   return order.map((step) => {
-    const askedBy = words.get(step) ?? (CHECKPOINT_STEPS.includes(step) ? ['pr_checkpoint'] : ['no asker known: name it in tap-table.mjs']);
+    const askedBy = words.get(step) ?? (CHECKPOINT_STEPS.includes(step) ? ['pr_checkpoint'] : APP_ASK_STEPS[step] ? [APP_ASK_STEPS[step]] : ['no asker known: name it in tap-table.mjs']);
     const sources = [words.has(step) ? SHIP_ASK_SRC : null, STEPS.includes(step) ? STEPS_SRC : null].filter(Boolean);
     return { step, askedBy, source: sources.join('; ') };
   });
