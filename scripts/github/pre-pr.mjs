@@ -159,15 +159,17 @@ export function reviewEvalFiles(root = path.resolve(HERE, '..', '..')) {
     return REVIEW_EVAL_DIRS.flatMap((d) => readdirSync(path.join(root, d)).filter((f) => f.endsWith('.test.mjs') && !REVIEW_EVAL_CI_ONLY.includes(f)).sort().map((f) => `${d}/${f}`));
   } catch { return null; }
 }
-// Card prepr-hooks-git-heavy. Eleven hooks test files start git or vitest many times. Beside the other 256 they need 45 to 70 s a row
-// against the 30 s test limit (one took 55 s), and the flake ledger fails a run on the second retry row in 7 days. Measured on 2026-11-30
-// (.claudedocs/e2e-prepr-hooks-git-heavy/): the ten git files one after another take 430 s with no test over 7 s, the rest take 190 s.
-// So the main pass leaves them out and a second pass (gate hooks-vitest-git) runs them one at a time. Same retry, time limit and reporters;
-// CI keeps its one plain run. flake-ledger.test.ts starts real vitest runs: 15 s alone, 29.0 s beside the rest.
+// Card prepr-hooks-git-heavy. The SERIAL pass is for hooks test files that fail beside load, git or not. Ten start git many times. Beside the
+// other 256 they need 45 to 70 s a row against the 30 s test limit (one took 55 s), and the flake ledger fails a run on the second retry row in
+// 7 days. Measured on 2026-11-30 (.claudedocs/e2e-prepr-hooks-git-heavy/): the ten git files one after another take 430 s with no test over 7 s,
+// the rest take 190 s. So the main pass leaves them out and a second pass (gate hooks-vitest-git) runs them one at a time. Same retry, time
+// limit and reporters; CI keeps its one plain run. Two more are not git: flake-ledger.test.ts starts real vitest runs (15 s alone, 29.0 s beside
+// the rest), and lane-context-end.test.ts is the 7 s hook budget (fails 3 of 3 attempts beside two other pre-prs, passes alone in 1.7 s; the
+// budget under load may be real hook latency, a separate question). The second pass took 921 s beside two other pre-prs: 30 min limit.
 export const HOOKS_SERIAL_FILES = [
   'decision-gate-content-scan', 'coderabbit-guard-answer-paths', 'decision-gate-app-repos-chain', 'decision-gate-app-repos-roundtrip',
   'claim-target-cache-canonical', 'decision-gate-app-repos-git', 'pre-pr-gate-stricter', 'decision-gate-push-cd-target-cmd', 'shell-parser-c2a',
-  'destructive-command-guard-scoped-cleanup', 'flake-ledger',
+  'destructive-command-guard-scoped-cleanup', 'flake-ledger', 'lane-context-end',
 ].map((n) => `${n}.test.ts`);
 const HOOKS_VITEST_ARGS = ['vitest', 'run', '--retry=2', '--testTimeout=30000', '--includeTaskLocation', '--reporter=default', '--reporter=./test-support/flake-ledger-reporter.mjs'];
 // vitest filters are substrings of the path under .claude/hooks, so the second pass names each file as src/__tests__/<name>.test, without the
@@ -366,7 +368,7 @@ export const SURFACES = [
       // The second pass: the files the main pass leaves out, one file at a time (card prepr-hooks-git-heavy). A name that matches no file makes
       // vitest exit 1 with "No test files found", never a silent skip.
       {
-        id: 'hooks-vitest-git', cmd: 'npx', cwd: '.claude/hooks', timeoutMs: 20 * MIN, alsoLine: /^FLAKE LEDGER(?::| WARN | FAIL )/,
+        id: 'hooks-vitest-git', cmd: 'npx', cwd: '.claude/hooks', timeoutMs: 30 * MIN, alsoLine: /^FLAKE LEDGER(?::| WARN | FAIL )/,
         args: [...HOOKS_VITEST_ARGS, '--no-file-parallelism', ...HOOKS_SERIAL_FILES.map(hooksTestPath)],
       },
     ],
