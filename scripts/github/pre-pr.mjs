@@ -149,7 +149,8 @@ const MIN = 60_000;
 // in all, over the 10 min gate limit. The Linux CI job (ccv3-checks.yml) runs the whole folder in about 30 s, so pre-pr leaves these to CI
 // and says so. Every other file gets a limit of its own: --test-timeout cancels one slow file and names it.
 export const REVIEW_EVAL_CI_ONLY = ['fix-chains', 'mine-szz', 'seed-shard-1', 'seed-shard-2', 'seed-shard-3', 'seed-shard-4'].map((n) => `${n}.test.mjs`);
-export const REVIEW_EVAL_FILE_LIMIT_MS = 2 * MIN;
+// 5 min, not 2: node runs the files side by side, and engine-version.test.mjs takes 79 s alone but over 120 s beside the others (run of 2026-11-30).
+export const REVIEW_EVAL_FILE_LIMIT_MS = 5 * MIN;
 const REVIEW_EVAL_DIRS = ['scripts/eval/review-eval', 'scripts/eval/review-eval/rubrics'];
 export const reviewEvalGateArgs = (files, limitMs = REVIEW_EVAL_FILE_LIMIT_MS) => ['--test', `--test-timeout=${limitMs}`, ...files];
 /** The named test files of the gate. A read that fails falls back to the folder globs, which run every file (CI-only files too). */

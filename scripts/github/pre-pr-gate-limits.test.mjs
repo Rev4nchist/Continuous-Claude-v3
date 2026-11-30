@@ -7,7 +7,8 @@
 // Card prepr-review-eval-ci-only. On 2026-11-29 the same gate could not finish on this Windows machine: six files start git many times
 // (seed.cases.mjs line 72) and took 2 to 5+ min each, about 23 min in all, against the 10 minute gate limit. The Linux CI job runs the
 // whole suite in about 30 s (ccv3-checks.yml, required before a land). So pre-pr leaves those six files to CI and names them, and gives
-// every other file a per-file limit, so a slow file fails with its own name. Ways the card can fail:
+// every other file a per-file limit (5 min: node runs the files side by side, and engine-version.test.mjs went from 79 s alone to over
+// 120 s beside the others), so a slow file fails with its own name. Ways the card can fail:
 //   GL2 the gate still runs a git-heavy file;  GL3 a file has no per-file limit;  GL4 a named file is gone (the list went stale);
 //   GL5 the run does not say which files went to CI;  GL6 CI stops running them (the premise of the skip);
 //   GL7 the per-file limit does not stop a slow file by name.
@@ -47,10 +48,11 @@ test('GL2: the gate runs every review-eval test file except the six git-heavy on
   assert.equal(expected.length, reviewEvalFiles().length - GIT_HEAVY.length);
 });
 
-test('GL3: the gate gives each file a limit of 2 minutes (--test-timeout)', () => {
+test('GL3: the gate gives each file a limit of 5 minutes (--test-timeout), under the 10 minute gate limit', () => {
   const gate = gateById('review-eval-tests');
-  assert.ok(gate.args.includes('--test-timeout=120000'), `no per-file limit in: ${gate.args.join(' ')}`);
-  assert.equal(PrePr.REVIEW_EVAL_FILE_LIMIT_MS, 2 * MIN);
+  assert.ok(gate.args.includes('--test-timeout=300000'), `no per-file limit in: ${gate.args.join(' ')}`);
+  assert.equal(PrePr.REVIEW_EVAL_FILE_LIMIT_MS, 5 * MIN);
+  assert.ok(PrePr.REVIEW_EVAL_FILE_LIMIT_MS < gate.timeoutMs, 'a file limit at or above the gate limit names no file');
 });
 
 test('GL4: every file the gate leaves to CI exists (a rename must not leave a dead name)', () => {
