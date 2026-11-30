@@ -888,6 +888,17 @@ describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
     assert.equal(f.calls.texts.length, 0);
   });
 
+  test('K8 a branch the cascade cannot check (head not in the repo) prints NOT CHECKED and its known lane still gets the word', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    const rows = [...f.deps.cascadeRows(), { pr: 903, headRef: 'coord/bogus', head: 'f'.repeat(40), lastTap: null }];
+    f.deps.cascadeRows = () => rows;
+    f.deps.branchLanes = { ...f.deps.branchLanes, 'coord/bogus': 'lane-bogus' };
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE NOT CHECKED coord\/bogus \(PR 903\): head not in the repo/);
+    assert.ok(recipients(f.calls.sendArgs).includes('owner-of lane-bogus'));
+  });
+
   test('K7 a Land tap on a clean branch prints the hold reason, and that branch does not get the word', () => {
     const f = cascadeWorld();
     withFlag(f, true);
