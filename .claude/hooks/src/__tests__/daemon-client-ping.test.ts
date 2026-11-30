@@ -29,6 +29,8 @@ import { tmpdir } from 'os';
 const state = vi.hoisted(() => ({
   ncEnoent: false,
   probeSpawn: null as null | 'error' | 'throw',
+  // Simulates a loaded machine: node needs this many ms to start before the probe script runs.
+  bootDelayMs: 0,
 }));
 
 vi.mock('child_process', async (importOriginal) => {
@@ -49,6 +51,11 @@ vi.mock('child_process', async (importOriginal) => {
         error: Object.assign(new Error('spawnSync ETIMEDOUT'), { code: 'ETIMEDOUT' }),
         status: null, signal: 'SIGTERM', stdout: '', stderr: '', output: null, pid: 0,
       };
+    }
+    // A slow node start-up: the probe script waits first, as a loaded machine makes node do.
+    if (state.bootDelayMs > 0 && file === process.execPath && args?.[0] === '-e') {
+      const slow = ['-e', `const t0=Date.now();while(Date.now()-t0<${state.bootDelayMs});${args[1]}`, ...args.slice(2)];
+      return (actual.spawnSync as Function)(file, slow, opts);
     }
     return (actual.spawnSync as Function)(file, args, opts);
   }) as typeof actual.spawnSync;
@@ -79,6 +86,7 @@ function removeSocketFile(endpoint: string): void {
 }
 
 afterEach(() => {
+  state.bootDelayMs = 0;
   for (const ep of touchedEndpoints) removeSocketFile(ep);
   touchedEndpoints.clear();
 });
@@ -201,6 +209,37 @@ describe('probeUnixSocket', () => {
   });
 });
 
+// Under a full parallel run node needs more than the probe's 750 ms kill slack to start. The ledger rows of 2026-11-30 (expected 'unknown' to be 'live' or 'stale') are that.
+// These rows make the slow start-up on purpose, so the states are proved without real load.
+const SLOW_BOOT_MS = 2000;
+
+describe('probeUnixSocket with a slow node start-up (R rows)', () => {
+  let stop: (() => Promise<void>) | null = null;
+  afterEach(async () => {
+    if (stop) await stop();
+    stop = null;
+  });
+
+  it("R1: returns 'stale' when nothing exists at the endpoint", { timeout: 30000 }, () => {
+    state.bootDelayMs = SLOW_BOOT_MS;
+    expect(probeUnixSocket(uniqueEndpoint(), 500)).toBe('stale');
+  });
+
+  it("R2: returns 'live' for a listener that answers", { timeout: 30000 }, async () => {
+    const ep = uniqueEndpoint();
+    ({ stop } = await startChildServer(ep, 'answer'));
+    state.bootDelayMs = SLOW_BOOT_MS;
+    expect(probeUnixSocket(ep, 1000)).toBe('live');
+  });
+
+  it("R3: returns 'live' for a busy listener that accepts but never answers", { timeout: 30000 }, async () => {
+    const ep = uniqueEndpoint();
+    ({ stop } = await startChildServer(ep, 'silent'));
+    state.bootDelayMs = SLOW_BOOT_MS;
+    expect(probeUnixSocket(ep, 400)).toBe('live');
+  });
+});
+
 describe('tryStartDaemon: a live Unix socket is never unlinked or reported dead', () => {
   let stop: (() => Promise<void>) | null = null;
 
@@ -245,7 +284,15 @@ describe('tryStartDaemon: a live Unix socket is never unlinked or reported dead'
     expect(existsSync(ep)).toBe(true);
   });
 
-  it.skipIf(IS_WINDOWS)('stale socket file (listener dead, ECONNREFUSED): unlinked, not reachable', { timeout: 15000 }, async () => {
+  it('R4: busy daemon, no PID file, node start-up slower than the probe kill slack: still reachable, socket stays', { timeout: 30000 }, async () => {
+    const ep = endpoint();
+    ({ stop } = await startChildServer(ep, 'silent'));
+    state.bootDelayMs = SLOW_BOOT_MS;
+    expect(tryStartDaemon(PROJECT_DIR)).toBe(true);
+    expect(existsSync(ep)).toBe(true);
+  });
+
+  it.skipIf(IS_WINDOWS)('stale socket file (listener dead, ECONNREFUSED): unlinked, not reachable',{ timeout: 15000 }, async () => {
     const ep = endpoint();
     const server = await startChildServer(ep, 'answer');
     await server.kill();
