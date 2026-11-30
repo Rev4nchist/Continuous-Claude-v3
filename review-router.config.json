@@ -212,7 +212,6 @@
   "coderabbit": {
     "reviews_7d_manual": null,
     "reviews_7d_manual_date": null,
-    "cli_daily_cap_usd": 3,
     "monthly_file_cap": 160,
     "demoted": { "prepr_cli": [], "critical": false },
     "blind_sample_rate": 0
