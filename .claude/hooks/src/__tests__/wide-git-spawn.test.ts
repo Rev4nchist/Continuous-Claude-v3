@@ -13,11 +13,11 @@
  * W4  the three real-git files use the wrapper                                                   -> a file goes back to the bare spawn
  * P1  the gate itself still gives each read 2000 ms and still fails closed on ETIMEDOUT          -> the hook source, not the tests, changed
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { handle, makeGit, realDeps } from '../decision-gate.js';
-import { WIDE_GIT_TIMEOUT_MS, wideGitSpawn } from './wide-git-spawn.js';
+import { WIDE_GIT_TIMEOUT_MS, frozenClock, wideGitSpawn } from './wide-git-spawn.js';
 
 type Opts = { cwd?: string; encoding: 'utf8'; timeout?: number; windowsHide?: boolean; maxBuffer?: number };
 type Res = { status: number | null; stdout?: string | null; error?: Error };
@@ -53,6 +53,54 @@ describe('W: the wider git limit of the tests', () => {
     const src = readFileSync(join(__dirname, `${name}.test.ts`), 'utf8');
     expect(src).toMatch(/from '\.\/wide-git-spawn\.js'/);
     expect(src).toMatch(/realDeps\(\{[^}]*spawn:/);
+  });
+});
+
+/**
+ * Card hooks-flake-git-under-load, the frozen clock (seat ruling 2026-11-29 22:03 CST).
+ * PR 823 gave the real git child 15 s. Each deps() of a real-git file still has its own 7 s hook clock (realDeps takes t0 when it is
+ * called), so one slow git read passes 7 s and every later read of that row throws GitDeadlineError ("the time limit of the hook (7 s)
+ * passed before git X could run"). 20 of the 26 ledger rows of the ten-run window were this. The real 7 s stop stays proved by
+ * decision-gate-app-repos-git.test.ts item 5 (start: Date.now() - 8000).
+ *
+ * C1  a deps() whose clock is frozen at its creation never reaches the 7 s deadline, however late the next read is   -> now is not frozen
+ * C2  without the frozen clock the same late read throws GitDeadlineError (the RED shape)                          -> the row proves nothing
+ * C3  a start in the past still stops the gate (the real 7 s stop is not hidden by the freeze)                      -> start is ignored
+ * C4  the three real-git files build their deps with the frozen clock                                              -> a file goes back to the live clock
+ */
+describe('C: the frozen clock of the real-git tests', () => {
+  const okSpawn = (): { calls: number; spawn: (cmd: string, args: string[], o: Opts) => Res } => {
+    const s = { calls: 0, spawn: (_c: string, _a: string[], _o: Opts): Res => { s.calls++; return { status: 0, stdout: 'ok' }; } };
+    return s;
+  };
+  it('C1: a read 8 s after deps() still runs when the clock is frozen', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+      const s = okSpawn();
+      const d = realDeps({ spawn: s.spawn, exists: () => true, now: frozenClock() });
+      vi.setSystemTime(new Date('2026-11-30T12:00:08Z'));
+      expect(d.appGit!('/x', ['status']).stdout).toBe('ok');
+      expect(d.scanLeft!()).toBe(7000);
+      expect(s.calls).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+  it('C2: the live clock throws after 8 s (why the freeze is needed)', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+      const d = realDeps({ spawn: okSpawn().spawn, exists: () => true });
+      vi.setSystemTime(new Date('2026-11-30T12:00:08Z'));
+      expect(() => d.appGit!('/x', ['status'])).toThrow(/7 s/);
+    } finally { vi.useRealTimers(); }
+  });
+  it('C3: a start 8 s in the past still stops the gate with a frozen clock', () => {
+    const d = realDeps({ spawn: okSpawn().spawn, exists: () => true, now: frozenClock(), start: Date.now() - 8000 });
+    expect(() => d.appGit!('/x', ['status'])).toThrow(/7 s/);
+  });
+  it.each(['decision-gate-app-repos-git', 'decision-gate-app-repos-roundtrip', 'decision-gate-app-repos-chain'])('C4: %s freezes the clock of its deps', (name) => {
+    const src = readFileSync(join(__dirname, `${name}.test.ts`), 'utf8');
+    expect(src).toMatch(/realDeps\(\{[^}]*now: frozenClock\(\)/);
   });
 });
 
