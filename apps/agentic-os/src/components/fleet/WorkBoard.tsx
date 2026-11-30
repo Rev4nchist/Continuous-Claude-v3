@@ -184,12 +184,19 @@ function WorkDetail({ card, detail, onClose }: { card: WorkCard; detail: WorkCar
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  // Keyboard focus (Phase E): move into the dialog when it opens, give it back to the button that opened it when it closes.
+  // Keyboard focus (Phase E): move into the dialog when it opens or switches to another card, and give focus back to the open button of the
+  // card that is open when the dialog closes. The dialog stays mounted on a switch, so the opener is looked up at close time by card id
+  // (focus minor, PR 803): the first opener would be the wrong card after a switch.
+  const openId = useRef(card.id);
   useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    openId.current = card.id;
     dialogRef.current?.focus();
+  }, [card.id]);
+  useEffect(() => {
     return () => {
-      if (opener !== null && opener.isConnected) opener.focus();
+      const buttons = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="work-card"] [data-testid="work-card-open"]'));
+      const opener = buttons.find((button) => button.closest('[data-testid="work-card"]')?.getAttribute('data-id') === openId.current);
+      if (opener !== undefined && opener.isConnected) opener.focus();
     };
   }, []);
   const state = detailState(detail);
