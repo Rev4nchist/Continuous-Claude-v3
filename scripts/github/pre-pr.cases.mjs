@@ -4860,11 +4860,12 @@ spawn(process.execPath, ['-e', 'const fs = require("fs"), f = process.argv[1], p
 if (${slowMs}) { writeFileSync(${JSON.stringify(pidFile)}, ''); await new Promise((r) => setTimeout(r, ${slowMs})); }
 writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => process.exit(0), 60000); setInterval(() => {}, 1000);`);
   const script = path.join(dir, 'child.mjs');
-  writeFileSync(script, `import { existsSync } from 'node:fs';
+  writeFileSync(script, `import { existsSync, readFileSync } from 'node:fs';
+const hasPid = (f) => existsSync(f) && Number(readFileSync(f, 'utf8')) > 0; // writeFileSync creates the file empty: wait for the pid text
 import { installRunLockHandlers, defaultCrRunner } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'pre-pr.mjs')).href)};
 installRunLockHandlers();
 defaultCrRunner({ cwd: process.argv[3], args: ${JSON.stringify(REVIEW)}, timeoutMs: 60000, streamTo: process.argv[4], fileStdio: true }, { command: process.execPath, prefixArgs: [process.argv[2]] });
-while (!existsSync(process.argv[5]) || !existsSync(process.argv[5] + '.gc')) await new Promise((r) => setTimeout(r, 50));
+while (!hasPid(process.argv[5]) || !hasPid(process.argv[5] + '.gc')) await new Promise((r) => setTimeout(r, 50));
 process.exit(3);
 `);
   const r = spawnSync(process.execPath, [script, sleeper, dir, path.join(dir, 'run.txt'), pidFile], { encoding: 'utf8', timeout: 100_000, env: { ...process.env, RUN_LOCK_DIR: path.join(dir, 'store') } });
