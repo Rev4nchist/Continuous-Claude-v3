@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DATASET_REL, EVAL_CONFIG_REL } from './board-mask.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -20,6 +20,7 @@ const SCRIPT = process.env.FRICTION_COUNTS_CLI ? path.resolve(process.env.FRICTI
 const NOW = Date.parse('2026-11-26T20:00:00.000Z');
 const NOW_ISO = new Date(NOW).toISOString();
 const HOUR = 3_600_000;
+const OWN_START = Math.round(Date.now() - process.uptime() * 1000); // about when this test process started: the start of a lock that this process holds
 const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
 
 const SENTINELS = ['9876543', 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef', 'abc12345', 'Sentinel', 'sentinel', 'Continuous-Claude', '424242', 'cafe1234'];
@@ -290,13 +291,13 @@ describe('run kinds and lost starts (card friction-counts-kind)', () => {
       kstart('pre-pr', 101), kend('pre-pr', 101, 'PASS', null),
       kstart('pre-pr', 102), kend('pre-pr', 102, 'FAIL', 'evidence'),
       kstart('pre-pr', 103), kend('pre-pr', 103, 'PASS', null),
-      kstart('pre-pr', 104), // in flight: its lock file is below
+      kstart('pre-pr', process.pid), // in flight: its lock file is below, and its holder (this test process) is alive
       kstart('pre-pr', 105), // no end and no lock file: lost
       kstart('hook-build', 201), kend('hook-build', 201, 'PASS'),
       kstart('hook-build', 202), kend('hook-build', 202, 'PASS'),
       kstart('hook-build', 203), // no end and no lock file: lost
     ]);
-    fs.writeFileSync(path.join(dir, 'pre-pr-104-1795000000000.lock'), '{}');
+    fs.writeFileSync(path.join(dir, `pre-pr-${process.pid}-unknown.lock`), '{}'); // a lock with no known start: the live holder alone keeps it
     const out = run(args(dir, d, r));
     assert.equal(out.code, 0, out.err);
     assert.ok(!out.err.includes('skipped'), `a hook-build end row is a known shape, not a skipped row: ${out.err}`);
@@ -332,5 +333,68 @@ describe('run kinds and lost starts (card friction-counts-kind)', () => {
     const out = run(args(dir, d, r));
     assert.equal(out.code, 0, out.err);
     assert.match(oneLine(out), /\| pre-pr \(1d\): starts 0 ends 0 FAIL 0 FAIL<1min 0 ERROR 0 lost 0 \| hook-build \(1d\): starts 1 ends 1 lost 0$/);
+  });
+});
+
+describe('lock files and one snapshot (card friction-counts-lock-snapshot)', () => {
+  const kstart = (kind, pid, { msAgo = HOUR } = {}) => ({ ts: NOW - msAgo, event: 'start', kind, pid, head: 'cafe1234' });
+  /** A pid that ran and ended just now: no process holds it. */
+  const deadPid = () => Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
+  const ONE_LINE = /\| pre-pr \(1d\): starts 1 ends 0 FAIL 0 FAIL<1min 0 ERROR 0 lost (\d) \| hook-build \(1d\): starts 0 ends 0 lost 0$/;
+
+  it('C26: a lock file with the unknown start in its name (run-lock.mjs writes it after a failed start read) is a live run (breaks if the lock name pattern accepts digits only)', () => {
+    const dir = listRoot();
+    const d = put(dir, 'd.jsonl', [tap('land')]);
+    const r = put(dir, 'r.jsonl', [kstart('pre-pr', process.pid)]);
+    fs.writeFileSync(path.join(dir, `pre-pr-${process.pid}-unknown.lock`), '{}');
+    const out = run(args(dir, d, r));
+    assert.equal(out.code, 0, out.err);
+    assert.equal(oneLine(out).match(ONE_LINE)?.[1], '0');
+  });
+
+  it('C27: a lock file whose holder process is gone is not a live run: the start with no end is lost (breaks if a lock file alone counts as live)', () => {
+    const dir = listRoot();
+    const gone = deadPid();
+    assert.ok(gone > 0, 'a pid of a finished process');
+    const d = put(dir, 'd.jsonl', [tap('land')]);
+    const r = put(dir, 'r.jsonl', [kstart('pre-pr', gone, { msAgo: 2 * HOUR })]);
+    fs.writeFileSync(path.join(dir, `pre-pr-${gone}-${NOW - 2 * HOUR}.lock`), '{}');
+    const out = run(args(dir, d, r));
+    assert.equal(out.code, 0, out.err);
+    assert.equal(oneLine(out).match(ONE_LINE)?.[1], '1');
+  });
+
+  /** A run at real time: the start of a lock that this test process holds is its real start, so the rows use the real clock and --now is now. */
+  const realTimeLine = (lockStart) => {
+    const dir = listRoot();
+    const nowMs = Date.now();
+    const d = put(dir, 'd.jsonl', []);
+    const r = put(dir, 'r.jsonl', [{ ts: nowMs - 3 * HOUR, event: 'start', kind: 'pre-pr', pid: process.pid, head: 'cafe1234' }]);
+    fs.writeFileSync(path.join(dir, `pre-pr-${process.pid}-${lockStart}.lock`), '{}');
+    const out = run(['--decisions', d, '--runs', r, '--now', new Date(nowMs).toISOString(), '--root', dir]);
+    assert.equal(out.code, 0, out.err);
+    return oneLine(out).match(ONE_LINE)?.[1];
+  };
+
+  it('C29: a lock file whose pid now belongs to another process (Windows reuses pids) is not a live run: its start in the name is not the start of the process (breaks if only the pid is tested)', () => {
+    assert.equal(realTimeLine(OWN_START - 2 * HOUR), '1'); // this pid ran a run two hours before this process started
+  });
+
+  it('C30: a lock file whose start in the name is the start of its running holder is a live run (breaks if the start compare has no margin)', () => {
+    assert.equal(realTimeLine(OWN_START), '0');
+  });
+
+  it('C28: the log and the lock list come from one snapshot: a lock seen before or after the log read counts, so a run that starts or ends between the reads is not lost (breaks if the locks are listed once, at one moment)', async () => {
+    const mod = await import(pathToFileURL(SCRIPT).href);
+    assert.equal(typeof mod.snapshot, 'function', 'friction-counts.mjs exports snapshot(readNames, readLog, now)');
+    const calls = [];
+    const lists = [[], ['pre-pr-7-unknown.lock']]; // a run starts after the first list and before the second
+    const a = mod.snapshot(() => { calls.push('names'); return lists.shift(); }, () => { calls.push('log'); return 'LOG'; }, NOW);
+    assert.deepEqual(calls, ['names', 'log', 'names']);
+    assert.equal(a.text, 'LOG');
+    assert.ok(a.keys.has('pre-pr:7'));
+    const lists2 = [['hook-build-8-1795000000000.lock'], []]; // a run ends between the two lists
+    const b = mod.snapshot(() => lists2.shift(), () => 'LOG', NOW);
+    assert.ok(b.keys.has('hook-build:8'));
   });
 });

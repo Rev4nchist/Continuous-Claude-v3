@@ -29,6 +29,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { countListed, readIdList } from './board-mask.mjs';
+import { realPidStart } from './run-lock.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..', '..');
@@ -189,30 +190,70 @@ function collided(line, fields, ids) {
   return names.length ? names : ['line'];
 }
 
-/** The `${kind}:${pid}` of each lock file beside the runs log (run-lock.mjs names it <kind>-<pid>-<start>.lock). A folder that cannot be read has none. */
-function liveLocks(runsFile, now) {
-  const live = new Set();
-  try {
-    for (const f of fs.readdirSync(path.dirname(runsFile))) {
-      const m = /^(pre-pr|hook-build)-(\d+)-(\d+)\.lock$/.exec(f);
-      if (m && Number(m[3]) <= now) live.add(`${m[1]}:${Number(m[2])}`); // a lock that started after the --now time was not a live run then
-    }
-  } catch { /* no folder, no live runs */ }
-  return live;
+// run-lock.mjs names a lock file <kind>-<pid>-<start>.lock. The start is epoch milliseconds, or "unknown" after a failed start read of the process.
+const START_MARGIN_MS = 5000; // a lock start and the start of its holder read from one source agree to the millisecond; the margin covers the second-level start of ps on Linux
+const LOCK_NAME = /^(pre-pr|hook-build)-(\d+)-(\d+|unknown)\.lock$/;
+
+/** A Map of `${kind}:${pid}` to the starts in the lock file names (a number, or null for "unknown"). A lock that started after the --now time was not a live run then. */
+export function lockKeys(names, now) {
+  const keys = new Map();
+  for (const f of names) {
+    const m = LOCK_NAME.exec(f);
+    if (!m || (m[3] !== 'unknown' && Number(m[3]) > now)) continue;
+    const key = `${m[1]}:${Number(m[2])}`;
+    keys.set(key, [...(keys.get(key) || []), m[3] === 'unknown' ? null : Number(m[3])]);
+  }
+  return keys;
+}
+
+/** The file names beside the runs log. A folder that cannot be read has none. */
+const lockNames = (runsFile) => { try { return fs.readdirSync(path.dirname(runsFile)); } catch { return []; } };
+
+/**
+ * The runs log text and the lock keys of one moment. The lock folder is listed before and after the log read, and a key in either list counts:
+ * a run that starts between the reads is in the second list, a run that ends between them is in the first. Neither is lost.
+ */
+export function snapshot(readNames, readLog, now) {
+  const before = lockKeys(readNames(), now);
+  const text = readLog();
+  const after = lockKeys(readNames(), now);
+  const keys = new Map(before);
+  for (const [key, starts] of after) keys.set(key, [...(keys.get(key) || []), ...starts]);
+  return { text, keys };
+}
+
+/**
+ * A set-like of the keys whose holder process runs. The process is read only when a key is asked (a start with no end). A read that failed keeps the lock,
+ * as run-lock.mjs does: only "no such process" says gone. Windows reuses pids: a lock whose start in the name is not the start of the process now
+ * on that pid (more than the margin apart) is not held by that process. A lock with an unknown start is held by the pid alone.
+ */
+export function aliveKeys(keys, pidStart = realPidStart, margin = START_MARGIN_MS) {
+  const cache = new Map();
+  return {
+    has: (key) => {
+      if (!keys.has(key)) return false;
+      if (!cache.has(key)) cache.set(key, pidStart(Number(key.split(':')[1])));
+      const s = cache.get(key);
+      if (s === null) return false;
+      return s === 'unknown' || keys.get(key).some((start) => start === null || Math.abs(s - start) <= margin);
+    },
+  };
 }
 
 function build(a, root, err) {
   const home = os.homedir();
   const dText = readText(a.decisions || path.join(home, '.claude', 'state', 'ccv3-mods', 'decision-log.jsonl'));
-  const rText = readText(a.runs || path.join(home, '.claude', 'state', 'run-locks', 'runs.jsonl'));
-  if (dText === null && rText === null) { err.push('friction-counts: no readable log'); return { code: 2 }; }
+  const runsFile = a.runs || path.join(home, '.claude', 'state', 'run-locks', 'runs.jsonl');
   const now = a.now ? Date.parse(a.now) : Date.now();
+  const snap = snapshot(() => lockNames(runsFile), () => readText(runsFile), now);
+  const rText = snap.text;
+  if (dText === null && rText === null) { err.push('friction-counts: no readable log'); return { code: 2 }; }
   const d = dText === null ? null : parseDecisions(dText);
   const r = rText === null ? null : parseRuns(rText);
   const skipped = (d ? d.skipped : 0) + (r ? r.skipped : 0);
   if (skipped) err.push(`friction-counts: skipped ${skipped} rows (not JSON or not the expected shape)`);
   const taps = d ? tapCounts(d.rows, now, a.days) : null;
-  const runs = r ? runCounts(r.rows, now, a.days, liveLocks(a.runs || path.join(home, '.claude', 'state', 'run-locks', 'runs.jsonl'), now)) : null;
+  const runs = r ? runCounts(r.rows, now, a.days, aliveKeys(snap.keys)) : null;
   const any = (taps && taps.some(([, , all]) => all > 0)) || (runs && (runs.starts > 0 || runs.ends > 0 || runs.hook.starts > 0 || runs.hook.ends > 0));
   if (!any) { err.push(`friction-counts: no row in the log for the last ${a.days} days`); return { code: 2 }; }
   return { code: 0, ...buildLine(taps, runs, a.days) };
