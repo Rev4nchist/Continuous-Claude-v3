@@ -85,7 +85,7 @@ test.describe('Work tab (WK)', () => {
     await expect(card(page, need('E2E_RD_UNOWNED_LANE')).locator('[data-testid="work-card-line"]')).toHaveText('No plain line yet');
     await expect(c.locator('[data-testid="work-card-state"]')).toHaveText('In progress');
     await expect(c.locator('[data-testid="work-card-project"]')).toHaveCount(0);
-    expect(await c.innerText()).not.toMatch(/(active|backlog|ready|review|blocked)/);
+    expect(await c.innerText()).not.toMatch(/\b(active|backlog|ready|review|blocked)\b/);
     await page.locator('[data-testid="work-group-toggle"][data-group="state"]').click();
     const s = card(page, need('E2E_RD_LEASE_LANE'));
     await expect(s.locator('[data-testid="work-card-project"]')).toHaveText(need('E2E_RD_RULES_PROJECT_NAME'));
@@ -230,5 +230,32 @@ test.describe('Work tab (WK)', () => {
     const scroll = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
     expect(scroll.sw).toBeLessThanOrEqual(scroll.cw);
     await testInfo.attach(`work-detail-${testInfo.project.name}`, { body: await page.screenshot(), contentType: 'image/png' });
+  });
+
+  test('WK13 by state, a group that the read cut says "shown of all": the Done group shows the newest ten of the true count', async ({ page }) => {
+    // Breaks when a state group counts only the cards shown, so a cut Done column reads "10" while the board holds more done lanes (PR 803 minor).
+    await openWork(page);
+    await page.locator('[data-testid="work-group-toggle"][data-group="state"]').click();
+    const done = page.locator('[data-testid="work-group"][data-state="done"]');
+    await expect(done.locator('[data-testid="work-card"]')).toHaveCount(Number(need('E2E_RD_DONE_SHOWN')));
+    await expect(done.locator('[data-testid="work-group-count"]')).toHaveText(`${need('E2E_RD_DONE_SHOWN')} of ${need('E2E_RD_DONE_TOTAL')}`);
+    // A group the read did not cut keeps its plain number.
+    const waiting = page.locator('[data-testid="work-group"][data-state="ready"] [data-testid="work-group-count"]');
+    await expect(waiting).toHaveText(/^\d+$/);
+  });
+
+  test('WK14 a lane with the longest id (64 characters) opens its card: the id is never clipped', async ({ page }) => {
+    // Breaks when the board read clips a lane id under 64 characters, so the card shows a clipped id and its detail request names no lane.
+    const longId = need('E2E_RD_LONG_ID_LANE');
+    expect(longId).toHaveLength(64);
+    await openWork(page);
+    await expect(card(page, longId)).toBeVisible();
+    await card(page, longId).locator('[data-testid="work-card-open"]').click();
+    const dialog = page.getByTestId('work-detail');
+    await expect(dialog).toBeVisible();
+    await expect(detail(page, 'id')).toContainText(longId);
+    await expect(detail(page, 'owns')).toContainText('Not written');
+    expect(await dialog.innerText()).not.toContain('Could not be read');
+    expect(await dialog.innerText()).not.toContain('Loading');
   });
 });

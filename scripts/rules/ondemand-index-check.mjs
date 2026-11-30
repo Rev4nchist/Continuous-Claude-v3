@@ -47,14 +47,15 @@ export const ROUTER_OVERHEAD = 500;
 export const REFERENCE_ONLY = ['pr-review-loop.md'];
 
 /**
- * Groups of rules that share one identical trigger pattern, and so fire on the same call, whose joined text is over the
- * hook cap. The router joins every rule that fires on one call into ONE text, and the cap applies to that text. Both
- * groups below hold the PR core file plus a rule of 7,900 or more characters that is not ours to shorten here. They
- * stay over the cap until that rule is shortened or the router sends one rule per message. A group that is not over any
- * more fails, so the list cannot go stale. Only the first call of a session can hit it: a rule the router already sent
- * is not sent again.
+ * Card rule-router-inject-cap: the router joins every inject rule that fires on one call into ONE text, and caps that text at
+ * 9,000 bytes: the first rule in full, each later rule as one pointer line. A group of rules that share one trigger pattern is
+ * over the hook cap only when that capped text is still over it, which needs a first rule that is too big alone. The list holds
+ * such groups that are not ours to shorten here. A group on the list that is not over any more fails, so it cannot go stale.
+ * It is empty since the router cap: the pairs git-merge with pr-review-loop and coderabbit-cli with pr-review-loop fit.
  */
-export const KNOWN_COFIRE_OVER = ['coderabbit-cli+pr-review-loop', 'git-merge+pr-review-loop'];
+export const KNOWN_COFIRE_OVER = [];
+/** Upper bound for one pointer line of the router: "[rule-router] <id>: <paths> -- Read this file before you act in its area." */
+export const POINTER_LINE_MAX = 300;
 
 /** `## ` headings of a rule file, without a date or an aside: "Paid PR reviews (Dave, 2026-10-30)" is "Paid PR reviews". */
 const plainHeadings = (text) => text.split(/\r?\n/).filter((l) => /^## /.test(l)).map((l) => l.slice(3).replace(/\s+[(—].*$/, '').trim());
@@ -139,12 +140,14 @@ function cofireProblems(manifest, sizes, knownCofire) {
     const rules = [...byId.values()];
     // Two rules or more; a deny-first rule turns the whole text into a deny reason, which is not cut.
     if (rules.length < 2 || rules.some((r) => r.mode === 'deny-first')) continue;
-    const chars = rules.reduce((n, r) => n + r.files.reduce((m, f) => m + (sizes[f] ?? 0), 0) + ROUTER_OVERHEAD, 0) + 2 * (rules.length - 1);
+    // The router keeps the first rule (manifest order) in full and gives each later rule one pointer line.
+    const first = rules[0].files.reduce((m, f) => m + (sizes[f] ?? 0), 0) + ROUTER_OVERHEAD;
+    const chars = first + POINTER_LINE_MAX * (rules.length - 1);
     if (chars > HOOK_CONTEXT_CAP) over.set(rules.map((r) => r.id).sort().join('+'), chars);
   }
   const problems = [];
   for (const [key, chars] of over) {
-    if (!knownCofire.includes(key)) problems.push(`rules ${key.replace(/\+/g, ' and ')} fire on one call and join to ${chars} characters with the router lines, over the 10,000 character hook cap: the reader gets a 2,000 character preview. Shorten one of them`);
+    if (!knownCofire.includes(key)) problems.push(`rules ${key.replace(/\+/g, ' and ')} fire on one call; the router sends the first rule in full and the rest as pointer lines, ${chars} characters with the router lines, over the 10,000 character hook cap: the reader gets a 2,000 character preview. Shorten the first rule`);
   }
   for (const key of knownCofire) {
     if (!over.has(key)) problems.push(`${key}: listed in KNOWN_COFIRE_OVER, but that group is not over the cap now; remove it from the list`);

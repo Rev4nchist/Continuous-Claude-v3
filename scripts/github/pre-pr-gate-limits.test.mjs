@@ -3,15 +3,175 @@
 //
 // Way it can fail: the review-eval-tests gate keeps a limit below its run time. On 2026-11-15 the suite took 385 s alone (1899 of 1899
 // pass) against a 5 minute limit, so every branch that touched scripts/eval/review-eval failed pre-pr with "timed out after 5 min".
+//
+// Card prepr-review-eval-ci-only. On 2026-11-29 the same gate could not finish on this Windows machine: six files start git many times
+// (seed.cases.mjs line 72) and took 2 to 5+ min each, about 23 min in all, against the 10 minute gate limit. The Linux CI job runs the
+// whole suite in about 30 s (ccv3-checks.yml, required before a land). So pre-pr leaves those six files to CI and names them, and gives
+// every other file a per-file limit (5 min: node runs the files side by side, and engine-version.test.mjs went from 79 s alone to over
+// 120 s beside the others), so a slow file fails with its own name. Ways the card can fail:
+//   GL2 the gate still runs a git-heavy file;  GL3 a file has no per-file limit;  GL4 a named file is gone (the list went stale);
+//   GL5 the run does not say which files went to CI;  GL6 CI stops running them (the premise of the skip);
+//   GL7 the per-file limit does not stop a slow file by name.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SURFACES } from './pre-pr.mjs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import * as PrePr from './pre-pr.mjs';
+import { SURFACES, runGate } from './pre-pr.mjs';
 
 const MIN = 60_000;
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..', '..');
 const gateById = (id) => SURFACES.flatMap((s) => s.gates ?? []).find((g) => g.id === id);
+const GIT_HEAVY = ['fix-chains', 'mine-szz', 'seed-shard-1', 'seed-shard-2', 'seed-shard-3', 'seed-shard-4'].map((n) => `${n}.test.mjs`);
+const reviewEvalFiles = () => [
+  ...readdirSync(path.join(ROOT, 'scripts/eval/review-eval')).filter((f) => f.endsWith('.test.mjs')).map((f) => `scripts/eval/review-eval/${f}`),
+  ...readdirSync(path.join(ROOT, 'scripts/eval/review-eval/rubrics')).filter((f) => f.endsWith('.test.mjs')).map((f) => `scripts/eval/review-eval/rubrics/${f}`),
+];
 
 test('GL1: the review-eval-tests gate allows 10 minutes (the suite took 385 s alone on 2026-11-15)', () => {
   const gate = gateById('review-eval-tests');
   assert.ok(gate, 'the gate exists');
   assert.equal(gate.timeoutMs, 10 * MIN, `review-eval-tests limit is ${gate.timeoutMs / MIN} min`);
+});
+
+test('GL2: the gate runs every review-eval test file except the six git-heavy ones', () => {
+  const gate = gateById('review-eval-tests');
+  const args = gate.args.map((a) => a.replaceAll('\\', '/'));
+  for (const name of GIT_HEAVY) assert.ok(!args.some((a) => a.endsWith(`/${name}`)), `${name} must be left to CI, the gate args are: ${args.join(' ')}`);
+  assert.ok(!args.some((a) => a.includes('*')), `the gate names its files, a glob would bring the git-heavy files back: ${args.join(' ')}`);
+  const expected = reviewEvalFiles().filter((f) => !GIT_HEAVY.includes(path.basename(f)));
+  assert.deepEqual(args.filter((a) => a.endsWith('.test.mjs')).sort(), expected.sort());
+  assert.equal(expected.length, reviewEvalFiles().length - GIT_HEAVY.length);
+});
+
+test('GL3: the gate gives each file a limit of 5 minutes (--test-timeout), under the 10 minute gate limit', () => {
+  const gate = gateById('review-eval-tests');
+  assert.ok(gate.args.includes('--test-timeout=300000'), `no per-file limit in: ${gate.args.join(' ')}`);
+  assert.equal(PrePr.REVIEW_EVAL_FILE_LIMIT_MS, 5 * MIN);
+  assert.ok(PrePr.REVIEW_EVAL_FILE_LIMIT_MS < gate.timeoutMs, 'a file limit at or above the gate limit names no file');
+});
+
+test('GL4: every file the gate leaves to CI exists (a rename must not leave a dead name)', () => {
+  assert.deepEqual([...(PrePr.REVIEW_EVAL_CI_ONLY ?? [])].sort(), [...GIT_HEAVY].sort());
+  for (const name of PrePr.REVIEW_EVAL_CI_ONLY ?? []) assert.ok(existsSync(path.join(ROOT, 'scripts/eval/review-eval', name)), `${name} is not in scripts/eval/review-eval`);
+});
+
+test('GL5: a passing gate says which files went to CI', () => {
+  const gate = gateById('review-eval-tests');
+  const exec = () => ({ status: 0, stdout: '# tests 12\n# pass 12\n# fail 0\n', stderr: '' });
+  const r = runGate(gate, { root: ROOT, exec, git: () => ({ status: 0, stdout: '' }) });
+  const detail = String(r.detail ?? r.notes?.join(' ') ?? JSON.stringify(r));
+  assert.match(detail, /left to CI/);
+  for (const name of GIT_HEAVY) assert.ok(detail.includes(name), `${name} is not named in: ${detail}`);
+});
+
+test('GL6: CI still runs every review-eval test file, so the skip drops nothing from the required checks', () => {
+  const yml = readFileSync(path.join(ROOT, '.github/workflows/ccv3-checks.yml'), 'utf8');
+  assert.ok(yml.includes("node --test 'scripts/eval/review-eval/*.test.mjs' 'scripts/eval/review-eval/rubrics/*.test.mjs'"), 'the CI job no longer runs the review-eval glob');
+});
+
+test('GL7: the per-file limit stops a slow file and names it', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gl7-'));
+  try {
+    const slow = path.join(dir, 'slow-one.test.mjs');
+    writeFileSync(slow, "import { test } from 'node:test'; test('spin', () => { const t = Date.now(); while (Date.now() - t < 8000) {} });\n");
+    const args = typeof PrePr.reviewEvalGateArgs === 'function' ? PrePr.reviewEvalGateArgs([slow], 500) : ['--test', slow];
+    const t0 = Date.now();
+    // An outer `node --test` sets NODE_TEST_CONTEXT; a nested runner that inherits it runs as a child and exits 0. The gate runs with a clean env.
+    const { NODE_TEST_CONTEXT: _outer, ...env } = process.env;
+    const r = spawnSync('node', args, { encoding: 'utf8', timeout: 20_000, env });
+    assert.notEqual(r.status, 0, 'a file over the limit must fail');
+    assert.ok(Date.now() - t0 < 6000, `the slow file ran ${Date.now() - t0} ms, the limit did not stop it`);
+    assert.ok(`${r.stdout}${r.stderr}`.includes('slow-one.test.mjs'), 'the failure must name the file');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Card prepr-hooks-git-heavy. On 2026-11-30 the hooks-vitest gate failed for every hook PR on this Windows machine: ten git-heavy hook test
+// files ran side by side with the rest, a row needed 45 to 70 s under load against a 30 s test limit, and the flake ledger fails the run on
+// the second retry row in 7 days. Measured (.claudedocs/e2e-prepr-hooks-git-heavy/): the ten files run alone and one after another take
+// 430 s with no test over 7 s; the other 257 files take 190 s. flake-ledger.test.ts (it starts real vitest runs, 15 s alone) took 29.0 s beside
+// the others, so it joins the list. lane-context-end.test.ts fails 3 of 3 attempts beside two other pre-prs (the 7 s hook budget) and passes alone in
+// 1.7 s, so it joins too (seat ruling 08:58): twelve files. The serial pass is for files that fail beside load, git or not. So pre-pr runs two passes
+// of the same vitest args: the main pass without the twelve files, then the twelve files with --no-file-parallelism. CI keeps its one run. Ways the card can fail:
+//   HG1 the main pass still runs a listed file;  HG2 no second pass, or it runs in parallel or with other args;  HG3 a listed name is gone;
+//   HG4 the two passes together miss a test file or run one twice;  HG5 the flags do not select the files they claim (a real vitest list);
+//   HG6 the CI step changes (the premise: CI runs one plain run).
+const HOOKS_TESTS_DIR = path.join(ROOT, '.claude/hooks/src/__tests__');
+// Recursive, like the vitest include 'src/__tests__/**/*.test.ts': a test in a subfolder must be counted by HG4 too (CodeRabbit CLI run 1, minor).
+const hooksTestFiles = () => readdirSync(HOOKS_TESTS_DIR, { recursive: true }).map((f) => String(f).replaceAll('\\', '/')).filter((f) => f.endsWith('.test.ts')).map((f) => `src/__tests__/${f}`).sort();
+// The second pass names each file as src/__tests__/<name>.test (no '.ts': gate-coverage.mjs reads a '*.test.ts' word as a tracked repo path); the exclude flags are globs '**/<name>'.
+const serialNames = () => (PrePr.HOOKS_SERIAL_FILES ?? []).slice().sort();
+const excludedNames = (args) => args.flatMap((a, i) => (args[i - 1] === '--exclude' ? [a.replace(/^\*\*\//, '')] : [])).sort();
+const filterFiles = (args) => args.filter((a) => a.startsWith('src/__tests__/')).map((a) => `${a}.ts`);
+const sharedArgs = (args) => args.filter((a) => a.startsWith('--retry=') || a.startsWith('--testTimeout=') || a.startsWith('--reporter=') || a === '--includeTaskLocation');
+const vitestMjs = () => path.join(path.dirname(createRequire(path.join(ROOT, '.claude/hooks/package.json')).resolve('vitest/package.json')), 'vitest.mjs');
+
+test('HG1: the main hooks-vitest pass excludes the twelve serial files and keeps its retry, time limit and reporters', () => {
+  const g = gateById('hooks-vitest');
+  const names = serialNames();
+  assert.equal(names.length, 12, `HOOKS_SERIAL_FILES lists ${names.length} files`);
+  assert.deepEqual(excludedNames(g.args), names, `exclude flags in: ${g.args.join(' ')}`);
+  for (const a of ['--retry=2', '--testTimeout=30000', '--includeTaskLocation']) assert.ok(g.args.includes(a), `${a} is gone: ${g.args.join(' ')}`);
+  assert.ok(g.args.includes('--reporter=./test-support/flake-ledger-reporter.mjs'), 'the flake ledger reporter is gone');
+  assert.ok(!g.args.includes('--no-file-parallelism'), 'the main pass stays parallel');
+});
+
+test('HG2: a second pass hooks-vitest-git runs the twelve files one after another with the same retry, time limit and reporters', () => {
+  const main = gateById('hooks-vitest');
+  const g = gateById('hooks-vitest-git');
+  assert.ok(g, 'no gate hooks-vitest-git');
+  assert.deepEqual([g.cmd, g.cwd], ['npx', '.claude/hooks']);
+  assert.deepEqual(g.args.slice(0, 2), ['vitest', 'run']);
+  assert.ok(g.args.includes('--no-file-parallelism'), `the second pass must be serial: ${g.args.join(' ')}`);
+  assert.deepEqual(sharedArgs(g.args).sort(), sharedArgs(main.args).sort(), 'the passes must share retry, test limit and reporters');
+  assert.ok(g.args.every((a) => a !== '--exclude'), 'the second pass excludes nothing');
+  // 30 min: the serial pass took 921 s beside two other pre-prs against 430 s alone, and serial time grows with load (seat ruling 2026-11-30 08:58).
+  assert.equal(g.timeoutMs, 30 * MIN, `second pass limit is ${g.timeoutMs / MIN} min`);
+  assert.equal(main.timeoutMs, 20 * MIN, 'the main pass keeps 20 min');
+  assert.ok(Boolean(g.alsoLine), 'the FLAKE LEDGER lines must reach the detail of this pass too');
+});
+
+test('HG3: every listed file exists (a rename must not leave a dead name that vitest skips without a word)', () => {
+  assert.ok((PrePr.HOOKS_SERIAL_FILES ?? []).length > 0, 'HOOKS_SERIAL_FILES is missing');
+  for (const n of PrePr.HOOKS_SERIAL_FILES ?? []) assert.ok(existsSync(path.join(HOOKS_TESTS_DIR, n)), `${n} is not in .claude/hooks/src/__tests__`);
+});
+
+test('HG4: the two passes together run every hooks test file exactly once', () => {
+  const all = hooksTestFiles();
+  const out = excludedNames(gateById('hooks-vitest').args);
+  const main = new Set(all.filter((f) => !out.includes(path.posix.basename(f))));
+  const git = filterFiles(gateById('hooks-vitest-git')?.args ?? []);
+  assert.ok(git.length > 0, 'the second pass names no file');
+  assert.equal(git.filter((f) => main.has(f)).length, 0, 'a file runs in both passes');
+  assert.deepEqual([...main, ...git].sort(), all);
+});
+
+test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the twelve files, the second pass runs only them', () => {
+  const hooks = path.join(ROOT, '.claude/hooks');
+  const list = (args) => {
+    const r = spawnSync('node', [vitestMjs(), 'list', '--filesOnly', ...args.filter((a) => a === '--exclude' || !a.startsWith('--') || a.endsWith('.test.ts'))], { cwd: hooks, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.split(/\r?\n/).map((l) => l.trim().replaceAll('\\', '/')).filter((l) => l.endsWith('.test.ts')).sort();
+  };
+  const all = hooksTestFiles();
+  const mainFiles = list(gateById('hooks-vitest').args.slice(2));
+  const gitFiles = list((gateById('hooks-vitest-git')?.args ?? ['x']).slice(2));
+  const listed = serialNames().map((n) => `src/__tests__/${n}`);
+  assert.deepEqual(gitFiles, listed, 'the second pass must run exactly the listed files');
+  assert.deepEqual(mainFiles, all.filter((f) => !listed.includes(f)));
+});
+
+test('HG6: CI still runs one plain vitest run (no exclude, no second pass): the card changes pre-pr only', () => {
+  const yml = readFileSync(path.join(ROOT, '.github/workflows/ccv3-checks.yml'), 'utf8');
+  const line = yml.split('\n').find((l) => l.includes('vitest run'));
+  assert.ok(line, 'the CI step is gone');
+  assert.ok(!line.includes('--exclude') && !line.includes('--no-file-parallelism'), line);
+  assert.equal(yml.split('\n').filter((l) => l.includes('vitest run')).length, 1, 'CI must have one vitest run');
 });
