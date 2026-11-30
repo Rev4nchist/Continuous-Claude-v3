@@ -4476,3 +4476,49 @@ test('MT7: mergeOnlyOf lives in review-status.mjs and cr-paid.mjs still exports 
   assert.equal(typeof RS.mergeOnlyOf, 'function', 'review-status.mjs must export mergeOnlyOf');
   assert.equal(paid.mergeOnlyOf, RS.mergeOnlyOf);
 });
+
+// Lane app-pr-ready-land, PR 1 (seat ruling 2026-11-30 13:58). A repo that is not the CCv3 repo gets its reviewer rule from
+// appRepos["owner/name"].reviewers in the CCv3 checkout's review-router.config.json (never from the PR): `none` or Greptile (the default).
+const SCRATCH = 'Rev4nchist/factory-scratch-check';
+const appInput = (over = {}) => ({ ...input({ runs: [], prBody: 'Summary text.', ...over.input }), proofGate: false, ...over.top });
+
+test('AR1: appReviewersOf says none only for a listed non-CCv3 repo with the literal value none; every other case is greptile', () => {
+  assert.equal(typeof RS.appReviewersOf, 'function', 'review-status.mjs must export appReviewersOf');
+  const cfg = (v) => ({ appRepos: { 'rev4nchist/factory-scratch-check': { reviewers: v } } });
+  assert.equal(RS.appReviewersOf(cfg('none'), SCRATCH), 'none');
+  assert.equal(RS.appReviewersOf(cfg('none'), 'REV4NCHIST/Factory-Scratch-Check'), 'none', 'the repo name is matched without case');
+  for (const v of ['greptile', 'coderabbit', 'None', ' none', '', null, undefined, true, 0, ['none']]) assert.equal(RS.appReviewersOf(cfg(v), SCRATCH), 'greptile', `value ${JSON.stringify(v)} fails closed`);
+  for (const c of [undefined, null, {}, { appRepos: null }, { appRepos: [] }, { appRepos: 'none' }, { appRepos: { other: { reviewers: 'none' } } }]) assert.equal(RS.appReviewersOf(c, SCRATCH), 'greptile', `config ${JSON.stringify(c)} fails closed`);
+  assert.equal(RS.appReviewersOf({ appRepos: { 'o/r': { reviewers: 'none' }, 'O/R': { reviewers: 'greptile' } } }, 'o/r'), 'greptile', 'two spellings of one repo fail closed');
+  assert.equal(RS.appReviewersOf(cfg('none'), 'Rev4nchist/Continuous-Claude-v3'), 'greptile', 'the CCv3 repo never takes the app rule');
+  assert.equal(RS.appReviewersOf({ appRepos: { 'rev4nchist/continuous-claude-v3': { reviewers: 'none' } } }, 'Rev4nchist/Continuous-Claude-v3'), 'greptile', 'not even when the config lists it');
+});
+
+test('AR2: an app repo with reviewers none needs no bot: no Greptile reason and routing.required is empty (breaks if evaluate ignores appReviewers)', () => {
+  const r = evaluate(appInput({ top: { appReviewers: 'none' } }));
+  assert.deepEqual(r.routing.required, []);
+  assert.equal(r.routing.source, 'app-config');
+  assert.ok(!r.reasons.some((x) => /Greptile/.test(x)), r.reasons.join('; '));
+  assert.equal(r.ready, true, r.reasons.join('; '));
+});
+
+test('AR3: an app repo with no appReviewers value keeps Greptile required, as before (control)', () => {
+  const r = evaluate(appInput());
+  assert.deepEqual(r.routing.required, ['greptile']);
+  assert.equal(r.ready, false);
+  assert.ok(r.reasons.some((x) => /no Greptile check on the head/.test(x)), r.reasons.join('; '));
+});
+
+test('AR4: appReviewers none does not relax the CCv3 repo (proofGate true) (breaks if the rule is not tied to a non-CCv3 repo)', () => {
+  const r = evaluate({ ...input({ runs: [], prBody: 'Summary text.' }), appReviewers: 'none' });
+  assert.deepEqual(r.routing.required, ['greptile']);
+  assert.equal(r.ready, false);
+});
+
+test('AR5: appReviewers none still keeps every other READY reason (a draft, an unresolved thread)', () => {
+  const draft = evaluate(appInput({ top: { appReviewers: 'none', pull: { ...appInput().pull, draft: true } } }));
+  assert.equal(draft.ready, false);
+  assert.ok(draft.reasons.some((x) => /draft/i.test(x)), draft.reasons.join('; '));
+  const open = evaluate(appInput({ top: { appReviewers: 'none', threads: [{ isResolved: false }] } }));
+  assert.equal(open.ready, false);
+});
