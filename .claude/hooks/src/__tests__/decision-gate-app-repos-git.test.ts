@@ -27,7 +27,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decisionRecord, offerWrite } from '../shared/decisions-store.js';
 import { handle as ledger } from '../decision-ledger.js';
 import { decide, handle as gateHandle, realDeps } from '../decision-gate.js';
-import { wideGitSpawn } from './wide-git-spawn.js';
+import { frozenClock, wideGitSpawn } from './wide-git-spawn.js';
 
 // Each row runs real git many times. Alone the slowest row takes about 2 s; in the full suite two rows took 6.1 s and 8.1 s,
 // over the 5 s default (2026-11-13, 513754c2). The limit guards against a hang, not against a slow machine.
@@ -121,7 +121,7 @@ const bash = (cwd: string, command: string, extra: Record<string, unknown> = {})
 // Card decision-gate-git-read-cache: the real child gets at least 15 s (wideGitSpawn); the gate still asks for 2000 ms (P1 in wide-git-spawn.test.ts).
 const isolatedSpawn: NonNullable<Parameters<typeof realDeps>[0]>['spawn'] = wideGitSpawn((_cmd, args, o) =>
   spawnSync('git', args, { ...o, env: { ...cleanEnv(), GIT_CONFIG_GLOBAL: GITCONFIG, GIT_CONFIG_NOSYSTEM: '1' } }));
-const deps = (opts?: Parameters<typeof realDeps>[0]) => ({ ...realDeps({ spawn: isolatedSpawn, ...opts }), home });
+const deps = (opts?: Parameters<typeof realDeps>[0]) => ({ ...realDeps({ spawn: isolatedSpawn, now: frozenClock(), ...opts }), home });
 const verdict = (input: object): string => {
   const d = decide(input, deps());
   return d.action === 'deny' ? `deny:${d.pattern}` : d.warn ? `warn:${d.warn.split(':')[0]}` : 'allow';
