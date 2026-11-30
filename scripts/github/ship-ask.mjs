@@ -35,6 +35,7 @@ import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOver
 import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/decisions.mjs';
 import { CR_CENTS_PER_FILE } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
+import { repoOfFolder } from './lib/repo-of-folder.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -532,15 +533,17 @@ export function statusScriptOf(env = process.env) {
 }
 
 /** { pr, head, ready, reasons, mergeable, unresolved, isDraft, prState, pathway, by, summary } for land. Runs review-status.mjs (read-only). */
-export function gatherLand({ pr }, env = process.env) {
+export function gatherLand({ pr, repo }, env = process.env) {
   const script = statusScriptOf(env);
-  const r = spawnSync(process.execPath, [script, String(pr), '--repo', DEFAULT_REPO, '--json'], { encoding: 'utf8', windowsHide: true, cwd: topOf() });
+  // The repo comes from the folder (the CCv3 clone and its worktrees keep the CCv3 default), or from --repo. An unknown folder stops loudly.
+  const repoName = repo ?? repoOfFolder(process.cwd(), { ccv3Root: ROOT, defaultRepo: DEFAULT_REPO });
+  const r = spawnSync(process.execPath, [script, String(pr), '--repo', repoName, '--json'], { encoding: 'utf8', windowsHide: true, cwd: topOf() });
   let s;
   try { s = JSON.parse(r.stdout); } catch { throw new Error(`review-status.mjs gave no JSON for PR #${pr} (${one(r.stderr).slice(0, 120)})`); }
   const record = readJson(path.join(topOf(), '.claude', 'cache', 'pre-pr', 'pathway.json'));
   const mine = record && String(record.head).toLowerCase() === String(s.head).toLowerCase() ? record : null;
   const label = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).find((n) => String(n).startsWith('review:'));
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head) };
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {
@@ -578,7 +581,7 @@ export function planOf(step, data, args) {
     if (data.usd == null && data.extraRun !== true) return { refuse: 'no flag was named. Pass --usd N, --extra-run or both: the question names the exact flag set and the tap binds to it.' };
     return { spec: capOverrideSpec(data), key: capOverrideKey({ branch: data.branch, usd: data.usd ?? null, extraRun: data.extraRun === true }), head: data.head, tree: null };
   }
-  const key = decisionKey({ pr: args.pr });
+  const key = decisionKey({ repo: data.repo, pr: args.pr }); // data.repo is the repo of the folder (land); unset keeps the CCv3 default
   if (step === 'paid-round') return { spec: paidRoundSpec(data), key, head: data.head, tree: null };
   if (data.isDraft) return { refuse: `PR #${args.pr} is a draft. Call pr_checkpoint {pr} first: land needs a ready PR.` };
   if (data.prState && data.prState !== 'open') return { refuse: `PR #${args.pr} is ${data.prState}, not open.` };
@@ -587,7 +590,7 @@ export function planOf(step, data, args) {
 
 // ---------- CLI ----------
 
-const VALUE_FLAGS = ['--pr', '--branch', '--msg', '--facts', '--usd'];
+const VALUE_FLAGS = ['--pr', '--branch', '--msg', '--facts', '--usd', '--repo'];
 
 function parseArgs(argv) {
   const [step, ...rest] = argv;
@@ -605,6 +608,7 @@ function parseArgs(argv) {
   if (byPr && !/^[1-9]\d*$/.test(o.pr ?? '')) return { error: `${step} needs --pr N` };
   if (!byPr && o.pr !== undefined) return { error: `${step} takes --branch, not --pr` };
   if (step !== 'commit-and-push' && o.msg !== undefined) return { error: '--msg is a commit-and-push flag' };
+  if (o.repo !== undefined && (step !== 'land' || !/^[\w.-]+\/[\w.-]+$/.test(o.repo))) return { error: '--repo owner/name is a land flag' };
   if (step !== 'cap-override' && (o.usd !== undefined || o.extraRun)) return { error: '--usd and --extra-run are cap-override flags' };
   if (step === 'cap-override') {
     // The same canonical value and the same rules as the USD flag of pre-pr and cr-fix: one text per number.
@@ -625,7 +629,7 @@ async function dataOf(o) {
   if (o.step === 'open-pr') return gatherOpenPr({ branch: o.branch });
   if (o.step === 'cli-skip') return gatherCliSkip({ branch: o.branch });
   if (o.step === 'cap-override') return gatherCapOverride({ branch: o.branch, usd: o.usd, extraRun: o.extraRun });
-  return o.step === 'land' ? gatherLand({ pr: o.pr }) : gatherPaid({ pr: o.pr });
+  return o.step === 'land' ? gatherLand({ pr: o.pr, repo: o.repo }) : gatherPaid({ pr: o.pr });
 }
 
 const textOf = (spec) => [`${spec.header}: ${spec.question}`, ...spec.options.map((x, i) => `  ${i + 1}. ${x.label} - ${x.description}`)].join('\n');

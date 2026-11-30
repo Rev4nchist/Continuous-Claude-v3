@@ -46,6 +46,7 @@ import { appendFileSync, existsSync, readFileSync, realpathSync, statSync } from
 import { fileURLToPath } from 'node:url';
 import { pullLabelNames, latestCodeRabbitSummary, codeRabbitNotice, commitsNamed, shaIsHead } from './review-status.mjs';
 import { globToRegExp, matchGlob } from './lib/answer-paths.mjs';
+import { repoOfFolder } from './lib/repo-of-folder.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_REPO = 'Rev4nchist/Continuous-Claude-v3';
@@ -705,6 +706,11 @@ function origin(args) {
   return { number, event, baseChanged: Boolean(payload?.changes?.base), labelChange };
 }
 
+/** The repo of a run: --repo, else GITHUB_REPOSITORY, else the repo of the folder (the CCv3 clone and its worktrees keep DEFAULT_REPO; an unknown folder stops loudly). */
+export function repoFromArgs(args, env, cwd) {
+  return opt(args, '--repo') ?? env.GITHUB_REPOSITORY ?? repoOfFolder(cwd, { ccv3Root: path.resolve(HERE, '..', '..'), defaultRepo: DEFAULT_REPO });
+}
+
 function main() {
   const args = process.argv.slice(2);
   const { number, event, baseChanged, labelChange } = origin(args);
@@ -714,7 +720,7 @@ function main() {
   try {
     if (!number) throw new Error('usage: review-router.mjs <pr-number> [--dry-run] [--event name]');
     if (flag(args, '--assume-ready') && !dryRun) throw new Error('--assume-ready needs --dry-run');
-    const repo = opt(args, '--repo') ?? process.env.GITHUB_REPOSITORY ?? DEFAULT_REPO;
+    const repo = repoFromArgs(args, process.env, process.cwd());
     const config = JSON.parse(readFileSync(opt(args, '--config') ?? path.join(HERE, '..', '..', 'review-router.config.json'), 'utf8'));
     const gh = fixture ? null : makeGh();
     const labelEvent = LABEL_EVENTS.has(event);
