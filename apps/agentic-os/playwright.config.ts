@@ -92,7 +92,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `npx next dev --port ${PORT} --hostname 127.0.0.1`,
+    // The local Next by path, not `npx next`: on 2026-11-30 npx started the old global Next 15.1.7 (AppData/Roaming/npm) here, which cannot load
+    // next.config.ts in a type:module package, so the server never started. The folder of the config file is the working directory.
+    command: `node node_modules/next/dist/bin/next dev --port ${PORT} --hostname 127.0.0.1`,
     env: {
       // Set here, so Next never fills them from apps/agentic-os/.env.local (@next/env sets a key from a file only when the
       // key is undefined in the initial process.env; an empty string is defined). The indexer role has no use in a test run.

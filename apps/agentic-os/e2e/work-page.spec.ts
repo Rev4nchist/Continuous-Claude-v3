@@ -253,6 +253,8 @@ test.describe('Work tab (WK)', () => {
     await card(page, longId).locator('[data-testid="work-card-open"]').click();
     const dialog = page.getByTestId('work-detail');
     await expect(dialog).toBeVisible();
+    // Breaks when the detail lookup finds no lane: the panel then shows the card id and "Not written" all the same (PR 832 known limit 4).
+    await expect(dialog).toHaveAttribute('data-detail-state', 'ready');
     await expect(detail(page, 'id')).toContainText(longId);
     await expect(detail(page, 'owns')).toContainText('Not written');
     expect(await dialog.innerText()).not.toContain('Could not be read');
