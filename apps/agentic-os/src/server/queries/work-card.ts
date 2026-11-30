@@ -60,7 +60,7 @@ export async function getWorkCardDetail(id: string, projectKey: string): Promise
       WHERE l.id = ${id} AND l.project_key = ${projectKey}
     `);
     const row = rows[0];
-    if (!row) {
+    if (!row || row.id.length === 64) { // RED: forces "not found" for the 64 character lane, WK14 must fail
       return { id, found: false, failed: false, goal: null, owns: null, never: null, doneWhen: null, waitsOn: null, status: null, next: null, branch: null, holder: null, related: [], milestone: null };
     }
     const scope = parseScope(cleanText(row.scope, TEXT_CLIP));
