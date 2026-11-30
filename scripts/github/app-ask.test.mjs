@@ -195,6 +195,88 @@ test('AA5: merge of a draft PR, a closed PR or a merged PR is refused, exit 1, n
   }
 });
 
+// Lane app-pr-ready-land (seat ruling 2026-11-30). ready writes the OFFER only, like merge: no --apply and no gh child process. The step is `ready`,
+// the key is the lower case owner/name#N (the key of the land tap, ship-ask gatherLand), the head is the PR head. Only an open DRAFT PR is offered.
+const DRAFT_FACTS = { ...OPEN_FACTS, isDraft: true };
+
+test('AAR1: ready writes step ready, the lower case repo#PR key, the PR head, no tree and the exact labels; the next step names -R and the PR', () => {
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: ACME } });
+  const r = run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS)]);
+  assert.equal(r.code, 0, r.err);
+  const [offer] = offers(w);
+  assert.equal(offer.step, 'ready');
+  assert.equal(offer.key, 'acme/app#7');
+  assert.equal(offer.head, PRHEAD.toLowerCase());
+  assert.equal(offer.tree, null);
+  assert.deepEqual(offer.labels, ['Mark ready for review', 'Not now']);
+  assert.equal(offer.spec.header, 'App ready');
+  assert.ok(offer.spec.question.includes('acme/app') && offer.spec.question.includes(PRHEAD.slice(0, 7).toLowerCase()), offer.spec.question);
+  const next = r.out.split('\n').find((l) => l.startsWith('next: '));
+  assert.ok(next && next.includes(' 7 ') && next.includes('-R acme/app'), r.out);
+  const j = run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS), '--json']);
+  assert.equal(j.code, 0, j.err);
+  assert.deepEqual(JSON.parse(j.out), offers(w)[0].spec, '--json stdout is the spec only');
+});
+
+test('AAR2: ready refuses a PR that is not an open draft, or has no readable head: exit 1, no offer', () => {
+  for (const facts of [OPEN_FACTS, { ...DRAFT_FACTS, state: 'CLOSED' }, { ...DRAFT_FACTS, state: 'MERGED' }, { ...DRAFT_FACTS, headRefOid: 'nothex' }]) {
+    const w = world();
+    const dir = repo(w, 'app', { remotes: { origin: ACME } });
+    const r = run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, facts)]);
+    assert.equal(r.code, 1, JSON.stringify(facts));
+    noOffer(w);
+  }
+});
+
+test('AAR3: the key of a mixed case remote is the lower case repo#PR (Rev4nchist/Factory-Scratch-Check gives rev4nchist/factory-scratch-check#1)', () => {
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: 'https://github.com/Rev4nchist/Factory-Scratch-Check.git' } });
+  const r = run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '1', '--facts', factsFile(w, DRAFT_FACTS)]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(offers(w)[0].key, 'rev4nchist/factory-scratch-check#1');
+});
+
+test('AAR4: a CCv3 checkout is refused for ready too, with a text that names ship-ask.mjs', () => {
+  const w = world();
+  const dir = repo(w, 'ccv3', { remotes: { fork: 'https://github.com/Rev4nchist/Continuous-Claude-v3.git' } });
+  const r = run(w, dir, ['ready', '--dir', dir, '--remote', 'fork', '--pr', '3', '--facts', factsFile(w, DRAFT_FACTS)]);
+  assert.equal(r.code, 1);
+  assert.ok(r.err.includes('ship-ask.mjs'), r.err);
+  noOffer(w);
+});
+
+test('AAR5: ready and merge of one PR write two offers (two steps, one key): a ready tap is not a land tap', () => {
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: ACME } });
+  assert.equal(run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS)]).code, 0);
+  assert.equal(run(w, dir, ['merge', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, OPEN_FACTS)]).code, 0);
+  assert.deepEqual(offers(w).map((o) => o.step).sort(), ['land', 'ready']);
+  assert.deepEqual(new Set(offers(w).map((o) => o.key)), new Set(['acme/app#7']));
+});
+
+test('AAR6: ready with no --pr, a bad --pr or a flag it does not take is exit 2 and writes no offer', () => {
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: ACME } });
+  for (const args of [['ready', '--dir', dir], ['ready', '--pr', 'x'], ['ready', '--pr', '0'], ['ready', '--pr', '3', '--base', 'x'], ['ready', '--pr', '3', '--branch', 'x']]) {
+    assert.equal(run(w, dir, args).code, 2, args.join(' '));
+  }
+  noOffer(w);
+  assert.equal(run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '3', '--facts', factsFile(w, DRAFT_FACTS)]).code, 0, 'the same command with a good --pr is accepted');
+});
+
+// CodeRabbit finding on PR 843 (app-ask.mjs:95): until the decision gate reads a ready tap (repo-from-folder part B) the offer is an audit record. The question
+// must not tell Dave that the tap gates the action or that a push needs a new tap. Change that breaks it: put the gate claim back into the option text.
+test('AAR7: the ready option text says the offer is an audit record that nothing reads yet, and claims no gate and no new-tap rule', () => {
+  const w = world();
+  const dir = repo(w, 'app', { remotes: { origin: ACME } });
+  assert.equal(run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS)]).code, 0);
+  const text = offers(w)[0].spec.options[0].description;
+  assert.match(text, /audit record/);
+  assert.match(text, /authorizes nothing/);
+  assert.doesNotMatch(text, /only gate|new tap|gates/i);
+});
+
 test('AA6: a CCv3 checkout is refused with a text that names ship-ask.mjs, for every sub-command and every remote name', () => {
   for (const url of ['https://github.com/Rev4nchist/Continuous-Claude-v3.git', 'git@github.com:rev4nchist/continuous-claude-v3', 'ssh://git@github.com/REV4NCHIST/Continuous-Claude-V3/']) {
     const w = world();

@@ -71,6 +71,7 @@ const STOP_TAIL: Record<string, string> = {
   review: 'The PR stays a draft.',
   'paid-round': 'Nothing paid runs.',
   'cli-skip': 'The CLI review skip stays refused.',
+  ready: 'The PR stays a draft.',
 };
 
 function missText(o: Offer): string {
