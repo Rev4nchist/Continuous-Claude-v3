@@ -59,6 +59,9 @@ export function parseDecisions(text) {
   return { rows, skipped };
 }
 
+const kindOf = (r) => (r.kind === 'hook-build' ? 'hook-build' : 'pre-pr'); // a row with no kind is a pre-pr row (older log rows)
+const pidOf = (r) => (Number.isInteger(r.pid) ? r.pid : null);
+
 /** The start and end rows of the runs log: { ts, event: 'start' } or { ts, event: 'end', error, fail, failing, minutes } (an ERROR end has only ts, event and error: true). Other events (wait) are ignored; a bad start or end is skipped. */
 export function parseRuns(text) {
   const rows = [];
@@ -68,11 +71,13 @@ export function parseRuns(text) {
     let r = null;
     try { r = JSON.parse(line); } catch { /* counted below */ }
     if (!r || typeof r !== 'object' || !Number.isFinite(r.ts)) { skipped += 1; continue; }
-    if (r.event === 'start') rows.push({ ts: r.ts, event: 'start' });
+    if (r.event === 'start') rows.push({ ts: r.ts, event: 'start', kind: kindOf(r), pid: pidOf(r) });
     else if (r.event === 'end') {
-      const ok = (r.result === 'PASS' || r.result === 'FAIL') && Number.isFinite(r.minutes) && (r.failing === null || typeof r.failing === 'string');
-      if (ok) rows.push({ ts: r.ts, event: 'end', error: false, fail: r.result === 'FAIL', failing: nameOf(r.failing), minutes: r.minutes });
-      else if (r.result === 'ERROR' && Number.isFinite(r.minutes)) rows.push({ ts: r.ts, event: 'end', error: true }); // a run that died: no failing step, counted apart from FAIL
+      const failing = r.failing === undefined ? null : r.failing; // a hook-build end row has no failing key (run-lock.mjs): the same as null
+      const ok = (r.result === 'PASS' || r.result === 'FAIL') && Number.isFinite(r.minutes) && (failing === null || typeof failing === 'string');
+      const key = { kind: kindOf(r), pid: pidOf(r) };
+      if (ok) rows.push({ ts: r.ts, event: 'end', ...key, error: false, fail: r.result === 'FAIL', failing: nameOf(failing), minutes: r.minutes });
+      else if (r.result === 'ERROR' && Number.isFinite(r.minutes)) rows.push({ ts: r.ts, event: 'end', ...key, error: true }); // a run that died: no failing step, counted apart from FAIL
       else skipped += 1;
     }
   }
@@ -96,17 +101,27 @@ export function tapCounts(rows, now, days) {
 }
 
 /** Starts, ends, FAILs and FAILs under 1 minute in the window, the last two with a count per failing step (most first, then by name), and ERROR ends (counted in ends, never in FAIL). The by-maps have no prototype: a step named "constructor" is a key, not a function. */
-export function runCounts(rows, now, days) {
-  const out = { starts: 0, ends: 0, fail: 0, failBy: Object.create(null), quick: 0, quickBy: Object.create(null), error: 0 };
+export function runCounts(rows, now, days, live = new Set()) {
+  const out = { starts: 0, ends: 0, fail: 0, failBy: Object.create(null), quick: 0, quickBy: Object.create(null), error: 0, lost: 0, hook: { starts: 0, ends: 0, lost: 0 } };
+  const open = new Map(); // `${kind}:${pid}` -> starts minus ends in the window
   for (const r of rows) {
     if (!inWindow(r.ts, now, days)) continue;
-    if (r.event === 'start') { out.starts += 1; continue; }
-    out.ends += 1;
+    const key = `${r.kind}:${r.pid}`;
+    open.set(key, (open.get(key) || 0) + (r.event === 'start' ? 1 : -1));
+    const side = r.kind === 'hook-build' ? out.hook : out;
+    if (r.event === 'start') { side.starts += 1; continue; }
+    side.ends += 1;
+    if (r.kind === 'hook-build') continue; // FAIL, quick FAIL and ERROR count pre-pr runs only
     if (r.error) { out.error += 1; continue; }
     if (!r.fail) continue;
     out.fail += 1;
     out.failBy[r.failing] = (out.failBy[r.failing] || 0) + 1;
     if (r.minutes < 1) { out.quick += 1; out.quickBy[r.failing] = (out.quickBy[r.failing] || 0) + 1; }
+  }
+  // Lost: a start with no end for the same kind and pid, minus one run in flight (its lock file exists). Never below 0.
+  for (const [key, n] of open) {
+    const lost = Math.max(0, n - (live.has(key) ? 1 : 0));
+    if (key.startsWith('hook-build:')) out.hook.lost += lost; else out.lost += lost;
   }
   return out;
 }
@@ -128,7 +143,8 @@ export function buildLine(taps, runs, days) {
   if (runs) {
     const count = (name, label, n) => { fields.push({ name, text: `${label} ${n}` }); return `${label} ${n}`; };
     runText = `pre-pr (${days}d): ${count('pre-pr starts', 'starts', runs.starts)} ${count('pre-pr ends', 'ends', runs.ends)}`
-      + ` ${count('pre-pr FAIL count', 'FAIL', runs.fail)}${byList(runs.failBy)} ${count('pre-pr FAIL<1min count', 'FAIL<1min', runs.quick)}${byList(runs.quickBy)} ${count('pre-pr ERROR count', 'ERROR', runs.error)}`;
+      + ` ${count('pre-pr FAIL count', 'FAIL', runs.fail)}${byList(runs.failBy)} ${count('pre-pr FAIL<1min count', 'FAIL<1min', runs.quick)}${byList(runs.quickBy)} ${count('pre-pr ERROR count', 'ERROR', runs.error)} ${count('pre-pr lost count', 'lost', runs.lost)}`
+      + ` | hook-build (${days}d): ${count('hook-build starts', 'starts', runs.hook.starts)} ${count('hook-build ends', 'ends', runs.hook.ends)} ${count('hook-build lost count', 'lost', runs.hook.lost)}`;
     for (const k of Object.keys(runs.failBy)) fields.push({ name: 'pre-pr FAIL step name', text: k });
     for (const k of Object.keys(runs.quickBy)) fields.push({ name: 'pre-pr FAIL<1min step name', text: k });
   }
@@ -172,6 +188,18 @@ function collided(line, fields, ids) {
   return names.length ? names : ['line'];
 }
 
+/** The `${kind}:${pid}` of each lock file beside the runs log (run-lock.mjs names it <kind>-<pid>-<start>.lock). A folder that cannot be read has none. */
+function liveLocks(runsFile) {
+  const live = new Set();
+  try {
+    for (const f of fs.readdirSync(path.dirname(runsFile))) {
+      const m = /^(pre-pr|hook-build)-(\d+)-\d+\.lock$/.exec(f);
+      if (m) live.add(`${m[1]}:${Number(m[2])}`);
+    }
+  } catch { /* no folder, no live runs */ }
+  return live;
+}
+
 function build(a, root, err) {
   const home = os.homedir();
   const dText = readText(a.decisions || path.join(home, '.claude', 'state', 'ccv3-mods', 'decision-log.jsonl'));
@@ -183,7 +211,7 @@ function build(a, root, err) {
   const skipped = (d ? d.skipped : 0) + (r ? r.skipped : 0);
   if (skipped) err.push(`friction-counts: skipped ${skipped} rows (not JSON or not the expected shape)`);
   const taps = d ? tapCounts(d.rows, now, a.days) : null;
-  const runs = r ? runCounts(r.rows, now, a.days) : null;
+  const runs = r ? runCounts(r.rows, now, a.days, liveLocks(a.runs || path.join(home, '.claude', 'state', 'run-locks', 'runs.jsonl'))) : null;
   const any = (taps && taps.some(([, , all]) => all > 0)) || (runs && (runs.starts > 0 || runs.ends > 0));
   if (!any) { err.push(`friction-counts: no row in the log for the last ${a.days} days`); return { code: 2 }; }
   return { code: 0, ...buildLine(taps, runs, a.days) };
