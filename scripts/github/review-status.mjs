@@ -143,6 +143,22 @@ function labelBots(labels) {
   return { ...pick(true, false), source: routed ? 'labels' : 'default' };
 }
 
+/**
+ * The reviewer rule of a repo that is not the CCv3 repo (lane app-pr-ready-land, seat ruling 2026-11-30). 'none' only when the CCv3
+ * checkout's review-router.config.json lists the repo in appRepos with the literal reviewers value "none" (Dave's tap records it).
+ * Everything else is 'greptile', the rule every PR had: no config, a bad shape, another value, two spellings of the repo, the CCv3 repo.
+ */
+export function appReviewersOf(config, repoName) {
+  const want = String(repoName ?? '').toLowerCase();
+  if (!want || PROOF_REPOS.has(want)) return 'greptile';
+  const all = config?.appRepos;
+  if (!all || typeof all !== 'object' || Array.isArray(all)) return 'greptile';
+  const hits = Object.keys(all).filter((k) => k.toLowerCase() === want);
+  if (hits.length !== 1) return 'greptile';
+  return all[hits[0]]?.reviewers === 'none' ? 'none' : 'greptile';
+}
+const APP_NONE_NEED = Object.freeze({ greptile: false, coderabbit: false, held: null, source: 'app-config' });
+
 export function needsCodeRabbitReview(labels) {
   return requiredBots(labels).coderabbit;
 }
@@ -1708,11 +1724,13 @@ function missingChecksReason(missing, head, age) {
 /** One line for every required job whose newest run ended skipped or neutral: none of the 8 has a job-level if, so it must succeed. */
 const endedChecksReason = (ended, head) => `required checks ended skipped or neutral on head ${head.slice(0, 7)}: ${ended.join(', ')}. A required job must end success`;
 
-export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, reviews = [], comments = [], commentEdits, headCommittedAt, greptileAuto = true, commits = [], proofGate = true, nowMs = Date.now(), carry = null }) {
+export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, reviews = [], comments = [], commentEdits, headCommittedAt, greptileAuto = true, commits = [], proofGate = true, appReviewers = 'greptile', nowMs = Date.now(), carry = null }) {
   const head = pull.head.sha;
   const labels = pullLabelNames(pull);
   const dependabot = isDependabotPr(pull, commits);
-  const need = dependabot ? DEPENDABOT_NEED : verifiedBots(labels, comments, head, greptileAuto);
+  // appReviewers 'none' counts only where the proof gate is off (a repo that is not the CCv3 repo): the CCv3 repo never takes it.
+  const appNone = appReviewers === 'none' && proofGate === false;
+  const need = dependabot ? DEPENDABOT_NEED : appNone ? APP_NONE_NEED : verifiedBots(labels, comments, head, greptileAuto);
   const proof = proofResult({ gate: proofGate, dependabot, body: pull.body, head, labels, comments, commits });
   const run = latestGreptileRun(checkRuns);
   const greptile = greptileState(run);
@@ -1886,6 +1904,18 @@ function readGreptileAuto(baseRef) {
   return greptileAutoFrom(JSON.parse(Buffer.from(doc.content ?? '', 'base64').toString('utf8')));
 }
 
+/**
+ * appReviewersOf for the live repo, read from review-router.config.json of the checkout this script runs from, never from the PR
+ * (a PR must not lower its own bar). Any read problem is 'greptile'.
+ */
+function readAppReviewers() {
+  if (PROOF_REPOS.has(repo.toLowerCase())) return 'greptile';
+  try {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'review-router.config.json');
+    return appReviewersOf(JSON.parse(readFileSync(file, 'utf8')), repo);
+  } catch { return 'greptile'; }
+}
+
 /** The value of fn(), or null when it throws: a failed carry fetch makes the PR not eligible, never an error. */
 function attempt(fn) {
   try { return fn(); } catch { return null; }
@@ -2019,6 +2049,7 @@ function readLiveInputs() {
   return {
     pull, combined, checkRuns, threads: rt.nodes, bodyEdits: readBodyEdits(prq.userContentEdits, bodyEditsPageReader(gh, owner, name, pr)), reviews, comments, commentEdits, headCommittedAt, greptileAuto, commits,
     proofGate: PROOF_REPOS.has(repo.toLowerCase()),
+    appReviewers: readAppReviewers(),
   };
 }
 
