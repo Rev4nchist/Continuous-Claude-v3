@@ -8,30 +8,11 @@
  */
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
-import { appendRow, classifyFailure, isRunRetry, ledgerPath, parseLedger, printedLines, recordKey, relFile, splitByDiff, verdict } from './flake-ledger.mjs';
+import { appendRow, classifyFailure, isRunRetry, ledgerPath, parseLedger, printedLines, recordKey, relFile, verdict } from './flake-ledger.mjs';
 
 function gitValue(cwd, args) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000 });
   return r.status === 0 ? r.stdout.trim() : '';
-}
-
-/** Stdout of a git read, or null when it fails (a missing ref, no repo, a timeout): the caller then fails closed. */
-function gitOut(cwd, args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
-  return r.status === 0 && !r.error ? r.stdout : null;
-}
-
-/**
- * The branch diff for the local rule: { files, prefix } or null. files: the repo-relative names that differ between the merge base with fork/main and the
- * work tree (committed or not); prefix: the folder of the vitest root inside the repo, so a root-relative test file maps to a repo-relative name.
- */
-function branchDiff(root) {
-  const prefix = gitOut(root, ['rev-parse', '--show-prefix']);
-  const base = gitOut(root, ['merge-base', 'HEAD', 'refs/remotes/fork/main'])?.trim();
-  if (prefix === null || !base) return null;
-  const names = gitOut(root, ['diff', '--name-only', '-z', base]);
-  if (names === null) return null;
-  return { files: new Set(names.split('\0').filter(Boolean)), prefix: prefix.trim().replace(/\\/g, '/') };
 }
 
 /** { failKind, failMessage, passMs } of a retry pass; an empty object when vitest gives no error. Never throws: a row without them is still a row. */
@@ -97,11 +78,8 @@ export default class FlakeLedgerReporter {
     }
     // A failed write leaves this run's rows out of the file: count them anyway.
     const all = this.warn ? [...rows, ...this.thisRun.filter((t) => !rows.some((r) => r.at === t.at && r.key === t.key))] : rows;
-    const atLimit = verdict(this.thisRun, all, Date.now());
-    // The local gate warns for a retry in a test file the branch does not change (seat ruling 2026-11-29). Off in CI and with FLAKE_LEDGER_STRICT=1.
-    const warnOutside = atLimit.length > 0 && !process.env.GITHUB_ACTIONS && process.env.FLAKE_LEDGER_STRICT !== '1';
-    const { failing, warned } = warnOutside ? splitByDiff(atLimit, branchDiff(this.root)) : { failing: atLimit, warned: [] };
-    const lines = printedLines({ thisRun: this.thisRun, failing, warned, warn: this.warn, bad, path: this.path });
+    const failing = verdict(this.thisRun, all, Date.now());
+    const lines = printedLines({ thisRun: this.thisRun, failing, warn: this.warn, bad, path: this.path });
     process.stdout.write(`\n${lines.join('\n')}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) {
       try {
