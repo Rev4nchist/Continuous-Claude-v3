@@ -106,7 +106,7 @@ name an event that runs it, or give `na` with the reason.
    - `rate-limited`: no included review is left. It needs a positive `cr_retry_minutes` in the stamp.
    - `docs-only`: every changed file is docs, so the CLI had no file to review. It needs `cr_docs_only` and `docs_verified` both true in the stamp.
    - `answer-key`: the diff holds an answer-key path (old or new side), so no CLI review may read it. It needs `cr_answer_key` true and `answer_key_paths` a whole number of 1 or more in the stamp.
-   - `cli-cap`: today's paid CLI spend reached `coderabbit.cli_daily_cap_usd`. No run is spent. The
+   - `cli-cap`: only when `coderabbit.cli_daily_cap_usd` is set (it is not set since 2026-11-30): today's paid CLI spend reached it. No run is spent. The
      script logs each billed CLI run in the paid ledger (`coderabbit-cli.md` "Billing facts").
 
    The hook denies every other reason:
