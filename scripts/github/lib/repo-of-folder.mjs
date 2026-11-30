@@ -7,6 +7,7 @@
 //   no git, no remote, two remotes with no push target, or a remote that is not a github.com repo   a loud stop
 // It reads git only. It writes nothing and never calls the network.
 import { spawnSync } from 'node:child_process';
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fetchKey, ghRemote, remoteNames } from './repo-identity.mjs';
 
@@ -18,16 +19,29 @@ const textOf = (git, args) => {
   return r && r.status === 0 ? String(r.stdout ?? '').trim() : null;
 };
 
-/** The absolute git common dir of a folder (one value for a clone and all its worktrees), or null when it is no git folder. */
+/** The real git common dir of a folder (one value for a clone, its worktrees and a link to it), or null when it is no git folder. */
 function commonDirOf(cwd) {
   const dir = textOf(gitIn(cwd), ['rev-parse', '--git-common-dir']);
-  return dir === null ? null : path.resolve(cwd, dir).replace(/\\/g, '/').toLowerCase();
+  if (dir === null) return null;
+  const abs = path.resolve(cwd, dir);
+  try { return realpathSync.native(abs); } catch { return abs; }
+}
+
+/** True when two paths name the same folder: the same real path, or the same file identity (a case-blind disk, a link). */
+function sameDir(a, b) {
+  if (a === null || b === null) return false;
+  if (a === b) return true;
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.ino !== 0n && x.ino === y.ino && x.dev === y.dev;
+  } catch { return false; }
 }
 
 export function repoOfFolder(cwd, { ccv3Root, defaultRepo }) {
   const here = commonDirOf(cwd);
   if (here === null) throw stop('the folder is not a git folder');
-  if (here === commonDirOf(ccv3Root)) return defaultRepo;
+  if (sameDir(here, commonDirOf(ccv3Root))) return defaultRepo;
   const git = gitIn(cwd);
   const names = remoteNames(git);
   if (names.length === 0) throw stop('the folder has no git remote');

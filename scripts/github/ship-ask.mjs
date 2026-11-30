@@ -536,7 +536,9 @@ export function statusScriptOf(env = process.env) {
 export function gatherLand({ pr, repo }, env = process.env) {
   const script = statusScriptOf(env);
   // The repo comes from the folder (the CCv3 clone and its worktrees keep the CCv3 default), or from --repo. An unknown folder stops loudly.
-  const repoName = repo ?? repoOfFolder(process.cwd(), { ccv3Root: ROOT, defaultRepo: DEFAULT_REPO });
+  // One spelling before the key is built: GitHub names ignore case, so the CCv3 name in any case is DEFAULT_REPO and an app name is lowercase.
+  const named = repo ?? repoOfFolder(process.cwd(), { ccv3Root: ROOT, defaultRepo: DEFAULT_REPO });
+  const repoName = named.toLowerCase() === DEFAULT_REPO.toLowerCase() ? DEFAULT_REPO : named.toLowerCase();
   const r = spawnSync(process.execPath, [script, String(pr), '--repo', repoName, '--json'], { encoding: 'utf8', windowsHide: true, cwd: topOf() });
   let s;
   try { s = JSON.parse(r.stdout); } catch { throw new Error(`review-status.mjs gave no JSON for PR #${pr} (${one(r.stderr).slice(0, 120)})`); }

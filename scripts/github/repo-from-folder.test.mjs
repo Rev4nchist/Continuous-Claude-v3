@@ -1,11 +1,12 @@
-// repo-from-folder.test.mjs (card repo-from-folder, part A): ship-ask land and review-router take the repo from the FOLDER they run in.
+// repo-from-folder.test.mjs (card repo-from-folder, part A): ship-ask land takes the repo from the FOLDER it runs in. review-router.mjs stays out of the
+// engine band set's import closure (scripts/eval/review-eval/engine-version.test.mjs): it keeps --repo, GITHUB_REPOSITORY, the CCv3 default; a caller in an app folder passes --repo.
 // The factory check (.claudedocs/e2e-factory-new-project-check/99-results.md, rows a3, c3a, c3c) showed a land ask and a review route in an app folder
 // reading the CCv3 PR with the same number: a SILENT wrong target. A run inside the CCv3 checkout keeps its default (lib/repo-of-folder.test.mjs RF2).
 // How it can fail, and the row that catches it:
 //   ship-ask land in an app folder asks review-status about the CCv3 repo     -> RF7
 //   ship-ask land in a folder with no git or no remote goes on instead of a loud stop -> RF8
-//   review-router takes the CCv3 default when --repo and the env are not set    -> RF9, RF10
-//   the order of --repo, GITHUB_REPOSITORY and the folder is wrong              -> RF9
+//   --repo in another case of a name makes another decision key                  -> RF9
+//   the land key does not name the app repo                                      -> RF10
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
