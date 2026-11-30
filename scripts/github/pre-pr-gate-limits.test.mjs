@@ -79,7 +79,9 @@ test('GL7: the per-file limit stops a slow file and names it', () => {
     writeFileSync(slow, "import { test } from 'node:test'; test('spin', () => { const t = Date.now(); while (Date.now() - t < 8000) {} });\n");
     const args = typeof PrePr.reviewEvalGateArgs === 'function' ? PrePr.reviewEvalGateArgs([slow], 500) : ['--test', slow];
     const t0 = Date.now();
-    const r = spawnSync('node', args, { encoding: 'utf8', timeout: 20_000 });
+    // An outer `node --test` sets NODE_TEST_CONTEXT; a nested runner that inherits it runs as a child and exits 0. The gate runs with a clean env.
+    const { NODE_TEST_CONTEXT: _outer, ...env } = process.env;
+    const r = spawnSync('node', args, { encoding: 'utf8', timeout: 20_000, env });
     assert.notEqual(r.status, 0, 'a file over the limit must fail');
     assert.ok(Date.now() - t0 < 6000, `the slow file ran ${Date.now() - t0} ms, the limit did not stop it`);
     assert.ok(`${r.stdout}${r.stderr}`.includes('slow-one.test.mjs'), 'the failure must name the file');
