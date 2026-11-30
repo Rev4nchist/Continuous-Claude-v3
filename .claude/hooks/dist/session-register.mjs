@@ -6267,7 +6267,7 @@ function previousFromTranscript(transcriptPath, current) {
   return parent;
 }
 var normCwd = (p) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-function previousFromClear(current, cwd, now = Date.now(), name) {
+function previousFromClear(current, cwd, now = Date.now(), name, requireName = false) {
   if (!cwd) return null;
   let cands = [];
   const claimed = /* @__PURE__ */ new Set();
@@ -6287,9 +6287,10 @@ function previousFromClear(current, cwd, now = Date.now(), name) {
   }
   cands = cands.filter((c) => !claimed.has(c.uuid));
   const want = clipName(name)?.toLowerCase();
+  if (requireName && !want) return null;
   if (want) {
     const same = cands.filter((c) => clipName(c.name)?.toLowerCase() === want);
-    if (same.length) cands = same;
+    if (same.length || requireName) cands = same;
   }
   return cands.length === 1 ? cands[0].uuid : null;
 }
