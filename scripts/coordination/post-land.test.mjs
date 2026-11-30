@@ -804,3 +804,108 @@ describe('command line', () => {
     assert.equal(run(['recheck']).status, 2);
   });
 });
+
+// Card coord-seat-cascade: the LAND DONE target section. Flag seat.landDoneTargeted (off unless exactly true).
+describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
+  /** A commit on top of the base commit of the fixture (a stand-in for an open branch head). Returns its sha. */
+  function branchHead(f, rel, body) {
+    git(f.repo, 'checkout', '-q', '--detach', f.baseSha);
+    fs.mkdirSync(path.dirname(path.join(f.repo, rel)), { recursive: true });
+    fs.writeFileSync(path.join(f.repo, rel), body);
+    git(f.repo, 'add', '-A'); git(f.repo, 'commit', '-q', '-m', `branch ${rel}`);
+    const sha = git(f.repo, 'rev-parse', 'HEAD');
+    git(f.repo, 'checkout', '-q', 'main');
+    return sha;
+  }
+  const withFlag = (f, on) => fs.writeFileSync(f.env.POST_LAND_FLAGS, JSON.stringify({ seat: { builderRecheck: true, landDoneTargeted: on } }));
+  const recipients = (args) => { const out = []; for (let i = 0; i < args.length; i += 1) if (args[i] === '--to') { if (args[i + 1] === 'owner-of') { out.push(`owner-of ${args[i + 2]}`); } else out.push(args[i + 1]); } return out; };
+  function cascadeWorld() {
+    const f = fixture();
+    const overlap = branchHead(f, SKILL, 'a branch edit of the same file\n');
+    const clean = branchHead(f, 'other/new.txt', 'disjoint\n');
+    const rows = [
+      { pr: 901, headRef: 'coord/overlap', head: overlap, lastTap: null },
+      { pr: 902, headRef: 'coord/disjoint', head: clean, lastTap: null },
+    ];
+    f.deps = { ...f.deps, cascadeRows: () => rows, cascadeRepo: f.repo, branchLanes: { 'coord/overlap': 'lane-overlap', 'coord/disjoint': 'lane-disjoint' } };
+    return f;
+  }
+
+  test('K1 flag off (the default): no cascade lines and the word goes to every holder', () => {
+    const f = cascadeWorld();
+    fs.writeFileSync(f.env.POST_LAND_FLAGS, JSON.stringify({ seat: { builderRecheck: true } }));
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.doesNotMatch(text(r), /CASCADE/);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+  });
+
+  test('K2 flag on: a NOW branch and a LATER branch each get a cascade line, and only the landed lane and the NOW lane get the word', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), /CASCADE NOW coord\/overlap \(PR 901\)/);
+    assert.match(text(r), /CASCADE LATER coord\/disjoint \(PR 902\)/);
+    assert.deepEqual(recipients(f.calls.sendArgs).sort(), [`owner-of ${LANE}`, 'owner-of lane-overlap'].sort());
+    assert.match(f.calls.texts[0], /CASCADE NOW coord\/overlap/);
+  });
+
+  test('K3 flag on: a NOW branch whose lane is not known sends to every holder, never drops the builder', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    f.deps.branchLanes = { 'coord/disjoint': 'lane-disjoint' };
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+    assert.match(text(r), /lane not known for coord\/overlap/);
+  });
+
+  test('K4 flag on: a cascade read that fails prints NOT CHECKED and sends to every holder', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    f.deps.cascadeRows = () => { throw new Error('open-prs.json unreadable'); };
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), /CASCADE NOT CHECKED: open-prs\.json unreadable/);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+  });
+
+  test('K5 the flag as the text "true" leaves the section off', () => {
+    const f = cascadeWorld();
+    fs.writeFileSync(f.env.POST_LAND_FLAGS, JSON.stringify({ seat: { builderRecheck: true, landDoneTargeted: 'true' } }));
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.doesNotMatch(text(r), /CASCADE/);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+  });
+
+  test('K6 flag on, no --send: the cascade lines print and nothing is sent', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    const r = postLand({ ...OPTS }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), /CASCADE NOW coord\/overlap/);
+    assert.equal(f.calls.texts.length, 0);
+  });
+
+  test('K8 a branch the cascade cannot check (head not in the repo) prints NOT CHECKED and its known lane still gets the word', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    const rows = [...f.deps.cascadeRows(), { pr: 903, headRef: 'coord/bogus', head: 'f'.repeat(40), lastTap: null }];
+    f.deps.cascadeRows = () => rows;
+    f.deps.branchLanes = { ...f.deps.branchLanes, 'coord/bogus': 'lane-bogus' };
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE NOT CHECKED coord\/bogus \(PR 903\): head not in the repo/);
+    assert.ok(recipients(f.calls.sendArgs).includes('owner-of lane-bogus'));
+  });
+
+  test('K7 a Land tap on a clean branch prints the hold reason, and that branch does not get the word', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    const rows = f.deps.cascadeRows().map((x) => (x.pr === 902 ? { ...x, lastTap: { step: 'land' } } : x));
+    f.deps.cascadeRows = () => rows;
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE LATER coord\/disjoint \(PR 902\): do not merge main: it voids the tap/);
+    assert.ok(!recipients(f.calls.sendArgs).includes('owner-of lane-disjoint'));
+  });
+});
