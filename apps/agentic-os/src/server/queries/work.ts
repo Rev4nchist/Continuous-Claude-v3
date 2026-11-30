@@ -29,12 +29,14 @@ export type WorkView = {
   total: number;
   /** True when the bounded read cut some open lanes. */
   truncated: boolean;
+  /** The true number of lanes in each state, from the SQL counts: a state group says "shown of all" when the read cut it. */
+  stateCounts: Record<string, number>;
 };
 
 export async function getWork(projectKey: string = DEFAULT_BOARD): Promise<WorkView> {
   const [board, rulesRead, plainRead] = await Promise.all([getLaneBoard(projectKey), readProjectRules(), readPlainLines()]);
   if (board.status === 'error') {
-    return { board: board.board, status: 'error', error: board.error, cards: [], projects: [], rulesProblem: null, plainLinesProblem: null, total: 0, truncated: false };
+    return { board: board.board, status: 'error', error: board.error, cards: [], projects: [], rulesProblem: null, plainLinesProblem: null, total: 0, truncated: false, stateCounts: {} };
   }
   const cards = buildWorkCards(board.columns, rulesRead.rules, plainRead.lines);
   return {
@@ -47,5 +49,6 @@ export async function getWork(projectKey: string = DEFAULT_BOARD): Promise<WorkV
     plainLinesProblem: plainRead.problem,
     total: board.total,
     truncated: board.truncated,
+    stateCounts: Object.fromEntries(board.columns.map((column) => [column.state, column.count])),
   };
 }
