@@ -249,4 +249,22 @@ describe('the built hooks', () => {
     const started = spawn(dist('session-start-continuity.mjs'), { hook_event_name: 'SessionStart', source: 'startup', session_id: NEW, cwd: root });
     expect(started.stdout).not.toContain('SESSION BREAKPOINT');
   }, 80000);
+
+  // CLI review, PR for seat-clear-breakpoint, major at session-start-continuity.ts:509: a new session with no name and no
+  // previous link must not take the one recent clear of the folder (a folder-alone load).
+  it('D15. the built SessionStart hook loads nothing for a clear when the new session has no name and no previous link', () => {
+    const at = new Date(Date.now() - 20_000).toISOString();
+    spawn(dist('session-end-breakpoint.mjs'), endInput({ cwd: root }));
+    writeIdentity(OLD, { name: 'Agentic OS builder', cwd: root, endedAt: at, endReason: 'clear' });
+    writeIdentity(NEW, { name: null, previous: null, cwd: root });
+    const cleared = spawn(dist('session-start-continuity.mjs'), { hook_event_name: 'SessionStart', source: 'clear', session_id: NEW, cwd: root });
+    expect(cleared.stdout).not.toContain('SESSION BREAKPOINT');
+  }, 80000);
+
+  it('D15. the built SessionStart hook still loads the file by an explicit previous link when the new session has no name', () => {
+    spawn(dist('session-end-breakpoint.mjs'), endInput({ cwd: root }));
+    writeIdentity(NEW, { name: null, previous: OLD, cwd: root });
+    const cleared = spawn(dist('session-start-continuity.mjs'), { hook_event_name: 'SessionStart', source: 'clear', session_id: NEW, cwd: root });
+    expect(cleared.stdout).toContain('SESSION BREAKPOINT');
+  }, 80000);
 });
