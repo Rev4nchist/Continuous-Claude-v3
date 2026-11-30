@@ -166,10 +166,10 @@ test('S2: hooks source runs tsc, the build with a dist check, the payload gate, 
 });
 
 test('S3: rules, skills, agents each run their own gates', async () => {
-  assert.deepEqual(ids(gatesFor(['.claude/rules-ondemand/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe']);
-  assert.deepEqual(ids(gatesFor(['.claude/rules-src/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe']);
-  assert.deepEqual(ids(gatesFor(['.claude/skills/tdd/SKILL.md'], REPO_ROOT)).sort(), ['audit-skills', 'context-budget']);
-  assert.deepEqual(ids(gatesFor(['.claude/agents/kraken.md'], REPO_ROOT)).sort(), ['agent-body', 'agent-model-drift', 'context-budget']);
+  assert.deepEqual(ids(gatesFor(['.claude/rules-ondemand/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe', 'system-map-check']);
+  assert.deepEqual(ids(gatesFor(['.claude/rules-src/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe', 'system-map-check']);
+  assert.deepEqual(ids(gatesFor(['.claude/skills/tdd/SKILL.md'], REPO_ROOT)).sort(), ['audit-skills', 'context-budget', 'system-map-check']);
+  assert.deepEqual(ids(gatesFor(['.claude/agents/kraken.md'], REPO_ROOT)).sort(), ['agent-body', 'agent-model-drift', 'context-budget', 'system-map-check']);
 });
 
 test('S4: scripts/github runs node --test on its test files; the mod runs its validate gate', async () => {
@@ -561,7 +561,7 @@ test('MAP4: a hook registration added with no rebuild of the map makes the gate 
     });
     for (const d of ['.claude/skills']) walk(d, (n) => n === 'SKILL.md');
     for (const d of ['.claude/agents', '.claude/rules-src', '.claude/rules-ondemand']) walk(d, (n) => n.endsWith('.md'));
-    for (const rel of ['.claude/settings.json.template', 'docs/review-engine/map.md', 'docs/architecture/system-visualization/architecture.src.json',
+    for (const rel of ['.mcp.json', '.claude/settings.json.template', 'docs/review-engine/map.md', 'docs/architecture/system-visualization/architecture.src.json',
       'docs/architecture/system-visualization/architecture.json', 'docs/architecture/system-visualization/index.html']) copy(rel);
     const gate = gatesFor(['.claude/settings.json.template'], REPO_ROOT).find((g) => g.id === 'system-map-check');
     assert.ok(gate, 'the gate runs for a hook registration change');
@@ -3148,7 +3148,7 @@ test('FB3: --keep-going on a behind head starts no zizmor advisory and no CLI re
 
 test('FF3: cheap gates come before the costly ones, in every change set', () => {
   const got = ids(gatesFor(['.claude/hooks/src/a.ts', '.claude/rules-src/a.md', '.claude/skills/x/SKILL.md', '.claude/agents/a.md', 'scripts/github/x.mjs']));
-  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup'];
+  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup', 'system-map-check'];
   for (const id of cheap) assert.ok(got.includes(id), id);
   const lastCheap = Math.max(...cheap.map((id) => got.indexOf(id)));
   const firstCostly = Math.min(...got.map((id, i) => (cheap.includes(id) ? Infinity : i)));

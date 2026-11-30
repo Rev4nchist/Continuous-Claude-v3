@@ -391,6 +391,14 @@ export const SURFACES = [
   { id: 'rules-scripts', globs: ['scripts/rules/**'], gates: [nodeTest('rules-tests', 'scripts/rules/test/*.test.mjs')] },
   { id: 'skills-scripts', globs: ['scripts/skills/**'], gates: [nodeTest('skills-tests', 'scripts/skills/*.test.mjs')] },
   { id: 'agents-scripts', globs: ['scripts/agents/**'], gates: [nodeTest('agents-tests', 'scripts/agents/*.test.mjs')] },
+  // CI row G13 checks the system map against the real repo. Every source the generator reads, and the three files it writes, run the same check here:
+  // a hook, skill, agent or rule change with a stale map fails pre-pr, not CI. Never rebuilds the map: the message names the --apply command.
+  {
+    id: 'system-map',
+    globs: ['.claude/settings.json.template', '.claude/skills/*/SKILL.md', '.claude/agents/*.md', '.claude/rules-src/**', '.claude/rules-ondemand/**', 'docs/review-engine/map.md',
+      'docs/architecture/system-visualization/*.json', 'docs/architecture/system-visualization/index.html'],
+    gates: [cheapGate('system-map-check', 'scripts/architecture/build-system-map.mjs', ['--check', '--skip-listed'])],
+  },
   // The workflow is here because semgrep-ccv3.test.mjs (SG2) compares the Semgrep digest in it with the wrapper default.
   { id: 'ratchets-scripts', globs: ['scripts/ratchets/**', '.github/workflows/ccv3-checks.yml'], gates: [nodeTest('ratchets-tests', 'scripts/ratchets/*.test.mjs')] },
   // scripts/lib holds the shared dependency resolver (its tests build real git worktrees under the temp folder), and the headless and
