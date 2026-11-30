@@ -118,7 +118,6 @@ describe('wait-ci: what ends the wait', () => {
 
   it('C4: the time limit gives exit 75, nothing on stdout, one line on stderr', async () => {
     const dir = newCase([seqRow(1, { reasons: ['check "ci" is in_progress/null'] })]);
-    const t0 = Date.now();
     // What only the real process shows: the exit code, the empty stdout and the stderr line. The poll count and the wait time are proved on a
     // fake clock in C4b: a child process on a loaded machine starts late, and a wall-time count of its polls fails then (card wait-ci-c4-timing).
     const r = await run(dir, ['9', '--timeout', '1']);
@@ -143,7 +142,7 @@ describe('wait-ci: what ends the wait', () => {
     assert.deepEqual(polls, [0, 200, 400, 600, 800, 1000], 'a poll at once, one each step, one at the limit');
     assert.deepEqual(sleeps, [200, 200, 200, 200, 200]);
     assert.deepEqual(r, { exit: 75, out: '', err: 'wait-ci: no READY in 1 s (PR 9)' });
-    // A slow read (500 ms of the fake clock) cuts the count but never skips the poll at the limit: the last poll starts at or after the limit.
+    // A slow read: each read takes half a second of the fake clock, so the second poll ends past the limit and the wait stops with exit 75 and no third poll.
     let u = 0;
     const slow = [];
     const r2 = await waitForReady({
