@@ -145,6 +145,28 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_ROOT = path.resolve(HERE, '..', '..');
 const MIN = 60_000;
 
+// Card prepr-review-eval-ci-only. Six review-eval files start git many times (seed.cases.mjs line 72). On Windows they took about 23 min
+// in all, over the 10 min gate limit. The Linux CI job (ccv3-checks.yml) runs the whole folder in about 30 s, so pre-pr leaves these to CI
+// and says so. Every other file gets a limit of its own: --test-timeout cancels one slow file and names it.
+export const REVIEW_EVAL_CI_ONLY = ['fix-chains', 'mine-szz', 'seed-shard-1', 'seed-shard-2', 'seed-shard-3', 'seed-shard-4'].map((n) => `${n}.test.mjs`);
+// 5 min, not 2: node runs the files side by side, and engine-version.test.mjs takes 79 s alone but over 120 s beside the others (run of 2026-11-30).
+export const REVIEW_EVAL_FILE_LIMIT_MS = 5 * MIN;
+const REVIEW_EVAL_DIRS = ['scripts/eval/review-eval', 'scripts/eval/review-eval/rubrics'];
+export const reviewEvalGateArgs = (files, limitMs = REVIEW_EVAL_FILE_LIMIT_MS) => ['--test', `--test-timeout=${limitMs}`, ...files];
+/** The named test files of the gate. A read that fails falls back to the folder globs, which run every file (CI-only files too). */
+export function reviewEvalFiles(root = path.resolve(HERE, '..', '..')) {
+  try {
+    return REVIEW_EVAL_DIRS.flatMap((d) => readdirSync(path.join(root, d)).filter((f) => f.endsWith('.test.mjs') && !REVIEW_EVAL_CI_ONLY.includes(f)).sort().map((f) => `${d}/${f}`));
+  } catch { return null; }
+}
+const reviewEvalGate = () => {
+  const files = reviewEvalFiles();
+  const gate = { id: 'review-eval-tests', cmd: 'node', cwd: '.', timeoutMs: 10 * MIN };
+  return files?.length
+    ? { ...gate, args: reviewEvalGateArgs(files), ciOnly: REVIEW_EVAL_CI_ONLY }
+    : { ...gate, args: reviewEvalGateArgs(REVIEW_EVAL_DIRS.map((d) => `${d}/*.test.mjs`)) };
+};
+
 // ---------- surface table (data: add a row to cover a new surface) ----------
 
 const nodeTest = (id, pattern, timeoutMs = 5 * MIN) => ({ id, cmd: 'node', args: ['--test', pattern], cwd: '.', timeoutMs });
@@ -374,7 +396,7 @@ export const SURFACES = [
   {
     id: 'eval-scripts',
     globs: ['scripts/eval/review-eval/**', ...REVIEWER_SET_FILES, `${REVIEWER_SET_DIR}**`, ...BAND_SET_FILES],
-    gates: [{ id: 'review-eval-tests', cmd: 'node', args: ['--test', 'scripts/eval/review-eval/*.test.mjs', 'scripts/eval/review-eval/rubrics/*.test.mjs'], cwd: '.', timeoutMs: 10 * MIN }],
+    gates: [reviewEvalGate()],
   },
   // lane-context-db.test.ts skips without LANE_TEST_DB_URL. This gate makes a scratch database on local Postgres, runs that one
   // file and FAILs when it is skipped (Postgres down = one ENV line, never a pass). CI job coordination-db runs the same program.
@@ -1105,7 +1127,8 @@ export function runGate(gate, { root, exec, git }) {
  */
 function withAlso(detail, gate, clean) {
   const also = gate.alsoLine ? clean.split(/\r?\n/).map((l) => l.trim()).filter((l) => gate.alsoLine.test(l)) : [];
-  return [detail, ...also].join('; ');
+  const ci = gate.ciOnly?.length ? [`left to CI: ${gate.ciOnly.join(', ')}`] : [];
+  return [detail, ...also, ...ci].join('; ');
 }
 
 // ---------- CodeRabbit CLI review ----------
