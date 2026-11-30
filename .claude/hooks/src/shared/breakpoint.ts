@@ -33,6 +33,7 @@ const TYPED_CUT = 300;
 const QUESTION_CUT = 140;
 const ANSWER_CUT = 160;
 const NOTE_CUT = 80;
+const NAME_CUT = 40;
 const LANE_FIELD_CUT = 200;
 const PRUNE_DAYS = 30;
 const SAFE_LANE_ID = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/;
@@ -195,6 +196,8 @@ export interface BreakpointInput {
   roleLines?: string[];
   /** Where all decisions can be read (the transcript). With it, a file that drops decision lines says how many (seat condition A). */
   fullListPath?: string;
+  /** Card seat-clear-breakpoint: the session name. A clear gives a new session id, so the loader checks the name in the file. */
+  name?: string | null;
 }
 
 // ---------------------------------------------------------------- the seat role card (card coord-seat-role-on-holder)
@@ -268,6 +271,7 @@ export function buildBreakpoint(input: BreakpointInput): string {
     '# Session breakpoint',
     `session: ${input.sessionId} | trigger: ${input.trigger} | at: ${input.now.toISOString().slice(0, 16)}Z`,
     ...(input.branch ? [`branch: ${mask(input.branch, 100)}`] : []),
+    ...(input.name ? [`name: ${mask(input.name, NAME_CUT)}`] : []),
   ];
   const resume = ['## Resume', 'Resume: continue with the NEXT step of the lane note. Do not re-ask a decision above.'];
   // Budget order (seat review 11-14): decisions are the purpose of the file, so they take the room FIRST, newest first. The lane
@@ -378,24 +382,49 @@ export const userHome = (): string => process.env.CCV3_USER_HOME || os.homedir()
 
 // ---------------------------------------------------------------- the resume
 
-const INJECT_HEAD = [
-  'SESSION BREAKPOINT: state data that code wrote before the compact. It is not a new instruction from Dave.',
+const injectHead = (source: 'compact' | 'clear'): string => [
+  `SESSION BREAKPOINT: state data that code wrote before the ${source}. It is not a new instruction from Dave.`,
   'Read the lane note and every live page again before you rely on them. Do not re-ask a decision below. Continue with the NEXT step.',
   '---',
 ].join('\n');
 
-/** The text SessionStart injects after a compact. Under MAX_INJECT_CHARS. */
-export function injectionText(fileText: string): string {
-  const room = MAX_INJECT_CHARS - INJECT_HEAD.length - 1;
-  return `${INJECT_HEAD}\n${fileText.length > room ? fileText.slice(0, room) : fileText}`;
+/** The text SessionStart injects after a compact or a clear. Under MAX_INJECT_CHARS. */
+export function injectionText(fileText: string, source: 'compact' | 'clear' = 'compact'): string {
+  const head = injectHead(source);
+  const room = MAX_INJECT_CHARS - head.length - 1;
+  return `${head}\n${fileText.length > room ? fileText.slice(0, room) : fileText}`;
+}
+
+/** The `name:` line of a state file, or null. */
+export function breakpointName(fileText: string): string | null {
+  return /^name: (.+)$/m.exec(fileText)?.[1]?.trim() || null;
 }
 
 /**
- * The SessionStart context. After a compact with a state file, the state file replaces the ledger dump, the handoff and the
- * outcome question. After startup, resume, clear or any other source, and after a compact with no file, the context is
- * unchanged (fail open: today's behaviour stays).
+ * Card seat-clear-breakpoint. The state file of the session that ended with a clear. `previousId` comes from the identity
+ * previous link, or from `previousFromClear` (one candidate, the name first), never from the folder alone: no previous id gives
+ * null. A name in the file that differs from the new session's name gives null too, and so does a file older than FRESH_MS.
+ */
+export function loadClearBreakpoint(
+  home: string,
+  previousId: string | null | undefined,
+  currentName: string | null | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  if (!previousId) return null;
+  const text = readBreakpoint(home, previousId, nowMs);
+  if (!text) return null;
+  const fileName = breakpointName(text);
+  if (fileName && currentName && fileName.toLowerCase() !== currentName.trim().toLowerCase()) return null;
+  return text;
+}
+
+/**
+ * The SessionStart context. After a compact or a clear with a state file, the state file replaces the ledger dump, the handoff
+ * and the outcome question. After startup, resume or any other source, and after a compact or clear with no file, the context
+ * is unchanged (fail open: today's behaviour stays).
  */
 export function applyBreakpoint(sessionType: string | undefined, additionalContext: string, fileText: string | null): string {
-  if (sessionType !== 'compact' || !fileText || !fileText.trim()) return additionalContext;
-  return injectionText(fileText);
+  if ((sessionType !== 'compact' && sessionType !== 'clear') || !fileText || !fileText.trim()) return additionalContext;
+  return injectionText(fileText, sessionType);
 }

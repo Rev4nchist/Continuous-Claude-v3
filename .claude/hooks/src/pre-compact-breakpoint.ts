@@ -47,11 +47,11 @@ export interface BreakpointDeps {
   branchOf: (cwd: string | undefined) => string | null;
 }
 
-const CALL_TIMEOUT_MS = 4000;
+export const CALL_TIMEOUT_MS = 4000;
 const skipped = (why: string): HookOutput => ({ continue: true, systemMessage: `[PreCompact] breakpoint skipped: ${why}` });
 
 /** The lanes of this session. boardOk is false when the read failed or timed out: the holder is then unknown (seat item 6). */
-async function lanesOf(sessionId: string, cwd: string, deps: BreakpointDeps): Promise<{ lanes: LaneFacts[]; boardOk: boolean }> {
+export async function lanesOf(sessionId: string, cwd: string, deps: BreakpointDeps): Promise<{ lanes: LaneFacts[]; boardOk: boolean }> {
   try {
     const env = { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId };
     const run = await deps.runner(['board', '--json'], { cwd, env, timeoutMs: CALL_TIMEOUT_MS });
@@ -62,11 +62,11 @@ async function lanesOf(sessionId: string, cwd: string, deps: BreakpointDeps): Pr
   }
 }
 
-function readExisting(file: string): string | null {
+export function readExisting(file: string): string | null {
   try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
 }
 
-function writeAtomic(file: string, text: string): void {
+export function writeAtomic(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, text);
