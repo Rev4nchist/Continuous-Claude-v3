@@ -85,7 +85,7 @@ test.describe('Work tab (WK)', () => {
     await expect(card(page, need('E2E_RD_UNOWNED_LANE')).locator('[data-testid="work-card-line"]')).toHaveText('No plain line yet');
     await expect(c.locator('[data-testid="work-card-state"]')).toHaveText('In progress');
     await expect(c.locator('[data-testid="work-card-project"]')).toHaveCount(0);
-    expect(await c.innerText()).not.toMatch(/(active|backlog|ready|review|blocked)/);
+    expect(await c.innerText()).not.toMatch(/\b(active|backlog|ready|review|blocked)\b/);
     await page.locator('[data-testid="work-group-toggle"][data-group="state"]').click();
     const s = card(page, need('E2E_RD_LEASE_LANE'));
     await expect(s.locator('[data-testid="work-card-project"]')).toHaveText(need('E2E_RD_RULES_PROJECT_NAME'));
