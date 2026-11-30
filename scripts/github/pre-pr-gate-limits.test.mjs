@@ -104,15 +104,18 @@ test('GL7: the per-file limit stops a slow file and names it', () => {
 //   HG6 the CI step changes (the premise: CI runs one plain run).
 const HOOKS_TESTS_DIR = path.join(ROOT, '.claude/hooks/src/__tests__');
 const hooksTestFiles = () => readdirSync(HOOKS_TESTS_DIR).filter((f) => f.endsWith('.test.ts')).map((f) => `src/__tests__/${f}`).sort();
-const excludedBy = (args) => args.flatMap((a, i) => (args[i - 1] === '--exclude' ? [a] : []));
+// The second pass names each file as src/__tests__/<name>.test (no '.ts': gate-coverage.mjs reads a '*.test.ts' word as a tracked repo path); the exclude flags are globs '**/<name>'.
+const serialNames = () => (PrePr.HOOKS_SERIAL_FILES ?? []).slice().sort();
+const excludedNames = (args) => args.flatMap((a, i) => (args[i - 1] === '--exclude' ? [a.replace(/^\*\*\//, '')] : [])).sort();
+const filterFiles = (args) => args.filter((a) => a.startsWith('src/__tests__/')).map((a) => `${a}.ts`);
 const sharedArgs = (args) => args.filter((a) => a.startsWith('--retry=') || a.startsWith('--testTimeout=') || a.startsWith('--reporter=') || a === '--includeTaskLocation');
 const vitestMjs = () => path.join(path.dirname(createRequire(path.join(ROOT, '.claude/hooks/package.json')).resolve('vitest/package.json')), 'vitest.mjs');
 
 test('HG1: the main hooks-vitest pass excludes the eleven serial files and keeps its retry, time limit and reporters', () => {
   const g = gateById('hooks-vitest');
-  const names = (PrePr.HOOKS_SERIAL_FILES ?? []).map((n) => `src/__tests__/${n}`).sort();
+  const names = serialNames();
   assert.equal(names.length, 11, `HOOKS_SERIAL_FILES lists ${names.length} files`);
-  assert.deepEqual(excludedBy(g.args).sort(), names, `exclude flags in: ${g.args.join(' ')}`);
+  assert.deepEqual(excludedNames(g.args), names, `exclude flags in: ${g.args.join(' ')}`);
   for (const a of ['--retry=2', '--testTimeout=30000', '--includeTaskLocation']) assert.ok(g.args.includes(a), `${a} is gone: ${g.args.join(' ')}`);
   assert.ok(g.args.includes('--reporter=./test-support/flake-ledger-reporter.mjs'), 'the flake ledger reporter is gone');
   assert.ok(!g.args.includes('--no-file-parallelism'), 'the main pass stays parallel');
@@ -138,8 +141,9 @@ test('HG3: every listed file exists (a rename must not leave a dead name that vi
 
 test('HG4: the two passes together run every hooks test file exactly once', () => {
   const all = hooksTestFiles();
-  const main = new Set(all.filter((f) => !excludedBy(gateById('hooks-vitest').args).includes(f)));
-  const git = (gateById('hooks-vitest-git')?.args ?? []).filter((a) => a.endsWith('.test.ts'));
+  const out = excludedNames(gateById('hooks-vitest').args);
+  const main = new Set(all.filter((f) => !out.includes(path.posix.basename(f))));
+  const git = filterFiles(gateById('hooks-vitest-git')?.args ?? []);
   assert.ok(git.length > 0, 'the second pass names no file');
   assert.equal(git.filter((f) => main.has(f)).length, 0, 'a file runs in both passes');
   assert.deepEqual([...main, ...git].sort(), all);
@@ -155,7 +159,7 @@ test('HG5: vitest selects what the flags claim (a real "vitest list"): the main 
   const all = hooksTestFiles();
   const mainFiles = list(gateById('hooks-vitest').args.slice(2));
   const gitFiles = list((gateById('hooks-vitest-git')?.args ?? ['x']).slice(2));
-  const listed = (PrePr.HOOKS_SERIAL_FILES ?? []).map((n) => `src/__tests__/${n}`).sort();
+  const listed = serialNames().map((n) => `src/__tests__/${n}`);
   assert.deepEqual(gitFiles, listed, 'the second pass must run exactly the listed files');
   assert.deepEqual(mainFiles, all.filter((f) => !listed.includes(f)));
 });
