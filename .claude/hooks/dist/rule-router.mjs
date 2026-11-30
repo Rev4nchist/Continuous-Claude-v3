@@ -959,6 +959,7 @@ function blockedDir(input) {
   return join3(process.env.CLAUDE_RULE_ROUTER_STATE_DIR || tmpdir(), `rule-router-blocked-${key}`);
 }
 var POINTER_FLOOR_BYTES = 2e3;
+var INJECT_CAP_BYTES = 9e3;
 function ledgerDir(input) {
   if (!input.session_id) return null;
   return join3(process.env.CLAUDE_RULE_ROUTER_STATE_DIR || tmpdir(), `rule-router-shown-${input.session_id.replace(/[^A-Za-z0-9_-]/g, "_")}`);
@@ -1049,9 +1050,12 @@ function decide(matched, seen, dir, pointers = /* @__PURE__ */ new Set()) {
 ${body}`
     };
   }
-  return { kind: "inject", ids, text: `[rule-router] On-demand rule for this call (${ids.join(", ")}):
+  const header = `[rule-router] On-demand rule for this call (${ids.join(", ")}):
 
-${body}` };
+`;
+  if (fresh.length < 2 || Buffer.byteLength(header + body) <= INJECT_CAP_BYTES) return { kind: "inject", ids, text: header + body };
+  const capped = [...lines, ruleText(fresh[0], dir), ...fresh.slice(1).map((r) => pointerLine(r, dir))].join("\n\n") + falseFireFooter(ids);
+  return { kind: "inject", ids, text: header + capped };
 }
 function triggerWords(input, fired) {
   const tool = input.tool_name || "";
@@ -1239,6 +1243,7 @@ if ((process.argv[1] || "").includes("rule-router")) {
   main();
 }
 export {
+  INJECT_CAP_BYTES,
   POINTER_FLOOR_BYTES,
   commandSegments,
   decide,
