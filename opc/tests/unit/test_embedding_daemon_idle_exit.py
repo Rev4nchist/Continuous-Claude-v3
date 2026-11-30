@@ -36,7 +36,7 @@ class _StopLoop(BaseException):
 
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
-    """Temp discovery file, clean drain and exit state, no server, no idle stamp; restore afterwards."""
+    """Temp discovery file, clean drain and exit state, no server, no idle stamp."""
     monkeypatch.setattr(ed, "DAEMON_INFO_PATH", tmp_path / "ccv3-embedding.json")
     events = [
         e
@@ -56,7 +56,8 @@ def _isolate(tmp_path, monkeypatch):
 
 def _patch_daemon_sleep(monkeypatch, sleep) -> None:
     """Give the daemon module its own time namespace: the patched sleep reaches no other module."""
-    fake = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("__")})
+    names = [k for k in dir(time) if not k.startswith("__")]
+    fake = types.SimpleNamespace(**{k: getattr(time, k) for k in names})
     fake.sleep = sleep
     monkeypatch.setattr(ed, "time", fake)
 
@@ -117,9 +118,10 @@ def test_an_admitted_request_restarts_the_idle_clock_and_a_ping_does_not(monkeyp
         ed._end_request()
 
 
-def test_the_idle_clock_restarts_when_a_request_ends_so_a_long_request_is_not_idle_time(monkeypatch):
+def test_a_long_request_is_not_idle_time_the_clock_restarts_when_it_ends(monkeypatch):
     assert ed._admit_request() is True
-    monkeypatch.setattr(ed, "_LAST_REQUEST_MONO", time.monotonic() - 7200)  # the request ran two hours
+    # The request ran two hours.
+    monkeypatch.setattr(ed, "_LAST_REQUEST_MONO", time.monotonic() - 7200)
     ed._end_request()
     assert ed._idle_seconds() < 5
 

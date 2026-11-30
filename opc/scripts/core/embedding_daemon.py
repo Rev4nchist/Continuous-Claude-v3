@@ -332,21 +332,26 @@ _DRAINING = threading.Event()
 _INFLIGHT = 0
 _INFLIGHT_COND = threading.Condition()
 _INFLIGHT_UNDERFLOW_LOGGED = False
+# Monotonic time of the last admitted request, its end, or the daemon start. The idle exit reads it.
+# A ping is not a request: it never reaches _admit_request, so sessions that only ping keep no idle
+# clock alive. None until the daemon starts.
+_LAST_REQUEST_MONO: float | None = None
 
 
 def _admit_request() -> bool:
     """Count one request in, unless the daemon drains. True when admitted (then _end_request)."""
-    global _INFLIGHT
+    global _INFLIGHT, _LAST_REQUEST_MONO
     with _INFLIGHT_COND:
         if _DRAINING.is_set():
             return False
         _INFLIGHT += 1
+        _LAST_REQUEST_MONO = time.monotonic()
         return True
 
 
 def _end_request() -> None:
     """Count one admitted request out. An end without an admit is a bug: it is logged once."""
-    global _INFLIGHT, _INFLIGHT_UNDERFLOW_LOGGED
+    global _INFLIGHT, _INFLIGHT_UNDERFLOW_LOGGED, _LAST_REQUEST_MONO
     with _INFLIGHT_COND:
         if _INFLIGHT <= 0:
             if not _INFLIGHT_UNDERFLOW_LOGGED:
@@ -355,6 +360,7 @@ def _end_request() -> None:
             _INFLIGHT = 0
         else:
             _INFLIGHT -= 1
+        _LAST_REQUEST_MONO = time.monotonic()  # a long request is work, not idle time
         _INFLIGHT_COND.notify_all()
 
 
@@ -734,18 +740,99 @@ def _ceiling_tick(
         return False
 
 
+# Idle exit (card embedding-daemon-idle-exit). The daemon holds about 1.3 GB working set and about
+# 3.3 GB committed memory for days, while every pre-pr start needs 5 GB free. After
+# IDLE_EXIT_DEFAULT_MIN minutes with no embed, embed_batch or recall (a ping does not count) and no request in work, it
+# drains and exits like the ceiling exit. The next client starts it again (ensureDaemonRunning).
+# CCV3_EMBED_IDLE_MINUTES sets the minutes; 0 turns the idle exit off. A bad value uses the default.
+IDLE_EXIT_ENV = "CCV3_EMBED_IDLE_MINUTES"
+IDLE_EXIT_DEFAULT_MIN = 60
+
+
+def _idle_limit_min(env: Any = None) -> int:
+    """The idle limit in minutes from IDLE_EXIT_ENV, else the default. 0 is off. Logs a bad value."""
+    raw = (os.environ if env is None else env).get(IDLE_EXIT_ENV)
+    if raw is None or str(raw).strip() == "":
+        return IDLE_EXIT_DEFAULT_MIN
+    text = str(raw).strip()
+    if text.isascii() and text.isdigit():
+        return int(text)
+    _log(
+        f"{IDLE_EXIT_ENV} is not a whole number of minutes (0 turns it off); "
+        f"using {IDLE_EXIT_DEFAULT_MIN}"
+    )
+    return IDLE_EXIT_DEFAULT_MIN
+
+
+def _idle_seconds() -> float | None:
+    """Seconds since the last request, its end, or the daemon start. None before the start."""
+    last = _LAST_REQUEST_MONO
+    return None if last is None else max(0.0, time.monotonic() - last)
+
+
+def _begin_idle_exit(
+    idle_s: float, limit_min: int, *, shutdown: Any = None, drain_s: float = CEILING_DRAIN_S
+) -> bool:
+    """Drain and stop the daemon once, as the ceiling exit does (the same once-guard).
+
+    The log line holds minutes only: no request text, no database address.
+    Returns True when this call started the exit, False when an exit was already started.
+    """
+    with _CEILING_EXIT_LOCK:
+        if _CEILING_EXIT_STARTED.is_set():
+            return False
+        _CEILING_EXIT_STARTED.set()
+    stop = shutdown if shutdown is not None else (_SERVER.shutdown if _SERVER is not None else None)
+    try:
+        _log(
+            f"idle exit: no request for {int(idle_s // 60)} minutes (limit {int(limit_min)}); "
+            "draining, then exiting"
+        )
+        _DRAINING.set()  # before the file goes: a client that still pings sees "not ready"
+        _delete_own_daemon_info()
+    finally:
+        _drain_then_stop(stop, drain_s)
+    return True
+
+
+def _idle_tick(
+    *,
+    idle_s: float | None,
+    limit_min: int,
+    inflight: int | None = None,
+    begin_exit: Any = None,
+) -> bool:
+    """One idle check. Never raises. Returns True when the exit was started by this tick."""
+    try:
+        if limit_min <= 0 or idle_s is None:
+            return False
+        if inflight is None:
+            with _INFLIGHT_COND:
+                inflight = _INFLIGHT
+        if inflight > 0 or idle_s < limit_min * 60:
+            return False
+        return bool((begin_exit or _begin_idle_exit)(idle_s, limit_min))
+    except Exception:  # noqa: BLE001 — a watchdog must never crash the daemon
+        return False
+
+
 def _recall_watchdog(interval_s: float = 60.0) -> None:
-    """Every ``interval_s``: re-check + heal the recall runtime, and check the commit ceiling."""
+    """Every ``interval_s``: heal the recall runtime, check the commit ceiling and the idle time."""
     was_ready = True
     # Read once: a bad value logs one line, not one per tick. Raised above the warmup baseline
     # (no restart loop).
     ceiling = _effective_ceiling_mb(_commit_ceiling_mb(), _BASELINE_MB)
+    idle_limit = _idle_limit_min()
     while True:
         time.sleep(interval_s)
         was_ready = _recall_watchdog_tick(was_ready)
         if _SERVER is not None:
             uptime = None if _STARTED_MONO is None else time.monotonic() - _STARTED_MONO
             _ceiling_tick(ceiling_mb=ceiling, uptime_s=uptime)
+            try:
+                _idle_tick(limit_min=idle_limit, idle_s=_idle_seconds())
+            except Exception:  # noqa: BLE001 — the idle check must not stop the next ceiling check
+                pass
 
 
 def _start_recall_watchdog() -> None:
@@ -1231,12 +1318,13 @@ def _run_daemon(port: int) -> int:
         flush=True,
     )
     # The ceiling baseline (no restart loop): this daemon's own size after warmup, in memory only.
-    global _BASELINE_MB, _STARTED_MONO
+    global _BASELINE_MB, _STARTED_MONO, _LAST_REQUEST_MONO
     try:
         _BASELINE_MB = _private_commit_mb()
     except Exception:  # noqa: BLE001 — no baseline: the configured ceiling applies as it is
         _BASELINE_MB = None
     _STARTED_MONO = time.monotonic()
+    _LAST_REQUEST_MONO = _STARTED_MONO  # the idle clock starts with the daemon
 
     # ST-05: stand up the resident recall runtime AFTER the model warmup
     # (background asyncio loop + asyncpg pool). Best-effort + additive — a
