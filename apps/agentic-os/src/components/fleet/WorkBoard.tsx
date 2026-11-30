@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { cn } from '@/lib/utils';
 import { detailState } from '@/lib/work-detail';
-import { groupByProject, groupByState, type WorkCard } from '@/lib/work-view';
+import { groupByProject, groupByState, groupCountWords, type WorkCard } from '@/lib/work-view';
 import type { WorkView } from '@/server/queries/work';
 import type { WorkCardDetail } from '@/server/queries/work-card';
 
@@ -72,7 +72,7 @@ function Card({ card, group, onOpen }: { card: WorkCard; group: GroupId; onOpen:
   );
 }
 
-function Group({ name, count, attrs, cards, group, onOpen }: { name: string; count: number; attrs: Record<string, string>; cards: WorkCard[]; group: GroupId; onOpen: (id: string) => void }) {
+function Group({ name, count, attrs, cards, group, onOpen }: { name: string; count: string; attrs: Record<string, string>; cards: WorkCard[]; group: GroupId; onOpen: (id: string) => void }) {
   return (
     <section data-testid="work-group" {...attrs} className="space-y-2">
       <h2 className="flex items-baseline gap-2 text-xs font-medium tracking-tight">
@@ -135,7 +135,7 @@ export function WorkBoard({
       )}
       {work.status === 'ok' && work.truncated && (
         <p data-testid="work-cut" role="status" className="text-xs text-warn">
-          Some open lanes are not shown: the read stops at 500 open lanes. The counts are the true counts.
+          Some open lanes are not shown: the read stops at 500 open lanes. The total above is the true count. A state group that was cut says how many it shows of all; a project group counts only the cards shown.
         </p>
       )}
       {work.status === 'error' ? (
@@ -146,10 +146,10 @@ export function WorkBoard({
         <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))]">
           {group === 'project'
             ? groupByProject(work.cards, { projects: work.projects }).map((g) => (
-                <Group key={g.key ?? 'none'} name={g.name} count={g.cards.length} attrs={{ 'data-project': g.key ?? '' }} cards={g.cards} group={group} onOpen={onOpen} />
+                <Group key={g.key ?? 'none'} name={g.name} count={String(g.cards.length)} attrs={{ 'data-project': g.key ?? '' }} cards={g.cards} group={group} onOpen={onOpen} />
               ))
-            : groupByState(work.cards).map((g) => (
-                <Group key={g.state} name={g.words} count={g.cards.length} attrs={{ 'data-state': g.state }} cards={g.cards} group={group} onOpen={onOpen} />
+            : groupByState(work.cards, work.stateCounts).map((g) => (
+                <Group key={g.state} name={g.words} count={groupCountWords(g.cards.length, g.total)} attrs={{ 'data-state': g.state }} cards={g.cards} group={group} onOpen={onOpen} />
               ))}
         </div>
       )}

@@ -127,9 +127,24 @@ export interface StateGroup {
   state: (typeof WORK_STATES)[number];
   words: string;
   cards: WorkCard[];
+  /** The true number of lanes in this state (from the SQL count). More than `cards.length` when the read cut the column. */
+  total: number;
 }
 
-/** The six state columns in a fixed order, empty ones kept. A card whose state is not one of the six is not shown here. */
-export function groupByState(cards: WorkCard[]): StateGroup[] {
-  return WORK_STATES.map((state) => ({ state, words: stateWords(state), cards: cards.filter((card) => card.state === state) }));
+/**
+ * The six state columns in a fixed order, empty ones kept. A card whose state is not one of the six is not shown here.
+ * `trueCounts` are the SQL counts per state: a column the read cut (the newest ten done lanes, open lanes past 500) keeps its true total.
+ * Without a true count the total is the number of cards shown.
+ */
+export function groupByState(cards: WorkCard[], trueCounts?: Readonly<Record<string, number>>): StateGroup[] {
+  return WORK_STATES.map((state) => {
+    const mine = cards.filter((card) => card.state === state);
+    const known = trueCounts !== undefined && Object.hasOwn(trueCounts, state) ? trueCounts[state] : undefined;
+    return { state, words: stateWords(state), cards: mine, total: typeof known === 'number' && known >= mine.length ? known : mine.length };
+  });
+}
+
+/** The group count: the plain number, or "shown of all" when the read cut the group. */
+export function groupCountWords(shown: number, total: number): string {
+  return total > shown ? `${shown} of ${total}` : String(shown);
 }
