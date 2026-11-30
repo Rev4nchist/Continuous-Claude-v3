@@ -329,6 +329,16 @@ test('R6: a run with no flag claims no tap and writes a row with no capOverride'
   assert.equal(Object.hasOwn(rowsOf(f.ledgerPath).at(-1), 'capOverride'), false);
 });
 
+test('R8: the live review-router.config.json sets no daily CLI cap, so pre-pr starts the CLI at 3.00 USD of spend today (breaks if the key coderabbit.cli_daily_cap_usd returns; card cli-cap-remove, Dave 2026-11-30)', async () => {
+  const live = JSON.parse(readFileSync(path.join(REPO, 'review-router.config.json'), 'utf8'));
+  assert.equal(cliCapOf(live), null, 'no cap in the live config');
+  const f = fixture({ runs: 0, ledgerCost: 3 });
+  const r = await runCodeRabbit(opts(f, { cliCapUsd: cliCapOf(live) }));
+  assert.equal(r.status, 'PASS', JSON.stringify(r));
+  assert.notEqual(r.skipReason, 'cli-cap');
+  assert.equal(f.calls.length, 1, 'the CLI ran once');
+});
+
 test('R7: pre-pr.mjs run from the shell refuses a bad flag value, and a flag with no tap, with exit 1 and no run', () => {
   const store = path.join(mkdtempSync(path.join(os.tmpdir(), 'capov-cli-')), 'decisions.json');
   const env = { ...process.env, [DECISIONS_ENV]: store, RUN_LOCK_DIR: mkdtempSync(path.join(os.tmpdir(), 'capov-lock-')) };

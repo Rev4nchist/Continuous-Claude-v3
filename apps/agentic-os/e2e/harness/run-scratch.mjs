@@ -89,7 +89,12 @@ const LANE = {
   lease: 'rd-lease-lane', waits: 'rd-waits-lane', start: 'rd-start-lane', parked: 'rd-parked-note-lane', reprogram: 're-program',
   reviewWaits: 'rd-review-waits-lane', doneLease: 'rd-done-lease-lane', park: 'rd-park-lane', leaseEnd: 'rd-leaseend-lane',
   unowned: 'rd-unowned-lane', remindFuture: 'rd-remind-future', remindAcked: 'rd-remind-acked', remindPast: 'rd-remind-past',
+  // A lane id of 64 characters, the longest the card detail accepts (work-card.ts LANE_ID): the Work tab must open its card (PR 803 minor).
+  longId: `rd-long-id-${'x'.repeat(53)}`,
 };
+/** Eleven more done lanes: with rd-done-lease-lane that is twelve, and the Board read shows the newest ten (DONE_SHOWN). */
+const DONE_EXTRA = 11;
+const DONE_TOTAL = DONE_EXTRA + 1;
 /** [id, state, owner?, leaseMinutesFromNow, noteText, updatedMinutesAgo, dueMinutesFromNow, remindState] */
 const ROWS = [
   [LANE.lease, 'active', true, -20, `GOAL: x ${NOTE_CANARY}`, 30, null, null],
@@ -105,6 +110,8 @@ const ROWS = [
   [LANE.remindFuture, 'ready', false, null, 'GOAL: x', 1, 24 * 60, 'scheduled'],
   [LANE.remindAcked, 'ready', false, null, 'GOAL: x', 1, 24 * 60, 'acked'],
   [LANE.remindPast, 'ready', false, null, 'GOAL: x', 1, -60, 'scheduled'],
+  [LANE.longId, 'ready', false, null, 'GOAL: x', 1, null, null],
+  ...Array.from({ length: DONE_EXTRA }, (_, i) => [`rd-done-${String(i).padStart(2, '0')}`, 'done', false, null, 'GOAL: x', 60 + i, null, null]),
   ...Array.from({ length: 22 }, (_, i) => [`rd-rem-${String(i).padStart(2, '0')}`, 'ready', false, null, 'GOAL: x', 1, 26 * 60 + i, 'scheduled']),
 ];
 
@@ -324,6 +331,7 @@ async function main() {
       E2E_RD_LEASE_LANE: LANE.lease, E2E_RD_WAITS_LANE: LANE.waits, E2E_RD_START_LANE: LANE.start,
       E2E_RD_PARK_LANE: LANE.park, E2E_RD_LEASEEND_LANE: LANE.leaseEnd, E2E_RD_UNOWNED_LANE: LANE.unowned,
       E2E_RD_REMIND_FUTURE: LANE.remindFuture, E2E_RD_REMIND_ACKED: LANE.remindAcked, E2E_RD_REMIND_PAST: LANE.remindPast,
+      E2E_RD_LONG_ID_LANE: LANE.longId, E2E_RD_DONE_TOTAL: String(DONE_TOTAL), E2E_RD_DONE_SHOWN: '10',
       // card 2b: the folder the app reads the breakpoint file from, and the facts the seat-compacts spec expects
       AGENTIC_OS_BREAKPOINT_DIR: files.breakpointDir, E2E_RD_COMPACT_COUNT: String(compacts.count), E2E_RD_COMPACT_LAST_MS: String(compacts.lastMs),
       E2E_RD_BREAKPOINT_AT_MS: String(files.breakpointAtMs),

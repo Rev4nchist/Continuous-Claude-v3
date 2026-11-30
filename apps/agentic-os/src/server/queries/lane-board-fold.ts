@@ -48,7 +48,8 @@ export type LaneRow = {
 /** The done column shows its newest lanes only, by design. */
 export const DONE_SHOWN = 10;
 
-const CLIP = { id: 60, title: 120, branch: 80, track: 40, ownerShortId: 12 };
+// id: 64, the longest lane id the card detail accepts (work-card.ts LANE_ID): a shorter clip leaves a long id that no detail request can name.
+const CLIP = { id: 64, title: 120, branch: 80, track: 40, ownerShortId: 12 };
 const OWNER_STATES: readonly string[] = ['live', 'quiet', 'ended', 'unknown'];
 
 function toLane(row: LaneRow): BoardLane {
