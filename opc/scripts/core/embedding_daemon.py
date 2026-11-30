@@ -742,15 +742,15 @@ def _ceiling_tick(
 
 # Idle exit (card embedding-daemon-idle-exit). The daemon holds about 1.3 GB working set and about
 # 3.3 GB committed memory for days, while every pre-pr start needs 5 GB free. After
-# IDLE_EXIT_DEFAULT_MIN minutes with no embed, embed_batch or recall (a ping does not count) and no request in work, it
-# drains and exits like the ceiling exit. The next client starts it again (ensureDaemonRunning).
+# IDLE_EXIT_DEFAULT_MIN minutes with no embed, embed_batch or recall (a ping does not count) and
+# no request in work, it drains and exits like the ceiling exit. The next client starts it again (ensureDaemonRunning).
 # CCV3_EMBED_IDLE_MINUTES sets the minutes; 0 turns the idle exit off. A bad value uses the default.
 IDLE_EXIT_ENV = "CCV3_EMBED_IDLE_MINUTES"
 IDLE_EXIT_DEFAULT_MIN = 60
 
 
 def _idle_limit_min(env: Any = None) -> int:
-    """The idle limit in minutes from IDLE_EXIT_ENV, else the default. 0 is off. Logs a bad value."""
+    """The idle limit in minutes from IDLE_EXIT_ENV, else the default (0 is off). Logs a bad value."""
     raw = (os.environ if env is None else env).get(IDLE_EXIT_ENV)
     if raw is None or str(raw).strip() == "":
         return IDLE_EXIT_DEFAULT_MIN
