@@ -228,7 +228,7 @@ import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { isAbsolute, join, posix, resolve } from 'path';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
-import { CCV3_REPO, commandRepo, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCalls } from './shared/checkpoint-shapes.js';
+import { CCV3_REPO, commandRepo, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
@@ -2266,7 +2266,8 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
   // expansion, the GraphQL mutation, an unpaired quote); `--undo` in the same segment is excused there, so back-to-draft needs no tap.
   // No hand parser grows here: the PR number is the first number after the words, else null (denied: no-pr). The folder is each cd prefix, as a create.
   // Fix round 3 (finding 2): readyCalls also counts a gh call with flags before pr (gh -R x pr ready 7), which isReadyShape (shared with pre-pr-gate) does not read.
-  const calls = readyCalls(raw);
+  // Gap 3 (ready-guard-followups): the raw payload text is read as it stands and as each shell joins its continued lines (a backslash-newline can split the call).
+  const calls = readyCallsAcrossShells(raw);
   if (isReadyShape(raw) || calls.open > 0) {
     const view = views[0];
     const masked = maskQuoted(view, 'Bash');
@@ -2594,9 +2595,21 @@ const gitIn = (deps: Deps, dir: string): GitRun => (args) => deps.git(dir, args)
 interface CmdRepo { named: string | null; repo: string | null; foreign: boolean; nonLiteral: boolean }
 function cmdRepoOf(s: Shape, named: string | null, env: NodeJS.ProcessEnv): CmdRepo {
   const text = s.ftext ?? s.text ?? '';
-  const prior = s.prior ?? NO_PRIOR;
-  const repo = commandRepo(text, s.fmtext ?? s.mtext ?? text, env, prior.repos);
+  const mtext = s.fmtext ?? s.mtext ?? text;
+  // A ready shape carries the whole text, so its repo is read from EVERY command segment and every GH_REPO of the text (ready-guard-followups, gap 5): a call for
+  // another repo can then never use this folder's tap. Fail closed: any segment that names another repo, or two repos, never equals the key repo.
+  const prior = s.kind === 'ready' ? mergePrior(s.prior ?? NO_PRIOR, priorGhRepo(text, mtext)) : (s.prior ?? NO_PRIOR);
+  const repo = s.kind === 'ready' ? readyRepoOf(text, mtext, env, prior.repos) : commandRepo(text, mtext, env, prior.repos);
   return { named, repo, foreign: repo !== null && repo !== CCV3_REPO, nonLiteral: hasNonLiteralRepo(text) || CLUSTER_VAR_REPO.test(text) || prior.nonLiteral };
+}
+const mergePrior = (a: { repos: string[]; nonLiteral: boolean }, b: { repos: string[]; nonLiteral: boolean }): { repos: string[]; nonLiteral: boolean } =>
+  ({ repos: [...new Set([...a.repos, ...b.repos])], nonLiteral: a.nonLiteral || b.nonLiteral });
+/** commandRepo of each command segment (cut at ; & | and line ends, as commandRepo cuts), the repos united: one repo, or every slug sorted and joined by a space. */
+function readyRepoOf(text: string, mtext: string, env: NodeJS.ProcessEnv, prior: readonly string[]): string | null {
+  const starts = [0, ...[...mtext.replace(/>&|&>/g, '  ').matchAll(/[;&|\r\n]+/g)].map((m) => m.index + m[0].length)];
+  const slugs = new Set<string>();
+  for (const at of starts) for (const slug of (commandRepo(text.slice(at), mtext.slice(at), env, prior) ?? '').split(' ')) if (slug !== '') slugs.add(slug);
+  return slugs.size === 0 ? null : [...slugs].sort().join(' ');
 }
 /**
  * Seat review 1, item 1: a variable after -R at the end of a short-flag cluster (-dR $R, -fR=%R%). hasNonLiteralRepo (checkpoint-shapes.ts,
