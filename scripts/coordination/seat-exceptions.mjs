@@ -31,7 +31,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 // The thresholds of the old stall watch (.claudedocs/re-execution/stall-watch.mjs, apps/agentic-os/src/lib/stalls.ts). Named here, copied nowhere else.
 export const STALL_MIN = { readyNoPrecheck: 5, startNoEnd: 25, waitsOnSeat: 10, tapOpen: 5, seatWord: 10, noteAge: 3 };
-export const MIN_FREE_GB = 5;
+export const MIN_FREE_GB = 3; // the V7.3 floor of run-lock.mjs (card run-lock-heavy-4, 2026-12-01; was 5)
 const FAIL_WINDOW = 6 * HOUR; // a FAIL row older than this is history
 const RUN_WINDOW = 3 * HOUR; // a START older than this with no END is a dead run, not a live one
 const AUDIT_WINDOW = 24 * HOUR;
