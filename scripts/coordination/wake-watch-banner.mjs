@@ -95,7 +95,7 @@ export async function measureBanner({ db, url, repo, registry, tmp, board, seat,
  * shown   the DM lines of the page ("(direct to you)"); waiting  the unread events the page says it left for later prompts, DMs first: "(N more unread, M direct to you ...)".
  * peers   "+N more" is the peers line that the cap of listed peers adds. scope  the smallest scope text printed for a peer: 0 when the header collapses to one line (the seat's form).
  */
-function readText(name, seeded, text, status) {
+export function readText(name, seeded, text, status) {
   const bytes = Buffer.byteLength(text);
   const cutLine = text.split('\n').find((l) => l.startsWith('CUT, NOT READ:')) ?? '';
   const cut = cutLine ? cutLine.replace('CUT, NOT READ:', '').trim() : '-';

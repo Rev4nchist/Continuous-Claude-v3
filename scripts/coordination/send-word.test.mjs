@@ -960,3 +960,47 @@ describe('W32 and W33 the 10-minute no-ack rule behind words.laneDmOnlyWhenWatch
     assert.deepEqual(callsOf(c), [], 'no say call');
   });
 });
+
+// Fix round 1 (CodeRabbit CLI run 1 on e79f64e1). Each row names the source change that turns it red.
+//   W35  a record that send-word appends while --due-acks works survives                 -> --due-acks writes back only what it read, so the new record is lost
+//   W36  a receiver whose no-ack record could not be written stays in the SendMessage fallback -> the failed record still counts as lane DM only
+describe('W35 and W36 the no-ack file under two writers and a failed write', () => {
+  const T0 = Date.parse(T_CST);
+  it('W35: a record appended between the read and the write-back is kept', async () => {
+    const c = newCase('x', { clock: [new Date(T0 + 12 * 60_000).toISOString()] });
+    const hb = path.join(c.dir, 'wake-watch');
+    fs.mkdirSync(hb, { recursive: true });
+    const file = path.join(hb, 'dm-only-pending.jsonl');
+    const old = { sid8: 'bbbbbbbb', name: 'Beta', sentAtMs: T0, lane: 'x' };
+    const young = { sid8: 'cccccccc', name: 'Young', sentAtMs: T0 + 8 * 60_000, lane: 'x' };
+    const fresh = { sid8: 'dddddddd', name: 'Fresh', sentAtMs: T0 + 12 * 60_000, lane: 'x' };
+    fs.writeFileSync(file, `${JSON.stringify(old)}\n${JSON.stringify(young)}\n`);
+    const { dueAcks } = await import(pathToFileURL(SEND).href);
+    const env = { SEND_WORD_ALLOW_ENV: '1', SEND_WORD_NOW_SEQ: c.seq, SEND_WORD_HEARTBEAT_DIR: hb };
+    let hookRan = false;
+    const out = [];
+    const code = dueAcks(env, { out: (s) => out.push(s), err: () => {} }, { afterRead: () => { hookRan = true; fs.appendFileSync(file, `${JSON.stringify(fresh)}\n`); } });
+    assert.equal(hookRan, true, 'the seam between the read and the write-back ran');
+    assert.equal(code, 4);
+    assert.equal(out.length, 1);
+    const left = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).name).sort();
+    assert.deepEqual(left, ['Fresh', 'Young'], 'the young record and the one appended during the check both stay');
+  });
+
+  it('W36: a receiver whose pending record cannot be written is named for SendMessage, and the text block is printed', async () => {
+    const c = newCase('Word at TIME.\n');
+    const { realPidStart } = await import(pathToFileURL(path.join(HERE, 'run-lock.mjs')).href);
+    const { writeHeartbeat } = await import(pathToFileURL(path.join(HERE, 'lib', 'heartbeat.mjs')).href);
+    const hb = path.join(c.dir, 'wake-watch');
+    writeHeartbeat({ sid: SID_B1, pid: process.pid, pidStart: realPidStart(process.pid), now: Date.now() }, { dir: hb });
+    fs.mkdirSync(path.join(hb, 'dm-only-pending.jsonl')); // a folder where the file should be: the append fails
+    const flags = path.join(c.dir, 'seat-flags.json');
+    fs.writeFileSync(flags, JSON.stringify({ words: { laneDmOnlyWhenWatched: true } }));
+    const board = boardFile(c, [withId(lane('l-2', 'Beta'), SID_B1), lane('l-5', 'Sender')]);
+    const r = run(c, ['--file', c.file, '--to', 'Beta', '--lane', 'x'], { FAKE_BOARD: board, SEND_WORD_HEARTBEAT_DIR: hb, SEND_WORD_FLAGS: flags });
+    assert.match(r.err, /NOT written/);
+    assert.ok(r.out.startsWith(`${MARKER}\n`), 'the SendMessage block is printed');
+    assert.match(r.err, /SendMessage: Beta/);
+    assert.doesNotMatch(r.err, /no SendMessage needed/);
+  });
+});

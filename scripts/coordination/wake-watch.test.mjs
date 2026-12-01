@@ -291,6 +291,66 @@ describe('WW11 the probe refuses a database that is not a scratch one', () => {
   });
 });
 
+// Fix round 1 (CodeRabbit CLI run 1 on e79f64e1). Each row names the source change that turns it red.
+//   WW12 a mark that cannot be written still prints the event line     -> runWatch lets the writeMark error escape and the line is lost
+//   WW13 the heartbeat, the mark and the cleanup share one file name   -> a session id in capitals gives a heartbeat file name in capitals (a cleanup on a case-sensitive disk misses it)
+//   WW14 the banner counters (pure)                                    -> the scope column counts something else than the scope lines of the peers
+describe('WW12 a mark that cannot be written', () => {
+  it('the event line is still returned (exit 0) with the mark error, and no temp file is left', async () => {
+    const dir = tmpDir();
+    fs.mkdirSync(markPath(SID8, dir), { recursive: true }); // a folder where the mark file should be: the rename fails
+    const r = await watch(dir, fakeWait([{ code: 0, out: LINE(57) }]));
+    assert.equal(r.code, 0);
+    assert.equal(r.eventId, '57');
+    assert.equal(r.line, LINE(57).trim());
+    assert.equal(typeof r.markError, 'string');
+    assert.deepEqual(fs.readdirSync(dir), [`${SID8}.mark`], 'only the folder is there: no heartbeat and no temp file');
+  });
+  it('the CLI prints the line, names the mark error on stderr and exits 0', () => {
+    const c = cliCase();
+    fs.mkdirSync(markPath(SID8, c.hb), { recursive: true });
+    const r = spawnSync(process.execPath, [WATCH], { env: c.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'inbox wait: event 9 from Seat #1dcd1fc7 kind note');
+    assert.match(r.stderr, /mark was NOT written/);
+  });
+});
+
+describe('WW13 one file name for the heartbeat, the mark and the cleanup', () => {
+  it('a session id in capitals gives lower case names, and the heartbeat is removed at the end', async () => {
+    const dir = tmpDir();
+    const w = fakeWait([{ code: 0, out: LINE(5), delay: 300 }]);
+    const done = runWatch({ sid: SID.toUpperCase(), dir, runWait: w, heartbeatMs: 20, ...own() });
+    await sleep(100);
+    assert.deepEqual(fs.readdirSync(dir).sort(), [`${SID8}.json`], 'the heartbeat file name is lower case');
+    await done;
+    assert.deepEqual(fs.readdirSync(dir).sort(), [`${SID8}.mark`]);
+  });
+});
+
+describe('WW14 the banner counters', () => {
+  it('count the DM lines, the waiting DMs, the +N more peers line and the smallest peer scope; a collapsed header reads 0 peer scopes', async () => {
+    const { readText } = await import('./wake-watch-banner.mjs');
+    const full = [
+      'SEAT: #aaaaaaaa', '## Lane board b (concurrent sessions on this board)', 'You hold: -- l-1', 'Other live sessions and their scope — do not edit inside these:',
+      '  #bbbbbbbb holds l-2', `     scope: ${'x'.repeat(30)}`, '  #cccccccc holds l-3', `     scope: ${'y'.repeat(12)}`, '  +3 more sessions', '',
+      '## 6 lane update(s) since you last looked', '- #bbbbbbbb note [l-2] (direct to you): one', '- #cccccccc note [l-3] (direct to you): two',
+      '  (4 more unread, 3 direct to you. Later prompts show them, oldest first, or run: node x inbox)',
+    ].join('\n');
+    const a = readText('builder', 5, full, 0);
+    assert.equal(a.shown, 2);
+    assert.equal(a.waiting, 3);
+    assert.equal(a.more, '3');
+    assert.equal(a.scopeLines, 2);
+    assert.equal(a.scope, 12);
+    assert.equal(a.cut, '-');
+    const collapsed = readText('seat', 5, 'SEAT: #aaaaaaaa\n  #bbbbbbbb holds l-2\n     scopes: node x board\n', 0);
+    assert.equal(collapsed.scopeLines, 0);
+    assert.equal(collapsed.scope, 0);
+    assert.equal(readText('b', 1, 'CUT, NOT READ: 41, 42\nbody', 0).cut, '41, 42');
+  });
+});
+
 describe('WW10 the seams', () => {
   it('WAKE_WATCH_LANE_CLI and WAKE_WATCH_DIR are ignored unless WAKE_WATCH_ALLOW_ENV is exactly 1', () => {
     const c = cliCase();
