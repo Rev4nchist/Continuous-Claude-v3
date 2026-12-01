@@ -4,12 +4,16 @@
  * (scripts/github/lib/decisions.mjs:275-290), lane notes (START and END words) and the transcript text for background work.
  */
 import { describe, it, expect } from 'vitest';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   contextTokensOf,
   openBackgroundCount,
   startWithoutEnd,
   pendingTapFor,
   runLockLiveFor,
+  runLockStateFor,
   landLockLive,
 } from '../shared/precompact-signals.js';
 
@@ -36,26 +40,39 @@ describe('contextTokensOf: the last assistant usage', () => {
   });
 });
 
-describe('openBackgroundCount: a started background id with no end', () => {
-  const started = 'Command running in background with ID: bfdczvao5. Output is being written to: x';
-  const agent = 'agentId: ad1c116821876f406 (internal ID)';
-  const done = (id: string, status: string) => `<task-notification><task-id>${id}</task-id><status>${status}</status></task-notification>`;
-  it('counts a shell and an agent that started and did not end', () => {
-    expect(openBackgroundCount(`${started}\n${agent}`)).toBe(2);
+describe('openBackgroundCount: a started background id with no end (real transcript line shapes)', () => {
+  const result = (text: string) => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text }] }] } });
+  const resultStr = (text: string) => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: text }] } });
+  const notif = (id: string, status: string) => `<task-notification><task-id>${id}</task-id><status>${status}</status></task-notification>`;
+  const enqueue = (id: string, status: string) => line({ type: 'queue-operation', operation: 'enqueue', content: notif(id, status) });
+  const userNotif = (id: string, status: string) => line({ type: 'user', message: { role: 'user', content: notif(id, status) } });
+  const shell = result('Command running in background with ID: bfdczvao5. Output is being written to: x');
+  const agent = resultStr('Async agent launched successfully. agentId: ad1c116821876f406 (internal ID)');
+  it('counts a shell and an agent that started in a tool result and did not end', () => {
+    expect(openBackgroundCount(`${shell}\n${agent}`)).toBe(2);
   });
-  it('does not count one whose notification says completed, failed or killed', () => {
-    expect(openBackgroundCount(`${started}\n${done('bfdczvao5', 'completed')}`)).toBe(0);
-    expect(openBackgroundCount(`${agent}\n${done('ad1c116821876f406', 'failed')}`)).toBe(0);
-    expect(openBackgroundCount(`${started}\n${done('bfdczvao5', 'killed')}`)).toBe(0);
+  it('does not count one whose notification (queue line or user line) says completed, failed or killed', () => {
+    expect(openBackgroundCount(`${shell}\n${enqueue('bfdczvao5', 'completed')}`)).toBe(0);
+    expect(openBackgroundCount(`${agent}\n${userNotif('ad1c116821876f406', 'failed')}`)).toBe(0);
+    expect(openBackgroundCount(`${shell}\n${enqueue('bfdczvao5', 'killed')}`)).toBe(0);
   });
   it('a notification for another id does not end this one', () => {
-    expect(openBackgroundCount(`${started}\n${done('zzzz', 'completed')}`)).toBe(1);
+    expect(openBackgroundCount(`${shell}\n${enqueue('zzzz', 'completed')}`)).toBe(1);
   });
-  it('is 0 on empty text', () => {
+  it('QUOTED TEXT NEVER COUNTS: an assistant line, a user prose line and a plain text line that cite a start are ignored', () => {
+    const quotedAssistant = line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'It printed "Command running in background with ID: qqqq1111" and agentId: qqqq2222' }] } });
+    const quotedUser = line({ type: 'user', message: { role: 'user', content: 'please note with ID: qqqq3333 appears in the log' } });
+    expect(openBackgroundCount(`${quotedAssistant}\n${quotedUser}\nwith ID: qqqq4444`)).toBe(0);
+  });
+  it('a notification quoted in an assistant line does not end a real start', () => {
+    const quotedEnd = line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: notif('bfdczvao5', 'completed') }] } });
+    expect(openBackgroundCount(`${shell}\n${quotedEnd}`)).toBe(1);
+  });
+  it('is 0 on empty text and skips a corrupt line', () => {
     expect(openBackgroundCount('')).toBe(0);
+    expect(openBackgroundCount(`{"type":"user","mess\n${shell}`)).toBe(1);
   });
 });
-
 describe('startWithoutEnd: the notes of the lanes this session holds', () => {
   const board = (note: string, owner = 'S1', state = 'active') => ({ lanes: [{ id: 'l1', owner_session_id: owner, state, note }] });
   it('a START note with no END and no VOID is unsafe', () => {
@@ -72,9 +89,11 @@ describe('startWithoutEnd: the notes of the lanes this session holds', () => {
     expect(startWithoutEnd(board('PRE-PR START 11:00', 'S1', 'done'), 'S1')).toBe(false);
     expect(startWithoutEnd(board('PRE-PR START 11:00', 'S2'), 'S1')).toBe(false);
   });
-  it('bad board JSON is safe (the caller treats a failed read as unreadable)', () => {
-    expect(startWithoutEnd(null, 'S1')).toBe(false);
-    expect(startWithoutEnd({ lanes: 'x' }, 'S1')).toBe(false);
+  it('a board with no lanes list is unreadable (null), never safe', () => {
+    expect(startWithoutEnd(null, 'S1')).toBeNull();
+    expect(startWithoutEnd({ lanes: 'x' }, 'S1')).toBeNull();
+    expect(startWithoutEnd({}, 'S1')).toBeNull();
+    expect(startWithoutEnd({ lanes: [] }, 'S1')).toBe(false);
   });
 });
 
@@ -111,5 +130,31 @@ describe('landLockLive: the land lock file', () => {
     expect(landLockLive(NOW - 5 * 60_000, NOW)).toBe(true);
     expect(landLockLive(NOW - 31 * 60_000, NOW)).toBe(false);
     expect(landLockLive(null, NOW)).toBe(false);
+  });
+});
+
+describe('runLockStateFor: the run-locks folder, read from disk', () => {
+  const dirWith = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'pdg-locks-'));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    return dir;
+  };
+  const live = JSON.stringify({ kind: 'pre-pr', session: '#aaaaaaaa', expiresAt: NOW + 60_000 });
+  it('a missing folder is safe', () => {
+    expect(runLockStateFor(join(tmpdir(), 'pdg-no-such-folder-xyz'), 'aaaaaaaa', NOW)).toBe('safe');
+  });
+  it('a live lock of this session is unsafe; another session, an expired lock, files that are not locks and the gate file are safe', () => {
+    expect(runLockStateFor(dirWith({ 'pre-pr-1-1.lock': live }), 'aaaaaaaa', NOW)).toBe('unsafe');
+    expect(runLockStateFor(dirWith({ 'pre-pr-1-1.lock': live }), 'bbbbbbbb', NOW)).toBe('safe');
+    expect(runLockStateFor(dirWith({ 'a.lock': JSON.stringify({ session: '#aaaaaaaa', expiresAt: NOW - 1 }) }), 'aaaaaaaa', NOW)).toBe('safe');
+    expect(runLockStateFor(dirWith({ 'runs.jsonl': 'not json', 'LIMITS': 'x', 'gate.lock': '{ not json' }), 'aaaaaaaa', NOW)).toBe('safe');
+  });
+  it('a lock file that cannot be parsed is UNREADABLE, not skipped (signals fail closed)', () => {
+    expect(runLockStateFor(dirWith({ 'pre-pr-9-9.lock': '{ half a file' }), 'aaaaaaaa', NOW)).toBe('unreadable');
+  });
+  it('a path that is a file, not a folder, is unreadable', () => {
+    const dir = dirWith({ 'f.txt': 'x' });
+    expect(runLockStateFor(join(dir, 'f.txt'), 'aaaaaaaa', NOW)).toBe('unreadable');
+    mkdirSync(join(dir, 'sub'));
   });
 });
