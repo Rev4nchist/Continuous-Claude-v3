@@ -104,7 +104,7 @@ export class BackgroundScanner {
         const t = resultText(part.content);
         if ((call.name === 'Bash' || call.name === 'PowerShell') && call.background) {
           for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
-        } else if ((call.name === 'Agent' || call.name === 'Task') && t.includes('Async agent launched')) {
+        } else if ((call.name === 'Agent' || call.name === 'Task') && /^\s*Async agent launched/.test(t)) { // the launch message opens the result text
           for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
         }
       }
@@ -138,7 +138,16 @@ const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
 export const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 
 export interface BackgroundScanResult { count: number | null; scannedBytes: number }
-interface CacheFile extends ScannerState { version: 1; file: string; offset: number }
+interface CacheFile extends ScannerState { version: 1; file: string; offset: number; tail: string }
+
+const TAIL_BYTES = 256;
+/** The up to 256 bytes that end at the cursor, as base64: a different file at the same path will not match them (card precompact-guard-tighten-2, gap 3). */
+function tailAt(fd: number, offset: number): string {
+  const start = Math.max(0, offset - TAIL_BYTES);
+  const b = Buffer.alloc(offset - start);
+  const n = b.length ? fs.readSync(fd, b, 0, b.length, start) : 0;
+  return b.subarray(0, n).toString('base64');
+}
 
 /** One saved cursor of a scan: the cache file text, or null when it is missing or not ours. */
 function readCache(stateFile: string, file: string, size: number, fd: number): { offset: number; scanner: BackgroundScanner } | null {
@@ -152,6 +161,7 @@ function readCache(stateFile: string, file: string, size: number, fd: number): {
       const b = Buffer.alloc(1);
       if (fs.readSync(fd, b, 0, 1, s.offset - 1) !== 1 || b[0] !== 0x0a) return null; // the cursor must follow a newline
     }
+    if (typeof s.tail !== 'string' || s.tail !== tailAt(fd, s.offset)) return null; // the bytes before the cursor must be the ones saved: the file was not replaced
     return { offset: s.offset, scanner: BackgroundScanner.fromState({ calls: s.calls, started: s.started, ended: s.ended }) };
   } catch { return null; }
 }
@@ -187,7 +197,7 @@ export function openBackgroundCountCached(file: string, stateFile: string | null
     let pending: Buffer = Buffer.alloc(0);
     let skipping = false; // inside a record over MAX_RECORD_BYTES: its bytes are dropped up to the next newline
     const buf = Buffer.alloc(SCAN_CHUNK_BYTES);
-    const save = (): void => { if (stateFile) writeCache(stateFile, { version: 1, file, offset, ...scanner.toState() }); };
+    const save = (): void => { if (stateFile) writeCache(stateFile, { version: 1, file, offset, tail: tailAt(fd as number, offset), ...scanner.toState() }); };
     while (pos < size) {
       if (now() - t0 >= budgetMs) { save(); return { count: null, scannedBytes }; }
       const n = fs.readSync(fd, buf, 0, SCAN_CHUNK_BYTES, pos);
@@ -290,8 +300,9 @@ export function runLockStateFor(dir: string, sid8: string, nowMs: number): 'safe
     if (!n.endsWith('.lock') || n === 'gate.lock') continue;
     try {
       const rec = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')) as { session?: unknown; expiresAt?: unknown } | null;
-      // A file that parses but is not a lock record (no session text, no expiry number) is unreadable too (gap 3).
-      if (!rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.session !== 'string' || typeof rec.expiresAt !== 'number') return 'unreadable';
+      // A file that parses but is not a lock record (no session key, no expiry number) is unreadable too (gap 3).
+      // A lock taken with no session (session: null, a run that no session started) is a record: it can never match this session.
+      if (!rec || typeof rec !== 'object' || Array.isArray(rec) || !('session' in rec) || (typeof rec.session !== 'string' && rec.session !== null) || typeof rec.expiresAt !== 'number') return 'unreadable';
       records.push(rec);
     } catch { return 'unreadable'; }
   }
