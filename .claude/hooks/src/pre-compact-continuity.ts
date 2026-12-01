@@ -14,10 +14,10 @@ interface HookOutput {
   systemMessage?: string;
 }
 
-async function main() {
-  const input: PreCompactInput = JSON.parse(await readStdin());
-  const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+export type { PreCompactInput as ContinuityInput, HookOutput as ContinuityOutput };
 
+/** The hook's work, with the input and the project folder as arguments, so the PreCompact dispatcher can call it. */
+export function runPreCompactContinuity(input: PreCompactInput, projectDir: string): HookOutput {
   // Find existing ledger files (guard against missing directory)
   const ledgerDir = path.join(projectDir, 'thoughts', 'ledgers');
   const ledgerFiles = fs.existsSync(ledgerDir)
@@ -80,11 +80,16 @@ async function main() {
     }
   }
 
-  const output: HookOutput = {
+  return {
     continue: true,
     systemMessage: ledgerMessage || handoffMessage(projectDir, input.session_id)
   };
-  console.log(JSON.stringify(output));
+}
+
+async function main() {
+  const input: PreCompactInput = JSON.parse(await readStdin());
+  const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  console.log(JSON.stringify(runPreCompactContinuity(input, projectDir)));
 }
 
 export function formatAge(ms: number): string {
