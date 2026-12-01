@@ -5837,3 +5837,25 @@ test('KR5: a run that saved its output writes the output path into its counter r
   assert.equal(typeof row.output, 'string');
   assert.match(row.output, /pre-pr-cr-/);
 });
+
+//   KR6  a counter that cannot be written at the checkpoint skips the spend log   (the checkpoint putRun throws before logCliSpend and removeRunningFiles; CLI run 1 finding, seat ruling 18:5x)
+test('KR6: a counter write that fails at the checkpoint still logs the CLI spend and removes the running files', async () => {
+  const f = crFixture();
+  const counterFile = crPaths(f.root, 'feat/x').counter;
+  let runningFile = null;
+  const base = f.runner;
+  // The counter holds its first row (the run started). The CLI then "runs": the counter file turns into a folder, so every later write fails.
+  f.runner = (opts) => {
+    if (opts.args[0] !== 'usage') {
+      rmSync(counterFile, { force: true });
+      mkdirSync(counterFile, { recursive: true });
+      runningFile = opts.streamTo;
+      writeFileSync(runningFile, 'partial');
+    }
+    return base(opts);
+  };
+  await runCodeRabbit(crOpts(f, { head: hexOf('6') })).catch(() => {});
+  assert.ok(runningFile, 'the CLI step ran');
+  assert.equal(existsSync(runningFile), false, 'the running file is removed');
+  assert.ok(existsSync(f.ledgerPath) && readFileSync(f.ledgerPath, 'utf8').trim() !== '', 'the spend is in the ledger');
+});
