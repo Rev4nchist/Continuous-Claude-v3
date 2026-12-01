@@ -118,7 +118,11 @@
       "scripts/ratchets/lib/review-md.mjs",
       "apps/agentic-os/src/server/sources/safe-message.ts",
       "apps/agentic-os/src/server/sources/prompt-text.ts",
-      "apps/agentic-os/scripts/provision-roles.*"
+      "apps/agentic-os/scripts/provision-roles.*",
+      "scripts/github/local-review/*.mjs",
+      "scripts/github/local-review/backends/**",
+      "scripts/eval/review-eval/*.mjs",
+      "scripts/eval/review-eval/rubrics/**"
     ],
     "parser": [
       ".claude/hooks/src/coderabbit-guard.ts",
@@ -165,8 +169,10 @@
       ".claude/hooks/src/shared/typosquat-detect.ts",
       ".claude/hooks/src/shared/guard-log.ts",
       ".claude/hooks/src/shared/malicious-packages.json",
-      "scripts/github/local-review/prompt.mjs",
-      "scripts/github/local-review/context.mjs"
+      "scripts/github/local-review/*.mjs",
+      "scripts/github/local-review/backends/**",
+      "scripts/eval/review-eval/*.mjs",
+      "scripts/eval/review-eval/rubrics/**"
     ],
     "security_tier": [
       ".claude/hooks/src/*-guard.ts",

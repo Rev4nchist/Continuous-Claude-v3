@@ -39,7 +39,7 @@ const NOW = '2026-11-04T12:00:00.000Z';
 const STAMP = { head: HEAD, body_sha256: 'f'.repeat(64), results: [{ step: 'git:branch', status: 'PASS', detail: 'ok' }] };
 
 // FIVE: five control-plane files, none critical, none security-tier: band HIGH by the gate score alone.
-const FIVE = ['scripts/github/cr-fix.mjs', 'scripts/github/pr-checkpoint.mjs', '.claude/plugins/x/hooks/pr-loop/a.ts', 'scripts/github/local-review/prompt.mjs', 'scripts/github/local-review/context.mjs'];
+const FIVE = ['scripts/github/cr-fix.mjs', 'scripts/github/pr-checkpoint.mjs', '.claude/plugins/x/hooks/pr-loop/a.ts', '.claude/hooks/src/shared/scoped-cleanup.ts', '.claude/hooks/src/shared/guard-log.ts']; // card re-cr-trustlist: prompt.mjs and context.mjs are trust files now
 const CRITICAL_FILE = 'scripts/github/review-status.mjs'; // checkpoint.critical, not security_tier, not trust boundary
 const SECURITY_FILE = '.claude/hooks/src/pre-pr-gate.ts'; // matrix.security_tier
 const TRUST_FILE = 'scripts/github/lib/file-lock.mjs'; // CRITICAL_TRUST_BOUNDARY (lib/**)

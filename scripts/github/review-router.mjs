@@ -91,8 +91,9 @@ const LAND_STEP = 'scripts/github/' + ['land', 'pr'].join('-') + '.ps1';
 
 /** The ONE trust-boundary list (seat ruling D1, card prflow-trust-list), in two parts. No second list elsewhere.
  *  - engine (engine spec 13.4): a non-test file here forces CRITICAL. cursor-review.mjs is the review-tree boundary (AGENT_FILES
- *    strip, buildAgentEnv secret strip, prepareReview); backends/** joined 2026-11-17 (card engine-backend-trust-band). prompt.mjs and
- *    context.mjs stay on matrix.control_plane only, so a prompt-tuning PR is not CRITICAL. lib/** also holds the decision store.
+ *    strip, buildAgentEnv secret strip, prepareReview); backends/** joined 2026-11-17 (card engine-backend-trust-band). local-review/*.mjs joined
+ *    (card re-cr-trustlist, D4), so prompt.mjs and context.mjs now force CRITICAL too. scripts/eval/review-eval/** stays out (DP1.3: no PR bot on a re- PR; it is on checkpoint.critical
+ *    and matrix.control_plane only). lib/** also holds the decision store.
  *  - tap: forces no CRITICAL. Four of them (FORCE_HIGH_FILES, below) force HIGH at least; the rest force no band. These files are meant to keep Dave's tap at every risk band (D1): the named guard hooks (Dave 2026-11-17:
  *    only the named guards, not every hook) with the built dist that runs, the decision gate and ledger, the land step and the scripts
  *    it runs, hook registration and its removal, the review router, its config, READY, the review-pick record and its question screen,
@@ -105,6 +106,8 @@ export const TRUST_BOUNDARY = Object.freeze({
   engine: Object.freeze([
     'scripts/github/local-review.mjs', 'scripts/github/cursor-review.mjs', 'scripts/github/local-review/record.mjs', 'scripts/github/review-filter.mjs',
     'scripts/github/lib/**', 'scripts/github/local-review/backends/**',
+    // card re-cr-trustlist (D4): every non-test file of the review engine tree (prompt, context, trace, verify, a later summary). Test files never match (hit() skips them).
+    'scripts/github/local-review/*.mjs',
   ]),
   tap: Object.freeze([
     // named guard hooks: source and built dist

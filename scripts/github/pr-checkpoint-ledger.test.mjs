@@ -52,7 +52,7 @@ const BODY_SHA = createHash('sha256').update(BODY_TEXT).digest('hex');
 const STAMP = (head = HEAD) => ({ head, body_sha256: BODY_SHA, results: [{ step: 'git:branch', status: 'PASS', detail: 'ok' }] });
 const file = (filename) => ({ filename, additions: 10, deletions: 0 });
 // Five control-plane files: band HIGH. With risk:high the band is CRITICAL and CodeRabbit is recommended; without it none is.
-const FIVE = ['scripts/github/cr-fix.mjs', 'scripts/github/pr-checkpoint.mjs', '.claude/plugins/x/hooks/pr-loop/a.ts', 'scripts/github/local-review/prompt.mjs', 'scripts/github/local-review/context.mjs'];
+const FIVE = ['scripts/github/cr-fix.mjs', 'scripts/github/pr-checkpoint.mjs', '.claude/plugins/x/hooks/pr-loop/a.ts', '.claude/hooks/src/shared/scoped-cleanup.ts', '.claude/hooks/src/shared/guard-log.ts']; // card re-cr-trustlist: prompt.mjs and context.mjs are trust files now
 const LOW = ['apps/x/README.txt'];
 
 const review = (head = HEAD) => ({ step: 'review', key: KEY, head });
