@@ -5790,3 +5790,73 @@ test('BC14: with no injected records root no pair is written anywhere (a test or
   assert.equal(existsSync(path.join(process.env.LOCAL_REVIEW_STATE_DIR, 'cli-pairs', 'none', `${head}.txt`)), false, 'not under LOCAL_REVIEW_STATE_DIR');
   assert.equal(existsSync(path.join(f.recordsRoot, 'cli-pairs')), false, 'not under the fixture root');
 });
+
+// Card prepr-cli-killed-run-slot. A CLI run that Claude Code stopped for low memory leaves its counter row at outcome started, with no complete and no saved
+// output. On 2026-11-30 that row took the second of the two CLI slots (repo-from-folder, row 2), so the next head skipped the CLI with cr_skip_reason cap.
+// A run uses a slot only when it finished or saved its output. How it can fail, one test each:
+//   KR1  a started row with no complete and no saved output counts       (the old rule: every row counts but the free ones)
+//   KR2  a finished row, a failed row and a started row with output stop counting     (the fix over-corrects: only outcome finished counts)
+//   KR3  the real repo-from-folder rows count 2 instead of 1             (replay of the counter file of 2026-11-30)
+//   KR4  a killed run in front of a head: the next run is not capped      (the end to end form of KR1)
+//   KR5  a run that saved its output writes that path into its row        (without it a crash after the save would lose the slot)
+const KR_STARTED = (c, at = MORNING, extra = {}) => ({ head: hexOf(c), at, outcome: 'started', newCode: true, ...extra });
+
+test('KR1: a started row with no complete and no saved output uses no slot', () => {
+  assert.equal(PRE.countedRuns([KR_STARTED('1')]), 0);
+  assert.equal(PRE.countedRuns([okRow('1', MORNING), KR_STARTED('2')]), 1, 'the finished row still counts, the killed one does not');
+});
+
+test('KR2: a finished row, a failed row and a started row with saved output each use a slot', () => {
+  assert.equal(PRE.countedRuns([okRow('1', MORNING)]), 1);
+  assert.equal(PRE.countedRuns([{ head: hexOf('1'), at: MORNING, outcome: 'failed', complete: false, newCode: true }]), 1, 'a failed review was billed: it counts');
+  assert.equal(PRE.countedRuns([KR_STARTED('1', MORNING, { output: '.claude/cache/e2e/2026-10-27-pre-pr-cr-1111111.failed.txt' })]), 1, 'saved output means the CLI ran');
+  assert.equal(PRE.countedRuns([KR_STARTED('1', MORNING, { output: '' }), KR_STARTED('2', MORNING, { output: 42 })]), 0, 'only a non-empty text path counts as saved output');
+});
+
+test('KR3: the real counter file of coord/repo-from-folder (2026-11-30) gives 1 counted run, not 2', () => {
+  const rows = [
+    { head: '8d4cf0b3f92687e5212d133767d261488fe07fb8', at: '2026-11-30T18:58:58.834Z', outcome: 'finished', newCode: true, complete: true, gateFailed: true },
+    { head: '831031965098773b4207ea586e2480f4999ce2ba', at: '2026-11-30T20:13:10.963Z', outcome: 'started', newCode: true },
+    { head: '831031965098773b4207ea586e2480f4999ce2ba', at: '2026-11-30T21:15:38.744Z', outcome: 'finished', newCode: true, extraRun: true, complete: true },
+  ];
+  assert.equal(PRE.countedRuns(rows), 1, 'one finished review; the memory-stopped row and the extra run use no slot');
+});
+
+test('KR4: one finished run and one killed run leave a slot: the next head is reviewed, not capped', async () => {
+  const f = crFixture();
+  seedCounter(f, [okRow('1', MORNING), KR_STARTED('2', MORNING)]);
+  const r = await runCodeRabbit(crOpts(f, { head: hexOf('3') }));
+  assert.notEqual(r.skipReason, 'cap');
+  assert.equal(f.calls.length, 1, 'the CLI starts');
+});
+
+test('KR5: a run that saved its output writes the output path into its counter row', async () => {
+  const f = crFixture();
+  await runCodeRabbit(crOpts(f, { head: hexOf('4') }));
+  const row = readCounterRows(f).at(-1);
+  assert.equal(typeof row.output, 'string');
+  assert.match(row.output, /pre-pr-cr-/);
+});
+
+//   KR6  a counter that cannot be written at the checkpoint skips the spend log   (the checkpoint putRun throws before logCliSpend and removeRunningFiles; CLI run 1 finding, seat ruling 18:5x)
+test('KR6: a counter write that fails at the checkpoint still logs the CLI spend and removes the running files', async () => {
+  const f = crFixture();
+  const counterFile = crPaths(f.root, 'feat/x').counter;
+  let runningFile = null;
+  const base = f.runner;
+  base.next = { status: 0, stdout: BILLED_OK, stderr: '' }; // a billed run: the ledger gets a row only for a paid review
+  // The counter holds its first row (the run started). The CLI then "runs": the counter file turns into a folder, so every later write fails.
+  f.runner = (opts) => {
+    if (opts.args[0] !== 'usage') {
+      rmSync(counterFile, { force: true });
+      mkdirSync(counterFile, { recursive: true });
+      runningFile = opts.streamTo;
+      writeFileSync(runningFile, 'partial');
+    }
+    return base(opts);
+  };
+  await runCodeRabbit(crOpts(f, { head: hexOf('6') })).catch(() => {});
+  assert.ok(runningFile, 'the CLI step ran');
+  assert.equal(existsSync(runningFile), false, 'the running file is removed');
+  assert.equal(cliRows(f.ledgerPath).length, 1, 'the spend is in the ledger');
+});
