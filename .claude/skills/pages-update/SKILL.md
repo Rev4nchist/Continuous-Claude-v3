@@ -36,9 +36,10 @@ Typing the command with a mode is Dave's yes for the pages that mode names. No n
 1. Preflight: take the clock, count the publishes, read each live page that will publish, note its as-of time.
 2. Collect: `node scripts/pages/collect-facts.mjs`. Print one line per source: ok, stale or not checked. Stop when the clock, git or the lane export failed.
 3. Notes: read `facts.json`. Write `today-notes.json` (one headline, one GOAL sentence per session, one recommendation per open ask, the stuck cause). The build rejects an `HH:MM` in a notes field. Skip when facts did not change.
-4. Build: `node scripts/pages/build-pages.mjs --pages <set> --out <run folder>`. One shared scrub runs first. Then `node scripts/coordination/scan-listed.mjs` on every built file (gate 0, strict 0). One hit stops the run.
+4. Build: `node scripts/pages/build-pages.mjs --facts <facts.json> --notes <today-notes.json> --pages today --out <run folder>/today`. One shared scrub runs first. Then `node scripts/coordination/scan-listed.mjs` on every built file (gate 0, strict 0). One hit stops the run. A number that equals a listed id prints "held back".
+   Lane Progress data: `node scripts/pages/progress/build-v2-data.mjs --out <run folder>/progress`. Its cells use all three matchers. A first-screen number that went blank prints `FIRST SCREEN HELD BACK`: report it.
 5. Check: parse and compile each page. Take a 390 px shot only when a template hash changed. Read the first screen.
-6. Publish, in this order: Today, Finish Line (week mode), Lane Progress data. Upload only the CSVs whose hash changed, then one batch dataset update. Write a CSV hash only after its upload is accepted.
+6. Publish, in this order: Today, Finish Line (week mode), Lane Progress data. List the changes with `node scripts/pages/csv-changes.mjs --dir <run folder>/progress/data`. Upload only the CHANGED CSVs, then one batch dataset update. After the uploads are accepted run the same command with `--record <ids>`. Check mode never records.
 7. Report in at most 8 lines: per page CHANGED or UNCHANGED, the as-of time from the clock, the publishes used, source problems, what waits on Dave.
 
 ## Proof
