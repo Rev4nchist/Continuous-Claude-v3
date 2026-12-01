@@ -33,7 +33,7 @@ import { loadStricterConfig, readMainConfig, stricterFromRead, viewOf } from './
 import { cliCapOf } from './cr-paid.mjs';
 import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOverrideKey, takeCapFlags } from './lib/cap-override.mjs';
 import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/decisions.mjs';
-import { CR_CENTS_PER_FILE } from './pre-pr.mjs';
+import { CR_CENTS_PER_FILE, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
 
@@ -450,14 +450,15 @@ const chicagoDay = (iso) => { const t = Date.parse(iso); return Number.isFinite(
 
 /**
  * How many counter rows use a slot of the run cap, as pre-pr.mjs counts them (the same countedRuns logic as pre-pr.mjs; a copy, not an import:
- * one source for both is a follow-up of Coord standard). A row on a head with no new code uses none. A row whose run failed a test gate (gateFailed) and did not finish its
+ * one source for both is a follow-up of Coord standard; the one-row rule runUsesSlot is imported from pre-pr.mjs, so a killed or reused row cannot differ). A row on a head with no new code uses none. A row whose run failed a test gate (gateFailed) and did not finish its
  * review (complete is not true) uses none, but only the first such row of each Chicago day: the next one counts. A finished review always counts. A time that cannot be read counts (fail closed).
  */
 export function countedRuns(rows) {
   const freeDays = new Set();
   let counted = 0;
   let freeNothing = 0;
-  for (const r of rows.filter((x) => x?.newCode !== false && x?.extraRun !== true)) {
+  // A started row with no complete and no saved output (a killed run) and a reused row use no slot: runUsesSlot of pre-pr.mjs (card shipask-killed-run-slot).
+  for (const r of rows.filter((x) => x?.newCode !== false && x?.extraRun !== true && runUsesSlot(x))) {
     // Same rule as countedRuns in pre-pr.mjs: a row marked reviewedNothing uses no slot while fewer than 2 marked rows were free in this counter file.
     // It takes the day path first when it is gateFailed and the day is free, else the marked path. Every free marked row counts against the 2.
     // The true bound is two marked rows plus one day slot per Chicago day: a marked row over the limit of two still falls to the day check, as an unfinished gateFailed row does (Dave, 2026-11-25) (cards prepr-cli-slot-provider-failure and rename-readers-both-paths).
