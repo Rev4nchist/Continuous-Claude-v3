@@ -46,33 +46,41 @@ export function scrubDeep(value, ids) {
 const HELD = 'held back';
 
 /**
- * One line with the hit at 1-based column `col` held back, or null when no digit run starts there.
- * A hit inside a `<code>...</code>` cell (the Commit cell of the Lands table) holds back the whole cell:
- * a digit run replaced in the middle of a sha reads like a broken word.
+ * The place a scan hit at 1-based column `col` holds back on `line`, or null.
+ * A hit inside a `<code>...</code>` cell (the Commit cell of the Lands table) takes the whole cell, whatever its first character:
+ * a replaced run in the middle of a sha reads like a broken word. A hit elsewhere takes the digit run that starts at the column.
  */
-export function holdSpan(line, col) {
-  const m = /^\d+/.exec(line.slice(col - 1));
-  if (!m) return null;
+function holdRange(line, col) {
   const at = col - 1;
   const open = line.lastIndexOf('<code>', at);
-  const close = line.indexOf('</code>', at);
-  const inCode = open >= 0 && close >= 0 && line.lastIndexOf('</code>', at) < open;
-  if (inCode) return line.slice(0, open + 6) + HELD + line.slice(close);
-  return line.slice(0, at) + HELD + line.slice(at + m[0].length);
+  if (open >= 0 && at >= open + 6 && line.lastIndexOf('</code>', at) < open) {
+    const close = line.indexOf('</code>', at);
+    if (close >= 0) return { start: open + 6, end: close, cell: true };
+  }
+  const m = /^\d+/.exec(line.slice(at));
+  return m ? { start: at, end: at + m[0].length, cell: false } : null;
 }
 
 /**
  * One line with every hit held back. `cols` are the 1-based columns of the scan hits on that line.
+ * Every place is computed on the original line, so an earlier edit never moves the column of a later one:
+ * a cell hit twice is held once, a digit run inside a held cell is dropped, and the edits apply right to left.
  * Returns { line, n }, n = the places held back.
  */
 export function holdLine(line, cols) {
-  let out = line; let n = 0;
-  for (const col of [...cols].sort((a, b) => b - a)) {
-    const next = holdSpan(out, col);
-    if (next === null) continue;
-    out = next; n += 1;
-  }
-  return { line: out, n };
+  const found = cols.map((c) => holdRange(line, c)).filter(Boolean);
+  const cells = found.filter((r) => r.cell);
+  const places = found.filter((r) => r.cell || !cells.some((c) => r.start >= c.start && r.end <= c.end));
+  const unique = [...new Map(places.map((r) => [`${r.start}:${r.end}`, r])).values()].sort((a, b) => b.start - a.start);
+  let out = line;
+  for (const r of unique) out = out.slice(0, r.start) + HELD + out.slice(r.end);
+  return { line: out, n: unique.length };
+}
+
+/** One line with the single hit at `col` held back, or null when nothing holds there. */
+export function holdSpan(line, col) {
+  const r = holdLine(line, [col]);
+  return r.n ? r.line : null;
 }
 
 /**
