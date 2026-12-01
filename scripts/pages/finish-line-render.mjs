@@ -7,14 +7,44 @@
  */
 export const MARKER = '@@DATA@@';
 
-/** The as-of line of the page header. */
-export function asofText(facts, criteria) {
-  return criteria.asof;
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const zoneName = (ms, tz) => new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' }).formatToParts(ms).find((p) => p.type === 'timeZoneName')?.value ?? 'CT';
+
+/** The as-of line of the page header, from the clock: weekday, date, time and the zone name of that day. Never from the criteria file. */
+export function asofText(facts) {
+  const a = facts && facts.asof;
+  const m = a && /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(a.chicago || '');
+  if (!m || !Number.isFinite(Date.parse(a.iso))) return 'Time not checked';
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const weekday = WEEKDAYS[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()];
+  return `${weekday} ${d} ${MONTHS[mo - 1]} ${y} · as of ${m[4]}:${m[5]} ${zoneName(Date.parse(a.iso), a.tz || 'America/Chicago')}`;
 }
 
-/** The criteria with the facts laid over it. Returns { data, notChecked }: the goal names the lane export did not name. */
+/**
+ * The criteria with the facts laid over it. Returns { data, notChecked }: the goal names the lane export did not name.
+ * Without finish facts nothing is laid over and every goal is not checked.
+ */
 export function applyFacts(criteria, facts) {
-  return { data: criteria, notChecked: [] };
+  const fin = facts && facts.finish;
+  const goals = criteria.goals || [];
+  if (!fin) return { data: criteria, notChecked: goals.map((g) => g.name) };
+  const byName = new Map((fin.goals || []).map((g) => [g.name, g]));
+  const notChecked = [];
+  const newGoals = goals.map((g) => {
+    const live = byName.get(g.name);
+    if (!live) { notChecked.push(g.name); return g; }
+    return { ...g, status: live.status, terminal: live.terminal };
+  });
+  const lanes = fin.lanes || {};
+  const newAreas = (criteria.areas || []).map((a) => ({
+    ...a,
+    needed: (a.needed || []).map((n) => {
+      const lane = Object.hasOwn(lanes, n.id) ? lanes[n.id] : null;
+      return lane ? { ...n, exists: true, band: lane.band ?? null, done: lane.state === 'done' } : { ...n, exists: false, done: false };
+    }),
+  }));
+  return { data: { ...criteria, goals: newGoals, areas: newAreas }, notChecked };
 }
 
 /** JSON for a script block: a "<" never ends the block, whatever the text holds. */
@@ -23,6 +53,5 @@ const forScript = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
 /** The page. `template` is the template text with the data marker; `criteria` is the parsed criteria file. */
 export function renderFinish(facts, criteria, template) {
   const { data } = applyFacts(criteria, facts);
-  const withAsof = { ...data, asof: asofText(facts, criteria) };
-  return template.replace(MARKER, () => forScript(withAsof));
+  return template.replace(MARKER, () => forScript({ ...data, asof: asofText(facts) }));
 }

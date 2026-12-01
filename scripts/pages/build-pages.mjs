@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 /**
  * build-pages -- builds the page files of /pages-update into one per-run folder, scrubs them and scans them.
- * Phase 1 builds the Today page. Finish Line and the Lane Progress data are later cards.
+ * Builds the Today page and the Finish Line page. The Lane Progress data has its own builder (scripts/pages/progress/).
  *
- * Usage: node scripts/pages/build-pages.mjs --facts <facts.json> --out <run folder> [--notes <today-notes.json>] [--pages today] [--root <repo root of the id list>]
+ * Usage: node scripts/pages/build-pages.mjs --facts <facts.json> --out <run folder> [--notes <today-notes.json>] [--pages today,finish]
+ *        [--criteria <criteria.json>] [--template <template.html>] [--root <repo root of the id list>]
+ * The Finish Line page reads the hand-kept criteria and its template from .claudedocs/finish-line of the primary checkout (git-excluded: the repo is
+ * public and the criteria are research notes), and lays the facts over them. A missing file is one error line.
  * Steps: read facts and notes, reject a typed time in a notes field, scrub every string with the listed-id mask, render, write into the run folder,
  *        then run scan-listed on every written file (gate 0, strict 0). One hit exits 1 and the run folder keeps the files for a look.
  * The bytes that publish are the bytes in the run folder: the scan reads them and the publish reads them.
@@ -16,12 +19,17 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readIdList, maskListed } from '../coordination/board-mask.mjs';
 import { renderToday } from './today-render.mjs';
+import { renderFinish, applyFacts, MARKER } from './finish-line-render.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..', '..');
 const SCAN = path.join(REPO, 'scripts', 'coordination', 'scan-listed.mjs');
 const TYPED_TIME = /\b([01]?\d|2[0-3]):[0-5]\d\b/;
-const PAGES = { today: { file: 'today.html', render: renderToday } };
+const PAGES = {
+  today: { file: 'today.html', render: renderToday },
+  finish: { file: 'finish-line.html', render: (facts, notes, ctx) => renderFinish(facts, ctx.criteria, ctx.template) },
+};
+const DATA_BLOCK = /<script type="application\/json" id="data">([\s\S]*?)<\/script>/;
 
 /** Notes text must hold no clock time: every time on a page comes from the facts. Returns the dotted paths that hold one. */
 export function typedTimes(value, trail = 'notes') {
@@ -120,9 +128,23 @@ const arg = (argv, name) => { const i = argv.indexOf(name); return i >= 0 ? argv
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
-/** The Finish Line criteria and template for a run. Returns { criteria, template } or { err }. */
+/**
+ * The Finish Line criteria and template for a run. Returns { criteria, template } or { err }, err one line.
+ * Both files are kept out of the repo (the repo is public, and the criteria are research notes): the default is
+ * .claudedocs/finish-line of the primary checkout, which git excludes. --criteria and --template point elsewhere.
+ */
 export function loadFinishInputs(argv, root) {
-  return { err: 'not built' };
+  const dir = path.join(root, '.claudedocs', 'finish-line');
+  const criteriaFile = arg(argv, '--criteria') || path.join(dir, 'criteria.json');
+  const templateFile = arg(argv, '--template') || path.join(dir, 'template.html');
+  const missing = (what, file) => `build-pages: the Finish Line ${what} file is missing: ${file}. It is kept out of the repo (.claudedocs is git-excluded): restore it there or pass --${what}.`;
+  if (!fs.existsSync(criteriaFile)) return { err: missing('criteria', criteriaFile) };
+  if (!fs.existsSync(templateFile)) return { err: missing('template', templateFile) };
+  let criteria;
+  try { criteria = readJson(criteriaFile); } catch { return { err: `build-pages: the Finish Line criteria file is not valid JSON: ${criteriaFile}` }; }
+  const template = fs.readFileSync(templateFile, 'utf8');
+  if (template.split(MARKER).length - 1 !== 1) return { err: `build-pages: the Finish Line template needs exactly one data marker (${MARKER}): ${templateFile}` };
+  return { criteria, template };
 }
 
 export function build(argv) {
@@ -131,7 +153,7 @@ export function build(argv) {
   if (!factsFile || !outDir) return { code: 2, err: 'build-pages: --facts and --out are required' };
   const pages = (arg(argv, '--pages') || 'today').split(',');
   const unknown = pages.filter((p) => !Object.hasOwn(PAGES, p));
-  if (unknown.length) return { code: 2, err: `build-pages: unknown page: ${unknown.join(', ')} (phase 1 builds: ${Object.keys(PAGES).join(', ')})` };
+  if (unknown.length) return { code: 2, err: `build-pages: unknown page: ${unknown.join(', ')} (builds: ${Object.keys(PAGES).join(', ')})` };
   let facts; let notes = {};
   try { facts = readJson(factsFile); } catch { return { code: 1, err: 'build-pages: facts file is missing or not JSON' }; }
   const notesFile = arg(argv, '--notes');
@@ -139,14 +161,26 @@ export function build(argv) {
   const typed = typedTimes(notes);
   if (typed.length) return { code: 1, err: `build-pages: a clock time is typed in the notes (${typed.join(', ')}); the page takes times from the facts` };
   const root = path.resolve(arg(argv, '--root') || primaryRoot());
+  // The Finish Line files are checked first: a missing file is the clearest error, and it needs no id list.
+  let finishIn = null;
+  if (pages.includes('finish')) {
+    finishIn = loadFinishInputs(argv, root);
+    if (finishIn.err) return { code: 1, err: finishIn.err };
+  }
   let ids;
   try { ids = readIdList(root); } catch { return { code: 1, err: 'build-pages: the listed-id list could not be read; nothing built' }; }
   const sf = scrubDeep(facts, ids);
   const sn = scrubDeep(notes, ids);
+  let ctx = {}; let masked = sf.masked + sn.masked;
+  if (finishIn) {
+    const sc = scrubDeep(finishIn.criteria, ids);
+    ctx = { criteria: sc.value, template: finishIn.template };
+    masked += sc.masked;
+  }
   fs.mkdirSync(outDir, { recursive: true });
   const files = [];
   for (const p of pages) {
-    const html = PAGES[p].render(sf.value, sn.value);
+    const html = PAGES[p].render(sf.value, sn.value, ctx);
     const target = path.join(outDir, PAGES[p].file);
     fs.writeFileSync(target, html);
     files.push({ page: p, file: target, bytes: Buffer.byteLength(html), sha256: sha(Buffer.from(html)) });
@@ -154,8 +188,17 @@ export function build(argv) {
   let held = 0;
   for (const f of files) held += holdBack(f.file, root);
   for (const f of files) { const buf = fs.readFileSync(f.file); f.bytes = buf.length; f.sha256 = sha(buf); }
+  // A hold back can land on a JSON number of the data block and break it: fail closed, the page script would read nothing.
+  const finishFile = files.find((f) => f.page === 'finish');
+  if (finishFile) {
+    const m = DATA_BLOCK.exec(fs.readFileSync(finishFile.file, 'utf8'));
+    let ok = false;
+    try { ok = !!m && typeof JSON.parse(m[1]) === 'object'; } catch { ok = false; }
+    if (!ok) return { code: 1, err: 'build-pages: the Finish Line data block no longer parses after the hold back; no page may publish' };
+  }
   const scan = spawnSync(process.execPath, [SCAN, '--root', root, ...files.map((x) => x.file)], { encoding: 'utf8' });
-  const manifest = { built_from: path.basename(factsFile), masked: sf.masked + sn.masked, held_back: held, files, scan: { exit: scan.status, text: (scan.stdout || '').trim().split('\n').pop() } };
+  const manifest = { built_from: path.basename(factsFile), masked, held_back: held, files, scan: { exit: scan.status, text: (scan.stdout || '').trim().split('\n').pop() } };
+  if (finishFile) manifest.goals_not_checked = applyFacts(ctx.criteria, sf.value).notChecked;
   fs.writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   if (scan.status !== 0) return { code: 1, manifest, err: `build-pages: scan-listed stopped the run (${manifest.scan.text}); no page may publish` };
   return { code: 0, manifest };
@@ -167,6 +210,7 @@ export function main(argv) {
   if (r.manifest) {
     for (const f of r.manifest.files) console.log(`${f.page}: ${f.bytes} bytes sha256 ${f.sha256.slice(0, 12)}`);
     console.log(`masked ${r.manifest.masked}; ${r.manifest.scan.text}`);
+    if (r.manifest.goals_not_checked) console.log(`finish line goals not checked: ${r.manifest.goals_not_checked.length ? r.manifest.goals_not_checked.join(', ') : 'none'}`);
   }
   return r.code;
 }
