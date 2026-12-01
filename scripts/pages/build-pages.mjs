@@ -46,6 +46,22 @@ export function scrubDeep(value, ids) {
 const HELD = 'held back';
 
 /**
+ * One line with the hit at 1-based column `col` held back, or null when no digit run starts there.
+ * A hit inside a `<code>...</code>` cell (the Commit cell of the Lands table) holds back the whole cell:
+ * a digit run replaced in the middle of a sha reads like a broken word.
+ */
+export function holdSpan(line, col) {
+  const m = /^\d+/.exec(line.slice(col - 1));
+  if (!m) return null;
+  const at = col - 1;
+  const open = line.lastIndexOf('<code>', at);
+  const close = line.indexOf('</code>', at);
+  const inCode = open >= 0 && close >= 0 && line.lastIndexOf('</code>', at) < open;
+  if (inCode) return line.slice(0, open + 6) + HELD + line.slice(close);
+  return line.slice(0, at) + HELD + line.slice(at + m[0].length);
+}
+
+/**
  * A bare number that equals a listed id (a PR number of the holdout set, say) cannot print. The scan names each place (line, column, rule).
  * A place in the page body becomes "held back"; a place in the style block is a code error and stays, so the final scan stops the run.
  * Up to 3 passes, because a replaced run moves the columns of the same line. Returns how many places were held back.
@@ -61,10 +77,9 @@ export function holdBack(file, root) {
     const todo = hits.filter((h) => h.line - 1 > styleEnd).sort((a, b) => b.line - a.line || b.col - a.col);
     if (!todo.length) return total;
     for (const h of todo) {
-      const line = lines[h.line - 1];
-      const m = /^\d+/.exec(line.slice(h.col - 1));
-      if (!m) continue;
-      lines[h.line - 1] = line.slice(0, h.col - 1) + HELD + line.slice(h.col - 1 + m[0].length);
+      const next = holdSpan(lines[h.line - 1], h.col);
+      if (next === null) continue;
+      lines[h.line - 1] = next;
       total += 1;
     }
     fs.writeFileSync(file, lines.join('\n'));
