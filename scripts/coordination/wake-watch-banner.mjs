@@ -86,7 +86,10 @@ export async function measureBanner({ db, url, repo, registry, tmp, board, seat,
   const table = lines.map((l) => l.map((v, c) => String(v).padEnd(w[c])).join('  ')).join('\n');
   const minScope = Math.min(...rows.map((x) => x.scope));
   const empty = rows.filter((x) => x.bytes === 0).map((x) => x.name);
-  return { ok: empty.length === 0, table, detail: empty.length ? `no text for ${empty.join(', ')}` : `9 texts read; the least scope any session still sees: ${minScope} bytes` };
+  // A hook that exits nonzero but printed text is not a good reading (CodeRabbit CLI run 2): the row fails and names the exit status.
+  const badExit = rows.filter((x) => x.exit !== 0).map((x) => `${x.name} exit ${x.exit}`);
+  const detail = empty.length ? `no text for ${empty.join(', ')}` : badExit.length ? `the hook failed: ${badExit.join(', ')}` : `9 texts read; the least scope any session still sees: ${minScope} bytes`;
+  return { ok: empty.length === 0 && badExit.length === 0, table, detail };
 }
 
 /**
@@ -104,5 +107,5 @@ export function readText(name, seeded, text, status) {
   const more = /\+(\d+) more (?:session|peer)/.exec(text)?.[1] ?? '0';
   const scopes = [...text.matchAll(/^\s+scope: (.*)$/gm)].map((m) => Buffer.byteLength(m[1]));
   const scope = scopes.length === 0 ? 0 : Math.min(...scopes);
-  return { name: status === 0 ? name : `${name} (exit ${status})`, bytes, cut, seeded, shown, waiting, more, scope, scopeLines: scopes.length };
+  return { name: status === 0 ? name : `${name} (exit ${status})`, exit: status, bytes, cut, seeded, shown, waiting, more, scope, scopeLines: scopes.length };
 }

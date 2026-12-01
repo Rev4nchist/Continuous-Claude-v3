@@ -1004,3 +1004,168 @@ describe('W35 and W36 the no-ack file under two writers and a failed write', () 
     assert.doesNotMatch(r.err, /lane DM only|no SendMessage needed/, 'the receiver is no longer counted as lane DM only');
   });
 });
+
+// Card send-word-pending-failure-paths (CodeRabbit CLI run 2 on coord-seat-wake-watch, head 2c4d3361): the error paths of the pending-file claim.
+// Each row names the source change that turns it red:
+//   W37  a leftover .claimed file of an earlier run is read by the next --due-acks     -> the claim reads the pending file only, so a kept record that sits in a leftover is never checked
+//   W37b a leftover younger than 60 s is a live run's file and is left alone           -> the leftover rule reads every .claimed file, also one that another run holds
+//   W38  a claimed file that cannot be read stays on disk and the exit is 1            -> the read failure is treated as an empty file and the file is deleted (exit 0)
+//   W39  a failed write-back exits 1, keeps the claimed file, and the next run recovers the kept record -> the failure is only a stderr line and the exit is 0
+describe('W37 to W39 the failure paths of --due-acks', () => {
+  const T0 = Date.parse(T_CST);
+  const caseAt = (minutes) => newCase('x', { clock: [new Date(T0 + minutes * 60_000).toISOString(), new Date(T0 + (minutes + 1) * 60_000).toISOString()] });
+  const hbOf = (c) => path.join(c.dir, 'wake-watch');
+  const pendingOf = (c) => path.join(hbOf(c), 'dm-only-pending.jsonl');
+  const claimedIn = (c) => (fs.existsSync(hbOf(c)) ? fs.readdirSync(hbOf(c)).filter((n) => /\.claimed-/.test(n)) : []);
+  const names = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).name).sort() : []);
+  const envOf = (c) => ({ SEND_WORD_HEARTBEAT_DIR: hbOf(c) });
+  const aged = (file, secondsAgo) => { const t = new Date(Date.now() - secondsAgo * 1000); fs.utimesSync(file, t, t); };
+  const rec = (name, sid8, atMin) => ({ sid8, name, sentAtMs: T0 + atMin * 60_000, lane: 'x' });
+
+  it('W37: a leftover .claimed file older than 60 s is read: its due record is named and the file is removed', () => {
+    const c = caseAt(15);
+    fs.mkdirSync(hbOf(c), { recursive: true });
+    const left = `${pendingOf(c)}.claimed-4242`;
+    fs.writeFileSync(left, `${JSON.stringify(rec('Beta', 'bbbbbbbb', 0))}\n${JSON.stringify(rec('Young', 'cccccccc', 12))}\n`);
+    aged(left, 300);
+    const r = run(c, ['--due-acks'], envOf(c));
+    assert.equal(r.code, 4, r.err);
+    assert.match(r.out, /Beta/);
+    assert.deepEqual(claimedIn(c), [], 'the leftover is gone');
+    assert.deepEqual(names(pendingOf(c)), ['Young'], 'the young record went back to the pending file');
+  });
+
+  it('W37b: a leftover younger than 60 s belongs to a run that may still work: it is not read and not removed', () => {
+    const c = caseAt(15);
+    fs.mkdirSync(hbOf(c), { recursive: true });
+    const left = `${pendingOf(c)}.claimed-4242`;
+    fs.writeFileSync(left, `${JSON.stringify(rec('Beta', 'bbbbbbbb', 0))}\n`);
+    const r = run(c, ['--due-acks'], envOf(c));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, '');
+    assert.equal(claimedIn(c).length, 1, 'the live run file stays');
+  });
+
+  it('W38: a claimed file that cannot be read stays on disk and the exit is 1', () => {
+    const c = caseAt(15);
+    fs.mkdirSync(pendingOf(c), { recursive: true }); // a folder where the file should be: the rename works, the read fails
+    const r = run(c, ['--due-acks'], envOf(c));
+    assert.equal(r.code, 1, `${r.out}${r.err}`);
+    assert.match(r.err, /cannot be read/);
+    assert.equal(claimedIn(c).length, 1, 'the claimed entry is kept, not deleted');
+  });
+
+  it('W39: a failed write-back exits 1 and keeps the claimed file; after the cause is gone the next run recovers the kept record', async () => {
+    const c = caseAt(15);
+    fs.mkdirSync(hbOf(c), { recursive: true });
+    fs.writeFileSync(pendingOf(c), `${JSON.stringify(rec('Beta', 'bbbbbbbb', 0))}\n${JSON.stringify(rec('Young', 'cccccccc', 12))}\n`);
+    const { dueAcks } = await import(pathToFileURL(SEND).href);
+    const env = { SEND_WORD_ALLOW_ENV: '1', SEND_WORD_NOW_SEQ: c.seq, SEND_WORD_HEARTBEAT_DIR: hbOf(c) };
+    const out = [];
+    const err = [];
+    const code = dueAcks(env, { out: (s) => out.push(s), err: (s) => err.push(s) }, { afterRead: () => fs.mkdirSync(pendingOf(c)) }); // the pending path becomes a folder: the append fails
+    assert.equal(code, 1, `${out.join('')}${err.join('')}`);
+    assert.match(err.join(''), /could not be given back/);
+    assert.equal(claimedIn(c).length, 1, 'the claimed file keeps the young record');
+    fs.rmSync(pendingOf(c), { recursive: true, force: true });
+    aged(path.join(hbOf(c), claimedIn(c)[0]), 300);
+    const second = dueAcks(env, { out: () => {}, err: () => {} });
+    assert.equal(second, 0);
+    assert.deepEqual(claimedIn(c), [], 'the leftover was read and removed');
+    assert.deepEqual(names(pendingOf(c)), ['Young'], 'the kept record is checkable again');
+  });
+});
+
+// Card send-word-pending-failure-paths, fix round (CodeRabbit CLI run 1 on head f5fdb6f5: one major, three minor in the claim design).
+// Each row names the source change that turns it red:
+//   W40  a claim of the same pid left by an earlier call is not overwritten            -> the claim name is claimed-<pid> for every call, and a rename over it deletes the kept records (major)
+//   W41  the claim is touched after the rename, so a second run cannot take it as old  -> the rename keeps the old mtime of the pending file (minor)
+//   W42  a cleanup failure after the records went back is not a failed give-back        -> the fallback treats a removal error as a failed append (minor)
+//   W43  two runs that see one abandoned claim: one acquires it, the other skips it    -> both read the same path, so one run fails on the file the other removed (minor)
+describe('W40 to W43 the claim design of --due-acks', () => {
+  const T0 = Date.parse(T_CST);
+  const caseAt = (minutes) => newCase('x', { clock: [new Date(T0 + minutes * 60_000).toISOString(), new Date(T0 + (minutes + 1) * 60_000).toISOString(), new Date(T0 + (minutes + 2) * 60_000).toISOString()] });
+  const hbOf = (c) => path.join(c.dir, 'wake-watch');
+  const pendingOf = (c) => path.join(hbOf(c), 'dm-only-pending.jsonl');
+  const claimedIn = (c) => (fs.existsSync(hbOf(c)) ? fs.readdirSync(hbOf(c)).filter((n) => /\.claimed-/.test(n)) : []);
+  const textOf = (c) => fs.readdirSync(hbOf(c)).filter((n) => /^dm-only-pending\.jsonl/.test(n) && fs.statSync(path.join(hbOf(c), n)).isFile()).map((n) => fs.readFileSync(path.join(hbOf(c), n), 'utf8')).join('');
+  const envFor = (c) => ({ SEND_WORD_ALLOW_ENV: '1', SEND_WORD_NOW_SEQ: c.seq, SEND_WORD_HEARTBEAT_DIR: hbOf(c) });
+  const aged = (file, secondsAgo) => { const t = new Date(Date.now() - secondsAgo * 1000); fs.utimesSync(file, t, t); };
+  const rec = (name, sid8, atMin) => ({ sid8, name, sentAtMs: T0 + atMin * 60_000, lane: 'x' });
+  const line = (r) => `${JSON.stringify(r)}\n`;
+  const load = async () => (await import(pathToFileURL(SEND).href)).dueAcks;
+  const quiet = { out: () => {}, err: () => {} };
+
+  it('W40: a claim of the same pid from an earlier call keeps its records when a new call claims the pending file', async () => {
+    const c = caseAt(15);
+    fs.mkdirSync(hbOf(c), { recursive: true });
+    fs.writeFileSync(`${pendingOf(c)}.claimed-${process.pid}`, line(rec('Kept', 'dddddddd', 12)));
+    fs.writeFileSync(pendingOf(c), line(rec('Young', 'cccccccc', 12)));
+    const dueAcks = await load();
+    const code = dueAcks(envFor(c), quiet);
+    assert.equal(code, 0);
+    const all = textOf(c);
+    assert.match(all, /Kept/, 'the kept record of the earlier claim is still on disk');
+    assert.match(all, /Young/);
+  });
+
+  it('W41: the claim is fresh after the rename, so a second run does not take it while the first reads', async () => {
+    const c = caseAt(15);
+    fs.mkdirSync(hbOf(c), { recursive: true });
+    fs.writeFileSync(pendingOf(c), line(rec('Beta', 'bbbbbbbb', 0)));
+    aged(pendingOf(c), 600); // an old pending file: a rename keeps this mtime
+    const dueAcks = await load();
+    const inner = { code: null, out: [] };
+    let outerClaim = null;
+    const code = dueAcks(envFor(c), quiet, {
+      afterRead: () => {
+        outerClaim = claimedIn(c)[0];
+        inner.code = dueAcks({ ...envFor(c) }, { out: (s) => inner.out.push(s), err: () => {} });
+      },
+    });
+    assert.ok(outerClaim, 'the outer run holds a claim while it reads');
+    assert.equal(inner.code, 0, 'the second run found nothing it may take');
+    assert.deepEqual(inner.out, [], 'the second run named no record');
+    assert.equal(code, 4, 'the outer run still names Beta');
+  });
+
+  it('W42: a removal error after the records went back says so and does not requeue them', async () => {
+    const c = caseAt(15);
+    fs.mkdirSync(hbOf(c), { recursive: true });
+    fs.writeFileSync(pendingOf(c), line(rec('Young', 'cccccccc', 12)));
+    const dueAcks = await load();
+    const err = [];
+    const code = dueAcks(envFor(c), { out: () => {}, err: (s) => err.push(s) }, {
+      afterAppend: () => { // the claim cannot be removed: a folder with a file in it stands where it was
+        const claim = path.join(hbOf(c), claimedIn(c)[0]);
+        fs.rmSync(claim, { force: true });
+        fs.mkdirSync(claim);
+        fs.writeFileSync(path.join(claim, 'x'), 'x');
+      },
+    });
+    assert.equal(code, 1);
+    assert.match(err.join(''), /could not be removed/);
+    assert.doesNotMatch(err.join(''), /could not be given back/);
+    assert.equal((textOf(c).match(/Young/g) || []).length, 1, 'the record went back once');
+  });
+
+  it('W43: when another run takes the abandoned claim first, this run skips it with no failure and no second report', async () => {
+    const c = caseAt(15);
+    fs.mkdirSync(hbOf(c), { recursive: true });
+    const left = `${pendingOf(c)}.claimed-4242`;
+    fs.writeFileSync(left, line(rec('Beta', 'bbbbbbbb', 0)));
+    aged(left, 300);
+    const dueAcks = await load();
+    const inner = { code: null, out: [] };
+    let scanned = false;
+    const out = [];
+    const code = dueAcks(envFor(c), { out: (s) => out.push(s), err: () => {} }, {
+      afterScan: () => { scanned = true; inner.code = dueAcks(envFor(c), { out: (s) => inner.out.push(s), err: () => {} }); },
+    });
+    assert.ok(scanned, 'the scan seam ran');
+    assert.equal(inner.code, 4);
+    assert.match(inner.out.join(''), /Beta/);
+    assert.equal(code, 0, 'the run that lost the race has nothing to read and no failure');
+    assert.deepEqual(out, []);
+  });
+});
