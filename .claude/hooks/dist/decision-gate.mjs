@@ -3813,7 +3813,7 @@ function shapesOf(raw, tool, parsed, astOnly = false) {
   if (isReadyShape(raw) || calls.open > 0) {
     const view = views[0];
     const masked = maskQuoted(view, "Bash");
-    const pr = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
+    const pr = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n#]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
     const many = calls.total > 1 && calls.open > 0;
     for (const at2 of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
       add({ kind: "ready", pr, ...many ? { many: true } : {}, at: at2, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at2)}|${view}`);

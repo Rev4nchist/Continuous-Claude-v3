@@ -2271,7 +2271,7 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
   if (isReadyShape(raw) || calls.open > 0) {
     const view = views[0];
     const masked = maskQuoted(view, 'Bash');
-    const pr = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
+    const pr = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n#]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null; // no # between the ready word and the number: a digit run in a comment is no PR number (denied as no-pr)
     // Fix round 1 (seat read of efc9463a): a tap names one PR, so a command with a second ready call (undone or not) is denied: its first number may be another call's.
     const many = calls.total > 1 && calls.open > 0;
     for (const at of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
