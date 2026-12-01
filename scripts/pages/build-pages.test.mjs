@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { typedTimes, scrubDeep, build } from './build-pages.mjs';
+import { typedTimes, scrubDeep, build, holdSpan } from './build-pages.mjs';
 import { renderToday } from './today-render.mjs';
 
 test('a clock time typed in a notes field is found with its path, and a plain number is not', () => {
@@ -115,4 +115,30 @@ test('(d2) with no lane export the open taps from the notes file still show with
   assert.ok(html.includes('<b>1</b>wait on you'), 'the wait tile counts the open tap');
   const none = renderToday(facts, {});
   assert.ok(none.includes('<b>not checked</b>wait on you'), 'with no tap and no export the tile stays not checked');
+});
+
+const LAND_SHA = 'c4c3c12a32707b2c9d1e4f5a6b7c8d9e0f1a2b3c';
+const landFacts = () => ({
+  asof: { iso: '2026-12-01T18:00:00Z', chicago: '2026-12-01 12:00', tz: 'America/Chicago' },
+  day: { date: '2026-12-01', why: 'today' }, taps: { count: 0 }, runs: null, stuck: [], sources: [],
+  lands: [{ merged_at: '2026-12-01T17:00:00Z', pr: 866, lanes: ['x'], ci: 'green', sha: LAND_SHA }],
+  board: { asks: { count: 0, oldest_days: 0, rows: [] }, sessions: [], new_cards: 0 },
+});
+
+test('the Lands table shows a short sha of 8 characters, not the whole commit id', () => {
+  const html = renderToday(landFacts(), {});
+  assert.ok(html.includes('<code>c4c3c12a</code>'), 'the Commit cell holds the 8 character sha');
+  assert.ok(!html.includes(LAND_SHA), 'the 40 character sha is not on the page');
+});
+
+test('a hit inside a sha cell holds back the whole cell, never text in the middle of the sha', () => {
+  const line = '<tr><td>10:00</td><td><code>c4c3c12a327be</code></td></tr>';
+  const col = line.indexOf('327') + 1;
+  assert.equal(holdSpan(line, col), '<tr><td>10:00</td><td><code>held back</code></td></tr>');
+});
+
+test('a hit in plain text still holds back only the digit run', () => {
+  const line = '<p>PR 327 landed</p>';
+  assert.equal(holdSpan(line, line.indexOf('327') + 1), '<p>PR held back landed</p>');
+  assert.equal(holdSpan('<p>no digits here</p>', 4), null);
 });
