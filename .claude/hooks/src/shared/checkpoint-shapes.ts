@@ -19,7 +19,7 @@
  * reached by an alias or a wrapper the text does not name. Brace expansion in the subcommand word (`gh pr {create,x}`) is read as a
  * ready (fail closed).
  */
-import { isPrOpenCommand, isPrOpenText, normalizeGh, squashQuotes } from '../pr-opened-review-loop.js';
+import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from '../pr-opened-review-loop.js';
 
 export interface LabelShape {
   /** The review:<name> tokens the command adds, lower case, once each. */
@@ -85,39 +85,68 @@ export function isNonDraftCreate(raw: string): boolean {
 
 // ---------- ready ----------
 
-const READY_CLI = /\bgh\s+pr\s+ready\b/gi;
 const READY_GRAPHQL = /markPullRequestReadyForReview/i;
-/** Brace expansion in the subcommand word (`gh pr {ready,x}`) hides the subcommand: read it as a ready. */
-const READY_BRACE = /\bgh\s+pr\s+\S*[{}]/i;
 const UNDO = /(?:^|\s)--undo(?=\s|$)/;
-/** The same two patterns as READY_GRAPHQL and READY_BRACE, global, to count their matches (readyCalls). */
-/** A gh call, then the word pr, then the word ready, in one segment: words (flags and their values) may stand between; no separator, no line break is crossed. */
-const READY_ANY = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b/gi;
-const READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, 'gi');
-const READY_BRACE_ALL = new RegExp(READY_BRACE.source, 'gi');
-
 /**
- * `gh pr ready` or the GraphQL mutation. `--undo` (back to draft, the recovery path) excuses a `gh pr ready` only when the token
- * sits in the same command segment, before any comment or redirect, outside quotes. `--undo=false` is a real ready.
+ * Words that name another gh command (a gh top-level command or a `gh pr` subcommand). A ready word after one of them is data: a list search,
+ * a --json field, a label, a comment (ready-guard-followups, gaps 2). The reader skips flags and their values, so a word that is none of these
+ * may stand between gh and pr, and between pr and ready. Residual (accepted): a flag value that equals one of these words (`gh pr -R view ready 7`).
  */
-export function isReadyShape(raw: string): boolean {
-  return READY_GRAPHQL.test(raw) || READY_BRACE.test(raw) || uncovered(raw, READY_CLI, (s) => UNDO.test(s));
+const OTHER_GH_WORD = 'list|ls|view|status|checks|diff|comment|edit|close|reopen|merge|create|new|checkout|co|review|lock|unlock|update-branch|develop|issue|search|api|run|repo|label|release|workflow|gist|auth|config|alias|browse|codespace|extension|cache|project|secret|variable|ruleset|org';
+const GH_WORD = String.raw`(?!(?:${OTHER_GH_WORD})(?:[ \t]|$))[^\s|;&]+`;
+/** The same, and not the word ready: a brace form after `ready` is a second word of the same call, not a second call. */
+const GH_WORD_NOT_READY = String.raw`(?!(?:${OTHER_GH_WORD}|ready)(?:[ \t]|$))[^\s|;&]+`;
+/**
+ * A gh call, then the word pr, then the word ready, in one segment: flags and their values may stand between (gh -R x pr ready 7, gh --repo=x pr ready 7);
+ * no separator and no line break is crossed. One reader for the CCv3 lock (pre-pr-gate) and the app-folder rule (decision-gate), through isReadyShape and readyCalls.
+ */
+const READY_ANY = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD}[ \t]+)*?ready\b`, 'gi');
+/** Brace expansion in the subcommand word (`gh pr {ready,x}`, `gh -R x pr {ready,x}`) hides the subcommand: read it as a ready. */
+const READY_BRACE_ALL = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD_NOT_READY}[ \t]+)*?\S*[{}]`, 'gi');
+const READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, 'gi');
+/** A command that only reads: the bare mutation name after it is a search term, not a call (gap 2, rg over the hook source). */
+const READ_COMMAND = /^\s*(?:rg|grep|egrep|fgrep|ag|ack|git\s+grep|select-string|sls|findstr|cat|type|get-content|gc)(?=\s)/i;
+/** A gh api call or an HTTP client anywhere in the text: the mutation name may reach GitHub, so it counts (fail closed). */
+const SENDS_REQUEST = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?api\b|\b(?:curl|wget|invoke-restmethod|invoke-webrequest|irm|iwr)\b/i;
+
+/** The GraphQL mutation as a ready call: counted unless every segment that holds the name is a read command and no request is sent anywhere. */
+function graphqlCalls(view: string): number {
+  const n = countOf(READY_GRAPHQL_ALL, view);
+  if (n === 0 || SENDS_REQUEST.test(squashQuotes(view))) return n;
+  return segmentsOf(view).filter((s) => READY_GRAPHQL.test(s)).every((s) => READ_COMMAND.test(s)) ? 0 : n;
+}
+
+/** The ready calls of one reading of the text (see readyCalls). */
+function readyCallsIn(view: string): { total: number; open: number } {
+  // Fix round 2 (Dave's tap, via the seat): the GraphQL mutation and the brace form are ready calls too. No --undo excuses them.
+  const forms = graphqlCalls(view) + countOf(READY_BRACE_ALL, view);
+  // Fix round 3 (finding 2, Dave's tap via the seat): a gh call with the word pr and later the word ready in one segment, with flags between, is a ready call.
+  const cli = countOf(READY_ANY, squashQuotes(view));
+  if (cli === 0 || quoteDoubt(view)) return { total: cli + forms, open: cli + forms };
+  const covered = segmentsOf(stripQuotes(view)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_ANY, s), 0);
+  return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
 }
 
 /**
- * The `gh pr ready` calls of a command, by the reader isReadyShape uses: `total` all of them (quotes deleted, so spliced words count) and `open` the ones
- * no `--undo` excuses (doubt about the quote edges excuses none). decision-gate.ts denies a covered app folder's command with `total` over 1 and `open`
- * over 0: its tap names one PR, and the first number of the text may belong to an undone call.
+ * The `gh pr ready` calls of a command: `total` all of them (quotes deleted, so spliced words count) and `open` the ones no `--undo` excuses
+ * (doubt about the quote edges excuses none). decision-gate.ts denies a covered app folder's command with `total` over 1 and `open` over 0:
+ * its tap names one PR, and the first number of the text may belong to an undone call.
+ * The text is read as normalizeGh leaves it (gh.exe and a quoted "gh" are gh), and as each shell joins its continued lines (a backslash-newline in
+ * bash, a backtick-newline in PowerShell) and as it stands. The reading with the most open calls decides (fail closed). Gap 1 and gap 3.
  */
 export function readyCalls(raw: string): { total: number; open: number } {
-  // Fix round 2 (Dave's tap, via the seat): the GraphQL mutation and the brace form that isReadyShape also reads are ready calls too. No --undo excuses them.
-  const forms = countOf(READY_GRAPHQL_ALL, raw) + countOf(READY_BRACE_ALL, raw);
-  // Fix round 3 (finding 2, Dave's tap via the seat): a gh call with the word pr and later the word ready in one segment, with flags between (-R x, --repo=x, --hostname h),
-  // is a ready call too. READY_ANY is a superset of READY_CLI; isReadyShape (shared with pre-pr-gate) keeps READY_CLI.
-  const cli = countOf(READY_ANY, squashQuotes(raw));
-  if (cli === 0 || quoteDoubt(raw)) return { total: cli + forms, open: cli + forms };
-  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_ANY, s), 0);
-  return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
+  const text = normalizeGh(raw);
+  const views = [...new Set([text, joinContinuations(text, 'bash'), joinContinuations(text, 'pwsh')])];
+  return views.map(readyCallsIn).reduce((best, c) => (c.open > best.open || (c.open === best.open && c.total > best.total) ? c : best));
+}
+
+/**
+ * `gh pr ready` (with or without gh flags before or after pr), the brace form or the GraphQL mutation. `--undo` (back to draft, the recovery path)
+ * excuses a `gh pr ready` only when the token sits in the same command segment, before any comment or redirect, outside quotes.
+ * `--undo=false` is a real ready.
+ */
+export function isReadyShape(raw: string): boolean {
+  return readyCalls(raw).open > 0;
 }
 
 // ---------- labels ----------

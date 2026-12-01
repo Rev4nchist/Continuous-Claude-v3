@@ -2594,9 +2594,21 @@ const gitIn = (deps: Deps, dir: string): GitRun => (args) => deps.git(dir, args)
 interface CmdRepo { named: string | null; repo: string | null; foreign: boolean; nonLiteral: boolean }
 function cmdRepoOf(s: Shape, named: string | null, env: NodeJS.ProcessEnv): CmdRepo {
   const text = s.ftext ?? s.text ?? '';
-  const prior = s.prior ?? NO_PRIOR;
-  const repo = commandRepo(text, s.fmtext ?? s.mtext ?? text, env, prior.repos);
+  const mtext = s.fmtext ?? s.mtext ?? text;
+  // A ready shape carries the whole text, so its repo is read from EVERY command segment and every GH_REPO of the text (ready-guard-followups, gap 5): a call for
+  // another repo can then never use this folder's tap. Fail closed: any segment that names another repo, or two repos, never equals the key repo.
+  const prior = s.kind === 'ready' ? mergePrior(s.prior ?? NO_PRIOR, priorGhRepo(text, mtext)) : (s.prior ?? NO_PRIOR);
+  const repo = s.kind === 'ready' ? readyRepoOf(text, mtext, env, prior.repos) : commandRepo(text, mtext, env, prior.repos);
   return { named, repo, foreign: repo !== null && repo !== CCV3_REPO, nonLiteral: hasNonLiteralRepo(text) || CLUSTER_VAR_REPO.test(text) || prior.nonLiteral };
+}
+const mergePrior = (a: { repos: string[]; nonLiteral: boolean }, b: { repos: string[]; nonLiteral: boolean }): { repos: string[]; nonLiteral: boolean } =>
+  ({ repos: [...new Set([...a.repos, ...b.repos])], nonLiteral: a.nonLiteral || b.nonLiteral });
+/** commandRepo of each command segment (cut at ; & | and line ends, as commandRepo cuts), the repos united: one repo, or every slug sorted and joined by a space. */
+function readyRepoOf(text: string, mtext: string, env: NodeJS.ProcessEnv, prior: readonly string[]): string | null {
+  const starts = [0, ...[...mtext.replace(/>&|&>/g, '  ').matchAll(/[;&|\r\n]+/g)].map((m) => m.index + m[0].length)];
+  const slugs = new Set<string>();
+  for (const at of starts) for (const slug of (commandRepo(text.slice(at), mtext.slice(at), env, prior) ?? '').split(' ')) if (slug !== '') slugs.add(slug);
+  return slugs.size === 0 ? null : [...slugs].sort().join(' ');
 }
 /**
  * Seat review 1, item 1: a variable after -R at the end of a short-flag cluster (-dR $R, -fR=%R%). hasNonLiteralRepo (checkpoint-shapes.ts,

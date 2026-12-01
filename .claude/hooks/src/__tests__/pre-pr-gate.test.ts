@@ -1782,6 +1782,12 @@ describe('B: the checkpoint gate (PR B)', () => {
     'gh pr ready https://github.com/Rev4nchist/Continuous-Claude-v3/pull/201',
     'gh pr ready 201 -R someone/else -R Rev4nchist/Continuous-Claude-v3',
     'gh pr ready 201 -R Rev4nchist/Continuous-Claude-v3 -R someone/else',
+    // Card ccv3-ready-flag-first: a gh flag before pr is still the ready (RF1 of checkpoint-shapes-ready.test.ts is the RED proof).
+    'gh -R Rev4nchist/Continuous-Claude-v3 pr ready 201',
+    'gh --repo Rev4nchist/Continuous-Claude-v3 pr ready 201',
+    'gh --repo=Rev4nchist/Continuous-Claude-v3 pr ready 201',
+    'gh --hostname github.com pr ready 201',
+    'gh.exe -R Rev4nchist/Continuous-Claude-v3 pr ready 201',
   ];
   // Label adds that name a review: label in the text. Allowed only with a pathway for HEAD whose label equals the one named (Dave A.a).
   const LABEL = [

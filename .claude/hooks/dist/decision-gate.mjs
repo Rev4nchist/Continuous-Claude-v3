@@ -700,29 +700,35 @@ var segmentsOf = (text) => text.split(/[;&|\r\n]+/);
 var countOf = (re, text) => (text.match(re) ?? []).length;
 var plainPart = (segment) => segment.split(/#|<|>|\$\(|`/)[0];
 var quoteDoubt = (raw) => /\\["']|`["']/.test(raw) || countOf(/["']/g, stripQuotes(raw)) % 2 === 1;
-function uncovered(raw, re, ok) {
-  const total = countOf(re, squashQuotes(raw));
-  if (total === 0) return false;
-  if (quoteDoubt(raw)) return true;
-  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter(ok).reduce((n, s) => n + countOf(re, s), 0);
-  return total > covered;
-}
-var READY_CLI = /\bgh\s+pr\s+ready\b/gi;
 var READY_GRAPHQL = /markPullRequestReadyForReview/i;
-var READY_BRACE = /\bgh\s+pr\s+\S*[{}]/i;
 var UNDO = /(?:^|\s)--undo(?=\s|$)/;
-var READY_ANY = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b/gi;
+var OTHER_GH_WORD = "list|ls|view|status|checks|diff|comment|edit|close|reopen|merge|create|new|checkout|co|review|lock|unlock|update-branch|develop|issue|search|api|run|repo|label|release|workflow|gist|auth|config|alias|browse|codespace|extension|cache|project|secret|variable|ruleset|org";
+var GH_WORD = String.raw`(?!(?:${OTHER_GH_WORD})(?:[ \t]|$))[^\s|;&]+`;
+var GH_WORD_NOT_READY = String.raw`(?!(?:${OTHER_GH_WORD}|ready)(?:[ \t]|$))[^\s|;&]+`;
+var READY_ANY = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD}[ \t]+)*?ready\b`, "gi");
+var READY_BRACE_ALL = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD_NOT_READY}[ \t]+)*?\S*[{}]`, "gi");
 var READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, "gi");
-var READY_BRACE_ALL = new RegExp(READY_BRACE.source, "gi");
-function isReadyShape(raw) {
-  return READY_GRAPHQL.test(raw) || READY_BRACE.test(raw) || uncovered(raw, READY_CLI, (s) => UNDO.test(s));
+var READ_COMMAND = /^\s*(?:rg|grep|egrep|fgrep|ag|ack|git\s+grep|select-string|sls|findstr|cat|type|get-content|gc)(?=\s)/i;
+var SENDS_REQUEST = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?api\b|\b(?:curl|wget|invoke-restmethod|invoke-webrequest|irm|iwr)\b/i;
+function graphqlCalls(view) {
+  const n = countOf(READY_GRAPHQL_ALL, view);
+  if (n === 0 || SENDS_REQUEST.test(squashQuotes(view))) return n;
+  return segmentsOf(view).filter((s) => READY_GRAPHQL.test(s)).every((s) => READ_COMMAND.test(s)) ? 0 : n;
+}
+function readyCallsIn(view) {
+  const forms = graphqlCalls(view) + countOf(READY_BRACE_ALL, view);
+  const cli = countOf(READY_ANY, squashQuotes(view));
+  if (cli === 0 || quoteDoubt(view)) return { total: cli + forms, open: cli + forms };
+  const covered = segmentsOf(stripQuotes(view)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_ANY, s), 0);
+  return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
 }
 function readyCalls(raw) {
-  const forms = countOf(READY_GRAPHQL_ALL, raw) + countOf(READY_BRACE_ALL, raw);
-  const cli = countOf(READY_ANY, squashQuotes(raw));
-  if (cli === 0 || quoteDoubt(raw)) return { total: cli + forms, open: cli + forms };
-  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_ANY, s), 0);
-  return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
+  const text = normalizeGh(raw);
+  const views = [.../* @__PURE__ */ new Set([text, joinContinuations(text, "bash"), joinContinuations(text, "pwsh")])];
+  return views.map(readyCallsIn).reduce((best, c) => c.open > best.open || c.open === best.open && c.total > best.total ? c : best);
+}
+function isReadyShape(raw) {
+  return readyCalls(raw).open > 0;
 }
 var WORD = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`;
 var ADD_LABEL = new RegExp(String.raw`(?:^|\s)--add-label(?:=|\s+)(${WORD})`, "g");
@@ -3989,9 +3995,17 @@ function coveredAmong(deps, dirs) {
 var gitIn = (deps, dir) => (args) => deps.git(dir, args);
 function cmdRepoOf(s, named, env) {
   const text = s.ftext ?? s.text ?? "";
-  const prior = s.prior ?? NO_PRIOR;
-  const repo = commandRepo(text, s.fmtext ?? s.mtext ?? text, env, prior.repos);
+  const mtext = s.fmtext ?? s.mtext ?? text;
+  const prior = s.kind === "ready" ? mergePrior(s.prior ?? NO_PRIOR, priorGhRepo(text, mtext)) : s.prior ?? NO_PRIOR;
+  const repo = s.kind === "ready" ? readyRepoOf(text, mtext, env, prior.repos) : commandRepo(text, mtext, env, prior.repos);
   return { named, repo, foreign: repo !== null && repo !== CCV3_REPO, nonLiteral: hasNonLiteralRepo(text) || CLUSTER_VAR_REPO.test(text) || prior.nonLiteral };
+}
+var mergePrior = (a, b) => ({ repos: [.../* @__PURE__ */ new Set([...a.repos, ...b.repos])], nonLiteral: a.nonLiteral || b.nonLiteral });
+function readyRepoOf(text, mtext, env, prior) {
+  const starts = [0, ...[...mtext.replace(/>&|&>/g, "  ").matchAll(/[;&|\r\n]+/g)].map((m) => m.index + m[0].length)];
+  const slugs = /* @__PURE__ */ new Set();
+  for (const at2 of starts) for (const slug of (commandRepo(text.slice(at2), mtext.slice(at2), env, prior) ?? "").split(" ")) if (slug !== "") slugs.add(slug);
+  return slugs.size === 0 ? null : [...slugs].sort().join(" ");
 }
 var CLUSTER_VAR_REPO = /(?:^|\s)-[A-Za-z]+R\s*=?["']?[^\s"']*(?:\$|\x60|%[A-Za-z_]\w*%)/;
 var namesCcv3 = (repo) => repo !== null && repo.split(" ").includes(CCV3_REPO);

@@ -574,14 +574,35 @@ function isNonDraftCreate(raw) {
   if (!/\bgh\s+pr\s+create\b/i.test(squashQuotes(raw))) return uncovered(raw, GH_API, (s) => API_DRAFT.test(s));
   return uncovered(raw, CLI_CREATE, (s) => CLI_DRAFT.test(s)) || apiCreateUncovered(raw);
 }
-var READY_CLI = /\bgh\s+pr\s+ready\b/gi;
 var READY_GRAPHQL = /markPullRequestReadyForReview/i;
-var READY_BRACE = /\bgh\s+pr\s+\S*[{}]/i;
 var UNDO = /(?:^|\s)--undo(?=\s|$)/;
+var OTHER_GH_WORD = "list|ls|view|status|checks|diff|comment|edit|close|reopen|merge|create|new|checkout|co|review|lock|unlock|update-branch|develop|issue|search|api|run|repo|label|release|workflow|gist|auth|config|alias|browse|codespace|extension|cache|project|secret|variable|ruleset|org";
+var GH_WORD = String.raw`(?!(?:${OTHER_GH_WORD})(?:[ \t]|$))[^\s|;&]+`;
+var GH_WORD_NOT_READY = String.raw`(?!(?:${OTHER_GH_WORD}|ready)(?:[ \t]|$))[^\s|;&]+`;
+var READY_ANY = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD}[ \t]+)*?ready\b`, "gi");
+var READY_BRACE_ALL = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD_NOT_READY}[ \t]+)*?\S*[{}]`, "gi");
 var READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, "gi");
-var READY_BRACE_ALL = new RegExp(READY_BRACE.source, "gi");
+var READ_COMMAND = /^\s*(?:rg|grep|egrep|fgrep|ag|ack|git\s+grep|select-string|sls|findstr|cat|type|get-content|gc)(?=\s)/i;
+var SENDS_REQUEST = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?api\b|\b(?:curl|wget|invoke-restmethod|invoke-webrequest|irm|iwr)\b/i;
+function graphqlCalls(view) {
+  const n = countOf(READY_GRAPHQL_ALL, view);
+  if (n === 0 || SENDS_REQUEST.test(squashQuotes(view))) return n;
+  return segmentsOf(view).filter((s) => READY_GRAPHQL.test(s)).every((s) => READ_COMMAND.test(s)) ? 0 : n;
+}
+function readyCallsIn(view) {
+  const forms = graphqlCalls(view) + countOf(READY_BRACE_ALL, view);
+  const cli = countOf(READY_ANY, squashQuotes(view));
+  if (cli === 0 || quoteDoubt(view)) return { total: cli + forms, open: cli + forms };
+  const covered = segmentsOf(stripQuotes(view)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_ANY, s), 0);
+  return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
+}
+function readyCalls(raw) {
+  const text = normalizeGh(raw);
+  const views = [.../* @__PURE__ */ new Set([text, joinContinuations(text, "bash"), joinContinuations(text, "pwsh")])];
+  return views.map(readyCallsIn).reduce((best, c) => c.open > best.open || c.open === best.open && c.total > best.total ? c : best);
+}
 function isReadyShape(raw) {
-  return READY_GRAPHQL.test(raw) || READY_BRACE.test(raw) || uncovered(raw, READY_CLI, (s) => UNDO.test(s));
+  return readyCalls(raw).open > 0;
 }
 var WORD = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`;
 var ADD_LABEL = new RegExp(String.raw`(?:^|\s)--add-label(?:=|\s+)(${WORD})`, "g");

@@ -2548,6 +2548,8 @@ describe('RG ready-guard-followups: the known gaps of the app-folder ready reade
       'gh pr view 1 -R acme/app-x ; gh pr ready 7 -R other/lib',
       'gh pr view 1 -R acme/app-x && gh pr ready 7 --repo other/lib',
       'true; gh pr ready 7 -R other/lib',
+      'GH_REPO=other/lib; gh pr ready 7',
+      "$env:GH_REPO='other/lib'; gh pr ready 7",
     ]) {
       readyX();
       expect(denyOf(bash(c))?.pattern, c).toBe('repo-differs');
