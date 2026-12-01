@@ -1169,3 +1169,56 @@ describe('W40 to W43 the claim design of --due-acks', () => {
     assert.deepEqual(out, []);
   });
 });
+
+// Card send-word-claim-window (CodeRabbit CLI run 2 on send-word-pending-failure-paths, head 47f87f33): two small gaps in the claim of --due-acks.
+// Each row names the source change that turns it red:
+//   W44  a claim is fresh at the moment of the rename, not only after a later touch  -> the touch runs after the rename, so a second run in that gap reads the old time of the pending file and takes the claim
+//   W45  a failed scan of the claim folder exits 1 and prints one line               -> the scan error is swallowed and the run reports nothing (exit 0)
+//   W45b a claim folder that does not exist yet is not an error                      -> the scan treats every error alike and fails on the normal first run
+describe('W44 and W45 the claim window and the folder scan of --due-acks', () => {
+  const T0 = Date.parse(T_CST);
+  const caseAt = (minutes) => newCase('x', { clock: [new Date(T0 + minutes * 60_000).toISOString(), new Date(T0 + (minutes + 1) * 60_000).toISOString()] });
+  const hbOf = (c) => path.join(c.dir, 'wake-watch');
+  const pendingOf = (c) => path.join(hbOf(c), 'dm-only-pending.jsonl');
+  const envFor = (c) => ({ SEND_WORD_ALLOW_ENV: '1', SEND_WORD_NOW_SEQ: c.seq, SEND_WORD_HEARTBEAT_DIR: hbOf(c) });
+  const load = async () => (await import(pathToFileURL(SEND).href)).dueAcks;
+
+  it('W44: the claim is fresh at the moment of the rename, so no second run can see it as old', async () => {
+    const c = caseAt(15);
+    fs.mkdirSync(hbOf(c), { recursive: true });
+    fs.writeFileSync(pendingOf(c), `${JSON.stringify({ sid8: 'bbbbbbbb', name: 'Beta', sentAtMs: T0, lane: 'x' })}\n`);
+    const old = new Date(Date.now() - 600_000);
+    fs.utimesSync(pendingOf(c), old, old);
+    const dueAcks = await load();
+    const ages = [];
+    dueAcks(envFor(c), { out: () => {}, err: () => {} }, {
+      afterRename: (claim) => { ages.push(Date.now() - fs.statSync(claim).mtimeMs); },
+    });
+    assert.equal(ages.length, 1, 'the rename seam ran once');
+    assert.ok(ages[0] < 5000, `the claim was ${ages[0]} ms old at the rename`);
+  });
+
+  it('W45: a failed scan of the claim folder is reported once and the exit is 1', async () => {
+    const c = caseAt(15);
+    fs.mkdirSync(hbOf(c), { recursive: true });
+    const dueAcks = await load();
+    const err = [];
+    const code = dueAcks(envFor(c), { out: () => {}, err: (s) => err.push(s) }, {
+      readdir: () => { throw Object.assign(new Error('access denied'), { code: 'EACCES' }); },
+    });
+    assert.equal(code, 1);
+    assert.equal(err.length, 1);
+    assert.match(err.join(''), /cannot be scanned/);
+  });
+
+  it('W45b: a claim folder that does not exist yet is the normal first run: exit 0, no line', async () => {
+    const c = caseAt(15);
+    const dueAcks = await load();
+    const err = [];
+    const code = dueAcks(envFor(c), { out: () => {}, err: (s) => err.push(s) }, {
+      readdir: () => { throw Object.assign(new Error('no folder'), { code: 'ENOENT' }); },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(err, []);
+  });
+});
