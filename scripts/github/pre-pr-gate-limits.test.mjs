@@ -111,7 +111,14 @@ const serialNames = () => (PrePr.HOOKS_SERIAL_FILES ?? []).slice().sort();
 const excludedNames = (args) => args.flatMap((a, i) => (args[i - 1] === '--exclude' ? [a.replace(/^\*\*\//, '')] : [])).sort();
 const filterFiles = (args) => args.filter((a) => a.startsWith('src/__tests__/')).map((a) => `${a}.ts`);
 const sharedArgs = (args) => args.filter((a) => a.startsWith('--retry=') || a.startsWith('--testTimeout=') || a.startsWith('--reporter=') || a === '--includeTaskLocation');
-const vitestMjs = () => path.join(path.dirname(createRequire(path.join(ROOT, '.claude/hooks/package.json')).resolve('vitest/package.json')), 'vitest.mjs');
+// null when vitest does not resolve from .claude/hooks: a worktree with no node_modules and no shared store link (.claude/worktrees/node_modules).
+// CCV3_HG5_HOOKS_DIR (row HG5s only) moves the resolver to another folder, so a linked checkout can show the missing-link case.
+const vitestMjs = () => {
+  const base = process.env.CCV3_HG5_HOOKS_DIR || path.join(ROOT, '.claude/hooks');
+  try { return path.join(path.dirname(createRequire(path.join(base, 'package.json')).resolve('vitest/package.json')), 'vitest.mjs'); } catch { return null; }
+};
+// HG5 skips, with one printed reason, only when vitest does not resolve. When it resolves, HG5 runs and still fails on a wrong list.
+const HG5_SKIP = vitestMjs() ? false : 'vitest does not resolve from .claude/hooks (no node_modules and no shared store link): run node scripts/worktree/shared-deps.mjs --check';
 
 test('HG1: the main hooks-vitest pass excludes the twelve serial files and keeps its retry, time limit and reporters', () => {
   const g = gateById('hooks-vitest');
@@ -153,7 +160,7 @@ test('HG4: the two passes together run every hooks test file exactly once', () =
   assert.deepEqual([...main, ...git].sort(), all);
 });
 
-test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the twelve files, the second pass runs only them', () => {
+test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the twelve files, the second pass runs only them', { skip: HG5_SKIP }, () => {
   const hooks = path.join(ROOT, '.claude/hooks');
   const list = (args) => {
     const r = spawnSync('node', [vitestMjs(), 'list', '--filesOnly', ...args.filter((a) => a === '--exclude' || !a.startsWith('--') || a.endsWith('.test.ts'))], { cwd: hooks, encoding: 'utf8', timeout: 120_000 });
