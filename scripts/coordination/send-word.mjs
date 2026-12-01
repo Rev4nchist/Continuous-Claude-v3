@@ -54,7 +54,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { KINDS, formatLine, formatTime } from './gate-lines.mjs';
-import { isLive } from './lib/heartbeat.mjs';
+import { defaultDir, isLive } from './lib/heartbeat.mjs';
+import { markPath } from './wake-watch.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MARKER = '=== SEND-WORD TEXT (copy this into SendMessage, nothing else) ===';
@@ -289,6 +290,65 @@ export function laneDmOnlyWhenWatched(env = process.env) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8'))?.words?.laneDmOnlyWhenWatched === true; } catch { return false; }
 }
 
+// ---- the 10-minute no-ack rule (card coord-seat-wake-watch, ALSO point 2; D3) ----
+const PENDING_FILE = 'dm-only-pending.jsonl';
+/** D3: a receiver that got the lane DM only, with no sign of its watcher after this long, needs the SendMessage copy. */
+export const NO_ACK_MS = 10 * 60_000;
+const SID8_ONLY = /^[0-9a-f]{8}$/i;
+const pendingPath = (env) => path.join(heartbeatDir(env) ?? defaultDir(), PENDING_FILE);
+
+/** One line in the pending file for a lane-DM-only receiver. Returns null, or the reason when the line could not be written. */
+export function recordPending(env, rec) {
+  try {
+    const file = pendingPath(env);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${JSON.stringify(rec)}\n`);
+    return null;
+  } catch (err) { return err.message; }
+}
+
+/** The mark of the watcher of one session changed after `sinceMs`: it saw an event after the word was sent. */
+function markMovedSince(env, sid8, sinceMs) {
+  try { return fs.statSync(markPath(sid8, heartbeatDir(env) ?? defaultDir())).mtimeMs > sinceMs; } catch { return false; }
+}
+
+/**
+ * `send-word.mjs --due-acks`: names each lane-DM-only receiver that is 10 minutes old with no ack. A record is read once: an acked record, a due one
+ * and a damaged line are removed; a younger one stays. Exit 0 nothing due, exit 4 something due (one line each on stdout). Never throws on a bad file.
+ */
+export function dueAcks(env, io, hooks = {}) {
+  const file = pendingPath(env);
+  // The file is claimed by a rename: a record that send-word appends from now on goes to a NEW file, so it can never be overwritten by the write-back
+  // below (CodeRabbit CLI run 1, major). The records that stay are appended back to the pending file at the end.
+  const claimed = `${file}.claimed-${process.pid}`;
+  try { fs.renameSync(file, claimed); } catch (err) {
+    if (err.code === 'ENOENT') return 0;
+    io.err(`send-word: the pending file cannot be claimed (${err.message}): nothing was checked\n`);
+    return 1;
+  }
+  let lines = [];
+  try { lines = fs.readFileSync(claimed, 'utf8').split('\n').filter(Boolean); } catch { /* an unreadable file has no record to name */ }
+  if (typeof hooks.afterRead === 'function') hooks.afterRead();
+  const nowMs = readClock(env).getTime();
+  const keep = [];
+  const due = [];
+  for (const line of lines) {
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.sid8 !== 'string' || !SID8_ONLY.test(rec.sid8) || typeof rec.name !== 'string' || !Number.isFinite(rec.sentAtMs)) continue;
+    if (nowMs - rec.sentAtMs < NO_ACK_MS) { keep.push(line); continue; }
+    if (!markMovedSince(env, rec.sid8, rec.sentAtMs)) due.push(rec);
+  }
+  try {
+    if (keep.length > 0) fs.appendFileSync(file, keep.map((l) => `${l}\n`).join(''));
+    fs.rmSync(claimed, { force: true });
+  } catch (err) {
+    io.err(`send-word: the records that stay could not be given back (${err.message}); they are kept in ${path.basename(claimed)}\n`);
+  }
+  for (const rec of due) io.out(`send-word: no ack from ${rec.name} 10 min after the lane DM (lane ${rec.lane ?? '-'}): send the SendMessage copy now\n`);
+  return due.length > 0 ? 4 : 0;
+}
+
 const SRC_TIME = /SRCTIME\{([^}]*)\}/g;
 const SRC_TIME_VALUE = /^(?:[01]?\d|2[0-3]):[0-5]\d$/;
 
@@ -338,6 +398,10 @@ function say(name, lane, text, env) {
 
 export function main(argv, env = process.env, io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) }) {
   try {
+    if (argv.includes('--due-acks')) {
+      if (argv.length !== 1) throw new Refusal('send-word: --due-acks takes no other flag');
+      return dueAcks(env, io);
+    }
     const a = parseArgs(argv);
     let raw;
     try { raw = fs.readFileSync(a.file, 'utf8'); } catch { throw new Refusal(`send-word: cannot read ${a.file}`); }
@@ -397,7 +461,14 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
 
     // Flag words.laneDmOnlyWhenWatched (off unless the flag file says true): a receiver whose DM was sent and whose heartbeat is live gets the lane DM only.
     // Everyone else, a failed or unconfirmed send included, still needs the SendMessage copy. With every receiver watched the block is left out.
-    const watched = watchFlag ? sent.filter((r) => r.sid8 && isLive(r.sid8, { dir: heartbeatDir(env) }).live) : [];
+    const liveReceivers = watchFlag ? sent.filter((r) => r.sid8 && isLive(r.sid8, { dir: heartbeatDir(env) }).live) : [];
+    // The 10-minute no-ack rule (D3): each lane-DM-only receiver is recorded, and `--due-acks` names the ones with no ack after 10 minutes.
+    // A receiver whose record cannot be written has no such fallback, so it keeps the SendMessage copy (CodeRabbit CLI run 1).
+    const watched = liveReceivers.filter((r) => {
+      const why = recordPending(env, { sid8: r.sid8, name: r.name, sentAtMs: now.getTime(), lane: a.lane });
+      if (why) io.err(`send-word: the no-ack record for ${r.name} was NOT written (${why}): send the SendMessage copy to them\n`);
+      return !why;
+    });
     const needsMessage = receivers.filter((r) => !watched.includes(r));
     if (watched.length > 0) {
       io.err(`send-word: lane DM only: ${names(watched)}\n`);

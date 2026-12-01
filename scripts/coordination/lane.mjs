@@ -72,7 +72,8 @@
  *   node scripts/coordination/lane.mjs renew            # push my leases out to now+90m; a later lease (a park) stays
  *   node scripts/coordination/lane.mjs say "message" [--to <name|sid-prefix>] [--lane <id>]
  *   node scripts/coordination/lane.mjs inbox [--peek]   # unread; advances watermark unless --peek
- *   node scripts/coordination/lane.mjs inbox --wait [--timeout N]   # read-only: waits for the first unread direct message, or broadcast said with `say` (kind note, no lane id); N is 1 to 3600 s, default 600.
+ *   node scripts/coordination/lane.mjs inbox --wait [--timeout N] [--after EVENT_ID]   # read-only: waits for the first unread direct message, or broadcast said with `say` (kind note, no lane id); N is 1 to 3600 s, default 600.
+ *                                                       # --after EVENT_ID: only an event with an id above it wakes the wait (the mark of wake-watch.mjs); a bad id, --after=N or --after without --wait is a usage error, exit 1
  *                                                       # Polls at once, then every 15 s, one connection per poll; writes no cursor. Exit 0 prints `inbox wait: event <N> from <label> kind <kind>` (no body); exit 75 at the limit.
  *                                                       # Run it with run_in_background at each wait on the seat. A bad N, or --wait with --peek or --id, is a usage error, exit 1
  *   node scripts/coordination/lane.mjs inbox --id <N>   # read-only: one event in full, no cursor write. Only a direct message to me, or a broadcast of this board
@@ -128,7 +129,7 @@ import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
 import { repoPath, userHome } from './canon-home.mjs';
 import { DEFAULT_BOARD, boardRoots, laneCliCmd, loadRegistry, normalizeRoot, resolveBoard, wmKey } from './lane-board.mjs';
-import { parseWaitFlags, pollMs, waitForEvent } from './lane-inbox-wait.mjs';
+import { hasAfterFlag, parseWaitFlags, pollMs, waitForEvent } from './lane-inbox-wait.mjs';
 import { planKanban } from './kanban-apply.mjs';
 import { parseBand, parseExpect, parseP0List, parsePriority } from './lane-band.mjs';
 import { landedShaSql, laneMetSql, openDepSql, waitsOnSql } from './lane-dep.mjs';
@@ -519,6 +520,13 @@ async function inboxOne(c, myId) {
 const WAIT_SQL = `SELECT e.id::text AS id, e.session_id, e.kind, e.detail FROM agentic_os.lane_event e
   WHERE ${UNREAD_SQL} AND (e.to_session_id IS NOT NULL OR (e.kind = 'note' AND e.lane_id IS NULL))
   ORDER BY e.id LIMIT 1`;
+/**
+ * The same with `--after EVENT_ID` ($4): only an event above the mark wakes it, so a wait that starts again does not end at once on an event it already
+ * reported (the wait writes no cursor). Card coord-seat-wake-watch, seat agreement under V7.1.
+ */
+const WAIT_AFTER_SQL = `SELECT e.id::text AS id, e.session_id, e.kind, e.detail FROM agentic_os.lane_event e
+  WHERE ${UNREAD_SQL} AND (e.to_session_id IS NOT NULL OR (e.kind = 'note' AND e.lane_id IS NULL)) AND e.id > $4::bigint
+  ORDER BY e.id LIMIT 1`;
 
 /**
  * `inbox --wait [--timeout N]` (card coord-inbox-wait). Read-only: no cursor write, no lock. One connection for each poll, opened and closed
@@ -526,11 +534,12 @@ const WAIT_SQL = `SELECT e.id::text AS id, e.session_id, e.kind, e.detail FROM a
  * body (the next prompt page or `inbox --id <N>` shows it). Exit 75 at the time limit.
  */
 async function inboxWait() {
-  const { timeoutS } = parseWaitFlags(flags);
+  const { timeoutS, afterId } = parseWaitFlags(flags);
   const myId = me();
   const board = projectOf();
-  const params = unreadParams(myId, board.key);
-  const poll = () => withDb(async (c) => (await c.query(WAIT_SQL, params)).rows[0] ?? null);
+  const params = afterId === null ? unreadParams(myId, board.key) : [...unreadParams(myId, board.key), afterId];
+  const sql = afterId === null ? WAIT_SQL : WAIT_AFTER_SQL;
+  const poll = () => withDb(async (c) => (await c.query(sql, params)).rows[0] ?? null);
   const stepMs = pollMs();
   const r = await waitForEvent({ poll, sleep: (ms) => new Promise((done) => setTimeout(done, ms)), now: () => Date.now(), timeoutS, pollMsOverride: stepMs });
   if (r.timedOut) {
@@ -2882,6 +2891,8 @@ try {
   if (foreign) throw new Error(`--${foreign} does not apply to ${cmd} (usage error; nothing was run)`);
   if (BARE_TEXT_FLAG) throw new Error(`--${BARE_TEXT_FLAG} needs a value (usage error; nothing was run)`);
   const waitsAlone = cmd === 'inbox' && (flags.wait !== undefined || Object.keys(flags).some((k) => k.startsWith('wait=')));
+  // --after is the mark of `inbox --wait` only. Without --wait it is a usage error, before any query: a plain inbox must never take it for a flag it ignores.
+  if (cmd === 'inbox' && hasAfterFlag(flags) && !waitsAlone) throw new Error('usage: lane.mjs inbox --wait [--timeout N] [--after EVENT_ID] (--after needs --wait; nothing was run)');
   const needsDb = !(cmd === 'project' && positional[1] === 'which') && !(cmd === 'remind' && positional[1] === 'sync') && !waitsAlone;
   const result = needsDb ? await withDb((c) => commands[cmd](c)) : await commands[cmd](null);
   process.stdout.write((JSON_OUT ? JSON.stringify(result, null, 2) : String(result)) + '\n');
