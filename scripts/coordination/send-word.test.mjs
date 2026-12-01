@@ -846,3 +846,117 @@ describe('W31 words.laneDmOnlyWhenWatched leaves out the SendMessage block for a
     assert.ok(r.out.startsWith(`${MARKER}\n`));
   });
 });
+
+// ---- card coord-seat-wake-watch, ALSO point 2 (CodeRabbit CLI run 1 on coord-seat-send-b 818abbfe): the 10-minute no-ack rule of D3 ----
+// With words.laneDmOnlyWhenWatched on, a receiver that got the lane DM only has no SendMessage copy. If its watcher dies before the session takes a turn,
+// nothing tells the seat. So send-word records each DM-only receiver in <heartbeat dir>/dm-only-pending.jsonl, and `send-word.mjs --due-acks` lists the ones
+// that are 10 minutes old with no ack. An ack is the receiver's watcher mark (<SID8>.mark, written by wake-watch.mjs when an event ends a wait) changed after the
+// word was sent. A record is read once: acked or reported, it is removed. The rule is the flag's: with the flag off, no record is written.
+//   W32  a DM-only send writes one record per watched receiver; flag off, an unwatched receiver and a failed say write none
+//   W33  --due-acks: under 10 minutes nothing is due; 10 minutes with no ack is due (exit 4, one line naming the receiver); an ack clears it silently
+//   W34  --due-acks reads each record once, survives a damaged file, and takes no other flag
+describe('W32 and W33 the 10-minute no-ack rule behind words.laneDmOnlyWhenWatched', () => {
+  const PENDING = 'dm-only-pending.jsonl';
+  const flagFile = (c, on) => { const f = path.join(c.dir, 'seat-flags.json'); fs.writeFileSync(f, JSON.stringify({ words: { laneDmOnlyWhenWatched: on } })); return f; };
+  async function watching(c, sid) {
+    const { realPidStart } = await import(pathToFileURL(path.join(HERE, 'run-lock.mjs')).href);
+    const { writeHeartbeat } = await import(pathToFileURL(path.join(HERE, 'lib', 'heartbeat.mjs')).href);
+    writeHeartbeat({ sid, pid: process.pid, pidStart: realPidStart(process.pid), now: Date.now() }, { dir: path.join(c.dir, 'wake-watch') });
+  }
+  const BOARD_W32 = [withId(lane('l-2', 'Beta'), SID_B1), withId(lane('l-3', 'Gamma'), SID_G), lane('l-5', 'Sender')];
+  const envOf = (c, on = true, extra = {}) => ({ FAKE_BOARD: boardFile(c, BOARD_W32), SEND_WORD_HEARTBEAT_DIR: path.join(c.dir, 'wake-watch'), SEND_WORD_FLAGS: flagFile(c, on), ...extra });
+  const pendingFile = (c) => path.join(c.dir, 'wake-watch', PENDING);
+  const pending = (c) => (fs.existsSync(pendingFile(c)) ? fs.readFileSync(pendingFile(c), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const dueArgs = ['--due-acks'];
+  const putRecord = (c, rec) => { fs.mkdirSync(path.join(c.dir, 'wake-watch'), { recursive: true }); fs.appendFileSync(pendingFile(c), `${JSON.stringify(rec)}\n`); };
+  const T0 = Date.parse(T_CST);
+
+  it('W32: flag on, a watched receiver gets the lane DM only and one pending record (sid8, name, sent time, lane); an unwatched one gets none', async () => {
+    const c = newCase('Word at TIME.\n');
+    await watching(c, SID_B1);
+    const r = run(c, ['--file', c.file, '--to', 'Beta', '--to', 'Gamma', '--lane', 'wake-lane'], envOf(c));
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(pending(c), [{ sid8: 'bbbbbbbb', name: 'Beta', sentAtMs: T0, lane: 'wake-lane' }]);
+  });
+  it('W32: flag off, a failed say and an unconfirmed say write no record', async () => {
+    const off = newCase('Word at TIME.\n');
+    await watching(off, SID_B1);
+    assert.equal(run(off, ['--file', off.file, '--to', 'Beta', '--lane', 'x'], envOf(off, false)).code, 0);
+    assert.deepEqual(pending(off), []);
+    const bad = newCase('Word at TIME.\n');
+    await watching(bad, SID_B1);
+    const r = run(bad, ['--file', bad.file, '--to', 'Beta', '--lane', 'x'], envOf(bad, true, { FAKE_SAY_FAIL: 'Beta' }));
+    assert.equal(r.code, 1);
+    assert.deepEqual(pending(bad), []);
+  });
+
+  it('W33: a record under 10 minutes old is not due (exit 0, nothing printed) and stays', () => {
+    const c = newCase('x', { clock: [new Date(T0 + 9 * 60_000 + 59_000).toISOString()] });
+    putRecord(c, { sid8: 'bbbbbbbb', name: 'Beta', sentAtMs: T0, lane: 'x' });
+    const r = run(c, dueArgs, envOf(c));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, '');
+    assert.equal(pending(c).length, 1);
+  });
+  it('W33: at 10 minutes with no ack it is due: exit 4, one line naming the receiver and SendMessage, and the record is removed', () => {
+    const c = newCase('x', { clock: [new Date(T0 + 10 * 60_000).toISOString()] });
+    putRecord(c, { sid8: 'bbbbbbbb', name: 'Beta', sentAtMs: T0, lane: 'x' });
+    const r = run(c, dueArgs, envOf(c));
+    assert.equal(r.code, 4, r.err);
+    const lines = r.out.split('\n').filter(Boolean);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /Beta/);
+    assert.match(lines[0], /SendMessage/);
+    assert.match(lines[0], /10 min/);
+    assert.deepEqual(pending(c), []);
+  });
+  it('W33: a mark file changed after the word is the ack: nothing is due and the record is removed', () => {
+    const c = newCase('x', { clock: [new Date(T0 + 11 * 60_000).toISOString()] });
+    putRecord(c, { sid8: 'bbbbbbbb', name: 'Beta', sentAtMs: T0, lane: 'x' });
+    const mark = path.join(c.dir, 'wake-watch', 'bbbbbbbb.mark');
+    fs.writeFileSync(mark, '88');
+    fs.utimesSync(mark, new Date(T0 + 2 * 60_000), new Date(T0 + 2 * 60_000));
+    const r = run(c, dueArgs, envOf(c));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, '');
+    assert.deepEqual(pending(c), []);
+  });
+  it('W33: a mark file older than the word is no ack', () => {
+    const c = newCase('x', { clock: [new Date(T0 + 11 * 60_000).toISOString()] });
+    putRecord(c, { sid8: 'bbbbbbbb', name: 'Beta', sentAtMs: T0, lane: 'x' });
+    const mark = path.join(c.dir, 'wake-watch', 'bbbbbbbb.mark');
+    fs.writeFileSync(mark, '88');
+    fs.utimesSync(mark, new Date(T0 - 5 * 60_000), new Date(T0 - 5 * 60_000));
+    assert.equal(run(c, dueArgs, envOf(c)).code, 4);
+  });
+
+  it('W34: each record is read once (a second run is silent); two due records give two lines; a young record stays', () => {
+    const c = newCase('x', { clock: [new Date(T0 + 12 * 60_000).toISOString(), new Date(T0 + 13 * 60_000).toISOString()] });
+    putRecord(c, { sid8: 'bbbbbbbb', name: 'Beta', sentAtMs: T0, lane: 'x' });
+    putRecord(c, { sid8: 'dddddddd', name: 'Gamma', sentAtMs: T0 + 1000, lane: 'x' });
+    putRecord(c, { sid8: 'cccccccc', name: 'Young', sentAtMs: T0 + 5 * 60_000, lane: 'x' });
+    const first = run(c, dueArgs, envOf(c));
+    assert.equal(first.code, 4);
+    assert.equal(first.out.split('\n').filter(Boolean).length, 2);
+    assert.deepEqual(pending(c).map((x) => x.name), ['Young']);
+    const second = run(c, dueArgs, envOf(c));
+    assert.equal(second.code, 0);
+    assert.equal(second.out, '');
+  });
+  it('W34: a damaged or missing pending file is exit 0 and silent, never a throw; a damaged line is skipped', () => {
+    const c = newCase('x', { clock: [new Date(T0 + 12 * 60_000).toISOString(), new Date(T0 + 12 * 60_000).toISOString()] });
+    assert.equal(run(c, dueArgs, envOf(c)).code, 0);
+    fs.mkdirSync(path.join(c.dir, 'wake-watch'), { recursive: true });
+    fs.writeFileSync(pendingFile(c), '{broken\n[]\n"text"\n{"sid8":5}\n');
+    const r = run(c, dueArgs, envOf(c));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, '');
+  });
+  it('W34: --due-acks with any other flag is a usage error (exit 2)', () => {
+    const c = newCase('x');
+    for (const extra of [['--file', c.file], ['--to', 'Beta'], ['--lane', 'x'], ['--no-time']]) {
+      assert.equal(run(c, [...dueArgs, ...extra], envOf(c)).code, 2, extra.join(' '));
+    }
+    assert.deepEqual(callsOf(c), [], 'no say call');
+  });
+});

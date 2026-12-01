@@ -141,6 +141,30 @@ describe('H8 the writer', () => {
   });
 });
 
+// Card coord-seat-wake-watch, ALSO point 1 (CodeRabbit CLI run 1 on coord-seat-send-b 818abbfe): a record whose sid is missing, or that does not start with
+// the sid8 of its own file, must not read as live. Change that breaks it: readHeartbeat returns a record without checking sid against the file name.
+describe('H10 the sid of the record belongs to the file', () => {
+  const put = (dir, rec) => fs.writeFileSync(heartbeatPath(SID8, dir), JSON.stringify(rec));
+  const good = { pid: 4242, pidStart: START, beatAt: NOW - 1000 };
+  it('a record with no sid, a sid that is not a session id, or the sid of another session reads as dead', () => {
+    const dir = tmpDir();
+    for (const sid of [undefined, null, '', 42, 'bbbbbbbb', 'not-a-session-id', 'cccccccc-1111-4111-8111-111111111111', 'bbbbbbb-b1111-4111-8111-111111111111']) {
+      put(dir, { sid, ...good });
+      assert.equal(readHeartbeat(SID8, { dir }), null, `sid ${JSON.stringify(sid)} reads as no record`);
+      const r = live(dir, START);
+      assert.equal(r.live, false, `sid ${JSON.stringify(sid)}`);
+      assert.equal(r.reason, 'no-heartbeat');
+    }
+  });
+  it('the sid of this file, in either letter case, still reads as live', () => {
+    const dir = tmpDir();
+    put(dir, { sid: SID, ...good });
+    assert.equal(live(dir, START).live, true);
+    put(dir, { sid: SID.toUpperCase(), ...good });
+    assert.equal(live(dir, START).live, true);
+  });
+});
+
 describe('H9 the real start-time read', () => {
   it('this process is live with the real start time; an exited process is dead', () => {
     const dir = tmpDir();
