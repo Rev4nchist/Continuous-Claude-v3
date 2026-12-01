@@ -5844,6 +5844,7 @@ test('KR6: a counter write that fails at the checkpoint still logs the CLI spend
   const counterFile = crPaths(f.root, 'feat/x').counter;
   let runningFile = null;
   const base = f.runner;
+  base.next = { status: 0, stdout: BILLED_OK, stderr: '' }; // a billed run: the ledger gets a row only for a paid review
   // The counter holds its first row (the run started). The CLI then "runs": the counter file turns into a folder, so every later write fails.
   f.runner = (opts) => {
     if (opts.args[0] !== 'usage') {
@@ -5857,5 +5858,5 @@ test('KR6: a counter write that fails at the checkpoint still logs the CLI spend
   await runCodeRabbit(crOpts(f, { head: hexOf('6') })).catch(() => {});
   assert.ok(runningFile, 'the CLI step ran');
   assert.equal(existsSync(runningFile), false, 'the running file is removed');
-  assert.ok(existsSync(f.ledgerPath) && readFileSync(f.ledgerPath, 'utf8').trim() !== '', 'the spend is in the ledger');
+  assert.equal(cliRows(f.ledgerPath).length, 1, 'the spend is in the ledger');
 });
