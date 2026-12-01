@@ -134,6 +134,8 @@ export function openBackgroundCount(text: string): number {
 }
 
 const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+/** A record longer than this is dropped by the scan (a start or end record is under 64 KB); it keeps the pending buffer and the memory bounded. */
+export const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 
 export interface BackgroundScanResult { count: number | null; scannedBytes: number }
 interface CacheFile extends ScannerState { version: 1; file: string; offset: number }
@@ -143,7 +145,9 @@ function readCache(stateFile: string, file: string, size: number, fd: number): {
   try {
     const s = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Partial<CacheFile>;
     if (s.version !== 1 || s.file !== file || typeof s.offset !== 'number' || !Number.isInteger(s.offset) || s.offset < 0 || s.offset > size) return null;
-    if (!s.calls || typeof s.calls !== 'object' || !Array.isArray(s.started) || !Array.isArray(s.ended)) return null;
+    if (!s.calls || typeof s.calls !== 'object' || Array.isArray(s.calls) || !Array.isArray(s.started) || !Array.isArray(s.ended)) return null;
+    // Every id and call name must be a string: a number or object in a damaged cache would count as an open job.
+    if (!Object.values(s.calls).every((v) => typeof v === 'string') || !s.started.every((v) => typeof v === 'string') || !s.ended.every((v) => typeof v === 'string')) return null;
     if (s.offset > 0) {
       const b = Buffer.alloc(1);
       if (fs.readSync(fd, b, 0, 1, s.offset - 1) !== 1 || b[0] !== 0x0a) return null; // the cursor must follow a newline
@@ -181,20 +185,34 @@ export function openBackgroundCountCached(file: string, stateFile: string | null
     let offset = cached?.offset ?? 0; // bytes through the last complete line
     let pos = offset;
     let pending: Buffer = Buffer.alloc(0);
+    let skipping = false; // inside a record over MAX_RECORD_BYTES: its bytes are dropped up to the next newline
     const buf = Buffer.alloc(SCAN_CHUNK_BYTES);
     const save = (): void => { if (stateFile) writeCache(stateFile, { version: 1, file, offset, ...scanner.toState() }); };
     while (pos < size) {
       if (now() - t0 >= budgetMs) { save(); return { count: null, scannedBytes }; }
       const n = fs.readSync(fd, buf, 0, SCAN_CHUNK_BYTES, pos);
       if (n <= 0) break;
+      const chunkStart = pos;
       pos += n;
       scannedBytes += n;
-      const joined = pending.length ? Buffer.concat([pending, buf.subarray(0, n)]) : Buffer.from(buf.subarray(0, n));
+      let chunk = buf.subarray(0, n);
+      if (skipping) {
+        const nl = chunk.indexOf(0x0a);
+        if (nl === -1) continue; // still inside the oversize record
+        offset = chunkStart + nl + 1;
+        chunk = chunk.subarray(nl + 1);
+        skipping = false;
+      }
+      const joined = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
       const lastNl = joined.lastIndexOf(0x0a);
-      if (lastNl === -1) { pending = joined; continue; }
-      for (const raw of joined.toString('utf8', 0, lastNl).split('\n')) scanner.feed(raw);
+      if (lastNl === -1) {
+        if (joined.length > MAX_RECORD_BYTES) { pending = Buffer.alloc(0); skipping = true; } else pending = joined;
+        continue;
+      }
+      for (const raw of joined.toString('utf8', 0, lastNl).split('\n')) if (raw.length <= MAX_RECORD_BYTES) scanner.feed(raw); // a complete record over the cap is dropped, like a skipped one
       offset += lastNl + 1;
       pending = joined.subarray(lastNl + 1);
+      if (pending.length > MAX_RECORD_BYTES) { pending = Buffer.alloc(0); skipping = true; }
     }
     if (includeTrailing && pending.length) scanner.feed(pending.toString('utf8'));
     save();

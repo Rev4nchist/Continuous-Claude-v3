@@ -2018,11 +2018,13 @@ var BackgroundScanner = class _BackgroundScanner {
   }
 };
 var SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+var MAX_RECORD_BYTES = 16 * 1024 * 1024;
 function readCache(stateFile, file, size2, fd) {
   try {
     const s = JSON.parse(fs8.readFileSync(stateFile, "utf8"));
     if (s.version !== 1 || s.file !== file || typeof s.offset !== "number" || !Number.isInteger(s.offset) || s.offset < 0 || s.offset > size2) return null;
-    if (!s.calls || typeof s.calls !== "object" || !Array.isArray(s.started) || !Array.isArray(s.ended)) return null;
+    if (!s.calls || typeof s.calls !== "object" || Array.isArray(s.calls) || !Array.isArray(s.started) || !Array.isArray(s.ended)) return null;
+    if (!Object.values(s.calls).every((v) => typeof v === "string") || !s.started.every((v) => typeof v === "string") || !s.ended.every((v) => typeof v === "string")) return null;
     if (s.offset > 0) {
       const b = Buffer.alloc(1);
       if (fs8.readSync(fd, b, 0, 1, s.offset - 1) !== 1 || b[0] !== 10) return null;
@@ -2053,6 +2055,7 @@ function openBackgroundCountCached(file, stateFile, budgetMs, now = Date.now, in
     let offset = cached?.offset ?? 0;
     let pos = offset;
     let pending = Buffer.alloc(0);
+    let skipping = false;
     const buf = Buffer.alloc(SCAN_CHUNK_BYTES);
     const save = () => {
       if (stateFile) writeCache(stateFile, { version: 1, file, offset, ...scanner.toState() });
@@ -2064,17 +2067,33 @@ function openBackgroundCountCached(file, stateFile, budgetMs, now = Date.now, in
       }
       const n = fs8.readSync(fd, buf, 0, SCAN_CHUNK_BYTES, pos);
       if (n <= 0) break;
+      const chunkStart = pos;
       pos += n;
       scannedBytes += n;
-      const joined = pending.length ? Buffer.concat([pending, buf.subarray(0, n)]) : Buffer.from(buf.subarray(0, n));
+      let chunk = buf.subarray(0, n);
+      if (skipping) {
+        const nl = chunk.indexOf(10);
+        if (nl === -1) continue;
+        offset = chunkStart + nl + 1;
+        chunk = chunk.subarray(nl + 1);
+        skipping = false;
+      }
+      const joined = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
       const lastNl = joined.lastIndexOf(10);
       if (lastNl === -1) {
-        pending = joined;
+        if (joined.length > MAX_RECORD_BYTES) {
+          pending = Buffer.alloc(0);
+          skipping = true;
+        } else pending = joined;
         continue;
       }
-      for (const raw of joined.toString("utf8", 0, lastNl).split("\n")) scanner.feed(raw);
+      for (const raw of joined.toString("utf8", 0, lastNl).split("\n")) if (raw.length <= MAX_RECORD_BYTES) scanner.feed(raw);
       offset += lastNl + 1;
       pending = joined.subarray(lastNl + 1);
+      if (pending.length > MAX_RECORD_BYTES) {
+        pending = Buffer.alloc(0);
+        skipping = true;
+      }
     }
     if (includeTrailing && pending.length) scanner.feed(pending.toString("utf8"));
     save();
