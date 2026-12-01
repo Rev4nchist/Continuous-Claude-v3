@@ -633,9 +633,7 @@ if (isMainModule) {
 }
 
 // src/pre-compact-continuity.ts
-async function main() {
-  const input = JSON.parse(await readStdin());
-  const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+function runPreCompactContinuity(input, projectDir) {
   const ledgerDir = path.join(projectDir, "thoughts", "ledgers");
   const ledgerFiles = fs3.existsSync(ledgerDir) ? fs3.readdirSync(ledgerDir).filter((f) => f.startsWith("CONTINUITY_CLAUDE-") && f.endsWith(".md")) : [];
   let handoffFile = "";
@@ -674,11 +672,15 @@ async function main() {
 Ledger: ${mostRecent}`;
     }
   }
-  const output = {
+  return {
     continue: true,
     systemMessage: ledgerMessage || handoffMessage(projectDir, input.session_id)
   };
-  console.log(JSON.stringify(output));
+}
+async function main() {
+  const input = JSON.parse(await readStdin());
+  const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  console.log(JSON.stringify(runPreCompactContinuity(input, projectDir)));
 }
 function formatAge(ms) {
   if (!(ms >= 6e4)) return "just now";
@@ -807,5 +809,6 @@ if ((process.argv[1] || "").includes("pre-compact-continuity")) {
 }
 export {
   formatAge,
-  handoffMessage
+  handoffMessage,
+  runPreCompactContinuity
 };
