@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// V7.10 check: does a head that is the GO head plus one merge of fork/main keep the seat's GO? (card coord-v710-merge-check)
+// V7.10 check: does a head that is the GO head plus one or more merges of fork/main keep the seat's GO? (card coord-v710-merge-check)
 //   node scripts/coordination/v710-check.mjs --go <GO head> --new <new head> --files a,b
 // Exit 0 = the GO stays. 1 = the seat must read the head. 2 = a usage or git error.
 //
-// The new head must be a merge of exactly two parents. Its first parent is the GO head. Its second parent is an ancestor of
+// The new head is the GO head plus one or more merges (at most 10): each commit on the first-parent chain back to the GO head is a merge of two parents, and its second parent is an ancestor of
 // refs/remotes/fork/main (no fetch here: run `git fetch fork` first). A style commit between the GO head and the merge fails this
 // on purpose: the seat reads it.
 // Check 1 (own lines): the branch's own +/- lines on the card files, before the merge (merge-base of the GO head and the second
@@ -72,16 +72,32 @@ function makeGit(cwd) {
 
 const commitOf = (git, rev) => git(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]).stdout.trim();
 
-/** The refusals of the merge shape: not two parents, first parent not the GO head, second parent not on fork/main. Empty when the shape holds. */
+/** The merge limit of one chain: more merges than this need a seat read. */
+const MAX_MERGES = 10;
+
+/**
+ * The refusals of the merge shape. The first-parent chain from the new head back to the GO head must be merges of two parents only, and the
+ * second parent of each must be an ancestor of fork/main. Empty problems when the shape holds. `second` is the second parent of the newest merge.
+ */
 function shapeProblems(git, go, head) {
-  const parents = git(['rev-list', '--parents', '-n', '1', head]).stdout.trim().split(/\s+/).slice(1);
-  if (parents.length !== 2) return { problems: [`FAIL shape: ${head.slice(0, 8)} is not a merge of two parents (${parents.length} parent(s))`] };
-  const [first, second] = parents;
+  const chain = [];
   const problems = [];
-  if (first !== go) problems.push(`FAIL shape: the first parent ${first.slice(0, 8)} is not the GO head ${go.slice(0, 8)}: a commit between them needs a seat read`);
-  const onMain = git(['merge-base', '--is-ancestor', second, FORK_MAIN], { okStatus: [0, 1] }).status === 0;
-  if (!onMain) problems.push(`FAIL shape: the second parent ${second.slice(0, 8)} is not an ancestor of fork/main`);
-  return { problems, second };
+  let cur = head;
+  while (cur !== go) {
+    const parents = git(['rev-list', '--parents', '-n', '1', cur]).stdout.trim().split(/\s+/).slice(1);
+    if (parents.length !== 2) {
+      if (cur === head) return { problems: [`FAIL shape: ${head.slice(0, 8)} is not a merge of two parents (${parents.length} parent(s))`] };
+      return { problems: [`FAIL shape: ${cur.slice(0, 8)} sits between the GO head ${go.slice(0, 8)} and the new head and is not a merge of two parents: a commit between them needs a seat read`] };
+    }
+    chain.push({ commit: cur, second: parents[1] });
+    if (chain.length > MAX_MERGES) return { problems: [`FAIL shape: more than ${MAX_MERGES} merges between the GO head ${go.slice(0, 8)} and the new head: the seat must read it`] };
+    cur = parents[0];
+  }
+  for (const { commit, second } of chain) {
+    const onMain = git(['merge-base', '--is-ancestor', second, FORK_MAIN], { okStatus: [0, 1] }).status === 0;
+    if (!onMain) problems.push(`FAIL shape: the second parent ${second.slice(0, 8)} of merge ${commit.slice(0, 8)} is not an ancestor of fork/main`);
+  }
+  return { problems, second: chain[0].second, merges: chain.length };
 }
 
 /** Check 2: the names the merge brings against fork/main are card files or their dist files. */
@@ -95,7 +111,7 @@ function namesCheck(git, head, files) {
 }
 
 /** Check 1: the branch's own lines and file-mode changes on the card files (the card paths only, no dist files), before and after the merge. */
-function ownLinesCheck(git, go, head, second, paths) {
+function ownLinesCheck(git, go, head, second, paths, merges = 1) {
   const base = git(['merge-base', go, second]).stdout.trim();
   const text = (a, b) => git(['diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', a, b, '--', ...paths]).stdout;
   const [textBefore, textAfter] = [text(base, go), text(second, head)];
@@ -104,9 +120,9 @@ function ownLinesCheck(git, go, head, second, paths) {
   const raw = (a, b) => modeChanges(git(['diff', '--raw', '--no-abbrev', '--no-renames', a, b, '--', ...paths]).stdout);
   const before = [...ownLines(textBefore), ...raw(base, go)];
   const after = [...ownLines(textAfter), ...raw(second, head)];
-  if (before.length === after.length && before.every((l, i) => l === after[i])) return { ok: true, lines: [`PASS check 1 (own lines): ${before.length} line(s) equal before and after the merge`] };
+  if (before.length === after.length && before.every((l, i) => l === after[i])) return { ok: true, lines: [`PASS check 1 (own lines): ${before.length} line(s) equal before and after ${merges > 1 ? `${merges} merges` : 'the merge'}`] };
   const show = (tag, xs) => [`  ${tag} (${xs.length}):`, ...xs.slice(0, SHOW_MAX).map((l) => `    ${l}`), ...(xs.length > SHOW_MAX ? [`    ... ${xs.length - SHOW_MAX} more`] : [])];
-  return { ok: false, lines: [`FAIL check 1 (own lines): the merge changed the branch's own lines`, ...show('before the merge', before), ...show('after the merge', after)] };
+  return { ok: false, lines: [`FAIL check 1 (own lines): ${merges > 1 ? 'the merges changed' : 'the merge changed'} the branch's own lines`, ...show('before the merge', before), ...show('after the merge', after)] };
 }
 
 /**
@@ -154,7 +170,7 @@ export function v710Check({ cwd, go, head, files }) {
     const shape = shapeProblems(git, goSha, headSha);
     if (shape.problems.length) return { exitCode: 1, lines: [...shape.problems, 'V7.10: the seat must read this head'] };
     const names = namesCheck(git, headSha, files);
-    const own = ownLinesCheck(git, goSha, headSha, shape.second, files);
+    const own = ownLinesCheck(git, goSha, headSha, shape.second, files, shape.merges);
     const ok = names.ok && own.ok;
     const cap = own.ok ? [] : capLines(cwd, headSha);
     return { exitCode: ok ? 0 : 1, lines: [own.lines, names.line, cap, ok ? 'V7.10: the GO stays' : 'V7.10: the seat must read this head'].flat() };
