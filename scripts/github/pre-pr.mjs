@@ -1181,7 +1181,8 @@ export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
  * --committed: only the committed work (the gate needs a clean tree). The base is a PINNED commit (--base-commit, as cr-fix.mjs does), not a branch
  * name: the CLI reads the diff the guard checked, even when the base ref moves during the run.
  */
-export const CR_ARGS = (baseCommit) => ['review', '--agent', '--committed', '--base-commit', baseCommit];
+// `fresh` adds --fresh: CodeRabbit then reviews the selected changes without reusing its previous local checkpoint (card prepr-cr-reused-no-slot).
+export const CR_ARGS = (baseCommit, { fresh = false } = {}) => ['review', '--agent', '--committed', '--base-commit', baseCommit, ...(fresh ? ['--fresh'] : [])];
 const COMMIT_ID = /^[0-9a-f]{40}$/;
 /** Read-only and free: how many included reviews are left. */
 export const CR_USAGE_ARGS = ['usage', '--agent'];
@@ -1629,8 +1630,10 @@ const RN_FREE_LIMIT = 2;
  * A row that is not marked keeps the day path only. The copy in ship-ask.mjs follows this text.
  * A row still at outcome started, with no complete and no saved output, is a run that was killed (Claude Code stops a heavy run for low memory) or crashed
  * before it finished: it uses no slot (card prepr-cli-killed-run-slot). A started row whose output path is saved (`output`, a non-empty text) counts: the CLI ran.
+ * A row marked reused is a CLI result that reviewed nothing new (its complete event said reused: true): it uses no slot, is not complete, and the next run on its head
+ * passes --fresh (card prepr-cr-reused-no-slot).
  */
-export const runUsesSlot = (r) => r?.outcome !== 'started' || r?.complete === true || (typeof r?.output === 'string' && r.output !== '');
+export const runUsesSlot = (r) => r?.reused !== true && (r?.outcome !== 'started' || r?.complete === true || (typeof r?.output === 'string' && r.output !== ''));
 
 export function countedRuns(rows) {
   const freeDays = new Set();
@@ -2103,7 +2106,9 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     }
     let r;
     try {
-      const pending = runner({ cwd: root, args: CR_ARGS(baseCommit), timeoutMs, streamTo: running, onTick, fileStdio: true });
+      // The last CLI result on this head was reused (no fresh review): this run asks CodeRabbit for a fresh one (card prepr-cr-reused-no-slot).
+      const fresh = counter.runs.some((x) => x.reused === true && x.head === head);
+      const pending = runner({ cwd: root, args: CR_ARGS(baseCommit, { fresh }), timeoutMs, streamTo: running, onTick, fileStdio: true });
       onSpawned?.(true); // the runner started the child when it was called (defaultCrRunner spawns in its executor): the caller may go on. true: a review really starts
       r = await pending;
     } catch (err) { removeRunningFiles(running); throw err; } // the runner threw before a child ran: its two files are of no use
@@ -2131,8 +2136,11 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     verdict.notes = [...(verdict.notes ?? []), estimateText.replace(/^pre-pr: /, ''), ...(logNote ? [logNote] : []), ...(storeLine ? [storeLine] : [])];
     if (verdict.skipReason === 'no-changes' || verdict.skipReason === 'docs-only') giveBack();
     else {
-      run.outcome = verdict.status === 'PASS' ? 'finished' : 'failed';
-      run.complete = verdict.status === 'PASS';
+      // A PASS whose complete event says reused: true reviewed nothing new: the row is marked reused, is not complete, and uses no slot.
+      const wasReused = verdict.status === 'PASS' && parsed.complete?.reused === true;
+      run.outcome = wasReused ? 'reused' : verdict.status === 'PASS' ? 'finished' : 'failed';
+      run.complete = verdict.status === 'PASS' && !wasReused;
+      if (wasReused) run.reused = true;
       Object.assign(run, partialRowOf({ verdict, parsed, exitProblem, changedPaths: changedPaths ?? [] }) ?? {});
       if (reviewedNothing(parsed, verdict, exitProblem)) run.reviewedNothing = true;
       putRun(true);
