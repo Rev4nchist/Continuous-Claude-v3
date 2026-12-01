@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+/**
+ * collect-facts -- one facts file for the tracking pages (card pages-update, phase 1).
+ * Reads the clock, git, gh, the decision log, the runs log and the lane export. Uses no model.
+ * Every time in the output comes from the clock or from a source. A source that fails prints ok:false.
+ *
+ * Usage: node scripts/pages/collect-facts.mjs [--day YYYY-MM-DD] [--now <iso>] [--out <file>] [--no-gh]
+ *          [--state <dir>] [--lane-dash <dir>] [--repo <dir>] [--ref <git ref>]
+ * Day: a Chicago calendar day. Before 06:00 Chicago the default is the last work day, and the run prints the day it chose.
+ * Exit: 0 ok | 1 usage | 2 the clock, git or the lane export failed (the page must not go on).
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parseDecisions, parseRuns, tapCounts, runCounts } from '../coordination/friction-counts.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_REPO = path.join(HERE, '..', '..');
+const TZ = 'America/Chicago';
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const CUTOFF_HOUR = 6;
+
+const fmt = new Intl.DateTimeFormat('en-CA', {
+  timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+});
+
+/** { date: 'YYYY-MM-DD', hour, minute } of an instant in Chicago time (Intl, never a fixed offset). */
+export function chicago(ms) {
+  const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour), minute: Number(p.minute) };
+}
+
+/** The Chicago day to build: the given day, else today, else the day before when the clock is before 06:00. */
+export function pickDay(nowMs, given) {
+  if (given) return { day: given, why: 'given' };
+  const c = chicago(nowMs);
+  if (c.hour >= CUTOFF_HOUR) return { day: c.date, why: 'today' };
+  return { day: chicago(nowMs - DAY).date, why: `before ${String(CUTOFF_HOUR).padStart(2, '0')}:00, last work day` };
+}
+
+/** { start, end } in ms of a Chicago calendar day. A day is 23, 24 or 25 hours. */
+export function dayBounds(day) {
+  const [y, m, d] = day.split('-').map(Number);
+  const startOf = (yy, mm, dd) => {
+    for (const off of [5, 6]) {
+      const t = Date.UTC(yy, mm - 1, dd, off);
+      const c = chicago(t);
+      if (c.hour === 0 && c.minute === 0 && c.date === `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`) return t;
+    }
+    throw new Error(`no Chicago midnight for ${yy}-${mm}-${dd}`);
+  };
+  const next = new Date(Date.UTC(y, m - 1, d + 1));
+  return { start: startOf(y, m, d), end: startOf(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate()) };
+}
+
+/** The land taps of the decision log in a window, with the card ids of the `lane` field (the join key). */
+export function landRows(text, start, end) {
+  const out = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    let r = null;
+    try { r = JSON.parse(line); } catch { continue; }
+    const at = r && typeof r.at === 'string' ? Date.parse(r.at) : NaN;
+    if (!r || r.kind !== 'tap' || r.step !== 'land' || !(at >= start && at < end)) continue;
+    out.push({ at, pr: Number.isInteger(r.pr) ? r.pr : null, lanes: Array.isArray(r.lane) ? r.lane.filter((x) => typeof x === 'string') : [] });
+  }
+  return out;
+}
+
+/** Board facts from the lane export rows: open pile, asks with the oldest age, blocked lanes with no ask. */
+export function boardFacts(rows, nowMs) {
+  const open = rows.filter((r) => r.state !== 'done');
+  const asks = open.filter((r) => r.dave_ask_at);
+  const oldest = asks.reduce((m, r) => Math.min(m, Date.parse(r.dave_ask_at)), Infinity);
+  return {
+    lanes: rows.length,
+    open: open.length,
+    done: rows.length - open.length,
+    asks: { count: asks.length, oldest_days: asks.length ? Math.floor((nowMs - oldest) / DAY) : 0 },
+    blocked_no_ask: open.filter((r) => r.state === 'blocked' && !r.dave_ask_at).length,
+  };
+}
+
+const sh = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', timeout: 60_000, windowsHide: true, maxBuffer: 16 << 20 });
+
+function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }
+
+/** The merges on the ref in the window (first parent). Subject "Merge pull request #N ..." gives the PR number. */
+export function landsFromGit(repo, ref, start, end) {
+  const iso = (t) => new Date(t).toISOString();
+  const raw = sh('git', ['-C', repo, 'log', ref, '--first-parent', '--merges', `--since=${iso(start)}`, `--until=${iso(end - 1)}`, '--format=%H|%cI|%s'], repo);
+  return raw.split('\n').filter(Boolean).map((l) => {
+    const [sha, at, ...rest] = l.split('|');
+    const subject = rest.join('|');
+    const m = /^Merge pull request #(\d+)/.exec(subject);
+    return { sha, merged_at: at, pr: m ? Number(m[1]) : null };
+  });
+}
+
+/** Main CI state of one merge. A short sha returns zero runs, so the full sha is used. Zero runs is "not checked", never green. */
+export function ciState(repo, slug, sha) {
+  try {
+    const j = JSON.parse(sh('gh', ['api', `repos/${slug}/actions/runs?head_sha=${sha}&per_page=20`], repo));
+    const runs = (j.workflow_runs || []).filter((r) => r.head_sha === sha);
+    if (!runs.length) return 'not checked';
+    if (runs.some((r) => r.status !== 'completed')) return 'running';
+    return runs.every((r) => ['success', 'skipped', 'neutral'].includes(r.conclusion)) ? 'green' : 'red';
+  } catch { return 'not checked'; }
+}
+
+function arg(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
+
+export function collect(argv, env = process.env) {
+  const nowMs = arg(argv, '--now') ? Date.parse(arg(argv, '--now')) : Date.now();
+  if (!Number.isFinite(nowMs)) return { code: 1, err: 'collect-facts: --now is not a time' };
+  const given = arg(argv, '--day');
+  if (given && !/^\d{4}-\d{2}-\d{2}$/.test(given)) return { code: 1, err: 'collect-facts: --day is YYYY-MM-DD' };
+  const home = env.USERPROFILE || env.HOME || os.homedir();
+  const repo = path.resolve(arg(argv, '--repo') || DEFAULT_REPO);
+  const stateDir = arg(argv, '--state') || path.join(home, '.claude', 'state');
+  const laneDir = arg(argv, '--lane-dash') || path.join(stateDir, 'lane-dash');
+  const ref = arg(argv, '--ref') || 'fork/main';
+  const { day, why } = pickDay(nowMs, given);
+  const { start, end } = dayBounds(day);
+  const sources = [];
+  const note = (name, ok, read_at) => sources.push({ name, ok, read_at });
+  const c = chicago(nowMs);
+  const facts = {
+    asof: { iso: new Date(nowMs).toISOString(), chicago: `${c.date} ${String(c.hour).padStart(2, '0')}:${String(c.minute).padStart(2, '0')}`, tz: TZ },
+    day: { date: day, why, start: new Date(start).toISOString(), end: new Date(end).toISOString() },
+  };
+  note('clock', true, facts.asof.iso);
+
+  let lands = [];
+  try { lands = landsFromGit(repo, ref, start, end); note('git', true, facts.asof.iso); } catch { note('git', false, null); }
+  const decisionText = readText(path.join(stateDir, 'ccv3-mods', 'decision-log.jsonl'));
+  const lane = new Map(landRows(decisionText || '', start, end).filter((r) => r.pr !== null).map((r) => [r.pr, r.lanes]));
+  const slug = 'Rev4nchist/Continuous-Claude-v3';
+  const useGh = !argv.includes('--no-gh');
+  facts.lands = lands.map((l) => ({ ...l, lanes: lane.get(l.pr) || [], ci: useGh ? ciState(repo, slug, l.sha) : 'not checked' }));
+  note('gh', useGh, useGh ? facts.asof.iso : null);
+
+  if (decisionText === null) note('decision-log', false, null);
+  else {
+    const rows = parseDecisions(decisionText).rows;
+    const steps = tapCounts(rows, end, (end - start) / DAY);
+    facts.taps = { label: 'PR taps', count: steps.reduce((n, s) => n + s[2], 0), by_step: Object.fromEntries(steps.map((s) => [s[0], { recommended: s[1], all: s[2] }])) };
+    note('decision-log', true, facts.asof.iso);
+  }
+
+  const runsText = readText(path.join(stateDir, 'run-locks', 'runs.jsonl'));
+  if (runsText === null) note('runs', false, null);
+  else {
+    const r = runCounts(parseRuns(runsText).rows, end, (end - start) / DAY);
+    facts.runs = { starts: r.starts, ends: r.ends, fail: r.fail, error: r.error, lost: r.lost, fail_pct: r.ends ? Math.round((100 * r.fail) / r.ends) : null };
+    note('runs', true, facts.asof.iso);
+  }
+
+  const exp = readText(path.join(laneDir, 'lanes-all.json'));
+  let board = null;
+  try { board = exp && JSON.parse(exp); } catch { /* ok:false below */ }
+  if (board && Array.isArray(board.rows)) {
+    facts.board = boardFacts(board.rows, nowMs);
+    note('lane-export', true, board.exportedAt || null);
+  } else note('lane-export', false, null);
+
+  facts.sources = sources;
+  const need = ['clock', 'git', 'lane-export'].filter((n) => !sources.find((s) => s.name === n && s.ok));
+  return { code: need.length ? 2 : 0, facts, err: need.length ? `collect-facts: source failed: ${need.join(', ')}` : '' };
+}
+
+export function main(argv) {
+  const r = collect(argv);
+  if (r.err) console.error(r.err);
+  if (!r.facts) return r.code;
+  const out = arg(argv, '--out');
+  const text = `${JSON.stringify(r.facts, null, 2)}\n`;
+  if (out) { fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true }); fs.writeFileSync(out, text); }
+  console.log(`day ${r.facts.day.date} (${r.facts.day.why}); lands ${r.facts.lands.length}; taps ${r.facts.taps ? r.facts.taps.count : 'not checked'}; runs ${r.facts.runs ? `${r.facts.runs.starts} starts, ${r.facts.runs.fail} FAIL of ${r.facts.runs.ends} ended` : 'not checked'}`);
+  for (const s of r.facts.sources) console.log(`  ${s.name}: ${s.ok ? 'ok' : 'not checked'}${s.read_at ? ` @ ${s.read_at}` : ''}`);
+  return r.code;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
