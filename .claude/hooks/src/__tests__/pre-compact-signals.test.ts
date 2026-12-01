@@ -397,4 +397,72 @@ describe('card precompact-guard-tighten: CLI run 1 findings (bounded record, spl
     expect(r.count).toBe(0); // the file holds no start
     expect(r.scannedBytes).toBe(size); // a full scan, not a cache hit
   });
+});describe('card precompact-guard-tighten-2: null-session lock, Agent start anchor, replaced cache file', () => {
+  const call = (id: string, name: string, input: Record<string, unknown>) => `${line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } })}\n`;
+  const res = (id: string, text: string) => `${line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } })}\n`;
+  const startOf = (id: string) => `Command running in background with ID: ${id}. Output is being written to: x`;
+  const bg = (id: string, jobId: string) => call(id, 'Bash', { command: 'x', run_in_background: true }) + res(id, startOf(jobId));
+  const padLine = (len: number) => `${line({ type: 'user', message: { role: 'user', content: 'x'.repeat(len) } })}\n`;
+  const newFile = (text: string): { file: string; state: string } => {
+    const dir = mkdtempSync(join(tmpdir(), 'pg2-'));
+    const file = join(dir, 't.jsonl');
+    writeFileSync(file, text);
+    return { file, state: join(dir, 'state', 'bg.json') };
+  };
+  const dirWith = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'pg2-locks-'));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    return dir;
+  };
+
+  describe('gap 1: a lock record with a null session is a lock of no session, not an unreadable folder', () => {
+    const nullSession = JSON.stringify({ kind: 'pre-pr', pid: 1, session: null, startedAt: NOW - 1000, expiresAt: NOW + 3_600_000 });
+    it('a null-session lock alone reads safe', () => {
+      expect(runLockStateFor(dirWith({ 'pre-pr-1-1.lock': nullSession }), 'aaaaaaaa', NOW)).toBe('safe');
+    });
+    it('a null-session lock beside a live lock of this session still reads unsafe', () => {
+      const mine = JSON.stringify({ session: '#aaaaaaaa', expiresAt: NOW + 60_000 });
+      expect(runLockStateFor(dirWith({ 'pre-pr-1-1.lock': nullSession, 'pre-pr-2-2.lock': mine }), 'aaaaaaaa', NOW)).toBe('unsafe');
+    });
+    it('a lock record with no session key at all is still unreadable', () => {
+      expect(runLockStateFor(dirWith({ 'a.lock': JSON.stringify({ expiresAt: NOW + 60_000 }) }), 'aaaaaaaa', NOW)).toBe('unreadable');
+    });
+    it('a lock record with a null expiresAt is still unreadable', () => {
+      expect(runLockStateFor(dirWith({ 'a.lock': JSON.stringify({ session: null, expiresAt: null }) }), 'aaaaaaaa', NOW)).toBe('unreadable');
+    });
+  });
+
+  describe('gap 2: an Agent result starts a job only when the launch message opens the text', () => {
+    it('a result that quotes the launch phrase in the middle of a report is not a start', () => {
+      expect(openBackgroundCount(call('a3', 'Agent', { prompt: 'y' }) + res('a3', 'The doc says: Async agent launched successfully.\nagentId: agentjob03 (to resume)'))).toBe(0);
+    });
+    it('a result that opens with the launch message is a start', () => {
+      expect(openBackgroundCount(call('a4', 'Agent', { prompt: 'y' }) + res('a4', 'Async agent launched successfully.\nagentId: agentjob04 (internal)'))).toBe(1);
+    });
+  });
+
+  describe('gap 3: a cache for a file that was replaced by a longer file is ignored', () => {
+    it('a longer file with a newline at the old cursor is scanned in full', () => {
+      const first = bg('b1', 'job00001');
+      const { file, state } = newFile(first);
+      expect(openBackgroundCountCached(file, state, 5000).count).toBe(1);
+      const cursor = statSync(file).size;
+      // A different file at the same path: one line that ends exactly at the old cursor, then more lines. It holds no start.
+      const replacement = padLine(cursor - padLine(0).length);
+      expect(replacement.length).toBe(cursor);
+      writeFileSync(file, replacement + padLine(50) + padLine(50));
+      const r = openBackgroundCountCached(file, state, 5000);
+      expect(r.count).toBe(0); // the old open start must not survive
+      expect(r.scannedBytes).toBe(statSync(file).size); // a full scan
+    });
+    it('a file that only grew keeps its cache and reads the new bytes only', () => {
+      const { file, state } = newFile(bg('b1', 'job00001'));
+      openBackgroundCountCached(file, state, 5000);
+      const before = statSync(file).size;
+      appendFileSync(file, padLine(50));
+      const r = openBackgroundCountCached(file, state, 5000);
+      expect(r.count).toBe(1);
+      expect(r.scannedBytes).toBe(statSync(file).size - before);
+    });
+  });
 });
