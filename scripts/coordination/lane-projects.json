@@ -8,7 +8,7 @@
       "goal": "Replace CodeRabbit with the CCv3 local review engine (lane map line 3).",
       "next_goal": "Finish the backfill of reviewed pull requests, then compare the engine with CodeRabbit on the answer key.",
       "done": "re-cr-retire-gate is decided per band (pre-pr CLI, then HIGH, then CRITICAL) and every wave 1-10 lane it depends on is done.",
-      "idRe": "^(re-|review-engine-|review-eval-|review-matrix-|review-factory-|review-sota-|review-capacity-|review-budget-|review-merge-gate|review-status-|local-review|engine-|hf-|seeded-vuln|prepr-(?!coord)|pre-pr-|scanner-|gate-|coderabbit-|ready-outside-diff|force-high-security|reviews-7d|autoconfirm-|cli-spend|sweep-|gold-|test-globs)",
+      "idRe": "^(re-|review-engine-|review-eval-|review-matrix-|review-factory-|review-sota-|review-capacity-|review-budget-|review-merge-gate|review-status-|local-review|engine-|hf-|seeded-vuln|prepr-(?!coord)|pre-pr-|scanner-|gate-|coderabbit-|ready-outside-diff|force-high-security|reviews-7d|autoconfirm-|cli-spend|sweep-|gold-|test-globs|cli-cap|judge-|answer-key|review-pick|review-autoconfirm)",
       "ids": [],
       "tracks": [
         "review-engine"
@@ -47,7 +47,7 @@
       "goal": "Dave plans and reads the work from his phone: bands, kanban, timed reminders, Done column, dashboard.",
       "next_goal": "Build real timed reminders on the lane board.",
       "done": "Reminders fire and sync to Notion (PR-E), band page shows the cap, and the dashboard hub is published and refreshed.",
-      "idRe": "^(lane-|timed-reminders|desktop-board|pr-f-test|per-project-lanes|render-board|board-|kanban-)",
+      "idRe": "^(lane-|timed-reminders|desktop-board|pr-f-test|per-project-lanes|render-board|board-|kanban-|apply-kanban|phone-push)",
       "ids": [],
       "tracks": [],
       "terminalLanes": [
@@ -65,7 +65,7 @@
       "goal": "Several sessions share one tree without stepping on each other: lanes, claims, file guards and messages.",
       "next_goal": "Land the answer-key guard and the file guard for every writer, then run the second coordination drill.",
       "done": "The coordination drill passes every row, and the file guard covers every writer.",
-      "idRe": "^(coord-|std-coordination|say-|keeper-)",
+      "idRe": "^(coord-|std-coordination|say-|keeper-|seat-|wrap-all|night-wrap|scan-listed|listed-id-scan|changed-files|rename-readers|run-lock|friction-counts|head-report|post-land|cascade-target)",
       "ids": [],
       "tracks": [],
       "terminalLanes": [],
@@ -77,16 +77,20 @@
       "key": "pr-flow",
       "name": "PR, pathway and landing flow",
       "goal": "A PR goes from branch to landed with one clear question per decision, on a phone, with no manual retries.",
-      "next_goal": "Make a push to the wrong remote a real block, then take the routine questions out of the pull request flow.",
-      "done": "pathway flow v2 and the ship-ask push gate are live and proven on a phone; land-pr and land-recheck have no known false refusals.",
-      "idRe": "^(pathway-|bare-pathway|pr-|prd-|push-gate|ship-|grant-|land-|slot-|free-slot|checkpoint-|summary-change|decision-gate|enforce-flag|ledger-flag|prepr-coord|prflow-|ready-|create-land)",
+      "next_goal": "Open every PR on the first pre-pr run, then take the routine seat words and the repeat asks out of the flow.",
+      "done": "Five criteria (Finish Line, 2026-11-30): (1) a PR that passes its checks opens on the first pre-pr run; (2) Open to merge is short and safe; (3) Dave taps only Open and Land per PR; (4) the seat sends land words, the go and LAND DONE by tool after his tap; (5) a PR in any repo uses the same flow with the repo taken from the folder, and the ready and land guards have no known bypass.",
+      "idRe": "^(pathway-|bare-pathway|pr-|prd-|push-gate|ship-|grant-|land-|slot-|free-slot|checkpoint-|summary-change|decision-gate|enforce-flag|ledger-flag|prepr-coord|prflow-|ready-|create-land|shipask-|lockfile-prepr|ccv3-ready-flag|app-pr-|gh-graphql|decision-|repo-from-folder)",
       "ids": [
         "pathway-bridge-polish"
       ],
       "tracks": [],
       "terminalLanes": [
         "ship-push-only",
-        "land-pr-red-check-block"
+        "land-pr-red-check-block",
+        "shipask-killed-run-slot",
+        "ccv3-ready-flag-first",
+        "lockfile-prepr-skip",
+        "gh-graphql-file-query-gate"
       ],
       "parked": false,
       "proposed": true,
@@ -98,7 +102,7 @@
       "goal": "Sessions keep what they learned across compaction, and skills load when they should.",
       "next_goal": "Finish the debug skill evaluation.",
       "done": "Compact quick wins landed and checked with a real /compact; memory extractor gaps and skill misfires measured and fixed or dropped.",
-      "idRe": "^(compact-|memory-|tool-error-|store-receipt|skill-|tdd-|debug-skill|style-ab|p4-|p4b-|always-loaded|precompact|keepwarm|prompt-hook)",
+      "idRe": "^(compact-|memory-|tool-error-|store-receipt|skill-|tdd-|debug-skill|style-ab|p4-|p4b-|always-loaded|precompact|keepwarm|prompt-hook|rule-router|auto-compact|builder-autocompact|clear-breakpoint)",
       "ids": [],
       "tracks": [],
       "terminalLanes": [
@@ -114,7 +118,7 @@
       "goal": "tsc, hooks build and tests block bad changes at pre-pr and CI; the repo has no stale type errors.",
       "next_goal": "Fix the scheduled tasks that fail, so the harness doctor shows no failure.",
       "done": "hooks-205-type-errors is 0, ts-gates-prepr-ci blocks a planted type error, and worktrees start with working deps.",
-      "idRe": "^(ts-|ts7-|hooks-|post-edit-ts|worktree-|rust-|smoke-|scratch-db|daemon-|active-register|ci-|harness-health|opc-dep|dependabot|file-lock|reap-|codemap|model-id|remove-nia|gitleaks|health-tasks|doctor-|scheduler-|claude-|grok-|system-|sync-|dist-|hook-|setup-|sched-|pre-plan|health-|dead-|context-md)",
+      "idRe": "^(ts-|ts7-|hooks-|post-edit-ts|worktree-|rust-|smoke-|scratch-db|daemon-|active-register|ci-|harness-health|opc-dep|dependabot|file-lock|reap-|codemap|model-id|remove-nia|gitleaks|health-tasks|doctor-|scheduler-|claude-|grok-|system-|sync-|dist-|hook-|setup-|sched-|pre-plan|health-|dead-|context-md|semgrep-|settings-template|canon-home|atomic-write|shell-parser|claim-sql|wk14-|fix-cr-paid|hg5-|crlf-|machine-|ccv3-system-map|ccv3-upgrades|map-writer|embedding-daemon|impeccable|zizmor|cs-semgrep|ops-|main-ci|wait-ci|tooling-quick|rules-budget)",
       "ids": [],
       "tracks": [],
       "terminalLanes": [
@@ -147,7 +151,7 @@
       "goal": "Fleet page, session identity and the CTO bot bridge work as one SDLC operating system.",
       "next_goal": "Keep the FleetOps data file under its size limit, then design the harness and factory dashboard.",
       "done": "sdlc-os board and P2 hardening finished; team-bridge phase 1 approved or dropped.",
-      "idRe": "^(sdlc-|team-bridge|scrubber-|fleet-|session-|sid-|fleetops-|notion-|harness-factory|harness-price|agentic-)",
+      "idRe": "^(sdlc-|team-bridge|scrubber-|fleet-|session-|sid-|fleetops-|notion-|harness-factory|harness-price|agentic-|aos-|pages-update|plugin-gpaa|mods-)",
       "ids": [],
       "tracks": [
         "session-identity"
@@ -156,6 +160,20 @@
         "sdlc-os",
         "team-bridge-phase1"
       ],
+      "parked": false,
+      "proposed": true,
+      "focus": false
+    },
+    {
+      "key": "software-factory",
+      "name": "Software factory",
+      "goal": "A new app folder goes from plan to landed PR with the same guards as CCv3.",
+      "next_goal": "Give an app folder a real pre-pr stamp with its own gates, then run one real app from approved spec to merged PRs.",
+      "done": "Five criteria (Finish Line, 2026-11-30): (C1) an app folder gets a real pre-pr stamp and a non-git folder stops loudly; (C2) an app PR goes open, ready, merge and land on its own repo; (C3) the same guards hold in an app folder; (C4) one real app goes from approved spec to merged PRs with measured taps and refusals; (C5) the harness base stays healthy while the factory runs.",
+      "idRe": "^(factory-)",
+      "ids": [],
+      "tracks": [],
+      "terminalLanes": [],
       "parked": false,
       "proposed": true,
       "focus": false
