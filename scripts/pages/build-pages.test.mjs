@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { typedTimes, scrubDeep, build, holdSpan } from './build-pages.mjs';
+import { typedTimes, scrubDeep, build, holdSpan, holdLine } from './build-pages.mjs';
 import { renderToday } from './today-render.mjs';
 
 test('a clock time typed in a notes field is found with its path, and a plain number is not', () => {
@@ -141,4 +141,26 @@ test('a hit in plain text still holds back only the digit run', () => {
   const line = '<p>PR 327 landed</p>';
   assert.equal(holdSpan(line, line.indexOf('327') + 1), '<p>PR held back landed</p>');
   assert.equal(holdSpan('<p>no digits here</p>', 4), null);
+});
+
+test('holdLine: a hit on an 8 character sha that starts with a hex letter holds back the whole cell', () => {
+  const line = '<tr><td>10:00</td><td><code>abcdef01</code></td></tr>';
+  const r = holdLine(line, [line.indexOf('abcdef01') + 1]);
+  assert.equal(r.line, '<tr><td>10:00</td><td><code>held back</code></td></tr>');
+  assert.equal(r.n, 1);
+});
+
+test('holdLine: two hits in one code cell hold the cell once and leave the text after it alone', () => {
+  const line = `<td><code>${'x'.repeat(25)}327-866</code></td><td>12 cards</td>`;
+  const r = holdLine(line, [line.indexOf('327') + 1, line.indexOf('866') + 1]);
+  assert.equal(r.line, '<td><code>held back</code></td><td>12 cards</td>');
+  assert.equal(r.n, 1);
+});
+
+test('holdLine: hits in two cells and in plain text each hold back only their own place', () => {
+  const line = '<td><code>a327b866</code></td><td>PR 555 landed</td><td><code>cafe9123</code></td>';
+  const cols = [line.indexOf('327') + 1, line.indexOf('555') + 1, line.indexOf('9123') + 1];
+  const r = holdLine(line, cols);
+  assert.equal(r.line, '<td><code>held back</code></td><td>PR held back landed</td><td><code>held back</code></td>');
+  assert.equal(r.n, 3);
 });
