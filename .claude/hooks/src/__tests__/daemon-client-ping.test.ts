@@ -220,6 +220,8 @@ describe('probeUnixSocket', () => {
 // Under a full parallel run node needs more than the probe's 750 ms kill slack to start. The ledger rows of 2026-11-30 (expected 'unknown' to be 'live' or 'stale') are that.
 // These rows make the slow start-up on purpose, so the states are proved without real load.
 const SLOW_BOOT_MS = 2000;
+// A start-up longer than any slack the probe may use: R6 proves the kill timer still ends a hung node.
+const HUNG_BOOT_MS = 9000;
 
 describe('probeUnixSocket with a slow node start-up (R rows)', () => {
   let stop: (() => Promise<void>) | null = null;
@@ -247,10 +249,18 @@ describe('probeUnixSocket with a slow node start-up (R rows)', () => {
     expect(probeUnixSocket(ep, 400)).toBe('live');
   });
 
-  it("R5: with no kill bonus the real limit shows: a start-up slower than the 750 ms slack is killed and reported 'unknown'", { timeout: 30000 }, async () => {
+  it("R5: with no kill bonus a 2 s node start-up still gives 'live' for a busy listener (the real kill slack, not the test bonus)", { timeout: 30000 }, async () => {
     const ep = uniqueEndpoint();
     ({ stop } = await startChildServer(ep, 'silent'));
     state.bootDelayMs = SLOW_BOOT_MS;
+    state.killBonusMs = 0;
+    expect(probeUnixSocket(ep, 400)).toBe('live');
+  });
+
+  it("R6: with no kill bonus a node that never starts within the slack is still killed and reported 'unknown' (a real hang keeps its limit)", { timeout: 30000 }, async () => {
+    const ep = uniqueEndpoint();
+    ({ stop } = await startChildServer(ep, 'silent'));
+    state.bootDelayMs = HUNG_BOOT_MS;
     state.killBonusMs = 0;
     expect(probeUnixSocket(ep, 400)).toBe('unknown');
   });
