@@ -490,7 +490,7 @@ var init_trace_boot = __esm({
 // src/decision-gate.ts
 init_trace_boot();
 import { spawnSync } from "child_process";
-import { existsSync as existsSync4, readFileSync as readFileSync6 } from "fs";
+import { existsSync as existsSync4, readFileSync as readFileSync7 } from "fs";
 import { homedir as homedir5 } from "os";
 import { isAbsolute as isAbsolute2, join as join7, posix as posix2, resolve as resolve3 } from "path";
 
@@ -694,6 +694,36 @@ if ((process.argv[1] || "").includes("pr-opened-review-loop")) {
 
 // src/shared/checkpoint-shapes.ts
 init_trace_boot();
+var QUOTED = /"[^"]*"|'[^']*'/g;
+var stripQuotes = (text) => text.replace(QUOTED, " ");
+var segmentsOf = (text) => text.split(/[;&|\r\n]+/);
+var countOf = (re, text) => (text.match(re) ?? []).length;
+var plainPart = (segment) => segment.split(/#|<|>|\$\(|`/)[0];
+var quoteDoubt = (raw) => /\\["']|`["']/.test(raw) || countOf(/["']/g, stripQuotes(raw)) % 2 === 1;
+function uncovered(raw, re, ok) {
+  const total = countOf(re, squashQuotes(raw));
+  if (total === 0) return false;
+  if (quoteDoubt(raw)) return true;
+  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter(ok).reduce((n, s) => n + countOf(re, s), 0);
+  return total > covered;
+}
+var READY_CLI = /\bgh\s+pr\s+ready\b/gi;
+var READY_GRAPHQL = /markPullRequestReadyForReview/i;
+var READY_BRACE = /\bgh\s+pr\s+\S*[{}]/i;
+var UNDO = /(?:^|\s)--undo(?=\s|$)/;
+var READY_ANY = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b/gi;
+var READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, "gi");
+var READY_BRACE_ALL = new RegExp(READY_BRACE.source, "gi");
+function isReadyShape(raw) {
+  return READY_GRAPHQL.test(raw) || READY_BRACE.test(raw) || uncovered(raw, READY_CLI, (s) => UNDO.test(s));
+}
+function readyCalls(raw) {
+  const forms = countOf(READY_GRAPHQL_ALL, raw) + countOf(READY_BRACE_ALL, raw);
+  const cli = countOf(READY_ANY, squashQuotes(raw));
+  if (cli === 0 || quoteDoubt(raw)) return { total: cli + forms, open: cli + forms };
+  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_ANY, s), 0);
+  return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
+}
 var WORD = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`;
 var ADD_LABEL = new RegExp(String.raw`(?:^|\s)--add-label(?:=|\s+)(${WORD})`, "g");
 var CREATE_LABEL = new RegExp(String.raw`(?:^|\s)(?:--label(?:=|\s+)|-l\s*)(${WORD})`, "g");
@@ -804,16 +834,107 @@ var answerKeyHitsOf2 = answerKeyHitsOf;
 
 // src/shared/decisions-store.ts
 init_trace_boot();
-import { readFileSync as readFileSync3 } from "fs";
+import { readFileSync as readFileSync4 } from "fs";
 
 // ../../scripts/github/lib/decisions.mjs
 init_trace_boot();
-import { appendFileSync as appendFileSync2, closeSync, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync, readFileSync as readFileSync2, readSync, readdirSync, renameSync, statSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync3, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { randomUUID as randomUUID2 } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
 // ../../scripts/github/lib/file-lock.mjs
 init_trace_boot();
+import { randomUUID } from "node:crypto";
+import { closeSync, openSync, readFileSync as readFileSync2, statSync, unlinkSync as unlinkSync2, writeSync } from "node:fs";
+var MUTEX_STALE_MS = 2e3;
+var sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+var readLock = (lock) => {
+  try {
+    return readFileSync2(lock, "utf8");
+  } catch {
+    return null;
+  }
+};
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+function staleContent(lock, lockStaleMs) {
+  const st = statSync(lock);
+  if (Date.now() - st.mtimeMs <= lockStaleMs) return null;
+  if (!st.isFile()) return null;
+  const content = readLock(lock);
+  if (content === null) return null;
+  const pid = Number.parseInt(content.split(" ")[0], 10);
+  return pidAlive(pid) ? null : content;
+}
+function createExclusive(path4, token) {
+  const fd = openSync(path4, "wx");
+  try {
+    writeSync(fd, token);
+  } finally {
+    closeSync(fd);
+  }
+}
+function clearDeadMutex(mutex) {
+  const dead = staleContent(mutex, MUTEX_STALE_MS);
+  if (dead !== null && readLock(mutex) === dead) unlinkSync2(mutex);
+}
+function takeOver(lock, lockStaleMs) {
+  const mutex = `${lock}.takeover`;
+  const token = `${process.pid} ${randomUUID()}`;
+  try {
+    createExclusive(mutex, token);
+  } catch (err) {
+    if (err.code === "EEXIST") clearDeadMutex(mutex);
+    return false;
+  }
+  try {
+    if (staleContent(lock, lockStaleMs) === null) return false;
+    unlinkSync2(lock);
+    return true;
+  } finally {
+    try {
+      if (readLock(mutex) === token) unlinkSync2(mutex);
+    } catch {
+    }
+  }
+}
+function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
+  const lock = `${file}.lock`;
+  const token = `${process.pid} ${randomUUID()}`;
+  const began = Date.now();
+  for (; ; ) {
+    try {
+      createExclusive(lock, token);
+      break;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      let taken = false;
+      try {
+        taken = staleContent(lock, lockStaleMs) !== null && takeOver(lock, lockStaleMs);
+      } catch {
+      }
+      if (taken) continue;
+      if (Date.now() - began >= lockWaitMs) return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      sleepSync(25);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      if (readLock(lock) === token) unlinkSync2(lock);
+    } catch {
+    }
+  }
+}
 
 // ../../scripts/github/lib/decisions.mjs
 var DECISIONS_ENV = "CCV3_DECISIONS_FILE";
@@ -839,7 +960,7 @@ var isText = (v) => typeof v === "string" && v !== "";
 var isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function readStore(file) {
   try {
-    const s = JSON.parse(readFileSync2(file, "utf8"));
+    const s = JSON.parse(readFileSync3(file, "utf8"));
     if (!isPlain(s)) return empty();
     const store = { ...empty(), ...s };
     return [store.offers, store.decisions, store.misses].every(isPlain) ? store : empty();
@@ -847,19 +968,104 @@ function readStore(file) {
     return empty();
   }
 }
+function writeStore(file, store) {
+  const tmp = `${file}.${process.pid}.${randomUUID2()}.tmp`;
+  const text = `${JSON.stringify(store, null, 2)}
+`;
+  writeFileSync2(tmp, text);
+  try {
+    renameSync(tmp, file);
+  } catch {
+    try {
+      unlinkSync3(tmp);
+    } catch {
+    }
+    writeFileSync2(file, text);
+  }
+}
+function prune(store, now) {
+  for (const group of [store.offers, store.decisions, store.misses]) {
+    for (const [id, row] of Object.entries(group)) {
+      if (!(now - Date.parse(row?.at) <= MAX_AGE_MS)) delete group[id];
+    }
+  }
+}
+function readStoreStrict(file) {
+  let text;
+  try {
+    text = readFileSync3(file, "utf8");
+  } catch (err) {
+    return err?.code === "ENOENT" ? { store: empty() } : { unreadable: true };
+  }
+  try {
+    const s = JSON.parse(text);
+    if (!isPlain(s)) return { unreadable: true };
+    const store = { ...empty(), ...s };
+    return [store.offers, store.decisions, store.misses].every(isPlain) ? { store } : { unreadable: true };
+  } catch {
+    return { unreadable: true };
+  }
+}
+function update(fn, { strict = false } = {}) {
+  const file = decisionsPath();
+  mkdirSync3(path.dirname(file), { recursive: true });
+  const locked = withLock(file, {}, () => {
+    let store;
+    if (strict) {
+      const read = readStoreStrict(file);
+      if (read.unreadable) return { ok: false, reason: "unreadable-store", detail: `the decision store ${file} exists but cannot be read or parsed: repair the file or move it aside; the seat or Dave decides` };
+      store = read.store;
+    } else store = readStore(file);
+    prune(store, Date.now());
+    const out3 = fn(store);
+    writeStore(file, store);
+    return out3;
+  });
+  return locked;
+}
 function decisionRead({ step, key, head }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return null;
   const d = readStore(decisionsPath()).decisions[idOf({ step, key, head })];
   return d && typeof d.label === "string" ? { label: d.label, at: d.at } : null;
 }
+var stampedRow = (d) => ({ label: d.label, at: d.at, tapAt: isText(d.tapAt) ? d.tapAt : null, entry: isText(d.entry) ? d.entry : null });
+function capCentsOfLabel(label) {
+  const m = /up to \$(\d+(?:\.\d{1,2})?)/.exec(String(label ?? ""));
+  const cents = m ? Math.round(Number(m[1]) * 100) : 0;
+  return cents > 0 ? cents : null;
+}
+function decisionUse({ step, key, head, label, at: at2, check, returnRow = false, paidRound = false }) {
+  if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: "no-decision" };
+  return update((store) => {
+    const id = idOf({ step, key, head });
+    if (typeof label === "string" && store.decisions[id] && store.decisions[id].label !== label) return { ok: false, reason: "label-changed" };
+    if (typeof at2 === "string" && store.decisions[id] && store.decisions[id].at !== at2) return { ok: false, reason: "tap-changed" };
+    if (typeof check === "function" && store.decisions[id] && check(store.decisions[id]) !== true) return { ok: false, reason: "slot-changed" };
+    const row = store.decisions[id];
+    delete store.decisions[id];
+    delete store.offers[id];
+    delete store.misses[id];
+    if (!row) return { ok: false, reason: "no-decision" };
+    const paid = paidRound === true ? paidRowFrom(store, { key, head, row }) : null;
+    return { ok: true, ...returnRow === true ? { row: stampedRow(row) } : {}, ...paid ? { paid } : {} };
+  });
+}
+function paidRowFrom(store, { key, head, row }) {
+  const stamp = stampedRow(row);
+  if (capCentsOfLabel(stamp.label) === null) return { ok: false, reason: "no-price: the tapped label names no price" };
+  if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: "no-stamp: the tap has no tap time or entry point" };
+  store.decisions[idOf({ step: "paid-round", key, head })] = { label: stamp.label, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
+  return { ok: true };
+}
 
 // src/shared/decisions-store.ts
 var decisionRead2 = decisionRead;
+var decisionUse2 = decisionUse;
 var decisionKey2 = decisionKey;
 var decisionsPath2 = decisionsPath;
 function decisionRows(env = process.env) {
   try {
-    const parsed = JSON.parse(readFileSync3(decisionsPath2(env), "utf8"));
+    const parsed = JSON.parse(readFileSync4(decisionsPath2(env), "utf8"));
     const plain = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
     if (!plain(parsed) || ["offers", "decisions", "misses"].some((k) => !plain(parsed[k]))) return [];
     return Object.entries(parsed?.decisions ?? {}).flatMap(([id, d]) => {
@@ -874,7 +1080,7 @@ function decisionRows(env = process.env) {
 
 // src/shared/holdout-ids.ts
 init_trace_boot();
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 import { join as join5 } from "path";
 
 // ../../scripts/github/lib/holdout-ids.mjs
@@ -971,8 +1177,8 @@ var countIdsIn2 = countIdsIn;
 function loadHoldoutIds(mainRoot) {
   let ids;
   try {
-    const ds = JSON.parse(readFileSync4(join5(mainRoot, DATASET_REL), "utf8"));
-    const cfg = JSON.parse(readFileSync4(join5(mainRoot, EVAL_CONFIG_REL), "utf8"));
+    const ds = JSON.parse(readFileSync5(join5(mainRoot, DATASET_REL), "utf8"));
+    const cfg = JSON.parse(readFileSync5(join5(mainRoot, EVAL_CONFIG_REL), "utf8"));
     checkHoldoutShape(ds, cfg);
     ids = holdoutIdsOf(ds, cfg);
   } catch {
@@ -3383,7 +3589,7 @@ function strictWhole(raw, tool, shell) {
   if (!steadyCommand(raw, shell) || mayRunUnderCmd(tool) && /['^]/.test(raw)) return false;
   const { view, masked } = viewOf(raw, shell);
   const calls = pushCallsOf(masked, view, false);
-  const pushSegs = segmentsOf(fdBlank(raw), shell)?.seq.filter((k) => k === "push").length ?? -1;
+  const pushSegs = segmentsOf2(fdBlank(raw), shell)?.seq.filter((k) => k === "push").length ?? -1;
   return calls.length === pushSegs && calls.every(strictAccounted);
 }
 function shapedCalls(raw, tool, shell) {
@@ -3591,6 +3797,16 @@ function shapesOf(raw, tool, parsed, astOnly = false) {
     const read = looseCreate.find((i) => i.read?.bad)?.read ?? looseCreate[0]?.read;
     for (const at2 of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
       add({ kind: "create", pr: null, at: at2, text: view, mtext: masked, ftext: view, fmtext: masked, tail: view, pwsh: pwshTool, ...read ? { read } : {} }, `create|${whereId(at2)}|${view}`);
+    }
+  }
+  const calls = readyCalls(raw);
+  if (isReadyShape(raw) || calls.open > 0) {
+    const view = views[0];
+    const masked = maskQuoted(view, "Bash");
+    const pr = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
+    const many = calls.total > 1 && calls.open > 0;
+    for (const at2 of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
+      add({ kind: "ready", pr, ...many ? { many: true } : {}, at: at2, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at2)}|${view}`);
     }
   }
   const withMergesAndCreates = withAstCreates(withAstMerges(out3, parsed, pwshTool), parsed, pwshTool);
@@ -3967,7 +4183,7 @@ function segmentKind(ms, rs) {
   return read && read.opts.trim() === "" ? "read" : "other";
 }
 function commitPrecedesPush(raw, shell) {
-  const segs = segmentsOf(raw, shell);
+  const segs = segmentsOf2(raw, shell);
   if (segs === null) return false;
   const { seq, before } = segs;
   const firstCommit = seq.indexOf("commit");
@@ -3979,7 +4195,7 @@ function commitPrecedesPush(raw, shell) {
   return cds.length === 0 || cds.length === 1 && cds[0] < firstCommit;
 }
 function pushesAlone(raw, shell) {
-  const segs = segmentsOf(raw, shell);
+  const segs = segmentsOf2(raw, shell);
   return segs !== null && segs.seq.includes("push") && segs.seq.every((k) => k === "cd" || k === "push" || k === "read");
 }
 var FD_DUP = /(^|\s)[12]?>&[12](?=\s|$)/g;
@@ -4103,13 +4319,13 @@ function stageKind(ms, rs) {
   return openCall(ms, rs, ADD_GIT, ADD_SAFE) ? "stage" : "other";
 }
 function shipFlow(raw, shell) {
-  const segs = segmentsOf(fdBlank(raw), shell, stageKind);
+  const segs = segmentsOf2(fdBlank(raw), shell, stageKind);
   if (segs === null || segs.seq.includes("other")) return false;
   const firstPush = segs.seq.indexOf("push");
   const lastCommit = segs.seq.lastIndexOf("commit");
   return firstPush >= 0 && lastCommit >= 0 && Math.max(lastCommit, segs.seq.lastIndexOf("stage")) < firstPush;
 }
-function segmentsOf(raw, shell, kindOf = segmentKind) {
+function segmentsOf2(raw, shell, kindOf = segmentKind) {
   const view = joinContinuations(raw, shell);
   const masked = maskQuoted(view, shell === "pwsh" ? "PowerShell" : "Bash");
   if (masked.includes("|") || /(?<!&)&(?!&)/.test(masked)) return null;
@@ -4214,8 +4430,41 @@ function appMergeIn(shape, deps, dir, cmd, place) {
   const sha = shape.sha ?? null;
   if (!sha) return deny("merge-no-head", appMergeNoHeadWhy(deps, dir, shape.pr, repo.offer));
   const key = decisionKey2({ repo: repo.key, pr: shape.pr });
-  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && isMergeNowLabel(r.label) && r.head.toLowerCase() === sha);
+  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.head.toLowerCase() === sha);
   return ok ? ALLOW : deny("land", appMergeWhy(deps, dir, repo, shape.pr));
+}
+var isReadyLabel = (label) => /^Mark ready for review(?: \(Recommended\))?$/.test(label);
+function judgeReady(shape, deps, dir, cmd) {
+  const route = routeOf(deps, dir, cmd);
+  if (route === "foreign") return deny("repo-foreign", goThereWhy(cmd.repo));
+  if (route === "ccv3") return ALLOW;
+  return homeRead(inApp(deps, () => coveredCall(deps, dir, (place) => appReadyIn(shape, deps, dir, cmd, place))));
+}
+function appReadyIn(shape, deps, dir, cmd, place) {
+  if (shape.many === true) return deny("ready-many", `this command holds more than one "gh pr ready" call (folder ${at(dir)}), and Dave's ready tap names one PR. Run one ready per command: gh pr ready <n>, with its own tap.`);
+  if (shape.pr === null) return deny("no-pr", `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>).`);
+  const repo = appRepoFor(cmd, deps, dir, place, { sub: "ready", pr: shape.pr });
+  if ("action" in repo) return repo;
+  const key = decisionKey2({ repo: repo.key, pr: shape.pr });
+  const row = decisionRows(deps.env).find((r) => r.step === "ready" && r.key === key && isReadyLabel(r.label));
+  if (!row) return deny("ready", `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
+  let pending = READY_PENDING.get(deps);
+  if (!pending) READY_PENDING.set(deps, pending = /* @__PURE__ */ new Map());
+  pending.set(key, { key, head: row.head });
+  return ALLOW;
+}
+var READY_PENDING = /* @__PURE__ */ new WeakMap();
+function useReadyTaps(call, d) {
+  const pending = READY_PENDING.get(call);
+  READY_PENDING.delete(call);
+  if (d.action === "deny" || !pending || pending.size === 0) return d;
+  const audit = [];
+  for (const t of pending.values()) {
+    const used = decisionUse2({ step: "ready", key: t.key, head: t.head });
+    if (!used.ok) return deny("ready", `Dave's ready tap for ${prose(t.key)} could not be used up (${prose(used.reason)}), so the step does not run. Ask him again.`);
+    audit.push(`ready tap used: ${t.key} (offered at head ${t.head.slice(0, 7)})`);
+  }
+  return { ...d, audit: audit.join("; ") };
 }
 function resolveDir(base, value, shell) {
   const raw = value.includes("\\") ? unquotePath(value, shell) : value;
@@ -4239,9 +4488,9 @@ function judgeAt(s, deps, cwd, shell, named) {
   if (at2.unknown && s.kind !== "land") {
     const all = [.../* @__PURE__ */ new Set([cwd, ...dirs])];
     const ccv3 = cmd.named === CCV3_REPO || all.some((d) => isCcv3Checkout(deps, d));
-    return ccv3 ? [deny("position-unknown", POSITION_WHY)] : appPositionAt(deps, all, "other", s.kind === "create" ? { sub: "open-pr" } : { sub: "merge", pr: s.pr ?? "<pr>" });
+    return ccv3 ? [deny("position-unknown", POSITION_WHY)] : appPositionAt(deps, all, "other", s.kind === "create" ? { sub: "open-pr" } : { sub: s.kind === "ready" ? "ready" : "merge", pr: s.pr ?? "<pr>" });
   }
-  return dirs.map((d) => s.kind === "create" ? judgeCreate(s, deps, d, cmd) : judgeLand(s, deps, d, cmd));
+  return dirs.map((d) => s.kind === "create" ? judgeCreate(s, deps, d, cmd) : s.kind === "ready" ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd));
 }
 function unexpandedDeny(deps, dirs, lost, scope, appScope, soft = true) {
   const dir = firstCovered(deps, knownDirs(dirs, deps.home));
@@ -4804,14 +5053,14 @@ function decide(input, deps, found = []) {
   CWDS.set(call, input.cwd || process.cwd());
   const denies = judge(input, call, notes, found);
   const notice = notes.size === 0 ? {} : { notice: [...notes][0] };
-  if (denies.length === 0) return notes.size === 0 ? ALLOW : { action: "allow", ...notice };
+  if (denies.length === 0) return useReadyTaps(call, notes.size === 0 ? ALLOW : { action: "allow", ...notice });
   const cwd = input.cwd || process.cwd();
   const live = denies.find((d) => hardAppDeny(d) || enforcingScope(d.scope, deps, cwd, d.homeFlags));
   if (live) {
     const { tapPath: _tap, homeFlags: _home, hard: _hard, ...shown } = live;
-    return { ...shown, ...notice };
+    return useReadyTaps(call, { ...shown, ...notice });
   }
-  return { action: "allow", warn: `${denies[0].pattern}: ${denies[0].reason}`, scope: denies[0].scope, ...notice };
+  return useReadyTaps(call, { action: "allow", warn: `${denies[0].pattern}: ${denies[0].reason}`, scope: denies[0].scope, ...notice });
 }
 var hardAppDeny = (d) => d.hard === true || d.scope === "app-push" && d.tapPath !== true;
 function perCall(deps) {
@@ -4939,6 +5188,7 @@ ${corruptLine(d.notice)}` : "";
       shown = out2({ additionalContext: corruptLine(d.notice) });
     }
     if (d.notice) logGuardDecision(HOOK, input, "warn", `registry-missing ${fwd(d.notice)}: ${CORRUPT_EFFECT}`);
+    if (d.action === "allow" && d.audit) logGuardDecision(HOOK, input, "allow", d.audit);
     return shown;
   } catch (err) {
     return unjudgeable(input, deps, err, found);
@@ -5192,7 +5442,7 @@ function realDeps(opts = {}) {
     appGit: makeGit({ ...run, deadline: t0 + HOOK_BUDGET_MS }),
     readFile: (p) => {
       try {
-        return existsSync4(p) ? readFileSync6(p, "utf8") : null;
+        return existsSync4(p) ? readFileSync7(p, "utf8") : null;
       } catch {
         return null;
       }
@@ -5308,6 +5558,7 @@ export {
   isMergeNowLabel,
   isOpenPrLabel,
   isPushOnlyLabel,
+  isReadyLabel,
   isShipLabel,
   makeGit,
   parseErrorDenies,

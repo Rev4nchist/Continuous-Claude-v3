@@ -74,6 +74,16 @@ test('RF9 --repo in another case of the CCv3 name makes the CCv3 key, and an app
   assert.ok(!app.store.includes('Acme/App-One'), 'the typed case is not in a key');
 });
 
+test('RF12 a pathway record of the folder feeds the land ask of the CCv3 repo only, never an app repo (breaks if the record is matched by head alone)', () => {
+  // The record carries a head and no repo. The same head can stand in the CCv3 repo and in an app repo (a copy or a fork), so the record may speak for the CCv3 target only.
+  const app = land(appFolder('https://github.com/acme/app-one.git'));
+  assert.equal(app.status, 0, app.stderr);
+  assert.doesNotMatch(app.stdout, /recorded by dave/, 'an app land ask must not carry the CCv3 pathway record');
+  const ccv3 = land(appFolder('https://github.com/acme/app-one.git'), ['--repo', 'Rev4nchist/Continuous-Claude-v3']);
+  assert.equal(ccv3.status, 0, ccv3.stderr);
+  assert.match(ccv3.stdout, /recorded by dave/, 'the CCv3 target keeps its record');
+});
+
 test('RF10 the land ask of an app folder asks review-status about the lowercase repo and keys the tap by it (breaks if the folder repo keeps its case or is not in the key)', () => {
   const r = land(appFolder('https://github.com/Acme/App-One.git'));
   assert.equal(r.status, 0, r.stderr);

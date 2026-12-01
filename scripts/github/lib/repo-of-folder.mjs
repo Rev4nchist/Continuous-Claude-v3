@@ -38,6 +38,12 @@ function sameDir(a, b) {
   } catch { return false; }
 }
 
+/**
+ * The ONE spelling of a repo name inside a decision key (part B): GitHub names ignore case, so the CCv3 name in any case is `defaultRepo` as it
+ * is stored, and any other repo is lowercase. ship-ask.mjs (writes the key) and land-decision.mjs (reads it) both call this.
+ */
+export const canonRepo = (name, defaultRepo) => (String(name).toLowerCase() === defaultRepo.toLowerCase() ? defaultRepo : String(name).toLowerCase());
+
 export function repoOfFolder(cwd, { ccv3Root, defaultRepo }) {
   const here = commonDirOf(cwd);
   if (here === null) throw stop('the folder is not a git folder');

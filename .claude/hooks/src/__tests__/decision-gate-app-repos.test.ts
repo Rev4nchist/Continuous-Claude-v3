@@ -632,8 +632,10 @@ describe('C10 labels and heads of a covered merge (G3)', () => {
     tap('land', 'Rev4nchist/Continuous-Claude-v3#7', HEAD, 'Merge now (no READY check)');
     expect(denyOf(bash(MERGE, '/work/cc'))?.pattern).toBe('land');
   });
-  it('a covered merge refuses "Land now" and "Land when READY"', () => {
-    mergeX('acme/app-x', 'Land now'); mergeX('acme/app-x', 'Land when READY');
+  // Re-pinned by part B (seat ruling 3, 11-30): the old row said a covered merge refuses "Land now" and "Land when READY". They now count, for a raw merge
+  // that names the tapped head (rows PB1); any other label still does not.
+  it('a covered merge refuses a label that does not land (Keep open, Return to draft)', () => {
+    mergeX('acme/app-x', 'Keep open'); mergeX('acme/app-x', 'Return to draft');
     expect(denyOf(bash(MERGE))?.pattern).toBe('land');
   });
   it('a covered merge needs sha= or --match-head-commit equal to the tapped head', () => {
@@ -2344,5 +2346,154 @@ describe('C1-12 (round 3) a flag-first gh call with a corrupt registry', () => {
     for (const c of ['gh -R acme/app-x pr create --fill', `gh -R acme/app-x pr merge 7 --squash --match-head-commit ${HEAD}`]) {
       expect(denyOf(bash(c, '/work/stray'), { registry: '{bad' })?.pattern, c).toBe('registry-corrupt');
     }
+  });
+});
+
+/**
+ * Card repo-from-folder part B (seat rulings 2026-11-30, 17:4x CST). Each row names the source change that turns it red:
+ *   PB1 a ship-ask land tap ("Land now", "Land when READY") under owner/name#pr licenses a raw merge that names the tapped 40-hex head, in a covered folder
+ *       -> appMergeIn keeps accepting only "Merge now (no READY check)"
+ *   PB2 the PR-ready step in a covered folder needs a ready tap keyed owner/name#N; its deny names the full path of app-ask.mjs
+ *       -> no ready shape in decision-gate.ts (the step is never judged)
+ *   PB3 the ready tap is used once: the same command a second time is denied
+ *       -> allow without decisionUse
+ *   PB4 undo, another PR, another repo, an unreadable PR number, an uncovered folder and a CCv3 checkout keep their results
+ *       -> a ready rule that reads the whole text without the undo test, the PR number or the route
+ */
+describe('PB repo-from-folder part B: the app land key and the app ready tap', () => {
+  const READY = 'gh pr ready 7';
+  const readyX = (repo = 'acme/app-x', label = 'Mark ready for review', head = HEAD) => tap('ready', `${repo}#7`, head, label);
+  // Change that breaks it: appMergeIn tests isMergeNowLabel only.
+  it('PB1 a ship-ask "Land now" or "Land when READY" tap licenses a raw merge that names the tapped head, and nothing else', () => {
+    expect(denyOf(bash(MERGE))?.pattern).toBe('land');
+    tap('land', 'acme/app-x#7', HEAD, 'Land now (Recommended)');
+    expect(passes(bash(MERGE))).toBe(true);
+    expect(passes(bash(`gh api -X PUT repos/acme/app-x/pulls/7/merge -f sha=${HEAD}`))).toBe(true);
+    expect(denyOf(bash(`gh pr merge 7 --squash --match-head-commit ${HEAD2}`))?.pattern, 'a moved head').toBe('land');
+    expect(denyOf(bash('gh pr merge 7 --squash'))?.pattern, 'no head').toBe('merge-no-head');
+    expect(denyOf(bash(MERGE, '/work/app-y'))?.pattern, 'another repo').toBe('land');
+    rmSync(storeFile, { force: true });
+    tap('land', 'acme/app-x#7', HEAD, 'Land when READY');
+    expect(passes(bash(MERGE))).toBe(true);
+    rmSync(storeFile, { force: true });
+    tap('land', 'acme/app-x#7', HEAD, 'Keep open');
+    expect(denyOf(bash(MERGE))?.pattern, 'a label that does not land').toBe('land');
+  });
+  // Change that breaks it: decision-gate.ts has no ready shape, or its text names a relative or CCv3 script.
+  it('PB2 a ready in a covered folder is denied with no tap, and the deny names the full path of app-ask.mjs and the PR', () => {
+    const d = denyOf(bash(READY));
+    expect(d).toMatchObject({ pattern: 'ready', scope: 'other' });
+    expect(d!.reason).toContain("node '/home/tester/continuous-claude/scripts/github/app-ask.mjs' ready --pr 7");
+    expect(d!.reason).not.toMatch(/node scripts\/github\/ship-ask\.mjs/);
+    readyX();
+    expect(passes(bash(READY))).toBe(true);
+  });
+  it('PB2b a ready that names its own repo with -R is judged by that repo', () => {
+    readyX();
+    expect(passes(bash(`${READY} -R acme/app-x`))).toBe(true);
+  });
+  // Change that breaks it: the allow path never uses the tap up.
+  it('PB3 the ready tap is single use', () => {
+    readyX();
+    expect(passes(bash(READY))).toBe(true);
+    expect(denyOf(bash(READY))?.pattern).toBe('ready');
+  });
+  // Change that breaks it: the key keeps the case of the remote URL.
+  it('PB3b a mixed-case remote finds the lowercase ready tap', () => {
+    readyX('acme/mixed-case');
+    expect(passes(bash(READY, '/work/mixed'))).toBe(true);
+  });
+  it('PB4 undo, another PR, another repo, no PR number, an uncovered folder and a CCv3 checkout', () => {
+    expect(passes(bash(`${READY} --undo`)), 'back to draft needs no tap').toBe(true);
+    readyX();
+    expect(denyOf(bash('gh pr ready 8'))?.pattern, 'a tap for PR 7 does not cover PR 8').toBe('ready');
+    expect(denyOf(bash(READY, '/work/app-y'))?.pattern, 'a tap for repo X does not cover repo Y').toBe('ready');
+    expect(denyOf(bash(`${READY} -R other/lib`))?.pattern).toBe('repo-differs');
+    expect(denyOf(bash('gh pr ready'))?.pattern, 'no PR number').toBe('no-pr');
+    expect(passes(bash(READY, '/work/stray')), 'an uncovered folder is not judged here').toBe(true);
+    expect(passes(bash(READY, '/work/cc')), 'the CCv3 checkout is judged by pre-pr-gate, not here').toBe(true);
+  });
+  // Seat read of efc9463a (fix round 1): one ready shape read only the first PR number, so a tap for PR 7 let "gh pr ready 7; gh pr ready 8" mark PR 8 with no tap.
+  // Change that breaks it: drop the count of uncovered ready calls (readyCallCount) from the ready shape.
+  it('PB5 more than one ready call in one command is denied (one ready per command), whatever joins them, and the tap stays unused', () => {
+    readyX();
+    for (const c of ['gh pr ready 7; gh pr ready 8', 'gh pr ready 7 && gh pr ready 8', 'gh pr ready 7\ngh pr ready 8', 'gh pr ready 8 | gh pr ready 7', 'gh pr ready 7 || gh pr ready 7']) {
+      expect(denyOf(bash(c))?.pattern, c).toBe('ready-many');
+    }
+    expect(passes(bash(READY)), 'the tap for PR 7 was not used up by the denied commands').toBe(true);
+  });
+  // The first number after the first "gh pr ready" was the PR of the undone call, so a tap for PR 7 let "gh pr ready 7 --undo; gh pr ready 8" mark PR 8. Fail closed: a ready next to
+  // any other ready call (undone or not) is one-ready-per-command too; only calls that are all undone need no tap.
+  it('PB5b a ready beside an undone ready is denied, and two undone calls need no tap', () => {
+    readyX();
+    for (const c of ['gh pr ready 7 --undo; gh pr ready 8', 'gh pr ready 8; gh pr ready 7 --undo']) expect(denyOf(bash(c))?.pattern, c).toBe('ready-many');
+    expect(passes(bash('gh pr ready 7 --undo && gh pr ready 8 --undo'))).toBe(true);
+    expect(passes(bash(READY)), 'the tap is still unused').toBe(true);
+  });
+  // Fix round 2 (seat check 2 on 9fac1efd, Dave's tap 18:45 CST "Count all ready forms"): readyCalls counted only the "gh pr ready" word, so a GraphQL ready mutation or a brace
+  // form (gh pr {ready,view} 8) beside one literal call read as ONE call, and the tap for PR 7 let the other ready run. The two patterns that isReadyShape already uses
+  // (READY_GRAPHQL, READY_BRACE) now count as open ready calls too.
+  // Change that breaks it: readyCalls goes back to counting READY_CLI only.
+  it('PB6 a GraphQL ready mutation or a brace ready form beside a literal ready call is ready-many, spaced or not, and the tap stays unused', () => {
+    const gql = `gh api graphql -f query='mutation { ${'mark' + 'PullRequestReadyForReview'}(input: {pullRequestId: "X"}) { clientMutationId } }'`;
+    const cases = [
+      `gh pr ready 7; ${gql}`, 'gh pr ready 7; gh pr {ready,view} 8', // the "7;" forms (no space after the number)
+      `gh pr ready 7 ; ${gql}`, `gh pr ready 7\n${gql}`, 'gh pr ready 7 ; gh pr {ready,view} 8', 'gh pr ready 7\ngh pr {ready,view} 8', // a1, a2, b1, b2
+      `${gql} ; gh pr ready 7`, `${gql}\n${gql}`, 'gh pr ready 7 --undo ; gh pr {ready,view} 8',
+    ];
+    for (const c of cases) {
+      readyX();
+      expect(denyOf(bash(c))?.pattern, c).toBe('ready-many');
+      expect(passes(bash(READY)), `the tap for PR 7 is unused after: ${c}`).toBe(true);
+    }
+  });
+  it('PB6b a GraphQL or brace ready form alone still denies as no-pr, with the tap unused', () => {
+    const gql = `gh api graphql -f query='mutation { ${'mark' + 'PullRequestReadyForReview'}(input: {pullRequestId: "X"}) { clientMutationId } }'`;
+    readyX();
+    for (const c of [gql, 'gh pr {ready,view} 8']) expect(denyOf(bash(c))?.pattern, c).toBe('no-pr');
+    expect(passes(bash(READY))).toBe(true);
+  });
+  // Fix round 3 (CodeRabbit CLI run 1 on 589cf4e6; Dave's tap via the seat: fix round 3, fail closed).
+  // Finding 2 (major): "gh -R acme/app-x pr ready 7" has flags between gh and pr; READY_CLI needs "gh pr ready" together, so no ready shape existed and it ran with no tap.
+  // Change that breaks it: readyCalls and the ready shape go back to the three words together.
+  it('PB7 a ready with gh flags before the subcommand is judged like any ready: no tap denies, the tap allows once, a second form is ready-many', () => {
+    const forms = ['gh -R acme/app-x pr ready 7', 'gh --repo acme/app-x pr ready 7', 'gh --repo=acme/app-x pr ready 7', 'gh --hostname github.com pr ready 7'];
+    for (const c of forms) expect(denyOf(bash(c))?.pattern, `no tap: ${c}`).toBe('ready');
+    for (const c of forms) {
+      readyX();
+      expect(passes(bash(c)), `tap: ${c}`).toBe(true);
+      expect(denyOf(bash(c))?.pattern, `used once: ${c}`).toBe('ready');
+    }
+    readyX();
+    expect(denyOf(bash('gh -R acme/app-x pr ready 7 ; gh pr ready 8'))?.pattern).toBe('ready-many');
+    expect(denyOf(bash('gh pr ready 7 ; gh --repo acme/app-x pr ready 8'))?.pattern).toBe('ready-many');
+    expect(denyOf(bash('gh -R acme/app-x pr ready'))?.pattern, 'no PR number').toBe('no-pr');
+    expect(denyOf(bash('gh -R other/lib pr ready 7'))?.pattern, 'another repo').toBe('repo-differs');
+    expect(passes(bash('gh -R acme/app-x pr ready 7 --undo')), 'undo needs no tap').toBe(true);
+    expect(passes(bash(READY)), 'the tap is still unused after the denied commands').toBe(true);
+  });
+  // Finding 1 (major): the tap was used up per folder judged, so a ready seen in two folders (the cwd and the cd target are both app-x) denied itself, and an independent deny
+  // elsewhere in the command left the tap burned.
+  // Change that breaks it: decisionUse goes back into judgeReady.
+  it('PB8 one tap is used once per command, after every shape is judged: a cd to the same folder passes, a deny anywhere uses nothing', () => {
+    readyX();
+    expect(passes(bash('cd /work/app-x && gh pr ready 7')), 'cwd and cd target are one folder').toBe(true);
+    expect(denyOf(bash(READY))?.pattern, 'the tap was used by that command').toBe('ready');
+    readyX();
+    // The push beside the ready is denied (it names no tap; the exact pattern is the push rule's, here push-state-unknown for a push chained after another command).
+    expect(denyOf(bash(`${READY} && ${PUSH}`)), 'a push with no tap denies the command').not.toBeNull();
+    expect(denyOf(bash(`${READY} && ${PUSH}`))?.pattern, 'it is the push that denies, not the ready').not.toBe('ready');
+    expect(passes(bash(READY)), 'the denied command left the tap unused').toBe(true);
+  });
+  // Finding 3 (minor, real): the allow line used the registry notice field, so every successful ready printed a false "registry cannot be read" line.
+  // Change that breaks it: put the audit text back into `notice`.
+  it('PB9 a successful ready shows no registry line and sets no notice', () => {
+    readyX();
+    const d = verdict(bash(READY));
+    expect(d.action).toBe('allow');
+    expect((d as { notice?: string }).notice).toBeUndefined();
+    readyX();
+    const shown = handle(JSON.stringify(bash(READY)), deps());
+    expect(shown).not.toMatch(/registry/i);
   });
 });

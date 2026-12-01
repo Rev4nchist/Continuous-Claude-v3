@@ -35,7 +35,7 @@ import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOver
 import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/decisions.mjs';
 import { CR_CENTS_PER_FILE } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
-import { repoOfFolder } from './lib/repo-of-folder.mjs';
+import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -538,12 +538,13 @@ export function gatherLand({ pr, repo }, env = process.env) {
   // The repo comes from the folder (the CCv3 clone and its worktrees keep the CCv3 default), or from --repo. An unknown folder stops loudly.
   // One spelling before the key is built: GitHub names ignore case, so the CCv3 name in any case is DEFAULT_REPO and an app name is lowercase.
   const named = repo ?? repoOfFolder(process.cwd(), { ccv3Root: ROOT, defaultRepo: DEFAULT_REPO });
-  const repoName = named.toLowerCase() === DEFAULT_REPO.toLowerCase() ? DEFAULT_REPO : named.toLowerCase();
+  const repoName = canonRepo(named, DEFAULT_REPO);
   const r = spawnSync(process.execPath, [script, String(pr), '--repo', repoName, '--json'], { encoding: 'utf8', windowsHide: true, cwd: topOf() });
   let s;
   try { s = JSON.parse(r.stdout); } catch { throw new Error(`review-status.mjs gave no JSON for PR #${pr} (${one(r.stderr).slice(0, 120)})`); }
   const record = readJson(path.join(topOf(), '.claude', 'cache', 'pre-pr', 'pathway.json'));
-  const mine = record && String(record.head).toLowerCase() === String(s.head).toLowerCase() ? record : null;
+  // The record holds a head and no repo (written by pr-checkpoint for a CCv3 PR). It speaks for the CCv3 target only: the same head can stand in an app repo too.
+  const mine = repoName === DEFAULT_REPO && record && String(record.head).toLowerCase() === String(s.head).toLowerCase() ? record : null;
   const label = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).find((n) => String(n).startsWith('review:'));
   return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
