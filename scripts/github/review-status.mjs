@@ -67,7 +67,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
@@ -1724,7 +1724,94 @@ function missingChecksReason(missing, head, age) {
 /** One line for every required job whose newest run ended skipped or neutral: none of the 8 has a job-level if, so it must succeed. */
 const endedChecksReason = (ended, head) => `required checks ended skipped or neutral on head ${head.slice(0, 7)}: ${ended.join(', ')}. A required job must end success`;
 
-export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, reviews = [], comments = [], commentEdits, headCommittedAt, greptileAuto = true, commits = [], proofGate = true, appReviewers = 'greptile', nowMs = Date.now(), carry = null }) {
+// ---------- card re-gate-ready-a: READY from the engine record (report-only by default) ----------
+// The engine's record is evidence for READY. It never replaces a review in this card: with engine_gate.report_only true (the code
+// fallback, and the shipped config) the record only fills `localReview`. With report_only false, no accepted record, or an open Major in the
+// accepted records, is a reason. The enforce flip is DP2.6 and its own card (re-ready-enforce-flip).
+
+const ENGINE_SHA40 = /^[0-9a-f]{40}$/;
+
+// A local copy of the three small rules of scripts/github/local-review/record.mjs that READY needs (state root, branch folder name, open Major).
+// It is a copy on purpose: an import would put record.mjs and file-lock.mjs into the import closure of land-none-check.mjs (BAND_CODE_FILES), a land-path
+// file that this card does not own. Test ER15 pins every rule below against record.mjs, so a change there fails here.
+const engineStateRoot = (env) => env.LOCAL_REVIEW_STATE_DIR || path.join(os.homedir(), '.claude', 'state', 'local-review');
+function engineBranchSlug(branch) {
+  const raw = String(branch ?? '');
+  const slug = raw.replace(/[^A-Za-z0-9._-]/g, '-');
+  if (raw.includes('..') || slug === '' || /^\.+$/.test(slug)) throw new Error(`branch name "${raw}" gives no usable folder name`);
+  return slug;
+}
+/** Every record object of every run at one head, oldest file name first. A file that is not JSON is skipped; a missing folder gives []. */
+function engineRecordsAt({ branch, head, env }) {
+  if (!ENGINE_SHA40.test(String(head ?? '').toLowerCase())) throw new Error(`head "${head}" is not a 40-character sha`);
+  const dir = path.join(engineStateRoot(env), engineBranchSlug(branch), String(head).toLowerCase());
+  let names;
+  try { names = readdirSync(dir); } catch (err) { if (err?.code === 'ENOENT') return []; throw err; }
+  const out = [];
+  for (const name of names.filter((n) => n.endsWith('.json') && !n.endsWith('.trace.json')).sort()) {
+    try { out.push(JSON.parse(readFileSync(path.join(dir, name), 'utf8'))); } catch { /* not a record */ }
+  }
+  return out;
+}
+/** The open Majors over a list of records, one per finding id: critical or major, status open (none counts as open), confidence 3 or more (none counts as 3). */
+function engineMajorsOpen(records) {
+  const seen = new Map();
+  for (const rec of records) {
+    for (const f of rec?.findings ?? []) {
+      const conf = typeof f?.confidence === 'number' && Number.isFinite(f.confidence) ? f.confidence : 3;
+      if (!['critical', 'major'].includes(f?.severity) || (f.status ?? 'open') !== 'open' || conf < 3) continue;
+      const key = f.id ?? `${f.file}|${f.startLine ?? f.line}|${f.title}`;
+      if (!seen.has(key)) seen.set(key, f);
+    }
+  }
+  return [...seen.values()];
+}
+
+/** engine_gate.report_only of the router config. Only the boolean false turns enforcement on: anything else reads as true (fail safe). */
+export function engineReportOnlyOf(config) {
+  return config?.engine_gate?.report_only !== false;
+}
+
+/**
+ * Why a record does not count for READY, or null when it counts. One text per record, the first problem found.
+ * source 'shadow' and selfCheck are refused although no writer sets them today (the card names them): a later writer is then refused by default.
+ */
+function engineRecordProblem(rec, { head, pinned, ledger, highRisk }) {
+  if (rec?.head !== head) return 'record of another head';
+  if (rec.source === 'shadow') return 'shadow record';
+  if (rec.selfCheck) return 'selfCheck record';
+  if (rec.trusted !== true) return 'record is not trusted';
+  if (pinned.has(rec.runId)) return 'pinned-copy record (never read by READY)';
+  if (rec.status !== 'ok' || rec.coverage?.complete !== true) return 'run is not complete';
+  if (typeof rec.cursorRunId !== 'string' || rec.cursorRunId === '') return 'record has no cursorRunId';
+  if (!ledger.has(rec.cursorRunId)) return 'cursorRunId is not in the cursor ledger';
+  if (!ENGINE_SHA40.test(String(rec.engineMainSha ?? ''))) return 'record has no engineMainSha';
+  if (highRisk && rec.coverage?.selected === 0) return 'risk:high PR but the record covers 0 files';
+  return null;
+}
+
+/**
+ * The engine evidence for one head. records: the record objects at the head (any run). pinnedRunIds: run ids the sweep tagged pinned.
+ * ledgerIds: ids in the cursor ledger. Returns { state: 'ok' | 'missing', reportOnly, runId, cursorRunId, engineMainSha, majorsOpen, ignored: [{ runId, why }], recordsSeen }.
+ * Open Majors are recomputed over the accepted records only: the stored majorsOpen of a record is a union over every run at the head, with no trust filter.
+ */
+export function engineEvidence({ records = [], head, pinnedRunIds = [], ledgerIds = [], labels = [], reportOnly = true } = {}) {
+  const ctx = { head, pinned: new Set(pinnedRunIds), ledger: new Set(ledgerIds), highRisk: labels.includes('risk:high') };
+  const accepted = [];
+  const ignored = [];
+  for (const rec of records) {
+    const why = engineRecordProblem(rec, ctx);
+    if (why) ignored.push({ runId: rec?.runId ?? null, why }); else accepted.push(rec);
+  }
+  accepted.sort((a, b) => String(a.ts ?? '').localeCompare(String(b.ts ?? '')) || String(a.runId).localeCompare(String(b.runId)));
+  const newest = accepted.at(-1) ?? null;
+  return {
+    state: newest ? 'ok' : 'missing', reportOnly, runId: newest?.runId ?? null, cursorRunId: newest?.cursorRunId ?? null, engineMainSha: newest?.engineMainSha ?? null,
+    majorsOpen: engineMajorsOpen(accepted).length, ignored, recordsSeen: records.length,
+  };
+}
+
+export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, reviews = [], comments = [], commentEdits, headCommittedAt, greptileAuto = true, commits = [], proofGate = true, appReviewers = 'greptile', nowMs = Date.now(), carry = null, engine = null }) {
   const head = pull.head.sha;
   const labels = pullLabelNames(pull);
   const dependabot = isDependabotPr(pull, commits);
@@ -1844,6 +1931,13 @@ export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, review
     if (need.unverified && !need.greptile && cr.reviewedHead !== true) reasons.push(`CodeRabbit is required because ${need.unverified}`);
   }
 
+  // The engine record. null input = a repo or a caller that does not read it: nothing changes. Report-only (the default) adds no reason.
+  const localReview = engine ? engineEvidence({ records: engine.records, head, pinnedRunIds: engine.pinnedRunIds, ledgerIds: engine.ledgerIds, labels, reportOnly: engine.reportOnly !== false }) : null;
+  if (localReview && !localReview.reportOnly) {
+    if (localReview.state === 'missing') reasons.push(`no trusted engine record for head ${head.slice(0, 7)} (engine_gate.report_only is false)`);
+    else if (localReview.majorsOpen > 0) reasons.push(`the engine record holds ${localReview.majorsOpen} open Major finding(s) (engine_gate.report_only is false)`);
+  }
+
   return {
     pr: pull.number, head, headShort: head.slice(0, 7), branch: pull.head.ref, reviewer: 'greptile',
     // false when main's .greptile/config.json turns automatic Greptile reviews off (autoReview []).
@@ -1885,6 +1979,8 @@ export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, review
     // Whole minutes since the push while a required job has no run; null when none is missing or the push time is unknown.
     // A detail for people, never a reason: the reason text stays the same from poll to poll.
     requiredChecksAgeMin,
+    // The engine record: null when not read (another repo, or a caller that passes no engine input). See engineEvidence.
+    localReview,
     ready: reasons.length === 0, reasons,
   };
 }
@@ -1914,6 +2010,52 @@ function readAppReviewers() {
     const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'review-router.config.json');
     return appReviewersOf(JSON.parse(readFileSync(file, 'utf8')), repo);
   } catch { return 'greptile'; }
+}
+
+/** The lines of a JSONL file as parsed objects; a missing file gives []. A line that is not a JSON object is counted in `bad`. */
+function readJsonl(file) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (err) { if (err?.code === 'ENOENT') return { rows: [], bad: 0 }; throw err; }
+  const rows = [];
+  let bad = 0;
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue;
+    try { const o = JSON.parse(line); if (o && typeof o === 'object' && !Array.isArray(o)) rows.push(o); else bad += 1; } catch { bad += 1; }
+  }
+  return { rows, bad };
+}
+
+/**
+ * The engine input of evaluate for one head, read from disk (card re-gate-ready-a).
+ * records: every record object at <state root>/<branch>/<head>/. pinnedRunIds: runId of each sweep line with pinned:true, from <state root>/cli-pairs/sweep-runs.jsonl.
+ * ledgerIds: the id of each line of the cursor ledger (CURSOR_REVIEW_LEDGER, else ~/.claude/state/cursor-review-ledger.jsonl).
+ * A missing folder or file gives an empty list. A pinned list with a line that cannot be read THROWS: that line may hide a pinned run, so the
+ * caller reads no record (fail closed). A damaged ledger line is skipped, as the ledger's own reader does: it can only drop an id, which refuses a record.
+ */
+export function readEngineInput({ branch, head, env = process.env }) {
+  const sweep = readJsonl(path.join(engineStateRoot(env), 'cli-pairs', 'sweep-runs.jsonl'));
+  if (sweep.bad > 0) throw new Error(`sweep-runs.jsonl holds ${sweep.bad} line(s) that cannot be read`);
+  const ledgerFile = env.CURSOR_REVIEW_LEDGER || path.join(os.homedir(), '.claude', 'state', 'cursor-review-ledger.jsonl');
+  return {
+    records: engineRecordsAt({ branch, head, env }),
+    pinnedRunIds: sweep.rows.filter((r) => r.pinned === true && typeof r.runId === 'string').map((r) => r.runId),
+    ledgerIds: readJsonl(ledgerFile).rows.filter((r) => typeof r.id === 'string').map((r) => r.id),
+  };
+}
+
+/** engine_gate.report_only of the router config of the checkout this script runs from (never the PR's). Any read problem is true. */
+function readEngineReportOnly() {
+  try {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'review-router.config.json');
+    return engineReportOnlyOf(JSON.parse(readFileSync(file, 'utf8')));
+  } catch { return true; }
+}
+
+/** The engine input for the live PR. Only the CCv3 repo has engine records: another repo gets null (nothing changes). A read problem is an empty record list. */
+function readLiveEngine(pull) {
+  if (!PROOF_REPOS.has(repo.toLowerCase())) return null;
+  const reportOnly = readEngineReportOnly();
+  try { return { ...readEngineInput({ branch: pull.head.ref, head: pull.head.sha }), reportOnly }; } catch { return { records: [], pinnedRunIds: [], ledgerIds: [], reportOnly }; }
 }
 
 /** The value of fn(), or null when it throws: a failed carry fetch makes the PR not eligible, never an error. */
@@ -2050,6 +2192,7 @@ function readLiveInputs() {
     pull, combined, checkRuns, threads: rt.nodes, bodyEdits: readBodyEdits(prq.userContentEdits, bodyEditsPageReader(gh, owner, name, pr)), reviews, comments, commentEdits, headCommittedAt, greptileAuto, commits,
     proofGate: PROOF_REPOS.has(repo.toLowerCase()),
     appReviewers: readAppReviewers(),
+    engine: readLiveEngine(pull),
   };
 }
 
