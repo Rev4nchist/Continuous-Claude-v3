@@ -81,6 +81,7 @@ Only a lane-id token ends by script. Every other token ends when the seat delete
 | 0 | `re-engine-seam` | P4 | none |  | changed |  |
 | 0 | `re-claude-backend` | P4 | none |  | unchanged |  |
 | 0 | `re-test-escapes` | TEST | none |  | new |  |
+| 0 | `re-judge-calibration` | P6 | none | yes | new |  |
 | 1 | `re-live-advisory` | GATE | re-critical-model-check, re-answer-key-audit |  | new |  |
 | 1 | `re-eval-contract` | P3 | re-gold-schema |  | changed |  |
 | 1 | `re-engine-cli-schema` | P4 | re-engine-seam |  | new |  |
@@ -114,6 +115,7 @@ Only a lane-id token ends by script. Every other token ends when the seat delete
 | 4 | `re-demote-mechanism` | DEMOTE | re-gate-ready-a, re-gate-ready-b, re-gate-summary-sample, re-shadow-retro, re-cr-trustlist, re-score-paired, re-live-advisory |  | changed |  |
 | 4 | `re-l1-schedule` | P3 | re-shadow-retro, re-land-ledger, re-dispositions, re-judge-calibrate, re-test-escapes | yes | changed |  |
 | 4 | `re-delta-wire` | GATE | re-gate-shadow-run, re-engine-cli-schema | yes | changed | DP2.5 |
+| 4 | `re-ready-enforce-flip` | GATE | re-gate-ready-a, re-gate-ready-b | yes | new | seat-hold |
 | 4 | `re-aggregate` | P6 | re-rubrics, re-scores-ledger, re-dispositions, re-gold-assemble, re-judge-calibrate, re-rubric-runners |  | deferred | first-flip |
 | 5 | `re-p4-ab` | P4 | re-p4-harness, re-gold-assemble | yes | changed |  |
 | 5 | `re-repromote-auto` | DEMOTE | re-demote-mechanism, re-gate-summary-sample, re-prepr-cli-consumer, re-l1-schedule |  | changed |  |
@@ -845,6 +847,27 @@ Done when: A land-pr test covers the waiver and refuses a land with no reason. A
 
 Why: The land step must record a waiver and an open Major before READY can move to enforce mode.
 
+### re-ready-enforce-flip
+
+**GATE: READY needs the engine record below CRITICAL, after both report-only weeks** (wave 4, phase GATE, new)
+
+- Depends on: re-gate-ready-a, re-gate-ready-b
+- Unblocks: none
+- Related: re-gate-ready-a, re-gate-ready-b, re-program
+- Owns: the enforce flag and its rollback note
+- Do not touch: the CRITICAL path (CodeRabbit stays at CRITICAL by Dave's round 1 tap)
+- Cost: 0 cursor, 0 claude -p
+- Needs Dave: yes, the flip tap. He added the card in round 2 of the 2026-12-01 morning sitting ("Yes, add it, flip card P2").
+- Held until: seat-hold (the report-only weeks of both gate cards must pass)
+
+Scope:
+- After both gate cards land and their report-only weeks pass, flip READY to need the engine record instead of a CodeRabbit review, below CRITICAL only.
+- The rollback is one flag.
+
+Done when: One PR below CRITICAL reaches READY from the engine record with no paid review, and the rollback is one flag. Artifact: `.claudedocs/e2e-re-ready-enforce-flip/`.
+
+Why: READY-from-engine joins the CodeRabbit finish line (Dave, 2026-12-01, round 2).
+
 ### re-cr-rule2
 
 **P5.6: CodeRabbit rule 2 (UNCERTAIN Major or overallCorrectness incorrect)** (wave 2, phase P5, changed)
@@ -977,6 +1000,26 @@ Scope:
 Done when: The report lists n, TPR, TNR and CI per rubric, per family and per slice. A rubric under 60 labels is NOT-GATING. Passes cli-smoke. Artifact: `.claude/cache/e2e/<date>-re-judge-calibrate.json`.
 
 Why: Findings 10 and B9: calibration on seeded bugs only does not test real findings.
+
+### re-judge-calibration
+
+**P6.2b: judge calibration against a non-Claude family through the local Cursor CLI** (wave 0, phase P6, new)
+
+- Depends on: none
+- Unblocks: none
+- Related: re-judge-calibrate, re-program
+- Owns: `.claudedocs/e2e-re-judge-calibration/` (the calibration run config and its result files)
+- Do not touch: a holdout or gold id in any note or message; the live weekly pool beyond the capped runs
+- Cost: Cursor runs only (Grok 4.7 or Composer 2.5, never Auto or -fast); the run count is capped and logged; 0 claude -p
+- Needs Dave: the spend tap is given (Dave, 2026-12-01, round 3: "Yes, spend, card P1"). The tie rule stays "real unless both say noise" (round 4 tap). The DP3.1 bound is 10 percent with per-band flips (round 3 tap).
+
+Scope:
+- Calibrate the judge against a non-Claude family through the local cursor-agent CLI. Cap the runs and log the usage.
+- cs-semgrep-triage-trial waits until this run ends (same Cursor slot).
+
+Done when: The result file names the agreement figure per band, and the seat records it in the map. Artifact: `.claudedocs/e2e-re-judge-calibration/`.
+
+Why: Dave's morning sitting of 2026-12-01 (round 3).
 
 ### re-gate-shadow-run
 
