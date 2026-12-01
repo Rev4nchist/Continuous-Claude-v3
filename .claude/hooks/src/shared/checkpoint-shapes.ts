@@ -91,6 +91,8 @@ const READY_GRAPHQL = /markPullRequestReadyForReview/i;
 const READY_BRACE = /\bgh\s+pr\s+\S*[{}]/i;
 const UNDO = /(?:^|\s)--undo(?=\s|$)/;
 /** The same two patterns as READY_GRAPHQL and READY_BRACE, global, to count their matches (readyCalls). */
+/** A gh call, then the word pr, then the word ready, in one segment: words (flags and their values) may stand between; no separator, no line break is crossed. */
+const READY_ANY = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b/gi;
 const READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, 'gi');
 const READY_BRACE_ALL = new RegExp(READY_BRACE.source, 'gi');
 
@@ -110,9 +112,11 @@ export function isReadyShape(raw: string): boolean {
 export function readyCalls(raw: string): { total: number; open: number } {
   // Fix round 2 (Dave's tap, via the seat): the GraphQL mutation and the brace form that isReadyShape also reads are ready calls too. No --undo excuses them.
   const forms = countOf(READY_GRAPHQL_ALL, raw) + countOf(READY_BRACE_ALL, raw);
-  const cli = countOf(READY_CLI, squashQuotes(raw));
+  // Fix round 3 (finding 2, Dave's tap via the seat): a gh call with the word pr and later the word ready in one segment, with flags between (-R x, --repo=x, --hostname h),
+  // is a ready call too. READY_ANY is a superset of READY_CLI; isReadyShape (shared with pre-pr-gate) keeps READY_CLI.
+  const cli = countOf(READY_ANY, squashQuotes(raw));
   if (cli === 0 || quoteDoubt(raw)) return { total: cli + forms, open: cli + forms };
-  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_CLI, s), 0);
+  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_ANY, s), 0);
   return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
 }
 

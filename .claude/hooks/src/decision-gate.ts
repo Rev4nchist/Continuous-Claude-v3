@@ -326,7 +326,7 @@ export type Scope = 'push' | 'other' | 'app-push';
  * `homeFlags` (fix round 6, item 1): the deny is for a covered folder, so decisions.enforce is read from the home copy only.
  */
 export type Deny = { action: 'deny'; reason: string; pattern: string; scope: Scope; notice?: string; tapPath?: true; homeFlags?: true; hard?: true };
-export type Decision = { action: 'allow'; warn?: string; scope?: Scope; notice?: string } | Deny;
+export type Decision = { action: 'allow'; warn?: string; scope?: Scope; notice?: string; audit?: string } | Deny;
 interface HookInput { tool_name?: string; tool?: string; tool_input?: Record<string, unknown>; cwd?: string; agent_id?: string; session_id?: string }
 
 /** The label of a decision that lets the action run. Any other label (Keep open, Stop here, Show ..., a re-run) does not. */
@@ -2265,12 +2265,13 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
   // Part B (repo-from-folder): the PR-ready step is judged in a covered app folder. isReadyShape reads the whole raw text and fails closed (brace
   // expansion, the GraphQL mutation, an unpaired quote); `--undo` in the same segment is excused there, so back-to-draft needs no tap.
   // No hand parser grows here: the PR number is the first number after the words, else null (denied: no-pr). The folder is each cd prefix, as a create.
-  if (isReadyShape(raw)) {
+  // Fix round 3 (finding 2): readyCalls also counts a gh call with flags before pr (gh -R x pr ready 7), which isReadyShape (shared with pre-pr-gate) does not read.
+  const calls = readyCalls(raw);
+  if (isReadyShape(raw) || calls.open > 0) {
     const view = views[0];
     const masked = maskQuoted(view, 'Bash');
-    const pr = /\bgh\s+pr\s+ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
+    const pr = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
     // Fix round 1 (seat read of efc9463a): a tap names one PR, so a command with a second ready call (undone or not) is denied: its first number may be another call's.
-    const calls = readyCalls(raw);
     const many = calls.total > 1 && calls.open > 0;
     for (const at of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
       add({ kind: 'ready', pr, ...(many ? { many: true as const } : {}), at, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at)}|${view}`);
@@ -3211,10 +3212,30 @@ function appReadyIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: 
   const key = decisionKey({ repo: repo.key, pr: shape.pr });
   const row = decisionRows(deps.env).find((r) => r.step === 'ready' && r.key === key && isReadyLabel(r.label));
   if (!row) return deny('ready', `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
-  // Single use: the tap is used up as the command is allowed (as pre-pr-gate does for a cli-skip tap). A failed use is a deny (fail closed).
-  const used = decisionUse({ step: 'ready', key, head: row.head });
-  if (!used.ok) return deny('ready', `PR #${prose(shape.pr)} of ${prose(repo.key)}: Dave's ready tap could not be used up (${prose(used.reason)}), so the step does not run. Ask him again.`);
-  return { action: 'allow', notice: `ready tap used: ${repo.key}#${shape.pr} (offered at head ${row.head.slice(0, 7)}).` };
+  // Single use (fix round 3, finding 1): the tap is NOT used here. The same tap can be found by several shapes of one command (the cwd and a cd target are one folder), and a
+  // deny elsewhere in the command must leave it unused. decide() uses each pending tap once, after every shape is judged and only when the command is allowed.
+  let pending = READY_PENDING.get(deps);
+  if (!pending) READY_PENDING.set(deps, (pending = new Map()));
+  pending.set(key, { key, head: row.head });
+  return ALLOW;
+}
+/** The ready taps one decide() call found and has not used yet (per-call Deps, as CWDS). */
+const READY_PENDING = new WeakMap<Deps, Map<string, { key: string; head: string }>>();
+/**
+ * Fix round 3, findings 1 and 3: use each pending ready tap once, after the whole command is judged. A deny uses nothing. A failed use is a deny (fail closed).
+ * The audit text (the key and the head the offer stored) is the `audit` field of the allow, not `notice`: handle() reads `notice` as a missing registry file.
+ */
+function useReadyTaps(call: Deps, d: Decision): Decision {
+  const pending = READY_PENDING.get(call);
+  READY_PENDING.delete(call);
+  if (d.action === 'deny' || !pending || pending.size === 0) return d;
+  const audit: string[] = [];
+  for (const t of pending.values()) {
+    const used = decisionUse({ step: 'ready', key: t.key, head: t.head });
+    if (!used.ok) return deny('ready', `Dave's ready tap for ${prose(t.key)} could not be used up (${prose(used.reason)}), so the step does not run. Ask him again.`);
+    audit.push(`ready tap used: ${t.key} (offered at head ${t.head.slice(0, 7)})`);
+  }
+  return { ...d, audit: audit.join('; ') };
 }
 
 /**
@@ -4110,14 +4131,14 @@ export function decide(input: HookInput, deps: Deps, found: Deny[] = []): Decisi
   CWDS.set(call, input.cwd || process.cwd());
   const denies = judge(input, call, notes, found);
   const notice = notes.size === 0 ? {} : { notice: [...notes][0] };
-  if (denies.length === 0) return notes.size === 0 ? ALLOW : { action: 'allow', ...notice };
+  if (denies.length === 0) return useReadyTaps(call, notes.size === 0 ? ALLOW : { action: 'allow', ...notice });
   const cwd = input.cwd || process.cwd();
   const live = denies.find((d) => hardAppDeny(d) || enforcingScope(d.scope, deps, cwd, d.homeFlags));
   if (live) {
     const { tapPath: _tap, homeFlags: _home, hard: _hard, ...shown } = live;
-    return { ...shown, ...notice };
+    return useReadyTaps(call, { ...shown, ...notice });
   }
-  return { action: 'allow', warn: `${denies[0].pattern}: ${denies[0].reason}`, scope: denies[0].scope, ...notice };
+  return useReadyTaps(call, { action: 'allow', warn: `${denies[0].pattern}: ${denies[0].reason}`, scope: denies[0].scope, ...notice });
 }
 /**
  * Dave 11-13 ("Hard denies always deny"): an app-push deny off the tap path (force in any spelling, a subagent push, mirror or + push
@@ -4283,6 +4304,7 @@ export function handle(raw: string, deps: Deps): string {
       shown = out({ additionalContext: corruptLine(d.notice) });
     }
     if (d.notice) logGuardDecision(HOOK, input, 'warn', `registry-missing ${fwd(d.notice)}: ${CORRUPT_EFFECT}`);
+    if (d.action === 'allow' && d.audit) logGuardDecision(HOOK, input, 'allow', d.audit);
     return shown;
   } catch (err) {
     return unjudgeable(input, deps, err, found);

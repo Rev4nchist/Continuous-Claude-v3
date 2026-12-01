@@ -2480,7 +2480,9 @@ describe('PB repo-from-folder part B: the app land key and the app ready tap', (
     expect(passes(bash('cd /work/app-x && gh pr ready 7')), 'cwd and cd target are one folder').toBe(true);
     expect(denyOf(bash(READY))?.pattern, 'the tap was used by that command').toBe('ready');
     readyX();
-    expect(denyOf(bash(`${READY} && ${PUSH}`))?.pattern, 'a push with no tap denies the command').toBe('ship');
+    // The push beside the ready is denied (it names no tap; the exact pattern is the push rule's, here push-state-unknown for a push chained after another command).
+    expect(denyOf(bash(`${READY} && ${PUSH}`)), 'a push with no tap denies the command').not.toBeNull();
+    expect(denyOf(bash(`${READY} && ${PUSH}`))?.pattern, 'it is the push that denies, not the ready').not.toBe('ready');
     expect(passes(bash(READY)), 'the denied command left the tap unused').toBe(true);
   });
   // Finding 3 (minor, real): the allow line used the registry notice field, so every successful ready printed a false "registry cannot be read" line.

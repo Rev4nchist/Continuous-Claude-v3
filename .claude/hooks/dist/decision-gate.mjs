@@ -711,6 +711,7 @@ var READY_CLI = /\bgh\s+pr\s+ready\b/gi;
 var READY_GRAPHQL = /markPullRequestReadyForReview/i;
 var READY_BRACE = /\bgh\s+pr\s+\S*[{}]/i;
 var UNDO = /(?:^|\s)--undo(?=\s|$)/;
+var READY_ANY = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b/gi;
 var READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, "gi");
 var READY_BRACE_ALL = new RegExp(READY_BRACE.source, "gi");
 function isReadyShape(raw) {
@@ -718,9 +719,9 @@ function isReadyShape(raw) {
 }
 function readyCalls(raw) {
   const forms = countOf(READY_GRAPHQL_ALL, raw) + countOf(READY_BRACE_ALL, raw);
-  const cli = countOf(READY_CLI, squashQuotes(raw));
+  const cli = countOf(READY_ANY, squashQuotes(raw));
   if (cli === 0 || quoteDoubt(raw)) return { total: cli + forms, open: cli + forms };
-  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_CLI, s), 0);
+  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_ANY, s), 0);
   return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
 }
 var WORD = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`;
@@ -3798,11 +3799,11 @@ function shapesOf(raw, tool, parsed, astOnly = false) {
       add({ kind: "create", pr: null, at: at2, text: view, mtext: masked, ftext: view, fmtext: masked, tail: view, pwsh: pwshTool, ...read ? { read } : {} }, `create|${whereId(at2)}|${view}`);
     }
   }
-  if (isReadyShape(raw)) {
+  const calls = readyCalls(raw);
+  if (isReadyShape(raw) || calls.open > 0) {
     const view = views[0];
     const masked = maskQuoted(view, "Bash");
-    const pr = /\bgh\s+pr\s+ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
-    const calls = readyCalls(raw);
+    const pr = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
     const many = calls.total > 1 && calls.open > 0;
     for (const at2 of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
       add({ kind: "ready", pr, ...many ? { many: true } : {}, at: at2, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at2)}|${view}`);
@@ -4447,9 +4448,23 @@ function appReadyIn(shape, deps, dir, cmd, place) {
   const key = decisionKey2({ repo: repo.key, pr: shape.pr });
   const row = decisionRows(deps.env).find((r) => r.step === "ready" && r.key === key && isReadyLabel(r.label));
   if (!row) return deny("ready", `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
-  const used = decisionUse2({ step: "ready", key, head: row.head });
-  if (!used.ok) return deny("ready", `PR #${prose(shape.pr)} of ${prose(repo.key)}: Dave's ready tap could not be used up (${prose(used.reason)}), so the step does not run. Ask him again.`);
-  return { action: "allow", notice: `ready tap used: ${repo.key}#${shape.pr} (offered at head ${row.head.slice(0, 7)}).` };
+  let pending = READY_PENDING.get(deps);
+  if (!pending) READY_PENDING.set(deps, pending = /* @__PURE__ */ new Map());
+  pending.set(key, { key, head: row.head });
+  return ALLOW;
+}
+var READY_PENDING = /* @__PURE__ */ new WeakMap();
+function useReadyTaps(call, d) {
+  const pending = READY_PENDING.get(call);
+  READY_PENDING.delete(call);
+  if (d.action === "deny" || !pending || pending.size === 0) return d;
+  const audit = [];
+  for (const t of pending.values()) {
+    const used = decisionUse2({ step: "ready", key: t.key, head: t.head });
+    if (!used.ok) return deny("ready", `Dave's ready tap for ${prose(t.key)} could not be used up (${prose(used.reason)}), so the step does not run. Ask him again.`);
+    audit.push(`ready tap used: ${t.key} (offered at head ${t.head.slice(0, 7)})`);
+  }
+  return { ...d, audit: audit.join("; ") };
 }
 function resolveDir(base, value, shell) {
   const raw = value.includes("\\") ? unquotePath(value, shell) : value;
@@ -5038,14 +5053,14 @@ function decide(input, deps, found = []) {
   CWDS.set(call, input.cwd || process.cwd());
   const denies = judge(input, call, notes, found);
   const notice = notes.size === 0 ? {} : { notice: [...notes][0] };
-  if (denies.length === 0) return notes.size === 0 ? ALLOW : { action: "allow", ...notice };
+  if (denies.length === 0) return useReadyTaps(call, notes.size === 0 ? ALLOW : { action: "allow", ...notice });
   const cwd = input.cwd || process.cwd();
   const live = denies.find((d) => hardAppDeny(d) || enforcingScope(d.scope, deps, cwd, d.homeFlags));
   if (live) {
     const { tapPath: _tap, homeFlags: _home, hard: _hard, ...shown } = live;
-    return { ...shown, ...notice };
+    return useReadyTaps(call, { ...shown, ...notice });
   }
-  return { action: "allow", warn: `${denies[0].pattern}: ${denies[0].reason}`, scope: denies[0].scope, ...notice };
+  return useReadyTaps(call, { action: "allow", warn: `${denies[0].pattern}: ${denies[0].reason}`, scope: denies[0].scope, ...notice });
 }
 var hardAppDeny = (d) => d.hard === true || d.scope === "app-push" && d.tapPath !== true;
 function perCall(deps) {
@@ -5173,6 +5188,7 @@ ${corruptLine(d.notice)}` : "";
       shown = out2({ additionalContext: corruptLine(d.notice) });
     }
     if (d.notice) logGuardDecision(HOOK, input, "warn", `registry-missing ${fwd(d.notice)}: ${CORRUPT_EFFECT}`);
+    if (d.action === "allow" && d.audit) logGuardDecision(HOOK, input, "allow", d.audit);
     return shown;
   } catch (err) {
     return unjudgeable(input, deps, err, found);
