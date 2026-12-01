@@ -87,6 +87,15 @@ describe('canonProject twins the project key of the file-claims hook', () => {
     expect(canonProject(home)).not.toBe(normalizeProjectKey(wt.replace(/\\/g, '/'))); // the plain realpath would give this
   });
 
+  it('5. a link to a clone, when the random temp folder name holds the link name (the flake of pre-pr 3ef97c34)', () => {
+    rmSync(root, { recursive: true, force: true }); // the beforeEach root: no link is in it yet
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'canon-twin-h2-'))); // a random temp name that holds the old link name
+    const clone = makeRepo(join(root, 'clone-a'));
+    const home = homeLinkedTo('h2', clone);
+    expect(canonProject(home)).toBe(hookProject(home));
+    expect(canonProject(home)).not.toContain('h2'); // not the link path
+  });
+
   it('4. a folder that does not exist keeps the plain path (the hook gives null)', () => {
     const home = join(root, 'h4-none');
     expect(hookProject(home)).toBeUndefined();
