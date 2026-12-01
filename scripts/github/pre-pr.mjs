@@ -2125,22 +2125,26 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     const stdout = r.stdout ?? '';
     const parsed = parseAgentStream(stdout);
     const verdict = crVerdict(parsed, { exitProblem, base, docsOnly });
-    const out = path.join(e2e, `${dayOf(now)}-pre-pr-cr-${short}${verdict.status === 'PASS' ? '' : '.failed'}.txt`);
+    // A PASS whose complete event says reused: true reviewed nothing new (card prepr-cr-reused-no-slot). Its output is saved as .reused.txt, never under the name of a
+    // finished review: savedReviewFor, the pair copy and the checkpoint reader skip it, so the next run on the head reaches the CLI and passes --fresh.
+    const wasReused = verdict.status === 'PASS' && parsed.complete?.reused === true;
+    const out = path.join(e2e, `${dayOf(now)}-pre-pr-cr-${short}${verdict.status !== 'PASS' ? '.failed' : wasReused ? '.reused' : ''}.txt`);
     writeFileSync(out, r.stderr && verdict.status !== 'PASS' ? `${stdout}\n[stderr]\n${r.stderr}` : stdout);
     // The output is saved: the row says so at once, so a stop before the final row write still leaves a run that uses its slot (card prepr-cli-killed-run-slot).
+    // A reused result is marked before this checkpoint, so a stop before the final write leaves a row that uses no slot.
     // A write that fails here must not skip the pair copy, the running-file cleanup and the spend log below: the final write after them still runs and still throws.
     run.output = rel(root, out);
+    if (wasReused) run.reused = true;
     try { putRun(true); } catch (err) { log(`pre-pr: the counter row was not checkpointed (${String(err.message).split('\n')[0]}); the final row write follows the spend log`); }
     // The same-head pair (card re-prepr-cli-consumer): a PASS output is copied beside the engine records. A copy problem prints one line and changes nothing.
-    if (verdict.status === 'PASS') { const pair = savePair({ file: out, head, recordsRoot: bandDeps?.recordsRoot, pr: bandDeps?.pr }); if (pair.status === 'failed') log(`pre-pr: the pair copy to cli-pairs was not saved (${pair.error}); the step result is not changed`); }
+    if (verdict.status === 'PASS' && !wasReused) { const pair = savePair({ file: out, head, recordsRoot: bandDeps?.recordsRoot, pr: bandDeps?.pr }); if (pair.status === 'failed') log(`pre-pr: the pair copy to cli-pairs was not saved (${pair.error}); the step result is not changed`); }
     removeRunningFiles(running);
     const logNote = logCliSpend({ branch, head, parsed, now, ledgerPath, capOverride: capRecord });
     const storeLine = storeNote(crStore, storeBefore, { verdict, parsed, root });
     verdict.notes = [...(verdict.notes ?? []), estimateText.replace(/^pre-pr: /, ''), ...(logNote ? [logNote] : []), ...(storeLine ? [storeLine] : [])];
     if (verdict.skipReason === 'no-changes' || verdict.skipReason === 'docs-only') giveBack();
     else {
-      // A PASS whose complete event says reused: true reviewed nothing new: the row is marked reused, is not complete, and uses no slot.
-      const wasReused = verdict.status === 'PASS' && parsed.complete?.reused === true;
+      // A reused result (wasReused, above) reviewed nothing new: the row is marked reused, is not complete, and uses no slot.
       run.outcome = wasReused ? 'reused' : verdict.status === 'PASS' ? 'finished' : 'failed';
       run.complete = verdict.status === 'PASS' && !wasReused;
       if (wasReused) run.reused = true;
