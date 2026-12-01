@@ -23,7 +23,7 @@ import { runPreCompactLaneNote, spawnLaneCli, branchOf } from './pre-compact-lan
 import {
   contextTokensOf,
   landLockLive,
-  openBackgroundCountInFile,
+  openBackgroundCountCached,
   pendingTapFor,
   runLockStateFor,
   startWithoutEnd,
@@ -189,7 +189,9 @@ function realDeps(home: string, env: NodeJS.ProcessEnv): DispatchDeps {
     const background = await attempt(() => {
       // The whole transcript, within a time budget: a job started before the last 8 MB still counts (card precompact-guard-tighten, gap 1).
       if (!input.transcript_path) throw new Error('no transcript path');
-      const open = openBackgroundCountInFile(input.transcript_path, BACKGROUND_SCAN_BUDGET_MS);
+      // A cache file per session keeps the byte offset, so a blocked retry reads only the new bytes (a 543 MB transcript took 3.6 s without it).
+      const cacheFile = sid8 ? state('precompact-guard', `bg-${sid8}.json`) : null;
+      const open = openBackgroundCountCached(input.transcript_path, cacheFile, BACKGROUND_SCAN_BUDGET_MS, Date.now, true).count;
       if (open === null) throw new Error('transcript unreadable or the scan ran out of time'); // unreadable, never safe
       return open > 0;
     });

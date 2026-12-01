@@ -6,7 +6,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { StringDecoder } from 'string_decoder';
+// (the scan reads bytes and decodes whole lines: a newline is ASCII, so a cut never splits a character)
 // (node: fs and path: the only I/O here is runLockStateFor)
 
 const PENDING_TAP_MAX_AGE_MS = 2 * 60 * 60 * 1000;
@@ -56,10 +56,28 @@ const CALL_NAMES = /"name":"(Bash|PowerShell|Agent|Task)"/;
  * with `<task-id>` and a status of completed, failed, killed or stopped. A corrupt or partial line is skipped. A copy of the whole
  * request (`api-request-blob`) repeats the conversation and is skipped.
  */
+export interface ScannerState { calls: Record<string, string>; started: string[]; ended: string[] }
+
 export class BackgroundScanner {
+  // Only calls whose result can start a job are kept: a background Bash or PowerShell call, and every Agent or Task call.
   private readonly calls = new Map<string, { name: string; background: boolean }>();
   private readonly started = new Set<string>();
   private readonly ended = new Set<string>();
+
+  /** The open-start set, the ended set and the kept call ids, for the scan cache. */
+  toState(): ScannerState {
+    const calls: Record<string, string> = {};
+    for (const [id, c] of this.calls) calls[id] = c.name;
+    return { calls, started: [...this.started], ended: [...this.ended] };
+  }
+
+  static fromState(s: ScannerState): BackgroundScanner {
+    const sc = new BackgroundScanner();
+    for (const [id, name] of Object.entries(s.calls)) sc.calls.set(id, { name, background: true });
+    for (const id of s.started) sc.started.add(id);
+    for (const id of s.ended) sc.ended.add(id);
+    return sc;
+  }
 
   feed(raw: string): void {
     if (raw.startsWith('{"type":"api-request-blob"')) return;
@@ -73,7 +91,9 @@ export class BackgroundScanner {
       for (const part of e.message.content as Array<{ type?: string; id?: unknown; name?: unknown; input?: { run_in_background?: unknown } }>) {
         if (part?.type !== 'tool_use' || typeof part.id !== 'string' || typeof part.name !== 'string') continue;
         if (!/^(Bash|PowerShell|Agent|Task)$/.test(part.name)) continue;
-        this.calls.set(part.id, { name: part.name, background: part.input?.run_in_background === true });
+        const background = part.input?.run_in_background === true;
+        if ((part.name === 'Bash' || part.name === 'PowerShell') && !background) continue; // a foreground call can never start a job
+        this.calls.set(part.id, { name: part.name, background });
       }
     }
     if (isResult && e?.type === 'user' && Array.isArray(e.message?.content)) {
@@ -115,40 +135,80 @@ export function openBackgroundCount(text: string): number {
 
 const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
 
+export interface BackgroundScanResult { count: number | null; scannedBytes: number }
+interface CacheFile extends ScannerState { version: 1; file: string; offset: number }
+
+/** One saved cursor of a scan: the cache file text, or null when it is missing or not ours. */
+function readCache(stateFile: string, file: string, size: number, fd: number): { offset: number; scanner: BackgroundScanner } | null {
+  try {
+    const s = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Partial<CacheFile>;
+    if (s.version !== 1 || s.file !== file || typeof s.offset !== 'number' || !Number.isInteger(s.offset) || s.offset < 0 || s.offset > size) return null;
+    if (!s.calls || typeof s.calls !== 'object' || !Array.isArray(s.started) || !Array.isArray(s.ended)) return null;
+    if (s.offset > 0) {
+      const b = Buffer.alloc(1);
+      if (fs.readSync(fd, b, 0, 1, s.offset - 1) !== 1 || b[0] !== 0x0a) return null; // the cursor must follow a newline
+    }
+    return { offset: s.offset, scanner: BackgroundScanner.fromState({ calls: s.calls, started: s.started, ended: s.ended }) };
+  } catch { return null; }
+}
+
+function writeCache(stateFile: string, c: CacheFile): void {
+  try {
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    const tmp = `${stateFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(c));
+    fs.renameSync(tmp, stateFile);
+  } catch { /* a cache fault never changes the answer: the next call scans in full */ }
+}
+
 /**
- * Open background work in the WHOLE transcript file, read in 8 MB chunks (card precompact-guard-tighten, gap 1: the old 8 MB tail
- * missed a job started earlier). Null (unreadable) when the file cannot be read or the time budget runs out: never a guess.
- * Measured 2026-12-01: 18 MB in 62 ms, 543 MB in about 2 s.
+ * Open background work in the WHOLE transcript file, in 8 MB chunks (card precompact-guard-tighten, gap 1: the old 8 MB tail missed a
+ * job started earlier). With a state file, a retry reads only the bytes added since the last complete line (a blocked auto compact is
+ * tried again every model turn: measured 3.6 s per retry on a 543 MB transcript without it). A missing, corrupt, foreign or shorter-than-
+ * cursor state, or a cursor that does not follow a newline, means a full scan. A last line with no newline yet is not consumed.
+ * Null (unreadable) when the file cannot be read or the time budget runs out; a budget stop saves its progress first, so the next call
+ * finishes the rest. `now` is a test seam.
  */
-export function openBackgroundCountInFile(file: string, budgetMs: number): number | null {
-  const t0 = Date.now();
+export function openBackgroundCountCached(file: string, stateFile: string | null, budgetMs: number, now: () => number = Date.now, includeTrailing = false): BackgroundScanResult {
+  const t0 = now();
   let fd: number | null = null;
+  let scannedBytes = 0;
   try {
     fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size;
+    const cached = stateFile ? readCache(stateFile, file, size, fd) : null;
+    const scanner = cached?.scanner ?? new BackgroundScanner();
+    let offset = cached?.offset ?? 0; // bytes through the last complete line
+    let pos = offset;
+    let pending: Buffer = Buffer.alloc(0);
     const buf = Buffer.alloc(SCAN_CHUNK_BYTES);
-    const decoder = new StringDecoder('utf8');
-    const scanner = new BackgroundScanner();
-    let rest = '';
-    let pos = 0;
+    const save = (): void => { if (stateFile) writeCache(stateFile, { version: 1, file, offset, ...scanner.toState() }); };
     while (pos < size) {
-      if (Date.now() - t0 >= budgetMs) return null;
+      if (now() - t0 >= budgetMs) { save(); return { count: null, scannedBytes }; }
       const n = fs.readSync(fd, buf, 0, SCAN_CHUNK_BYTES, pos);
       if (n <= 0) break;
       pos += n;
-      const parts = (rest + decoder.write(buf.subarray(0, n))).split('\n');
-      rest = parts.pop() ?? '';
-      for (const raw of parts) scanner.feed(raw);
+      scannedBytes += n;
+      const joined = pending.length ? Buffer.concat([pending, buf.subarray(0, n)]) : Buffer.from(buf.subarray(0, n));
+      const lastNl = joined.lastIndexOf(0x0a);
+      if (lastNl === -1) { pending = joined; continue; }
+      for (const raw of joined.toString('utf8', 0, lastNl).split('\n')) scanner.feed(raw);
+      offset += lastNl + 1;
+      pending = joined.subarray(lastNl + 1);
     }
-    if (Date.now() - t0 >= budgetMs && size > 0) return null;
-    rest += decoder.end();
-    if (rest) scanner.feed(rest);
-    return scanner.count();
+    if (includeTrailing && pending.length) scanner.feed(pending.toString('utf8'));
+    save();
+    return { count: scanner.count(), scannedBytes };
   } catch {
-    return null;
+    return { count: null, scannedBytes };
   } finally {
     if (fd !== null) { try { fs.closeSync(fd); } catch { /* already closed */ } }
   }
+}
+
+/** The same scan with no cache. */
+export function openBackgroundCountInFile(file: string, budgetMs: number): number | null {
+  return openBackgroundCountCached(file, null, budgetMs, Date.now, true).count;
 }
 
 const START_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) START\b/i;
