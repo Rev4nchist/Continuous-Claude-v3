@@ -3,7 +3,7 @@
  * run-lock.mjs: a cooperative lock that GRANTS or refuses a heavy run (card coord-run-lock-and-go-row).
  *
  * Why: two builders that measure free memory in the same minute both start a heavy run (pre-pr, suite, label run,
- * loop). The lock reads free memory and processor load, applies the V7.3 5 GB floor and the load bar (a pre-pr also its own limits) and grants or
+ * loop). The lock reads free memory and processor load, applies the V7.3 3 GB floor and the load bar (a pre-pr also its own limits) and grants or
  * refuses. It is a FILE store: no database table, no migration, no change to lane.mjs.
  *
  * Store: ~/.claude/state/run-locks/ (override: RUN_LOCK_DIR)
@@ -20,12 +20,12 @@
  *   runs.jsonl                  one line per START and END of a pre-pr (logRun), with the wall time: the seat reads one file
  *
  * pre-pr phases (card prflow-prepr-speed): a pre-pr lock holds phase "test" (the gates, the only heavy part), "cr" (the CodeRabbit step, no
- * local load) or "wait" (queued, no place) and a heavy flag (the change set runs the hooks-vitest gate). A pre-pr is granted when: at most 2
- * pre-pr runs are in phase test, at most 1 of them heavy, free memory is 5 GB or more and load is under 70 on two reads 30 seconds apart
+ * local load) or "wait" (queued, no place) and a heavy flag (the change set runs the hooks-vitest gate). A pre-pr is granted when: at most 4
+ * pre-pr runs are in phase test, at most 4 of them heavy, free memory is 3 GB or more and load is under 70 on two reads 30 seconds apart
  * (the second read is skipped with the test hook) and no older waiter exists. A lock with no phase field
  * (old code) and an UNLOCKED RUN count as a heavy run in phase test. A refused pre-pr in grant mode that asks to wait (waitForGrant) leaves
  * a wait record under the file name of its future lock; grants go to the oldest wait record first. setPhase changes the phase of one lock
- * (temp file and rename). Every other heavy kind is granted by free memory (5 GB floor) and load alone: no count tier and no fixed
+ * (temp file and rename). Every other heavy kind is granted by free memory (3 GB floor) and load alone: no count tier and no fixed
  * gap between grants (card run-lock-memory-only, Dave 11-17 and 11-26). A refused start asks again after 30 seconds. MODE is never written by this file: the seat sets it.
  *
  * Test hook: RUN_LOCK_TEST_SAMPLES='{"free":[8,8,8],"load":[10,10,10]}' replaces the three real samples (no 6 second wait).
@@ -71,7 +71,7 @@ const UNKNOWN = 'unknown'; // a process read that failed. It is not "no such pro
 
 export const CAVEAT = 'NOTE GRANTED is not safe from a move of main: pre-pr.mjs fails a CodeRabbit CLI run if main moves during it. The lock holds no merge tap and no blocklist commit.';
 
-/** Run kinds. heavy: the 5 GB floor (V7.3) and the load bar apply. A light kind needs only the load bar. loadMax: refused at a median load at or above it. */
+/** Run kinds. heavy: the 3 GB floor (V7.3) and the load bar apply. A light kind needs only the load bar. loadMax: refused at a median load at or above it. */
 export const KINDS = {
   'pre-pr': { heavy: true, loadMax: 70, minutes: 60 }, // gates 15 + CodeRabbit step 30 + margin
   suite: { heavy: true, loadMax: 70, minutes: 30 },
@@ -82,9 +82,9 @@ export const KINDS = {
 
 /** pre-pr phases: test (the gates, the only heavy part), cr (the CodeRabbit step, no local load), wait (queued, no place). */
 export const PHASES = ['test', 'cr', 'wait'];
-const PRE_PR_TEST_LIMIT = 2; // version 17: at most 2 pre-pr runs in the test phase
-const PRE_PR_HEAVY_LIMIT = 1; // ... and at most 1 of them heavy (it runs the hooks-vitest gate)
-const HEAVY_MIN_FREE_GB = 5; // V7.3: under this no new heavy run, whatever the count of other runs
+const PRE_PR_TEST_LIMIT = 4; // card run-lock-heavy-4 (Dave, 2026-12-01): at most 4 pre-pr runs in the test phase (version 17 had 2)
+const PRE_PR_HEAVY_LIMIT = 4; // ... and at most 4 of them heavy (it runs the hooks-vitest gate; version 17 had 1)
+const HEAVY_MIN_FREE_GB = 3; // V7.3: under this no new heavy run, whatever the count of other runs (Dave, 2026-12-01: was 5)
 const PRE_PR_MIN_FREE_GB = HEAVY_MIN_FREE_GB;
 const SECOND_READ_MS = 30_000; // a pre-pr is granted only when two reads this far apart both pass
 const RETRY_MS = SECOND_READ_MS; // a refused start asks again after the two-read gap, not after a fixed 2 minutes
@@ -486,7 +486,7 @@ function prePrRefusals({ opts, live, unlocked, own, now, freeGB, refuse, limits 
 }
 
 /**
- * The V7.3 memory floor, for every heavy kind: under 5 GB free no new heavy run. There is no count tier: free memory and load decide.
+ * The V7.3 memory floor, for every heavy kind: under 3 GB free no new heavy run. There is no count tier: free memory and load decide.
  * A pre-pr with no loop live already has its own refusal (key memory, in prePrRefusals), so it gets no second one here. A pre-pr
  * while a loop is live gets this one (the pre-pr line skips it on purpose: version 17 of the pre-pr refusals, left as it is).
  */

@@ -123,9 +123,10 @@ test('Q9: main CI red, or a short check list, is one ci-red exception; "not chec
   assert.ok(r.notChecked.some((l) => /CI/.test(l)), r.notChecked.join('\n'));
 });
 
-test('Q10: free memory under 5 GB is one low-memory exception; exactly 5 is none; unknown is not checked', () => {
-  only(base({ freeGB: 4.9 }), 'low-memory');
-  assert.deepEqual(kindsOf(base({ freeGB: 5 })), []);
+test('Q10: free memory under 3 GB (the V7.3 floor since card run-lock-heavy-4) is one low-memory exception; 3 and 4.9 are none; unknown is not checked', () => {
+  only(base({ freeGB: 2.9 }), 'low-memory');
+  assert.deepEqual(kindsOf(base({ freeGB: 3 })), []);
+  assert.deepEqual(kindsOf(base({ freeGB: 4.9 })), [], 'between 3 and 5 GB the lock grants, so no exception');
   assert.ok(exceptionsOf(base({ freeGB: null })).notChecked.some((l) => /memory/.test(l)));
 });
 
@@ -272,7 +273,7 @@ test('Q21: the CLI on a clean world exits 0, prints the read line first and "no 
 });
 
 test('Q22: the CLI with one exception exits 1 and prints it once', () => {
-  const w = world({ input: { freeGB: 3 } });
+  const w = world({ input: { freeGB: 2.5 } });
   const r = cli(w);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.equal((r.stdout.match(/low-memory/g) ?? []).length, 1, r.stdout);
@@ -629,7 +630,7 @@ test('Q46: a read that fails never goes quiet: not-checked lines print once per 
 
 test('Q47: the CLI --watch prints one line for one exception over ticks 25 minutes apart (two prints in 75 minutes), nothing on a clean world, writes only inside its state folder and leaves no lock', () => {
   const run = (w, extra = []) => spawnSync(process.execPath, [SCRIPT, '--watch', '--interval', '0.01', '--max-ticks', '4', ...extra], { encoding: 'utf8', env: { ...w.env, SEAT_QUEUE_NOW_STEP_MIN: '25' }, windowsHide: true });
-  const bad = world({ input: { freeGB: 3 } });
+  const bad = world({ input: { freeGB: 2.5 } });
   const others = [listing(bad.facts), listing(bad.locks), listing(bad.other)];
   const r = run(bad);
   assert.equal(r.status, 0, r.stdout + r.stderr);

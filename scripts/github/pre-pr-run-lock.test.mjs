@@ -39,9 +39,9 @@ function sandbox() {
 // RUN_LOCK_TEST_SAMPLES gives the lock its three samples at once: no 6 second wait per run, and no dependence on the real
 // memory and load of the machine. The lock prints a NOTE line when the hook is used.
 const SAMPLES = JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] });
-// 4 GB free is under the 5 GB floor of V7.3: the lock refuses a start. It was the 2 minute spacing (a recent last-grant.json) before
+// 2.5 GB free is under the 3 GB floor of V7.3: the lock refuses a start. It was the 2 minute spacing (a recent last-grant.json) before
 // card run-lock-memory-only; no fixed gap exists now, so the refusal comes from the memory floor.
-const LOW_MEMORY = { RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [4, 4, 4], load: [10, 10, 10] }) };
+const LOW_MEMORY = { RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [2.5, 2.5, 2.5], load: [10, 10, 10] }) };
 const run =(sb, args, env = {}) => spawnSync(process.execPath, [PRE_PR, ...args], {
   cwd: sb.repo, encoding: 'utf8', timeout: 120_000, env: { ...process.env, RUN_LOCK_DIR: sb.store, RUN_LOCK_TEST_SAMPLES: SAMPLES, ...env },
 });
@@ -53,7 +53,7 @@ test('grant mode: a refused start stops before any gate, says why, and leaves no
   const r = run(sb, ['--body', sb.body], LOW_MEMORY);
   const out = `${r.stdout}\n${r.stderr}`;
   assert.equal(r.status, 75, out); // 75 is "the lock says wait"; exit 3 stays pre-pr's own "stopped by an error"
-  assert.match(out, /run-lock: WAIT .*free memory 4 GB under 5 GB/); // other reasons (an unlocked run) may come too on a busy machine
+  assert.match(out, /run-lock: WAIT .*free memory 2\.5 GB under 3 GB/); // other reasons (an unlocked run) may come too on a busy machine
   assert.match(out, /try again after \d\d:\d\d \S+/); // the zone name comes from the system: CST, CDT, UTC or GMT+1
   assert.match(out, /NOTE samples come from RUN_LOCK_TEST_SAMPLES/, 'the hook is visible in the output');
   assert.match(out, /stopped before any gate/);
@@ -65,7 +65,7 @@ test('warn mode: the same refusal is only logged, the run goes on, and its lock 
   const sb = sandbox();
   const r = run(sb, ['--body', sb.body], LOW_MEMORY);
   const out = `${r.stdout}\n${r.stderr}`;
-  assert.match(out, /run-lock: WOULD WAIT .*free memory 4 GB under 5 GB/);
+  assert.match(out, /run-lock: WOULD WAIT .*free memory 2\.5 GB under 3 GB/);
   assert.match(out, /run-lock: GRANTED pre-pr/);
   // The run went past the lock. In an empty temp repo it ends in an error or at its first failing check: either proves it started.
   assert.match(out, /pre-pr: stopped by an error|git:branch|git:clean|RESULT/, 'the run started');

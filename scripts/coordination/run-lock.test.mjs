@@ -6,7 +6,7 @@
 //   warn mode          warn mode refuses, or logs nothing                                 (ignore MODE)
 //   load bar           70 percent (pre-pr) or 80 percent (hook build) is not refused      (drop the bar, use the mean)
 //   tiers              the slot count ignores free memory (9 GB 4, 7 GB 3, else 2)       (a fixed count)
-//   floor              a heavy run starts under 5 GB                                      (drop the floor)
+//   floor              a heavy run starts under 3 GB                                      (drop the floor)
 //   light kind         a hook build takes or is refused by a slot                         (count every kind)
 //   spacing            RETIRED (card run-lock-memory-only): MO2 and MO6 now pin that a grant 30 s after another passes   (re-add a fixed gap)
 //   dead run           a dead pid or a reused pid keeps a slot                            (trust the file)
@@ -31,7 +31,7 @@
 //   gate foreign       the finally step removes a gate file that another process now owns (remove without a check)
 //   gate snapshot      process reads (pidStart, prePrProcs) run while the gate is held   (read inside the gate)
 //   race               two processes both start; run behind a barrier, not in one process (drop the gate file)
-//   V7.3 floor         under 5 GB a heavy start is refused with no loop live               (a floor for every kind)
+//   V7.3 floor         under 3 GB a heavy start is refused with no loop live               (a floor for every kind)
 //
 //   future grant       RETIRED: an old last-grant.json is ignored whatever its time (item 5)                  (read last-grant.json again)
 //   kind lookup        "constructor" or "__proto__" passes as a kind                         (KINDS[kind] instead of Object.hasOwn)
@@ -86,9 +86,15 @@ after(() => {
   for (const p of made) { try { rmSync(p, { recursive: true, force: true }); } catch { /* a leftover shows in the folder count */ } }
 });
 
+// Card run-lock-heavy-4: the code limits are now 4 and 4. The rows below the first 100 lines test the queue, the wait and the unlocked-run counts at a fixed
+// level of 2 test-phase runs and 1 heavy, so each store starts with this LIMITS file (the seat's way to lower the limits). A row of the code limits themselves
+// (RH1, RH3, RH4, LIM3, LIM4, M2) passes `limits: null` and gets no file.
+const PINNED_LIMITS = '{"test":2,"heavy":1}';
+
 function setup(over = {}) {
   const dir = mk('runlock-');
-  const st = { now: T0, free: 8, load: 10, alive: new Map(), procs: [], ...over };
+  const st = { now: T0, free: 8, load: 10, alive: new Map(), procs: [], limits: PINNED_LIMITS, ...over };
+  if (st.limits) writeFileSync(join(dir, 'LIMITS'), st.limits);
   const three = (v) => (Array.isArray(v) ? v : [v, v, v]);
   const d = {
     dir,
@@ -203,16 +209,16 @@ test('MO2: a heavy grant 30 s after another is granted, for suite, label-run, lo
   }
 });
 
-test('MO3: under 5 GB a suite, a label run and a loop are refused with key floor, with no loop live; at exactly 5 GB they are granted', async () => {
+test('MO3: under 3 GB a suite, a label run and a loop are refused with key floor, with no loop live; at exactly 3 GB they are granted', async () => {
   for (const kind of KEEP_FLOOR_KINDS) {
-    const low = setup({ free: 4.9, load: 20 });
+    const low = setup({ free: 2.9, load: 20 });
     low.mode('grant');
     live(low, 100);
     const r = await acquire({ kind, pid: 100, holder: 't' }, low.d);
-    assert.equal(r.granted, false, `${kind} at 4.9 GB`);
+    assert.equal(r.granted, false, `${kind} at 2.9 GB`);
     assert.ok(r.keys.includes('floor'), `${kind} keys: ${r.keys}`);
-    assert.match(r.lines.join('\n'), /under 5 GB/);
-    const edge = setup({ free: 5, load: 20 });
+    assert.match(r.lines.join('\n'), /under 3 GB/);
+    const edge = setup({ free: 3, load: 20 });
     edge.mode('grant');
     live(edge, 100);
     assert.equal((await acquire({ kind, pid: 100, holder: 't' }, edge.d)).granted, true, `${kind} at exactly 5 GB`);
@@ -254,23 +260,23 @@ test('MO6: a grant writes no last-grant.json, and an old recent last-grant.json 
   assert.equal((await acquire({ kind: 'suite', pid: 101, holder: 't' }, old.d)).granted, true, 'an old file is ignored');
 });
 
-test('MO7: the GRANTED line of a heavy run names no slot count; a pre-pr under 5 GB with no loop gives the memory key once, not floor twice', async () => {
+test('MO7: the GRANTED line of a heavy run names no slot count; a pre-pr under 3 GB with no loop gives the memory key once, not floor twice', async () => {
   const ctx = setup({ free: 8, load: 20 });
   ctx.mode('grant');
   live(ctx, 100);
   const g = await acquire({ kind: 'suite', pid: 100, holder: 't' }, ctx.d);
   const line = g.lines.find((l) => l.startsWith('GRANTED'));
   assert.match(line, /^GRANTED suite \(free 8 GB, load 20 percent, mode grant\)$/);
-  const low = setup({ free: 4.9, load: 20 });
+  const low = setup({ free: 2.9, load: 20 });
   low.mode('grant');
   live(low, 101);
   const r = await acquire({ kind: 'pre-pr', pid: 101, holder: 't' }, low.d);
   assert.deepEqual(r.keys, ['memory'], 'one floor refusal for a pre-pr with no loop live');
 });
 
-// MO1 to MO3 replace the old tier rows (9.5, 7.5 and 6 GB counts; "under 5 GB with no loop live a heavy run starts, the third waits").
-test('V7.3: under 5 GB while a registered loop is live a heavy run waits and names the loop; a hook build starts', async () => {
-  const ctx = setup({ free: 4.9 });
+// MO1 to MO3 replace the old tier rows (9.5, 7.5 and 6 GB counts; "under 3 GB with no loop live a heavy run starts, the third waits").
+test('V7.3: under 3 GB while a registered loop is live a heavy run waits and names the loop; a hook build starts', async () => {
+  const ctx = setup({ free: 2.9 });
   ctx.mode('grant');
   live(ctx, 300);
   await register({ kind: 'loop', pid: 300, holder: 'RE builder C' }, ctx.d);
@@ -278,7 +284,7 @@ test('V7.3: under 5 GB while a registered loop is live a heavy run waits and nam
   const heavy = await acquire({ kind: 'pre-pr', pid: 100, holder: 't' }, ctx.d);
   assert.equal(heavy.granted, false);
   assert.deepEqual(heavy.keys, ['floor'], 'one refusal, key floor: the pre-pr exception skips its own memory key while a loop is live');
-  assert.match(heavy.lines.join('\n'), /under 5 GB/);
+  assert.match(heavy.lines.join('\n'), /under 3 GB/);
   assert.match(heavy.lines.join('\n'), /loop/i);
   live(ctx, 101);
   const light = await acquire({ kind: 'hook-build', pid: 101, holder: 't' }, ctx.d);
@@ -440,6 +446,7 @@ test('R3: the CLI refuses --minutes Infinity, 0, a negative number and text with
   for (const bad of ['Infinity', '0', '-3', 'abc']) {
     const store = mk('runlock-cli-');
     writeFileSync(join(store, 'MODE'), 'grant');
+  writeFileSync(join(store, 'LIMITS'), PINNED_LIMITS);
     for (const verb of ['acquire', 'register']) {
       const kind = verb === 'acquire' ? 'hook-build' : 'loop';
       const r = runCli([verb, '--kind', kind, '--pid', String(process.pid), '--minutes', bad], store);
@@ -491,6 +498,7 @@ async function raceRound() {
   const store = mk('runlock-race-store-');
   const bar = mk('runlock-race-bar-');
   writeFileSync(join(store, 'MODE'), 'grant');
+  writeFileSync(join(store, 'LIMITS'), PINNED_LIMITS);
   const script = join(bar, 'child.mjs');
   writeFileSync(script, RACE_CHILD(pathToFileURL(RUN_LOCK).href));
   const kids = [100, 101].map((pid) => {
@@ -773,6 +781,7 @@ test('item 7: the CLI with --pid for a live process still grants and writes the 
   // A hook build is a light kind: it takes no slot, so the real process table (other live pre-pr runs) cannot refuse it.
   const store = mk('runlock-cli-');
   writeFileSync(join(store, 'MODE'), 'grant');
+  writeFileSync(join(store, 'LIMITS'), PINNED_LIMITS);
   const r = runCli(['acquire', '--kind', 'hook-build', '--pid', String(process.pid), '--holder', 'cli test'], store);
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
   assert.match(r.stdout, /GRANTED hook-build/);
@@ -1050,6 +1059,7 @@ test('F4: a lock file rewritten under the same name after the snapshot (an unkno
 test('F5: the CLI exits 75 when the lock says wait, 1 on a usage error, and names 75 in its usage text', () => {
   const store = mk('runlock-cli-');
   writeFileSync(join(store, 'MODE'), 'grant');
+  writeFileSync(join(store, 'LIMITS'), PINNED_LIMITS);
   const wait = runCli(['acquire', '--kind', 'pre-pr', '--pid', String(process.pid)], store, { RUN_LOCK_TEST_SAMPLES: SAMPLES_ENV(8, 95) });
   assert.equal(wait.status, 75, `${wait.stdout}${wait.stderr}`);
   assert.match(wait.stdout, /WAIT .*load 95/);
@@ -1170,8 +1180,8 @@ test('low: break writes its log line BEFORE it removes a file (a failed log keep
   assert.equal(lockFiles(ctx.dir).length, 1, 'no log line, so no removal');
 });
 
-test('low: at exactly 5.0 GB with a loop live a heavy run is granted (the floor is "under 5")', async () => {
-  for (const [free, ok] of [[5, true], [4.99, false]]) {
+test('low: at exactly 3.0 GB with a loop live a heavy run is granted (the floor is "under 3")', async () => {
+  for (const [free, ok] of [[3, true], [2.99, false]]) {
     const ctx = setup({ free });
     ctx.mode('grant');
     live(ctx, 300);
@@ -1350,6 +1360,7 @@ test('S1: a gate that changes between the judgment and the move is left alone: n
 test('S2: a CLI release writes one line to the break log with the pid, the kind and who', () => {
   const store = mk('runlock-cli-');
   writeFileSync(join(store, 'MODE'), 'grant');
+  writeFileSync(join(store, 'LIMITS'), PINNED_LIMITS);
   assert.equal(runCli(['acquire', '--kind', 'hook-build', '--pid', String(process.pid), '--holder', 'h'], store).status, 0);
   const rel = runCli(['release', '--pid', String(process.pid), '--who', 'RE seat'], store);
   assert.equal(rel.status, 0, `${rel.stdout}${rel.stderr}`);
@@ -1555,7 +1566,7 @@ test('L2: setPhase writes through a temp file and a rename: the record stays val
   const rec = recOf(ctx, a.file);
   assert.equal(rec.phase, 'cr');
   assert.equal(rec.pid, 100);
-  assert.deepEqual(readdirSync(ctx.dir).filter((f) => !f.endsWith('.lock') && !['MODE', 'last-grant.json'].includes(f)), [], 'no temp file');
+  assert.deepEqual(readdirSync(ctx.dir).filter((f) => !f.endsWith('.lock') && !['MODE', 'LIMITS', 'last-grant.json'].includes(f)), [], 'no temp file');
 });
 
 test('F12: a lock whose owner is gone holds no place: the acquire is granted and the file is removed', async () => {
@@ -1596,7 +1607,7 @@ test('F13: one low read does not pass: 74 then 27 is refused, 27 then 74 is refu
   assert.equal(reads, 1, 'another kind keeps one read');
 });
 
-test('F13b: samples from the test hook take no 30 s gap, and under 5 GB a pre-pr is refused', async () => {
+test('F13b: samples from the test hook take no 30 s gap, and under 3 GB a pre-pr is refused', async () => {
   const ctx = setup();
   ctx.mode('grant');
   live(ctx, 100);
@@ -1606,12 +1617,12 @@ test('F13b: samples from the test hook take no 30 s gap, and under 5 GB a pre-pr
   const r = await acquire({ kind: 'pre-pr', pid: 100, holder: 't' }, { ...noSamples, env, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); } });
   assert.equal(r.granted, true);
   assert.equal(sleeps.includes(30_000), false);
-  const low = setup({ free: 4.5 });
+  const low = setup({ free: 2.5 });
   low.mode('grant');
   live(low, 100);
   const refused = await prePr(low, 100);
   assert.equal(refused.granted, false);
-  assert.match(refused.lines.join('\n'), /free memory 4\.5 GB under 5 GB/);
+  assert.match(refused.lines.join('\n'), /free memory 2\.5 GB under 3 GB/);
 });
 
 test('F16: an old-code pre-pr with no lock file, older than 2 minutes, counts as one heavy test-phase run', async () => {
@@ -1791,7 +1802,7 @@ test('LIM1: a LIMITS file of test 1 refuses a second test-phase pre-pr that the 
 });
 
 test('LIM2: a LIMITS file can only lower: raise, under 1, heavy above test, a non-integer and bad JSON all give 1 and 1', () => {
-  for (const text of [JSON.stringify({ test: 3, heavy: 1 }), JSON.stringify({ test: 2, heavy: 2 }), JSON.stringify({ test: 0, heavy: 0 }), JSON.stringify({ test: 1, heavy: 2 }), JSON.stringify({ test: 1.5, heavy: 1 }), JSON.stringify({ heavy: 1 }), '{bad', '[]']) {
+  for (const text of [JSON.stringify({ test: 5, heavy: 1 }), JSON.stringify({ test: 4, heavy: 5 }), JSON.stringify({ test: 0, heavy: 0 }), JSON.stringify({ test: 1, heavy: 2 }), JSON.stringify({ test: 1.5, heavy: 1 }), JSON.stringify({ heavy: 1 }), '{bad', '[]']) {
     const ctx = setup();
     writeLimits(ctx, text);
     const l = RL.readLimits(ctx.dir);
@@ -1802,28 +1813,29 @@ test('LIM2: a LIMITS file can only lower: raise, under 1, heavy above test, a no
   writeLimits(ok, JSON.stringify({ test: 1, heavy: 1 }));
   assert.deepEqual(RL.readLimits(ok.dir), { test: 1, heavy: 1, source: 'LIMITS file' });
   const two = setup();
-  writeLimits(two, JSON.stringify({ test: 2, heavy: 1 }));
-  assert.deepEqual(RL.readLimits(two.dir), { test: 2, heavy: 1, source: 'LIMITS file' }, 'equal to the code limits is allowed');
+  writeLimits(two, JSON.stringify({ test: 4, heavy: 4 }));
+  assert.deepEqual(RL.readLimits(two.dir), { test: 4, heavy: 4, source: 'LIMITS file' }, 'equal to the code limits is allowed');
 });
 
-test('LIM3: no LIMITS file keeps the code limits 2 and 1', () => {
-  assert.deepEqual(RL.readLimits(setup().dir), { test: 2, heavy: 1, source: 'code' });
+test('LIM3: no LIMITS file keeps the code limits 4 and 4', () => {
+  assert.deepEqual(RL.readLimits(setup({ limits: null }).dir), { test: 4, heavy: 4, source: 'code' });
 });
 
 test('LIM4: with no file the WAIT line names the code limit; a heavy refusal names the heavy limit in force', async () => {
-  const ctx = setup({ free: 8 });
+  const ctx = setup({ free: 8, limits: null });
   ctx.mode('grant');
-  assert.equal((await take(ctx, 'pre-pr', 100)).granted, true);
-  assert.equal((await take(ctx, 'pre-pr', 101)).granted, true);
-  live(ctx, 102);
-  assert.match((await prePr(ctx, 102)).lines.join('\n'), /the limit in force is 2 \(code\)/);
-  const h = setup({ free: 8 });
+  for (let i = 0; i < 4; i++) assert.equal((await take(ctx, 'pre-pr', 100 + i)).granted, true);
+  live(ctx, 104);
+  assert.match((await prePr(ctx, 104)).lines.join('\n'), /the limit in force is 4 \(code\)/);
+  const h = setup({ free: 8, limits: null });
   h.mode('grant');
-  live(h, 100);
-  assert.equal((await prePr(h, 100, { heavy: true })).granted, true);
-  h.st.now += 3 * MIN;
-  live(h, 101);
-  assert.match((await prePr(h, 101, { heavy: true })).lines.join('\n'), /heavy limit in force is 1 \(code\)/);
+  for (let i = 0; i < 4; i++) {
+    live(h, 100 + i);
+    assert.equal((await prePr(h, 100 + i, { heavy: true })).granted, true);
+    h.st.now += 3 * MIN;
+  }
+  live(h, 104);
+  assert.match((await prePr(h, 104, { heavy: true })).lines.join('\n'), /heavy limit in force is 4 \(code\)/);
 });
 
 test('WS1: the wait sleep stays under the life of the wait record, whatever the retry time', () => {
@@ -1885,12 +1897,12 @@ test('G: a wait record removes the other WAIT records of its pid and never a tes
 });
 
 test('M2: a LIMITS that cannot be read gives 1 and 1; only a missing file gives the code limits', () => {
-  const ctx = setup();
+  const ctx = setup({ limits: null });
   mkdirSync(join(ctx.dir, 'LIMITS')); // reading a folder fails with EISDIR, not ENOENT
   const l = RL.readLimits(ctx.dir);
   assert.deepEqual([l.test, l.heavy], [1, 1]);
   assert.match(l.source, /cannot be read/);
-  assert.deepEqual(RL.readLimits(setup().dir), { test: 2, heavy: 1, source: 'code' }, 'control: no file');
+  assert.deepEqual(RL.readLimits(setup({ limits: null }).dir), { test: 4, heavy: 4, source: 'code' }, 'control: no file');
 });
 
 test('M4: the deadline is checked before each acquire, and a grant after the deadline is given back with exit 75 and no lock file', async () => {
@@ -1951,7 +1963,7 @@ test('D: setHeavy turns a light lock heavy through a temp file and a rename, and
   assert.equal(RL.setHeavy({ file: a.file, pid: 100 }, ctx.d).changed, true);
   const rec = recOf(ctx, a.file);
   assert.deepEqual([rec.heavy, rec.phase, rec.pid], [true, 'test', 100]);
-  assert.deepEqual(readdirSync(ctx.dir).filter((f) => !f.endsWith('.lock') && !['MODE', 'last-grant.json'].includes(f)), [], 'no temp file');
+  assert.deepEqual(readdirSync(ctx.dir).filter((f) => !f.endsWith('.lock') && !['MODE', 'LIMITS', 'last-grant.json'].includes(f)), [], 'no temp file');
   ctx.st.now += 3 * MIN;
   live(ctx, 101);
   const heavy = await prePr(ctx, 101, { heavy: true });
@@ -2265,4 +2277,82 @@ test('HB10: the lock record carries the session label as holder and session; wit
   const bare = JSON.parse(readFileSync(noId, 'utf8'));
   assert.equal(bare.holder, 'hook build');
   assert.equal(bare.session, null);
+});
+
+// ---------- card run-lock-heavy-4 (Dave, morning sitting 2026-12-01: "Raise to 4 or less than 3gb free") ----------
+// Up to 4 heavy pre-pr runs at once, and no new heavy start under 3 GB free. The load bar and the read-twice rule stay. How it fails, one test each:
+//   RH1  the 4th test-phase pre-pr is refused at 3.1 GB, or the 5th is granted          (the code limit stays 2, or no limit at all)
+//   RH2  a start at 2.9 GB is granted, or a start at exactly 3 GB is refused            (the floor stays 5)
+//   RH3  the 4th heavy-flagged pre-pr is refused, or the 5th is granted                 (the heavy limit stays 1)
+//   RH4  the code limits are not 4 and 4, or the LIMITS file cannot lower to 3 and 2     (readLimits keeps the old maximums)
+test('RH1: four test-phase pre-prs are granted at 3.1 GB free and the fifth is refused', async () => {
+  const ctx = setup({ free: 3.1, load: 20, limits: null });
+  ctx.mode('grant');
+  for (let i = 0; i < 4; i++) {
+    const r = await take(ctx, 'pre-pr', 100 + i);
+    assert.equal(r.granted, true, `pre-pr ${i + 1}: ${r.lines.join(' | ')}`);
+  }
+  live(ctx, 104);
+  const fifth = await prePr(ctx, 104);
+  assert.equal(fifth.granted, false);
+  assert.ok(fifth.keys.includes('slots'), `keys: ${fifth.keys}`);
+  assert.match(fifth.lines.join('\n'), /4 pre-pr runs in the test phase, the limit in force is 4 \(code\)/);
+});
+
+test('RH2: under 3 GB a start is refused (pre-pr key memory, other heavy kinds key floor); at exactly 3 GB it is granted', async () => {
+  const low = setup({ free: 2.9, load: 20 });
+  low.mode('grant');
+  live(low, 100);
+  const pre = await prePr(low, 100);
+  assert.equal(pre.granted, false, 'pre-pr at 2.9 GB');
+  assert.ok(pre.keys.includes('memory'), `keys: ${pre.keys}`);
+  assert.match(pre.lines.join('\n'), /free memory 2\.9 GB under 3 GB/);
+  for (const kind of KEEP_FLOOR_KINDS) {
+    const c = setup({ free: 2.9, load: 20 });
+    c.mode('grant');
+    live(c, 100);
+    const r = await acquire({ kind, pid: 100, holder: 't' }, c.d);
+    assert.equal(r.granted, false, `${kind} at 2.9 GB`);
+    assert.ok(r.keys.includes('floor'), `${kind} keys: ${r.keys}`);
+    assert.match(r.lines.join('\n'), /under 3 GB/);
+  }
+  for (const kind of ['pre-pr', ...KEEP_FLOOR_KINDS]) {
+    const edge = setup({ free: 3, load: 20 });
+    edge.mode('grant');
+    live(edge, 100);
+    assert.equal((await acquire({ kind, pid: 100, holder: 't' }, edge.d)).granted, true, `${kind} at exactly 3 GB`);
+  }
+});
+
+test('RH3: four heavy-flagged pre-prs are granted at 3.1 GB and the fifth is refused with key heavy', async () => {
+  const ctx = setup({ free: 3.1, load: 20, limits: null });
+  ctx.mode('grant');
+  for (let i = 0; i < 4; i++) {
+    live(ctx, 100 + i);
+    const r = await prePr(ctx, 100 + i, { heavy: true });
+    ctx.st.now += 3 * MIN;
+    assert.equal(r.granted, true, `heavy pre-pr ${i + 1}: ${r.lines.join(' | ')}`);
+  }
+  live(ctx, 104);
+  const fifth = await prePr(ctx, 104, { heavy: true });
+  assert.equal(fifth.granted, false);
+  assert.ok(fifth.keys.includes('heavy'), `keys: ${fifth.keys}`);
+  assert.match(fifth.lines.join('\n'), /the heavy limit in force is 4 \(code\)/);
+});
+
+test('RH4: the code limits are 4 and 4, and a LIMITS file can lower them to 3 and 2 but not raise them to 5', () => {
+  assert.deepEqual(RL.readLimits(setup({ limits: null }).dir), { test: 4, heavy: 4, source: 'code' });
+  const lower = setup();
+  writeLimits(lower, JSON.stringify({ test: 3, heavy: 2 }));
+  assert.deepEqual(RL.readLimits(lower.dir), { test: 3, heavy: 2, source: 'LIMITS file' });
+  const same = setup();
+  writeLimits(same, JSON.stringify({ test: 4, heavy: 4 }));
+  assert.deepEqual(RL.readLimits(same.dir), { test: 4, heavy: 4, source: 'LIMITS file' }, 'equal to the code limits is allowed');
+  for (const text of [JSON.stringify({ test: 5, heavy: 4 }), JSON.stringify({ test: 4, heavy: 5 }), JSON.stringify({ test: 5, heavy: 5 })]) {
+    const c = setup();
+    writeLimits(c, text);
+    const l = RL.readLimits(c.dir);
+    assert.deepEqual([l.test, l.heavy], [1, 1], `LIMITS ${text}`);
+    assert.match(l.source, /LIMITS file not valid/);
+  }
 });
