@@ -1627,12 +1627,16 @@ const RN_FREE_LIMIT = 2;
  * RN_FREE_LIMIT marked rows were free in this counter file. It takes the day path first when it is gateFailed and the day is free, else the marked path:
  * every free marked row counts against RN_FREE_LIMIT. The true bound is two marked rows plus one day slot per Chicago day: a marked row over the limit of two still falls to the day check, as an unfinished gateFailed row does (Dave, 2026-11-25).
  * A row that is not marked keeps the day path only. The copy in ship-ask.mjs follows this text.
+ * A row still at outcome started, with no complete and no saved output, is a run that was killed (Claude Code stops a heavy run for low memory) or crashed
+ * before it finished: it uses no slot (card prepr-cli-killed-run-slot). A started row whose output path is saved (`output`, a non-empty text) counts: the CLI ran.
  */
+export const runUsesSlot = (r) => r?.outcome !== 'started' || r?.complete === true || (typeof r?.output === 'string' && r.output !== '');
+
 export function countedRuns(rows) {
   const freeDays = new Set();
   let counted = 0;
   let freeNothing = 0;
-  for (const r of rows.filter((x) => x.newCode !== false && x.extraRun !== true)) {
+  for (const r of rows.filter((x) => x.newCode !== false && x.extraRun !== true && runUsesSlot(x))) {
     const day = r.gateFailed === true && r.complete !== true ? chicagoDay(r.at) : '';
     const dayFree = day !== '' && !freeDays.has(day);
     if (r.reviewedNothing === true && freeNothing < RN_FREE_LIMIT) {
@@ -2115,6 +2119,9 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     const verdict = crVerdict(parsed, { exitProblem, base, docsOnly });
     const out = path.join(e2e, `${dayOf(now)}-pre-pr-cr-${short}${verdict.status === 'PASS' ? '' : '.failed'}.txt`);
     writeFileSync(out, r.stderr && verdict.status !== 'PASS' ? `${stdout}\n[stderr]\n${r.stderr}` : stdout);
+    // The output is saved: the row says so at once, so a stop before the final row write still leaves a run that uses its slot (card prepr-cli-killed-run-slot).
+    run.output = rel(root, out);
+    putRun(true);
     // The same-head pair (card re-prepr-cli-consumer): a PASS output is copied beside the engine records. A copy problem prints one line and changes nothing.
     if (verdict.status === 'PASS') { const pair = savePair({ file: out, head, recordsRoot: bandDeps?.recordsRoot, pr: bandDeps?.pr }); if (pair.status === 'failed') log(`pre-pr: the pair copy to cli-pairs was not saved (${pair.error}); the step result is not changed`); }
     removeRunningFiles(running);
