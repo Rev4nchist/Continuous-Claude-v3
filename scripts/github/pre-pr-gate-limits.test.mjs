@@ -168,6 +168,23 @@ test('HG5: vitest selects what the flags claim (a real "vitest list"): the main 
   assert.deepEqual(mainFiles, all.filter((f) => !listed.includes(f)));
 });
 
+// Card hg5-no-store-link. In a worktree with no node_modules and no shared store link (.claude/worktrees/node_modules), vitest does not resolve from .claude/hooks and
+// HG5 threw "Cannot find module 'vitest/package.json'", so the github-tests gate failed there. CCV3_HG5_HOOKS_DIR points the resolver at a folder with no
+// node_modules, which is the same condition inside a linked checkout. HG5 must then skip with one printed reason and the file must still pass.
+test('HG5s: HG5 skips with one printed reason when vitest does not resolve (no node_modules, no store link), and the file still passes', () => {
+  const bare = mkdtempSync(path.join(tmpdir(), 'hg5-bare-'));
+  try {
+    writeFileSync(path.join(bare, 'package.json'), '{}');
+    const env = { ...process.env, CCV3_HG5_HOOKS_DIR: bare };
+    delete env.NODE_TEST_CONTEXT;
+    const r = spawnSync(process.execPath, ['--test', '--test-name-pattern', '^HG5:', fileURLToPath(import.meta.url)], { env, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /# SKIP vitest does not resolve from \.claude\/hooks/);
+    assert.match(r.stdout, /# skipped 1/);
+    assert.match(r.stdout, /# fail 0/);
+  } finally { rmSync(bare, { recursive: true, force: true }); }
+});
+
 test('HG6: CI still runs one plain vitest run (no exclude, no second pass): the card changes pre-pr only', () => {
   const yml = readFileSync(path.join(ROOT, '.github/workflows/ccv3-checks.yml'), 'utf8');
   const line = yml.split('\n').find((l) => l.includes('vitest run'));
