@@ -483,10 +483,11 @@ var UNIX_PROBE_SCRIPT = [
   `s.on('close',()=>done(up?${PROBE_EXIT_LIVE}:1));`,
   `s.on('error',e=>done(up?${PROBE_EXIT_LIVE}:(e.code==='ECONNREFUSED'||e.code==='ENOENT')?${PROBE_EXIT_STALE}:1));`
 ].join("");
+var PROBE_START_SLACK_MS = 4e3;
 function probeUnixSocket(socketPath, timeoutMs) {
   try {
     const r = spawnSync(process.execPath, ["-e", UNIX_PROBE_SCRIPT, socketPath, String(timeoutMs)], {
-      timeout: timeoutMs + 750,
+      timeout: timeoutMs + PROBE_START_SLACK_MS,
       shell: false,
       stdio: "ignore",
       windowsHide: true

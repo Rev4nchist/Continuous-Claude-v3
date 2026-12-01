@@ -349,6 +349,11 @@ const UNIX_PROBE_SCRIPT = [
   `s.on('error',e=>done(up?${PROBE_EXIT_LIVE}:(e.code==='ECONNREFUSED'||e.code==='ENOENT')?${PROBE_EXIT_STALE}:1));`,
 ].join('');
 
+// The kill timer counts from spawn, but the in-script timeout starts only after node is up. Under load node needs more than 750 ms to start
+// (a parallel hooks run, 2026-11-30), so the old 750 ms slack killed a healthy probe and a busy daemon read as 'unknown'. 4000 ms covers a 2 s start-up
+// twice over. The cost is paid only by a node that hangs: such a call now ends after timeoutMs + 4000 ms, not timeoutMs + 750 ms.
+const PROBE_START_SLACK_MS = 4000;
+
 /**
  * Probe a Unix daemon socket with node's own net module, in a child node
  * process (isDaemonReachable is synchronous, and a spin loop cannot let an
@@ -357,12 +362,12 @@ const UNIX_PROBE_SCRIPT = [
  *
  * Argv spawn, shell:false (GAP4-02 posture). Never throws: every failure to
  * run the probe is 'unknown'. The kill timer allows node start-up on top of
- * the in-script timeout.
+ * the in-script timeout (PROBE_START_SLACK_MS).
  */
 export function probeUnixSocket(socketPath: string, timeoutMs: number): SocketProbe {
   try {
     const r = spawnSync(process.execPath, ['-e', UNIX_PROBE_SCRIPT, socketPath, String(timeoutMs)], {
-      timeout: timeoutMs + 750,
+      timeout: timeoutMs + PROBE_START_SLACK_MS,
       shell: false,
       stdio: 'ignore',
       windowsHide: true,
