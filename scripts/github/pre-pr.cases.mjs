@@ -5924,3 +5924,19 @@ test('RU5: a reused row is not the last reviewed head', async () => {
   const rows = readCounterRows(f);
   assert.equal(rows.some((r) => r.complete === true), false, 'no row of this counter vouches for a reviewed head');
 });
+
+//   RU6  a run that asked --fresh and still got a reused result says so loudly   (the seat's ruling: the head then has no CLI review, and nothing said so)
+test('RU6: a run that asked for --fresh and still got a reused result names it in a LOUD note and logs the args', async () => {
+  const f = crFixture();
+  seedCounter(f, [ruRow('b')]);
+  f.runner.next = { status: 0, stdout: RU_STREAM, stderr: '' };
+  const lines = [];
+  const r = await runCodeRabbit(crOpts(f, { head: hexOf('b'), log: (l) => lines.push(l) }));
+  assert.ok(f.calls[0].args.includes('--fresh'));
+  assert.ok(r.notes.some((n) => /^LOUD: .*--fresh.*still returned a reused result/.test(n)), JSON.stringify(r.notes));
+  assert.ok(lines.some((l) => /asks CodeRabbit for a fresh one \(review --agent --committed --base-commit \S+ --fresh\)/.test(l)), lines.join('\n'));
+  const quiet = crFixture();
+  quiet.runner.next = { status: 0, stdout: RU_STREAM, stderr: '' };
+  const q = await runCodeRabbit(crOpts(quiet, { head: hexOf('c') }));
+  assert.equal(q.notes.some((n) => /LOUD/.test(n)), false, 'no --fresh was asked, so no loud note');
+});

@@ -2039,6 +2039,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   if (savedLast) {
     return reusedReview({ root, e2e, saved: savedLast, base, why: `reused the saved CLI output for ${lastReviewed.slice(0, 7)}, the last reviewed head: no new code since (only docs, evidence, PR body, test snapshots or a clean merge of ${base} came after it); no run, no slot used` });
   }
+  let askedFresh = false; // set where the CLI starts: the run passed --fresh (card prepr-cr-reused-no-slot)
   const counted = countedRuns(counter.runs);
   // The extra-run flag (card coord-cap-override, PART B) lifts this count for one run, after Dave's tap (claimed below, before the CLI starts).
   const extraRun = capOverride?.extraRun === true && counted >= CR_RUN_LIMIT;
@@ -2108,6 +2109,8 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     try {
       // The last CLI result on this head was reused (no fresh review): this run asks CodeRabbit for a fresh one (card prepr-cr-reused-no-slot).
       const fresh = counter.runs.some((x) => x.reused === true && x.head === head);
+      askedFresh = fresh;
+      if (fresh) log(`pre-pr: the last CLI result on ${short} was reused (no fresh review): this run asks CodeRabbit for a fresh one (${CR_ARGS(baseCommit, { fresh }).join(' ')})`);
       const pending = runner({ cwd: root, args: CR_ARGS(baseCommit, { fresh }), timeoutMs, streamTo: running, onTick, fileStdio: true });
       onSpawned?.(true); // the runner started the child when it was called (defaultCrRunner spawns in its executor): the caller may go on. true: a review really starts
       r = await pending;
@@ -2141,6 +2144,8 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
       run.outcome = wasReused ? 'reused' : verdict.status === 'PASS' ? 'finished' : 'failed';
       run.complete = verdict.status === 'PASS' && !wasReused;
       if (wasReused) run.reused = true;
+      // A run that asked for a fresh review and still got a reused result: say so loudly, the head has no CLI review (the seat's ruling).
+      if (wasReused && askedFresh) verdict.notes = [...(verdict.notes ?? []), `LOUD: a fresh review was asked (--fresh) and CodeRabbit still returned a reused result: ${short} has no CLI review`];
       Object.assign(run, partialRowOf({ verdict, parsed, exitProblem, changedPaths: changedPaths ?? [] }) ?? {});
       if (reviewedNothing(parsed, verdict, exitProblem)) run.reviewedNothing = true;
       putRun(true);
