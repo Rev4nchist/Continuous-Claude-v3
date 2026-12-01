@@ -23,7 +23,7 @@ import { runPreCompactLaneNote, spawnLaneCli, branchOf } from './pre-compact-lan
 import {
   contextTokensOf,
   landLockLive,
-  openBackgroundCount,
+  openBackgroundCountCached,
   pendingTapFor,
   runLockStateFor,
   startWithoutEnd,
@@ -67,6 +67,7 @@ export interface DispatchResult { exitCode: 0 | 2; stdout: string; stderr: strin
 
 export const CEILING_FRACTION = 0.85;
 const STDOUT_MAX = 600;
+const BACKGROUND_SCAN_BUDGET_MS = 6000; // the hook timeout in settings is 15 s
 const ORDER = ['landLock', 'runLock', 'startWithoutEnd', 'pendingTap', 'backgroundAgent'] as const;
 
 /** The window from env only. Null when it is missing or not a positive number. */
@@ -186,9 +187,13 @@ function realDeps(home: string, env: NodeJS.ProcessEnv): DispatchDeps {
       return pendingTapFor(Object.values(offers), cwd, nowMs);
     });
     const background = await attempt(() => {
-      const text = tailOf(input.transcript_path);
-      if (text === null) throw new Error('transcript unreadable');
-      return openBackgroundCount(text) > 0;
+      // The whole transcript, within a time budget: a job started before the last 8 MB still counts (card precompact-guard-tighten, gap 1).
+      if (!input.transcript_path) throw new Error('no transcript path');
+      // A cache file per session keeps the byte offset, so a blocked retry reads only the new bytes (a 543 MB transcript took 3.6 s without it).
+      const cacheFile = sid8 ? state('precompact-guard', `bg-${sid8}.json`) : null;
+      const open = openBackgroundCountCached(input.transcript_path, cacheFile, BACKGROUND_SCAN_BUDGET_MS, Date.now, true).count;
+      if (open === null) throw new Error('transcript unreadable or the scan ran out of time'); // unreadable, never safe
+      return open > 0;
     });
     return { landLock, runLock, startWithoutEnd: start, pendingTap: tap, backgroundAgent: background };
   };
