@@ -830,7 +830,7 @@ Why: Escape cause: advisory Majors merged open. READY must trust the engine befo
 - Depends on: re-gate-ready-a, re-land-ledger
 - Unblocks: re-demote-mechanism, re-rule-docs, re-retire-critical
 - Related: re-gate-ready-a, re-land-ledger, re-demote-mechanism
-- Owns: `scripts/github/land-recheck.mjs`, `scripts/github/land-recheck.test.mjs`, `scripts/github/land-pr.ps1`, `scripts/github/land-pr-ledger.test.ps1`, `scripts/github/land-pr-recheck.test.ps1`, `scripts/github/land-pr-red-check.test.ps1`, `.claude/rules-ondemand/pr-review-loop.md`, `docs/harness/review-and-ci.md` (the last five added by seat decision 2026-12-01 17:19 CST: the waiver reason breaks every `-IgnoreReview` caller, so the tests and the rule text change in the same PR)
+- Owns: `scripts/github/land-recheck.mjs`, `scripts/github/land-recheck.test.mjs`, `scripts/github/land-pr.ps1`, `scripts/github/land-pr-ledger.test.ps1`, `scripts/github/land-pr-recheck.test.ps1`, `scripts/github/land-pr-red-check.test.ps1`, `.claude/rules-ondemand/pr-review-loop.md`, `docs/harness/review-and-ci.md`, `docs/review-engine/map.md` (this line only) (the last six added by seat decision 2026-12-01 17:19 CST: the waiver reason breaks every `-IgnoreReview` caller, so the tests and the rule text change in the same PR)
 - Do not touch: `scripts/github/pr-checkpoint.mjs`, `review-router.config.json`, `scripts/github/land-decision.mjs`, `scripts/github/review-status.mjs`
 - Cost: 0 cursor
 - Needs Dave: merge tap (checkpoint.critical).
