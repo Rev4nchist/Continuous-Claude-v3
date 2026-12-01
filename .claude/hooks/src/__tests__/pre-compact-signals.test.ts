@@ -351,3 +351,50 @@ describe('card precompact-guard-tighten: the scan cache (a blocked retry reads o
     expect(openBackgroundCountCached(file, join(blocker, 'bg.json'), 5000).count).toBe(1);
   });
 });
+describe('card precompact-guard-tighten: CLI run 1 findings (bounded record, split record, cache ids)', () => {
+  const call = (id: string, name: string, input: Record<string, unknown>) => `${line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } })}\n`;
+  const res = (id: string, text: string) => `${line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } })}\n`;
+  const startOf = (id: string) => `Command running in background with ID: ${id}. Output is being written to: x`;
+  const endNote = (id: string) => `${line({ type: 'queue-operation', operation: 'enqueue', content: `<task-notification><task-id>${id}</task-id><status>completed</status></task-notification>` })}\n`;
+  const bg = (id: string, jobId: string) => call(id, 'Bash', { command: 'x', run_in_background: true }) + res(id, startOf(jobId));
+  const padLine = (len: number) => `${line({ type: 'user', message: { role: 'user', content: 'x'.repeat(len) } })}\n`;
+  const newFile = (text: string): { file: string; state: string } => {
+    const dir = mkdtempSync(join(tmpdir(), 'pdf-'));
+    const file = join(dir, 't.jsonl');
+    writeFileSync(file, text);
+    return { file, state: join(dir, 'state', 'bg.json') };
+  };
+
+  it('F1: a record over 16 MB is dropped, the scan goes on, and the lines after it still count', () => {
+    // The oversize record is a valid tool_result that would start "jobbig001". It is dropped, so it is no start.
+    const big = call('big', 'Bash', { command: 'x', run_in_background: true }) + res('big', `${startOf('jobbig001')} ${'y'.repeat(16 * 1024 * 1024 + 1000)}`);
+    const { file } = newFile(bg('b1', 'job00001') + big + endNote('job00001') + bg('b2', 'job00002'));
+    expect(openBackgroundCountInFile(file, 20000)).toBe(1); // job00002 only: job00001 ended, jobbig001 was never a start
+  });
+  it('F2: an oversize record at the end of the file with no newline does not stop the scan and leaves earlier work counted', () => {
+    const { file } = newFile(bg('b1', 'job00001') + `{"type":"user","pad":"${'z'.repeat(17 * 1024 * 1024)}`);
+    const r = openBackgroundCountCached(file, null, 20000);
+    expect(r.count).toBe(1);
+  });
+  it('F3: a record that starts before the 8 MiB read boundary and ends after it is read whole', () => {
+    const chunk = 8 * 1024 * 1024;
+    const pad = padLine(chunk - 300 - padLine(0).length); // the next record starts 300 bytes before the boundary
+    const { file } = newFile(pad + bg('b1', 'job00001'));
+    expect(pad.length).toBe(chunk - 300);
+    expect(statSync(file).size).toBeGreaterThan(chunk);
+    expect(openBackgroundCountInFile(file, 20000)).toBe(1);
+  });
+  it.each([
+    ['a number in started', { started: [5], ended: [] }],
+    ['a number beside a string in started', { started: ['job00001', 7], ended: [] }],
+    ['an object in ended', { started: [], ended: [{}] }],
+  ])('F4: a cache with %s is ignored and the file is scanned in full', (_n, ids) => {
+    const { file, state } = newFile(padLine(10));
+    const size = statSync(file).size;
+    mkdirSync(join(state, '..'), { recursive: true });
+    writeFileSync(state, JSON.stringify({ version: 1, file, offset: size, calls: {}, ...ids }));
+    const r = openBackgroundCountCached(file, state, 5000);
+    expect(r.count).toBe(0); // the file holds no start
+    expect(r.scannedBytes).toBe(size); // a full scan, not a cache hit
+  });
+});
