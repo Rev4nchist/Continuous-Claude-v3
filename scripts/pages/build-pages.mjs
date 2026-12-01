@@ -45,11 +45,20 @@ export function scrubDeep(value, ids) {
 
 const HELD = 'held back';
 
-/** One line with the hit at 1-based column `col` held back, or null when no digit run starts there. */
+/**
+ * One line with the hit at 1-based column `col` held back, or null when no digit run starts there.
+ * A hit inside a `<code>...</code>` cell (the Commit cell of the Lands table) holds back the whole cell:
+ * a digit run replaced in the middle of a sha reads like a broken word.
+ */
 export function holdSpan(line, col) {
   const m = /^\d+/.exec(line.slice(col - 1));
   if (!m) return null;
-  return line.slice(0, col - 1) + HELD + line.slice(col - 1 + m[0].length);
+  const at = col - 1;
+  const open = line.lastIndexOf('<code>', at);
+  const close = line.indexOf('</code>', at);
+  const inCode = open >= 0 && close >= 0 && line.lastIndexOf('</code>', at) < open;
+  if (inCode) return line.slice(0, open + 6) + HELD + line.slice(close);
+  return line.slice(0, at) + HELD + line.slice(at + m[0].length);
 }
 
 /**

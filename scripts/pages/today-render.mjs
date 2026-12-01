@@ -81,7 +81,7 @@ function waits(f, notes) {
 
 function landsTable(f) {
   if (!f.lands.length) return '<p>No lands on this day.</p>';
-  const rows = f.lands.map((l) => `<tr><td>${stamp(l.merged_at, f.day.date)}</td><td>${l.pr ?? ''}</td><td>${esc(l.lanes.join(', '))}</td><td>${esc(l.ci)}</td><td><code>${esc(l.sha)}</code></td></tr>`);
+  const rows = f.lands.map((l) => `<tr><td>${stamp(l.merged_at, f.day.date)}</td><td>${l.pr ?? ''}</td><td>${esc(l.lanes.join(', '))}</td><td>${esc(l.ci)}</td><td><code>${esc(String(l.sha ?? '').slice(0, 8))}</code></td></tr>`);
   return `<div class="scroll"><table><thead><tr><th>Merged (Chicago)</th><th>PR</th><th>Card</th><th>Main CI</th><th>Commit</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
 
