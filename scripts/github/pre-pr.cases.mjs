@@ -5860,3 +5860,67 @@ test('KR6: a counter write that fails at the checkpoint still logs the CLI spend
   assert.equal(existsSync(runningFile), false, 'the running file is removed');
   assert.equal(cliRows(f.ledgerPath).length, 1, 'the spend is in the ledger');
 });
+
+// Card prepr-cr-reused-no-slot. On 2026-11-30 CodeRabbit CLI run 2 of prepr-cli-killed-run-slot returned a complete event with reused: true and the text "No fresh
+// detailed file review was performed in this run". pre-pr counted it as a finished run, so Dave's run 2 tap bought no review, and it could not ask for one:
+// CR_ARGS has no --fresh. A reused result is a PASS that says so (N5) but it reviewed nothing new. How it can fail, one test each:
+//   RU1  a run that returns reused leaves a counter row that uses no slot          (the old rule: outcome finished, complete true, a slot)
+//   RU2  the next run on the SAME head passes --fresh                             (CR_ARGS has no way to ask)
+//   RU3  a head with no reused row, and a different head, get no --fresh          (the fix over-asks: every run is fresh)
+//   RU4  a fresh run that reviewed something still counts, and a fresh run that is reused again still uses no slot
+//   RU5  the reused row is not the "last reviewed head"                           (the next head would be judged against a head nobody reviewed)
+const RU_STREAM = ev(CONTEXT, { ...DONE, findings: 0, reused: true, message: 'No fresh detailed file review was performed in this run. To review the selected changes again, rerun your command with --fresh.' });
+const ruRow = (c, at = MORNING, extra = {}) => ({ head: hexOf(c), at, outcome: 'reused', complete: false, newCode: true, reused: true, ...extra });
+
+test('RU1: a run that returns reused leaves a row that uses no slot', async () => {
+  const f = crFixture();
+  f.runner.next = { status: 0, stdout: RU_STREAM, stderr: '' };
+  const r = await runCodeRabbit(crOpts(f, { head: hexOf('1') }));
+  assert.equal(r.status, 'PASS');
+  const rows = readCounterRows(f);
+  assert.equal(rows.at(-1).reused, true, 'the row says reused');
+  assert.notEqual(rows.at(-1).complete, true, 'a reused result is not a finished review');
+  assert.equal(PRE.countedRuns(rows), 0);
+  assert.equal(PRE.countedRuns([okRow('2', MORNING), ruRow('3')]), 1, 'the finished row still counts, the reused one does not');
+});
+
+test('RU2: the next run on the same head as a reused row passes --fresh', async () => {
+  const f = crFixture();
+  seedCounter(f, [ruRow('4')]);
+  await runCodeRabbit(crOpts(f, { head: hexOf('4') }));
+  assert.equal(f.calls.length, 1);
+  assert.ok(f.calls[0].args.includes('--fresh'), f.calls[0].args.join(' '));
+  assertSafeCrArgs(f.calls[0].args);
+});
+
+test('RU3: a head with no reused row, or another head than the reused one, gets no --fresh', async () => {
+  const none = crFixture();
+  await runCodeRabbit(crOpts(none, { head: hexOf('5') }));
+  assert.equal(none.calls[0].args.includes('--fresh'), false);
+  const other = crFixture();
+  seedCounter(other, [ruRow('6')]);
+  await runCodeRabbit(crOpts(other, { head: hexOf('7') }));
+  assert.equal(other.calls[0].args.includes('--fresh'), false, 'only the head whose review was reused is asked fresh');
+});
+
+test('RU4: a fresh run that reviewed something counts; a fresh run that is reused again still uses no slot', async () => {
+  const a = crFixture();
+  seedCounter(a, [ruRow('8')]);
+  await runCodeRabbit(crOpts(a, { head: hexOf('8') }));
+  const rowsA = readCounterRows(a);
+  assert.equal(rowsA.at(-1).complete, true);
+  assert.equal(PRE.countedRuns(rowsA), 1, 'the reused row is free, the fresh finished run counts');
+  const b = crFixture();
+  seedCounter(b, [ruRow('9')]);
+  b.runner.next = { status: 0, stdout: RU_STREAM, stderr: '' };
+  await runCodeRabbit(crOpts(b, { head: hexOf('9') }));
+  assert.equal(PRE.countedRuns(readCounterRows(b)), 0, 'reused twice: no slot used');
+});
+
+test('RU5: a reused row is not the last reviewed head', async () => {
+  const f = crFixture();
+  f.runner.next = { status: 0, stdout: RU_STREAM, stderr: '' };
+  await runCodeRabbit(crOpts(f, { head: hexOf('a') }));
+  const rows = readCounterRows(f);
+  assert.equal(rows.some((r) => r.complete === true), false, 'no row of this counter vouches for a reviewed head');
+});
