@@ -57,11 +57,18 @@ export function applyDeny(dir) {
   return 'written';
 }
 
-/** Every folder of the clone that holds `cwd`: the primary first. */
+/**
+ * The primary checkout and the folders under <primary>/.claude/worktrees, in that order. A worktree anywhere else
+ * (another session's scratch folder) belongs to its owner and is skipped. `git worktree list` names the primary first.
+ */
 export function worktreeDirs(cwd) {
   const r = spawnSync('git', ['worktree', 'list', '--porcelain'], { cwd, encoding: 'utf8' });
   if (r.status !== 0) throw Object.assign(new Error(`git worktree list failed: ${(r.stderr || '').trim()}`), { code: 'BAD' });
-  return r.stdout.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => resolve(l.slice('worktree '.length))).filter((d) => existsSync(d));
+  const all = r.stdout.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => resolve(l.slice('worktree '.length)));
+  const norm = (p) => p.replace(/\\/g, '/').toLowerCase();
+  const primary = all[0];
+  const root = `${norm(join(primary, '.claude', 'worktrees'))}/`;
+  return all.filter((d, i) => i === 0 || norm(d).startsWith(root)).filter((d) => existsSync(d));
 }
 
 function main(argv) {

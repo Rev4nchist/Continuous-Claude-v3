@@ -80,3 +80,22 @@ test('L5: git worktree add runs the real post-checkout hook and writes the deny;
   git(repo, ['checkout', '-q', '-b', 'b2']);
   assert.equal(existsSync(join(repo, '.claude', 'settings.local.json')), false, 'a branch switch in the primary must not write');
 });
+
+test('L6: --all-worktrees acts on the primary and its .claude/worktrees folders, and skips a worktree outside that folder', () => {
+  const repo = tmp('ls-l6');
+  git(repo, ['init', '-q', '-b', 'main']);
+  git(repo, ['config', 'user.email', 't@example.invalid']);
+  git(repo, ['config', 'user.name', 'T']);
+  writeFileSync(join(repo, 'a.txt'), 'a');
+  git(repo, ['add', 'a.txt']);
+  assert.equal(git(repo, ['commit', '-q', '-m', 'init', '--no-verify']).status, 0);
+  const inside = join(repo, '.claude', 'worktrees', 'in1');
+  const outside = join(tmp('ls-l6-out'), 'other');
+  assert.equal(git(repo, ['worktree', 'add', '-q', '-b', 'in1', inside]).status, 0);
+  assert.equal(git(repo, ['worktree', 'add', '-q', '-b', 'out1', outside]).status, 0);
+  const r = run(['--apply', '--all-worktrees', '--dir', repo]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(join(repo, '.claude', 'settings.local.json')), 'the primary is included');
+  assert.ok(existsSync(join(inside, '.claude', 'settings.local.json')), 'a folder under .claude/worktrees is included');
+  assert.equal(existsSync(join(outside, '.claude', 'settings.local.json')), false, 'a worktree outside .claude/worktrees is skipped');
+});
