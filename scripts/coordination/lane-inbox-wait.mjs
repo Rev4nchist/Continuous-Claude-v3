@@ -9,18 +9,32 @@ export const WAIT_DEFAULT_S = 600;
 export const WAIT_MAX_S = 3600;
 export const WAIT_POLL_S = 15;
 
-const USAGE = 'usage: lane.mjs inbox --wait [--timeout N] (N is a whole number of seconds from 1 to 3600, default 600; --wait does not combine with --peek or --id; nothing was run)';
+const USAGE = 'usage: lane.mjs inbox --wait [--timeout N] [--after EVENT_ID] (N is a whole number of seconds from 1 to 3600, default 600; EVENT_ID is a positive whole number of at most 18 digits, and --after needs --wait; --wait does not combine with --peek or --id; nothing was run)';
 
-/** The time limit in seconds, from the parsed flags. Throws the usage error, before any query, for anything else. */
+/** An event id: a positive whole number of at most 18 digits (the id is a bigint; a longer number would reach Postgres as an out of range error). */
+const EVENT_ID = /^[1-9]\d{0,17}$/;
+
+/** True when the flags carry --after in any form, with or without a value (the parser has no --k=v form: `--after=5` is the key "after=5"). */
+export const hasAfterFlag = (flags) => flags.after !== undefined || Object.keys(flags).some((k) => k.startsWith('after='));
+
+/**
+ * The time limit in seconds and the mark, from the parsed flags: { timeoutS, afterId }. afterId is null with no --after, else the id as a string.
+ * Throws the usage error, before any query, for anything else.
+ */
 export function parseWaitFlags(flags) {
   const keys = Object.keys(flags);
-  if (flags.wait !== true || keys.some((k) => k.startsWith('wait=') || k.startsWith('timeout=')) || flags.peek !== undefined || flags.id !== undefined || keys.some((k) => k.startsWith('id='))) {
+  if (flags.wait !== true || keys.some((k) => k.startsWith('wait=') || k.startsWith('timeout=') || k.startsWith('after=')) || flags.peek !== undefined || flags.id !== undefined || keys.some((k) => k.startsWith('id='))) {
     throw new Error(USAGE);
   }
-  if (flags.timeout === undefined) return { timeoutS: WAIT_DEFAULT_S };
+  let afterId = null;
+  if (flags.after !== undefined) {
+    if (typeof flags.after !== 'string' || !EVENT_ID.test(flags.after)) throw new Error(USAGE);
+    afterId = flags.after;
+  }
+  if (flags.timeout === undefined) return { timeoutS: WAIT_DEFAULT_S, afterId };
   const raw = flags.timeout;
   if (typeof raw !== 'string' || !/^[1-9]\d{0,3}$/.test(raw) || Number(raw) > WAIT_MAX_S) throw new Error(USAGE);
-  return { timeoutS: Number(raw) };
+  return { timeoutS: Number(raw), afterId };
 }
 
 /**

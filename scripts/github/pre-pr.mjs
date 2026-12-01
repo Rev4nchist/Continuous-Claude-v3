@@ -234,6 +234,7 @@ const COORDINATION_TESTS = [
   'land-cascade',
   'run-probes',
   'tracker-page',
+  'wake-watch',
 ];
 const COORDINATION_DB_TESTS = [
   'render-board',
@@ -287,6 +288,7 @@ export const SCRIPTS_WINDOWS_TESTS = [
   'scripts/review-engine/db-board.test.mjs', 'scripts/review-engine/lane-cli.test.mjs', 'scripts/review-engine/source.test.mjs',
   'scripts/review-engine/diff.test.mjs',
   'scripts/reports/upgrades-status.test.mjs',
+  'scripts/pages/collect-facts.test.mjs', 'scripts/pages/build-pages.test.mjs', 'scripts/pages/csv-changes.test.mjs', 'scripts/pages/publish-count.test.mjs',
 ];
 // Its scripts/coordination files are named one by one (test and source): a change elsewhere in that folder does not add the 72 s gate.
 // The last five are modules that the tested code imports (PR 648 critic finding 2): a change to lane-dep.mjs must run contract-seam.test.mjs.
@@ -513,7 +515,7 @@ export const SURFACES = [
   {
     id: 'scripts-windows',
     // .claude/scripts/scheduled/** holds the wrappers the 7 scheduled tests run (PR 648 critic finding 1).
-    globs: ['scripts/review-engine/**', 'scripts/scheduled/**', '.claude/scripts/scheduled/**', 'scripts/settings/**', 'scripts/measurement/**', 'scripts/msys/**', 'scripts/pricing/**', '.claude/scripts/security/**', 'scripts/harness-doctor*.mjs', ...SCRIPTS_WINDOWS_COORD],
+    globs: ['scripts/review-engine/**', 'scripts/scheduled/**', '.claude/scripts/scheduled/**', 'scripts/settings/**', 'scripts/measurement/**', 'scripts/msys/**', 'scripts/pricing/**', '.claude/scripts/security/**', 'scripts/harness-doctor*.mjs', 'scripts/pages/**', ...SCRIPTS_WINDOWS_COORD],
     gates: [{ id: 'test-scripts', cmd: 'node', args: ['--test', ...SCRIPTS_WINDOWS_TESTS], cwd: '.', timeoutMs: 10 * MIN }],
   },
   {

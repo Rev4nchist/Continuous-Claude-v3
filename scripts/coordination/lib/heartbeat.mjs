@@ -35,6 +35,8 @@ export function readHeartbeat(sid8, { dir = defaultDir() } = {}) {
     if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
     if (!Number.isInteger(rec.pid) || rec.pid <= 0) return null;
     if (!Number.isFinite(rec.pidStart) || !Number.isFinite(rec.beatAt)) return null;
+    // The record must say whose it is: a session id of the 8-4-4-4-12 shape that starts with the sid8 of its own file (coord-seat-wake-watch, ALSO point 1).
+    if (typeof rec.sid !== 'string' || !SESSION_ID.test(rec.sid) || rec.sid.slice(0, 8).toLowerCase() !== String(sid8).toLowerCase()) return null;
     return { sid: rec.sid, pid: rec.pid, pidStart: rec.pidStart, beatAt: rec.beatAt };
   } catch { return null; }
 }
