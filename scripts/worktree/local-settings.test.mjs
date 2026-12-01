@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,6 +79,45 @@ test('L5: git worktree add runs the real post-checkout hook and writes the deny;
   assert.deepEqual(settingsOf(wt).permissions.deny, [DENY]);
   git(repo, ['checkout', '-q', '-b', 'b2']);
   assert.equal(existsSync(join(repo, '.claude', 'settings.local.json')), false, 'a branch switch in the primary must not write');
+});
+
+const POSIX = { skip: process.platform === 'win32' ? 'file modes and newline paths need POSIX' : false };
+
+test('L7: an existing file keeps its mode after --apply', POSIX, () => {
+  const dir = tmp('ls-l7');
+  mkdirSync(join(dir, '.claude'));
+  const file = join(dir, '.claude', 'settings.local.json');
+  writeFileSync(file, '{}', { mode: 0o600 });
+  chmodSync(file, 0o600);
+  assert.equal(run(['--apply', '--dir', dir]).status, 0);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+});
+
+test('L8: the backup of an existing file goes outside the checkout, not next to the file', () => {
+  const dir = tmp('ls-l8');
+  const backups = tmp('ls-l8-bak');
+  mkdirSync(join(dir, '.claude'));
+  writeFileSync(join(dir, '.claude', 'settings.local.json'), '{"env":{"A":"1"}}');
+  const r = spawnSync(process.execPath, [SCRIPT, '--apply', '--dir', dir], { encoding: 'utf8', env: { ...process.env, LOCAL_SETTINGS_BACKUP_DIR: backups } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(readdirSync(join(dir, '.claude')).filter((n) => n.includes('.bak')), [], 'no backup next to the file');
+  const made = readdirSync(backups);
+  assert.equal(made.length, 1, 'one backup in the backup folder');
+  assert.equal(JSON.parse(readFileSync(join(backups, made[0]), 'utf8')).env.A, '1');
+});
+
+test('L9: --all-worktrees reads git worktree list with -z, so a newline in a path does not split it', POSIX, () => {
+  const repo = tmp('ls-l9');
+  git(repo, ['init', '-q', '-b', 'main']);
+  git(repo, ['config', 'user.email', 't@example.invalid']);
+  git(repo, ['config', 'user.name', 'T']);
+  writeFileSync(join(repo, 'a.txt'), 'a');
+  git(repo, ['add', 'a.txt']);
+  assert.equal(git(repo, ['commit', '-q', '-m', 'init', '--no-verify']).status, 0);
+  const odd = join(repo, '.claude', 'worktrees', 'line1\nline2');
+  assert.equal(git(repo, ['worktree', 'add', '-q', '-b', 'odd', odd]).status, 0);
+  assert.equal(run(['--apply', '--all-worktrees', '--dir', repo]).status, 0);
+  assert.ok(existsSync(join(odd, '.claude', 'settings.local.json')), 'the folder with a newline in its name is acted on');
 });
 
 test('L6: --all-worktrees acts on the primary and its .claude/worktrees folders, and skips a worktree outside that folder', () => {
