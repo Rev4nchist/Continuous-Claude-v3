@@ -137,25 +137,27 @@ describe('WW4 the total time', () => {
 });
 
 // On Windows a rename over a file that a reader has open can fail for a moment, and a reader that sees no file calls the session dead (a doubt is dead): the test reads again.
-async function readBeat(file) {
-  for (let i = 0; i < 20; i++) {
-    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { await sleep(10); }
+// It polls up to 3 s for a file that parses and, when `accept` is given, passes it (a later beat).
+async function readBeat(file, accept = () => true) {
+  const until = Date.now() + 3000;
+  while (Date.now() < until) {
+    try { const beat = JSON.parse(fs.readFileSync(file, 'utf8')); if (accept(beat)) return beat; } catch { /* the file is not there yet or is mid-rename */ }
+    await sleep(10);
   }
-  throw new Error('no heartbeat file in 200 ms');
+  throw new Error('no heartbeat file (or no later beat) in 3 s');
 }
 
 describe('WW5 the heartbeat', () => {
   it('is a live file while the wait runs, is refreshed each beat, and is gone after it', async () => {
     const dir = tmpDir();
-    const w = fakeWait([{ code: 0, out: LINE(3), delay: 700 }]);
+    // No fixed sleep decides the result: under load the first file or the next beat can come late, so each read polls up to 3 s (the wait outlasts a normal run of both).
+    const w = fakeWait([{ code: 0, out: LINE(3), delay: 4500 }]);
     const done = watch(dir, w);
-    await sleep(60);
     const first = await readBeat(heartbeatPath(SID8, dir));
     assert.equal(isLive(SID8, { dir }).live, true, 'live while it waits');
     assert.equal(first.sid, SID);
     assert.equal(first.pid, process.pid);
-    await sleep(150);
-    const later = await readBeat(heartbeatPath(SID8, dir));
+    const later = await readBeat(heartbeatPath(SID8, dir), (b) => b.beatAt > first.beatAt);
     assert.ok(later.beatAt > first.beatAt, 'a later beat');
     await done;
     assert.equal(fs.existsSync(heartbeatPath(SID8, dir)), false);

@@ -1088,7 +1088,7 @@ describe('W40 to W43 the claim design of --due-acks', () => {
   const hbOf = (c) => path.join(c.dir, 'wake-watch');
   const pendingOf = (c) => path.join(hbOf(c), 'dm-only-pending.jsonl');
   const claimedIn = (c) => (fs.existsSync(hbOf(c)) ? fs.readdirSync(hbOf(c)).filter((n) => /\.claimed-/.test(n)) : []);
-  const textOf = (c) => fs.readdirSync(hbOf(c)).filter((n) => /^dm-only-pending\.jsonl/.test(n)).map((n) => fs.readFileSync(path.join(hbOf(c), n), 'utf8')).join('');
+  const textOf = (c) => fs.readdirSync(hbOf(c)).filter((n) => /^dm-only-pending\.jsonl/.test(n) && fs.statSync(path.join(hbOf(c), n)).isFile()).map((n) => fs.readFileSync(path.join(hbOf(c), n), 'utf8')).join('');
   const envFor = (c) => ({ SEND_WORD_ALLOW_ENV: '1', SEND_WORD_NOW_SEQ: c.seq, SEND_WORD_HEARTBEAT_DIR: hbOf(c) });
   const aged = (file, secondsAgo) => { const t = new Date(Date.now() - secondsAgo * 1000); fs.utimesSync(file, t, t); };
   const rec = (name, sid8, atMin) => ({ sid8, name, sentAtMs: T0 + atMin * 60_000, lane: 'x' });

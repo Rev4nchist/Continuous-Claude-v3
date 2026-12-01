@@ -314,41 +314,70 @@ function markMovedSince(env, sid8, sinceMs) {
 
 /** A claimed file of an earlier run is a leftover only after this long; a younger one belongs to a run that may still work on it. */
 export const LEFTOVER_MIN_AGE_MS = 60_000;
-const CLAIMED_NAME = /^dm-only-pending\.jsonl\.claimed-\d+$/;
+const CLAIMED_NAME = /^dm-only-pending\.jsonl\.claimed-[0-9a-z-]+$/;
+let claimSeq = 0;
+/** A claim name no earlier call can hold: pid, time and a counter. A rename onto an existing claim would delete the records kept in it. */
+const newClaimName = (file) => `${file}.claimed-${process.pid}-${Date.now().toString(36)}-${(claimSeq++).toString(36)}`;
 
-/** The claimed files in the pending folder that this run did not make and no live run can hold (older than LEFTOVER_MIN_AGE_MS), as full paths. */
-function leftoverClaims(file, ownClaim) {
+/** Takes a file as this run's own claim by one atomic rename, then sets its time to now: a rename keeps the old time, and an old time marks a leftover. Throws when the rename fails. */
+function takeClaim(file, from) {
+  const to = newClaimName(file);
+  fs.renameSync(from, to);
+  try { const now = new Date(); fs.utimesSync(to, now, now); } catch { /* an old time only lets a later run read this claim early: a repeat, never a loss */ }
+  return to;
+}
+
+/** The claimed files in the pending folder that no live run can hold (older than LEFTOVER_MIN_AGE_MS) and that this run does not hold, as full paths. */
+function leftoverClaims(file, own) {
   const dir = path.dirname(file);
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return []; }
   return names.filter((n) => CLAIMED_NAME.test(n)).map((n) => path.join(dir, n)).filter((p) => {
-    if (p === ownClaim) return false;
+    if (own.includes(p)) return false;
     try { return Date.now() - fs.statSync(p).mtimeMs >= LEFTOVER_MIN_AGE_MS; } catch { return false; }
   });
+}
+
+/** The records that stay could not be appended to the pending file: keep them alone in the first readable claimed file and drop the other readable claims. If that fails too, every claimed file stays as it is. */
+function keepInClaim(readable, keep) {
+  try {
+    const tmp = `${readable[0]}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, keep.map((l) => `${l}\n`).join(''));
+    fs.renameSync(tmp, readable[0]);
+    for (const claim of readable.slice(1)) fs.rmSync(claim, { force: true });
+  } catch { /* every claimed file stays whole */ }
 }
 
 /**
  * `send-word.mjs --due-acks`: names each lane-DM-only receiver that is 10 minutes old with no ack. A record is read once: an acked record, a due one
  * and a damaged line are removed; a younger one stays. Exit 0 nothing due, exit 4 something due (one line each on stdout), exit 1 a failure: the pending
- * file cannot be claimed, a claimed file cannot be read, or the records that stay cannot be given back. A failure never loses a record: the claimed file
- * stays on disk (with only the records that stay), and the next run reads it as a leftover once it is 60 s old. Never throws on a bad file.
+ * file cannot be claimed, a claimed file cannot be read or removed, or the records that stay cannot be given back. A failure never loses a record: the
+ * claimed file stays on disk, and the next run reads it as a leftover once it is 60 s old. Every claim has its own name and is taken by one rename, so two
+ * runs never hold one file. Never throws on a bad file.
  */
 export function dueAcks(env, io, hooks = {}) {
   const file = pendingPath(env);
   // The file is claimed by a rename: a record that send-word appends from now on goes to a NEW file, so it can never be overwritten by the write-back
   // below (CodeRabbit CLI run 1, major). The records that stay are appended back to the pending file at the end.
-  const own = `${file}.claimed-${process.pid}`;
-  let claims = [];
-  try { fs.renameSync(file, own); claims.push(own); } catch (err) {
+  const claims = [];
+  let failed = false;
+  try { claims.push(takeClaim(file, file)); } catch (err) {
     if (err.code !== 'ENOENT') {
       io.err(`send-word: the pending file cannot be claimed (${err.message}): nothing was checked\n`);
       return 1;
     }
   }
-  // The own name is excluded only when this run made that claim: a file of that name left by an earlier run of the same pid is a leftover like any other.
-  claims = [...claims, ...leftoverClaims(file, claims.includes(own) ? own : null)];
-  if (claims.length === 0) return 0;
-  let failed = false;
+  const leftovers = leftoverClaims(file, claims);
+  if (typeof hooks.afterScan === 'function') hooks.afterScan();
+  for (const left of leftovers) {
+    // A leftover is taken by an atomic rename to this run's own name: when two runs see it, one rename wins and the other finds nothing.
+    try { claims.push(takeClaim(file, left)); } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      failed = true;
+      io.err(`send-word: the leftover ${path.basename(left)} cannot be taken (${err.message}): it stays on disk and nothing in it was checked\n`);
+    }
+  }
+  if (claims.length === 0) return failed ? 1 : 0;
   const readable = [];
   let lines = [];
   for (const claim of claims) {
@@ -368,23 +397,24 @@ export function dueAcks(env, io, hooks = {}) {
     if (nowMs - rec.sentAtMs < NO_ACK_MS) { keep.push(line); continue; }
     if (!markMovedSince(env, rec.sid8, rec.sentAtMs)) due.push(rec);
   }
+  let appended = true;
   try {
     if (keep.length > 0) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, keep.map((l) => `${l}\n`).join('')); }
-    for (const claim of readable) fs.rmSync(claim, { force: true });
   } catch (err) {
+    appended = false;
     failed = true;
-    // The records that stay could not be given back: keep them in the first readable claimed file, alone (a due record was named below, so it is not named twice),
-    // and drop the other readable claims. If that fails too, every claimed file stays as it is.
-    let kept = readable.length > 0 && keep.length > 0;
-    try {
-      if (keep.length > 0 && readable.length > 0) {
-        const tmp = `${readable[0]}.tmp-${process.pid}`;
-        fs.writeFileSync(tmp, keep.map((l) => `${l}\n`).join(''));
-        fs.renameSync(tmp, readable[0]);
-        for (const claim of readable.slice(1)) fs.rmSync(claim, { force: true });
-      } else for (const claim of readable) fs.rmSync(claim, { force: true });
-    } catch { kept = true; }
-    io.err(`send-word: the records that stay could not be given back (${err.message}); ${kept ? `they are kept in ${path.basename(readable[0] ?? own)}, and the next run reads that file` : 'there were none'}\n`);
+    keepInClaim(readable, keep);
+    io.err(`send-word: the records that stay could not be given back (${err.message}); they are kept in ${path.basename(readable[0])}, and the next run reads that file\n`);
+  }
+  if (appended) {
+    if (typeof hooks.afterAppend === 'function') hooks.afterAppend();
+    // The records are back in the pending file. A removal error now never requeues them: the claim stays, and the next run may name a due record again (a repeat, never a loss).
+    for (const claim of readable) {
+      try { fs.rmSync(claim, { force: true }); } catch (err) {
+        failed = true;
+        io.err(`send-word: the claimed file ${path.basename(claim)} could not be removed (${err.message}): its records went back already, so a due record can be named again\n`);
+      }
+    }
   }
   for (const rec of due) io.out(`send-word: no ack from ${rec.name} 10 min after the lane DM (lane ${rec.lane ?? '-'}): send the SendMessage copy now\n`);
   return failed ? 1 : due.length > 0 ? 4 : 0;
