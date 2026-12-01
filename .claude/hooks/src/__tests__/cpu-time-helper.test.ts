@@ -17,7 +17,7 @@ import { cpuMs, cpuTimed, cpuBest, cpuBestAsync, BEST_SAMPLES } from './helpers/
 
 // Card cpu-time-test-bound. Row 3 asserts a waiting process uses far less CPU than a busy one. It must hold under pre-pr load.
 // waitsFarLessThanBusy(waitMs, busyMs, wallMs): true when the waiting reading is accepted.
-const waitsFarLessThanBusy = (waitMs: number, _busyMs: number, wallMs: number): boolean => waitMs < wallMs / 2;
+const waitsFarLessThanBusy = (waitMs: number, busyMs: number, _wallMs: number): boolean => waitMs < busyMs / 2;
 
 describe('cpuMs', () => {
   it('1. adds user and system time and gives milliseconds (the usage is in microseconds)', () => {
@@ -38,7 +38,15 @@ describe('cpuMs', () => {
     await new Promise((r) => setTimeout(r, 120));
     const wall = Date.now() - w0;
     expect(wall).toBeGreaterThanOrEqual(100);
-    expect(cpuMs() - c0).toBeLessThan(wall / 2);
+    const waitCpu = cpuMs() - c0;
+    // Busy control in the same run: spin for the same wall time. Load inflates both readings, so the test compares them.
+    const b0 = cpuMs();
+    const end = Date.now() + wall;
+    let spin = 0;
+    while (Date.now() < end) spin++;
+    const busyCpu = cpuMs() - b0;
+    expect(spin).toBeGreaterThan(0);
+    expect(waitsFarLessThanBusy(waitCpu, busyCpu, wall), `wait ${waitCpu} ms, busy control ${busyCpu} ms`).toBe(true);
   });
   it('3b. a waiting reading of 63 ms (seen under pre-pr load, 12-01) is far less than a busy control of 400 ms', () => {
     // Under load every reading inflates, the busy one too. The rule compares the two, not a fixed number.
