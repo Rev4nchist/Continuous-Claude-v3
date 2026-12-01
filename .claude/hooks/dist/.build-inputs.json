@@ -32,7 +32,7 @@
     "lane-board-republish-reminder.ts": "598efa5485f929874d354ef0bb677f3c2dcdab0997c279366b2ecefde90efd96",
     "lane-board-stop-gate.ts": "50cf232359c90b5579ae6983fbc7607f59a13ac30ca890604818989222c792e7",
     "lane-context.ts": "fac44754696cd32ccd2ad18ab701923bb170782d724d2729d859dbd570ccf106",
-    "lib/daemon-client.ts": "a335bf23bab52d2a7e3fcb8b1b4636e3216d270d7be219c10b09475e6a4cba44",
+    "lib/daemon-client.ts": "8d99290f70017e422c3cb012fe77aa08f0d8bbe4b49426fdcdac700bb6ee2f06",
     "lib/hook-trace.ts": "952444338793fa5c1b17150c4ce11042f66d5d85daa2bd564d0d75cfc5be6813",
     "lib/run-command.ts": "e224fc5c77934ea845fbce88c7c42379901f155670ddf33a8c0038b81ce746be",
     "lib/skill-validation-prompt.ts": "418211d39d35d9955b4e6eaea3bacc1b209f7b28038427623c76ee8d1494f386",

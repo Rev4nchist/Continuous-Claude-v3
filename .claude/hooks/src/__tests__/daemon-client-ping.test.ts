@@ -31,7 +31,7 @@ const state = vi.hoisted(() => ({
   probeSpawn: null as null | 'error' | 'throw',
   // Simulates a loaded machine: node needs this many ms to start before the probe script runs.
   bootDelayMs: 0,
-  // Extra ms on the probe's kill timer, so a slow node start-up is not killed and reported 'unknown'. R5 sets 0 to show the real limit.
+  // Extra ms on the probe's kill timer (a margin for the other rows on a very loaded machine). R5 and R6 set 0 to test the hook's own slack.
   killBonusMs: 30000,
 }));
 
@@ -55,7 +55,7 @@ vi.mock('child_process', async (importOriginal) => {
       };
     }
     // The probe child of daemon-client. Two seams, both outside the hook source:
-    // bootDelayMs makes node start slowly (a loaded machine); killBonusMs adds to the probe's kill timer (timeoutMs + 750), which is too short for that start-up.
+    // bootDelayMs makes node start slowly (a loaded machine); killBonusMs adds to the probe's kill timer (timeoutMs + the hook's start-up slack). R5 and R6 set it to 0, so they test the hook's own slack.
     if (file === process.execPath && args?.[0] === '-e') {
       const slowArgs = state.bootDelayMs > 0
         ? ['-e', `const t0=Date.now();while(Date.now()-t0<${state.bootDelayMs});${args[1]}`, ...args.slice(2)]
@@ -195,8 +195,8 @@ describe('probeUnixSocket', () => {
     ({ stop } = await startChildServer(ep, 'silent'));
     const t0 = Date.now();
     expect(probeUnixSocket(ep, 400)).toBe('live');
-    // Budget: the probe returns before its kill timer (inner timeout 400 plus 750 ms slack plus the test's bonus), so the answer came from the probe script, not from a kill.
-    expect(Date.now() - t0).toBeLessThan(400 + 750 + state.killBonusMs);
+    // Budget: the probe returns before its kill timer (inner timeout 400 plus 4000 ms slack plus the test's bonus), so the answer came from the probe script, not from a kill.
+    expect(Date.now() - t0).toBeLessThan(400 + 4000 + state.killBonusMs);
   });
 
   it("returns 'unknown', not 'stale', when the probe child fails to run", () => {
@@ -217,7 +217,7 @@ describe('probeUnixSocket', () => {
   });
 });
 
-// Under a full parallel run node needs more than the probe's 750 ms kill slack to start. The ledger rows of 2026-11-30 (expected 'unknown' to be 'live' or 'stale') are that.
+// Under a full parallel run node needed more than the probe's old 750 ms kill slack to start. The ledger rows of 2026-11-30 (expected 'unknown' to be 'live' or 'stale') were that. The hook slack is now 4000 ms.
 // These rows make the slow start-up on purpose, so the states are proved without real load.
 const SLOW_BOOT_MS = 2000;
 // A start-up longer than any slack the probe may use: R6 proves the kill timer still ends a hung node.
