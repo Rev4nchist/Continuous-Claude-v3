@@ -114,6 +114,21 @@ describe('settings.json.template', () => {
     expect(lane.some((k) => k.startsWith('PostToolUse::'))).toBe(true);
   });
 
+  // Card compact-reload-trim (rows 2, 3, 4; measured in .claudedocs/compact-investigation/2026-12-01-reload-settings-levers.md).
+  // The template carries the skill listing policy. A live file is never synced from it (sync-to-active.sh NEVER_SYNC),
+  // so a drop here is silent: the next fresh machine lists every skill description again.
+  it('17: skill listing policy: 0.01 budget, 16 stubs name-only, file skills off, earlier offs kept', () => {
+    const t = JSON.parse(readFileSync(tplPath, 'utf8')) as { skillListingBudgetFraction?: number; skillOverrides?: Record<string, string> };
+    expect(t.skillListingBudgetFraction).toBe(0.01);
+    const o = t.skillOverrides ?? {};
+    const stubs = ['analyze', 'cleanup', 'deploy', 'design', 'dev-setup', 'document', 'estimate', 'explain', 'improve', 'index', 'load', 'migrate', 'persona', 'scan', 'spawn', 'troubleshoot'];
+    for (const s of stubs) expect(o[s], `${s} must be name-only`).toBe('name-only');
+    for (const f of ['docx', 'xlsx', 'pptx', 'pdf']) expect(o[`anthropic-skills:${f}`], `anthropic-skills:${f} must be off`).toBe('off');
+    for (const k of ['frontend-design', 'frontend-slides', 'fourth-presentation-suite', 'scroll-craft', 'notion-bridge', 'skill-forge']) {
+      expect(o[`anthropic-skills:${k}`], `anthropic-skills:${k} must stay off`).toBe('off');
+    }
+  });
+
   it('is valid JSON', () => {
     expect(() => JSON.parse(readFileSync(tplPath, 'utf8'))).not.toThrow();
   });
