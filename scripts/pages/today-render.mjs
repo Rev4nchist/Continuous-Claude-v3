@@ -48,7 +48,10 @@ footer{margin-top:28px;color:var(--muted);font-size:.8rem}
 
 function tiles(f) {
   if (!f.board) {
-    return [[f.lands.length, 'lands', f.day.date], ['not checked', 'wait on you', 'lane export failed'], ['not checked', 'new cards', 'lane export failed'], ['not checked', 'lanes held', 'lane export failed']]
+    // The open taps come from the notes file, not from the lane export, so they still count when the export failed.
+    const typed = (f.notes.open_taps || []).length;
+    const waitTile = typed ? [typed, 'wait on you', 'open taps only, lane export failed'] : ['not checked', 'wait on you', 'lane export failed'];
+    return [[f.lands.length, 'lands', f.day.date], waitTile, ['not checked', 'new cards', 'lane export failed'], ['not checked', 'lanes held', 'lane export failed']]
       .map(([n, label, sub]) => `<div class="tile"><b>${esc(n)}</b>${esc(label)}<br><span>${esc(sub)}</span></div>`).join('');
   }
   const waits = f.board.asks.count + ((f.notes.open_taps || []).length);
@@ -65,10 +68,15 @@ function tiles(f) {
 
 function waits(f, notes) {
   const recs = notes.asks || {};
-  const asks = f.board.asks.rows.map((r) => `<li><code>${esc(r.id)}</code> ${esc(r.title)} <span class="sub">${r.age_days} d${r.band ? `, ${esc(r.band)}` : ''}</span>${recs[r.id] ? `<br><span class="rec">Recommended: ${esc(recs[r.id])}</span>` : ''}</li>`);
   const taps = (notes.open_taps || []).map((t) => `<li>${esc(t.text)}${t.recommendation ? `<br><span class="rec">Recommended: ${esc(t.recommendation)}</span>` : ''}</li>`);
   const head = (label, n) => `<p class="group">${esc(label)} (${n})</p>`;
-  return `${head('Lane asks, oldest first', asks.length)}<ol>${asks.join('')}</ol>${head('Open taps the seat typed', taps.length)}<ol>${taps.join('') || '<li>The seat has typed none for this day.</li>'}</ol>`;
+  // The lane asks need the lane export; the open taps do not. Without the export only the lane-ask group reads not checked.
+  let lane = `<p class="group">Lane asks, oldest first: not checked</p><p>${NO_BOARD}</p>`;
+  if (f.board) {
+    const asks = f.board.asks.rows.map((r) => `<li><code>${esc(r.id)}</code> ${esc(r.title)} <span class="sub">${r.age_days} d${r.band ? `, ${esc(r.band)}` : ''}</span>${recs[r.id] ? `<br><span class="rec">Recommended: ${esc(recs[r.id])}</span>` : ''}</li>`);
+    lane = `${head('Lane asks, oldest first', asks.length)}<ol>${asks.join('')}</ol>`;
+  }
+  return `${lane}${head('Open taps the seat typed', taps.length)}<ol>${taps.join('') || '<li>The seat has typed none for this day.</li>'}</ol>`;
 }
 
 function landsTable(f) {
@@ -100,7 +108,7 @@ export function renderToday(facts, notes = {}) {
 <h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
 <p class="headline">${esc(notes.headline || (f.board ? `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.` : `${facts.lands.length} lands on ${facts.day.date}. Lane facts are not checked.`))}</p>
 <div class="tiles">${tiles(f)}</div>${stuckBox}
-<h2>Waits on you</h2>${f.board ? waits(f, notes) : `<p>${NO_BOARD}</p>`}
+<h2>Waits on you</h2>${waits(f, notes)}
 <h2>Lands</h2>${landsTable(f)}<p class="sub">PR taps today: ${facts.taps ? facts.taps.count : 'not checked'}. Pre-pr: ${facts.runs ? `${facts.runs.starts} starts, ${facts.runs.fail} FAIL of ${facts.runs.ends} ended` : 'not checked'}.</p>
 <h2>Sessions</h2>${f.board ? sessionsTable(f, notes) : `<p>${NO_BOARD}</p>`}
 ${notToday ? `<h2>Not today</h2><ul>${notToday}</ul>` : ''}
