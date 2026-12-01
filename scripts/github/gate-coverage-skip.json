@@ -242,6 +242,10 @@
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },
     {
+      "path": "scripts/reports/compact-metrics.test.mjs",
+      "reason": "run by hand with node --test; a read-only report script, no gate and no CI step (card compact-metrics-probe)"
+    },
+    {
       "path": "scripts/sync-claude-mapping.test.sh",
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },
