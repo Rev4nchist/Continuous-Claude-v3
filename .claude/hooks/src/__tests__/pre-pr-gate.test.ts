@@ -1645,6 +1645,15 @@ describe('B: the checkpoint gate (PR B)', () => {
     expect(act('gh pr ready 217', { config: WARN_OFF }).action).toBe('allow');
   });
 
+  // Seat read 2026-12-01 11:20 (ready-guard-followups): the CCv3 lock joins continued lines by the tool's shell before it reads the shapes, so a split call stays a ready.
+  // Change that breaks it: decideAs stops joining by the shell, or isReadyShape reads a different text than the joined command.
+  it('D5b: a gh pr ready split by a backslash continuation is still denied by the Bash lock, and the PowerShell lock reads the backtick join', () => {
+    for (const c of ['gh pr \\\nready 217', 'gh pr rea\\\ndy 217', 'gh \\\npr ready 217', 'gh -R Rev4nchist/Continuous-Claude-v3 pr \\\nready 217']) {
+      expect(denied(c, { config: ENFORCE }, 'Bash')?.pattern, JSON.stringify(c)).toBe('ready');
+    }
+    expect(denied('gh pr `\nready 217', { config: ENFORCE }, 'PowerShell')?.pattern).toBe('ready');
+  });
+
   it('D6: a config that is not valid JSON counts as no config: a CCv3-named command is denied, and so is one that names no repo in a CCv3 checkout; a foreign checkout stays warn', () => {
     for (const config of ['{not json', '']) {
       expect(denied(NAMED_NO_CONFIG[0], { config })?.pattern, JSON.stringify(config)).toBe('ready');

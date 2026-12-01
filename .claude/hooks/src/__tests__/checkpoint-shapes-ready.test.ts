@@ -10,7 +10,7 @@
  *   RF7 --undo keeps its excuse                                    -> the unified reader drops the UNDO test
  */
 import { describe, expect, it } from 'vitest';
-import { isReadyShape, readyCalls } from '../shared/checkpoint-shapes.js';
+import { isReadyShape, readyCalls, readyCallsAcrossShells } from '../shared/checkpoint-shapes.js';
 
 // Built at run time: a file that spells the identifier whole would trip the ready lock when an agent runs rg on it.
 const MUTATION = 'mark' + 'PullRequestReadyForReview';
@@ -93,16 +93,38 @@ describe('RF5 the quoted GraphQL mutation and the brace form still count', () =>
   });
 });
 
-describe('RF6 a backslash line continuation joins the call', () => {
+describe('RF6 a continuation joins the call for a reader that does not know the shell (decision-gate)', () => {
   it.each(['gh pr \\\nready 7', 'gh \\\npr ready 7', 'gh pr ready \\\n7', 'gh -R owner/name \\\npr ready 7', 'gh pr \\\r\nready 7'])('%j is a ready', (c) => {
-    expect(isReadyShape(c), c).toBe(true);
-    expect(readyCalls(c).open, c).toBe(1);
+    expect(readyCallsAcrossShells(c).open, c).toBe(1);
   });
   it('a PowerShell backtick continuation joins too', () => {
-    expect(isReadyShape('gh pr `\nready 7')).toBe(true);
+    expect(readyCallsAcrossShells('gh pr `\nready 7').open).toBe(1);
+  });
+  it('the shell-blind reading is stricter only: readyCalls keeps the text as given (the shapes CLI contract C3)', () => {
+    expect(readyCalls('gh pr \\\nready 7').open).toBe(0);
   });
   it('a continuation does not hide a second call', () => {
-    expect(readyCalls('gh pr ready 7; gh pr \\\nready 8')).toEqual({ total: 2, open: 2 });
+    expect(readyCallsAcrossShells('gh pr ready 7; gh pr \\\nready 8')).toEqual({ total: 2, open: 2 });
+  });
+});
+
+/**
+ * RF8 (CodeRabbit CLI run 1 on 8e69bacb, minor): READY_ANY nested two lazy word groups, and a word could be the word pr, so one gh paired with many later pr words:
+ * "gh pr " repeated 2000 times took 75 s. Change that breaks it: the first word group may match the word pr again.
+ */
+describe('RF8 one long line of gh and pr words is read in linear-ish time', () => {
+  it.each([['gh pr ', 2000], ['gh -R a/b ', 2000], ['gh pr list ', 2000], ['gh pr x ', 2000]])('%j repeated %i times reads in under 1.5 s and is no ready', (unit, n) => {
+    const line = unit.repeat(n);
+    const t0 = Date.now();
+    const calls = readyCalls(line);
+    expect(Date.now() - t0, 'ms').toBeLessThan(1500);
+    expect(calls).toEqual({ total: 0, open: 0 });
+  });
+  it('the same line with a ready at the end is still one ready', () => {
+    const line = 'gh pr x '.repeat(2000) + 'gh pr ready 7';
+    const t0 = Date.now();
+    expect(readyCalls(line).open).toBeGreaterThanOrEqual(1);
+    expect(Date.now() - t0, 'ms').toBeLessThan(1500);
   });
 });
 

@@ -696,9 +696,10 @@ var READY_GRAPHQL = /markPullRequestReadyForReview/i;
 var UNDO = /(?:^|\s)--undo(?=\s|$)/;
 var OTHER_GH_WORD = "list|ls|view|status|checks|diff|comment|edit|close|reopen|merge|create|new|checkout|co|review|lock|unlock|update-branch|develop|issue|search|api|run|repo|label|release|workflow|gist|auth|config|alias|browse|codespace|extension|cache|project|secret|variable|ruleset|org";
 var GH_WORD = String.raw`(?!(?:${OTHER_GH_WORD})(?:[ \t]|$))[^\s|;&]+`;
+var GH_WORD_BEFORE_PR = String.raw`(?!(?:${OTHER_GH_WORD}|pr)(?:[ \t]|$))[^\s|;&]+`;
 var GH_WORD_NOT_READY = String.raw`(?!(?:${OTHER_GH_WORD}|ready)(?:[ \t]|$))[^\s|;&]+`;
-var READY_ANY = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD}[ \t]+)*?ready\b`, "gi");
-var READY_BRACE_ALL = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD_NOT_READY}[ \t]+)*?\S*[{}]`, "gi");
+var READY_ANY = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD_BEFORE_PR}[ \t]+)*?pr[ \t]+(?:${GH_WORD}[ \t]+)*?ready\b`, "gi");
+var READY_BRACE_ALL = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD_BEFORE_PR}[ \t]+)*?pr[ \t]+(?:${GH_WORD_NOT_READY}[ \t]+)*?\S*[{}]`, "gi");
 var READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, "gi");
 var READ_COMMAND = /^\s*(?:rg|grep|egrep|fgrep|ag|ack|git\s+grep|select-string|sls|findstr|cat|type|get-content|gc)(?=\s)/i;
 var SENDS_REQUEST = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?api\b|\b(?:curl|wget|invoke-restmethod|invoke-webrequest|irm|iwr)\b/i;
@@ -715,9 +716,7 @@ function readyCallsIn(view) {
   return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
 }
 function readyCalls(raw) {
-  const text = normalizeGh(raw);
-  const views = [.../* @__PURE__ */ new Set([text, joinContinuations(text, "bash"), joinContinuations(text, "pwsh")])];
-  return views.map(readyCallsIn).reduce((best, c) => c.open > best.open || c.open === best.open && c.total > best.total ? c : best);
+  return readyCallsIn(normalizeGh(raw));
 }
 function isReadyShape(raw) {
   return readyCalls(raw).open > 0;

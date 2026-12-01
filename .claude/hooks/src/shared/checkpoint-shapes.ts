@@ -94,15 +94,20 @@ const UNDO = /(?:^|\s)--undo(?=\s|$)/;
  */
 const OTHER_GH_WORD = 'list|ls|view|status|checks|diff|comment|edit|close|reopen|merge|create|new|checkout|co|review|lock|unlock|update-branch|develop|issue|search|api|run|repo|label|release|workflow|gist|auth|config|alias|browse|codespace|extension|cache|project|secret|variable|ruleset|org';
 const GH_WORD = String.raw`(?!(?:${OTHER_GH_WORD})(?:[ \t]|$))[^\s|;&]+`;
+/**
+ * A word before the first pr. It is never the word pr, so one gh pairs with one pr and the scan is linear per gh (CodeRabbit CLI run 1, minor: two lazy
+ * groups that could both match pr took 75 s on "gh pr " repeated 2000 times). A gh whose first pr comes after a flag value named pr is not read: not a repo name.
+ */
+const GH_WORD_BEFORE_PR = String.raw`(?!(?:${OTHER_GH_WORD}|pr)(?:[ \t]|$))[^\s|;&]+`;
 /** The same, and not the word ready: a brace form after `ready` is a second word of the same call, not a second call. */
 const GH_WORD_NOT_READY = String.raw`(?!(?:${OTHER_GH_WORD}|ready)(?:[ \t]|$))[^\s|;&]+`;
 /**
  * A gh call, then the word pr, then the word ready, in one segment: flags and their values may stand between (gh -R x pr ready 7, gh --repo=x pr ready 7);
  * no separator and no line break is crossed. One reader for the CCv3 lock (pre-pr-gate) and the app-folder rule (decision-gate), through isReadyShape and readyCalls.
  */
-const READY_ANY = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD}[ \t]+)*?ready\b`, 'gi');
+const READY_ANY = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD_BEFORE_PR}[ \t]+)*?pr[ \t]+(?:${GH_WORD}[ \t]+)*?ready\b`, 'gi');
 /** Brace expansion in the subcommand word (`gh pr {ready,x}`, `gh -R x pr {ready,x}`) hides the subcommand: read it as a ready. */
-const READY_BRACE_ALL = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD}[ \t]+)*?pr[ \t]+(?:${GH_WORD_NOT_READY}[ \t]+)*?\S*[{}]`, 'gi');
+const READY_BRACE_ALL = new RegExp(String.raw`\bgh[ \t]+(?:${GH_WORD_BEFORE_PR}[ \t]+)*?pr[ \t]+(?:${GH_WORD_NOT_READY}[ \t]+)*?\S*[{}]`, 'gi');
 const READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, 'gi');
 /** A command that only reads: the bare mutation name after it is a search term, not a call (gap 2, rg over the hook source). */
 const READ_COMMAND = /^\s*(?:rg|grep|egrep|fgrep|ag|ack|git\s+grep|select-string|sls|findstr|cat|type|get-content|gc)(?=\s)/i;
@@ -131,10 +136,18 @@ function readyCallsIn(view: string): { total: number; open: number } {
  * The `gh pr ready` calls of a command: `total` all of them (quotes deleted, so spliced words count) and `open` the ones no `--undo` excuses
  * (doubt about the quote edges excuses none). decision-gate.ts denies a covered app folder's command with `total` over 1 and `open` over 0:
  * its tap names one PR, and the first number of the text may belong to an undone call.
- * The text is read as normalizeGh leaves it (gh.exe and a quoted "gh" are gh), and as each shell joins its continued lines (a backslash-newline in
- * bash, a backtick-newline in PowerShell) and as it stands. The reading with the most open calls decides (fail closed). Gap 1 and gap 3.
+ * The text is read as normalizeGh leaves it (gh.exe and a quoted "gh" are gh). It is read as given: the caller joins continued lines by the shell
+ * it knows (pre-pr-gate and the shapes CLI do; their contract is that the shell flag decides). Gap 1.
  */
 export function readyCalls(raw: string): { total: number; open: number } {
+  return readyCallsIn(normalizeGh(raw));
+}
+
+/**
+ * readyCalls for a caller that does not know the shell (decision-gate reads the raw payload text): the text as it stands and as each shell joins its
+ * continued lines (a backslash-newline in bash, a backtick-newline in PowerShell). The reading with the most open calls decides (fail closed). Gap 3.
+ */
+export function readyCallsAcrossShells(raw: string): { total: number; open: number } {
   const text = normalizeGh(raw);
   const views = [...new Set([text, joinContinuations(text, 'bash'), joinContinuations(text, 'pwsh')])];
   return views.map(readyCallsIn).reduce((best, c) => (c.open > best.open || (c.open === best.open && c.total > best.total) ? c : best));

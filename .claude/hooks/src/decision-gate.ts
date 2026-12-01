@@ -228,7 +228,7 @@ import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { isAbsolute, join, posix, resolve } from 'path';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
-import { CCV3_REPO, commandRepo, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCalls } from './shared/checkpoint-shapes.js';
+import { CCV3_REPO, commandRepo, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
@@ -2266,7 +2266,8 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
   // expansion, the GraphQL mutation, an unpaired quote); `--undo` in the same segment is excused there, so back-to-draft needs no tap.
   // No hand parser grows here: the PR number is the first number after the words, else null (denied: no-pr). The folder is each cd prefix, as a create.
   // Fix round 3 (finding 2): readyCalls also counts a gh call with flags before pr (gh -R x pr ready 7), which isReadyShape (shared with pre-pr-gate) does not read.
-  const calls = readyCalls(raw);
+  // Gap 3 (ready-guard-followups): the raw payload text is read as it stands and as each shell joins its continued lines (a backslash-newline can split the call).
+  const calls = readyCallsAcrossShells(raw);
   if (isReadyShape(raw) || calls.open > 0) {
     const view = views[0];
     const masked = maskQuoted(view, 'Bash');
