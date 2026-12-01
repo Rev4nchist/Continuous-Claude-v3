@@ -25,7 +25,7 @@ import {
   landLockLive,
   openBackgroundCount,
   pendingTapFor,
-  runLockLiveFor,
+  runLockStateFor,
   startWithoutEnd,
 } from './shared/precompact-signals.js';
 
@@ -169,21 +169,14 @@ function realDeps(home: string, env: NodeJS.ProcessEnv): DispatchDeps {
       const file = env.CCV3_LAND_LOCK || state('land.lock');
       try { return landLockLive(fs.statSync(file).mtimeMs, nowMs); } catch (e) { if (isMissing(e)) return false; throw e; }
     });
-    const runLock = await attempt(() => {
-      const dir = env.RUN_LOCK_DIR || state('run-locks');
-      let names: string[];
-      try { names = fs.readdirSync(dir); } catch (e) { if (isMissing(e)) return false; throw e; }
-      const records: unknown[] = [];
-      for (const n of names) {
-        if (!n.endsWith('.lock') || n === 'gate.lock') continue;
-        try { records.push(JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'))); } catch { /* a lock file mid-write or gone: skip it */ }
-      }
-      return runLockLiveFor(records, sid8, nowMs);
-    });
+    // An unparsable lock file is unreadable, never skipped (runLockStateFor).
+    const runLock: Signal = runLockStateFor(env.RUN_LOCK_DIR || state('run-locks'), sid8, nowMs);
     const start = await attempt(async () => {
       const run = await spawnLaneCli(laneCli)(['board', '--json'], { cwd, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sid }, timeoutMs: 4000 });
       if (run.code !== 0) throw new Error('lane board unavailable');
-      return startWithoutEnd(JSON.parse(run.stdout), sid);
+      const verdict = startWithoutEnd(JSON.parse(run.stdout), sid);
+      if (verdict === null) throw new Error('lane board has no lanes list'); // unreadable, never safe
+      return verdict;
     });
     const tap = await attempt(() => {
       const file = env.CCV3_DECISIONS_FILE || state('ccv3-mods', 'decisions.json');

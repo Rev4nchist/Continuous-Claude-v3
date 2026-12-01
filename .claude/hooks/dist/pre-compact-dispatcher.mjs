@@ -359,9 +359,9 @@ function bootTrace(env = process.env, _bootCall) {
 if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_TRACE_BOOT_V1__");
 
 // src/pre-compact-dispatcher.ts
-import * as fs8 from "fs";
+import * as fs9 from "fs";
 import * as os4 from "os";
-import * as path6 from "path";
+import * as path7 from "path";
 
 // src/pre-compact-extract.ts
 import * as fs2 from "fs";
@@ -1921,6 +1921,8 @@ if ((process.argv[1] || "").includes("pre-compact-breakpoint")) {
 }
 
 // src/shared/precompact-signals.ts
+import * as fs8 from "fs";
+import * as path6 from "path";
 var PENDING_TAP_MAX_AGE_MS = 2 * 60 * 60 * 1e3;
 var LAND_LOCK_MAX_AGE_MS = 30 * 60 * 1e3;
 var num = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
@@ -1940,12 +1942,37 @@ function contextTokensOf(text) {
   }
   return null;
 }
+function resultText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((p) => p && typeof p.text === "string" ? p.text : "").join("\n");
+}
 function openBackgroundCount(text) {
   const started = /* @__PURE__ */ new Set();
-  for (const m of text.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
-  for (const m of text.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
   const ended = /* @__PURE__ */ new Set();
-  for (const m of text.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) ended.add(m[1]);
+  for (const raw of text.split("\n")) {
+    if (!raw.includes("with ID:") && !raw.includes("agentId:") && !raw.includes("<task-id>")) continue;
+    let e;
+    try {
+      e = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (e?.type === "user" && Array.isArray(e.message?.content)) {
+      for (const part of e.message.content) {
+        if (part?.type !== "tool_result") continue;
+        const t = resultText(part.content);
+        for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
+        for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
+      }
+    }
+    let note = "";
+    if (e?.type === "queue-operation" && typeof e.content === "string") note = e.content;
+    else if (e?.type === "user" && typeof e.message?.content === "string") note = e.message.content;
+    if (note.includes("<task-notification>")) {
+      for (const m of note.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) ended.add(m[1]);
+    }
+  }
   let open = 0;
   for (const id of started) if (!ended.has(id)) open += 1;
   return open;
@@ -1955,7 +1982,7 @@ var END_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) END\b/i;
 var VOID_WORD = /\bVOID\b/;
 function startWithoutEnd(board, sessionId) {
   const lanes = board?.lanes;
-  if (!Array.isArray(lanes)) return false;
+  if (!Array.isArray(lanes)) return null;
   for (const l of lanes) {
     const lane = l;
     if (!lane || lane.owner_session_id !== sessionId || lane.state === "done") continue;
@@ -1985,6 +2012,24 @@ function runLockLiveFor(records, sid8, nowMs) {
     if (rec.expiresAt > nowMs && rec.session.includes(`#${sid8}`)) return true;
   }
   return false;
+}
+function runLockStateFor(dir, sid8, nowMs) {
+  let names;
+  try {
+    names = fs8.readdirSync(dir);
+  } catch (e) {
+    return e?.code === "ENOENT" ? "safe" : "unreadable";
+  }
+  const records = [];
+  for (const n of names) {
+    if (!n.endsWith(".lock") || n === "gate.lock") continue;
+    try {
+      records.push(JSON.parse(fs8.readFileSync(path6.join(dir, n), "utf8")));
+    } catch {
+      return "unreadable";
+    }
+  }
+  return runLockLiveFor(records, sid8, nowMs) ? "unsafe" : "safe";
 }
 function landLockLive(mtimeMs, nowMs) {
   return mtimeMs !== null && nowMs - mtimeMs < LAND_LOCK_MAX_AGE_MS;
@@ -2068,15 +2113,15 @@ var TAIL_BYTES2 = 8 * 1024 * 1024;
 function readTail(file) {
   if (!file) return null;
   try {
-    const fd = fs8.openSync(file, "r");
+    const fd = fs9.openSync(file, "r");
     try {
-      const size2 = fs8.fstatSync(fd).size;
+      const size2 = fs9.fstatSync(fd).size;
       const len = Math.min(size2, TAIL_BYTES2);
       const buf = Buffer.alloc(len);
-      fs8.readSync(fd, buf, 0, len, size2 - len);
+      fs9.readSync(fd, buf, 0, len, size2 - len);
       return buf.toString("utf-8");
     } finally {
-      fs8.closeSync(fd);
+      fs9.closeSync(fd);
     }
   } catch {
     return null;
@@ -2084,14 +2129,14 @@ function readTail(file) {
 }
 var isMissing = (e) => e?.code === "ENOENT";
 function realDeps(home, env) {
-  const laneCli = path6.join(home, ".claude", "scripts", "lane.mjs");
+  const laneCli = path7.join(home, ".claude", "scripts", "lane.mjs");
   const tails = /* @__PURE__ */ new Map();
   const tailOf = (file) => {
     if (!file) return null;
     if (!tails.has(file)) tails.set(file, readTail(file));
     return tails.get(file) ?? null;
   };
-  const state = (...p) => path6.join(home, ".claude", "state", ...p);
+  const state = (...p) => path7.join(home, ".claude", "state", ...p);
   const readSafety = async (input) => {
     const sid = String(input.session_id || "");
     const sid8 = sid.slice(0, 8);
@@ -2107,41 +2152,25 @@ function realDeps(home, env) {
     const landLock = await attempt(() => {
       const file = env.CCV3_LAND_LOCK || state("land.lock");
       try {
-        return landLockLive(fs8.statSync(file).mtimeMs, nowMs);
+        return landLockLive(fs9.statSync(file).mtimeMs, nowMs);
       } catch (e) {
         if (isMissing(e)) return false;
         throw e;
       }
     });
-    const runLock = await attempt(() => {
-      const dir = env.RUN_LOCK_DIR || state("run-locks");
-      let names;
-      try {
-        names = fs8.readdirSync(dir);
-      } catch (e) {
-        if (isMissing(e)) return false;
-        throw e;
-      }
-      const records = [];
-      for (const n of names) {
-        if (!n.endsWith(".lock") || n === "gate.lock") continue;
-        try {
-          records.push(JSON.parse(fs8.readFileSync(path6.join(dir, n), "utf8")));
-        } catch {
-        }
-      }
-      return runLockLiveFor(records, sid8, nowMs);
-    });
+    const runLock = runLockStateFor(env.RUN_LOCK_DIR || state("run-locks"), sid8, nowMs);
     const start = await attempt(async () => {
       const run = await spawnLaneCli(laneCli)(["board", "--json"], { cwd, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sid }, timeoutMs: 4e3 });
       if (run.code !== 0) throw new Error("lane board unavailable");
-      return startWithoutEnd(JSON.parse(run.stdout), sid);
+      const verdict = startWithoutEnd(JSON.parse(run.stdout), sid);
+      if (verdict === null) throw new Error("lane board has no lanes list");
+      return verdict;
     });
     const tap = await attempt(() => {
       const file = env.CCV3_DECISIONS_FILE || state("ccv3-mods", "decisions.json");
       let text;
       try {
-        text = fs8.readFileSync(file, "utf8");
+        text = fs9.readFileSync(file, "utf8");
       } catch (e) {
         if (isMissing(e)) return false;
         throw e;
@@ -2180,19 +2209,19 @@ function realDeps(home, env) {
         runner: spawnLaneCli(laneCli),
         now: () => /* @__PURE__ */ new Date(),
         laneCli,
-        stateFile: path6.join(home, ".claude", "state", "pre-compact-lane-note.json")
+        stateFile: path7.join(home, ".claude", "state", "pre-compact-lane-note.json")
       })).systemMessage)
     ]);
     return msgs.filter(Boolean);
   };
   const logRow = (row) => {
     const file = state("precompact-guard", "blocks.jsonl");
-    fs8.mkdirSync(path6.dirname(file), { recursive: true });
+    fs9.mkdirSync(path7.dirname(file), { recursive: true });
     try {
-      if (fs8.statSync(file).size > 1024 * 1024) fs8.renameSync(file, `${file}.1`);
+      if (fs9.statSync(file).size > 1024 * 1024) fs9.renameSync(file, `${file}.1`);
     } catch {
     }
-    fs8.appendFileSync(file, `${JSON.stringify(row)}
+    fs9.appendFileSync(file, `${JSON.stringify(row)}
 `);
   };
   return {

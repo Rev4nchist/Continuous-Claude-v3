@@ -4,6 +4,10 @@
  * Design: .claudedocs/compact-investigation/2026-12-01-precompact-dispatcher-design.md, section 5.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
+// (node: fs and path: the only I/O here is runLockStateFor)
+
 const PENDING_TAP_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 const LAND_LOCK_MAX_AGE_MS = 30 * 60 * 1000;
 
@@ -29,16 +33,43 @@ export function contextTokensOf(text: string): number | null {
   return null;
 }
 
+/** The text of a tool_result part: a string, or a list of text parts. */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((p) => (p && typeof (p as { text?: unknown }).text === 'string' ? (p as { text: string }).text : '')).join('\n');
+}
+
 /**
- * Background work still open: a shell (`with ID: <id>`) or an agent (`agentId: <id>`) that started and has no notification with
- * its <task-id> and a status of completed, failed, killed or stopped.
+ * Background work still open. Reads the transcript line by line and trusts only two places, so a line that QUOTES a start
+ * (assistant text, user prose, a pasted log) never counts (CLI review of pre-pr ac3c7ff, finding 3):
+ *   - a START is in a tool_result part of a user line: a shell says `with ID: <id>`, an agent says `agentId: <id>`;
+ *   - an END is a harness notification: a queue-operation line, or a user line whose content is a string that holds
+ *     `<task-notification>`, with `<task-id>` and a status of completed, failed, killed or stopped.
+ * A corrupt or partial line is skipped.
  */
 export function openBackgroundCount(text: string): number {
   const started = new Set<string>();
-  for (const m of text.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
-  for (const m of text.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
   const ended = new Set<string>();
-  for (const m of text.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) ended.add(m[1]);
+  for (const raw of text.split('\n')) {
+    if (!raw.includes('with ID:') && !raw.includes('agentId:') && !raw.includes('<task-id>')) continue;
+    let e: { type?: string; content?: unknown; message?: { content?: unknown } };
+    try { e = JSON.parse(raw); } catch { continue; }
+    if (e?.type === 'user' && Array.isArray(e.message?.content)) {
+      for (const part of e.message.content as Array<{ type?: string; content?: unknown }>) {
+        if (part?.type !== 'tool_result') continue;
+        const t = resultText(part.content);
+        for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
+        for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
+      }
+    }
+    let note = '';
+    if (e?.type === 'queue-operation' && typeof e.content === 'string') note = e.content;
+    else if (e?.type === 'user' && typeof e.message?.content === 'string') note = e.message.content;
+    if (note.includes('<task-notification>')) {
+      for (const m of note.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) ended.add(m[1]);
+    }
+  }
   let open = 0;
   for (const id of started) if (!ended.has(id)) open += 1;
   return open;
@@ -50,11 +81,12 @@ const VOID_WORD = /\bVOID\b/;
 
 /**
  * True when a lane this session holds has a current note with a START word and no END or VOID. A new note replaces the old one,
- * so the END note clears it. Bad board JSON gives false: the caller marks a failed read as unreadable.
+ * so the END note clears it. A board with no lanes list gives null (unreadable), never false: it must not read as safe
+ * (CLI review of pre-pr ac3c7ff, finding 4).
  */
-export function startWithoutEnd(board: unknown, sessionId: string): boolean {
+export function startWithoutEnd(board: unknown, sessionId: string): boolean | null {
   const lanes = (board as { lanes?: unknown } | null)?.lanes;
-  if (!Array.isArray(lanes)) return false;
+  if (!Array.isArray(lanes)) return null;
   for (const l of lanes) {
     const lane = l as { owner_session_id?: unknown; state?: unknown; note?: unknown } | null;
     if (!lane || lane.owner_session_id !== sessionId || lane.state === 'done') continue;
@@ -89,6 +121,22 @@ export function runLockLiveFor(records: unknown[], sid8: string, nowMs: number):
     if (rec.expiresAt > nowMs && rec.session.includes(`#${sid8}`)) return true;
   }
   return false;
+}
+
+/**
+ * The run-locks folder, read from disk: 'unsafe' when a live lock of this session is there, 'safe' when none is or the folder is missing,
+ * 'unreadable' when the folder cannot be read or a lock file cannot be parsed. A file that does not end in .lock, and gate.lock,
+ * are not locks. A lock file that cannot be parsed is NOT skipped: signals fail closed (CLI review of pre-pr ac3c7ff, finding 2).
+ */
+export function runLockStateFor(dir: string, sid8: string, nowMs: number): 'safe' | 'unsafe' | 'unreadable' {
+  let names: string[];
+  try { names = fs.readdirSync(dir); } catch (e) { return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'safe' : 'unreadable'; }
+  const records: unknown[] = [];
+  for (const n of names) {
+    if (!n.endsWith('.lock') || n === 'gate.lock') continue;
+    try { records.push(JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'))); } catch { return 'unreadable'; }
+  }
+  return runLockLiveFor(records, sid8, nowMs) ? 'unsafe' : 'safe';
 }
 
 /** The land lock file: live when it exists and is younger than 30 minutes. */
