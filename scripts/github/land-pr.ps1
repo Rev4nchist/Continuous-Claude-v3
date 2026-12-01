@@ -10,7 +10,8 @@
   1. Ready check: scripts/github/review-status.mjs must report READY for the PR's CURRENT head
      (Greptile reviewed that exact commit, confidence >= 4, 0 unresolved threads, checks green,
      mergeable clean).
-     -IgnoreReview skips this; say why in the PR when you use it. It skips the review wait only: a red CI check on the head
+     -IgnoreReview skips this; say why in the PR when you use it. It needs -WaiverReason '<why>' (one line, trimmed): with no
+     reason it refuses before any merge call. The reason is the "waiver" field of the land ledger. It skips the review wait only: a red CI check on the head
      (a check run that ended failure, timed_out, startup_failure or action_required, or a commit status failure or error;
      not the Greptile or CodeRabbit review results) still refuses, and so does a failed or cut-off read of the checks. Nothing is merged.
   1b. Pre-merge re-check (Gate C, scripts/github/land-recheck.mjs): right before the merge, re-read the
@@ -91,6 +92,7 @@ param(
   [ValidateSet('merge', 'squash', 'rebase')][string]$Method = 'merge',
   [string]$Remote = 'fork',
   [switch]$IgnoreReview,
+  [string]$WaiverReason = '',
   [switch]$CleanupOnly,
   [switch]$NoSync,
   [switch]$TestFailUnlink,      # TEST-ONLY: every worktree unlink fails, so a test reaches the "link not removed" branch
@@ -226,6 +228,7 @@ try {
   # The folder comes from the FULL path of the lock value, so a bare file name gives the current folder, not an empty parent.
   $ledgerPath = if ($env:CCV3_LAND_LEDGER) { $env:CCV3_LAND_LEDGER } elseif ($env:CCV3_LAND_LOCK) { Join-Path ([System.IO.Path]::GetDirectoryName($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:CCV3_LAND_LOCK))) 'land-outcomes.jsonl' } else { Join-Path $HOME '.claude\state\land-outcomes.jsonl' }
 } catch { $ledgerPath = $null }
+$waiverClean = if ($IgnoreReview) { (([string]$WaiverReason) -replace '\s+', ' ').Trim() } else { '' }   # the waiver reason, one line; '' without -IgnoreReview
 $script:readyJson = $null   # the ready-check JSON, kept for the ledger; it stays $null under -IgnoreReview (no ready check ran)
 $mergeCallFailed = $false   # set to $true where the merge call's exit code is tested; the ledger's mergeCall
 $mergeCallAt = $null   # the UTC time just before the merge call; the ledger ties a failed call's merged_at to this run with it
@@ -376,16 +379,17 @@ function Get-LandMergeCall($PullAgain, [string]$HeadSha, $CallAt) {
 
 # The ledger record of this land: the keys of schema 1 in their fixed order, from values the run already holds plus the engine-record
 # folder. "Not read" is $null, never [] and never 0: under -IgnoreReview no ready check ran, so reviewers and crRounds are unknown.
-# band is $null in this version (readers compute the risk band); waiver is $null until a later lane fills it. Never throws: it returns
+# band is $null in this version (readers compute the risk band); waiver is the -WaiverReason text of an -IgnoreReview land, else $null;
+# openMajors (last key) is { count, runId } or $null (see the end of the function). Never throws: it returns
 # $null when the record cannot be built. Arrays are assigned in plain statements, so a list of one stays a JSON array.
-function Get-LandOutcome($PullRecord, $MergeAnswer, $PullAgain, $Ready, [int]$Number, [string]$RepoName, [string]$MergeMethod, [bool]$Ignored, [bool]$MergeCallFailed, $MergeCallAt) {
+function Get-LandOutcome($PullRecord, $MergeAnswer, $PullAgain, $Ready, [int]$Number, [string]$RepoName, [string]$MergeMethod, [bool]$Ignored, [bool]$MergeCallFailed, $MergeCallAt, [string]$Waiver = '') {
   try {
     $headSha = "$($PullRecord.head.sha)"
     $call = if ($MergeCallFailed) { Get-LandMergeCall -PullAgain $PullAgain -HeadSha $headSha -CallAt $MergeCallAt } else { 'ok' }
     # ts has the form of JavaScript's toISOString (three fraction digits), so node readers compare it as text.
     $rec = [ordered]@{ schema = 1; ts = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture); pr = $Number; repo = $RepoName
       headSha = $headSha; mergeSha = $null; mergeCall = $call; method = $MergeMethod
-      band = $null; labels = $null; reviewers = $null; engineRecord = $null; crRounds = $null; ignoreReview = $Ignored; waiver = $null }
+      band = $null; labels = $null; reviewers = $null; engineRecord = $null; crRounds = $null; ignoreReview = $Ignored; waiver = $null; openMajors = $null }
     $hex40 = '^[0-9a-f]{40}\z'
     # "ok": the sha of the call's answer. The answer holds gh's stderr lines too (2>&1); only its text lines can be the JSON.
     # "failed-but-merged": the second read's merge_commit_sha. "merged-elsewhere": no sha, the merge is not this run's.
@@ -408,6 +412,19 @@ function Get-LandOutcome($PullRecord, $MergeAnswer, $PullAgain, $Ready, [int]$Nu
     if ($rec.engineRecord) { if ($null -eq $list) { $list = [System.Collections.Generic.List[string]]::new() }; $list.Add('engine') }
     if ($null -ne $list) { $rec.reviewers = [string[]]$list.ToArray() }
     if (-not $Ignored -and ($rounds -is [int] -or $rounds -is [long] -or $rounds -is [double])) { $rec.crRounds = $rounds }
+    # waiver: the reason of -IgnoreReview, already one trimmed line; $null when no waiver was made.
+    if ($Waiver) { $rec.waiver = $Waiver }
+    # openMajors (card re-gate-ready-b, E2): the open Major count of the engine record that the ready check read (localReview of
+    # review-status.mjs, card re-gate-ready-a). Only state "ok" with a whole count of 0 or more is written; anything else, and every land
+    # under -IgnoreReview (no ready check ran), is "not read" ($null), never 0. It only records: report-only, no refusal.
+    $lr = if (-not $Ignored -and $null -ne $Ready) { $Ready.localReview } else { $null }
+    if ($null -ne $lr -and "$($lr.state)" -ceq 'ok') {
+      $cnt = $lr.majorsOpen
+      if (($cnt -is [int] -or $cnt -is [long]) -and $cnt -ge 0) {
+        $rid = if ($lr.runId -is [string] -and $lr.runId) { [string]$lr.runId } else { $null }
+        $rec.openMajors = [ordered]@{ count = [long]$cnt; runId = $rid }
+      }
+    }
     return $rec
   } catch { return $null }
 }
@@ -567,7 +584,10 @@ if (-not $pull.merged -and -not $CleanupOnly) {
     if ($noneCode) { Fail "none-pick check: could not determine; read the output above, then re-run. Nothing was merged (exit $noneCode)." }
     [void](Add-NoneLine $noneOut)
   } else {
-    Write-Host "  -IgnoreReview: skipping the READY check and the pre-merge re-check"
+    # Waiver (card re-gate-ready-b): -IgnoreReview is a waiver of the review, so it needs a reason. Nothing is merged without one.
+    # The reason is one line: every run of white space (tab, line break) is one space. It goes to the ledger "waiver" field.
+    if (-not $waiverClean) { Fail "-IgnoreReview needs -WaiverReason '<why the review is waived>'. Nothing was merged. Say why in the PR too, then re-run." }
+    Write-Host "  -IgnoreReview: skipping the READY check and the pre-merge re-check (waiver: $waiverClean)"
     # -IgnoreReview skips the review wait only. A red CI check on the head still blocks, and so does a required CI job that is missing,
     # not finished or not success: branch protection is not available here (REST 403, private repo, free plan), so this script is the
     # only gate. Fails closed on a read error, a cut-off page or an unreadable job list.
@@ -624,7 +644,7 @@ if (-not $pull.merged -and -not $CleanupOnly) {
   # put back after it, so every later line reads what it read before. A failure only warns and never changes the land.
   $ledgerExit = $LASTEXITCODE
   try {
-    $null = Add-LandOutcome -Path $ledgerPath -Record (Get-LandOutcome -PullRecord $pull -MergeAnswer $res -PullAgain $again -Ready $script:readyJson -Number $Pr -RepoName $Repo -MergeMethod $Method -Ignored $IgnoreReview.IsPresent -MergeCallFailed ([bool]$mergeCallFailed) -MergeCallAt $mergeCallAt)
+    $null = Add-LandOutcome -Path $ledgerPath -Record (Get-LandOutcome -PullRecord $pull -MergeAnswer $res -PullAgain $again -Ready $script:readyJson -Number $Pr -RepoName $Repo -MergeMethod $Method -Ignored $IgnoreReview.IsPresent -MergeCallFailed ([bool]$mergeCallFailed) -MergeCallAt $mergeCallAt -Waiver $waiverClean)
   } catch { Write-Host "  WARNING: land ledger not written ($($_.Exception.GetBaseException().Message -replace '[\r\n]+', ' '))" -ForegroundColor Yellow }
   $global:LASTEXITCODE = $ledgerExit
 } elseif ($pull.merged) {

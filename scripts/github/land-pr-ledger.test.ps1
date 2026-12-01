@@ -383,7 +383,7 @@ try {
   $c = New-Case 'l7b' -Branch 'plain-branch'
   $rec = Join-Path $c.Records "plain-branch\$sha"; New-Item -ItemType Directory -Force -Path $rec | Out-Null
   foreach ($n in 'N-run.json', 'm-run.json') { Set-WriteTime $rec $n ([datetime]::new(2026, 1, 5, 0, 0, 0, [DateTimeKind]::Utc)) }
-  $line = Get-OneLine 'L7b' $c (Invoke-Land $c @('-IgnoreReview')) $c.Ledger
+  $line = Get-OneLine 'L7b' $c (Invoke-Land $c @('-IgnoreReview', '-WaiverReason', $waiverText)) $c.Ledger
   Check 'L7b a tie on write time picks the greater name (ordinal)' ($line.Contains("`"engineRecord`":`"plain-branch/$sha/m-run.json`""))
   Check 'L7b -IgnoreReview with a record: reviewers is [engine], crRounds null' (Test-Has $line @('"reviewers":["engine"]', '"crRounds":null'))
   # L7c: a branch with ".." gives null (branchSlug refuses it), even when a folder of that name holds a record; the land goes on.
