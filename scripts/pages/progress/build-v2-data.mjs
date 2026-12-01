@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays } from './v2-rules.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Output goes to a per-run folder: --out <dir> (required), so the bytes scanned are the bytes that upload.
@@ -162,7 +163,7 @@ const lanes = raw.map((l) => {
     k: kOf.get(l.id), lane: clean(l.id, 60), title: clean(l.title, 140), project: l.project, band: l.band ?? '', state: dstate(l),
     rank: l.priority ?? '', created_day: l.created_day, age_d: T - dayNo(l.created_day),
     first_claim_day: chiDay(l.first_claim_at), never_claimed: !l.first_claim_at, last_work_day: chiDay(l.last_work_at),
-    idle_d: l.held && l.last_work_at ? r1((NOW - Date.parse(l.last_work_at)) / 864e5) : '',
+    idle_d: idleDays(l, NOW).shown, idle_raw: idleDays(l, NOW).raw,
     lease_live: !!(l.held && l.lease_expires_at && Date.parse(l.lease_expires_at) > NOW),
     holder: l.held ? clean(l.holder ?? '', 60) : '', goal: l.held ? clean(l.goal ?? '', 120) : '',
     ask_day: ask, ask_age_d: ask ? T - dayNo(ask) : '', has_done_when: !!l.has_done_when, terminal: !!l.terminal,
@@ -191,8 +192,8 @@ const remote = (() => { try { return run('git', ['remote', 'get-url', 'fork']).t
 const owner = (/github\.com[:/]([^/]+)\//.exec(remote) ?? [])[1] ?? '';
 const commitDays = run('git', ['log', 'main', `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI']).split(/\r?\n/).filter(Boolean).map(chiDay);
 const mergeLines = run('git', ['log', 'main', '--first-parent', '--merges', `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI%x09%s']).split(/\r?\n/).filter(Boolean);
-const prRe = new RegExp(`^Merge pull request #\\d+ from ${owner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`);
-const prDays = owner ? mergeLines.map((x) => x.split('\t')).filter(([, s]) => prRe.test(s)).map(([t]) => chiDay(t)) : [];
+// An unreadable fork owner counts every pull request merge of main, not zero (v2-rules.mjs).
+const prDays = prDaysOf(mergeLines, owner, chiDay);
 const tally = (days) => { const m = new Map(); for (const d of days) m.set(d, (m.get(d) ?? 0) + 1); return m; };
 const cDay = tally(commitDays), pDay = tally(prDays), closedDay = tally(doneL.map((l) => l.done_day)), createdDay = tally(lanes.map((l) => l.created_day));
 // "by" is a role word: session, or owner (the board owner's own placements in Now or Next).
@@ -274,7 +275,7 @@ for (const [d, n] of tally(asks.map((l) => l.ask_day))) put(`ask.${d}`, n, n * 2
 // Alerts: the only pink-red marks.
 const bs = program.counts.byState;
 const goIdle = program.go === true && (bs.active ?? 0) + (bs.review ?? 0) === 0 && (program.cap?.used ?? 0) === 0;
-const idleHeld = openL.filter((l) => l.state === 'held' && l.lease_live && Number(l.idle_d) > LIMITS.idle_alert_days);
+const idleHeld = openL.filter((l) => l.state === 'held' && l.lease_live && l.idle_raw > LIMITS.idle_alert_days);
 const oldAsks = asks.filter((l) => l.ask_age_d > LIMITS.ask_alert_days);
 const unbandedOld = openL.filter((l) => !l.band && l.never_claimed && l.age_d > LIMITS.unbanded_days);
 put('alert.go_idle', goIdle ? 1 : 0); put('alert.idle', idleHeld.length, idleHeld[0]?.k ?? '');
@@ -341,11 +342,11 @@ for (const p of projects) for (const f of String(p.terminal_lanes ?? '').split('
   finishRows.push({ goal: p.key, kind: 'finish', k: ln ? kOf.get(f) : `x${keyOf(finishRows.length)}`, lane: clean(f, 60), state: ln ? dstate(ln) : 'not on board', note: rep ? 'replaced in the map' : '', wave: '', deps_done: '', deps_total: '', deps_blocked: '', deps_inwork: '' });
 }
 for (const g of gateList) {
-  const deps = [...g.deps].map((d) => laneById.get(d)).filter(Boolean);
+  const dp = gateDeps(g.deps, laneById, dstate);
   const ln = laneById.get(g.id);
-  finishRows.push({ goal: projects.find((p) => String(p.terminal_lanes).includes(g.finish))?.key ?? '', kind: 'gate', k: kOf.get(g.id) ?? '', lane: clean(g.id, 60),
-    state: ln ? dstate(ln) : '', note: clean(g.label, 60), wave: g.wave, deps_done: deps.filter((d) => d.state === 'done').length, deps_total: deps.length,
-    deps_blocked: deps.filter((d) => d.state === 'blocked').length, deps_inwork: deps.filter((d) => ['held', 'active'].includes(dstate(d))).length });
+  finishRows.push({ goal: goalOfFinish(projects, g.finish), kind: 'gate', k: kOf.get(g.id) ?? '', lane: clean(g.id, 60),
+    state: ln ? dstate(ln) : '', note: clean(g.label, 60), wave: g.wave, deps_done: dp.done, deps_total: dp.total,
+    deps_blocked: dp.blocked, deps_inwork: dp.inwork });
 }
 
 // Lanes created and closed per day of the lane era and per goal (the page builds burn-up, weekly bars and lens counts from it).
@@ -360,8 +361,7 @@ for (let n = dayNo(HSTART); n <= T; n++) {
 
 // Lanes closed per week and goal, 5 weeks back from the export day; goal "_all" holds the week total.
 const weekly = [];
-for (let w = 4; w >= 0; w--) {
-  const to = T - w * 7, from = Math.max(to - 6, dayNo(HSTART));
+for (const { to, from } of weekWindows(T, dayNo(HSTART), 5)) {
   const inWk = (l) => l.done_day && dayNo(l.done_day) >= from && dayNo(l.done_day) <= to;
   for (const p of projects) weekly.push({ key: `${dayOf(to)}~${p.key}`, week_end: dayOf(to), week_start: dayOf(from), goal: p.key, closed: doneL.filter((l) => l.project === p.key && inWk(l)).length });
   weekly.push({ key: `${dayOf(to)}~_all`, week_end: dayOf(to), week_start: dayOf(from), goal: '_all', closed: doneL.filter(inWk).length });
