@@ -62,6 +62,20 @@ export function holdSpan(line, col) {
 }
 
 /**
+ * One line with every hit held back. `cols` are the 1-based columns of the scan hits on that line.
+ * Returns { line, n }, n = the places held back.
+ */
+export function holdLine(line, cols) {
+  let out = line; let n = 0;
+  for (const col of [...cols].sort((a, b) => b - a)) {
+    const next = holdSpan(out, col);
+    if (next === null) continue;
+    out = next; n += 1;
+  }
+  return { line: out, n };
+}
+
+/**
  * A bare number that equals a listed id (a PR number of the holdout set, say) cannot print. The scan names each place (line, column, rule).
  * A place in the page body becomes "held back"; a place in the style block is a code error and stays, so the final scan stops the run.
  * Up to 3 passes, because a replaced run moves the columns of the same line. Returns how many places were held back.
@@ -74,13 +88,14 @@ export function holdBack(file, root) {
     try { hits = JSON.parse(r.stdout).files[0].hits; } catch { return total; }
     const lines = fs.readFileSync(file, 'utf8').split('\n');
     const styleEnd = lines.findIndex((l) => l.includes('</style>'));
-    const todo = hits.filter((h) => h.line - 1 > styleEnd).sort((a, b) => b.line - a.line || b.col - a.col);
+    const todo = hits.filter((h) => h.line - 1 > styleEnd);
     if (!todo.length) return total;
-    for (const h of todo) {
-      const next = holdSpan(lines[h.line - 1], h.col);
-      if (next === null) continue;
-      lines[h.line - 1] = next;
-      total += 1;
+    const byLine = new Map();
+    for (const h of todo) byLine.set(h.line, [...(byLine.get(h.line) ?? []), h.col]);
+    for (const [ln, cols] of byLine) {
+      const r2 = holdLine(lines[ln - 1], cols);
+      lines[ln - 1] = r2.line;
+      total += r2.n;
     }
     fs.writeFileSync(file, lines.join('\n'));
   }
