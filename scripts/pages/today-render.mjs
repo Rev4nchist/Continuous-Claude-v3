@@ -1,0 +1,97 @@
+/**
+ * today-render -- the Today page as one HTML string, from facts.json and today-notes.json. Pure: no file, no clock, no network.
+ * Every time on the page comes from the facts (the clock of the collector). The notes carry text only; the build rejects a typed time in them.
+ * Phone first: stale banner, one headline, four tiles, a Stuck line only when true, the Waits on you list, lands, sessions, Not today.
+ */
+import { chicago } from './collect-facts.mjs';
+
+export const PAGE_TITLE = 'Today';
+const STALE_HOURS = 18;
+
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const hhmm = (iso) => { const c = chicago(Date.parse(iso)); return `${String(c.hour).padStart(2, '0')}:${String(c.minute).padStart(2, '0')}`; };
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+const STUCK_TEXT = {
+  'asks-over-limit': (n) => `${plural(n, 'ask is', 'asks are')} older than 21 days`,
+  'blocked-no-ask': (n) => `${plural(n, 'blocked lane has', 'blocked lanes have')} no ask to you`,
+  'lapsed-lease': (n) => `${plural(n, 'lane has', 'lanes have')} a lapsed lease`,
+  'idle-live-lease': (n) => `${plural(n, 'lane is', 'lanes are')} idle with a live lease`,
+  'fail-rate': (n) => `pre-pr FAIL rate is ${n} percent`,
+};
+
+const CSS = `
+:root{--bg:#fff;--ink:#1c2a1f;--muted:#5b675e;--line:#dfe5df;--surface:#f4f7f4;--moss:#2d6a3a;--warn:#a4401a;--warn-bg:#fbeee8}
+@media(prefers-color-scheme:dark){:root{--bg:#10150f;--ink:#e8efe8;--muted:#9aa89c;--line:#2a352b;--surface:#182018;--moss:#7fc28b;--warn:#f0a07c;--warn-bg:#2d1d16}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+.wrap{max-width:960px;margin:0 auto;padding:16px}
+h1{font-size:1.4rem;margin:0 0 4px}h2{font-size:1.05rem;margin:24px 0 8px}
+.sub{color:var(--muted);font-size:.85rem}
+.banner{background:var(--warn-bg);color:var(--warn);border:1px solid var(--warn);border-radius:8px;padding:8px 12px;margin:0 0 12px}
+.headline{font-size:1.1rem;margin:8px 0 12px}
+.tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+@media(min-width:640px){.tiles{grid-template-columns:repeat(4,1fr)}}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.tile b{display:block;font-size:1.6rem;line-height:1.1}.tile span{color:var(--muted);font-size:.82rem}
+.stuck{background:var(--warn-bg);color:var(--warn);border-left:4px solid var(--warn);padding:8px 12px;margin:12px 0;border-radius:4px}
+ol,ul{padding-left:20px;margin:6px 0}li{margin:4px 0}
+.group{margin:8px 0 2px;font-weight:600}.rec{color:var(--moss)}
+table{border-collapse:collapse;width:99.9%;font-size:.88rem}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600}.scroll{overflow-x:auto}
+code{font:.8rem ui-monospace,monospace}
+footer{margin-top:28px;color:var(--muted);font-size:.8rem}
+`;
+
+function tiles(f) {
+  const waits = f.board.asks.count + ((f.notes.open_taps || []).length);
+  const oldest = f.board.asks.count ? `oldest ${f.board.asks.oldest_days} d` : 'none waiting';
+  const running = f.board.sessions.length;
+  return [
+    [f.lands.length, 'lands', f.day.date],
+    [waits, 'wait on you', oldest],
+    [f.board.new_cards ?? 'not checked', 'new cards', f.day.date],
+    [running, 'lanes held', 'now'],
+  ].map(([n, label, sub]) => `<div class="tile"><b>${esc(n)}</b>${esc(label)}<br><span>${esc(sub)}</span></div>`).join('');
+}
+
+function waits(f, notes) {
+  const recs = notes.asks || {};
+  const asks = f.board.asks.rows.map((r) => `<li><code>${esc(r.id)}</code> ${esc(r.title)} <span class="sub">${r.age_days} d${r.band ? `, ${esc(r.band)}` : ''}</span>${recs[r.id] ? `<br><span class="rec">Recommended: ${esc(recs[r.id])}</span>` : ''}</li>`);
+  const taps = (notes.open_taps || []).map((t) => `<li>${esc(t.text)}${t.recommendation ? `<br><span class="rec">Recommended: ${esc(t.recommendation)}</span>` : ''}</li>`);
+  const head = (label, n) => `<p class="group">${esc(label)} (${n})</p>`;
+  return `${head('Lane asks, oldest first', asks.length)}<ol>${asks.join('')}</ol>${head('Open taps the seat typed', taps.length)}<ol>${taps.join('') || '<li>none typed</li>'}</ol>`;
+}
+
+function landsTable(f) {
+  if (!f.lands.length) return '<p>No lands on this day.</p>';
+  const rows = f.lands.map((l) => `<tr><td>${hhmm(l.merged_at)}</td><td>${l.pr ?? ''}</td><td>${esc(l.lanes.join(', '))}</td><td>${esc(l.ci)}</td><td><code>${esc(l.sha)}</code></td></tr>`);
+  return `<div class="scroll"><table><thead><tr><th>Merged (Chicago)</th><th>PR</th><th>Card</th><th>Main CI</th><th>Commit</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+
+function sessionsTable(f, notes) {
+  const by = notes.sessions || {};
+  const rows = f.board.sessions.map((s) => `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${esc((by[s.lane] || {}).goal || s.title)}</td><td>${s.last_work_at ? hhmm(s.last_work_at) : 'not checked'}</td><td>${esc((by[s.lane] || {}).next || '')}</td></tr>`);
+  return `<div class="scroll"><table><thead><tr><th>Session</th><th>Lane</th><th>Goal</th><th>Last event</th><th>Next</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+
+/** The page. `facts` is facts.json; `notes` is today-notes.json (or {}). */
+export function renderToday(facts, notes = {}) {
+  const f = { ...facts, notes };
+  const stuck = (facts.stuck || []).map((s) => (STUCK_TEXT[s.kind] || (() => s.kind))(s.n));
+  const stuckBox = stuck.length ? `<div class="stuck"><b>Stuck:</b> ${esc(stuck.join('; '))}.${notes.stuck_cause ? ` ${esc(notes.stuck_cause)}` : ''}</div>` : '';
+  const notToday = (notes.not_today || []).slice(0, 5).map((t) => `<li>${esc(t)}</li>`).join('');
+  const bad = (facts.sources || []).filter((s) => !s.ok).map((s) => s.name);
+  const src = (facts.sources || []).map((s) => `${s.name} ${s.ok ? 'ok' : 'not checked'}`).join(', ');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${PAGE_TITLE}</title><style>${CSS}</style></head><body><div class="wrap">
+<div class="banner" id="stale" hidden>This page is older than ${STALE_HOURS} hours. Run /pages-update.</div>
+<h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
+<p class="headline">${esc(notes.headline || `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.`)}</p>
+<div class="tiles">${tiles(f)}</div>${stuckBox}
+<h2>Waits on you</h2>${waits(f, notes)}
+<h2>Lands</h2>${landsTable(f)}<p class="sub">PR taps today: ${facts.taps ? facts.taps.count : 'not checked'}. Pre-pr: ${facts.runs ? `${facts.runs.starts} starts, ${facts.runs.fail} FAIL of ${facts.runs.ends} ended` : 'not checked'}.</p>
+<h2>Sessions</h2>${sessionsTable(f, notes)}
+${notToday ? `<h2>Not today</h2><ul>${notToday}</ul>` : ''}
+<footer>Read at ${esc(facts.asof.chicago)} Chicago from the clock. Sources: ${esc(src)}.${bad.length ? ` Not checked: ${esc(bad.join(', '))}.` : ''}</footer>
+</div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};if(Date.now()-a>${STALE_HOURS * 3600000})document.getElementById('stale').hidden=false;</script></body></html>`;
+}

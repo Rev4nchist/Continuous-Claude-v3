@@ -22,6 +22,9 @@ const TZ = 'America/Chicago';
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const CUTOFF_HOUR = 6;
+const ASK_LIMIT_DAYS = 21;
+const IDLE_HOURS = 4;
+const FAIL_PCT_LIMIT = 30;
 
 const fmt = new Intl.DateTimeFormat('en-CA', {
   timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -75,13 +78,40 @@ export function boardFacts(rows, nowMs) {
   const open = rows.filter((r) => r.state !== 'done');
   const asks = open.filter((r) => r.dave_ask_at);
   const oldest = asks.reduce((m, r) => Math.min(m, Date.parse(r.dave_ask_at)), Infinity);
+  const age = (r) => Math.floor((nowMs - Date.parse(r.dave_ask_at)) / DAY);
+  const held = rows.filter((r) => r.held && r.state !== 'done');
+  const when = (v) => (v ? Date.parse(v) : NaN);
   return {
     lanes: rows.length,
     open: open.length,
     done: rows.length - open.length,
-    asks: { count: asks.length, oldest_days: asks.length ? Math.floor((nowMs - oldest) / DAY) : 0 },
+    asks: {
+      count: asks.length,
+      oldest_days: asks.length ? Math.floor((nowMs - oldest) / DAY) : 0,
+      over_limit: asks.filter((r) => age(r) > ASK_LIMIT_DAYS).length,
+      rows: asks.map((r) => ({ id: r.id, title: r.title, band: r.band || null, age_days: age(r) })).sort((a, b) => b.age_days - a.age_days),
+    },
     blocked_no_ask: open.filter((r) => r.state === 'blocked' && !r.dave_ask_at).length,
+    sessions: held.map((r) => ({
+      lane: r.id, holder: r.holder_label || null, title: r.title, band: r.band || null,
+      last_work_at: r.last_work_at || null, lease_expires_at: r.lease_expires_at || null,
+      idle_hours: Number.isFinite(when(r.last_work_at)) ? Math.floor((nowMs - when(r.last_work_at)) / HOUR) : null,
+      lapsed: Number.isFinite(when(r.lease_expires_at)) ? when(r.lease_expires_at) < nowMs : false,
+    })),
   };
+}
+
+/** The Stuck line triggers that the facts can prove. GO-with-no-lane needs the program status, a later source: it is not checked here. */
+export function stuckFrom(board, runs) {
+  const out = [];
+  if (board.asks.over_limit) out.push({ kind: 'asks-over-limit', n: board.asks.over_limit });
+  if (board.blocked_no_ask) out.push({ kind: 'blocked-no-ask', n: board.blocked_no_ask });
+  const lapsed = board.sessions.filter((s) => s.lapsed).length;
+  if (lapsed) out.push({ kind: 'lapsed-lease', n: lapsed });
+  const idle = board.sessions.filter((s) => !s.lapsed && s.idle_hours !== null && s.idle_hours >= IDLE_HOURS).length;
+  if (idle) out.push({ kind: 'idle-live-lease', n: idle });
+  if (runs && runs.fail_pct !== null && runs.fail_pct > FAIL_PCT_LIMIT) out.push({ kind: 'fail-rate', n: runs.fail_pct });
+  return out;
 }
 
 const sh = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', timeout: 60_000, windowsHide: true, maxBuffer: 16 << 20 });
@@ -164,9 +194,11 @@ export function collect(argv, env = process.env) {
   try { board = exp && JSON.parse(exp); } catch { /* ok:false below */ }
   if (board && Array.isArray(board.rows)) {
     facts.board = boardFacts(board.rows, nowMs);
+    facts.board.new_cards = board.rows.filter((r) => r.created_day === day).length;
     note('lane-export', true, board.exportedAt || null);
   } else note('lane-export', false, null);
 
+  if (facts.board) facts.stuck = stuckFrom(facts.board, facts.runs);
   facts.sources = sources;
   const need = ['clock', 'git', 'lane-export'].filter((n) => !sources.find((s) => s.name === n && s.ok));
   return { code: need.length ? 2 : 0, facts, err: need.length ? `collect-facts: source failed: ${need.join(', ')}` : '' };

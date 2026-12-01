@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+/**
+ * build-pages -- builds the page files of /pages-update into one per-run folder, scrubs them and scans them.
+ * Phase 1 builds the Today page. Finish Line and the Lane Progress data are later cards.
+ *
+ * Usage: node scripts/pages/build-pages.mjs --facts <facts.json> --out <run folder> [--notes <today-notes.json>] [--pages today] [--root <repo root of the id list>]
+ * Steps: read facts and notes, reject a typed time in a notes field, scrub every string with the listed-id mask, render, write into the run folder,
+ *        then run scan-listed on every written file (gate 0, strict 0). One hit exits 1 and the run folder keeps the files for a look.
+ * The bytes that publish are the bytes in the run folder: the scan reads them and the publish reads them.
+ * Exit: 0 ok | 1 a stop (typed time, scan hit, missing input) | 2 usage.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { readIdList, maskListed } from '../coordination/board-mask.mjs';
+import { renderToday } from './today-render.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.join(HERE, '..', '..');
+const SCAN = path.join(REPO, 'scripts', 'coordination', 'scan-listed.mjs');
+const TYPED_TIME = /\b([01]?\d|2[0-3]):[0-5]\d\b/;
+const PAGES = { today: { file: 'today.html', render: renderToday } };
+
+/** Notes text must hold no clock time: every time on a page comes from the facts. Returns the dotted paths that hold one. */
+export function typedTimes(value, trail = 'notes') {
+  if (typeof value === 'string') return TYPED_TIME.test(value) ? [trail] : [];
+  if (Array.isArray(value)) return value.flatMap((v, i) => typedTimes(v, `${trail}[${i}]`));
+  if (value && typeof value === 'object') return Object.entries(value).flatMap(([k, v]) => typedTimes(v, `${trail}.${k}`));
+  return [];
+}
+
+/** A copy of the value with every string run through the listed-id mask. Returns { value, masked }. Keys stay as they are. */
+export function scrubDeep(value, ids) {
+  let masked = 0;
+  const walk = (v) => {
+    if (typeof v === 'string') { const r = maskListed(v, ids); masked += r.masked; return r.text; }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    return v;
+  };
+  return { value: walk(value), masked };
+}
+
+const HELD = 'held back';
+
+/**
+ * A bare number that equals a listed id (a PR number of the holdout set, say) cannot print. The scan names each place (line, column, rule).
+ * A place in the page body becomes "held back"; a place in the style block is a code error and stays, so the final scan stops the run.
+ * Up to 3 passes, because a replaced run moves the columns of the same line. Returns how many places were held back.
+ */
+export function holdBack(file, root) {
+  let total = 0;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const r = spawnSync(process.execPath, [SCAN, '--root', root, '--json', file], { encoding: 'utf8' });
+    let hits = [];
+    try { hits = JSON.parse(r.stdout).files[0].hits; } catch { return total; }
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    const styleEnd = lines.findIndex((l) => l.includes('</style>'));
+    const todo = hits.filter((h) => h.line - 1 > styleEnd).sort((a, b) => b.line - a.line || b.col - a.col);
+    if (!todo.length) return total;
+    for (const h of todo) {
+      const line = lines[h.line - 1];
+      const m = /^\d+/.exec(line.slice(h.col - 1));
+      if (!m) continue;
+      lines[h.line - 1] = line.slice(0, h.col - 1) + HELD + line.slice(h.col - 1 + m[0].length);
+      total += 1;
+    }
+    fs.writeFileSync(file, lines.join('\n'));
+  }
+  return total;
+}
+
+/** The primary checkout holds the git-ignored id list files; a worktree has none. */
+function primaryRoot() {
+  const r = spawnSync('git', ['-C', REPO, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+  return r.status === 0 ? path.resolve(r.stdout.trim(), '..') : REPO;
+}
+
+const arg = (argv, name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
+const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+export function build(argv) {
+  const factsFile = arg(argv, '--facts');
+  const outDir = arg(argv, '--out');
+  if (!factsFile || !outDir) return { code: 2, err: 'build-pages: --facts and --out are required' };
+  const pages = (arg(argv, '--pages') || 'today').split(',');
+  const unknown = pages.filter((p) => !PAGES[p]);
+  if (unknown.length) return { code: 2, err: `build-pages: unknown page: ${unknown.join(', ')} (phase 1 builds: ${Object.keys(PAGES).join(', ')})` };
+  let facts; let notes = {};
+  try { facts = readJson(factsFile); } catch { return { code: 1, err: 'build-pages: facts file is missing or not JSON' }; }
+  const notesFile = arg(argv, '--notes');
+  if (notesFile) { try { notes = readJson(notesFile); } catch { return { code: 1, err: 'build-pages: notes file is missing or not JSON' }; } }
+  const typed = typedTimes(notes);
+  if (typed.length) return { code: 1, err: `build-pages: a clock time is typed in the notes (${typed.join(', ')}); the page takes times from the facts` };
+  const root = path.resolve(arg(argv, '--root') || primaryRoot());
+  let ids;
+  try { ids = readIdList(root); } catch { return { code: 1, err: 'build-pages: the listed-id list could not be read; nothing built' }; }
+  const sf = scrubDeep(facts, ids);
+  const sn = scrubDeep(notes, ids);
+  fs.mkdirSync(outDir, { recursive: true });
+  const files = [];
+  for (const p of pages) {
+    const html = PAGES[p].render(sf.value, sn.value);
+    const target = path.join(outDir, PAGES[p].file);
+    fs.writeFileSync(target, html);
+    files.push({ page: p, file: target, bytes: Buffer.byteLength(html), sha256: sha(Buffer.from(html)) });
+  }
+  let held = 0;
+  for (const f of files) held += holdBack(f.file, root);
+  for (const f of files) { const buf = fs.readFileSync(f.file); f.bytes = buf.length; f.sha256 = sha(buf); }
+  const scan = spawnSync(process.execPath, [SCAN, '--root', root, ...files.map((x) => x.file)], { encoding: 'utf8' });
+  const manifest = { built_from: path.basename(factsFile), masked: sf.masked + sn.masked, held_back: held, files, scan: { exit: scan.status, text: (scan.stdout || '').trim().split('\n').pop() } };
+  fs.writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  if (scan.status !== 0) return { code: 1, manifest, err: `build-pages: scan-listed stopped the run (${manifest.scan.text}); no page may publish` };
+  return { code: 0, manifest };
+}
+
+export function main(argv) {
+  const r = build(argv);
+  if (r.err) console.error(r.err);
+  if (r.manifest) {
+    for (const f of r.manifest.files) console.log(`${f.page}: ${f.bytes} bytes sha256 ${f.sha256.slice(0, 12)}`);
+    console.log(`masked ${r.manifest.masked}; ${r.manifest.scan.text}`);
+  }
+  return r.code;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));

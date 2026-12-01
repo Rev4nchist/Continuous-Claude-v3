@@ -32,7 +32,9 @@ test('boardFacts counts asks on open lanes only and the blocked lanes with no as
     { state: 'ready', dave_ask_at: null },
   ];
   const b = boardFacts(rows, now);
-  assert.deepEqual(b.asks, { count: 1, oldest_days: 10 });
+  assert.equal(b.asks.count, 1);
+  assert.equal(b.asks.oldest_days, 10);
+  assert.deepEqual(b.asks.rows.map((r) => [r.id, r.age_days]), [[undefined, 10]]);
   assert.equal(b.blocked_no_ask, 1);
   assert.equal(b.open, 3);
 });
@@ -51,4 +53,19 @@ test('a missing lane export stops the run with exit 2', () => {
   const r = collect(['--no-gh', '--lane-dash', 'Z:/no/such/dir', '--state', 'Z:/no/such/state']);
   assert.equal(r.code, 2);
   assert.match(r.err, /lane-export/);
+});
+
+test('stuckFrom flags each provable trigger and stays empty when nothing is wrong', async () => {
+  const { stuckFrom } = await import('./collect-facts.mjs');
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const rows = [
+    { id: 'a', state: 'blocked', dave_ask_at: '2026-10-20T00:00:00Z', held: false },
+    { id: 'b', state: 'blocked', dave_ask_at: null, held: false },
+    { id: 'c', state: 'active', held: true, last_work_at: '2026-12-01T01:00:00Z', lease_expires_at: '2026-12-01T20:00:00Z' },
+    { id: 'd', state: 'active', held: true, last_work_at: '2026-12-01T11:00:00Z', lease_expires_at: '2026-12-01T03:00:00Z' },
+  ];
+  const kinds = stuckFrom(boardFacts(rows, now), { fail_pct: 33 }).map((s) => s.kind).sort();
+  assert.deepEqual(kinds, ['asks-over-limit', 'blocked-no-ask', 'fail-rate', 'idle-live-lease', 'lapsed-lease']);
+  const calm = [{ id: 'e', state: 'active', held: true, last_work_at: '2026-12-01T11:30:00Z', lease_expires_at: '2026-12-01T20:00:00Z' }];
+  assert.deepEqual(stuckFrom(boardFacts(calm, now), { fail_pct: 10 }), []);
 });
