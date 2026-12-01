@@ -24,7 +24,7 @@ Typing the command with a mode is Dave's yes for the pages that mode names. No n
 - The decision log holds PR taps only. The label is "PR taps today". Join a land to its card by the decision-log `lane` field, never by branch name.
 - The Waits on you list has three groups: lane asks (`dave_ask_at`), open taps the seat types in `today-notes.json`, and Finish Line asks. Each group shows its count.
 - The Stuck line shows only when true: GO with no lane in work, a blocked lane with no ask, an ask over the limit, an idle lane with a live lease, a lapsed lease, or a FAIL rate over 30 percent.
-- Pin each artifact id and its expected title. A "not found" read or a title mismatch stops the run. A not-found read can mean the claude.ai account changed.
+- Pinned artifacts (expected live title): Today `Kce9uoo2xouCuPoTFtM5hW` ("Builder Day Plan" until the first Today publish, then "Today"); Lane Progress data `KfZaHmiWeLjGdX9x1Niggi` ("CCv3 Lane Progress"); Finish Line `EdBj6CPaGXx4PrvhBP2Nkj` ("CCv3 Finish Line"). A "not found" read or a title mismatch stops the run. A not-found read can mean the claude.ai account changed.
 - Read the live page before each publish (rule live-copy-before-use). A live as-of time newer than your base stops the run.
 - Read the publish count from the hook budget files. Keep no second ledger. Stop when the accepted count reaches the DAY_CAP of 150. After a 429, stop and do not retry.
 - Build into a per-run folder. Scan that folder. Publish those bytes only.

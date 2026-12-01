@@ -10,6 +10,8 @@ const STALE_HOURS = 18;
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const hhmm = (iso) => { const c = chicago(Date.parse(iso)); return `${String(c.hour).padStart(2, '0')}:${String(c.minute).padStart(2, '0')}`; };
+/** A time with its date when it falls outside the page day, so an old event never reads as today. */
+const stamp = (iso, day) => { const c = chicago(Date.parse(iso)); return c.date === day ? hhmm(iso) : `${c.date.slice(5)} ${hhmm(iso)}`; };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 const STUCK_TEXT = {
@@ -59,18 +61,18 @@ function waits(f, notes) {
   const asks = f.board.asks.rows.map((r) => `<li><code>${esc(r.id)}</code> ${esc(r.title)} <span class="sub">${r.age_days} d${r.band ? `, ${esc(r.band)}` : ''}</span>${recs[r.id] ? `<br><span class="rec">Recommended: ${esc(recs[r.id])}</span>` : ''}</li>`);
   const taps = (notes.open_taps || []).map((t) => `<li>${esc(t.text)}${t.recommendation ? `<br><span class="rec">Recommended: ${esc(t.recommendation)}</span>` : ''}</li>`);
   const head = (label, n) => `<p class="group">${esc(label)} (${n})</p>`;
-  return `${head('Lane asks, oldest first', asks.length)}<ol>${asks.join('')}</ol>${head('Open taps the seat typed', taps.length)}<ol>${taps.join('') || '<li>none typed</li>'}</ol>`;
+  return `${head('Lane asks, oldest first', asks.length)}<ol>${asks.join('')}</ol>${head('Open taps the seat typed', taps.length)}<ol>${taps.join('') || '<li>The seat has typed none for this day.</li>'}</ol>`;
 }
 
 function landsTable(f) {
   if (!f.lands.length) return '<p>No lands on this day.</p>';
-  const rows = f.lands.map((l) => `<tr><td>${hhmm(l.merged_at)}</td><td>${l.pr ?? ''}</td><td>${esc(l.lanes.join(', '))}</td><td>${esc(l.ci)}</td><td><code>${esc(l.sha)}</code></td></tr>`);
+  const rows = f.lands.map((l) => `<tr><td>${stamp(l.merged_at, f.day.date)}</td><td>${l.pr ?? ''}</td><td>${esc(l.lanes.join(', '))}</td><td>${esc(l.ci)}</td><td><code>${esc(l.sha)}</code></td></tr>`);
   return `<div class="scroll"><table><thead><tr><th>Merged (Chicago)</th><th>PR</th><th>Card</th><th>Main CI</th><th>Commit</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
 
 function sessionsTable(f, notes) {
   const by = notes.sessions || {};
-  const rows = f.board.sessions.map((s) => `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${esc((by[s.lane] || {}).goal || s.title)}</td><td>${s.last_work_at ? hhmm(s.last_work_at) : 'not checked'}</td><td>${esc((by[s.lane] || {}).next || '')}</td></tr>`);
+  const rows = f.board.sessions.map((s) => `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${esc((by[s.lane] || {}).goal || s.title)}</td><td>${s.last_work_at ? stamp(s.last_work_at, f.day.date) : 'not checked'}</td><td>${esc((by[s.lane] || {}).next || '')}</td></tr>`);
   return `<div class="scroll"><table><thead><tr><th>Session</th><th>Lane</th><th>Goal</th><th>Last event</th><th>Next</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
 
@@ -81,9 +83,12 @@ export function renderToday(facts, notes = {}) {
   const stuckBox = stuck.length ? `<div class="stuck"><b>Stuck:</b> ${esc(stuck.join('; '))}.${notes.stuck_cause ? ` ${esc(notes.stuck_cause)}` : ''}</div>` : '';
   const notToday = (notes.not_today || []).slice(0, 5).map((t) => `<li>${esc(t)}</li>`).join('');
   const bad = (facts.sources || []).filter((s) => !s.ok).map((s) => s.name);
-  const src = (facts.sources || []).map((s) => `${s.name} ${s.ok ? 'ok' : 'not checked'}`).join(', ');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${PAGE_TITLE}</title><style>${CSS}</style></head><body><div class="wrap">
+  // The lane export ticks every 30 minutes, so its own read time prints: one clock stamp would hide an old export.
+  const src = (facts.sources || []).map((s) => `${s.name} ${s.ok ? `ok${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`).join(', ');
+  // A fragment: the host wraps the page in its own document skeleton (doctype, head, body), so the page holds none of those tags.
+  return `<title>${PAGE_TITLE}</title>
+<style>${CSS}</style>
+<div class="wrap">
 <div class="banner" id="stale" hidden>This page is older than ${STALE_HOURS} hours. Run /pages-update.</div>
 <h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
 <p class="headline">${esc(notes.headline || `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.`)}</p>
@@ -93,5 +98,5 @@ export function renderToday(facts, notes = {}) {
 <h2>Sessions</h2>${sessionsTable(f, notes)}
 ${notToday ? `<h2>Not today</h2><ul>${notToday}</ul>` : ''}
 <footer>Read at ${esc(facts.asof.chicago)} Chicago from the clock. Sources: ${esc(src)}.${bad.length ? ` Not checked: ${esc(bad.join(', '))}.` : ''}</footer>
-</div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};if(Date.now()-a>${STALE_HOURS * 3600000})document.getElementById('stale').hidden=false;</script></body></html>`;
+</div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};if(Date.now()-a>${STALE_HOURS * 3600000})document.getElementById('stale').hidden=false;</script>`;
 }

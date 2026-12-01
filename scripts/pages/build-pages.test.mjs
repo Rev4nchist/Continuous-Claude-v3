@@ -43,3 +43,30 @@ test('a run with a typed time in the notes stops before any file is written', ()
     assert.equal(fs.existsSync(path.join(dir, 'out')), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('an event outside the page day prints with its date, an event on the page day prints the time only', () => {
+  const facts = {
+    asof: { iso: '2026-12-01T18:00:00Z', chicago: '2026-12-01 12:00', tz: 'America/Chicago' },
+    day: { date: '2026-12-01', why: 'today' }, lands: [], taps: { count: 0 }, runs: null, sources: [], stuck: [],
+    board: {
+      asks: { count: 0, oldest_days: 0, rows: [] }, new_cards: 0,
+      sessions: [
+        { lane: 'old-lane', holder: 'h', title: 't', last_work_at: '2026-11-11T01:27:00Z' },
+        { lane: 'new-lane', holder: 'h', title: 't', last_work_at: '2026-12-01T15:05:00Z' },
+      ],
+    },
+  };
+  const html = renderToday(facts, {});
+  assert.ok(html.includes('<td>11-10 19:27</td>'));
+  assert.ok(html.includes('<td>09:05</td>'));
+});
+
+test('the footer prints the lane export time apart from the clock time', () => {
+  const facts = {
+    asof: { iso: '2026-12-01T18:00:00Z', chicago: '2026-12-01 12:00', tz: 'America/Chicago' },
+    day: { date: '2026-12-01', why: 'today' }, lands: [], taps: { count: 0 }, runs: null, stuck: [],
+    sources: [{ name: 'clock', ok: true, read_at: '2026-12-01T18:00:00Z' }, { name: 'lane-export', ok: true, read_at: '2026-12-01T16:00:00Z' }],
+    board: { asks: { count: 0, oldest_days: 0, rows: [] }, new_cards: 0, sessions: [] },
+  };
+  assert.ok(renderToday(facts, {}).includes('lane-export ok (exported 10:00)'));
+});
