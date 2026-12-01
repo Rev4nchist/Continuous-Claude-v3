@@ -368,7 +368,7 @@ Skip this when the free-slot queue holds the PR.
 After a CodeRabbit "Review rate limited" or "Review limit reached" notice, do not post
 a plain request. When the next slot is over 15 minutes away, follow "Paid PR reviews (Dave, 2026-10-30)".
 Otherwise wait. If the request also produces no review, report to Dave. With his merge
-yes, post the reason on the PR, then run `land-pr.ps1 -Pr <N> -IgnoreReview` (PR #111 precedent).
+yes, post the reason on the PR, then run `land-pr.ps1 -Pr <N> -IgnoreReview -WaiverReason "<why>"` (PR #111 precedent).
 
 Review waiver: after Dave's explicit yes to waive the bot review, post a PR comment that starts with
 `Review waived by Dave`, then the reason. Post it only after that yes. `pr_watch` then stops queueing the
@@ -595,7 +595,7 @@ Exemptions:
 - A `docs` PR. It still writes `Proof type: docs`. The review router's comment must name this head
   with class `docs`, and every `risk:*` label must be `risk:docs`. No RED or GREEN is needed.
 - A repo other than CCv3. `review-status.mjs` runs the check only for it.
-- `land-pr.ps1 -IgnoreReview` skips this check with the rest. Post the reason on the PR.
+- `land-pr.ps1 -IgnoreReview` skips this check with the rest. It needs `-WaiverReason "<why>"`: without a reason it refuses before any merge call. The reason goes to the `waiver` field of the land ledger. Post the reason on the PR too.
 
 ### Last step before done
 
@@ -661,7 +661,7 @@ Exit 1 is a refusal. Exit 2 is a read error or a bad payload. `land-pr.ps1` trea
 `land-pr.ps1` takes the READY time from the local clock minus a 120-second margin, before the READY check reads the PR, and prints the margin.
 A review that landed in the 120 seconds before the READY check counts as new, so a local clock that runs ahead of GitHub cannot hide it.
 A clock skew can still refuse a PR by seconds. The check fails closed.
-`-IgnoreReview` still bypasses the READY check and the re-check. It prints a skip line. Post the reason on the PR.
+`-IgnoreReview` still bypasses the READY check and the re-check. It needs `-WaiverReason "<why>"` and prints a skip line with the reason. Post the reason on the PR.
 
 ### Gate D, the none-pick check (self-approved `review:none`, Dave 2026-11-03)
 
@@ -681,7 +681,7 @@ After Gate C, `land-pr.ps1` runs `node scripts/github/land-none-check.mjs <pr> -
 - Exit 1 is a refusal. Exit 2 means it could not decide. `land-pr.ps1` treats both as a refusal and prints "Nothing was merged".
 - A pass prints one provenance line, for example `Dave chose none at 2026-11-03 21:42 CST via dialog, head 507f9d3 (band HIGH, store <file>)`. The line goes into the `LANDED` summary.
 - With `-IgnoreReview` the check still runs with `--warn`. It prints the line or a `WARNING`, and the merge goes on. The line is in the `LANDED` summary.
-  A HIGH or CRITICAL `review:none` PR with no record lands under `-IgnoreReview` with that loud warning. There is no second flag.
+  A HIGH or CRITICAL `review:none` PR with no record lands under `-IgnoreReview` with that loud warning. `-IgnoreReview` needs `-WaiverReason`; there is no other flag.
 
 The merge is Dave's "land" yes. The provenance line makes that yes informed: a missing or odd line is the signal.
 Probe: `node scripts/github/land-none-probe.mjs` (fixtures only, no GitHub write). Tests: `node --test scripts/github/land-none-check.test.mjs scripts/github/pr-checkpoint-no-review.test.mjs`.
@@ -707,7 +707,7 @@ A repo without `.greptile/config.json` may still use CodeRabbit (`coderabbitai[b
   `CodeRabbit` commit status alone is not a review.
 - "Review rate limited" or "Review limit reached" is not a review. Do not post `@coderabbitai review`
   after that notice; it is refused. Request the paid review only under "Paid PR reviews (Dave,
-  2026-10-30)". Otherwise report to Dave; with his merge yes, land with `-IgnoreReview`.
+  2026-10-30)". Otherwise report to Dave; with his merge yes, land with `-IgnoreReview -WaiverReason "<why>"`.
 - Steps 1-8 of "When the review lands" apply, without the `@greptileai` tag.
 
 ## Loop prompt (fallback, for a repo without pr_watch)

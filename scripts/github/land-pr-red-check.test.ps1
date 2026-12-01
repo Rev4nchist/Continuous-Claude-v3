@@ -151,7 +151,7 @@ function Invoke-Land($case) {
   New-Item -ItemType Directory -Force -Path $ownGithub | Out-Null
   Copy-Item -LiteralPath $script -Destination (Join-Path $ownGithub 'land-pr.ps1') -Force
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'review-status.mjs') -Destination (Join-Path $ownGithub 'review-status.mjs') -Force   # the land step reads the job names from the file beside it
-  $out = & pwsh -NoProfile -File (Join-Path $ownGithub 'land-pr.ps1') -Pr 7 -NoSync -IgnoreReview -RepoPath $case.Repo 2>&1
+  $out = & pwsh -NoProfile -File (Join-Path $ownGithub 'land-pr.ps1') -Pr 7 -NoSync -IgnoreReview -WaiverReason 'test waiver' -RepoPath $case.Repo 2>&1
   [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out | Out-String) }
 }
 
