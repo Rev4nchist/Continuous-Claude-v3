@@ -265,15 +265,18 @@ test('AAR6: ready with no --pr, a bad --pr or a flag it does not take is exit 2 
   assert.equal(run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '3', '--facts', factsFile(w, DRAFT_FACTS)]).code, 0, 'the same command with a good --pr is accepted');
 });
 
-// CodeRabbit finding on PR 843 (app-ask.mjs:95): until the decision gate reads a ready tap (repo-from-folder part B) the offer is an audit record. The question
-// must not tell Dave that the tap gates the action or that a push needs a new tap. Change that breaks it: put the gate claim back into the option text.
-test('AAR7: the ready option text says the offer is an audit record that nothing reads yet, and claims no gate and no new-tap rule', () => {
+// Re-pinned by repo-from-folder part B (seat ruling 1, 2026-11-30). Before part B (CodeRabbit finding on PR 843) the text said the offer was an audit record that
+// authorizes nothing. The decision gate now reads the tap, so the text must say so: one time, this PR in this repo, the head only as the audit record.
+// Change that breaks it: put "authorizes nothing" or "Nothing reads it" back into the option text while the gate reads the tap.
+test('AAR7: the ready option text says the decision gate allows the ready command once, keeps the head as an audit record, and no longer says it authorizes nothing', () => {
   const w = world();
   const dir = repo(w, 'app', { remotes: { origin: ACME } });
   assert.equal(run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS)]).code, 0);
   const text = offers(w)[0].spec.options[0].description;
+  assert.match(text, /decision gate allow/);
+  assert.match(text, /one time/);
   assert.match(text, /audit record/);
-  assert.match(text, /authorizes nothing/);
+  assert.doesNotMatch(text, /authorizes nothing|Nothing reads it/i);
   assert.doesNotMatch(text, /only gate|new tap|gates/i);
 });
 

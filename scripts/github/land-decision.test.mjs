@@ -44,6 +44,36 @@ async function tap(pr, head, label) {
 const check = (pr, head = HEAD) => run(['check', String(pr), '--repo', REPO, '--head', head]);
 const use = (pr, head = HEAD) => run(['use', String(pr), '--repo', REPO, '--head', head]);
 
+/** A tap the way ship-ask writes it for an app repo: the key holds the lowercase name. */
+async function tapKey(key, pr, head, label) {
+  process.env.CCV3_DECISIONS_FILE = storeFile;
+  const s = await import('./lib/decisions.mjs');
+  const k = s.decisionKey({ repo: key, pr });
+  const spec = { header: 'Land', question: 'Land it?', options: [{ label }, { label: 'Some other option' }] };
+  assert.equal(s.offerWrite({ step: 'land', key: k, head, spec }).ok, true);
+  assert.deepEqual(s.decisionRecord({ step: 'land', key: k, head, label }), { ok: true });
+}
+
+describe('land-decision repo case (repo-from-folder part B)', () => {
+  it('LD11 a mixed-case app repo finds the tap that ship-ask wrote under the lowercase key', async () => {
+    await tapKey('acme/app-one', 7, HEAD, 'Land now (Recommended)');
+    const r = run(['check', '7', '--repo', 'Acme/App-One', '--head', HEAD]);
+    assert.equal(r.status, 0, r.stdout);
+  });
+
+  it('LD12 the CCv3 name in any case finds the CCv3 key, and an app tap is not found under another repo', async () => {
+    await tapKey(REPO, 7, HEAD, 'Land now (Recommended)');
+    assert.equal(run(['check', '7', '--repo', 'REV4NCHIST/CONTINUOUS-CLAUDE-V3', '--head', HEAD]).status, 0);
+    assert.equal(run(['check', '7', '--repo', 'acme/app-one', '--head', HEAD]).status, 1);
+  });
+
+  it('LD13 use with a mixed-case app repo uses up the tap', async () => {
+    await tapKey('acme/app-one', 7, HEAD, 'Land now (Recommended)');
+    assert.equal(run(['use', '7', '--repo', 'ACME/App-One', '--head', HEAD]).status, 0);
+    assert.equal(run(['check', '7', '--repo', 'acme/app-one', '--head', HEAD]).status, 1);
+  });
+});
+
 describe('land-decision', () => {
   it('LD1 refuses a PR with no decision and names the question', () => {
     const r = check(7);

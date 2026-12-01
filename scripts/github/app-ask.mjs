@@ -12,8 +12,8 @@
  *            lib/repo-identity.mjs openPrKey, the rule the gate reads), head = the branch tip, no tree.
  *   merge    --pr N [--remote R]: store step `land`, key repo#N, head = the PR head sha (gh pr view N -R repo). A draft or a closed PR is refused.
  *   ready    --pr N [--remote R]: store step `ready`, key repo#N (lower case, the key of the land tap), head = the PR head sha. Only an OPEN DRAFT PR
- *            is offered. It writes the offer only: no --apply and no gh call that changes the PR. Until the decision gate reads a ready tap
- *            (repo-from-folder part B) the offer is an audit record and authorizes nothing; the `next:` line names the plain command
+ *            is offered. It writes the offer only: no --apply and no gh call that changes the PR. The decision gate (repo-from-folder part B)
+ *            reads the tap: key repo#N, step ready, used once; it does not read the PR head. The `next:` line names the plain command
  *            (lane app-pr-ready-land, seat ruling 2026-11-30).
  *   --dir    the folder of the checkout (default: the cwd). --json prints the spec only ({ header, question, options }), to pass to AskUserQuestion.
  * Key repo: ONE rule with the decision gate, in lib/repo-identity.mjs (pushKey, ghKey), over the same git questions.
@@ -88,13 +88,13 @@ export const mergeNext = ({ repo, pr, head }) => `gh pr merge ${pr} -R ${repo} -
 
 /**
  * ready (lane app-pr-ready-land, seat ruling 2026-11-30). data: { repo, pr, head, title }. The offer only: this script runs no gh call that changes the PR.
- * Until the decision gate reads a ready tap (repo-from-folder part B: key repo#PR, step ready, head) the offer is an audit record and authorizes
- * nothing; the question says so. The `next:` line names the plain command the model runs from the app folder after the tap.
+ * The decision gate reads the tap (repo-from-folder part B: key repo#PR, step ready, used once; the head is the audit record, not checked); the option
+ * text says so. The `next:` line names the plain command the model runs from the app folder after the tap.
  */
 export function readySpec({ repo, pr, head, title }) {
   const first = `Mark PR #${pr} "${plain(title, 80)}" ready for review in ${plain(repo, 80)}?`;
   const state = `State: PR #${pr} is an open draft, head ${short(head)}.`;
-  const go = opt('Mark ready for review', 'Records your answer for this head as an audit record. Nothing reads it yet: the decision gate does not check a ready tap until a later change, so it authorizes nothing. No pre-pr, CI or review check runs in this step.');
+  const go = opt('Mark ready for review', 'Lets the decision gate allow the ready command for this PR in this repo, one time. The head is kept as the audit record; the gate does not read the PR head. No pre-pr, CI or review check runs in this step.');
   return { header: 'App ready', question: [first, state].join('\n'), options: [go, notNow()] };
 }
 export const readyNext = ({ repo, pr }) => `gh pr ready ${pr} -R ${repo}`;
