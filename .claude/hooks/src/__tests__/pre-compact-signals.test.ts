@@ -4,7 +4,7 @@
  * (scripts/github/lib/decisions.mjs:275-290), lane notes (START and END words) and the transcript text for background work.
  */
 import { describe, it, expect } from 'vitest';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -15,6 +15,7 @@ import {
   runLockLiveFor,
   runLockStateFor,
   openBackgroundCountInFile,
+  openBackgroundCountCached,
   landLockLive,
 } from '../shared/precompact-signals.js';
 
@@ -246,5 +247,107 @@ describe('card precompact-guard-tighten: the four gaps of CLI run 2', () => {
       expect(contextTokensOf(usage({ cache_read_input_tokens: 5000 }))).toBe(5000);
       expect(contextTokensOf(usage({ input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }))).toBe(0);
     });
+  });
+});
+describe('card precompact-guard-tighten: the scan cache (a blocked retry reads only the new bytes)', () => {
+  const call = (id: string, name: string, input: Record<string, unknown>) => `${line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } })}\n`;
+  const res = (id: string, text: string) => `${line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } })}\n`;
+  const startOf = (id: string) => `Command running in background with ID: ${id}. Output is being written to: x`;
+  const endNote = (id: string) => `${line({ type: 'queue-operation', operation: 'enqueue', content: `<task-notification><task-id>${id}</task-id><status>completed</status></task-notification>` })}\n`;
+  const filler = `${line({ type: 'user', message: { role: 'user', content: 'x'.repeat(1000) } })}\n`.repeat(1000);
+  const setup = (fillerMb: number, head = ''): { file: string; state: string } => {
+    const dir = mkdtempSync(join(tmpdir(), 'pdk-'));
+    const file = join(dir, 't.jsonl');
+    writeFileSync(file, head);
+    for (let i = 0; i < fillerMb; i++) appendFileSync(file, filler);
+    return { file, state: join(dir, 'state', 'bg.json') };
+  };
+  const bg = (id: string, jobId: string) => call(id, 'Bash', { command: 'x', run_in_background: true }) + res(id, startOf(jobId));
+
+  it('K1: the first call scans the whole file and agrees with the uncached scan', () => {
+    const { file, state } = setup(12, bg('b1', 'job00001'));
+    const r = openBackgroundCountCached(file, state, 5000);
+    expect(r.count).toBe(1);
+    expect(r.count).toBe(openBackgroundCountInFile(file, 5000));
+    expect(r.scannedBytes).toBeGreaterThanOrEqual(statSync(file).size - 10);
+  });
+  it('K2: a retry reads only the bytes added since, and an end notification closes the start', () => {
+    const { file, state } = setup(12, bg('b1', 'job00001'));
+    openBackgroundCountCached(file, state, 5000);
+    appendFileSync(file, endNote('job00001'));
+    const r = openBackgroundCountCached(file, state, 5000);
+    expect(r.count).toBe(0);
+    expect(r.scannedBytes).toBeLessThan(10_000);
+  });
+  it('K3: a new background start after the first call is seen, again reading only new bytes', () => {
+    const { file, state } = setup(10);
+    expect(openBackgroundCountCached(file, state, 5000).count).toBe(0);
+    appendFileSync(file, bg('b2', 'job00002'));
+    const r = openBackgroundCountCached(file, state, 5000);
+    expect(r.count).toBe(1);
+    expect(r.scannedBytes).toBeLessThan(10_000);
+  });
+  it('K4: a call id seen before the cursor still matches a result after it', () => {
+    const { file, state } = setup(9, call('b3', 'Bash', { command: 'x', run_in_background: true }));
+    expect(openBackgroundCountCached(file, state, 5000).count).toBe(0);
+    appendFileSync(file, res('b3', startOf('job00003')));
+    expect(openBackgroundCountCached(file, state, 5000).count).toBe(1);
+  });
+  it('K5: a file that was replaced by a smaller one is scanned from the start', () => {
+    const { file, state } = setup(10, bg('b1', 'job00001'));
+    openBackgroundCountCached(file, state, 5000);
+    writeFileSync(file, bg('b9', 'job00009'));
+    const r = openBackgroundCountCached(file, state, 5000);
+    expect(r.count).toBe(1);
+    expect(r.scannedBytes).toBe(statSync(file).size);
+  });
+  it('K6: a corrupt state file is ignored, the scan is full and correct, and the state is rewritten valid', () => {
+    const { file, state } = setup(9, bg('b1', 'job00001'));
+    mkdirSync(join(state, '..'), { recursive: true });
+    writeFileSync(state, '{ not json');
+    const r = openBackgroundCountCached(file, state, 5000);
+    expect(r.count).toBe(1);
+    expect(r.scannedBytes).toBeGreaterThanOrEqual(statSync(file).size - 10);
+    expect(() => JSON.parse(readFileSync(state, 'utf8'))).not.toThrow();
+  });
+  it('K7: an offset that does not follow a newline is not trusted: full rescan', () => {
+    const { file, state } = setup(9, bg('b1', 'job00001'));
+    openBackgroundCountCached(file, state, 5000);
+    const saved = JSON.parse(readFileSync(state, 'utf8'));
+    saved.offset = saved.offset - 7; // now points into the middle of a line
+    writeFileSync(state, JSON.stringify(saved));
+    const r = openBackgroundCountCached(file, state, 5000);
+    expect(r.count).toBe(1);
+    expect(r.scannedBytes).toBeGreaterThanOrEqual(statSync(file).size - 10);
+  });
+  it('K8: a scan that runs out of time reports unreadable, saves its progress, and the next call finishes the rest', () => {
+    const { file, state } = setup(20, bg('b1', 'job00001'));
+    let t = 0;
+    const slow = () => (t += 3000);
+    const first = openBackgroundCountCached(file, state, 5000, slow);
+    expect(first.count).toBeNull();
+    const saved = JSON.parse(readFileSync(state, 'utf8'));
+    expect(saved.offset).toBeGreaterThan(0);
+    expect(saved.offset).toBeLessThan(statSync(file).size);
+    const second = openBackgroundCountCached(file, state, 5000);
+    expect(second.count).toBe(1);
+    expect(second.scannedBytes).toBeLessThan(statSync(file).size);
+  });
+  it('K9: a last line with no newline yet is not consumed; it counts once its newline arrives', () => {
+    const { file, state } = setup(1, call('b4', 'Bash', { command: 'x', run_in_background: true }));
+    const resultLine = res('b4', startOf('job00004'));
+    appendFileSync(file, resultLine.slice(0, 40));
+    expect(openBackgroundCountCached(file, state, 5000).count).toBe(0);
+    appendFileSync(file, resultLine.slice(40));
+    expect(openBackgroundCountCached(file, state, 5000).count).toBe(1);
+  });
+  it('K10: a missing file is unreadable with 0 bytes scanned', () => {
+    expect(openBackgroundCountCached(join(tmpdir(), 'pdk-no-such.jsonl'), join(tmpdir(), 'pdk-no-state.json'), 5000)).toEqual({ count: null, scannedBytes: 0 });
+  });
+  it('K11: a state file that cannot be written does not change the answer', () => {
+    const { file } = setup(2, bg('b1', 'job00001'));
+    const blocker = join(tmpdir(), `pdk-blocker-${Date.now()}`);
+    writeFileSync(blocker, 'a file where a folder is needed');
+    expect(openBackgroundCountCached(file, join(blocker, 'bg.json'), 5000).count).toBe(1);
   });
 });
