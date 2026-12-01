@@ -469,12 +469,13 @@ test('B33: a HIGH PR with a security-tier file is none without risk:high (the fl
   assert.ok(r.why.some((w) => w.startsWith('Critical file')), 'R3 stays beside RB when the trigger fires');
 });
 
-test('B40: an engine trust-boundary file forces CRITICAL; prompt.mjs, context.mjs and test files do not', () => {
-  for (const f of ['scripts/github/local-review.mjs', 'scripts/github/cursor-review.mjs', 'scripts/github/local-review/record.mjs', 'scripts/github/review-filter.mjs', 'scripts/github/lib/file-lock.mjs', 'scripts/github/lib/deep/x.mjs']) {
+test('B40: an engine trust-boundary file forces CRITICAL; test files do not (card re-cr-trustlist: prompt.mjs and context.mjs joined the engine part)', () => {
+  for (const f of ['scripts/github/local-review.mjs', 'scripts/github/cursor-review.mjs', 'scripts/github/local-review/record.mjs', 'scripts/github/review-filter.mjs', 'scripts/github/lib/file-lock.mjs', 'scripts/github/lib/deep/x.mjs',
+    'scripts/github/local-review/prompt.mjs', 'scripts/github/local-review/context.mjs']) {
     assert.equal(bandOf([f], LIVE).band, 'CRITICAL', f);
     assert.equal(bandOf([f], LIVE).L, true, f);
   }
-  for (const f of ['scripts/github/local-review/prompt.mjs', 'scripts/github/local-review/context.mjs', 'scripts/github/local-review.test.mjs', 'scripts/github/lib/file-lock.test.mjs']) {
+  for (const f of ['scripts/github/local-review.test.mjs', 'scripts/github/lib/file-lock.test.mjs']) {
     assert.notEqual(bandOf([f], LIVE).band, 'CRITICAL', f);
   }
   // a rename out of the trust boundary still counts, and backslashes are normalised
@@ -536,7 +537,7 @@ test('B42: test files and near-miss paths of the trust classes do not force CRIT
     '.claude/hooks/src/__tests__/decision-gate.test.ts', 'scripts/github/local-review/backends/cursor.test.mjs',
     'scripts/github/ship-ask.test.mjs', 'scripts/github/land-notes.mjs', '.claude/hooks/src/guardrail-report.ts',
     '.claude/hooks/src/decision-gate-helper.ts', '.claude/hooks/dist/lane-context.mjs', '.claude/hooks/src/lane-context.ts',
-    'scripts/github/local-review/prompt.mjs', 'scripts/github/local-review/verify.mjs', 'scripts/github/pre-pr.mjs',
+    'scripts/github/local-review/prompt.test.mjs', 'scripts/github/local-review/verify.test.mjs', 'scripts/github/local-review/notes.md', 'scripts/github/pre-pr.mjs',
     '.github/workflows/ccv3-checks.yml', 'scripts/github/land-decision.test.mjs', '.claude/plugins/ccv3-mods/tests/plain.test.ts',
     // near misses that pin the width of the plugin and agent globs (PR 642 delta critic)
     '.claude/plugins/ccv3-mods/hooks/pr-loop/index.ts', '.claude/plugins/a/b/hooks/pr-checkpoint/x.ts',
@@ -586,7 +587,8 @@ test('B40: checkpoint.critical alone does not force CRITICAL (it gives the floor
   const status = bandOf(['scripts/github/review-status.mjs'], LIVE);
   assert.equal(status.band, 'HIGH', 'review-status.mjs is forced HIGH (FORCE_HIGH_FILES), not CRITICAL');
   assert.equal(status.L, false);
-  assert.ok(CRITICAL_TRUST_BOUNDARY.every((g) => !LIVE.checkpoint.critical.includes(g)), 'no second critical list in the config');
+  // card re-cr-trustlist: the local-review subtree is the one engine part that checkpoint.critical repeats (every other engine glob stays out).
+  assert.ok(CRITICAL_TRUST_BOUNDARY.every((g) => !LIVE.checkpoint.critical.includes(g) || g.startsWith('scripts/github/local-review/')), 'no second critical list in the config, except the local-review subtree');
 });
 
 // ---------- card force-high-security-tier (Dave 2026-11-22, "Wide: 102 of 651"): a security_tier or FORCE_HIGH_FILES file is HIGH at least ----------
@@ -759,4 +761,56 @@ test('B62: the why line says the band was forced and names the file; a PR that i
   const byScore = await recommendFor(GATE);
   assert.equal(byScore.band.band, 'HIGH');
   assert.doesNotMatch(byScore.why[0], /forced HIGH/);
+});
+
+// ---------- card re-cr-trustlist (D4, DP1.3): grow the trust lists; no PR bot for an eval-only PR ----------
+
+const LR_ENGINE = ['scripts/github/local-review/context.mjs', 'scripts/github/local-review/prompt.mjs', 'scripts/github/local-review/trace.mjs', 'scripts/github/local-review/verify.mjs',
+  'scripts/github/local-review/record.mjs', 'scripts/github/local-review/summary.mjs', 'scripts/github/local-review/backends/cursor.mjs'];
+const EVAL_FILES = ['scripts/eval/review-eval/cli.mjs', 'scripts/eval/review-eval/replay.mjs', 'scripts/eval/review-eval/rubrics/lint-ids.mjs'];
+
+test('B70: every non-test local-review file (also a later summary.mjs) forces CRITICAL and is a trust file; its test files do not', () => {
+  for (const f of LR_ENGINE) {
+    const b = bandOf([f], LIVE);
+    assert.equal(b.band, 'CRITICAL', f);
+    assert.deepEqual(b.trustFiles, [f], f);
+  }
+  for (const f of ['scripts/github/local-review/context.test.mjs', 'scripts/github/local-review/trace.test.mjs', 'scripts/github/local-review/backends/claude.test.mjs']) {
+    assert.equal(bandOf([f], LIVE).band === 'CRITICAL', false, f);
+    assert.deepEqual(bandOf([f], LIVE).trustFiles, [], f);
+  }
+});
+
+test('B71: the review-eval code (*.mjs, rubrics/**) is on checkpoint.critical and matrix.control_plane and off the engine list (DP1.3); gold data stays off all three', () => {
+  for (const f of EVAL_FILES) {
+    assert.ok(LIVE.checkpoint.critical.some((g) => matchGlob(g, f)), `${f} on checkpoint.critical`);
+    assert.ok(LIVE.matrix.control_plane.some((g) => matchGlob(g, f)), `${f} on matrix.control_plane`);
+    assert.ok(![...CRITICAL_TRUST_BOUNDARY].some((g) => matchGlob(g, f)), `${f} not on CRITICAL_TRUST_BOUNDARY`);
+    const b = bandOf([f], LIVE);
+    assert.deepEqual(b.trustFiles, [], f);
+    assert.equal(b.L, false, f);
+    assert.deepEqual(b.gateFiles, [f], `${f} counts as a control-plane gate file`);
+  }
+  // Answer-key data (gold, fixtures) is not eval code: it keeps the LOW band that pr-checkpoint-answer-key K7 relies on.
+  for (const f of ['scripts/eval/review-eval/gold/gold-a.json', 'scripts/eval/review-eval/fixtures/label-pair.json', 'scripts/eval/review-eval/config.json']) {
+    assert.ok(!LIVE.checkpoint.critical.some((g) => matchGlob(g, f)), `${f} not on checkpoint.critical`);
+    assert.ok(!LIVE.matrix.control_plane.some((g) => matchGlob(g, f)), `${f} not on matrix.control_plane`);
+    assert.deepEqual(bandOf([f], LIVE).gateFiles, [], f);
+  }
+});
+
+test('B72: the local-review subtree is on checkpoint.critical and matrix.control_plane (the aegis and critic floor and the gate score)', () => {
+  for (const f of LR_ENGINE) {
+    assert.ok(LIVE.checkpoint.critical.some((g) => matchGlob(g, f)), `${f} on checkpoint.critical`);
+    assert.ok(LIVE.matrix.control_plane.some((g) => matchGlob(g, f)), `${f} on matrix.control_plane`);
+  }
+});
+
+test('B73: DP1.3 in the recommendation: an eval-only PR gets no PR bot; an engine-file PR still gets CodeRabbit', async () => {
+  const evalOnly = await recommendFor([EVAL_FILES[0]]);
+  assert.equal(evalOnly.recommended, 'none', evalOnly.why.join(' | '));
+  assert.ok(!evalOnly.why.some((w) => /CodeRabbit trigger|Cause:/i.test(w)), evalOnly.why.join(' | '));
+  const engine = await recommendFor(['scripts/github/local-review/prompt.mjs']);
+  assert.equal(engine.band.band, 'CRITICAL');
+  assert.equal(engine.recommended, 'coderabbit', engine.why.join(' | '));
 });
