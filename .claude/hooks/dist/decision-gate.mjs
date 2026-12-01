@@ -714,6 +714,12 @@ var UNDO = /(?:^|\s)--undo(?=\s|$)/;
 function isReadyShape(raw) {
   return READY_GRAPHQL.test(raw) || READY_BRACE.test(raw) || uncovered(raw, READY_CLI, (s) => UNDO.test(s));
 }
+function readyCalls(raw) {
+  const total = countOf(READY_CLI, squashQuotes(raw));
+  if (total === 0 || quoteDoubt(raw)) return { total, open: total };
+  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_CLI, s), 0);
+  return { total, open: Math.max(0, total - covered) };
+}
 var WORD = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`;
 var ADD_LABEL = new RegExp(String.raw`(?:^|\s)--add-label(?:=|\s+)(${WORD})`, "g");
 var CREATE_LABEL = new RegExp(String.raw`(?:^|\s)(?:--label(?:=|\s+)|-l\s*)(${WORD})`, "g");
@@ -3793,8 +3799,10 @@ function shapesOf(raw, tool, parsed, astOnly = false) {
     const view = views[0];
     const masked = maskQuoted(view, "Bash");
     const pr = /\bgh\s+pr\s+ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
+    const calls = readyCalls(raw);
+    const many = calls.total > 1 && calls.open > 0;
     for (const at2 of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
-      add({ kind: "ready", pr, at: at2, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at2)}|${view}`);
+      add({ kind: "ready", pr, ...many ? { many: true } : {}, at: at2, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at2)}|${view}`);
     }
   }
   const withMergesAndCreates = withAstCreates(withAstMerges(out3, parsed, pwshTool), parsed, pwshTool);
@@ -4429,6 +4437,7 @@ function judgeReady(shape, deps, dir, cmd) {
   return homeRead(inApp(deps, () => coveredCall(deps, dir, (place) => appReadyIn(shape, deps, dir, cmd, place))));
 }
 function appReadyIn(shape, deps, dir, cmd, place) {
+  if (shape.many === true) return deny("ready-many", `this command holds more than one "gh pr ready" call (folder ${at(dir)}), and Dave's ready tap names one PR. Run one ready per command: gh pr ready <n>, with its own tap.`);
   if (shape.pr === null) return deny("no-pr", `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>).`);
   const repo = appRepoFor(cmd, deps, dir, place, { sub: "ready", pr: shape.pr });
   if ("action" in repo) return repo;

@@ -99,6 +99,18 @@ export function isReadyShape(raw: string): boolean {
   return READY_GRAPHQL.test(raw) || READY_BRACE.test(raw) || uncovered(raw, READY_CLI, (s) => UNDO.test(s));
 }
 
+/**
+ * The `gh pr ready` calls of a command, by the reader isReadyShape uses: `total` all of them (quotes deleted, so spliced words count) and `open` the ones
+ * no `--undo` excuses (doubt about the quote edges excuses none). decision-gate.ts denies a covered app folder's command with `total` over 1 and `open`
+ * over 0: its tap names one PR, and the first number of the text may belong to an undone call.
+ */
+export function readyCalls(raw: string): { total: number; open: number } {
+  const total = countOf(READY_CLI, squashQuotes(raw));
+  if (total === 0 || quoteDoubt(raw)) return { total, open: total };
+  const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_CLI, s), 0);
+  return { total, open: Math.max(0, total - covered) };
+}
+
 // ---------- labels ----------
 
 /** One shell word: quoted parts and bare parts joined, as the shell joins them (`rev''iew:deep`, `"review":deep`). */

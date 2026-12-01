@@ -228,7 +228,7 @@ import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { isAbsolute, join, posix, resolve } from 'path';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
-import { CCV3_REPO, commandRepo, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo } from './shared/checkpoint-shapes.js';
+import { CCV3_REPO, commandRepo, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCalls } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
@@ -717,6 +717,8 @@ interface Shape {
   kind: 'create' | 'land' | 'merge' | 'ready' | 'store' | 'push'; pr: string | null; sha?: string | null; push?: PushShape;
   /** Round 3 C2, a merge only: the head cannot be read as gh reads it (two values, a non-literal, an unknown flag, an unpaired quote). */
   shaBad?: true;
+  /** A ready only: the command holds another `gh pr ready` call beside an open one, so the PR number cannot be tied to one call. */
+  many?: true;
   /** Create, land and merge: where the shape runs. */
   at?: Where;
   /**
@@ -2267,8 +2269,11 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
     const view = views[0];
     const masked = maskQuoted(view, 'Bash');
     const pr = /\bgh\s+pr\s+ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
+    // Fix round 1 (seat read of efc9463a): a tap names one PR, so a command with a second ready call (undone or not) is denied: its first number may be another call's.
+    const calls = readyCalls(raw);
+    const many = calls.total > 1 && calls.open > 0;
     for (const at of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
-      add({ kind: 'ready', pr, at, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at)}|${view}`);
+      add({ kind: 'ready', pr, ...(many ? { many: true as const } : {}), at, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at)}|${view}`);
     }
   }
   const withMergesAndCreates = withAstCreates(withAstMerges(out, parsed, pwshTool), parsed, pwshTool);
@@ -3199,6 +3204,7 @@ function judgeReady(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decisi
   return homeRead(inApp(deps, () => coveredCall(deps, dir, (place) => appReadyIn(shape, deps, dir, cmd, place))));
 }
 function appReadyIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: Place): Decision {
+  if (shape.many === true) return deny('ready-many', `this command holds more than one "gh pr ready" call (folder ${at(dir)}), and Dave's ready tap names one PR. Run one ready per command: gh pr ready <n>, with its own tap.`);
   if (shape.pr === null) return deny('no-pr', `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>).`);
   const repo = appRepoFor(cmd, deps, dir, place, { sub: 'ready', pr: shape.pr });
   if ('action' in repo) return repo;
