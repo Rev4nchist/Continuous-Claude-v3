@@ -511,3 +511,93 @@ test('L12: a counter row of a wrong shape does not turn the check into an error:
     assert.match(lines[0], /^cap state not checked: /);
   } finally { r.done(); }
 });
+
+// ---- card v710-multi-merge: a GO head plus several merges of fork/main ----
+// How the chain can fail, and the test that catches it (written before the code):
+//   a GO head plus two clean merges of fork/main is refused, because the first parent of the head is a merge, not the GO head -> M1
+//   the newest merge hand-edits a card line, and a chain check lets it pass                                                  -> M2
+//   an older merge in the chain hand-edits a card line, and only the newest merge is read                                    -> M3
+//   a commit that is not a merge sits between two merges                                                                      -> M4
+//   an older merge brings in a side branch that is not on fork/main                                                          -> M5
+function twoMerges(r, { editFirst, editSecond } = {}) {
+  r.edit('a.mjs', 2, 'own change at line 2');
+  const go = r.commit('card change');
+  r.moveMain(() => { r.edit('b.mjs', 5, 'main change in b'); });
+  r.git('merge', '-q', '--no-commit', '--no-edit', 'fork/main');
+  if (editFirst) r.edit('a.mjs', 2, 'own change at line 2, edited in merge 1');
+  r.git('add', '-A');
+  r.git('commit', '-q', '-m', 'merge 1');
+  r.moveMain(() => { r.put('c.mjs', ['second main change']); });
+  r.git('merge', '-q', '--no-commit', '--no-edit', 'fork/main');
+  if (editSecond) r.edit('a.mjs', 2, 'own change at line 2, edited in merge 2');
+  r.git('add', '-A');
+  r.git('commit', '-q', '-m', 'merge 2');
+  return { go, head: r.git('rev-parse', 'HEAD') };
+}
+
+test('M1: a GO head plus two clean merges of fork/main keeps the GO', () => {
+  const r = makeRepo();
+  try {
+    const { go, head } = twoMerges(r);
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 0, res.lines.join('\n'));
+    assert.match(res.lines.join('\n'), /2 merges/);
+  } finally { r.done(); }
+});
+
+test('M2: the newest of two merges hand-edits a card line: the check fails and prints the lines', () => {
+  const r = makeRepo();
+  try {
+    const { go, head } = twoMerges(r, { editSecond: true });
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1);
+    assert.match(res.lines.join('\n'), /edited in merge 2/);
+  } finally { r.done(); }
+});
+
+test('M3: the older of two merges hand-edits a card line: the check fails', () => {
+  const r = makeRepo();
+  try {
+    const { go, head } = twoMerges(r, { editFirst: true });
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1, res.lines.join('\n'));
+    assert.match(res.lines.join('\n'), /edited in merge 1/);
+  } finally { r.done(); }
+});
+
+test('M4: a commit that is not a merge between two merges needs a seat read', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    const go = r.commit('card change');
+    r.moveMain(() => { r.edit('b.mjs', 5, 'main change in b'); });
+    r.git('merge', '-q', '--no-edit', 'fork/main');
+    r.edit('a.mjs', 3, 'a style fix between the merges');
+    r.commit('style');
+    r.moveMain(() => { r.put('c.mjs', ['second main change']); });
+    r.git('merge', '-q', '--no-edit', 'fork/main');
+    const head = r.git('rev-parse', 'HEAD');
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1);
+    assert.match(res.lines.join('\n'), /not a merge|first parent|GO head/i);
+  } finally { r.done(); }
+});
+
+test('M5: an older merge brings a side branch that is not on fork/main: the check fails', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    const go = r.commit('card change');
+    r.git('checkout', '-q', '-b', 'side', r.m0);
+    r.edit('b.mjs', 7, 'a side commit that is not on fork/main');
+    r.commit('side');
+    r.git('checkout', '-q', 'card');
+    r.git('merge', '-q', '--no-edit', 'side');
+    r.moveMain(() => { r.put('c.mjs', ['main change']); });
+    r.git('merge', '-q', '--no-edit', 'fork/main');
+    const head = r.git('rev-parse', 'HEAD');
+    const res = v710Check({ cwd: r.dir, go, head, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 1);
+    assert.match(res.lines.join('\n'), /fork\/main/);
+  } finally { r.done(); }
+});

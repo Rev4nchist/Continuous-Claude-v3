@@ -9,7 +9,7 @@ Each row names its source by rule id or by section. The source holds the full ru
 
 | Step | Rule | Source |
 | --- | --- | --- |
-| GO on a head | The seat reads the changed lines and sends GO for one full head sha. A head that is the GO head plus one merge of fork/main keeps the GO when `v710-check.mjs` exits 0. | docs/coordination/standard.md, rule V7.10 |
+| GO on a head | The seat reads the changed lines and sends GO for one full head sha. A head that is the GO head plus one or more merges of fork/main keeps the GO when `v710-check.mjs` exits 0. | docs/coordination/standard.md, rule V7.10 |
 | PRE-PR START | The builder sends it after the V7.3 reads (3 GB free and load under 70 percent, twice, 30 seconds apart), 0 commits behind fork/main after `git fetch fork`, and a GO on the head. | docs/coordination/standard.md, rules V7.2 and V7.3 |
 | CLI run 1 | Pre-pr runs CodeRabbit CLI run 1 by default, with no question. A skip of run 1 needs Dave's tap. | .claudedocs/coordination/seat-standing-rules.md, Version 21 item 1 |
 | CLI run 2 | A run after a fix push needs Dave's tap. | .claudedocs/coordination/seat-standing-rules.md, Version 21 item 1 |
