@@ -2453,4 +2453,45 @@ describe('PB repo-from-folder part B: the app land key and the app ready tap', (
     for (const c of [gql, 'gh pr {ready,view} 8']) expect(denyOf(bash(c))?.pattern, c).toBe('no-pr');
     expect(passes(bash(READY))).toBe(true);
   });
+  // Fix round 3 (CodeRabbit CLI run 1 on 589cf4e6; Dave's tap via the seat: fix round 3, fail closed).
+  // Finding 2 (major): "gh -R acme/app-x pr ready 7" has flags between gh and pr; READY_CLI needs "gh pr ready" together, so no ready shape existed and it ran with no tap.
+  // Change that breaks it: readyCalls and the ready shape go back to the three words together.
+  it('PB7 a ready with gh flags before the subcommand is judged like any ready: no tap denies, the tap allows once, a second form is ready-many', () => {
+    const forms = ['gh -R acme/app-x pr ready 7', 'gh --repo acme/app-x pr ready 7', 'gh --repo=acme/app-x pr ready 7', 'gh --hostname github.com pr ready 7'];
+    for (const c of forms) expect(denyOf(bash(c))?.pattern, `no tap: ${c}`).toBe('ready');
+    for (const c of forms) {
+      readyX();
+      expect(passes(bash(c)), `tap: ${c}`).toBe(true);
+      expect(denyOf(bash(c))?.pattern, `used once: ${c}`).toBe('ready');
+    }
+    readyX();
+    expect(denyOf(bash('gh -R acme/app-x pr ready 7 ; gh pr ready 8'))?.pattern).toBe('ready-many');
+    expect(denyOf(bash('gh pr ready 7 ; gh --repo acme/app-x pr ready 8'))?.pattern).toBe('ready-many');
+    expect(denyOf(bash('gh -R acme/app-x pr ready'))?.pattern, 'no PR number').toBe('no-pr');
+    expect(denyOf(bash('gh -R other/lib pr ready 7'))?.pattern, 'another repo').toBe('repo-differs');
+    expect(passes(bash('gh -R acme/app-x pr ready 7 --undo')), 'undo needs no tap').toBe(true);
+    expect(passes(bash(READY)), 'the tap is still unused after the denied commands').toBe(true);
+  });
+  // Finding 1 (major): the tap was used up per folder judged, so a ready seen in two folders (the cwd and the cd target are both app-x) denied itself, and an independent deny
+  // elsewhere in the command left the tap burned.
+  // Change that breaks it: decisionUse goes back into judgeReady.
+  it('PB8 one tap is used once per command, after every shape is judged: a cd to the same folder passes, a deny anywhere uses nothing', () => {
+    readyX();
+    expect(passes(bash('cd /work/app-x && gh pr ready 7')), 'cwd and cd target are one folder').toBe(true);
+    expect(denyOf(bash(READY))?.pattern, 'the tap was used by that command').toBe('ready');
+    readyX();
+    expect(denyOf(bash(`${READY} && ${PUSH}`))?.pattern, 'a push with no tap denies the command').toBe('ship');
+    expect(passes(bash(READY)), 'the denied command left the tap unused').toBe(true);
+  });
+  // Finding 3 (minor, real): the allow line used the registry notice field, so every successful ready printed a false "registry cannot be read" line.
+  // Change that breaks it: put the audit text back into `notice`.
+  it('PB9 a successful ready shows no registry line and sets no notice', () => {
+    readyX();
+    const d = verdict(bash(READY));
+    expect(d.action).toBe('allow');
+    expect((d as { notice?: string }).notice).toBeUndefined();
+    readyX();
+    const shown = handle(JSON.stringify(bash(READY)), deps());
+    expect(shown).not.toMatch(/registry/i);
+  });
 });
