@@ -136,18 +136,26 @@ describe('WW4 the total time', () => {
   });
 });
 
+// On Windows a rename over a file that a reader has open can fail for a moment, and a reader that sees no file calls the session dead (a doubt is dead): the test reads again.
+async function readBeat(file) {
+  for (let i = 0; i < 20; i++) {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { await sleep(10); }
+  }
+  throw new Error('no heartbeat file in 200 ms');
+}
+
 describe('WW5 the heartbeat', () => {
   it('is a live file while the wait runs, is refreshed each beat, and is gone after it', async () => {
     const dir = tmpDir();
-    const w = fakeWait([{ code: 0, out: LINE(3), delay: 220 }]);
+    const w = fakeWait([{ code: 0, out: LINE(3), delay: 700 }]);
     const done = watch(dir, w);
     await sleep(60);
+    const first = await readBeat(heartbeatPath(SID8, dir));
     assert.equal(isLive(SID8, { dir }).live, true, 'live while it waits');
-    const first = JSON.parse(fs.readFileSync(heartbeatPath(SID8, dir), 'utf8'));
     assert.equal(first.sid, SID);
     assert.equal(first.pid, process.pid);
-    await sleep(90);
-    const later = JSON.parse(fs.readFileSync(heartbeatPath(SID8, dir), 'utf8'));
+    await sleep(150);
+    const later = await readBeat(heartbeatPath(SID8, dir));
     assert.ok(later.beatAt > first.beatAt, 'a later beat');
     await done;
     assert.equal(fs.existsSync(heartbeatPath(SID8, dir)), false);
@@ -269,6 +277,17 @@ describe('WW9 a killed watcher', () => {
     const r = spawnSync(process.execPath, [WATCH], { env: c.env, encoding: 'utf8', timeout: 30000 });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(fs.existsSync(heartbeatPath(SID8, c.hb)), false);
+  });
+});
+
+describe('WW11 the probe refuses a database that is not a scratch one', () => {
+  it('wake-watch-probe.mjs with a live-looking url exits 1 before it opens a connection', () => {
+    const r = spawnSync(process.execPath, [path.join(HERE, 'wake-watch-probe.mjs'), '--skip-banner'], {
+      env: { ...process.env, WAKE_WATCH_PROBE_URL: 'postgresql://postgres:postgres@127.0.0.1:5432/continuous_claude' }, encoding: 'utf8', timeout: 30000,
+    });
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /FAIL 6 SCRATCH/);
+    assert.doesNotMatch(r.stdout, /PASS 1 WOKE/);
   });
 });
 
