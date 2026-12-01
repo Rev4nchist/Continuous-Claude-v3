@@ -2430,4 +2430,27 @@ describe('PB repo-from-folder part B: the app land key and the app ready tap', (
     expect(passes(bash('gh pr ready 7 --undo && gh pr ready 8 --undo'))).toBe(true);
     expect(passes(bash(READY)), 'the tap is still unused').toBe(true);
   });
+  // Fix round 2 (seat check 2 on 9fac1efd, Dave's tap 18:45 CST "Count all ready forms"): readyCalls counted only the "gh pr ready" word, so a GraphQL ready mutation or a brace
+  // form (gh pr {ready,view} 8) beside one literal call read as ONE call, and the tap for PR 7 let the other ready run. The two patterns that isReadyShape already uses
+  // (READY_GRAPHQL, READY_BRACE) now count as open ready calls too.
+  // Change that breaks it: readyCalls goes back to counting READY_CLI only.
+  it('PB6 a GraphQL ready mutation or a brace ready form beside a literal ready call is ready-many, spaced or not, and the tap stays unused', () => {
+    const gql = `gh api graphql -f query='mutation { ${'mark' + 'PullRequestReadyForReview'}(input: {pullRequestId: "X"}) { clientMutationId } }'`;
+    const cases = [
+      `gh pr ready 7; ${gql}`, 'gh pr ready 7; gh pr {ready,view} 8', // the "7;" forms (no space after the number)
+      `gh pr ready 7 ; ${gql}`, `gh pr ready 7\n${gql}`, 'gh pr ready 7 ; gh pr {ready,view} 8', 'gh pr ready 7\ngh pr {ready,view} 8', // a1, a2, b1, b2
+      `${gql} ; gh pr ready 7`, `${gql}\n${gql}`, 'gh pr ready 7 --undo ; gh pr {ready,view} 8',
+    ];
+    for (const c of cases) {
+      readyX();
+      expect(denyOf(bash(c))?.pattern, c).toBe('ready-many');
+      expect(passes(bash(READY)), `the tap for PR 7 is unused after: ${c}`).toBe(true);
+    }
+  });
+  it('PB6b a GraphQL or brace ready form alone still denies as no-pr, with the tap unused', () => {
+    const gql = `gh api graphql -f query='mutation { ${'mark' + 'PullRequestReadyForReview'}(input: {pullRequestId: "X"}) { clientMutationId } }'`;
+    readyX();
+    for (const c of [gql, 'gh pr {ready,view} 8']) expect(denyOf(bash(c))?.pattern, c).toBe('no-pr');
+    expect(passes(bash(READY))).toBe(true);
+  });
 });
