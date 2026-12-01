@@ -228,9 +228,9 @@ import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { isAbsolute, join, posix, resolve } from 'path';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
-import { CCV3_REPO, commandRepo, hasNonLiteralRepo, namedRepo, priorGhRepo } from './shared/checkpoint-shapes.js';
+import { CCV3_REPO, commandRepo, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
-import { decisionKey, decisionRead, decisionRows, decisionsPath } from './shared/decisions-store.js';
+import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
 import { CALL_START, GLOBAL_OPT, PATH_PREFIX, VAL, gitCallRe, isGitToken, isSafeToken, safeCallRe } from './shared/git-call.js';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
@@ -400,7 +400,7 @@ const CWDS = new WeakMap<Deps, string>();
  * The arguments of an offer command, each a value from the repo or the command. `sub` is the app-ask sub-command (push, open-pr, merge).
  * `stop`: no command can serve this offer; the text holds this line instead (fixer G, item 7: an SSH alias with no github field).
  */
-interface Offer { sub: 'push' | 'open-pr' | 'merge'; pr?: string; remote?: string | null; branch?: string; src?: string; base?: string; stop?: string }
+interface Offer { sub: 'push' | 'open-pr' | 'merge' | 'ready'; pr?: string; remote?: string | null; branch?: string; src?: string; base?: string; stop?: string }
 /** The ask of a text: the offer command (with a note when app-ask reads a value itself), or one plain line when no command can serve it. */
 type Ask = { ok: boolean; text: string };
 const stopLine = (name: string, value: string): string => `the ${name} ${prose(value)} cannot be passed safely in a command; tell Dave.`;
@@ -714,7 +714,7 @@ interface PushShape {
  */
 interface Where { cds: string[]; unknown: boolean; loose: boolean }
 interface Shape {
-  kind: 'create' | 'land' | 'merge' | 'store' | 'push'; pr: string | null; sha?: string | null; push?: PushShape;
+  kind: 'create' | 'land' | 'merge' | 'ready' | 'store' | 'push'; pr: string | null; sha?: string | null; push?: PushShape;
   /** Round 3 C2, a merge only: the head cannot be read as gh reads it (two values, a non-literal, an unknown flag, an unpaired quote). */
   shaBad?: true;
   /** Create, land and merge: where the shape runs. */
@@ -2260,6 +2260,17 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
       add({ kind: 'create', pr: null, at, text: view, mtext: masked, ftext: view, fmtext: masked, tail: view, pwsh: pwshTool, ...(read ? { read } : {}) }, `create|${whereId(at)}|${view}`);
     }
   }
+  // Part B (repo-from-folder): the PR-ready step is judged in a covered app folder. isReadyShape reads the whole raw text and fails closed (brace
+  // expansion, the GraphQL mutation, an unpaired quote); `--undo` in the same segment is excused there, so back-to-draft needs no tap.
+  // No hand parser grows here: the PR number is the first number after the words, else null (denied: no-pr). The folder is each cd prefix, as a create.
+  if (isReadyShape(raw)) {
+    const view = views[0];
+    const masked = maskQuoted(view, 'Bash');
+    const pr = /\bgh\s+pr\s+ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
+    for (const at of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
+      add({ kind: 'ready', pr, at, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at)}|${view}`);
+    }
+  }
   const withMergesAndCreates = withAstCreates(withAstMerges(out, parsed, pwshTool), parsed, pwshTool);
   // C2a: a parser land shape that the hand reader already has (same PR, same sha) adds nothing; any other one is one more shape.
   const seenLand = new Set(withMergesAndCreates.filter((s) => s.kind === 'land').map((s) => `${s.pr}|${s.sha}`));
@@ -3168,8 +3179,36 @@ function appMergeIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: 
   const sha = shape.sha ?? null;
   if (!sha) return deny('merge-no-head', appMergeNoHeadWhy(deps, dir, shape.pr, repo.offer));
   const key = decisionKey({ repo: repo.key, pr: shape.pr });
-  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && isMergeNowLabel(r.label) && r.head.toLowerCase() === sha);
+  // Part B (seat ruling 3): a ship-ask "Land now" or "Land when READY" tap under owner/name#pr counts too, for a raw merge that names the tapped head.
+  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.head.toLowerCase() === sha);
   return ok ? ALLOW : deny('land', appMergeWhy(deps, dir, repo, shape.pr));
+}
+
+/** The ready tap of an app PR (app-ask.mjs ready). Anchored, as the other labels. */
+export const isReadyLabel = (label: string): boolean => /^Mark ready for review(?: \(Recommended\))?$/.test(label);
+
+/**
+ * The PR-ready step (part B, seat ruling 2): in a covered app folder it needs Dave's ready tap, key owner/name#N (lowercase), step ready, used once.
+ * The head is not read (no GitHub call in a PreToolUse hook): the offer stored it, and it is printed in the allow line as the audit record.
+ * A CCv3 checkout is judged by pre-pr-gate (always denied there); an uncovered folder passes, as before.
+ */
+function judgeReady(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decision {
+  const route = routeOf(deps, dir, cmd);
+  if (route === 'foreign') return deny('repo-foreign', goThereWhy(cmd.repo!));
+  if (route === 'ccv3') return ALLOW;
+  return homeRead(inApp(deps, () => coveredCall(deps, dir, (place) => appReadyIn(shape, deps, dir, cmd, place))));
+}
+function appReadyIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: Place): Decision {
+  if (shape.pr === null) return deny('no-pr', `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>).`);
+  const repo = appRepoFor(cmd, deps, dir, place, { sub: 'ready', pr: shape.pr });
+  if ('action' in repo) return repo;
+  const key = decisionKey({ repo: repo.key, pr: shape.pr });
+  const row = decisionRows(deps.env).find((r) => r.step === 'ready' && r.key === key && isReadyLabel(r.label));
+  if (!row) return deny('ready', `no "ready" decision from Dave for PR #${prose(shape.pr)} of ${prose(repo.key)} (folder ${at(dir)}). ${askPart(deps, repo.offer, dir, (c) => `Ask him first: run ${c}, ${ASK_HOW}, then mark the PR ready only after he taps "Mark ready for review".`)} The tap is used once.`);
+  // Single use: the tap is used up as the command is allowed (as pre-pr-gate does for a cli-skip tap). A failed use is a deny (fail closed).
+  const used = decisionUse({ step: 'ready', key, head: row.head });
+  if (!used.ok) return deny('ready', `PR #${prose(shape.pr)} of ${prose(repo.key)}: Dave's ready tap could not be used up (${prose(used.reason)}), so the step does not run. Ask him again.`);
+  return { action: 'allow', notice: `ready tap used: ${repo.key}#${shape.pr} (offered at head ${row.head.slice(0, 7)}).` };
 }
 
 /**
@@ -3212,9 +3251,9 @@ function judgeAt(s: Shape, deps: Deps, cwd: string, shell: 'bash' | 'pwsh', name
     const all = [...new Set([cwd, ...dirs])];
     const ccv3 = cmd.named === CCV3_REPO || all.some((d) => isCcv3Checkout(deps, d));
     // No CCv3 folder: a covered folder on the path denies too (R3a).
-    return ccv3 ? [deny('position-unknown', POSITION_WHY)] : appPositionAt(deps, all, 'other', s.kind === 'create' ? { sub: 'open-pr' } : { sub: 'merge', pr: s.pr ?? '<pr>' });
+    return ccv3 ? [deny('position-unknown', POSITION_WHY)] : appPositionAt(deps, all, 'other', s.kind === 'create' ? { sub: 'open-pr' } : { sub: s.kind === 'ready' ? 'ready' : 'merge', pr: s.pr ?? '<pr>' });
   }
-  return dirs.map((d) => (s.kind === 'create' ? judgeCreate(s, deps, d, cmd) : judgeLand(s, deps, d, cmd)));
+  return dirs.map((d) => (s.kind === 'create' ? judgeCreate(s, deps, d, cmd) : s.kind === 'ready' ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd)));
 }
 
 /**

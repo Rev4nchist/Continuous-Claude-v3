@@ -632,8 +632,10 @@ describe('C10 labels and heads of a covered merge (G3)', () => {
     tap('land', 'Rev4nchist/Continuous-Claude-v3#7', HEAD, 'Merge now (no READY check)');
     expect(denyOf(bash(MERGE, '/work/cc'))?.pattern).toBe('land');
   });
-  it('a covered merge refuses "Land now" and "Land when READY"', () => {
-    mergeX('acme/app-x', 'Land now'); mergeX('acme/app-x', 'Land when READY');
+  // Re-pinned by part B (seat ruling 3, 11-30): the old row said a covered merge refuses "Land now" and "Land when READY". They now count, for a raw merge
+  // that names the tapped head (rows PB1); any other label still does not.
+  it('a covered merge refuses a label that does not land (Keep open, Return to draft)', () => {
+    mergeX('acme/app-x', 'Keep open'); mergeX('acme/app-x', 'Return to draft');
     expect(denyOf(bash(MERGE))?.pattern).toBe('land');
   });
   it('a covered merge needs sha= or --match-head-commit equal to the tapped head', () => {
