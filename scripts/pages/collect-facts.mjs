@@ -25,6 +25,7 @@ const CUTOFF_HOUR = 6;
 const ASK_LIMIT_DAYS = 21;
 const IDLE_HOURS = 4;
 const FAIL_PCT_LIMIT = 30;
+const LANE_EXPORT_STALE_HOURS = 3; // the export ticks every 30 minutes; 3 hours is six missed ticks
 
 const fmt = new Intl.DateTimeFormat('en-CA', {
   timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -134,17 +135,43 @@ export function landsFromGit(repo, ref, start, end) {
 }
 
 /**
+ * The CI state of one merge from its workflow runs. Zero runs is "not checked", never green. A run still going is "running".
+ * A cancelled run (a superseded concurrency run) is not a failure: it is left out of the count, and a merge whose runs are all cancelled reads "cancelled".
+ */
+export function ciState(runs) {
+  if (!runs.length) return 'not checked';
+  if (runs.some((r) => r.status !== 'completed')) return 'running';
+  const counted = runs.filter((r) => r.conclusion !== 'cancelled');
+  if (!counted.length) return 'cancelled';
+  return counted.every((r) => ['success', 'skipped', 'neutral'].includes(r.conclusion)) ? 'green' : 'red';
+}
+
+/**
  * Main CI state of one merge, and whether the GitHub read worked: { state, ok }. A short sha returns zero runs, so the full sha is used.
- * Zero runs is "not checked", never green. A failed read is also "not checked", with ok false so the gh source says so.
+ * The read asks for 100 runs a page and follows the pages, so a merge with many runs never reads green on the first page alone.
+ * A failed read is "not checked", with ok false so the gh source says so.
  */
 export function ciRead(repo, slug, sha) {
   try {
-    const j = JSON.parse(sh('gh', ['api', `repos/${slug}/actions/runs?head_sha=${sha}&per_page=20`], repo));
-    const runs = (j.workflow_runs || []).filter((r) => r.head_sha === sha);
-    if (!runs.length) return { state: 'not checked', ok: true };
-    if (runs.some((r) => r.status !== 'completed')) return { state: 'running', ok: true };
-    return { state: runs.every((r) => ['success', 'skipped', 'neutral'].includes(r.conclusion)) ? 'green' : 'red', ok: true };
+    const raw = sh('gh', ['api', '--paginate', `repos/${slug}/actions/runs?head_sha=${sha}&per_page=100`, '--jq', '.workflow_runs[] | {head_sha, status, conclusion}'], repo);
+    const runs = raw.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.head_sha === sha);
+    return { state: ciState(runs), ok: true };
   } catch { return { state: 'not checked', ok: false }; }
+}
+
+/** The gh source. It is ok only when the run read at least one land and every read worked: a day with no land read nothing, so it is "not checked". */
+export function ghStatus(useGh, reads) {
+  return { ok: Boolean(useGh) && reads.length > 0 && reads.every((r) => r.ok) };
+}
+
+/**
+ * The age of the lane export. A time that is missing or not a time is not ok (the age cannot be proved). Past the limit the export is stale:
+ * the Waits, asks, idle and lapsed-lease numbers still print, and the source row and the Stuck line say the export is old.
+ */
+export function exportAge(exportedAt, nowMs) {
+  const t = Date.parse(exportedAt);
+  if (!Number.isFinite(t)) return { ok: false, stale: false, hours: null };
+  return { ok: true, stale: (nowMs - t) / HOUR > LANE_EXPORT_STALE_HOURS, hours: Math.max(0, Math.floor((nowMs - t) / HOUR)) };
 }
 
 function arg(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
@@ -178,7 +205,7 @@ export function collect(argv, env = process.env) {
   const useGh = !argv.includes('--no-gh');
   const reads = lands.map((l) => (useGh ? ciRead(repo, slug, l.sha) : { state: 'not checked', ok: false }));
   facts.lands = lands.map((l, i) => ({ ...l, lanes: lane.get(l.pr) || [], ci: reads[i].state }));
-  const ghOk = useGh && reads.every((r) => r.ok);
+  const ghOk = ghStatus(useGh, reads).ok;
   note('gh', ghOk, ghOk ? facts.asof.iso : null);
 
   if (decisionText === null) note('decision-log', false, null);
@@ -200,13 +227,19 @@ export function collect(argv, env = process.env) {
   const exp = readText(path.join(laneDir, 'lanes-all.json'));
   let board = null;
   try { board = exp && JSON.parse(exp); } catch { /* ok:false below */ }
+  let age = null;
   if (board && Array.isArray(board.rows)) {
     facts.board = boardFacts(board.rows, nowMs);
     facts.board.new_cards = board.rows.filter((r) => r.created_day === day).length;
-    note('lane-export', true, board.exportedAt || null);
+    age = exportAge(board.exportedAt, nowMs);
+    note('lane-export', age.ok, board.exportedAt || null);
+    if (age.stale) sources[sources.length - 1].stale = true;
   } else note('lane-export', false, null);
 
-  if (facts.board) facts.stuck = stuckFrom(facts.board, facts.runs);
+  if (facts.board) {
+    facts.stuck = stuckFrom(facts.board, facts.runs);
+    if (age && age.stale) facts.stuck.push({ kind: 'export-stale', n: age.hours });
+  }
   facts.sources = sources;
   const need = ['clock', 'git', 'lane-export'].filter((n) => !sources.find((s) => s.name === n && s.ok));
   return { code: need.length ? 2 : 0, facts, err: need.length ? `collect-facts: source failed: ${need.join(', ')}` : '' };
@@ -220,7 +253,7 @@ export function main(argv) {
   const text = `${JSON.stringify(r.facts, null, 2)}\n`;
   if (out) { fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true }); fs.writeFileSync(out, text); }
   console.log(`day ${r.facts.day.date} (${r.facts.day.why}); lands ${r.facts.lands.length}; taps ${r.facts.taps ? r.facts.taps.count : 'not checked'}; runs ${r.facts.runs ? `${r.facts.runs.starts} starts, ${r.facts.runs.fail} FAIL of ${r.facts.runs.ends} ended` : 'not checked'}`);
-  for (const s of r.facts.sources) console.log(`  ${s.name}: ${s.ok ? 'ok' : 'not checked'}${s.read_at ? ` @ ${s.read_at}` : ''}`);
+  for (const s of r.facts.sources) console.log(`  ${s.name}: ${s.ok ? (s.stale ? 'stale' : 'ok') : 'not checked'}${s.read_at ? ` @ ${s.read_at}` : ''}`);
   return r.code;
 }
 
