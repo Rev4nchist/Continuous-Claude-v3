@@ -189,7 +189,7 @@ try {
 
   # W4: -IgnoreReview skips the re-check and says so
   $c4 = New-Case 'w4' 1 '  re-check: must not run'
-  $r4 = Invoke-Land $c4 @('-IgnoreReview')
+  $r4 = Invoke-Land $c4 @('-IgnoreReview', '-WaiverReason', 'test waiver')
   Check 'W4 -IgnoreReview: the re-check did not run' (-not (Test-Path $c4.Args))
   Check 'W4 -IgnoreReview: the merge call was made' (Test-Path $c4.Merge)
   Check 'W4 -IgnoreReview: output says the review checks are skipped' ($r4.Text -match '-IgnoreReview: skipping the READY check and the pre-merge re-check')
@@ -222,18 +222,18 @@ try {
 
   # W7: -IgnoreReview runs the helper with --warn and still merges, even when the helper refuses
   $c7 = New-Case 'w7' 1 '  re-check: must not run' 1 'WARNING: no record for this head'
-  $r7 = Invoke-Land $c7 @('-IgnoreReview')
+  $r7 = Invoke-Land $c7 @('-IgnoreReview', '-WaiverReason', 'test waiver')
   $args7 = if (Test-Path $c7.NoneArgs) { Get-Content -LiteralPath $c7.NoneArgs -Raw } else { '' }
   Check 'W7 -IgnoreReview: the helper ran with --warn' ($args7 -match '--warn')
   Check 'W7 -IgnoreReview: the merge call was made even though the helper exited 1' ((Test-Path $c7.Merge) -and $r7.Code -eq 0)
   Check 'W7 -IgnoreReview: the warning is printed and is in the LANDED summary' ($r7.Text -match 'WARNING: no record for this head' -and $r7.Text -match 'LANDED #7:[^\r\n]*WARNING: no record for this head')
   # W7b: -IgnoreReview and the helper printed nothing and failed (it did not run): the LANDED line says so
   $c7b = New-Case 'w7b' 1 '  re-check: must not run' 3 ''
-  $r7b = Invoke-Land $c7b @('-IgnoreReview')
+  $r7b = Invoke-Land $c7b @('-IgnoreReview', '-WaiverReason', 'test waiver')
   Check 'W7b -IgnoreReview, helper failed silently: the merge still goes and the LANDED line names the failure' ((Test-Path $c7b.Merge) -and $r7b.Text -match 'LANDED #7:[^\r\n]*WARNING: none-pick check did not run \(exit 3\)')
 
   # W8: the migration gate refuses (exit 1): nothing merges, with and without -IgnoreReview (it is not a review check)
-  foreach ($extra in @(@(), @('-IgnoreReview'))) {
+  foreach ($extra in @(@(), @('-IgnoreReview', '-WaiverReason', 'test waiver'))) {
     $label = if ($extra.Count) { '-IgnoreReview' } else { 'normal' }
     $c8 = New-Case "w8-$($label.TrimStart('-'))" 0 '  re-check: PR #7 is unchanged' 0 '' 1
     $r8 = Invoke-Land $c8 $extra
@@ -248,7 +248,7 @@ try {
   Check 'W8b gate exit 0: the merge call was made' ((Test-Path $c8b.Merge) -and $r8b.Code -eq 0)
 
   # WD1: decisions.enforce true and the land check refuses (exit 1): nothing merges, with and without -IgnoreReview
-  foreach ($extra in @(@(), @('-IgnoreReview'))) {
+  foreach ($extra in @(@(), @('-IgnoreReview', '-WaiverReason', 'test waiver'))) {
     $label = if ($extra.Count) { 'ignore' } else { 'normal' }
     $cd1 = New-Case "wd1-$label" 0 '  re-check: PR #7 is unchanged' 0 '' 0 'true' 1
     $rd1 = Invoke-Land $cd1 $extra

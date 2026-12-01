@@ -25,8 +25,8 @@ Each pull request to `main` passes automated checks before the operator merges i
 Status on 2026-10-26: a label relaxes the Greptile requirement only when the review router has
 classified the current head. A stale or unrouted label keeps Greptile required. A change that lets
 CodeRabbit stand in for Greptile on every path is in progress on another branch
-(`feat/ccv3-router-followups`, not merged). The only override is `land-pr.ps1 -IgnoreReview`, which
-also skips the CI gate.
+(`feat/ccv3-router-followups`, not merged). The only override is `land-pr.ps1 -IgnoreReview -WaiverReason "<why>"`, which
+skips the review checks. It never skips a red CI check, and it refuses with no reason.
 
 The operator merges. No tool merges without the operator's yes.
 
