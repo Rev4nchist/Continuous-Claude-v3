@@ -2266,3 +2266,81 @@ test('HB10: the lock record carries the session label as holder and session; wit
   assert.equal(bare.holder, 'hook build');
   assert.equal(bare.session, null);
 });
+
+// ---------- card run-lock-heavy-4 (Dave, morning sitting 2026-12-01: "Raise to 4 or less than 3gb free") ----------
+// Up to 4 heavy pre-pr runs at once, and no new heavy start under 3 GB free. The load bar and the read-twice rule stay. How it fails, one test each:
+//   RH1  the 4th test-phase pre-pr is refused at 3.1 GB, or the 5th is granted          (the code limit stays 2, or no limit at all)
+//   RH2  a start at 2.9 GB is granted, or a start at exactly 3 GB is refused            (the floor stays 5)
+//   RH3  the 4th heavy-flagged pre-pr is refused, or the 5th is granted                 (the heavy limit stays 1)
+//   RH4  the code limits are not 4 and 4, or the LIMITS file cannot lower to 3 and 2     (readLimits keeps the old maximums)
+test('RH1: four test-phase pre-prs are granted at 3.1 GB free and the fifth is refused', async () => {
+  const ctx = setup({ free: 3.1, load: 20 });
+  ctx.mode('grant');
+  for (let i = 0; i < 4; i++) {
+    const r = await take(ctx, 'pre-pr', 100 + i);
+    assert.equal(r.granted, true, `pre-pr ${i + 1}: ${r.lines.join(' | ')}`);
+  }
+  live(ctx, 104);
+  const fifth = await prePr(ctx, 104);
+  assert.equal(fifth.granted, false);
+  assert.ok(fifth.keys.includes('slots'), `keys: ${fifth.keys}`);
+  assert.match(fifth.lines.join('\n'), /4 pre-pr runs in the test phase, the limit in force is 4 \(code\)/);
+});
+
+test('RH2: under 3 GB a start is refused (pre-pr key memory, other heavy kinds key floor); at exactly 3 GB it is granted', async () => {
+  const low = setup({ free: 2.9, load: 20 });
+  low.mode('grant');
+  live(low, 100);
+  const pre = await prePr(low, 100);
+  assert.equal(pre.granted, false, 'pre-pr at 2.9 GB');
+  assert.ok(pre.keys.includes('memory'), `keys: ${pre.keys}`);
+  assert.match(pre.lines.join('\n'), /free memory 2\.9 GB under 3 GB/);
+  for (const kind of KEEP_FLOOR_KINDS) {
+    const c = setup({ free: 2.9, load: 20 });
+    c.mode('grant');
+    live(c, 100);
+    const r = await acquire({ kind, pid: 100, holder: 't' }, c.d);
+    assert.equal(r.granted, false, `${kind} at 2.9 GB`);
+    assert.ok(r.keys.includes('floor'), `${kind} keys: ${r.keys}`);
+    assert.match(r.lines.join('\n'), /under 3 GB/);
+  }
+  for (const kind of ['pre-pr', ...KEEP_FLOOR_KINDS]) {
+    const edge = setup({ free: 3, load: 20 });
+    edge.mode('grant');
+    live(edge, 100);
+    assert.equal((await acquire({ kind, pid: 100, holder: 't' }, edge.d)).granted, true, `${kind} at exactly 3 GB`);
+  }
+});
+
+test('RH3: four heavy-flagged pre-prs are granted at 3.1 GB and the fifth is refused with key heavy', async () => {
+  const ctx = setup({ free: 3.1, load: 20 });
+  ctx.mode('grant');
+  for (let i = 0; i < 4; i++) {
+    live(ctx, 100 + i);
+    const r = await prePr(ctx, 100 + i, { heavy: true });
+    ctx.st.now += 3 * MIN;
+    assert.equal(r.granted, true, `heavy pre-pr ${i + 1}: ${r.lines.join(' | ')}`);
+  }
+  live(ctx, 104);
+  const fifth = await prePr(ctx, 104, { heavy: true });
+  assert.equal(fifth.granted, false);
+  assert.ok(fifth.keys.includes('heavy'), `keys: ${fifth.keys}`);
+  assert.match(fifth.lines.join('\n'), /the heavy limit in force is 4 \(code\)/);
+});
+
+test('RH4: the code limits are 4 and 4, and a LIMITS file can lower them to 3 and 2 but not raise them to 5', () => {
+  assert.deepEqual(RL.readLimits(setup().dir), { test: 4, heavy: 4, source: 'code' });
+  const lower = setup();
+  writeLimits(lower, JSON.stringify({ test: 3, heavy: 2 }));
+  assert.deepEqual(RL.readLimits(lower.dir), { test: 3, heavy: 2, source: 'LIMITS file' });
+  const same = setup();
+  writeLimits(same, JSON.stringify({ test: 4, heavy: 4 }));
+  assert.deepEqual(RL.readLimits(same.dir), { test: 4, heavy: 4, source: 'LIMITS file' }, 'equal to the code limits is allowed');
+  for (const text of [JSON.stringify({ test: 5, heavy: 4 }), JSON.stringify({ test: 4, heavy: 5 }), JSON.stringify({ test: 5, heavy: 5 })]) {
+    const c = setup();
+    writeLimits(c, text);
+    const l = RL.readLimits(c.dir);
+    assert.deepEqual([l.test, l.heavy], [1, 1], `LIMITS ${text}`);
+    assert.match(l.source, /LIMITS file not valid/);
+  }
+});
