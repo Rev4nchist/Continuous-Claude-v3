@@ -4522,3 +4522,227 @@ test('AR5: appReviewers none still keeps every other READY reason (a draft, an u
   const open = evaluate(appInput({ top: { appReviewers: 'none', threads: [{ isResolved: false }] } }));
   assert.equal(open.ready, false);
 });
+
+// ---------- card re-gate-ready-a: READY from the engine record (report-only by default) ----------
+// evaluate gets an optional `engine` input: { records, pinnedRunIds, ledgerIds, reportOnly }. null or absent = the old behaviour and localReview null.
+// A record counts only when: status ok, coverage complete, trusted true, not in the sweep pinned list, cursorRunId in the cursor ledger,
+// engineMainSha a 40-hex sha, head equal to the PR head, not a shadow record, not selfCheck, and not 0 files on a risk:high PR.
+// Open Majors are recomputed over the accepted records only. They block READY only when reportOnly is false.
+
+const ER_SHA = 'd'.repeat(40);
+const erRecord = (over = {}) => ({
+  runId: 'r1', head: HEAD, branch: 'feat/x', status: 'ok', trusted: true, coverage: { selected: 3, complete: true },
+  cursorRunId: 'cur-1', engineMainSha: ER_SHA, findings: [], ts: '2026-12-01T12:00:00.000Z', ...over,
+});
+const erEngine = (records, over = {}) => ({ records, pinnedRunIds: [], ledgerIds: ['cur-1', 'cur-2'], reportOnly: true, ...over });
+const erEval = (engine, top = {}) => evaluate({ ...input(), engine, ...top });
+const erMajor = (id = 'f1') => ({ id, severity: 'major', status: 'open', confidence: 4, title: 't', file: 'a.mjs', line: 1 });
+const erReasons = (r) => r.reasons.filter((x) => /engine/i.test(x));
+
+test('ER1: no engine input keeps the old result and gives localReview null', () => {
+  const r = evaluate(input());
+  assert.equal(r.ready, true);
+  assert.equal(r.localReview, null);
+  assert.equal(erEval(null).localReview, null);
+});
+
+test('ER2: record missing: report-only says so and refuses nothing; enforce mode refuses', () => {
+  const soft = erEval(erEngine([]));
+  assert.equal(soft.ready, true);
+  assert.equal(soft.localReview.state, 'missing');
+  assert.equal(soft.localReview.reportOnly, true);
+  assert.deepEqual(erReasons(soft), []);
+  const hard = erEval(erEngine([], { reportOnly: false }));
+  assert.equal(hard.ready, false);
+  assert.ok(erReasons(hard).some((x) => /no trusted engine record/.test(x)), hard.reasons.join('; '));
+});
+
+test('ER3: an accepted record is read: state ok, its runId and engineMainSha, no Major, READY in both modes', () => {
+  for (const reportOnly of [true, false]) {
+    const r = erEval(erEngine([erRecord()], { reportOnly }));
+    assert.equal(r.ready, true, `reportOnly ${reportOnly}: ${r.reasons.join('; ')}`);
+    assert.equal(r.localReview.state, 'ok');
+    assert.equal(r.localReview.runId, 'r1');
+    assert.equal(r.localReview.engineMainSha, ER_SHA);
+    assert.equal(r.localReview.majorsOpen, 0);
+  }
+});
+
+const ER_REFUSED = {
+  'a record of another head (stale SHA)': { head: OLD },
+  'a shadow record': { source: 'shadow' },
+  'an untrusted record': { trusted: false },
+  'a selfCheck record': { selfCheck: true },
+  'a failed run': { status: 'failed' },
+  'an incomplete coverage': { coverage: { selected: 3, complete: false } },
+  'no cursorRunId': { cursorRunId: undefined },
+  'a cursorRunId the ledger does not hold': { cursorRunId: 'cur-unknown' },
+  'no engineMainSha': { engineMainSha: undefined },
+  'a short engineMainSha': { engineMainSha: 'abc123' },
+};
+for (const [label, over] of Object.entries(ER_REFUSED)) {
+  test(`ER4: ${label} is refused: record missing, one ignored line, and enforce mode blocks`, () => {
+    const soft = erEval(erEngine([erRecord(over)]));
+    assert.equal(soft.localReview.state, 'missing');
+    assert.equal(soft.localReview.ignored.length, 1);
+    assert.equal(typeof soft.localReview.ignored[0].why, 'string');
+    assert.equal(erEval(erEngine([erRecord(over)], { reportOnly: false })).ready, false);
+  });
+}
+
+test('ER5: a pinned-copy record is never read: with a trusted record READY reads the trusted one; with only the pinned one the record is missing', () => {
+  const pinned = erRecord({ runId: 'p1', cursorRunId: 'cur-1', ts: '2026-12-01T13:00:00.000Z' });
+  const live = erRecord({ runId: 'r2', cursorRunId: 'cur-2', ts: '2026-12-01T11:00:00.000Z' });
+  const both = erEval(erEngine([pinned, live], { pinnedRunIds: ['p1'] }));
+  assert.equal(both.localReview.state, 'ok');
+  assert.equal(both.localReview.runId, 'r2', 'the newer record is pinned, so the older trusted record is the one read');
+  assert.ok(both.localReview.ignored.some((i) => i.runId === 'p1' && /pinned/.test(i.why)), JSON.stringify(both.localReview.ignored));
+  const only = erEval(erEngine([pinned], { pinnedRunIds: ['p1'], reportOnly: false }));
+  assert.equal(only.localReview.state, 'missing');
+  assert.equal(only.ready, false);
+});
+
+test('ER6: the newest accepted record is the one named', () => {
+  const older = erRecord({ runId: 'r1', ts: '2026-12-01T10:00:00.000Z' });
+  const newer = erRecord({ runId: 'r2', cursorRunId: 'cur-2', ts: '2026-12-01T12:00:00.000Z' });
+  assert.equal(erEval(erEngine([newer, older])).localReview.runId, 'r2');
+});
+
+test('ER7: an open Major is reported in report-only mode (READY stays) and blocks in enforce mode', () => {
+  const rec = erRecord({ findings: [erMajor()] });
+  const soft = erEval(erEngine([rec]));
+  assert.equal(soft.ready, true);
+  assert.equal(soft.localReview.majorsOpen, 1);
+  assert.deepEqual(erReasons(soft), []);
+  const hard = erEval(erEngine([rec], { reportOnly: false }));
+  assert.equal(hard.ready, false);
+  assert.ok(erReasons(hard).some((x) => /open Major/.test(x)), hard.reasons.join('; '));
+});
+
+test('ER8: Majors are recomputed over the accepted records only (an untrusted record cannot block); an older accepted run keeps its Major (union)', () => {
+  const clean = erRecord({ runId: 'r2', cursorRunId: 'cur-2', ts: '2026-12-01T12:00:00.000Z' });
+  const untrustedMajor = erRecord({ runId: 'r3', trusted: false, findings: [erMajor('x1')], ts: '2026-12-01T13:00:00.000Z' });
+  const a = erEval(erEngine([clean, untrustedMajor], { reportOnly: false }));
+  assert.equal(a.localReview.majorsOpen, 0);
+  assert.equal(a.ready, true, a.reasons.join('; '));
+  const olderMajor = erRecord({ runId: 'r1', findings: [erMajor('y1')], ts: '2026-12-01T10:00:00.000Z' });
+  const b = erEval(erEngine([olderMajor, clean], { reportOnly: false }));
+  assert.equal(b.localReview.majorsOpen, 1, 'a re-run cannot erase an earlier Major');
+  assert.equal(b.ready, false);
+});
+
+test('ER9: a record over 0 files on a risk:high PR is refused; over 0 files with no label it is accepted', () => {
+  const zero = erRecord({ coverage: { selected: 0, complete: true } });
+  const high = { pull: { ...input().pull, labels: [{ name: 'risk:high' }] } };
+  const refused = erEval(erEngine([zero]), high);
+  assert.equal(refused.localReview.state, 'missing');
+  assert.ok(refused.localReview.ignored.some((i) => /0 files/.test(i.why)), JSON.stringify(refused.localReview.ignored));
+  assert.equal(erEval(erEngine([zero])).localReview.state, 'ok');
+  assert.equal(erEval(erEngine([erRecord()]), high).localReview.state, 'ok');
+});
+
+test('ER10: engineReportOnlyOf reads engine_gate.report_only; anything but the boolean false means true (fail safe)', () => {
+  assert.equal(RS.engineReportOnlyOf({ engine_gate: { report_only: false } }), false);
+  assert.equal(RS.engineReportOnlyOf({ engine_gate: { report_only: true } }), true);
+  for (const bad of [undefined, null, {}, { engine_gate: {} }, { engine_gate: { report_only: 'false' } }, { engine_gate: { report_only: 0 } }, { engine_gate: null }]) {
+    assert.equal(RS.engineReportOnlyOf(bad), true, JSON.stringify(bad));
+  }
+  const live = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'review-router.config.json'), 'utf8'));
+  assert.equal(RS.engineReportOnlyOf(live), true, 'the live config stays report-only');
+});
+
+// The live reader: records at the head, the sweep's pinned list and the cursor ledger, from folders named by the environment.
+import { mkdirSync as erMkdir } from 'node:fs';
+
+function erState(over = {}) {
+  const root = mkdtempSync(path.join(tmpdir(), 'er-state-'));
+  const env = { LOCAL_REVIEW_STATE_DIR: root, CURSOR_REVIEW_LEDGER: path.join(root, 'ledger.jsonl') };
+  const rec = erRecord(over.record);
+  erMkdir(path.join(root, 'feat-x', HEAD), { recursive: true });
+  writeFileSync(path.join(root, 'feat-x', HEAD, `${rec.runId}.json`), JSON.stringify(rec));
+  writeFileSync(path.join(root, 'feat-x', HEAD, `${rec.runId}.trace.json`), '{"not":"a record"}');
+  if (over.ledger !== null) writeFileSync(env.CURSOR_REVIEW_LEDGER, over.ledger ?? `${JSON.stringify({ phase: 'start', id: 'cur-1' })}\nthis line is damaged {\n${JSON.stringify({ phase: 'end', id: 'cur-9' })}\n`);
+  if (over.pinned !== null) {
+    erMkdir(path.join(root, 'cli-pairs'), { recursive: true });
+    writeFileSync(path.join(root, 'cli-pairs', 'sweep-runs.jsonl'), over.pinned ?? `${JSON.stringify({ runId: 'p1', pinned: true })}\n${JSON.stringify({ runId: 'r5', pinned: false })}\n`);
+  }
+  return { root, env };
+}
+
+test('ER11: readEngineInput reads the records at the head (trace files skipped), the pinned run ids and the ledger ids; a damaged ledger line is skipped', () => {
+  const { root, env } = erState();
+  try {
+    const got = RS.readEngineInput({ branch: 'feat/x', head: HEAD, env });
+    assert.deepEqual(got.records.map((r) => r.runId), ['r1']);
+    assert.deepEqual(got.pinnedRunIds, ['p1']);
+    assert.deepEqual([...got.ledgerIds].sort(), ['cur-1', 'cur-9']);
+    const r = erEval({ ...got, reportOnly: false });
+    assert.equal(r.localReview.state, 'ok');
+    assert.equal(r.ready, true, r.reasons.join('; '));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ER12: no folders and no files give empty lists (a head with no run is "record missing", not an error)', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'er-empty-'));
+  try {
+    const got = RS.readEngineInput({ branch: 'feat/x', head: HEAD, env: { LOCAL_REVIEW_STATE_DIR: root, CURSOR_REVIEW_LEDGER: path.join(root, 'none.jsonl') } });
+    assert.deepEqual({ records: got.records, pinnedRunIds: got.pinnedRunIds, ledgerIds: [...got.ledgerIds] }, { records: [], pinnedRunIds: [], ledgerIds: [] });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ER13: a pinned list that exists but cannot be read throws (fail closed: the caller then reads no record)', () => {
+  const { root, env } = erState({ pinned: `${JSON.stringify({ runId: 'p1', pinned: true })}\nnot json at all\n` });
+  try {
+    assert.throws(() => RS.readEngineInput({ branch: 'feat/x', head: HEAD, env }), /sweep-runs/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ER14: the CLI --fixture path carries the engine input and prints localReview in JSON', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'er-cli-'));
+  try {
+    const file = path.join(dir, 'fixture.json');
+    writeFileSync(file, JSON.stringify({ ...input(), engine: erEngine([erRecord({ findings: [erMajor()] })], { reportOnly: false }) }));
+    const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'review-status.mjs');
+    const out = spawnSync(process.execPath, [script, '--fixture', file, '--json'], { encoding: 'utf8' });
+    const json = JSON.parse(out.stdout);
+    assert.equal(json.localReview.state, 'ok');
+    assert.equal(json.localReview.majorsOpen, 1);
+    assert.equal(json.ready, false);
+    assert.ok(json.reasons.some((x) => /open Major/.test(x)), json.reasons.join('; '));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// review-status.mjs keeps a small copy of three rules of local-review/record.mjs (an import would widen the import closure of land-none-check.mjs).
+// This row pins the copy: if record.mjs changes its state root, its branch folder name, its record list or its open-Major rule, it fails here.
+import { listRecords as erListRecords, majorsOpen as erMajorsOpen, stateRoot as erStateRoot, branchSlug as erBranchSlug } from './local-review/record.mjs';
+
+test('ER15: the copy of the record.mjs rules in review-status.mjs agrees with record.mjs: state root, branch folder, record list, open Majors', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'er-drift-'));
+  const env = { LOCAL_REVIEW_STATE_DIR: root, CURSOR_REVIEW_LEDGER: path.join(root, 'none.jsonl') };
+  try {
+    assert.equal(erStateRoot({ env }), root, 'the state root comes from LOCAL_REVIEW_STATE_DIR');
+    for (const branch of ['feat/x', 'feat/a b', 'weird:name*', 're/re-gate-ready-a']) {
+      const dir = path.join(root, erBranchSlug(branch), HEAD);
+      erMkdir(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'r1.json'), JSON.stringify(erRecord({ runId: 'r1', branch })));
+      writeFileSync(path.join(dir, 'r2.json'), JSON.stringify(erRecord({ runId: 'r2', branch })));
+      writeFileSync(path.join(dir, 'r2.trace.json'), '{}');
+      writeFileSync(path.join(dir, 'broken.json'), 'not json');
+      const theirs = erListRecords({ branch, head: HEAD }, { env }).records.map((r) => r.record.runId);
+      const ours = RS.readEngineInput({ branch, head: HEAD, env }).records.map((r) => r.runId);
+      assert.deepEqual(ours, theirs, `branch ${branch}`);
+      assert.deepEqual(ours, ['r1', 'r2']);
+    }
+    assert.throws(() => erBranchSlug('a/../b'));
+    assert.throws(() => RS.readEngineInput({ branch: 'a/../b', head: HEAD, env }));
+    assert.throws(() => RS.readEngineInput({ branch: 'feat/x', head: 'abc', env }));
+    const findings = [
+      { id: 'a', severity: 'major' }, { id: 'b', severity: 'critical', confidence: 2 }, { id: 'c', severity: 'minor' }, { id: 'd', severity: 'major', status: 'fixed' },
+      { id: 'e', severity: 'major', confidence: 'x' }, { severity: 'critical', file: 'f', line: 2, title: 't' }, { severity: 'critical', file: 'f', line: 2, title: 't' },
+      { id: 'a', severity: 'major', confidence: 5 },
+    ];
+    const rec = erRecord({ findings });
+    assert.equal(RS.engineEvidence({ records: [rec], head: HEAD, ledgerIds: ['cur-1'] }).majorsOpen, erMajorsOpen([rec]).length);
+    assert.equal(erMajorsOpen([rec]).length, 3, 'a, e (no usable confidence counts as 3) and the finding with no id');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
