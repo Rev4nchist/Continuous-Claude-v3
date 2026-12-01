@@ -10,6 +10,7 @@
 // Tests: land-decision.test.mjs. The same label rule is in .claude/hooks/src/decision-gate.ts (isLandLabel).
 import { pathToFileURL } from 'node:url';
 import { decisionKey, decisionRead, decisionUse } from './lib/decisions.mjs';
+import { canonRepo } from './lib/repo-of-folder.mjs';
 
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 const LAND_LABEL = /^Land (?:now|when READY)\b/;
@@ -24,7 +25,7 @@ function parse(argv) {
   const pr = argv[1];
   const head = flag(argv, '--head');
   if (!/^\d+$/.test(pr ?? '') || !/^[0-9a-f]{7,64}$/i.test(head ?? '')) return null;
-  return { pr: Number(pr), repo: flag(argv, '--repo') ?? REPO, head };
+  return { pr: Number(pr), repo: canonRepo(flag(argv, '--repo') ?? REPO, REPO), head };
 }
 
 export function landVerdict({ pr, repo, head }) {
