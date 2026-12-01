@@ -351,6 +351,30 @@ describe('WW14 the banner counters', () => {
   });
 });
 
+// Card send-word-pending-failure-paths, item 3 (CodeRabbit CLI run 2): the banner row must not pass when the hook exits nonzero but printed text.
+// Change that breaks it: measureBanner calls a text with a failed exit status a good reading.
+describe('WW15 the banner row reads the exit status of the hook', () => {
+  it('a hook that prints text but exits 1 makes the row fail and the detail names it', async () => {
+    const { measureBanner } = await import('./wake-watch-banner.mjs');
+    const dir = tmpDir();
+    const hook = path.join(dir, 'fake-hook.mjs');
+    fs.writeFileSync(hook, `process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: 'SEAT: #aaaaaaaa\\nsome banner text' } })); process.exit(1);\n`);
+    const fakeDb = { query: async () => ({ rows: [] }) };
+    const r = await measureBanner({ db: fakeDb, url: 'postgresql://x@127.0.0.1:1/scratch', repo: dir, registry: path.join(dir, 'registry.json'), tmp: dir, board: 'b', seat: 'aaaaaaaa-0000-4000-8000-000000000000', hook });
+    assert.equal(r.ok, false);
+    assert.match(r.detail, /exit/);
+  });
+  it('a hook that exits 0 with text still passes', async () => {
+    const { measureBanner } = await import('./wake-watch-banner.mjs');
+    const dir = tmpDir();
+    const hook = path.join(dir, 'fake-hook.mjs');
+    fs.writeFileSync(hook, `process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: 'SEAT: #aaaaaaaa\\nsome banner text' } }));\n`);
+    const fakeDb = { query: async () => ({ rows: [] }) };
+    const r = await measureBanner({ db: fakeDb, url: 'postgresql://x@127.0.0.1:1/scratch', repo: dir, registry: path.join(dir, 'registry.json'), tmp: dir, board: 'b', seat: 'aaaaaaaa-0000-4000-8000-000000000000', hook });
+    assert.equal(r.ok, true, r.detail);
+  });
+});
+
 describe('WW10 the seams', () => {
   it('WAKE_WATCH_LANE_CLI and WAKE_WATCH_DIR are ignored unless WAKE_WATCH_ALLOW_ENV is exactly 1', () => {
     const c = cliCase();
