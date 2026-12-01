@@ -153,6 +153,41 @@ describe('the committed lane-projects.json', () => {
   });
 });
 
+// lane-progress-goal-map: the lanes made 2026-11-23 to 2026-12-01 had no rule and counted as Unassigned.
+// Each family below is one prefix rule. A row lists real ids and one invented future id of the same family.
+describe('the committed lane-projects.json: the cards of 2026-11-23 to 12-01 have a project', () => {
+  const rules = loadProjectRules(RULES_FILE);
+  const families = {
+    'software-factory': ['factory-eval', 'factory-first-customer', 'factory-gate-list', 'factory-repo-config', 'factory-next-card-x'],
+    coordination: ['seat-friction-counts', 'seat-wrap-all-skill', 'seat-clear-breakpoint', 'wrap-all-limits-2', 'night-wrap-skill', 'scan-listed-overlap-mask', 'listed-id-scan-tool', 'changed-files-renames', 'rename-readers-both-paths', 'run-lock-heavy-4', 'run-lock-memory-only', 'friction-counts-kind', 'friction-counts-lock-snapshot', 'head-report-fail-closed', 'post-land-followups', 'cascade-target-fixes'],
+    'toolchain-gates': ['semgrep-size-skip', 'semgrep-timeout-large-files', 'settings-template-load-fail', 'canon-home-twin-flake', 'atomic-write-lock-timeout', 'shell-parser-pwsh-budget', 'claim-sql-5b-flake', 'wk14-ready-state', 'fix-cr-paid-post-clock-rows', 'hg5-no-store-link', 'crlf-worktree-repair', 'machine-sleep-fix', 'machine-hygiene-tool', 'ccv3-system-map-generator', 'ccv3-system-map-followups', 'ccv3-upgrades-status-page', 'map-writer-race', 'embedding-daemon-idle-exit', 'impeccable-update', 'zizmor-decision-1110', 'cs-semgrep-triage-trial', 'ops-state-backup-nightly', 'ops-backup-drill-deadline-cleanup', 'main-ci-no-cancel', 'wait-ci-c4-timing', 'tooling-quick-wins-1127', 'rules-budget-trim'],
+    'pr-flow': ['shipask-killed-run-slot', 'lockfile-prepr-skip', 'ccv3-ready-flag-first', 'app-pr-ready-land', 'gh-graphql-file-query-gate', 'decision-append-log', 'decision-store-stale-offers', 'repo-from-folder'],
+    'review-engine': ['cli-cap-remove', 'judge-calibrate-minors', 'answer-key-lists-in-step', 'review-pick-answer-key-filter', 'review-autoconfirm-below-high'],
+    'agentic-os-bridge': ['aos-tracker', 'aos-tracker-b', 'aos-plain-lines', 'aos-seat-minors-795', 'pages-update', 'plugin-gpaa-p1-p4', 'mods-noask-closing-lines'],
+    'memory-and-skills': ['rule-router-mark-per-session', 'rule-router-inject-cap', 'auto-compact-facts-probe', 'builder-autocompact-trial', 'clear-breakpoint-name-match'],
+    'lane-board': ['apply-kanban-0004-test', 'phone-push-trial-read'],
+  };
+  for (const [project, ids] of Object.entries(families)) {
+    it(`${project}: ${ids.length} ids map to it`, () => {
+      // Breaks if a prefix of this family is dropped from its idRe, or an earlier project captures one of these ids.
+      for (const id of ids) assert.equal(projectOf({ id, track: 'unsorted' }, rules), project, id);
+    });
+  }
+
+  it('software-factory is a project row, and pr-flow is open again', () => {
+    // Breaks if the factory row is removed, or pr-flow loses its open terminal lanes and shows Done.
+    const factory = rules.projects.find((p) => p.key === 'software-factory');
+    assert.ok(factory && factory.goal && factory.done, 'software-factory row with goal and done');
+    const prFlow = rules.projects.find((p) => p.key === 'pr-flow');
+    for (const id of ['shipask-killed-run-slot', 'ccv3-ready-flag-first']) assert.ok(prFlow.terminalLanes.includes(id), `pr-flow terminal ${id}`);
+  });
+
+  it('a lane with no project stays Unassigned', () => {
+    // Breaks if a rule grows so wide that it takes any id: the Unassigned count would hide new cards.
+    for (const id of ['video-intake', 'zzz-new-thing']) assert.equal(projectOf({ id, track: 'unsorted' }, rules), UNASSIGNED, id);
+  });
+});
+
 describe('compileRules: next_goal (fleetops-category-expand)', () => {
   it('keeps a next_goal string and turns anything else into an empty string', () => {
     // Breaks if the rules reader drops next_goal: it never reaches projects.json.
