@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { dayBounds, pickDay, boardFacts, landRows, collect, stuckFrom } from './collect-facts.mjs';
 
 test('a Chicago day in standard time starts at 06:00 UTC', () => {
@@ -87,4 +90,56 @@ test('a failed gh read makes the gh source not ok, and ciRead reports the read a
   const { ciRead } = await import('./collect-facts.mjs');
   const r = ciRead('Z:/no/such/repo', 'x/y', 'a'.repeat(40));
   assert.deepEqual(r, { state: 'not checked', ok: false });
+});
+
+// ---- card pages-collector-hardening: abnormal-day defects (a) to (d) ----
+
+test('(a) the gh source is ok only when at least one CI read ran and every read worked', async () => {
+  const { ghStatus } = await import('./collect-facts.mjs');
+  assert.equal(ghStatus(true, []).ok, false, 'no land was read: not checked, never ok');
+  assert.equal(ghStatus(true, [{ ok: true }, { ok: true }]).ok, true);
+  assert.equal(ghStatus(true, [{ ok: true }, { ok: false }]).ok, false);
+  assert.equal(ghStatus(false, [{ ok: true }]).ok, false, '--no-gh is never ok');
+});
+
+test('(b) a cancelled run is not red, a failed run is, and only cancelled runs read as cancelled', async () => {
+  const { ciState } = await import('./collect-facts.mjs');
+  const done = (conclusion) => ({ status: 'completed', conclusion });
+  assert.equal(ciState([done('success'), done('cancelled')]), 'green', 'a superseded run does not turn the merge red');
+  assert.equal(ciState([done('success'), done('failure')]), 'red');
+  assert.equal(ciState([done('cancelled'), done('cancelled')]), 'cancelled');
+  assert.equal(ciState([done('success'), { status: 'in_progress', conclusion: null }]), 'running');
+  assert.equal(ciState([]), 'not checked');
+});
+
+test('(b) ciRead asks for 100 runs a page and follows the pages', () => {
+  const src = fs.readFileSync(new URL('./collect-facts.mjs', import.meta.url), 'utf8');
+  assert.match(src, /per_page=100/);
+  assert.match(src, /--paginate/);
+});
+
+test('(c) a lane export older than the limit is marked stale and the Stuck line says so; a missing time is not ok', async () => {
+  const { exportAge } = await import('./collect-facts.mjs');
+  const now = Date.parse('2026-12-01T20:00:00Z');
+  assert.deepEqual(exportAge('2026-12-01T19:30:00Z', now), { ok: true, stale: false, hours: 0 });
+  const old = exportAge('2026-12-01T10:00:00Z', now);
+  assert.equal(old.ok, true);
+  assert.equal(old.stale, true);
+  assert.equal(old.hours, 10);
+  assert.equal(exportAge(undefined, now).ok, false);
+  assert.equal(exportAge('not a time', now).ok, false);
+});
+
+test('(c) collect marks an old export stale in its source row and adds an export-stale Stuck entry', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pch-stale-'));
+  try {
+    const lane = path.join(dir, 'lane-dash');
+    fs.mkdirSync(lane);
+    fs.writeFileSync(path.join(lane, 'lanes-all.json'), JSON.stringify({ exportedAt: '2026-11-29T10:00:00Z', rows: [] }));
+    const r = collect(['--no-gh', '--day', '2026-11-30', '--now', '2026-12-01T20:00:00Z', '--lane-dash', lane, '--state', path.join(dir, 'state')]);
+    const src = r.facts.sources.find((s) => s.name === 'lane-export');
+    assert.equal(src.ok, true);
+    assert.equal(src.stale, true);
+    assert.ok(r.facts.stuck.some((s) => s.kind === 'export-stale'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

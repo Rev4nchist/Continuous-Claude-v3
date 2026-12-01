@@ -89,3 +89,14 @@ test('an open tap with no lane ask is not shown as none waiting, and the stale b
   assert.ok(renderToday(facts, {}).includes('none waiting'));
   assert.ok(html.includes('setTimeout(chk') && html.includes('visibilitychange'));
 });
+
+test('(d) renderToday does not throw when the lane export failed and facts.board is unset; it says not checked', () => {
+  const facts = {
+    asof: { iso: '2026-12-01T18:00:00Z', chicago: '2026-12-01 12:00', tz: 'America/Chicago' },
+    day: { date: '2026-12-01', why: 'today' }, lands: [], taps: { count: 0 }, runs: null, stuck: [],
+    sources: [{ name: 'clock', ok: true, read_at: '2026-12-01T18:00:00Z' }, { name: 'lane-export', ok: false, read_at: null }],
+  };
+  const html = renderToday(facts, {});
+  assert.ok(html.includes('lane-export not checked'));
+  assert.ok(/lane (facts|export)[^<]*not checked/i.test(html));
+});
