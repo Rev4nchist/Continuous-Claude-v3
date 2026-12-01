@@ -316,6 +316,81 @@ describe('inbox --wait: the time limit and the flags', () => {
   });
 });
 
+// Card coord-seat-wake-watch (seat agreement under V7.1, 2026-12-01): `inbox --wait --after EVENT_ID` adds "event id above EVENT_ID" to the wait filter, so a
+// wait that starts again does not end at once on a DM it already reported (probe-inbox-wait.txt, PASS 4). Nothing else of the verb changes.
+//   W11  an event at or below EVENT_ID never wakes it; the first one above does           -> the filter drops "e.id > after", or uses >=
+//   W12  a say broadcast above EVENT_ID wakes it; one below does not                      -> the filter applies to DMs only
+//   W13  --after writes no cursor and keeps the read-only exit codes                       -> the flag copies the write of plain inbox
+//   W14  a bad --after, --after=N and --after without --wait are usage errors before any query -> a bad value reaches the database or is ignored
+describe('inbox --wait --after EVENT_ID', () => {
+  it('W11: a DM at or below EVENT_ID does not wake it (exit 75); the first DM above does', async () => {
+    const c = newCase('w11');
+    const first = await ev({ from: c.peer, to: c.me, board: c.board });
+    const second = await ev({ from: c.peer, to: c.me, board: c.board });
+    const none = lane(c, ['inbox', '--wait', '--timeout', '1', '--after', second], { extra: FAST });
+    assert.equal(none.code, 75, `${none.out}${none.err}`);
+    assert.equal(none.out, '');
+    const next = lane(c, ['inbox', '--wait', '--timeout', '30', '--after', first], { extra: FAST });
+    assert.equal(next.code, 0, next.err);
+    assert.equal(WAIT_LINE.exec(next.out.trim())?.[1], second, `the DM above the mark: ${next.out}`);
+  });
+
+  it('W11b: without --after the oldest unread DM still wakes it (the old behaviour)', async () => {
+    const c = newCase('w11b');
+    const first = await ev({ from: c.peer, to: c.me, board: c.board });
+    await ev({ from: c.peer, to: c.me, board: c.board });
+    const r = lane(c, ['inbox', '--wait', '--timeout', '30'], { extra: FAST });
+    assert.equal(WAIT_LINE.exec(r.out.trim())?.[1], first, r.out);
+  });
+
+  it('W11c: a DM that arrives during the wait, above the mark, wakes it', async () => {
+    const c = newCase('w11c');
+    const old = await ev({ from: c.peer, to: c.me, board: c.board });
+    const bg = laneBg(c, ['inbox', '--wait', '--timeout', '30', '--after', old], { extra: FAST });
+    await sleep(1200);
+    const id = await ev({ from: c.peer, to: c.me, board: c.board });
+    const r = await bg.done;
+    assert.equal(r.code, 0, r.err);
+    assert.equal(WAIT_LINE.exec(r.out.trim())?.[1], id, r.out);
+  });
+
+  it('W12: a say broadcast above EVENT_ID wakes it; a broadcast at or below does not', async () => {
+    const c = newCase('w12');
+    const low = await ev({ from: c.peer, board: c.board });
+    const quiet = lane(c, ['inbox', '--wait', '--timeout', '1', '--after', low], { extra: FAST });
+    assert.equal(quiet.code, 75, `${quiet.out}${quiet.err}`);
+    const high = await ev({ from: c.peer, board: c.board });
+    const woke = lane(c, ['inbox', '--wait', '--timeout', '30', '--after', low], { extra: FAST });
+    assert.equal(WAIT_LINE.exec(woke.out.trim())?.[1], high, woke.out);
+  });
+
+  it('W13: --after writes no cursor', async () => {
+    const c = newCase('w13');
+    await s.db.query(`INSERT INTO agentic_os.lane_watermark (session_id, last_event_id, updated_at) VALUES ($1, 1, now()) ON CONFLICT (session_id) DO NOTHING`, [c.me]);
+    const before = await watermarks();
+    const a = await ev({ from: c.peer, to: c.me, board: c.board });
+    await ev({ from: c.peer, to: c.me, board: c.board });
+    assert.equal(lane(c, ['inbox', '--wait', '--timeout', '30', '--after', a], { extra: FAST }).code, 0);
+    assert.deepEqual(await watermarks(), before);
+  });
+
+  it('W14: a bad --after, the equals form and --after without --wait are usage errors, exit 1, before any query', () => {
+    const c = newCase('w14');
+    const dead = { CONTINUOUS_CLAUDE_DB_URL: 'postgresql://nobody:x@127.0.0.1:1/none', DATABASE_URL: 'postgresql://nobody:x@127.0.0.1:1/none', OPC_POSTGRES_URL: 'postgresql://nobody:x@127.0.0.1:1/none' };
+    const cases = [
+      ['inbox', '--wait', '--after', '0'], ['inbox', '--wait', '--after', '-3'], ['inbox', '--wait', '--after', 'abc'], ['inbox', '--wait', '--after', '1.5'],
+      ['inbox', '--wait', '--after', '1234567890123456789'], ['inbox', '--wait', '--after'], ['inbox', '--wait', '--after='], ['inbox', '--wait', '--after=5'],
+      ['inbox', '--wait', '--timeout', '5', '--after=5'], ['inbox', '--after', '5'],
+    ];
+    for (const args of cases) {
+      const r = lane(c, args, { extra: dead });
+      assert.equal(r.code, 1, `${args.join(' ')}: exit ${r.code} ${r.err}`);
+      assert.match(r.err, /usage/i, `${args.join(' ')}: ${r.err}`);
+      assert.equal(r.out, '');
+    }
+  });
+});
+
 describe('the poll loop (pure helper)', () => {
   it('W8: queries at 0, every poll and once at the limit; stops at the first event; an error is not swallowed', async () => {
     const wait = await import('./lane-inbox-wait.mjs');

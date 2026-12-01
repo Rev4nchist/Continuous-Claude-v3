@@ -79,6 +79,16 @@ try {
   const C = randomUUID();
   const none = run(C, ['inbox', '--wait', '--timeout', '2'], { LANE_ALLOW_AS: '1', LANE_WAIT_POLL_MS: '500' });
   check('5 LIMIT', none.status === 75 && none.stdout === '', `exit ${none.status}, stderr ${JSON.stringify(none.stderr.trim())}`);
+  // Card coord-seat-wake-watch: `--after EVENT_ID`. B has not read the first message (no cursor moved), so a plain wait would end on it again at once.
+  const firstId = /event (\d+)/.exec(out)?.[1];
+  const again = run(B, ['inbox', '--wait', '--timeout', '2'], { LANE_ALLOW_AS: '1', LANE_WAIT_POLL_MS: '500' });
+  check('6 AGAIN WITHOUT --after', again.status === 0 && /event \d+/.test(again.stdout), `a plain wait ends at once on the message it already reported: exit ${again.status}`);
+  const quiet = run(B, ['inbox', '--wait', '--timeout', '2', '--after', firstId ?? '1'], { LANE_ALLOW_AS: '1', LANE_WAIT_POLL_MS: '500' });
+  check('7 AFTER STAYS QUIET', firstId !== undefined && quiet.status === 75 && quiet.stdout === '', `with --after ${firstId}: exit ${quiet.status}`);
+  const second = run(A, ['say', 'PROBE-SECOND-TEXT', '--to', B.slice(0, 8)]);
+  const woke = run(B, ['inbox', '--wait', '--timeout', '20', '--after', firstId ?? '1'], { LANE_ALLOW_AS: '1', LANE_WAIT_POLL_MS: '500' });
+  const secondId = /event (\d+)/.exec(woke.stdout)?.[1];
+  check('8 AFTER WAKES ON A NEWER ONE', second.status === 0 && woke.status === 0 && secondId !== undefined && firstId !== undefined && BigInt(secondId) > BigInt(firstId), `second event ${secondId}, first ${firstId}`);
 } finally {
   await db.end().catch(() => {});
   const d = spawnSync(process.execPath, [SCRATCH, 'drop', url], { encoding: 'utf8' });

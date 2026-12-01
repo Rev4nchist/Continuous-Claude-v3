@@ -262,6 +262,10 @@
       "reason": "starts a stub daemon through powershell.exe and kills it; Windows only (it skips elsewhere). Seat rule: a daemon stays skipped"
     },
     {
+      "path": "scripts/worktree/local-settings.test.mjs",
+      "reason": "pending join to test:scripts: that list is mirrored in pre-pr.mjs, held by another card. Run by hand and in the card evidence; L5 runs a real git worktree add in a temp repo"
+    },
+    {
       "path": "scripts/worktree/orphans.test.mjs",
       "reason": "slow: 59.6 s alone on Windows (git init, clones, links), at the 60 s line of the seat. It comes to the seat to rule"
     },
@@ -589,6 +593,22 @@
     },
     {
       "path": "scripts/msys/reap-retire.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/pages/build-pages.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/pages/collect-facts.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/pages/csv-changes.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/pages/publish-count.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
     {

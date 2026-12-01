@@ -20,11 +20,11 @@
       "hookFiles": 70,
       "hookEvents": 9,
       "hookUnparsed": 0,
-      "skills": 88,
+      "skills": 89,
       "agents": 35,
       "rulesSrc": 10,
       "rulesOnDemand": 24,
-      "reviewLanes": 62
+      "reviewLanes": 64
     },
     "generatedBy": "scripts/architecture/build-system-map.mjs"
   },
@@ -327,7 +327,7 @@
         "y": 110
       },
       "stats": {
-        "total": 88
+        "total": 89
       },
       "files": [
         ".claude/skills/*/SKILL.md",
@@ -773,7 +773,7 @@
         "y": 800
       },
       "stats": {
-        "lanes": 62,
+        "lanes": 64,
         "phases": 10,
         "waves": 12
       },
@@ -2245,6 +2245,10 @@
         "description": "Universal CLI hub for web data via opencli browser bridge. Use when the user wants to search Twitter, check HackerNews, browse Reddit, fetch YouTube data, pull social media content, create new site adapters, or mentions opencli, open-cli, web CLI, or browser CLI."
       },
       {
+        "name": "pages-update",
+        "description": "Refresh Dave's tracking pages (Today, Lane Progress data, and Finish Line in week mode) from one facts file. Use when the user types \"/pages-update\", \"/pages-update week\" or \"/pages-update check\". Not for new pages, for the scheduled tick, or for Lane Progress page-code cuts."
+      },
+      {
         "name": "plan-agent",
         "description": "Creates an implementation plan and handoff from conversation context. Use when the user asks to \"make a plan\", \"write an implementation plan\", or needs a handoff before building."
       },
@@ -2617,6 +2621,11 @@
       },
       {
         "wave": "0",
+        "lane": "re-judge-calibration",
+        "phase": "P6"
+      },
+      {
+        "wave": "0",
         "lane": "re-land-ledger",
         "phase": "P3"
       },
@@ -2799,6 +2808,11 @@
         "wave": "4",
         "lane": "re-p4-harness",
         "phase": "P4"
+      },
+      {
+        "wave": "4",
+        "lane": "re-ready-enforce-flip",
+        "phase": "GATE"
       },
       {
         "wave": "4",

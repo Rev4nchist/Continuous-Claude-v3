@@ -2497,3 +2497,70 @@ describe('PB repo-from-folder part B: the app land key and the app ready tap', (
     expect(shown).not.toMatch(/registry/i);
   });
 });
+
+/**
+ * Card ready-guard-followups (seat tap 2026-12-01): the five known gaps of the app-folder ready reader. Each row names the change that turns it red:
+ *   RG1 gh.exe and a quoted "gh.exe" are a ready          -> readyCalls and the ready shape read the raw text, not the normalizeGh text
+ *   RG2 data words (search, --json, label, comment) are no ready -> the reader counts a ready word after any pr word again
+ *   RG3 a backslash continuation joins the call           -> readyCalls and isReadyShape read the raw text only
+ *   RG4 a ready for another repo gets no tap of this folder, in a chained command -> cmdRepoOf reads only the first segment of the ready shape
+ */
+describe('RG ready-guard-followups: the known gaps of the app-folder ready reader', () => {
+  const READY = 'gh pr ready 7';
+  const readyX = (): void => { tap('ready', 'acme/app-x#7', HEAD, 'Mark ready for review'); };
+  it('RG1 a gh.exe ready is denied with no tap, allowed once with the tap', () => {
+    const forms = ['gh.exe pr ready 7', '"gh.exe" pr ready 7', 'gh.exe -R acme/app-x pr ready 7'];
+    for (const c of forms) expect(denyOf(bash(c))?.pattern, `no tap: ${c}`).toBe('ready');
+    for (const c of forms) {
+      readyX();
+      expect(passes(bash(c)), `tap: ${c}`).toBe(true);
+      expect(denyOf(bash(c))?.pattern, `used once: ${c}`).toBe('ready');
+    }
+    readyX();
+    expect(denyOf(bash('gh.exe pr ready 7; gh pr ready 8'))?.pattern).toBe('ready-many');
+    expect(passes(bash('gh.exe pr ready 7 --undo')), 'undo needs no tap').toBe(true);
+    expect(passes(bash(READY)), 'the tap is still unused').toBe(true);
+  });
+  it('RG2 a list search, a view with --json, a label, a comment and a read of the mutation name need no tap', () => {
+    const mutation = 'mark' + 'PullRequestReadyForReview';
+    for (const c of ['gh pr list --search ready', 'gh pr view 7 --json isDraft,ready', 'gh pr edit 7 --add-label "ready"', 'gh pr comment 7 --body ready', `rg ${mutation} src`]) {
+      expect(passes(bash(c)), c).toBe(true);
+    }
+  });
+  it('RG2b the quoted GraphQL mutation and the brace form are still ready calls with no tap', () => {
+    const mutation = 'mark' + 'PullRequestReadyForReview';
+    const gql = `gh api graphql -f query='mutation { ${mutation}(input: {pullRequestId: "X"}) { clientMutationId } }'`;
+    for (const c of [gql, 'gh pr {ready,view} 8']) expect(denyOf(bash(c))?.pattern, c).toBe('no-pr');
+  });
+  it('RG3 a ready split by a backslash line continuation is judged like the joined call', () => {
+    for (const c of ['gh pr \\\nready 7', 'gh \\\npr ready 7', 'gh pr ready \\\n7']) {
+      expect(denyOf(bash(c))?.pattern, `no tap: ${JSON.stringify(c)}`).toBe('ready');
+      readyX();
+      expect(passes(bash(c)), `tap: ${JSON.stringify(c)}`).toBe(true);
+    }
+    readyX();
+    expect(denyOf(bash('gh pr ready 7; gh pr \\\nready 8'))?.pattern).toBe('ready-many');
+    expect(passes(bash(READY)), 'the tap is still unused').toBe(true);
+  });
+  it('RG4 a ready for another repo cannot use this folder tap, whatever the chain order', () => {
+    for (const c of [
+      'cd /work/app-x && gh pr ready 7 -R other/lib',
+      'gh pr view 1 -R acme/app-x ; gh pr ready 7 -R other/lib',
+      'gh pr view 1 -R acme/app-x && gh pr ready 7 --repo other/lib',
+      'true; gh pr ready 7 -R other/lib',
+      'GH_REPO=other/lib; gh pr ready 7',
+      "$env:GH_REPO='other/lib'; gh pr ready 7",
+    ]) {
+      readyX();
+      expect(denyOf(bash(c))?.pattern, c).toBe('repo-differs');
+      expect(passes(bash(READY)), `the tap is unused after: ${c}`).toBe(true);
+      rmSync(storeFile, { force: true });
+    }
+  });
+  it('RG4b the same repo in two segments, or no repo in a segment, still passes with the tap', () => {
+    readyX();
+    expect(passes(bash('gh pr view 1 -R acme/app-x ; gh pr ready 7 -R acme/app-x'))).toBe(true);
+    readyX();
+    expect(passes(bash('cd /work/app-x && gh pr ready 7'))).toBe(true);
+  });
+});
