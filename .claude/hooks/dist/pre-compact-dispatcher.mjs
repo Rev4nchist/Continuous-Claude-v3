@@ -1926,6 +1926,7 @@ import * as path6 from "path";
 var PENDING_TAP_MAX_AGE_MS = 2 * 60 * 60 * 1e3;
 var LAND_LOCK_MAX_AGE_MS = 30 * 60 * 1e3;
 var num = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
+var isNum = (v) => typeof v === "number" && Number.isFinite(v);
 function contextTokensOf(text) {
   const lines = text.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -1936,6 +1937,7 @@ function contextTokensOf(text) {
       if (e?.type !== "assistant") continue;
       const u = e.message?.usage;
       if (!u) continue;
+      if (!isNum(u.input_tokens) && !isNum(u.cache_read_input_tokens) && !isNum(u.cache_creation_input_tokens)) return null;
       return num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
     } catch {
     }
@@ -1947,35 +1949,165 @@ function resultText(content) {
   if (!Array.isArray(content)) return "";
   return content.map((p) => p && typeof p.text === "string" ? p.text : "").join("\n");
 }
-function openBackgroundCount(text) {
-  const started = /* @__PURE__ */ new Set();
-  const ended = /* @__PURE__ */ new Set();
-  for (const raw of text.split("\n")) {
-    if (!raw.includes("with ID:") && !raw.includes("agentId:") && !raw.includes("<task-id>")) continue;
+var CALL_NAMES = /"name":"(Bash|PowerShell|Agent|Task)"/;
+var BackgroundScanner = class _BackgroundScanner {
+  // Only calls whose result can start a job are kept: a background Bash or PowerShell call, and every Agent or Task call.
+  calls = /* @__PURE__ */ new Map();
+  started = /* @__PURE__ */ new Set();
+  ended = /* @__PURE__ */ new Set();
+  /** The open-start set, the ended set and the kept call ids, for the scan cache. */
+  toState() {
+    const calls = {};
+    for (const [id, c] of this.calls) calls[id] = c.name;
+    return { calls, started: [...this.started], ended: [...this.ended] };
+  }
+  static fromState(s) {
+    const sc = new _BackgroundScanner();
+    for (const [id, name] of Object.entries(s.calls)) sc.calls.set(id, { name, background: true });
+    for (const id of s.started) sc.started.add(id);
+    for (const id of s.ended) sc.ended.add(id);
+    return sc;
+  }
+  feed(raw) {
+    if (raw.startsWith('{"type":"api-request-blob"')) return;
+    const isCall = raw.includes('"tool_use"') && CALL_NAMES.test(raw);
+    const isResult = raw.includes("with ID:") || raw.includes("agentId:");
+    const isNote = raw.includes("<task-id>");
+    if (!isCall && !isResult && !isNote) return;
     let e;
     try {
       e = JSON.parse(raw);
     } catch {
-      continue;
+      return;
     }
-    if (e?.type === "user" && Array.isArray(e.message?.content)) {
+    if (isCall && e?.type === "assistant" && Array.isArray(e.message?.content)) {
       for (const part of e.message.content) {
-        if (part?.type !== "tool_result") continue;
-        const t = resultText(part.content);
-        for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
-        for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
+        if (part?.type !== "tool_use" || typeof part.id !== "string" || typeof part.name !== "string") continue;
+        if (!/^(Bash|PowerShell|Agent|Task)$/.test(part.name)) continue;
+        const background = part.input?.run_in_background === true;
+        if ((part.name === "Bash" || part.name === "PowerShell") && !background) continue;
+        this.calls.set(part.id, { name: part.name, background });
       }
     }
-    let note = "";
-    if (e?.type === "queue-operation" && typeof e.content === "string") note = e.content;
-    else if (e?.type === "user" && typeof e.message?.content === "string") note = e.message.content;
-    if (note.includes("<task-notification>")) {
-      for (const m of note.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) ended.add(m[1]);
+    if (isResult && e?.type === "user" && Array.isArray(e.message?.content)) {
+      for (const part of e.message.content) {
+        if (part?.type !== "tool_result" || typeof part.tool_use_id !== "string") continue;
+        const call = this.calls.get(part.tool_use_id);
+        if (!call) continue;
+        const t = resultText(part.content);
+        if ((call.name === "Bash" || call.name === "PowerShell") && call.background) {
+          for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
+        } else if ((call.name === "Agent" || call.name === "Task") && t.includes("Async agent launched")) {
+          for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
+        }
+      }
+    }
+    if (isNote) {
+      let note = "";
+      if (e?.type === "queue-operation" && typeof e.content === "string") note = e.content;
+      else if (e?.type === "user" && typeof e.message?.content === "string") note = e.message.content;
+      if (note.includes("<task-notification>")) {
+        for (const m of note.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) this.ended.add(m[1]);
+      }
     }
   }
-  let open = 0;
-  for (const id of started) if (!ended.has(id)) open += 1;
-  return open;
+  count() {
+    let open = 0;
+    for (const id of this.started) if (!this.ended.has(id)) open += 1;
+    return open;
+  }
+};
+var SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+var MAX_RECORD_BYTES = 16 * 1024 * 1024;
+function readCache(stateFile, file, size2, fd) {
+  try {
+    const s = JSON.parse(fs8.readFileSync(stateFile, "utf8"));
+    if (s.version !== 1 || s.file !== file || typeof s.offset !== "number" || !Number.isInteger(s.offset) || s.offset < 0 || s.offset > size2) return null;
+    if (!s.calls || typeof s.calls !== "object" || Array.isArray(s.calls) || !Array.isArray(s.started) || !Array.isArray(s.ended)) return null;
+    if (!Object.values(s.calls).every((v) => typeof v === "string") || !s.started.every((v) => typeof v === "string") || !s.ended.every((v) => typeof v === "string")) return null;
+    if (s.offset > 0) {
+      const b = Buffer.alloc(1);
+      if (fs8.readSync(fd, b, 0, 1, s.offset - 1) !== 1 || b[0] !== 10) return null;
+    }
+    return { offset: s.offset, scanner: BackgroundScanner.fromState({ calls: s.calls, started: s.started, ended: s.ended }) };
+  } catch {
+    return null;
+  }
+}
+function writeCache(stateFile, c) {
+  try {
+    fs8.mkdirSync(path6.dirname(stateFile), { recursive: true });
+    const tmp = `${stateFile}.${process.pid}.tmp`;
+    fs8.writeFileSync(tmp, JSON.stringify(c));
+    fs8.renameSync(tmp, stateFile);
+  } catch {
+  }
+}
+function openBackgroundCountCached(file, stateFile, budgetMs, now = Date.now, includeTrailing = false) {
+  const t0 = now();
+  let fd = null;
+  let scannedBytes = 0;
+  try {
+    fd = fs8.openSync(file, "r");
+    const size2 = fs8.fstatSync(fd).size;
+    const cached = stateFile ? readCache(stateFile, file, size2, fd) : null;
+    const scanner = cached?.scanner ?? new BackgroundScanner();
+    let offset = cached?.offset ?? 0;
+    let pos = offset;
+    let pending = Buffer.alloc(0);
+    let skipping = false;
+    const buf = Buffer.alloc(SCAN_CHUNK_BYTES);
+    const save = () => {
+      if (stateFile) writeCache(stateFile, { version: 1, file, offset, ...scanner.toState() });
+    };
+    while (pos < size2) {
+      if (now() - t0 >= budgetMs) {
+        save();
+        return { count: null, scannedBytes };
+      }
+      const n = fs8.readSync(fd, buf, 0, SCAN_CHUNK_BYTES, pos);
+      if (n <= 0) break;
+      const chunkStart = pos;
+      pos += n;
+      scannedBytes += n;
+      let chunk = buf.subarray(0, n);
+      if (skipping) {
+        const nl = chunk.indexOf(10);
+        if (nl === -1) continue;
+        offset = chunkStart + nl + 1;
+        chunk = chunk.subarray(nl + 1);
+        skipping = false;
+      }
+      const joined = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
+      const lastNl = joined.lastIndexOf(10);
+      if (lastNl === -1) {
+        if (joined.length > MAX_RECORD_BYTES) {
+          pending = Buffer.alloc(0);
+          skipping = true;
+        } else pending = joined;
+        continue;
+      }
+      for (const raw of joined.toString("utf8", 0, lastNl).split("\n")) if (raw.length <= MAX_RECORD_BYTES) scanner.feed(raw);
+      offset += lastNl + 1;
+      pending = joined.subarray(lastNl + 1);
+      if (pending.length > MAX_RECORD_BYTES) {
+        pending = Buffer.alloc(0);
+        skipping = true;
+      }
+    }
+    if (includeTrailing && pending.length) scanner.feed(pending.toString("utf8"));
+    save();
+    return { count: scanner.count(), scannedBytes };
+  } catch {
+    return { count: null, scannedBytes };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs8.closeSync(fd);
+      } catch {
+      }
+    }
+  }
 }
 var START_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) START\b/i;
 var END_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) END\b/i;
@@ -2024,7 +2156,9 @@ function runLockStateFor(dir, sid8, nowMs) {
   for (const n of names) {
     if (!n.endsWith(".lock") || n === "gate.lock") continue;
     try {
-      records.push(JSON.parse(fs8.readFileSync(path6.join(dir, n), "utf8")));
+      const rec = JSON.parse(fs8.readFileSync(path6.join(dir, n), "utf8"));
+      if (!rec || typeof rec !== "object" || Array.isArray(rec) || typeof rec.session !== "string" || typeof rec.expiresAt !== "number") return "unreadable";
+      records.push(rec);
     } catch {
       return "unreadable";
     }
@@ -2038,6 +2172,7 @@ function landLockLive(mtimeMs, nowMs) {
 // src/pre-compact-dispatcher.ts
 var CEILING_FRACTION = 0.85;
 var STDOUT_MAX = 600;
+var BACKGROUND_SCAN_BUDGET_MS = 6e3;
 var ORDER = ["landLock", "runLock", "startWithoutEnd", "pendingTap", "backgroundAgent"];
 function windowOf(env) {
   const raw = env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
@@ -2179,9 +2314,11 @@ function realDeps(home, env) {
       return pendingTapFor(Object.values(offers), cwd, nowMs);
     });
     const background = await attempt(() => {
-      const text = tailOf(input.transcript_path);
-      if (text === null) throw new Error("transcript unreadable");
-      return openBackgroundCount(text) > 0;
+      if (!input.transcript_path) throw new Error("no transcript path");
+      const cacheFile = sid8 ? state("precompact-guard", `bg-${sid8}.json`) : null;
+      const open = openBackgroundCountCached(input.transcript_path, cacheFile, BACKGROUND_SCAN_BUDGET_MS, Date.now, true).count;
+      if (open === null) throw new Error("transcript unreadable or the scan ran out of time");
+      return open > 0;
     });
     return { landLock, runLock, startWithoutEnd: start, pendingTap: tap, backgroundAgent: background };
   };

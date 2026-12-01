@@ -6,6 +6,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+// (the scan reads bytes and decodes whole lines: a newline is ASCII, so a cut never splits a character)
 // (node: fs and path: the only I/O here is runLockStateFor)
 
 const PENDING_TAP_MAX_AGE_MS = 2 * 60 * 60 * 1000;
@@ -13,9 +14,12 @@ const LAND_LOCK_MAX_AGE_MS = 30 * 60 * 1000;
 
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
+const isNum = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
+
 /**
  * The context size of the session: the last assistant line's usage, input + cache read + cache creation.
- * A partial or corrupt line is skipped. Null when no assistant line carries a usage.
+ * A partial or corrupt line is skipped. Null when no assistant line carries a usage, and null when the LAST usage block has none of
+ * the three token fields (unknown, not 0: an older block would be stale). Card precompact-guard-tighten, gap 4.
  */
 export function contextTokensOf(text: string): number | null {
   const lines = text.split('\n');
@@ -27,6 +31,7 @@ export function contextTokensOf(text: string): number | null {
       if (e?.type !== 'assistant') continue;
       const u = e.message?.usage;
       if (!u) continue;
+      if (!isNum(u.input_tokens) && !isNum(u.cache_read_input_tokens) && !isNum(u.cache_creation_input_tokens)) return null;
       return num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
     } catch { /* a partial or corrupt line: look one line up */ }
   }
@@ -40,39 +45,188 @@ function resultText(content: unknown): string {
   return content.map((p) => (p && typeof (p as { text?: unknown }).text === 'string' ? (p as { text: string }).text : '')).join('\n');
 }
 
+const CALL_NAMES = /"name":"(Bash|PowerShell|Agent|Task)"/;
+
 /**
- * Background work still open. Reads the transcript line by line and trusts only two places, so a line that QUOTES a start
- * (assistant text, user prose, a pasted log) never counts (CLI review of pre-pr ac3c7ff, finding 3):
- *   - a START is in a tool_result part of a user line: a shell says `with ID: <id>`, an agent says `agentId: <id>`;
- *   - an END is a harness notification: a queue-operation line, or a user line whose content is a string that holds
- *     `<task-notification>`, with `<task-id>` and a status of completed, failed, killed or stopped.
- * A corrupt or partial line is skipped.
+ * Background work still open, read line by line. A START must match the tool call that launched it (card precompact-guard-tighten, gap 2),
+ * so a result that only QUOTES a start line (a Read or Grep of a log, a foreground Bash) never counts:
+ *   - a Bash or PowerShell call with `run_in_background: true`, and its tool_result says `with ID: <id>`;
+ *   - an Agent or Task call, and its tool_result says `Async agent launched` and `agentId: <id>`.
+ * An END is a harness notification: a queue-operation line, or a user line whose content is a string that holds `<task-notification>`,
+ * with `<task-id>` and a status of completed, failed, killed or stopped. A corrupt or partial line is skipped. A copy of the whole
+ * request (`api-request-blob`) repeats the conversation and is skipped.
  */
-export function openBackgroundCount(text: string): number {
-  const started = new Set<string>();
-  const ended = new Set<string>();
-  for (const raw of text.split('\n')) {
-    if (!raw.includes('with ID:') && !raw.includes('agentId:') && !raw.includes('<task-id>')) continue;
+export interface ScannerState { calls: Record<string, string>; started: string[]; ended: string[] }
+
+export class BackgroundScanner {
+  // Only calls whose result can start a job are kept: a background Bash or PowerShell call, and every Agent or Task call.
+  private readonly calls = new Map<string, { name: string; background: boolean }>();
+  private readonly started = new Set<string>();
+  private readonly ended = new Set<string>();
+
+  /** The open-start set, the ended set and the kept call ids, for the scan cache. */
+  toState(): ScannerState {
+    const calls: Record<string, string> = {};
+    for (const [id, c] of this.calls) calls[id] = c.name;
+    return { calls, started: [...this.started], ended: [...this.ended] };
+  }
+
+  static fromState(s: ScannerState): BackgroundScanner {
+    const sc = new BackgroundScanner();
+    for (const [id, name] of Object.entries(s.calls)) sc.calls.set(id, { name, background: true });
+    for (const id of s.started) sc.started.add(id);
+    for (const id of s.ended) sc.ended.add(id);
+    return sc;
+  }
+
+  feed(raw: string): void {
+    if (raw.startsWith('{"type":"api-request-blob"')) return;
+    const isCall = raw.includes('"tool_use"') && CALL_NAMES.test(raw);
+    const isResult = raw.includes('with ID:') || raw.includes('agentId:');
+    const isNote = raw.includes('<task-id>');
+    if (!isCall && !isResult && !isNote) return;
     let e: { type?: string; content?: unknown; message?: { content?: unknown } };
-    try { e = JSON.parse(raw); } catch { continue; }
-    if (e?.type === 'user' && Array.isArray(e.message?.content)) {
-      for (const part of e.message.content as Array<{ type?: string; content?: unknown }>) {
-        if (part?.type !== 'tool_result') continue;
-        const t = resultText(part.content);
-        for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
-        for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
+    try { e = JSON.parse(raw); } catch { return; }
+    if (isCall && e?.type === 'assistant' && Array.isArray(e.message?.content)) {
+      for (const part of e.message.content as Array<{ type?: string; id?: unknown; name?: unknown; input?: { run_in_background?: unknown } }>) {
+        if (part?.type !== 'tool_use' || typeof part.id !== 'string' || typeof part.name !== 'string') continue;
+        if (!/^(Bash|PowerShell|Agent|Task)$/.test(part.name)) continue;
+        const background = part.input?.run_in_background === true;
+        if ((part.name === 'Bash' || part.name === 'PowerShell') && !background) continue; // a foreground call can never start a job
+        this.calls.set(part.id, { name: part.name, background });
       }
     }
-    let note = '';
-    if (e?.type === 'queue-operation' && typeof e.content === 'string') note = e.content;
-    else if (e?.type === 'user' && typeof e.message?.content === 'string') note = e.message.content;
-    if (note.includes('<task-notification>')) {
-      for (const m of note.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) ended.add(m[1]);
+    if (isResult && e?.type === 'user' && Array.isArray(e.message?.content)) {
+      for (const part of e.message.content as Array<{ type?: string; tool_use_id?: unknown; content?: unknown }>) {
+        if (part?.type !== 'tool_result' || typeof part.tool_use_id !== 'string') continue;
+        const call = this.calls.get(part.tool_use_id);
+        if (!call) continue;
+        const t = resultText(part.content);
+        if ((call.name === 'Bash' || call.name === 'PowerShell') && call.background) {
+          for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
+        } else if ((call.name === 'Agent' || call.name === 'Task') && t.includes('Async agent launched')) {
+          for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
+        }
+      }
+    }
+    if (isNote) {
+      let note = '';
+      if (e?.type === 'queue-operation' && typeof e.content === 'string') note = e.content;
+      else if (e?.type === 'user' && typeof e.message?.content === 'string') note = e.message.content;
+      if (note.includes('<task-notification>')) {
+        for (const m of note.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) this.ended.add(m[1]);
+      }
     }
   }
-  let open = 0;
-  for (const id of started) if (!ended.has(id)) open += 1;
-  return open;
+
+  count(): number {
+    let open = 0;
+    for (const id of this.started) if (!this.ended.has(id)) open += 1;
+    return open;
+  }
+}
+
+/** Open background work in a block of transcript text (lines in order). */
+export function openBackgroundCount(text: string): number {
+  const s = new BackgroundScanner();
+  for (const raw of text.split('\n')) s.feed(raw);
+  return s.count();
+}
+
+const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+/** A record longer than this is dropped by the scan (a start or end record is under 64 KB); it keeps the pending buffer and the memory bounded. */
+export const MAX_RECORD_BYTES = 16 * 1024 * 1024;
+
+export interface BackgroundScanResult { count: number | null; scannedBytes: number }
+interface CacheFile extends ScannerState { version: 1; file: string; offset: number }
+
+/** One saved cursor of a scan: the cache file text, or null when it is missing or not ours. */
+function readCache(stateFile: string, file: string, size: number, fd: number): { offset: number; scanner: BackgroundScanner } | null {
+  try {
+    const s = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Partial<CacheFile>;
+    if (s.version !== 1 || s.file !== file || typeof s.offset !== 'number' || !Number.isInteger(s.offset) || s.offset < 0 || s.offset > size) return null;
+    if (!s.calls || typeof s.calls !== 'object' || Array.isArray(s.calls) || !Array.isArray(s.started) || !Array.isArray(s.ended)) return null;
+    // Every id and call name must be a string: a number or object in a damaged cache would count as an open job.
+    if (!Object.values(s.calls).every((v) => typeof v === 'string') || !s.started.every((v) => typeof v === 'string') || !s.ended.every((v) => typeof v === 'string')) return null;
+    if (s.offset > 0) {
+      const b = Buffer.alloc(1);
+      if (fs.readSync(fd, b, 0, 1, s.offset - 1) !== 1 || b[0] !== 0x0a) return null; // the cursor must follow a newline
+    }
+    return { offset: s.offset, scanner: BackgroundScanner.fromState({ calls: s.calls, started: s.started, ended: s.ended }) };
+  } catch { return null; }
+}
+
+function writeCache(stateFile: string, c: CacheFile): void {
+  try {
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    const tmp = `${stateFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(c));
+    fs.renameSync(tmp, stateFile);
+  } catch { /* a cache fault never changes the answer: the next call scans in full */ }
+}
+
+/**
+ * Open background work in the WHOLE transcript file, in 8 MB chunks (card precompact-guard-tighten, gap 1: the old 8 MB tail missed a
+ * job started earlier). With a state file, a retry reads only the bytes added since the last complete line (a blocked auto compact is
+ * tried again every model turn: measured 3.6 s per retry on a 543 MB transcript without it). A missing, corrupt, foreign or shorter-than-
+ * cursor state, or a cursor that does not follow a newline, means a full scan. A last line with no newline yet is not consumed.
+ * Null (unreadable) when the file cannot be read or the time budget runs out; a budget stop saves its progress first, so the next call
+ * finishes the rest. `now` is a test seam.
+ */
+export function openBackgroundCountCached(file: string, stateFile: string | null, budgetMs: number, now: () => number = Date.now, includeTrailing = false): BackgroundScanResult {
+  const t0 = now();
+  let fd: number | null = null;
+  let scannedBytes = 0;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const cached = stateFile ? readCache(stateFile, file, size, fd) : null;
+    const scanner = cached?.scanner ?? new BackgroundScanner();
+    let offset = cached?.offset ?? 0; // bytes through the last complete line
+    let pos = offset;
+    let pending: Buffer = Buffer.alloc(0);
+    let skipping = false; // inside a record over MAX_RECORD_BYTES: its bytes are dropped up to the next newline
+    const buf = Buffer.alloc(SCAN_CHUNK_BYTES);
+    const save = (): void => { if (stateFile) writeCache(stateFile, { version: 1, file, offset, ...scanner.toState() }); };
+    while (pos < size) {
+      if (now() - t0 >= budgetMs) { save(); return { count: null, scannedBytes }; }
+      const n = fs.readSync(fd, buf, 0, SCAN_CHUNK_BYTES, pos);
+      if (n <= 0) break;
+      const chunkStart = pos;
+      pos += n;
+      scannedBytes += n;
+      let chunk = buf.subarray(0, n);
+      if (skipping) {
+        const nl = chunk.indexOf(0x0a);
+        if (nl === -1) continue; // still inside the oversize record
+        offset = chunkStart + nl + 1;
+        chunk = chunk.subarray(nl + 1);
+        skipping = false;
+      }
+      const joined = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
+      const lastNl = joined.lastIndexOf(0x0a);
+      if (lastNl === -1) {
+        if (joined.length > MAX_RECORD_BYTES) { pending = Buffer.alloc(0); skipping = true; } else pending = joined;
+        continue;
+      }
+      for (const raw of joined.toString('utf8', 0, lastNl).split('\n')) if (raw.length <= MAX_RECORD_BYTES) scanner.feed(raw); // a complete record over the cap is dropped, like a skipped one
+      offset += lastNl + 1;
+      pending = joined.subarray(lastNl + 1);
+      if (pending.length > MAX_RECORD_BYTES) { pending = Buffer.alloc(0); skipping = true; }
+    }
+    if (includeTrailing && pending.length) scanner.feed(pending.toString('utf8'));
+    save();
+    return { count: scanner.count(), scannedBytes };
+  } catch {
+    return { count: null, scannedBytes };
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* already closed */ } }
+  }
+}
+
+/** The same scan with no cache. */
+export function openBackgroundCountInFile(file: string, budgetMs: number): number | null {
+  return openBackgroundCountCached(file, null, budgetMs, Date.now, true).count;
 }
 
 const START_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) START\b/i;
@@ -134,7 +288,12 @@ export function runLockStateFor(dir: string, sid8: string, nowMs: number): 'safe
   const records: unknown[] = [];
   for (const n of names) {
     if (!n.endsWith('.lock') || n === 'gate.lock') continue;
-    try { records.push(JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'))); } catch { return 'unreadable'; }
+    try {
+      const rec = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')) as { session?: unknown; expiresAt?: unknown } | null;
+      // A file that parses but is not a lock record (no session text, no expiry number) is unreadable too (gap 3).
+      if (!rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.session !== 'string' || typeof rec.expiresAt !== 'number') return 'unreadable';
+      records.push(rec);
+    } catch { return 'unreadable'; }
   }
   return runLockLiveFor(records, sid8, nowMs) ? 'unsafe' : 'safe';
 }
