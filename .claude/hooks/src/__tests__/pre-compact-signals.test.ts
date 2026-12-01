@@ -4,7 +4,7 @@
  * (scripts/github/lib/decisions.mjs:275-290), lane notes (START and END words) and the transcript text for background work.
  */
 import { describe, it, expect } from 'vitest';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -14,6 +14,7 @@ import {
   pendingTapFor,
   runLockLiveFor,
   runLockStateFor,
+  openBackgroundCountInFile,
   landLockLive,
 } from '../shared/precompact-signals.js';
 
@@ -41,13 +42,14 @@ describe('contextTokensOf: the last assistant usage', () => {
 });
 
 describe('openBackgroundCount: a started background id with no end (real transcript line shapes)', () => {
-  const result = (text: string) => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text }] }] } });
-  const resultStr = (text: string) => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: text }] } });
+  const call = (id: string, name: string, input: Record<string, unknown>) => line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+  const result = (text: string, id = 't1') => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } });
+  const resultStr = (text: string, id = 't1') => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } });
   const notif = (id: string, status: string) => `<task-notification><task-id>${id}</task-id><status>${status}</status></task-notification>`;
   const enqueue = (id: string, status: string) => line({ type: 'queue-operation', operation: 'enqueue', content: notif(id, status) });
   const userNotif = (id: string, status: string) => line({ type: 'user', message: { role: 'user', content: notif(id, status) } });
-  const shell = result('Command running in background with ID: bfdczvao5. Output is being written to: x');
-  const agent = resultStr('Async agent launched successfully. agentId: ad1c116821876f406 (internal ID)');
+  const shell = [call('t1', 'Bash', { command: 'x', run_in_background: true }), result('Command running in background with ID: bfdczvao5. Output is being written to: x', 't1')].join('\n');
+  const agent = [call('t2', 'Agent', { description: 'x', prompt: 'y' }), resultStr('Async agent launched successfully. agentId: ad1c116821876f406 (internal ID)', 't2')].join('\n');
   it('counts a shell and an agent that started in a tool result and did not end', () => {
     expect(openBackgroundCount(`${shell}\n${agent}`)).toBe(2);
   });
@@ -156,5 +158,93 @@ describe('runLockStateFor: the run-locks folder, read from disk', () => {
     const dir = dirWith({ 'f.txt': 'x' });
     expect(runLockStateFor(join(dir, 'f.txt'), 'aaaaaaaa', NOW)).toBe('unreadable');
     mkdirSync(join(dir, 'sub'));
+  });
+});
+describe('card precompact-guard-tighten: the four gaps of CLI run 2', () => {
+  const call = (id: string, name: string, input: Record<string, unknown>) => line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+  const res = (id: string, text: string) => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } });
+  const startLine = 'Command running in background with ID: bgjob0001. Output is being written to: x';
+
+  describe('gap 2: a start must match the tool call that launched it', () => {
+    it('a Read or Grep result that quotes a start line is not a start', () => {
+      expect(openBackgroundCount([call('r1', 'Read', { file_path: 'log.txt' }), res('r1', `log: ${startLine}`)].join('\n'))).toBe(0);
+      expect(openBackgroundCount([call('g1', 'Grep', { pattern: 'with ID' }), res('g1', `hit: ${startLine}`)].join('\n'))).toBe(0);
+    });
+    it('a Bash call with no run_in_background whose result quotes a start is not a start', () => {
+      expect(openBackgroundCount([call('b1', 'Bash', { command: 'type log.txt' }), res('b1', startLine)].join('\n'))).toBe(0);
+    });
+    it('a Bash or PowerShell call with run_in_background true is a start', () => {
+      expect(openBackgroundCount([call('b2', 'Bash', { command: 'x', run_in_background: true }), res('b2', startLine)].join('\n'))).toBe(1);
+      expect(openBackgroundCount([call('p2', 'PowerShell', { command: 'x', run_in_background: true }), res('p2', startLine)].join('\n'))).toBe(1);
+    });
+    it('an Agent result counts only when it says the agent was launched in the background', () => {
+      expect(openBackgroundCount([call('a1', 'Agent', { prompt: 'y' }), res('a1', 'Async agent launched successfully.\nagentId: agentjob01 (internal)')].join('\n'))).toBe(1);
+      expect(openBackgroundCount([call('a2', 'Agent', { prompt: 'y' }), res('a2', 'Report text.\nagentId: agentjob02 (to resume)')].join('\n'))).toBe(0);
+    });
+    it('a result with no matching tool call in the text is not a start', () => {
+      expect(openBackgroundCount(res('orphan', startLine))).toBe(0);
+    });
+  });
+
+  describe('gap 1: the whole transcript is read, not the last 8 MB', () => {
+    const fileWith = (lines: string[], fillerMb: number): string => {
+      const dir = mkdtempSync(join(tmpdir(), 'pdt-'));
+      const file = join(dir, 't.jsonl');
+      writeFileSync(file, `${lines.join('\n')}\n`);
+      const filler = `${line({ type: 'user', message: { role: 'user', content: 'x'.repeat(1000) } })}\n`;
+      const chunk = filler.repeat(1000);
+      for (let i = 0; i < fillerMb; i++) appendFileSync(file, chunk);
+      return file;
+    };
+    it('a start in the first lines of a 12 MB file, with no end, is open', () => {
+      const file = fileWith([call('b3', 'Bash', { command: 'x', run_in_background: true }), res('b3', startLine)], 12);
+      expect(openBackgroundCountInFile(file, 5000)).toBe(1);
+    });
+    it('the same start with an end notification later in the file is closed', () => {
+      const file = fileWith([call('b4', 'Bash', { command: 'x', run_in_background: true }), res('b4', startLine)], 12);
+      appendFileSync(file, `${line({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification><task-id>bgjob0001</task-id><status>completed</status></task-notification>' })}\n`);
+      expect(openBackgroundCountInFile(file, 5000)).toBe(0);
+    });
+    it('a line that crosses a read chunk boundary is not lost', () => {
+      const file = fileWith([], 9);
+      appendFileSync(file, `${call('b5', 'Bash', { command: 'x', run_in_background: true })}\n${res('b5', startLine)}\n`);
+      expect(openBackgroundCountInFile(file, 5000)).toBe(1);
+    });
+    it('a time budget that runs out gives null (unreadable), never a guess', () => {
+      const file = fileWith([], 9);
+      expect(openBackgroundCountInFile(file, 0)).toBeNull();
+    });
+    it('a missing file gives null', () => {
+      expect(openBackgroundCountInFile(join(tmpdir(), 'pdt-no-such-file.jsonl'), 5000)).toBeNull();
+    });
+  });
+
+  describe('gap 3: a run-lock file must hold a lock record', () => {
+    const dirWith = (files: Record<string, string>): string => {
+      const dir = mkdtempSync(join(tmpdir(), 'pdt-locks-'));
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+      return dir;
+    };
+    it.each([['empty object', '{}'], ['array', '[]'], ['string', '"x"'], ['null', 'null'], ['no expiresAt', '{"session":"#aaaaaaaa"}'], ['no session', '{"expiresAt":1}'], ['wrong types', '{"session":5,"expiresAt":"soon"}']])('%s is unreadable', (_n, text) => {
+      expect(runLockStateFor(dirWith({ 'pre-pr-1-1.lock': text }), 'aaaaaaaa', NOW)).toBe('unreadable');
+    });
+    it('a valid record of another session is still safe', () => {
+      expect(runLockStateFor(dirWith({ 'pre-pr-1-1.lock': JSON.stringify({ kind: 'pre-pr', session: '#bbbbbbbb', expiresAt: NOW + 1000 }) }), 'aaaaaaaa', NOW)).toBe('safe');
+    });
+  });
+
+  describe('gap 4: a usage block with no token field is unknown', () => {
+    const usage = (u: Record<string, unknown>) => line({ type: 'assistant', message: { usage: u } });
+    it('the last assistant usage with none of the three fields gives null, not 0', () => {
+      expect(contextTokensOf(usage({ service_tier: 'standard' }))).toBeNull();
+      expect(contextTokensOf(usage({}))).toBeNull();
+    });
+    it('a stale earlier usage is not used when the last one has no fields', () => {
+      expect(contextTokensOf([usage({ input_tokens: 1, cache_read_input_tokens: 90_000 }), usage({ output_tokens: 5 })].join('\n'))).toBeNull();
+    });
+    it('a usage with at least one of the three fields still sums the ones present', () => {
+      expect(contextTokensOf(usage({ cache_read_input_tokens: 5000 }))).toBe(5000);
+      expect(contextTokensOf(usage({ input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }))).toBe(0);
+    });
   });
 });
