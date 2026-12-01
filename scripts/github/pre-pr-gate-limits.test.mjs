@@ -111,7 +111,14 @@ const serialNames = () => (PrePr.HOOKS_SERIAL_FILES ?? []).slice().sort();
 const excludedNames = (args) => args.flatMap((a, i) => (args[i - 1] === '--exclude' ? [a.replace(/^\*\*\//, '')] : [])).sort();
 const filterFiles = (args) => args.filter((a) => a.startsWith('src/__tests__/')).map((a) => `${a}.ts`);
 const sharedArgs = (args) => args.filter((a) => a.startsWith('--retry=') || a.startsWith('--testTimeout=') || a.startsWith('--reporter=') || a === '--includeTaskLocation');
-const vitestMjs = () => path.join(path.dirname(createRequire(path.join(ROOT, '.claude/hooks/package.json')).resolve('vitest/package.json')), 'vitest.mjs');
+// null when vitest does not resolve from .claude/hooks: a worktree with no node_modules and no shared store link (.claude/worktrees/node_modules).
+// CCV3_HG5_HOOKS_DIR (row HG5s only) moves the resolver to another folder, so a linked checkout can show the missing-link case.
+const vitestMjs = () => {
+  const base = process.env.CCV3_HG5_HOOKS_DIR || path.join(ROOT, '.claude/hooks');
+  try { return path.join(path.dirname(createRequire(path.join(base, 'package.json')).resolve('vitest/package.json')), 'vitest.mjs'); } catch { return null; }
+};
+// HG5 skips, with one printed reason, only when vitest does not resolve. When it resolves, HG5 runs and still fails on a wrong list.
+const HG5_SKIP = vitestMjs() ? false : 'vitest does not resolve from .claude/hooks (no node_modules and no shared store link): run node scripts/worktree/shared-deps.mjs --check';
 
 test('HG1: the main hooks-vitest pass excludes the twelve serial files and keeps its retry, time limit and reporters', () => {
   const g = gateById('hooks-vitest');
@@ -153,7 +160,7 @@ test('HG4: the two passes together run every hooks test file exactly once', () =
   assert.deepEqual([...main, ...git].sort(), all);
 });
 
-test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the twelve files, the second pass runs only them', () => {
+test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the twelve files, the second pass runs only them', { skip: HG5_SKIP }, () => {
   const hooks = path.join(ROOT, '.claude/hooks');
   const list = (args) => {
     const r = spawnSync('node', [vitestMjs(), 'list', '--filesOnly', ...args.filter((a) => a === '--exclude' || !a.startsWith('--') || a.endsWith('.test.ts'))], { cwd: hooks, encoding: 'utf8', timeout: 120_000 });
@@ -166,6 +173,27 @@ test('HG5: vitest selects what the flags claim (a real "vitest list"): the main 
   const listed = serialNames().map((n) => `src/__tests__/${n}`);
   assert.deepEqual(gitFiles, listed, 'the second pass must run exactly the listed files');
   assert.deepEqual(mainFiles, all.filter((f) => !listed.includes(f)));
+});
+
+// Card hg5-no-store-link. In a worktree with no node_modules and no shared store link (.claude/worktrees/node_modules), vitest does not resolve from .claude/hooks and
+// HG5 threw "Cannot find module 'vitest/package.json'", so the github-tests gate failed there. CCV3_HG5_HOOKS_DIR points the resolver at a folder with no
+// node_modules, which is the same condition inside a linked checkout. HG5 must then skip with one printed reason and the file must still pass.
+test('HG5s: HG5 skips with one printed reason when vitest does not resolve (no node_modules, no store link), and the file still passes', () => {
+  const bare = mkdtempSync(path.join(tmpdir(), 'hg5-bare-'));
+  try {
+    writeFileSync(path.join(bare, 'package.json'), '{}');
+    const env = { ...process.env, CCV3_HG5_HOOKS_DIR: bare };
+    delete env.NODE_TEST_CONTEXT;
+    // In a worktree with no install, the pre-pr executor appends the primary checkout's node_modules to NODE_PATH. Node then resolves vitest through it
+    // from any folder, so the child would not see the missing link. The outer run keeps NODE_PATH, so ordinary HG5 still resolves vitest.
+    delete env.NODE_PATH;
+    // --test-reporter=tap: the default reporter is spec on Node 24, and the asserts below read TAP lines.
+    const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern', '^HG5:', fileURLToPath(import.meta.url)], { env, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(r.status, 0, `status ${r.status} signal ${r.signal} error ${r.error?.message}\n${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /# SKIP vitest does not resolve from \.claude\/hooks/);
+    assert.match(r.stdout, /# skipped 1/);
+    assert.match(r.stdout, /# fail 0/);
+  } finally { rmSync(bare, { recursive: true, force: true }); }
 });
 
 test('HG6: CI still runs one plain vitest run (no exclude, no second pass): the card changes pre-pr only', () => {
