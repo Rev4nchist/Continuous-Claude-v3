@@ -109,7 +109,9 @@ const callsOf = (c) => {
 
 function run(c, argv, env = {}) {
   const r = spawnSync(process.execPath, [SEND, ...argv], {
-    env: { ...process.env, SEND_WORD_ALLOW_ENV: '1', SEND_WORD_NOW_SEQ: c.seq, SEND_WORD_LANE_CLI: fakeLane, SEND_WORD_SCAN_CLI: fakeScan, FAKE_DIR: c.dir, ...env },
+    env: { ...process.env, SEND_WORD_ALLOW_ENV: '1', SEND_WORD_NOW_SEQ: c.seq, SEND_WORD_LANE_CLI: fakeLane, SEND_WORD_SCAN_CLI: fakeScan, FAKE_DIR: c.dir,
+      // A run reads no live state unless a row names it: the seat flag file and the heartbeat folder are the case's own (the live flag words.laneDmOnlyWhenWatched is on since 16:18 CST 2026-12-01).
+      SEND_WORD_FLAGS: path.join(c.dir, 'no-flags.json'), SEND_WORD_HEARTBEAT_DIR: path.join(c.dir, 'wake-watch'), ...env },
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     timeout: 60000,

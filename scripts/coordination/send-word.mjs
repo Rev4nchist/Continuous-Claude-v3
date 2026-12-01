@@ -319,19 +319,28 @@ let claimSeq = 0;
 /** A claim name no earlier call can hold: pid, time and a counter. A rename onto an existing claim would delete the records kept in it. */
 const newClaimName = (file) => `${file}.claimed-${process.pid}-${Date.now().toString(36)}-${(claimSeq++).toString(36)}`;
 
-/** Takes a file as this run's own claim by one atomic rename, then sets its time to now: a rename keeps the old time, and an old time marks a leftover. Throws when the rename fails. */
-function takeClaim(file, from) {
+/**
+ * Takes a file as this run's own claim by one atomic rename. A rename keeps the old time of the file, and an old time marks a leftover, so the time is set to
+ * now BEFORE the rename: the claim is never visible with an old time (CodeRabbit CLI run 2, minor). Throws when the file is gone or the rename fails.
+ */
+function takeClaim(file, from, hooks = {}) {
   const to = newClaimName(file);
+  try { const now = new Date(); fs.utimesSync(from, now, now); } catch (err) {
+    if (err.code === 'ENOENT') throw err; // nothing to take; any other error only risks an early read of the claim: a repeat, never a loss
+  }
   fs.renameSync(from, to);
-  try { const now = new Date(); fs.utimesSync(to, now, now); } catch { /* an old time only lets a later run read this claim early: a repeat, never a loss */ }
+  if (typeof hooks.afterRename === 'function') hooks.afterRename(to);
   return to;
 }
 
-/** The claimed files in the pending folder that no live run can hold (older than LEFTOVER_MIN_AGE_MS) and that this run does not hold, as full paths. */
-function leftoverClaims(file, own) {
+/** The claimed files in the pending folder that no live run can hold (older than LEFTOVER_MIN_AGE_MS) and that this run does not hold, as full paths. Throws when the folder cannot be scanned (a missing folder gives none). */
+function leftoverClaims(file, own, readdir = fs.readdirSync) {
   const dir = path.dirname(file);
   let names = [];
-  try { names = fs.readdirSync(dir); } catch { return []; }
+  try { names = readdir(dir); } catch (err) {
+    if (err.code === 'ENOENT') return []; // no folder yet: the normal first run
+    throw err;
+  }
   return names.filter((n) => CLAIMED_NAME.test(n)).map((n) => path.join(dir, n)).filter((p) => {
     if (own.includes(p)) return false;
     try { return Date.now() - fs.statSync(p).mtimeMs >= LEFTOVER_MIN_AGE_MS; } catch { return false; }
@@ -361,17 +370,22 @@ export function dueAcks(env, io, hooks = {}) {
   // below (CodeRabbit CLI run 1, major). The records that stay are appended back to the pending file at the end.
   const claims = [];
   let failed = false;
-  try { claims.push(takeClaim(file, file)); } catch (err) {
+  try { claims.push(takeClaim(file, file, hooks)); } catch (err) {
     if (err.code !== 'ENOENT') {
       io.err(`send-word: the pending file cannot be claimed (${err.message}): nothing was checked\n`);
       return 1;
     }
   }
-  const leftovers = leftoverClaims(file, claims);
+  let leftovers = [];
+  try { leftovers = leftoverClaims(file, claims, hooks.readdir); } catch (err) {
+    failed = true;
+    io.err(`send-word: the claim folder cannot be scanned (${err.message}): leftovers were not looked for
+`);
+  }
   if (typeof hooks.afterScan === 'function') hooks.afterScan();
   for (const left of leftovers) {
     // A leftover is taken by an atomic rename to this run's own name: when two runs see it, one rename wins and the other finds nothing.
-    try { claims.push(takeClaim(file, left)); } catch (err) {
+    try { claims.push(takeClaim(file, left, hooks)); } catch (err) {
       if (err.code === 'ENOENT') continue;
       failed = true;
       io.err(`send-word: the leftover ${path.basename(left)} cannot be taken (${err.message}): it stays on disk and nothing in it was checked\n`);
