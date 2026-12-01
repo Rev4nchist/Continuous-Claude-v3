@@ -1181,7 +1181,8 @@ export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
  * --committed: only the committed work (the gate needs a clean tree). The base is a PINNED commit (--base-commit, as cr-fix.mjs does), not a branch
  * name: the CLI reads the diff the guard checked, even when the base ref moves during the run.
  */
-export const CR_ARGS = (baseCommit) => ['review', '--agent', '--committed', '--base-commit', baseCommit];
+// `fresh` adds --fresh: CodeRabbit then reviews the selected changes without reusing its previous local checkpoint (card prepr-cr-reused-no-slot).
+export const CR_ARGS = (baseCommit, { fresh = false } = {}) => ['review', '--agent', '--committed', '--base-commit', baseCommit, ...(fresh ? ['--fresh'] : [])];
 const COMMIT_ID = /^[0-9a-f]{40}$/;
 /** Read-only and free: how many included reviews are left. */
 export const CR_USAGE_ARGS = ['usage', '--agent'];
@@ -1629,8 +1630,10 @@ const RN_FREE_LIMIT = 2;
  * A row that is not marked keeps the day path only. The copy in ship-ask.mjs follows this text.
  * A row still at outcome started, with no complete and no saved output, is a run that was killed (Claude Code stops a heavy run for low memory) or crashed
  * before it finished: it uses no slot (card prepr-cli-killed-run-slot). A started row whose output path is saved (`output`, a non-empty text) counts: the CLI ran.
+ * A row marked reused is a CLI result that reviewed nothing new (its complete event said reused: true): it uses no slot, is not complete, and the next run on its head
+ * passes --fresh (card prepr-cr-reused-no-slot).
  */
-export const runUsesSlot = (r) => r?.outcome !== 'started' || r?.complete === true || (typeof r?.output === 'string' && r.output !== '');
+export const runUsesSlot = (r) => r?.reused !== true && (r?.outcome !== 'started' || r?.complete === true || (typeof r?.output === 'string' && r.output !== ''));
 
 export function countedRuns(rows) {
   const freeDays = new Set();
@@ -2036,6 +2039,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   if (savedLast) {
     return reusedReview({ root, e2e, saved: savedLast, base, why: `reused the saved CLI output for ${lastReviewed.slice(0, 7)}, the last reviewed head: no new code since (only docs, evidence, PR body, test snapshots or a clean merge of ${base} came after it); no run, no slot used` });
   }
+  let askedFresh = false; // set where the CLI starts: the run passed --fresh (card prepr-cr-reused-no-slot)
   const counted = countedRuns(counter.runs);
   // The extra-run flag (card coord-cap-override, PART B) lifts this count for one run, after Dave's tap (claimed below, before the CLI starts).
   const extraRun = capOverride?.extraRun === true && counted >= CR_RUN_LIMIT;
@@ -2103,7 +2107,11 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     }
     let r;
     try {
-      const pending = runner({ cwd: root, args: CR_ARGS(baseCommit), timeoutMs, streamTo: running, onTick, fileStdio: true });
+      // The last CLI result on this head was reused (no fresh review): this run asks CodeRabbit for a fresh one (card prepr-cr-reused-no-slot).
+      const fresh = counter.runs.some((x) => x.reused === true && x.head === head);
+      askedFresh = fresh;
+      if (fresh) log(`pre-pr: the last CLI result on ${short} was reused (no fresh review): this run asks CodeRabbit for a fresh one (${CR_ARGS(baseCommit, { fresh }).join(' ')})`);
+      const pending = runner({ cwd: root, args: CR_ARGS(baseCommit, { fresh }), timeoutMs, streamTo: running, onTick, fileStdio: true });
       onSpawned?.(true); // the runner started the child when it was called (defaultCrRunner spawns in its executor): the caller may go on. true: a review really starts
       r = await pending;
     } catch (err) { removeRunningFiles(running); throw err; } // the runner threw before a child ran: its two files are of no use
@@ -2117,22 +2125,31 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     const stdout = r.stdout ?? '';
     const parsed = parseAgentStream(stdout);
     const verdict = crVerdict(parsed, { exitProblem, base, docsOnly });
-    const out = path.join(e2e, `${dayOf(now)}-pre-pr-cr-${short}${verdict.status === 'PASS' ? '' : '.failed'}.txt`);
+    // A PASS whose complete event says reused: true reviewed nothing new (card prepr-cr-reused-no-slot). Its output is saved as .reused.txt, never under the name of a
+    // finished review: savedReviewFor, the pair copy and the checkpoint reader skip it, so the next run on the head reaches the CLI and passes --fresh.
+    const wasReused = verdict.status === 'PASS' && parsed.complete?.reused === true;
+    const out = path.join(e2e, `${dayOf(now)}-pre-pr-cr-${short}${verdict.status !== 'PASS' ? '.failed' : wasReused ? '.reused' : ''}.txt`);
     writeFileSync(out, r.stderr && verdict.status !== 'PASS' ? `${stdout}\n[stderr]\n${r.stderr}` : stdout);
     // The output is saved: the row says so at once, so a stop before the final row write still leaves a run that uses its slot (card prepr-cli-killed-run-slot).
+    // A reused result is marked before this checkpoint, so a stop before the final write leaves a row that uses no slot.
     // A write that fails here must not skip the pair copy, the running-file cleanup and the spend log below: the final write after them still runs and still throws.
     run.output = rel(root, out);
+    if (wasReused) run.reused = true;
     try { putRun(true); } catch (err) { log(`pre-pr: the counter row was not checkpointed (${String(err.message).split('\n')[0]}); the final row write follows the spend log`); }
     // The same-head pair (card re-prepr-cli-consumer): a PASS output is copied beside the engine records. A copy problem prints one line and changes nothing.
-    if (verdict.status === 'PASS') { const pair = savePair({ file: out, head, recordsRoot: bandDeps?.recordsRoot, pr: bandDeps?.pr }); if (pair.status === 'failed') log(`pre-pr: the pair copy to cli-pairs was not saved (${pair.error}); the step result is not changed`); }
+    if (verdict.status === 'PASS' && !wasReused) { const pair = savePair({ file: out, head, recordsRoot: bandDeps?.recordsRoot, pr: bandDeps?.pr }); if (pair.status === 'failed') log(`pre-pr: the pair copy to cli-pairs was not saved (${pair.error}); the step result is not changed`); }
     removeRunningFiles(running);
     const logNote = logCliSpend({ branch, head, parsed, now, ledgerPath, capOverride: capRecord });
     const storeLine = storeNote(crStore, storeBefore, { verdict, parsed, root });
     verdict.notes = [...(verdict.notes ?? []), estimateText.replace(/^pre-pr: /, ''), ...(logNote ? [logNote] : []), ...(storeLine ? [storeLine] : [])];
     if (verdict.skipReason === 'no-changes' || verdict.skipReason === 'docs-only') giveBack();
     else {
-      run.outcome = verdict.status === 'PASS' ? 'finished' : 'failed';
-      run.complete = verdict.status === 'PASS';
+      // A reused result (wasReused, above) reviewed nothing new: the row is marked reused, is not complete, and uses no slot.
+      run.outcome = wasReused ? 'reused' : verdict.status === 'PASS' ? 'finished' : 'failed';
+      run.complete = verdict.status === 'PASS' && !wasReused;
+      if (wasReused) run.reused = true;
+      // A run that asked for a fresh review and still got a reused result: say so loudly, the head has no CLI review (the seat's ruling).
+      if (wasReused && askedFresh) verdict.notes = [...(verdict.notes ?? []), `LOUD: a fresh review was asked (--fresh) and CodeRabbit still returned a reused result: ${short} has no CLI review`];
       Object.assign(run, partialRowOf({ verdict, parsed, exitProblem, changedPaths: changedPaths ?? [] }) ?? {});
       if (reviewedNothing(parsed, verdict, exitProblem)) run.reviewedNothing = true;
       putRun(true);
