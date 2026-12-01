@@ -104,6 +104,11 @@ export function boardFacts(rows, nowMs) {
   };
 }
 
+/** What the Finish Line page reads from the lane export: each lane's state and band, and each goal's end lanes. */
+export function finishFacts(rows, projects) {
+  return { lanes: {}, goals: [] };
+}
+
 /** The Stuck line triggers that the facts can prove. GO-with-no-lane needs the program status, a later source: it is not checked here. */
 export function stuckFrom(board, runs) {
   const out = [];

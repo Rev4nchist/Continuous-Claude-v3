@@ -120,6 +120,11 @@ const arg = (argv, name) => { const i = argv.indexOf(name); return i >= 0 ? argv
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
+/** The Finish Line criteria and template for a run. Returns { criteria, template } or { err }. */
+export function loadFinishInputs(argv, root) {
+  return { err: 'not built' };
+}
+
 export function build(argv) {
   const factsFile = arg(argv, '--facts');
   const outDir = arg(argv, '--out');
