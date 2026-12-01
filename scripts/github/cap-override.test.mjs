@@ -535,6 +535,30 @@ test('RN-Q2: pre-pr.mjs and ship-ask.mjs count the same marked, gateFailed, extr
   assert.equal(countedRuns(tables['marked and gateFailed over the limit']), 2);
 });
 
+// ---- card shipask-killed-run-slot: the ship-ask copy follows runUsesSlot of pre-pr.mjs ----
+// How it can fail: pre-pr.mjs counts a row still at outcome started (no complete, no saved output: a run Claude Code killed for low memory) and a reused row
+// (a CLI result that reviewed nothing new) as no slot, and the ship-ask copy counted both. After a killed run the cap question then showed a slot that pre-pr
+// does not use, and offered a cap lift when pre-pr would still run the review. (KR-Q1)
+test('KR-Q1: ship-ask.mjs counts a killed started row, a started row with saved output and a reused row as pre-pr.mjs does', () => {
+  const at = '2026-11-28T15:00:00.000Z';
+  let n = 0;
+  const row = (over) => ({ head: String(++n).padStart(40, '0'), at, outcome: 'started', complete: false, newCode: true, ...over });
+  const tables = {
+    'killed run': [row({})],
+    'killed run next to a finished one': [row({ outcome: 'finished', complete: true }), row({})],
+    'started with saved output': [row({ output: '.claude/cache/e2e/2026-11-28-pre-pr-cr-1111111.failed.txt' })],
+    'started complete': [row({ complete: true })],
+    'empty and non-text output': [row({ output: '' }), row({ output: 42 })],
+    'reused': [row({ outcome: 'finished', reused: true }), row({ outcome: 'finished', complete: true, reused: true })],
+    'reused next to a finished one': [row({ outcome: 'finished', complete: true }), row({ outcome: 'finished', reused: true })],
+  };
+  for (const [name, rows] of Object.entries(tables)) assert.equal(shipCountedRuns(rows), countedRuns(rows), name);
+  assert.equal(shipCountedRuns(tables['killed run']), 0, 'a killed run uses no slot');
+  assert.equal(shipCountedRuns(tables['killed run next to a finished one']), 1, 'the finished row counts, the killed one does not');
+  assert.equal(shipCountedRuns(tables['started with saved output']), 1, 'saved output means the CLI ran');
+  assert.equal(shipCountedRuns(tables['reused next to a finished one']), 1, 'a reused row uses no slot');
+});
+
 // ---- card test-globs-followups, item 1: capQuestionText must give the ship-ask child a temp decisions store, also when this file runs alone ----
 // How it can fail: the helper passes process.env on, and CCV3_DECISIONS_FILE is set only by tempStore() inside earlier tests. Run alone, the child writes one
 // offer row to the real store (os.userInfo().homedir, so a temp HOME does not redirect it). The row starts the file alone with a preload that records the store
