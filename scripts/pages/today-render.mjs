@@ -46,7 +46,8 @@ footer{margin-top:28px;color:var(--muted);font-size:.8rem}
 
 function tiles(f) {
   const waits = f.board.asks.count + ((f.notes.open_taps || []).length);
-  const oldest = f.board.asks.count ? `oldest ${f.board.asks.oldest_days} d` : 'none waiting';
+  const taps = (f.notes.open_taps || []).length;
+  const oldest = f.board.asks.count ? `oldest ${f.board.asks.oldest_days} d` : taps ? `${taps} open tap${taps === 1 ? '' : 's'}, no lane ask` : 'none waiting';
   const running = f.board.sessions.length;
   return [
     [f.lands.length, 'lands', f.day.date],
@@ -98,5 +99,5 @@ export function renderToday(facts, notes = {}) {
 <h2>Sessions</h2>${sessionsTable(f, notes)}
 ${notToday ? `<h2>Not today</h2><ul>${notToday}</ul>` : ''}
 <footer>Read at ${esc(facts.asof.chicago)} Chicago from the clock. Sources: ${esc(src)}.${bad.length ? ` Not checked: ${esc(bad.join(', '))}.` : ''}</footer>
-</div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};if(Date.now()-a>${STALE_HOURS * 3600000})document.getElementById('stale').hidden=false;</script>`;
+</div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};var L=${STALE_HOURS * 3600000};function chk(){if(Date.now()-a>L)document.getElementById('stale').hidden=false;}chk();setTimeout(chk,Math.max(0,a+L-Date.now())+1000);document.addEventListener('visibilitychange',chk);</script>`;
 }

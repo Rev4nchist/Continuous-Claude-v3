@@ -87,7 +87,7 @@ export function build(argv) {
   const outDir = arg(argv, '--out');
   if (!factsFile || !outDir) return { code: 2, err: 'build-pages: --facts and --out are required' };
   const pages = (arg(argv, '--pages') || 'today').split(',');
-  const unknown = pages.filter((p) => !PAGES[p]);
+  const unknown = pages.filter((p) => !Object.hasOwn(PAGES, p));
   if (unknown.length) return { code: 2, err: `build-pages: unknown page: ${unknown.join(', ')} (phase 1 builds: ${Object.keys(PAGES).join(', ')})` };
   let facts; let notes = {};
   try { facts = readJson(factsFile); } catch { return { code: 1, err: 'build-pages: facts file is missing or not JSON' }; }

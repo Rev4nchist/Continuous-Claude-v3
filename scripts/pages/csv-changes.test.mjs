@@ -38,3 +38,40 @@ test('recording an id with no file is an error and writes nothing', () => {
     assert.throws(() => record(dir, {}, ['missing']), /no file for missing/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a file named __proto__.csv is recorded and then compares UNCHANGED', () => {
+  const dir = tmp();
+  try {
+    fs.writeFileSync(path.join(dir, '__proto__.csv'), 'x\n1\n');
+    const base = record(dir, {}, ['__proto__']);
+    assert.deepEqual(compare(dir, base).map((r) => r.state), ['UNCHANGED']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('--record with no ids exits 2 and writes no baseline, a compare-only run stays 0', () => {
+  const dir = tmp();
+  const baseFile = path.join(dir, 'state', 'hashes.json');
+  const quiet = (fn) => { const w = [console.log, console.error]; console.log = () => {}; console.error = () => {}; try { return fn(); } finally { [console.log, console.error] = w; } };
+  try {
+    fs.writeFileSync(path.join(dir, 'a.csv'), 'x\n1\n');
+    assert.equal(quiet(() => main(['--dir', dir, '--baseline', baseFile, '--record'])), 2);
+    assert.equal(quiet(() => main(['--dir', dir, '--baseline', baseFile, '--record', '--other'])), 2);
+    assert.equal(fs.existsSync(baseFile), false);
+    assert.equal(quiet(() => main(['--dir', dir, '--baseline', baseFile])), 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the baseline is written through a temp file: no temp file is left and an old baseline survives a failed write', async () => {
+  const { writeBaseline } = await import('./csv-changes.mjs');
+  const dir = tmp();
+  const baseFile = path.join(dir, 'hashes.json');
+  try {
+    writeBaseline(baseFile, { a: '1' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(baseFile, 'utf8')), { a: '1' });
+    assert.deepEqual(fs.readdirSync(dir), ['hashes.json']);
+    const circular = {}; circular.self = circular;
+    assert.throws(() => writeBaseline(baseFile, circular));
+    assert.deepEqual(JSON.parse(fs.readFileSync(baseFile, 'utf8')), { a: '1' });
+    assert.deepEqual(fs.readdirSync(dir), ['hashes.json']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

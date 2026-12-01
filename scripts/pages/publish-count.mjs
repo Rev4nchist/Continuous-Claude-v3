@@ -31,8 +31,10 @@ const arg = (argv, name) => { const i = argv.indexOf(name); return i >= 0 ? argv
 
 export function main(argv) {
   const dir = arg(argv, '--dir') || path.join(process.env.USERPROFILE || process.env.HOME || os.homedir(), '.claude', 'state', 'lane-board-pending', 'budget');
-  const now = arg(argv, '--now') ? new Date(arg(argv, '--now')) : new Date();
-  const cap = Number(arg(argv, '--cap') || 150);
+  const now = argv.includes('--now') ? new Date(arg(argv, '--now')) : new Date();
+  if (Number.isNaN(now.getTime())) { console.error('publish-count: --now is not a time'); return 1; }
+  const cap = argv.includes('--cap') ? Number(arg(argv, '--cap')) : 150;
+  if (!Number.isInteger(cap) || cap < 1) { console.error('publish-count: --cap is a whole number of 1 or more'); return 1; }
   const day = now.toISOString().slice(0, 10);
   try {
     const r = countToday(dir, day);

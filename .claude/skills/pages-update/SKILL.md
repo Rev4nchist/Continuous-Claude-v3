@@ -34,7 +34,7 @@ Typing the command with a mode is Dave's yes for the pages that mode names. No n
 ## Steps
 
 1. Preflight: take the clock, count the publishes, read each live page that will publish, note its as-of time.
-2. Collect: `node scripts/pages/collect-facts.mjs`. Print one line per source: ok, stale or not checked. Stop when the clock, git or the lane export failed.
+2. Collect: `node scripts/pages/collect-facts.mjs --out <run folder>/facts.json`. Print one line per source: ok, stale or not checked. Stop when the clock, git or the lane export failed.
 3. Notes: read `facts.json`. Write `today-notes.json` (one headline, one GOAL sentence per session, one recommendation per open ask, the stuck cause). The build rejects an `HH:MM` in a notes field. Skip when facts did not change.
 4. Build: `node scripts/pages/build-pages.mjs --facts <facts.json> --notes <today-notes.json> --pages today --out <run folder>/today`. One shared scrub runs first. Then `node scripts/coordination/scan-listed.mjs` on every built file (gate 0, strict 0). One hit stops the run. A number that equals a listed id prints "held back".
    Lane Progress data: `node scripts/pages/progress/build-v2-data.mjs --out <run folder>/progress`. Its cells use all three matchers. A first-screen number that went blank prints `FIRST SCREEN HELD BACK`: report it.

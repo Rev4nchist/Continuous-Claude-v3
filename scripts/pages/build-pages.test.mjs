@@ -70,3 +70,22 @@ test('the footer prints the lane export time apart from the clock time', () => {
   };
   assert.ok(renderToday(facts, {}).includes('lane-export ok (exported 10:00)'));
 });
+
+test('a page name from the object prototype is a usage error, not a throw', () => {
+  const r = build(['--facts', 'x.json', '--out', 'y', '--pages', 'constructor']);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /unknown page: constructor/);
+});
+
+test('an open tap with no lane ask is not shown as none waiting, and the stale banner rechecks at the deadline', () => {
+  const facts = {
+    asof: { iso: '2026-12-01T18:00:00Z', chicago: '2026-12-01 12:00', tz: 'America/Chicago' },
+    day: { date: '2026-12-01', why: 'today' }, lands: [], taps: { count: 0 }, runs: null, sources: [], stuck: [],
+    board: { asks: { count: 0, oldest_days: 0, rows: [] }, new_cards: 0, sessions: [] },
+  };
+  const html = renderToday(facts, { open_taps: [{ text: 'one tap' }] });
+  assert.ok(html.includes('<b>1</b>wait on you<br><span>1 open tap, no lane ask</span>'));
+  assert.ok(!html.includes('none waiting'));
+  assert.ok(renderToday(facts, {}).includes('none waiting'));
+  assert.ok(html.includes('setTimeout(chk') && html.includes('visibilitychange'));
+});

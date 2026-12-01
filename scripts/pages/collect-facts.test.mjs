@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dayBounds, pickDay, boardFacts, landRows, collect } from './collect-facts.mjs';
+import { dayBounds, pickDay, boardFacts, landRows, collect, stuckFrom } from './collect-facts.mjs';
 
 test('a Chicago day in standard time starts at 06:00 UTC', () => {
   const b = dayBounds('2026-11-30');
@@ -64,8 +64,27 @@ test('stuckFrom flags each provable trigger and stays empty when nothing is wron
     { id: 'c', state: 'active', held: true, last_work_at: '2026-12-01T01:00:00Z', lease_expires_at: '2026-12-01T20:00:00Z' },
     { id: 'd', state: 'active', held: true, last_work_at: '2026-12-01T11:00:00Z', lease_expires_at: '2026-12-01T03:00:00Z' },
   ];
-  const kinds = stuckFrom(boardFacts(rows, now), { fail_pct: 33 }).map((s) => s.kind).sort();
+  const kinds = stuckFrom(boardFacts(rows, now), { fail: 33, ends: 100 }).map((s) => s.kind).sort();
   assert.deepEqual(kinds, ['asks-over-limit', 'blocked-no-ask', 'fail-rate', 'idle-live-lease', 'lapsed-lease']);
   const calm = [{ id: 'e', state: 'active', held: true, last_work_at: '2026-12-01T11:30:00Z', lease_expires_at: '2026-12-01T20:00:00Z' }];
-  assert.deepEqual(stuckFrom(boardFacts(calm, now), { fail_pct: 10 }), []);
+  assert.deepEqual(stuckFrom(boardFacts(calm, now), { fail: 10, ends: 100 }), []);
+});
+
+test('a FAIL rate of 7 of 23 is over the 30 percent limit although it rounds to 30', () => {
+  const calm = boardFacts([{ id: 'e', state: 'active', held: true, last_work_at: '2026-12-01T11:30:00Z', lease_expires_at: '2026-12-01T20:00:00Z' }], Date.parse('2026-12-01T12:00:00Z'));
+  assert.deepEqual(stuckFrom(calm, { fail: 7, ends: 23 }), [{ kind: 'fail-rate', n: 30 }]);
+  assert.deepEqual(stuckFrom(calm, { fail: 6, ends: 20 }), []);
+  assert.deepEqual(stuckFrom(calm, { fail: 0, ends: 0 }), []);
+});
+
+test('the day before is a calendar step on the Chicago date, also just after a DST change', () => {
+  assert.equal(pickDay(Date.parse('2026-03-09T05:30:00Z')).day, '2026-03-08');
+  assert.equal(pickDay(Date.parse('2026-11-01T06:30:00Z')).day, '2026-10-31');
+  assert.equal(pickDay(Date.parse('2026-03-01T07:30:00Z')).day, '2026-02-28');
+});
+
+test('a failed gh read makes the gh source not ok, and ciRead reports the read apart from the CI state', async () => {
+  const { ciRead } = await import('./collect-facts.mjs');
+  const r = ciRead('Z:/no/such/repo', 'x/y', 'a'.repeat(40));
+  assert.deepEqual(r, { state: 'not checked', ok: false });
 });

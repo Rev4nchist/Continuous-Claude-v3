@@ -41,7 +41,9 @@ export function pickDay(nowMs, given) {
   if (given) return { day: given, why: 'given' };
   const c = chicago(nowMs);
   if (c.hour >= CUTOFF_HOUR) return { day: c.date, why: 'today' };
-  return { day: chicago(nowMs - DAY).date, why: `before ${String(CUTOFF_HOUR).padStart(2, '0')}:00, last work day` };
+  // The day before is a calendar step on the Chicago date, not 24 hours: at 00:30 after a DST change 24 hours back is two dates away.
+  const [y, m, d] = c.date.split('-').map(Number);
+  return { day: new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10), why: `before ${String(CUTOFF_HOUR).padStart(2, '0')}:00, last work day` };
 }
 
 /** { start, end } in ms of a Chicago calendar day. A day is 23, 24 or 25 hours. */
@@ -110,7 +112,8 @@ export function stuckFrom(board, runs) {
   if (lapsed) out.push({ kind: 'lapsed-lease', n: lapsed });
   const idle = board.sessions.filter((s) => !s.lapsed && s.idle_hours !== null && s.idle_hours >= IDLE_HOURS).length;
   if (idle) out.push({ kind: 'idle-live-lease', n: idle });
-  if (runs && runs.fail_pct !== null && runs.fail_pct > FAIL_PCT_LIMIT) out.push({ kind: 'fail-rate', n: runs.fail_pct });
+  // The threshold compares the exact rate; only the printed number rounds (7 of 23 is 30.4 percent, over the limit, and prints 30).
+  if (runs && runs.ends > 0 && (100 * runs.fail) / runs.ends > FAIL_PCT_LIMIT) out.push({ kind: 'fail-rate', n: Math.round((100 * runs.fail) / runs.ends) });
   return out;
 }
 
@@ -130,15 +133,18 @@ export function landsFromGit(repo, ref, start, end) {
   });
 }
 
-/** Main CI state of one merge. A short sha returns zero runs, so the full sha is used. Zero runs is "not checked", never green. */
-export function ciState(repo, slug, sha) {
+/**
+ * Main CI state of one merge, and whether the GitHub read worked: { state, ok }. A short sha returns zero runs, so the full sha is used.
+ * Zero runs is "not checked", never green. A failed read is also "not checked", with ok false so the gh source says so.
+ */
+export function ciRead(repo, slug, sha) {
   try {
     const j = JSON.parse(sh('gh', ['api', `repos/${slug}/actions/runs?head_sha=${sha}&per_page=20`], repo));
     const runs = (j.workflow_runs || []).filter((r) => r.head_sha === sha);
-    if (!runs.length) return 'not checked';
-    if (runs.some((r) => r.status !== 'completed')) return 'running';
-    return runs.every((r) => ['success', 'skipped', 'neutral'].includes(r.conclusion)) ? 'green' : 'red';
-  } catch { return 'not checked'; }
+    if (!runs.length) return { state: 'not checked', ok: true };
+    if (runs.some((r) => r.status !== 'completed')) return { state: 'running', ok: true };
+    return { state: runs.every((r) => ['success', 'skipped', 'neutral'].includes(r.conclusion)) ? 'green' : 'red', ok: true };
+  } catch { return { state: 'not checked', ok: false }; }
 }
 
 function arg(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
@@ -170,8 +176,10 @@ export function collect(argv, env = process.env) {
   const lane = new Map(landRows(decisionText || '', start, end).filter((r) => r.pr !== null).map((r) => [r.pr, r.lanes]));
   const slug = 'Rev4nchist/Continuous-Claude-v3';
   const useGh = !argv.includes('--no-gh');
-  facts.lands = lands.map((l) => ({ ...l, lanes: lane.get(l.pr) || [], ci: useGh ? ciState(repo, slug, l.sha) : 'not checked' }));
-  note('gh', useGh, useGh ? facts.asof.iso : null);
+  const reads = lands.map((l) => (useGh ? ciRead(repo, slug, l.sha) : { state: 'not checked', ok: false }));
+  facts.lands = lands.map((l, i) => ({ ...l, lanes: lane.get(l.pr) || [], ci: reads[i].state }));
+  const ghOk = useGh && reads.every((r) => r.ok);
+  note('gh', ghOk, ghOk ? facts.asof.iso : null);
 
   if (decisionText === null) note('decision-log', false, null);
   else {
