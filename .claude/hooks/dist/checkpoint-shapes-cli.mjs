@@ -578,6 +578,8 @@ var READY_CLI = /\bgh\s+pr\s+ready\b/gi;
 var READY_GRAPHQL = /markPullRequestReadyForReview/i;
 var READY_BRACE = /\bgh\s+pr\s+\S*[{}]/i;
 var UNDO = /(?:^|\s)--undo(?=\s|$)/;
+var READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, "gi");
+var READY_BRACE_ALL = new RegExp(READY_BRACE.source, "gi");
 function isReadyShape(raw) {
   return READY_GRAPHQL.test(raw) || READY_BRACE.test(raw) || uncovered(raw, READY_CLI, (s) => UNDO.test(s));
 }

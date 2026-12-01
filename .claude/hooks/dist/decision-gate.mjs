@@ -711,14 +711,17 @@ var READY_CLI = /\bgh\s+pr\s+ready\b/gi;
 var READY_GRAPHQL = /markPullRequestReadyForReview/i;
 var READY_BRACE = /\bgh\s+pr\s+\S*[{}]/i;
 var UNDO = /(?:^|\s)--undo(?=\s|$)/;
+var READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, "gi");
+var READY_BRACE_ALL = new RegExp(READY_BRACE.source, "gi");
 function isReadyShape(raw) {
   return READY_GRAPHQL.test(raw) || READY_BRACE.test(raw) || uncovered(raw, READY_CLI, (s) => UNDO.test(s));
 }
 function readyCalls(raw) {
-  const total = countOf(READY_CLI, squashQuotes(raw));
-  if (total === 0 || quoteDoubt(raw)) return { total, open: total };
+  const forms = countOf(READY_GRAPHQL_ALL, raw) + countOf(READY_BRACE_ALL, raw);
+  const cli = countOf(READY_CLI, squashQuotes(raw));
+  if (cli === 0 || quoteDoubt(raw)) return { total: cli + forms, open: cli + forms };
   const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_CLI, s), 0);
-  return { total, open: Math.max(0, total - covered) };
+  return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
 }
 var WORD = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`;
 var ADD_LABEL = new RegExp(String.raw`(?:^|\s)--add-label(?:=|\s+)(${WORD})`, "g");

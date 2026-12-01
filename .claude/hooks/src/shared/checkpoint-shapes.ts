@@ -90,6 +90,9 @@ const READY_GRAPHQL = /markPullRequestReadyForReview/i;
 /** Brace expansion in the subcommand word (`gh pr {ready,x}`) hides the subcommand: read it as a ready. */
 const READY_BRACE = /\bgh\s+pr\s+\S*[{}]/i;
 const UNDO = /(?:^|\s)--undo(?=\s|$)/;
+/** The same two patterns as READY_GRAPHQL and READY_BRACE, global, to count their matches (readyCalls). */
+const READY_GRAPHQL_ALL = new RegExp(READY_GRAPHQL.source, 'gi');
+const READY_BRACE_ALL = new RegExp(READY_BRACE.source, 'gi');
 
 /**
  * `gh pr ready` or the GraphQL mutation. `--undo` (back to draft, the recovery path) excuses a `gh pr ready` only when the token
@@ -105,10 +108,12 @@ export function isReadyShape(raw: string): boolean {
  * over 0: its tap names one PR, and the first number of the text may belong to an undone call.
  */
 export function readyCalls(raw: string): { total: number; open: number } {
-  const total = countOf(READY_CLI, squashQuotes(raw));
-  if (total === 0 || quoteDoubt(raw)) return { total, open: total };
+  // Fix round 2 (Dave's tap, via the seat): the GraphQL mutation and the brace form that isReadyShape also reads are ready calls too. No --undo excuses them.
+  const forms = countOf(READY_GRAPHQL_ALL, raw) + countOf(READY_BRACE_ALL, raw);
+  const cli = countOf(READY_CLI, squashQuotes(raw));
+  if (cli === 0 || quoteDoubt(raw)) return { total: cli + forms, open: cli + forms };
   const covered = segmentsOf(stripQuotes(raw)).map(plainPart).filter((s) => UNDO.test(s)).reduce((n, s) => n + countOf(READY_CLI, s), 0);
-  return { total, open: Math.max(0, total - covered) };
+  return { total: cli + forms, open: Math.max(0, cli - covered) + forms };
 }
 
 // ---------- labels ----------
