@@ -290,6 +290,7 @@ export const SCRIPTS_WINDOWS_TESTS = [
   'scripts/reports/upgrades-status.test.mjs',
   'scripts/pages/collect-facts.test.mjs', 'scripts/pages/build-pages.test.mjs', 'scripts/pages/csv-changes.test.mjs', 'scripts/pages/publish-count.test.mjs',
   'scripts/pages/progress/v2-rules.test.mjs',
+  'scripts/pages/finish-line.test.mjs',
 ];
 // Its scripts/coordination files are named one by one (test and source): a change elsewhere in that folder does not add the 72 s gate.
 // The last five are modules that the tested code imports (PR 648 critic finding 2): a change to lane-dep.mjs must run contract-seam.test.mjs.
