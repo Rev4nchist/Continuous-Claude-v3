@@ -10,7 +10,7 @@
 //   PC2  a known job loses its checkout, or is gone  -> the job is renamed or deleted, so PC1 would pass with nothing to check
 //   PC3  a new job adds an unprotected checkout      -> any job in the file, not only the six below, gets a checkout without the line
 //   PC4  the line sits on the wrong step             -> `persist-credentials: false` is moved to setup-node: the checkout step itself is read
-import { test } from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -116,4 +116,66 @@ test('PC6: persist-credentials under env: is not the input', () => {
 test('PC6: persist-credentials in with: is read, with a comment and after other inputs', () => {
   assert.equal(persist(PLAIN), 'false');
   assert.equal(persist(NAMED), 'false');
+});
+
+// Card main-ci-no-cancel. These rows read the concurrency block of ccv3-checks.yml, not a checkout. They live in this file on purpose: CI already
+// runs it (a new test file needs its own run: step in a CI job, and that card never touches jobs). Text parse, no YAML library, as above.
+// A push to main shares one group per ref with the push before it, so the second push cancels the first merge's run (04fb5032 by 281af65a, 6f522dc9
+// by d198b91f on 2026-11-30). GitHub keeps one pending run per group, so cancel-in-progress false alone still lets a third push cancel the queued second.
+//   CC1  two pushes to main share a group                    -> the push group stops naming the commit sha
+//   CC2  a push cancels a run, or a pull request does not    -> cancel-in-progress is a literal true, or false for the pull_request event
+//   CC3  two runs of one pull request do not share a group   -> the pull_request group stops using the ref, so a new push to the PR stops cancelling the old run
+//   CC4  a push and a pull_request share a group by accident -> the two groups can be equal for some ref and sha
+//   CC5  the parser reads nothing and CC1 to CC4 pass        -> the old one-group-per-ref block is fed to the same reader and must fail CC1
+describe('CC: the concurrency block of ccv3-checks.yml (a push to main keeps its own CI run)', () => {
+  /** The `concurrency:` mapping of the workflow as { group, cancel } strings. Undefined when a key is missing. */
+  const concurrencyOf = (text) => {
+    const all = text.replace(/\r\n/g, '\n').split('\n');
+    const at = all.findIndex((l) => l === 'concurrency:');
+    assert.ok(at >= 0, 'no top-level "concurrency:" key');
+    const block = [];
+    for (let i = at + 1; i < all.length && /^ {2}\S|^\s*$|^\s*#/.test(all[i]); i += 1) block.push(all[i]);
+    const val = (key) => new RegExp(String.raw`^ {2}${key}:\s*(.+?)\s*(?:#.*)?$`, 'm').exec(block.join('\n'))?.[1];
+    return { group: val('group'), cancel: val('cancel-in-progress') };
+  };
+  /** One expression of the three shapes the workflow may use. Anything else throws, so a new shape cannot pass unread. */
+  const evalExpr = (expr, ctx) => {
+    const tern = /^github\.event_name == '(\w+)' && github\.(\w+) \|\| github\.(\w+)$/.exec(expr);
+    if (tern) return ctx.event_name === tern[1] ? ctx[tern[2]] : ctx[tern[3]];
+    const eq = /^github\.event_name == '(\w+)'$/.exec(expr);
+    if (eq) return ctx.event_name === eq[1];
+    const plain = /^github\.(\w+)$/.exec(expr);
+    if (plain) return ctx[plain[1]];
+    throw new Error(`unsupported expression in the concurrency block: ${expr}`);
+  };
+  const fill = (text, ctx) => text.replace(/\$\{\{\s*(.+?)\s*\}\}/g, (_, e) => String(evalExpr(e, ctx)));
+  const groupOf = (c, ctx) => fill(c.group, ctx);
+  const cancelsOf = (c, ctx) => fill(c.cancel, ctx) === 'true';
+  const PUSH = (sha) => ({ event_name: 'push', ref: 'refs/heads/main', sha });
+  const PR = (sha) => ({ event_name: 'pull_request', ref: 'refs/pull/846/merge', sha });
+  const live = concurrencyOf(readFileSync(YML, 'utf8'));
+  const OLD = 'name: x\nconcurrency:\n  group: ccv3-checks-${{ github.ref }}\n  cancel-in-progress: true\n\njobs:\n';
+
+  test('CC1: two pushes to main with different shas get different groups', () => {
+    assert.notEqual(groupOf(live, PUSH('aaaa111')), groupOf(live, PUSH('bbbb222')));
+  });
+
+  test('CC2: a push never cancels a run and a pull_request does', () => {
+    assert.equal(cancelsOf(live, PUSH('aaaa111')), false);
+    assert.equal(cancelsOf(live, PR('aaaa111')), true);
+  });
+
+  test('CC3: two runs of one pull request share a group, so the newer run cancels the older', () => {
+    assert.equal(groupOf(live, PR('aaaa111')), groupOf(live, PR('bbbb222')));
+  });
+
+  test('CC4: a push group never equals a pull_request group', () => {
+    for (const sha of ['aaaa111', '0123456789abcdef0123456789abcdef01234567']) assert.notEqual(groupOf(live, PUSH(sha)), groupOf(live, PR('bbbb222')));
+  });
+
+  test('CC5: the old one-group-per-ref block fails CC1 and CC2 in the same reader (the reader reads something)', () => {
+    const old = concurrencyOf(OLD);
+    assert.equal(groupOf(old, PUSH('aaaa111')), groupOf(old, PUSH('bbbb222')));
+    assert.equal(cancelsOf(old, PUSH('aaaa111')), true);
+  });
 });
