@@ -2413,4 +2413,21 @@ describe('PB repo-from-folder part B: the app land key and the app ready tap', (
     expect(passes(bash(READY, '/work/stray')), 'an uncovered folder is not judged here').toBe(true);
     expect(passes(bash(READY, '/work/cc')), 'the CCv3 checkout is judged by pre-pr-gate, not here').toBe(true);
   });
+  // Seat read of efc9463a (fix round 1): one ready shape read only the first PR number, so a tap for PR 7 let "gh pr ready 7; gh pr ready 8" mark PR 8 with no tap.
+  // Change that breaks it: drop the count of uncovered ready calls (readyCallCount) from the ready shape.
+  it('PB5 more than one ready call in one command is denied (one ready per command), whatever joins them, and the tap stays unused', () => {
+    readyX();
+    for (const c of ['gh pr ready 7; gh pr ready 8', 'gh pr ready 7 && gh pr ready 8', 'gh pr ready 7\ngh pr ready 8', 'gh pr ready 8 | gh pr ready 7', 'gh pr ready 7 || gh pr ready 7']) {
+      expect(denyOf(bash(c))?.pattern, c).toBe('ready-many');
+    }
+    expect(passes(bash(READY)), 'the tap for PR 7 was not used up by the denied commands').toBe(true);
+  });
+  // The first number after the first "gh pr ready" was the PR of the undone call, so a tap for PR 7 let "gh pr ready 7 --undo; gh pr ready 8" mark PR 8. Fail closed: a ready next to
+  // any other ready call (undone or not) is one-ready-per-command too; only calls that are all undone need no tap.
+  it('PB5b a ready beside an undone ready is denied, and two undone calls need no tap', () => {
+    readyX();
+    for (const c of ['gh pr ready 7 --undo; gh pr ready 8', 'gh pr ready 8; gh pr ready 7 --undo']) expect(denyOf(bash(c))?.pattern, c).toBe('ready-many');
+    expect(passes(bash('gh pr ready 7 --undo && gh pr ready 8 --undo'))).toBe(true);
+    expect(passes(bash(READY)), 'the tap is still unused').toBe(true);
+  });
 });
