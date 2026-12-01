@@ -68,6 +68,8 @@ import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync, unlinkSync } from 'node:fs';
+import nodeFs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -5939,4 +5941,46 @@ test('RU6: a run that asked for --fresh and still got a reused result names it i
   quiet.runner.next = { status: 0, stdout: RU_STREAM, stderr: '' };
   const q = await runCodeRabbit(crOpts(quiet, { head: hexOf('c') }));
   assert.equal(q.notes.some((n) => /LOUD/.test(n)), false, 'no --fresh was asked, so no loud note');
+});
+
+// CLI run 1 on head 0ef0ded (2026-12-01), the seat's ruling A:
+//   RU7  a reused result is saved as a completed review, so the next run on the head returns it and never reaches --fresh   (codeRabbitStep returns savedReviewFor first)
+//   RU8  a stop after the first output checkpoint leaves a row with no reused marker, and that row uses a slot              (putRun(true) ran before run.reused was set)
+test('RU7: a reused result is not a saved review: the second run on the same head reaches the CLI with --fresh', async () => {
+  const f = crFixture();
+  f.runner.next = { status: 0, stdout: RU_STREAM, stderr: '' };
+  const head = hexOf('d');
+  const first = await runCodeRabbit(crOpts(f, { head }));
+  assert.equal(first.status, 'PASS');
+  assert.equal(f.calls.filter((c) => c.args[0] === 'review').length, 1);
+  f.runner.next = undefined;
+  const second = await runCodeRabbit(crOpts(f, { head }));
+  const reviews = f.calls.filter((c) => c.args[0] === 'review');
+  assert.equal(reviews.length, 2, `the second run must reach the CLI: ${second.detail}`);
+  assert.ok(reviews[1].args.includes('--fresh'), reviews[1].args.join(' '));
+});
+
+test('RU8: a stop after the first output checkpoint still leaves a reused row that uses no slot', async () => {
+  const f = crFixture();
+  f.runner.next = { status: 0, stdout: RU_STREAM, stderr: '' };
+  const counterFile = crPaths(f.root, 'feat/x').counter;
+  // The counter write that follows the checkpoint (the one that saved the output path) throws: the process "stops" with only the checkpoint row on disk.
+  const realWrite = nodeFs.writeFileSync;
+  let checkpointed = false;
+  nodeFs.writeFileSync = (file, data, ...rest) => {
+    if (String(file) === counterFile) {
+      if (checkpointed) throw new Error('stopped after the checkpoint');
+      if (/"output"/.test(String(data))) checkpointed = true;
+    }
+    return realWrite(file, data, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    await runCodeRabbit(crOpts(f, { head: hexOf('e') })).then(() => assert.fail('the run must stop after the checkpoint'), (err) => assert.match(err.message, /stopped after the checkpoint/));
+  } finally { nodeFs.writeFileSync = realWrite; syncBuiltinESMExports(); }
+  assert.equal(checkpointed, true, 'the checkpoint wrote the output path');
+  const rows = readCounterRows(f);
+  assert.equal(typeof rows.at(-1).output, 'string', 'the checkpoint saved the output path');
+  assert.equal(rows.at(-1).reused, true, 'the checkpoint row already says reused');
+  assert.equal(PRE.countedRuns(rows), 0, 'a saved reused result uses no slot even when the run stopped');
 });
