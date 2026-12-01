@@ -45,12 +45,19 @@ export function readMark(sid8, dir = defaultDir()) {
   } catch { return null; }
 }
 
+/** Writes the mark (a temp file, then a rename). Returns null, or the reason when it failed: the event line must still reach the builder (CodeRabbit CLI run 1). */
 function writeMark(sid8, dir, id) {
-  fs.mkdirSync(dir, { recursive: true });
   const file = markPath(sid8, dir);
   const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, id);
-  fs.renameSync(tmp, file);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(tmp, id);
+    fs.renameSync(tmp, file);
+    return null;
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* nothing more to do */ }
+    return err.message;
+  }
 }
 
 function removeQuietly(file) { try { fs.rmSync(file, { force: true }); } catch { /* a file that stays reads as dead */ } }
@@ -60,8 +67,10 @@ function removeQuietly(file) { try { fs.rmSync(file, { force: true }); } catch {
  * `now` is the clock of the total time (a test passes a fake one); the heartbeat uses the real clock. The heartbeat is removed on every way out.
  */
 export async function runWatch({ sid, dir = defaultDir(), runWait, pid = process.pid, pidStart = realPidStart(process.pid), totalS = TOTAL_S, waitS = WAIT_S, heartbeatMs = BEAT_MS, now = Date.now }) {
-  const sid8 = String(sid).slice(0, 8).toLowerCase();
-  const beat = () => { try { writeHeartbeat({ sid, pid, pidStart, now: Date.now() }, { dir }); } catch { /* a beat that fails is a dead reading, never a crash */ } };
+  // One lower case id for every file name: the heartbeat, the mark and the cleanup, and the readers (send-word reads <sid8 in lower case>.json).
+  const sidLower = String(sid).toLowerCase();
+  const sid8 = sidLower.slice(0, 8);
+  const beat = () => { try { writeHeartbeat({ sid: sidLower, pid, pidStart, now: Date.now() }, { dir }); } catch { /* a beat that fails is a dead reading, never a crash */ } };
   const start = now();
   // A wait that ends with 75 has used its whole time-out, so the time used is the larger of the clock and the sum of those time-outs: a wait that ends
   // early with 75 (a test, a fault) never turns this loop into a hot loop of child processes.
@@ -77,8 +86,8 @@ export async function runWatch({ sid, dir = defaultDir(), runWait, pid = process
       if (r.code === 0) {
         const m = EVENT_LINE.exec(String(r.out));
         if (!m) return { code: 1, err: 'wake-watch: the wait ended with no event id in its text; the mark is kept' };
-        writeMark(sid8, dir, m[1]);
-        return { code: 0, eventId: m[1], line: String(r.out).split('\n').map((l) => l.trim()).find((l) => /^inbox wait: event [1-9]/.test(l)) };
+        const markError = writeMark(sid8, dir, m[1]);
+        return { code: 0, eventId: m[1], line: String(r.out).split('\n').map((l) => l.trim()).find((l) => /^inbox wait: event [1-9]/.test(l)), ...(markError ? { markError } : {}) };
       }
       if (r.code !== 75) return { code: r.code, err: String(r.err ?? '').trim() || `wake-watch: the wait exited ${r.code}` };
       spentS += timeoutS;
@@ -123,8 +132,10 @@ export async function main(argv, env = process.env, io = { out: (s) => process.s
   const laneCli = (seamsOn(env) && env.WAKE_WATCH_LANE_CLI) || path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
   const dir = (seamsOn(env) && env.WAKE_WATCH_DIR) || defaultDir();
   const r = await runWatch({ sid, dir, runWait: childWait(laneCli), totalS });
-  if (r.code === 0) io.out(`${r.line}\n`);
-  else io.err(`${r.err}\n`);
+  if (r.code === 0) {
+    io.out(`${r.line}\n`);
+    if (r.markError) io.err(`wake-watch: the mark was NOT written (${r.markError}): the next watch may report this event again\n`);
+  } else io.err(`${r.err}\n`);
   return r.code;
 }
 

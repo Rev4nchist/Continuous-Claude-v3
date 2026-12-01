@@ -234,6 +234,7 @@ const COORDINATION_TESTS = [
   'land-cascade',
   'run-probes',
   'tracker-page',
+  'wake-watch',
 ];
 const COORDINATION_DB_TESTS = [
   'render-board',

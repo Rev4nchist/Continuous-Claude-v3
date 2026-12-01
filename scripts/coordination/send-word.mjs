@@ -316,10 +316,19 @@ function markMovedSince(env, sid8, sinceMs) {
  * `send-word.mjs --due-acks`: names each lane-DM-only receiver that is 10 minutes old with no ack. A record is read once: an acked record, a due one
  * and a damaged line are removed; a younger one stays. Exit 0 nothing due, exit 4 something due (one line each on stdout). Never throws on a bad file.
  */
-export function dueAcks(env, io) {
+export function dueAcks(env, io, hooks = {}) {
   const file = pendingPath(env);
-  let lines;
-  try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch { return 0; }
+  // The file is claimed by a rename: a record that send-word appends from now on goes to a NEW file, so it can never be overwritten by the write-back
+  // below (CodeRabbit CLI run 1, major). The records that stay are appended back to the pending file at the end.
+  const claimed = `${file}.claimed-${process.pid}`;
+  try { fs.renameSync(file, claimed); } catch (err) {
+    if (err.code === 'ENOENT') return 0;
+    io.err(`send-word: the pending file cannot be claimed (${err.message}): nothing was checked\n`);
+    return 1;
+  }
+  let lines = [];
+  try { lines = fs.readFileSync(claimed, 'utf8').split('\n').filter(Boolean); } catch { /* an unreadable file has no record to name */ }
+  if (typeof hooks.afterRead === 'function') hooks.afterRead();
   const nowMs = readClock(env).getTime();
   const keep = [];
   const due = [];
@@ -331,10 +340,11 @@ export function dueAcks(env, io) {
     if (!markMovedSince(env, rec.sid8, rec.sentAtMs)) due.push(rec);
   }
   try {
-    const tmp = `${file}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, keep.map((l) => `${l}\n`).join(''));
-    fs.renameSync(tmp, file);
-  } catch { /* the records stay: they are named again next time */ }
+    if (keep.length > 0) fs.appendFileSync(file, keep.map((l) => `${l}\n`).join(''));
+    fs.rmSync(claimed, { force: true });
+  } catch (err) {
+    io.err(`send-word: the records that stay could not be given back (${err.message}); they are kept in ${path.basename(claimed)}\n`);
+  }
   for (const rec of due) io.out(`send-word: no ack from ${rec.name} 10 min after the lane DM (lane ${rec.lane ?? '-'}): send the SendMessage copy now\n`);
   return due.length > 0 ? 4 : 0;
 }
@@ -451,13 +461,15 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
 
     // Flag words.laneDmOnlyWhenWatched (off unless the flag file says true): a receiver whose DM was sent and whose heartbeat is live gets the lane DM only.
     // Everyone else, a failed or unconfirmed send included, still needs the SendMessage copy. With every receiver watched the block is left out.
-    const watched = watchFlag ? sent.filter((r) => r.sid8 && isLive(r.sid8, { dir: heartbeatDir(env) }).live) : [];
-    const needsMessage = receivers.filter((r) => !watched.includes(r));
+    const liveReceivers = watchFlag ? sent.filter((r) => r.sid8 && isLive(r.sid8, { dir: heartbeatDir(env) }).live) : [];
     // The 10-minute no-ack rule (D3): each lane-DM-only receiver is recorded, and `--due-acks` names the ones with no ack after 10 minutes.
-    for (const r of watched) {
+    // A receiver whose record cannot be written has no such fallback, so it keeps the SendMessage copy (CodeRabbit CLI run 1).
+    const watched = liveReceivers.filter((r) => {
       const why = recordPending(env, { sid8: r.sid8, name: r.name, sentAtMs: now.getTime(), lane: a.lane });
       if (why) io.err(`send-word: the no-ack record for ${r.name} was NOT written (${why}): send the SendMessage copy to them\n`);
-    }
+      return !why;
+    });
+    const needsMessage = receivers.filter((r) => !watched.includes(r));
     if (watched.length > 0) {
       io.err(`send-word: lane DM only: ${names(watched)}\n`);
       io.err(needsMessage.length ? `send-word: SendMessage: ${names(needsMessage)}\n` : 'send-word: no SendMessage needed: every receiver has a live heartbeat\n');

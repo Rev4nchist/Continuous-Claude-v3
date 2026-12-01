@@ -7,8 +7,7 @@
  * It measures; it changes no budget. The caps it measures are in .claude/hooks/src/lane-context.ts (the 8,000-byte start text, 12 events a page, the peer list).
  *
  * Columns: bytes of the whole text; CUT, the ids on the reserved `CUT, NOT READ` line; DMs seeded for the session, shown whole and left waiting (a DM that
- * does not fit waits for the next prompt); the "+N more" peers line; SCOPE, the bytes of the session's own lane scope that the text still holds (the
- * minimum over the nine is the number the card asks for).
+ * does not fit waits for the next prompt); the "+N more" peers line; the peer scopes the text still prints and the smallest of them in bytes (0 when the header collapses to one line for each peer; the minimum over the nine is the number the card asks for).
  */
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -81,7 +80,7 @@ export async function measureBanner({ db, url, repo, registry, tmp, board, seat,
     if (raw) fs.writeFileSync(path.join(raw, `session-${i}.txt`), text);
     rows.push(readText(i === 0 ? 'seat' : `builder ${i}`, i === 0 ? REPLIES_TO_SEAT * 8 : DMS_TO_BUILDER, text, r.status));
   }
-  const head = ['session', 'bytes', 'CUT ids', 'DMs seeded', 'DMs shown', 'DMs waiting', '+N more peers', 'peer scopes', 'min scope bytes'];
+  const head = ['session', 'bytes', 'CUT ids', 'DMs seeded', 'DMs shown', 'DMs waiting', '+N more peers', 'peer scopes', 'min peer scope bytes'];
   const lines = [head, ...rows.map((x) => [x.name, x.bytes, x.cut, x.seeded, x.shown, x.waiting, x.more, x.scopeLines, x.scope])];
   const w = head.map((_, c) => Math.max(...lines.map((l) => String(l[c]).length)));
   const table = lines.map((l) => l.map((v, c) => String(v).padEnd(w[c])).join('  ')).join('\n');

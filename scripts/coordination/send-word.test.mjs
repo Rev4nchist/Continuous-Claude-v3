@@ -1000,7 +1000,7 @@ describe('W35 and W36 the no-ack file under two writers and a failed write', () 
     const r = run(c, ['--file', c.file, '--to', 'Beta', '--lane', 'x'], { FAKE_BOARD: board, SEND_WORD_HEARTBEAT_DIR: hb, SEND_WORD_FLAGS: flags });
     assert.match(r.err, /NOT written/);
     assert.ok(r.out.startsWith(`${MARKER}\n`), 'the SendMessage block is printed');
-    assert.match(r.err, /SendMessage: Beta/);
-    assert.doesNotMatch(r.err, /no SendMessage needed/);
+    assert.match(r.err, /NOT written .*send the SendMessage copy to them/);
+    assert.doesNotMatch(r.err, /lane DM only|no SendMessage needed/, 'the receiver is no longer counted as lane DM only');
   });
 });
