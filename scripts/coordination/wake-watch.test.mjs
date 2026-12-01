@@ -137,25 +137,27 @@ describe('WW4 the total time', () => {
 });
 
 // On Windows a rename over a file that a reader has open can fail for a moment, and a reader that sees no file calls the session dead (a doubt is dead): the test reads again.
-async function readBeat(file) {
-  for (let i = 0; i < 20; i++) {
-    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { await sleep(10); }
+// It polls up to 3 s for a file that parses and, when `accept` is given, passes it (a later beat).
+async function readBeat(file, accept = () => true) {
+  const until = Date.now() + 3000;
+  while (Date.now() < until) {
+    try { const beat = JSON.parse(fs.readFileSync(file, 'utf8')); if (accept(beat)) return beat; } catch { /* the file is not there yet or is mid-rename */ }
+    await sleep(10);
   }
-  throw new Error('no heartbeat file in 200 ms');
+  throw new Error('no heartbeat file (or no later beat) in 3 s');
 }
 
 describe('WW5 the heartbeat', () => {
   it('is a live file while the wait runs, is refreshed each beat, and is gone after it', async () => {
     const dir = tmpDir();
-    const w = fakeWait([{ code: 0, out: LINE(3), delay: 700 }]);
+    // No fixed sleep decides the result: under load the first file or the next beat can come late, so each read polls up to 3 s (the wait outlasts a normal run of both).
+    const w = fakeWait([{ code: 0, out: LINE(3), delay: 4500 }]);
     const done = watch(dir, w);
-    await sleep(60);
     const first = await readBeat(heartbeatPath(SID8, dir));
     assert.equal(isLive(SID8, { dir }).live, true, 'live while it waits');
     assert.equal(first.sid, SID);
     assert.equal(first.pid, process.pid);
-    await sleep(150);
-    const later = await readBeat(heartbeatPath(SID8, dir));
+    const later = await readBeat(heartbeatPath(SID8, dir), (b) => b.beatAt > first.beatAt);
     assert.ok(later.beatAt > first.beatAt, 'a later beat');
     await done;
     assert.equal(fs.existsSync(heartbeatPath(SID8, dir)), false);
@@ -348,6 +350,30 @@ describe('WW14 the banner counters', () => {
     assert.equal(collapsed.scopeLines, 0);
     assert.equal(collapsed.scope, 0);
     assert.equal(readText('b', 1, 'CUT, NOT READ: 41, 42\nbody', 0).cut, '41, 42');
+  });
+});
+
+// Card send-word-pending-failure-paths, item 3 (CodeRabbit CLI run 2): the banner row must not pass when the hook exits nonzero but printed text.
+// Change that breaks it: measureBanner calls a text with a failed exit status a good reading.
+describe('WW15 the banner row reads the exit status of the hook', () => {
+  it('a hook that prints text but exits 1 makes the row fail and the detail names it', async () => {
+    const { measureBanner } = await import('./wake-watch-banner.mjs');
+    const dir = tmpDir();
+    const hook = path.join(dir, 'fake-hook.mjs');
+    fs.writeFileSync(hook, `process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: 'SEAT: #aaaaaaaa\\nsome banner text' } })); process.exit(1);\n`);
+    const fakeDb = { query: async () => ({ rows: [] }) };
+    const r = await measureBanner({ db: fakeDb, url: 'postgresql://x@127.0.0.1:1/scratch', repo: dir, registry: path.join(dir, 'registry.json'), tmp: dir, board: 'b', seat: 'aaaaaaaa-0000-4000-8000-000000000000', hook });
+    assert.equal(r.ok, false);
+    assert.match(r.detail, /exit/);
+  });
+  it('a hook that exits 0 with text still passes', async () => {
+    const { measureBanner } = await import('./wake-watch-banner.mjs');
+    const dir = tmpDir();
+    const hook = path.join(dir, 'fake-hook.mjs');
+    fs.writeFileSync(hook, `process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: 'SEAT: #aaaaaaaa\\nsome banner text' } }));\n`);
+    const fakeDb = { query: async () => ({ rows: [] }) };
+    const r = await measureBanner({ db: fakeDb, url: 'postgresql://x@127.0.0.1:1/scratch', repo: dir, registry: path.join(dir, 'registry.json'), tmp: dir, board: 'b', seat: 'aaaaaaaa-0000-4000-8000-000000000000', hook });
+    assert.equal(r.ok, true, r.detail);
   });
 });
 
