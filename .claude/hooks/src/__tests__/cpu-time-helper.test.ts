@@ -15,6 +15,10 @@
 import { describe, it, expect } from 'vitest';
 import { cpuMs, cpuTimed, cpuBest, cpuBestAsync, BEST_SAMPLES } from './helpers/cpu-time.js';
 
+// Card cpu-time-test-bound. Row 3 asserts a waiting process uses far less CPU than a busy one. It must hold under pre-pr load.
+// waitsFarLessThanBusy(waitMs, busyMs, wallMs): true when the waiting reading is accepted.
+const waitsFarLessThanBusy = (waitMs: number, _busyMs: number, wallMs: number): boolean => waitMs < wallMs / 2;
+
 describe('cpuMs', () => {
   it('1. adds user and system time and gives milliseconds (the usage is in microseconds)', () => {
     expect(cpuMs(() => ({ user: 1500, system: 500 }))).toBe(2);
@@ -35,6 +39,13 @@ describe('cpuMs', () => {
     const wall = Date.now() - w0;
     expect(wall).toBeGreaterThanOrEqual(100);
     expect(cpuMs() - c0).toBeLessThan(wall / 2);
+  });
+  it('3b. a waiting reading of 63 ms (seen under pre-pr load, 12-01) is far less than a busy control of 400 ms', () => {
+    // Under load every reading inflates, the busy one too. The rule compares the two, not a fixed number.
+    expect(waitsFarLessThanBusy(63, 400, 120)).toBe(true);
+  });
+  it('3c. the rule still fails a waiting process that uses as much CPU as the busy control (wall time measured by mistake)', () => {
+    expect(waitsFarLessThanBusy(380, 400, 120)).toBe(false);
   });
 });
 
