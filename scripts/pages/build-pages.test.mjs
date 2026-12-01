@@ -89,3 +89,30 @@ test('an open tap with no lane ask is not shown as none waiting, and the stale b
   assert.ok(renderToday(facts, {}).includes('none waiting'));
   assert.ok(html.includes('setTimeout(chk') && html.includes('visibilitychange'));
 });
+
+test('(d) renderToday does not throw when the lane export failed and facts.board is unset; it says not checked', () => {
+  const facts = {
+    asof: { iso: '2026-12-01T18:00:00Z', chicago: '2026-12-01 12:00', tz: 'America/Chicago' },
+    day: { date: '2026-12-01', why: 'today' }, lands: [], taps: { count: 0 }, runs: null, stuck: [],
+    sources: [{ name: 'clock', ok: true, read_at: '2026-12-01T18:00:00Z' }, { name: 'lane-export', ok: false, read_at: null }],
+  };
+  const html = renderToday(facts, {});
+  assert.ok(html.includes('lane-export not checked'));
+  assert.ok(/lane (facts|export)[^<]*not checked/i.test(html));
+});
+
+test('(d2) with no lane export the open taps from the notes file still show with their count, and only the lane asks read not checked', () => {
+  const facts = {
+    asof: { iso: '2026-12-01T18:00:00Z', chicago: '2026-12-01 12:00', tz: 'America/Chicago' },
+    day: { date: '2026-12-01', why: 'today' }, lands: [], taps: { count: 0 }, runs: null, stuck: [],
+    sources: [{ name: 'lane-export', ok: false, read_at: null }],
+  };
+  const html = renderToday(facts, { open_taps: [{ text: 'Pick the band for card X', recommendation: 'P2' }] });
+  assert.ok(html.includes('Pick the band for card X'), 'the open tap text is on the page');
+  assert.ok(html.includes('Open taps the seat typed (1)'), 'the open-tap group keeps its count');
+  assert.ok(html.includes('Recommended: P2'));
+  assert.ok(/Lane asks[^<]*<\/p>\s*<p>Not checked/.test(html) || html.includes('Lane asks: not checked'), 'the lane-ask group reads not checked');
+  assert.ok(html.includes('<b>1</b>wait on you'), 'the wait tile counts the open tap');
+  const none = renderToday(facts, {});
+  assert.ok(none.includes('<b>not checked</b>wait on you'), 'with no tap and no export the tile stays not checked');
+});

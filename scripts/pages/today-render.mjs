@@ -20,7 +20,9 @@ const STUCK_TEXT = {
   'lapsed-lease': (n) => `${plural(n, 'lane has', 'lanes have')} a lapsed lease`,
   'idle-live-lease': (n) => `${plural(n, 'lane is', 'lanes are')} idle with a live lease`,
   'fail-rate': (n) => `pre-pr FAIL rate is ${n} percent`,
+  'export-stale': (n) => `the lane export is ${n} hours old, so the asks, sessions and lease numbers may be old`,
 };
+const NO_BOARD = 'Not checked: the lane export failed, so no lane fact is shown.';
 
 const CSS = `
 :root{--bg:#fff;--ink:#1c2a1f;--muted:#5b675e;--line:#dfe5df;--surface:#f4f7f4;--moss:#2d6a3a;--warn:#a4401a;--warn-bg:#fbeee8}
@@ -45,6 +47,13 @@ footer{margin-top:28px;color:var(--muted);font-size:.8rem}
 `;
 
 function tiles(f) {
+  if (!f.board) {
+    // The open taps come from the notes file, not from the lane export, so they still count when the export failed.
+    const typed = (f.notes.open_taps || []).length;
+    const waitTile = typed ? [typed, 'wait on you', 'open taps only, lane export failed'] : ['not checked', 'wait on you', 'lane export failed'];
+    return [[f.lands.length, 'lands', f.day.date], waitTile, ['not checked', 'new cards', 'lane export failed'], ['not checked', 'lanes held', 'lane export failed']]
+      .map(([n, label, sub]) => `<div class="tile"><b>${esc(n)}</b>${esc(label)}<br><span>${esc(sub)}</span></div>`).join('');
+  }
   const waits = f.board.asks.count + ((f.notes.open_taps || []).length);
   const taps = (f.notes.open_taps || []).length;
   const oldest = f.board.asks.count ? `oldest ${f.board.asks.oldest_days} d` : taps ? `${taps} open tap${taps === 1 ? '' : 's'}, no lane ask` : 'none waiting';
@@ -59,10 +68,15 @@ function tiles(f) {
 
 function waits(f, notes) {
   const recs = notes.asks || {};
-  const asks = f.board.asks.rows.map((r) => `<li><code>${esc(r.id)}</code> ${esc(r.title)} <span class="sub">${r.age_days} d${r.band ? `, ${esc(r.band)}` : ''}</span>${recs[r.id] ? `<br><span class="rec">Recommended: ${esc(recs[r.id])}</span>` : ''}</li>`);
   const taps = (notes.open_taps || []).map((t) => `<li>${esc(t.text)}${t.recommendation ? `<br><span class="rec">Recommended: ${esc(t.recommendation)}</span>` : ''}</li>`);
   const head = (label, n) => `<p class="group">${esc(label)} (${n})</p>`;
-  return `${head('Lane asks, oldest first', asks.length)}<ol>${asks.join('')}</ol>${head('Open taps the seat typed', taps.length)}<ol>${taps.join('') || '<li>The seat has typed none for this day.</li>'}</ol>`;
+  // The lane asks need the lane export; the open taps do not. Without the export only the lane-ask group reads not checked.
+  let lane = `<p class="group">Lane asks, oldest first: not checked</p><p>${NO_BOARD}</p>`;
+  if (f.board) {
+    const asks = f.board.asks.rows.map((r) => `<li><code>${esc(r.id)}</code> ${esc(r.title)} <span class="sub">${r.age_days} d${r.band ? `, ${esc(r.band)}` : ''}</span>${recs[r.id] ? `<br><span class="rec">Recommended: ${esc(recs[r.id])}</span>` : ''}</li>`);
+    lane = `${head('Lane asks, oldest first', asks.length)}<ol>${asks.join('')}</ol>`;
+  }
+  return `${lane}${head('Open taps the seat typed', taps.length)}<ol>${taps.join('') || '<li>The seat has typed none for this day.</li>'}</ol>`;
 }
 
 function landsTable(f) {
@@ -85,18 +99,18 @@ export function renderToday(facts, notes = {}) {
   const notToday = (notes.not_today || []).slice(0, 5).map((t) => `<li>${esc(t)}</li>`).join('');
   const bad = (facts.sources || []).filter((s) => !s.ok).map((s) => s.name);
   // The lane export ticks every 30 minutes, so its own read time prints: one clock stamp would hide an old export.
-  const src = (facts.sources || []).map((s) => `${s.name} ${s.ok ? `ok${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`).join(', ');
+  const src = (facts.sources || []).map((s) => `${s.name} ${s.ok ? `${s.stale ? 'stale' : 'ok'}${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`).join(', ');
   // A fragment: the host wraps the page in its own document skeleton (doctype, head, body), so the page holds none of those tags.
   return `<title>${PAGE_TITLE}</title>
 <style>${CSS}</style>
 <div class="wrap">
 <div class="banner" id="stale" hidden>This page is older than ${STALE_HOURS} hours. Run /pages-update.</div>
 <h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
-<p class="headline">${esc(notes.headline || `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.`)}</p>
+<p class="headline">${esc(notes.headline || (f.board ? `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.` : `${facts.lands.length} lands on ${facts.day.date}. Lane facts are not checked.`))}</p>
 <div class="tiles">${tiles(f)}</div>${stuckBox}
 <h2>Waits on you</h2>${waits(f, notes)}
 <h2>Lands</h2>${landsTable(f)}<p class="sub">PR taps today: ${facts.taps ? facts.taps.count : 'not checked'}. Pre-pr: ${facts.runs ? `${facts.runs.starts} starts, ${facts.runs.fail} FAIL of ${facts.runs.ends} ended` : 'not checked'}.</p>
-<h2>Sessions</h2>${sessionsTable(f, notes)}
+<h2>Sessions</h2>${f.board ? sessionsTable(f, notes) : `<p>${NO_BOARD}</p>`}
 ${notToday ? `<h2>Not today</h2><ul>${notToday}</ul>` : ''}
 <footer>Read at ${esc(facts.asof.chicago)} Chicago from the clock. Sources: ${esc(src)}.${bad.length ? ` Not checked: ${esc(bad.join(', '))}.` : ''}</footer>
 </div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};var L=${STALE_HOURS * 3600000};function chk(){if(Date.now()-a>L)document.getElementById('stale').hidden=false;}chk();setTimeout(chk,Math.max(0,a+L-Date.now())+1000);document.addEventListener('visibilitychange',chk);</script>`;
