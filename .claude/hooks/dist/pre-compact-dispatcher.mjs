@@ -1997,7 +1997,7 @@ var BackgroundScanner = class _BackgroundScanner {
         const t = resultText(part.content);
         if ((call.name === "Bash" || call.name === "PowerShell") && call.background) {
           for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
-        } else if ((call.name === "Agent" || call.name === "Task") && t.includes("Async agent launched")) {
+        } else if ((call.name === "Agent" || call.name === "Task") && /^\s*Async agent launched/.test(t)) {
           for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
         }
       }
@@ -2019,6 +2019,13 @@ var BackgroundScanner = class _BackgroundScanner {
 };
 var SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
 var MAX_RECORD_BYTES = 16 * 1024 * 1024;
+var TAIL_BYTES2 = 256;
+function tailAt(fd, offset) {
+  const start = Math.max(0, offset - TAIL_BYTES2);
+  const b = Buffer.alloc(offset - start);
+  const n = b.length ? fs8.readSync(fd, b, 0, b.length, start) : 0;
+  return b.subarray(0, n).toString("base64");
+}
 function readCache(stateFile, file, size2, fd) {
   try {
     const s = JSON.parse(fs8.readFileSync(stateFile, "utf8"));
@@ -2029,6 +2036,7 @@ function readCache(stateFile, file, size2, fd) {
       const b = Buffer.alloc(1);
       if (fs8.readSync(fd, b, 0, 1, s.offset - 1) !== 1 || b[0] !== 10) return null;
     }
+    if (typeof s.tail !== "string" || s.tail !== tailAt(fd, s.offset)) return null;
     return { offset: s.offset, scanner: BackgroundScanner.fromState({ calls: s.calls, started: s.started, ended: s.ended }) };
   } catch {
     return null;
@@ -2058,7 +2066,7 @@ function openBackgroundCountCached(file, stateFile, budgetMs, now = Date.now, in
     let skipping = false;
     const buf = Buffer.alloc(SCAN_CHUNK_BYTES);
     const save = () => {
-      if (stateFile) writeCache(stateFile, { version: 1, file, offset, ...scanner.toState() });
+      if (stateFile) writeCache(stateFile, { version: 1, file, offset, tail: tailAt(fd, offset), ...scanner.toState() });
     };
     while (pos < size2) {
       if (now() - t0 >= budgetMs) {
@@ -2157,7 +2165,7 @@ function runLockStateFor(dir, sid8, nowMs) {
     if (!n.endsWith(".lock") || n === "gate.lock") continue;
     try {
       const rec = JSON.parse(fs8.readFileSync(path6.join(dir, n), "utf8"));
-      if (!rec || typeof rec !== "object" || Array.isArray(rec) || typeof rec.session !== "string" || typeof rec.expiresAt !== "number") return "unreadable";
+      if (!rec || typeof rec !== "object" || Array.isArray(rec) || !("session" in rec) || typeof rec.session !== "string" && rec.session !== null || typeof rec.expiresAt !== "number") return "unreadable";
       records.push(rec);
     } catch {
       return "unreadable";
@@ -2244,14 +2252,14 @@ async function runDispatcher(input, deps) {
     return await allow(true);
   }
 }
-var TAIL_BYTES2 = 8 * 1024 * 1024;
+var TAIL_BYTES3 = 8 * 1024 * 1024;
 function readTail(file) {
   if (!file) return null;
   try {
     const fd = fs9.openSync(file, "r");
     try {
       const size2 = fs9.fstatSync(fd).size;
-      const len = Math.min(size2, TAIL_BYTES2);
+      const len = Math.min(size2, TAIL_BYTES3);
       const buf = Buffer.alloc(len);
       fs9.readSync(fd, buf, 0, len, size2 - len);
       return buf.toString("utf-8");
