@@ -184,8 +184,9 @@ test('HG5s: HG5 skips with one printed reason when vitest does not resolve (no n
     writeFileSync(path.join(bare, 'package.json'), '{}');
     const env = { ...process.env, CCV3_HG5_HOOKS_DIR: bare };
     delete env.NODE_TEST_CONTEXT;
-    const r = spawnSync(process.execPath, ['--test', '--test-name-pattern', '^HG5:', fileURLToPath(import.meta.url)], { env, encoding: 'utf8', timeout: 120_000 });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
+    // --test-reporter=tap: the default reporter is spec on Node 24, and the asserts below read TAP lines.
+    const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern', '^HG5:', fileURLToPath(import.meta.url)], { env, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(r.status, 0, `status ${r.status} signal ${r.signal} error ${r.error?.message}\n${r.stdout}${r.stderr}`);
     assert.match(r.stdout, /# SKIP vitest does not resolve from \.claude\/hooks/);
     assert.match(r.stdout, /# skipped 1/);
     assert.match(r.stdout, /# fail 0/);
