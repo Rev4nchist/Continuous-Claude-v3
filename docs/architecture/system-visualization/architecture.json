@@ -20,7 +20,7 @@
       "hookFiles": 70,
       "hookEvents": 9,
       "hookUnparsed": 0,
-      "skills": 88,
+      "skills": 89,
       "agents": 35,
       "rulesSrc": 10,
       "rulesOnDemand": 24,
@@ -327,7 +327,7 @@
         "y": 110
       },
       "stats": {
-        "total": 88
+        "total": 89
       },
       "files": [
         ".claude/skills/*/SKILL.md",
@@ -2243,6 +2243,10 @@
       {
         "name": "opencli",
         "description": "Universal CLI hub for web data via opencli browser bridge. Use when the user wants to search Twitter, check HackerNews, browse Reddit, fetch YouTube data, pull social media content, create new site adapters, or mentions opencli, open-cli, web CLI, or browser CLI."
+      },
+      {
+        "name": "pages-update",
+        "description": "Refresh Dave's tracking pages (Today, Lane Progress data, and Finish Line in week mode) from one facts file. Use when the user types \"/pages-update\", \"/pages-update week\" or \"/pages-update check\". Not for new pages, for the scheduled tick, or for Lane Progress page-code cuts."
       },
       {
         "name": "plan-agent",
