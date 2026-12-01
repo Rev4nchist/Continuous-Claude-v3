@@ -75,7 +75,8 @@ $againSha = 'abcdefabcdefabcdefabcdefabcdefabcdefabcd'
 $otherHead = '9999999999999999999999999999999999999999'
 $repoName = 'Rev4nchist/Continuous-Claude-v3'
 $prUrl = "repos/$repoName/pulls/7"
-$keyOrder = 'schema,ts,pr,repo,headSha,mergeSha,mergeCall,method,band,labels,reviewers,engineRecord,crRounds,ignoreReview,waiver'
+$keyOrder = 'schema,ts,pr,repo,headSha,mergeSha,mergeCall,method,band,labels,reviewers,engineRecord,crRounds,ignoreReview,waiver,openMajors'
+$waiverText = 'docs-only change, CodeRabbit rate limited'
 $ledgerFiles = [System.Collections.Generic.List[string]]::new()
 $readOnly = [System.Collections.Generic.List[string]]::new()
 $defaultReady = @{ routing = @{ required = @('coderabbit') }; coderabbitReviews = 1; coderabbitRounds = 2 }
@@ -266,12 +267,12 @@ try {
   $t0 = [DateTime]::UtcNow; $r = Invoke-Land $c; $t1 = [DateTime]::UtcNow
   $line = Get-OneLine 'L1a' $c $r $c.Ledger
   $o = ConvertFrom-Line $line
-  Check 'L1a the keys are the 15 keys of schema 1, in order' ($o -and ($o.PSObject.Properties.Name -join ',') -ceq $keyOrder)
+  Check 'L1a the keys are the 16 keys of schema 1 (openMajors last), in order' ($o -and ($o.PSObject.Properties.Name -join ',') -ceq $keyOrder)
   Check 'L1a schema, pr, repo, headSha, mergeSha (from the merge answer), mergeCall ok and method are the stub values' (Test-Has $line @('"schema":1,', '"pr":7,', "`"repo`":`"$repoName`"", "`"headSha`":`"$sha`"", "`"mergeSha`":`"$mergeSha`"", '"mergeCall":"ok"', '"method":"merge"'))
   Check 'L1a labels are sorted ordinal (upper case first)' ($line.Contains('"labels":["Zeta","alpha","risk:r2"]'))
   Check 'L1a reviewers is [coderabbit] once (required and a finished review do not double it)' ($line.Contains('"reviewers":["coderabbit"]'))
   Check 'L1a crRounds is the ready-check coderabbitRounds (2)' ($line.Contains('"crRounds":2,'))
-  Check 'L1a band, waiver and engineRecord (no record folder) are null; ignoreReview is false' (Test-Has $line @('"band":null', '"waiver":null', '"engineRecord":null', '"ignoreReview":false'))
+  Check 'L1a band, waiver, openMajors (the ready JSON has no localReview) and engineRecord (no record folder) are null; ignoreReview is false' (Test-Has $line @('"band":null', '"waiver":null', '"openMajors":null', '"engineRecord":null', '"ignoreReview":false'))
   $m = [regex]::Match($line, '"ts":"([^"]*)"')
   $ts = [DateTime]::MinValue
   $tsOk = $m.Success -and $m.Groups[1].Value -cmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$' -and
@@ -308,7 +309,7 @@ try {
 
   # L2: -IgnoreReview: nothing of the review was read, so crRounds and reviewers are null; ignoreReview is a real true; no labels field gives null.
   $c = New-Case 'l2' -NoLabels
-  $line = Get-OneLine 'L2' $c (Invoke-Land $c @('-IgnoreReview')) $c.Ledger
+  $line = Get-OneLine 'L2' $c (Invoke-Land $c @('-IgnoreReview', '-WaiverReason', $waiverText)) $c.Ledger
   $o = ConvertFrom-Line $line
   Check 'L2 crRounds and reviewers are null, ignoreReview is true (a bool, not a switch object)' ((Test-Has $line @('"crRounds":null', '"reviewers":null', '"ignoreReview":true')) -and $o -and $o.ignoreReview -is [bool])
   Check 'L2 a PR with no labels field gives labels null' ($line.Contains('"labels":null'))
@@ -382,7 +383,7 @@ try {
   $c = New-Case 'l7b' -Branch 'plain-branch'
   $rec = Join-Path $c.Records "plain-branch\$sha"; New-Item -ItemType Directory -Force -Path $rec | Out-Null
   foreach ($n in 'N-run.json', 'm-run.json') { Set-WriteTime $rec $n ([datetime]::new(2026, 1, 5, 0, 0, 0, [DateTimeKind]::Utc)) }
-  $line = Get-OneLine 'L7b' $c (Invoke-Land $c @('-IgnoreReview')) $c.Ledger
+  $line = Get-OneLine 'L7b' $c (Invoke-Land $c @('-IgnoreReview', '-WaiverReason', $waiverText)) $c.Ledger
   Check 'L7b a tie on write time picks the greater name (ordinal)' ($line.Contains("`"engineRecord`":`"plain-branch/$sha/m-run.json`""))
   Check 'L7b -IgnoreReview with a record: reviewers is [engine], crRounds null' (Test-Has $line @('"reviewers":["engine"]', '"crRounds":null'))
   # L7c: a branch with ".." gives null (branchSlug refuses it), even when a folder of that name holds a record; the land goes on.
@@ -593,6 +594,49 @@ try {
     Check 'L17 a bare lock name puts the ledger in the current folder (land-outcomes.jsonl), one line, no WARNING' $ok
     if (-not $ok) { $isoOut | ForEach-Object { Write-Host "  step: $_" } }
   }
+
+  # L18 (card re-gate-ready-b): -IgnoreReview needs a waiver reason. No reason, or one of only spaces, refuses before any merge call and
+  # writes no line; a reason lands and goes to the ledger "waiver" field as one trimmed text. Without -IgnoreReview no waiver is written.
+  foreach ($sub in @(@('a', @('-IgnoreReview')), @('b', @('-IgnoreReview', '-WaiverReason', '   ')))) {
+    $id = "L18$($sub[0])"
+    $c = New-Case "l18$($sub[0])"
+    $r = Invoke-Land $c $sub[1] $c.Ledger
+    Check "$id -IgnoreReview with no usable reason refuses: exit not 0, no merge call, no ledger line, the text names -WaiverReason" ($r.Code -ne 0 -and -not (Test-Path -LiteralPath $c.Merge) -and @(Get-LedgerLines $c.Ledger).Count -eq 0 -and $r.Text -match 'WaiverReason')
+  }
+  $c = New-Case 'l18c'
+  $line = Get-OneLine 'L18c' $c (Invoke-Land $c @('-IgnoreReview', '-WaiverReason', "  $waiverText  ") $c.Ledger) $c.Ledger
+  $o = ConvertFrom-Line $line
+  Check 'L18c -IgnoreReview with a reason lands; waiver is the trimmed reason, ignoreReview is true' ($o -and $o.waiver -ceq $waiverText -and $o.ignoreReview -eq $true)
+  $c = New-Case 'l18d'
+  $line = Get-OneLine 'L18d' $c (Invoke-Land $c @('-WaiverReason', $waiverText) $c.Ledger) $c.Ledger
+  Check 'L18d a reason without -IgnoreReview is no waiver: waiver stays null, ignoreReview false' (Test-Has $line @('"waiver":null', '"ignoreReview":false'))
+  $c = New-Case 'l18e'
+  $line = Get-OneLine 'L18e' $c (Invoke-Land $c @('-IgnoreReview', '-WaiverReason', "a`tb`r`nc `"q`" \ d") $c.Ledger) $c.Ledger
+  $o = ConvertFrom-Line $line
+  Check 'L18e a reason with a tab, a line break, quotes and a backslash stays one JSON line and reads back with each line break and tab as one space' ($o -and $o.waiver -ceq 'a b c "q" \ d')
+
+  # L19 (card re-gate-ready-b, E2): the ready JSON carries localReview (card re-gate-ready-a). The ledger "openMajors" holds
+  # { count, runId } when the engine record state is ok, and null when it was not read. It never refuses a land (report-only).
+  $c = New-Case 'l19a' -Ready @{ routing = @{ required = @('none') }; coderabbitReviews = 0; coderabbitRounds = 0; localReview = @{ state = 'ok'; reportOnly = $true; runId = 'run-7'; majorsOpen = 2 } }
+  $r = Invoke-Land $c; $line = Get-OneLine 'L19a' $c $r $c.Ledger
+  Check 'L19a an engine record with 2 open Majors: the land goes on and openMajors is {count 2, runId run-7}' ($r.Code -eq 0 -and $line.Contains('"openMajors":{"count":2,"runId":"run-7"}'))
+  $c = New-Case 'l19b' -Ready @{ localReview = @{ state = 'ok'; reportOnly = $true; runId = 'run-8'; majorsOpen = 0 } }
+  $line = Get-OneLine 'L19b' $c (Invoke-Land $c) $c.Ledger
+  Check 'L19b an engine record with no open Major writes count 0 (a real 0, not null)' ($line.Contains('"openMajors":{"count":0,"runId":"run-8"}'))
+  $c = New-Case 'l19c' -Ready @{ localReview = @{ state = 'missing'; reportOnly = $true; majorsOpen = 0 } }
+  $line = Get-OneLine 'L19c' $c (Invoke-Land $c) $c.Ledger
+  Check 'L19c state missing (no trusted record) writes openMajors null, never count 0' ($line.Contains('"openMajors":null'))
+  foreach ($bad in @(@('d', 'x'), @('e', -1), @('f', 2.5), @('g', $null))) {
+    $c = New-Case "l19$($bad[0])" -Ready @{ localReview = @{ state = 'ok'; reportOnly = $true; runId = 'run-9'; majorsOpen = $bad[1] } }
+    $line = Get-OneLine "L19$($bad[0])" $c (Invoke-Land $c) $c.Ledger
+    Check "L19$($bad[0]) a count that is not a whole number of 0 or more ($($bad[1])) is not read: openMajors null" ($line.Contains('"openMajors":null'))
+  }
+  $c = New-Case 'l19h' -Ready @{ localReview = @{ state = 'ok'; reportOnly = $true; majorsOpen = 1 } }
+  $line = Get-OneLine 'L19h' $c (Invoke-Land $c) $c.Ledger
+  Check 'L19h an ok record with no runId writes runId null and keeps the count' ($line.Contains('"openMajors":{"count":1,"runId":null}'))
+  $c = New-Case 'l19i' -Ready @{ localReview = @{ state = 'ok'; reportOnly = $true; runId = 'run-7'; majorsOpen = 2 } }
+  $line = Get-OneLine 'L19i' $c (Invoke-Land $c @('-IgnoreReview', '-WaiverReason', $waiverText) $c.Ledger) $c.Ledger
+  Check 'L19i -IgnoreReview ran no ready check, so openMajors is null even when the stub would have answered' ($line.Contains('"openMajors":null'))
 
   # L10 (K2): no line written in this test holds a drive path, a home folder or the user name (also in JSON-escaped form).
   $all = @($ledgerFiles | Select-Object -Unique | ForEach-Object { Get-LedgerLines $_ })
