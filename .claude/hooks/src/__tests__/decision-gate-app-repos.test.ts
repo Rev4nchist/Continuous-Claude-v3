@@ -2564,3 +2564,30 @@ describe('RG ready-guard-followups: the known gaps of the app-folder ready reade
     expect(passes(bash('cd /work/app-x && gh pr ready 7'))).toBe(true);
   });
 });
+
+/**
+ * Card ready-guard-comment-number (V7.6 ruling of Dave 2026-12-01 17:42: the multi-view number read of ready-guard-pwsh-pr-number is dropped; this card keeps only the comment fix).
+ * In a covered app folder the PR number of a ready call was read from a digit run after a comment mark, so a tap for PR 7 let a call with a comment and no number through
+ * (the branch PR is marked ready). Each row names the change that turns it red:
+ *   RP3  a number after a comment mark reads none and is denied as no-pr, in both tools, and the tap of PR 7 stays unused -> the text between the ready word and the number lets a # through
+ *   RP3b a number BEFORE a trailing comment is still the number of the call, so the tap of that PR still works           -> the fix must not drop the number of a call that carries a trailing comment
+ */
+describe('RP3 ready-guard-comment-number: a comment is no PR number', () => {
+  const readyX = (n = 7): void => { tap('ready', `acme/app-x#${n}`, HEAD, 'Mark ready for review'); };
+  const commented = ['gh pr ready # 7', 'gh pr ready # note 7', 'gh pr ready --repo acme/app-x # see PR 7'];
+  it('RP3 a number after a comment mark is denied as no-pr and leaves the tap of PR 7 unused', () => {
+    readyX();
+    for (const c of commented) {
+      expect(denyOf(pwsh(c))?.pattern, `PowerShell: ${JSON.stringify(c)}`).toBe('no-pr');
+      expect(denyOf(bash(c))?.pattern, `Bash: ${JSON.stringify(c)}`).toBe('no-pr');
+    }
+    expect(passes(pwsh('gh pr ready 7')), 'the tap is still unused').toBe(true);
+  });
+  it('RP3b a number before a trailing comment is still the number of the call', () => {
+    for (const c of ['gh pr ready 7 # mark it', 'gh pr ready --repo acme/app-x 7 # a note']) {
+      expect(denyOf(pwsh(c))?.pattern, `no tap: ${JSON.stringify(c)}`).toBe('ready');
+      readyX();
+      expect(passes(pwsh(c)), `tap: ${JSON.stringify(c)}`).toBe(true);
+    }
+  });
+});
