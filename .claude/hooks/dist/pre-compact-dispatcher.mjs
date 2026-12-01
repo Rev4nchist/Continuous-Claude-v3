@@ -1923,9 +1923,11 @@ if ((process.argv[1] || "").includes("pre-compact-breakpoint")) {
 // src/shared/precompact-signals.ts
 import * as fs8 from "fs";
 import * as path6 from "path";
+import { StringDecoder } from "string_decoder";
 var PENDING_TAP_MAX_AGE_MS = 2 * 60 * 60 * 1e3;
 var LAND_LOCK_MAX_AGE_MS = 30 * 60 * 1e3;
 var num = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
+var isNum = (v) => typeof v === "number" && Number.isFinite(v);
 function contextTokensOf(text) {
   const lines = text.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -1936,6 +1938,7 @@ function contextTokensOf(text) {
       if (e?.type !== "assistant") continue;
       const u = e.message?.usage;
       if (!u) continue;
+      if (!isNum(u.input_tokens) && !isNum(u.cache_read_input_tokens) && !isNum(u.cache_creation_input_tokens)) return null;
       return num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
     } catch {
     }
@@ -1947,35 +1950,93 @@ function resultText(content) {
   if (!Array.isArray(content)) return "";
   return content.map((p) => p && typeof p.text === "string" ? p.text : "").join("\n");
 }
-function openBackgroundCount(text) {
-  const started = /* @__PURE__ */ new Set();
-  const ended = /* @__PURE__ */ new Set();
-  for (const raw of text.split("\n")) {
-    if (!raw.includes("with ID:") && !raw.includes("agentId:") && !raw.includes("<task-id>")) continue;
+var CALL_NAMES = /"name":"(Bash|PowerShell|Agent|Task)"/;
+var BackgroundScanner = class {
+  calls = /* @__PURE__ */ new Map();
+  started = /* @__PURE__ */ new Set();
+  ended = /* @__PURE__ */ new Set();
+  feed(raw) {
+    if (raw.startsWith('{"type":"api-request-blob"')) return;
+    const isCall = raw.includes('"tool_use"') && CALL_NAMES.test(raw);
+    const isResult = raw.includes("with ID:") || raw.includes("agentId:");
+    const isNote = raw.includes("<task-id>");
+    if (!isCall && !isResult && !isNote) return;
     let e;
     try {
       e = JSON.parse(raw);
     } catch {
-      continue;
+      return;
     }
-    if (e?.type === "user" && Array.isArray(e.message?.content)) {
+    if (isCall && e?.type === "assistant" && Array.isArray(e.message?.content)) {
       for (const part of e.message.content) {
-        if (part?.type !== "tool_result") continue;
-        const t = resultText(part.content);
-        for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
-        for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) started.add(m[1]);
+        if (part?.type !== "tool_use" || typeof part.id !== "string" || typeof part.name !== "string") continue;
+        if (!/^(Bash|PowerShell|Agent|Task)$/.test(part.name)) continue;
+        this.calls.set(part.id, { name: part.name, background: part.input?.run_in_background === true });
       }
     }
-    let note = "";
-    if (e?.type === "queue-operation" && typeof e.content === "string") note = e.content;
-    else if (e?.type === "user" && typeof e.message?.content === "string") note = e.message.content;
-    if (note.includes("<task-notification>")) {
-      for (const m of note.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) ended.add(m[1]);
+    if (isResult && e?.type === "user" && Array.isArray(e.message?.content)) {
+      for (const part of e.message.content) {
+        if (part?.type !== "tool_result" || typeof part.tool_use_id !== "string") continue;
+        const call = this.calls.get(part.tool_use_id);
+        if (!call) continue;
+        const t = resultText(part.content);
+        if ((call.name === "Bash" || call.name === "PowerShell") && call.background) {
+          for (const m of t.matchAll(/with ID: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
+        } else if ((call.name === "Agent" || call.name === "Task") && t.includes("Async agent launched")) {
+          for (const m of t.matchAll(/agentId: ([A-Za-z0-9_-]+)/g)) this.started.add(m[1]);
+        }
+      }
+    }
+    if (isNote) {
+      let note = "";
+      if (e?.type === "queue-operation" && typeof e.content === "string") note = e.content;
+      else if (e?.type === "user" && typeof e.message?.content === "string") note = e.message.content;
+      if (note.includes("<task-notification>")) {
+        for (const m of note.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>[\s\S]{0,400}?<status>(completed|failed|killed|stopped)<\/status>/g)) this.ended.add(m[1]);
+      }
     }
   }
-  let open = 0;
-  for (const id of started) if (!ended.has(id)) open += 1;
-  return open;
+  count() {
+    let open = 0;
+    for (const id of this.started) if (!this.ended.has(id)) open += 1;
+    return open;
+  }
+};
+var SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+function openBackgroundCountInFile(file, budgetMs) {
+  const t0 = Date.now();
+  let fd = null;
+  try {
+    fd = fs8.openSync(file, "r");
+    const size2 = fs8.fstatSync(fd).size;
+    const buf = Buffer.alloc(SCAN_CHUNK_BYTES);
+    const decoder = new StringDecoder("utf8");
+    const scanner = new BackgroundScanner();
+    let rest = "";
+    let pos = 0;
+    while (pos < size2) {
+      if (Date.now() - t0 >= budgetMs) return null;
+      const n = fs8.readSync(fd, buf, 0, SCAN_CHUNK_BYTES, pos);
+      if (n <= 0) break;
+      pos += n;
+      const parts = (rest + decoder.write(buf.subarray(0, n))).split("\n");
+      rest = parts.pop() ?? "";
+      for (const raw of parts) scanner.feed(raw);
+    }
+    if (Date.now() - t0 >= budgetMs && size2 > 0) return null;
+    rest += decoder.end();
+    if (rest) scanner.feed(rest);
+    return scanner.count();
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs8.closeSync(fd);
+      } catch {
+      }
+    }
+  }
 }
 var START_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) START\b/i;
 var END_WORD = /\b(PRE-PR|HOOK BUILD|HEAVY) END\b/i;
@@ -2024,7 +2085,9 @@ function runLockStateFor(dir, sid8, nowMs) {
   for (const n of names) {
     if (!n.endsWith(".lock") || n === "gate.lock") continue;
     try {
-      records.push(JSON.parse(fs8.readFileSync(path6.join(dir, n), "utf8")));
+      const rec = JSON.parse(fs8.readFileSync(path6.join(dir, n), "utf8"));
+      if (!rec || typeof rec !== "object" || Array.isArray(rec) || typeof rec.session !== "string" || typeof rec.expiresAt !== "number") return "unreadable";
+      records.push(rec);
     } catch {
       return "unreadable";
     }
@@ -2038,6 +2101,7 @@ function landLockLive(mtimeMs, nowMs) {
 // src/pre-compact-dispatcher.ts
 var CEILING_FRACTION = 0.85;
 var STDOUT_MAX = 600;
+var BACKGROUND_SCAN_BUDGET_MS = 6e3;
 var ORDER = ["landLock", "runLock", "startWithoutEnd", "pendingTap", "backgroundAgent"];
 function windowOf(env) {
   const raw = env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
@@ -2179,9 +2243,10 @@ function realDeps(home, env) {
       return pendingTapFor(Object.values(offers), cwd, nowMs);
     });
     const background = await attempt(() => {
-      const text = tailOf(input.transcript_path);
-      if (text === null) throw new Error("transcript unreadable");
-      return openBackgroundCount(text) > 0;
+      if (!input.transcript_path) throw new Error("no transcript path");
+      const open = openBackgroundCountInFile(input.transcript_path, BACKGROUND_SCAN_BUDGET_MS);
+      if (open === null) throw new Error("transcript unreadable or the scan ran out of time");
+      return open > 0;
     });
     return { landLock, runLock, startWithoutEnd: start, pendingTap: tap, backgroundAgent: background };
   };
