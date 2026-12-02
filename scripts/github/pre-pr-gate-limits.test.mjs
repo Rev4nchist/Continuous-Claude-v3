@@ -230,3 +230,31 @@ test('HG6: CI still runs one plain vitest run (no exclude, no second pass): the 
   assert.ok(!line.includes('--exclude') && !line.includes('--no-file-parallelism'), line);
   assert.equal(yml.split('\n').filter((l) => l.includes('vitest run')).length, 1, 'CI must have one vitest run');
 });
+
+// Card prepr-tap-table-check. On 2026-12-01 PR 882 (c9657a21) passed pre-pr and failed CI job coordination-db: tap-table.test.mjs R1 and R18 saw
+// a drifted row of docs/coordination/seat-rules.md. The row is generated from STORE_STEP (scripts/github/ship-ask.mjs). tap-table.test.mjs ran in
+// pre-pr only on the 'coordination' surface (scripts/coordination/**), and a ship-ask.mjs diff never selects it. Ways the card can fail:
+//   TT1 a diff of a tap-table input (ship-ask.mjs, lib/decisions.mjs, seat-rules.md, tap-table.mjs itself) selects no tap-table gate;
+//   TT2 an unrelated diff pays for the gate;  TT3 the gate is not the real check (it must run tap-table.mjs --check from the repo root).
+const TAP_INPUTS = ['scripts/github/ship-ask.mjs', 'scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'];
+
+test('TT1: a change to each input of the tap table selects the tap-table-check gate', () => {
+  for (const file of TAP_INPUTS) {
+    const ids = PrePr.gatesFor([file]).map((g) => g.id);
+    assert.ok(ids.includes('tap-table-check'), `${file} selects: ${ids.join(', ')}`);
+  }
+});
+
+test('TT2: a diff that touches no input does not select it', () => {
+  const ids = PrePr.gatesFor(['scripts/github/pre-pr.mjs', 'docs/verify/README.md']).map((g) => g.id);
+  assert.ok(!ids.includes('tap-table-check'), `selected for an unrelated diff: ${ids.join(', ')}`);
+});
+
+test('TT3: the gate runs the real check from the repo root, and the script exists', () => {
+  const gate = gateById('tap-table-check');
+  assert.ok(gate, 'no tap-table-check gate');
+  assert.equal(gate.cmd, 'node');
+  assert.deepEqual(gate.args, ['scripts/coordination/tap-table.mjs', '--check']);
+  assert.equal(gate.cwd, '.');
+  assert.ok(existsSync(path.join(ROOT, gate.args[0])), 'the script is gone');
+});
