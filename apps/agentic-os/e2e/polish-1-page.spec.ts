@@ -18,6 +18,8 @@ import { clearPagesDir, clearStateDir, writePagesFile } from './state-fixture';
  *   6 Data sources lists the five reader rows again under the App health strip, which shows them already; those rows must be folded (still in the page)
  *   7 the accounting block (seven bucket tiles and a long Reconciled paragraph) is a tall block; it must be one compact line of chips, with the
  *     long text folded (still in the page), and the words smoke.spec.ts reads (Attributed, Unaccounted, Duplicates, No project, Reconciled.) still visible
+ *   8 the desktop right column draws an empty panel as a big dashed box (the session placeholder, the PR panel with no PR); an empty panel
+ *     must be one quiet line (no dashed box, at most 40 px). Desktop only: the placeholder is hidden on a phone
  *   5 the health strip shows the AGE of a reader that failed or is degraded ("stale, 57 min"); it must show the REASON ("missing") and no age
  */
 
@@ -119,4 +121,20 @@ test('7 the accounting block is compact: chips in a short block, the long text f
   const long = page.getByText(/hand-authored alias mapping/);
   await expect(long).toHaveCount(1);
   await expect(long).toBeHidden();
+});
+
+test('8 empty panels of the right column are one quiet line, not a dashed box', async ({ page }) => {
+  const width = page.viewportSize()?.width ?? 1280;
+  test.skip(width < 1024, 'the right column sits beside the left one from 1024 px');
+  await page.goto('/');
+  const empties = [
+    page.getByText('Select a session to see its goal, plan and asks.'),
+    page.getByTestId('pr-panel-empty'),
+  ];
+  for (const empty of empties) {
+    await expect(empty).toBeVisible();
+    const look = await empty.evaluate((el) => ({ border: getComputedStyle(el).borderTopStyle, height: Math.round(el.getBoundingClientRect().height) }));
+    expect(look.border, 'an empty panel draws no dashed box').not.toBe('dashed');
+    expect(look.height, 'an empty panel is at most 40 px tall').toBeLessThanOrEqual(40);
+  }
 });
