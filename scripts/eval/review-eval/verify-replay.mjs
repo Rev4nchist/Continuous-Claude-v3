@@ -14,14 +14,14 @@
 //   audit({ streamPath, runId, pr, head, round }) -> { patch }. patch.void true means a void run (read-audit.mjs auditReplay).
 // A run counts only when it has a verdict, a saved stream and an audit that is not void. Else it is a failed run and no count.
 // This file starts no process, reads no ledger and writes no file. The caller wires the real deps.
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { run as cursorRun } from '../../github/local-review/backends/cursor.mjs';
 import { verifyFindings } from '../../github/local-review/verify.mjs';
-import { MODEL_ALLOWLIST, DEFAULT_REPO, buildAgentEnv, finishRun, prepareReview, reserveRun, resolveAgent, runAgent } from '../../github/cursor-review.mjs';
+import { MODEL_ALLOWLIST, DEFAULT_REPO, buildAgentEnv, finishRun, parseReviewOutput, prepareReview, reserveRun, resolveAgent, runAgent } from '../../github/cursor-review.mjs';
 import { stripBody } from './adjudicate-cr.mjs';
 import { budgetFromFile, evalSessionFor } from './budget.mjs';
 import { setOf, splitSets } from './dataset.mjs';
@@ -188,6 +188,7 @@ function defaultIo() {
     runAgent,
     backend: cursorRun,
     auditReplay,
+    runGit: (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 }),
   };
 }
 
@@ -259,11 +260,46 @@ export function buildRealDeps(opts = {}) {
     return file;
   }
 
+  // read-audit needs a git function and the head: with no head list it has no glob-parent-name exemption and voids a clean run.
+  const git = (args) => {
+    const r = io.runGit('git', ['-C', root, ...args]);
+    return { status: r.status, stdout: r.stdout };
+  };
+
   function audit({ streamPath, runId, pr, head, round }) {
-    return io.auditReplay({ kind: 'cursor-review', streamPath, runId: st.runId ?? runId, head, pr, round, statePath });
+    return io.auditReplay({ kind: 'cursor-review', streamPath, runId: st.runId ?? runId, head, pr, round, statePath, git });
   }
 
   return { textOf, treeFor, reserve, call, saveStream, audit };
+}
+
+const readGz = (file) => gunzipSync(readFileSync(file)).toString('utf8');
+
+/**
+ * Audits a saved stream again through the replay's own audit step and counts its answer when the audit passes (no new run, no spend).
+ * Returns { row, v?, reaudit: true, greenSha, runId, key }. v is set only for a counted row. deps needs textOf, treeFor and audit;
+ * deps.readStream (default: gunzip the file) reads the saved stream. The answer is the result text of the stream.
+ */
+export async function reauditSaved({ finding: f, streamPath, runId, cfg, deps, greenSha }) {
+  assertDevPr(f?.pr, cfg);
+  for (const name of ['textOf', 'treeFor', 'audit']) {
+    if (typeof deps?.[name] !== 'function') throw new TypeError(`verify-replay: dep ${name} is required (no live fallback)`);
+  }
+  const meta = { reaudit: true, greenSha, runId, key: f.key };
+  const text = await deps.textOf(f);
+  if (typeof text !== 'string' || text.trim() === '') return { row: row(f, false, 'no-text'), ...meta };
+  const tree = await deps.treeFor(f);
+  try {
+    if (!tree || tree.sha40 !== f.sha40) return { row: row(f, false, 'wrong-sha'), ...meta };
+    const answer = parseReviewOutput(await (deps.readStream ?? readGz)(streamPath), {}).text;
+    if (typeof answer !== 'string' || answer.trim() === '') return { row: row(f, false, 'unverified'), ...meta };
+    const out = await verifyFindings([candidateOf(f, text)], { call: async () => ({ text: answer, exitCode: 0 }), reviewDir: tree.reviewDir });
+    const v = out.verify[0];
+    if (!v || v.unverified) return { row: row(f, false, 'unverified'), ...meta };
+    const { patch } = await deps.audit({ streamPath, runId, pr: f.pr, head: f.sha40, round: f.round });
+    if (patch?.void) return { row: row(f, false, patch.reason ?? 'read-audit: void'), ...meta };
+    return { row: row(f, true, null, { verdict: v.verdict, ...(v.policy ? { policy: true } : {}), ...(v.refutedAt ? { refutedAt: v.refutedAt } : {}) }), v, ...meta };
+  } finally { try { tree?.cleanup?.(); } catch { /* best effort */ } }
 }
 
 // ---------- the command line ----------
@@ -277,10 +313,14 @@ export function buildRealDeps(opts = {}) {
 const SOURCE_OF = (f) => (f.source === 'review_body_outside_diff' ? 'outside' : f.resolvedBy === 'comment' ? 'inline' : 'round');
 
 function parseArgs(argv) {
-  const out = { mode: null, only: 'all', max: Infinity, out: null };
+  const out = { mode: null, only: 'all', max: Infinity, out: null, key: null, stream: null, runId: null, green: null };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (['--list', '--proof-text', '--run'].includes(a)) out.mode = a.slice(2);
+    if (a === '--reaudit') { out.mode = 'reaudit'; out.key = argv[++i]; }
+    else if (a === '--stream') out.stream = argv[++i];
+    else if (a === '--run-id') out.runId = argv[++i];
+    else if (a === '--green') out.green = argv[++i];
+    else if (['--list', '--proof-text', '--run'].includes(a)) out.mode = a.slice(2);
     else if (a === '--only') out.only = argv[++i];
     else if (a === '--max') out.max = Number(argv[++i]);
     else if (a === '--out') out.out = argv[++i];
@@ -318,6 +358,13 @@ export async function main(argv, env = process.env) {
     const rows = [];
     for (const f of resolved) { const t = await deps.textOf(f); rows.push({ key: f.key, source: SOURCE_OF(f), textChars: t === null ? null : t.length }); }
     return rows;
+  }
+  if (args.mode === 'reaudit') {
+    const f = resolved.find((x) => x.key === args.key);
+    if (!f || !args.stream || !args.runId || !args.green) throw new Error('verify-replay: --reaudit <key> needs --stream <file> --run-id <id> --green <sha>, and a dev key');
+    const rec = await reauditSaved({ finding: f, streamPath: args.stream, runId: args.runId, cfg, deps, greenSha: args.green });
+    appendFileSync(path.join(path.dirname(args.stream), '..', 'reaudit.jsonl'), `${JSON.stringify({ ts: new Date().toISOString(), ...rec, v: undefined })}\n`);
+    return rec;
   }
   const rep = await runReplay({ findings: resolved, cfg, deps });
   return rep;
