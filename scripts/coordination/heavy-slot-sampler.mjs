@@ -1,0 +1,286 @@
+#!/usr/bin/env node
+/**
+ * heavy-slot-sampler.mjs: a LOG-ONLY sampler of the heavy runs (card coord-heavy-slot-measure).
+ *
+ * Why: Dave's limit (card run-lock-heavy-4) lets 4 heavy runs go at once with 3 GB free. This log shows what free memory
+ * and load really do at each count of runs at once, so the trial days (card coord-trial-days) can pass or fail on numbers.
+ *
+ * It refuses nothing and changes no limit. It READS the run-lock files and never writes, moves or removes anything in that folder.
+ * Seat ruling 2026-12-02: free memory is os.freemem(), the same number run-lock reads (freed-on-demand standby cache counts as
+ * free, as Windows Available does). standbyGB is logged for reference only. The report judges the 3 GB floor on freeGB only.
+ *
+ * A heavy run is a lock file whose kind is heavy in run-lock's KINDS and, for a pre-pr, whose phase is test (no phase counts
+ * as test, as in run-lock). Wait records (phase wait), a pre-pr in phase cr, light kinds, gate.lock, files that are not
+ * locks, broken JSON and a lock whose pid is dead are skipped. An old-code pre-pr that holds no lock is not seen.
+ *
+ * Log: <HEAVY_SLOT_DIR or ~/.claude/state>/heavy-slot-log.jsonl, one JSON line each:
+ *   start  a heavy lock appeared        one row for each new run, runsAtOnce = runs live after it
+ *   tick   once a minute while runs live  one row for all runs, runs = [{pid, kind, phase}]
+ *   end    a heavy lock vanished        minutes (wall time from the lock's startedAt), minFreeGB (lowest sample while it lived)
+ *   fields: ts (ms), event, runsAtOnce, freeGB, standbyGB, loadPct, and for start and end: pid, kind, phase, heavy, head, session.
+ * No heavy run live: no row. A failed log write never stops the watch.
+ *
+ * Usage: node scripts/coordination/heavy-slot-sampler.mjs watch [--poll-seconds 5] [--max-hours 14]
+ *        ... sample            print one reading as JSON, write nothing
+ *        ... report [--day YYYY-MM-DD] [--json]   the one-page read: samples by count of runs at once
+ * No scheduled task: a session starts watch with run_in_background. A pid file (heavy-slot-watch.pid) refuses a second watch.
+ * Test seams: RUN_LOCK_DIR (the lock folder) and HEAVY_SLOT_DIR (the log and pid folder).
+ */
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { KINDS, defaultDir as defaultLockDir } from './run-lock.mjs';
+
+const MIN = 60_000;
+const TICK_MS = MIN;
+const FLOOR_GB = 3; // V7.3: the 3 GB floor
+const LOG_NAME = 'heavy-slot-log.jsonl';
+const PID_NAME = 'heavy-slot-watch.pid';
+const REPORT_ZONE = 'America/Chicago';
+
+export const defaultLogDir = () => process.env.HEAVY_SLOT_DIR || join(os.homedir(), '.claude', 'state');
+
+/** Is the process alive? Signal 0 only tests. EPERM means it exists. */
+export function realPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e && e.code === 'EPERM'; }
+}
+
+// ---------- which runs are heavy and live ----------
+
+const isHeavyLock = (r) => Boolean(KINDS[r.kind]?.heavy) && (r.kind !== 'pre-pr' || (r.phase ?? 'test') === 'test');
+
+/** The live heavy runs, read from the lock files. Writes nothing. A missing folder gives an empty list. */
+export function heavyRuns({ lockDir, pidAlive = realPidAlive }) {
+  let names;
+  try { names = readdirSync(lockDir); } catch { return []; }
+  const out = [];
+  for (const name of names) {
+    if (!name.endsWith('.lock') || name === 'gate.lock') continue;
+    let rec;
+    try { rec = JSON.parse(readFileSync(join(lockDir, name), 'utf8')); } catch { continue; }
+    if (!rec || typeof rec !== 'object' || typeof rec.kind !== 'string' || !isHeavyLock(rec)) continue;
+    if (!Number.isInteger(rec.pid) || !pidAlive(rec.pid)) continue;
+    out.push({ pid: rec.pid, kind: rec.kind, phase: rec.phase ?? (rec.kind === 'pre-pr' ? 'test' : null), heavy: rec.heavy ?? null, head: rec.head ?? null, session: rec.session ?? null, startedAt: Number(rec.startedAt) || 0 });
+  }
+  return out.sort((a, b) => a.pid - b.pid);
+}
+
+// ---------- the poll ----------
+
+export function createState() { return { runs: new Map(), lastTickMs: 0 }; }
+
+const r2 = (n) => Number(Number(n).toFixed(2));
+
+/**
+ * One poll: compare the live heavy runs with the state and write the rows of this moment.
+ * deps: lockDir, now(), readMemory() -> {freeGB, standbyGB}, readLoad() -> percent, pidAlive, append(row).
+ * Memory and load are read only when a row is written. A failed append never throws.
+ */
+export function poll(state, deps) {
+  const now = deps.now();
+  const live = heavyRuns({ lockDir: deps.lockDir, pidAlive: deps.pidAlive });
+  const liveKeys = new Set(live.map((r) => r.pid));
+  const added = live.filter((r) => !state.runs.has(r.pid));
+  const gone = [...state.runs.values()].filter((r) => !liveKeys.has(r.pid));
+  const tickDue = live.length > 0 && now - state.lastTickMs >= TICK_MS && added.length === 0;
+  if (!added.length && !gone.length && !tickDue) return;
+
+  let sample = null;
+  const read = () => {
+    if (sample) return sample;
+    let mem = { freeGB: null, standbyGB: null };
+    try { mem = deps.readMemory(); } catch { /* a failed read logs a null */ }
+    let load = null;
+    try { load = deps.readLoad(); } catch { /* same */ }
+    sample = { freeGB: mem.freeGB, standbyGB: mem.standbyGB, loadPct: load };
+    return sample;
+  };
+  const write = (row) => { try { deps.append(row); } catch { /* a log problem never stops the watch */ } };
+  // Only runs that are still live take this read: a run that ended in this poll never saw it.
+  const lowest = (s) => { for (const run of state.runs.values()) if (liveKeys.has(run.pid) && s.freeGB != null && (run.minFreeGB == null || s.freeGB < run.minFreeGB)) run.minFreeGB = s.freeGB; };
+
+  for (const r of added) state.runs.set(r.pid, { pid: r.pid, kind: r.kind, phase: r.phase, heavy: r.heavy, head: r.head, session: r.session, startedAt: r.startedAt || now, minFreeGB: null });
+  // runs live while this moment is sampled: the new ones, the old ones, and (for an end row) the one that just ended
+  const countNow = live.length;
+  const s = read();
+  lowest(s);
+
+  for (const r of added) {
+    const run = state.runs.get(r.pid);
+    write({ ts: now, event: 'start', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session });
+  }
+  if (added.length) state.lastTickMs = now;
+
+  if (tickDue) {
+    write({ ts: now, event: 'tick', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct, runs: live.map((r) => ({ pid: r.pid, kind: r.kind, phase: r.phase })) });
+    state.lastTickMs = now;
+  }
+
+  for (const run of gone) {
+    write({ ts: now, event: 'end', runsAtOnce: countNow + 1, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session, minutes: Number(((now - run.startedAt) / MIN).toFixed(1)), minFreeGB: run.minFreeGB });
+    state.runs.delete(run.pid);
+  }
+}
+
+// ---------- the log and the watch guard ----------
+
+/** Append one JSON line to the log. true when written, false on any failure. Never throws. */
+export function appendRow(dir, row) {
+  try {
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, LOG_NAME), `${JSON.stringify(row)}\n`);
+    return true;
+  } catch { return false; }
+}
+
+/** Take the one-watch pid file. {ok:true}, or {ok:false, holder} when another live process holds it. */
+export function claimWatch(dir, { pid = process.pid, pidAlive = realPidAlive, writeFile = writeFileSync } = {}) {
+  const file = join(dir, PID_NAME);
+  try { mkdirSync(dir, { recursive: true }); } catch { /* the write below fails the same way */ }
+  // The wx flag makes the create atomic: of two watches that start together, one gets EEXIST and reads the winner.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      writeFile(file, JSON.stringify({ pid, startedAt: Date.now() }), { flag: 'wx' });
+      return { ok: true };
+    } catch (e) {
+      if (e && e.code !== 'EEXIST') return { ok: true }; // no pid file: the watch still runs
+    }
+    let old = null;
+    try { old = JSON.parse(readFileSync(file, 'utf8')); } catch { /* an unreadable pid file is a stale file */ }
+    if (old && Number.isInteger(old.pid) && old.pid !== pid && pidAlive(old.pid)) return { ok: false, holder: old.pid };
+    try { rmSync(file); } catch { /* gone already: the next create decides */ }
+  }
+  return { ok: false, holder: 'unknown' };
+}
+
+const releaseWatch = (dir, pid = process.pid) => {
+  const file = join(dir, PID_NAME);
+  try { if (JSON.parse(readFileSync(file, 'utf8')).pid === pid) rmSync(file); } catch { /* not ours or gone */ }
+};
+
+// ---------- the report ----------
+
+const dayOf = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: REPORT_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
+const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+
+/** Samples (start and tick rows) by the count of runs at once. The floor is judged on freeGB only. */
+export function report(rows, { day } = {}) {
+  const samples = rows.filter((r) => (r.event === 'start' || r.event === 'tick') && r.runsAtOnce >= 1 && typeof r.freeGB === 'number' && (!day || dayOf(r.ts) === day));
+  const by = new Map();
+  for (const r of samples) { if (!by.has(r.runsAtOnce)) by.set(r.runsAtOnce, []); by.get(r.runsAtOnce).push(r); }
+  const buckets = [...by.keys()].sort((a, b) => a - b).map((n) => {
+    const g = by.get(n);
+    const free = g.map((r) => r.freeGB);
+    const loads = g.map((r) => r.loadPct).filter((x) => typeof x === 'number');
+    return { runsAtOnce: n, samples: g.length, minFreeGB: Math.min(...free), medianFreeGB: median(free), maxLoadPct: loads.length ? Math.max(...loads) : null, under3GB: free.filter((f) => f < FLOOR_GB).length };
+  });
+  const all = samples.map((r) => r.freeGB);
+  return { day: day || null, floorGB: FLOOR_GB, buckets, samples: samples.length, peakRunsAtOnce: buckets.length ? buckets[buckets.length - 1].runsAtOnce : 0, minFreeGB: all.length ? Math.min(...all) : null };
+}
+
+export function formatReport(rep) {
+  const lines = [`Heavy-slot log${rep.day ? ` for ${rep.day}` : ''}: ${rep.samples} samples. Free memory is os.freemem (cache that Windows frees on demand counts as free). Floor ${rep.floorGB} GB.`];
+  if (!rep.buckets.length) { lines.push('No heavy-run sample in this log.'); return lines.join('\n'); }
+  lines.push('runs at once | samples | min free GB | median free GB | max load % | samples under floor');
+  for (const b of rep.buckets) lines.push(`${b.runsAtOnce} run${b.runsAtOnce === 1 ? '' : 's'} at once | ${b.samples} | ${r2(b.minFreeGB)} | ${r2(b.medianFreeGB)} | ${b.maxLoadPct ?? '-'} | ${b.under3GB}`);
+  lines.push(`Peak: ${rep.peakRunsAtOnce} at once. Lowest free memory seen: ${r2(rep.minFreeGB)} GB.`);
+  return lines.join('\n');
+}
+
+export function readLog(dir = defaultLogDir()) {
+  let text;
+  try { text = readFileSync(join(dir, LOG_NAME), 'utf8'); } catch { return []; }
+  const rows = [];
+  for (const line of text.split('\n')) { if (!line.trim()) continue; try { rows.push(JSON.parse(line)); } catch { /* skip a broken line */ } }
+  return rows;
+}
+
+// ---------- real machine reads ----------
+
+const cpuTimes = () => os.cpus().reduce((a, c) => { const t = c.times; a.idle += t.idle; a.total += t.user + t.nice + t.sys + t.idle + t.irq; return a; }, { idle: 0, total: 0 });
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Processor load: update() each poll; read() gives the load over the last interval. With no interval yet it measures 500 ms. */
+export function createLoadReader() {
+  let prev = cpuTimes();
+  let last = null;
+  const update = () => {
+    const cur = cpuTimes();
+    const total = cur.total - prev.total;
+    if (total > 0) last = Math.round(100 * (1 - (cur.idle - prev.idle) / total));
+    prev = cur;
+  };
+  return { update, read: () => { if (last == null) { sleepSync(500); update(); } return last; } };
+}
+
+/** Free memory as run-lock reads it, and the standby cache for reference. A failed standby read gives null. */
+export function realMemory() {
+  const freeGB = r2(os.freemem() / 2 ** 30);
+  let standbyGB = null;
+  try {
+    const cmd = '(Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | ForEach-Object { $_.StandbyCacheNormalPriorityBytes + $_.StandbyCacheReserveBytes + $_.StandbyCacheCoreBytes })';
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 20_000 });
+    const n = Number(String(r.stdout || '').trim());
+    if (r.status === 0 && Number.isFinite(n) && n >= 0) standbyGB = r2(n / 2 ** 30);
+  } catch { /* null */ }
+  return { freeGB, standbyGB };
+}
+
+// ---------- CLI ----------
+
+function flag(argv, name, dflt) { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt; }
+
+async function watch(argv) {
+  const logDir = defaultLogDir();
+  const lockDir = defaultLockDir();
+  const pollMs = Math.max(1, Number(flag(argv, '--poll-seconds', 5))) * 1000;
+  const maxMs = Math.max(0.01, Number(flag(argv, '--max-hours', 14))) * 3_600_000;
+  const claim = claimWatch(logDir);
+  if (!claim.ok) { console.error(`heavy-slot-sampler: a watch runs already (pid ${claim.holder}).`); return 1; }
+  const load = createLoadReader();
+  const state = createState();
+  const deps = { lockDir, now: Date.now, readMemory: realMemory, readLoad: load.read, pidAlive: realPidAlive, append: (row) => appendRow(logDir, row) };
+  const stop = () => { releaseWatch(logDir); process.exit(0); };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  console.log(`heavy-slot-sampler: watching ${lockDir}, log ${join(logDir, LOG_NAME)}, poll ${pollMs / 1000} s, stops after ${maxMs / 3_600_000} h`);
+  const until = Date.now() + maxMs;
+  while (Date.now() < until) {
+    load.update();
+    try { poll(state, deps); } catch (e) { console.error(`heavy-slot-sampler: poll error: ${e.message}`); }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  releaseWatch(logDir);
+  return 0;
+}
+
+async function cli(argv) {
+  const verb = argv[0];
+  if (verb === 'watch') return watch(argv.slice(1));
+  if (verb === 'sample') {
+    const load = createLoadReader();
+    console.log(JSON.stringify({ ts: Date.now(), ...realMemory(), loadPct: load.read(), runs: heavyRuns({ lockDir: defaultLockDir() }) }, null, 2));
+    return 0;
+  }
+  if (verb === 'report') {
+    const rep = report(readLog(), { day: flag(argv, '--day', undefined) });
+    console.log(argv.includes('--json') ? JSON.stringify(rep, null, 2) : formatReport(rep));
+    return 0;
+  }
+  console.error('usage: heavy-slot-sampler.mjs watch [--poll-seconds N] [--max-hours N] | sample | report [--day YYYY-MM-DD] [--json]');
+  return 1;
+}
+
+/** True when this module is the file node runs. Compares file URLs, so it holds on Windows and on Linux. */
+export function isMain(metaUrl, argv1) {
+  if (!argv1) return false;
+  const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  try { return fold(pathToFileURL(argv1).href) === fold(metaUrl); } catch { return false; }
+}
+
+if (isMain(import.meta.url, process.argv[1])) {
+  cli(process.argv.slice(2)).then((c) => process.exit(c), (e) => { console.error(`heavy-slot-sampler: ${e.message}`); process.exit(1); });
+}

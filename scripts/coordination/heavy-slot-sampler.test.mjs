@@ -1,0 +1,322 @@
+// Isolated tests for scripts/coordination/heavy-slot-sampler.mjs (card coord-heavy-slot-measure).
+// No real memory, load, clock or process table: every read is injected, the lock folder and the log folder are temp folders.
+//
+// How the sampler can fail, one row each, with the source change that makes the row fail:
+//   a  start row         a live pre-pr lock gives no start row, or the wrong runsAtOnce        (skip the start row)
+//   b  one tick a minute 2 live runs give two tick rows in a minute, or a tick every poll      (a row per run, no 60 s gap)
+//   c  not heavy         a wait record, a pre-pr in phase cr, or a hook build is counted       (count every lock file)
+//   d  dead pid          a lock whose pid is dead is counted                                   (drop the pid check)
+//   e  end row           a vanished lock gives no end row, or no minutes and minFreeGB         (skip the end row)
+//   f  bad files         gate.lock or a lock with broken JSON stops the poll or is counted     (parse without a guard)
+//   g  log failure       a failed log write throws out of the poll                             (drop the catch)
+//   h  read only         a poll writes, moves or removes a file in the lock folder             (sweep dead locks like run-lock)
+//   i  one watch         a second watch starts while the first is alive                        (no pid file check)
+//   j  report            the report mixes run counts, or judges the floor on another number    (one bucket for all rows)
+// Fix round after CLI run 1 (seat ruling 2026-12-02), one row each:
+//   k  direct run        the entry check fails on a path that is not a Windows path            (the backslash swap)
+//   l  pid file race     a watch that starts between the check and the write is overwritten    (write without the wx flag)
+//   m  live runs only    a run that ends in a poll takes that poll's low as its own minimum    (update ended runs)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const S = await import('./heavy-slot-sampler.mjs').catch(() => ({}));
+
+const T0 = 1796236000000; // a fixed clock, ms
+const MIN = 60_000;
+
+function tmp(name) { return mkdtempSync(join(tmpdir(), `hss-${name}-`)); }
+
+/** A lock file like the real one (run-lock.mjs writeLock). */
+function lock(dir, over = {}) {
+  const rec = { kind: 'pre-pr', pid: 1001, pidStart: T0 - 5000, holder: 'pre-pr x', head: 'abc12345', session: '#s1', startedAt: T0 - 4000, expiresAt: T0 + 3_600_000, heavy: false, phase: 'test', ...over };
+  writeFileSync(join(dir, `${rec.kind}-${rec.pid}-${rec.pidStart}.lock`), JSON.stringify(rec));
+  return rec;
+}
+
+/** Injected reads. mem and load can change between polls. */
+function deps(dir, over = {}) {
+  const rows = [];
+  const clock = { now: T0 };
+  const d = {
+    lockDir: dir,
+    now: () => clock.now,
+    readMemory: () => ({ freeGB: 12.4, standbyGB: 10.5 }),
+    readLoad: () => 30,
+    pidAlive: () => true,
+    append: (row) => { rows.push(row); },
+    ...over,
+  };
+  return { d, rows, clock };
+}
+
+test('a: a live pre-pr lock in phase test gives one start row with runsAtOnce 1', () => {
+  const dir = tmp('a');
+  lock(dir);
+  const { d, rows } = deps(dir);
+  const st = S.createState();
+  S.poll(st, d);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].event, 'start');
+  assert.equal(rows[0].runsAtOnce, 1);
+  assert.equal(rows[0].pid, 1001);
+  assert.equal(rows[0].kind, 'pre-pr');
+  assert.equal(rows[0].phase, 'test');
+  assert.equal(rows[0].freeGB, 12.4);
+  assert.equal(rows[0].standbyGB, 10.5);
+  assert.equal(rows[0].loadPct, 30);
+  assert.equal(rows[0].ts, T0);
+  assert.equal('hardFreeGB' in rows[0], false, 'the seat dropped hardFreeGB: the floor is judged on freeGB only');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('a: a lock with no phase field (old code) counts as phase test; a suite and a loop count', () => {
+  const dir = tmp('a2');
+  const rec = { kind: 'pre-pr', pid: 1002, pidStart: T0 - 1, holder: 'old', startedAt: T0 - 1, expiresAt: T0 + MIN };
+  writeFileSync(join(dir, 'pre-pr-1002-1.lock'), JSON.stringify(rec));
+  lock(dir, { kind: 'suite', pid: 1003, phase: undefined });
+  lock(dir, { kind: 'loop', pid: 1004, phase: undefined });
+  assert.equal(S.heavyRuns({ lockDir: dir, pidAlive: () => true }).length, 3);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('b: 2 live runs give runsAtOnce 2 and one tick row per minute, not one per run and not one per poll', () => {
+  const dir = tmp('b');
+  lock(dir, { pid: 1001 });
+  lock(dir, { pid: 1002 });
+  const { d, rows, clock } = deps(dir);
+  const st = S.createState();
+  S.poll(st, d); // start rows for both
+  const starts = rows.filter((r) => r.event === 'start');
+  assert.equal(starts.length, 2);
+  assert.ok(starts.every((r) => r.runsAtOnce === 2));
+  clock.now = T0 + 5_000; S.poll(st, d);
+  clock.now = T0 + 30_000; S.poll(st, d);
+  assert.equal(rows.filter((r) => r.event === 'tick').length, 0, 'no tick before 60 seconds');
+  clock.now = T0 + 60_000; S.poll(st, d);
+  const ticks = rows.filter((r) => r.event === 'tick');
+  assert.equal(ticks.length, 1, 'one tick row for 2 runs');
+  assert.equal(ticks[0].runsAtOnce, 2);
+  assert.deepEqual(ticks[0].runs.map((r) => r.pid).sort(), [1001, 1002]);
+  clock.now = T0 + 65_000; S.poll(st, d);
+  assert.equal(rows.filter((r) => r.event === 'tick').length, 1, 'no second tick 5 seconds later');
+  clock.now = T0 + 120_000; S.poll(st, d);
+  assert.equal(rows.filter((r) => r.event === 'tick').length, 2);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('b: no live heavy run gives no row at all', () => {
+  const dir = tmp('b2');
+  const { d, rows, clock } = deps(dir);
+  const st = S.createState();
+  S.poll(st, d);
+  clock.now = T0 + 5 * MIN; S.poll(st, d);
+  assert.equal(rows.length, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('c: a wait record, a pre-pr in phase cr and a hook build are not counted', () => {
+  const dir = tmp('c');
+  lock(dir, { pid: 2001, phase: 'wait' });
+  lock(dir, { pid: 2002, phase: 'cr' });
+  lock(dir, { kind: 'hook-build', pid: 2003, phase: undefined });
+  const live = S.heavyRuns({ lockDir: dir, pidAlive: () => true });
+  assert.equal(live.length, 0);
+  lock(dir, { pid: 2004, phase: 'test' });
+  assert.deepEqual(S.heavyRuns({ lockDir: dir, pidAlive: () => true }).map((r) => r.pid), [2004]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('d: a lock whose pid is dead is not counted', () => {
+  const dir = tmp('d');
+  lock(dir, { pid: 3001 });
+  lock(dir, { pid: 3002 });
+  const live = S.heavyRuns({ lockDir: dir, pidAlive: (pid) => pid !== 3001 });
+  assert.deepEqual(live.map((r) => r.pid), [3002]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('e: a vanished lock gives an end row with the wall minutes and the lowest free memory of the run', () => {
+  const dir = tmp('e');
+  lock(dir, { pid: 4001, startedAt: T0 });
+  let free = 12.0;
+  const { d, rows, clock } = deps(dir, { readMemory: () => ({ freeGB: free, standbyGB: 10 }) });
+  const st = S.createState();
+  S.poll(st, d); // start at free 12.0
+  free = 7.5; clock.now = T0 + 60_000; S.poll(st, d); // tick at 7.5
+  free = 9.0;
+  rmSync(join(dir, readdirSync(dir)[0]));
+  clock.now = T0 + 5 * MIN; S.poll(st, d);
+  const end = rows.filter((r) => r.event === 'end');
+  assert.equal(end.length, 1);
+  assert.equal(end[0].pid, 4001);
+  assert.equal(end[0].minutes, 5);
+  assert.equal(end[0].minFreeGB, 7.5);
+  assert.equal(end[0].runsAtOnce, 1);
+  clock.now = T0 + 6 * MIN; S.poll(st, d);
+  assert.equal(rows.filter((r) => r.event === 'end').length, 1, 'the end row comes once');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('f: gate.lock, a wait record file, a lock with broken JSON and a folder that does not exist do not stop the poll', () => {
+  const dir = tmp('f');
+  writeFileSync(join(dir, 'gate.lock'), '{"pid":1,"pidStart":1,"nonce":"x"}');
+  writeFileSync(join(dir, 'pre-pr-5001-1.lock'), '{ not json');
+  writeFileSync(join(dir, 'MODE'), 'grant');
+  writeFileSync(join(dir, 'runs.jsonl'), '{"event":"start"}\n');
+  lock(dir, { pid: 5002 });
+  assert.deepEqual(S.heavyRuns({ lockDir: dir, pidAlive: () => true }).map((r) => r.pid), [5002]);
+  assert.deepEqual(S.heavyRuns({ lockDir: join(dir, 'nope'), pidAlive: () => true }), []);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('g: a failed log write does not throw out of the poll and the state still moves on', () => {
+  const dir = tmp('g');
+  lock(dir, { pid: 6001 });
+  const { d } = deps(dir, { append: () => { throw new Error('disk full'); } });
+  const st = S.createState();
+  assert.doesNotThrow(() => S.poll(st, d));
+  assert.equal(st.runs.size, 1, 'the run is known, so the next poll does not repeat the start row');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('g: appendRow returns false on an unwritable log path and never throws', () => {
+  const dir = tmp('g2');
+  const file = join(dir, 'a-file');
+  writeFileSync(file, 'x');
+  assert.equal(S.appendRow(join(file, 'sub'), { ts: 1 }), false);
+  assert.equal(S.appendRow(dir, { ts: 1 }), true);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'heavy-slot-log.jsonl'), 'utf8').trim()).ts, 1);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('h: a poll, a start and an end leave the lock folder byte-identical (no write, no move, no remove)', () => {
+  const dir = tmp('h');
+  lock(dir, { pid: 7001 });
+  lock(dir, { pid: 7002 });
+  const snap = () => readdirSync(dir).sort().map((n) => [n, readFileSync(join(dir, n), 'utf8'), statSync(join(dir, n)).mtimeMs]);
+  const before = snap();
+  const { d, clock } = deps(dir, { pidAlive: (pid) => pid !== 7002 }); // 7002 is dead: run-lock would sweep it, the sampler must not
+  const st = S.createState();
+  S.poll(st, d);
+  clock.now = T0 + MIN; S.poll(st, d);
+  assert.deepEqual(snap(), before);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('i: a second watch is refused while the first is alive, and allowed when the first is dead', () => {
+  const dir = tmp('i');
+  const first = S.claimWatch(dir, { pid: 8001, pidAlive: () => true });
+  assert.equal(first.ok, true);
+  const second = S.claimWatch(dir, { pid: 8002, pidAlive: (pid) => pid === 8001 });
+  assert.equal(second.ok, false);
+  assert.equal(second.holder, 8001);
+  const third = S.claimWatch(dir, { pid: 8003, pidAlive: () => false });
+  assert.equal(third.ok, true);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const row = (event, runsAtOnce, freeGB, loadPct, ts = T0) => ({ ts, event, runsAtOnce, freeGB, standbyGB: 9, loadPct });
+
+test('j: the report buckets start and tick rows by runsAtOnce and judges the floor on freeGB only', () => {
+  const rows = [
+    row('start', 1, 12.0, 20), row('tick', 1, 11.0, 30),
+    row('start', 2, 9.0, 40), row('tick', 2, 2.5, 60), row('tick', 2, 6.0, 55),
+    row('end', 2, 8.0, 10),
+  ];
+  const rep = S.report(rows);
+  assert.deepEqual(rep.buckets.map((b) => b.runsAtOnce), [1, 2]);
+  const b1 = rep.buckets[0];
+  const b2 = rep.buckets[1];
+  assert.equal(b1.samples, 2);
+  assert.equal(b1.minFreeGB, 11.0);
+  assert.equal(b2.samples, 3, 'an end row is not a sample of that run count');
+  assert.equal(b2.minFreeGB, 2.5);
+  assert.equal(b2.medianFreeGB, 6.0);
+  assert.equal(b2.maxLoadPct, 60);
+  assert.equal(b2.under3GB, 1);
+  assert.equal(b1.under3GB, 0);
+  assert.equal(rep.peakRunsAtOnce, 2);
+  assert.equal(rep.minFreeGB, 2.5);
+  assert.equal(JSON.stringify(rep).includes('hardFree'), false);
+});
+
+test('j: the report text names each run count and has no hardFreeGB column; a day filter drops other days', () => {
+  const day1 = Date.UTC(2026, 11, 2, 18, 0, 0); // 12:00 CST on 2 Dec
+  const day2 = Date.UTC(2026, 11, 3, 18, 0, 0);
+  const rows = [row('start', 1, 12.0, 20, day1), row('tick', 3, 4.0, 70, day2)];
+  const rep = S.report(rows, { day: '2026-12-02' });
+  assert.deepEqual(rep.buckets.map((b) => b.runsAtOnce), [1]);
+  const text = S.formatReport(rep);
+  assert.match(text, /1 run/);
+  assert.equal(/hardFree/i.test(text), false);
+  assert.match(text, /min free/i);
+});
+
+test('k: isMain is true for the file that node runs and false for another file, on any platform', () => {
+  assert.equal(typeof S.isMain, 'function');
+  const me = fileURLToPath(new URL('./heavy-slot-sampler.mjs', import.meta.url));
+  const url = pathToFileURL(me).href;
+  assert.equal(S.isMain(url, me), true);
+  assert.equal(S.isMain(url, join(dirname(me), 'other.mjs')), false);
+  assert.equal(S.isMain(url, undefined), false);
+});
+
+test('k: running the file directly with sample prints one JSON reading and writes no log', () => {
+  const locks = tmp('k-locks');
+  const logs = tmp('k-logs');
+  const file = fileURLToPath(new URL('./heavy-slot-sampler.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [file, 'sample'], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, RUN_LOCK_DIR: locks, HEAVY_SLOT_DIR: logs } });
+  assert.equal(r.status, 0, `exit ${r.status}: ${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.equal(typeof out.ts, 'number');
+  assert.equal(typeof out.freeGB, 'number');
+  assert.deepEqual(out.runs, []);
+  assert.deepEqual(readdirSync(logs), [], 'sample writes nothing');
+  rmSync(locks, { recursive: true, force: true });
+  rmSync(logs, { recursive: true, force: true });
+});
+
+test('l: a watch that takes the pid file between the check and the write wins; the late one is refused', () => {
+  const dir = tmp('l');
+  // The seam plants a live holder just before the claim writes, as a second watch starting at the same moment would.
+  const writeFile = (file, data, opts) => {
+    writeFileSync(file, JSON.stringify({ pid: 9001, startedAt: T0 }));
+    return writeFileSync(file, data, opts);
+  };
+  const late = S.claimWatch(dir, { pid: 9002, pidAlive: (pid) => pid === 9001, writeFile });
+  assert.equal(late.ok, false);
+  assert.equal(late.holder, 9001);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'heavy-slot-watch.pid'), 'utf8')).pid, 9001, 'the first holder keeps the file');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('l: a stale pid file (dead holder) is replaced with the new pid', () => {
+  const dir = tmp('l2');
+  writeFileSync(join(dir, 'heavy-slot-watch.pid'), JSON.stringify({ pid: 9101, startedAt: T0 }));
+  const r = S.claimWatch(dir, { pid: 9102, pidAlive: () => false });
+  assert.equal(r.ok, true);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'heavy-slot-watch.pid'), 'utf8')).pid, 9102);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('m: the poll in which a run ends does not lower that run\'s minimum, and a live run still takes it', () => {
+  const dir = tmp('m');
+  lock(dir, { pid: 9201, startedAt: T0 });
+  lock(dir, { pid: 9202, startedAt: T0 });
+  let free = 12.0;
+  const { d, rows, clock } = deps(dir, { readMemory: () => ({ freeGB: free, standbyGB: 10 }) });
+  const st = S.createState();
+  S.poll(st, d); // both start at 12.0
+  free = 1.0; // a low read in the poll where 9201 ends
+  rmSync(join(dir, readdirSync(dir).find((n) => n.includes('9201'))));
+  clock.now = T0 + 5 * MIN; S.poll(st, d);
+  const end = rows.find((r) => r.event === 'end' && r.pid === 9201);
+  assert.equal(end.minFreeGB, 12.0, 'the ended run never saw the 1.0 read');
+  assert.equal(st.runs.get(9202).minFreeGB, 1.0, 'the run that stays takes the 1.0 read');
+  rmSync(dir, { recursive: true, force: true });
+});
