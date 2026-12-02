@@ -63,6 +63,8 @@ export default defineConfig({
     'day-readers.spec.ts',
     // card agentic-os-progress-view: one row per project of the lane export, with its lanes
     'progress-view.spec.ts',
+    // card agentic-os-app-health: the health strip (reader refresh times, stale mark, auto-start word)
+    'health-strip.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
