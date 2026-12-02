@@ -251,7 +251,9 @@ export function collect(argv, env = process.env) {
   const projText = readText(path.join(laneDir, 'projects.json'));
   let projects = null;
   try { projects = projText && JSON.parse(projText); } catch { /* facts.finish stays out */ }
-  if (board && Array.isArray(board.rows) && projects && Array.isArray(projects.rows)) facts.finish = finishFacts(board.rows, projects.rows);
+  const projOk = !!(projects && Array.isArray(projects.rows));
+  note('projects', projOk, projOk ? projects.exportedAt || null : null);
+  if (board && Array.isArray(board.rows) && projOk) facts.finish = finishFacts(board.rows, projects.rows);
 
   if (facts.board) {
     facts.stuck = stuckFrom(facts.board, facts.runs);

@@ -116,8 +116,8 @@ test('a template with no data marker or two markers is an error, and so is a cri
 
 test('(b) findDataBlock finds the data script with type and id in either order, and nothing else', () => {
   const body = '{"a":1}';
-  assert.equal(findDataBlock(`<script type="application/json" id="data">${body}</script>`)?.[1], body);
-  assert.equal(findDataBlock(`<script id="data" type="application/json">${body}</script>`)?.[1], body);
+  assert.equal(findDataBlock(`<script type="application/json" id="data">${body}</script>`)?.[2], body);
+  assert.equal(findDataBlock(`<script id="data" type="application/json">${body}</script>`)?.[2], body);
   assert.equal(findDataBlock(`<script id="other" type="application/json">${body}</script>`), null);
   assert.equal(findDataBlock(`<script id="data">${body}</script>`), null, 'a script with no JSON type is not the data block');
 });
