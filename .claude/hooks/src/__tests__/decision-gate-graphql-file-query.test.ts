@@ -1,0 +1,161 @@
+/**
+ * Card gh-graphql-file-query-gate (P2, Dave's tap 2026-11-30 19:00 CST). A `gh api graphql` call whose query text is read from a file or stdin carries no mutation
+ * name in the command, so no rule read it: it could mark a PR ready or change a PR with no tap (checkpoint-shapes.ts "Residual (accepted)"). decision-gate now denies
+ * that form (deny-only, no allow path, no tap can cover text nobody read) in a CCv3 folder and in a covered app folder. The BUILT hook is fed real payloads in
+ * throwaway git folders; the guard log and the decision store are temp files. Each group names the change that turns it red:
+ *   FG1  -F or -f query=@file, query=@- and --input are denied in CCv3 and in a covered app folder  -> the rule is dropped, or reads one flag spelling only
+ *   FG2  gh flags first, gh.exe, a quoted gh, extra gh api flags before graphql                      -> the shape needs `gh api graphql` glued together
+ *   FG3  a bash backslash line, a PowerShell backtick line, the PowerShell tool                      -> the text is read as one shell's single line only
+ *   FG4  an inline query, a REST call, --input on a REST path, text only searched by rg or grep, an uncovered folder, an unrelated command pass
+ *                                                                                                     -> the rule over-denies beyond its shape or its folders
+ *   FG5  the deny names the way out (an inline query) and the row reason is the rule name           -> a bare refusal, or a reason that names a CCv3 script in an app folder
+ * Every name here is made up.
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const DIST = join(resolve(HERE, '..', '..', '..', '..'), '.claude', 'hooks', 'dist', 'decision-gate.mjs');
+const CCV3_URL = 'https://github.com/Rev4nchist/Continuous-Claude-v3.git';
+const APP_URL = 'https://github.com/acme/app-fg.git';
+const OTHER_URL = 'https://github.com/acme/other-fg.git';
+
+let root = '';
+const dirs: Record<'cc' | 'app' | 'plain', string> = { cc: '', app: '', plain: '' };
+const git = (cwd: string, ...args: string[]): void => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+};
+function repo(name: string, url: string): string {
+  const d = join(root, name);
+  mkdirSync(d, { recursive: true });
+  git(d, 'init', '-q', '-b', 'feat');
+  git(d, 'config', 'user.email', 't@example.invalid');
+  git(d, 'config', 'user.name', 't');
+  git(d, 'remote', 'add', 'fork', url);
+  writeFileSync(join(d, 'review-router.config.json'), JSON.stringify({ decisions: { enforce: true, enforcePush: true } }));
+  git(d, 'add', '.');
+  git(d, 'commit', '-q', '-m', 'probe');
+  return d;
+}
+beforeAll(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'fgq-')));
+  dirs.cc = repo('cc', CCV3_URL);
+  dirs.app = repo('app-fg', APP_URL);
+  dirs.plain = repo('other-fg', OTHER_URL);
+  // Only app-fg is a registered, active project: that makes it a covered folder. other-fg is registered nowhere.
+  writeFileSync(join(root, 'project-registry.json'), JSON.stringify({ projects: [{ key: 'app-fg', path: dirs.app }] }));
+}, 120_000);
+afterAll(() => { if (root !== '') rmSync(root, { recursive: true, force: true }); });
+
+type Row = { hook: string; decision: string; reason: string; tool: string };
+/** The hook's stdout decision and the deny row it wrote. A hook that did not run is a test failure, never an allow. */
+function ask(command: string, where: keyof typeof dirs = 'cc', tool = 'Bash'): { denied: boolean; why: string; row?: Row } {
+  const cwd = dirs[where];
+  const log = join(root, `guard-${Math.random().toString(16).slice(2)}.jsonl`);
+  const env: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: join(root, 'decisions.json'), CCV3_GUARD_DECISIONS_LOG: log, LANE_REGISTRY_PATH: join(root, 'project-registry.json') };
+  delete env.VITEST;
+  const r = spawnSync('node', [DIST], { input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd, session_id: 's-fgq' }), encoding: 'utf8', windowsHide: true, env });
+  expect(r.error, 'the hook did not start').toBeUndefined();
+  expect(r.status, `exit code; stderr: ${r.stderr}`).toBe(0);
+  const out = JSON.parse(r.stdout) as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
+  const rows = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Row) : [];
+  return { denied: out.hookSpecificOutput?.permissionDecision === 'deny', why: out.hookSpecificOutput?.permissionDecisionReason ?? '', row: rows.find((x) => x.hook === 'decision-gate' && x.decision === 'deny') };
+}
+
+const FILE_FED: [string, string][] = [
+  ['-F query=@file', 'gh api graphql -F query=@q.graphql'],
+  ['-f query=@file', 'gh api graphql -f query=@q.graphql'],
+  ['--field query=@file', 'gh api graphql --field query=@q.graphql'],
+  ['--raw-field query=@file', 'gh api graphql --raw-field query=@q.graphql'],
+  ['-F query=@- (stdin)', 'cat q.graphql | gh api graphql -F query=@-'],
+  ['--input file', 'gh api graphql --input body.json'],
+  ['--input - (stdin)', 'cat body.json | gh api graphql --input -'],
+  ['--input=file', 'gh api graphql --input=body.json'],
+  ['a variable beside the file query', 'gh api graphql -F query=@q.graphql -F id=PR_node1'],
+];
+
+describe('FG1 a file-fed or stdin-fed GraphQL query is denied in CCv3 and in a covered app folder', () => {
+  it.each(FILE_FED)('CCv3: %s', (_n, cmd) => {
+    const a = ask(cmd, 'cc');
+    expect(a.denied, `must be denied: ${a.why}`).toBe(true);
+  });
+  it.each(FILE_FED)('app folder: %s', (_n, cmd) => {
+    const a = ask(cmd, 'app');
+    expect(a.denied, `must be denied: ${a.why}`).toBe(true);
+  });
+});
+
+describe('FG2 gh flags first, gh.exe, a quoted gh and flags before graphql', () => {
+  it.each([
+    ['flag-first -R', 'gh -R acme/app-fg api graphql -F query=@q.graphql'],
+    ['--repo= flag-first', 'gh --repo=acme/app-fg api graphql --input body.json'],
+    ['gh.exe', 'gh.exe api graphql -F query=@q.graphql'],
+    ['a quoted gh', '"gh" api graphql -F query=@q.graphql'],
+    ['flags before graphql', 'gh api --hostname github.com graphql -F query=@q.graphql'],
+    ['upper case', 'GH API GRAPHQL -F query=@q.graphql'],
+    ['chained after another command', 'echo ok && gh api graphql -F query=@q.graphql'],
+  ])('%s', (_n, cmd) => {
+    const a = ask(cmd, 'cc');
+    expect(a.denied, `must be denied: ${a.why}`).toBe(true);
+  });
+});
+
+describe('FG3 line continuations and the PowerShell tool', () => {
+  it('a bash backslash line joins the flag to the call', () => {
+    const a = ask('gh api graphql \\\n  -F query=@q.graphql', 'cc');
+    expect(a.denied, a.why).toBe(true);
+  });
+  it('a PowerShell backtick line joins the flag to the call', () => {
+    const a = ask('gh api graphql `\n  -F query=@q.graphql', 'cc', 'PowerShell');
+    expect(a.denied, a.why).toBe(true);
+  });
+  it('the PowerShell tool, one line', () => {
+    const a = ask('gh api graphql -F query=@q.graphql', 'app', 'PowerShell');
+    expect(a.denied, a.why).toBe(true);
+  });
+  it('a backslash line in the PowerShell tool and a backtick line in the Bash tool both deny (each shell may join)', () => {
+    expect(ask('gh api graphql \\\n  --input body.json', 'cc', 'PowerShell').denied).toBe(true);
+    expect(ask('gh api graphql `\n  --input body.json', 'cc', 'Bash').denied).toBe(true);
+  });
+});
+
+describe('FG4 what the rule leaves alone', () => {
+  it.each([
+    ['an inline read query', "gh api graphql -f query='{ viewer { login } }'"],
+    ['an inline query with a variable', "gh api graphql -f query='query($n:Int!){ repository(owner:\"a\",name:\"b\"){ pullRequest(number:$n){ title } } }' -F n=5"],
+    ['a REST call', 'gh api repos/acme/app-fg/pulls/5'],
+    ['--input on a REST path', 'gh api repos/acme/app-fg/issues --input body.json'],
+    ['rg for the text', 'rg "query=@q.graphql" docs'],
+    ['grep for the text', "grep -rn 'gh api graphql -F query=@' ."],
+    ['an unrelated command', 'git status'],
+    ['gh pr view', 'gh pr view 5 --json title'],
+  ])('%s passes', (_n, cmd) => {
+    const a = ask(cmd, 'cc');
+    expect(a.denied, `must pass: ${a.why}`).toBe(false);
+  });
+  it('a folder that is neither CCv3 nor a covered app folder passes', () => {
+    const a = ask('gh api graphql -F query=@q.graphql', 'plain');
+    expect(a.denied, `must pass: ${a.why}`).toBe(false);
+  });
+});
+
+describe('FG5 the deny names the way out and writes a rule-name row', () => {
+  it('CCv3: the text says to put the query inline, the row reason is a rule name', () => {
+    const a = ask('gh api graphql -F query=@q.graphql', 'cc');
+    expect(a.denied).toBe(true);
+    expect(a.why).toContain('BLOCKED (decision-gate)');
+    expect(a.why).toMatch(/inline/i);
+    expect(a.row?.reason, 'a deny row').toMatch(/^[a-z0-9-]+$/);
+  });
+  it('app folder: the text names no CCv3 script', () => {
+    const a = ask('gh api graphql -F query=@q.graphql', 'app');
+    expect(a.denied).toBe(true);
+    expect(a.why).toMatch(/inline/i);
+    expect(a.why).not.toMatch(/land-pr|pre-pr|ship-ask|\.claude\//i);
+  });
+});
