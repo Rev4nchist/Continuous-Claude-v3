@@ -59,6 +59,8 @@ export default defineConfig({
     'waiting-list.spec.ts',
     // card aos-home-poll-cache: the facts cache of the home (the collector run and the clock are injected)
     'facts-cache.spec.ts',
+    // card agentic-os-day-readers: the lands, sessions and Stuck readers, compared with the real Today page
+    'day-readers.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
