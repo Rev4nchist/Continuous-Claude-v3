@@ -98,6 +98,23 @@ describe('lane-context: a slow client.end() after the watermark write', { timeou
     expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD)));
   });
 
+  // Card lane-context-end-clock. The hook writes no watermark once process.uptime() is over 3 s (UPTIME_LIMIT_S, rule C10). In a vitest
+  // worker the uptime includes the module imports, so a loaded machine pushes it over 3 s (flake: 3 of 3 under load, 12-02). A process
+  // age of 10 s stands for that load, without any real wait.
+  it('1b. a loaded worker (process age 10 s) still returns the output without waiting for end()', async () => {
+    const age = vi.spyOn(process, 'uptime').mockReturnValue(10);
+    try {
+      expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD)));
+    } finally { age.mockRestore(); }
+  });
+  it('2b. a loaded worker (process age 10 s) and a slow connect still return the output without waiting for end()', async () => {
+    const age = vi.spyOn(process, 'uptime').mockReturnValue(10);
+    try {
+      fake.connectDelayMs = 1200;
+      expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD)));
+    } finally { age.mockRestore(); }
+  });
+
   // The deadline is an input of the code under test (runPromptSubmit), so a time limit stays here. 4000 ms (was 600) lets a loaded
   // machine finish the work before it; a run that waits for end() still reaches the deadline and reads status timeout.
   it('prompt-submit keeps the output: status ok, not timeout, when the deadline falls after the watermark write', async () => {
