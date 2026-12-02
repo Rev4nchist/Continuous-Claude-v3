@@ -213,6 +213,16 @@ test('HG7: decision-gate and decision-gate-cap-override run in the serial pass, 
   }
 });
 
+// Card trace-boot-spawn-serial. trace-boot-spawn.test.ts takes 79 s alone, and its beforeAll passed the 180000 ms hook timeout in a pre-pr beside other runs
+// (log .claude/cache/e2e/2026-12-01-pre-pr-16513da-174124.log). A test timeout flag does not reach a hook timeout, so the file runs alone in the serial pass.
+test('HG8: trace-boot-spawn runs in the serial pass, not in the main pass', () => {
+  const n = 'trace-boot-spawn';
+  assert.ok((PrePr.HOOKS_SERIAL_FILES ?? []).map(String).includes(`${n}.test.ts`), `${n}.test.ts is not in HOOKS_SERIAL_FILES`);
+  assert.ok(existsSync(path.join(HOOKS_TESTS_DIR, `${n}.test.ts`)), `${n}.test.ts is not in .claude/hooks/src/__tests__`);
+  assert.ok(gateById('hooks-vitest').args.includes(`**/${n}.test.ts`), `the main pass does not exclude ${n}`);
+  assert.ok(gateById('hooks-vitest-git').args.includes(`src/__tests__/${n}.test`), `the second pass does not run ${n}`);
+});
+
 test('HG6: CI still runs one plain vitest run (no exclude, no second pass): the card changes pre-pr only', () => {
   const yml = readFileSync(path.join(ROOT, '.github/workflows/ccv3-checks.yml'), 'utf8');
   const line = yml.split('\n').find((l) => l.includes('vitest run'));
