@@ -1367,3 +1367,159 @@ test('EC11: readEngine never throws: a bad head, an unreadable file and a missin
   const got = readEngine({ head, branch: 're/x' }, { stateRoot });
   assert.deepEqual(got.map((r) => r.runId), ['good']);
 });
+
+// ---------- re-gate-summary-sample: the blind CodeRabbit sample and the sample tag ----------
+// Failure list (each line names the source change that breaks it):
+//   the draw reads the head or the time, so a push redraws the sample          -> BS1
+//   the draw is biased or off by more than 3 points                            -> BS2
+//   a missing, blank or in-repo salt still samples                             -> BS3, BS7
+//   a bad rate (NaN, below 0, above 1, a string) samples                       -> BS4
+//   two salts give one sample                                                  -> BS5
+//   a non-integer PR number samples                                            -> BS6
+//   the salt value appears in a result or in the facts                         -> BS8
+//   rate 0 changes any old result                                              -> BS9
+//   a drawn CRITICAL PR does not get CodeRabbit, or a drawn HIGH PR does       -> BS10, BS11
+//   an interim-rule CRITICAL review carries no sample tag                      -> BS12
+//   confirmRecord drops the tag, or adds the field to an untagged row          -> BS13
+//   the real fact gatherer reads the salt when the rate is 0                   -> BS14
+const SALT = 'unit-test-salt-not-a-real-one';
+const SALT2 = 'unit-test-salt-two-not-real';
+const ids = (n) => Array.from({ length: n }, (_, i) => 1000 + i);
+
+test('BS1 stable draw: the same PR, salt and rate give the same answer every time, and the draw takes no head or time (breaks if blindSampleOf reads anything but pr, salt and rate)', async () => {
+  const { blindSampleOf } = await load();
+  const first = ids(200).map((pr) => blindSampleOf({ pr, salt: SALT, rate: 0.3 }).drawn);
+  for (let i = 0; i < 5; i += 1) assert.deepEqual(ids(200).map((pr) => blindSampleOf({ pr, salt: SALT, rate: 0.3, head: HEAD.slice(i), now: `t${i}` }).drawn), first);
+  assert.ok(first.includes(true) && first.includes(false), 'the 200 draws are not all one value');
+});
+
+test('BS2 rate: over 1000 synthetic PR numbers the share drawn is within 3 points of the rate (breaks if the HMAC bytes are read with a bias or a wrong divisor)', async () => {
+  const { blindSampleOf } = await load();
+  for (const rate of [0.05, 0.2, 0.5, 0.9]) {
+    const share = ids(1000).filter((pr) => blindSampleOf({ pr, salt: SALT, rate }).drawn).length / 1000;
+    assert.ok(Math.abs(share - rate) <= 0.03, `rate ${rate} gave ${share}`);
+  }
+});
+
+test('BS3 a missing or blank salt turns sampling off, even at rate 1 (breaks if an empty salt still draws)', async () => {
+  const { blindSampleOf } = await load();
+  for (const salt of [null, undefined, '', '   ', '\n', 42, {}]) {
+    const r = blindSampleOf({ pr: 1234, salt, rate: 1 });
+    assert.equal(r.drawn, false, String(salt));
+    assert.equal(r.reason, 'no-salt');
+  }
+});
+
+test('BS4 a bad rate never samples; rate 1 always does (breaks if the rate is not checked as a number from 0 to 1)', async () => {
+  const { blindSampleOf } = await load();
+  for (const rate of [0, -0.1, 1.01, Number.NaN, '0.5', null, undefined, Infinity]) assert.equal(blindSampleOf({ pr: 55, salt: SALT, rate }).drawn, false, String(rate));
+  for (const pr of ids(50)) assert.equal(blindSampleOf({ pr, salt: SALT, rate: 1 }).drawn, true);
+});
+
+test('BS5 a different salt gives a different sample (breaks if the salt is not mixed into the HMAC)', async () => {
+  const { blindSampleOf } = await load();
+  const differ = ids(1000).filter((pr) => blindSampleOf({ pr, salt: SALT, rate: 0.5 }).drawn !== blindSampleOf({ pr, salt: SALT2, rate: 0.5 }).drawn).length;
+  assert.ok(differ >= 300, `only ${differ} of 1000 differ`);
+});
+
+test('BS6 a PR number that is not a positive whole number is never drawn (breaks if "12abc" or 0 or 1.5 reaches the HMAC)', async () => {
+  const { blindSampleOf } = await load();
+  for (const pr of [0, -3, 1.5, '12abc', null, undefined, Number.NaN]) assert.equal(blindSampleOf({ pr, salt: SALT, rate: 1 }).drawn, false, String(pr));
+});
+
+test('BS7 readBlindSalt: reads the file and trims it; a missing file, an empty file or a path inside the repo gives null (breaks if a salt kept in the repo tree is accepted)', async () => {
+  const { readBlindSalt } = await load();
+  const dir = makeTempDir('blind-salt-');
+  const ok = path.join(dir, 'salt.txt');
+  writeFileSync(ok, `  ${SALT}\n`);
+  assert.equal(readBlindSalt({ file: ok }), SALT);
+  assert.equal(readBlindSalt({ file: path.join(dir, 'missing.txt') }), null);
+  const empty = path.join(dir, 'empty.txt');
+  writeFileSync(empty, '\n');
+  assert.equal(readBlindSalt({ file: empty }), null);
+  const inRepo = path.join(ROOT, 'scripts', 'github', '.blind-salt-test-never-written');
+  assert.equal(readBlindSalt({ file: inRepo }), null, 'a path under the repo is refused without a read');
+});
+
+test('BS8 the draw result holds no salt: its JSON never contains the salt text (breaks if the reason or a debug field echoes the salt)', async () => {
+  const { blindSampleOf } = await load();
+  for (const rate of [0, 0.5, 1]) assert.ok(!JSON.stringify(blindSampleOf({ pr: 77, salt: SALT, rate })).includes(SALT));
+});
+
+const CRIT_ONLY = [file(CRIT_R3, 20)];
+
+test('BS9 rate 0 or no sample fact leaves every old result byte-identical (breaks if the sample code changes a result when nothing is drawn)', async () => {
+  const old = await live(CRIT_ONLY);
+  for (const over of [{}, { blind_sample: { drawn: false, reason: 'rate' } }, { blind_sample: null }]) {
+    assert.equal(JSON.stringify(await live(CRIT_ONLY, over)), JSON.stringify(old));
+  }
+  const high = await live([file(HIGH_FILE, 20)]);
+  assert.equal(JSON.stringify(await live([file(HIGH_FILE, 20)], { blind_sample: { drawn: false, reason: 'rate' } })), JSON.stringify(high));
+});
+
+test('BS10 a drawn CRITICAL PR with no old cause gets CodeRabbit in its band, tagged blind (breaks if the draw does not reach bandRule)', async () => {
+  const r = await live(CRIT_ONLY, { blind_sample: { drawn: true, reason: 'drawn' } });
+  assert.equal(r.recommended, 'coderabbit', whyText(r));
+  assert.match(whyText(r), /blind sample/i);
+  const floor = LIVE.matrix.bot_budget.CRITICAL;
+  assert.ok(r.budget[0] >= floor[0] && r.budget[1] >= floor[1], `budget ${r.budget} is below the CRITICAL bot budget ${floor}`);
+  assert.equal(r.sample.kind, 'blind');
+});
+
+test('BS11 a drawn HIGH PR is not sampled: a HIGH sample is not planned (breaks if the draw applies below CRITICAL)', async () => {
+  const r = await live([file(HIGH_FILE, 20)], { blind_sample: { drawn: true, reason: 'drawn' } });
+  assert.equal(r.recommended, 'none', whyText(r));
+  assert.equal(r.sample ?? null, null);
+});
+
+test('BS12 an interim-rule CRITICAL review is tagged as a sample row; the same CRITICAL PR with no CodeRabbit is not (breaks if the interim review carries no tag)', async () => {
+  const none = await live(CRIT_ONLY);
+  assert.equal(none.recommended, 'none');
+  assert.equal(none.sample ?? null, null, 'no CodeRabbit review, no sample row');
+  const eng = await live(CRIT_ONLY, { engine: [erec({ overallCorrectness: 'incorrect' })] });
+  assert.equal(eng.recommended, 'coderabbit', whyText(eng));
+  assert.equal(eng.sample.kind, 'interim-critical');
+  const label = await live(CRIT_ONLY, { labels: ['risk:high'] });
+  assert.equal(label.recommended, 'coderabbit', whyText(label));
+  assert.equal(label.sample.kind, 'interim-critical');
+  const high = await live([file(HIGH_FILE, 20)], { engine: [erec({ verify: [UNC] })] });
+  assert.equal(high.recommended, 'coderabbit');
+  assert.equal(high.sample ?? null, null, 'a HIGH review is not a sample row');
+});
+
+test('BS13 confirmRecord keeps the tag on a tagged row and adds no field to an untagged one (breaks if the nine-field record changes shape when nothing is sampled)', async () => {
+  const { confirmRecord } = await load();
+  const f = facts(CRIT_ONLY, { engine: [erec({ overallCorrectness: 'incorrect' })] });
+  const tagged = await live(CRIT_ONLY, { engine: [erec({ overallCorrectness: 'incorrect' })] });
+  const rec1 = confirmRecord({ result: tagged, facts: f, pathway: 'coderabbit', by: 'dave' });
+  assert.equal(rec1.sample, 'interim-critical');
+  const plain = await live([file('apps/x/src/a.ts', 10)]);
+  const rec2 = confirmRecord({ result: plain, facts: facts([file('apps/x/src/a.ts', 10)]), pathway: 'none', by: 'dave' });
+  assert.ok(!('sample' in rec2), 'an untagged record keeps its nine fields');
+  assert.equal(Object.keys(rec2).length, 9);
+});
+
+test('BS15 a both pick keeps the sample tag: with Greptile available a CRITICAL r3 change with an engine trigger recommends both, and the result and the record carry the tag (breaks if the tag is kept for coderabbit only)', async () => {
+  const { recommend, confirmRecord } = await load();
+  const pol = { ...LIVE, deep_enabled: true, greptile: { ...LIVE.greptile, credits_used_manual: 10 } };
+  const f = facts(CRIT_ONLY, { engine: [erec({ overallCorrectness: 'incorrect' })] });
+  const r = recommend(f, pol);
+  assert.equal(r.recommended, 'both', whyText(r));
+  assert.equal(r.sample?.kind, 'interim-critical');
+  assert.equal(confirmRecord({ result: r, facts: f, pathway: 'both', by: 'dave' }).sample, 'interim-critical');
+  assert.ok(!('sample' in confirmRecord({ result: r, facts: f, pathway: 'none', by: 'dave' })), 'a none pick made no sample');
+});
+
+test('BS14 sampleFactOf reads no salt when the rate is 0, and gives no key then (breaks if the salt file is read on every checkpoint)', async () => {
+  const { sampleFactOf } = await load();
+  let reads = 0;
+  const readSalt = () => { reads += 1; return SALT; };
+  assert.equal(sampleFactOf({ pr: 900, policy: { coderabbit: { blind_sample_rate: 0 } }, readSalt }), null);
+  assert.equal(sampleFactOf({ pr: 900, policy: { coderabbit: {} }, readSalt }), null);
+  assert.equal(reads, 0);
+  const on = sampleFactOf({ pr: 900, policy: { coderabbit: { blind_sample_rate: 1 } }, readSalt });
+  assert.equal(on.drawn, true);
+  assert.equal(reads, 1);
+  assert.ok(!JSON.stringify(on).includes(SALT));
+  assert.equal(sampleFactOf({ pr: 900, policy: { coderabbit: { blind_sample_rate: 1 } }, readSalt: () => null }).drawn, false);
+});
