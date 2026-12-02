@@ -14,6 +14,7 @@ import { clearPagesDir, clearStateDir, writePagesFile } from './state-fixture';
  *     (a phone-only fault: the desktop project passes this row before and after the fix)
  *   3 the four stat tiles are big on a phone: each tile is over 90 px tall or the block is over 180 px, and the first screen goes to numbers
  *     (a phone-only fault; the extra lines of a tile stay in the page for desktop and for the text reads)
+ *   4 The day says "not checked: the source could not be read" once per reader (three times) when its input is missing; it must say it ONCE
  *   5 the health strip shows the AGE of a reader that failed or is degraded ("stale, 57 min"); it must show the REASON ("missing") and no age
  */
 
@@ -80,4 +81,14 @@ test('5 a reader that did not answer shows its reason, not an age', async ({ pag
   await expect(reader).toContainText('missing');
   await expect(reader).not.toContainText(/d+ min/);
   await expect(reader).toHaveAttribute('data-status', /error|degraded/);
+});
+
+test('4 The day says "could not be read" once when no input was read, and every reader still says "not checked"', async ({ page }) => {
+  clearPagesDir(); // no facts file: the three readers are unchecked
+  await page.goto('/');
+  const day = page.getByTestId('day-readers');
+  await expect(day).toBeVisible();
+  const text = (await day.innerText()).replace(/s+/g, ' ');
+  expect((text.match(/could not be read/g) ?? []).length, text).toBe(1);
+  for (const id of ['day-lands', 'day-sessions']) await expect(page.getByTestId(id)).toContainText('not checked');
 });
