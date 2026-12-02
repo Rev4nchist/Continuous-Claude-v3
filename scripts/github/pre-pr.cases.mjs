@@ -5396,11 +5396,9 @@ test('PFL8: the built --preflight fails fast with no lock file, no runs.jsonl ro
 test('PFL9: the built --preflight runs to a PASS: exit 0, PREFLIGHT PASS, no lock file, no gate-log row, no stamp, no CLI review', () => {
   const repo = makeRepo();
   const exclude = path.join(repo.dir, '.git', 'info', 'exclude');
-  const stub = path.join(repo.dir, 'scripts', 'rules', 'context-budget-guard.mjs');
-  mkdirSync(path.dirname(stub), { recursive: true });
-  writeFileSync(stub, 'console.log("context-budget stub: ok");\n'); // the one cheap gate a docs change selects; the temp repo has not the real script
-  writeFileSync(path.join(repo.dir, 'review-router.config.json'), JSON.stringify({ ...CONFIG, pre_pr: { summary_mode: 'fail' } }));
-  writeFileSync(exclude, 'scripts/rules/\nreview-router.config.json\n');
+  // The temp repo is not the CCv3 repo, so the built CLI runs it in app mode (card pre-pr-app-mode): its gates are the ones its own config names.
+  writeFileSync(path.join(repo.dir, 'review-router.config.json'), JSON.stringify({ ...CONFIG, pre_pr: { summary_mode: 'fail', app_gates: [{ id: 'app-test', cmd: 'node', args: ['--test'] }] } }));
+  writeFileSync(exclude, 'review-router.config.json\n');
   const summaryFile = path.join(repo.dir, '.claude', 'cache', 'pre-pr', 'summary.md');
   mkdirSync(path.dirname(summaryFile), { recursive: true });
   writeFileSync(summaryFile, [
