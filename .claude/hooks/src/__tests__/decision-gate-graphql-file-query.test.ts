@@ -117,13 +117,22 @@ describe('FG2b the PowerShell call operator and a gh path (CLI run 1 finding 3)'
     ['& path\\gh.exe (unquoted)', '& C:\\tools\\gh.exe api graphql --input body.json'],
     ['"path\\gh.exe" with no operator', '"C:\\tools\\gh.exe" api graphql -F query=@q.graphql'],
     ['a bash path /usr/bin/gh', '/usr/bin/gh api graphql --input body.json'],
+    ['& $ghExe (a variable holds the program)', '& $ghExe api graphql --input q.json'],
+    ['gh.cmd', 'gh.cmd api graphql -F query=@q.graphql'],
+    ['an alias word (g)', 'g api graphql -F query=@q.graphql'],
+    ['a bash variable holds the program', '$GH api graphql --input q.json'],
   ])('%s is denied', (_n, cmd) => {
     expect(ask(cmd, 'cc', 'PowerShell').denied, 'PowerShell tool').toBe(true);
     expect(ask(cmd, 'cc', 'Bash').denied, 'Bash tool').toBe(true);
     expect(ask(cmd, 'app', 'PowerShell').denied, 'app folder').toBe(true);
   });
-  it('a path that only ends in gh.exe-like text still passes when it is not a gh call', () => {
-    expect(ask('& "C:\\tools\\ghx.exe" api graphql --input body.json', 'cc', 'PowerShell').denied).toBe(false);
+  it('a read command that only names the form still passes (the excuse is kept)', () => {
+    expect(ask('rg "api graphql --input body.json" docs', 'cc').denied).toBe(false);
+    expect(ask('cat notes.txt | grep "api graphql -F query=@q"', 'cc').denied).toBe(false);
+  });
+  it('an api call with no graphql word, or a graphql word with no file flag, still passes', () => {
+    expect(ask('curl https://x.invalid/api --input body.json', 'cc').denied).toBe(false);
+    expect(ask("g api graphql -f query='{ viewer { login } }'", 'cc').denied).toBe(false);
   });
 });
 
