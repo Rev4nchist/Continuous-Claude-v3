@@ -27,7 +27,9 @@ import {
   type DetailUnavailable,
   type SessionDetail,
 } from '@/server/queries/session-detail';
+import { buildHealthStrip, type HealthStrip } from '@/lib/health-strip';
 import { readReaders, type ReadersSnapshot } from '@/server/queries/readers';
+import { readAutoStart } from '@/server/sources/auto-start';
 import { getActiveSessions, type ActiveSessions } from '@/server/queries/sessions';
 import {
   foldSpendView,
@@ -148,6 +150,8 @@ export type MissionControlSnapshot = {
   cards: SessionCard[];
   tiles: StatTiles;
   sources: DataSource[];
+  /** The health strip (card agentic-os-app-health): app process, auto-start word, each reader's last refresh and stale mark. */
+  health: HealthStrip;
   /** The asked session (`?session=<id>`), or null. Non-null only when it passes the availability rules. */
   detail: SessionDetail | null;
   /** Set when a valid-format id was asked for and `detail` is null. */
@@ -383,6 +387,12 @@ export async function getMissionControlSnapshot(
     cards: sessions.cards,
     tiles,
     sources,
+    health: buildHealthStrip({
+      readers: readers.sources,
+      autoStart: await readAutoStart(nowMs),
+      appUpSinceMs: nowMs - process.uptime() * 1000,
+      nowMs,
+    }),
     detail: detailResult?.ok ? detailResult.value.detail : null,
     // A detail read that throws shows as "unknown id", so the panel never waits on it forever.
     detailUnavailable: !detailResult
