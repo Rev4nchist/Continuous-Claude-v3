@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { asofText, applyFacts, renderFinish, MARKER } from './finish-line-render.mjs';
+import { asofText, applyFacts, renderFinish, findDataBlock, MARKER } from './finish-line-render.mjs';
 import { finishFacts } from './collect-facts.mjs';
 import { loadFinishInputs } from './build-pages.mjs';
 
@@ -112,4 +112,22 @@ test('a template with no data marker or two markers is an error, and so is a cri
   writeInputs(dir);
   fs.writeFileSync(path.join(dir, 'criteria.json'), '{not json');
   assert.match(loadFinishInputs([], root).err, /not valid JSON/);
+}));
+
+test('(b) findDataBlock finds the data script with type and id in either order, and nothing else', () => {
+  const body = '{"a":1}';
+  assert.equal(findDataBlock(`<script type="application/json" id="data">${body}</script>`)?.[2], body);
+  assert.equal(findDataBlock(`<script id="data" type="application/json">${body}</script>`)?.[2], body);
+  assert.equal(findDataBlock(`<script id="other" type="application/json">${body}</script>`), null);
+  assert.equal(findDataBlock(`<script id="data">${body}</script>`), null, 'a script with no JSON type is not the data block');
+});
+
+test('(b) loadFinishInputs takes a template with id before type and refuses a marker outside the data element, naming the template', () => withDir((root) => {
+  const dir = path.join(root, '.claudedocs', 'finish-line');
+  writeInputs(dir, `<script id="data" type="application/json">${MARKER}</script>`);
+  assert.equal(loadFinishInputs([], root).err, undefined);
+  writeInputs(dir, `<p>${MARKER}</p><script type="application/json" id="data">{}</script>`);
+  const r = loadFinishInputs([], root);
+  assert.match(r.err, /data element/);
+  assert.ok(r.err.includes(path.join(dir, 'template.html')), 'names the template file');
 }));

@@ -143,3 +143,22 @@ test('(c) collect marks an old export stale in its source row and adds an export
     assert.ok(r.facts.stuck.some((s) => s.kind === 'export-stale'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('(a) collect adds a projects source row: ok with a good projects.json, not ok when it is missing or malformed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'puf-proj-'));
+  try {
+    const lane = path.join(dir, 'lane-dash');
+    fs.mkdirSync(lane);
+    fs.writeFileSync(path.join(lane, 'lanes-all.json'), JSON.stringify({ exportedAt: '2026-12-01T19:00:00Z', rows: [] }));
+    const run = () => collect(['--no-gh', '--day', '2026-11-30', '--now', '2026-12-01T20:00:00Z', '--lane-dash', lane, '--state', path.join(dir, 'state')]);
+    const row = (r) => r.facts.sources.find((s) => s.name === 'projects');
+    assert.equal(row(run()).ok, false, 'missing file');
+    assert.equal(run().facts.finish, undefined, 'no finish facts without projects');
+    fs.writeFileSync(path.join(lane, 'projects.json'), '{not json');
+    assert.equal(row(run()).ok, false, 'malformed file');
+    fs.writeFileSync(path.join(lane, 'projects.json'), JSON.stringify({ exportedAt: '2026-12-01T19:00:00Z', rows: [] }));
+    const good = run();
+    assert.equal(row(good).ok, true, 'good file');
+    assert.ok(good.facts.finish, 'finish facts present');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
