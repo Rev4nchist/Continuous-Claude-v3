@@ -97,7 +97,9 @@ export function readySpec({ repo, pr, head, title }) {
   const go = opt('Mark ready for review', 'Lets the decision gate allow the ready command for this PR in this repo, one time. The head is kept as the audit record; the gate does not read the PR head. No pre-pr, CI or review check runs in this step.');
   return { header: 'App ready', question: [first, state].join('\n'), options: [go, notNow()] };
 }
-export const readyNext = ({ repo, pr }) => `gh pr ready ${pr} -R ${repo} (run it from a session started in the app folder: the mod lock of a CCv3-rooted session denies every ready)`;
+export const readyNext = ({ repo, pr }) => `gh pr ready ${pr} -R ${repo}`;
+/** Where the ready runs (its own line, never part of the next: command). The mod lock of a session rooted in the CCv3 checkout denies every ready. */
+export const readyWhere = () => 'a session started in the app folder (a CCv3-rooted session\'s mod lock denies every ready)';
 
 // ---------- git: one runner per folder, the shape of the gate's Deps git ----------
 
@@ -241,7 +243,7 @@ function planReady(git, o, id, view) {
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refuse(`PR #${o.pr} has no readable head sha.`);
   if (String(f.state).toUpperCase() !== 'OPEN') throw new Refuse(`PR #${o.pr} is ${plain(String(f.state).toLowerCase(), 20)}, not open.`);
   if (f.isDraft !== true) throw new Refuse(`PR #${o.pr} is not a draft. Only a draft PR is marked ready.`);
-  return { spec: readySpec({ repo, pr: o.pr, head, title: f.title }), key: decisionKey({ repo, pr: o.pr }), head, tree: null, next: readyNext({ repo, pr: o.pr }) };
+  return { spec: readySpec({ repo, pr: o.pr, head, title: f.title }), key: decisionKey({ repo, pr: o.pr }), head, tree: null, next: readyNext({ repo, pr: o.pr }), where: readyWhere() };
 }
 
 /**
@@ -360,6 +362,7 @@ function main() {
     if (!w.ok) { console.error(`app-ask: the offer was not written (${w.reason}). Do not ask.`); process.exit(1); }
     console.log(o.json ? JSON.stringify(plan.spec) : textOf(plan.spec));
     if (plan.next) (o.json ? console.error : console.log)(`next: ${plan.next}`);
+    if (plan.where) (o.json ? console.error : console.log)(`where: ${plan.where}`);
   } catch (err) {
     if (err instanceof Refuse) { console.error(`app-ask: no question: ${err.message}`); process.exit(1); }
     console.error(`app-ask: could not build the question (${plain(String(err.message).split('\n')[0], 160)})`);
