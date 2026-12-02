@@ -120,17 +120,17 @@ const vitestMjs = () => {
 // HG5 skips, with one printed reason, only when vitest does not resolve. When it resolves, HG5 runs and still fails on a wrong list.
 const HG5_SKIP = vitestMjs() ? false : 'vitest does not resolve from .claude/hooks (no node_modules and no shared store link): run node scripts/worktree/shared-deps.mjs --check';
 
-test('HG1: the main hooks-vitest pass excludes the twelve serial files and keeps its retry, time limit and reporters', () => {
+test('HG1: the main hooks-vitest pass excludes the fourteen serial files and keeps its retry, time limit and reporters', () => {
   const g = gateById('hooks-vitest');
   const names = serialNames();
-  assert.equal(names.length, 12, `HOOKS_SERIAL_FILES lists ${names.length} files`);
+  assert.equal(names.length, 14, `HOOKS_SERIAL_FILES lists ${names.length} files`);
   assert.deepEqual(excludedNames(g.args), names, `exclude flags in: ${g.args.join(' ')}`);
   for (const a of ['--retry=2', '--testTimeout=30000', '--includeTaskLocation']) assert.ok(g.args.includes(a), `${a} is gone: ${g.args.join(' ')}`);
   assert.ok(g.args.includes('--reporter=./test-support/flake-ledger-reporter.mjs'), 'the flake ledger reporter is gone');
   assert.ok(!g.args.includes('--no-file-parallelism'), 'the main pass stays parallel');
 });
 
-test('HG2: a second pass hooks-vitest-git runs the twelve files one after another with the same retry, time limit and reporters', () => {
+test('HG2: a second pass hooks-vitest-git runs the fourteen files one after another with the same retry, time limit and reporters', () => {
   const main = gateById('hooks-vitest');
   const g = gateById('hooks-vitest-git');
   assert.ok(g, 'no gate hooks-vitest-git');
@@ -160,7 +160,7 @@ test('HG4: the two passes together run every hooks test file exactly once', () =
   assert.deepEqual([...main, ...git].sort(), all);
 });
 
-test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the twelve files, the second pass runs only them', { skip: HG5_SKIP }, () => {
+test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the fourteen files, the second pass runs only them', { skip: HG5_SKIP }, () => {
   const hooks = path.join(ROOT, '.claude/hooks');
   const list = (args) => {
     const r = spawnSync('node', [vitestMjs(), 'list', '--filesOnly', ...args.filter((a) => a === '--exclude' || !a.startsWith('--') || a.endsWith('.test.ts'))], { cwd: hooks, encoding: 'utf8', timeout: 120_000 });
@@ -194,6 +194,23 @@ test('HG5s: HG5 skips with one printed reason when vitest does not resolve (no n
     assert.match(r.stdout, /# skipped 1/);
     assert.match(r.stdout, /# fail 0/);
   } finally { rmSync(bare, { recursive: true, force: true }); }
+});
+
+// Card prepr-dg-serial-load. On 2026-11-30 (load window, run 2, .claudedocs/e2e-daemon-client-ping-load/02-window-summary.txt) decision-gate.test.ts line 1187 had 5 retry
+// rows in 7 days (spawnSync git ETIMEDOUT), and rows in decision-gate.test.ts line 1220 and decision-gate-cap-override.test.ts line 285 timed out too. The flake ledger fails a
+// whole pre-pr on the second retry row in 7 days, so these two files belong in the serial pass beside the other decision-gate files.
+test('HG7: decision-gate and decision-gate-cap-override run in the serial pass, not in the main pass', () => {
+  const names = (PrePr.HOOKS_SERIAL_FILES ?? []).map(String);
+  for (const n of ['decision-gate.test.ts', 'decision-gate-cap-override.test.ts']) {
+    assert.ok(names.includes(n), `${n} is not in HOOKS_SERIAL_FILES`);
+    assert.ok(existsSync(path.join(HOOKS_TESTS_DIR, n)), `${n} is not in .claude/hooks/src/__tests__`);
+  }
+  const main = gateById('hooks-vitest').args.filter((a) => a.startsWith('**/'));
+  const second = gateById('hooks-vitest-git').args;
+  for (const n of ['decision-gate', 'decision-gate-cap-override']) {
+    assert.ok(main.includes(`**/${n}.test.ts`), `the main pass does not exclude ${n}`);
+    assert.ok(second.includes(`src/__tests__/${n}.test`), `the second pass does not run ${n}`);
+  }
 });
 
 test('HG6: CI still runs one plain vitest run (no exclude, no second pass): the card changes pre-pr only', () => {
