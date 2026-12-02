@@ -165,11 +165,12 @@ export function isReadyShape(raw: string): boolean {
 // ---------- GraphQL query from a file ----------
 
 /**
- * A gh call, then api, then the word graphql, in one part: flags and their values may stand between (gh -R x api graphql, gh api --hostname h graphql).
- * The word is gh or gh.exe, bare or at the end of a path, with or without a closing quote (& "C:\Program Files\GitHub CLI\gh.exe" api graphql): the match is on the raw
- * text, with no lexer, so any text before it (a call operator, a path, an open quote) is ignored (CLI run 1 finding 3, V7.6).
+ * The word api, then the word graphql, in one part: flags and their values may stand between (gh -R x api graphql, gh api --hostname h graphql).
+ * The program word is NOT read: gh, gh.exe, gh.cmd, a path, a variable (& $ghExe api graphql) or an alias (g api graphql) all match, because a hand reader keeps
+ * losing the program name (CLI run 1 finding 3 and the seat's read, V7.6). The match is on the raw text, with no lexer. FILE_QUERY_FLAG must hold too, which
+ * keeps a false deny on prose rare. A part that starts with a read command and runs nothing inside itself is still excused (fileFedLine).
  */
-const GH_API_GRAPHQL = /\bgh(?:\.exe)?["']?[ \t]+(?:[^\s|;&]+[ \t]+)*?api[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
+const GH_API_GRAPHQL = /\bapi[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
 /** A query fed from a file or stdin: -F or -f or --field or --raw-field query=@x (the value may touch the flag), or --input in any spelling. */
 const FILE_QUERY_FLAG = /(?:^|[ \t])(?:-[Ff]|--field|--raw-field)(?:=|[ \t]*)query=@|(?:^|[ \t])--input(?:=|[ \t]|$)/i;
 /** A part that runs another command inside itself: its read command is no longer only a read. */

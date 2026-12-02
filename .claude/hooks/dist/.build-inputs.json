@@ -99,7 +99,7 @@
     "shared/atomic-write.ts": "ea9163e2793b5ee58c263259fc6322afcc5491c7069c6c891908a2e9b56e84fc",
     "shared/breakpoint.ts": "888377601b99f4155765e116da64f8368cfe85b7d21fd5bcd5a22654617eee17",
     "shared/bus-focus.ts": "581dc4b7968c1ff805cfbe468dac42366b2c8acda4c7138c8c806f0db4f86509",
-    "shared/checkpoint-shapes.ts": "7fb8a92e073316171ab7231f37fedf5d3968dd099c4cdc1ef5fd3cf746a379af",
+    "shared/checkpoint-shapes.ts": "a2f7aeca10fcf2722a4794fcfc84908ec19534e6a2ddfc2255d7310cb2d5cf11",
     "shared/claim-release.ts": "5efb586eef5c1583275b63cdac6550e71a471055840fc0aad1af9c9f46c1821e",
     "shared/claim-target.ts": "a77dc08a1695fca36d68d1e783b0dba41d71122f45772c76f6ff7ed58719bf03",
     "shared/claim-warned.ts": "c2117474d3e6aa57c92a93503ffc063fbbf7e6d4a2f81dc3aa8eb07bbecafcf9",

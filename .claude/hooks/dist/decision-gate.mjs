@@ -734,7 +734,7 @@ function readyCallsAcrossShells(raw) {
 function isReadyShape(raw) {
   return readyCalls(raw).open > 0;
 }
-var GH_API_GRAPHQL = /\bgh(?:\.exe)?["']?[ \t]+(?:[^\s|;&]+[ \t]+)*?api[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
+var GH_API_GRAPHQL = /\bapi[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
 var FILE_QUERY_FLAG = /(?:^|[ \t])(?:-[Ff]|--field|--raw-field)(?:=|[ \t]*)query=@|(?:^|[ \t])--input(?:=|[ \t]|$)/i;
 var RUNS_INSIDE = /\$\(|`|<\(/;
 function fileFedGraphql(raw) {
