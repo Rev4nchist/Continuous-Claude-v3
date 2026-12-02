@@ -42,6 +42,11 @@ const NOTES = {
   asks: { 'old-card': 'Park it for one more week.' },
 };
 
+/** Card pages-today-notes-file: the notes count only when their `day` is the day of the facts (rows 12 to 15). */
+const TODAY = '2026-12-02';
+const FACTS_TODAY = { ...FACTS, day: { date: TODAY, why: 'today' } };
+const NOTES_TODAY = { ...NOTES, day: TODAY };
+
 const DECISIONS = [
   { id: 'review-0', area: 'review', q: 'Scope of the finish line.', r: 'Keep CodeRabbit at CRITICAL.', decided: true },
   { id: 'review-1', area: 'review', q: 'Add READY-from-engine?', r: 'Yes, flip card P2.' },
@@ -65,14 +70,14 @@ test('2 a missing facts file is "not checked", never an empty list', () => {
 });
 
 test('3 facts without a lane export leave the other groups alone', () => {
-  const list = buildWaitingList({ facts: { asof: FACTS.asof }, notes: NOTES, decisions: DECISIONS });
+  const list = buildWaitingList({ facts: { asof: FACTS.asof, day: FACTS_TODAY.day }, notes: NOTES_TODAY, decisions: DECISIONS });
   expect(list.groups.find((g) => g.id === 'lane-asks')?.checked).toBe(false);
   expect(list.groups.find((g) => g.id === 'open-taps')?.items).toHaveLength(1);
   expect(list.groups.find((g) => g.id === 'finish-decisions')?.items).toHaveLength(2);
 });
 
 test('4 open taps and recommendations come from the notes', () => {
-  const list = buildWaitingList({ facts: FACTS, notes: NOTES, decisions: null });
+  const list = buildWaitingList({ facts: FACTS_TODAY, notes: NOTES_TODAY, decisions: null });
   expect(list.groups.find((g) => g.id === 'open-taps')?.items[0]).toMatchObject({
     title: 'Land PR 871 after CI and the seat word.',
     recommended: 'Land it when the builder asks.',
@@ -89,20 +94,22 @@ test('5 a decision that was made is not listed', () => {
 });
 
 test('6 the total counts only what was checked', () => {
-  expect(buildWaitingList({ facts: FACTS, notes: NOTES, decisions: DECISIONS }).total).toBe(3 + 1 + 2);
-  expect(buildWaitingList({ facts: null, notes: NOTES, decisions: DECISIONS }).total).toBe(1 + 2);
+  expect(buildWaitingList({ facts: FACTS_TODAY, notes: NOTES_TODAY, decisions: DECISIONS }).total).toBe(3 + 1 + 2);
+  // no facts: the lane asks are not checked, and nothing proves the day of the notes, so the open taps are not checked either (ruling (b))
+  expect(buildWaitingList({ facts: null, notes: NOTES_TODAY, decisions: DECISIONS }).total).toBe(2);
   expect(buildWaitingList({ facts: null, notes: null, decisions: null }).total).toBe(0);
   expect(buildWaitingList({ facts: null, notes: null, decisions: null }).groups.every((g) => !g.checked)).toBe(true);
 });
 
 test('7 a malformed row is skipped and nothing throws', () => {
   const bad = {
+    day: FACTS_TODAY.day,
     board: { asks: { rows: [null, 5, { title: 'no id' }, ASK('good', 3), { id: 'no-age', title: 'x' }] } },
     sources: LANE_EXPORT_OK,
   };
   const list = buildWaitingList({
     facts: bad,
-    notes: { open_taps: ['ok', 7, '', null] },
+    notes: { day: TODAY, open_taps: ['ok', 7, '', null] },
     decisions: [{ id: 'd1' }, null, { id: 'd2', q: 'Real question?', r: 'Yes.' }],
   });
   expect(list.groups.find((g) => g.id === 'lane-asks')?.items.map((i) => i.id)).toEqual(['good', 'no-age']);
@@ -140,7 +147,8 @@ test('9 the lane asks are checked only when the lane-export source is ok', () =>
 });
 
 test('10 an open tap is read as { text, recommendation }, and a plain string still works', () => {
-  const taps = (open_taps: unknown) => buildWaitingList({ facts: null, notes: { open_taps }, decisions: null }).groups.find((g) => g.id === 'open-taps');
+  const taps = (open_taps: unknown) =>
+    buildWaitingList({ facts: { day: FACTS_TODAY.day }, notes: { day: TODAY, open_taps }, decisions: null }).groups.find((g) => g.id === 'open-taps');
   const mixed = taps([{ text: 'Object tap', recommendation: 'Do it.' }, { text: 'Object tap, no recommendation' }, 'String tap']);
   expect(mixed?.checked).toBe(true);
   expect(mixed?.items.map((i) => i.title)).toEqual(['Object tap', 'Object tap, no recommendation', 'String tap']);
@@ -152,25 +160,73 @@ test('10 an open tap is read as { text, recommendation }, and a plain string sti
   expect(odd?.items.map((i) => i.title)).toEqual(['Kept']);
   expect(odd?.items[0].recommended).toBeUndefined();
   // the total counts the object taps
-  expect(buildWaitingList({ facts: null, notes: { open_taps: [{ text: 'One' }, { text: 'Two' }] }, decisions: null }).total).toBe(2);
+  expect(buildWaitingList({ facts: { day: FACTS_TODAY.day }, notes: { day: TODAY, open_taps: [{ text: 'One' }, { text: 'Two' }] }, decisions: null }).total).toBe(2);
 });
 
 test('11 a lane id named like an Object member gets no inherited recommendation', () => {
   const ids = ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'valueOf'];
   const facts = {
+    day: FACTS_TODAY.day,
     board: { asks: { rows: ids.map((id) => ASK(id, 3)) } },
     sources: LANE_EXPORT_OK,
   };
   // no own recommendation for any of them: none may appear, and every value that does appear must be a string
-  const none = buildWaitingList({ facts, notes: { open_taps: [], asks: {} }, decisions: null }).groups[0];
+  const none = buildWaitingList({ facts, notes: { day: TODAY, open_taps: [], asks: {} }, decisions: null }).groups[0];
   expect(none.items.map((i) => i.id)).toEqual(ids);
   for (const item of none.items) expect(item.recommended, `${item.id} got an inherited value`).toBeUndefined();
   // an own recommendation under such an id is honoured (JSON.parse makes __proto__ an own key)
-  const notes = JSON.parse('{"asks": {"constructor": "Own rec for constructor.", "__proto__": "Own rec for proto."}}');
+  const notes = JSON.parse(`{"day": "${TODAY}", "asks": {"constructor": "Own rec for constructor.", "__proto__": "Own rec for proto."}}`);
   const own = buildWaitingList({ facts, notes, decisions: null }).groups[0];
   expect(own.items.find((i) => i.id === 'constructor')?.recommended).toBe('Own rec for constructor.');
   expect(own.items.find((i) => i.id === '__proto__')?.recommended).toBe('Own rec for proto.');
   expect(own.items.find((i) => i.id === 'toString')?.recommended).toBeUndefined();
   // every recommended value in the output is a string
   for (const item of own.items) if (item.recommended !== undefined) expect(typeof item.recommended).toBe('string');
+});
+
+/*
+ * Card pages-today-notes-file, ruling (b): save-notes stamps the notes with `day` (facts.day.date of the /pages-update run).
+ * The home reads the notes as current only when that day equals the day of the facts it shows, so old taps never read as today's.
+ * Ways it can fail:
+ *   12 notes of the same day are not shown (the rule rejects too much)
+ *   13 notes of another day still show their taps, or still put their recommendations on today's lane asks
+ *   14 notes with no day, or a day that is not a date, still show
+ *   15 notes are read as current while the facts are missing or have no day: nothing proves the day
+ */
+const DAY_FACTS = FACTS_TODAY;
+const dayNotes = (day: unknown) => ({ ...NOTES, day });
+const tapsOf = (facts: unknown, notes: unknown) => buildWaitingList({ facts, notes, decisions: null });
+
+test('12 notes of the same day show their taps and their recommendations', () => {
+  const list = tapsOf(DAY_FACTS, dayNotes('2026-12-02'));
+  expect(list.groups.find((g) => g.id === 'open-taps')).toMatchObject({ checked: true });
+  expect(list.groups.find((g) => g.id === 'open-taps')?.items).toHaveLength(1);
+  expect(list.groups.find((g) => g.id === 'lane-asks')?.items[0].recommended).toBe('Park it for one more week.');
+});
+
+test('13 notes of another day read as not checked, and add no recommendation to a lane ask', () => {
+  for (const old of ['2026-12-01', '2026-11-30', '2026-12-03']) {
+    const list = tapsOf(DAY_FACTS, dayNotes(old));
+    const taps = list.groups.find((g) => g.id === 'open-taps');
+    expect(taps?.checked, `notes of ${old}`).toBe(false);
+    expect(taps?.items).toEqual([]);
+    const lane = list.groups.find((g) => g.id === 'lane-asks');
+    expect(lane?.checked).toBe(true);
+    expect(lane?.items.every((i) => i.recommended === undefined), `notes of ${old} put a recommendation on a lane ask`).toBe(true);
+  }
+});
+
+test('14 notes with no day, or a day that is not a date, read as not checked', () => {
+  for (const day of [undefined, null, '', 'today', 20261202, '2026-12-02T00:00:00Z', ['2026-12-02']]) {
+    const taps = tapsOf(DAY_FACTS, dayNotes(day)).groups.find((g) => g.id === 'open-taps');
+    expect(taps?.checked, `day ${JSON.stringify(day)}`).toBe(false);
+    expect(taps?.items).toEqual([]);
+  }
+});
+
+test('15 notes are not read as current while the facts are missing or carry no day', () => {
+  for (const facts of [null, { ...FACTS }, { ...FACTS, day: {} }, { ...FACTS, day: { date: 'x' } }, 'text']) {
+    const taps = tapsOf(facts, dayNotes('2026-12-02')).groups.find((g) => g.id === 'open-taps');
+    expect(taps?.checked, JSON.stringify(facts)?.slice(0, 40)).toBe(false);
+  }
 });

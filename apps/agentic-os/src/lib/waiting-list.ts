@@ -3,7 +3,7 @@
  *
  * Three inputs, all plain JSON that other tools write, so each one may be missing or wrong:
  *   facts      output of scripts/pages/collect-facts.mjs. The lane asks are facts.board.asks.rows, already oldest first.
- *   notes      today-notes.json that the seat types: `open_taps` ({ text, recommendation } objects, as scripts/pages/today-render.mjs:71 reads them, or plain strings) and `asks` ({ laneId: recommendation }).
+ *   notes      today-notes.json that the seat types, saved by scripts/pages/save-notes.mjs with a `day` (read only when it is the day of the facts): `open_taps` ({ text, recommendation } objects, as scripts/pages/today-render.mjs:71 reads them, or plain strings) and `asks` ({ laneId: recommendation }).
  *   decisions  the `decisions` array of the kept Finish Line criteria.json: { id, area, q, r, decided? }.
  *
  * A source that is missing gives a group with `checked: false` and no items. It never reads as "none waiting": a list that
@@ -101,7 +101,21 @@ function finishDecisions(decisions: unknown): WaitingGroup {
   return group;
 }
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The notes when they are of the day of the facts, else null (card pages-today-notes-file). scripts/pages/save-notes.mjs stamps `day` from
+ * facts.day.date. Notes with no day, another day, or facts that give no day to compare read as "not checked": yesterday's open taps must
+ * never read as today's, and nothing proves the day while the facts are missing.
+ */
+function notesOfFactsDay(facts: unknown, notes: unknown): unknown {
+  if (!isRecord(notes) || !isRecord(facts) || !isRecord(facts.day)) return null;
+  const factsDay = facts.day.date;
+  return typeof factsDay === 'string' && DAY.test(factsDay) && notes.day === factsDay ? notes : null;
+}
+
 export function buildWaitingList(input: WaitingInputs): WaitingList {
-  const groups = [laneAsks(input.facts, recommendations(input.notes)), openTaps(input.notes), finishDecisions(input.decisions)];
+  const notes = notesOfFactsDay(input.facts, input.notes);
+  const groups = [laneAsks(input.facts, recommendations(notes)), openTaps(notes), finishDecisions(input.decisions)];
   return { groups, total: groups.reduce((n, g) => (g.checked ? n + g.items.length : n), 0) };
 }
