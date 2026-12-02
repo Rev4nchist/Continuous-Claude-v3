@@ -32,6 +32,11 @@ $sha = '0123456789abcdef0123456789abcdef01234567'
 $gitq = @('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL')
 $ccv3 = 'Rev4nchist/Continuous-Claude-v3'
 $app = 'Rev4nchist/Factory-Scratch-Check'
+# No case may reach a network transport. GIT_SSH_COMMAND names a stub that leaves a flag and fails, so a fetch that reaches ssh is seen (N1).
+# GIT_ALLOW_PROTOCOL is not set: it would make git refuse ssh before the stub runs, and N1 could never fail.
+$sshFlag = Join-Path $work 'ssh-was-called.flag'
+$sshStub = Join-Path $work 'ssh-stub.cmd'
+Set-Content -LiteralPath $sshStub -Encoding ascii -Value @('@echo off', "echo called> `"$sshFlag`"", 'exit /b 255')
 
 function New-Case([string]$name, [string]$RemoteUrl, [string]$PrRepo) {
   $dir = Join-Path $work $name; $stub = Join-Path $dir 'stub'; $repo = Join-Path $dir 'repo'; $bare = Join-Path $dir 'fork.git'
@@ -42,7 +47,7 @@ function New-Case([string]$name, [string]$RemoteUrl, [string]$PrRepo) {
   git -C $repo @gitq commit -q -m init 2>&1 | Out-Null
   git init -q --bare -b main $bare 2>&1 | Out-Null
   git -C $repo remote add fork $RemoteUrl
-  if ($RemoteUrl -match '^https://github\.com/') { git -C $repo config "url.$($bare -replace '\\', '/').insteadOf" $RemoteUrl }
+  if ($RemoteUrl -match '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)') { git -C $repo config "url.$($bare -replace '\\', '/').insteadOf" $RemoteUrl }
   git -C $repo push -q $bare main 2>&1 | Out-Null
   $pull = (@{ merged = $true; head = @{ ref = 'feat/x'; sha = $sha } } | ConvertTo-Json -Compress)
   Set-Content -LiteralPath (Join-Path $stub 'pull.json') -Value $pull
@@ -62,6 +67,7 @@ function Invoke-Land($case, [string[]]$landArgs) {
   $env:CLAUDE_CODE_GIT_BASH_PATH = Join-Path $case.Stub 'bash.cmd'
   $found = (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
   if ($found -ne (Join-Path $case.Stub 'gh.cmd')) { throw "harness: gh resolves to '$found', not the stub; stopping before any real gh call" }
+  $env:GIT_SSH_COMMAND = "`"$sshStub`""; $env:GIT_TERMINAL_PROMPT = '0'
   $out = & pwsh -NoProfile -File $script -Pr 7 @landArgs 2>&1
   $script:lastText = ($out | Out-String)
   [pscustomobject]@{ Code = $LASTEXITCODE; Text = $script:lastText }
@@ -108,10 +114,13 @@ try {
   $c = New-Case 's2' "https://github.com/$ccv3.git" $ccv3
   $r = Invoke-Land $c @('-RepoPath', $c.Repo)
   Check 'S2 CCv3 land: the sync step ran' ((Test-Path $c.SyncFlag) -and $r.Text -match 'sync ~/.claude through a temp worktree' -and $r.Text -notmatch 'sync skipped')
+
+  # N1: no case above reached a network transport (follow-up (a) of PR 898: the ssh url forms G4b and G4c used to reach a real fetch).
+  Check 'N1 no network: the ssh stub was never called by any case' (-not (Test-Path $sshFlag))
 }
 finally {
   $env:PATH = $oldPath
-  foreach ($v in 'CCV3_LAND_LOCK', 'CCV3_LAND_LOCK_LOG', 'CCV3_SYNC_CURSOR', 'CLAUDE_CODE_GIT_BASH_PATH') { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
+  foreach ($v in 'CCV3_LAND_LOCK', 'CCV3_LAND_LOCK_LOG', 'CCV3_SYNC_CURSOR', 'CLAUDE_CODE_GIT_BASH_PATH', 'GIT_SSH_COMMAND', 'GIT_TERMINAL_PROMPT') { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host ''

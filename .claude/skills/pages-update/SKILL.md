@@ -13,7 +13,7 @@ It runs one collector and one build, then publishes. Design: the pages-hone summ
 
 - default: Today, then the Lane Progress data.
 - `week`: the default pages, plus the Finish Line page. The page is built from `facts.json` and the hand-kept `.claudedocs/finish-line/criteria.json` and `template.html` of the primary checkout (areas, checks, route, decisions). Both stay out of the repo: it is public and the criteria are research notes. A missing file stops the run with one line. The facts set the as-of line, each goal's board status and end lanes, and each needed card's band, new tag and done flag. The model never edits the page by hand: a change to the checks goes into that `criteria.json`.
-- `check`: collect, build and scan only. It publishes nothing and records no CSV hash.
+- `check`: collect, build and scan only. It publishes nothing and records no CSV hash. It does save the notes file on this machine (step 4a): that is a local file, not a publish.
 
 Typing the command with a mode is Dave's yes for the pages that mode names. No new artifact page is made.
 
@@ -35,13 +35,14 @@ Typing the command with a mode is Dave's yes for the pages that mode names. No n
 
 1. Preflight: take the clock, count the publishes, read each live page that will publish, note its as-of time.
 2. Collect: `node scripts/pages/collect-facts.mjs --out <run folder>/facts.json`. Print one line per source: ok, stale or not checked. Stop when the clock, git or the lane export failed.
-3. Notes: read `facts.json`. Write `today-notes.json` (one headline, one GOAL sentence per session, one recommendation per open ask, the stuck cause). The build rejects an `HH:MM` in a notes field. Skip when facts did not change.
+3. Notes: read `facts.json`. Write `today-notes.json` (one headline, one GOAL sentence per session, one recommendation per open ask, the open taps as `open_taps`: a list of `{ "text": ..., "recommendation": ... }` objects, an empty list when none, and the stuck cause). The build rejects an `HH:MM` in a notes field. Skip when facts did not change.
 4. Build: `node scripts/pages/build-pages.mjs --facts <facts.json> --notes <today-notes.json> --pages today --out <run folder>/today`. One shared scrub runs first. Then `node scripts/coordination/scan-listed.mjs` on every built file (gate 0, strict 0). One hit stops the run. A number that equals a listed id prints "held back".
    Finish Line (`week` only): `node scripts/pages/build-pages.mjs --facts <facts.json> --pages finish --out <run folder>/finish`. The goals named in "finish line goals not checked" keep their hand-kept status: report them.
    Lane Progress data: `node scripts/pages/progress/build-v2-data.mjs --out <run folder>/progress`. Its cells use all three matchers. A first-screen number that went blank prints `FIRST SCREEN HELD BACK`: report it.
+4a. Save the notes, in every mode, after the scan passed (skip it when step 3 was skipped): `node scripts/pages/save-notes.mjs --notes <today-notes.json> --facts <facts.json>`. It writes the file the Agentic OS home reads (`~/.claude/state/pages/today-notes.json`), stamped with the day of the facts, after the build's own checks (no typed time, listed ids masked, `open_taps` objects). One line on exit 1: stop and report it; the old file stays. Never write that file by hand.
 5. Check: parse and compile each page. Take a 390 px shot only when a template hash changed. Read the first screen.
 6. Publish, in this order: Today, Finish Line (`week` only: `finish-line.html` to the pinned Finish Line id, no `capabilities`), Lane Progress data. List the changes with `node scripts/pages/csv-changes.mjs --dir <run folder>/progress/data`. Upload only the CHANGED CSVs, then one batch dataset update. After the uploads are accepted run the same command with `--record <ids>`. Check mode never records.
-7. Report in at most 8 lines: per page CHANGED or UNCHANGED, the as-of time from the clock, the publishes used, source problems, what waits on Dave.
+7. Report in at most 8 lines: per page CHANGED or UNCHANGED, the as-of time from the clock, the publishes used, the notes file saved (its day) or not, source problems, what waits on Dave.
 
 ## Proof
 

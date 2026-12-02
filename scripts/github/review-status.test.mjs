@@ -4808,3 +4808,11 @@ test('AM3: the CCv3 repo never takes the app rule, even when main lists it', () 
     assert.equal(RS.appReviewersFromMain('Rev4nchist/Continuous-Claude-v3', f.wt), 'greptile');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test('AM4: the committed review-router.config.json records none for the scratch repo and nothing else (Dave tap 2026-12-02; breaks if the entry is dropped or widened)', () => {
+  const cfg = JSON.parse(readFileSync(new URL('../../review-router.config.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(cfg.appRepos), ['rev4nchist/factory-scratch-check'], 'only the scratch repo is listed');
+  assert.equal(RS.appReviewersOf(cfg, 'Rev4nchist/Factory-Scratch-Check'), 'none');
+  assert.equal(RS.appReviewersOf(cfg, 'Rev4nchist/Continuous-Claude-v3'), 'greptile', 'the CCv3 repo keeps Greptile');
+  assert.equal(RS.appReviewersOf(cfg, 'someone/else'), 'greptile', 'an unlisted repo keeps Greptile');
+});

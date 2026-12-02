@@ -118,7 +118,7 @@ export function holdBack(file, root) {
 }
 
 /** The primary checkout holds the git-ignored id list files; a worktree has none. */
-function primaryRoot() {
+export function primaryRoot() {
   const r = spawnSync('git', ['-C', REPO, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
   return r.status === 0 ? path.resolve(r.stdout.trim(), '..') : REPO;
 }
