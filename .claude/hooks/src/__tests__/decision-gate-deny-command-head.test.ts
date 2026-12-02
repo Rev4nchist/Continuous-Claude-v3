@@ -153,6 +153,15 @@ describe('DL6 the deny and its reason are unchanged; an allow writes no row; a s
     expect(a.denied).toBe(true);
     expect(a.text).not.toContain('A'.repeat(12));
   });
+  it('a letter run with one digit is masked before the digit becomes N (CR major, run 1)', () => {
+    makeProbe(true);
+    // 31 letters and a single digit: guard-log's opaque-run mask needs a digit, so a digit step that runs first would hide the token from it.
+    // The token comes first so the 80-character cut keeps all of it.
+    const a = ask(`gh pr merge 4242 --body ${'Z'.repeat(31)}7 --repo ${REPO}`);
+    expect(a.denied).toBe(true);
+    expect(denyRow(a.rows)?.command, 'a head is still logged').toContain('gh pr merge N');
+    expect(a.text).not.toContain('Z'.repeat(12));
+  });
 });
 
 describe('DL7 the too-big deny row holds a head too', () => {
