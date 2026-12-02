@@ -233,7 +233,7 @@ import { answerKeyHitsOf } from './shared/answer-paths-door.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
 import { CALL_START, GLOBAL_OPT, PATH_PREFIX, VAL, gitCallRe, isGitToken, isSafeToken, safeCallRe } from './shared/git-call.js';
-import { logGuardDecision, logGuardError } from './shared/guard-log.js';
+import { logGuardDecision, logGuardError, maskSecrets } from './shared/guard-log.js';
 import { blankInertQuotes, docAppendReadable, isDocAppend, isTextOnlyCommand } from './shared/inert-quotes.js';
 import { maskQuoted, quotedSpans } from './shared/mask-quotes.js';
 import { routerFlag } from './shared/router-config.js';
@@ -4271,15 +4271,35 @@ export function tooBigReason(input: HookInput): string | null {
     return null;
   }
 }
+/**
+ * The command head of a deny row of the guard log (card decision-gate-deny-command-log): without it a false refusal cannot be told from a real stop.
+ * The raw command text is scanned for a listed id FIRST (countIdsIn, the matcher of the push gate; both readings of a NUL as at the content scan). A hit, an id list
+ * that cannot be read, or a caller with no id source gives undefined: the row then holds NO command (fail closed). Then every hex run of 7 to 40 characters is
+ * masked by maskSecrets, then written <sha> and every digit run N, so a PR number, a sha or an id never reaches the log. guard-log masks tokens and cuts the rest to its own 80 characters
+ * (the card text said 100; one shared cut keeps every guard the same). Never throws. Pure of any write.
+ */
+export function denyCommandHead(input: HookInput, deps?: Deps): string | undefined {
+  try {
+    if (!deps?.holdoutIds) return undefined;
+    const cmd = readShellCommand(input);
+    if (cmd.kind !== 'command' || cmd.text === '') return undefined;
+    const ids = deps.holdoutIds(input.cwd || process.cwd());
+    if (countIdsIn(`${cmd.text}\n${cmd.text.replace(/\0/g, '')}`, ids) > 0) return undefined;
+    // maskSecrets first: its opaque-run mask needs a digit, so a digit written N before it would hide a token from it (CR run 1).
+    return maskSecrets(cmd.text).replace(/\b[0-9a-f]{7,40}\b/gi, '<sha>').replace(/\d+/g, 'N');
+  } catch {
+    return undefined;
+  }
+}
 /** The deny of tooBigReason for the raw stdin text of the hook, or null. main() calls it before withParsed. Never throws. */
-export function tooBigOut(raw: string): string | null {
+export function tooBigOut(raw: string, deps?: Deps): string | null {
   try {
     const parsed: unknown = JSON.parse(raw.trim() || '{}');
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const input = parsed as HookInput;
     const why = tooBigReason(input);
     if (why === null) return null;
-    try { logGuardDecision(HOOK, input, 'deny', 'too-big'); } catch { /* the log never blocks */ }
+    try { logGuardDecision(HOOK, input, 'deny', 'too-big', { command: denyCommandHead(input, deps) }); } catch { /* the log never blocks */ }
     return denyOut(why);
   } catch {
     return null;
@@ -4300,7 +4320,7 @@ export function handle(raw: string, deps: Deps): string {
   } catch {
     return unreadableInput();
   }
-  const big = tooBigOut(raw);
+  const big = tooBigOut(raw, deps);
   if (big !== null) return big;
   const found: Deny[] = [];
   try {
@@ -4312,7 +4332,7 @@ export function handle(raw: string, deps: Deps): string {
       logGuardDecision(HOOK, input, 'warn', d.warn.split(':')[0]);
       shown = warnOut(d.warn.slice(d.warn.indexOf(':') + 2), d.scope, tail);
     } else if (d.action === 'deny') {
-      logGuardDecision(HOOK, input, 'deny', d.pattern);
+      logGuardDecision(HOOK, input, 'deny', d.pattern, { command: denyCommandHead(input, deps) });
       shown = denyOut(d.reason + tail);
     } else if (d.notice) {
       shown = out({ additionalContext: corruptLine(d.notice) });
@@ -4348,7 +4368,7 @@ function unjudgeable(input: HookInput, deps: Deps, thrown: unknown, found: Deny[
   const prior = found.find((d) => { try { return hardAppDeny(d) || enforcingScope(d.scope, deps, cwd, d.homeFlags); } catch { return d.hard === true; } })
     ?? catchIntentDeny(input);
   if (prior) {
-    try { logGuardDecision(HOOK, input, 'deny', prior.pattern); } catch { /* the log never blocks */ }
+    try { logGuardDecision(HOOK, input, 'deny', prior.pattern, { command: denyCommandHead(input, deps) }); } catch { /* the log never blocks */ }
     return denyOut(prior.reason);
   }
   const scopes = gatedScopesSafe(input, appPush);
@@ -4367,7 +4387,7 @@ function unjudgeable(input: HookInput, deps: Deps, thrown: unknown, found: Deny[
   // registry root (CCv3 included) keeps the old result. A missing cwd, a CCv3 root, or a folder the path test cannot place denies.
   const holdsPush = !app && scopes.has('push') && (gone || !pushFoldersUnregistered(input, deps));
   const live = holdsPush || (app && hardAppCall(input)) || [...scopes].some((s) => enforcingScope(s, deps, cwd, app));
-  if (gone) logGuardDecision(HOOK, input, live ? 'deny' : 'warn', 'cwd-missing');
+  if (gone) logGuardDecision(HOOK, input, live ? 'deny' : 'warn', 'cwd-missing', live ? { command: denyCommandHead(input, deps) } : {});
   // Seat 2026-11-14 (read of 2276351b): a push denied only because its check threw says so, so a session does not read it as a policy block.
   if (holdsPush && !(app && hardAppCall(input)) && ![...scopes].some((s) => enforcingScope(s, deps, cwd, app))) {
     const again = gone ? 'Run the push again from a folder that exists.' : 'Run the push again. If it fails again, ask Dave.';
@@ -4716,7 +4736,8 @@ async function main(): Promise<void> {
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString('utf-8');
   // Card coord-gate-timeout-hole: a gated text too big to judge in time is refused from the raw text, before the parse (no walker, no git read).
-  const big = tooBigOut(raw);
+  // The deny row of the too-big refusal holds a command head too (card decision-gate-deny-command-log): the one git read runs only after the text is judged too big.
+  const big = tooBigOut(raw, realDeps({ start }));
   if (big !== null) { console.log(big); return; }
   // Card coord-gate-deadline PR 2: the work runs in a Worker (this same file), this thread holds the 8500 ms timer. The Worker is not awaited at the end.
   const text = await runGate({ raw, start, spawnWorker: (r, s) => new Worker(fileURLToPath(import.meta.url), { workerData: { raw: r, start: s } }) });
