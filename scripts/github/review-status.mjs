@@ -2001,15 +2001,25 @@ function readGreptileAuto(baseRef) {
 }
 
 /**
- * appReviewersOf for the live repo, read from review-router.config.json of the checkout this script runs from, never from the PR
- * (a PR must not lower its own bar). Any read problem is 'greptile'.
+ * appReviewersOf for `repoName`, read from main of the PRIMARY checkout: review-router.config.json as committed on refs/heads/main of the
+ * clone that owns `fromDir` (the git common dir, so a worktree and the primary give the same answer). Never the working tree and never a
+ * branch: a PR must not lower its own bar. A folder that is not a git clone, no main branch, no config on main or a config that does not
+ * parse is 'greptile'. The CCv3 repo never takes the app rule.
  */
-function readAppReviewers() {
-  if (PROOF_REPOS.has(repo.toLowerCase())) return 'greptile';
+export function appReviewersFromMain(repoName, fromDir) {
+  if (PROOF_REPOS.has(String(repoName ?? '').toLowerCase())) return 'greptile';
+  const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1024 * 1024 };
   try {
-    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'review-router.config.json');
-    return appReviewersOf(JSON.parse(readFileSync(file, 'utf8')), repo);
+    const common = execFileSync('git', ['-C', fromDir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], quiet).trim();
+    if (!common) return 'greptile';
+    const text = execFileSync('git', ['--git-dir', common, 'show', 'refs/heads/main:review-router.config.json'], quiet);
+    return appReviewersOf(JSON.parse(text), repoName);
   } catch { return 'greptile'; }
+}
+
+/** appReviewersFromMain for the live repo, from the clone that holds this script. */
+function readAppReviewers() {
+  return appReviewersFromMain(repo, path.dirname(fileURLToPath(import.meta.url)));
 }
 
 /** The lines of a JSONL file as parsed objects; a missing file gives []. A line that is not a JSON object is counted in `bad`. */
