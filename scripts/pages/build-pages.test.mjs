@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { typedTimes, scrubDeep, build, holdSpan, holdLine } from './build-pages.mjs';
 import { renderToday } from './today-render.mjs';
+import { saveNotes } from './save-notes.mjs';
 
 test('a clock time typed in a notes field is found with its path, and a plain number is not', () => {
   const hits = typedTimes({ headline: 'Lands by 14:30 today', sessions: { a: { goal: 'ship 3 cards' } }, not_today: ['wait until 9:05'] });
@@ -163,4 +164,129 @@ test('holdLine: hits in two cells and in plain text each hold back only their ow
   const r = holdLine(line, cols);
   assert.equal(r.line, '<td><code>held back</code></td><td>PR held back landed</td><td><code>held back</code></td>');
   assert.equal(r.n, 3);
+});
+
+/*
+ * save-notes (card pages-today-notes-file): /pages-update writes the notes only in its run folder; the Agentic OS home reads a fixed path.
+ * save-notes checks the notes, stamps the day from the facts, masks listed ids and writes the file atomically.
+ *
+ * Ways it can fail (one test each):
+ *   S1 a good notes file is not written, or loses a tap, a recommendation or another field
+ *   S2 a typed time is written (the build rejects it, so the home must too), or the old file is changed by the refusal
+ *   S3 an open tap that is a bare string is written: the home reads { text, recommendation } objects
+ *   S4 open_taps is missing or not a list and the file is written anyway
+ *   S5 a listed id reaches the file
+ *   S6 facts without a day are accepted: the file would carry no day, and the home could not tell old notes from new
+ *   S7 the model sets "day" itself and it reaches the file
+ *   S8 a missing or broken notes file writes something
+ *   S9 a temp file is left behind, or a missing folder is not made
+ */
+const SN_FACTS = { day: { date: '2026-12-02', why: 'today' }, asof: { iso: '2026-12-02T13:00:00Z', chicago: '2026-12-02 07:00', tz: 'America/Chicago' } };
+const SN_NOTES = {
+  headline: 'Two lands waiting on a tap',
+  open_taps: [{ text: 'Land PR 899 after CI.', recommendation: 'Land it when the builder asks.' }, { text: 'Pick the review for PR 900.' }],
+  asks: { 'some-card': 'Park it for a week.' },
+};
+function snDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgu-save-notes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+function snWrite(dir, notes, facts = SN_FACTS) {
+  fs.writeFileSync(path.join(dir, 'notes.json'), typeof notes === 'string' ? notes : JSON.stringify(notes));
+  fs.writeFileSync(path.join(dir, 'facts.json'), JSON.stringify(facts));
+  return { notes: path.join(dir, 'notes.json'), facts: path.join(dir, 'facts.json'), out: path.join(dir, 'state', 'today-notes.json'), ids: [] };
+}
+
+test('S1 save-notes writes the notes with every tap, recommendation and field, and the day from the facts', (t) => {
+  const dir = snDir(t);
+  const a = snWrite(dir, SN_NOTES);
+  const r = saveNotes(a);
+  assert.equal(r.code, 0);
+  const saved = JSON.parse(fs.readFileSync(a.out, 'utf8'));
+  assert.deepEqual(saved.open_taps, SN_NOTES.open_taps);
+  assert.deepEqual(saved.asks, SN_NOTES.asks);
+  assert.equal(saved.headline, SN_NOTES.headline);
+  assert.equal(saved.day, '2026-12-02');
+});
+
+test('S2 a typed time stops the save with the build message and leaves the old file byte for byte', (t) => {
+  const dir = snDir(t);
+  const a = snWrite(dir, { ...SN_NOTES, headline: 'done by 17:45' });
+  fs.mkdirSync(path.dirname(a.out), { recursive: true });
+  fs.writeFileSync(a.out, '{"old":true}');
+  const r = saveNotes(a);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /clock time is typed/);
+  assert.equal(fs.readFileSync(a.out, 'utf8'), '{"old":true}');
+});
+
+test('S3 an open tap that is a bare string stops the save', (t) => {
+  const dir = snDir(t);
+  const a = snWrite(dir, { ...SN_NOTES, open_taps: ['Land PR 899.'] });
+  const r = saveNotes(a);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /open_taps/);
+  assert.equal(fs.existsSync(a.out), false);
+});
+
+test('S4 open_taps missing, not a list, or a tap with no text stops the save', (t) => {
+  for (const bad of [{ headline: 'h' }, { open_taps: 'none' }, { open_taps: [{ recommendation: 'r' }] }, { open_taps: [{ text: '  ' }] }, { open_taps: [null] }]) {
+    const dir = snDir(t);
+    const a = snWrite(dir, bad);
+    assert.equal(saveNotes(a).code, 1, JSON.stringify(bad));
+    assert.equal(fs.existsSync(a.out), false);
+  }
+});
+
+test('S5 a listed id in a tap or a recommendation is masked in the file', (t) => {
+  const id = '0123456789abcdef0123456789abcdef01234567';
+  const dir = snDir(t);
+  const a = snWrite(dir, { open_taps: [{ text: `Land ${id} now.`, recommendation: `Wait for ${id}.` }], asks: {} });
+  const r = saveNotes({ ...a, ids: [id] });
+  assert.equal(r.code, 0);
+  const bytes = fs.readFileSync(a.out, 'utf8');
+  assert.ok(!bytes.includes(id));
+  assert.ok(bytes.includes('masked-id'));
+});
+
+test('S6 facts with no day, no file or bad JSON stop the save: the file must carry a day', (t) => {
+  for (const facts of [{}, { day: {} }, { day: { date: 'not a date' } }, { day: { date: '2026-12-02T00:00' } }]) {
+    const dir = snDir(t);
+    const a = snWrite(dir, SN_NOTES, facts);
+    const r = saveNotes(a);
+    assert.equal(r.code, 1, JSON.stringify(facts));
+    assert.match(r.err, /day/);
+    assert.equal(fs.existsSync(a.out), false);
+  }
+  const dir = snDir(t);
+  const a = snWrite(dir, SN_NOTES);
+  fs.rmSync(a.facts);
+  assert.equal(saveNotes(a).code, 1);
+});
+
+test('S7 a day typed in the notes is replaced by the day of the facts', (t) => {
+  const dir = snDir(t);
+  const a = snWrite(dir, { ...SN_NOTES, day: '2020-01-01' });
+  assert.equal(saveNotes(a).code, 0);
+  assert.equal(JSON.parse(fs.readFileSync(a.out, 'utf8')).day, '2026-12-02');
+});
+
+test('S8 a missing notes file or one that is not JSON writes nothing', (t) => {
+  const dir = snDir(t);
+  const a = snWrite(dir, '{not json');
+  assert.equal(saveNotes(a).code, 1);
+  fs.rmSync(a.notes);
+  assert.equal(saveNotes(a).code, 1);
+  assert.equal(fs.existsSync(a.out), false);
+});
+
+test('S9 the folder is made when missing and no temp file is left, after a save or a refusal', (t) => {
+  const dir = snDir(t);
+  const a = snWrite(dir, SN_NOTES);
+  assert.equal(saveNotes(a).code, 0);
+  assert.deepEqual(fs.readdirSync(path.dirname(a.out)), ['today-notes.json']);
+  fs.writeFileSync(a.notes, JSON.stringify({ ...SN_NOTES, headline: 'at 9:15' }));
+  assert.equal(saveNotes(a).code, 1);
+  assert.deepEqual(fs.readdirSync(path.dirname(a.out)), ['today-notes.json']);
 });

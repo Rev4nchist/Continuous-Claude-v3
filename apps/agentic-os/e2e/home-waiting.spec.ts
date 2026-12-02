@@ -143,3 +143,18 @@ test('7 items after the fifth fold into a closed disclosure', async ({ page }) =
   await more.locator('summary').click();
   await expect(lane.getByText('Ask number 7')).toBeVisible();
 });
+
+test('8 notes of another day read as not checked, and notes of the facts day show (card pages-today-notes-file)', async ({ page }) => {
+  const taps = page.locator('[data-testid="waiting-group"][data-group="open-taps"]');
+  writePagesFile('facts', { ...FACTS, day: { date: '2026-12-02', why: 'today' } });
+  writePagesFile('today-notes', { ...NOTES, day: '2026-11-30' });
+  await page.goto('/');
+  await expect(taps).toHaveAttribute('data-checked', 'false');
+  await expect(taps).toContainText('not checked');
+  await expect(taps.getByTestId('waiting-item')).toHaveCount(0);
+  // the same notes stamped with the day of the facts show their tap
+  writePagesFile('today-notes', { ...NOTES, day: '2026-12-02' });
+  await page.reload();
+  await expect(taps).toHaveAttribute('data-checked', 'true');
+  await expect(taps.getByTestId('waiting-item')).toHaveCount(1);
+});

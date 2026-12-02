@@ -174,3 +174,50 @@ test('11 a lane id named like an Object member gets no inherited recommendation'
   // every recommended value in the output is a string
   for (const item of own.items) if (item.recommended !== undefined) expect(typeof item.recommended).toBe('string');
 });
+
+/*
+ * Card pages-today-notes-file, ruling (b): save-notes stamps the notes with `day` (facts.day.date of the /pages-update run).
+ * The home reads the notes as current only when that day equals the day of the facts it shows, so old taps never read as today's.
+ * Ways it can fail:
+ *   12 notes of the same day are not shown (the rule rejects too much)
+ *   13 notes of another day still show their taps, or still put their recommendations on today's lane asks
+ *   14 notes with no day, or a day that is not a date, still show
+ *   15 notes are read as current while the facts are missing or have no day: nothing proves the day
+ */
+const DAY_FACTS = { ...FACTS, day: { date: '2026-12-02', why: 'today' } };
+const dayNotes = (day: unknown) => ({ ...NOTES, day });
+const tapsOf = (facts: unknown, notes: unknown) => buildWaitingList({ facts, notes, decisions: null });
+
+test('12 notes of the same day show their taps and their recommendations', () => {
+  const list = tapsOf(DAY_FACTS, dayNotes('2026-12-02'));
+  expect(list.groups.find((g) => g.id === 'open-taps')).toMatchObject({ checked: true });
+  expect(list.groups.find((g) => g.id === 'open-taps')?.items).toHaveLength(1);
+  expect(list.groups.find((g) => g.id === 'lane-asks')?.items[0].recommended).toBe('Park it for one more week.');
+});
+
+test('13 notes of another day read as not checked, and add no recommendation to a lane ask', () => {
+  for (const old of ['2026-12-01', '2026-11-30', '2026-12-03']) {
+    const list = tapsOf(DAY_FACTS, dayNotes(old));
+    const taps = list.groups.find((g) => g.id === 'open-taps');
+    expect(taps?.checked, `notes of ${old}`).toBe(false);
+    expect(taps?.items).toEqual([]);
+    const lane = list.groups.find((g) => g.id === 'lane-asks');
+    expect(lane?.checked).toBe(true);
+    expect(lane?.items.every((i) => i.recommended === undefined), `notes of ${old} put a recommendation on a lane ask`).toBe(true);
+  }
+});
+
+test('14 notes with no day, or a day that is not a date, read as not checked', () => {
+  for (const day of [undefined, null, '', 'today', 20261202, '2026-12-02T00:00:00Z', ['2026-12-02']]) {
+    const taps = tapsOf(DAY_FACTS, dayNotes(day)).groups.find((g) => g.id === 'open-taps');
+    expect(taps?.checked, `day ${JSON.stringify(day)}`).toBe(false);
+    expect(taps?.items).toEqual([]);
+  }
+});
+
+test('15 notes are not read as current while the facts are missing or carry no day', () => {
+  for (const facts of [null, { ...FACTS }, { ...FACTS, day: {} }, { ...FACTS, day: { date: 'x' } }, 'text']) {
+    const taps = tapsOf(facts, dayNotes('2026-12-02')).groups.find((g) => g.id === 'open-taps');
+    expect(taps?.checked, JSON.stringify(facts)?.slice(0, 40)).toBe(false);
+  }
+});
