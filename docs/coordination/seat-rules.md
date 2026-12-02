@@ -35,7 +35,7 @@ The check fails when a code step has no row, when a row is missing, changed or u
 | review | code | pr_checkpoint | scripts/github/lib/decisions.mjs STEPS |
 | land | code | ship-ask land | scripts/github/ship-ask.mjs STORE_STEP; scripts/github/lib/decisions.mjs STEPS |
 | paid-round | code | ship-ask paid-round | scripts/github/ship-ask.mjs STORE_STEP; scripts/github/lib/decisions.mjs STEPS |
-| cli-skip | code | ship-ask cli-skip or ship-ask cap-override | scripts/github/ship-ask.mjs STORE_STEP; scripts/github/lib/decisions.mjs STEPS |
+| cli-skip | code | ship-ask cli-skip or ship-ask cap-override or ship-ask cli-run2 | scripts/github/ship-ask.mjs STORE_STEP; scripts/github/lib/decisions.mjs STEPS |
 | ready | code | app-ask ready | scripts/github/lib/decisions.mjs STEPS |
 | new-card | word | A new card: card and band in one question to Dave | .claude/rules-ondemand/seat-role.md, section Must not |
 | band | word | Set or change a band | .claude/rules-ondemand/seat-role.md, section Must not |
