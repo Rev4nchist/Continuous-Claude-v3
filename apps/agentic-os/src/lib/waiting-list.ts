@@ -38,17 +38,18 @@ function cut(value: string): string {
   return value.length <= MAX_TITLE ? value : `${value.slice(0, MAX_TITLE - 1)}…`;
 }
 
-function recommendations(notes: unknown): Record<string, string> {
-  if (!isRecord(notes) || !isRecord(notes.asks)) return {};
-  const out: Record<string, string> = {};
+/** A Map, not a plain object: a lane id named constructor, toString or __proto__ must not read an inherited value. */
+function recommendations(notes: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!isRecord(notes) || !isRecord(notes.asks)) return out;
   for (const [id, rec] of Object.entries(notes.asks)) {
     const t = text(rec);
-    if (t !== null) out[id] = t;
+    if (t !== null) out.set(id, t);
   }
   return out;
 }
 
-function laneAsks(facts: unknown, recs: Record<string, string>): WaitingGroup {
+function laneAsks(facts: unknown, recs: Map<string, string>): WaitingGroup {
   const group: WaitingGroup = { id: 'lane-asks', title: 'Lane asks', checked: false, items: [] };
   if (!isRecord(facts) || !isRecord(facts.board) || !isRecord(facts.board.asks) || !Array.isArray(facts.board.asks.rows)) return group;
   // The collector can write the rows while it reports the export as not ok (no exportedAt). A list built from that says "none waiting"
@@ -66,7 +67,7 @@ function laneAsks(facts: unknown, recs: Record<string, string>): WaitingGroup {
       title: cut(text(row.title) ?? id),
       band: text(row.band),
       ageDays: typeof age === 'number' && Number.isFinite(age) ? age : null,
-      ...(recs[id] !== undefined ? { recommended: recs[id] } : {}),
+      ...(recs.has(id) ? { recommended: recs.get(id) } : {}),
     });
   }
   return group;
