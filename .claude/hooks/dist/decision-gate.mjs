@@ -734,6 +734,24 @@ function readyCallsAcrossShells(raw) {
 function isReadyShape(raw) {
   return readyCalls(raw).open > 0;
 }
+var GH_API_GRAPHQL = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?api[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
+var FILE_QUERY_FLAG = /(?:^|[ \t])(?:-[Ff]|--field|--raw-field)(?:=|[ \t]*)query=@|(?:^|[ \t])--input(?:=|[ \t]|$)/i;
+var RUNS_INSIDE = /\$\(|`|<\(/;
+function fileFedGraphql(raw) {
+  try {
+    const text = normalizeGh(raw);
+    const views = [.../* @__PURE__ */ new Set([text, joinContinuations(text, "bash"), joinContinuations(text, "pwsh")])];
+    return views.some((view) => [view, squashQuotes(view)].some((w) => w.split(/\r?\n/).some(fileFedLine)));
+  } catch {
+    return true;
+  }
+}
+function fileFedLine(line) {
+  if (!GH_API_GRAPHQL.test(line) || !FILE_QUERY_FLAG.test(line)) return false;
+  const holders = line.split(/[;&|]+/).filter((p) => GH_API_GRAPHQL.test(p));
+  if (holders.length === 0) return true;
+  return holders.some((p) => !(READ_COMMAND.test(p) && !RUNS_INSIDE.test(p)));
+}
 var WORD = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`;
 var ADD_LABEL = new RegExp(String.raw`(?:^|\s)--add-label(?:=|\s+)(${WORD})`, "g");
 var CREATE_LABEL = new RegExp(String.raw`(?:^|\s)(?:--label(?:=|\s+)|-l\s*)(${WORD})`, "g");
@@ -3717,6 +3735,19 @@ function ghFlagFirstDenies(raw, tool, deps, cwd, shell) {
   }
   return [];
 }
+var GRAPHQL_FILE_WHY = `a gh api graphql call reads its query from a file, from stdin or from a request body (--input), so this gate cannot read what it sends: a mutation there could mark a PR ready or change a PR with no tap. Put the query inline in the command: gh api graphql -f query='...'. Prose that only names this form (a commit message, a note) should say "a file-fed query".`;
+function graphqlFileDenies(raw, tool, deps, cwd, shell) {
+  if (!fileFedGraphql(raw)) return [];
+  const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
+  const app = firstCovered(deps, dirs);
+  if (app !== null) return [{ ...deny("graphql-file-query", `${GRAPHQL_FILE_WHY}${inAppFolder(app)}`), homeFlags: true }];
+  if (dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny("graphql-file-query", GRAPHQL_FILE_WHY)];
+  for (const d of dirs) {
+    const place = appPlace(deps, d);
+    if (place.corrupt) return [registryCorruptDeny(place.corrupt, d, "other")];
+  }
+  return [];
+}
 function cmdSegments(view) {
   const out3 = [];
   let from = 0;
@@ -4986,6 +5017,7 @@ function judgeCommand(input, deps, notes, denies = []) {
   for (const d of rawPushDenies(cmd.text, cmd.tool, deps, cwd, shell, Boolean(input.agent_id))) add(d);
   for (const d of hiddenGhDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of ghFlagFirstDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
+  for (const d of graphqlFileDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   return denies;
 }
 function subagentDeny(shapes, deps, cwd, shell) {

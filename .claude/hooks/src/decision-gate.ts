@@ -228,7 +228,7 @@ import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { isAbsolute, join, posix, resolve } from 'path';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
-import { CCV3_REPO, commandRepo, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
+import { CCV3_REPO, commandRepo, fileFedGraphql, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
@@ -2139,6 +2139,24 @@ function ghFlagFirstDenies(raw: string, tool: string | undefined, deps: Deps, cw
   return [];
 }
 
+/**
+ * Card gh-graphql-file-query-gate: a gh api graphql call whose query comes from a file, stdin or a request body shows no mutation name, so no rule reads what it sends
+ * (it could mark a PR ready or change a PR with no tap). Deny only, on the raw text (fileFedGraphql): no tap can cover text nobody read. A covered app folder gets the
+ * app text (homeFlags), a CCv3 folder or a folder git cannot place the plain text, an uncovered folder nothing (as for every create and merge).
+ */
+const GRAPHQL_FILE_WHY = 'a gh api graphql call reads its query from a file, from stdin or from a request body (--input), so this gate cannot read what it sends: a mutation there could mark a PR ready or change a PR with no tap. Put the query inline in the command: gh api graphql -f query=\'...\'. Prose that only names this form (a commit message, a note) should say "a file-fed query".';
+function graphqlFileDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
+  if (!fileFedGraphql(raw)) return [];
+  const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
+  const app = firstCovered(deps, dirs);
+  if (app !== null) return [{ ...deny('graphql-file-query', `${GRAPHQL_FILE_WHY}${inAppFolder(app)}`), homeFlags: true }];
+  if (dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny('graphql-file-query', GRAPHQL_FILE_WHY)];
+  for (const d of dirs) {
+    const place = appPlace(deps, d);
+    if (place.corrupt) return [registryCorruptDeny(place.corrupt, d, 'other')];
+  }
+  return [];
+}
 
 /** The segments of a view, split on && ; | and line ends in the RAW text, each with its start offset. A quoted break splits too: detection reads more, never less. */
 function cmdSegments(view: string): { seg: string; from: number }[] {
@@ -4022,6 +4040,7 @@ function judgeCommand(input: HookInput, deps: Deps, notes: Set<string>, denies: 
   for (const d of rawPushDenies(cmd.text, cmd.tool, deps, cwd, shell, Boolean(input.agent_id))) add(d);
   for (const d of hiddenGhDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of ghFlagFirstDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
+  for (const d of graphqlFileDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   return denies;
 }
 /**
