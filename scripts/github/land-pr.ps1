@@ -144,6 +144,9 @@ function Fail($msg) { Write-Host "STOPPED: $msg" -ForegroundColor Red; if ($done
 # owner/name refuses for another repo and passes for CCv3 (the CCv3 test fixtures use local folders). Nothing is merged on a refusal.
 $ccv3RepoName = 'Rev4nchist/Continuous-Claude-v3'
 $isCcv3Repo = ($Repo -eq $ccv3RepoName)
+# The none-pick check reads the band code of THIS (CCv3) checkout against its own base. For a CCv3 PR that is -Remote and the PR base. For an app PR -Remote
+# names the app clone's remote, which the CCv3 checkout does not have, and the PR base is the app's: use the CCv3 remote fork and the branch main (R5 of PR 1).
+$noneBaseArgs = if ($isCcv3Repo) { @('--remote', $Remote) } else { @('--remote', 'fork', '--band-base', 'main') }
 function Get-RemoteRepoName([string]$Url) {
   if ($Url -match '^(?:https?://(?:[^@/\s]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)([^/\s]+)/([^/\s]+?)(?:\.git)?/?$') { return "$($Matches[1])/$($Matches[2])".ToLowerInvariant() }
   return $null
@@ -600,7 +603,7 @@ if (-not $pull.merged -and -not $CleanupOnly) {
     # None-pick check: a review:none PR at HIGH or CRITICAL needs Dave's own pick on record for this head. Fails closed.
     Step "none-pick check for #$Pr"
     # --remote: the check fetches <remote>/<base> and refuses when the band code of this checkout differs from it (card force-high-land-path).
-    $noneOut = node (Join-Path $PSScriptRoot 'land-none-check.mjs') $Pr --repo $Repo --head $head --remote $Remote
+    $noneOut = node (Join-Path $PSScriptRoot 'land-none-check.mjs') $Pr --repo $Repo --head $head @noneBaseArgs
     $noneCode = $LASTEXITCODE
     Show-NoneOutput $noneOut
     if ($noneCode -eq 1) { Fail "none-pick check refused #$Pr (exit 1). Nothing was merged. Call pr_checkpoint for PR #$Pr so Dave can pick again for this head, then re-run." }
@@ -627,7 +630,7 @@ if (-not $pull.merged -and -not $CleanupOnly) {
     Step "none-pick check for #$Pr (warning only)"
     # A launch failure (node missing) must not stop the merge under -IgnoreReview: catch it and warn below.
     try {
-      $noneOut = node (Join-Path $PSScriptRoot 'land-none-check.mjs') $Pr --repo $Repo --head $head --remote $Remote --warn
+      $noneOut = node (Join-Path $PSScriptRoot 'land-none-check.mjs') $Pr --repo $Repo --head $head @noneBaseArgs --warn
       $noneCode = $LASTEXITCODE
     } catch {
       $noneOut = @()

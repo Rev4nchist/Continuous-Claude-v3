@@ -317,7 +317,7 @@ test('BC12: --band-base names the CCv3 branch to read, whatever base the PR of -
     const refused = env.run(['--remote', 'fork', '--band-base', 'main']);
     assert.equal(refused.code, 1, `a changed band file still refuses with --band-base: ${refused.out}`);
     assert.match(refused.out, /fork\/main/);
-    const badName = env.run(['--remote', 'fork', '--band-base', '../x']);
+    const badName = env.run(['--remote', 'fork', '--band-base', '--upload-pack=x']); // a new input path: a name that is a git option is refused by SAFE_NAME, never passed to git
     assert.equal(badName.code, 2, badName.out);
     assert.match(badName.out, /not a plain git name/);
   } finally { rmSync(env.tmp, { recursive: true, force: true }); }

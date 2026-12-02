@@ -7,7 +7,7 @@
  * (`via`) in its plugin store. This check reads that record before land-pr.ps1 merges. It passes only for Dave's own pick (dialog or composer) on this exact head, at a band that did
  * not rise since. It prints one provenance line, so Dave sees who chose what before he says land.
  *
- * Usage: node scripts/github/land-none-check.mjs <pr> --repo <o/r> --head <sha> [--store <file>] [--fixture <file>] [--remote <name>] [--warn] [--json]
+ * Usage: node scripts/github/land-none-check.mjs <pr> --repo <o/r> --head <sha> [--store <file>] [--fixture <file>] [--remote <name>] [--band-base <branch>] [--warn] [--json]
  *   --remote   the git remote of the base branch (default fork). The check fetches <remote>/<base> and refuses when the band code of this checkout differs from it.
  *              A --fixture run does the base-code check only when --remote is given (tests).
  *   --store    one store file instead of ~/.claude/plugins/store/ccv3-mods_*.json (tests).
@@ -172,7 +172,8 @@ async function main() {
     if (!pr || !head) throw new Error('usage: land-none-check.mjs <pr> --repo <o/r> --head <sha> [--store f] [--fixture f] [--warn] [--json]');
     // The band code must be the base branch's code, and none of it may load before this check has passed. Live runs always check; a fixture run (tests) checks only with --remote.
     if (baseCheckWanted(args)) {
-      const problem = baseCodeProblem({ baseRef: readBaseRef(args, pr), remote: opt(args, '--remote') ?? 'fork' });
+      // --band-base: the CCv3 branch that holds the band code, for a PR of another repo (an app PR): the base of that PR is the app's, not CCv3's.
+      const problem = baseCodeProblem({ baseRef: opt(args, '--band-base') ?? readBaseRef(args, pr), remote: opt(args, '--remote') ?? 'fork' });
       if (problem) process.exit(reportBaseCode(problem, { pr, warn, json }));
     }
     const core = await import('./land-none-core.mjs');
