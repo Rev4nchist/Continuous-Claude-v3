@@ -2564,3 +2564,34 @@ describe('RG ready-guard-followups: the known gaps of the app-folder ready reade
     expect(passes(bash('cd /work/app-x && gh pr ready 7'))).toBe(true);
   });
 });
+
+/**
+ * Card ready-guard-comment-number (V7.6 ruling of Dave 2026-12-01 17:42: the multi-view number read of ready-guard-pwsh-pr-number is dropped; this card keeps only the comment fix).
+ * In a covered app folder the PR number of a ready call was read from a digit run after a comment mark, so a tap for PR 7 let a call with a comment and no number through
+ * (the branch PR is marked ready). Each row names the change that turns it red:
+ *   RP3  a command with a # anywhere reads no number and is denied as no-pr, in both tools, and the tap of PR 7 stays unused -> the PR number is read from a command that holds a #
+ *   RP3b a trailing comment after a real number is refused too (Dave 2026-12-01 18:27, accepted over-deny: fail closed on the raw text) -> the number read must not run on a command with a #
+ *   The ruling of Dave: a # anywhere in the command gives no number. No regex class grows (CLI run 1 found a comment word that repeats the ready word and walks across the mark).
+ */
+describe('RP3 ready-guard-comment-number: a comment is no PR number', () => {
+  const readyX = (n = 7): void => { tap('ready', `acme/app-x#${n}`, HEAD, 'Mark ready for review'); };
+  const commented = ['gh pr ready # 7', 'gh pr ready # note 7', 'gh pr ready --repo acme/app-x # see PR 7', 'gh pr ready # ready 7', 'gh pr # ready 7', 'gh # pr ready 7'];
+  it('RP3 a number after a comment mark is denied as no-pr and leaves the tap of PR 7 unused', () => {
+    readyX();
+    for (const c of commented) {
+      expect(denyOf(pwsh(c))?.pattern, `PowerShell: ${JSON.stringify(c)}`).toBe('no-pr');
+      expect(denyOf(bash(c))?.pattern, `Bash: ${JSON.stringify(c)}`).toBe('no-pr');
+    }
+    expect(passes(pwsh('gh pr ready 7')), 'the tap is still unused').toBe(true);
+  });
+  it('RP3b a trailing comment after a real number is denied as no-pr, with and without the tap, and the deny names the cause', () => {
+    for (const c of ['gh pr ready 7 # mark it', 'gh pr ready --repo acme/app-x 7 # a note']) {
+      expect(denyOf(pwsh(c))?.pattern, `no tap: ${JSON.stringify(c)}`).toBe('no-pr');
+      readyX();
+      const d = denyOf(bash(c));
+      expect(d?.pattern, `tap: ${JSON.stringify(c)}`).toBe('no-pr');
+      expect(JSON.stringify(d), 'the reason names the #').toMatch(/# anywhere in the command/);
+    }
+    expect(passes(pwsh('gh pr ready 7')), 'the tap is still unused and a plain numbered call works').toBe(true);
+  });
+});

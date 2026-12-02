@@ -2271,7 +2271,8 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
   if (isReadyShape(raw) || calls.open > 0) {
     const view = views[0];
     const masked = maskQuoted(view, 'Bash');
-    const pr = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
+    // A # anywhere in the command gives no number (Dave 2026-12-01 18:27): a comment can hold a number, or a word that repeats the ready word. Fail closed on the raw text.
+    const pr = view.includes('#') ? null : /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
     // Fix round 1 (seat read of efc9463a): a tap names one PR, so a command with a second ready call (undone or not) is denied: its first number may be another call's.
     const many = calls.total > 1 && calls.open > 0;
     for (const at of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
@@ -3219,7 +3220,7 @@ function judgeReady(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decisi
 }
 function appReadyIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: Place): Decision {
   if (shape.many === true) return deny('ready-many', `this command holds more than one "gh pr ready" call (folder ${at(dir)}), and Dave's ready tap names one PR. Run one ready per command: gh pr ready <n>, with its own tap.`);
-  if (shape.pr === null) return deny('no-pr', `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>).`);
+  if (shape.pr === null) return deny('no-pr', `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>). A # anywhere in the command also gives this: remove the comment.`);
   const repo = appRepoFor(cmd, deps, dir, place, { sub: 'ready', pr: shape.pr });
   if ('action' in repo) return repo;
   const key = decisionKey({ repo: repo.key, pr: shape.pr });
