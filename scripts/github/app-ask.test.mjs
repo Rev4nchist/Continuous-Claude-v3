@@ -214,9 +214,15 @@ test('AAR1: ready writes step ready, the lower case repo#PR key, the PR head, no
   assert.ok(offer.spec.question.includes('acme/app') && offer.spec.question.includes(PRHEAD.slice(0, 7).toLowerCase()), offer.spec.question);
   const next = r.out.split('\n').find((l) => l.startsWith('next: '));
   assert.ok(next && next.includes(' 7 ') && next.includes('-R acme/app'), r.out);
+  // PR 4: the next: line stays a pure command (a model copies and runs it). The where: line says where to run it, because a session rooted in
+  // the CCv3 checkout is denied every ready by the mod lock.
+  assert.equal(next, 'next: gh pr ready 7 -R acme/app', next);
+  const where = r.out.split('\n').find((l) => l.startsWith('where: '));
+  assert.ok(where && where.includes('session started in the app folder'), r.out);
   const j = run(w, dir, ['ready', '--dir', dir, '--remote', 'origin', '--pr', '7', '--facts', factsFile(w, DRAFT_FACTS), '--json']);
   assert.equal(j.code, 0, j.err);
   assert.deepEqual(JSON.parse(j.out), offers(w)[0].spec, '--json stdout is the spec only');
+  assert.ok(j.err.includes('next: gh pr ready 7 -R acme/app\n') && j.err.includes('where: '), `under --json both lines go to stderr: ${j.err}`);
 });
 
 test('AAR2: ready refuses a PR that is not an open draft, or has no readable head: exit 1, no offer', () => {
