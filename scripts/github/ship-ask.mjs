@@ -3,7 +3,7 @@
  * ship-ask.mjs: builds the AskUserQuestion spec of one ship step and writes the offer to the decision store (pathway-flow-v2, design N1).
  * Tests: scripts/github/ship-ask.test.mjs. Store: scripts/github/lib/decisions.mjs.
  *
- * Usage: node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] (--json | --text) [--facts f.json]
+ * Usage: node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] (--json | --text) [--facts f.json]
  *   cap-override: Dave decides to lift the CLI cap for ONE run. --usd N is the USD cap of that run (above the config cap), --extra-run lifts the per-branch
  *   run count; give one or both. The tap binds branch + head + the flag set + N and is used once by pre-pr.mjs or cr-fix.mjs (lib/cap-override.mjs).
  *   commit-and-push, open-pr, cli-skip: --branch B (default: the current branch). --msg is the commit message file (commit-and-push only).
@@ -33,7 +33,7 @@ import { loadStricterConfig, readMainConfig, stricterFromRead, viewOf } from './
 import { cliCapOf } from './cr-paid.mjs';
 import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOverrideKey, takeCapFlags } from './lib/cap-override.mjs';
 import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/decisions.mjs';
-import { CR_CENTS_PER_FILE, runUsesSlot } from './pre-pr.mjs';
+import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
 
@@ -45,7 +45,9 @@ const PAID_PER_FILE = 0.25;
 const PATHWAY_OF_LABEL = { 'review:none': 'none', 'review:coderabbit': 'coderabbit', 'review:deep': 'both' };
 
 /** The ship-ask step word -> the store step. */
-export const STORE_STEP = Object.freeze({ 'commit-and-push': 'ship', 'open-pr': 'open-pr', land: 'land', 'paid-round': 'paid-round', 'cli-skip': 'cli-skip', 'cap-override': CAP_STEP });
+export const STORE_STEP = Object.freeze({ 'commit-and-push': 'ship', 'open-pr': 'open-pr', land: 'land', 'paid-round': 'paid-round', 'cli-skip': 'cli-skip', 'cap-override': CAP_STEP, 'cli-run2': 'cli-skip' });
+/** The key suffix of a cli-run2 tap. The plain branch key of the store step cli-skip is the flag skip of pre-pr-gate: a run-2 tap must never read as one. */
+const RUN2_SUFFIX = '!run2';
 
 const one = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const clip = (text, n) => (one(text).length > n ? `${one(text).slice(0, n - 1)}…` : one(text));
@@ -161,6 +163,28 @@ export function cliSkipSpec(d) {
   const skip = opt(CLI_SKIP_LABEL, 'pre-pr-gate lets the flag stamp open the PR once for this branch and head. A push voids this answer.', spent >= 2);
   const keep = opt(CLI_KEEP_LABEL, 'The PR stays blocked. Fix the findings, run pre-pr again.', spent < 2);
   return { header: 'CLI skip', question: lines.join('\n'), options: spent >= 2 ? [skip, keep] : [keep, skip] };
+}
+
+/** The tap that lets pre-pr start the CLI review run 2 (card shipask-cli-run2-step). */
+export const CLI_RUN2_LABEL = 'Run CLI review 2';
+export const CLI_RUN2_KEEP_LABEL = 'Do not run it';
+
+/**
+ * cli-run2: Dave decides that pre-pr may start a real CLI review run 2 on a branch that has no PR yet. data: { branch, head, lastReviewed, files (a number or null) }.
+ * The question is built only when pre-pr would start a run (planOf checks that). The cost is the unfiltered file count x the per-file price, as in cap-override.
+ */
+export function cliRun2Spec(d) {
+  const known = Number.isInteger(d.files);
+  const cost = known ? `${plural(d.files, 'file')} x ${usd(PAID_PER_FILE)} = up to ${usd(d.files * PAID_PER_FILE)}` : 'file count unknown, cost unknown';
+  const lines = [
+    `CLI review run 2 of ${CR_RUN_LIMIT} for ${clip(d.branch, 60)} at ${String(d.head).slice(0, 7)}: new code since ${String(d.lastReviewed).slice(0, 7)}, the last reviewed head.`,
+    `pre-pr starts a real CLI run and uses the last counted run on this branch. Cost: ${cost}.`,
+    'Run the CLI review now?',
+  ];
+  return { header: 'CLI run 2', question: lines.join('\n'), options: [
+    opt(CLI_RUN2_LABEL, 'pre-pr runs the CodeRabbit CLI on this head. A push voids this answer.', true),
+    opt(CLI_RUN2_KEEP_LABEL, 'No CLI run starts. Nothing is spent.'),
+  ] };
 }
 
 /** Two sentences for a bad checkout config: what cr-fix does (the main side decides) and that pre-pr stops. '' when the main side could not be read. */
@@ -495,6 +519,29 @@ export async function gatherCliSkip({ branch }) {
 }
 
 /**
+ * { branch, head, missing, lastReviewed, counted, newCode, files } for cli-run2, read the way pre-pr.mjs reads them (reviewUnderLock): the run counter of the
+ * branch, the head the CLI last reviewed to the end, and carriesNewCode (the same call) against the config pre-pr uses. A config that cannot be read, or a git
+ * failure, gives newCode true: the safe side is to ask. `files` is the changed file count against the base, null when the diff cannot be read.
+ */
+export async function gatherCliRun2({ branch }) {
+  const t = branchTarget(branch, process.cwd());
+  const root = topOf();
+  let runs = [];
+  try {
+    const counter = JSON.parse(readFileSync(crPaths(root, t.name).counter, 'utf8'));
+    runs = Array.isArray(counter?.runs) ? counter.runs : [];
+  } catch { /* no counter: no finished run */ }
+  const lastReviewed = [...runs].reverse().find((r) => r?.complete === true)?.head ?? null;
+  const git = makeGit(root);
+  let config = null;
+  try { config = loadStricterConfig({ root, git, readFile: readFileSync }); } catch { /* carriesNewCode reads a missing config as new code */ }
+  const newCode = carriesNewCode(git, 'main', lastReviewed, t.head, config);
+  const base = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root));
+  const { files } = capFactsOf({ readTotal: () => 0, readNames: () => (base && t.head ? gitText(['diff', '--no-renames', '--name-only', `${base}...${t.head}`], root) : null) });
+  return { branch: t.name, head: t.head, missing: t.missing === true, lastReviewed, counted: countedRuns(runs), newCode, files };
+}
+
+/**
  * The cost facts of the cap-override question: { total, files, estimateUsd }. A read that fails or gives nothing usable is null (unknown), never zero:
  * Dave must not tap on a made-up $0.00 or 0 files (CLI finding 3). A real zero (no spend today, an empty diff) stays zero.
  * `readTotal()` is today's paid CLI spend in dollars; `readNames()` is the text of `git diff --no-renames --name-only` (a moved file is 2 names, as in PR 778), or null when the diff could not be read.
@@ -581,6 +628,13 @@ export function planOf(step, data, args) {
     if (data.stampSkip !== 'flag' || !same) return { refuse: 'No question needed: pre-pr runs the CLI review by default. Ask only to skip it: run pre-pr --skip-cr --body <file> first.' };
     return { spec: cliSkipSpec(data), key: decisionKey({ branch: data.branch }), head: data.head, tree: null };
   }
+  if (step === 'cli-run2') {
+    // Asked only when pre-pr would start a real run 2: a finished run before it, new code since, and a counted slot left (pre-pr.mjs reviewUnderLock).
+    if (!data.lastReviewed) return { refuse: 'No question needed: pre-pr runs CLI run 1 by default, with no question. Ask only before a run 2: a head with new code after a finished CLI run.' };
+    if (data.newCode !== true) return { refuse: `No question needed: pre-pr reuses the saved CLI output for ${String(data.lastReviewed).slice(0, 7)} (no new code since), so no run starts and nothing is spent.` };
+    if ((Number(data.counted) || 0) >= CR_RUN_LIMIT) return { refuse: `No question: ${CR_RUN_LIMIT} of ${CR_RUN_LIMIT} CLI runs are spent on ${data.branch}. A run 3 needs the cap-override step: ship-ask cap-override --branch ${data.branch}.` };
+    return { spec: cliRun2Spec(data), key: `${decisionKey({ branch: data.branch })}${RUN2_SUFFIX}`, head: data.head, tree: null };
+  }
   if (step === 'cap-override') {
     if (data.usd == null && data.extraRun !== true) return { refuse: 'no flag was named. Pass --usd N, --extra-run or both: the question names the exact flag set and the tap binds to it.' };
     return { spec: capOverrideSpec(data), key: capOverrideKey({ branch: data.branch, usd: data.usd ?? null, extraRun: data.extraRun === true }), head: data.head, tree: null };
@@ -632,6 +686,7 @@ async function dataOf(o) {
   if (o.step === 'commit-and-push') return gatherShip({ branch: o.branch, msg: o.msg });
   if (o.step === 'open-pr') return gatherOpenPr({ branch: o.branch });
   if (o.step === 'cli-skip') return gatherCliSkip({ branch: o.branch });
+  if (o.step === 'cli-run2') return gatherCliRun2({ branch: o.branch });
   if (o.step === 'cap-override') return gatherCapOverride({ branch: o.branch, usd: o.usd, extraRun: o.extraRun });
   return o.step === 'land' ? gatherLand({ pr: o.pr, repo: o.repo }) : gatherPaid({ pr: o.pr });
 }
@@ -641,7 +696,7 @@ const textOf = (spec) => [`${spec.header}: ${spec.question}`, ...spec.options.ma
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error) {
-    console.error(`ship-ask: usage: ${parsed.error}. node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] (--json | --text) [--facts f.json]`);
+    console.error(`ship-ask: usage: ${parsed.error}. node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] (--json | --text) [--facts f.json]`);
     process.exit(2);
   }
   const { o } = parsed;

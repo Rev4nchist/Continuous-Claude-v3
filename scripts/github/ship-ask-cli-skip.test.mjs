@@ -9,9 +9,11 @@
 //   the allow label is not exact, or no option keeps the CLI review, or recommended is not first -> S3
 //   a PR number is accepted (the step binds to a branch)                                         -> S4
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 process.env.CCV3_DECISIONS_FILE = path.join(mkdtempSync(path.join(os.tmpdir(), 'cli-skip-store-')), 'decisions.json');
@@ -188,3 +190,126 @@ test('S6: a missing counter reads as UNKNOWN coverage, never as 0 files unreview
   // A real zero stays a zero.
   assert.match(cliSkipSpec({ branch: 'feat/x', head: 'c'.repeat(40), runsSpent: 1, unreviewed: 0 }).question, /left 0 files unreviewed/);
 });
+
+// ---- cli-run2 (card shipask-cli-run2-step): a question before a real CLI run 2 on a branch with no PR. Rows R1 to R7. ----
+// Why: a real run 2 had no ship-ask question, so Dave's tap came from the builder's own text and left no decision-log row (PR 878, 2026-12-01).
+// R1 key and store step; R2 no question for run 1, a reused head or a spent cap; R3 the text and the labels; R4 --branch only; R7 no clash with the flag skip; R6 the real data path.
+{
+const { CLI_RUN2_LABEL, CLI_RUN2_KEEP_LABEL } = await import('./ship-ask.mjs');
+const HEAD = 'a'.repeat(40);
+const LAST = 'b'.repeat(40);
+const data = (over = {}) => ({ branch: 'feat/x', head: HEAD, lastReviewed: LAST, newCode: true, counted: 1, files: 2, ...over });
+const ARGS = { branch: 'feat/x' };
+
+test('R1: the tap is stored under the cli-skip step with its own key, so it never reads as a flag skip', () => {
+  // Breaks when: STORE_STEP lacks cli-run2, the key is the plain branch key (pre-pr-gate would read the run-2 tap as a CLI skip), or the exact label does not record.
+  assert.equal(STORE_STEP['cli-run2'], 'cli-skip');
+  const plan = planOf('cli-run2', data({ branch: 'feat/r1' }), { branch: 'feat/r1' });
+  assert.equal(plan.refuse, undefined);
+  assert.equal(plan.key, `${decisionKey({ branch: 'feat/r1' })}!run2`);
+  assert.notEqual(plan.key, decisionKey({ branch: 'feat/r1' }));
+  assert.equal(plan.head, HEAD);
+  const w = offerWrite({ step: STORE_STEP['cli-run2'], key: plan.key, head: HEAD, spec: plan.spec });
+  assert.equal(w.ok, true, JSON.stringify(w));
+  const label = plan.spec.options[0].label;
+  assert.equal(decisionRecord({ step: 'cli-skip', key: plan.key, head: HEAD, label }).ok, true);
+  assert.equal(decisionRead({ step: 'cli-skip', key: plan.key, head: HEAD })?.label, label);
+  assert.equal(decisionRead({ step: 'cli-skip', key: decisionKey({ branch: 'feat/r1' }), head: HEAD }), null, 'the plain flag-skip key holds no decision');
+  assert.equal(decisionUse({ step: 'cli-skip', key: plan.key, head: HEAD }).ok, true);
+  assert.equal(decisionRead({ step: 'cli-skip', key: plan.key, head: HEAD }), null, 'used up');
+});
+
+test('R2: no question for a run 1, a head that pre-pr reuses, or a spent cap', () => {
+  // Breaks when: planOf asks although pre-pr starts no real run 2 (nothing finished before, no new code since the last reviewed head, 2 runs spent).
+  const first = planOf('cli-run2', data({ lastReviewed: null, counted: 0 }), ARGS);
+  assert.match(first.refuse ?? '', /^No question needed: pre-pr runs CLI run 1 by default/);
+  const reuse = planOf('cli-run2', data({ newCode: false }), ARGS);
+  assert.match(reuse.refuse ?? '', /^No question needed: pre-pr reuses the saved CLI output for bbbbbbb/);
+  assert.match(reuse.refuse ?? '', /no run starts/);
+  const spent = planOf('cli-run2', data({ counted: 2 }), ARGS);
+  assert.match(spent.refuse ?? '', /2 of 2 CLI runs are spent on feat\/x/);
+  assert.match(spent.refuse ?? '', /cap-override/);
+  assert.ok(planOf('cli-run2', { ...data(), missing: true }, ARGS).refuse, 'a missing branch');
+});
+
+test('R3: the question names branch, head, last reviewed head, run number and the cost; the labels are exact', () => {
+  // Breaks when: a fact is missing from the text, the run label changes, there is no option that spends nothing, or the recommended option is not first.
+  const plan = planOf('cli-run2', data(), ARGS);
+  const text = `${plan.spec.header}\n${plan.spec.question}`;
+  assert.ok(plan.spec.header.length <= 12, plan.spec.header);
+  assert.ok(plan.spec.question.split('\n').length <= 4);
+  for (const fact of ['feat/x', 'aaaaaaa', 'bbbbbbb', 'run 2 of 2', '2 files', '$0.50']) assert.ok(text.includes(fact), fact);
+  assert.equal(plan.spec.options.length, 2);
+  assert.equal(plan.spec.options[0].label, `${CLI_RUN2_LABEL} (Recommended)`);
+  assert.equal(plan.spec.options[1].label, CLI_RUN2_KEEP_LABEL);
+  assert.equal(CLI_RUN2_LABEL, 'Run CLI review 2');
+  const unknown = planOf('cli-run2', data({ files: null }), ARGS);
+  assert.match(unknown.spec.question, /unknown/);
+  assert.doesNotMatch(unknown.spec.question, /\$0\.00/, 'an unread file count is never $0.00');
+});
+
+test('R4: the step takes --branch, not --pr', () => {
+  // Breaks when: the CLI accepts a PR number for cli-run2 (the step binds to a branch and a head).
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ship-ask.mjs');
+  const r = spawnSync(process.execPath, [script, 'cli-run2', '--pr', '5', '--json'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /cli-run2 takes --branch, not --pr/);
+});
+
+test('R7: a run-2 record never answers the flag-skip read of pre-pr-gate, and a flag-skip tap never answers the run-2 key', () => {
+  // Breaks when: the run-2 label matches the skip label (pre-pr-gate CLI_SKIP_LABEL regex), or the two keys share a record.
+  // The gate reads { step: 'cli-skip', key: decisionKey({ branch }), head } and accepts only the skip label (pre-pr-gate.ts, usedCliSkip).
+  const gateRead = (branch, head) => decisionRead({ step: 'cli-skip', key: decisionKey({ branch }), head });
+  const run2 = planOf('cli-run2', data({ branch: 'feat/r7' }), { branch: 'feat/r7' });
+  offerWrite({ step: 'cli-skip', key: run2.key, head: HEAD, spec: run2.spec });
+  assert.equal(decisionRecord({ step: 'cli-skip', key: run2.key, head: HEAD, label: run2.spec.options[0].label }).ok, true);
+  assert.equal(gateRead('feat/r7', HEAD), null, 'the gate read of the plain key finds no run-2 record');
+  assert.equal(/^Skip the CLI review for this head/.test(CLI_RUN2_LABEL), false);
+  const skip = planOf('cli-skip', { branch: 'feat/r7', head: HEAD, stampHead: HEAD, stampSkip: 'flag', runsSpent: 2, unreviewed: 1 }, { branch: 'feat/r7' });
+  offerWrite({ step: 'cli-skip', key: decisionKey({ branch: 'feat/r7' }), head: HEAD, spec: skip.spec });
+  decisionRecord({ step: 'cli-skip', key: decisionKey({ branch: 'feat/r7' }), head: HEAD, label: skip.spec.options[0].label });
+  assert.equal(decisionRead({ step: 'cli-skip', key: run2.key, head: HEAD })?.label, run2.spec.options[0].label, 'the run-2 record is its own row');
+  assert.match(gateRead('feat/r7', HEAD)?.label ?? '', /^Skip the CLI review for this head/, 'the plain key holds only the skip tap');
+});
+
+test('R6: gatherCliRun2 reads a real temp checkout: new code asks, a docs-only commit after the last reviewed head does not', async () => {
+  // Breaks when: the real data path reads the wrong counter, ignores carriesNewCode, or counts a reused row as a spent run (the counter holds one).
+  const { gatherCliRun2 } = await import('./ship-ask.mjs');
+  const { crPaths } = await import('./pre-pr.mjs');
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-run2-repo-'));
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(path.join(dir, 'review-router.config.json'), execFileSync('git', ['show', 'HEAD:review-router.config.json'], { cwd: repoRoot, encoding: 'utf8', windowsHide: true }));
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  git('add', '.'); git('commit', '-q', '-m', 'base');
+  git('update-ref', 'refs/remotes/fork/main', 'HEAD');
+  git('checkout', '-q', '-b', 'feat/r6');
+  mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+  writeFileSync(path.join(dir, 'scripts', 'a.mjs'), 'export const a = 1;\n');
+  git('add', '.'); git('commit', '-q', '-m', 'code');
+  const reviewed = git('rev-parse', 'HEAD');
+  const counter = crPaths(dir, 'feat/r6').counter;
+  mkdirSync(path.dirname(counter), { recursive: true });
+  writeFileSync(counter, JSON.stringify({ branch: 'feat/r6', runs: [{ head: reviewed, outcome: 'finished', complete: true, newCode: true }, { head: reviewed, outcome: 'finished', complete: false, newCode: true, reused: true }] }));
+  const before = process.cwd();
+  process.chdir(dir);
+  try {
+    writeFileSync(path.join(dir, 'notes.md'), 'docs only\n');
+    git('add', 'notes.md'); git('commit', '-q', '-m', 'docs');
+    const docs = await gatherCliRun2({ branch: undefined });
+    assert.equal(docs.lastReviewed, reviewed);
+    assert.equal(docs.counted, 1);
+    assert.equal(docs.newCode, false, 'a docs-only commit is no new code: pre-pr reuses');
+    assert.ok(planOf('cli-run2', docs, { branch: 'feat/r6' }).refuse);
+    writeFileSync(path.join(dir, 'scripts', 'b.mjs'), 'export const b = 2;\n');
+    git('add', 'scripts/b.mjs'); git('commit', '-q', '-m', 'more code');
+    const code = await gatherCliRun2({ branch: undefined });
+    assert.equal(code.newCode, true);
+    assert.equal(planOf('cli-run2', code, { branch: 'feat/r6' }).refuse, undefined);
+    assert.equal(code.files, 3, 'the changed files against fork/main: scripts/a.mjs, scripts/b.mjs, notes.md');
+  } finally {
+    process.chdir(before);
+  }
+});
+}
