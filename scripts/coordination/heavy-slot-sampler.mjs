@@ -27,11 +27,14 @@
  * Test seams: RUN_LOCK_DIR (the lock folder) and HEAVY_SLOT_DIR (the log and pid folder).
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { KINDS, defaultDir as defaultLockDir } from './run-lock.mjs';
+import { KINDS, defaultDir as defaultLockDir, realPidStart } from './run-lock.mjs';
+
+/** A pid start time within this of the recorded one is the same process. Same value as SAME_PROCESS_MS in run-lock.mjs (row q reads that file and compares). */
+export const SAME_PROCESS_MS = 2_000;
 
 const MIN = 60_000;
 const TICK_MS = MIN;
@@ -53,7 +56,7 @@ export function realPidAlive(pid) {
 const isHeavyLock = (r) => Boolean(KINDS[r.kind]?.heavy) && (r.kind !== 'pre-pr' || (r.phase ?? 'test') === 'test');
 
 /** The live heavy runs, read from the lock files. Writes nothing. A missing folder gives an empty list. */
-export function heavyRuns({ lockDir, pidAlive = realPidAlive }) {
+export function heavyRuns({ lockDir, pidAlive = realPidAlive, pidStart = pidAlive === realPidAlive ? realPidStart : undefined }) {
   let names;
   try { names = readdirSync(lockDir); } catch { return []; }
   const out = [];
@@ -63,6 +66,11 @@ export function heavyRuns({ lockDir, pidAlive = realPidAlive }) {
     try { rec = JSON.parse(readFileSync(join(lockDir, name), 'utf8')); } catch { continue; }
     if (!rec || typeof rec !== 'object' || typeof rec.kind !== 'string' || !isHeavyLock(rec)) continue;
     if (!Number.isInteger(rec.pid) || !pidAlive(rec.pid)) continue;
+    // Same holder test as run-lock: a reused pid has another start time. A lock with no pidStart (old code) counts on its pid alone.
+    if (pidStart && typeof rec.pidStart === 'number') {
+      const start = pidStart(rec.pid);
+      if (typeof start !== 'number' || Math.abs(start - rec.pidStart) >= SAME_PROCESS_MS) continue;
+    }
     out.push({ pid: rec.pid, kind: rec.kind, phase: rec.phase ?? (rec.kind === 'pre-pr' ? 'test' : null), heavy: rec.heavy ?? null, head: rec.head ?? null, session: rec.session ?? null, startedAt: Number(rec.startedAt) || 0 });
   }
   return out.sort((a, b) => a.pid - b.pid);
@@ -81,7 +89,7 @@ const r2 = (n) => Number(Number(n).toFixed(2));
  */
 export function poll(state, deps) {
   const now = deps.now();
-  const live = heavyRuns({ lockDir: deps.lockDir, pidAlive: deps.pidAlive });
+  const live = heavyRuns({ lockDir: deps.lockDir, pidAlive: deps.pidAlive, pidStart: deps.pidStart });
   const liveKeys = new Set(live.map((r) => r.pid));
   const added = live.filter((r) => !state.runs.has(r.pid));
   const gone = [...state.runs.values()].filter((r) => !liveKeys.has(r.pid));
@@ -137,7 +145,10 @@ export function appendRow(dir, row) {
 }
 
 /** Take the one-watch pid file. {ok:true}, or {ok:false, holder} when another live process holds it. */
-export function claimWatch(dir, { pid = process.pid, pidAlive = realPidAlive, writeFile = writeFileSync } = {}) {
+/** A pid file that cannot be read is held for this long: its watch may be between the create and the write. */
+const PID_FRESH_MS = 5_000;
+
+export function claimWatch(dir, { pid = process.pid, pidAlive = realPidAlive, writeFile = writeFileSync, now = Date.now } = {}) {
   const file = join(dir, PID_NAME);
   try { mkdirSync(dir, { recursive: true }); } catch { /* the write below fails the same way */ }
   // The wx flag makes the create atomic: of two watches that start together, one gets EEXIST and reads the winner.
@@ -148,10 +159,20 @@ export function claimWatch(dir, { pid = process.pid, pidAlive = realPidAlive, wr
     } catch (e) {
       if (e && e.code !== 'EEXIST') return { ok: true }; // no pid file: the watch still runs
     }
+    let text = null;
     let old = null;
-    try { old = JSON.parse(readFileSync(file, 'utf8')); } catch { /* an unreadable pid file is a stale file */ }
-    if (old && Number.isInteger(old.pid) && old.pid !== pid && pidAlive(old.pid)) return { ok: false, holder: old.pid };
-    try { rmSync(file); } catch { /* gone already: the next create decides */ }
+    try { text = readFileSync(file, 'utf8'); old = JSON.parse(text); } catch { /* unreadable: judged by its age below */ }
+    if (old && Number.isInteger(old.pid)) {
+      if (old.pid !== pid && pidAlive(old.pid)) return { ok: false, holder: old.pid };
+    } else {
+      let ageMs = Infinity;
+      try { ageMs = now() - statSync(file).mtimeMs; } catch { /* gone already */ }
+      if (ageMs < PID_FRESH_MS) return { ok: false, holder: 'unknown' };
+    }
+    // Remove only the file we judged stale. A second read narrows the race with another watch that replaced it; it cannot close it.
+    let again = null;
+    try { again = readFileSync(file, 'utf8'); } catch { /* gone already */ }
+    if (again === text) { try { rmSync(file); } catch { /* gone already: the next create decides */ } }
   }
   return { ok: false, holder: 'unknown' };
 }
@@ -164,7 +185,11 @@ const releaseWatch = (dir, pid = process.pid) => {
 // ---------- the report ----------
 
 const dayOf = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: REPORT_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
-const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+const median = (a) => {
+  const s = [...a].sort((x, y) => x - y);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
 
 /** Samples (start and tick rows) by the count of runs at once. The floor is judged on freeGB only. */
 export function report(rows, { day } = {}) {
@@ -233,11 +258,20 @@ export function realMemory() {
 
 function flag(argv, name, dflt) { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt; }
 
+/** A numeric flag. Text or a non-finite value gives the default and one line on warn; a finite value keeps its minimum. */
+export function numFlag(argv, name, dflt, min, warn = console.error) {
+  const raw = flag(argv, name, undefined);
+  if (raw === undefined) return dflt;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) { warn(`heavy-slot-sampler: ${name} needs a number, got "${raw}"; using ${dflt}.`); return dflt; }
+  return Math.max(min, n);
+}
+
 async function watch(argv) {
   const logDir = defaultLogDir();
   const lockDir = defaultLockDir();
-  const pollMs = Math.max(1, Number(flag(argv, '--poll-seconds', 5))) * 1000;
-  const maxMs = Math.max(0.01, Number(flag(argv, '--max-hours', 14))) * 3_600_000;
+  const pollMs = numFlag(argv, '--poll-seconds', 5, 1) * 1000;
+  const maxMs = numFlag(argv, '--max-hours', 14, 0.01) * 3_600_000;
   const claim = claimWatch(logDir);
   if (!claim.ok) { console.error(`heavy-slot-sampler: a watch runs already (pid ${claim.holder}).`); return 1; }
   const load = createLoadReader();
