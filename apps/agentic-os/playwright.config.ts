@@ -65,6 +65,14 @@ mkdirSync(E2E_SPEND_DIR, { recursive: true });
 export const E2E_LANE_DASH_DIR = join(tmpdir(), 'agentic-os-e2e-lane-dash');
 mkdirSync(E2E_LANE_DASH_DIR, { recursive: true });
 
+/**
+ * Where the E2E server reads the three inputs of the Waiting for you home (AGENTIC_OS_PAGES_DIR): facts.json (the output of
+ * scripts/pages/collect-facts.mjs), today-notes.json and criteria.json. A temp dir for the same reason as E2E_STATE_DIR: a test
+ * never runs the real collector and never reads the kept Finish Line criteria. e2e/state-fixture.ts imports this constant.
+ */
+export const E2E_PAGES_DIR = join(tmpdir(), 'agentic-os-e2e-pages');
+mkdirSync(E2E_PAGES_DIR, { recursive: true });
+
 export default defineConfig({
   testDir: './e2e',
   timeout: 60_000,
@@ -105,6 +113,7 @@ export default defineConfig({
       AGENTIC_OS_IDENTITY_DIR: E2E_IDENTITY_DIR,
       AGENTIC_OS_SPEND_DIR: E2E_SPEND_DIR,
       AGENTIC_OS_LANE_DASH_DIR: E2E_LANE_DASH_DIR,
+      AGENTIC_OS_PAGES_DIR: E2E_PAGES_DIR,
     },
     url: `${ORIGIN}/icon.svg`,
     reuseExistingServer: false,

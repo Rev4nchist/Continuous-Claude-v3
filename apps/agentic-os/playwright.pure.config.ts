@@ -55,6 +55,8 @@ export default defineConfig({
     'plain-lines-parse.spec.ts',
     // card agentic-os-redesign, carried CLI findings: a cancelled run drops its scratch database; a refusing run keeps the saved log
     'harness-cancel.spec.ts',
+    // card agentic-os-shell: the Waiting for you list of the home page
+    'waiting-list.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
