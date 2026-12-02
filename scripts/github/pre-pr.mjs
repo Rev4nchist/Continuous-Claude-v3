@@ -164,12 +164,13 @@ export function reviewEvalFiles(root = path.resolve(HERE, '..', '..')) {
 // 7 days. Measured on 2026-11-30 (.claudedocs/e2e-prepr-hooks-git-heavy/): the ten git files one after another take 430 s with no test over 7 s,
 // the rest take 190 s. So the main pass leaves them out and a second pass (gate hooks-vitest-git) runs them one at a time. Same retry, time
 // limit and reporters; CI keeps its one plain run. Two more are not git: flake-ledger.test.ts starts real vitest runs (15 s alone, 29.0 s beside
-// the rest), and lane-context-end.test.ts is the 7 s hook budget (fails 3 of 3 attempts beside two other pre-prs, passes alone in 1.7 s; the
-// budget under load may be real hook latency, a separate question). The second pass took 921 s beside two other pre-prs: 30 min limit.
+// the rest). lane-context-end.test.ts was on this list too (fails 3 of 3 attempts beside two other pre-prs, passes alone in 1.7 s). Card
+// lane-context-end-clock found the cause: two rows raced real time (process age over the 3 s hook limit, a 4000 ms timer). Its rows now run on a
+// test clock, so it left the list. The second pass took 921 s beside two other pre-prs: 30 min limit.
 export const HOOKS_SERIAL_FILES = [
   'decision-gate-content-scan', 'coderabbit-guard-answer-paths', 'decision-gate-app-repos-chain', 'decision-gate-app-repos-roundtrip',
   'claim-target-cache-canonical', 'decision-gate-app-repos-git', 'pre-pr-gate-stricter', 'decision-gate-push-cd-target-cmd', 'shell-parser-c2a',
-  'destructive-command-guard-scoped-cleanup', 'flake-ledger', 'lane-context-end',
+  'destructive-command-guard-scoped-cleanup', 'flake-ledger',
   // Card prepr-dg-serial-load: both spawn git per row. Alone they take 9.8 s and 5.3 s (slowest row 110 ms and 1.95 s); beside a pre-pr a row hit
   // the 30 s limit (spawnSync git ETIMEDOUT, 5 retry rows in 7 days), and the flake ledger fails a whole run on the second row (.claudedocs/e2e-dg-serial-under-load/).
   'decision-gate', 'decision-gate-cap-override',
@@ -640,7 +641,7 @@ export function appGatesOf(config) {
     const before = problems.length;
     const extra = Object.keys(g).filter((k) => !APP_GATE_KEYS.includes(k));
     if (extra.length > 0) problems.push(`${at} has the key ${extra.join(', ')}: a gate has id, cmd, args and timeoutMs only, and always runs in the app root`);
-    if (typeof g.id !== 'string' || !APP_GATE_ID.test(g.id)) problems.push(`${at}.id must be lowercase letters, digits and dashes`);
+    if (typeof g.id !== 'string' || !APP_GATE_ID.test(g.id) || g.id in Object.prototype) problems.push(`${at}.id must be lowercase letters, digits and dashes, and not the name of an Object member such as constructor`);
     else if (seen.has(g.id)) problems.push(`${at}.id "${g.id}" is used twice`);
     else seen.add(g.id);
     if (typeof g.cmd !== 'string' || !APP_GATE_CMD.test(g.cmd)) problems.push(`${at}.cmd must be one program name or path with no space and no shell character: no shell runs it, so put the arguments in args`);

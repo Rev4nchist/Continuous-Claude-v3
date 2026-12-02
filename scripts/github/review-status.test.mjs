@@ -4746,3 +4746,65 @@ test('ER15: the copy of the record.mjs rules in review-status.mjs agrees with re
     assert.equal(erMajorsOpen([rec]).length, 3, 'a, e (no usable confidence counts as 3) and the finding with no id');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// Lane app-pr-ready-land, PR 2 (seat ruling 2026-12-02). The app reviewer rule is read from the PRIMARY checkout's main branch
+// (through the git common dir), never from the running script's own folder: a PR worktree must not lower its own bar.
+function arGit(cwd, ...args) {
+  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL', ...args], { cwd, encoding: 'utf8' });
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout;
+}
+const arConfig = (v) => JSON.stringify({ appRepos: { 'rev4nchist/factory-scratch-check': { reviewers: v } } });
+function arFixture(mainConfigText, branchConfigText) {
+  const root = mkdtempSync(path.join(tmpdir(), 'ar-main-'));
+  const primary = path.join(root, 'primary');
+  arGit(root, 'init', '-q', '-b', 'main', primary);
+  if (mainConfigText !== null) writeFileSync(path.join(primary, 'review-router.config.json'), mainConfigText);
+  else writeFileSync(path.join(primary, 'README.md'), 'x');
+  arGit(primary, 'add', '-A');
+  arGit(primary, 'commit', '-q', '-m', 'init');
+  const wt = path.join(root, 'wt');
+  arGit(primary, 'worktree', 'add', '-q', '-b', 'feat', wt);
+  if (branchConfigText !== null) {
+    writeFileSync(path.join(wt, 'review-router.config.json'), branchConfigText);
+    arGit(wt, 'add', '-A');
+    arGit(wt, 'commit', '-q', '-m', 'branch config');
+  }
+  return { root, primary, wt };
+}
+
+test('AM1: the app reviewer rule comes from main of the primary checkout, not from the worktree the script runs in', () => {
+  assert.equal(typeof RS.appReviewersFromMain, 'function', 'review-status.mjs must export appReviewersFromMain');
+  const a = arFixture(arConfig('greptile'), arConfig('none'));
+  try {
+    assert.equal(RS.appReviewersFromMain(SCRATCH, a.wt), 'greptile', 'a branch config that says none must not lower the bar');
+    assert.equal(RS.appReviewersFromMain(SCRATCH, a.primary), 'greptile');
+  } finally { rmSync(a.root, { recursive: true, force: true }); }
+  const b = arFixture(arConfig('none'), arConfig('greptile'));
+  try {
+    assert.equal(RS.appReviewersFromMain(SCRATCH, b.wt), 'none', 'main says none: the branch copy that says greptile does not matter');
+  } finally { rmSync(b.root, { recursive: true, force: true }); }
+});
+
+test('AM2: every read problem gives greptile (not a git folder, no config on main, bad JSON on main, no main branch)', () => {
+  assert.equal(typeof RS.appReviewersFromMain, 'function', 'review-status.mjs must export appReviewersFromMain');
+  const notGit = mkdtempSync(path.join(tmpdir(), 'ar-nogit-'));
+  const noCfg = arFixture(null, arConfig('none'));
+  const badJson = arFixture('{ not json', arConfig('none'));
+  const noMain = arFixture(arConfig('none'), null);
+  try {
+    arGit(noMain.primary, 'branch', '-m', 'main', 'trunk');
+    assert.equal(RS.appReviewersFromMain(SCRATCH, notGit), 'greptile', 'not a git folder');
+    assert.equal(RS.appReviewersFromMain(SCRATCH, noCfg.wt), 'greptile', 'main has no config, the branch has one that says none');
+    assert.equal(RS.appReviewersFromMain(SCRATCH, badJson.wt), 'greptile', 'bad JSON on main');
+    assert.equal(RS.appReviewersFromMain(SCRATCH, noMain.wt), 'greptile', 'no main branch');
+  } finally { for (const f of [noCfg, badJson, noMain]) rmSync(f.root, { recursive: true, force: true }); rmSync(notGit, { recursive: true, force: true }); }
+});
+
+test('AM3: the CCv3 repo never takes the app rule, even when main lists it', () => {
+  assert.equal(typeof RS.appReviewersFromMain, 'function', 'review-status.mjs must export appReviewersFromMain');
+  const f = arFixture(JSON.stringify({ appRepos: { 'rev4nchist/continuous-claude-v3': { reviewers: 'none' } } }), null);
+  try {
+    assert.equal(RS.appReviewersFromMain('Rev4nchist/Continuous-Claude-v3', f.wt), 'greptile');
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

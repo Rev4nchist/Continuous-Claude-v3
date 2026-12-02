@@ -171,7 +171,8 @@ export function envStep({ root, gates, changed = [], nodePath }) {
   const blocked = new Set();
   const fixed = gates.map((gate) => {
     let out = gate;
-    for (const need of GATE_NEEDS[gate.id] ?? []) {
+    // Own keys only: a gate id is free text for an app (pre_pr.app_gates), and `constructor` would read Object.prototype.constructor here (card env-step-own-property).
+    for (const need of Object.hasOwn(GATE_NEEDS, gate.id) ? GATE_NEEDS[gate.id] : []) {
       const hit = lookupNeed(need, { root, primary, nodePath, gateCwd: path.join(root, gate.cwd ?? '.') });
       if (hit.path) { out = absoluteArgs(out, hit); continue; }
       blocked.add(gate.id);

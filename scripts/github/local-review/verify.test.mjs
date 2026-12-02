@@ -559,3 +559,46 @@ test('a call that throws a value with no string form, or returns a result whose 
     assert.equal(out.problems.length, 3);
   } finally { t.done(); }
 });
+
+// ---------- the fenced answer (re-verifier reopen, the replay parse finding) ----------
+// The cursor backend gives all assistant text glued together: narration, then the model's verdict. A bare object after narration is no
+// verdict (placement). The prompt must ask for the one shape that parseVerdict accepts after narration: the last closed fenced block.
+
+test('V1: the prompt asks for the verdict object as the last fenced json block, with nothing after it (breaks if the prompt asks for a bare object, which the cursor backend glues to its narration)', () => {
+  const prompt = buildVerifyPrompt(finding());
+  assert.ok(prompt.includes(`${FENCE}json`), 'the answer shape is shown in a json fence');
+  assert.match(prompt, /last fenced/i);
+  assert.match(prompt, /nothing after/i);
+  assert.doesNotMatch(prompt, /exactly one JSON object and nothing else/);
+});
+
+test('V2: the prompt version is verify-v2 (breaks if the prompt text changes and the version stays)', () => {
+  assert.equal(VERIFY_PROMPT_VERSION, 'verify-v2');
+});
+
+test('V3: narration then a fenced verdict block decides; narration then a bare object keeps the finding (breaks if the fenced shape stops parsing, or a bare object after narration starts to decide)', async () => {
+  const t = makeTree();
+  try {
+    const obj = '{"verdict":"CONFIRMED","policy":false,"reason":"the code keeps the old class"}';
+    const narration = "I'll read the router and check the claim.The code keeps the old class.\n";
+    const fenced = parseVerdict(`${narration}${FENCE}json\n${obj}\n${FENCE}`);
+    assert.deepEqual([fenced.verdict, fenced.parsed], ['CONFIRMED', true]);
+    const bare = parseVerdict(`${narration.trimEnd()}${obj}`);
+    assert.deepEqual([bare.verdict, bare.parsed, bare.reason], ['UNCERTAIN', false, 'placement']);
+    const { f, out } = await verifyOne(t.tree, { text: `${narration}${FENCE}json\n${obj}\n${FENCE}`, exitCode: 0 });
+    assertKept(out, f, 'CONFIRMED', 'narration plus a fenced block');
+  } finally { t.done(); }
+});
+
+test('V4: a fenced verdict block followed by more text keeps the finding (breaks if the "nothing after it" half of the prompt rule stops being enforced)', async () => {
+  const t = makeTree();
+  try {
+    const obj = '{"verdict":"REFUTED","refutedAt":"src/app.mjs:2","policy":false}';
+    for (const tail of ['\nOne more remark.', '\n\nDone.', `\n${FENCE}text\nnote\n${FENCE}`]) {
+      const text = `Checked.\n${FENCE}json\n${obj}\n${FENCE}${tail}`;
+      assert.deepEqual([parseVerdict(text).verdict, parseVerdict(text).parsed], ['UNCERTAIN', false], JSON.stringify(tail));
+      const { f, out } = await verifyOne(t.tree, { text, exitCode: 0 });
+      assertKept(out, f, 'UNCERTAIN', JSON.stringify(tail));
+    }
+  } finally { t.done(); }
+});

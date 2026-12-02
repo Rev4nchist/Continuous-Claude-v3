@@ -286,6 +286,18 @@ test('V15: the app packages in a folder above apps/agentic-os (the worktree root
   assert.deepEqual([...envStep({ root: r.wt, gates: appGates(), nodePath: '' }).blocked].sort(), APP_IDS);
 });
 
+// Card env-step-own-property. CLI run 1 of pre-pr-app-mode: an app gate id is free text, and GATE_NEEDS is a plain object, so the lookup of
+// `constructor` found Object.prototype.constructor. `?? []` does not catch a function, and `for...of` over it threw a TypeError (exit 3, no stamp).
+test('V17: a gate named like an Object member reads as a gate with no need: the lookup does not throw and the gate is never blocked', () => {
+  const r = fakeRepo({ install: false });
+  for (const id of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    const out = envStep({ root: r.wt, gates: [gate(id)] });
+    assert.equal(out.fail, null, id);
+    assert.equal(out.blocked.size, 0, id);
+    assert.equal(out.gates.length, 1, id);
+  }
+});
+
 test('V16: the script on a checkout with every install prints env ok and exits 0 (the app gates are looked up from the app folder)', () => {
   const r = fakeRepo({ app: true });
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'env-step.mjs');
