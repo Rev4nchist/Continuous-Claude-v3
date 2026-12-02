@@ -31,6 +31,7 @@ import type { Engine } from 'claude-code/testing'
 // K19c a foreign -R, GH_REPO or a CLI that says ccv3:false lifts the lock in a CCv3 root (the checkout decides, as in the PR B gate)
 // K19d a compound command, a non-literal -R, or a CLI that says ccv3:true is let through in a CCv3 root (the lock reads no -R and no repo itself)
 // K19e a failing fs.exists or session.root after a prefilter hit allows the command (the root lookup swallowed its error and passed)
+// K19f a session rooted in an app folder (config file, no engine file) passes an app ready with no spawn: decision-gate decides (PR 4)
 // K9b  a throw after --confirm (store.set) leaves the pane on "Running" with no option Buttons   K1c a held recommendation still marks a Button Recommended
 // A2e  a late Yes posts a review request on a merged PR or on a head that moved
 // The command name: the module registers COMMAND, a word Claude Code does not ship (validate refuses "/checkpoint"); K0, K0b, K22, A4 and slash() read it.
@@ -1340,6 +1341,24 @@ describe('pr-checkpoint: lock B, shell text', () => {
     }
     expect(other.seen.ran.length).toBe(4)
     expect(argvOf(other.seen, 'checkpoint-shapes-cli')).toEqual([])
+  })
+
+  // Lane app-pr-ready-land, PR 4 (seat ruling 2026-12-02, Dave's tap "Keep rule, app session"). A session started in an APP folder is not a CCv3 root.
+  // The app folder (the scratch repo) holds review-router.config.json and a .claude folder, but not scripts/github/pr-checkpoint.mjs. The lock tells a CCv3
+  // root by that engine file only (index.tsx shellLock: fs.exists of ENGINE_REL false returns null), so an app ready reaches decision-gate, which needs the app-ask tap.
+  // Change that breaks it: the root test reads the config file or the .claude folder instead of the engine file. The lock then spawns the CLI and denies the app ready.
+  test('K19f (guard) in an app-folder root (config file and .claude, no engine file) an app ready passes the lock with no spawn: decision-gate decides with the app-ask tap', async ($, on) => {
+    const APP = 'C:/Users/dkhay/factory-scratch-check'
+    const app = world(on, {
+      root: APP,
+      missing: ['scripts/github/pr-checkpoint.mjs'],
+      files: { [`${APP}/review-router.config.json`]: JSON.stringify({ checkpoint: { enforce: true } }) },
+    })
+    await start($)
+    for (const command of ['gh pr ready 1 -R rev4nchist/factory-scratch-check', 'gh pr ready 1']) {
+      expect(LOCK_DENIED(await shell($, command)), command).toBe(false)
+    }
+    expect(argvOf(app.seen, 'checkpoint-shapes-cli')).toEqual([])
   })
 
   // The CLI's `ccv3` is the gate's own reader of a visible CCv3 signal. Dave's PR B rule: the hook never names a foreign repo; a gated command from a
