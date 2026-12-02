@@ -3813,7 +3813,7 @@ function shapesOf(raw, tool, parsed, astOnly = false) {
   if (isReadyShape(raw) || calls.open > 0) {
     const view = views[0];
     const masked = maskQuoted(view, "Bash");
-    const pr = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n#]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
+    const pr = view.includes("#") ? null : /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?pr[ \t]+(?:[^\s|;&]+[ \t]+)*?ready\b[^|;&\n]*?(?:^|\s)["']?(\d+)(?=\s|["']|$)/i.exec(view)?.[1] ?? null;
     const many = calls.total > 1 && calls.open > 0;
     for (const at2 of [{ cds: [], unknown: false, loose: false }, whereAt(cdPositions(masked, view), view.length)]) {
       add({ kind: "ready", pr, ...many ? { many: true } : {}, at: at2, text: view, mtext: masked, ftext: view, fmtext: masked, prior: NO_PRIOR, pwsh: pwshTool }, `ready|${pr}|${whereId(at2)}|${view}`);
@@ -4460,7 +4460,7 @@ function judgeReady(shape, deps, dir, cmd) {
 }
 function appReadyIn(shape, deps, dir, cmd, place) {
   if (shape.many === true) return deny("ready-many", `this command holds more than one "gh pr ready" call (folder ${at(dir)}), and Dave's ready tap names one PR. Run one ready per command: gh pr ready <n>, with its own tap.`);
-  if (shape.pr === null) return deny("no-pr", `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>).`);
+  if (shape.pr === null) return deny("no-pr", `the PR number cannot be read from this command (folder ${at(dir)}), so its ready decision cannot be found. Name the PR number in the command (gh pr ready <n>). A # anywhere in the command also gives this: remove the comment.`);
   const repo = appRepoFor(cmd, deps, dir, place, { sub: "ready", pr: shape.pr });
   if ("action" in repo) return repo;
   const key = decisionKey2({ repo: repo.key, pr: shape.pr });
