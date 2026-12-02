@@ -216,7 +216,10 @@ export function MissionControl({
         <StatTiles tiles={tiles} databaseOk={database.ok} />
 
         {/* Below the tiles on purpose: fleet-layout.spec.ts pins the tile row inside the first phone screen, and this list grows with the lane board. */}
-        <ReadyCoord coord={data.coord} />
+        {/* Card agentic-os-polish-1, fault 10: on a phone the overview shows the lane-board section after the health strip, so the strip starts in the first screen. */}
+        <div className={view === 'overview' ? 'order-3 lg:order-none' : undefined}>
+          <ReadyCoord coord={data.coord} />
+        </div>
 
         {view === 'board' ? (
           // The hook keeps old data after an endpoint change, so the Board shows only once it arrives.
@@ -283,7 +286,7 @@ export function MissionControl({
         ) : (
           // Two columns from `lg` up. On a phone the column wrappers are `contents`, so every panel
           // sits in one column and the `order-*` classes put the selected session first.
-          <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start">
+          <div className="contents lg:flex lg:flex-row lg:items-start lg:gap-3.5">
             <div className="contents lg:flex lg:min-w-0 lg:flex-[999_1_620px] lg:flex-col lg:gap-3.5">
               <div className="order-2 min-w-0 lg:order-none">
                 <HealthStrip health={data.health} />
