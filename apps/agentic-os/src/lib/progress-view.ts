@@ -49,6 +49,9 @@ export type ProgressView = {
 };
 
 /** A file older than this is not trusted. The lane export runs at least once a day (CCv3-Lane-Snapshot, 23:55), plus on every FleetOps refresh. */
+/** The reason a view is not checked when the two files disagree. */
+export const MIXED_EXPORT = 'mixed export';
+
 export const STALE_MS = 36 * 3_600_000;
 
 const CLIP = { id: 160, name: 120, title: 200, goal: 300 } as const;
@@ -117,13 +120,18 @@ export function buildProgressView(input: { projects: unknown; lanes: unknown; no
   const projectsFile = readFile(input.projects, input.nowMs);
   if (projectsFile === null) return { checked: false, asOf: null, reason: null, projects: [], skipped: 0, unmatched: 0 };
   const lanesFile = readFile(input.lanes, input.nowMs);
+  // Two files of two different exports are never joined (CLI run 1 finding, seat ruling 2026-12-02): that is "not checked", with its reason.
+  if (lanesFile !== null && Date.parse(lanesFile.exportedAt) !== Date.parse(projectsFile.exportedAt)) {
+    return { checked: false, asOf: null, reason: MIXED_EXPORT, projects: [], skipped: 0, unmatched: 0 };
+  }
 
   let skipped = 0;
   const projects = new Map<string, ProgressProject>();
   for (const raw of projectsFile.rows) {
     const p = toProject(raw);
     if (p === null) skipped += 1;
-    else if (!projects.has(p.key)) projects.set(p.key, { ...p, lanes: { checked: lanesFile !== null, items: [] } });
+    else if (projects.has(p.key)) skipped += 1; // a duplicate key: the first row stays, the second is counted
+    else projects.set(p.key, { ...p, lanes: { checked: lanesFile !== null, items: [] } });
   }
 
   let unmatched = 0;

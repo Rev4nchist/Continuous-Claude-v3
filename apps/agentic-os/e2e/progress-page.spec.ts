@@ -27,7 +27,8 @@ import { clearLaneDashDir, writeLaneDash } from './state-fixture';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..', '..', '..');
 
-const now = () => new Date().toISOString();
+// One export key for the two files of a fixture: files of two different exports are never joined (CLI run 1 finding).
+const EXPORT_AT = new Date().toISOString();
 const project = (over: Record<string, unknown>) => ({
   key: 'p', name: 'A project', goal: 'The goal of the project.', next_goal: null, done_when: 'Every end lane is done.',
   terminal_lanes: 'p-end', terminal_total: 2, terminal_done: 1, status: 'open', parked: false, proposed: false, focus: false, ...over,
@@ -38,7 +39,7 @@ const lane = (over: Record<string, unknown>) => ({
 });
 
 const PROJECTS = () => ({
-  exportedAt: now(),
+  exportedAt: EXPORT_AT,
   rows: [
     project({ key: 'e2e-engine', name: 'E2E review engine', status: 'done', terminal_done: 1, terminal_total: 1 }),
     project({ key: 'e2e-board', name: 'E2E lane board', terminal_done: 2, terminal_total: 3 }),
@@ -46,7 +47,7 @@ const PROJECTS = () => ({
   ],
 });
 const LANES = () => ({
-  exportedAt: now(),
+  exportedAt: EXPORT_AT,
   rows: [
     lane({ id: 'e2e-board-backlog', project: 'e2e-board', state: 'backlog', band: 'P2', title: 'The backlog lane of the fixture' }),
     lane({
@@ -143,8 +144,8 @@ test('6 a long lane id and title do not make the page scroll sideways', async ({
 test('7 every project row of lane-projects.json is on the page', async ({ page }) => {
   const rules = JSON.parse(readFileSync(join(REPO, 'scripts', 'coordination', 'lane-projects.json'), 'utf8')) as { projects: { key: string; name: string }[] };
   const rows = [...rules.projects, { key: 'unassigned', name: 'Unassigned' }].map((p) => project({ key: p.key, name: p.name, status: 'no_end', terminal_total: 0, terminal_done: 0 }));
-  writeLaneDash('projects', { exportedAt: now(), rows });
-  writeLaneDash('lanes', { exportedAt: now(), rows: rows.map((r, i) => lane({ id: `e2e-lane-${i}`, project: r.key as string })) });
+  writeLaneDash('projects', { exportedAt: EXPORT_AT, rows });
+  writeLaneDash('lanes', { exportedAt: EXPORT_AT, rows: rows.map((r, i) => lane({ id: `e2e-lane-${i}`, project: r.key as string })) });
   await page.goto('/progress');
   const keys = await page.getByTestId('progress-project').evaluateAll((els) => els.map((el) => el.getAttribute('data-project')));
   expect(keys).toEqual(rows.map((r) => r.key));
@@ -152,7 +153,7 @@ test('7 every project row of lane-projects.json is on the page', async ({ page }
 });
 
 test('8 files of two different exports read "not checked: mixed export", never a joined page (CLI run 1 finding)', async ({ page }) => {
-  writeLaneDash('lanes', { ...LANES(), exportedAt: new Date(Date.now() - 3_600_000).toISOString() });
+  writeLaneDash('lanes', { ...LANES(), exportedAt: new Date(Date.parse(EXPORT_AT) - 3_600_000).toISOString() });
   await page.goto('/progress');
   await expect(page.getByTestId('progress-unchecked')).toContainText('mixed export');
   await expect(page.getByTestId('progress-project')).toHaveCount(0);

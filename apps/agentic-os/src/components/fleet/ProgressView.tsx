@@ -79,12 +79,19 @@ export function ProgressView({ view, maskUnavailable }: { view: ProgressViewData
           not checked: the listed-id list could not be read, so the export is not shown
         </p>
       ) : !view.checked ? (
-        <p data-testid="progress-unchecked" className="text-sm text-muted-foreground">{NOT_CHECKED}</p>
+        <p data-testid="progress-unchecked" className="text-sm text-muted-foreground">
+          {view.reason === null ? NOT_CHECKED : `not checked: ${view.reason}, the two files of the lane export do not match`}
+        </p>
       ) : (
         <div className="flex flex-col gap-3.5">
           {view.projects.map((project) => (
             <Project key={project.key} project={project} />
           ))}
+          {view.skipped > 0 && (
+            <p data-testid="progress-skipped" className="text-xs text-muted-foreground">
+              {view.skipped} row{view.skipped === 1 ? '' : 's'} of the export left out (a bad row or a repeated project key)
+            </p>
+          )}
           {view.unmatched > 0 && (
             <p data-testid="progress-unmatched" className="text-xs text-muted-foreground">
               {view.unmatched} lane{view.unmatched === 1 ? '' : 's'} belong to no project of the export
