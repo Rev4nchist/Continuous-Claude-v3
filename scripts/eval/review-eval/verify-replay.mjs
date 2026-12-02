@@ -72,15 +72,19 @@ function classify(v) {
 
 /**
  * A failed call still ran the model, so its raw stream is kept and audited (a read outside the tree must show). It never counts.
- * Returns { streamPath } for the row, or {} when the call gave no stream or none could be saved.
+ * The stream is saved as <key>.failed.stream.jsonl.gz, and the audit gets runOk:false (the run did not report success, so a stream with
+ * no result event is no void rule). Returns { streamPath } for the row, or {} when the call gave no stream or none could be saved.
  */
 async function keepFailedStream(f, deps, captured) {
   if (!captured?.stream) return {};
-  const streamPath = await deps.saveStream(f, captured.stream);
+  const streamPath = await deps.saveStream(f, captured.stream, { failed: true });
   if (!streamPath) return {};
-  await deps.audit({ streamPath, runId: f.key, pr: f.pr, head: f.sha40, round: f.round });
+  await deps.audit({ streamPath, runId: f.key, pr: f.pr, head: f.sha40, round: f.round, runOk: false });
   return { streamPath };
 }
+
+/** The file name of a failed run's stream (see keepFailedStream and saveStream). A re-audit refuses it. */
+const FAILED_STREAM = /\.failed(\.\d+)?\.stream\.jsonl\.gz$/;
 
 /** One finding. Returns its row and, for a counted run, the verify row. */
 async function runOne(f, deps) {
@@ -289,13 +293,14 @@ export function buildRealDeps(opts = {}) {
     return { text: res.parsed?.text ?? '', exitCode: ok ? 0 : (run.status || 1), stream: run.stdout ?? '' };
   }
 
-  async function saveStream(f, stream) {
+  async function saveStream(f, stream, { failed = false } = {}) {
     if (typeof stream !== 'string' || stream === '') return null;
     mkdirSync(outDir, { recursive: true });
     const data = gzipSync(Buffer.from(stream, 'utf8'));
     // A second run of one finding gets its own file (<key>.2.stream.jsonl.gz, ...): 'wx' never overwrites a saved stream.
+    // The stream of a failed run has .failed. in its name, and a re-audit refuses it.
     for (let n = 1; n <= 1000; n += 1) {
-      const file = path.join(outDir, `${safeName(f.key)}${n === 1 ? '' : `.${n}`}.stream.jsonl.gz`);
+      const file = path.join(outDir, `${safeName(f.key)}${failed ? '.failed' : ''}${n === 1 ? '' : `.${n}`}.stream.jsonl.gz`);
       try { writeFileSync(file, data, { flag: 'wx' }); return file; } catch (err) { if (err?.code !== 'EEXIST') throw err; }
     }
     throw new Error(`verify-replay: no free file name for the stream of ${safeName(f.key)}`);
@@ -307,8 +312,8 @@ export function buildRealDeps(opts = {}) {
     return { status: r.status, stdout: r.stdout };
   };
 
-  function audit({ streamPath, runId, pr, head, round }) {
-    return io.auditReplay({ kind: 'cursor-review', streamPath, runId: st.runId ?? runId, head, pr, round, statePath, git });
+  function audit({ streamPath, runId, pr, head, round, runOk }) {
+    return io.auditReplay({ kind: 'cursor-review', streamPath, runId: st.runId ?? runId, head, pr, round, statePath, git, ...(runOk === false ? { runOk: false } : {}) });
   }
 
   return { textOf, treeFor, reserve, call, saveStream, audit };
@@ -329,6 +334,8 @@ export async function reauditSaved({ finding: f, streamPath, runId, cfg, deps, g
     if (typeof deps?.[name] !== 'function') throw new TypeError(`verify-replay: dep ${name} is required (no live fallback)`);
   }
   const meta = { reaudit: true, greenSha, runId, key: f.key };
+  // The stream of a failed run never counts. The refusal goes by file name: a renamed file passes (it guards a slip, not an attacker).
+  if (FAILED_STREAM.test(path.basename(String(streamPath ?? '')))) return { row: row(f, false, 'failed-run'), ...meta };
   const text = await deps.textOf(f);
   if (typeof text !== 'string' || text.trim() === '') return { row: row(f, false, 'no-text'), ...meta };
   const tree = await deps.treeFor(f);
