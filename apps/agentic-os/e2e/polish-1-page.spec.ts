@@ -20,6 +20,7 @@ import { clearPagesDir, clearStateDir, writePagesFile } from './state-fixture';
  *     long text folded (still in the page), and the words smoke.spec.ts reads (Attributed, Unaccounted, Duplicates, No project, Reconciled.) still visible
  *   8 the desktop right column draws an empty panel as a big dashed box (the session placeholder, the PR panel with no PR); an empty panel
  *     must be one quiet line (no dashed box, at most 40 px). Desktop only: the placeholder is hidden on a phone
+ *   10 the phone home is a long page; measured first, then a bound
  *   5 the health strip shows the AGE of a reader that failed or is degraded ("stale, 57 min"); it must show the REASON ("missing") and no age
  */
 
@@ -137,4 +138,18 @@ test('8 empty panels of the right column are one quiet line, not a dashed box', 
     expect(look.border, 'an empty panel draws no dashed box').not.toBe('dashed');
     expect(look.height, 'an empty panel is at most 40 px tall').toBeLessThanOrEqual(40);
   }
+});
+
+test('10 the first phone screen holds the waiting box, the stat tiles and the start of the health strip', async ({ page }) => {
+  const width = page.viewportSize()?.width ?? 1280;
+  test.skip(width >= 640, 'a phone-only fault');
+  await page.goto('/');
+  await expect(page.getByTestId('health-strip')).toBeVisible();
+  const screen = page.viewportSize()?.height ?? 844;
+  const top = async (id: string) => Math.round((await page.getByTestId(id).boundingBox())!.y);
+  const tops = { waiting: await top('waiting-home'), tiles: await top('stat-tiles'), coord: await top('ready-coord'), health: await top('health-strip') };
+  expect(tops.waiting, JSON.stringify(tops)).toBeLessThan(screen);
+  expect(tops.tiles, JSON.stringify(tops)).toBeLessThan(screen);
+  // The strip starts at least one header line above the fold, so the first screen shows it.
+  expect(tops.health, JSON.stringify(tops)).toBeLessThanOrEqual(screen - 40);
 });
