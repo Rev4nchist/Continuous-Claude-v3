@@ -22,7 +22,12 @@ import { formatCount } from './format';
  * What the sum proves: no session row was dropped or double-counted.
  * What it does NOT prove: that any row went to the RIGHT project. Only the
  * hand-authored mapping decides that, and nothing on this screen can validate it.
+ *
+ * Card agentic-os-polish-1, fault 7: the seven numbers are one row of chips (a title holds each hint), the verdict is one line, and the
+ * long explanation sits in a closed disclosure. Every number and every word stays in the page.
  */
+type Chip = { label: string; value: number; hint: string; tone?: string };
+
 export function AccountingBar({ fleet }: { fleet: FleetOverview }) {
   const mapped = fleet.projects.reduce((sum, p) => sum + p.sessionCount, 0);
 
@@ -56,8 +61,34 @@ export function AccountingBar({ fleet }: { fleet: FleetOverview }) {
     },
   ];
 
+  // WHICH HARNESS. Orthogonal to the arithmetic above, not another slice of it: these three sum to Attributed, and they answer a
+  // different question — not "can we account for this row" but "what wrote it". The removed CLI is broken out because it was previously
+  // counted as Claude Code, silently: agent-arch was 41% that CLI under a card that said "sessions".
+  const harness = [
+    {
+      label: 'Claude Code',
+      value: fleet.byHarness.claude,
+      hint: 'UUIDv4 session ids — written by this repo’s own hooks.',
+    },
+    {
+      label: 'Removed CLI',
+      value: fleet.byHarness.uuidv7,
+      hint:
+        'Historical UUIDv7 thread ids from the removed cross-model CLI. ' +
+        'That hook install is deleted. These rows are not still being written.',
+    },
+    {
+      label: 'Legacy',
+      value: fleet.byHarness.legacy,
+      hint:
+        'Pre-2026-07-26 s-* registrations, after removing provable duplicates. ' +
+        'An UPPER bound: undetected twins may still be inside it. Production of ' +
+        'this id shape has stopped, so the number is frozen, not growing.',
+    },
+  ];
+
   return (
-    <section className="space-y-3">
+    <section data-testid="accounting-bar" className="space-y-2">
       {!fleet.reconciles && (
         <div
           role="alert"
@@ -76,75 +107,37 @@ export function AccountingBar({ fleet }: { fleet: FleetOverview }) {
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-4">
-        {buckets.map((bucket) => (
-          <div key={bucket.label} className="bg-card p-4" title={bucket.hint}>
-            <div className={cn('text-xl font-semibold tabular-nums', bucket.tone)}>
-              {formatCount(bucket.value)}
-            </div>
-            <div className="mt-0.5 text-xs text-muted-foreground">{bucket.label}</div>
-          </div>
+      <ul className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 rounded-lg border bg-card px-3 py-1.5 text-xs leading-5">
+        {([...buckets, ...harness] as Chip[]).map((chip, index) => (
+          <li key={chip.label} title={chip.hint} className={cn('flex items-baseline gap-1', index === buckets.length && 'sm:ml-4')}>
+            <span className={cn('font-semibold tabular-nums', chip.tone)}>
+              {formatCount(chip.value)}
+            </span>
+            <span className="text-muted-foreground">{chip.label}</span>
+          </li>
         ))}
-      </div>
-
-      {/* WHICH HARNESS. Orthogonal to the arithmetic above, not another slice of it:
-          these three sum to Attributed, and they answer a different question — not
-          "can we account for this row" but "what wrote it". The removed CLI is broken out
-          because it was previously counted as Claude Code, silently: agent-arch was
-          41% that CLI under a card that said "sessions". */}
-      <div className="grid grid-cols-3 gap-px overflow-hidden rounded-lg border bg-border">
-        {(
-          [
-            {
-              key: 'claude',
-              label: 'Claude Code',
-              value: fleet.byHarness.claude,
-              hint: 'UUIDv4 session ids — written by this repo’s own hooks.',
-            },
-            {
-              key: 'uuidv7',
-              label: 'Removed CLI',
-              value: fleet.byHarness.uuidv7,
-              hint:
-                'Historical UUIDv7 thread ids from the removed cross-model CLI. ' +
-                'That hook install is deleted. These rows are not still being written.',
-            },
-            {
-              key: 'legacy',
-              label: 'Legacy',
-              value: fleet.byHarness.legacy,
-              hint:
-                'Pre-2026-07-26 s-* registrations, after removing provable duplicates. ' +
-                'An UPPER bound: undetected twins may still be inside it. Production of ' +
-                'this id shape has stopped, so the number is frozen, not growing.',
-            },
-          ] as const
-        ).map((h) => (
-          <div key={h.key} className="bg-card p-4" title={h.hint}>
-            <div className="text-xl font-semibold tabular-nums">{formatCount(h.value)}</div>
-            <div className="mt-0.5 text-xs text-muted-foreground">{h.label}</div>
-          </div>
-        ))}
-      </div>
+      </ul>
 
       <p className="text-xs leading-relaxed text-muted-foreground">
         {fleet.reconciles ? (
           <>
-            <span className="font-medium text-emerald-700 dark:text-emerald-400">
-              Reconciled.
-            </span>{' '}
-            Those four buckets sum to exactly {formatCount(fleet.totalSessionRows)} — every
-            row in <code className="text-[0.7rem]">public.sessions</code>, counted once.
+            <span className="font-medium text-emerald-700 dark:text-emerald-400">Reconciled.</span> All {formatCount(fleet.totalSessionRows)} rows
+            counted once.
           </>
         ) : (
           <>Partition check FAILED against {formatCount(fleet.totalSessionRows)} total rows.</>
-        )}{' '}
-        Per-project counts include sessions started in <strong>subdirectories and git
-        worktrees</strong> of that project, which is why one project can show hundreds of
-        sessions across a dozen path spellings without double-counting. The check proves no
-        row was lost; it cannot prove a row was attributed to the right project — that
-        depends on a hand-authored alias mapping.
+        )}
       </p>
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer">How these numbers are checked</summary>
+        <p className="mt-1 leading-relaxed">
+          Those four buckets sum to exactly {formatCount(fleet.totalSessionRows)} — every row in{' '}
+          <code className="text-[0.7rem]">public.sessions</code>, counted once. Per-project counts include sessions started in{' '}
+          <strong>subdirectories and git worktrees</strong> of that project, which is why one project can show hundreds of sessions across a
+          dozen path spellings without double-counting. The check proves no row was lost; it cannot prove a row was attributed to the right
+          project — that depends on a hand-authored alias mapping.
+        </p>
+      </details>
     </section>
   );
 }
