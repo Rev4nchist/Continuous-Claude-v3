@@ -61,6 +61,8 @@ export default defineConfig({
     'facts-cache.spec.ts',
     // card agentic-os-day-readers: the lands, sessions and Stuck readers, compared with the real Today page
     'day-readers.spec.ts',
+    // card agentic-os-progress-view: one row per project of the lane export, with its lanes
+    'progress-view.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,

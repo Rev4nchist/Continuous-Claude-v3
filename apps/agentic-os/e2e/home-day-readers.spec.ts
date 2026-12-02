@@ -134,3 +134,24 @@ test('7 the screen shows the same times and words as the Today page', async ({ p
   const rows = page.getByTestId('day-land');
   for (let i = 0; i < landTimes.length; i++) await expect(rows.nth(i)).toContainText(landTimes[i]);
 });
+
+test('8 a very long lane id wraps inside the screen (card agentic-os-progress-view, seat ruling 2026-12-02)', async ({ page }) => {
+  const longId = `e2e-${'long-lane-segment-'.repeat(8)}end`;
+  writePagesFile('facts', {
+    ...FACTS,
+    lands: [{ ...FACTS.lands[0], lanes: [longId] }],
+    board: { ...FACTS.board, sessions: [{ ...FACTS.board.sessions[0], lane: longId }] },
+  });
+  await page.goto('/');
+  await expect(page.getByTestId('day-readers')).toBeVisible();
+  const width = page.viewportSize()?.width ?? 0;
+  const codes = page.getByTestId('day-readers').locator('code');
+  const count = await codes.count();
+  expect(count).toBeGreaterThan(1);
+  for (let i = 0; i < count; i++) {
+    const box = await codes.nth(i).boundingBox();
+    expect((box as { x: number; width: number }).x + (box as { x: number; width: number }).width).toBeLessThanOrEqual(width);
+  }
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(over).toBeLessThanOrEqual(0);
+});

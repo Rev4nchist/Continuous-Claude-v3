@@ -11,7 +11,7 @@ function ItemRow({ item, showId }: { item: WaitingItem; showId: boolean }) {
   return (
     <li data-testid="waiting-item" className="min-w-0 border-t px-3 py-2 first:border-t-0">
       <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
-        {showId && <code className="shrink-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{item.id}</code>}
+        {showId && <code className="min-w-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{item.id}</code>}
         <span className="min-w-0 [overflow-wrap:anywhere]">{item.title}</span>
         {item.ageDays !== null && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.ageDays} d</span>}
         {item.band !== null && (

@@ -32,7 +32,7 @@ import { CLIP, str } from './state-files';
 const MAX_BYTES = 1024 * 1024;
 const FILES: readonly FlowFileName[] = ['flow', 'factory'];
 
-function laneDashDir(): string {
+export function laneDashDir(): string {
   const fromEnv = process.env.AGENTIC_OS_LANE_DASH_DIR;
   if (fromEnv) return fromEnv;
   const home = process.env.USERPROFILE || process.env.HOME || '';
