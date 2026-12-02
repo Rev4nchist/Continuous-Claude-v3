@@ -57,6 +57,8 @@ export default defineConfig({
     'harness-cancel.spec.ts',
     // card agentic-os-shell: the Waiting for you list of the home page
     'waiting-list.spec.ts',
+    // card aos-home-poll-cache: the facts cache of the home (the collector run and the clock are injected)
+    'facts-cache.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,

@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { defineConfig } from '@playwright/test';
 
@@ -114,6 +115,9 @@ export default defineConfig({
       AGENTIC_OS_SPEND_DIR: E2E_SPEND_DIR,
       AGENTIC_OS_LANE_DASH_DIR: E2E_LANE_DASH_DIR,
       AGENTIC_OS_PAGES_DIR: E2E_PAGES_DIR,
+      // The collector the server runs when the pages folder holds no facts.json: a fake that waits as long as collector.json says
+      // (e2e/fixtures/fake-collector.mjs), so no test ever runs the real collector.
+      AGENTIC_OS_COLLECT_SCRIPT: fileURLToPath(new URL('./e2e/fixtures/fake-collector.mjs', import.meta.url)),
     },
     url: `${ORIGIN}/icon.svg`,
     reuseExistingServer: false,
