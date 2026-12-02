@@ -1067,13 +1067,15 @@ async function stageVerify(s, c) {
   const cut = f.findings.map((x) => (x.severity === 'major' && !majorThreshold(x.pReal) ? { ...x, severity: 'minor' } : x));
   c.verifyRuns = [];
   const out = await verifyFindings(cut, { call: verifyCaller(s, c, c.verifyRuns), reviewDir: c.prep.dir });
-  const refuted = new Set(out.dropped.map((x) => x.finding.id));
+  const refutedBy = new Map(out.dropped.map((x) => [x.finding.id, x.finding]));
+  const refuted = new Set(refutedBy.keys());
   // Each verify row names the run of its call, so a reader joins the row, the ledger start line and the stream (<runId>.stream.jsonl.gz beside the record).
   const runOf = new Map(c.verifyRuns.map((v) => [v.findingId, v.runId]));
   c.filtered = {
     ...f, findings: cut.filter((x) => !refuted.has(x.id)), kept: f.kept.filter((x) => !refuted.has(x.id)), dropped: f.dropped, // a refutation is a verify row, not a filter drop: the funnel list names only the filter reasons
     problems: [...f.problems, ...out.problems], uncertainMajors: out.uncertainMajors,
-    verify: out.verify.map((row) => (runOf.has(row.findingId) ? { ...row, runId: runOf.get(row.findingId) } : row)), verifyRunIds: c.verifyRuns.map((v) => v.runId),
+    // A refuted row also holds the whole finding (the answer-key audit and verify-replay read its text); no other row does.
+    verify: out.verify.map((row) => ({ ...row, ...(runOf.has(row.findingId) ? { runId: runOf.get(row.findingId) } : {}), ...(refutedBy.has(row.findingId) ? { finding: refutedBy.get(row.findingId) } : {}) })), verifyRunIds: c.verifyRuns.map((v) => v.runId),
   };
   return null;
 }
