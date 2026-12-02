@@ -543,6 +543,10 @@ export const SURFACES = [
       appendTouched: { globs: ['opc/**/test_*.py'], relativeTo: 'opc', noneNote: 'opc changed with no test file touched, so no pytest ran: run uv run pytest in opc for the area you changed' },
     }],
   },
+  // Card prepr-tap-table-check. docs/coordination/seat-rules.md has rows generated from STORE_STEP (ship-ask.mjs) and STEPS (lib/decisions.mjs).
+  // CI job coordination-db fails on a drifted row (tap-table.test.mjs R1, R18), but the 'coordination' surface above only fires on
+  // scripts/coordination/**. PR 882 (c9657a21) passed pre-pr and failed CI for that reason. The check ends in well under a second.
+  { id: 'tap-table', globs: ['scripts/github/ship-ask.mjs', 'scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'], gates: [cheapGate('tap-table-check', 'scripts/coordination/tap-table.mjs', ['--check'])] },
   { id: 'sync', globs: ['scripts/sync-to-active*', 'scripts/sync-claude.sh'], gates: [{ id: 'sync-cursor-test', cmd: 'bash', args: ['scripts/sync-to-active-cursor.test.sh'], cwd: '.', timeoutMs: 5 * MIN }] },
   {
     // The same files as the CI job coordination-db (.github/workflows/ccv3-checks.yml), named one by one: a missing file
