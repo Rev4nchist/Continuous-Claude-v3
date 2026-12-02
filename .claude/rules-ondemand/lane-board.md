@@ -16,7 +16,6 @@ Full design: `C:/Users/dkhay/continuous-claude/.claudedocs/2026-11-04-per-projec
 - **Dependency**: lane A waits on lane B (table `lane_dep`). Open until B is done with proof (`done --merged <sha>` or `done --no-pr --evidence`). `claim` refuses A; the page shows "waits on".
 - **Park**: `park <id>` keeps your held lane up to 7 days. Longer: `release --blocked`.
 - **Band**: P0, P1, P2 or NULL (Unsorted). Written only by an explicit choice (the `band` verb or a card's Band select), never by a drag. **Rank**: `lane.priority`, the order inside a band. **Reminder**: a lane with a due time (`remind set`); `next` skips it. See COORDINATION.md "Band and rank".
-- **Risk band**: LOW, MID, ELEVATED, HIGH or CRITICAL, set for a PR by `bandOf` in `scripts/github/review-router.mjs`. It is not a **Band**: write "risk band" in full.
 - **Program**: lanes with one goal and one map, `docs/<program>/map.md`. The review engine has the `re-` lanes. **Wave**: a group of lanes in the map's Waves table. Each dependency is in an earlier wave.
 - **Master card**: the one lane that stands for a program (`re-program`). It shows HOLD or GO. **Coordinator seat**: the session that holds it. It changes the map, runs decision points with Dave and rechecks each done. It does no build work under that lane.
 - **Board**: lanes and events under one `project_key`. **Board key**: the registry key; cooperative, not security.
@@ -26,11 +25,6 @@ Full design: `C:/Users/dkhay/continuous-claude/.claudedocs/2026-11-04-per-projec
   **Session handle**: `#` + the first 8 hex of the session id, e.g. `#0d40499c`. **Label**: `name #sid8`.
   Write a session as `trex #0d40499c` or `#0d40499c`, never as bare hex. Identity file: `~/.claude/state/identity/<uuid>.json`.
   A session with no name gets an animal word from session-register at SessionStart (not headless `claude -p`).
-- **Handoff**: a row in the Notion 📬 Handoffs database (YAML copy in `thoughts/shared/handoffs/`) that lets a new session resume work.
-  Outcome is one of `SUCCEEDED`, `PARTIAL_PLUS`, `PARTIAL_MINUS`, `FAILED`.
-- **Bridge / Notion Bridge**: the HQ page and queues Eve and Code exchange work through.
-- **Memory**: PostgreSQL + pgvector learnings; **recall** reads, **store** writes. **MEMORY MATCH**: the
-  hook found a relevant learning.
 
 <!-- standard-rules:start -->
 ## Rules of the coordination standard

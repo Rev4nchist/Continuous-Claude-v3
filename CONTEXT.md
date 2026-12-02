@@ -39,7 +39,14 @@
 
 ## Coordination
 
-The coordination words (lane, claim, park, band, rank, program, seat, board, session name, handoff) are defined in `.claude/rules-ondemand/lane-board.md`, section "Coordination words". It loads at the first lane command.
+The lane words (lane, dependency, park, band, rank, reminder, program, wave, master card, coordinator seat, board, lane shim, phone page, session name, session handle) are defined in `.claude/rules-ondemand/lane-board.md`, section "Coordination words". It loads at the first lane command.
+
+- **Risk band**: LOW, MID, ELEVATED, HIGH or CRITICAL, set for a PR by `bandOf` in `scripts/github/review-router.mjs`. It is not a **Band**: write "risk band" in full.
+- **Handoff**: a row in the Notion 📬 Handoffs database (YAML copy in `thoughts/shared/handoffs/`) that lets a new session resume work.
+  Outcome is one of `SUCCEEDED`, `PARTIAL_PLUS`, `PARTIAL_MINUS`, `FAILED`.
+- **Bridge / Notion Bridge**: the HQ page and queues Eve and Code exchange work through.
+- **Memory**: PostgreSQL + pgvector learnings; **recall** reads, **store** writes. **MEMORY MATCH**: the
+  hook found a relevant learning.
 
 ## Work products
 
