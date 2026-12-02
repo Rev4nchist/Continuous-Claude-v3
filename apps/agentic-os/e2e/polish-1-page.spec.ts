@@ -10,6 +10,8 @@ import { clearPagesDir, clearStateDir, writePagesFile } from './state-fixture';
  *
  * Ways the page can fail (one test each, numbered by the fault):
  *   1 the home shows two lists of what waits for Dave (Ready for Dave and Waiting for you), each with its own heading
+ *   2 the phone nav wraps to several rows (ten tabs), so the first screen holds the nav and little else; the tabs must sit in ONE row
+ *     (a phone-only fault: the desktop project passes this row before and after the fix)
  */
 
 const DAY = '2026-12-02';
@@ -40,4 +42,15 @@ test('1 one waiting list: the session asks sit inside the Waiting for you box, u
   await expect(home.getByTestId('ready-for-dave')).toHaveCount(1);
   // One top heading for the whole list: neither "Ready for Dave" nor "Waiting for you" appears twice as a box title.
   await expect(page.getByRole('heading', { level: 2, name: /^(Waiting for you|Ready for Dave)/ })).toHaveCount(1);
+});
+
+test('2 the nav tabs sit in one row, and the page does not scroll sideways', async ({ page }) => {
+  await page.goto('/');
+  const tabs = page.getByTestId('nav-tab');
+  await expect(tabs).toHaveCount(10);
+  const tops = await tabs.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+  expect(new Set(tops).size, `tab tops ${JSON.stringify(tops)}`).toBe(1);
+  // The row may scroll inside the nav, never the page.
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
 });
