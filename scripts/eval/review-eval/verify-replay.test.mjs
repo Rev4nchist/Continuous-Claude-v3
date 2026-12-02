@@ -32,6 +32,13 @@
 //   R29 a re-audit takes a non-dev PR
 //   R30 a stream with no answer is counted as a verdict
 //   R31 to R35 the model verdict behind narration is hidden by the production parse (placement), or a refute behind narration is missed
+//   Follow-ups (lane re-verifier-replay-followups):
+//   R36 a fenced verdict reads UNCERTAIN in the diagnostic column (the closing fence stays after the object)
+//   R37 a failed call drops its raw stream and writes no audit line
+//   R38 a second run of one finding overwrites its saved stream
+//   R39 a re-audit counts a stream from another model, or one that names none
+//   R40 a bad --max (0, negative, fraction, word, no value) is read as no limit
+//   R41 --list calls GitHub, so its counts are wrong or slow without it
 // All fixtures are inline: synthetic PR numbers, a temp tree, injected deps. No live ledger, no network, no real PR id.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -40,7 +47,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
-import { assertDevPr, buildRealDeps, outsideDiffItem, pickCandidates, reauditSaved, runReplay } from './verify-replay.mjs';
+import { assertDevPr, buildRealDeps, main, outsideDiffItem, pickCandidates, reauditSaved, runReplay } from './verify-replay.mjs';
 
 const SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
@@ -569,4 +576,127 @@ test('R35 the last verdict object is the answer, and text with no object is unce
     assert.equal(b.rows[0].modelVerdict, 'UNCERTAIN');
     assert.equal(b.modelCounts.uncertain, 1);
   } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+// ---------- follow-ups (lane re-verifier-replay-followups) ----------
+
+test('R36 a verdict in a fenced block reads the same in the diagnostic column as in production (a)', async () => {
+  // Breaks when: lastVerdictObject keeps the closing fence after the object, so the diagnostic parse reads UNCERTAIN for a fenced answer.
+  const t = tempTree();
+  try {
+    const fenced = `I read the router.\n\`\`\`json\n${JSON.stringify({ verdict: 'CONFIRMED', policy: false, reason: 'ok' })}\n\`\`\`\n`;
+    const rep = await runReplay({ findings: [finding()], cfg: CFG, deps: deps(t.tree, { call: callWith(fenced) }) });
+    assert.equal(rep.rows[0].verdict, 'CONFIRMED');
+    assert.equal(rep.rows[0].modelVerdict, 'CONFIRMED');
+    assert.deepEqual(rep.counts, rep.modelCounts);
+    assert.doesNotMatch(rep.notes.join('\n'), /differ/);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R37 a failed call keeps its raw stream and writes its audit line, and it stays no count (b)', async () => {
+  // Breaks when: runInTree returns on an unverified call before saveStream and audit, so the stream and its audit line are lost.
+  const t = tempTree();
+  try {
+    const saved = [];
+    const audited = [];
+    const d = deps(t.tree, {
+      call: async () => ({ text: '', exitCode: 1, stream: 'failed-stream\n' }),
+      saveStream: async (f, s) => { saved.push(s); return `streams/${f.key}.stream.jsonl.gz`; },
+      audit: (o) => { audited.push(o.streamPath); return { patch: {} }; },
+    });
+    const rep = await runReplay({ findings: [finding()], cfg: CFG, deps: d });
+    assert.deepEqual(saved, ['failed-stream\n']);
+    assert.deepEqual(audited, ['streams/101:1.stream.jsonl.gz']);
+    assert.equal(rep.rows[0].counted, false);
+    assert.equal(rep.rows[0].reason, 'unverified');
+    assert.equal(rep.runs.unverified, 1);
+    assert.equal(rep.counts.uncertain, 0);
+    // A call that gives no stream has nothing to keep: no save and no audit.
+    saved.length = 0;
+    audited.length = 0;
+    await runReplay({ findings: [finding()], cfg: CFG, deps: { ...d, call: async () => ({ text: '', exitCode: 1 }) } });
+    assert.equal(saved.length + audited.length, 0);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R38 a second run of one finding never overwrites the saved stream of the first (c)', async () => {
+  // Breaks when: saveStream writes to the same file name again, so the stream of an earlier counted run is lost.
+  const r = realDeps();
+  try {
+    const first = await r.d.saveStream(finding(), 'FIRST-RUN\n');
+    const second = await r.d.saveStream(finding(), 'SECOND-RUN\n');
+    assert.notEqual(first, second);
+    assert.equal(gunzipSync(readFileSync(first)).toString('utf8'), 'FIRST-RUN\n');
+    assert.equal(gunzipSync(readFileSync(second)).toString('utf8'), 'SECOND-RUN\n');
+    assert.match(path.basename(second), /\.stream\.jsonl\.gz$/);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('R39 a re-audit counts only a stream that names the allowed model (d)', async () => {
+  // Breaks when: reauditSaved reads the answer of a stream from another model, or from a stream that names none, and counts it.
+  const t = tempTree();
+  try {
+    const answer = verdictText({ verdict: 'CONFIRMED', policy: false, reason: 'ok' });
+    const named = (model) => [
+      ...(model ? [JSON.stringify({ type: 'system', subtype: 'init', model })] : []),
+      JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: answer, usage: {} }),
+    ].join('\n') + '\n';
+    for (const bad of ['Auto', 'Grok 4.7 256K High Fast', 'Composer 2.5', null]) {
+      let audits = 0;
+      const d = { ...reauditDeps(t.tree), readStream: async () => named(bad), audit: () => { audits += 1; return { patch: {} }; } };
+      const rec = await reauditSaved({ finding: finding(), streamPath: 's.gz', runId: 'LEDGER-9', cfg: CFG, deps: d, greenSha: 'c'.repeat(40) });
+      assert.equal(rec.row.counted, false, String(bad));
+      assert.equal(rec.row.reason, 'model-unverified', String(bad));
+      assert.equal(rec.v, undefined);
+      assert.equal(audits, 0);
+    }
+    const ok = { ...reauditDeps(t.tree), readStream: async () => named('Grok 4.7 256K High') };
+    assert.equal((await reauditSaved({ finding: finding(), streamPath: 's.gz', runId: 'LEDGER-9', cfg: CFG, deps: ok, greenSha: 'c'.repeat(40) })).row.counted, true);
+    await assert.rejects(reauditSaved({ finding: finding(), streamPath: 's.gz', runId: 'X', cfg: CFG, deps: ok, greenSha: 'c'.repeat(40), model: 'auto' }), (e) => e instanceof TypeError && /model/.test(e.message));
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+// main() with --list reads the dataset file that VERIFY_REPLAY_DATASET names. Its dev PR comes from config.json at run time (no id in this file).
+const devPr = () => JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8')).holdoutExclude[0];
+
+function listDataset(findings) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vr-list-'));
+  const file = path.join(dir, 'dataset.json');
+  writeFileSync(file, JSON.stringify({ prs: [], findings }));
+  return { dir, env: { ...process.env, VERIFY_REPLAY_DATASET: file } };
+}
+
+test('R40 a bad --max is refused, not turned into no limit (e)', async () => {
+  // Breaks when: parseArgs lets 0, a negative number, a fraction, a word or a missing value through as "no limit".
+  const { dir, env } = listDataset([]);
+  try {
+    for (const bad of [['--max', '0'], ['--max', '-3'], ['--max', '1.5'], ['--max', 'abc'], ['--max']]) {
+      await assert.rejects(main(['--list', ...bad], env), (e) => /--max/.test(e.message), bad.join(' '));
+    }
+    assert.deepEqual(await main(['--list', '--max', '3'], env), { total: 0, bySource: {} });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('R41 --list counts by source from the dataset and calls no GitHub (f)', async () => {
+  // Breaks when: --list resolves findings through gh: with no gh every finding falls to "round", and the counts are wrong or slow.
+  const pr = devPr();
+  const base = { pr, severity: 'major', verdict: 'real', path: 'a.js', round: 1 };
+  const { dir, env } = listDataset([
+    { ...base, comment_id: 11, source: 'cr' },
+    { ...base, comment_id: 12, source: 'review_body_outside_diff' },
+    { ...base, source: 'cr' },
+  ]);
+  const noGh = mkdtempSync(path.join(os.tmpdir(), 'vr-nogh-'));
+  const savedPath = process.env.PATH;
+  const savedPathWin = process.env.Path;
+  process.env.PATH = noGh;
+  process.env.Path = noGh;
+  try {
+    assert.deepEqual(await main(['--list'], { ...env, PATH: noGh, Path: noGh }), { total: 3, bySource: { inline: 1, outside: 1, round: 1 } });
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+    if (savedPathWin === undefined) delete process.env.Path; else process.env.Path = savedPathWin;
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(noGh, { recursive: true, force: true });
+  }
 });
