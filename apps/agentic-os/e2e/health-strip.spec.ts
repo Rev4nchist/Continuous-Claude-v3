@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import { createCachedProbe } from '../src/lib/cached-probe';
 import { autoStartWord, buildHealthStrip, STALE_SEC } from '../src/lib/health-strip';
 
 /**
@@ -106,6 +107,59 @@ test('12 auto-start word: a failed read without a find is not checked, never not
   expect(autoStartWord({ taskExit: 5, startupEntry: false })).toBe('not checked');
   expect(autoStartWord({ taskExit: null, startupEntry: null })).toBe('not checked');
   expect(autoStartWord(null)).toBe('not checked');
+});
+
+// CLI run 1 minor (auto-start.ts:51): the cache was set after the probe ended, so two cold polls could each spawn schtasks.
+// createCachedProbe keeps the pending promise, so overlapping calls share one probe.
+const gate = <T,>() => {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+  return { promise, resolve, reject };
+};
+
+test('13 two overlapping calls run the probe once and both get its value', async () => {
+  let runs = 0;
+  const g = gate<string>();
+  const get = createCachedProbe(() => (runs++, g.promise), 300_000, 'fallback');
+  const [a, b] = [get(1000), get(1005)];
+  g.resolve('set');
+  expect([await a, await b, runs]).toEqual(['set', 'set', 1]);
+});
+
+test('14 inside the TTL no probe runs; at the TTL it runs again', async () => {
+  let runs = 0;
+  const get = createCachedProbe(async () => ++runs, 300_000, -1);
+  expect(await get(1000)).toBe(1);
+  expect(await get(1000 + 299_999)).toBe(1);
+  expect(await get(1000 + 300_000)).toBe(2);
+  expect(runs).toBe(2);
+});
+
+test('15 a failed probe gives the fallback, is not pending after, and probes again after the TTL', async () => {
+  let runs = 0;
+  const get = createCachedProbe(async () => {
+    runs++;
+    if (runs === 1) throw new Error('boom');
+    return 'set';
+  }, 300_000, 'not checked');
+  expect(await get(1000)).toBe('not checked');
+  expect(await get(2000)).toBe('not checked');
+  expect(runs).toBe(1);
+  expect(await get(1000 + 300_000)).toBe('set');
+  expect(runs).toBe(2);
+});
+
+test('16 a clock that goes backward probes again, and a throw in the probe call itself is a failure too', async () => {
+  let runs = 0;
+  const get = createCachedProbe(() => {
+    runs++;
+    if (runs === 2) throw new Error('sync throw');
+    return Promise.resolve('ok');
+  }, 300_000, 'fb');
+  expect(await get(10_000)).toBe('ok');
+  expect(await get(5_000)).toBe('fb');
+  expect(runs).toBe(2);
 });
 
 test('app process: up with a start time, not checked without', () => {
