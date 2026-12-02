@@ -115,6 +115,8 @@ export default defineConfig({
       AGENTIC_OS_SPEND_DIR: E2E_SPEND_DIR,
       AGENTIC_OS_LANE_DASH_DIR: E2E_LANE_DASH_DIR,
       AGENTIC_OS_PAGES_DIR: E2E_PAGES_DIR,
+      // The test-harness flag: only with it does the server honour AGENTIC_OS_COLLECT_SCRIPT (src/lib/collector-script.ts).
+      AGENTIC_OS_E2E: '1',
       // The collector the server runs when the pages folder holds no facts.json: a fake that waits as long as collector.json says
       // (e2e/fixtures/fake-collector.mjs), so no test ever runs the real collector.
       AGENTIC_OS_COLLECT_SCRIPT: fileURLToPath(new URL('./e2e/fixtures/fake-collector.mjs', import.meta.url)),

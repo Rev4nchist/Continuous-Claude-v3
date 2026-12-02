@@ -10,7 +10,8 @@ import { clearPagesDir, writePagesFile } from './state-fixture';
  * this row proves the server is wired to them.
  *
  * The server keeps the collector's facts in memory for a minute, and both Playwright projects share one server, so this spec runs ONCE, on
- * the desktop project: a second run would find the cache already full. Its own file, so no other spec can fill the cache first.
+ * the desktop project: a second run would find the cache already full. The server consults the fake collector, and so the cache, only while
+ * collector.json is in the pages folder, so no other row reads what this one leaves behind.
  */
 
 const POLL_DEADLINE_MS = 15_000;
