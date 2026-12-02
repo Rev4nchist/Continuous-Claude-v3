@@ -360,7 +360,7 @@ test.describe('layout at 390 px', () => {
     test.skip(testInfo.project.name !== 'phone', 'phone layout: runs in the phone project only');
   });
 
-  test('a selected session sits above Projects, and the page does not scroll sideways', async ({
+  test('a selected session sits above Waiting for you, and the page does not scroll sideways', async ({
     page,
     request,
   }) => {
