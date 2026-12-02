@@ -116,15 +116,6 @@ async function waitForHydration(page: Page): Promise<void> {
   });
 }
 
-/** The project cards: articles that hold an h3 (the session detail is an article too, with an h2). */
-const projectCards = (page: Page): Locator => page.locator('article').filter({ has: page.locator('h3') });
-
-/** How many distinct left edges the project cards have: the number of columns of the grid. */
-async function projectColumns(page: Page): Promise<{ columns: number; cards: number }> {
-  const lefts = await projectCards(page).evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left)));
-  return { columns: new Set(lefts).size, cards: lefts.length };
-}
-
 const refreshButton = (page: Page): Locator =>
   page.getByRole('button', { name: /updated \d+s ago/ });
 
@@ -181,14 +172,14 @@ test.describe('layout at every width', () => {
     expect(labels).toEqual(['Live', 'Needs Dave', 'Quota and spend', 'Rule breaks', 'Active lanes', 'Open PRs']);
   });
 
-  test('the left column reads Projects, then Live sessions, then Unmatched sessions', async ({ page }) => {
+  test('the left column reads Waiting for you, then Live sessions, then Unmatched sessions', async ({ page }) => {
     await page.goto('/');
     await waitForHydration(page);
 
-    const projects = await box(h2(page, /^Projects/), 'the Projects header');
+    const projects = await box(h2(page, /^Waiting for you/), 'the Waiting for you header');
     const live = await box(h2(page, /^Live sessions/), 'the Live sessions header');
     const unmatched = await box(h2(page, /^Unmatched sessions/), 'the Unmatched sessions header');
-    expect(projects.y, 'Projects above Live sessions').toBeLessThan(live.y);
+    expect(projects.y, 'Waiting for you above Live sessions').toBeLessThan(live.y);
     expect(live.y, 'Live sessions above Unmatched sessions').toBeLessThan(unmatched.y);
     // One column: the three panels start at the same left edge.
     expect(Math.abs(projects.x - live.x)).toBeLessThan(2);
@@ -326,18 +317,10 @@ test.describe('layout at 1440 px', () => {
     const gap = prs.y - (detail.y + detail.height);
     expect(gap, `PR panel top ${prs.y} minus detail bottom ${detail.y + detail.height}`).toBeGreaterThanOrEqual(0);
     expect(gap, 'the PR panel must follow the detail within one panel gap').toBeLessThan(24);
-    // Right column: both panels start right of the left column's Projects panel.
-    const projects = await box(h2(page, /^Projects/), 'the Projects header');
+    // Right column: both panels start right of the left column's Waiting for you panel.
+    const projects = await box(h2(page, /^Waiting for you/), 'the Waiting for you header');
     expect(detail.x).toBeGreaterThan(projects.x + projects.width / 2);
     expect(Math.abs(prs.x - detail.x)).toBeLessThan(2);
-  });
-
-  test('the Projects grid has four columns (fewer only when the registry has fewer projects)', async ({ page }) => {
-    await page.goto('/');
-    await waitForHydration(page);
-    const { columns, cards } = await projectColumns(page);
-    expect(cards, 'the registry needs at least one project card').toBeGreaterThan(0);
-    expect(columns).toBe(Math.min(cards, 4));
   });
 
   test('Live sessions start in the first screen: the first card begins above the fold', async ({ page, request }) => {
@@ -368,51 +351,6 @@ test.describe('layout at 1440 px', () => {
       .evaluateAll((els) => els.filter((el) => el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1).length);
     expect(clipped, 'tiles whose content is cut off').toBe(0);
   });
-
-  test('a project card is name, counts and status, with the rest behind a closed disclosure', async ({ page }) => {
-    await page.goto('/');
-    await waitForHydration(page);
-    const card = projectCards(page).first();
-    const more = card.locator('details');
-    await expect(more).toHaveCount(1);
-    expect(await more.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
-    await expect(card.getByTestId('project-counts')).toBeVisible();
-    await expect(card.getByTestId('project-status')).toBeVisible();
-    for (const hidden of ['Last active', 'Path spellings']) {
-      await expect(card.getByText(hidden), `"${hidden}" is behind the disclosure`).toBeHidden();
-    }
-    await more.locator('summary').click();
-    await expect(card.getByText('Last active')).toBeVisible();
-    await expect(card.getByText('Path spellings')).toBeVisible();
-  });
-
-  test('a project key is never cut with an ellipsis', async ({ page }) => {
-    await page.goto('/');
-    await waitForHydration(page);
-    const overflow = await projectCards(page).evaluateAll((els) =>
-      els.flatMap((el) => [...el.querySelectorAll('p')].map((p) => getComputedStyle(p).textOverflow)),
-    );
-    expect(overflow).not.toContain('ellipsis');
-  });
-
-  test('no project name is clipped in the Projects grid', async ({ page }) => {
-    await page.goto('/');
-    await waitForHydration(page);
-
-    const names = page.getByRole('article').getByRole('heading', { level: 3 });
-    const count = await names.count();
-    expect(count, 'the registry needs at least one project card').toBeGreaterThan(0);
-    const clipped = await names.evaluateAll((els) =>
-      els
-        .map((h3) => {
-          const target = h3.querySelector('button') ?? h3;
-          return { text: target.textContent ?? '', clipped: target.scrollWidth > target.clientWidth };
-        })
-        .filter((item) => item.clipped)
-        .map((item) => item.text),
-    );
-    expect(clipped, 'these project names are cut off').toEqual([]);
-  });
 });
 
 // --- 390: the phone layout ------------------------------------------------------------------------
@@ -422,7 +360,7 @@ test.describe('layout at 390 px', () => {
     test.skip(testInfo.project.name !== 'phone', 'phone layout: runs in the phone project only');
   });
 
-  test('a selected session sits above Projects, and the page does not scroll sideways', async ({
+  test('a selected session sits above Waiting for you, and the page does not scroll sideways', async ({
     page,
     request,
   }) => {
@@ -433,8 +371,8 @@ test.describe('layout at 390 px', () => {
     expect(page.viewportSize()?.width).toBe(390);
 
     const detail = await box(page.getByTestId('session-detail'), 'the session detail');
-    const projects = await box(h2(page, /^Projects/), 'the Projects header');
-    expect(detail.y, 'on a phone the selected session comes before Projects').toBeLessThan(projects.y);
+    const projects = await box(h2(page, /^Waiting for you/), 'the Waiting for you header');
+    expect(detail.y, 'on a phone the selected session comes before Waiting for you').toBeLessThan(projects.y);
     expect(await horizontalOverflow(page), 'overview with a detail open is wider than the screen').toBeLessThanOrEqual(0);
 
     // The same page without a selection must not scroll sideways either.
@@ -456,14 +394,6 @@ test.describe('layout at 390 px', () => {
       .getByTestId('stat-tile')
       .evaluateAll((els) => els.filter((el) => el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1).length);
     expect(clipped, 'tiles whose content is cut off').toBe(0);
-  });
-
-  test('the Projects grid is one column', async ({ page }) => {
-    await page.goto('/');
-    await waitForHydration(page);
-    const { columns, cards } = await projectColumns(page);
-    expect(cards).toBeGreaterThan(0);
-    expect(columns).toBe(1);
   });
 
   test('the Ready for Dave header is at most two lines tall, with the longest count text', async ({ page, request }) => {

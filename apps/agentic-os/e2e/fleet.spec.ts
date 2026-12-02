@@ -163,9 +163,6 @@ const projectCard = (page: Page, displayName: string): Locator =>
     .filter({ has: page.getByRole('heading', { level: 3, name: displayName, exact: true }) })
     .first();
 
-const projectButton = (page: Page, displayName: string): Locator =>
-  projectCard(page, displayName).getByRole('button', { name: displayName, exact: true });
-
 /** A 3-step plan: step 1 done, step 2 doing, step 3 todo. No proofs. */
 const PLAN: FixturePlanStep[] = [
   { id: 'p1', text: 'E2E step one', status: 'done' },
@@ -723,89 +720,6 @@ test.describe('ask rules', () => {
       )
       .toEqual([olderSession.id, newerSession.id]);
     await expect(page.getByTestId('ready-item').first()).toContainText('E2E older ask');
-  });
-});
-
-// --- Spec 8: project filter ----------------------------------------------------------------
-
-test.describe('project card filter', () => {
-  test('clicking a project card filters the session cards, Clear restores them', async ({
-    page,
-    request,
-  }) => {
-    const errors = watchErrors(page);
-    const first = await loadSnapshot(request);
-    expectFleetKeys(first);
-    // A live session that maps to a project; one with no mapping cannot be filtered by a project card.
-    const live = liveSessions(first).find((s) => s.projectKey !== null && s.projectDisplayName !== null);
-    test.skip(
-      live === undefined,
-      'Precondition missing: no live session maps to a project (projectKey and projectDisplayName set).',
-    );
-    if (live === undefined) return;
-
-    writeState(live.id, {
-      brief: makeBrief({ title: 'E2E filter control', plan: PLAN }),
-    });
-
-    const snapshot = await loadSnapshot(request);
-    const total = snapshot.cards.length;
-    const inProject = snapshot.cards.filter((c) => c.projectKey === live.projectKey);
-    const displayName = live.projectDisplayName as string;
-    expect(inProject.length).toBeGreaterThanOrEqual(1);
-
-    await page.goto('/');
-    await waitForHydration(page);
-    const cards = page.getByTestId('session-card');
-    await expect(cards).toHaveCount(total);
-    await expect(page.getByTestId('session-filter')).toHaveCount(0);
-
-    // Select the project that holds the live session.
-    const button = projectButton(page, displayName);
-    await expect(button, `project card "${displayName}" needs a button named after it`).toBeVisible();
-    await expect(button).toHaveAttribute('aria-pressed', 'false');
-    await button.click();
-    await expect(button).toHaveAttribute('aria-pressed', 'true');
-    await expect(cards).toHaveCount(inProject.length);
-    await expect(page.getByTestId('session-filter')).toContainText(displayName);
-    await expect(sessionCard(page, live.id)).toBeVisible();
-    for (const name of await cards.getByTestId('session-card-name').allInnerTexts()) {
-      expect(name.startsWith(`${live.projectKey}/`), `card "${name}" is outside the filter`).toBe(
-        true,
-      );
-    }
-
-    // Clear restores every card.
-    await page.getByRole('button', { name: 'Clear', exact: true }).click();
-    await expect(cards).toHaveCount(total);
-    await expect(page.getByTestId('session-filter')).toHaveCount(0);
-    await expect(button).toHaveAttribute('aria-pressed', 'false');
-
-    // A second click on the same project card also clears.
-    await button.click();
-    await expect(cards).toHaveCount(inProject.length);
-    await button.click();
-    await expect(cards).toHaveCount(total);
-    await expect(page.getByTestId('session-filter')).toHaveCount(0);
-
-    // A project with no live card empties the list. This is what makes the filter provable
-    // when every live session sits in one project.
-    const liveKeys = new Set(snapshot.cards.map((c) => c.projectKey));
-    const idle = snapshot.fleet.projects.find((p) => !liveKeys.has(p.key));
-    if (idle) {
-      await projectButton(page, idle.displayName).click();
-      await expect(cards).toHaveCount(0);
-      await expect(page.getByTestId('session-cards')).toContainText(/No live sessions/);
-      await page.getByRole('button', { name: 'Clear', exact: true }).click();
-      await expect(cards).toHaveCount(total);
-    } else {
-      test.info().annotations.push({
-        type: 'note',
-        description: 'Every registered project has a live card, so the empty-filter case was not run.',
-      });
-    }
-
-    expect(errors).toEqual([]);
   });
 });
 

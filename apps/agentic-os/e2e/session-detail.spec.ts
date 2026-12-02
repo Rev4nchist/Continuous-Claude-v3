@@ -229,9 +229,6 @@ const projectCard = (page: Page, displayName: string): Locator =>
     .getByRole('article')
     .filter({ has: page.getByRole('heading', { level: 3, name: displayName, exact: true }) })
     .first();
-const projectButton = (page: Page, displayName: string): Locator =>
-  projectCard(page, displayName).getByRole('button', { name: displayName, exact: true });
-
 const urlParam = (page: Page, key: string): string | null =>
   new URL(page.url()).searchParams.get(key);
 
@@ -515,49 +512,6 @@ test.describe('Sessions view', () => {
 
     // With nothing selected the panel is not drawn.
     await expect(detailPanel(page)).toHaveCount(0);
-    expect(errors).toEqual([]);
-  });
-
-  test('the project filter set on Overview applies to the table', async ({ page, request }) => {
-    const errors = watchErrors(page);
-    // The first live session that maps to a project: an unmapped one cannot be filtered by a project card.
-    const live = await liveSession(request, { mapped: true });
-    writeDetailFixture(live.id);
-
-    const snapshot = await loadSnapshot(request);
-    const total = snapshot.cards.length;
-    const inProject = snapshot.cards.filter((c) => c.projectKey === live.projectKey);
-    expect(inProject.length).toBeGreaterThanOrEqual(1);
-
-    await page.goto('/');
-    await waitForHydration(page);
-    await projectButton(page, live.projectDisplayName as string).click();
-    await navTab(page, 'sessions').click();
-    await expect(page.getByTestId('session-row')).toHaveCount(inProject.length);
-    await expect(sessionRow(page, live.id)).toBeVisible();
-
-    // Back on Overview, Clear restores every row in the table.
-    await navTab(page, 'overview').click();
-    await page.getByRole('button', { name: 'Clear', exact: true }).click();
-    await navTab(page, 'sessions').click();
-    await expect(page.getByTestId('session-row')).toHaveCount(total);
-
-    // A project with no live card empties the table. This proves the filter when every live
-    // session sits in one project.
-    const liveKeys = new Set(snapshot.cards.map((c) => c.projectKey));
-    const idle = snapshot.fleet.projects.find((p) => !liveKeys.has(p.key));
-    if (idle) {
-      await navTab(page, 'overview').click();
-      await projectButton(page, idle.displayName).click();
-      await navTab(page, 'sessions').click();
-      await expect(page.getByTestId('session-row')).toHaveCount(0);
-      await expect(page.getByTestId('sessions-table')).toContainText('No live sessions');
-    } else {
-      test.info().annotations.push({
-        type: 'note',
-        description: 'Every registered project has a live card, so the empty-filter case was not run.',
-      });
-    }
     expect(errors).toEqual([]);
   });
 });
