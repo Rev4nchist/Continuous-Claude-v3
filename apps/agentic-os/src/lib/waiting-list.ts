@@ -51,6 +51,10 @@ function recommendations(notes: unknown): Record<string, string> {
 function laneAsks(facts: unknown, recs: Record<string, string>): WaitingGroup {
   const group: WaitingGroup = { id: 'lane-asks', title: 'Lane asks', checked: false, items: [] };
   if (!isRecord(facts) || !isRecord(facts.board) || !isRecord(facts.board.asks) || !Array.isArray(facts.board.asks.rows)) return group;
+  // The collector can write the rows while it reports the export as not ok (no exportedAt). A list built from that says "none waiting"
+  // when the truth is "not known". An old but readable export keeps ok true (it sets `stale`), so it stays checked.
+  const source = Array.isArray(facts.sources) ? facts.sources.find((s) => isRecord(s) && s.name === 'lane-export') : undefined;
+  if (!isRecord(source) || source.ok !== true) return group;
   group.checked = true;
   for (const row of facts.board.asks.rows) {
     if (!isRecord(row)) continue;

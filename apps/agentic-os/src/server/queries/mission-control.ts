@@ -284,6 +284,9 @@ export async function getMissionControlSnapshot(
   cardId: string | null = null,
 ): Promise<MissionControlSnapshot> {
   const withPrFeed = !withBoard && !withSpend && !withFlow && !withWork;
+  // The waiting list does not depend on any read below, and a cold facts cache runs the collector (up to 30 s on the live path): start it now,
+  // so that time overlaps the snapshot reads instead of adding to them. The fallback is attached here, so a failure never goes unhandled.
+  const waitingRead = readWaitingList().catch(() => buildWaitingList({ facts: null, notes: null, decisions: null }));
   // The two core reads are settled like every other source (fault C11): one failed query used to throw out of
   // Promise.all and turn the whole poll into a 503 with no reason on screen. Now the snapshot still arrives, the
   // failed part reads empty, and `sources` names the failure.
@@ -364,7 +367,7 @@ export async function getMissionControlSnapshot(
   ];
 
   // A failed read gives three groups that say "not checked", never an empty "nothing waits".
-  const waiting = await readWaitingList().catch(() => buildWaitingList({ facts: null, notes: null, decisions: null }));
+  const waiting = await waitingRead;
 
   const snapshot: MissionControlSnapshot = {
     waiting,
