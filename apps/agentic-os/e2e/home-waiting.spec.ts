@@ -35,7 +35,11 @@ const FACTS = {
   },
   sources: [{ name: 'lane-export', ok: true, read_at: '2026-12-02T01:30:02.241Z' }],
 };
-const NOTES = { open_taps: ['Land PR 999 after CI and the seat word.'], asks: { 'e2e-old-card': 'Park it for one more week.' } };
+// The real shape of today-notes.json: an open tap is { text, recommendation } (scripts/pages/today-render.mjs:71).
+const NOTES = {
+  open_taps: [{ text: 'Land PR 999 after CI and the seat word.', recommendation: 'Land it when the builder asks.' }],
+  asks: { 'e2e-old-card': 'Park it for one more week.' },
+};
 const CRITERIA = {
   decisions: [
     { id: 'e2e-dec-0', area: 'review', q: 'An answered question that stays hidden.', r: 'Yes.', decided: true },
@@ -76,6 +80,7 @@ test('2 every item shows, grouped and oldest first', async ({ page }) => {
   const taps = page.locator('[data-testid="waiting-group"][data-group="open-taps"] [data-testid="waiting-item"]');
   await expect(taps).toHaveCount(1);
   await expect(taps.first()).toContainText('Land PR 999');
+  await expect(taps.first()).toContainText('Recommended: Land it when the builder asks.');
   const decisions = page.locator('[data-testid="waiting-group"][data-group="finish-decisions"] [data-testid="waiting-item"]');
   await expect(decisions).toHaveCount(1);
   await expect(decisions.first()).toContainText('Add the engine gate to READY?');

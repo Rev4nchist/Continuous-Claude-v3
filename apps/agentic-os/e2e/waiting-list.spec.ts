@@ -7,7 +7,8 @@ import { buildWaitingList } from '../src/lib/waiting-list';
  *
  * The three inputs are plain JSON that other tools write, so each can be missing or wrong:
  *   facts      the output of scripts/pages/collect-facts.mjs (facts.board.asks.rows are the lane asks, oldest first)
- *   notes      today-notes.json that the seat types (open_taps: strings, asks: {laneId: recommendation})
+ *   notes      today-notes.json that the seat types (open_taps: { text, recommendation } objects as scripts/pages/today-render.mjs:71 reads them,
+ *              or plain strings; asks: {laneId: recommendation})
  *   decisions  the `decisions` array of the Finish Line criteria.json ({id, area, q, r, decided})
  *
  * Ways the unit can fail (one test each):
@@ -20,6 +21,7 @@ import { buildWaitingList } from '../src/lib/waiting-list';
  *   7 a malformed row throws or shows an empty line
  *   8 a very long title breaks the line layout
  *   9 an unhealthy lane export (rows present, source not ok or missing) reads as "none waiting"
+ *   10 an open tap in the real object shape is dropped while the group reads as checked
  */
 
 const ASK = (id: string, age: number, band: string | null = 'P2') => ({ id, title: `Title of ${id}`, band, age_days: age });
@@ -33,7 +35,11 @@ const FACTS = {
   sources: LANE_EXPORT_OK,
 };
 
-const NOTES = { open_taps: ['Land PR 871 after CI and the seat word.'], asks: { 'old-card': 'Park it for one more week.' } };
+/** The real shape of today-notes.json: an open tap is { text, recommendation } (scripts/pages/today-render.mjs:71). */
+const NOTES = {
+  open_taps: [{ text: 'Land PR 871 after CI and the seat word.', recommendation: 'Land it when the builder asks.' }],
+  asks: { 'old-card': 'Park it for one more week.' },
+};
 
 const DECISIONS = [
   { id: 'review-0', area: 'review', q: 'Scope of the finish line.', r: 'Keep CodeRabbit at CRITICAL.', decided: true },
@@ -66,7 +72,10 @@ test('3 facts without a lane export leave the other groups alone', () => {
 
 test('4 open taps and recommendations come from the notes', () => {
   const list = buildWaitingList({ facts: FACTS, notes: NOTES, decisions: null });
-  expect(list.groups.find((g) => g.id === 'open-taps')?.items[0].title).toBe('Land PR 871 after CI and the seat word.');
+  expect(list.groups.find((g) => g.id === 'open-taps')?.items[0]).toMatchObject({
+    title: 'Land PR 871 after CI and the seat word.',
+    recommended: 'Land it when the builder asks.',
+  });
   expect(list.groups.find((g) => g.id === 'lane-asks')?.items[0].recommended).toBe('Park it for one more week.');
   expect(list.groups.find((g) => g.id === 'lane-asks')?.items[1].recommended).toBeUndefined();
 });
@@ -127,4 +136,20 @@ test('9 the lane asks are checked only when the lane-export source is ok', () =>
   // a healthy export with no ask is checked and empty; an old but readable export stays checked (the collector keeps ok true and sets stale)
   expect(lane({ board: { asks: { rows: [] } }, sources: LANE_EXPORT_OK })).toMatchObject({ checked: true, items: [] });
   expect(lane({ board: { asks: { rows } }, sources: [{ name: 'lane-export', ok: true, stale: true, read_at: null }] })?.checked).toBe(true);
+});
+
+test('10 an open tap is read as { text, recommendation }, and a plain string still works', () => {
+  const taps = (open_taps: unknown) => buildWaitingList({ facts: null, notes: { open_taps }, decisions: null }).groups.find((g) => g.id === 'open-taps');
+  const mixed = taps([{ text: 'Object tap', recommendation: 'Do it.' }, { text: 'Object tap, no recommendation' }, 'String tap']);
+  expect(mixed?.checked).toBe(true);
+  expect(mixed?.items.map((i) => i.title)).toEqual(['Object tap', 'Object tap, no recommendation', 'String tap']);
+  expect(mixed?.items[0].recommended).toBe('Do it.');
+  expect(mixed?.items[1].recommended).toBeUndefined();
+  expect(mixed?.items[2].recommended).toBeUndefined();
+  // an object with no usable text, and an empty recommendation, add nothing
+  const odd = taps([{}, { text: '' }, { text: 7 }, { recommendation: 'orphan' }, { text: 'Kept', recommendation: '' }]);
+  expect(odd?.items.map((i) => i.title)).toEqual(['Kept']);
+  expect(odd?.items[0].recommended).toBeUndefined();
+  // the total counts the object taps
+  expect(buildWaitingList({ facts: null, notes: { open_taps: [{ text: 'One' }, { text: 'Two' }] }, decisions: null }).total).toBe(2);
 });
