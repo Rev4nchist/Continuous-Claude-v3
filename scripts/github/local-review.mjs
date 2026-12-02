@@ -931,7 +931,7 @@ function settleAndFilter(s, prep, plan, answer) {
 function schema2Fields(s, out, filtered) {
   return {
     contextVersion: null, armId: s.opts.arm ?? null, verify: filtered.verify ?? [], uncertainMajors: filtered.uncertainMajors ?? 0, impactRows: [], overallCorrectness: null,
-    runIds: out.runs.map((r) => r.runId), cursorRunId: out.prev.runId, engineMainSha: s.engineMainSha, backend: s.backend,
+    runIds: [...out.runs.map((r) => r.runId), ...(filtered.verifyRunIds ?? [])], cursorRunId: out.prev.runId, engineMainSha: s.engineMainSha, backend: s.backend,
     target: s.target.range ? { range: s.target.range } : { pr: s.target.pr },
   };
 }
@@ -979,7 +979,7 @@ function persist(s, final, record, error) {
 }
 
 /** Writes the trace files beside the record, while the review tree still exists. A write error is logged: it never changes the review. */
-function saveTrace(s, { prep, final, record, dir }) {
+function saveTrace(s, { prep, final, record, dir, verifyRuns = [] }) {
   const { d, target } = s;
   const raw = final.run.stdout ?? '';
   try {
@@ -991,6 +991,19 @@ function saveTrace(s, { prep, final, record, dir }) {
     d.writeTraceFiles({ dir, runId: record.runId, trace, raw, condensed: condense(raw, { treeDir: prep.dir }) });
   } catch (err) {
     d.log(`local-review: trace not written: ${err.message}`);
+  }
+  // A verify call is a run of its own that reads the review tree: its stream is kept like the review's, so the answer-key audit can read it.
+  for (const v of verifyRuns) {
+    if (v.raw === '') continue;
+    try {
+      const trace = buildTrace({
+        raw: v.raw, treeDir: prep.dir, runId: v.runId, pr: target.pr, headSha: target.head, engineSha: record.engineSha, armId: record.armId, model: record.model,
+        cursorAgentVersion: record.cursorAgentVersion, durationMs: v.durationMs, funnel: null, findings: [], diffFiles: [],
+      });
+      d.writeTraceFiles({ dir, runId: v.runId, trace, raw: v.raw, condensed: condense(v.raw, { treeDir: prep.dir }) });
+    } catch (err) {
+      d.log(`local-review: verify stream of ${v.runId} not written: ${err.message}`);
+    }
   }
 }
 
@@ -1017,17 +1030,22 @@ function stageSettle(s, c) {
  * The verify call of one finding, bound to the backend: one ledger reserve and one backend call, with its own end line.
  * A cap, a throw or a failed run is an error to verifyFindings, which keeps the finding (UNCERTAIN, unverified) and adds a problem.
  */
-function verifyCaller(s, c) {
+function verifyCaller(s, c, kept) {
   const { d, route } = s;
-  return async (prompt) => {
+  return async (prompt, finding) => {
     const entry = { ref: s.ref, model: route.model, band: route.band, sessionId: d.env.CLAUDE_CODE_SESSION_ID || null, repo: d.repo, purpose: 'review' };
     const reserved = d.reserveRun(d.P.cursorLedger, entry, { now: d.now, perRefCap: s.cfg.per_branch_cap });
     if (!reserved.ok) throw new Error(`no ledger slot for a verify call (${reserved.reason})`);
+    // Kept at once, before the call: a run that throws still has a run id in the record. The stream is added when the call returns.
+    const mine = { runId: reserved.id, findingId: finding?.id ?? null, raw: '', durationMs: null };
+    kept.push(mine);
     const input = { promptPath: path.join(c.prep.dir, PROMPT_PATH), reviewDir: c.prep.dir, model: route.model, effort: null, timeoutMs: s.timeoutMs };
     let cur;
     try {
       const { run, parsed } = await d.backend(input, { agent: s.agent, env: buildEngineEnv(d.env, d.platform), promptArgv: [prompt], runAgent: d.runAgent, now: d.now });
       // A verify answer holds no findings block, so parsed.ok (a findings check) does not apply: the run, the exit and the model decide.
+      mine.raw = run.stdout ?? '';
+      mine.durationMs = run.durationMs ?? null;
       cur = { runId: reserved.id, run, parsed, error: runError(run, { ...parsed, ok: true }, s.timeoutMs, route.model) };
     } catch (err) {
       endLine(s, { runId: reserved.id, run: {}, parsed: {}, error: String(err?.message ?? err) });
@@ -1047,11 +1065,15 @@ async function stageVerify(s, c) {
   if (s.promptVersion !== 'v2' || c.error) return null;
   const f = c.filtered;
   const cut = f.findings.map((x) => (x.severity === 'major' && !majorThreshold(x.pReal) ? { ...x, severity: 'minor' } : x));
-  const out = await verifyFindings(cut, { call: verifyCaller(s, c), reviewDir: c.prep.dir });
+  c.verifyRuns = [];
+  const out = await verifyFindings(cut, { call: verifyCaller(s, c, c.verifyRuns), reviewDir: c.prep.dir });
   const refuted = new Set(out.dropped.map((x) => x.finding.id));
+  // Each verify row names the run of its call, so a reader joins the row, the ledger start line and the stream (<runId>.stream.jsonl.gz beside the record).
+  const runOf = new Map(c.verifyRuns.map((v) => [v.findingId, v.runId]));
   c.filtered = {
     ...f, findings: cut.filter((x) => !refuted.has(x.id)), kept: f.kept.filter((x) => !refuted.has(x.id)), dropped: [...f.dropped, ...out.dropped],
-    problems: [...f.problems, ...out.problems], verify: out.verify, uncertainMajors: out.uncertainMajors,
+    problems: [...f.problems, ...out.problems], uncertainMajors: out.uncertainMajors,
+    verify: out.verify.map((row) => (runOf.has(row.findingId) ? { ...row, runId: runOf.get(row.findingId) } : row)), verifyRunIds: c.verifyRuns.map((v) => v.runId),
   };
   return null;
 }
@@ -1060,7 +1082,7 @@ async function stageVerify(s, c) {
 function stageRecord(s, c) {
   const record = buildRecord(s, c.plan, c.out, c.answer, c.filtered, c.error);
   const result = persist(s, c.final, record, c.error);
-  if (result.recordPath) saveTrace(s, { prep: c.prep, final: c.final, record, dir: path.dirname(result.recordPath) });
+  if (result.recordPath) saveTrace(s, { prep: c.prep, final: c.final, record, dir: path.dirname(result.recordPath), verifyRuns: c.verifyRuns ?? [] });
   return result;
 }
 
