@@ -88,14 +88,17 @@ describe('lane-context: a slow client.end() after the watermark write', { timeou
     expect(fake.endCalled, 'end() was still called').toBe(true);
   }
 
+  // The hook age is an input (RunOpts.uptime, the hook's own test seam): a fresh process, whatever the module imports cost on this machine.
+  const FRESH = { uptime: () => 0 };
+
   it('returns the output without waiting for end()', async () => {
-    expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD)));
+    expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD, FRESH)));
   });
 
   // Red before the change: the old 1000 ms bar read this slow connect (1200 ms, a loaded machine) as a wait for end().
   it('a slow connect (1200 ms, a loaded machine) is not read as a wait for end()', async () => {
     fake.connectDelayMs = 1200;
-    expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD)));
+    expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD, FRESH)));
   });
 
   // Card lane-context-end-clock. The hook writes no watermark once process.uptime() is over 3 s (UPTIME_LIMIT_S, rule C10). In a vitest
@@ -104,22 +107,35 @@ describe('lane-context: a slow client.end() after the watermark write', { timeou
   it('1b. a loaded worker (process age 10 s) still returns the output without waiting for end()', async () => {
     const age = vi.spyOn(process, 'uptime').mockReturnValue(10);
     try {
-      expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD)));
+      expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD, FRESH)));
     } finally { age.mockRestore(); }
   });
   it('2b. a loaded worker (process age 10 s) and a slow connect still return the output without waiting for end()', async () => {
     const age = vi.spyOn(process, 'uptime').mockReturnValue(10);
     try {
       fake.connectDelayMs = 1200;
-      expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD)));
+      expectOutputBeforeEndSettles(await settleOrBackstop(runLaneContext(PAYLOAD, FRESH)));
     } finally { age.mockRestore(); }
   });
 
   // The deadline is an input of the code under test (runPromptSubmit), so a time limit stays here. 4000 ms (was 600) lets a loaded
   // machine finish the work before it; a run that waits for end() still reaches the deadline and reads status timeout.
+  // Card lane-context-end-clock: the deadline timer is on a test clock. Only setTimeout and clearTimeout are faked. The test waits (real
+  // setImmediate turns, bounded by wall time) until the watermark is written and the job has had time to return, and only then moves the
+  // clock past the deadline. Code that waits for end() has no result at that point and reads timeout, whatever the load.
   it('prompt-submit keeps the output: status ok, not timeout, when the deadline falls after the watermark write', async () => {
-    const { output, report } = await runPromptSubmit(PAYLOAD, [{ name: 'lane-context', run: runLaneContext }], 4000);
-    expect(report[0].status).toBe('ok');
-    expect(JSON.stringify(output)).toContain('DM-BODY');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const run = runPromptSubmit(PAYLOAD, [{ name: 'lane-context', run: (raw: string) => runLaneContext(raw, FRESH) }], 4000);
+      const turn = () => new Promise<void>((res) => setImmediate(res));
+      const guardEnd = Date.now() + 20_000;
+      while (!fake.queries.some((q) => /INSERT INTO agentic_os\.lane_watermark/.test(q)) && Date.now() < guardEnd) await turn();
+      expect(fake.queries.some((q) => /INSERT INTO agentic_os\.lane_watermark/.test(q)), 'watermark was written').toBe(true);
+      for (let i = 0; i < 20; i++) await turn();
+      await vi.advanceTimersByTimeAsync(4000);
+      const { output, report } = await run;
+      expect(report[0].status).toBe('ok');
+      expect(JSON.stringify(output)).toContain('DM-BODY');
+    } finally { vi.useRealTimers(); }
   });
 });
