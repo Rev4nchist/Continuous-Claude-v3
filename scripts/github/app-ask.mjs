@@ -97,7 +97,7 @@ export function readySpec({ repo, pr, head, title }) {
   const go = opt('Mark ready for review', 'Lets the decision gate allow the ready command for this PR in this repo, one time. The head is kept as the audit record; the gate does not read the PR head. No pre-pr, CI or review check runs in this step.');
   return { header: 'App ready', question: [first, state].join('\n'), options: [go, notNow()] };
 }
-export const readyNext = ({ repo, pr }) => `gh pr ready ${pr} -R ${repo}`;
+export const readyNext = ({ repo, pr }) => `gh pr ready ${pr} -R ${repo} (run it from a session started in the app folder: the mod lock of a CCv3-rooted session denies every ready)`;
 
 // ---------- git: one runner per folder, the shape of the gate's Deps git ----------
 
