@@ -24,16 +24,17 @@ const isLive = (tab: Tab): tab is Tab & { id: ViewId } => tab.tag === null;
  * The left half of the top strip: the mark and the view tabs. Pure props. Only Overview, Board,
  * Sessions, Seat, Flow and Spend work; the rest are disabled buttons (not focusable) with a NEXT or LATER tag. The active
  * tab has aria-current="page" and an underline. The `nav` has no box of its own: MissionControl draws
- * the strip around it and puts the live indicator on the right. Wraps on a phone.
+ * the strip around it and puts the live indicator on the right. One row on a phone (card agentic-os-polish-1, fault 2): the row scrolls inside
+ * the nav, never the page. The brand and the tabs do not shrink.
  */
 export function NavTabs({ view, onSelect }: { view: ViewId; onSelect: (view: ViewId) => void }) {
   return (
     <nav
       data-testid="nav-tabs"
       aria-label="Views"
-      className="flex flex-wrap items-center gap-x-1.5 gap-y-1"
+      className="flex w-full max-w-full flex-nowrap items-center gap-x-1.5 overflow-x-auto sm:w-auto"
     >
-      <span className="py-2.5 pr-3 text-xs font-bold">{'\u258c'}agentic-os</span>
+      <span className="shrink-0 py-2.5 pr-3 text-xs font-bold">{'\u258c'}agentic-os</span>
       {TABS.map((tab) => {
         const active = isLive(tab) && tab.id === view;
         return (
@@ -46,7 +47,7 @@ export function NavTabs({ view, onSelect }: { view: ViewId; onSelect: (view: Vie
             aria-current={active ? 'page' : undefined}
             onClick={isLive(tab) ? () => onSelect(tab.id) : undefined}
             className={cn(
-              'flex items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-2.5 py-2.5 text-xs transition-colors',
+              'flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-2.5 py-2.5 text-xs transition-colors',
               active && 'border-doing text-foreground',
               !active && isLive(tab) && 'text-muted-foreground hover:text-foreground',
               !isLive(tab) && 'cursor-not-allowed text-[#5d6677]',
