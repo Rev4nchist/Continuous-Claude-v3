@@ -68,7 +68,8 @@ describe('cpuMs', () => {
     const wallUsage = () => ({ user: (Date.now() + (++reads > 3 ? 800 : 0)) * 1000, system: 0 });
     const { waitCpu, busyCpu, wall } = await measureWaitVsBusy(wallUsage);
     expect(waitCpu).toBeGreaterThanOrEqual(WAIT_MS * 0.9);
-    expect(waitsFarLessThanBusy(waitCpu, busyCpu, wall), `wait ${waitCpu} ms, busy control ${busyCpu} ms`).toBe(false);
+    // The reference is the CPU target, not the measured busy reading: the spin guarantees a minimum, so a pause must not inflate it.
+    expect(waitsFarLessThanBusy(waitCpu, BUSY_TARGET_MS, wall), `wait ${waitCpu} ms, busy target ${BUSY_TARGET_MS} ms (measured ${busyCpu} ms)`).toBe(false);
   });
   it('3e. the busy control still reaches its CPU target when the spin is starved of CPU (the pre-pr failure of 12-02: wait 62, busy 110)', async () => {
     const starved = () => {
