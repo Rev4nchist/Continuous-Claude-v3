@@ -11,6 +11,7 @@
 #   a url form is not read (https, ssh, ssh://, any case)                      -> G4 (the guard passes, so gh is called)
 #   an app repo whose remote url cannot be read is let through                 -> G5 (a local path url is refused for an app repo)
 #   the CCv3 land stops syncing ~/.claude, or an app land syncs it             -> S1 (app: sync skipped), S2 (CCv3: sync runs)
+#   an app land hands the app remote to the none-check, which fetches it in the CCv3 clone -> B1 (--remote fork, --band-base main); a CCv3 land changes -> B2
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'land-pr.ps1'
 $fail = 0; $pass = 0
@@ -38,7 +39,7 @@ $sshFlag = Join-Path $work 'ssh-was-called.flag'
 $sshStub = Join-Path $work 'ssh-stub.cmd'
 Set-Content -LiteralPath $sshStub -Encoding ascii -Value @('@echo off', "echo called> `"$sshFlag`"", 'exit /b 255')
 
-function New-Case([string]$name, [string]$RemoteUrl, [string]$PrRepo) {
+function New-Case([string]$name, [string]$RemoteUrl, [string]$PrRepo, [string]$RemoteName = 'fork', [bool]$Unmerged = $false) {
   $dir = Join-Path $work $name; $stub = Join-Path $dir 'stub'; $repo = Join-Path $dir 'repo'; $bare = Join-Path $dir 'fork.git'
   New-Item -ItemType Directory -Force -Path $stub, $repo | Out-Null
   git init -q -b main $repo 2>&1 | Out-Null
@@ -46,19 +47,22 @@ function New-Case([string]$name, [string]$RemoteUrl, [string]$PrRepo) {
   git -C $repo add -A 2>&1 | Out-Null
   git -C $repo @gitq commit -q -m init 2>&1 | Out-Null
   git init -q --bare -b main $bare 2>&1 | Out-Null
-  git -C $repo remote add fork $RemoteUrl
+  git -C $repo remote add $RemoteName $RemoteUrl
   if ($RemoteUrl -match '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)') { git -C $repo config "url.$($bare -replace '\\', '/').insteadOf" $RemoteUrl }
   git -C $repo push -q $bare main 2>&1 | Out-Null
-  $pull = (@{ merged = $true; head = @{ ref = 'feat/x'; sha = $sha } } | ConvertTo-Json -Compress)
+  $pull = (@{ merged = (-not $Unmerged); head = @{ ref = 'feat/x'; sha = $sha } } | ConvertTo-Json -Compress)
+  Set-Content -LiteralPath (Join-Path $stub 'status.json') -Value (@{ ready = $true; head = $sha; mergeable_state = 'clean'; reasons = @() } | ConvertTo-Json -Compress)
   Set-Content -LiteralPath (Join-Path $stub 'pull.json') -Value $pull
   Set-Content -LiteralPath (Join-Path $stub 'gh.cmd') -Encoding ascii -Value @(
     '@echo off',
     'echo %*>> "%~dp0gh.log"',
     "if `"%~1`"==`"api`" if `"%~2`"==`"repos/$PrRepo/pulls/7`" (type `"%~dp0pull.json`" & exit /b 0)",
     'exit /b 1')
-  Set-Content -LiteralPath (Join-Path $stub 'node.cmd') -Encoding ascii -Value @('@echo off', 'exit /b 0')
+  # An unmerged case reaches the none-pick check: the stub node answers the READY and re-check steps, logs the none-check arguments and refuses (exit 1), so nothing merges.
+  $nodeLines = if ($Unmerged) { @('@echo off', 'echo %~1| findstr /c:"review-status" >nul && goto rs', 'echo %~1| findstr /c:"land-none-check" >nul && goto ln', 'exit /b 0', ':rs', 'type "%~dp0status.json"', 'exit /b 0', ':ln', 'echo %*> "%~dp0none-args.txt"', 'echo REFUSED: stub none-check', 'exit /b 1') } else { @('@echo off', 'exit /b 0') }
+  Set-Content -LiteralPath (Join-Path $stub 'node.cmd') -Encoding ascii -Value $nodeLines
   Set-Content -LiteralPath (Join-Path $stub 'bash.cmd') -Encoding ascii -Value @('@echo off', 'echo ran> "%~dp0sync.flag"', 'echo stub bash: sync ran', 'exit /b 0')
-  [pscustomobject]@{ Stub = $stub; Repo = $repo; GhLog = (Join-Path $stub 'gh.log'); SyncFlag = (Join-Path $stub 'sync.flag') }
+  [pscustomobject]@{ Stub = $stub; Repo = $repo; GhLog = (Join-Path $stub 'gh.log'); SyncFlag = (Join-Path $stub 'sync.flag'); NoneArgs = (Join-Path $stub 'none-args.txt') }
 }
 function Invoke-Land($case, [string[]]$landArgs) {
   $env:PATH = "$($case.Stub);$oldPath"
@@ -114,6 +118,23 @@ try {
   $c = New-Case 's2' "https://github.com/$ccv3.git" $ccv3
   $r = Invoke-Land $c @('-RepoPath', $c.Repo)
   Check 'S2 CCv3 land: the sync step ran' ((Test-Path $c.SyncFlag) -and $r.Text -match 'sync ~/.claude through a temp worktree' -and $r.Text -notmatch 'sync skipped')
+
+  # B1: an app land (-Remote origin, the remote of the app clone) gives the none-check the CCv3 remote fork and the CCv3 base main.
+  # The check reads the band code of the CCv3 checkout, which has only fork: the app remote must never reach it (R5 of PR 1, card app-land-none-check-remote).
+  $c = New-Case 'b1' "https://github.com/$app.git" $app 'origin' $true
+  $r = Invoke-Land $c @('-Repo', $app, '-RepoPath', $c.Repo, '-Remote', 'origin', '-NoSync')
+  $noneArgs = if (Test-Path $c.NoneArgs) { Get-Content -LiteralPath $c.NoneArgs -Raw } else { '' }
+  Check 'B1 app land: the none-check was reached and refused, nothing merged' ((Test-Path $c.NoneArgs) -and $r.Code -ne 0 -and $r.Text -match 'Nothing was merged')
+  Check 'B1 app land: the none-check got --remote fork and --band-base main' ($noneArgs -match '--remote fork\b' -and $noneArgs -match '--band-base main\b')
+  Check 'B1 app land: the none-check never got the app remote origin' ($noneArgs -notmatch '--remote origin')
+  Check 'B1 app land: the none-check still got the app repo and the head' ($noneArgs -match "--repo $app" -and $noneArgs -match "--head $sha")
+
+  # B2: a CCv3 land keeps its own remote and no --band-base (the CCv3 base is the PR base, as before).
+  $c = New-Case 'b2' "https://github.com/$ccv3.git" $ccv3 'fork' $true
+  $r = Invoke-Land $c @('-RepoPath', $c.Repo, '-NoSync')
+  $noneArgs = if (Test-Path $c.NoneArgs) { Get-Content -LiteralPath $c.NoneArgs -Raw } else { '' }
+  Check 'B2 CCv3 land: the none-check was reached' (Test-Path $c.NoneArgs)
+  Check 'B2 CCv3 land: the none-check got --remote fork and no --band-base' ($noneArgs -match '--remote fork\b' -and $noneArgs -notmatch '--band-base')
 
   # N1: no case above reached a network transport (follow-up (a) of PR 898: the ssh url forms G4b and G4c used to reach a real fetch).
   Check 'N1 no network: the ssh stub was never called by any case' (-not (Test-Path $sshFlag))

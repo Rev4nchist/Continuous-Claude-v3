@@ -301,6 +301,28 @@ test('BC10: a fixture run with no --remote does not run the base-code check (the
   } finally { rmSync(env.tmp, { recursive: true, force: true }); }
 });
 
+test('BC12: --band-base names the CCv3 branch to read, whatever base the PR of --repo has (an app PR on another branch, card app-land-none-check-remote)', () => {
+  const env = copyOfCheck();
+  try {
+    const fixture = JSON.parse(readFileSync(path.join(env.tmp, 'land.json'), 'utf8'));
+    fixture.pull.base.ref = 'trunk'; // the app repo's base: the CCv3 clone has no fork/trunk
+    writeFileSync(path.join(env.tmp, 'land.json'), JSON.stringify(fixture));
+    const without = env.run(['--remote', 'fork']);
+    assert.equal(without.code, 2, without.out);
+    assert.match(without.out, /could not fetch fork\/trunk/);
+    const withBase = env.run(['--remote', 'fork', '--band-base', 'main']);
+    assert.equal(withBase.code, 0, withBase.out);
+    assert.match(withBase.out, /needs no record/);
+    appendTo(env.checkout, 'scripts/github/review-router.mjs', '\n// head code that lowers its own band\n');
+    const refused = env.run(['--remote', 'fork', '--band-base', 'main']);
+    assert.equal(refused.code, 1, `a changed band file still refuses with --band-base: ${refused.out}`);
+    assert.match(refused.out, /fork\/main/);
+    const badName = env.run(['--remote', 'fork', '--band-base', '--upload-pack=x']); // a new input path: a name that is a git option is refused by SAFE_NAME, never passed to git
+    assert.equal(badName.code, 2, badName.out);
+    assert.match(badName.out, /not a plain git name/);
+  } finally { rmSync(env.tmp, { recursive: true, force: true }); }
+});
+
 test('BC11: a live run always checks the base code; a fixture run checks only with --remote', () => {
   assert.equal(lnc.baseCheckWanted(['900', '--repo', 'o/r']), true);
   assert.equal(lnc.baseCheckWanted(['900', '--remote', 'fork']), true);
