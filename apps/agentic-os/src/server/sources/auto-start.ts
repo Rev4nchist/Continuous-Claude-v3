@@ -10,7 +10,7 @@ import { autoStartWord, type AutoStartWord } from '@/lib/health-strip';
  * Card agentic-os-app-health: is the app set to start by itself. READ ONLY (seat ruling 2026-12-02): `schtasks /Query` of one named task
  * and a look at the startup folder. It registers nothing and writes nothing. The answer is cached for 5 minutes, so a refresh never spawns.
  * The spawn is non-detached with windowsHide, so no console window opens. A timeout or an error reads "not checked".
- * Test seam: AGENTIC_OS_AUTOSTART_WORD set to one of the three words skips both reads (the browser specs use it).
+ * Test seam: with AGENTIC_OS_E2E=1, AGENTIC_OS_AUTOSTART_WORD set to one of the three words skips both reads (the browser specs use it).
  */
 
 export const AUTOSTART_TTL_MS = 5 * 60_000;
@@ -46,7 +46,7 @@ async function startupEntry(): Promise<boolean | null> {
 
 export async function readAutoStart(nowMs: number = Date.now()): Promise<AutoStartWord> {
   const forced = process.env.AGENTIC_OS_AUTOSTART_WORD;
-  if (forced === 'set' || forced === 'not set' || forced === 'not checked') return forced;
+  if (process.env.AGENTIC_OS_E2E === '1' && (forced === 'set' || forced === 'not set' || forced === 'not checked')) return forced;
   if (cache !== null && nowMs - cache.atMs < AUTOSTART_TTL_MS && nowMs >= cache.atMs) return cache.word;
   const [exit, entry] = await Promise.all([taskExit(), startupEntry()]);
   const word = autoStartWord({ taskExit: exit, startupEntry: entry });

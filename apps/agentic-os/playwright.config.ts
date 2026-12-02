@@ -117,6 +117,8 @@ export default defineConfig({
       AGENTIC_OS_PAGES_DIR: E2E_PAGES_DIR,
       // The test-harness flag: only with it does the server honour AGENTIC_OS_COLLECT_SCRIPT (src/lib/collector-script.ts).
       AGENTIC_OS_E2E: '1',
+      // card agentic-os-app-health: the auto-start word of the health strip, so no test spawns schtasks (src/server/sources/auto-start.ts).
+      AGENTIC_OS_AUTOSTART_WORD: 'not set',
       // The collector the server runs when the pages folder holds no facts.json: a fake that waits as long as collector.json says
       // (e2e/fixtures/fake-collector.mjs), so no test ever runs the real collector.
       AGENTIC_OS_COLLECT_SCRIPT: fileURLToPath(new URL('./e2e/fixtures/fake-collector.mjs', import.meta.url)),
