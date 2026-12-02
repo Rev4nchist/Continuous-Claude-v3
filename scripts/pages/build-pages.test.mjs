@@ -290,3 +290,42 @@ test('S9 the folder is made when missing and no temp file is left, after a save 
   assert.equal(saveNotes(a).code, 1);
   assert.deepEqual(fs.readdirSync(path.dirname(a.out)), ['today-notes.json']);
 });
+
+/*
+ * CLI run 1 of PR for card pages-today-notes-file, two minors, both in save-notes.mjs (seat ruling 2026-12-02: fix first):
+ *   S10 the saved file gets the mask but not the strict scan that every built page gets (scan-listed, gate 0): an id the mask missed is saved
+ *   S11 a relative AGENTIC_OS_NOTES_FILE resolves against the saver's folder here and against apps/agentic-os in the app: two different files
+ */
+test('S10 the strict scan stops a listed id the mask missed: the old file stays, no temp file is left, the message names no id', (t) => {
+  const id = '0123456789abcdef0123456789abcdef01234567';
+  const lists = { listA: [id], setB: new Set(), minInt: 7, hide: null };
+  const dir = snDir(t);
+  const a = snWrite(dir, { open_taps: [{ text: `Land ${id} now.` }], asks: {} });
+  fs.mkdirSync(path.dirname(a.out), { recursive: true });
+  fs.writeFileSync(a.out, '{"old":true}');
+  // the mask list is empty (the mask misses the id); the scan list holds it
+  const r = saveNotes({ ...a, ids: [], lists });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /scan/);
+  assert.ok(!r.err.includes(id));
+  assert.equal(fs.readFileSync(a.out, 'utf8'), '{"old":true}');
+  assert.deepEqual(fs.readdirSync(path.dirname(a.out)), ['today-notes.json']);
+  // the same notes, with the id masked by the list, pass the scan and are saved
+  const ok = saveNotes({ ...a, ids: [id], lists });
+  assert.equal(ok.code, 0);
+  assert.ok(!fs.readFileSync(a.out, 'utf8').includes(id));
+});
+
+test('S11 a relative AGENTIC_OS_NOTES_FILE is refused with one line, and an absolute one is used', (t) => {
+  const dir = snDir(t);
+  const a = snWrite(dir, SN_NOTES);
+  const relative = path.join('state-s11', 'rel-notes.json');
+  const rel = saveNotes({ ...a, out: undefined, env: { AGENTIC_OS_NOTES_FILE: relative } });
+  assert.equal(rel.code, 1);
+  assert.match(rel.err, /AGENTIC_OS_NOTES_FILE/);
+  assert.match(rel.err, /absolute/);
+  assert.equal(fs.existsSync(path.resolve(relative)), false);
+  const abs = path.join(dir, 'abs', 'n.json');
+  assert.equal(saveNotes({ ...a, out: undefined, env: { AGENTIC_OS_NOTES_FILE: abs } }).code, 0);
+  assert.equal(JSON.parse(fs.readFileSync(abs, 'utf8')).day, '2026-12-02');
+});
