@@ -86,12 +86,15 @@ describe('DL1 a deny row holds a command head, digit runs written N', () => {
 });
 
 describe('DL2 a hex run of 7 to 40 characters is written <sha>', () => {
-  it('a sha in the command never reaches the log', () => {
+  // A run of 32 or more opaque characters is masked to *** by guard-log's shared mask, which now runs first; shorter runs reach the <sha> step.
+  it.each([
+    ['ab12cd34ef56', '<sha>'],
+    ['ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12', '***'],
+  ])('a sha in the command never reaches the log: %s', (sha, written) => {
     makeProbe(true);
-    const sha = 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12';
     const a = ask(`gh pr merge 4242 --match-head-commit ${sha}`);
     expect(a.denied).toBe(true);
-    expect(denyRow(a.rows)?.command).toBe('gh pr merge N --match-head-commit <sha>');
+    expect(denyRow(a.rows)?.command).toBe(`gh pr merge N --match-head-commit ${written}`);
     expect(a.text).not.toContain(sha.slice(0, 12));
   });
 });

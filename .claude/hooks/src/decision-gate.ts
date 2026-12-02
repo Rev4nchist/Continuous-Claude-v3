@@ -233,7 +233,7 @@ import { answerKeyHitsOf } from './shared/answer-paths-door.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
 import { CALL_START, GLOBAL_OPT, PATH_PREFIX, VAL, gitCallRe, isGitToken, isSafeToken, safeCallRe } from './shared/git-call.js';
-import { logGuardDecision, logGuardError } from './shared/guard-log.js';
+import { logGuardDecision, logGuardError, maskSecrets } from './shared/guard-log.js';
 import { blankInertQuotes, docAppendReadable, isDocAppend, isTextOnlyCommand } from './shared/inert-quotes.js';
 import { maskQuoted, quotedSpans } from './shared/mask-quotes.js';
 import { routerFlag } from './shared/router-config.js';
@@ -4275,7 +4275,7 @@ export function tooBigReason(input: HookInput): string | null {
  * The command head of a deny row of the guard log (card decision-gate-deny-command-log): without it a false refusal cannot be told from a real stop.
  * The raw command text is scanned for a listed id FIRST (countIdsIn, the matcher of the push gate; both readings of a NUL as at the content scan). A hit, an id list
  * that cannot be read, or a caller with no id source gives undefined: the row then holds NO command (fail closed). Then every hex run of 7 to 40 characters is
- * written <sha> and every digit run N, so a PR number, a sha or an id never reaches the log. guard-log masks tokens and cuts the rest to its own 80 characters
+ * masked by maskSecrets, then written <sha> and every digit run N, so a PR number, a sha or an id never reaches the log. guard-log masks tokens and cuts the rest to its own 80 characters
  * (the card text said 100; one shared cut keeps every guard the same). Never throws. Pure of any write.
  */
 export function denyCommandHead(input: HookInput, deps?: Deps): string | undefined {
@@ -4285,7 +4285,8 @@ export function denyCommandHead(input: HookInput, deps?: Deps): string | undefin
     if (cmd.kind !== 'command' || cmd.text === '') return undefined;
     const ids = deps.holdoutIds(input.cwd || process.cwd());
     if (countIdsIn(`${cmd.text}\n${cmd.text.replace(/\0/g, '')}`, ids) > 0) return undefined;
-    return cmd.text.replace(/\b[0-9a-f]{7,40}\b/gi, '<sha>').replace(/\d+/g, 'N');
+    // maskSecrets first: its opaque-run mask needs a digit, so a digit written N before it would hide a token from it (CR run 1).
+    return maskSecrets(cmd.text).replace(/\b[0-9a-f]{7,40}\b/gi, '<sha>').replace(/\d+/g, 'N');
   } catch {
     return undefined;
   }

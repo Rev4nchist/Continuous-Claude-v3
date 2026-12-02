@@ -5171,7 +5171,7 @@ function denyCommandHead(input, deps) {
     const ids = deps.holdoutIds(input.cwd || process.cwd());
     if (countIdsIn2(`${cmd.text}
 ${cmd.text.replace(/\0/g, "")}`, ids) > 0) return void 0;
-    return cmd.text.replace(/\b[0-9a-f]{7,40}\b/gi, "<sha>").replace(/\d+/g, "N");
+    return maskSecrets(cmd.text).replace(/\b[0-9a-f]{7,40}\b/gi, "<sha>").replace(/\d+/g, "N");
   } catch {
     return void 0;
   }
