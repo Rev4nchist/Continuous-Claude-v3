@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { Client } from 'pg';
 
-import { E2E_IDENTITY_DIR, E2E_LANE_DASH_DIR, E2E_SPEND_DIR, E2E_STATE_DIR } from '../playwright.config';
+import { E2E_IDENTITY_DIR, E2E_LANE_DASH_DIR, E2E_PAGES_DIR, E2E_SPEND_DIR, E2E_STATE_DIR } from '../playwright.config';
 import { laneOrderSql } from '../src/server/queries/lane-sort';
 
 /**
@@ -335,6 +335,27 @@ export function clearLaneDashDir(): void {
   mkdirSync(LANE_DASH_DIR, { recursive: true });
   for (const name of readdirSync(LANE_DASH_DIR)) {
     rmSync(join(LANE_DASH_DIR, name), { recursive: true, force: true });
+  }
+}
+
+// --- Pages inputs of the Waiting for you home (card agentic-os-shell) ------------------------------
+
+/** The E2E server's pages folder (AGENTIC_OS_PAGES_DIR): facts.json, today-notes.json, criteria.json. Never the real collector run. */
+export const PAGES_DIR = E2E_PAGES_DIR;
+
+/** Write `<name>.json` (`facts`, `today-notes` or `criteria`) into the E2E pages folder. Returns the path. */
+export function writePagesFile(name: 'facts' | 'today-notes' | 'criteria', file: unknown): string {
+  mkdirSync(PAGES_DIR, { recursive: true });
+  const path = join(PAGES_DIR, `${name}.json`);
+  writeFileSync(path, JSON.stringify(file, null, 2));
+  return path;
+}
+
+/** Remove EVERY file in the E2E pages folder, so the inputs of one test never reach the next. */
+export function clearPagesDir(): void {
+  mkdirSync(PAGES_DIR, { recursive: true });
+  for (const name of readdirSync(PAGES_DIR)) {
+    rmSync(join(PAGES_DIR, name), { recursive: true, force: true });
   }
 }
 

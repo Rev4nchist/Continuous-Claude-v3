@@ -5396,11 +5396,9 @@ test('PFL8: the built --preflight fails fast with no lock file, no runs.jsonl ro
 test('PFL9: the built --preflight runs to a PASS: exit 0, PREFLIGHT PASS, no lock file, no gate-log row, no stamp, no CLI review', () => {
   const repo = makeRepo();
   const exclude = path.join(repo.dir, '.git', 'info', 'exclude');
-  const stub = path.join(repo.dir, 'scripts', 'rules', 'context-budget-guard.mjs');
-  mkdirSync(path.dirname(stub), { recursive: true });
-  writeFileSync(stub, 'console.log("context-budget stub: ok");\n'); // the one cheap gate a docs change selects; the temp repo has not the real script
-  writeFileSync(path.join(repo.dir, 'review-router.config.json'), JSON.stringify({ ...CONFIG, pre_pr: { summary_mode: 'fail' } }));
-  writeFileSync(exclude, 'scripts/rules/\nreview-router.config.json\n');
+  // The temp repo is not the CCv3 repo, so the built CLI runs it in app mode (card pre-pr-app-mode): its gates are the ones its own config names.
+  writeFileSync(path.join(repo.dir, 'review-router.config.json'), JSON.stringify({ ...CONFIG, pre_pr: { summary_mode: 'fail', app_gates: [{ id: 'app-test', cmd: 'node', args: ['--test'] }] } }));
+  writeFileSync(exclude, 'review-router.config.json\n');
   const summaryFile = path.join(repo.dir, '.claude', 'cache', 'pre-pr', 'summary.md');
   mkdirSync(path.dirname(summaryFile), { recursive: true });
   writeFileSync(summaryFile, [
@@ -5983,4 +5981,88 @@ test('RU8: a stop after the first output checkpoint still leaves a reused row th
   assert.equal(typeof rows.at(-1).output, 'string', 'the checkpoint saved the output path');
   assert.equal(rows.at(-1).reused, true, 'the checkpoint row already says reused');
   assert.equal(PRE.countedRuns(rows), 0, 'a saved reused result uses no slot even when the run stopped');
+});
+
+// ---------- card pre-pr-app-mode (factory-new-project-check, parts b3 and b5) ----------
+// Ways it can fail:
+//   AM1 a folder that is not a git repo runs pre-pr against the CCv3 checkout with no error (repoRoot fell back to the script root)
+//   AM2 an app run (mode 'app') still runs the CCv3 always-gate context-budget, which finds no script in the app, so no stamp can exist
+//   AM3 an app run ignores the gates of the app's own config (pre_pr.app_gates)
+//   AM4 the CCv3 repo loses its gate: the default mode and mode 'ccv3' must keep running context-budget
+//   AM5 a broken app_gates entry is skipped without a word (the run would pass with fewer gates than the app asked for)
+const APP_CONFIG = (appGates) => ({ ...CONFIG, pre_pr: { ...(CONFIG.pre_pr ?? {}), app_gates: appGates } });
+
+test('AM1: pre-pr in a folder that is not a git repo stops loudly and never reads the CCv3 checkout', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'prepr-nogit-'));
+  writeFileSync(path.join(dir, 'body.md'), 'Proof type: docs\n');
+  const r = spawnSync(process.execPath, [path.join(HERE, 'pre-pr.mjs'), '--body', path.join(dir, 'body.md'), '--preflight'], { cwd: dir, encoding: 'utf8', windowsHide: true });
+  assert.equal(r.status, 2, `exit ${r.status}: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /not inside a git repository/);
+  assert.doesNotMatch(r.stdout, /git:branch|git:behind|gate:/, 'no step may run against another checkout');
+});
+
+test('AM2: an app run with no app gate runs none of the CCv3 gates and gets no stamp (a run with 0 gates is vacuous: seat ruling 2026-12-01)', async () => {
+  const repo = makeRepo();
+  for (const config of [CONFIG, APP_CONFIG([])]) {
+    const { result, gateRuns } = await prePr(repo, { mode: 'app', config });
+    assert.deepEqual(gateRuns, [], 'context-budget is a CCv3 script: it does not exist in an app');
+    assert.equal(result.ok, false, result.lines.join('\n'));
+    assert.ok(result.lines.some((l) => /^FAIL\b.*app mode: 0 gates; add pre_pr\.app_gates to review-router\.config\.json/.test(l)), result.lines.join('\n'));
+    assert.ok(!existsSync(path.join(repo.dir, STAMP_REL)), 'no stamp');
+  }
+});
+
+test('AM3: an app run runs the gates of the app config, in the app root', async () => {
+  const repo = makeRepo();
+  const specs = [];
+  const exec = (spec) => { specs.push(spec); return { status: 0, stdout: 'ok\n', stderr: '' }; };
+  const config = APP_CONFIG([{ id: 'app-test', cmd: 'node', args: ['--test'], timeoutMs: 60000 }]);
+  const { result } = await prePr(repo, { mode: 'app', config, exec });
+  assert.deepEqual(specs.map((s) => s.id), ['app-test']);
+  assert.equal(specs[0].cwd, repo.dir);
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.ok(result.results.some((x) => x.step === 'gate:app-test' && x.status === 'PASS'));
+  assert.ok(existsSync(path.join(repo.dir, STAMP_REL)), 'a stamp exists');
+});
+
+test('AM4: the CCv3 repo keeps its gate, by default and with mode ccv3', async () => {
+  for (const extra of [{}, { mode: 'ccv3' }]) {
+    const repo = makeRepo();
+    const { gateRuns } = await prePr(repo, extra);
+    assert.deepEqual(gateRuns, ['context-budget'], JSON.stringify(extra));
+  }
+});
+
+test('AM5: a broken app_gates entry fails the run, names the key, and runs no gate (no shell: a command with a space or a shell character is broken)', async () => {
+  const bad = [
+    [{ id: 'no-command' }],
+    [{ id: 'spaced', cmd: 'npm test', args: [] }],
+    [{ id: 'chained', cmd: 'node;calc', args: [] }],
+    [{ id: 'piped', cmd: 'node|more', args: [] }],
+    [{ id: 'args-text', cmd: 'node', args: '--test' }],
+    [{ id: 'too-long', cmd: 'node', args: [], timeoutMs: 31 * 60_000 }],
+    [{ id: 'twice', cmd: 'node', args: [] }, { id: 'twice', cmd: 'node', args: [] }],
+    [{ id: 'own-folder', cmd: 'node', args: [], cwd: '..' }],
+    'npm test',
+  ];
+  for (const appGates of bad) {
+    const repo = makeRepo();
+    const { result, gateRuns } = await prePr(repo, { mode: 'app', config: APP_CONFIG(appGates) });
+    assert.equal(result.ok, false, `${JSON.stringify(appGates)} must not pass quietly`);
+    assert.deepEqual(gateRuns, [], JSON.stringify(appGates));
+    assert.ok(result.lines.some((l) => /^FAIL\b.*app_gates/.test(l)), `${JSON.stringify(appGates)}: ${result.lines.join('\n')}`);
+    assert.ok(!existsSync(path.join(repo.dir, STAMP_REL)), 'no stamp');
+  }
+});
+
+test('AM6: modeOf reads the git repo of the root: the CCv3 checkout and its worktrees are ccv3, any other repo is app', () => {
+  const repo = makeRepo();
+  assert.equal(PRE.modeOf(repo.dir), 'app');
+  assert.equal(PRE.modeOf(path.resolve(HERE, '..', '..')), 'ccv3');
+});
+
+test('AM7: --help names every exit code, exit 2 included', () => {
+  const r = spawnSync(process.execPath, [path.join(HERE, 'pre-pr.mjs'), '--help'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(r.status, 0);
+  for (const code of ['0', '1', '2', '3', '75']) assert.match(r.stdout, new RegExp(`exit ${code}\\b`), `exit ${code} is not named: ${r.stdout}`);
 });

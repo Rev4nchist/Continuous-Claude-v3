@@ -49,22 +49,13 @@ test.describe('Mission Control page (/)', () => {
     expect(errors).toEqual([]);
   });
 
-  test('fleet grid renders project cards from agentic_os.project', async ({ page }) => {
+  test('the home renders the Waiting for you list', async ({ page }) => {
     const errors = watchErrors(page);
     await page.goto('/');
 
-    const projects = page.getByRole('heading', { level: 2, name: /^Projects/ });
-    // The header is now "Projects · fleet home" and no longer prints the registry count. An empty
-    // registry still fails here: the first project card must render and "No projects in" must be absent.
-    await expect(projects).toContainText(/^Projects\s*·\s*fleet home/);
-
-    const cards = page.getByRole('article');
-    await expect(cards.first()).toBeVisible();
-    await expect(cards.first().getByRole('heading', { level: 3 })).not.toBeEmpty();
-    // Last active sits behind the card's closed disclosure.
-    await cards.first().locator('summary').click();
-    await expect(cards.first().getByText('Last active')).toBeVisible();
-    await expect(page.getByText(/^No projects in/)).toHaveCount(0);
+    // Card agentic-os-shell: the project grid is gone from the home. e2e/home-waiting.spec.ts checks the items; this only proves the block draws.
+    await expect(page.getByTestId('waiting-home').getByRole('heading', { level: 2, name: 'Waiting for you' })).toBeVisible();
+    await expect(page.getByTestId('waiting-group')).toHaveCount(3);
 
     await waitForHydration(page);
     expect(errors).toEqual([]);

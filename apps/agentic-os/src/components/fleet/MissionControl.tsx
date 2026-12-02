@@ -9,7 +9,6 @@ import { cn } from '@/lib/utils';
 
 import { AccountingBar } from './AccountingBar';
 import { ActiveSessionsStrip } from './ActiveSessionsStrip';
-import { FleetGrid } from './FleetGrid';
 import { FlowView } from './FlowView';
 import { LaneBoard } from './LaneBoard';
 import { WorkBoard } from './WorkBoard';
@@ -25,6 +24,7 @@ import { SpendView } from './SpendView';
 import { SourceHealth } from './SourceHealth';
 import { StatTiles } from './StatTiles';
 import { UnmatchedPanel } from './UnmatchedPanel';
+import { WaitingHome } from './WaitingHome';
 
 /**
  * The only client component that knows liveness exists.
@@ -149,17 +149,10 @@ export function MissionControl({
   const toggleSession = (id: string) => choose(selected === id ? null : id);
   const closePanel = () => choose(null);
 
-  // The project filter is client state too. Clicking the selected project clears it.
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const toggleProject = (key: string) => setSelectedKey((current) => (current === key ? null : key));
-  const selectedProject = fleet.projects.find((p) => p.key === selectedKey) ?? null;
-  const shownCards =
-    selectedKey === null ? cards : cards.filter((card) => card.projectKey === selectedKey);
-  const filter =
-    selectedKey === null
-      ? null
-      : { key: selectedKey, label: selectedProject?.displayName ?? selectedKey };
-  const clearFilter = () => setSelectedKey(null);
+  // The project grid is gone from the home (card agentic-os-shell), so nothing sets a project filter: every card shows.
+  const shownCards = cards;
+  const filter = null;
+  const clearFilter = () => undefined;
 
   let panel: ReactNode = null;
   if (selected !== null) {
@@ -275,22 +268,7 @@ export function MissionControl({
           <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start">
             <div className="contents lg:flex lg:min-w-0 lg:flex-[999_1_620px] lg:flex-col lg:gap-3.5">
               <div className="order-2 min-w-0 lg:order-none">
-                <section className="rounded-md border bg-card">
-                  <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground">
-                    <h2 className="text-foreground">
-                      Projects
-                      <span className="ml-2 font-normal text-muted-foreground">· fleet home</span>
-                    </h2>
-                    <span>click to filter sessions</span>
-                  </header>
-                  <div className="p-3">
-                    <FleetGrid
-                      projects={fleet.projects}
-                      selectedKey={selectedKey}
-                      onSelect={toggleProject}
-                    />
-                  </div>
-                </section>
+                <WaitingHome waiting={data.waiting} />
               </div>
 
               <div className="order-3 min-w-0 lg:order-none">

@@ -1,0 +1,155 @@
+import { expect, test } from '@playwright/test';
+
+import { buildWaitingList } from '../src/lib/waiting-list';
+
+/**
+ * Card agentic-os-shell: the Waiting for you list of the home page. Pure function, no server, no database.
+ *
+ * The three inputs are plain JSON that other tools write, so each can be missing or wrong:
+ *   facts      the output of scripts/pages/collect-facts.mjs (facts.board.asks.rows are the lane asks, oldest first)
+ *   notes      today-notes.json that the seat types (open_taps: { text, recommendation } objects as scripts/pages/today-render.mjs:71 reads them,
+ *              or plain strings; asks: {laneId: recommendation})
+ *   decisions  the `decisions` array of the Finish Line criteria.json ({id, area, q, r, decided})
+ *
+ * Ways the unit can fail (one test each):
+ *   1 a lane ask is dropped, reordered or loses its age and band
+ *   2 a missing facts file reads as "no asks" instead of "not checked"
+ *   3 a facts file without a lane export hides the taps and decisions that do not need it
+ *   4 an open tap or a recommendation from the notes is lost
+ *   5 a decision that was already made is listed as waiting
+ *   6 the total counts a group that was not checked, or misses one that was
+ *   7 a malformed row throws or shows an empty line
+ *   8 a very long title breaks the line layout
+ *   9 an unhealthy lane export (rows present, source not ok or missing) reads as "none waiting"
+ *   10 an open tap in the real object shape is dropped while the group reads as checked
+ */
+
+const ASK = (id: string, age: number, band: string | null = 'P2') => ({ id, title: `Title of ${id}`, band, age_days: age });
+
+/** The source rows of collect-facts.mjs: the lane asks are read only when the lane-export source is ok. */
+const LANE_EXPORT_OK = [{ name: 'lane-export', ok: true, read_at: '2026-12-02T01:30:02.241Z' }];
+
+const FACTS = {
+  asof: { iso: '2026-12-02T01:51:18.217Z', chicago: '2026-12-01 19:51', tz: 'America/Chicago' },
+  board: { asks: { count: 3, rows: [ASK('old-card', 29), ASK('mid-card', 12, null), ASK('new-card', 1, 'P1')] } },
+  sources: LANE_EXPORT_OK,
+};
+
+/** The real shape of today-notes.json: an open tap is { text, recommendation } (scripts/pages/today-render.mjs:71). */
+const NOTES = {
+  open_taps: [{ text: 'Land PR 871 after CI and the seat word.', recommendation: 'Land it when the builder asks.' }],
+  asks: { 'old-card': 'Park it for one more week.' },
+};
+
+const DECISIONS = [
+  { id: 'review-0', area: 'review', q: 'Scope of the finish line.', r: 'Keep CodeRabbit at CRITICAL.', decided: true },
+  { id: 'review-1', area: 'review', q: 'Add READY-from-engine?', r: 'Yes, flip card P2.' },
+  { id: 'aos-0', area: 'aos', q: 'Start the cockpit at logon?', r: 'Yes.', decided: false },
+];
+
+test('1 lane asks keep their order, age and band', () => {
+  const list = buildWaitingList({ facts: FACTS, notes: null, decisions: null });
+  const lane = list.groups.find((g) => g.id === 'lane-asks');
+  expect(lane?.checked).toBe(true);
+  expect(lane?.items.map((i) => i.id)).toEqual(['old-card', 'mid-card', 'new-card']);
+  expect(lane?.items[0]).toMatchObject({ title: 'Title of old-card', band: 'P2', ageDays: 29 });
+  expect(lane?.items[1].band).toBeNull();
+});
+
+test('2 a missing facts file is "not checked", never an empty list', () => {
+  const list = buildWaitingList({ facts: null, notes: NOTES, decisions: DECISIONS });
+  const lane = list.groups.find((g) => g.id === 'lane-asks');
+  expect(lane?.checked).toBe(false);
+  expect(lane?.items).toEqual([]);
+});
+
+test('3 facts without a lane export leave the other groups alone', () => {
+  const list = buildWaitingList({ facts: { asof: FACTS.asof }, notes: NOTES, decisions: DECISIONS });
+  expect(list.groups.find((g) => g.id === 'lane-asks')?.checked).toBe(false);
+  expect(list.groups.find((g) => g.id === 'open-taps')?.items).toHaveLength(1);
+  expect(list.groups.find((g) => g.id === 'finish-decisions')?.items).toHaveLength(2);
+});
+
+test('4 open taps and recommendations come from the notes', () => {
+  const list = buildWaitingList({ facts: FACTS, notes: NOTES, decisions: null });
+  expect(list.groups.find((g) => g.id === 'open-taps')?.items[0]).toMatchObject({
+    title: 'Land PR 871 after CI and the seat word.',
+    recommended: 'Land it when the builder asks.',
+  });
+  expect(list.groups.find((g) => g.id === 'lane-asks')?.items[0].recommended).toBe('Park it for one more week.');
+  expect(list.groups.find((g) => g.id === 'lane-asks')?.items[1].recommended).toBeUndefined();
+});
+
+test('5 a decision that was made is not listed', () => {
+  const list = buildWaitingList({ facts: FACTS, notes: NOTES, decisions: DECISIONS });
+  const dec = list.groups.find((g) => g.id === 'finish-decisions');
+  expect(dec?.items.map((i) => i.id)).toEqual(['review-1', 'aos-0']);
+  expect(dec?.items[0]).toMatchObject({ title: 'Add READY-from-engine?', recommended: 'Yes, flip card P2.' });
+});
+
+test('6 the total counts only what was checked', () => {
+  expect(buildWaitingList({ facts: FACTS, notes: NOTES, decisions: DECISIONS }).total).toBe(3 + 1 + 2);
+  expect(buildWaitingList({ facts: null, notes: NOTES, decisions: DECISIONS }).total).toBe(1 + 2);
+  expect(buildWaitingList({ facts: null, notes: null, decisions: null }).total).toBe(0);
+  expect(buildWaitingList({ facts: null, notes: null, decisions: null }).groups.every((g) => !g.checked)).toBe(true);
+});
+
+test('7 a malformed row is skipped and nothing throws', () => {
+  const bad = {
+    board: { asks: { rows: [null, 5, { title: 'no id' }, ASK('good', 3), { id: 'no-age', title: 'x' }] } },
+    sources: LANE_EXPORT_OK,
+  };
+  const list = buildWaitingList({
+    facts: bad,
+    notes: { open_taps: ['ok', 7, '', null] },
+    decisions: [{ id: 'd1' }, null, { id: 'd2', q: 'Real question?', r: 'Yes.' }],
+  });
+  expect(list.groups.find((g) => g.id === 'lane-asks')?.items.map((i) => i.id)).toEqual(['good', 'no-age']);
+  expect(list.groups.find((g) => g.id === 'lane-asks')?.items[1].ageDays).toBeNull();
+  expect(list.groups.find((g) => g.id === 'open-taps')?.items.map((i) => i.title)).toEqual(['ok']);
+  expect(list.groups.find((g) => g.id === 'finish-decisions')?.items.map((i) => i.id)).toEqual(['d2']);
+  expect(() => buildWaitingList({ facts: 'text', notes: 3, decisions: {} })).not.toThrow();
+});
+
+test('8 a very long title is cut with an ellipsis', () => {
+  const long = 'x'.repeat(400);
+  const list = buildWaitingList({
+    facts: { board: { asks: { rows: [{ id: 'long', title: long, band: null, age_days: 1 }] } }, sources: LANE_EXPORT_OK },
+    notes: null,
+    decisions: null,
+  });
+  const title = list.groups[0].items[0].title;
+  expect(title.length).toBeLessThanOrEqual(160);
+  expect(title.endsWith('…')).toBe(true);
+});
+
+test('9 the lane asks are checked only when the lane-export source is ok', () => {
+  const rows = [ASK('a-card', 5)];
+  const lane = (facts: unknown) => buildWaitingList({ facts, notes: null, decisions: null }).groups.find((g) => g.id === 'lane-asks');
+  // rows are present but the collector reported the export as not ok (no exportedAt): not checked, and no item is shown
+  const broken = lane({ board: { asks: { rows } }, sources: [{ name: 'lane-export', ok: false, read_at: null }] });
+  expect(broken?.checked).toBe(false);
+  expect(broken?.items).toEqual([]);
+  // no source row at all, or a source list without the lane export: the health is not known
+  expect(lane({ board: { asks: { rows } } })?.checked).toBe(false);
+  expect(lane({ board: { asks: { rows } }, sources: [{ name: 'git', ok: true, read_at: null }] })?.checked).toBe(false);
+  // a healthy export with no ask is checked and empty; an old but readable export stays checked (the collector keeps ok true and sets stale)
+  expect(lane({ board: { asks: { rows: [] } }, sources: LANE_EXPORT_OK })).toMatchObject({ checked: true, items: [] });
+  expect(lane({ board: { asks: { rows } }, sources: [{ name: 'lane-export', ok: true, stale: true, read_at: null }] })?.checked).toBe(true);
+});
+
+test('10 an open tap is read as { text, recommendation }, and a plain string still works', () => {
+  const taps = (open_taps: unknown) => buildWaitingList({ facts: null, notes: { open_taps }, decisions: null }).groups.find((g) => g.id === 'open-taps');
+  const mixed = taps([{ text: 'Object tap', recommendation: 'Do it.' }, { text: 'Object tap, no recommendation' }, 'String tap']);
+  expect(mixed?.checked).toBe(true);
+  expect(mixed?.items.map((i) => i.title)).toEqual(['Object tap', 'Object tap, no recommendation', 'String tap']);
+  expect(mixed?.items[0].recommended).toBe('Do it.');
+  expect(mixed?.items[1].recommended).toBeUndefined();
+  expect(mixed?.items[2].recommended).toBeUndefined();
+  // an object with no usable text, and an empty recommendation, add nothing
+  const odd = taps([{}, { text: '' }, { text: 7 }, { recommendation: 'orphan' }, { text: 'Kept', recommendation: '' }]);
+  expect(odd?.items.map((i) => i.title)).toEqual(['Kept']);
+  expect(odd?.items[0].recommended).toBeUndefined();
+  // the total counts the object taps
+  expect(buildWaitingList({ facts: null, notes: { open_taps: [{ text: 'One' }, { text: 'Two' }] }, decisions: null }).total).toBe(2);
+});
