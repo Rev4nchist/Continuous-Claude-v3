@@ -79,7 +79,8 @@ describe('DL1 a deny row holds a command head, digit runs written N', () => {
     expect(a.denied, `the merge must be denied: ${a.why}`).toBe(true);
     const row = denyRow(a.rows);
     expect(row, 'a deny row').toBeDefined();
-    expect(row?.command).toBe(`gh pr merge N --squash --repo ${REPO}`);
+    // Every digit run is N, the one in the repo name too (RevNnchist, vN): the seat ruling is digits to N, with no word-aware rule to grow.
+    expect(row?.command).toBe('gh pr merge N --squash --repo RevNnchist/Continuous-Claude-vN');
     expect(a.text, 'the PR number is nowhere in the log').not.toContain('4242');
   });
 });
