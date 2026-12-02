@@ -22,6 +22,7 @@ import { SessionDetail, SessionUnavailable } from './SessionDetail';
 import { SessionsTable } from './SessionsTable';
 import { SeatPage } from './SeatPage';
 import { SpendView } from './SpendView';
+import { HealthStrip } from './HealthStrip';
 import { SourceHealth } from './SourceHealth';
 import { StatTiles } from './StatTiles';
 import { UnmatchedPanel } from './UnmatchedPanel';
@@ -276,6 +277,10 @@ export function MissionControl({
           // sits in one column and the `order-*` classes put the selected session first.
           <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start">
             <div className="contents lg:flex lg:min-w-0 lg:flex-[999_1_620px] lg:flex-col lg:gap-3.5">
+              <div className="order-1 min-w-0 lg:order-none">
+                <HealthStrip health={data.health} />
+              </div>
+
               <div className="order-2 min-w-0 lg:order-none">
                 <WaitingHome waiting={data.waiting} />
               </div>

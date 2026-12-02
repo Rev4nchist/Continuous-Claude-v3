@@ -1,0 +1,55 @@
+import 'server-only';
+
+import { execFile } from 'node:child_process';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { autoStartWord, type AutoStartWord } from '@/lib/health-strip';
+
+/**
+ * Card agentic-os-app-health: is the app set to start by itself. READ ONLY (seat ruling 2026-12-02): `schtasks /Query` of one named task
+ * and a look at the startup folder. It registers nothing and writes nothing. The answer is cached for 5 minutes, so a refresh never spawns.
+ * The spawn is non-detached with windowsHide, so no console window opens. A timeout or an error reads "not checked".
+ * Test seam: AGENTIC_OS_AUTOSTART_WORD set to one of the three words skips both reads (the browser specs use it).
+ */
+
+export const AUTOSTART_TTL_MS = 5 * 60_000;
+const TASK_NAME = process.env.AGENTIC_OS_AUTOSTART_TASK?.trim() || 'AgenticOS';
+const ENTRY = /^agentic[ _-]?os/i;
+
+let cache: { atMs: number; word: AutoStartWord } | null = null;
+
+function taskExit(): Promise<number | null> {
+  return new Promise((resolve) => {
+    try {
+      execFile('schtasks', ['/Query', '/TN', TASK_NAME], { windowsHide: true, timeout: 5000 }, (error) => {
+        if (error === null) return resolve(0);
+        const code = (error as { code?: unknown }).code;
+        resolve(typeof code === 'number' ? code : null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function startupEntry(): Promise<boolean | null> {
+  const appData = process.env.APPDATA;
+  if (!appData) return null;
+  try {
+    const names = await readdir(join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'));
+    return names.some((name) => ENTRY.test(name));
+  } catch {
+    return null;
+  }
+}
+
+export async function readAutoStart(nowMs: number = Date.now()): Promise<AutoStartWord> {
+  const forced = process.env.AGENTIC_OS_AUTOSTART_WORD;
+  if (forced === 'set' || forced === 'not set' || forced === 'not checked') return forced;
+  if (cache !== null && nowMs - cache.atMs < AUTOSTART_TTL_MS && nowMs >= cache.atMs) return cache.word;
+  const [exit, entry] = await Promise.all([taskExit(), startupEntry()]);
+  const word = autoStartWord({ taskExit: exit, startupEntry: entry });
+  cache = { atMs: nowMs, word };
+  return word;
+}

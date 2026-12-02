@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { buildHealthStrip, STALE_SEC } from '../src/lib/health-strip';
+import { autoStartWord, buildHealthStrip, STALE_SEC } from '../src/lib/health-strip';
 
 /**
  * Card agentic-os-app-health: one health strip on the cockpit. App process, auto-start, and each reader's last refresh with a stale mark.
@@ -35,6 +35,12 @@ test('1 a reader older than the limit is stale', () => {
 test('2 the limit: exactly STALE_SEC is fresh, one second over is stale', () => {
   expect(strip([row({ ageSec: STALE_SEC })]).readers[0].stale).toBe(false);
   expect(strip([row({ ageSec: STALE_SEC + 1 })]).readers[0].stale).toBe(true);
+});
+
+test('2b the limit value is 30 minutes, pinned by literals', () => {
+  expect(STALE_SEC).toBe(1800);
+  expect(strip([row({ ageSec: 1800 })]).readers[0].stale).toBe(false);
+  expect(strip([row({ ageSec: 1801 })]).readers[0].stale).toBe(true);
 });
 
 test('3 a degraded or error reader is stale at any age', () => {
@@ -79,6 +85,27 @@ test('9 a negative or non-finite age is stale, not fresh', () => {
   for (const ageSec of [-1, Number.NaN, Number.POSITIVE_INFINITY, '5']) {
     expect(strip([row({ ageSec })]).readers[0].stale).toBe(true);
   }
+});
+
+// Auto-start word from two read-only answers: the exit code of `schtasks /Query /TN <name>` (null: it could not run or timed out)
+// and whether a startup-folder entry exists (null: the folder could not be read).
+test('10 auto-start word: task found or startup entry found is set', () => {
+  expect(autoStartWord({ taskExit: 0, startupEntry: false })).toBe('set');
+  expect(autoStartWord({ taskExit: 0, startupEntry: null })).toBe('set');
+  expect(autoStartWord({ taskExit: 1, startupEntry: true })).toBe('set');
+  expect(autoStartWord({ taskExit: null, startupEntry: true })).toBe('set');
+});
+
+test('11 auto-start word: not set only when both reads answered and found nothing', () => {
+  expect(autoStartWord({ taskExit: 1, startupEntry: false })).toBe('not set');
+});
+
+test('12 auto-start word: a failed read without a find is not checked, never not set', () => {
+  expect(autoStartWord({ taskExit: null, startupEntry: false })).toBe('not checked');
+  expect(autoStartWord({ taskExit: 1, startupEntry: null })).toBe('not checked');
+  expect(autoStartWord({ taskExit: 5, startupEntry: false })).toBe('not checked');
+  expect(autoStartWord({ taskExit: null, startupEntry: null })).toBe('not checked');
+  expect(autoStartWord(null)).toBe('not checked');
 });
 
 test('app process: up with a start time, not checked without', () => {
