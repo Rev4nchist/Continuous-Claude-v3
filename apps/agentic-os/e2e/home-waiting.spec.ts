@@ -15,6 +15,7 @@ import { clearPagesDir, writePagesFile } from './state-fixture';
  *   4 a missing input shows an empty list instead of "not checked"
  *   5 the page scrolls sideways, or the list starts below the first phone screen
  *   6 an item carries a control that looks like an approval
+ *   7 a long list pushes the sessions below the first screen: items after the fifth fold into one disclosure
  */
 
 const FACTS = {
@@ -46,12 +47,14 @@ test.beforeEach(() => {
 });
 test.afterEach(() => clearPagesDir());
 
-test('1 the home is Waiting for you, and the project grid is gone', async ({ page }) => {
+test('1 the home is Waiting for you, and the project grid is gone', async ({ page }, testInfo) => {
   await page.goto('/');
   const home = page.getByTestId('waiting-home');
   await expect(home).toBeVisible();
   await expect(home.getByRole('heading', { name: 'Waiting for you' })).toBeVisible();
   await expect(page.getByText('click to filter sessions')).toHaveCount(0);
+  // The picture of the home at this width is the artifact of the card (it stays in the run's artifact folder).
+  await testInfo.attach(`home-${testInfo.project.name}`, { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' });
 });
 
 test('2 every item shows, grouped and oldest first', async ({ page }) => {
@@ -108,4 +111,20 @@ test('6 an item has no approve, answer, land or merge control', async ({ page })
   await expect(page.getByTestId('waiting-item').first()).toBeVisible();
   const controls = page.getByTestId('waiting-home').getByRole('button', { name: /approve|answer|land|merge|yes|accept/i });
   await expect(controls).toHaveCount(0);
+});
+
+test('7 items after the fifth fold into a closed disclosure', async ({ page }) => {
+  const rows = Array.from({ length: 8 }, (_, i) => ({ id: `e2e-many-${i}`, title: `Ask number ${i}`, band: 'P2', age_days: 20 - i }));
+  writePagesFile('facts', { ...FACTS, board: { asks: { count: 8, rows } } });
+  await page.goto('/');
+  const lane = page.locator('[data-testid="waiting-group"][data-group="lane-asks"]');
+  await expect(lane.getByTestId('waiting-group-count')).toHaveText('8');
+  await expect(lane.getByTestId('waiting-item')).toHaveCount(8);
+  const more = lane.getByTestId('waiting-more');
+  await expect(more).toHaveCount(1);
+  await expect(more).toContainText('3 more');
+  expect(await more.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+  await expect(lane.getByText('Ask number 7')).toBeHidden();
+  await more.locator('summary').click();
+  await expect(lane.getByText('Ask number 7')).toBeVisible();
 });
