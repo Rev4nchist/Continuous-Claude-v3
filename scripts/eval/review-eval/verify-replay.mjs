@@ -49,6 +49,19 @@ function candidateOf(f, text) {
 
 const row = (f, counted, reason, extra = {}) => ({ key: f.key, counted, ...(reason ? { reason } : {}), ...extra });
 
+const VERDICT_KEY = /\{\s*"verdict"\s*:/g;
+
+/**
+ * The answer from its last verdict object to the end. The cursor backend gives all assistant text glued together (narration, then the
+ * object), and verify.mjs parseVerdict reads narration before the object as UNCERTAIN (placement). With no object the whole text stays.
+ */
+export function lastVerdictObject(text) {
+  const s = String(text ?? '');
+  let at = -1;
+  for (const m of s.matchAll(VERDICT_KEY)) at = m.index;
+  return at < 0 ? s : s.slice(at);
+}
+
 function classify(v) {
   if (v.policy) return 'policy';
   if (v.verdict === 'REFUTED') return 'refuted';
@@ -72,20 +85,25 @@ async function runInTree(f, deps, tree, text) {
     captured = await deps.call(prompt, finding);
     return { text: captured?.text, exitCode: captured?.exitCode };
   };
-  const out = await verifyFindings([candidateOf(f, text)], { call, reviewDir: tree.reviewDir });
+  const candidate = candidateOf(f, text);
+  const out = await verifyFindings([candidate], { call, reviewDir: tree.reviewDir });
   const v = out.verify[0];
   if (!v || v.unverified) return { row: row(f, false, 'unverified') };
   const streamPath = captured?.stream ? await deps.saveStream(f, captured.stream) : null;
   if (!streamPath) return { row: row(f, false, 'no-stream') };
   const { patch } = await deps.audit({ streamPath, runId: f.key, pr: f.pr, head: f.sha40, round: f.round });
   if (patch?.void) return { row: row(f, false, patch.reason ?? 'read-audit: void') };
-  return { row: row(f, true, null, { verdict: v.verdict, ...(v.policy ? { policy: true } : {}), ...(v.refutedAt ? { refutedAt: v.refutedAt } : {}) }), v };
+  // The same answer parsed again from its last verdict object, with the same location check. No second model call.
+  const model = (await verifyFindings([candidate], { call: async () => ({ text: lastVerdictObject(captured?.text), exitCode: 0 }), reviewDir: tree.reviewDir })).verify[0];
+  const extra = { verdict: v.verdict, ...(v.policy ? { policy: true } : {}), ...(v.refutedAt ? { refutedAt: v.refutedAt } : {}), modelVerdict: model.verdict, ...(model.policy ? { modelPolicy: true } : {}), ...(model.refutedAt ? { modelRefutedAt: model.refutedAt } : {}) };
+  return { row: row(f, true, null, extra), v, mv: model };
 }
 
 const REASON_FIELD = { 'no-text': 'noText', 'wrong-sha': 'wrongSha', unverified: 'unverified', 'no-stream': 'noStream', 'not-run': 'notRun' };
 
-function report(rows, verifies) {
+function report(rows, verifies, modelVerifies = []) {
   const counts = { confirmed: 0, refuted: 0, uncertain: 0, policy: 0 };
+  const modelCounts = { confirmed: 0, refuted: 0, uncertain: 0, policy: 0 };
   const runs = { counted: 0, void: 0, noStream: 0, noText: 0, wrongSha: 0, unverified: 0, notRun: 0 };
   for (const r of rows) {
     if (r.counted) runs.counted += 1;
@@ -93,15 +111,19 @@ function report(rows, verifies) {
     else runs.void += 1;
   }
   for (const v of verifies) counts[classify(v)] += 1;
+  for (const v of modelVerifies) modelCounts[classify(v)] += 1;
   const refuted = rows.filter((r) => r.counted && r.verdict === 'REFUTED' && !r.policy).map((r) => ({ key: r.key, refutedAt: r.refutedAt }));
+  const modelRefuted = rows.filter((r) => r.counted && r.modelVerdict === 'REFUTED' && !r.modelPolicy).map((r) => ({ key: r.key, refutedAt: r.modelRefutedAt }));
   const notes = [];
+  if (modelVerifies.length > 0 && JSON.stringify(counts) !== JSON.stringify(modelCounts)) notes.push('Diagnostic: the production parse (verify.mjs, the result) and the model verdict (last verdict object) differ: the answer has text before the verdict object (reason placement).');
+  if (modelRefuted.length > 0 && refuted.length === 0) notes.push(`Diagnostic: the model refuted ${modelRefuted.length} findings that the production parse kept as UNCERTAIN.`);
   if (runs.noStream > 0) notes.push(`${runs.noStream} runs do not count: no raw stream could be saved.`);
   if (runs.void > 0) notes.push(`${runs.void} runs are void and do not count (read-audit).`);
   if (runs.wrongSha > 0) notes.push(`${runs.wrongSha} runs skipped: the tree was not the commit of the comment.`);
   if (runs.notRun > 0) notes.push(`${runs.notRun} findings not run: the cap stopped the replay.`);
   const reopenVerifier = counts.refuted > 0;
   const doneWhenMet = rows.length > 0 && rows.every((r) => r.counted) && !reopenVerifier;
-  return { counts, runs, rows, refuted, notes, reopenVerifier, doneWhenMet };
+  return { counts, modelCounts, runs, rows, refuted, modelRefuted, notes, reopenVerifier, doneWhenMet };
 }
 
 export async function runReplay({ findings, cfg, deps } = {}) {
@@ -112,6 +134,7 @@ export async function runReplay({ findings, cfg, deps } = {}) {
   for (const f of findings) assertDevPr(f?.pr, cfg);
   const rows = [];
   const verifies = [];
+  const modelVerifies = [];
   let stopped = false;
   for (const f of findings) {
     if (stopped) { rows.push(row(f, false, 'not-run')); continue; }
@@ -119,13 +142,14 @@ export async function runReplay({ findings, cfg, deps } = {}) {
       const r = await runOne(f, deps);
       rows.push(r.row);
       if (r.v) verifies.push(r.v);
+      if (r.mv) modelVerifies.push(r.mv);
     } catch (err) {
       if (err?.code !== 'CAP') throw err;
       stopped = true;
       rows.push(row(f, false, 'not-run'));
     }
   }
-  return report(rows, verifies);
+  return report(rows, verifies, modelVerifies);
 }
 
 // ---------- the real deps ----------
@@ -313,10 +337,11 @@ export async function reauditSaved({ finding: f, streamPath, runId, cfg, deps, g
 const SOURCE_OF = (f) => (f.source === 'review_body_outside_diff' ? 'outside' : f.resolvedBy === 'comment' ? 'inline' : 'round');
 
 function parseArgs(argv) {
-  const out = { mode: null, only: 'all', max: Infinity, out: null, key: null, stream: null, runId: null, green: null };
+  const out = { mode: null, only: 'all', max: Infinity, out: null, key: null, stream: null, runId: null, green: null, skip: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--reaudit') { out.mode = 'reaudit'; out.key = argv[++i]; }
+    else if (a === '--skip') out.skip = String(argv[++i] ?? '').split(',').filter(Boolean);
     else if (a === '--stream') out.stream = argv[++i];
     else if (a === '--run-id') out.runId = argv[++i];
     else if (a === '--green') out.green = argv[++i];
@@ -350,7 +375,7 @@ export async function main(argv, env = process.env) {
     const resolved = await resolveFindings(ds, { repo: DEFAULT_REPO, filter: (f) => dev.includes(f) });
     return { total: dev.length, bySource: resolved.reduce((a, f) => ({ ...a, [SOURCE_OF(f)]: (a[SOURCE_OF(f)] ?? 0) + 1 }), {}) };
   }
-  const resolved = (await resolveFindings(ds, { repo: DEFAULT_REPO, filter: (f) => dev.includes(f) })).filter((f) => args.only === 'all' || SOURCE_OF(f) === args.only).slice(0, args.max);
+  const resolved = (await resolveFindings(ds, { repo: DEFAULT_REPO, filter: (f) => dev.includes(f) })).filter((f) => (args.only === 'all' || SOURCE_OF(f) === args.only) && !args.skip.includes(f.key)).slice(0, args.max);
   const outDir = args.out ?? path.join(primary, '.claudedocs', 'e2e-re-verifier-replay', 'streams');
   const stateDir = path.join(homedir(), '.claude', 'state');
   const deps = buildRealDeps({ cfg, root, outDir, ledgerPath: env.CURSOR_REVIEW_LEDGER ?? path.join(stateDir, 'cursor-review-ledger.jsonl'), statePath: env.READ_AUDIT_LEDGER ?? path.join(stateDir, 'review-engine', 'read-audit.jsonl'), env });
