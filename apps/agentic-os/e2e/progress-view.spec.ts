@@ -175,3 +175,22 @@ test('11 the status word is right for done, open, no end, parked and an unknown 
     ]),
   ).toEqual(['Done', 'Open', 'No end set', 'Parked', 'Unknown']);
 });
+
+test('12 files of two different exports are never joined: "not checked", reason "mixed export" (CLI run 1 finding, seat ruling 2026-12-02)', () => {
+  expect(view().reason).toBeNull();
+  const v = view({ lanes: { ...LANES, exportedAt: '2026-12-02T14:30:02.055Z' } });
+  expect(v.checked).toBe(false);
+  expect(v.reason).toBe('mixed export');
+  expect(v.projects).toEqual([]);
+  // A missing or stale file keeps its own rule: no reason is given for it.
+  expect(view({ lanes: null }).reason).toBeNull();
+  expect(view({ projects: null }).reason).toBeNull();
+});
+
+test('13 a duplicate project key keeps the first row and counts the second in skipped (CLI run 1 finding, seat ruling 2026-12-02)', () => {
+  const v = view({
+    projects: { exportedAt: FRESH, rows: [project({ key: 'dup', name: 'First' }), project({ key: 'dup', name: 'Second' }), project({ key: 'other', name: 'Other' })] },
+  });
+  expect(v.projects.map((p) => p.name)).toEqual(['First', 'Other']);
+  expect(v.skipped).toBe(1);
+});

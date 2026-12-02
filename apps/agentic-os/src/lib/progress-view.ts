@@ -39,6 +39,8 @@ export type ProgressView = {
   checked: boolean;
   /** The older `exportedAt` of the files that were read and fresh; null when none. */
   asOf: string | null;
+  /** Why the view is not checked, when the files themselves disagree ('mixed export'); null for a missing or stale file and for a checked view. */
+  reason: string | null;
   projects: ProgressProject[];
   /** Rows of either file that were malformed and left out. */
   skipped: number;
@@ -113,7 +115,7 @@ function order(a: ProgressLane, b: ProgressLane): number {
 
 export function buildProgressView(input: { projects: unknown; lanes: unknown; nowMs: number }): ProgressView {
   const projectsFile = readFile(input.projects, input.nowMs);
-  if (projectsFile === null) return { checked: false, asOf: null, projects: [], skipped: 0, unmatched: 0 };
+  if (projectsFile === null) return { checked: false, asOf: null, reason: null, projects: [], skipped: 0, unmatched: 0 };
   const lanesFile = readFile(input.lanes, input.nowMs);
 
   let skipped = 0;
@@ -139,5 +141,5 @@ export function buildProgressView(input: { projects: unknown; lanes: unknown; no
 
   const times = [projectsFile.exportedAt, lanesFile?.exportedAt].filter((t): t is string => t !== undefined);
   const asOf = times.reduce((oldest, t) => (Date.parse(t) < Date.parse(oldest) ? t : oldest));
-  return { checked: true, asOf, projects: [...projects.values()], skipped, unmatched };
+  return { checked: true, asOf, reason: null, projects: [...projects.values()], skipped, unmatched };
 }

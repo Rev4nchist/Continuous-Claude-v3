@@ -150,3 +150,19 @@ test('7 every project row of lane-projects.json is on the page', async ({ page }
   expect(keys).toEqual(rows.map((r) => r.key));
   await expect(page.getByTestId('progress-lane')).toHaveCount(rows.length);
 });
+
+test('8 files of two different exports read "not checked: mixed export", never a joined page (CLI run 1 finding)', async ({ page }) => {
+  writeLaneDash('lanes', { ...LANES(), exportedAt: new Date(Date.now() - 3_600_000).toISOString() });
+  await page.goto('/progress');
+  await expect(page.getByTestId('progress-unchecked')).toContainText('mixed export');
+  await expect(page.getByTestId('progress-project')).toHaveCount(0);
+});
+
+test('9 a left-out row is counted on the page (CLI run 1 finding)', async ({ page }) => {
+  const projects = PROJECTS();
+  projects.rows.push(project({ key: 'e2e-board', name: 'A second row with the same key' }));
+  writeLaneDash('projects', projects);
+  await page.goto('/progress');
+  await expect(page.getByTestId('progress-project')).toHaveCount(3);
+  await expect(page.getByTestId('progress-skipped')).toContainText('1 row');
+});
