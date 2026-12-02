@@ -6003,13 +6003,15 @@ test('AM1: pre-pr in a folder that is not a git repo stops loudly and never read
   assert.doesNotMatch(r.stdout, /git:branch|git:behind|gate:/, 'no step may run against another checkout');
 });
 
-test('AM2: an app run runs none of the CCv3 gates and still writes a stamp', async () => {
+test('AM2: an app run with no app gate runs none of the CCv3 gates and gets no stamp (a run with 0 gates is vacuous: seat ruling 2026-12-01)', async () => {
   const repo = makeRepo();
-  const { result, gateRuns } = await prePr(repo, { mode: 'app' });
-  assert.deepEqual(gateRuns, [], 'context-budget is a CCv3 script: it does not exist in an app');
-  assert.equal(result.ok, true, result.lines.join('\n'));
-  assert.ok(existsSync(path.join(repo.dir, STAMP_REL)), 'a stamp exists');
-  assert.ok(result.lines.some((l) => /^NOTE\b.*app mode.*0 gate/i.test(l)), `a loud note says no app gate ran: ${result.lines.join('\n')}`);
+  for (const config of [CONFIG, APP_CONFIG([])]) {
+    const { result, gateRuns } = await prePr(repo, { mode: 'app', config });
+    assert.deepEqual(gateRuns, [], 'context-budget is a CCv3 script: it does not exist in an app');
+    assert.equal(result.ok, false, result.lines.join('\n'));
+    assert.ok(result.lines.some((l) => /^FAIL\b.*app mode: 0 gates; add pre_pr\.app_gates to review-router\.config\.json/.test(l)), result.lines.join('\n'));
+    assert.ok(!existsSync(path.join(repo.dir, STAMP_REL)), 'no stamp');
+  }
 });
 
 test('AM3: an app run runs the gates of the app config, in the app root', async () => {
@@ -6022,6 +6024,7 @@ test('AM3: an app run runs the gates of the app config, in the app root', async 
   assert.equal(specs[0].cwd, repo.dir);
   assert.equal(result.ok, true, result.lines.join('\n'));
   assert.ok(result.results.some((x) => x.step === 'gate:app-test' && x.status === 'PASS'));
+  assert.ok(existsSync(path.join(repo.dir, STAMP_REL)), 'a stamp exists');
 });
 
 test('AM4: the CCv3 repo keeps its gate, by default and with mode ccv3', async () => {
@@ -6032,11 +6035,36 @@ test('AM4: the CCv3 repo keeps its gate, by default and with mode ccv3', async (
   }
 });
 
-test('AM5: a broken app_gates entry fails the run and names the key', async () => {
+test('AM5: a broken app_gates entry fails the run, names the key, and runs no gate (no shell: a command with a space or a shell character is broken)', async () => {
+  const bad = [
+    [{ id: 'no-command' }],
+    [{ id: 'spaced', cmd: 'npm test', args: [] }],
+    [{ id: 'chained', cmd: 'node;calc', args: [] }],
+    [{ id: 'piped', cmd: 'node|more', args: [] }],
+    [{ id: 'args-text', cmd: 'node', args: '--test' }],
+    [{ id: 'too-long', cmd: 'node', args: [], timeoutMs: 31 * 60_000 }],
+    [{ id: 'twice', cmd: 'node', args: [] }, { id: 'twice', cmd: 'node', args: [] }],
+    [{ id: 'own-folder', cmd: 'node', args: [], cwd: '..' }],
+    'npm test',
+  ];
+  for (const appGates of bad) {
+    const repo = makeRepo();
+    const { result, gateRuns } = await prePr(repo, { mode: 'app', config: APP_CONFIG(appGates) });
+    assert.equal(result.ok, false, `${JSON.stringify(appGates)} must not pass quietly`);
+    assert.deepEqual(gateRuns, [], JSON.stringify(appGates));
+    assert.ok(result.lines.some((l) => /^FAIL\b.*app_gates/.test(l)), `${JSON.stringify(appGates)}: ${result.lines.join('\n')}`);
+    assert.ok(!existsSync(path.join(repo.dir, STAMP_REL)), 'no stamp');
+  }
+});
+
+test('AM6: modeOf reads the git repo of the root: the CCv3 checkout and its worktrees are ccv3, any other repo is app', () => {
   const repo = makeRepo();
-  const config = APP_CONFIG([{ id: 'no-command' }]);
-  const { result, gateRuns } = await prePr(repo, { mode: 'app', config });
-  assert.equal(result.ok, false, 'a gate the app asked for but could not be read must not pass quietly');
-  assert.deepEqual(gateRuns, []);
-  assert.ok(result.lines.some((l) => /^FAIL\b.*app_gates/.test(l)), result.lines.join('\n'));
+  assert.equal(PRE.modeOf(repo.dir), 'app');
+  assert.equal(PRE.modeOf(path.resolve(HERE, '..', '..')), 'ccv3');
+});
+
+test('AM7: --help names every exit code, exit 2 included', () => {
+  const r = spawnSync(process.execPath, [path.join(HERE, 'pre-pr.mjs'), '--help'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(r.status, 0);
+  for (const code of ['0', '1', '2', '3', '75']) assert.match(r.stdout, new RegExp(`exit ${code}\\b`), `exit ${code} is not named: ${r.stdout}`);
 });
