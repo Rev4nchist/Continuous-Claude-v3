@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { expect, test } from '@playwright/test';
 
 import { clearPagesDir, writePagesFile } from './state-fixture';
@@ -53,8 +56,12 @@ test('1 the home is Waiting for you, and the project grid is gone', async ({ pag
   await expect(home).toBeVisible();
   await expect(home.getByRole('heading', { name: 'Waiting for you' })).toBeVisible();
   await expect(page.getByText('click to filter sessions')).toHaveCount(0);
-  // The picture of the home at this width is the artifact of the card (it stays in the run's artifact folder).
-  await testInfo.attach(`home-${testInfo.project.name}`, { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' });
+  // The picture of the home at this width is an artifact of the card: AGENTIC_OS_SHOT_DIR names the folder for it; a plain run writes none.
+  const shots = process.env.AGENTIC_OS_SHOT_DIR;
+  if (shots) {
+    mkdirSync(shots, { recursive: true });
+    writeFileSync(join(shots, `home-${testInfo.project.name}.png`), await page.screenshot({ fullPage: true }));
+  }
 });
 
 test('2 every item shows, grouped and oldest first', async ({ page }) => {
