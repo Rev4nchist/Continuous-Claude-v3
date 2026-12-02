@@ -5163,7 +5163,20 @@ function tooBigReason(input) {
     return null;
   }
 }
-function tooBigOut(raw) {
+function denyCommandHead(input, deps) {
+  try {
+    if (!deps?.holdoutIds) return void 0;
+    const cmd = readShellCommand(input);
+    if (cmd.kind !== "command" || cmd.text === "") return void 0;
+    const ids = deps.holdoutIds(input.cwd || process.cwd());
+    if (countIdsIn2(`${cmd.text}
+${cmd.text.replace(/\0/g, "")}`, ids) > 0) return void 0;
+    return maskSecrets(cmd.text).replace(/\b[0-9a-f]{7,40}\b/gi, "<sha>").replace(/\d+/g, "N");
+  } catch {
+    return void 0;
+  }
+}
+function tooBigOut(raw, deps) {
   try {
     const parsed = JSON.parse(raw.trim() || "{}");
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
@@ -5171,7 +5184,7 @@ function tooBigOut(raw) {
     const why = tooBigReason(input);
     if (why === null) return null;
     try {
-      logGuardDecision(HOOK, input, "deny", "too-big");
+      logGuardDecision(HOOK, input, "deny", "too-big", { command: denyCommandHead(input, deps) });
     } catch {
     }
     return denyOut(why);
@@ -5188,7 +5201,7 @@ function handle(raw, deps) {
   } catch {
     return unreadableInput();
   }
-  const big = tooBigOut(raw);
+  const big = tooBigOut(raw, deps);
   if (big !== null) return big;
   const found = [];
   try {
@@ -5200,7 +5213,7 @@ ${corruptLine(d.notice)}` : "";
       logGuardDecision(HOOK, input, "warn", d.warn.split(":")[0]);
       shown = warnOut(d.warn.slice(d.warn.indexOf(":") + 2), d.scope, tail);
     } else if (d.action === "deny") {
-      logGuardDecision(HOOK, input, "deny", d.pattern);
+      logGuardDecision(HOOK, input, "deny", d.pattern, { command: denyCommandHead(input, deps) });
       shown = denyOut(d.reason + tail);
     } else if (d.notice) {
       shown = out2({ additionalContext: corruptLine(d.notice) });
@@ -5234,7 +5247,7 @@ function unjudgeable(input, deps, thrown, found = []) {
   }) ?? catchIntentDeny(input);
   if (prior) {
     try {
-      logGuardDecision(HOOK, input, "deny", prior.pattern);
+      logGuardDecision(HOOK, input, "deny", prior.pattern, { command: denyCommandHead(input, deps) });
     } catch {
     }
     return denyOut(prior.reason);
@@ -5248,7 +5261,7 @@ function unjudgeable(input, deps, thrown, found = []) {
   const why = `could not verify Dave's tap (${detail}). ${hint}`;
   const holdsPush = !app && scopes.has("push") && (gone || !pushFoldersUnregistered(input, deps));
   const live = holdsPush || app && hardAppCall(input) || [...scopes].some((s) => enforcingScope(s, deps, cwd, app));
-  if (gone) logGuardDecision(HOOK, input, live ? "deny" : "warn", "cwd-missing");
+  if (gone) logGuardDecision(HOOK, input, live ? "deny" : "warn", "cwd-missing", live ? { command: denyCommandHead(input, deps) } : {});
   if (holdsPush && !(app && hardAppCall(input)) && ![...scopes].some((s) => enforcingScope(s, deps, cwd, app))) {
     const again = gone ? "Run the push again from a folder that exists." : "Run the push again. If it fails again, ask Dave.";
     return denyOut(`BLOCKED (decision-gate): the push check could not run (${detail}), so this push was not judged. This is not a policy block. ${again}`);
@@ -5528,7 +5541,7 @@ async function main2() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf-8");
-  const big = tooBigOut(raw);
+  const big = tooBigOut(raw, realDeps({ start }));
   if (big !== null) {
     console.log(big);
     return;
@@ -5570,6 +5583,7 @@ export {
   astCreates,
   astMerges,
   decide,
+  denyCommandHead,
   docAppendByAst,
   handle,
   isLandLabel,
