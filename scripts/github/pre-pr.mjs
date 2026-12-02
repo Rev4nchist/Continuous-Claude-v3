@@ -594,6 +594,71 @@ export function buildInputExternals(root) {
 }
 
 /** (repo path) => does the file exist under root. A path that a branch deleted or moved away does not (card changed-files-renames). */
+// ---------- app mode (card pre-pr-app-mode, factory-new-project-check parts b3 and b5) ----------
+// pre-pr runs from the CCv3 checkout on any repo. For the CCv3 repo (its primary checkout and every worktree) the gates are SURFACES and ALWAYS_GATES, as
+// before. For another repo (an app) none of them apply: the context-budget gate runs a CCv3 script by a path that does not exist in an app, so no stamp
+// could ever exist. An app run uses only the gates its own review-router.config.json names in pre_pr.app_gates, and none is a FAIL (a run that runs
+// nothing is a vacuous gate). Every other step (summary, git, changes, evidence, run lock, CLI review, stamp) is the same.
+
+/** The git common dir of a folder as a real path, or null. One checkout and all of its worktrees share it. */
+function gitCommonDir(dir) {
+  const r = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: dir, encoding: 'utf8', windowsHide: true });
+  if (r.status !== 0 || !r.stdout.trim()) return null;
+  try { return realpathSync(path.resolve(dir, r.stdout.trim())); } catch { return null; }
+}
+
+/**
+ * 'ccv3' when `root` is the same git repo as the checkout this script lives in (the primary checkout or one of its worktrees), else 'app'.
+ * A repo that cannot be read on either side is 'ccv3': that is the behaviour before app mode, so a git problem never switches the gates off.
+ */
+export function modeOf(root, scriptRoot = SCRIPT_ROOT) {
+  const mine = gitCommonDir(scriptRoot);
+  const theirs = gitCommonDir(root);
+  if (!mine || !theirs) return 'ccv3';
+  return (process.platform === 'win32' ? mine.toLowerCase() === theirs.toLowerCase() : mine === theirs) ? 'ccv3' : 'app';
+}
+
+const APP_GATE_KEYS = ['id', 'cmd', 'args', 'timeoutMs'];
+const APP_GATE_ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const APP_GATE_CMD = /^[A-Za-z0-9_.:\\/-]+$/; // one program name or path: a space or a shell character never reaches a shell, so it is refused
+export const APP_GATE_MAX_MS = 30 * MIN;
+
+/**
+ * The gates of an app run, read from `pre_pr.app_gates` of the app's config: { gates, problems }. A gate is { id, cmd, args, timeoutMs }; it runs with
+ * the app root as its folder and no shell (resolveSpawn). Every bad entry is one problem line, none is skipped. No list, or an empty list, is a problem.
+ */
+export function appGatesOf(config) {
+  const list = config?.pre_pr?.app_gates;
+  if (list === undefined || (Array.isArray(list) && list.length === 0)) return { gates: [], problems: ['app mode: 0 gates; add pre_pr.app_gates to review-router.config.json'] };
+  if (!Array.isArray(list)) return { gates: [], problems: ['pre_pr.app_gates must be a list of { id, cmd, args, timeoutMs }'] };
+  const problems = [];
+  const gates = [];
+  const seen = new Set();
+  list.forEach((g, i) => {
+    const at = `pre_pr.app_gates[${i}]`;
+    if (!g || typeof g !== 'object' || Array.isArray(g)) { problems.push(`${at} must be an object { id, cmd, args, timeoutMs }`); return; }
+    const before = problems.length;
+    const extra = Object.keys(g).filter((k) => !APP_GATE_KEYS.includes(k));
+    if (extra.length > 0) problems.push(`${at} has the key ${extra.join(', ')}: a gate has id, cmd, args and timeoutMs only, and always runs in the app root`);
+    if (typeof g.id !== 'string' || !APP_GATE_ID.test(g.id)) problems.push(`${at}.id must be lowercase letters, digits and dashes`);
+    else if (seen.has(g.id)) problems.push(`${at}.id "${g.id}" is used twice`);
+    else seen.add(g.id);
+    if (typeof g.cmd !== 'string' || !APP_GATE_CMD.test(g.cmd)) problems.push(`${at}.cmd must be one program name or path with no space and no shell character: no shell runs it, so put the arguments in args`);
+    if (g.args !== undefined && (!Array.isArray(g.args) || g.args.some((a) => typeof a !== 'string'))) problems.push(`${at}.args must be a list of strings`);
+    if (g.timeoutMs !== undefined && (!Number.isInteger(g.timeoutMs) || g.timeoutMs < 1000 || g.timeoutMs > APP_GATE_MAX_MS)) problems.push(`${at}.timeoutMs must be a whole number from 1000 to ${APP_GATE_MAX_MS}`);
+    if (problems.length === before) gates.push({ id: g.id, cmd: g.cmd, args: g.args ?? [], cwd: '.', timeoutMs: g.timeoutMs ?? 5 * MIN });
+  });
+  return { gates, problems };
+}
+
+/** The gates a run uses, and its one FAIL line when the app's gate list is missing or broken (null otherwise). 'ccv3' keeps gatesFor exactly as it was. */
+function runGates({ mode, cfg, paths, root }) {
+  if (mode !== 'app') return { gates: gatesFor(paths, buildInputExternals(root), onDisk(root)), fail: null };
+  const { gates, problems } = appGatesOf(cfg);
+  const fail = problems.length === 0 ? null : result('app-gates', 'FAIL', problems.length === 1 ? problems[0] : `${problems.length} problems in pre_pr.app_gates of review-router.config.json`, problems);
+  return { gates: fail ? [] : gates, fail };
+}
+
 export const onDisk = (root) => (p) => existsSync(path.join(root, p));
 
 /**
@@ -2273,7 +2338,7 @@ export function resolveConfig({ root, git, readFile = readFileSync, config }) {
   return config ?? loadStricterConfig({ root, git, readFile });
 }
 
-async function runPrePrSteps({ root, base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = (r, b) => fetchBase(r, b), ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, bandDeps = {} }, ctl) {
+async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = (r, b) => fetchBase(r, b), ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, bandDeps = {} }, ctl) {
   const serialCr = env.PRE_PR_SERIAL_CR === '1';
   const stampPath = path.join(root, STAMP_REL);
   const runId = randomUUID();
@@ -2307,6 +2372,8 @@ async function runPrePrSteps({ root, base = 'main', bodyText, bodyPath = null, s
   const docsVerified = isDocsOnly(changes.paths, cfg);
   const evidenceAt = results.length;
   results.push(measure(() => checkEvidence({ body: bodyText, head: head ?? '', paths: changes.paths, config: cfg, commits: head ? prCommitList(git, base) : [] })));
+  const gateSet = runGates({ mode, cfg, paths: changes.paths, root }); // app mode: the app's own gates, or one FAIL line (no list, or a broken entry)
+  if (gateSet.fail) results.push(gateSet.fail);
   // Fail-fast (Dave, 2026-11-04): the first FAIL stops the rest of the gates, which take minutes. One FAIL does not stop them: an evidence
   // FAIL that only a gate pass can settle (a stale GREEN sha after a clean merge of the base, see greenRewriteCandidate).
   const settledByGates = head && bodyPath && greenRewriteCandidate({ git, base, bodyText, head, evidence: results[evidenceAt] }) ? results[evidenceAt] : null;
@@ -2316,7 +2383,7 @@ async function runPrePrSteps({ root, base = 'main', bodyText, bodyPath = null, s
   const stopCause = () => results.find((r) => r.status === 'FAIL' && r !== settledByGates && (!keepGoing || stopsEvenKeepGoing(r)));
   // The env step (after git:clean, before the gates): each gate that will run must find its packages. A missing one is ONE FAIL
   // line that names the package, the folders tried and the fix, and that gate does not run. A clean primary or CI adds no line.
-  const envRes = envCheck({ root, gates: gatesFor(changes.paths, buildInputExternals(root), onDisk(root)), changed: changes.paths });
+  const envRes = envCheck({ root, gates: gateSet.gates, changed: changes.paths });
   if (envRes.fail) results.push(result('env', 'FAIL', envRes.fail, envRes.others));
   if (envRes.note) results.push(result('env', 'NOTE', envRes.note));
   const crArgs = () => ({ root, branch, head: head ?? '', base, now, runner: crRunner, skip: skipCr, timeoutMs: crTimeout, log, cliCapUsd: cliCapOf(cfg, { override: capOverride?.usd }), capOverride, claimOverride, ledgerPath, config: cfg, changedPaths: changes.paths, docsOnly: docsVerified, guardPaths: bothSidePaths(git, `${baseCommit}...HEAD`), guardBase: guardBaseOf(git, base), headGit: git, baseCommit, crStore, bandDeps });
@@ -2357,7 +2424,7 @@ async function runPrePrSteps({ root, base = 'main', bodyText, bodyPath = null, s
     const hint = greenLineHint({ bodyText, bodyPath, head });
     if (hint) results.splice(evidenceAt + 1, 0, result('evidence:hint', 'NOTE', hint));
   }
-  results.push(...notesFor(changes.paths, cfg, onDisk(root)));
+  if (mode !== 'app') results.push(...notesFor(changes.paths, cfg, onDisk(root))); // the notes name CCv3 surfaces: an app has none
   // The advisories run scanners (osv needs the network). A run that stopped at a FAIL does not start them.
   if (!results.some((r) => r.status === 'FAIL' && (!keepGoing || stopsEvenKeepGoing(r)))) {
     // Advisory only (one-week trial): a NOTE line when the diff touches .github/workflows/*, never a FAIL.
@@ -2413,7 +2480,7 @@ async function runPrePrSteps({ root, base = 'main', bodyText, bodyPath = null, s
  * stamp, a runs.jsonl row, a gate-log row or a counter row; it also leaves an old stamp alone (a real run removes one on a summary FAIL). A stale GREEN
  * that the run settles by itself after its gates is a NOTE here, as in the run. Returns { ok, results, lines, head, branch }.
  */
-export async function runPreflight({ root, base = 'main', bodyText, bodyPath = null, config, git = makeGit(root), exec = defaultExecAsync, envCheck = envStep, fetch = (r, b) => fetchBase(r, b), summaryCheck = checkSummary, log = () => {} }) {
+export async function runPreflight({ root, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, config, git = makeGit(root), exec = defaultExecAsync, envCheck = envStep, fetch = (r, b) => fetchBase(r, b), summaryCheck = checkSummary, log = () => {} }) {
   const headRun = git(['rev-parse', 'HEAD']);
   const head = headRun.status === 0 ? headRun.stdout.trim() : null;
   const branch = git(['branch', '--show-current']).stdout.trim();
@@ -2436,11 +2503,13 @@ export async function runPreflight({ root, base = 'main', bodyText, bodyPath = n
   const evidenceAt = results.length;
   results.push(checkEvidence({ body: bodyText, head: head ?? '', paths: changes.paths, config: cfg, commits: head ? prCommitList(git, base) : [] }));
   const evidence = results[evidenceAt];
+  const gateSet = runGates({ mode, cfg, paths: changes.paths, root });
+  if (gateSet.fail) results.push(gateSet.fail);
   // A stale GREEN after a clean merge of the base: the run rewrites the line after its gates passed. Only when that rewrite would pass is it a NOTE.
   if (head && bodyPath && greenRewriteCandidate({ git, base, bodyText, head, evidence }) && greenRewrite({ git, base, bodyText, head, paths: changes.paths, config: cfg, evidence }) !== null) {
     results[evidenceAt] = result('evidence', 'NOTE', `${evidence.detail} (the run settles a stale GREEN line after its gates)`, evidence.notes);
   }
-  const envRes = envCheck({ root, gates: gatesFor(changes.paths, buildInputExternals(root), onDisk(root)), changed: changes.paths });
+  const envRes = envCheck({ root, gates: gateSet.gates, changed: changes.paths });
   if (envRes.fail) results.push(result('env', 'FAIL', envRes.fail, envRes.others));
   if (envRes.note) results.push(result('env', 'NOTE', envRes.note));
   for (const gate of envRes.gates.filter((g) => g.cheap)) {
@@ -2461,10 +2530,13 @@ function option(args, name) {
   return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : null;
 }
 
+/** The git repo of the current folder, or null when it is not inside one. It never falls back to the CCv3 checkout (card pre-pr-app-mode: that read the wrong repo with no error). */
 function repoRoot() {
   const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true });
-  return r.status === 0 && r.stdout.trim() ? path.resolve(r.stdout.trim()) : SCRIPT_ROOT;
+  return r.status === 0 && r.stdout.trim() ? path.resolve(r.stdout.trim()) : null;
 }
+
+const EXIT_HELP = 'exit codes: exit 0 pass; exit 1 fail, no stamp; exit 2 usage error, an unreadable body file, or not inside a git repository (nothing ran); exit 3 stopped by an error; exit 75 the run lock said wait';
 
 const EXIT_LOCK_WAIT = 75; // "the run lock said wait". Same code as the run-lock CLI (EXIT_WAIT in run-lock.mjs).
 
@@ -2676,7 +2748,7 @@ function capOverrideOfArgs(args, root) {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.includes('--help') || args.includes('-h')) { console.log(USAGE); process.exit(0); }
+  if (args.includes('--help') || args.includes('-h')) { console.log(`${USAGE}\n${EXIT_HELP}`); process.exit(0); }
   const bodyPath = option(args, '--body');
   if (!bodyPath) { console.error(USAGE); process.exit(2); }
   let bodyText;
@@ -2684,15 +2756,20 @@ async function main() {
     console.error(`pre-pr: cannot read the body file ${bodyPath} (${String(err.message).split('\n')[0]})\n${USAGE}`);
     process.exit(2);
   }
+  const root = repoRoot(); // after the argument checks: a usage error is a usage error wherever it runs
+  if (!root) {
+    console.error(`pre-pr: ${process.cwd()} is not inside a git repository, so there is nothing to check and nothing ran. Run it from the repo folder; it never falls back to the CCv3 checkout.`);
+    process.exit(2);
+  }
+  const mode = modeOf(root); // 'ccv3' for this repo and its worktrees (every CCv3 gate), 'app' for any other repo (only the gates of its own config)
   if (args.includes('--preflight')) { // card prepr-preflight: the quick checks only, before the run lock, the cap flags and the CLI
-    const pf = await runPreflight({ root: repoRoot(), base: option(args, '--base') ?? 'main', bodyText, bodyPath: path.resolve(bodyPath), log: (line) => console.error(line) });
+    const pf = await runPreflight({ root, mode, base: option(args, '--base') ?? 'main', bodyText, bodyPath: path.resolve(bodyPath), log: (line) => console.error(line) });
     if (args.includes('--json')) console.log(JSON.stringify({ ok: pf.ok, preflight: true, head: pf.head, branch: pf.branch, results: pf.results.map(({ step, status, detail, notes }) => ({ step, status, detail, notes })) }));
     else console.log(pf.lines.join('\n'));
     process.exit(pf.ok ? 0 : 1);
   }
   const timeoutProblem = crTimeoutProblem(args);
   if (timeoutProblem) console.error(`pre-pr: ${timeoutProblem}`);
-  const root = repoRoot();
   const base = option(args, '--base') ?? 'main';
   const capOverride = capOverrideOfArgs(args, root);
   const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
@@ -2713,7 +2790,7 @@ async function main() {
   // The wait can take up to 60 minutes: read the body again after the grant (L1).
   try { bodyText = readFileSync(path.resolve(bodyPath), 'utf8'); } catch (err) { console.error(`pre-pr: cannot read the body file ${bodyPath} after the wait (${String(err.message).split('\n')[0]})`); process.exit(2); }
   const run = await runPrePr({
-    root, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
+    root, mode, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
     keepGoing: args.includes('--keep-going'), crTimeout: crTimeoutMs(args), log: (line) => console.error(line), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() }, ...(held ? { onPhase: held.onPhase } : {}),
   });
   if (held) reportRunEnd({ pid: process.pid, head: run.head ? run.head.slice(0, 8) : null, run, startedAt });
@@ -2721,7 +2798,7 @@ async function main() {
     console.log(JSON.stringify({ ok: run.ok, head: run.head, branch: run.branch, logPath: run.logPath, stampPath: run.stampPath, results: run.results.map(({ step, status, detail, notes }) => ({ step, status, detail, notes })) }));
   } else {
     console.log(run.lines.join('\n'));
-    console.log(`RESULT ${run.ok ? 'PASS: stamp written' : 'FAIL: no stamp'}${run.logPath ? ` (log ${rel(repoRoot(), run.logPath)})` : ''}`);
+    console.log(`RESULT ${run.ok ? 'PASS: stamp written' : 'FAIL: no stamp'}${run.logPath ? ` (log ${rel(root, run.logPath)})` : ''}`);
   }
   process.exit(run.ok ? 0 : 1);
 }
