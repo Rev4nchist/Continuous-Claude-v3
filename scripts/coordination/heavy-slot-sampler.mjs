@@ -35,6 +35,10 @@ import { KINDS, defaultDir as defaultLockDir, realPidStart } from './run-lock.mj
 
 /** A pid start time within this of the recorded one is the same process. Same value as SAME_PROCESS_MS in run-lock.mjs (row q reads that file and compares). */
 export const SAME_PROCESS_MS = 2_000;
+/** The word realPidStart returns when its read failed (UNKNOWN in run-lock.mjs, which does not export it; a row compares them). A failed read keeps the run. */
+export const PID_START_UNKNOWN = 'unknown';
+/** A verified (pid, pidStart) pair is read again after this long. One read costs about 350 ms of PowerShell. */
+export const START_RECHECK_MS = 60_000;
 
 const MIN = 60_000;
 const TICK_MS = MIN;
@@ -56,7 +60,7 @@ export function realPidAlive(pid) {
 const isHeavyLock = (r) => Boolean(KINDS[r.kind]?.heavy) && (r.kind !== 'pre-pr' || (r.phase ?? 'test') === 'test');
 
 /** The live heavy runs, read from the lock files. Writes nothing. A missing folder gives an empty list. */
-export function heavyRuns({ lockDir, pidAlive = realPidAlive, pidStart = pidAlive === realPidAlive ? realPidStart : undefined }) {
+export function heavyRuns({ lockDir, pidAlive = realPidAlive, pidStart = pidAlive === realPidAlive ? realPidStart : undefined, verified, now = Date.now() }) {
   let names;
   try { names = readdirSync(lockDir); } catch { return []; }
   const out = [];
@@ -67,9 +71,23 @@ export function heavyRuns({ lockDir, pidAlive = realPidAlive, pidStart = pidAliv
     if (!rec || typeof rec !== 'object' || typeof rec.kind !== 'string' || !isHeavyLock(rec)) continue;
     if (!Number.isInteger(rec.pid) || !pidAlive(rec.pid)) continue;
     // Same holder test as run-lock: a reused pid has another start time. A lock with no pidStart (old code) counts on its pid alone.
+    // A failed read (unknown) keeps the run and is tried again at the next poll. A pid that is gone (null) or has another start time is dropped.
+    // With a verified map (the watch state) each (pid, pidStart) pair is read once a minute, and a lock file with a new pidStart is read at once.
+    // A pid that is reused inside that minute can count for up to one tick.
     if (pidStart && typeof rec.pidStart === 'number') {
-      const start = pidStart(rec.pid);
-      if (typeof start !== 'number' || Math.abs(start - rec.pidStart) >= SAME_PROCESS_MS) continue;
+      const key = `${rec.pid}:${rec.pidStart}`;
+      const hit = verified?.get(key);
+      let ok;
+      if (hit && now - hit.at < START_RECHECK_MS) ok = hit.ok;
+      else {
+        const start = pidStart(rec.pid);
+        if (start === PID_START_UNKNOWN) ok = true;
+        else {
+          ok = typeof start === 'number' && Math.abs(start - rec.pidStart) < SAME_PROCESS_MS;
+          verified?.set(key, { at: now, ok });
+        }
+      }
+      if (!ok) continue;
     }
     out.push({ pid: rec.pid, kind: rec.kind, phase: rec.phase ?? (rec.kind === 'pre-pr' ? 'test' : null), heavy: rec.heavy ?? null, head: rec.head ?? null, session: rec.session ?? null, startedAt: Number(rec.startedAt) || 0 });
   }
@@ -78,7 +96,7 @@ export function heavyRuns({ lockDir, pidAlive = realPidAlive, pidStart = pidAliv
 
 // ---------- the poll ----------
 
-export function createState() { return { runs: new Map(), lastTickMs: 0 }; }
+export function createState() { return { runs: new Map(), lastTickMs: 0, verified: new Map() }; }
 
 const r2 = (n) => Number(Number(n).toFixed(2));
 
@@ -89,7 +107,7 @@ const r2 = (n) => Number(Number(n).toFixed(2));
  */
 export function poll(state, deps) {
   const now = deps.now();
-  const live = heavyRuns({ lockDir: deps.lockDir, pidAlive: deps.pidAlive, pidStart: deps.pidStart });
+  const live = heavyRuns({ lockDir: deps.lockDir, pidAlive: deps.pidAlive, pidStart: deps.pidStart, verified: state.verified, now });
   const liveKeys = new Set(live.map((r) => r.pid));
   const added = live.filter((r) => !state.runs.has(r.pid));
   const gone = [...state.runs.values()].filter((r) => !liveKeys.has(r.pid));
