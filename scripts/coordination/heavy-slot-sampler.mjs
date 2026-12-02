@@ -27,10 +27,10 @@
  * Test seams: RUN_LOCK_DIR (the lock folder) and HEAVY_SLOT_DIR (the log and pid folder).
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { KINDS, defaultDir as defaultLockDir } from './run-lock.mjs';
 
 const MIN = 60_000;
@@ -99,7 +99,8 @@ export function poll(state, deps) {
     return sample;
   };
   const write = (row) => { try { deps.append(row); } catch { /* a log problem never stops the watch */ } };
-  const lowest = (s) => { for (const run of state.runs.values()) if (s.freeGB != null && (run.minFreeGB == null || s.freeGB < run.minFreeGB)) run.minFreeGB = s.freeGB; };
+  // Only runs that are still live take this read: a run that ended in this poll never saw it.
+  const lowest = (s) => { for (const run of state.runs.values()) if (liveKeys.has(run.pid) && s.freeGB != null && (run.minFreeGB == null || s.freeGB < run.minFreeGB)) run.minFreeGB = s.freeGB; };
 
   for (const r of added) state.runs.set(r.pid, { pid: r.pid, kind: r.kind, phase: r.phase, heavy: r.heavy, head: r.head, session: r.session, startedAt: r.startedAt || now, minFreeGB: null });
   // runs live while this moment is sampled: the new ones, the old ones, and (for an end row) the one that just ended
@@ -136,19 +137,23 @@ export function appendRow(dir, row) {
 }
 
 /** Take the one-watch pid file. {ok:true}, or {ok:false, holder} when another live process holds it. */
-export function claimWatch(dir, { pid = process.pid, pidAlive = realPidAlive } = {}) {
+export function claimWatch(dir, { pid = process.pid, pidAlive = realPidAlive, writeFile = writeFileSync } = {}) {
   const file = join(dir, PID_NAME);
-  try {
-    if (existsSync(file)) {
-      const old = JSON.parse(readFileSync(file, 'utf8'));
-      if (old && Number.isInteger(old.pid) && old.pid !== pid && pidAlive(old.pid)) return { ok: false, holder: old.pid };
+  try { mkdirSync(dir, { recursive: true }); } catch { /* the write below fails the same way */ }
+  // The wx flag makes the create atomic: of two watches that start together, one gets EEXIST and reads the winner.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      writeFile(file, JSON.stringify({ pid, startedAt: Date.now() }), { flag: 'wx' });
+      return { ok: true };
+    } catch (e) {
+      if (e && e.code !== 'EEXIST') return { ok: true }; // no pid file: the watch still runs
     }
-  } catch { /* an unreadable pid file is a stale file */ }
-  try {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(file, JSON.stringify({ pid, startedAt: Date.now() }));
-  } catch { /* no pid file: the watch still runs */ }
-  return { ok: true };
+    let old = null;
+    try { old = JSON.parse(readFileSync(file, 'utf8')); } catch { /* an unreadable pid file is a stale file */ }
+    if (old && Number.isInteger(old.pid) && old.pid !== pid && pidAlive(old.pid)) return { ok: false, holder: old.pid };
+    try { rmSync(file); } catch { /* gone already: the next create decides */ }
+  }
+  return { ok: false, holder: 'unknown' };
 }
 
 const releaseWatch = (dir, pid = process.pid) => {
@@ -269,6 +274,13 @@ async function cli(argv) {
   return 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].replace(/\//g, '\\').toLowerCase()) {
+/** True when this module is the file node runs. Compares file URLs, so it holds on Windows and on Linux. */
+export function isMain(metaUrl, argv1) {
+  if (!argv1) return false;
+  const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  try { return fold(pathToFileURL(argv1).href) === fold(metaUrl); } catch { return false; }
+}
+
+if (isMain(import.meta.url, process.argv[1])) {
   cli(process.argv.slice(2)).then((c) => process.exit(c), (e) => { console.error(`heavy-slot-sampler: ${e.message}`); process.exit(1); });
 }
