@@ -1071,7 +1071,7 @@ async function stageVerify(s, c) {
   // Each verify row names the run of its call, so a reader joins the row, the ledger start line and the stream (<runId>.stream.jsonl.gz beside the record).
   const runOf = new Map(c.verifyRuns.map((v) => [v.findingId, v.runId]));
   c.filtered = {
-    ...f, findings: cut.filter((x) => !refuted.has(x.id)), kept: f.kept.filter((x) => !refuted.has(x.id)), dropped: [...f.dropped, ...out.dropped],
+    ...f, findings: cut.filter((x) => !refuted.has(x.id)), kept: f.kept.filter((x) => !refuted.has(x.id)), dropped: f.dropped, // a refutation is a verify row, not a filter drop: the funnel list names only the filter reasons
     problems: [...f.problems, ...out.problems], uncertainMajors: out.uncertainMajors,
     verify: out.verify.map((row) => (runOf.has(row.findingId) ? { ...row, runId: runOf.get(row.findingId) } : row)), verifyRunIds: c.verifyRuns.map((v) => v.runId),
   };
