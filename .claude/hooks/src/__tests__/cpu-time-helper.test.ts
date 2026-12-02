@@ -63,7 +63,9 @@ describe('cpuMs', () => {
     expect(waitsFarLessThanBusy(waitCpu, busyCpu, wall), `wait ${waitCpu} ms, busy control ${busyCpu} ms`).toBe(true);
   });
   it('3d. a helper that reads WALL time fails the real row-3 procedure (failure mode 3 stays caught)', async () => {
-    const wallUsage = () => ({ user: Date.now() * 1000, system: 0 });
+    // A scheduler pause of 800 ms right after the spin starts (the 4th read): the wall reading of the busy control jumps far over its target.
+    let reads = 0;
+    const wallUsage = () => ({ user: (Date.now() + (++reads > 3 ? 800 : 0)) * 1000, system: 0 });
     const { waitCpu, busyCpu, wall } = await measureWaitVsBusy(wallUsage);
     expect(waitCpu).toBeGreaterThanOrEqual(WAIT_MS * 0.9);
     expect(waitsFarLessThanBusy(waitCpu, busyCpu, wall), `wait ${waitCpu} ms, busy control ${busyCpu} ms`).toBe(false);
