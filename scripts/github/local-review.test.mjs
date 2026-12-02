@@ -2241,7 +2241,7 @@ test('--range: two arms on one range land in two folders with two cap refs; neit
   const b = await run(w, { pr: undefined, range: RANGE, arm: 'arm-b', promptVersion: 'v2' });
   assert.equal(a.exit, EXIT.OK);
   assert.equal(b.exit, EXIT.OK, JSON.stringify(b));
-  assert.equal(w.agentCalls.length, 2);
+  assert.equal(w.agentCalls.length, 3, 'arm-b is v2, so its one Major gets one verify call (re-p4-wire)');
   const [ra, rb] = [readRecord(a), readRecord(b)];
   assert.equal(ra.armId, 'arm-a');
   assert.equal(rb.armId, 'arm-b');
@@ -2708,7 +2708,9 @@ const verdictRun = (verdict, extra = {}) => {
 /** The scripted agent: the review answer (findings) for the review call, one verdict for each verify call. */
 const verifyWorld = (findings, verdicts = [], over = {}) => {
   let n = 0;
-  return world({ runs: [(spec) => (isVerifyCall(spec) ? verdictRun(verdicts[n++] ?? 'CONFIRMED') : agentRun(findings))], ...over });
+  // One category for each finding: the S5 filter folds two findings of one category near one line into one (rule 5).
+  const apart = findings.map((f, i) => ({ ...f, category: `cat-${i}` }));
+  return world({ runs: [(spec) => (isVerifyCall(spec) ? verdictRun(verdicts[n++] ?? 'CONFIRMED') : agentRun(apart))], ...over });
 };
 const V2 = { promptVersion: 'v2', arm: 'v2-grok' };
 const verifyCalls = (w) => w.agentCalls.filter((c) => isVerifyCall(c.spec));
@@ -2772,7 +2774,7 @@ test('p4-wire: a REFUTED verdict drops the finding with the reason refuted and a
   const r = await run(w, V2);
   assert.equal(r.exit, EXIT.OK);
   const rec = readRecord(r);
-  assert.deepEqual(rec.findings.map((f) => f.title).sort(), ['Kept', 'Unsure']);
+  assert.deepEqual(rec.findings.map((f) => f.title).sort(), ['Kept', 'Unsure'], JSON.stringify({ problems: rec.problems, verify: rec.verify }));
   assert.ok(rec.dropped.some((d) => d.reason === 'refuted' && d.finding?.title === 'Gone'));
   assert.deepEqual(rec.verify.map((v) => v.verdict), ['REFUTED', 'UNCERTAIN', 'CONFIRMED']);
   assert.equal(rec.uncertainMajors, 1);
@@ -2793,14 +2795,15 @@ test('p4-wire: a verify call that fails keeps the finding, adds a problem and ne
   assert.equal(readRecord(capped).findings.length, 1);
 });
 
-test('p4-wire: a refuted finding that carries the id of a still-open prior finding stays open: the model cannot close a prior one (breaks if verify drops a merged prior)', async () => {
-  const w = verifyWorld([finding({ pReal: 0.9 })], ['REFUTED'], { runs: undefined });
-  w.runs = [(spec) => (isVerifyCall(spec) ? verdictRun('REFUTED') : agentRun([finding({ pReal: 0.9 })], { prior: {} }))];
-  oldRecord(w, { findings: [{ ...finding(), id: findingId(finding()), status: 'open', thread: false, firstSeenSha: FROM }] });
-  const r = await run(w, V2, {});
+test('p4-wire: a v2 run is a fresh eval run that reads no prior record, so no finding of the verify stage merges a prior one (breaks if v2 becomes reachable without --prompt-version: the verify stage would then need a prior guard)', async () => {
+  const w = world();
+  oldRecord(w, { findings: [{ id: 'old', file: 'src/app.mjs', startLine: 8, endLine: 8, severity: 'major', category: 'correctness', title: 'Old', body: 'b', status: 'open', confidence: 4, firstSeenSha: FROM }] });
+  w.runs = [(spec) => (isVerifyCall(spec) ? verdictRun('CONFIRMED') : agentRun([finding({ pReal: 0.9 })]))];
+  const r = await run(w, V2);
   assert.equal(r.exit, EXIT.OK);
   const rec = readRecord(r);
-  assert.ok(rec.findings.some((f) => f.id === findingId(finding()) && f.status === 'open'), 'the prior stays open');
+  assert.equal(rec.mode, 'full');
+  assert.deepEqual(rec.findings.map((f) => f.id), [findingId(finding())]);
 });
 
 test('p4-wire: the record and the trace both carry the arm id, and a default run has no armId key in the trace (breaks if the arm is lost, or the v1 trace bytes change)', async () => {

@@ -44,8 +44,9 @@ import { pidAlive, withLock } from './lib/file-lock.mjs';
 import { resolveWaitMs as grokWaitMs } from './lib/grok-slots.mjs';
 import { run as cursorBackend } from './local-review/backends/cursor.mjs';
 import { buildContext, readAtSha } from './local-review/context.mjs';
-import { buildEnginePrompt, lastJsonBlock, PROMPT_PATH, PROMPT_VERSION, PROMPT_VERSIONS } from './local-review/prompt.mjs';
+import { buildEnginePrompt, lastJsonBlock, majorThreshold, PROMPT_PATH, PROMPT_VERSION, PROMPT_VERSIONS } from './local-review/prompt.mjs';
 import { buildTrace, condense, contextSha, cursorAgentVersion, writeTraceFiles } from './local-review/trace.mjs';
+import { verifyFindings } from './local-review/verify.mjs';
 import {
   RECORD_SCHEMA, branchSlug, buildFunnel, homeRel, listRecords, lastReviewedSha, settlePrior, stateRoot as recordsRoot, writeRecord,
 } from './local-review/record.mjs';
@@ -79,6 +80,7 @@ export const ENGINE_FILES = Object.freeze([
   'scripts/ratchets/review-skip-sync.mjs', 'review-router.config.json',
   'scripts/github/local-review/backends/cursor.mjs', 'scripts/github/lib/grok-slots.mjs', 'scripts/github/lib/findings-repair.mjs',
   'scripts/github/lib/answer-paths.mjs', 'scripts/ratchets/lib/review-md.mjs', 'scripts/github/lib/answer-key.mjs',
+  'scripts/github/local-review/verify.mjs', 'scripts/github/local-review/backends/claude.mjs',
 ]);
 
 /**
@@ -136,11 +138,14 @@ export function parseRange(text) {
   return bad ? { error: `--range needs <base>..<head> (one "..", two refs, no "..."), got ${JSON.stringify(t)}` } : { base: parts[0], head: parts[1] };
 }
 
+const V2_NEEDS_VERIFY = 'promptVersion v2 needs the verify stage: a run of v2 with verify switched off or missing is refused';
+
 /** The first problem in the target and run flags of a run (parseArgs and reviewHead share it), or null. Runs before any git, gh or ledger call. */
 function checkRunOpts(o) {
   const backend = o.backend ?? DEFAULT_BACKEND;
   if (!Object.hasOwn(BACKENDS, backend)) return `--backend needs one of ${Object.keys(BACKENDS).join(', ')}, got ${JSON.stringify(backend)}`;
   if (!BACKENDS[backend].run) return BACKENDS[backend].refusal;
+  if (o.promptVersion === 'v2' && o.verify === false) return V2_NEEDS_VERIFY;
   if (o.pr !== undefined && o.range !== undefined) return 'pass --pr or --range, not both';
   if (o.range !== undefined && parseRange(o.range).error) return parseRange(o.range).error;
   if (o.promptVersion !== undefined && !PROMPT_VERSIONS.includes(o.promptVersion)) return `--prompt-version needs ${PROMPT_VERSIONS.join(' or ')}, got ${JSON.stringify(o.promptVersion)}`;
@@ -591,7 +596,7 @@ function makeDeps(opts, deps) {
     configPath: deps.configPath ?? path.resolve(path.dirname(selfPath), '..', '..', 'review-router.config.json'),
     gh: deps.gh ?? defaultGh(opts.repo ?? DEFAULT_REPO), repo: opts.repo ?? DEFAULT_REPO,
     withLock: deps.withLock ?? withLock, fetchLock: P.fetchLock, remote: deps.remote ?? 'fork',
-    backend: deps.backend ?? BACKENDS[opts.backend ?? DEFAULT_BACKEND]?.run, live: liveOf(deps), runAgent: deps.runAgent ?? runAgent, reserveRun: deps.reserveRun ?? reserveRun, finishRun: deps.finishRun ?? finishRun,
+    backend: deps.backend ?? BACKENDS[opts.backend ?? DEFAULT_BACKEND]?.run, stages: deps.stages ?? RUN_STAGES, live: liveOf(deps), runAgent: deps.runAgent ?? runAgent, reserveRun: deps.reserveRun ?? reserveRun, finishRun: deps.finishRun ?? finishRun,
     writeRecord: deps.writeRecord ?? writeRecord, prepareReview: deps.prepareReview ?? prepareReview,
     readAtSha: deps.readAtSha ?? ((r, s, p) => readAtSha(r, s, p)), agent: deps.agent, agentVersion: deps.agentVersion ?? cursorAgentVersion, writeTraceFiles: deps.writeTraceFiles ?? writeTraceFiles,
     slotDeps: { now: deps.now, pidAlive: deps.pidAlive, pid: deps.pid, sleep: deps.sleep, lockWaitMs: deps.lockWaitMs, pollMs: deps.pollMs, log: deps.stderr ? (m) => deps.stderr(`local-review: ${m}`) : undefined },
@@ -922,10 +927,10 @@ function settleAndFilter(s, prep, plan, answer) {
   return { findings: [...settled.filter((f) => !ids.has(f.id)), ...merged], kept, dropped: r.dropped, problems: r.problems };
 }
 
-/** The schema 2 fields (RECORD_FIELDS minus promptVersion). A field no lane fills yet holds its fixed empty value. */
-function schema2Fields(s, out) {
+/** The schema 2 fields (RECORD_FIELDS minus promptVersion). A field no lane fills yet holds its fixed empty value; verify and uncertainMajors come from the verify stage (v2). */
+function schema2Fields(s, out, filtered) {
   return {
-    contextVersion: null, armId: s.opts.arm ?? null, verify: [], uncertainMajors: 0, impactRows: [], overallCorrectness: null,
+    contextVersion: null, armId: s.opts.arm ?? null, verify: filtered.verify ?? [], uncertainMajors: filtered.uncertainMajors ?? 0, impactRows: [], overallCorrectness: null,
     runIds: out.runs.map((r) => r.runId), cursorRunId: out.prev.runId, engineMainSha: s.engineMainSha, backend: s.backend,
     target: s.target.range ? { range: s.target.range } : { pr: s.target.pr },
   };
@@ -954,7 +959,7 @@ function buildRecord(s, plan, out, answer, filtered, error) {
     contextMissing: plan.ctx.contextMissing, findings: filtered.findings, dropped: filtered.dropped, problems,
     bodyMode: s.opts.withholdBody ? 'withheld' : 'full',
     funnel: buildFunnel({ answer: error ? null : answer, dropped: filtered.dropped, kept: filtered.kept }), withdrawn: error ? [] : (answer?.withdrawn ?? []), ts: new Date(s.d.now()).toISOString(),
-    ...schema2Fields(s, out),
+    ...schema2Fields(s, out, filtered),
   };
 }
 
@@ -980,7 +985,7 @@ function saveTrace(s, { prep, final, record, dir }) {
   try {
     const trace = buildTrace({
       raw, treeDir: prep.dir, runId: record.runId, pr: target.pr, headSha: target.head, engineSha: record.engineSha, promptSha256: record.promptSha256,
-      contextSha: record.contextSha, model: record.model, cursorAgentVersion: record.cursorAgentVersion, durationMs: final.run.durationMs, toolStats: final.run.toolStats ?? undefined,
+      contextSha: record.contextSha, armId: record.armId, model: record.model, cursorAgentVersion: record.cursorAgentVersion, durationMs: final.run.durationMs, toolStats: final.run.toolStats ?? undefined,
       funnel: record.funnel, findings: record.findings, diffFiles: seenNames(s.range.mode === 'delta' ? s.deltaFiles : target.files),
     });
     d.writeTraceFiles({ dir, runId: record.runId, trace, raw, condensed: condense(raw, { treeDir: prep.dir }) });
@@ -1008,6 +1013,49 @@ function stageSettle(s, c) {
   return null;
 }
 
+/**
+ * The verify call of one finding, bound to the backend: one ledger reserve and one backend call, with its own end line.
+ * A cap, a throw or a failed run is an error to verifyFindings, which keeps the finding (UNCERTAIN, unverified) and adds a problem.
+ */
+function verifyCaller(s, c) {
+  const { d, route } = s;
+  return async (prompt) => {
+    const entry = { ref: s.ref, model: route.model, band: route.band, sessionId: d.env.CLAUDE_CODE_SESSION_ID || null, repo: d.repo, purpose: 'review' };
+    const reserved = d.reserveRun(d.P.cursorLedger, entry, { now: d.now, perRefCap: s.cfg.per_branch_cap });
+    if (!reserved.ok) throw new Error(`no ledger slot for a verify call (${reserved.reason})`);
+    const input = { promptPath: path.join(c.prep.dir, PROMPT_PATH), reviewDir: c.prep.dir, model: route.model, effort: null, timeoutMs: s.timeoutMs };
+    let cur;
+    try {
+      const { run, parsed } = await d.backend(input, { agent: s.agent, env: buildEngineEnv(d.env, d.platform), promptArgv: [prompt], runAgent: d.runAgent, now: d.now });
+      // A verify answer holds no findings block, so parsed.ok (a findings check) does not apply: the run, the exit and the model decide.
+      cur = { runId: reserved.id, run, parsed, error: runError(run, { ...parsed, ok: true }, s.timeoutMs, route.model) };
+    } catch (err) {
+      endLine(s, { runId: reserved.id, run: {}, parsed: {}, error: String(err?.message ?? err) });
+      throw err;
+    }
+    endLine(s, cur);
+    return { text: cur.error ? '' : cur.parsed.text, exitCode: cur.error ? EXIT.FAILED : EXIT.OK };
+  };
+}
+
+/**
+ * Stage verify (v2 only): the majorThreshold cut (prompt.mjs) on each new Major, then one verify call for each new Major or Critical.
+ * REFUTED drops the finding, UNCERTAIN and a failed call keep it. v2 is reachable only through --prompt-version, which makes the run a fresh
+ * eval run (nonDefaultWhy): it reads no prior record, so every finding here is new and none merges a prior one (13.3).
+ */
+async function stageVerify(s, c) {
+  if (s.promptVersion !== 'v2' || c.error) return null;
+  const f = c.filtered;
+  const cut = f.findings.map((x) => (x.severity === 'major' && !majorThreshold(x.pReal) ? { ...x, severity: 'minor' } : x));
+  const out = await verifyFindings(cut, { call: verifyCaller(s, c), reviewDir: c.prep.dir });
+  const refuted = new Set(out.dropped.map((x) => x.finding.id));
+  c.filtered = {
+    ...f, findings: cut.filter((x) => !refuted.has(x.id)), kept: f.kept.filter((x) => !refuted.has(x.id)), dropped: [...f.dropped, ...out.dropped],
+    problems: [...f.problems, ...out.problems], verify: out.verify, uncertainMajors: out.uncertainMajors,
+  };
+  return null;
+}
+
 /** Stage record: build and persist the record, then the trace beside it. */
 function stageRecord(s, c) {
   const record = buildRecord(s, c.plan, c.out, c.answer, c.filtered, c.error);
@@ -1017,12 +1065,13 @@ function stageRecord(s, c) {
 }
 
 /**
- * The stages of one review run, in order. A stage returns the review result to stop, or null to go on. re-p4-wire adds verify between settle and record.
+ * The stages of one review run, in order. A stage returns the review result to stop, or null to go on. verify (re-p4-wire) sits between settle and record and runs for v2 only.
  * Only run may return a result before record: after run, persist in record writes the ledger end line of the reserved run.
  */
 export const RUN_STAGES = Object.freeze([
   Object.freeze({ name: 'run', run: stageRun }),
   Object.freeze({ name: 'settle', run: stageSettle }),
+  Object.freeze({ name: 'verify', run: stageVerify }),
   Object.freeze({ name: 'record', run: stageRecord }),
 ]);
 
@@ -1033,7 +1082,7 @@ async function stepRun(s) {
     let plan;
     try { plan = writeReviewDir(s, prep); } catch (err) { return refuse(d, err.code === 'PROMPT_TOO_LONG' ? EXIT.REFUSED : EXIT.FAILED, err.message); }
     const c = { prep, plan };
-    for (const stage of RUN_STAGES) {
+    for (const stage of d.stages) {
       const result = await stage.run(s, c);
       if (result) return result;
     }
@@ -1055,7 +1104,7 @@ async function withSlot(s) {
 const noTarget = (o) => (o.range === undefined && (!Number.isInteger(o.pr) || o.pr <= 0) ? 'a PR number or a range is required (--pr <n> or --range <base>..<head>)' : null);
 
 async function runHead(opts, d) {
-  const bad = checkRunOpts(opts) ?? noTarget(opts);
+  const bad = checkRunOpts(opts) ?? noTarget(opts) ?? ((opts.promptVersion ?? PROMPT_VERSION) === 'v2' && !d.stages.some((x) => x.name === 'verify') ? V2_NEEDS_VERIFY : null);
   if (bad) return refuse(d, EXIT.REFUSED, bad);
   // Decided from the flags, before any pin, git, gh, config or ledger work: a flag run aimed at the live root or the live cursor ledger ends here.
   const why = nonDefaultWhy(opts);
