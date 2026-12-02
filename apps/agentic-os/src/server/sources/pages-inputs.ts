@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { collectorScript } from '@/lib/collector-script';
+import { buildDayReaders, type DayReaders } from '@/lib/day-readers';
 import { createFactsCache, type FactsCache } from '@/lib/facts-cache';
 import { buildWaitingList, type WaitingList } from '@/lib/waiting-list';
 
@@ -92,7 +93,19 @@ function factsCache(): FactsCache {
   return holder.__agenticOsFactsCache;
 }
 
-export async function readWaitingList(): Promise<WaitingList> {
+/** What the home reads from the one facts file: the Waiting for you list and the three day readers (card agentic-os-day-readers). */
+export type HomeLists = { waiting: WaitingList; day: DayReaders };
+
+/** The unchecked answer: three groups and three readers that all say "not checked", never an empty "nothing waits". */
+export function uncheckedHomeLists(): HomeLists {
+  return { waiting: buildWaitingList({ facts: null, notes: null, decisions: null }), day: buildDayReaders(null) };
+}
+
+/**
+ * One read, one facts file, one collector run: the waiting list and the day readers are built from the same facts, so the two blocks
+ * of the home cannot show two different moments.
+ */
+export async function readHomeLists(): Promise<HomeLists> {
   const dir = process.env.AGENTIC_OS_PAGES_DIR;
   if (dir) {
     const [fileFacts, notes, criteria] = await Promise.all([
@@ -103,7 +116,7 @@ export async function readWaitingList(): Promise<WaitingList> {
     // The fake collector is consulted only while a test has written collector.json (its opt-in), so a full cache never leaks into another row.
     const wantsFake = fileFacts === null && collector().overridden && (await readJson(join(dir, 'collector.json'))) !== null;
     const facts = fileFacts ?? (wantsFake ? await factsCache().read() : null);
-    return buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) });
+    return { waiting: buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) }), day: buildDayReaders(facts) };
   }
   const finishDir = process.env.AGENTIC_OS_FINISH_DIR || join(repoRoot(), '.claudedocs', 'finish-line');
   const notesFile = process.env.AGENTIC_OS_NOTES_FILE || join(homedir(), '.claude', 'state', 'pages', 'today-notes.json');
@@ -113,7 +126,7 @@ export async function readWaitingList(): Promise<WaitingList> {
     readJson(notesFile),
     readJson(join(finishDir, 'criteria.json')),
   ]);
-  return buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) });
+  return { waiting: buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) }), day: buildDayReaders(facts) };
 }
 
 function decisionsOf(criteria: unknown): unknown {

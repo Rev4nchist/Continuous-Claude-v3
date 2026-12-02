@@ -120,17 +120,17 @@ const vitestMjs = () => {
 // HG5 skips, with one printed reason, only when vitest does not resolve. When it resolves, HG5 runs and still fails on a wrong list.
 const HG5_SKIP = vitestMjs() ? false : 'vitest does not resolve from .claude/hooks (no node_modules and no shared store link): run node scripts/worktree/shared-deps.mjs --check';
 
-test('HG1: the main hooks-vitest pass excludes the fifteen serial files and keeps its retry, time limit and reporters', () => {
+test('HG1: the main hooks-vitest pass excludes the fourteen serial files and keeps its retry, time limit and reporters', () => {
   const g = gateById('hooks-vitest');
   const names = serialNames();
-  assert.equal(names.length, 15, `HOOKS_SERIAL_FILES lists ${names.length} files`);
+  assert.equal(names.length, 14, `HOOKS_SERIAL_FILES lists ${names.length} files`);
   assert.deepEqual(excludedNames(g.args), names, `exclude flags in: ${g.args.join(' ')}`);
   for (const a of ['--retry=2', '--testTimeout=30000', '--includeTaskLocation']) assert.ok(g.args.includes(a), `${a} is gone: ${g.args.join(' ')}`);
   assert.ok(g.args.includes('--reporter=./test-support/flake-ledger-reporter.mjs'), 'the flake ledger reporter is gone');
   assert.ok(!g.args.includes('--no-file-parallelism'), 'the main pass stays parallel');
 });
 
-test('HG2: a second pass hooks-vitest-git runs the fifteen files one after another with the same retry, time limit and reporters', () => {
+test('HG2: a second pass hooks-vitest-git runs the fourteen files one after another with the same retry, time limit and reporters', () => {
   const main = gateById('hooks-vitest');
   const g = gateById('hooks-vitest-git');
   assert.ok(g, 'no gate hooks-vitest-git');
@@ -160,7 +160,7 @@ test('HG4: the two passes together run every hooks test file exactly once', () =
   assert.deepEqual([...main, ...git].sort(), all);
 });
 
-test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the fifteen files, the second pass runs only them', { skip: HG5_SKIP }, () => {
+test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the fourteen files, the second pass runs only them', { skip: HG5_SKIP }, () => {
   const hooks = path.join(ROOT, '.claude/hooks');
   const list = (args) => {
     const r = spawnSync('node', [vitestMjs(), 'list', '--filesOnly', ...args.filter((a) => a === '--exclude' || !a.startsWith('--') || a.endsWith('.test.ts'))], { cwd: hooks, encoding: 'utf8', timeout: 120_000 });
@@ -221,6 +221,16 @@ test('HG8: trace-boot-spawn runs in the serial pass, not in the main pass', () =
   assert.ok(existsSync(path.join(HOOKS_TESTS_DIR, `${n}.test.ts`)), `${n}.test.ts is not in .claude/hooks/src/__tests__`);
   assert.ok(gateById('hooks-vitest').args.includes(`**/${n}.test.ts`), `the main pass does not exclude ${n}`);
   assert.ok(gateById('hooks-vitest-git').args.includes(`src/__tests__/${n}.test`), `the second pass does not run ${n}`);
+});
+
+// Card lane-context-end-clock. lane-context-end.test.ts joined the serial pass because two of its rows raced real time (the process age over 3 s,
+// a 4000 ms timer). Its rows now run on a test clock (uptime seam, fake setTimeout), so the file runs in the main pass again.
+test('HG9: lane-context-end runs in the main pass, not in the serial pass (its rows run on a test clock)', () => {
+  const n = 'lane-context-end';
+  assert.ok(existsSync(path.join(HOOKS_TESTS_DIR, `${n}.test.ts`)), `${n}.test.ts is not in .claude/hooks/src/__tests__`);
+  assert.ok(!(PrePr.HOOKS_SERIAL_FILES ?? []).map(String).includes(`${n}.test.ts`), `${n}.test.ts is still in HOOKS_SERIAL_FILES`);
+  assert.ok(!gateById('hooks-vitest').args.includes(`**/${n}.test.ts`), `the main pass still excludes ${n}`);
+  assert.ok(!gateById('hooks-vitest-git').args.includes(`src/__tests__/${n}.test`), `the second pass still runs ${n}`);
 });
 
 test('HG6: CI still runs one plain vitest run (no exclude, no second pass): the card changes pre-pr only', () => {

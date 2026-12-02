@@ -24,6 +24,7 @@ import { SpendView } from './SpendView';
 import { SourceHealth } from './SourceHealth';
 import { StatTiles } from './StatTiles';
 import { UnmatchedPanel } from './UnmatchedPanel';
+import { DayReaders } from './DayReaders';
 import { WaitingHome } from './WaitingHome';
 
 /**
@@ -269,6 +270,10 @@ export function MissionControl({
             <div className="contents lg:flex lg:min-w-0 lg:flex-[999_1_620px] lg:flex-col lg:gap-3.5">
               <div className="order-2 min-w-0 lg:order-none">
                 <WaitingHome waiting={data.waiting} />
+              </div>
+
+              <div className="order-2 min-w-0 lg:order-none">
+                <DayReaders day={data.day} />
               </div>
 
               <div className="order-3 min-w-0 lg:order-none">
