@@ -31,6 +31,7 @@
 //   R28 a re-audit that voids is counted
 //   R29 a re-audit takes a non-dev PR
 //   R30 a stream with no answer is counted as a verdict
+//   R31 to R35 the model verdict behind narration is hidden by the production parse (placement), or a refute behind narration is missed
 // All fixtures are inline: synthetic PR numbers, a temp tree, injected deps. No live ledger, no network, no real PR id.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -497,5 +498,75 @@ test('R30 a re-audit of a stream with no answer is unverified, not a verdict', a
     const rec = await reauditSaved({ finding: finding(), streamPath: 's.gz', runId: 'LEDGER-9', cfg: CFG, deps: d, greenSha: 'c'.repeat(40) });
     assert.equal(rec.row.counted, false);
     assert.equal(rec.row.reason, 'unverified');
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+// ---------- the model verdict beside the production parse ----------
+// The cursor backend gives all assistant text glued together: narration, then the verdict object. verify.mjs parseVerdict calls that
+// "placement" and returns UNCERTAIN. The replay reports that count (what the engine would get) and the model's own verdict.
+
+const narrated = (o) => `I'll read the router and check the claim.The code keeps the old class.${JSON.stringify(o)}`;
+
+const callWith = (text) => async () => ({ text, exitCode: 0, stream: 's\n' });
+
+test('R31 narration before the verdict object is UNCERTAIN in production and CONFIRMED as the model said', async () => {
+  // Breaks when: the replay shows only the production parse, so a model that always confirms looks like one that never does.
+  const t = tempTree();
+  try {
+    const d = deps(t.tree, { call: callWith(narrated({ verdict: 'CONFIRMED', policy: false, reason: 'ok' })) });
+    const rep = await runReplay({ findings: [finding()], cfg: CFG, deps: d });
+    assert.deepEqual(rep.counts, { confirmed: 0, refuted: 0, uncertain: 1, policy: 0 });
+    assert.deepEqual(rep.modelCounts, { confirmed: 1, refuted: 0, uncertain: 0, policy: 0 });
+    assert.equal(rep.rows[0].verdict, 'UNCERTAIN');
+    assert.equal(rep.rows[0].modelVerdict, 'CONFIRMED');
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R32 a model refute behind narration is a diagnostic: the production count stays the result', async () => {
+  // Breaks when: the model refute changes the production counts or the done-when (seat ruling), or it is not reported at all.
+  const t = tempTree();
+  try {
+    const d = deps(t.tree, { call: callWith(narrated({ verdict: 'REFUTED', refutedAt: 'a.js:2', policy: false })) });
+    const rep = await runReplay({ findings: [finding()], cfg: CFG, deps: d });
+    assert.equal(rep.counts.refuted, 0);
+    assert.equal(rep.modelCounts.refuted, 1);
+    assert.equal(rep.reopenVerifier, false);
+    assert.deepEqual(rep.modelRefuted.map((r) => r.key), ['101:1']);
+    assert.match(rep.notes.join('\n'), /diagnostic/i);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R33 a model refute with a location that is not in the tree is uncertain', async () => {
+  // Breaks when: the model-verdict parse skips the location check of verifyFindings.
+  const t = tempTree();
+  try {
+    const d = deps(t.tree, { call: callWith(narrated({ verdict: 'REFUTED', refutedAt: 'nope.js:9', policy: false })) });
+    const rep = await runReplay({ findings: [finding()], cfg: CFG, deps: d });
+    assert.equal(rep.modelCounts.refuted, 0);
+    assert.equal(rep.modelCounts.uncertain, 1);
+    assert.equal(rep.reopenVerifier, false);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R34 a clean answer gives the same count in both parses', async () => {
+  // Breaks when: the tail parse changes a clean answer.
+  const t = tempTree();
+  try {
+    const rep = await runReplay({ findings: [finding()], cfg: CFG, deps: deps(t.tree) });
+    assert.deepEqual(rep.counts, rep.modelCounts);
+    assert.equal(rep.rows[0].modelVerdict, 'CONFIRMED');
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R35 the last verdict object is the answer, and text with no object is uncertain', async () => {
+  // Breaks when: the first object is taken (narration can quote an example object), or a missing object throws.
+  const t = tempTree();
+  try {
+    const quoted = `Example: ${JSON.stringify({ verdict: 'REFUTED', refutedAt: 'a.js:2' })} is the shape.${JSON.stringify({ verdict: 'CONFIRMED', policy: false })}`;
+    const a = await runReplay({ findings: [finding()], cfg: CFG, deps: deps(t.tree, { call: callWith(quoted) }) });
+    assert.equal(a.rows[0].modelVerdict, 'CONFIRMED');
+    const b = await runReplay({ findings: [finding()], cfg: CFG, deps: deps(t.tree, { call: callWith('I could not decide.') }) });
+    assert.equal(b.rows[0].modelVerdict, 'UNCERTAIN');
+    assert.equal(b.modelCounts.uncertain, 1);
   } finally { rmSync(t.dir, { recursive: true, force: true }); }
 });
