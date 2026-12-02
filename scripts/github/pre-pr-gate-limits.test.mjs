@@ -223,6 +223,16 @@ test('HG8: trace-boot-spawn runs in the serial pass, not in the main pass', () =
   assert.ok(gateById('hooks-vitest-git').args.includes(`src/__tests__/${n}.test`), `the second pass does not run ${n}`);
 });
 
+// Card lane-context-end-clock. lane-context-end.test.ts joined the serial pass because two of its rows raced real time (the process age over 3 s,
+// a 4000 ms timer). Its rows now run on a test clock (uptime seam, fake setTimeout), so the file runs in the main pass again.
+test('HG9: lane-context-end runs in the main pass, not in the serial pass (its rows run on a test clock)', () => {
+  const n = 'lane-context-end';
+  assert.ok(existsSync(path.join(HOOKS_TESTS_DIR, `${n}.test.ts`)), `${n}.test.ts is not in .claude/hooks/src/__tests__`);
+  assert.ok(!(PrePr.HOOKS_SERIAL_FILES ?? []).map(String).includes(`${n}.test.ts`), `${n}.test.ts is still in HOOKS_SERIAL_FILES`);
+  assert.ok(!gateById('hooks-vitest').args.includes(`**/${n}.test.ts`), `the main pass still excludes ${n}`);
+  assert.ok(!gateById('hooks-vitest-git').args.includes(`src/__tests__/${n}.test`), `the second pass still runs ${n}`);
+});
+
 test('HG6: CI still runs one plain vitest run (no exclude, no second pass): the card changes pre-pr only', () => {
   const yml = readFileSync(path.join(ROOT, '.github/workflows/ccv3-checks.yml'), 'utf8');
   const line = yml.split('\n').find((l) => l.includes('vitest run'));
