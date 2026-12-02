@@ -18,14 +18,17 @@ import { SessionLabel } from './SessionLabel';
 export function ReadyForDave({
   items,
   onSelect,
+  embedded = false,
 }: {
   items: ReadyItem[];
   onSelect: (sessionId: string) => void;
+  /** Card agentic-os-polish-1 (fault 1): inside the Waiting for you box on the overview. The strip draws no box of its own then. */
+  embedded?: boolean;
 }) {
   const quiet = items.filter((item) => !item.live).length;
 
   return (
-    <section data-testid="ready-for-dave" className="rounded-md border bg-card">
+    <section data-testid="ready-for-dave" className={embedded ? 'min-w-0' : 'rounded-md border bg-card'}>
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground">
         <h2 className="text-foreground">
           Ready for Dave

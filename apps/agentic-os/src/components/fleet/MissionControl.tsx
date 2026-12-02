@@ -203,7 +203,15 @@ export function MissionControl({
           </div>
         )}
 
-        <ReadyForDave items={ready} onSelect={(id) => choose(id, 'overview')} />
+        {/* Card agentic-os-polish-1, fault 1: on the overview the session asks and the lane asks are ONE box (waiting-home); every other view keeps the strip alone. */}
+        {view === 'overview' ? (
+          <WaitingHome
+            waiting={data.waiting}
+            lead={<ReadyForDave embedded items={ready} onSelect={(id) => choose(id, 'overview')} />}
+          />
+        ) : (
+          <ReadyForDave items={ready} onSelect={(id) => choose(id, 'overview')} />
+        )}
 
         <StatTiles tiles={tiles} databaseOk={database.ok} />
 
@@ -277,10 +285,6 @@ export function MissionControl({
           // sits in one column and the `order-*` classes put the selected session first.
           <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start">
             <div className="contents lg:flex lg:min-w-0 lg:flex-[999_1_620px] lg:flex-col lg:gap-3.5">
-              <div className="order-2 min-w-0 lg:order-none">
-                <WaitingHome waiting={data.waiting} />
-              </div>
-
               <div className="order-2 min-w-0 lg:order-none">
                 <HealthStrip health={data.health} />
               </div>

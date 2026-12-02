@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+
 import type { WaitingGroup, WaitingItem, WaitingList } from '@/lib/waiting-list';
 
 /**
@@ -70,11 +72,19 @@ function Group({ group }: { group: WaitingGroup }) {
   );
 }
 
-export function WaitingHome({ waiting }: { waiting: WaitingList }) {
+/**
+ * `lead` (card agentic-os-polish-1, fault 1) is the session-ask strip: it goes first inside this one box and owns the one h2 of the box
+ * ("Ready for Dave"), so this header is an h3 then. Without `lead` the header is the h2, as before.
+ */
+export function WaitingHome({ waiting, lead }: { waiting: WaitingList; lead?: ReactNode }) {
+  const Title = lead === undefined ? 'h2' : 'h3';
   return (
     <section data-testid="waiting-home" className="rounded-md border bg-card">
-      <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground">
-        <h2 className="text-foreground">Waiting for you</h2>
+      {lead}
+      <header
+        className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground${lead === undefined ? '' : ' border-t'}`}
+      >
+        <Title className="text-foreground">Waiting for you</Title>
         <span>
           <span data-testid="waiting-total" className="tabular-nums text-foreground">
             {waiting.total}
