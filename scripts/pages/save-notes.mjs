@@ -11,22 +11,33 @@
  *     as current only when their day equals the day of the facts it shows, so yesterday's taps never read as today's.
  * The write is atomic (temp file, then rename). On any failure the old file stays byte for byte.
  *
+ *   - the bytes about to be saved pass the strict scan of every built page (scanText of scan-listed.mjs, gate 0, strict 0) before the rename.
+ *
  * Usage: node scripts/pages/save-notes.mjs --notes <run>/today-notes.json --facts <run>/facts.json [--out <path>] [--root <primary checkout>]
+ *   --out     an explicit path may be relative to the current folder. Without it the file is AGENTIC_OS_NOTES_FILE (absolute only) or
+ *             ~/.claude/state/pages/today-notes.json.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readIdList } from '../coordination/board-mask.mjs';
+import { loadLists, scanText } from '../coordination/scan-listed.mjs';
 import { primaryRoot, scrubDeep, typedTimes } from './build-pages.mjs';
 
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const arg = (argv, name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-/** The file the home reads. The env name is the one the app uses. */
+/**
+ * The file the home reads. The env name is the one the app uses. The app resolves a relative value against apps/agentic-os and this script
+ * against its own folder: two different files, so a relative value is refused. Returns { out } or { err }.
+ */
 export function defaultOut(env = process.env) {
-  return env.AGENTIC_OS_NOTES_FILE || path.join(os.homedir(), '.claude', 'state', 'pages', 'today-notes.json');
+  const named = env.AGENTIC_OS_NOTES_FILE;
+  if (!named) return { out: path.join(os.homedir(), '.claude', 'state', 'pages', 'today-notes.json') };
+  if (!path.isAbsolute(named)) return { err: 'save-notes: AGENTIC_OS_NOTES_FILE must be an absolute path (the app reads a relative one from its own folder, not from here)' };
+  return { out: named };
 }
 
 /** A real calendar day written YYYY-MM-DD, nothing else. */
@@ -52,7 +63,7 @@ function shapeProblem(notes) {
  * Check the notes and save them. { notes, facts, out } are file paths; `ids` is the listed-id list (a test passes its own; a run reads it).
  * Returns { code: 0, out, taps, day, masked } or { code: 1, err }, err one line. Nothing is written on code 1.
  */
-export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, root }) {
+export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists, root, env = process.env }) {
   let notes; let facts;
   try { notes = readJson(notesFile); } catch { return { code: 1, err: 'save-notes: the notes file is missing or not JSON' }; }
   try { facts = readJson(factsFile); } catch { return { code: 1, err: 'save-notes: the facts file is missing or not JSON' }; }
@@ -62,16 +73,30 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, root }
   if (problem) return { code: 1, err: `save-notes: ${problem}` };
   const typed = typedTimes(notes);
   if (typed.length) return { code: 1, err: `save-notes: a clock time is typed in the notes (${typed.join(', ')}); the page takes times from the facts` };
+  // An explicit `out` may be relative to the folder of the run; the environment value may not (see defaultOut).
+  let named = { out };
+  if (!out) named = defaultOut(env);
+  if (named.err) return { code: 1, err: named.err };
+  // The mask list and the scan lists: a test passes its own; a run reads both from the primary checkout (the scan needs the rubric set too).
+  let scanLists = lists;
   let list = ids;
-  if (list === undefined) {
-    try { list = readIdList(path.resolve(root || primaryRoot())); } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
-  }
+  try {
+    if (scanLists === undefined && list === undefined) scanLists = loadLists(path.resolve(root || primaryRoot()));
+    if (scanLists === undefined) scanLists = { listA: list, setB: new Set(), minInt: 7, hide: null };
+    if (list === undefined) list = readIdList(path.resolve(root || primaryRoot()));
+  } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
   const scrubbed = scrubDeep({ ...notes, day }, list);
-  const target = path.resolve(out || defaultOut());
+  const target = path.resolve(named.out);
   const temp = `${target}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(temp, `${JSON.stringify(scrubbed.value, null, 2)}\n`);
+    // The strict scan of every built page (gate 0, strict 0) runs on the bytes about to be saved, before the rename: a hit keeps the old file.
+    const scan = scanText(fs.readFileSync(temp, 'utf8'), scanLists);
+    if (scan.gate > 0 || scan.strict > 0) {
+      fs.rmSync(temp, { force: true });
+      return { code: 1, err: `save-notes: the strict scan found a listed id in the notes (gate ${scan.gate}, strict ${scan.strict}); nothing saved` };
+    }
     fs.renameSync(temp, target);
   } catch (e) {
     fs.rmSync(temp, { force: true });
