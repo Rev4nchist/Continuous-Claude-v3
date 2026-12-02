@@ -5,6 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { collectorScript } from '@/lib/collector-script';
+import { createFactsCache, type FactsCache } from '@/lib/facts-cache';
 import { buildWaitingList, type WaitingList } from '@/lib/waiting-list';
 
 import { readSmallFile } from './small-file';
@@ -16,14 +18,25 @@ import { readSmallFile } from './small-file';
  *   notes      today-notes.json that the seat types
  *   decisions  the `decisions` of the kept Finish Line criteria.json (kept out of the repo: it holds research notes)
  *
- * A test sets AGENTIC_OS_PAGES_DIR: the three files come from that folder and the collector never runs. Without it the collector runs
- * with --no-gh (the list needs the lane export, not CI) and its result stands for CACHE_MS, so a poll every few seconds starts no
- * process. A failed run, a timeout or a bad file gives a group that says "not checked": never a list that says nothing waits.
+ * The collector runs with --no-gh (the list needs the lane export, not CI). It never holds a snapshot: the facts come through a cache
+ * (src/lib/facts-cache.ts, card aos-home-poll-cache) that serves the last facts at once and refreshes in the background. A first read with
+ * no usable cache waits at most FACTS_COLD_WAIT_MS and then says "not checked"; the run goes on and fills the cache for the next poll.
+ * A failed run, a timeout or a bad file gives a group that says "not checked": never a list that says nothing waits.
+ *
+ * A test sets AGENTIC_OS_PAGES_DIR: the three files come from that folder. A facts.json there is read as it is. With none, the facts come from
+ * a fake collector only when the harness names one (AGENTIC_OS_COLLECT_SCRIPT, honoured only when AGENTIC_OS_E2E is 1; lib/collector-script.ts)
+ * AND the test has written collector.json: no other row of any spec ever reads the server's facts cache.
  */
 
 const MAX_BYTES = 4 * 1024 * 1024;
-const CACHE_MS = 60_000;
-const RUN_TIMEOUT_MS = 30_000;
+/** Facts younger than this are served with no run. */
+const FACTS_FRESH_MS = 60_000;
+/** Older facts are served at once while a refresh runs; facts older than this are not served at all (the home shows no as-of line). */
+const FACTS_MAX_STALE_MS = 600_000;
+/** A read with no usable cache waits this long for the first run, then answers "not checked". Under the client's 15 s poll abort. */
+const FACTS_COLD_WAIT_MS = 2_000;
+/** The collector process is killed after this. Measured --no-gh runs take 150 to 300 ms. */
+const COLLECTOR_RUN_LIMIT_MS = 10_000;
 
 /** The repo root: the app runs from apps/agentic-os of the checkout that holds scripts/pages. */
 function repoRoot(): string {
@@ -41,9 +54,9 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
-type Cached = { at: number; facts: unknown };
-let cache: Cached | null = null;
-let running: Promise<unknown> | null = null;
+function collector(): { path: string; overridden: boolean } {
+  return collectorScript(process.env, join(repoRoot(), 'scripts', 'pages', 'collect-facts.mjs'));
+}
 
 /** One collector run, in a private temp folder that is removed after the read. */
 async function runCollector(): Promise<unknown> {
@@ -54,8 +67,8 @@ async function runCollector(): Promise<unknown> {
       // exit code 2 means a source failed but facts.json is still written: the read below decides what is usable.
       execFile(
         process.execPath,
-        [join(repoRoot(), 'scripts', 'pages', 'collect-facts.mjs'), '--no-gh', '--out', out],
-        { cwd: repoRoot(), timeout: RUN_TIMEOUT_MS, windowsHide: true },
+        [collector().path, '--no-gh', '--out', out],
+        { cwd: repoRoot(), timeout: COLLECTOR_RUN_LIMIT_MS, windowsHide: true },
         () => done(),
       );
     });
@@ -65,32 +78,38 @@ async function runCollector(): Promise<unknown> {
   }
 }
 
-async function liveFacts(nowMs: number): Promise<unknown> {
-  if (cache !== null && nowMs - cache.at < CACHE_MS) return cache.facts;
-  running ??= runCollector().finally(() => {
-    running = null;
+// One cache for the Next server process. Keyed on globalThis so a dev reload of this module keeps the facts it already holds.
+const holder = globalThis as typeof globalThis & { __agenticOsFactsCache?: FactsCache };
+function factsCache(): FactsCache {
+  holder.__agenticOsFactsCache ??= createFactsCache({
+    run: runCollector,
+    freshMs: FACTS_FRESH_MS,
+    maxStaleMs: FACTS_MAX_STALE_MS,
+    coldWaitMs: FACTS_COLD_WAIT_MS,
+    // A little over the process limit: the kill ends a normal hung run, this drops anything the kill did not end.
+    runLimitMs: COLLECTOR_RUN_LIMIT_MS + 1_000,
   });
-  const facts = await running;
-  cache = { at: Date.now(), facts };
-  return facts;
+  return holder.__agenticOsFactsCache;
 }
 
-export async function readWaitingList(nowMs: number = Date.now()): Promise<WaitingList> {
+export async function readWaitingList(): Promise<WaitingList> {
   const dir = process.env.AGENTIC_OS_PAGES_DIR;
   if (dir) {
-    const [facts, notes, criteria] = await Promise.all([
+    const [fileFacts, notes, criteria] = await Promise.all([
       readJson(join(dir, 'facts.json')),
       readJson(join(dir, 'today-notes.json')),
       readJson(join(dir, 'criteria.json')),
     ]);
+    // The fake collector is consulted only while a test has written collector.json (its opt-in), so a full cache never leaks into another row.
+    const wantsFake = fileFacts === null && collector().overridden && (await readJson(join(dir, 'collector.json'))) !== null;
+    const facts = fileFacts ?? (wantsFake ? await factsCache().read() : null);
     return buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) });
   }
   const finishDir = process.env.AGENTIC_OS_FINISH_DIR || join(repoRoot(), '.claudedocs', 'finish-line');
   const notesFile = process.env.AGENTIC_OS_NOTES_FILE || join(homedir(), '.claude', 'state', 'pages', 'today-notes.json');
   const [facts, notes, criteria] = await Promise.all([
-    // A failed collector run (a temp folder that cannot be made, a spawn error) gives unchecked lane asks and nothing else: the notes and
-    // the criteria that were read stay. A failure is not cached, so the next poll tries again.
-    liveFacts(nowMs).catch(() => null),
+    // The cache never rejects and never waits past FACTS_COLD_WAIT_MS; a failed run gives unchecked lane asks and nothing else.
+    factsCache().read(),
     readJson(notesFile),
     readJson(join(finishDir, 'criteria.json')),
   ]);
