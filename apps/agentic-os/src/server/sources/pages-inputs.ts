@@ -32,7 +32,8 @@ function repoRoot(): string {
 
 async function readJson(path: string): Promise<unknown> {
   const file = await readSmallFile(path, MAX_BYTES);
-  if (file.text === null || file.text === '') return null;
+  // `bytes` is the size after the read: a file that grew after lstat reads as too large, as the helper says (small-file.ts).
+  if (file.text === null || file.text === '' || file.bytes > MAX_BYTES) return null;
   try {
     return JSON.parse(file.text);
   } catch {
@@ -86,7 +87,13 @@ export async function readWaitingList(nowMs: number = Date.now()): Promise<Waiti
   }
   const finishDir = process.env.AGENTIC_OS_FINISH_DIR || join(repoRoot(), '.claudedocs', 'finish-line');
   const notesFile = process.env.AGENTIC_OS_NOTES_FILE || join(homedir(), '.claude', 'state', 'pages', 'today-notes.json');
-  const [facts, notes, criteria] = await Promise.all([liveFacts(nowMs), readJson(notesFile), readJson(join(finishDir, 'criteria.json'))]);
+  const [facts, notes, criteria] = await Promise.all([
+    // A failed collector run (a temp folder that cannot be made, a spawn error) gives unchecked lane asks and nothing else: the notes and
+    // the criteria that were read stay. A failure is not cached, so the next poll tries again.
+    liveFacts(nowMs).catch(() => null),
+    readJson(notesFile),
+    readJson(join(finishDir, 'criteria.json')),
+  ]);
   return buildWaitingList({ facts, notes, decisions: decisionsOf(criteria) });
 }
 

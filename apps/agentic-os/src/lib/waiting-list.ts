@@ -3,7 +3,7 @@
  *
  * Three inputs, all plain JSON that other tools write, so each one may be missing or wrong:
  *   facts      output of scripts/pages/collect-facts.mjs. The lane asks are facts.board.asks.rows, already oldest first.
- *   notes      today-notes.json that the seat types: `open_taps` (strings) and `asks` ({ laneId: recommendation }).
+ *   notes      today-notes.json that the seat types: `open_taps` ({ text, recommendation } objects, as scripts/pages/today-render.mjs:71 reads them, or plain strings) and `asks` ({ laneId: recommendation }).
  *   decisions  the `decisions` array of the kept Finish Line criteria.json: { id, area, q, r, decided? }.
  *
  * A source that is missing gives a group with `checked: false` and no items. It never reads as "none waiting": a list that
@@ -77,8 +77,10 @@ function openTaps(notes: unknown): WaitingGroup {
   if (!isRecord(notes) || !Array.isArray(notes.open_taps)) return group;
   group.checked = true;
   notes.open_taps.forEach((raw, i) => {
-    const t = text(raw);
-    if (t !== null) group.items.push({ id: `tap-${i + 1}`, title: cut(t), band: null, ageDays: null });
+    const t = isRecord(raw) ? text(raw.text) : text(raw);
+    if (t === null) return;
+    const rec = isRecord(raw) ? text(raw.recommendation) : null;
+    group.items.push({ id: `tap-${i + 1}`, title: cut(t), band: null, ageDays: null, ...(rec !== null ? { recommended: rec } : {}) });
   });
   return group;
 }
