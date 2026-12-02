@@ -5984,3 +5984,59 @@ test('RU8: a stop after the first output checkpoint still leaves a reused row th
   assert.equal(rows.at(-1).reused, true, 'the checkpoint row already says reused');
   assert.equal(PRE.countedRuns(rows), 0, 'a saved reused result uses no slot even when the run stopped');
 });
+
+// ---------- card pre-pr-app-mode (factory-new-project-check, parts b3 and b5) ----------
+// Ways it can fail:
+//   AM1 a folder that is not a git repo runs pre-pr against the CCv3 checkout with no error (repoRoot fell back to the script root)
+//   AM2 an app run (mode 'app') still runs the CCv3 always-gate context-budget, which finds no script in the app, so no stamp can exist
+//   AM3 an app run ignores the gates of the app's own config (pre_pr.app_gates)
+//   AM4 the CCv3 repo loses its gate: the default mode and mode 'ccv3' must keep running context-budget
+//   AM5 a broken app_gates entry is skipped without a word (the run would pass with fewer gates than the app asked for)
+const APP_CONFIG = (appGates) => ({ ...CONFIG, pre_pr: { ...(CONFIG.pre_pr ?? {}), app_gates: appGates } });
+
+test('AM1: pre-pr in a folder that is not a git repo stops loudly and never reads the CCv3 checkout', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'prepr-nogit-'));
+  writeFileSync(path.join(dir, 'body.md'), 'Proof type: docs\n');
+  const r = spawnSync(process.execPath, [path.join(HERE, 'pre-pr.mjs'), '--body', path.join(dir, 'body.md'), '--preflight'], { cwd: dir, encoding: 'utf8', windowsHide: true });
+  assert.equal(r.status, 2, `exit ${r.status}: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /not inside a git repository/);
+  assert.doesNotMatch(r.stdout, /git:branch|git:behind|gate:/, 'no step may run against another checkout');
+});
+
+test('AM2: an app run runs none of the CCv3 gates and still writes a stamp', async () => {
+  const repo = makeRepo();
+  const { result, gateRuns } = await prePr(repo, { mode: 'app' });
+  assert.deepEqual(gateRuns, [], 'context-budget is a CCv3 script: it does not exist in an app');
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.ok(existsSync(path.join(repo.dir, STAMP_REL)), 'a stamp exists');
+  assert.ok(result.lines.some((l) => /^NOTE\b.*app mode.*0 gate/i.test(l)), `a loud note says no app gate ran: ${result.lines.join('\n')}`);
+});
+
+test('AM3: an app run runs the gates of the app config, in the app root', async () => {
+  const repo = makeRepo();
+  const specs = [];
+  const exec = (spec) => { specs.push(spec); return { status: 0, stdout: 'ok\n', stderr: '' }; };
+  const config = APP_CONFIG([{ id: 'app-test', cmd: 'node', args: ['--test'], timeoutMs: 60000 }]);
+  const { result } = await prePr(repo, { mode: 'app', config, exec });
+  assert.deepEqual(specs.map((s) => s.id), ['app-test']);
+  assert.equal(specs[0].cwd, repo.dir);
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.ok(result.results.some((x) => x.step === 'gate:app-test' && x.status === 'PASS'));
+});
+
+test('AM4: the CCv3 repo keeps its gate, by default and with mode ccv3', async () => {
+  for (const extra of [{}, { mode: 'ccv3' }]) {
+    const repo = makeRepo();
+    const { gateRuns } = await prePr(repo, extra);
+    assert.deepEqual(gateRuns, ['context-budget'], JSON.stringify(extra));
+  }
+});
+
+test('AM5: a broken app_gates entry fails the run and names the key', async () => {
+  const repo = makeRepo();
+  const config = APP_CONFIG([{ id: 'no-command' }]);
+  const { result, gateRuns } = await prePr(repo, { mode: 'app', config });
+  assert.equal(result.ok, false, 'a gate the app asked for but could not be read must not pass quietly');
+  assert.deepEqual(gateRuns, []);
+  assert.ok(result.lines.some((l) => /^FAIL\b.*app_gates/.test(l)), result.lines.join('\n'));
+});
