@@ -165,3 +165,16 @@ test('8 notes of another day read as not checked, and notes of the facts day sho
   await expect(taps).toHaveAttribute('data-checked', 'true');
   await expect(taps.getByTestId('waiting-item')).toHaveCount(1);
 });
+
+test('9 a very long lane id in a lane ask wraps inside the screen (card agentic-os-progress-view, seat ruling 2026-12-02)', async ({ page }) => {
+  const longId = `e2e-${'long-lane-segment-'.repeat(8)}end`;
+  writePagesFile('facts', { ...FACTS, board: { asks: { count: 1, rows: [{ id: longId, title: 'A lane ask with a very long id', band: 'P1', age_days: 3 }] } } });
+  await page.goto('/');
+  const lane = page.locator('[data-testid="waiting-group"][data-group="lane-asks"]');
+  const code = lane.getByTestId('waiting-item').locator('code').first();
+  await expect(code).toBeVisible();
+  const box = (await code.boundingBox()) as { x: number; width: number };
+  expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()?.width ?? 0);
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(over).toBeLessThanOrEqual(0);
+});
