@@ -357,12 +357,12 @@ test('R21 a run is reserved under the P4 scope and the budget stops it', async (
   } finally { rmSync(r.dir, { recursive: true, force: true }); }
   const full = realDeps({ io: { budgetFromFile: () => ({ ok: false, reason: 'eval-budget' }) } });
   try {
-    await assert.rejects(full.d.reserve(finding()), (e) => e.code === 'CAP');
+    await assert.rejects(async () => full.d.reserve(finding()), (e) => e.code === 'CAP');
     assert.equal(full.rec.reserved.length, 0);
   } finally { rmSync(full.dir, { recursive: true, force: true }); }
   const refused = realDeps({ io: { reserveRun: () => ({ ok: false, reason: 'cap', count: 300 }) } });
   try {
-    await assert.rejects(refused.d.reserve(finding()), (e) => e.code === 'CAP');
+    await assert.rejects(async () => refused.d.reserve(finding()), (e) => e.code === 'CAP');
   } finally { rmSync(refused.dir, { recursive: true, force: true }); }
 });
 
