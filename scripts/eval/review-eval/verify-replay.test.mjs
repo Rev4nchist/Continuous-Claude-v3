@@ -39,6 +39,7 @@
 //   R39 a re-audit counts a stream from another model, or one that names none
 //   R40 a bad --max (0, negative, fraction, word, no value) is read as no limit
 //   R41 --list calls GitHub, so its counts are wrong or slow without it
+//   R42 to R44 (CLI run 1 of the follow-ups) a failed run is saved under a normal name, audited without runOk:false, or re-audited into a count
 // All fixtures are inline: synthetic PR numbers, a temp tree, injected deps. No live ledger, no network, no real PR id.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -699,4 +700,63 @@ test('R41 --list counts by source from the dataset and calls no GitHub (f)', asy
     rmSync(dir, { recursive: true, force: true });
     rmSync(noGh, { recursive: true, force: true });
   }
+});
+
+// ---------- CLI run 1 of the follow-ups: a failed run must never count ----------
+
+test('R42 a failed call is saved and audited as a failed run, a counted run is not (b2)', async () => {
+  // Breaks when: a failed call is saved under a normal name, or its audit omits runOk:false (read-audit then adds a no-result void rule).
+  const t = tempTree();
+  try {
+    const seen = [];
+    const d = deps(t.tree, {
+      call: async () => ({ text: '', exitCode: 1, stream: 'failed-stream\n' }),
+      saveStream: async (f, s, opts) => { seen.push({ saveOpts: opts }); return `streams/${f.key}.stream.jsonl.gz`; },
+      audit: (o) => { seen.push({ runOk: o.runOk }); return { patch: {} }; },
+    });
+    await runReplay({ findings: [finding()], cfg: CFG, deps: d });
+    assert.deepEqual(seen[0].saveOpts, { failed: true });
+    assert.equal(seen[1].runOk, false);
+    seen.length = 0;
+    await runReplay({ findings: [finding()], cfg: CFG, deps: deps(t.tree, {
+      saveStream: async (f, s, opts) => { seen.push({ saveOpts: opts }); return `streams/${f.key}.stream.jsonl.gz`; },
+      audit: (o) => { seen.push({ runOk: o.runOk }); return { patch: {} }; },
+    }) });
+    assert.notDeepEqual(seen[0].saveOpts, { failed: true });
+    assert.notEqual(seen[1].runOk, false);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R43 the real deps name a failed stream .failed. and forward runOk to the audit (b2)', async () => {
+  // Breaks when: saveStream ignores the failed option, or audit() drops runOk so read-audit never hears that the run failed.
+  const r = realDeps();
+  try {
+    const a = await r.d.saveStream(finding(), 'F1\n', { failed: true });
+    const b = await r.d.saveStream(finding(), 'F2\n', { failed: true });
+    const ok = await r.d.saveStream(finding(), 'OK\n');
+    for (const p of [a, b]) assert.match(path.basename(p), /\.failed(\.\d+)?\.stream\.jsonl\.gz$/);
+    assert.notEqual(a, b);
+    assert.doesNotMatch(path.basename(ok), /\.failed\./);
+    assert.equal(gunzipSync(readFileSync(a)).toString('utf8'), 'F1\n');
+    await r.d.audit({ streamPath: a, runId: '101:1', pr: 101, head: SHA, round: 1, runOk: false });
+    await r.d.audit({ streamPath: ok, runId: '101:1', pr: 101, head: SHA, round: 1 });
+    assert.equal(r.rec.audits[0].runOk, false);
+    assert.notEqual(r.rec.audits[1].runOk, false);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('R44 a re-audit refuses the saved stream of a failed run and reads nothing (b2)', async () => {
+  // Breaks when: reauditSaved feeds a failed run's answer with exitCode 0 and counts it. The refusal goes by file name: a renamed file passes.
+  const t = tempTree();
+  try {
+    for (const name of ['101_1.failed.stream.jsonl.gz', '101_1.failed.2.stream.jsonl.gz']) {
+      let reads = 0;
+      let audits = 0;
+      const d = { ...reauditDeps(t.tree), readStream: async () => { reads += 1; return ''; }, audit: () => { audits += 1; return { patch: {} }; } };
+      const rec = await reauditSaved({ finding: finding(), streamPath: path.join('streams', name), runId: 'X', cfg: CFG, deps: d, greenSha: 'c'.repeat(40) });
+      assert.equal(rec.row.counted, false, name);
+      assert.equal(rec.row.reason, 'failed-run', name);
+      assert.equal(reads + audits, 0, name);
+    }
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
 });
