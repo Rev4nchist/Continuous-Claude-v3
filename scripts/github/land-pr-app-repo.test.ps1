@@ -47,7 +47,7 @@ function New-Case([string]$name, [string]$RemoteUrl, [string]$PrRepo) {
   git -C $repo @gitq commit -q -m init 2>&1 | Out-Null
   git init -q --bare -b main $bare 2>&1 | Out-Null
   git -C $repo remote add fork $RemoteUrl
-  if ($RemoteUrl -match '^https://github\.com/') { git -C $repo config "url.$($bare -replace '\\', '/').insteadOf" $RemoteUrl }
+  if ($RemoteUrl -match '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)') { git -C $repo config "url.$($bare -replace '\\', '/').insteadOf" $RemoteUrl }
   git -C $repo push -q $bare main 2>&1 | Out-Null
   $pull = (@{ merged = $true; head = @{ ref = 'feat/x'; sha = $sha } } | ConvertTo-Json -Compress)
   Set-Content -LiteralPath (Join-Path $stub 'pull.json') -Value $pull
