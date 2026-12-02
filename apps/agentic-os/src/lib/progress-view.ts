@@ -48,10 +48,10 @@ export type ProgressView = {
   unmatched: number;
 };
 
-/** A file older than this is not trusted. The lane export runs at least once a day (CCv3-Lane-Snapshot, 23:55), plus on every FleetOps refresh. */
 /** The reason a view is not checked when the two files disagree. */
 export const MIXED_EXPORT = 'mixed export';
 
+/** A file older than this is not trusted. The lane export runs at least once a day (CCv3-Lane-Snapshot, 23:55), plus on every FleetOps refresh. */
 export const STALE_MS = 36 * 3_600_000;
 
 const CLIP = { id: 160, name: 120, title: 200, goal: 300 } as const;
