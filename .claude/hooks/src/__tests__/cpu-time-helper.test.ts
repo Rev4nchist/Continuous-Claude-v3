@@ -13,11 +13,28 @@
  *  4. cpuTimed does not return the value of the function
  */
 import { describe, it, expect } from 'vitest';
-import { cpuMs, cpuTimed, cpuBest, cpuBestAsync, BEST_SAMPLES } from './helpers/cpu-time.js';
+import { cpuMs, cpuTimed, cpuBest, cpuBestAsync, BEST_SAMPLES, type Usage } from './helpers/cpu-time.js';
 
 // Card cpu-time-test-bound. Row 3 asserts a waiting process uses far less CPU than a busy one. It must hold under pre-pr load.
 // waitsFarLessThanBusy(waitMs, busyMs, wallMs): true when the waiting reading is accepted.
 const waitsFarLessThanBusy = (waitMs: number, busyMs: number, _wallMs: number): boolean => waitMs < busyMs / 2;
+
+// Card cpu-time-row3-load. The row-3 procedure, with the usage function injected. Wait WAIT_MS, then spin a busy control.
+// The wait is longer than half of BUSY_TARGET_MS, so a helper that reads wall time reads at least WAIT_MS and fails the rule.
+const WAIT_MS = 300;
+const BUSY_TARGET_MS = 400;
+async function measureWaitVsBusy(usage: Usage): Promise<{ waitCpu: number; busyCpu: number; wall: number; spin: number }> {
+  const c0 = cpuMs(usage);
+  const w0 = Date.now();
+  await new Promise((r) => setTimeout(r, WAIT_MS));
+  const wall = Date.now() - w0;
+  const waitCpu = cpuMs(usage) - c0;
+  const b0 = cpuMs(usage);
+  const end = Date.now() + wall;
+  let spin = 0;
+  while (Date.now() < end) spin++;
+  return { waitCpu, busyCpu: cpuMs(usage) - b0, wall, spin };
+}
 
 describe('cpuMs', () => {
   it('1. adds user and system time and gives milliseconds (the usage is in microseconds)', () => {
@@ -33,20 +50,25 @@ describe('cpuMs', () => {
     expect(b).toBeGreaterThanOrEqual(a);
   });
   it('3. a process that only waits uses almost no CPU time (wall time is not measured)', async () => {
-    const c0 = cpuMs();
-    const w0 = Date.now();
-    await new Promise((r) => setTimeout(r, 120));
-    const wall = Date.now() - w0;
-    expect(wall).toBeGreaterThanOrEqual(100);
-    const waitCpu = cpuMs() - c0;
-    // Busy control in the same run: spin for the same wall time. Load inflates both readings, so the test compares them.
-    const b0 = cpuMs();
-    const end = Date.now() + wall;
-    let spin = 0;
-    while (Date.now() < end) spin++;
-    const busyCpu = cpuMs() - b0;
+    const { waitCpu, busyCpu, wall, spin } = await measureWaitVsBusy(() => process.cpuUsage());
+    expect(wall).toBeGreaterThanOrEqual(WAIT_MS * 0.9);
     expect(spin).toBeGreaterThan(0);
+    expect(busyCpu, `busy control ${busyCpu} ms, target ${BUSY_TARGET_MS} ms`).toBeGreaterThanOrEqual(BUSY_TARGET_MS);
     expect(waitsFarLessThanBusy(waitCpu, busyCpu, wall), `wait ${waitCpu} ms, busy control ${busyCpu} ms`).toBe(true);
+  });
+  it('3d. a helper that reads WALL time fails the real row-3 procedure (failure mode 3 stays caught)', async () => {
+    const wallUsage = () => ({ user: Date.now() * 1000, system: 0 });
+    const { waitCpu, busyCpu, wall } = await measureWaitVsBusy(wallUsage);
+    expect(waitCpu).toBeGreaterThanOrEqual(WAIT_MS * 0.9);
+    expect(waitsFarLessThanBusy(waitCpu, busyCpu, wall), `wait ${waitCpu} ms, busy control ${busyCpu} ms`).toBe(false);
+  });
+  it('3e. the busy control still reaches its CPU target when the spin is starved of CPU (the pre-pr failure of 12-02: wait 62, busy 110)', async () => {
+    const starved = () => {
+      const u = process.cpuUsage();
+      return { user: u.user * 0.25, system: u.system * 0.25 };
+    };
+    const { busyCpu } = await measureWaitVsBusy(starved);
+    expect(busyCpu, `busy control ${busyCpu} ms, target ${BUSY_TARGET_MS} ms`).toBeGreaterThanOrEqual(BUSY_TARGET_MS);
   });
   it('3b. a waiting reading of 63 ms (seen under pre-pr load, 12-01) is far less than a busy control of 400 ms', () => {
     // Under load every reading inflates, the busy one too. The rule compares the two, not a fixed number.
