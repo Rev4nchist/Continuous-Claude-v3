@@ -2769,16 +2769,19 @@ test('p4-wire: majorThreshold is the function of prompt.mjs: a Major with pReal 
   assert.equal(verifyCalls(w).length, 2, 'the demoted finding is not verified');
 });
 
-test('p4-wire: a REFUTED verdict drops the finding with the reason refuted and an UNCERTAIN verdict keeps it and counts uncertainMajors (breaks if a verdict is ignored or an UNCERTAIN is dropped)', async () => {
+test('p4-wire: a REFUTED verdict drops the finding from the posted list and never from the filter dropped list, and an UNCERTAIN verdict keeps it and counts uncertainMajors (breaks if a verdict is ignored or an UNCERTAIN is dropped)', async () => {
   const w = verifyWorld([finding({ pReal: 0.9, title: 'Gone' }), finding({ startLine: 4, endLine: 4, title: 'Unsure', pReal: 0.9 }), finding({ startLine: 5, endLine: 5, title: 'Kept', pReal: 0.9 })], ['REFUTED', 'UNCERTAIN', 'CONFIRMED']);
   const r = await run(w, V2);
   assert.equal(r.exit, EXIT.OK);
   const rec = readRecord(r);
   assert.deepEqual(rec.findings.map((f) => f.title).sort(), ['Kept', 'Unsure'], JSON.stringify({ problems: rec.problems, verify: rec.verify }));
-  assert.ok(rec.dropped.some((d) => d.reason === 'refuted' && d.finding?.title === 'Gone'));
   assert.deepEqual(rec.verify.map((v) => v.verdict), ['REFUTED', 'UNCERTAIN', 'CONFIRMED']);
   assert.equal(rec.uncertainMajors, 1);
-  assert.equal(rec.funnel.kept ?? rec.findings.length, rec.findings.length);
+  assert.equal(rec.funnel.posted, 2);
+  // A verify refutation is not a filter drop: the funnel list (record.mjs) names no-file, no-line, claim-refuted and duplicate only.
+  assert.equal(rec.funnel.dropped.byReason.refuted, undefined);
+  assert.ok(!rec.dropped.some((d) => d.reason === 'refuted'));
+  assert.equal(rec.coverage.ignoredByFilter, 0);
 });
 
 test('p4-wire: a verify call that fails keeps the finding, adds a problem and never drops it; a full cap stops the verify calls, not the review (breaks if a failed call or a cap drops a finding)', async () => {
