@@ -37,7 +37,10 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-export const VERIFY_PROMPT_VERSION = 'verify-v1';
+// verify-v2: the prompt asks for the verdict object in the last fenced json block. The cursor backend returns all assistant text glued
+// together (notes, then the answer), and parseVerdict accepts a bare object only as the whole answer. A fenced block at the end is the
+// shape it accepts after notes. The parser and the registry property are unchanged (the replay parse finding, re-verifier reopen).
+export const VERIFY_PROMPT_VERSION = 'verify-v2';
 export const VERDICTS = Object.freeze(['CONFIRMED', 'REFUTED', 'UNCERTAIN']);
 
 const CANDIDATE_SEVERITIES = new Set(['major', 'critical']);
@@ -65,8 +68,11 @@ export function isCandidate(finding) {
 const INSTRUCTIONS = [
   'You check one finding of a code review of a pull request. Your working folder is the pull request tree.',
   'Read the code that the finding names. Decide if the code in this tree proves the finding wrong.',
-  'Answer with exactly one JSON object and nothing else. Write the key "verdict" one time only:',
+  'You may write short notes while you read. End your answer with one verdict object in the last fenced json block, with nothing after the closing fence.',
+  'Never write the text "verdict" in quotes in your notes: only the object in the block has that key, one time. Write every key one time only:',
+  '```json',
   '{"verdict": "CONFIRMED or REFUTED or UNCERTAIN", "refutedAt": "<path>:<line>", "policy": false, "reason": "one sentence"}',
+  '```',
   '- CONFIRMED: the finding is right.',
   '- REFUTED: one line in this tree proves the finding wrong. Set refutedAt to that file and line, relative to the tree root, in the form <path>:<line>. Write every key one time only.',
   '- UNCERTAIN: you cannot prove it right or wrong.',
