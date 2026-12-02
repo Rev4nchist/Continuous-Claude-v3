@@ -322,7 +322,8 @@ export function MissionControl({
                 className={cn('order-1 min-w-0 lg:order-none', panel === null && 'hidden lg:block')}
               >
                 {panel ?? (
-                  <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+                  // Card agentic-os-polish-1, fault 8: an empty panel is one quiet line, not a dashed box.
+                  <p className="px-1 text-xs text-muted-foreground">
                     Select a session to see its goal, plan and asks.
                   </p>
                 )}
