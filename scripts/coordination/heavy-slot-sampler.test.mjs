@@ -21,6 +21,8 @@
 //   o  flags             a text value of --poll-seconds or --max-hours gives NaN                    (Math.max of NaN)
 //   p  pid file          an empty pid file is stale at once; a dead holder is removed without a second read (no mtime test, no re-read)
 //   q  pid reuse         a lock counts from its pid alone; a reused pid shows a phantom run         (no start-time test)
+//   r  unknown read     a failed start-time read ('unknown') ends a live run and writes a false end row (drop on any non-number)
+//   s  read cost        every poll reads the start time of every live lock (350 ms of PowerShell each, 5 s apart)  (no cache)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync, rmSync, utimesSync } from 'node:fs';
@@ -404,4 +406,79 @@ test('q: the sampler constant equals SAME_PROCESS_MS in run-lock.mjs, read from 
   const m = src.match(/const SAME_PROCESS_MS = ([0-9_]+);/);
   assert.ok(m, 'run-lock.mjs names SAME_PROCESS_MS');
   assert.equal(S.SAME_PROCESS_MS, Number(m[1].replace(/_/g, '')));
+});
+
+test("r: an 'unknown' start-time read keeps the run; null and a number that differs by the limit still drop it", () => {
+  const dir = tmp('r');
+  lock(dir, { pid: 9701, pidStart: T0 });
+  lock(dir, { pid: 9702, pidStart: T0 });
+  lock(dir, { pid: 9703, pidStart: T0 });
+  const starts = { 9701: 'unknown', 9702: null, 9703: T0 + S.SAME_PROCESS_MS };
+  const live = S.heavyRuns({ lockDir: dir, pidAlive: () => true, pidStart: (pid) => starts[pid] });
+  assert.deepEqual(live.map((r) => r.pid), [9701], 'only the failed read keeps its run');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("r: a poll with a failed start-time read writes no end row and no second start row", () => {
+  const dir = tmp('r2');
+  lock(dir, { pid: 9801, pidStart: T0, startedAt: T0 });
+  let start = T0;
+  const { d, rows, clock } = deps(dir, { pidStart: () => start });
+  const st = S.createState();
+  S.poll(st, d); // one start row
+  start = 'unknown'; clock.now = T0 + 5_000; S.poll(st, d);
+  start = T0; clock.now = T0 + 10_000; S.poll(st, d);
+  assert.equal(rows.filter((r) => r.event === 'start').length, 1, 'no second start row');
+  assert.equal(rows.filter((r) => r.event === 'end').length, 0, 'no false end row');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("r: the sampler's unknown marker is the same word as UNKNOWN in run-lock.mjs, read from its source", () => {
+  const src = readFileSync(fileURLToPath(new URL('./run-lock.mjs', import.meta.url)), 'utf8');
+  const m = src.match(/const UNKNOWN = '([^']+)';/);
+  assert.ok(m, 'run-lock.mjs names UNKNOWN');
+  assert.equal(S.PID_START_UNKNOWN, m[1]);
+});
+
+test('s: a verified (pid, pidStart) pair is read once, then again after 60 s, not on every poll', () => {
+  const dir = tmp('s');
+  lock(dir, { pid: 9901, pidStart: T0, startedAt: T0 });
+  let reads = 0;
+  const { d, rows, clock } = deps(dir, { pidStart: () => { reads += 1; return T0; } });
+  const st = S.createState();
+  S.poll(st, d);
+  assert.equal(reads, 1, 'the first poll reads');
+  clock.now = T0 + 5_000; S.poll(st, d);
+  clock.now = T0 + 10_000; S.poll(st, d);
+  clock.now = T0 + 55_000; S.poll(st, d);
+  assert.equal(reads, 1, 'no read inside 60 s');
+  clock.now = T0 + 60_000; S.poll(st, d);
+  assert.equal(reads, 2, 'one read at 60 s');
+  assert.equal(rows.filter((r) => r.event === 'start').length, 1);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("s: a lock file with a new pidStart is read at once, and an 'unknown' read is tried again at the next poll", () => {
+  const dir = tmp('s2');
+  lock(dir, { pid: 9911, pidStart: T0, startedAt: T0 });
+  const starts = { v: T0 };
+  let reads = 0;
+  const { d, clock } = deps(dir, { pidStart: () => { reads += 1; return starts.v; } });
+  const st = S.createState();
+  S.poll(st, d);
+  assert.equal(reads, 1);
+  // a new run with the same pid: a new lock file and a new pidStart
+  rmSync(join(dir, readdirSync(dir)[0]));
+  lock(dir, { pid: 9911, pidStart: T0 + 100_000, startedAt: T0 + 100_000 });
+  starts.v = T0 + 100_000;
+  clock.now = T0 + 5_000; S.poll(st, d);
+  assert.equal(reads, 2, 'a new pidStart is a new key: read at once');
+  starts.v = 'unknown';
+  rmSync(join(dir, readdirSync(dir)[0]));
+  lock(dir, { pid: 9912, pidStart: T0, startedAt: T0 });
+  clock.now = T0 + 10_000; S.poll(st, d);
+  const afterFirstUnknown = reads;
+  clock.now = T0 + 15_000; S.poll(st, d);
+  assert.equal(reads, afterFirstUnknown + 1, "an 'unknown' answer is not remembered");
+  rmSync(dir, { recursive: true, force: true });
 });
