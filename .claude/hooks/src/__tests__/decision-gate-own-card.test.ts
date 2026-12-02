@@ -60,30 +60,30 @@ const lane = (id: string, owner = SID) => ({ id, owner_session_id: owner, state:
 describe('R readHeldLanes', () => {
   it('R1: the ids this session holds, from `mine --json --as <session>`', () => {
     const shim = stub('r1', `console.log(JSON.stringify(process.argv.slice(2).join(' ') === 'mine --json --as ${SID} --project continuous-claude' ? ${JSON.stringify([lane('my-card'), lane('second-card')])} : []))`);
-    expect(readHeldLanes(SID, {}, { shim })).toEqual(['my-card', 'second-card']);
+    expect(readHeldLanes(SID, process.env, { shim })).toEqual(['my-card', 'second-card']);
   });
   it('R2: a lane that another session owns is left out', () => {
     const shim = stub('r2', `console.log(JSON.stringify(${JSON.stringify([lane('my-card'), lane('theirs', 'someone-else')])}))`);
-    expect(readHeldLanes(SID, {}, { shim })).toEqual(['my-card']);
+    expect(readHeldLanes(SID, process.env, { shim })).toEqual(['my-card']);
   });
   it('R3: bad JSON, a non-array, an exit 1 and an empty answer are null', () => {
-    expect(readHeldLanes(SID, {}, { shim: stub('r3a', 'console.log("not json {")') })).toBeNull();
-    expect(readHeldLanes(SID, {}, { shim: stub('r3b', 'console.log(JSON.stringify({ id: "my-card" }))') })).toBeNull();
-    expect(readHeldLanes(SID, {}, { shim: stub('r3c', 'process.exit(1)') })).toBeNull();
-    expect(readHeldLanes(SID, {}, { shim: stub('r3d', '') })).toBeNull();
-    expect(readHeldLanes(SID, {}, { shim: join(root, 'missing-shim.mjs') })).toBeNull();
+    expect(readHeldLanes(SID, process.env, { shim: stub('r3a', 'console.log("not json {")') })).toBeNull();
+    expect(readHeldLanes(SID, process.env, { shim: stub('r3b', 'console.log(JSON.stringify({ id: "my-card" }))') })).toBeNull();
+    expect(readHeldLanes(SID, process.env, { shim: stub('r3c', 'process.exit(1)') })).toBeNull();
+    expect(readHeldLanes(SID, process.env, { shim: stub('r3d', '') })).toBeNull();
+    expect(readHeldLanes(SID, process.env, { shim: join(root, 'missing-shim.mjs') })).toBeNull();
   });
   it('R4: a shim that outlives the timeout is null, and the call returns near the timeout', () => {
     const shim = stub('r4', 'setTimeout(() => console.log("[]"), 6000)');
     const t0 = Date.now();
-    expect(readHeldLanes(SID, {}, { shim, timeoutMs: 400 })).toBeNull();
+    expect(readHeldLanes(SID, process.env, { shim, timeoutMs: 400 })).toBeNull();
     expect(Date.now() - t0).toBeLessThan(3000);
   });
   it('R5: an empty list is an empty list, not null (the session holds no lane)', () => {
-    expect(readHeldLanes(SID, {}, { shim: stub('r5', 'console.log("[]")') })).toEqual([]);
+    expect(readHeldLanes(SID, process.env, { shim: stub('r5', 'console.log("[]")') })).toEqual([]);
   });
   it('R6: no session id is null and runs nothing', () => {
-    expect(readHeldLanes('', {}, { shim: stub('r6', 'console.log(JSON.stringify([{id:"x"}]))') })).toBeNull();
+    expect(readHeldLanes('', process.env, { shim: stub('r6', 'console.log(JSON.stringify([{id:"x"}]))') })).toBeNull();
   });
 });
 
