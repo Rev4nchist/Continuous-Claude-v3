@@ -2816,6 +2816,42 @@ test('p4-wire: the record and the trace both carry the arm id, and a default run
   assert.equal(Object.hasOwn(JSON.parse(readFileSync(besideRecord(plain, '.trace.json'), 'utf8')), 'armId'), false);
 });
 
+const streamsBeside = (r) => readdirSync(path.dirname(r.recordPath)).filter((n) => n.endsWith('.stream.jsonl.gz'));
+
+test('p4-wire: a v2 run with 2 Majors keeps the stream of each verify call beside the trace and the 2 verify run ids in the record, each joined to its verify row (breaks if a verify run is not kept, or the audit cannot join a stream to the ledger)', async () => {
+  const w = verifyWorld([finding({ pReal: 0.9, title: 'First' }), finding({ startLine: 4, endLine: 4, title: 'Second', pReal: 0.9 })]);
+  const r = await run(w, V2);
+  assert.equal(r.exit, EXIT.OK);
+  const rec = readRecord(r);
+  const reserved = w.reserveCalls.length;
+  assert.equal(reserved, 3, 'one review run and two verify runs');
+  assert.equal(rec.runIds.length, 3);
+  assert.equal(new Set(rec.runIds).size, 3);
+  assert.equal(rec.runIds[0], rec.runId, 'the review run first');
+  const rows = rec.verify;
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.ok(rec.runIds.includes(row.runId), `verify row ${row.findingId} names a run id of the record`);
+    assert.ok(existsSync(path.join(path.dirname(r.recordPath), `${row.runId}.stream.jsonl.gz`)), `the stream of ${row.runId} is kept`);
+  }
+  assert.equal(streamsBeside(r).length, 3, 'one stream for the review and one for each verify call');
+  const ledgerIds = lines(w.cursorLedger).filter((l) => l.phase === 'start').map((l) => l.id);
+  assert.ok(rec.runIds.every((id) => ledgerIds.includes(id)), 'every run id of the record is a ledger start line');
+});
+
+test('p4-wire: a v1 run keeps one stream and one run id; a verify call that fails keeps its run id and writes no stream because it has none (breaks if v1 gains verify files, or a failed call loses its id)', async () => {
+  const v1 = verifyWorld([finding({ pReal: 0.9 })]);
+  const r1 = await run(v1);
+  assert.equal(streamsBeside(r1).length, 1);
+  assert.equal(readRecord(r1).runIds.length, 1);
+  const bad = world({ runs: [(spec) => (isVerifyCall(spec) ? failRun(1) : agentRun([finding({ pReal: 0.9 })]))] });
+  const r2 = await run(bad, V2);
+  const rec = readRecord(r2);
+  assert.equal(rec.runIds.length, 2);
+  assert.equal(rec.verify[0].runId, rec.runIds[1]);
+  assert.equal(streamsBeside(r2).length, 1, 'the failed call has no stream to keep');
+});
+
 test('p4-wire: a stub engine run on 2 PRs for the two DP1.6 cells (v1 and v2 on Grok 4.7) writes an arm-tagged record and trace for each cell (breaks if an arm is missing from a cell)', async () => {
   const out = [];
   for (const pr of [7, 8]) {
