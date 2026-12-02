@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import { collectorScript } from '../src/lib/collector-script';
 import { createFactsCache } from '../src/lib/facts-cache';
 
 /**
@@ -17,6 +18,7 @@ import { createFactsCache } from '../src/lib/facts-cache';
  *   5 an entry older than the stale limit is served as if it were current
  *   6 a failed or empty run is cached, or a failed run blocks the next try
  *   7 a hung run (never ends) keeps the read waiting, or is never retried
+ *   8 a normal run honours AGENTIC_OS_COLLECT_SCRIPT, so an env value can make the server run any script (the seam is for the e2e harness only)
  */
 
 const FACTS_A = { name: 'A' };
@@ -124,4 +126,20 @@ test('7 a hung run does not hold a read, and a later run can start after its tim
   await sleep(200); // past the run limit: the hung run is dropped
   expect(await cache.read()).toEqual(FACTS_A);
   expect(state.starts).toBe(2);
+});
+
+test('8 AGENTIC_OS_COLLECT_SCRIPT is honoured only in the test harness', () => {
+  const real = 'C:/repo/scripts/pages/collect-facts.mjs';
+  const fake = 'C:/repo/apps/agentic-os/e2e/fixtures/fake-collector.mjs';
+  // a normal run (no flag, development or production): the override is ignored
+  expect(collectorScript({ AGENTIC_OS_COLLECT_SCRIPT: fake }, real)).toEqual({ path: real, overridden: false });
+  expect(collectorScript({ AGENTIC_OS_COLLECT_SCRIPT: fake, NODE_ENV: 'development' }, real).path).toBe(real);
+  expect(collectorScript({ AGENTIC_OS_COLLECT_SCRIPT: fake, NODE_ENV: 'production' }, real).path).toBe(real);
+  expect(collectorScript({ AGENTIC_OS_COLLECT_SCRIPT: fake, AGENTIC_OS_E2E: '0' }, real).path).toBe(real);
+  // the harness: the e2e flag, or NODE_ENV=test
+  expect(collectorScript({ AGENTIC_OS_COLLECT_SCRIPT: fake, AGENTIC_OS_E2E: '1' }, real)).toEqual({ path: fake, overridden: true });
+  expect(collectorScript({ AGENTIC_OS_COLLECT_SCRIPT: fake, NODE_ENV: 'test' }, real)).toEqual({ path: fake, overridden: true });
+  // an empty or missing value never overrides, flag or not
+  expect(collectorScript({ AGENTIC_OS_COLLECT_SCRIPT: '', AGENTIC_OS_E2E: '1' }, real).overridden).toBe(false);
+  expect(collectorScript({ AGENTIC_OS_E2E: '1' }, real)).toEqual({ path: real, overridden: false });
 });
