@@ -1,0 +1,43 @@
+import { expect, test } from '@playwright/test';
+
+import { clearPagesDir, clearStateDir, writePagesFile } from './state-fixture';
+
+/**
+ * Card agentic-os-polish-1: ten faults of the home and the Progress page at desktop and phone width (seat ruling 2026-12-02).
+ *
+ * It runs in both Playwright projects (desktop and the 390 x 844 phone). One row group per fault; each row was RED on the
+ * commit before its fix. The page only reads: a click here is no approval.
+ *
+ * Ways the page can fail (one test each, numbered by the fault):
+ *   1 the home shows two lists of what waits for Dave (Ready for Dave and Waiting for you), each with its own heading
+ */
+
+const DAY = '2026-12-02';
+const FACTS = {
+  day: { date: DAY, why: 'today' },
+  asof: { iso: '2026-12-02T01:51:18.217Z', chicago: '2026-12-01 19:51', tz: 'America/Chicago' },
+  board: { asks: { count: 1, rows: [{ id: 'e2e-polish-card', title: 'A lane ask of the polish fixture', band: 'P1', age_days: 2 }] } },
+  sources: [{ name: 'lane-export', ok: true, read_at: '2026-12-02T01:30:02.241Z' }],
+};
+
+test.beforeEach(() => {
+  clearStateDir();
+  clearPagesDir();
+  writePagesFile('facts', FACTS);
+  writePagesFile('today-notes', { day: DAY, open_taps: [], asks: {} });
+  writePagesFile('criteria', { decisions: [] });
+});
+test.afterEach(() => {
+  clearStateDir();
+  clearPagesDir();
+});
+
+test('1 one waiting list: the session asks sit inside the Waiting for you box, under one heading', async ({ page }) => {
+  await page.goto('/');
+  const home = page.getByTestId('waiting-home');
+  await expect(home).toBeVisible();
+  // The session-ask strip keeps its testid and its text, but it is a part of the one box.
+  await expect(home.getByTestId('ready-for-dave')).toHaveCount(1);
+  // One top heading for the whole list: neither "Ready for Dave" nor "Waiting for you" appears twice as a box title.
+  await expect(page.getByRole('heading', { level: 2, name: /^(Waiting for you|Ready for Dave)/ })).toHaveCount(1);
+});
