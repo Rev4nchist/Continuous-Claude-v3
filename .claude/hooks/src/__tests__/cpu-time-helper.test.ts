@@ -23,16 +23,22 @@ const waitsFarLessThanBusy = (waitMs: number, busyMs: number, _wallMs: number): 
 // The wait is longer than half of BUSY_TARGET_MS, so a helper that reads wall time reads at least WAIT_MS and fails the rule.
 const WAIT_MS = 300;
 const BUSY_TARGET_MS = 400;
+const SPIN_GUARD_MS = 20000;
 async function measureWaitVsBusy(usage: Usage): Promise<{ waitCpu: number; busyCpu: number; wall: number; spin: number }> {
   const c0 = cpuMs(usage);
   const w0 = Date.now();
   await new Promise((r) => setTimeout(r, WAIT_MS));
   const wall = Date.now() - w0;
   const waitCpu = cpuMs(usage) - c0;
+  // The busy control runs to a CPU target, not a wall time: load cannot shrink what it reads (pre-pr 12-02: 120 ms of spin read 110 ms).
+  // The guard is under the 30 s test timeout, so a starved spin fails with this message and not with a silent kill.
   const b0 = cpuMs(usage);
-  const end = Date.now() + wall;
+  const guardEnd = Date.now() + SPIN_GUARD_MS;
   let spin = 0;
-  while (Date.now() < end) spin++;
+  while (cpuMs(usage) - b0 < BUSY_TARGET_MS) {
+    if (Date.now() > guardEnd) throw new Error(`busy control reached only ${cpuMs(usage) - b0} of ${BUSY_TARGET_MS} ms of CPU in ${SPIN_GUARD_MS} ms of wall time`);
+    spin++;
+  }
   return { waitCpu, busyCpu: cpuMs(usage) - b0, wall, spin };
 }
 
