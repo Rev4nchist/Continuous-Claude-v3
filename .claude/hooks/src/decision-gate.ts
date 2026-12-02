@@ -228,7 +228,7 @@ import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { isAbsolute, join, posix, resolve } from 'path';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
-import { CCV3_REPO, commandRepo, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
+import { CCV3_REPO, commandRepo, fileFedGraphql, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
@@ -2039,6 +2039,10 @@ const firstCovered = (deps: Deps, dirs: string[]): string | null => dirs.find((d
  */
 const RAW_CD = /^(?:cd|chdir|pushd|set-location|sl|push-location)$/i;
 function rawDirs(raw: string, tool: string | undefined, cwd: string, shell: 'bash' | 'pwsh', home: string): string[] {
+  return [...new Set([...knownDirs(rawDirList(raw, tool, cwd, shell), home), ...moveTargets(raw, cwd, shell, home)])];
+}
+/** The folders of rawDirs before knownDirs leaves out an unexpanded one: a caller that fails closed on a folder it cannot place reads this list. */
+function rawDirList(raw: string, tool: string | undefined, cwd: string, shell: 'bash' | 'pwsh'): string[] {
   const out = [cwd];
   for (const call of pushCallsIn(raw, mayRunUnderCmd(tool))) {
     for (const base of dirsAfter(cwd, call.cds, shell, true)) out.push(base, chainDir(base, callDirsOf(call), shell));
@@ -2055,7 +2059,7 @@ function rawDirs(raw: string, tool: string | undefined, cwd: string, shell: 'bas
       out.push(chained);
     }
   }
-  return [...new Set([...knownDirs(out, home), ...moveTargets(raw, cwd, shell, home)])];
+  return out;
 }
 /**
  * Round 3 C3 (F-1, F-2): the quote-paired words (pairedWords) of the text, and of each word in it that holds a blank (a payload such as
@@ -2139,6 +2143,26 @@ function ghFlagFirstDenies(raw: string, tool: string | undefined, deps: Deps, cw
   return [];
 }
 
+/**
+ * Card gh-graphql-file-query-gate: a gh api graphql call whose query comes from a file, stdin or a request body shows no mutation name, so no rule reads what it sends
+ * (it could mark a PR ready or change a PR with no tap). Deny only, on the raw text (fileFedGraphql): no tap can cover text nobody read. A covered app folder gets the
+ * app text (homeFlags), a CCv3 folder or a folder git cannot place the plain text, an uncovered folder nothing (as for every create and merge).
+ */
+const GRAPHQL_FILE_WHY = 'a gh api graphql call reads its query from a file, from stdin or from a request body (--input), so this gate cannot read what it sends: a mutation there could mark a PR ready or change a PR with no tap. Put the query inline in the command: gh api graphql -f query=\'...\'. Prose that only names this form (a commit message, a note) should say "a file-fed query".';
+function graphqlFileDenies(raw: string, tool: string | undefined, deps: Deps, cwd: string, shell: 'bash' | 'pwsh'): Deny[] {
+  if (!fileFedGraphql(raw)) return [];
+  const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
+  const app = firstCovered(deps, dirs);
+  if (app !== null) return [{ ...deny('graphql-file-query', `${GRAPHQL_FILE_WHY}${inAppFolder(app)}`), homeFlags: true }];
+  // CLI run 1 finding 1 (seat ruling): a `cd $X` folder that knownDirs cannot place (rawDirs leaves it out) counts as unplaced, fails closed and gets the plain text. A literal uncovered folder still passes.
+  const lost = rawDirList(raw, tool, cwd, shell).some((d) => isUnexpanded(d) && knownDirs([d], deps.home).length === 0);
+  if (lost || dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny('graphql-file-query', GRAPHQL_FILE_WHY)];
+  for (const d of dirs) {
+    const place = appPlace(deps, d);
+    if (place.corrupt) return [registryCorruptDeny(place.corrupt, d, 'other')];
+  }
+  return [];
+}
 
 /** The segments of a view, split on && ; | and line ends in the RAW text, each with its start offset. A quoted break splits too: detection reads more, never less. */
 function cmdSegments(view: string): { seg: string; from: number }[] {
@@ -4022,6 +4046,7 @@ function judgeCommand(input: HookInput, deps: Deps, notes: Set<string>, denies: 
   for (const d of rawPushDenies(cmd.text, cmd.tool, deps, cwd, shell, Boolean(input.agent_id))) add(d);
   for (const d of hiddenGhDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   for (const d of ghFlagFirstDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
+  for (const d of graphqlFileDenies(cmd.text, cmd.tool, deps, cwd, shell)) add(d);
   return denies;
 }
 /**

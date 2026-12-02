@@ -162,6 +162,45 @@ export function isReadyShape(raw: string): boolean {
   return readyCalls(raw).open > 0;
 }
 
+// ---------- GraphQL query from a file ----------
+
+/**
+ * The word api, then the word graphql, in one part: flags and their values may stand between (gh -R x api graphql, gh api --hostname h graphql).
+ * The program word is NOT read: gh, gh.exe, gh.cmd, a path, a variable (& $ghExe api graphql) or an alias (g api graphql) all match, because a hand reader keeps
+ * losing the program name (CLI run 1 finding 3 and the seat's read, V7.6). The match is on the raw text, with no lexer. FILE_QUERY_FLAG must hold too, which
+ * keeps a false deny on prose rare. A part that starts with a read command and runs nothing inside itself is still excused (fileFedLine).
+ */
+const GH_API_GRAPHQL = /\bapi[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
+/** A query fed from a file or stdin: -F or -f or --field or --raw-field query=@x (the value may touch the flag), or --input in any spelling. */
+const FILE_QUERY_FLAG = /(?:^|[ \t])(?:-[Ff]|--field|--raw-field)(?:=|[ \t]*)query=@|(?:^|[ \t])--input(?:=|[ \t]|$)/i;
+/** A part that runs another command inside itself: its read command is no longer only a read. */
+const RUNS_INSIDE = /\$\(|`|<\(/;
+
+/**
+ * A `gh api graphql` call whose query text is NOT in the command: read from a file or stdin (-F query=@f, query=@-) or sent as a whole request body (--input).
+ * No mutation name can be read from such a call, so graphqlCalls and labelShape see nothing (card gh-graphql-file-query-gate; before it this was a "Residual (accepted)").
+ * Deny-only and fail closed on the raw text, with no lexer: each line of the text, as it stands and as bash and PowerShell join continued lines, with quotes kept and
+ * deleted, is tested as a whole. A line holds the call when a part of it (cut at ; & |) starts with it, or when no part does (a quoted break may have cut it apart).
+ * The one excuse is a part that starts with a read command (rg, grep, cat...) and runs nothing inside itself: it only names the text. A commit message that names the
+ * form is refused too: prose should say "a file-fed query". Never throws.
+ */
+export function fileFedGraphql(raw: string): boolean {
+  try {
+    const text = normalizeGh(raw);
+    const views = [...new Set([text, joinContinuations(text, 'bash'), joinContinuations(text, 'pwsh')])];
+    return views.some((view) => [view, squashQuotes(view)].some((w) => w.split(/\r?\n/).some(fileFedLine)));
+  } catch {
+    return true;
+  }
+}
+
+function fileFedLine(line: string): boolean {
+  if (!GH_API_GRAPHQL.test(line) || !FILE_QUERY_FLAG.test(line)) return false;
+  const holders = line.split(/[;&|]+/).filter((p) => GH_API_GRAPHQL.test(p));
+  if (holders.length === 0) return true;
+  return holders.some((p) => !(READ_COMMAND.test(p) && !RUNS_INSIDE.test(p)));
+}
+
 // ---------- labels ----------
 
 /** One shell word: quoted parts and bare parts joined, as the shell joins them (`rev''iew:deep`, `"review":deep`). */
@@ -195,7 +234,7 @@ const reviewTokens = (text: string): string[] => (text.match(REVIEW_TOKEN) ?? []
  * and the text with every quote deleted is read too, so spliced words and spliced flags count.
  * Blind: a labels endpoint with --input, a labels field fed from a file, GraphQL addLabelsToLabelable, labelIds, updatePullRequest
  * or updateIssue, or a flag value with $, a backtick or a brace.
- * Residual (accepted): GraphQL with the query text in a file (-F query=@file) shows no label text.
+ * GraphQL with the query text in a file or stdin (-F query=@file, --input) shows no label text here; decision-gate denies that whole form (fileFedGraphql), card gh-graphql-file-query-gate.
  */
 export function labelShape(raw: string, create: boolean): LabelShape | null {
   if (!/\bgh\b/i.test(raw)) return null;
