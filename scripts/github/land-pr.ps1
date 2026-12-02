@@ -138,6 +138,29 @@ function Show-NoneOutput($out) {
   }
 }
 function Fail($msg) { Write-Host "STOPPED: $msg" -ForegroundColor Red; if ($done.Count) { Write-Host "Done before stopping: $($done -join '; ')" }; exit 1 }
+# Repo guards (lane app-pr-ready-land, PR 2). -Repo picks the GitHub repo, -RepoPath the clone every git step runs in: they must name one repo.
+# The CCv3 defaults stay as they were. Another repo needs an explicit -RepoPath, and the raw `remote.<Remote>.url` of that clone must name -Repo
+# (owner and name, any case; https, ssh:// and git@ forms). A url that names another repo refuses on both sides. A url that cannot be read as
+# owner/name refuses for another repo and passes for CCv3 (the CCv3 test fixtures use local folders). Nothing is merged on a refusal.
+$ccv3RepoName = 'Rev4nchist/Continuous-Claude-v3'
+$isCcv3Repo = ($Repo -eq $ccv3RepoName)
+function Get-RemoteRepoName([string]$Url) {
+  if ($Url -match '^(?:https?://(?:[^@/\s]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)([^/\s]+)/([^/\s]+?)(?:\.git)?/?$') { return "$($Matches[1])/$($Matches[2])".ToLowerInvariant() }
+  return $null
+}
+if (-not $isCcv3Repo -and -not $PSBoundParameters.ContainsKey('RepoPath')) {
+  Fail "-Repo $Repo is not the CCv3 repo, so it needs an explicit -RepoPath (the clone of $Repo). The default path is the CCv3 clone. Nothing was merged."
+}
+$remoteUrl = "$(git -C $RepoPath config --get "remote.$Remote.url" 2>$null)".Trim()
+$remoteRepoName = Get-RemoteRepoName $remoteUrl
+if ($remoteRepoName -and $remoteRepoName -ne $Repo.ToLowerInvariant()) {
+  Fail "-RepoPath '$RepoPath' does not name ${Repo}: its remote '$Remote' is $remoteUrl. Pass the clone of $Repo. Nothing was merged."
+}
+if (-not $remoteRepoName -and -not $isCcv3Repo) {
+  Fail "-RepoPath '$RepoPath': the remote '$Remote' url ('$remoteUrl') cannot be read as owner/name, so it cannot be tied to $Repo. Nothing was merged."
+}
+# The ~/.claude sync belongs to the CCv3 harness. An app repo never runs it.
+$syncWanted = (-not $NoSync) -and $isCcv3Repo
 
 # `git worktree remove` follows a junction or symlink inside the worktree and deletes the TARGET's
 # contents. On 2026-11-01 a gitignored node_modules junction (the worktree looked clean) to the
@@ -205,7 +228,7 @@ foreach ($pair in @(@($env:LOCALAPPDATA, 'Programs\Git\bin\bash.exe'), @($env:Pr
   if ($pair[0]) { $bashCandidates += Join-Path $pair[0] $pair[1] }
 }
 $gitBash = $bashCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-if (-not $gitBash -and -not $NoSync) { Fail 'Git Bash not found (set CLAUDE_CODE_GIT_BASH_PATH). Nothing was merged.' }
+if (-not $gitBash -and $syncWanted) { Fail 'Git Bash not found (set CLAUDE_CODE_GIT_BASH_PATH). Nothing was merged.' }
 
 # ---- One-lander lock -------------------------------------------------------------------------------------------
 # Taken by Hold-LandLock just before the merge call (or before step 3 when the PR is already merged), released by
@@ -693,7 +716,8 @@ function Get-SyncStatus {
   try { $mainSha = "$(git -C $RepoPath rev-parse main 2>$null)".Trim() } catch { }
   [pscustomobject]@{ Ok = [bool](-not $err -and $cursor -and $cursor -eq $mainSha); Cursor = $cursor; Main = $mainSha; Error = $err }
 }
-if (-not $NoSync) {
+if (-not $NoSync -and -not $syncWanted) { Write-Host "  sync skipped: not the CCv3 repo ($Repo)" }
+if ($syncWanted) {
     # Always sync from a throwaway detached worktree of main, never from the primary checkout.
     # Other sessions share the primary checkout: on 2026-10-24 one switched it to a feature branch
     # mid-sync, and 8 of 10 synced hooks came from that branch while the cursor said main.
@@ -754,7 +778,7 @@ if (-not $NoSync) {
 }
 # Hard sync line: the proof is the cursor, not the exit code. Judged here, inside the held section; printed after LANDED.
 $syncStatus = $null
-if (-not $NoSync) {
+if ($syncWanted) {
   $syncStatus = Get-SyncStatus
   if ($syncStatus.Ok) { $done.Add('synced via temp worktree') }
 }
