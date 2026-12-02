@@ -1644,9 +1644,13 @@ const SEAM_FILES = ['scripts/github/local-review/backends/cursor.mjs', 'scripts/
 // The libs that review-router.mjs and review-skip-sync.mjs import since the answer-key move (card coderabbit-guard-answer-key).
 const MOVED_LIB_FILES = ['scripts/github/lib/answer-paths.mjs', 'scripts/ratchets/lib/review-md.mjs', 'scripts/github/lib/answer-key.mjs'];
 
-test('ENGINE_FILES holds the Cursor backend, grok-slots.mjs, findings-repair.mjs, then the three moved libs: appended, so the indexed entries keep their place (breaks if an entry is inserted in the middle or the order changes)', () => {
+// The two files re-p4-wire adds: the verify stage and the Claude backend (the verify stage calls the one, the other is a reserved backend name).
+const WIRE_FILES = ['scripts/github/local-review/verify.mjs', 'scripts/github/local-review/backends/claude.mjs'];
+
+test('ENGINE_FILES holds the Cursor backend, grok-slots.mjs, findings-repair.mjs, the three moved libs, then verify.mjs and backends/claude.mjs: appended, so the indexed entries keep their place (breaks if an entry is inserted in the middle or the order changes)', () => {
   assert.deepEqual(ENGINE_FILES.slice(13, 16), SEAM_FILES);
-  assert.deepEqual(ENGINE_FILES.slice(16), MOVED_LIB_FILES);
+  assert.deepEqual(ENGINE_FILES.slice(16, 19), MOVED_LIB_FILES);
+  assert.deepEqual(ENGINE_FILES.slice(19), WIRE_FILES);
   // The whole list as it was on main ff608f90, in order, before the appended entries.
   assert.deepEqual(ENGINE_FILES.slice(0, 13), [
     'scripts/github/local-review.mjs', 'scripts/github/cursor-review.mjs', 'scripts/github/review-filter.mjs', 'scripts/github/review-router.mjs',
@@ -1656,7 +1660,7 @@ test('ENGINE_FILES holds the Cursor backend, grok-slots.mjs, findings-repair.mjs
   ]);
 });
 
-for (const rel of [...SEAM_FILES, ...MOVED_LIB_FILES]) {
+for (const rel of [...SEAM_FILES, ...MOVED_LIB_FILES, ...WIRE_FILES]) {
   test(`trust: a copy whose ${rel} differs from fork/main is trusted:false (breaks if the file is dropped from ENGINE_FILES)`, () => {
     assert.ok(ENGINE_FILES.includes(rel), `${rel} is not in ENGINE_FILES`);
     const forkMain = trustGit(engineCopy());
@@ -1759,10 +1763,10 @@ test('import closure: every static relative import and every literal dynamic imp
   assert.deepEqual(edges.filter(([, to]) => !engine.has(to)).map(([from, to]) => `${from} -> ${to}`), []);
 });
 
-test('RUN_STAGES is exported as the list run, settle, record, the names re-p4-wire inserts verify between; the golden test, not this one, proves the run order (breaks if the export or a stage name changes)', async () => {
+test('RUN_STAGES is exported as the list run, settle, verify, record (re-p4-wire put verify between settle and record); the golden test, not this one, proves the v1 run order (breaks if the export or a stage name changes)', async () => {
   const { RUN_STAGES } = await import('./local-review.mjs');
   assert.ok(Array.isArray(RUN_STAGES), 'RUN_STAGES is not exported');
-  assert.deepEqual(RUN_STAGES.map((x) => x.name), ['run', 'settle', 'record']);
+  assert.deepEqual(RUN_STAGES.map((x) => x.name), ['run', 'settle', 'verify', 'record']);
   assert.ok(RUN_STAGES.every((x) => typeof x.run === 'function'));
 });
 
@@ -2237,7 +2241,7 @@ test('--range: two arms on one range land in two folders with two cap refs; neit
   const b = await run(w, { pr: undefined, range: RANGE, arm: 'arm-b', promptVersion: 'v2' });
   assert.equal(a.exit, EXIT.OK);
   assert.equal(b.exit, EXIT.OK, JSON.stringify(b));
-  assert.equal(w.agentCalls.length, 2);
+  assert.equal(w.agentCalls.length, 3, 'arm-b is v2, so its one Major gets one verify call (re-p4-wire)');
   const [ra, rb] = [readRecord(a), readRecord(b)];
   assert.equal(ra.armId, 'arm-a');
   assert.equal(rb.armId, 'arm-b');
@@ -2689,4 +2693,186 @@ test('R4-5 CONTEXT.md input holds no excluded name: a rename OUT of an excluded 
     assert.deepEqual(w.readAtCalls.filter((c) => c.rel.includes('review-eval/gold')), [], `${mode}: an excluded name was read at the merge base`);
     assert.ok(!w.agentCalls[0].context.includes('review-eval/gold'), `${mode}: CONTEXT.md names the excluded path`);
   }
+});
+
+// ---------- re-p4-wire: the verify stage, majorThreshold, the arm tag ----------
+
+const { majorThreshold, MAJOR_P_REAL_MIN } = await import('./local-review/prompt.mjs');
+const VERIFY_MARK = 'You check one finding of a code review';
+const isVerifyCall = (spec) => spec.args.join('\n').includes(VERIFY_MARK);
+/** A verify answer: notes, then the verdict object in the last fenced json block (the verify-v2 shape). */
+const verdictRun = (verdict, extra = {}) => {
+  const obj = { verdict, refutedAt: verdict === 'REFUTED' ? 'src/app.mjs:3' : '', policy: false, reason: 'test', ...extra };
+  return agentRun([], {}, { text: `Notes.\n${FENCE}json\n${JSON.stringify(obj)}\n${FENCE}` });
+};
+/** The scripted agent: the review answer (findings) for the review call, one verdict for each verify call. */
+const verifyWorld = (findings, verdicts = [], over = {}) => {
+  let n = 0;
+  // One category for each finding: the S5 filter folds two findings of one category near one line into one (rule 5).
+  const apart = findings.map((f, i) => ({ ...f, category: `cat-${i}` }));
+  return world({ runs: [(spec) => (isVerifyCall(spec) ? verdictRun(verdicts[n++] ?? 'CONFIRMED') : agentRun(apart))], ...over });
+};
+const V2 = { promptVersion: 'v2', arm: 'v2-grok' };
+const verifyCalls = (w) => w.agentCalls.filter((c) => isVerifyCall(c.spec));
+
+test('p4-wire: v2 with the verify stage switched off is refused with exit 2 before any pin, git or ledger call (breaks if v2 can run without verify)', async () => {
+  const w = verifyWorld([finding()]);
+  const r = await run(w, { ...V2, verify: false });
+  assert.equal(r.exit, EXIT.REFUSED);
+  assert.match(r.reason, /v2.*verify/i);
+  assert.equal(w.agentCalls.length, 0);
+  assert.equal(w.reserveCalls.length, 0);
+});
+
+test('p4-wire: v2 with a stage list that has no verify stage is refused too (breaks if the guard looks only at an option and not at the stages that run)', async () => {
+  const w = verifyWorld([finding()]);
+  const stages = LR.RUN_STAGES.filter((x) => x.name !== 'verify');
+  const r = await run(w, V2, { stages });
+  assert.equal(r.exit, EXIT.REFUSED);
+  assert.match(r.reason, /v2.*verify/i);
+  assert.equal(w.agentCalls.length, 0);
+  const v1 = await run(verifyWorld([finding()]), {}, { stages });
+  assert.equal(v1.exit, EXIT.OK, 'v1 never needs the verify stage');
+});
+
+test('p4-wire: v1 runs no verify call and records the empty verify fields (breaks if the stage runs for v1: the v1 golden hashes above change with it)', async () => {
+  const w = verifyWorld([finding()]);
+  const r = await run(w);
+  assert.equal(r.exit, EXIT.OK);
+  assert.equal(w.agentCalls.length, 1);
+  const rec = readRecord(r);
+  assert.deepEqual(rec.verify, []);
+  assert.equal(rec.uncertainMajors, 0);
+});
+
+test('p4-wire: on v2 each Major candidate adds one backend call and one ledger reserve; a minor adds none (breaks if the stage verifies a minor, skips a Major or reuses the review reserve)', async () => {
+  const w = verifyWorld([finding({ pReal: 0.9 }), finding({ startLine: 4, endLine: 4, title: 'Second', severity: 'major', pReal: 0.9 }), finding({ startLine: 5, endLine: 5, title: 'Small', severity: 'minor' })]);
+  const r = await run(w, V2);
+  assert.equal(r.exit, EXIT.OK);
+  assert.equal(verifyCalls(w).length, 2);
+  assert.equal(w.agentCalls.length, 3);
+  assert.equal(w.reserveCalls.length, 3);
+  assert.equal(w.finishCalls.filter((c) => c[2].exit === EXIT.OK).length >= 3, true, 'each verify call has its ledger end line');
+  assert.ok(verifyCalls(w).every((c) => !c.spec.args.join('\n').includes('Small')), 'a minor finding is not in any verify prompt');
+});
+
+test('p4-wire: majorThreshold is the function of prompt.mjs: a Major with pReal under MAJOR_P_REAL_MIN is cut to minor before verify, a missing or invalid pReal stays Major (breaks if the compare is copied, or a missing pReal demotes)', async () => {
+  const low = +(MAJOR_P_REAL_MIN - 0.1).toFixed(2);
+  assert.equal(majorThreshold(low), false);
+  assert.equal(majorThreshold(undefined), true);
+  const w = verifyWorld([finding({ pReal: low, title: 'Low' }), finding({ startLine: 4, endLine: 4, title: 'None' }), finding({ startLine: 5, endLine: 5, title: 'High', pReal: 0.9 })]);
+  const r = await run(w, V2);
+  assert.equal(r.exit, EXIT.OK);
+  const rec = readRecord(r);
+  const bySev = Object.fromEntries(rec.findings.map((f) => [f.title, f.severity]));
+  assert.deepEqual(bySev, { Low: 'minor', None: 'major', High: 'major' });
+  assert.equal(verifyCalls(w).length, 2, 'the demoted finding is not verified');
+});
+
+test('p4-wire: a REFUTED verdict drops the finding with the reason refuted and an UNCERTAIN verdict keeps it and counts uncertainMajors (breaks if a verdict is ignored or an UNCERTAIN is dropped)', async () => {
+  const w = verifyWorld([finding({ pReal: 0.9, title: 'Gone' }), finding({ startLine: 4, endLine: 4, title: 'Unsure', pReal: 0.9 }), finding({ startLine: 5, endLine: 5, title: 'Kept', pReal: 0.9 })], ['REFUTED', 'UNCERTAIN', 'CONFIRMED']);
+  const r = await run(w, V2);
+  assert.equal(r.exit, EXIT.OK);
+  const rec = readRecord(r);
+  assert.deepEqual(rec.findings.map((f) => f.title).sort(), ['Kept', 'Unsure'], JSON.stringify({ problems: rec.problems, verify: rec.verify }));
+  assert.ok(rec.dropped.some((d) => d.reason === 'refuted' && d.finding?.title === 'Gone'));
+  assert.deepEqual(rec.verify.map((v) => v.verdict), ['REFUTED', 'UNCERTAIN', 'CONFIRMED']);
+  assert.equal(rec.uncertainMajors, 1);
+  assert.equal(rec.funnel.kept ?? rec.findings.length, rec.findings.length);
+});
+
+test('p4-wire: a verify call that fails keeps the finding, adds a problem and never drops it; a full cap stops the verify calls, not the review (breaks if a failed call or a cap drops a finding)', async () => {
+  const bad = world({ runs: [(spec) => (isVerifyCall(spec) ? failRun(1) : agentRun([finding({ pReal: 0.9 })]))] });
+  const r = await run(bad, V2);
+  assert.equal(r.exit, EXIT.OK);
+  const rec = readRecord(r);
+  assert.equal(rec.findings.length, 1);
+  assert.ok(rec.problems.some((p) => /verify/.test(p)));
+  assert.equal(rec.verify[0].unverified, true);
+  const w = verifyWorld([finding({ pReal: 0.9 })]);
+  const capped = await run(w, { ...V2 }, { reserveRun: (...a) => (w.reserveCalls.push(a), w.reserveCalls.length === 1 ? reserveRun(...a) : { ok: false, reason: 'cap' }) });
+  assert.equal(capped.exit, EXIT.OK);
+  assert.equal(readRecord(capped).findings.length, 1);
+});
+
+test('p4-wire: a v2 run is a fresh eval run that reads no prior record, so no finding of the verify stage merges a prior one (breaks if v2 becomes reachable without --prompt-version: the verify stage would then need a prior guard)', async () => {
+  const w = world();
+  oldRecord(w, { findings: [{ id: 'old', file: 'src/app.mjs', startLine: 8, endLine: 8, severity: 'major', category: 'correctness', title: 'Old', body: 'b', status: 'open', confidence: 4, firstSeenSha: FROM }] });
+  w.runs = [(spec) => (isVerifyCall(spec) ? verdictRun('CONFIRMED') : agentRun([finding({ pReal: 0.9 })]))];
+  const r = await run(w, V2);
+  assert.equal(r.exit, EXIT.OK);
+  const rec = readRecord(r);
+  assert.equal(rec.mode, 'full');
+  assert.deepEqual(rec.findings.map((f) => f.id), [findingId(finding())]);
+});
+
+test('p4-wire: the record and the trace both carry the arm id, and a default run has no armId key in the trace (breaks if the arm is lost, or the v1 trace bytes change)', async () => {
+  const w = verifyWorld([finding({ pReal: 0.9 })]);
+  const r = await run(w, V2);
+  assert.equal(readRecord(r).armId, 'v2-grok');
+  const trace = JSON.parse(readFileSync(besideRecord(r, '.trace.json'), 'utf8'));
+  assert.equal(trace.armId, 'v2-grok');
+  const plain = await run(world({ runs: [streamRun([finding()])] }));
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(besideRecord(plain, '.trace.json'), 'utf8')), 'armId'), false);
+});
+
+const streamsBeside = (r) => readdirSync(path.dirname(r.recordPath)).filter((n) => n.endsWith('.stream.jsonl.gz'));
+
+test('p4-wire: a v2 run with 2 Majors keeps the stream of each verify call beside the trace and the 2 verify run ids in the record, each joined to its verify row (breaks if a verify run is not kept, or the audit cannot join a stream to the ledger)', async () => {
+  const w = verifyWorld([finding({ pReal: 0.9, title: 'First' }), finding({ startLine: 4, endLine: 4, title: 'Second', pReal: 0.9 })]);
+  const r = await run(w, V2);
+  assert.equal(r.exit, EXIT.OK);
+  const rec = readRecord(r);
+  const reserved = w.reserveCalls.length;
+  assert.equal(reserved, 3, 'one review run and two verify runs');
+  assert.equal(rec.runIds.length, 3);
+  assert.equal(new Set(rec.runIds).size, 3);
+  assert.equal(rec.runIds[0], rec.runId, 'the review run first');
+  const rows = rec.verify;
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.ok(rec.runIds.includes(row.runId), `verify row ${row.findingId} names a run id of the record`);
+    assert.ok(existsSync(path.join(path.dirname(r.recordPath), `${row.runId}.stream.jsonl.gz`)), `the stream of ${row.runId} is kept`);
+  }
+  assert.equal(streamsBeside(r).length, 3, 'one stream for the review and one for each verify call');
+  const ledgerIds = lines(w.cursorLedger).filter((l) => l.phase === 'start').map((l) => l.id);
+  assert.ok(rec.runIds.every((id) => ledgerIds.includes(id)), 'every run id of the record is a ledger start line');
+});
+
+test('p4-wire: a v1 run keeps one stream and one run id; a verify call that fails keeps its run id and writes no stream because it has none (breaks if v1 gains verify files, or a failed call loses its id)', async () => {
+  const v1 = verifyWorld([finding({ pReal: 0.9 })]);
+  const r1 = await run(v1);
+  assert.equal(streamsBeside(r1).length, 1);
+  assert.equal(readRecord(r1).runIds.length, 1);
+  const bad = world({ runs: [(spec) => (isVerifyCall(spec) ? failRun(1) : agentRun([finding({ pReal: 0.9 })]))] });
+  const r2 = await run(bad, V2);
+  const rec = readRecord(r2);
+  assert.equal(rec.runIds.length, 2);
+  assert.equal(rec.verify[0].runId, rec.runIds[1]);
+  assert.equal(streamsBeside(r2).length, 1, 'the failed call has no stream to keep');
+});
+
+test('p4-wire: a stub engine run on 2 PRs for the two DP1.6 cells (v1 and v2 on Grok 4.7) writes an arm-tagged record and trace for each cell (breaks if an arm is missing from a cell)', async () => {
+  const out = [];
+  for (const pr of [7, 8]) {
+    for (const cell of [{ arm: 'v1-grok', promptVersion: 'v1' }, { arm: 'v2-grok', promptVersion: 'v2' }]) {
+      const w = verifyWorld([finding({ pReal: 0.9 })]);
+      const r = await reviewHead({ pr, engineHere: true, root: w.T, ...cell }, deps(w));
+      assert.equal(r.exit, EXIT.OK);
+      const rec = readRecord(r);
+      const trace = JSON.parse(readFileSync(besideRecord(r, '.trace.json'), 'utf8'));
+      out.push({ pr, arm: rec.armId, traceArm: trace.armId ?? null, promptVersion: rec.promptVersion, verified: rec.verify.length });
+    }
+  }
+  assert.deepEqual(out.map((x) => [x.arm, x.traceArm, x.promptVersion, x.verified]), [
+    ['v1-grok', 'v1-grok', 'v1', 0], ['v2-grok', 'v2-grok', 'v2', 1], ['v1-grok', 'v1-grok', 'v1', 0], ['v2-grok', 'v2-grok', 'v2', 1],
+  ]);
+});
+
+test('p4-wire: --backend claude is still refused with its own text, and BACKENDS.claude.run stays null (breaks if the claude backend is wired by accident: a later fill is then a visible change of this row)', async () => {
+  assert.equal(LR.BACKENDS.claude.run, null);
+  assert.match(parseArgs(['--pr', '5', '--backend', 'claude']).error, /not wired yet/);
+  const r = await run(world(), { backend: 'claude' });
+  assert.equal(r.exit, EXIT.REFUSED);
+  assert.match(r.reason, /not wired yet/);
 });

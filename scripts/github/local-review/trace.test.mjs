@@ -67,6 +67,14 @@ test('the same file read twice is one entry with both ranges, and a tool call wi
   assert.deepEqual(t.filesRead[0].ranges, [[1, 10], [3, 4]]);
 });
 
+test('armId: a non-empty string is written to the trace, and every other value leaves no armId key, so a run with no arm keeps its old trace bytes (breaks if armId is always written, or a bad value is kept)', () => {
+  assert.equal(buildTrace({ raw: RAW, treeDir: TREE, ...META, armId: 'v2-grok' }).armId, 'v2-grok');
+  for (const bad of [undefined, null, '', 7, {}]) {
+    assert.equal(Object.hasOwn(buildTrace({ raw: RAW, treeDir: TREE, ...META, armId: bad }), 'armId'), false, JSON.stringify(bad));
+  }
+  assert.equal(Object.hasOwn(buildTrace({ raw: RAW, treeDir: TREE, ...META }), 'armId'), false);
+});
+
 test('relPath strips the tree prefix with either slash, folds case on Windows drive paths, and leaves outside paths absolute (breaks if one prefix form is missed)', () => {
   assert.equal(relPath('C:\\Tree\\src\\a.mjs', ['c:/tree']), 'src/a.mjs');
   assert.equal(relPath('/private/tmp/t/src/a.mjs', ['/tmp/t', '/private/tmp/t']), 'src/a.mjs');
