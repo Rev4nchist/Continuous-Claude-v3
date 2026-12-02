@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import type { MissionControlSnapshot } from '@/server/queries/mission-control';
@@ -169,6 +170,13 @@ export function MissionControl({
         <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center gap-x-1.5 gap-y-1 px-4">
           <h1 className="sr-only">Agentic OS</h1>
           <NavTabs view={view} onSelect={changeView} />
+          <Link
+            href="/progress"
+            data-testid="progress-link"
+            className="whitespace-nowrap border-b-2 border-transparent px-2.5 py-2.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            Progress
+          </Link>
           <LiveIndicator
             status={status}
             error={error}
