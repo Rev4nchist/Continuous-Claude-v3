@@ -176,3 +176,44 @@ test('the live config: the v1 engine freeze still passes through the versioned c
   assert.equal(checkVersionedFreeze(loadConfig(), { promptVersion: 'v1' }).ok, true);
   assert.equal(checkEngineFreeze(loadConfig()).ok, true);
 });
+
+// ---------- re-p4-harness: contextVersion joins the versioned freeze key ----------
+//  C1 readContextVersion returns none with no CONTEXT_VERSION       -> a missing export throws or gives undefined
+//  C2 the freeze entry stores the contextVersion                     -> recordVersionedFreeze does not write the field
+//  C3 a changed contextVersion is not ok; the same, an old entry with no field, and a freeze with none all pass -> the compare is skipped, or a missing field fails
+import * as freezeModule from './freeze.mjs';
+
+test('C1 readContextVersion gives none while no CONTEXT_VERSION exists, and the value once one does', () => {
+  // Breaks when: an absent CONTEXT_VERSION gives undefined or throws (a freeze with no CONTEXT_VERSION must pass).
+  assert.equal(freezeModule.readContextVersion({ module: {} }), 'none');
+  assert.equal(freezeModule.readContextVersion({ module: { CONTEXT_VERSION: 'cv7' } }), 'cv7');
+  assert.equal(freezeModule.readContextVersion(), 'none', 'the real context.mjs has no CONTEXT_VERSION today');
+});
+
+test('C2 recordVersionedFreeze stores the contextVersion in the entry, none when the module has no CONTEXT_VERSION', () => {
+  // Breaks when: the entry has no contextVersion field, so a later context change cannot be seen.
+  const file = path.join(tmp(), 'config.json');
+  writeFileSync(file, '{}');
+  const git = () => ({ status: 0, stdout: 'x\n' });
+  const build = () => ({ full: 'F2', delta: 'D2' });
+  const given = recordVersionedFreeze({ git, cfgPath: file, promptVersion: 'v2', build, contextVersion: 'ctx1' });
+  assert.equal(given.contextVersion, 'ctx1');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).engineFreezes.v2.contextVersion, 'ctx1');
+  const dflt = recordVersionedFreeze({ git, cfgPath: file, promptVersion: 'v2', build });
+  assert.equal(dflt.contextVersion, 'none');
+});
+
+test('C3 checkVersionedFreeze: a changed contextVersion is not ok; the same one, an old entry with no field and a freeze with none pass', () => {
+  // Breaks when: the context compare is skipped, or an entry with no contextVersion (every freeze made before this card) fails.
+  const build = ({ promptVersion }) => ({ full: `F-${promptVersion}`, delta: 'D' });
+  const frozen = { engineFreezes: { v2: { promptSha256: { full: 'F-v2' }, contextVersion: 'ctx1' } } };
+  const same = checkVersionedFreeze(frozen, { promptVersion: 'v2', build, contextVersion: 'ctx1' });
+  assert.deepEqual([same.ok, same.contextVersion], [true, 'ctx1']);
+  const changed = checkVersionedFreeze(frozen, { promptVersion: 'v2', build, contextVersion: 'ctx2' });
+  assert.equal(changed.ok, false);
+  assert.match(changed.reason, /context version changed since the freeze \(frozen ctx1, now ctx2\)/);
+  const old = { engineFreezes: { v2: { promptSha256: { full: 'F-v2' } } } };
+  assert.equal(checkVersionedFreeze(old, { promptVersion: 'v2', build, contextVersion: 'ctx9' }).ok, true);
+  const none = { engineFreezes: { v2: { promptSha256: { full: 'F-v2' }, contextVersion: 'none' } } };
+  assert.equal(checkVersionedFreeze(none, { promptVersion: 'v2', build }).ok, true, 'the real context.mjs has no CONTEXT_VERSION: a freeze with none passes');
+});

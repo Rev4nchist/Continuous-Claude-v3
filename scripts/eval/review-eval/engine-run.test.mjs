@@ -119,3 +119,43 @@ test('runEngine: a record with coverage.complete not true is not ok, even with r
   assert.equal((await runEngine(full.args, full.deps)).status, 'ok');
 });
 
+// ---------- re-p4-harness: an arm, a range target and the no-files skip ----------
+const ARM = { promptVersion: 'v2', model: 'grok-4.7-high', backend: 'cursor', armId: 'v2-grok-4.7-high-cursor' };
+const RANGE = `${'1'.repeat(40)}..${'c'.repeat(40)}`;
+
+test('H1 runEngine passes the arm to reviewHead as its own flags, and passes none without an arm (breaks if the arm is dropped, or a v1 run gets flags it never had)', async () => {
+  const withArm = harness();
+  await runEngine({ ...withArm.args, arm: ARM }, withArm.deps);
+  assert.deepEqual([withArm.seen.opts.promptVersion, withArm.seen.opts.model, withArm.seen.opts.backend, withArm.seen.opts.arm], ['v2', 'grok-4.7-high', 'cursor', 'v2-grok-4.7-high-cursor']);
+  const plain = harness();
+  await runEngine(plain.args, plain.deps);
+  for (const key of ['promptVersion', 'model', 'backend', 'arm']) assert.equal(Object.hasOwn(plain.seen.opts, key), false, key);
+});
+
+test('H2 runEngine on a range target hands the range to reviewHead with no pr and leaves the gh answer alone (breaks if a range run is sent as a PR, or the PR patch is applied to it)', async () => {
+  const { seen, args, deps } = harness();
+  const { pr: _pr, ...noPr } = args;
+  const r = await runEngine({ ...noPr, range: RANGE, arm: ARM }, deps);
+  assert.equal(seen.opts.range, RANGE);
+  assert.equal(seen.opts.pr, undefined);
+  assert.equal(seen.pull.head.sha, 'REAL', 'no PR is patched for a range');
+  assert.equal(r.status, 'ok');
+});
+
+test('H3 runEngine tells a no-files refusal from another refusal: status skipped with the code, never failed (breaks if a range with no reviewable file stops a batch as a failure)', async () => {
+  const noFiles = harness({ res: { exit: 2, recordPath: null, reason: 'no-files: every changed file is an excluded path' } });
+  const a = await runEngine(noFiles.args, noFiles.deps);
+  assert.deepEqual([a.status, a.reasonCode, a.record], ['skipped', 'no-files', null]);
+  assert.match(a.reason, /^no-files/);
+  const other = harness({ res: { exit: 2, recordPath: null, reason: 'range side "x" is not a commit in this repository' } });
+  const b = await runEngine(other.args, other.deps);
+  assert.deepEqual([b.status, b.reasonCode], ['failed', undefined]);
+});
+
+test('H4 toEvalFindings carries the arm id, the prompt version and the count of uncertain Majors of the record (breaks if an arm run loses its tag)', () => {
+  const got = toEvalFindings(record({ armId: 'v2-grok-4.7-high-cursor', promptVersion: 'v2', uncertainMajors: 2 }));
+  assert.deepEqual([got.armId, got.promptVersion, got.uncertainMajors], ['v2-grok-4.7-high-cursor', 'v2', 2]);
+  const old = toEvalFindings(record());
+  assert.deepEqual([old.armId, old.promptVersion, old.uncertainMajors], [null, null, 0]);
+});
+
