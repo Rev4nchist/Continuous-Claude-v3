@@ -169,7 +169,8 @@ function prefixesOf(events, treeDir) {
 
 /**
  * The trace of one run. raw: the stream-json stdout. treeDir: the review tree the agent ran in.
- * meta: { runId, pr, headSha, engineSha, promptSha256, contextSha, model, cursorAgentVersion, durationMs, toolStats?, funnel, findings, diffFiles }.
+ * meta: { runId, pr, headSha, engineSha, promptSha256, contextSha, armId?, model, cursorAgentVersion, durationMs, toolStats?, funnel, findings, diffFiles }.
+ * armId is written only when it is a non-empty string, so a run with no arm keeps the same trace bytes as before.
  * findings are the record findings ({ id, severity, file, startLine, confidence, ... }); only id, sev, path, line and confidence are kept.
  */
 export function buildTrace({ raw, treeDir, ...meta }) {
@@ -181,6 +182,7 @@ export function buildTrace({ raw, treeDir, ...meta }) {
   const init = events.find((e) => e.type === 'system' && e.subtype === 'init');
   return {
     runId: meta.runId, pr: meta.pr, headSha: meta.headSha, engineSha: meta.engineSha ?? null, promptSha256: meta.promptSha256, contextSha: meta.contextSha ?? null,
+    ...(typeof meta.armId === 'string' && meta.armId !== '' ? { armId: meta.armId } : {}),
     model: meta.model, streamModel: init?.model ?? null, cursorAgentVersion: meta.cursorAgentVersion ?? null,
     filesRead: readsOf(calls, prefixes),
     greps: calls.filter((c) => c.name === 'grep').map((c) => ({ pattern: c.args.pattern ?? c.args.query ?? null, glob: c.args.glob ?? null })),
