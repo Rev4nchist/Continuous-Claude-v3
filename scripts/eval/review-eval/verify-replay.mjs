@@ -54,12 +54,13 @@ const VERDICT_KEY = /\{\s*"verdict"\s*:/g;
 /**
  * The answer from its last verdict object to the end. The cursor backend gives all assistant text glued together (narration, then the
  * object), and verify.mjs parseVerdict reads narration before the object as UNCERTAIN (placement). With no object the whole text stays.
+ * A closing fence after the object is cut off: verify-v2 asks for the verdict in a fenced block, and the fence is not part of the object.
  */
 export function lastVerdictObject(text) {
   const s = String(text ?? '');
   let at = -1;
   for (const m of s.matchAll(VERDICT_KEY)) at = m.index;
-  return at < 0 ? s : s.slice(at);
+  return at < 0 ? s : s.slice(at).replace(/\s*```\s*$/, '');
 }
 
 function classify(v) {
@@ -67,6 +68,18 @@ function classify(v) {
   if (v.verdict === 'REFUTED') return 'refuted';
   if (v.verdict === 'CONFIRMED') return 'confirmed';
   return 'uncertain';
+}
+
+/**
+ * A failed call still ran the model, so its raw stream is kept and audited (a read outside the tree must show). It never counts.
+ * Returns { streamPath } for the row, or {} when the call gave no stream or none could be saved.
+ */
+async function keepFailedStream(f, deps, captured) {
+  if (!captured?.stream) return {};
+  const streamPath = await deps.saveStream(f, captured.stream);
+  if (!streamPath) return {};
+  await deps.audit({ streamPath, runId: f.key, pr: f.pr, head: f.sha40, round: f.round });
+  return { streamPath };
 }
 
 /** One finding. Returns its row and, for a counted run, the verify row. */
@@ -88,7 +101,7 @@ async function runInTree(f, deps, tree, text) {
   const candidate = candidateOf(f, text);
   const out = await verifyFindings([candidate], { call, reviewDir: tree.reviewDir });
   const v = out.verify[0];
-  if (!v || v.unverified) return { row: row(f, false, 'unverified') };
+  if (!v || v.unverified) return { row: row(f, false, 'unverified', await keepFailedStream(f, deps, captured)) };
   const streamPath = captured?.stream ? await deps.saveStream(f, captured.stream) : null;
   if (!streamPath) return { row: row(f, false, 'no-stream') };
   const { patch } = await deps.audit({ streamPath, runId: f.key, pr: f.pr, head: f.sha40, round: f.round });
@@ -279,9 +292,13 @@ export function buildRealDeps(opts = {}) {
   async function saveStream(f, stream) {
     if (typeof stream !== 'string' || stream === '') return null;
     mkdirSync(outDir, { recursive: true });
-    const file = path.join(outDir, `${safeName(f.key)}.stream.jsonl.gz`);
-    writeFileSync(file, gzipSync(Buffer.from(stream, 'utf8')));
-    return file;
+    const data = gzipSync(Buffer.from(stream, 'utf8'));
+    // A second run of one finding gets its own file (<key>.2.stream.jsonl.gz, ...): 'wx' never overwrites a saved stream.
+    for (let n = 1; n <= 1000; n += 1) {
+      const file = path.join(outDir, `${safeName(f.key)}${n === 1 ? '' : `.${n}`}.stream.jsonl.gz`);
+      try { writeFileSync(file, data, { flag: 'wx' }); return file; } catch (err) { if (err?.code !== 'EEXIST') throw err; }
+    }
+    throw new Error(`verify-replay: no free file name for the stream of ${safeName(f.key)}`);
   }
 
   // read-audit needs a git function and the head: with no head list it has no glob-parent-name exemption and voids a clean run.
@@ -303,8 +320,10 @@ const readGz = (file) => gunzipSync(readFileSync(file)).toString('utf8');
  * Audits a saved stream again through the replay's own audit step and counts its answer when the audit passes (no new run, no spend).
  * Returns { row, v?, reaudit: true, greenSha, runId, key }. v is set only for a counted row. deps needs textOf, treeFor and audit;
  * deps.readStream (default: gunzip the file) reads the saved stream. The answer is the result text of the stream.
+ * The stream must name the allowed model (default grok-4.7-high, MODEL_ALLOWLIST only). Another model, or none named, is 'model-unverified'.
  */
-export async function reauditSaved({ finding: f, streamPath, runId, cfg, deps, greenSha }) {
+export async function reauditSaved({ finding: f, streamPath, runId, cfg, deps, greenSha, model = 'grok-4.7-high' }) {
+  if (!MODEL_ALLOWLIST.has(model)) throw new TypeError(`verify-replay: model ${JSON.stringify(model)} is not allowed (Grok 4.7 only)`);
   assertDevPr(f?.pr, cfg);
   for (const name of ['textOf', 'treeFor', 'audit']) {
     if (typeof deps?.[name] !== 'function') throw new TypeError(`verify-replay: dep ${name} is required (no live fallback)`);
@@ -315,8 +334,10 @@ export async function reauditSaved({ finding: f, streamPath, runId, cfg, deps, g
   const tree = await deps.treeFor(f);
   try {
     if (!tree || tree.sha40 !== f.sha40) return { row: row(f, false, 'wrong-sha'), ...meta };
-    const answer = parseReviewOutput(await (deps.readStream ?? readGz)(streamPath), {}).text;
+    const parsed = parseReviewOutput(await (deps.readStream ?? readGz)(streamPath), { expectModel: model });
+    const answer = parsed.text;
     if (typeof answer !== 'string' || answer.trim() === '') return { row: row(f, false, 'unverified'), ...meta };
+    if (!parsed.modelVerified) return { row: row(f, false, 'model-unverified'), ...meta };
     const out = await verifyFindings([candidateOf(f, text)], { call: async () => ({ text: answer, exitCode: 0 }), reviewDir: tree.reviewDir });
     const v = out.verify[0];
     if (!v || v.unverified) return { row: row(f, false, 'unverified'), ...meta };
@@ -335,6 +356,8 @@ export async function reauditSaved({ finding: f, streamPath, runId, cfg, deps, g
 // The caller (the session) asks Dave for a tap before --run. It prints only keys of dev PRs.
 
 const SOURCE_OF = (f) => (f.source === 'review_body_outside_diff' ? 'outside' : f.resolvedBy === 'comment' ? 'inline' : 'round');
+/** The same split for a raw dataset finding, before gh resolves it. */
+const SOURCE_OF_RAW = (f) => (f.source === 'review_body_outside_diff' ? 'outside' : f.comment_id ? 'inline' : 'round');
 
 function parseArgs(argv) {
   const out = { mode: null, only: 'all', max: Infinity, out: null, key: null, stream: null, runId: null, green: null, skip: [] };
@@ -347,13 +370,16 @@ function parseArgs(argv) {
     else if (a === '--green') out.green = argv[++i];
     else if (['--list', '--proof-text', '--run'].includes(a)) out.mode = a.slice(2);
     else if (a === '--only') out.only = argv[++i];
-    else if (a === '--max') out.max = Number(argv[++i]);
+    else if (a === '--max') {
+      const value = argv[++i];
+      out.max = Number(value);
+      if (value === undefined || !Number.isInteger(out.max) || out.max < 1) throw new Error('verify-replay: --max needs a whole number of 1 or more');
+    }
     else if (a === '--out') out.out = argv[++i];
     else throw new Error(`verify-replay: unknown argument ${a}`);
   }
   if (!out.mode) throw new Error('verify-replay: pass --list, --proof-text or --run');
   if (!['all', 'inline', 'round', 'outside'].includes(out.only)) throw new Error('verify-replay: --only needs all, inline, round or outside');
-  if (!(out.max >= 1)) out.max = Infinity;
   return out;
 }
 
@@ -372,8 +398,8 @@ export async function main(argv, env = process.env) {
   const ds = loadDataset(datasetFile);
   const dev = pickCandidates(ds.findings, cfg);
   if (args.mode === 'list') {
-    const resolved = await resolveFindings(ds, { repo: DEFAULT_REPO, filter: (f) => dev.includes(f) });
-    return { total: dev.length, bySource: resolved.reduce((a, f) => ({ ...a, [SOURCE_OF(f)]: (a[SOURCE_OF(f)] ?? 0) + 1 }), {}) };
+    // Counts from the dataset fields only: no gh call, so the list works offline. A finding with a comment id counts as inline.
+    return { total: dev.length, bySource: dev.reduce((a, f) => ({ ...a, [SOURCE_OF_RAW(f)]: (a[SOURCE_OF_RAW(f)] ?? 0) + 1 }), {}) };
   }
   const resolved = (await resolveFindings(ds, { repo: DEFAULT_REPO, filter: (f) => dev.includes(f) })).filter((f) => (args.only === 'all' || SOURCE_OF(f) === args.only) && !args.skip.includes(f.key)).slice(0, args.max);
   const outDir = args.out ?? path.join(primary, '.claudedocs', 'e2e-re-verifier-replay', 'streams');
