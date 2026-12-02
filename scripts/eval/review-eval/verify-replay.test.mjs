@@ -15,13 +15,25 @@
 //   R13 a finding with no CodeRabbit text starts a run
 //   R14 a failed call is counted as a verdict
 //   R15 the replay falls back to a live backend, ledger or fetch
+//   R16 the tree is not cleaned up after a run, or after a refused tree
+//   Real deps (buildRealDeps, every I/O part injected by a fake):
+//   R17 an inline comment text keeps the fix marker or hidden bot text
+//   R18 an inline finding with no comment id takes a wrong or ambiguous comment
+//   R19 an outside-diff item is cut from the wrong finding, or an ambiguous one is guessed
+//   R20 the tree is built at the head of the PR, not at the comment sha, or the commit is never fetched
+//   R21 a run is not reserved under review-eval-P4, or runs past the P4 scope
+//   R22 a model outside the allowlist (Auto, -fast, haiku) runs, or a modelMismatch counts as a good run
+//   R23 the raw stream is not saved whole, or the audit gets another run id than the ledger id
+//   R24 a missing path option falls back to the live ledger or the home folder
 // All fixtures are inline: synthetic PR numbers, a temp tree, injected deps. No live ledger, no network, no real PR id.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertDevPr, pickCandidates, runReplay } from './verify-replay.mjs';
+import { gunzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+import { assertDevPr, buildRealDeps, outsideDiffItem, pickCandidates, runReplay } from './verify-replay.mjs';
 
 const SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
@@ -239,4 +251,162 @@ test('R15 no default backend, ledger or fetch: a missing dep is an error, not a 
       await assert.rejects(runReplay({ findings: [finding()], cfg: CFG, deps: d }), (e) => e instanceof TypeError && e.message.includes(name), name);
     }
   } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R16 the tree is cleaned up after a counted run and after a refused tree', async () => {
+  // Breaks when: cleanup is skipped on a return before the audit, or on a wrong-sha tree.
+  const t = tempTree();
+  try {
+    let cleaned = 0;
+    const cleanup = () => { cleaned += 1; };
+    await runReplay({ findings: [finding()], cfg: CFG, deps: deps(t.tree, { treeFor: async (f) => ({ reviewDir: t.tree, sha40: f.sha40, cleanup }) }) });
+    assert.equal(cleaned, 1);
+    await runReplay({ findings: [finding()], cfg: CFG, deps: deps(t.tree, { treeFor: async () => ({ reviewDir: t.tree, sha40: OTHER_SHA, cleanup }) }) });
+    assert.equal(cleaned, 2);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+// ---------- real deps: every I/O part is a fake ----------
+
+const OPENER = '<' + '!--';
+const CR = { login: 'coderabbitai[bot]' };
+
+function realDeps(over = {}) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vr-real-'));
+  const rec = { reserved: [], finished: [], audits: [], fetched: [], prepared: [], backend: [] };
+  const io = {
+    gh: async () => { throw new Error('gh not expected'); },
+    fetchCommit: (root, pr, sha) => { rec.fetched.push([root, pr, sha]); },
+    prepareReview: async (o) => { rec.prepared.push(o); return { dir: path.join(dir, 'tree'), head: SHA, cleanup: () => {} }; },
+    budgetFromFile: () => ({ ok: true }),
+    reserveRun: (file, entry) => { rec.reserved.push({ file, entry }); return { ok: true, id: 'LEDGER-1', count: 1 }; },
+    finishRun: (file, id, patch) => { rec.finished.push({ file, id, patch }); },
+    resolveAgent: () => ({ cmd: 'agent', prefixArgs: [] }),
+    buildEnv: () => ({ SAFE: '1' }),
+    runAgent: async () => { throw new Error('runAgent not expected'); },
+    backend: async (input, opts) => { rec.backend.push({ input, opts }); return { run: { status: 0, timedOut: false, stdout: 'STREAM-LINE-1\nSTREAM-LINE-2\n', durationMs: 5 }, parsed: { text: verdictText({ verdict: 'CONFIRMED', policy: false }), modelMismatch: false, modelVerified: true, usage: { n: 1 } } }; },
+    auditReplay: (o) => { rec.audits.push(o); return { patch: {}, line: {} }; },
+    ...over.io,
+  };
+  const opts = { cfg: { evalScopes: { P4: 120 } }, repo: 'owner/repo', root: dir, outDir: path.join(dir, 'out'), ledgerPath: path.join(dir, 'ledger.jsonl'), statePath: path.join(dir, 'audit.jsonl'), model: 'grok-4.7-high', timeoutMs: 1000, env: {}, ...over.opts, io };
+  return { dir, rec, d: buildRealDeps(opts), opts };
+}
+
+test('R17 an inline comment text has no hidden bot text and no fix marker', async () => {
+  // Breaks when: stripBody is not applied: the outcome of the finding would leak to the verifier.
+  const r = realDeps({ io: { gh: async () => ({ body: `${OPENER} bot meta -->\nThe loop skips the last item.\n\nAddressed in commit abc1234\n` }) } });
+  try {
+    const text = await r.d.textOf(finding({ key: '101:55', resolvedBy: 'comment', source: 'inline' }));
+    assert.equal(text, 'The loop skips the last item.');
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+const crComment = (over = {}) => ({ user: CR, original_commit_id: SHA, path: 'a.js', body: '**Major** the loop skips the last item', ...over });
+
+test('R18 an inline finding with no comment id takes only one exact comment', async () => {
+  // Breaks when: the match ignores the sha, the path, the author or the severity, or guesses between two comments.
+  const f = finding({ key: '101:r1-3', resolvedBy: 'round', source: 'inline' });
+  const textFor = async (comments) => {
+    const r = realDeps({ io: { gh: async () => [comments] } });
+    try { return await r.d.textOf(f); } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  };
+  assert.equal(await textFor([crComment(), crComment({ path: 'b.js' }), crComment({ original_commit_id: OTHER_SHA })]), '**Major** the loop skips the last item');
+  assert.equal(await textFor([crComment(), crComment({ body: '**Major** second finding on the same file' })]), null);
+  assert.equal(await textFor([crComment({ user: { login: 'someone' } })]), null);
+  assert.equal(await textFor([crComment({ body: 'Nitpick: rename this' })]), null);
+});
+
+const itemBlock = (file, line, body, fix = '') => [
+  '<details>', `<summary>Major · title · <code>${file}:${line}</code></summary><blockquote>`, '<dl>', '<dd>', '', `\`${file}:${line}\``, `**Major** · ${body}`, '',
+  ...(fix ? ['<details>', '<summary>Suggested fix</summary>', fix, '</details>', ''] : []), '</dd>', '</dl>', '</blockquote></details>', ''];
+const quoted = (lines) => lines.map((l) => `> ${l}`).join('\n');
+
+test('R19 an outside-diff item is cut whole from the review body, and an ambiguous one is not guessed', () => {
+  // Breaks when: the cut stops at the nested Suggested fix block, takes the next item, or picks one of two items for one path.
+  const body = `Actionable comments posted: 2\n\n${quoted(['**Outside diff range comments (2)**', '', ...itemBlock('src/x.js', 5, 'first item body line', 'fix text here'), ...itemBlock('src/y.js', 9, 'second item body line')])}\n`;
+  const x = outsideDiffItem(body, 'src/x.js');
+  assert.match(x, /first item body line/);
+  assert.match(x, /fix text here/);
+  assert.doesNotMatch(x, /second item body line/);
+  assert.equal(outsideDiffItem(body, 'src/none.js'), null);
+  const twice = `${quoted([...itemBlock('src/x.js', 5, 'one'), ...itemBlock('src/x.js', 8, 'two')])}\n`;
+  assert.equal(outsideDiffItem(twice, 'src/x.js'), null);
+});
+
+test('R20 the tree is built at the comment sha and the commit is fetched first', async () => {
+  // Breaks when: the tree is the PR head, or the sha is not fetched when the repo lacks it.
+  const r = realDeps();
+  try {
+    const tree = await r.d.treeFor(finding({ pr: 101 }));
+    assert.deepEqual(r.rec.fetched, [[r.opts.root, 101, SHA]]);
+    assert.equal(r.rec.prepared[0].input.range, `${SHA}^..${SHA}`);
+    assert.equal(tree.sha40, SHA);
+    assert.equal(path.basename(tree.reviewDir), 'tree');
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('R21 a run is reserved under the P4 scope and the budget stops it', async () => {
+  // Breaks when: the scope id is not review-eval-P4, the budget is not read first, or a refusal does not stop the replay.
+  const r = realDeps();
+  try {
+    await r.d.reserve(finding());
+    assert.equal(r.rec.reserved[0].entry.sessionId, 'review-eval-P4');
+    assert.equal(r.rec.reserved[0].entry.purpose, 'eval');
+    assert.equal(r.rec.reserved[0].entry.model, 'grok-4.7-high');
+    assert.equal(r.rec.reserved[0].file, r.opts.ledgerPath);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  const full = realDeps({ io: { budgetFromFile: () => ({ ok: false, reason: 'eval-budget' }) } });
+  try {
+    await assert.rejects(full.d.reserve(finding()), (e) => e.code === 'CAP');
+    assert.equal(full.rec.reserved.length, 0);
+  } finally { rmSync(full.dir, { recursive: true, force: true }); }
+  const refused = realDeps({ io: { reserveRun: () => ({ ok: false, reason: 'cap', count: 300 }) } });
+  try {
+    await assert.rejects(refused.d.reserve(finding()), (e) => e.code === 'CAP');
+  } finally { rmSync(refused.dir, { recursive: true, force: true }); }
+});
+
+test('R22 only an allowed model runs, and a model mismatch is a failed call', async () => {
+  // Breaks when: auto, a -fast model or haiku is accepted, or a modelMismatch result keeps exit code 0.
+  for (const model of ['auto', 'grok-4.7-high-fast', 'haiku', '']) {
+    assert.throws(() => realDeps({ opts: { model } }), (e) => e instanceof TypeError && /model/.test(e.message), model);
+  }
+  const bad = realDeps({ io: { backend: async () => ({ run: { status: 0, timedOut: false, stdout: 's', durationMs: 1 }, parsed: { text: 'x', modelMismatch: true, modelVerified: false, usage: null } }) } });
+  try {
+    await bad.d.treeFor(finding());
+    await bad.d.reserve(finding());
+    const res = await bad.d.call('PROMPT', finding());
+    assert.notEqual(res.exitCode, 0);
+    assert.notEqual(bad.rec.finished[0].patch.exit, 0);
+  } finally { rmSync(bad.dir, { recursive: true, force: true }); }
+});
+
+test('R23 the whole raw stream is saved, and the audit gets the ledger run id', async () => {
+  // Breaks when: the stream is cut or not zipped, finishRun is not written, or the audit runId is the finding key.
+  const r = realDeps();
+  try {
+    await r.d.treeFor(finding());
+    await r.d.reserve(finding());
+    const res = await r.d.call('PROMPT TEXT', finding());
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.stream, 'STREAM-LINE-1\nSTREAM-LINE-2\n');
+    assert.deepEqual(r.rec.backend[0].opts.promptArgv, ['PROMPT TEXT']);
+    assert.equal(r.rec.backend[0].input.model, 'grok-4.7-high');
+    assert.equal(r.rec.finished[0].id, 'LEDGER-1');
+    assert.equal(r.rec.finished[0].patch.exit, 0);
+    const saved = await r.d.saveStream(finding(), res.stream);
+    assert.equal(gunzipSync(readFileSync(saved)).toString('utf8'), res.stream);
+    await r.d.audit({ streamPath: saved, runId: '101:1', pr: 101, head: SHA, round: 1 });
+    assert.equal(r.rec.audits[0].runId, 'LEDGER-1');
+    assert.equal(r.rec.audits[0].kind, 'cursor-review');
+    assert.equal(r.rec.audits[0].statePath, r.opts.statePath);
+    assert.equal(await r.d.saveStream(finding(), ''), null);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('R24 a missing path option is an error, never the live ledger or the home folder', () => {
+  // Breaks when: buildRealDeps defaults ledgerPath, statePath or outDir to a file under the home folder.
+  for (const name of ['ledgerPath', 'statePath', 'outDir', 'root', 'cfg']) {
+    assert.throws(() => realDeps({ opts: { [name]: undefined } }), (e) => e instanceof TypeError && e.message.includes(name), name);
+  }
 });
