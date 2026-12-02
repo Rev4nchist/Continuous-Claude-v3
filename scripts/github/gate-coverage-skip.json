@@ -222,6 +222,10 @@
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },
     {
+      "path": "scripts/github/land-pr-app-repo.test.ps1",
+      "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
+    },
+    {
       "path": "scripts/github/land-pr-e2e-copy.test.ps1",
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },

@@ -14,8 +14,10 @@
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'land-pr.ps1'
 $fail = 0; $pass = 0
+$lastText = ''
 function Check([string]$name, [bool]$ok) {
-  if ($ok) { Write-Host "PASS  $name"; $script:pass++ } else { Write-Host "FAIL  $name"; $script:fail++ }
+  if ($ok) { Write-Host "PASS  $name"; $script:pass++ }
+  else { Write-Host "FAIL  $name"; $script:fail++; $t = "$script:lastText"; Write-Host ('      child output: ' + $t.Substring(0, [Math]::Min(700, $t.Length))) }
 }
 $tmpRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
 $work = Join-Path $tmpRoot ('land-pr-app-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -61,7 +63,8 @@ function Invoke-Land($case, [string[]]$landArgs) {
   $found = (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
   if ($found -ne (Join-Path $case.Stub 'gh.cmd')) { throw "harness: gh resolves to '$found', not the stub; stopping before any real gh call" }
   $out = & pwsh -NoProfile -File $script -Pr 7 @landArgs 2>&1
-  [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out | Out-String) }
+  $script:lastText = ($out | Out-String)
+  [pscustomobject]@{ Code = $LASTEXITCODE; Text = $script:lastText }
 }
 
 try {
