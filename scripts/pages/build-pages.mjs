@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readIdList, maskListed } from '../coordination/board-mask.mjs';
 import { renderToday } from './today-render.mjs';
-import { renderFinish, applyFacts, MARKER } from './finish-line-render.mjs';
+import { renderFinish, applyFacts, findDataBlock, MARKER } from './finish-line-render.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..', '..');
@@ -29,7 +29,6 @@ const PAGES = {
   today: { file: 'today.html', render: renderToday },
   finish: { file: 'finish-line.html', render: (facts, notes, ctx) => renderFinish(facts, ctx.criteria, ctx.template) },
 };
-const DATA_BLOCK = /<script type="application\/json" id="data">([\s\S]*?)<\/script>/;
 
 /** Notes text must hold no clock time: every time on a page comes from the facts. Returns the dotted paths that hold one. */
 export function typedTimes(value, trail = 'notes') {
@@ -144,6 +143,8 @@ export function loadFinishInputs(argv, root) {
   try { criteria = readJson(criteriaFile); } catch { return { err: `build-pages: the Finish Line criteria file is not valid JSON: ${criteriaFile}` }; }
   const template = fs.readFileSync(templateFile, 'utf8');
   if (template.split(MARKER).length - 1 !== 1) return { err: `build-pages: the Finish Line template needs exactly one data marker (${MARKER}): ${templateFile}` };
+  const block = findDataBlock(template);
+  if (!block || !block[2].includes(MARKER)) return { err: `build-pages: the Finish Line template needs the data marker (${MARKER}) inside its data element, a script tag with type application/json and id data: ${templateFile}` };
   return { criteria, template };
 }
 
@@ -191,9 +192,9 @@ export function build(argv) {
   // A hold back can land on a JSON number of the data block and break it: fail closed, the page script would read nothing.
   const finishFile = files.find((f) => f.page === 'finish');
   if (finishFile) {
-    const m = DATA_BLOCK.exec(fs.readFileSync(finishFile.file, 'utf8'));
+    const m = findDataBlock(fs.readFileSync(finishFile.file, 'utf8'));
     let ok = false;
-    try { ok = !!m && typeof JSON.parse(m[1]) === 'object'; } catch { ok = false; }
+    try { ok = !!m && typeof JSON.parse(m[2]) === 'object'; } catch { ok = false; }
     if (!ok) return { code: 1, err: 'build-pages: the Finish Line data block no longer parses after the hold back; no page may publish' };
   }
   const scan = spawnSync(process.execPath, [SCAN, '--root', root, ...files.map((x) => x.file)], { encoding: 'utf8' });

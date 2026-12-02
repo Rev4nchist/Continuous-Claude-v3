@@ -7,6 +7,16 @@
  */
 export const MARKER = '@@DATA@@';
 
+// The one matcher for the data element of the page: a script tag with a JSON type and id="data", the two attributes in either order.
+// The loader and the post-build check both use it, so they cannot disagree about the template.
+export function findDataBlock(html) {
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/g;
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    if (/\bid="data"/.test(m[1]) && /\btype="application\/json"/.test(m[1])) return m;
+  }
+  return null;
+}
+
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const zoneName = (ms, tz) => new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' }).formatToParts(ms).find((p) => p.type === 'timeZoneName')?.value ?? 'CT';
