@@ -1499,6 +1499,17 @@ test('BS13 confirmRecord keeps the tag on a tagged row and adds no field to an u
   assert.equal(Object.keys(rec2).length, 9);
 });
 
+test('BS15 a both pick keeps the sample tag: with Greptile available a CRITICAL r3 change with an engine trigger recommends both, and the result and the record carry the tag (breaks if the tag is kept for coderabbit only)', async () => {
+  const { recommend, confirmRecord } = await load();
+  const pol = { ...LIVE, deep_enabled: true, greptile: { ...LIVE.greptile, credits_used_manual: 10 } };
+  const f = facts(CRIT_ONLY, { engine: [erec({ overallCorrectness: 'incorrect' })] });
+  const r = recommend(f, pol);
+  assert.equal(r.recommended, 'both', whyText(r));
+  assert.equal(r.sample?.kind, 'interim-critical');
+  assert.equal(confirmRecord({ result: r, facts: f, pathway: 'both', by: 'dave' }).sample, 'interim-critical');
+  assert.ok(!('sample' in confirmRecord({ result: r, facts: f, pathway: 'none', by: 'dave' })), 'a none pick made no sample');
+});
+
 test('BS14 sampleFactOf reads no salt when the rate is 0, and gives no key then (breaks if the salt file is read on every checkpoint)', async () => {
   const { sampleFactOf } = await load();
   let reads = 0;
