@@ -12,11 +12,17 @@
 //   h  read only         a poll writes, moves or removes a file in the lock folder             (sweep dead locks like run-lock)
 //   i  one watch         a second watch starts while the first is alive                        (no pid file check)
 //   j  report            the report mixes run counts, or judges the floor on another number    (one bucket for all rows)
+// Fix round after CLI run 1 (seat ruling 2026-12-02), one row each:
+//   k  direct run        the entry check fails on a path that is not a Windows path            (the backslash swap)
+//   l  pid file race     a watch that starts between the check and the write is overwritten    (write without the wx flag)
+//   m  live runs only    a run that ends in a poll takes that poll's low as its own minimum    (update ended runs)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const S = await import('./heavy-slot-sampler.mjs').catch(() => ({}));
 
@@ -249,4 +255,68 @@ test('j: the report text names each run count and has no hardFreeGB column; a da
   assert.match(text, /1 run/);
   assert.equal(/hardFree/i.test(text), false);
   assert.match(text, /min free/i);
+});
+
+test('k: isMain is true for the file that node runs and false for another file, on any platform', () => {
+  assert.equal(typeof S.isMain, 'function');
+  const me = fileURLToPath(new URL('./heavy-slot-sampler.mjs', import.meta.url));
+  const url = pathToFileURL(me).href;
+  assert.equal(S.isMain(url, me), true);
+  assert.equal(S.isMain(url, join(dirname(me), 'other.mjs')), false);
+  assert.equal(S.isMain(url, undefined), false);
+});
+
+test('k: running the file directly with sample prints one JSON reading and writes no log', () => {
+  const locks = tmp('k-locks');
+  const logs = tmp('k-logs');
+  const file = fileURLToPath(new URL('./heavy-slot-sampler.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [file, 'sample'], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, RUN_LOCK_DIR: locks, HEAVY_SLOT_DIR: logs } });
+  assert.equal(r.status, 0, `exit ${r.status}: ${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.equal(typeof out.ts, 'number');
+  assert.equal(typeof out.freeGB, 'number');
+  assert.deepEqual(out.runs, []);
+  assert.deepEqual(readdirSync(logs), [], 'sample writes nothing');
+  rmSync(locks, { recursive: true, force: true });
+  rmSync(logs, { recursive: true, force: true });
+});
+
+test('l: a watch that takes the pid file between the check and the write wins; the late one is refused', () => {
+  const dir = tmp('l');
+  // The seam plants a live holder just before the claim writes, as a second watch starting at the same moment would.
+  const writeFile = (file, data, opts) => {
+    writeFileSync(file, JSON.stringify({ pid: 9001, startedAt: T0 }));
+    return writeFileSync(file, data, opts);
+  };
+  const late = S.claimWatch(dir, { pid: 9002, pidAlive: (pid) => pid === 9001, writeFile });
+  assert.equal(late.ok, false);
+  assert.equal(late.holder, 9001);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'heavy-slot-watch.pid'), 'utf8')).pid, 9001, 'the first holder keeps the file');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('l: a stale pid file (dead holder) is replaced with the new pid', () => {
+  const dir = tmp('l2');
+  writeFileSync(join(dir, 'heavy-slot-watch.pid'), JSON.stringify({ pid: 9101, startedAt: T0 }));
+  const r = S.claimWatch(dir, { pid: 9102, pidAlive: () => false });
+  assert.equal(r.ok, true);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'heavy-slot-watch.pid'), 'utf8')).pid, 9102);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('m: the poll in which a run ends does not lower that run\'s minimum, and a live run still takes it', () => {
+  const dir = tmp('m');
+  lock(dir, { pid: 9201, startedAt: T0 });
+  lock(dir, { pid: 9202, startedAt: T0 });
+  let free = 12.0;
+  const { d, rows, clock } = deps(dir, { readMemory: () => ({ freeGB: free, standbyGB: 10 }) });
+  const st = S.createState();
+  S.poll(st, d); // both start at 12.0
+  free = 1.0; // a low read in the poll where 9201 ends
+  rmSync(join(dir, readdirSync(dir).find((n) => n.includes('9201'))));
+  clock.now = T0 + 5 * MIN; S.poll(st, d);
+  const end = rows.find((r) => r.event === 'end' && r.pid === 9201);
+  assert.equal(end.minFreeGB, 12.0, 'the ended run never saw the 1.0 read');
+  assert.equal(st.runs.get(9202).minFreeGB, 1.0, 'the run that stays takes the 1.0 read');
+  rmSync(dir, { recursive: true, force: true });
 });
