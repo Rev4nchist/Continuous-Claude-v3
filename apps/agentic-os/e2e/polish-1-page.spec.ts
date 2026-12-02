@@ -12,6 +12,8 @@ import { clearPagesDir, clearStateDir, writePagesFile } from './state-fixture';
  *   1 the home shows two lists of what waits for Dave (Ready for Dave and Waiting for you), each with its own heading
  *   2 the phone nav wraps to several rows (ten tabs), so the first screen holds the nav and little else; the tabs must sit in ONE row
  *     (a phone-only fault: the desktop project passes this row before and after the fix)
+ *   3 the four stat tiles are big on a phone: each tile is over 90 px tall or the block is over 180 px, and the first screen goes to numbers
+ *     (a phone-only fault; the extra lines of a tile stay in the page for desktop and for the text reads)
  */
 
 const DAY = '2026-12-02';
@@ -53,4 +55,18 @@ test('2 the nav tabs sit in one row, and the page does not scroll sideways', asy
   // The row may scroll inside the nav, never the page.
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test('3 the stat tiles are compact on a phone: each tile at most 90 px, the block at most 180 px', async ({ page }) => {
+  await page.goto('/');
+  const block = page.getByTestId('stat-tiles');
+  await expect(block).toBeVisible();
+  const width = page.viewportSize()?.width ?? 1280;
+  test.skip(width >= 640, 'a phone-only fault: tiles on a wide screen keep their lines');
+  const visible = page.locator('[data-testid="stat-tile"]:visible');
+  await expect(visible).toHaveCount(4);
+  const heights = await visible.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().height)));
+  expect(Math.max(...heights), `tile heights ${JSON.stringify(heights)}`).toBeLessThanOrEqual(90);
+  const total = (await block.boundingBox())!.height;
+  expect(total, 'the block height').toBeLessThanOrEqual(180);
 });
