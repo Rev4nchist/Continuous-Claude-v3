@@ -170,6 +170,9 @@ export const HOOKS_SERIAL_FILES = [
   'decision-gate-content-scan', 'coderabbit-guard-answer-paths', 'decision-gate-app-repos-chain', 'decision-gate-app-repos-roundtrip',
   'claim-target-cache-canonical', 'decision-gate-app-repos-git', 'pre-pr-gate-stricter', 'decision-gate-push-cd-target-cmd', 'shell-parser-c2a',
   'destructive-command-guard-scoped-cleanup', 'flake-ledger', 'lane-context-end',
+  // Card prepr-dg-serial-load: both spawn git per row. Alone they take 9.8 s and 5.3 s (slowest row 110 ms and 1.95 s); beside a pre-pr a row hit
+  // the 30 s limit (spawnSync git ETIMEDOUT, 5 retry rows in 7 days), and the flake ledger fails a whole run on the second row (.claudedocs/e2e-dg-serial-under-load/).
+  'decision-gate', 'decision-gate-cap-override',
 ].map((n) => `${n}.test.ts`);
 const HOOKS_VITEST_ARGS = ['vitest', 'run', '--retry=2', '--testTimeout=30000', '--includeTaskLocation', '--reporter=default', '--reporter=./test-support/flake-ledger-reporter.mjs'];
 // vitest filters are substrings of the path under .claude/hooks, so the second pass names each file as src/__tests__/<name>.test, without the
@@ -290,6 +293,7 @@ export const SCRIPTS_WINDOWS_TESTS = [
   'scripts/reports/upgrades-status.test.mjs',
   'scripts/pages/collect-facts.test.mjs', 'scripts/pages/build-pages.test.mjs', 'scripts/pages/csv-changes.test.mjs', 'scripts/pages/publish-count.test.mjs',
   'scripts/pages/progress/v2-rules.test.mjs',
+  'scripts/pages/finish-line.test.mjs',
 ];
 // Its scripts/coordination files are named one by one (test and source): a change elsewhere in that folder does not add the 72 s gate.
 // The last five are modules that the tested code imports (PR 648 critic finding 2): a change to lane-dep.mjs must run contract-seam.test.mjs.
