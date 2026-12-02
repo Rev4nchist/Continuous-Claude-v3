@@ -343,8 +343,8 @@ export function clearLaneDashDir(): void {
 /** The E2E server's pages folder (AGENTIC_OS_PAGES_DIR): facts.json, today-notes.json, criteria.json. Never the real collector run. */
 export const PAGES_DIR = E2E_PAGES_DIR;
 
-/** Write `<name>.json` (`facts`, `today-notes` or `criteria`) into the E2E pages folder. Returns the path. */
-export function writePagesFile(name: 'facts' | 'today-notes' | 'criteria', file: unknown): string {
+/** Write `<name>.json` (`facts`, `today-notes`, `criteria` or `collector`) into the E2E pages folder. Returns the path. `collector` is { delayMs, facts }, read by the fake collector. */
+export function writePagesFile(name: 'facts' | 'today-notes' | 'criteria' | 'collector', file: unknown): string {
   mkdirSync(PAGES_DIR, { recursive: true });
   const path = join(PAGES_DIR, `${name}.json`);
   writeFileSync(path, JSON.stringify(file, null, 2));

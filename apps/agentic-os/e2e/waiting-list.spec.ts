@@ -22,6 +22,7 @@ import { buildWaitingList } from '../src/lib/waiting-list';
  *   8 a very long title breaks the line layout
  *   9 an unhealthy lane export (rows present, source not ok or missing) reads as "none waiting"
  *   10 an open tap in the real object shape is dropped while the group reads as checked
+ *   11 a lane id named like an Object member (constructor, toString, __proto__) gets an inherited value as its recommendation
  */
 
 const ASK = (id: string, age: number, band: string | null = 'P2') => ({ id, title: `Title of ${id}`, band, age_days: age });
@@ -152,4 +153,24 @@ test('10 an open tap is read as { text, recommendation }, and a plain string sti
   expect(odd?.items[0].recommended).toBeUndefined();
   // the total counts the object taps
   expect(buildWaitingList({ facts: null, notes: { open_taps: [{ text: 'One' }, { text: 'Two' }] }, decisions: null }).total).toBe(2);
+});
+
+test('11 a lane id named like an Object member gets no inherited recommendation', () => {
+  const ids = ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'valueOf'];
+  const facts = {
+    board: { asks: { rows: ids.map((id) => ASK(id, 3)) } },
+    sources: LANE_EXPORT_OK,
+  };
+  // no own recommendation for any of them: none may appear, and every value that does appear must be a string
+  const none = buildWaitingList({ facts, notes: { open_taps: [], asks: {} }, decisions: null }).groups[0];
+  expect(none.items.map((i) => i.id)).toEqual(ids);
+  for (const item of none.items) expect(item.recommended, `${item.id} got an inherited value`).toBeUndefined();
+  // an own recommendation under such an id is honoured (JSON.parse makes __proto__ an own key)
+  const notes = JSON.parse('{"asks": {"constructor": "Own rec for constructor.", "__proto__": "Own rec for proto."}}');
+  const own = buildWaitingList({ facts, notes, decisions: null }).groups[0];
+  expect(own.items.find((i) => i.id === 'constructor')?.recommended).toBe('Own rec for constructor.');
+  expect(own.items.find((i) => i.id === '__proto__')?.recommended).toBe('Own rec for proto.');
+  expect(own.items.find((i) => i.id === 'toString')?.recommended).toBeUndefined();
+  // every recommended value in the output is a string
+  for (const item of own.items) if (item.recommended !== undefined) expect(typeof item.recommended).toBe('string');
 });

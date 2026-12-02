@@ -641,7 +641,7 @@ export function appGatesOf(config) {
     const before = problems.length;
     const extra = Object.keys(g).filter((k) => !APP_GATE_KEYS.includes(k));
     if (extra.length > 0) problems.push(`${at} has the key ${extra.join(', ')}: a gate has id, cmd, args and timeoutMs only, and always runs in the app root`);
-    if (typeof g.id !== 'string' || !APP_GATE_ID.test(g.id)) problems.push(`${at}.id must be lowercase letters, digits and dashes`);
+    if (typeof g.id !== 'string' || !APP_GATE_ID.test(g.id) || g.id in Object.prototype) problems.push(`${at}.id must be lowercase letters, digits and dashes, and not the name of an Object member such as constructor`);
     else if (seen.has(g.id)) problems.push(`${at}.id "${g.id}" is used twice`);
     else seen.add(g.id);
     if (typeof g.cmd !== 'string' || !APP_GATE_CMD.test(g.cmd)) problems.push(`${at}.cmd must be one program name or path with no space and no shell character: no shell runs it, so put the arguments in args`);
