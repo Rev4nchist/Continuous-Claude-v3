@@ -19,13 +19,18 @@ import { buildWaitingList } from '../src/lib/waiting-list';
  *   6 the total counts a group that was not checked, or misses one that was
  *   7 a malformed row throws or shows an empty line
  *   8 a very long title breaks the line layout
+ *   9 an unhealthy lane export (rows present, source not ok or missing) reads as "none waiting"
  */
 
 const ASK = (id: string, age: number, band: string | null = 'P2') => ({ id, title: `Title of ${id}`, band, age_days: age });
 
+/** The source rows of collect-facts.mjs: the lane asks are read only when the lane-export source is ok. */
+const LANE_EXPORT_OK = [{ name: 'lane-export', ok: true, read_at: '2026-12-02T01:30:02.241Z' }];
+
 const FACTS = {
   asof: { iso: '2026-12-02T01:51:18.217Z', chicago: '2026-12-01 19:51', tz: 'America/Chicago' },
   board: { asks: { count: 3, rows: [ASK('old-card', 29), ASK('mid-card', 12, null), ASK('new-card', 1, 'P1')] } },
+  sources: LANE_EXPORT_OK,
 };
 
 const NOTES = { open_taps: ['Land PR 871 after CI and the seat word.'], asks: { 'old-card': 'Park it for one more week.' } };
@@ -83,6 +88,7 @@ test('6 the total counts only what was checked', () => {
 test('7 a malformed row is skipped and nothing throws', () => {
   const bad = {
     board: { asks: { rows: [null, 5, { title: 'no id' }, ASK('good', 3), { id: 'no-age', title: 'x' }] } },
+    sources: LANE_EXPORT_OK,
   };
   const list = buildWaitingList({
     facts: bad,
@@ -99,11 +105,26 @@ test('7 a malformed row is skipped and nothing throws', () => {
 test('8 a very long title is cut with an ellipsis', () => {
   const long = 'x'.repeat(400);
   const list = buildWaitingList({
-    facts: { board: { asks: { rows: [{ id: 'long', title: long, band: null, age_days: 1 }] } } },
+    facts: { board: { asks: { rows: [{ id: 'long', title: long, band: null, age_days: 1 }] } }, sources: LANE_EXPORT_OK },
     notes: null,
     decisions: null,
   });
   const title = list.groups[0].items[0].title;
   expect(title.length).toBeLessThanOrEqual(160);
   expect(title.endsWith('…')).toBe(true);
+});
+
+test('9 the lane asks are checked only when the lane-export source is ok', () => {
+  const rows = [ASK('a-card', 5)];
+  const lane = (facts: unknown) => buildWaitingList({ facts, notes: null, decisions: null }).groups.find((g) => g.id === 'lane-asks');
+  // rows are present but the collector reported the export as not ok (no exportedAt): not checked, and no item is shown
+  const broken = lane({ board: { asks: { rows } }, sources: [{ name: 'lane-export', ok: false, read_at: null }] });
+  expect(broken?.checked).toBe(false);
+  expect(broken?.items).toEqual([]);
+  // no source row at all, or a source list without the lane export: the health is not known
+  expect(lane({ board: { asks: { rows } } })?.checked).toBe(false);
+  expect(lane({ board: { asks: { rows } }, sources: [{ name: 'git', ok: true, read_at: null }] })?.checked).toBe(false);
+  // a healthy export with no ask is checked and empty; an old but readable export stays checked (the collector keeps ok true and sets stale)
+  expect(lane({ board: { asks: { rows: [] } }, sources: LANE_EXPORT_OK })).toMatchObject({ checked: true, items: [] });
+  expect(lane({ board: { asks: { rows } }, sources: [{ name: 'lane-export', ok: true, stale: true, read_at: null }] })?.checked).toBe(true);
 });

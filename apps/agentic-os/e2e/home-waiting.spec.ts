@@ -33,6 +33,7 @@ const FACTS = {
       ],
     },
   },
+  sources: [{ name: 'lane-export', ok: true, read_at: '2026-12-02T01:30:02.241Z' }],
 };
 const NOTES = { open_taps: ['Land PR 999 after CI and the seat word.'], asks: { 'e2e-old-card': 'Park it for one more week.' } };
 const CRITERIA = {
