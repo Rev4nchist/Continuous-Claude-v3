@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { createCachedProbe } from '@/lib/cached-probe';
 import { autoStartWord, type AutoStartWord } from '@/lib/health-strip';
 
 /**
@@ -16,8 +17,6 @@ import { autoStartWord, type AutoStartWord } from '@/lib/health-strip';
 export const AUTOSTART_TTL_MS = 5 * 60_000;
 const TASK_NAME = process.env.AGENTIC_OS_AUTOSTART_TASK?.trim() || 'AgenticOS';
 const ENTRY = /^agentic[ _-]?os/i;
-
-let cache: { atMs: number; word: AutoStartWord } | null = null;
 
 function taskExit(): Promise<number | null> {
   return new Promise((resolve) => {
@@ -44,12 +43,16 @@ async function startupEntry(): Promise<boolean | null> {
   }
 }
 
+async function probe(): Promise<AutoStartWord> {
+  const [exit, entry] = await Promise.all([taskExit(), startupEntry()]);
+  return autoStartWord({ taskExit: exit, startupEntry: entry });
+}
+
+// One shared probe: overlapping cold polls run it once (CLI run 1 minor). A failed probe reads "not checked" for the TTL.
+const cachedProbe = createCachedProbe<AutoStartWord>(probe, AUTOSTART_TTL_MS, 'not checked');
+
 export async function readAutoStart(nowMs: number = Date.now()): Promise<AutoStartWord> {
   const forced = process.env.AGENTIC_OS_AUTOSTART_WORD;
   if (process.env.AGENTIC_OS_E2E === '1' && (forced === 'set' || forced === 'not set' || forced === 'not checked')) return forced;
-  if (cache !== null && nowMs - cache.atMs < AUTOSTART_TTL_MS && nowMs >= cache.atMs) return cache.word;
-  const [exit, entry] = await Promise.all([taskExit(), startupEntry()]);
-  const word = autoStartWord({ taskExit: exit, startupEntry: entry });
-  cache = { atMs: nowMs, word };
-  return word;
+  return cachedProbe(nowMs);
 }
