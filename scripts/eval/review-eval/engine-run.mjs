@@ -35,6 +35,7 @@ export function toEvalFindings(record, { tracePath = null } = {}) {
     runId: record.runId, model: record.model ?? null, cursorAgentVersion: record.cursorAgentVersion ?? null, promptSha256: record.promptSha256 ?? null,
     durationMs, usage, modelVerified: Boolean(last.modelVerified), trusted: record.trusted === true,
     funnel: record.funnel ?? null, withdrawn: record.withdrawn ?? [], tracePath,
+    armId: record.armId ?? null, promptVersion: record.promptVersion ?? null, uncertainMajors: record.uncertainMajors ?? 0,
     findings: (record.findings ?? []).filter((f) => (f.status ?? 'open') === 'open').map((f) => ({
       id: f.id, file: f.file, line: f.startLine ?? null, lineEnd: f.endLine ?? f.startLine ?? null, severity: f.severity, title: f.title, confidence: f.confidence ?? null,
     })),
@@ -51,27 +52,36 @@ function roundGh({ gh, repo, pr, sha40, base40 }) {
   };
 }
 
+/** The refusal of a range with no reviewable file (cursor-review NO_FILES). It is a skip of that target, not a failed run. */
+const NO_FILES_RE = /\bno-files\b/;
+
+/** The reviewHead options of an arm (the engine's own flags). No arm: none, so a v1 run asks the engine for nothing it did not ask for before. */
+const armOptions = (arm) => (arm ? { promptVersion: arm.promptVersion, model: arm.model, backend: arm.backend, arm: arm.armId } : {});
+
 /**
- * Runs the engine on one round. Never throws.
- * args: { pr, sha40, base40, root, stateRoot, stateDir, ledgerPath, env, configText, repo, gh, log, bodyMode }
+ * Runs the engine on one round, or on one range target. Never throws.
+ * args: { pr, sha40, base40, root, stateRoot, stateDir, ledgerPath, env, configText, repo, gh, log, bodyMode, range, arm }
+ * range ('<base>..<head>', instead of pr): the gh answer is not patched, there is no PR. arm { promptVersion, model, backend, armId }: passed to reviewHead as its flags.
  * bodyMode 'withheld' (the default) keeps the PR body out of CONTEXT.md: the body of a merged PR holds the findings and their fixes. 'full' keeps it.
  * deps (tests): { reviewHead, readAtSha, readFile }
- * -> { status: 'ok' | 'incomplete' | 'failed' | 'cap', reason?, record|null, recordPath|null, tracePath|null, baseConfig: { source, sha256 } }
+ * -> { status: 'ok' | 'incomplete' | 'failed' | 'cap' | 'skipped', reason?, reasonCode? ('no-files' on a skip), record|null, recordPath|null, tracePath|null, baseConfig: { source, sha256 } }
  */
 export async function runEngine(args, deps = {}) {
-  const { pr, sha40, base40, root, stateRoot, stateDir, ledgerPath, env, configText, repo = DEFAULT_REPO, log = () => {}, bodyMode = 'withheld' } = args;
+  const { pr, sha40, base40, range, arm, root, stateRoot, stateDir, ledgerPath, env, configText, repo = DEFAULT_REPO, log = () => {}, bodyMode = 'withheld' } = args;
   const reviewHead = deps.reviewHead ?? realReviewHead;
   const base = deps.readAtSha ?? realReadAtSha;
   const baseConfig = { source: 'current checkout', sha256: createHash('sha256').update(configText).digest('hex') };
   const readAtSha = (r, s, p) => (p === CONFIG_FILE ? configText : base(r, s, p));
-  const gh = roundGh({ gh: args.gh ?? defaultGh, repo, pr, sha40, base40 });
+  const gh = range === undefined ? roundGh({ gh: args.gh ?? defaultGh, repo, pr, sha40, base40 }) : (args.gh ?? defaultGh);
+  const target = range === undefined ? { pr } : { range };
   let res;
   try {
-    res = await reviewHead({ pr, fresh: true, engineHere: true, withholdBody: bodyMode !== 'full', evalRun: true, root, repo }, { env, gh, readAtSha, stateRoot, stateDir, cursorLedger: ledgerPath, stderr: log });
+    res = await reviewHead({ ...target, fresh: true, engineHere: true, withholdBody: bodyMode !== 'full', evalRun: true, root, repo, ...armOptions(arm) }, { env, gh, readAtSha, stateRoot, stateDir, cursorLedger: ledgerPath, stderr: log });
   } catch (err) {
     return { status: 'failed', reason: `reviewHead threw: ${err.message}`, record: null, recordPath: null, tracePath: null, baseConfig };
   }
   if (res.exit === 3) return { status: 'cap', reason: res.reason ?? 'cap reached', record: null, recordPath: null, tracePath: null, baseConfig };
+  if (!res.recordPath && NO_FILES_RE.test(String(res.reason ?? ''))) return { status: 'skipped', reasonCode: 'no-files', reason: res.reason, record: null, recordPath: null, tracePath: null, baseConfig };
   if (!res.recordPath) return { status: 'failed', reason: res.skipReason ? `skipped: ${res.skipReason}` : (res.reason ?? `exit ${res.exit}`), record: null, recordPath: null, tracePath: null, baseConfig };
   let record;
   try { record = JSON.parse((deps.readFile ?? ((f) => readFileSync(f, 'utf8')))(res.recordPath)); } catch (err) {

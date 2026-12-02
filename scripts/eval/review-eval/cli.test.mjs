@@ -819,14 +819,14 @@ test('L4 score gives one card per arm, each judged by the freeze of its own prom
   const out = path.join(tmp(), 'card.json');
   assert.equal(await main(['score', '--dir', dir, '--out', out], { ...io, cfg: freezeCfg }), 0);
   const card = JSON.parse(io.out.join('\n'));
-  assert.deepEqual(Object.keys(card.arms).sort(), ['a-v1', 'a-v2']);
-  assert.deepEqual([card.arms['a-v1'].excludedRuns, card.arms['a-v2'].excludedRuns], [0, 0]);
-  assert.deepEqual(Object.keys(JSON.parse(readFileSync(out, 'utf8')).arms).sort(), ['a-v1', 'a-v2']);
+  assert.deepEqual(card.arms, ['a-v1', 'a-v2']);
+  assert.deepEqual([card.perArm['a-v1'].excludedRuns, card.perArm['a-v2'].excludedRuns], [0, 0]);
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')).arms, ['a-v1', 'a-v2']);
   const stale = scoreDir(armRows([{}, { promptSha256: 'E1' }]));
   const io2 = quiet();
   assert.equal(await main(['score', '--dir', stale], { ...io2, cfg: freezeCfg }), 0);
   const c2 = JSON.parse(io2.out.join('\n'));
-  assert.deepEqual([c2.arms['a-v1'].excludedRuns, c2.arms['a-v2'].excludedRuns], [0, 1], 'the v2 arm is stale against its own freeze');
+  assert.deepEqual([c2.perArm['a-v1'].excludedRuns, c2.perArm['a-v2'].excludedRuns], [0, 1], 'the v2 arm is stale against its own freeze');
 });
 
 test('L5 report prints one section per arm, each with its own recall line (breaks if the report reads one card only)', async () => {
