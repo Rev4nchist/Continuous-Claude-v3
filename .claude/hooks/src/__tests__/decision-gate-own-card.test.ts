@@ -59,7 +59,7 @@ const lane = (id: string, owner = SID) => ({ id, owner_session_id: owner, state:
 
 describe('R readHeldLanes', () => {
   it('R1: the ids this session holds, from `mine --json --as <session>`', () => {
-    const shim = stub('r1', `console.log(JSON.stringify(process.argv.slice(2).join(' ') === 'mine --json --as ${SID}' ? ${JSON.stringify([lane('my-card'), lane('second-card')])} : []))`);
+    const shim = stub('r1', `console.log(JSON.stringify(process.argv.slice(2).join(' ') === 'mine --json --as ${SID} --project continuous-claude' ? ${JSON.stringify([lane('my-card'), lane('second-card')])} : []))`);
     expect(readHeldLanes(SID, {}, { shim })).toEqual(['my-card', 'second-card']);
   });
   it('R2: a lane that another session owns is left out', () => {
@@ -107,8 +107,7 @@ function deps(w: World = {}): Deps {
       if (args[0] === 'for-each-ref') return { status: 0, stdout: '' };
       return { status: 1, stdout: '' };
     },
-    holdoutIds: () => ['9990001', '42'],
-    answerKeyHits: () => [],
+    // No holdoutIds and answerKeyHits seams: the push scan is a separate rule that runs before the exception and has its own file (decision-gate-push-blocks.test.ts).
     ...(w.held ? { heldLanes: () => { w.calls?.push(1); return w.held!(); } } : {}),
   } as unknown as Deps;
 }

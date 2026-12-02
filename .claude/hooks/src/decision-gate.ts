@@ -231,6 +231,7 @@ import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQu
 import { CCV3_REPO, commandRepo, fileFedGraphql, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
+import { HELD_LANES_TIMEOUT_MS, ownCardBranch, readHeldLanes } from './shared/held-lanes.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
 import { CALL_START, GLOBAL_OPT, PATH_PREFIX, VAL, gitCallRe, isGitToken, isSafeToken, safeCallRe } from './shared/git-call.js';
 import { logGuardDecision, logGuardError, maskSecrets } from './shared/guard-log.js';
@@ -270,6 +271,12 @@ export interface Deps {
   readFile: (path: string) => string | null;
   env: NodeJS.ProcessEnv;
   home: string;
+  /**
+   * Card push-gate-warn-faults (seat ruling 2026-12-02, option B): the ids of the lanes THIS session holds, read live from the lane shim, in at most `maxMs`.
+   * Null: it could not be read (timeout, bad answer, no shim), so the own-card exception does not apply and the ship rule stands as before.
+   * Absent (tests, an unplugged seam, a payload with no session id): same as null.
+   */
+  heldLanes?: (maxMs: number) => string[] | null;
   /**
    * The push scan seams (card prflow-push-blocks). BOTH present: a CCv3 push of a `re/` branch, or of any branch whose diff touches an
    * answer-key path, is scanned for holdout ids (scanHoldout). Absent (the old tests): no scan, no extra git call. realDeps sets both.
@@ -3740,6 +3747,9 @@ function judgePush(shape: Shape, deps: Deps, dir: string, ctx: PushCtx): Decisio
   if (p.force) return d('push-unsafe', PUSH_UNSAFE_WHY);
   if (branch === '') return d('push-target-unresolved', pushUnresolvedWhy('the branch of this push cannot be named (detached HEAD?)'));
   if (branch === 'main') return ALLOW;
+  // Card push-gate-warn-faults (seat ruling 2026-12-02): the branch of a card this session holds needs no ship decision. Every deny above (origin, subagent, force,
+  // wide, refspec, an unmodelled step, the holdout scan) came first, so only a plain push of the fork reaches here. A failed read is no exception.
+  if (ownCardPush(deps, branch)) return ALLOW;
   // F6 (card coord-decision-gate-round3-content-scan, seat word): the reads of shipTap must end before the 10 s kill, or its deny is never
   // written. Budget at most 7000 ms from the start; shipTap's two reads take at most 4000 ms more.
   if (deps.scanLeft && deps.scanLeft() < SHIP_RESERVE_MS) return clockDeny(branch);
@@ -3749,6 +3759,20 @@ function judgePush(shape: Shape, deps: Deps, dir: string, ctx: PushCtx): Decisio
     ship: () => pushWhy(branch),
   };
   return shipTap({ p, deps, dir, chained, alone, key: decisionKey({ branch }), scope: 'push', texts, commitDirs: ctx.commitDirs });
+}
+
+/** The shim read gets at most 3 s, and never the time shipTap needs after it (SHIP_RESERVE_MS); under 400 ms left it is not read. */
+const OWN_CARD_MIN_MS = 400;
+function ownCardPush(deps: Deps, branch: string): boolean {
+  try {
+    if (!deps.heldLanes) return false;
+    const left = deps.scanLeft ? deps.scanLeft() - SHIP_RESERVE_MS : HELD_LANES_TIMEOUT_MS;
+    if (left < OWN_CARD_MIN_MS) return false;
+    const held = deps.heldLanes(Math.min(HELD_LANES_TIMEOUT_MS, left));
+    return held !== null && ownCardBranch(branch, held);
+  } catch {
+    return false;
+  }
 }
 
 function currentBranch(deps: Deps, dir: string): string {
@@ -4769,11 +4793,33 @@ async function main(): Promise<void> {
   process.stdout.write(`${text}\n`, () => process.exit(0));
 }
 
+/**
+ * The own-card seam of the real hook: the lane shim read for the session id of the payload, made at most once per call (a command with two pushes asks once).
+ * Null when the payload has no usable session id. Never throws.
+ */
+export function heldLanesFor(raw: string, env: NodeJS.ProcessEnv): ((maxMs: number) => string[] | null) | null {
+  try {
+    const sid = (JSON.parse(raw) as { session_id?: unknown } | null)?.session_id;
+    if (typeof sid !== 'string' || sid === '') return null;
+    let done = false;
+    let answer: string[] | null = null;
+    return (maxMs) => {
+      if (!done) { answer = readHeldLanes(sid, env, { timeoutMs: maxMs }); done = true; }
+      return answer;
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** The Worker side: the work of the old main(). The text and the pid of each walker child go to the main thread by message. A throw is a Worker error: the main thread allows with one gate-worker row (seat ruling 12:17). */
 async function workerMain(): Promise<void> {
   const { raw, start } = workerData as { raw: string; start: number };
   watchWalkerChildren((pid, state) => parentPort?.postMessage({ type: 'walker', pid, state }));
-  const text = handle(raw, await withParsed(raw, realDeps({ start })));
+  const deps = realDeps({ start });
+  const held = heldLanesFor(raw, deps.env);
+  if (held !== null) deps.heldLanes = held;
+  const text = handle(raw, await withParsed(raw, deps));
   parentPort?.postMessage({ type: 'out', text });
 }
 
