@@ -21,7 +21,10 @@ import { clearPagesDir, writePagesFile } from './state-fixture';
  *   7 a long list pushes the sessions below the first screen: items after the fifth fold into one disclosure
  */
 
+// The notes count only when their `day` is the day of the facts (card pages-today-notes-file, ruling (b)).
+const DAY = '2026-12-02';
 const FACTS = {
+  day: { date: DAY, why: 'today' },
   asof: { iso: '2026-12-02T01:51:18.217Z', chicago: '2026-12-01 19:51', tz: 'America/Chicago' },
   board: {
     asks: {
@@ -37,6 +40,7 @@ const FACTS = {
 };
 // The real shape of today-notes.json: an open tap is { text, recommendation } (scripts/pages/today-render.mjs:71).
 const NOTES = {
+  day: DAY,
   open_taps: [{ text: 'Land PR 999 after CI and the seat word.', recommendation: 'Land it when the builder asks.' }],
   asks: { 'e2e-old-card': 'Park it for one more week.' },
 };
@@ -104,8 +108,11 @@ test('4 a missing input reads "not checked", not "none"', async ({ page }) => {
   const lane = page.locator('[data-testid="waiting-group"][data-group="lane-asks"]');
   await expect(lane).toHaveAttribute('data-checked', 'false');
   await expect(lane).toContainText('not checked');
-  await expect(page.locator('[data-testid="waiting-group"][data-group="open-taps"] [data-testid="waiting-item"]')).toHaveCount(1);
-  await expect(page.getByTestId('waiting-total')).toHaveText('1');
+  // no facts: nothing proves the day of the notes, so the open taps read "not checked" too (ruling (b)); only the decisions could count
+  const taps = page.locator('[data-testid="waiting-group"][data-group="open-taps"]');
+  await expect(taps).toHaveAttribute('data-checked', 'false');
+  await expect(taps.getByTestId('waiting-item')).toHaveCount(0);
+  await expect(page.getByTestId('waiting-total')).toHaveText('0');
 });
 
 test('5 no sideways scroll, and the Waiting for you block starts in the first screen', async ({ page }) => {

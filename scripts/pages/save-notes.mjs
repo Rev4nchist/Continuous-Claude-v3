@@ -1,11 +1,93 @@
 /**
  * save-notes -- keep the notes of a /pages-update run where the Agentic OS home reads them (card pages-today-notes-file).
- * RED stub: every row of scripts/pages/build-pages.test.mjs "save-notes" fails until the GREEN commit.
+ *
+ * /pages-update writes today-notes.json only in its run folder. The home reads a fixed path (apps/agentic-os pages-inputs.ts:
+ * AGENTIC_OS_NOTES_FILE, else ~/.claude/state/pages/today-notes.json), so its Open taps group read "not checked". This script copies the notes
+ * there after the build passed, and it checks them first with the build's own rules:
+ *   - a clock time typed in a field stops the save (typedTimes of build-pages.mjs): every time on a page comes from the facts;
+ *   - open_taps is a list of { text, recommendation? } objects, the shape scripts/pages/today-render.mjs:71 reads, and asks is a map;
+ *   - every string passes the listed-id mask (scrubDeep, readIdList): a listed id never reaches the file;
+ *   - the file carries `day`, the day of the facts (facts.day.date). The model cannot set it: a typed day is replaced. The home reads notes
+ *     as current only when their day equals the day of the facts it shows, so yesterday's taps never read as today's.
+ * The write is atomic (temp file, then rename). On any failure the old file stays byte for byte.
+ *
+ * Usage: node scripts/pages/save-notes.mjs --notes <run>/today-notes.json --facts <run>/facts.json [--out <path>] [--root <primary checkout>]
  */
-export function saveNotes() {
-  throw new Error('not implemented: card pages-today-notes-file RED stub');
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readIdList } from '../coordination/board-mask.mjs';
+import { primaryRoot, scrubDeep, typedTimes } from './build-pages.mjs';
+
+const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+const arg = (argv, name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
+const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+/** The file the home reads. The env name is the one the app uses. */
+export function defaultOut(env = process.env) {
+  return env.AGENTIC_OS_NOTES_FILE || path.join(os.homedir(), '.claude', 'state', 'pages', 'today-notes.json');
 }
 
-export function main() {
-  throw new Error('not implemented: card pages-today-notes-file RED stub');
+/** A real calendar day written YYYY-MM-DD, nothing else. */
+function isDay(v) {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
+
+/** One line for the first problem of the notes, or null. */
+function shapeProblem(notes) {
+  if (!isRecord(notes)) return 'the notes are not a JSON object';
+  if (!Array.isArray(notes.open_taps)) return 'open_taps must be a list (an empty list is fine)';
+  for (const [i, tap] of notes.open_taps.entries()) {
+    if (!isRecord(tap) || typeof tap.text !== 'string' || tap.text.trim() === '') return `open_taps[${i}] must be an object with a text`;
+    if (tap.recommendation !== undefined && typeof tap.recommendation !== 'string') return `open_taps[${i}].recommendation must be text`;
+  }
+  if (notes.asks !== undefined && !isRecord(notes.asks)) return 'asks must be an object of laneId: recommendation';
+  return null;
+}
+
+/**
+ * Check the notes and save them. { notes, facts, out } are file paths; `ids` is the listed-id list (a test passes its own; a run reads it).
+ * Returns { code: 0, out, taps, day, masked } or { code: 1, err }, err one line. Nothing is written on code 1.
+ */
+export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, root }) {
+  let notes; let facts;
+  try { notes = readJson(notesFile); } catch { return { code: 1, err: 'save-notes: the notes file is missing or not JSON' }; }
+  try { facts = readJson(factsFile); } catch { return { code: 1, err: 'save-notes: the facts file is missing or not JSON' }; }
+  const day = isRecord(facts) && isRecord(facts.day) ? facts.day.date : undefined;
+  if (!isDay(day)) return { code: 1, err: 'save-notes: the facts have no day (facts.day.date, YYYY-MM-DD): the notes could not be dated' };
+  const problem = shapeProblem(notes);
+  if (problem) return { code: 1, err: `save-notes: ${problem}` };
+  const typed = typedTimes(notes);
+  if (typed.length) return { code: 1, err: `save-notes: a clock time is typed in the notes (${typed.join(', ')}); the page takes times from the facts` };
+  let list = ids;
+  if (list === undefined) {
+    try { list = readIdList(path.resolve(root || primaryRoot())); } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
+  }
+  const scrubbed = scrubDeep({ ...notes, day }, list);
+  const target = path.resolve(out || defaultOut());
+  const temp = `${target}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(temp, `${JSON.stringify(scrubbed.value, null, 2)}\n`);
+    fs.renameSync(temp, target);
+  } catch (e) {
+    fs.rmSync(temp, { force: true });
+    return { code: 1, err: `save-notes: could not write ${target}: ${e.code || 'error'}` };
+  }
+  return { code: 0, out: target, taps: notes.open_taps.length, day, masked: scrubbed.masked };
+}
+
+export function main(argv) {
+  const notes = arg(argv, '--notes');
+  const facts = arg(argv, '--facts');
+  if (!notes || !facts) { console.error('save-notes: --notes and --facts are required'); return 2; }
+  const r = saveNotes({ notes, facts, out: arg(argv, '--out'), root: arg(argv, '--root') });
+  if (r.err) { console.error(r.err); return r.code; }
+  console.log(`save-notes: wrote ${r.out} (${r.taps} open ${r.taps === 1 ? 'tap' : 'taps'}, day ${r.day}, masked ${r.masked})`);
+  return 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
