@@ -28,6 +28,8 @@ import { normalizeProjectKey } from '../shared/session-id.js';
 
 let root: string;
 let links: string[];
+/** The home folder name of a link row. It has a hyphen, so the random temp folder name (letters and digits) can never hold it: the "not the link path" assert cannot fail by chance. */
+const LINK_NAME = 'zz-link-name';
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...args], { cwd, stdio: 'ignore' });
@@ -71,10 +73,10 @@ describe('canonProject twins the project key of the file-claims hook', () => {
 
   it('2. a link to a clone', () => {
     const clone = makeRepo(join(root, 'clone-a'));
-    const home = homeLinkedTo('h2', clone);
+    const home = homeLinkedTo(LINK_NAME, clone);
     expect(canonProject(home)).toBe(hookProject(home));
     expect(canonProject(home)).toBe(normalizeProjectKey(clone.replace(/\\/g, '/')));
-    expect(canonProject(home)).not.toContain('h2'); // not the link path
+    expect(canonProject(home)).not.toContain(LINK_NAME); // not the link path
   });
 
   it('3. a link to a linked worktree gives the key of the PRIMARY checkout', () => {
@@ -85,6 +87,15 @@ describe('canonProject twins the project key of the file-claims hook', () => {
     expect(canonProject(home)).toBe(hookProject(home));
     expect(canonProject(home)).toBe(normalizeProjectKey(clone.replace(/\\/g, '/')));
     expect(canonProject(home)).not.toBe(normalizeProjectKey(wt.replace(/\\/g, '/'))); // the plain realpath would give this
+  });
+
+  it('5. a link to a clone, when the random temp folder name holds the old link name h2 (the flake of pre-pr 3ef97c34)', () => {
+    rmSync(root, { recursive: true, force: true }); // the beforeEach root: no link is in it yet
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'canon-twin-h2-'))); // a random temp name that holds the old link name
+    const clone = makeRepo(join(root, 'clone-a'));
+    const home = homeLinkedTo(LINK_NAME, clone);
+    expect(canonProject(home)).toBe(hookProject(home));
+    expect(canonProject(home)).not.toContain(LINK_NAME); // not the link path
   });
 
   it('4. a folder that does not exist keeps the plain path (the hook gives null)', () => {
