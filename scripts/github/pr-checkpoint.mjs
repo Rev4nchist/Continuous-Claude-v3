@@ -614,7 +614,7 @@ export function recommend(facts, policy) {
   const wait = waitWhy(c, picked);
   const options = orderFor(c, picked).map((p) => optionOf(c, picked, p));
   const recommended = wait?.recommended ?? picked.pathway;
-  const sample = recommended === 'coderabbit' && picked.sample ? { sample: picked.sample } : {};
+  const sample = ['coderabbit', 'both'].includes(recommended) && picked.sample ? { sample: picked.sample } : {};
   return { ...base, ...auto(recommended), recommended, options, why: [...picked.why, ...(wait?.why ?? []), ...notes], budget: picked.budget, ...sample };
 }
 
