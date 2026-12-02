@@ -80,7 +80,7 @@ export function DayReaders({ day }: { day: DayReadersData }) {
                 >
                   <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
                     <span className="shrink-0">{s.holder}</span>
-                    <code className="shrink-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{s.lane}</code>
+                    <code className="min-w-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{s.lane}</code>
                     <span className="shrink-0 tabular-nums text-xs text-muted-foreground">{s.lastEvent}</span>
                     {s.lapsed && <span className="shrink-0 text-xs text-[var(--warn,inherit)]">lease lapsed</span>}
                   </p>
