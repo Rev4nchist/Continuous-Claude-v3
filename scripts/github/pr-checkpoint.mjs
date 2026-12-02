@@ -44,8 +44,9 @@
  * The base ref and its commit go into why[]. A failed fetch, or a missing fork/main, adds a "may be stale" warning.
  */
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_REPO, bandOf, classify, creditsState, engineTriggerOf, matchGlob, renderPathwayMarker, route } from './review-router.mjs';
@@ -235,7 +236,7 @@ function stampProblem(facts) {
 
 // ---------- rules: each returns a hit {rule, pathway, budget, why} or null ----------
 
-const hit = (rule, pathway, budget, why) => ({ rule, pathway, budget, why });
+const hit = (rule, pathway, budget, why, sample = null) => ({ rule, pathway, budget, why, ...(sample ? { sample } : {}) });
 const list = (paths) => paths.join(', ');
 
 /**
@@ -368,7 +369,9 @@ function bandRule(c) {
   }
   const docs = docsOnlyReason(c);
   if (docs) return hit('RB', 'none', [0, 0], [`${head}: ${docs} A docs-only PR gets no CodeRabbit PR bot, even with risk:high (interim rule).`]);
-  const cause = crTrigger(b, c.engineCause);
+  // A blind sample (re-gate-summary-sample) is drawn only at CRITICAL: a HIGH sample is not planned. The draw is a fact (facts.blind_sample), never made here.
+  const blind = !crTrigger(b, c.engineCause) && b.band === 'CRITICAL' && c.blindDrawn;
+  const cause = blind ? 'a blind sample (coderabbit.blind_sample_rate)' : crTrigger(b, c.engineCause);
   if (!cause) {
     return hit('RB', 'none', [0, 0], [`${head}: no CodeRabbit PR bot under the interim rule (trigger: ${triggerOf(c)}). It needs the risk:high label, or band CRITICAL with a trust-boundary or security-tier file. The internal review stack covers it.`]);
   }
@@ -376,7 +379,9 @@ function bandRule(c) {
   if (capped) return hit('RB', 'none', [0, 0], [`${head}: ${capped}`]);
   const budget = budgetPair(c.botBudget[b.band] ?? [1, 1]);
   const month = typeof c.monthFiles === 'number' ? ` Month-to-date ${c.monthFiles} of ${c.monthCap ?? 'no cap'} file(s) (${LEDGER_NOTE}).` : '';
-  return hit('RB', 'coderabbit', budget, [`${head}: CodeRabbit ${budget[0]}+${budget[1]}. Cause: ${cause}.${month}`]);
+  // Before the flip the CRITICAL interim-rule CodeRabbit reviews are the sample: tag the row (kind interim-critical), or blind when the draw made it.
+  const sample = b.band === 'CRITICAL' ? { kind: blind ? 'blind' : 'interim-critical' } : null;
+  return hit('RB', 'coderabbit', budget, [`${head}: CodeRabbit ${budget[0]}+${budget[1]}. Cause: ${cause}.${month}`], sample);
 }
 
 const fallbackRule = (c) => hit('R5', 'coderabbit', c.classBudget, [`Class ${c.budgetClass} (reviewable paths): CodeRabbit ${c.classBudget[0]}+${c.classBudget[1]}.`]);
@@ -435,7 +440,7 @@ function combine(hits) {
   // The same holds for RB: a parser file in a HIGH PR still means one review and no loop.
   const counted = hits.some((h) => h.rule === 'R2') ? hits.filter((h) => h.rule !== 'R3' && h.rule !== 'RB') : hits;
   const budget = counted.reduce((b, h) => [Math.max(b[0], h.budget[0]), Math.max(b[1], h.budget[1])], [0, 0]);
-  return { pathway, budget, why: hits.flatMap((h) => h.why), rules: hits.map((h) => h.rule) };
+  return { pathway, budget, why: hits.flatMap((h) => h.why), rules: hits.map((h) => h.rule), sample: hits.map((h) => h.sample).find(Boolean) ?? null };
 }
 
 // ---------- options ----------
@@ -586,7 +591,7 @@ function contextOf(facts, policy) {
     cls, matched, paths, credits, cli: facts.cli ?? null, dependabot: Boolean(facts.dependabot), answerKey: answerKeyHitsOf(paths),
     band: bandOf(facts.files, policy, { labels: facts.labels ?? [] }), botBudget: policy.matrix?.bot_budget ?? {}, engineCause: engineTriggerOf(facts.engine),
     critical: tagged(paths, policy.checkpoint?.critical), parser: tagged(paths, policy.checkpoint?.parser),
-    monthFiles: facts.ledger_month_files, monthCap: monthCapOf(policy),
+    monthFiles: facts.ledger_month_files, monthCap: monthCapOf(policy), blindDrawn: facts.blind_sample?.drawn === true,
     size: sizeOf(reviewable, facts.files), budgetClass, classBudget: classBudget(policy, budgetClass), greptile: greptileOf(cls, policy, credits), capacity: resultCapacity(policy, facts),
   };
 }
@@ -609,7 +614,52 @@ export function recommend(facts, policy) {
   const wait = waitWhy(c, picked);
   const options = orderFor(c, picked).map((p) => optionOf(c, picked, p));
   const recommended = wait?.recommended ?? picked.pathway;
-  return { ...base, ...auto(recommended), recommended, options, why: [...picked.why, ...(wait?.why ?? []), ...notes], budget: picked.budget };
+  const sample = recommended === 'coderabbit' && picked.sample ? { sample: picked.sample } : {};
+  return { ...base, ...auto(recommended), recommended, options, why: [...picked.why, ...(wait?.why ?? []), ...notes], budget: picked.budget, ...sample };
+}
+
+// ---------- blind CodeRabbit sample (re-gate-summary-sample) ----------
+
+/**
+ * The blind draw: an HMAC-SHA256 of the PR number alone, keyed by a secret salt kept outside the repo. The head, the time and the files take no part,
+ * so a push cannot redraw it. The first 6 bytes give a number in [0, 1); drawn means that number is below the rate.
+ * Fails closed: no salt (not a non-blank string), a rate that is not a number above 0 and up to 1, or a PR number that is not a positive whole number
+ * gives drawn false. The result holds a reason word and never the salt.
+ */
+export function blindSampleOf({ pr, salt, rate }) {
+  if (typeof salt !== 'string' || salt.trim() === '') return { drawn: false, reason: 'no-salt' };
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0 || rate > 1) return { drawn: false, reason: 'rate' };
+  if (!Number.isInteger(pr) || pr < 1) return { drawn: false, reason: 'pr' };
+  const share = createHmac('sha256', salt).update(`pr:${pr}`).digest().readUIntBE(0, 6) / 2 ** 48;
+  return share < rate ? { drawn: true, reason: 'drawn' } : { drawn: false, reason: 'not-drawn' };
+}
+
+/** The default place of the salt: outside every checkout, beside the other review-engine state. */
+const SALT_FILE = path.join(os.homedir(), '.claude', 'state', 'review-engine', 'blind-sample.salt');
+
+/**
+ * The salt text, or null. A file inside this checkout, inside the work checkout or inside the primary checkout above a worktree is refused unread:
+ * a salt in the repo tree could be committed. A missing or blank file gives null, which turns sampling off.
+ */
+export function readBlindSalt({ file = process.env.CCV3_BLIND_SAMPLE_SALT_FILE || SALT_FILE } = {}) {
+  const here = sameForm(file);
+  const aboveWorktree = path.basename(path.dirname(ROOT)) === 'worktrees' ? [path.resolve(ROOT, '..', '..', '..')] : [];
+  const roots = [ROOT, workTop(), ...aboveWorktree].map(sameForm);
+  if (roots.some((r) => here === r || here.startsWith(r + path.sep))) return null;
+  try {
+    const text = readFileSync(file, 'utf8').trim();
+    return text === '' ? null : text;
+  } catch { return null; }
+}
+
+/**
+ * The facts.blind_sample value, or null when the rate is not a number above 0 (the salt is then never read). policy.coderabbit.blind_sample_rate is the
+ * rate (code fallback 0, off). readSalt is a seam: the tests pass the salt in.
+ */
+export function sampleFactOf({ pr, policy, readSalt = readBlindSalt }) {
+  const rate = policy?.coderabbit?.blind_sample_rate;
+  if (typeof rate !== 'number' || !(rate > 0)) return null;
+  return blindSampleOf({ pr, salt: readSalt(), rate });
 }
 
 // ---------- real inputs (read-only) ----------
@@ -799,7 +849,9 @@ function gatherFacts(configText, stateDir, readMonth = ledgerMonthFiles, opts = 
   const asDependabot = dependabot || opts.dependabot === true;
   const gate = probeGate({ opts, view, facts: { ...facts, dependabot: asDependabot }, policy });
   const capacity = readCapacity({ now, stamp, view, pr: opts.pr ?? view.number, dependabot: asDependabot, policy, gate });
-  return { ...facts, capacity };
+  // The blind draw joins the facts only at a rate above 0, so the salt file is never read while sampling is off (the default).
+  const sample = sampleFactOf({ pr: opts.pr ?? view.number, policy });
+  return { ...facts, capacity, ...(sample ? { blind_sample: sample } : {}) };
 }
 
 // ---------- PR B: --confirm (record a pathway) and --apply (label, then ready) ----------
@@ -835,6 +887,8 @@ export function confirmRecord({ result, facts, pathway, by }) {
     head: facts.stamp.head, body_sha256: facts.stamp.body_sha256, pathway, label: LABELS[pathway], class: result.class,
     recommended: result.recommended, decided_by: by, at: facts.now,
     budget: recordBudget(pathway, result.options.find((o) => o.pathway === pathway), result.budget),
+    // A sample row only when the chosen pathway is a review: a pick of none or wait made no sample.
+    ...(result.sample?.kind && ['coderabbit', 'both'].includes(pathway) ? { sample: result.sample.kind } : {}),
   };
 }
 

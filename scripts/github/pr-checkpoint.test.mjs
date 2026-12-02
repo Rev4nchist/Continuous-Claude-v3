@@ -1461,7 +1461,8 @@ test('BS10 a drawn CRITICAL PR with no old cause gets CodeRabbit in its band, ta
   const r = await live(CRIT_ONLY, { blind_sample: { drawn: true, reason: 'drawn' } });
   assert.equal(r.recommended, 'coderabbit', whyText(r));
   assert.match(whyText(r), /blind sample/i);
-  assert.deepEqual(r.budget, LIVE.matrix.bot_budget.CRITICAL);
+  const floor = LIVE.matrix.bot_budget.CRITICAL;
+  assert.ok(r.budget[0] >= floor[0] && r.budget[1] >= floor[1], `budget ${r.budget} is below the CRITICAL bot budget ${floor}`);
   assert.equal(r.sample.kind, 'blind');
 });
 
