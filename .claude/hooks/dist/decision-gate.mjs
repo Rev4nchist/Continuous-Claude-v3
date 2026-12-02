@@ -734,7 +734,7 @@ function readyCallsAcrossShells(raw) {
 function isReadyShape(raw) {
   return readyCalls(raw).open > 0;
 }
-var GH_API_GRAPHQL = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?api[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
+var GH_API_GRAPHQL = /\bgh(?:\.exe)?["']?[ \t]+(?:[^\s|;&]+[ \t]+)*?api[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
 var FILE_QUERY_FLAG = /(?:^|[ \t])(?:-[Ff]|--field|--raw-field)(?:=|[ \t]*)query=@|(?:^|[ \t])--input(?:=|[ \t]|$)/i;
 var RUNS_INSIDE = /\$\(|`|<\(/;
 function fileFedGraphql(raw) {
@@ -3669,6 +3669,9 @@ function knownDirs(dirs, home) {
 var firstCovered = (deps, dirs) => dirs.find((d) => coveredAmong(deps, [d]) !== null) ?? null;
 var RAW_CD = /^(?:cd|chdir|pushd|set-location|sl|push-location)$/i;
 function rawDirs(raw, tool, cwd, shell, home) {
+  return [.../* @__PURE__ */ new Set([...knownDirs(rawDirList(raw, tool, cwd, shell), home), ...moveTargets(raw, cwd, shell, home)])];
+}
+function rawDirList(raw, tool, cwd, shell) {
   const out3 = [cwd];
   for (const call of pushCallsIn(raw, mayRunUnderCmd(tool))) {
     for (const base of dirsAfter(cwd, call.cds, shell, true)) out3.push(base, chainDir(base, callDirsOf(call), shell));
@@ -3683,7 +3686,7 @@ function rawDirs(raw, tool, cwd, shell, home) {
       out3.push(chained);
     }
   }
-  return [.../* @__PURE__ */ new Set([...knownDirs(out3, home), ...moveTargets(raw, cwd, shell, home)])];
+  return out3;
 }
 function payloadWords(raw, shell) {
   const top = pairedWords(raw, shell === "pwsh");
@@ -3741,7 +3744,8 @@ function graphqlFileDenies(raw, tool, deps, cwd, shell) {
   const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
   const app = firstCovered(deps, dirs);
   if (app !== null) return [{ ...deny("graphql-file-query", `${GRAPHQL_FILE_WHY}${inAppFolder(app)}`), homeFlags: true }];
-  if (dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny("graphql-file-query", GRAPHQL_FILE_WHY)];
+  const lost = rawDirList(raw, tool, cwd, shell).some((d) => isUnexpanded(d) && knownDirs([d], deps.home).length === 0);
+  if (lost || dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny("graphql-file-query", GRAPHQL_FILE_WHY)];
   for (const d of dirs) {
     const place = appPlace(deps, d);
     if (place.corrupt) return [registryCorruptDeny(place.corrupt, d, "other")];

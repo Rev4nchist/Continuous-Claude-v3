@@ -164,8 +164,12 @@ export function isReadyShape(raw: string): boolean {
 
 // ---------- GraphQL query from a file ----------
 
-/** A gh call, then api, then the word graphql, in one part: flags and their values may stand between (gh -R x api graphql, gh api --hostname h graphql). */
-const GH_API_GRAPHQL = /\bgh[ \t]+(?:[^\s|;&]+[ \t]+)*?api[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
+/**
+ * A gh call, then api, then the word graphql, in one part: flags and their values may stand between (gh -R x api graphql, gh api --hostname h graphql).
+ * The word is gh or gh.exe, bare or at the end of a path, with or without a closing quote (& "C:\Program Files\GitHub CLI\gh.exe" api graphql): the match is on the raw
+ * text, with no lexer, so any text before it (a call operator, a path, an open quote) is ignored (CLI run 1 finding 3, V7.6).
+ */
+const GH_API_GRAPHQL = /\bgh(?:\.exe)?["']?[ \t]+(?:[^\s|;&]+[ \t]+)*?api[ \t]+(?:[^\s|;&]+[ \t]+)*?graphql\b/i;
 /** A query fed from a file or stdin: -F or -f or --field or --raw-field query=@x (the value may touch the flag), or --input in any spelling. */
 const FILE_QUERY_FLAG = /(?:^|[ \t])(?:-[Ff]|--field|--raw-field)(?:=|[ \t]*)query=@|(?:^|[ \t])--input(?:=|[ \t]|$)/i;
 /** A part that runs another command inside itself: its read command is no longer only a read. */

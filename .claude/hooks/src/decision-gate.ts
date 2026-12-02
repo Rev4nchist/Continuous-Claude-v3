@@ -2039,6 +2039,10 @@ const firstCovered = (deps: Deps, dirs: string[]): string | null => dirs.find((d
  */
 const RAW_CD = /^(?:cd|chdir|pushd|set-location|sl|push-location)$/i;
 function rawDirs(raw: string, tool: string | undefined, cwd: string, shell: 'bash' | 'pwsh', home: string): string[] {
+  return [...new Set([...knownDirs(rawDirList(raw, tool, cwd, shell), home), ...moveTargets(raw, cwd, shell, home)])];
+}
+/** The folders of rawDirs before knownDirs leaves out an unexpanded one: a caller that fails closed on a folder it cannot place reads this list. */
+function rawDirList(raw: string, tool: string | undefined, cwd: string, shell: 'bash' | 'pwsh'): string[] {
   const out = [cwd];
   for (const call of pushCallsIn(raw, mayRunUnderCmd(tool))) {
     for (const base of dirsAfter(cwd, call.cds, shell, true)) out.push(base, chainDir(base, callDirsOf(call), shell));
@@ -2055,7 +2059,7 @@ function rawDirs(raw: string, tool: string | undefined, cwd: string, shell: 'bas
       out.push(chained);
     }
   }
-  return [...new Set([...knownDirs(out, home), ...moveTargets(raw, cwd, shell, home)])];
+  return out;
 }
 /**
  * Round 3 C3 (F-1, F-2): the quote-paired words (pairedWords) of the text, and of each word in it that holds a blank (a payload such as
@@ -2150,7 +2154,9 @@ function graphqlFileDenies(raw: string, tool: string | undefined, deps: Deps, cw
   const dirs = rawDirs(raw, tool, cwd, shell, deps.home).filter((d) => !isUnexpanded(d));
   const app = firstCovered(deps, dirs);
   if (app !== null) return [{ ...deny('graphql-file-query', `${GRAPHQL_FILE_WHY}${inAppFolder(app)}`), homeFlags: true }];
-  if (dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny('graphql-file-query', GRAPHQL_FILE_WHY)];
+  // CLI run 1 finding 1 (seat ruling): a `cd $X` folder that knownDirs cannot place (rawDirs leaves it out) counts as unplaced, fails closed and gets the plain text. A literal uncovered folder still passes.
+  const lost = rawDirList(raw, tool, cwd, shell).some((d) => isUnexpanded(d) && knownDirs([d], deps.home).length === 0);
+  if (lost || dirs.some((d) => ccv3OrUnplaced(deps, d))) return [deny('graphql-file-query', GRAPHQL_FILE_WHY)];
   for (const d of dirs) {
     const place = appPlace(deps, d);
     if (place.corrupt) return [registryCorruptDeny(place.corrupt, d, 'other')];
