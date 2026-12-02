@@ -16,6 +16,8 @@ import { clearPagesDir, clearStateDir, writePagesFile } from './state-fixture';
  *     (a phone-only fault; the extra lines of a tile stay in the page for desktop and for the text reads)
  *   4 The day says "not checked: the source could not be read" once per reader (three times) when its input is missing; it must say it ONCE
  *   6 Data sources lists the five reader rows again under the App health strip, which shows them already; those rows must be folded (still in the page)
+ *   7 the accounting block (seven bucket tiles and a long Reconciled paragraph) is a tall block; it must be one compact line of chips, with the
+ *     long text folded (still in the page), and the words smoke.spec.ts reads (Attributed, Unaccounted, Duplicates, No project, Reconciled.) still visible
  *   5 the health strip shows the AGE of a reader that failed or is degraded ("stale, 57 min"); it must show the REASON ("missing") and no age
  */
 
@@ -103,4 +105,18 @@ test('6 Data sources keeps its own rows open and folds the reader rows the healt
   await expect(page.getByTestId('source-stalls')).toBeHidden();
   await page.getByTestId('source-readers-fold').locator('summary').click();
   await expect(page.getByTestId('source-stalls')).toBeVisible();
+});
+
+test('7 the accounting block is compact: chips in a short block, the long text folded', async ({ page }) => {
+  await page.goto('/');
+  for (const label of ['Attributed', 'Unaccounted', 'Duplicates', 'No project']) {
+    await expect(page.getByText(label, { exact: true })).toBeVisible();
+  }
+  await expect(page.getByText('Reconciled.')).toBeVisible();
+  const block = page.getByText('Attributed', { exact: true }).locator('xpath=ancestor::section[1]');
+  const height = (await block.boundingBox())!.height;
+  expect(height, 'accounting block height').toBeLessThanOrEqual(130);
+  const long = page.getByText(/hand-authored alias mapping/);
+  await expect(long).toHaveCount(1);
+  await expect(long).toBeHidden();
 });
