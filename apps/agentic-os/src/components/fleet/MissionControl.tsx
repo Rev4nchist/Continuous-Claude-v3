@@ -340,7 +340,7 @@ export function MissionControl({
               )}
 
               <div className="order-8 min-w-0 lg:order-none">
-                <SourceHealth sources={sources} />
+                <SourceHealth sources={sources} readerIds={data.health.readers.map((r) => r.id)} />
               </div>
             </div>
           </div>
