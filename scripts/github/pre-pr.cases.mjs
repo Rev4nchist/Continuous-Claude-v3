@@ -6066,3 +6066,15 @@ test('AM7: --help names every exit code, exit 2 included', () => {
   assert.equal(r.status, 0);
   for (const code of ['0', '1', '2', '3', '75']) assert.match(r.stdout, new RegExp(`exit ${code}\\b`), `exit ${code} is not named: ${r.stdout}`);
 });
+
+// Card env-step-own-property (CLI run 1 of pre-pr-app-mode): an app gate id is free text. `constructor` passes the id pattern, and the env step then
+// read an inherited Object member as the gate's needs and threw (exit 3, no stamp). The id is refused here, and the env step reads own keys only (V17).
+test('AM8: an app gate named like an inherited Object member is refused with one FAIL line that names app_gates, and the real env step never throws', async () => {
+  assert.ok(PRE.appGatesOf(APP_CONFIG([{ id: 'constructor', cmd: 'node', args: ['--test'] }])).problems.length > 0, 'appGatesOf accepts the id constructor');
+  const repo = makeRepo();
+  const { result, gateRuns } = await prePr(repo, { mode: 'app', config: APP_CONFIG([{ id: 'constructor', cmd: 'node', args: ['--test'] }]), envCheck: envStep });
+  assert.equal(result.ok, false, result.lines.join('\n'));
+  assert.deepEqual(gateRuns, []);
+  assert.ok(result.lines.some((l) => /^FAIL\b.*app_gates/.test(l)), result.lines.join('\n'));
+  assert.ok(!existsSync(path.join(repo.dir, STAMP_REL)), 'no stamp');
+});
