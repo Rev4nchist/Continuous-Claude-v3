@@ -25,6 +25,12 @@
 //   R22 a model outside the allowlist (Auto, -fast, haiku) runs, or a modelMismatch counts as a good run
 //   R23 the raw stream is not saved whole, or the audit gets another run id than the ledger id
 //   R24 a missing path option falls back to the live ledger or the home folder
+//   R25 the audit gets no git function, so it has no head list and voids a clean run (the live smoke run, 12-01)
+//   R26 the git function reads another repo than root, or hides a failed git call
+//   R27 a saved stream is not audited again through the replay audit step, or a pass is not counted
+//   R28 a re-audit that voids is counted
+//   R29 a re-audit takes a non-dev PR
+//   R30 a stream with no answer is counted as a verdict
 // All fixtures are inline: synthetic PR numbers, a temp tree, injected deps. No live ledger, no network, no real PR id.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -33,7 +39,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
-import { assertDevPr, buildRealDeps, outsideDiffItem, pickCandidates, runReplay } from './verify-replay.mjs';
+import { assertDevPr, buildRealDeps, outsideDiffItem, pickCandidates, reauditSaved, runReplay } from './verify-replay.mjs';
 
 const SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
@@ -409,4 +415,87 @@ test('R24 a missing path option is an error, never the live ledger or the home f
   for (const name of ['ledgerPath', 'statePath', 'outDir', 'root', 'cfg']) {
     assert.throws(() => realDeps({ opts: { [name]: undefined } }), (e) => e instanceof TypeError && e.message.includes(name), name);
   }
+});
+
+test('R25 the audit gets a git function and the comment sha, so glob results in the tree are not void', async () => {
+  // Breaks when: audit() leaves out git or head: read-audit has no head list then and voids every glob entry (the live smoke run).
+  const r = realDeps({ io: { runGit: () => ({ status: 0, stdout: '' }) } });
+  try {
+    await r.d.audit({ streamPath: 'x.gz', runId: '101:1', pr: 101, head: SHA, round: 1 });
+    assert.equal(typeof r.rec.audits[0].git, 'function');
+    assert.equal(r.rec.audits[0].head, SHA);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('R26 the git function reads the repo of root and returns status and text unchanged', async () => {
+  // Breaks when: git runs without -C root, or a failed call is turned into status 0.
+  const calls = [];
+  const runGit = (cmd, args) => { calls.push([cmd, args]); return { status: 128, stdout: 'out', stderr: 'bad' }; };
+  const r = realDeps({ io: { runGit } });
+  try {
+    await r.d.audit({ streamPath: 'x.gz', runId: 'k', pr: 101, head: SHA, round: 1 });
+    const res = r.rec.audits[0].git(['ls-tree', '-r', '-z', SHA]);
+    assert.deepEqual(calls[0], ['git', ['-C', r.opts.root, 'ls-tree', '-r', '-z', SHA]]);
+    assert.equal(res.status, 128);
+    assert.equal(res.stdout, 'out');
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+// ---------- re-audit of a saved stream ----------
+
+const streamOf = (answer) => [
+  JSON.stringify({ type: 'system', subtype: 'init', model: 'Grok 4.7 256K High' }),
+  JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: answer, usage: {} }),
+].join('\n') + '\n';
+
+function reauditDeps(tree, over = {}) {
+  const d = deps(tree, over);
+  return { ...d, readStream: async () => streamOf(verdictText({ verdict: 'CONFIRMED', policy: false, reason: 'ok' })) };
+}
+
+test('R27 a saved stream is audited again through the replay audit step, and a pass counts', async () => {
+  // Breaks when: the re-audit skips deps.audit, or counts the verdict without the audit, or reads no answer from the stream.
+  const t = tempTree();
+  try {
+    const d = reauditDeps(t.tree);
+    const rec = await reauditSaved({ finding: finding(), streamPath: 's.gz', runId: 'LEDGER-9', cfg: CFG, deps: d, greenSha: 'c'.repeat(40) });
+    assert.equal(rec.row.counted, true);
+    assert.equal(rec.row.verdict, 'CONFIRMED');
+    assert.equal(rec.reaudit, true);
+    assert.equal(rec.greenSha, 'c'.repeat(40));
+    assert.equal(rec.runId, 'LEDGER-9');
+    assert.equal(d.calls.length, 0);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R28 a re-audit that voids stays void', async () => {
+  // Breaks when: the verdict is counted although the audit patch says void.
+  const t = tempTree();
+  try {
+    const d = reauditDeps(t.tree, { audit: () => ({ patch: { status: 'failed', void: true, reason: 'read-audit: outside-path' } }) });
+    const rec = await reauditSaved({ finding: finding(), streamPath: 's.gz', runId: 'LEDGER-9', cfg: CFG, deps: d, greenSha: 'c'.repeat(40) });
+    assert.equal(rec.row.counted, false);
+    assert.equal(rec.row.reason, 'read-audit: outside-path');
+    assert.equal(rec.v, undefined);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R29 a re-audit refuses a non-dev PR and starts no run', async () => {
+  // Breaks when: the re-audit skips the dev check that runReplay makes.
+  const t = tempTree();
+  try {
+    const d = reauditDeps(t.tree);
+    await assert.rejects(reauditSaved({ finding: finding({ pr: 500 }), streamPath: 's.gz', runId: 'X', cfg: CFG, deps: d, greenSha: 'c'.repeat(40) }), (e) => e.code === 'NOT_DEV');
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('R30 a re-audit of a stream with no answer is unverified, not a verdict', async () => {
+  // Breaks when: an empty or broken stream is counted as uncertain.
+  const t = tempTree();
+  try {
+    const d = { ...reauditDeps(t.tree), readStream: async () => 'not json\n' };
+    const rec = await reauditSaved({ finding: finding(), streamPath: 's.gz', runId: 'LEDGER-9', cfg: CFG, deps: d, greenSha: 'c'.repeat(40) });
+    assert.equal(rec.row.counted, false);
+    assert.equal(rec.row.reason, 'unverified');
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
 });
