@@ -25,6 +25,7 @@ const APP_URL = 'https://github.com/acme/app-fg.git';
 const OTHER_URL = 'https://github.com/acme/other-fg.git';
 
 let root = '';
+let home = '';
 const dirs: Record<'cc' | 'app' | 'plain', string> = { cc: '', app: '', plain: '' };
 const git = (cwd: string, ...args: string[]): void => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
@@ -49,6 +50,10 @@ beforeAll(() => {
   dirs.plain = repo('other-fg', OTHER_URL);
   // Only app-fg is a registered, active project: that makes it a covered folder. other-fg is registered nowhere.
   writeFileSync(join(root, 'project-registry.json'), JSON.stringify({ projects: [{ key: 'app-fg', path: dirs.app }] }));
+  // A covered app folder reads decisions.enforce from the HOME copy only (homeFlags), so the child gets its own home: a clean machine (Hooks CI on Linux) has none.
+  home = join(root, 'home');
+  mkdirSync(join(home, 'continuous-claude'), { recursive: true });
+  writeFileSync(join(home, 'continuous-claude', 'review-router.config.json'), JSON.stringify({ decisions: { enforce: true, enforcePush: true } }));
 }, 120_000);
 afterAll(() => { if (root !== '') rmSync(root, { recursive: true, force: true }); });
 
@@ -57,7 +62,7 @@ type Row = { hook: string; decision: string; reason: string; tool: string };
 function ask(command: string, where: keyof typeof dirs = 'cc', tool = 'Bash'): { denied: boolean; why: string; row?: Row } {
   const cwd = dirs[where];
   const log = join(root, `guard-${Math.random().toString(16).slice(2)}.jsonl`);
-  const env: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: join(root, 'decisions.json'), CCV3_GUARD_DECISIONS_LOG: log, LANE_REGISTRY_PATH: join(root, 'project-registry.json') };
+  const env: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: join(root, 'decisions.json'), CCV3_GUARD_DECISIONS_LOG: log, LANE_REGISTRY_PATH: join(root, 'project-registry.json'), HOME: home, USERPROFILE: home };
   delete env.VITEST;
   const r = spawnSync('node', [DIST], { input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd, session_id: 's-fgq' }), encoding: 'utf8', windowsHide: true, env });
   expect(r.error, 'the hook did not start').toBeUndefined();
@@ -102,6 +107,38 @@ describe('FG2 gh flags first, gh.exe, a quoted gh and flags before graphql', () 
   ])('%s', (_n, cmd) => {
     const a = ask(cmd, 'cc');
     expect(a.denied, `must be denied: ${a.why}`).toBe(true);
+  });
+});
+
+describe('FG2b the PowerShell call operator and a gh path (CLI run 1 finding 3)', () => {
+  it.each([
+    ['& "path\\gh.exe" (quoted, spaces)', '& "C:\\Program Files\\GitHub CLI\\gh.exe" api graphql --input body.json'],
+    ["& 'path\\gh.exe' (single quotes)", "& 'C:\\Program Files\\GitHub CLI\\gh.exe' api graphql -F query=@q.graphql"],
+    ['& path\\gh.exe (unquoted)', '& C:\\tools\\gh.exe api graphql --input body.json'],
+    ['"path\\gh.exe" with no operator', '"C:\\tools\\gh.exe" api graphql -F query=@q.graphql'],
+    ['a bash path /usr/bin/gh', '/usr/bin/gh api graphql --input body.json'],
+  ])('%s is denied', (_n, cmd) => {
+    expect(ask(cmd, 'cc', 'PowerShell').denied, 'PowerShell tool').toBe(true);
+    expect(ask(cmd, 'cc', 'Bash').denied, 'Bash tool').toBe(true);
+    expect(ask(cmd, 'app', 'PowerShell').denied, 'app folder').toBe(true);
+  });
+  it('a path that only ends in gh.exe-like text still passes when it is not a gh call', () => {
+    expect(ask('& "C:\\tools\\ghx.exe" api graphql --input body.json', 'cc', 'PowerShell').denied).toBe(false);
+  });
+});
+
+describe('FG2c an unresolved folder change is unplaced (CLI run 1 finding 1)', () => {
+  it.each([
+    ['cd $X; gh api graphql -F query=@q.graphql', 'cd $X; gh api graphql -F query=@q.graphql'],
+    ['cd "$APP" && gh api graphql --input body.json', 'cd "$APP" && gh api graphql --input body.json'],
+    ['Set-Location $X; gh api graphql --input body.json', 'Set-Location $X; gh api graphql --input body.json'],
+  ])('from an uncovered folder: %s', (_n, cmd) => {
+    const a = ask(cmd, 'plain', cmd.startsWith('Set-Location') ? 'PowerShell' : 'Bash');
+    expect(a.denied, `must be denied: ${a.why}`).toBe(true);
+    expect(a.why).toMatch(/inline/i);
+  });
+  it('a literal cd into an uncovered folder still passes', () => {
+    expect(ask(`cd "${dirs.plain.replace(/\\/g, '/')}" && gh api graphql -F query=@q.graphql`, 'plain').denied).toBe(false);
   });
 });
 
