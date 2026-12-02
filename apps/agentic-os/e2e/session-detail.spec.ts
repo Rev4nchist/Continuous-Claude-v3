@@ -514,7 +514,11 @@ test.describe('Sessions view', () => {
     await expect(detailPanel(page)).toHaveCount(0);
     expect(errors).toEqual([]);
   });
+});
 
+// --- Spec 3: the detail panel, six sections ---------------------------------------------------
+
+test.describe('session detail panel', () => {
   test('a card click shows Goal, Plan, Now, Done, Ask, Health and Decisions with the fixture text', async ({
     page,
     request,
