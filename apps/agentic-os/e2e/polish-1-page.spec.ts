@@ -14,6 +14,7 @@ import { clearPagesDir, clearStateDir, writePagesFile } from './state-fixture';
  *     (a phone-only fault: the desktop project passes this row before and after the fix)
  *   3 the four stat tiles are big on a phone: each tile is over 90 px tall or the block is over 180 px, and the first screen goes to numbers
  *     (a phone-only fault; the extra lines of a tile stay in the page for desktop and for the text reads)
+ *   5 the health strip shows the AGE of a reader that failed or is degraded ("stale, 57 min"); it must show the REASON ("missing") and no age
  */
 
 const DAY = '2026-12-02';
@@ -69,4 +70,14 @@ test('3 the stat tiles are compact on a phone: each tile at most 90 px, the bloc
   expect(Math.max(...heights), `tile heights ${JSON.stringify(heights)}`).toBeLessThanOrEqual(90);
   const total = (await block.boundingBox())!.height;
   expect(total, 'the block height').toBeLessThanOrEqual(180);
+});
+
+test('5 a reader that did not answer shows its reason, not an age', async ({ page }) => {
+  await page.goto('/');
+  // The scratch run has no open-PR feed, so the stalls reader fails with the reason "missing" (readers.ts).
+  const reader = page.getByTestId('health-reader-stalls');
+  await expect(reader).toHaveAttribute('data-stale', 'true');
+  await expect(reader).toContainText('missing');
+  await expect(reader).not.toContainText(/d+ min/);
+  await expect(reader).toHaveAttribute('data-status', /error|degraded/);
 });
