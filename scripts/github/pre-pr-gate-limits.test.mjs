@@ -120,17 +120,17 @@ const vitestMjs = () => {
 // HG5 skips, with one printed reason, only when vitest does not resolve. When it resolves, HG5 runs and still fails on a wrong list.
 const HG5_SKIP = vitestMjs() ? false : 'vitest does not resolve from .claude/hooks (no node_modules and no shared store link): run node scripts/worktree/shared-deps.mjs --check';
 
-test('HG1: the main hooks-vitest pass excludes the fifteen serial files and keeps its retry, time limit and reporters', () => {
+test('HG1: the main hooks-vitest pass excludes the fourteen serial files and keeps its retry, time limit and reporters', () => {
   const g = gateById('hooks-vitest');
   const names = serialNames();
-  assert.equal(names.length, 15, `HOOKS_SERIAL_FILES lists ${names.length} files`);
+  assert.equal(names.length, 14, `HOOKS_SERIAL_FILES lists ${names.length} files`);
   assert.deepEqual(excludedNames(g.args), names, `exclude flags in: ${g.args.join(' ')}`);
   for (const a of ['--retry=2', '--testTimeout=30000', '--includeTaskLocation']) assert.ok(g.args.includes(a), `${a} is gone: ${g.args.join(' ')}`);
   assert.ok(g.args.includes('--reporter=./test-support/flake-ledger-reporter.mjs'), 'the flake ledger reporter is gone');
   assert.ok(!g.args.includes('--no-file-parallelism'), 'the main pass stays parallel');
 });
 
-test('HG2: a second pass hooks-vitest-git runs the fifteen files one after another with the same retry, time limit and reporters', () => {
+test('HG2: a second pass hooks-vitest-git runs the fourteen files one after another with the same retry, time limit and reporters', () => {
   const main = gateById('hooks-vitest');
   const g = gateById('hooks-vitest-git');
   assert.ok(g, 'no gate hooks-vitest-git');
@@ -160,7 +160,7 @@ test('HG4: the two passes together run every hooks test file exactly once', () =
   assert.deepEqual([...main, ...git].sort(), all);
 });
 
-test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the fifteen files, the second pass runs only them', { skip: HG5_SKIP }, () => {
+test('HG5: vitest selects what the flags claim (a real "vitest list"): the main pass drops the fourteen files, the second pass runs only them', { skip: HG5_SKIP }, () => {
   const hooks = path.join(ROOT, '.claude/hooks');
   const list = (args) => {
     const r = spawnSync('node', [vitestMjs(), 'list', '--filesOnly', ...args.filter((a) => a === '--exclude' || !a.startsWith('--') || a.endsWith('.test.ts'))], { cwd: hooks, encoding: 'utf8', timeout: 120_000 });
