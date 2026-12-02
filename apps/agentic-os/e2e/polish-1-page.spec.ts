@@ -15,6 +15,7 @@ import { clearPagesDir, clearStateDir, writePagesFile } from './state-fixture';
  *   3 the four stat tiles are big on a phone: each tile is over 90 px tall or the block is over 180 px, and the first screen goes to numbers
  *     (a phone-only fault; the extra lines of a tile stay in the page for desktop and for the text reads)
  *   4 The day says "not checked: the source could not be read" once per reader (three times) when its input is missing; it must say it ONCE
+ *   6 Data sources lists the five reader rows again under the App health strip, which shows them already; those rows must be folded (still in the page)
  *   5 the health strip shows the AGE of a reader that failed or is degraded ("stale, 57 min"); it must show the REASON ("missing") and no age
  */
 
@@ -91,4 +92,15 @@ test('4 The day says "could not be read" once when no input was read, and every 
   const text = (await day.innerText()).replace(/s+/g, ' ');
   expect((text.match(/could not be read/g) ?? []).length, text).toBe(1);
   for (const id of ['day-lands', 'day-sessions']) await expect(page.getByTestId(id)).toContainText('not checked');
+});
+
+test('6 Data sources keeps its own rows open and folds the reader rows the health strip already shows', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('health-reader-stalls')).toBeVisible();
+  for (const id of ['database', 'state-files', 'lane-registry']) await expect(page.getByTestId(`source-${id}`)).toBeVisible();
+  // The reader row is in the page (text reads) but folded.
+  await expect(page.getByTestId('source-stalls')).toHaveCount(1);
+  await expect(page.getByTestId('source-stalls')).toBeHidden();
+  await page.getByTestId('source-readers-fold').locator('summary').click();
+  await expect(page.getByTestId('source-stalls')).toBeVisible();
 });
