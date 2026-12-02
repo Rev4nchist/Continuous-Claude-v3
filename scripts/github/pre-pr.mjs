@@ -173,6 +173,8 @@ export const HOOKS_SERIAL_FILES = [
   // Card prepr-dg-serial-load: both spawn git per row. Alone they take 9.8 s and 5.3 s (slowest row 110 ms and 1.95 s); beside a pre-pr a row hit
   // the 30 s limit (spawnSync git ETIMEDOUT, 5 retry rows in 7 days), and the flake ledger fails a whole run on the second row (.claudedocs/e2e-dg-serial-under-load/).
   'decision-gate', 'decision-gate-cap-override',
+  // Card trace-boot-spawn-serial: 79 s alone; its beforeAll passed the 180000 ms hook timeout in a pre-pr beside other runs (the test timeout flag does not reach a hook).
+  'trace-boot-spawn',
 ].map((n) => `${n}.test.ts`);
 const HOOKS_VITEST_ARGS = ['vitest', 'run', '--retry=2', '--testTimeout=30000', '--includeTaskLocation', '--reporter=default', '--reporter=./test-support/flake-ledger-reporter.mjs'];
 // vitest filters are substrings of the path under .claude/hooks, so the second pass names each file as src/__tests__/<name>.test, without the

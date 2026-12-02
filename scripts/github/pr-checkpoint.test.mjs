@@ -1437,7 +1437,9 @@ test('BS7 readBlindSalt: reads the file and trims it; a missing file, an empty f
   const empty = path.join(dir, 'empty.txt');
   writeFileSync(empty, '\n');
   assert.equal(readBlindSalt({ file: empty }), null);
-  const inRepo = path.join(ROOT, 'scripts', 'github', '.blind-salt-test-never-written');
+  // A file that exists and holds text: without the in-repo guard readBlindSalt would return that text, so this row fails when the guard is removed.
+  const inRepo = path.join(ROOT, 'review-router.config.json');
+  assert.ok(readFileSync(inRepo, 'utf8').trim().length > 0, 'the fixture file holds text');
   assert.equal(readBlindSalt({ file: inRepo }), null, 'a path under the repo is refused without a read');
 });
 
