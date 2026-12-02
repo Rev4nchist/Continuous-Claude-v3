@@ -36,10 +36,4 @@ Decisions these rules shape before any tool call:
 - Never raise the Greptile review tier without Dave's yes.
 - Headless `claude -p` that needs a claude.ai connector: clear `ANTHROPIC_API_KEY` and pass `--allowedTools`.
 
-## Folded into skills
-
-- New platform integration: native CLI, OpenCLI, MCP, then browser. Detail: `cli-integration` skill.
-- Structural code questions (who calls X, what breaks): run `tldr`, then Read the 2-4 files it names. Detail: `tldr-code` skill.
-- Project paths, ports and commands: read `.claude/project-registry.json` (repo copy is canonical). Detail: `project-registry` skill.
-
 A fired rule not about the call is a false fire: record it at once in `~/.claude/logs/rule-router-false-fires.jsonl`.
