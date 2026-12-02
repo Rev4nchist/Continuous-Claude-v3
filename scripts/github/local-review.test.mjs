@@ -2782,6 +2782,10 @@ test('p4-wire: a REFUTED verdict drops the finding from the posted list and neve
   assert.equal(rec.funnel.dropped.byReason.refuted, undefined);
   assert.ok(!rec.dropped.some((d) => d.reason === 'refuted'));
   assert.equal(rec.coverage.ignoredByFilter, 0);
+  // The refuted finding is still in the record, on its verify row (refuted rows only), for the answer-key audit and verify-replay.
+  const gone = rec.verify.find((v) => v.verdict === 'REFUTED');
+  assert.equal(gone.finding?.title, 'Gone');
+  assert.ok(rec.verify.filter((v) => v.verdict !== 'REFUTED').every((v) => v.finding === undefined));
 });
 
 test('p4-wire: a verify call that fails keeps the finding, adds a problem and never drops it; a full cap stops the verify calls, not the review (breaks if a failed call or a cap drops a finding)', async () => {
