@@ -244,6 +244,7 @@ const COORDINATION_TESTS = [
   'run-probes',
   'tracker-page',
   'wake-watch',
+  'seat-assign',
 ];
 const COORDINATION_DB_TESTS = [
   'render-board',
@@ -1205,10 +1206,19 @@ export function failNotes(clean, root) {
 
 /** Card pre-pr-merge-main: a gate FAIL with no "not ok" line (the "1 of 1574" flake) still names the last test file its output mentions, if any. */
 function lastTestFileNote(clean, root) {
-  const found = [...String(clean ?? '').matchAll(/([^\s()'"]+\.(?:test|spec)\.[cm]?[jt]sx?)(?::\d+)?(?::\d+)?/g)].map((m) => m[1]);
+  // The last 200 lines, each cut to its last 1000 characters, and a bounded token: a long line with no space must not cost a quadratic scan.
+  const tail = String(clean ?? '').split(/\r?\n/).slice(-200).map((l) => l.slice(-1000)).join('\n');
+  const found = [...tail.matchAll(/([^\s()'"]{1,300}\.(?:test|spec)\.[cm]?[jt]sx?)(?::\d+){0,2}/g)].map((m) => m[1]);
   if (found.length === 0) return [];
-  const raw = found[found.length - 1].replace(/^file:\/\/\/?/, '');
-  return [`last test file named in the output: ${locationPath(raw, root)}`];
+  const last = found[found.length - 1];
+  return [`last test file named in the output: ${locationPath(/^file:\/\//i.test(last) ? fileUrlPath(last) : last, root)}`];
+}
+
+/** The path of a file: url on any platform. A POSIX root keeps its first slash; a Windows drive path (file:///C:/x) loses the one before the drive. */
+function fileUrlPath(url) {
+  let p;
+  try { p = fileURLToPath(url); } catch { p = decodeURIComponent(url.replace(/^file:\/\//i, '')); }
+  return /^[\\/][A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p;
 }
 
 /**
@@ -2775,7 +2785,7 @@ async function main() {
     const mergeRoot = repoRoot();
     if (!mergeRoot) { console.error(`pre-pr: ${process.cwd()} is not inside a git repository, so there is nothing to merge.`); process.exit(2); }
     const mergeGit = makeGit(mergeRoot);
-    const merged = mergeBase({ git: mergeGit, base: option(args, '--base') ?? 'main', fork: FORK, openPr: ({ branch }) => defaultOpenPr({ git: mergeGit, fork: FORK, branch }) });
+    const merged = mergeBase({ git: mergeGit, base: option(args, '--base') ?? 'main', fork: FORK, fetch: ({ base }) => fetchBase(mergeRoot, base), openPr: ({ branch }) => defaultOpenPr({ git: mergeGit, fork: FORK, branch }) });
     console.log(merged.lines.join('\n'));
     process.exit(merged.ok ? 0 : 1);
   }

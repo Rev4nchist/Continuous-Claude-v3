@@ -6,32 +6,57 @@ import { spawnSync } from 'node:child_process';
 
 const clip = (text, n = 200) => String(text ?? '').trim().split(/\r?\n/)[0].slice(0, n);
 
+/** [owner, repo] of a github.com remote url (https, scp-style or ssh://, with or without .git), or null (an alias host fails closed). */
+function ownerRepo(url) {
+  const scp = /^[^@/\s]+@github\.com:([^/]+)\/(.+?)(?:\.git)?\/?$/.exec(url);
+  if (scp) return [scp[1], scp[2]];
+  try {
+    const u = new URL(url);
+    const m = u.hostname === 'github.com' ? /^\/([^/]+)\/(.+?)(?:\.git)?\/?$/.exec(u.pathname) : null;
+    return m ? [m[1], m[2]] : null;
+  } catch { return null; }
+}
+
 /** The open PR of a branch on the fork, through gh. Throws when gh cannot answer: the caller fails closed. */
 export function defaultOpenPr({ git, fork, branch, run = spawnSync }) {
-  const url = git(['remote', 'get-url', fork]).stdout.trim();
-  const m = /github\.com[:/]([^/]+)\/(.+?)(?:\.git)?$/.exec(url);
-  if (!m) throw new Error(`cannot read the GitHub owner and repo from the ${fork} remote url`);
-  const r = run('gh', ['api', `repos/${m[1]}/${m[2]}/pulls?head=${m[1]}:${branch}&state=open`, '--jq', '.[0].number // empty'], { encoding: 'utf8', windowsHide: true });
+  const parsed = ownerRepo(git(['remote', 'get-url', fork]).stdout.trim());
+  if (!parsed) throw new Error(`cannot read the GitHub owner and repo from the ${fork} remote url`);
+  const [owner, repo] = parsed;
+  // The head filter is one encoded value: an unencoded + & % # in the branch would change the query, and an empty list reads as "no PR" (fail open).
+  const query = `head=${encodeURIComponent(`${owner}:${branch}`)}&state=open`;
+  const r = run('gh', ['api', `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?${query}`, '--jq', '.[0].number // empty'], { encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) throw new Error(clip(r.stderr || r.stdout) || `gh exited ${r.status}`);
   const number = String(r.stdout ?? '').trim();
   return number ? { open: true, number: Number(number) } : { open: false };
 }
 
+const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const plainRef = (name) => PLAIN_REF.test(name) && !name.includes('..') && !/[/.]$/.test(name);
+
+/** The fetch of the base, pinned to refs/remotes/<fork>/<base> (the refspec of pre-pr's fetchBase). Returns { state: 'ok' | 'failed', detail }. */
+function defaultFetch({ git, fork, base }) {
+  const r = git(['fetch', '--quiet', fork, `+refs/heads/${base}:refs/remotes/${fork}/${base}`]);
+  return r.status === 0 ? { state: 'ok', detail: `fetched ${fork}/${base}` } : { state: 'failed', detail: clip(r.stderr) || `exit ${r.status}` };
+}
+
 /**
  * Merge `<fork>/<base>` into the current branch, or refuse.
- * { git, base, fork, openPr }: `git(args)` is the repo's runner ({ status, stdout, stderr }); `openPr({ branch })` is { open, number } or throws.
+ * { git, base, fork, openPr, fetch }: `git(args)` is the repo's runner ({ status, stdout, stderr }); `openPr({ branch })` is { open, number } or throws;
+ * `fetch({ base })` is { state, detail } and only "ok" lets the merge go (pre-pr passes its own fetchBase: timeout, no prompt, pinned refspec).
  * Returns { ok, lines, oldHead, newHead }. A merge, never a rebase: the CLI cap keys on the first own commit, which a rebase rewrites.
  */
-export function mergeBase({ git, base = 'main', fork = 'fork', openPr }) {
+export function mergeBase({ git, base = 'main', fork = 'fork', openPr, fetch = (a) => defaultFetch({ git, fork, base: a.base }) }) {
   const refuse = (...lines) => ({ ok: false, lines: lines.map((l) => `merge-base: REFUSED ${l}`) });
+  if (!plainRef(String(base))) return refuse(`"${base}" is not a plain branch name (letters, digits, . _ - and /): it could reach git as an option or a refspec`);
+  if (git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status === 0) return refuse('a merge is already in progress (MERGE_HEAD exists): finish or abort it by hand first; this mode leaves it alone');
   const branch = git(['branch', '--show-current']).stdout.trim();
   if (!branch) return refuse('the head is detached (no branch): check out the card branch first');
   if (branch === base) return refuse(`${branch} is the base branch: this mode merges ${fork}/${base} into a card branch`);
   const dirty = git(['status', '--porcelain']);
   if (dirty.status !== 0) return refuse(`cannot read the tree (${clip(dirty.stderr)})`);
   if (dirty.stdout.trim()) return refuse('the working tree is not clean (uncommitted or untracked files): commit or move them, then run it again');
-  const fetched = git(['fetch', fork, base]);
-  if (fetched.status !== 0) return refuse(`git fetch ${fork} ${base} failed (${clip(fetched.stderr)}): a stale ref could merge the wrong commit`);
+  const fetched = fetch({ base });
+  if (fetched?.state !== 'ok') return refuse(`the fetch of ${fork}/${base} did not finish (${fetched?.state ?? 'no answer'}: ${fetched?.detail ?? 'no detail'}): a stale ref could merge the wrong commit`);
   const ref = `${fork}/${base}`;
   const counted = git(['rev-list', '--count', `HEAD..${ref}`]);
   if (counted.status !== 0 || !/^\d+$/.test(counted.stdout.trim())) return refuse(`cannot count the commits behind ${ref} (${clip(counted.stderr)})`);
@@ -45,6 +70,8 @@ export function mergeBase({ git, base = 'main', fork = 'fork', openPr }) {
   const files = own.status === 0 ? own.stdout.split(/\r?\n/).filter(Boolean).join(',') : '';
   const merged = git(['merge', '--no-edit', ref]);
   if (merged.status !== 0) {
+    // Abort only a merge that this run started. With no MERGE_HEAD the merge never began (merge.ff=only, unrelated histories): nothing to abort.
+    if (git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status !== 0) return refuse(`git merge did not start (${clip(merged.stderr || merged.stdout)})`, 'nothing changed: the branch is as it was');
     const conflicted = git(['diff', '--name-only', '--diff-filter=U']).stdout.split(/\r?\n/).filter(Boolean);
     const aborted = git(['merge', '--abort']);
     const abortLine = aborted.status === 0 ? 'the merge is aborted and the branch is as it was' : `git merge --abort FAILED (${clip(aborted.stderr)}): run it by hand`;
@@ -58,7 +85,7 @@ export function mergeBase({ git, base = 'main', fork = 'fork', openPr }) {
     newHead,
     lines: [
       `merge-base: merged ${ref} (${behind} commit(s)) into ${branch}: ${oldHead} -> ${newHead}. Nothing is pushed.`,
-      `merge-base: keep a seat GO: node scripts/coordination/v710-check.mjs --go ${oldHead} --new ${newHead} --files ${files || '<card files>'}`,
+      `merge-base: keep a seat GO: node scripts/coordination/v710-check.mjs --go ${oldHead} --new ${newHead} --files "${files || '<card files>'}"`,
       'merge-base: then push (its own command) and run pre-pr.mjs --preflight again.',
     ],
   };
