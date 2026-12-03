@@ -32,17 +32,17 @@ function ItemRow({ item, showId }: { item: WaitingItem; showId: boolean }) {
 /** The first items show; the rest fold into one disclosure, so a long list does not push the sessions below the first screen. */
 const SHOWN = 5;
 
-function Group({ group }: { group: WaitingGroup }) {
+function Group({ group, Heading }: { group: WaitingGroup; Heading: 'h3' | 'h4' }) {
   return (
     <section data-testid="waiting-group" data-group={group.id} data-checked={group.checked ? 'true' : 'false'} className="min-w-0">
-      <h3 className="flex items-baseline gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
+      <Heading className="flex items-baseline gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
         <span>{group.title}</span>
         {group.checked && (
           <span data-testid="waiting-group-count" className="tabular-nums text-foreground">
             {group.items.length}
           </span>
         )}
-      </h3>
+      </Heading>
       {!group.checked ? (
         <p className="px-3 py-2 text-sm text-muted-foreground">not checked: the source could not be read</p>
       ) : group.items.length === 0 ? (
@@ -94,7 +94,7 @@ export function WaitingHome({ waiting, lead }: { waiting: WaitingList; lead?: Re
       </header>
       <div className="divide-y">
         {waiting.groups.map((group) => (
-          <Group key={group.id} group={group} />
+          <Group key={group.id} group={group} Heading={lead === undefined ? 'h3' : 'h4'} />
         ))}
       </div>
     </section>

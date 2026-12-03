@@ -205,10 +205,13 @@ export function MissionControl({
 
         {/* Card agentic-os-polish-1, fault 1: on the overview the session asks and the lane asks are ONE box (waiting-home); every other view keeps the strip alone. */}
         {view === 'overview' ? (
-          <WaitingHome
-            waiting={data.waiting}
-            lead={<ReadyForDave embedded items={ready} onSelect={(id) => choose(id, 'overview')} />}
-          />
+          // With a session open, the detail (order-1) comes first on a phone, as it did when this list sat in the left column (fleet-layout.spec.ts pins it).
+          <div className={panel !== null ? 'order-2 lg:order-none' : undefined}>
+            <WaitingHome
+              waiting={data.waiting}
+              lead={<ReadyForDave embedded items={ready} onSelect={(id) => choose(id, 'overview')} />}
+            />
+          </div>
         ) : (
           <ReadyForDave items={ready} onSelect={(id) => choose(id, 'overview')} />
         )}

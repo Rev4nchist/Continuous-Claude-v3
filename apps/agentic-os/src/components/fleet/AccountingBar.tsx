@@ -137,6 +137,14 @@ export function AccountingBar({ fleet }: { fleet: FleetOverview }) {
           dozen path spellings without double-counting. The check proves no row was lost; it cannot prove a row was attributed to the right
           project — that depends on a hand-authored alias mapping.
         </p>
+        {/* The chips carry their hint as a title (hover only); the same words sit here for touch and screen readers. */}
+        <ul className="mt-1 space-y-0.5 leading-relaxed">
+          {([...buckets, ...harness] as Chip[]).map((chip) => (
+            <li key={chip.label}>
+              <span className="font-medium">{chip.label}:</span> {chip.hint}
+            </li>
+          ))}
+        </ul>
       </details>
     </section>
   );

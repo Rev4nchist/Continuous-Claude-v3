@@ -32,7 +32,7 @@ export function NavTabs({ view, onSelect }: { view: ViewId; onSelect: (view: Vie
     <nav
       data-testid="nav-tabs"
       aria-label="Views"
-      className="flex min-w-0 flex-1 flex-nowrap items-center gap-x-1.5 overflow-x-auto sm:flex-none"
+      className="flex min-w-0 flex-1 flex-nowrap items-center gap-x-1.5 overflow-x-auto"
     >
       <span className="shrink-0 py-2.5 pr-3 text-xs font-bold">{'\u258c'}agentic-os</span>
       {TABS.map((tab) => {
