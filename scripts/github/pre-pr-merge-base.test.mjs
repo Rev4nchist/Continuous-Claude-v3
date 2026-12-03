@@ -248,3 +248,74 @@ test('MB16: the last test file of a no-name gate FAIL is a repo path for a POSIX
   failNotes(`${'a'.repeat(30000)}\n# fail 1`, '/repo');
   assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
 });
+
+test('MB17: a local branch named fork/main does not win over the remote-tracking ref (CodeRabbit PR 920, merge-base.mjs:60)', () => {
+  const f = fixture();
+  f.pushMain('m1.txt', 'm1\n');
+  run(f.work, ['branch', 'fork/main', 'HEAD']); // refs/heads/fork/main at the card head: the bare name fork/main now means this branch
+  const old = out(f.work, ['rev-parse', 'HEAD']);
+  const r = mergeBase({ git: gitIn(f.work), base: 'main', fork: 'fork', openPr: NO_PR });
+  assert.equal(r.ok, true, r.lines.join('\n'));
+  assert.doesNotMatch(r.lines.join('\n'), /nothing to merge/);
+  assert.notEqual(out(f.work, ['rev-parse', 'HEAD']), old, 'the fetched main was merged');
+  const parents = out(f.work, ['rev-list', '--parents', '-n', '1', 'HEAD']).split(' ');
+  assert.equal(parents[2], out(f.work, ['rev-parse', 'refs/remotes/fork/main']), 'the second parent is the remote-tracking ref');
+});
+
+test('MB18: a branch mergeOptions of --no-commit cannot leave a pending merge that reports success (CodeRabbit PR 920, merge-base.mjs:71)', () => {
+  const f = fixture();
+  f.pushMain('m1.txt', 'm1\n');
+  run(f.work, ['config', 'branch.card/x.mergeOptions', '--no-commit']);
+  const old = out(f.work, ['rev-parse', 'HEAD']);
+  const r = mergeBase({ git: gitIn(f.work), base: 'main', fork: 'fork', openPr: NO_PR });
+  assert.equal(r.ok, true, r.lines.join('\n'));
+  assert.equal(existsSync(path.join(f.work, '.git', 'MERGE_HEAD')), false, 'no pending merge');
+  const now = out(f.work, ['rev-parse', 'HEAD']);
+  assert.notEqual(now, old, 'the head moved');
+  assert.equal(out(f.work, ['rev-list', '--parents', '-n', '1', 'HEAD']).split(' ').length, 3, 'a merge commit was made');
+  assert.match(r.lines.join('\n'), new RegExp(`--new ${now}`));
+});
+
+test('MB19: a merge that exits 0 but made no commit is refused, not reported as a success', () => {
+  const f = fixture();
+  f.pushMain('m1.txt', 'm1\n');
+  const old = out(f.work, ['rev-parse', 'HEAD']);
+  const real = gitIn(f.work);
+  const r = mergeBase({ git: (args) => (args[0] === 'merge' && args[1] !== '--abort' ? { status: 0, stdout: '', stderr: '' } : real(args)), base: 'main', fork: 'fork', openPr: NO_PR });
+  assert.equal(r.ok, false, r.lines.join('\n'));
+  assert.match(r.lines.join('\n'), /made no merge commit/);
+  assert.equal(out(f.work, ['rev-parse', 'HEAD']), old);
+});
+
+test('MB20: a checkout that switches branch during the PR check is refused, and nothing merges into the other branch (CodeRabbit PR 920, merge-base.mjs:71)', () => {
+  const f = fixture();
+  f.pushMain('m1.txt', 'm1\n');
+  const mainBefore = out(f.work, ['rev-parse', 'main']);
+  const r = mergeBase({ git: gitIn(f.work), base: 'main', fork: 'fork', openPr: () => { run(f.work, ['checkout', '-q', 'main']); return { open: false }; } });
+  assert.equal(r.ok, false, r.lines.join('\n'));
+  assert.match(r.lines.join('\n'), /changed while it ran/);
+  assert.equal(out(f.work, ['rev-parse', 'main']), mainBefore, 'main is untouched');
+});
+
+test('MB21: a malformed percent sign in a file url does not break the failure note (CodeRabbit PR 920, pre-pr.mjs:1220)', () => {
+  for (const bad of ['file:///repo/a%zz/x.test.mjs:1:1', 'file:///repo/%E0%A4%A/x.test.mjs:2:2']) {
+    let notes;
+    assert.doesNotThrow(() => { notes = failNotes(`# fail 1\n    at ${bad}`, '/repo'); }, bad);
+    assert.ok(notes.some((n) => /last test file named in the output: .*x\.test\.mjs$/.test(n)), notes.join('\n'));
+  }
+});
+
+test('MB22: --base=<name> reads like --base <name>; a --base with no name is a usage error', () => {
+  const f = fixture();
+  f.pushMain('m1.txt', 'm1\n');
+  const old = out(f.work, ['rev-parse', 'HEAD']);
+  for (const argv of [['--merge-base', '--base=zzz'], ['--merge-base', '--base', 'zzz']]) {
+    const cli = spawnSync(process.execPath, [PRE_PR, ...argv], { cwd: f.work, encoding: 'utf8', env: GIT_ENV, windowsHide: true });
+    assert.equal(cli.status, 1, `${argv.join(' ')}: ${cli.stdout}\n${cli.stderr}`);
+    assert.match(`${cli.stdout}${cli.stderr}`, /fork\/zzz/, `${argv.join(' ')}: the named base is the one it tried`);
+    assert.equal(out(f.work, ['rev-parse', 'HEAD']), old, 'nothing merged');
+  }
+  const bare = spawnSync(process.execPath, [PRE_PR, '--merge-base', '--base'], { cwd: f.work, encoding: 'utf8', env: GIT_ENV, windowsHide: true });
+  assert.equal(bare.status, 2, `${bare.stdout}\n${bare.stderr}`);
+  assert.equal(out(f.work, ['rev-parse', 'HEAD']), old);
+});
