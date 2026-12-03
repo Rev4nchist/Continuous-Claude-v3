@@ -55,9 +55,16 @@ beforeAll(() => {
   // The real entry: the bundle file carries the hook's own name, as dist/destructive-command-guard.mjs does.
   entryBundle = join(tmp, 'destructive-command-guard.mjs');
   bundle(`import './src/destructive-command-guard.ts';`, 'real-entry.ts', entryBundle);
-});
+}, 60_000); // two esbuild bundles: the 10 s default timed out when three pre-pr runs were live (12-03 10:38); the file passes alone in 0.5 s
 
 describe('destructive-command-guard import side effect', () => {
+  it('its beforeAll names a timeout of at least 60 s: the esbuild bundle step passed the 10 s default under load (pre-pr 12-03 10:38, three runs live)', () => {
+    const src = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+    const m = /beforeAll\(\(\) => \{[\s\S]*?\n\}, ([\d_]+)\);/.exec(src);
+    expect(m, 'beforeAll has a timeout as its second argument').not.toBeNull();
+    expect(Number(m![1].replace(/_/g, ''))).toBeGreaterThanOrEqual(60_000);
+  });
+
   it('importing destructive-command-guard outside vitest runs no main() and logs no crash', () => {
     for (const [label, input] of [['empty stdin', ''], ['raw command text', 'git reset --hard']] as const) {
       const { res, rows, lines } = run(importBundle, input, `import-${label.replace(/\W/g, '-')}.jsonl`);

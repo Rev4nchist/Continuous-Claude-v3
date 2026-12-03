@@ -54,7 +54,12 @@ test('S2: no question without a flag stamp for this head', () => {
 test('S5: with no flag stamp the refusal tells the builder that no question is needed and when to ask (card prepr-evidence-gaps, gap 1)', () => {
   // Breaks when: the refusal text drops "No question needed", the default (pre-pr runs the CLI review) or the --skip-cr step to run first.
   const plan = planOf('cli-skip', data({ stampHead: null, stampSkip: null }), { branch: 'feat/x' });
-  assert.equal(plan.refuse, 'No question needed: pre-pr runs the CLI review by default. Ask only to skip it: run pre-pr --skip-cr --body <file> first.');
+  assert.match(plan.refuse, /^No question needed: pre-pr runs the CLI review by default\./);
+  assert.match(plan.refuse, /pre-pr --skip-cr --body <file>/);
+  // Card tool-followups-1203, item 1: --skip-cr starts a REAL full run (no question appears before it), so the text must say so and name the START rule.
+  assert.match(plan.refuse, /starts a full pre-pr run/);
+  assert.match(plan.refuse, /V7\.3 reads and the START word/);
+  assert.match(plan.refuse, /question comes after its stamp/i);
 });
 
 test('S3: the question names branch, head, runs and unreviewed files; two options with the exact labels', () => {

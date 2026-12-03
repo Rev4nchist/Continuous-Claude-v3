@@ -319,3 +319,13 @@ test('MB22: --base=<name> reads like --base <name>; a --base with no name is a u
   assert.equal(bare.status, 2, `${bare.stdout}\n${bare.stderr}`);
   assert.equal(out(f.work, ['rev-parse', 'HEAD']), old);
 });
+
+test('MB23: a checkout that switches branch during the fetch is refused before the "nothing to merge" return (CodeRabbit CLI minor, merge-base.mjs:67)', () => {
+  const f = fixture(); // no new main commit: after the switch to main, 0 commits are behind, which used to read as "nothing to merge" for card/x
+  const old = out(f.work, ['rev-parse', 'HEAD']);
+  const r = mergeBase({ git: gitIn(f.work), base: 'main', fork: 'fork', openPr: NO_PR, fetch: ({ base }) => { run(f.work, ['fetch', '-q', 'fork', `+refs/heads/${base}:refs/remotes/fork/${base}`]); run(f.work, ['checkout', '-q', 'main']); return { state: 'ok', detail: 'fetched' }; } });
+  assert.equal(r.ok, false, r.lines.join('\n'));
+  assert.match(r.lines.join('\n'), /changed while it ran/);
+  assert.doesNotMatch(r.lines.join('\n'), /nothing to merge/);
+  assert.notEqual(out(f.work, ['rev-parse', 'HEAD']), old, 'the setup did switch the checkout');
+});
