@@ -160,4 +160,20 @@ describe('D the own-card exception in the push rule (enforcePush ON)', () => {
     expect(allowed('pwsh -File scripts/git-safe.ps1 push fork coord/my-card', w, 'pwsh')).toBe(true);
     expect(allowed('git commit -F m.txt && git push fork coord/my-card', w)).toBe(true);
   });
+  // Card push-gate-heads-prefix: a heads/ or refs/heads/ spelling names the same branch.
+  it('H1: heads/<prefix>/<held card> and refs/heads/<prefix>/<held card> pass; heads/ of a card not held does not', () => {
+    const w: World = { held: () => ['my-card'] };
+    expect(allowed('git push fork heads/coord/my-card', w)).toBe(true);
+    expect(allowed('git push fork refs/heads/coord/my-card-4', w)).toBe(true);
+    expect(denied('git push fork heads/coord/other-card', { held: () => ['my-card'] })).toBe(true);
+  });
+  it('H2: heads/re/<card> and refs/heads/re/<card> keep the tap, even for a held card', () => {
+    const w: World = { held: () => ['my-card', 're-p4-wire'] };
+    expect(denied('git push fork heads/re/my-card', w)).toBe(true);
+    expect(denied('git push fork refs/heads/re/re-p4-wire', w)).toBe(true);
+  });
+  it('H3: a third path segment after the held card still keeps the tap', () => {
+    expect(denied('git push fork heads/coord/my-card/extra', { held: () => ['my-card'] })).toBe(true);
+    expect(denied('git push fork refs/heads/coord/my-card/extra', { held: () => ['my-card'] })).toBe(true);
+  });
 });

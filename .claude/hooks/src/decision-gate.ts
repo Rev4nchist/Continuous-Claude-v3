@@ -3769,7 +3769,8 @@ function ownCardPush(deps: Deps, branch: string): boolean {
     const left = deps.scanLeft ? deps.scanLeft() - SHIP_RESERVE_MS : HELD_LANES_TIMEOUT_MS;
     if (left < OWN_CARD_MIN_MS) return false;
     const held = deps.heldLanes(Math.min(HELD_LANES_TIMEOUT_MS, left));
-    return held !== null && ownCardBranch(branch, held);
+    // heads/ and refs/heads/ spell the same branch; headName strips them, so heads/re/x reads as re/x and stays refused (card push-gate-heads-prefix).
+    return held !== null && ownCardBranch(headName(branch), held);
   } catch {
     return false;
   }

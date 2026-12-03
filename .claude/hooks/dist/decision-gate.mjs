@@ -4906,7 +4906,7 @@ function ownCardPush(deps, branch) {
     const left = deps.scanLeft ? deps.scanLeft() - SHIP_RESERVE_MS : HELD_LANES_TIMEOUT_MS;
     if (left < OWN_CARD_MIN_MS) return false;
     const held = deps.heldLanes(Math.min(HELD_LANES_TIMEOUT_MS, left));
-    return held !== null && ownCardBranch(branch, held);
+    return held !== null && ownCardBranch(headName(branch), held);
   } catch {
     return false;
   }
