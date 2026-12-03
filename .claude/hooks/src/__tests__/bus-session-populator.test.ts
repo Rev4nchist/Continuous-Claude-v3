@@ -26,6 +26,7 @@ import {
   readFileSync,
   writeFileSync,
   mkdirSync,
+  readdirSync,
 } from 'fs';
 import { join, resolve } from 'path';
 import { tmpdir } from 'os';
@@ -159,6 +160,18 @@ afterEach(() => {
   }
 });
 
+/**
+ * Every bus folder the hook wrote under a project, whatever its id. A negative row asserts this is
+ * empty, so it fails when the hook writes to the WRONG bus too (card atomic-write-lock-timeout).
+ */
+function busEntries(dir: string): string[] {
+  try {
+    return readdirSync(join(dir, '.claude', 'cache', 'session'));
+  } catch {
+    return [];
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Happy path: a normal prompt seeds the bus.
 // ---------------------------------------------------------------------------
@@ -252,6 +265,7 @@ describe('bus-session-populator: guards skip the bus write', () => {
     expect(result.parsed).toEqual({ result: 'continue' });
     // No bus file: the subagent guard skipped the write entirely.
     expect(existsSync(busPathStr)).toBe(false);
+    expect(busEntries(projectDir)).toEqual([]);
   }, TEST_TIMEOUT_MS);
 
   it('short prompts (<15 chars) write nothing', async () => {
@@ -267,6 +281,7 @@ describe('bus-session-populator: guards skip the bus write', () => {
     );
     expect(result.parsed).toEqual({ result: 'continue' });
     expect(existsSync(busPathStr)).toBe(false);
+    expect(busEntries(projectDir)).toEqual([]);
   }, TEST_TIMEOUT_MS);
 
   it('slash commands write nothing', async () => {
@@ -282,6 +297,7 @@ describe('bus-session-populator: guards skip the bus write', () => {
     );
     expect(result.parsed).toEqual({ result: 'continue' });
     expect(existsSync(busPathStr)).toBe(false);
+    expect(busEntries(projectDir)).toEqual([]);
   }, TEST_TIMEOUT_MS);
 });
 
@@ -312,6 +328,7 @@ describe('bus-session-populator: fail-open', () => {
     // No bus file (or directory) could be created under a regular file.
     const busPathStr = await busFilePathFor(fakeProjFile);
     expect(existsSync(busPathStr)).toBe(false);
+    expect(busEntries(fakeProjFile)).toEqual([]);
   }, TEST_TIMEOUT_MS);
 
   it('CCV3_BUS_OFF kill switch: writes no file and still emits continue', async () => {
@@ -328,6 +345,7 @@ describe('bus-session-populator: fail-open', () => {
     expect(result.parsed).toEqual({ result: 'continue' });
     // mutateBus is a no-op under the kill switch -> no file.
     expect(existsSync(busPathStr)).toBe(false);
+    expect(busEntries(projectDir)).toEqual([]);
   }, TEST_TIMEOUT_MS);
 
   it('never crashes on malformed input (missing prompt) -- exits 0, emits continue', async () => {
