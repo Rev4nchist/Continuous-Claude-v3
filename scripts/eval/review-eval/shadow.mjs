@@ -8,7 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codeRabbitOutsideFindings, codeRabbitSeverity, isCodeRabbitUser } from '../../github/review-status.mjs';
+import { defaultLedgerPath } from '../../github/cursor-review.mjs';
 import { chicagoDay } from '../../lib/headless.mjs';
+import { budgetFromFile } from './budget.mjs';
 import { loadConfig, underLocalReview } from './config.mjs';
 import { computeVersions as realComputeVersions } from './engine-version.mjs';
 import { engineVersion, promptSha256 } from './freeze.mjs';
@@ -289,10 +291,14 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  * ok -> { sha40, timedOut, failed: false, findings }; failed or tree_unbuildable -> { failed: true }; cap, frozen or refused -> null
  * (no engine record: the round stays engine_pending and a later sync retries it).
  */
-export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, replayRun = realReplayRun }) {
+export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, replayRun = realReplayRun, liveLedgerPath = defaultLedgerPath(), now = Date.now }) {
   return async ({ pr, rank, sha40 }) => {
+    // The arm is a flag run, and local-review liveClash refuses a flag run on the live cursor ledger: the replay gets its own ledger under the
+    // shadow root. That ledger hides the live runs from the weekly headroom, so the live ledger is read here first (read only).
+    const live = budgetFromFile(liveLedgerPath, cfg, { now: now(), kind: 'shadow', need: 1 });
+    if (!live.ok) return null;
     // The retro runs the engine with the v1 Grok arm; replayRun judges it by the freeze of that prompt version.
-    const res = await replayRun({ pr, round: rank, set: 'shadow', kind: 'shadow', reviewer: 'engine', arm: SHADOW_ARM }, { root: repoRoot, cfg, gh, outRoot: path.join(root, 'replay'), runsPath: path.join(root, 'runs.jsonl') });
+    const res = await replayRun({ pr, round: rank, set: 'shadow', kind: 'shadow', reviewer: 'engine', arm: SHADOW_ARM }, { root: repoRoot, cfg, gh, outRoot: path.join(root, 'replay'), runsPath: path.join(root, 'runs.jsonl'), ledgerPath: path.join(root, 'ledger.jsonl') });
     const at = res.record?.sha40 ?? sha40;
     if (res.status === 'ok') {
       let found = {};
