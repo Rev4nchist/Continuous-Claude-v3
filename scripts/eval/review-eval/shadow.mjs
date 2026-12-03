@@ -8,9 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codeRabbitOutsideFindings, codeRabbitSeverity, isCodeRabbitUser } from '../../github/review-status.mjs';
-import { defaultLedgerPath } from '../../github/cursor-review.mjs';
+import { defaultLedgerPath, readLedger } from '../../github/cursor-review.mjs';
 import { chicagoDay } from '../../lib/headless.mjs';
-import { budgetFromFile } from './budget.mjs';
+import { SHADOW_SESSION, cursorBudget } from './budget.mjs';
 import { loadConfig, underLocalReview } from './config.mjs';
 import { computeVersions as realComputeVersions } from './engine-version.mjs';
 import { engineVersion, promptSha256 } from './freeze.mjs';
@@ -294,11 +294,12 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, replayRun = realReplayRun, liveLedgerPath = defaultLedgerPath(), now = Date.now }) {
   return async ({ pr, rank, sha40 }) => {
     // The arm is a flag run, and local-review liveClash refuses a flag run on the live cursor ledger: the replay gets its own ledger under the
-    // shadow root. That ledger hides the live runs from the weekly headroom, so the live ledger is read here first (read only).
-    const live = budgetFromFile(liveLedgerPath, cfg, { now: now(), kind: 'shadow', need: 1 });
-    if (!live.ok) return null;
+    // shadow root. The weekly headroom reads both ledgers (read only), so the retro runs count against the same shared week as the live runs.
+    const shadowLedger = path.join(root, 'ledger.jsonl');
+    const week = cursorBudget([...readLedger(liveLedgerPath).entries, ...readLedger(shadowLedger).entries], cfg, { now: now(), kind: 'shadow', need: 1 });
+    if (!week.ok) return null;
     // The retro runs the engine with the v1 Grok arm; replayRun judges it by the freeze of that prompt version.
-    const res = await replayRun({ pr, round: rank, set: 'shadow', kind: 'shadow', reviewer: 'engine', arm: SHADOW_ARM }, { root: repoRoot, cfg, gh, outRoot: path.join(root, 'replay'), runsPath: path.join(root, 'runs.jsonl'), ledgerPath: path.join(root, 'ledger.jsonl') });
+    const res = await replayRun({ pr, round: rank, set: 'shadow', kind: 'shadow', reviewer: 'engine', arm: SHADOW_ARM }, { root: repoRoot, cfg, gh, outRoot: path.join(root, 'replay'), runsPath: path.join(root, 'runs.jsonl'), ledgerPath: shadowLedger });
     const at = res.record?.sha40 ?? sha40;
     if (res.status === 'ok') {
       let found = {};
@@ -328,11 +329,20 @@ function headVersion({ deps, cfg, git, repoRoot }) {
   } catch (e) { return { version: engineVersion({ model: 'grok-4.7-high', promptSha256: cfg.freeze?.promptSha256 ?? promptSha256() }), error: String(e?.message ?? e).split(/\r?\n/)[0] }; }
 }
 
-/** The shadow engine runs so far: runs.jsonl rows of set shadow that made a run. { total, today } by the Chicago day of `now`. */
+/**
+ * The shadow engine runs so far: the larger of two counts, so neither can hide a run. { total, today } by the Chicago day of `now`.
+ * Rows: runs.jsonl rows of set shadow that made a run (one row for each replay). Starts: engine starts in the shadow ledger (one for each attempt:
+ * a retry is a second start under one row). A start with a notStarted end line used no run. A row with no usable time counts as today: fail closed.
+ */
 function shadowRunsUsed(root, now) {
+  const isToday = (r) => Number.isNaN(Date.parse(r.ts)) || chicagoDay(Date.parse(r.ts)) === chicagoDay(now);
   const made = readJsonl(path.join(root, 'runs.jsonl')).filter((r) => r.set === 'shadow' && ['ok', 'incomplete', 'failed'].includes(r.status));
-  const isToday = (r) => Number.isNaN(Date.parse(r.ts)) || chicagoDay(Date.parse(r.ts)) === chicagoDay(now); // a row with no usable time counts as today: fail closed
-  return { total: made.length, today: made.filter(isToday).length };
+  const entries = readLedger(path.join(root, 'ledger.jsonl')).entries;
+  const unstarted = new Set(entries.filter((e) => e.notStarted === true && e.id).map((e) => e.id));
+  const started = new Map();
+  entries.forEach((e, i) => { if (e.phase === 'start' && e.sessionId === SHADOW_SESSION && !unstarted.has(e.id)) started.set(e.id ?? `line-${i}`, e); });
+  const starts = [...started.values()];
+  return { total: Math.max(made.length, starts.length), today: Math.max(made.filter(isToday).length, starts.filter(isToday).length) };
 }
 
 /** The judge-calibrate report marks every family GATING (and there is at least one). */
