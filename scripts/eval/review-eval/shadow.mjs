@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codeRabbitOutsideFindings, codeRabbitSeverity, isCodeRabbitUser } from '../../github/review-status.mjs';
 import { defaultLedgerPath, readLedger } from '../../github/cursor-review.mjs';
+import { withLock } from '../../github/lib/file-lock.mjs';
 import { chicagoDay } from '../../lib/headless.mjs';
 import { SHADOW_SESSION, cursorBudget } from './budget.mjs';
 import { loadConfig, underLocalReview } from './config.mjs';
@@ -292,15 +293,36 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  * ok -> { sha40, timedOut, failed: false, findings }; failed or tree_unbuildable -> { failed: true }; cap, frozen or refused -> null
  * (no engine record: the round stays engine_pending and a later sync retries it).
  */
-export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, replayRun = realReplayRun, liveLedgerPath = defaultLedgerPath(), now = Date.now }) {
+/**
+ * Append-only mirror of the shadow ledger into the live ledger: each start or end line whose phase and id the live ledger lacks is appended, under the
+ * lock that reserveRun uses. Nothing is edited or deleted, and a line is never written twice. The live readers (reserveRun, the CLI cap, the sweep) then count
+ * the retro starts against the shared week. liveClash never reads ledger rows, so a mirrored row cannot refuse a live run. { ok, copied } | { ok: false, reason }.
+ */
+export function mirrorLedger(shadowLedger, liveLedger) {
+  const mine = readLedger(shadowLedger).entries.filter((e) => e.id && (e.phase === 'start' || e.phase === 'end'));
+  if (mine.length === 0) return { ok: true, copied: 0 };
+  mkdirSync(path.dirname(liveLedger), { recursive: true });
+  return withLock(liveLedger, {}, () => {
+    const have = new Set(readLedger(liveLedger).entries.map((e) => `${e.phase}:${e.id}`));
+    const add = mine.filter((e) => !have.has(`${e.phase}:${e.id}`));
+    if (add.length > 0) appendFileSync(liveLedger, add.map((e) => `${JSON.stringify(e)}
+`).join(''));
+    return { ok: true, copied: add.length };
+  });
+}
+
+export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, replayRun = realReplayRun, liveLedgerPath = defaultLedgerPath(), now = Date.now, mirror = mirrorLedger }) {
   return async ({ pr, rank, sha40 }) => {
     // The arm is a flag run, and local-review liveClash refuses a flag run on the live cursor ledger: the replay gets its own ledger under the
     // shadow root. The weekly headroom reads both ledgers (read only), so the retro runs count against the same shared week as the live runs.
     const shadowLedger = path.join(root, 'ledger.jsonl');
+    // Catch-up first: a crash between an earlier replay and its mirror leaves a start the live week cannot see. A mirror that fails (the lock) stops the run.
+    if (mirror(shadowLedger, liveLedgerPath).ok !== true) return null;
     const week = cursorBudget([...readLedger(liveLedgerPath).entries, ...readLedger(shadowLedger).entries], cfg, { now: now(), kind: 'shadow', need: 1 });
     if (!week.ok) return null;
     // The retro runs the engine with the v1 Grok arm; replayRun judges it by the freeze of that prompt version.
     const res = await replayRun({ pr, round: rank, set: 'shadow', kind: 'shadow', reviewer: 'engine', arm: SHADOW_ARM }, { root: repoRoot, cfg, gh, outRoot: path.join(root, 'replay'), runsPath: path.join(root, 'runs.jsonl'), ledgerPath: shadowLedger });
+    mirror(shadowLedger, liveLedgerPath); // the starts of this replay; a failure heals at the next call
     const at = res.record?.sha40 ?? sha40;
     if (res.status === 'ok') {
       let found = {};
