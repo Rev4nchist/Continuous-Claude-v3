@@ -10,6 +10,7 @@
  * `lane.mjs board --json`, the review-engine map through `program.mjs ready --as NAME --json`, and the queue snapshot (seat-view/snapshot.json)
  * that seat-exceptions.mjs writes. Child processes only: no import of lane.mjs or program.mjs.
  *
+ * heartbeat is "live" when the board peers list the session (active in the last 5 minutes), else "quiet": a builder inside a long pre-pr is quiet, not gone.
  * builders.json holds named fields only (name, board, lane, otherLanes, title, band, step, age, wait, heartbeat, openTaps) plus the top-level
  * generatedAt and schemaVersion. It never holds a lane note, a scope, a message or a "working on" text. scan-listed.mjs reads the exact text
  * before the write; a hit, or a scan that cannot run, stops the write (exit 1) and leaves no file.
@@ -111,7 +112,7 @@ export function buildersOf({ board, snapshot = null, nowMs, boardKey = BOARD_KEY
     const step = !snapOk ? null : !s ? 'none' : s.openRun ? 'run' : s.lastFact?.kind ?? 'none';
     return {
       name: `${l.owner_name ?? 'session'} #${sid8(sid)}`, board: boardKey, lane: l.id, otherLanes: mine.length - 1, title: l.title, band: l.band ?? null,
-      step, age: ageMin(nowMs, l.claimed_at), wait: snapOk ? s?.waitsOnAgeMin ?? null : null, heartbeat: live.has(sid) ? 'live' : 'dead',
+      step, age: ageMin(nowMs, l.claimed_at), wait: snapOk ? s?.waitsOnAgeMin ?? null : null, heartbeat: live.has(sid) ? 'live' : 'quiet',
       openTaps: snapOk ? s?.taps ?? 0 : null,
     };
   });
@@ -138,7 +139,7 @@ export async function viewCmd(flags, deps) {
   const holders = new Set((deps.board?.lanes ?? []).filter(isHeld).map((l) => l.owner_session_id)).size;
   if (flags.json) out(text.trimEnd());
   else for (const b of obj.builders) out(`${b.name} | ${b.lane}${b.otherLanes ? ` +${b.otherLanes}` : ''} [${b.band ?? '--'}] step ${b.step ?? 'not checked'} age ${b.age ?? '?'}m wait ${b.wait ?? '-'} ${b.heartbeat} taps ${b.openTaps ?? 'not checked'}`);
-  out(`${obj.builders.length} of ${holders} holders shown (${file})`);
+  out(`${obj.builders.length} of ${holders} holders shown (${file}). live: listed by the board peers; quiet means no activity in 5 minutes (a builder inside a long pre-pr is quiet, not gone).`);
   return 0;
 }
 
