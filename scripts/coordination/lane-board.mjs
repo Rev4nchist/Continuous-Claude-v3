@@ -63,12 +63,24 @@ const registryFile = (opts, env) =>
   env.LANE_REGISTRY_PATH ||
   path.join(env.USERPROFILE || env.HOME || os.homedir(), '.claude', 'project-registry.json');
 
-/** Read the registry. A missing or corrupt file gives []. */
-export function loadRegistry(opts = {}) {
-  const env = opts.env ?? process.env;
+/**
+ * The local registry: app boards (paths outside the CCv3 tree), kept outside the repo so a register never edits tracked files.
+ * An explicit local path wins. With an explicit registry file (a test, a probe) there is no local file unless one is named,
+ * so such a run never reads the real one. Otherwise ~/.claude/state/project-registry.local.json.
+ */
+const localRegistryFile = (opts, env) => {
+  if (opts.localPath) return opts.localPath;
+  if (env.LANE_REGISTRY_LOCAL) return env.LANE_REGISTRY_LOCAL;
+  if (opts.registryPath || env.LANE_REGISTRY_PATH) return '';
+  return path.join(env.USERPROFILE || env.HOME || os.homedir(), '.claude', 'state', 'project-registry.local.json');
+};
+
+/** The entries of one registry file. A missing or corrupt file gives []. */
+function readRegistryFile(file) {
+  if (!file) return [];
   let projects;
   try {
-    const text = fs.readFileSync(registryFile(opts, env), 'utf8').replace(/^\uFEFF/, '');
+    const text = fs.readFileSync(file, 'utf8').replace(/^﻿/, '');
     projects = JSON.parse(text).projects;
   } catch {
     return [];
@@ -91,6 +103,24 @@ export function loadRegistry(opts = {}) {
       root: root && isAbsoluteNorm(root) ? root : '',
       artifact: typeof e.laneArtifact === 'string' && e.laneArtifact ? e.laneArtifact : null,
     });
+  }
+  return out;
+}
+
+/** Keys that are in both the tracked registry and the local one. register refuses a new one; a read never lets the local entry win. */
+export function registryConflicts(opts = {}) {
+  const env = opts.env ?? process.env;
+  const tracked = new Set(readRegistryFile(registryFile(opts, env)).map((e) => e.key));
+  return [...new Set(readRegistryFile(localRegistryFile(opts, env)).map((e) => e.key).filter((k) => tracked.has(k)))];
+}
+
+/** Read the registry: the tracked file, then the local file. A missing or corrupt file gives no entries. A key in both is the tracked entry. */
+export function loadRegistry(opts = {}) {
+  const env = opts.env ?? process.env;
+  const out = readRegistryFile(registryFile(opts, env));
+  const seen = new Set(out.map((e) => e.key));
+  for (const e of readRegistryFile(localRegistryFile(opts, env))) {
+    if (!seen.has(e.key)) out.push(e);
   }
   return out;
 }

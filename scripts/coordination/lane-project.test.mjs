@@ -958,7 +958,8 @@ describe('project which / register / unregister', () => {
   const ACT = () => path.join(state.cacheRoot, 'active-registry.json');
   const dir = (n) => { const d = path.join(state.cacheRoot, n); fs.mkdirSync(d, { recursive: true }); return d; };
   // LANE_SKIP_HOOK_PRECHECK: the live lane-context hook does not set lane.client_version yet (PR2); tests that are not about that check skip it.
-  const regEnv = (extra = {}) => ({ LANE_REGISTRY_REPO: R(), LANE_REGISTRY_ACTIVE: ACT(), LANE_REGISTRY_PATH: R(), LANE_SKIP_HOOK_PRECHECK: '1', ...extra });
+  // LANE_CCV3_TREE: every dir() of these rows counts as inside the CCv3 tree, so register keeps editing the tracked pair here. The app-board rows are in their own describe.
+  const regEnv = (extra = {}) => ({ LANE_REGISTRY_REPO: R(), LANE_REGISTRY_ACTIVE: ACT(), LANE_REGISTRY_PATH: R(), LANE_REGISTRY_LOCAL: path.join(state.cacheRoot, 'unused-local-registry.json'), LANE_CCV3_TREE: state.cacheRoot, LANE_SKIP_HOOK_PRECHECK: '1', ...extra });
   const reg = (args, extra) => lane(state.cacheRoot, SA, ['project', ...args], regEnv(extra));
   const read = (f) => fs.readFileSync(f, 'utf8');
   const entries = () => JSON.parse(read(R())).projects;

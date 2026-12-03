@@ -2602,6 +2602,11 @@ const homeDir = () => process.env.USERPROFILE || process.env.HOME || os.homedir(
 // LANE_REGISTRY_REPO and LANE_REGISTRY_ACTIVE are overrides for tests.
 const registryRepoFile = () => process.env.LANE_REGISTRY_REPO || join(PRIMARY, '.claude', 'project-registry.json');
 const registryActiveFile = () => process.env.LANE_REGISTRY_ACTIVE || join(homeDir(), '.claude', 'project-registry.json');
+// The local registry holds app boards (a path outside the CCv3 tree). It lives under ~/.claude/state, outside the repo, so a register
+// for an app never edits a tracked file and the sync never touches it. LANE_REGISTRY_LOCAL and LANE_CCV3_TREE are overrides for tests.
+const registryLocalFile = () => process.env.LANE_REGISTRY_LOCAL || join(homeDir(), '.claude', 'state', 'project-registry.local.json');
+const ccv3Tree = () => normalizeRoot(process.env.LANE_CCV3_TREE || PRIMARY);
+const LOCAL_NOTE = 'This edits the local registry only (an app board outside the repo). The tracked registry and the live copy are untouched.';
 const PRIMARY_NOTE = 'This edits the repo registry in the primary checkout (an uncommitted change on main) and the live copy. ' +
   'The next sync removes the live copy unless the change is committed to main.';
 
@@ -2666,9 +2671,17 @@ function assertRegistriesAgree() {
  */
 function planRegistry(mutate) {
   const repoFile = registryRepoFile();
-  const activeFile = registryActiveFile();
-  const originalRepo = fs.readFileSync(repoFile);
-  const raw = originalRepo.toString('utf8');
+  return planFile(repoFile, registryActiveFile(), mutate);
+}
+
+/** The same plan for the local registry: one file, no live copy. A missing file starts from an empty registry. */
+function planLocalRegistry(mutate) {
+  return planFile(registryLocalFile(), null, mutate, '{\n  "version": "1.0",\n  "projects": []\n}\n');
+}
+
+function planFile(repoFile, activeFile, mutate, seed) {
+  const originalRepo = seed === undefined ? fs.readFileSync(repoFile) : readIfExists(repoFile);
+  const raw = originalRepo === null ? seed : originalRepo.toString('utf8');
   const text = raw.replace(/^﻿/, '');
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const indent = (/\n([ \t]+)"/.exec(text) || [])[1] || '  ';
@@ -2677,7 +2690,7 @@ function planRegistry(mutate) {
   mutate(doc);
   const body = JSON.stringify(doc, null, indent).replace(/\n/g, eol) + (/\n$/.test(text) ? eol : '');
   const out = (raw.startsWith('﻿') ? '﻿' : '') + body;
-  return { repoFile, activeFile, out, originalRepo, originalActive: readIfExists(activeFile) };
+  return { repoFile, activeFile, out, originalRepo, originalActive: activeFile ? readIfExists(activeFile) : null };
 }
 
 /**
@@ -2698,19 +2711,22 @@ async function writeRegistries(plan, afterFiles) {
   };
   try {
     const repoTmp = stage(plan.repoFile);
-    const activeTmp = stage(plan.activeFile);
+    const activeTmp = plan.activeFile ? stage(plan.activeFile) : null;
     fs.renameSync(repoTmp, plan.repoFile); done.repo = true;
-    fs.renameSync(activeTmp, plan.activeFile); done.active = true;
+    if (activeTmp) { fs.renameSync(activeTmp, plan.activeFile); done.active = true; }
     await afterFiles();
   } catch (e) {
     try {
-      if (done.repo) fs.writeFileSync(plan.repoFile, plan.originalRepo);
+      if (done.repo) {
+        if (plan.originalRepo === null) fs.rmSync(plan.repoFile, { force: true });
+        else fs.writeFileSync(plan.repoFile, plan.originalRepo);
+      }
       if (done.active) {
         if (plan.originalActive === null) fs.rmSync(plan.activeFile, { force: true });
         else fs.writeFileSync(plan.activeFile, plan.originalActive);
       }
     } catch (undoErr) {
-      e.message += `\n  and the registry files could not be put back (${undoErr.message}): restore ${fwd(plan.repoFile)} and ${fwd(plan.activeFile)} by hand`;
+      e.message += `\n  and the registry files could not be put back (${undoErr.message}): restore ${fwd(plan.repoFile)}${plan.activeFile ? ` and ${fwd(plan.activeFile)}` : ''} by hand`;
     }
     for (const t of temps) fs.rmSync(t, { force: true });
     throw e;
@@ -2796,6 +2812,24 @@ function phonePageLine(key, board, artifact) {
   return `\nPhone page: run /publish-board ${key}`;
 }
 
+/** The raw keys of a registry file, or [] for a missing or unreadable one. */
+function rawKeys(file) {
+  try {
+    const doc = JSON.parse(foldEol(fs.readFileSync(file)));
+    return (Array.isArray(doc.projects) ? doc.projects : [])
+      .filter((p) => p && typeof p === 'object')
+      .map((p) => p.key || slugOf(p.name || ''));
+  } catch { return []; }
+}
+
+/** A key lives in the tracked registry or in the local one, never both: a duplicate would need a silent winner. */
+function assertKeyInOneRegistry(key, outside) {
+  const other = outside ? registryRepoFile() : registryLocalFile();
+  if (rawKeys(other).includes(key)) {
+    throw new Error(`refusing: key '${key}' is already in the ${outside ? 'tracked' : 'local'} registry (${fwd(other)}); a key may be in one registry only. Unregister it there or pass --key`);
+  }
+}
+
 async function projectRegister(c) {
   const arg = positional[2];
   if (!arg) throw new Error('usage: lane.mjs project register <path> [--key k] [--board parent]');
@@ -2807,8 +2841,12 @@ async function projectRegister(c) {
   if (!BOARD_KEY_RE.test(key)) throw new Error(`key '${key}' is not valid: use lower case letters, digits and '-' (pass --key)`);
   const board = typeof flags.board === 'string' ? flags.board : undefined;
   const target = board ?? key;
-  assertRegistriesAgree();
-  const entries = loadRegistry({ registryPath: registryRepoFile(), env: {} });
+  // A path outside the CCv3 tree is an app board. It goes to the local registry only: the tracked registry and its live copy are
+  // never read for a write and never edited (factory-guard-gaps). A key may be in one registry only.
+  const outside = !isUnder(norm, ccv3Tree());
+  if (!outside) assertRegistriesAgree();
+  const entries = loadRegistry({ registryPath: registryRepoFile(), localPath: registryLocalFile(), env: {} });
+  assertKeyInOneRegistry(key, outside);
   const live = entries.filter((e) => e.status.toLowerCase() !== 'inactive' && e.root);
   const same = entries.find((e) => e.key === key);
   const active = same && same.status.toLowerCase() !== 'inactive';
@@ -2820,7 +2858,7 @@ async function projectRegister(c) {
 
   const entry = { name, key, path: fwd(real), status: 'active' };
   if (board !== undefined && board !== key) entry.laneBoard = board;
-  const plan = planRegistry((doc) => {
+  const plan = (outside ? planLocalRegistry : planRegistry)((doc) => {
     const i = rawIndex(doc, key);
     if (i < 0) { doc.projects.push(entry); return; }
     // Re-registering an inactive entry: reactivate it in place, keep its other fields and its position.
@@ -2830,8 +2868,8 @@ async function projectRegister(c) {
   });
   const files = await writeRegistries(plan, () => upsertProjectRow(c, { ...entry, name: same?.name || name }));
   return `registered ${key} (board ${target}) at ${entry.path}\n` +
-    `  wrote ${fwd(files.repoFile)} and ${fwd(files.activeFile)}\n` +
-    `  ${PRIMARY_NOTE}` + phonePageLine(key, target, same?.artifact ?? null);
+    (outside ? `  wrote ${fwd(files.repoFile)}\n  ${LOCAL_NOTE}` : `  wrote ${fwd(files.repoFile)} and ${fwd(files.activeFile)}\n  ${PRIMARY_NOTE}`) +
+    phonePageLine(key, target, same?.artifact ?? null);
 }
 
 async function projectUnregister(c) {
@@ -2839,17 +2877,20 @@ async function projectUnregister(c) {
   if (!key) throw new Error('usage: lane.mjs project unregister <key>');
   // The default board is where every old row and every old lane.mjs lives. No path registers it again.
   if (key === DEFAULT_BOARD) throw new Error(`refusing: '${DEFAULT_BOARD}' is the default board; if it were unregistered, no command could register it again`);
-  assertRegistriesAgree();
-  const e = loadRegistry({ registryPath: registryRepoFile(), env: {} }).find((x) => x.key === key);
+  // An entry in the local registry is unregistered there; the tracked pair is not read.
+  const inLocal = rawKeys(registryLocalFile()).includes(key) && !rawKeys(registryRepoFile()).includes(key);
+  if (!inLocal) assertRegistriesAgree();
+  const e = loadRegistry({ registryPath: registryRepoFile(), localPath: registryLocalFile(), env: {} }).find((x) => x.key === key);
   if (!e) throw new Error(`no registry entry with key '${key}'`);
-  const plan = planRegistry((doc) => { doc.projects[rawIndex(doc, key)].status = 'inactive'; });
+  const plan = (inLocal ? planLocalRegistry : planRegistry)((doc) => { doc.projects[rawIndex(doc, key)].status = 'inactive'; });
   const files = await writeRegistries(plan, () => c.query(`UPDATE agentic_os.project SET status='inactive', last_seen_at=now() WHERE key=$1`, [key]));
   // A nested entry (laneBoard) shares its parent's board: that board's lanes are not this entry's to report.
   const head = e.board !== e.key
     ? `unregistered ${key} (it joined board ${e.board}, which stays registered; its lanes are untouched)`
     : `unregistered ${key} (board ${e.board}); ${(await c.query(`SELECT count(*)::int AS n FROM agentic_os.lane WHERE project_key=$1`, [e.board])).rows[0].n} lane row(s) kept on that board`;
   const kept = e.board === e.key && e.artifact ? `\n  the phone page url stays in the entry (laneArtifact ${e.artifact}); register again keeps it` : '';
-  return `${head}\n  wrote ${fwd(files.repoFile)} and ${fwd(files.activeFile)}\n  ${PRIMARY_NOTE}${kept}`;
+  const wrote = inLocal ? `  wrote ${fwd(files.repoFile)}\n  ${LOCAL_NOTE}` : `  wrote ${fwd(files.repoFile)} and ${fwd(files.activeFile)}\n  ${PRIMARY_NOTE}`;
+  return `${head}\n${wrote}${kept}`;
 }
 
 // ---------------------------------------------------------------- main

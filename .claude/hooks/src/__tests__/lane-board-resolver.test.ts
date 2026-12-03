@@ -76,7 +76,7 @@ describe('twin drift', () => {
     expect(Object.keys(mjsTwin).sort()).toEqual(Object.keys(tsTwin).sort());
     expect(Object.keys(tsTwin).sort()).toEqual([
       'DEFAULT_BOARD', 'artifactIdOf', 'boardArtifact', 'boardArtifactProblem', 'boardRoots', 'isHeadless', 'laneCliCmd', 'laneShimPath', 'loadRegistry',
-      'normalizeRoot', 'pendingKey', 'primaryRepo', 'renderBoardCmd', 'resolveBoard', 'wmKey',
+      'normalizeRoot', 'pendingKey', 'primaryRepo', 'registryConflicts', 'renderBoardCmd', 'resolveBoard', 'wmKey',
     ]);
   });
 
@@ -655,6 +655,74 @@ describe('boardRoots', () => {
     const p = mk('p');
     const registry = writeRegistry([entry('P1', p, { key: 'x', laneBoard: 'b' }), entry('P2', p, { key: 'y', laneBoard: 'b' })]);
     expect(bothRoots('b', { env: { LANE_REGISTRY_PATH: registry } })).toEqual([tsTwin.normalizeRoot(p)]);
+  });
+});
+
+describe('local registry (app boards outside the repo), both twins', () => {
+  const writeLocal = (projects: Array<Record<string, unknown>>): string => {
+    const file = path.join(tmp, 'local-registry.json');
+    fs.writeFileSync(file, JSON.stringify({ version: '1.0', projects }));
+    return file;
+  };
+  const roots = (key: string, opts: Opts): string[] => {
+    const a = tsTwin.boardRoots(key, opts);
+    expect(mjsTwin.boardRoots(key, opts)).toEqual(a);
+    return a;
+  };
+
+  it('merges the local entries after the tracked ones, and resolves an app folder from the local file', () => {
+    const cc = mk('ccv3');
+    const app = mk('apps', 'shop');
+    const registry = writeRegistry([entry('continuous-claude', cc)]);
+    const local = writeLocal([entry('shop', app)]);
+    const rows = tsTwin.loadRegistry({ registryPath: registry, localPath: local });
+    expect(mjsTwin.loadRegistry({ registryPath: registry, localPath: local })).toEqual(rows);
+    expect(rows.map((e) => e.key)).toEqual(['continuous-claude', 'shop']);
+    expect(roots('shop', { registryPath: registry, localPath: local })).toEqual([tsTwin.normalizeRoot(app)]);
+    expect(both(app, { registryPath: registry, localPath: local })?.key).toBe('shop');
+  });
+
+  it('a key in both files is the tracked entry, and registryConflicts names it on both twins', () => {
+    const cc = mk('ccv3');
+    const app = mk('apps', 'dup');
+    const registry = writeRegistry([entry('Dup', cc, { key: 'dup' })]);
+    const local = writeLocal([entry('Dup', app, { key: 'dup' }), entry('Only', mk('apps', 'only'), { key: 'only' })]);
+    const rows = tsTwin.loadRegistry({ registryPath: registry, localPath: local });
+    expect(mjsTwin.loadRegistry({ registryPath: registry, localPath: local })).toEqual(rows);
+    expect(rows.filter((e) => e.key === 'dup').map((e) => e.root)).toEqual([tsTwin.normalizeRoot(cc)]);
+    expect(tsTwin.registryConflicts({ registryPath: registry, localPath: local })).toEqual(['dup']);
+    expect(mjsTwin.registryConflicts({ registryPath: registry, localPath: local })).toEqual(['dup']);
+  });
+
+  it('an explicit registry file with no local path reads no local file; LANE_REGISTRY_LOCAL names one', () => {
+    const app = mk('apps', 'env');
+    const registry = writeRegistry([]);
+    const local = writeLocal([entry('Env', app, { key: 'env' })]);
+    expect(tsTwin.loadRegistry({ registryPath: registry })).toEqual([]);
+    expect(mjsTwin.loadRegistry({ registryPath: registry })).toEqual([]);
+    const viaEnv = tsTwin.loadRegistry({ registryPath: registry, env: { LANE_REGISTRY_LOCAL: local } });
+    expect(viaEnv.map((e) => e.key)).toEqual(['env']);
+    expect(mjsTwin.loadRegistry({ registryPath: registry, env: { LANE_REGISTRY_LOCAL: local } })).toEqual(viaEnv);
+  });
+
+  it('a missing or corrupt local file adds nothing and breaks nothing', () => {
+    const cc = mk('ccv3');
+    const registry = writeRegistry([entry('continuous-claude', cc)]);
+    const bad = path.join(tmp, 'bad-local.json');
+    fs.writeFileSync(bad, '{ not json');
+    for (const localPath of [path.join(tmp, 'nope.json'), bad]) {
+      const rows = tsTwin.loadRegistry({ registryPath: registry, localPath });
+      expect(rows.map((e) => e.key)).toEqual(['continuous-claude']);
+      expect(mjsTwin.loadRegistry({ registryPath: registry, localPath })).toEqual(rows);
+    }
+  });
+
+  it('a missing tracked file still gives the local entries', () => {
+    const app = mk('apps', 'solo');
+    const local = writeLocal([entry('Solo', app, { key: 'solo' })]);
+    const rows = tsTwin.loadRegistry({ registryPath: path.join(tmp, 'nope.json'), localPath: local });
+    expect(rows.map((e) => e.key)).toEqual(['solo']);
+    expect(mjsTwin.loadRegistry({ registryPath: path.join(tmp, 'nope.json'), localPath: local })).toEqual(rows);
   });
 });
 
