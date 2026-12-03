@@ -54,7 +54,8 @@ const config = [
   },
 
   {
-    ignores: ['.next/**', '.next-e2e/**', 'node_modules/**', 'drizzle/**', 'next-env.d.ts'],
+    // '**/*.d.mts': hand-written type files of plain .mjs scripts (scripts/lib/desktop-start-plan.d.mts); the TS parser is not set for them.
+    ignores: ['.next/**', '.next-e2e/**', 'node_modules/**', 'drizzle/**', 'next-env.d.ts', '**/*.d.mts'],
   },
 ];
 

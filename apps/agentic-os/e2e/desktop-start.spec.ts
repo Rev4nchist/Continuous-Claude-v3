@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
 
@@ -65,6 +65,6 @@ test('7 a missing or non-finite time builds, never starts on a guess', () => {
 
 test('8 the task name is the one the health strip reads', () => {
   expect(AUTOSTART_TASK_NAME).toBe('AgenticOS');
-  const source = readFileSync(join(__dirname, '..', 'src', 'server', 'sources', 'auto-start.ts'), 'utf8');
+  const source = readFileSync(fileURLToPath(new URL('../src/server/sources/auto-start.ts', import.meta.url)), 'utf8');
   expect(source).toContain(`|| '${AUTOSTART_TASK_NAME}'`);
 });
