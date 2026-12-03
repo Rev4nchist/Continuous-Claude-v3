@@ -211,6 +211,7 @@ const COORDINATION_TESTS = [
   'probe-scratch-guard',
   'reminder-sync',
   'run-lock',
+  'heavy-slot-sampler',
   'tick-marker',
   'board-band-view',
   'ask-ledger',

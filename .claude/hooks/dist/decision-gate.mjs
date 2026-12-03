@@ -489,9 +489,9 @@ var init_trace_boot = __esm({
 
 // src/decision-gate.ts
 init_trace_boot();
-import { spawnSync } from "child_process";
+import { spawnSync as spawnSync2 } from "child_process";
 import { existsSync as existsSync4, readFileSync as readFileSync7 } from "fs";
-import { homedir as homedir5 } from "os";
+import { homedir as homedir6 } from "os";
 import { isAbsolute as isAbsolute2, join as join7, posix as posix2, resolve as resolve3 } from "path";
 
 // src/pr-opened-review-loop.ts
@@ -1103,6 +1103,60 @@ function decisionRows(env = process.env) {
     });
   } catch {
     return [];
+  }
+}
+
+// src/shared/held-lanes.ts
+init_trace_boot();
+import { spawnSync } from "node:child_process";
+
+// src/shared/lane-board.ts
+init_trace_boot();
+import * as os2 from "node:os";
+var fwd = (p) => String(p).replace(/\\/g, "/").replace(/\/+$/, "");
+var userHome = (env) => fwd(env.CCV3_USER_HOME || os2.homedir());
+function laneShimPath(env = process.env) {
+  return `${userHome(env)}/.claude/scripts/lane.mjs`;
+}
+
+// src/shared/held-lanes.ts
+var HELD_LANES_TIMEOUT_MS = 3e3;
+var SESSION_ID2 = /^[\w.-]{1,80}$/;
+function ownCardBranch(branch, held) {
+  const m = /^([^/]+)\/([^/]+)$/.exec(branch);
+  if (m === null || m[1] === "re") return false;
+  const name = m[2];
+  return held.some((id) => {
+    if (id === "" || id.startsWith("re-")) return false;
+    if (name === id) return true;
+    return name.startsWith(`${id}-`) && /^\d+$/.test(name.slice(id.length + 1));
+  });
+}
+function readHeldLanes(sessionId, env, opts = {}) {
+  try {
+    if (!SESSION_ID2.test(sessionId)) return null;
+    const shim = opts.shim ?? laneShimPath(env);
+    const r = spawnSync("node", [shim, "mine", "--json", "--as", sessionId, "--project", "continuous-claude"], {
+      encoding: "utf8",
+      timeout: opts.timeoutMs ?? HELD_LANES_TIMEOUT_MS,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+      env
+    });
+    if (r.error || r.status !== 0 || typeof r.stdout !== "string" || r.stdout.trim() === "") return null;
+    const rows = JSON.parse(r.stdout);
+    if (!Array.isArray(rows)) return null;
+    const ids = [];
+    for (const row of rows) {
+      if (row === null || typeof row !== "object") continue;
+      const { id, owner_session_id: owner } = row;
+      if (typeof id !== "string" || id === "") continue;
+      if (owner !== void 0 && owner !== sessionId) continue;
+      ids.push(id);
+    }
+    return ids;
+  } catch {
+    return null;
   }
 }
 
@@ -2163,7 +2217,7 @@ var GIT_BUILTIN = new Set("add am apply archive bisect blame branch bundle cat-f
 // src/shared/tap-scope.ts
 init_trace_boot();
 import * as fs4 from "fs";
-import * as os2 from "os";
+import * as os3 from "os";
 import * as path3 from "path";
 
 // ../../scripts/github/lib/repo-identity.mjs
@@ -2333,7 +2387,7 @@ function registryFile(opts) {
   const env = opts.env ?? process.env;
   if (opts.path) return opts.path;
   if (env.LANE_REGISTRY_PATH) return env.LANE_REGISTRY_PATH;
-  const home = env.USERPROFILE || env.HOME || (opts.deps?.homedir ?? os2.homedir)();
+  const home = env.USERPROFILE || env.HOME || (opts.deps?.homedir ?? os3.homedir)();
   return path3.join(home, ".claude", "project-registry.json");
 }
 var slugify = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -2489,10 +2543,10 @@ var CAP_WHY = `the CLI cap override flags (the USD flag and the extra-run flag o
 var SUBAGENT_WHY = "a subagent cannot open a PR, land, merge or push: Dave's tap belongs to the main session. Ask the main session to do it.";
 var NO_PR_WHY = "the PR number cannot be read from this command, so its land decision cannot be found. Name the PR number in the command (land-pr.ps1 -Pr <n>, gh pr merge <n>).";
 var goThereWhy = (repo) => `this command names ${repo}, which is not the CCv3 repo, so it cannot be judged with a CCv3 decision: go to that repo folder and run it there.`;
-var fwd = (p) => p.replace(/\\/g, "/");
+var fwd2 = (p) => p.replace(/\\/g, "/");
 var CREDS_RE = /([a-z][a-z0-9+.-]*:\/\/)[^\s/'"\\]*@/gi;
 var prose = (v) => oneLine3(v.replace(CREDS_RE, "$1"), 200);
-var at = (dir) => prose(fwd(dir));
+var at = (dir) => prose(fwd2(dir));
 var remoteProse = (remote) => prose(noCreds(remote));
 var SAFE_WORD = /^[A-Za-z0-9._/+][A-Za-z0-9._/@+-]*$/;
 var SAFE_REMOTE = /^[A-Za-z0-9._/+][A-Za-z0-9._/@+:-]*$/;
@@ -2539,12 +2593,12 @@ function askCmd(deps, offer, dir) {
     if (word === "") read.push(flag);
     else words.push(word);
   }
-  const folder = fwd(dir);
+  const folder = fwd2(dir);
   if (SAFE_DIR.test(folder)) words.push(`--dir '${folder}'`);
-  else if (fwd(CWDS.get(deps) ?? "") === folder) read.push("folder");
+  else if (fwd2(CWDS.get(deps) ?? "") === folder) read.push("folder");
   else return { ok: false, text: stopLine("folder", folder) };
   const note = read.length === 0 ? "" : ` (app-ask reads the ${read.join(" and the ")} itself: run it in that folder, on that branch)`;
-  const script = `${fwd(deps.home)}/continuous-claude/scripts/github/app-ask.mjs`;
+  const script = `${fwd2(deps.home)}/continuous-claude/scripts/github/app-ask.mjs`;
   if (!SAFE_DIR.test(script)) return { ok: false, text: stopLine("script path", script) };
   return { ok: true, text: `node '${script}' ${words.join(" ")} --json${note}` };
 }
@@ -2599,9 +2653,9 @@ var appRepoUnnamedWhy = (deps, dir, offer, key) => `${at(dir)} has more than one
 var appPositionWhy = (deps, dir, offer) => `popd, Pop-Location, cd - or a bare cd moves the folder to a place this text does not name, and ${at(dir)} is judged for Dave's tap, so the folder this command runs in cannot be known. Run the command with one absolute cd (cd <full path> && ...) and no popd. ${askPart(deps, offer, dir, (c) => `The question for that folder: ${c}.`)}`;
 var needsFieldLine = (entryKey, remote) => `the registry entry ${prose(entryKey)} needs a github field naming owner/repo (remote ${remoteProse(remote)} is an SSH host alias, so gh has no repo to act on); tell Dave.`;
 var inAppFolder = (dir) => ` The command starts in ${at(dir)}, a folder judged for Dave's tap.`;
-var corruptLine = (file) => `WARNING (decision-gate): the project registry ${prose(fwd(file))} cannot be read. Tell Dave.`;
+var corruptLine = (file) => `WARNING (decision-gate): the project registry ${prose(fwd2(file))} cannot be read. Tell Dave.`;
 var CORRUPT_EFFECT = "folders outside CCv3 were not checked for Dave's tap (nothing is covered while the file is missing)";
-var registryCorruptWhy = (file, dir) => `the project registry ${prose(fwd(file))} exists but cannot be parsed (read twice), so this folder (${at(dir)}) cannot be checked for Dave's tap, and a push, PR create or merge outside CCv3 stays blocked. Fix the file (valid JSON with a projects list), or ask Dave.`;
+var registryCorruptWhy = (file, dir) => `the project registry ${prose(fwd2(file))} exists but cannot be parsed (read twice), so this folder (${at(dir)}) cannot be checked for Dave's tap, and a push, PR create or merge outside CCv3 stays blocked. Fix the file (valid JSON with a projects list), or ask Dave.`;
 var norm = (p) => p.replace(/\\/g, "/").toLowerCase();
 var STORE_PATH_RE = /ccv3-mods\/decisions\.json(?:\.|$)/;
 var STORE_TEXT_RE = /ccv3-mods\/+decisions\.json(?![\w-])/;
@@ -4836,6 +4890,7 @@ function judgePush(shape, deps, dir, ctx) {
   if (p.force) return d("push-unsafe", PUSH_UNSAFE_WHY);
   if (branch === "") return d("push-target-unresolved", pushUnresolvedWhy("the branch of this push cannot be named (detached HEAD?)"));
   if (branch === "main") return ALLOW;
+  if (ownCardPush(deps, branch)) return ALLOW;
   if (deps.scanLeft && deps.scanLeft() < SHIP_RESERVE_MS) return clockDeny(branch);
   const texts = {
     notRef: (ref) => pushUnresolvedWhy(`${ref} is not a ref`),
@@ -4843,6 +4898,18 @@ function judgePush(shape, deps, dir, ctx) {
     ship: () => pushWhy(branch)
   };
   return shipTap({ p, deps, dir, chained, alone, key: decisionKey2({ branch }), scope: "push", texts, commitDirs: ctx.commitDirs });
+}
+var OWN_CARD_MIN_MS = 400;
+function ownCardPush(deps, branch) {
+  try {
+    if (!deps.heldLanes) return false;
+    const left = deps.scanLeft ? deps.scanLeft() - SHIP_RESERVE_MS : HELD_LANES_TIMEOUT_MS;
+    if (left < OWN_CARD_MIN_MS) return false;
+    const held = deps.heldLanes(Math.min(HELD_LANES_TIMEOUT_MS, left));
+    return held !== null && ownCardBranch(branch, held);
+  } catch {
+    return false;
+  }
 }
 function currentBranch(deps, dir) {
   const r = deps.git(dir, ["branch", "--show-current"]);
@@ -5254,7 +5321,7 @@ ${corruptLine(d.notice)}` : "";
     } else if (d.notice) {
       shown = out2({ additionalContext: corruptLine(d.notice) });
     }
-    if (d.notice) logGuardDecision(HOOK, input, "warn", `registry-missing ${fwd(d.notice)}: ${CORRUPT_EFFECT}`);
+    if (d.notice) logGuardDecision(HOOK, input, "warn", `registry-missing ${fwd2(d.notice)}: ${CORRUPT_EFFECT}`);
     if (d.action === "allow" && d.audit) logGuardDecision(HOOK, input, "allow", d.audit);
     return shown;
   } catch (err) {
@@ -5485,7 +5552,7 @@ function runGate(run) {
 }
 function makeGit(opts = {}) {
   const now = opts.now ?? Date.now;
-  const spawn2 = opts.spawn ?? ((_cmd, args, o) => spawnSync("git", args, o));
+  const spawn2 = opts.spawn ?? ((_cmd, args, o) => spawnSync2("git", args, o));
   const exists = opts.exists ?? existsSync4;
   return (cwd, args, read = {}) => {
     const own = read.timeout ?? GIT_TIMEOUT_MS;
@@ -5515,7 +5582,7 @@ function realDeps(opts = {}) {
       }
     },
     env: process.env,
-    home: homedir5(),
+    home: homedir6(),
     tapScope: { registry: () => registry ??= readRegistry({ env: process.env }) },
     // The push scan: the ids come from the primary checkout of the folder being pushed (the dataset is git-ignored, so a worktree has none).
     holdoutIds: (dir) => loadHoldoutIds(primaryRootOf(makeGit(run), dir)),
@@ -5586,10 +5653,30 @@ async function main2() {
   process.stdout.write(`${text}
 `, () => process.exit(0));
 }
+function heldLanesFor(raw, env) {
+  try {
+    const sid = JSON.parse(raw)?.session_id;
+    if (typeof sid !== "string" || sid === "") return null;
+    let done = false;
+    let answer = null;
+    return (maxMs) => {
+      if (!done) {
+        answer = readHeldLanes(sid, env, { timeoutMs: maxMs });
+        done = true;
+      }
+      return answer;
+    };
+  } catch {
+    return null;
+  }
+}
 async function workerMain() {
   const { raw, start } = workerData;
   watchWalkerChildren((pid, state) => parentPort?.postMessage({ type: "walker", pid, state }));
-  const text = handle(raw, await withParsed(raw, realDeps({ start })));
+  const deps = realDeps({ start });
+  const held = heldLanesFor(raw, deps.env);
+  if (held !== null) deps.heldLanes = held;
+  const text = handle(raw, await withParsed(raw, deps));
   parentPort?.postMessage({ type: "out", text });
 }
 if (!process.env.VITEST) {
@@ -5622,6 +5709,7 @@ export {
   denyCommandHead,
   docAppendByAst,
   handle,
+  heldLanesFor,
   isLandLabel,
   isMergeNowLabel,
   isOpenPrLabel,

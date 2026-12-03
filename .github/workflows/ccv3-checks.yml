@@ -357,6 +357,7 @@ jobs:
           scripts/coordination/probe-scratch-guard.test.mjs
           scripts/coordination/reminder-sync.test.mjs
           scripts/coordination/run-lock.test.mjs
+          scripts/coordination/heavy-slot-sampler.test.mjs
           scripts/coordination/tick-marker.test.mjs
           scripts/coordination/board-band-view.test.mjs
           scripts/coordination/ask-ledger.test.mjs
