@@ -67,6 +67,8 @@ export default defineConfig({
     'health-strip.spec.ts',
     // card agentic-os-run-desktop: the start plan (build when stale, never a second server) and the logon task name
     'desktop-start.spec.ts',
+    // card agentic-os-progress-fold, first row: the AccountingBar fold does not claim an exact sum after a failed check
+    'accounting-fold.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
