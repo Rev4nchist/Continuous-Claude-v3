@@ -218,7 +218,7 @@ test('11 each project is folded on load: goal and counts in the summary, lanes h
   await expect(board.getByTestId('progress-lane').first()).toBeHidden();
 });
 
-test('12 a folded project is under one screen at 390 px, and 140 lanes make a short page', async ({ page }) => {
+test('12 a folded project is under one screen at 390 px, and 140 lanes make a short page', async ({ page }, testInfo) => {
   const big = bigExport();
   writeLaneDash('projects', big.projects);
   writeLaneDash('lanes', big.lanes);
@@ -232,6 +232,11 @@ test('12 a folded project is under one screen at 390 px, and 140 lanes make a sh
   }
   const page_height = await page.evaluate(() => document.documentElement.scrollHeight);
   expect(page_height).toBeLessThan(3000);
+  const shots = process.env.AGENTIC_OS_SHOT_DIR;
+  if (shots) {
+    mkdirSync(shots, { recursive: true });
+    writeFileSync(join(shots, `progress-140-lanes-${testInfo.project.name}.png`), await page.screenshot({ fullPage: true }));
+  }
 });
 
 test('13 opening one project shows its lanes and leaves the others closed', async ({ page }) => {
