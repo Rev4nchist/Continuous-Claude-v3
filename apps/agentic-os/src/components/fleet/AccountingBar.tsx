@@ -130,13 +130,23 @@ export function AccountingBar({ fleet }: { fleet: FleetOverview }) {
       </p>
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">How these numbers are checked</summary>
-        <p className="mt-1 leading-relaxed">
-          Those four buckets sum to exactly {formatCount(fleet.totalSessionRows)} — every row in{' '}
-          <code className="text-[0.7rem]">public.sessions</code>, counted once. Per-project counts include sessions started in{' '}
-          <strong>subdirectories and git worktrees</strong> of that project, which is why one project can show hundreds of sessions across a
-          dozen path spellings without double-counting. The check proves no row was lost; it cannot prove a row was attributed to the right
-          project — that depends on a hand-authored alias mapping.
-        </p>
+        {/* Card agentic-os-progress-fold, first row: the claim of an exact sum is made only when the check passed. */}
+        {fleet.reconciles ? (
+          <p className="mt-1 leading-relaxed">
+            Those four buckets sum to exactly {formatCount(fleet.totalSessionRows)} — every row in{' '}
+            <code className="text-[0.7rem]">public.sessions</code>, counted once. Per-project counts include sessions started in{' '}
+            <strong>subdirectories and git worktrees</strong> of that project, which is why one project can show hundreds of sessions across a
+            dozen path spellings without double-counting. The check proves no row was lost; it cannot prove a row was attributed to the right
+            project — that depends on a hand-authored alias mapping.
+          </p>
+        ) : (
+          <p className="mt-1 leading-relaxed">
+            The partition check failed: the four buckets do not add up to the rows of <code className="text-[0.7rem]">public.sessions</code>.
+            A row may have been dropped or counted twice, so do not rely on any total or per-project count on this page. Per-project counts
+            include sessions started in <strong>subdirectories and git worktrees</strong> of that project. Even a passing check could not prove
+            a row went to the right project — that depends on a hand-authored alias mapping.
+          </p>
+        )}
         {/* The chips carry their hint as a title (hover only); the same words sit here for touch and screen readers. */}
         <ul className="mt-1 space-y-0.5 leading-relaxed">
           {([...buckets, ...harness] as Chip[]).map((chip) => (
