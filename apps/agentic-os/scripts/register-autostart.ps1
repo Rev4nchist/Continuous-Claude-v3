@@ -36,13 +36,15 @@ $script = Join-Path $AppDir 'scripts\start-desktop.mjs'
 if (-not (Test-Path -LiteralPath $script)) { throw "Missing $script" }
 
 $user = "$env:USERDOMAIN\$env:USERNAME"
-$action = New-ScheduledTaskAction -Execute $node -Argument "`"$script`"" -WorkingDirectory $AppDir
+# conhost.exe --headless: node is a console program, and a plain run at logon opens a visible Windows Terminal window
+# (measured 2026-12-03: plain = 1 new window, headless = 0; .claudedocs/e2e-agentic-os-run-desktop/window-check.txt).
+$action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless `"$node`" `"$script`"" -WorkingDirectory $AppDir
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) `
   -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
 
-if ($PSCmdlet.ShouldProcess($TaskName, "Register-ScheduledTask: $node `"$script`" at logon of $user")) {
+if ($PSCmdlet.ShouldProcess($TaskName, "Register-ScheduledTask: conhost.exe --headless $node `"$script`" at logon of $user")) {
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
     -Description 'Starts the desktop Agentic OS on 127.0.0.1:3010 at logon (card agentic-os-run-desktop).' -Force | Out-Null
   "registered: $TaskName -> $node `"$script`""
