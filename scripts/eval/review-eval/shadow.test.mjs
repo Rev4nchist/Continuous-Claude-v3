@@ -424,7 +424,7 @@ test('R2 the retro version is the engine version of the checkout head, not the f
 
 test('R3 a replay row with the reason code no-files is a skipped pair, never void_partial or a failure (breaks if an all-excluded round counts as an engine failure)', async () => {
   const t = twoRoundPr();
-  const replayRun = async () => ({ exit: 0, status: 'skipped', reason: 'no-files: every changed file is an excluded path', record: { sha40: t.A, reasonCode: 'no-files' } }); // the shape replayRun returns: the code sits on the row
+  const replayRun = async ({ round }) => ({ exit: 0, status: 'skipped', reason: 'no-files: every changed file is an excluded path', record: { sha40: round === 1 ? sha('c') : t.A, reasonCode: 'no-files' } }); // the shape replayRun returns: the code sits on the row, with the sha of its own round
   const out = [];
   const code = await main(['retro', '--from', '300', '--to', '300', '--json'], retroDeps(t, { replayRun, stdout: (s) => out.push(s) }));
   assert.equal(code, 0);
@@ -664,6 +664,14 @@ test('R22 a start with a notStarted end line and a start of another session are 
   const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine: async ({ sha40 }) => { calls.push(sha40); return null; } }));
   assert.equal(code, 0);
   assert.equal(calls.length, 2, 'both rounds still run');
+});
+
+test('R23 a skipped engine result for another sha is not a skip of this round: the round stays pending, or is void_sha when its sha is gone (breaks if the skip is final before the sha40 check, so a later attempt for the round never runs)', () => {
+  const round = { sha40: sha('a') };
+  const engine = { sha40: sha('b'), skipped: true, reason: 'no-files', failed: false };
+  assert.equal(pairState({ round, engine, pr: {} }).state, 'engine_pending');
+  assert.equal(pairState({ round, engine, pr: { shaGone: true } }).state, 'void_sha');
+  assert.deepEqual(pairState({ round, engine: { ...engine, sha40: sha('a') }, pr: {} }), { state: 'skipped', reason: 'no-files' }, 'a skip for the same sha stays a skip');
 });
 
 test('R18 the shadow engine reads the live ledger for the weekly headroom and makes no replay when the live week is full (breaks if the scratch ledger hides the live runs, so a retro could eat the live review capacity)', async () => {
