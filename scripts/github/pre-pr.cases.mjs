@@ -124,8 +124,10 @@ const HEAD = 'a'.repeat(40);
 const CLEAN_PATHS = ['src/clean.mjs'];
 // The CLI reads a PINNED base commit (card prflow-prepr-speed): a unit call with no repo gets this id.
 const BASE40 = 'b'.repeat(40);
-const runCodeRabbit = (o) => runCodeRabbitLive({ crStore: null, baseCommit: BASE40, ...(o.changedPaths === undefined && !('guardPaths' in o) ? { guardPaths: CLEAN_PATHS } : {}), ...o });
-const runPrePr = (o) => runPrePrLive({ crStore: null, ...o });
+// A CLI run 2 needs Dave's tap (card coord-seat-run2-ask; its rows are in pre-pr-cli-run2.test.mjs). These cases count slots and runs, not taps: they get a claim that says yes.
+const RUN2_TAP_OK = () => ({ ok: true, tapAt: null });
+const runCodeRabbit = (o) => runCodeRabbitLive({ crStore: null, baseCommit: BASE40, claimRun2: RUN2_TAP_OK, ...(o.changedPaths === undefined && !('guardPaths' in o) ? { guardPaths: CLEAN_PATHS } : {}), ...o });
+const runPrePr = (o) => runPrePrLive({ crStore: null, claimRun2: RUN2_TAP_OK, ...o });
 
 function fakeGit(map) {
   return (args) => {

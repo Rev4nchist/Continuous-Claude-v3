@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { loadStricterConfig, readMainConfig, stricterFromRead, viewOf } from './config-stricter.mjs';
 import { cliCapOf } from './cr-paid.mjs';
 import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOverrideKey, takeCapFlags } from './lib/cap-override.mjs';
+import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key } from './lib/cli-run2.mjs';
 import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/decisions.mjs';
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
@@ -46,8 +47,6 @@ const PATHWAY_OF_LABEL = { 'review:none': 'none', 'review:coderabbit': 'coderabb
 
 /** The ship-ask step word -> the store step. */
 export const STORE_STEP = Object.freeze({ 'commit-and-push': 'ship', 'open-pr': 'open-pr', land: 'land', 'paid-round': 'paid-round', 'cli-skip': 'cli-skip', 'cap-override': CAP_STEP, 'cli-run2': 'cli-skip' });
-/** The key suffix of a cli-run2 tap. The plain branch key of the store step cli-skip is the flag skip of pre-pr-gate: a run-2 tap must never read as one. */
-const RUN2_SUFFIX = '!run2';
 
 const one = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const clip = (text, n) => (one(text).length > n ? `${one(text).slice(0, n - 1)}…` : one(text));
@@ -165,9 +164,8 @@ export function cliSkipSpec(d) {
   return { header: 'CLI skip', question: lines.join('\n'), options: spent >= 2 ? [skip, keep] : [keep, skip] };
 }
 
-/** The tap that lets pre-pr start the CLI review run 2 (card shipask-cli-run2-step). */
-export const CLI_RUN2_LABEL = 'Run CLI review 2';
-export const CLI_RUN2_KEEP_LABEL = 'Do not run it';
+/** The tap that lets pre-pr start the CLI review run 2 (card shipask-cli-run2-step). The labels and the key live in lib/cli-run2.mjs, which pre-pr.mjs reads too. */
+export { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL };
 
 /**
  * cli-run2: Dave decides that pre-pr may start a real CLI review run 2 on a branch that has no PR yet. data: { branch, head, lastReviewed, files (a number or null) }.
@@ -633,7 +631,7 @@ export function planOf(step, data, args) {
     if (!data.lastReviewed) return { refuse: 'No question needed: pre-pr runs CLI run 1 by default, with no question. Ask only before a run 2: a head with new code after a finished CLI run.' };
     if (data.newCode !== true) return { refuse: `No question needed: pre-pr reuses the saved CLI output for ${String(data.lastReviewed).slice(0, 7)} (no new code since), so no run starts and nothing is spent.` };
     if ((Number(data.counted) || 0) >= CR_RUN_LIMIT) return { refuse: `No question: ${CR_RUN_LIMIT} of ${CR_RUN_LIMIT} CLI runs are spent on ${data.branch}. A run 3 needs the cap-override step: ship-ask cap-override --branch ${data.branch}.` };
-    return { spec: cliRun2Spec(data), key: `${decisionKey({ branch: data.branch })}${RUN2_SUFFIX}`, head: data.head, tree: null };
+    return { spec: cliRun2Spec(data), key: run2Key({ branch: data.branch }), head: data.head, tree: null };
   }
   if (step === 'cap-override') {
     if (data.usd == null && data.extraRun !== true) return { refuse: 'no flag was named. Pass --usd N, --extra-run or both: the question names the exact flag set and the tap binds to it.' };
