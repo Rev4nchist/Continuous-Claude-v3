@@ -1068,7 +1068,7 @@ Why: Finding 5: the 11-05 sample could start only after a flip that needed the s
 - Depends on: re-p4-wire, re-eval-contract, re-score-paired, re-gold-assemble, re-answer-key-audit
 - Unblocks: re-p4-ab
 - Related: re-p4-wire, re-p4-ab, re-score-paired
-- Owns: `scripts/eval/review-eval/engine-run.mjs`, `scripts/eval/review-eval/engine-run.test.mjs`, `scripts/eval/review-eval/replay.mjs`, `scripts/eval/review-eval/replay.test.mjs`, `scripts/eval/review-eval/cli.mjs`, `scripts/eval/review-eval/cli.test.mjs`
+- Owns: `scripts/eval/review-eval/engine-run.mjs`, `scripts/eval/review-eval/engine-run.test.mjs`, `scripts/eval/review-eval/replay.mjs`, `scripts/eval/review-eval/replay.test.mjs`, `scripts/eval/review-eval/cli.mjs`, `scripts/eval/review-eval/cli.test.mjs`, `scripts/eval/review-eval/freeze.mjs`, `scripts/eval/review-eval/freeze.test.mjs`
 - Do not touch: `scripts/github/local-review.mjs`, `scripts/eval/review-eval/config.json`, `scripts/eval/review-eval/score.mjs`
 - Cost: 0 cursor (stubs)
 - Needs Dave: no
