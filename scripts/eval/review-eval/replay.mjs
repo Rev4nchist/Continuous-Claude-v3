@@ -13,7 +13,7 @@ import { LOCAL_REVIEW_DEFAULTS, loadConfig as loadEngineConfig } from '../../git
 import { budgetFromFile, EVAL_SESSION, SHADOW_SESSION } from './budget.mjs';
 import { underLocalReview } from './config.mjs';
 import { runEngine, toEvalFindings } from './engine-run.mjs';
-import { checkEngineFreeze, checkFreeze } from './freeze.mjs';
+import { checkEngineFreeze, checkFreeze, checkVersionedFreeze } from './freeze.mjs';
 import { fetchPr } from './github.mjs';
 import { auditReplay } from './read-audit.mjs';
 
@@ -80,13 +80,31 @@ function engineRetryMax(file) {
   return loaded.ok ? loaded.cfg.retry_max : LOCAL_REVIEW_DEFAULTS.retry_max;
 }
 
+/** The two sides of a '<base>..<head>' range as 40-hex commits, or null when a side is not a commit here (git rev-parse, nothing is fetched). */
+function resolveRange(git, range) {
+  const sides = String(range).split('..');
+  const commit = (side) => {
+    const sha = out(git(['rev-parse', '--verify', '--quiet', `${side}^{commit}`]));
+    return sha && /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+  };
+  const base = sides.length === 2 ? commit(sides[0]) : null;
+  const head = sides.length === 2 ? commit(sides[1]) : null;
+  return base && head ? { base, head } : null;
+}
+
+/** The arm fields of a run row: the arm id and its three parts. A run with no arm gets none, so its row stays as it was. */
+const armFields = (arm) => (arm ? { armId: arm.armId, promptVersion: arm.promptVersion, model: arm.model, backend: arm.backend } : {});
+
 /**
- * One replay. args: { pr, round, buildOnly, set, kind: 'eval' | 'shadow', reviewer?: 'engine' | 'cursor-review', bodyMode?: 'withheld' | 'full' }.
+ * One replay. args: { pr, round, buildOnly, set, kind: 'eval' | 'shadow', reviewer?: 'engine' | 'cursor-review', bodyMode?: 'withheld' | 'full', arm?, range? }.
+ * arm { promptVersion, model, backend, armId }: the engine reviewer runs that arm and its freeze is the freeze of arm.promptVersion. range ('<base>..<head>', instead of pr and round):
+ * a gold range target; no PR is read, git resolves the sides, and the row has pr and round null. An arm or a range needs the engine reviewer (exit 2 otherwise).
  * bodyMode (engine only): 'withheld' (the default) keeps the PR body out of the reviewer's CONTEXT.md; the body of a merged PR holds the findings and their fixes.
- * deps: { root, cfg, git, fetchPrFn, checkFreeze, checkEngineFreeze, runEngine, readConfigText, reviewer, ledgerPath, runsPath, outRoot, prepare, runReview, readFindings, now, tmpRoot, env, gh, repo }.
- * Returns { exit, status: 'ok' | 'failed' | 'tree_unbuildable' | 'cap' | 'frozen' | 'refused' | 'built', ... }. It does not throw.
+ * deps: { root, cfg, git, fetchPrFn, checkFreeze, checkEngineFreeze, checkVersionedFreeze, runEngine, readConfigText, reviewer, ledgerPath, runsPath, outRoot, prepare, runReview, readFindings, now, tmpRoot, env, gh, repo }.
+ * Returns { exit, status: 'ok' | 'failed' | 'tree_unbuildable' | 'cap' | 'frozen' | 'refused' | 'built' | 'skipped', ... }. It does not throw.
+ * 'skipped' (exit 0): the target has no reviewable file (no-files). It is a row with the reason code and never stops a batch.
  */
-export async function replayRun({ pr, round, buildOnly = false, set = 'holdout', kind = 'eval', reviewer: asked, bodyMode = 'withheld' }, deps) {
+export async function replayRun({ pr, round, range, arm, buildOnly = false, set = 'holdout', kind = 'eval', reviewer: asked, bodyMode = 'withheld' }, deps) {
   const root = deps.root;
   const cfg = deps.cfg;
   const now = deps.now ?? Date.now;
@@ -98,13 +116,15 @@ export async function replayRun({ pr, round, buildOnly = false, set = 'holdout',
   const reviewer = asked ?? deps.reviewer ?? cfg.replayReviewer ?? 'engine';
   if (!['withheld', 'full'].includes(bodyMode)) return refuse(2, 'refused', `unknown bodyMode ${JSON.stringify(bodyMode)}: use withheld or full`);
   if (!REVIEWERS.includes(reviewer)) return refuse(2, 'refused', `unknown reviewer ${JSON.stringify(reviewer)}: use ${REVIEWERS.join(' or ')}`);
+  if ((arm !== undefined || range !== undefined) && reviewer !== 'engine') return refuse(2, 'refused', 'an arm or a range target needs the engine reviewer');
 
   const bad = [outRoot, runsPath].find(underLocalReview);
   if (bad) return refuse(2, 'refused', `replay never writes under a local-review folder: ${bad}`);
 
   let promptSha = null;
   if (!buildOnly) {
-    const frozen = reviewer === 'engine' ? (deps.checkEngineFreeze ?? checkEngineFreeze)(cfg) : (deps.checkFreeze ?? checkFreeze)(cfg);
+    const engineFreeze = () => (arm ? (deps.checkVersionedFreeze ?? checkVersionedFreeze)(cfg, { promptVersion: arm.promptVersion }) : (deps.checkEngineFreeze ?? checkEngineFreeze)(cfg));
+    const frozen = reviewer === 'engine' ? engineFreeze() : (deps.checkFreeze ?? checkFreeze)(cfg);
     if (!frozen.ok) return refuse(2, 'frozen', frozen.reason);
     promptSha = frozen.promptSha256;
     // One engine call reserves 1 + retry_max runs, so the budget must hold all of them, not just the first.
@@ -113,22 +133,33 @@ export async function replayRun({ pr, round, buildOnly = false, set = 'holdout',
     if (!budget.ok) return refuse(3, 'cap', `${budget.reason} (eval ${budget.evalUsed}, global ${budget.globalUsed})`);
   }
 
-  let pull;
-  try { pull = await (deps.fetchPrFn ?? fetchPr)(pr, { gh: deps.gh, repo: deps.repo }); } catch (err) { return refuse(1, 'failed', `PR ${pr}: ${err.message}`); }
-  const cur = pull.rounds?.[round - 1];
-  const record = (patch) => ({ schema: 1, reviewer, set, pr, round, sha40: cur?.sha40 ?? null, base40: null, range: 'normal', promptSha256: promptSha, cursorRunId: null, findingsPath: null, durationMs: 0, usage: null, findingCount: 0, ts: new Date(now()).toISOString(), ...patch });
+  const isRange = range !== undefined;
+  let pull = null;
+  if (!isRange) {
+    try { pull = await (deps.fetchPrFn ?? fetchPr)(pr, { gh: deps.gh, repo: deps.repo }); } catch (err) { return refuse(1, 'failed', `PR ${pr}: ${err.message}`); }
+  }
+  let cur = isRange ? null : pull.rounds?.[round - 1];
+  const record = (patch) => ({ schema: 1, reviewer, set, pr: pr ?? null, round: round ?? null, sha40: cur?.sha40 ?? null, base40: null, range: 'normal', promptSha256: promptSha, cursorRunId: null, findingsPath: null, durationMs: 0, usage: null, findingCount: 0, ts: new Date(now()).toISOString(), ...armFields(arm), ...(isRange ? { target: { range } } : {}), ...patch });
   const unbuildable = (reason, extra = {}) => {
     const rec = record({ status: 'tree_unbuildable', reason, ...extra });
     if (!buildOnly) appendRun(runsPath, rec);
     return { exit: 1, status: 'tree_unbuildable', reason, pr, round, record: rec };
   };
-  if (!cur) return unbuildable(`PR ${pr} has no CodeRabbit round ${round}`);
 
-  const need = [cur.sha40, pull.mergeSha, pull.rounds[round - 2]?.sha40].filter(Boolean);
-  const have = ensureCommits(git, need, pr);
-  if (!have.ok && have.missing.includes(cur.sha40)) return unbuildable(`sha ${cur.sha40.slice(0, 8)} is not reachable after the fetch`);
-  const r = roundRange(pr, round, { git, pull });
-  if (!r.base) return unbuildable(r.reason ?? 'no range');
+  let r;
+  if (isRange) {
+    const sides = resolveRange(git, range);
+    if (!sides) return unbuildable(`range ${range}: a side is not a commit in this repository`);
+    cur = { sha40: sides.head };
+    r = { sha40: sides.head, base: sides.base, range: 'normal', spec: `${sides.base}..${sides.head}` };
+  } else {
+    if (!cur) return unbuildable(`PR ${pr} has no CodeRabbit round ${round}`);
+    const need = [cur.sha40, pull.mergeSha, pull.rounds[round - 2]?.sha40].filter(Boolean);
+    const have = ensureCommits(git, need, pr);
+    if (!have.ok && have.missing.includes(cur.sha40)) return unbuildable(`sha ${cur.sha40.slice(0, 8)} is not reachable after the fetch`);
+    r = roundRange(pr, round, { git, pull });
+    if (!r.base) return unbuildable(r.reason ?? 'no range');
+  }
 
   const prepare = deps.prepare ?? prepareReview;
   if (buildOnly) {
@@ -142,9 +173,9 @@ export async function replayRun({ pr, round, buildOnly = false, set = 'holdout',
     }
   }
 
-  const outDir = path.join(outRoot, String(pr), r.sha40.slice(0, 8));
+  const outDir = path.join(outRoot, isRange ? 'range' : String(pr), r.sha40.slice(0, 8));
   const env = { ...(deps.env ?? process.env), CLAUDE_CODE_SESSION_ID: kind === 'shadow' ? SHADOW_SESSION : EVAL_SESSION };
-  if (reviewer === 'engine') return replayEngine({ bodyMode, pr, round, r, deps, root, outRoot, outDir, runsPath, ledgerPath, env, record, git });
+  if (reviewer === 'engine') return replayEngine({ bodyMode, pr, round, arm, spec: isRange ? r.spec : undefined, r, deps, root, outRoot, outDir, runsPath, ledgerPath, env, record, git });
   let res;
   try {
     res = await (deps.runReview ?? runReview)({ root, input: { range: r.spec }, model: 'grok-4.7-high', band: 'MID', ledgerPath, outDir }, { env });
@@ -173,10 +204,10 @@ function appendRun(file, rec) {
  * the band config source and its sha256. The findings file has the shape evaluateRuns reads (line = the engine startLine), plus the withdrawn list.
  * State of the run (records, slots) sits in <outRoot>/engine-state, never under a local-review folder.
  */
-async function replayEngine({ bodyMode, pr, round, r, deps, root, outRoot, outDir, runsPath, ledgerPath, env, record, git }) {
+async function replayEngine({ bodyMode, pr, round, arm, spec, r, deps, root, outRoot, outDir, runsPath, ledgerPath, env, record, git }) {
   const configText = (deps.readConfigText ?? (() => readFileSync(path.join(root, 'review-router.config.json'), 'utf8')))();
   const res = await (deps.runEngine ?? runEngine)({
-    pr, sha40: r.sha40, base40: r.base, root, stateRoot: path.join(outRoot, 'engine-state'), stateDir: outRoot, ledgerPath, env, configText, bodyMode, gh: deps.gh, repo: deps.repo, log: deps.log,
+    pr, sha40: r.sha40, base40: r.base, range: spec, arm, root, stateRoot: path.join(outRoot, 'engine-state'), stateDir: outRoot, ledgerPath, env, configText, bodyMode, gh: deps.gh, repo: deps.repo, log: deps.log,
   });
   let findingsPath = null;
   let found = null;
@@ -191,8 +222,8 @@ async function replayEngine({ bodyMode, pr, round, r, deps, root, outRoot, outDi
     status: res.status, base40: r.base, range: r.range, cursorRunId: res.record?.runId ?? null, findingsPath, durationMs: found?.durationMs ?? 0, usage: found?.usage ?? null,
     findingCount: found?.findings.length ?? 0, trusted: false, bodyMode, baseConfig: res.baseConfig ?? null, recordPath: res.recordPath ?? null, tracePath: found?.tracePath ?? null,
     funnel: found?.funnel ?? null, withdrawnCount: found?.withdrawn.length ?? 0, modelVerified: found?.modelVerified ?? false, coverageComplete: res.record?.coverage?.complete ?? null,
-    ...(res.record ? { promptSha256: res.record.promptSha256 ?? null } : {}), ...(res.reason ? { reason: res.reason } : {}), ...audit?.patch,
+    ...(res.record ? { promptSha256: res.record.promptSha256 ?? null } : {}), ...(res.reason ? { reason: res.reason } : {}), ...(res.reasonCode ? { reasonCode: res.reasonCode } : {}), ...audit?.patch,
   });
   appendRun(runsPath, rec);
-  return { exit: rec.status === 'ok' ? 0 : rec.status === 'cap' ? 3 : 1, status: rec.status, ...(rec.reason ? { reason: rec.reason } : {}), pr, round, record: rec, findingsPath };
+  return { exit: rec.status === 'ok' || rec.status === 'skipped' ? 0 : rec.status === 'cap' ? 3 : 1, status: rec.status, ...(rec.reason ? { reason: rec.reason } : {}), pr, round, record: rec, findingsPath };
 }
