@@ -13,17 +13,18 @@
  * without node_modules it stops with exit 3 and says to run `npm ci` in the app folder. Output goes to ~/.claude/logs/agentic-os-desktop.log.
  * --plan-only prints the plan as one JSON line and exits 0. It builds nothing and starts nothing.
  *
- * Exit codes: 0 already running (or plan-only), 2 the build failed with no build in place, 3 node_modules missing, else the server's own code.
+ * Exit codes: 0 already running (or plan-only), 2 the build failed with no build in place, 3 node_modules missing,
+ * 4 the old build could not be moved aside or put back (the line names the folder), else the server's own code.
  * The decisions are pure functions in scripts/lib/desktop-start-plan.mjs (rows: e2e/desktop-start.spec.ts).
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, openSync, readdirSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterBuild, planStart } from './lib/desktop-start-plan.mjs';
+import { afterBuild, buildKeepingOld, openServerLog, planStart } from './lib/desktop-start-plan.mjs';
 
 const HOST = '127.0.0.1';
 const PORT = 3010;
@@ -68,7 +69,7 @@ function facts() {
 }
 
 function startServer() {
-  const out = openSync(LOG, 'a');
+  const out = openServerLog(LOG_DIR, LOG);
   const next = join(APP, 'node_modules', 'next', 'dist', 'bin', 'next');
   log(`starting: next start on ${HOST}:${PORT}`);
   const child = spawn(process.execPath, [next, 'start', '-H', HOST, '--port', String(PORT)], { cwd: APP, stdio: ['ignore', out, out], windowsHide: true });
@@ -94,9 +95,22 @@ if (!existsSync(join(APP, 'node_modules', 'next'))) {
 }
 if (plan.action === 'build-then-start') {
   log('build: sources are newer than the build, or there is no build');
-  const build = spawnSync('cmd', ['/c', 'npm', 'run', 'build'], { cwd: APP, windowsHide: true, encoding: 'utf8', timeout: 20 * 60_000 });
-  log(`build exit ${build.status}\n${(build.stdout ?? '').slice(-2000)}${(build.stderr ?? '').slice(-2000)}`);
-  const after = afterBuild({ buildOk: build.status === 0, buildExists: existsSync(join(APP, '.next', 'BUILD_ID')) });
+  // The old .next is moved aside for the build and put back if the build fails (next build clears .next before it compiles).
+  const result = buildKeepingOld({
+    appDir: APP,
+    runBuild: () => {
+      const build = spawnSync('cmd', ['/c', 'npm', 'run', 'build'], { cwd: APP, windowsHide: true, encoding: 'utf8', timeout: 20 * 60_000 });
+      log(`build exit ${build.status}\n${(build.stdout ?? '').slice(-2000)}${(build.stderr ?? '').slice(-2000)}`);
+      return build.status === 0;
+    },
+  });
+  if (result.restoreError) {
+    log(`build folder step failed: ${result.restoreError}. The old build may be in ${join(APP, '.next-prev')}.`);
+    console.error(`The build folder could not be moved or restored: ${result.restoreError}. The old build may be in ${join(APP, '.next-prev')}. See ${LOG}`);
+    process.exit(4);
+  }
+  if (result.restored) log('build failed: the old build is back in .next');
+  const after = afterBuild({ buildOk: result.ok, buildExists: existsSync(join(APP, '.next', 'BUILD_ID')) });
   if (after.action === 'fail') {
     console.error('The build failed and no build is in place. See ' + LOG);
     process.exit(after.exitCode);
