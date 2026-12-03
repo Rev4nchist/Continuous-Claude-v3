@@ -294,25 +294,35 @@ function readSnapshot(dir) {
 
 const USAGE = 'usage: node scripts/coordination/seat-assign.mjs pick [--for NAME] | word --to NAME --lane LANE | view [--json]  (each takes --project KEY)';
 function flagOf(argv, name) { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : null; }
+/** `--project KEY`: { value } (null when the flag is absent) or { error } when the flag has no key or a flag in its place. A silent null would read the default board. */
+function projectOf(argv) {
+  const i = argv.indexOf('--project');
+  if (i < 0) return { value: null };
+  return argv[i + 1] && !argv[i + 1].startsWith('--') ? { value: argv[i + 1] } : { error: true };
+}
 
-export async function main(argv = process.argv.slice(2)) {
+/** `deps` is a test seam: realBoard (the board reader), pick and view (merged into the deps of pickCmd and viewCmd), snapshot. */
+export async function main(argv = process.argv.slice(2), deps = {}) {
   const [verb, ...rest] = argv;
+  const boardOf = deps.realBoard ?? realBoard;
   try {
-    const project = flagOf(rest, '--project');
+    const projectArg = projectOf(rest);
+    if (projectArg.error) { console.error('seat-assign: --project needs a board key'); console.error(USAGE); return 2; }
+    const project = projectArg.value;
     if (verb === 'pick') {
-      const board = realBoard(project);
-      return await pickCmd({ name: flagOf(rest, '--for') }, { board, programReady: realProgramReady });
+      const board = boardOf(project);
+      return await pickCmd({ name: flagOf(rest, '--for') }, { board, programReady: realProgramReady, ...deps.pick });
     }
     if (verb === 'word') {
       const to = flagOf(rest, '--to'); const laneId = flagOf(rest, '--lane');
       if (!to || !laneId) { console.error(USAGE); return 2; }
-      const board = realBoard(project);
+      const board = boardOf(project);
       return await wordCmd({ to, laneId }, { lanes: board.lanes });
     }
     if (verb === 'view') {
-      const board = realBoard(project);
-      // The holders count reads the board a second time, so it does not share a set with the rows.
-      return await viewCmd({ json: rest.includes('--json') }, { board, snapshot: readSnapshot(defaultDir()), holders: () => holdersOf(realBoard(project).lanes) });
+      const board = boardOf(project);
+      // The holders count is its own pass over the raw lanes of the SAME read: a second read after builders.json is written could fail and turn a good run into exit 1.
+      return await viewCmd({ json: rest.includes('--json') }, { board, snapshot: deps.snapshot ?? readSnapshot(defaultDir()), holders: () => holdersOf(board.lanes), ...deps.view });
     }
   } catch (err) { console.error(`seat-assign: ${err.message}`); return 1; }
   console.error(USAGE);
