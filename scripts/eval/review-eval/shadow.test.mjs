@@ -734,6 +734,19 @@ test('R27 the mirror only appends: live rows stay byte for byte, and an end line
   assert.deepEqual(rows.slice(1).map((r) => [r.phase, r.id]), [['start', 's-1'], ['end', 's-1']]);
 });
 
+// Card tool-followups-1203, item 6 (PR 924 comment). The last retro run can end with a failed post-replay mirror (the lock). The next retro call then stops
+// at the 10 run cap in main, before the engine's catch-up mirror, so the live week stays short of that start for good.
+test('R28 a retro that stops at the run cap still copies the shadow starts to the live ledger first (breaks if main returns at the cap before any mirror, so a failed post-replay mirror leaves the live week one start short)', async () => {
+  const t = twoRoundPr();
+  const live = path.join(t.root, 'live-ledger.jsonl');
+  writeLedger(path.join(t.root, 'ledger.jsonl'), Array.from({ length: 10 }, (_, i) => startLine(`cap-${i}`, { ts: new Date(NOW - (3 + i) * 24 * HOUR).toISOString() })));
+  const calls = [];
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { liveLedgerPath: live, engine: async ({ sha40 }) => { calls.push(sha40); return null; } }));
+  assert.equal(code, 2, '10 of 10 starts: no run left');
+  assert.equal(calls.length, 0, 'no engine call at the cap');
+  assert.equal(readLedger(live).entries.filter((e) => e.phase === 'start' && e.sessionId === 'review-shadow').length, 10, 'all 10 starts are in the live ledger');
+});
+
 test('R18 the shadow engine reads the live ledger for the weekly headroom and makes no replay when the live week is full (breaks if the scratch ledger hides the live runs, so a retro could eat the live review capacity)', async () => {
   const shadow = await import('./shadow.mjs');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r18-'));
