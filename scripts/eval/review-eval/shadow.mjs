@@ -83,9 +83,10 @@ export function pairState({ round, engine, pr = {}, now, ttlMs }) {
     if (pr.drawnAt != null && now - pr.drawnAt > ttlMs) return { state: 'skipped', reason: 'ttl' };
     return { state: 'cr_pending', reason: null };
   }
-  if (engine?.skipped) return { state: 'skipped', reason: engine.reason ?? 'engine skipped the round' };
   if (!engine) return pr.shaGone ? { state: 'void_sha', reason: 'sha gone' } : { state: 'engine_pending', reason: 'no engine record' };
   if (engine.sha40 !== round.sha40) return pr.shaGone ? { state: 'void_sha', reason: 'engine head differs and the CR sha is gone' } : { state: 'engine_pending', reason: 'engine head differs' };
+  // A skip is final only for the sha of its own round: it comes after the sha check.
+  if (engine.skipped) return { state: 'skipped', reason: engine.reason ?? 'engine skipped the round' };
   const cov = engine.coverage ?? {};
   if (engine.timedOut || engine.failed) return { state: 'void_partial', reason: engine.timedOut ? 'timed out' : 'failed' };
   if (Number.isFinite(cov.selected) && Number.isFinite(cov.reviewed) && cov.reviewed < cov.selected) return { state: 'void_partial', reason: 'part coverage' };
