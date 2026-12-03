@@ -1,17 +1,24 @@
 // Card pre-pr-merge-main: `pre-pr.mjs --merge-base` merges fork/<base> into the branch by itself, as its own mode (no gates, no run lock, no CLI,
 // no push). Rows MB1 to MB9 use real git in temp repos; the PR check is a seam. Row MB10 is the file-name line of a gate FAIL with no "not ok" line.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mergeBase } from './lib/merge-base.mjs';
+import { mergeBase, defaultOpenPr } from './lib/merge-base.mjs';
 import { failNotes } from './pre-pr.mjs';
 
 const PRE_PR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'pre-pr.mjs');
-const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_TERMINAL_PROMPT: '0' };
+const TEMP_DIRS = [];
+// An empty global config file: on Windows os.devNull is a device path that git rejects.
+const CONFIG_DIR = mkdtempSync(path.join(os.tmpdir(), 'mb-cfg-'));
+TEMP_DIRS.push(CONFIG_DIR);
+const EMPTY_CONFIG = path.join(CONFIG_DIR, 'gitconfig');
+writeFileSync(EMPTY_CONFIG, '');
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: EMPTY_CONFIG, GIT_CONFIG_NOSYSTEM: '1' };
+after(() => { for (const d of TEMP_DIRS) { try { rmSync(d, { recursive: true, force: true, maxRetries: 3 }); } catch { /* a read-only git object on Windows: the OS temp cleaner takes it */ } } });
 
 const run = (cwd, args) => spawnSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', env: GIT_ENV, windowsHide: true });
 const out = (cwd, args) => run(cwd, args).stdout.trim();
@@ -22,6 +29,7 @@ const commit = (cwd, name, text, msg) => { put(cwd, name, text); run(cwd, ['add'
 /** A bare "fork" with main, a clone `work` on card/x with one own commit, and a second clone `other` that pushes new main commits. */
 function fixture({ ownCommit = true } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mb-'));
+  TEMP_DIRS.push(dir);
   const bare = path.join(dir, 'fork.git');
   const work = path.join(dir, 'work');
   const other = path.join(dir, 'other');
@@ -53,10 +61,10 @@ test('MB1: behind and clean: it merges fork/main, keeps the first own commit, pr
   assert.equal(parents.length, 3, 'a merge commit has two parents');
   assert.equal(parents[1], old);
   assert.equal(parents[2], out(f.work, ['rev-parse', 'fork/main']), 'the second parent is fork/main');
-  assert.equal(out(f.work, ['merge-base', '--is-ancestor', firstOwn, 'HEAD']), '', 'the first own commit is still in the history');
+  assert.equal(run(f.work, ['merge-base', '--is-ancestor', firstOwn, 'HEAD']).status, 0, 'the first own commit is still in the history');
   assert.equal(out(f.work, ['rev-list', '--reverse', 'fork/main..HEAD']).split('\n').includes(firstOwn), true, 'a merge keeps the own commit hash (a rebase rewrites it)');
   const text = r.lines.join('\n');
-  assert.match(text, new RegExp(`v710-check\\.mjs --go ${old} --new ${now}`));
+  assert.match(text, new RegExp(`v710-check\\.mjs --go ${old} --new ${now} --files "own\\.txt"`), 'the files list is quoted: an unquoted comma list is an array in PowerShell');
   assert.equal(out(f.work, ['ls-remote', 'fork', 'refs/heads/card/x']), '', 'nothing is pushed');
 });
 
@@ -134,7 +142,7 @@ test('MB8: the base branch itself is refused (the mode is for a card branch)', (
   run(f.work, ['checkout', '-q', 'main']);
   const r = mergeBase({ git: gitIn(f.work), base: 'main', fork: 'fork', openPr: NO_PR });
   assert.equal(r.ok, false);
-  assert.match(r.lines.join('\n'), /base|main/i);
+  assert.match(r.lines.join('\n'), /is the base branch/);
 });
 
 test('MB9: the CLI mode needs no --body, a dirty tree exits 1 with no merge, and --help names the flag', () => {
@@ -157,4 +165,86 @@ test('MB10: a gate FAIL with no "not ok" line names the last test file in the ou
   assert.ok(notes.some((n) => /foo-bar\.test\.mjs/.test(n) && /last test file/i.test(n)), notes.join('\n'));
   const named = failNotes('not ok 1 - a real one\n  ---\n  location: \'C:\\\\repo\\\\x.test.mjs:3:1\'\n', 'C:/repo');
   assert.ok(!named.some((n) => /last test file/i.test(n)), 'a named failure adds no file hint');
+});
+
+test('MB11: defaultOpenPr reads the owner and repo from https, scp and ssh:// urls, encodes the branch in the query, and throws when gh or the url fails', () => {
+  const remote = (url) => (args) => (args[0] === 'remote' ? { status: 0, stdout: `${url}\n`, stderr: '' } : { status: 1, stdout: '', stderr: '' });
+  const seen = [];
+  const gh = (answer) => (cmd, args) => { seen.push({ cmd, args }); return answer; };
+  const none = { status: 0, stdout: '\n', stderr: '' };
+  for (const url of ['https://github.com/Rev4nchist/Repo.git', 'git@github.com:Rev4nchist/Repo.git', 'ssh://git@github.com:22/Rev4nchist/Repo.git', 'https://github.com/Rev4nchist/Repo']) {
+    seen.length = 0;
+    assert.deepEqual(defaultOpenPr({ git: remote(url), fork: 'fork', branch: 'card/a+b&c#d%e', run: gh({ status: 0, stdout: '42\n', stderr: '' }) }), { open: true, number: 42 }, url);
+    const endpoint = seen[0].args[1];
+    assert.match(endpoint, /^repos\/Rev4nchist\/Repo\/pulls\?/, url);
+    const q = new URLSearchParams(endpoint.split('?')[1]);
+    assert.equal(q.get('head'), 'Rev4nchist:card/a+b&c#d%e', `the branch is one encoded value: ${endpoint}`);
+    assert.equal(q.get('state'), 'open');
+  }
+  assert.deepEqual(defaultOpenPr({ git: remote('git@github.com:o/r.git'), fork: 'fork', branch: 'b', run: gh(none) }), { open: false });
+  assert.throws(() => defaultOpenPr({ git: remote('git@github.com:o/r.git'), fork: 'fork', branch: 'b', run: gh({ status: 1, stdout: '', stderr: 'gh: not logged in' }) }), /not logged in/);
+  assert.throws(() => defaultOpenPr({ git: remote('git@my-alias:o/r.git'), fork: 'fork', branch: 'b', run: gh(none) }), /cannot read the GitHub owner/);
+});
+
+test('MB12: a fetch that is not ok refuses before any merge (a stale ref could merge the wrong commit)', () => {
+  const f = fixture();
+  f.pushMain('m1.txt', 'm1\n');
+  const old = out(f.work, ['rev-parse', 'HEAD']);
+  for (const state of ['failed', 'no-remote']) {
+    const r = mergeBase({ git: gitIn(f.work), base: 'main', fork: 'fork', openPr: NO_PR, fetch: () => ({ state, detail: 'timed out after 30 s' }) });
+    assert.equal(r.ok, false, state);
+    assert.match(r.lines.join('\n'), /timed out after 30 s/);
+    assert.equal(out(f.work, ['rev-parse', 'HEAD']), old);
+  }
+  const ok = mergeBase({ git: gitIn(f.work), base: 'main', fork: 'fork', openPr: NO_PR, fetch: ({ base }) => { run(f.work, ['fetch', '-q', 'fork', `+refs/heads/${base}:refs/remotes/fork/${base}`]); return { state: 'ok', detail: 'fetched' }; } });
+  assert.equal(ok.ok, true, ok.lines.join('\n'));
+});
+
+test('MB13: a base that is not a plain branch name is refused before the first git call', () => {
+  for (const base of ['-p', '--upload-pack=x', '+main:main', 'a b', 'main..other', 'main;x', '']) {
+    const calls = [];
+    const r = mergeBase({ git: (args) => { calls.push(args); return { status: 0, stdout: 'x', stderr: '' }; }, base, fork: 'fork', openPr: NO_PR });
+    assert.equal(r.ok, false, JSON.stringify(base));
+    assert.match(r.lines.join('\n'), /not a plain branch name/);
+    assert.equal(calls.length, 0, `no git call for ${JSON.stringify(base)}`);
+  }
+});
+
+test('MB14: an earlier merge in progress is refused and left alone (no abort that could discard work)', () => {
+  const f = fixture();
+  f.pushMain('own.txt', 'from main\n');
+  run(f.work, ['fetch', '-q', 'fork']);
+  assert.notEqual(run(f.work, ['merge', '--no-edit', 'fork/main']).status, 0, 'the setup merge conflicts');
+  assert.equal(existsSync(path.join(f.work, '.git', 'MERGE_HEAD')), true);
+  const before = readFileSync(path.join(f.work, 'own.txt'), 'utf8');
+  const r = mergeBase({ git: gitIn(f.work), base: 'main', fork: 'fork', openPr: NO_PR });
+  assert.equal(r.ok, false);
+  assert.match(r.lines.join('\n'), /merge is already in progress/);
+  assert.equal(existsSync(path.join(f.work, '.git', 'MERGE_HEAD')), true, 'the earlier merge is not aborted');
+  assert.equal(readFileSync(path.join(f.work, 'own.txt'), 'utf8'), before);
+});
+
+test('MB15: a merge that fails before it starts does not say it aborted one', () => {
+  const f = fixture();
+  f.pushMain('m1.txt', 'm1\n');
+  run(f.work, ['config', 'merge.ff', 'only']);
+  const old = out(f.work, ['rev-parse', 'HEAD']);
+  const r = mergeBase({ git: gitIn(f.work), base: 'main', fork: 'fork', openPr: NO_PR });
+  assert.equal(r.ok, false);
+  const text = r.lines.join('\n');
+  assert.match(text, /did not start/);
+  assert.doesNotMatch(text, /is aborted/);
+  assert.equal(out(f.work, ['rev-parse', 'HEAD']), old);
+});
+
+test('MB16: the last test file of a no-name gate FAIL is a repo path for a POSIX file url and a Windows drive path, and a long token is cheap', () => {
+  const posix = failNotes('# fail 1\n    at file:///repo/scripts/foo.test.mjs:12:5', '/repo');
+  assert.ok(posix.includes('last test file named in the output: scripts/foo.test.mjs'), posix.join('\n'));
+  const spaced = failNotes('at file:///repo/a%20b/x.test.mjs:3:1', '/repo');
+  assert.ok(spaced.includes('last test file named in the output: a b/x.test.mjs'), spaced.join('\n'));
+  const win = failNotes('at C:\\repo\\scripts\\w.test.mjs:3:1', 'C:/repo');
+  assert.ok(win.some((n) => /last test file named in the output: .*w\.test\.mjs$/.test(n)), win.join('\n'));
+  const t0 = Date.now();
+  failNotes(`${'a'.repeat(30000)}\n# fail 1`, '/repo');
+  assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
 });
