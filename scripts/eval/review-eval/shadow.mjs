@@ -380,6 +380,8 @@ export async function main(argv, deps = {}) {
     }
     if (cmd === 'sync' && !argv.includes('--force')) {
       // Live sync stays off until the retro has its pairs of this engine version (at most the 10 runs the retro makes) and the judge-calibrate report marks every family GATING (read now, from --calibrate-report).
+      // A void retro row cannot pair, and the 10 run cap allows no rerun, so one void keeps live sync off until a new engine version or the P4 winner evidence carries it.
+      // This is the bar on purpose (Dave, 2026-12-03, "Keep the bar, document"): the bar is a spend bar. Only --force passes it. Test R24 pins it.
       const need = Math.min(cfg.shadow?.liveMinPaired ?? 20, RETRO_TOTAL);
       const retroPaired = readJsonl(path.join(root, 'pairs.jsonl')).filter((p) => p.kind === 'retro' && p.state === 'paired' && p.engineVersion === version).length;
       const reportFile = flag(argv, '--calibrate-report', deps.calibrateReport ?? null);

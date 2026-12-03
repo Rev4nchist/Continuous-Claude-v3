@@ -674,6 +674,20 @@ test('R23 a skipped engine result for another sha is not a skip of this round: t
   assert.deepEqual(pairState({ round, engine: { ...engine, sha40: sha('a') }, pr: {} }), { state: 'skipped', reason: 'no-files' }, 'a skip for the same sha stays a skip');
 });
 
+test('R24 nine paired retro rows and one void row keep live sync off: the gate is the spend bar and a void is not made up (breaks if a void row lowers the gate, or counts as a pair)', async () => {
+  const t = twoRoundPr();
+  const row = (i, state) => ({ v: 1, pr: 100 + i, sha40: sha('9'), kind: 'retro', state, engineVersion: 'E-HEAD' });
+  writeFileSync(path.join(t.root, 'pairs.jsonl'), [...Array.from({ length: 9 }, (_, i) => row(i, 'paired')), row(9, 'void_partial')].map((r) => `${JSON.stringify(r)}\n`).join(''));
+  writeFileSync(path.join(t.root, 'report.json'), JSON.stringify({ n: 80, byFamily: { grok: { n: 80, notGating: false } } }));
+  let calls = 0;
+  const out = [];
+  const engine = async ({ sha40 }) => { calls += 1; return { sha40, timedOut: false, failed: false, findings: [] }; };
+  const code = await main(['sync', '--from', '300', '--to', '300', '--calibrate-report', path.join(t.root, 'report.json')], retroDeps(t, { engine, stdout: (s) => out.push(s) }));
+  assert.equal(code, 0);
+  assert.equal(calls, 0, 'no engine call: sync is off');
+  assert.match(out.join(' '), /9 of 10 retro pairs/);
+});
+
 test('R18 the shadow engine reads the live ledger for the weekly headroom and makes no replay when the live week is full (breaks if the scratch ledger hides the live runs, so a retro could eat the live review capacity)', async () => {
   const shadow = await import('./shadow.mjs');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r18-'));

@@ -820,7 +820,7 @@ Scope (from the CodeRabbit CLI run 1 on `re-shadow-retro` head 97278c7b, read by
 - Item 1, first, real: `defaultShadowEngine` passes no `ledgerPath` (shadow.mjs:295). `replay.mjs:112` takes the live ledger, and `liveClash` (local-review.mjs:1134-1136) refuses an arm run on it. Give the shadow arm its own ledger. Same class as `re-p4-harness-followups` item 6.
 - Item 2: the run cap counts `runs.jsonl` rows (shadow.mjs:325-329), but one replay with `retry_max` 1 can start two engine runs. Count engine starts. Real for the hold until a trace shows one start per row.
 - Item 3: a skipped result is accepted before the sha40 check (shadow.mjs:84). Check the sha first.
-- Item 4: one `void_partial` row makes the sync gate unreachable without `--force` (shadow.mjs:366). Policy: ask the seat first.
+- Item 4: one `void_partial` row makes the sync gate unreachable without `--force` (shadow.mjs:366). DECIDED (Dave, seat session, 2026-12-03 11:21 CST): "Keep the bar, document". A void retro row cannot pair, and the 10-run cap allows no rerun, so one void keeps live sync off until a new engine version or the P4 winner evidence carries it. No gate code change; test R24 pins it.
 - Also: the run caps reset with a new `--root`; finished rounds run again after the head version changes; the R7 precedence test gaps.
 
 Done when: each item is fixed with a failing test first, or closed with a reason the seat accepts. Artifact: `.claudedocs/e2e-re-shadow-retro-followups/<date>-re-shadow-retro-followups.txt`.
