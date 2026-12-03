@@ -2,12 +2,15 @@
 // Transition shadow protocol: pair every CodeRabbit round with an engine run at the same 40-hex sha, score each band, decide demotion.
 // Subcommands: retro | sync | scorecard | decide. Exit 0 ok, 1 failed, 2 refused, 3 repromote. It never blocks READY or land.
 // State root: ~/.claude/state/local-review-shadow (override: CCV3_SHADOW_ROOT or --root). Replay output never goes under local-review/.
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codeRabbitOutsideFindings, codeRabbitSeverity, isCodeRabbitUser } from '../../github/review-status.mjs';
+import { chicagoDay } from '../../lib/headless.mjs';
 import { loadConfig, underLocalReview } from './config.mjs';
+import { computeVersions as realComputeVersions } from './engine-version.mjs';
 import { engineVersion, promptSha256 } from './freeze.mjs';
 import { defaultGh, ghList, inlineComments, roundData, roundsFrom } from './github.mjs';
 import { isoWeek } from './labels.mjs';
@@ -21,6 +24,12 @@ export const PAIR_STATES = ['cr_pending', 'engine_pending', 'paired', 'void_sha'
 // Final states: a stored row in one of these is never re-run or replaced (spec section 3).
 const FINAL_STATES = new Set(PAIR_STATES.filter((s) => s !== 'cr_pending' && s !== 'engine_pending'));
 export const crRounds = roundsFrom;
+
+/** The retro arm: the v1 prompt on Grok 4.7 through the engine (prompt v1 rows go stale when P4 flips the prompt). */
+export const SHADOW_ARM = Object.freeze({ promptVersion: 'v1', model: 'grok-4.7-high', backend: 'cursor', armId: 'v1-grok-4.7-high-cursor' });
+/** The retro makes 10 engine runs in all and at most 6 in a Chicago day (map: re-shadow-retro; the other 30 belong to re-p4-winner-evidence). */
+export const RETRO_TOTAL = 10;
+export const RETRO_DAILY = 6;
 
 const lc = (s) => String(s ?? '').toLowerCase();
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
@@ -72,6 +81,7 @@ export function pairState({ round, engine, pr = {}, now, ttlMs }) {
     if (pr.drawnAt != null && now - pr.drawnAt > ttlMs) return { state: 'skipped', reason: 'ttl' };
     return { state: 'cr_pending', reason: null };
   }
+  if (engine?.skipped) return { state: 'skipped', reason: engine.reason ?? 'engine skipped the round' };
   if (!engine) return pr.shaGone ? { state: 'void_sha', reason: 'sha gone' } : { state: 'engine_pending', reason: 'no engine record' };
   if (engine.sha40 !== round.sha40) return pr.shaGone ? { state: 'void_sha', reason: 'engine head differs and the CR sha is gone' } : { state: 'engine_pending', reason: 'engine head differs' };
   const cov = engine.coverage ?? {};
@@ -109,6 +119,31 @@ function clustersOf(pair) {
   return out;
 }
 
+const LABEL_RANK = { dave: 4, dataset: 3, disposition: 2, judge: 1 };
+
+/**
+ * finding id -> 'real' | 'noise' | other, over the labels that count for precision. Dave and dataset labels count as before.
+ * A disposition label (by: 'disposition', verdict real or noise) counts. A judge label (a judgeVersion and a family in `by`, as label-two-family writes it)
+ * counts for ONE judgeVersion: the one asked for, else the only one present; two versions never mix. An unclear disposition or judge verdict leaves the finding unverified.
+ * The higher kind wins (dave, dataset, disposition, judge); among equals the later row wins.
+ */
+function verdictsOf(labels, judgeVersion) {
+  const isJudge = (l) => typeof l.judgeVersion === 'string' && l.judgeVersion !== '' && l.by !== 'dave' && l.by !== 'dataset' && l.by !== 'disposition';
+  const versions = [...new Set(labels.filter(isJudge).map((l) => l.judgeVersion))];
+  const version = judgeVersion ?? (versions.length === 1 ? versions[0] : null);
+  const kindOf = (l) => (l.by === 'dave' || l.by === 'dataset' || l.by === 'disposition' ? l.by : isJudge(l) && l.judgeVersion === version ? 'judge' : null);
+  const best = new Map();
+  for (const l of labels) {
+    const kind = kindOf(l);
+    if (kind === null) continue;
+    const v = lc(l.verdict);
+    if ((kind === 'disposition' || kind === 'judge') && v !== 'real' && v !== 'noise') continue;
+    const held = best.get(l.findingId);
+    if (!held || LABEL_RANK[kind] >= held.rank) best.set(l.findingId, { rank: LABEL_RANK[kind], verdict: v });
+  }
+  return new Map([...best].map(([id, h]) => [id, h.verdict]));
+}
+
 /** BandScore for one band and one engine version. Other versions are out of every count. */
 export function scoreBand(pairs, labels, opts) {
   const { band, engineVersion: version } = opts;
@@ -120,7 +155,7 @@ export function scoreBand(pairs, labels, opts) {
   const skipRate = samples.length ? samples.filter((p) => p.state === 'skipped').length / samples.length : 0;
   const sampleStarved = skipRate > 0.5 && (opts.priorSkipRate ?? 0) > 0.5;
 
-  const verdictOf = new Map(labels.filter((l) => l.by === 'dave' || l.by === 'dataset').map((l) => [l.findingId, lc(l.verdict)]));
+  const verdictOf = verdictsOf(labels, opts.judgeVersion);
   const paired = mine.filter((p) => p.state === 'paired').sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
   const isReal = (f) => verdictOf.get(f.id) === 'real';
   let union = 0; let engFound = 0; let crFound = 0; let unionIn = 0; let engIn = 0; let downgrades = 0;
@@ -246,17 +281,47 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  */
 export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, replayRun = realReplayRun }) {
   return async ({ pr, rank, sha40 }) => {
-    // The shadow version hashes the old freeze (cursor-review's prompt), so the shadow replay stays on that reviewer.
-    const res = await replayRun({ pr, round: rank, set: 'shadow', kind: 'shadow', reviewer: 'cursor-review' }, { root: repoRoot, cfg, gh, outRoot: path.join(root, 'replay'), runsPath: path.join(root, 'runs.jsonl') });
+    // The retro runs the engine with the v1 Grok arm; replayRun judges it by the freeze of that prompt version.
+    const res = await replayRun({ pr, round: rank, set: 'shadow', kind: 'shadow', reviewer: 'engine', arm: SHADOW_ARM }, { root: repoRoot, cfg, gh, outRoot: path.join(root, 'replay'), runsPath: path.join(root, 'runs.jsonl') });
     const at = res.record?.sha40 ?? sha40;
     if (res.status === 'ok') {
       let found = {};
       try { found = JSON.parse(readFileSync(res.findingsPath, 'utf8')); } catch { return { sha40: at, failed: true }; }
       return { sha40: at, timedOut: Boolean(found.timedOut), failed: false, findings: (found.findings ?? []).map(toEngineFinding) };
     }
+    // A target with no reviewable file is a skip of that round: not an engine failure, and not pending.
+    if (res.status === 'skipped' && res.reasonCode === 'no-files') return { sha40: at, skipped: true, reason: 'no-files', failed: false };
     if (res.status === 'failed' || res.status === 'tree_unbuildable') return { sha40: at, failed: true, timedOut: /timed out/i.test(String(res.reason ?? '')) };
     return null;
   };
+}
+
+/** { branch, primary } of the checkout at root: the retro's paid runs start only from the primary checkout on main. */
+export function checkoutOf(root) {
+  const run = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try { return { branch: run(['branch', '--show-current']), primary: path.resolve(root, run(['rev-parse', '--git-dir'])) === path.resolve(root, run(['rev-parse', '--git-common-dir'])) }; } catch { return { branch: '', primary: false }; }
+}
+
+/** The engine version of the checkout head (engine-version.mjs), else the old freeze hash when the head cannot be read. */
+function headVersion({ deps, cfg, git, repoRoot }) {
+  try {
+    const sha = String(git(['rev-parse', 'HEAD']).stdout ?? '').trim();
+    return (deps.computeVersions ?? realComputeVersions)({ sha, root: repoRoot }).engineVersion;
+  } catch { return engineVersion({ model: 'grok-4.7-high', promptSha256: cfg.freeze?.promptSha256 ?? promptSha256() }); }
+}
+
+/** The shadow engine runs so far: runs.jsonl rows of set shadow that made a run. { total, today } by the Chicago day of `now`. */
+function shadowRunsUsed(root, now) {
+  const made = readJsonl(path.join(root, 'runs.jsonl')).filter((r) => r.set === 'shadow' && ['ok', 'incomplete', 'failed'].includes(r.status));
+  return { total: made.length, today: made.filter((r) => chicagoDay(Date.parse(r.ts)) === chicagoDay(now)).length };
+}
+
+/** The judge-calibrate report marks every family GATING (and there is at least one). */
+function calibrateGating(file) {
+  try {
+    const families = Object.values(JSON.parse(readFileSync(file, 'utf8')).byFamily ?? {});
+    return families.length > 0 && families.every((f) => f?.notGating === false);
+  } catch { return false; }
 }
 
 export async function main(argv, deps = {}) {
@@ -272,10 +337,10 @@ export async function main(argv, deps = {}) {
   if (cmd === 'retro' || cmd === 'sync') {
     const gh = deps.gh ?? defaultGh;
     if (cmd === 'sync' && !argv.includes('--force')) {
-      // Live sync stays off until the retro has 20 paired rows and the P0 judge passed (judge-gate.json { pass: true }).
+      // Live sync stays off until the retro has 20 paired rows and the judge-calibrate report marks every family GATING (read now, from --calibrate-report).
       const retroPaired = readJsonl(path.join(root, 'pairs.jsonl')).filter((p) => p.kind === 'retro' && p.state === 'paired').length;
-      const gate = path.join(root, 'judge-gate.json');
-      const judgePass = existsSync(gate) && JSON.parse(readFileSync(gate, 'utf8')).pass === true;
+      const reportFile = flag(argv, '--calibrate-report', deps.calibrateReport ?? null);
+      const judgePass = reportFile !== null && existsSync(reportFile) && calibrateGating(reportFile);
       if (retroPaired < (cfg.shadow?.liveMinPaired ?? 20) || !judgePass) {
         out(`shadow sync is off: ${retroPaired} of ${cfg.shadow?.liveMinPaired ?? 20} retro pairs, judge gate ${judgePass ? 'passed' : 'not passed'}`);
         return 0;
@@ -285,14 +350,24 @@ export async function main(argv, deps = {}) {
     const toArg = flag(argv, '--to', NaN);
     const to = toArg === 'latest' ? Number((await gh(['api', `repos/${REPO}/pulls?state=all&sort=created&direction=desc&per_page=1`]))[0]?.number) : Number(toArg);
     if (!Number.isInteger(from) || !Number.isInteger(to) || from > to) { err('shadow retro: --from N --to M are required'); return 2; }
-    const max = Number(flag(argv, '--max', cfg.shadow?.retroMax ?? 40));
     const dryRun = argv.includes('--dry-run');
-    const version = deps.engineVersion ?? engineVersion({ model: 'grok-4.7-high', promptSha256: cfg.freeze?.promptSha256 ?? promptSha256() });
-    const budget = { left: max };
     // Injected deps win (tests, callers); a direct CLI run gets the real replay engine, git in this checkout, and the headless judge.
     const repoRoot = deps.repoRoot ?? REPO_ROOT;
-    const engine = deps.engine ?? defaultShadowEngine({ cfg, gh, root, repoRoot, replayRun: deps.replayRun });
     const git = deps.git ?? makeGit(repoRoot);
+    const version = deps.engineVersion ?? headVersion({ deps, cfg, git, repoRoot });
+    // The real engine spends Cursor runs: only the primary checkout on main starts them (never a P4 worktree).
+    if (cmd === 'retro' && !dryRun && deps.engine === undefined) {
+      const at = (deps.checkout ?? checkoutOf)(repoRoot);
+      if (at.branch !== 'main' || at.primary !== true) { err(`shadow retro: paid runs start only from the primary checkout on main (this is ${at.branch || 'no branch'}${at.primary ? '' : ', not the primary checkout'})`); return 2; }
+    }
+    let max = Number(flag(argv, '--max', cmd === 'retro' ? RETRO_TOTAL : cfg.shadow?.retroMax ?? 40));
+    if (cmd === 'retro') {
+      const used = shadowRunsUsed(root, now);
+      max = Math.min(max, RETRO_TOTAL - used.total, RETRO_DAILY - used.today);
+      if (max <= 0) { err(`shadow retro: no run left (${used.total} of ${RETRO_TOTAL} in all, ${used.today} of ${RETRO_DAILY} a day)`); return 2; }
+    }
+    const budget = { left: max };
+    const engine = deps.engine ?? defaultShadowEngine({ cfg, gh, root, repoRoot, replayRun: deps.replayRun });
     const runJudge = deps.runJudge ?? (await import('../../lib/headless.mjs')).runJudge;
     const finalKeys = new Set(readJsonl(path.join(root, 'pairs.jsonl')).filter((p) => p.engineVersion === version && FINAL_STATES.has(p.state)).map((p) => `${p.pr}|${p.sha40}`));
     // Spec section 2: sync is live L2, the MID/ELEVATED sample. [Follow-up] L1 kind 'required' (HIGH/CRITICAL or labelled PRs) is not built yet.
@@ -332,7 +407,7 @@ export async function main(argv, deps = {}) {
     const prevFile = path.join(dir, `${week}.json`);
     const prior = existsSync(prevFile) ? JSON.parse(readFileSync(prevFile, 'utf8')) : null;
     const bands = {};
-    for (const band of ['MID', 'ELEVATED', 'HIGH', 'CRITICAL']) bands[band] = scoreBand(pairs, labels, { band, engineVersion: version, holdout, bar: cfg.shadow?.bar, prior: prior?.bands?.[band] });
+    for (const band of ['MID', 'ELEVATED', 'HIGH', 'CRITICAL']) bands[band] = scoreBand(pairs, labels, { band, engineVersion: version, judgeVersion: flag(argv, '--judge-version', undefined), holdout, bar: cfg.shadow?.bar, prior: prior?.bands?.[band] });
     const card = { v: 1, week, engineVersion: version, bands };
     writeFileSync(prevFile, `${JSON.stringify(card, null, 1)}\n`);
     if (cmd === 'scorecard') { out(argv.includes('--json') ? JSON.stringify(card, null, 1) : `shadow scorecard ${week}: ${Object.entries(bands).map(([b, s]) => `${b} ${s.verdict}`).join(', ')}`); return 0; }

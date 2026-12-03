@@ -269,7 +269,7 @@ test('retro with no injected engine replays through replayRun (kind shadow, the 
   writeFileSync(findingsPath, JSON.stringify({ timedOut: false, findings: [{ file: 'a.mjs', line: 10, lineEnd: null, severity: 'major', title: 't' }] }));
   const calls = [];
   const replayRun = async (args, deps) => { calls.push({ args, deps }); return { exit: 0, status: 'ok', pr: args.pr, round: args.round, record: { sha40: A }, findingsPath }; };
-  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: () => {} });
+  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, checkout: () => ({ branch: 'main', primary: true }), engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: () => {} });
   assert.equal(code, 0);
   assert.equal(calls.length, 1);
   assert.deepEqual([calls[0].args.pr, calls[0].args.round, calls[0].args.kind, calls[0].args.set], [300, 1, 'shadow', 'shadow']);
@@ -341,14 +341,6 @@ test('the default shadow engine maps a failed replay to void_partial and a cap r
   const cap = await mk({ exit: 3, status: 'cap', reason: 'headroom' })({ pr: 1, rank: 1, sha40: A });
   assert.equal(pairState({ round: { sha40: A }, engine: cap, pr: {}, now: 0, ttlMs: HOUR }).state, 'engine_pending');
 });
-test('the default shadow engine still replays with the cursor-review reviewer: its engineVersion hashes the old freeze (breaks if the replay default reaches shadow)', async () => {
-  const { defaultShadowEngine } = await import('./shadow.mjs');
-  const seen = [];
-  const engine = defaultShadowEngine({ cfg: {}, gh: null, root: os.tmpdir(), repoRoot: os.tmpdir(), replayRun: async (args) => { seen.push(args); return { exit: 3, status: 'cap' }; } });
-  await engine({ pr: 1, rank: 1, sha40: sha('a') });
-  assert.equal(seen[0].reviewer, 'cursor-review');
-});
-
 test('a judge served by another model stops the batch: one judge call for 3 pairs, the model in the log, a non-zero exit', async () => {
   // Breaks when: shadow treats a served-model fault as one pending pair and goes on (every later judge call is spent for no verdict).
   const root = mkdtempSync(path.join(process.env.REVIEW_EVAL_TMP || os.tmpdir(), 'shadow-served-'));
@@ -369,7 +361,7 @@ test('a judge served by another model stops the batch: one judge call for 3 pair
   let calls = 0;
   const runJudge = async () => { calls += 1; return { ok: false, reason: 'served-model', servedModel: 'claude-opus-4-1' }; };
   const errs = [];
-  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, runJudge, engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: (s) => errs.push(s) });
+  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, runJudge, checkout: () => ({ branch: 'main', primary: true }), engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: (s) => errs.push(s) });
   assert.equal(calls, 1, 'one judge call, then stop');
   assert.notEqual(code, 0);
   assert.match(errs.join('\n'), /claude-opus-4-1/);
@@ -400,7 +392,7 @@ test('after a judge stop no later round of the same PR starts an engine run', as
   const replayRun = async (args) => { engineRounds.push(args.round); return { exit: 0, status: 'ok', pr: args.pr, round: args.round, record: { sha40: args.round === 1 ? A : C }, findingsPath }; };
   let calls = 0;
   const runJudge = async () => { calls += 1; return { ok: false, reason: 'served-model', servedModel: 'claude-opus-4-1' }; };
-  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, runJudge, engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: () => {} });
+  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, runJudge, checkout: () => ({ branch: 'main', primary: true }), engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: () => {} });
   assert.equal(calls, 1);
   assert.deepEqual(engineRounds, [1], 'no engine call for round 2');
   assert.notEqual(code, 0);
