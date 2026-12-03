@@ -113,7 +113,7 @@ Only a lane-id token ends by script. Every other token ends when the seat delete
 | 3 | `re-shadow-retro-followups` | P3 | re-shadow-retro |  | new |  |
 | 4 | `re-retire-prepr-cli` | DEMOTE | re-live-accrual, re-land-ledger, re-dispositions, re-test-escapes, re-cr-keys, re-prepr-cli-consumer, re-label-two-family, re-judge-calibrate | yes | new | re-cr-trustlist; seat-hold |
 | 4 | `re-p4-harness` | P4 | re-p4-wire, re-eval-contract, re-score-paired, re-gold-assemble, re-answer-key-audit |  | new |  |
-| 4 | `re-demote-mechanism` | DEMOTE | re-gate-ready-a, re-gate-ready-b, re-gate-summary-sample, re-shadow-retro, re-cr-trustlist, re-score-paired, re-live-advisory |  | changed |  |
+| 4 | `re-demote-mechanism` | DEMOTE | re-gate-ready-a, re-gate-ready-b, re-gate-summary-sample, re-shadow-retro, re-shadow-retro-followups, re-cr-trustlist, re-score-paired, re-live-advisory |  | changed |  |
 | 4 | `re-l1-schedule` | P3 | re-shadow-retro, re-land-ledger, re-dispositions, re-judge-calibrate, re-test-escapes | yes | changed |  |
 | 4 | `re-delta-wire` | GATE | re-gate-shadow-run, re-engine-cli-schema | yes | changed | DP2.5 |
 | 4 | `re-ready-enforce-flip` | GATE | re-gate-ready-a, re-gate-ready-b | yes | new | seat-hold |
@@ -266,7 +266,7 @@ Contracts that this map changed or added:
   - review-router.mjs: `force-high-security-tier` (external, bandOf), `re-cr-rule2`, `re-cr-trustlist`, `re-demote-mechanism`, `re-p7-calibrated-cutoff` (deferred).
   - review-router.config.json: `force-high-security-tier` (external), `re-cr-keys`, `re-cr-trustlist`, then the two gate lanes for their own flip key: `re-retire-prepr-cli`, then `re-retire-critical`.
   - pr-checkpoint.mjs: `re-cr-rule2`, `re-gate-summary-sample`, `re-repromote-auto`.
-  - shadow.mjs: `re-shadow-retro`, `re-demote-mechanism`, `re-repromote-auto`.
+  - shadow.mjs: `re-shadow-retro`, `re-shadow-retro-followups`, `re-demote-mechanism`, `re-repromote-auto`.
   - band-state.mjs: `re-prepr-cli-consumer`, `re-repromote-auto`.
   - land-pr.ps1: `re-land-ledger`, `re-gate-ready-b`.
   - review-status.mjs: `re-gate-ready-a`. land-recheck.mjs: `re-gate-ready-b`.
@@ -807,9 +807,9 @@ Why: The retro rows are the only engine-versus-PR-bot pairs today (no paid PR ro
 **P3a follow-ups: close the open review items of `re-shadow-retro`** (wave 3, phase P3, new)
 
 - Depends on: re-shadow-retro
-- Unblocks: none (it holds the paid shadow retro runs, see the SEAT HOLD)
+- Unblocks: re-demote-mechanism (it also holds the paid shadow retro runs, see the SEAT HOLD)
 - Related: re-shadow-retro, re-p4-harness-followups
-- Owns: `scripts/eval/review-eval/shadow.mjs`, `scripts/eval/review-eval/shadow.test.mjs`, `docs/review-engine/map.md` (the two rows and two sections of this lane and of `re-p4-harness-followups`, and the hold lines, only), `.claudedocs/e2e-re-shadow-retro-followups/`
+- Owns: `scripts/eval/review-eval/shadow.mjs`, `scripts/eval/review-eval/shadow.test.mjs`, `.claudedocs/e2e-re-shadow-retro-followups/`
 - Do not touch: `scripts/eval/review-eval/config.json`, `scripts/github/local-review.mjs`. `replay.mjs` only for a ledger seam, with the seat's word.
 - Cost: 0 cursor (stubs). A paid run needs the seat.
 - Needs Dave: no. DECIDED (Dave, seat session, 2026-12-03 10:36 CST): "Add card, P2".
@@ -1131,7 +1131,7 @@ Why: PR 916 landed with one critic round fixed. The rest is latent while no live
 
 **DEMOTE: CRITICAL demotion switch and shadow decide on the freeze-set version** (wave 4, phase DEMOTE, changed)
 
-- Depends on: re-gate-ready-a, re-gate-ready-b, re-gate-summary-sample, re-shadow-retro, re-cr-trustlist, re-score-paired, re-live-advisory
+- Depends on: re-gate-ready-a, re-gate-ready-b, re-gate-summary-sample, re-shadow-retro, re-shadow-retro-followups, re-cr-trustlist, re-score-paired, re-live-advisory
 - Unblocks: re-repromote-auto, re-p7-calibrated-cutoff, re-rule-docs, re-retire-critical
 - Related: re-retire-critical, re-szz-miner, re-scoreboard
 - Owns: `scripts/github/review-router.mjs`, `scripts/github/review-router.test.mjs`, `scripts/eval/review-eval/shadow.mjs`, `scripts/eval/review-eval/shadow.test.mjs`
