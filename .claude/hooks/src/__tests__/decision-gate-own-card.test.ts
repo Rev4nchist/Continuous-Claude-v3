@@ -176,4 +176,26 @@ describe('D the own-card exception in the push rule (enforcePush ON)', () => {
     expect(denied('git push fork heads/coord/my-card/extra', { held: () => ['my-card'] })).toBe(true);
     expect(denied('git push fork refs/heads/coord/my-card/extra', { held: () => ['my-card'] })).toBe(true);
   });
+  // Card push-gate-eval-word: eval inside a ref name is no eval command word.
+  it('E1: a held card whose id holds the word eval (card/factory-eval) reaches the own-card rule in all three spellings', () => {
+    const w: World = { branch: 'card/factory-eval', held: () => ['factory-eval'] };
+    expect(allowed('git push fork card/factory-eval', w)).toBe(true);
+    expect(allowed('git push fork heads/card/factory-eval', w)).toBe(true);
+    expect(allowed('git push fork refs/heads/card/factory-eval', w)).toBe(true);
+  });
+  it('E2: a ref that ends or starts with eval or iex is no command word, a card not held still warns', () => {
+    const w: World = { branch: 'card/eval-gate', held: () => ['eval-gate'] };
+    expect(allowed('git push fork card/eval-gate', w)).toBe(true);
+    expect(allowed('git push fork card/gate-iex', { branch: 'card/gate-iex', held: () => ['gate-iex'] })).toBe(true);
+    expect(denied('git push fork heads/card/factory-eval', { branch: 'card/factory-eval', held: () => ['other-card'] })).toBe(true);
+  });
+  it('E3: eval and sh -c forms of a push stay refused for a held card (fail closed)', () => {
+    const w: World = { held: () => ['my-card'] };
+    expect(denied('eval git push fork coord/my-card', w)).toBe(true);
+    expect(denied('eval "git push fork coord/my-card"', w)).toBe(true);
+    expect(denied("sh -c 'git push fork coord/my-card'", w)).toBe(true);
+    expect(denied('bash -c "git push fork coord/my-card"', w)).toBe(true);
+    expect(denied('echo x; eval git push fork coord/my-card', w)).toBe(true);
+    expect(denied('git push fork coord/my-card; eval git push fork coord/my-card', w)).toBe(true);
+  });
 });
