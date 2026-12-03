@@ -167,7 +167,7 @@ export function MissionControl({
   return (
     <div className="flex min-h-screen flex-col">
       {/* One top strip: the mark and the tabs on the left, the live text on the right. */}
-      <header className="border-b bg-background">
+      <header data-testid="top-bar" className="sticky top-0 z-40 border-b bg-background">
         <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center gap-x-1.5 gap-y-1 px-4">
           <h1 className="sr-only">Agentic OS</h1>
           <NavTabs view={view} onSelect={changeView} />
@@ -443,12 +443,14 @@ function LiveIndicator({
           : `updated ${ageSeconds}s ago`;
 
   return (
-    <div className="ml-auto flex flex-col items-end gap-0.5 py-1">
-      <div className="flex flex-wrap items-center justify-end gap-x-1 text-xs">
+    // Card agentic-os-header: on a phone the age is line 2 of the bar (full width, after the tabs) and a 44 px tap target; on desktop it
+    // sits at the right of the tabs with a 36 px control (Dave, 2026-12-03).
+    <div className="order-last flex basis-full flex-col items-start gap-0.5 py-0.5 sm:order-none sm:ml-auto sm:basis-auto sm:items-end sm:py-1">
+      <div className="flex flex-wrap items-center gap-x-1 text-xs sm:justify-end">
         <button
           type="button"
           onClick={onRefresh}
-          className="flex min-h-6 items-center gap-2 rounded px-1.5 py-1 transition-colors hover:bg-accent"
+          className="flex min-h-11 items-center gap-2 rounded px-1.5 py-1 transition-colors hover:bg-accent sm:min-h-9"
           title="Refresh now"
         >
           <span

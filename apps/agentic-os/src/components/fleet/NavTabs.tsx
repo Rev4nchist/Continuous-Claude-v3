@@ -28,6 +28,38 @@ const isLive = (tab: Tab): tab is Tab & { id: ViewId } => tab.tag === null;
  * the nav, never the page. The brand and the tabs do not shrink.
  */
 export function NavTabs({ view, onSelect }: { view: ViewId; onSelect: (view: ViewId) => void }) {
+  const tabButton = (tab: Tab) => {
+    const active = isLive(tab) && tab.id === view;
+    return (
+      <button
+        key={tab.id}
+        type="button"
+        data-testid="nav-tab"
+        data-tab={tab.id}
+        disabled={!isLive(tab)}
+        aria-current={active ? 'page' : undefined}
+        onClick={isLive(tab) ? () => onSelect(tab.id) : undefined}
+        className={cn(
+          'flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-2.5 py-2.5 text-xs transition-colors',
+          active && 'border-doing text-foreground',
+          !active && isLive(tab) && 'text-muted-foreground hover:text-foreground',
+          !isLive(tab) && 'cursor-not-allowed text-[#5d6677]',
+        )}
+      >
+        {tab.label}
+        {tab.tag !== null && (
+          <span
+            data-testid="nav-tab-tag"
+            className="rounded-[3px] border border-[var(--line2)] px-[5px] text-[0.625rem] tracking-[0.08em] text-[#7d8798]"
+          >
+            {tab.tag}
+          </span>
+        )}
+      </button>
+    );
+  };
+  // Card agentic-os-header (Dave's tap 2026-12-03): the three unbuilt tabs fold into one "Soon" menu. They stay real disabled
+  // buttons in the page. The menu opens inline in the row, never as a popover: the nav scrolls sideways and would clip one.
   return (
     <nav
       data-testid="nav-tabs"
@@ -35,36 +67,14 @@ export function NavTabs({ view, onSelect }: { view: ViewId; onSelect: (view: Vie
       className="flex min-w-0 flex-1 flex-nowrap items-center gap-x-1.5 overflow-x-auto"
     >
       <span className="shrink-0 py-2.5 pr-3 text-xs font-bold">{'\u258c'}agentic-os</span>
-      {TABS.map((tab) => {
-        const active = isLive(tab) && tab.id === view;
-        return (
-          <button
-            key={tab.id}
-            type="button"
-            data-testid="nav-tab"
-            data-tab={tab.id}
-            disabled={!isLive(tab)}
-            aria-current={active ? 'page' : undefined}
-            onClick={isLive(tab) ? () => onSelect(tab.id) : undefined}
-            className={cn(
-              'flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-2.5 py-2.5 text-xs transition-colors',
-              active && 'border-doing text-foreground',
-              !active && isLive(tab) && 'text-muted-foreground hover:text-foreground',
-              !isLive(tab) && 'cursor-not-allowed text-[#5d6677]',
-            )}
-          >
-            {tab.label}
-            {tab.tag !== null && (
-              <span
-                data-testid="nav-tab-tag"
-                className="rounded-[3px] border border-[var(--line2)] px-[5px] text-[0.625rem] tracking-[0.08em] text-[#7d8798]"
-              >
-                {tab.tag}
-              </span>
-            )}
-          </button>
-        );
-      })}
+      {TABS.filter(isLive).map(tabButton)}
+      <details data-testid="nav-soon" className="group flex shrink-0 items-center">
+        <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1 whitespace-nowrap px-2.5 text-xs text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+          Soon
+          <span aria-hidden className="transition-transform group-open:rotate-90">{'\u203a'}</span>
+        </summary>
+        <div className="flex items-center gap-x-1.5">{TABS.filter((tab) => !isLive(tab)).map(tabButton)}</div>
+      </details>
     </nav>
   );
 }
