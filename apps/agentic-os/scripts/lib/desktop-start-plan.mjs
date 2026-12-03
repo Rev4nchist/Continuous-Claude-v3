@@ -7,39 +7,48 @@
 export const AUTOSTART_TASK_NAME = 'AgenticOS';
 
 import { existsSync, mkdirSync, openSync, renameSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 
-const BACKUP = '.next-prev';
+/**
+ * Where the old build waits during a build. It MUST sit outside the reach of the build's own checks: `npm run build` runs `eslint .`
+ * first and tsc includes every **.ts, so a backup folder directly in the app folder is linted and type-checked, the build fails, and the
+ * app falls back to the old build for good (found by the live task run after PR 919). Both tools skip node_modules.
+ * A clean install (npm ci) deletes node_modules and the backup with it: a missing backup is normal, never an error.
+ */
+export const backupPath = (appDir) => join(appDir, 'node_modules', '.cache', 'aos-next-prev');
 
 /**
  * Run a build and keep the old one when it fails. `next build` clears .next BEFORE it compiles (cleanDistDir, CLI run 1 major),
- * so a compile error leaves no build at all. This moves .next to .next-prev, runs the build, and
+ * so a compile error leaves no build at all. This moves .next to backupPath(appDir), runs the build, and
  * - on success removes the backup,
- * - on failure removes the partial .next and moves the backup back (only a folder this call moved, or a leftover .next-prev of a crashed run
- *   that has no .next beside it).
+ * - on failure removes the partial .next and moves the backup back (only a folder this call moved, or a leftover backup of a crashed run
+ *   that has no .next beside it). A backup that is gone by then (npm ci) leaves no build and is not an error.
  * A move or restore that throws is returned as restoreError, never swallowed: the caller stops with a clear line. The backup stays where it is.
  * fsOps.renameSync is a test seam. Returns { ok, restored, restoreError? }.
  */
 export function buildKeepingOld({ appDir, runBuild, fsOps = {} }) {
   const rename = fsOps.renameSync ?? renameSync;
   const next = join(appDir, '.next');
-  const backup = join(appDir, BACKUP);
+  const backup = backupPath(appDir);
   try {
     if (existsSync(backup)) {
       if (existsSync(next)) rmSync(backup, { recursive: true, force: true });
       else rename(backup, next);
     }
     const moved = existsSync(next);
-    if (moved) rename(next, backup);
+    if (moved) {
+      mkdirSync(dirname(backup), { recursive: true });
+      rename(next, backup);
+    }
     const ok = runBuild() === true;
     if (ok) {
       if (moved) rmSync(backup, { recursive: true, force: true });
       return { ok: true, restored: false };
     }
     rmSync(next, { recursive: true, force: true });
-    if (!moved) return { ok: false, restored: false };
+    if (!moved || !existsSync(backup)) return { ok: false, restored: false };
     rename(backup, next);
     return { ok: false, restored: true };
   } catch (error) {
