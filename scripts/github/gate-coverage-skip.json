@@ -230,6 +230,10 @@
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },
     {
+      "path": "scripts/coordination/seat-assign.test.mjs",
+      "reason": "new test; joins COORDINATION_TESTS and the ccv3-checks list in card pre-pr-merge-main"
+    },
+    {
       "path": "scripts/github/accounts-routing.test.ps1",
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },
