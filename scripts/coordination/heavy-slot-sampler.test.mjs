@@ -16,9 +16,16 @@
 //   k  direct run        the entry check fails on a path that is not a Windows path            (the backslash swap)
 //   l  pid file race     a watch that starts between the check and the write is overwritten    (write without the wx flag)
 //   m  live runs only    a run that ends in a poll takes that poll's low as its own minimum    (update ended runs)
+// Fix round 2, card coord-heavy-slot-fixes (CodeRabbit CLI run 2 on PR 911), one row each:
+//   n  median            an even count of samples gives the upper middle, not the mean of the two   (index only)
+//   o  flags             a text value of --poll-seconds or --max-hours gives NaN                    (Math.max of NaN)
+//   p  pid file          an empty pid file is stale at once; a dead holder is removed without a second read (no mtime test, no re-read)
+//   q  pid reuse         a lock counts from its pid alone; a reused pid shows a phantom run         (no start-time test)
+//   r  unknown read     a failed start-time read ('unknown') ends a live run and writes a false end row (drop on any non-number)
+//   s  read cost        every poll reads the start time of every live lock (350 ms of PowerShell each, 5 s apart)  (no cache)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -318,5 +325,160 @@ test('m: the poll in which a run ends does not lower that run\'s minimum, and a 
   const end = rows.find((r) => r.event === 'end' && r.pid === 9201);
   assert.equal(end.minFreeGB, 12.0, 'the ended run never saw the 1.0 read');
   assert.equal(st.runs.get(9202).minFreeGB, 1.0, 'the run that stays takes the 1.0 read');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('n: the median of an even count is the mean of the two middle values; an odd count keeps the middle one', () => {
+  const med = (frees) => S.report(frees.map((f) => row('tick', 1, f, 10))).buckets[0].medianFreeGB;
+  assert.equal(med([11, 12]), 11.5);
+  assert.equal(med([8, 2, 6, 4]), 5);
+  assert.equal(med([9, 1, 5]), 5);
+  assert.equal(med([7]), 7);
+});
+
+test('o: numFlag falls back to the default on text or a non-finite value and says so once; a number keeps its minimum', () => {
+  assert.equal(typeof S.numFlag, 'function');
+  const calls = [];
+  const warn = (m) => calls.push(m);
+  assert.equal(S.numFlag(['--poll-seconds', 'abc'], '--poll-seconds', 5, 1, warn), 5);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /poll-seconds/);
+  assert.equal(S.numFlag(['--max-hours', 'Infinity'], '--max-hours', 14, 0.01, warn), 14);
+  assert.equal(calls.length, 2);
+  assert.equal(S.numFlag(['--poll-seconds', '7'], '--poll-seconds', 5, 1, warn), 7);
+  assert.equal(S.numFlag(['--max-hours', '0.001'], '--max-hours', 14, 0.01, warn), 0.01);
+  assert.equal(S.numFlag([], '--poll-seconds', 5, 1, warn), 5);
+  assert.equal(calls.length, 2, 'a missing flag and a good value say nothing');
+});
+
+test('p: an empty pid file that was just written is held; an old empty one is stale', () => {
+  const dir = tmp('p1');
+  const file = join(dir, 'heavy-slot-watch.pid');
+  writeFileSync(file, '');
+  const fresh = S.claimWatch(dir, { pid: 9301, pidAlive: () => false });
+  assert.equal(fresh.ok, false, 'a watch between the create and its write is not stale');
+  const old = new Date(Date.now() - 10 * MIN);
+  utimesSync(file, old, old);
+  const stale = S.claimWatch(dir, { pid: 9302, pidAlive: () => false });
+  assert.equal(stale.ok, true);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, 9302);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('p: a dead holder is removed only when the file is unchanged on a second read', () => {
+  const dir = tmp('p2');
+  const file = join(dir, 'heavy-slot-watch.pid');
+  writeFileSync(file, JSON.stringify({ pid: 9400, startedAt: T0 }));
+  // While the claim tests the dead holder, another watch replaces the file with its own live pid.
+  const pidAlive = (pid) => {
+    if (pid === 9400) { writeFileSync(file, JSON.stringify({ pid: 9402, startedAt: T0 + 1 })); return false; }
+    return pid === 9402;
+  };
+  const r = S.claimWatch(dir, { pid: 9401, pidAlive });
+  assert.equal(r.ok, false);
+  assert.equal(r.holder, 9402);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, 9402, 'the new holder keeps its file');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('q: a lock counts only when the live start time of its pid matches pidStart; a reused pid is not a run', () => {
+  const dir = tmp('q');
+  lock(dir, { pid: 9501, pidStart: T0 });
+  lock(dir, { pid: 9502, pidStart: T0 });
+  lock(dir, { pid: 9503, pidStart: T0 });
+  lock(dir, { pid: 9504, pidStart: T0 });
+  const starts = { 9501: T0 + 500, 9502: T0 + 60_000, 9503: null, 9504: T0 + S.SAME_PROCESS_MS };
+  const live = S.heavyRuns({ lockDir: dir, pidAlive: () => true, pidStart: (pid) => starts[pid] });
+  assert.deepEqual(live.map((r) => r.pid), [9501], 'same start counts; a start 60 s later, no start and exactly the limit do not');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('q: a lock with no pidStart (old code) falls back to the pid test', () => {
+  const dir = tmp('q2');
+  writeFileSync(join(dir, 'pre-pr-9601-1.lock'), JSON.stringify({ kind: 'pre-pr', pid: 9601, holder: 'old', startedAt: T0, expiresAt: T0 + MIN }));
+  const live = S.heavyRuns({ lockDir: dir, pidAlive: () => true, pidStart: () => T0 + 99_999 });
+  assert.deepEqual(live.map((r) => r.pid), [9601]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('q: the sampler constant equals SAME_PROCESS_MS in run-lock.mjs, read from its source', () => {
+  const src = readFileSync(fileURLToPath(new URL('./run-lock.mjs', import.meta.url)), 'utf8');
+  const m = src.match(/const SAME_PROCESS_MS = ([0-9_]+);/);
+  assert.ok(m, 'run-lock.mjs names SAME_PROCESS_MS');
+  assert.equal(S.SAME_PROCESS_MS, Number(m[1].replace(/_/g, '')));
+});
+
+test("r: an 'unknown' start-time read keeps the run; null and a number that differs by the limit still drop it", () => {
+  const dir = tmp('r');
+  lock(dir, { pid: 9701, pidStart: T0 });
+  lock(dir, { pid: 9702, pidStart: T0 });
+  lock(dir, { pid: 9703, pidStart: T0 });
+  const starts = { 9701: 'unknown', 9702: null, 9703: T0 + S.SAME_PROCESS_MS };
+  const live = S.heavyRuns({ lockDir: dir, pidAlive: () => true, pidStart: (pid) => starts[pid] });
+  assert.deepEqual(live.map((r) => r.pid), [9701], 'only the failed read keeps its run');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("r: a poll with a failed start-time read writes no end row and no second start row", () => {
+  const dir = tmp('r2');
+  lock(dir, { pid: 9801, pidStart: T0, startedAt: T0 });
+  let start = T0;
+  const { d, rows, clock } = deps(dir, { pidStart: () => start });
+  const st = S.createState();
+  S.poll(st, d); // one start row
+  start = 'unknown'; clock.now = T0 + 5_000; S.poll(st, d);
+  start = T0; clock.now = T0 + 10_000; S.poll(st, d);
+  assert.equal(rows.filter((r) => r.event === 'start').length, 1, 'no second start row');
+  assert.equal(rows.filter((r) => r.event === 'end').length, 0, 'no false end row');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("r: the sampler's unknown marker is the same word as UNKNOWN in run-lock.mjs, read from its source", () => {
+  const src = readFileSync(fileURLToPath(new URL('./run-lock.mjs', import.meta.url)), 'utf8');
+  const m = src.match(/const UNKNOWN = '([^']+)';/);
+  assert.ok(m, 'run-lock.mjs names UNKNOWN');
+  assert.equal(S.PID_START_UNKNOWN, m[1]);
+});
+
+test('s: a verified (pid, pidStart) pair is read once, then again after 60 s, not on every poll', () => {
+  const dir = tmp('s');
+  lock(dir, { pid: 9901, pidStart: T0, startedAt: T0 });
+  let reads = 0;
+  const { d, rows, clock } = deps(dir, { pidStart: () => { reads += 1; return T0; } });
+  const st = S.createState();
+  S.poll(st, d);
+  assert.equal(reads, 1, 'the first poll reads');
+  clock.now = T0 + 5_000; S.poll(st, d);
+  clock.now = T0 + 10_000; S.poll(st, d);
+  clock.now = T0 + 55_000; S.poll(st, d);
+  assert.equal(reads, 1, 'no read inside 60 s');
+  clock.now = T0 + 60_000; S.poll(st, d);
+  assert.equal(reads, 2, 'one read at 60 s');
+  assert.equal(rows.filter((r) => r.event === 'start').length, 1);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("s: a lock file with a new pidStart is read at once, and an 'unknown' read is tried again at the next poll", () => {
+  const dir = tmp('s2');
+  lock(dir, { pid: 9911, pidStart: T0, startedAt: T0 });
+  const starts = { v: T0 };
+  let reads = 0;
+  const { d, clock } = deps(dir, { pidStart: () => { reads += 1; return starts.v; } });
+  const st = S.createState();
+  S.poll(st, d);
+  assert.equal(reads, 1);
+  // a new run with the same pid: a new lock file and a new pidStart
+  rmSync(join(dir, readdirSync(dir)[0]));
+  lock(dir, { pid: 9911, pidStart: T0 + 100_000, startedAt: T0 + 100_000 });
+  starts.v = T0 + 100_000;
+  clock.now = T0 + 5_000; S.poll(st, d);
+  assert.equal(reads, 2, 'a new pidStart is a new key: read at once');
+  starts.v = 'unknown';
+  rmSync(join(dir, readdirSync(dir)[0]));
+  lock(dir, { pid: 9912, pidStart: T0, startedAt: T0 });
+  clock.now = T0 + 10_000; S.poll(st, d);
+  const afterFirstUnknown = reads;
+  clock.now = T0 + 15_000; S.poll(st, d);
+  assert.equal(reads, afterFirstUnknown + 1, "an 'unknown' answer is not remembered");
   rmSync(dir, { recursive: true, force: true });
 });
