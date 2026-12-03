@@ -16,7 +16,7 @@ const MEM = { freeGB: 12.5, heavyRuns: 1 };
 const run = (lanes, extra = {}) => A.pickOf({ lanes, programReady: [], memory: MEM, builders: 3, ...extra });
 
 test('A1 pathsOf reads backticked paths only; prose gives an empty list', () => {
-  assert.deepEqual(A.pathsOf('OWNS: `scripts/a/b.mjs`, `docs/x/` and `file.md`. NEVER: `lane.mjs`'), ['scripts/a/b.mjs', 'docs/x/', 'file.md', 'lane.mjs']);
+  assert.deepEqual(A.pathsOf('OWNS: `scripts/a/b.mjs`, `docs/x/` and `file.md`. NEVER: `lane.mjs`'), ['scripts/a/b.mjs', 'docs/x', 'file.md', 'lane.mjs']);
   assert.deepEqual(A.pathsOf('OWNS: the sampler script and its log'), []);
   assert.deepEqual(A.pathsOf('use `some-id` and `--flag`'), []);
 });

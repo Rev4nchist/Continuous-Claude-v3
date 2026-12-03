@@ -35,16 +35,29 @@ const NEW_CARD_BAND = 'P2';
 export function pathsOf(scope) {
   const out = [];
   for (const m of String(scope ?? '').matchAll(/`([^`\s]+)`/g)) {
-    const t = m[1].replace(/\\/g, '/');
+    let t = m[1].replace(/\\/g, '/').replace(/^(\.\/)+/, '');
     if (t.startsWith('-')) continue;
-    if (t.includes('/') || /\.[A-Za-z0-9]{1,6}$/.test(t)) out.push(t);
+    if (!(t.includes('/') || /\.[A-Za-z0-9]{1,6}$/.test(t))) continue;
+    // A glob names the folder before its first wildcard: `a/b/*.mjs` is the folder a/b. A glob with no folder names nothing we can compare.
+    const g = t.search(/[*?[{]/);
+    if (g >= 0) t = t.slice(0, g).replace(/[^/]*$/, '');
+    t = t.replace(/\/+$/, '');
+    if (t) out.push(t);
   }
   return out;
 }
 
 const norm = (p) => p.replace(/\/+$/, '').toLowerCase();
-/** Two paths overlap when they are equal or one is a folder that holds the other. */
-const pathsTouch = (a, b) => { const x = norm(a); const y = norm(b); return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`); };
+const base = (p) => p.slice(p.lastIndexOf('/') + 1);
+/**
+ * Two paths overlap when they are equal or one is a folder that holds the other. A bare file name (no folder) matches any path that ends in it:
+ * the scope did not say which folder, so the safe answer is "overlap".
+ */
+const pathsTouch = (a, b) => {
+  const x = norm(a); const y = norm(b);
+  if (!x.includes('/') || !y.includes('/')) return base(x) === base(y);
+  return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+};
 /** The first pair of paths of two lists that overlap: the path of the second list (the one already held), or null. */
 function overlapOf(mine, theirs) {
   for (const p of mine) for (const q of theirs) if (pathsTouch(p, q)) return p.length >= q.length ? p : q;
@@ -65,6 +78,8 @@ const isRe = (l) => l.id.startsWith('re-');
 export function pickOf({ lanes, programReady = null, memory = null, builders = null }) {
   const heldLanes = lanes.filter(isHeld);
   const taken = heldLanes.map((l) => ({ id: l.id, paths: pathsOf(l.scope) })).filter((t) => t.paths.length);
+  // A held lane that names no path may own any file: every pick is then "overlap unknown", never "none".
+  const proseHeld = [...new Set(heldLanes.filter((l) => pathsOf(l.scope).length === 0).map((l) => l.id))];
   const open = lanes.filter((l) => !isHeld(l) && l.state !== 'done' && l.state !== 'blocked' && l.track !== 'reminders').sort(compareLanes);
   const picks = []; const dropped = []; const lines = [];
   if (programReady === null && open.some(isRe)) lines.push('not checked: program.mjs ready could not be read; every re- lane is dropped');
@@ -74,12 +89,15 @@ export function pickOf({ lanes, programReady = null, memory = null, builders = n
       lines.push(programReady === null ? `DROP ${l.id}: re- lane, program.mjs ready not checked` : `DROP ${l.id}: not ready in the review-engine map`);
       continue;
     }
+    // No waits_on field: the board ran without the dependency table. "No waits" is not known, so the lane is not offered.
+    if (!('waits_on' in l)) { dropped.push({ id: l.id, reason: 'waits not checked' }); lines.push(`DROP ${l.id}: waits not checked (the board gave no waits_on)`); continue; }
     const waits = l.waits_on ?? [];
     if (waits.length) { dropped.push({ id: l.id, reason: 'waits' }); lines.push(`DROP ${l.id}: waits on ${waits.join(', ')}`); continue; }
     const paths = pathsOf(l.scope);
     const clash = paths.length ? taken.map((t) => ({ t, p: overlapOf(paths, t.paths) })).find((x) => x.p) : null;
     if (clash) { dropped.push({ id: l.id, reason: 'overlap' }); lines.push(`DROP ${l.id}: overlaps ${clash.t.id} on ${clash.p}`); continue; }
-    picks.push({ id: l.id, title: l.title, band: l.band ?? null, overlap: paths.length ? 'none' : 'unknown' });
+    const known = paths.length > 0 && proseHeld.length === 0;
+    picks.push({ id: l.id, title: l.title, band: l.band ?? null, overlap: known ? 'none' : `unknown${proseHeld.length && paths.length ? ` (held prose scope: ${proseHeld.slice(0, 3).join(', ')}${proseHeld.length > 3 ? ', ...' : ''})` : ''}` });
     if (paths.length) taken.push({ id: l.id, paths });
   }
   const out = [];
@@ -150,6 +168,7 @@ export async function wordCmd(flags, deps) {
   if (!l) { err(`seat-assign: no lane ${flags.laneId} on the board`); return 1; }
   if (isHeld(l)) { err(`seat-assign: ${l.id} is held; nothing sent`); return 1; }
   if (l.state === 'done' || l.state === 'blocked') { err(`seat-assign: ${l.id} is ${l.state}; nothing sent`); return 1; }
+  if (!('waits_on' in l)) { err(`seat-assign: ${l.id} waits not checked (the board gave no waits_on); nothing sent`); return 1; }
   if ((l.waits_on ?? []).length) { err(`seat-assign: ${l.id} waits on ${l.waits_on.join(', ')}; nothing sent`); return 1; }
   const tpl = deps.template ?? readFileSync(path.join(HERE, 'words', 'assign.txt'), 'utf8');
   const paths = pathsOf(l.scope);
@@ -163,7 +182,12 @@ export async function wordCmd(flags, deps) {
   rmSync(file, { force: true });
   if (sent.code !== 0) { err(`seat-assign: the word was not sent (send-word exit ${sent.code}); no assign row written`); return 1; }
   const head = (deps.mainHead ?? realMainHead)();
-  (deps.writeRow ?? realWriteRow)({ kind: 'assign', lane: l.id, head, files: paths, result: 'PASS', facts: { to: flags.to, band: l.band ?? null }, writer: 'seat-assign word' });
+  try {
+    await (deps.writeRow ?? realWriteRow)({ kind: 'assign', lane: l.id, head, files: paths, result: 'PASS', facts: { to: flags.to, band: l.band ?? null }, writer: 'seat-assign word' });
+  } catch (e) {
+    err(`seat-assign: the word was sent, but the assign row was NOT written (assign row NOT written: ${e.message})`);
+    return 1;
+  }
   (deps.out ?? ((x) => console.log(x)))(`WORD SENT ${l.id} to ${flags.to}; one assign row written`);
   return 0;
 }
@@ -180,10 +204,26 @@ function realBoard() {
   return JSON.parse(r.stdout);
 }
 /** The ids `program.mjs ready --as NAME` names, or null when it cannot be read. It runs only from the primary checkout (live mode). */
-function realProgramReady(name) {
+function realProgramReady(caller) {
   const primary = realPrimary();
-  const r = runNode([path.join(primary, 'scripts', 'review-engine', 'program.mjs'), 'ready', '--as', name, '--json'], { cwd: primary });
-  try { const j = JSON.parse(r.stdout); const ready = j.ready ? (Array.isArray(j.ready) ? j.ready : [j.ready]) : []; return ready.map((x) => x.id); } catch { return null; }
+  const r = runNode([path.join(primary, 'scripts', 'review-engine', 'program.mjs'), 'ready', '--as', caller, '--json'], { cwd: primary });
+  return r.status === 0 || r.status === 1 ? readyIdsOf(r.stdout) : null;
+}
+
+/** The ids of `program.mjs ready --json` output: [] when no lane is ready, null for a refusal ({ok:false}) or text that is not JSON. */
+export function readyIdsOf(stdout) {
+  try {
+    const j = JSON.parse(stdout);
+    if (!j || j.ok === false) return null;
+    const ready = j.ready ? (Array.isArray(j.ready) ? j.ready : [j.ready]) : [];
+    return ready.map((x) => x.id);
+  } catch { return null; }
+}
+
+/** program.mjs compares --as with the holder's session id. A builder name gives its session id (a lane it holds); an unknown name stays as typed. */
+export function callerOf(board, name) {
+  const l = (board?.lanes ?? []).find((x) => x.owner_name === name && x.owner_session_id);
+  return l ? l.owner_session_id : name;
 }
 function realPrimary() {
   const r = spawnSync('git', ['-C', REPO, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', windowsHide: true });
@@ -224,7 +264,7 @@ export async function main(argv = process.argv.slice(2)) {
     if (verb === 'pick') {
       const name = flagOf(rest, '--for');
       const board = realBoard();
-      const programReady = name ? realProgramReady(name) : null;
+      const programReady = name ? realProgramReady(callerOf(board, name)) : null;
       const holders = new Set(board.lanes.filter(isHeld).map((l) => l.owner_session_id)).size;
       const r = pickOf({ lanes: board.lanes, programReady, memory: await realMemoryRead(), builders: holders });
       for (const l of r.lines) console.log(l);
