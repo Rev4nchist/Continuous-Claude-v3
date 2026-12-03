@@ -6,6 +6,8 @@ export function planStart(input: {
   newestSourceMtimeMs: number | null;
 }): { action: 'already-running' | 'build-then-start' | 'start' };
 
+export function backupPath(appDir: string): string;
+
 export function buildKeepingOld(input: {
   appDir: string;
   runBuild: () => boolean;

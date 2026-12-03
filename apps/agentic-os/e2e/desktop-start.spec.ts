@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
 
-import { AUTOSTART_TASK_NAME, afterBuild, buildKeepingOld, openServerLog, planStart } from '../scripts/lib/desktop-start-plan.mjs';
+import { AUTOSTART_TASK_NAME, afterBuild, backupPath, buildKeepingOld, openServerLog, planStart } from '../scripts/lib/desktop-start-plan.mjs';
 
 /**
  * Card agentic-os-run-desktop: one start command for the desktop app, and the logon task that runs it.
@@ -31,6 +31,10 @@ import { AUTOSTART_TASK_NAME, afterBuild, buildKeepingOld, openServerLog, planSt
  *  12 the restore fails and the launcher hides it (a silent half state)
  *  13 a leftover backup from a crashed run, with no .next, is never recovered (the app has no build at all)
  *  14 the log folder is missing on a first run and the log open throws ENOENT before the server starts
+ * Live run after PR 919 (the build failed at logon because eslint . linted the backup inside the app folder):
+ *  15 the backup folder is inside the reach of eslint or tsc, so the build of an app that has an old build always fails
+ *  16 the backup folder cannot be made when node_modules is missing (a clean checkout), and the build step throws
+ *  17 the backup is gone when the build fails (npm ci wiped node_modules), and the launcher calls that an error and exits 4
  */
 
 const OLD_FILE = 'BUILD_ID';
@@ -105,7 +109,7 @@ test('9 a build that succeeds keeps the new build and removes the backup folder'
     const out = buildKeepingOld({ appDir, runBuild: fakeBuild(appDir, true) });
     expect(out).toEqual({ ok: true, restored: false });
     expect(readFileSync(join(appDir, '.next', OLD_FILE), 'utf8')).toBe('new');
-    expect(existsSync(join(appDir, '.next-prev'))).toBe(false);
+    expect(existsSync(backupPath(appDir))).toBe(false);
   });
 });
 
@@ -116,7 +120,7 @@ test('10 a build that fails brings the old build back and drops the partial outp
     expect(out).toEqual({ ok: false, restored: true });
     expect(readFileSync(join(appDir, '.next', OLD_FILE), 'utf8')).toBe('old-good');
     expect(existsSync(join(appDir, '.next', 'partial.txt'))).toBe(false);
-    expect(existsSync(join(appDir, '.next-prev'))).toBe(false);
+    expect(existsSync(backupPath(appDir))).toBe(false);
   });
 });
 
@@ -125,7 +129,7 @@ test('11 a build that fails with no old build leaves nothing behind', () => {
     const out = buildKeepingOld({ appDir, runBuild: fakeBuild(appDir, false) });
     expect(out).toEqual({ ok: false, restored: false });
     expect(existsSync(join(appDir, '.next'))).toBe(false);
-    expect(existsSync(join(appDir, '.next-prev'))).toBe(false);
+    expect(existsSync(backupPath(appDir))).toBe(false);
   });
 });
 
@@ -142,14 +146,14 @@ test('12 a restore that fails is reported, and the backup stays where it is', ()
     expect(out.ok).toBe(false);
     expect(out.restored).toBe(false);
     expect(out.restoreError).toContain('EPERM');
-    expect(readFileSync(join(appDir, '.next-prev', OLD_FILE), 'utf8')).toBe('old-good');
+    expect(readFileSync(join(backupPath(appDir), OLD_FILE), 'utf8')).toBe('old-good');
   });
 });
 
 test('13 a leftover backup of a crashed run is recovered when there is no .next', () => {
   withApp((appDir) => {
-    mkdirSync(join(appDir, '.next-prev'), { recursive: true });
-    writeFileSync(join(appDir, '.next-prev', OLD_FILE), 'crashed-run-good');
+    mkdirSync(backupPath(appDir), { recursive: true });
+    writeFileSync(join(backupPath(appDir), OLD_FILE), 'crashed-run-good');
     const out = buildKeepingOld({ appDir, runBuild: fakeBuild(appDir, false) });
     expect(out).toEqual({ ok: false, restored: true });
     expect(readFileSync(join(appDir, '.next', OLD_FILE), 'utf8')).toBe('crashed-run-good');
@@ -162,5 +166,36 @@ test('14 the log folder is made before the log opens', () => {
     const fd = openServerLog(logDir, join(logDir, 'agentic-os-desktop.log'));
     expect(typeof fd).toBe('number');
     expect(existsSync(join(logDir, 'agentic-os-desktop.log'))).toBe(true);
+  });
+});
+
+test('15 the backup folder is outside the reach of eslint and tsc', () => {
+  const appDir = join(tmpdir(), 'aos-reach');
+  expect(relative(appDir, backupPath(appDir)).replaceAll('\\', '/').startsWith('node_modules/')).toBe(true);
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  expect(readFileSync(join(root, 'eslint.config.mjs'), 'utf8')).toContain("'node_modules/**'");
+  expect(JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8')).exclude).toContain('node_modules');
+});
+
+test('16 a build keeps and restores the old build when node_modules does not exist yet', () => {
+  withApp((appDir) => {
+    oldBuild(appDir, 'old-good');
+    expect(existsSync(join(appDir, 'node_modules'))).toBe(false);
+    const out = buildKeepingOld({ appDir, runBuild: fakeBuild(appDir, false) });
+    expect(out).toEqual({ ok: false, restored: true });
+    expect(readFileSync(join(appDir, '.next', OLD_FILE), 'utf8')).toBe('old-good');
+  });
+});
+
+test('17 a backup wiped during a failed build (npm ci) is not an error', () => {
+  withApp((appDir) => {
+    oldBuild(appDir, 'old-good');
+    const runBuild = () => {
+      rmSync(backupPath(appDir), { recursive: true, force: true });
+      return fakeBuild(appDir, false)();
+    };
+    const out = buildKeepingOld({ appDir, runBuild });
+    expect(out).toEqual({ ok: false, restored: false });
+    expect(existsSync(join(appDir, '.next'))).toBe(false);
   });
 });
