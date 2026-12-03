@@ -1217,7 +1217,11 @@ function lastTestFileNote(clean, root) {
 /** The path of a file: url on any platform. A POSIX root keeps its first slash; a Windows drive path (file:///C:/x) loses the one before the drive. */
 function fileUrlPath(url) {
   let p;
-  try { p = fileURLToPath(url); } catch { p = decodeURIComponent(url.replace(/^file:\/\//i, '')); }
+  try { p = fileURLToPath(url); } catch {
+    // A malformed percent sign (%zz, a cut %E0%A4) throws in both decoders: this is failure reporting, so keep the text as it is.
+    const raw = url.replace(/^file:\/\//i, '');
+    try { p = decodeURIComponent(raw); } catch { p = raw; }
+  }
   return /^[\\/][A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p;
 }
 
@@ -2562,6 +2566,15 @@ function option(args, name) {
   return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : null;
 }
 
+/** Card pre-pr-merge-base-followups: `--base <name>` or `--base=<name>` of the --merge-base mode. { name } (null when the flag is absent) or { error } when it has no name. */
+function mergeBaseOption(args) {
+  const eq = args.find((a) => a.startsWith('--base='));
+  if (eq) return eq.length > '--base='.length ? { name: eq.slice('--base='.length) } : { error: '--base= has no branch name' };
+  const i = args.indexOf('--base');
+  if (i < 0) return { name: null };
+  return args[i + 1] && !args[i + 1].startsWith('--') ? { name: args[i + 1] } : { error: '--base needs a branch name' };
+}
+
 /** The git repo of the current folder, or null when it is not inside one. It never falls back to the CCv3 checkout (card pre-pr-app-mode: that read the wrong repo with no error). */
 function repoRoot() {
   const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true });
@@ -2785,7 +2798,9 @@ async function main() {
     const mergeRoot = repoRoot();
     if (!mergeRoot) { console.error(`pre-pr: ${process.cwd()} is not inside a git repository, so there is nothing to merge.`); process.exit(2); }
     const mergeGit = makeGit(mergeRoot);
-    const merged = mergeBase({ git: mergeGit, base: option(args, '--base') ?? 'main', fork: FORK, fetch: ({ base }) => fetchBase(mergeRoot, base), openPr: ({ branch }) => defaultOpenPr({ git: mergeGit, fork: FORK, branch }) });
+    const baseArg = mergeBaseOption(args);
+    if (baseArg.error) { console.error(`pre-pr: ${baseArg.error}\n${USAGE}`); process.exit(2); }
+    const merged = mergeBase({ git: mergeGit, base: baseArg.name ?? 'main', fork: FORK, fetch: ({ base }) => fetchBase(mergeRoot, base), openPr: ({ branch }) => defaultOpenPr({ git: mergeGit, fork: FORK, branch }) });
     console.log(merged.lines.join('\n'));
     process.exit(merged.ok ? 0 : 1);
   }
