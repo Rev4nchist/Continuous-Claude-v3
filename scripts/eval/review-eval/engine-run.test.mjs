@@ -143,7 +143,7 @@ test('H2 runEngine on a range target hands the range to reviewHead with no pr an
 });
 
 test('H3 runEngine tells a no-files refusal from another refusal: status skipped with the code, never failed (breaks if a range with no reviewable file stops a batch as a failure)', async () => {
-  const noFiles = harness({ res: { exit: 2, recordPath: null, reason: 'no-files: every changed file is an excluded path' } });
+  const noFiles = harness({ res: { exit: 1, recordPath: null, skipReason: null, reason: 'no-files: a..b has no changed file that the review tree keeps: nothing to review' } });
   const a = await runEngine(noFiles.args, noFiles.deps);
   assert.deepEqual([a.status, a.reasonCode, a.record], ['skipped', 'no-files', null]);
   assert.match(a.reason, /^no-files/);

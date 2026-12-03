@@ -7,7 +7,7 @@
 // toEvalFindings turns the engine record into the { file, line, lineEnd, severity, title } shape that evaluateRuns reads.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { DEFAULT_REPO } from '../../github/cursor-review.mjs';
+import { DEFAULT_REPO, NO_FILES, prepareReview as realPrepareReview } from '../../github/cursor-review.mjs';
 import { readAtSha as realReadAtSha } from '../../github/local-review/context.mjs';
 import { reviewHead as realReviewHead } from '../../github/local-review.mjs';
 import { defaultGh } from './github.mjs';
@@ -52,8 +52,17 @@ function roundGh({ gh, repo, pr, sha40, base40 }) {
   };
 }
 
-/** The refusal of a range with no reviewable file (cursor-review NO_FILES). It is a skip of that target, not a failed run. */
-const NO_FILES_RE = /\bno-files\b/;
+/**
+ * The refusal of a range with no reviewable file. The engine has no such path of its own: stepRun would send an empty tree to the agent. So the prepareReview that
+ * reviewHead gets throws NO_FILES on an empty tree, and reviewHead turns the throw into a refusal whose reason starts with it. A skip of that target, not a failed run.
+ */
+const NO_FILES_RE = new RegExp(`^${NO_FILES}:`);
+const noFilesPrepare = (prepare) => async (a) => {
+  const prep = await prepare(a);
+  if (prep.files.length > 0) return prep;
+  prep.cleanup?.();
+  throw new Error(`${NO_FILES}: ${prep.ref ?? 'the range'} has no changed file that the review tree keeps: nothing to review`);
+};
 
 /** The reviewHead options of an arm (the engine's own flags). No arm: none, so a v1 run asks the engine for nothing it did not ask for before. */
 const armOptions = (arm) => (arm ? { promptVersion: arm.promptVersion, model: arm.model, backend: arm.backend, arm: arm.armId } : {});
@@ -76,7 +85,7 @@ export async function runEngine(args, deps = {}) {
   const target = range === undefined ? { pr } : { range };
   let res;
   try {
-    res = await reviewHead({ ...target, fresh: true, engineHere: true, withholdBody: bodyMode !== 'full', evalRun: true, root, repo, ...armOptions(arm) }, { env, gh, readAtSha, stateRoot, stateDir, cursorLedger: ledgerPath, stderr: log });
+    res = await reviewHead({ ...target, fresh: true, engineHere: true, withholdBody: bodyMode !== 'full', evalRun: true, root, repo, ...armOptions(arm) }, { env, gh, readAtSha, stateRoot, stateDir, cursorLedger: ledgerPath, stderr: log, prepareReview: noFilesPrepare(deps.prepareReview ?? realPrepareReview) });
   } catch (err) {
     return { status: 'failed', reason: `reviewHead threw: ${err.message}`, record: null, recordPath: null, tracePath: null, baseConfig };
   }
