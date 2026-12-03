@@ -8,6 +8,8 @@
     "prebuild": "eslint .",
     "build": "next build",
     "start": "next start -H 127.0.0.1 --port 3010",
+    "start:desktop": "node scripts/start-desktop.mjs",
+    "autostart:register": "pwsh -NoProfile -File scripts/register-autostart.ps1",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",

@@ -133,6 +133,7 @@ import { parseProof, proofProblems } from './review-status.mjs';
 import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservation, reserveCliSpend } from './cr-paid.mjs';
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
 import { claimCliRun2, noRun2TapText } from './lib/cli-run2.mjs';
+import { defaultOpenPr, mergeBase } from './lib/merge-base.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
 import { BAND_SET_FILES, REVIEWER_SET_DIR, REVIEWER_SET_FILES } from '../eval/review-eval/engine-version.mjs';
@@ -243,6 +244,7 @@ const COORDINATION_TESTS = [
   'run-probes',
   'tracker-page',
   'wake-watch',
+  'seat-assign',
 ];
 const COORDINATION_DB_TESTS = [
   'render-board',
@@ -1198,8 +1200,25 @@ export function failingTestsOf(output, root) {
 export function failNotes(clean, root) {
   const names = failingTestsOf(clean, root);
   const more = names.length > FAILING_NAMES_CAP ? [`... ${names.length - FAILING_NAMES_CAP} more failing tests`] : [];
-  const head = names.length === 0 ? ['no failing test line found'] : [...names.slice(0, FAILING_NAMES_CAP).map((n) => `failing: ${n}`), ...more];
+  const head = names.length === 0 ? ['no failing test line found', ...lastTestFileNote(clean, root)] : [...names.slice(0, FAILING_NAMES_CAP).map((n) => `failing: ${n}`), ...more];
   return [...head, ...clean.split(/\r?\n/).filter(Boolean).slice(-12)];
+}
+
+/** Card pre-pr-merge-main: a gate FAIL with no "not ok" line (the "1 of 1574" flake) still names the last test file its output mentions, if any. */
+function lastTestFileNote(clean, root) {
+  // The last 200 lines, each cut to its last 1000 characters, and a bounded token: a long line with no space must not cost a quadratic scan.
+  const tail = String(clean ?? '').split(/\r?\n/).slice(-200).map((l) => l.slice(-1000)).join('\n');
+  const found = [...tail.matchAll(/([^\s()'"]{1,300}\.(?:test|spec)\.[cm]?[jt]sx?)(?::\d+){0,2}/g)].map((m) => m[1]);
+  if (found.length === 0) return [];
+  const last = found[found.length - 1];
+  return [`last test file named in the output: ${locationPath(/^file:\/\//i.test(last) ? fileUrlPath(last) : last, root)}`];
+}
+
+/** The path of a file: url on any platform. A POSIX root keeps its first slash; a Windows drive path (file:///C:/x) loses the one before the drive. */
+function fileUrlPath(url) {
+  let p;
+  try { p = fileURLToPath(url); } catch { p = decodeURIComponent(url.replace(/^file:\/\//i, '')); }
+  return /^[\\/][A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p;
 }
 
 /**
@@ -2536,7 +2555,7 @@ export async function runPreflight({ root, mode = 'ccv3', base = 'main', bodyTex
 
 // ---------- CLI ----------
 
-const USAGE = 'usage: node scripts/github/pre-pr.mjs --body <evidence-draft.md> [--base main] [--skip-cr] [--keep-going] [--cr-timeout-min N] [--wait-lock] [--json] [--cli-cap-usd N] [--cli-extra-run] [--preflight]';
+const USAGE = 'usage: node scripts/github/pre-pr.mjs --body <evidence-draft.md> [--base main] [--skip-cr] [--keep-going] [--cr-timeout-min N] [--wait-lock] [--json] [--cli-cap-usd N] [--cli-extra-run] [--preflight]\n       node scripts/github/pre-pr.mjs --merge-base [--base main]   (merges fork/<base> into the branch and stops: no gates, no lock, no CLI, no push)';
 
 function option(args, name) {
   const i = args.indexOf(name);
@@ -2762,6 +2781,14 @@ function capOverrideOfArgs(args, root) {
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) { console.log(`${USAGE}\n${EXIT_HELP}`); process.exit(0); }
+  if (args.includes('--merge-base')) { // card pre-pr-merge-main: its own mode, before the body is read (it needs none)
+    const mergeRoot = repoRoot();
+    if (!mergeRoot) { console.error(`pre-pr: ${process.cwd()} is not inside a git repository, so there is nothing to merge.`); process.exit(2); }
+    const mergeGit = makeGit(mergeRoot);
+    const merged = mergeBase({ git: mergeGit, base: option(args, '--base') ?? 'main', fork: FORK, fetch: ({ base }) => fetchBase(mergeRoot, base), openPr: ({ branch }) => defaultOpenPr({ git: mergeGit, fork: FORK, branch }) });
+    console.log(merged.lines.join('\n'));
+    process.exit(merged.ok ? 0 : 1);
+  }
   const bodyPath = option(args, '--body');
   if (!bodyPath) { console.error(USAGE); process.exit(2); }
   let bodyText;
