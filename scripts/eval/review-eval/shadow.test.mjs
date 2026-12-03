@@ -269,7 +269,7 @@ test('retro with no injected engine replays through replayRun (kind shadow, the 
   writeFileSync(findingsPath, JSON.stringify({ timedOut: false, findings: [{ file: 'a.mjs', line: 10, lineEnd: null, severity: 'major', title: 't' }] }));
   const calls = [];
   const replayRun = async (args, deps) => { calls.push({ args, deps }); return { exit: 0, status: 'ok', pr: args.pr, round: args.round, record: { sha40: A }, findingsPath }; };
-  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: () => {} });
+  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, checkout: () => ({ branch: 'main', primary: true }), engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: () => {} });
   assert.equal(code, 0);
   assert.equal(calls.length, 1);
   assert.deepEqual([calls[0].args.pr, calls[0].args.round, calls[0].args.kind, calls[0].args.set], [300, 1, 'shadow', 'shadow']);
@@ -341,14 +341,6 @@ test('the default shadow engine maps a failed replay to void_partial and a cap r
   const cap = await mk({ exit: 3, status: 'cap', reason: 'headroom' })({ pr: 1, rank: 1, sha40: A });
   assert.equal(pairState({ round: { sha40: A }, engine: cap, pr: {}, now: 0, ttlMs: HOUR }).state, 'engine_pending');
 });
-test('the default shadow engine still replays with the cursor-review reviewer: its engineVersion hashes the old freeze (breaks if the replay default reaches shadow)', async () => {
-  const { defaultShadowEngine } = await import('./shadow.mjs');
-  const seen = [];
-  const engine = defaultShadowEngine({ cfg: {}, gh: null, root: os.tmpdir(), repoRoot: os.tmpdir(), replayRun: async (args) => { seen.push(args); return { exit: 3, status: 'cap' }; } });
-  await engine({ pr: 1, rank: 1, sha40: sha('a') });
-  assert.equal(seen[0].reviewer, 'cursor-review');
-});
-
 test('a judge served by another model stops the batch: one judge call for 3 pairs, the model in the log, a non-zero exit', async () => {
   // Breaks when: shadow treats a served-model fault as one pending pair and goes on (every later judge call is spent for no verdict).
   const root = mkdtempSync(path.join(process.env.REVIEW_EVAL_TMP || os.tmpdir(), 'shadow-served-'));
@@ -369,7 +361,7 @@ test('a judge served by another model stops the batch: one judge call for 3 pair
   let calls = 0;
   const runJudge = async () => { calls += 1; return { ok: false, reason: 'served-model', servedModel: 'claude-opus-4-1' }; };
   const errs = [];
-  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, runJudge, engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: (s) => errs.push(s) });
+  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, runJudge, checkout: () => ({ branch: 'main', primary: true }), engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: (s) => errs.push(s) });
   assert.equal(calls, 1, 'one judge call, then stop');
   assert.notEqual(code, 0);
   assert.match(errs.join('\n'), /claude-opus-4-1/);
@@ -400,8 +392,210 @@ test('after a judge stop no later round of the same PR starts an engine run', as
   const replayRun = async (args) => { engineRounds.push(args.round); return { exit: 0, status: 'ok', pr: args.pr, round: args.round, record: { sha40: args.round === 1 ? A : C }, findingsPath }; };
   let calls = 0;
   const runJudge = async () => { calls += 1; return { ok: false, reason: 'served-model', servedModel: 'claude-opus-4-1' }; };
-  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, runJudge, engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: () => {} });
+  const code = await main(['retro', '--from', '300', '--to', '300'], { root, cfg: { shadow: {}, freeze: { promptSha256: 'P' } }, gh, git, replayRun, runJudge, checkout: () => ({ branch: 'main', primary: true }), engineVersion: 'v1', now: () => 1_700_000_000_000, stdout: () => {}, stderr: () => {} });
   assert.equal(calls, 1);
   assert.deepEqual(engineRounds, [1], 'no engine call for round 2');
   assert.notEqual(code, 0);
+});
+// ---------- re-shadow-retro: the engine path, the version, the no-files skip and the run caps ----------
+const NOW = 1_700_000_000_000;
+const MAIN_CHECKOUT = () => ({ branch: 'main', primary: true });
+const runsRow = (over = {}) => ({ schema: 1, reviewer: 'engine', set: 'shadow', pr: 300, round: 1, status: 'ok', ts: new Date(NOW - HOUR).toISOString(), ...over });
+const writeRuns = (root, rows) => writeFileSync(path.join(root, 'runs.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+const retroDeps = (t, over = {}) => ({ root: t.root, cfg: { shadow: {} }, gh: t.gh, git: (a) => (a[0] === 'rev-parse' ? { status: 0, stdout: `${sha('d')}\n` } : t.git(a)), checkout: MAIN_CHECKOUT, computeVersions: () => ({ engineVersion: 'E-HEAD' }), runJudge: async () => null, now: () => NOW, stdout: () => {}, stderr: () => {}, ...over });
+
+test('R1 the default shadow engine replays with the engine reviewer and the v1 Grok arm (breaks if the shadow retro stays on the cursor-review reviewer, so its rows are not engine rows)', async () => {
+  const shadow = await import('./shadow.mjs');
+  const seen = [];
+  const engine = shadow.defaultShadowEngine({ cfg: {}, gh: null, root: os.tmpdir(), repoRoot: os.tmpdir(), replayRun: async (args) => { seen.push(args); return { exit: 3, status: 'cap' }; } });
+  await engine({ pr: 1, rank: 1, sha40: sha('a') });
+  assert.equal(seen[0].reviewer, 'engine');
+  assert.deepEqual(seen[0].arm, { promptVersion: 'v1', model: 'grok-4.7-high', backend: 'cursor', armId: 'v1-grok-4.7-high-cursor' });
+  assert.deepEqual(shadow.SHADOW_ARM, seen[0].arm);
+});
+
+test('R2 the retro version is the engine version of the checkout head, not the freeze hash alone (breaks if cfg.freeze is the only source)', async () => {
+  const t = twoRoundPr();
+  const engine = async ({ sha40 }) => ({ sha40, timedOut: false, failed: false, findings: [] });
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine, cfg: { shadow: {}, freeze: { promptSha256: 'P' } } }));
+  assert.equal(code, 0);
+  assert.equal(t.readRows().find((r) => r.sha40 === t.A).engineVersion, 'E-HEAD');
+});
+
+test('R3 a replay row with the reason code no-files is a skipped pair, never void_partial or a failure (breaks if an all-excluded round counts as an engine failure)', async () => {
+  const t = twoRoundPr();
+  const replayRun = async () => ({ exit: 0, status: 'skipped', reason: 'no-files: every changed file is an excluded path', record: { sha40: t.A, reasonCode: 'no-files' } }); // the shape replayRun returns: the code sits on the row
+  const out = [];
+  const code = await main(['retro', '--from', '300', '--to', '300', '--json'], retroDeps(t, { replayRun, stdout: (s) => out.push(s) }));
+  assert.equal(code, 0);
+  const rows = t.readRows();
+  assert.deepEqual(rows.map((r) => [r.state, r.reason]), [['skipped', 'no-files'], ['skipped', 'no-files']]);
+  assert.equal(JSON.parse(out.join('')).counts.skipped, 2);
+});
+
+test('R4 a retro stops at 6 runs a Chicago day: with 6 shadow runs today no engine call is made and the exit is 2 (breaks if the day count is not read from runs.jsonl)', async () => {
+  const t = twoRoundPr();
+  writeRuns(t.root, Array.from({ length: 6 }, () => runsRow()));
+  const calls = [];
+  const engine = async ({ sha40 }) => { calls.push(sha40); return null; };
+  const err = [];
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine, stderr: (s) => err.push(s) }));
+  assert.equal(code, 2);
+  assert.equal(calls.length, 0);
+  assert.match(err.join(' '), /6 a day/);
+});
+
+test('R5 a retro makes at most 10 runs in all: with 9 shadow runs before today only one of two rounds gets an engine call (breaks if the 10 run total is not counted, or the config retroMax of 40 is used)', async () => {
+  const t = twoRoundPr();
+  writeRuns(t.root, Array.from({ length: 9 }, (_, i) => runsRow({ ts: new Date(NOW - (3 + i) * 24 * HOUR).toISOString() })));
+  const calls = [];
+  const engine = async ({ sha40 }) => { calls.push(sha40); return null; };
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine, cfg: { shadow: { retroMax: 40 } } }));
+  assert.equal(code, 0);
+  assert.equal(calls.length, 1);
+});
+
+test('R6 a retro with the real engine runs only from the primary checkout on main (breaks if a P4 worktree or another branch can start the paid runs)', async () => {
+  const calls = [];
+  for (const checkout of [{ branch: 're/re-p4-ab', primary: false }, { branch: 'main', primary: false }, { branch: 're/x', primary: true }]) {
+    const t = twoRoundPr();
+    const err = [];
+    const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { checkout: () => checkout, replayRun: async (a) => { calls.push(a); return { exit: 3, status: 'cap' }; }, stderr: (s) => err.push(s) }));
+    assert.equal(code, 2, JSON.stringify(checkout));
+    assert.match(err.join(' '), /main/);
+  }
+  assert.equal(calls.length, 0);
+  const t = twoRoundPr();
+  assert.equal(await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { replayRun: async (a) => { calls.push(a); return { exit: 3, status: 'cap' }; } })), 0);
+  assert.ok(calls.length > 0);
+});
+
+test('R7 precision reads calibrated judge labels of one judgeVersion and disposition labels, and leaves unclear out (breaks if only dave and dataset labels count, or an unclear disposition counts as noise)', () => {
+  const engineF = ['e1', 'e2', 'e3', 'e4', 'e5'];
+  const pair = P({ state: 'paired', eng: engineF.map((id) => f(id, 'major')), cr: [], matches: [] });
+  const labels = [
+    { findingId: 'e1', verdict: 'real', by: 'grok', judgeVersion: 'jv1', labeledAt: '2026-12-03T00:00:00Z' },
+    { findingId: 'e2', verdict: 'noise', by: 'composer', judgeVersion: 'jv1', labeledAt: '2026-12-03T00:00:00Z' },
+    { findingId: 'e3', verdict: 'real', by: 'disposition' },
+    { findingId: 'e4', verdict: 'unclear', by: 'disposition' },
+    { findingId: 'e5', verdict: 'real', by: 'grok', judgeVersion: 'jv0', labeledAt: '2026-12-03T00:00:00Z' },
+  ];
+  const s = scoreBand([pair], labels, opts({ judgeVersion: 'jv1' }));
+  assert.deepEqual([s.precision.real, s.precision.noise, s.precision.unverified], [2, 1, 2]);
+  assert.equal(s.precision.value, 2 / 3);
+});
+
+test('R8 live sync turns on only when the judge-calibrate report marks every family GATING, read at run time (breaks if a not-gating or missing report lets sync run, or the old judge-gate.json is still read)', async () => {
+  const pairedRow = (i) => ({ v: 1, ts: '2026-12-01T00:00:00.000Z', pr: 100 + i, sha40: sha('9'), round: 1, kind: 'retro', band: 'MID', engineVersion: 'E-HEAD', state: 'paired' });
+  const run = async (report) => {
+    const t = twoRoundPr();
+    writeFileSync(path.join(t.root, 'pairs.jsonl'), Array.from({ length: 20 }, (_, i) => `${JSON.stringify(pairedRow(i))}\n`).join(''));
+    writeFileSync(path.join(t.root, 'judge-gate.json'), JSON.stringify({ pass: true })); // the old gate: it must not count
+    const reportFile = path.join(t.root, 'report.json');
+    if (report) writeFileSync(reportFile, JSON.stringify(report));
+    const calls = [];
+    const engine = async ({ sha40 }) => { calls.push(sha40); return { sha40, timedOut: false, failed: false, findings: [] }; };
+    const out = [];
+    const code = await main(['sync', '--from', '300', '--to', '300', '--calibrate-report', reportFile], retroDeps(t, { engine, stdout: (s) => out.push(s) }));
+    return { code, calls: calls.length, out: out.join(' ') };
+  };
+  const gating = { n: 80, byFamily: { grok: { n: 80, notGating: false }, composer: { n: 70, notGating: false } } };
+  const notGating = { n: 80, byFamily: { grok: { n: 80, notGating: false }, composer: { n: 10, notGating: true } } };
+  assert.ok((await run(gating)).calls > 0, 'a gating report turns sync on');
+  for (const report of [notGating, { n: 0, byFamily: {} }, null]) {
+    const r = await run(report);
+    assert.equal(r.calls, 0);
+    assert.match(r.out, /sync is off/);
+  }
+});
+
+test('R9 scorecard and decide default to the same engine version the retro writes (the checkout head), not the old freeze hash (breaks if the retro rows and the scorecard read two versions, so the card counts none of them)', async () => {
+  const root = mkdtempSync(path.join(process.env.REVIEW_EVAL_TMP || os.tmpdir(), 'shadow-card-'));
+  writeFileSync(path.join(root, 'pairs.jsonl'), `${JSON.stringify(P({ state: 'paired', engineVersion: 'E-HEAD', band: 'MID', eng: [], cr: [], matches: [] }))}\n`);
+  const out = [];
+  const deps = { cfg: { shadow: {}, freeze: { promptSha256: 'OLD' } }, git: (a) => (a[0] === 'rev-parse' ? { status: 0, stdout: `${sha('d')}\n` } : { status: 0, stdout: '' }), computeVersions: () => ({ engineVersion: 'E-HEAD' }), stdout: (s) => out.push(s), stderr: () => {}, now: () => NOW };
+  assert.equal(await main(['scorecard', '--json', '--root', root], deps), 0);
+  const card = JSON.parse(out.join(''));
+  assert.deepEqual([card.engineVersion, card.bands.MID.pairs.paired], ['E-HEAD', 1]);
+});
+
+const retroOnce = async (t, over = {}) => { const out = []; const code = await main(['retro', '--from', '300', '--to', '300', '--json'], retroDeps(t, { stdout: (x) => out.push(x), ...over })); return { code, out: out.join('') }; };
+
+test('R10 an incomplete engine run is a final void_partial row, so a later retro does not pay for the round again (breaks if incomplete returns no record and stays engine_pending)', async () => {
+  const t = twoRoundPr();
+  let calls = 0;
+  const replayRun = async () => { calls += 1; return { exit: 1, status: 'incomplete', reason: 'coverage incomplete', record: {} }; };
+  assert.equal((await retroOnce(t, { replayRun })).code, 0);
+  assert.deepEqual(t.readRows().map((r) => r.state), ['void_partial', 'void_partial']);
+  const first = calls;
+  assert.equal((await retroOnce(t, { replayRun })).code, 0);
+  assert.equal(calls, first, 'final rows are not run again');
+});
+
+test('R11 judge labels count only when every family agrees; a dave label beats a judge label; two judge versions with no --judge-version count none (breaks if the later family row wins or versions mix)', () => {
+  const pair = P({ state: 'paired', eng: ['e1', 'e2', 'e3'].map((id) => f(id, 'major')), cr: [], matches: [] });
+  const j = (findingId, verdict, by, judgeVersion = 'v4') => ({ findingId, verdict, by, judgeVersion, labeledAt: '2026-12-03T00:00:00Z' });
+  const split = [j('e1', 'real', 'grok-4.7'), j('e1', 'noise', 'composer'), j('e2', 'noise', 'grok-4.7'), j('e2', 'real', 'composer'), j('e3', 'real', 'grok-4.7'), j('e3', 'real', 'composer')];
+  const s = scoreBand([pair], split, opts({ judgeVersion: 'v4' }));
+  assert.deepEqual([s.precision.real, s.precision.noise, s.precision.unverified], [1, 0, 2]);
+  const dave = scoreBand([pair], [j('e1', 'real', 'grok-4.7'), { findingId: 'e1', verdict: 'noise', by: 'dave' }], opts({ judgeVersion: 'v4' }));
+  assert.deepEqual([dave.precision.real, dave.precision.noise], [0, 1]);
+  const two = scoreBand([pair], [j('e1', 'real', 'grok-4.7', 'v3'), j('e2', 'real', 'grok-4.7', 'v4')], opts());
+  assert.deepEqual([two.precision.real, two.precision.noise], [0, 0]);
+});
+
+test('R12 live sync counts only retro pairs of the head version and needs no more than the 10 runs the retro makes (breaks if old cursor-review rows open it, or the default 20 can never be met)', async () => {
+  const gating = { n: 80, byFamily: { grok: { n: 80, notGating: false } } };
+  const run = async (version, n) => {
+    const t = twoRoundPr();
+    writeFileSync(path.join(t.root, 'pairs.jsonl'), Array.from({ length: n }, (_, i) => `${JSON.stringify({ v: 1, pr: 100 + i, sha40: sha('9'), kind: 'retro', state: 'paired', engineVersion: version })}\n`).join(''));
+    writeFileSync(path.join(t.root, 'report.json'), JSON.stringify(gating));
+    let calls = 0;
+    const engine = async ({ sha40 }) => { calls += 1; return { sha40, timedOut: false, failed: false, findings: [] }; };
+    await main(['sync', '--from', '300', '--to', '300', '--calibrate-report', path.join(t.root, 'report.json')], retroDeps(t, { engine }));
+    return calls;
+  };
+  assert.ok((await run('E-HEAD', 10)) > 0, 'ten head-version pairs open the gate');
+  assert.equal(await run('E-OLD', 10), 0, 'pairs of another version do not');
+  assert.equal(await run('E-HEAD', 9), 0);
+});
+
+test('R13 a dependabot PR makes no engine call (breaks if a paid run is spent on a round that is always excluded)', async () => {
+  const t = twoRoundPr();
+  const gh = async (a) => { const r = await t.gh(a); return r && r.user ? { ...r, user: { login: 'dependabot[bot]' } } : r; };
+  let calls = 0;
+  const engine = async () => { calls += 1; return null; };
+  assert.equal((await retroOnce(t, { gh, engine })).code, 0);
+  assert.equal(calls, 0);
+  assert.deepEqual([...new Set(t.readRows().map((r) => r.state))], ['excluded']);
+});
+
+test('R14 sync with the real engine has the same main-checkout guard as the retro (breaks if sync --force runs the paid engine from a P4 worktree)', async () => {
+  const t = twoRoundPr();
+  let calls = 0;
+  const err = [];
+  const code = await main(['sync', '--force', '--from', '300', '--to', '300'], retroDeps(t, { checkout: () => ({ branch: 're/re-p4-ab', primary: false }), replayRun: async () => { calls += 1; return { exit: 3, status: 'cap' }; }, stderr: (x) => err.push(x) }));
+  assert.equal(code, 2);
+  assert.equal(calls, 0);
+  assert.match(err.join(' '), /main/);
+});
+
+test('R15 a real-engine retro refuses when the head version cannot be read, with the reason (breaks if it falls back to the old freeze hash and writes rows under two versions)', async () => {
+  const t = twoRoundPr();
+  let calls = 0;
+  const err = [];
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { computeVersions: () => { throw new Error('missing at abc: review-router.mjs'); }, replayRun: async () => { calls += 1; return { exit: 3, status: 'cap' }; }, stderr: (x) => err.push(x) }));
+  assert.equal(code, 2);
+  assert.equal(calls, 0);
+  assert.match(err.join(' '), /missing at abc/);
+});
+
+test('R16 the run count reads only shadow rows that made a run, and a row with a bad ts counts as today (breaks if a cap, skipped, holdout or tree_unbuildable row is counted, or a bad ts stops the retro)', async () => {
+  const t = twoRoundPr();
+  const junk = [runsRow({ status: 'cap' }), runsRow({ status: 'skipped' }), runsRow({ status: 'tree_unbuildable' }), runsRow({ set: 'holdout' }), runsRow({ set: 'holdout' })];
+  writeRuns(t.root, [...junk, ...Array.from({ length: 4 }, () => runsRow()), runsRow({ ts: 'not a time' })]);
+  const calls = [];
+  const engine = async ({ sha40 }) => { calls.push(sha40); return null; };
+  assert.equal((await retroOnce(t, { engine })).code, 0);
+  assert.equal(calls.length, 1, '4 real runs and 1 bad-ts run today leave 1 of 6');
 });
