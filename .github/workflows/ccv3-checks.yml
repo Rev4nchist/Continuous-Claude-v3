@@ -107,7 +107,7 @@ jobs:
         run: node --test scripts/github/config-stricter.test.mjs
       - name: cap override tests (the one-run CLI cap override and its tap)
         timeout-minutes: 5
-        run: node --test scripts/github/cap-override.test.mjs scripts/github/pre-pr-cli-run2.test.mjs
+        run: node --test scripts/github/cap-override.test.mjs scripts/github/pre-pr-cli-run2.test.mjs scripts/github/pre-pr-merge-base.test.mjs
       - name: hook payload gate tests (fixture planner, run, pre-pr surface rows)
         timeout-minutes: 5
         run: node --test scripts/github/hook-payload.test.mjs scripts/github/pre-pr-hook-payload.test.mjs
@@ -394,6 +394,7 @@ jobs:
           scripts/coordination/lib/heartbeat.test.mjs
           scripts/coordination/wake-watch.test.mjs
           scripts/coordination/tracker-page.test.mjs
+          scripts/coordination/seat-assign.test.mjs
       # The privacy test of the --counts mode of failure-audit and ask-rate (card coord-seat-counts). The other tests of that folder run in no gate yet.
       - name: self-improvement tests (counts-mode, append-digest, ask-rate, failure-audit, triage assemble)
         if: ${{ !cancelled() }}

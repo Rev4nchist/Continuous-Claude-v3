@@ -118,6 +118,10 @@
       "reason": "needs a browser and runs through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs (the main playwright config starts the app); CI and pre-pr run only the pure config"
     },
     {
+      "path": "apps/agentic-os/e2e/polish-1-page.spec.ts",
+      "reason": "needs a browser and runs through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs (the main playwright config starts the app); CI and pre-pr run only the pure config"
+    },
+    {
       "path": "apps/agentic-os/e2e/home-waiting.spec.ts",
       "reason": "needs a browser and runs through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs (the main playwright config starts the app); CI and pre-pr run only the pure config"
     },
@@ -228,10 +232,6 @@
     {
       "path": "scripts/code-intel.test.sh",
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
-    },
-    {
-      "path": "scripts/coordination/seat-assign.test.mjs",
-      "reason": "new test; joins COORDINATION_TESTS and the ccv3-checks list in card pre-pr-merge-main"
     },
     {
       "path": "scripts/github/accounts-routing.test.ps1",

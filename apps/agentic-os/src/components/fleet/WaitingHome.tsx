@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+
 import type { WaitingGroup, WaitingItem, WaitingList } from '@/lib/waiting-list';
 
 /**
@@ -30,17 +32,17 @@ function ItemRow({ item, showId }: { item: WaitingItem; showId: boolean }) {
 /** The first items show; the rest fold into one disclosure, so a long list does not push the sessions below the first screen. */
 const SHOWN = 5;
 
-function Group({ group }: { group: WaitingGroup }) {
+function Group({ group, Heading }: { group: WaitingGroup; Heading: 'h3' | 'h4' }) {
   return (
     <section data-testid="waiting-group" data-group={group.id} data-checked={group.checked ? 'true' : 'false'} className="min-w-0">
-      <h3 className="flex items-baseline gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
+      <Heading className="flex items-baseline gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
         <span>{group.title}</span>
         {group.checked && (
           <span data-testid="waiting-group-count" className="tabular-nums text-foreground">
             {group.items.length}
           </span>
         )}
-      </h3>
+      </Heading>
       {!group.checked ? (
         <p className="px-3 py-2 text-sm text-muted-foreground">not checked: the source could not be read</p>
       ) : group.items.length === 0 ? (
@@ -70,11 +72,19 @@ function Group({ group }: { group: WaitingGroup }) {
   );
 }
 
-export function WaitingHome({ waiting }: { waiting: WaitingList }) {
+/**
+ * `lead` (card agentic-os-polish-1, fault 1) is the session-ask strip: it goes first inside this one box and owns the one h2 of the box
+ * ("Ready for Dave"), so this header is an h3 then. Without `lead` the header is the h2, as before.
+ */
+export function WaitingHome({ waiting, lead }: { waiting: WaitingList; lead?: ReactNode }) {
+  const Title = lead === undefined ? 'h2' : 'h3';
   return (
     <section data-testid="waiting-home" className="rounded-md border bg-card">
-      <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground">
-        <h2 className="text-foreground">Waiting for you</h2>
+      {lead}
+      <header
+        className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground${lead === undefined ? '' : ' border-t'}`}
+      >
+        <Title className="text-foreground">Waiting for you</Title>
         <span>
           <span data-testid="waiting-total" className="tabular-nums text-foreground">
             {waiting.total}
@@ -84,7 +94,7 @@ export function WaitingHome({ waiting }: { waiting: WaitingList }) {
       </header>
       <div className="divide-y">
         {waiting.groups.map((group) => (
-          <Group key={group.id} group={group} />
+          <Group key={group.id} group={group} Heading={lead === undefined ? 'h3' : 'h4'} />
         ))}
       </div>
     </section>

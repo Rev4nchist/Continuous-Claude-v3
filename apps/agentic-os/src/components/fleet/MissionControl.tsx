@@ -203,12 +203,26 @@ export function MissionControl({
           </div>
         )}
 
-        <ReadyForDave items={ready} onSelect={(id) => choose(id, 'overview')} />
+        {/* Card agentic-os-polish-1, fault 1: on the overview the session asks and the lane asks are ONE box (waiting-home); every other view keeps the strip alone. */}
+        {view === 'overview' ? (
+          // With a session open, the detail (order-1) comes first on a phone, as it did when this list sat in the left column (fleet-layout.spec.ts pins it).
+          <div className={panel !== null ? 'order-2 lg:order-none' : undefined}>
+            <WaitingHome
+              waiting={data.waiting}
+              lead={<ReadyForDave embedded items={ready} onSelect={(id) => choose(id, 'overview')} />}
+            />
+          </div>
+        ) : (
+          <ReadyForDave items={ready} onSelect={(id) => choose(id, 'overview')} />
+        )}
 
         <StatTiles tiles={tiles} databaseOk={database.ok} />
 
         {/* Below the tiles on purpose: fleet-layout.spec.ts pins the tile row inside the first phone screen, and this list grows with the lane board. */}
-        <ReadyCoord coord={data.coord} />
+        {/* Card agentic-os-polish-1, fault 10: on a phone the overview shows the lane-board section after the health strip, so the strip starts in the first screen. */}
+        <div className={view === 'overview' ? 'order-3 lg:order-none' : undefined}>
+          <ReadyCoord coord={data.coord} />
+        </div>
 
         {view === 'board' ? (
           // The hook keeps old data after an endpoint change, so the Board shows only once it arrives.
@@ -275,12 +289,8 @@ export function MissionControl({
         ) : (
           // Two columns from `lg` up. On a phone the column wrappers are `contents`, so every panel
           // sits in one column and the `order-*` classes put the selected session first.
-          <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start">
+          <div className="contents lg:flex lg:flex-row lg:items-start lg:gap-3.5">
             <div className="contents lg:flex lg:min-w-0 lg:flex-[999_1_620px] lg:flex-col lg:gap-3.5">
-              <div className="order-2 min-w-0 lg:order-none">
-                <WaitingHome waiting={data.waiting} />
-              </div>
-
               <div className="order-2 min-w-0 lg:order-none">
                 <HealthStrip health={data.health} />
               </div>
@@ -318,7 +328,8 @@ export function MissionControl({
                 className={cn('order-1 min-w-0 lg:order-none', panel === null && 'hidden lg:block')}
               >
                 {panel ?? (
-                  <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+                  // Card agentic-os-polish-1, fault 8: an empty panel is one quiet line, not a dashed box.
+                  <p className="px-1 text-xs text-muted-foreground">
                     Select a session to see its goal, plan and asks.
                   </p>
                 )}
@@ -336,7 +347,7 @@ export function MissionControl({
               )}
 
               <div className="order-8 min-w-0 lg:order-none">
-                <SourceHealth sources={sources} />
+                <SourceHealth sources={sources} readerIds={data.health.readers.map((r) => r.id)} />
               </div>
             </div>
           </div>

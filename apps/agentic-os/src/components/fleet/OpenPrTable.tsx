@@ -101,14 +101,14 @@ function PrCard({ row, staleAge }: { row: PrRowView; staleAge: string | null }) 
 function Body({ feed }: { feed: PrFeedSnapshot }) {
   if (feed.status !== 'ok') {
     return (
-      <p data-testid="open-pr-absent" className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+      <p data-testid="open-pr-absent" className="px-1 text-xs text-muted-foreground">
         {feed.status === 'other-repo' ? 'The open-PR feed names another repo.' : 'No open-PR feed yet.'}
       </p>
     );
   }
   if (feed.rows.length === 0) {
     return (
-      <p data-testid="open-pr-empty" className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+      <p data-testid="open-pr-empty" className="px-1 text-xs text-muted-foreground">
         No open pull requests.
       </p>
     );

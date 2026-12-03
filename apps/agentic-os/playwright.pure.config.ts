@@ -65,6 +65,8 @@ export default defineConfig({
     'progress-view.spec.ts',
     // card agentic-os-app-health: the health strip (reader refresh times, stale mark, auto-start word)
     'health-strip.spec.ts',
+    // card agentic-os-run-desktop: the start plan (build when stale, never a second server) and the logon task name
+    'desktop-start.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
