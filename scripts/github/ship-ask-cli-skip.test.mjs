@@ -59,7 +59,7 @@ test('S5: with no flag stamp the refusal tells the builder that no question is n
   // Card tool-followups-1203, item 1: --skip-cr starts a REAL full run (no question appears before it), so the text must say so and name the START rule.
   assert.match(plan.refuse, /starts a full pre-pr run/);
   assert.match(plan.refuse, /V7\.3 reads and the START word/);
-  assert.match(plan.refuse, /the question comes after its stamp/);
+  assert.match(plan.refuse, /question comes after its stamp/i);
 });
 
 test('S3: the question names branch, head, runs and unreviewed files; two options with the exact labels', () => {
