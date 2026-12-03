@@ -4,6 +4,10 @@
 //   freeze                                    record the prompt hash in config.json
 //   resolve --dataset F [--out F]             resolve the dataset findings to sha and lines (read-only gh)
 //   replay --pr N --round K [--build-only]    replay one round; --all-majors [--build-only] replays every real Major
+//                                             an arm (replay, all forms): --prompt-version V [--model M] [--backend B] [--arm-id ID]; the engine runs that arm,
+//                                             frozen by its own prompt version. Runs with an arm id are scored and reported one arm at a time.
+//   replay --range <base>..<head> [--set S]   one gold range target (no PR); --gold-ranges [--gold-dir D] replays every range target of the gold rows
+//                                             once. A target with no reviewable file is recorded as skipped and never stops the batch.
 //   shadow retro|sync|scorecard|decide ...    the shadow protocol (shadow.mjs)
 //   judge [--probe]                           one judge call (spends a headless run: the probe is the only caller)
 //   labels export --pairs F --dir D | labels ingest --dir D [--out F]
@@ -28,12 +32,13 @@ import { frozenEngineSha, LEGACY_ENGINE_VERSION, recordEngineFreeze, recordFreez
 import { VERDICT_OF } from './dispositions.mjs';
 import { GOLD_DIR, GoldError, loadCleanControls, loadGold, SEVERITIES, SOURCES, SPLITS, SUITES } from './gold.mjs';
 import { exportPairs, ingestLabels } from './labels.mjs';
+import { PROMPT_VERSIONS } from '../../github/local-review/prompt.mjs';
 import { LINKTYPE_PATH, loadLinkTypes } from './linktype.mjs';
 import { isMajor } from './match.mjs';
 import { readEngineRecords } from './mine-szz.mjs';
 import { makeGit, replayRun as realReplayRun } from './replay.mjs';
 import { archiveFile, rescoreArchive, treeCheck } from './rescore.mjs';
-import { evaluateRuns, scorecard } from './score.mjs';
+import { armKeyOf, evaluateRuns, scorecard } from './score.mjs';
 import { main as shadowMain } from './shadow.mjs';
 
 const flag = (argv, name, d) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : d; };
@@ -51,12 +56,81 @@ async function loadMajors(argv, io, cfg) {
   return splitSets(resolved, cfg).replay.map((f) => ({ ...f, set: setOf(f.pr, cfg) }));
 }
 
+// The arm of a replay (DP1.6: Grok 4.7 on Cursor, so the model and the backend default to that). An arm exists only when a flag names part of it.
+const ARM_MODEL = 'grok-4.7-high';
+const ARM_BACKEND = 'cursor';
+
+/** { arm } from --prompt-version, --model, --backend and --arm-id (arm undefined when none is given), or { error } for an unknown prompt version. */
+function armOf(argv) {
+  const [promptVersion, model, backend, armId] = ['--prompt-version', '--model', '--backend', '--arm-id'].map((f) => flag(argv, f, undefined));
+  if ([promptVersion, model, backend, armId].every((v) => v === undefined)) return { arm: undefined };
+  const version = promptVersion ?? LEGACY_ENGINE_VERSION;
+  if (!PROMPT_VERSIONS.includes(version)) return { error: `--prompt-version takes ${PROMPT_VERSIONS.join(' or ')}, got ${JSON.stringify(version)}` };
+  const arm = { promptVersion: version, model: model ?? ARM_MODEL, backend: backend ?? ARM_BACKEND };
+  return { arm: { ...arm, armId: armId ?? `${arm.promptVersion}-${arm.model}-${arm.backend}` } };
+}
+
+/** The summary of a batch of replay results. A skipped run (no reviewable file) counts as skipped, never as ok. */
+function batchSummary({ buildOnly, results, total, majors }) {
+  const okKey = results.filter((r) => r.exit === 0 && r.status !== 'skipped').length;
+  return { buildOnly, ...(majors ? { majors } : {}), rounds: { total, ok: okKey, skipped: results.filter((r) => r.status === 'skipped').length }, results };
+}
+
+/** A range target is '<base>..<head>': exactly one "..", two sides. The run itself checks that git has both. */
+const isRangeText = (v) => typeof v === 'string' && v.split('..').length === 2 && !v.includes('...') && v.split('..').every((s) => s !== '');
+
+/** The ranges that a reserve row names. A range shared with a holdout or dev row is still a reserve tree: never replayed. */
+const reserveRangesOf = (rows) => new Set(rows.filter((r) => r.split === 'reserve' && typeof r.target?.range === 'string').map((r) => r.target.range));
+
+/** replay --range: one gold range target, with no PR. */
+async function replayRangeCmd(argv, io, run, deps, common) {
+  if (argv.includes('--pr') || argv.includes('--round')) { io.stderr('replay: --range is a target of its own: it takes no --pr or --round'); return 2; }
+  const range = flag(argv, '--range', undefined);
+  if (!isRangeText(range)) { io.stderr('replay: --range needs <base>..<head>'); return 2; }
+  const dir = flagValue(argv, '--gold-dir');
+  if (dir.error) { io.stderr(`replay: ${dir.error}`); return 2; }
+  if (dir.value !== undefined && !existsSync(dir.value)) { io.stderr(`replay: --gold-dir ${dir.value} does not exist`); return 2; }
+  let rows;
+  try { rows = loadGold(dir.value ?? GOLD_DIR).rows; } catch (e) { io.stderr(e instanceof GoldError ? `review-eval gold: ${e.message}` : 'gold failed (internal)'); return 1; }
+  if (reserveRangesOf(rows).has(range)) { io.stderr('replay: this range is named by a reserve row of the gold set and is never replayed'); return 2; }
+  const res = await run({ range, set: flag(argv, '--set', 'gold'), ...common }, deps);
+  io.stdout(JSON.stringify(res, null, 1));
+  return res.exit ?? 1;
+}
+
+/** replay --gold-ranges: each distinct range target of the gold rows once, with the split of its first row. A reserve row is never replayed. */
+async function replayGoldRangesCmd(argv, io, run, deps, common) {
+  const dir = flagValue(argv, '--gold-dir');
+  if (dir.error) { io.stderr(`replay: ${dir.error}`); return 2; }
+  if (dir.value !== undefined && !existsSync(dir.value)) { io.stderr(`replay: --gold-dir ${dir.value} does not exist`); return 2; }
+  let rows;
+  try { rows = loadGold(dir.value ?? GOLD_DIR).rows; } catch (e) { io.stderr(e instanceof GoldError ? `review-eval gold: ${e.message}` : 'gold failed (internal)'); return 1; }
+  const reserve = reserveRangesOf(rows);
+  const targets = new Map();
+  for (const r of rows) if (typeof r.target?.range === 'string' && r.split !== 'reserve' && !reserve.has(r.target.range) && !targets.has(r.target.range)) targets.set(r.target.range, r.split);
+  const results = [];
+  for (const [range, set] of targets) {
+    const res = await run({ range, set, ...common }, deps);
+    results.push({ set, status: res.status, exit: res.exit, reason: res.reason, sha40: res.record?.sha40 });
+    if (stopsBatch(res)) { io.stderr(`replay stopped: ${res.status}: ${res.reason}`); break; }
+  }
+  io.stdout(JSON.stringify(batchSummary({ buildOnly: common.buildOnly, results, total: targets.size }), null, 1));
+  const refused = results.find(stopsBatch);
+  if (refused) return refused.exit;
+  return results.every((r) => r.exit === 0) ? 0 : 1;
+}
+
 async function replayCmd(argv, io, cfg, root) {
   const buildOnly = argv.includes('--build-only');
   const bodyMode = flag(argv, '--body', undefined); // withheld (default in replayRun) or full: whether the engine sees the PR body
   const reviewer = flag(argv, '--reviewer', undefined); // engine (default in replayRun) or cursor-review (the old runReview path)
   const run = io.replayRun ?? realReplayRun;
   const deps = io.replayDeps ?? { root, cfg, gh: io.gh, tmpRoot: flag(argv, '--tmp-root', undefined), ledgerPath: flag(argv, '--ledger', undefined), runsPath: flag(argv, '--runs', undefined), outRoot: flag(argv, '--out-root', undefined) };
+  const { arm, error } = armOf(argv);
+  if (error) { io.stderr(`replay: ${error}`); return 2; }
+  const common = { buildOnly, reviewer, bodyMode, ...(arm ? { arm } : {}) };
+  if (argv.includes('--range')) return replayRangeCmd(argv, io, run, deps, common);
+  if (argv.includes('--gold-ranges')) return replayGoldRangesCmd(argv, io, run, deps, common);
   if (argv.includes('--all-majors')) {
     let majors;
     try { majors = await loadMajors(argv, io, cfg); } catch (e) { io.stderr(`replay: ${e.message}`); return e.code === 'BAD_INPUT' ? 2 : 1; }
@@ -66,13 +140,13 @@ async function replayCmd(argv, io, cfg, root) {
     for (const m of majors.filter((x) => only === null || x.set === only)) rounds.set(`${m.pr}:${m.roundRank ?? m.round}`, { pr: m.pr, round: m.roundRank ?? m.round, set: m.set });
     const results = [];
     for (const r of rounds.values()) {
-      const res = await run({ ...r, buildOnly, reviewer, bodyMode }, deps);
+      const res = await run({ ...r, ...common }, deps);
       results.push({ pr: r.pr, round: r.round, set: r.set, status: res.status, exit: res.exit, reason: res.reason, files: res.files, range: res.range, base40: res.base40, sha40: res.sha40 });
       if (stopsBatch(res)) { io.stderr(`replay stopped: ${res.status}: ${res.reason}`); break; }
     }
-    const okKey = new Set(results.filter((r) => r.exit === 0).map((r) => `${r.pr}:${r.round}`));
+    const okKey = new Set(results.filter((r) => r.exit === 0 && r.status !== 'skipped').map((r) => `${r.pr}:${r.round}`));
     const majorsBuilt = majors.filter((m) => okKey.has(`${m.pr}:${m.roundRank ?? m.round}`)).length;
-    const summary = { buildOnly, majors: { total: majors.length, ok: majorsBuilt }, rounds: { total: rounds.size, ok: okKey.size }, results };
+    const summary = batchSummary({ buildOnly, results, total: rounds.size, majors: { total: majors.length, ok: majorsBuilt } });
     io.stdout(JSON.stringify(summary, null, 1));
     const refused = results.find(stopsBatch);
     if (refused) return refused.exit;
@@ -84,7 +158,7 @@ async function replayCmd(argv, io, cfg, root) {
   // A reserve PR is the next holdout: it is never replayed. The default set comes from config.json, not 'holdout'.
   const own = setOf(pr, cfg);
   if (own === 'reserve') { io.stderr('replay: the PR is on the reserve list (config.json reserve): a reserve PR is never replayed'); return 2; }
-  const res = await run({ pr, round, buildOnly, set: flag(argv, '--set', own), reviewer, bodyMode }, deps);
+  const res = await run({ pr, round, set: flag(argv, '--set', own), ...common }, deps);
   io.stdout(JSON.stringify(res, null, 1));
   return res.exit ?? 1;
 }
@@ -103,7 +177,7 @@ export const HOLDOUT_SPEND_PATH = path.join(os.homedir(), '.claude', 'state', 'l
 function newestPerArm(runs) {
   const best = new Map();
   runs.forEach((r, i) => {
-    const key = [r.pr, r.round, r.sha40, r.reviewer ?? 'none', r.reviewer === 'engine' ? versionOfRun(r) : ''].join('|');
+    const key = [r.pr, r.round, r.sha40, r.reviewer ?? 'none', r.reviewer === 'engine' ? versionOfRun(r) : '', r.armId ?? ''].join('|');
     const t = Date.parse(r.ts);
     const prev = best.get(key);
     if (!prev || Number.isNaN(t) || Number.isNaN(prev.t) || t >= prev.t) best.set(key, { r, t });
@@ -125,8 +199,8 @@ function holdoutSpendLines(runs, frozenFor, { ts, scope }) {
     // Only runs that made a model call and that score keeps: status ok, no full-body leak, complete coverage, the frozen hash.
     const kept = r.status === 'ok' && r.bodyMode !== 'full' && r.coverageComplete !== false;
     if (r.set !== 'holdout' || !kept || !frozen || r.promptSha256 !== frozen) continue;
-    const key = `${reviewer}|${promptVersion}|${frozen}`;
-    const arm = arms.get(key) ?? { ts, reviewer, promptVersion, promptSha256: frozen, holdoutRuns: 0, scope };
+    const key = `${reviewer}|${promptVersion}|${frozen}|${r.armId ?? ''}`;
+    const arm = arms.get(key) ?? { ts, reviewer, promptVersion, promptSha256: frozen, ...(r.armId ? { armId: r.armId } : {}), holdoutRuns: 0, scope };
     arm.holdoutRuns += 1;
     arms.set(key, arm);
   }
@@ -138,28 +212,42 @@ function scoreCmd(argv, io, cfg, { spend = false } = {}) {
   const dir = flag(argv, '--dir', null);
   if (!dir) { io.stderr('score: --dir <review-eval folder> is required'); return 2; }
   const rebase = flag(argv, '--rebase', null);
-  const runs = readJsonl(path.join(dir, 'runs.jsonl')).map((r) => (rebase && r.findingsPath ? { ...r, findingsPath: archiveFile(rebase, r.findingsPath) } : r));
+  const allRuns = readJsonl(path.join(dir, 'runs.jsonl')).map((r) => (rebase && r.findingsPath ? { ...r, findingsPath: archiveFile(rebase, r.findingsPath) } : r));
+  // A skipped row (no reviewable file) is no run of its arm: score.mjs would count it as failed. It stays out of the card and is counted beside it.
+  const runs = allRuns.filter((r) => r.status !== 'skipped');
+  const skippedRuns = allRuns.length - runs.length;
   const datasetFile = path.join(dir, 'dataset-resolved.json');
   if (!existsSync(datasetFile)) { io.stderr(`score: ${datasetFile} is missing: run \`resolve --out\` first`); return 2; }
   // A judge never shares the reviewer family, and there is no default judge: a family with no entry refuses the whole card.
   for (const family of new Set(runs.map(familyOfRun))) {
     try { judgeModelFor(cfg, family); } catch (e) { io.stderr(`score: ${e.message}`); return 2; }
   }
-  const engineVersions = [...new Set(runs.filter((r) => r.reviewer === 'engine').map(versionOfRun))];
-  if (engineVersions.length > 1) { io.stderr(`score: engine runs of ${engineVersions.join(' and ')} in one folder: score one prompt version at a time`); return 2; }
-  const engineSha = frozenEngineSha(cfg, engineVersions[0] ?? LEGACY_ENGINE_VERSION);
+  // Engine runs of two prompt versions share one card only when every one of them has an arm id (re-p4-harness): score.mjs then keeps each arm apart
+  // and judges it by the freeze of its own prompt version (frozenByArm). A folder with no arm id keeps the one-version rule.
+  const engineRuns = runs.filter((r) => r.reviewer === 'engine');
+  const engineVersions = [...new Set(engineRuns.map(versionOfRun))];
+  // One arm id is one arm: score.mjs keys the arm by the id alone, so two prompt versions, models or backends under one id would be pooled and one freeze dropped.
+  const armShapes = new Map();
+  for (const r of engineRuns) if (r.armId) armShapes.set(r.armId, new Set([...(armShapes.get(r.armId) ?? []), [versionOfRun(r), r.model, r.backend].join(' / ')]));
+  const mixedArm = [...armShapes].find(([, shapes]) => shapes.size > 1);
+  if (mixedArm) { io.stderr(`score: arm id ${mixedArm[0]} holds ${mixedArm[1].size} different prompt version, model or backend sets: give each arm its own --arm-id`); return 2; }
+  if (engineVersions.length > 1 && engineRuns.some((r) => !r.armId)) { io.stderr(`score: engine runs of ${engineVersions.join(' and ')} in one folder: score one prompt version at a time`); return 2; }
   // With no frozen hash, score.mjs cannot mark a row stale, so an unfrozen arm would count as clean holdout.
-  if (engineVersions.length === 1 && !engineSha) { io.stderr(`score: no engine freeze for ${engineVersions[0]}: run \`cli.mjs freeze --engine --prompt-version ${engineVersions[0]}\` first`); return 2; }
+  const unfrozen = engineVersions.find((v) => !frozenEngineSha(cfg, v));
+  if (unfrozen !== undefined) { io.stderr(`score: no engine freeze for ${unfrozen}: run \`cli.mjs freeze --engine --prompt-version ${unfrozen}\` first`); return 2; }
   const spendScope = flag(argv, '--scope', 'P4');
   if (spend && argv.includes('--holdout-spend') && !EVAL_SCOPES.includes(spendScope)) { io.stderr(`score: --scope takes ${EVAL_SCOPES.join(', ')}`); return 2; }
-  // One freeze rule for the scorecard and the spend ledger (score.mjs:89): the reviewer's hash, else the folder fallback.
+  // One freeze rule for the scorecard and the spend ledger (score.mjs:89): the arm's hash, else the reviewer's hash, else the folder fallback.
+  const engineSha = engineVersions.length > 1 ? null : frozenEngineSha(cfg, engineVersions[0] ?? LEGACY_ENGINE_VERSION);
   const frozenByReviewer = { engine: engineSha, 'cursor-review': cfg.freeze?.promptSha256 };
-  const frozenFallback = (runs.some((r) => r.reviewer === 'engine') ? engineSha : cfg.freeze?.promptSha256) ?? null;
-  const frozenFor = (r) => (r.reviewer ? frozenByReviewer[r.reviewer] : undefined) ?? frozenFallback;
+  const frozenByArm = Object.fromEntries(engineRuns.filter((r) => r.armId).map((r) => [armKeyOf(r), frozenEngineSha(cfg, versionOfRun(r))]));
+  const frozenFallback = (engineRuns.length > 0 ? engineSha : cfg.freeze?.promptSha256) ?? null;
+  const frozenFor = (r) => frozenByArm[armKeyOf(r)] ?? (r.reviewer ? frozenByReviewer[r.reviewer] : undefined) ?? frozenFallback;
   const resolved = JSON.parse(readFileSync(datasetFile, 'utf8'));
   const ev = evaluateRuns({ runs, dataset: resolved.findings, readFindings: (p) => (p ? JSON.parse(readFileSync(p, 'utf8')) : { findings: [] }) });
   const labels = readJsonl(path.join(dir, 'labels.jsonl'));
-  const card = scorecard({ runs: ev.runs, matches: ev.matches, labels, sets: { zeroMajorPrs: resolved.zeroMajorPrs ?? [] }, linkTypes: loadLinkTypes(flag(argv, '--linktype', LINKTYPE_PATH)), frozenByReviewer, frozenPromptSha256: frozenFallback, pairsSent: readJsonl(path.join(dir, 'pairs-sent.jsonl')) });
+  const card = scorecard({ runs: ev.runs, matches: ev.matches, labels, sets: { zeroMajorPrs: resolved.zeroMajorPrs ?? [] }, linkTypes: loadLinkTypes(flag(argv, '--linktype', LINKTYPE_PATH)), frozenByReviewer, frozenByArm, frozenPromptSha256: frozenFallback, pairsSent: readJsonl(path.join(dir, 'pairs-sent.jsonl')) });
+  if (skippedRuns > 0) { card.skippedRuns = skippedRuns; io.stderr(`score: ${skippedRuns} skipped run(s) are not scored`); }
   const out = flag(argv, '--out', null);
   if (out) { mkdirSync(path.dirname(out), { recursive: true }); writeFileSync(out, `${JSON.stringify(card, null, 2)}\n`); }
   if (spend && argv.includes('--holdout-spend')) {
@@ -424,6 +512,21 @@ function rescoreCmd(argv, io, root) {
   return 0;
 }
 
+/** The table of one scorecard, from the header row to the last metric row. */
+function cardRows(c) {
+  const pct = (r) => (r?.value == null ? 'n/a' : `${(r.value * 100).toFixed(0)}% (${r.found}/${r.total})`);
+  const num = (v) => (v == null ? 'n/a' : v.toFixed(2));
+  const dropReasons = (by) => (Object.keys(by).length > 0 ? ` (${Object.entries(by).map(([k, n]) => `${k} ${n}`).join(', ')})` : '');
+  const ja = c.judgeAgreement;
+  const classRows = (set) => Object.entries(c.perClassRecall?.[set] ?? {}).map(([cls, r]) => `| Same-issue recall, ${set}, ${cls} | ${pct(r)} |`);
+  return ['| Metric | Value |', '|---|---|', `| Strict Major recall | ${pct(c.perMajorRecall.strict)} |`, `| Lenient Major recall | ${pct(c.perMajorRecall.lenient)} |`, `| Per-PR recall | ${pct(c.perPrRecall)} |`, `| PR false alarms | ${c.prFalseAlarm.count} of ${c.prFalseAlarm.total} |`, `| Precision real/posted | ${c.precision.value == null ? 'n/a' : c.precision.value.toFixed(2)} |`, `| Same-issue recall, holdout (overall) | ${pct(c.perMajorRecall.strictSameIssue)} |`, ...classRows('holdout'), ...classRows('dev'), `| Funnel, ${c.funnel.runs} run(s) | raw ${c.funnel.raw}, withdrawn ${c.funnel.withdrawn}, dropped ${c.funnel.dropped.total}${dropReasons(c.funnel.dropped.byReason)}, posted ${c.funnel.posted} |`, `| Holdout misses the reviewer withdrew | ${c.withdrawnMisses.inWithdrawn} of ${c.withdrawnMisses.misses} (no data: ${c.withdrawnMisses.noData}) |`, `| Judge agreement | n=${ja.n}, raw ${num(ja.value)}, kappa ${num(ja.kappa)}, ${ja.status} |`, `| Runs, ${c.cost.grok.runs + c.excludedRuns} (${c.excludedRuns} excluded) | body mode: withheld ${c.bodyModes.withheld}, full ${c.bodyModes.full}, unknown ${c.bodyModes.unknown} |`];
+}
+
+const cardMarkdown = (c) => ['# Review eval scorecard', '', ...cardRows(c), ''].join('\n');
+
+/** One section per arm. A card of two or more arms has no pooled number (score.mjs): perArm holds one card per arm. */
+const armsMarkdown = (arms) => ['# Review eval scorecard', '', ...Object.entries(arms).flatMap(([id, card]) => [`## Arm ${id}`, '', ...cardRows(card), ''])].join('\n');
+
 export async function main(argv, io = {}) {
   io = { stdout: (s) => console.log(s), stderr: (s) => console.error(s), ...io };
   const [cmd, sub] = argv;
@@ -489,12 +592,7 @@ export async function main(argv, io = {}) {
         const code = scoreCmd(argv, sink, cfg);
         if (code !== 0) return code;
         const c = JSON.parse(text);
-        const pct = (r) => (r?.value == null ? 'n/a' : `${(r.value * 100).toFixed(0)}% (${r.found}/${r.total})`);
-        const num = (v) => (v == null ? 'n/a' : v.toFixed(2));
-        const dropReasons = (by) => (Object.keys(by).length > 0 ? ` (${Object.entries(by).map(([k, n]) => `${k} ${n}`).join(', ')})` : '');
-        const ja = c.judgeAgreement;
-        const classRows = (set) => Object.entries(c.perClassRecall?.[set] ?? {}).map(([cls, r]) => `| Same-issue recall, ${set}, ${cls} | ${pct(r)} |`);
-        const md = ['# Review eval scorecard', '', '| Metric | Value |', '|---|---|', `| Strict Major recall | ${pct(c.perMajorRecall.strict)} |`, `| Lenient Major recall | ${pct(c.perMajorRecall.lenient)} |`, `| Per-PR recall | ${pct(c.perPrRecall)} |`, `| PR false alarms | ${c.prFalseAlarm.count} of ${c.prFalseAlarm.total} |`, `| Precision real/posted | ${c.precision.value == null ? 'n/a' : c.precision.value.toFixed(2)} |`, `| Same-issue recall, holdout (overall) | ${pct(c.perMajorRecall.strictSameIssue)} |`, ...classRows('holdout'), ...classRows('dev'), `| Funnel, ${c.funnel.runs} run(s) | raw ${c.funnel.raw}, withdrawn ${c.funnel.withdrawn}, dropped ${c.funnel.dropped.total}${dropReasons(c.funnel.dropped.byReason)}, posted ${c.funnel.posted} |`, `| Holdout misses the reviewer withdrew | ${c.withdrawnMisses.inWithdrawn} of ${c.withdrawnMisses.misses} (no data: ${c.withdrawnMisses.noData}) |`, `| Judge agreement | n=${ja.n}, raw ${num(ja.value)}, kappa ${num(ja.kappa)}, ${ja.status} |`, `| Runs, ${c.cost.grok.runs + c.excludedRuns} (${c.excludedRuns} excluded) | body mode: withheld ${c.bodyModes.withheld}, full ${c.bodyModes.full}, unknown ${c.bodyModes.unknown} |`, ''].join('\n');
+        const md = c.arms?.length > 1 ? armsMarkdown(c.perArm) : cardMarkdown(c);
         const out = flag(argv, '--report', null);
         if (out) writeFileSync(out, md);
         io.stdout(md);

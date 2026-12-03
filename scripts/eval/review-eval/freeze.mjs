@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { buildPrompt } from '../../github/cursor-review.mjs';
+import * as contextModule from '../../github/local-review/context.mjs';
 import { buildEnginePrompt, PROMPT_VERSION, PROMPT_VERSIONS } from '../../github/local-review/prompt.mjs';
 import { CONFIG_PATH } from './config.mjs';
 
@@ -67,7 +68,7 @@ export function recordEngineFreeze({ git, cfgPath = CONFIG_PATH, build = engineP
 
 // ---------- versioned engine freezes (map "Eval contract files") ----------
 // config.engineFreezes = { v1: {...}, v2: {...} }, keyed by promptVersion. engineFreeze stays: it holds the v1 freeze
-// recorded before this key, so v1 (and only v1) falls back to it. contextVersion joins in re-p4-harness.
+// recorded before this key, so v1 (and only v1) falls back to it. Each entry also holds contextVersion (re-p4-harness): 'none' while context.mjs has no CONTEXT_VERSION.
 export const LEGACY_ENGINE_VERSION = 'v1';
 
 const knownVersion = (v) => PROMPT_VERSIONS.includes(v);
@@ -79,21 +80,34 @@ export function frozenEngineSha(cfg, promptVersion = LEGACY_ENGINE_VERSION) {
   return promptVersion === LEGACY_ENGINE_VERSION ? (cfg?.engineFreeze?.promptSha256?.full ?? null) : null;
 }
 
-/** { ok, promptVersion, promptSha256, reason? }. An unknown version or a version with no freeze is not ok. */
-export function checkVersionedFreeze(cfg, { promptVersion = LEGACY_ENGINE_VERSION, build = enginePromptSha256 } = {}) {
+/**
+ * The context version of the engine: CONTEXT_VERSION of local-review/context.mjs, or 'none' while that module has no such export
+ * (re-refs-impact adds it later). `module` is the seam for tests.
+ */
+export function readContextVersion({ module = contextModule } = {}) {
+  return String(module.CONTEXT_VERSION ?? 'none');
+}
+
+/**
+ * { ok, promptVersion, promptSha256, contextVersion, reason? }. An unknown version or a version with no freeze is not ok.
+ * An entry with a contextVersion also fails when the context version changed; an entry without one (made before re-p4-harness) skips that compare.
+ */
+export function checkVersionedFreeze(cfg, { promptVersion = LEGACY_ENGINE_VERSION, build = enginePromptSha256, contextVersion = readContextVersion() } = {}) {
   if (!knownVersion(promptVersion)) return { ok: false, promptVersion, promptSha256: null, reason: `unknown prompt version ${JSON.stringify(promptVersion)}: use ${PROMPT_VERSIONS.join(', ')}` };
   const frozen = frozenEngineSha(cfg, promptVersion);
   const now = build({ promptVersion }).full;
   if (!frozen) return { ok: false, promptVersion, promptSha256: now, reason: `no engine freeze for ${promptVersion}: run \`cli.mjs freeze --engine --prompt-version ${promptVersion}\` first` };
   if (frozen !== now) return { ok: false, promptVersion, promptSha256: now, reason: `the ${promptVersion} engine prompt changed since the freeze (frozen ${frozen.slice(0, 12)}, now ${now.slice(0, 12)})` };
-  return { ok: true, promptVersion, promptSha256: now };
+  const frozenContext = cfg?.engineFreezes?.[promptVersion]?.contextVersion;
+  if (frozenContext !== undefined && frozenContext !== contextVersion) return { ok: false, promptVersion, promptSha256: now, contextVersion, reason: `the context version changed since the freeze (frozen ${frozenContext}, now ${contextVersion})` };
+  return { ok: true, promptVersion, promptSha256: now, contextVersion };
 }
 
 /** Records engineFreezes[promptVersion] and leaves engineFreeze, freeze and the other versions. An unknown version throws (BAD_INPUT). */
-export function recordVersionedFreeze({ git, promptVersion, cfgPath = CONFIG_PATH, build = enginePromptSha256, now = Date.now } = {}) {
+export function recordVersionedFreeze({ git, promptVersion, cfgPath = CONFIG_PATH, build = enginePromptSha256, now = Date.now, contextVersion = readContextVersion() } = {}) {
   if (!knownVersion(promptVersion)) throw Object.assign(new Error(`unknown prompt version ${JSON.stringify(promptVersion)}: use ${PROMPT_VERSIONS.join(', ')}`), { code: 'BAD_INPUT' });
   const rev = (spec) => { const r = git(['rev-parse', spec]); return r.status === 0 ? r.stdout.trim() : null; };
-  const entry = { promptVersion, commit: rev('HEAD'), blob: rev('HEAD:scripts/github/local-review/prompt.mjs'), promptSha256: build({ promptVersion }), at: new Date(now()).toISOString() };
+  const entry = { promptVersion, commit: rev('HEAD'), blob: rev('HEAD:scripts/github/local-review/prompt.mjs'), promptSha256: build({ promptVersion }), contextVersion, at: new Date(now()).toISOString() };
   const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
   // v1 also rewrites engineFreeze: replay reads only engineFreeze (checkEngineFreeze), so the two v1 hashes never drift.
   const legacy = promptVersion === LEGACY_ENGINE_VERSION ? { engineFreeze: { commit: entry.commit, blob: entry.blob, promptSha256: entry.promptSha256, at: entry.at } } : {};

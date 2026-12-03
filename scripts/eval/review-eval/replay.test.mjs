@@ -654,3 +654,87 @@ test('R7c cursor-review: deps.auditOpts cannot switch off no-result for a run wi
   assert.match(r.record.reason, /^read-audit: .*no-result/);
   assert.deepEqual(readLines(deps.auditOpts.statePath).map((l) => [l.runOk, l.resultEvents]), [[true, 0]]);
 });
+
+// ---------- re-p4-harness: an arm, a {range} target and the no-files skip ----------
+//  P1 an arm run is judged by the freeze of its own prompt version, carries the arm to runEngine and tags the row -> checkEngineFreeze judges every engine run, or the arm is dropped
+//  P2 a stale arm freeze stops the run with exit 2                                                              -> the versioned check is not consulted
+//  P3 a range target needs no PR, resolves its sides with git, is audited and has pr and round null              -> a range goes through fetchPr, or the audit is skipped
+//  P4 a no-files run is a skipped row and writes no audit line                                                  -> a skip is written as failed
+//  P5 an arm or a range with the old reviewer is refused                                                         -> the old path runs and ignores the arm
+const ARM = { promptVersion: 'v2', model: 'grok-4.7-high', backend: 'cursor', armId: 'v2-grok-4.7-high-cursor' };
+
+function armDeps(dir, over = {}) {
+  const seen = { versioned: [] };
+  const { deps, calls } = engineDeps(dir, {
+    checkEngineFreeze: () => ({ ok: false, reason: 'an arm run must not read the v1 freeze' }),
+    checkVersionedFreeze: (_cfg, o) => { seen.versioned.push(o.promptVersion); return { ok: true, promptVersion: o.promptVersion, promptSha256: 'ENG' }; },
+    ...over,
+  });
+  return { deps, calls, seen };
+}
+const lastRow = (deps) => JSON.parse(readFileSync(deps.runsPath, 'utf8').trim().split('\n').at(-1));
+
+test('P1 an arm run is judged by the freeze of its own prompt version, passes the arm to runEngine and tags the row; a run with no arm has no arm keys (breaks if the v1 freeze judges a v2 arm, the arm is dropped or a v1 row changes)', async () => {
+  const { deps, calls, seen } = armDeps(tmp());
+  const r = await replayRun({ pr: 207, round: 1, arm: ARM }, deps);
+  assert.equal(r.status, 'ok');
+  assert.deepEqual(seen.versioned, ['v2']);
+  assert.deepEqual(calls.engine[0].arm, ARM);
+  const row = lastRow(deps);
+  assert.deepEqual([row.armId, row.promptVersion, row.model, row.backend, row.reviewer], ['v2-grok-4.7-high-cursor', 'v2', 'grok-4.7-high', 'cursor', 'engine']);
+  const plain = engineDeps(tmp());
+  await replayRun({ pr: 207, round: 1 }, plain.deps);
+  const old = lastRow(plain.deps);
+  for (const key of ['armId', 'promptVersion', 'backend', 'target']) assert.equal(Object.hasOwn(old, key), false, key);
+});
+
+test('P2 a stale freeze of the arm stops the run with exit 2 and starts no engine run (breaks if the versioned check is skipped)', async () => {
+  const stale = armDeps(tmp(), { checkEngineFreeze: () => ({ ok: true, promptSha256: 'ENG' }), checkVersionedFreeze: () => ({ ok: false, reason: 'the v2 engine prompt changed since the freeze' }) });
+  const r = await replayRun({ pr: 207, round: 1, arm: ARM }, stale.deps);
+  assert.deepEqual([r.exit, r.status], [2, 'frozen']);
+  assert.equal(stale.calls.engine.length, 0);
+});
+
+const RANGE_SHAS = { base: sha('1'), head: sha('c') };
+const rangeGit = () => (args) => (args[0] === 'rev-parse' ? { status: 0, stdout: `${String(args.at(-1)).startsWith('refs/seed/base') ? RANGE_SHAS.base : RANGE_SHAS.head}\n` } : { status: 0, stdout: '' });
+
+test('P3 a range target replays with no PR read: git resolves the sides, runEngine gets the range, the row has pr and round null, the findings file sits under range/, and the run is audited (breaks if a range goes through fetchPr, or the audit is skipped)', async () => {
+  const dir = tmp();
+  const { deps, calls } = armDeps(dir, { git: rangeGit(), fetchPrFn: async () => { throw new Error('a range run must not read a PR'); } });
+  const r = await replayRun({ range: 'refs/seed/base..refs/seed/head', set: 'gold', arm: ARM }, deps);
+  assert.equal(r.status, 'ok');
+  const a = calls.engine[0];
+  assert.deepEqual([a.range, a.sha40, a.base40, a.pr], [`${RANGE_SHAS.base}..${RANGE_SHAS.head}`, RANGE_SHAS.head, RANGE_SHAS.base, undefined]);
+  const row = lastRow(deps);
+  assert.deepEqual([row.pr, row.round, row.sha40, row.base40, row.set, row.target], [null, null, RANGE_SHAS.head, RANGE_SHAS.base, 'gold', { range: 'refs/seed/base..refs/seed/head' }]);
+  assert.ok(row.findingsPath.startsWith(path.join(deps.outRoot, 'range', RANGE_SHAS.head.slice(0, 8))), row.findingsPath);
+  assert.equal(readLines(deps.auditOpts.statePath).length, 1, 'the engine audit ran for the range run');
+});
+
+test('P3b a range side that git cannot resolve is tree_unbuildable and starts no engine run (breaks if an unknown ref reaches the engine)', async () => {
+  const { deps, calls } = armDeps(tmp(), { git: (args) => (args[0] === 'rev-parse' ? { status: 128, stdout: '' } : { status: 0, stdout: '' }), fetchPrFn: async () => { throw new Error('no PR'); } });
+  const r = await replayRun({ range: 'refs/seed/base..refs/seed/head', set: 'gold', arm: ARM }, deps);
+  assert.deepEqual([r.exit, r.status], [1, 'tree_unbuildable']);
+  assert.equal(calls.engine.length, 0);
+});
+
+test('P4 a no-files run is a skipped row with its code, exit 0, no findings file and no audit line (breaks if a skip is written as failed or audited)', async () => {
+  const { deps } = armDeps(tmp());
+  deps.runEngine = async () => ({ status: 'skipped', reasonCode: 'no-files', reason: 'no-files: every changed file is an excluded path', record: null, recordPath: null, tracePath: null, baseConfig: { source: 'current checkout', sha256: 'abc' } });
+  const r = await replayRun({ pr: 207, round: 1, arm: ARM }, deps);
+  assert.deepEqual([r.exit, r.status], [0, 'skipped']);
+  const row = lastRow(deps);
+  assert.deepEqual([row.status, row.reasonCode, row.findingsPath, row.findingCount], ['skipped', 'no-files', null, 0]);
+  assert.match(row.reason, /^no-files/);
+  assert.equal(existsSync(deps.auditOpts.statePath), false, 'a skip made no run to audit');
+});
+
+test('P5 an arm or a range target with the old reviewer is refused with exit 2 and runs nothing (breaks if the old path runs and ignores the arm)', async () => {
+  for (const target of [{ pr: 207, round: 1, arm: ARM }, { range: 'refs/seed/base..refs/seed/head', set: 'gold' }]) {
+    const { deps, calls } = armDeps(tmp(), { git: rangeGit() });
+    const r = await replayRun({ ...target, reviewer: 'cursor-review' }, deps);
+    assert.deepEqual([r.exit, r.status], [2, 'refused']);
+    assert.match(r.reason, /engine/);
+    assert.deepEqual([calls.runReview.length, calls.engine.length], [0, 0]);
+  }
+});

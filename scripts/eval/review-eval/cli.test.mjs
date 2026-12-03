@@ -751,3 +751,149 @@ test('a gold file that fails validateRow gives an error that holds no row id (br
   assert.match(io.out.join('\n'), /severity/);
   assert.doesNotMatch(io.out.join('\n'), /fx-secret|9001|huge/);
 });
+
+// ---------- re-p4-harness: arms, range targets, the gold-range batch, the scorecard by arm, the context freeze ----------
+//  L1 the arm flags build one arm for replayRun; none of them -> no arm       -> the flags are dropped, or a run with no flag gets an arm
+//  L2 --range is a single target with no PR; a bad combination exits 2        -> --range falls into the PR path
+//  L3 --gold-ranges runs each range target once; a skip does not stop         -> a skip stops the batch or counts as ok
+//  L4 score gives one card per arm, each against its own freeze               -> two arms are refused as mixed versions, or share one freeze
+//  L5 report prints one section per arm                                       -> the report reads one card only
+//  L6 the holdout spend keeps two arms of one version apart                   -> the spend key has no arm id
+//  L7 freeze --engine --prompt-version records the contextVersion             -> the entry has no contextVersion
+const replayStub = (calls, answer = () => ({ exit: 0, status: 'ok' })) => ({ ...quiet(), cfg: {}, replayRun: async (a) => { calls.push(a); return answer(a); } });
+
+test('L1 replay --prompt-version, --model and --backend build one arm for replayRun, --arm-id names it, no flag gives no arm, an unknown prompt version exits 2 (breaks if the flags are dropped or an arm-less run gets an arm)', async () => {
+  const calls = [];
+  const io = replayStub(calls);
+  await main(['replay', '--pr', '5', '--round', '1', '--prompt-version', 'v2', '--model', 'grok-4.7-high', '--backend', 'cursor'], io);
+  await main(['replay', '--pr', '5', '--round', '1', '--prompt-version', 'v1', '--arm-id', 'my-arm'], io);
+  await main(['replay', '--pr', '5', '--round', '1'], io);
+  assert.deepEqual(calls[0].arm, { promptVersion: 'v2', model: 'grok-4.7-high', backend: 'cursor', armId: 'v2-grok-4.7-high-cursor' });
+  assert.deepEqual(calls[1].arm, { promptVersion: 'v1', model: 'grok-4.7-high', backend: 'cursor', armId: 'my-arm' });
+  assert.equal(calls[2].arm, undefined);
+  calls.length = 0;
+  io.loadFindings = async () => [{ pr: 1, round: 1, set: 'dev' }, { pr: 2, round: 1, set: 'dev' }];
+  await main(['replay', '--all-majors', '--prompt-version', 'v2'], io);
+  assert.deepEqual(calls.map((c) => c.arm?.armId), ['v2-grok-4.7-high-cursor', 'v2-grok-4.7-high-cursor']);
+  calls.length = 0;
+  assert.equal(await main(['replay', '--pr', '5', '--round', '1', '--prompt-version', 'v9'], io), 2);
+  assert.equal(calls.length, 0);
+});
+
+test('L2 replay --range runs one range target with no PR and the given set (gold by default); --range with --pr, or a range with no two sides, exits 2 and runs nothing (breaks if a range goes down the PR path)', async () => {
+  const calls = [];
+  const io = replayStub(calls);
+  const range = `${'1'.repeat(40)}..${'2'.repeat(40)}`;
+  const empty = goldDir([]);
+  assert.equal(await main(['replay', '--range', range, '--set', 'dev', '--prompt-version', 'v2', '--gold-dir', empty], io), 0);
+  assert.equal(await main(['replay', '--range', range, '--gold-dir', empty], io), 0);
+  assert.deepEqual(calls.map((c) => [c.range, c.set, c.pr, c.round, c.arm?.promptVersion]), [[range, 'dev', undefined, undefined, 'v2'], [range, 'gold', undefined, undefined, undefined]]);
+  calls.length = 0;
+  assert.equal(await main(['replay', '--range', range, '--pr', '5', '--round', '1'], io), 2);
+  assert.equal(await main(['replay', '--range', 'nope'], io), 2);
+  assert.equal(calls.length, 0);
+});
+
+test('L3 replay --gold-ranges runs each distinct range target once with the split of its row, leaves PR-form rows alone, and a skipped run neither stops the batch nor counts as ok; a refusal stops it (breaks if a skip stops the batch or counts as ok)', async () => {
+  const R1 = `${'1'.repeat(40)}..${'2'.repeat(40)}`;
+  const R2 = `${'3'.repeat(40)}..${'4'.repeat(40)}`;
+  const R3 = `${'5'.repeat(40)}..${'6'.repeat(40)}`;
+  const rows = [goldRow(1, { target: { range: R1 } }), goldRow(2, { target: { range: R1 }, file: 'src/b.mjs' }), goldRow(3, { target: { range: R2 }, source: 'B', suite: 'capability', split: 'holdout', provenance: { ...B_PROV } }), goldRow(4), goldRow(5, { target: { range: R3 }, split: 'reserve' })];
+  const dir = goldDir(rows);
+  const calls = [];
+  const io = replayStub(calls, (a) => (a.range === R1 ? { exit: 0, status: 'skipped', reason: 'no-files: every changed file is an excluded path' } : { exit: 0, status: 'ok' }));
+  assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', dir, '--prompt-version', 'v2'], io), 0);
+  assert.deepEqual(calls.map((c) => [c.range, c.set, c.arm?.armId]), [[R1, 'dev', 'v2-grok-4.7-high-cursor'], [R2, 'holdout', 'v2-grok-4.7-high-cursor']]);
+  const summary = JSON.parse(io.out.at(-1));
+  assert.deepEqual([summary.rounds.total, summary.rounds.ok, summary.rounds.skipped], [2, 1, 1]);
+  const stopped = [];
+  const stop = replayStub(stopped, () => ({ exit: 2, status: 'frozen', reason: 'the v2 engine prompt changed since the freeze' }));
+  assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', dir, '--prompt-version', 'v2'], stop), 2);
+  assert.equal(stopped.length, 1);
+});
+
+const armRows = (over = [{}, {}]) => over.map((o, i) => ({ reviewer: 'engine', promptVersion: i === 0 ? 'v1' : 'v2', armId: i === 0 ? 'a-v1' : 'a-v2', promptSha256: i === 0 ? 'E1' : 'E2', ...o }));
+
+test('L4 score gives one card per arm, each judged by the freeze of its own prompt version, and writes the grouped card with --out (breaks if two arms are refused as mixed versions, share one freeze, or the card is not grouped)', async () => {
+  const dir = scoreDir(armRows());
+  const io = quiet();
+  const out = path.join(tmp(), 'card.json');
+  assert.equal(await main(['score', '--dir', dir, '--out', out], { ...io, cfg: freezeCfg }), 0);
+  const card = JSON.parse(io.out.join('\n'));
+  assert.deepEqual(card.arms, ['a-v1', 'a-v2']);
+  assert.deepEqual([card.perArm['a-v1'].excludedRuns, card.perArm['a-v2'].excludedRuns], [0, 0]);
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')).arms, ['a-v1', 'a-v2']);
+  const stale = scoreDir(armRows([{}, { promptSha256: 'E1' }]));
+  const io2 = quiet();
+  assert.equal(await main(['score', '--dir', stale], { ...io2, cfg: freezeCfg }), 0);
+  const c2 = JSON.parse(io2.out.join('\n'));
+  assert.deepEqual([c2.perArm['a-v1'].excludedRuns, c2.perArm['a-v2'].excludedRuns], [0, 1], 'the v2 arm is stale against its own freeze');
+});
+
+test('L5 report prints one section per arm, each with its own recall line (breaks if the report reads one card only)', async () => {
+  const dir = scoreDir(armRows());
+  const io = quiet();
+  assert.equal(await main(['report', '--dir', dir], { ...io, cfg: freezeCfg }), 0);
+  const text = io.out.join('\n');
+  assert.match(text, /## Arm a-v1/);
+  assert.match(text, /## Arm a-v2/);
+  assert.equal(text.match(/Strict Major recall/g).length, 2);
+});
+
+test('L6 the holdout spend keeps two arms of one prompt version apart, one line each with its arm id (breaks if the newest-row key or the line key has no arm id)', async () => {
+  const dir = scoreDir(armRows([{ promptVersion: 'v2', armId: 'x1', promptSha256: 'E2', pr: 5 }, { promptVersion: 'v2', armId: 'x2', promptSha256: 'E2', pr: 5 }]));
+  const ledger = path.join(tmp(), 'h.jsonl');
+  assert.equal(await main(['score', '--dir', dir, '--holdout-spend'], { ...quiet(), cfg: freezeCfg, spendLedger: ledger }), 0);
+  const lines = readFileSync(ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(lines.map((l) => [l.armId, l.holdoutRuns]).sort(), [['x1', 1], ['x2', 1]]);
+});
+
+test('L7 freeze --engine --prompt-version records the contextVersion in the entry (none while no CONTEXT_VERSION exists) (breaks if the entry has no contextVersion)', async () => {
+  const file = path.join(tmp(), 'config.json');
+  writeFileSync(file, '{}');
+  const root = fileURLToPath(new URL('../../..', import.meta.url));
+  assert.equal(await main(['freeze', '--engine', '--prompt-version', 'v2', '--config', file, '--root', root], quiet()), 0);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).engineFreezes.v2.contextVersion, 'none');
+});
+
+// ---------- re-p4-harness: the critic's items 2 to 4 (reserve range, skipped rows in score, one arm id one arm) ----------
+const RES = `${'1'.repeat(40)}..${'2'.repeat(40)}`;
+const OPEN = `${'3'.repeat(40)}..${'4'.repeat(40)}`;
+const reserveFixture = () => goldDir([goldRow(1, { target: { range: RES }, split: 'reserve' }), goldRow(2, { target: { range: RES }, source: 'B', suite: 'capability', split: 'holdout', provenance: { ...B_PROV } }), goldRow(3, { target: { range: OPEN } })]);
+
+test('L8 replay --gold-ranges and replay --range refuse a range that a reserve row also names (breaks if a range shared by a reserve row and a holdout row is replayed, so the reserve tree is reviewed)', async () => {
+  const dir = reserveFixture();
+  const calls = [];
+  assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', dir, '--prompt-version', 'v2'], replayStub(calls)), 0);
+  assert.deepEqual(calls.map((c) => c.range), [OPEN]);
+  calls.length = 0;
+  assert.equal(await main(['replay', '--range', RES, '--gold-dir', dir, '--prompt-version', 'v2'], replayStub(calls)), 2);
+  assert.equal(calls.length, 0);
+  assert.equal(await main(['replay', '--range', OPEN, '--gold-dir', dir, '--prompt-version', 'v2'], replayStub(calls)), 0);
+  assert.equal(calls.length, 1);
+});
+
+test('L9 score leaves skipped rows out of the card and reports their count (breaks if a no-files skip is scored as a failed run of its arm)', async () => {
+  const dir = scoreDir(armRows([{}, { status: 'skipped', reasonCode: 'no-files' }]));
+  const io = quiet();
+  const out = path.join(tmp(), 'card.json');
+  assert.equal(await main(['score', '--dir', dir, '--out', out], { ...io, cfg: freezeCfg }), 0);
+  const card = JSON.parse(readFileSync(out, 'utf8'));
+  assert.deepEqual(card.arms, ['a-v1']);
+  assert.equal(card.skippedRuns, 1);
+});
+
+test('L10 score refuses one arm id on two prompt versions with exit 2 (breaks if two prompts are pooled into one arm and one freeze is dropped)', async () => {
+  const dir = scoreDir(armRows([{ armId: 'same' }, { armId: 'same' }]));
+  const io = quiet();
+  assert.equal(await main(['score', '--dir', dir], { ...io, cfg: freezeCfg }), 2);
+  assert.match(io.out.join('\n'), /same/);
+});
+
+test('L11 replay --range and --gold-ranges exit 2 on a --gold-dir that does not exist, so a typo cannot hide a reserve range (breaks if a missing folder reads as a gold set with no reserve row)', async () => {
+  const calls = [];
+  const missing = path.join(tmp(), 'no-such-gold');
+  assert.equal(await main(['replay', '--range', RES, '--gold-dir', missing, '--prompt-version', 'v2'], replayStub(calls)), 2);
+  assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', missing, '--prompt-version', 'v2'], replayStub(calls)), 2);
+  assert.equal(calls.length, 0);
+});
