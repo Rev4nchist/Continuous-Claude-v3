@@ -37,6 +37,7 @@ import { extractIntent } from './shared/intent-extractor.js';
 import { createLogger } from './shared/logger.js';
 import { sanitizeMemoryContent, wrapMemoryContext } from './shared/memory-sanitize.js';
 import { readBus, type BusEntry } from './shared/context-bus.js';
+import { getBusId } from './shared/session-bus-id.js';
 import { appendIntelBus, type IntelBusEvent } from './shared/intel-bus.js';
 import { isEngineHost } from './shared/engine-host.js';
 import {
@@ -299,7 +300,7 @@ function writeFireLog(entry: LogEntry): void {
 // ---------------------------------------------------------------------------
 
 /** Injected bus reader (WS-2 Phase B.3a). Default reads the real bus. */
-export type ReadBusFn = () => BusEntry;
+export type ReadBusFn = (busId?: string) => BusEntry;
 
 /** Injected telemetry sink (WS-2 Phase B.3a). Default appends to intel-bus. */
 export type TelemetryFn = (event: IntelBusEvent) => void;
@@ -318,7 +319,7 @@ export type TelemetryFn = (event: IntelBusEvent) => void;
 export function handleAgentTask(
   input: TaskHookInput,
   recall: RecallFn = defaultRecall,
-  readBusFn: ReadBusFn = () => readBus(),
+  readBusFn: ReadBusFn = (busId) => readBus(busId),
   telemetry: TelemetryFn = appendIntelBus,
 ): HookOutput | null {
   const decision = shouldSkip(input);
@@ -341,7 +342,7 @@ export function handleAgentTask(
   // belt-and-suspenders so a thrown reader can NEVER break recall.
   let bus: BusEntry;
   try {
-    bus = readBusFn();
+    bus = readBusFn(getBusId({ sessionId: input.session_id }));
   } catch (e: any) {
     log.debug('bus read threw (fail-open, no bias)', { error: e?.message });
     bus = emptyBusFallback();

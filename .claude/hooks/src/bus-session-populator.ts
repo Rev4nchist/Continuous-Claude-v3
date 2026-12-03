@@ -30,6 +30,7 @@
 
 import { readFileSync } from 'fs';
 import { mutateBus, bumpTurn, setIntent } from './shared/context-bus.js';
+import { getBusId } from './shared/session-bus-id.js';
 import { sanitizeMemoryContent } from './shared/memory-sanitize.js';
 import { isEngineHost } from './shared/engine-host.js';
 
@@ -91,7 +92,7 @@ export async function runBusSessionPopulator(raw: string): Promise<object> {
     // Single mutation: bump the turn counter, then set the intent. mutateBus is
     // fail-open and honors CCV3_BUS_OFF + the 200ms lock cap (Phase B.0), so a
     // disabled or contended bus simply no-ops without throwing.
-    mutateBus(undefined, (b) => {
+    mutateBus(getBusId({ sessionId: input.session_id }), (b) => {
       bumpTurn(b);
       setIntent(b, intent);
     });

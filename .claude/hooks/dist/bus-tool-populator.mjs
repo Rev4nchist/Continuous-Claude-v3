@@ -433,7 +433,8 @@ function sanitizeBusPart(part) {
 }
 function getBusId(opts = {}) {
   try {
-    const sessionId = sanitizeBusPart(getSessionId());
+    const payloadId = typeof opts.sessionId === "string" ? opts.sessionId.trim() : "";
+    const sessionId = sanitizeBusPart(payloadId || getSessionId());
     const projectHash = hashProjectPath(opts.cwd ?? defaultCwd(), opts.realpath);
     return `${sessionId}-${projectHash}`;
   } catch {
@@ -1199,12 +1200,12 @@ function extractGrepHits(toolResponse, projectDir) {
   }
   return out;
 }
-function recordRead(filePath, projectDir) {
+function recordRead(filePath, projectDir, sessionId) {
   const rel = extractReadFile(filePath, projectDir);
   if (!rel) return;
   try {
     mutateBus(
-      void 0,
+      getBusId({ sessionId }),
       (b) => {
         addFileInPlay(b, { path: rel, role: "read_for_context", turn_added: b.current_turn ?? 0 });
       },
@@ -1213,12 +1214,12 @@ function recordRead(filePath, projectDir) {
   } catch {
   }
 }
-function recordGrep(toolResponse, projectDir) {
+function recordGrep(toolResponse, projectDir, sessionId) {
   const hits = extractGrepHits(toolResponse, projectDir);
   if (hits.length === 0) return;
   try {
     mutateBus(
-      void 0,
+      getBusId({ sessionId }),
       (b) => {
         for (const h of hits) {
           addFileInPlay(b, { path: h, role: "grep_hit", turn_added: b.current_turn ?? 0 });
@@ -1245,8 +1246,8 @@ function main() {
   try {
     const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
     const tool = input.tool_name || input.tool;
-    if (tool === "Read") recordRead(input.tool_input?.file_path, projectDir);
-    else if (tool === "Grep") recordGrep(input.tool_response, projectDir);
+    if (tool === "Read") recordRead(input.tool_input?.file_path, projectDir, input.session_id);
+    else if (tool === "Grep") recordGrep(input.tool_response, projectDir, input.session_id);
   } catch {
   }
   console.log("{}");

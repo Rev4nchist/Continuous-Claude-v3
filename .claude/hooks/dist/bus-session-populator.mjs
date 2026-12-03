@@ -431,7 +431,8 @@ function sanitizeBusPart(part) {
 }
 function getBusId(opts = {}) {
   try {
-    const sessionId = sanitizeBusPart(getSessionId());
+    const payloadId = typeof opts.sessionId === "string" ? opts.sessionId.trim() : "";
+    const sessionId = sanitizeBusPart(payloadId || getSessionId());
     const projectHash = hashProjectPath(opts.cwd ?? defaultCwd(), opts.realpath);
     return `${sessionId}-${projectHash}`;
   } catch {
@@ -1146,7 +1147,7 @@ async function runBusSessionPopulator(raw) {
       return { result: "continue" };
     }
     const intent = sanitizeMemoryContent(input.prompt, INTENT_CAP);
-    mutateBus(void 0, (b) => {
+    mutateBus(getBusId({ sessionId: input.session_id }), (b) => {
       bumpTurn(b);
       setIntent(b, intent);
     });

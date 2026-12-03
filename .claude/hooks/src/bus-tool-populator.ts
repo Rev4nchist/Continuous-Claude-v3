@@ -21,9 +21,11 @@
 import { readFileSync, statSync, realpathSync } from 'fs';
 import { resolve, relative, isAbsolute } from 'path';
 import { mutateBus, addFileInPlay } from './shared/context-bus.js';
+import { getBusId } from './shared/session-bus-id.js';
 import { isEngineHost } from './shared/engine-host.js';
 
 interface HookInput {
+  session_id?: string;
   tool_name?: string;
   tool?: string;
   tool_input?: { file_path?: string; [k: string]: unknown };
@@ -120,12 +122,12 @@ export function extractGrepHits(toolResponse: unknown, projectDir: string): stri
 // browse-heavy turn can evict OLD load_bearing entries via the 50-slot turn-order cap -- bounded
 // and acceptable: same-turn edits survive the tie-break, and prior-turn focus is already
 // staleness-suppressed (~3 turns) by the readers before it would matter.
-export function recordRead(filePath: string | undefined, projectDir: string): void {
+export function recordRead(filePath: string | undefined, projectDir: string, sessionId?: string): void {
   const rel = extractReadFile(filePath, projectDir);
   if (!rel) return;
   try {
     mutateBus(
-      undefined,
+      getBusId({ sessionId }),
       (b) => {
         addFileInPlay(b, { path: rel, role: 'read_for_context', turn_added: b.current_turn ?? 0 });
       },
@@ -136,12 +138,12 @@ export function recordRead(filePath: string | undefined, projectDir: string): vo
   }
 }
 
-export function recordGrep(toolResponse: unknown, projectDir: string): void {
+export function recordGrep(toolResponse: unknown, projectDir: string, sessionId?: string): void {
   const hits = extractGrepHits(toolResponse, projectDir);
   if (hits.length === 0) return;
   try {
     mutateBus(
-      undefined,
+      getBusId({ sessionId }),
       (b) => {
         for (const h of hits) {
           addFileInPlay(b, { path: h, role: 'grep_hit', turn_added: b.current_turn ?? 0 });
@@ -171,8 +173,8 @@ function main(): void {
   try {
     const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
     const tool = input.tool_name || input.tool;
-    if (tool === 'Read') recordRead(input.tool_input?.file_path, projectDir);
-    else if (tool === 'Grep') recordGrep(input.tool_response, projectDir);
+    if (tool === 'Read') recordRead(input.tool_input?.file_path, projectDir, input.session_id);
+    else if (tool === 'Grep') recordGrep(input.tool_response, projectDir, input.session_id);
   } catch {
     /* fail-open */
   }

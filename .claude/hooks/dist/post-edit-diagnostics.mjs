@@ -761,7 +761,8 @@ function sanitizeBusPart(part) {
 }
 function getBusId(opts = {}) {
   try {
-    const sessionId = sanitizeBusPart(getSessionId());
+    const payloadId = typeof opts.sessionId === "string" ? opts.sessionId.trim() : "";
+    const sessionId = sanitizeBusPart(payloadId || getSessionId());
     const projectHash = hashProjectPath(opts.cwd ?? defaultCwd(), opts.realpath);
     return `${sessionId}-${projectHash}`;
   } catch {
@@ -1561,9 +1562,9 @@ function formatTsDiagnostics(diags, editedFile, cwd, tsconfigLabel) {
 // src/post-edit-diagnostics.ts
 var TSC_TIMEOUT_MS = 45e3;
 var TSC_MAX_BUFFER = 64 * 1024 * 1024;
-function recordBusFilesInPlay(filePath) {
+function recordBusFilesInPlay(filePath, sessionId) {
   try {
-    mutateBus(void 0, (b) => {
+    mutateBus(getBusId({ sessionId }), (b) => {
       addFileInPlay(b, { path: filePath, role: "edited", turn_added: b.current_turn ?? 0 });
     });
   } catch {
@@ -1615,15 +1616,15 @@ async function main() {
   const kind = classifyExtension(filePath);
   const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
   if (kind === "python") {
-    runPythonDiagnostics(filePath, projectDir);
+    runPythonDiagnostics(filePath, projectDir, input.session_id);
   } else if (kind === "ts" || kind === "js") {
-    runTscDiagnostics(filePath, projectDir, kind);
+    runTscDiagnostics(filePath, projectDir, kind, input.session_id);
   } else {
     console.log("{}");
   }
 }
-function runPythonDiagnostics(filePath, projectDir) {
-  recordBusFilesInPlay(filePath);
+function runPythonDiagnostics(filePath, projectDir, sessionId) {
+  recordBusFilesInPlay(filePath, sessionId);
   try {
     const response = queryDaemonSync(
       { cmd: "diagnostics", file: filePath },
@@ -1683,8 +1684,8 @@ function trackTs(projectDir, ok, metrics) {
   process.env.CCV3_DAEMON_NO_AUTOSTART = "1";
   trackHookActivitySync("post-edit-diagnostics", projectDir, ok, { edits_analyzed: 1, ...metrics });
 }
-function runTscDiagnostics(filePath, projectDir, kind) {
-  recordBusFilesInPlay(filePath);
+function runTscDiagnostics(filePath, projectDir, kind, sessionId) {
+  recordBusFilesInPlay(filePath, sessionId);
   const started = Date.now();
   const ms = () => Date.now() - started;
   try {

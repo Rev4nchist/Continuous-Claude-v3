@@ -1270,7 +1270,8 @@ function sanitizeBusPart(part) {
 }
 function getBusId(opts = {}) {
   try {
-    const sessionId = sanitizeBusPart(getSessionId());
+    const payloadId = typeof opts.sessionId === "string" ? opts.sessionId.trim() : "";
+    const sessionId = sanitizeBusPart(payloadId || getSessionId());
     const projectHash = hashProjectPath(opts.cwd ?? defaultCwd(), opts.realpath);
     return `${sessionId}-${projectHash}`;
   } catch {
@@ -1919,7 +1920,7 @@ async function memoryAwarenessJob(raw) {
   let busId = "unknown";
   let busTurn = 0;
   try {
-    const bus = readBus();
+    const bus = readBus(getBusId({ sessionId: input.session_id }));
     busId = typeof bus.bus_id === "string" ? bus.bus_id : "unknown";
     busTurn = typeof bus.current_turn === "number" ? bus.current_turn : 0;
     busFocus = extractBusFocus(bus);
