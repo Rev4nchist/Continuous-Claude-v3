@@ -423,11 +423,17 @@ test("r: a poll with a failed start-time read writes no end row and no second st
   const dir = tmp('r2');
   lock(dir, { pid: 9801, pidStart: T0, startedAt: T0 });
   let start = T0;
-  const { d, rows, clock } = deps(dir, { pidStart: () => start });
+  let lookups = 0;
+  const { d, rows, clock } = deps(dir, { pidStart: () => { lookups++; return start; } });
   const st = S.createState();
-  S.poll(st, d); // one start row
-  start = 'unknown'; clock.now = T0 + 5_000; S.poll(st, d);
-  start = T0; clock.now = T0 + 10_000; S.poll(st, d);
+  S.poll(st, d); // one start row; the verified (pid, pidStart) pair is cached for START_RECHECK_MS
+  assert.equal(lookups, 1, 'the first poll reads the start time');
+  // A poll inside the cache window never reads again, so a failed read could not show there: poll at the recheck time (card coord-seat-tools-followups, CLI run 2 minor of PR 913).
+  start = 'unknown'; clock.now = T0 + S.START_RECHECK_MS; S.poll(st, d);
+  assert.equal(lookups, 2, "the failed ('unknown') read reaches pidStart");
+  assert.equal(rows.filter((r) => r.event === 'end').length, 0, 'no false end row after the failed read');
+  start = T0; clock.now = T0 + S.START_RECHECK_MS + 5_000; S.poll(st, d);
+  assert.equal(lookups, 3, "an 'unknown' answer is not remembered: the next poll reads the start time again");
   assert.equal(rows.filter((r) => r.event === 'start').length, 1, 'no second start row');
   assert.equal(rows.filter((r) => r.event === 'end').length, 0, 'no false end row');
   rmSync(dir, { recursive: true, force: true });

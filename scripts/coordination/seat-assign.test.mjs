@@ -2,7 +2,7 @@
 // ~/.claude is read or written. Run: node --test scripts/coordination/seat-assign.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as A from './seat-assign.mjs';
@@ -274,4 +274,60 @@ test('A20 view prints N of N: every holder session on the board shows with its l
     assert.match(lines.join('\n'), /2 of 2 holders shown/);
     assert.match(lines.join('\n'), /quiet means no activity in 5 minutes/, 'the view text names the 5-minute rule');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- card coord-seat-tools-followups: four follow-ups from PR 917 (each row failed first) ----
+test('A27 pick survives a failed memory read: the picks print and the memory line says not checked', async () => {
+  const lines = [];
+  const code = await A.pickCmd({ name: null }, { board: { lanes: [lane({ id: 'c1', scope: 'OWNS: `a/b.mjs`' })] }, memoryRead: async () => { throw new Error('import failed'); }, out: (l) => lines.push(l) });
+  assert.equal(code, 0);
+  assert.match(lines.join('\n'), /PICK c1 /);
+  assert.match(lines.join('\n'), /free not checked GB, heavy runs not checked/);
+});
+
+test('A28 boardArgs adds --project only when a board key is given', () => {
+  assert.deepEqual(A.boardArgs('other-board'), ['board', '--json', '--project', 'other-board']);
+  assert.deepEqual(A.boardArgs(null), ['board', '--json']);
+});
+
+test('A29 view takes the board key from the board JSON, not from the continuous-claude default', async () => {
+  const dir = tmp();
+  try {
+    await A.viewCmd({ json: false }, { board: { ...board(), board: 'other-board' }, snapshot, dir, now: () => NOW, scan: () => ({ code: 0 }), out: () => {} });
+    const j = JSON.parse(readFileSync(path.join(dir, 'builders.json'), 'utf8'));
+    for (const b of j.builders) assert.equal(b.board, 'other-board');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('A30 the holders count comes from its own pass: a holder the rows dropped shows as 2 of 3', async () => {
+  const dir = tmp(); const lines = [];
+  try {
+    await A.viewCmd({ json: false }, { board: board(), snapshot, dir, now: () => NOW, scan: () => ({ code: 0 }), holders: () => 3, out: (l) => lines.push(l) });
+    assert.match(lines.join('\n'), /2 of 3 holders shown/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('A31 a rename that fails twice with EPERM is tried again, and builders.json is written', async () => {
+  const dir = tmp(); let calls = 0; const sleeps = [];
+  try {
+    const renameFn = (a, b) => { calls++; if (calls < 3) { const e = new Error('locked'); e.code = 'EPERM'; throw e; } renameSync(a, b); };
+    const code = await A.viewCmd({ json: false }, { board: board(), snapshot, dir, now: () => NOW, scan: () => ({ code: 0 }), renameFn, sleep: async (ms) => { sleeps.push(ms); }, out: () => {} });
+    assert.equal(code, 0);
+    assert.equal(calls, 3);
+    assert.equal(sleeps.length, 2);
+    assert.deepEqual(readdirSync(dir), ['builders.json']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('A32 a rename that always fails gives up after 5 tries with exit 1 and no temp file; ENOENT is not retried', async () => {
+  for (const [code, tries] of [['EPERM', 5], ['ENOENT', 1]]) {
+    const dir = tmp(); let calls = 0;
+    try {
+      const renameFn = () => { calls++; const e = new Error('x'); e.code = code; throw e; };
+      const exit = await A.viewCmd({ json: false }, { board: board(), snapshot, dir, now: () => NOW, scan: () => ({ code: 0 }), renameFn, sleep: async () => {}, out: () => {} });
+      assert.equal(exit, 1);
+      assert.equal(calls, tries);
+      assert.equal(readdirSync(dir).length, 0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
 });
