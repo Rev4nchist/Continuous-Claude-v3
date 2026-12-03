@@ -599,3 +599,28 @@ test('R16 the run count reads only shadow rows that made a run, and a row with a
   assert.equal((await retroOnce(t, { engine })).code, 0);
   assert.equal(calls.length, 1, '4 real runs and 1 bad-ts run today leave 1 of 6');
 });
+
+// Item 1 of re-shadow-retro-followups (CodeRabbit CLI run 1, shadow.mjs:295). The arm is a flag run: local-review liveClash refuses it on the
+// live cursor ledger. So the shadow engine hands replayRun its own ledger under the shadow root, and reads the live ledger itself for the headroom.
+test('R17 the default shadow engine gives replayRun a ledger under the shadow root, never the live ledger (breaks if the arm run is left on the live cursor ledger, which liveClash refuses)', async () => {
+  const shadow = await import('./shadow.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r17-'));
+  const live = path.join(dir, 'live', 'cursor-review-ledger.jsonl');
+  const seen = [];
+  const engine = shadow.defaultShadowEngine({ cfg: {}, gh: null, root: path.join(dir, 'shadow'), repoRoot: dir, liveLedgerPath: live, replayRun: async (args, deps) => { seen.push(deps); return { exit: 3, status: 'cap' }; } });
+  await engine({ pr: 1, rank: 1, sha40: sha('a') });
+  assert.equal(seen.length, 1, 'an empty live ledger leaves headroom, so the run goes on');
+  assert.equal(seen[0].ledgerPath, path.join(dir, 'shadow', 'ledger.jsonl'));
+  assert.notEqual(seen[0].ledgerPath, live);
+});
+
+test('R18 the shadow engine reads the live ledger for the weekly headroom and makes no replay when the live week is full (breaks if the scratch ledger hides the live runs, so a retro could eat the live review capacity)', async () => {
+  const shadow = await import('./shadow.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r18-'));
+  const live = path.join(dir, 'cursor-review-ledger.jsonl');
+  writeFileSync(live, `${JSON.stringify({ phase: 'start', id: 'live-1', sessionId: 'live-review', ts: new Date(NOW).toISOString() })}\n`);
+  const calls = [];
+  const engine = shadow.defaultShadowEngine({ cfg: { cursorHeadroom: 299 }, gh: null, root: path.join(dir, 'shadow'), repoRoot: dir, liveLedgerPath: live, now: () => NOW, replayRun: async () => { calls.push(1); return { exit: 0, status: 'ok' }; } });
+  assert.equal(await engine({ pr: 1, rank: 1, sha40: sha('a') }), null, 'no engine record: the round stays pending');
+  assert.equal(calls.length, 0, 'a full live week stops the replay before any run');
+});
