@@ -164,7 +164,7 @@ test('A15 view: heartbeat is live for a listed peer and dead for a holder that i
   const j = A.buildersOf({ board: board(), snapshot, nowMs: NOW, boardKey: 'continuous-claude' });
   const [a, b] = j.builders;
   assert.equal(a.heartbeat, 'live');
-  assert.equal(b.heartbeat, 'dead');
+  assert.equal(b.heartbeat, 'quiet');
   assert.equal(a.otherLanes, 1);
   assert.equal(a.step, 'run');
   assert.equal(a.wait, 12);
@@ -214,5 +214,6 @@ test('A20 view prints N of N: every holder session on the board shows with its l
   try {
     await A.viewCmd({ json: false }, { board: board(), snapshot, dir, now: () => NOW, boardKey: 'continuous-claude', scan: () => ({ code: 0 }), out: (l) => lines.push(l) });
     assert.match(lines.join('\n'), /2 of 2 holders shown/);
+    assert.match(lines.join('\n'), /quiet means no activity in 5 minutes/, 'the view text names the 5-minute rule');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
