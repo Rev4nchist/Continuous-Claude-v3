@@ -24,7 +24,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterBuild, buildKeepingOld, openServerLog, planStart } from './lib/desktop-start-plan.mjs';
+import { afterBuild, backupPath, buildKeepingOld, openServerLog, planStart } from './lib/desktop-start-plan.mjs';
 
 const HOST = '127.0.0.1';
 const PORT = 3010;
@@ -105,8 +105,8 @@ if (plan.action === 'build-then-start') {
     },
   });
   if (result.restoreError) {
-    log(`build folder step failed: ${result.restoreError}. The old build may be in ${join(APP, '.next-prev')}.`);
-    console.error(`The build folder could not be moved or restored: ${result.restoreError}. The old build may be in ${join(APP, '.next-prev')}. See ${LOG}`);
+    log(`build folder step failed: ${result.restoreError}. The old build may be in ${backupPath(APP)}.`);
+    console.error(`The build folder could not be moved or restored: ${result.restoreError}. The old build may be in ${backupPath(APP)}. See ${LOG}`);
     process.exit(4);
   }
   if (result.restored) log('build failed: the old build is back in .next');
