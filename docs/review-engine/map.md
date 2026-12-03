@@ -110,6 +110,7 @@ Only a lane-id token ends by script. Every other token ends when the seat delete
 | 3 | `re-gate-shadow-run` | GATE | re-prepr-cli-consumer, re-engine-cli-schema, re-live-accrual | yes | changed | DP2.5 |
 | 3 | `re-gate-summary-sample` | GATE | re-cr-rule2, re-live-advisory | yes | changed |  |
 | 3 | `re-scores-ledger` | P6 | re-rubric-runners |  | deferred | first-flip |
+| 3 | `re-shadow-retro-followups` | P3 | re-shadow-retro |  | new |  |
 | 4 | `re-retire-prepr-cli` | DEMOTE | re-live-accrual, re-land-ledger, re-dispositions, re-test-escapes, re-cr-keys, re-prepr-cli-consumer, re-label-two-family, re-judge-calibrate | yes | new | re-cr-trustlist; seat-hold |
 | 4 | `re-p4-harness` | P4 | re-p4-wire, re-eval-contract, re-score-paired, re-gold-assemble, re-answer-key-audit |  | new |  |
 | 4 | `re-demote-mechanism` | DEMOTE | re-gate-ready-a, re-gate-ready-b, re-gate-summary-sample, re-shadow-retro, re-cr-trustlist, re-score-paired, re-live-advisory |  | changed |  |
@@ -117,7 +118,8 @@ Only a lane-id token ends by script. Every other token ends when the seat delete
 | 4 | `re-delta-wire` | GATE | re-gate-shadow-run, re-engine-cli-schema | yes | changed | DP2.5 |
 | 4 | `re-ready-enforce-flip` | GATE | re-gate-ready-a, re-gate-ready-b | yes | new | seat-hold |
 | 4 | `re-aggregate` | P6 | re-rubrics, re-scores-ledger, re-dispositions, re-gold-assemble, re-judge-calibrate, re-rubric-runners |  | deferred | first-flip |
-| 5 | `re-p4-ab` | P4 | re-p4-harness, re-gold-assemble | yes | changed |  |
+| 5 | `re-p4-harness-followups` | P4 | re-p4-harness |  | new |  |
+| 5 | `re-p4-ab` | P4 | re-p4-harness, re-gold-assemble | yes | changed | re-p4-harness-followups |
 | 5 | `re-repromote-auto` | DEMOTE | re-demote-mechanism, re-gate-summary-sample, re-prepr-cli-consumer, re-l1-schedule |  | changed |  |
 | 5 | `re-scoreboard` | program | re-score-paired, re-eval-contract, re-gold-assemble, re-land-ledger, re-l1-schedule |  | changed |  |
 | 5 | `re-review-doctor` | P6 | re-aggregate, re-judge-calibrate, re-l1-schedule | yes | deferred | first-flip |
@@ -785,6 +787,7 @@ Why: Finding 17: a demoted CLI band had no automatic way back.
 - Owns: `scripts/eval/review-eval/shadow.mjs`, `scripts/eval/review-eval/shadow.test.mjs`
 - Do not touch: `scripts/eval/review-eval/config.json`, `scripts/github/local-review.mjs`
 - Cost: 10 Cursor runs (shadow scope, 6 a day); holds the Cursor eval slot and a Grok slot while it runs
+- SEAT HOLD (2026-12-03): the code landed in PR 918 (dec0fe60), but no paid shadow retro run starts before `re-shadow-retro-followups` is done with proof.
 - Needs Dave: no. DP1.2 is decided (Dave, 2026-11-09): 10 runs now, 30 later on the frozen version.
 
 Scope:
@@ -798,6 +801,31 @@ Scope:
 Done when: A round whose runReview reason is `no-files` (exit 2) is a skip, not an engine failure. The 10 retro rows exist with engine records and traces. The shadow scorecard prints per-class recall and a non-null precision on them. Artifact: `.claude/cache/e2e/<date>-re-shadow-retro.txt`.
 
 Why: The retro rows are the only engine-versus-PR-bot pairs today (no paid PR row after 11-04). Rows on prompt v1 go stale when P4 flips the prompt.
+
+### re-shadow-retro-followups
+
+**P3a follow-ups: close the open review items of `re-shadow-retro`** (wave 3, phase P3, new)
+
+- Depends on: re-shadow-retro
+- Unblocks: none (it holds the paid shadow retro runs, see the SEAT HOLD)
+- Related: re-shadow-retro, re-p4-harness-followups
+- Owns: `scripts/eval/review-eval/shadow.mjs`, `scripts/eval/review-eval/shadow.test.mjs`, `docs/review-engine/map.md` (the two rows and two sections of this lane and of `re-p4-harness-followups`, and the hold lines, only), `.claudedocs/e2e-re-shadow-retro-followups/`
+- Do not touch: `scripts/eval/review-eval/config.json`, `scripts/github/local-review.mjs`. `replay.mjs` only for a ledger seam, with the seat's word.
+- Cost: 0 cursor (stubs). A paid run needs the seat.
+- Needs Dave: no. DECIDED (Dave, seat session, 2026-12-03 10:36 CST): "Add card, P2".
+
+SEAT HOLD (seat ruling 2026-12-03): no paid shadow retro run starts before this lane is done with proof. The 10 retro runs of `re-shadow-retro` are open until then. The caps stay 10 in all and 6 a Chicago day. Only the seat changes a cap.
+
+Scope (from the CodeRabbit CLI run 1 on `re-shadow-retro` head 97278c7b, read by the builder):
+- Item 1, first, real: `defaultShadowEngine` passes no `ledgerPath` (shadow.mjs:295). `replay.mjs:112` takes the live ledger, and `liveClash` (local-review.mjs:1134-1136) refuses an arm run on it. Give the shadow arm its own ledger. Same class as `re-p4-harness-followups` item 6.
+- Item 2: the run cap counts `runs.jsonl` rows (shadow.mjs:325-329), but one replay with `retry_max` 1 can start two engine runs. Count engine starts. Real for the hold until a trace shows one start per row.
+- Item 3: a skipped result is accepted before the sha40 check (shadow.mjs:84). Check the sha first.
+- Item 4: one `void_partial` row makes the sync gate unreachable without `--force` (shadow.mjs:366). Policy: ask the seat first.
+- Also: the run caps reset with a new `--root`; finished rounds run again after the head version changes; the R7 precedence test gaps.
+
+Done when: each item is fixed with a failing test first, or closed with a reason the seat accepts. Artifact: `.claudedocs/e2e-re-shadow-retro-followups/<date>-re-shadow-retro-followups.txt`.
+
+Why: PR 918 landed with these items on purpose. A push after pre-pr would have voided the stamp and spent CLI run 2.
 
 ### re-gate-ready-a
 
@@ -1079,6 +1107,26 @@ Done when: An offline replay with stub backends runs every cell chosen at DP1.6 
 
 Why: Split from `re-p4-wire` (finding 25). The eval files are not on the trust boundary list today.
 
+### re-p4-harness-followups
+
+**P4 follow-ups: close the open review items of `re-p4-harness`** (wave 5, phase P4, new)
+
+- Depends on: re-p4-harness
+- Unblocks: re-p4-ab (a hold, see the Waves table)
+- Related: re-p4-harness, re-p4-ab, re-shadow-retro-followups
+- Owns: `scripts/eval/review-eval/freeze.mjs`, `scripts/eval/review-eval/freeze.test.mjs`, `scripts/eval/review-eval/replay.mjs`, `scripts/eval/review-eval/replay.test.mjs`, `scripts/eval/review-eval/cli.mjs`, `scripts/eval/review-eval/cli.test.mjs`, `scripts/eval/review-eval/engine-run.mjs`, `scripts/eval/review-eval/engine-run.test.mjs`
+- Do not touch: `scripts/github/local-review.mjs`, `scripts/eval/review-eval/score.mjs`, `scripts/eval/review-eval/config.json`
+- Cost: 0 cursor (stubs)
+- Needs Dave: no. DECIDED (Dave, seat session, 2026-12-03): "Fix 1-4 on this card"; the rest of the critic items go to this P2 card.
+
+SEAT HOLD (seat ruling 2026-12-03): `re-p4-ab` is not claimed and spends no Cursor run before this lane is done with proof. The Held until cell of `re-p4-ab` holds this lane.
+
+Scope: (5) `recordEngineFreeze` keeps the contextVersion from v1, and a replay with no arm compares it (freeze.mjs:64). (6) A replay with an arm or range and no `--ledger` is refused by `liveClash`; `--ledger` scratch hides runs from the budget gate (replay.mjs:132): read `budget.mjs` first, then set a safe default with a test. (7) The reserve-range check compares range text: compare resolved shas. (8) Add a row that runs the real `prepareReview` on an empty tree (test H3b still stubs it). (9) The `newestPerArm` key in cli.mjs cannot tell two range targets apart when they share a head. (10) A trailing `--set` with no value makes a gold range run as holdout: refuse a flag with no value. Nits: a flag with a missing operand reads as absent; two tests assert that context.mjs has no CONTEXT_VERSION.
+
+Done when: each item is fixed with a failing test first, or closed with a reason the seat accepts. Artifact: `.claude/cache/e2e/<date>-re-p4-harness-followups.txt`, saved in `.claudedocs/e2e-re-p4-harness-followups/`.
+
+Why: PR 916 landed with one critic round fixed. The rest is latent while no live arm run exists.
+
 ### re-demote-mechanism
 
 **DEMOTE: CRITICAL demotion switch and shadow decide on the freeze-set version** (wave 4, phase DEMOTE, changed)
@@ -1107,6 +1155,7 @@ Why: Finding 6: the 11-05 freeze window could not hold, because each flip edited
 - Owns: `.claude/scripts/scheduled/scheduled-review-shadow.ps1` (new), `.claude/scripts/scheduled/scheduled-review-shadow.bat` (new), `scripts/eval/review-eval/escape-nightly.mjs` (new), `scripts/scheduled/tasks.json`, `package.json` (test:scripts line only)
 - Do not touch: `scripts/github/land-pr.ps1`, `scripts/eval/review-eval/escape-causes.mjs`
 - Cost: 0 cursor; shadow runs stay under the shadow scope
+- SEAT HOLD (2026-12-03): its caller starts no paid shadow run before `re-shadow-retro-followups` is done with proof.
 - Needs Dave: DP2.7 (task registration, confirm-first).
 
 Scope:
@@ -1148,6 +1197,7 @@ Why: READY in enforce mode (DP2.6) needs a record at the head after fixes.
 - Related: re-p4-winner-evidence, re-critical-model-check, re-retire-prepr-cli
 - Owns: `.claudedocs/review-engine-p4-results.md` (new), `scripts/github/local-review/prompt.mjs`
 - Do not touch: `scripts/github/local-review.mjs`, `scripts/eval/review-eval/score.mjs`
+- SEAT HOLD (2026-12-03): no claim and no Cursor run before `re-p4-harness-followups` is done with proof. The Held until cell of the Waves table holds that lane id.
 - Cost (T04): Cursor starts under the P4 scope = (controls + holdout PRs + dev PRs + gold targets) x arms x runs / 0.81. The floor for Grok-only is about 94 starts (see "Capacity plan"). The old figures, about 60 for the 2x2 and about 30 for Grok-only, are void. The design is cut so that the starts fit the free P4 scope (DP1.16). claude -p 10 a day only for the 2x2, which is not chosen
 - Needs Dave: the keep-or-kill is DP2.1. DP1.2, DP1.6 and DP1.16 are decided (Dave, 2026-11-09): the P4 scope stays 120, Grok-only first (2 arms), and the design is cut to fit 120 with interleaved arms. DP1.7 is not asked.
 - The cut (DP1.16). Dave decided the rule on 2026-11-09. DECIDED (Dave, 2026-11-10): the cut has 15 or more controls, and bar row 8 of `re-retire-critical` asks for that count. The lane runs the reduced design that `re-eval-contract` computes, and it computes the design again from the free P4 scope on the day it starts. Proposal, not decided: a stratified gold sample (strata by gold source and class; counts only, no PR ids). The lane lowers no bar row itself.
