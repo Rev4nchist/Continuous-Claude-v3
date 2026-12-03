@@ -1883,8 +1883,12 @@ const VALUE_GLOBAL = /^(?:-C|--git-dir|--work-tree|--namespace|--super-prefix|--
 /** A verb that is no plain word: it holds a $, backtick, bracket, %, quote, backslash or glob. */
 const ODD_VERB = /[$`{}()%"'\\*?[\]]/;
 const WORDS = /(?:"[^"]*"|'[^']*'|[^\s"'])+/g;
-/** A shell payload (sh -c, bash -lc, eval, cmd /c, pwsh -Command, Invoke-Expression) or a $( ) or backtick substitution that starts with git. */
-const PAYLOAD = /\b(?:(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*-\w*c\b|eval\b|cmd(?:\.exe)?\s+(?:\/\w+\s+)*\/[ck]\b|(?:pwsh|powershell)(?:\.exe)?\s.*?-c(?:ommand)?\b|Invoke-Expression\b|iex\b)|(?:\$\(|`)\s*(?:[^\s;&|()`'"]*[\\/])?git(?:\.exe)?\s/i;
+/**
+ * A shell payload (sh -c, bash -lc, eval, cmd /c, pwsh -Command, Invoke-Expression) or a $( ) or backtick substitution that starts with git.
+ * Card push-gate-eval-word: eval and iex count as command words only. A name part (factory-eval, a/eval, eval-gate, x.eval) is not one;
+ * --eval and -eval still match (the dash is not after a word character), so the fail-closed side keeps every option spelling.
+ */
+const PAYLOAD = /\b(?:(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*-\w*c\b|(?<!\w-|[./\\])eval(?![\w./\\-])|cmd(?:\.exe)?\s+(?:\/\w+\s+)*\/[ck]\b|(?:pwsh|powershell)(?:\.exe)?\s.*?-c(?:ommand)?\b|Invoke-Expression\b|(?<!\w-|[./\\])iex(?![\w./\\-]))|(?:\$\(|`)\s*(?:[^\s;&|()`'"]*[\\/])?git(?:\.exe)?\s/i;
 const holdsGitPush = (s: string): boolean => { const w = squashMarks(s).split(WORD_SPLIT); return w.some((x) => /(?:^|[\\/])git(?:\.exe)?$/i.test(x)) && w.some(isPushWord); };
 
 /** Seat ruling c (11-13): the value of an inline -c alias.<n>=<value> holds the word push (git push or !git push). */
