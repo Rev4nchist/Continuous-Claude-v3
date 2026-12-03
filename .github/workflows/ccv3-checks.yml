@@ -107,7 +107,7 @@ jobs:
         run: node --test scripts/github/config-stricter.test.mjs
       - name: cap override tests (the one-run CLI cap override and its tap)
         timeout-minutes: 5
-        run: node --test scripts/github/cap-override.test.mjs scripts/github/pre-pr-cli-run2.test.mjs
+        run: node --test scripts/github/cap-override.test.mjs scripts/github/pre-pr-cli-run2.test.mjs scripts/github/pre-pr-merge-base.test.mjs
       - name: hook payload gate tests (fixture planner, run, pre-pr surface rows)
         timeout-minutes: 5
         run: node --test scripts/github/hook-payload.test.mjs scripts/github/pre-pr-hook-payload.test.mjs
