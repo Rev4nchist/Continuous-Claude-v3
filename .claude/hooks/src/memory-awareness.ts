@@ -43,6 +43,7 @@ import { probeDaemon, recallViaDaemon, ensureDaemonRunning } from './shared/embe
 import { getFreeRamBytesNoSpawn, isHostMemoryPressured, getHostRamFloorBytes } from './shared/host-ram.js';
 import { sanitizeMemoryContent, wrapMemoryContext } from './shared/memory-sanitize.js';
 import { readBus } from './shared/context-bus.js';
+import { getBusId } from './shared/session-bus-id.js';
 import { appendIntelBus } from './shared/intel-bus.js';
 import { extractBusFocus, buildFocusBlock } from './shared/bus-focus.js';
 import { isEngineHost } from './shared/engine-host.js';
@@ -571,7 +572,7 @@ async function memoryAwarenessJob(raw: string): Promise<object> {
   let busId = 'unknown';
   let busTurn = 0;
   try {
-    const bus = readBus();
+    const bus = readBus(getBusId({ sessionId: input.session_id }));
     busId = typeof bus.bus_id === 'string' ? bus.bus_id : 'unknown';
     busTurn = typeof bus.current_turn === 'number' ? bus.current_turn : 0;
     busFocus = extractBusFocus(bus);

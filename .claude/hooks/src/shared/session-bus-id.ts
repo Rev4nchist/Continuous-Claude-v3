@@ -80,10 +80,17 @@ export function sanitizeBusPart(part: string): string {
  *
  * @param opts.cwd      Project root override (default: CLAUDE_PROJECT_DIR || cwd).
  * @param opts.realpath Symlink resolver override (default: fs.realpathSync) -- test seam.
+ * @param opts.sessionId The session_id from the hook payload. It wins over getSessionId(), the way
+ *   resolveSessionId() (session-id.ts:150) does. Without it every session that has no
+ *   COORDINATION_SESSION_ID env reads the one global file and writes the bus of the session that
+ *   registered last (card atomic-write-lock-timeout).
  */
-export function getBusId(opts: { cwd?: string; realpath?: (p: string) => string } = {}): string {
+export function getBusId(
+  opts: { cwd?: string; realpath?: (p: string) => string; sessionId?: string | null } = {},
+): string {
   try {
-    const sessionId = sanitizeBusPart(getSessionId());
+    const payloadId = typeof opts.sessionId === 'string' ? opts.sessionId.trim() : '';
+    const sessionId = sanitizeBusPart(payloadId || getSessionId());
     const projectHash = hashProjectPath(opts.cwd ?? defaultCwd(), opts.realpath);
     return `${sessionId}-${projectHash}`;
   } catch {

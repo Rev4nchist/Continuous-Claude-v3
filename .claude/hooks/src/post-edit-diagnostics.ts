@@ -12,6 +12,7 @@ import { spawnSync } from 'child_process';
 import { dirname, join, relative, resolve } from 'path';
 import { queryDaemonSync, trackHookActivitySync } from './lib/daemon-client.js';
 import { mutateBus, addFileInPlay } from './shared/context-bus.js';
+import { getBusId } from './shared/session-bus-id.js';
 import { isEngineHost } from './shared/engine-host.js';
 import {
   classifyExtension,
@@ -27,6 +28,7 @@ const TSC_TIMEOUT_MS = 45000;
 const TSC_MAX_BUFFER = 64 * 1024 * 1024;
 
 interface HookInput {
+  session_id?: string;
   tool_name: string;
   tool_input: {
     file_path?: string;
@@ -62,9 +64,9 @@ interface HookOutput {
  *
  * @param filePath The edited file (load-bearing).
  */
-export function recordBusFilesInPlay(filePath: string): void {
+export function recordBusFilesInPlay(filePath: string, sessionId?: string): void {
   try {
-    mutateBus(undefined, (b) => {
+    mutateBus(getBusId({ sessionId }), (b) => {
       addFileInPlay(b, { path: filePath, role: 'edited', turn_added: b.current_turn ?? 0 });
     });
   } catch {
@@ -159,22 +161,22 @@ async function main() {
 
   if (kind === 'python') {
     // Python path: query TLDR daemon for pyright + ruff diagnostics
-    runPythonDiagnostics(filePath, projectDir);
+    runPythonDiagnostics(filePath, projectDir, input.session_id);
   } else if (kind === 'ts' || kind === 'js') {
-    runTscDiagnostics(filePath, projectDir, kind);
+    runTscDiagnostics(filePath, projectDir, kind, input.session_id);
   } else {
     console.log('{}');
   }
 }
 
 /** Run Python diagnostics via TLDR daemon (pyright + ruff) */
-function runPythonDiagnostics(filePath: string, projectDir: string): void {
+function runPythonDiagnostics(filePath: string, projectDir: string, sessionId?: string): void {
   // WS-2 Phase B.4a (D2e-08): record the edited file on the bus with role
   // `edited` ONLY, BEFORE any early-return, so the `edited` role lands even when
   // the daemon is unavailable. (A type error is NOT a test failure -- `test_failed`
   // is reserved for a real test runner; session-2 review#6.) Fail-open; does not
   // affect the diagnostics output below.
-  recordBusFilesInPlay(filePath);
+  recordBusFilesInPlay(filePath, sessionId);
 
   try {
     const response = queryDaemonSync(
@@ -260,13 +262,13 @@ function trackTs(projectDir: string, ok: boolean, metrics: Record<string, number
 }
 
 /** Run TypeScript/JavaScript diagnostics via tsc -p <nearest tsconfig> --noEmit */
-function runTscDiagnostics(filePath: string, projectDir: string, kind: 'ts' | 'js'): void {
+function runTscDiagnostics(filePath: string, projectDir: string, kind: 'ts' | 'js', sessionId?: string): void {
   // WS-2 Phase B.4a (D2e-08): record the edited file on the bus with role
   // `edited` ONLY, BEFORE any early-return, so the `edited` role lands even when
   // tsc is unresolvable / fails to start. (A type error is NOT a test failure --
   // `test_failed` is reserved for a real test runner; session-2 review#6.)
   // Fail-open; does not affect the diagnostics output below.
-  recordBusFilesInPlay(filePath);
+  recordBusFilesInPlay(filePath, sessionId);
   const started = Date.now();
   const ms = () => Date.now() - started;
 

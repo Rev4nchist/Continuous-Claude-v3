@@ -712,7 +712,8 @@ function sanitizeBusPart(part) {
 }
 function getBusId(opts = {}) {
   try {
-    const sessionId = sanitizeBusPart(getSessionId2());
+    const payloadId = typeof opts.sessionId === "string" ? opts.sessionId.trim() : "";
+    const sessionId = sanitizeBusPart(payloadId || getSessionId2());
     const projectHash = hashProjectPath(opts.cwd ?? defaultCwd(), opts.realpath);
     return `${sessionId}-${projectHash}`;
   } catch {
@@ -1198,7 +1199,7 @@ function writeFireLog(entry) {
     log2.warn("failed to write agent-recall.jsonl", { error: e?.message });
   }
 }
-function handleAgentTask(input, recall = defaultRecall, readBusFn = () => readBus(), telemetry = appendIntelBus) {
+function handleAgentTask(input, recall = defaultRecall, readBusFn = (busId) => readBus(busId), telemetry = appendIntelBus) {
   const decision = shouldSkip(input);
   if (decision.skip) {
     log2.debug("skipping agent-recall", { reason: decision.reason });
@@ -1214,7 +1215,7 @@ function handleAgentTask(input, recall = defaultRecall, readBusFn = () => readBu
   }
   let bus;
   try {
-    bus = readBusFn();
+    bus = readBusFn(getBusId({ sessionId: input.session_id }));
   } catch (e) {
     log2.debug("bus read threw (fail-open, no bias)", { error: e?.message });
     bus = emptyBusFallback();
