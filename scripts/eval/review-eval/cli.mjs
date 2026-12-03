@@ -89,6 +89,7 @@ async function replayRangeCmd(argv, io, run, deps, common) {
   if (!isRangeText(range)) { io.stderr('replay: --range needs <base>..<head>'); return 2; }
   const dir = flagValue(argv, '--gold-dir');
   if (dir.error) { io.stderr(`replay: ${dir.error}`); return 2; }
+  if (dir.value !== undefined && !existsSync(dir.value)) { io.stderr(`replay: --gold-dir ${dir.value} does not exist`); return 2; }
   let rows;
   try { rows = loadGold(dir.value ?? GOLD_DIR).rows; } catch (e) { io.stderr(e instanceof GoldError ? `review-eval gold: ${e.message}` : 'gold failed (internal)'); return 1; }
   if (reserveRangesOf(rows).has(range)) { io.stderr('replay: this range is named by a reserve row of the gold set and is never replayed'); return 2; }
@@ -101,6 +102,7 @@ async function replayRangeCmd(argv, io, run, deps, common) {
 async function replayGoldRangesCmd(argv, io, run, deps, common) {
   const dir = flagValue(argv, '--gold-dir');
   if (dir.error) { io.stderr(`replay: ${dir.error}`); return 2; }
+  if (dir.value !== undefined && !existsSync(dir.value)) { io.stderr(`replay: --gold-dir ${dir.value} does not exist`); return 2; }
   let rows;
   try { rows = loadGold(dir.value ?? GOLD_DIR).rows; } catch (e) { io.stderr(e instanceof GoldError ? `review-eval gold: ${e.message}` : 'gold failed (internal)'); return 1; }
   const reserve = reserveRangesOf(rows);
