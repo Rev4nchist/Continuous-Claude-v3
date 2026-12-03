@@ -8,7 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codeRabbitOutsideFindings, codeRabbitSeverity, isCodeRabbitUser } from '../../github/review-status.mjs';
+import { defaultLedgerPath, readLedger } from '../../github/cursor-review.mjs';
+import { withLock } from '../../github/lib/file-lock.mjs';
 import { chicagoDay } from '../../lib/headless.mjs';
+import { SHADOW_SESSION, cursorBudget } from './budget.mjs';
 import { loadConfig, underLocalReview } from './config.mjs';
 import { computeVersions as realComputeVersions } from './engine-version.mjs';
 import { engineVersion, promptSha256 } from './freeze.mjs';
@@ -81,9 +84,10 @@ export function pairState({ round, engine, pr = {}, now, ttlMs }) {
     if (pr.drawnAt != null && now - pr.drawnAt > ttlMs) return { state: 'skipped', reason: 'ttl' };
     return { state: 'cr_pending', reason: null };
   }
-  if (engine?.skipped) return { state: 'skipped', reason: engine.reason ?? 'engine skipped the round' };
   if (!engine) return pr.shaGone ? { state: 'void_sha', reason: 'sha gone' } : { state: 'engine_pending', reason: 'no engine record' };
   if (engine.sha40 !== round.sha40) return pr.shaGone ? { state: 'void_sha', reason: 'engine head differs and the CR sha is gone' } : { state: 'engine_pending', reason: 'engine head differs' };
+  // A skip is final only for the sha of its own round: it comes after the sha check.
+  if (engine.skipped) return { state: 'skipped', reason: engine.reason ?? 'engine skipped the round' };
   const cov = engine.coverage ?? {};
   if (engine.timedOut || engine.failed) return { state: 'void_partial', reason: engine.timedOut ? 'timed out' : 'failed' };
   if (Number.isFinite(cov.selected) && Number.isFinite(cov.reviewed) && cov.reviewed < cov.selected) return { state: 'void_partial', reason: 'part coverage' };
@@ -289,10 +293,36 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  * ok -> { sha40, timedOut, failed: false, findings }; failed or tree_unbuildable -> { failed: true }; cap, frozen or refused -> null
  * (no engine record: the round stays engine_pending and a later sync retries it).
  */
-export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, replayRun = realReplayRun }) {
+/**
+ * Append-only mirror of the shadow ledger into the live ledger: each start or end line whose phase and id the live ledger lacks is appended, under the
+ * lock that reserveRun uses. Nothing is edited or deleted, and a line is never written twice. The live readers (reserveRun, the CLI cap, the sweep) then count
+ * the retro starts against the shared week. liveClash never reads ledger rows, so a mirrored row cannot refuse a live run. { ok, copied } | { ok: false, reason }.
+ */
+export function mirrorLedger(shadowLedger, liveLedger) {
+  const mine = readLedger(shadowLedger).entries.filter((e) => e.id && (e.phase === 'start' || e.phase === 'end'));
+  if (mine.length === 0) return { ok: true, copied: 0 };
+  mkdirSync(path.dirname(liveLedger), { recursive: true });
+  return withLock(liveLedger, {}, () => {
+    const have = new Set(readLedger(liveLedger).entries.map((e) => `${e.phase}:${e.id}`));
+    const add = mine.filter((e) => !have.has(`${e.phase}:${e.id}`));
+    if (add.length > 0) appendFileSync(liveLedger, add.map((e) => `${JSON.stringify(e)}
+`).join(''));
+    return { ok: true, copied: add.length };
+  });
+}
+
+export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, replayRun = realReplayRun, liveLedgerPath = defaultLedgerPath(), now = Date.now, mirror = mirrorLedger }) {
   return async ({ pr, rank, sha40 }) => {
+    // The arm is a flag run, and local-review liveClash refuses a flag run on the live cursor ledger: the replay gets its own ledger under the
+    // shadow root. The weekly headroom reads both ledgers (read only), so the retro runs count against the same shared week as the live runs.
+    const shadowLedger = path.join(root, 'ledger.jsonl');
+    // Catch-up first: a crash between an earlier replay and its mirror leaves a start the live week cannot see. A mirror that fails (the lock) stops the run.
+    if (mirror(shadowLedger, liveLedgerPath).ok !== true) return null;
+    const week = cursorBudget([...readLedger(liveLedgerPath).entries, ...readLedger(shadowLedger).entries], cfg, { now: now(), kind: 'shadow', need: 1 });
+    if (!week.ok) return null;
     // The retro runs the engine with the v1 Grok arm; replayRun judges it by the freeze of that prompt version.
-    const res = await replayRun({ pr, round: rank, set: 'shadow', kind: 'shadow', reviewer: 'engine', arm: SHADOW_ARM }, { root: repoRoot, cfg, gh, outRoot: path.join(root, 'replay'), runsPath: path.join(root, 'runs.jsonl') });
+    const res = await replayRun({ pr, round: rank, set: 'shadow', kind: 'shadow', reviewer: 'engine', arm: SHADOW_ARM }, { root: repoRoot, cfg, gh, outRoot: path.join(root, 'replay'), runsPath: path.join(root, 'runs.jsonl'), ledgerPath: shadowLedger });
+    mirror(shadowLedger, liveLedgerPath); // the starts of this replay; a failure heals at the next call
     const at = res.record?.sha40 ?? sha40;
     if (res.status === 'ok') {
       let found = {};
@@ -322,11 +352,20 @@ function headVersion({ deps, cfg, git, repoRoot }) {
   } catch (e) { return { version: engineVersion({ model: 'grok-4.7-high', promptSha256: cfg.freeze?.promptSha256 ?? promptSha256() }), error: String(e?.message ?? e).split(/\r?\n/)[0] }; }
 }
 
-/** The shadow engine runs so far: runs.jsonl rows of set shadow that made a run. { total, today } by the Chicago day of `now`. */
+/**
+ * The shadow engine runs so far: the larger of two counts, so neither can hide a run. { total, today } by the Chicago day of `now`.
+ * Rows: runs.jsonl rows of set shadow that made a run (one row for each replay). Starts: engine starts in the shadow ledger (one for each attempt:
+ * a retry is a second start under one row). A start with a notStarted end line used no run. A row with no usable time counts as today: fail closed.
+ */
 function shadowRunsUsed(root, now) {
+  const isToday = (r) => Number.isNaN(Date.parse(r.ts)) || chicagoDay(Date.parse(r.ts)) === chicagoDay(now);
   const made = readJsonl(path.join(root, 'runs.jsonl')).filter((r) => r.set === 'shadow' && ['ok', 'incomplete', 'failed'].includes(r.status));
-  const isToday = (r) => Number.isNaN(Date.parse(r.ts)) || chicagoDay(Date.parse(r.ts)) === chicagoDay(now); // a row with no usable time counts as today: fail closed
-  return { total: made.length, today: made.filter(isToday).length };
+  const entries = readLedger(path.join(root, 'ledger.jsonl')).entries;
+  const unstarted = new Set(entries.filter((e) => e.notStarted === true && e.id).map((e) => e.id));
+  const started = new Map();
+  entries.forEach((e, i) => { if (e.phase === 'start' && e.sessionId === SHADOW_SESSION && !unstarted.has(e.id)) started.set(e.id ?? `line-${i}`, e); });
+  const starts = [...started.values()];
+  return { total: Math.max(made.length, starts.length), today: Math.max(made.filter(isToday).length, starts.filter(isToday).length) };
 }
 
 /** The judge-calibrate report marks every family GATING (and there is at least one). */
@@ -363,6 +402,8 @@ export async function main(argv, deps = {}) {
     }
     if (cmd === 'sync' && !argv.includes('--force')) {
       // Live sync stays off until the retro has its pairs of this engine version (at most the 10 runs the retro makes) and the judge-calibrate report marks every family GATING (read now, from --calibrate-report).
+      // A void retro row cannot pair, and the 10 run cap allows no rerun, so one void keeps live sync off until a new engine version or the P4 winner evidence carries it.
+      // This is the bar on purpose (Dave, 2026-12-03, "Keep the bar, document"): the bar is a spend bar. Only --force passes it. Test R24 pins it.
       const need = Math.min(cfg.shadow?.liveMinPaired ?? 20, RETRO_TOTAL);
       const retroPaired = readJsonl(path.join(root, 'pairs.jsonl')).filter((p) => p.kind === 'retro' && p.state === 'paired' && p.engineVersion === version).length;
       const reportFile = flag(argv, '--calibrate-report', deps.calibrateReport ?? null);

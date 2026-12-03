@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { PAIR_STATES, crFindings, decideBand, engineRecordPath, main, pairState, scoreBand } from './shadow.mjs';
 import { underLocalReview } from './config.mjs';
+import { readLedger, reserveRun } from '../../github/cursor-review.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CR = { login: 'coderabbitai[bot]', type: 'Bot' };
@@ -424,7 +425,7 @@ test('R2 the retro version is the engine version of the checkout head, not the f
 
 test('R3 a replay row with the reason code no-files is a skipped pair, never void_partial or a failure (breaks if an all-excluded round counts as an engine failure)', async () => {
   const t = twoRoundPr();
-  const replayRun = async () => ({ exit: 0, status: 'skipped', reason: 'no-files: every changed file is an excluded path', record: { sha40: t.A, reasonCode: 'no-files' } }); // the shape replayRun returns: the code sits on the row
+  const replayRun = async ({ round }) => ({ exit: 0, status: 'skipped', reason: 'no-files: every changed file is an excluded path', record: { sha40: round === 1 ? sha('c') : t.A, reasonCode: 'no-files' } }); // the shape replayRun returns: the code sits on the row, with the sha of its own round
   const out = [];
   const code = await main(['retro', '--from', '300', '--to', '300', '--json'], retroDeps(t, { replayRun, stdout: (s) => out.push(s) }));
   assert.equal(code, 0);
@@ -598,4 +599,148 @@ test('R16 the run count reads only shadow rows that made a run, and a row with a
   const engine = async ({ sha40 }) => { calls.push(sha40); return null; };
   assert.equal((await retroOnce(t, { engine })).code, 0);
   assert.equal(calls.length, 1, '4 real runs and 1 bad-ts run today leave 1 of 6');
+});
+
+// Item 1 of re-shadow-retro-followups (CodeRabbit CLI run 1, shadow.mjs:295). The arm is a flag run: local-review liveClash refuses it on the
+// live cursor ledger. So the shadow engine hands replayRun its own ledger under the shadow root, and reads the live ledger itself for the headroom.
+test('R17 the default shadow engine gives replayRun a ledger under the shadow root, never the live ledger (breaks if the arm run is left on the live cursor ledger, which liveClash refuses)', async () => {
+  const shadow = await import('./shadow.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r17-'));
+  const live = path.join(dir, 'live', 'cursor-review-ledger.jsonl');
+  const seen = [];
+  const engine = shadow.defaultShadowEngine({ cfg: {}, gh: null, root: path.join(dir, 'shadow'), repoRoot: dir, liveLedgerPath: live, replayRun: async (args, deps) => { seen.push(deps); return { exit: 3, status: 'cap' }; } });
+  await engine({ pr: 1, rank: 1, sha40: sha('a') });
+  assert.equal(seen.length, 1, 'an empty live ledger leaves headroom, so the run goes on');
+  assert.equal(seen[0].ledgerPath, path.join(dir, 'shadow', 'ledger.jsonl'));
+  assert.notEqual(seen[0].ledgerPath, live);
+});
+
+const startLine = (id, over = {}) => ({ ts: new Date(NOW - HOUR).toISOString(), phase: 'start', id, ref: 'r', model: 'grok-4.7-high', band: null, sessionId: 'review-shadow', repo: 'x', purpose: 'review', ...over });
+const writeLedger = (file, rows) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join('')); };
+
+test('R19 the weekly headroom counts the live ledger and the shadow ledger together: live plus shadow at the cap returns no record (breaks if the retro runs the live week cannot see are left out, so a later live run goes over the shared pool)', async () => {
+  const shadow = await import('./shadow.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r19-'));
+  const live = path.join(dir, 'cursor-review-ledger.jsonl');
+  const shadowRoot = path.join(dir, 'shadow');
+  writeLedger(live, [startLine('live-1', { sessionId: 'live-review' })]);
+  const calls = [];
+  const mk = () => shadow.defaultShadowEngine({ cfg: { cursorHeadroom: 298 }, gh: null, root: shadowRoot, repoRoot: dir, liveLedgerPath: live, now: () => NOW, replayRun: async () => { calls.push(1); return { exit: 3, status: 'cap' }; } });
+  await mk()({ pr: 1, rank: 1, sha40: sha('a') });
+  assert.equal(calls.length, 1, 'one live start of two allowed: the replay goes on');
+  writeLedger(path.join(shadowRoot, 'ledger.jsonl'), [startLine('shadow-1')]);
+  assert.equal(await mk()({ pr: 1, rank: 1, sha40: sha('a') }), null, 'one live plus one shadow start reach the cap of 2');
+  assert.equal(calls.length, 1, 'no replay at the combined cap');
+});
+
+test('R20 the 10 run total counts engine starts in the shadow ledger, not replay summaries (breaks if a retry attempt, one more start under one summary row, is not counted)', async () => {
+  const t = twoRoundPr();
+  writeRuns(t.root, Array.from({ length: 8 }, (_, i) => runsRow({ ts: new Date(NOW - (3 + i) * 24 * HOUR).toISOString() })));
+  writeLedger(path.join(t.root, 'ledger.jsonl'), Array.from({ length: 10 }, (_, i) => startLine(`s-${i}`, { ts: new Date(NOW - (3 + i) * 24 * HOUR).toISOString() })));
+  const calls = [];
+  const err = [];
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine: async ({ sha40 }) => { calls.push(sha40); return null; }, stderr: (s) => err.push(s) }));
+  assert.equal(code, 2, '8 summaries but 10 starts: no run left');
+  assert.equal(calls.length, 0);
+  assert.match(err.join(' '), /10 of 10 in all/);
+});
+
+test('R21 the 6 a day cap counts engine starts of today in the shadow ledger (breaks if the day count reads summaries only)', async () => {
+  const t = twoRoundPr();
+  writeRuns(t.root, Array.from({ length: 4 }, () => runsRow()));
+  writeLedger(path.join(t.root, 'ledger.jsonl'), Array.from({ length: 6 }, (_, i) => startLine(`d-${i}`)));
+  const calls = [];
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine: async ({ sha40 }) => { calls.push(sha40); return null; } }));
+  assert.equal(code, 2);
+  assert.equal(calls.length, 0);
+});
+
+test('R22 a start with a notStarted end line and a start of another session are not shadow runs (breaks if every ledger line counts)', async () => {
+  const t = twoRoundPr();
+  const rows = Array.from({ length: 5 }, (_, i) => startLine(`n-${i}`));
+  const ended = rows.map((r) => ({ ts: r.ts, phase: 'end', id: r.id, notStarted: true }));
+  const other = Array.from({ length: 6 }, (_, i) => startLine(`o-${i}`, { sessionId: 'live-review' }));
+  writeLedger(path.join(t.root, 'ledger.jsonl'), [...rows, ...ended, ...other]);
+  const calls = [];
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine: async ({ sha40 }) => { calls.push(sha40); return null; } }));
+  assert.equal(code, 0);
+  assert.equal(calls.length, 2, 'both rounds still run');
+});
+
+test('R23 a skipped engine result for another sha is not a skip of this round: the round stays pending, or is void_sha when its sha is gone (breaks if the skip is final before the sha40 check, so a later attempt for the round never runs)', () => {
+  const round = { sha40: sha('a') };
+  const engine = { sha40: sha('b'), skipped: true, reason: 'no-files', failed: false };
+  assert.equal(pairState({ round, engine, pr: {} }).state, 'engine_pending');
+  assert.equal(pairState({ round, engine, pr: { shaGone: true } }).state, 'void_sha');
+  assert.deepEqual(pairState({ round, engine: { ...engine, sha40: sha('a') }, pr: {} }), { state: 'skipped', reason: 'no-files' }, 'a skip for the same sha stays a skip');
+});
+
+test('R24 nine paired retro rows and one void row keep live sync off: the gate is the spend bar and a void is not made up (breaks if a void row lowers the gate, or counts as a pair)', async () => {
+  const t = twoRoundPr();
+  const row = (i, state) => ({ v: 1, pr: 100 + i, sha40: sha('9'), kind: 'retro', state, engineVersion: 'E-HEAD' });
+  writeFileSync(path.join(t.root, 'pairs.jsonl'), [...Array.from({ length: 9 }, (_, i) => row(i, 'paired')), row(9, 'void_partial')].map((r) => `${JSON.stringify(r)}\n`).join(''));
+  writeFileSync(path.join(t.root, 'report.json'), JSON.stringify({ n: 80, byFamily: { grok: { n: 80, notGating: false } } }));
+  let calls = 0;
+  const out = [];
+  const engine = async ({ sha40 }) => { calls += 1; return { sha40, timedOut: false, failed: false, findings: [] }; };
+  const code = await main(['sync', '--from', '300', '--to', '300', '--calibrate-report', path.join(t.root, 'report.json')], retroDeps(t, { engine, stdout: (s) => out.push(s) }));
+  assert.equal(code, 0);
+  assert.equal(calls, 0, 'no engine call: sync is off');
+  assert.match(out.join(' '), /9 of 10 retro pairs/);
+});
+
+// The mirror (seat ruling 2026-12-03 11:41 CST). The shadow ledger exists because liveClash (local-review.mjs:686) refuses an arm run on the live ledger.
+// liveClash keys on the run's non-default flags and on paths (the state root, the cursor ledger file), never on ledger rows: a mirrored row cannot trip it.
+// The live readers (reserveRun cursor-review.mjs:162, the CLI cap :1065, the sweep liveStarts) count rows by id, so a mirrored start counts against the week.
+const mirrorEngine = (dir, replayRun) => defaultShadowEngineFor(dir, replayRun);
+async function defaultShadowEngineFor(dir, replayRun) {
+  const shadow = await import('./shadow.mjs');
+  return shadow.defaultShadowEngine({ cfg: {}, gh: null, root: path.join(dir, 'shadow'), repoRoot: dir, liveLedgerPath: path.join(dir, 'live.jsonl'), now: () => NOW, replayRun });
+}
+
+test('R25 a replay start is copied to the live ledger, and the live reserveRun counts it against the week (breaks if the retro starts stay in the shadow ledger, so a live run sees headroom that is not there)', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r25-'));
+  const live = path.join(dir, 'live.jsonl');
+  const replayRun = async (args, deps) => { reserveRun(deps.ledgerPath, { ref: 'eval-x', model: 'grok-4.7-high', band: null, sessionId: 'review-shadow', repo: 'x', purpose: 'review' }, { now: () => NOW }); return { exit: 3, status: 'cap' }; };
+  await (await mirrorEngine(dir, replayRun))({ pr: 1, rank: 1, sha40: sha('a') });
+  const rows = readLedger(live).entries;
+  assert.equal(rows.filter((r) => r.phase === 'start' && r.sessionId === 'review-shadow').length, 1, 'the start is in the live ledger');
+  const got = reserveRun(live, { ref: 'r-live', model: 'grok-4.7-high', band: 'MID', sessionId: 'live-review', repo: 'x', purpose: 'review' }, { now: () => NOW, cap: 1 });
+  assert.equal(got.ok, false, 'one mirrored start fills a cap of 1');
+  assert.equal(got.reason, 'cap');
+});
+
+test('R26 catch-up: a shadow start with no live copy is copied at the start of the next call, once (breaks if a crash between a replay and its mirror leaves the live week blind, or a row is written twice)', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r26-'));
+  const live = path.join(dir, 'live.jsonl');
+  writeLedger(path.join(dir, 'shadow', 'ledger.jsonl'), [startLine('crash-1')]);
+  const replayRun = async () => ({ exit: 3, status: 'cap' });
+  const engine = await mirrorEngine(dir, replayRun);
+  await engine({ pr: 1, rank: 1, sha40: sha('a') });
+  await engine({ pr: 1, rank: 1, sha40: sha('a') });
+  assert.equal(readLedger(live).entries.filter((r) => r.id === 'crash-1').length, 1, 'copied once, not twice');
+});
+
+test('R27 the mirror only appends: live rows stay byte for byte, and an end line is copied with its start (breaks if a live row is edited, dropped or rewritten)', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r27-'));
+  const live = path.join(dir, 'live.jsonl');
+  writeLedger(live, [startLine('live-1', { sessionId: 'live-review' })]);
+  const before = readFileSync(live, 'utf8');
+  writeLedger(path.join(dir, 'shadow', 'ledger.jsonl'), [startLine('s-1'), { ts: new Date(NOW).toISOString(), phase: 'end', id: 's-1', exit: 0 }]);
+  await (await mirrorEngine(dir, async () => ({ exit: 3, status: 'cap' })))({ pr: 1, rank: 1, sha40: sha('a') });
+  const after = readFileSync(live, 'utf8');
+  assert.ok(after.startsWith(before), 'the old live rows are unchanged');
+  const rows = readLedger(live).entries;
+  assert.deepEqual(rows.slice(1).map((r) => [r.phase, r.id]), [['start', 's-1'], ['end', 's-1']]);
+});
+
+test('R18 the shadow engine reads the live ledger for the weekly headroom and makes no replay when the live week is full (breaks if the scratch ledger hides the live runs, so a retro could eat the live review capacity)', async () => {
+  const shadow = await import('./shadow.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-r18-'));
+  const live = path.join(dir, 'cursor-review-ledger.jsonl');
+  writeFileSync(live, `${JSON.stringify({ phase: 'start', id: 'live-1', sessionId: 'live-review', ts: new Date(NOW).toISOString() })}\n`);
+  const calls = [];
+  const engine = shadow.defaultShadowEngine({ cfg: { cursorHeadroom: 299 }, gh: null, root: path.join(dir, 'shadow'), repoRoot: dir, liveLedgerPath: live, now: () => NOW, replayRun: async () => { calls.push(1); return { exit: 0, status: 'ok' }; } });
+  assert.equal(await engine({ pr: 1, rank: 1, sha40: sha('a') }), null, 'no engine record: the round stays pending');
+  assert.equal(calls.length, 0, 'a full live week stops the replay before any run');
 });
