@@ -331,3 +331,30 @@ test('A32 a rename that always fails gives up after 5 tries with exit 1 and no t
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+// Card tool-followups-1203, items 4 and 5 (PR 923 CLI minors). main takes a seam so no real board, folder or peer is touched.
+test('A33 view reads the board once: a second read after builders.json is written must not turn a good run into exit 1', async () => {
+  const dir = tmp(); let reads = 0; const errs = []; const realErr = console.error; console.error = (m) => errs.push(m);
+  try {
+    const code = await A.main(['view'], { realBoard: () => { reads += 1; if (reads > 1) throw new Error('the board could not be read'); return board(); }, snapshot, view: { dir, now: () => NOW, scan: () => ({ code: 0 }), out: () => {} } });
+    assert.equal(reads, 1, `the board was read ${reads} times`);
+    assert.equal(code, 0, errs.join('\n'));
+    assert.ok(existsSync(path.join(dir, 'builders.json')));
+  } finally { console.error = realErr; rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('A34 --project with no value, or with a flag as its value, is a usage error and no board is read', async () => {
+  const realErr = console.error; const errs = [];
+  try {
+    for (const argv of [['pick', '--project'], ['pick', '--project', '--for', 'x'], ['view', '--project'], ['view', '--json', '--project']]) {
+      const dir = tmp(); let reads = 0; errs.length = 0; console.error = (m) => errs.push(m);
+      try {
+        const code = await A.main(argv, { realBoard: () => { reads += 1; return board(); }, snapshot, pick: { programReady: () => [], memory: async () => MEM }, view: { dir, now: () => NOW, scan: () => ({ code: 0 }), out: () => {} } });
+        assert.equal(code, 2, `${argv.join(' ')}: ${errs.join(' ')}`);
+        assert.equal(reads, 0, `${argv.join(' ')}: the board was read`);
+        assert.match(errs.join(' '), /--project needs a board key/);
+        assert.equal(existsSync(path.join(dir, 'builders.json')), false);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  } finally { console.error = realErr; }
+});

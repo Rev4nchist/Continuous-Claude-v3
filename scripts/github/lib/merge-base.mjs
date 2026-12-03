@@ -64,14 +64,21 @@ export function mergeBase({ git, base = 'main', fork = 'fork', openPr, fetch = (
   const counted = git(['rev-list', '--count', `HEAD..${ref}`]);
   if (counted.status !== 0 || !/^\d+$/.test(counted.stdout.trim())) return refuse(`cannot count the commits behind ${shown} (${clip(counted.stderr)})`);
   const behind = Number(counted.stdout.trim());
+  // The fetch can take a long time and another process can switch or move the checkout meanwhile: read the branch and the head again before ANY success line, the "nothing to merge" one too.
+  const checkoutMoved = () => {
+    const nowBranch = git(['branch', '--show-current']).stdout.trim();
+    const nowHead = git(['rev-parse', 'HEAD']).stdout.trim();
+    return nowBranch !== branch || nowHead !== oldHead ? `the checkout changed while it ran (${branch} at ${oldHead}, now ${nowBranch || 'a detached head'} at ${nowHead}): nothing is merged` : null;
+  };
+  const movedEarly = checkoutMoved();
+  if (movedEarly) return refuse(movedEarly);
   if (behind === 0) return { ok: true, lines: [`merge-base: nothing to merge, 0 commits behind ${shown}, head ${oldHead}`], oldHead, newHead: oldHead };
   let pr;
   try { pr = openPr({ branch }); } catch (err) { return refuse(`cannot read the open PRs of ${branch} (${clip(err?.message ?? err)}): a merge after a pick voids the pick, so a check that cannot answer stops it`); }
   if (pr?.open) return refuse(`PR ${pr.number ?? '?'} is open on ${branch}: a merge now voids its review pick and its stamp (pr-checkpoint). Ask the seat first`);
-  // The fetch and the PR check can take a long time. Another process can switch or move the checkout meanwhile: read both again right before the merge.
-  const nowBranch = git(['branch', '--show-current']).stdout.trim();
-  const nowHead = git(['rev-parse', 'HEAD']).stdout.trim();
-  if (nowBranch !== branch || nowHead !== oldHead) return refuse(`the checkout changed while it ran (${branch} at ${oldHead}, now ${nowBranch || 'a detached head'} at ${nowHead}): nothing is merged`);
+  // The PR check can take a long time too: read both again right before the merge.
+  const movedLate = checkoutMoved();
+  if (movedLate) return refuse(movedLate);
   const own = git(['diff', '--name-only', `${ref}...HEAD`]);
   const files = own.status === 0 ? own.stdout.split(/\r?\n/).filter(Boolean).join(',') : '';
   // --commit and --no-squash: a branch.<name>.mergeOptions of --no-commit or --squash must not leave a pending merge that reads as a success.
