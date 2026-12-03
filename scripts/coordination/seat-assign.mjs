@@ -141,10 +141,46 @@ export function buildersOf({ board, snapshot = null, nowMs, boardKey = BOARD_KEY
 
 const defaultDir = () => path.join(os.homedir(), '.claude', 'state', 'seat-view');
 
+/** The count of distinct sessions that hold an open lane, read straight off the raw board lanes (not off the builders rows). */
+export function holdersOf(lanes) {
+  const ids = new Set();
+  for (const l of lanes ?? []) if (l && l.owner_session_id && l.state !== 'done') ids.add(l.owner_session_id);
+  return ids.size;
+}
+
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+/** On Windows a reader that holds builders.json makes the rename fail for a moment. Try up to 5 times, 50 ms apart; any other error stops at once. */
+export async function renameWithRetry(from, to, deps = {}) {
+  const renameFn = deps.renameFn ?? renameSync;
+  const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  for (let i = 1; ; i++) {
+    try { return renameFn(from, to); } catch (err) {
+      if (i >= 5 || !RENAME_RETRY_CODES.has(err?.code)) throw err;
+      await sleep(50);
+    }
+  }
+}
+
+/** The arguments of the board read: --project only when a board key is given, so the board follows the caller's key and not the folder. */
+export const boardArgs = (project) => ['board', '--json', ...(project ? ['--project', project] : [])];
+
+/** pick: print the picks. A failed memory read never stops the picks: the memory line then says "not checked". */
+export async function pickCmd(flags, deps) {
+  const out = deps.out ?? ((l) => console.log(l));
+  const lanes = deps.board?.lanes ?? [];
+  const programReady = flags.name && deps.programReady ? deps.programReady(callerOf(deps.board, flags.name)) : null;
+  let memory = null;
+  try { memory = await (deps.memoryRead ?? realMemoryRead)(); } catch { memory = null; }
+  const r = pickOf({ lanes, programReady, memory, builders: holdersOf(lanes) });
+  for (const l of r.lines) out(l);
+  return 0;
+}
+
 /** view: build, scan the exact text, then write by temp file and rename. A scan that hits or cannot run writes nothing. */
 export async function viewCmd(flags, deps) {
   const nowMs = (deps.now ?? Date.now)();
-  const obj = buildersOf({ board: deps.board, snapshot: deps.snapshot ?? null, nowMs, boardKey: deps.boardKey ?? BOARD_KEY });
+  // The board JSON names its own board (`board`); the default key is the last resort.
+  const obj = buildersOf({ board: deps.board, snapshot: deps.snapshot ?? null, nowMs, boardKey: deps.board?.board ?? deps.boardKey ?? BOARD_KEY });
   const text = `${JSON.stringify(obj, null, 2)}\n`;
   const out = deps.out ?? ((l) => console.log(l));
   const scan = (deps.scan ?? realScan)(text);
@@ -153,8 +189,9 @@ export async function viewCmd(flags, deps) {
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'builders.json');
   const tmp = `${file}.${process.pid}.tmp`;
-  try { writeFileSync(tmp, text); renameSync(tmp, file); } catch (err) { rmSync(tmp, { force: true }); out(`seat-assign: cannot write builders.json: ${err.message}`); return 1; }
-  const holders = new Set((deps.board?.lanes ?? []).filter(isHeld).map((l) => l.owner_session_id)).size;
+  try { writeFileSync(tmp, text); await renameWithRetry(tmp, file, deps); } catch (err) { rmSync(tmp, { force: true }); out(`seat-assign: cannot write builders.json: ${err.message}`); return 1; }
+  // The count of holders comes from its own pass over the raw board (deps.holders), not from the set the rows came from: the same set would always say N of N.
+  const holders = (deps.holders ?? (() => holdersOf(deps.board?.lanes)))();
   if (flags.json) out(text.trimEnd());
   else for (const b of obj.builders) out(`${b.name} | ${b.lane}${b.otherLanes ? ` +${b.otherLanes}` : ''} [${b.band ?? '--'}] step ${b.step ?? 'not checked'} age ${b.age ?? '?'}m wait ${b.wait ?? '-'} ${b.heartbeat} taps ${b.openTaps ?? 'not checked'}`);
   out(`${obj.builders.length} of ${holders} holders shown (${file}). live: listed by the board peers; quiet means no activity in 5 minutes (a builder inside a long pre-pr is quiet, not gone).`);
@@ -198,8 +235,8 @@ const laneCli = () => path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
 function runNode(args, opts = {}) {
   return spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 64 * 1024 * 1024, ...opts });
 }
-function realBoard() {
-  const r = runNode([laneCli(), 'board', '--json']);
+function realBoard(project = null) {
+  const r = runNode([laneCli(), ...boardArgs(project)]);
   if (r.status !== 0) throw new Error('the board could not be read (lane.mjs board --json)');
   return JSON.parse(r.stdout);
 }
@@ -255,30 +292,27 @@ function readSnapshot(dir) {
 
 // ---------------- command line ----------------
 
-const USAGE = 'usage: node scripts/coordination/seat-assign.mjs pick [--for NAME] | word --to NAME --lane LANE | view [--json]';
+const USAGE = 'usage: node scripts/coordination/seat-assign.mjs pick [--for NAME] | word --to NAME --lane LANE | view [--json]  (each takes --project KEY)';
 function flagOf(argv, name) { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : null; }
 
 export async function main(argv = process.argv.slice(2)) {
   const [verb, ...rest] = argv;
   try {
+    const project = flagOf(rest, '--project');
     if (verb === 'pick') {
-      const name = flagOf(rest, '--for');
-      const board = realBoard();
-      const programReady = name ? realProgramReady(callerOf(board, name)) : null;
-      const holders = new Set(board.lanes.filter(isHeld).map((l) => l.owner_session_id)).size;
-      const r = pickOf({ lanes: board.lanes, programReady, memory: await realMemoryRead(), builders: holders });
-      for (const l of r.lines) console.log(l);
-      return 0;
+      const board = realBoard(project);
+      return await pickCmd({ name: flagOf(rest, '--for') }, { board, programReady: realProgramReady });
     }
     if (verb === 'word') {
       const to = flagOf(rest, '--to'); const laneId = flagOf(rest, '--lane');
       if (!to || !laneId) { console.error(USAGE); return 2; }
-      const board = realBoard();
+      const board = realBoard(project);
       return await wordCmd({ to, laneId }, { lanes: board.lanes });
     }
     if (verb === 'view') {
-      const board = realBoard();
-      return await viewCmd({ json: rest.includes('--json') }, { board, snapshot: readSnapshot(defaultDir()) });
+      const board = realBoard(project);
+      // The holders count reads the board a second time, so it does not share a set with the rows.
+      return await viewCmd({ json: rest.includes('--json') }, { board, snapshot: readSnapshot(defaultDir()), holders: () => holdersOf(realBoard(project).lanes) });
     }
   } catch (err) { console.error(`seat-assign: ${err.message}`); return 1; }
   console.error(USAGE);

@@ -2,7 +2,7 @@
 // ~/.claude is read or written. Run: node --test scripts/coordination/seat-assign.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as A from './seat-assign.mjs';
@@ -277,8 +277,6 @@ test('A20 view prints N of N: every holder session on the board shows with its l
 });
 
 // ---- card coord-seat-tools-followups: four follow-ups from PR 917 (each row failed first) ----
-import { renameSync } from 'node:fs';
-
 test('A27 pick survives a failed memory read: the picks print and the memory line says not checked', async () => {
   const lines = [];
   const code = await A.pickCmd({ name: null }, { board: { lanes: [lane({ id: 'c1', scope: 'OWNS: `a/b.mjs`' })] }, memoryRead: async () => { throw new Error('import failed'); }, out: (l) => lines.push(l) });
