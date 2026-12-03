@@ -405,3 +405,114 @@ test('after a judge stop no later round of the same PR starts an engine run', as
   assert.deepEqual(engineRounds, [1], 'no engine call for round 2');
   assert.notEqual(code, 0);
 });
+// ---------- re-shadow-retro: the engine path, the version, the no-files skip and the run caps ----------
+const NOW = 1_700_000_000_000;
+const MAIN_CHECKOUT = () => ({ branch: 'main', primary: true });
+const runsRow = (over = {}) => ({ schema: 1, reviewer: 'engine', set: 'shadow', pr: 300, round: 1, status: 'ok', ts: new Date(NOW - HOUR).toISOString(), ...over });
+const writeRuns = (root, rows) => writeFileSync(path.join(root, 'runs.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+const retroDeps = (t, over = {}) => ({ root: t.root, cfg: { shadow: {} }, gh: t.gh, git: (a) => (a[0] === 'rev-parse' ? { status: 0, stdout: `${sha('d')}\n` } : t.git(a)), checkout: MAIN_CHECKOUT, computeVersions: () => ({ engineVersion: 'E-HEAD' }), runJudge: async () => null, now: () => NOW, stdout: () => {}, stderr: () => {}, ...over });
+
+test('R1 the default shadow engine replays with the engine reviewer and the v1 Grok arm (breaks if the shadow retro stays on the cursor-review reviewer, so its rows are not engine rows)', async () => {
+  const shadow = await import('./shadow.mjs');
+  const seen = [];
+  const engine = shadow.defaultShadowEngine({ cfg: {}, gh: null, root: os.tmpdir(), repoRoot: os.tmpdir(), replayRun: async (args) => { seen.push(args); return { exit: 3, status: 'cap' }; } });
+  await engine({ pr: 1, rank: 1, sha40: sha('a') });
+  assert.equal(seen[0].reviewer, 'engine');
+  assert.deepEqual(seen[0].arm, { promptVersion: 'v1', model: 'grok-4.7-high', backend: 'cursor', armId: 'v1-grok-4.7-high-cursor' });
+  assert.deepEqual(shadow.SHADOW_ARM, seen[0].arm);
+});
+
+test('R2 the retro version is the engine version of the checkout head, not the freeze hash alone (breaks if cfg.freeze is the only source)', async () => {
+  const t = twoRoundPr();
+  const engine = async ({ sha40 }) => ({ sha40, timedOut: false, failed: false, findings: [] });
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine, cfg: { shadow: {}, freeze: { promptSha256: 'P' } } }));
+  assert.equal(code, 0);
+  assert.equal(t.readRows().find((r) => r.sha40 === t.A).engineVersion, 'E-HEAD');
+});
+
+test('R3 a replay row with the reason code no-files is a skipped pair, never void_partial or a failure (breaks if an all-excluded round counts as an engine failure)', async () => {
+  const t = twoRoundPr();
+  const replayRun = async () => ({ exit: 0, status: 'skipped', reasonCode: 'no-files', reason: 'no-files: every changed file is an excluded path', record: { sha40: t.A } });
+  const out = [];
+  const code = await main(['retro', '--from', '300', '--to', '300', '--json'], retroDeps(t, { replayRun, stdout: (s) => out.push(s) }));
+  assert.equal(code, 0);
+  const rows = t.readRows();
+  assert.deepEqual(rows.map((r) => [r.state, r.reason]), [['skipped', 'no-files'], ['skipped', 'no-files']]);
+  assert.equal(JSON.parse(out.join('')).counts.skipped, 2);
+});
+
+test('R4 a retro stops at 6 runs a Chicago day: with 6 shadow runs today no engine call is made and the exit is 2 (breaks if the day count is not read from runs.jsonl)', async () => {
+  const t = twoRoundPr();
+  writeRuns(t.root, Array.from({ length: 6 }, () => runsRow()));
+  const calls = [];
+  const engine = async ({ sha40 }) => { calls.push(sha40); return null; };
+  const err = [];
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine, stderr: (s) => err.push(s) }));
+  assert.equal(code, 2);
+  assert.equal(calls.length, 0);
+  assert.match(err.join(' '), /6 a day/);
+});
+
+test('R5 a retro makes at most 10 runs in all: with 9 shadow runs before today only one of two rounds gets an engine call (breaks if the 10 run total is not counted, or the config retroMax of 40 is used)', async () => {
+  const t = twoRoundPr();
+  writeRuns(t.root, Array.from({ length: 9 }, (_, i) => runsRow({ ts: new Date(NOW - (3 + i) * 24 * HOUR).toISOString() })));
+  const calls = [];
+  const engine = async ({ sha40 }) => { calls.push(sha40); return null; };
+  const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { engine, cfg: { shadow: { retroMax: 40 } } }));
+  assert.equal(code, 0);
+  assert.equal(calls.length, 1);
+});
+
+test('R6 a retro with the real engine runs only from the primary checkout on main (breaks if a P4 worktree or another branch can start the paid runs)', async () => {
+  const calls = [];
+  for (const checkout of [{ branch: 're/re-p4-ab', primary: false }, { branch: 'main', primary: false }, { branch: 're/x', primary: true }]) {
+    const t = twoRoundPr();
+    const err = [];
+    const code = await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { checkout: () => checkout, replayRun: async (a) => { calls.push(a); return { exit: 3, status: 'cap' }; }, stderr: (s) => err.push(s) }));
+    assert.equal(code, 2, JSON.stringify(checkout));
+    assert.match(err.join(' '), /main/);
+  }
+  assert.equal(calls.length, 0);
+  const t = twoRoundPr();
+  assert.equal(await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { replayRun: async (a) => { calls.push(a); return { exit: 3, status: 'cap' }; } })), 0);
+  assert.ok(calls.length > 0);
+});
+
+test('R7 precision reads calibrated judge labels of one judgeVersion and disposition labels, and leaves unclear out (breaks if only dave and dataset labels count, or an unclear disposition counts as noise)', () => {
+  const engineF = ['e1', 'e2', 'e3', 'e4', 'e5'];
+  const pair = P({ state: 'paired', eng: engineF.map((id) => f(id, 'major')), cr: [], matches: [] });
+  const labels = [
+    { findingId: 'e1', verdict: 'real', by: 'grok', judgeVersion: 'jv1', labeledAt: '2026-12-03T00:00:00Z' },
+    { findingId: 'e2', verdict: 'noise', by: 'composer', judgeVersion: 'jv1', labeledAt: '2026-12-03T00:00:00Z' },
+    { findingId: 'e3', verdict: 'real', by: 'disposition' },
+    { findingId: 'e4', verdict: 'unclear', by: 'disposition' },
+    { findingId: 'e5', verdict: 'real', by: 'grok', judgeVersion: 'jv0', labeledAt: '2026-12-03T00:00:00Z' },
+  ];
+  const s = scoreBand([pair], labels, opts({ judgeVersion: 'jv1' }));
+  assert.deepEqual([s.precision.real, s.precision.noise, s.precision.unverified], [2, 1, 2]);
+  assert.equal(s.precision.value, 2 / 3);
+});
+
+test('R8 live sync turns on only when the judge-calibrate report marks every family GATING, read at run time (breaks if a not-gating or missing report lets sync run, or the old judge-gate.json is still read)', async () => {
+  const pairedRow = (i) => ({ v: 1, ts: '2026-12-01T00:00:00.000Z', pr: 100 + i, sha40: sha('9'), round: 1, kind: 'retro', band: 'MID', engineVersion: 'E-HEAD', state: 'paired' });
+  const run = async (report) => {
+    const t = twoRoundPr();
+    writeFileSync(path.join(t.root, 'pairs.jsonl'), Array.from({ length: 20 }, (_, i) => `${JSON.stringify(pairedRow(i))}\n`).join(''));
+    writeFileSync(path.join(t.root, 'judge-gate.json'), JSON.stringify({ pass: true })); // the old gate: it must not count
+    const reportFile = path.join(t.root, 'report.json');
+    if (report) writeFileSync(reportFile, JSON.stringify(report));
+    const calls = [];
+    const engine = async ({ sha40 }) => { calls.push(sha40); return { sha40, timedOut: false, failed: false, findings: [] }; };
+    const out = [];
+    const code = await main(['sync', '--from', '300', '--to', '300', '--calibrate-report', reportFile], retroDeps(t, { engine, stdout: (s) => out.push(s) }));
+    return { code, calls: calls.length, out: out.join(' ') };
+  };
+  const gating = { n: 80, byFamily: { grok: { n: 80, notGating: false }, composer: { n: 70, notGating: false } } };
+  const notGating = { n: 80, byFamily: { grok: { n: 80, notGating: false }, composer: { n: 10, notGating: true } } };
+  assert.ok((await run(gating)).calls > 0, 'a gating report turns sync on');
+  for (const report of [notGating, { n: 0, byFamily: {} }, null]) {
+    const r = await run(report);
+    assert.equal(r.calls, 0);
+    assert.match(r.out, /sync is off/);
+  }
+});
