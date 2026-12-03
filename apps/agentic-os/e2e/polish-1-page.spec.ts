@@ -65,6 +65,15 @@ test('2 the nav tabs sit in one row, and the page does not scroll sideways', asy
   expect(overflow).toBeLessThanOrEqual(0);
 });
 
+test('2b the page does not scroll sideways at a tablet width (700 px)', async ({ page }) => {
+  // Critic finding on head 60992ac3: from 640 px up the nav had no shrink, so ten tabs pushed the page wider than the screen.
+  await page.setViewportSize({ width: 700, height: 900 });
+  await page.goto('/');
+  await expect(page.getByTestId('nav-tab')).toHaveCount(10);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow, 'the page is wider than a 700 px screen').toBeLessThanOrEqual(0);
+});
+
 test('3 the stat tiles are compact on a phone: each tile at most 90 px, the block at most 180 px', async ({ page }) => {
   await page.goto('/');
   const block = page.getByTestId('stat-tiles');
@@ -85,7 +94,7 @@ test('5 a reader that did not answer shows its reason, not an age', async ({ pag
   const reader = page.getByTestId('health-reader-stalls');
   await expect(reader).toHaveAttribute('data-stale', 'true');
   await expect(reader).toContainText('missing');
-  await expect(reader).not.toContainText(/d+ min/);
+  await expect(reader).not.toContainText(/\d+ min/);
   await expect(reader).toHaveAttribute('data-status', /error|degraded/);
 });
 
@@ -94,7 +103,7 @@ test('4 The day says "could not be read" once when no input was read, and every 
   await page.goto('/');
   const day = page.getByTestId('day-readers');
   await expect(day).toBeVisible();
-  const text = (await day.innerText()).replace(/s+/g, ' ');
+  const text = (await day.innerText()).replace(/\s+/g, ' ');
   expect((text.match(/could not be read/g) ?? []).length, text).toBe(1);
   for (const id of ['day-lands', 'day-sessions']) await expect(page.getByTestId(id)).toContainText('not checked');
 });
@@ -152,4 +161,6 @@ test('10 the first phone screen holds the waiting box, the stat tiles and the st
   expect(tops.tiles, JSON.stringify(tops)).toBeLessThan(screen);
   // The strip starts at least one header line above the fold, so the first screen shows it.
   expect(tops.health, JSON.stringify(tops)).toBeLessThanOrEqual(screen - 40);
+  // The lane-board section follows the strip (order-3), so it never pushes the strip down.
+  expect(tops.coord, JSON.stringify(tops)).toBeGreaterThan(tops.health);
 });
