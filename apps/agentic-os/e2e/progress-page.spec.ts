@@ -167,3 +167,11 @@ test('9 a left-out row is counted on the page (CLI run 1 finding)', async ({ pag
   await expect(page.getByTestId('progress-project')).toHaveCount(3);
   await expect(page.getByTestId('progress-skipped')).toContainText('1 row');
 });
+
+test('10 a held lane says "held by" before the holder name (card agentic-os-polish-1, fault 9)', async ({ page }) => {
+  await page.goto('/progress');
+  const board = page.locator('[data-testid="progress-project"][data-project="e2e-board"]');
+  await expect(board.getByTestId('progress-lane').nth(0)).toContainText('held by Cockpit');
+  // The lane that nobody holds has no such label.
+  await expect(board.getByTestId('progress-lane').nth(1)).not.toContainText('held by');
+});

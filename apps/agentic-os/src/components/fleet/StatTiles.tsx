@@ -114,7 +114,8 @@ function buildTiles(tiles: StatTilesData, databaseOk: boolean): Tile[] {
 
 /**
  * Six tiles, in this order: Live, Needs Dave, Quota and spend, Rule breaks, Active lanes, Open PRs.
- * A phone shows the first four (Active lanes and Open PRs are `hidden sm:block`). The label is always
+ * A phone shows the first four (Active lanes and Open PRs are `hidden sm:block`), each as label, number and one line: the grey header
+ * and the other lines are `hidden sm:block` (card agentic-os-polish-1, fault 3). The label is always
  * the first child of a tile; the layout spec reads it there. Needs Dave is amber above zero, Rule breaks
  * is red above zero, Quota and spend is amber at 80% quota or a $150 session. Money here is an
  * estimate at API rates: the header says so.
@@ -129,35 +130,37 @@ export function StatTiles({ tiles, databaseOk }: { tiles: StatTilesData; databas
           data-tone={item.tone === 'plain' ? undefined : item.tone}
           title={item.title}
           className={cn(
-            'min-w-0 flex-[1_1_150px] rounded-md border bg-card px-3 py-2.5',
+            'min-w-0 flex-[1_1_150px] rounded-md border bg-card px-3 py-1.5 sm:py-2.5',
             item.desktopOnly && 'hidden sm:block',
           )}
         >
           <div className="truncate text-xs text-muted-foreground">{item.label}</div>
           {item.header && (
-            <div title={item.header.title} className="break-words text-[11px] leading-[14px] text-muted-foreground">
+            <div title={item.header.title} className="hidden break-words text-[11px] leading-[14px] text-muted-foreground sm:block">
               {item.header.text}
             </div>
           )}
-          <div className="flex flex-wrap items-baseline gap-x-2">
+          <div className="flex flex-nowrap items-baseline gap-x-2 sm:flex-wrap">
             <div
               data-testid="stat-tile-value"
               className={cn(
-                'mt-0.5 text-[22px] font-bold leading-7 tabular-nums',
+                'mt-0.5 shrink-0 text-xl font-bold leading-6 tabular-nums sm:text-[22px] sm:leading-7',
                 item.tone === 'warn' && 'text-warn',
                 item.tone === 'bad' && 'text-bad',
               )}
             >
               {item.value}
             </div>
-            {item.caption && <div className="min-w-0 break-words text-xs text-muted-foreground">{item.caption}</div>}
+            {item.caption && <div className="min-w-0 truncate text-xs text-muted-foreground sm:overflow-visible sm:whitespace-normal sm:break-words" title={item.caption}>{item.caption}</div>}
           </div>
-          {item.lines.map((line) => (
+          {item.lines.map((line, index) => (
             <div
               key={line.text}
-              title={line.title}
+              title={line.title ?? line.text}
               className={cn(
-                'break-words text-[11px] leading-[14px] text-muted-foreground',
+                'text-[11px] leading-[14px] text-muted-foreground',
+                // Card agentic-os-polish-1, fault 3: a phone shows the first line on one row and no more; the rest stay in the page.
+                index === 0 ? 'truncate sm:overflow-visible sm:whitespace-normal sm:break-words' : 'hidden break-words sm:block',
                 line.tone === 'bad' && 'text-bad',
               )}
             >

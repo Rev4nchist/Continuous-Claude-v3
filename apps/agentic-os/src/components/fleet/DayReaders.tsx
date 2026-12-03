@@ -9,7 +9,8 @@ import type { DayReaders as DayReadersData } from '@/lib/day-readers';
  * Rows are lists, not tables, so a long title wraps at 390 px and the page never scrolls sideways.
  */
 
-const NOT_CHECKED = <p className="px-3 py-2 text-sm text-muted-foreground">not checked: the source could not be read</p>;
+// Card agentic-os-polish-1, fault 4: each unchecked reader says "not checked"; the cause is said once, in the box (see DayReaders below).
+const NOT_CHECKED = <p className="px-3 py-2 text-sm text-muted-foreground">not checked</p>;
 
 function Heading({ title, count }: { title: string; count?: number }) {
   return (
@@ -26,6 +27,11 @@ export function DayReaders({ day }: { day: DayReadersData }) {
     <section data-testid="day-readers" className="min-w-0 rounded-md border bg-card">
       <header className="border-b px-3 py-2 text-xs">
         <h2 className="text-foreground">The day</h2>
+        {(!lands.checked || !sessions.checked || !stuck.checked) && (
+          <p data-testid="day-unchecked-cause" className="mt-0.5 text-muted-foreground">
+            not checked: the source could not be read
+          </p>
+        )}
       </header>
       <div className="divide-y">
         {stuck.visible && (

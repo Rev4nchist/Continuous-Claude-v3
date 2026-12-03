@@ -53,8 +53,8 @@ test.describe('Mission Control page (/)', () => {
     const errors = watchErrors(page);
     await page.goto('/');
 
-    // Card agentic-os-shell: the project grid is gone from the home. e2e/home-waiting.spec.ts checks the items; this only proves the block draws.
-    await expect(page.getByTestId('waiting-home').getByRole('heading', { level: 2, name: 'Waiting for you' })).toBeVisible();
+    // Card agentic-os-shell: the project grid is gone from the home. e2e/home-waiting.spec.ts checks the items; this only proves the block draws. Card agentic-os-polish-1, fault 1: the heading is an h3 now (Ready for Dave is the one h2 of the box), so the row no longer names a level.
+    await expect(page.getByTestId('waiting-home').getByRole('heading', { name: 'Waiting for you' })).toBeVisible();
     await expect(page.getByTestId('waiting-group')).toHaveCount(3);
 
     await waitForHydration(page);

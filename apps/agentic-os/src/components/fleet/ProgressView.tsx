@@ -23,7 +23,10 @@ function LaneRow({ lane }: { lane: ProgressLane }) {
             {lane.band}
           </span>
         )}
-        {lane.held && <span className="min-w-0 text-xs [overflow-wrap:anywhere]">{lane.holder ?? 'held'}</span>}
+        {/* Card agentic-os-polish-1, fault 9: the label only; the fold of a project is card agentic-os-progress-fold. */}
+        {lane.held && (
+          <span className="min-w-0 text-xs [overflow-wrap:anywhere]">{lane.holder === null ? 'held' : `held by ${lane.holder}`}</span>
+        )}
       </p>
       <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">{lane.title}</p>
     </li>
