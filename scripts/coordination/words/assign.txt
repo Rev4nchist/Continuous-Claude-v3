@@ -1,0 +1,1 @@
+CLAIM WORD {LANE} (TIME, seat pick): {TITLE}. Owns paths: {PATHS}. Waits on: {WAITS_ON}. Done when: {DONE_WHEN}. Read the lane scope first, then claim it with {CLAIM}. Write each milestone in {MS}. Send the seat your head and stat before any pre-pr. Reply once (M4.14).

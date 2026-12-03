@@ -106,6 +106,17 @@ test('A11 word sends one say through the stub and writes one assign row; the tex
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('A11b the real template has a TIME token for send-word and no token the word cannot fill', async () => {
+  const tpl = readFileSync(new URL('./words/assign.txt', import.meta.url), 'utf8');
+  assert.match(tpl, /\bTIME\b/);
+  const dir = tmp();
+  try {
+    let text = '';
+    await A.wordCmd({ to: 'X', laneId: 'c1' }, { lanes: [lane({ id: 'c1' })], tempDir: dir, now: () => NOW, send: (o) => { text = readFileSync(o.file, 'utf8'); return { code: 0 }; }, writeRow: () => ({ ok: true }), out: () => {} });
+    assert.doesNotMatch(text, /\{[A-Z_]+\}/, 'every {TOKEN} is filled');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('A12 word refuses a lane that is held, done, unknown or has an open wait; nothing is sent and no row is written', async () => {
   const dir = tmp();
   try {
