@@ -31,6 +31,7 @@ export function HealthStrip({ health }: { health: Strip }) {
             key={reader.id}
             data-testid={`health-reader-${reader.id}`}
             data-stale={reader.stale ? 'true' : 'false'}
+            data-status={reader.status}
             title={reader.detail}
             className={cn(
               'min-w-0 rounded-md border px-2 py-1 text-[0.6875rem] [overflow-wrap:anywhere]',
@@ -40,7 +41,12 @@ export function HealthStrip({ health }: { health: Strip }) {
             {reader.label.replace(/\s*\(.*\)$/, '')}
             {': '}
             {reader.stale ? 'stale' : 'fresh'}
-            {reader.ageMin === null ? '' : `, ${reader.ageMin} min`}
+            {/* Card agentic-os-polish-1, fault 5: a reader that did not answer well (degraded or error) shows its reason; its age would read as data age. */}
+            {reader.status !== 'ok' && reader.detail !== ''
+              ? `, ${reader.detail}`
+              : reader.ageMin === null
+                ? ''
+                : `, ${reader.ageMin} min`}
           </li>
         ))}
       </ul>

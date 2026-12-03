@@ -119,7 +119,8 @@ async function waitForHydration(page: Page): Promise<void> {
 const refreshButton = (page: Page): Locator =>
   page.getByRole('button', { name: /updated \d+s ago/ });
 
-const h2 = (page: Page, name: RegExp): Locator => page.getByRole('heading', { level: 2, name });
+// Card agentic-os-polish-1, fault 1: "Waiting for you" is an h3 on the overview now (the box has one h2, "Ready for Dave"), so no level is pinned.
+const h2 = (page: Page, name: RegExp): Locator => page.getByRole('heading', { name });
 
 async function box(locator: Locator, what: string) {
   const found = await locator.boundingBox();

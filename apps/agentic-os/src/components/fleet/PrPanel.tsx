@@ -24,7 +24,7 @@ export function PrPanel({ prs, onSelect }: { prs: PrRow[]; onSelect: (id: string
       {prs.length === 0 ? (
         <p
           data-testid="pr-panel-empty"
-          className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground"
+          className="px-1 text-xs text-muted-foreground"
         >
           No PR is watched by a live session.
         </p>
