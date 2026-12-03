@@ -140,9 +140,67 @@ test('A13 a failed send writes no assign row', async () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('A22 critic 1: word waits for an async writeRow, and a failed write is reported with exit 1', async () => {
+  const dir = tmp(); const rows = []; const out = []; const errs = [];
+  try {
+    const slow = async (r) => { await new Promise((res) => setTimeout(res, 30)); rows.push(r); return { ok: true }; };
+    const code = await A.wordCmd({ to: 'X', laneId: 'c1' }, { lanes: [lane({ id: 'c1' })], tempDir: dir, send: () => ({ code: 0 }), writeRow: slow, out: (l) => out.push(l), err: (l) => errs.push(l) });
+    assert.equal(code, 0);
+    assert.equal(rows.length, 1, 'the row exists when wordCmd resolves');
+    const bad = await A.wordCmd({ to: 'X', laneId: 'c1' }, { lanes: [lane({ id: 'c1' })], tempDir: dir, send: () => ({ code: 0 }), writeRow: async () => { throw new Error('disk full'); }, out: (l) => out.push(l), err: (l) => errs.push(l) });
+    assert.equal(bad, 1);
+    assert.match(errs.join('\n'), /assign row NOT written/);
+    assert.doesNotMatch(out.join('\n').split('\n').slice(1).join('\n'), /one assign row written/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('A23 critic 2: a held lane with a prose scope makes every pick overlap unknown, never none', () => {
+  const r = run([held('h1', 'OWNS: the sampler script'), lane({ id: 'c1', scope: 'OWNS: `scripts/x.mjs`' })]);
+  const line = r.lines.find((l) => l.startsWith('PICK c1'));
+  assert.match(line, /overlap unknown/);
+  assert.match(line, /h1/);
+  assert.doesNotMatch(line, /overlap none/);
+});
+
+test('A24 critic 3: a glob, a bare file name and a ./ prefix overlap the real path', () => {
+  const cases = [['scripts/coordination/*.mjs', 'scripts/coordination/seat-assign.mjs'], ['lane.mjs', 'scripts/coordination/lane.mjs'], ['./scripts/a.mjs', 'scripts/a.mjs'], ['scripts/b/**', 'scripts/b/c/d.mjs']];
+  for (const [heldPath, candPath] of cases) {
+    const r = run([held('h1', `OWNS: \`${heldPath}\``), lane({ id: 'c1', scope: `OWNS: \`${candPath}\`` })]);
+    assert.deepEqual(r.picks.map((p) => p.id), [], `${heldPath} vs ${candPath}`);
+    assert.match(r.lines.join('\n'), /DROP c1: overlaps h1/);
+  }
+  const apart = run([held('h1', 'OWNS: `scripts/coordination/*.mjs`'), lane({ id: 'c1', scope: 'OWNS: `scripts/github/x.mjs`' })]);
+  assert.deepEqual(apart.picks.map((p) => p.id), ['c1']);
+  assert.deepEqual(A.pathsOf('`scripts/a/*.mjs` `*.md` `./x/y.mjs`'), ['scripts/a', 'x/y.mjs']);
+});
+
+test('A25 critic 4: a lane row with no waits_on field is dropped as "waits not checked", and word refuses it', async () => {
+  const noField = (() => { const l = lane({ id: 'c1' }); delete l.waits_on; return l; })();
+  const r = run([noField, lane({ id: 'c2' })]);
+  assert.deepEqual(r.picks.map((p) => p.id), ['c2']);
+  assert.match(r.lines.join('\n'), /DROP c1: waits not checked/);
+  const dir = tmp(); const sent = [];
+  try {
+    const code = await A.wordCmd({ to: 'X', laneId: 'c1' }, { lanes: [noField], tempDir: dir, send: (o) => { sent.push(o); return { code: 0 }; }, writeRow: () => ({ ok: true }), err: () => {} });
+    assert.equal(code, 1);
+    assert.equal(sent.length, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('A26 critic 5: readyIdsOf gives the ready ids, [] for no ready lane, and null for a refusal or bad output; callerOf gives the holder session id', () => {
+  assert.deepEqual(A.readyIdsOf('{"ok":true,"ready":{"id":"re-a"}}'), ['re-a']);
+  assert.deepEqual(A.readyIdsOf('{"ok":true,"ready":[{"id":"re-a"},{"id":"re-b"}]}'), ['re-a', 're-b']);
+  assert.deepEqual(A.readyIdsOf('{"ok":true,"result":"none"}'), []);
+  assert.equal(A.readyIdsOf('{"ok":false,"refusal":"one re- lane per session"}'), null);
+  assert.equal(A.readyIdsOf('not json'), null);
+  const b = { lanes: [held('re-x', 'x')] };
+  assert.equal(A.callerOf(b, 'Holder re-x'), 're-x-sid-0000-0000');
+  assert.equal(A.callerOf(b, 'Nobody'), 'Nobody');
+});
+
 const board = () => ({
   me_name: 'Compaction',
-  lanes: [held('l1', 'x'), { ...held('l2', 'x'), owner_session_id: 'l1-sid-0000-0000', owner_name: 'Holder l1' }, held('l3', 'x'), lane({ id: 'free' })],
+  lanes: [held('l1', 'SECRET-SCOPE-TEXT'), { ...held('l2', 'SECRET-SCOPE-TEXT'), owner_session_id: 'l1-sid-0000-0000', owner_name: 'Holder l1' }, held('l3', 'SECRET-SCOPE-TEXT'), lane({ id: 'free' })],
   peers: [{ id: 'l1-sid-0000-0000', working_on: 'SECRET-WORKING-ON' }],
 });
 const snapshot = { exportedAt: '2026-12-03T14:59:00.000Z', builders: [{ lane: 'l1', lastFact: { kind: 'go' }, openRun: { pid: 5 }, waitsOnAgeMin: 12, taps: 2 }, { lane: 'l3', lastFact: null, openRun: null, waitsOnAgeMin: null, taps: 0 }] };
@@ -156,7 +214,7 @@ test('A14 view: one row per holder session, with the allowlisted fields only and
   const allowed = ['name', 'board', 'lane', 'otherLanes', 'title', 'band', 'step', 'age', 'wait', 'heartbeat', 'openTaps'];
   for (const b of j.builders) assert.deepEqual(Object.keys(b).sort(), [...allowed].sort());
   const text = JSON.stringify(j);
-  assert.doesNotMatch(text, /SECRET-NOTE-TEXT|SECRET-WORKING-ON/);
+  assert.doesNotMatch(text, /SECRET-NOTE-TEXT|SECRET-WORKING-ON|SECRET-SCOPE-TEXT/);
   assert.doesNotMatch(text, /"note"|"scope"|"working_on"/);
 });
 
