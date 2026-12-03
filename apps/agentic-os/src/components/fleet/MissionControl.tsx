@@ -468,7 +468,8 @@ function LiveIndicator({
             className="tabular-nums text-muted-foreground"
             title="Local time of the server read. Unlike the relative age, this cannot keep counting while the data underneath it is frozen."
           >
-            {`· polls 5s · data as of ${serverClock}`}
+            <span className="hidden sm:inline">{'· polls 5s '}</span>
+            {`· data as of ${serverClock}`}
           </span>
         )}
       </div>

@@ -90,6 +90,26 @@ test('4 the bar does not make the page scroll sideways at 390 px', async ({ page
   expect(overflow).toBeLessThanOrEqual(0);
 });
 
+test('6 on a phone the bar is two lines at most (100 px), and the Soon menu is not clipped on desktop', async ({ page }) => {
+  await page.goto('/');
+  const width = page.viewportSize()?.width ?? 1280;
+  const bar = (await page.getByTestId('top-bar').boundingBox())!;
+  if (width < 640) {
+    expect(bar.height, 'the phone bar height (first measure: about 108 px, three lines)').toBeLessThanOrEqual(100);
+    return;
+  }
+  test.skip(width < 1024, 'below 1024 px the menu opens inline in the scrolling row');
+  await page.getByTestId('nav-soon').locator('summary').click();
+  const items = page.getByTestId('nav-soon').locator('[data-testid="nav-tab"]:visible');
+  await expect(items).toHaveCount(3);
+  for (const box of await items.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right }; }))) {
+    expect(box.right, 'a menu item must stay inside the screen').toBeLessThanOrEqual(width);
+    expect(box.left).toBeGreaterThanOrEqual(0);
+  }
+  const hit = await items.first().evaluate((el) => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return el === top || el.contains(top); });
+  expect(hit, 'the first menu item must be the top element at its centre, not covered by the Progress link').toBe(true);
+});
+
 test('5 a heading reached by focus is not hidden under the bar', async ({ page }) => {
   await page.goto('/');
   const barBottom = await page.getByTestId('top-bar').evaluate((el) => Math.round(el.getBoundingClientRect().bottom));

@@ -64,16 +64,17 @@ export function NavTabs({ view, onSelect }: { view: ViewId; onSelect: (view: Vie
     <nav
       data-testid="nav-tabs"
       aria-label="Views"
-      className="flex min-w-0 flex-1 flex-nowrap items-center gap-x-1.5 overflow-x-auto"
+      className="flex min-w-0 flex-1 flex-nowrap items-center gap-x-1.5 overflow-x-auto lg:overflow-visible"
     >
       <span className="shrink-0 py-2.5 pr-3 text-xs font-bold">{'\u258c'}agentic-os</span>
       {TABS.filter(isLive).map(tabButton)}
-      <details data-testid="nav-soon" className="group flex shrink-0 items-center">
+      <details data-testid="nav-soon" className="group flex shrink-0 items-center lg:relative">
         <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1 whitespace-nowrap px-2.5 text-xs text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
           Soon
           <span aria-hidden className="transition-transform group-open:rotate-90">{'\u203a'}</span>
         </summary>
-        <div className="flex items-center gap-x-1.5">{TABS.filter((tab) => !isLive(tab)).map(tabButton)}</div>
+        {/* From 1024 px the nav no longer scrolls, so the menu is a popover; below that it opens inline in the scrolling row. */}
+        <div className="flex items-center gap-x-1.5 lg:absolute lg:left-0 lg:top-full lg:z-50 lg:min-w-44 lg:flex-col lg:items-stretch lg:gap-x-0 lg:rounded-md lg:border lg:bg-card lg:p-1 lg:shadow-lg">{TABS.filter((tab) => !isLive(tab)).map(tabButton)}</div>
       </details>
     </nav>
   );
