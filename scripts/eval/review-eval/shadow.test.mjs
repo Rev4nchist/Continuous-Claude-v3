@@ -524,7 +524,7 @@ const retroOnce = async (t, over = {}) => { const out = []; const code = await m
 test('R10 an incomplete engine run is a final void_partial row, so a later retro does not pay for the round again (breaks if incomplete returns no record and stays engine_pending)', async () => {
   const t = twoRoundPr();
   let calls = 0;
-  const replayRun = async () => { calls += 1; return { exit: 1, status: 'incomplete', reason: 'coverage incomplete', record: { sha40: t.A } }; };
+  const replayRun = async () => { calls += 1; return { exit: 1, status: 'incomplete', reason: 'coverage incomplete', record: {} }; };
   assert.equal((await retroOnce(t, { replayRun })).code, 0);
   assert.deepEqual(t.readRows().map((r) => r.state), ['void_partial', 'void_partial']);
   const first = calls;
