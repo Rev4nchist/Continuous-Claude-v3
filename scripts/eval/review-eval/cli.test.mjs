@@ -854,3 +854,37 @@ test('L7 freeze --engine --prompt-version records the contextVersion in the entr
   assert.equal(await main(['freeze', '--engine', '--prompt-version', 'v2', '--config', file, '--root', root], quiet()), 0);
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).engineFreezes.v2.contextVersion, 'none');
 });
+
+// ---------- re-p4-harness: the critic's items 2 to 4 (reserve range, skipped rows in score, one arm id one arm) ----------
+const RES = `${'1'.repeat(40)}..${'2'.repeat(40)}`;
+const OPEN = `${'3'.repeat(40)}..${'4'.repeat(40)}`;
+const reserveFixture = () => goldDir([goldRow(1, { target: { range: RES }, split: 'reserve' }), goldRow(2, { target: { range: RES }, source: 'B', suite: 'capability', split: 'holdout', provenance: { ...B_PROV } }), goldRow(3, { target: { range: OPEN } })]);
+
+test('L8 replay --gold-ranges and replay --range refuse a range that a reserve row also names (breaks if a range shared by a reserve row and a holdout row is replayed, so the reserve tree is reviewed)', async () => {
+  const dir = reserveFixture();
+  const calls = [];
+  assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', dir, '--prompt-version', 'v2'], replayStub(calls)), 0);
+  assert.deepEqual(calls.map((c) => c.range), [OPEN]);
+  calls.length = 0;
+  assert.equal(await main(['replay', '--range', RES, '--gold-dir', dir, '--prompt-version', 'v2'], replayStub(calls)), 2);
+  assert.equal(calls.length, 0);
+  assert.equal(await main(['replay', '--range', OPEN, '--gold-dir', dir, '--prompt-version', 'v2'], replayStub(calls)), 0);
+  assert.equal(calls.length, 1);
+});
+
+test('L9 score leaves skipped rows out of the card and reports their count (breaks if a no-files skip is scored as a failed run of its arm)', async () => {
+  const dir = scoreDir(armRows([{}, { status: 'skipped', reasonCode: 'no-files' }]));
+  const io = quiet();
+  const out = path.join(tmp(), 'card.json');
+  assert.equal(await main(['score', '--dir', dir, '--out', out], { ...io, cfg: freezeCfg }), 0);
+  const card = JSON.parse(readFileSync(out, 'utf8'));
+  assert.deepEqual(card.arms, ['a-v1']);
+  assert.equal(card.skippedRuns, 1);
+});
+
+test('L10 score refuses one arm id on two prompt versions with exit 2 (breaks if two prompts are pooled into one arm and one freeze is dropped)', async () => {
+  const dir = scoreDir(armRows([{ armId: 'same' }, { armId: 'same' }]));
+  const io = quiet();
+  assert.equal(await main(['score', '--dir', dir], { ...io, cfg: freezeCfg }), 2);
+  assert.match(io.out.join('\n'), /same/);
+});

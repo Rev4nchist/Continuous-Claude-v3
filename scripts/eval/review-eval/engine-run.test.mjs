@@ -152,6 +152,21 @@ test('H3 runEngine tells a no-files refusal from another refusal: status skipped
   assert.deepEqual([b.status, b.reasonCode], ['failed', undefined]);
 });
 
+test('H3b runEngine gives reviewHead a prepareReview that throws no-files on an empty tree, and reviewHead turns that throw into the refusal H3 reads (breaks if the engine has no no-files path, so a skip never fires)', async () => {
+  const h = harness();
+  const cleaned = [];
+  await runEngine(h.args, { ...h.deps, prepareReview: async () => ({ files: [], ref: 'a..b', cleanup: () => cleaned.push(1) }) });
+  const prepare = h.seen.deps.prepareReview;
+  assert.equal(typeof prepare, 'function', 'reviewHead must get a prepareReview');
+  await assert.rejects(() => prepare({ input: { range: 'a..b' } }), /^Error: no-files:/);
+  assert.equal(cleaned.length, 1, 'the empty tree is cleaned up');
+  const kept = [];
+  const h2 = harness();
+  await runEngine(h2.args, { ...h2.deps, prepareReview: async () => ({ files: ['x.js'], cleanup: () => kept.push(1) }) });
+  const prep = await h2.seen.deps.prepareReview({ input: { range: 'a..b' } });
+  assert.deepEqual([prep.files, kept.length], [['x.js'], 0], 'a tree with files passes through untouched');
+});
+
 test('H4 toEvalFindings carries the arm id, the prompt version and the count of uncertain Majors of the record (breaks if an arm run loses its tag)', () => {
   const got = toEvalFindings(record({ armId: 'v2-grok-4.7-high-cursor', promptVersion: 'v2', uncertainMajors: 2 }));
   assert.deepEqual([got.armId, got.promptVersion, got.uncertainMajors], ['v2-grok-4.7-high-cursor', 'v2', 2]);
