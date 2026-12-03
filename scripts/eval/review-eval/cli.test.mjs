@@ -784,8 +784,9 @@ test('L2 replay --range runs one range target with no PR and the given set (gold
   const calls = [];
   const io = replayStub(calls);
   const range = `${'1'.repeat(40)}..${'2'.repeat(40)}`;
-  assert.equal(await main(['replay', '--range', range, '--set', 'dev', '--prompt-version', 'v2'], io), 0);
-  assert.equal(await main(['replay', '--range', range], io), 0);
+  const empty = goldDir([]);
+  assert.equal(await main(['replay', '--range', range, '--set', 'dev', '--prompt-version', 'v2', '--gold-dir', empty], io), 0);
+  assert.equal(await main(['replay', '--range', range, '--gold-dir', empty], io), 0);
   assert.deepEqual(calls.map((c) => [c.range, c.set, c.pr, c.round, c.arm?.promptVersion]), [[range, 'dev', undefined, undefined, 'v2'], [range, 'gold', undefined, undefined, undefined]]);
   calls.length = 0;
   assert.equal(await main(['replay', '--range', range, '--pr', '5', '--round', '1'], io), 2);
@@ -887,4 +888,12 @@ test('L10 score refuses one arm id on two prompt versions with exit 2 (breaks if
   const io = quiet();
   assert.equal(await main(['score', '--dir', dir], { ...io, cfg: freezeCfg }), 2);
   assert.match(io.out.join('\n'), /same/);
+});
+
+test('L11 replay --range and --gold-ranges exit 2 on a --gold-dir that does not exist, so a typo cannot hide a reserve range (breaks if a missing folder reads as a gold set with no reserve row)', async () => {
+  const calls = [];
+  const missing = path.join(tmp(), 'no-such-gold');
+  assert.equal(await main(['replay', '--range', RES, '--gold-dir', missing, '--prompt-version', 'v2'], replayStub(calls)), 2);
+  assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', missing, '--prompt-version', 'v2'], replayStub(calls)), 2);
+  assert.equal(calls.length, 0);
 });
