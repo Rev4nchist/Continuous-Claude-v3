@@ -623,7 +623,7 @@ export function planOf(step, data, args) {
   }
   if (step === 'cli-skip') {
     const same = data.stampHead && data.head && String(data.stampHead).toLowerCase() === String(data.head).toLowerCase();
-    if (data.stampSkip !== 'flag' || !same) return { refuse: 'No question needed: pre-pr runs the CLI review by default. Ask only to skip it: run pre-pr --skip-cr --body <file> first.' };
+    if (data.stampSkip !== 'flag' || !same) return { refuse: 'No question needed: pre-pr runs the CLI review by default. Ask only to skip it, and the skip needs a flag stamp first: pre-pr --skip-cr --body <file> starts a full pre-pr run without the CLI review (it asks nothing before it runs), so take the V7.3 reads and the START word first. The question comes after its stamp, bound to that head, and is used once at open-pr.' };
     return { spec: cliSkipSpec(data), key: decisionKey({ branch: data.branch }), head: data.head, tree: null };
   }
   if (step === 'cli-run2') {
