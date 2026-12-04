@@ -897,3 +897,41 @@ test('L11 replay --range and --gold-ranges exit 2 on a --gold-dir that does not 
   assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', missing, '--prompt-version', 'v2'], replayStub(calls)), 2);
   assert.equal(calls.length, 0);
 });
+
+// ---------- re-p4-harness-followups, group 1 (cli.mjs): items 9 and 10 and the operand nit ----------
+//  C1 the holdout spend key has the range target                           -> two range targets that share a head count as one run
+//  C2 a replay flag with no value, or with a flag as its value, exits 2     -> a trailing --set reads as absent and a gold range runs as holdout
+//  C3 the arm flags refuse a missing operand the same way                   -> --model with no value reads as absent, so the run gets no arm
+test('C1 holdout spend counts two range targets that share one head as two runs (breaks if the spend key drops the range target, so the second range replaces the first)', async () => {
+  const RA = `${'1'.repeat(40)}..${'3'.repeat(40)}`;
+  const RB = `${'2'.repeat(40)}..${'3'.repeat(40)}`;
+  const dir = scoreDir([
+    { reviewer: 'engine', promptSha256: 'E1', pr: null, round: null, target: { range: RA } },
+    { reviewer: 'engine', promptSha256: 'E1', pr: null, round: null, target: { range: RB } },
+  ]);
+  const ledger = path.join(tmp(), 'h.jsonl');
+  assert.equal(await main(['score', '--dir', dir, '--holdout-spend'], { ...quiet(), cfg: freezeCfg, spendLedger: ledger }), 0);
+  assert.equal(JSON.parse(readFileSync(ledger, 'utf8').trim()).holdoutRuns, 2);
+});
+
+test('C2 replay refuses a flag with no value or with a flag as its value: exit 2, nothing runs (breaks if a trailing --set reads as absent, so a gold range runs under the default set)', async () => {
+  const calls = [];
+  const io = replayStub(calls);
+  const range = `${'1'.repeat(40)}..${'2'.repeat(40)}`;
+  const empty = goldDir([]);
+  assert.equal(await main(['replay', '--range', range, '--gold-dir', empty, '--set'], io), 2);
+  assert.equal(await main(['replay', '--range', range, '--gold-dir', empty, '--set', '--prompt-version', 'v2'], io), 2);
+  assert.equal(await main(['replay', '--pr', '5', '--round', '1', '--set'], io), 2);
+  assert.equal(calls.length, 0, 'no run starts on a flag with no value');
+  assert.equal(await main(['replay', '--pr', '5', '--round', '1', '--set', 'dev'], io), 0, 'a flag with a value still runs');
+});
+
+test('C3 the arm flags refuse a missing operand: --model, --backend, --prompt-version and --arm-id with no value exit 2 (breaks if a flag with no operand reads as absent, so the run gets no arm or the default arm)', async () => {
+  const calls = [];
+  const io = replayStub(calls);
+  for (const f of ['--model', '--backend', '--prompt-version', '--arm-id']) {
+    assert.equal(await main(['replay', '--pr', '5', '--round', '1', f], io), 2, f);
+    assert.equal(await main(['replay', '--pr', '5', '--round', '1', f, '--set', 'dev'], io), 2, `${f} followed by a flag`);
+  }
+  assert.equal(calls.length, 0);
+});
