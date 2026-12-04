@@ -349,9 +349,11 @@ test.describe('nav shell', () => {
 
     const tabs = page.getByTestId('nav-tabs').getByTestId('nav-tab');
     await expect(tabs).toHaveCount(10);
-    expect(await tabs.evaluateAll((els) => els.map((el) => el.getAttribute('data-tab')))).toEqual(
-      TABS.map((t) => t.tab),
-    );
+    // Card agentic-os-header: the seven live tabs come first in the row, then the three unbuilt ones inside the Soon menu.
+    expect(await tabs.evaluateAll((els) => els.map((el) => el.getAttribute('data-tab')))).toEqual([
+      ...TABS.filter((t) => t.tag === null).map((t) => t.tab),
+      ...TABS.filter((t) => t.tag !== null).map((t) => t.tab),
+    ]);
     await expect(page.getByTestId('nav-tabs')).toContainText('agentic-os');
 
     for (const { tab, label, tag } of TABS) {

@@ -56,8 +56,10 @@ test('1 one waiting list: the session asks sit inside the Waiting for you box, u
 
 test('2 the nav tabs sit in one row, and the page does not scroll sideways', async ({ page }) => {
   await page.goto('/');
-  const tabs = page.getByTestId('nav-tab');
-  await expect(tabs).toHaveCount(10);
+  // Card agentic-os-header: the three unbuilt tabs sit in the closed Soon menu, so the row holds the seven live ones; all ten stay in the page.
+  await expect(page.getByTestId('nav-tab')).toHaveCount(10);
+  const tabs = page.locator('[data-testid="nav-tab"]:visible');
+  await expect(tabs).toHaveCount(7);
   const tops = await tabs.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
   expect(new Set(tops).size, `tab tops ${JSON.stringify(tops)}`).toBe(1);
   // The row may scroll inside the nav, never the page.
