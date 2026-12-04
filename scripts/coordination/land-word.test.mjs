@@ -50,6 +50,7 @@ function fixture(world = {}) {
       const body = fs.readFileSync(f, 'utf8');
       calls.texts.push(body);
       calls.sendArgs = args;
+      if (w.sendStatus) return { status: w.sendStatus, stdout: `=== SEND-WORD TEXT (copy this into SendMessage, nothing else) ===\n${body}\n`, stderr: 'send-word: say failed for Builder; sent to nobody' };
       return { status: 0, stdout: `=== SEND-WORD TEXT (copy this into SendMessage, nothing else) ===\n${body}\n`, stderr: '' };
     }
     throw new Error(`unexpected child ${file}`);
@@ -232,6 +233,18 @@ describe('go', () => {
     assert.match(sent, /TIME/, 'the clock token is left for send-word to fill');
     const rows = readRows({ kind: 'land-go', lane: LANE }, { env: f.env });
     assert.equal(rows.length, 1);
+    assert.equal(rows[0].row.facts.pr, 807);
+  });
+
+  test('L9f a failed send still leaves a land-go row, prints SEND FAILED and names SendMessage as the fallback (card coord-word-receiver-fix)', () => {
+    const f = fixture({ sendStatus: 1 }); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(r.lines[0], /^SEND FAILED go PR 807/);
+    assert.match(text(r), /SendMessage/);
+    assert.match(text(r), /GO LAND 807/, 'the go text is printed so it can be pasted into SendMessage');
+    const rows = readRows({ kind: 'land-go', lane: LANE }, { env: f.env });
+    assert.equal(rows.length, 1, 'the go was given: the row exists although the send failed');
     assert.equal(rows[0].row.facts.pr, 807);
   });
 
