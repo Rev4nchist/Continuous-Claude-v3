@@ -208,7 +208,9 @@ function goMode(o, deps) {
   const sent = sendText(goText, { ...o, kind: 'GO', head: pre.head }, deps);
   if (!sent.ok) {
     const block = blockLines(sent.out);
-    return { exitCode: 1, lines: [`SEND FAILED go PR ${pr}: ${sent.detail}. The land-go row is written. Send the go text by SendMessage.`, ...(block.length ? block : ['GO TEXT (replace TIME with the clock):', goText])] };
+    // Only a text that send-word itself printed (it passed the scan) goes out. A refusal, such as a scan stop, never prints the raw text: that would route around the scan.
+    if (block.length) return { exitCode: 1, lines: [`SEND FAILED go PR ${pr}: ${sent.detail}. The land-go row is written. Send the go text by SendMessage.`, ...block] };
+    return { exitCode: 1, lines: [`SEND REFUSED go PR ${pr}: ${sent.detail}. The land-go row is written. No go text: the seat writes the go by hand.`] };
   }
   return { exitCode: 0, lines: [`PASS go PR ${pr}: the go was sent for head ${short(pre.head)}`, ...blockLines(sent.out)] };
 }
