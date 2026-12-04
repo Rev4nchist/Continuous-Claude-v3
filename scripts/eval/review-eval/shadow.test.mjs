@@ -15,6 +15,7 @@
 //  sF21 starved sample passes              -> ignore sampleStarved
 //  (sF3 summary round, sF6-sF9 match, sF11-sF12 judge: github/match/judge test files.)
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { PAIR_STATES, crFindings, decideBand, engineRecordPath, main, pairState, scoreBand } from './shadow.mjs';
 import { underLocalReview } from './config.mjs';
+import { BAND_SET_FILES, REVIEWER_SET_FILES } from './engine-version.mjs';
 import { readLedger, reserveRun } from '../../github/cursor-review.mjs';
 
 // Card tool-followups-1203: the real engine and the retro read and now append to the LIVE cursor ledger (~/.claude/state/cursor-review-ledger.jsonl) unless a test names
@@ -780,4 +782,104 @@ test('LP1 a retro with the default engine copies the replay start to the live le
   assert.ok(runs >= 1, 'the retro made at least one replay');
   assert.equal(readLedger(live).entries.filter((e) => e.phase === 'start' && e.sessionId === 'review-shadow').length, runs, 'each start is in the live ledger that deps named');
   assert.equal(readLedger(stray).entries.length, strayBefore, 'nothing is written to the default live ledger');
+});
+
+// ---------- re-demote-mechanism: decide output as a stable row list; the escape baseline from fix-chains (map: shadow decide output contract) ----------
+// decideBand keeps verdict, failed and proposal and adds rows: [{ name, value, verdict: 'PASS' | 'FAIL' | 'NOTE' }] in one fixed order, so the scoreboard reads it as a generic list.
+//  ND1 the row list has the eight names in a fixed order, and a failed name is a FAIL row     -> no rows, or a row list that drifts
+//  ND2 a null escape baseline gives a NOTE escapeRate row and never holds                      -> a null baseline compares with 0 and holds
+//  ND3 a known baseline compares: over it is a FAIL row and holds, at or under it is PASS     -> the rate is never compared
+//  ND4 the pairedBar row is NOTE while its item is open, whatever the value                    -> the paired bar gates the verdict early
+//  ND5 scorecard reads escape-baseline.json: the band rate is escapes over prsMerged           -> decideBand never gets the baseline
+const GOOD = { holdoutRecall: 0.9, engineRecall: 0.9, crRecall: 0.8, precision: { real: 30, noise: 2, unverified: 0, value: 30 / 32 }, majorsCumulative: 25, sampleStarved: false, securityEscapes4w: 0, waivers4w: 0, escapeRate4w: null, escapeBaseline: null, recentMisses: 0 };
+const ROW_NAMES = ['holdoutRecall', 'shadowRecall', 'precision', 'minMajors', 'securityEscape', 'waivers', 'escapeRate', 'pairedBar'];
+
+test('ND1 decideBand lists eight rows in a fixed order and a failed check is a FAIL row (breaks if the rows are missing or reorder, so the scoreboard reads a drifting list)', () => {
+  const ok = decideBand(GOOD, bar);
+  assert.deepEqual(ok.rows.map((r) => r.name), ROW_NAMES);
+  assert.ok(ok.rows.every((r) => ['PASS', 'FAIL', 'NOTE'].includes(r.verdict) && 'value' in r));
+  assert.equal(ok.verdict, 'eligible');
+  const bad = decideBand({ ...GOOD, holdoutRecall: 0.5, waivers4w: 1 }, bar);
+  assert.deepEqual(bad.rows.filter((r) => r.verdict === 'FAIL').map((r) => r.name), ['holdoutRecall', 'waivers']);
+  assert.deepEqual(bad.failed, ['holdoutRecall', 'waivers'], 'failed stays as it was');
+});
+
+test('ND2 a null escape baseline is a NOTE row and holds nothing, even with a rate (breaks if a null baseline compares with 0, so any escape holds the band)', () => {
+  const d = decideBand({ ...GOOD, escapeRate4w: 0.2, escapeBaseline: null }, bar);
+  const row = d.rows.find((r) => r.name === 'escapeRate');
+  assert.equal(row?.verdict, 'NOTE');
+  assert.ok(!d.failed.includes('escapeRate'));
+  assert.equal(d.verdict, 'eligible');
+  assert.equal(decideBand({ ...GOOD, escapeRate4w: null, escapeBaseline: 0.1 }, bar).rows.find((r) => r.name === 'escapeRate')?.verdict, 'NOTE', 'no rate yet is a NOTE too');
+});
+
+test('ND3 a known escape baseline compares: over it is FAIL and holds, at or under it is PASS (breaks if the rate is never compared once the baseline exists)', () => {
+  const over = decideBand({ ...GOOD, escapeRate4w: 0.2, escapeBaseline: 0.1 }, bar);
+  assert.equal(over.rows.find((r) => r.name === 'escapeRate')?.verdict, 'FAIL');
+  assert.ok(over.failed.includes('escapeRate'));
+  const at = decideBand({ ...GOOD, escapeRate4w: 0.1, escapeBaseline: 0.1 }, bar);
+  assert.equal(at.rows.find((r) => r.name === 'escapeRate')?.verdict, 'PASS');
+  assert.equal(at.verdict, 'eligible');
+});
+
+test('ND4 the pairedBar row is NOTE while its open item is open, and never fails the band (breaks if the paired bar gates the verdict before re-p4-winner-evidence)', () => {
+  for (const pairedBar of [undefined, null, { holdout: { delta: -1 } }]) {
+    const d = decideBand({ ...GOOD, pairedBar }, bar);
+    assert.equal(d.rows.find((r) => r.name === 'pairedBar')?.verdict, 'NOTE');
+    assert.equal(d.verdict, 'eligible');
+  }
+});
+
+test('ND5 scorecard reads escape-baseline.json and gives each band its rate, escapes over prsMerged, or null with no row (breaks if decide never sees the frozen baseline)', async () => {
+  const root = mkdtempSync(path.join(process.env.REVIEW_EVAL_TMP || os.tmpdir(), 'shadow-baseline-'));
+  const file = path.join(root, 'escape-baseline.json');
+  writeFileSync(file, JSON.stringify([{ band: 'CRITICAL', prsMerged: 20, escapes: 3, escapeRows: 3, allRows: 4, window: 'w' }, { band: 'HIGH', prsMerged: 0, escapes: 0, escapeRows: 0, allRows: 0, window: 'w' }]));
+  const out = [];
+  const deps = { cfg: { shadow: {} }, git: (a) => (a[0] === 'rev-parse' ? { status: 0, stdout: `${sha('d')}\n` } : { status: 0, stdout: '' }), computeVersions: () => ({ engineVersion: 'E-HEAD' }), escapeBaselinePath: file, stdout: (s) => out.push(s), stderr: () => {}, now: () => NOW };
+  assert.equal(await main(['scorecard', '--json', '--root', root], deps), 0);
+  const card = JSON.parse(out.join(''));
+  assert.equal(card.bands.CRITICAL.escapeBaseline, 0.15);
+  assert.equal(card.bands.HIGH.escapeBaseline, null, 'a band with no merged PR has no rate');
+  assert.equal(card.bands.MID.escapeBaseline, null, 'a band with no row has no rate');
+  assert.deepEqual(card.bands.CRITICAL.rows.map((r) => r.name), ROW_NAMES, 'the card carries the row list');
+});
+
+// ---------- re-demote-mechanism: the shadow path of engineVersion (map.md:1144, seat ruling 2026-12-04) ----------
+// The version the scorecard and the retro use comes from engine-version.mjs (the freeze set), read at the checkout head of a real temp repo.
+//  EV1 a change to a coderabbit.* key does not move engineVersion          -> a flip edits a hashed file again, so the counted window resets (finding 6)
+//  EV2 a change to a reviewer-set file moves engineVersion                 -> the version ignores the files that decide what the engine reviews
+const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_')));
+function versionRepo() {
+  const dir = mkdtempSync(path.join(process.env.REVIEW_EVAL_TMP || os.tmpdir(), 'shadow-version-'));
+  const run = (...a) => execFileSync('git', a, { cwd: dir, env: GIT_ENV, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  run('init', '-q', '-b', 'main');
+  for (const [k, v] of [['user.email', 't@t'], ['user.name', 't'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) run('config', k, v);
+  const config = (critical) => `${JSON.stringify({ greptile: { tier: 'low' }, coderabbit: { enabled: true, demoted: { critical }, blind_sample_rate: 0 }, matrix: { weights: { x: 1 } }, local_review: { enabled: true, bands: ['MID'], retry_max: 1, timeout_min: 40 } }, null, 2)}\n`;
+  const write = (rel, text) => { const abs = path.join(dir, ...rel.split('/')); mkdirSync(path.dirname(abs), { recursive: true }); writeFileSync(abs, text); };
+  for (const f of [...REVIEWER_SET_FILES, ...BAND_SET_FILES]) write(f, `// synthetic ${f}\n`);
+  write('review-router.config.json', config(false));
+  run('add', '-A'); run('commit', '-q', '-m', 'base');
+  const commit = (rel, text) => { write(rel, text); run('add', '-A'); run('commit', '-q', '-m', 'c'); };
+  const git = (args) => spawnSync('git', args, { cwd: dir, env: GIT_ENV, encoding: 'utf8', windowsHide: true });
+  const version = async () => {
+    const out = [];
+    const code = await main(['scorecard', '--json', '--root', path.join(dir, 'shadow-root')], { cfg: { shadow: {} }, repoRoot: dir, git, stdout: (s) => out.push(s), stderr: () => {}, now: () => NOW });
+    assert.equal(code, 0);
+    return JSON.parse(out.join('')).engineVersion;
+  };
+  return { dir, commit, config, version };
+}
+
+test('EV1 a change to a coderabbit.* key does not change the engine version the scorecard uses (breaks if the version hashes the whole config, so every flip resets the counted window)', async () => {
+  const r = versionRepo();
+  const before = await r.version();
+  r.commit('review-router.config.json', r.config(true));
+  assert.equal(await r.version(), before);
+});
+
+test('EV2 a change to a reviewer-set file changes the engine version the scorecard uses (breaks if the version ignores the reviewer-set files)', async () => {
+  const r = versionRepo();
+  const before = await r.version();
+  r.commit(REVIEWER_SET_FILES[0], `// synthetic changed ${REVIEWER_SET_FILES[0]}\n`);
+  assert.notEqual(await r.version(), before);
 });
