@@ -7,7 +7,7 @@
  *   --file         a text file with the token TIME (HH:MM and zone, e.g. "14:06 CST") and optionally TIME_S (HH:MM:SS and zone).
  *   --to           a receiver, one or more. Each gets one `lane.mjs say "<text>" --to <name> --lane <lane>` call.
  *                  --to holders      the owners of open lanes on the board (lane.mjs board --json, field owner_name), without the sender (me_name).
- *                  --to owner-of ID  the owner of lane ID. An unknown lane or one with no owner is a refusal (exit 2).
+ *                  --to owner-of ID  the owner of lane ID. A lane that is not on the board is a refusal (exit 2). A lane on the board with no owner is skipped with one stderr line; when no receiver is left, the send is a refusal.
  *                  A group can sit next to named receivers; one name gets one call. The log line names every receiver.
  *                  A board that cannot be read, or no receiver left, is a refusal (exit 2): nothing sent.
  *   --kind K [--head H] [--reply-to EVENT_ID]  also appends one GATE line (gate-lines.mjs form) to --log, at column 0, after the log line, from
@@ -246,6 +246,7 @@ function sessionIdOfName(board, key) {
 export function resolveReceivers(a, env, { needIds = false } = {}) {
   const named = a.to.map((n) => ({ name: n.trim(), address: n.trim(), sid8: null, key: foldName(n) }));
   const fromBoard = [];
+  const skippedLanes = [];
   if (needIds && named.length > 0 && !a.holders && a.ownerOf.length === 0) {
     // Only the watch flag needs the id of a named receiver, so a board that cannot be read here is not a refusal: the receiver is just not watched.
     let board = null;
@@ -269,7 +270,9 @@ export function resolveReceivers(a, env, { needIds = false } = {}) {
     }
     for (const id of a.ownerOf) {
       const l = board.lanes.find((x) => x.id === id);
-      if (!l || !l.owner_name) throw new Refusal('send-word: owner-of names a lane that is not on the board or has no owner: nothing sent');
+      // A lane that is not on the board is a typo: refuse the whole send. A lane on the board with no owner (a landed lane after `lane done`) has nobody to send to: skip it.
+      if (!l) throw new Refusal('send-word: owner-of names a lane that is not on the board: nothing sent');
+      if (!l.owner_name) { skippedLanes.push(id); continue; }
       fromBoard.push(entry(l));
     }
   }
@@ -281,7 +284,11 @@ export function resolveReceivers(a, env, { needIds = false } = {}) {
     seen.add(e.key);
     out.push({ name: e.name, address: e.address, sid8: e.sid8 });
   }
-  if (out.length === 0) throw new Refusal('send-word: no receiver (holders names no one besides you): nothing sent');
+  if (out.length === 0) {
+    const why = skippedLanes.length ? `owner-of lane ${skippedLanes.join(', ')} has no owner` : 'holders names no one besides you';
+    throw new Refusal(`send-word: no receiver (${why}): nothing sent`);
+  }
+  out.skipped = skippedLanes; // the caller says which lanes had no owner
   return out;
 }
 
@@ -501,6 +508,7 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
     const watchFlag = laneDmOnlyWhenWatched(env);
     // --kind writes a GATE line named by the handle, so it needs the session id of a named receiver too.
     const receivers = resolveReceivers(a, env, { needIds: watchFlag || a.kind !== null });
+    for (const id of receivers.skipped ?? []) process.stderr.write(`send-word: lane ${id} has no owner: skipped\n`);
 
     const now = readClock(env);
     const filled = fillTokens(template, now).replace(SRC_TIME, '$1');

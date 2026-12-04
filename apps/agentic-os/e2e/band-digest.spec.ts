@@ -144,3 +144,14 @@ test('7 a band cell is at least the touch size: 44 px on a phone, 24 px floor on
   const floor = width < 640 ? 44 : 24;
   expect(box.height, `cell height ${Math.round(box.height)} >= ${floor}`).toBeGreaterThanOrEqual(floor);
 });
+
+test('8 a band whose group turns "not checked" on a refresh stops filtering (CLI minor of PR 940)', async ({ page }) => {
+  await open(page);
+  await cell(page, 'P0').click();
+  await expect(cell(page, 'P0')).toHaveAttribute('aria-pressed', 'true');
+  // The next poll (every 5 s) reads a lane export that failed: the lane asks are "not checked" and the P0 cell is disabled.
+  writePagesFile('facts', { ...FACTS, board: undefined, sources: [{ name: 'lane-export', ok: false, read_at: null }] });
+  await expect(cell(page, 'P0')).toBeDisabled({ timeout: 20_000 });
+  await expect(cell(page, 'P0')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('waiting-empty')).not.toContainText('none in P0');
+});

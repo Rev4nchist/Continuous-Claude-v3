@@ -36,7 +36,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ciFacts } from './land-word.mjs';
-import { writeRow } from './seat-facts.mjs';
+import { readRows, writeRow } from './seat-facts.mjs';
 import { affectedOf } from './land-cascade.mjs';
 import { REQUIRES_FIXTURE } from '../github/hook-payload.mjs';
 
@@ -181,11 +181,43 @@ export function landDoneTargetedOn(env = process.env) {
   try { return JSON.parse(fs.readFileSync(flagsPath(env), 'utf8'))?.seat?.landDoneTargeted === true; } catch { return false; }
 }
 
-const defaultCascadeRows = (env) => {
+/** An open-prs.json older than this is not a list of the open branches now: a branch opened or merged since is wrong in it (card cascade-target-fixes). */
+export const OPEN_PRS_MAX_AGE_MIN = 10;
+
+/**
+ * The rows of open-prs.json. A snapshot that the export cut short (capped, deadline hit), that has no export time, or that is older than the limit
+ * throws: cascadeSection then prints NOT CHECKED and sends to every holder, the same as for an unreadable file.
+ */
+const defaultCascadeRows = (env, now = new Date()) => {
   const file = seam(env, 'POST_LAND_OPEN_PRS') || path.join(os.homedir(), '.claude', 'state', 'lane-dash', 'open-prs.json');
-  const rows = JSON.parse(fs.readFileSync(file, 'utf8'))?.rows;
-  if (!Array.isArray(rows)) throw new Error(`${path.basename(file)} has no rows`);
-  return rows;
+  const name = path.basename(file);
+  const snap = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!Array.isArray(snap?.rows)) throw new Error(`${name} has no rows`);
+  if (snap.capped === true || snap.deadlineHit === true) throw new Error(`${name} is incomplete (${snap.capped === true ? 'capped' : 'deadline hit'})`);
+  const at = Date.parse(snap.exportedAt);
+  if (!Number.isFinite(at)) throw new Error(`${name} has no export time`);
+  const ageMs = now.getTime() - at; // compared in ms: rounding to minutes first would let 10 min 59 s pass a 10 minute limit
+  if (ageMs > OPEN_PRS_MAX_AGE_MIN * 60_000) throw new Error(`${name} is ${Math.ceil(ageMs / 60_000)} min old (limit ${OPEN_PRS_MAX_AGE_MIN})`);
+  return snap.rows;
+};
+
+const laneCli = (env) => seam(env, 'POST_LAND_LANE_CLI') || path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
+
+/** The lane board as lane.mjs prints it. Throws when it cannot be read: the waits rule cannot run, so the section is NOT CHECKED. */
+function defaultBoard(env) {
+  const r = spawnSync(process.execPath, [laneCli(env), 'board', '--json'], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  if (r.error || r.status !== 0) throw new Error('the lane board cannot be read');
+  const board = JSON.parse(r.stdout);
+  if (!Array.isArray(board?.lanes)) throw new Error('the lane board has no lanes');
+  return board;
+}
+
+/** The lane of a head from the seat-facts rows (go and go-kept carry lane and head). Read only. A failed read, no row, or rows of more than one lane is "no lane". */
+const defaultLaneOfHead = (env) => (head) => {
+  try {
+    const lanes = new Set(readRows({ head }, { env }).map(({ row }) => row.lane));
+    return lanes.size === 1 ? [...lanes][0] : null;
+  } catch { return null; }
 };
 
 /**
@@ -193,14 +225,45 @@ const defaultCascadeRows = (env) => {
  * The landed lane's owner and the owner of each NOW branch get the word. Any NOW or NOT-CHECKED branch with no known lane,
  * or a failed read, sends to every holder: a builder is never dropped.
  */
+/**
+ * The lane of each open branch and the lanes it waits on, from the lane board (lane.branch, waits_on) and, for a branch with no lane.branch, the
+ * seat-facts go row of its head. A seam branchLanes overrides both. A branch with no lane is not in the map: it falls to every holder.
+ */
+function laneMaps(rows, d) {
+  const board = (d.cascadeBoard ?? (() => defaultBoard(d.env)))();
+  const byBranch = {};
+  const waitsOf = {};
+  for (const l of board.lanes) {
+    waitsOf[l.id] = Array.isArray(l.waits_on) ? l.waits_on : [];
+    if (l.branch && l.state !== 'done') byBranch[l.branch] = l.id;
+  }
+  const laneOfHead = d.laneOfHead ?? defaultLaneOfHead(d.env);
+  const onBoard = new Set(board.lanes.map((l) => l.id));
+  const lanes = {};
+  const waits = {};
+  for (const r of rows) {
+    // A go-row lane that the board does not list is unknown: as an owner-of target it would make send-word refuse the whole word.
+    const headLane = laneOfHead(r.head);
+    const id = d.branchLanes?.[r.headRef] ?? byBranch[r.headRef] ?? (onBoard.has(headLane) ? headLane : null);
+    if (!id) continue;
+    lanes[r.headRef] = id;
+    waits[r.headRef] = waitsOf[id] ?? [];
+  }
+  return { lanes, waits, landed: board.lanes.find((l) => l.id === d.landedLaneId) };
+}
+
 function cascadeSection({ mergeSha, lane }, d) {
   const everyone = ['--to', 'holders'];
   try {
-    const rows = (d.cascadeRows ?? (() => defaultCascadeRows(d.env)))();
-    const out = affectedOf({ repo: d.cascadeRepo ?? REPO_ROOT, mergeSha, rows, waits: d.cascadeWaits ?? {}, landedLane: lane });
-    const lanes = d.branchLanes ?? {};
+    const rows = (d.cascadeRows ?? (() => defaultCascadeRows(d.env, d.now())))();
+    const maps = laneMaps(rows, { ...d, landedLaneId: lane });
+    const out = affectedOf({ repo: d.cascadeRepo ?? REPO_ROOT, mergeSha, rows, waits: { ...maps.waits, ...(d.cascadeWaits ?? {}) }, landedLane: lane });
+    const lanes = maps.lanes;
     const lines = [];
-    const owners = new Set([lane]);
+    // A landed lane that is on the board with no owner (done, cleared) has nobody to send to: it is no target. One not on the board stays a target and send-word refuses it loud.
+    const landedNoOwner = maps.landed && !maps.landed.owner_name;
+    const owners = new Set(landedNoOwner ? [] : [lane]);
+    if (landedNoOwner) lines.push(`CASCADE note: lane ${lane} has no owner: not a receiver`);
     let fallback = false;
     for (const r of out) {
       const verdict = r.verdict === 'NOT-CHECKED' ? 'NOT CHECKED' : r.verdict;
@@ -211,8 +274,9 @@ function cascadeSection({ mergeSha, lane }, d) {
       }
       lines.push(line);
     }
-    if (!lines.length) lines.push('CASCADE none: no open branch');
-    return { lines, to: fallback ? everyone : [...owners].flatMap((l) => ['--to', 'owner-of', l]) };
+    if (!out.length) lines.push('CASCADE none: no open branch');
+    // No receiver left (an ownerless landed lane and no NOW branch): the word goes to every holder, never to nobody.
+    return { lines, to: fallback || owners.size === 0 ? everyone : [...owners].flatMap((l) => ['--to', 'owner-of', l]) };
   } catch (err) {
     return { lines: [`CASCADE NOT CHECKED: ${String(err.message).split('\n')[0]} (sent to every holder)`], to: everyone };
   }
