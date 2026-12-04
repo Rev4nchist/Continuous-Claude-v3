@@ -838,6 +838,10 @@
     {
       "path": "scripts/sync-to-active-cursor.test.sh",
       "reason": "pre-pr gate only; CI has no step"
+    },
+    {
+      "path": "scripts/factory/factory-init.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     }
   ],
   "deadGates": []
