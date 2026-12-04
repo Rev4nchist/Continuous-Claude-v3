@@ -2611,7 +2611,9 @@ const registryRepoFile = () => process.env.LANE_REGISTRY_REPO || join(PRIMARY, '
 const registryActiveFile = () => process.env.LANE_REGISTRY_ACTIVE || join(homeDir(), '.claude', 'project-registry.json');
 // The local registry holds app boards (a path outside the CCv3 tree). It lives under ~/.claude/state, outside the repo, so a register
 // for an app never edits a tracked file and the sync never touches it. LANE_REGISTRY_LOCAL and LANE_CCV3_TREE are overrides for tests.
-const registryLocalFile = () => process.env.LANE_REGISTRY_LOCAL || join(homeDir(), '.claude', 'state', 'project-registry.local.json');
+// With LANE_REGISTRY_PATH set and LANE_REGISTRY_LOCAL unset there is no local file (the override isolates it, as the resolver twins do): '' here.
+const registryLocalFile = () => process.env.LANE_REGISTRY_LOCAL
+  || (process.env.LANE_REGISTRY_PATH ? '' : join(homeDir(), '.claude', 'state', 'project-registry.local.json'));
 const ccv3Tree = () => normalizeRoot(process.env.LANE_CCV3_TREE || PRIMARY);
 const LOCAL_NOTE = 'This edits the local registry only (an app board outside the repo). The tracked registry and the live copy are untouched.';
 const PRIMARY_NOTE = 'This edits the repo registry in the primary checkout (an uncommitted change on main) and the live copy. ' +
@@ -2819,20 +2821,25 @@ function phonePageLine(key, board, artifact) {
   return `\nPhone page: run /publish-board ${key}`;
 }
 
-/** The raw keys of a registry file, or [] for a missing or unreadable one. */
-function rawKeys(file) {
+/** The raw {key, active} rows of a registry file, or [] for a missing, empty-named or unreadable one. */
+function rawEntries(file) {
+  if (!file) return [];
   try {
     const doc = JSON.parse(foldEol(fs.readFileSync(file)));
     return (Array.isArray(doc.projects) ? doc.projects : [])
       .filter((p) => p && typeof p === 'object')
-      .map((p) => p.key || slugOf(p.name || ''));
+      .map((p) => ({ key: p.key || slugOf(p.name || ''), active: String(p.status ?? 'active').toLowerCase() !== 'inactive' }));
   } catch { return []; }
 }
+const rawKeys = (file) => rawEntries(file).map((e) => e.key);
 
-/** A key lives in the tracked registry or in the local one, never both: a duplicate would need a silent winner. */
+/**
+ * A key lives in the tracked registry or in the local one, never both: a duplicate would need a silent winner.
+ * One exception: an INACTIVE tracked entry is a tombstone. An outside path may take its key through the local file.
+ */
 function assertKeyInOneRegistry(key, outside) {
   const other = outside ? registryRepoFile() : registryLocalFile();
-  if (rawKeys(other).includes(key)) {
+  if (rawEntries(other).some((e) => e.key === key && (!outside || e.active))) {
     throw new Error(`refusing: key '${key}' is already in the ${outside ? 'tracked' : 'local'} registry (${fwd(other)}); a key may be in one registry only. Unregister it there or pass --key`);
   }
 }
@@ -2851,6 +2858,9 @@ async function projectRegister(c) {
   // A path outside the CCv3 tree is an app board. It goes to the local registry only: the tracked registry and its live copy are
   // never read for a write and never edited (factory-guard-gaps). A key may be in one registry only.
   const outside = !isUnder(norm, ccv3Tree());
+  if (outside && !registryLocalFile()) {
+    throw new Error('refusing: LANE_REGISTRY_PATH is set, so there is no local registry for an app board. Set LANE_REGISTRY_LOCAL to a file for it, or unset LANE_REGISTRY_PATH.');
+  }
   if (!outside) assertRegistriesAgree();
   const entries = loadRegistry({ registryPath: registryRepoFile(), localPath: registryLocalFile(), env: {} });
   assertKeyInOneRegistry(key, outside);
@@ -2885,7 +2895,7 @@ async function projectUnregister(c) {
   // The default board is where every old row and every old lane.mjs lives. No path registers it again.
   if (key === DEFAULT_BOARD) throw new Error(`refusing: '${DEFAULT_BOARD}' is the default board; if it were unregistered, no command could register it again`);
   // An entry in the local registry is unregistered there; the tracked pair is not read.
-  const inLocal = rawKeys(registryLocalFile()).includes(key) && !rawKeys(registryRepoFile()).includes(key);
+  const inLocal = rawKeys(registryLocalFile()).includes(key) && !rawEntries(registryRepoFile()).some((e) => e.key === key && e.active);
   if (!inLocal) assertRegistriesAgree();
   const e = loadRegistry({ registryPath: registryRepoFile(), localPath: registryLocalFile(), env: {} }).find((x) => x.key === key);
   if (!e) throw new Error(`no registry entry with key '${key}'`);

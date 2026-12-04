@@ -98,3 +98,12 @@ test('registryConflictWarnings: one WARN line for each key that is in both the t
   assert.match(lines[0], /^WARN: registry key 'dup' is in both the tracked registry and the local registry; the tracked entry wins/);
   assert.deepEqual(registryConflictWarnings({ registryPath: tracked, env: {} }), [], 'no local file, no warning');
 });
+
+test('registryConflictWarnings: a key whose tracked entry is inactive (a tombstone) is no conflict', () => {
+  const tracked = write([e('tomb', 'C:/old', { status: 'inactive' }), e('live', 'C:/live')]);
+  const local = path.join(tmp, 'local-tomb.json');
+  fs.writeFileSync(local, JSON.stringify({ version: '1.0', projects: [e('tomb', 'C:/new'), e('live', 'C:/live-app')] }));
+  const lines = registryConflictWarnings({ registryPath: tracked, localPath: local, env: {} });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /registry key 'live'/);
+});
