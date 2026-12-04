@@ -50,6 +50,7 @@ function fixture(world = {}) {
       const body = fs.readFileSync(f, 'utf8');
       calls.texts.push(body);
       calls.sendArgs = args;
+      if (w.sendRefused) return { status: 1, stdout: '', stderr: 'send-word: the scan stopped the send (exit 1); rules listed-id; 1 hit: nothing sent, no log line, no text printed' };
       if (w.sendStatus) return { status: w.sendStatus, stdout: `=== SEND-WORD TEXT (copy this into SendMessage, nothing else) ===\n${body}\n`, stderr: 'send-word: say failed for Builder; sent to nobody' };
       return { status: 0, stdout: `=== SEND-WORD TEXT (copy this into SendMessage, nothing else) ===\n${body}\n`, stderr: '' };
     }
@@ -246,6 +247,16 @@ describe('go', () => {
     const rows = readRows({ kind: 'land-go', lane: LANE }, { env: f.env });
     assert.equal(rows.length, 1, 'the go was given: the row exists although the send failed');
     assert.equal(rows[0].row.facts.pr, 807);
+  });
+
+  test('L9g a send-word refusal (scan stop) prints no go text: SEND REFUSED, the row stays (CLI minor, seat ruling 19:14)', () => {
+    const f = fixture({ sendRefused: true }); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+    assert.equal(r.exitCode, 1);
+    assert.match(r.lines[0], /^SEND REFUSED go PR 807/);
+    assert.match(text(r), /the seat writes the go by hand/);
+    assert.doesNotMatch(text(r), /GO LAND 807/, 'a text that the scan refused is never printed');
+    assert.equal(readRows({ kind: 'land-go', lane: LANE }, { env: f.env }).length, 1);
   });
 
   test('L9c the sent text has no carriage return and no trailing newline, and no unfilled {FIELD}', () => {
