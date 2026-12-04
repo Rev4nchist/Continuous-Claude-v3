@@ -122,6 +122,10 @@
       "reason": "needs a browser and runs through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs (the main playwright config starts the app); CI and pre-pr run only the pure config"
     },
     {
+      "path": "apps/agentic-os/e2e/ranked-home.spec.ts",
+      "reason": "needs a browser and runs through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs (the main playwright config starts the app); CI and pre-pr run only the pure config"
+    },
+    {
       "path": "apps/agentic-os/e2e/header.spec.ts",
       "reason": "needs a browser and runs through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs (the main playwright config starts the app); CI and pre-pr run only the pure config"
     },
