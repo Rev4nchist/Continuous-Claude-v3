@@ -217,3 +217,28 @@ test('C3 checkVersionedFreeze: a changed contextVersion is not ok; the same one,
   const none = { engineFreezes: { v2: { promptSha256: { full: 'F-v2' }, contextVersion: 'none' } } };
   assert.equal(checkVersionedFreeze(none, { promptVersion: 'v2', build }).ok, true, 'the real context.mjs has no CONTEXT_VERSION: a freeze with none passes');
 });
+
+// ---------- re-p4-harness-followups, group 2: the v1 freeze keeps its contextVersion (item 5) ----------
+//  K1 recordEngineFreeze writes contextVersion to engineFreeze and keeps it on the versioned v1 entry -> a refresh drops the field, so the v1 context compare is skipped for good
+//  K2 checkEngineFreeze (a replay with no arm) compares the contextVersion when the freeze has one    -> a changed context passes a replay with no arm
+test('K1 recordEngineFreeze writes contextVersion to engineFreeze and keeps it on the versioned v1 entry (breaks if a refresh of v1 drops the field, so a later context change is never seen)', () => {
+  const file = path.join(tmp(), 'config.json');
+  writeFileSync(file, JSON.stringify({ engineFreezes: { v1: { promptVersion: 'v1', promptSha256: { full: 'OLD' }, contextVersion: 'ctx0' } } }));
+  const git = () => ({ status: 0, stdout: `${'cd'.repeat(20)}\n` });
+  const f = recordEngineFreeze({ git, cfgPath: file, build: () => ({ full: 'F1', delta: 'D1' }), contextVersion: 'ctx1' });
+  const cfg = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(f.contextVersion, 'ctx1');
+  assert.equal(cfg.engineFreeze.contextVersion, 'ctx1');
+  assert.equal(cfg.engineFreezes.v1.contextVersion, 'ctx1', 'the v1 entry keeps a contextVersion');
+});
+
+test('K2 checkEngineFreeze compares the contextVersion: a changed one is not ok, the same one, an old freeze with no field and a freeze of none pass (breaks if a replay with no arm ignores a context change)', () => {
+  const build = () => ({ full: 'F1', delta: 'D1' });
+  const frozen = { engineFreeze: { promptSha256: { full: 'F1' }, contextVersion: 'ctx1' } };
+  assert.equal(checkEngineFreeze(frozen, { build, contextVersion: 'ctx1' }).ok, true);
+  const changed = checkEngineFreeze(frozen, { build, contextVersion: 'ctx2' });
+  assert.equal(changed.ok, false);
+  assert.match(changed.reason, /context version changed/);
+  assert.equal(checkEngineFreeze({ engineFreeze: { promptSha256: { full: 'F1' } } }, { build, contextVersion: 'ctx9' }).ok, true, 'a freeze made before this card has no field: no compare');
+  assert.equal(checkEngineFreeze({ engineFreeze: { promptSha256: { full: 'F1' }, contextVersion: 'none' } }, { build }).ok, true, 'none against the real module');
+});
