@@ -6379,9 +6379,11 @@ function readRegistryFile(file) {
 }
 function loadRegistry(opts = {}) {
   const env = opts.env ?? process.env;
-  const out = readRegistryFile(registryFile(opts, env));
+  const local = readRegistryFile(localRegistryFile(opts, env));
+  const localKeys = new Set(local.map((e) => e.key));
+  const out = readRegistryFile(registryFile(opts, env)).filter((e) => !(localKeys.has(e.key) && e.status.toLowerCase() === "inactive"));
   const seen = new Set(out.map((e) => e.key));
-  for (const e of readRegistryFile(localRegistryFile(opts, env))) {
+  for (const e of local) {
     if (!seen.has(e.key)) out.push(e);
   }
   return out;

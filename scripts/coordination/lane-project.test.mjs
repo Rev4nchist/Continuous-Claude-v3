@@ -1449,6 +1449,77 @@ describe('app boards stay out of the tracked registry (factory-guard-gaps)', () 
   });
 });
 
+// factory-repo-config part A: an INACTIVE tracked entry is a tombstone (a local entry of the same key wins over it), and one
+// rule for the LANE_REGISTRY_PATH override. Scratch registry files only.
+describe('tombstones and the registry override rule (factory-repo-config A)', () => {
+  const dir = (n) => { const d = path.join(state.cacheRoot, n); fs.mkdirSync(d, { recursive: true }); return d; };
+  const fwd = (p) => p.replace(/\\/g, '/');
+  const read = (f) => fs.readFileSync(f, 'utf8');
+  const TREE = () => path.join(state.cacheRoot, 'frc-ccv3-tree');
+  const REPO_F = () => path.join(state.cacheRoot, 'frc-repo-registry.json');
+  const ACT_F = () => path.join(state.cacheRoot, 'frc-active-registry.json');
+  const LOC_F = () => path.join(state.cacheRoot, 'frc-local-registry.json');
+  const env = (extra = {}) => ({
+    LANE_REGISTRY_REPO: REPO_F(), LANE_REGISTRY_ACTIVE: ACT_F(), LANE_REGISTRY_PATH: REPO_F(), LANE_REGISTRY_LOCAL: LOC_F(),
+    LANE_CCV3_TREE: TREE(), LANE_SKIP_HOOK_PRECHECK: '1', ...extra,
+  });
+  const reg = (args, extra) => lane(state.cacheRoot, SA, ['project', ...args], env(extra));
+  let OLD; let NEW;
+
+  beforeEach(() => {
+    fs.mkdirSync(TREE(), { recursive: true });
+    OLD = dir('frc-old-path');
+    NEW = dir('frc-new-path');
+    const seed = JSON.stringify({ version: '1.0', projects: [
+      { name: 'continuous-claude', key: 'continuous-claude', path: fwd(TREE()), status: 'active' },
+      { name: 'old-app', key: 'old-app', path: fwd(OLD), status: 'inactive' },
+      { name: 'live-app', key: 'live-app', path: fwd(dir('frc-live')), status: 'active' },
+    ] }, null, 2) + '\n';
+    fs.writeFileSync(REPO_F(), seed);
+    fs.writeFileSync(ACT_F(), seed);
+    fs.rmSync(LOC_F(), { force: true });
+  });
+
+  it('an outside path reactivates an INACTIVE tracked key through the local file; the tracked bytes do not change', () => {
+    const before = { repo: read(REPO_F()), act: read(ACT_F()) };
+    const r = reg(['register', NEW, '--key', 'old-app']);
+    assert.equal(r.code, 0, r.all);
+    assert.deepEqual({ repo: read(REPO_F()), act: read(ACT_F()) }, before, 'the tracked registry was edited');
+    const w = lane(NEW, SA, ['project', 'which', '--json'], env());
+    assert.equal(w.code, 0, w.all);
+    assert.equal(JSON.parse(w.out).board, 'old-app');
+    assert.doesNotMatch(w.err, /WARN: registry key/, 'a tombstone is no conflict');
+  });
+
+  it('an ACTIVE tracked key is still refused for an outside path, and nothing is written', () => {
+    const r = reg(['register', NEW, '--key', 'live-app']);
+    assert.notEqual(r.code, 0, r.all);
+    assert.match(r.err, /already in the tracked registry/);
+    assert.equal(fs.existsSync(LOC_F()), false);
+  });
+
+  it('unregister of the local entry leaves the tracked tombstone resolving to nothing, not the old path', () => {
+    assert.equal(reg(['register', NEW, '--key', 'old-app']).code, 0);
+    const before = { repo: read(REPO_F()), act: read(ACT_F()) };
+    const u = reg(['unregister', 'old-app']);
+    assert.equal(u.code, 0, u.all);
+    assert.deepEqual({ repo: read(REPO_F()), act: read(ACT_F()) }, before, 'the tracked registry was edited');
+    for (const where of [NEW, OLD]) {
+      const w = lane(where, SA, ['project', 'which', '--json'], env());
+      assert.notEqual(w.code, 0, `${where} still resolves: ${w.out}`);
+    }
+  });
+
+  it('LANE_REGISTRY_PATH set with LANE_REGISTRY_LOCAL unset: register for an outside path refuses and names LANE_REGISTRY_LOCAL; nothing is written', () => {
+    const before = { repo: read(REPO_F()), act: read(ACT_F()) };
+    const r = reg(['register', NEW, '--key', 'fresh-app'], { LANE_REGISTRY_LOCAL: '' });
+    assert.notEqual(r.code, 0, r.all);
+    assert.match(r.err, /LANE_REGISTRY_LOCAL/);
+    assert.deepEqual({ repo: read(REPO_F()), act: read(ACT_F()) }, before);
+    assert.equal(fs.existsSync(LOC_F()), false);
+  });
+});
+
 describe('owner rule for note and add: refuse only a lane that a live session other than the caller holds (M7, F14)', () => {
   const QUIET = randomUUID();
   let seq = 0;
