@@ -761,3 +761,20 @@ test('R18 the shadow engine reads the live ledger for the weekly headroom and ma
   assert.equal(await engine({ pr: 1, rank: 1, sha40: sha('a') }), null, 'no engine record: the round stays pending');
   assert.equal(calls.length, 0, 'a full live week stops the replay before any run');
 });
+
+// ---------- re-demote-mechanism, carried seat note of 2026-12-03 (shadow.mjs:424 and :430) ----------
+// main takes deps.liveLedgerPath for its catch-up mirror, but builds the default engine without it. The engine then mirrors to the default live ledger path, not the one the caller named.
+//  LP1 the default engine of a retro mirrors the replay's start to the live ledger that main was given -> the start lands in another ledger, so the named live week stays one start short
+test('LP1 a retro with the default engine copies the replay start to the live ledger named in deps (breaks if main builds the default engine without deps.liveLedgerPath, so the start goes to the default live ledger)', async () => {
+  const t = twoRoundPr();
+  const live = path.join(t.root, 'named-live-ledger.jsonl');
+  const stray = process.env.CURSOR_REVIEW_LEDGER;
+  const strayBefore = readLedger(stray).entries.length;
+  const replayRun = async (_args, d) => {
+    reserveRun(d.ledgerPath, { ref: 'shadow-lp1', model: 'grok-4.7-high', band: null, sessionId: 'review-shadow', repo: 'x', purpose: 'review' }, { now: () => NOW });
+    return { exit: 3, status: 'cap' };
+  };
+  await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { liveLedgerPath: live, replayRun }));
+  assert.equal(readLedger(live).entries.filter((e) => e.phase === 'start' && e.sessionId === 'review-shadow').length, 1, 'the start is in the live ledger that deps named');
+  assert.equal(readLedger(stray).entries.length, strayBefore, 'nothing is written to the default live ledger');
+});

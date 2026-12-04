@@ -887,3 +887,20 @@ test('C3 a Cursor replay on the live ledger itself leaves one start (breaks if t
   assert.deepEqual([r.exit, r.status], [0, 'ok']);
   assert.equal(startsOf(t.live).length, 1);
 });
+
+// ---------- re-demote-mechanism, carried finding of PR 939 CLI run 1 (replay.mjs:185 and :195) ----------
+// The code comment says a failed mirror heals at the next replay. It does not when that replay uses another scratch ledger: the budget gate reads the live ledger and its own scratch ledger only.
+//  PM1 a failed mirror is retried before the next replay's budget gate   -> the live week and the cap never count the run whose copy failed
+test('PM1 a start whose copy to the live ledger failed still counts at the next replay on another scratch ledger (breaks if the mirror result is discarded and no retry runs before the budget gate)', async () => {
+  const t = cursorLedgerDeps();
+  liveStarts(t.live, 39);
+  t.deps.mirror = async () => { throw new Error('ledger lock busy'); };
+  const first = await replayRun({ pr: 207, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.deepEqual([first.exit, first.status], [0, 'ok'], '39 live starts and the run: 40, within the budget of 40');
+  assert.equal(startsOf(t.live).length, 39, 'the copy failed, so the live ledger is one start short');
+  delete t.deps.mirror;
+  t.deps.ledgerPath = path.join(t.dir, 'scratch-ledger-b.jsonl');
+  const second = await replayRun({ pr: 207, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.deepEqual([second.exit, second.status], [3, 'cap'], 'the first run is the 40th start, so the second is over the budget of 40');
+  assert.equal(startsOf(t.live).length, 40, 'the pending copy is written once the mirror works again');
+});
