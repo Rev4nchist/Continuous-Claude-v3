@@ -82,6 +82,14 @@ describe('withParsed prefilter (fix B)', () => {
     }
   });
 
+  it('PF5b: a quoted or variable-held encoded parameter, and its look-alikes, start the walker (seat read of b42ea6e1: the quotes are gone when pwsh reads its argv)', async () => {
+    const e = b64(MERGE_CALL);
+    for (const t of [`pwsh "-e" ${e}`, `pwsh '-e' ${e}`, `pwsh "-EncodedCommand" ${e}`, `pwsh -'e' ${e}`, `$p = '-e'; pwsh $p ${e}`,
+      `Start-Process pwsh -ArgumentList '-e','${e}'`, `Start-Process -FilePath pwsh -ArgumentList @('-enc', '${e}')`, `pwsh -e,${e}`, `pwsh --e ${e}`, `pwsh --enc ${e}`]) {
+      expect(await parsedOf('PowerShell', t), t).toBe(true);
+    }
+  });
+
   it('PF6: a character above U+007E starts the walker: typographic quotes, dashes and any other Unicode form', async () => {
     const quotes = ['‘', '’', '‚', '‛', '“', '”', '„', '‟'];
     for (const q of quotes) expect(await parsedOf('PowerShell', `gh pr mer${q}ge${q} 5 --squash`), `U+${q.charCodeAt(0).toString(16)}`).toBe(true);
@@ -96,8 +104,9 @@ describe('withParsed prefilter (fix B)', () => {
   });
 
   it('PF8 (control): -Encoding, -ErrorAction and plain ASCII with a program word stay off the walker', async () => {
-    for (const t of ['git log -3 | Out-File x.txt -Encoding utf8', 'git status -ErrorAction Stop', 'git diff -Exclude x', 'git log -en', 'git config --get user.email']) {
-      expect(await parsedOf('PowerShell', t), t).toBe(t === 'git log -en');
+    for (const t of ['git log -3 | Out-File x.txt -Encoding utf8', 'git status -ErrorAction Stop', 'git diff -Exclude x', 'git log -en', 'git config --get user.email', 'git log "-Encoding" utf8', 'git diff --exclude x', 'git log -encod x']) {
+      // -en and -encod are real prefixes of -EncodedCommand: they start the walker. -Encoding, -ErrorAction, -Exclude and --exclude are not prefixes: they do not.
+      expect(await parsedOf('PowerShell', t), t).toBe(t === 'git log -en' || t === 'git log -encod x');
     }
   });
 
