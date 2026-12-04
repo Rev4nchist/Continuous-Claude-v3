@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import type { MissionControlSnapshot } from '@/server/queries/mission-control';
 
 import { useLiveData } from '@/hooks/useLiveData';
+import { headingNeedsScroll } from '@/lib/sticky-scroll';
 import { cn } from '@/lib/utils';
 
 import { AccountingBar } from './AccountingBar';
@@ -133,7 +134,9 @@ export function MissionControl({
     heading.focus({ preventScroll: true });
     // The whole detail scrolls to the top of the screen, not only its heading.
     const { top, bottom } = heading.getBoundingClientRect();
-    if (top < 0 || bottom > window.innerHeight) area.scrollIntoView({ block: 'start' });
+    // The top bar is sticky (card agentic-os-header): a heading on screen but under the bar is hidden too (carried finding of PR 930).
+    const barBottom = document.querySelector('[data-testid="top-bar"]')?.getBoundingClientRect().bottom ?? 0;
+    if (headingNeedsScroll(top, bottom, barBottom, window.innerHeight)) area.scrollIntoView({ block: 'start' });
   }, [focusRequest, selected, panelState]);
 
   const changeView = (next: ViewId) => {

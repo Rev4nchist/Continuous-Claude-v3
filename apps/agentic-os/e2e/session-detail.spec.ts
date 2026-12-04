@@ -395,7 +395,10 @@ test.describe('nav shell', () => {
     await expect(page.locator('footer')).toContainText(/Connected as agentic_os_app \(SELECT-only, \d+ms\)\./);
     await expect(page.getByRole('button', { name: /updated \d+s ago/ })).toBeVisible();
 
-    // A forced click on a disabled button fires no click event: nothing changes.
+    // A forced click on a disabled button fires no click event: nothing changes. The button sits in the Soon menu (card agentic-os-header):
+    // open it first, so the click lands on a visible button (carried finding of PR 930).
+    await page.getByTestId('nav-soon').locator('summary').click();
+    await expect(navTab(page, 'workflows')).toBeVisible();
     await navTab(page, 'workflows').click({ force: true });
     await expect(navTab(page, 'sessions')).toHaveAttribute('aria-current', 'page');
     await expect(navTab(page, 'workflows')).not.toHaveAttribute('aria-current', 'page');
