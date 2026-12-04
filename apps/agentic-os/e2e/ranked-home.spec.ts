@@ -21,6 +21,7 @@ import { clearPagesDir, writePagesFile } from './state-fixture';
  *   6 with every group read and nothing waiting the box says nothing, or says "not checked"
  *   7 on a phone the box with ten items is taller than one screen
  *   8 on a phone with twelve asks the stat tiles are pushed below the first screen (fleet-layout.spec.ts:385-392 pins the tile row inside it)
+ *   9 before the page hydrates (the server markup) a phone shows four cards for a moment, then jumps to one
  */
 
 /** Cards drawn at a width: mock D's cardsN(). */
@@ -154,7 +155,21 @@ test('8 on a phone with twelve asks the stat tiles still end inside the first sc
   }));
   writePagesFile('facts', { ...FACTS, board: { asks: { count: rows.length, rows } } });
   await page.goto('/');
+  // Wait for the settled page: after hydration a phone draws one card (the first run of this row measured too early and flaked).
+  await expect(page.locator('[data-testid="waiting-item"][data-card]')).toHaveCount(1);
   const tiles = (await page.getByTestId('stat-tiles').boundingBox())!;
   const screen = page.viewportSize()?.height ?? 844;
   expect(tiles.y + tiles.height, `the tile row (top ${Math.round(tiles.y)}, height ${Math.round(tiles.height)}) ends inside ${screen}`).toBeLessThanOrEqual(screen);
+});
+
+test('9 the server markup alone already shows the right number of cards (no flash before hydration)', async ({ browser, page }, info) => {
+  const width = page.viewportSize()?.width ?? 1280;
+  const height = page.viewportSize()?.height ?? 844;
+  writePagesFile('facts', { ...FACTS, board: { asks: { count: 8, rows: MANY } } });
+  // No script runs in this context, so the page stays as the server drew it.
+  const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width, height }, baseURL: info.project.use.baseURL });
+  const plain = await context.newPage();
+  await plain.goto('/');
+  await expect(plain.locator('[data-testid="waiting-item"][data-card]:visible')).toHaveCount(cardsFor(width));
+  await context.close();
 });

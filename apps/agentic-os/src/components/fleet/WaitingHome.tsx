@@ -89,13 +89,19 @@ function Recommended({ item }: { item: RankedItem }) {
   return <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">Recommended: {item.recommended}</p>;
 }
 
-function Card({ item }: { item: RankedItem }) {
+function Card({ item, index }: { item: RankedItem; index: number }) {
   return (
     <li
       data-testid="waiting-item"
       data-card=""
       data-group={item.group}
-      className="min-w-0 rounded-md border bg-background/40 p-2.5"
+      // Before hydration the markup holds four cards. These two rules hide the extra ones on a narrow screen at once, so a phone never
+      // shows a flash of four cards. After hydration the extra cards are not drawn as cards at all: they are rows in the fold.
+      className={cn(
+        'min-w-0 rounded-md border bg-background/40 p-2.5',
+        index >= 1 && 'max-[767px]:hidden',
+        index >= 2 && 'max-[1099px]:hidden',
+      )}
     >
       <p className="flex flex-wrap items-center gap-1.5">
         <AgeChip item={item} />
@@ -182,8 +188,8 @@ export function WaitingHome({ waiting, lead }: { waiting: WaitingList; lead?: Re
       ) : (
         <>
           <ol data-testid="waiting-cards" className="grid grid-cols-1 gap-2 p-3 min-[768px]:grid-cols-2 min-[1100px]:grid-cols-4">
-            {cards.map((item) => (
-              <Card key={`${item.group}:${item.id}`} item={item} />
+            {cards.map((item, index) => (
+              <Card key={`${item.group}:${item.id}`} item={item} index={index} />
             ))}
           </ol>
           {rest.length > 0 && (
