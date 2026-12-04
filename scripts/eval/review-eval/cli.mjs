@@ -36,7 +36,7 @@ import { PROMPT_VERSIONS } from '../../github/local-review/prompt.mjs';
 import { LINKTYPE_PATH, loadLinkTypes } from './linktype.mjs';
 import { isMajor } from './match.mjs';
 import { readEngineRecords } from './mine-szz.mjs';
-import { makeGit, replayRun as realReplayRun } from './replay.mjs';
+import { makeGit, replayRun as realReplayRun, resolveRange } from './replay.mjs';
 import { archiveFile, rescoreArchive, treeCheck } from './rescore.mjs';
 import { armKeyOf, evaluateRuns, scorecard } from './score.mjs';
 import { main as shadowMain } from './shadow.mjs';
@@ -82,6 +82,21 @@ const isRangeText = (v) => typeof v === 'string' && v.split('..').length === 2 &
 /** The ranges that a reserve row names. A range shared with a holdout or dev row is still a reserve tree: never replayed. */
 const reserveRangesOf = (rows) => new Set(rows.filter((r) => r.split === 'reserve' && typeof r.target?.range === 'string').map((r) => r.target.range));
 
+/**
+ * The reserve ranges as a check: a range is reserved when its text matches a reserve row, or when its two sides resolve to the same two commits as a reserve row
+ * (the same range spelled as refs, short shas or full shas is one range: card re-p4-harness-followups, item 7). A side git cannot resolve leaves the text compare alone.
+ */
+function reserveCheck(rows, git) {
+  const texts = reserveRangesOf(rows);
+  const resolved = new Set();
+  for (const text of texts) { const s = resolveRange(git, text); if (s) resolved.add(`${s.base}..${s.head}`); }
+  return (range) => {
+    if (texts.has(range)) return true;
+    const s = resolveRange(git, range);
+    return s ? resolved.has(`${s.base}..${s.head}`) : false;
+  };
+}
+
 /** replay --range: one gold range target, with no PR. */
 async function replayRangeCmd(argv, io, run, deps, common) {
   if (argv.includes('--pr') || argv.includes('--round')) { io.stderr('replay: --range is a target of its own: it takes no --pr or --round'); return 2; }
@@ -92,7 +107,7 @@ async function replayRangeCmd(argv, io, run, deps, common) {
   if (dir.value !== undefined && !existsSync(dir.value)) { io.stderr(`replay: --gold-dir ${dir.value} does not exist`); return 2; }
   let rows;
   try { rows = loadGold(dir.value ?? GOLD_DIR).rows; } catch (e) { io.stderr(e instanceof GoldError ? `review-eval gold: ${e.message}` : 'gold failed (internal)'); return 1; }
-  if (reserveRangesOf(rows).has(range)) { io.stderr('replay: this range is named by a reserve row of the gold set and is never replayed'); return 2; }
+  if (reserveCheck(rows, io.git ?? deps.git ?? makeGit(deps.root))(range)) { io.stderr('replay: this range is named by a reserve row of the gold set and is never replayed'); return 2; }
   const res = await run({ range, set: flag(argv, '--set', 'gold'), ...common }, deps);
   io.stdout(JSON.stringify(res, null, 1));
   return res.exit ?? 1;
@@ -105,9 +120,9 @@ async function replayGoldRangesCmd(argv, io, run, deps, common) {
   if (dir.value !== undefined && !existsSync(dir.value)) { io.stderr(`replay: --gold-dir ${dir.value} does not exist`); return 2; }
   let rows;
   try { rows = loadGold(dir.value ?? GOLD_DIR).rows; } catch (e) { io.stderr(e instanceof GoldError ? `review-eval gold: ${e.message}` : 'gold failed (internal)'); return 1; }
-  const reserve = reserveRangesOf(rows);
+  const isReserve = reserveCheck(rows, io.git ?? deps.git ?? makeGit(deps.root));
   const targets = new Map();
-  for (const r of rows) if (typeof r.target?.range === 'string' && r.split !== 'reserve' && !reserve.has(r.target.range) && !targets.has(r.target.range)) targets.set(r.target.range, r.split);
+  for (const r of rows) if (typeof r.target?.range === 'string' && r.split !== 'reserve' && !isReserve(r.target.range) && !targets.has(r.target.range)) targets.set(r.target.range, r.split);
   const results = [];
   for (const [range, set] of targets) {
     const res = await run({ range, set, ...common }, deps);
@@ -120,7 +135,15 @@ async function replayGoldRangesCmd(argv, io, run, deps, common) {
   return results.every((r) => r.exit === 0) ? 0 : 1;
 }
 
+// The replay flags that take a value. One with no value, or with a flag as its value, is refused: `flag` would read it as absent, so a trailing --set
+// ran a gold range under the default set and a missing arm operand ran with no arm (card re-p4-harness-followups, item 10).
+const REPLAY_VALUE_FLAGS = ['--pr', '--round', '--set', '--range', '--body', '--reviewer', '--only', '--ledger', '--runs', '--out-root', '--tmp-root', '--prompt-version', '--model', '--backend', '--arm-id'];
+
 async function replayCmd(argv, io, cfg, root) {
+  for (const name of REPLAY_VALUE_FLAGS) {
+    const v = flagValue(argv, name);
+    if (v.error) { io.stderr(`replay: ${v.error}`); return 2; }
+  }
   const buildOnly = argv.includes('--build-only');
   const bodyMode = flag(argv, '--body', undefined); // withheld (default in replayRun) or full: whether the engine sees the PR body
   const reviewer = flag(argv, '--reviewer', undefined); // engine (default in replayRun) or cursor-review (the old runReview path)
@@ -177,7 +200,8 @@ export const HOLDOUT_SPEND_PATH = path.join(os.homedir(), '.claude', 'state', 'l
 function newestPerArm(runs) {
   const best = new Map();
   runs.forEach((r, i) => {
-    const key = [r.pr, r.round, r.sha40, r.reviewer ?? 'none', r.reviewer === 'engine' ? versionOfRun(r) : '', r.armId ?? ''].join('|');
+    // A range target has no pr or round, so two ranges with one head differ only by the range text (card re-p4-harness-followups, item 9).
+    const key = [r.pr, r.round, r.sha40, r.reviewer ?? 'none', r.reviewer === 'engine' ? versionOfRun(r) : '', r.armId ?? '', r.target?.range ?? ''].join('|');
     const t = Date.parse(r.ts);
     const prev = best.get(key);
     if (!prev || Number.isNaN(t) || Number.isNaN(prev.t) || t >= prev.t) best.set(key, { r, t });
