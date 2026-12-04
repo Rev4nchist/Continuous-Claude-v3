@@ -1224,3 +1224,46 @@ describe('W44 and W45 the claim window and the folder scan of --due-acks', () =>
     assert.deepEqual(err, []);
   });
 });
+
+// Card coord-word-receiver-fix: the GATE line names a receiver by its handle (#sid8), so a session name with a colon or a comma no longer breaks it.
+describe('W46 the GATE line names the receiver by its handle', () => {
+  const COLON_NAME = 'Compaction investigation: lane-context-end-clock built';
+  const COMMA_NAME = 'Compaction, investigation';
+  const SID_C = 'eeeeeeee-5555-4555-8555-555555555555';
+  const boardWith = (name) => [withId(lane('l-9', name), SID_C), lane('l-5', 'Sender')];
+  const gateArgs = (c, to) => ['--file', c.file, '--to', to, '--lane', 'x', '--log', c.logFile, '--kind', 'GO', '--head', 'abc1234'];
+
+  it('W46a a name with a colon: the GATE line is to=#sid8 and the say call keeps the full name', () => {
+    const c = newCase('Go word at TIME.\n');
+    const r = run(c, gateArgs(c, COLON_NAME), { FAKE_BOARD: boardFile(c, boardWith(COLON_NAME)) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(gateLinesOf(c.logFile), ['GATE 2026-11-27T14:06-06:00 kind=GO to=#eeeeeeee head=abc1234 ask=-']);
+    assert.deepEqual(sayTargets(c), [COLON_NAME]);
+  });
+  it('W46b a name with a comma: the same', () => {
+    const c = newCase('Go word at TIME.\n');
+    const r = run(c, gateArgs(c, COMMA_NAME), { FAKE_BOARD: boardFile(c, boardWith(COMMA_NAME)) });
+    assert.equal(r.code, 0, r.err);
+    assert.match(gateLinesOf(c.logFile)[0], / to=#eeeeeeee /);
+  });
+  it('W46c a handle given as --to: one say call to the handle, GATE to=#sid8', () => {
+    const c = newCase('Go word at TIME.\n');
+    const r = run(c, gateArgs(c, '#eeeeeeee'), { FAKE_BOARD: boardFile(c, boardWith(COLON_NAME)) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(gateLinesOf(c.logFile), ['GATE 2026-11-27T14:06-06:00 kind=GO to=#eeeeeeee head=abc1234 ask=-']);
+    assert.deepEqual(sayTargets(c), ['#eeeeeeee']);
+  });
+  it('W46d a bad name the board cannot map to an id still refuses (exit 2, nothing sent) and says to give the handle', () => {
+    const c = newCase('Go word at TIME.\n');
+    const r = run(c, gateArgs(c, COLON_NAME));
+    assert.equal(r.code, 2);
+    assert.match(r.err, /handle/);
+    assert.equal(sayCalls(c).length, 0);
+  });
+  it('W46e owner-of a lane whose owner name has a colon: GATE to=#sid8', () => {
+    const c = newCase('Go word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'owner-of', 'l-9', '--lane', 'x', '--log', c.logFile, '--kind', 'GO'], { FAKE_BOARD: boardFile(c, boardWith(COLON_NAME)) });
+    assert.equal(r.code, 0, r.err);
+    assert.match(gateLinesOf(c.logFile)[0], / to=#eeeeeeee /);
+  });
+});
