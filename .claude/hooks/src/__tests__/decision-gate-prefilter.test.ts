@@ -90,6 +90,26 @@ describe('withParsed prefilter (fix B)', () => {
     }
   });
 
+  // CLI run 2 of the PR, one major (decision-gate.ts:4770), ruled by Dave 12-04 (option A): a backtick escape in a double-quoted string (t, n, r) is whitespace to the walker,
+  // so the words of a guarded call are joined by it in the walker's text and are not whole words in the raw text or in strip(raw).
+  it('PF9: any backtick starts the walker (the escape class: whitespace escapes, the code point escape, any other)', async () => {
+    const call = (sep: string): string => `gh${sep}pr${sep}${M} 5 --squash`;
+    const texts = [
+      ...['`t', '`n', '`r'].map((s) => `python -c "import subprocess; subprocess.run('${call(s)}', shell=True)"`), // the CLI finding, three separators
+      `Invoke-Expression "${call('`t')}"`, // the direct form
+      `node -e "require('child_process').execSync('${call('`t')}')"`,
+      'git log -3 | Select-String "a`tb"', // any backtick, no guarded word at all
+      'git status `\n  --short', // a backtick line continuation
+    ];
+    for (const t of texts) expect(await parsedOf('PowerShell', t), t).toBe(true);
+  });
+
+  it('PF9b: the walker still denies the python form with whitespace escapes (script-runner), so the early start matters', async () => {
+    const t = `python -c "import subprocess; subprocess.run('gh\`tpr\`t${M} 5 --squash', shell=True)"`;
+    const d = await withParsed(payload('PowerShell', t), base);
+    expect(scriptRunnerDenies(d.parsed).map((x) => x.pattern)).toEqual(['script-runner']);
+  });
+
   it('PF6: a character above U+007E starts the walker: typographic quotes, dashes and any other Unicode form', async () => {
     const quotes = ['‘', '’', '‚', '‛', '“', '”', '„', '‟'];
     for (const q of quotes) expect(await parsedOf('PowerShell', `gh pr mer${q}ge${q} 5 --squash`), `U+${q.charCodeAt(0).toString(16)}`).toBe(true);
