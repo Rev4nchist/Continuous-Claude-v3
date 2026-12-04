@@ -174,3 +174,21 @@ test('H4 toEvalFindings carries the arm id, the prompt version and the count of 
   assert.deepEqual([old.armId, old.promptVersion, old.uncertainMajors], [null, null, 0]);
 });
 
+
+test('H3c the real prepareReview on an empty range gives the engine its no-files refusal: nothing is stubbed (breaks if the real prepare returns a tree the wrapper cannot tell is empty, so a skip never fires on a real range)', async () => {
+  // Item 8 of re-p4-harness-followups: H3b stubs prepareReview, so it never ran the real one on an empty tree.
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'engine-empty-'));
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'base');
+  const head = git('rev-parse', 'HEAD');
+  const h = harness();
+  await runEngine(h.args, h.deps);
+  await assert.rejects(() => h.seen.deps.prepareReview({ root: dir, input: { range: `${head}..${head}` }, tmpRoot: dir }), /no-files/);
+});

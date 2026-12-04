@@ -22,6 +22,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
+import { readLedger, reserveRun } from '../../github/cursor-review.mjs';
+
+// A replay with no ledger path reads the live cursor ledger (defaultLedgerPath): point it at an empty scratch file, so no test reads or writes the real one.
+process.env.CURSOR_REVIEW_LEDGER = path.join(mkdtempSync(path.join(os.tmpdir(), 'replay-live-ledger-')), 'cursor-review-ledger.jsonl');
 import { main as auditMain, readLines, summarize } from './read-audit.mjs';
 import { makeGit, replayRun, roundRange } from './replay.mjs';
 import { promptSha256 } from './freeze.mjs';
@@ -737,4 +741,87 @@ test('P5 an arm or a range target with the old reviewer is refused with exit 2 a
     assert.match(r.reason, /engine/);
     assert.deepEqual([calls.runReview.length, calls.engine.length], [0, 0]);
   }
+});
+
+// ---------- re-p4-harness-followups, group 3: the ledger of an arm or range replay (item 6) ----------
+// An arm or range run on the live cursor ledger is refused by liveClash, so it needs a ledger of its own. A scratch ledger must never take a run out of the budget gate:
+//  M1 an arm or range replay with no ledger gets one under outRoot; a plain replay keeps the live ledger -> the arm run is left on the live ledger (refused) or the plain run moves
+//  M2 the budget gate counts the live ledger beside the default scratch ledger                           -> a default-ledger replay ignores the live runs
+//  M3 the budget gate counts the live ledger beside an explicit --ledger scratch (replay.mjs:132)        -> --ledger hides the live runs from the gate
+//  M4 the starts of the scratch ledger are copied to the live ledger, once                               -> the live week never sees the run
+//  M5 a start that sits in both ledgers counts once                                                      -> the union double-counts a mirrored start
+const liveStarts = (file, n) => writeFileSync(file, Array.from({ length: n }, (_, i) => `${JSON.stringify({ ts: '2026-11-02T10:00:00.000Z', phase: 'start', id: `i${i}`, ref: `eval-${i}`, sessionId: 'review-eval' })}\n`).join(''));
+
+function ledgerDeps(over = {}) {
+  const dir = tmp();
+  const engineConfigPath = path.join(dir, 'engine-config.json');
+  writeFileSync(engineConfigPath, JSON.stringify({ local_review: { retry_max: 1 } }));
+  const live = path.join(dir, 'live-ledger.jsonl');
+  const { deps, calls } = armDeps(dir, { engineConfigPath, liveLedgerPath: live, ...over });
+  return { dir, deps, calls, live };
+}
+
+test('M1 an arm or range replay with no ledger gets its own under outRoot, and a replay with no arm keeps the live ledger (breaks if an arm run is left on the live ledger, which liveClash refuses)', async () => {
+  const a = ledgerDeps();
+  delete a.deps.ledgerPath;
+  assert.equal((await replayRun({ pr: 207, round: 1, arm: ARM }, a.deps)).status, 'ok');
+  assert.equal(a.calls.engine[0].ledgerPath, path.join(a.deps.outRoot, 'ledger.jsonl'));
+  const r = ledgerDeps({ git: rangeGit() });
+  delete r.deps.ledgerPath;
+  assert.equal((await replayRun({ range: 'refs/seed/base..refs/seed/head', set: 'gold', arm: ARM }, r.deps)).status, 'ok');
+  assert.equal(r.calls.engine[0].ledgerPath, path.join(r.deps.outRoot, 'ledger.jsonl'));
+  const plain = ledgerDeps();
+  delete plain.deps.ledgerPath;
+  await replayRun({ pr: 207, round: 1 }, plain.deps);
+  assert.equal(plain.calls.engine[0].ledgerPath, plain.live, 'no arm and no range: the live ledger, as before');
+});
+
+test('M2 the budget gate counts the live ledger when an arm replay runs on its default scratch ledger (breaks if the default ledger hides the live runs, so an arm run could pass a full eval budget)', async () => {
+  const go = async (n) => {
+    const t = ledgerDeps();
+    delete t.deps.ledgerPath;
+    liveStarts(t.live, n);
+    const r = await replayRun({ pr: 207, round: 1, arm: ARM }, t.deps);
+    return [r.exit, r.status, t.calls.engine.length];
+  };
+  assert.deepEqual(await go(38), [0, 'ok', 1], '38 live + 2 = 40, within the budget of 40');
+  assert.deepEqual(await go(39), [3, 'cap', 0], '39 live + 2 = 41, over');
+});
+
+test('M3 the budget gate counts the live ledger when --ledger names a scratch file (breaks if an explicit scratch ledger hides the live runs: replay.mjs:132)', async () => {
+  const go = async (n) => {
+    const t = ledgerDeps();
+    t.deps.ledgerPath = path.join(t.dir, 'scratch.jsonl');
+    liveStarts(t.live, n);
+    const r = await replayRun({ pr: 207, round: 1, arm: ARM }, t.deps);
+    return [r.exit, r.status, t.calls.engine.length];
+  };
+  assert.deepEqual(await go(38), [0, 'ok', 1]);
+  assert.deepEqual(await go(39), [3, 'cap', 0]);
+});
+
+test('M4 the starts of an arm replay are copied to the live ledger by id, once (breaks if the live week never sees an arm run, or a rerun writes the start twice)', async () => {
+  const t = ledgerDeps();
+  delete t.deps.ledgerPath;
+  t.deps.runEngine = async (a) => {
+    t.calls.engine.push(a);
+    reserveRun(a.ledgerPath, { ref: 'eval-arm', model: 'grok-4.7-high', band: null, sessionId: 'review-eval', repo: 'x', purpose: 'review' }, { now: () => Date.parse('2026-11-02T17:00:00Z') });
+    return { status: 'ok', record: engineRecord(), recordPath: t.calls.recordPath, tracePath: path.join(t.dir, 'no-trace.json'), baseConfig: { source: 'current checkout', sha256: 'abc' } };
+  };
+  await replayRun({ pr: 207, round: 1, arm: ARM }, t.deps);
+  const mine = () => readLedger(t.live).entries.filter((e) => e.phase === 'start' && e.sessionId === 'review-eval');
+  assert.equal(mine().length, 1, 'the start is in the live ledger');
+  await replayRun({ pr: 207, round: 1, arm: ARM }, t.deps);
+  assert.equal(mine().length, 2, 'the second run adds its own start, and the first is not written again');
+  assert.equal(new Set(mine().map((e) => e.id)).size, 2);
+});
+
+test('M5 a start that sits in both ledgers counts once (breaks if the union of the two ledgers counts a copied start twice, so a mirrored run uses two slots)', async () => {
+  const t = ledgerDeps();
+  delete t.deps.ledgerPath;
+  liveStarts(t.live, 38);
+  mkdirSync(t.deps.outRoot, { recursive: true });
+  liveStarts(path.join(t.deps.outRoot, 'ledger.jsonl'), 1);
+  const r = await replayRun({ pr: 207, round: 1, arm: ARM }, t.deps);
+  assert.deepEqual([r.exit, r.status], [0, 'ok'], '38 live starts, one of them also in the scratch ledger: 38 + 2 = 40');
 });

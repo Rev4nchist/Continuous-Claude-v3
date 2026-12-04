@@ -936,3 +936,24 @@ test('C3 the arm flags refuse a missing operand: --model, --backend, --prompt-ve
   }
   assert.equal(calls.length, 0);
 });
+
+// ---------- re-p4-harness-followups, group 3: the reserve-range check compares resolved shas (item 7) ----------
+//  C4 a reserve row that spells a range with refs also blocks the same two commits spelled as full shas -> the check compares range text
+test('C4 replay --range and --gold-ranges refuse a range that a reserve row names with other spelling: the check compares the resolved commits (breaks if the same two commits as refs and as full shas read as two ranges, so the reserve tree is reviewed)', async () => {
+  const B = 'a'.repeat(40);
+  const H = 'b'.repeat(40);
+  const asRefs = 'refs/seed/b..refs/seed/h';
+  const asShas = `${B}..${H}`;
+  const git = (args) => {
+    const side = String(args.at(-1)).replace(/\^\{commit\}$/, '');
+    const sha = { 'refs/seed/b': B, 'refs/seed/h': H, [B]: B, [H]: H }[side];
+    return sha ? { status: 0, stdout: `${sha}\n` } : { status: 128, stdout: '' };
+  };
+  const dir = goldDir([goldRow(1, { target: { range: asRefs }, split: 'reserve' }), goldRow(2, { target: { range: asShas }, source: 'B', suite: 'capability', split: 'holdout', provenance: { ...B_PROV } }), goldRow(3, { target: { range: OPEN } })]);
+  const calls = [];
+  const io = { ...replayStub(calls), git };
+  assert.equal(await main(['replay', '--range', asShas, '--gold-dir', dir, '--prompt-version', 'v2'], io), 2);
+  assert.equal(calls.length, 0, 'the sha spelling of a reserve range is never replayed');
+  assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', dir, '--prompt-version', 'v2'], io), 0);
+  assert.deepEqual(calls.map((c) => c.range), [OPEN], 'the batch leaves the sha-spelled reserve range out');
+});
