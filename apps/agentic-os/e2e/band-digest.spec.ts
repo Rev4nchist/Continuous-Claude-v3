@@ -47,6 +47,12 @@ const cell = (page: import('@playwright/test').Page, band: string) =>
   page.locator(`[data-testid="band-cell"][data-cell="${band}"]`);
 const shown = (page: import('@playwright/test').Page) => page.getByTestId('waiting-home').getByTestId('waiting-item');
 
+/** Wait until the page has hydrated (data-hydrated): before that a click does nothing and the fallback rows still add to the item count. */
+const open = async (page: import('@playwright/test').Page) => {
+  await page.goto('/');
+  await expect(page.getByTestId('waiting-home')).toHaveAttribute('data-hydrated', 'true');
+};
+
 test.beforeEach(() => {
   clearPagesDir();
   writePagesFile('facts', FACTS);
@@ -74,7 +80,7 @@ test('2 a band cell of a group that was not read says "not checked", never 0', a
 });
 
 test('3 a click on a band cell filters the list to that band; a second click clears it', async ({ page }) => {
-  await page.goto('/');
+  await open(page);
   const total = await shown(page).count();
   await cell(page, 'P0').click();
   await expect(cell(page, 'P0')).toHaveAttribute('aria-pressed', 'true');
@@ -86,14 +92,14 @@ test('3 a click on a band cell filters the list to that band; a second click cle
 
 test('4 a filter with no match names the band, it does not say "none waiting"', async ({ page }) => {
   writePagesFile('facts', { ...FACTS, board: { asks: { count: 1, rows: [FACTS.board.asks.rows[2]] } } });
-  await page.goto('/');
+  await open(page);
   await cell(page, 'P0').click();
   await expect(page.getByTestId('waiting-empty')).toContainText('P0');
   await expect(page.getByTestId('waiting-empty')).not.toContainText('none waiting');
 });
 
 test('5 keys 1 to 4 filter only while focus is inside the Ready box', async ({ page }) => {
-  await page.goto('/');
+  await open(page);
   const total = await shown(page).count();
   await page.locator('body').click({ position: { x: 1, y: 1 } });
   await page.keyboard.press('1');
@@ -118,11 +124,11 @@ test('6 with scripts off every ask is reachable: cards plus fold rows hold all s
       const s = getComputedStyle(el);
       return s.display !== 'none' && s.visibility !== 'hidden' && el.getClientRects().length > 0;
     };
-    const ids = Array.from(document.querySelectorAll('[data-testid="waiting-item"]'))
+    const ids = Array.from(document.querySelectorAll('[data-testid="waiting-item"], [data-testid="waiting-fallback"]'))
       .filter(visible)
       .map((el) => el.textContent ?? '');
     const more = document.querySelector('[data-testid="waiting-more"]') as HTMLDetailsElement | null;
-    const rows = more ? Array.from(more.querySelectorAll('[data-testid="waiting-item"]')).map((el) => el.textContent ?? '') : [];
+    const rows = more ? Array.from(more.querySelectorAll('[data-testid="waiting-item"], [data-testid="waiting-fallback"]')).map((el) => el.textContent ?? '') : [];
     return [...ids, ...rows];
   });
   for (const needle of ['P0 ask, older', 'P0 ask, newer', 'P1 ask', 'P2 ask', 'No band ask', 'without age']) {
