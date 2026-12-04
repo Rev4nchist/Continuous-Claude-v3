@@ -560,6 +560,31 @@ describe('W25 --to owner-of LANE names one receiver', () => {
   });
 });
 
+// Card cascade-target-fixes: a landed lane has state done and its owner may be cleared. That lane must not stop a send that has other receivers.
+describe('W25b owner-of skips a lane on the board that has no owner, and still refuses a lane that is not on the board', () => {
+  it('an ownerless lane next to a good receiver is skipped with one line naming it; the good receiver gets the word', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'owner-of', 'l-6', '--to', 'owner-of', 'l-2', '--lane', 'x'], { FAKE_BOARD: boardFile(c, STUB) });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(sayNames(c), ['Beta']);
+    assert.match(`${r.out}\n${r.err}`, /l-6.*no owner.*skipped/i);
+  });
+  it('an ownerless lane alone gives a refusal that says no receiver, and does not blame holders', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'owner-of', 'l-6', '--lane', 'x'], { FAKE_BOARD: boardFile(c, STUB) });
+    assert.equal(r.code, 2);
+    assert.equal(sayCalls(c).length, 0);
+    assert.match(r.err, /no receiver/i);
+    assert.doesNotMatch(r.err, /holders names no one/);
+  });
+  it('a lane that is not on the board still refuses the whole send, though another receiver is good', () => {
+    const c = newCase('Word at TIME.\n');
+    const r = run(c, ['--file', c.file, '--to', 'owner-of', 'no-such-lane', '--to', 'owner-of', 'l-2', '--lane', 'x'], { FAKE_BOARD: boardFile(c, STUB) });
+    assert.equal(r.code, 2);
+    assert.equal(sayCalls(c).length, 0);
+  });
+});
+
 describe('W26 a stopped scan prints the rule names and the hit count, never a place or the token', () => {
   const SCAN_OUT = JSON.stringify({
     files: [{ file: '<stdin>', gate: 2, strict: 2, hits: [

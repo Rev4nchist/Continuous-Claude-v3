@@ -908,4 +908,85 @@ describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
     assert.match(text(r), /CASCADE LATER coord\/disjoint \(PR 902\): do not merge main: it voids the tap/);
     assert.ok(!recipients(f.calls.sendArgs).includes('owner-of lane-disjoint'));
   });
+
+  // Card cascade-target-fixes: production sets neither branchLanes nor cascadeWaits, so the maps come from the lane board and the seat-facts go rows.
+  const boardOf = (lanes) => () => ({ lanes });
+  const openPrsFile = (f, minutesOld, extra = {}, rows = f.deps.cascadeRows()) => {
+    const file = path.join(path.dirname(f.env.POST_LAND_FLAGS), 'open-prs.json');
+    fs.writeFileSync(file, JSON.stringify({ schema: 1, exportedAt: new Date(f.deps.now().getTime() - minutesOld * 60_000).toISOString(), capped: false, deadlineHit: false, rows, ...extra }));
+    f.env.POST_LAND_OPEN_PRS = file;
+    delete f.deps.cascadeRows;
+    return file;
+  };
+
+  test('K9 the waits rule fires in production: a branch whose lane waits on the landed lane gets NOW, with the Open PR tap on its row', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    delete f.deps.branchLanes;
+    const rows = [{ pr: 902, headRef: 'coord/disjoint', head: branchHead(f, 'other/new2.txt', 'disjoint two\n'), lastTap: { step: 'open-pr', headMatches: true } }];
+    f.deps.cascadeRows = () => rows;
+    f.deps.cascadeBoard = boardOf([{ id: 'lane-disjoint', branch: 'coord/disjoint', owner_name: 'Dis', state: 'active', waits_on: [LANE] }, { id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }]);
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), new RegExp(`CASCADE NOW coord/disjoint \\(PR 902\\): the lane waits on ${LANE}`));
+    assert.ok(recipients(f.calls.sendArgs).includes('owner-of lane-disjoint'));
+  });
+
+  test('K10 a branch with no lane.branch is mapped by the seat-facts go row of its head, not sent to every holder', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    delete f.deps.branchLanes;
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }]);
+    f.deps.laneOfHead = (head) => (head === f.deps.cascadeRows()[0].head ? 'lane-overlap' : null);
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE NOW coord\/overlap/);
+    assert.ok(recipients(f.calls.sendArgs).includes('owner-of lane-overlap'));
+    assert.ok(!recipients(f.calls.sendArgs).includes('holders'));
+  });
+
+  test('K11 a landed lane that is done with no owner is no target: the NOW lane gets the word and the send does not stop', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: null, state: 'done', waits_on: [] }, { id: 'lane-overlap', owner_name: 'Ov', state: 'active', waits_on: [] }]);
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['owner-of lane-overlap']);
+    assert.match(text(r), new RegExp(`${LANE}.*no owner`, 'i'));
+  });
+
+  test('K11b a landed lane with no owner and no NOW branch sends to every holder, never to nobody', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    const rows = [{ pr: 902, headRef: 'coord/disjoint', head: branchHead(f, 'other/new3.txt', 'x\n'), lastTap: null }];
+    f.deps.cascadeRows = () => rows;
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: null, state: 'done', waits_on: [] }]);
+    postLand({ ...OPTS, send: true }, f.deps);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+  });
+
+  test('K12 a snapshot older than the limit is NOT CHECKED and the word goes to every holder', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    openPrsFile(f, 11);
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE NOT CHECKED: open-prs\.json is 11 min old/);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+  });
+
+  test('K13 a capped or deadline-hit snapshot is NOT CHECKED, though it is fresh', () => {
+    for (const extra of [{ capped: true }, { deadlineHit: true }]) {
+      const f = cascadeWorld();
+      withFlag(f, true);
+      openPrsFile(f, 1, extra);
+      const r = postLand({ ...OPTS, send: true }, f.deps);
+      assert.match(text(r), /CASCADE NOT CHECKED: open-prs\.json is incomplete/);
+      assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+    }
+  });
+
+  test('K14 a fresh, complete snapshot is read as before (guard: freshness does not block a good read)', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    openPrsFile(f, 2);
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE NOW coord\/overlap \(PR 901\)/);
+  });
 });
