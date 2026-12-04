@@ -107,19 +107,25 @@ function readRegistryFile(file) {
   return out;
 }
 
-/** Keys that are in both the tracked registry and the local one. register refuses a new one; a read never lets the local entry win. */
+/** Keys that are in both the tracked registry (active there) and the local one. register refuses a new one. An inactive tracked entry is a tombstone, no conflict. */
 export function registryConflicts(opts = {}) {
   const env = opts.env ?? process.env;
-  const tracked = new Set(readRegistryFile(registryFile(opts, env)).map((e) => e.key));
+  const tracked = new Set(readRegistryFile(registryFile(opts, env)).filter((e) => e.status.toLowerCase() !== 'inactive').map((e) => e.key));
   return [...new Set(readRegistryFile(localRegistryFile(opts, env)).map((e) => e.key).filter((k) => tracked.has(k)))];
 }
 
-/** Read the registry: the tracked file, then the local file. A missing or corrupt file gives no entries. A key in both is the tracked entry. */
+/**
+ * Read the registry: the tracked file, then the local file. A missing or corrupt file gives no entries.
+ * A key in both is the tracked entry, unless the tracked entry is inactive (a tombstone): then the local entry replaces it.
+ */
 export function loadRegistry(opts = {}) {
   const env = opts.env ?? process.env;
-  const out = readRegistryFile(registryFile(opts, env));
+  const local = readRegistryFile(localRegistryFile(opts, env));
+  const localKeys = new Set(local.map((e) => e.key));
+  // An inactive tracked entry is a tombstone: a local entry of the same key replaces it, even an inactive one.
+  const out = readRegistryFile(registryFile(opts, env)).filter((e) => !(localKeys.has(e.key) && e.status.toLowerCase() === 'inactive'));
   const seen = new Set(out.map((e) => e.key));
-  for (const e of readRegistryFile(localRegistryFile(opts, env))) {
+  for (const e of local) {
     if (!seen.has(e.key)) out.push(e);
   }
   return out;
