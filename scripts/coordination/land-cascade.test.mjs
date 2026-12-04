@@ -79,7 +79,7 @@ test('C4 a branch with a Land tap on record and no conflict gets the hold text, 
   try {
     const L = land(f);
     const h = f.branch('tapped', { 'a.txt': edited(19, 'tapped last line') });
-    const res = C.affectedOf({ repo: f.dir, mergeSha: L.merge, rows: [row(4, 'tapped', h, { lastTap: { step: 'land', at: '2026-11-29T10:30:00Z' } })] });
+    const res = C.affectedOf({ repo: f.dir, mergeSha: L.merge, rows: [row(4, 'tapped', h, { lastTap: { step: 'land', at: '2026-11-29T10:30:00Z', headMatches: true } })] });
     assert.equal(verdictOf(res, 4).verdict, 'LATER');
     assert.match(verdictOf(res, 4).reason, /do not merge main: it voids the tap/);
   } finally { f.done(); }
@@ -197,6 +197,47 @@ test('C9c stats counts one take-main merge once, named by its branch, though mai
     const s = C.statsOf({ repo: f.dir, ledgerLines: [JSON.stringify({ schema: 1, ts: '2026-11-29T11:00:00Z', pr: 902, mergeSha: L.merge })], nowMs: Date.parse('2026-11-29T15:00:00Z'), sinceMs: Date.parse('2026-11-22T15:00:00Z'), branches: ['main', 'bystander'] });
     assert.equal(s.lands[0].count, 1);
     assert.deepEqual(s.lands[0].branches, ['taker']);
+  } finally { f.done(); }
+});
+
+// Card cascade-target-fixes. open-prs.json gives every open PR a lastTap (the Open PR tap), so a hold on any lastTap made LATER of every clean row.
+test('C11 an Open PR tap does not hold a branch: a file overlap still gets NOW', () => {
+  const f = repoFixture();
+  try {
+    const L = land(f);
+    const h = f.branch('opened', { 'a.txt': edited(19, 'opened last line') });
+    const res = C.affectedOf({ repo: f.dir, mergeSha: L.merge, rows: [row(11, 'opened', h, { lastTap: { step: 'open-pr', headMatches: true } })] });
+    assert.equal(verdictOf(res, 11).verdict, 'NOW');
+    assert.match(verdictOf(res, 11).reason, /overlap/);
+  } finally { f.done(); }
+});
+
+test('C12 a Land tap bound to an older head does not hold the branch', () => {
+  const f = repoFixture();
+  try {
+    const L = land(f);
+    const h = f.branch('oldtap', { 'a.txt': edited(19, 'oldtap last line') });
+    const res = C.affectedOf({ repo: f.dir, mergeSha: L.merge, rows: [row(12, 'oldtap', h, { lastTap: { step: 'land', headMatches: false } })] });
+    assert.equal(verdictOf(res, 12).verdict, 'NOW');
+  } finally { f.done(); }
+});
+
+test('C13 a waiting lane with the production row shape (Open PR tap) gets NOW from the waits rule', () => {
+  const f = repoFixture();
+  try {
+    const L = land(f);
+    const h = f.branch('waiter2', { 'c.txt': 'waiter2 c\n' });
+    const res = C.affectedOf({ repo: f.dir, mergeSha: L.merge, rows: [row(13, 'waiter2', h, { lastTap: { step: 'open-pr', headMatches: true } })], landedLane: 'coord-x', waits: { waiter2: ['coord-x'] } });
+    assert.equal(verdictOf(res, 13).verdict, 'NOW');
+    assert.match(verdictOf(res, 13).reason, /waits on coord-x/);
+  } finally { f.done(); }
+});
+
+test('C15 stats reports a failed git read: readFailures counts the refs that did not read', () => {
+  const f = repoFixture();
+  try {
+    const res = C.statsOf({ repo: f.dir, ledgerLines: [], nowMs: Date.parse('2026-11-30T00:00:00Z'), sinceMs: Date.parse('2026-11-29T00:00:00Z'), branches: ['refs/remotes/fork/does-not-exist'] });
+    assert.equal(res.readFailures, 1);
   } finally { f.done(); }
 });
 

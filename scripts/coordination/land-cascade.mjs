@@ -2,7 +2,7 @@
 // land-cascade.mjs (card coord-seat-cascade). Read-only. After a land, which open branches must take main now, and how often did they in the last days.
 //   affected <MERGE_SHA> [--repo dir] [--prs open-prs.json] [--waits waits.json] [--landed-lane id] [--json]
 //   stats [--since 7d|36h] [--repo dir] [--ledger land-outcomes.jsonl] [--prs open-prs.json] [--json]
-// It reads fork refs as they are on disk. It runs no fetch, no merge, no push and writes no file.
+// It reads fork refs as they are on disk. It runs no fetch, no merge, no push and writes no file or ref. `git merge-tree --write-tree` writes loose objects to the object store, nothing else.
 // Verdicts: NOW (the branch must take main: a conflict, a file overlap, or the lane waits on the landed lane), LATER (it can wait),
 // NONE (the branch has the merge already), NOT-CHECKED (a read failed: never shown as LATER).
 // A Land tap on record for the head holds a clean branch: a push voids the tap, so the line says "do not merge main: it voids the tap".
@@ -47,7 +47,8 @@ export function affectedOf({ repo, mergeSha, rows, waits = {}, landedLane = null
     const tree = git(repo, ['merge-tree', '--write-tree', '--no-messages', r.head, mergeSha]);
     if (tree.code > 1) return v('NOT-CHECKED', 'merge-tree failed');
     if (tree.code === 1) return v('NOW', 'merge conflict with the merge (merge-tree)');
-    if (r.lastTap) return v('LATER', 'do not merge main: it voids the tap');
+    // Only a Land tap bound to this head holds the branch. Every open PR has an Open PR tap, and an older head's tap is void already.
+    if (r.lastTap?.step === 'land' && r.lastTap.headMatches === true) return v('LATER', 'do not merge main: it voids the tap');
     if (landedLane && (waits[r.headRef] ?? []).includes(landedLane)) return v('NOW', `the lane waits on ${landedLane}`);
     if (overlap.length) return v('NOW', `file overlap: ${overlap.slice(0, 3).join(', ')}${overlap.length > 3 ? ` (+${overlap.length - 3})` : ''}`);
     return v('LATER', 'no file overlap, merges clean');
@@ -64,10 +65,12 @@ export function affectedOf({ repo, mergeSha, rows, waits = {}, landedLane = null
 export function statsOf({ repo, ledgerLines, nowMs, sinceMs, branches, windowMin = WINDOW_MIN }) {
   let badLines = 0;
   let outsideWindow = 0;
+  let readFailures = 0; // a git read that failed (not "no"): the counts below are then low, so the CLI says not checked
   const lands = [];
   const merges = new Map(); // sha -> { sha, at, p1, name }, every merge of every ref, read once
   for (const ref of branches) {
     const log = git(repo, ['log', '--merges', `--since=${new Date(sinceMs).toISOString()}`, '--format=%H %ct %P%x09%s', ref]);
+    if (log.code !== 0) readFailures++;
     for (const l of lines(log.out)) {
       const [head, subject = ''] = l.split('\t');
       const [sha, ct, p1] = head.split(' ');
@@ -79,7 +82,11 @@ export function statsOf({ repo, ledgerLines, nowMs, sinceMs, branches, windowMin
   const seen = new Map(); // "ancestor descendant" -> bool: each pair is asked once
   const has = (ancestor, sha) => {
     const k = `${ancestor} ${sha}`;
-    if (!seen.has(k)) seen.set(k, git(repo, ['merge-base', '--is-ancestor', ancestor, sha]).code === 0);
+    if (!seen.has(k)) {
+      const code = git(repo, ['merge-base', '--is-ancestor', ancestor, sha]).code;
+      if (code > 1) readFailures++; // 1 is "not an ancestor"; anything above is a failed read
+      seen.set(k, code === 0);
+    }
     return seen.get(k);
   };
   for (const line of ledgerLines) {
@@ -100,7 +107,7 @@ export function statsOf({ repo, ledgerLines, nowMs, sinceMs, branches, windowMin
     hit.sort();
     lands.push({ pr: rec.pr ?? null, mergeSha: rec.mergeSha, ts: rec.ts, count: hit.length, branches: hit });
   }
-  return { lands, badLines, outsideWindow };
+  return { lands, badLines, outsideWindow, readFailures };
 }
 
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
@@ -153,6 +160,7 @@ export function run(argv, env = process.env, emit = (l) => process.stdout.write(
     if (refs.code !== 0) { emit('not checked: the fork refs cannot be read'); return 3; }
     const branches = lines(refs.out).filter((r) => !/\/HEAD$/.test(r));
     const s = statsOf({ repo: opt.repo, ledgerLines: text.split(/\r?\n/), nowMs, sinceMs, branches });
+    if (s.readFailures > 0) { emit(`not checked: ${s.readFailures} git read(s) failed, so the counts would be low`); return 3; }
     if (opt.json) { emit(JSON.stringify({ since: opt.since, branchesRead: branches.length, ...s })); return 0; }
     emit(`stats: ${s.lands.length} land(s) in the last ${opt.since}, ${branches.length} branch ref(s) read, ${s.badLines} bad ledger line(s), ${s.outsideWindow} older`);
     for (const l of s.lands) emit(`PR ${l.pr} merge ${l.mergeSha.slice(0, 8)}: ${l.count} branch(es) took main within ${WINDOW_MIN} minutes after it${l.count ? `: ${l.branches.join(', ')}` : ''}`);
