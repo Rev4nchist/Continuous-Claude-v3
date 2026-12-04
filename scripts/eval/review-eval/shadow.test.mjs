@@ -24,6 +24,10 @@ import { PAIR_STATES, crFindings, decideBand, engineRecordPath, main, pairState,
 import { underLocalReview } from './config.mjs';
 import { readLedger, reserveRun } from '../../github/cursor-review.mjs';
 
+// Card tool-followups-1203: the real engine and the retro read and now append to the LIVE cursor ledger (~/.claude/state/cursor-review-ledger.jsonl) unless a test names
+// another path. Since the 12-03 retro runs that ledger holds real starts, and eight older tests (no liveLedgerPath) failed on its rows. An empty scratch ledger for the whole file.
+process.env.CURSOR_REVIEW_LEDGER = path.join(mkdtempSync(path.join(os.tmpdir(), 'shadow-live-ledger-')), 'cursor-review-ledger.jsonl');
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CR = { login: 'coderabbitai[bot]', type: 'Bot' };
 const sha = (c) => c.repeat(40);
