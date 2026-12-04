@@ -29,6 +29,8 @@ import { readLedger, reserveRun } from '../../github/cursor-review.mjs';
 // Card tool-followups-1203: the real engine and the retro read and now append to the LIVE cursor ledger (~/.claude/state/cursor-review-ledger.jsonl) unless a test names
 // another path. Since the 12-03 retro runs that ledger holds real starts, and eight older tests (no liveLedgerPath) failed on its rows. An empty scratch ledger for the whole file.
 process.env.CURSOR_REVIEW_LEDGER = path.join(mkdtempSync(path.join(os.tmpdir(), 'shadow-live-ledger-')), 'cursor-review-ledger.jsonl');
+// The scorecard reads the frozen escape baseline from the review-engine state dir (card re-demote-mechanism): an empty scratch dir, so a live baseline never changes a result here.
+process.env.REVIEW_ENGINE_STATE_DIR = mkdtempSync(path.join(os.tmpdir(), 'shadow-engine-state-'));
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CR = { login: 'coderabbitai[bot]', type: 'Bot' };
@@ -165,7 +167,9 @@ function good(over = {}) {
 
 test('an all-green score is eligible', () => {
   // Breaks when: a row in decideBand fails a good score.
-  assert.deepEqual(decideBand(good(), bar), { verdict: 'eligible', failed: [], proposal: false });
+  const { rows, ...rest } = decideBand(good(), bar);
+  assert.deepEqual(rest, { verdict: 'eligible', failed: [], proposal: false }, 'verdict, failed and proposal keep their shape; rows is new (ND1)');
+  assert.ok(Array.isArray(rows) && rows.every((r) => r.verdict !== 'FAIL'));
 });
 
 test('sF16 19 Majors hold with minMajors; 20 pass', () => {

@@ -14,6 +14,7 @@ import { chicagoDay } from '../../lib/headless.mjs';
 import { SHADOW_SESSION, cursorBudget } from './budget.mjs';
 import { loadConfig, underLocalReview } from './config.mjs';
 import { computeVersions as realComputeVersions } from './engine-version.mjs';
+import { stateDirOf } from './escape-causes.mjs';
 import { engineVersion, promptSha256 } from './freeze.mjs';
 import { defaultGh, ghList, inlineComments, roundData, roundsFrom } from './github.mjs';
 import { isoWeek } from './labels.mjs';
@@ -202,14 +203,18 @@ export function scoreBand(pairs, labels, opts) {
     engineRecall: union ? engFound / union : null, engineRecallInDiff: unionIn ? engIn / unionIn : null, crRecall: union ? crFound / union : null,
     holdoutRecall: holdout ? holdout.recall : null, precision: { real, noise, unverified, value: real + noise > 0 ? real / (real + noise) : null },
     severityDowngrades: downgrades, securityEscapes4w: opts.securityEscapes4w ?? 0, waivers4w: opts.waivers4w ?? 0, escapeRate4w: opts.escapeRate4w ?? null,
-    escapeBaseline: opts.escapeBaseline ?? null, recentMisses, grokRuns: paired.filter((p) => p.engineSource === 'shadow').length, judgeRuns: opts.judgeRuns ?? 0,
+    escapeBaseline: opts.escapeBaseline ?? null, pairedBar: holdout?.pairedBar ?? null, recentMisses, grokRuns: paired.filter((p) => p.engineSource === 'shadow').length, judgeRuns: opts.judgeRuns ?? 0,
     weeksTo20Majors: pairedPerWeek > 0 ? Math.max(0, 20 - (union + (holdout?.majors ?? 0))) / (pairedPerWeek * 0.55) : null,
   };
   const d = decideBand(score, opts.bar ?? BAND_DEFAULT, opts.prior);
-  return { ...score, verdict: d.verdict, failed: d.failed };
+  return { ...score, verdict: d.verdict, failed: d.failed, rows: d.rows };
 }
 
-/** { verdict: 'hold' | 'eligible' | 'repromote', failed: [row], proposal }. Re-promotion wins over every other row. */
+/**
+ * { verdict: 'hold' | 'eligible' | 'repromote', failed: [name], proposal, rows }. Re-promotion wins over every other row.
+ * rows is the stable list the scoreboard reads: [{ name, value, verdict: 'PASS' | 'FAIL' | 'NOTE' }], eight names in one fixed order. A NOTE row never fails the band:
+ * escapeRate is NOTE while the frozen baseline or the 4-week rate is null, and pairedBar is NOTE while its open item is open (re-p4-winner-evidence).
+ */
 export function decideBand(score, bar = BAND_DEFAULT, prior) {
   const failed = [];
   if (score.holdoutRecall == null || score.holdoutRecall < bar.holdoutRecall) failed.push('holdoutRecall');
@@ -219,13 +224,30 @@ export function decideBand(score, bar = BAND_DEFAULT, prior) {
   if (!(score.majorsCumulative >= bar.minMajors) || score.sampleStarved) failed.push('minMajors');
   if (score.securityEscapes4w > 0) failed.push('securityEscape');
   if (score.waivers4w > 0) failed.push('waivers');
-  if (score.escapeRate4w != null && score.escapeRate4w > (score.escapeBaseline ?? 0)) failed.push('escapeRate');
+  const escapeKnown = score.escapeBaseline != null && score.escapeRate4w != null;
+  if (escapeKnown && score.escapeRate4w > score.escapeBaseline) failed.push('escapeRate');
   const repromote = score.securityEscapes4w >= 1 || score.recentMisses >= 2;
   const verdict = repromote ? 'repromote' : failed.length ? 'hold' : 'eligible';
-  return { verdict, failed, proposal: verdict === 'eligible' && prior?.verdict === 'eligible' };
+  const row = (name, value, verdictOf = failed.includes(name) ? 'FAIL' : 'PASS') => ({ name, value: value ?? null, verdict: verdictOf });
+  const rows = [
+    row('holdoutRecall', score.holdoutRecall), row('shadowRecall', score.engineRecall), row('precision', score.precision?.value), row('minMajors', score.majorsCumulative),
+    row('securityEscape', score.securityEscapes4w), row('waivers', score.waivers4w), row('escapeRate', score.escapeRate4w, escapeKnown ? undefined : 'NOTE'),
+    row('pairedBar', score.pairedBar, 'NOTE'),
+  ];
+  return { verdict, failed, proposal: verdict === 'eligible' && prior?.verdict === 'eligible', rows };
 }
 
 // ---------- command line ----------
+
+/** The rows of escape-baseline.json, or [] when the file is missing or unreadable. */
+function readBaselineRows(file) {
+  try { const v = JSON.parse(readFileSync(file, 'utf8')); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+/** escapes / prsMerged of the band row, or null with no row, no merged PR or a bad number. */
+function baselineRate(rows, band) {
+  const r = rows.find((x) => x?.band === band);
+  return r && Number.isFinite(r.escapes) && Number.isFinite(r.prsMerged) && r.prsMerged > 0 ? r.escapes / r.prsMerged : null;
+}
 
 const readJsonl = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) : []);
 const flag = (argv, name, d) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : d; };
@@ -464,12 +486,14 @@ export async function main(argv, deps = {}) {
     const version = flag(argv, '--engine-version', undefined) ?? deps.engineVersion ?? headVersion({ deps, cfg, git: deps.git ?? makeGit(repoRoot), repoRoot }).version;
     const holdoutFile = deps.holdoutPath ?? path.join(root, 'holdout.json');
     const holdout = existsSync(holdoutFile) ? JSON.parse(readFileSync(holdoutFile, 'utf8')) : null;
+    // The frozen per-band escape baseline (fix-chains.mjs, the one writer): the rate of a band is escapes over prsMerged. A band with no row or no merged PR has none (null).
+    const baselineRows = readBaselineRows(deps.escapeBaselinePath ?? path.join(stateDirOf(undefined, deps.env ?? process.env), 'escape-baseline.json'));
     const dir = path.join(root, 'scorecard');
     mkdirSync(dir, { recursive: true });
     const prevFile = path.join(dir, `${week}.json`);
     const prior = existsSync(prevFile) ? JSON.parse(readFileSync(prevFile, 'utf8')) : null;
     const bands = {};
-    for (const band of ['MID', 'ELEVATED', 'HIGH', 'CRITICAL']) bands[band] = scoreBand(pairs, labels, { band, engineVersion: version, judgeVersion: flag(argv, '--judge-version', undefined), holdout, bar: cfg.shadow?.bar, prior: prior?.bands?.[band] });
+    for (const band of ['MID', 'ELEVATED', 'HIGH', 'CRITICAL']) bands[band] = scoreBand(pairs, labels, { band, engineVersion: version, judgeVersion: flag(argv, '--judge-version', undefined), holdout, escapeBaseline: baselineRate(baselineRows, band), bar: cfg.shadow?.bar, prior: prior?.bands?.[band] });
     const card = { v: 1, week, engineVersion: version, bands };
     writeFileSync(prevFile, `${JSON.stringify(card, null, 1)}\n`);
     if (cmd === 'scorecard') { out(argv.includes('--json') ? JSON.stringify(card, null, 1) : `shadow scorecard ${week}: ${Object.entries(bands).map(([b, s]) => `${b} ${s.verdict}`).join(', ')}`); return 0; }
