@@ -427,7 +427,7 @@ export async function main(argv, deps = {}) {
       if (max <= 0) { err(`shadow retro: no run left (${used.total} of ${RETRO_TOTAL} in all, ${used.today} of ${RETRO_DAILY} a day)`); return 2; }
     }
     const budget = { left: max };
-    const engine = deps.engine ?? defaultShadowEngine({ cfg, gh, root, repoRoot, replayRun: deps.replayRun });
+    const engine = deps.engine ?? defaultShadowEngine({ cfg, gh, root, repoRoot, replayRun: deps.replayRun, liveLedgerPath: deps.liveLedgerPath });
     const runJudge = deps.runJudge ?? (await import('../../lib/headless.mjs')).runJudge;
     const finalKeys = new Set(readJsonl(path.join(root, 'pairs.jsonl')).filter((p) => p.engineVersion === version && FINAL_STATES.has(p.state)).map((p) => `${p.pr}|${p.sha40}`));
     // Spec section 2: sync is live L2, the MID/ELEVATED sample. [Follow-up] L1 kind 'required' (HIGH/CRITICAL or labelled PRs) is not built yet.

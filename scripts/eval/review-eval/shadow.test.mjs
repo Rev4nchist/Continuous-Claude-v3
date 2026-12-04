@@ -770,11 +770,14 @@ test('LP1 a retro with the default engine copies the replay start to the live le
   const live = path.join(t.root, 'named-live-ledger.jsonl');
   const stray = process.env.CURSOR_REVIEW_LEDGER;
   const strayBefore = readLedger(stray).entries.length;
+  let runs = 0;
   const replayRun = async (_args, d) => {
+    runs += 1;
     reserveRun(d.ledgerPath, { ref: 'shadow-lp1', model: 'grok-4.7-high', band: null, sessionId: 'review-shadow', repo: 'x', purpose: 'review' }, { now: () => NOW });
     return { exit: 3, status: 'cap' };
   };
   await main(['retro', '--from', '300', '--to', '300'], retroDeps(t, { liveLedgerPath: live, replayRun }));
-  assert.equal(readLedger(live).entries.filter((e) => e.phase === 'start' && e.sessionId === 'review-shadow').length, 1, 'the start is in the live ledger that deps named');
+  assert.ok(runs >= 1, 'the retro made at least one replay');
+  assert.equal(readLedger(live).entries.filter((e) => e.phase === 'start' && e.sessionId === 'review-shadow').length, runs, 'each start is in the live ledger that deps named');
   assert.equal(readLedger(stray).entries.length, strayBefore, 'nothing is written to the default live ledger');
 });
