@@ -5596,7 +5596,7 @@ function primaryRootOf(git, dir) {
   return resolve3(r.stdout.trim(), "..");
 }
 var PARSE_BUDGET_MS = 7e3;
-var PWSH_CODEPOINT_ESCAPE = /`u\{/i;
+var PWSH_BACKTICK = /`/;
 var NON_ASCII = /[^\x00-\x7E]/;
 var PWSH_ENCODED_PARAM = /(?<![\w-])(?:--?|\/)e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?|c)?(?![\w-])/i;
 function holdsGuardedWord(v) {
@@ -5606,7 +5606,7 @@ function holdsGuardedWord(v) {
 }
 function pwshWalkerNeeded(text) {
   const stripped = strip(text);
-  return PWSH_CODEPOINT_ESCAPE.test(text) || NON_ASCII.test(text) || PWSH_ENCODED_PARAM.test(text) || PWSH_ENCODED_PARAM.test(stripped) || holdsGuardedWord(text) || holdsGuardedWord(stripped);
+  return PWSH_BACKTICK.test(text) || NON_ASCII.test(text) || PWSH_ENCODED_PARAM.test(text) || PWSH_ENCODED_PARAM.test(stripped) || holdsGuardedWord(text) || holdsGuardedWord(stripped);
 }
 async function withParsed(raw, deps) {
   let lateText;
