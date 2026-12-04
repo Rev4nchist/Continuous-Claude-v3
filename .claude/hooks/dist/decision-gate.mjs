@@ -5597,13 +5597,15 @@ function primaryRootOf(git, dir) {
 }
 var PARSE_BUDGET_MS = 7e3;
 var PWSH_CODEPOINT_ESCAPE = /`u\{/i;
+var NON_ASCII = /[^\x00-\x7E]/;
+var PWSH_ENCODED_PARAM = /(?:^|[\s;|&(])[-/]e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?|c)?(?=[\s:]|$)/i;
 function holdsGuardedWord(v) {
   const has = (re) => re.test(v);
   if (has(/\bpush\b/i) || has(/\bland-pr\.ps1\b/i)) return true;
   return has(/\bgh\b/i) && (has(/\bpr\b/i) && has(/\b(?:create|new|merge)\b/i) || has(/\bapi\b/i) && has(/\b(?:pulls|merge)\b/i));
 }
 function pwshWalkerNeeded(text) {
-  return PWSH_CODEPOINT_ESCAPE.test(text) || holdsGuardedWord(text) || holdsGuardedWord(strip(text));
+  return PWSH_CODEPOINT_ESCAPE.test(text) || NON_ASCII.test(text) || PWSH_ENCODED_PARAM.test(text) || holdsGuardedWord(text) || holdsGuardedWord(strip(text));
 }
 async function withParsed(raw, deps) {
   let lateText;
