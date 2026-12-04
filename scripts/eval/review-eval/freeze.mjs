@@ -47,18 +47,22 @@ export function enginePromptSha256({ build = buildEnginePrompt, promptVersion = 
 }
 
 /** { ok, promptSha256 (the full hash), reason? }. A config with no engineFreeze is not ok. */
-export function checkEngineFreeze(cfg, { build = enginePromptSha256 } = {}) {
+export function checkEngineFreeze(cfg, { build = enginePromptSha256, contextVersion = readContextVersion() } = {}) {
   const frozen = cfg?.engineFreeze?.promptSha256?.full;
   const now = build().full;
   if (!frozen) return { ok: false, promptSha256: now, reason: 'no engine freeze recorded: run `cli.mjs freeze --engine` first' };
   if (frozen !== now) return { ok: false, promptSha256: now, reason: `the engine prompt changed since the freeze (frozen ${frozen.slice(0, 12)}, now ${now.slice(0, 12)})` };
+  // A replay with no arm reads this freeze. A freeze with a contextVersion also fails when the context changed; one made before this field skips the compare (as checkVersionedFreeze does).
+  const frozenContext = cfg.engineFreeze.contextVersion;
+  if (frozenContext !== undefined && frozenContext !== contextVersion) return { ok: false, promptSha256: now, reason: `the context version changed since the freeze (frozen ${frozenContext}, now ${contextVersion})` };
   return { ok: true, promptSha256: now };
 }
 
 /** Records the engine freeze in config.json and leaves the old freeze as it is. git(args) => { status, stdout }, run in the repo. */
-export function recordEngineFreeze({ git, cfgPath = CONFIG_PATH, build = enginePromptSha256, now = Date.now } = {}) {
+export function recordEngineFreeze({ git, cfgPath = CONFIG_PATH, build = enginePromptSha256, now = Date.now, contextVersion = readContextVersion() } = {}) {
   const rev = (spec) => { const r = git(['rev-parse', spec]); return r.status === 0 ? r.stdout.trim() : null; };
-  const engineFreeze = { commit: rev('HEAD'), blob: rev('HEAD:scripts/github/local-review/prompt.mjs'), promptSha256: build(), at: new Date(now()).toISOString() };
+  // contextVersion is part of the v1 freeze (item 5 of re-p4-harness-followups): the versioned v1 entry below is built from engineFreeze, so it keeps the field too.
+  const engineFreeze = { commit: rev('HEAD'), blob: rev('HEAD:scripts/github/local-review/prompt.mjs'), promptSha256: build(), contextVersion, at: new Date(now()).toISOString() };
   const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
   // engineFreeze is the v1 freeze. When a versioned v1 entry exists, refresh it too, so score and replay read one v1 hash.
   const versioned = cfg.engineFreezes?.[LEGACY_ENGINE_VERSION] ? { engineFreezes: { ...cfg.engineFreezes, [LEGACY_ENGINE_VERSION]: { promptVersion: LEGACY_ENGINE_VERSION, ...engineFreeze } } } : {};

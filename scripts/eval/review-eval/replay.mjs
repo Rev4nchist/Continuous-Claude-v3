@@ -8,9 +8,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultLedgerPath, prepareReview, runReview } from '../../github/cursor-review.mjs';
+import { defaultLedgerPath, prepareReview, readLedger, runReview } from '../../github/cursor-review.mjs';
 import { LOCAL_REVIEW_DEFAULTS, loadConfig as loadEngineConfig } from '../../github/local-review.mjs';
-import { budgetFromFile, EVAL_SESSION, SHADOW_SESSION } from './budget.mjs';
+import { cursorBudget, EVAL_SESSION, SHADOW_SESSION } from './budget.mjs';
 import { underLocalReview } from './config.mjs';
 import { runEngine, toEvalFindings } from './engine-run.mjs';
 import { checkEngineFreeze, checkFreeze, checkVersionedFreeze } from './freeze.mjs';
@@ -81,7 +81,7 @@ function engineRetryMax(file) {
 }
 
 /** The two sides of a '<base>..<head>' range as 40-hex commits, or null when a side is not a commit here (git rev-parse, nothing is fetched). */
-function resolveRange(git, range) {
+export function resolveRange(git, range) {
   const sides = String(range).split('..');
   const commit = (side) => {
     const sha = out(git(['rev-parse', '--verify', '--quiet', `${side}^{commit}`]));
@@ -109,7 +109,6 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
   const cfg = deps.cfg;
   const now = deps.now ?? Date.now;
   const git = deps.git ?? makeGit(root);
-  const ledgerPath = deps.ledgerPath ?? defaultLedgerPath();
   const outRoot = deps.outRoot ?? path.join(root, '.claude', 'cache', 'e2e', 'review-eval');
   const runsPath = deps.runsPath ?? path.join(outRoot, 'runs.jsonl');
   const refuse = (exit, status, reason) => ({ exit, status, reason, pr, round });
@@ -117,6 +116,10 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
   if (!['withheld', 'full'].includes(bodyMode)) return refuse(2, 'refused', `unknown bodyMode ${JSON.stringify(bodyMode)}: use withheld or full`);
   if (!REVIEWERS.includes(reviewer)) return refuse(2, 'refused', `unknown reviewer ${JSON.stringify(reviewer)}: use ${REVIEWERS.join(' or ')}`);
   if ((arm !== undefined || range !== undefined) && reviewer !== 'engine') return refuse(2, 'refused', 'an arm or a range target needs the engine reviewer');
+  // An arm or range run is a flag run, and local-review liveClash refuses it on the live cursor ledger: with no --ledger it gets a ledger of its own under outRoot.
+  // The budget gate below reads the live ledger and this one together, so no ledger path takes a run out of the count; the run's starts are copied to the live ledger after it.
+  const liveLedger = deps.liveLedgerPath ?? defaultLedgerPath();
+  const ledgerPath = deps.ledgerPath ?? (arm !== undefined || range !== undefined ? path.join(outRoot, 'ledger.jsonl') : liveLedger);
 
   const bad = [outRoot, runsPath].find(underLocalReview);
   if (bad) return refuse(2, 'refused', `replay never writes under a local-review folder: ${bad}`);
@@ -129,7 +132,8 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
     promptSha = frozen.promptSha256;
     // One engine call reserves 1 + retry_max runs, so the budget must hold all of them, not just the first.
     const need = reviewer === 'engine' ? 1 + engineRetryMax(deps.engineConfigPath ?? ENGINE_CONFIG) : 1;
-    const budget = budgetFromFile(ledgerPath, cfg, { now: now(), kind, need });
+    const entries = [...readLedger(liveLedger).entries, ...(ledgerPath === liveLedger ? [] : readLedger(ledgerPath).entries)];
+    const budget = cursorBudget(entries, cfg, { now: now(), kind, need });
     if (!budget.ok) return refuse(3, 'cap', `${budget.reason} (eval ${budget.evalUsed}, global ${budget.globalUsed})`);
   }
 
@@ -175,13 +179,20 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
 
   const outDir = path.join(outRoot, isRange ? 'range' : String(pr), r.sha40.slice(0, 8));
   const env = { ...(deps.env ?? process.env), CLAUDE_CODE_SESSION_ID: kind === 'shadow' ? SHADOW_SESSION : EVAL_SESSION };
-  if (reviewer === 'engine') return replayEngine({ bodyMode, pr, round, arm, spec: isRange ? r.spec : undefined, r, deps, root, outRoot, outDir, runsPath, ledgerPath, env, record, git });
+  if (reviewer === 'engine') {
+    const result = await replayEngine({ bodyMode, pr, round, arm, spec: isRange ? r.spec : undefined, r, deps, root, outRoot, outDir, runsPath, ledgerPath, env, record, git });
+    // The shadow engine mirrors its own ledger. A failed mirror heals at the next replay: the copy is by id and the budget gate reads both ledgers.
+    if (ledgerPath !== liveLedger && kind !== 'shadow') await mirrorToLive(deps, ledgerPath, liveLedger);
+    return result;
+  }
   let res;
   try {
     res = await (deps.runReview ?? runReview)({ root, input: { range: r.spec }, model: 'grok-4.7-high', band: 'MID', ledgerPath, outDir }, { env });
   } catch (err) {
     res = { exit: 1, error: String(err.message) };
   }
+  // The Cursor reviewer takes no arm or range, so its ledger is the live one unless --ledger names a scratch file. That run still reserved its start there, and the live week must count it.
+  if (ledgerPath !== liveLedger && kind !== 'shadow') await mirrorToLive(deps, ledgerPath, liveLedger);
   let found = {};
   if (res.findingsPath) { try { found = (deps.readFindings ?? readJson)(res.findingsPath); } catch { found = {}; } }
   const status = res.exit === 0 ? 'ok' : res.exit === 3 ? 'cap' : 'failed';
@@ -192,6 +203,11 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
   });
   appendRun(runsPath, rec);
   return { exit: rec.void ? 1 : res.exit === 0 ? 0 : res.exit ?? 1, status: rec.status, pr, round, record: rec, findingsPath: res.findingsPath };
+}
+
+/** Copies the starts and ends of a run ledger into the live ledger (mirrorLedger of shadow.mjs: append only, by id, under the lock of reserveRun). Never throws. */
+async function mirrorToLive(deps, from, to) {
+  try { return await (deps.mirror ?? (async (a, b) => (await import('./shadow.mjs')).mirrorLedger(a, b)))(from, to); } catch { return { ok: false }; }
 }
 
 function appendRun(file, rec) {
