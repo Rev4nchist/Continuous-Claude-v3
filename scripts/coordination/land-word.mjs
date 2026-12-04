@@ -202,9 +202,14 @@ function goMode(o, deps) {
   if (tap !== 0) return { exitCode: 1, lines: [`FAIL go PR ${pr}: no Land tap on record for this head ${short(pre.head)}`] };
   const flight = landInFlight(deps, pr, pre.head, repo);
   if (flight) return { exitCode: 3, lines: [`WAIT go PR ${pr}: ${flight}`] };
-  const sent = sendText(renderWord('land-go.txt', { PR: pr, HEAD8: short(pre.head), LANE: lane }), { ...o, kind: 'GO', head: pre.head }, deps);
-  if (!sent.ok) return { exitCode: 1, lines: [`FAIL go PR ${pr}: ${sent.detail}`] };
+  // The row goes first: the go is given once the precheck and the tap pass, so a failed send must still show a land in flight (card coord-word-receiver-fix).
   writeRow({ kind: 'land-go', lane, head: pre.head, files: [], result: 'PASS', facts: { pr }, writer: `land-word go PR ${pr}` }, { env: deps.env, now: deps.now().toISOString() });
+  const goText = renderWord('land-go.txt', { PR: pr, HEAD8: short(pre.head), LANE: lane });
+  const sent = sendText(goText, { ...o, kind: 'GO', head: pre.head }, deps);
+  if (!sent.ok) {
+    const block = blockLines(sent.out);
+    return { exitCode: 1, lines: [`SEND FAILED go PR ${pr}: ${sent.detail}. The land-go row is written. Send the go text by SendMessage.`, ...(block.length ? block : ['GO TEXT (replace TIME with the clock):', goText])] };
+  }
   return { exitCode: 0, lines: [`PASS go PR ${pr}: the go was sent for head ${short(pre.head)}`, ...blockLines(sent.out)] };
 }
 
