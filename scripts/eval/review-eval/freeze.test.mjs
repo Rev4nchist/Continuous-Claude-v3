@@ -182,12 +182,13 @@ test('the live config: the v1 engine freeze still passes through the versioned c
 //  C2 the freeze entry stores the contextVersion                     -> recordVersionedFreeze does not write the field
 //  C3 a changed contextVersion is not ok; the same, an old entry with no field, and a freeze with none all pass -> the compare is skipped, or a missing field fails
 import * as freezeModule from './freeze.mjs';
+import * as realContext from '../../github/local-review/context.mjs';
 
 test('C1 readContextVersion gives none while no CONTEXT_VERSION exists, and the value once one does', () => {
   // Breaks when: an absent CONTEXT_VERSION gives undefined or throws (a freeze with no CONTEXT_VERSION must pass).
   assert.equal(freezeModule.readContextVersion({ module: {} }), 'none');
   assert.equal(freezeModule.readContextVersion({ module: { CONTEXT_VERSION: 'cv7' } }), 'cv7');
-  assert.equal(freezeModule.readContextVersion(), 'none', 'the real context.mjs has no CONTEXT_VERSION today');
+  assert.equal(freezeModule.readContextVersion(), String(realContext.CONTEXT_VERSION ?? 'none'), 'the default reads the real context.mjs: none until it exports CONTEXT_VERSION');
 });
 
 test('C2 recordVersionedFreeze stores the contextVersion in the entry, none when the module has no CONTEXT_VERSION', () => {
@@ -215,7 +216,7 @@ test('C3 checkVersionedFreeze: a changed contextVersion is not ok; the same one,
   const old = { engineFreezes: { v2: { promptSha256: { full: 'F-v2' } } } };
   assert.equal(checkVersionedFreeze(old, { promptVersion: 'v2', build, contextVersion: 'ctx9' }).ok, true);
   const none = { engineFreezes: { v2: { promptSha256: { full: 'F-v2' }, contextVersion: 'none' } } };
-  assert.equal(checkVersionedFreeze(none, { promptVersion: 'v2', build }).ok, true, 'the real context.mjs has no CONTEXT_VERSION: a freeze with none passes');
+  assert.equal(checkVersionedFreeze(none, { promptVersion: 'v2', build, contextVersion: 'none' }).ok, true, 'a freeze with none passes when the context version is none');
 });
 
 // ---------- re-p4-harness-followups, group 2: the v1 freeze keeps its contextVersion (item 5) ----------
@@ -240,5 +241,5 @@ test('K2 checkEngineFreeze compares the contextVersion: a changed one is not ok,
   assert.equal(changed.ok, false);
   assert.match(changed.reason, /context version changed/);
   assert.equal(checkEngineFreeze({ engineFreeze: { promptSha256: { full: 'F1' } } }, { build, contextVersion: 'ctx9' }).ok, true, 'a freeze made before this card has no field: no compare');
-  assert.equal(checkEngineFreeze({ engineFreeze: { promptSha256: { full: 'F1' }, contextVersion: 'none' } }, { build }).ok, true, 'none against the real module');
+  assert.equal(checkEngineFreeze({ engineFreeze: { promptSha256: { full: 'F1' }, contextVersion: 'none' } }, { build, contextVersion: 'none' }).ok, true, 'none against none');
 });

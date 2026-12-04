@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { goldView, main } from './cli.mjs';
+import * as realContext from '../../github/local-review/context.mjs';
 
 // Every folder a test makes is recorded here and removed after the run: only folders this file created.
 const made = [];
@@ -853,7 +854,7 @@ test('L7 freeze --engine --prompt-version records the contextVersion in the entr
   writeFileSync(file, '{}');
   const root = fileURLToPath(new URL('../../..', import.meta.url));
   assert.equal(await main(['freeze', '--engine', '--prompt-version', 'v2', '--config', file, '--root', root], quiet()), 0);
-  assert.equal(JSON.parse(readFileSync(file, 'utf8')).engineFreezes.v2.contextVersion, 'none');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).engineFreezes.v2.contextVersion, String(realContext.CONTEXT_VERSION ?? 'none'), 'the entry holds the real context version: none until context.mjs exports CONTEXT_VERSION');
 });
 
 // ---------- re-p4-harness: the critic's items 2 to 4 (reserve range, skipped rows in score, one arm id one arm) ----------
