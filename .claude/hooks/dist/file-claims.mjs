@@ -6864,6 +6864,7 @@ function isHeldSpelling(content, claims, fold) {
     const ci = (c.ciForms ?? []).map(spellingOf).filter(Boolean).map((f) => f.toLowerCase());
     return [[fold ? lower : s, exact], [lower, ci]].some(([hay, forms]) => {
       if (forms.length === 0) return false;
+      if (!forms.some((f) => hay.includes(f))) return false;
       const alt = forms.map(escapeRe).join("|");
       for (const m of hay.matchAll(new RegExp(`${PATH_START}(?:${alt})${PATH_END}`, "g"))) {
         const rest = hay.slice(0, m.index) + hay.slice(m.index + m[0].length);
@@ -6886,6 +6887,7 @@ function classifyShellText(text, claims, fold, pwsh = false) {
     const ci = (claim.ciForms ?? []).map((f) => f.replace(/\\/g, "/").toLowerCase()).filter(Boolean);
     for (const [hay, forms] of [[t, exact], [tl, ci]]) {
       if (forms.length === 0) continue;
+      if (!forms.some((f) => hay.includes(f))) continue;
       const alt = forms.map(escapeRe).join("|");
       if (new RegExp(`(?<![-=])>>?\\s*['"]?(?:\\./)?(?:${alt})${PATH_END}`).test(hay)) {
         return { kind: "deny", filePath: claim.filePath, holder: claim.holder, project: claim.project, cue: ">" };
