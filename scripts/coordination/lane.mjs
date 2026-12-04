@@ -141,7 +141,7 @@ import { processMatchSummary } from './process-match.mjs';
 import {
   assertFuture, fmtCT, isDbUnreachable, overdueLabel, parseAction, parseDue, parseFor, remindDetail, resolvePri,
 } from './reminder-core.mjs';
-import { mirrorRegistryPath, registryDrift } from './registry-drift.mjs';
+import { mirrorRegistryPath, registryConflictWarnings, registryDrift } from './registry-drift.mjs';
 import {
   adoptAllowed, isSafeId, label, labelWithAgent, listIdentities, readIdentity, resolveName, short, validAgent,
 } from './session-label.mjs';
@@ -221,7 +221,7 @@ const PRIMARY = repoPath();
 function softBoard() {
   if (BOARD === null) {
     BOARD = resolveBoard(process.cwd(), { cli: true, projectFlag: typeof flags.project === 'string' ? flags.project : undefined }) ?? false;
-    if (BOARD) warnIfMirrorStale();
+    if (BOARD) { warnIfMirrorStale(); warnRegistryConflicts(); }
   }
   return BOARD || null;
 }
@@ -242,6 +242,13 @@ function warnIfMirrorStale() {
     const shown = d.diffs.slice(0, 3).join('; ') + (d.diffs.length > 3 ? `; and ${d.diffs.length - 3} more` : '');
     console.error(`WARNING: board '${BOARD.key}' came from ${fwd(mirror)}, which differs from the repo copy ${fwd(repoFile)}: ${shown}. ` +
       'The board may be wrong. Fix: on main, run scripts/sync-to-active.sh --changed (or run lane.mjs with LANE_REGISTRY_PATH set to the repo copy).');
+  } catch { /* a warning must never break a lane command */ }
+}
+
+/** A key in both the tracked and the local registry: one WARN line each on stderr, once per run. Never blocks, exit code unchanged. */
+function warnRegistryConflicts() {
+  try {
+    for (const line of registryConflictWarnings()) console.error(line);
   } catch { /* a warning must never break a lane command */ }
 }
 

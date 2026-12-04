@@ -118,7 +118,7 @@ function readRegistryFile(file: string): RegistryEntry[] {
   if (!file) return [];
   let projects: unknown;
   try {
-    const text = fs.readFileSync(file, 'utf8').replace(/^﻿/, '');
+    const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
     projects = (JSON.parse(text) as { projects?: unknown }).projects;
   } catch {
     return [];

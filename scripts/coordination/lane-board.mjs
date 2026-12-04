@@ -80,7 +80,7 @@ function readRegistryFile(file) {
   if (!file) return [];
   let projects;
   try {
-    const text = fs.readFileSync(file, 'utf8').replace(/^﻿/, '');
+    const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
     projects = JSON.parse(text).projects;
   } catch {
     return [];

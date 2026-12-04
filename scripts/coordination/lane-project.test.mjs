@@ -1431,6 +1431,15 @@ describe('app boards stay out of the tracked registry (factory-guard-gaps)', () 
     assert.notEqual(reg(['unregister', 'no-such-key']).code, 0);
   });
 
+  it('a key hand-written into both files shows one WARN line on stderr, the tracked entry wins, and the exit code stays 0', () => {
+    fs.writeFileSync(LOC_F(), JSON.stringify({ version: '1.0', projects: [{ name: 'taken', key: 'taken', path: fwd(APP), status: 'active' }] }));
+    const w = lane(TREE(), SA, ['project', 'which', '--json'], env());
+    assert.equal(w.code, 0, w.all);
+    assert.equal(JSON.parse(w.out).board, 'continuous-claude');
+    const warns = w.err.split(/\r?\n/).filter((l) => /^WARN: registry key 'taken' is in both/.test(l));
+    assert.equal(warns.length, 1, w.err);
+  });
+
   it('a differing tracked pair does not block an outside register: the tracked pair is never read for a write', () => {
     fs.writeFileSync(ACT_F(), '{ "projects": [] }\n');
     const before = { repo: read(REPO_F()), act: read(ACT_F()) };

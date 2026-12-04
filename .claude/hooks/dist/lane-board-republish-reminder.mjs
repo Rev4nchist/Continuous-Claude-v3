@@ -5852,7 +5852,7 @@ function readRegistryFile(file) {
   if (!file) return [];
   let projects;
   try {
-    const text = fs2.readFileSync(file, "utf8").replace(/^﻿/, "");
+    const text = fs2.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
     projects = JSON.parse(text).projects;
   } catch {
     return [];
