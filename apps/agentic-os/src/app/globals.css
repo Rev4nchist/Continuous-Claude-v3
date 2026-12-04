@@ -105,6 +105,10 @@
 }
 
 @layer base {
+  /* Card agentic-os-header: the top bar is sticky, so a focus or hash jump must stop below it (two phone lines, about 100 px). */
+  html {
+    scroll-padding-top: 7rem;
+  }
   * {
     border-color: var(--color-border);
     outline-color: color-mix(in oklch, var(--color-ring) 50%, transparent);
