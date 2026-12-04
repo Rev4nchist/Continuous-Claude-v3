@@ -191,6 +191,8 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
   } catch (err) {
     res = { exit: 1, error: String(err.message) };
   }
+  // The Cursor reviewer takes no arm or range, so its ledger is the live one unless --ledger names a scratch file. That run still reserved its start there, and the live week must count it.
+  if (ledgerPath !== liveLedger && kind !== 'shadow') await mirrorToLive(deps, ledgerPath, liveLedger);
   let found = {};
   if (res.findingsPath) { try { found = (deps.readFindings ?? readJson)(res.findingsPath); } catch { found = {}; } }
   const status = res.exit === 0 ? 'ok' : res.exit === 3 ? 'cap' : 'failed';

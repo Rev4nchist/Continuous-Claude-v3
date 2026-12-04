@@ -863,6 +863,23 @@ test('C2 a Cursor replay of kind shadow copies nothing to the live ledger (break
   assert.equal(startsOf(t.live).length, 0);
 });
 
+test('M5c a Cursor start that sits in both ledgers counts once, and a second replay copies only its own start (breaks if the mirror copies a start twice or the budget union counts it twice)', async () => {
+  const t = cursorLedgerDeps();
+  await replayRun({ pr: 207, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.equal(startsOf(t.live).length, 1);
+  const r = await replayRun({ pr: 207, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.equal(r.status, 'ok');
+  assert.equal(startsOf(t.scratch).length, 2);
+  assert.equal(startsOf(t.live).length, 2, 'the first start is not written again');
+  assert.equal(new Set(startsOf(t.live).map((e) => e.id)).size, 2);
+  const full = cursorLedgerDeps();
+  liveStarts(full.live, 39);
+  mkdirSync(path.dirname(full.scratch), { recursive: true });
+  liveStarts(full.scratch, 1);
+  const ok = await replayRun({ pr: 207, round: 1, reviewer: 'cursor-review' }, full.deps);
+  assert.deepEqual([ok.exit, ok.status], [0, 'ok'], '39 live starts, one of them also in the scratch ledger: 39 + 1 = 40, within the budget of 40');
+});
+
 test('C3 a Cursor replay on the live ledger itself leaves one start (breaks if the mirror copies a ledger onto itself)', async () => {
   const t = cursorLedgerDeps();
   t.deps.ledgerPath = t.live;
