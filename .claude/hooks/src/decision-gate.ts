@@ -4757,14 +4757,17 @@ const PARSE_BUDGET_MS = 7000;
  */
 const PWSH_CODEPOINT_ESCAPE = /`u\{/i;
 const NON_ASCII = /[^\x00-\x7E]/;
-const PWSH_ENCODED_PARAM = /(?:^|[\s;|&(])[-/]e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?|c)?(?=[\s:]|$)/i;
+// Bounded on non-word characters on both sides, so a quoted ("-e", '-e'), comma-joined or variable-held parameter is seen, and -Encoding and -ErrorAction are not
+// (the next character after the prefix is a letter). Tested on the raw text and on strip(raw) (seat read of b42ea6e1).
+const PWSH_ENCODED_PARAM = /(?<![\w-])(?:--?|\/)e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?|c)?(?![\w-])/i;
 function holdsGuardedWord(v: string): boolean {
   const has = (re: RegExp): boolean => re.test(v);
   if (has(/\bpush\b/i) || has(/\bland-pr\.ps1\b/i)) return true;
   return has(/\bgh\b/i) && ((has(/\bpr\b/i) && has(/\b(?:create|new|merge)\b/i)) || (has(/\bapi\b/i) && has(/\b(?:pulls|merge)\b/i)));
 }
 export function pwshWalkerNeeded(text: string): boolean {
-  return PWSH_CODEPOINT_ESCAPE.test(text) || NON_ASCII.test(text) || PWSH_ENCODED_PARAM.test(text) || holdsGuardedWord(text) || holdsGuardedWord(strip(text));
+  const stripped = strip(text);
+  return PWSH_CODEPOINT_ESCAPE.test(text) || NON_ASCII.test(text) || PWSH_ENCODED_PARAM.test(text) || PWSH_ENCODED_PARAM.test(stripped) || holdsGuardedWord(text) || holdsGuardedWord(stripped);
 }
 
 export async function withParsed(raw: string, deps: Deps): Promise<Deps> {
