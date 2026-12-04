@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { goldView, main } from './cli.mjs';
+import * as realContext from '../../github/local-review/context.mjs';
 
 // Every folder a test makes is recorded here and removed after the run: only folders this file created.
 const made = [];
@@ -853,7 +854,7 @@ test('L7 freeze --engine --prompt-version records the contextVersion in the entr
   writeFileSync(file, '{}');
   const root = fileURLToPath(new URL('../../..', import.meta.url));
   assert.equal(await main(['freeze', '--engine', '--prompt-version', 'v2', '--config', file, '--root', root], quiet()), 0);
-  assert.equal(JSON.parse(readFileSync(file, 'utf8')).engineFreezes.v2.contextVersion, 'none');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).engineFreezes.v2.contextVersion, String(realContext.CONTEXT_VERSION ?? 'none'), 'the entry holds the real context version: none until context.mjs exports CONTEXT_VERSION');
 });
 
 // ---------- re-p4-harness: the critic's items 2 to 4 (reserve range, skipped rows in score, one arm id one arm) ----------
@@ -896,4 +897,63 @@ test('L11 replay --range and --gold-ranges exit 2 on a --gold-dir that does not 
   assert.equal(await main(['replay', '--range', RES, '--gold-dir', missing, '--prompt-version', 'v2'], replayStub(calls)), 2);
   assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', missing, '--prompt-version', 'v2'], replayStub(calls)), 2);
   assert.equal(calls.length, 0);
+});
+
+// ---------- re-p4-harness-followups, group 1 (cli.mjs): items 9 and 10 and the operand nit ----------
+//  C1 the holdout spend key has the range target                           -> two range targets that share a head count as one run
+//  C2 a replay flag with no value, or with a flag as its value, exits 2     -> a trailing --set reads as absent and a gold range runs as holdout
+//  C3 the arm flags refuse a missing operand the same way                   -> --model with no value reads as absent, so the run gets no arm
+test('C1 holdout spend counts two range targets that share one head as two runs (breaks if the spend key drops the range target, so the second range replaces the first)', async () => {
+  const RA = `${'1'.repeat(40)}..${'3'.repeat(40)}`;
+  const RB = `${'2'.repeat(40)}..${'3'.repeat(40)}`;
+  const dir = scoreDir([
+    { reviewer: 'engine', promptSha256: 'E1', pr: null, round: null, target: { range: RA } },
+    { reviewer: 'engine', promptSha256: 'E1', pr: null, round: null, target: { range: RB } },
+  ]);
+  const ledger = path.join(tmp(), 'h.jsonl');
+  assert.equal(await main(['score', '--dir', dir, '--holdout-spend'], { ...quiet(), cfg: freezeCfg, spendLedger: ledger }), 0);
+  assert.equal(JSON.parse(readFileSync(ledger, 'utf8').trim()).holdoutRuns, 2);
+});
+
+test('C2 replay refuses a flag with no value or with a flag as its value: exit 2, nothing runs (breaks if a trailing --set reads as absent, so a gold range runs under the default set)', async () => {
+  const calls = [];
+  const io = replayStub(calls);
+  const range = `${'1'.repeat(40)}..${'2'.repeat(40)}`;
+  const empty = goldDir([]);
+  assert.equal(await main(['replay', '--range', range, '--gold-dir', empty, '--set'], io), 2);
+  assert.equal(await main(['replay', '--range', range, '--gold-dir', empty, '--set', '--prompt-version', 'v2'], io), 2);
+  assert.equal(await main(['replay', '--pr', '5', '--round', '1', '--set'], io), 2);
+  assert.equal(calls.length, 0, 'no run starts on a flag with no value');
+  assert.equal(await main(['replay', '--pr', '5', '--round', '1', '--set', 'dev'], io), 0, 'a flag with a value still runs');
+});
+
+test('C3 the arm flags refuse a missing operand: --model, --backend, --prompt-version and --arm-id with no value exit 2 (breaks if a flag with no operand reads as absent, so the run gets no arm or the default arm)', async () => {
+  const calls = [];
+  const io = replayStub(calls);
+  for (const f of ['--model', '--backend', '--prompt-version', '--arm-id']) {
+    assert.equal(await main(['replay', '--pr', '5', '--round', '1', f], io), 2, f);
+    assert.equal(await main(['replay', '--pr', '5', '--round', '1', f, '--set', 'dev'], io), 2, `${f} followed by a flag`);
+  }
+  assert.equal(calls.length, 0);
+});
+
+// ---------- re-p4-harness-followups, group 3: the reserve-range check compares resolved shas (item 7) ----------
+//  C4 a reserve row that spells a range with refs also blocks the same two commits spelled as full shas -> the check compares range text
+test('C4 replay --range and --gold-ranges refuse a range that a reserve row names with other spelling: the check compares the resolved commits (breaks if the same two commits as refs and as full shas read as two ranges, so the reserve tree is reviewed)', async () => {
+  const B = 'a'.repeat(40);
+  const H = 'b'.repeat(40);
+  const asRefs = 'refs/seed/b..refs/seed/h';
+  const asShas = `${B}..${H}`;
+  const git = (args) => {
+    const side = String(args.at(-1)).replace(/\^\{commit\}$/, '');
+    const sha = { 'refs/seed/b': B, 'refs/seed/h': H, [B]: B, [H]: H }[side];
+    return sha ? { status: 0, stdout: `${sha}\n` } : { status: 128, stdout: '' };
+  };
+  const dir = goldDir([goldRow(1, { target: { range: asRefs }, split: 'reserve' }), goldRow(2, { target: { range: asShas }, source: 'B', suite: 'capability', split: 'holdout', provenance: { ...B_PROV } }), goldRow(3, { target: { range: OPEN } })]);
+  const calls = [];
+  const io = { ...replayStub(calls), git };
+  assert.equal(await main(['replay', '--range', asShas, '--gold-dir', dir, '--prompt-version', 'v2'], io), 2);
+  assert.equal(calls.length, 0, 'the sha spelling of a reserve range is never replayed');
+  assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', dir, '--prompt-version', 'v2'], io), 0);
+  assert.deepEqual(calls.map((c) => c.range), [OPEN], 'the batch leaves the sha-spelled reserve range out');
 });
