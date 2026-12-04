@@ -62,6 +62,29 @@ test('S5: with no flag stamp the refusal tells the builder that no question is n
   assert.match(plan.refuse, /question comes after its stamp/i);
 });
 
+test('S8: the flag-skip order: no question or record before the run, the tap binds to the head, and it is used once (card tool-followups-1203, the PR 929 CodeRabbit minor on S5)', () => {
+  // Breaks when: planOf asks with no stamp (a question before the run), a tap for one head answers another head, or one tap can be used twice at open-pr.
+  const key = decisionKey({ branch: 'feat/s8' });
+  const other = 'e'.repeat(40);
+  // 1. Before the run there is no flag stamp: no question, and the store holds no offer or tap.
+  assert.ok(planOf('cli-skip', data({ branch: 'feat/s8', stampHead: null, stampSkip: null }), { branch: 'feat/s8' }).refuse, 'no stamp: no question');
+  assert.equal(decisionRead({ step: 'cli-skip', key, head: HEAD }), null, 'nothing recorded before the run');
+  // 2. After the run: the question is asked for the stamp head, and the tap is bound to that head.
+  const plan = planOf('cli-skip', data({ branch: 'feat/s8' }), { branch: 'feat/s8' });
+  assert.equal(plan.refuse, undefined);
+  assert.equal(plan.head, HEAD);
+  assert.equal(offerWrite({ step: 'cli-skip', key, head: HEAD, spec: plan.spec }).ok, true);
+  const label = plan.spec.options.map((o) => o.label).find((l) => l.startsWith(SKIP));
+  assert.equal(decisionRecord({ step: 'cli-skip', key, head: HEAD, label }).ok, true);
+  assert.equal(decisionRead({ step: 'cli-skip', key, head: other }), null, 'the tap does not answer another head');
+  assert.notEqual(decisionUse({ step: 'cli-skip', key, head: other }).ok, true, 'a use for another head is refused');
+  assert.equal(decisionRead({ step: 'cli-skip', key, head: HEAD })?.label, label, 'the refused use left the tap in place');
+  // 3. Used once, at open-pr: the first use passes, the second finds nothing.
+  assert.equal(decisionUse({ step: 'cli-skip', key, head: HEAD }).ok, true);
+  assert.notEqual(decisionUse({ step: 'cli-skip', key, head: HEAD }).ok, true, 'a second use is refused');
+  assert.equal(decisionRead({ step: 'cli-skip', key, head: HEAD }), null, 'used up');
+});
+
 test('S3: the question names branch, head, runs and unreviewed files; two options with the exact labels', () => {
   // Breaks when: a fact is missing from the text, the allow label changes, there is no keep option, or the recommended option is not first.
   const plan = planOf('cli-skip', data(), { branch: 'feat/x' });
