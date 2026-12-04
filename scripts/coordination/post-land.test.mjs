@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { driftProblems, mapToLive, postLand } from './post-land.mjs';
-import { readRows } from './seat-facts.mjs';
+import { readRows, writeRow } from './seat-facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SYNC_SCRIPT = path.join(HERE, '..', 'sync-to-active.sh');
@@ -936,7 +936,7 @@ describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
     const f = cascadeWorld();
     withFlag(f, true);
     delete f.deps.branchLanes;
-    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }]);
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-overlap', owner_name: 'Ov', state: 'active', waits_on: [] }]);
     f.deps.laneOfHead = (head) => (head === f.deps.cascadeRows()[0].head ? 'lane-overlap' : null);
     const r = postLand({ ...OPTS, send: true }, f.deps);
     assert.match(text(r), /CASCADE NOW coord\/overlap/);
@@ -989,5 +989,51 @@ describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
     openPrsFile(f, 2);
     const r = postLand({ ...OPTS, send: true }, f.deps);
     assert.match(text(r), /CASCADE NOW coord\/overlap \(PR 901\)/);
+  });
+
+  // CLI run 1 findings on 1d53460a (all three in the code this card adds).
+  const goRow = (f, lane, head) => writeRow({ kind: 'go', lane, head, files: [], result: 'PASS', facts: {}, writer: 'post-land test' }, { env: f.env, now: '2026-11-28T20:00:00Z' });
+  const headOfOverlap = (f) => f.deps.cascadeRows()[0].head;
+
+  test('K15 a head that two lanes have go rows for is unknown, not the first lane: the word goes to every holder', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    delete f.deps.branchLanes; delete f.deps.laneOfHead;
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-a', owner_name: 'A', state: 'active', waits_on: [] }, { id: 'lane-b', owner_name: 'B', state: 'active', waits_on: [] }]);
+    goRow(f, 'lane-a', headOfOverlap(f)); goRow(f, 'lane-b', headOfOverlap(f));
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /lane not known for coord\/overlap/);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+  });
+
+  test('K15b a head with one go row maps to that lane (guard: the lookup still works for one lane)', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    delete f.deps.branchLanes; delete f.deps.laneOfHead;
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-overlap', owner_name: 'Ov', state: 'active', waits_on: [] }]);
+    goRow(f, 'lane-overlap', headOfOverlap(f));
+    postLand({ ...OPTS, send: true }, f.deps);
+    assert.ok(recipients(f.calls.sendArgs).includes('owner-of lane-overlap'));
+    assert.ok(!recipients(f.calls.sendArgs).includes('holders'));
+  });
+
+  test('K16 a go-row lane that the board does not list is unknown: it is no owner-of target, so send-word cannot refuse the whole word', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    delete f.deps.branchLanes;
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }]);
+    f.deps.laneOfHead = (head) => (head === headOfOverlap(f) ? 'lane-overlap' : null);
+    postLand({ ...OPTS, send: true }, f.deps);
+    assert.ok(!recipients(f.calls.sendArgs).includes('owner-of lane-overlap'));
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+  });
+
+  test('K17 a snapshot 10 min 59 s old is over the 10 minute limit and is NOT CHECKED (the age is not rounded down first)', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    openPrsFile(f, 10 + 59 / 60);
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE NOT CHECKED: open-prs\.json is 11 min old/);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
   });
 });

@@ -196,8 +196,8 @@ const defaultCascadeRows = (env, now = new Date()) => {
   if (snap.capped === true || snap.deadlineHit === true) throw new Error(`${name} is incomplete (${snap.capped === true ? 'capped' : 'deadline hit'})`);
   const at = Date.parse(snap.exportedAt);
   if (!Number.isFinite(at)) throw new Error(`${name} has no export time`);
-  const age = Math.floor((now.getTime() - at) / 60_000);
-  if (age > OPEN_PRS_MAX_AGE_MIN) throw new Error(`${name} is ${age} min old (limit ${OPEN_PRS_MAX_AGE_MIN})`);
+  const ageMs = now.getTime() - at; // compared in ms: rounding to minutes first would let 10 min 59 s pass a 10 minute limit
+  if (ageMs > OPEN_PRS_MAX_AGE_MIN * 60_000) throw new Error(`${name} is ${Math.ceil(ageMs / 60_000)} min old (limit ${OPEN_PRS_MAX_AGE_MIN})`);
   return snap.rows;
 };
 
@@ -212,9 +212,12 @@ function defaultBoard(env) {
   return board;
 }
 
-/** The lane of a head from the seat-facts rows (go and go-kept carry lane and head). Read only. A failed read is "no lane". */
+/** The lane of a head from the seat-facts rows (go and go-kept carry lane and head). Read only. A failed read, no row, or rows of more than one lane is "no lane". */
 const defaultLaneOfHead = (env) => (head) => {
-  try { return readRows({ head }, { env })[0]?.row?.lane ?? null; } catch { return null; }
+  try {
+    const lanes = new Set(readRows({ head }, { env }).map(({ row }) => row.lane));
+    return lanes.size === 1 ? [...lanes][0] : null;
+  } catch { return null; }
 };
 
 /**
@@ -235,10 +238,13 @@ function laneMaps(rows, d) {
     if (l.branch && l.state !== 'done') byBranch[l.branch] = l.id;
   }
   const laneOfHead = d.laneOfHead ?? defaultLaneOfHead(d.env);
+  const onBoard = new Set(board.lanes.map((l) => l.id));
   const lanes = {};
   const waits = {};
   for (const r of rows) {
-    const id = d.branchLanes?.[r.headRef] ?? byBranch[r.headRef] ?? laneOfHead(r.head);
+    // A go-row lane that the board does not list is unknown: as an owner-of target it would make send-word refuse the whole word.
+    const headLane = laneOfHead(r.head);
+    const id = d.branchLanes?.[r.headRef] ?? byBranch[r.headRef] ?? (onBoard.has(headLane) ? headLane : null);
     if (!id) continue;
     lanes[r.headRef] = id;
     waits[r.headRef] = waitsOf[id] ?? [];
