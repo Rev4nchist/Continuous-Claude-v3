@@ -59,7 +59,7 @@ export function NavTabs({ view, onSelect }: { view: ViewId; onSelect: (view: Vie
     );
   };
   // Card agentic-os-header (Dave's tap 2026-12-03): the three unbuilt tabs fold into one "Soon" menu. They stay real disabled
-  // buttons in the page. The menu opens inline in the row, never as a popover: the nav scrolls sideways and would clip one.
+  // buttons in the page. Below 1024 px the menu opens inline in the row: the nav scrolls sideways there and would clip a popover.
   return (
     <nav
       data-testid="nav-tabs"
