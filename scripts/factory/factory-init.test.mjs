@@ -96,7 +96,7 @@ test('FI4: a second --apply changes nothing; a file that exists and differs is k
   fs.writeFileSync(hookFile, '#!/bin/sh\n# my own hook\n');
   const kept = cli(['--repo', dir, '--apply']);
   assert.equal(kept.status, 0, kept.stdout + kept.stderr);
-  assert.match(kept.stdout, /kept .*pre-commit.*differs/);
+  assert.match(kept.stdout, /pre-commit: kept \(differs/);
   assert.match(fs.readFileSync(hookFile, 'utf8'), /my own hook/);
   assert.equal(cli(['--repo', dir, '--apply', '--force']).status, 0);
   assert.match(fs.readFileSync(hookFile, 'utf8'), /gitleaks/);

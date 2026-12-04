@@ -1,0 +1,274 @@
+#!/usr/bin/env node
+// factory-init.mjs (card factory-repo-config, part B): one init step that sets a new app repo's own config.
+//
+// What it writes into the target repo (only with --apply; the default is a dry run that writes nothing):
+//   review-router.config.json   the app's review config: path classes, review band, and pre_pr.app_gates (what pre-pr runs in app mode)
+//   .githooks/pre-commit        the secret-scan commit hook (gitleaks on the staged files), and `git config core.hooksPath .githooks`
+//   .github/workflows/ci.yml    one job that runs the app gates on a pull request and a push to main
+//   .github/workflows/gitleaks.yml   the full-history secret scan (the CCv3 workflow, copied)
+//   .gitignore                  the cache folders of the harness
+// What it never runs: a GitHub write (the branch rule), a review-tool install, `lane.mjs project register`, the land script. It prints each
+// of them with the words "needs Dave's tap". Never CodeRabbit: only CCv3, Minions and greymatter-sec-sandbox are connected to it.
+// An existing file that differs is kept, unless --force. The CCv3 repo, a folder that is not a git repo and the home folder are refused.
+//
+// Usage: node scripts/factory/factory-init.mjs --repo <folder> [--name owner/name] [--gate "cmd arg ..."]... [--apply] [--force] [--json]
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT_ROOT = path.resolve(HERE, '..', '..');
+
+/** The files the step writes, in the order the plan lists them. */
+export const FILES = ['review-router.config.json', '.githooks/pre-commit', '.github/workflows/ci.yml', '.github/workflows/gitleaks.yml', '.gitignore'];
+export const IGNORE_LINES = ['.claude/cache/', '.claudedocs/'];
+const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
+
+const realGit = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+const norm = (p) => path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+const realOr = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+
+/** The real git common dir of a folder, or null when it is no git repo. */
+function commonDir(dir, git) {
+  const r = git(dir, 'rev-parse', '--git-common-dir');
+  if (!r || r.status !== 0 || !String(r.stdout).trim()) return null;
+  return realOr(path.resolve(dir, String(r.stdout).trim()));
+}
+
+/** Why `root` may not be set up, or null. */
+export function refusalFor(root, git = realGit) {
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) return `refusing ${root}: not a folder`;
+  if (norm(realOr(root)) === norm(realOr(os.homedir()))) return `refusing ${root}: it is the home folder`;
+  const theirs = commonDir(root, git);
+  if (theirs === null) return `refusing ${root}: not a git repo (run git init first)`;
+  const mine = commonDir(SCRIPT_ROOT, git);
+  if (mine !== null && norm(mine) === norm(theirs)) return `refusing ${root}: this is the CCv3 repo; its config is not made by this step`;
+  return null;
+}
+
+/** "node --test" -> { id, cmd, args }. The command is one program, as pre-pr app mode wants (no shell runs it). */
+function gateFromText(text, i) {
+  const [cmd, ...args] = String(text).trim().split(/\s+/);
+  return { id: i === 0 ? 'tests' : `gate-${i + 1}`, cmd, args, timeoutMs: 600000 };
+}
+
+/** The gates of the app: --gate texts, else the test script of package.json. No test script gives no gate (pre-pr then fails loud, which is right). */
+export function detectGates(root, given = []) {
+  if (given.length > 0) return given.map(gateFromText);
+  let pkg = null;
+  try { pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); } catch { /* no package.json */ }
+  const test = pkg?.scripts?.test;
+  if (typeof test !== 'string' || !test.trim()) return [];
+  if (/^node\s/.test(test) && !/[&|;<>$`"']/.test(test)) return [gateFromText(test, 0)];
+  return [{ id: 'tests', cmd: 'npm', args: ['test'], timeoutMs: 600000 }];
+}
+
+/** The app's review config, built on the shape of the CCv3 config so review-router.bandOf and pre-pr app mode read it. No CodeRabbit key. */
+export function buildAppConfig(gates, ccv3Config) {
+  const m = ccv3Config.matrix;
+  const plane = ['.github/**', '.githooks/**', 'review-router.config.json'];
+  return {
+    _doc: [
+      'Config of an app repo, made by scripts/factory/factory-init.mjs (card factory-repo-config). The shape is the CCv3 config: scripts/github/review-router.mjs reads it.',
+      'classes: path globs per risk class. r3 (data and migrations) is CRITICAL. infra and steering raise the class. A path in no class is normal.',
+      'matrix: the review band. control_plane lists the gate files of this repo; a change there scores. security_tier is HIGH at least.',
+      'pre_pr.app_gates: what pre-pr runs in this repo (id, cmd, args, timeoutMs). A run with no gate fails. summary_mode fail: a missing summary file fails.',
+      'Reviewer rule: Greptile with a tap per review. Nothing here asks for another bot. Edit this file with Dave.',
+    ],
+    deep_enabled: false,
+    classes: {
+      r3: ['**/*.sql', '**/drizzle/**', '**/migrations/**', '**/prisma/migrations/**', '**/supabase/migrations/**', '**/*.prisma'],
+      infra: ['.github/**', '.githooks/**', '**/Dockerfile*', 'review-router.config.json'],
+      steering: ['CLAUDE.md', 'AGENTS.md', '.claude/**'],
+      docs: ['docs/**', '**/*.md'],
+    },
+    budget: ccv3Config.budget,
+    checkpoint: { critical: plane, parser: [] },
+    matrix: {
+      control_plane: plane,
+      security_tier: ['.githooks/**', 'review-router.config.json'],
+      config_files: ['review-router.config.json', '.github/**', '.githooks/**'],
+      test_markers: m.test_markers,
+      logic_ext: m.logic_ext,
+      gate_score: m.gate_score,
+      weights: m.weights,
+      bands: m.bands,
+      bot_budget: m.bot_budget,
+      slot: m.slot,
+    },
+    pre_pr: { summary_mode: 'fail', app_gates: gates },
+  };
+}
+
+const HOOK = `#!/bin/sh
+# gitleaks pre-commit: scans the staged changes only. Made by scripts/factory/factory-init.mjs.
+# A commit is blocked when gitleaks is missing or finds a possible secret. Do not bypass it without Dave.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks not found on PATH. Install it (https://github.com/gitleaks/gitleaks) and commit again." >&2
+  exit 1
+fi
+gitleaks git --pre-commit --staged --redact --verbose --exit-code 1 . \\
+  || { echo "pre-commit: gitleaks found a possible secret in the staged changes. Commit blocked." >&2; exit 1; }
+`;
+
+function ciWorkflow(gates) {
+  const runs = gates.length > 0
+    ? gates.map((g) => `      - name: ${g.id}\n        run: ${[g.cmd, ...g.args].join(' ')}`).join('\n')
+    : '      - name: no gate\n        run: echo "no gate is set: add pre_pr.app_gates to review-router.config.json" && exit 1';
+  return `# .github/workflows/ci.yml, made by scripts/factory/factory-init.mjs. The job name "checks" is the status check of the branch rule.
+name: ci
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ${CHECKOUT}
+        with:
+          persist-credentials: false
+${runs}
+`;
+}
+
+/** The text of a file after a merge of the missing ignore lines, or null when none is missing. */
+function mergedIgnore(existing) {
+  const have = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
+  const missing = IGNORE_LINES.filter((l) => !have.has(l));
+  if (missing.length === 0) return null;
+  const base = existing.length === 0 || existing.endsWith('\n') ? existing : `${existing}\n`;
+  return `${base}${missing.join('\n')}\n`;
+}
+
+const readIf = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+
+/** What each step for Dave looks like. Every one is printed, never run. */
+function printOnlySteps({ root, name, key }) {
+  const body = JSON.stringify({ required_status_checks: { strict: true, contexts: ['checks'] }, enforce_admins: false, required_pull_request_reviews: null, restrictions: null, allow_force_pushes: false, allow_deletions: false });
+  return [
+    { id: 'branch-rule', dave: true, why: 'a GitHub repo setting: main needs a pull request and the "checks" job green, no force push',
+      command: `gh api -X PUT repos/${name}/branches/main/protection --input branch-protection.json   (body: ${body})` },
+    { id: 'register', dave: true, why: 'rule B6.2: a board entry for this repo, so the Open and Land taps apply and the lane board has a page',
+      command: `node C:/Users/dkhay/.claude/scripts/lane.mjs project register ${root.replace(/\\/g, '/')} --key ${key}` },
+    { id: 'land-flags', dave: true, why: 'the land script needs the repo and its folder, and no sync of the CCv3 live copy',
+      command: `pwsh -File scripts/github/land-pr.ps1 -Pr <N> -Repo ${name} -RepoPath ${root.replace(/\\/g, '/')} -NoSync` },
+    { id: 'review-routing', dave: true, why: 'review routing is Greptile Base with a tap per review (a repo with no appRepos key in the CCv3 config gets Greptile by default). The Greptile GitHub app must be installed on the repo. A review of none needs Dave\'s tap; never CodeRabbit',
+      command: `Install the Greptile GitHub app on ${name} (GitHub settings, Dave's yes)` },
+  ];
+}
+
+/**
+ * The plan for one repo. Reads the target and the CCv3 config; writes nothing.
+ * -> { root, name, key, gates, notes, refusal, writes: [{ path, content, status }], gitConfig, printOnly }
+ */
+export function planInit({ root, name, gates: given = [], git = realGit }) {
+  const base = path.resolve(root);
+  const refusal = refusalFor(base, git);
+  const out = { root: base, name: name ?? 'OWNER/NAME', key: '', gates: [], notes: [], refusal, writes: [], gitConfig: [], printOnly: [] };
+  if (refusal) return out;
+  const slug = (out.name.split('/').pop() || path.basename(base)).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  out.key = slug || 'app';
+  out.gates = detectGates(base, given);
+  if (out.gates.length === 0) out.notes.push('no gate: package.json has no test script and no --gate was given; pre-pr app mode fails until pre_pr.app_gates has one');
+  if (!name) out.notes.push('no --name: the printed steps say OWNER/NAME; pass --name owner/name');
+  const ccv3 = JSON.parse(fs.readFileSync(path.join(SCRIPT_ROOT, 'review-router.config.json'), 'utf8'));
+  const gitleaksYml = fs.readFileSync(path.join(SCRIPT_ROOT, '.github', 'workflows', 'gitleaks.yml'), 'utf8');
+  const wanted = {
+    'review-router.config.json': `${JSON.stringify(buildAppConfig(out.gates, ccv3), null, 2)}\n`,
+    '.githooks/pre-commit': HOOK,
+    '.github/workflows/ci.yml': ciWorkflow(out.gates),
+    '.github/workflows/gitleaks.yml': gitleaksYml,
+  };
+  for (const f of FILES) {
+    const existing = readIf(path.join(base, f));
+    if (f === '.gitignore') {
+      const merged = mergedIgnore(existing ?? '');
+      out.writes.push({ path: f, content: merged ?? existing ?? '', status: existing === null ? 'new' : merged === null ? 'unchanged' : 'merge' });
+    } else {
+      out.writes.push({ path: f, content: wanted[f], status: existing === null ? 'new' : existing === wanted[f] ? 'unchanged' : 'differs' });
+    }
+  }
+  out.gitConfig.push({ key: 'core.hooksPath', value: '.githooks' });
+  out.printOnly = printOnlySteps({ root: base, name: out.name, key: out.key });
+  return out;
+}
+
+/**
+ * Write the plan. The only commands it runs are `git rev-parse` and `git config --local` in the target repo.
+ * An existing file that differs is kept unless force. Returns one result per file.
+ */
+export function applyInit(plan, { git = realGit, force = false } = {}) {
+  if (plan.refusal) throw new Error(plan.refusal);
+  const results = [];
+  for (const w of plan.writes) {
+    const file = path.join(plan.root, w.path);
+    if (w.status === 'unchanged') { results.push({ path: w.path, result: 'unchanged' }); continue; }
+    if (w.status === 'differs' && !force) { results.push({ path: w.path, result: 'kept (differs; --force replaces it)' }); continue; }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, w.content);
+    if (w.path === '.githooks/pre-commit') { try { fs.chmodSync(file, 0o755); } catch { /* a platform with no mode bits */ } }
+    results.push({ path: w.path, result: w.status === 'new' ? 'written' : w.status === 'merge' ? 'updated' : 'replaced' });
+  }
+  for (const c of plan.gitConfig) {
+    const r = git(plan.root, 'config', '--local', c.key, c.value);
+    results.push({ path: `git config ${c.key}`, result: r && r.status === 0 ? c.value : `failed: ${r?.stderr ?? 'no result'}` });
+  }
+  return results;
+}
+
+function usage() {
+  return 'usage: node scripts/factory/factory-init.mjs --repo <folder> [--name owner/name] [--gate "cmd arg ..."]... [--apply] [--force] [--json]';
+}
+
+function parseArgs(argv) {
+  const o = { gates: [], apply: false, force: false, json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--repo') o.repo = argv[++i];
+    else if (a === '--name') o.name = argv[++i];
+    else if (a === '--gate') o.gates.push(argv[++i]);
+    else if (a === '--apply') o.apply = true;
+    else if (a === '--force') o.force = true;
+    else if (a === '--json') o.json = true;
+    else throw new Error(`unknown argument ${a}`);
+  }
+  if (!o.repo) throw new Error('--repo <folder> is required');
+  return o;
+}
+
+export function render(plan, results, apply) {
+  const lines = [`factory-init ${apply ? 'APPLY' : 'DRY RUN (nothing is written; add --apply)'} for ${plan.root.replace(/\\/g, '/')}`];
+  lines.push('FILES:');
+  for (const w of plan.writes) {
+    const r = results?.find((x) => x.path === w.path);
+    const what = r ? r.result : w.status === 'new' ? 'would write' : w.status === 'unchanged' ? 'unchanged' : w.status === 'merge' ? 'would add lines' : 'would keep (differs)';
+    lines.push(`  ${w.path}: ${what}`);
+  }
+  for (const r of (results ?? []).filter((x) => x.path.startsWith('git config'))) lines.push(`  ${r.path}: ${r.result}`);
+  if (plan.gates.length) lines.push(`GATES (pre_pr.app_gates): ${plan.gates.map((g) => [g.cmd, ...g.args].join(' ')).join('; ')}`);
+  for (const n of plan.notes) lines.push(`NOTE: ${n}`);
+  lines.push("PRINTED, NEVER RUN (each needs Dave's tap):");
+  for (const p of plan.printOnly) lines.push(`  [${p.id}] needs Dave's tap: ${p.why}\n    ${p.command}`);
+  return lines.join('\n');
+}
+
+function main() {
+  let o;
+  try { o = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\n${usage()}\n`); return 2; }
+  const plan = planInit({ root: o.repo, name: o.name, gates: o.gates });
+  if (plan.refusal) { process.stdout.write(`${plan.refusal}\n`); return 1; }
+  const results = o.apply ? applyInit(plan, { force: o.force }) : null;
+  process.stdout.write(`${o.json ? JSON.stringify({ plan: { ...plan, writes: plan.writes.map((w) => ({ path: w.path, status: w.status })) }, results }, null, 2) : render(plan, results, o.apply)}\n`);
+  return 0;
+}
+
+const isMain = (() => {
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) process.exit(main());
