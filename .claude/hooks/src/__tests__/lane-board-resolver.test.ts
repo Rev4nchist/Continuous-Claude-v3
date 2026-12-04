@@ -694,6 +694,38 @@ describe('local registry (app boards outside the repo), both twins', () => {
     expect(mjsTwin.registryConflicts({ registryPath: registry, localPath: local })).toEqual(['dup']);
   });
 
+  it('a local entry wins over an INACTIVE tracked entry of the same key (a tombstone), and it is no conflict; an active tracked entry still wins', () => {
+    const old = mk('apps', 'old-path');
+    const fresh = mk('apps', 'fresh-path');
+    const live = mk('apps', 'live-path');
+    const liveLocal = mk('apps', 'live-local');
+    const registry = writeRegistry([
+      entry('Tomb', old, { key: 'tomb', status: 'inactive' }),
+      entry('Live', live, { key: 'live' }),
+    ]);
+    const local = writeLocal([entry('Tomb', fresh, { key: 'tomb' }), entry('Live', liveLocal, { key: 'live' })]);
+    const rows = tsTwin.loadRegistry({ registryPath: registry, localPath: local });
+    expect(mjsTwin.loadRegistry({ registryPath: registry, localPath: local })).toEqual(rows);
+    const tomb = rows.filter((e) => e.key === 'tomb');
+    expect(tomb.map((e) => e.root)).toEqual([tsTwin.normalizeRoot(fresh)]);
+    expect(tomb[0].status).toBe('active');
+    expect(rows.filter((e) => e.key === 'live').map((e) => e.root)).toEqual([tsTwin.normalizeRoot(live)]);
+    expect(tsTwin.registryConflicts({ registryPath: registry, localPath: local })).toEqual(['live']);
+    expect(mjsTwin.registryConflicts({ registryPath: registry, localPath: local })).toEqual(['live']);
+  });
+
+  it('an inactive local entry over an inactive tracked one resolves the old path to nothing', () => {
+    const old = mk('apps', 'old-path');
+    const registry = writeRegistry([entry('Tomb', old, { key: 'tomb', status: 'inactive' })]);
+    const local = writeLocal([entry('Tomb', mk('apps', 'gone'), { key: 'tomb', status: 'inactive' })]);
+    for (const t of [tsTwin, mjsTwin]) {
+      const rows = t.loadRegistry({ registryPath: registry, localPath: local });
+      expect(rows.filter((e) => e.key === 'tomb').map((e) => e.status)).toEqual(['inactive']);
+      expect(rows.filter((e) => e.key === 'tomb').map((e) => e.root)).toEqual([tsTwin.normalizeRoot(mk('apps', 'gone'))]);
+    }
+    expect(both(old, { registryPath: registry, localPath: local })).toBeNull();
+  });
+
   it('an explicit registry file with no local path reads no local file; LANE_REGISTRY_LOCAL names one', () => {
     const app = mk('apps', 'env');
     const registry = writeRegistry([]);
