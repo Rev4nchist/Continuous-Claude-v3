@@ -13,11 +13,23 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { loadRegistry } from './lane-board.mjs';
+import { loadRegistry, registryConflicts } from './lane-board.mjs';
 
 /** The registry file lane-board.mjs reads when no registryPath is passed. Keep the chain in step with its registryFile(). */
 export function mirrorRegistryPath(env = process.env) {
   return env.LANE_REGISTRY_PATH || path.join(env.USERPROFILE || env.HOME || os.homedir(), '.claude', 'project-registry.json');
+}
+
+/**
+ * One WARN line for each key that is in both the tracked registry and the local one (app boards, outside the repo).
+ * A read never throws and the tracked entry wins, so this is where the conflict is seen. register refuses a new one.
+ * The drift check itself ignores the local file. Pass the same opts as loadRegistry ({ registryPath, localPath, env }).
+ * @returns {string[]}
+ */
+export function registryConflictWarnings(opts = {}) {
+  return registryConflicts(opts).map(
+    (key) => `WARN: registry key '${key}' is in both the tracked registry and the local registry; the tracked entry wins. Unregister one of the two.`,
+  );
 }
 
 /** 'ok', 'absent' or 'unreadable' (not JSON, or no projects array). */

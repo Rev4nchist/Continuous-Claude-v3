@@ -13,7 +13,7 @@
  * Fixture ids start with `zz-pbprobe-`. `isSafeId` rejects those as identity files,
  * so the two sessions that need a name use random uuids.
  */
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -958,7 +958,8 @@ describe('project which / register / unregister', () => {
   const ACT = () => path.join(state.cacheRoot, 'active-registry.json');
   const dir = (n) => { const d = path.join(state.cacheRoot, n); fs.mkdirSync(d, { recursive: true }); return d; };
   // LANE_SKIP_HOOK_PRECHECK: the live lane-context hook does not set lane.client_version yet (PR2); tests that are not about that check skip it.
-  const regEnv = (extra = {}) => ({ LANE_REGISTRY_REPO: R(), LANE_REGISTRY_ACTIVE: ACT(), LANE_REGISTRY_PATH: R(), LANE_SKIP_HOOK_PRECHECK: '1', ...extra });
+  // LANE_CCV3_TREE: every dir() of these rows counts as inside the CCv3 tree, so register keeps editing the tracked pair here. The app-board rows are in their own describe.
+  const regEnv = (extra = {}) => ({ LANE_REGISTRY_REPO: R(), LANE_REGISTRY_ACTIVE: ACT(), LANE_REGISTRY_PATH: R(), LANE_REGISTRY_LOCAL: path.join(state.cacheRoot, 'unused-local-registry.json'), LANE_CCV3_TREE: state.cacheRoot, LANE_SKIP_HOOK_PRECHECK: '1', ...extra });
   const reg = (args, extra) => lane(state.cacheRoot, SA, ['project', ...args], regEnv(extra));
   const read = (f) => fs.readFileSync(f, 'utf8');
   const entries = () => JSON.parse(read(R())).projects;
@@ -1344,6 +1345,107 @@ describe('project which / register / unregister', () => {
       assert.equal(r.code, 0, r.all);
       assert.equal(JSON.parse(r.out).entry.artifact, URL_KEPT);
     });
+  });
+});
+
+// factory-guard-gaps: an app board (a path outside the CCv3 tree) must never edit the tracked registry of the primary checkout.
+// Scratch files only: LANE_REGISTRY_REPO, LANE_REGISTRY_ACTIVE and LANE_REGISTRY_LOCAL. LANE_CCV3_TREE marks the CCv3 tree.
+describe('app boards stay out of the tracked registry (factory-guard-gaps)', () => {
+  const dir = (n) => { const d = path.join(state.cacheRoot, n); fs.mkdirSync(d, { recursive: true }); return d; };
+  const fwd = (p) => p.replace(/\\/g, '/');
+  const read = (f) => fs.readFileSync(f, 'utf8');
+  const TREE = () => path.join(state.cacheRoot, 'fgg-ccv3-tree');
+  const REPO_F = () => path.join(state.cacheRoot, 'fgg-repo-registry.json');
+  const ACT_F = () => path.join(state.cacheRoot, 'fgg-active-registry.json');
+  const LOC_F = () => path.join(state.cacheRoot, 'fgg-local-registry.json');
+  const env = (extra = {}) => ({
+    LANE_REGISTRY_REPO: REPO_F(), LANE_REGISTRY_ACTIVE: ACT_F(), LANE_REGISTRY_PATH: REPO_F(), LANE_REGISTRY_LOCAL: LOC_F(),
+    LANE_CCV3_TREE: TREE(), LANE_SKIP_HOOK_PRECHECK: '1', ...extra,
+  });
+  const reg = (args, extra) => lane(state.cacheRoot, SA, ['project', ...args], env(extra));
+  const local = () => JSON.parse(read(LOC_F())).projects;
+  let APP;
+
+  beforeEach(() => {
+    fs.mkdirSync(TREE(), { recursive: true });
+    const seed = JSON.stringify({ version: '1.0', projects: [
+      { name: 'continuous-claude', key: 'continuous-claude', path: fwd(TREE()), status: 'active' },
+      { name: 'taken', key: 'taken', path: fwd(dir('fgg-taken')), status: 'active' },
+    ] }, null, 2) + '\n';
+    fs.writeFileSync(REPO_F(), seed);
+    fs.writeFileSync(ACT_F(), seed);
+    fs.rmSync(LOC_F(), { force: true });
+    APP = dir('fgg-app');
+  });
+
+  it('a path outside the CCv3 tree registers into the local file only: the repo and live registry bytes do not change', () => {
+    const before = { repo: read(REPO_F()), act: read(ACT_F()) };
+    const r = reg(['register', APP, '--key', 'fgg-app']);
+    assert.equal(r.code, 0, r.all);
+    assert.deepEqual({ repo: read(REPO_F()), act: read(ACT_F()) }, before, 'the tracked registry was edited');
+    assert.ok(local().some((e) => e.key === 'fgg-app' && e.status === 'active' && e.path === fwd(fs.realpathSync.native(APP))), read(LOC_F()));
+    assert.ok(r.out.includes(fwd(LOC_F())), r.out);
+    assert.doesNotMatch(r.out, /uncommitted change on main/);
+  });
+
+  it('the board of an app folder resolves from the local file', () => {
+    assert.equal(reg(['register', APP, '--key', 'fgg-app']).code, 0);
+    const w = lane(APP, SA, ['project', 'which', '--json'], env());
+    assert.equal(w.code, 0, w.all);
+    assert.equal(JSON.parse(w.out).board, 'fgg-app');
+    assert.ok(!JSON.parse(read(REPO_F())).projects.some((e) => e.key === 'fgg-app'), 'the tracked registry was edited');
+  });
+
+  it('a path inside the CCv3 tree still writes both tracked copies and not the local file', () => {
+    const inside = path.join(TREE(), 'sub-board');
+    fs.mkdirSync(inside, { recursive: true });
+    const r = reg(['register', inside, '--key', 'fgg-inside', '--board', 'continuous-claude']);
+    assert.equal(r.code, 0, r.all);
+    assert.ok(JSON.parse(read(REPO_F())).projects.some((e) => e.key === 'fgg-inside'));
+    assert.equal(read(REPO_F()), read(ACT_F()));
+    assert.equal(fs.existsSync(LOC_F()), false, 'the local file was created for an inside path');
+  });
+
+  it('a key that is in the tracked registry is refused for an outside path, and the other way round; nothing is written', () => {
+    const a = reg(['register', APP, '--key', 'taken']);
+    assert.notEqual(a.code, 0, a.all);
+    assert.match(a.err, /already|both/i);
+    assert.equal(fs.existsSync(LOC_F()), false);
+    assert.equal(reg(['register', APP, '--key', 'fgg-app']).code, 0);
+    const inside = path.join(TREE(), 'sub-dup');
+    fs.mkdirSync(inside, { recursive: true });
+    const before = { repo: read(REPO_F()), act: read(ACT_F()), loc: read(LOC_F()) };
+    const b = reg(['register', inside, '--key', 'fgg-app', '--board', 'continuous-claude']);
+    assert.notEqual(b.code, 0, b.all);
+    assert.match(b.err, /already|both/i);
+    assert.deepEqual({ repo: read(REPO_F()), act: read(ACT_F()), loc: read(LOC_F()) }, before);
+  });
+
+  it('unregister of a local entry edits the local file only; an unknown key is still refused', () => {
+    assert.equal(reg(['register', APP, '--key', 'fgg-app']).code, 0);
+    const before = { repo: read(REPO_F()), act: read(ACT_F()) };
+    const r = reg(['unregister', 'fgg-app']);
+    assert.equal(r.code, 0, r.all);
+    assert.deepEqual({ repo: read(REPO_F()), act: read(ACT_F()) }, before, 'the tracked registry was edited');
+    assert.ok(local().every((e) => e.key !== 'fgg-app' || e.status === 'inactive'), read(LOC_F()));
+    assert.notEqual(reg(['unregister', 'no-such-key']).code, 0);
+  });
+
+  it('a key hand-written into both files shows one WARN line on stderr, the tracked entry wins, and the exit code stays 0', () => {
+    fs.writeFileSync(LOC_F(), JSON.stringify({ version: '1.0', projects: [{ name: 'taken', key: 'taken', path: fwd(APP), status: 'active' }] }));
+    const w = lane(TREE(), SA, ['project', 'which', '--json'], env());
+    assert.equal(w.code, 0, w.all);
+    assert.equal(JSON.parse(w.out).board, 'continuous-claude');
+    const warns = w.err.split(/\r?\n/).filter((l) => /^WARN: registry key 'taken' is in both/.test(l));
+    assert.equal(warns.length, 1, w.err);
+  });
+
+  it('a differing tracked pair does not block an outside register: the tracked pair is never read for a write', () => {
+    fs.writeFileSync(ACT_F(), '{ "projects": [] }\n');
+    const before = { repo: read(REPO_F()), act: read(ACT_F()) };
+    const r = reg(['register', APP, '--key', 'fgg-app']);
+    assert.equal(r.code, 0, r.all);
+    assert.deepEqual({ repo: read(REPO_F()), act: read(ACT_F()) }, before);
   });
 });
 

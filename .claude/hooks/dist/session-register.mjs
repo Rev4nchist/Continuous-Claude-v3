@@ -6341,11 +6341,17 @@ var isAbsoluteNorm = (s) => /^[a-z]:(\/|$)/.test(s) || s.startsWith("/");
 var slugify = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 var isUnder = (child, root) => child === root || child.startsWith(root + "/");
 var registryFile = (opts, env) => opts.registryPath || env.LANE_REGISTRY_PATH || path.join(env.USERPROFILE || env.HOME || os.homedir(), ".claude", "project-registry.json");
-function loadRegistry(opts = {}) {
-  const env = opts.env ?? process.env;
+var localRegistryFile = (opts, env) => {
+  if (opts.localPath) return opts.localPath;
+  if (env.LANE_REGISTRY_LOCAL) return env.LANE_REGISTRY_LOCAL;
+  if (opts.registryPath || env.LANE_REGISTRY_PATH) return "";
+  return path.join(env.USERPROFILE || env.HOME || os.homedir(), ".claude", "state", "project-registry.local.json");
+};
+function readRegistryFile(file) {
+  if (!file) return [];
   let projects;
   try {
-    const text = fs2.readFileSync(registryFile(opts, env), "utf8").replace(/^\uFEFF/, "");
+    const text = fs2.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
     projects = JSON.parse(text).projects;
   } catch {
     return [];
@@ -6368,6 +6374,15 @@ function loadRegistry(opts = {}) {
       root: root && isAbsoluteNorm(root) ? root : "",
       artifact: typeof e.laneArtifact === "string" && e.laneArtifact ? e.laneArtifact : null
     });
+  }
+  return out;
+}
+function loadRegistry(opts = {}) {
+  const env = opts.env ?? process.env;
+  const out = readRegistryFile(registryFile(opts, env));
+  const seen = new Set(out.map((e) => e.key));
+  for (const e of readRegistryFile(localRegistryFile(opts, env))) {
+    if (!seen.has(e.key)) out.push(e);
   }
   return out;
 }

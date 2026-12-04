@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { registryDrift, mirrorRegistryPath } from './registry-drift.mjs';
+import { registryDrift, registryConflictWarnings, mirrorRegistryPath } from './registry-drift.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'regdrift-'));
 let n = 0;
@@ -87,4 +87,14 @@ test('a laneArtifact that differs between the copies is a diff; the same url in 
 test('a mirror that has a laneArtifact the repo copy lacks (a hand edit of the live copy) is a diff', () => {
   const r = registryDrift(write([e('gm', 'C:/gm')]), write([e('gm', 'C:/gm', { laneArtifact: PAGE })]));
   assert.deepEqual(r.diffs, [`gm: laneArtifact repo=(none) mirror=${PAGE}`]);
+});
+
+test('registryConflictWarnings: one WARN line for each key that is in both the tracked and the local file; none without a conflict', () => {
+  const tracked = write([e('a', 'C:/a'), e('dup', 'C:/dup')]);
+  const local = path.join(tmp, 'local-warn.json');
+  fs.writeFileSync(local, JSON.stringify({ version: '1.0', projects: [e('dup', 'C:/dup-app'), e('only-local', 'C:/ol')] }));
+  const lines = registryConflictWarnings({ registryPath: tracked, localPath: local, env: {} });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^WARN: registry key 'dup' is in both the tracked registry and the local registry; the tracked entry wins/);
+  assert.deepEqual(registryConflictWarnings({ registryPath: tracked, env: {} }), [], 'no local file, no warning');
 });
