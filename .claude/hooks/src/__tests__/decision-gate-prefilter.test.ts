@@ -11,7 +11,7 @@
  * Words are built from pieces so this file holds no whole guarded call.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { scriptRunnerDenies, withParsed, type Deps } from '../decision-gate.js';
+import { astMerges, scriptRunnerDenies, withParsed, type Deps } from '../decision-gate.js';
 
 vi.setConfig({ testTimeout: 60000 });
 const DC = 'mcp__plugin_desktop-commander_desktop-commander__';
@@ -68,6 +68,37 @@ describe('withParsed prefilter (fix B)', () => {
     const d = await withParsed(payload('PowerShell', text), base);
     expect(d.parsed).toBeDefined();
     expect(scriptRunnerDenies(d.parsed).map((x) => x.pattern)).toEqual(['script-runner']);
+  });
+
+  // CLI run 1 of PR fix B, two majors (decision-gate.ts, V7.6 class): a merge the walker sees and the raw text and strip(raw) do not.
+  const b64 = (s: string): string => Buffer.from(s, 'utf16le').toString('base64');
+  const MERGE_CALL = `gh pr ${M} 5 --squash`;
+  const mergesOf = async (text: string): Promise<number> => astMerges((await withParsed(payload('PowerShell', text), base)).parsed).length;
+
+  it('PF5: an encoded command (the walker decodes it) starts the walker, in every spelling of the parameter', async () => {
+    const e = b64(MERGE_CALL);
+    for (const t of [`pwsh -EncodedCommand ${e}`, `pwsh -NoProfile -EncodedCommand ${e}`, `pwsh -encodedcommand ${e}`, `pwsh -e ${e}`, `pwsh -ec ${e}`, `pwsh -en ${e}`, `powershell -enc ${e}`, `powershell.exe /e ${e}`, `pwsh -enc:${e}`]) {
+      expect(await parsedOf('PowerShell', t), t).toBe(true);
+    }
+  });
+
+  it('PF6: a character above U+007E starts the walker: typographic quotes, dashes and any other Unicode form', async () => {
+    const quotes = ['‘', '’', '‚', '‛', '“', '”', '„', '‟'];
+    for (const q of quotes) expect(await parsedOf('PowerShell', `gh pr mer${q}ge${q} 5 --squash`), `U+${q.charCodeAt(0).toString(16)}`).toBe(true);
+    expect(await parsedOf('PowerShell', `gh pr ${M} 5 –squash`), 'en dash parameter').toBe(true);
+    expect(await parsedOf('PowerShell', `gh pr ${M} 5 —squash`), 'em dash parameter').toBe(true);
+    expect(await parsedOf('PowerShell', 'git log -3 | Select-String café'), 'any non-ASCII text').toBe(true);
+  });
+
+  it('PF7: the walker still shows the merge call in the encoded and the smart-quote text (the shape that holds the approval check)', async () => {
+    expect(await mergesOf(`pwsh -EncodedCommand ${b64(MERGE_CALL)}`)).toBe(1);
+    expect(await mergesOf(`gh pr mer“ge” 5 --squash`)).toBe(1);
+  });
+
+  it('PF8 (control): -Encoding, -ErrorAction and plain ASCII with a program word stay off the walker', async () => {
+    for (const t of ['git log -3 | Out-File x.txt -Encoding utf8', 'git status -ErrorAction Stop', 'git diff -Exclude x', 'git log -en', 'git config --get user.email']) {
+      expect(await parsedOf('PowerShell', t), t).toBe(t === 'git log -en');
+    }
   });
 
   it('PF4: Bash and Desktop Commander keep the entry test: a program word alone is still parsed', async () => {
