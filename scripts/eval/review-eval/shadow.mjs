@@ -419,6 +419,9 @@ export async function main(argv, deps = {}) {
     if (!Number.isInteger(from) || !Number.isInteger(to) || from > to) { err('shadow retro: --from N --to M are required'); return 2; }
     let max = Number(flag(argv, '--max', cmd === 'retro' ? RETRO_TOTAL : cfg.shadow?.retroMax ?? 40));
     if (cmd === 'retro') {
+      // Catch-up before the cap check (card tool-followups-1203, item 6): a failed post-replay mirror after the last run would otherwise stay unmirrored,
+      // because the cap return below never reaches the engine's own catch-up. Real runs always mirror; an injected engine mirrors only when given a live ledger.
+      if (!dryRun && (deps.engine === undefined || deps.liveLedgerPath !== undefined)) (deps.mirror ?? mirrorLedger)(path.join(root, 'ledger.jsonl'), deps.liveLedgerPath ?? defaultLedgerPath());
       const used = shadowRunsUsed(root, now);
       max = Math.min(max, RETRO_TOTAL - used.total, RETRO_DAILY - used.today);
       if (max <= 0) { err(`shadow retro: no run left (${used.total} of ${RETRO_TOTAL} in all, ${used.today} of ${RETRO_DAILY} a day)`); return 2; }
