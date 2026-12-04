@@ -69,6 +69,9 @@ export default defineConfig({
     'desktop-start.spec.ts',
     // card agentic-os-progress-fold, first row: the AccountingBar fold does not claim an exact sum after a failed check
     'accounting-fold.spec.ts',
+    // card agentic-os-ranked-list (card 2 of nine): the ranked list model (band, then age, heat steps) and the sticky-bar scroll test
+    'ranked-waiting.spec.ts',
+    'sticky-scroll.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
