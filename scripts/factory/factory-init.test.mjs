@@ -8,6 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planInit, applyInit, FILES } from './factory-init.mjs';
+import * as FI from './factory-init.mjs';
 import { bandOf } from '../github/review-router.mjs';
 import { appGatesOf } from '../github/pre-pr.mjs';
 
@@ -135,4 +136,74 @@ test('FI7: no step names CodeRabbit for an app repo, and the review routing line
   assert.doesNotMatch(out.replace(/never CodeRabbit/gi, ''), /coderabbit/i);
   const plan = planInit({ root: dir, name: 'rev4nchist/scratch-app' });
   for (const w of plan.writes) assert.doesNotMatch(w.content, /\.coderabbit|coderabbitai/i, `${w.path} names CodeRabbit`);
+});
+
+// ---- CLI run 1 findings of 5ca2c57f, one row each (seat ruling 19:50 CST) ----
+
+test('FI8 (finding 1): the CI workflow installs the app dependencies before it runs a gate; a dependency-free app gets no install step', () => {
+  const withLock = scratchRepo({ devDependencies: { vitest: '^2.0.0' } });
+  fs.writeFileSync(path.join(withLock, 'package-lock.json'), '{}');
+  const a = planInit({ root: withLock, name: 'rev4nchist/a' }).writes.find((w) => w.path === '.github/workflows/ci.yml').content;
+  assert.match(a, /run: npm ci/);
+  assert.ok(a.indexOf('npm ci') < a.indexOf('node --test'), 'the install comes before the gate');
+  const noLock = scratchRepo({ dependencies: { left: '1.0.0' } });
+  assert.match(planInit({ root: noLock, name: 'rev4nchist/b' }).writes.find((w) => w.path === '.github/workflows/ci.yml').content, /run: npm install/);
+  const bare = scratchRepo();
+  assert.doesNotMatch(planInit({ root: bare, name: 'rev4nchist/c' }).writes.find((w) => w.path === '.github/workflows/ci.yml').content, /npm (ci|install)/);
+});
+
+test('FI9 (finding 2): CI is built from the config that stays. A kept config with other gates gives CI those gates; a kept config with none is a conflict', () => {
+  const dir = scratchRepo();
+  const kept = { pre_pr: { summary_mode: 'fail', app_gates: [{ id: 'critical', cmd: 'node', args: ['--test', 'critical/'], timeoutMs: 60000 }] } };
+  fs.writeFileSync(path.join(dir, 'review-router.config.json'), JSON.stringify(kept));
+  const plan = planInit({ root: dir, name: 'rev4nchist/x', force: false });
+  assert.equal(plan.refusal, null);
+  const ci = plan.writes.find((w) => w.path === '.github/workflows/ci.yml').content;
+  assert.match(ci, /node --test critical\//);
+  assert.doesNotMatch(ci, /run: node --test\s*$/m, 'CI must not run the package.json gate');
+  const bad = scratchRepo();
+  fs.writeFileSync(path.join(bad, 'review-router.config.json'), JSON.stringify({ pre_pr: { summary_mode: 'fail' } }));
+  const r = cli(['--repo', bad, '--apply']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /app_gates/);
+  assert.equal(fs.existsSync(path.join(bad, '.github')), false, 'a conflict writes nothing');
+  assert.equal(cli(['--repo', bad, '--apply', '--force']).status, 0);
+});
+
+test('FI10 (finding 3): the printed branch-rule body requires a pull request with zero approvals, and the printed text carries that exact body', () => {
+  assert.equal(typeof FI.branchRuleBody, 'function', 'branchRuleBody is exported');
+  const expected = {
+    required_status_checks: { strict: true, contexts: ['checks'] },
+    enforce_admins: false,
+    required_pull_request_reviews: { required_approving_review_count: 0 },
+    restrictions: null,
+    allow_force_pushes: false,
+    allow_deletions: false,
+  };
+  assert.deepEqual(FI.branchRuleBody(), expected);
+  const out = cli(['--repo', scratchRepo(), '--name', 'rev4nchist/y']).stdout;
+  assert.ok(out.includes(JSON.stringify(expected)), 'the dry run prints the exact body');
+});
+
+test('FI11 (finding 4): a failed git config is a failure: hasFailure is true and the CLI exit code is 1; the file writes stay', () => {
+  assert.equal(typeof FI.hasFailure, 'function', 'hasFailure is exported');
+  const dir = scratchRepo();
+  const plan = planInit({ root: dir, name: 'rev4nchist/z' });
+  const failing = () => ({ status: 1, stdout: '', stderr: 'boom' });
+  const results = applyInit(plan, { git: failing });
+  assert.equal(FI.hasFailure(results), true);
+  assert.ok(fs.existsSync(path.join(dir, 'review-router.config.json')), 'the written files stay for a retry');
+  assert.equal(FI.hasFailure(applyInit(planInit({ root: scratchRepo(), name: 'rev4nchist/ok' }), { git: () => ({ status: 0, stdout: '', stderr: '' }) })), false);
+  assert.equal(FI.exitCodeFor(results), 1);
+});
+
+test('FI12 (finding 5): a --gate argument with a shell character is refused, fail closed, and the character is named', () => {
+  for (const [bad, named] of [['node --test --test-name-pattern=a|b', '|'], ['node --test a&b', '&'], ['node --test a;b', ';'], ['node --test <x', '<'], ['node --test >x', '>'], ['node --test `x`', '`'], ['node --test $HOME', '$']]) {
+    const r = cli(['--repo', scratchRepo(), '--apply', '--gate', bad]);
+    assert.equal(r.status, 1, `${bad}: ${r.stdout}${r.stderr}`);
+    assert.ok((r.stdout + r.stderr).includes(`'${named}'`), `${bad}: the refused character ${named} is named`);
+  }
+  const plan = planInit({ root: scratchRepo(), gates: ['node --test\nrm -rf x'] });
+  assert.match(plan.refusal ?? '', /newline/);
+  assert.equal(cli(['--repo', scratchRepo(), '--gate', 'node --test --test-name-pattern=ok']).status, 0);
 });
