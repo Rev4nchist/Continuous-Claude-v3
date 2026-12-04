@@ -826,3 +826,47 @@ test('M5 a start that sits in both ledgers counts once (breaks if the union of t
   const r = await replayRun({ pr: 207, round: 1, arm: ARM }, t.deps);
   assert.deepEqual([r.exit, r.status], [0, 'ok'], '38 live starts, one of them also in the scratch ledger: 38 + 2 = 40');
 });
+
+// ---------- re-p4-harness-followups, seat NO GO 2026-12-03: the Cursor path of replayRun (replay.mjs:188-204) ----------
+// The Cursor reviewer takes no arm and no range, so the default ledger is the live one. An explicit scratch --ledger is the one case where it writes a start away from the live ledger.
+//  C1 a Cursor replay on an explicit scratch ledger copies its start to the live ledger   -> the live week never sees the run (the engine path does mirror, replay.mjs:185)
+//  C2 a Cursor replay of kind shadow copies nothing                                       -> a shadow run double-writes (shadow.mjs mirrors its own ledger)
+//  C3 a Cursor replay on the live ledger copies nothing and leaves one start              -> the live ledger is copied onto itself
+function cursorLedgerDeps(over = {}) {
+  const dir = tmp();
+  const live = path.join(dir, 'live-ledger.jsonl');
+  const scratch = path.join(dir, 'scratch-ledger.jsonl');
+  const { deps, calls } = baseDeps(dir, { liveLedgerPath: live, ledgerPath: scratch, ...over });
+  const inner = deps.runReview;
+  deps.runReview = async (opts, d) => {
+    reserveRun(opts.ledgerPath, { ref: 'eval-cursor', model: 'grok-4.7-high', band: null, sessionId: 'review-eval', repo: 'x', purpose: 'review' }, { now: () => Date.parse('2026-11-02T17:00:00Z') });
+    return inner(opts, d);
+  };
+  return { dir, deps, calls, live, scratch };
+}
+const startsOf = (file) => readLedger(file).entries.filter((e) => e.phase === 'start');
+
+test('C1 a Cursor replay on an explicit scratch ledger leaves its start in the live ledger, once (breaks if the Cursor path skips the mirror, so the live week and the cap never see the run)', async () => {
+  const t = cursorLedgerDeps();
+  const r = await replayRun({ pr: 207, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.deepEqual([r.exit, r.status], [0, 'ok']);
+  assert.equal(startsOf(t.scratch).length, 1, 'the run reserved its start on the scratch ledger');
+  assert.equal(startsOf(t.live).length, 1, 'the start is copied to the live ledger');
+  assert.equal(startsOf(t.live)[0].id, startsOf(t.scratch)[0].id);
+});
+
+test('C2 a Cursor replay of kind shadow copies nothing to the live ledger (breaks if the shadow kind is mirrored here as well as by shadow.mjs)', async () => {
+  const t = cursorLedgerDeps();
+  const r = await replayRun({ pr: 207, round: 1, reviewer: 'cursor-review', kind: 'shadow' }, t.deps);
+  assert.deepEqual([r.exit, r.status], [0, 'ok']);
+  assert.equal(startsOf(t.scratch).length, 1);
+  assert.equal(startsOf(t.live).length, 0);
+});
+
+test('C3 a Cursor replay on the live ledger itself leaves one start (breaks if the mirror copies a ledger onto itself)', async () => {
+  const t = cursorLedgerDeps();
+  t.deps.ledgerPath = t.live;
+  const r = await replayRun({ pr: 207, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.deepEqual([r.exit, r.status], [0, 'ok']);
+  assert.equal(startsOf(t.live).length, 1);
+});
