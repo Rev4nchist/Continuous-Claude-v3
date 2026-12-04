@@ -85,7 +85,7 @@ export function SessionDetail({ detail, onClose }: { detail: Detail; onClose: ()
           <button
             type="button"
             onClick={onClose}
-            className="min-h-6 rounded-full border px-2 py-0.5 text-xs transition-colors hover:bg-accent"
+            className="min-h-11 rounded-full border px-3 py-0.5 text-xs transition-colors hover:bg-accent min-[640px]:min-h-6 min-[640px]:px-2"
           >
             Close
           </button>
@@ -332,7 +332,7 @@ export function SessionUnavailable({
       <button
         type="button"
         onClick={onClose}
-        className="rounded-full border px-2 py-0.5 text-xs transition-colors hover:bg-accent"
+        className="min-h-11 rounded-full border px-3 py-0.5 text-xs transition-colors hover:bg-accent min-[640px]:min-h-0 min-[640px]:px-2"
       >
         Close
       </button>

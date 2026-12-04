@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { clearPagesDir, writePagesFile } from './state-fixture';
 
@@ -33,6 +35,13 @@ const open = async (page: import('@playwright/test').Page) => {
   await page.goto(`/?session=${SESSION}`);
   await expect(page.getByTestId('waiting-home')).toHaveAttribute('data-hydrated', 'true');
 };
+/** With E2E_SHOT_DIR set, a row saves its page as a picture there (the evidence folder); a plain run saves nothing. */
+const shot = async (page: import('@playwright/test').Page, name: string, project: string) => {
+  const dir = process.env.E2E_SHOT_DIR;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: join(dir, `${name}-${project}.png`) });
+};
 const sheet = (page: import('@playwright/test').Page) => page.getByTestId('session-sheet');
 
 test.beforeEach(() => {
@@ -43,10 +52,11 @@ test.beforeEach(() => {
 });
 test.afterEach(() => clearPagesDir());
 
-test('1 phone: the session panel is a sheet pinned to the bottom edge, at most 85 percent of the screen', async ({ page }) => {
+test('1 phone: the session panel is a sheet pinned to the bottom edge, at most 85 percent of the screen', async ({ page }, testInfo) => {
   test.skip(!isPhone(page), 'phone only');
   await open(page);
   await expect(sheet(page)).toBeVisible();
+  await shot(page, 'card6-sheet-open', testInfo.project.name);
   const box = (await sheet(page).boundingBox())!;
   const screen = page.viewportSize()!.height;
   expect(box.y + box.height, `sheet bottom ${Math.round(box.y + box.height)} equals the screen bottom ${screen}`).toBeGreaterThanOrEqual(screen - 1);
@@ -91,10 +101,11 @@ test('5 phone: the page behind an open sheet does not scroll', async ({ page }) 
   expect(await page.evaluate(() => getComputedStyle(document.body).overflow), 'body overflow after close').not.toBe('hidden');
 });
 
-test('6 desktop: the panel is not a fixed sheet and no backdrop shows', async ({ page }) => {
+test('6 desktop: the panel is not a fixed sheet and no backdrop shows', async ({ page }, testInfo) => {
   test.skip(isPhone(page), 'desktop only');
   await open(page);
   await expect(sheet(page)).toBeVisible();
+  await shot(page, 'card6-inline', testInfo.project.name);
   expect(await sheet(page).evaluate((el) => getComputedStyle(el).position)).not.toBe('fixed');
   await expect(page.getByTestId('session-sheet-backdrop')).toBeHidden();
 });

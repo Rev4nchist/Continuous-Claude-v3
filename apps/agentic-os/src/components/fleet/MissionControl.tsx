@@ -20,6 +20,7 @@ import { PrPanel } from './PrPanel';
 import { ReadyCoord, ReadyForDave } from './ReadyForDave';
 import { SessionCards } from './SessionCards';
 import { SessionDetail, SessionUnavailable } from './SessionDetail';
+import { SessionSheet } from './SessionSheet';
 import { SessionsTable } from './SessionsTable';
 import { SeatPage } from './SeatPage';
 import { SpendView } from './SpendView';
@@ -330,7 +331,10 @@ export function MissionControl({
                 ref={detailRef}
                 className={cn('order-1 min-w-0 lg:order-none', panel === null && 'hidden lg:block')}
               >
-                {panel ?? (
+                {panel !== null ? (
+                  // Card agentic-os-session-sheet (card 6): a bottom sheet on a phone, the same inline block from 640 px up.
+                  <SessionSheet onClose={closePanel}>{panel}</SessionSheet>
+                ) : (
                   // Card agentic-os-polish-1, fault 8: an empty panel is one quiet line, not a dashed box.
                   <p className="px-1 text-xs text-muted-foreground">
                     Select a session to see its goal, plan and asks.
