@@ -63,7 +63,9 @@ test('3 Esc closes an open fold and returns focus to its summary', async ({ page
   await open(page);
   await summary(page).click();
   await expect(page.getByTestId('waiting-more')).toHaveAttribute('open', '');
-  await page.locator('[data-testid="waiting-more"] [data-testid="waiting-item"]').first().focus().catch(() => undefined);
+  // Focus must be inside the box but off the summary, so the last check proves the page moved it back (PR 942 CLI finding: an `li` has no tabindex).
+  await page.getByTestId('band-cell').first().focus();
+  await expect(summary(page)).not.toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('waiting-more')).not.toHaveAttribute('open', '');
   await expect(summary(page)).toBeFocused();
