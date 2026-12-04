@@ -936,7 +936,7 @@ describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
     const f = cascadeWorld();
     withFlag(f, true);
     delete f.deps.branchLanes;
-    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-overlap', owner_name: 'Ov', state: 'active', waits_on: [] }]);
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-overlap', owner_name: 'Ov', state: 'active', waits_on: [] }, { id: 'lane-disjoint', branch: 'coord/disjoint', owner_name: 'Dis', state: 'active', waits_on: [] }]);
     f.deps.laneOfHead = (head) => (head === f.deps.cascadeRows()[0].head ? 'lane-overlap' : null);
     const r = postLand({ ...OPTS, send: true }, f.deps);
     assert.match(text(r), /CASCADE NOW coord\/overlap/);
@@ -1010,7 +1010,7 @@ describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
     const f = cascadeWorld();
     withFlag(f, true);
     delete f.deps.branchLanes; delete f.deps.laneOfHead;
-    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-overlap', owner_name: 'Ov', state: 'active', waits_on: [] }]);
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-overlap', owner_name: 'Ov', state: 'active', waits_on: [] }, { id: 'lane-disjoint', branch: 'coord/disjoint', owner_name: 'Dis', state: 'active', waits_on: [] }]);
     goRow(f, 'lane-overlap', headOfOverlap(f));
     postLand({ ...OPTS, send: true }, f.deps);
     assert.ok(recipients(f.calls.sendArgs).includes('owner-of lane-overlap'));
@@ -1034,6 +1034,47 @@ describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
     openPrsFile(f, 10 + 59 / 60);
     const r = postLand({ ...OPTS, send: true }, f.deps);
     assert.match(text(r), /CASCADE NOT CHECKED: open-prs\.json is 11 min old/);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+  });
+
+  // CLI run 2 minors on PR 941 (card cascade-target-lane-gaps): both are gaps in the lane map.
+  test('K18 a clean branch with no known lane is NOT CHECKED, not LATER: its lane may wait on the landed lane, so the word goes to every holder', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    f.deps.branchLanes = { 'coord/overlap': 'lane-overlap' };
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-overlap', owner_name: 'Ov', state: 'active', waits_on: [] }]);
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE NOT CHECKED coord\/disjoint \(PR 902\)/);
+    assert.match(text(r), /lane not known for coord\/disjoint/);
+    assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
+  });
+
+  test('K18b a branch with no known lane that holds a Land tap on its head stays LATER (guard: the tap hold needs no lane)', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    f.deps.branchLanes = { 'coord/overlap': 'lane-overlap' };
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-overlap', owner_name: 'Ov', state: 'active', waits_on: [] }]);
+    const rows = f.deps.cascadeRows().map((r) => (r.headRef === 'coord/disjoint' ? { ...r, lastTap: { step: 'land', headMatches: true } } : r));
+    f.deps.cascadeRows = () => rows;
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE LATER coord\/disjoint \(PR 902\)/);
+    assert.deepEqual(recipients(f.calls.sendArgs).sort(), [`owner-of ${LANE}`, 'owner-of lane-overlap'].sort());
+  });
+
+  test('K19 a NOW branch whose board lane has no owner is no owner-of target: send-word skips it, so it is dropped like an ownerless landed lane', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: 'Landed', state: 'active', waits_on: [] }, { id: 'lane-overlap', owner_name: null, state: 'ready', waits_on: [] }]);
+    const r = postLand({ ...OPTS, send: true }, f.deps);
+    assert.match(text(r), /CASCADE NOW coord\/overlap/);
+    assert.deepEqual(recipients(f.calls.sendArgs), [`owner-of ${LANE}`]);
+  });
+
+  test('K19b an ownerless landed lane and an ownerless NOW branch lane leave no receiver: the word goes to every holder, never to nobody', () => {
+    const f = cascadeWorld();
+    withFlag(f, true);
+    f.deps.cascadeBoard = boardOf([{ id: LANE, owner_name: null, state: 'done', waits_on: [] }, { id: 'lane-overlap', owner_name: null, state: 'ready', waits_on: [] }]);
+    postLand({ ...OPTS, send: true }, f.deps);
     assert.deepEqual(recipients(f.calls.sendArgs), ['holders']);
   });
 });
