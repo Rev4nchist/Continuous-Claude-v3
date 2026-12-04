@@ -120,7 +120,15 @@ async function replayGoldRangesCmd(argv, io, run, deps, common) {
   return results.every((r) => r.exit === 0) ? 0 : 1;
 }
 
+// The replay flags that take a value. One with no value, or with a flag as its value, is refused: `flag` would read it as absent, so a trailing --set
+// ran a gold range under the default set and a missing arm operand ran with no arm (card re-p4-harness-followups, item 10).
+const REPLAY_VALUE_FLAGS = ['--pr', '--round', '--set', '--range', '--body', '--reviewer', '--only', '--ledger', '--runs', '--out-root', '--tmp-root', '--prompt-version', '--model', '--backend', '--arm-id'];
+
 async function replayCmd(argv, io, cfg, root) {
+  for (const name of REPLAY_VALUE_FLAGS) {
+    const v = flagValue(argv, name);
+    if (v.error) { io.stderr(`replay: ${v.error}`); return 2; }
+  }
   const buildOnly = argv.includes('--build-only');
   const bodyMode = flag(argv, '--body', undefined); // withheld (default in replayRun) or full: whether the engine sees the PR body
   const reviewer = flag(argv, '--reviewer', undefined); // engine (default in replayRun) or cursor-review (the old runReview path)
@@ -177,7 +185,8 @@ export const HOLDOUT_SPEND_PATH = path.join(os.homedir(), '.claude', 'state', 'l
 function newestPerArm(runs) {
   const best = new Map();
   runs.forEach((r, i) => {
-    const key = [r.pr, r.round, r.sha40, r.reviewer ?? 'none', r.reviewer === 'engine' ? versionOfRun(r) : '', r.armId ?? ''].join('|');
+    // A range target has no pr or round, so two ranges with one head differ only by the range text (card re-p4-harness-followups, item 9).
+    const key = [r.pr, r.round, r.sha40, r.reviewer ?? 'none', r.reviewer === 'engine' ? versionOfRun(r) : '', r.armId ?? '', r.target?.range ?? ''].join('|');
     const t = Date.parse(r.ts);
     const prev = best.get(key);
     if (!prev || Number.isNaN(t) || Number.isNaN(prev.t) || t >= prev.t) best.set(key, { r, t });
