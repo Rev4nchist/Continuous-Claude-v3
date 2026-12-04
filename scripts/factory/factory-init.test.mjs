@@ -88,7 +88,8 @@ test('FI4: a second --apply changes nothing; a file that exists and differs is k
   const dir = scratchRepo();
   assert.equal(cli(['--repo', dir, '--apply']).status, 0);
   git(dir, 'add', '-A');
-  git(dir, 'commit', '-q', '-m', 'factory init');
+  // This commit only records the generated files. It does not test the hook, so it must not need gitleaks on the PATH (CLI finding 6).
+  git(dir, '-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`, 'commit', '-q', '-m', 'factory init');
   const again = cli(['--repo', dir, '--apply']);
   assert.equal(again.status, 0, again.stdout + again.stderr);
   assert.equal(git(dir, 'status', '--porcelain'), '', 'a second apply changed a file');

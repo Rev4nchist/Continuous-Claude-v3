@@ -48,6 +48,16 @@ export function refusalFor(root, git = realGit) {
   return null;
 }
 
+const SHELL_CHARS = ['|', '&', ';', '<', '>', '`', '$'];
+
+/** Why a --gate text is refused, or null. A shell character would turn one argument into a shell command in the generated CI (fail closed). */
+export function gateRefusal(text) {
+  const s = String(text);
+  if (/[\r\n]/.test(s)) return 'refusing --gate: a newline in a gate text';
+  const bad = SHELL_CHARS.find((c) => s.includes(c));
+  return bad ? `refusing --gate "${s}": the shell character '${bad}' is not allowed (no shell runs a gate, so put arguments in plain words)` : null;
+}
+
 /** "node --test" -> { id, cmd, args }. The command is one program, as pre-pr app mode wants (no shell runs it). */
 function gateFromText(text, i) {
   const [cmd, ...args] = String(text).trim().split(/\s+/);
@@ -113,7 +123,18 @@ gitleaks git --pre-commit --staged --redact --verbose --exit-code 1 . \\
   || { echo "pre-commit: gitleaks found a possible secret in the staged changes. Commit blocked." >&2; exit 1; }
 `;
 
-function ciWorkflow(gates) {
+/** The install command CI needs before a gate: `npm ci` with a lock file, `npm install` with dependencies and none, else null (a dependency-free app). */
+export function installCommand(root) {
+  if (fs.existsSync(path.join(root, 'package-lock.json'))) return 'npm ci';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    if (Object.keys(pkg.dependencies ?? {}).length + Object.keys(pkg.devDependencies ?? {}).length > 0) return 'npm install';
+  } catch { /* no package.json */ }
+  return null;
+}
+
+function ciWorkflow(gates, install = null) {
+  const installStep = install ? `      - name: install\n        run: ${install}\n` : '';
   const runs = gates.length > 0
     ? gates.map((g) => `      - name: ${g.id}\n        run: ${[g.cmd, ...g.args].join(' ')}`).join('\n')
     : '      - name: no gate\n        run: echo "no gate is set: add pre_pr.app_gates to review-router.config.json" && exit 1';
@@ -133,7 +154,7 @@ jobs:
       - uses: ${CHECKOUT}
         with:
           persist-credentials: false
-${runs}
+${installStep}${runs}
 `;
 }
 
@@ -148,9 +169,21 @@ function mergedIgnore(existing) {
 
 const readIf = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
 
+/** The branch-rule body that is printed for Dave (never sent): a pull request with zero approvals and the "checks" job green, no force push. */
+export function branchRuleBody() {
+  return {
+    required_status_checks: { strict: true, contexts: ['checks'] },
+    enforce_admins: false,
+    required_pull_request_reviews: { required_approving_review_count: 0 },
+    restrictions: null,
+    allow_force_pushes: false,
+    allow_deletions: false,
+  };
+}
+
 /** What each step for Dave looks like. Every one is printed, never run. */
 function printOnlySteps({ root, name, key }) {
-  const body = JSON.stringify({ required_status_checks: { strict: true, contexts: ['checks'] }, enforce_admins: false, required_pull_request_reviews: null, restrictions: null, allow_force_pushes: false, allow_deletions: false });
+  const body = JSON.stringify(branchRuleBody());
   return [
     { id: 'branch-rule', dave: true, why: 'a GitHub repo setting: main needs a pull request and the "checks" job green, no force push',
       command: `gh api -X PUT repos/${name}/branches/main/protection --input branch-protection.json   (body: ${body})` },
@@ -167,9 +200,9 @@ function printOnlySteps({ root, name, key }) {
  * The plan for one repo. Reads the target and the CCv3 config; writes nothing.
  * -> { root, name, key, gates, notes, refusal, writes: [{ path, content, status }], gitConfig, printOnly }
  */
-export function planInit({ root, name, gates: given = [], git = realGit }) {
+export function planInit({ root, name, gates: given = [], git = realGit, force = false }) {
   const base = path.resolve(root);
-  const refusal = refusalFor(base, git);
+  const refusal = refusalFor(base, git) ?? given.map(gateRefusal).find((r) => r !== null) ?? null;
   const out = { root: base, name: name ?? 'OWNER/NAME', key: '', gates: [], notes: [], refusal, writes: [], gitConfig: [], printOnly: [] };
   if (refusal) return out;
   const slug = (out.name.split('/').pop() || path.basename(base)).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -179,10 +212,25 @@ export function planInit({ root, name, gates: given = [], git = realGit }) {
   if (!name) out.notes.push('no --name: the printed steps say OWNER/NAME; pass --name owner/name');
   const ccv3 = JSON.parse(fs.readFileSync(path.join(SCRIPT_ROOT, 'review-router.config.json'), 'utf8'));
   const gitleaksYml = fs.readFileSync(path.join(SCRIPT_ROOT, '.github', 'workflows', 'gitleaks.yml'), 'utf8');
+  const wantedConfig = `${JSON.stringify(buildAppConfig(out.gates, ccv3), null, 2)}\n`;
+  // CI must run what pre-pr runs. A config that exists and differs stays (no --force), so CI follows the gates of that config.
+  let ciGates = out.gates;
+  const keptConfig = readIf(path.join(base, 'review-router.config.json'));
+  if (keptConfig !== null && keptConfig !== wantedConfig && !force) {
+    let kept = null;
+    try { kept = JSON.parse(keptConfig)?.pre_pr?.app_gates; } catch { /* not JSON */ }
+    if (!Array.isArray(kept) || kept.length === 0 || kept.some((g) => !g || typeof g.cmd !== 'string')) {
+      out.refusal = 'the existing review-router.config.json has no usable pre_pr.app_gates, so the CI file cannot match it. Fix the file or pass --force to replace it. Nothing was written.';
+      return out;
+    }
+    ciGates = kept.map((g) => ({ id: g.id, cmd: g.cmd, args: g.args ?? [], timeoutMs: g.timeoutMs }));
+    out.gates = ciGates;
+    out.notes.push('the existing review-router.config.json stays (no --force): CI follows its pre_pr.app_gates');
+  }
   const wanted = {
-    'review-router.config.json': `${JSON.stringify(buildAppConfig(out.gates, ccv3), null, 2)}\n`,
+    'review-router.config.json': wantedConfig,
     '.githooks/pre-commit': HOOK,
-    '.github/workflows/ci.yml': ciWorkflow(out.gates),
+    '.github/workflows/ci.yml': ciWorkflow(ciGates, installCommand(base)),
     '.github/workflows/gitleaks.yml': gitleaksYml,
   };
   for (const f of FILES) {
@@ -217,10 +265,14 @@ export function applyInit(plan, { git = realGit, force = false } = {}) {
   }
   for (const c of plan.gitConfig) {
     const r = git(plan.root, 'config', '--local', c.key, c.value);
-    results.push({ path: `git config ${c.key}`, result: r && r.status === 0 ? c.value : `failed: ${r?.stderr ?? 'no result'}` });
+    results.push({ path: `git config ${c.key}`, result: r && r.status === 0 ? c.value : `failed: ${String(r?.stderr ?? 'no result').trim()}` });
   }
   return results;
 }
+
+/** True when a step of the apply failed. The written files stay, so a retry finishes the setup. */
+export const hasFailure = (results) => (results ?? []).some((r) => String(r.result).startsWith('failed'));
+export const exitCodeFor = (results) => (hasFailure(results) ? 1 : 0);
 
 function usage() {
   return 'usage: node scripts/factory/factory-init.mjs --repo <folder> [--name owner/name] [--gate "cmd arg ..."]... [--apply] [--force] [--json]';
@@ -261,10 +313,11 @@ export function render(plan, results, apply) {
 function main() {
   let o;
   try { o = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\n${usage()}\n`); return 2; }
-  const plan = planInit({ root: o.repo, name: o.name, gates: o.gates });
+  const plan = planInit({ root: o.repo, name: o.name, gates: o.gates, force: o.force });
   if (plan.refusal) { process.stdout.write(`${plan.refusal}\n`); return 1; }
   const results = o.apply ? applyInit(plan, { force: o.force }) : null;
   process.stdout.write(`${o.json ? JSON.stringify({ plan: { ...plan, writes: plan.writes.map((w) => ({ path: w.path, status: w.status })) }, results }, null, 2) : render(plan, results, o.apply)}\n`);
+  if (hasFailure(results)) { process.stderr.write('factory-init: a step failed (see the lines above). The written files stay; run it again to finish.\n'); return exitCodeFor(results); }
   return 0;
 }
 
