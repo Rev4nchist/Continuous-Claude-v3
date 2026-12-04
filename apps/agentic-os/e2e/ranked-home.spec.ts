@@ -10,15 +10,21 @@ import { clearPagesDir, writePagesFile } from './state-fixture';
  * It runs in both Playwright projects (desktop and the 390 x 844 phone). Inputs are the E2E pages folder: facts.json, today-notes.json and
  * criteria.json (AGENTIC_OS_PAGES_DIR).
  *
+ * The card count follows the screen (mock D): 4 cards from 1100 px, 2 from 768 px, 1 below that. The rest sit in the one fold.
+ *
  * Ways the page can fail (one test each):
  *   1 the page lists the groups one after the other instead of one ranked list (band, then age)
- *   2 more or fewer than four cards show, or the rest are not in one closed fold, or an item shows twice
+ *   2 the wrong number of cards shows for the screen width, or the rest are not in one closed fold, or an item shows twice
  *   3 the age chip has no heat: no tick under 7 days, one from 7, two from 14
  *   4 the band chip is missing, or an ask with no band says nothing about where it comes from (open tap, decision, no band)
  *   5 a group is not a count chip, or a group that was not read shows a count (it must say "not checked")
  *   6 with every group read and nothing waiting the box says nothing, or says "not checked"
  *   7 on a phone the box with ten items is taller than one screen
+ *   8 on a phone with twelve asks the stat tiles are pushed below the first screen (fleet-layout.spec.ts:385-392 pins the tile row inside it)
  */
+
+/** Cards drawn at a width: mock D's cardsN(). */
+const cardsFor = (width: number) => (width >= 1100 ? 4 : width >= 768 ? 2 : 1);
 
 const DAY = '2026-12-02';
 const FACTS = {
@@ -65,18 +71,20 @@ test('1 one ranked list: band first, then the oldest ask, no-band last in group 
   order.forEach((needle, i) => expect(texts[i], `item ${i + 1} should hold "${needle}"`).toContain(needle));
 });
 
-test('2 four cards, then one closed fold with the rest as rows', async ({ page }) => {
+test('2 the cards follow the screen width, then one closed fold with the rest as rows', async ({ page }) => {
   writePagesFile('facts', { ...FACTS, board: { asks: { count: 8, rows: MANY } } });
   await page.goto('/');
   const home = page.getByTestId('waiting-home');
   await expect(home.getByTestId('waiting-item')).toHaveCount(10);
-  await expect(home.locator('[data-testid="waiting-item"][data-card]')).toHaveCount(4);
-  await expect(home.locator('[data-testid="waiting-item"][data-row]')).toHaveCount(6);
+  const cards = cardsFor(page.viewportSize()?.width ?? 1280);
+  await expect(home.locator('[data-testid="waiting-item"][data-card]')).toHaveCount(cards);
+  await expect(home.locator('[data-testid="waiting-item"][data-row]')).toHaveCount(10 - cards);
   const more = home.getByTestId('waiting-more');
   await expect(more).toHaveCount(1);
   expect(await more.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
   // the rows are inside the fold, the cards are not
-  await expect(more.locator('[data-testid="waiting-item"][data-row]')).toHaveCount(6);
+  await expect(more.locator('[data-testid="waiting-item"][data-row]')).toHaveCount(10 - cards);
+  await expect(more).toContainText(`${10 - cards} more`);
   await expect(more.locator('[data-testid="waiting-item"][data-card]')).toHaveCount(0);
 });
 
@@ -136,4 +144,17 @@ test('7 on a phone the box with ten items is not taller than one screen (first m
   const box = (await page.getByTestId('waiting-home').boundingBox())!;
   const screen = page.viewportSize()?.height ?? 844;
   expect(box.height, `the box height with ten items (screen ${screen})`).toBeLessThanOrEqual(screen);
+});
+
+test('8 on a phone with twelve asks the stat tiles still end inside the first screen', async ({ page }) => {
+  const width = page.viewportSize()?.width ?? 1280;
+  test.skip(width >= 640, 'a phone-only bound (first measure with four cards: the tile row started at 854 px of 844)');
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    id: `lane-${i}`, title: `Ask number ${i} about a question that wraps onto a second line on a phone`, band: i < 3 ? 'P0' : 'P1', age_days: 20 - i,
+  }));
+  writePagesFile('facts', { ...FACTS, board: { asks: { count: rows.length, rows } } });
+  await page.goto('/');
+  const tiles = (await page.getByTestId('stat-tiles').boundingBox())!;
+  const screen = page.viewportSize()?.height ?? 844;
+  expect(tiles.y + tiles.height, `the tile row (top ${Math.round(tiles.y)}, height ${Math.round(tiles.height)}) ends inside ${screen}`).toBeLessThanOrEqual(screen);
 });

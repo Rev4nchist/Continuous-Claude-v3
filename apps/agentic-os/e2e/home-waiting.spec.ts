@@ -146,11 +146,13 @@ test('7 items after the fourth fold into one closed disclosure', async ({ page }
   await page.goto('/');
   const home = page.getByTestId('waiting-home');
   await expect(home.locator('[data-testid="waiting-group"][data-group="lane-asks"]').getByTestId('waiting-group-count')).toHaveText('8');
-  // 8 lane asks + the tap + the decision of the fixture = 10 items: four cards, six in the one fold
+  // 8 lane asks + the tap + the decision of the fixture = 10 items: the cards follow the width (4 from 1100 px, 2 from 768, 1 below), the rest are in the one fold
   await expect(home.getByTestId('waiting-item')).toHaveCount(10);
+  const width = page.viewportSize()?.width ?? 1280;
+  const cards = width >= 1100 ? 4 : width >= 768 ? 2 : 1;
   const more = home.getByTestId('waiting-more');
   await expect(more).toHaveCount(1);
-  await expect(more).toContainText('6 more');
+  await expect(more).toContainText(`${10 - cards} more`);
   expect(await more.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
   await expect(home.getByText('Ask number 7')).toBeHidden();
   await more.locator('summary').click();
