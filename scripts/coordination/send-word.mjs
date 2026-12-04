@@ -201,12 +201,16 @@ function chicagoOffsetMin(ms) {
 function gateLineFor(a, receivers, now, env) {
   const nowMs = now.getTime();
   const offsetAt = chicagoOffsetMin;
-  const to = receivers.length === 1 ? receivers[0].name : 'all';
+  // The receiver of the line is its handle (#sid8) when the board gave one: a session name can hold a colon or a comma, which a GATE field refuses.
+  const to = receivers.length === 1 ? (receivers[0].sid8 ? `#${receivers[0].sid8}` : receivers[0].name) : 'all';
   const askMs = a.replyTo === null ? null : askTimeMs(a.replyTo, env);
   const ask = askMs === null ? undefined : formatTime(askMs, offsetAt(askMs));
   try {
     return formatLine({ kind: a.kind, to, head: a.head ?? undefined, ask }, { nowMs, offsetMin: offsetAt(nowMs), offsetAt });
-  } catch (err) { throw new Refusal(`send-word: the GATE line cannot be written: ${err.message}`); }
+  } catch (err) {
+    const hint = /^bad receiver/.test(err.message) ? ' (the board gave no session id for this name: give the receiver as its handle, --to #<first 8 hex of the session id>)' : '';
+    throw new Refusal(`send-word: the GATE line cannot be written: ${err.message}${hint}`);
+  }
 }
 
 /** The board as lane.mjs prints it (`board --json`). A board that cannot be read is a refusal: no group target is guessed. */
@@ -495,7 +499,8 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
     const withoutSource = checkSourceTimes(template);
     if (!a.allowTyped && TYPED_TIME.test(withoutSource)) throw new Refusal('send-word: a typed clock time is in the text: use TIME, or SRCTIME{HH:MM} for one time read from a source, or pass --allow-typed for every time');
     const watchFlag = laneDmOnlyWhenWatched(env);
-    const receivers = resolveReceivers(a, env, { needIds: watchFlag });
+    // --kind writes a GATE line named by the handle, so it needs the session id of a named receiver too.
+    const receivers = resolveReceivers(a, env, { needIds: watchFlag || a.kind !== null });
 
     const now = readClock(env);
     const filled = fillTokens(template, now).replace(SRC_TIME, '$1');

@@ -1,74 +1,154 @@
-import type { ReactNode } from 'react';
+'use client';
 
-import type { WaitingGroup, WaitingItem, WaitingList } from '@/lib/waiting-list';
+import { useSyncExternalStore, type ReactNode } from 'react';
+
+import { rankWaiting, type RankedItem } from '@/lib/ranked-waiting';
+import type { WaitingGroup, WaitingList } from '@/lib/waiting-list';
+import { cn } from '@/lib/utils';
 
 /**
- * The home page of the app: what waits for Dave (card agentic-os-shell, design A). A pure function of its props, server-renderable.
+ * The home page of the app: what waits for Dave (card agentic-os-shell, design A; card agentic-os-card-row, design round 2).
+ * A function of its props and of the screen width (the card count).
+ *
+ * ONE ranked list (rankWaiting: band, then oldest first). The first asks are cards (four on a desktop, two on a tablet, one on a phone),
+ * the rest sit in one closed fold as rows, so a long list does not push the stat tiles and sessions below the first screen. Each group is a count chip, and a group whose source was not read says
+ * "not checked": it never shows a count, which would read as "nothing waits".
  *
  * It only reads. An item has no button: a click here is no approval, and the answer is given in the session that asked.
- * A group whose source was not read says "not checked": it never shows an empty list, which would read as "nothing waits".
  */
 
-function ItemRow({ item, showId }: { item: WaitingItem; showId: boolean }) {
+/**
+ * How many asks draw as cards before the fold follows the screen (mock D, cardsN): 4 from 1100 px, 2 from 768 px, 1 below. On a phone one card
+ * keeps the stat tiles inside the first screen (fleet-layout.spec.ts:385-392). The server and the first client render use the desktop
+ * count, so the markup matches at hydration; a narrow screen then folds the extra cards at once.
+ */
+const MQ_TABLET = '(min-width: 768px)';
+const MQ_DESKTOP = '(min-width: 1100px)';
+const SERVER_CARDS = 4;
+
+function subscribeWidth(onChange: () => void): () => void {
+  const lists = [window.matchMedia(MQ_TABLET), window.matchMedia(MQ_DESKTOP)];
+  lists.forEach((l) => l.addEventListener('change', onChange));
+  return () => lists.forEach((l) => l.removeEventListener('change', onChange));
+}
+
+function cardsNow(): number {
+  if (window.matchMedia(MQ_DESKTOP).matches) return 4;
+  return window.matchMedia(MQ_TABLET).matches ? 2 : 1;
+}
+
+function useCardCount(): number {
+  return useSyncExternalStore(subscribeWidth, cardsNow, () => SERVER_CARDS);
+}
+
+const KIND_WORD: Record<RankedItem['group'], string> = {
+  'lane-asks': 'no band',
+  'open-taps': 'open tap',
+  'finish-decisions': 'decision',
+};
+
+function AgeChip({ item }: { item: RankedItem }) {
+  if (item.ageDays === null) return null;
   return (
-    <li data-testid="waiting-item" className="min-w-0 border-t px-3 py-2 first:border-t-0">
-      <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
-        {showId && <code className="min-w-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{item.id}</code>}
-        <span className="min-w-0 [overflow-wrap:anywhere]">{item.title}</span>
-        {item.ageDays !== null && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{item.ageDays} d</span>}
-        {item.band !== null && (
-          <span className="shrink-0 rounded-[3px] border border-[var(--line2)] px-1 text-[0.625rem] tracking-[0.08em] text-muted-foreground">
-            {item.band}
-          </span>
-        )}
-      </p>
-      {item.recommended !== undefined && (
-        <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">Recommended: {item.recommended}</p>
+    <span
+      data-testid="waiting-age"
+      data-heat={item.heat}
+      title={item.heat === 2 ? 'over 14 days' : item.heat === 1 ? 'over 7 days' : undefined}
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1 rounded-[3px] border px-1.5 text-xs font-bold tabular-nums',
+        item.heat === 0 && 'border-[var(--line2)] text-muted-foreground',
+        item.heat === 1 && 'border-warn text-warn',
+        item.heat === 2 && 'border-destructive text-destructive',
       )}
+    >
+      {item.ageDays} d
+      {item.heat > 0 && (
+        <span aria-hidden className="inline-flex gap-0.5">
+          {Array.from({ length: item.heat }, (_, i) => (
+            <i key={i} className="block h-2.5 w-0.5 rounded-[1px] bg-current" />
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function BandChip({ item }: { item: RankedItem }) {
+  return (
+    <span
+      data-testid="waiting-band"
+      className="shrink-0 rounded-[3px] border border-[var(--line2)] px-1 text-[0.6875rem] text-muted-foreground"
+    >
+      {item.band !== null && item.band !== '' ? item.band : KIND_WORD[item.group]}
+    </span>
+  );
+}
+
+function Recommended({ item }: { item: RankedItem }) {
+  if (item.recommended === undefined) return null;
+  return <p className="mt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">Recommended: {item.recommended}</p>;
+}
+
+function Card({ item, index }: { item: RankedItem; index: number }) {
+  return (
+    <li
+      data-testid="waiting-item"
+      data-card=""
+      data-group={item.group}
+      // Before hydration the markup holds four cards. These two rules hide the extra ones on a narrow screen at once, so a phone never
+      // shows a flash of four cards. After hydration the extra cards are not drawn as cards at all: they are rows in the fold.
+      className={cn(
+        'min-w-0 rounded-md border bg-background/40 p-2.5',
+        index >= 1 && 'max-[767px]:hidden',
+        index >= 2 && 'max-[1099px]:hidden',
+      )}
+    >
+      <p className="flex flex-wrap items-center gap-1.5">
+        <AgeChip item={item} />
+        <BandChip item={item} />
+      </p>
+      {item.group !== 'open-taps' && (
+        <code className="mt-1 block min-w-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{item.id}</code>
+      )}
+      <p className="mt-1 min-w-0 text-sm [overflow-wrap:anywhere]">{item.title}</p>
+      <Recommended item={item} />
     </li>
   );
 }
 
-/** The first items show; the rest fold into one disclosure, so a long list does not push the sessions below the first screen. */
-const SHOWN = 5;
-
-function Group({ group, Heading }: { group: WaitingGroup; Heading: 'h3' | 'h4' }) {
+function Row({ item }: { item: RankedItem }) {
   return (
-    <section data-testid="waiting-group" data-group={group.id} data-checked={group.checked ? 'true' : 'false'} className="min-w-0">
-      <Heading className="flex items-baseline gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
-        <span>{group.title}</span>
-        {group.checked && (
-          <span data-testid="waiting-group-count" className="tabular-nums text-foreground">
-            {group.items.length}
-          </span>
+    <li data-testid="waiting-item" data-row="" data-group={item.group} className="min-w-0 border-t px-3 py-2 first:border-t-0">
+      <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+        <BandChip item={item} />
+        <AgeChip item={item} />
+        {item.group !== 'open-taps' && (
+          <code className="min-w-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{item.id}</code>
         )}
-      </Heading>
-      {!group.checked ? (
-        <p className="px-3 py-2 text-sm text-muted-foreground">not checked: the source could not be read</p>
-      ) : group.items.length === 0 ? (
-        <p className="px-3 py-2 text-sm text-muted-foreground">none waiting</p>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{item.title}</span>
+      </p>
+      <Recommended item={item} />
+    </li>
+  );
+}
+
+function GroupChip({ group }: { group: WaitingGroup }) {
+  return (
+    <span
+      data-testid="waiting-group"
+      data-group={group.id}
+      data-checked={group.checked ? 'true' : 'false'}
+      className="inline-flex items-baseline gap-1.5 rounded-md border px-2 py-0.5 text-xs text-muted-foreground"
+    >
+      <span>{group.title}</span>
+      {group.checked ? (
+        <span data-testid="waiting-group-count" className="tabular-nums text-foreground">
+          {group.items.length}
+        </span>
       ) : (
-        <>
-          <ol>
-            {group.items.slice(0, SHOWN).map((item) => (
-              <ItemRow key={`${group.id}:${item.id}`} item={item} showId={group.id !== 'open-taps'} />
-            ))}
-          </ol>
-          {group.items.length > SHOWN && (
-            <details data-testid="waiting-more" className="border-t">
-              <summary className="cursor-pointer px-3 py-1.5 text-xs text-muted-foreground">
-                {group.items.length - SHOWN} more
-              </summary>
-              <ol>
-                {group.items.slice(SHOWN).map((item) => (
-                  <ItemRow key={`${group.id}:${item.id}`} item={item} showId={group.id !== 'open-taps'} />
-                ))}
-              </ol>
-            </details>
-          )}
-        </>
+        <span>not checked</span>
       )}
-    </section>
+    </span>
   );
 }
 
@@ -78,6 +158,10 @@ function Group({ group, Heading }: { group: WaitingGroup; Heading: 'h3' | 'h4' }
  */
 export function WaitingHome({ waiting, lead }: { waiting: WaitingList; lead?: ReactNode }) {
   const Title = lead === undefined ? 'h2' : 'h3';
+  const ranked = rankWaiting(waiting);
+  const cardCount = useCardCount();
+  const cards = ranked.items.slice(0, cardCount);
+  const rest = ranked.items.slice(cardCount);
   return (
     <section data-testid="waiting-home" className="rounded-md border bg-card">
       {lead}
@@ -92,11 +176,34 @@ export function WaitingHome({ waiting, lead }: { waiting: WaitingList; lead?: Re
           in the groups that were read
         </span>
       </header>
-      <div className="divide-y">
+      <div className="flex flex-wrap gap-1.5 border-b px-3 py-2">
         {waiting.groups.map((group) => (
-          <Group key={group.id} group={group} Heading={lead === undefined ? 'h3' : 'h4'} />
+          <GroupChip key={group.id} group={group} />
         ))}
       </div>
+      {ranked.items.length === 0 ? (
+        <p data-testid="waiting-empty" className="px-3 py-2 text-sm text-muted-foreground">
+          {ranked.unchecked.length === 0 ? 'none waiting' : 'none waiting in the groups that were read'}
+        </p>
+      ) : (
+        <>
+          <ol data-testid="waiting-cards" className="grid grid-cols-1 gap-2 p-3 min-[768px]:grid-cols-2 min-[1100px]:grid-cols-4">
+            {cards.map((item, index) => (
+              <Card key={`${item.group}:${item.id}`} item={item} index={index} />
+            ))}
+          </ol>
+          {rest.length > 0 && (
+            <details data-testid="waiting-more" className="border-t">
+              <summary className="cursor-pointer px-3 py-1.5 text-xs text-muted-foreground">{rest.length} more</summary>
+              <ol>
+                {rest.map((item) => (
+                  <Row key={`${item.group}:${item.id}`} item={item} />
+                ))}
+              </ol>
+            </details>
+          )}
+        </>
+      )}
     </section>
   );
 }
