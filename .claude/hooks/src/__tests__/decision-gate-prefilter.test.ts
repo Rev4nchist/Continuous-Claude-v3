@@ -1,0 +1,76 @@
+/**
+ * decision-gate fix B (card hook-guard-latency, seat ruling (d) 12-04, V7.6): the cold pwsh walker (p50 513 ms) starts only when the text holds a
+ * guarded WORD, in any order. No ordered regex: the walker joins call words in call order and expands variables, so the source order of two words is
+ * not the order the walker tests them in (seen: a lane-note call, push in a variable before git in the path; the walker denies, raw order misses).
+ * Words are read on the raw text and on strip(raw) (quotes, backtick and backslash deleted: pu''sh, pu"sh" and pu`sh parse to the word push).
+ * Scope: the PowerShell tool only. Bash and Desktop Commander keep today's entry test.
+ *   PF1 (RED on main) a PowerShell text that passes the entry test but holds no guarded word is NOT parsed
+ *   PF2 a PowerShell text with a guarded word in any order, case or quote split IS parsed (the walker-only denies stay reachable)
+ *   PF3 the lane-note call that only the walker denies: the parse still happens and scriptRunnerDenies still denies it
+ *   PF4 Bash and Desktop Commander texts are parsed as before (scope)
+ * Words are built from pieces so this file holds no whole guarded call.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { scriptRunnerDenies, withParsed, type Deps } from '../decision-gate.js';
+
+vi.setConfig({ testTimeout: 60000 });
+const DC = 'mcp__plugin_desktop-commander_desktop-commander__';
+const base = { git: () => ({ status: 1, stdout: '' }), readFile: () => null, env: {}, home: '/h' } as unknown as Deps;
+const payload = (tool_name: string, command: string) => JSON.stringify({ tool_name, tool_input: { command }, cwd: '/repo' });
+const P = 'pu' + 'sh';
+const M = 'mer' + 'ge';
+const C = 'cre' + 'ate';
+const parsedOf = async (tool: string, text: string): Promise<boolean> => (await withParsed(payload(tool, text), base)).parsed !== undefined;
+
+describe('withParsed prefilter (fix B)', () => {
+  it('PF1: a PowerShell text with a program word and no guarded word is not parsed', async () => {
+    const texts = [
+      'git status',
+      'git diff --stat | Select-Object -First 5',
+      'git log -3 --oneline',
+      '& $tool status',
+      'gh pr view 12',
+      'gh api repos/o/r/issues',
+      'gh pr list --state merged',
+      'bash -c ls',
+      'Start-Process notepad',
+    ];
+    for (const t of texts) expect(await parsedOf('PowerShell', t), t).toBe(false);
+  });
+
+  it('PF2: a guarded word in any order, case or quote split starts the walker', async () => {
+    const texts = [
+      `git ${P} origin x`,
+      `$v = '${P}'; git $v origin x`, // push comes before git in the source
+      `$a = '${C}'; gh pr $a --title x`, // gh pr create, order flipped by a variable
+      `$a = 'x ${C}'; gh pr $a`,
+      `git pu''sh origin x`, // quote splits: the walker reads the word push
+      `git pu"sh" origin x`,
+      `git pu\`sh origin x`,
+      `gh pr c'${C.slice(1)}' --title x`,
+      `gh pr mer''ge 5`,
+      `GIT ${P.toUpperCase()} origin x`, // PowerShell ignores case
+      `Gh Pr ${C[0].toUpperCase()}${C.slice(1)} --title x`,
+      `gh pr ${M} 5`,
+      `gh api repos/o/r/pulls -f title=x`,
+      `gh api -X PUT repos/o/r/pulls/5/${M}`,
+      '& C:/x/land-pr.ps1 -Pr 5',
+      'coderabbit review --plain',
+    ];
+    for (const t of texts) expect(await parsedOf('PowerShell', t), t).toBe(true);
+  });
+
+  it('PF3: the lane-note call that only the walker denies is still parsed and still denied', async () => {
+    // push is in the variable, before the word git (in the lane id); the walker joins the call words in call order.
+    const text = `$t = "10:29 CST (clock). head ok, ${P} later"; node C:/x/scripts/lane.mjs note git-lane-1 $t`;
+    const d = await withParsed(payload('PowerShell', text), base);
+    expect(d.parsed).toBeDefined();
+    expect(scriptRunnerDenies(d.parsed).map((x) => x.pattern)).toEqual(['script-runner']);
+  });
+
+  it('PF4: Bash and Desktop Commander keep the entry test: a program word alone is still parsed', async () => {
+    expect(await parsedOf('Bash', 'git status')).toBe(true);
+    const d = await withParsed(payload(`${DC}start_process`, 'git status'), base);
+    expect(Object.keys(d.parsed?.byDialect ?? {}).sort()).toEqual(['bash', 'pwsh']);
+  });
+});
