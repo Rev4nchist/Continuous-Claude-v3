@@ -357,7 +357,8 @@ test('an engine replay refuses when one run could reserve 1 + retry_max slots pa
     writeFileSync(ledger, `${Array.from({ length: n }, (_, i) => JSON.stringify({ ts: '2026-11-02T10:00:00.000Z', phase: 'start', id: `i${i}`, ref: `eval-${i}`, sessionId: 'review-eval' })).join('\n')}\n`);
     const engineConfigPath = path.join(dir, 'engine-config.json');
     writeFileSync(engineConfigPath, JSON.stringify(retryMax === undefined ? {} : { local_review: { retry_max: retryMax } }));
-    return engineDeps(dir, { ledgerPath: ledger, engineConfigPath });
+    // Each case has its own live ledger: a replay on a scratch ledger copies its starts to the live one, and a shared one would carry them into the next case.
+    return engineDeps(dir, { ledgerPath: ledger, engineConfigPath, liveLedgerPath: path.join(dir, 'live-ledger.jsonl') });
   };
   const go = async (n, retryMax) => {
     const { deps, calls } = withEvalUsed(n, retryMax);
@@ -770,7 +771,7 @@ test('M1 an arm or range replay with no ledger gets its own under outRoot, and a
   delete r.deps.ledgerPath;
   assert.equal((await replayRun({ range: 'refs/seed/base..refs/seed/head', set: 'gold', arm: ARM }, r.deps)).status, 'ok');
   assert.equal(r.calls.engine[0].ledgerPath, path.join(r.deps.outRoot, 'ledger.jsonl'));
-  const plain = ledgerDeps();
+  const plain = ledgerDeps({ checkEngineFreeze: () => ({ ok: true, promptSha256: 'ENG' }) });
   delete plain.deps.ledgerPath;
   await replayRun({ pr: 207, round: 1 }, plain.deps);
   assert.equal(plain.calls.engine[0].ledgerPath, plain.live, 'no arm and no range: the live ledger, as before');
