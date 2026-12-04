@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
+import { useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 
 import { rankWaiting, type BandCell, type BandSummary, type RankedItem } from '@/lib/ranked-waiting';
 import type { WaitingGroup, WaitingList } from '@/lib/waiting-list';
@@ -240,13 +240,23 @@ export function WaitingHome({ waiting, lead }: { waiting: WaitingList; lead?: Re
   const ranked = rankWaiting(waiting);
   const cardCount = useCardCount();
   const serverPass = useServerPass();
-  const [band, setBand] = useState<BandCell | null>(null);
+  const [picked, setBand] = useState<BandCell | null>(null);
+  const [foldOpen, setFoldOpen] = useState(false);
+  const foldSummary = useRef<HTMLElement>(null);
+  // A band whose group was not read on the latest refresh cannot filter: its cell is disabled, so nothing could clear it (CLI minor of PR 940).
+  const band = picked !== null && ranked.cells.find((c) => c.cell === picked)?.checked === true ? picked : null;
   const pick = (cell: BandCell) => {
     if (ranked.cells.find((c) => c.cell === cell)?.checked !== true) return;
     setBand((now) => (now === cell ? null : cell));
   };
   // The keys 1 to 4 work only while focus is inside this box, and never while a text field has it (a digit typed there is text).
+  // Esc closes an open fold and puts focus back on its summary (card agentic-os-phone-fold).
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Escape' && foldOpen) {
+      setFoldOpen(false);
+      foldSummary.current?.focus();
+      return;
+    }
     const cell = KEY_CELL[e.key];
     if (cell === undefined || e.ctrlKey || e.metaKey || e.altKey) return;
     if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]') !== null) return;
@@ -294,9 +304,25 @@ export function WaitingHome({ waiting, lead }: { waiting: WaitingList; lead?: Re
             ))}
           </ol>
           {rest.length + fallback.length > 0 && (
-            <details data-testid="waiting-more" className={cn('border-t', serverPass && foldHiddenAt(shown.length))}>
-              <summary className="cursor-pointer px-3 py-1.5 text-xs text-muted-foreground">
-                <MoreCount total={shown.length} rest={rest.length} serverPass={serverPass} /> more
+            <details
+              data-testid="waiting-more"
+              open={foldOpen}
+              onToggle={(e) => setFoldOpen(e.currentTarget.open)}
+              className={cn('border-t', serverPass && foldHiddenAt(shown.length))}
+            >
+              {/* The summary is a real tap target: 44 px on a phone (Dave's round 2 floor), 36 px from 640 px. It says what a tap does. */}
+              <summary
+                ref={foldSummary}
+                className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 px-3 text-xs text-muted-foreground min-[640px]:min-h-9 [&::-webkit-details-marker]:hidden"
+              >
+                <span aria-hidden>{foldOpen ? '▾' : '▸'}</span>
+                {foldOpen ? (
+                  'show fewer'
+                ) : (
+                  <span>
+                    <MoreCount total={shown.length} rest={rest.length} serverPass={serverPass} /> more
+                  </span>
+                )}
               </summary>
               <ol>
                 {fallback.map((item, i) => (
