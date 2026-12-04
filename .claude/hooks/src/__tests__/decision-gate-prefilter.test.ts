@@ -32,6 +32,7 @@ describe('withParsed prefilter (fix B)', () => {
       'gh pr view 12',
       'gh api repos/o/r/issues',
       'gh pr list --state merged',
+      'coderabbit review --plain', // the word review gates no walker path of decision-gate.ts (seat read 12-04)
       'bash -c ls',
       'Start-Process notepad',
     ];
@@ -47,6 +48,8 @@ describe('withParsed prefilter (fix B)', () => {
       `git pu''sh origin x`, // quote splits: the walker reads the word push
       `git pu"sh" origin x`,
       `git pu\`sh origin x`,
+      'git "`u{70}ush" origin x', // the code point escape builds the word p-u-s-h from pieces that strip() does not join
+      'git "pu`u{73}h" origin x',
       `gh pr c'${C.slice(1)}' --title x`,
       `gh pr mer''ge 5`,
       `GIT ${P.toUpperCase()} origin x`, // PowerShell ignores case
@@ -55,7 +58,6 @@ describe('withParsed prefilter (fix B)', () => {
       `gh api repos/o/r/pulls -f title=x`,
       `gh api -X PUT repos/o/r/pulls/5/${M}`,
       '& C:/x/land-pr.ps1 -Pr 5',
-      'coderabbit review --plain',
     ];
     for (const t of texts) expect(await parsedOf('PowerShell', t), t).toBe(true);
   });
