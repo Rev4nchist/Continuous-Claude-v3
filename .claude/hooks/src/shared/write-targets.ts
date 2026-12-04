@@ -177,6 +177,9 @@ function isHeldSpelling(content: string, claims: readonly HeldClaim[], fold: boo
     const ci = (c.ciForms ?? []).map(spellingOf).filter(Boolean).map((f) => f.toLowerCase());
     return [[fold ? lower : s, exact], [lower, ci]].some(([hay, forms]) => {
       if ((forms as string[]).length === 0) return false;
+      // Card hook-guard-latency: the regex below needs one of these forms as literal text in this hay, so a hay that holds
+      // none of them cannot match. Same hay, same forms, same folding as the regex: a skip never turns a match into none.
+      if (!(forms as string[]).some((f) => (hay as string).includes(f))) return false;
       const alt = (forms as string[]).map(escapeRe).join('|');
       // The white space of the held path itself is part of the operand (a file named "my file.ts"). White space in
       // the text AROUND the path makes the string prose.
@@ -209,6 +212,10 @@ export function classifyShellText(text: string, claims: readonly HeldClaim[], fo
     const ci = (claim.ciForms ?? []).map((f) => f.replace(/\\/g, '/').toLowerCase()).filter(Boolean);
     for (const [hay, forms] of [[t, exact], [tl, ci]] as Array<[string, string[]]>) {
       if (forms.length === 0) continue;
+      // Card hook-guard-latency: both regexes below need one of these forms as literal text in this hay. A hay that holds
+      // none of them gives no deny and no mention for this pair, so the two RegExp builds are skipped. A cold hook process
+      // pays every build again, 248 claims on a busy day. Same hay and same forms as the regexes (rule of the seat, 18:44).
+      if (!forms.some((f) => hay.includes(f))) continue;
       const alt = forms.map(escapeRe).join('|');
       // (a) a redirect directly before the path, not after - or =
       if (new RegExp(`(?<![-=])>>?\\s*['"]?(?:\\./)?(?:${alt})${PATH_END}`).test(hay)) {
