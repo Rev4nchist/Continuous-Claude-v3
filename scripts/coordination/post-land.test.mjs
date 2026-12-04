@@ -827,7 +827,8 @@ describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
       { pr: 901, headRef: 'coord/overlap', head: overlap, lastTap: null },
       { pr: 902, headRef: 'coord/disjoint', head: clean, lastTap: null },
     ];
-    f.deps = { ...f.deps, cascadeRows: () => rows, cascadeRepo: f.repo, branchLanes: { 'coord/overlap': 'lane-overlap', 'coord/disjoint': 'lane-disjoint' } };
+    // cascadeBoard and laneOfHead are stubbed so no row reads the real lane board or the real seat-facts store.
+    f.deps = { ...f.deps, cascadeRows: () => rows, cascadeRepo: f.repo, cascadeBoard: () => ({ lanes: [] }), laneOfHead: () => null, branchLanes: { 'coord/overlap': 'lane-overlap', 'coord/disjoint': 'lane-disjoint' } };
     return f;
   }
 
@@ -902,7 +903,7 @@ describe('the LAND DONE cascade section (flag seat.landDoneTargeted)', () => {
   test('K7 a Land tap on a clean branch prints the hold reason, and that branch does not get the word', () => {
     const f = cascadeWorld();
     withFlag(f, true);
-    const rows = f.deps.cascadeRows().map((x) => (x.pr === 902 ? { ...x, lastTap: { step: 'land' } } : x));
+    const rows = f.deps.cascadeRows().map((x) => (x.pr === 902 ? { ...x, lastTap: { step: 'land', headMatches: true } } : x));
     f.deps.cascadeRows = () => rows;
     const r = postLand({ ...OPTS, send: true }, f.deps);
     assert.match(text(r), /CASCADE LATER coord\/disjoint \(PR 902\): do not merge main: it voids the tap/);
