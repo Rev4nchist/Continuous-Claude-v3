@@ -249,7 +249,9 @@ function laneMaps(rows, d) {
     lanes[r.headRef] = id;
     waits[r.headRef] = waitsOf[id] ?? [];
   }
-  return { lanes, waits, landed: board.lanes.find((l) => l.id === d.landedLaneId) };
+  // A board lane with no owner is no receiver: send-word skips it. A lane the board does not list is not here, so it stays a target.
+  const ownerless = new Set(board.lanes.filter((l) => !l.owner_name).map((l) => l.id));
+  return { lanes, waits, ownerless, landed: board.lanes.find((l) => l.id === d.landedLaneId) };
 }
 
 function cascadeSection({ mergeSha, lane }, d) {
@@ -265,11 +267,14 @@ function cascadeSection({ mergeSha, lane }, d) {
     const owners = new Set(landedNoOwner ? [] : [lane]);
     if (landedNoOwner) lines.push(`CASCADE note: lane ${lane} has no owner: not a receiver`);
     let fallback = false;
+    const tapHeld = new Set(rows.filter((x) => x.lastTap?.step === 'land' && x.lastTap.headMatches === true).map((x) => x.headRef));
     for (const r of out) {
-      const verdict = r.verdict === 'NOT-CHECKED' ? 'NOT CHECKED' : r.verdict;
+      // LATER without a lane is unchecked: the waits rule needs the lane, and it may wait on the landed lane. A Land tap hold needs no lane.
+      const unknownLater = r.verdict === 'LATER' && !lanes[r.headRef] && !tapHeld.has(r.headRef);
+      const verdict = r.verdict === 'NOT-CHECKED' || unknownLater ? 'NOT CHECKED' : r.verdict;
       let line = `CASCADE ${verdict} ${r.headRef} (PR ${r.pr}): ${r.reason}`;
-      if (r.verdict === 'NOW' || r.verdict === 'NOT-CHECKED') {
-        if (lanes[r.headRef]) owners.add(lanes[r.headRef]);
+      if (r.verdict === 'NOW' || r.verdict === 'NOT-CHECKED' || unknownLater) {
+        if (lanes[r.headRef]) { if (!maps.ownerless.has(lanes[r.headRef])) owners.add(lanes[r.headRef]); }
         else { fallback = true; line += ` (lane not known for ${r.headRef}: sent to every holder)`; }
       }
       lines.push(line);
