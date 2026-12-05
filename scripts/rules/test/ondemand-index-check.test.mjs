@@ -71,7 +71,7 @@ test('a deny-first rule with subagent block over the cap is reported (the reader
 
 test('a deny-first block rule of exactly 9,500 characters fits; a planted 9,501 character file fails', () => {
   assert.deepEqual(sized('deny-first', 9500, 'block'), []);
-  assert.match(sized('deny-first', 9501, 'block').join('\n'), /big\.md.*10,001 characters.*over the 10,000 character hook cap/);
+  assert.match(sized('deny-first', 9501, 'block').join('\n'), /big\.md.*10001 characters.*over the 10,000 character hook cap/);
 });
 
 test('a deny-first rule over the cap with no subagent block is reported (the router sends it to a subagent as inject)', () => {
