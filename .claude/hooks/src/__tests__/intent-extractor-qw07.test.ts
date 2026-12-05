@@ -22,6 +22,14 @@ describe('isHarnessWrappedPrompt (explicit wrappers only)', () => {
     expect(isHarnessWrappedPrompt('<task-notification><task-id>x</task-id> done </task-notification>')).toBe(true);
     expect(isHarnessWrappedPrompt('<agent-message from="a1"> yes, works </agent-message>')).toBe(true);
   });
+  it('flags a peer <cross-session-message> relay (memory-relay-tag-fix)', () => {
+    const relay = '<cross-session-message from="RE program seat"> LAND DONE 785 abc1234. yes, that works. No reply needed. </cross-session-message>';
+    expect(isHarnessWrappedPrompt(relay)).toBe(true);
+    expect(isHarnessWrappedPrompt('<cross-session-message from="Coord hooks">PR 771 is open</cross-session-message>')).toBe(true);
+  });
+  it('does NOT flag a human prompt that only mentions the tag mid-text', () => {
+    expect(isHarnessWrappedPrompt('why does <cross-session-message> trigger recall?')).toBe(false);
+  });
   it('does NOT flag a long human prompt or one that pastes XML (unlike isMachineGeneratedPrompt)', () => {
     const long = 'yes that works, thanks. ' + 'x'.repeat(9000);
     expect(isMachineGeneratedPrompt(long)).toBe(true);
@@ -62,6 +70,12 @@ describe('isMachineGeneratedPrompt', () => {
       // The exact shape that was stored as a "User confirmed" memory (P29).
       expect(
         isMachineGeneratedPrompt('<agent-message from="a2cee616b50556208"> [Subagent hand-back] yes, that works, done </agent-message>'),
+      ).toBe(true);
+    });
+
+    it('flags a peer <cross-session-message from=...> relay (89.9% of recall fires)', () => {
+      expect(
+        isMachineGeneratedPrompt('<cross-session-message from="RE program seat"> GO LAND 859. Reply once. </cross-session-message>'),
       ).toBe(true);
     });
 
