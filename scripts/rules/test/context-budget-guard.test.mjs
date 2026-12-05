@@ -67,6 +67,16 @@ test('cli: an always-loaded set of 0 files fails, it is not a pass at 0 chars', 
   assert.match(r.stdout + r.stderr, /0 files/);
 });
 
+test('cli: with --json an empty set prints one JSON failure line and still exits 1', () => {
+  // CodeRabbit CLI run 1 on the first head: a JSON caller got plain text where it parses stdout.
+  const r = spawnSync(process.execPath, [CLI, '--home', mkdtempSync(join(tmpdir(), 'cbg-empty-json-')), '--json'], { encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const out = JSON.parse(r.stdout); // plain text throws here
+  assert.equal(out.files, 0);
+  assert.equal(out.empty, true);
+  assert.equal(out.fail, true);
+});
+
 test('cli: a home with one CLAUDE.md still passes (control for the zero-file check)', () => {
   const home = mkdtempSync(join(tmpdir(), 'cbg-one-'));
   writeFileSync(join(home, 'CLAUDE.md'), '# one file\n');
