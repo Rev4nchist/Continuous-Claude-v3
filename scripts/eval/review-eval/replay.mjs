@@ -133,7 +133,9 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
     // One engine call reserves 1 + retry_max runs, so the budget must hold all of them, not just the first.
     const need = reviewer === 'engine' ? 1 + engineRetryMax(deps.engineConfigPath ?? ENGINE_CONFIG) : 1;
     // A copy that failed after an earlier run is retried first, so the live ledger holds that run's starts before the budget gate counts them.
-    await healPending(deps, liveLedger);
+    // A copy that still fails leaves starts that no counted ledger holds: the live week is unknown, so the run stops (fail closed, as the shadow path does).
+    const stuck = await healPending(deps, liveLedger);
+    if (stuck.length > 0) return refuse(3, 'cap', `${stuck.length} ledger copy(ies) to the live ledger still pending, so the live week is unknown`);
     const entries = [...readLedger(liveLedger).entries, ...(ledgerPath === liveLedger ? [] : readLedger(ledgerPath).entries)];
     const budget = cursorBudget(entries, cfg, { now: now(), kind, need });
     if (!budget.ok) return refuse(3, 'cap', `${budget.reason} (eval ${budget.evalUsed}, global ${budget.globalUsed})`);
@@ -222,15 +224,21 @@ async function mirrorOrPend(deps, from, to) {
   return res;
 }
 
-/** Retries each pending copy once. A copy that works leaves the file; one that fails stays for the next replay. Never throws. */
+/**
+ * Retries each pending copy once. A copy that works leaves the file; one that fails stays for the next replay. Never throws.
+ * Returns the paths still pending: those that failed now, and those another replay added while this loop ran. An unreadable file counts as one unknown entry.
+ */
 async function healPending(deps, live) {
   const file = pendingFile(live);
-  if (!existsSync(file)) return;
-  let paths;
-  try { paths = [...new Set(readFileSync(file, 'utf8').split('\n').filter(Boolean))]; } catch { return; }
+  if (!existsSync(file)) return [];
+  const read = () => { try { return [...new Set(readFileSync(file, 'utf8').split('\n').filter(Boolean))]; } catch { return null; } };
+  const paths = read();
+  if (!paths) return [file];
   const failed = [];
   for (const p of paths) if ((await mirrorToLive(deps, p, live))?.ok !== true) failed.push(p);
-  try { if (failed.length === 0) unlinkSync(file); else writeFileSync(file, `${failed.join('\n')}\n`); } catch { /* the next replay retries */ }
+  const keep = [...failed, ...(read() ?? []).filter((p) => !paths.includes(p))];
+  try { if (keep.length === 0) unlinkSync(file); else writeFileSync(file, `${keep.join('\n')}\n`); } catch { /* the next replay retries */ }
+  return keep;
 }
 
 function appendRun(file, rec) {
