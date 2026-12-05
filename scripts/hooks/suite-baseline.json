@@ -1,7 +1,6 @@
 {
-  "_comment": "Baseline for suite-count-ratchet. Update ONLY via --update, in the same commit as the change that moved it, with the reason in the commit message.",
-  "passed": 2172,
-  "collected": 2172,
-  "suites": 505,
-  "recorded": "2026-10-06"
+  "_comment": "Floor for suite-count-ratchet: about 98 percent of the Linux CI count (ccv3-checks run 47557303262, main 51792b3f, job hooks: 14667 passed, 14730 collected). The CI step reads the vitest report of the same run. Update ONLY via --update, in the same commit as the change that moved it, with the reason in the commit message. No suite count: the CI log does not print one.",
+  "passed": 14373,
+  "collected": 14435,
+  "recorded": "2026-12-05"
 }

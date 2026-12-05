@@ -37,9 +37,19 @@
  * that fails before any comparison happens.
  *
  * USAGE
- *   node scripts/hooks/suite-count-ratchet.mjs             # exit 1 on regression
+ *   node scripts/hooks/suite-count-ratchet.mjs             # runs vitest itself; exit 1 on regression
+ *   node scripts/hooks/suite-count-ratchet.mjs --from-report <vitest.json>
+ *                                                          # CI: reads the report of a run that already
+ *                                                          # happened (vitest --reporter=json), never runs vitest.
+ *                                                          # Exit 2 when the report is missing or not a vitest report.
  *   node scripts/hooks/suite-count-ratchet.mjs --json
  *   node scripts/hooks/suite-count-ratchet.mjs --update    # rewrite the baseline
+ *
+ * THE FLOOR
+ * ---------
+ * suite-baseline.json holds about 98 percent of the Linux CI count (main 51792b3f, ccv3-checks run 47557303262:
+ * 14667 passed, 14730 collected). That is the number the CI step sees; a Windows run can differ. The slack
+ * is about 290 tests: a test file of more than that, deleted or no longer collected, turns the CI step red.
  *
  * --update is deliberately manual. It prints the delta it is about to record and
  * refuses to lower a count unless --allow-shrink is also passed, so a regression
@@ -108,22 +118,56 @@ function runSuite() {
           'vitest tree from an earlier run (stop it with scripts/lib/Stop-ProcessTree.ps1: Stop-ProcessTree -RootId <n>).'
       );
     }
-    const r = JSON.parse(readFileSync(outFile, 'utf8'));
-    return {
-      passed: r.numPassedTests ?? 0,
-      failed: r.numFailedTests ?? 0,
-      pending: r.numPendingTests ?? 0,
-      collected: r.numTotalTests ?? 0,
-      // numTotalTestSuites is vitest's SUITE count (describe blocks), not
-      // file count — the field was previously misnamed `files` and unused.
-      suites: r.numTotalTestSuites ?? (r.testResults?.length ?? 0),
-    };
+    return countsFrom(JSON.parse(readFileSync(outFile, 'utf8')));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-const actual = runSuite();
+/** The counts of a vitest JSON report (--reporter=json). */
+function countsFrom(r) {
+  return {
+    passed: r.numPassedTests ?? 0,
+    failed: r.numFailedTests ?? 0,
+    pending: r.numPendingTests ?? 0,
+    collected: r.numTotalTests ?? 0,
+    // numTotalTestSuites is vitest's SUITE count (describe blocks), not
+    // file count — the field was previously misnamed `files` and unused.
+    suites: r.numTotalTestSuites ?? (r.testResults?.length ?? 0),
+  };
+}
+
+/**
+ * CI mode: read the report of the vitest step that already ran. A missing file, a file that is not JSON and a
+ * JSON file without the counts are all exit 2: reading any of them as 0 tests would pass or fail for the wrong reason,
+ * and a vitest step that died before writing its report must turn this step red, not green.
+ */
+function readReport(file) {
+  if (!existsSync(file)) {
+    console.error(`[suite-count-ratchet] report not found: ${file} -- the vitest step did not write it`);
+    process.exit(2);
+  }
+  let r;
+  try {
+    r = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    console.error(`[suite-count-ratchet] report is not valid JSON: ${file} (${e.message})`);
+    process.exit(2);
+  }
+  if (typeof r?.numPassedTests !== 'number' || typeof r?.numTotalTests !== 'number') {
+    console.error(`[suite-count-ratchet] ${file} has no numPassedTests / numTotalTests: it is not a vitest --reporter=json report`);
+    process.exit(2);
+  }
+  return countsFrom(r);
+}
+
+const argv = process.argv.slice(2);
+const reportAt = argv.indexOf('--from-report');
+if (reportAt >= 0 && !argv[reportAt + 1]) {
+  console.error('[suite-count-ratchet] --from-report needs a file path');
+  process.exit(2);
+}
+const actual = reportAt >= 0 ? readReport(argv[reportAt + 1]) : runSuite();
 
 if (flags.has('--update')) {
   const prev = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, 'utf8')) : null;

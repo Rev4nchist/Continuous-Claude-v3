@@ -17,7 +17,8 @@ const trivy = (vulns, extra = {}) => ({
   Results: [{ Target: 'opc/uv.lock', Vulnerabilities: vulns, ...extra }],
 });
 const vuln = (id, sev = 'HIGH', pkg = 'pkg') => ({ VulnerabilityID: id, PkgName: pkg, Severity: sev });
-const sg = (results) => ({ results, errors: [] });
+// A real Semgrep report lists the files it scanned; the ratchet refuses a report that scanned none.
+const sg = (results) => ({ results, errors: [], paths: { scanned: ['x.js'] } });
 const sgr = (id, path, severity = 'ERROR') => ({ check_id: id, path, extra: { severity } });
 
 function tmp(files) {
@@ -60,7 +61,7 @@ test('semgrep: keeps ERROR, drops WARNING and INFO', () => {
 });
 
 test('semgrep: a file that failed to scan gets one scan-error key, however many errors it had', () => {
-  const rep = { results: [], errors: [
+  const rep = { results: [], paths: { scanned: ['a.js', 'b.yml'] }, errors: [
     { level: 'warn', type: 'Timeout', path: 'a.js' },
     { level: 'warn', type: 'Timeout', path: 'a.js' },
     { level: 'warn', type: 'Syntax error', path: 'b.yml' },
@@ -72,7 +73,7 @@ test('semgrep: a file that failed to scan gets one scan-error key, however many 
 test('cli: a partial Semgrep report (scan error, no findings) on a changed file fails', () => {
   const dir = tmp({
     'base.json': { tool: 'semgrep', total: 0, counts: {} },
-    'r.json': { results: [], errors: [{ level: 'warn', type: 'Syntax error', path: 'new.js' }] },
+    'r.json': { results: [], paths: { scanned: ['new.js'] }, errors: [{ level: 'warn', type: 'Syntax error', path: 'new.js' }] },
     'changed.txt': 'new.js\0',
   });
   const res = cli(['--tool', 'semgrep', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--changed', join(dir, 'changed.txt')]);
