@@ -455,7 +455,7 @@ describe('F fail closed', () => {
 });
 
 describe('M the Max settings fixture', () => {
-  const fixture = JSON.parse(fs.readFileSync(path.join(HERE, '..', '..', 'fixtures', 't3-claudemax-settings.json'), 'utf8'));
+  const fixture = JSON.parse(fs.readFileSync(path.join(HERE, '__fixtures__', 't3-claudemax-settings.json'), 'utf8'));
   const entries: Array<{ matcher?: string; hooks: Array<{ command: string }> }> = fixture.hooks?.PreToolUse ?? [];
   const mine = entries.filter((e) => e.hooks.some((h) => /t3-advisory-guard\.mjs/.test(h.command)));
 

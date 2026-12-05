@@ -21,7 +21,7 @@
         ]
       },
       {
-        "matcher": "Read|Glob|Grep|Bash|PowerShell",
+        "matcher": "Write|Edit|Bash|PowerShell",
         "hooks": [
           { "type": "command", "command": "node C:/Users/dkhay/.claude/hooks/dist/holdout-scan.mjs" }
         ]

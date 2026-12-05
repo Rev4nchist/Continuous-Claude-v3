@@ -245,6 +245,8 @@ const COORDINATION_TESTS = [
   'tracker-page',
   'wake-watch',
   'seat-assign',
+  't3-to-seat',
+  't3-verify-sub2-settings',
 ];
 const COORDINATION_DB_TESTS = [
   'render-board',

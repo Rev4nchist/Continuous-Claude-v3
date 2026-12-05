@@ -19,7 +19,10 @@
  *   node scripts/coordination/t3-to-seat.mjs   --kind K --file P --summary-file P, P flat .md in .claudedocs/adversarial/, real paths contained,
  *                                   the cwd real path equal to the primary checkout.
  *   rg is not a row: the Grep tool covers search.
- * Tools: Read, Glob, Grep (no review-eval, holdout, gold or secret path segment), Write and Edit (flat .md files in
+ *   The raw text of every shell command is also denied when it holds a banned word, an answer-key path or the dataset file name anywhere,
+ *   a git ref:path tail included (seat ruling 2026-12-05, V7.6 round 1). The hook reads no git syntax for that.
+ * Tools: Read, Glob, Grep (no review-eval, holdout, gold or secret path segment, and no target that equals, lies inside or is an ancestor of
+ *   one of the three answer-key paths, so a Grep of the repo root needs a narrower folder), Write and Edit (flat .md files in
  *   <primary>/.claudedocs/adversarial/ only, real paths, and only while the file header says Dave-Reviewed: pending and its Seat Disposition is empty),
  *   and an exact list of read-only MCP tool names. No wildcard. Every other tool name is denied.
  *
@@ -62,6 +65,19 @@ const MCP_ALLOW = new Set([
 
 /** Path segments no read tool may touch: the answer-key folders (M4.13) and secret stores. */
 const BANNED_SEGMENTS = new Set(['review-eval', 'holdout', 'gold', '.ssh', '.aws', '.gnupg', '.credentials.json', '.env']);
+
+/**
+ * The three answer-key paths of the review eval, relative to the primary checkout. A copy of DATASET_REL, EVAL_CONFIG_REL and
+ * GOLD_DIR_REL in scripts/coordination/board-mask.mjs: the hook bundle must not pull in that module's imports. A vitest row compares the copy.
+ * No segment word covers the dataset file name, so the paths themselves are checked too.
+ */
+export const ANSWER_KEY_PATHS: readonly string[] = [
+  '.claudedocs/2026-11-01-pr-review-dataset.json',
+  'scripts/eval/review-eval/config.json',
+  'scripts/eval/review-eval/gold',
+];
+/** Raw-text words a shell command may not hold anywhere: the banned words, the answer-key paths and the dataset file name (lower case). */
+const RAW_DENY = [...BANNED_SEGMENTS, ...ANSWER_KEY_PATHS, '2026-11-01-pr-review-dataset.json'].map((s) => s.toLowerCase());
 
 const deny = (reason: string): Decision => ({ allow: false, reason });
 const ok = (reason: string): Decision => ({ allow: true, reason });
@@ -187,6 +203,10 @@ function shellDecision(input: GuardInput, env: GuardEnv): Decision {
   if (sandbox !== undefined && sandbox !== false) return deny('shell: dangerouslyDisableSandbox is not allowed');
   if (command.length === 0 || command.length > MAX_COMMAND || !SAFE_CHARS.test(command)) return deny('shell: characters outside the closed set');
   if (command.startsWith(' ') || command.endsWith(' ') || command.includes('  ')) return deny('shell: spacing outside the closed shape');
+  // Fail closed on the raw text (V7.6): a banned word or an answer-key path anywhere in the line denies it, a git ref:path tail included.
+  // This over-denies a branch named golden. It reads no git syntax.
+  const lower = command.toLowerCase();
+  if (RAW_DENY.some((w) => lower.includes(w))) return deny('shell: the text names an answer-key or secret path');
   const tokens = command.split(' ');
   if (tokens.length > MAX_TOKENS) return deny('shell: too many tokens');
   if (tokens[0] === 'git') return gitRow(tokens);
@@ -203,6 +223,62 @@ function readOnlyPathDecision(ti: Record<string, unknown>, keys: string[]): Deci
     if (v === undefined) continue;
     if (typeof v !== 'string') return deny(`${k} is not text`);
     if (hasBannedSegment(v)) return deny('path holds a banned segment');
+  }
+  return ok('read-only-tool');
+}
+
+/**
+ * The folder part of a glob that is literal: the whole text when it has no wildcard (it names one file), else the text up to the last
+ * separator before the first wildcard (`scripts/ev*` gives `scripts/`, which is an ancestor of `scripts/eval`). '' when nothing is literal.
+ */
+function globBase(g: string): string {
+  const w = g.search(/[*?[{]/);
+  if (w === -1) return g;
+  const head = g.slice(0, w);
+  return head.slice(0, Math.max(head.lastIndexOf('/'), head.lastIndexOf('\\')) + 1);
+}
+
+/** True when the absolute paths `a` and `b` are equal, or one lies inside the other. */
+function nested(a: string, b: string): boolean {
+  const within = (outer: string, inner: string): boolean => {
+    const r = nodePath.relative(fold(nodePath.resolve(outer)), fold(nodePath.resolve(inner)));
+    return r === '' || (r !== '..' && !r.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(r));
+  };
+  return within(a, b) || within(b, a);
+}
+
+/**
+ * Read, Glob and Grep (seat ruling 2026-12-05, V7.6 round 1): the banned segment check, then the ancestor rule. A search root, a read file
+ * or the literal base of a glob is denied when it equals, is inside, or is an ancestor of one of the three answer-key paths. A Grep with no
+ * path searches the cwd, so it is checked as the cwd. Both the written path and its real path are checked (a junction cannot hide a root).
+ */
+function readDecision(name: string, input: GuardInput, env: GuardEnv): Decision {
+  const ti = input.tool_input as Record<string, unknown>;
+  const keys = name === 'Read' ? ['file_path'] : name === 'Glob' ? ['pattern', 'path'] : ['path', 'glob'];
+  const banned = readOnlyPathDecision(ti, keys);
+  if (!banned.allow) return banned;
+  const cwd = typeof input.cwd === 'string' && nodePath.isAbsolute(input.cwd) ? input.cwd : null;
+  const abs = (p: string, base: string | null): string | null => (nodePath.isAbsolute(p) ? nodePath.resolve(p) : base ? nodePath.resolve(base, p) : null);
+  const targets: Array<string | null> = [];
+  if (name === 'Read') {
+    const f = ti.file_path;
+    if (typeof f !== 'string' || f === '') return deny('read: no file_path');
+    targets.push(abs(f, cwd));
+  } else {
+    const p = ti.path;
+    const root = typeof p === 'string' && p !== '' ? abs(p, cwd) : cwd;
+    targets.push(root);
+    const g = ti[name === 'Glob' ? 'pattern' : 'glob'];
+    const base = typeof g === 'string' ? globBase(g) : '';
+    if (base !== '') targets.push(abs(base, root));
+  }
+  if (targets.some((t) => t === null)) return deny(`${name.toLowerCase()}: no absolute search root (the cwd is missing)`);
+  const primaries = [env.primary, real(env.primary)].filter((s): s is string => typeof s === 'string' && s !== '');
+  const keyPaths = primaries.flatMap((b) => ANSWER_KEY_PATHS.map((rel) => nodePath.join(b, rel)));
+  for (const t of targets as string[]) {
+    for (const cand of new Set([t, real(t) ?? t])) {
+      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path; use a narrower folder`);
+    }
   }
   return ok('read-only-tool');
 }
@@ -265,11 +341,9 @@ export function decide(input: GuardInput, env: GuardEnv): Decision {
       case 'PowerShell':
         return shellDecision(input, env);
       case 'Read':
-        return readOnlyPathDecision(ti, ['file_path']);
       case 'Glob':
-        return readOnlyPathDecision(ti, ['pattern', 'path']);
       case 'Grep':
-        return readOnlyPathDecision(ti, ['path', 'glob']);
+        return readDecision(name, input, env);
       case 'Write':
       case 'Edit':
         return writeDecision(name, input, env);

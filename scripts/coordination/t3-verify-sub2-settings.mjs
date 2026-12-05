@@ -21,11 +21,6 @@ export const DEFAULT_SETTINGS = 'C:/Users/dkhay/.claude-sub2/settings.json';
 export const GUARD_FILE = 't3-advisory-guard.mjs';
 /** Hooks that belong to the Ultra builder seat only (plan section 3). Registered on Max, they would write ~/.claude/state. */
 export const BANNED = Object.freeze(['decision-gate', 'file-claims', 'lane-context', 'session-register', 'permission-auto-allow']);
-/** Tool names a guard matcher must cover: the allowlist denies by default, so a narrow matcher would leave a tool unguarded. */
-export const PROBE_TOOLS = Object.freeze([
-  'Bash', 'PowerShell', 'Read', 'Glob', 'Grep', 'Write', 'Edit', 'NotebookEdit', 'Agent', 'Task', 'WebFetch', 'WebSearch',
-  'mcp__t3-code__pull_request_merge', 'mcp__notion__notion-update-page', 'mcp__playwright__browser_navigate',
-]);
 
 /** True when a Claude Code matcher string covers `name`. An empty, missing or `*` matcher covers every tool. */
 export function matcherCovers(matcher, name) {
@@ -33,11 +28,24 @@ export function matcherCovers(matcher, name) {
   try { return new RegExp(`^(?:${matcher})$`).test(name); } catch { return false; }
 }
 
-/** The dist file a command names: the last token that ends in .mjs, with ~ and $HOME read as the home folder. */
+/** A plain `node <file.mjs>` call: the file may sit in double or single quotes (a path with spaces). Nothing before, between or after. */
+const NODE_CALL = /^node[ \t]+(?:"([^"]+)"|'([^']+)'|(\S+))$/;
+
+/**
+ * The dist file of a command that is exactly `node <file>.mjs`, with ~ and $HOME read as the home folder, or null for any other
+ * command (an echo, a second argument, a node flag, a comment). A command that only names the file is not a call of it.
+ */
 export function distFileOf(command, home = homedir()) {
-  const m = /([^\s"']+\.mjs)\b/.exec(String(command));
-  if (!m) return null;
-  return m[1].replace(/^~(?=[\\/])/, home.replace(/\\/g, '/')).replace(/^\$HOME(?=[\\/])/, home.replace(/\\/g, '/'));
+  const m = NODE_CALL.exec(String(command).trim());
+  const file = m ? (m[1] ?? m[2] ?? m[3]) : null;
+  if (!file || !/\.mjs$/.test(file)) return null;
+  const h = home.replace(/\\/g, '/');
+  return file.replace(/^~(?=[\\/])/, h).replace(/^\$HOME(?=[\\/])/, h);
+}
+
+/** True for the matcher forms that cover every tool name. A list of tool names is never universal: a tool not in it would run unguarded. */
+export function isUniversalMatcher(matcher) {
+  return matcher === undefined || matcher === '' || matcher === '*' || matcher === '.*';
 }
 
 /**
@@ -46,8 +54,9 @@ export function distFileOf(command, home = homedir()) {
  */
 export function verifySettings(text, fileExists = existsSync, home = homedir()) {
   let json;
-  try { json = JSON.parse(text); } catch (e) {
-    return { verdict: 'FAIL', hooks: [], problems: [`settings.json is not valid JSON (${String(e.message).replace(/\s+/g, ' ').slice(0, 80)})`] };
+  // The parser error text can hold a piece of the file (a token), so it is never printed.
+  try { json = JSON.parse(text); } catch {
+    return { verdict: 'FAIL', hooks: [], problems: ['settings.json is not valid JSON'] };
   }
   const problems = [];
   const hooks = [];
@@ -64,11 +73,12 @@ export function verifySettings(text, fileExists = existsSync, home = homedir()) 
   if (guards.length === 0) problems.push(`${GUARD_FILE} is not registered under PreToolUse`);
   if (guards.length > 1) problems.push(`${GUARD_FILE} is registered ${guards.length} times`);
   for (const g of guards) {
-    const missed = PROBE_TOOLS.filter((t) => !matcherCovers(g.matcher, t));
-    if (missed.length > 0) problems.push(`the guard matcher "${g.matcher}" does not cover: ${missed.join(', ')}`);
+    if (!isUniversalMatcher(g.matcher)) problems.push(`the guard matcher "${g.matcher}" is not universal (use "", "*" or ".*")`);
     const file = distFileOf(g.command, home);
-    if (!file) problems.push('the guard command names no .mjs file');
-    else if (!fileExists(file)) problems.push(`the guard dist file does not exist: ${file}`);
+    const namesGuard = file !== null && (file.endsWith(`/${GUARD_FILE}`) || file.endsWith(`\\${GUARD_FILE}`) || file === GUARD_FILE);
+    if (!namesGuard) {
+      problems.push(`the guard command is not a plain "node <path>/${GUARD_FILE}" call`);
+    } else if (!fileExists(file)) problems.push(`the guard dist file does not exist: ${file}`);
   }
   for (const h of hooks) {
     const hit = BANNED.find((b) => h.command.includes(b));
@@ -95,7 +105,10 @@ export function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
     return 2;
   }
   let text;
-  try { text = readFileSync(settings, 'utf8'); } catch { out(`FAIL: ${settings} cannot be read`); return 1; }
+  try { text = readFileSync(settings, 'utf8'); } catch {
+    out(json ? JSON.stringify({ verdict: 'FAIL', settings, hooks: [], problems: ['settings.json cannot be read'] }) : `FAIL: ${settings} cannot be read`);
+    return 1;
+  }
   const r = verifySettings(text);
   if (json) out(JSON.stringify({ settings, ...r }));
   else {

@@ -18,7 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { distFileOf, main, matcherCovers, verifySettings } from './t3-verify-sub2-settings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const FIXTURE = join(HERE, '..', '..', '.claude', 'hooks', 'fixtures', 't3-claudemax-settings.json');
+const FIXTURE = join(HERE, '..', '..', '.claude', 'hooks', 'src', '__tests__', '__fixtures__', 't3-claudemax-settings.json');
 const SCRIPT = join(HERE, 't3-verify-sub2-settings.mjs');
 const GUARD = 'node C:/Users/dkhay/.claude/hooks/dist/t3-advisory-guard.mjs';
 const doc = (pre) => JSON.stringify({ hooks: { PreToolUse: pre } });

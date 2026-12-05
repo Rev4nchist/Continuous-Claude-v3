@@ -83,9 +83,9 @@ var PATH_MASKS = [
 function maskedPath(value, max = PATH_CHARS) {
   if (typeof value !== "string" || !value) return void 0;
   const kept = [];
-  const shielded = value.replace(UUID_SEGMENT, (_m, sep2, uuid) => {
+  const shielded = value.replace(UUID_SEGMENT, (_m, sep3, uuid) => {
     kept.push(uuid);
-    return `${sep2}${MARK_OPEN}${kept.length - 1}${MARK_CLOSE}`;
+    return `${sep3}${MARK_OPEN}${kept.length - 1}${MARK_CLOSE}`;
   });
   const masked = PATH_MASKS.reduce((acc, [re, to]) => acc.replace(re, to), shielded);
   return masked.replace(UUID_MARK, (m, i) => kept[Number(i)] ?? m).slice(0, max);
@@ -487,6 +487,12 @@ var MCP_ALLOW = /* @__PURE__ */ new Set([
   "mcp__t3-code__orchestrator_capabilities"
 ]);
 var BANNED_SEGMENTS = /* @__PURE__ */ new Set(["review-eval", "holdout", "gold", ".ssh", ".aws", ".gnupg", ".credentials.json", ".env"]);
+var ANSWER_KEY_PATHS = [
+  ".claudedocs/2026-11-01-pr-review-dataset.json",
+  "scripts/eval/review-eval/config.json",
+  "scripts/eval/review-eval/gold"
+];
+var RAW_DENY = [...BANNED_SEGMENTS, ...ANSWER_KEY_PATHS, "2026-11-01-pr-review-dataset.json"].map((s) => s.toLowerCase());
 var deny = (reason) => ({ allow: false, reason });
 var ok = (reason) => ({ allow: true, reason });
 function isRecord(v) {
@@ -603,6 +609,8 @@ function shellDecision(input, env) {
   if (sandbox !== void 0 && sandbox !== false) return deny("shell: dangerouslyDisableSandbox is not allowed");
   if (command.length === 0 || command.length > MAX_COMMAND || !SAFE_CHARS.test(command)) return deny("shell: characters outside the closed set");
   if (command.startsWith(" ") || command.endsWith(" ") || command.includes("  ")) return deny("shell: spacing outside the closed shape");
+  const lower = command.toLowerCase();
+  if (RAW_DENY.some((w) => lower.includes(w))) return deny("shell: the text names an answer-key or secret path");
   const tokens = command.split(" ");
   if (tokens.length > MAX_TOKENS) return deny("shell: too many tokens");
   if (tokens[0] === "git") return gitRow(tokens);
@@ -616,6 +624,49 @@ function readOnlyPathDecision(ti, keys) {
     if (v === void 0) continue;
     if (typeof v !== "string") return deny(`${k} is not text`);
     if (hasBannedSegment(v)) return deny("path holds a banned segment");
+  }
+  return ok("read-only-tool");
+}
+function globBase(g) {
+  const w = g.search(/[*?[{]/);
+  if (w === -1) return g;
+  const head = g.slice(0, w);
+  return head.slice(0, Math.max(head.lastIndexOf("/"), head.lastIndexOf("\\")) + 1);
+}
+function nested(a, b) {
+  const within = (outer, inner) => {
+    const r = nodePath.relative(fold(nodePath.resolve(outer)), fold(nodePath.resolve(inner)));
+    return r === "" || r !== ".." && !r.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(r);
+  };
+  return within(a, b) || within(b, a);
+}
+function readDecision(name, input, env) {
+  const ti = input.tool_input;
+  const keys = name === "Read" ? ["file_path"] : name === "Glob" ? ["pattern", "path"] : ["path", "glob"];
+  const banned = readOnlyPathDecision(ti, keys);
+  if (!banned.allow) return banned;
+  const cwd = typeof input.cwd === "string" && nodePath.isAbsolute(input.cwd) ? input.cwd : null;
+  const abs = (p, base) => nodePath.isAbsolute(p) ? nodePath.resolve(p) : base ? nodePath.resolve(base, p) : null;
+  const targets = [];
+  if (name === "Read") {
+    const f = ti.file_path;
+    if (typeof f !== "string" || f === "") return deny("read: no file_path");
+    targets.push(abs(f, cwd));
+  } else {
+    const p = ti.path;
+    const root = typeof p === "string" && p !== "" ? abs(p, cwd) : cwd;
+    targets.push(root);
+    const g = ti[name === "Glob" ? "pattern" : "glob"];
+    const base = typeof g === "string" ? globBase(g) : "";
+    if (base !== "") targets.push(abs(base, root));
+  }
+  if (targets.some((t) => t === null)) return deny(`${name.toLowerCase()}: no absolute search root (the cwd is missing)`);
+  const primaries = [env.primary, real(env.primary)].filter((s) => typeof s === "string" && s !== "");
+  const keyPaths = primaries.flatMap((b) => ANSWER_KEY_PATHS.map((rel) => nodePath.join(b, rel)));
+  for (const t of targets) {
+    for (const cand of /* @__PURE__ */ new Set([t, real(t) ?? t])) {
+      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path; use a narrower folder`);
+    }
   }
   return ok("read-only-tool");
 }
@@ -677,11 +728,9 @@ function decide(input, env) {
       case "PowerShell":
         return shellDecision(input, env);
       case "Read":
-        return readOnlyPathDecision(ti, ["file_path"]);
       case "Glob":
-        return readOnlyPathDecision(ti, ["pattern", "path"]);
       case "Grep":
-        return readOnlyPathDecision(ti, ["path", "glob"]);
+        return readDecision(name, input, env);
       case "Write":
       case "Edit":
         return writeDecision(name, input, env);
@@ -739,6 +788,7 @@ if (isDirectRun()) {
   }
 }
 export {
+  ANSWER_KEY_PATHS,
   decide,
   hasBannedSegment,
   isEditableBrief
