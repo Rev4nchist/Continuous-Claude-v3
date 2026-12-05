@@ -86,8 +86,10 @@ export function extractIntent(prompt: string): string {
 // Known Claude Code synthetic-prompt wrapper tags + any *-hook wrapper.
 // agent-message / teammate-message: subagent hand-backs and peer messages arrive as a
 // UserPromptSubmit turn too; one was stored as a "User confirmed" memory (2026-09-23 eval, P29).
+// cross-session-message: peer-session relays (SendMessage). 89.9% of recall fires in 7 days
+// (2026-12-05 sample) and the same P29 class: 29 stored "User confirmed" rows.
 const SYNTHETIC_TAG =
-  /^<\/?(?:task-notification|system-reminder|local-command-(?:stdout|stderr)|command-(?:name|message|args)|bash-(?:input|stdout|stderr)|agent-message|teammate-message|user-prompt-submit-hook|[a-z][a-z0-9-]*-hook)\b/i;
+  /^<\/?(?:task-notification|system-reminder|local-command-(?:stdout|stderr)|command-(?:name|message|args)|bash-(?:input|stdout|stderr)|agent-message|teammate-message|cross-session-message|user-prompt-submit-hook|[a-z][a-z0-9-]*-hook)\b/i;
 
 const MAX_HUMAN_PROMPT_LEN = 8000;
 
