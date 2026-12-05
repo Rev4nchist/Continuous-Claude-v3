@@ -2213,6 +2213,7 @@ var VERB_WORDS = /\b(push|review|pulls)\b|\bpr\s+(create|merge)\b/i;
 var DYNAMIC_SIGNS = /(^|\s)&\s|\b(iex|Invoke-Expression|Invoke-Command|Start-Process|cmd|bash|sh|pwsh|powershell)\b|-EncodedCommand/i;
 var defaultEntry = (t) => PROGRAM_WORDS.test(t) || VERB_WORDS.test(t) || DYNAMIC_SIGNS.test(t);
 var GIT_BUILTIN = new Set("add am apply archive bisect blame branch bundle cat-file checkout cherry-pick clean clone commit config describe diff difftool fetch format-patch gc grep help init log ls-files ls-remote ls-tree merge mergetool mv notes pull push range-diff rebase reflog remote reset restore rev-list rev-parse revert rm shortlog show sparse-checkout stash status submodule switch tag version worktree".split(" "));
+var strip = (t) => t.replace(/["'`\\]/g, "");
 
 // src/shared/tap-scope.ts
 init_trace_boot();
@@ -5595,6 +5596,18 @@ function primaryRootOf(git, dir) {
   return resolve3(r.stdout.trim(), "..");
 }
 var PARSE_BUDGET_MS = 7e3;
+var PWSH_BACKTICK = /`/;
+var NON_ASCII = /[^\x00-\x7E]/;
+var PWSH_ENCODED_PARAM = /(?<![\w-])(?:--?|\/)e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?|c)?(?![\w-])/i;
+function holdsGuardedWord(v) {
+  const has = (re) => re.test(v);
+  if (has(/\bpush\b/i) || has(/\bland-pr\.ps1\b/i)) return true;
+  return has(/\bgh\b/i) && (has(/\bpr\b/i) && has(/\b(?:create|new|merge)\b/i) || has(/\bapi\b/i) && has(/\b(?:pulls|merge)\b/i));
+}
+function pwshWalkerNeeded(text) {
+  const stripped = strip(text);
+  return PWSH_BACKTICK.test(text) || NON_ASCII.test(text) || PWSH_ENCODED_PARAM.test(text) || PWSH_ENCODED_PARAM.test(stripped) || holdsGuardedWord(text) || holdsGuardedWord(stripped);
+}
 async function withParsed(raw, deps) {
   let lateText;
   try {
@@ -5602,6 +5615,7 @@ async function withParsed(raw, deps) {
     if (input === null || typeof input !== "object" || Array.isArray(input)) return deps;
     const cmd = readShellCommand(input);
     if (cmd.kind !== "command" || cmd.text === "" || !defaultEntry(cmd.text)) return deps;
+    if (cmd.tool === "PowerShell" && !pwshWalkerNeeded(cmd.text)) return deps;
     lateText = cmd.text;
     const tool = cmd.tool;
     const dialects = tool === "Bash" ? ["bash"] : tool === "PowerShell" ? ["pwsh"] : ["bash", "pwsh"];
@@ -5719,6 +5733,7 @@ export {
   makeGit,
   parseErrorDenies,
   pushShapesOf,
+  pwshWalkerNeeded,
   realDeps,
   runGate,
   scriptRunnerDenies,

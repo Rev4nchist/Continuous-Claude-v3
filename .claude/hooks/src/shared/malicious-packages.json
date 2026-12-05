@@ -27186,6 +27186,18 @@
       "reason": "Malware in fitri-jamblang68-miaww (GHSA-3w8x-v6mc-pq9v)",
       "date": "2026-12-03",
       "advisory": "https://github.com/advisories/GHSA-3w8x-v6mc-pq9v"
+    },
+    "@travaxis/travaxis-motion-engine": {
+      "blocked_all": true,
+      "reason": "Malware in @travaxis/travaxis-motion-engine (GHSA-q257-385v-56jw)",
+      "date": "2026-12-04",
+      "advisory": "https://github.com/advisories/GHSA-q257-385v-56jw"
+    },
+    "velnoric-schema-weaver": {
+      "blocked_all": true,
+      "reason": "Malware in velnoric-schema-weaver (GHSA-8fpj-qc37-h6fr)",
+      "date": "2026-12-04",
+      "advisory": "https://github.com/advisories/GHSA-8fpj-qc37-h6fr"
     }
   }
 }

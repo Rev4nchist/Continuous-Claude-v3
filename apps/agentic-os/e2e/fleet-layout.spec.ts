@@ -361,7 +361,7 @@ test.describe('layout at 390 px', () => {
     test.skip(testInfo.project.name !== 'phone', 'phone layout: runs in the phone project only');
   });
 
-  test('a selected session sits above Waiting for you, and the page does not scroll sideways', async ({
+  test('a selected session opens as a bottom sheet over Waiting for you, and the page does not scroll sideways', async ({
     page,
     request,
   }) => {
@@ -371,9 +371,12 @@ test.describe('layout at 390 px', () => {
     await waitForHydration(page);
     expect(page.viewportSize()?.width).toBe(390);
 
+    // Card agentic-os-session-sheet (card 6): the detail is inside the sheet, pinned to the bottom edge (session-sheet.spec.ts pins the frame).
+    const sheet = await box(page.getByTestId('session-sheet'), 'the session sheet');
     const detail = await box(page.getByTestId('session-detail'), 'the session detail');
-    const projects = await box(h2(page, /^Waiting for you/), 'the Waiting for you header');
-    expect(detail.y, 'on a phone the selected session comes before Waiting for you').toBeLessThan(projects.y);
+    const screen = page.viewportSize()?.height ?? 844;
+    expect(sheet.y + sheet.height, 'the sheet ends at the bottom of the screen').toBeGreaterThanOrEqual(screen - 1);
+    expect(detail.y, 'the detail starts inside the sheet').toBeGreaterThanOrEqual(sheet.y - 1);
     expect(await horizontalOverflow(page), 'overview with a detail open is wider than the screen').toBeLessThanOrEqual(0);
 
     // The same page without a selection must not scroll sideways either.

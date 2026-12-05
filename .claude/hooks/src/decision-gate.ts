@@ -242,7 +242,7 @@ import { readShellCommand, mayRunUnderCmd } from './shared/shell-tools.js';
 import { WALKER_BUDGET_MS, parseCalls, progName, watchWalkerChildren, type Call, type ParseOpts, type ParseResult } from './shared/shell-ast.js';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { defaultEntry, PROGRAM_WORDS, VERB_WORDS } from './shared/shell-judge.js';
+import { defaultEntry, PROGRAM_WORDS, strip, VERB_WORDS } from './shared/shell-judge.js';
 import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
@@ -4740,6 +4740,38 @@ function primaryRootOf(git: Deps['git'], dir: string): string {
  * the hand reader decides, as today. Nothing reads `parsed` yet: later steps of the port do.
  */
 const PARSE_BUDGET_MS = 7000;
+
+/**
+ * Fix B (card hook-guard-latency, seat ruling (d), V7.6): the cold pwsh walker (p50 513 ms) starts only when the text holds a guarded WORD, in any order.
+ * No ordered regex: the walker joins call words in call order and expands variables, so the order of two words in the source is not the order it tests them in
+ * (a lane-note call with push in a variable before git in the path: the walker denies, GUARDED_TEXT on the raw text does not match).
+ * The words, each tested alone: push; land-pr.ps1; gh with (pr with create, new or merge) or (api with pulls or merge). The word review is not in the list:
+ * no walker path of this file keys on it (hasGuardedVerb is in shell-judge.ts only), so it would add walker starts and no deny (seat read, 12-04).
+ * Every walker-only deny and shape is gated on these words: scriptRunnerDenies, parseErrorDenies, astMerges, astCreates, astLandCalls, consumerSubstitutes.
+ * The walker reads a word from pieces that the raw text does not show whole: quote and backtick splits (pu''sh, pu"sh", pu`sh) and the PowerShell
+ * code point escape (`u{70}). So the words are read on the raw text and on strip(raw) (shell-judge.ts, deletes quotes, backtick and backslash), and any
+ * backtick starts the walker by itself (CLI run 2 of the PR, Dave's ruling 12-04: the backtick is the one PowerShell escape character, and `t, `n and `r are
+ * whitespace to the walker, so a guarded call joined by them shows no whole word in either view). blankQuotes gives no third view: it swaps only non-word characters
+ * for spaces, so a \b word test reads it as the raw text.
+ * Two more forms hide a word from both views (CLI run 1 of the PR, probed on the built dist): an encoded command (the walker decodes the payload) and a typographic
+ * quote (PowerShell reads U+2018 to U+201F as string delimiters). So the walker also starts for any character above U+007E (quotes, dashes and any other Unicode
+ * form, with no table) and for a prefix of the -EncodedCommand parameter. The boundary after the prefix keeps -Encoding and -ErrorAction off the walker.
+ */
+const PWSH_BACKTICK = /`/;
+const NON_ASCII = /[^\x00-\x7E]/;
+// Bounded on non-word characters on both sides, so a quoted ("-e", '-e'), comma-joined or variable-held parameter is seen, and -Encoding and -ErrorAction are not
+// (the next character after the prefix is a letter). Tested on the raw text and on strip(raw) (seat read of b42ea6e1).
+const PWSH_ENCODED_PARAM = /(?<![\w-])(?:--?|\/)e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?|c)?(?![\w-])/i;
+function holdsGuardedWord(v: string): boolean {
+  const has = (re: RegExp): boolean => re.test(v);
+  if (has(/\bpush\b/i) || has(/\bland-pr\.ps1\b/i)) return true;
+  return has(/\bgh\b/i) && ((has(/\bpr\b/i) && has(/\b(?:create|new|merge)\b/i)) || (has(/\bapi\b/i) && has(/\b(?:pulls|merge)\b/i)));
+}
+export function pwshWalkerNeeded(text: string): boolean {
+  const stripped = strip(text);
+  return PWSH_BACKTICK.test(text) || NON_ASCII.test(text) || PWSH_ENCODED_PARAM.test(text) || PWSH_ENCODED_PARAM.test(stripped) || holdsGuardedWord(text) || holdsGuardedWord(stripped);
+}
+
 export async function withParsed(raw: string, deps: Deps): Promise<Deps> {
   let lateText: string | undefined; // C1 (B2): the raw text of a call whose parse ended late or threw
   try {
@@ -4747,6 +4779,7 @@ export async function withParsed(raw: string, deps: Deps): Promise<Deps> {
     if (input === null || typeof input !== 'object' || Array.isArray(input)) return deps;
     const cmd = readShellCommand(input as HookInput);
     if (cmd.kind !== 'command' || cmd.text === '' || !defaultEntry(cmd.text)) return deps;
+    if (cmd.tool === 'PowerShell' && !pwshWalkerNeeded(cmd.text)) return deps; // fix B: no guarded word, no walker child
     lateText = cmd.text;
     const tool = cmd.tool;
     const dialects: ('bash' | 'pwsh')[] = tool === 'Bash' ? ['bash'] : tool === 'PowerShell' ? ['pwsh'] : ['bash', 'pwsh'];
