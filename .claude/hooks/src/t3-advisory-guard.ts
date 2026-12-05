@@ -13,22 +13,29 @@
  * Anything that matches no row is denied. The guard never splits a command into pipelines or reads quoting.
  *
  * Rows (Bash and PowerShell read the same text):
- *   git (log|diff|show|rev-parse)   closed flags: -n N, -U N, --oneline, --stat, --name-only, --name-status, --no-patch, --;
- *                                   then ref and path tokens that do not start with a dash. No --output, --ext-diff, --textconv, --no-index, -c.
+ *   git (log|rev-parse)             closed flags: -n N, --oneline, --stat, --name-only, --name-status, --no-patch, --;
+ *                                   then ref and path tokens that do not start with a dash. No --output, -c, -U, -p or --patch.
+ *                                   git show and git diff are not rows at all: they print patch text, and the raw-text deny reads the command,
+ *                                   not its output (Dave's tap "Drop git show/diff", seat word 2026-12-05). T3 reads PR diffs through the GitHub tool.
  *   node <lane.mjs> board|whoami|peers|inbox   the verb right after the pinned path; inbox only with one standalone --peek or --id N; --as t3-advisor last.
  *   node scripts/coordination/t3-to-seat.mjs   --kind K --file P --summary-file P, P flat .md in .claudedocs/adversarial/, real paths contained,
  *                                   the cwd real path equal to the primary checkout.
  *   rg is not a row: the Grep tool covers search.
  *   The raw text of every shell command is also denied when it holds a banned word, an answer-key path or the dataset file name anywhere,
  *   a git ref:path tail included (seat ruling 2026-12-05, V7.6 round 1). The hook reads no git syntax for that.
- * Tools: Read, Glob, Grep (no review-eval, holdout, gold or secret path segment, and no target that equals, lies inside or is an ancestor of
- *   one of the three answer-key paths, so a Grep of the repo root needs a narrower folder), Write and Edit (flat .md files in
- *   <primary>/.claudedocs/adversarial/ only, real paths, and only while the file header says Dave-Reviewed: pending and its Seat Disposition is empty),
- *   and an exact list of read-only MCP tool names. No wildcard. Every other tool name is denied.
+ * Tools: Read, Glob, Grep through an ALLOW list (Dave's tap "Allow-list reads", seat word 2026-12-05): the written path AND its real path must lie
+ *   inside READ_ROOTS under the real primary checkout. Everything else is denied by absence: .claude/worktrees, scripts/eval, .claudedocs outside
+ *   adversarial/, every ordinary file. A Glob or Grep needs an explicit path. The path text has a closed form: no leading \\ or // (UNC, device),
+ *   no colon after the drive letter (NTFS streams), no `..` in a path, pattern or glob. The banned-segment check and the answer-key ancestor rule
+ *   stay on top, on the written and the real path.
+ *   Write and Edit: flat .md files in <primary>/.claudedocs/adversarial/ only, real paths, and only while the file header says
+ *   Dave-Reviewed: pending and its Seat Disposition is empty. A new file may not hold Dave-Reviewed: yes or a filled Seat Disposition; an Edit
+ *   may flip pending to yes and may not change Seat Disposition text (checked on the text after the edit).
+ *   ToolSearch, and an exact list of read-only MCP tool names. No wildcard. Every other tool name is denied.
  *
  * The hook prints a deny and prints {} for an allow (the normal permission flow still decides). An unreadable payload is a deny.
- * Known limits (see the PR body): the agent can still flip its own header from pending to yes before the freeze, so Dave-Reviewed
- * stays a procedural gate; delegate_task is denied, so panels run from the Terminal seat.
+ * Known limits (see the PR body): the agent can still flip its own header from pending to yes, so Dave-Reviewed stays a procedural gate;
+ * delegate_task is denied, so panels run from the Terminal seat.
  */
 import { lstatSync, readFileSync, realpathSync, statSync } from 'fs';
 import * as nodePath from 'path';
@@ -52,16 +59,32 @@ const AS = '--as t3-advisor';
 const MAX_COMMAND = 600;
 const MAX_TOKENS = 16;
 
-/** Read-only MCP tools, by exact name. preview_*, Notion, playwright and context7 names join this list from the live sub2 trace row. */
+/**
+ * Read-only MCP tools, by exact name. preview_*, html_preview, html_render, Notion, playwright and context7 names join this list from the
+ * live sub2 trace row: html_preview and html_render take a path or a URL that this hook does not inspect (seat word 2026-12-05, F4 E2).
+ */
 const MCP_ALLOW = new Set([
   'mcp__t3-code__pull_request_read',
   'mcp__t3-code__pull_request_list',
   'mcp__t3-code__ci_logs',
-  'mcp__t3-code__html_preview',
-  'mcp__t3-code__html_render',
   'mcp__t3-code__task_status',
   'mcp__t3-code__orchestrator_capabilities',
 ]);
+
+/**
+ * What Read, Glob and Grep may touch, relative to the real primary checkout: these folders and these root files. A match needs the written
+ * path AND the real path inside. The answer keys, .claude/worktrees and every other folder are denied by absence (seat word 2026-12-05).
+ */
+const READ_ROOT_DIRS: readonly string[] = [
+  'docs',
+  '.claudedocs/adversarial',
+  '.claude/hooks/src',
+  '.claude/rules-src',
+  '.claude/skills',
+  'scripts/coordination',
+  'scripts/github',
+];
+const READ_ROOT_FILES: readonly string[] = ['AGENTS.md', 'CLAUDE.md', 'CONTEXT.md', 'README.md'];
 
 /** Path segments no read tool may touch: the answer-key folders (M4.13) and secret stores. */
 const BANNED_SEGMENTS = new Set(['review-eval', 'holdout', 'gold', '.ssh', '.aws', '.gnupg', '.credentials.json', '.env']);
@@ -102,7 +125,7 @@ export function hasBannedSegment(text: string): boolean {
 // ---------- shell ----------
 
 const SAFE_CHARS = /^[A-Za-z0-9 _./:@^~=-]+$/;
-const GIT_SUBS = new Set(['log', 'diff', 'show', 'rev-parse']);
+const GIT_SUBS = new Set(['log', 'rev-parse']);
 const GIT_FLAGS = new Set(['--oneline', '--stat', '--name-only', '--name-status', '--no-patch']);
 const SLUG = '[a-z0-9][a-z0-9-]{0,40}';
 const LANE_ROWS = [
@@ -130,7 +153,7 @@ function refTokenOk(tok: string): boolean {
 
 function gitRow(tokens: string[]): Decision {
   const sub = tokens[1];
-  if (!GIT_SUBS.has(sub)) return deny('git: only log, diff, show and rev-parse, with no flag before the subcommand');
+  if (!GIT_SUBS.has(sub)) return deny('git: only log and rev-parse, with no flag before the subcommand (show and diff print patch text)');
   let afterDashes = false;
   for (let i = 2; i < tokens.length; i++) {
     const t = tokens[i];
@@ -139,7 +162,7 @@ function gitRow(tokens: string[]): Decision {
       continue;
     }
     if (t === '--') { afterDashes = true; continue; }
-    if (sub !== 'rev-parse' && (t === '-n' || t === '-U')) {
+    if (sub !== 'rev-parse' && t === '-n') {
       if (!/^[0-9]{1,4}$/.test(tokens[i + 1] ?? '')) return deny(`git: ${t} needs a number`);
       i++;
       continue;
@@ -217,14 +240,29 @@ function shellDecision(input: GuardInput, env: GuardEnv): Decision {
 
 // ---------- file tools ----------
 
-function readOnlyPathDecision(ti: Record<string, unknown>, keys: string[]): Decision {
+/**
+ * The closed text form of a path, pattern or glob given to Read, Glob or Grep (F4 T2, T3): no control character, no leading \\ or // (UNC and
+ * device paths), no colon except the one after a drive letter (NTFS streams such as ::$DATA), and no `..` anywhere (also inside {..}).
+ */
+function pathFormOk(text: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f]/.test(text)) return false;
+  if (text.startsWith('\\\\') || text.startsWith('//')) return false;
+  if (text.includes('..')) return false;
+  const rest = /^[A-Za-z]:[\\/]/.test(text) ? text.slice(2) : text;
+  return !rest.includes(':');
+}
+
+/** The path-like string fields of a read tool, checked for form and for a banned segment. Returns a deny, or null. */
+function readFieldsProblem(ti: Record<string, unknown>, keys: string[]): Decision | null {
   for (const k of keys) {
     const v = ti[k];
     if (v === undefined) continue;
     if (typeof v !== 'string') return deny(`${k} is not text`);
+    if (!pathFormOk(v)) return deny(`${k} has a path form that is not allowed (UNC, device path, stream colon or ..)`);
     if (hasBannedSegment(v)) return deny('path holds a banned segment');
   }
-  return ok('read-only-tool');
+  return null;
 }
 
 /**
@@ -238,25 +276,55 @@ function globBase(g: string): string {
   return head.slice(0, Math.max(head.lastIndexOf('/'), head.lastIndexOf('\\')) + 1);
 }
 
+/** True when `inner` equals `outer` or lies inside it (absolute paths, case folded on Windows). */
+function within(outer: string, inner: string): boolean {
+  const r = nodePath.relative(fold(nodePath.resolve(outer)), fold(nodePath.resolve(inner)));
+  return r === '' || (r !== '..' && !r.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(r));
+}
+
 /** True when the absolute paths `a` and `b` are equal, or one lies inside the other. */
 function nested(a: string, b: string): boolean {
-  const within = (outer: string, inner: string): boolean => {
-    const r = nodePath.relative(fold(nodePath.resolve(outer)), fold(nodePath.resolve(inner)));
-    return r === '' || (r !== '..' && !r.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(r));
-  };
   return within(a, b) || within(b, a);
 }
 
+/** realpath of the deepest ancestor that exists, plus the tail that does not exist yet. null when nothing resolves. */
+function realResolve(p: string): string | null {
+  const tail: string[] = [];
+  let cur = nodePath.resolve(p);
+  for (;;) {
+    const r = real(cur);
+    if (r) return tail.length ? nodePath.join(r, ...tail.reverse()) : r;
+    const parent = nodePath.dirname(cur);
+    if (parent === cur) return null;
+    tail.push(nodePath.basename(cur));
+    cur = parent;
+  }
+}
+
+/** True when `cand` lies in one of the READ_ROOT_DIRS or is one of the READ_ROOT_FILES under `base`. */
+function inReadRoots(cand: string, base: string): boolean {
+  return READ_ROOT_DIRS.some((d) => within(nodePath.join(base, d), cand)) || READ_ROOT_FILES.some((f) => sameDir(nodePath.join(base, f), cand));
+}
+
+/** The part of `cand` below `base`, for a banned-segment check that ignores the folders above the checkout. '' when it is not below. */
+function below(base: string, cand: string): string {
+  return within(base, cand) ? nodePath.relative(nodePath.resolve(base), nodePath.resolve(cand)) : '';
+}
+
 /**
- * Read, Glob and Grep (seat ruling 2026-12-05, V7.6 round 1): the banned segment check, then the ancestor rule. A search root, a read file
- * or the literal base of a glob is denied when it equals, is inside, or is an ancestor of one of the three answer-key paths. A Grep with no
- * path searches the cwd, so it is checked as the cwd. Both the written path and its real path are checked (a junction cannot hide a root).
+ * Read, Glob and Grep through an ALLOW list (Dave's tap "Allow-list reads", seat word 2026-12-05; F4 T2 and T3).
+ * A target is allowed only when it passes all of these, on the WRITTEN path and on its REAL path (a junction or a link cannot lead out):
+ *   - its text has the closed form (pathFormOk), and holds no banned segment;
+ *   - it lies in READ_ROOT_DIRS or is a READ_ROOT_FILES file under the primary checkout: .claude/worktrees, scripts/eval and every other folder are denied by absence;
+ *   - it does not equal, lie inside or contain one of the three answer-key paths (kept on top of the list).
+ * A Glob or Grep needs an explicit path. A relative glob is confined by that path. An absolute glob is checked through its literal base.
  */
 function readDecision(name: string, input: GuardInput, env: GuardEnv): Decision {
   const ti = input.tool_input as Record<string, unknown>;
+  const globKey = name === 'Glob' ? 'pattern' : 'glob';
   const keys = name === 'Read' ? ['file_path'] : name === 'Glob' ? ['pattern', 'path'] : ['path', 'glob'];
-  const banned = readOnlyPathDecision(ti, keys);
-  if (!banned.allow) return banned;
+  const problem = readFieldsProblem(ti, keys);
+  if (problem) return problem;
   const cwd = typeof input.cwd === 'string' && nodePath.isAbsolute(input.cwd) ? input.cwd : null;
   const abs = (p: string, base: string | null): string | null => (nodePath.isAbsolute(p) ? nodePath.resolve(p) : base ? nodePath.resolve(base, p) : null);
   const targets: Array<string | null> = [];
@@ -266,21 +334,31 @@ function readDecision(name: string, input: GuardInput, env: GuardEnv): Decision 
     targets.push(abs(f, cwd));
   } else {
     const p = ti.path;
-    const root = typeof p === 'string' && p !== '' ? abs(p, cwd) : cwd;
+    if (typeof p !== 'string' || p === '') return deny(`${name.toLowerCase()}: an explicit path is required`);
+    const root = abs(p, cwd);
     targets.push(root);
-    const g = ti[name === 'Glob' ? 'pattern' : 'glob'];
-    const base = typeof g === 'string' ? globBase(g) : '';
-    if (base !== '') targets.push(abs(base, root));
+    const g = ti[globKey];
+    if (name === 'Glob' && (typeof g !== 'string' || g === '')) return deny('glob: no pattern');
+    if (typeof g === 'string' && g !== '' && nodePath.isAbsolute(g)) targets.push(abs(globBase(g), root));
   }
-  if (targets.some((t) => t === null)) return deny(`${name.toLowerCase()}: no absolute search root (the cwd is missing)`);
-  const primaries = [env.primary, real(env.primary)].filter((s): s is string => typeof s === 'string' && s !== '');
-  const keyPaths = primaries.flatMap((b) => ANSWER_KEY_PATHS.map((rel) => nodePath.join(b, rel)));
+  if (targets.some((t) => t === null)) return deny(`${name.toLowerCase()}: the path cannot be made absolute (the cwd is missing)`);
+  const realPrimary = real(env.primary);
+  if (!realPrimary) return deny(`${name.toLowerCase()}: the primary checkout cannot be resolved`);
+  const lexicalBase = nodePath.resolve(env.primary);
+  const keyPaths = [lexicalBase, realPrimary].flatMap((b) => ANSWER_KEY_PATHS.map((rel) => nodePath.join(b, rel)));
   for (const t of targets as string[]) {
-    for (const cand of new Set([t, real(t) ?? t])) {
-      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path; use a narrower folder`);
+    const r = realResolve(t);
+    if (!r) return deny(`${name.toLowerCase()}: the path cannot be resolved`);
+    const writtenOk = inReadRoots(t, lexicalBase) || inReadRoots(t, realPrimary);
+    if (!writtenOk || !inReadRoots(r, realPrimary)) return deny(`${name.toLowerCase()}: the path is not on the read ALLOW list`);
+    if (hasBannedSegment(below(lexicalBase, t) || below(realPrimary, t)) || hasBannedSegment(below(realPrimary, r))) {
+      return deny(`${name.toLowerCase()}: the real path holds a banned segment`);
+    }
+    for (const cand of new Set([t, r])) {
+      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path`);
     }
   }
-  return ok('read-only-tool');
+  return ok('read-allow-list');
 }
 
 /** The header is the lines above the first blank line. */
@@ -290,13 +368,43 @@ function headerLines(text: string): string[] {
   return end === -1 ? lines : lines.slice(0, end);
 }
 
+/** A Seat Disposition heading (any level) followed by any non-blank line: the section is filled. Only the seat fills it. */
+export function dispositionFilled(text: string): boolean {
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^#{1,6}\s+seat disposition\s*$/i.test(l));
+  return at !== -1 && lines.slice(at + 1).some((l) => l.trim() !== '');
+}
+
 /** A brief can change only while its header says exactly one `Dave-Reviewed: pending` and its Seat Disposition is empty. */
 export function isEditableBrief(text: string): boolean {
   const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  if (flags.length !== 1 || !/^Dave-Reviewed: pending[ \t]*$/.test(flags[0])) return false;
-  const lines = text.split(/\r?\n/);
-  const at = lines.findIndex((l) => /^##\s+seat disposition\s*$/i.test(l));
-  return at === -1 || lines.slice(at + 1).every((l) => l.trim() === '');
+  return flags.length === 1 && /^Dave-Reviewed: pending[ \t]*$/.test(flags[0]) && !dispositionFilled(text);
+}
+
+/** A new brief may not say Dave-Reviewed: yes anywhere, and may not carry a filled Seat Disposition (F4 T5). */
+function newBriefOk(content: string): boolean {
+  return !/dave-reviewed:\s*yes/i.test(content) && !dispositionFilled(content);
+}
+
+/**
+ * The text of a pending brief after a Write or an Edit: it must keep exactly one header line `Dave-Reviewed:` that says pending or yes (the flip
+ * is allowed, after Dave's word in T3), and its Seat Disposition must stay empty (only the seat fills it).
+ */
+function briefResultOk(text: string): boolean {
+  if (dispositionFilled(text)) return false;
+  const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
+  return flags.length === 1 && /^Dave-Reviewed: (pending|yes)[ \t]*$/.test(flags[0]);
+}
+
+/** The text an Edit would produce, or null when the strings are missing, the old text is not there, or it is not unique without replace_all. */
+function editResult(text: string, ti: Record<string, unknown>): string | null {
+  const o = ti.old_string;
+  const n = ti.new_string;
+  if (typeof o !== 'string' || typeof n !== 'string' || o === '') return null;
+  const parts = text.split(o);
+  if (parts.length === 1) return null;
+  if (parts.length > 2 && ti.replace_all !== true) return null;
+  return ti.replace_all === true ? parts.join(n) : `${parts[0]}${n}${parts.slice(1).join(o)}`;
 }
 
 function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision {
@@ -317,12 +425,20 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
   if (!parentReal || !sameDir(parentReal, advReal)) return deny('write: the file is not directly inside the carrier folder');
   let exists = true;
   try { if (lstatSync(target).isSymbolicLink()) return deny('write: the target is a link'); } catch { exists = false; }
-  if (!exists) return name === 'Edit' ? deny('edit: the file does not exist') : ok('write-new-brief');
+  if (!exists) {
+    if (name === 'Edit') return deny('edit: the file does not exist');
+    const content = ti.content;
+    if (typeof content !== 'string') return deny('write: no content text');
+    return newBriefOk(content) ? ok('write-new-brief') : deny('write: a new brief may not say Dave-Reviewed: yes or hold a filled Seat Disposition');
+  }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny('write: the real path is outside the carrier folder');
   let text: string;
   try { text = readFileSync(targetReal, 'utf8'); } catch { return deny('write: the file cannot be read'); }
-  return isEditableBrief(text) ? ok('write-pending-brief') : deny('write: the brief is no longer pending (reviewed or ruled)');
+  if (!isEditableBrief(text)) return deny('write: the brief is no longer pending (reviewed or ruled)');
+  const after = name === 'Write' ? (typeof ti.content === 'string' ? ti.content : null) : editResult(text, ti);
+  if (after === null) return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique)`);
+  return briefResultOk(after) ? ok('write-pending-brief') : deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header`);
 }
 
 // ---------- entry ----------
@@ -335,8 +451,9 @@ export function decide(input: GuardInput, env: GuardEnv): Decision {
     if (typeof name !== 'string' || name === '') return deny('no tool name');
     if (!isRecord(input.tool_input)) return deny('no tool input');
     if (typeof env?.primary !== 'string' || env.primary === '') return deny('the primary checkout is unknown');
-    const ti = input.tool_input;
     switch (name) {
+      case 'ToolSearch':
+        return ok('tool-search'); // it only loads a tool schema; the loaded tool is guarded when it is called (Dave's tap, seat word 2026-12-05)
       case 'Bash':
       case 'PowerShell':
         return shellDecision(input, env);

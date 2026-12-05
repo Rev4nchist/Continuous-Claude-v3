@@ -198,7 +198,7 @@
     "shared/write-targets.ts": "162203b4acdad3ef810fa801997abd1678896e28d4a16824b41d3301fddf8025",
     "smart-search-router.ts": "4a4895f3cacf8901e16ecff3f5b7adad74bfb31e427d15a781be79b68f5f75eb",
     "smarter-everyday.ts": "74ff5c873c7736d6726e7f0f1a626a09ba0e518e512b0313d7f96dea86f8c262",
-    "t3-advisory-guard.ts": "22d11b4cf7ddf6c3d5615775b2c619198c6d30f0c5c5fd68f6c19972d1b3bb5c",
+    "t3-advisory-guard.ts": "a633a6d9bd859b8165ad04ab64c4c6be8e8eae32898aa78dfc40c4effffbf66c",
     "task-router.ts": "1c9cf6849ac178df8364e74030c010a2e1b7a2d274f9007b4bf951df4cb69de4",
     "telemetry-tracker.ts": "74ab1981af57bd95b2bd901174d18cba3b2db99e562cd9854197d0f53ddb5c3d",
     "test-before-done.ts": "4e1c6b02c553d7e5d364c48012c80ca28da030190847434892bd6ba2199a3e3a",

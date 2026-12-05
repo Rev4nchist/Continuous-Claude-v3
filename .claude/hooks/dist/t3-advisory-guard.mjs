@@ -481,11 +481,19 @@ var MCP_ALLOW = /* @__PURE__ */ new Set([
   "mcp__t3-code__pull_request_read",
   "mcp__t3-code__pull_request_list",
   "mcp__t3-code__ci_logs",
-  "mcp__t3-code__html_preview",
-  "mcp__t3-code__html_render",
   "mcp__t3-code__task_status",
   "mcp__t3-code__orchestrator_capabilities"
 ]);
+var READ_ROOT_DIRS = [
+  "docs",
+  ".claudedocs/adversarial",
+  ".claude/hooks/src",
+  ".claude/rules-src",
+  ".claude/skills",
+  "scripts/coordination",
+  "scripts/github"
+];
+var READ_ROOT_FILES = ["AGENTS.md", "CLAUDE.md", "CONTEXT.md", "README.md"];
 var BANNED_SEGMENTS = /* @__PURE__ */ new Set(["review-eval", "holdout", "gold", ".ssh", ".aws", ".gnupg", ".credentials.json", ".env"]);
 var ANSWER_KEY_PATHS = [
   ".claudedocs/2026-11-01-pr-review-dataset.json",
@@ -510,7 +518,7 @@ function hasBannedSegment(text) {
   return false;
 }
 var SAFE_CHARS = /^[A-Za-z0-9 _./:@^~=-]+$/;
-var GIT_SUBS = /* @__PURE__ */ new Set(["log", "diff", "show", "rev-parse"]);
+var GIT_SUBS = /* @__PURE__ */ new Set(["log", "rev-parse"]);
 var GIT_FLAGS = /* @__PURE__ */ new Set(["--oneline", "--stat", "--name-only", "--name-status", "--no-patch"]);
 var SLUG = "[a-z0-9][a-z0-9-]{0,40}";
 var LANE_ROWS = [
@@ -534,7 +542,7 @@ function refTokenOk(tok) {
 }
 function gitRow(tokens) {
   const sub = tokens[1];
-  if (!GIT_SUBS.has(sub)) return deny("git: only log, diff, show and rev-parse, with no flag before the subcommand");
+  if (!GIT_SUBS.has(sub)) return deny("git: only log and rev-parse, with no flag before the subcommand (show and diff print patch text)");
   let afterDashes = false;
   for (let i = 2; i < tokens.length; i++) {
     const t = tokens[i];
@@ -546,7 +554,7 @@ function gitRow(tokens) {
       afterDashes = true;
       continue;
     }
-    if (sub !== "rev-parse" && (t === "-n" || t === "-U")) {
+    if (sub !== "rev-parse" && t === "-n") {
       if (!/^[0-9]{1,4}$/.test(tokens[i + 1] ?? "")) return deny(`git: ${t} needs a number`);
       i++;
       continue;
@@ -618,14 +626,22 @@ function shellDecision(input, env) {
   if (tokens[0] === "node" && tokens[1] === SEAT_SCRIPT) return seatRow(tokens.slice(2), input, env);
   return deny("shell: no row for this command");
 }
-function readOnlyPathDecision(ti, keys) {
+function pathFormOk(text) {
+  if (/[\u0000-\u001f]/.test(text)) return false;
+  if (text.startsWith("\\\\") || text.startsWith("//")) return false;
+  if (text.includes("..")) return false;
+  const rest = /^[A-Za-z]:[\\/]/.test(text) ? text.slice(2) : text;
+  return !rest.includes(":");
+}
+function readFieldsProblem(ti, keys) {
   for (const k of keys) {
     const v = ti[k];
     if (v === void 0) continue;
     if (typeof v !== "string") return deny(`${k} is not text`);
+    if (!pathFormOk(v)) return deny(`${k} has a path form that is not allowed (UNC, device path, stream colon or ..)`);
     if (hasBannedSegment(v)) return deny("path holds a banned segment");
   }
-  return ok("read-only-tool");
+  return null;
 }
 function globBase(g) {
   const w = g.search(/[*?[{]/);
@@ -633,18 +649,37 @@ function globBase(g) {
   const head = g.slice(0, w);
   return head.slice(0, Math.max(head.lastIndexOf("/"), head.lastIndexOf("\\")) + 1);
 }
+function within(outer, inner) {
+  const r = nodePath.relative(fold(nodePath.resolve(outer)), fold(nodePath.resolve(inner)));
+  return r === "" || r !== ".." && !r.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(r);
+}
 function nested(a, b) {
-  const within = (outer, inner) => {
-    const r = nodePath.relative(fold(nodePath.resolve(outer)), fold(nodePath.resolve(inner)));
-    return r === "" || r !== ".." && !r.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(r);
-  };
   return within(a, b) || within(b, a);
+}
+function realResolve(p) {
+  const tail = [];
+  let cur = nodePath.resolve(p);
+  for (; ; ) {
+    const r = real(cur);
+    if (r) return tail.length ? nodePath.join(r, ...tail.reverse()) : r;
+    const parent = nodePath.dirname(cur);
+    if (parent === cur) return null;
+    tail.push(nodePath.basename(cur));
+    cur = parent;
+  }
+}
+function inReadRoots(cand, base) {
+  return READ_ROOT_DIRS.some((d) => within(nodePath.join(base, d), cand)) || READ_ROOT_FILES.some((f) => sameDir(nodePath.join(base, f), cand));
+}
+function below(base, cand) {
+  return within(base, cand) ? nodePath.relative(nodePath.resolve(base), nodePath.resolve(cand)) : "";
 }
 function readDecision(name, input, env) {
   const ti = input.tool_input;
+  const globKey = name === "Glob" ? "pattern" : "glob";
   const keys = name === "Read" ? ["file_path"] : name === "Glob" ? ["pattern", "path"] : ["path", "glob"];
-  const banned = readOnlyPathDecision(ti, keys);
-  if (!banned.allow) return banned;
+  const problem = readFieldsProblem(ti, keys);
+  if (problem) return problem;
   const cwd = typeof input.cwd === "string" && nodePath.isAbsolute(input.cwd) ? input.cwd : null;
   const abs = (p, base) => nodePath.isAbsolute(p) ? nodePath.resolve(p) : base ? nodePath.resolve(base, p) : null;
   const targets = [];
@@ -654,33 +689,62 @@ function readDecision(name, input, env) {
     targets.push(abs(f, cwd));
   } else {
     const p = ti.path;
-    const root = typeof p === "string" && p !== "" ? abs(p, cwd) : cwd;
+    if (typeof p !== "string" || p === "") return deny(`${name.toLowerCase()}: an explicit path is required`);
+    const root = abs(p, cwd);
     targets.push(root);
-    const g = ti[name === "Glob" ? "pattern" : "glob"];
-    const base = typeof g === "string" ? globBase(g) : "";
-    if (base !== "") targets.push(abs(base, root));
+    const g = ti[globKey];
+    if (name === "Glob" && (typeof g !== "string" || g === "")) return deny("glob: no pattern");
+    if (typeof g === "string" && g !== "" && nodePath.isAbsolute(g)) targets.push(abs(globBase(g), root));
   }
-  if (targets.some((t) => t === null)) return deny(`${name.toLowerCase()}: no absolute search root (the cwd is missing)`);
-  const primaries = [env.primary, real(env.primary)].filter((s) => typeof s === "string" && s !== "");
-  const keyPaths = primaries.flatMap((b) => ANSWER_KEY_PATHS.map((rel) => nodePath.join(b, rel)));
+  if (targets.some((t) => t === null)) return deny(`${name.toLowerCase()}: the path cannot be made absolute (the cwd is missing)`);
+  const realPrimary = real(env.primary);
+  if (!realPrimary) return deny(`${name.toLowerCase()}: the primary checkout cannot be resolved`);
+  const lexicalBase = nodePath.resolve(env.primary);
+  const keyPaths = [lexicalBase, realPrimary].flatMap((b) => ANSWER_KEY_PATHS.map((rel) => nodePath.join(b, rel)));
   for (const t of targets) {
-    for (const cand of /* @__PURE__ */ new Set([t, real(t) ?? t])) {
-      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path; use a narrower folder`);
+    const r = realResolve(t);
+    if (!r) return deny(`${name.toLowerCase()}: the path cannot be resolved`);
+    const writtenOk = inReadRoots(t, lexicalBase) || inReadRoots(t, realPrimary);
+    if (!writtenOk || !inReadRoots(r, realPrimary)) return deny(`${name.toLowerCase()}: the path is not on the read ALLOW list`);
+    if (hasBannedSegment(below(lexicalBase, t) || below(realPrimary, t)) || hasBannedSegment(below(realPrimary, r))) {
+      return deny(`${name.toLowerCase()}: the real path holds a banned segment`);
+    }
+    for (const cand of /* @__PURE__ */ new Set([t, r])) {
+      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path`);
     }
   }
-  return ok("read-only-tool");
+  return ok("read-allow-list");
 }
 function headerLines(text) {
   const lines = text.split(/\r?\n/);
   const end = lines.findIndex((l) => l.trim() === "");
   return end === -1 ? lines : lines.slice(0, end);
 }
+function dispositionFilled(text) {
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^#{1,6}\s+seat disposition\s*$/i.test(l));
+  return at !== -1 && lines.slice(at + 1).some((l) => l.trim() !== "");
+}
 function isEditableBrief(text) {
   const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  if (flags.length !== 1 || !/^Dave-Reviewed: pending[ \t]*$/.test(flags[0])) return false;
-  const lines = text.split(/\r?\n/);
-  const at = lines.findIndex((l) => /^##\s+seat disposition\s*$/i.test(l));
-  return at === -1 || lines.slice(at + 1).every((l) => l.trim() === "");
+  return flags.length === 1 && /^Dave-Reviewed: pending[ \t]*$/.test(flags[0]) && !dispositionFilled(text);
+}
+function newBriefOk(content) {
+  return !/dave-reviewed:\s*yes/i.test(content) && !dispositionFilled(content);
+}
+function briefResultOk(text) {
+  if (dispositionFilled(text)) return false;
+  const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
+  return flags.length === 1 && /^Dave-Reviewed: (pending|yes)[ \t]*$/.test(flags[0]);
+}
+function editResult(text, ti) {
+  const o = ti.old_string;
+  const n = ti.new_string;
+  if (typeof o !== "string" || typeof n !== "string" || o === "") return null;
+  const parts = text.split(o);
+  if (parts.length === 1) return null;
+  if (parts.length > 2 && ti.replace_all !== true) return null;
+  return ti.replace_all === true ? parts.join(n) : `${parts[0]}${n}${parts.slice(1).join(o)}`;
 }
 function writeDecision(name, input, env) {
   const ti = input.tool_input;
@@ -704,7 +768,12 @@ function writeDecision(name, input, env) {
   } catch {
     exists = false;
   }
-  if (!exists) return name === "Edit" ? deny("edit: the file does not exist") : ok("write-new-brief");
+  if (!exists) {
+    if (name === "Edit") return deny("edit: the file does not exist");
+    const content = ti.content;
+    if (typeof content !== "string") return deny("write: no content text");
+    return newBriefOk(content) ? ok("write-new-brief") : deny("write: a new brief may not say Dave-Reviewed: yes or hold a filled Seat Disposition");
+  }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny("write: the real path is outside the carrier folder");
   let text;
@@ -713,7 +782,10 @@ function writeDecision(name, input, env) {
   } catch {
     return deny("write: the file cannot be read");
   }
-  return isEditableBrief(text) ? ok("write-pending-brief") : deny("write: the brief is no longer pending (reviewed or ruled)");
+  if (!isEditableBrief(text)) return deny("write: the brief is no longer pending (reviewed or ruled)");
+  const after = name === "Write" ? typeof ti.content === "string" ? ti.content : null : editResult(text, ti);
+  if (after === null) return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique)`);
+  return briefResultOk(after) ? ok("write-pending-brief") : deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header`);
 }
 function decide(input, env) {
   try {
@@ -722,8 +794,10 @@ function decide(input, env) {
     if (typeof name !== "string" || name === "") return deny("no tool name");
     if (!isRecord(input.tool_input)) return deny("no tool input");
     if (typeof env?.primary !== "string" || env.primary === "") return deny("the primary checkout is unknown");
-    const ti = input.tool_input;
     switch (name) {
+      case "ToolSearch":
+        return ok("tool-search");
+      // it only loads a tool schema; the loaded tool is guarded when it is called (Dave's tap, seat word 2026-12-05)
       case "Bash":
       case "PowerShell":
         return shellDecision(input, env);
@@ -790,6 +864,7 @@ if (isDirectRun()) {
 export {
   ANSWER_KEY_PATHS,
   decide,
+  dispositionFilled,
   hasBannedSegment,
   isEditableBrief
 };
