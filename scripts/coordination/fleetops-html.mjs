@@ -160,6 +160,7 @@ function summaryColumns(v) {
 }
 
 const HOW_TO = [
+  '- **Live view.** For the live view, open the Agentic OS app at http://127.0.0.1:3010. This page does not refresh by itself.',
   '- **What it shows.** The asks that wait on you, the open pile, lanes never started, work in progress and each project.',
   '- **On the phone.** Tap the file card above to open the board full screen.',
   '- **On the desktop.** The board sits in a frame. Drag the frame taller to see more. A refresh resets the height.',
