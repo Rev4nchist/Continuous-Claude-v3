@@ -49,7 +49,15 @@ function harness({ spawn, baselineCounts = {} }) {
 
 const report = (results = [], errors = []) => JSON.stringify({ results, errors });
 const finding = (file) => ({ check_id: 'rules.ccv3-graphql-connection-no-pageinfo', path: file, extra: { severity: 'ERROR' } });
-const ok = (stdout) => () => ({ status: 0, stdout, stderr: '' });
+// A real report lists the files it scanned (paths.scanned) and scan-ratchet refuses one that scanned nothing (card
+// suite-floor-honest). A report built by hand here gets one scanned file unless the test sets paths itself.
+const withScanned = (stdout) => {
+  try {
+    const o = JSON.parse(stdout);
+    return o && typeof o === 'object' && !Array.isArray(o) && !('paths' in o) ? JSON.stringify({ ...o, paths: { scanned: ['scripts/x.mjs'] } }) : stdout;
+  } catch { return stdout; }
+};
+const ok = (stdout) => () => ({ status: 0, stdout: withScanned(stdout), stderr: '' });
 
 test('SG1a: no Docker binary exits 1 and says to start Docker Desktop', () => {
   const h = harness({ spawn: () => ({ error: Object.assign(new Error('spawn docker-test ENOENT'), { code: 'ENOENT' }), status: null, stdout: '', stderr: '' }) });

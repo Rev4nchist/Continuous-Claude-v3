@@ -20,6 +20,15 @@ const temp = () => mkdtempSync(path.join(tmpdir(), 'sg-og-'));
 const ID = 'ccv3-graphql-connection-no-pageinfo';
 const ogResult = (file) => ({ check_id: `scripts.ratchets.semgrep-ccv3.${ID}`, path: file, extra: { severity: 'ERROR' } });
 
+// A real report lists the files it scanned (paths.scanned) and scan-ratchet refuses one that scanned nothing (card
+// suite-floor-honest). A report built by hand here gets one scanned file unless the test sets paths itself.
+const withScanned = (stdout) => {
+  try {
+    const o = JSON.parse(stdout);
+    return o && typeof o === 'object' && !Array.isArray(o) && !('paths' in o) ? JSON.stringify({ ...o, paths: { scanned: ['scripts/x.mjs'] } }) : stdout;
+  } catch { return stdout; }
+};
+
 function harness({ stdout, baselineCounts = {}, found = process.execPath }) {
   const dir = temp();
   const baseline = path.join(dir, 'baseline.json');
@@ -27,7 +36,7 @@ function harness({ stdout, baselineCounts = {}, found = process.execPath }) {
   const lines = [];
   const calls = [];
   const deps = {
-    spawn: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { status: 0, stdout, stderr: '' }; },
+    spawn: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { status: 0, stdout: withScanned(stdout), stderr: '' }; },
     log: (s) => lines.push(String(s)),
     env: { DOCKER_BIN: 'docker-test' },
     findOpengrep: () => found,

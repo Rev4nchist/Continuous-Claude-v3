@@ -16,7 +16,7 @@
  *                      .claude/<imported path>, .claude/rules-src/*.md, PLUS this repo's own
  *                      CLAUDE.md chain, because sessions that work on the harness load both.
  *   --repo --staged    the same, read from the git index (pre-commit).
- * Fails (exit 1) when the total passes maxChars in scripts/rules/context-budget.json.
+ * Fails (exit 1) when the total passes maxChars in scripts/rules/context-budget.json, or when the set is empty (0 files).
  * Exit 0 with a note on any internal error (fail-open). Add --json for machine output.
  * Lowering maxChars after a cut is how the ratchet tightens; raising it is a reviewed edit.
  * After a cut, run `--repo --tighten`: it sets maxChars to the total plus reserveChars (default
@@ -173,6 +173,14 @@ function main() {
       : readFileSync(join(here, 'context-budget.json'), 'utf8');
     const budget = JSON.parse(budgetText);
     const rows = collect(makeSource());
+    if (rows.length === 0) {
+      // A set of 0 files is 0 chars, under any budget. The source folders were renamed or cannot be read.
+      const emptyWhere = REPO ? (STAGED ? 'repo (staged)' : 'repo') : HOME + (PROJECT ? ` + ${PROJECT}` : '');
+      // A --json caller parses stdout: one JSON line, same keys as the normal result plus empty and fail.
+      if (args.includes('--json')) console.log(JSON.stringify({ where: emptyWhere, files: 0, total: 0, maxChars: budget.maxChars, limitChars: budget.limitChars, over: false, empty: true, fail: true, largest: [] }));
+      else console.log(`context-budget-guard: FAIL always-loaded: 0 files counted [${emptyWhere}]. The set is empty, so a pass would prove nothing.`);
+      process.exit(1);
+    }
     const total = rows.reduce((n, r) => n + r.chars, 0);
     const over = total > budget.maxChars;
     const where = REPO ? (STAGED ? 'repo (staged)' : 'repo') : HOME + (PROJECT ? ` + ${PROJECT}` : '');

@@ -29,7 +29,7 @@ Static gates:
 | Hook output contract | `node scripts/hooks/hook-contract-guard.mjs` | `PASS ... 75 live entries / 67 names ... 0 discarded-output, 2 known-debt, 8/8 timers safe` |
 | Model policy | `node scripts/check-agent-model-drift.mjs .` | `agents: 34 \| opus: 11 sonnet: 23 \| OK` |
 | Skills | `node scripts/skills/audit-skills.mjs` | `80 skills, 0 hard failures, 0 ratchet regressions` (rules G01-G33) |
-| Test suite size | `node scripts/hooks/suite-count-ratchet.mjs` | Fails if passed or collected tests drop below the baseline in `scripts/hooks/suite-baseline.json` |
+| Test suite size | CI step "Suite count floor": `node scripts/hooks/suite-count-ratchet.mjs --from-report "$RUNNER_TEMP/hooks-vitest.json"` (blocking; reads the report of the vitest step, never runs vitest) | Fails if passed or collected tests drop below the floor in `scripts/hooks/suite-baseline.json` (about 98 percent of the Linux CI count: 14373 passed, 14435 collected), if a test fails, or if the report is missing. Without `--from-report` the script runs vitest itself. |
 
 The context budget has 14 characters of headroom, so the next rule edit needs a deliberate budget change.
 The `--repo` budget counts more files than a normal session loads. It adds this repo's own

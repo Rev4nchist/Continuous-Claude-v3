@@ -41,6 +41,10 @@ export function trivyCounts(report) {
   if (!report || typeof report !== 'object' || !('SchemaVersion' in report)) {
     throw new InputError('not a Trivy JSON report (no SchemaVersion)');
   }
+  // A scan of nothing prints no Results. Read as clean, every baselined finding is "FIXED" and the ratchet exits 0.
+  if (!Array.isArray(report.Results) || report.Results.length === 0) {
+    throw new InputError('Trivy report has no Results: the scan covered nothing, so it cannot be read as "no findings"');
+  }
   const counts = {};
   for (const r of report.Results || []) {
     const target = r.Target || '?';
@@ -66,6 +70,10 @@ export function trivyCounts(report) {
 export function semgrepCounts(report) {
   if (!report || typeof report !== 'object' || !Array.isArray(report.results)) {
     throw new InputError('not a Semgrep JSON report (no results array)');
+  }
+  // Semgrep lists the files it scanned in paths.scanned. A run with 0 rules or 0 files prints empty results too.
+  if (!Array.isArray(report.paths?.scanned) || report.paths.scanned.length === 0) {
+    throw new InputError('Semgrep report scanned no files (paths.scanned is empty or missing), so it cannot be read as "no findings"');
   }
   const counts = {};
   for (const r of report.results) {
