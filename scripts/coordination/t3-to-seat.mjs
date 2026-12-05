@@ -127,6 +127,10 @@ export function assertNoListedId(primary, texts, read = readIdList) {
   if (hits > 0) stop(3, MSG_LISTED);
 }
 
+// RED stubs (replaced in the GREEN commit): they let the new tests load and fail on their own rows.
+export function assertDaveReviewed(_text) { /* stub */ }
+export function resolveSummary(flags, _primary, _cwd) { return { summary: flags.summary, text: '' }; }
+
 function connString() {
   return process.env.CONTINUOUS_CLAUDE_DB_URL
     || process.env.DATABASE_URL

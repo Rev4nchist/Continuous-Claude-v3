@@ -1,0 +1,31 @@
+{
+  "remoteControlAtStartup": false,
+  "skipDangerousModePermissionPrompt": false,
+  "env": {
+    "CONTINUOUS_CLAUDE_COORDINATION": "false",
+    "CCV3_ROADMAP_AUTOCOMMIT": "0"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          { "type": "command", "command": "node C:/Users/dkhay/.claude/hooks/dist/t3-advisory-guard.mjs" }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "node C:/Users/dkhay/.claude/hooks/dist/destructive-command-guard.mjs" },
+          { "type": "command", "command": "node C:/Users/dkhay/.claude/hooks/dist/package-install-guard.mjs" }
+        ]
+      },
+      {
+        "matcher": "Read|Glob|Grep|Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "node C:/Users/dkhay/.claude/hooks/dist/holdout-scan.mjs" }
+        ]
+      }
+    ]
+  }
+}
