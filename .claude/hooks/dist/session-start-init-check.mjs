@@ -511,6 +511,25 @@ function isTreeStale(projectDir) {
     return true;
   }
 }
+function refreshTreeInBackground(projectDir) {
+  const opcDir = getOpcDir();
+  const lazyTree = path2.join(opcDir, "scripts", "core", "lazy_tree.py");
+  const knowledgeTree = path2.join(opcDir, "scripts", "core", "knowledge_tree.py");
+  const script = fs3.existsSync(lazyTree) ? [lazyTree, "regenerate"] : fs3.existsSync(knowledgeTree) ? [knowledgeTree] : null;
+  if (!script) return false;
+  try {
+    const child = spawnDetachedHidden("uv", ["run", "python", ...script, "--project", projectDir], {
+      cwd: opcDir,
+      stdio: "ignore"
+    });
+    child.on("error", () => {
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
 function generateTree(projectDir) {
   const opcDir = getOpcDir();
   const lazyTreePath = path2.join(opcDir, "scripts", "core", "lazy_tree.py");
@@ -770,10 +789,11 @@ async function main() {
   let treeGenFailed = false;
   if (!status.tree || isTreeStale(projectDir)) {
     if (hasCodeFiles(projectDir)) {
-      console.error("[*] Generating knowledge tree...");
-      const generated = generateTree(projectDir);
+      const background = status.tree;
+      console.error(background ? "[*] Refreshing knowledge tree in the background..." : "[*] Generating knowledge tree...");
+      const generated = background ? refreshTreeInBackground(projectDir) : generateTree(projectDir);
       if (generated) {
-        console.error("[ok] Knowledge tree generated");
+        console.error(background ? "[ok] Knowledge tree refresh started" : "[ok] Knowledge tree generated");
         status.tree = true;
       } else {
         console.error("[!] Failed to generate knowledge tree");
