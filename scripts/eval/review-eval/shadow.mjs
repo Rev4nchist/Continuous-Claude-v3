@@ -321,6 +321,9 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  * the retro starts against the shared week. liveClash never reads ledger rows, so a mirrored row cannot refuse a live run. { ok, copied } | { ok: false, reason }.
  */
 export function mirrorLedger(shadowLedger, liveLedger) {
+  // A source that is missing or cannot be read is not a finished copy: a caller that retries a pending copy (replay.mjs healPending) must keep its entry.
+  if (!existsSync(shadowLedger)) return { ok: false, reason: 'source-missing' };
+  try { readFileSync(shadowLedger, 'utf8'); } catch { return { ok: false, reason: 'source-unreadable' }; }
   const mine = readLedger(shadowLedger).entries.filter((e) => e.id && (e.phase === 'start' || e.phase === 'end'));
   if (mine.length === 0) return { ok: true, copied: 0 };
   mkdirSync(path.dirname(liveLedger), { recursive: true });
@@ -339,7 +342,8 @@ export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, repla
     // shadow root. The weekly headroom reads both ledgers (read only), so the retro runs count against the same shared week as the live runs.
     const shadowLedger = path.join(root, 'ledger.jsonl');
     // Catch-up first: a crash between an earlier replay and its mirror leaves a start the live week cannot see. A mirror that fails (the lock) stops the run.
-    if (mirror(shadowLedger, liveLedgerPath).ok !== true) return null;
+    const caught = mirror(shadowLedger, liveLedgerPath);
+    if (caught.ok !== true && caught.reason !== 'source-missing') return null; // no shadow ledger yet: nothing to copy
     const week = cursorBudget([...readLedger(liveLedgerPath).entries, ...readLedger(shadowLedger).entries], cfg, { now: now(), kind: 'shadow', need: 1 });
     if (!week.ok) return null;
     // The retro runs the engine with the v1 Grok arm; replayRun judges it by the freeze of that prompt version.

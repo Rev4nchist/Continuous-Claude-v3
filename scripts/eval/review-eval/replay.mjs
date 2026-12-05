@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultLedgerPath, prepareReview, readLedger, runReview } from '../../github/cursor-review.mjs';
+import { withLock } from '../../github/lib/file-lock.mjs';
 import { LOCAL_REVIEW_DEFAULTS, loadConfig as loadEngineConfig } from '../../github/local-review.mjs';
 import { cursorBudget, EVAL_SESSION, SHADOW_SESSION } from './budget.mjs';
 import { underLocalReview } from './config.mjs';
@@ -217,28 +218,47 @@ async function mirrorToLive(deps, from, to) {
 /** A scratch ledger whose copy to the live ledger failed is named in <live ledger>.pending-mirrors, one path a line. The copy is by id, so a retry never writes a start twice. */
 const pendingFile = (live) => `${live}.pending-mirrors`;
 
-/** mirrorToLive, and a failed copy goes to the pending file. Returns the result of the copy. */
+/**
+ * mirrorToLive, and a failed copy goes to the pending file as an absolute path. Returns the result of the copy.
+ * A source that does not exist has nothing to copy (a run that stopped before it reserved a start): it is not recorded, or it would stop every later replay.
+ */
 async function mirrorOrPend(deps, from, to) {
   const res = await mirrorToLive(deps, from, to);
-  if (res?.ok !== true) { try { appendFileSync(pendingFile(to), `${from}\n`); } catch { /* the next copy of this ledger still carries its starts */ } }
+  if (res?.ok !== true && res?.reason !== 'source-missing') addPending(to, path.resolve(from));
   return res;
 }
 
+// The pending file is read and rewritten under the live ledger lock, the lock the mirror and reserveRun use. The copies themselves run outside it: the mirror takes that lock too.
+const PENDING_LOCK_WAIT_MS = 1000;
+
+/** Appends one path under the lock. When the lock stays held the line is appended anyway: a late duplicate is harmless, a lost entry is not. */
+function addPending(live, source) {
+  const write = () => appendFileSync(pendingFile(live), `${source}\n`);
+  try { if (withLock(live, { lockWaitMs: PENDING_LOCK_WAIT_MS }, write)?.ok === false) write(); } catch { try { write(); } catch { /* the next copy of this ledger still carries its starts */ } }
+}
+
+const readPendingLines = (file) => [...new Set(readFileSync(file, 'utf8').split('\n').filter(Boolean))];
+
 /**
  * Retries each pending copy once. A copy that works leaves the file; one that fails stays for the next replay. Never throws.
- * Returns the paths still pending: those that failed now, and those another replay added while this loop ran. An unreadable file counts as one unknown entry.
+ * Returns the paths still pending: those that failed now, and those another replay added while the copies ran.
+ * Fail closed: the lock held too long, or a read of the file that fails, returns the file itself as one unknown entry and leaves it as it is.
  */
 async function healPending(deps, live) {
   const file = pendingFile(live);
   if (!existsSync(file)) return [];
-  const read = () => { try { return [...new Set(readFileSync(file, 'utf8').split('\n').filter(Boolean))]; } catch { return null; } };
-  const paths = read();
-  if (!paths) return [file];
+  const first = withLock(live, { lockWaitMs: PENDING_LOCK_WAIT_MS }, () => { try { return readPendingLines(file); } catch { return null; } });
+  if (!Array.isArray(first)) return [file];
   const failed = [];
-  for (const p of paths) if ((await mirrorToLive(deps, p, live))?.ok !== true) failed.push(p);
-  const keep = [...failed, ...(read() ?? []).filter((p) => !paths.includes(p))];
-  try { if (keep.length === 0) unlinkSync(file); else writeFileSync(file, `${keep.join('\n')}\n`); } catch { /* the next replay retries */ }
-  return keep;
+  for (const p of first) if ((await mirrorToLive(deps, p, live))?.ok !== true) failed.push(p);
+  const kept = withLock(live, { lockWaitMs: PENDING_LOCK_WAIT_MS }, () => {
+    let now;
+    try { now = readPendingLines(file); } catch { return null; } // a failed read is never an empty list
+    const keep = [...new Set([...failed, ...now.filter((p) => !first.includes(p))])];
+    try { if (keep.length === 0) unlinkSync(file); else writeFileSync(file, `${keep.join('\n')}\n`); } catch (err) { if (err.code !== 'ENOENT') return null; }
+    return keep;
+  });
+  return Array.isArray(kept) ? kept : [file];
 }
 
 function appendRun(file, rec) {
