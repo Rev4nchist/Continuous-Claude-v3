@@ -16,7 +16,7 @@ The page has three parts, all rendered by one script from the same data:
 
 A refresh renders a new HTML file and a new page body, uploads the file, and replaces the whole page body. The page holds no child page and no database. A frame height that Dave dragged resets on each refresh.
 
-The nightly task `CCv3-Lane-Snapshot` runs the export at 23:55 Central. It writes the 7 files to `~/.claude/state/lane-dash` and uploads nothing. The task also writes `flow.json` and `factory.json` for the Fleet app. They are not page sources: never read them here. The task `CCv3-FleetOps-Auto`, when enabled, runs the export every 30 minutes and leaves the pending flag on when the data changed. It writes nothing to Notion.
+The nightly task `CCv3-Lane-Snapshot` runs the export at 23:55 Central. It writes the 7 files to `~/.claude/state/lane-dash` and uploads nothing. The task also writes `flow.json` and `factory.json` for the Fleet app. They are not page sources: never read them here. There is no 30-minute export task: the export runs only in the nightly task. It writes nothing to Notion.
 
 ## Either account
 
