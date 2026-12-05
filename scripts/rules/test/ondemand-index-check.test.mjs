@@ -63,8 +63,15 @@ test('an inject rule that fits under the hook cap with the router lines is not r
   assert.deepEqual(sized('inject', 9400), []);
 });
 
-test('a deny-first rule with subagent block over the cap is not reported (a deny reason is not cut)', () => {
-  assert.deepEqual(sized('deny-first', 30000, 'block'), []);
+// Card lane-rule-quick-card: the deny-first block rules are no longer skipped. lane-board.md held 44,000 characters
+// and the reader of a cut deny reason got a 2,000 character preview. 9,500 characters plus 500 router lines is the cap.
+test('a deny-first rule with subagent block over the cap is reported (the reader of a cut deny reason gets a preview)', () => {
+  assert.match(sized('deny-first', 30000, 'block').join('\n'), /big\.md.*deny reason.*over the 10,000 character hook cap/);
+});
+
+test('a deny-first block rule of exactly 9,500 characters fits; a planted 9,501 character file fails', () => {
+  assert.deepEqual(sized('deny-first', 9500, 'block'), []);
+  assert.match(sized('deny-first', 9501, 'block').join('\n'), /big\.md.*10001 characters.*over the 10,000 character hook cap/);
 });
 
 test('a deny-first rule over the cap with no subagent block is reported (the router sends it to a subagent as inject)', () => {
