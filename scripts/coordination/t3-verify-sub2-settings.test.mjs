@@ -31,10 +31,41 @@ describe('verifySettings', () => {
     assert.equal(r.verdict, 'PASS', r.problems.join('; '));
     assert.ok(r.hooks.some((h) => h.command.includes('t3-advisory-guard.mjs')));
   });
-  it('fails invalid JSON and names no file text', () => {
-    const r = verifySettings('{"hooks": {"PreToolUse": [SECRET-TEXT', here);
-    assert.equal(r.verdict, 'FAIL');
-    assert.ok(!r.problems.join(' ').includes('SECRET-TEXT'));
+  it('fails invalid JSON with one fixed line that holds no parser text (CLI finding 10)', () => {
+    for (const bad of ['{"hooks": {"PreToolUse": [SECRET-TEXT', '{"token": "sk-live-abc" "x": 1}', '']) {
+      const r = verifySettings(bad, here);
+      assert.equal(r.verdict, 'FAIL');
+      assert.deepEqual(r.problems, ['settings.json is not valid JSON']);
+    }
+  });
+  it('fails a command that only names the guard file (CLI finding 7)', () => {
+    for (const command of [
+      'echo C:/Users/dkhay/.claude/hooks/dist/t3-advisory-guard.mjs',
+      'node C:/Users/dkhay/.claude/hooks/dist/other.mjs C:/Users/dkhay/.claude/hooks/dist/t3-advisory-guard.mjs',
+      'node -e 1 C:/Users/dkhay/.claude/hooks/dist/t3-advisory-guard.mjs',
+      'true # node C:/Users/dkhay/.claude/hooks/dist/t3-advisory-guard.mjs',
+    ]) {
+      assert.equal(verifySettings(doc([entry('.*', command)]), here).verdict, 'FAIL', command);
+    }
+  });
+  it('passes the plain node call, a quoted path with spaces and a ~ path (CLI finding 6)', () => {
+    for (const [command, want] of [
+      [GUARD, 'C:/Users/dkhay/.claude/hooks/dist/t3-advisory-guard.mjs'],
+      ['node "C:/Users/Test User/.claude/hooks/dist/t3-advisory-guard.mjs"', 'C:/Users/Test User/.claude/hooks/dist/t3-advisory-guard.mjs'],
+      ["node 'C:/Users/Test User/.claude/hooks/dist/t3-advisory-guard.mjs'", 'C:/Users/Test User/.claude/hooks/dist/t3-advisory-guard.mjs'],
+      ['node ~/.claude/hooks/dist/t3-advisory-guard.mjs', 'C:/Users/Test User/.claude/hooks/dist/t3-advisory-guard.mjs'],
+    ]) {
+      const seen = [];
+      const r = verifySettings(doc([entry('.*', command)]), (p) => { seen.push(p); return true; }, 'C:\\Users\\Test User');
+      assert.equal(r.verdict, 'PASS', `${command}: ${r.problems.join('; ')}`);
+      assert.deepEqual(seen, [want], command);
+    }
+  });
+  it('fails a matcher that lists the probe tools and nothing else (CLI finding 9)', () => {
+    const probeList = 'Bash|PowerShell|Read|Glob|Grep|Write|Edit|NotebookEdit|Agent|Task|WebFetch|WebSearch|mcp__t3-code__pull_request_merge|mcp__notion__notion-update-page|mcp__playwright__browser_navigate';
+    for (const m of [probeList, 'mcp__.*|Bash|PowerShell|Read|Glob|Grep|Write|Edit|NotebookEdit|Agent|Task|WebFetch|WebSearch']) {
+      assert.equal(verifySettings(doc([entry(m, GUARD)]), here).verdict, 'FAIL', m);
+    }
   });
   it('fails when no guard is registered', () => {
     assert.equal(verifySettings(doc([entry('.*', 'node x/other.mjs')]), here).verdict, 'FAIL');
@@ -78,6 +109,10 @@ describe('helpers', () => {
     assert.equal(distFileOf('node ~/.claude/hooks/dist/a.mjs', 'C:\\Users\\x'), 'C:/Users/x/.claude/hooks/dist/a.mjs');
     assert.equal(distFileOf('echo hi'), null);
   });
+  it('distFileOf keeps the whole path of a quoted file with spaces (CLI finding 6)', () => {
+    assert.equal(distFileOf('node "C:/Users/Test User/.claude/hooks/dist/a.mjs"'), 'C:/Users/Test User/.claude/hooks/dist/a.mjs');
+    assert.equal(distFileOf("node 'C:/Users/Test User/.claude/hooks/dist/a.mjs'"), 'C:/Users/Test User/.claude/hooks/dist/a.mjs');
+  });
 });
 
 describe('main and the CLI', () => {
@@ -91,6 +126,14 @@ describe('main and the CLI', () => {
     main(['--settings', FIXTURE], (s) => lines.push(s));
     assert.ok(lines.some((l) => l.includes('registered hooks: 4')), lines.join('\n'));
     assert.equal(lines.filter((l) => l.startsWith('  PreToolUse')).length, 4);
+  });
+  it('with --json, a settings path that exists but cannot be read still prints one JSON failure object (CLI finding 8)', () => {
+    const lines = [];
+    // a folder exists but cannot be read as a file: the same read failure as a locked or unreadable settings file
+    const code = main(['--settings', HERE, '--json'], (s) => lines.push(s));
+    assert.equal(code, 1);
+    const parsed = JSON.parse(lines.join('\n'));
+    assert.equal(parsed.verdict, 'FAIL');
   });
   it('runs as a program and exits 2 for a missing file', () => {
     const r = spawnSync(process.execPath, [SCRIPT, '--settings', join(HERE, 'no-such-settings.json')], { encoding: 'utf8' });

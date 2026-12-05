@@ -180,14 +180,15 @@ describe('T6 t3-to-seat.mjs: contained --file and --summary-file', () => {
   it('denies the good shape when the cwd is missing', () => {
     expect(allowed({ tool_name: 'Bash', tool_input: { command: good } })).toBe(false);
   });
-  it('denies a --summary-file whose path runs through a junction out of the folder', () => {
-    const link = path.join(adv, 'jx');
-    fs.mkdirSync(path.join(other, 'adversarial-target'), { recursive: true });
-    fs.writeFileSync(path.join(other, 'adversarial-target', 'sum.md'), 'x\n');
-    try { fs.symlinkSync(path.join(other, 'adversarial-target'), link, 'junction'); } catch { return; }
-    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/jx/sum.md`;
+  it('denies a flat --summary-file name that is a link to a file outside the folder (the real-path check, not the name rule)', () => {
+    // CLI finding 3: a nested name fails the name rule before the real-path check runs. A flat link passes the name rule.
+    const target = path.join(other, 'outside-summary.md');
+    fs.writeFileSync(target, 'outside text\n');
+    const link = path.join(adv, 'linked-sum.md');
+    try { fs.symlinkSync(target, link, 'file'); } catch { return; } // no link right on this machine: skip (CI on Linux runs it)
+    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/linked-sum.md`;
     expect(allowed(shell(cmd))).toBe(false);
-    fs.rmSync(link, { recursive: true, force: true });
+    fs.rmSync(link, { force: true });
   });
   it('denies the good shape when the cwd is a link out of the primary checkout', () => {
     const link = path.join(root, 'link-cwd');
@@ -350,8 +351,11 @@ describe('allow rows', () => {
 
   it.each([
     ['Read', { file_path: path.join(primary, 'AGENTS.md') }],
-    ['Glob', { pattern: '**/*.ts' }],
-    ['Grep', { pattern: 'decide', path: primary }],
+    // a search root must be a folder that holds no answer-key path: a root Grep or Glob needs a narrower folder (seat 11:01)
+    ['Glob', { pattern: '**/*.ts', path: path.join(primary, 'scripts', 'coordination') }],
+    ['Glob', { pattern: '*.md', path: adv }],
+    ['Grep', { pattern: 'decide', path: path.join(primary, 'scripts', 'coordination') }],
+    ['Grep', { pattern: 'decide', path: adv }],
     ['Write', { file_path: path.join(adv, 'new-brief.md'), content: 'x' }],
     ['Write', { file_path: '.claudedocs/adversarial/new-rel.md', content: 'x' }],
     ['Edit', { file_path: path.join(adv, 'pending.md'), old_string: 'Body', new_string: 'Body2' }],
@@ -362,6 +366,73 @@ describe('allow rows', () => {
     ['mcp__t3-code__task_status', {}],
   ])('allows %s %j', (name, input) => {
     expect(allowed(tool(name, input as Record<string, unknown>))).toBe(true);
+  });
+});
+
+/**
+ * CLI review round 1 on head 9123c66c, three answer-key reads that the segment check let through (seat ruling 2026-12-05, V7.6 round 1).
+ * Shell lines: the RAW text is denied when it holds a banned word or an answer-key path or the dataset basename anywhere, ref:path tail included.
+ * Read, Glob, Grep: the target is denied when it equals, is inside or is an ancestor of one of the three answer-key paths.
+ * Each group names the source change that breaks it:
+ *   git ref:path tail -> check only whole segments of a token        dataset file name -> list only the three segment words
+ *   root Grep or Glob -> check only the given path and glob, not the folders below it
+ */
+const DATASET = '.claudedocs/2026-11-01-pr-review-dataset.json';
+const EVAL_CONFIG = 'scripts/eval/review-eval/config.json';
+const GOLD_DIR = 'scripts/eval/review-eval/gold';
+
+describe('answer-key reads: shell raw text', () => {
+  it.each([
+    'git show HEAD:holdout/answers.md',
+    'git show HEAD:gold/x.json',
+    `git show HEAD:${GOLD_DIR}/x.json`,
+    `git show HEAD:${EVAL_CONFIG}`,
+    `git show HEAD:${DATASET}`,
+    `git show d1a732e5:${DATASET}`,
+    `git log -- ${DATASET}`,
+    `git diff HEAD~1 -- ${GOLD_DIR}`,
+    'git log -n 3 -- 2026-11-01-pr-review-dataset.json',
+    'git show HEAD:.env',
+    'git show HEAD:.ssh/id_rsa',
+    'git show HEAD:docs/Holdout/x.md',
+    'git log golden',
+  ])('denies %s', (cmd) => {
+    expect(allowed(shell(cmd))).toBe(false);
+    expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
+  });
+  it('still allows a git show of an ordinary tracked file', () => {
+    expect(allowed(shell('git show HEAD:AGENTS.md'))).toBe(true);
+    expect(allowed(shell('git show HEAD:docs/coordination/standard.md'))).toBe(true);
+  });
+});
+
+describe('answer-key reads: Read, Glob and Grep targets', () => {
+  const at = (...segs: string[]) => path.join(primary, ...segs);
+  it.each([
+    ['Read', { file_path: at('.claudedocs', '2026-11-01-pr-review-dataset.json') }],
+    ['Read', { file_path: '.claudedocs/2026-11-01-pr-review-dataset.json' }],
+    ['Read', { file_path: at('scripts', 'eval', 'review-eval', 'gold', 'x.json') }],
+    ['Grep', { pattern: '.*', path: primary }],
+    ['Grep', { pattern: '.*' }],
+    ['Grep', { pattern: '.*', path: path.dirname(primary) }],
+    ['Grep', { pattern: 'x', path: at('.claudedocs') }],
+    ['Grep', { pattern: 'x', path: at('scripts') }],
+    ['Grep', { pattern: 'x', path: at('scripts', 'eval') }],
+    ['Grep', { pattern: 'x', glob: '.claudedocs/*dataset*' }],
+    ['Grep', { pattern: 'x', path: adv, glob: '../2026-11-01-pr-review-dataset.json' }],
+    ['Glob', { pattern: '**/*.md' }],
+    ['Glob', { pattern: '*.json', path: at('.claudedocs') }],
+    ['Glob', { pattern: 'scripts/eval/**' }],
+    ['Glob', { pattern: `${primary.replace(/\\/g, '/')}/.claudedocs/*.json` }],
+  ])('denies %s %j', (name, input) => {
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(false);
+  });
+
+  it('keeps the three answer-key paths equal to board-mask.mjs (a copy in the hook, compared here)', async () => {
+    const text = fs.readFileSync(path.join(HERE, '..', '..', '..', '..', 'scripts', 'coordination', 'board-mask.mjs'), 'utf8');
+    const read = (name: string) => new RegExp(`export const ${name} = '([^']+)'`).exec(text)?.[1];
+    const mod = (await import('../t3-advisory-guard.js')) as unknown as { ANSWER_KEY_PATHS?: string[] };
+    expect([...(mod.ANSWER_KEY_PATHS ?? [])].sort()).toEqual([read('DATASET_REL'), read('EVAL_CONFIG_REL'), read('GOLD_DIR_REL')].sort());
   });
 });
 
@@ -395,6 +466,13 @@ describe('M the Max settings fixture', () => {
     for (const name of ['Bash', 'PowerShell', 'Read', 'Write', 'Edit', 'NotebookEdit', 'Agent', 'mcp__t3-code__pull_request_merge', 'mcp__notion__x']) {
       expect(re.test(name), name).toBe(true);
     }
+  });
+  it('registers holdout-scan only on the tools its own runtime gate handles (CLI finding 5)', () => {
+    const hs = entries.find((e) => e.hooks.some((h) => /holdout-scan\.mjs/.test(h.command)));
+    expect(hs).toBeDefined();
+    const re = new RegExp(`^(?:${hs?.matcher ?? ''})$`);
+    for (const n of ['Write', 'Edit', 'Bash', 'PowerShell']) expect(re.test(n), n).toBe(true);
+    for (const n of ['Read', 'Glob', 'Grep']) expect(re.test(n), n).toBe(false);
   });
   it('keeps the Ultra-only coordination hooks out of the Max fixture', () => {
     const text = JSON.stringify(fixture);

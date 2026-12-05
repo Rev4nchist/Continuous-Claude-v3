@@ -91,16 +91,19 @@ describe('resolveSummary', () => {
   it('passes --summary through when no file is named', () => {
     assert.deepEqual(resolveSummary({ summary: 'x' }, primary, primary), { summary: 'x', text: '' });
   });
-  for (const [name, flags] of [
-    ['an absolute file outside the folder', { 'summary-file': outside }],
-    ['a .. segment', { 'summary-file': '.claudedocs/adversarial/../../outside.md' }],
-    ['a file of the primary root', { 'summary-file': 'continuous-claude' }],
-    ['both --summary and --summary-file', { summary: 'x', 'summary-file': '.claudedocs/adversarial/sum.md' }],
-    ['a file with two lines', { 'summary-file': '.claudedocs/adversarial/two.md' }],
-    ['an empty file', { 'summary-file': '.claudedocs/adversarial/empty.md' }],
-    ['a missing file', { 'summary-file': '.claudedocs/adversarial/nope.md' }],
+  // Each flags object is made inside the test: `outside` is set in before(), and a table built at load time would hold undefined (CLI finding 1).
+  for (const [name, makeFlags] of [
+    ['an absolute file outside the folder', () => ({ 'summary-file': outside })],
+    ['a .. segment', () => ({ 'summary-file': '.claudedocs/adversarial/../../outside.md' })],
+    ['a file of the primary root', () => ({ 'summary-file': 'continuous-claude' })],
+    ['both --summary and --summary-file', () => ({ summary: 'x', 'summary-file': '.claudedocs/adversarial/sum.md' })],
+    ['a file with two lines', () => ({ 'summary-file': '.claudedocs/adversarial/two.md' })],
+    ['an empty file', () => ({ 'summary-file': '.claudedocs/adversarial/empty.md' })],
+    ['a missing file', () => ({ 'summary-file': '.claudedocs/adversarial/nope.md' })],
   ]) {
     it(`refuses ${name} with exit 1`, () => {
+      const flags = makeFlags();
+      assert.ok(Object.values(flags).every((v) => typeof v === 'string' && v !== ''), 'the flags are made after setup');
       assert.equal(stopCode(() => resolveSummary(flags, primary, primary)), 1);
     });
   }
