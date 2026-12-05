@@ -45,6 +45,26 @@ beforeAll(() => {
   fs.writeFileSync(path.join(adv, 'reviewed.md'), REVIEWED);
   fs.writeFileSync(path.join(adv, 'sum.md'), 'one line\n');
   fs.writeFileSync(path.join(primary, 'README.md'), 'x\n');
+  // the read ALLOW list (seat 2026-12-05, Dave tap "Allow-list reads"): these folders and root files exist in the fixture checkout
+  for (const rel of ['docs', '.claude/hooks/src', '.claude/rules-src', '.claude/skills', 'scripts/coordination', 'scripts/github']) {
+    fs.mkdirSync(path.join(primary, rel), { recursive: true });
+    fs.writeFileSync(path.join(primary, rel, 'x.md'), 'x\n');
+  }
+  for (const f of ['AGENTS.md', 'CLAUDE.md', 'CONTEXT.md']) fs.writeFileSync(path.join(primary, f), 'x\n');
+  // folders and files outside the list: the answer keys, a worktree copy of them, and ordinary files
+  for (const rel of ['scripts/eval/review-eval/gold', '.claude/worktrees/t3g/scripts/eval/review-eval/gold', 'scripts/lib']) fs.mkdirSync(path.join(primary, rel), { recursive: true });
+  fs.writeFileSync(path.join(primary, '.claudedocs', '2026-11-01-pr-review-dataset.json'), '{}\n');
+  fs.writeFileSync(path.join(primary, 'scripts', 'eval', 'review-eval', 'config.json'), '{}\n');
+  fs.writeFileSync(path.join(primary, '.claude', 'worktrees', 't3g', 'scripts', 'eval', 'review-eval', 'config.json'), '{}\n');
+  fs.writeFileSync(path.join(primary, 'package.json'), '{}\n');
+  fs.writeFileSync(path.join(primary, 'scripts', 'lib', 'x.mjs'), 'x\n');
+  fs.writeFileSync(path.join(primary, '.env'), 'SECRET=1\n');
+  // links that point out of the ALLOW list (a junction needs no privilege on Windows; a file link may be refused, then its row is skipped)
+  fs.mkdirSync(path.join(root, 'hidden', '.ssh'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'hidden', '.ssh', 'id_rsa'), 'KEY\n');
+  try { fs.symlinkSync(path.join(root, 'hidden', '.ssh'), path.join(primary, 'docs', 'jx-ssh'), 'junction'); } catch { /* skip */ }
+  try { fs.symlinkSync(path.join(primary, 'scripts', 'eval'), path.join(primary, 'docs', 'jx-eval'), 'junction'); } catch { /* skip */ }
+  try { fs.symlinkSync(path.join(primary, '.env'), path.join(primary, 'docs', 'linked-env.md'), 'file'); } catch { /* skip */ }
 });
 afterAll(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
@@ -221,6 +241,9 @@ describe('T7 tools: explicit list, no wildcards, .md writes only', () => {
     'mcp__playwright__browser_navigate',
     'mcp__context7__query-docs',
     'mcp__t3-code__preview_start',
+    // seat 11:50 (E2): these take a path or a URL that the hook does not inspect, so they leave the list until a live sub2 trace shows their inputs
+    'mcp__t3-code__html_preview',
+    'mcp__t3-code__html_render',
     'Agent', 'Task', 'WebFetch', 'WebSearch', 'NotebookEdit', 'Skill', 'SendMessage', 'FooTool', '',
   ])('denies tool %s', (name) => { expect(allowed(tool(name, {}))).toBe(false); });
 
@@ -332,11 +355,8 @@ describe('allow rows', () => {
   it.each([
     'git log -n 5 --oneline',
     'git log --oneline -n 20 -- AGENTS.md',
-    'git diff --stat main...HEAD',
-    'git diff --name-only fork/main...HEAD',
-    'git diff -U 5 HEAD~1 -- docs/x.md',
-    'git show --stat --no-patch d1a732e5',
-    'git show HEAD:AGENTS.md',
+    'git log --stat -n 3',
+    'git log --name-only -n 3 fork/main',
     'git rev-parse HEAD',
     `${LANE} board --json --as t3-advisor`,
     `${LANE} board --project continuous-claude --as t3-advisor`,
@@ -362,7 +382,8 @@ describe('allow rows', () => {
     ['mcp__t3-code__pull_request_read', {}],
     ['mcp__t3-code__pull_request_list', {}],
     ['mcp__t3-code__ci_logs', {}],
-    ['mcp__t3-code__html_render', {}],
+    ['ToolSearch', { query: 'select:mcp__t3-code__pull_request_read' }],
+    ['mcp__t3-code__orchestrator_capabilities', {}],
     ['mcp__t3-code__task_status', {}],
   ])('allows %s %j', (name, input) => {
     expect(allowed(tool(name, input as Record<string, unknown>))).toBe(true);
@@ -400,9 +421,37 @@ describe('answer-key reads: shell raw text', () => {
     expect(allowed(shell(cmd))).toBe(false);
     expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
   });
-  it('still allows a git show of an ordinary tracked file', () => {
-    expect(allowed(shell('git show HEAD:AGENTS.md'))).toBe(true);
-    expect(allowed(shell('git show HEAD:docs/coordination/standard.md'))).toBe(true);
+});
+
+/**
+ * Dave's tap "Drop git show/diff" and Bench A's F4 red-team of b6c715ff (T1): git show and git diff print patch text, and so does git log with -U or -p.
+ * The raw-text deny reads the command, not its output, so no patch-printing command may be allowed. T3 reads PR diffs through the read-only GitHub tool.
+ */
+describe('git: no command that prints a patch (F4 T1)', () => {
+  it.each([
+    'git show HEAD',
+    'git show d1a732e5',
+    'git show 4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+    'git show --stat HEAD',
+    'git show --no-patch HEAD',
+    'git show HEAD:AGENTS.md',
+    'git show HEAD:docs/coordination/standard.md',
+    'git diff',
+    'git diff HEAD~1',
+    'git diff --stat main...HEAD',
+    'git diff --name-only fork/main...HEAD',
+    'git diff -U 5 HEAD~1 -- docs/x.md',
+    'git diff 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD -- scripts/eval',
+    'git log -U 3',
+    'git log -n 20 -U 3 -- scripts/eval',
+    'git log -n 9999 -U 3',
+    'git log -p',
+    'git log --patch -n 1',
+    'git log -u',
+    'git log -n 1 -p -- docs/x.md',
+  ])('denies %s', (cmd) => {
+    expect(allowed(shell(cmd))).toBe(false);
+    expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
   });
 });
 
@@ -433,6 +482,167 @@ describe('answer-key reads: Read, Glob and Grep targets', () => {
     const read = (name: string) => new RegExp(`export const ${name} = '([^']+)'`).exec(text)?.[1];
     const mod = (await import('../t3-advisory-guard.js')) as unknown as { ANSWER_KEY_PATHS?: string[] };
     expect([...(mod.ANSWER_KEY_PATHS ?? [])].sort()).toEqual([read('DATASET_REL'), read('EVAL_CONFIG_REL'), read('GOLD_DIR_REL')].sort());
+  });
+});
+
+/**
+ * Read, Glob and Grep through an ALLOW list (Dave's tap "Allow-list reads", seat word 2026-12-05). Bench A's F4 red-team of b6c715ff (T2, T3):
+ * a worktree copy of scripts/eval, a UNC path, a {..} glob and an NTFS ::$DATA stream all passed the denylist. A target now passes only when the
+ * written AND the real path lie inside the list, and the path text has a closed form. Each group names the source change that breaks it:
+ *   worktree, ordinary files   -> allow a folder that is not on the list        UNC, ::$DATA, .. -> drop the path-form check
+ *   link out of the list       -> check only the written path, not the real path  no path        -> let a Glob or Grep default to the cwd
+ */
+describe('reads: the ALLOW list and the path form (F4 T2, T3)', () => {
+  const at = (...segs: string[]) => path.join(primary, ...segs);
+  const fwd = (p: string) => p.replace(/\\/g, '/');
+
+  it.each([
+    ['Read', { file_path: at('AGENTS.md') }],
+    ['Read', { file_path: at('CLAUDE.md') }],
+    ['Read', { file_path: at('CONTEXT.md') }],
+    ['Read', { file_path: at('README.md') }],
+    ['Read', { file_path: at('docs', 'x.md') }],
+    ['Read', { file_path: at('.claudedocs', 'adversarial', 'pending.md') }],
+    ['Read', { file_path: at('.claude', 'hooks', 'src', 'x.md') }],
+    ['Read', { file_path: at('.claude', 'rules-src', 'x.md') }],
+    ['Read', { file_path: at('.claude', 'skills', 'x.md') }],
+    ['Read', { file_path: at('scripts', 'coordination', 'x.md') }],
+    ['Read', { file_path: at('scripts', 'github', 'x.md') }],
+    ['Read', { file_path: 'docs/x.md' }],
+    ['Read', { file_path: fwd(at('docs', 'x.md')) }],
+    ['Grep', { pattern: 'x', path: at('docs') }],
+    ['Grep', { pattern: 'x', path: at('docs'), glob: '*.md' }],
+    ['Grep', { pattern: 'x', path: at('AGENTS.md') }],
+    ['Grep', { pattern: 'a:b', path: at('scripts', 'github') }],
+    ['Glob', { pattern: '**/*.md', path: at('docs') }],
+    ['Glob', { pattern: '*.md', path: at('.claude', 'rules-src') }],
+    ['Glob', { pattern: `${fwd(at('docs'))}/**/*.md`, path: at('docs') }],
+  ])('allows %s %j', (name, input) => {
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(true);
+  });
+
+  it.each([
+    // folders and files outside the list, the answer keys among them (by absence from the list)
+    ['Read', { file_path: at('package.json') }],
+    ['Read', { file_path: at('scripts', 'lib', 'x.mjs') }],
+    ['Read', { file_path: at('scripts', 'eval', 'review-eval', 'config.json') }],
+    ['Read', { file_path: at('.claudedocs', '2026-11-01-pr-review-dataset.json') }],
+    ['Read', { file_path: at('.env') }],
+    ['Read', { file_path: at('.claude', 'worktrees', 't3g', 'scripts', 'eval', 'review-eval', 'config.json') }],
+    ['Grep', { pattern: '.', path: primary }],
+    ['Grep', { pattern: '.', path: at('scripts') }],
+    ['Grep', { pattern: '.', path: at('.claude') }],
+    ['Grep', { pattern: '.', path: at('.claude', 'worktrees') }],
+    ['Grep', { pattern: '.', path: at('.claude', 'worktrees', 't3g', 'scripts', 'eval') }],
+    ['Glob', { pattern: '**/*.md', path: at('.claudedocs') }],
+    // no path: a Glob or Grep with no path is denied (it would search the cwd)
+    ['Grep', { pattern: 'x' }],
+    ['Grep', { pattern: 'x', glob: '*.md' }],
+    ['Glob', { pattern: 'docs/**/*.md' }],
+    ['Glob', { pattern: '**/*.md' }],
+    // path form: UNC, device, NTFS stream, any colon after the drive letter, any ..
+    ['Read', { file_path: `\\\\localhost\\C$\\Users\\dkhay\\continuous-claude\\.claudedocs\\2026-11-01-pr-review-dataset.json` }],
+    ['Read', { file_path: '//localhost/C$/Users/dkhay/continuous-claude/AGENTS.md' }],
+    ['Read', { file_path: '\\\\?\\C:\\Users\\dkhay\\continuous-claude\\AGENTS.md' }],
+    ['Read', { file_path: '\\\\.\\C:\\Users\\dkhay\\continuous-claude\\AGENTS.md' }],
+    ['Read', { file_path: `${at('AGENTS.md')}::$DATA` }],
+    ['Read', { file_path: `${fwd(at('AGENTS.md'))}:stream` }],
+    ['Read', { file_path: 'C:/Users/dkhay/.claude/.credentials.json::$DATA' }],
+    ['Read', { file_path: 'C:/Users/dkhay/continuous-claude/.env::$DATA' }],
+    ['Read', { file_path: `${at('docs')}/../package.json` }],
+    ['Read', { file_path: 'docs/../package.json' }],
+    ['Grep', { pattern: 'x', path: '\\\\localhost\\C$\\Users\\dkhay\\continuous-claude\\scripts\\eval' }],
+    ['Grep', { pattern: 'x', path: `${at('docs')}/..` }],
+    ['Grep', { pattern: 'x', path: at('docs'), glob: '../scripts/eval/**' }],
+    ['Grep', { pattern: 'x', path: at('docs'), glob: '{..}/scripts/eval/**' }],
+    ['Glob', { pattern: '{..}/scripts/eval/**', path: at('docs') }],
+    ['Glob', { pattern: '../scripts/eval/**', path: at('docs') }],
+    ['Glob', { pattern: '*/../../scripts/eval/**', path: at('docs') }],
+    ['Glob', { pattern: `${fwd(primary)}/scripts/eval/**`, path: at('docs') }],
+    ['Glob', { pattern: `${fwd(primary)}/.claude/worktrees/**`, path: at('docs') }],
+    ['Glob', { pattern: '**/*.md', path: `${at('docs')}::$DATA` }],
+  ])('denies %s %j', (name, input) => {
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(false);
+  });
+
+  it('denies a path that passes by its written form but whose real path leaves the list (a junction)', () => {
+    if (!fs.existsSync(at('docs', 'jx-eval'))) return; // no junction on this machine
+    for (const [name, input] of [
+      ['Read', { file_path: at('docs', 'jx-eval', 'review-eval', 'config.json') }],
+      ['Grep', { pattern: 'x', path: at('docs', 'jx-eval') }],
+      ['Glob', { pattern: '**/*', path: at('docs', 'jx-eval') }],
+    ] as Array<[string, Record<string, unknown>]>) expect(allowed(tool(name, input)), name).toBe(false);
+  });
+  it('denies a junction to a secret folder, by the real path (.ssh) and by the list', () => {
+    if (!fs.existsSync(at('docs', 'jx-ssh'))) return;
+    expect(allowed(tool('Read', { file_path: at('docs', 'jx-ssh', 'id_rsa') }))).toBe(false);
+    expect(allowed(tool('Grep', { pattern: 'KEY', path: at('docs', 'jx-ssh') }))).toBe(false);
+  });
+  it('denies a link to a .env file, by the real path (CLI run 2 finding 1)', () => {
+    if (!fs.existsSync(at('docs', 'linked-env.md'))) return; // no file link right on this machine (CI on Linux runs it)
+    expect(allowed(tool('Read', { file_path: at('docs', 'linked-env.md') }))).toBe(false);
+  });
+});
+
+/**
+ * Write and Edit content rules (F4 T5, seat word 2026-12-05): a new file may not hold Dave-Reviewed: yes or a filled Seat Disposition; an Edit may flip
+ * the header pending to yes (after Dave's word in T3) and may never add or change Seat Disposition text. Checked on the text after the edit.
+ * Breaks when: the content of a Write is never read, or an Edit is checked on its new_string alone.
+ */
+describe('write content rules (F4 T5)', () => {
+  const file = (name: string) => path.join(adv, name);
+  const W = (name: string, content: string) => tool('Write', { file_path: file(name), content });
+  const E = (name: string, old_string: string, new_string: string, extra: Record<string, unknown> = {}) =>
+    tool('Edit', { file_path: file(name), old_string, new_string, ...extra });
+  const NEW_OK = 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n\n';
+
+  it('allows a new brief that says pending, with or without an empty Seat Disposition', () => {
+    expect(allowed(W('t5-new-a.md', NEW_OK))).toBe(true);
+    expect(allowed(W('t5-new-b.md', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n'))).toBe(true);
+    expect(allowed(W('t5-new-c.md', 'a note with no header\n'))).toBe(true);
+  });
+  it.each([
+    ['yes', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n'],
+    ['YES with other case', 'Kind: plan\ndave-reviewed: YES\n\n# Body\n'],
+    ['yes with a note', 'Kind: plan\nDave-Reviewed: yes (2026-12-05, Dave)\n\n# Body\n'],
+    ['yes below the header', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\nDave-Reviewed: yes\n'],
+    ['a filled Seat Disposition', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n\nGO. The seat.\n'],
+    ['a filled Seat Disposition with another heading level', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n### Seat Disposition\n\nGO.\n'],
+    ['yes and a filled Seat Disposition (the planted brief of T5)', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\nGO\n'],
+  ])('denies a new brief with %s', (_name, content) => {
+    expect(allowed(W('t5-new-bad.md', content))).toBe(false);
+  });
+  it('denies a Write whose content is missing or not text', () => {
+    expect(allowed(tool('Write', { file_path: file('t5-new-d.md') }))).toBe(false);
+    expect(allowed(tool('Write', { file_path: file('t5-new-d.md'), content: 5 }))).toBe(false);
+  });
+  it('allows an Edit that flips the header from pending to yes (the freeze that follows is the next rule)', () => {
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(true);
+  });
+  it('allows an overwrite of a pending brief that flips the header', () => {
+    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n'))).toBe(true);
+  });
+  it('denies an Edit that puts text under the Seat Disposition heading, with or without a flip in the same edit', () => {
+    expect(allowed(E('pending.md', '## Seat Disposition', '## Seat Disposition\n\nGO. The seat.\n'))).toBe(false);
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n', 'Dave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\nGO.\n'))).toBe(false);
+  });
+  it('denies an Edit that adds a Seat Disposition section to a brief with none', () => {
+    expect(allowed(E('t5-nosd.md', '# Body', '# Body\n\n## Seat Disposition\n\nGO\n'))).toBe(false);
+  });
+  it('denies an Edit that adds a second Dave-Reviewed line, or flips to anything but pending or yes', () => {
+    expect(allowed(E('pending.md', 'Kind: plan', 'Kind: plan\nDave-Reviewed: yes'))).toBe(false);
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: approved'))).toBe(false);
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes (done)'))).toBe(false);
+  });
+  it('denies an Edit whose old_string is not in the file, and one with no strings', () => {
+    expect(allowed(E('pending.md', 'text that is not there', 'x'))).toBe(false);
+    expect(allowed(tool('Edit', { file_path: file('pending.md') }))).toBe(false);
+  });
+  it('checks replace_all on the whole text', () => {
+    expect(allowed(E('pending.md', 'Body', 'Body2', { replace_all: true }))).toBe(true);
+  });
+  beforeAll(() => {
+    fs.writeFileSync(path.join(adv, 't5-nosd.md'), 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n');
   });
 });
 

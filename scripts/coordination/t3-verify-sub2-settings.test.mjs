@@ -11,7 +11,8 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -60,6 +61,66 @@ describe('verifySettings', () => {
       assert.equal(r.verdict, 'PASS', `${command}: ${r.problems.join('; ')}`);
       assert.deepEqual(seen, [want], command);
     }
+  });
+  // F4 T4 and CLI run 2 findings 2 to 5: a registration that Claude Code would not run as a blocking command hook must not pass.
+  it('fails when disableAllHooks is on, in any form but false or absent (F4 T4)', () => {
+    for (const v of [true, 'true', 1, {}]) {
+      const text = JSON.stringify({ disableAllHooks: v, hooks: { PreToolUse: [entry('.*', GUARD)] } });
+      const r = verifySettings(text, here);
+      assert.equal(r.verdict, 'FAIL', JSON.stringify(v));
+      assert.match(r.problems.join(' '), /disableAllHooks/);
+    }
+    for (const v of [false, undefined]) {
+      const text = JSON.stringify({ disableAllHooks: v, hooks: { PreToolUse: [entry('.*', GUARD)] } });
+      assert.equal(verifySettings(text, here).verdict, 'PASS', JSON.stringify(v));
+    }
+  });
+  it('reads settings.local.json beside it: disableAllHooks there fails, bad JSON there fails, a clean one passes (F4 T4)', () => {
+    const ok = doc([entry('.*', GUARD)]);
+    const run = (local) => verifySettings(ok, here, 'C:\\Users\\Test', local);
+    assert.equal(run(null).verdict, 'PASS');
+    assert.equal(run('{}').verdict, 'PASS');
+    assert.equal(run('{"disableAllHooks": false}').verdict, 'PASS');
+    const bad = run('{"disableAllHooks": true}');
+    assert.equal(bad.verdict, 'FAIL');
+    assert.match(bad.problems.join(' '), /settings\.local\.json.*disableAllHooks/);
+    assert.equal(run('{ not json').verdict, 'FAIL');
+  });
+  it('fails a guard handler that is not type command (F4 T4, CLI finding 3)', () => {
+    for (const handler of [{ type: 'prompt', command: GUARD }, { type: 'agent', command: GUARD }, { command: GUARD }, { type: 'http', command: GUARD }]) {
+      const text = JSON.stringify({ hooks: { PreToolUse: [{ matcher: '.*', hooks: [handler] }] } });
+      assert.equal(verifySettings(text, here).verdict, 'FAIL', JSON.stringify(handler));
+    }
+  });
+  it('fails an async guard handler (CLI finding 4) and passes async false', () => {
+    const mk = (extra) => JSON.stringify({ hooks: { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: GUARD, ...extra }] }] } });
+    assert.equal(verifySettings(mk({ async: true }), here).verdict, 'FAIL');
+    assert.equal(verifySettings(mk({ async: false }), here).verdict, 'PASS');
+  });
+  it('fails a guard timeout under 5 seconds or not a number (F4 T4) and passes 5 or more or none', () => {
+    const mk = (extra) => JSON.stringify({ hooks: { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: GUARD, ...extra }] }] } });
+    for (const t of [0.001, 0, 1, 4.9, -5, 'fast', null]) assert.equal(verifySettings(mk({ timeout: t }), here).verdict, 'FAIL', String(t));
+    for (const t of [5, 10, 60]) assert.equal(verifySettings(mk({ timeout: t }), here).verdict, 'PASS', String(t));
+    assert.equal(verifySettings(mk({}), here).verdict, 'PASS');
+  });
+  it('fails a quoted ~ or $HOME path, which the shell does not expand (CLI finding 2)', () => {
+    for (const command of [
+      'node "~/.claude/hooks/dist/t3-advisory-guard.mjs"',
+      "node '~/.claude/hooks/dist/t3-advisory-guard.mjs'",
+      'node "$HOME/.claude/hooks/dist/t3-advisory-guard.mjs"',
+    ]) assert.equal(verifySettings(doc([entry('.*', command)]), here, 'C:\\Users\\Test').verdict, 'FAIL', command);
+    assert.equal(distFileOf('node "~/.claude/hooks/dist/a.mjs"', 'C:\\Users\\x'), null);
+    assert.equal(distFileOf('node ~/.claude/hooks/dist/a.mjs', 'C:\\Users\\x'), 'C:/Users/x/.claude/hooks/dist/a.mjs');
+  });
+  it('main reads settings.local.json from the same folder (F4 T4)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 't3v-'));
+    try {
+      writeFileSync(join(dir, 'settings.json'), doc([entry('.*', GUARD)]));
+      writeFileSync(join(dir, 'settings.local.json'), '{"disableAllHooks": true}');
+      const lines = [];
+      assert.equal(main(['--settings', join(dir, 'settings.json'), '--json'], (s) => lines.push(s)), 1);
+      assert.match(JSON.parse(lines.join('\n')).problems.join(' '), /settings\.local\.json.*disableAllHooks/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   it('fails a matcher that lists the probe tools and nothing else (CLI finding 9)', () => {
     const probeList = 'Bash|PowerShell|Read|Glob|Grep|Write|Edit|NotebookEdit|Agent|Task|WebFetch|WebSearch|mcp__t3-code__pull_request_merge|mcp__notion__notion-update-page|mcp__playwright__browser_navigate';
