@@ -91,7 +91,7 @@ Only a lane-id token ends by script. Every other token ends when the seat delete
 | 1 | `re-seed-gold-b` | P3 | re-critical-model-check, re-gold-schema, re-answer-key-audit | yes | changed |  |
 | 1 | `re-gold-c-external` | P3 | hf-judge-precheck, re-critical-model-check, re-gold-schema |  | unchanged |  |
 | 1 | `re-rubrics` | P6 | re-critical-model-check |  | unchanged |  |
-| 1 | `re-property-tests` | TEST | re-test-escapes | yes | deferred | dave-yes |
+| 1 | `re-property-tests` | TEST | re-test-escapes | yes | new |  |
 | 2 | `re-live-accrual` | GATE | re-live-advisory | yes | new |  |
 | 2 | `re-label-two-family` | P6 | re-live-advisory, re-dispositions |  | new |  |
 | 2 | `re-score-paired` | P3 | re-gold-schema, re-eval-contract |  | changed |  |
@@ -207,7 +207,6 @@ These lanes are off the path to the first two flips. Their sections are in "Lane
 | `re-p7-calibrated-cutoff` | After `re-retire-critical` decides. It changes bandOf, which is in the band freeze set. | Depends on `re-retire-critical` (T02). The wait is now a table edge. The lane moves from wave 6 of the 11-05 map to wave 9 of this map. The 11-05 waves start at 1, so wave 6 there is wave 5 on the scale of this map. |
 | `re-p7-impact-arms` | After the P5 arms return and finish. | Depends on `re-p5-online-union` (last P5 arm after the reorder). |
 | `re-p7-backlog` | Holder card. Each item opens on its own trigger. | Write triggers for 7.5 (coverage map) and 7.9 (Stryker or fast-check hints): `re-test-escapes` shows 2 or more escapes in 4 weeks of the cause class the item covers. |
-| `re-property-tests` (new) | Dave's yes on the fast-check install (E3). | See its section. |
 
 P5 returns to the path if cross-file recall stays near 0 after the phase 4 A/B. Cross-file is 0 of 6 today, and 3 of the 4 Majors missed in both P1 runs are cross-file (eval, refuter on sequencing-p4-unblock). With P5 off the path, no bar row tests that class until the trigger fires. See "Not covered / risks".
 
@@ -499,7 +498,7 @@ Why: Finding 21. Most escapes came from gates that did not run, not from review 
 - Depends on: re-test-escapes
 - Unblocks: none
 - Related: re-test-escapes, re-p7-backlog
-- Owns: `.claude/hooks/src/__tests__/decision-gate.property.test.ts` (new), `.claude/hooks/package.json` (devDependency line only)
+- Owns: `.claude/hooks/src/__tests__/decision-gate.property.test.ts` (new), `.claude/hooks/package.json` (devDependency line only), `.claude/hooks/package-lock.json` (fast-check entries only)
 - Do not touch: `.claude/hooks/src/decision-gate.ts`, `.claude/hooks/dist/**`
 - Cost: 0 cursor, 0 claude -p
 - Needs Dave: the fast-check install yes (package-install-guard).
