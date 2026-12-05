@@ -1,5 +1,116 @@
-// STUB for the RED commit: passes everything, so each failing-case test fails on its own row. Replaced in the GREEN commit.
-export function matcherCovers() { return true; }
-export function distFileOf() { return null; }
-export function verifySettings() { return { verdict: 'PASS', hooks: [], problems: [] }; }
-export function main() { return 0; }
+#!/usr/bin/env node
+/**
+ * t3-verify-sub2-settings -- reads C:/Users/dkhay/.claude-sub2/settings.json and says whether the ClaudeMax T3 seat is guarded.
+ * Card t3-advisory-guard (premortem A4). It only READS. It never writes a .claude-sub2 file: Dave installs that file by hand.
+ * A typo in a hand-edited settings file makes Claude Code skip every hook (fail open), so run this before and after the install.
+ *
+ *   node scripts/coordination/t3-verify-sub2-settings.mjs [--settings <path>] [--json]
+ *
+ * Exit 0  PASS: valid JSON, the guard is registered under PreToolUse with a matcher that covers every tool name, its dist file exists,
+ *               and no Ultra-only coordination hook is registered.
+ * Exit 2  NOT INSTALLED: the file does not exist (the state before Dave installs it).
+ * Exit 1  FAIL: unreadable or invalid JSON, no guard, a narrow matcher, a missing dist file, or a banned builder hook.
+ * The output lists every registered hook (event, matcher, command), so a diff before and after the install shows the change.
+ * It never prints the text of the settings file beyond those fields.
+ */
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+export const DEFAULT_SETTINGS = 'C:/Users/dkhay/.claude-sub2/settings.json';
+export const GUARD_FILE = 't3-advisory-guard.mjs';
+/** Hooks that belong to the Ultra builder seat only (plan section 3). Registered on Max, they would write ~/.claude/state. */
+export const BANNED = Object.freeze(['decision-gate', 'file-claims', 'lane-context', 'session-register', 'permission-auto-allow']);
+/** Tool names a guard matcher must cover: the allowlist denies by default, so a narrow matcher would leave a tool unguarded. */
+export const PROBE_TOOLS = Object.freeze([
+  'Bash', 'PowerShell', 'Read', 'Glob', 'Grep', 'Write', 'Edit', 'NotebookEdit', 'Agent', 'Task', 'WebFetch', 'WebSearch',
+  'mcp__t3-code__pull_request_merge', 'mcp__notion__notion-update-page', 'mcp__playwright__browser_navigate',
+]);
+
+/** True when a Claude Code matcher string covers `name`. An empty, missing or `*` matcher covers every tool. */
+export function matcherCovers(matcher, name) {
+  if (matcher === undefined || matcher === '' || matcher === '*') return true;
+  try { return new RegExp(`^(?:${matcher})$`).test(name); } catch { return false; }
+}
+
+/** The dist file a command names: the last token that ends in .mjs, with ~ and $HOME read as the home folder. */
+export function distFileOf(command, home = homedir()) {
+  const m = /([^\s"']+\.mjs)\b/.exec(String(command));
+  if (!m) return null;
+  return m[1].replace(/^~(?=[\\/])/, home.replace(/\\/g, '/')).replace(/^\$HOME(?=[\\/])/, home.replace(/\\/g, '/'));
+}
+
+/**
+ * Pure check. `text` is the settings file text; `fileExists(path)` says whether a dist file is there.
+ * Returns { verdict: 'PASS'|'FAIL', hooks: [{event, matcher, command}], problems: [string] }. A problem names a field, never file text.
+ */
+export function verifySettings(text, fileExists = existsSync, home = homedir()) {
+  let json;
+  try { json = JSON.parse(text); } catch (e) {
+    return { verdict: 'FAIL', hooks: [], problems: [`settings.json is not valid JSON (${String(e.message).replace(/\s+/g, ' ').slice(0, 80)})`] };
+  }
+  const problems = [];
+  const hooks = [];
+  const events = json && typeof json === 'object' && json.hooks && typeof json.hooks === 'object' ? json.hooks : {};
+  for (const [event, entries] of Object.entries(events)) {
+    if (!Array.isArray(entries)) { problems.push(`hooks.${event} is not a list`); continue; }
+    for (const entry of entries) {
+      for (const h of Array.isArray(entry?.hooks) ? entry.hooks : []) {
+        hooks.push({ event, matcher: entry.matcher ?? '', command: String(h?.command ?? '') });
+      }
+    }
+  }
+  const guards = hooks.filter((h) => h.event === 'PreToolUse' && h.command.includes(GUARD_FILE));
+  if (guards.length === 0) problems.push(`${GUARD_FILE} is not registered under PreToolUse`);
+  if (guards.length > 1) problems.push(`${GUARD_FILE} is registered ${guards.length} times`);
+  for (const g of guards) {
+    const missed = PROBE_TOOLS.filter((t) => !matcherCovers(g.matcher, t));
+    if (missed.length > 0) problems.push(`the guard matcher "${g.matcher}" does not cover: ${missed.join(', ')}`);
+    const file = distFileOf(g.command, home);
+    if (!file) problems.push('the guard command names no .mjs file');
+    else if (!fileExists(file)) problems.push(`the guard dist file does not exist: ${file}`);
+  }
+  for (const h of hooks) {
+    const hit = BANNED.find((b) => h.command.includes(b));
+    if (hit) problems.push(`an Ultra-only hook is registered on Max: ${hit} (${h.event})`);
+  }
+  if (json && typeof json === 'object' && json.remoteControlAtStartup === true) problems.push('remoteControlAtStartup is true');
+  return { verdict: problems.length === 0 ? 'PASS' : 'FAIL', hooks, problems };
+}
+
+function parseArgv(argv) {
+  const out = { settings: DEFAULT_SETTINGS, json: false };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--json') out.json = true;
+    else if (argv[i] === '--settings' && argv[i + 1]) out.settings = argv[++i];
+    else { process.stderr.write(`usage: t3-verify-sub2-settings.mjs [--settings <path>] [--json]\n`); process.exit(1); }
+  }
+  return out;
+}
+
+export function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
+  const { settings, json } = parseArgv(argv);
+  if (!existsSync(settings)) {
+    out(json ? JSON.stringify({ verdict: 'NOT INSTALLED', settings }) : `NOT INSTALLED: ${settings} does not exist (the state before Dave installs it)`);
+    return 2;
+  }
+  let text;
+  try { text = readFileSync(settings, 'utf8'); } catch { out(`FAIL: ${settings} cannot be read`); return 1; }
+  const r = verifySettings(text);
+  if (json) out(JSON.stringify({ settings, ...r }));
+  else {
+    out(`${r.verdict}: ${settings}`);
+    out(`registered hooks: ${r.hooks.length}`);
+    for (const h of r.hooks) out(`  ${h.event}  matcher=${JSON.stringify(h.matcher)}  ${h.command}`);
+    for (const p of r.problems) out(`  PROBLEM: ${p}`);
+  }
+  return r.verdict === 'PASS' ? 0 : 1;
+}
+
+/** True when this file is the program that node started (Windows paths compare without case). */
+function isDirectRun() {
+  if (!process.argv[1] || !existsSync(process.argv[1])) return false;
+  const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  return fold(realpathSync(process.argv[1])) === fold(realpathSync(fileURLToPath(import.meta.url)));
+}
+if (isDirectRun()) process.exit(main(process.argv.slice(2)));

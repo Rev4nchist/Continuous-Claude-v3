@@ -1,0 +1,745 @@
+#!/usr/bin/env node
+import{createRequire as __hookCreateRequire}from'module';const require=__hookCreateRequire(import.meta.url);
+
+// src/lib/trace-boot.ts
+import fs from "fs";
+import { homedir as homedir2 } from "os";
+import { basename, join as join2, resolve, sep } from "path";
+import { syncBuiltinESMExports } from "module";
+
+// src/shared/guard-log.ts
+import { appendFileSync, mkdirSync } from "fs";
+import { homedir } from "os";
+import { dirname, join } from "path";
+var COMMAND_HEAD_CHARS = 80;
+var REASON_CHARS = 200;
+var PATH_CHARS = 300;
+var TARGET_FIELD = {
+  Read: "file_path",
+  Edit: "file_path",
+  Write: "file_path",
+  Agent: "subagent_type",
+  Task: "subagent_type",
+  Skill: "skill"
+};
+function guardLogPath(env = process.env) {
+  const home = env.USERPROFILE || env.HOME || homedir();
+  return env.CCV3_GUARD_DECISIONS_LOG || join(home, ".claude", "logs", "guard-decisions.jsonl");
+}
+var SECRET_NAME = "[\\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)[\\w.-]*";
+var MASKS = [
+  // A URL inside quotes may hold a password with a space: the closing quote ends it, not the space.
+  [/(["'])([a-z][\w+.-]*:\/\/)[^\s/@:"']+:(?:(?!\1)[^/@])+@/gi, "$1$2***@"],
+  [/(:\/\/)[^\s/@:]+:[^\s/@]+@/g, "$1***@"],
+  // `curl -u user:pass`, `curl --user user:pass`. A numeric user (`docker run -u 1000:1000`) is a uid:gid.
+  // Quoting decides where the credential ends: `-u "user:two words"`, `-u user:"two words"`.
+  [/(\s(?:-u[\s=]*|--user[\s=]+)")(?!\d+:)([^":]+):[^"]*"/g, '$1$2:***"'],
+  [/(\s(?:-u[\s=]*|--user[\s=]+)')(?!\d+:)([^':]+):[^']*'/g, "$1$2:***'"],
+  [/(\s(?:-u[\s=]*|--user[\s=]+))(?!\d+:)([^\s:"']+):(?:"[^"]*"|'[^']*'|[^\s"'])+/g, "$1$2:***"],
+  // `mysql -uroot -pS3cret`: the password is glued to -p. Case matters: -P is the port.
+  [/(\b(?:mysql|mariadb)\w*\b[^|;&\n]*?\s-p)(?:"[^"]*"|'[^']*'|[^\s"'])+/g, "$1***"],
+  // `sshpass -p pw ssh host`
+  [/(\bsshpass\s+-p\s*)(?:"[^"]*"|'[^']*'|[^\s"']+)/g, "$1***"],
+  [/\b(Bearer|Basic|Token)\s+[^\s'"]+/gi, "$1 ***"],
+  [new RegExp(`(${SECRET_NAME})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2***"],
+  [new RegExp(`(--?${SECRET_NAME})(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, "gi"), "$1$2***"],
+  [/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "***"],
+  [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, "***"],
+  [/\bgithub_pat_\w+/g, "***"],
+  [/\bxox[abprs]-[\w-]+/g, "***"],
+  [/\bnpm_[A-Za-z0-9]{20,}/g, "***"],
+  [/\bAKIA[0-9A-Z]{16}\b/g, "***"],
+  [/\bAIza[\w-]{30,}/g, "***"],
+  [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "***"],
+  // Any other long opaque run that mixes letters and digits (hex, base64url keys).
+  [/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}/g, "***"]
+];
+function maskSecrets(text) {
+  return MASKS.reduce((acc, [re, to]) => acc.replace(re, to), text);
+}
+function commandHead(command) {
+  return maskSecrets(command).replace(/\s+/g, " ").trim().slice(0, COMMAND_HEAD_CHARS);
+}
+function shouldWrite(env) {
+  return !!env.CCV3_GUARD_DECISIONS_LOG || !Object.hasOwn(env, "VITEST");
+}
+function guardSource(env) {
+  const named = env.CCV3_GUARD_SOURCE;
+  if (named === "test" || named === "probe") return named;
+  if (Object.hasOwn(env, "VITEST")) return "test";
+  return env.CCV3_GUARD_DECISIONS_LOG ? "probe" : "live";
+}
+function pathText(value, max = PATH_CHARS) {
+  return typeof value === "string" && value ? value.slice(0, max) : void 0;
+}
+var UUID_SEGMENT = /(^|[\\/])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=$|[\\/.])/gi;
+var MARK_OPEN = String.fromCharCode(57344);
+var MARK_CLOSE = String.fromCharCode(57345);
+var UUID_MARK = new RegExp(`${MARK_OPEN}(\\d+)${MARK_CLOSE}`, "g");
+var PATH_MASKS = [
+  ...MASKS.slice(0, -1),
+  [/\b(?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{32,}/g, "***"]
+];
+function maskedPath(value, max = PATH_CHARS) {
+  if (typeof value !== "string" || !value) return void 0;
+  const kept = [];
+  const shielded = value.replace(UUID_SEGMENT, (_m, sep2, uuid) => {
+    kept.push(uuid);
+    return `${sep2}${MARK_OPEN}${kept.length - 1}${MARK_CLOSE}`;
+  });
+  const masked = PATH_MASKS.reduce((acc, [re, to]) => acc.replace(re, to), shielded);
+  return masked.replace(UUID_MARK, (m, i) => kept[Number(i)] ?? m).slice(0, max);
+}
+function targetOf(input, tool) {
+  const explicit = maskedPath(input?.target);
+  if (explicit) return explicit;
+  const field = Object.hasOwn(TARGET_FIELD, tool) ? TARGET_FIELD[tool] : void 0;
+  const toolInput = input?.tool_input;
+  if (!field || typeof toolInput !== "object" || toolInput === null) return void 0;
+  const raw = toolInput[field];
+  return field === "file_path" ? maskedPath(raw) : pathText(raw);
+}
+function logGuardDecision(hook, input, decision, reason, opts = {}) {
+  const env = opts.env ?? process.env;
+  try {
+    if (!shouldWrite(env)) return;
+    const agent = input?.agent_id || env.CLAUDE_AGENT_ID || void 0;
+    const tool = input?.tool_name || input?.tool || "";
+    const entry = {
+      ts: (/* @__PURE__ */ new Date()).toISOString(),
+      hook,
+      tool,
+      decision,
+      reason: maskSecrets(String(reason)).replace(/\s+/g, " ").trim().slice(0, REASON_CHARS),
+      session_id: input?.session_id || "",
+      agent: !!agent,
+      source: guardSource(env)
+    };
+    if (agent) entry.agent_id = agent;
+    const cwd = maskedPath(input?.cwd);
+    if (cwd) entry.cwd = cwd;
+    const mode = pathText(input?.permission_mode, 40);
+    if (mode) entry.permission_mode = mode;
+    const target = targetOf(input, tool);
+    if (target) entry.target = target;
+    if (typeof opts.command === "string" && opts.command) entry.command = commandHead(opts.command);
+    const path = guardLogPath(env);
+    mkdirSync(dirname(path), { recursive: true, mode: 448 });
+    appendFileSync(path, JSON.stringify(entry) + "\n", { mode: 384 });
+  } catch {
+  }
+}
+var ERROR_FIELD_CHARS = 200;
+function oneLine(text) {
+  return maskSecrets(text).replace(/\s+/g, " ").trim().slice(0, ERROR_FIELD_CHARS);
+}
+function errorMessage(err) {
+  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : safeJson(err);
+  return oneLine(String(raw).split(/\r?\n/)[0]);
+}
+function safeJson(value) {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+function firstFrame(err) {
+  const stack = err instanceof Error ? err.stack : void 0;
+  const frame = typeof stack === "string" ? stack.split(/\r?\n/).find((l) => /^\s*at\s/.test(l)) : void 0;
+  return frame ? oneLine(frame) : "";
+}
+function logGuardError(hook, err, opts = {}) {
+  try {
+    const env = opts.env ?? process.env;
+    if (!shouldWrite(env)) return;
+    const entry = { ts: (/* @__PURE__ */ new Date()).toISOString(), hook, kind: "error", message: errorMessage(err), stack: firstFrame(err), source: guardSource(env) };
+    const path = guardLogPath(env);
+    mkdirSync(dirname(path), { recursive: true, mode: 448 });
+    appendFileSync(path, JSON.stringify(entry) + "\n", { mode: 384 });
+  } catch {
+  }
+}
+
+// src/lib/trace-boot.ts
+var TRACE_MARKER = "__CCV3_HOOK_TRACE_V1__";
+var HOT_PROGRAMS = [
+  "architecture-stats-sync",
+  "commit-preflight",
+  "decision-gate",
+  "destructive-command-guard",
+  "git-commit-roadmap",
+  "file-claims",
+  "holdout-scan",
+  "hook-health-monitor",
+  "identity-probe",
+  "lane-agent-tag",
+  "lane-board-republish-reminder",
+  "lane-context",
+  "mcp-activity-tracker",
+  "msys-crash-capture",
+  "package-install-guard",
+  "periodic-extract",
+  "pr-opened-review-loop",
+  "pre-pr-gate",
+  "roadmap-completion",
+  "roadmap-reconcile",
+  "rule-router",
+  "scan-scope-guard",
+  "session-register",
+  "session-start-context-loaders",
+  "session-start-continuity",
+  "session-start-docker",
+  "session-start-init-check",
+  "session-start-intel-prune",
+  "session-start-memory-loaders",
+  "smarter-everyday",
+  "test-run-tracker"
+];
+var DAY_CAP_BYTES = 32 * 1024 * 1024;
+var PRUNE_DAYS = 10;
+var STDIN_KEEP = 64 * 1024;
+var STDOUT_KEEP = 8 * 1024;
+var ERROR_MAX = 120;
+function traceModeFrom(env, modeText) {
+  if (env.CCV3_HOOK_TRACE === "0") return "off";
+  const t = (modeText ?? "").trim().toLowerCase();
+  return t === "off" || t === "all" ? t : "hot";
+}
+function readTraceMode(env, read = (p) => fs.readFileSync(p, "utf8")) {
+  let text = null;
+  try {
+    text = read(env.CCV3_HOOK_TRACE_MODE_FILE || join2(homedir2(), ".claude", "state", "hook-trace-mode"));
+  } catch {
+  }
+  return traceModeFrom(env, text);
+}
+function shouldTrace(name, mode) {
+  return mode === "all" || mode === "hot" && HOT_PROGRAMS.includes(name);
+}
+var realPath = (p) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+var caseKey = (p) => process.platform === "win32" ? p.toLowerCase() : p;
+function underLiveDist(script, home) {
+  if (!script) return false;
+  try {
+    return caseKey(realPath(script)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
+  } catch {
+    return false;
+  }
+}
+function traceSource(env, script = process.argv[1], home = homedir2()) {
+  const g = guardSource(env);
+  if (g !== "live") return g;
+  if (env.CCV3_HOOK_TRACE_DIR) return "probe";
+  return underLiveDist(script, home) ? "live" : "probe";
+}
+var traceDir = (env) => env.CCV3_HOOK_TRACE_DIR || join2(homedir2(), ".claude", "cache");
+var SESSION_ID = /^[A-Za-z0-9._:-]{1,100}$/;
+var EVENT_NAME = /^[A-Za-z]{1,40}$/;
+var TOOL_NAME = /^[\w.:-]{1,100}$/;
+var pick = (v, re) => typeof v === "string" && re.test(v) ? v : null;
+function extractPayloadFields(text) {
+  try {
+    const o = JSON.parse(text);
+    if (o && typeof o === "object" && !Array.isArray(o)) {
+      return { sessionId: pick(o.session_id, SESSION_ID), event: pick(o.hook_event_name, EVENT_NAME), tool: pick(o.tool_name, TOOL_NAME) };
+    }
+  } catch {
+  }
+  const key = (k, re) => pick(new RegExp(`"${k}"\\s*:\\s*"([^"\\\\]{1,100})"`).exec(text)?.[1], re);
+  return { sessionId: key("session_id", SESSION_ID), event: key("hook_event_name", EVENT_NAME), tool: key("tool_name", TOOL_NAME) };
+}
+function classifyObject(o) {
+  const hso = o.hookSpecificOutput ?? {};
+  const pd = hso.permissionDecision ?? o.permissionDecision;
+  if (pd === "deny" || pd === "ask" || pd === "allow") return pd;
+  if (o.decision === "block" || o.result === "block") return "block";
+  if (typeof hso.additionalContext === "string") return "inject";
+  if (typeof o.systemMessage === "string") return "message";
+  return "none";
+}
+function classifyOut(text) {
+  const t = text.trim();
+  if (!t) return "none";
+  try {
+    const o = JSON.parse(t);
+    return o && typeof o === "object" && !Array.isArray(o) ? classifyObject(o) : "none";
+  } catch {
+  }
+  const pd = /"permissionDecision"\s*:\s*"(deny|ask|allow)"/.exec(t)?.[1];
+  if (pd) return pd;
+  if (/"decision"\s*:\s*"block"/.test(t)) return "block";
+  if (/"additionalContext"\s*:/.test(t)) return "inject";
+  if (/"systemMessage"\s*:/.test(t)) return "message";
+  return "none";
+}
+var ERROR_WORD = /^[A-Za-z0-9_.]{1,40}$/;
+var ERROR_CODE = /^[A-Za-z0-9_]{1,40}$/;
+function maskError(err) {
+  if (!(err instanceof Error)) return typeof err;
+  try {
+    const rawName = err.name;
+    const name = typeof rawName === "string" && ERROR_WORD.test(rawName) ? rawName : "Error";
+    const code = err.code;
+    return (typeof code === "string" && ERROR_CODE.test(code) ? `${name}/${code}` : name).slice(0, ERROR_MAX);
+  } catch {
+    return "Error";
+  }
+}
+var round1 = (n) => Math.round(n * 10) / 10;
+function buildRow(i) {
+  return {
+    ts: i.ts.toISOString(),
+    name: i.name,
+    event: i.event,
+    tool: i.tool,
+    startupMs: round1(i.startupMs),
+    durationMs: round1(i.durationMs),
+    exitCode: i.code === 0 ? 0 : 1,
+    code: i.code,
+    sessionId: i.sessionId,
+    out: i.out,
+    error: i.error,
+    source: i.source
+  };
+}
+var DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
+function pruneOld(dir, day, days) {
+  const cutoff = new Date(Date.parse(`${day}T00:00:00Z`) - days * 864e5).toISOString().slice(0, 10);
+  for (const f of fs.readdirSync(dir)) {
+    const m = DAY_FILE.exec(f);
+    if (m && m[1] < cutoff) {
+      try {
+        fs.unlinkSync(join2(dir, f));
+      } catch {
+      }
+    }
+  }
+}
+function bumpDropped(file) {
+  let n = 0;
+  try {
+    n = Number(JSON.parse(fs.readFileSync(file, "utf8")).dropped) || 0;
+  } catch {
+  }
+  fs.writeFileSync(file, `${JSON.stringify({ dropped: n + 1, ts: (/* @__PURE__ */ new Date()).toISOString() })}
+`);
+}
+function appendTraceRow(row, opts = {}) {
+  try {
+    const dir = opts.dir ?? traceDir(process.env);
+    const day = row.ts.slice(0, 10);
+    const file = join2(dir, `hook-trace-${day}.jsonl`);
+    let size = 0;
+    try {
+      size = fs.statSync(file).size;
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+      fs.mkdirSync(dir, { recursive: true });
+      try {
+        pruneOld(dir, day, opts.pruneDays ?? PRUNE_DAYS);
+      } catch {
+      }
+    }
+    if (size >= (opts.capBytes ?? DAY_CAP_BYTES)) {
+      bumpDropped(join2(dir, `hook-trace-${day}.dropped`));
+      return "dropped";
+    }
+    fs.appendFileSync(file, `${JSON.stringify(row)}
+`);
+    return "written";
+  } catch {
+    return "error";
+  }
+}
+var keep = (cur, chunk, max) => {
+  if (cur.length >= max) return cur;
+  const s = typeof chunk === "string" ? chunk : chunk instanceof Uint8Array ? Buffer.from(chunk).toString("utf8") : "";
+  return cur + s.slice(0, max - cur.length);
+};
+function lazyTap(name, onStream) {
+  const d = Object.getOwnPropertyDescriptor(process, name);
+  if (!d || !d.get || !d.configurable) return;
+  const orig = d.get;
+  let seen;
+  Object.defineProperty(process, name, {
+    configurable: true,
+    enumerable: d.enumerable,
+    get() {
+      const s = orig.call(this);
+      if (s && s !== seen) {
+        seen = s;
+        try {
+          onStream(s);
+        } catch {
+        }
+      }
+      return s;
+    }
+  });
+}
+function bootTrace(env = process.env, _bootCall) {
+  try {
+    if (!process.argv[1]) return;
+    const name = basename(process.argv[1], ".mjs");
+    if (!shouldTrace(name, readTraceMode(env))) return;
+    const startupMs = process.uptime() * 1e3;
+    const t0 = performance.now();
+    const state = { v: 1, stdinTouched: false, stdoutTouched: false };
+    globalThis[TRACE_MARKER] = state;
+    let stdinText = "";
+    let stdoutText = "";
+    let errText = null;
+    const rawRead = fs.readFileSync;
+    fs.readFileSync = function(...args) {
+      const r = rawRead.apply(this, args);
+      try {
+        if (args[0] === 0 || args[0] === "/dev/stdin") stdinText = keep(stdinText, r, STDIN_KEEP);
+      } catch {
+      }
+      return r;
+    };
+    try {
+      Object.defineProperty(fs.readFileSync, "name", { value: "readFileSync", configurable: true });
+      Object.defineProperty(fs.readFileSync, "length", { value: 2, configurable: true });
+    } catch {
+    }
+    syncBuiltinESMExports();
+    lazyTap("stdin", (s) => {
+      state.stdinTouched = true;
+      const emit = s.emit;
+      s.emit = function(ev, chunk) {
+        if (ev === "data") {
+          try {
+            stdinText = keep(stdinText, chunk, STDIN_KEEP);
+          } catch {
+          }
+        }
+        return emit.apply(this, arguments);
+      };
+    });
+    lazyTap("stdout", (s) => {
+      state.stdoutTouched = true;
+      const write = s.write;
+      s.write = function(chunk) {
+        try {
+          stdoutText = keep(stdoutText, chunk, STDOUT_KEEP);
+        } catch {
+        }
+        return write.apply(this, arguments);
+      };
+    });
+    process.on("uncaughtExceptionMonitor", (err) => {
+      try {
+        errText = maskError(err);
+      } catch {
+      }
+    });
+    process.on("exit", (code) => {
+      try {
+        const f = extractPayloadFields(stdinText);
+        const row = buildRow({
+          ts: /* @__PURE__ */ new Date(),
+          name,
+          event: f.event,
+          tool: f.tool,
+          startupMs,
+          durationMs: performance.now() - t0,
+          code: typeof code === "number" ? code : 0,
+          sessionId: f.sessionId,
+          out: classifyOut(stdoutText),
+          error: errText,
+          source: traceSource(env, process.argv[1])
+        });
+        appendTraceRow(row, { dir: traceDir(env) });
+      } catch {
+      }
+    });
+  } catch {
+  }
+}
+if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_TRACE_BOOT_V1__");
+
+// src/t3-advisory-guard.ts
+import { lstatSync, readFileSync, realpathSync, statSync } from "fs";
+import * as nodePath from "path";
+import { homedir as homedir3 } from "os";
+import { fileURLToPath } from "url";
+var HOOK = "t3-advisory-guard";
+var LANE_SCRIPT = "C:/Users/dkhay/.claude/scripts/lane.mjs";
+var SEAT_SCRIPT = "scripts/coordination/t3-to-seat.mjs";
+var AS = "--as t3-advisor";
+var MAX_COMMAND = 600;
+var MAX_TOKENS = 16;
+var MCP_ALLOW = /* @__PURE__ */ new Set([
+  "mcp__t3-code__pull_request_read",
+  "mcp__t3-code__pull_request_list",
+  "mcp__t3-code__ci_logs",
+  "mcp__t3-code__html_preview",
+  "mcp__t3-code__html_render",
+  "mcp__t3-code__task_status",
+  "mcp__t3-code__orchestrator_capabilities"
+]);
+var BANNED_SEGMENTS = /* @__PURE__ */ new Set(["review-eval", "holdout", "gold", ".ssh", ".aws", ".gnupg", ".credentials.json", ".env"]);
+var deny = (reason) => ({ allow: false, reason });
+var ok = (reason) => ({ allow: true, reason });
+function isRecord(v) {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+function hasBannedSegment(text) {
+  for (const raw of text.split(/[\\/{},*?[\]]+/)) {
+    const seg = raw.toLowerCase();
+    if (!seg) continue;
+    if (BANNED_SEGMENTS.has(seg)) return true;
+    if (seg.startsWith(".env.")) return true;
+    const dot = seg.lastIndexOf(".");
+    if (dot > 0 && BANNED_SEGMENTS.has(seg.slice(0, dot))) return true;
+  }
+  return false;
+}
+var SAFE_CHARS = /^[A-Za-z0-9 _./:@^~=-]+$/;
+var GIT_SUBS = /* @__PURE__ */ new Set(["log", "diff", "show", "rev-parse"]);
+var GIT_FLAGS = /* @__PURE__ */ new Set(["--oneline", "--stat", "--name-only", "--name-status", "--no-patch"]);
+var SLUG = "[a-z0-9][a-z0-9-]{0,40}";
+var LANE_ROWS = [
+  new RegExp(`^(board|whoami)( --json)?( --project ${SLUG})? ${AS}$`),
+  new RegExp(`^peers( --json)?( --all)?( --project ${SLUG})? ${AS}$`),
+  new RegExp(`^inbox (--peek|--id [0-9]{1,12}) ${AS}$`)
+];
+var CARRIER = "\\.claudedocs/adversarial/[A-Za-z0-9_][A-Za-z0-9_.-]*\\.md";
+var SEAT_ROW = new RegExp(
+  `^--kind (premortem|redteam|plan) --file (${CARRIER}) --summary-file (${CARRIER})( --sha [0-9a-fA-F]{7,40})?( --lane [a-z0-9][a-z0-9-]{0,80})?( --dry-run)?$`
+);
+function refTokenOk(tok) {
+  if (!tok || tok.startsWith("-") || tok.startsWith("/") || /^[A-Za-z]:/.test(tok)) return false;
+  if (tok.split("/").some((s) => s === "..")) return false;
+  const colon = tok.indexOf(":");
+  if (colon >= 0) {
+    const tail = tok.slice(colon + 1);
+    if (tail.startsWith("/") || /^[A-Za-z]:/.test(tail) || tail.split("/").some((s) => s === "..")) return false;
+  }
+  return !hasBannedSegment(tok);
+}
+function gitRow(tokens) {
+  const sub = tokens[1];
+  if (!GIT_SUBS.has(sub)) return deny("git: only log, diff, show and rev-parse, with no flag before the subcommand");
+  let afterDashes = false;
+  for (let i = 2; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (afterDashes) {
+      if (!refTokenOk(t)) return deny("git: a path after -- must not start with a dash, be absolute or hold ..");
+      continue;
+    }
+    if (t === "--") {
+      afterDashes = true;
+      continue;
+    }
+    if (sub !== "rev-parse" && (t === "-n" || t === "-U")) {
+      if (!/^[0-9]{1,4}$/.test(tokens[i + 1] ?? "")) return deny(`git: ${t} needs a number`);
+      i++;
+      continue;
+    }
+    if (sub !== "rev-parse" && GIT_FLAGS.has(t)) continue;
+    if (t.startsWith("-")) return deny("git: flag not on the closed list");
+    if (!refTokenOk(t)) return deny("git: ref or path token refused");
+  }
+  return ok("git-row");
+}
+function laneRow(args) {
+  const text = args.join(" ");
+  return LANE_ROWS.some((re) => re.test(text)) ? ok("lane-read-row") : deny("lane.mjs: only the read rows with --as t3-advisor");
+}
+function real(p) {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return null;
+  }
+}
+var fold = (s) => process.platform === "win32" ? s.toLowerCase() : s;
+function sameDir(a, b) {
+  return fold(nodePath.resolve(a)) === fold(nodePath.resolve(b));
+}
+function carrierFileOk(rel, cwd, advReal) {
+  const abs = nodePath.resolve(cwd, rel);
+  const realFile = real(abs);
+  if (!realFile) return false;
+  try {
+    if (!statSync(realFile).isFile()) return false;
+  } catch {
+    return false;
+  }
+  return sameDir(nodePath.dirname(realFile), advReal) && !hasBannedSegment(nodePath.basename(realFile));
+}
+function seatRow(args, input, env) {
+  const m = SEAT_ROW.exec(args.join(" "));
+  if (!m) return deny("t3-to-seat.mjs: closed shape --kind --file --summary-file only");
+  const [, , file, summaryFile] = m;
+  if (file.includes("..") || summaryFile.includes("..")) return deny("t3-to-seat.mjs: no .. in a carrier path");
+  if (typeof input.cwd !== "string" || !nodePath.isAbsolute(input.cwd)) return deny("t3-to-seat.mjs: the cwd is missing");
+  const realCwd = real(input.cwd);
+  const realPrimary = real(env.primary);
+  if (!realCwd || !realPrimary || !sameDir(realCwd, realPrimary) || !sameDir(realCwd, nodePath.resolve(input.cwd))) {
+    return deny("t3-to-seat.mjs: the cwd real path must be the primary checkout");
+  }
+  const advReal = real(nodePath.join(realPrimary, ".claudedocs", "adversarial"));
+  if (!advReal) return deny("t3-to-seat.mjs: the carrier folder is missing");
+  if (!carrierFileOk(file, input.cwd, advReal) || !carrierFileOk(summaryFile, input.cwd, advReal)) {
+    return deny("t3-to-seat.mjs: --file and --summary-file must be real files inside the carrier folder");
+  }
+  return ok("t3-to-seat-row");
+}
+function shellDecision(input, env) {
+  const ti = input.tool_input;
+  const command = ti.command;
+  if (typeof command !== "string") return deny("shell: no command text");
+  const sandbox = ti.dangerouslyDisableSandbox;
+  if (sandbox !== void 0 && sandbox !== false) return deny("shell: dangerouslyDisableSandbox is not allowed");
+  if (command.length === 0 || command.length > MAX_COMMAND || !SAFE_CHARS.test(command)) return deny("shell: characters outside the closed set");
+  if (command.startsWith(" ") || command.endsWith(" ") || command.includes("  ")) return deny("shell: spacing outside the closed shape");
+  const tokens = command.split(" ");
+  if (tokens.length > MAX_TOKENS) return deny("shell: too many tokens");
+  if (tokens[0] === "git") return gitRow(tokens);
+  if (tokens[0] === "node" && tokens[1] === LANE_SCRIPT) return laneRow(tokens.slice(2));
+  if (tokens[0] === "node" && tokens[1] === SEAT_SCRIPT) return seatRow(tokens.slice(2), input, env);
+  return deny("shell: no row for this command");
+}
+function readOnlyPathDecision(ti, keys) {
+  for (const k of keys) {
+    const v = ti[k];
+    if (v === void 0) continue;
+    if (typeof v !== "string") return deny(`${k} is not text`);
+    if (hasBannedSegment(v)) return deny("path holds a banned segment");
+  }
+  return ok("read-only-tool");
+}
+function headerLines(text) {
+  const lines = text.split(/\r?\n/);
+  const end = lines.findIndex((l) => l.trim() === "");
+  return end === -1 ? lines : lines.slice(0, end);
+}
+function isEditableBrief(text) {
+  const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
+  if (flags.length !== 1 || !/^Dave-Reviewed: pending[ \t]*$/.test(flags[0])) return false;
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^##\s+seat disposition\s*$/i.test(l));
+  return at === -1 || lines.slice(at + 1).every((l) => l.trim() === "");
+}
+function writeDecision(name, input, env) {
+  const ti = input.tool_input;
+  const file = ti.file_path;
+  if (typeof file !== "string" || file === "") return deny("write: no file_path");
+  if (file.split(/[\\/]/).includes("..")) return deny("write: no .. segment");
+  const needsCwd = !nodePath.isAbsolute(file);
+  if (needsCwd && (typeof input.cwd !== "string" || !nodePath.isAbsolute(input.cwd))) return deny("write: relative path with no cwd");
+  const base = needsCwd ? input.cwd : "";
+  const target = nodePath.resolve(base, file);
+  const name1 = nodePath.basename(target);
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$/.test(name1) || hasBannedSegment(name1)) return deny("write: only flat .md files");
+  const realPrimary = real(env.primary);
+  const advReal = realPrimary ? real(nodePath.join(realPrimary, ".claudedocs", "adversarial")) : null;
+  if (!advReal) return deny("write: the carrier folder is missing");
+  const parentReal = real(nodePath.dirname(target));
+  if (!parentReal || !sameDir(parentReal, advReal)) return deny("write: the file is not directly inside the carrier folder");
+  let exists = true;
+  try {
+    if (lstatSync(target).isSymbolicLink()) return deny("write: the target is a link");
+  } catch {
+    exists = false;
+  }
+  if (!exists) return name === "Edit" ? deny("edit: the file does not exist") : ok("write-new-brief");
+  const targetReal = real(target);
+  if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny("write: the real path is outside the carrier folder");
+  let text;
+  try {
+    text = readFileSync(targetReal, "utf8");
+  } catch {
+    return deny("write: the file cannot be read");
+  }
+  return isEditableBrief(text) ? ok("write-pending-brief") : deny("write: the brief is no longer pending (reviewed or ruled)");
+}
+function decide(input, env) {
+  try {
+    if (!isRecord(input)) return deny("payload is not an object");
+    const name = input.tool_name;
+    if (typeof name !== "string" || name === "") return deny("no tool name");
+    if (!isRecord(input.tool_input)) return deny("no tool input");
+    if (typeof env?.primary !== "string" || env.primary === "") return deny("the primary checkout is unknown");
+    const ti = input.tool_input;
+    switch (name) {
+      case "Bash":
+      case "PowerShell":
+        return shellDecision(input, env);
+      case "Read":
+        return readOnlyPathDecision(ti, ["file_path"]);
+      case "Glob":
+        return readOnlyPathDecision(ti, ["pattern", "path"]);
+      case "Grep":
+        return readOnlyPathDecision(ti, ["path", "glob"]);
+      case "Write":
+      case "Edit":
+        return writeDecision(name, input, env);
+      default:
+        return MCP_ALLOW.has(name) ? ok("mcp-read-only") : deny(`tool not on the list: ${name.slice(0, 60)}`);
+    }
+  } catch (e) {
+    return deny(`guard error: ${e.message.slice(0, 80)}`);
+  }
+}
+function denyOutput(reason) {
+  return JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: `t3-advisory-guard: ${reason}. The T3 seat is read-only; it writes briefs to .claudedocs/adversarial/ and sends them with t3-to-seat.mjs.`
+    }
+  });
+}
+function main() {
+  let input;
+  try {
+    input = JSON.parse(readFileSync(0, "utf8"));
+  } catch {
+    console.log(denyOutput("unreadable payload"));
+    return;
+  }
+  const d = decide(input, { primary: nodePath.join(homedir3(), "continuous-claude") });
+  if (!d.allow) {
+    try {
+      logGuardDecision(HOOK, input, "deny", d.reason);
+    } catch {
+    }
+    console.log(denyOutput(d.reason));
+    return;
+  }
+  console.log("{}");
+}
+function isDirectRun() {
+  try {
+    return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (isDirectRun()) {
+  try {
+    main();
+  } catch (e) {
+    try {
+      logGuardError(HOOK, e);
+    } catch {
+    }
+    console.log(denyOutput("guard error"));
+  }
+}
+export {
+  decide,
+  hasBannedSegment,
+  isEditableBrief
+};
