@@ -17,6 +17,7 @@
         "@types/node": "^20.19.43",
         "@types/pg": "^8.23.1",
         "esbuild": "^0.28.2",
+        "fast-check": "4.11.0",
         "typescript": "7.0.2",
         "vitest": "^4.1.12"
     },

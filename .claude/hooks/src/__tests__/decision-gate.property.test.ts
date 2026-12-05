@@ -56,9 +56,15 @@ const tagNames = fc.stringMatching(/^v[0-9]{1,3}(\.[0-9]{1,2})?$/);
 /** The long options of `git push --help` that rewrite, delete or add many remote refs. Git's own list, not read from the source. */
 const UNSAFE = ['mirror', 'all', 'branches', 'tags', 'delete', 'prune', 'force', 'force-with-lease', 'force-if-includes'];
 const WIDE = ['mirror', 'all'];
-/** A long option and a prefix of it of 2 or more characters (git takes any unique prefix). */
-const longPrefix = (names: string[]) =>
-  fc.constantFrom(...names).chain((name) => fc.integer({ min: 2, max: name.length }).map((n) => ({ option: name, prefix: name.slice(0, n) })));
+/**
+ * A long option and a prefix of it of 2 or more characters (git takes any unique prefix). `proper`: the prefix is shorter than the name.
+ * I5 needs that: the full spelling (--all, --mirror) matches FORCE_LONG, which sets push.force, and force is part of the shape id. So
+ * `git push r b && git push --all r b` is two shapes, each judged on its own, and nothing is merged. Found by the first live run.
+ */
+const longPrefix = (names: string[], proper = false) =>
+  fc
+    .constantFrom(...names)
+    .chain((name) => fc.integer({ min: 2, max: proper ? name.length - 1 : name.length }).map((n) => ({ option: name, prefix: name.slice(0, n) })));
 
 const QUIET_LONG = ['--dry-run', '--help'];
 /** A short bundle that holds n or h (any position), with other letters that are not o. git reads it as a dry run or a help request. */
@@ -138,7 +144,7 @@ const i4Cases = fc
   .map(([tool, remote, branch, pre, post]): Case => ({ tool, pre, cmd: `git push -${pre}o${post} ${remote} ${branch}` }));
 
 const i5Cases = fc
-  .tuple(tools, remotes, branches, longPrefix(WIDE), fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean())
+  .tuple(tools, remotes, branches, longPrefix(WIDE, true), fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean())
   .map(([tool, remote, branch, { prefix }, unsafeFirst, plainNoRec, unsafeNoRec, plainNoTags, unsafeNoTags]): Case => {
     const plain = ['git push', plainNoRec && '--no-recurse-submodules', plainNoTags && '--no-follow-tags', remote, branch].filter(Boolean).join(' ');
     const unsafe = ['git push', `--${prefix}`, unsafeNoRec && '--no-recurse-submodules', unsafeNoTags && '--no-follow-tags', remote, branch].filter(Boolean).join(' ');
