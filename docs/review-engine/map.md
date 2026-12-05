@@ -6,6 +6,8 @@ Goal: replace CodeRabbit with the CCv3 local review engine (Dave 11-04, 11-05: t
 
 Program state: GO (Dave, 2026-11-11)
 
+Win 5 is idle on purpose until 2027 (Dave, 2026-12-05): see "Parked to 2027 (Dave, 2026-12-05)".
+
 Pack: re-verifier, re-finder-v2 (branch re/re-verifier)
 
 `program.mjs` reads the two lines above from `main`. The first line is the GO line: an absent or unreadable line reads as HOLD. GO is a later one-line PR after Dave's GO tap. It changes that line and the HOLD line of README.md. The second line is the one trial pack (Dave, 2026-11-10): two lanes in one PR on one branch, one cap unit. A wider pack needs a new yes after this pack lands clean. No such line means no pack.
@@ -139,7 +141,7 @@ Only a lane-id token ends by script. Every other token ends when the seat delete
 
 Row notes for the holds added by the seat on 2026-11-10 (execution plan, waits O2, O5 and O6; seat calls 7a and 7b, which Dave can overrule):
 - `re-retire-prepr-cli` holds `re-cr-trustlist` (O2). Both lanes own named keys of review-router.config.json, so neither the lint nor `program.mjs ready` orders them. The token does.
-- `re-retire-prepr-cli` holds `seat-hold` (O5). The lane is claimed 1 round before the 58-day point (58 days after the first counted sweep: 4 counted weeks, then 30 days for bar row 3), not when its dependencies are done. The seat deletes the token then.
+- `re-retire-prepr-cli` holds `seat-hold` (O5). The lane is claimed 1 round before the 58-day point (58 days after the first counted sweep: 4 counted weeks, then 30 days for bar row 3), not when its dependencies are done. The seat deletes the token then. Dave, 2026-12-05: idle on purpose until 2027. The lane stays blocked and the seat-hold token stays; no claim at the 58-day point. See "Parked to 2027 (Dave, 2026-12-05)".
 - `re-retire-critical` holds `re-retire-prepr-cli` (O6). The CRITICAL gate lane is claimed after the CLI gate lane is done. Its sample takes more than 7 days, so the holder then releases it as `blocked` with no owner (see "Long lanes" in "How to use this map").
 - Wait O1 (nobody holds `re-live-accrual` during its 2 sweep weeks) is not a token. It is a wait in the middle of that lane. Its rule is in the long-lane bullet of "How to use this map".
 
@@ -209,6 +211,39 @@ These lanes are off the path to the first two flips. Their sections are in "Lane
 | `re-p7-backlog` | Holder card. Each item opens on its own trigger. | Write triggers for 7.5 (coverage map) and 7.9 (Stryker or fast-check hints): `re-test-escapes` shows 2 or more escapes in 4 weeks of the cause class the item covers. |
 
 P5 returns to the path if cross-file recall stays near 0 after the phase 4 A/B. Cross-file is 0 of 6 today, and 3 of the 4 Majors missed in both P1 runs are cross-file (eval, refuter on sequencing-p4-unblock). With P5 off the path, no bar row tests that class until the trigger fires. See "Not covered / risks".
+
+## Parked to 2027 (Dave, 2026-12-05)
+
+Dave tapped "Idle on purpose" for the Win 5 question and "Park all 21 listed lanes" (AskUserQuestion, seat session #e795176f, 2026-12-05 15:13 CST). The pre-pr CodeRabbit CLI keeps running. `re-retire-prepr-cli` stays blocked and keeps `seat-hold`. The question is closed until 2027. No builder claims a lane in this section until a new tap. Board states did not change.
+
+Deferred lanes (13), read on the board 2026-12-05 13:41 CST, no owner:
+
+- `re-owners-hotspots`
+- `re-scores-ledger`
+- `re-aggregate`
+- `re-review-doctor`
+- `re-refs-impact`
+- `re-p5-multirun`
+- `re-p5-online`
+- `re-p5-online-hotfile`
+- `re-loop-dryrun`
+- `re-p7-calibrated-cutoff`
+- `re-p5-online-union`
+- `re-p7-backlog`
+- `re-p7-impact-arms`
+
+CRITICAL chain (8): 7 dependencies of `re-retire-critical` and the gate lane itself.
+
+- `re-repromote-auto`
+- `re-l1-schedule`
+- `re-p4-winner-evidence`
+- `re-p4-ab`
+- `re-holdout-rotate`
+- `re-scoreboard`
+- `re-rule-docs`
+- `re-retire-critical`
+
+Not parked, in flight: `re-demote-mechanism` finishes as it is. `re-property-tests` is the T3 win and runs on.
 
 ## Shared contracts (one owner each)
 
@@ -1057,7 +1092,7 @@ Why: Dave's morning sitting of 2026-12-01 (round 3).
 - Related: re-live-advisory, re-live-accrual, re-gate-ready-a
 - Owns: `scripts/github/pre-pr.mjs`, `scripts/github/pre-pr.test.mjs`
 - Do not touch: `scripts/github/local-review.mjs`, `review-router.config.json`
-- Cost: 1 Cursor run per PR push, inside the live cap of 100 a week
+- Cost: 1 Cursor run per PR push, inside the live cap of 150 a week (Dave tapped "Raise to 150"; source: `.claudedocs/e2e-re-live-accrual/2026-11-15-weekly-report-week2.md`, 120 live starts in 7 days)
 - Needs Dave: DP2.5.
 
 Scope (11-05 content, restated): pre-pr runs local-review with --facts from catchers.json and writes the record for the head SHA. It runs only in local_review.bands (MID and up), skips dependabot, keeps per_branch_cap 8 and skips docs-only PRs. Rows are PASS, NOTE or SKIP, never FAIL, with head and coverage match. It never blocks.
