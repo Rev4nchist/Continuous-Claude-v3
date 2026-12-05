@@ -383,7 +383,7 @@ test('a dated log is written and dated logs over 14 days old are pruned', async 
   const newLog = join(fx.logs, '2026-11-05.log');
   const other = join(fx.logs, 'notes.txt');
   for (const f of [oldLog, newLog, other]) writeFileSync(f, 'x');
-  const ago = (d) => new Date(Date.now() - d * 86_400_000);
+  const ago = (d) => new Date(NOW.getTime() - d * 86_400_000);
   utimesSync(oldLog, ago(40), ago(40)); utimesSync(newLog, ago(2), ago(2)); utimesSync(other, ago(40), ago(40));
   await tick(fx);
   const today = join(fx.logs, '2026-11-09.log');

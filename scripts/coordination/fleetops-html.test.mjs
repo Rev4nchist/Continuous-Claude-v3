@@ -449,6 +449,11 @@ describe('page.md', () => {
     assert.ok(page.includes('7 lanes wait on you') && page.includes('grew by 26'));
   });
 
+  it('8c. the how-to holds the pointer line to the Agentic OS app, so a refresh keeps it (card hand-page-freeze; break: the line removed)', () => {
+    const how = page.slice(page.indexOf('## 📘'));
+    assert.ok(how.includes('- **Live view.** For the live view, open the Agentic OS app at http://127.0.0.1:3010. This page does not refresh by itself.'));
+  });
+
   it('8b. the how-to names the phone tap, the frame drag, the refresh phrase and the mask (break: the text removed)', () => {
     const how = page.slice(page.indexOf('## 📘'));
     for (const must of ['file card', 'Drag', 'refresh FleetOps', 'either account', 'by hand', 'masked']) assert.ok(how.includes(must), must);
