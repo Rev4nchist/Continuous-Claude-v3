@@ -243,7 +243,7 @@ CRITICAL chain (8): 7 dependencies of `re-retire-critical` and the gate lane its
 - `re-rule-docs`
 - `re-retire-critical`
 
-Not parked, in flight: `re-demote-mechanism` finishes as it is. `re-property-tests` is the T3 win and runs on.
+Not parked: `re-demote-mechanism` and `re-property-tests` are done (both landed 2026-12-05).
 
 ## Shared contracts (one owner each)
 
