@@ -3,7 +3,7 @@
 // old one, a wrong severity filter, or a bad report/baseline treated as clean.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -304,4 +304,34 @@ test('osv cli: a group that gains a smaller id after --update is still OK (new 0
   const bad = cli(args('fresh.json'));
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /NEW {2}osv\|\.claude\/hooks\/package-lock\.json\|GHSA-new\|npm\/p/);
+});
+
+// Zero-input fail-closed (card suite-floor-honest, fold-in of the 2026-12-05 ratchet audit, A2). A scanner that
+// scanned nothing prints an empty report; read as clean, every baselined finding is "FIXED" and the ratchet exits 0.
+test('trivy: a report with no Results is rejected, not read as every finding fixed', () => {
+  assert.throws(() => trivyCounts({ SchemaVersion: 2, Results: [] }), InputError);
+  assert.throws(() => trivyCounts({ SchemaVersion: 2 }), InputError);
+});
+
+test('semgrep: a report that scanned no files is rejected', () => {
+  assert.throws(() => semgrepCounts({ results: [], errors: [], paths: { scanned: [] } }), InputError);
+  assert.throws(() => semgrepCounts({ results: [], errors: [] }), InputError);
+});
+
+test('cli: an empty Trivy report against a baseline with findings exits 2, it does not print FIXED and exit 0', () => {
+  const dir = tmp({
+    'base.json': { tool: 'trivy', total: 2, counts: { 'vuln|a|CVE-1|p': 1, 'vuln|a|CVE-2|p': 1 } },
+    'r.json': { SchemaVersion: 2, Results: [] },
+  });
+  const res = cli(['--tool', 'trivy', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json')]);
+  assert.equal(res.status, 2, res.stdout + res.stderr);
+  assert.doesNotMatch(res.stdout, /FIXED/);
+});
+
+test('cli: --update refuses to record a baseline from a Semgrep scan of no files', () => {
+  const dir = tmp({ 'r.json': { results: [], errors: [], paths: { scanned: [] } } });
+  const base = join(dir, 'new-baseline.json');
+  const res = cli(['--tool', 'semgrep', '--report', join(dir, 'r.json'), '--baseline', base, '--update', '--reason', 'test']);
+  assert.equal(res.status, 2, res.stdout + res.stderr);
+  assert.equal(existsSync(base), false, 'a baseline was written from an empty scan');
 });

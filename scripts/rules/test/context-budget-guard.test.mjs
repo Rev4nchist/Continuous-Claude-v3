@@ -3,6 +3,11 @@
 // These tests cover the parsers and the import walk, one test per listed way they could miscount.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { findImports, isPathScoped, collect } from '../context-budget-guard.mjs';
 
 test('an @path in inline code or a fenced block is not an import', () => {
@@ -49,4 +54,23 @@ test('a file first reached at the depth limit still has its imports counted via 
   const keys = rows.map((r) => r.file).sort();
   assert.ok(keys.includes('user/leaf.md'));
   assert.equal(keys.length, new Set(keys).size);
+});
+
+// Zero-input fail-closed (card suite-floor-honest, fold-in of the 2026-12-05 ratchet audit, A2). A set of 0 files is
+// 0 chars, under any budget: if the source folders are renamed or unreadable the guard must say so, not pass.
+const CLI = fileURLToPath(new URL('../context-budget-guard.mjs', import.meta.url));
+const cli = (home) => spawnSync(process.execPath, [CLI, '--home', home], { encoding: 'utf8' });
+
+test('cli: an always-loaded set of 0 files fails, it is not a pass at 0 chars', () => {
+  const r = cli(mkdtempSync(join(tmpdir(), 'cbg-empty-')));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /0 files/);
+});
+
+test('cli: a home with one CLAUDE.md still passes (control for the zero-file check)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'cbg-one-'));
+  writeFileSync(join(home, 'CLAUDE.md'), '# one file\n');
+  const r = cli(home);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /1 files/);
 });
