@@ -14,6 +14,7 @@ import { chicagoDay } from '../../lib/headless.mjs';
 import { SHADOW_SESSION, cursorBudget } from './budget.mjs';
 import { loadConfig, underLocalReview } from './config.mjs';
 import { computeVersions as realComputeVersions } from './engine-version.mjs';
+import { stateDirOf } from './escape-causes.mjs';
 import { engineVersion, promptSha256 } from './freeze.mjs';
 import { defaultGh, ghList, inlineComments, roundData, roundsFrom } from './github.mjs';
 import { isoWeek } from './labels.mjs';
@@ -202,14 +203,18 @@ export function scoreBand(pairs, labels, opts) {
     engineRecall: union ? engFound / union : null, engineRecallInDiff: unionIn ? engIn / unionIn : null, crRecall: union ? crFound / union : null,
     holdoutRecall: holdout ? holdout.recall : null, precision: { real, noise, unverified, value: real + noise > 0 ? real / (real + noise) : null },
     severityDowngrades: downgrades, securityEscapes4w: opts.securityEscapes4w ?? 0, waivers4w: opts.waivers4w ?? 0, escapeRate4w: opts.escapeRate4w ?? null,
-    escapeBaseline: opts.escapeBaseline ?? null, recentMisses, grokRuns: paired.filter((p) => p.engineSource === 'shadow').length, judgeRuns: opts.judgeRuns ?? 0,
+    escapeBaseline: opts.escapeBaseline ?? null, pairedBar: holdout?.pairedBar ?? null, recentMisses, grokRuns: paired.filter((p) => p.engineSource === 'shadow').length, judgeRuns: opts.judgeRuns ?? 0,
     weeksTo20Majors: pairedPerWeek > 0 ? Math.max(0, 20 - (union + (holdout?.majors ?? 0))) / (pairedPerWeek * 0.55) : null,
   };
   const d = decideBand(score, opts.bar ?? BAND_DEFAULT, opts.prior);
-  return { ...score, verdict: d.verdict, failed: d.failed };
+  return { ...score, verdict: d.verdict, failed: d.failed, rows: d.rows };
 }
 
-/** { verdict: 'hold' | 'eligible' | 'repromote', failed: [row], proposal }. Re-promotion wins over every other row. */
+/**
+ * { verdict: 'hold' | 'eligible' | 'repromote', failed: [name], proposal, rows }. Re-promotion wins over every other row.
+ * rows is the stable list the scoreboard reads: [{ name, value, verdict: 'PASS' | 'FAIL' | 'NOTE' }], eight names in one fixed order. A NOTE row never fails the band:
+ * escapeRate is NOTE while the frozen baseline or the 4-week rate is null, and pairedBar is NOTE while its open item is open (re-p4-winner-evidence).
+ */
 export function decideBand(score, bar = BAND_DEFAULT, prior) {
   const failed = [];
   if (score.holdoutRecall == null || score.holdoutRecall < bar.holdoutRecall) failed.push('holdoutRecall');
@@ -219,13 +224,30 @@ export function decideBand(score, bar = BAND_DEFAULT, prior) {
   if (!(score.majorsCumulative >= bar.minMajors) || score.sampleStarved) failed.push('minMajors');
   if (score.securityEscapes4w > 0) failed.push('securityEscape');
   if (score.waivers4w > 0) failed.push('waivers');
-  if (score.escapeRate4w != null && score.escapeRate4w > (score.escapeBaseline ?? 0)) failed.push('escapeRate');
+  const escapeKnown = score.escapeBaseline != null && score.escapeRate4w != null;
+  if (escapeKnown && score.escapeRate4w > score.escapeBaseline) failed.push('escapeRate');
   const repromote = score.securityEscapes4w >= 1 || score.recentMisses >= 2;
   const verdict = repromote ? 'repromote' : failed.length ? 'hold' : 'eligible';
-  return { verdict, failed, proposal: verdict === 'eligible' && prior?.verdict === 'eligible' };
+  const row = (name, value, verdictOf = failed.includes(name) ? 'FAIL' : 'PASS') => ({ name, value: value ?? null, verdict: verdictOf });
+  const rows = [
+    row('holdoutRecall', score.holdoutRecall), row('shadowRecall', score.engineRecall), row('precision', score.precision?.value), row('minMajors', score.majorsCumulative),
+    row('securityEscape', score.securityEscapes4w), row('waivers', score.waivers4w), row('escapeRate', score.escapeRate4w, escapeKnown ? undefined : 'NOTE'),
+    row('pairedBar', score.pairedBar, 'NOTE'),
+  ];
+  return { verdict, failed, proposal: verdict === 'eligible' && prior?.verdict === 'eligible', rows };
 }
 
 // ---------- command line ----------
+
+/** The rows of escape-baseline.json, or [] when the file is missing or unreadable. */
+function readBaselineRows(file) {
+  try { const v = JSON.parse(readFileSync(file, 'utf8')); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+/** escapes / prsMerged of the band row, or null with no row, no merged PR or a bad number. */
+function baselineRate(rows, band) {
+  const r = rows.find((x) => x?.band === band);
+  return r && Number.isFinite(r.escapes) && Number.isFinite(r.prsMerged) && r.prsMerged > 0 ? r.escapes / r.prsMerged : null;
+}
 
 const readJsonl = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) : []);
 const flag = (argv, name, d) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : d; };
@@ -299,6 +321,9 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  * the retro starts against the shared week. liveClash never reads ledger rows, so a mirrored row cannot refuse a live run. { ok, copied } | { ok: false, reason }.
  */
 export function mirrorLedger(shadowLedger, liveLedger) {
+  // A source that is missing or cannot be read is not a finished copy: a caller that retries a pending copy (replay.mjs healPending) must keep its entry.
+  if (!existsSync(shadowLedger)) return { ok: false, reason: 'source-missing' };
+  try { readFileSync(shadowLedger, 'utf8'); } catch { return { ok: false, reason: 'source-unreadable' }; }
   const mine = readLedger(shadowLedger).entries.filter((e) => e.id && (e.phase === 'start' || e.phase === 'end'));
   if (mine.length === 0) return { ok: true, copied: 0 };
   mkdirSync(path.dirname(liveLedger), { recursive: true });
@@ -317,7 +342,8 @@ export function defaultShadowEngine({ cfg, gh, root, repoRoot = REPO_ROOT, repla
     // shadow root. The weekly headroom reads both ledgers (read only), so the retro runs count against the same shared week as the live runs.
     const shadowLedger = path.join(root, 'ledger.jsonl');
     // Catch-up first: a crash between an earlier replay and its mirror leaves a start the live week cannot see. A mirror that fails (the lock) stops the run.
-    if (mirror(shadowLedger, liveLedgerPath).ok !== true) return null;
+    const caught = mirror(shadowLedger, liveLedgerPath);
+    if (caught.ok !== true && caught.reason !== 'source-missing') return null; // no shadow ledger yet: nothing to copy
     const week = cursorBudget([...readLedger(liveLedgerPath).entries, ...readLedger(shadowLedger).entries], cfg, { now: now(), kind: 'shadow', need: 1 });
     if (!week.ok) return null;
     // The retro runs the engine with the v1 Grok arm; replayRun judges it by the freeze of that prompt version.
@@ -427,7 +453,7 @@ export async function main(argv, deps = {}) {
       if (max <= 0) { err(`shadow retro: no run left (${used.total} of ${RETRO_TOTAL} in all, ${used.today} of ${RETRO_DAILY} a day)`); return 2; }
     }
     const budget = { left: max };
-    const engine = deps.engine ?? defaultShadowEngine({ cfg, gh, root, repoRoot, replayRun: deps.replayRun });
+    const engine = deps.engine ?? defaultShadowEngine({ cfg, gh, root, repoRoot, replayRun: deps.replayRun, liveLedgerPath: deps.liveLedgerPath });
     const runJudge = deps.runJudge ?? (await import('../../lib/headless.mjs')).runJudge;
     const finalKeys = new Set(readJsonl(path.join(root, 'pairs.jsonl')).filter((p) => p.engineVersion === version && FINAL_STATES.has(p.state)).map((p) => `${p.pr}|${p.sha40}`));
     // Spec section 2: sync is live L2, the MID/ELEVATED sample. [Follow-up] L1 kind 'required' (HIGH/CRITICAL or labelled PRs) is not built yet.
@@ -464,12 +490,14 @@ export async function main(argv, deps = {}) {
     const version = flag(argv, '--engine-version', undefined) ?? deps.engineVersion ?? headVersion({ deps, cfg, git: deps.git ?? makeGit(repoRoot), repoRoot }).version;
     const holdoutFile = deps.holdoutPath ?? path.join(root, 'holdout.json');
     const holdout = existsSync(holdoutFile) ? JSON.parse(readFileSync(holdoutFile, 'utf8')) : null;
+    // The frozen per-band escape baseline (fix-chains.mjs, the one writer): the rate of a band is escapes over prsMerged. A band with no row or no merged PR has none (null).
+    const baselineRows = readBaselineRows(deps.escapeBaselinePath ?? path.join(stateDirOf(undefined, deps.env ?? process.env), 'escape-baseline.json'));
     const dir = path.join(root, 'scorecard');
     mkdirSync(dir, { recursive: true });
     const prevFile = path.join(dir, `${week}.json`);
     const prior = existsSync(prevFile) ? JSON.parse(readFileSync(prevFile, 'utf8')) : null;
     const bands = {};
-    for (const band of ['MID', 'ELEVATED', 'HIGH', 'CRITICAL']) bands[band] = scoreBand(pairs, labels, { band, engineVersion: version, judgeVersion: flag(argv, '--judge-version', undefined), holdout, bar: cfg.shadow?.bar, prior: prior?.bands?.[band] });
+    for (const band of ['MID', 'ELEVATED', 'HIGH', 'CRITICAL']) bands[band] = scoreBand(pairs, labels, { band, engineVersion: version, judgeVersion: flag(argv, '--judge-version', undefined), holdout, escapeBaseline: baselineRate(baselineRows, band), bar: cfg.shadow?.bar, prior: prior?.bands?.[band] });
     const card = { v: 1, week, engineVersion: version, bands };
     writeFileSync(prevFile, `${JSON.stringify(card, null, 1)}\n`);
     if (cmd === 'scorecard') { out(argv.includes('--json') ? JSON.stringify(card, null, 1) : `shadow scorecard ${week}: ${Object.entries(bands).map(([b, s]) => `${b} ${s.verdict}`).join(', ')}`); return 0; }

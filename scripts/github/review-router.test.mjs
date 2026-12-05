@@ -1442,3 +1442,56 @@ test('ER10: the helper never changes its input', async () => {
   (await eng())(recs);
   assert.equal(JSON.stringify(recs), frozen);
 });
+
+// ---------- re-demote-mechanism: the CRITICAL demotion switch (coderabbit.demoted.critical) ----------
+// With the key true and the band CRITICAL, the router stops adding the labels that ask for the PR bot (review:coderabbit, review:deep, review:deep-held),
+// and says nothing of a Greptile hold. Two causes keep the ask: rule 2 (opts.engineTrigger, from engineTriggerOf) and the blind sample (opts.blindSample).
+// With the key false, absent or not the boolean true, the decision is byte-identical to one made with no coderabbit block.
+//  DM1 key true, CRITICAL: no PR bot label is added, no hold, no hold note   -> the router still asks for review:deep at CRITICAL after the flip
+//  DM2 key true, CRITICAL, rule 2 trigger or blind sample: the ask stays    -> a demoted PR with an UNCERTAIN Major or a drawn sample gets no bot
+//  DM3 key true, a band below CRITICAL: no change                           -> the switch demotes HIGH and below
+//  DM4 key off in four forms: byte-identical to no coderabbit block         -> the flag off changes output
+const CRIT = ['scripts/github/local-review/prompt.mjs'];
+const demotedCfg = (critical, over = {}) => cfg({ deep_enabled: true, coderabbit: { ...BASE.coderabbit, demoted: { ...BASE.coderabbit.demoted, critical } }, ...over });
+const BOT_LABELS = ['review:coderabbit', 'review:deep', 'review:deep-held'];
+const crit = (config, opts = {}, files = CRIT) => decide('synchronize', pr(files, { files }), [], null, config, { now: NOW, ...opts });
+
+test('DM1 with coderabbit.demoted.critical true a CRITICAL PR gets no PR bot label, no hold and no hold note (breaks if the router asks for review:deep at CRITICAL after the flip)', () => {
+  for (const deep of [true, false]) {
+    const off = crit(demotedCfg(false, { deep_enabled: deep }));
+    const on = crit(demotedCfg(true, { deep_enabled: deep }));
+    assert.equal(on.band?.band, 'CRITICAL', 'the file forces CRITICAL');
+    assert.ok(off.add.some((l) => BOT_LABELS.includes(l)), `flag off still asks for the bot (deep_enabled ${deep})`);
+    assert.deepEqual(on.add.filter((l) => BOT_LABELS.includes(l)), [], `flag on adds no bot label (deep_enabled ${deep})`);
+    assert.ok(on.add.includes('risk:infra'), 'the risk label stays');
+    assert.equal(on.held, null, 'no Greptile hold');
+    assert.ok(!/Greptile|CodeRabbit/.test(on.comment ?? ''), 'no hold note that tells Dave to wait for a bot');
+  }
+});
+
+test('DM2 a demoted CRITICAL PR keeps the ask when the engine trigger (rule 2) or the blind sample names it (breaks if the switch drops the bot where rule 2 or the sample needs it)', () => {
+  const off = crit(demotedCfg(false));
+  const trig = crit(demotedCfg(true), { engineTrigger: 'the engine record says the change is incorrect (overallCorrectness)' });
+  const sample = crit(demotedCfg(true), { blindSample: true });
+  assert.deepEqual(trig.add, off.add, 'rule 2 keeps the ask');
+  assert.deepEqual(sample.add, off.add, 'the blind sample keeps the ask');
+  const none = crit(demotedCfg(true), { engineTrigger: null, blindSample: false });
+  assert.deepEqual(none.add.filter((l) => BOT_LABELS.includes(l)), [], 'a null trigger and no draw is demoted');
+});
+
+test('DM3 coderabbit.demoted.critical true changes nothing below CRITICAL (breaks if the switch demotes the bot at HIGH or ELEVATED)', () => {
+  const files = ['.github/workflows/x.yml'];
+  const off = crit(demotedCfg(false), {}, files);
+  const on = crit(demotedCfg(true), {}, files);
+  assert.notEqual(on.band?.band, 'CRITICAL');
+  assert.equal(JSON.stringify(on), JSON.stringify(off));
+});
+
+test('DM4 with coderabbit.demoted.critical false, absent, a string or a number the decision is byte-identical to one with no coderabbit block (breaks if a truthy non-boolean or a missing key turns the switch on)', () => {
+  const { coderabbit: _gone, ...noBlock } = demotedCfg(false);
+  const base = JSON.stringify(crit(noBlock));
+  for (const critical of [false, undefined, 'true', 1]) {
+    assert.equal(JSON.stringify(crit(demotedCfg(critical))), base, `critical ${JSON.stringify(critical)}`);
+  }
+  assert.equal(JSON.stringify(crit(cfg({ deep_enabled: true, coderabbit: {} }))), base, 'a coderabbit block with no demoted key');
+});

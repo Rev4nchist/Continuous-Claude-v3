@@ -120,9 +120,18 @@ async function replayGoldRangesCmd(argv, io, run, deps, common) {
   if (dir.value !== undefined && !existsSync(dir.value)) { io.stderr(`replay: --gold-dir ${dir.value} does not exist`); return 2; }
   let rows;
   try { rows = loadGold(dir.value ?? GOLD_DIR).rows; } catch (e) { io.stderr(e instanceof GoldError ? `review-eval gold: ${e.message}` : 'gold failed (internal)'); return 1; }
-  const isReserve = reserveCheck(rows, io.git ?? deps.git ?? makeGit(deps.root));
+  const git = io.git ?? deps.git ?? makeGit(deps.root);
+  const isReserve = reserveCheck(rows, git);
+  // Each range is resolved to its commit pair here, once, and the run gets the pair: a ref-form range that moves after the reserve check cannot reach other commits
+  // (card re-demote-mechanism, carried finding). A side git cannot resolve keeps its text, and the run reports it as unbuildable.
   const targets = new Map();
-  for (const r of rows) if (typeof r.target?.range === 'string' && r.split !== 'reserve' && !isReserve(r.target.range) && !targets.has(r.target.range)) targets.set(r.target.range, r.split);
+  for (const r of rows) {
+    const text = r.target?.range;
+    if (typeof text !== 'string' || r.split === 'reserve' || isReserve(text)) continue;
+    const sides = resolveRange(git, text);
+    const spec = sides ? `${sides.base}..${sides.head}` : text;
+    if (!targets.has(spec)) targets.set(spec, r.split);
+  }
   const results = [];
   for (const [range, set] of targets) {
     const res = await run({ range, set, ...common }, deps);
