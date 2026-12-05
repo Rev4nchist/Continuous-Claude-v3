@@ -904,3 +904,36 @@ test('PM1 a start whose copy to the live ledger failed still counts at the next 
   assert.deepEqual([second.exit, second.status], [3, 'cap'], 'the first run is the 40th start, so the second is over the budget of 40');
   assert.equal(startsOf(t.live).length, 40, 'the pending copy is written once the mirror works again');
 });
+
+//  PM2 a copy still pending after the retry stops the next replay   -> the live week is unknown, so the cap cannot be checked
+test('PM2 a copy that is still pending after the retry stops the next replay on another scratch ledger (breaks if the retry result is ignored and the budget gate reads the live ledger only)', async () => {
+  const t = cursorLedgerDeps();
+  liveStarts(t.live, 39);
+  t.deps.mirror = async () => { throw new Error('ledger lock busy'); };
+  const first = await replayRun({ pr: 31, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.deepEqual([first.exit, first.status], [0, 'ok']);
+  t.deps.ledgerPath = path.join(t.dir, 'scratch-ledger-b.jsonl');
+  const second = await replayRun({ pr: 31, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.deepEqual([second.exit, second.status], [3, 'cap'], 'the mirror still fails, so the first run is not in the live week');
+  assert.match(second.reason, /pending/);
+  assert.equal(startsOf(t.live).length, 39, 'a stopped replay starts nothing');
+});
+
+//  PM3 a path added to the pending file while the retry runs stays in it   -> the rewrite keeps what another replay appended
+test('PM3 a path that another replay adds to the pending file during the retry is kept (breaks if the rewrite uses only the list read before the retry)', async () => {
+  const t = cursorLedgerDeps();
+  const pending = `${t.live}.pending-mirrors`;
+  t.deps.mirror = async () => { throw new Error('ledger lock busy'); };
+  await replayRun({ pr: 31, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.ok(existsSync(pending), 'the failed copy is in the pending file');
+  let calls = 0;
+  t.deps.mirror = async () => {
+    calls += 1;
+    if (calls === 1) writeFileSync(pending, `${readFileSync(pending, 'utf8')}${path.join(t.dir, 'added-during-retry.jsonl')}\n`);
+    return { ok: true, copied: 0 };
+  };
+  t.deps.ledgerPath = path.join(t.dir, 'scratch-ledger-b.jsonl');
+  await replayRun({ pr: 31, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.ok(existsSync(pending), 'the pending file is not deleted while a path added during the retry is still in it');
+  assert.match(readFileSync(pending, 'utf8'), /added-during-retry\.jsonl/);
+});
