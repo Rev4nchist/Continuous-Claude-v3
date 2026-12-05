@@ -44,7 +44,7 @@ export const ROUTER_OVERHEAD = 500;
  * active path and tells the session to read it. The check keeps that link: the file exists, it is not loaded, and a
  * loaded rule file that fits the hook cap names it. A file on the list is exempt from "no manifest entry loads it".
  */
-export const REFERENCE_ONLY = ['pr-review-loop.md'];
+export const REFERENCE_ONLY = ['pr-review-loop.md', 'lane-board-reference.md'];
 
 /**
  * Card rule-router-inject-cap: the router joins every inject rule that fires on one call into ONE text, and caps that text at
@@ -74,15 +74,16 @@ export function checkIndex({ manifest, indexText, files, sizes = null, texts = {
     // Limit: the router joins every rule that fires on one call into one text. Two inject rules that
     // each fit can pass the cap together. This check reads one rule at a time.
     for (const r of manifest.rules) {
-      // A deny-first rule reaches the main thread as a deny reason. Without `subagent: "block"` the
-      // router sends it to a subagent as inject text, so only the pair is safe at any size.
-      if (r.mode === 'deny-first' && r.subagent === 'block') continue;
+      // A deny-first rule reaches the main thread as a deny reason, and that text is cut at the hook cap too (card
+      // lane-rule-quick-card: lane-board.md held 44,000 characters and a reader got a 2,000 character preview).
+      // Without `subagent: "block"` the router sends it to a subagent as inject text.
       const chars = r.files.reduce((n, f) => n + (sizes[f] ?? 0), 0) + ROUTER_OVERHEAD;
       if (chars <= HOOK_CONTEXT_CAP) continue;
       overCap.add(r.id);
-      const who = r.mode === 'deny-first' ? 'a subagent gets it as inject text' : 'inject text';
+      const who = r.mode !== 'deny-first' ? 'inject text' : r.subagent === 'block' ? 'a deny reason' : 'a subagent gets it as inject text';
       problems.push(`${r.files.join(', ')} (rule ${r.id}): ${who} of ${chars} characters with the router lines, over the 10,000 character hook cap. `
-        + 'The reader gets a 2,000 character preview. Make the rule deny-first with "subagent": "block", or shorten the file');
+        + (r.mode === 'deny-first' && r.subagent === 'block' ? 'The reader gets a 2,000 character preview. Shorten the file; move long tables to a reference-only file'
+          : 'The reader gets a 2,000 character preview. Make the rule deny-first with "subagent": "block", or shorten the file'));
     }
     problems.push(...cofireProblems(manifest, sizes, knownCofire));
   }
