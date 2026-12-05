@@ -534,7 +534,7 @@ function writeStateWithLock(filePath, content) {
 }
 
 // src/shared/intent-extractor.ts
-var SYNTHETIC_TAG = /^<\/?(?:task-notification|system-reminder|local-command-(?:stdout|stderr)|command-(?:name|message|args)|bash-(?:input|stdout|stderr)|agent-message|teammate-message|user-prompt-submit-hook|[a-z][a-z0-9-]*-hook)\b/i;
+var SYNTHETIC_TAG = /^<\/?(?:task-notification|system-reminder|local-command-(?:stdout|stderr)|command-(?:name|message|args)|bash-(?:input|stdout|stderr)|agent-message|teammate-message|cross-session-message|user-prompt-submit-hook|[a-z][a-z0-9-]*-hook)\b/i;
 function isHarnessWrappedPrompt(prompt) {
   if (typeof prompt !== "string") return false;
   const t = prompt.trim();
