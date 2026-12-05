@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { PAIR_STATES, crFindings, decideBand, engineRecordPath, main, pairState, scoreBand } from './shadow.mjs';
+import { PAIR_STATES, crFindings, decideBand, engineRecordPath, main, mirrorLedger, pairState, scoreBand } from './shadow.mjs';
 import { underLocalReview } from './config.mjs';
 import { BAND_SET_FILES, REVIEWER_SET_FILES } from './engine-version.mjs';
 import { readLedger, reserveRun } from '../../github/cursor-review.mjs';
@@ -742,6 +742,25 @@ test('R27 the mirror only appends: live rows stay byte for byte, and an end line
   assert.ok(after.startsWith(before), 'the old live rows are unchanged');
   const rows = readLedger(live).entries;
   assert.deepEqual(rows.slice(1).map((r) => [r.phase, r.id]), [['start', 's-1'], ['end', 's-1']]);
+});
+
+// Card re-demote-mechanism, counsel brief T1 on PR 949: a source ledger that is missing or unreadable is not a finished copy. The caller that retries (replay.mjs healPending)
+// drops a pending entry on ok true, so an ok true for a start that was never copied loses it from the live week.
+//  MS1 a source ledger that does not exist answers ok false with reason source-missing
+//  MS2 a source ledger that cannot be read answers ok false with reason source-unreadable
+test('MS1 mirrorLedger of a source ledger that does not exist answers ok false, source-missing (breaks if a missing source answers ok true copied 0, so a retry drops its pending entry)', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-ms1-'));
+  const got = mirrorLedger(path.join(dir, 'gone.jsonl'), path.join(dir, 'live.jsonl'));
+  assert.deepEqual([got.ok, got.reason], [false, 'source-missing']);
+  assert.equal(existsSync(path.join(dir, 'live.jsonl')), false, 'nothing is written to the live ledger');
+});
+
+test('MS2 mirrorLedger of a source ledger that cannot be read answers ok false, source-unreadable (breaks if an unreadable source answers ok true copied 0)', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'shr-ms2-'));
+  const source = path.join(dir, 'folder-not-file.jsonl');
+  mkdirSync(source); // exists, and readFileSync fails on it
+  const got = mirrorLedger(source, path.join(dir, 'live.jsonl'));
+  assert.deepEqual([got.ok, got.reason], [false, 'source-unreadable']);
 });
 
 // Card tool-followups-1203, item 6 (PR 924 comment). The last retro run can end with a failed post-replay mirror (the lock). The next retro call then stops

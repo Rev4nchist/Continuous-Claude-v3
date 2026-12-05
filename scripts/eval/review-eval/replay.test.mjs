@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -936,4 +936,88 @@ test('PM3 a path that another replay adds to the pending file during the retry i
   await replayRun({ pr: 31, round: 1, reviewer: 'cursor-review' }, t.deps);
   assert.ok(existsSync(pending), 'the pending file is not deleted while a path added during the retry is still in it');
   assert.match(readFileSync(pending, 'utf8'), /added-during-retry\.jsonl/);
+});
+
+// ---------- re-demote-mechanism, counsel brief T1 and T2 on PR 949 ----------
+//  T1a a pending copy whose source ledger is gone stays pending            -> the lost start would leave the live week for good
+//  T1b a pending copy whose source ledger is unreadable stays pending      -> same
+//  T1c a relative scratch path is stored absolute in the pending file      -> a retry from another folder would read another file
+//  T1d a run that left no scratch ledger records no pending entry          -> guard: an entry for a ledger that never existed would stop every later replay
+//  T2a the retry waits for the live ledger lock and fails closed           -> a rewrite outside the lock drops what another process appended
+//  T2b a second read of the pending file that fails keeps the file        -> a failed read must never count as an empty list
+const pendingOf = (t) => `${t.live}.pending-mirrors`;
+const pendFirstRun = async (t) => {
+  liveStarts(t.live, 5);
+  t.deps.mirror = async () => { throw new Error('ledger lock busy'); };
+  const first = await replayRun({ pr: 31, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.deepEqual([first.exit, first.status], [0, 'ok']);
+  assert.ok(existsSync(pendingOf(t)), 'the failed copy is named in the pending file');
+  delete t.deps.mirror;
+  t.deps.ledgerPath = path.join(t.dir, 'scratch-ledger-b.jsonl');
+};
+const nextReplay = (t) => replayRun({ pr: 31, round: 1, reviewer: 'cursor-review' }, t.deps);
+
+test('T1a a pending copy whose source ledger is gone stays pending and stops the next replay (breaks if a missing source counts as a finished copy, so the lost start leaves the live week)', async () => {
+  const t = cursorLedgerDeps();
+  await pendFirstRun(t);
+  rmSync(t.scratch);
+  const second = await nextReplay(t);
+  assert.deepEqual([second.exit, second.status], [3, 'cap']);
+  assert.match(readFileSync(pendingOf(t), 'utf8'), /scratch-ledger\.jsonl/, 'the entry is kept');
+});
+
+test('T1b a pending copy whose source ledger is unreadable stays pending and stops the next replay (breaks if an unreadable source counts as a finished copy)', async () => {
+  const t = cursorLedgerDeps();
+  await pendFirstRun(t);
+  rmSync(t.scratch);
+  mkdirSync(t.scratch); // a folder where the ledger was: it exists and cannot be read as a file
+  const second = await nextReplay(t);
+  assert.deepEqual([second.exit, second.status], [3, 'cap']);
+  assert.match(readFileSync(pendingOf(t), 'utf8'), /scratch-ledger\.jsonl/, 'the entry is kept');
+});
+
+test('T1c a relative scratch ledger path is stored absolute in the pending file (breaks if the path is stored as given, so a retry from another folder reads another file)', async () => {
+  const t = cursorLedgerDeps();
+  liveStarts(t.live, 5);
+  t.deps.ledgerPath = path.relative(process.cwd(), t.scratch);
+  assert.ok(!path.isAbsolute(t.deps.ledgerPath), 'the setup path is relative');
+  t.deps.mirror = async () => { throw new Error('ledger lock busy'); };
+  await replayRun({ pr: 31, round: 1, reviewer: 'cursor-review' }, t.deps);
+  const lines = readFileSync(pendingOf(t), 'utf8').split('\n').filter(Boolean);
+  assert.equal(lines.length, 1);
+  assert.ok(path.isAbsolute(lines[0]), `the stored path is absolute: ${lines[0]}`);
+});
+
+test('T1d a run that left no scratch ledger records no pending entry (breaks if a missing source at the first copy is recorded as pending, which would stop every later replay for good)', async () => {
+  const t = cursorLedgerDeps();
+  t.deps.runReview = async () => ({ exit: 1, error: 'no run was reserved' });
+  await replayRun({ pr: 31, round: 1, reviewer: 'cursor-review' }, t.deps);
+  assert.equal(existsSync(t.scratch), false, 'the setup left no scratch ledger');
+  assert.equal(existsSync(pendingOf(t)), false, 'nothing to copy, nothing pending');
+});
+
+test('T2a the retry fails closed while another process holds the live ledger lock, and leaves the pending file as it was (breaks if the retry reads and rewrites the file outside the lock)', async () => {
+  const t = cursorLedgerDeps();
+  await pendFirstRun(t);
+  const line = readFileSync(pendingOf(t), 'utf8').trim();
+  const before = `${line}\n${line}\n`; // a duplicate line: any rewrite of the file (it writes each path once) shows as a change
+  writeFileSync(pendingOf(t), before);
+  const lock = `${t.live}.lock`;
+  writeFileSync(lock, `${process.pid} held-by-the-test`); // a fresh lock of a live process
+  try {
+    const second = await nextReplay(t);
+    assert.deepEqual([second.exit, second.status], [3, 'cap']);
+    assert.match(second.reason, /pending/);
+    assert.equal(readFileSync(pendingOf(t), 'utf8'), before, 'the pending file is untouched');
+  } finally { rmSync(lock, { force: true }); }
+});
+
+test('T2b a second read of the pending file that fails keeps the file and stops the replay (breaks if a failed read counts as an empty list, so the file is removed and the pending starts are forgotten)', async () => {
+  const t = cursorLedgerDeps();
+  await pendFirstRun(t);
+  const pending = pendingOf(t);
+  t.deps.mirror = async () => { rmSync(pending); mkdirSync(pending); return { ok: true, copied: 1 }; }; // the first copy of the retry; then the pending file cannot be read
+  const second = await nextReplay(t);
+  assert.deepEqual([second.exit, second.status], [3, 'cap']);
+  assert.ok(existsSync(pending), 'the unreadable pending file is kept');
 });
