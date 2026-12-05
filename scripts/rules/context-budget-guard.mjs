@@ -175,7 +175,10 @@ function main() {
     const rows = collect(makeSource());
     if (rows.length === 0) {
       // A set of 0 files is 0 chars, under any budget. The source folders were renamed or cannot be read.
-      console.log(`context-budget-guard: FAIL always-loaded: 0 files counted [${REPO ? 'repo' : HOME}]. The set is empty, so a pass would prove nothing.`);
+      const emptyWhere = REPO ? (STAGED ? 'repo (staged)' : 'repo') : HOME + (PROJECT ? ` + ${PROJECT}` : '');
+      // A --json caller parses stdout: one JSON line, same keys as the normal result plus empty and fail.
+      if (args.includes('--json')) console.log(JSON.stringify({ where: emptyWhere, files: 0, total: 0, maxChars: budget.maxChars, limitChars: budget.limitChars, over: false, empty: true, fail: true, largest: [] }));
+      else console.log(`context-budget-guard: FAIL always-loaded: 0 files counted [${emptyWhere}]. The set is empty, so a pass would prove nothing.`);
       process.exit(1);
     }
     const total = rows.reduce((n, r) => n + r.chars, 0);
