@@ -88,7 +88,8 @@ function makeFixture() {
   const put = (rel, text) => { const p = path.join(primary, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; };
   put(DATASET_REL, JSON.stringify({ prs: [{ pr: ids.pr }], findings: [{ pr: ids.pr, comment_id: Number(ids.comment), round: ids.sha }] }));
   put(EVAL_CONFIG_REL, JSON.stringify({ reserve: [], holdoutExclude: [] }));
-  const brief = '# Brief\n\nKind: redteam\nSummary: one finding, see the table.\n';
+  // The header block (lines above the first blank line) carries Dave-Reviewed: yes, the gate of t3-to-seat.mjs (card t3-advisory-guard).
+  const brief = 'Kind: redteam\nDave-Reviewed: yes\n\n# Brief\n\nSummary: one finding, see the table.\n';
   const files = {
     ok: put('.claudedocs/adversarial/ok.md', brief),
     sub: put('.claudedocs/adversarial/sub/ok.md', brief),

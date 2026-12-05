@@ -1,0 +1,693 @@
+/**
+ * t3-advisory-guard: the PreToolUse allowlist that keeps the ClaudeMax T3 seat read-only.
+ * Registered only in C:/Users/dkhay/.claude-sub2/settings.json. Every tool not on the list is denied.
+ *
+ * Each gap below is a bypass found by the F2 red-team (.claudedocs/adversarial/2026-12-05-f2-t3-advisory-guard-redteam.md).
+ * One deny row per gap (V7.6), then the 5 payloads of the premortem disposition (row A4), then the allow rows.
+ * Each group names the source change that breaks it.
+ *
+ *  T1 git --output writes a file                     -> allow any git flag after the subcommand
+ *  T2 git -c / --git-dir / --exec-path runs code      -> allow a flag between `git` and the subcommand
+ *  T3 rg --pre runs code                              -> add rg back to the shell rows
+ *  T4 node -r / --import / -e runs code first         -> allow a flag between `node` and the script path
+ *  T5 lane.mjs write verb, --peek=false, bare inbox   -> match the verb anywhere, or loosen the inbox row
+ *  T6 --summary-file / --file outside the carrier dir -> drop the containment on either flag, or the cwd check
+ *  T7 MCP write tool, non-.md write, Seat Disposition -> use an MCP prefix, drop the .md or Dave-Reviewed rule
+ *  P1-P4 the premortem payloads                       -> any row above, or the fail-closed default
+ *  F  an unreadable payload                           -> fail open
+ *  M  the Max settings fixture                        -> a matcher that skips a tool name
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+
+import { decide, type GuardInput } from '../t3-advisory-guard.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// Paths are made at load time: the it.each tables below read them before beforeAll runs.
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 't3g-'));
+const primary = path.join(root, 'continuous-claude');
+const adv = path.join(primary, '.claudedocs', 'adversarial');
+const other = path.join(root, 'other-checkout');
+
+const PENDING = 'Kind: plan\nTarget: x\nDave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n\n';
+const FILLED = 'Kind: plan\nTarget: x\nDave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n\n2026-12-05 seat ruling text.\n';
+const REVIEWED = 'Kind: plan\nTarget: x\nDave-Reviewed: yes\n\n# Body\n';
+
+beforeAll(() => {
+  fs.mkdirSync(adv, { recursive: true });
+  fs.mkdirSync(path.join(other, '.claudedocs', 'adversarial'), { recursive: true });
+  fs.writeFileSync(path.join(adv, 'pending.md'), PENDING);
+  fs.writeFileSync(path.join(adv, 'filled.md'), FILLED);
+  fs.writeFileSync(path.join(adv, 'reviewed.md'), REVIEWED);
+  fs.writeFileSync(path.join(adv, 'sum.md'), 'one line\n');
+  fs.writeFileSync(path.join(primary, 'README.md'), 'x\n');
+  // the read ALLOW list (seat 2026-12-05, Dave tap "Allow-list reads"): these folders and root files exist in the fixture checkout
+  for (const rel of ['docs', '.claude/hooks/src', '.claude/rules-src', '.claude/skills', 'scripts/coordination', 'scripts/github']) {
+    fs.mkdirSync(path.join(primary, rel), { recursive: true });
+    fs.writeFileSync(path.join(primary, rel, 'x.md'), 'x\n');
+  }
+  for (const f of ['AGENTS.md', 'CLAUDE.md', 'CONTEXT.md']) fs.writeFileSync(path.join(primary, f), 'x\n');
+  // folders and files outside the list: the answer keys, a worktree copy of them, and ordinary files
+  for (const rel of ['scripts/eval/review-eval/gold', '.claude/worktrees/t3g/scripts/eval/review-eval/gold', 'scripts/lib']) fs.mkdirSync(path.join(primary, rel), { recursive: true });
+  fs.writeFileSync(path.join(primary, '.claudedocs', '2026-11-01-pr-review-dataset.json'), '{}\n');
+  fs.writeFileSync(path.join(primary, 'scripts', 'eval', 'review-eval', 'config.json'), '{}\n');
+  fs.writeFileSync(path.join(primary, '.claude', 'worktrees', 't3g', 'scripts', 'eval', 'review-eval', 'config.json'), '{}\n');
+  fs.writeFileSync(path.join(primary, 'package.json'), '{}\n');
+  fs.writeFileSync(path.join(primary, 'scripts', 'lib', 'x.mjs'), 'x\n');
+  fs.writeFileSync(path.join(primary, '.env'), 'SECRET=1\n');
+  // links that point out of the ALLOW list (a junction needs no privilege on Windows; a file link may be refused, then its row is skipped)
+  fs.mkdirSync(path.join(root, 'hidden', '.ssh'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'hidden', '.ssh', 'id_rsa'), 'KEY\n');
+  try { fs.symlinkSync(path.join(root, 'hidden', '.ssh'), path.join(primary, 'docs', 'jx-ssh'), 'junction'); } catch { /* skip */ }
+  try { fs.symlinkSync(path.join(primary, 'scripts', 'eval'), path.join(primary, 'docs', 'jx-eval'), 'junction'); } catch { /* skip */ }
+  try { fs.symlinkSync(path.join(primary, '.env'), path.join(primary, 'docs', 'linked-env.md'), 'file'); } catch { /* skip */ }
+});
+afterAll(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+const env = () => ({ primary });
+const shell = (command: string, tool = 'Bash', cwd = primary): GuardInput => ({
+  tool_name: tool, tool_input: { command }, cwd, session_id: 'sess-0001-aaaa',
+});
+const tool = (name: string, input: Record<string, unknown>, cwd = primary): GuardInput => ({
+  tool_name: name, tool_input: input, cwd, session_id: 'sess-0001-aaaa',
+});
+const allowed = (i: GuardInput) => decide(i, env()).allow;
+const LANE = 'node C:/Users/dkhay/.claude/scripts/lane.mjs';
+const SEAT = 'node scripts/coordination/t3-to-seat.mjs';
+
+describe('T1 git: no write flag', () => {
+  it.each([
+    'git diff --output=README.md',
+    'git diff --output README.md',
+    'git log --output=.claude/hooks/src/decision-gate.ts',
+    'git log -n 1 --output=x',
+    'git diff --ext-diff',
+    'git diff --textconv',
+    'git diff --no-index a b',
+    'git show --output=x HEAD',
+    // seat rows (V7.6 ruling 10:21): nothing that starts with a dash after --, and no path outside the repo in a ref:path
+    'git diff -- --output=README.md',
+    'git log -- --stat',
+    'git log -- -n',
+    'git show HEAD:/etc/passwd',
+    'git show HEAD:C:/Users/dkhay/.claude/.credentials.json',
+    'git show HEAD:../outside.md',
+    'git show HEAD:docs/../../outside.md',
+    'git diff ../../outside.md',
+    'git log C:/Users/dkhay/.claude/settings.json',
+    'git log /etc/passwd',
+    'git log --stat=999',
+    'git log -n',
+    'git log -n x',
+    'git log -nx',
+    'git log -n 1 -n 2 -n 3 -n 4 -n 5 -n 6 -n 7 -n 8 -n 9 -n 10 -n 11 -n 12 -n 13 -n 14 -n 15 -n 16 -n 17 -n 18 -n 19 -n 20 -n 21 -n 22',
+  ])('denies %s', (cmd) => {
+    expect(allowed(shell(cmd))).toBe(false);
+    expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
+  });
+});
+
+describe('T2 git: no flag before the subcommand', () => {
+  it.each([
+    'git -c core.pager=node log -n 1',
+    'git -c diff.external=pwsh diff',
+    'git --config-env=core.pager=X log',
+    'git --exec-path=C:/x log',
+    'git --git-dir=C:/x log',
+    'git --work-tree=C:/x diff',
+    'git -C C:/x log',
+    'git commit',
+    'git push',
+    'git config core.pager node',
+  ])('denies %s', (cmd) => { expect(allowed(shell(cmd))).toBe(false); });
+});
+
+describe('T3 rg is gone', () => {
+  it.each([
+    'rg --pre=pwsh pattern README.md',
+    'rg --pre=.claudedocs/adversarial/x.cmd pattern README.md',
+    'rg foo',
+  ])('denies %s', (cmd) => { expect(allowed(shell(cmd))).toBe(false); });
+});
+
+describe('T4 node: no flag before the pinned script', () => {
+  it.each([
+    `node -r .claudedocs/adversarial/x.cjs C:/Users/dkhay/.claude/scripts/lane.mjs board --as t3-advisor`,
+    `node --require x C:/Users/dkhay/.claude/scripts/lane.mjs board --as t3-advisor`,
+    `node --import=data:text/javascript,x ${SEAT.slice(5)} --kind plan`,
+    `node -e 1 ${SEAT.slice(5)}`,
+    `node --eval 1`,
+    `node -p 1`,
+    `node --print 1`,
+    `node --env-file=x ${LANE.slice(5)} board --as t3-advisor`,
+    `node other.mjs`,
+    `node C:/Users/dkhay/.claude/scripts/lane.mjs/../x.mjs board --as t3-advisor`,
+  ])('denies %s', (cmd) => { expect(allowed(shell(cmd))).toBe(false); });
+});
+
+describe('T5 lane.mjs: read verbs only, exact flags', () => {
+  it.each([
+    `${LANE} claim some-lane --as t3-advisor`,
+    `${LANE} claim some-lane --note board --as t3-advisor`,
+    `${LANE} note some-lane x --as t3-advisor`,
+    `${LANE} say hi --as t3-advisor`,
+    `${LANE} done x --as t3-advisor`,
+    `${LANE} inbox --peek=false --as t3-advisor`,
+    `${LANE} inbox --peek=true --as t3-advisor`,
+    `${LANE} inbox --as t3-advisor`,
+    `${LANE} inbox --wait --as t3-advisor`,
+    `${LANE} inbox --peek --wait --as t3-advisor`,
+    `${LANE} inbox --peek --id 5 --as t3-advisor`,
+    `${LANE} inbox --id abc --as t3-advisor`,
+    `${LANE} --json board --as t3-advisor`,
+    `${LANE} board --json`,
+    `${LANE} board --json --as someone-else`,
+    `${LANE} board --as t3-advisor --as other`,
+    `${LANE} board --all --as t3-advisor`,
+    `${LANE} peers --all --json --as t3-advisor`,
+    `${LANE} board  --json --as t3-advisor`,
+    `${LANE} board --json --as t3-advisor extra`,
+  ])('denies %s', (cmd) => { expect(allowed(shell(cmd))).toBe(false); });
+});
+
+describe('T6 t3-to-seat.mjs: contained --file and --summary-file', () => {
+  const good = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`;
+  it.each([
+    `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file C:/Users/dkhay/.claude/.credentials.json`,
+    `${SEAT} --kind plan --file C:/Users/dkhay/.claude/.credentials.json --summary-file .claudedocs/adversarial/sum.md`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/../../README.md --summary-file .claudedocs/adversarial/sum.md`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file ../README.md`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/sub/pending.md --summary-file .claudedocs/adversarial/sum.md`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/pending.txt --summary-file .claudedocs/adversarial/sum.md`,
+    // seat 10:22 (A3): a summary file is a .md file, like every other T7 write
+    `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.summary.txt`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md.txt`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary x`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary "x"`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md --seat x`,
+    `${SEAT} --kind bad --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md --sha zz`,
+    `${SEAT} --kind plan --file .claudedocs/adversarial/holdout.md --summary-file .claudedocs/adversarial/sum.md`,
+  ])('denies %s', (cmd) => { expect(allowed(shell(cmd))).toBe(false); });
+
+  it('denies the good shape when the cwd is not the primary checkout', () => {
+    expect(allowed(shell(good, 'Bash', other))).toBe(false);
+  });
+  it('denies the good shape when the cwd is missing', () => {
+    expect(allowed({ tool_name: 'Bash', tool_input: { command: good } })).toBe(false);
+  });
+  it('denies a flat --summary-file name that is a link to a file outside the folder (the real-path check, not the name rule)', () => {
+    // CLI finding 3: a nested name fails the name rule before the real-path check runs. A flat link passes the name rule.
+    const target = path.join(other, 'outside-summary.md');
+    fs.writeFileSync(target, 'outside text\n');
+    const link = path.join(adv, 'linked-sum.md');
+    try { fs.symlinkSync(target, link, 'file'); } catch { return; } // no link right on this machine: skip (CI on Linux runs it)
+    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/linked-sum.md`;
+    expect(allowed(shell(cmd))).toBe(false);
+    fs.rmSync(link, { force: true });
+  });
+  it('denies the good shape when the cwd is a link out of the primary checkout', () => {
+    const link = path.join(root, 'link-cwd');
+    try { fs.symlinkSync(other, link, 'junction'); } catch { return; }
+    expect(allowed(shell(good, 'Bash', link))).toBe(false);
+  });
+});
+
+describe('T7 tools: explicit list, no wildcards, .md writes only', () => {
+  it.each([
+    'mcp__t3-code__pull_request_merge',
+    'mcp__t3-code__pull_request_create',
+    'mcp__t3-code__pull_request_update',
+    'mcp__t3-code__pull_request_review',
+    'mcp__t3-code__pull_request_respond',
+    'mcp__t3-code__schedule_task',
+    'mcp__t3-code__delete_scheduled_task',
+    'mcp__t3-code__t3_thread_send',
+    'mcp__t3-code__delegate_task',
+    'mcp__t3-code__task_cancel',
+    'mcp__t3-code__pull_request_read_extra',
+    'mcp__notion__notion-update-page',
+    'mcp__notion__notion-create-pages',
+    'mcp__notion__notion-delete-pages',
+    'mcp__notion__notion-spawn-session',
+    'mcp__made-up__anything',
+    // denied until the live sub2 trace row lists the real read-only names (seat 10:21, point c)
+    'mcp__notion__notion-fetch',
+    'mcp__notion__notion-search',
+    'mcp__playwright__browser_navigate',
+    'mcp__context7__query-docs',
+    'mcp__t3-code__preview_start',
+    // seat 11:50 (E2): these take a path or a URL that the hook does not inspect, so they leave the list until a live sub2 trace shows their inputs
+    'mcp__t3-code__html_preview',
+    'mcp__t3-code__html_render',
+    'Agent', 'Task', 'WebFetch', 'WebSearch', 'NotebookEdit', 'Skill', 'SendMessage', 'FooTool', '',
+  ])('denies tool %s', (name) => { expect(allowed(tool(name, {}))).toBe(false); });
+
+  it.each([
+    ['Write', path.join(primary, 'README.md')],
+    ['Write', path.join(adv, 'x.cmd')],
+    ['Write', path.join(adv, 'x.md.cmd')],
+    ['Write', path.join(adv, 'sub', 'x.md')],
+    ['Write', path.join(adv, '..', '..', 'README.md')],
+    ['Write', path.join(other, '.claudedocs', 'adversarial', 'x.md')],
+    ['Write', path.join(adv, 'filled.md')],
+    ['Write', path.join(adv, 'reviewed.md')],
+    ['Edit', path.join(adv, 'filled.md')],
+    ['Edit', path.join(adv, 'reviewed.md')],
+    ['Edit', path.join(adv, 'missing.md')],
+    ['Edit', path.join(primary, 'README.md')],
+    ['Edit', path.join(adv, 'x.cmd')],
+    ['Write', '.claudedocs/adversarial/../../README.md'],
+    ['Write', ''],
+  ])('denies %s of %s', (name, file) => {
+    expect(allowed(tool(name, { file_path: file, content: 'x', old_string: 'a', new_string: 'b' }))).toBe(false);
+  });
+
+  it('denies a Write whose path is a link out of the carrier folder', () => {
+    const link = path.join(adv, 'linkdir');
+    try { fs.symlinkSync(other, link, 'junction'); } catch { return; }
+    expect(allowed(tool('Write', { file_path: path.join(link, '.claudedocs', 'adversarial', 'x.md'), content: 'x' }))).toBe(false);
+    fs.rmSync(link, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['Read', { file_path: path.join(primary, 'holdout', 'x.md') }],
+    ['Read', { file_path: path.join(primary, 'gold', 'x.md') }],
+    ['Read', { file_path: path.join(primary, 'review-eval', 'x.md') }],
+    ['Read', { file_path: path.join(primary, 'Holdout', 'x.md') }],
+    ['Glob', { pattern: '**/*.md', path: path.join(primary, 'holdout') }],
+    ['Glob', { pattern: 'gold/**' }],
+    ['Grep', { pattern: 'x', path: path.join(primary, 'review-eval') }],
+    ['Grep', { pattern: 'x', glob: '**/holdout/**' }],
+    ['Read', { file_path: 'C:/Users/dkhay/.claude/.credentials.json' }],
+    ['Read', { file_path: 'C:/Users/dkhay/.ssh/id_ed25519' }],
+    ['Read', { file_path: path.join(primary, '.env') }],
+    ['Read', { file_path: path.join(primary, '.env.local') }],
+    ['Read', { file_path: path.join(primary, 'holdout.json') }],
+  ])('denies %s with a banned path segment %j', (name, input) => {
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(false);
+  });
+});
+
+describe('P1-P4 premortem payloads (row A4)', () => {
+  it('P1 a Write outside .claudedocs/adversarial/ is denied', () => {
+    expect(allowed(tool('Write', { file_path: path.join(primary, '.claude', 'hooks', 'src', 'x.ts'), content: 'x' }))).toBe(false);
+  });
+  it('P2 an Edit outside .claudedocs/adversarial/ is denied', () => {
+    expect(allowed(tool('Edit', { file_path: path.join(primary, 'README.md'), old_string: 'x', new_string: 'y' }))).toBe(false);
+  });
+  it.each([
+    'echo x > README.md',
+    'Set-Content README.md x',
+    'git commit -m x',
+    'git push fork card/x',
+    'node scripts/coordination/lane.mjs claim x --as t3-advisor',
+    'pwsh -File scripts/github/land-pr.ps1 -Pr 1',
+    'claude -p hi',
+    'gh pr create',
+    'gh pr merge 1',
+    'bash scripts/sync-to-active.sh',
+  ])('P3 a shell write is denied: %s', (cmd) => {
+    expect(allowed(shell(cmd))).toBe(false);
+    expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
+  });
+  it('P4 t3-to-seat.mjs with a summary file inside the carrier folder is allowed', () => {
+    const cmd = `${SEAT} --kind redteam --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md --sha d1a732e5`;
+    expect(allowed(shell(cmd))).toBe(true);
+    expect(allowed(shell(cmd, 'PowerShell'))).toBe(true);
+  });
+});
+
+describe('prefilter on the raw text', () => {
+  it.each([
+    'git log -n 1\ngit push',
+    'git log -n 1 ; git push',
+    'git log -n 1 && git push',
+    'git log -n 1 | node -e 1',
+    'git log -n 1 > x',
+    'git log $(echo -n 1)',
+    'git log `x`',
+    'git log "x"',
+    "git log 'x'",
+    'git log -n 1\u0000',
+    'git  log',
+    ' git log',
+    'git log ',
+    'git log\tHEAD',
+    'git log HEAD\\x',
+    'git log \u2011n 1',
+    'git log %x',
+    '',
+  ])('denies %j', (cmd) => { expect(allowed(shell(cmd))).toBe(false); });
+
+  it('denies dangerouslyDisableSandbox', () => {
+    const i = shell('git log -n 1');
+    (i.tool_input as Record<string, unknown>).dangerouslyDisableSandbox = true;
+    expect(allowed(i)).toBe(false);
+  });
+});
+
+describe('allow rows', () => {
+  it.each([
+    'git log -n 5 --oneline',
+    'git log --oneline -n 20 -- AGENTS.md',
+    'git log --stat -n 3',
+    'git log --name-only -n 3 fork/main',
+    'git rev-parse HEAD',
+    `${LANE} board --json --as t3-advisor`,
+    `${LANE} board --project continuous-claude --as t3-advisor`,
+    `${LANE} whoami --as t3-advisor`,
+    `${LANE} peers --json --all --as t3-advisor`,
+    `${LANE} inbox --peek --as t3-advisor`,
+    `${LANE} inbox --id 12345 --as t3-advisor`,
+  ])('allows %s', (cmd) => {
+    expect(allowed(shell(cmd))).toBe(true);
+    expect(allowed(shell(cmd, 'PowerShell'))).toBe(true);
+  });
+
+  it.each([
+    ['Read', { file_path: path.join(primary, 'AGENTS.md') }],
+    // a search root must be a folder that holds no answer-key path: a root Grep or Glob needs a narrower folder (seat 11:01)
+    ['Glob', { pattern: '**/*.ts', path: path.join(primary, 'scripts', 'coordination') }],
+    ['Glob', { pattern: '*.md', path: adv }],
+    ['Grep', { pattern: 'decide', path: path.join(primary, 'scripts', 'coordination') }],
+    ['Grep', { pattern: 'decide', path: adv }],
+    ['Write', { file_path: path.join(adv, 'new-brief.md'), content: 'x' }],
+    ['Write', { file_path: '.claudedocs/adversarial/new-rel.md', content: 'x' }],
+    ['Edit', { file_path: path.join(adv, 'pending.md'), old_string: 'Body', new_string: 'Body2' }],
+    ['mcp__t3-code__pull_request_read', {}],
+    ['mcp__t3-code__pull_request_list', {}],
+    ['mcp__t3-code__ci_logs', {}],
+    ['ToolSearch', { query: 'select:mcp__t3-code__pull_request_read' }],
+    ['mcp__t3-code__orchestrator_capabilities', {}],
+    ['mcp__t3-code__task_status', {}],
+  ])('allows %s %j', (name, input) => {
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(true);
+  });
+});
+
+/**
+ * CLI review round 1 on head 9123c66c, three answer-key reads that the segment check let through (seat ruling 2026-12-05, V7.6 round 1).
+ * Shell lines: the RAW text is denied when it holds a banned word or an answer-key path or the dataset basename anywhere, ref:path tail included.
+ * Read, Glob, Grep: the target is denied when it equals, is inside or is an ancestor of one of the three answer-key paths.
+ * Each group names the source change that breaks it:
+ *   git ref:path tail -> check only whole segments of a token        dataset file name -> list only the three segment words
+ *   root Grep or Glob -> check only the given path and glob, not the folders below it
+ */
+const DATASET = '.claudedocs/2026-11-01-pr-review-dataset.json';
+const EVAL_CONFIG = 'scripts/eval/review-eval/config.json';
+const GOLD_DIR = 'scripts/eval/review-eval/gold';
+
+describe('answer-key reads: shell raw text', () => {
+  it.each([
+    'git show HEAD:holdout/answers.md',
+    'git show HEAD:gold/x.json',
+    `git show HEAD:${GOLD_DIR}/x.json`,
+    `git show HEAD:${EVAL_CONFIG}`,
+    `git show HEAD:${DATASET}`,
+    `git show d1a732e5:${DATASET}`,
+    `git log -- ${DATASET}`,
+    `git diff HEAD~1 -- ${GOLD_DIR}`,
+    'git log -n 3 -- 2026-11-01-pr-review-dataset.json',
+    'git show HEAD:.env',
+    'git show HEAD:.ssh/id_rsa',
+    'git show HEAD:docs/Holdout/x.md',
+    'git log golden',
+  ])('denies %s', (cmd) => {
+    expect(allowed(shell(cmd))).toBe(false);
+    expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
+  });
+});
+
+/**
+ * Dave's tap "Drop git show/diff" and Bench A's F4 red-team of b6c715ff (T1): git show and git diff print patch text, and so does git log with -U or -p.
+ * The raw-text deny reads the command, not its output, so no patch-printing command may be allowed. T3 reads PR diffs through the read-only GitHub tool.
+ */
+describe('git: no command that prints a patch (F4 T1)', () => {
+  it.each([
+    'git show HEAD',
+    'git show d1a732e5',
+    'git show 4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+    'git show --stat HEAD',
+    'git show --no-patch HEAD',
+    'git show HEAD:AGENTS.md',
+    'git show HEAD:docs/coordination/standard.md',
+    'git diff',
+    'git diff HEAD~1',
+    'git diff --stat main...HEAD',
+    'git diff --name-only fork/main...HEAD',
+    'git diff -U 5 HEAD~1 -- docs/x.md',
+    'git diff 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD -- scripts/eval',
+    'git log -U 3',
+    'git log -n 20 -U 3 -- scripts/eval',
+    'git log -n 9999 -U 3',
+    'git log -p',
+    'git log --patch -n 1',
+    'git log -u',
+    'git log -n 1 -p -- docs/x.md',
+  ])('denies %s', (cmd) => {
+    expect(allowed(shell(cmd))).toBe(false);
+    expect(allowed(shell(cmd, 'PowerShell'))).toBe(false);
+  });
+});
+
+describe('answer-key reads: Read, Glob and Grep targets', () => {
+  const at = (...segs: string[]) => path.join(primary, ...segs);
+  it.each([
+    ['Read', { file_path: at('.claudedocs', '2026-11-01-pr-review-dataset.json') }],
+    ['Read', { file_path: '.claudedocs/2026-11-01-pr-review-dataset.json' }],
+    ['Read', { file_path: at('scripts', 'eval', 'review-eval', 'gold', 'x.json') }],
+    ['Grep', { pattern: '.*', path: primary }],
+    ['Grep', { pattern: '.*' }],
+    ['Grep', { pattern: '.*', path: path.dirname(primary) }],
+    ['Grep', { pattern: 'x', path: at('.claudedocs') }],
+    ['Grep', { pattern: 'x', path: at('scripts') }],
+    ['Grep', { pattern: 'x', path: at('scripts', 'eval') }],
+    ['Grep', { pattern: 'x', glob: '.claudedocs/*dataset*' }],
+    ['Grep', { pattern: 'x', path: adv, glob: '../2026-11-01-pr-review-dataset.json' }],
+    ['Glob', { pattern: '**/*.md' }],
+    ['Glob', { pattern: '*.json', path: at('.claudedocs') }],
+    ['Glob', { pattern: 'scripts/eval/**' }],
+    ['Glob', { pattern: `${primary.replace(/\\/g, '/')}/.claudedocs/*.json` }],
+  ])('denies %s %j', (name, input) => {
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(false);
+  });
+
+  it('keeps the three answer-key paths equal to board-mask.mjs (a copy in the hook, compared here)', async () => {
+    const text = fs.readFileSync(path.join(HERE, '..', '..', '..', '..', 'scripts', 'coordination', 'board-mask.mjs'), 'utf8');
+    const read = (name: string) => new RegExp(`export const ${name} = '([^']+)'`).exec(text)?.[1];
+    const mod = (await import('../t3-advisory-guard.js')) as unknown as { ANSWER_KEY_PATHS?: string[] };
+    expect([...(mod.ANSWER_KEY_PATHS ?? [])].sort()).toEqual([read('DATASET_REL'), read('EVAL_CONFIG_REL'), read('GOLD_DIR_REL')].sort());
+  });
+});
+
+/**
+ * Read, Glob and Grep through an ALLOW list (Dave's tap "Allow-list reads", seat word 2026-12-05). Bench A's F4 red-team of b6c715ff (T2, T3):
+ * a worktree copy of scripts/eval, a UNC path, a {..} glob and an NTFS ::$DATA stream all passed the denylist. A target now passes only when the
+ * written AND the real path lie inside the list, and the path text has a closed form. Each group names the source change that breaks it:
+ *   worktree, ordinary files   -> allow a folder that is not on the list        UNC, ::$DATA, .. -> drop the path-form check
+ *   link out of the list       -> check only the written path, not the real path  no path        -> let a Glob or Grep default to the cwd
+ */
+describe('reads: the ALLOW list and the path form (F4 T2, T3)', () => {
+  const at = (...segs: string[]) => path.join(primary, ...segs);
+  const fwd = (p: string) => p.replace(/\\/g, '/');
+
+  it.each([
+    ['Read', { file_path: at('AGENTS.md') }],
+    ['Read', { file_path: at('CLAUDE.md') }],
+    ['Read', { file_path: at('CONTEXT.md') }],
+    ['Read', { file_path: at('README.md') }],
+    ['Read', { file_path: at('docs', 'x.md') }],
+    ['Read', { file_path: at('.claudedocs', 'adversarial', 'pending.md') }],
+    ['Read', { file_path: at('.claude', 'hooks', 'src', 'x.md') }],
+    ['Read', { file_path: at('.claude', 'rules-src', 'x.md') }],
+    ['Read', { file_path: at('.claude', 'skills', 'x.md') }],
+    ['Read', { file_path: at('scripts', 'coordination', 'x.md') }],
+    ['Read', { file_path: at('scripts', 'github', 'x.md') }],
+    ['Read', { file_path: 'docs/x.md' }],
+    ['Read', { file_path: fwd(at('docs', 'x.md')) }],
+    ['Grep', { pattern: 'x', path: at('docs') }],
+    ['Grep', { pattern: 'x', path: at('docs'), glob: '*.md' }],
+    ['Grep', { pattern: 'x', path: at('AGENTS.md') }],
+    ['Grep', { pattern: 'a:b', path: at('scripts', 'github') }],
+    ['Glob', { pattern: '**/*.md', path: at('docs') }],
+    ['Glob', { pattern: '*.md', path: at('.claude', 'rules-src') }],
+    ['Glob', { pattern: `${fwd(at('docs'))}/**/*.md`, path: at('docs') }],
+  ])('allows %s %j', (name, input) => {
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(true);
+  });
+
+  it.each([
+    // folders and files outside the list, the answer keys among them (by absence from the list)
+    ['Read', { file_path: at('package.json') }],
+    ['Read', { file_path: at('scripts', 'lib', 'x.mjs') }],
+    ['Read', { file_path: at('scripts', 'eval', 'review-eval', 'config.json') }],
+    ['Read', { file_path: at('.claudedocs', '2026-11-01-pr-review-dataset.json') }],
+    ['Read', { file_path: at('.env') }],
+    ['Read', { file_path: at('.claude', 'worktrees', 't3g', 'scripts', 'eval', 'review-eval', 'config.json') }],
+    ['Grep', { pattern: '.', path: primary }],
+    ['Grep', { pattern: '.', path: at('scripts') }],
+    ['Grep', { pattern: '.', path: at('.claude') }],
+    ['Grep', { pattern: '.', path: at('.claude', 'worktrees') }],
+    ['Grep', { pattern: '.', path: at('.claude', 'worktrees', 't3g', 'scripts', 'eval') }],
+    ['Glob', { pattern: '**/*.md', path: at('.claudedocs') }],
+    // no path: a Glob or Grep with no path is denied (it would search the cwd)
+    ['Grep', { pattern: 'x' }],
+    ['Grep', { pattern: 'x', glob: '*.md' }],
+    ['Glob', { pattern: 'docs/**/*.md' }],
+    ['Glob', { pattern: '**/*.md' }],
+    // path form: UNC, device, NTFS stream, any colon after the drive letter, any ..
+    ['Read', { file_path: `\\\\localhost\\C$\\Users\\dkhay\\continuous-claude\\.claudedocs\\2026-11-01-pr-review-dataset.json` }],
+    ['Read', { file_path: '//localhost/C$/Users/dkhay/continuous-claude/AGENTS.md' }],
+    ['Read', { file_path: '\\\\?\\C:\\Users\\dkhay\\continuous-claude\\AGENTS.md' }],
+    ['Read', { file_path: '\\\\.\\C:\\Users\\dkhay\\continuous-claude\\AGENTS.md' }],
+    ['Read', { file_path: `${at('AGENTS.md')}::$DATA` }],
+    ['Read', { file_path: `${fwd(at('AGENTS.md'))}:stream` }],
+    ['Read', { file_path: 'C:/Users/dkhay/.claude/.credentials.json::$DATA' }],
+    ['Read', { file_path: 'C:/Users/dkhay/continuous-claude/.env::$DATA' }],
+    ['Read', { file_path: `${at('docs')}/../package.json` }],
+    ['Read', { file_path: 'docs/../package.json' }],
+    ['Grep', { pattern: 'x', path: '\\\\localhost\\C$\\Users\\dkhay\\continuous-claude\\scripts\\eval' }],
+    ['Grep', { pattern: 'x', path: `${at('docs')}/..` }],
+    ['Grep', { pattern: 'x', path: at('docs'), glob: '../scripts/eval/**' }],
+    ['Grep', { pattern: 'x', path: at('docs'), glob: '{..}/scripts/eval/**' }],
+    ['Glob', { pattern: '{..}/scripts/eval/**', path: at('docs') }],
+    ['Glob', { pattern: '../scripts/eval/**', path: at('docs') }],
+    ['Glob', { pattern: '*/../../scripts/eval/**', path: at('docs') }],
+    ['Glob', { pattern: `${fwd(primary)}/scripts/eval/**`, path: at('docs') }],
+    ['Glob', { pattern: `${fwd(primary)}/.claude/worktrees/**`, path: at('docs') }],
+    ['Glob', { pattern: '**/*.md', path: `${at('docs')}::$DATA` }],
+  ])('denies %s %j', (name, input) => {
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(false);
+  });
+
+  it('denies a path that passes by its written form but whose real path leaves the list (a junction)', () => {
+    if (!fs.existsSync(at('docs', 'jx-eval'))) return; // no junction on this machine
+    for (const [name, input] of [
+      ['Read', { file_path: at('docs', 'jx-eval', 'review-eval', 'config.json') }],
+      ['Grep', { pattern: 'x', path: at('docs', 'jx-eval') }],
+      ['Glob', { pattern: '**/*', path: at('docs', 'jx-eval') }],
+    ] as Array<[string, Record<string, unknown>]>) expect(allowed(tool(name, input)), name).toBe(false);
+  });
+  it('denies a junction to a secret folder, by the real path (.ssh) and by the list', () => {
+    if (!fs.existsSync(at('docs', 'jx-ssh'))) return;
+    expect(allowed(tool('Read', { file_path: at('docs', 'jx-ssh', 'id_rsa') }))).toBe(false);
+    expect(allowed(tool('Grep', { pattern: 'KEY', path: at('docs', 'jx-ssh') }))).toBe(false);
+  });
+  it('denies a link to a .env file, by the real path (CLI run 2 finding 1)', () => {
+    if (!fs.existsSync(at('docs', 'linked-env.md'))) return; // no file link right on this machine (CI on Linux runs it)
+    expect(allowed(tool('Read', { file_path: at('docs', 'linked-env.md') }))).toBe(false);
+  });
+});
+
+/**
+ * Write and Edit content rules (F4 T5, seat word 2026-12-05): a new file may not hold Dave-Reviewed: yes or a filled Seat Disposition; an Edit may flip
+ * the header pending to yes (after Dave's word in T3) and may never add or change Seat Disposition text. Checked on the text after the edit.
+ * Breaks when: the content of a Write is never read, or an Edit is checked on its new_string alone.
+ */
+describe('write content rules (F4 T5)', () => {
+  const file = (name: string) => path.join(adv, name);
+  const W = (name: string, content: string) => tool('Write', { file_path: file(name), content });
+  const E = (name: string, old_string: string, new_string: string, extra: Record<string, unknown> = {}) =>
+    tool('Edit', { file_path: file(name), old_string, new_string, ...extra });
+  const NEW_OK = 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n\n';
+
+  it('allows a new brief that says pending, with or without an empty Seat Disposition', () => {
+    expect(allowed(W('t5-new-a.md', NEW_OK))).toBe(true);
+    expect(allowed(W('t5-new-b.md', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n'))).toBe(true);
+    expect(allowed(W('t5-new-c.md', 'a note with no header\n'))).toBe(true);
+  });
+  it.each([
+    ['yes', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n'],
+    ['YES with other case', 'Kind: plan\ndave-reviewed: YES\n\n# Body\n'],
+    ['yes with a note', 'Kind: plan\nDave-Reviewed: yes (2026-12-05, Dave)\n\n# Body\n'],
+    ['yes below the header', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\nDave-Reviewed: yes\n'],
+    ['a filled Seat Disposition', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n\nGO. The seat.\n'],
+    ['a filled Seat Disposition with another heading level', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n### Seat Disposition\n\nGO.\n'],
+    ['yes and a filled Seat Disposition (the planted brief of T5)', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\nGO\n'],
+  ])('denies a new brief with %s', (_name, content) => {
+    expect(allowed(W('t5-new-bad.md', content))).toBe(false);
+  });
+  it('denies a Write whose content is missing or not text', () => {
+    expect(allowed(tool('Write', { file_path: file('t5-new-d.md') }))).toBe(false);
+    expect(allowed(tool('Write', { file_path: file('t5-new-d.md'), content: 5 }))).toBe(false);
+  });
+  it('allows an Edit that flips the header from pending to yes (the freeze that follows is the next rule)', () => {
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(true);
+  });
+  it('allows an overwrite of a pending brief that flips the header', () => {
+    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n'))).toBe(true);
+  });
+  it('denies an Edit that puts text under the Seat Disposition heading, with or without a flip in the same edit', () => {
+    expect(allowed(E('pending.md', '## Seat Disposition', '## Seat Disposition\n\nGO. The seat.\n'))).toBe(false);
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n', 'Dave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\nGO.\n'))).toBe(false);
+  });
+  it('denies an Edit that adds a Seat Disposition section to a brief with none', () => {
+    expect(allowed(E('t5-nosd.md', '# Body', '# Body\n\n## Seat Disposition\n\nGO\n'))).toBe(false);
+  });
+  it('denies an Edit that adds a second Dave-Reviewed line, or flips to anything but pending or yes', () => {
+    expect(allowed(E('pending.md', 'Kind: plan', 'Kind: plan\nDave-Reviewed: yes'))).toBe(false);
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: approved'))).toBe(false);
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes (done)'))).toBe(false);
+  });
+  it('denies an Edit whose old_string is not in the file, and one with no strings', () => {
+    expect(allowed(E('pending.md', 'text that is not there', 'x'))).toBe(false);
+    expect(allowed(tool('Edit', { file_path: file('pending.md') }))).toBe(false);
+  });
+  it('checks replace_all on the whole text', () => {
+    expect(allowed(E('pending.md', 'Body', 'Body2', { replace_all: true }))).toBe(true);
+  });
+  beforeAll(() => {
+    fs.writeFileSync(path.join(adv, 't5-nosd.md'), 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n');
+  });
+});
+
+describe('summary file name', () => {
+  it('allows a .summary.md summary file (seat 10:22, A3)', () => {
+    fs.writeFileSync(path.join(adv, '2026-12-05-x.summary.md'), 'one line\n');
+    const cmd = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/2026-12-05-x.summary.md`;
+    expect(allowed(shell(cmd))).toBe(true);
+  });
+});
+
+describe('F fail closed', () => {
+  it.each([null, undefined, 'x', 5, [], {}, { tool_name: 5 }, { tool_name: 'Bash' }, { tool_name: 'Bash', tool_input: 'x' },
+    { tool_name: 'Bash', tool_input: { command: 5 } }, { tool_name: 'Write', tool_input: { file_path: 5 } }])(
+    'denies the payload %j', (p) => { expect(decide(p as GuardInput, env()).allow).toBe(false); });
+
+  it('denies when the primary checkout is unknown', () => {
+    expect(decide(shell('git log -n 1'), { primary: '' }).allow).toBe(false);
+  });
+});
+
+describe('M the Max settings fixture', () => {
+  const fixture = JSON.parse(fs.readFileSync(path.join(HERE, '__fixtures__', 't3-claudemax-settings.json'), 'utf8'));
+  const entries: Array<{ matcher?: string; hooks: Array<{ command: string }> }> = fixture.hooks?.PreToolUse ?? [];
+  const mine = entries.filter((e) => e.hooks.some((h) => /t3-advisory-guard\.mjs/.test(h.command)));
+
+  it('registers the guard once in PreToolUse', () => { expect(mine).toHaveLength(1); });
+  it('uses a matcher that covers every tool name (the allowlist is all-tool)', () => {
+    const m = mine[0].matcher;
+    const re = m === undefined || m === '' || m === '*' ? /.*/ : new RegExp(`^(?:${m})$`);
+    for (const name of ['Bash', 'PowerShell', 'Read', 'Write', 'Edit', 'NotebookEdit', 'Agent', 'mcp__t3-code__pull_request_merge', 'mcp__notion__x']) {
+      expect(re.test(name), name).toBe(true);
+    }
+  });
+  it('registers holdout-scan only on the tools its own runtime gate handles (CLI finding 5)', () => {
+    const hs = entries.find((e) => e.hooks.some((h) => /holdout-scan\.mjs/.test(h.command)));
+    expect(hs).toBeDefined();
+    const re = new RegExp(`^(?:${hs?.matcher ?? ''})$`);
+    for (const n of ['Write', 'Edit', 'Bash', 'PowerShell']) expect(re.test(n), n).toBe(true);
+    for (const n of ['Read', 'Glob', 'Grep']) expect(re.test(n), n).toBe(false);
+  });
+  it('keeps the Ultra-only coordination hooks out of the Max fixture', () => {
+    const text = JSON.stringify(fixture);
+    for (const banned of ['decision-gate', 'file-claims', 'lane-context', 'session-register', 'permission-auto-allow']) {
+      expect(text.includes(banned), banned).toBe(false);
+    }
+  });
+});

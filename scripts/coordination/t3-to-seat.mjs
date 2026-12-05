@@ -7,15 +7,17 @@
  * T3 Code is no Claude Code session, so the sender is the fixed text id 't3-advisor'. This script never writes a
  * sessions row and never touches a lane row (owner, lease, state).
  *
- *   node t3-to-seat.mjs --kind <premortem|redteam|plan> --file <path> --summary "<one line>"
+ *   node t3-to-seat.mjs --kind <premortem|redteam|plan> --file <path> (--summary "<one line>" | --summary-file <path>)
  *                       [--sha <hex>] [--lane <id>] [--seat <id or name of the seat session>] [--project <key>] [--dry-run]
  *
  * --seat is a check, not a route: it must name the holder of re-program (whole id, id prefix or session name).
  *
  * Order of the checks (each stops the run; nothing is written before the last one passes):
  *   1. arguments                       exit 1
- *   2. carrier file inside the folder  exit 1
- *   3. listed-id scan (M4.13)          exit 3   the list is read from the primary checkout; any read problem refuses
+ *   2. carrier file and --summary-file inside the folder (real paths), and the brief header holds exactly
+ *      "Dave-Reviewed: yes"            exit 1
+ *   3. listed-id scan (M4.13)          exit 3   the list is read from the primary checkout; any read problem refuses.
+ *                                               It scans the carrier, the summary file and the DM.
  *   4. DM byte budget (M4.15)          exit 1
  *   5. the seat                        exit 2   no holder of re-program, or --seat names another session than the holder
  *   6. --lane on the board             exit 1
@@ -49,7 +51,7 @@ const SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 const MSG_LISTED = 'REFUSED: listed holdout/gold id detected; nothing sent';
 const MSG_NO_LIST = 'REFUSED: the listed id list could not be read; nothing sent';
-const USAGE = 'usage: t3-to-seat.mjs --kind <premortem|redteam|plan> --file <path> --summary "<one line>" '
+const USAGE = 'usage: t3-to-seat.mjs --kind <premortem|redteam|plan> --file <path> (--summary "<one line>" | --summary-file <path>) '
   + '[--sha <hex>] [--lane <id>] [--seat <id or name of the seat session>] [--project <key>] [--dry-run]';
 
 /** A stop with an exit code. The text holds no value from the summary, the sha or the carrier file. */
@@ -58,7 +60,7 @@ class Stop extends Error {
 }
 const stop = (code, message) => { throw new Stop(code, message); };
 
-const VALUE_FLAGS = new Set(['kind', 'file', 'sha', 'summary', 'lane', 'seat', 'project']);
+const VALUE_FLAGS = new Set(['kind', 'file', 'sha', 'summary', 'summary-file', 'lane', 'seat', 'project']);
 const BOOL_FLAGS = new Set(['dry-run']);
 
 /** Flags of the command line. A value flag takes the next token, whatever it starts with. Any other token is a usage error. */
@@ -91,18 +93,23 @@ export function checkFields(flags) {
  * path from the primary checkout with forward slashes.
  */
 export function readCarrier(fileArg, primary, cwd = process.cwd()) {
-  if (typeof fileArg !== 'string' || fileArg.trim() === '') stop(1, '--file is required');
-  if (fileArg.split(/[\\/]/).includes('..')) stop(1, '--file must not hold a ".." segment');
+  return readContained(fileArg, primary, '--file', cwd);
+}
+
+/** The body of readCarrier, for any flag that names a file in the carrier folder. `flag` is only used in the messages. */
+export function readContained(fileArg, primary, flag, cwd = process.cwd()) {
+  if (typeof fileArg !== 'string' || fileArg.trim() === '') stop(1, `${flag} is required`);
+  if (fileArg.split(/[\\/]/).includes('..')) stop(1, `${flag} must not hold a ".." segment`);
   const folder = join(primary, '.claudedocs', 'adversarial');
   let folderReal;
   let fileReal;
   try { folderReal = realpathSync.native(folder); } catch { stop(1, `the carrier folder does not exist: ${folder}`); }
-  try { fileReal = realpathSync.native(resolve(cwd, fileArg)); } catch { stop(1, '--file does not exist'); }
+  try { fileReal = realpathSync.native(resolve(cwd, fileArg)); } catch { stop(1, `${flag} does not exist`); }
   const inside = relative(folderReal, fileReal);
   if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
-    stop(1, `--file must be inside ${folder}`);
+    stop(1, `${flag} must be inside ${folder}`);
   }
-  if (!statSync(fileReal).isFile()) stop(1, '--file must be a regular file');
+  if (!statSync(fileReal).isFile()) stop(1, `${flag} must be a regular file`);
   const rel = ['.claudedocs', 'adversarial', ...inside.split(sep)].join('/');
   return { abs: fileReal, rel, text: readFileSync(fileReal, 'utf8') };
 }
@@ -125,6 +132,36 @@ export function assertNoListedId(primary, texts, read = readIdList) {
   if (!Array.isArray(ids) || ids.length === 0) stop(3, MSG_NO_LIST);
   const hits = texts.reduce((n, t) => n + countListed(t, ids) + countListed(readerView(t), ids), 0);
   if (hits > 0) stop(3, MSG_LISTED);
+}
+
+/**
+ * The Dave-Reviewed gate. The header is the block of lines above the first blank line. It must hold exactly one line
+ * `Dave-Reviewed: yes` (case as written; trailing blanks and a CR allowed) and no other Dave-Reviewed line. A line in the body does not count.
+ * The message names no text of the brief.
+ */
+export function assertDaveReviewed(text) {
+  const header = String(text).split(/\r?\n/);
+  const end = header.findIndex((l) => l.trim() === '');
+  const lines = (end === -1 ? header : header.slice(0, end)).filter((l) => /^dave-reviewed\b/i.test(l));
+  if (lines.length !== 1 || !/^Dave-Reviewed: yes[ \t]*$/.test(lines[0])) {
+    stop(1, 'REFUSED: the brief header must hold exactly one line "Dave-Reviewed: yes"; nothing sent');
+  }
+}
+
+/**
+ * The summary: --summary (a person at a terminal) or --summary-file (T3 Code, which may not pass quotes). The file gets the
+ * same containment as --file: inside <primary>/.claudedocs/adversarial/ after links are resolved. One of the two flags, not both.
+ * Returns { summary, text }; text is the raw file text for the listed-id scan ('' for --summary).
+ */
+export function resolveSummary(flags, primary, cwd = process.cwd()) {
+  const file = flags['summary-file'];
+  if (file === undefined) return { summary: flags.summary, text: '' };
+  if (flags.summary !== undefined) stop(1, 'give --summary or --summary-file, not both');
+  const carrier = readContained(file, primary, '--summary-file', cwd);
+  const summary = carrier.text.trim();
+  if (summary === '') stop(1, '--summary-file must not be empty');
+  if (/[\r\n]/.test(summary)) stop(1, '--summary-file must hold one line');
+  return { summary, text: carrier.text };
 }
 
 function connString() {
@@ -215,13 +252,15 @@ async function withDb(url, fn) {
 
 export async function main(argv, out = (s) => process.stdout.write(`${s}\n`)) {
   const flags = parseArgs(argv);
-  const { kind, summary, sha } = checkFields(flags);
   const url = connString();
   assertRealPrimary(url);
   const primary = repoPath();
+  const summaryIn = resolveSummary(flags, primary);
+  const { kind, summary, sha } = checkFields({ ...flags, summary: summaryIn.summary });
   const carrier = readCarrier(flags.file, primary);
+  assertDaveReviewed(carrier.text);
   const dmBody = buildDm({ kind, summary, rel: carrier.rel, sha });
-  assertNoListedId(primary, [carrier.text, dmBody]);
+  assertNoListedId(primary, [carrier.text, summaryIn.text, dmBody]);
   const bytes = Buffer.byteLength(dmBody, 'utf8');
   if (bytes > MAX_DM_BYTES) stop(1, `the DM is ${bytes} bytes; the budget is ${MAX_DM_BYTES} (M4.15). Shorten --summary; nothing sent`);
 
