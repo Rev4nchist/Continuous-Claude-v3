@@ -29,7 +29,7 @@ interface HookResult {
   stderr: string;
 }
 
-function runHook(projectDir: string): HookResult {
+function runHook(projectDir: string, extraEnv: NodeJS.ProcessEnv = {}): HookResult {
   const input = JSON.stringify({
     session_id: 'init-check-test',
     source: 'startup',
@@ -51,6 +51,7 @@ function runHook(projectDir: string): HookResult {
       CLAUDE_PROJECT_DIR: projectDir,
       // FH-01a: do not spawn a real tldr daemon for the throwaway temp project.
       CCV3_TLDR_WARM_OFF: '1',
+      ...extraEnv,
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -297,5 +298,71 @@ describe('session-start-init-check: hook build freshness', () => {
     const out = result.stderr + result.stdout;
     expect(out).toContain('is stale');
     expect(out).toContain('nested.ts');
+  }, 30000);
+});
+
+/**
+ * session-start-slow-tail (2026-12-05). A tree older than 300 s made every session start wait for
+ * `uv run python lazy_tree.py regenerate`: 4.7 and 5.0 s measured on the built hook against 0.25 s
+ * with a fresh tree; 7 of 47 starts in 3 days took 1.0 to 7.7 s. The refresh must not hold the start.
+ * A missing tree stays inline: an agent with no tree has no project context at all.
+ *
+ * The fake `uv` takes about 4 s. On Windows it is a .cmd, which the inline cmd.exe path finds and
+ * the detached relay (no shell) does not; that is fine here, the test reads only how long the hook waits.
+ */
+describe('session-start-init-check: stale tree refresh does not block start', () => {
+  const SLOW_MS = 4000;
+
+  function makeSlowUvFixture(): { opcDir: string; env: NodeJS.ProcessEnv } {
+    const binDir = join(tempDir, 'fakebin');
+    const opcDir = join(tempDir, 'fake-opc');
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(join(opcDir, 'scripts', 'core'), { recursive: true });
+    writeFileSync(join(opcDir, 'scripts', 'core', 'lazy_tree.py'), '# fake\n');
+    if (process.platform === 'win32') {
+      writeFileSync(join(binDir, 'uv.cmd'), '@echo off\r\nping -n 5 127.0.0.1 >nul\r\n');
+    } else {
+      writeFileSync(join(binDir, 'uv'), '#!/bin/sh\nsleep 4\n', { mode: 0o755 });
+    }
+    const sep = process.platform === 'win32' ? ';' : ':';
+    return {
+      opcDir,
+      env: { CLAUDE_OPC_DIR: opcDir, PATH: `${binDir}${sep}${process.env.PATH ?? ''}` },
+    };
+  }
+
+  function makeProject(treeAgeSeconds: number | null): string {
+    const proj = join(tempDir, 'proj');
+    mkdirSync(join(proj, '.claude'), { recursive: true });
+    writeFileSync(join(proj, 'main.py'), 'print("x")\n');
+    if (treeAgeSeconds !== null) {
+      const tree = join(proj, '.claude', 'knowledge-tree.json');
+      writeFileSync(tree, '{"version":"1"}\n');
+      const t = Date.now() / 1000 - treeAgeSeconds;
+      utimesSync(tree, t, t);
+    }
+    return proj;
+  }
+
+  function timed(proj: string, env: NodeJS.ProcessEnv): { ms: number; result: HookResult } {
+    const start = Date.now();
+    const result = runHook(proj, env);
+    return { ms: Date.now() - start, result };
+  }
+
+  it('does not wait for the refresh when the tree is 10 minutes old', () => {
+    const { env } = makeSlowUvFixture();
+    const { ms, result } = timed(makeProject(600), env);
+
+    expect(ms).toBeLessThan(2500);
+    // A refresh that could not start in the background is not a failure the user must hear about.
+    expect(result.stdout).not.toContain('generation failed');
+  }, 30000);
+
+  it('still generates inline when the tree is missing', () => {
+    const { env } = makeSlowUvFixture();
+    const { ms } = timed(makeProject(null), env);
+
+    expect(ms).toBeGreaterThanOrEqual(SLOW_MS - 500);
   }, 30000);
 });

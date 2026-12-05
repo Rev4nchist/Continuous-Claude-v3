@@ -117,6 +117,37 @@ function isTreeStale(projectDir: string): boolean {
   }
 }
 
+/**
+ * Refresh a STALE knowledge tree without holding session start (session-start-slow-tail).
+ *
+ * `uv run python lazy_tree.py regenerate` takes 3.6 to 4.8 s alone and longer when several sessions
+ * start together (measured 2026-12-05: hook 4.7 and 5.0 s on a 10-minute-old tree, 0.25 s on a fresh
+ * one; 7 of 47 starts took 1.0 to 7.7 s). A stale tree is still a usable tree, so the refresh runs
+ * detached through the hidden-window relay (uv -> python opens no visible console) and this session
+ * keeps the old file; the next start sees the new one. A MISSING tree is not handled here:
+ * generateTree runs inline so a first session has project context.
+ * Returns true when the refresh was launched, false when it could not be.
+ */
+function refreshTreeInBackground(projectDir: string): boolean {
+  const opcDir = getOpcDir();
+  const lazyTree = path.join(opcDir, 'scripts', 'core', 'lazy_tree.py');
+  const knowledgeTree = path.join(opcDir, 'scripts', 'core', 'knowledge_tree.py');
+  const script = fs.existsSync(lazyTree) ? [lazyTree, 'regenerate'] : fs.existsSync(knowledgeTree) ? [knowledgeTree] : null;
+  if (!script) return false;
+  try {
+    const child = spawnDetachedHidden('uv', ['run', 'python', ...script, '--project', projectDir], {
+      cwd: opcDir,
+      stdio: 'ignore',
+    });
+    // A missing `uv` throws asynchronously; an unhandled 'error' would crash the hook.
+    child.on('error', () => { /* best effort, the old tree stays in use */ });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function generateTree(projectDir: string): boolean {
   const opcDir = getOpcDir();
   const lazyTreePath = path.join(opcDir, 'scripts', 'core', 'lazy_tree.py');
@@ -424,10 +455,12 @@ async function main() {
   // Generate tree lazily if missing or stale
   if (!status.tree || isTreeStale(projectDir)) {
     if (hasCodeFiles(projectDir)) {
-      console.error('[*] Generating knowledge tree...');
-      const generated = generateTree(projectDir);
+      // Stale tree: refresh in the background. Missing tree: inline, the session needs one.
+      const background = status.tree;
+      console.error(background ? '[*] Refreshing knowledge tree in the background...' : '[*] Generating knowledge tree...');
+      const generated = background ? refreshTreeInBackground(projectDir) : generateTree(projectDir);
       if (generated) {
-        console.error('[ok] Knowledge tree generated');
+        console.error(background ? '[ok] Knowledge tree refresh started' : '[ok] Knowledge tree generated');
         status.tree = true;
       } else {
         console.error('[!] Failed to generate knowledge tree');
