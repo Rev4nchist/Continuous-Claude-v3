@@ -957,3 +957,24 @@ test('C4 replay --range and --gold-ranges refuse a range that a reserve row name
   assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', dir, '--prompt-version', 'v2'], io), 0);
   assert.deepEqual(calls.map((c) => c.range), [OPEN], 'the batch leaves the sha-spelled reserve range out');
 });
+
+// ---------- re-demote-mechanism, carried finding of PR 939 CLI run 1 (cli.mjs:125, replayGoldRangesCmd) ----------
+//  CM1 a ref-form range target moves after the reserve check -> the run resolves the text again and can reach a reserved pair
+test('CM1 replay --gold-ranges hands each run the commit pair that the reserve check resolved, not the range text (breaks if a ref that moves after the check lets the run review other commits, possibly a reserved pair)', async () => {
+  const B = 'a'.repeat(40);
+  const H1 = 'b'.repeat(40);
+  const H2 = 'c'.repeat(40);
+  const G1 = 'd'.repeat(40);
+  const G2 = 'e'.repeat(40);
+  let moved = false;
+  const git = (args) => {
+    const side = String(args.at(-1)).replace(/\^\{commit\}$/, '');
+    const sha = { 'refs/seed/b': B, 'refs/seed/h': moved ? H2 : H1, 'refs/seed/g': moved ? G2 : G1 }[side];
+    return sha ? { status: 0, stdout: `${sha}\n` } : { status: 128, stdout: '' };
+  };
+  const dir = goldDir([goldRow(1, { target: { range: 'refs/seed/b..refs/seed/h' } }), goldRow(2, { target: { range: 'refs/seed/b..refs/seed/g' } })]);
+  const calls = [];
+  const io = { ...replayStub(calls, () => { moved = true; return { exit: 0, status: 'ok' }; }), git };
+  assert.equal(await main(['replay', '--gold-ranges', '--gold-dir', dir, '--prompt-version', 'v2'], io), 0);
+  assert.deepEqual(calls.map((c) => c.range), [`${B}..${H1}`, `${B}..${G1}`], 'each run gets the pair as it resolved at collection, before any ref moved');
+});

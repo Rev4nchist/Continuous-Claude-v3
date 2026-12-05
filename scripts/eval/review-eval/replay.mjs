@@ -4,11 +4,12 @@
 // Round k: rounds[k-1].sha..sha, or `rebased` (the round-1 rule) when that sha is not an ancestor.
 // Output only under .claude/cache/e2e/review-eval/ (or the shadow root). Never under a local-review/ folder: LR-PIN reads there.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultLedgerPath, prepareReview, readLedger, runReview } from '../../github/cursor-review.mjs';
+import { withLock } from '../../github/lib/file-lock.mjs';
 import { LOCAL_REVIEW_DEFAULTS, loadConfig as loadEngineConfig } from '../../github/local-review.mjs';
 import { cursorBudget, EVAL_SESSION, SHADOW_SESSION } from './budget.mjs';
 import { underLocalReview } from './config.mjs';
@@ -132,6 +133,10 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
     promptSha = frozen.promptSha256;
     // One engine call reserves 1 + retry_max runs, so the budget must hold all of them, not just the first.
     const need = reviewer === 'engine' ? 1 + engineRetryMax(deps.engineConfigPath ?? ENGINE_CONFIG) : 1;
+    // A copy that failed after an earlier run is retried first, so the live ledger holds that run's starts before the budget gate counts them.
+    // A copy that still fails leaves starts that no counted ledger holds: the live week is unknown, so the run stops (fail closed, as the shadow path does).
+    const stuck = await healPending(deps, liveLedger);
+    if (stuck.length > 0) return refuse(3, 'cap', `${stuck.length} ledger copy(ies) to the live ledger still pending, so the live week is unknown`);
     const entries = [...readLedger(liveLedger).entries, ...(ledgerPath === liveLedger ? [] : readLedger(ledgerPath).entries)];
     const budget = cursorBudget(entries, cfg, { now: now(), kind, need });
     if (!budget.ok) return refuse(3, 'cap', `${budget.reason} (eval ${budget.evalUsed}, global ${budget.globalUsed})`);
@@ -181,8 +186,8 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
   const env = { ...(deps.env ?? process.env), CLAUDE_CODE_SESSION_ID: kind === 'shadow' ? SHADOW_SESSION : EVAL_SESSION };
   if (reviewer === 'engine') {
     const result = await replayEngine({ bodyMode, pr, round, arm, spec: isRange ? r.spec : undefined, r, deps, root, outRoot, outDir, runsPath, ledgerPath, env, record, git });
-    // The shadow engine mirrors its own ledger. A failed mirror heals at the next replay: the copy is by id and the budget gate reads both ledgers.
-    if (ledgerPath !== liveLedger && kind !== 'shadow') await mirrorToLive(deps, ledgerPath, liveLedger);
+    // The shadow engine mirrors its own ledger. A failed copy is written to the pending file and retried before the next replay's budget gate (healPending).
+    if (ledgerPath !== liveLedger && kind !== 'shadow') await mirrorOrPend(deps, ledgerPath, liveLedger);
     return result;
   }
   let res;
@@ -192,7 +197,7 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
     res = { exit: 1, error: String(err.message) };
   }
   // The Cursor reviewer takes no arm or range, so its ledger is the live one unless --ledger names a scratch file. That run still reserved its start there, and the live week must count it.
-  if (ledgerPath !== liveLedger && kind !== 'shadow') await mirrorToLive(deps, ledgerPath, liveLedger);
+  if (ledgerPath !== liveLedger && kind !== 'shadow') await mirrorOrPend(deps, ledgerPath, liveLedger);
   let found = {};
   if (res.findingsPath) { try { found = (deps.readFindings ?? readJson)(res.findingsPath); } catch { found = {}; } }
   const status = res.exit === 0 ? 'ok' : res.exit === 3 ? 'cap' : 'failed';
@@ -208,6 +213,52 @@ export async function replayRun({ pr, round, range, arm, buildOnly = false, set 
 /** Copies the starts and ends of a run ledger into the live ledger (mirrorLedger of shadow.mjs: append only, by id, under the lock of reserveRun). Never throws. */
 async function mirrorToLive(deps, from, to) {
   try { return await (deps.mirror ?? (async (a, b) => (await import('./shadow.mjs')).mirrorLedger(a, b)))(from, to); } catch { return { ok: false }; }
+}
+
+/** A scratch ledger whose copy to the live ledger failed is named in <live ledger>.pending-mirrors, one path a line. The copy is by id, so a retry never writes a start twice. */
+const pendingFile = (live) => `${live}.pending-mirrors`;
+
+/**
+ * mirrorToLive, and a failed copy goes to the pending file as an absolute path. Returns the result of the copy.
+ * A source that does not exist has nothing to copy (a run that stopped before it reserved a start): it is not recorded, or it would stop every later replay.
+ */
+async function mirrorOrPend(deps, from, to) {
+  const res = await mirrorToLive(deps, from, to);
+  if (res?.ok !== true && res?.reason !== 'source-missing') addPending(to, path.resolve(from));
+  return res;
+}
+
+// The pending file is read and rewritten under the live ledger lock, the lock the mirror and reserveRun use. The copies themselves run outside it: the mirror takes that lock too.
+const PENDING_LOCK_WAIT_MS = 1000;
+
+/** Appends one path under the lock. When the lock stays held the line is appended anyway: a late duplicate is harmless, a lost entry is not. */
+function addPending(live, source) {
+  const write = () => appendFileSync(pendingFile(live), `${source}\n`);
+  try { if (withLock(live, { lockWaitMs: PENDING_LOCK_WAIT_MS }, write)?.ok === false) write(); } catch { try { write(); } catch { /* the next copy of this ledger still carries its starts */ } }
+}
+
+const readPendingLines = (file) => [...new Set(readFileSync(file, 'utf8').split('\n').filter(Boolean))];
+
+/**
+ * Retries each pending copy once. A copy that works leaves the file; one that fails stays for the next replay. Never throws.
+ * Returns the paths still pending: those that failed now, and those another replay added while the copies ran.
+ * Fail closed: the lock held too long, or a read of the file that fails, returns the file itself as one unknown entry and leaves it as it is.
+ */
+async function healPending(deps, live) {
+  const file = pendingFile(live);
+  if (!existsSync(file)) return [];
+  const first = withLock(live, { lockWaitMs: PENDING_LOCK_WAIT_MS }, () => { try { return readPendingLines(file); } catch { return null; } });
+  if (!Array.isArray(first)) return [file];
+  const failed = [];
+  for (const p of first) if ((await mirrorToLive(deps, p, live))?.ok !== true) failed.push(p);
+  const kept = withLock(live, { lockWaitMs: PENDING_LOCK_WAIT_MS }, () => {
+    let now;
+    try { now = readPendingLines(file); } catch { return null; } // a failed read is never an empty list
+    const keep = [...new Set([...failed, ...now.filter((p) => !first.includes(p))])];
+    try { if (keep.length === 0) unlinkSync(file); else writeFileSync(file, `${keep.join('\n')}\n`); } catch (err) { if (err.code !== 'ENOENT') return null; }
+    return keep;
+  });
+  return Array.isArray(kept) ? kept : [file];
 }
 
 function appendRun(file, rec) {

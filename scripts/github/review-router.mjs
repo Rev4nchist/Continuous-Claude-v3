@@ -429,6 +429,11 @@ const LABEL_EVENTS = new Set(['labeled', 'unlabeled']);
 const CR_LABELS = ['review:coderabbit', 'review:deep', 'review:deep-held'];
 const hasReview = (labels) => labels.some((l) => l.startsWith('review:'));
 
+/** coderabbit.demoted.critical: only the boolean true is on. A missing key, false or any other value is off, so a flag off decision is byte-identical to one with no key. */
+export const demotedCritical = (config) => config?.coderabbit?.demoted?.critical === true;
+/** A route with no label that asks for the PR bot, and no hold (the hold is about waiting for a bot). The risk labels stay. */
+const withoutBot = (r) => ({ ...r, add: r.add.filter((l) => !CR_LABELS.includes(l)), wanted: r.wanted.filter((l) => !CR_LABELS.includes(l)), held: null, comment: null });
+
 function sideNotes({ builder, labelsNow, wanted, pr: p }) {
   const out = [];
   if ([...wanted, ...labelsNow].some((l) => CR_LABELS.includes(l)) && p.codeRabbitRateLimited) {
@@ -474,7 +479,9 @@ export function decide(event, pr, labelsNow, previousClass, config, opts = {}) {
 
   const seen = higher(cls, labelClassOf(labelsNow));
   const effective = higher(previousClass, seen);
-  const r = route(effective, labelsNow, config, credits);
+  // coderabbit.demoted.critical (re-demote-mechanism): at CRITICAL the router stops asking for the PR bot. Rule 2 (opts.engineTrigger) and the blind sample (opts.blindSample) keep the ask.
+  const demoted = demotedCritical(config) && band?.band === 'CRITICAL' && !opts.engineTrigger && opts.blindSample !== true;
+  const r = demoted ? withoutBot(route(effective, labelsNow, config, credits)) : route(effective, labelsNow, config, credits);
   let { add } = r;
   let reason;
   if (previousClass === null) {
