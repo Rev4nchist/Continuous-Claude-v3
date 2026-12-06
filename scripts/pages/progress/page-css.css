@@ -1,5 +1,5 @@
 
-/* Lane board v3. No hex: every colour is a type token or a mix of one. Orange marks only; pink-red only on alerts. */
+/* Lane board v2. No hex: every colour is a type token or a mix of one. Orange marks only; pink-red only on alerts. */
 .lb{container:lb/inline-size;
 --lb-c0:var(--color-fg-muted);--lb-c1:var(--lb-c0);--lb-c2:var(--lb-c0);
 --lb-raised:color-mix(in oklab,var(--lb-c0) 5%,color-mix(in oklab,var(--color-fg) 6%,var(--color-panel)));

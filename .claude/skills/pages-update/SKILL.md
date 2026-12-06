@@ -1,6 +1,6 @@
 ---
 name: pages-update
-description: Refresh Dave's tracking pages (Today and the Lane Progress data) from one facts file. Use when the user types "/pages-update", "/pages-update week" or "/pages-update check". Not for new pages, for the scheduled tick, or for Lane Progress page-code cuts.
+description: Refresh Dave's tracking pages (Today and the Lane Progress data) from one facts file. The Lane Progress page code is in scripts/pages/progress/page-*; a page change is a PR there. Use when the user types "/pages-update", "/pages-update week" or "/pages-update check". Not for new pages or the scheduled tick.
 disable-model-invocation: true
 ---
 
