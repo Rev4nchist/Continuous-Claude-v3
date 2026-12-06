@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "note": "Structure only. No v1 text lives in the repo. Types: s string, n number, {tuple:[...]} fixed row, {list:T} rows of T, {object:{...},optional:[...]} keyed row.",
+  "idRule": "A test id is <areaKey>.<n>, n counted from 1 in the order of that area's tests in garea. The seat appends a new test at the end of its area and never reorders, so an id never moves.",
+  "statuses": ["met", "partial", "not_met"],
+  "areaKeys": ["guards", "context", "continuity", "coord", "pr", "review", "apps", "t3"],
+  "arrays": {
+    "cal": { "list": { "tuple": ["s", "n", "n", "n", "s"] } },
+    "areas": { "list": { "object": { "n": "s", "d": "s", "t": { "list": { "tuple": ["s", "s", "s", "s"] } }, "o": "s" } } },
+    "wins": { "list": { "tuple": ["s", "s", "s"] } },
+    "work": { "list": { "tuple": ["s", "s", "s", "s"] } },
+    "old": { "list": { "tuple": ["s", "s", "s", "s"] } },
+    "rev": { "list": { "tuple": ["s", "s", "s"] } },
+    "dec": { "list": { "tuple": ["s", "s", "s"] } },
+    "garea": { "list": { "object": { "k": "s", "n": "s", "c": "s", "t": { "list": { "tuple": ["s", "s", "s", "s"] } } } } },
+    "phases": { "list": { "object": { "n": "s", "w": "s", "now": "n", "g": "s", "x": "s", "i": { "list": { "tuple": ["s", "s", "s", "s", "s"] } } }, "optional": ["now"] } },
+    "proc": { "list": { "tuple": ["s", "s", "s"] } },
+    "rmdec": { "list": { "tuple": ["s", "s"] } },
+    "rmrisk": { "list": "s" },
+    "groute": { "list": { "tuple": ["s", "s", { "list": { "tuple": ["n", "n", "s", "s", "s"] } }] } },
+    "gms": { "list": { "tuple": ["n", "s", "s"] } }
+  }
+}
