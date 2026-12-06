@@ -49,8 +49,9 @@ export function findLiteral(html, name) {
       if (e < 0) throw new ExtractError(name, 'comment not closed');
       i = e + 1; continue;
     }
-    if (c === '[' || c === '{' || c === '(') { if (depth === 1) pending = true; depth++; continue; }
-    if (c === ']' || c === '}' || c === ')') {
+    if (c === '(') throw new ExtractError(name, 'call or group in a literal');
+    if (c === '[' || c === '{') { if (depth === 1) pending = true; depth++; continue; }
+    if (c === ']' || c === '}') {
       depth--;
       if (depth === 0) { if (pending) count++; return { text: html.slice(start, i + 1), scanCount: count }; }
       continue;
@@ -139,6 +140,67 @@ export function extractV1(html, source = {}) {
 }
 
 /** Compare a data object with the page it came from. { ok, problems:[{array, what}] }. */
-export function verifyData(data, html) { // eslint-disable-line no-unused-vars
-  return { ok: true, problems: [] };
+export function verifyData(data, html) {
+  const problems = [];
+  const add = (array, what) => problems.push({ array, what });
+  let fresh;
+  try { fresh = extractV1(html); } catch (e) { return { ok: false, problems: [{ array: e.array || '-', what: e.message }] }; }
+  if (!data || !data.arrays || !data.counts) return { ok: false, problems: [{ array: '-', what: 'data file has no arrays or counts' }] };
+  for (const name of ARRAY_NAMES) {
+    const rows = data.arrays[name];
+    if (!Array.isArray(rows)) { add(name, 'missing from the data file'); continue; }
+    const have = countOf(rows); const want = fresh.counts[name];
+    if (have.rows !== want.rows) add(name, `rows ${have.rows}, page has ${want.rows}`);
+    else if (have.arrays !== want.arrays) add(name, `nested rows ${have.arrays}, page has ${want.arrays}`);
+    else if (have.leaves !== want.leaves) add(name, `values ${have.leaves}, page has ${want.leaves}`);
+    else if (have.sha256 !== want.sha256) add(name, 'content differs from the page');
+    const stored = data.counts[name];
+    if (!stored || stored.rows !== want.rows || stored.sha256 !== want.sha256) add(name, 'stored counts differ from the page');
+  }
+  if (JSON.stringify(data.tests) !== JSON.stringify(fresh.tests)) add('tests', 'test list differs from the page');
+  if (data.source && data.source.sha256 !== fresh.source.sha256) add('source', 'the page changed since the extract');
+  return { ok: problems.length === 0, problems };
 }
+
+function isIgnored(out) {
+  const dir = path.dirname(path.resolve(out));
+  const r = spawnSync('git', ['check-ignore', '-q', path.resolve(out)], { cwd: dir, encoding: 'utf8' });
+  return r.status === 0;
+}
+
+/** Read the page twice (a seat edit mid-run changes the hash), extract, verify, write. The page is never written. */
+export function runExtract({ src, out, write = true }) {
+  const first = fs.readFileSync(src);
+  const html = first.toString('utf8');
+  if (sha(fs.readFileSync(src)) !== sha(first)) throw new ExtractError('source', 'the page changed while it was read');
+  const data = extractV1(html, { path: path.basename(src) });
+  const v = verifyData(data, html);
+  if (!v.ok) throw new ExtractError(v.problems[0].array, v.problems[0].what);
+  if (write) {
+    if (!isIgnored(out)) throw new ExtractError('out', 'the output path is not git-ignored: v1 text must not reach a tracked path');
+    fs.writeFileSync(out, `${JSON.stringify(data, null, 1)}\n`);
+  }
+  return data;
+}
+
+function main(argv) {
+  const get = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
+  const src = get('--src'); const out = get('--out');
+  if (!src || !out) { process.stderr.write('usage: extract-check.mjs --src <page.html> --out <v1-data.json> [--check]\n'); return 2; }
+  try {
+    if (argv.includes('--check')) {
+      const r = verifyData(JSON.parse(fs.readFileSync(out, 'utf8')), fs.readFileSync(src, 'utf8'));
+      process.stdout.write(`${r.ok ? 'PASS' : 'FAIL'} check ${r.problems.map((p) => `${p.array}: ${p.what}`).join('; ')}\n`);
+      return r.ok ? 0 : 1;
+    }
+    const data = runExtract({ src, out });
+    const c = ARRAY_NAMES.map((n) => `${n}=${data.counts[n].rows}`).join(' ');
+    process.stdout.write(`PASS extract ${data.tests.length} tests, source sha256 ${data.source.sha256}, ${data.source.bytes} bytes\n${c}\n`);
+    return 0;
+  } catch (e) {
+    process.stderr.write(`FAIL ${e.message}\n`);
+    return 1;
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
