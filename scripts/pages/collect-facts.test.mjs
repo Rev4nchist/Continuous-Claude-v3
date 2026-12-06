@@ -293,6 +293,25 @@ test('E9 a command that ends in --exporter (no program) is a usage error naming 
   assert.equal(r.facts, undefined);
 });
 
+test('E10 a flag in place of the --export folder (--export --out x) is a usage error, and no export runs', (t) => {
+  const g = exportRig(t);
+  const here = process.cwd();
+  process.chdir(g.dir); // the old code would take "--out" as a folder name: keep any stray folder inside the temp tree
+  try {
+    const r = collect(g.argv('--exporter', g.stub, '--export', '--out', path.join(g.dir, 'facts.json')), g.env);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /--export/);
+    assert.equal(fs.existsSync(g.marker), false, 'the exporter never ran');
+  } finally { process.chdir(here); }
+});
+
+test('E11 a flag in place of the --exporter program (--exporter --export x) is a usage error naming --exporter', (t) => {
+  const g = exportRig(t);
+  const r = collect(g.argv('--exporter', '--export', g.scratch), g.env);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /--exporter/);
+});
+
 test('E7 guard: without --export the run reads the --lane-dash folder as before', (t) => {
   const g = exportRig(t);
   const r = collect(g.argv(), g.env);
