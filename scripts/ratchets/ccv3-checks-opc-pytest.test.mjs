@@ -16,6 +16,8 @@
 //   OP7  the baseline may grow unseen                  -> the ratchet step loses --baseline or --prev
 //   OP8  the ratchet scripts are in no gate            -> the ratchets job stops running the ratchet tests
 //   OP9  a new job appears                             -> the opc work moves into a job of its own (a new required check)
+//   OP10 a pytest option needs an extra the sync lacks -> the pytest step uses --timeout (pytest-timeout is only in the dev EXTRA of
+//                                                          opc/pyproject.toml) and the sync step loses `--extra dev`: pytest exits 4 on the runner
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -99,6 +101,20 @@ test('OP6: the pytest step fails on a pytest exit code above 1 and uses no downl
   assert.match(s, /--junitxml/);
   assert.match(syncStep(), /UV_PYTHON_DOWNLOADS:\s*never/);
   assert.match(syncStep(), /uv sync --frozen/);
+});
+
+test('OP10: a pytest option that lives in an extra of opc/pyproject.toml has that extra in the sync step', () => {
+  // pytest-timeout is in [project.optional-dependencies] dev, not in [dependency-groups] dev. `uv sync --frozen` installs the
+  // dependency groups and no extras, so on the runner "--timeout" would stop pytest with "unrecognized arguments" (exit 4).
+  // The local venv already held the extra, so a local run could not show it. Seat finding on head f82cd636.
+  const pyproject = readFileSync(path.join(here, '..', '..', 'opc', 'pyproject.toml'), 'utf8').replace(/\r\n/g, '\n');
+  const extras = /^\[project\.optional-dependencies\]\n([\s\S]*?)(?=^\[)/m.exec(pyproject)?.[1] ?? '';
+  const group = /^dev = \[\n([\s\S]*?)^\]/m.exec(pyproject.slice(pyproject.indexOf('[dependency-groups]')))?.[1] ?? '';
+  if (/--timeout\b/.test(pytestStep())) {
+    assert.match(extras, /pytest-timeout/, 'the test run uses --timeout but pyproject.toml has no pytest-timeout extra: update this test');
+    assert.doesNotMatch(group, /pytest-timeout/, 'pytest-timeout is now in the dev dependency group: this rule needs no extra, update this test');
+    assert.match(syncStep(), /uv sync[^\n]*--extra dev\b/, 'the pytest step uses --timeout but the sync step does not install the dev extra');
+  }
 });
 
 test('OP7: the ratchet step passes the baseline and the base branch copy', () => {
