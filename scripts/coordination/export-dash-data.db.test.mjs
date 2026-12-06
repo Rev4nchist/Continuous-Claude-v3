@@ -844,6 +844,18 @@ describe('B2 ask, note time and NEXT flags', () => {
     await addLane({ id: 'py-b2-kb', created: '2026-11-19T15:00:00Z' });
     await addEvent('py-b2-kb', 'kanban', '2026-11-20T10:00:00Z', { body: 'Waiting on Dave (kanban) || before: x', detail: { kind: 'note', text: 'moved into waiting' } });
     await addEvent('py-b2-kb', 'kanban', '2026-11-21T10:00:00Z', { body: 'x', detail: { text: 'now #0' } });
+    // CLI run 1 (major): a note rewritten from the board is a kanban event with detail.kind 'note'. It clears an ask when it is no ask. It is not session work, so last_note_at ignores it.
+    const board = (id, at, body, text = 'kanban card') => addEvent(id, 'kanban', at, { body, detail: { kind: 'note', to: body, text } });
+    await addLane({ id: 'py-b2-board-clear', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-board-clear', '2026-11-20T10:00:00Z', 'Needs Dave: x');
+    await board('py-b2-board-clear', '2026-11-21T10:00:00Z', 'Waiting on the seat || before: Needs Dave: x');
+    await addLane({ id: 'py-b2-board-ask', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-board-ask', '2026-11-20T10:00:00Z', 'Needs Dave: x');
+    await board('py-b2-board-ask', '2026-11-21T10:00:00Z', 'Needs Dave to pick || before: Needs Dave: x');
+    // A kanban move INTO waiting that is not an ask text is no clearing note: the lane did not write a status.
+    await addLane({ id: 'py-b2-board-wait', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-board-wait', '2026-11-20T10:00:00Z', 'Needs Dave: x');
+    await board('py-b2-board-wait', '2026-11-21T10:00:00Z', 'Waiting on the seat || before: x', 'moved into waiting');
     // A note today gives last_note_at today. A lane with no note has none.
     await addLane({ id: 'py-b2-today', created: '2026-11-19T15:00:00Z' });
     await note('py-b2-today', NOTE_TODAY, 'status only');
@@ -887,6 +899,24 @@ describe('B2 ask, note time and NEXT flags', () => {
 
   it('a kanban move into waiting stays an ask after a later kanban event that is not a note (d)', () => {
     assert.equal(get('py-b2-kb').dave_ask_at, '2026-11-20T10:00:00.000Z');
+  });
+
+  it('an ask, then a board note that is no ask, leaves dave_ask_at null (CLI run 1 RED a)', () => {
+    // Breaks if a note rewritten from the kanban board (kind kanban, detail.kind note) is not read as a clearing note.
+    assert.equal(get('py-b2-board-clear').dave_ask_at, null);
+  });
+
+  it('an ask, then a board note that is an ask, keeps the ask; a move into waiting is no clearing note (CLI run 1 b, c)', () => {
+    // Breaks if every board note clears, or a kanban move into waiting counts as a status note.
+    assert.equal(get('py-b2-board-ask').dave_ask_at, '2026-11-20T10:00:00.000Z');
+    assert.equal(get('py-b2-board-wait').dave_ask_at, '2026-11-20T10:00:00.000Z');
+  });
+
+  it('last_note_at ignores board notes: an edit by Dave is not a session note', () => {
+    // Breaks if the board note counts as a session note, so a session looks active because Dave edited its card.
+    for (const id of ['py-b2-board-clear', 'py-b2-board-ask', 'py-b2-board-wait']) {
+      assert.equal(get(id).last_note_at, '2026-11-20T10:00:00.000Z', id);
+    }
   });
 
   it('last_note_at is the latest note event of any text, and null with no note (e)', () => {
