@@ -201,6 +201,16 @@ test('D4: a hook test outside src/__tests__, or not a .test.ts, is not a test fi
   assert.deepEqual(posixPaths(root), ['.claude/hooks/src/__tests__/ok.test.ts']);
 });
 
+test('D4b: a script test named in scripts/github/test-scripts.list (the one list of test:scripts) counts, a ci-marked one too, an unlisted one does not', () => {
+  // Breaks if the wired tests are read from package.json only: test:scripts runs the runner and package.json then names no test.
+  const root = tree({
+    hooks: ['h'],
+    tests: { 'scripts/listed.test.mjs': 'x', 'scripts/ci-run.test.mjs': 'x', 'scripts/unlisted.test.mjs': 'x', 'scripts/github/test-scripts.list': 'scripts/ci-run.test.mjs ci\nscripts/listed.test.mjs\n' },
+    wired: [],
+  });
+  assert.deepEqual(posixPaths(root), ['scripts/ci-run.test.mjs', 'scripts/listed.test.mjs']);
+});
+
 test('D4: a script test that package.json and the workflow do not name is not a test file', () => {
   const root = tree({
     hooks: ['h'],

@@ -433,7 +433,8 @@ test('WS4: gate test-scripts gets at least 10 minutes, as checks-tests (72 s alo
 
 // ---------- step 3 of card coord-test-gate-coverage: the Windows gate of the test:scripts-only files (Dave, 2026-11-17) ----------
 
-const TEST_SCRIPTS = () => JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).scripts['test:scripts'].split(/\s+/).filter((w) => /\.test\.mjs$/.test(w));
+// The names that npm run test:scripts runs: the lines of scripts/github/test-scripts.list, the one source (a trailing " ci" marks a file that a CI step runs).
+const TEST_SCRIPTS = () => readFileSync(path.join(REPO_ROOT, 'scripts/github/test-scripts.list'), 'utf8').split(/\r?\n/).filter(Boolean).map((l) => l.split(' ')[0]);
 
 test('WS1: a change in a test:scripts-only folder runs gate test-scripts with the named files; other changes do not', async () => {
   // Real paths only (PR 648 critic): the scheduled wrappers under .claude/scripts/scheduled, and the coordination modules the tested code imports.
