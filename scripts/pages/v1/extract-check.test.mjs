@@ -6,7 +6,9 @@
  * X17 to X18: ids are <areaKey>.<n>; an areas and garea name mismatch fails.
  * X19: the scanner passes quotes, brackets and comments inside strings. X20: a missing array. X21: a changed value.
  * X22: a wrong row shape. X23: the schema names exactly the 14 arrays. X24: the CLI never writes the page and refuses an
- * output path that git does not ignore. X25: the page changing between the two reads fails.
+ * output path that git does not ignore. X25: --check reports a changed page.
+ * X26 to X29 (CLI run 1): an output path equal to the page or with an .html extension is refused; all four stored counts are
+ * checked; a declaration in a comment or string is not a second one; an edit just before the write fails.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';

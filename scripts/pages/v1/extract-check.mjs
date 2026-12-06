@@ -32,12 +32,28 @@ function skipString(s, i, name) {
   throw new ExtractError(name, 'string not closed');
 }
 
+/** True when position idx sits in a line comment, a block comment or a string that opened earlier on its line. */
+function inCommentOrString(s, idx) {
+  const lineStart = s.lastIndexOf('\n', idx - 1) + 1;
+  let q = null;
+  for (let i = lineStart; i < idx; i++) {
+    const c = s[i];
+    if (q) { if (c === '\\') i++; else if (c === q) q = null; continue; }
+    if (c === "'" || c === '"' || c === '`') { q = c; continue; }
+    if (c === '/' && s[i + 1] === '/') return true;
+  }
+  if (q) return true;
+  return s.lastIndexOf('/*', idx) > s.lastIndexOf('*/', idx);
+}
+
 /** The text of the array literal named `name` and its top-level element count, counted apart from the evaluator. */
 export function findLiteral(html, name) {
   const re = new RegExp(`(?:^|[\\s;{}])const\\s+${name}\\s*=\\s*\\[`, 'g');
-  const m = re.exec(html);
-  if (!m) throw new ExtractError(name, 'array not found');
-  if (re.exec(html)) throw new ExtractError(name, 'array declared twice');
+  const found = [];
+  for (let m = re.exec(html); m; m = re.exec(html)) if (!inCommentOrString(html, m.index + m[0].indexOf('const'))) found.push(m);
+  if (!found.length) throw new ExtractError(name, 'array not found');
+  if (found.length > 1) throw new ExtractError(name, 'array declared twice');
+  const m = found[0];
   const start = m.index + m[0].length - 1;
   let depth = 0; let count = 0; let pending = false;
   for (let i = start; i < html.length; i++) {
@@ -155,7 +171,7 @@ export function verifyData(data, html) {
     else if (have.leaves !== want.leaves) add(name, `values ${have.leaves}, page has ${want.leaves}`);
     else if (have.sha256 !== want.sha256) add(name, 'content differs from the page');
     const stored = data.counts[name];
-    if (!stored || stored.rows !== want.rows || stored.sha256 !== want.sha256) add(name, 'stored counts differ from the page');
+    if (!stored || ['rows', 'arrays', 'leaves', 'sha256'].some((f) => stored[f] !== want[f])) add(name, 'stored counts differ from the page');
   }
   if (JSON.stringify(data.tests) !== JSON.stringify(fresh.tests)) add('tests', 'test list differs from the page');
   if (data.source && data.source.sha256 !== fresh.source.sha256) add('source', 'the page changed since the extract');
@@ -168,16 +184,28 @@ function isIgnored(out) {
   return r.status === 0;
 }
 
-/** Read the page twice (a seat edit mid-run changes the hash), extract, verify, write. The page is never written. */
-export function runExtract({ src, out, write = true }) {
+function realTarget(p) {
+  const abs = path.resolve(p);
+  let real;
+  try { real = fs.realpathSync.native(abs); } catch { real = path.join(fs.realpathSync.native(path.dirname(abs)), path.basename(abs)); }
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+/** Read the page, extract, verify, then read it again just before the write (a seat edit in between fails). The page is never written. */
+export function runExtract({ src, out, write = true, hooks = {} }) {
+  if (write) {
+    if (realTarget(out) === realTarget(src)) throw new ExtractError('out', 'the output path is the page itself (same file)');
+    if (/\.html?$/i.test(out)) throw new ExtractError('out', 'the output path has an .html extension: that is a page, not a data file');
+  }
   const first = fs.readFileSync(src);
   const html = first.toString('utf8');
-  if (sha(fs.readFileSync(src)) !== sha(first)) throw new ExtractError('source', 'the page changed while it was read');
   const data = extractV1(html, { path: path.basename(src) });
   const v = verifyData(data, html);
   if (!v.ok) throw new ExtractError(v.problems[0].array, v.problems[0].what);
   if (write) {
     if (!isIgnored(out)) throw new ExtractError('out', 'the output path is not git-ignored: v1 text must not reach a tracked path');
+    if (hooks.beforeWrite) hooks.beforeWrite();
+    if (sha(fs.readFileSync(src)) !== sha(first)) throw new ExtractError('source', 'the page changed since it was read');
     fs.writeFileSync(out, `${JSON.stringify(data, null, 1)}\n`);
   }
   return data;
