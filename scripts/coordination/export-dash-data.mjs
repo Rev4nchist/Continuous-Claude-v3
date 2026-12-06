@@ -55,9 +55,10 @@
  *             into Waiting (detail.text 'moved into waiting'), whose body says "needs Dave" or "waiting on Dave".
  *             Only the text before " || before:" is read (the rest is the old note). A negation such as
  *             "no longer needs Dave" is no ask. lane.note is never read: it changes only on a new note.
- *             A later NOTE event that is no ask clears it (B2: the latest note decides). A claim, a state change or a
- *             kanban move that is not a note does not clear it: a claim does not answer Dave.
- *   a note    last_note_at is the latest note event, whatever it says. A note is still not work.
+ *             A later NOTE event that is no ask clears it (B2: the latest note decides). A note rewritten from the board (kind
+ *             kanban, detail.kind note, not a move into waiting) that is no ask clears it too. A claim, a state change or a
+ *             kanban move into waiting does not clear it: a claim does not answer Dave.
+ *   a note    last_note_at is the latest note event of a session, whatever it says. A board edit by Dave is not one. A note is still not work.
  *   a flag    has_next and has_waits_on say whether lane.note holds a "NEXT:" or a "WAITS ON:" label (any case, not inside a word).
  *             Computed in SQL for every lane, held or not. They carry no text of the note.
  *   project   from lane-projects.json through the shared projectOf (lane-dash-project.mjs).
@@ -582,7 +583,8 @@ const SQL_LANES = `WITH ev AS (
         OR (e.kind = 'kanban' AND e.detail->>'text' = 'moved into waiting'))
       AND (h.head ILIKE '%needs dave%' OR h.head ILIKE '%waiting on dave%')
       AND h.head !~* '(\\y(no longer|not|never|stopped)\\y|n''t)[^|]{0,30}(needs|waiting on) dave') AS dave_ask_raw,
-    max(e.occurred_at) FILTER (WHERE e.kind = 'note'
+    max(e.occurred_at) FILTER (WHERE (e.kind = 'note'
+        OR (e.kind = 'kanban' AND e.detail->>'kind' = 'note' AND coalesce(e.detail->>'text', '') <> 'moved into waiting'))
       AND NOT ((h.head ILIKE '%needs dave%' OR h.head ILIKE '%waiting on dave%')
         AND h.head !~* '(\\y(no longer|not|never|stopped)\\y|n''t)[^|]{0,30}(needs|waiting on) dave')) AS last_clear,
     max(e.occurred_at) FILTER (WHERE e.kind = 'note') AS last_note,
