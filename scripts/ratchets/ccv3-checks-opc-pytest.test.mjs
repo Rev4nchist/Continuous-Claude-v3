@@ -22,6 +22,7 @@
 //   OP14 a missing base commit skips the growth check  -> the ratchet step stops failing a pull request whose BASE_SHA is not checked out
 //   OP15 the job times out under the opc steps         -> the job timeout falls below the opc step budgets plus 5 minutes
 //   OP2/OP3 widened (counsel T1, defense in depth)     -> a database variable (AGENTICA_POSTGRES_URL, PGHOST, PGPORT) or an out-of-tree scope path is dropped
+//   OP16 the sync finds no Python 3.12 on the runner   -> the pinned setup-python step is removed, unpinned, ungated, or moved after the sync
 //   OP10 a pytest option needs an extra the sync lacks -> the pytest step uses --timeout (pytest-timeout is only in the dev EXTRA of
 //                                                          opc/pyproject.toml) and the sync step loses `--extra dev`: pytest exits 4 on the runner
 import { test } from 'node:test';
@@ -129,6 +130,24 @@ test('OP10: a pytest option that lives in an extra of opc/pyproject.toml has tha
     assert.doesNotMatch(group, /pytest-timeout/, 'pytest-timeout is now in the dev dependency group: this rule needs no extra, update this test');
     assert.match(syncStep(), /uv sync[^\n]*--extra dev\b/, 'the pytest step uses --timeout but the sync step does not install the dev extra');
   }
+});
+
+test('OP16: Python 3.12 comes from a pinned setup-python step that runs before the uv sync', () => {
+  // The first Linux run (PR 956, run 47666940610) failed at the sync: the ubuntu-26.04 image holds Python 3.14.4 only, and
+  // UV_PYTHON_DOWNLOADS=never forbids a download. The comment "3.12 from the runner" was false. Seat ruling A, 09:31 CST.
+  const all = steps(job());
+  const idx = (re) => all.findIndex((s) => re.test(field(s, 'name') ?? ''));
+  const py = all.filter((s) => /actions\/setup-python@/.test(s));
+  assert.equal(py.length, 1, `expected 1 setup-python step in ${JOB}, found ${py.length}`);
+  const s = py[0];
+  assert.match(s, /uses:\s*actions\/setup-python@[0-9a-f]{40}\s+# v\d+\.\d+\.\d+\s*$/m, 'setup-python is not pinned to a full sha with a "# vX.Y.Z" comment');
+  assert.match(s, /python-version:\s*["']?3\.12["']?\s*$/m, 'setup-python does not install 3.12');
+  assert.ok((field(s, 'if') ?? '').includes(SCOPE_OK), 'the setup-python step is not gated on the scope step');
+  assert.match(field(s, 'timeout-minutes') ?? '', /^\d+$/, 'the setup-python step has no timeout-minutes');
+  assert.ok(all.indexOf(s) < idx(/^Install opc dependencies/), 'setup-python must come before the uv sync step');
+  assert.doesNotMatch(field(syncStep(), 'name'), /from the runner/, 'the sync step name still says the interpreter comes from the runner');
+  assert.match(syncStep(), /UV_PYTHON_DOWNLOADS:\s*never/, 'the sync step must keep UV_PYTHON_DOWNLOADS never');
+  assert.match(syncStep(), /--python 3\.12/);
 });
 
 test('OP7: the ratchet step passes the baseline and the base branch copy', () => {
