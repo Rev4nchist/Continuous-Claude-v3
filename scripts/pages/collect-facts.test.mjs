@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as crypto from 'node:crypto';
 import { dayBounds, pickDay, boardFacts, landRows, collect, stuckFrom } from './collect-facts.mjs';
 
 test('a Chicago day in standard time starts at 06:00 UTC', () => {
@@ -161,4 +162,123 @@ test('(a) collect adds a projects source row: ok with a good projects.json, not 
     assert.equal(row(good).ok, true, 'good file');
     assert.ok(good.facts.finish, 'finish facts present');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+/*
+ * Card pages-export-refresh (A3): collect-facts --export <dir> runs the lane export into a scratch folder of the run and reads it, so the page
+ * never shows an export older than the run. The live folder (~/.claude/state/lane-dash) is never written.
+ *
+ * Ways it can fail (one test each):
+ *   E1 a stale export is read although --export asked for a fresh one (the footer read time is before the run start)
+ *   E2 --export names the live folder (same path, a trailing slash, another case) and the exporter runs and overwrites it
+ *   E3 the exporter fails and the run falls back to the older export in the live folder
+ *   E4 the exporter runs with no --out and writes its default folder, which is the live one; or any file of the live folder changes
+ *   E5 --exporter is honoured without the test flag: a caller picks the program the run executes
+ *   E6 goal and holder name are dropped from the session rows
+ *   E7 (guard, passes on main) without --export the run reads --lane-dash as before
+ */
+const NOW = '2026-12-01T20:00:00Z';
+const OLD = '2026-11-29T10:00:00Z';
+
+/** A temp tree: a live-like lane-dash folder with an old export, a state folder, and a stub exporter script (a real child process). */
+function exportRig(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pch-export-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const live = path.join(dir, 'lane-dash');
+  fs.mkdirSync(live);
+  fs.writeFileSync(path.join(live, 'lanes-all.json'), JSON.stringify({ exportedAt: OLD, rows: [] }));
+  fs.writeFileSync(path.join(live, 'refresh.json'), JSON.stringify({ pending: false, key: OLD }));
+  fs.writeFileSync(path.join(live, 'publish.json'), JSON.stringify({ rows: [] }));
+  const marker = path.join(dir, 'exporter-called.txt');
+  const stub = path.join(dir, 'stub-exporter.mjs');
+  // The stub is the export: with --out it writes there; with no --out it writes the live folder (the bug E4 must catch).
+  fs.writeFileSync(stub, [
+    "import * as fs from 'node:fs'; import * as path from 'node:path';",
+    `fs.appendFileSync(${JSON.stringify(marker)}, 'called\\n');`,
+    "if (process.env.STUB_FAIL) { console.error('stub exporter failed on purpose'); process.exit(1); }",
+    "const i = process.argv.indexOf('--out');",
+    "const out = i >= 0 ? process.argv[i + 1] : process.env.STUB_LIVE_DIR;",
+    "fs.mkdirSync(out, { recursive: true });",
+    "const rows = [{ id: 'held-card', title: 't', state: 'active', held: true, holder: 'Seat Name', holder_label: 'Seat Name #abcd1234', goal: 'GOAL: x', last_work_at: process.env.STUB_EXPORTED_AT, lease_expires_at: '2026-12-02T00:00:00Z', dave_ask_at: null }];",
+    "fs.writeFileSync(path.join(out, 'lanes-all.json'), JSON.stringify({ exportedAt: process.env.STUB_EXPORTED_AT, rows }));",
+    "fs.writeFileSync(path.join(out, 'projects.json'), JSON.stringify({ exportedAt: process.env.STUB_EXPORTED_AT, rows: [] }));",
+  ].join('\n'));
+  const env = { ...process.env, PAGES_COLLECT_TEST: '1', STUB_EXPORTED_AT: NOW, STUB_LIVE_DIR: live };
+  const scratch = path.join(dir, 'run', 'lane-dash');
+  const argv = (...extra) => ['--no-gh', '--day', '2026-12-01', '--now', NOW, '--lane-dash', live, '--state', path.join(dir, 'state'), ...extra];
+  return { dir, live, marker, stub, env, scratch, argv };
+}
+/** One hash of the whole folder: every file name and its bytes. */
+function folderHash(folder) {
+  const h = crypto.createHash('sha256');
+  for (const n of fs.readdirSync(folder).sort()) { h.update(n); h.update(fs.readFileSync(path.join(folder, n))); }
+  return h.digest('hex');
+}
+
+test('E1 --export runs the export into the run folder and the lane export read time is not before the run start', (t) => {
+  const g = exportRig(t);
+  const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), g.env);
+  assert.equal(r.code, 0, r.err);
+  const src = r.facts.sources.find((s) => s.name === 'lane-export');
+  assert.equal(src.ok, true);
+  assert.ok(Date.parse(src.read_at) >= Date.parse(NOW), `read ${src.read_at} is before the run start ${NOW}`);
+  assert.notEqual(src.stale, true);
+  assert.ok(fs.existsSync(path.join(g.scratch, 'lanes-all.json')));
+});
+
+test('E2 --export that names the live folder exits 1 and runs no exporter: same path, a trailing slash, another case', (t) => {
+  const g = exportRig(t);
+  const same = [g.live, `${g.live}${path.sep}`];
+  if (process.platform === 'win32') same.push(g.live.toUpperCase());
+  for (const e of same) {
+    const r = collect(g.argv('--export', e, '--exporter', g.stub), g.env);
+    assert.equal(r.code, 1, e);
+    assert.match(r.err, /live/);
+  }
+  assert.equal(fs.existsSync(g.marker), false, 'the exporter never ran');
+});
+
+test('E3 a failing exporter exits 2 with its line and never reads the older export of the live folder', (t) => {
+  const g = exportRig(t);
+  const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), { ...g.env, STUB_FAIL: '1' });
+  assert.equal(r.code, 2);
+  assert.match(r.err, /export/);
+  assert.equal(r.facts?.board, undefined, 'no board from the older export');
+});
+
+test('E4 the run passes --out to the exporter and every file of the live folder stays byte for byte, refresh.json and publish.json included', (t) => {
+  const g = exportRig(t);
+  const before = folderHash(g.live);
+  const refresh = fs.readFileSync(path.join(g.live, 'refresh.json'), 'utf8');
+  const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), g.env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(folderHash(g.live), before, 'the live folder changed');
+  assert.equal(fs.readFileSync(path.join(g.live, 'refresh.json'), 'utf8'), refresh, 'refresh.json is not marked pending');
+});
+
+test('E5 --exporter without the test flag is a usage error and the program does not run', (t) => {
+  const g = exportRig(t);
+  const env = { ...g.env }; delete env.PAGES_COLLECT_TEST;
+  const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), env);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /tests only/);
+  assert.equal(fs.existsSync(g.marker), false);
+});
+
+test('E6 session rows carry the goal and the holder name of the export, and the label when the name is missing', () => {
+  const now = Date.parse('2026-12-01T20:00:00Z');
+  const row = (over) => ({ id: 'c', title: 't', state: 'active', held: true, last_work_at: null, lease_expires_at: '2026-12-02T00:00:00Z', ...over });
+  const b = boardFacts([row({ holder: 'Seat Name', holder_label: 'Seat Name #abcd1234', goal: 'GOAL: ship it' }), row({ id: 'd', holder: null, holder_label: 'Other #ef012345', goal: '' })], now);
+  assert.equal(b.sessions[0].holder, 'Seat Name');
+  assert.equal(b.sessions[0].goal, 'GOAL: ship it');
+  assert.equal(b.sessions[1].holder, 'Other #ef012345', 'falls back to the label');
+  assert.equal(b.sessions[1].goal, null, 'an empty goal is no goal');
+});
+
+test('E7 guard: without --export the run reads the --lane-dash folder as before', (t) => {
+  const g = exportRig(t);
+  const r = collect(g.argv(), g.env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.facts.sources.find((s) => s.name === 'lane-export').read_at, OLD);
+  assert.equal(fs.existsSync(g.marker), false);
 });
