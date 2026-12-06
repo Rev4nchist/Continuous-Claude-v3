@@ -4747,6 +4747,61 @@ test('ER15: the copy of the record.mjs rules in review-status.mjs agrees with re
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// Card review-record-checks (seat PLAN GO 2026-12-06): two checks before engine_gate.report_only turns false.
+// (a) a record with no findings array is refused. (b) a head the sweep marked as started with a pinned copy keeps only the records that a
+// finish line names: a crash between the engine's record write and the sweep's finish line leaves a pinned-copy record that READY must not read.
+const ER_NO_FINDINGS = {
+  'findings missing': undefined, 'findings null': null, 'findings an object': { id: 'f1' }, 'findings a string': 'none', 'findings a number': 0,
+};
+for (const [label, value] of Object.entries(ER_NO_FINDINGS)) {
+  test(`ER16: a record with ${label} is refused: record missing, the reason names the findings array, enforce mode blocks`, () => {
+    const soft = erEval(erEngine([erRecord({ findings: value })]));
+    assert.equal(soft.localReview.state, 'missing');
+    assert.equal(soft.localReview.ignored.length, 1);
+    assert.match(soft.localReview.ignored[0].why, /findings array/);
+    assert.equal(erEval(erEngine([erRecord({ findings: value })], { reportOnly: false })).ready, false);
+  });
+}
+
+test('ER17: a head with a pinned start mark keeps only the records a finish line names (fail closed); another head and a finished run are not touched', () => {
+  const unfinished = erEval(erEngine([erRecord()], { startHeads: [HEAD], finishedRunIds: [] }));
+  assert.equal(unfinished.localReview.state, 'missing');
+  assert.match(unfinished.localReview.ignored[0].why, /no finished list line/);
+  assert.equal(erEval(erEngine([erRecord()], { startHeads: [HEAD], finishedRunIds: [], reportOnly: false })).ready, false);
+  assert.equal(erEval(erEngine([erRecord()], { startHeads: [HEAD.toUpperCase()], finishedRunIds: [] })).localReview.state, 'missing', 'the head compares in lower case');
+  assert.equal(erEval(erEngine([erRecord()], { startHeads: [HEAD], finishedRunIds: ['r1'] })).localReview.state, 'ok');
+  assert.equal(erEval(erEngine([erRecord()], { startHeads: [OLD], finishedRunIds: [] })).localReview.state, 'ok');
+  assert.equal(erEval(erEngine([erRecord()])).localReview.state, 'ok', 'no start mark input: the old result');
+});
+
+test('ER18: readEngineInput reads the start marks and the finish line run ids; a pinned sweep line with no runId is never a pinned run id', () => {
+  const { root, env } = erState({ pinned: `${JSON.stringify({ runId: 'p1', pinned: true })}\n${JSON.stringify({ runId: null, pinned: true })}\n${JSON.stringify({ runId: 'r5', pinned: false })}\n` });
+  try {
+    writeFileSync(path.join(root, 'cli-pairs', 'sweep-starts.jsonl'), `${JSON.stringify({ v: 1, pinned: true, pr: 1, head: HEAD, engineSha: ER_SHA })}\n${JSON.stringify({ v: 1, pinned: true, pr: 2, head: OLD, engineSha: ER_SHA })}\n`);
+    const got = RS.readEngineInput({ branch: 'feat/x', head: HEAD, env });
+    assert.deepEqual(got.pinnedRunIds, ['p1'], 'the runId-null line is not a run id');
+    assert.deepEqual([...got.startHeads].sort(), [OLD, HEAD].sort());
+    assert.deepEqual([...got.finishedRunIds].sort(), ['p1', 'r5']);
+    const crashed = erEval({ ...got, reportOnly: false });
+    assert.equal(crashed.localReview.state, 'missing', 'r1 is at a marked head and no finish line names it');
+    assert.equal(crashed.ready, false);
+    const finished = erEval({ ...got, finishedRunIds: [...got.finishedRunIds, 'r1'], reportOnly: false });
+    assert.equal(finished.localReview.state, 'ok');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ER19: a start mark file with a line that cannot be read throws (fail closed, as the sweep list does); no start file means no marks', () => {
+  const none = erState();
+  try {
+    assert.deepEqual([...RS.readEngineInput({ branch: 'feat/x', head: HEAD, env: none.env }).startHeads], []);
+  } finally { rmSync(none.root, { recursive: true, force: true }); }
+  const { root, env } = erState();
+  try {
+    writeFileSync(path.join(root, 'cli-pairs', 'sweep-starts.jsonl'), `${JSON.stringify({ v: 1, pinned: true, head: HEAD })}\nnot json at all\n`);
+    assert.throws(() => RS.readEngineInput({ branch: 'feat/x', head: HEAD, env }), /sweep-starts/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // Lane app-pr-ready-land, PR 2 (seat ruling 2026-12-02). The app reviewer rule is read from the PRIMARY checkout's main branch
 // (through the git common dir), never from the running script's own folder: a PR worktree must not lower its own bar.
 function arGit(cwd, ...args) {
