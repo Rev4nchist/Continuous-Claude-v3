@@ -276,6 +276,23 @@ test('E6 session rows carry the goal and the holder name of the export, and the 
   assert.equal(b.sessions[1].goal, null, 'an empty goal is no goal');
 });
 
+test('E8 a command that ends in --export (no folder) is a usage error naming --export, not a read of the older export', (t) => {
+  const g = exportRig(t);
+  const r = collect(g.argv('--export'), g.env);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /--export/);
+  assert.equal(r.facts, undefined, 'no facts from the older export');
+  assert.equal(fs.existsSync(g.marker), false);
+});
+
+test('E9 a command that ends in --exporter (no program) is a usage error naming --exporter', (t) => {
+  const g = exportRig(t);
+  const r = collect(g.argv('--exporter'), g.env);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /--exporter/);
+  assert.equal(r.facts, undefined);
+});
+
 test('E7 guard: without --export the run reads the --lane-dash folder as before', (t) => {
   const g = exportRig(t);
   const r = collect(g.argv(), g.env);
