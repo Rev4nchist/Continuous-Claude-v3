@@ -303,6 +303,8 @@ export const SCRIPTS_WINDOWS_TESTS = [
   'scripts/pages/collect-facts.test.mjs', 'scripts/pages/build-pages.test.mjs', 'scripts/pages/csv-changes.test.mjs', 'scripts/pages/publish-count.test.mjs',
   'scripts/pages/pages-preflight.test.mjs',
   'scripts/pages/v1/extract-check.test.mjs',
+  'scripts/pages/v1/v1-render.test.mjs',
+  'scripts/pages/v1/v1-notes.test.mjs',
   'scripts/pages/progress/v2-rules.test.mjs', 'scripts/pages/progress/page-code.test.mjs',
   'scripts/pages/finish-line.test.mjs',
   'scripts/factory/factory-init.test.mjs',
