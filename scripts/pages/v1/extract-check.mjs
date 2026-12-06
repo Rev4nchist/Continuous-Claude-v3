@@ -209,7 +209,10 @@ function realTarget(p) {
 /** Read the page, extract, verify, then read it again just before the write (a seat edit in between fails). The page is never written. */
 export function runExtract({ src, out, write = true, hooks = {} }) {
   if (write) {
-    if (fs.existsSync(out) && fs.lstatSync(out).isSymbolicLink()) throw new ExtractError('out', 'the output path is a symbolic link: a write would land on its target');
+    // lstat, not existsSync: existsSync follows a link, so a dangling link looks absent. Only ENOENT means no output file yet.
+    let outStat = null;
+    try { outStat = fs.lstatSync(out); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (outStat && outStat.isSymbolicLink()) throw new ExtractError('out', 'the output path is a symbolic link: a write would land on its target');
     if (realTarget(out) === realTarget(src)) throw new ExtractError('out', 'the output path is the page itself (same file)');
     if (fs.existsSync(out)) {
       const o = fs.statSync(out, { bigint: true }); const s = fs.statSync(src, { bigint: true });

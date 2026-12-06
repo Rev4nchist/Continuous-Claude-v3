@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readIdList, maskListed } from '../coordination/board-mask.mjs';
 import { renderToday, headlineProblems } from './today-render.mjs';
+import { verifyData } from './v1/extract-check.mjs';
 import { findDataBlock, MARKER } from './finish-line-render.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -192,7 +193,26 @@ export function build(argv) {
   return { code: 0, manifest };
 }
 
+/**
+ * --check --data <v1-data.json> --src <page.html> (card pages-v1-template): the data file against the source page FILE (the seat's file in
+ * .claudedocs). It compares the array counts, nested counts, values and a content hash of the 14 arrays, nothing else. It never reads
+ * claude.ai and never compares live page text. Exit 0 pass, 1 fail, 2 a flag is missing.
+ */
+function mainCheck(argv) {
+  const dataFile = arg(argv, '--data');
+  const srcFile = arg(argv, '--src');
+  if (!dataFile || !srcFile) { console.error('build-pages: --check needs --data and --src'); return 2; }
+  let data; let html;
+  try { data = readJson(dataFile); } catch { console.error(`build-pages: the data file is missing or not JSON: ${dataFile}`); return 1; }
+  try { html = fs.readFileSync(srcFile, 'utf8'); } catch { console.error(`build-pages: the source page file is missing: ${srcFile}`); return 1; }
+  const r = verifyData(data, html);
+  if (r.ok) { console.log('PASS check: the data counts equal the source array counts'); return 0; }
+  console.log(`FAIL check: ${r.problems.map((p) => `${p.array}: ${p.what}`).join('; ')}`);
+  return 1;
+}
+
 export function main(argv) {
+  if (argv.includes('--check')) return mainCheck(argv);
   const r = build(argv);
   if (r.err) console.error(r.err);
   if (r.manifest) {

@@ -57,7 +57,8 @@ describe('T3 to T5: no typed time or table, one day scale, counts from one funct
     const t = readTemplate();
     assert.ok(!TYPED_TIME.test(t));
     assert.ok(!/<table/i.test(t));
-    const html = renderV1(FACTS, dataWith({}), {}, t);
+    // The build line of the footer is the one clock time on the page and it is printed from the facts clock, so it is cut out before the scan.
+    const html = renderV1(FACTS, dataWith({}), {}, t).replace(asofText(FACTS), '');
     assert.ok(!TYPED_TIME.test(html));
   });
   it('T4 makeDayScale is linear from start to end, and the today marker comes from the facts clock', () => {
@@ -100,6 +101,10 @@ describe('T6 and T7: pins, due days and the footer', () => {
     const v = buildView(facts('2026-12-20 10:00', '2026-12-20T16:00:00.000Z'), data, {});
     assert.equal(pinOf(v, 'coord').date, '2027-01-09');
     assert.equal(v.scale.end_date, '2027-01-09');
+  });
+  it('T6d the scale starts at the start day of the schema, in the year before when the clock is in early January', () => {
+    const v = buildView(facts('2027-01-03 10:00', '2027-01-03T16:00:00.000Z'), dataWith({}), {});
+    assert.equal(v.scale.start_date, '2026-12-05');
   });
   it('T6c dueDay reads the date at the start of a text and rolls the year by the clock', () => {
     const asof = '2026-12-06';
