@@ -182,3 +182,36 @@ describe('the real config and the real project rules agree (fleetops-lanes-file-
     for (const [id, want] of Object.entries(cases)) assert.equal(projectOf({ id, track: null }, rules), want, id);
   });
 });
+
+describe('the page registry .claude/artifacts.json holds its rules (card v1-done-page-registry)', () => {
+  // Code reads only the lane-board entry, so a bad or missing entry breaks nothing loudly: a page just goes stale.
+  const entries = JSON.parse(fs.readFileSync(path.join(HERE, '..', '..', '.claude', 'artifacts.json'), 'utf8')).artifacts;
+  const CLAUDE_URL = /^https:\/\/claude\.ai\/artifact\/[A-Za-z0-9]{22}$/;
+  const LEGACY_URL = /^https:\/\/claude\.ai\/code\/artifact\/[0-9a-f-]{36}$/; // greymatter-cto-charter predates the short form
+  const NOTION_URL = /^https:\/\/app\.notion\.com\/p\/[0-9a-f]{32}$/; // a notion-page entry is a Notion page, not an artifact
+  const urlOk = (e) => (e.content_model === 'notion-page' ? NOTION_URL : CLAUDE_URL).test(e.url) || LEGACY_URL.test(e.url);
+
+  it('every id is unique', () => {
+    // Breaks if an entry is pasted twice: a handoff would refresh one copy and stale the other.
+    const ids = entries.map((e) => e.id);
+    assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), []);
+  });
+
+  it('every entry has id, url, source, session and content_model, and a url of a known form', () => {
+    // Breaks if an entry drops a key (source may be null) or holds a url that is not a claude.ai artifact or a Notion page.
+    const missing = entries.flatMap((e) => ['id', 'url', 'source', 'session', 'content_model'].filter((k) => !(k in e)).map((k) => `${e.id}: ${k}`));
+    assert.deepEqual(missing, []);
+    assert.deepEqual(entries.filter((e) => !urlOk(e)).map((e) => `${e.id}: ${e.url}`), []);
+  });
+
+  it('ccv3-v1-done is registered for every session, as a narrative snapshot with a source file', () => {
+    // Breaks if the entry is removed or rescoped: /create_handoff would stop refreshing the v1 Done page.
+    const e = entries.find((x) => x.id === 'ccv3-v1-done');
+    assert.ok(e, 'ccv3-v1-done is not in the registry');
+    assert.equal(e.session, '*');
+    assert.equal(e.content_model, 'narrative-snapshot');
+    assert.equal(e.refresh, 'at-handoff');
+    assert.equal(e.url, 'https://claude.ai/artifact/BHZ3CL52bwUeEAC4zo2Fzw');
+    assert.match(e.source, /^\.claudedocs\/.+\.html$/);
+  });
+});
