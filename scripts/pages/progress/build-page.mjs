@@ -7,9 +7,12 @@
  *   page-script.js  the text of the two <script> elements, split by the one line SCRIPT_BREAK
  *   store-copy.json what the store held when the files were exported: artifact, doc, version, chars, sha256 and one sha256 per file
  *
- *   node build-page.mjs --check              exit 0 when the built page is the store copy, exit 1 and the file names when not
+ *   node build-page.mjs --check [--dir <d>]  exit 0 when the built page is the store copy, exit 1 and the file names when not
  *   node build-page.mjs --out <file>         write the built page text
- *   node build-page.mjs --record <version>   write store-copy.json from the files now (after a store write that you made at <version>)
+ *   node build-page.mjs --record <version> --sha <sha256> [--dir <d>]
+ *                                            write store-copy.json from the files now, after a store write that you made at <version>.
+ *                                            <sha256> is the sha256 of the page that write held (publish-page.mjs printed it): the record refuses when the files now build another page
+ *   --dir <d>                                work on a temp copy of the page files and store-copy.json, so a differing page is checked without touching the repo files
  *
  * It never reads or writes the store: a script cannot reach it (ArtifactData is a session tool). The compare against the live store is
  * a session step: read files/index.html, compare its version and sha256 with store-copy.json. The write pins if_version (publish-page.mjs).
@@ -49,11 +52,11 @@ export function buildPage(dir = HERE) {
   for (const m of [MARK_CSS, MARK_SCRIPT_1, MARK_SCRIPT_2]) once(src, m, FILES[0]);
   const parts = script.split(SCRIPT_BREAK);
   if (parts.length !== 2) throw new Error(`${FILES[2]} must hold the script break line exactly once (found ${parts.length - 1})`);
+  // One pass over the markup: a text that holds a marker string (the css or a script) is never read as a marker again.
   // A function replacer: the text of a part holds "$&" or "$'" and a string replacement would read it.
-  return src
-    .replace(MARK_CSS, () => `<style>${css}</style>`)
-    .replace(MARK_SCRIPT_1, () => `<script>${parts[0]}</script>`)
-    .replace(MARK_SCRIPT_2, () => `<script>${parts[1]}</script>`);
+  const fill = { [MARK_CSS]: `<style>${css}</style>`, [MARK_SCRIPT_1]: `<script>${parts[0]}</script>`, [MARK_SCRIPT_2]: `<script>${parts[1]}</script>` };
+  const markRe = new RegExp([MARK_CSS, MARK_SCRIPT_1, MARK_SCRIPT_2].map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  return src.replace(markRe, (m) => fill[m]);
 }
 
 export const readRecord = (dir = HERE) => JSON.parse(readFileSync(join(dir, 'store-copy.json'), 'utf8'));
@@ -66,9 +69,14 @@ export function checkPage(dir = HERE) {
   return { ok: files.length === 0 && builtSha === rec.sha256, builtSha, files };
 }
 
-/** store-copy.json for the files of `dir`, as the store holds them at `version`. */
-export function recordPage(dir, version) {
+/**
+ * store-copy.json for the files of `dir`, as the store holds them at `version`.
+ * `sha` is the sha256 of the page that the store accepted. The files may have changed since that write: a record of another page would
+ * say the store holds text it does not hold, so a mismatch throws and writes nothing.
+ */
+export function recordPage(dir, version, sha) {
   const text = buildPage(dir);
+  if (sha !== sha256(text)) throw new Error(`the files now build sha256 ${sha256(text)}, not the accepted page ${sha}; nothing recorded`);
   const prev = readRecord(dir);
   const parts = Object.fromEntries(FILES.map((f) => [f, sha256(readText(join(dir, f)))]));
   const rec = { artifact: prev.artifact, doc: prev.doc, version, chars: text.length, sha256: sha256(text), parts };
@@ -76,8 +84,20 @@ export function recordPage(dir, version) {
   return rec;
 }
 
-function main(argv) {
-  const dir = HERE;
+const USAGE = 'usage: build-page.mjs --check [--dir <folder>] | --out <file> | --record <store version> --sha <sha256 of the accepted page> [--dir <folder>]';
+
+/** The folder of the run: the folder of this file, or the one named by a trailing --dir <folder> (a temp copy). Returns { dir, rest } or null on a bad --dir. */
+function withDir(argv) {
+  const i = argv.indexOf('--dir');
+  if (i < 0) return { dir: HERE, rest: argv };
+  if (i !== argv.length - 2 || !argv[i + 1] || argv[i + 1].startsWith('--')) return null;
+  return { dir: resolve(argv[i + 1]), rest: argv.slice(0, i) };
+}
+
+function main(args) {
+  const parsed = withDir(args);
+  if (!parsed) { console.error(USAGE); return 2; }
+  const { dir, rest: argv } = parsed;
   if (argv[0] === '--check' && argv.length === 1) {
     const r = checkPage(dir);
     if (r.ok) { console.log(`page code equals the store copy (sha256 ${r.builtSha})`); return 0; }
@@ -85,12 +105,12 @@ function main(argv) {
     return 1;
   }
   if (argv[0] === '--out' && argv.length === 2) { writeFileSync(resolve(argv[1]), buildPage(dir)); return 0; }
-  if (argv[0] === '--record' && argv.length === 2 && /^[1-9]\d*$/.test(argv[1])) {
-    const r = recordPage(dir, Number(argv[1]));
+  if (argv[0] === '--record' && argv.length === 4 && argv[2] === '--sha' && /^[1-9]\d*$/.test(argv[1]) && /^[0-9a-f]{64}$/.test(argv[3])) {
+    const r = recordPage(dir, Number(argv[1]), argv[3]);
     console.log(`recorded store version ${r.version}, sha256 ${r.sha256}`);
     return 0;
   }
-  console.error('usage: build-page.mjs --check | --out <file> | --record <store version>');
+  console.error(USAGE);
   return 2;
 }
 

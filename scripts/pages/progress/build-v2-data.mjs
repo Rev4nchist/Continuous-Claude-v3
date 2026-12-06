@@ -8,13 +8,20 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays } from './v2-rules.mjs';
+import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, runName, staleAfterHours, isParked, goIdleAlert } from './v2-rules.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Output goes to a per-run folder: --out <dir> (required), so the bytes scanned are the bytes that upload.
-const outArg = process.argv.indexOf('--out');
-if (outArg < 0 || !process.argv[outArg + 1]) { console.error('usage: node build-v2-data.mjs --out <run folder>'); process.exit(2); }
-const OUT = resolve(process.argv[outArg + 1]);
+// --facts <facts.json> (required) is the file collect-facts.mjs wrote for this run: its asof is the one clock of the run, the same one Today prints.
+// --ref <git ref> (default fork/main) is the one ref the run reads history from.
+const argOf = (name) => { const i = process.argv.indexOf(name); return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : undefined; };
+const USAGE = 'usage: node build-v2-data.mjs --out <run folder> --facts <facts.json> [--ref <git ref>]';
+// A flag with no value (or the next flag as its value) is a usage error: a --ref with no value must not fall back to the default ref.
+if (!argOf('--out') || !argOf('--facts') || (process.argv.includes('--ref') && !argOf('--ref'))) { console.error(USAGE); process.exit(2); }
+const OUT = resolve(argOf('--out'));
+let CLOCK;
+try { CLOCK = clockAndRef(JSON.parse(readFileSync(resolve(argOf('--facts')), 'utf8')), argOf('--ref')); } catch (e) { console.error(`build-v2: ${e.message}; nothing written`); process.exit(2); }
+const REF = CLOCK.ref;
 const ROOT = 'C:/Users/dkhay/continuous-claude';
 const EXPORT = join(homedir(), '.claude', 'state', 'lane-dash');
 const LANE_SHIM = join(homedir(), '.claude', 'scripts', 'lane.mjs');
@@ -104,7 +111,7 @@ const HSTART = meta.history_start;
 const programRaw = run(process.execPath, ['scripts/review-engine/program.mjs', 'status', '--json']);
 const program = JSON.parse(programRaw);
 const programReadAt = new Date().toISOString();
-const mapText = run('git', ['show', 'main:docs/review-engine/map.md']);
+const mapText = run('git', ['show', `${REF}:docs/review-engine/map.md`]);
 
 // ---- lanes (reminders left out before the mask: the mask rewrites track) ------------------------------------------------------------------
 const allRows = readJson('lanes-all.json').rows;
@@ -190,8 +197,8 @@ put('limit.p0_cap', targets.p0_cap ?? '');
 // git history of main: committer day in Chicago; PRs landed = first-parent merges of fork pull requests.
 const remote = (() => { try { return run('git', ['remote', 'get-url', 'fork']).trim(); } catch { return ''; } })();
 const owner = (/github\.com[:/]([^/]+)\//.exec(remote) ?? [])[1] ?? '';
-const commitDays = run('git', ['log', 'main', `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI']).split(/\r?\n/).filter(Boolean).map(chiDay);
-const mergeLines = run('git', ['log', 'main', '--first-parent', '--merges', `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI%x09%s']).split(/\r?\n/).filter(Boolean);
+const commitDays = run('git', ['log', REF, `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI']).split(/\r?\n/).filter(Boolean).map(chiDay);
+const mergeLines = run('git', ['log', REF, '--first-parent', '--merges', `--since=${HISTORY_FROM}T00:00:00-06:00`, '--format=%cI%x09%s']).split(/\r?\n/).filter(Boolean);
 // An unreadable fork owner counts every pull request merge of main, not zero (v2-rules.mjs).
 const prDays = prDaysOf(mergeLines, owner, chiDay);
 const tally = (days) => { const m = new Map(); for (const d of days) m.set(d, (m.get(d) ?? 0) + 1); return m; };
@@ -274,7 +281,8 @@ put('board.claims_week', claimRows.filter((a) => sessionClaim(a) && inWin(a.day,
 for (const [d, n] of tally(asks.map((l) => l.ask_day))) put(`ask.${d}`, n, n * 2 > asks.length ? 'set together' : '');
 // Alerts: the only pink-red marks.
 const bs = program.counts.byState;
-const goIdle = program.go === true && (bs.active ?? 0) + (bs.review ?? 0) === 0 && (program.cap?.used ?? 0) === 0;
+// The park of the review engine is the map.md section (v2-rules.mjs PARKED_HEADING); a missing heading is not parked, so the alert shows.
+const goIdle = goIdleAlert(program, isParked(mapText));
 const idleHeld = openL.filter((l) => l.state === 'held' && l.lease_live && l.idle_raw > LIMITS.idle_alert_days);
 const oldAsks = asks.filter((l) => l.ask_age_d > LIMITS.ask_alert_days);
 const unbandedOld = openL.filter((l) => !l.band && l.never_claimed && l.age_d > LIMITS.unbanded_days);
@@ -382,7 +390,7 @@ let upgNotChecked = [];
 let m0 = null;
 try {
   const board = (() => { try { return JSON.parse(run(process.execPath, [LANE_SHIM, 'board', '--json'])); } catch { return null; } })();
-  const roadmap = (() => { try { return run('git', ['show', 'main:ROADMAP.md']); } catch { return null; } })();
+  const roadmap = (() => { try { return run('git', ['show', `${REF}:ROADMAP.md`]); } catch { return null; } })();
   const brief = (() => { try { return readFileSync(join(ROOT, '.claudedocs', 'agentic-os-redesign', '10-rethink-brief.md'), 'utf8'); } catch { return null; } })();
   const built = buildUpgradesPage({ now: new Date(), program, board, roadmap, roadmapDate: null, brief, ids: IDS });
   const m = built.model; m0 = m; upgNotChecked = built.notChecked;
@@ -400,12 +408,13 @@ put('upg.phase_n', upgrades.filter((u) => u.section === 'phase').length);
 // ---- freshness ------------------------------------------------------------------------------------------------------------------------------
 // Times to the second: a 3-digit millisecond run can collide with a listed number.
 const noMs = (iso) => new Date(iso).toISOString().slice(0, 19) + 'Z';
-const builtAt = noMs(Date.now());
+const builtAt = noMs(CLOCK.ms); // the run's one clock (facts.asof), not this script's own read of the clock
 const freshness = [{ exported_at: noMs(meta.exported_at), export_shown: stamp(meta.exported_at), program_shown: stamp(programReadAt), built_shown: stamp(builtAt),
-  today: TODAY, lane_era_day: HSTART, lane_era_from: nice(HSTART), history_from: nice(HISTORY_FROM), reminders_out: remindersOut, stale_after_h: meta.stale_after_hours }];
+  ref: REF, today: TODAY, lane_era_day: HSTART, lane_era_from: nice(HSTART), history_from: nice(HISTORY_FROM), reminders_out: remindersOut, stale_after_h: meta.stale_after_hours }];
 
 // ---- write ----------------------------------------------------------------------------------------------------------------------------------
 const LANE_COLS = ['k', 'lane', 'title', 'project', 'band', 'state', 'rank', 'created_day', 'age_d', 'first_claim_day', 'never_claimed', 'last_work_day', 'idle_d', 'lease_live', 'holder', 'goal', 'ask_day', 'ask_age_d', 'has_done_when', 'terminal', 'claims', 'reassigned_n', 'done_day', 'first_claim_at', 'done_at', 'wave', 'gate_path', 'waits_on', 'waits_on_n'];
+const STALE_H = staleAfterHours(meta); // the export's own limit (meta.stale_after_hours), not a typed 36
 const DATASETS = {
   lanes: { cols: LANE_COLS, rows: lanes, title: 'Lanes of the board', description: 'One row per lane of the continuous-claude lane board, reminder lanes left out. Titles are masked and cut. k is a key in created order.' },
   claims: { cols: ['k', 'day', 'how', 'by', 'reassigned'], rows: claimRows, title: 'Claims and placements', description: 'One row per claim, reclaim or placement in Now or Next. "by" is only session or owner: the export holds no session name.' },
@@ -433,7 +442,7 @@ for (const [id, d] of Object.entries(DATASETS)) {
   const text = csv(id, d.cols, d.rows);
   out.set(join('data', `${id}.csv`), text);
   written.push({ id, rows: d.rows.length, bytes: Buffer.byteLength(text), cols: d.cols.length });
-  const doc = { title: d.title, description: d.description, source: { kind: 'file', url: `__BLOB_${id}__`, name: `${id}.csv`, format: 'csv' }, staleAfterHours: 36, updated: { at: builtAt, by: 'seat' } };
+  const doc = { title: d.title, description: d.description, source: { kind: 'file', url: `__BLOB_${id}__`, name: `${id}.csv`, format: 'csv' }, staleAfterHours: STALE_H, updated: { at: builtAt, by: runName(CLOCK) } };
   out.set(`datasets-${id}.json`, `${JSON.stringify(doc, null, 2)}\n`);
 }
 out.set('dash-look.json', `${JSON.stringify(look, null, 2)}\n`);

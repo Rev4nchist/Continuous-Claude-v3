@@ -77,7 +77,7 @@ test('P6: recording after a store write makes the edited files the new copy, at 
   try {
     edit(s.dir, 'page-css.css', (t) => `${t}\n/* new rule */`);
     assert.equal(checkPage(s.dir).ok, false);
-    const rec = recordPage(s.dir, readRecord(HERE).version + 1);
+    const rec = recordPage(s.dir, readRecord(HERE).version + 1, sha256(buildPage(s.dir)));
     assert.equal(rec.version, readRecord(HERE).version + 1);
     assert.equal(rec.sha256, sha256(buildPage(s.dir)));
     assert.equal(checkPage(s.dir).ok, true);
