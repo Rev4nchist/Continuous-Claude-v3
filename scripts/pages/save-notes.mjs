@@ -139,29 +139,46 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists,
  * The clock-time rule is typedTimes, the same one as the today notes. The facts clock stamps evidence_at of every test. Returns { code: 0, out, tests }
  * or { code: 1, err }. Nothing is written on code 1.
  */
-export function saveV1Notes({ notes: notesFile, data: dataFile, facts: factsFile, out }) {
+export function saveV1Notes({ notes: notesFile, data: dataFile, facts: factsFile, out, ids, lists, root }) {
   let notes; let data; let facts;
   try { notes = readJson(notesFile); } catch { return { code: 1, err: 'save-notes: the v1 notes file is missing or not JSON' }; }
   try { data = readJson(dataFile); } catch { return { code: 1, err: 'save-notes: the v1 data file is missing or not JSON' }; }
   try { facts = readJson(factsFile); } catch { return { code: 1, err: 'save-notes: the facts file is missing or not JSON' }; }
   if (!out) return { code: 1, err: 'save-notes: --out is required for the v1 notes' };
+  if (!isRecord(data) || !Array.isArray(data.tests)) return { code: 1, err: 'save-notes: the v1 data file has no tests list' };
   if (!isRecord(notes)) return { code: 1, err: 'save-notes: the v1 notes are not a JSON object' };
+  if (notes.tests !== undefined && !isRecord(notes.tests)) return { code: 1, err: 'save-notes: tests must be an object of testId: { status, evidence_ref, evidence_at }' };
   const typed = typedTimes(notes);
   if (typed.length) return { code: 1, err: `save-notes: a clock time is typed in the v1 notes (${typed.join(', ')}); the page takes times from the facts` };
   const stamped = stampV1Notes(notes, facts);
   const problems = checkV1Notes(stamped, data);
   if (problems.length) return { code: 1, err: `save-notes: ${problems[0]}` };
+  // The mask list and the scan lists, as in saveNotes: a test passes its own; a run reads both from the primary checkout.
+  let scanLists = lists;
+  let list = ids;
+  try {
+    if (scanLists === undefined && list === undefined) scanLists = loadLists(path.resolve(root || primaryRoot()));
+    if (scanLists === undefined) scanLists = { listA: list, setB: new Set(), minInt: 7, hide: null };
+    if (list === undefined) list = readIdList(path.resolve(root || primaryRoot()));
+  } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
+  const scrubbed = scrubDeep(stamped, list);
   const target = path.resolve(out);
   const temp = `${target}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(temp, `${JSON.stringify(stamped, null, 2)}\n`);
+    fs.writeFileSync(temp, `${JSON.stringify(scrubbed.value, null, 2)}\n`);
+    // The strict scan runs on the bytes about to be saved, before the rename: a hit keeps the old file.
+    const scan = scanText(fs.readFileSync(temp, 'utf8'), scanLists);
+    if (scan.gate > 0 || scan.strict > 0) {
+      fs.rmSync(temp, { force: true });
+      return { code: 1, err: `save-notes: the strict scan found a listed id in the v1 notes (gate ${scan.gate}, strict ${scan.strict}); nothing saved` };
+    }
     fs.renameSync(temp, target);
   } catch (e) {
     fs.rmSync(temp, { force: true });
     return { code: 1, err: `save-notes: could not write ${target}: ${e.code || 'error'}` };
   }
-  return { code: 0, out: target, tests: Object.keys(stamped.tests || {}).length };
+  return { code: 0, out: target, tests: Object.keys(stamped.tests || {}).length, masked: scrubbed.masked };
 }
 
 function mainV1(argv) {

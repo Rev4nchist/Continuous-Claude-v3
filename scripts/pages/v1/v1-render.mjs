@@ -70,12 +70,12 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const zoneName = (ms, tz) => new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' }).formatToParts(ms).find((p) => p.type === 'timeZoneName')?.value ?? 'CT';
 
-// copy of finish-line-render.mjs; the original goes in A7
-/** The data element of a page: a script tag with a JSON type and id="data", the two attributes in either order. */
+// copy of finish-line-render.mjs; the original goes in A7 (same fault in the original: data-id and data-type pass as id and type; A7 deletes it)
+/** The data element of a page: a script tag with a JSON type and id="data", the two attributes in either order. Whole attribute names only. */
 export function findDataBlock(html) {
   const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/g;
   for (let m = re.exec(html); m; m = re.exec(html)) {
-    if (/\bid="data"/.test(m[1]) && /\btype="application\/json"/.test(m[1])) return m;
+    if (/(?:^|\s)id="data"/.test(m[1]) && /(?:^|\s)type="application\/json"/.test(m[1])) return m;
   }
   return null;
 }

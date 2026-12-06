@@ -86,25 +86,26 @@ describe('N2 and N4: saveV1Notes', () => {
   const write = (name, v) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(v)); return f; };
   const data = write('data.json', fixtureData(STATUSES));
   const facts = write('facts.json', FACTS);
+  const NONE = { ids: [], lists: { listA: [], setB: new Set(), minInt: 7, hide: null } };
 
   it('N2 a clock time in the evidence text fails; a due time in the data does not', () => {
     const bad = write('bad.json', { tests: { 'coord.1': { status: 'met', evidence_ref: 'the doctor run at 07:50' } } });
-    const r = saveV1Notes({ notes: bad, data, facts, out: path.join(dir, 'out-bad.json') });
+    const r = saveV1Notes({ notes: bad, data, facts, out: path.join(dir, 'out-bad.json'), ...NONE });
     assert.equal(r.code, 1);
     assert.match(r.err, /clock time/);
     assert.equal(fs.existsSync(path.join(dir, 'out-bad.json')), false);
     const ok = write('ok.json', { tests: { 'coord.1': { status: 'met', evidence_ref: 'merge 027ff2dd' } } });
-    assert.equal(saveV1Notes({ notes: ok, data, facts, out: path.join(dir, 'out-ok.json') }).code, 0, 'the fixture data has a due of 12-12 09:00');
+    assert.equal(saveV1Notes({ notes: ok, data, facts, out: path.join(dir, 'out-ok.json'), ...NONE }).code, 0, 'the fixture data has a due of 12-12 09:00');
   });
   it('N4 a good save stamps evidence_at; a failed check writes nothing', () => {
     const notes = write('good.json', { tests: { 'coord.1': { status: 'met', evidence_ref: 'merge 027ff2dd', evidence_at: 7 } } });
     const out = path.join(dir, 'saved.json');
-    const r = saveV1Notes({ notes, data, facts, out });
+    const r = saveV1Notes({ notes, data, facts, out, ...NONE });
     assert.equal(r.code, 0);
     assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).tests['coord.1'].evidence_at, ASOF_MS);
     const unknown = write('unknown.json', { tests: { 'nope.9': { status: 'met', evidence_ref: 'r' } } });
     const out2 = path.join(dir, 'saved2.json');
-    assert.equal(saveV1Notes({ notes: unknown, data, facts, out: out2 }).code, 1);
+    assert.equal(saveV1Notes({ notes: unknown, data, facts, out: out2, ...NONE }).code, 1);
     assert.equal(fs.existsSync(out2), false);
   });
 });
