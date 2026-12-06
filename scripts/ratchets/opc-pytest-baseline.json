@@ -1,5 +1,6 @@
 {
   "count": 13,
+  "minExecuted": 850,
   "failing": [
     {
       "id": "tests.dashboard.test_roadmap_service.TestRoadmapPillarService::test_check_health_file_exists_with_completed_items",

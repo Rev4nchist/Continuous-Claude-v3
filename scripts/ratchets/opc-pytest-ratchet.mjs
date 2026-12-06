@@ -4,12 +4,17 @@
  *
  * The opc suite has known failures. They sit in a baseline file (opc-pytest-baseline.json): each entry is a test id
  * and the reason it fails. This gate reads the pytest junit report and fails on a failing test that is NOT in the
- * baseline. A baseline test that now passes prints FIXED: the author lowers the baseline in the same pull request.
- * The baseline may only shrink: with --prev (the copy on the base branch) an id that is new to the baseline fails.
+ * baseline. A baseline test that now passes (FIXED), or that did not run (GONE: missing or skipped), also fails the gate
+ * until the author removes it from the baseline in the same pull request: an id left there would let the test break
+ * again unseen. The baseline may only shrink: with --prev (the copy on the base branch) an id that is new to the
+ * baseline fails.
+ * The baseline holds minExecuted, the fewest tests that must run (skipped ones do not count): a truncated or
+ * mass-skipped run fails.
  *
  * Usage: node scripts/ratchets/opc-pytest-ratchet.mjs --report <junit.xml> --baseline <baseline.json> [--prev <base-baseline.json>]
  *        node scripts/ratchets/opc-pytest-ratchet.mjs --report <junit.xml> --record <out.json>
- * Exit 0: no new failure. Exit 1: a new failure, a bad baseline, a bad or empty report, or a baseline that grew.
+ * Exit 0: no new failure, nothing fixed or gone, the floor met. Exit 1: a new failure, a FIXED or GONE id, a run under the
+ * floor, a bad baseline, a bad or empty report, or a baseline that grew.
  *
  * A report with no test cases is "not checked" (exit 1): a gate that passes on nothing is a vacuous gate.
  * A test id is classname::name, as pytest writes it. A collection error is a failure of its own id.
@@ -27,7 +32,7 @@ export function decodeEntities(s) {
     .replace(/&amp;/g, '&');
 }
 
-/** Every test case of a junit report: { id, bad }. bad is true for a <failure> or <error> child. */
+/** Every test case of a junit report: { id, bad, skipped }. bad is true for a <failure> or <error> child, skipped for a <skipped> child. */
 export function parseJunit(xml) {
   const cases = [];
   const re = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
@@ -36,19 +41,27 @@ export function parseJunit(xml) {
     for (const a of m[1].matchAll(/([\w:-]+)="([^"]*)"/g)) attrs[a[1]] = decodeEntities(a[2]);
     const name = attrs.name ?? '';
     const id = attrs.classname ? `${attrs.classname}::${name}` : name;
-    cases.push({ id, bad: /<(failure|error)\b/.test(m[2] ?? '') });
+    const body = m[2] ?? '';
+    cases.push({ id, bad: /<(failure|error)\b/.test(body), skipped: /<skipped\b/.test(body) });
   }
   return cases;
 }
 
-/** Read and check a baseline. Returns { ids: Set, problems: string[] }. */
+/** The share of the executed tests that a recorded skeleton takes as the floor. A run below the floor is a truncated run. */
+export const FLOOR_SHARE = 0.9;
+/** Tests that really ran: a skipped test did not. A failing test ran. */
+export const executedOf = (cases) => cases.filter((c) => !c.skipped).length;
+
+/** Read and check a baseline. Returns { ids: Set, minExecuted, problems: string[] }. */
 export function readBaseline(text) {
   const problems = [];
   let doc;
-  try { doc = JSON.parse(text); } catch (e) { return { ids: new Set(), problems: [`baseline is not JSON: ${e.message}`] }; }
+  try { doc = JSON.parse(text); } catch (e) { return { ids: new Set(), minExecuted: 0, problems: [`baseline is not JSON: ${e.message}`] }; }
   const list = Array.isArray(doc?.failing) ? doc.failing : null;
-  if (!list) return { ids: new Set(), problems: ['baseline has no "failing" list'] };
+  if (!list) return { ids: new Set(), minExecuted: 0, problems: ['baseline has no "failing" list'] };
   if (doc.count !== list.length) problems.push(`baseline count ${doc.count} does not match its list of ${list.length}`);
+  const minExecuted = Number.isInteger(doc.minExecuted) && doc.minExecuted >= 1 ? doc.minExecuted : 0;
+  if (!minExecuted) problems.push(`baseline needs "minExecuted", a whole number of 1 or more: the fewest tests that must run (got ${JSON.stringify(doc.minExecuted ?? null)})`);
   const ids = new Set();
   for (const e of list) {
     const id = typeof e?.id === 'string' ? e.id : '';
@@ -58,7 +71,7 @@ export function readBaseline(text) {
     const reason = typeof e.reason === 'string' ? e.reason.trim() : '';
     if (!reason || /^unclassified/i.test(reason)) problems.push(`baseline entry ${id} needs a reason (got ${JSON.stringify(e.reason ?? null)})`);
   }
-  return { ids, problems };
+  return { ids, minExecuted, problems };
 }
 
 function argsOf(argv) {
@@ -83,9 +96,10 @@ function main(argv) {
   const failed = [...new Set(cases.filter((c) => c.bad).map((c) => c.id))].sort();
 
   if (args.record) {
-    const doc = { count: failed.length, failing: failed.map((id) => ({ id, reason: 'unclassified' })) };
+    const executed = executedOf(cases);
+    const doc = { count: failed.length, minExecuted: Math.max(1, Math.floor(executed * FLOOR_SHARE)), failing: failed.map((id) => ({ id, reason: 'unclassified' })) };
     writeFileSync(args.record, `${JSON.stringify(doc, null, 2)}\n`);
-    console.log(`opc-pytest-ratchet: recorded ${failed.length} failing of ${cases.length} tests to ${args.record}. Set a reason on each entry: the gate refuses "unclassified".`);
+    console.log(`opc-pytest-ratchet: recorded ${failed.length} failing of ${cases.length} tests (${executed} executed, floor ${doc.minExecuted}) to ${args.record}. Set a reason on each entry: the gate refuses "unclassified".`);
     return 0;
   }
 
@@ -105,16 +119,22 @@ function main(argv) {
     }
   }
 
+  // An executed floor: a skipped or truncated run must not pass on a few test cases (counsel T3).
+  const executed = executedOf(cases);
+  if (executed < base.minExecuted) { console.error(`EXECUTED FLOOR: ${executed} tests ran (skipped ones do not count) but the baseline requires at least ${base.minExecuted}`); bad++; }
+
   const seen = new Map(cases.map((c) => [c.id, c]));
   const fresh = failed.filter((id) => !base.ids.has(id));
   for (const id of fresh) { console.error(`NEW FAILURE: ${id}`); bad++; }
+  // FIXED and GONE fail the gate: an id left in the baseline would let that test break again unseen (counsel T2).
   const fixed = [];
-  for (const id of base.ids) {
+  const gone = [];
+  for (const id of [...base.ids].sort()) {
     const c = seen.get(id);
-    if (!c) console.log(`GONE: ${id} is in the baseline but not in the report. Lower the baseline: remove it.`);
-    else if (!c.bad) { fixed.push(id); console.log(`FIXED: ${id} passes now. Lower the baseline: remove it from opc-pytest-baseline.json in this pull request.`); }
+    if (!c || c.skipped) { gone.push(id); console.error(`GONE: ${id} is in the baseline but did not run (${c ? 'skipped' : 'not in the report'}). Remove it from opc-pytest-baseline.json in this pull request.`); bad++; }
+    else if (!c.bad) { fixed.push(id); console.error(`FIXED: ${id} passes now. Remove it from opc-pytest-baseline.json in this pull request (the gate fails until you do).`); bad++; }
   }
-  console.log(`opc-pytest-ratchet: ${cases.length} tests, ${failed.length} failing, ${base.ids.size} known, ${fresh.length} new, ${fixed.length} fixed`);
+  console.log(`opc-pytest-ratchet: ${cases.length} tests, ${executed} executed (floor ${base.minExecuted}), ${failed.length} failing, ${base.ids.size} known, ${fresh.length} new, ${fixed.length} fixed, ${gone.length} gone`);
   return bad ? 1 : 0;
 }
 
