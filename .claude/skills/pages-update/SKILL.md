@@ -20,21 +20,21 @@ Typing the command with a mode is Dave's yes for the pages that mode names. No n
 ## Rules
 
 - Every time on a page comes from the clock, git, gh, the decision log or the lane export. The model types no time. A source that failed prints "not checked".
-- Take the clock once with `Get-Date` (America/Chicago through Intl). Before 06:00 the run takes the last work day. Print the day it chose before any publish.
+- The clock comes once, from `pages-preflight.mjs` (America/Chicago through Intl). Before 06:00 the run takes the last work day. Its clock line names the day it chose: print it before any publish.
 - The decision log holds PR taps only. The label is "PR taps today". Join a land to its card by the decision-log `lane` field, never by branch name.
 - The Waits on you list has three groups: lane asks (`dave_ask_at`), open taps the seat types in `today-notes.json`, and Finish Line asks. Each group shows its count.
 - The Stuck line shows only when true: GO with no lane in work, a blocked lane with no ask, an ask over the limit, an idle lane with a live lease, a lapsed lease, or a FAIL rate over 30 percent.
-- Pinned artifacts (expected live title): Today `Kce9uoo2xouCuPoTFtM5hW` ("Builder Day Plan" until the first Today publish, then "Today"); Lane Progress data `KfZaHmiWeLjGdX9x1Niggi` ("CCv3 Lane Progress"). Never publish to the retired Finish Line `EdBj6CPaGXx4PrvhBP2Nkj`. A "not found" read or a title mismatch stops the run. A not-found read can mean the claude.ai account changed.
-- Read the live page before each publish (rule live-copy-before-use). A live as-of time newer than your base stops the run.
-- Read the publish count from the hook budget files. Keep no second ledger. Stop when the accepted count reaches the DAY_CAP of 150. After a 429, stop and do not retry.
+- Pinned artifacts (expected live title): Today `Kce9uoo2xouCuPoTFtM5hW` ("Builder Day Plan" until the first Today publish, then "Today"); Lane Progress data `KfZaHmiWeLjGdX9x1Niggi` ("CCv3 Lane Progress"). Never publish to the retired Finish Line `EdBj6CPaGXx4PrvhBP2Nkj`. The pin table in `pages-preflight.mjs` holds these ids and titles. A "not found" read, a title mismatch or a retired page stops the run. A not-found read can mean the claude.ai account changed.
+- Read the live page before each publish (rule live-copy-before-use). `pages-preflight.mjs` stops the run when the Today as-of is newer than your base. Lane Progress data is a Dashboard store: its read has no as-of marker, so it gets a title check only.
+- The publish count comes from the hook budget files through `pages-preflight.mjs`. Keep no second ledger. It exits 3 when the accepted count reaches the DAY_CAP of 150. After a 429, stop and do not retry.
 - Build into a per-run folder. Scan that folder. Publish those bytes only.
 - Keep the last published bytes of each page in the run folder, so one publish can put them back.
 - Delete no dataset without Dave's yes.
 
 ## Steps
 
-1. Preflight: take the clock, count the publishes, read each live page that will publish, note its as-of time.
-2. Collect: `node scripts/pages/collect-facts.mjs --out <run folder>/facts.json`. Print one line per source: ok, stale or not checked. Stop when the clock, git or the lane export failed.
+1. Preflight. Read each live page that will publish with the Artifact tool (action `read`) and save the output as a byte copy in the run folder. Then run `node scripts/pages/pages-preflight.mjs --base <the as-of iso of the last facts you built from; with none, the run start> --page today=<saved read> --page progress=<saved read>`. It prints the one clock line, checks each title and (Today) the as-of, and counts the publishes. Exit 1: stop and report its STOP line. Exit 3: the budget is at the cap, stop. Print its clock line before any publish.
+2. Collect: `node scripts/pages/collect-facts.mjs --day <the day on the preflight clock line> --out <run folder>/facts.json`. Print one line per source: ok, stale or not checked. Stop when the clock, git or the lane export failed.
 3. Notes: read `facts.json`. Write `today-notes.json` (one headline, one GOAL sentence per session, one recommendation per open ask, the open taps as `open_taps`: a list of `{ "text": ..., "recommendation": ... }` objects, an empty list when none, and the stuck cause). The build rejects an `HH:MM` in a notes field. Skip when facts did not change.
 4. Build: `node scripts/pages/build-pages.mjs --facts <facts.json> --notes <today-notes.json> --pages today --out <run folder>/today`. One shared scrub runs first. Then `node scripts/coordination/scan-listed.mjs` on every built file (gate 0, strict 0). One hit stops the run. A number that equals a listed id prints "held back".
    Lane Progress data: `node scripts/pages/progress/build-v2-data.mjs --out <run folder>/progress`. Its cells use all three matchers. A first-screen number that went blank prints `FIRST SCREEN HELD BACK`: report it.
