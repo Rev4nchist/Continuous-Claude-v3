@@ -11,6 +11,9 @@
 //   record mode writes a baseline that the gate then accepts        -> R9
 //   a test id with XML entities and brackets is read wrong          -> R10
 //   a missing or unreadable report passes                           -> R11
+//   a fixed test left in the baseline can break again, unseen       -> R2, R2b
+//   a deleted or renamed test left in the baseline (GONE) passes    -> R12
+//   a skipped or truncated run passes on one test case              -> R13 (executed floor), R13b (the floor is required)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -32,7 +35,7 @@ const junit = (cases) => {
   }).join('\n');
   return `<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="${cases.length}">${body}</testsuite></testsuites>`;
 };
-const baselineOf = (entries) => JSON.stringify({ count: entries.length, failing: entries });
+const baselineOf = (entries, minExecuted = 1) => JSON.stringify({ count: entries.length, minExecuted, failing: entries });
 const known = (id, reason = 'template changed') => ({ id, reason });
 
 function run(files, args = []) {
@@ -67,11 +70,18 @@ test('R1b: the same failures as the baseline pass', () => {
   assert.equal(r.status, 0, r.out);
 });
 
-test('R2: a baseline test that now passes prints FIXED with the lower-the-baseline line, and still passes', () => {
+test('R2: a baseline test that now passes FAILS the gate with a FIXED line until it is removed from the baseline', () => {
+  // A fixed test left in the baseline could break again and stay green (counsel T2, 2026-12-06).
   const r = gate(junit([{ ...A }, { ...B, bad: 'failure' }]), baselineOf([known(idOf(A)), known(idOf(B))]));
-  assert.equal(r.status, 0, r.out);
+  assert.equal(r.status, 1, r.out);
   assert.match(r.out, /FIXED: tests\.unit\.test_a::test_one/);
-  assert.match(r.out, /lower the baseline/i);
+  assert.match(r.out, /remove it from/i);
+  assert.doesNotMatch(r.out, /NEW FAILURE/);
+});
+
+test('R2b: once the fixed test is removed from the baseline the gate passes', () => {
+  const r = gate(junit([{ ...A }, { ...B, bad: 'failure' }]), baselineOf([known(idOf(B))]));
+  assert.equal(r.status, 0, r.out);
 });
 
 test('R3: a report with no test cases is "not checked", never a pass', () => {
@@ -92,7 +102,7 @@ test('R4b: a skipped test is not a failure', () => {
 });
 
 test('R5: a baseline whose count differs from its list is refused', () => {
-  const bad = JSON.stringify({ count: 3, failing: [known(idOf(A))] });
+  const bad = JSON.stringify({ count: 3, minExecuted: 1, failing: [known(idOf(A))] });
   const r = gate(junit([{ ...A, bad: 'failure' }, { ...B }]), bad);
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /count/i);
@@ -134,6 +144,7 @@ test('R9: --record writes a baseline skeleton of the current failures that the g
     assert.equal(rec.status, 0, rec.stdout + rec.stderr);
     const doc = JSON.parse(readFileSync(out, 'utf8'));
     assert.equal(doc.count, 1);
+    assert.equal(doc.minExecuted, 1, 'the skeleton carries a floor of 90 percent of the 2 executed tests, rounded down');
     assert.deepEqual(doc.failing.map((e) => e.id), [idOf(A)]);
     const chk = spawnSync(process.execPath, [SCRIPT, '--report', join(dir, 'report.xml'), '--baseline', out], { encoding: 'utf8' });
     assert.equal(chk.status, 1, 'an unclassified skeleton must not pass the gate');
@@ -144,6 +155,40 @@ test('R10: a test id with brackets, quotes and angle brackets is read back exact
   const odd = { cls: 'tests.unit.test_c', name: 'test_p[a"b<c>&d]' };
   const r = gate(junit([{ ...odd, bad: 'failure' }]), baselineOf([known(idOf(odd))]));
   assert.equal(r.status, 0, r.out);
+});
+
+test('R12: a baseline test that is not in the report at all (GONE) fails the gate until it is removed', () => {
+  // A deleted or renamed test left in the baseline would let a new test of the same id fail unseen (counsel T2).
+  const r = gate(junit([{ ...A, bad: 'failure' }]), baselineOf([known(idOf(A)), known(idOf(B))]));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /GONE: tests\.unit\.test_b::test_two/);
+  assert.match(r.out, /remove it from/i);
+});
+
+test('R13: a run that executed fewer tests than the baseline floor fails; skipped tests do not count as executed', () => {
+  // A module-level skip or an -x style option can truncate the suite and still leave one passing case (counsel T3).
+  const skipped = (n) => Array.from({ length: n }, (_, i) => ({ cls: 'tests.unit.test_s', name: `test_s${i}`, skipped: true }));
+  const mostlySkipped = junit([{ ...A }, ...skipped(3)]);
+  const low = gate(mostlySkipped, baselineOf([], 2));
+  assert.equal(low.status, 1, low.out);
+  assert.match(low.out, /EXECUTED FLOOR/);
+  assert.match(low.out, /1 .*2/s, 'the message names the executed count and the floor');
+  const enough = gate(junit([{ ...A }, { ...B, bad: 'failure' }, ...skipped(2)]), baselineOf([known(idOf(B))], 2));
+  assert.equal(enough.status, 0, `a failing test counts as executed: ${enough.out}`);
+  const exact = gate(junit([{ ...A }, { ...B }, ...skipped(1)]), baselineOf([], 2));
+  assert.equal(exact.status, 0, `the floor itself passes: ${exact.out}`);
+});
+
+test('R13b: a baseline with no minExecuted, or one that is not a positive whole number, is refused', () => {
+  const noFloor = JSON.stringify({ count: 0, failing: [] });
+  const r0 = gate(junit([{ ...A }]), noFloor);
+  assert.equal(r0.status, 1, r0.out);
+  assert.match(r0.out, /minExecuted/);
+  for (const v of [0, -3, 1.5, '10', null]) {
+    const r = gate(junit([{ ...A }]), JSON.stringify({ count: 0, minExecuted: v, failing: [] }));
+    assert.equal(r.status, 1, `minExecuted ${JSON.stringify(v)}: ${r.out}`);
+    assert.match(r.out, /minExecuted/);
+  }
 });
 
 test('R11: a missing report fails the gate', () => {

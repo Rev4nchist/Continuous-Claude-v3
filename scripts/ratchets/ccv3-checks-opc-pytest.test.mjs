@@ -16,6 +16,12 @@
 //   OP7  the baseline may grow unseen                  -> the ratchet step loses --baseline or --prev
 //   OP8  the ratchet scripts are in no gate            -> the ratchets job stops running the ratchet tests
 //   OP9  a new job appears                             -> the opc work moves into a job of its own (a new required check)
+//   OP11 pytest runs on a broken venv                  -> the later opc steps stop waiting for the opc-sync step to succeed
+//   OP12 a truncated run passes                        -> the pytest step loses -o addopts="" or --maxfail=0 (offline model hubs: HF, transformers)
+//   OP13 the sync fills the runner disk unseen         -> the sync loses --no-cache or one of its two df -h / lines, or the probe Postgres stays up
+//   OP14 a missing base commit skips the growth check  -> the ratchet step stops failing a pull request whose BASE_SHA is not checked out
+//   OP15 the job times out under the opc steps         -> the job timeout falls below the opc step budgets plus 5 minutes
+//   OP2/OP3 widened (counsel T1, defense in depth)     -> a database variable (AGENTICA_POSTGRES_URL, PGHOST, PGPORT) or an out-of-tree scope path is dropped
 //   OP10 a pytest option needs an extra the sync lacks -> the pytest step uses --timeout (pytest-timeout is only in the dev EXTRA of
 //                                                          opc/pyproject.toml) and the sync step loses `--extra dev`: pytest exits 4 on the runner
 import { test } from 'node:test';
@@ -47,35 +53,43 @@ const job = () => jobBlock(yml(), JOB) ?? '';
 const named = (re) => steps(job()).filter((s) => re.test(field(s, 'name') ?? ''));
 const one = (re, what) => { const f = named(re); assert.equal(f.length, 1, `${what}: expected 1 step, found ${f.length}`); return f[0]; };
 const scopeStep = () => one(/^opc scope/, 'the opc scope step');
+const stopStep = () => one(/^Stop the probe Postgres/, 'the probe Postgres stop step');
 const uvStep = () => one(/^Install uv/, 'the uv install step');
 const syncStep = () => one(/^Install opc dependencies/, 'the opc dependency step');
 const pytestStep = () => one(/^opc pytest \(/, 'the opc pytest step');
 const recordStep = () => one(/^opc pytest failing ids/, 'the opc record step');
 const ratchetStep = () => one(/^opc pytest ratchet \(/, 'the opc ratchet step');
-const opcSteps = () => [scopeStep(), uvStep(), syncStep(), pytestStep(), recordStep(), ratchetStep()];
+const opcSteps = () => [scopeStep(), stopStep(), uvStep(), syncStep(), pytestStep(), recordStep(), ratchetStep()];
+const SYNC_OK = "steps.opc-sync.outcome == 'success'";
 
-test('OP1: the coordination-db job has the six opc steps', () => {
+test('OP1: the coordination-db job has the seven opc steps', () => {
   assert.ok(job().length > 0, `no "${JOB}:" job`);
-  assert.equal(opcSteps().length, 6);
+  assert.equal(opcSteps().length, 7);
 });
 
-test('OP2: the pytest step sets its own dead database urls, never the service or the dev database', () => {
+// Every database variable the opc code or its libraries read. A new one that the opc code reads needs a line here and in the step.
+const DEAD_URL_VARS = ['OPC_POSTGRES_URL', 'CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'POSTGRES_URL', 'AGENTIC_OS_DATABASE_URL', 'AGENTICA_POSTGRES_URL'];
+
+test('OP2: the pytest step sets its own dead database urls and a dead libpq host and port, never the service or the dev database', () => {
   const s = pytestStep();
-  for (const k of ['OPC_POSTGRES_URL', 'CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'POSTGRES_URL']) {
-    const v = new RegExp(`^ +${k}:\\s*(.+)$`, 'm').exec(s)?.[1].trim();
+  const envOf = (k) => new RegExp(`^ +${k}:\\s*(.+)$`, 'm').exec(s)?.[1].trim().replace(/^(['"])(.*)\1$/, '$2');
+  for (const k of DEAD_URL_VARS) {
+    const v = envOf(k);
     assert.ok(v, `the pytest step does not set ${k}`);
     assert.doesNotMatch(v, /:(5432|5433)\b/, `${k} points at a database port of this job`);
     assert.doesNotMatch(v, /localhost|continuous_claude|opc_dev/, `${k} names a real database`);
   }
+  assert.equal(envOf('PGHOST'), '127.0.0.1', 'PGHOST must be the dead host');
+  assert.equal(envOf('PGPORT'), '1', 'PGPORT must be the dead port');
 });
 
-test('OP3: every opc step after the scope step runs only when opc, the ratchet or this workflow changed', () => {
+test('OP3: every opc step after the scope step runs only when opc, the ratchet or this workflow changed, and the scope lists the out-of-tree files the opc tests read', () => {
   const scope = scopeStep();
   assert.equal(field(scope, 'id'), 'opc-scope');
-  assert.ok(scope.includes('opc/'), 'the scope step does not match opc/');
-  assert.ok(scope.includes('ccv3-checks'), 'the scope step does not match this workflow file');
-  assert.ok(scope.includes('scripts/ratchets/opc-pytest-'), 'the scope step does not match the opc ratchet files');
-  for (const s of [uvStep(), syncStep(), pytestStep(), recordStep(), ratchetStep()]) {
+  // Passing opc tests read these files (counsel T1): a change to one must run pytest. changed-files.sh feeds the scope step itself.
+  const OUT_OF_TREE = ['opc/', 'ccv3-checks', 'scripts/ratchets/opc-pytest-', 'scripts/ratchets/changed-files', 'docker/init-schema', 'scripts/sync-to-active', 'scripts/verify-setup', '.claude/settings.json.template', '.claude/templates/'];
+  for (const p of OUT_OF_TREE) assert.ok(scope.replace(/\\\./g, '.').includes(p), `the scope step does not match ${p}`);
+  for (const s of [stopStep(), uvStep(), syncStep(), pytestStep(), recordStep(), ratchetStep()]) {
     assert.ok((field(s, 'if') ?? '').includes(SCOPE_OK), `step "${field(s, 'name')}" is not gated on the scope step`);
   }
 });
@@ -123,6 +137,48 @@ test('OP7: the ratchet step passes the baseline and the base branch copy', () =>
   assert.match(s, /--baseline scripts\/ratchets\/opc-pytest-baseline\.json/);
   assert.match(s, /--prev/);
   assert.match(s, /git show "\$\{BASE_SHA\}:scripts\/ratchets\/opc-pytest-baseline\.json"/);
+});
+
+test('OP11: the sync step has the id opc-sync, and pytest, the record step and the ratchet run only when it succeeded', () => {
+  // !cancelled() alone runs pytest after a failed or timed-out sync, which wastes up to 12 minutes on a broken venv (counsel T4).
+  assert.equal(field(syncStep(), 'id'), 'opc-sync');
+  for (const s of [pytestStep(), recordStep(), ratchetStep()]) {
+    assert.ok((field(s, 'if') ?? '').includes(SYNC_OK), `step "${field(s, 'name')}" does not wait for a successful sync`);
+  }
+});
+
+test('OP12: pytest runs with no addopts and no maxfail, offline for the model hubs', () => {
+  // An addopts of -x in a future pyproject would stop the suite at the first known failure and let a truncated run pass (counsel T3).
+  const s = pytestStep();
+  assert.match(s, /-o addopts=""/);
+  assert.match(s, /--maxfail=0/);
+  assert.match(s, /HF_HUB_OFFLINE:\s*"1"/);
+  assert.match(s, /TRANSFORMERS_OFFLINE:\s*"1"/);
+});
+
+test('OP13: the sync logs the disk before and after, skips the uv cache, and the probe Postgres is stopped first', () => {
+  // torch and its CUDA wheels are about 3 GB; the runner has about 14 GB (counsel T4).
+  const sync = syncStep();
+  assert.match(sync, /--no-cache/);
+  assert.ok((sync.match(/df -h \//g) ?? []).length >= 2, 'df -h / must run before and after the sync');
+  assert.match(stopStep(), /docker rm -f continuous-claude-postgres/);
+  const all = steps(job());
+  assert.ok(all.indexOf(stopStep()) < all.indexOf(syncStep()), 'the probe Postgres is stopped after the sync');
+});
+
+test('OP14: on a pull request a base commit that is not in the checkout fails the ratchet step instead of skipping the growth check', () => {
+  const s = ratchetStep();
+  assert.match(s, /EVENT_NAME:\s*\$\{\{ github\.event_name \}\}/);
+  assert.match(s, /\$\{BASE_SHA\}\^\{commit\}/);
+  assert.match(s, /pull_request[\s\S]*exit 1/);
+});
+
+test('OP15: the job timeout covers the opc step budgets and the other steps of the job', () => {
+  const block = job();
+  const jobTimeout = Number(/^ {4}timeout-minutes:\s*(\d+)/m.exec(block)?.[1]);
+  assert.ok(jobTimeout > 0, 'the job has no timeout-minutes');
+  const budget = opcSteps().reduce((sum, s) => sum + Number(field(s, 'timeout-minutes')), 0);
+  assert.ok(jobTimeout >= budget + 5, `job timeout ${jobTimeout} min < opc step budgets ${budget} min + 5`);
 });
 
 test('OP8: the ratchets job runs the opc ratchet tests', () => {
