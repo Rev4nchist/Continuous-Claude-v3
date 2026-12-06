@@ -222,7 +222,7 @@ after(async () => {
 
 const ALLOWED_LANE_KEYS = [
   'band', 'claims', 'created_at', 'created_day', 'dave_ask_at', 'done_at', 'done_day', 'first_claim_at', 'has_done_when',
-  'held', 'id', 'last_work_at', 'lease_expires_at', 'priority', 'project', 'state', 'terminal', 'title', 'track',
+  'has_next', 'has_waits_on', 'held', 'id', 'last_note_at', 'last_work_at', 'lease_expires_at', 'priority', 'project', 'state', 'terminal', 'title', 'track',
 ];
 const HELD_LANE_KEYS = [...ALLOWED_LANE_KEYS, 'goal', 'holder', 'holder_label', 'parked'].sort();
 /** The keys that may hold a session handle ("name #sid8"). Nothing else in any document may. */
@@ -365,12 +365,13 @@ describe('export-dash-data.mjs against a scratch database', () => {
     assert.equal(l.last_work_at, null);
   });
 
-  it('dave_ask_at is the time of the latest needs-Dave EVENT, never lane.note (defect c)', () => {
-    // Breaks if the export reads lane.note, or takes the earliest ask, or ignores kanban asks, or counts any later note.
+  it('dave_ask_at is the time of the latest needs-Dave EVENT, never lane.note, and a later non-ask note clears it (defect c, B2)', () => {
+    // Breaks if the export reads lane.note, or takes the earliest ask, or ignores kanban asks, or lets an ask outlive a later non-ask note.
     const by = Object.fromEntries(readDoc(dir, 'lanes-all').rows.map((l) => [l.id, l]));
     assert.equal(by['py-note'].dave_ask_at, '2026-11-05T15:00:00.000Z');
     assert.equal(by['py-stale'].dave_ask_at, null, 'lane.note says needs Dave but no event does');
-    assert.equal(by['py-ask-latest'].dave_ask_at, '2026-11-07T15:00:00.000Z');
+    // B2: the plain note at 11-07 16:00 comes after the kanban ask at 15:00, so the ask is cleared (before B2 this read 2026-11-07T15:00).
+    assert.equal(by['py-ask-latest'].dave_ask_at, null, 'a later note that is not an ask clears the ask');
     assert.equal(by['py-ask-claim'].dave_ask_at, '2026-11-03T10:00:00.000Z');
     assert.equal(by['py-ask-claim'].last_work_at, '2026-11-04T10:00:00.000Z', 'the ask is older than the claim but stays exported');
     assert.ok(!('dave_note' in by['py-note']));
@@ -816,5 +817,132 @@ describe('read-only connection', () => {
     }
     const { rows } = await q(`SELECT count(*)::int AS n FROM agentic_os.lane WHERE id = 'ro-probe'`);
     assert.equal(rows[0].n, 0);
+  });
+});
+
+// B2 export-ask-and-note-time: the ask is decided by the latest note, last_note_at, and the NEXT / WAITS ON flags. These lanes are added
+// after every other describe has run, so no earlier count (open_check, the lane id list) moves.
+describe('B2 ask, note time and NEXT flags', () => {
+  let b2;
+  let rows;
+  const get = (id) => rows.find((l) => l.id === id);
+  const NOTE_TODAY = ago(0, -1);
+  before(async () => {
+    const note = (id, at, body) => addEvent(id, 'note', at, { body });
+    await addLane({ id: 'py-b2-park', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-park', '2026-11-20T10:00:00Z', 'Needs Dave: pick one');
+    await note('py-b2-park', '2026-11-21T10:00:00Z', 'PARKED until 2026-12-01 -- waits on the seat');
+    await addLane({ id: 'py-b2-twice', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-twice', '2026-11-20T10:00:00Z', 'Needs Dave: first');
+    await note('py-b2-twice', '2026-11-22T10:00:00Z', 'Waiting on Dave: still');
+    // A claim and a state change do not answer Dave: the ask stays.
+    await addLane({ id: 'py-b2-claim', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-claim', '2026-11-20T10:00:00Z', 'Needs Dave: x');
+    await addEvent('py-b2-claim', 'claimed', '2026-11-21T10:00:00Z', { detail: { fence: 1 } });
+    await addEvent('py-b2-claim', 'state_changed', '2026-11-22T10:00:00Z', { body: 'py-b2-claim -> active' });
+    // A kanban move into waiting stays an ask after a later kanban move that is not a note.
+    await addLane({ id: 'py-b2-kb', created: '2026-11-19T15:00:00Z' });
+    await addEvent('py-b2-kb', 'kanban', '2026-11-20T10:00:00Z', { body: 'Waiting on Dave (kanban) || before: x', detail: { kind: 'note', text: 'moved into waiting' } });
+    await addEvent('py-b2-kb', 'kanban', '2026-11-21T10:00:00Z', { body: 'x', detail: { text: 'now #0' } });
+    // CLI run 1 (major): a note rewritten from the board is a kanban event with detail.kind 'note'. It clears an ask when it is no ask. It is not session work, so last_note_at ignores it.
+    const board = (id, at, body, text = 'kanban card') => addEvent(id, 'kanban', at, { body, detail: { kind: 'note', to: body, text } });
+    await addLane({ id: 'py-b2-board-clear', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-board-clear', '2026-11-20T10:00:00Z', 'Needs Dave: x');
+    await board('py-b2-board-clear', '2026-11-21T10:00:00Z', 'Waiting on the seat || before: Needs Dave: x');
+    await addLane({ id: 'py-b2-board-ask', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-board-ask', '2026-11-20T10:00:00Z', 'Needs Dave: x');
+    await board('py-b2-board-ask', '2026-11-21T10:00:00Z', 'Needs Dave to pick || before: Needs Dave: x');
+    // A kanban move INTO waiting that is not an ask text is no clearing note: the lane did not write a status.
+    await addLane({ id: 'py-b2-board-wait', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-board-wait', '2026-11-20T10:00:00Z', 'Needs Dave: x');
+    await board('py-b2-board-wait', '2026-11-21T10:00:00Z', 'Waiting on the seat || before: x', 'moved into waiting');
+    // A note today gives last_note_at today. A lane with no note has none.
+    await addLane({ id: 'py-b2-today', created: '2026-11-19T15:00:00Z' });
+    await note('py-b2-today', NOTE_TODAY, 'status only');
+    await addLane({ id: 'py-b2-nonote', created: '2026-11-19T15:00:00Z' });
+    await addEvent('py-b2-nonote', 'claimed', '2026-11-20T10:00:00Z', { detail: { fence: 1 } });
+    // The NEXT and WAITS ON flags come from lane.note for every lane, held or not. The text never leaves the database.
+    await addLane({ id: 'py-b2-both', created: '2026-11-19T15:00:00Z', note: 'WAITS ON: the seat. NEXT: do SECRET-FLAGS-TEXT' });
+    await addLane({ id: 'py-b2-next', created: '2026-11-19T15:00:00Z', note: 'next: only this' });
+    await addLane({ id: 'py-b2-word', created: '2026-11-19T15:00:00Z', note: 'planext: not a label, and nothing waits' });
+    await addLane({ id: 'py-b2-done', state: 'done', created: '2026-11-19T15:00:00Z', note: 'NEXT: none left' });
+    await addEvent('py-b2-done', 'done', '2026-11-22T10:00:00Z');
+    await addLane({ id: 'py-b2-held', state: 'active', created: '2026-11-19T15:00:00Z', owner: S1, lease: new Date(Date.now() + 2 * HOUR_MS).toISOString(),
+      note: 'GOAL: g. | NEXT: n | WAITS ON: m' });
+    b2 = runExport(['--out', outDir('run-b2'), '--rules', state.rules]);
+    rows = b2.code === 0 ? readDoc(outDir('run-b2'), 'lanes-all').rows : [];
+  });
+
+  it('the export runs and every lanes row, held, done or not, has exactly the allowlisted keys with the three new ones', () => {
+    // Breaks if a key is missing on some rows, or the allowlist is not the one place that names the columns.
+    assert.equal(b2.code, 0, b2.all);
+    for (const l of rows) assert.deepEqual(Object.keys(l).sort(), laneKeys(l), l.id);
+    for (const l of rows) {
+      assert.equal(typeof l.has_next, 'boolean', l.id);
+      assert.equal(typeof l.has_waits_on, 'boolean', l.id);
+    }
+  });
+
+  it('a needs-Dave note followed by a parked note leaves dave_ask_at empty (B2 RED a)', () => {
+    // Breaks if the ask is the MAX time of any ask note, so a later non-ask note does not clear it.
+    assert.equal(get('py-b2-park').dave_ask_at, null);
+  });
+
+  it('two ask notes: the later one is the ask (b)', () => {
+    assert.equal(get('py-b2-twice').dave_ask_at, '2026-11-22T10:00:00.000Z');
+  });
+
+  it('a claim and a state change after an ask do not clear it (c)', () => {
+    // Breaks if any later event, not only a later note, clears the ask: a builder claims the lane to answer, not Dave.
+    assert.equal(get('py-b2-claim').dave_ask_at, '2026-11-20T10:00:00.000Z');
+  });
+
+  it('a kanban move into waiting stays an ask after a later kanban event that is not a note (d)', () => {
+    assert.equal(get('py-b2-kb').dave_ask_at, '2026-11-20T10:00:00.000Z');
+  });
+
+  it('an ask, then a board note that is no ask, leaves dave_ask_at null (CLI run 1 RED a)', () => {
+    // Breaks if a note rewritten from the kanban board (kind kanban, detail.kind note) is not read as a clearing note.
+    assert.equal(get('py-b2-board-clear').dave_ask_at, null);
+  });
+
+  it('an ask, then a board note that is an ask, keeps the ask; a move into waiting is no clearing note (CLI run 1 b, c)', () => {
+    // Breaks if every board note clears, or a kanban move into waiting counts as a status note.
+    assert.equal(get('py-b2-board-ask').dave_ask_at, '2026-11-20T10:00:00.000Z');
+    assert.equal(get('py-b2-board-wait').dave_ask_at, '2026-11-20T10:00:00.000Z');
+  });
+
+  it('last_note_at ignores board notes: an edit by Dave is not a session note', () => {
+    // Breaks if the board note counts as a session note, so a session looks active because Dave edited its card.
+    for (const id of ['py-b2-board-clear', 'py-b2-board-ask', 'py-b2-board-wait']) {
+      assert.equal(get(id).last_note_at, '2026-11-20T10:00:00.000Z', id);
+    }
+  });
+
+  it('last_note_at is the latest note event of any text, and null with no note (e)', () => {
+    // Breaks if a note is read as work, a non-note event counts, or a lane with no note gets a time.
+    assert.equal(get('py-b2-today').last_note_at, NOTE_TODAY);
+    assert.equal(get('py-b2-park').last_note_at, '2026-11-21T10:00:00.000Z');
+    assert.equal(get('py-b2-claim').last_note_at, '2026-11-20T10:00:00.000Z');
+    assert.equal(get('py-b2-nonote').last_note_at, null);
+    assert.equal(get('py-b2-today').last_work_at, null, 'a note is still not work');
+  });
+
+  it('has_next and has_waits_on match the note labels on every lane, and no note text is exported (f, g)', () => {
+    // Breaks if the flags are computed only for held lanes, are case-sensitive, match inside a word, or the text leaks.
+    const flags = (id) => [get(id).has_next, get(id).has_waits_on];
+    assert.deepEqual(flags('py-b2-both'), [true, true]);
+    assert.deepEqual(flags('py-b2-next'), [true, false]);
+    assert.deepEqual(flags('py-b2-word'), [false, false]);
+    assert.deepEqual(flags('py-b2-done'), [true, false]);
+    assert.deepEqual(flags('py-b2-held'), [true, true]);
+    assert.deepEqual(flags('py-b2-nonote'), [false, false]);
+    assert.ok(!readAll(outDir('run-b2')).includes('SECRET-FLAGS-TEXT'));
+  });
+
+  it('the capped documents stay under 256 KB with the three new keys on every row', () => {
+    for (const d of ['lanes', 'assignments', 'projects', 'targets', 'meta', 'snapshots', 'tiles', 'flow']) {
+      assert.ok(fs.statSync(path.join(outDir('run-b2'), `${d}.json`)).size < 256 * 1024, d);
+    }
   });
 });

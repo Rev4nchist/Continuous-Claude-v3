@@ -55,6 +55,12 @@
  *             into Waiting (detail.text 'moved into waiting'), whose body says "needs Dave" or "waiting on Dave".
  *             Only the text before " || before:" is read (the rest is the old note). A negation such as
  *             "no longer needs Dave" is no ask. lane.note is never read: it changes only on a new note.
+ *             A later NOTE event that is no ask clears it (B2: the latest note decides). A note rewritten from the board (kind
+ *             kanban, detail.kind note, not a move into waiting) that is no ask clears it too. A claim, a state change or a
+ *             kanban move into waiting does not clear it: a claim does not answer Dave.
+ *   a note    last_note_at is the latest note event of a session, whatever it says. A board edit by Dave is not one. A note is still not work.
+ *   a flag    has_next and has_waits_on say whether lane.note holds a "NEXT:" or a "WAITS ON:" label (any case, not inside a word).
+ *             Computed in SQL for every lane, held or not. They carry no text of the note.
  *   project   from lane-projects.json through the shared projectOf (lane-dash-project.mjs).
  *
  * Checks (exit 1, nothing written): a document over 256 KB, exportedAt not equal in all eight, a lane project
@@ -562,6 +568,8 @@ export async function openReadOnly(url = connString()) {
 // kanban-apply marks a lane done with kind 'kanban' and detail {kind:'state', to:'done'}, never kind 'done'.
 // An ask is read from the text before " || before:" (kanban-apply keeps the old note after it). A kanban event
 // is an ask only when it moved the card into Waiting. A negation before the phrase ("no longer needs Dave") is no ask.
+// B2: dave_ask_raw is the latest ask event and last_clear the latest NOTE that is no ask. The ask counts only when no later note cleared it.
+// The flags read lane.note inside SQL for every lane and export a boolean only, never the text.
 const SQL_LANES = `WITH ev AS (
   SELECT e.lane_id,
     min(e.occurred_at) FILTER (WHERE e.kind = 'claimed') AS first_claim,
@@ -574,7 +582,12 @@ const SQL_LANES = `WITH ev AS (
     max(e.occurred_at) FILTER (WHERE (e.kind IN ('note', 'state_changed')
         OR (e.kind = 'kanban' AND e.detail->>'text' = 'moved into waiting'))
       AND (h.head ILIKE '%needs dave%' OR h.head ILIKE '%waiting on dave%')
-      AND h.head !~* '(\\y(no longer|not|never|stopped)\\y|n''t)[^|]{0,30}(needs|waiting on) dave') AS dave_ask,
+      AND h.head !~* '(\\y(no longer|not|never|stopped)\\y|n''t)[^|]{0,30}(needs|waiting on) dave') AS dave_ask_raw,
+    max(e.occurred_at) FILTER (WHERE (e.kind = 'note'
+        OR (e.kind = 'kanban' AND e.detail->>'kind' = 'note' AND coalesce(e.detail->>'text', '') <> 'moved into waiting'))
+      AND NOT ((h.head ILIKE '%needs dave%' OR h.head ILIKE '%waiting on dave%')
+        AND h.head !~* '(\\y(no longer|not|never|stopped)\\y|n''t)[^|]{0,30}(needs|waiting on) dave')) AS last_clear,
+    max(e.occurred_at) FILTER (WHERE e.kind = 'note') AS last_note,
     count(*) FILTER (WHERE e.kind = 'claimed') AS claims
   FROM agentic_os.lane_event e JOIN agentic_os.lane l2 ON l2.id = e.lane_id
   CROSS JOIN LATERAL (SELECT split_part(coalesce(e.body, ''), ' || before:', 1) AS head) h
@@ -582,7 +595,10 @@ const SQL_LANES = `WITH ev AS (
 SELECT l.id, left(regexp_replace(l.title, '#[0-9a-f]{8}', '#[handle]', 'g'), 400) AS title, l.track, l.band, l.state, l.priority, l.created_at, l.lease_expires_at,
   l.owner_session_id, CASE WHEN l.owner_session_id IS NOT NULL THEN l.note END AS note,
   (l.owner_session_id IS NOT NULL) AS held, (coalesce(l.done_when, '') <> '') AS has_done_when,
-  ev.first_claim, CASE WHEN l.state = 'done' THEN ev.done_ev END AS done_at, CASE WHEN l.state = 'done' THEN ev.done_session END AS closed_session, ev.last_work, ev.dave_ask,
+  ev.first_claim, CASE WHEN l.state = 'done' THEN ev.done_ev END AS done_at, CASE WHEN l.state = 'done' THEN ev.done_session END AS closed_session, ev.last_work,
+  CASE WHEN ev.dave_ask_raw IS NOT NULL AND (ev.last_clear IS NULL OR ev.dave_ask_raw > ev.last_clear) THEN ev.dave_ask_raw END AS dave_ask,
+  ev.last_note,
+  coalesce(l.note ~* '(^|[^[:alnum:]_])next:', false) AS has_next, coalesce(l.note ~* '(^|[^[:alnum:]_])waits on:', false) AS has_waits_on,
   coalesce(ev.claims, 0) AS claims
 FROM agentic_os.lane l LEFT JOIN ev ON ev.lane_id = l.id
 WHERE l.project_key = $1 ORDER BY l.created_at, l.id`;
@@ -646,7 +662,8 @@ export async function collect(client, { rules, config }) {
     state: l.state, priority: l.priority,
     created_at: iso(l.created_at), created_day: chicagoDay(l.created_at),
     first_claim_at: iso(l.first_claim), done_at: iso(l.done_at), done_day: chicagoDay(l.done_at),
-    last_work_at: iso(l.last_work), dave_ask_at: iso(l.dave_ask),
+    last_work_at: iso(l.last_work), dave_ask_at: iso(l.dave_ask), last_note_at: iso(l.last_note),
+    has_next: l.has_next === true, has_waits_on: l.has_waits_on === true,
     lease_expires_at: iso(l.lease_expires_at), held: l.held, has_done_when: l.has_done_when,
     terminal: terminal.has(l.id), claims: Number(l.claims),
     ...heldFields(l, exportedAt),
