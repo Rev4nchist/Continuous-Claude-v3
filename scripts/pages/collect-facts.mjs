@@ -230,8 +230,15 @@ export function collect(argv, env = process.env) {
   const laneDir = arg(argv, '--lane-dash') || path.join(stateDir, 'lane-dash');
   const ref = arg(argv, '--ref') || 'fork/main';
   // --export <dir>: run the lane export into this run's own folder and read it from there. The live folder is never written.
-  const exportDir = arg(argv, '--export');
-  const exporterArg = arg(argv, '--exporter');
+  // A flag that is present must carry its value: a trailing flag, or a flag where the value should be, is a usage error. It is never read as an
+  // absent flag, because a run that skips the export would read the older live export and still exit 0.
+  const valueOf = (name) => { const i = argv.indexOf(name); if (i < 0) return {}; const v = argv[i + 1]; return v === undefined || v.startsWith('--') ? { bad: true } : { value: v }; };
+  const exportFlag = valueOf('--export');
+  const exporterFlag = valueOf('--exporter');
+  if (exportFlag.bad) return { code: 1, err: 'collect-facts: --export needs a folder of this run (a value that does not start with --)' };
+  if (exporterFlag.bad) return { code: 1, err: 'collect-facts: --exporter needs a program file (a value that does not start with --)' };
+  const exportDir = exportFlag.value;
+  const exporterArg = exporterFlag.value;
   if (exporterArg !== undefined && env.PAGES_COLLECT_TEST !== '1') return { code: 1, err: 'collect-facts: --exporter is for tests only (set PAGES_COLLECT_TEST=1); the run uses the repo export program' };
   if (exporterArg !== undefined && exportDir === undefined) return { code: 1, err: 'collect-facts: --exporter needs --export <dir>' };
   if (exportDir !== undefined) {
