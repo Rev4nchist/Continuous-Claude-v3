@@ -92,4 +92,64 @@ export function goIdleAlert(program, parked) {
   return program?.go === true && (bs.active ?? 0) + (bs.review ?? 0) === 0 && (program?.cap?.used ?? 0) === 0;
 }
 
+// ---- the lane-to-area map (card progress-regions-cut) ------------------------------------------------------------------------------------
+/** The 8 areas of the v1 plan (v1-schema.json areaKeys), then the later bucket and the row for lanes the seat has not mapped yet. */
+export const AREA_KEYS = Object.freeze(['guards', 'context', 'continuity', 'coord', 'pr', 'review', 'apps', 't3']);
+export const LATER = '2027';
+export const UNMAPPED = 'unmapped';
+const AREA_VALUES = new Set([...AREA_KEYS, LATER]);
+
+/**
+ * The seat-owned map .claudedocs/ccv3-done-2026-12-05/lane-areas.json: {"schema":1,"lanes":{"<lane id>":"<area key>"|"2027"}}. Exact lane ids only.
+ * Returns a Map. Throws on bad JSON, a wrong schema, a lanes value that is not an object, or an area value outside the 8 keys and 2027: the build must
+ * stop, because a typo would put a lane in a wrong area silently. "unmapped" is not a value the seat writes: it is the answer for a lane with no row.
+ */
+export function parseAreaMap(text) {
+  let j;
+  try { j = JSON.parse(text); } catch (e) { throw new Error(`lane-areas.json is not JSON: ${e.message}`); }
+  if (!j || j.schema !== 1) throw new Error('lane-areas.json: schema must be 1');
+  if (!j.lanes || typeof j.lanes !== 'object' || Array.isArray(j.lanes)) throw new Error('lane-areas.json: lanes must be an object of lane id to area');
+  const m = new Map();
+  for (const [id, area] of Object.entries(j.lanes)) {
+    if (typeof area !== 'string' || !AREA_VALUES.has(area)) throw new Error(`lane-areas.json: lane ${JSON.stringify(id)} has the area ${JSON.stringify(area)}, not one of ${[...AREA_VALUES].join(', ')}`);
+    m.set(id, area);
+  }
+  return m;
+}
+
+/** The area of a lane: its map row, or "unmapped". Never a guess. A null map (no file) leaves every lane unmapped. */
+export const areaOf = (laneId, map) => map?.get(laneId) ?? UNMAPPED;
+
+/** How many rows of the map name a lane that is not on the board. A count, not an error: the seat adds and drops rows by hand. */
+export function staleMapRows(map, laneIds) {
+  if (!map) return 0;
+  let n = 0;
+  for (const id of map.keys()) if (!laneIds.has(id)) n += 1;
+  return n;
+}
+
+/** An export flag as a cell: y, n, or empty when the export holds no boolean (an export from before the flag existed). Empty is "not checked". */
+export const flagOf = (row, key) => (row?.[key] === true ? 'y' : row?.[key] === false ? 'n' : '');
+
+/**
+ * The by-area table: one row per area in the fixed order, then 2027, then unmapped, which is always present, at zero too.
+ * `lanes` are built lane rows: { area, state, ask_day, has_done_when: y|n, has_next: y|n|'' }. A done lane is not open. In work is held or active,
+ * the same two states the gate counts use. An unknown NEXT flag counts in next_unchecked and never in no_next. An area outside the known set is unmapped.
+ */
+export function areaRollup(lanes) {
+  const order = [...AREA_KEYS, LATER, UNMAPPED];
+  const rows = new Map(order.map((area) => [area, { area, open: 0, in_work: 0, blocked: 0, asks: 0, no_done_when: 0, no_next: 0, next_unchecked: 0 }]));
+  for (const l of lanes) {
+    if (l.state === 'done') continue;
+    const r = rows.get(rows.has(l.area) ? l.area : UNMAPPED);
+    r.open += 1;
+    if (l.state === 'held' || l.state === 'active') r.in_work += 1;
+    if (l.state === 'blocked') r.blocked += 1;
+    if (l.ask_day) r.asks += 1;
+    if (l.has_done_when === 'n') r.no_done_when += 1;
+    if (l.has_next === 'n') r.no_next += 1; else if (l.has_next !== 'y') r.next_unchecked += 1;
+  }
+  return order.map((a) => rows.get(a));
+}
+
 export { dayNo, dayOf };
