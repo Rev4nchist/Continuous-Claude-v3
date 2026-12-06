@@ -119,6 +119,38 @@ describe('T6 and T7: pins, due days and the footer', () => {
     assert.equal(dueDay('05-30', asof), '2027-05-30', 'more than six months before is the next year');
     assert.equal(dueDay('01-09', '2026-12-20'), '2027-01-09');
   });
+  it('T8 an empty next-reads list says "No upcoming dated read is open"', () => {
+    const t = readTemplate();
+    assert.ok(t.includes('No upcoming dated read is open'));
+    assert.ok(!t.includes('No dated read is open'));
+  });
+  it('T9 the drawn pin is clamped to 0..100 percent, keeps the real date and is marked overdue', () => {
+    const s = makeDayScale(10, 20);
+    assert.equal(s(5), '0.00%');
+    assert.equal(s(25), '100.00%');
+    const data = dataWith({ pr: [['not_met', '12-01'], ['met', '12-08']], apps: [['partial', '12-09'], ['met', '12-10']] });
+    const v = buildView(FACTS, data, {});
+    assert.deepEqual(pinOf(v, 'pr'), { date: '2026-12-01', pct: '0.00%', overdue: true });
+    assert.equal(pinOf(v, 'apps').overdue, false);
+  });
+  it('T10 the bar is green only when every test is met; an open area with no date has its own state', () => {
+    const data = dataWith({
+      apps: [['met', '12-09'], ['met', '12-10']],
+      review: [['partial', 'Done'], ['partial', 'Done']],
+      pr: [['not_met', '12-10'], ['met', '12-08']],
+    });
+    const v = buildView(FACTS, data, {});
+    const state = (k) => v.areas.find((a) => a.key === k).state;
+    assert.equal(state('apps'), 'met');
+    assert.equal(state('review'), 'open_undated');
+    assert.equal(state('pr'), 'open');
+  });
+  it('T11 dueDay picks the year that puts the date nearest the as-of date, in both directions', () => {
+    assert.equal(dueDay('12-12', '2027-01-03'), '2026-12-12');
+    assert.equal(dueDay('01-09', '2026-12-20'), '2027-01-09');
+    const v = buildView(facts('2027-01-03 10:00', '2027-01-03T16:00:00.000Z'), dataWith({ coord: [['not_met', '12-12'], ['met', '12-08']] }), {});
+    assert.deepEqual(pinOf(v, 'coord'), { date: '2026-12-12', pct: '24.14%', overdue: true });
+  });
   it('T7 the footer holds the build line and each source with its state', () => {
     const v = buildView(FACTS, dataWith({}), {});
     assert.equal(v.footer.built, asofText(FACTS));

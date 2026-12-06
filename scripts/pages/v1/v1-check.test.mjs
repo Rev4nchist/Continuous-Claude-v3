@@ -36,6 +36,18 @@ describe('K1 and K2: build-pages --check', () => {
     changed.arrays.rev[0][1] = 'Changed';
     assert.equal(run('--check', '--data', write('changed.json', changed), '--src', src).status, 1);
   });
+  it('K3 --check compares the 14 arrays only: a page edit outside the arrays or a stale tests list still passes, a changed array fails', () => {
+    const edited = path.join(dir, 'edited.html');
+    fs.writeFileSync(edited, `${html}\n<!-- a prose edit outside the arrays -->\n`);
+    const stale = extractV1(html);
+    stale.source.sha256 = '0'.repeat(64);
+    stale.tests = stale.tests.slice(0, -1);
+    const r = run('--check', '--data', write('stale.json', stale), '--src', edited);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const changed = extractV1(html);
+    changed.arrays.rev[0][1] = 'Changed';
+    assert.equal(run('--check', '--data', write('changed2.json', changed), '--src', edited).status, 1);
+  });
   it('K2 a missing file fails with one line and a missing flag is a usage error', () => {
     const r = run('--check', '--data', path.join(dir, 'nope.json'), '--src', src);
     assert.equal(r.status, 1);
