@@ -105,6 +105,19 @@
       "battery": true,
       "hidden": true,
       "wake": false
+    },
+    {
+      "name": "CCv3-Escape-Miner",
+      "script": ".claude/scripts/scheduled/scheduled-escape-miner.ps1",
+      "trigger": "weekly Monday 06:45",
+      "execLimitMin": 30,
+      "allowedExit": [0],
+      "warnExit": [10],
+      "maxAgeHours": 240,
+      "llm": false,
+      "battery": true,
+      "hidden": true,
+      "wake": false
     }
   ]
 }

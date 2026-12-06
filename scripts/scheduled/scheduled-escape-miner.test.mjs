@@ -10,7 +10,7 @@
 // ccv3-checks.yml does not run test:scripts today; the skip keeps the file safe if a Linux job ever does.
 //
 // The wrapper contract these tests pin (the writer builds to it):
-//   env: CCV3_ESCAPE_MINER_REPO_ROOT, _LOG (the dated log file), _TIMEOUT_SEC (default 1500, per child), _NODE, _MUTEX,
+//   env: CCV3_ESCAPE_MINER_REPO_ROOT, _LOG (the dated log file), _TIMEOUT_SEC (fix-chains, default 1500; the report has 120), _NODE, _MUTEX,
 //        _FIX_CHAINS and _CAUSES (script paths, default <repo>\scripts\eval\review-eval\fix-chains.mjs and escape-causes.mjs),
 //        _STATE_DIR (when set, passed to both as --state-dir <dir>; when unset, no --state-dir).
 //   run 1: node <fix-chains> --since <Get-Date minus 14 days> --until <Get-Date> --write   (never --baseline)
