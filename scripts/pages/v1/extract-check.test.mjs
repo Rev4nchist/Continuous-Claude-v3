@@ -115,6 +115,61 @@ describe('X19 to X23: the scanner, missing arrays, changed values, shapes and th
   });
 });
 
+/** A temp git repo that ignores page.html, data.html, data.json and moved.json, so the write path is reached. */
+function ignoredRepo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v1x-repo-'));
+  spawnSync('git', ['init', '-q'], { cwd: dir });
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'page.html\ndata.html\ndata.json\nmoved.json\n');
+  return dir;
+}
+
+describe('X26 to X29: the four findings of CLI run 1', () => {
+  it('X26 an output path that is the page itself is refused before any write', () => {
+    const dir = ignoredRepo();
+    const src = path.join(dir, 'page.html');
+    const html = page(fixtureArrays());
+    fs.writeFileSync(src, html);
+    const alias = process.platform === 'win32' ? src.toUpperCase() : src;
+    for (const out of [src, alias]) {
+      assert.throws(() => runExtract({ src, out }), (e) => e.array === 'out' && /same file/.test(e.message));
+    }
+    assert.equal(fs.readFileSync(src, 'utf8'), html, 'the page is unchanged');
+  });
+  it('X26b an output path with an .html extension is refused', () => {
+    const dir = ignoredRepo();
+    const src = path.join(dir, 'page.html');
+    fs.writeFileSync(src, page(fixtureArrays()));
+    assert.throws(() => runExtract({ src, out: path.join(dir, 'data.html') }), (e) => e.array === 'out' && /\.html/.test(e.message));
+  });
+  it('X27 a wrong stored arrays or leaves count fails the check', () => {
+    const html = page(fixtureArrays());
+    for (const field of ['arrays', 'leaves']) {
+      const data = extractV1(html);
+      data.counts.wins[field] = 999;
+      const r = verifyData(data, html);
+      assert.equal(r.ok, false, `stored ${field} is checked`);
+      assert.ok(r.problems.some((p) => p.array === 'wins'));
+    }
+  });
+  it('X28 a declaration inside a comment or a string is not a second declaration', () => {
+    const base = page(fixtureArrays());
+    for (const decoy of ['// const wins=[];', '/* const wins=[]; */', 'let s="const wins=[";']) {
+      assert.equal(extractV1(`${decoy}\n${base}`).arrays.wins.length, 3, decoy);
+    }
+    throwsFor(`${base}\nconst wins=[];`, 'wins');
+  });
+  it('X29 an edit of the page between extraction and the write fails and writes nothing', () => {
+    const dir = ignoredRepo();
+    const src = path.join(dir, 'page.html');
+    const out = path.join(dir, 'data.json');
+    const html = page(fixtureArrays());
+    fs.writeFileSync(src, html);
+    const beforeWrite = () => fs.writeFileSync(src, html.replace('Alpha cal.0.0', 'Alpha cal.0.0 edited'));
+    assert.throws(() => runExtract({ src, out, hooks: { beforeWrite } }), (e) => e.array === 'source');
+    assert.equal(fs.existsSync(out), false);
+  });
+});
+
 describe('X24 to X25: files', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v1x-'));
   it('X24 the CLI leaves the page as it was and refuses an output path git does not ignore', () => {
