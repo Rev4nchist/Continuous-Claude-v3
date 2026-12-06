@@ -422,6 +422,29 @@
         "The page says Draft until Dave accepts it: DRAFT in scripts/coordination/tracker-page.mjs, one word. The Lane Board view is retired only on Dave's word after three days beside this page (card aos-tracker-b).",
         "Never publish this file to another artifact's url, and never publish another page to this url."
       ]
+    },
+    {
+      "id": "ccv3-v1-done",
+      "url": "https://claude.ai/artifact/BHZ3CL52bwUeEAC4zo2Fzw",
+      "source": ".claudedocs/ccv3-done-2026-12-05/ccv3-v1-done.html",
+      "title": "CCv3 v1 Done",
+      "favicon": "plan",
+      "description": "The living v1 roadmap: what done means for each area, the six wins, the tests and their evidence, the dated route to 12-31 and the questions for Dave.",
+      "session": "*",
+      "refresh": "at-handoff",
+      "content_model": "narrative-snapshot",
+      "last_published": "2026-12-06",
+      "verified": {
+        "on": "2026-12-06",
+        "by_session": "610bfde4",
+        "webfetch": "Artifact read of the url at 10:48 CST: owned by you, title CCv3 v1 Done, version 1796575197-970e, 76,507 bytes live. The source file is also 76,507 bytes.",
+        "listing": "Artifact list shows CCv3 v1 Done at this url, updated 2026-12-06. Both checks ran before this entry was written."
+      },
+      "notes": [
+        "Hand-maintained by the RE seat. Read the live url with the Artifact tool before any publish, then publish source to this same url.",
+        "The source folder .claudedocs is git-excluded (.git/info/exclude line 18) and lives in the primary checkout, as for per-project-lanes-plan and ccv3-factory-floor.",
+        "Scoped to \"*\": the page reports on every area, so any handoff can stale it."
+      ]
     }
   ]
 }
