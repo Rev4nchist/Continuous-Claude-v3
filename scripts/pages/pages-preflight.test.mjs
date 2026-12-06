@@ -11,10 +11,15 @@ const BASE = '2026-12-06T17:00:00Z';
 const epoch = (iso) => Date.parse(iso);
 
 /** Run main with captured output. Returns { code, lines }. */
-function run(argv) {
+function run(argv, opts = {}) {
   const lines = []; const w = [console.log, console.error];
   console.log = (s) => lines.push(String(s)); console.error = (s) => lines.push(String(s));
-  try { return { code: main(argv), lines }; } finally { [console.log, console.error] = w; }
+  const flag = process.env.PAGES_PREFLIGHT_TEST;
+  if (!opts.noFlag) process.env.PAGES_PREFLIGHT_TEST = '1'; else delete process.env.PAGES_PREFLIGHT_TEST;
+  try { return { code: main(argv), lines }; } finally {
+    [console.log, console.error] = w;
+    if (flag === undefined) delete process.env.PAGES_PREFLIGHT_TEST; else process.env.PAGES_PREFLIGHT_TEST = flag;
+  }
 }
 
 /** A temp folder with a budget row and any page files; fn gets { dir, file(name, text), argv(extra) }. */
@@ -131,9 +136,27 @@ test('the happy path prints exactly one clock line from the clock and ends with 
   });
 });
 
-test('before 06:00 Chicago the clock line names the last work day', () => {
+test('--now without the test flag is a usage error, so no caller can type a time', () => {
+  withRun(5, ({ file, argv }) => {
+    const f = file('today.html', today('Today', '2026-12-06T16:00:00Z'));
+    const r = run(argv('--page', `today=${f}`), { noFlag: true });
+    assert.equal(r.code, 2);
+    assert.match(r.lines.join('\n'), /tests only/);
+  });
+});
+
+test('a run with no --page is a usage error: the budget alone is not a preflight', () => {
   withRun(5, ({ argv }) => {
-    const r = run(['--now', '2026-12-06T10:00:00Z', '--base', BASE, '--budget-dir', argv()[5]]);
+    const r = run(argv());
+    assert.equal(r.code, 2);
+    assert.match(r.lines.join('\n'), /at least one --page/);
+  });
+});
+
+test('before 06:00 Chicago the clock line names the last work day', () => {
+  withRun(5, ({ file, argv }) => {
+    const f = file('today.html', today('Today', '2026-12-06T08:00:00Z'));
+    const r = run(['--now', '2026-12-06T10:00:00Z', '--base', BASE, '--budget-dir', argv()[5], '--page', `today=${f}`]);
     assert.equal(r.code, 0);
     assert.ok(r.lines.includes('clock: 2026-12-06T10:00:00.000Z | Chicago 2026-12-06 04:00 | day 2026-12-05 (before 06:00, last work day)'), r.lines.join('\n'));
   });

@@ -5,8 +5,8 @@
  *
  * Usage: node scripts/pages/pages-preflight.mjs --base <iso> [--page <name>=<saved read file>]... [--budget-dir <dir>] [--now <iso>]
  *   --base   the as-of of the build base (facts.asof.iso). A live page whose as-of is newer stops the run.
- *   --page   a pinned page name (today, progress) and its saved read. A name with no pin, or a repeated name, is a usage error.
- *   --now    tests only. The run takes the clock from the machine.
+ *   --page   a pinned page name (today, progress) and its saved read. At least one is required. A name with no pin, or a repeated name, is a usage error.
+ *   --now    tests only: it needs the env flag PAGES_PREFLIGHT_TEST=1, else exit 2. The run takes the clock from the machine.
  * Prints one clock line, one line per check, the publish count line of publish-count.mjs, and a last line "preflight: PASS" or "preflight: STOP".
  * Exit: 0 pass | 1 a stop (newer as-of, title not pinned, missing title or marker, unreadable file, retired page, budget folder unreadable)
  *       | 2 usage | 3 the publish budget is at the cap. Exit 3 comes only from the publish-count budget check (countToday), never from a parse error.
@@ -71,6 +71,8 @@ export function main(argv) {
   }
   const baseMs = Date.parse(opts.base ?? '');
   if (!opts.base || Number.isNaN(baseMs)) return usage('--base is required and must be an ISO time');
+  if (opts.now !== undefined && process.env.PAGES_PREFLIGHT_TEST !== '1') return usage('--now is for tests only (set PAGES_PREFLIGHT_TEST=1); the run takes the clock from the machine');
+  if (!opts.pages.length) return usage('give at least one --page name=file (SKILL.md step 1 needs the Today and Lane Progress reads)');
   const nowMs = opts.now === undefined ? Date.now() : Date.parse(opts.now);
   if (Number.isNaN(nowMs)) return usage('--now is not a time');
   const seen = new Set(); const jobs = [];
