@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { typedTimes, scrubDeep, build, holdSpan, holdLine } from './build-pages.mjs';
 import { renderToday } from './today-render.mjs';
+import * as TR from './today-render.mjs'; // namespace: a missing export fails its own test, not the whole file
 import { saveNotes } from './save-notes.mjs';
 
 test('a clock time typed in a notes field is found with its path, and a plain number is not', () => {
@@ -344,4 +345,124 @@ test('S11 a relative AGENTIC_OS_NOTES_FILE is refused with one line, and an abso
   const abs = path.join(dir, 'abs', 'n.json');
   assert.equal(saveNotes({ ...a, out: undefined, env: { AGENTIC_OS_NOTES_FILE: abs } }).code, 0);
   assert.equal(JSON.parse(fs.readFileSync(abs, 'utf8')).day, '2026-12-02');
+});
+
+/*
+ * Card pages-today-decide-key (A2): Today shows a decide list the seat marks, the raw flagged count beside it, live held leases only,
+ * the gh wording on a day with no land, the notes stamped with the facts clock, and no typed headline number that the facts hold.
+ *
+ * Ways it can fail (one test each):
+ *   D1 three asks and one decisions entry marked none still read "decide 3", or the raw count is not printed beside the decide count
+ *   D2 the decide rows are not ordered band first (P0, P1, P2, none), then oldest
+ *   D3 a decisions key that is not a lane on the board reaches the page unreported, or save-notes accepts it
+ *   D4 a bad action or a missing text is saved
+ *   D5 the held tile counts a lapsed lease (and a session with no lease time must count as live, as collect-facts does)
+ *   D6 a day with no land reads "gh not checked", or a failed gh read on a day with lands loses its warning
+ *   D7 a typed headline number that the facts hold passes (digits or words, but not a date or a sha part)
+ *   D8 the notes carry a typed as-of instead of the facts clock
+ *   D9 the old asks map stops rendering (guard: passes on main)
+ */
+const A2_FACTS = (over = {}) => ({
+  asof: { iso: '2026-12-02T13:00:00Z', chicago: '2026-12-02 07:00', tz: 'America/Chicago' },
+  day: { date: '2026-12-02', why: 'today' }, lands: [], taps: { count: 0 }, runs: null, stuck: [], sources: [],
+  board: {
+    asks: { count: 3, oldest_days: 9, rows: [
+      { id: 'card-old', title: 'Old flag', band: null, age_days: 9 },
+      { id: 'card-p1', title: 'Pick a band', band: 'P1', age_days: 2 },
+      { id: 'card-p0', title: 'Land word', band: 'P0', age_days: 1 },
+    ] },
+    sessions: [], new_cards: 0,
+  },
+  ...over,
+});
+
+test('D1 three asks and one decisions entry marked none render "Decide today (2)" with "flagged 3" beside it', () => {
+  const html = renderToday(A2_FACTS(), { decisions: { 'card-old': { action: 'none', text: 'No action needed.' } } });
+  assert.ok(html.includes('Decide today (2)'), 'the decide group counts 2');
+  assert.ok(html.includes('flagged 3'), 'the raw flagged count prints beside it');
+  assert.ok(html.includes('<b>2</b>decide today<br><span>flagged 3</span>'), 'the tile reads decide 2, flagged 3');
+  assert.ok(html.includes('1 old flag, no action'), 'the none entry is counted on its own line');
+  assert.ok(html.includes('card-old'));
+});
+
+test('D2 decide rows are ordered by band (P0, P1, P2, none) and then by age', () => {
+  const html = renderToday(A2_FACTS(), { decisions: { 'card-p1': { action: 'decide', text: 'Pick a band.' } } });
+  const at = (s) => html.indexOf(s);
+  assert.ok(at('Decide today (3)') > -1);
+  assert.ok(at('Land word') > -1 && at('Land word') < at('Pick a band'), 'P0 before P1');
+  assert.ok(at('Pick a band') < at('Old flag'), 'P1 before no band');
+});
+
+test('D3 a decisions key that is not on the board is printed by the page and stops save-notes', (t) => {
+  const notes = { open_taps: [], decisions: { ghost: { action: 'decide', text: 'x' } } };
+  assert.ok(renderToday(A2_FACTS(), notes).includes('Not on the board: ghost'));
+  const dir = snDir(t);
+  const a = snWrite(dir, notes, A2_FACTS());
+  const r = saveNotes(a);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /not on the board/);
+  assert.equal(fs.existsSync(a.out), false);
+});
+
+test('D4 an action other than decide or none, or a decision with no text, stops save-notes', (t) => {
+  for (const bad of [{ 'card-p1': { action: 'maybe', text: 'x' } }, { 'card-p1': { action: 'decide' } }, { 'card-p1': { action: 'none', text: '' } }, { 'card-p1': 'park it' }]) {
+    const dir = snDir(t);
+    const a = snWrite(dir, { open_taps: [], decisions: bad }, A2_FACTS());
+    const r = saveNotes(a);
+    assert.equal(r.code, 1, JSON.stringify(bad));
+    assert.match(r.err, /decisions/);
+    assert.equal(fs.existsSync(a.out), false);
+  }
+  const ok = snWrite(snDir(t), { open_taps: [], decisions: { 'card-p1': { action: 'decide', text: 'Pick a band.' } } }, A2_FACTS());
+  assert.equal(saveNotes(ok).code, 0);
+});
+
+test('D5 the held tile counts live leases only; a session with no lease time counts as live', () => {
+  const s = (lane, lapsed, lease) => ({ lane, holder: lane, title: lane, band: null, last_work_at: null, lease_expires_at: lease, idle_hours: null, lapsed });
+  const facts = A2_FACTS();
+  facts.board.sessions = [s('a', false, '2026-12-02T14:00:00Z'), s('b', true, '2026-12-02T11:00:00Z'), s('c', false, null)];
+  const html = renderToday(facts, {});
+  assert.ok(html.includes('<b>2</b>lanes held'), 'one lapsed lease is not counted');
+});
+
+test('D6 a day with no land prints "gh: nothing to read" and not "not checked"; a failed gh read on a day with lands still does', () => {
+  const none = renderToday(A2_FACTS({ sources: [{ name: 'gh', ok: false, read_at: null }] }), {});
+  assert.ok(none.includes('gh: nothing to read'));
+  assert.ok(!none.includes('Not checked: gh'));
+  const lands = [{ merged_at: '2026-12-02T12:00:00Z', pr: 1, lanes: ['x'], ci: 'not checked', sha: 'c4c3c12a32707b2c9d1e4f5a6b7c8d9e0f1a2b3c' }];
+  const failed = renderToday(A2_FACTS({ lands, sources: [{ name: 'gh', ok: false, read_at: null }] }), {});
+  assert.ok(failed.includes('Not checked: gh'));
+});
+
+test('D7 a typed headline number that the facts hold is a problem; a date or a sha part is not', (t) => {
+  const lands = Array.from({ length: 12 }, (_, i) => ({ merged_at: '2026-12-02T12:00:00Z', pr: i + 1, lanes: [], ci: 'green', sha: 'c4c3c12a32707b2c9d1e4f5a6b7c8d9e0f1a2b3c' }));
+  const facts = A2_FACTS({ lands });
+  assert.ok(TR.headlineProblems({ headline: '12 lands today' }, facts).length > 0, 'digits');
+  assert.ok(TR.headlineProblems({ headline: 'Twelve lands today' }, facts).length > 0, 'words');
+  assert.equal(TR.headlineProblems({ headline: 'Check the 2026-12-05 run and abc12def' }, facts).length, 0, 'a date or a sha part is not a count');
+  assert.equal(TR.headlineProblems({ headline: 'Quiet day, seat focus on the pages' }, facts).length, 0);
+  const dir = snDir(t);
+  const a = snWrite(dir, { open_taps: [], headline: '12 lands today' }, facts);
+  const r = saveNotes(a);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /headline/);
+  const b = path.join(dir, 'build');
+  const built = build(['--facts', a.facts, '--notes', a.notes, '--out', b]);
+  assert.equal(built.code, 1);
+  assert.match(built.err, /headline/);
+  assert.equal(fs.existsSync(b), false);
+});
+
+test('D8 save-notes stamps the notes with the facts clock and replaces a typed as-of', (t) => {
+  const a = snWrite(snDir(t), { ...SN_NOTES, asof: 'yesterday evening' });
+  assert.equal(saveNotes(a).code, 0);
+  assert.equal(JSON.parse(fs.readFileSync(a.out, 'utf8')).asof, SN_FACTS.asof.iso);
+});
+
+test('D9 guard: the old asks map still renders the asks with their recommendations and the old tile', () => {
+  const html = renderToday(A2_FACTS(), { asks: { 'card-p1': 'Park it for a week.' } });
+  assert.ok(html.includes('Lane asks, oldest first (3)'));
+  assert.ok(html.includes('Recommended: Park it for a week.'));
+  assert.ok(html.includes('<b>3</b>wait on you'));
+  assert.ok(!html.includes('Decide today'));
 });
