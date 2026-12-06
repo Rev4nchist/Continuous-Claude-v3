@@ -226,17 +226,18 @@ test('E1 --export runs the export into the run folder and the lane export read t
   assert.ok(fs.existsSync(path.join(g.scratch, 'lanes-all.json')));
 });
 
-test('E2 --export that names the live folder exits 1 and runs no exporter: same path, a trailing slash, another case', (t) => {
+/** --export names the live folder in some spelling: exit 1, the message names the live folder, and the exporter never runs. */
+function refuseLive(t, spell) {
   const g = exportRig(t);
-  const same = [g.live, `${g.live}${path.sep}`];
-  if (process.platform === 'win32') same.push(g.live.toUpperCase());
-  for (const e of same) {
-    const r = collect(g.argv('--export', e, '--exporter', g.stub), g.env);
-    assert.equal(r.code, 1, e);
-    assert.match(r.err, /live/);
-  }
+  const r = collect(g.argv('--export', spell(g.live), '--exporter', g.stub), g.env);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /live/);
   assert.equal(fs.existsSync(g.marker), false, 'the exporter never ran');
-});
+}
+test('E2 --export that names the live folder exits 1 and runs no exporter', (t) => refuseLive(t, (live) => live));
+test('E2b the live folder with a trailing separator is the live folder', (t) => refuseLive(t, (live) => `${live}${path.sep}`));
+test('E2c the live folder in another case is the live folder (Windows file names ignore case)', { skip: process.platform !== 'win32' }, (t) => refuseLive(t, (live) => live.toUpperCase()));
+test('E2d a folder that reaches the live folder through a dot segment is the live folder', (t) => refuseLive(t, (live) => path.join(live, '..', path.basename(live))));
 
 test('E3 a failing exporter exits 2 with its line and never reads the older export of the live folder', (t) => {
   const g = exportRig(t);
