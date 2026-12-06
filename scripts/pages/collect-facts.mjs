@@ -5,14 +5,17 @@
  * Every time in the output comes from the clock or from a source. A source that fails prints ok:false.
  *
  * Usage: node scripts/pages/collect-facts.mjs [--day YYYY-MM-DD] [--now <iso>] [--out <file>] [--no-gh]
- *          [--state <dir>] [--lane-dash <dir>] [--repo <dir>] [--ref <git ref>]
+ *          [--state <dir>] [--lane-dash <dir>] [--export <dir>] [--repo <dir>] [--ref <git ref>]
+ * --export <dir>: run the lane export (scripts/coordination/export-dash-data.mjs --out <dir>) into a folder of this run, then read it from there.
+ *   The folder must not be the live lane-dash folder (compared by real path). A failed export run exits 2 and reads no older export.
+ *   --lane-dash <dir> stays the read-only input of a run with no --export. --exporter <file> (tests only, env PAGES_COLLECT_TEST=1) names another program.
  * Day: a Chicago calendar day. Before 06:00 Chicago the default is the last work day, and the run prints the day it chose.
  * Exit: 0 ok | 1 usage | 2 the clock, git or the lane export failed (the page must not go on).
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseDecisions, parseRuns, tapCounts, runCounts } from '../coordination/friction-counts.mjs';
 
@@ -25,7 +28,9 @@ const CUTOFF_HOUR = 6;
 const ASK_LIMIT_DAYS = 21;
 const IDLE_HOURS = 4;
 const FAIL_PCT_LIMIT = 30;
-const LANE_EXPORT_STALE_HOURS = 3; // the export ticks every 30 minutes; 3 hours is six missed ticks
+// The lane export is written by the 23:55 snapshot task and by a /pages-update run (collect --export), not by a timer: past 3 hours the page calls it old.
+export const LANE_EXPORT_STALE_HOURS = 3;
+const EXPORT_RUN_MS = 120_000;
 
 const fmt = new Intl.DateTimeFormat('en-CA', {
   timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -96,7 +101,8 @@ export function boardFacts(rows, nowMs) {
     },
     blocked_no_ask: open.filter((r) => r.state === 'blocked' && !r.dave_ask_at).length,
     sessions: held.map((r) => ({
-      lane: r.id, holder: r.holder_label || null, title: r.title, band: r.band || null,
+      // holder is the session's chosen name (the export's `holder`); the label with its handle is the fallback. goal is the GOAL sentence of the note.
+      lane: r.id, holder: r.holder || r.holder_label || null, goal: r.goal || null, title: r.title, band: r.band || null,
       last_work_at: r.last_work_at || null, lease_expires_at: r.lease_expires_at || null,
       idle_hours: Number.isFinite(when(r.last_work_at)) ? Math.floor((nowMs - when(r.last_work_at)) / HOUR) : null,
       lapsed: Number.isFinite(when(r.lease_expires_at)) ? when(r.lease_expires_at) < nowMs : false,
@@ -187,6 +193,32 @@ export function exportAge(exportedAt, nowMs) {
 
 function arg(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
 
+/** The real path of a folder that may not exist yet: the real path of its nearest existing parent plus the rest. Lower case on Windows, no trailing separator. */
+export function canonicalFolder(p) {
+  let abs = path.resolve(p);
+  const rest = [];
+  const norm = (s) => { const t = s.replace(/[\\/]+$/, ''); return process.platform === 'win32' ? t.toLowerCase() : t; };
+  for (;;) {
+    try { return norm(path.join(fs.realpathSync.native(abs), ...rest.reverse())); } catch {
+      const parent = path.dirname(abs);
+      if (parent === abs) return norm(path.join(abs, ...rest.reverse()));
+      rest.push(path.basename(abs)); abs = parent;
+    }
+  }
+}
+
+/**
+ * Run the lane export into `dir` (a folder of this run). Returns { ok } or { ok: false, line }, line one line for the error.
+ * The export program is the repo's export-dash-data.mjs; a test may name another with --exporter (checked by the caller).
+ */
+function runExport(dir, exporter, repo, env) {
+  fs.mkdirSync(dir, { recursive: true });
+  const r = spawnSync(process.execPath, [exporter, '--out', dir], { cwd: repo, env, encoding: 'utf8', timeout: EXPORT_RUN_MS, windowsHide: true });
+  if (r.status === 0 && !r.error) return { ok: true };
+  const text = `${r.stderr || ''}${r.stdout || ''}`.trim().split('\n').filter(Boolean).pop() || r.error?.message || `exit ${r.status}`;
+  return { ok: false, line: String(text).slice(0, 160) };
+}
+
 export function collect(argv, env = process.env) {
   const nowMs = arg(argv, '--now') ? Date.parse(arg(argv, '--now')) : Date.now();
   if (!Number.isFinite(nowMs)) return { code: 1, err: 'collect-facts: --now is not a time' };
@@ -197,6 +229,25 @@ export function collect(argv, env = process.env) {
   const stateDir = arg(argv, '--state') || path.join(home, '.claude', 'state');
   const laneDir = arg(argv, '--lane-dash') || path.join(stateDir, 'lane-dash');
   const ref = arg(argv, '--ref') || 'fork/main';
+  // --export <dir>: run the lane export into this run's own folder and read it from there. The live folder is never written.
+  // A flag that is present must carry its value: a trailing flag, or a flag where the value should be, is a usage error. It is never read as an
+  // absent flag, because a run that skips the export would read the older live export and still exit 0.
+  const valueOf = (name) => { const i = argv.indexOf(name); if (i < 0) return {}; const v = argv[i + 1]; return v === undefined || v.startsWith('--') ? { bad: true } : { value: v }; };
+  const exportFlag = valueOf('--export');
+  const exporterFlag = valueOf('--exporter');
+  if (exportFlag.bad) return { code: 1, err: 'collect-facts: --export needs a folder of this run (a value that does not start with --)' };
+  if (exporterFlag.bad) return { code: 1, err: 'collect-facts: --exporter needs a program file (a value that does not start with --)' };
+  const exportDir = exportFlag.value;
+  const exporterArg = exporterFlag.value;
+  if (exporterArg !== undefined && env.PAGES_COLLECT_TEST !== '1') return { code: 1, err: 'collect-facts: --exporter is for tests only (set PAGES_COLLECT_TEST=1); the run uses the repo export program' };
+  if (exporterArg !== undefined && exportDir === undefined) return { code: 1, err: 'collect-facts: --exporter needs --export <dir>' };
+  if (exportDir !== undefined) {
+    const target = canonicalFolder(exportDir);
+    const live = [laneDir, path.join(home, '.claude', 'state', 'lane-dash')].map(canonicalFolder);
+    if (live.includes(target)) return { code: 1, err: 'collect-facts: --export names the live lane-dash folder; give a folder of this run (the export would overwrite the live files and mark the FleetOps refresh pending)' };
+  }
+  const exportRun = exportDir !== undefined ? runExport(path.resolve(exportDir), exporterArg || path.join(repo, 'scripts', 'coordination', 'export-dash-data.mjs'), repo, env) : null;
+  const readDir = exportRun ? path.resolve(exportDir) : laneDir;
   const { day, why } = pickDay(nowMs, given);
   const { start, end } = dayBounds(day);
   const sources = [];
@@ -235,7 +286,9 @@ export function collect(argv, env = process.env) {
     note('runs', true, facts.asof.iso);
   }
 
-  const exp = readText(path.join(laneDir, 'lanes-all.json'));
+  // A failed export run reads nothing: the older export of another folder is never a fallback.
+  const exportFailed = exportRun !== null && !exportRun.ok;
+  const exp = exportFailed ? null : readText(path.join(readDir, 'lanes-all.json'));
   let board = null;
   try { board = exp && JSON.parse(exp); } catch { /* ok:false below */ }
   let age = null;
@@ -248,7 +301,7 @@ export function collect(argv, env = process.env) {
   } else note('lane-export', false, null);
 
   // The Finish Line page reads the end lanes of each goal from projects.json. A missing file leaves facts.finish out: the page then says not checked.
-  const projText = readText(path.join(laneDir, 'projects.json'));
+  const projText = exportFailed ? null : readText(path.join(readDir, 'projects.json'));
   let projects = null;
   try { projects = projText && JSON.parse(projText); } catch { /* facts.finish stays out */ }
   const projOk = !!(projects && Array.isArray(projects.rows));
@@ -261,7 +314,8 @@ export function collect(argv, env = process.env) {
   }
   facts.sources = sources;
   const need = ['clock', 'git', 'lane-export'].filter((n) => !sources.find((s) => s.name === n && s.ok));
-  return { code: need.length ? 2 : 0, facts, err: need.length ? `collect-facts: source failed: ${need.join(', ')}` : '' };
+  const why2 = exportFailed ? ` (the lane export run failed: ${exportRun.line})` : '';
+  return { code: need.length ? 2 : 0, facts, err: need.length ? `collect-facts: source failed: ${need.join(', ')}${why2}` : '' };
 }
 
 export function main(argv) {
