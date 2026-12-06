@@ -43,7 +43,7 @@ Messages (reference: Messages and ids):
 - A lane DM never wakes an idle session. A builder that waits runs `node C:/Users/dkhay/continuous-claude/scripts/coordination/wake-watch.mjs [--total N]` with `run_in_background`, first after adopt, resume or compact. Wait on a background command, then send READY or the failure to the seat. Never end a turn in prose when you named a next step.
 - A held or unanswered message is not a reply. Do other work, not the shared resource. No reply after that: ask Dave.
 - Message form: plain text with names, SHAs and paths, the first sentence says what it is, at most 5 numbered items, the last sentence is "Reply once" or "No reply needed". Never put a holdout or gold PR id or a secret in a message.
-- Milestone DM: at a claim, adopt, write-set change, commit or PR others build on, decision, finding, block, done or park, send one DM to each holder of a RELATES TO lane. Append the items to `.claudedocs/coordination/milestones/<lane-id>.md` and keep `MS: <path>` last in your lane note.
+- Milestone DM: at a claim, adopt, write-set change, commit or PR others build on, decision, finding, block, done or park, send one DM to each holder of a RELATES TO lane. The DM carries the items. A file `.claudedocs/coordination/milestones/<lane-id>.md` is optional: write one only when the seat or Dave names a log for the lane. Keep `MS: <path>` last in your lane note only when you wrote a file.
 
 Shared pages (reference: Shared pages):
 - Read the live phone page (Artifact tool, action `read`, no `path`), render with the primary checkout's `render-board.mjs --project <key>`, publish at once to that board's own url with no `capabilities`. Never pass `force: true` unless Dave asks.
