@@ -537,14 +537,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$f" --strip-components=1 -C "$RUNNER_TEMP/uv-bin" uv-x86_64-unknown-linux-gnu/uv
           echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/uv-bin/uv" --version
-      # The lockfile install. The runner image holds Python 3.12; uv may not download another one.
+      # The lockfile install. The runner image holds Python 3.12; uv may not download another one. --extra dev: pytest-timeout is in
+      # the dev EXTRA of opc/pyproject.toml, not in the dev dependency group, and uv sync installs no extra by default.
       - name: Install opc dependencies (uv.lock, Python 3.12 from the runner)
         if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
         working-directory: opc
         timeout-minutes: 8
         env:
           UV_PYTHON_DOWNLOADS: never
-        run: uv sync --frozen --python 3.12
+        run: uv sync --frozen --python 3.12 --extra dev
       # Failing tests are expected (the baseline lists them). Exit 0 and 1 go to the ratchet; 2 to 5 mean pytest did not run the suite.
       - name: opc pytest (junit report, the ratchet below judges it)
         if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
