@@ -319,3 +319,37 @@ test('E7 guard: without --export the run reads the --lane-dash folder as before'
   assert.equal(r.facts.sources.find((s) => s.name === 'lane-export').read_at, OLD);
   assert.equal(fs.existsSync(g.marker), false);
 });
+
+test('E12 --export that names an existing file (not a folder) exits 2 with the export failure line, throws nothing and runs no exporter', (t) => {
+  // Breaks if mkdirSync in runExport throws an uncaught error: the run dies with a stack and no exit 2 line (CLI run 2 of PR 965).
+  const g = exportRig(t);
+  fs.mkdirSync(path.dirname(g.scratch), { recursive: true });
+  fs.writeFileSync(g.scratch, 'a file, not a folder');
+  const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), g.env);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /export/);
+  assert.doesNotMatch(r.err, /\n\s+at /, 'no stack trace');
+  assert.equal(r.facts?.board, undefined, 'no board from the older export');
+  assert.equal(fs.existsSync(g.marker), false, 'the exporter never ran');
+});
+
+test('E13 idle hours count from the newer of the last work and the last note, and the session row carries last_note_at (B2)', () => {
+  // Breaks if a session that wrote a note ten minutes ago is called idle for 59 hours because its last work event is old.
+  const now = Date.parse('2026-12-01T20:00:00Z');
+  const row = (over) => ({ id: 'c', title: 't', state: 'active', held: true, last_work_at: '2026-11-29T09:00:00Z', last_note_at: null, lease_expires_at: '2026-12-02T00:00:00Z', ...over });
+  const s = boardFacts([
+    row({ id: 'a', last_note_at: '2026-12-01T19:30:00Z' }),
+    row({ id: 'b' }),
+    row({ id: 'c', last_work_at: null, last_note_at: '2026-12-01T18:00:00Z' }),
+    row({ id: 'd', last_work_at: null }),
+    row({ id: 'e', last_work_at: '2026-12-01T19:00:00Z', last_note_at: '2026-11-30T10:00:00Z' }),
+  ], now).sessions;
+  const by = Object.fromEntries(s.map((x) => [x.lane, x]));
+  assert.equal(by.a.idle_hours, 0, 'a note 30 minutes ago');
+  assert.equal(by.a.last_note_at, '2026-12-01T19:30:00Z');
+  assert.equal(by.b.idle_hours, 59, 'no note: the work time as before');
+  assert.equal(by.b.last_note_at, null);
+  assert.equal(by.c.idle_hours, 2, 'no work event, a note');
+  assert.equal(by.d.idle_hours, null, 'neither');
+  assert.equal(by.e.idle_hours, 1, 'an older note does not make a newer work event older');
+});
