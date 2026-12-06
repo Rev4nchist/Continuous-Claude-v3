@@ -62,7 +62,8 @@ function shapeProblem(notes) {
 
 /**
  * One line for the first problem of notes.decisions, or null. The shape is { laneId: { action: "decide" | "none", text } }.
- * A key must be a lane of the facts (an ask row or a held session): a lane the board does not show cannot be decided.
+ * A key must be a lane with an ask row in the facts: a decision is about a flagged ask. A held session with no ask has nothing to decide
+ * and the page would not show it, so it is refused like any other lane the board does not flag.
  */
 function decisionsProblem(notes, facts) {
   if (notes.decisions === undefined) return null;
@@ -71,9 +72,9 @@ function decisionsProblem(notes, facts) {
     if (!isRecord(d) || !['decide', 'none'].includes(d.action) || typeof d.text !== 'string' || d.text.trim() === '') return `decisions[${id}] must be { action: "decide" or "none", text }`;
   }
   const board = isRecord(facts.board) ? facts.board : null;
-  const ids = new Set([...(board?.asks?.rows || []).map((r) => r.id), ...(board?.sessions || []).map((s) => s.lane)]);
+  const ids = new Set((board?.asks?.rows || []).map((r) => r.id));
   const bad = Object.keys(notes.decisions).filter((k) => !ids.has(k));
-  return bad.length ? `decisions: ${bad.join(', ')} not on the board (a lane id of the facts is needed; no lane export means no decisions)` : null;
+  return bad.length ? `decisions: ${bad.join(', ')} not a lane ask on the board (a lane with an ask row in the facts is needed; no lane export means no decisions)` : null;
 }
 
 /**
@@ -106,10 +107,12 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists,
     if (scanLists === undefined) scanLists = { listA: list, setB: new Set(), minInt: 7, hide: null };
     if (list === undefined) list = readIdList(path.resolve(root || primaryRoot()));
   } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
-  // The facts clock stamps the notes. A typed as-of is replaced, like a typed day.
+  // The facts clock stamps the notes. A typed as-of is replaced, like a typed day. It is stored as epoch milliseconds, a number with no clock
+  // text, so a saved file that goes back into the build or into save-notes does not trip the typed-time check.
   const stamped = { ...notes, day };
   delete stamped.asof;
-  if (isRecord(facts.asof) && typeof facts.asof.iso === 'string') stamped.asof = facts.asof.iso;
+  const asofMs = isRecord(facts.asof) ? Date.parse(facts.asof.iso) : NaN;
+  if (Number.isFinite(asofMs)) stamped.asof = asofMs;
   const scrubbed = scrubDeep(stamped, list);
   const target = path.resolve(named.out);
   const temp = `${target}.${process.pid}.tmp`;

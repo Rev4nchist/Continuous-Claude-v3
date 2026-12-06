@@ -400,8 +400,16 @@ test('D3 a decisions key that is not on the board is printed by the page and sto
   const a = snWrite(dir, notes, A2_FACTS());
   const r = saveNotes(a);
   assert.equal(r.code, 1);
-  assert.match(r.err, /not on the board/);
+  assert.match(r.err, /not a lane ask on the board/);
   assert.equal(fs.existsSync(a.out), false);
+  // A held session with no ask row is no lane ask: it is refused, and the page prints it, so no accepted key is ever left unshown.
+  const sess = A2_FACTS();
+  sess.board.sessions = [{ lane: 'held-only', holder: 'x', title: 't', band: null, last_work_at: null, lease_expires_at: null, idle_hours: null, lapsed: false }];
+  const sn = { open_taps: [], decisions: { 'held-only': { action: 'decide', text: 'x' } } };
+  assert.ok(renderToday(sess, sn).includes('Not on the board: held-only'));
+  const b = snWrite(snDir(t), sn, sess);
+  assert.equal(saveNotes(b).code, 1);
+  assert.match(saveNotes(b).err, /not a lane ask on the board/);
 });
 
 test('D4 an action other than decide or none, or a decision with no text, stops save-notes', (t) => {
@@ -456,7 +464,31 @@ test('D7 a typed headline number that the facts hold is a problem; a date or a s
 test('D8 save-notes stamps the notes with the facts clock and replaces a typed as-of', (t) => {
   const a = snWrite(snDir(t), { ...SN_NOTES, asof: 'yesterday evening' });
   assert.equal(saveNotes(a).code, 0);
-  assert.equal(JSON.parse(fs.readFileSync(a.out, 'utf8')).asof, SN_FACTS.asof.iso);
+  assert.equal(JSON.parse(fs.readFileSync(a.out, 'utf8')).asof, Date.parse(SN_FACTS.asof.iso), 'the same instant, as epoch milliseconds');
+});
+
+test('D10 compound number words from twenty-one to ninety-nine are one count; plain words stop at twenty', () => {
+  const lands = (n) => Array.from({ length: n }, (_, i) => ({ merged_at: '2026-12-02T12:00:00Z', pr: i + 1, lanes: [], ci: 'green', sha: 'c4c3c12a32707b2c9d1e4f5a6b7c8d9e0f1a2b3c' }));
+  const facts21 = A2_FACTS({ lands: lands(21) });
+  assert.ok(TR.headlineProblems({ headline: 'Twenty-one lands today' }, facts21).length > 0, 'hyphen');
+  assert.ok(TR.headlineProblems({ headline: 'twenty one lands today' }, facts21).length > 0, 'space');
+  assert.equal(TR.headlineProblems({ headline: 'Twenty-two lands today' }, facts21).length, 0, 'another count is fine');
+  assert.ok(TR.headlineProblems({ headline: 'Ninety-nine things' }, A2_FACTS({ lands: lands(99) })).length > 0);
+  // "twenty-one" is not read again as twenty and one: a facts file with 1 land does not stop "twenty-one" text.
+  assert.equal(TR.headlineProblems({ headline: 'Twenty-one items in review' }, A2_FACTS({ lands: lands(1) })).length, 0);
+});
+
+test('D11 a saved notes file can go back into the build check and into save-notes without a typed-time stop', (t) => {
+  const dir = snDir(t);
+  const a = snWrite(dir, { open_taps: [], decisions: { 'card-p1': { action: 'decide', text: 'Pick a band.' } }, headline: 'Pages work today' }, A2_FACTS());
+  assert.equal(saveNotes(a).code, 0);
+  const saved = JSON.parse(fs.readFileSync(a.out, 'utf8'));
+  assert.equal(typeof saved.asof, 'number');
+  assert.deepEqual(typedTimes(saved), [], 'the saved file holds no clock text');
+  const again = saveNotes({ ...a, notes: a.out, out: path.join(dir, 'state', 'again.json') });
+  assert.equal(again.code, 0, again.err);
+  const built = build(['--facts', a.facts, '--notes', a.out, '--out', path.join(dir, 'out')]);
+  assert.doesNotMatch(built.err || '', /clock time is typed/);
 });
 
 test('D9 guard: the old asks map still renders the asks with their recommendations and the old tile', () => {

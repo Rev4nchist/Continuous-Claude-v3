@@ -32,13 +32,14 @@ export const liveSessions = (board) => (board ? board.sessions.filter((s) => !s.
 /**
  * The decide list of the page, or null when the notes carry no `decisions` map (the old asks-map page then renders as before).
  * An ask with no entry is a decide row: only an entry marked "none" hides it, and the raw flagged count always prints beside the decide count.
- * Rows run band first (P0, P1, P2, none), then oldest. A key that is no lane of the facts is listed in `unknown`.
+ * Rows run band first (P0, P1, P2, none), then oldest. A key that is no lane ask of the facts is listed in `unknown`.
  */
 export function decideModel(facts, notes) {
   const d = notes.decisions;
   if (!isRecord(d) || !facts.board) return null;
   const rows = facts.board.asks.rows;
-  const ids = new Set([...rows.map((r) => r.id), ...facts.board.sessions.map((s) => s.lane)]);
+  // A decision is about a flagged ask: a key must be a lane with an ask row. A held session with no ask has nothing to decide, so it is not on the list.
+  const ids = new Set(rows.map((r) => r.id));
   const rank = (r) => BAND_RANK[r.band] ?? 3;
   return {
     decide: rows.filter((r) => d[r.id]?.action !== 'none').sort((a, b) => rank(a) - rank(b) || b.age_days - a.age_days),
@@ -49,6 +50,10 @@ export function decideModel(facts, notes) {
 }
 
 const WORDS = Object.fromEntries('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(' ').map((w, i) => [w, i]));
+const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const ONES = 'one two three four five six seven eight nine'.split(' ');
+/** A compound number word, "twenty-one" or "twenty one", is one count (21 to 99). */
+const COMPOUND = new RegExp(`\\b(${Object.keys(TENS).join('|')})[- ](${ONES.join('|')})\\b`, 'gi');
 
 /** The counts the facts hold, as { number: label }. A count of 0 is left out: a headline may say "no lands". */
 function heldCounts(facts, notes) {
@@ -79,7 +84,9 @@ export function headlineProblems(notes, facts) {
   const held = heldCounts(facts, notes);
   const found = [];
   for (const m of h.matchAll(/(?<![\w.:/-])(\d+)(?![\w:/-]|\.\d)/g)) found.push(Number(m[1]));
-  for (const m of h.matchAll(/\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/gi)) found.push(WORDS[m[1].toLowerCase()]);
+  // Compound words first (21 to 99); they are cut out so "twenty-one" is not read again as twenty and one.
+  const plain = h.replace(COMPOUND, (_, tens, ones) => { found.push(TENS[tens.toLowerCase()] + ONES.indexOf(ones.toLowerCase()) + 1); return ' '; });
+  for (const m of plain.matchAll(/\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/gi)) found.push(WORDS[m[1].toLowerCase()]);
   const seen = new Set();
   return found.filter((n) => held.has(n) && !seen.has(n) && seen.add(n)).map((n) => `the headline types ${n}, the count of ${held.get(n)} that the facts hold; the page computes it, so write the sentence without the number`);
 }
