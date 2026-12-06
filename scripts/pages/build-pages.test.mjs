@@ -72,6 +72,22 @@ test('the footer prints the lane export time apart from the clock time', () => {
   assert.ok(renderToday(facts, {}).includes('lane-export ok (exported 10:00)'));
 });
 
+test('the retired Finish Line page refuses with one line that names v1 Done, and nothing is built', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgu-retired-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'facts.json'), '{}');
+    for (const pages of ['finish', 'today,finish']) {
+      const out = path.join(dir, `out-${pages.replace(',', '-')}`);
+      const r = build(['--facts', path.join(dir, 'facts.json'), '--out', out, '--pages', pages]);
+      assert.equal(r.code, 1, pages);
+      assert.match(r.err, /Finish Line page is retired/, pages);
+      assert.match(r.err, /v1 Done/, pages);
+      assert.equal(r.err.includes('\n'), false, pages);
+      assert.equal(fs.existsSync(out), false, pages);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a page name from the object prototype is a usage error, not a throw', () => {
   const r = build(['--facts', 'x.json', '--out', 'y', '--pages', 'constructor']);
   assert.equal(r.code, 2);
