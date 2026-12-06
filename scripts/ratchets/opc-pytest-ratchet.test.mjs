@@ -14,6 +14,7 @@
 //   a fixed test left in the baseline can break again, unseen       -> R2, R2b
 //   a deleted or renamed test left in the baseline (GONE) passes    -> R12
 //   a skipped or truncated run passes on one test case              -> R13 (executed floor), R13b (the floor is required)
+//   the floor is lowered in the baseline and --prev accepts it      -> R14
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -189,6 +190,20 @@ test('R13b: a baseline with no minExecuted, or one that is not a positive whole 
     assert.equal(r.status, 1, `minExecuted ${JSON.stringify(v)}: ${r.out}`);
     assert.match(r.out, /minExecuted/);
   }
+});
+
+test('R14: with --prev, a lower minExecuted than the base branch fails even when the failing ids are unchanged; the same or a higher one passes', () => {
+  // CodeRabbit CLI finding on 6d974bb8: lowering the floor from 850 to 1 kept the ids equal, so --prev accepted it and a mass-skipped run passed.
+  const entries = [known(idOf(A))];
+  const report = junit([{ ...A, bad: 'failure' }, { ...B }]);
+  const run1 = (nowMin, prevMin) => run({ 'report.xml': report, 'baseline.json': baselineOf(entries, nowMin), 'prev.json': baselineOf(entries, prevMin) },
+    ['--report', (p) => p['report.xml'], '--baseline', (p) => p['baseline.json'], '--prev', (p) => p['prev.json']]);
+  const lowered = run1(1, 2);
+  assert.equal(lowered.status, 1, lowered.out);
+  assert.match(lowered.out, /FLOOR LOWERED/);
+  assert.match(lowered.out, /2.*1/s, 'the message names the old and the new floor');
+  assert.equal(run1(2, 2).status, 0, 'the same floor passes');
+  assert.equal(run1(2, 1).status, 0, 'a higher floor passes when the report meets it');
 });
 
 test('R11: a missing report fails the gate', () => {
