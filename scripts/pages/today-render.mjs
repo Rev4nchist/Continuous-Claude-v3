@@ -3,7 +3,7 @@
  * Every time on the page comes from the facts (the clock of the collector). The notes carry text only; the build rejects a typed time in them.
  * Phone first: stale banner, one headline, four tiles, a Stuck line only when true, the Waits on you list, lands, sessions, Not today.
  */
-import { chicago } from './collect-facts.mjs';
+import { chicago, LANE_EXPORT_STALE_HOURS } from './collect-facts.mjs';
 
 export const PAGE_TITLE = 'Today';
 const STALE_HOURS = 18;
@@ -166,7 +166,7 @@ function landsTable(f) {
 
 function sessionsTable(f, notes) {
   const by = notes.sessions || {};
-  const rows = f.board.sessions.map((s) => `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${esc((by[s.lane] || {}).goal || s.title)}</td><td>${s.last_work_at ? stamp(s.last_work_at, f.day.date) : 'not checked'}</td><td>${esc((by[s.lane] || {}).next || '')}</td></tr>`);
+  const rows = f.board.sessions.map((s) => `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${esc((by[s.lane] || {}).goal || s.goal || s.title)}</td><td>${s.last_work_at ? stamp(s.last_work_at, f.day.date) : 'not checked'}</td><td>${esc((by[s.lane] || {}).next || '')}</td></tr>`);
   return `<div class="scroll"><table><thead><tr><th>Session</th><th>Lane</th><th>Goal</th><th>Last event</th><th>Next</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
 
@@ -179,13 +179,21 @@ export function renderToday(facts, notes = {}) {
   // A day with no land reads no gh data: that is "nothing to read", not a failed source.
   const nothingToRead = (s) => s.name === 'gh' && !s.ok && !facts.lands.length;
   const bad = (facts.sources || []).filter((s) => !s.ok && !nothingToRead(s)).map((s) => s.name);
-  // The lane export ticks every 30 minutes, so its own read time prints: one clock stamp would hide an old export.
+  // The lane export is refreshed by a /pages-update run (collect --export) or the nightly snapshot, so its own read time prints: one clock stamp would hide an old export.
   const src = (facts.sources || []).map((s) => (nothingToRead(s) ? 'gh: nothing to read' : `${s.name} ${s.ok ? `${s.stale ? 'stale' : 'ok'}${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`)).join(', ');
+  // The T0 banner keys on the age of the lane export, not only on the build age: it shows at build time when the source is stale, and the page
+  // script raises it when an open page passes the export limit.
+  const laneSrc = (facts.sources || []).find((s) => s.name === 'lane-export' && s.ok && Number.isFinite(Date.parse(s.read_at)));
+  const exportMs = laneSrc ? Date.parse(laneSrc.read_at) : null;
+  const EXPORT_BANNER = (hours) => `The lane export is ${hours} hours old, so the asks, sessions and lease numbers may be old. Run /pages-update.`;
+  const exportOld = laneSrc && laneSrc.stale;
+  const exportBanner = `<div class="banner" id="stale-export"${exportOld ? '' : ' hidden'}>${exportOld ? EXPORT_BANNER(Math.floor((Date.parse(facts.asof.iso) - exportMs) / 3600000)) : ''}</div>`;
   // A fragment: the host wraps the page in its own document skeleton (doctype, head, body), so the page holds none of those tags.
   return `<title>${PAGE_TITLE}</title>
 <style>${CSS}</style>
 <div class="wrap">
 <div class="banner" id="stale" hidden>This page is older than ${STALE_HOURS} hours. Run /pages-update.</div>
+${exportBanner}
 <h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
 <p class="headline">${esc(notes.headline || (f.board ? `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.` : `${facts.lands.length} lands on ${facts.day.date}. Lane facts are not checked.`))}</p>
 <div class="tiles">${tiles(f)}</div>${stuckBox}
@@ -194,5 +202,5 @@ export function renderToday(facts, notes = {}) {
 <h2>Sessions</h2>${f.board ? sessionsTable(f, notes) : `<p>${NO_BOARD}</p>`}
 ${notToday ? `<h2>Not today</h2><ul>${notToday}</ul>` : ''}
 <footer>Read at ${esc(facts.asof.chicago)} Chicago from the clock. Sources: ${esc(src)}.${bad.length ? ` Not checked: ${esc(bad.join(', '))}.` : ''}</footer>
-</div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};var L=${STALE_HOURS * 3600000};function chk(){if(Date.now()-a>L)document.getElementById('stale').hidden=false;}chk();setTimeout(chk,Math.max(0,a+L-Date.now())+1000);document.addEventListener('visibilitychange',chk);</script>`;
+</div><script>var a=${JSON.stringify(Date.parse(facts.asof.iso))};var L=${STALE_HOURS * 3600000};var e=${exportMs === null ? 'null' : exportMs};var EL=${LANE_EXPORT_STALE_HOURS * 3600000};function chk(){var n=Date.now();if(n-a>L)document.getElementById('stale').hidden=false;if(e!==null&&n-e>EL){var x=document.getElementById('stale-export');x.hidden=false;x.textContent='The lane export is '+Math.floor((n-e)/3600000)+' hours old, so the asks, sessions and lease numbers may be old. Run /pages-update.';}}chk();setTimeout(chk,Math.max(0,a+L-Date.now())+1000);if(e!==null)setTimeout(chk,Math.max(0,e+EL-Date.now())+1000);document.addEventListener('visibilitychange',chk);</script>`;
 }
