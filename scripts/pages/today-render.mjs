@@ -24,6 +24,66 @@ const STUCK_TEXT = {
 };
 const NO_BOARD = 'Not checked: the lane export failed, so no lane fact is shown.';
 
+const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+const BAND_RANK = { P0: 0, P1: 1, P2: 2 };
+/** A session holds a live lease unless its lease time is known and past. collect-facts sets lapsed false when the lease time is missing. */
+export const liveSessions = (board) => (board ? board.sessions.filter((s) => !s.lapsed) : []);
+
+/**
+ * The decide list of the page, or null when the notes carry no `decisions` map (the old asks-map page then renders as before).
+ * An ask with no entry is a decide row: only an entry marked "none" hides it, and the raw flagged count always prints beside the decide count.
+ * Rows run band first (P0, P1, P2, none), then oldest. A key that is no lane of the facts is listed in `unknown`.
+ */
+export function decideModel(facts, notes) {
+  const d = notes.decisions;
+  if (!isRecord(d) || !facts.board) return null;
+  const rows = facts.board.asks.rows;
+  const ids = new Set([...rows.map((r) => r.id), ...facts.board.sessions.map((s) => s.lane)]);
+  const rank = (r) => BAND_RANK[r.band] ?? 3;
+  return {
+    decide: rows.filter((r) => d[r.id]?.action !== 'none').sort((a, b) => rank(a) - rank(b) || b.age_days - a.age_days),
+    noAction: rows.filter((r) => d[r.id]?.action === 'none'),
+    unknown: Object.keys(d).filter((k) => !ids.has(k)),
+    flagged: facts.board.asks.count,
+  };
+}
+
+const WORDS = Object.fromEntries('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(' ').map((w, i) => [w, i]));
+
+/** The counts the facts hold, as { number: label }. A count of 0 is left out: a headline may say "no lands". */
+function heldCounts(facts, notes) {
+  const out = new Map();
+  const add = (n, label) => { if (Number.isInteger(n) && n > 0 && !out.has(n)) out.set(n, label); };
+  add((facts.lands || []).length, 'lands');
+  if (facts.board) {
+    add(facts.board.asks.count, 'lane asks');
+    add(liveSessions(facts.board).length, 'lanes held');
+    add(facts.board.new_cards, 'new cards');
+  }
+  add(facts.taps?.count, 'PR taps');
+  add(facts.runs?.starts, 'pre-pr starts');
+  add(facts.runs?.fail, 'pre-pr FAIL');
+  // The open taps are typed by the seat in the notes: they are not a count of the facts, so a headline may name them.
+  const m = decideModel(facts, notes);
+  if (m) add(m.decide.length, 'decide today');
+  return out;
+}
+
+/**
+ * The problems of a typed headline: a whole number (digits, or a word from zero to twenty) that equals a count the facts hold. The page computes
+ * those counts, so a typed one can go stale. A number inside a date, a sha or a decimal is not a whole number here. Returns a list of one-line strings.
+ */
+export function headlineProblems(notes, facts) {
+  const h = isRecord(notes) && typeof notes.headline === 'string' ? notes.headline : '';
+  if (!h || !isRecord(facts)) return [];
+  const held = heldCounts(facts, notes);
+  const found = [];
+  for (const m of h.matchAll(/(?<![\w.:/-])(\d+)(?![\w:/-]|\.\d)/g)) found.push(Number(m[1]));
+  for (const m of h.matchAll(/\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/gi)) found.push(WORDS[m[1].toLowerCase()]);
+  const seen = new Set();
+  return found.filter((n) => held.has(n) && !seen.has(n) && seen.add(n)).map((n) => `the headline types ${n}, the count of ${held.get(n)} that the facts hold; the page computes it, so write the sentence without the number`);
+}
+
 const CSS = `
 :root{--bg:#fff;--ink:#1c2a1f;--muted:#5b675e;--line:#dfe5df;--surface:#f4f7f4;--moss:#2d6a3a;--warn:#a4401a;--warn-bg:#fbeee8}
 @media(prefers-color-scheme:dark){:root{--bg:#10150f;--ink:#e8efe8;--muted:#9aa89c;--line:#2a352b;--surface:#182018;--moss:#7fc28b;--warn:#f0a07c;--warn-bg:#2d1d16}}
@@ -57,10 +117,15 @@ function tiles(f) {
   const waits = f.board.asks.count + ((f.notes.open_taps || []).length);
   const taps = (f.notes.open_taps || []).length;
   const oldest = f.board.asks.count ? `oldest ${f.board.asks.oldest_days} d` : taps ? `${taps} open tap${taps === 1 ? '' : 's'}, no lane ask` : 'none waiting';
-  const running = f.board.sessions.length;
+  const running = liveSessions(f.board).length;
+  const model = decideModel(f, f.notes);
+  // With a decisions map the tile counts the decide rows and prints the raw flagged count beside them.
+  const waitTile = model
+    ? [model.decide.length + taps, 'decide today', `flagged ${model.flagged}${taps ? `, ${taps} open tap${taps === 1 ? '' : 's'}` : ''}`]
+    : [waits, 'wait on you', oldest];
   return [
     [f.lands.length, 'lands', f.day.date],
-    [waits, 'wait on you', oldest],
+    waitTile,
     [f.board.new_cards ?? 'not checked', 'new cards', f.day.date],
     [running, 'lanes held', 'now'],
   ].map(([n, label, sub]) => `<div class="tile"><b>${esc(n)}</b>${esc(label)}<br><span>${esc(sub)}</span></div>`).join('');
@@ -72,7 +137,14 @@ function waits(f, notes) {
   const head = (label, n) => `<p class="group">${esc(label)} (${n})</p>`;
   // The lane asks need the lane export; the open taps do not. Without the export only the lane-ask group reads not checked.
   let lane = `<p class="group">Lane asks, oldest first: not checked</p><p>${NO_BOARD}</p>`;
-  if (f.board) {
+  const model = decideModel(f, notes);
+  if (model) {
+    const d = notes.decisions;
+    const row = (r) => { const rec = d[r.id]?.text || recs[r.id]; return `<li><code>${esc(r.id)}</code> ${esc(r.title)} <span class="sub">${r.age_days} d${r.band ? `, ${esc(r.band)}` : ''}</span>${rec ? `<br><span class="rec">Recommended: ${esc(rec)}</span>` : ''}</li>`; };
+    const none = model.noAction.length ? `<p class="sub">${plural(model.noAction.length, 'old flag', 'old flags')}, no action: ${model.noAction.map((r) => esc(r.id)).join(', ')}</p>` : '';
+    const unknown = model.unknown.map((k) => `<p class="stuck">Not on the board: ${esc(k)}</p>`).join('');
+    lane = `<p class="group">Decide today (${model.decide.length}) <span class="sub">flagged ${model.flagged}</span></p><ol>${model.decide.map(row).join('')}</ol>${none}${unknown}`;
+  } else if (f.board) {
     const asks = f.board.asks.rows.map((r) => `<li><code>${esc(r.id)}</code> ${esc(r.title)} <span class="sub">${r.age_days} d${r.band ? `, ${esc(r.band)}` : ''}</span>${recs[r.id] ? `<br><span class="rec">Recommended: ${esc(recs[r.id])}</span>` : ''}</li>`);
     lane = `${head('Lane asks, oldest first', asks.length)}<ol>${asks.join('')}</ol>`;
   }
@@ -97,9 +169,11 @@ export function renderToday(facts, notes = {}) {
   const stuck = (facts.stuck || []).map((s) => (STUCK_TEXT[s.kind] || (() => s.kind))(s.n));
   const stuckBox = stuck.length ? `<div class="stuck"><b>Stuck:</b> ${esc(stuck.join('; '))}.${notes.stuck_cause ? ` ${esc(notes.stuck_cause)}` : ''}</div>` : '';
   const notToday = (notes.not_today || []).slice(0, 5).map((t) => `<li>${esc(t)}</li>`).join('');
-  const bad = (facts.sources || []).filter((s) => !s.ok).map((s) => s.name);
+  // A day with no land reads no gh data: that is "nothing to read", not a failed source.
+  const nothingToRead = (s) => s.name === 'gh' && !s.ok && !facts.lands.length;
+  const bad = (facts.sources || []).filter((s) => !s.ok && !nothingToRead(s)).map((s) => s.name);
   // The lane export ticks every 30 minutes, so its own read time prints: one clock stamp would hide an old export.
-  const src = (facts.sources || []).map((s) => `${s.name} ${s.ok ? `${s.stale ? 'stale' : 'ok'}${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`).join(', ');
+  const src = (facts.sources || []).map((s) => (nothingToRead(s) ? 'gh: nothing to read' : `${s.name} ${s.ok ? `${s.stale ? 'stale' : 'ok'}${s.name === 'lane-export' && s.read_at ? ` (exported ${stamp(s.read_at, facts.day.date)})` : ''}` : 'not checked'}`)).join(', ');
   // A fragment: the host wraps the page in its own document skeleton (doctype, head, body), so the page holds none of those tags.
   return `<title>${PAGE_TITLE}</title>
 <style>${CSS}</style>
