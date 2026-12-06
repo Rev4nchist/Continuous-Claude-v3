@@ -445,6 +445,78 @@
         "The source folder .claudedocs is git-excluded (.git/info/exclude line 18) and lives in the primary checkout, as for per-project-lanes-plan and ccv3-factory-floor.",
         "Scoped to \"*\": the page reports on every area, so any handoff can stale it."
       ]
+    },
+    {
+      "id": "pages-today",
+      "url": "https://claude.ai/artifact/Kce9uoo2xouCuPoTFtM5hW",
+      "source": "scripts/pages/build-pages.mjs",
+      "render": "node scripts/pages/build-pages.mjs --facts <run folder>/facts.json --notes <run folder>/today-notes.json --pages today --out <run folder>/today",
+      "publish_from": "<run folder>/today/today.html",
+      "title": "Today",
+      "favicon": "calendar",
+      "icon": "calendar",
+      "description": "Dave's day page: what waits on him, what is held and what landed, built from the lane export, git and gh by /pages-update.",
+      "session": "pages",
+      "refresh": "on-request",
+      "refresh_skill": ".claude/skills/pages-update/SKILL.md",
+      "content_model": "generated",
+      "pin": {
+        "name": "today",
+        "titles": [
+          "Today",
+          "Builder Day Plan"
+        ],
+        "checks": [
+          "title",
+          "asof"
+        ]
+      },
+      "notes": [
+        "The pin block is the one pin source for scripts/pages/pages-preflight.mjs (card pages-pins-one-source). Preflight reads the saved Artifact read of this url: the title must be one of titles, and the as-of marker must not be newer than the build base. Builder Day Plan is the old title, accepted until the first Today publish.",
+        "Refreshed by /pages-update (on-request), not by a handoff: no handoff folder uses the session key pages, so create_handoff step 3 does not select it. Read the live url with the Artifact tool before any publish. Publish WITHOUT capabilities."
+      ]
+    },
+    {
+      "id": "pages-lane-progress",
+      "url": "https://claude.ai/artifact/KfZaHmiWeLjGdX9x1Niggi",
+      "source": null,
+      "title": "CCv3 Lane Progress",
+      "favicon": "chart",
+      "icon": "chart",
+      "description": "Lane Progress: a Dashboard artifact whose data /pages-update writes as CSV datasets from the lane export.",
+      "session": "pages",
+      "refresh": "on-request",
+      "refresh_skill": ".claude/skills/pages-update/SKILL.md",
+      "content_model": "dashboard-store",
+      "data_source": "scripts/pages/progress/build-v2-data.mjs, step 4 of pages-update",
+      "pin": {
+        "name": "progress",
+        "titles": [
+          "CCv3 Lane Progress"
+        ],
+        "checks": [
+          "title"
+        ]
+      },
+      "notes": [
+        "A Dashboard artifact: never publish a page file to it. The data goes up as an asset, then one batch dataset update (SKILL.md step 6).",
+        "Its pin has no asof check: a page read returns the Dashboard type's page, not our data, so it carries no as-of marker. The as-of check comes with one shared clock (card B5)."
+      ]
+    },
+    {
+      "id": "pages-finish-line-retired",
+      "url": "https://claude.ai/artifact/EdBj6CPaGXx4PrvhBP2Nkj",
+      "source": null,
+      "title": "Finish Line (retired)",
+      "session": "pages",
+      "content_model": "retired",
+      "deny": "the Finish Line page is retired (2026-12-05); its artifact points to CCv3 v1 Done. Never publish to it.",
+      "pin": {
+        "name": "finish"
+      },
+      "notes": [
+        "Kept, not deleted. Preflight refuses any saved read of this id. No handoff folder uses the session key pages, so create_handoff step 3 never selects this entry."
+      ]
     }
   ]
 }
