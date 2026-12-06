@@ -1,0 +1,57 @@
+{
+  "count": 13,
+  "failing": [
+    {
+      "id": "tests.dashboard.test_roadmap_service.TestRoadmapPillarService::test_check_health_file_exists_with_completed_items",
+      "reason": "the test reads the real ROADMAP.md (60 and 67 items) where it expects 3 and 2"
+    },
+    {
+      "id": "tests.dashboard.test_roadmap_service.TestRoadmapPillarService::test_check_health_with_nested_items",
+      "reason": "the test reads the real ROADMAP.md (60 and 67 items) where it expects 3 and 2"
+    },
+    {
+      "id": "tests.test_rlm_skill_cli::test_gather_respects_max_bytes_cap",
+      "reason": "stale test: it reads .claude/skills/rlm-analyze/cli.py, which does not exist"
+    },
+    {
+      "id": "tests.test_rlm_skill_cli::test_gather_skips_binaries_and_dotdirs",
+      "reason": "stale test: it reads .claude/skills/rlm-analyze/cli.py, which does not exist"
+    },
+    {
+      "id": "tests.test_sync_to_active::test_sync_dirs_has_expected_members",
+      "reason": "stale test: SYNC_DIRS has no \"rules\" entry (rules sync from rules-src)"
+    },
+    {
+      "id": "tests.unit.dashboard.test_memory_service.TestMemoryPillarServiceGetDetails::test_get_details_returns_stats",
+      "reason": "by_type is missing from the details (an empty result); not verified: probably needs a database"
+    },
+    {
+      "id": "tests.unit.test_behavioral_config.TestTemplateContentIntegrity::test_claude_md_template_has_code_standards",
+      "reason": "stale test: the CLAUDE.md template no longer holds this section"
+    },
+    {
+      "id": "tests.unit.test_behavioral_config.TestTemplateContentIntegrity::test_claude_md_template_has_docker_placeholder",
+      "reason": "stale test: the CLAUDE.md template holds a literal Windows Docker path, the test expects a placeholder"
+    },
+    {
+      "id": "tests.unit.test_behavioral_config.TestTemplateContentIntegrity::test_claude_md_template_has_philosophy_section",
+      "reason": "stale test: the CLAUDE.md template no longer holds this section"
+    },
+    {
+      "id": "tests.unit.test_behavioral_config.TestTemplateContentIntegrity::test_rules_md_template_has_docker_placeholder",
+      "reason": "stale test: RULES.md was merged into CLAUDE.md on 2026-09-24, the RULES.md template no longer holds this section"
+    },
+    {
+      "id": "tests.unit.test_behavioral_config.TestTemplateContentIntegrity::test_rules_md_template_has_security_standards",
+      "reason": "stale test: RULES.md was merged into CLAUDE.md on 2026-09-24, the RULES.md template no longer holds this section"
+    },
+    {
+      "id": "tests.unit.test_behavioral_config.TestTemplateContentIntegrity::test_rules_md_template_has_severity_system",
+      "reason": "stale test: RULES.md was merged into CLAUDE.md on 2026-09-24, the RULES.md template no longer holds this section"
+    },
+    {
+      "id": "tests.unit.test_recall_learnings.TestSearchLearningsPostgres::test_vector_search_with_embeddings",
+      "reason": "the mock embedder records no call (calls is empty); cause not verified"
+    }
+  ]
+}

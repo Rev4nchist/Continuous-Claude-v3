@@ -184,6 +184,10 @@ jobs:
       - name: review eval unit tests
         timeout-minutes: 5
         run: node --test 'scripts/eval/review-eval/*.test.mjs' 'scripts/eval/review-eval/rubrics/*.test.mjs'
+      # The opc pytest ratchet script (card ci-opc-pytest) and the check that the opc steps of the coordination-db job exist. Both are pure Node.
+      - name: opc pytest ratchet unit tests and steps check
+        timeout-minutes: 5
+        run: node --test scripts/ratchets/opc-pytest-ratchet.test.mjs scripts/ratchets/ccv3-checks-opc-pytest.test.mjs
 
   # The hooks are TypeScript that ships as dist/*.mjs. This job type-checks, builds and tests them. Before it no workflow did:
   # a type error or a stale dist reached main if the author skipped pre-pr (lane ts-gates-prepr-ci, part two; part one is the
@@ -496,6 +500,90 @@ jobs:
         env:
           CONTINUOUS_CLAUDE_DB_URL: postgresql://claude:claude_dev@localhost:5433/continuous_claude
         run: node scripts/coordination/run-probes.mjs
+      # opc pytest (card ci-opc-pytest). Before these steps no workflow ran the opc suite: pre-pr runs only the test files a change touches.
+      # Steps of this job, not a job of their own: review-status.mjs lists the required check runs by job name (test NC8), and a new job
+      # would be a required check that every open pull request head lacks. The scope step turns the later opc steps off unless the change
+      # touched opc/, the opc ratchet or this workflow; with no such change the job still reports success.
+      # The tests run with no database: the steps set a dead url in every database variable (the job-level url above points at the
+      # service and must not reach them), so the baseline holds what fails without a database. The suite takes about 7 minutes on a
+      # laptop, and the job's earlier steps about 2.5 minutes on a runner: 25 minutes is enough, and the opc steps run last.
+      - name: opc scope (opc, the opc ratchet or this workflow changed)
+        id: opc-scope
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          bash scripts/ratchets/changed-files.sh "$BASE_SHA" > "$RUNNER_TEMP/opc-changed.txt"
+          if grep -zqE '^(opc/|scripts/ratchets/opc-pytest-|\.github/workflows/ccv3-checks\.yml$)' "$RUNNER_TEMP/opc-changed.txt"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No change under opc/, in the opc ratchet or in ccv3-checks.yml: opc pytest skipped."
+          fi
+      # uv: the official release binary, pinned by version and sha256 (the release page lists the same digest). No third-party action.
+      - name: Install uv (official release binary, pinned + checksum)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
+        timeout-minutes: 3
+        env:
+          UV_VERSION: "0.13.4"          # published 2026-10-20
+          UV_SHA256: "2b428396f12572d4429cf210ca234dd599a33b3af0958a4d5ed569d63e3f344f"
+        run: |
+          set -euo pipefail
+          f="uv-x86_64-unknown-linux-gnu.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$f" "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/$f"
+          (cd "$RUNNER_TEMP" && echo "${UV_SHA256}  $f" | sha256sum -c -)
+          mkdir -p "$RUNNER_TEMP/uv-bin"
+          tar -xzf "$RUNNER_TEMP/$f" --strip-components=1 -C "$RUNNER_TEMP/uv-bin" uv-x86_64-unknown-linux-gnu/uv
+          echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/uv-bin/uv" --version
+      # The lockfile install. The runner image holds Python 3.12; uv may not download another one.
+      - name: Install opc dependencies (uv.lock, Python 3.12 from the runner)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
+        working-directory: opc
+        timeout-minutes: 8
+        env:
+          UV_PYTHON_DOWNLOADS: never
+        run: uv sync --frozen --python 3.12
+      # Failing tests are expected (the baseline lists them). Exit 0 and 1 go to the ratchet; 2 to 5 mean pytest did not run the suite.
+      - name: opc pytest (junit report, the ratchet below judges it)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
+        working-directory: opc
+        timeout-minutes: 12
+        env:
+          OPC_POSTGRES_URL: postgresql://127.0.0.1:1/none
+          CONTINUOUS_CLAUDE_DB_URL: postgresql://127.0.0.1:1/none
+          DATABASE_URL: postgresql://127.0.0.1:1/none
+          POSTGRES_URL: postgresql://127.0.0.1:1/none
+          AGENTIC_OS_DATABASE_URL: postgresql://127.0.0.1:1/none
+        run: |
+          set +e
+          uv run --no-sync pytest -q -p no:cacheprovider --timeout=300 "--junitxml=$RUNNER_TEMP/opc-junit.xml"
+          code=$?
+          echo "pytest exit $code"
+          if [ "$code" -gt 1 ]; then exit "$code"; fi
+      # The failing ids in the form of a baseline: copy them into scripts/ratchets/opc-pytest-baseline.json and give each a reason.
+      - name: opc pytest failing ids (a baseline skeleton, in the log and the job summary)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
+        timeout-minutes: 2
+        run: |
+          if [ ! -f "$RUNNER_TEMP/opc-junit.xml" ]; then echo "No junit report: the pytest step did not run."; exit 0; fi
+          node scripts/ratchets/opc-pytest-ratchet.mjs --report "$RUNNER_TEMP/opc-junit.xml" --record "$RUNNER_TEMP/opc-recorded.json"
+          cat "$RUNNER_TEMP/opc-recorded.json"
+          { echo '### opc pytest failing ids'; echo '```json'; cat "$RUNNER_TEMP/opc-recorded.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: opc pytest ratchet (known failures only, the baseline may only shrink)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
+        timeout-minutes: 2
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          prev=()
+          if git cat-file -e "${BASE_SHA}:scripts/ratchets/opc-pytest-baseline.json" 2>/dev/null; then
+            git show "${BASE_SHA}:scripts/ratchets/opc-pytest-baseline.json" > "$RUNNER_TEMP/opc-base-baseline.json"
+            prev=(--prev "$RUNNER_TEMP/opc-base-baseline.json")
+          fi
+          node scripts/ratchets/opc-pytest-ratchet.mjs --report "$RUNNER_TEMP/opc-junit.xml" --baseline scripts/ratchets/opc-pytest-baseline.json "${prev[@]}"
 
   trivy:
     runs-on: ubuntu-latest
