@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,9 +42,13 @@ test('P3: the check command exits 1 and prints the file name when the page code 
   assert.equal(run('build-page.mjs', ['--check']).status, 0);
   const s = scratch();
   try {
+    assert.equal(run('build-page.mjs', ['--check', '--dir', s.dir]).status, 0);
     edit(s.dir, 'page-css.css', (t) => t.replace('v2', 'v3'));
-    // The CLI works on its own folder; the library call is the same check on the copy.
-    assert.equal(checkPage(s.dir).ok, false);
+    // The CLI itself runs on the temp copy: --dir names the folder, so a differing page is checked without touching the repo files.
+    const r = run('build-page.mjs', ['--check', '--dir', s.dir]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /page-css\.css/);
+    assert.equal(run('build-page.mjs', ['--check', '--dir']).status, 2);
   } finally { s.done(); }
 });
 
@@ -117,4 +121,58 @@ test('P9: a checkout with CRLF line ends builds the same page and passes the che
     assert.deepEqual(r.files, []);
     assert.equal(r.ok, true);
   } finally { s.done(); }
+});
+
+test('P10: recording takes the sha256 of the accepted page and refuses when the files now build another page', () => {
+  const s = scratch();
+  try {
+    const accepted = sha256(buildPage(s.dir));
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* edited after the store write */`);
+    const version = readRecord(HERE).version + 1;
+    assert.throws(() => recordPage(s.dir, version, accepted), /sha256/);
+    assert.equal(readRecord(s.dir).version, readRecord(HERE).version, 'a refused record leaves store-copy.json as it was');
+    const now = sha256(buildPage(s.dir));
+    assert.equal(recordPage(s.dir, version, now).sha256, now);
+    // The CLI needs --sha: a record with no sha is a usage error and writes nothing.
+    const s2 = scratch();
+    try {
+      // --dir keeps the CLI on the temp copy: a run with no --sha must never write the repo store-copy.json.
+      const r = run('build-page.mjs', ['--record', String(version), '--dir', s2.dir]);
+      assert.equal(r.status, 2);
+      assert.equal(readRecord(s2.dir).version, readRecord(HERE).version);
+      const ok = run('build-page.mjs', ['--record', String(version), '--sha', sha256(buildPage(s2.dir)), '--dir', s2.dir]);
+      assert.equal(ok.status, 0, ok.stderr);
+      assert.equal(readRecord(s2.dir).version, version);
+    } finally { s2.done(); }
+  } finally { s.done(); }
+});
+
+test('P11: a marker text inside the css is kept as written: the three markers are replaced in one pass', () => {
+  const s = scratch();
+  try {
+    const marker = '<!--@@script-1@@-->';
+    edit(s.dir, 'page-css.css', (t) => `${t}\n/* ${marker} */`);
+    const css = readFileSync(join(s.dir, 'page-css.css'), 'utf8').replace(/\r\n/g, '\n');
+    const built = buildPage(s.dir);
+    assert.ok(built.includes(`<style>${css}</style>`), 'the css text must come through unchanged');
+    assert.equal(built.split(marker).length - 1, 1, 'the marker text of the css stays once, where the css put it');
+  } finally { s.done(); }
+});
+
+test('P13: publish-page refuses an --out that reaches outside .claudedocs through a link, and writes nothing there', () => {
+  const target = mkdtempSync(join(tmpdir(), 'p13-target-'));
+  const docs = join(REPO, '.claudedocs', `_p13-test-${process.pid}`);
+  const link = join(docs, 'link');
+  try {
+    mkdirSync(docs, { recursive: true });
+    try { symlinkSync(target, link, 'junction'); } catch (e) { rmSync(target, { recursive: true, force: true }); rmSync(docs, { recursive: true, force: true }); return assert.fail(`the test needs a junction or symlink: ${e.code}`); }
+    const r = run('publish-page.mjs', ['--i-have-daves-yes', '--out', join(link, 'doc.json')]);
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /REFUSED/);
+    assert.equal(existsSync(join(target, 'doc.json')), false);
+  } finally {
+    try { unlinkSync(link); } catch { try { rmdirSync(link); } catch { /* no link */ } }
+    rmSync(docs, { recursive: true, force: true });
+    rmSync(target, { recursive: true, force: true });
+  }
 });
