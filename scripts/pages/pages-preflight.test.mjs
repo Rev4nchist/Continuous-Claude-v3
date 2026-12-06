@@ -217,9 +217,10 @@ test('--artifacts without the test flag is a usage error', () => {
   withRun(5, ({ dir, file, argv }) => {
     const f = file('t.html', today('Today', '2026-12-06T16:00:00Z'));
     const reg = registry(dir, [REG_TODAY]);
-    const r = run(argv('--artifacts', reg, '--page', `today=${f}`), { noFlag: true });
+    // No --now here: argv() adds it, and the --now guard would return first and hide this one.
+    const r = run(['--base', BASE, '--budget-dir', path.join(dir, 'budget'), '--artifacts', reg, '--page', `today=${f}`], { noFlag: true });
     assert.equal(r.code, 2);
-    assert.match(r.lines.join('\n'), /tests only/);
+    assert.match(r.lines.join('\n'), /--artifacts is for tests only/);
   });
 });
 
