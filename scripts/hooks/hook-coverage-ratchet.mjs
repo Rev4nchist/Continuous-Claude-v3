@@ -181,9 +181,10 @@ function tokenToRegex(token) {
   return new RegExp(`^${body}$`);
 }
 
-/** Regexes for every wired script test: named in ccv3-checks.yml (CI runs these) or in package.json test:scripts (a local run only; no workflow runs it). */
+/** Regexes for every wired script test: named in ccv3-checks.yml (CI runs these), in scripts/github/test-scripts.list (the one list that npm run test:scripts runs; no workflow runs it) or still in package.json test:scripts. */
 function wiredScriptTests(repoRoot) {
   const texts = [];
+  try { texts.push(readFileSync(join(repoRoot, 'scripts', 'github', 'test-scripts.list'), 'utf8')); } catch { /* no list */ }
   try { texts.push(String(JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).scripts?.['test:scripts'] ?? '')); } catch { /* no wiring */ }
   try {
     const wf = readFileSync(join(repoRoot, '.github', 'workflows', 'ccv3-checks.yml'), 'utf8');
