@@ -60,12 +60,14 @@ const syncStep = () => one(/^Install opc dependencies/, 'the opc dependency step
 const pytestStep = () => one(/^opc pytest \(/, 'the opc pytest step');
 const recordStep = () => one(/^opc pytest failing ids/, 'the opc record step');
 const ratchetStep = () => one(/^opc pytest ratchet \(/, 'the opc ratchet step');
-const opcSteps = () => [scopeStep(), stopStep(), uvStep(), syncStep(), pytestStep(), recordStep(), ratchetStep()];
+const pythonStep = () => { const f = steps(job()).filter((s) => /uses:\s*actions\/setup-python@/.test(s)); assert.equal(f.length, 1, `the Python install step: expected 1 setup-python step, found ${f.length}`); return f[0]; };
+// Every step that the opc scope gates, in job order. The timeouts of all of them count in OP15.
+const opcSteps = () => [scopeStep(), stopStep(), uvStep(), pythonStep(), syncStep(), pytestStep(), recordStep(), ratchetStep()];
 const SYNC_OK = "steps.opc-sync.outcome == 'success'";
 
-test('OP1: the coordination-db job has the seven opc steps', () => {
+test('OP1: the coordination-db job has the eight opc steps', () => {
   assert.ok(job().length > 0, `no "${JOB}:" job`);
-  assert.equal(opcSteps().length, 7);
+  assert.equal(opcSteps().length, 8);
 });
 
 // Every database variable the opc code or its libraries read. A new one that the opc code reads needs a line here and in the step.
@@ -90,7 +92,7 @@ test('OP3: every opc step after the scope step runs only when opc, the ratchet o
   // Passing opc tests read these files (counsel T1): a change to one must run pytest. changed-files.sh feeds the scope step itself.
   const OUT_OF_TREE = ['opc/', 'ccv3-checks', 'scripts/ratchets/opc-pytest-', 'scripts/ratchets/changed-files', 'docker/init-schema', 'scripts/sync-to-active', 'scripts/verify-setup', '.claude/settings.json.template', '.claude/templates/'];
   for (const p of OUT_OF_TREE) assert.ok(scope.replace(/\\\./g, '.').includes(p), `the scope step does not match ${p}`);
-  for (const s of [stopStep(), uvStep(), syncStep(), pytestStep(), recordStep(), ratchetStep()]) {
+  for (const s of [stopStep(), uvStep(), pythonStep(), syncStep(), pytestStep(), recordStep(), ratchetStep()]) {
     assert.ok((field(s, 'if') ?? '').includes(SCOPE_OK), `step "${field(s, 'name')}" is not gated on the scope step`);
   }
 });
