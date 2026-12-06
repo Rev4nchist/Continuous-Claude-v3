@@ -1,12 +1,12 @@
 {
   "artifact": "KfZaHmiWeLjGdX9x1Niggi",
   "doc": "files/index.html",
-  "version": 13,
-  "chars": 122887,
-  "sha256": "e7f50e8c0021a33057b3e8076e282df8bd7b1bd6f649afef18f2c114930f4d62",
+  "version": 14,
+  "chars": 111874,
+  "sha256": "3f76af09e19586b9cb1399e41bb23e1e4c0fc2badc281957321446282d328fc1",
   "parts": {
-    "page-src.html": "168fe8735eafc288be16a204429cddd5e9df640e6f41d1a9e7de3e858248775c",
+    "page-src.html": "010cfa909b4ba8f10006e311eb4d5c7387d09dc0763bf3877cabe1eab42c7406",
     "page-css.css": "5eb1aee3395445849277ba3d31a6f6fc314715dd9362758fac085508512977bf",
-    "page-script.js": "8c20fb48a20033954787e1a5046a1dcff424b5d8682b1575c5d35b2ee6468191"
+    "page-script.js": "7aded71600de0b3dfa58bd390ebc769cfb6e093179ef03dd16d19a88b2ebe5a9"
   }
 }
