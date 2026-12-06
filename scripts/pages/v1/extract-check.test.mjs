@@ -18,32 +18,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SCHEMA, ARRAY_NAMES, extractV1, verifyData, runExtract, findLiteral } from './extract-check.mjs';
+import { fixtureArrays, page } from './fixture.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'extract-check.mjs');
-
-const gen = (t, tag) => {
-  if (t === 's') return `Alpha ${tag}`;
-  if (t === 'n') return 3;
-  if (t.tuple) return t.tuple.map((x, i) => gen(x, `${tag}.${i}`));
-  if (t.list) return [0, 1, 2].map((i) => gen(t.list, `${tag}.${i}`));
-  const o = {};
-  for (const k of Object.keys(t.object)) o[k] = gen(t.object[k], `${tag}.${k}`);
-  return o;
-};
-
-/** The 14 arrays with filler rows. areas and garea hold the same test names per area, as the real page does. */
-export function fixtureArrays() {
-  const a = {};
-  for (const name of ARRAY_NAMES) a[name] = gen(SCHEMA.arrays[name], name);
-  a.areas = SCHEMA.areaKeys.map((k) => ({ n: `Area ${k}`, d: 'Beta', o: 'Gamma', t: [0, 1].map((j) => [`Test ${k} ${j}`, 'Delta', '12-12', 'Epsilon']) }));
-  a.garea = SCHEMA.areaKeys.map((k) => ({ k, n: `Area ${k}`, c: 'blue', t: [0, 1].map((j) => [`Test ${k} ${j}`, SCHEMA.statuses[j], '12-12', 'Zeta']) }));
-  return a;
-}
-
-export function page(arrays) {
-  const decl = ARRAY_NAMES.map((n) => `const ${n}=${JSON.stringify(arrays[n])};`).join('\n');
-  return `<html><body><script>\nconst esc=s=>String(s);\nlet h=[1,2];\n${decl}\n</script></body></html>`;
-}
 
 const throwsFor = (html, name) => {
   assert.throws(() => extractV1(html), (e) => e.array === name, `fails with the array name ${name}`);
@@ -169,6 +146,36 @@ describe('X26 to X29: the four findings of CLI run 1', () => {
     const beforeWrite = () => fs.writeFileSync(src, html.replace('Alpha cal.0.0', 'Alpha cal.0.0 edited'));
     assert.throws(() => runExtract({ src, out, hooks: { beforeWrite } }), (e) => e.array === 'source');
     assert.equal(fs.existsSync(out), false);
+  });
+});
+
+describe('X30 to X32: the findings of CLI run 2 on PR 962 (carried into card pages-v1-join-count)', () => {
+  it('X30 an output path that is a hard link to the page is refused and the page is unchanged', () => {
+    const dir = ignoredRepo();
+    const src = path.join(dir, 'page.html');
+    const out = path.join(dir, 'data.json');
+    const html = page(fixtureArrays());
+    fs.writeFileSync(src, html);
+    fs.linkSync(src, out);
+    assert.throws(() => runExtract({ src, out }), (e) => e.array === 'out' && /same file/.test(e.message));
+    assert.equal(fs.readFileSync(src, 'utf8'), html, 'the page is unchanged');
+  });
+  it('X31 an output path that is a symbolic link is refused and its target is unchanged', (t) => {
+    const dir = ignoredRepo();
+    const src = path.join(dir, 'page.html');
+    const target = path.join(dir, 'tracked.json');
+    const out = path.join(dir, 'data.json');
+    fs.writeFileSync(src, page(fixtureArrays()));
+    fs.writeFileSync(target, '{"keep":1}\n');
+    try { fs.symlinkSync(target, out); } catch (e) { t.skip(`no permission to make a symbolic link here (${e.code})`); return; }
+    assert.throws(() => runExtract({ src, out }), (e) => e.array === 'out' && /symbolic link/.test(e.message));
+    assert.equal(fs.readFileSync(target, 'utf8'), '{"keep":1}\n');
+  });
+  it('X32 a literal with an arrow function or the word function fails with the array name', () => {
+    const base = page(fixtureArrays());
+    throwsFor(replaceDecl(base, 'wins', '[{toJSON:x=>["a","b","c"]}]'), 'wins');
+    throwsFor(replaceDecl(base, 'proc', '[[function,"b","c"]]'), 'proc');
+    assert.equal(extractV1(replaceDecl(base, 'proc', '[["a function here","b => c","d"]]')).arrays.proc.length, 1, 'the words inside a string are fine');
   });
 });
 

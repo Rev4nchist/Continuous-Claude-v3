@@ -133,6 +133,9 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists,
   return { code: 0, out: target, taps: notes.open_taps.length, day, masked: scrubbed.masked };
 }
 
+/** STUB in the RED commit (card pages-v1-join-count): saves nothing. */
+export function saveV1Notes() { return { code: 1, err: 'save-notes: v1 notes are not built yet' }; }
+
 export function main(argv) {
   const notes = arg(argv, '--notes');
   const facts = arg(argv, '--facts');
