@@ -75,3 +75,37 @@ test('the baseline is written through a temp file: no temp file is left and an o
     assert.deepEqual(fs.readdirSync(dir), ['hashes.json']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('card progress-one-clock: an old baseline of plain hashes still reads, and a record writes {hash, at, by}', () => {
+  const dir = tmp();
+  try {
+    fs.writeFileSync(path.join(dir, 'a.csv'), 'x\n1\n');
+    fs.writeFileSync(path.join(dir, 'b.csv'), 'x\n2\n');
+    const oldHash = record(dir, {}, ['a']).a;
+    const plain = typeof oldHash === 'string' ? oldHash : oldHash.hash;
+    // The old form: id -> hash string.
+    assert.deepEqual(compare(dir, { a: plain }).map((r) => [r.id, r.state]), [['a', 'UNCHANGED'], ['b', 'CHANGED']]);
+    const next = record(dir, { a: plain }, ['b'], { at: '2026-12-06T20:01:49Z', by: 'pages-update 2026-12-06' });
+    assert.equal(next.a, plain, 'a record leaves an id it was not given as it was');
+    assert.deepEqual(Object.keys(next.b).sort(), ['at', 'by', 'hash']);
+    assert.equal(next.b.at, '2026-12-06T20:01:49Z');
+    assert.equal(next.b.by, 'pages-update 2026-12-06');
+    assert.deepEqual(compare(dir, next).map((r) => [r.id, r.state]), [['a', 'UNCHANGED'], ['b', 'UNCHANGED']]);
+    fs.writeFileSync(path.join(dir, 'b.csv'), 'x\n3\n');
+    assert.equal(compare(dir, next).find((r) => r.id === 'b').state, 'CHANGED');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('card progress-one-clock: main --record stamps the time from the clock it is given and the run name from --by', () => {
+  const dir = tmp();
+  const baseFile = path.join(dir, 'h.json');
+  try {
+    fs.writeFileSync(path.join(dir, 'a.csv'), 'x\n1\n');
+    assert.equal(main(['--dir', dir, '--baseline', baseFile, '--record', 'a', '--by', 'pages-update 2026-12-06'], dir, Date.parse('2026-12-06T20:01:49.999Z')), 0);
+    const j = JSON.parse(fs.readFileSync(baseFile, 'utf8'));
+    assert.equal(j.a.at, '2026-12-06T20:01:49Z', 'to the second, no milliseconds');
+    assert.equal(j.a.by, 'pages-update 2026-12-06');
+    assert.equal(main(['--dir', dir, '--baseline', baseFile, '--record', 'a'], dir, Date.parse('2026-12-06T21:00:00Z')), 0);
+    assert.equal(JSON.parse(fs.readFileSync(baseFile, 'utf8')).a.by, 'pages-update', 'with no --by the run name is pages-update');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
