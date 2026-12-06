@@ -180,7 +180,7 @@ const lanes = raw.map((l) => {
     first_claim_day: chiDay(l.first_claim_at), never_claimed: !l.first_claim_at, last_work_day: chiDay(l.last_work_at),
     idle_d: idleDays(l, NOW).shown, idle_raw: idleDays(l, NOW).raw,
     lease_live: !!(l.held && l.lease_expires_at && Date.parse(l.lease_expires_at) > NOW),
-    holder: l.held ? clean(l.holder ?? '', 60) : '', goal: l.held ? clean(l.goal ?? '', 120) : '',
+    goal: l.held ? clean(l.goal ?? '', 120) : '',
     ask_day: ask, ask_age_d: ask ? T - dayNo(ask) : '', has_done_when: !!l.has_done_when, terminal: !!l.terminal,
     claims: l.claims ?? 0, reassigned_n: reassignedN.get(l.id) ?? 0,
     done_day: l.done_day ?? '', first_claim_at: isoMin(l.first_claim_at), done_at: l.done_at ? isoMin(l.done_at) : '',
@@ -299,9 +299,12 @@ put('alert.go_idle', goIdle ? 1 : 0); put('alert.idle', idleHeld.length, idleHel
 put('alert.idle_d', idleHeld.length ? Math.max(...idleHeld.map((l) => Number(l.idle_d))) : 0);
 put('alert.old_asks', oldAsks.length); put('alert.unbanded', unbandedOld.length);
 // The by-area table (LP2). The map is the seat's: a lane with no row is unmapped, and that row is always there. The ids hold area keys, never a lane id.
-for (const r of areaRollup(lanes.map((l) => ({ area: l.area, state: l.state, ask_day: l.ask_day, has_done_when: l.has_done_when ? 'y' : 'n', has_next: l.has_next })))) {
+const areaRows = areaRollup(lanes.map((l) => ({ area: l.area, state: l.state, ask_day: l.ask_day, has_done_when: l.has_done_when ? 'y' : 'n', has_next: l.has_next })));
+for (const r of areaRows) {
   for (const k of ['open', 'in_work', 'blocked', 'asks', 'no_done_when', 'no_next', 'next_unchecked']) put(`area.${r.area}.${k}`, r[k]);
 }
+// Board hygiene totals (the sums of the area rows) and the program cells the page reads.
+for (const k of ['no_done_when', 'no_next', 'next_unchecked']) put(`board.${k}`, areaRows.reduce((s, r) => s + r[k], 0));
 put('area.map_file', AREAS ? 1 : 0); put('area.stale_rows', staleMapRows(AREAS, new Set(raw.map((l) => l.id))));
 put('alert.count', [goIdle, idleHeld.length, oldAsks.length, unbandedOld.length].filter(Boolean).length);
 // Never-started grid: open lanes no session claimed, by goal and band.
@@ -313,6 +316,7 @@ for (const p of projects) for (const b of ['P0', 'P1', 'P2', '']) {
 put('grid.max', gridMax);
 // Program (review engine) state.
 put('prog.go', program.go ? 1 : 0, program.go ? 'GO' : 'HOLD');
+put('prog.lanes', program.counts.lanes); put('prog.parked', isParked(mapText) ? 1 : 0);
 put('prog.in_work', (bs.active ?? 0) + (bs.review ?? 0)); put('prog.ready', bs.ready ?? 0); put('prog.blocked', bs.blocked ?? 0);
 put('prog.done', bs.done ?? 0); put('prog.planned', (bs.backlog ?? 0) + (bs.ready ?? 0)); put('prog.open', program.counts.lanes - (bs.done ?? 0));
 put('prog.units_used', program.cap?.used ?? ''); put('prog.units_cap', program.cap?.limit ?? '');
@@ -427,7 +431,7 @@ const freshness = [{ exported_at: noMs(meta.exported_at), export_shown: stamp(me
   ref: REF, today: TODAY, lane_era_day: HSTART, lane_era_from: nice(HSTART), history_from: nice(HISTORY_FROM), reminders_out: remindersOut, stale_after_h: meta.stale_after_hours }];
 
 // ---- write ----------------------------------------------------------------------------------------------------------------------------------
-const LANE_COLS = ['k', 'lane', 'title', 'project', 'band', 'state', 'rank', 'created_day', 'age_d', 'first_claim_day', 'never_claimed', 'last_work_day', 'idle_d', 'lease_live', 'holder', 'goal', 'ask_day', 'ask_age_d', 'has_done_when', 'terminal', 'claims', 'reassigned_n', 'done_day', 'first_claim_at', 'done_at', 'wave', 'gate_path', 'waits_on', 'waits_on_n', 'area', 'has_next', 'has_waits_on'];
+const LANE_COLS = ['k', 'lane', 'title', 'project', 'band', 'state', 'rank', 'created_day', 'age_d', 'first_claim_day', 'never_claimed', 'last_work_day', 'idle_d', 'lease_live', 'goal', 'ask_day', 'ask_age_d', 'has_done_when', 'terminal', 'claims', 'reassigned_n', 'done_day', 'first_claim_at', 'done_at', 'wave', 'gate_path', 'waits_on', 'waits_on_n', 'area', 'has_next', 'has_waits_on'];
 const STALE_H = staleAfterHours(meta); // the export's own limit (meta.stale_after_hours), not a typed 36
 const DATASETS = {
   lanes: { cols: LANE_COLS, rows: lanes, title: 'Lanes of the board', description: 'One row per lane of the continuous-claude lane board, reminder lanes left out. Titles are masked and cut. k is a key in created order.' },

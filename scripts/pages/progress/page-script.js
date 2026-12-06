@@ -27,7 +27,7 @@ dash.calc('burnup', {
 /*@@script-break@@*/
 
 (function () {
-  const VIEWS = { overview: 'Overview', goals: 'Goals', assignments: 'Assignments', waves: 'Review waves', upgrades: 'Planned upgrades' };
+  const VIEWS = { overview: 'Overview', goals: 'Goals', assignments: 'Assignments' };
   const STATE = { done: 'Done', held: 'Held', active: 'Lease lapsed', ready: 'Ready', backlog: 'Backlog', blocked: 'Blocked', master: 'Master card' };
   const N = LB.N;
   const REM = 16; /* chart sizes in rem steps of 16 px */
@@ -182,7 +182,6 @@ dash.calc('burnup', {
     if (r.last_work_day) row('Last work', t(day(r.last_work_day)));
     if (r.ask_day) row('Asked you', t(`${day(r.ask_day)}, `), cell(r.ask_age_d, 'lanes', 'ask_age_d', w, 'span', (v) => `${v} d`), t(' ago'));
     if (r.state === 'held') {
-      row('Holder', mark(h('span', null, r.holder || 'a session'), 'lanes', 'holder', w));
       if (r.goal) row('Working on', mark(h('span', null, r.goal), 'lanes', 'goal', w));
       row('Idle', cell(r.idle_d, 'lanes', 'idle_d', w, 'span', (v) => `${v} d`), t(' since the last work. A note is not work.'), t(r.lease_live === 'y' ? ' Lease live.' : ' Lease lapsed.'));
     }
@@ -203,10 +202,8 @@ dash.calc('burnup', {
   const replacedGoal = () => (R('goals') || []).find((g) => g.code === 'replaced');
   const SHOW = {
     met: () => rv('goals.met') !== null && rv('goals.met') > 0, notmet: () => rv('goals.met') === 0,
-    'al-go': () => N(rv('alert.go_idle')) > 0, 'al-idle': () => N(rv('alert.idle')) > 0, 'al-asks': () => N(rv('alert.old_asks')) > 0, 'al-unb': () => N(rv('alert.unbanded')) > 0,
-    'idle-one': () => rv('alert.idle') === 1, 'idle-many': () => rv('alert.idle') !== 1,
+    'al-go': () => N(rv('alert.go_idle')) > 0, 'al-unb': () => N(rv('alert.unbanded')) > 0, parked: () => N(rv('prog.parked')) > 0,
     p0over: () => rv('board.p0_open') !== null && rv('limit.p0_cap') !== null && rv('board.p0_open') > rv('limit.p0_cap'),
-    'upg-all': () => rv('upg.not_checked') === 0, 'upg-nc': () => N(rv('upg.not_checked')) > 0,
     replaced: () => !!replacedGoal(),
     's-prs': () => series() === 'prs', 's-commits': () => series() === 'commits', 's-closed': () => series() === 'closed',
     'left-replaced': () => goal(P().p_goal)?.code === 'replaced',
@@ -221,8 +218,7 @@ dash.calc('burnup', {
     document.querySelectorAll('[data-act="close"]').forEach((b) => { const id = b.getAttribute('data-close'); document.querySelectorAll('#' + id).forEach((x) => hide(x, !p[b.getAttribute('data-param')])); });
     if (!ok) return;
     document.querySelectorAll('[data-show]').forEach((x) => { const f = SHOW[x.getAttribute('data-show')]; if (f) hide(x, !f()); });
-    document.querySelectorAll('#ov-alerts').forEach((x) => hide(x, !['al-go', 'al-idle', 'al-asks', 'al-unb'].some((k) => SHOW[k]())));
-    document.querySelectorAll('#wv-stall').forEach((x) => hide(x, !(N(rv('alert.go_idle')) > 0)));
+    document.querySelectorAll('#ov-alerts').forEach((x) => hide(x, !['al-go', 'al-unb'].some((k) => SHOW[k]())));
   }
   function show(v, focus) {
     view = VIEWS[v] ? v : 'overview';
@@ -248,13 +244,11 @@ dash.calc('burnup', {
     else if (act === 'lane') { const d = b.closest('[data-draw]'); const n = d ? d.getAttribute('data-draw') : null; peekIn = PEEK_TO[n] || n; set({ p_lane: p.p_lane === val && !b.closest('.lb-peek') && !PEEK_TO[n] ? null : val }); }
     else if (act === 'metric') set({ p_metric: p.p_metric === val ? null : val, p_lane: null });
     else if (act === 'cell') set({ p_cell: p.p_cell === val ? null : val, p_lane: null });
-    else if (act === 'gate') set({ p_gate: p.p_gate === val ? null : val, p_lane: null });
-    else if (act === 'wave') set({ p_wave: p.p_wave === val ? null : val, p_lane: null });
     else if (act === 'close') set({ [b.getAttribute('data-param')]: null, p_lane: null });
     else if (act === 'allgoals') set({ p_goal: null, p_tab: null, p_lane: null, p_metric: null, p_cell: null });
     else if (act === 'page') set({ p_page: String(Math.max(0, N(p.p_page) + N(val))) });
     else if (act === 'day') moveDay(N(val));
-    else if (act === 'alert') { const [v2, k] = val.split('|'); peekIn = null; if (k === 'idle' && rt('alert.idle')) set({ p_lane: rt('alert.idle') }); show(v2, true); }
+    else if (act === 'alert') { peekIn = null; show(val.split('|')[0], true); }
   }));
   function moveDay(step) {
     const d = P().p_day || fresh().today;
@@ -276,8 +270,8 @@ dash.calc('burnup', {
   document.querySelectorAll('#lb').forEach((x) => { const c = dash.colors || []; x.style.setProperty('--lb-c0', c[0] || 'var(--color-fg-muted)'); x.style.setProperty('--lb-c1', c[1] || c[0] || 'var(--color-fg-muted)'); x.style.setProperty('--lb-c2', c[2] || c[0] || 'var(--color-fg-muted)'); });
   /* Print: every view on a page of its own, with every folded table open. beforeprint and afterprint can each fire twice. */
   const printed = new Set();
-  window.addEventListener('beforeprint', () => { printing = true; dash.draw('ask-days'); document.querySelectorAll('#lb .lb-view[hidden], #lb details:not([open])').forEach((x) => { printed.add(x); if (x.tagName === 'DETAILS') x.open = true; else hide(x, false); }); });
-  window.addEventListener('afterprint', () => { printed.forEach((x) => { if (x.tagName === 'DETAILS' && x.isConnected) x.open = false; }); printed.clear(); printing = false; dash.draw('ask-days'); show(view, false); });
+  window.addEventListener('beforeprint', () => { printing = true; document.querySelectorAll('#lb .lb-view[hidden], #lb details:not([open])').forEach((x) => { printed.add(x); if (x.tagName === 'DETAILS') x.open = true; else hide(x, false); }); });
+  window.addEventListener('afterprint', () => { printed.forEach((x) => { if (x.tagName === 'DETAILS' && x.isConnected) x.open = false; }); printed.clear(); printing = false; show(view, false); });
 
   /* ================= number-only drawings in the static sentences ================= */
   dash.draw('status', (el) => { el.textContent = VIEWS[view] + ' view'; });
@@ -305,7 +299,6 @@ dash.calc('burnup', {
   }, { inline: true });
   draw('cat', ['rollup'], (el) => { const id = el.getAttribute('data-id'), v = rv(id); el.classList.toggle('is-none', v === 0); fill(el, v === 0 ? h('span', null, 'None') : rn(id, fmt, 'span')); }, { inline: true });
   draw('fresh', ['freshness'], (el) => { const f = el.getAttribute('data-f'), v = fresh()[f] ?? '—'; fill(el, mark(h('span', null, el.getAttribute('data-fmt') === 'day' ? day(v) : v), 'freshness', f)); }, { inline: true });
-  draw('wavenow', ['waves'], (el) => { const w = R('waves').find((x) => x.phase === 'now'); fill(el, w ? num(w.wave, 'waves', 'wave', W('wave', w.wave), 'span') : t('none')); }, { inline: true });
   draw('gn', ['goals'], (el) => {
     const g = goal(P().p_goal), f = el.getAttribute('data-f');
     if (!g) { fill(el); return; }
@@ -316,9 +309,6 @@ dash.calc('burnup', {
   const FIG = { created: 'created', closed: 'closed', claimed: 'claimed by a session', net: 'created or closed' };
   dash.draw('mw', (el) => { el.textContent = FIG[P().p_metric] || '—'; });
   draw('cw', ['goals'], (el) => { const c = (P().p_cell || '').split('~'); el.textContent = el.getAttribute('data-f') === 'goal' ? gname(c[0] || '') : c[1] === 'none' ? 'no band' : c[1] || '—'; }, { inline: true });
-  draw('gtw', ['finish'], (el) => { const g = R('finish').find((r) => r.kind === 'gate' && r.k === P().p_gate); fill(el, g ? mark(h('span', null, g.note), 'finish', 'note', W('k', g.k)) : t('—')); }, { inline: true });
-  draw('wvw', ['waves'], (el) => { const w = P().p_wave; fill(el, w !== undefined && w !== null && w !== '' ? num(w, 'waves', 'wave', W('wave', w), 'span') : t('—')); }, { inline: true });
-  draw('uv', ['upgrades'], (el) => { const u = (R('upgrades') || []).find((x) => x.section === 'program'), f = el.getAttribute('data-f'); fill(el, u ? cell(u[f], 'upgrades', f, W('item', u.item)) : t('not checked')); }, { inline: true });
   draw('p0bar', ['rollup'], (el) => {
     const p0 = rv('board.p0_open'), cap = rv('limit.p0_cap');
     if (p0 === null || !cap) { fill(el); return; }
@@ -329,11 +319,7 @@ dash.calc('burnup', {
   });
 
   /* ================= overview lists and charts ================= */
-  const asksOldest = () => (R('lanes') || []).filter((l) => l.state !== 'done' && l.ask_day).sort((a, b) => N(b.ask_age_d) - N(a.ask_age_d) || (a.k < b.k ? -1 : 1));
-  const ROWS = 4;
   const LANES = ['lanes', 'goals', 'claims', 'freshness', 'rollup'];
-  draw('needs-rows', LANES, (el) => laneList(el, asksOldest(), { ask: true, limit: ROWS, empty: 'Nothing waits on you.' }), { what: 'the asks' });
-  draw('needs-all', LANES, (el) => laneList(el, asksOldest().slice(ROWS), { ask: true, empty: 'No more asks.' }), { what: 'the asks' });
   draw('spark', ['history', 'rollup'], (el) => {
     const rows = R('history').filter((r) => r.created !== '');
     if (rows.length < 2) { fill(el, h('p', 'lb-meta', 'Not enough history.')); return; }
@@ -543,14 +529,13 @@ dash.calc('burnup', {
     laneList(el, (R('lanes') || []).filter((l) => l.state !== 'done' && l.never_claimed === 'y' && l.project === g && (l.band || 'none') === b).sort((x, y) => N(y.age_d) - N(x.age_d)), { empty: 'No lanes in this cell.' });
   }, { what: 'the lanes' });
   /* Weekly bars: heights from the per-day rows; labels and tooltips print the weekly cells. */
-  draw('weekly', ['weekly', 'daily', 'goals'], (el) => {
+  draw('weekly', ['weekly', 'goals'], (el) => {
     const rows = R('weekly'), focus = P().p_goal;
     const weeks = [...new Set(rows.map((r) => r.week_end))].sort();
     const wkOf = new Map(rows.filter((r) => r.goal === '_all').map((r) => [r.week_end, r]));
-    const inWeek = (d, wk) => { const n = LB.dn(d), e = LB.dn(wk), s = LB.dn(wkOf.get(wk)?.week_start || wk); return n >= s && n <= e; };
-    const daily = R('daily');
-    const height = (wk, goalKey) => d3.sum(daily.filter((r) => r.goal === goalKey && inWeek(r.day, wk)), (r) => N(r.closed));
-    const rank = d3.rollups(daily, (v) => d3.sum(v, (r) => N(r.closed)), (r) => r.goal).sort((a, b) => b[1] - a[1]);
+    /* The stack heights are the per-goal rows of weekly.csv: the page adds up no daily rows. */
+    const height = (wk, goalKey) => N(rows.find((r) => r.week_end === wk && r.goal === goalKey)?.closed);
+    const rank = d3.rollups(rows.filter((r) => r.goal !== '_all'), (v) => d3.sum(v, (r) => N(r.closed)), (r) => r.goal).sort((a, b) => b[1] - a[1]);
     const top = focus ? [focus] : rank.slice(0, K.top_goals).map((x) => x[0]);
     const keys = [...top, 'other'];
     const COL = focus ? ['var(--lb-c0)', 'var(--cds-chart-muted)'] : ['var(--lb-c0)', 'var(--lb-c1)', 'var(--lb-c2)', 'var(--cds-chart-muted)'];
@@ -589,38 +574,6 @@ dash.calc('burnup', {
   }, { what: 'the weekly chart' });
 
   /* ================= assignments ================= */
-  draw('held-tiles', LANES, (el) => {
-    const rows = (R('lanes') || []).filter((l) => l.state === 'held' || l.state === 'active').sort((a, b) => N(b.idle_d) - N(a.idle_d));
-    if (!rows.length) { fill(el, empty('No lane is held now.')); return; }
-    const grid = h('div', 'lb-tiles'), alertD = lim('idle_alert_days'), markD = lim('idle_mark_days');
-    let open = null;
-    for (const r of rows) {
-      const d = N(r.idle_d), w = W('k', r.k);
-      const tag = r.state === 'active' ? flag('lease lapsed') : alertD !== null && d > alertD && r.lease_live === 'y' ? crit('idle over ', rn('limit.idle_alert_days', fmt, 'span'), ' days') : markD !== null && d > markD ? chip('is-hl', 'idle over ', rn('limit.idle_mark_days', fmt, 'span'), markD === 1 ? ' day' : ' days') : chip('is-good', 'working');
-      const idle = cell(r.idle_d, 'lanes', 'idle_d', w, 'span', (v) => `${v} d`); idle.classList.add('lb-idle');
-      const b = btn('lb-tile', 'lane', r.k, h('span', 'lb-badges', tag), mark(h('span', 'lb-lane-title', r.title), 'lanes', 'title', w), h('span', 'lb-lane-meta', gname(r.project)),
-        h('span', null, idle, h('span', 'lb-meta', ' idle')), h('span', 'lb-lane-meta', r.holder ? `held by ${r.holder}` : 'no holder'));
-      const here = peekHere(el, r.k);
-      b.setAttribute('aria-expanded', String(here));
-      grid.append(b);
-      if (here) open = r;
-    }
-    const sel = P().p_lane;
-    if (!open && sel && peekIn === 'held-tiles' && lane(sel)) open = lane(sel);
-    fill(el, grid, open ? peek(open, el) : null);
-  }, { what: 'the held lanes' });
-  draw('ask-days', LANES, (el) => {
-    const rows = (R('lanes') || []).filter((l) => l.state !== 'done' && l.ask_day);
-    if (!rows.length) { fill(el, empty('Nothing waits on you.')); return; }
-    const alertD = lim('ask_alert_days');
-    fill(el, ...d3.groups(rows, (l) => l.ask_day).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([d, ls], i) => {
-      const det = h('details', 'lb-day'); det.setAttribute('data-day', d); det.open = printing || (dayOpen.has(d) ? dayOpen.get(d) : i === 0);
-      const id = 'ask.' + d, tog = rt(id);
-      det.append(h('summary', null, h('span', null, t(`${dLong(dayP(d))} · `), rn(id, fmt, 'span'), t(ls.length === 1 ? ' ask ' : ' asks '), tog ? chip('is-hl', tog) : null, t(' '), alertD !== null && N(ls[0].ask_age_d) > alertD ? crit('older than ', rn('limit.ask_alert_days', fmt, 'span'), ' days') : null)));
-      const body = h('div'); laneList(body, ls.sort((a, b) => (a.state === 'blocked' ? -1 : 1) - (b.state === 'blocked' ? -1 : 1)), { host: el }); det.append(body);
-      return det;
-    }));
-  }, { what: 'the asks' });
   draw('claims-chart', ['history', 'freshness'], (el) => {
     const table = R('history').filter((r) => r.created !== '').map((r) => ({ day: r.day, claim: N(r.claims), reclaim: N(r.reclaims), owner: N(r.placements), row: r }));
     const days = table.map((r) => r.day), keys = ['claim', 'reclaim', 'owner'], COL = ['var(--lb-c0)', 'var(--lb-heat-1)', 'var(--lb-slate)'];
@@ -640,70 +593,26 @@ dash.calc('burnup', {
   draw('claims-table', ['history'], (el) => {
     fill(el, ...R('history').filter((r) => r.created !== '').reverse().map((r) => { const tr = h('tr'); tr.setAttribute('data-key', encodeURIComponent(r.day)); tr.append(h('td', null, dLong(dayP(r.day))), tdc(r.claims), tdc(r.reclaims), tdc(r.placements)); return tr; }));
   }, { what: 'the claims table' });
+  /* A lane flag as words: y and n as in the file, an empty cell as "not checked" (an export from before the flag). */
+  const flagTd = (r, f) => h('td', null, mark(h('span', null, r[f] === 'y' ? 'yes' : r[f] === 'n' ? 'no' : 'not checked'), 'lanes', f, W('k', r.k)));
   draw('churn-rows', LANES, (el) => {
     const min = lim('churn_claims') ?? 3;
     const rows = (R('lanes') || []).filter((l) => l.state !== 'done' && (N(l.claims) >= min || N(l.reassigned_n) > 0)).sort((a, b) => N(b.claims) - N(a.claims));
     const sel = P().p_lane, out = [];
-    const peekRow = (r) => { const pr = h('tr'); const td = h('td'); td.colSpan = 5; td.append(peek(r, el)); pr.append(td); return pr; };
+    const peekRow = (r) => { const pr = h('tr'); const td = h('td'); td.colSpan = 9; td.append(peek(r, el)); pr.append(td); return pr; };
     if (sel && peekIn === 'churn-rows' && !rows.some((r) => r.k === sel) && lane(sel)) out.push(peekRow(lane(sel)));
-    if (!rows.length) { const tr = h('tr'); const td = h('td', null, 'No churn now.'); td.colSpan = 5; tr.append(td); fill(el, ...out, tr); return; }
+    if (!rows.length) { const tr = h('tr'); const td = h('td', null, 'No churn now.'); td.colSpan = 9; tr.append(td); fill(el, ...out, tr); return; }
     for (const r of rows) {
       const here = peekHere(el, r.k);
       const tr = h('tr', here ? 'is-sel' : null); tr.setAttribute('data-key', encodeURIComponent(r.k));
       const b = btn('lb-linkbtn', 'lane', r.k, r.title); b.setAttribute('aria-expanded', String(here));
-      tr.append(h('td', null, b), h('td', null, gname(r.project)), h('td', null, STATE[r.state] || r.state), tdc(r.claims), tdc(r.reassigned_n));
+      tr.append(h('td', null, b), h('td', null, gname(r.project)), h('td', null, STATE[r.state] || r.state), tdc(r.claims), tdc(r.reassigned_n), h('td', null, mark(h('span', null, r.area || 'unmapped'), 'lanes', 'area', W('k', r.k))), flagTd(r, 'has_done_when'), flagTd(r, 'has_next'), flagTd(r, 'has_waits_on'));
       out.push(tr);
       if (here) out.push(peekRow(r));
     }
     fill(el, ...out);
   });
 
-  /* ================= waves ================= */
-  draw('gates', ['finish'], (el) => {
-    const gates = R('finish').filter((r) => r.kind === 'gate'), sel = P().p_gate;
-    if (!gates.length) { fill(el, empty('No gate replaces a finish lane.')); return; }
-    fill(el, ...gates.map((g) => {
-      const w = W('k', g.k);
-      const tr = h('div', 'lb-track'); tr.setAttribute('role', 'progressbar'); tr.setAttribute('aria-label', `${g.note}: dependency lanes done`);
-      tr.setAttribute('aria-valuemin', '0'); tr.setAttribute('aria-valuemax', g.deps_total || '0'); tr.setAttribute('aria-valuenow', g.deps_done || '0');
-      const f = h('div', 'lb-fill'); f.style.width = (100 * N(g.deps_done)) / Math.max(1, N(g.deps_total)) + '%'; tr.append(f);
-      const b = btn('lb-gate', 'gate', g.k, h('span', 'lb-gate-row', h('b', null, g.note), h('span', 'lb-meta', `wave ${g.wave} · ${g.lane}`), flag(STATE[g.state] || g.state)),
-        h('span', 'lb-gate-row', tr, h('span', 'num', cell(g.deps_done, 'finish', 'deps_done', w, 'b'), t(' of '), cell(g.deps_total, 'finish', 'deps_total', w), t(' done'))),
-        h('span', 'lb-meta', cell(g.deps_blocked, 'finish', 'deps_blocked', w), t(' blocked, '), cell(g.deps_inwork, 'finish', 'deps_inwork', w), t(' in work')));
-      b.setAttribute('aria-pressed', String(sel === g.k)); b.setAttribute('aria-controls', 'gate-panel');
-      return b;
-    }));
-  }, { what: 'the gates' });
-  draw('gp-lanes', [...LANES, 'finish'], (el) => {
-    const g = R('finish').find((r) => r.kind === 'gate' && r.k === P().p_gate); if (!g) { fill(el); return; }
-    laneList(el, (R('lanes') || []).filter((l) => l.state !== 'done' && l.gate_path.split(' ').includes(String(g.wave))).sort((a, b) => N(a.wave) - N(b.wave)), { empty: 'Every dependency lane is done.' });
-  }, { what: 'the lanes' });
-  draw('ladder', ['waves'], (el) => {
-    const sel = P().p_wave;
-    fill(el, ...R('waves').map((w) => {
-      const where = W('wave', w.wave), size = N(w.size) || 1;
-      const bar = h('div', 'lb-bar'); bar.setAttribute('role', 'img'); bar.setAttribute('aria-label', `Wave ${w.wave}: ${w.done} done, ${w.in_work} in work, ${w.blocked} blocked, ${w.rest} not started`);
-      for (const [k, cls] of [['done', 's-done'], ['in_work', 's-work'], ['blocked', 's-blocked'], ['rest', 's-backlog']]) { const v = N(w[k]); if (v) { const i = h('i', cls); i.style.width = (100 * v) / size + '%'; bar.append(i); } }
-      const word = w.phase === 'done' ? 'done' : w.phase === 'now' ? 'next open' : 'waiting';
-      const note = h('span', 'lb-rung-note', cell(w.done, 'waves', 'done', where, 'b'), t('/'), cell(w.size, 'waves', 'size', where, 'b'), t(' done · '), cell(w.in_work, 'waves', 'in_work', where), t(' in work'), N(w.blocked) ? h('span', null, t(' · ! '), cell(w.blocked, 'waves', 'blocked', where), t(' blocked')) : null);
-      const b = btn('lb-rung', 'wave', w.wave, h('span', 'lb-node' + (w.phase === 'done' ? ' is-done' : w.phase === 'now' ? ' is-now' : '')), h('span', 'lb-rung-label', h('b', null, `Wave ${w.wave}`), h('small', null, word + (w.gate ? ` · gate: ${w.gate}` : ''))), bar, note);
-      b.setAttribute('aria-pressed', String(sel === String(w.wave))); b.setAttribute('aria-controls', 'wave-panel');
-      return h('li', null, b);
-    }));
-  }, { what: 'the waves' });
-  draw('wvp-lanes', LANES, (el) => {
-    const w = P().p_wave; if (w === undefined || w === null || w === '') { fill(el); return; }
-    const order = { held: 0, active: 1, ready: 2, blocked: 3, backlog: 4, done: 5 };
-    laneList(el, (R('lanes') || []).filter((l) => l.wave === String(w)).sort((a, b) => order[a.state] - order[b.state]), { ask: true, empty: 'No lanes in this wave.' });
-  }, { what: 'the lanes' });
-
-  /* ================= upgrades ================= */
-  const upg = (s) => (R('upgrades') || []).filter((u) => u.section === s);
-  const trow = (u, cells) => { const tr = h('tr'); tr.setAttribute('data-key', `${encodeURIComponent(u.section)},${encodeURIComponent(u.ord)}`); cells.forEach((c) => tr.append(c)); return tr; };
-  const none = () => { const tr = h('tr'); tr.append(h('td', null, 'not checked')); return tr; };
-  draw('upg-tracks', ['upgrades'], (el) => { const rows = upg('track'); fill(el, ...(rows.length ? rows.map((u) => trow(u, [h('td', null, u.item), tdc(u.planned), tdc(u.in_work), tdc(u.blocked)])) : [none()])); });
-  draw('upg-road', ['upgrades'], (el) => { const rows = upg('roadmap'); fill(el, ...(rows.length ? rows.map((u) => trow(u, [h('td', null, u.item), h('td', null, chip(u.priority === 'high' ? 'is-flag' : '', u.priority))])) : [none()])); });
-  draw('upg-phases', ['upgrades'], (el) => { const rows = upg('phase'); fill(el, ...(rows.length ? rows.map((u) => h('li', null, mark(h('span', null, u.item), 'upgrades', 'item', W('item', u.item)))) : [h('li', 'lb-meta', 'not checked')])); });
   /* Open the view the link names, now that every drawing is registered. */
   started = true;
   const start = (location.hash || '').slice(1);
