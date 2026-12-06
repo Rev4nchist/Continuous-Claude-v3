@@ -89,6 +89,7 @@ export function boardFacts(rows, nowMs) {
   const age = (r) => Math.floor((nowMs - Date.parse(r.dave_ask_at)) / DAY);
   const held = rows.filter((r) => r.held && r.state !== 'done');
   const when = (v) => (v ? Date.parse(v) : NaN);
+  const lastSign = (r) => { const t = [when(r.last_work_at), when(r.last_note_at)].filter(Number.isFinite); return t.length ? Math.max(...t) : NaN; };
   return {
     lanes: rows.length,
     open: open.length,
@@ -103,8 +104,9 @@ export function boardFacts(rows, nowMs) {
     sessions: held.map((r) => ({
       // holder is the session's chosen name (the export's `holder`); the label with its handle is the fallback. goal is the GOAL sentence of the note.
       lane: r.id, holder: r.holder || r.holder_label || null, goal: r.goal || null, title: r.title, band: r.band || null,
-      last_work_at: r.last_work_at || null, lease_expires_at: r.lease_expires_at || null,
-      idle_hours: Number.isFinite(when(r.last_work_at)) ? Math.floor((nowMs - when(r.last_work_at)) / HOUR) : null,
+      last_work_at: r.last_work_at || null, last_note_at: r.last_note_at || null, lease_expires_at: r.lease_expires_at || null,
+      // B2: a session that wrote a note is not idle. The idle time counts from the newer of the last work and the last note.
+      idle_hours: Number.isFinite(lastSign(r)) ? Math.floor((nowMs - lastSign(r)) / HOUR) : null,
       lapsed: Number.isFinite(when(r.lease_expires_at)) ? when(r.lease_expires_at) < nowMs : false,
     })),
   };
@@ -212,7 +214,8 @@ export function canonicalFolder(p) {
  * The export program is the repo's export-dash-data.mjs; a test may name another with --exporter (checked by the caller).
  */
 function runExport(dir, exporter, repo, env) {
-  fs.mkdirSync(dir, { recursive: true });
+  // A path that is a file, or a parent that cannot be made: the failure line goes the same way as a failed exporter (exit 2), with no stack.
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { return { ok: false, line: `cannot make the export folder (${e.code || 'error'}): ${path.basename(dir)}`.slice(0, 160) }; }
   const r = spawnSync(process.execPath, [exporter, '--out', dir], { cwd: repo, env, encoding: 'utf8', timeout: EXPORT_RUN_MS, windowsHide: true });
   if (r.status === 0 && !r.error) return { ok: true };
   const text = `${r.stderr || ''}${r.stdout || ''}`.trim().split('\n').filter(Boolean).pop() || r.error?.message || `exit ${r.status}`;
