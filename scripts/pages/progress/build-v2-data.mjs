@@ -13,7 +13,7 @@ import { prDaysOf, weekWindows, gateDeps, goalOfFinish, idleDays, clockAndRef, r
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Output goes to a per-run folder: --out <dir> (required), so the bytes scanned are the bytes that upload.
 // --facts <facts.json> (required) is the file collect-facts.mjs wrote for this run: its asof is the one clock of the run, the same one Today prints.
-// --ref <git ref> (default fork/main) is the one ref the run reads history from.
+// --ref <git ref> (default fork/main) is the one ref the run reads git history and ROADMAP.md from. The review engine map is main's (see mapText).
 const argOf = (name) => { const i = process.argv.indexOf(name); return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : undefined; };
 const USAGE = 'usage: node build-v2-data.mjs --out <run folder> --facts <facts.json> [--ref <git ref>]';
 // A flag with no value (or the next flag as its value) is a usage error: a --ref with no value must not fall back to the default ref.
@@ -111,7 +111,9 @@ const HSTART = meta.history_start;
 const programRaw = run(process.execPath, ['scripts/review-engine/program.mjs', 'status', '--json']);
 const program = JSON.parse(programRaw);
 const programReadAt = new Date().toISOString();
-const mapText = run('git', ['show', `${REF}:docs/review-engine/map.md`]);
+// The map is read from main, not REF: program.mjs status (above) reads main's map and has no ref flag, so lanes, waves, waits_on and the
+// park (isParked) must come from that one file. --ref moves the history reads and ROADMAP.md only.
+const mapText = run('git', ['show', 'main:docs/review-engine/map.md']);
 
 // ---- lanes (reminders left out before the mask: the mask rewrites track) ------------------------------------------------------------------
 const allRows = readJson('lanes-all.json').rows;
