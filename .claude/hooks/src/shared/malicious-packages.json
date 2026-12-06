@@ -27198,6 +27198,18 @@
       "reason": "Malware in velnoric-schema-weaver (GHSA-8fpj-qc37-h6fr)",
       "date": "2026-12-04",
       "advisory": "https://github.com/advisories/GHSA-8fpj-qc37-h6fr"
+    },
+    "wyverent": {
+      "blocked_all": true,
+      "reason": "Malicious code in wyverent (npm) (GHSA-xqqc-2q97-jh9p)",
+      "date": "2026-12-06",
+      "advisory": "https://github.com/advisories/GHSA-xqqc-2q97-jh9p"
+    },
+    "kairo-bail-f3": {
+      "blocked_all": true,
+      "reason": "Malware in kairo-bail-f3 (GHSA-3hpj-fmwf-fvvg)",
+      "date": "2026-12-06",
+      "advisory": "https://github.com/advisories/GHSA-3hpj-fmwf-fvvg"
     }
   }
 }
