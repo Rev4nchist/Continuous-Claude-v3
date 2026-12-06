@@ -548,7 +548,7 @@ jobs:
       # uv may not download one (UV_PYTHON_DOWNLOADS=never below). A first-party action, pinned by full sha like checkout and setup-node.
       - name: Install Python 3.12 (setup-python, pinned)
         if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
-        timeout-minutes: 3
+        timeout-minutes: 2
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
