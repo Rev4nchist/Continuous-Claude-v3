@@ -62,6 +62,12 @@ describe('R4 to R6: the copies of the finish-line helpers', () => {
     assert.equal(findDataBlock(b)[2], '{"a":1}');
     assert.equal(findDataBlock('<script>let a=1</script>'), null);
   });
+  it('R4b findDataBlock does not take data-id or data-type for id or type', () => {
+    const wrong = '<script data-id="data" data-type="application/json">{"wrong":1}</script>';
+    const right = '<script id="data" type="application/json">{"right":1}</script>';
+    assert.equal(findDataBlock(wrong + right)[2], '{"right":1}');
+    assert.equal(findDataBlock(wrong), null);
+  });
   it('R5 asofText reads the facts clock, and says so when there is none', () => {
     const facts = { asof: { chicago: '2026-12-06 14:20', iso: '2026-12-06T20:20:00.000Z', tz: 'America/Chicago' } };
     assert.equal(asofText(facts), 'Sunday 6 December 2026 · as of 14:20 CST');

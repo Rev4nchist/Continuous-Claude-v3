@@ -34,6 +34,53 @@ describe('N1 to N3: the notes check and the stamp', () => {
   });
 });
 
+describe('M1 to M4: the four findings of CLI run 1 on PR for card pages-v1-join-count', () => {
+  const ID = '0123456789abcdef0123456789abcdef01234567';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v1m-'));
+  const write = (name, v) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(v)); return f; };
+  const data = write('data.json', fixtureData(STATUSES));
+  const facts = write('facts.json', FACTS);
+  const lists = { listA: [ID], setB: new Set(), minInt: 7, hide: null };
+
+  it('M1 a listed id in evidence_ref is masked in the saved file', () => {
+    const notes = write('m1.json', { tests: { 'coord.1': { status: 'met', evidence_ref: `merge ${ID} done` } } });
+    const out = path.join(dir, 'm1-out.json');
+    const r = saveV1Notes({ notes, data, facts, out, ids: [ID], lists });
+    assert.equal(r.code, 0);
+    assert.ok(!fs.readFileSync(out, 'utf8').includes(ID));
+  });
+  it('M2 the strict scan stops a listed id the mask missed: the old file stays, no temp file is left, the message names no id', () => {
+    const notes = write('m2.json', { tests: { 'coord.1': { status: 'met', evidence_ref: `merge ${ID} done` } } });
+    const sub = path.join(dir, 'm2');
+    fs.mkdirSync(sub);
+    const out = path.join(sub, 'v1-notes.json');
+    fs.writeFileSync(out, '{"old":true}');
+    const r = saveV1Notes({ notes, data, facts, out, ids: [], lists });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /scan/);
+    assert.ok(!r.err.includes(ID));
+    assert.equal(fs.readFileSync(out, 'utf8'), '{"old":true}');
+    assert.deepEqual(fs.readdirSync(sub), ['v1-notes.json']);
+  });
+  it('M3 a readable data file with no tests list is code 1, not a crash', () => {
+    const notes = write('m3.json', { tests: { 'coord.1': { status: 'met', evidence_ref: 'ref' } } });
+    for (const bad of [{ foo: 1 }, { tests: 'x' }, []]) {
+      const r = saveV1Notes({ notes, data: write('m3-data.json', bad), facts, out: path.join(dir, 'm3-out.json'), ids: [], lists });
+      assert.equal(r.code, 1);
+      assert.match(r.err, /data/);
+    }
+  });
+  it('M4 a tests value that is not an object is code 1 and nothing is saved', () => {
+    for (const [i, bad] of [[], null, '', 0, false].entries()) {
+      const notes = write('m4.json', { tests: bad });
+      const out = path.join(dir, `m4-out-${i}.json`);
+      const r = saveV1Notes({ notes, data, facts, out, ids: [], lists });
+      assert.equal(r.code, 1, `tests = ${JSON.stringify(bad)}`);
+      assert.equal(fs.existsSync(out), false);
+    }
+  });
+});
+
 describe('N2 and N4: saveV1Notes', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v1n-'));
   const write = (name, v) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(v)); return f; };
