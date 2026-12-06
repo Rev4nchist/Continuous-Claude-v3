@@ -55,4 +55,41 @@ export function idleDays(lane, now) {
   return { shown: Math.round(raw * 10) / 10, raw };
 }
 
+/**
+ * The one clock and ref of a run. `facts` is the facts.json that collect-facts.mjs wrote: Today reads its `asof` too, so both pages print
+ * the same minute. `ref` is the git ref the run reads history from; it goes into git arguments, so it must not read as an option.
+ * Returns { asof: ISO, ms, day, ref }. Throws on facts with no usable asof or a bad ref (a run must stop, not fall back to its own clock).
+ */
+export function clockAndRef(facts, ref = 'fork/main') {
+  const iso = facts?.asof?.iso;
+  const ms = typeof iso === 'string' ? Date.parse(iso) : NaN;
+  if (Number.isNaN(ms)) throw new Error('the facts file has no usable asof.iso: run collect-facts first');
+  if (typeof ref !== 'string' || !/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(ref)) throw new Error(`the ref ${JSON.stringify(ref)} is not a plain git ref`);
+  return { asof: new Date(ms).toISOString(), ms, day: facts.day?.date ?? '', ref };
+}
+
+/** The run name stamped in `updated.by` and in the csv record: the run and its day, not a role. */
+export const runName = (clock) => `pages-update${clock.day ? ` ${clock.day}` : ''}`;
+
+/** The stale limit of the datasets is the export's own value. A missing or bad value stops the run: a typed limit would hide a change. */
+export function staleAfterHours(meta) {
+  const h = meta?.stale_after_hours;
+  if (typeof h !== 'number' || !Number.isFinite(h) || h <= 0) throw new Error('the export meta has no usable stale_after_hours');
+  return h;
+}
+
+/**
+ * The park of the review engine lives in docs/review-engine/map.md (Dave, 2026-12-05), as the section heading below. If it moves to a config
+ * flag later, this constant and isParked change and nothing else. A missing, renamed or unreadable heading is NOT parked, so the alert shows.
+ */
+export const PARKED_HEADING = '## Parked to 2027';
+export const isParked = (mapText) => typeof mapText === 'string' && mapText.split(/\r?\n/).some((l) => l.startsWith(PARKED_HEADING));
+
+/** The go-idle alert: GO is set, nothing is active or in review, the cap is unused. It is off while the map is parked. */
+export function goIdleAlert(program, parked) {
+  if (parked) return false;
+  const bs = program?.counts?.byState ?? {};
+  return program?.go === true && (bs.active ?? 0) + (bs.review ?? 0) === 0 && (program?.cap?.used ?? 0) === 0;
+}
+
 export { dayNo, dayOf };
