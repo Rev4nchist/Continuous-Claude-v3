@@ -108,7 +108,8 @@ const dayIso = (day) => new Date(day * DAY_MS).toISOString().slice(0, 10);
 
 /**
  * The date a due text names, as YYYY-MM-DD, or null. A due text starts with MM-DD ("12-12", "12-12 [S]", "12-31 re-read") or is "Today".
- * The year comes from the facts clock (asofDate, YYYY-MM-DD): a MM-DD more than 6 months before the as-of month is in the next year.
+ * The year comes from the facts clock (asofDate, YYYY-MM-DD): the year that puts the MM-DD nearest the as-of date. A month more than 6 months
+ * before the as-of month is in the next year; a month more than 6 months after it is in the year before.
  */
 export function dueDay(due, asofDate) {
   const text = String(due ?? '');
@@ -117,16 +118,18 @@ export function dueDay(due, asofDate) {
   if (!m) return null;
   const [month, day] = [Number(m[1]), Number(m[2])];
   const [asofYear, asofMonth] = asofDate.split('-').map(Number);
-  const year = asofMonth - month > 6 ? asofYear + 1 : asofYear;
+  let year = asofYear;
+  if (asofMonth - month > 6) year += 1;
+  else if (month - asofMonth > 6) year -= 1;
   const check = new Date(Date.UTC(year, month - 1, day));
   if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
   return check.toISOString().slice(0, 10);
 }
 
-/** The one day scale of the page. Day numbers in, a percent text out; the calendar pins and the today marker all use it. */
+/** The one day scale of the page. Day numbers in, a percent text out (clamped to 0..100); the calendar pins and the today marker all use it. */
 export function makeDayScale(startDay, endDay) {
   const span = endDay - startDay;
-  return (day) => `${(span > 0 ? ((day - startDay) / span) * 100 : 0).toFixed(2)}%`;
+  return (day) => `${(span > 0 ? Math.min(100, Math.max(0, ((day - startDay) / span) * 100)) : 0).toFixed(2)}%`;
 }
 
 const sourceState = (s) => (s.ok ? (s.stale ? 'stale' : 'ok') : 'not checked');
@@ -155,9 +158,11 @@ export function buildView(facts, data, notes) {
     for (const t of mine) if (t.status in counts) counts[t.status] += 1;
     const openDays = mine.filter((t) => t.status !== 'met').map((t) => dueDay(t.due, today)).filter(Boolean).map(isoDay);
     const pinDay = openDays.length ? Math.max(...openDays) : null;
+    // met: every test met. open: an open test has a date (the pin). open_undated: an open test, or no test, and no date to draw.
+    const state = counts.total > 0 && counts.met === counts.total ? 'met' : pinDay === null ? 'open_undated' : 'open';
     return {
-      key: g.k, name: g.n, color: g.c, counts,
-      pin: pinDay === null ? null : { date: dayIso(pinDay), pct: pct(pinDay) },
+      key: g.k, name: g.n, color: g.c, counts, state,
+      pin: pinDay === null ? null : { date: dayIso(pinDay), pct: pct(pinDay), overdue: pinDay < todayDay },
       tests: mine.map((t) => ({ id: t.id, name: t.name, status: t.status, due: t.due })),
     };
   });

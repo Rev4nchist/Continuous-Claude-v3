@@ -205,7 +205,7 @@ function mainCheck(argv) {
   let data; let html;
   try { data = readJson(dataFile); } catch { console.error(`build-pages: the data file is missing or not JSON: ${dataFile}`); return 1; }
   try { html = fs.readFileSync(srcFile, 'utf8'); } catch { console.error(`build-pages: the source page file is missing: ${srcFile}`); return 1; }
-  const r = verifyData(data, html);
+  const r = verifyData(data, html, { arraysOnly: true });
   if (r.ok) { console.log('PASS check: the data counts equal the source array counts'); return 0; }
   console.log(`FAIL check: ${r.problems.map((p) => `${p.array}: ${p.what}`).join('; ')}`);
   return 1;

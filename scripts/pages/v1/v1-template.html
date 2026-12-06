@@ -54,7 +54,7 @@
   counts.appendChild(days);
 
   var reads = $('v1-reads');
-  if (!view.next_reads.length) reads.appendChild(el('li', 'v1-empty', 'No dated read is open'));
+  if (!view.next_reads.length) reads.appendChild(el('li', 'v1-empty', 'No upcoming dated read is open'));
   view.next_reads.forEach(function (r) { reads.appendChild(el('li', '', r.name + ' (' + r.date + ')')); });
 
   var areas = $('v1-areas');
@@ -66,12 +66,16 @@
     row.appendChild(label);
     var track = el('div', 'v1-track');
     view.scale.ticks.forEach(function (t) { var tk = el('i', 'v1-tick'); tk.style.left = t.pct; tk.title = t.date; track.appendChild(tk); });
-    if (a.pin) {
+    if (a.state === 'met') {
+      var done = el('i', 'v1-bar'); done.style.right = '0'; done.style.background = COLOR.met; track.appendChild(done);
+    } else if (a.pin) {
       var bar = el('i', 'v1-bar'); bar.style.width = a.pin.pct; bar.style.background = a.counts.not_met ? COLOR.not_met : COLOR.partial;
       track.appendChild(bar);
-      var pin = el('i', 'v1-pin'); pin.style.left = a.pin.pct; pin.title = a.pin.date; track.appendChild(pin);
+      var pin = el('i', 'v1-pin'); pin.style.left = a.pin.pct; pin.title = a.pin.date + (a.pin.overdue ? ' (overdue)' : '');
+      if (a.pin.overdue) pin.style.background = COLOR.not_met;
+      track.appendChild(pin);
     } else {
-      var done = el('i', 'v1-bar'); done.style.right = '0'; done.style.background = COLOR.met; track.appendChild(done);
+      track.appendChild(el('span', 'v1-empty', 'Open, no date'));
     }
     var today = el('i', 'v1-today'); today.style.left = view.today_pct; today.title = view.asof_date; track.appendChild(today);
     row.appendChild(track);
