@@ -176,3 +176,35 @@ test('P13: publish-page refuses an --out that reaches outside .claudedocs throug
     rmSync(target, { recursive: true, force: true });
   }
 });
+
+// ---- card progress-regions-cut: the regions of the built page --------------------------------------------------------------------------
+const regions = () => import('./page-regions.mjs');
+const CLEAN = [
+  '<section id="overview"><button data-act="view" data-val="overview" aria-controls="overview">Overview</button>',
+  '<table data-area-table><tbody data-draw="area-rows"></tbody></table></section>',
+  '<script>draw(\'area-rows\', () => { row.setAttribute(\'data-row\', \'unmapped\'); }); data-row="unmapped"</script>',
+].join('\n');
+
+test('P14: the built repo page has no ask list, no held-now tiles, no dangling view target and an unmapped row', async () => {
+  const { regionProblems } = await regions();
+  assert.deepEqual(regionProblems(buildPage(HERE)), []);
+});
+
+test('P15: the region check names each problem: an ask list, held-now tiles, a dangling target, an orphan draw name, a holder, no unmapped row', async () => {
+  const { regionProblems } = await regions();
+  assert.deepEqual(regionProblems(CLEAN), []);
+  const cases = [
+    [`${CLEAN}<section aria-labelledby="h-needs"><h2 id="h-needs">Needs you</h2></section>`, /h-needs/],
+    [`${CLEAN}<div data-draw="needs-rows"></div>`, /needs-rows/],
+    [`${CLEAN}<h2 id="h-move">Your move</h2>`, /h-move/],
+    [`${CLEAN}<h2 id="h-held">Held now</h2><div data-draw="held-tiles"></div>`, /h-held/],
+    [`${CLEAN}<button data-act="view" data-val="waves" aria-controls="waves">Waves</button>`, /waves/],
+    [`${CLEAN}<button data-act="alert" data-val="assignments|idle">!</button>`, /assignments/],
+    [`${CLEAN}<div aria-controls="upgrades"></div>`, /upgrades/],
+    [`${CLEAN}<div data-draw="no-handler-for-this"></div>`, /no-handler-for-this/],
+    [`${CLEAN}<td data-field="holder"></td>`, /holder/],
+    [CLEAN.replace(/data-row/g, 'data-x'), /unmapped/],
+    [CLEAN.replace('data-area-table', 'data-other'), /area/],
+  ];
+  for (const [text, re] of cases) assert.match(regionProblems(text).join('\n'), re, re.toString());
+});
