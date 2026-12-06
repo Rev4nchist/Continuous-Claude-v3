@@ -498,3 +498,38 @@ test('D9 guard: the old asks map still renders the asks with their recommendatio
   assert.ok(html.includes('<b>3</b>wait on you'));
   assert.ok(!html.includes('Decide today'));
 });
+
+/*
+ * Card pages-export-refresh (A3), render side:
+ *   X1 the session row prints the goal of the export when the seat typed none, and the seat's goal still wins
+ *   X2 a stale lane export shows its own banner with the hours and keeps the build-age banner hidden; a fresh export keeps both hidden
+ *   X3 the page script carries the export read time, so an open page raises the export banner at the deadline
+ */
+const X_SESSION = { lane: 'held-card', holder: 'Seat Name', title: 'Card title', band: null, goal: 'GOAL: from the export', last_work_at: '2026-12-02T12:00:00Z', lease_expires_at: '2026-12-03T00:00:00Z', idle_hours: 1, lapsed: false };
+const xFacts = (exportRead, stale) => A2_FACTS({
+  sources: [{ name: 'lane-export', ok: true, read_at: exportRead, ...(stale ? { stale: true } : {}) }],
+  board: { ...A2_FACTS().board, sessions: [X_SESSION] },
+});
+
+test('X1 the session row prints the export goal when the notes carry none, and the notes goal wins when it exists', () => {
+  const none = renderToday(xFacts('2026-12-02T12:30:00Z', false), {});
+  assert.ok(none.includes('GOAL: from the export'), 'goal of the export');
+  assert.ok(none.includes('Seat Name'), 'holder name');
+  const typed = renderToday(xFacts('2026-12-02T12:30:00Z', false), { sessions: { 'held-card': { goal: 'Goal the seat typed.' } } });
+  assert.ok(typed.includes('Goal the seat typed.'));
+  assert.ok(!typed.includes('GOAL: from the export'));
+});
+
+test('X2 a stale lane export raises its own banner with the hours; a fresh export keeps it hidden', () => {
+  const old = renderToday(xFacts('2026-12-02T03:00:00Z', true), {});
+  assert.ok(/<div class="banner" id="stale-export">The lane export is 10 hours old/.test(old), 'visible, with the hours');
+  assert.ok(old.includes('<div class="banner" id="stale" hidden>'), 'the build-age banner stays hidden');
+  const fresh = renderToday(xFacts('2026-12-02T12:30:00Z', false), {});
+  assert.ok(fresh.includes('<div class="banner" id="stale-export" hidden>'));
+});
+
+test('X3 the page script carries the export read time and checks it against the export limit', () => {
+  const html = renderToday(xFacts('2026-12-02T12:30:00Z', false), {});
+  assert.ok(html.includes(`var e=${Date.parse('2026-12-02T12:30:00Z')}`), 'export read time in the script');
+  assert.ok(html.includes("getElementById('stale-export')"));
+});
