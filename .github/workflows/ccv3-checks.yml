@@ -544,11 +544,19 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$f" --strip-components=1 -C "$RUNNER_TEMP/uv-bin" uv-x86_64-unknown-linux-gnu/uv
           echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/uv-bin/uv" --version
-      # The lockfile install. The runner image holds Python 3.12; uv may not download another one. --extra dev: pytest-timeout is in
+      # Python 3.12 for the sync. The ubuntu-26.04 runner image holds Python 3.14 only (first Linux run 47666940610 failed on that), and
+      # uv may not download one (UV_PYTHON_DOWNLOADS=never below). A first-party action, pinned by full sha like checkout and setup-node.
+      - name: Install Python 3.12 (setup-python, pinned)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
+        timeout-minutes: 3
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # The lockfile install. The interpreter comes from the setup-python step above. --extra dev: pytest-timeout is in
       # the dev EXTRA of opc/pyproject.toml, not in the dev dependency group, and uv sync installs no extra by default.
       # --no-cache: the downloads go straight to the venv and no copy stays in ~/.cache/uv (the CUDA wheels are about 3 GB; the runner disk is about 14 GB).
       # The later opc steps wait for this step (id opc-sync): without that, pytest would run on a broken venv.
-      - name: Install opc dependencies (uv.lock, Python 3.12 from the runner)
+      - name: Install opc dependencies (uv.lock, Python 3.12 from setup-python)
         id: opc-sync
         if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' }}
         working-directory: opc
