@@ -161,3 +161,74 @@ test('before 06:00 Chicago the clock line names the last work day', () => {
     assert.ok(r.lines.includes('clock: 2026-12-06T10:00:00.000Z | Chicago 2026-12-06 04:00 | day 2026-12-05 (before 06:00, last work day)'), r.lines.join('\n'));
   });
 });
+
+// Card pages-pins-one-source (A8): the pins come from the registry file, not from a table in the script.
+const REG_TODAY = { id: 'pages-today', url: 'https://claude.ai/artifact/Kce9uoo2xouCuPoTFtM5hW', source: null, session: 'pages', content_model: 'generated', pin: { name: 'today', titles: ['Today'], checks: ['title', 'asof'] } };
+const REG_DENY = { id: 'pages-finish-line-retired', url: 'https://claude.ai/artifact/EdBj6CPaGXx4PrvhBP2Nkj', source: null, session: 'pages', content_model: 'retired', deny: 'the Finish Line page is retired. Never publish to it.', pin: { name: 'finish' } };
+
+/** A registry file with the given entries, next to the run files. */
+const registry = (dir, entries) => {
+  const p = path.join(dir, 'artifacts.json');
+  fs.writeFileSync(p, JSON.stringify({ artifacts: entries }));
+  return p;
+};
+
+test('a page whose registry entry carries a deny is refused, exit 1, and the reason prints', () => {
+  withRun(5, ({ dir, file, argv }) => {
+    const f = file('finish.html', today('Finish Line', '2026-12-06T16:00:00Z'));
+    const reg = registry(dir, [REG_TODAY, REG_DENY]);
+    const r = run(argv('--artifacts', reg, '--page', `finish=${f}`));
+    assert.equal(r.code, 1);
+    assert.match(r.lines.join('\n'), /retired/);
+  });
+});
+
+test('a page name with no entry in the registry file stops the run, exit 2, and names the file', () => {
+  withRun(5, ({ dir, file, argv }) => {
+    const f = file('today.html', today('Today', '2026-12-06T16:00:00Z'));
+    const reg = registry(dir, [REG_DENY]); // no today entry
+    const r = run(argv('--artifacts', reg, '--page', `today=${f}`));
+    assert.equal(r.code, 2);
+    assert.match(r.lines.join('\n'), /no pin .*artifacts\.json/);
+  });
+});
+
+test('the pins are read from the registry file: a title the file allows passes, one it does not allow stops', () => {
+  withRun(5, ({ dir, file, argv }) => {
+    const reg = registry(dir, [{ ...REG_TODAY, pin: { name: 'today', titles: ['Only This Title'], checks: ['title'] } }]);
+    const ok = file('a.html', today('Only This Title', '2026-12-06T16:00:00Z'));
+    const bad = file('b.html', today('Today', '2026-12-06T16:00:00Z')); // allowed by the old table, not by this file
+    assert.equal(run(argv('--artifacts', reg, '--page', `today=${ok}`)).code, 0);
+    assert.equal(run(argv('--artifacts', reg, '--page', `today=${bad}`)).code, 1);
+  });
+});
+
+test('a registry entry with a pin block but no checks list stops the run: a pin can not turn its checks off by omission', () => {
+  withRun(5, ({ dir, file, argv }) => {
+    const reg = registry(dir, [{ ...REG_TODAY, pin: { name: 'today', titles: ['Today'] } }]);
+    const f = file('t.html', today('Today', '2026-12-06T16:00:00Z'));
+    const r = run(argv('--artifacts', reg, '--page', `today=${f}`));
+    assert.equal(r.code, 2);
+    assert.match(r.lines.join('\n'), /checks/);
+  });
+});
+
+test('--artifacts without the test flag is a usage error', () => {
+  withRun(5, ({ dir, file, argv }) => {
+    const f = file('t.html', today('Today', '2026-12-06T16:00:00Z'));
+    const reg = registry(dir, [REG_TODAY]);
+    const r = run(argv('--artifacts', reg, '--page', `today=${f}`), { noFlag: true });
+    assert.equal(r.code, 2);
+    assert.match(r.lines.join('\n'), /tests only/);
+  });
+});
+
+test('the real registry holds the three pins: Today and Lane Progress pass, the retired Finish Line is refused', () => {
+  withRun(5, ({ file, argv }) => {
+    const t = file('today.html', today('Today', '2026-12-06T16:00:00Z'));
+    const p = file('progress.html', progress('CCv3 Lane Progress'));
+    const f = file('finish.html', today('Finish Line', '2026-12-06T16:00:00Z'));
+    assert.equal(run(argv('--page', `today=${t}`, '--page', `progress=${p}`)).code, 0);
+    assert.equal(run(argv('--page', `finish=${f}`)).code, 1);
+  });
+});
