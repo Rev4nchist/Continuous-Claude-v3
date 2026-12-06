@@ -108,9 +108,13 @@ test('P8: publish-page writes only inside .claudedocs and prints a write pinned 
 test('P9: a checkout with CRLF line ends builds the same page and passes the check', () => {
   const s = scratch();
   try {
-    for (const f of FILES) edit(s.dir, f, (x) => x.replace(/\n/g, '\r\n'));
+    // \r?\n: a checkout that is already CRLF stays CRLF (a plain \n replace would write CR CR LF).
+    for (const f of [...FILES, 'store-copy.json']) edit(s.dir, f, (x) => x.replace(/\r?\n/g, '\r\n'));
     assert.ok(readFileSync(join(s.dir, 'page-src.html'), 'utf8').includes('\r\n'));
+    assert.ok(!readFileSync(join(s.dir, 'page-src.html'), 'utf8').includes('\r\r'));
     assert.equal(buildPage(s.dir), buildPage(HERE));
-    assert.equal(checkPage(s.dir).ok, checkPage(HERE).ok);
+    const r = checkPage(s.dir);
+    assert.deepEqual(r.files, []);
+    assert.equal(r.ok, true);
   } finally { s.done(); }
 });
