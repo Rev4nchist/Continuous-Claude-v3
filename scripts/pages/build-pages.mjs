@@ -18,7 +18,7 @@ import * as crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readIdList, maskListed } from '../coordination/board-mask.mjs';
-import { renderToday } from './today-render.mjs';
+import { renderToday, headlineProblems } from './today-render.mjs';
 import { findDataBlock, MARKER } from './finish-line-render.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -166,6 +166,8 @@ export function build(argv) {
   if (notesFile) { try { notes = readJson(notesFile); } catch { return { code: 1, err: 'build-pages: notes file is missing or not JSON' }; } }
   const typed = typedTimes(notes);
   if (typed.length) return { code: 1, err: `build-pages: a clock time is typed in the notes (${typed.join(', ')}); the page takes times from the facts` };
+  const headline = headlineProblems(notes, facts);
+  if (headline.length) return { code: 1, err: `build-pages: ${headline[0]}` };
   const root = path.resolve(arg(argv, '--root') || primaryRoot());
   let ids;
   try { ids = readIdList(root); } catch { return { code: 1, err: 'build-pages: the listed-id list could not be read; nothing built' }; }

@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { readIdList } from '../coordination/board-mask.mjs';
 import { loadLists, scanText } from '../coordination/scan-listed.mjs';
 import { primaryRoot, scrubDeep, typedTimes } from './build-pages.mjs';
+import { headlineProblems } from './today-render.mjs';
 
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const arg = (argv, name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -60,6 +61,23 @@ function shapeProblem(notes) {
 }
 
 /**
+ * One line for the first problem of notes.decisions, or null. The shape is { laneId: { action: "decide" | "none", text } }.
+ * A key must be a lane with an ask row in the facts: a decision is about a flagged ask. A held session with no ask has nothing to decide
+ * and the page would not show it, so it is refused like any other lane the board does not flag.
+ */
+function decisionsProblem(notes, facts) {
+  if (notes.decisions === undefined) return null;
+  if (!isRecord(notes.decisions)) return 'decisions must be an object of laneId: { action, text }';
+  for (const [id, d] of Object.entries(notes.decisions)) {
+    if (!isRecord(d) || !['decide', 'none'].includes(d.action) || typeof d.text !== 'string' || d.text.trim() === '') return `decisions[${id}] must be { action: "decide" or "none", text }`;
+  }
+  const board = isRecord(facts.board) ? facts.board : null;
+  const ids = new Set((board?.asks?.rows || []).map((r) => r.id));
+  const bad = Object.keys(notes.decisions).filter((k) => !ids.has(k));
+  return bad.length ? `decisions: ${bad.join(', ')} not a lane ask on the board (a lane with an ask row in the facts is needed; no lane export means no decisions)` : null;
+}
+
+/**
  * Check the notes and save them. { notes, facts, out } are file paths; `ids` is the listed-id list (a test passes its own; a run reads it).
  * Returns { code: 0, out, taps, day, masked } or { code: 1, err }, err one line. Nothing is written on code 1.
  */
@@ -73,6 +91,10 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists,
   if (problem) return { code: 1, err: `save-notes: ${problem}` };
   const typed = typedTimes(notes);
   if (typed.length) return { code: 1, err: `save-notes: a clock time is typed in the notes (${typed.join(', ')}); the page takes times from the facts` };
+  const decisions = decisionsProblem(notes, facts);
+  if (decisions) return { code: 1, err: `save-notes: ${decisions}` };
+  const headline = headlineProblems(notes, facts);
+  if (headline.length) return { code: 1, err: `save-notes: ${headline[0]}` };
   // An explicit `out` may be relative to the folder of the run; the environment value may not (see defaultOut).
   let named = { out };
   if (!out) named = defaultOut(env);
@@ -85,7 +107,13 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists,
     if (scanLists === undefined) scanLists = { listA: list, setB: new Set(), minInt: 7, hide: null };
     if (list === undefined) list = readIdList(path.resolve(root || primaryRoot()));
   } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
-  const scrubbed = scrubDeep({ ...notes, day }, list);
+  // The facts clock stamps the notes. A typed as-of is replaced, like a typed day. It is stored as epoch milliseconds, a number with no clock
+  // text, so a saved file that goes back into the build or into save-notes does not trip the typed-time check.
+  const stamped = { ...notes, day };
+  delete stamped.asof;
+  const asofMs = isRecord(facts.asof) ? Date.parse(facts.asof.iso) : NaN;
+  if (Number.isFinite(asofMs)) stamped.asof = asofMs;
+  const scrubbed = scrubDeep(stamped, list);
   const target = path.resolve(named.out);
   const temp = `${target}.${process.pid}.tmp`;
   try {
