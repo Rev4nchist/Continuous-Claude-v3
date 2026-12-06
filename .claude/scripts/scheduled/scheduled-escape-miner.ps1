@@ -87,10 +87,11 @@ function Stop-Child([int]$childId) {
   Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue
 }
 
+# Starts node in the repo folder: fix-chains reads git from its working directory, and Task Scheduler starts a task in another folder.
 # Starts node. A start failure (node not found) is logged and returns $null. $p.Handle is read first: without it .ExitCode can come back empty.
 function Start-Child([string]$argText, [string]$outFile, [string]$errFile) {
   try {
-    $p = Start-Process -FilePath $node -ArgumentList $argText -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile -ErrorAction Stop
+    $p = Start-Process -FilePath $node -ArgumentList $argText -WorkingDirectory $R -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile -ErrorAction Stop
     $null = $p.Handle
     return $p
   } catch {

@@ -94,8 +94,10 @@ function fixture({ withFc = true, withCa = true, withTree = true } = {}) {
 }
 
 function envFor(fx, extraEnv = {}) {
+  // Inherited CCV3_ESCAPE_MINER_* values are dropped first: one in the caller's shell must not send a test to a real script or the live ledger.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CCV3_ESCAPE_MINER_/i.test(k)));
   const env = {
-    ...process.env, CCV3_ESCAPE_MINER_REPO_ROOT: fx.repo, CCV3_ESCAPE_MINER_LOG: fx.log, CCV3_ESCAPE_MINER_MUTEX: fx.mutex,
+    ...inherited, CCV3_ESCAPE_MINER_REPO_ROOT: fx.repo, CCV3_ESCAPE_MINER_LOG: fx.log, CCV3_ESCAPE_MINER_MUTEX: fx.mutex,
     FAKE_ORDER_FILE: fx.order, FAKE_FC_CALL: fx.fc, FAKE_CA_CALL: fx.ca, FAKE_LOG_DIR: fx.logDir, TEMP: fx.tempDir, TMP: fx.tempDir, ...extraEnv,
   };
   for (const k of Object.keys(extraEnv)) if (extraEnv[k] === undefined) delete env[k];
