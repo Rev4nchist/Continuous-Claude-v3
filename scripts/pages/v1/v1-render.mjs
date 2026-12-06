@@ -98,3 +98,9 @@ export function forScript(value) {
     .split(String.fromCharCode(0x2028)).join('\\u2028')
     .split(String.fromCharCode(0x2029)).join('\\u2029');
 }
+
+// STUBS in the RED commit of card pages-v1-template: empty answers.
+export function dueDay() { return null; }
+export function makeDayScale() { return () => ''; }
+export function buildView() { return {}; }
+export function renderV1() { return ''; }
