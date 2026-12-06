@@ -1,5 +1,5 @@
 {
-  "count": 13,
+  "count": 12,
   "minExecuted": 850,
   "failing": [
     {
@@ -49,10 +49,6 @@
     {
       "id": "tests.unit.test_behavioral_config.TestTemplateContentIntegrity::test_rules_md_template_has_severity_system",
       "reason": "stale test: RULES.md was merged into CLAUDE.md on 2026-09-24, the RULES.md template no longer holds this section"
-    },
-    {
-      "id": "tests.unit.test_recall_learnings.TestSearchLearningsPostgres::test_vector_search_with_embeddings",
-      "reason": "the mock embedder records no call (calls is empty); cause not verified"
     }
   ]
 }
