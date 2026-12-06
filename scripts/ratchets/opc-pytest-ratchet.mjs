@@ -7,7 +7,7 @@
  * baseline. A baseline test that now passes (FIXED), or that did not run (GONE: missing or skipped), also fails the gate
  * until the author removes it from the baseline in the same pull request: an id left there would let the test break
  * again unseen. The baseline may only shrink: with --prev (the copy on the base branch) an id that is new to the
- * baseline fails.
+ * baseline fails, and a lower minExecuted fails (the floor may only rise).
  * The baseline holds minExecuted, the fewest tests that must run (skipped ones do not count): a truncated or
  * mass-skipped run fails.
  *
@@ -116,6 +116,8 @@ function main(argv) {
       if (prev.problems.length) { for (const p of prev.problems) console.error(`BASE BASELINE: ${p}`); return 1; }
       const added = [...base.ids].filter((id) => !prev.ids.has(id));
       if (added.length) { for (const id of added) console.error(`BASELINE GREW: ${id} is new to the baseline (the baseline may only shrink)`); bad++; }
+      // The floor may only rise: with the same ids a lower minExecuted would let a mass-skipped run pass (CodeRabbit CLI finding on 6d974bb8).
+      if (base.minExecuted < prev.minExecuted) { console.error(`FLOOR LOWERED: minExecuted fell from ${prev.minExecuted} on the base branch to ${base.minExecuted} (the floor may only rise)`); bad++; }
     }
   }
 
