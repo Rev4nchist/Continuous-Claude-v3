@@ -664,6 +664,26 @@ async function callEngine(ctx, eng, t) {
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 const listPath = (ctx) => path.join(ctx.records, 'cli-pairs', 'sweep-runs.jsonl');
 const readList = (ctx) => readLines(listPath(ctx));
+const startsPath = (ctx) => path.join(ctx.records, 'cli-pairs', 'sweep-starts.jsonl');
+
+/**
+ * Card review-record-checks: the pinned mark comes FIRST. The engine writes its record once and never replaces it, so the sweep cannot put a mark
+ * inside it, and the finish line (appendList) comes after the run and the audit. A kill between the two left a pinned-copy record that READY read as a
+ * live one. This line goes to its own file (a start line in sweep-runs.jsonl would read as a failed line to alreadyRun) before the engine call;
+ * review-status.mjs readEngineInput reads it. Pinned runs only. Returns false after one logged line when the mark cannot be written: no run without it.
+ */
+function appendStartMark(ctx, t) {
+  const line = { v: 1, ts: new Date(ctx.now()).toISOString(), pinned: true, pr: t.pr, head: t.head, engineSha: ctx.args.engineSha, kind: t.kind };
+  try {
+    mkdirSync(path.dirname(startsPath(ctx)), { recursive: true });
+    ctx.appendFile(startsPath(ctx), `${JSON.stringify(line)}\n`);
+    return true;
+  } catch (err) {
+    ctx.log(`local-review-sweep: the start mark of PR ${t.pr} was not written (${clip(String(err?.message ?? err))}): no pinned run without its mark`);
+    ctx.failed = true;
+    return false;
+  }
+}
 
 /** Why a run with a record does not count, or null when it counts (the final definition: every condition below must hold). */
 function notCounted({ eng, record, audit, copyGone, copyChanged, label }) {
@@ -836,6 +856,7 @@ async function runTarget(ctx, t) {
     ctx.log(`local-review-sweep: live cap: ${load.liveStarts} live starts in 7 days + 1 + retry_max ${load.retryMax} pass the cap of ${load.cap}: the sweep stops`);
     return 'live-cap';
   }
+  if (eng.pinned && !appendStartMark(ctx, t)) return null;
   const res = (await callEngine(ctx, eng, t)) ?? {};
   if (!res.recordPath) return noRecord(ctx, eng, t, res);
   ctx.runsStarted += 1;
