@@ -29,10 +29,11 @@
 //   E11 default log folder, prune                                           E12 temp files in %TEMP% or left behind
 //   E13 node start failure hidden                                           E14 registration (real tasks.json)
 //   E15 the exact tasks.json entry                                          E16 test file not in the test:scripts list
+//   E17 the scripts run in the wrong folder (fix-chains reads git from process.cwd())
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,7 +62,7 @@ appendFileSync(process.env.FAKE_ORDER_FILE, P + '\\n');
 let grandchild = null;
 if (process.env['FAKE_' + K + '_GRANDCHILD']) grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).pid;
 writeFileSync(process.env['FAKE_' + K + '_CALL'], JSON.stringify({
-  argv: process.argv.slice(2), pid: process.pid, grandchild, envKeys: Object.keys(process.env), script: process.argv[1],
+  argv: process.argv.slice(2), cwd: process.cwd(), pid: process.pid, grandchild, envKeys: Object.keys(process.env), script: process.argv[1],
   tempTmp: list(process.env.TEMP).filter((f) => /^tmp.*\\.tmp$/i.test(f)), logDirFiles: list(process.env.FAKE_LOG_DIR),
 }));
 if (K === 'FC' && process.env.FAKE_FC_PARTIAL) writeFileSync(process.env.FAKE_FC_PARTIAL, 'partial row\\n');
@@ -103,10 +104,10 @@ function envFor(fx, extraEnv = {}) {
 const PS_ARGS = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', WRAPPER];
 const guard = () => assert.ok(existsSync(WRAPPER), `wrapper not written yet: ${WRAPPER}`);
 
-function run(fx, extraEnv = {}) {
+function run(fx, extraEnv = {}, cwd = undefined) {
   guard();
   const started = Date.now();
-  const r = spawnSync('powershell.exe', PS_ARGS, { env: envFor(fx, extraEnv), encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  const r = spawnSync('powershell.exe', PS_ARGS, { env: envFor(fx, extraEnv), cwd, encoding: 'utf8', windowsHide: true, timeout: 120000 });
   return { status: r.status, ms: Date.now() - started, log: existsSync(fx.log) ? readFileSync(fx.log, 'utf8') : '', out: r.stdout ?? '', err: r.stderr ?? '' };
 }
 const called = (file) => JSON.parse(readFileSync(file, 'utf8'));
@@ -327,4 +328,16 @@ test('E16 npm run test:scripts lists this test file', () => {
   // Breaks when the file is dropped from the list: the wrapper would then have no gate that runs.
   const scripts = JSON.parse(readFileSync(PACKAGE, 'utf8')).scripts['test:scripts'];
   assert.ok(scripts.split(/\s+/).includes('scripts/scheduled/scheduled-escape-miner.test.mjs'));
+});
+
+test('E17 both scripts start in the repo folder, even when the wrapper is started from another folder', win, () => {
+  // Breaks when Start-Process sets no -WorkingDirectory: fix-chains.mjs builds its git runner from process.cwd(), and Task Scheduler
+  // starts a task in another folder, so a scheduled run would read the wrong checkout (CodeRabbit CLI run 1, major).
+  const fx = fixture();
+  const elsewhere = join(fx.root, 'elsewhere');
+  mkdirSync(elsewhere, { recursive: true });
+  const r = run(fx, {}, elsewhere);
+  assert.equal(r.status, 0, r.log + r.err);
+  const real = (p) => realpathSync.native(p);
+  for (const f of [fx.fc, fx.ca]) assert.equal(real(called(f).cwd), real(fx.repo), `stub cwd ${called(f).cwd}`);
 });
