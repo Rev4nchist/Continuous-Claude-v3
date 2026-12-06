@@ -66,6 +66,8 @@ export function findLiteral(html, name) {
       i = e + 1; continue;
     }
     if (c === '(') throw new ExtractError(name, 'call or group in a literal');
+    if (c === '=' && html[i + 1] === '>') throw new ExtractError(name, 'arrow function in a literal');
+    if (c === 'f' && html.startsWith('function', i) && !/[\w$]/.test(html[i - 1] || '') && !/[\w$]/.test(html[i + 8] || '')) throw new ExtractError(name, 'function in a literal');
     if (c === '[' || c === '{') { if (depth === 1) pending = true; depth++; continue; }
     if (c === ']' || c === '}') {
       depth--;
@@ -121,7 +123,14 @@ export function countOf(rows) {
   return { rows: rows.length, arrays, leaves, sha256: sha(JSON.stringify(rows)) };
 }
 
-function joinTests(arrays) {
+/** The one id rule (see idRule in v1-schema.json): <areaKey>.<n>, n from 1 in garea order. v1-render.mjs imports it. */
+export const testId = (areaKey, n) => `${areaKey}.${n}`;
+
+/**
+ * The tests of the page, joined: ids and status from garea (its order makes the id), definition and baseline from areas, matched by test
+ * name inside the area. A name used twice in an area, or a name in one array and not the other, fails.
+ */
+export function joinTests(arrays) {
   const { areas, garea } = arrays;
   const keys = SCHEMA.areaKeys;
   if (areas.length !== keys.length) throw new ExtractError('areas', `want ${keys.length} areas, found ${areas.length}`);
@@ -129,11 +138,17 @@ function joinTests(arrays) {
   const tests = [];
   garea.forEach((g, i) => {
     if (g.k !== keys[i]) throw new ExtractError('garea', `area ${i + 1} key is not ${keys[i]}`);
-    const a = areas[i];
-    if (a.t.length !== g.t.length || a.t.some((t, j) => t[0] !== g.t[j][0])) throw new ExtractError('areas', `test names differ from garea in area ${g.k}`);
+    const byName = new Map();
+    for (const t of areas[i].t) {
+      if (byName.has(t[0])) throw new ExtractError('areas', `two tests have one name in area ${g.k}`);
+      byName.set(t[0], t);
+    }
+    if (new Set(g.t.map((t) => t[0])).size !== g.t.length) throw new ExtractError('garea', `two tests have one name in area ${g.k}`);
+    if (byName.size !== g.t.length || g.t.some((t) => !byName.has(t[0]))) throw new ExtractError('areas', `test names differ from garea in area ${g.k}`);
     g.t.forEach((t, j) => {
-      if (!SCHEMA.statuses.includes(t[1])) throw new ExtractError('garea', `${g.k}.${j + 1} has an unknown status`);
-      tests.push({ id: `${g.k}.${j + 1}`, area: g.k, name: t[0], status: t[1], due: t[2], evidence: t[3], definition: a.t[j][1], baseline: a.t[j][3] });
+      if (!SCHEMA.statuses.includes(t[1])) throw new ExtractError('garea', `${testId(g.k, j + 1)} has an unknown status`);
+      const a = byName.get(t[0]);
+      tests.push({ id: testId(g.k, j + 1), area: g.k, name: t[0], status: t[1], due: t[2], evidence: t[3], definition: a[1], baseline: a[3] });
     });
   });
   return tests;
@@ -194,7 +209,12 @@ function realTarget(p) {
 /** Read the page, extract, verify, then read it again just before the write (a seat edit in between fails). The page is never written. */
 export function runExtract({ src, out, write = true, hooks = {} }) {
   if (write) {
+    if (fs.existsSync(out) && fs.lstatSync(out).isSymbolicLink()) throw new ExtractError('out', 'the output path is a symbolic link: a write would land on its target');
     if (realTarget(out) === realTarget(src)) throw new ExtractError('out', 'the output path is the page itself (same file)');
+    if (fs.existsSync(out)) {
+      const o = fs.statSync(out, { bigint: true }); const s = fs.statSync(src, { bigint: true });
+      if (o.ino !== 0n && o.ino === s.ino && o.dev === s.dev) throw new ExtractError('out', 'the output path is the page itself (same file: one device and inode, a hard link)');
+    }
     if (/\.html?$/i.test(out)) throw new ExtractError('out', 'the output path has an .html extension: that is a page, not a data file');
   }
   const first = fs.readFileSync(src);

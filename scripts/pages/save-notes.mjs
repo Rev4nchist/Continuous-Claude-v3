@@ -25,6 +25,7 @@ import { readIdList } from '../coordination/board-mask.mjs';
 import { loadLists, scanText } from '../coordination/scan-listed.mjs';
 import { primaryRoot, scrubDeep, typedTimes } from './build-pages.mjs';
 import { headlineProblems } from './today-render.mjs';
+import { checkV1Notes, stampV1Notes } from './v1/v1-render.mjs';
 
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const arg = (argv, name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -133,7 +134,64 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists,
   return { code: 0, out: target, taps: notes.open_taps.length, day, masked: scrubbed.masked };
 }
 
+/**
+ * The v1 notes branch (card pages-v1-join-count). { notes, data, facts, out } are file paths. Own branch: the today-notes path above is not used.
+ * The clock-time rule is typedTimes, the same one as the today notes. The facts clock stamps evidence_at of every test. Returns { code: 0, out, tests }
+ * or { code: 1, err }. Nothing is written on code 1.
+ */
+export function saveV1Notes({ notes: notesFile, data: dataFile, facts: factsFile, out, ids, lists, root }) {
+  let notes; let data; let facts;
+  try { notes = readJson(notesFile); } catch { return { code: 1, err: 'save-notes: the v1 notes file is missing or not JSON' }; }
+  try { data = readJson(dataFile); } catch { return { code: 1, err: 'save-notes: the v1 data file is missing or not JSON' }; }
+  try { facts = readJson(factsFile); } catch { return { code: 1, err: 'save-notes: the facts file is missing or not JSON' }; }
+  if (!out) return { code: 1, err: 'save-notes: --out is required for the v1 notes' };
+  if (!isRecord(data) || !Array.isArray(data.tests)) return { code: 1, err: 'save-notes: the v1 data file has no tests list' };
+  if (!isRecord(notes)) return { code: 1, err: 'save-notes: the v1 notes are not a JSON object' };
+  if (notes.tests !== undefined && !isRecord(notes.tests)) return { code: 1, err: 'save-notes: tests must be an object of testId: { status, evidence_ref, evidence_at }' };
+  const typed = typedTimes(notes);
+  if (typed.length) return { code: 1, err: `save-notes: a clock time is typed in the v1 notes (${typed.join(', ')}); the page takes times from the facts` };
+  const stamped = stampV1Notes(notes, facts);
+  const problems = checkV1Notes(stamped, data);
+  if (problems.length) return { code: 1, err: `save-notes: ${problems[0]}` };
+  // The mask list and the scan lists, as in saveNotes: a test passes its own; a run reads both from the primary checkout.
+  let scanLists = lists;
+  let list = ids;
+  try {
+    if (scanLists === undefined && list === undefined) scanLists = loadLists(path.resolve(root || primaryRoot()));
+    if (scanLists === undefined) scanLists = { listA: list, setB: new Set(), minInt: 7, hide: null };
+    if (list === undefined) list = readIdList(path.resolve(root || primaryRoot()));
+  } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
+  const scrubbed = scrubDeep(stamped, list);
+  const target = path.resolve(out);
+  const temp = `${target}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(temp, `${JSON.stringify(scrubbed.value, null, 2)}\n`);
+    // The strict scan runs on the bytes about to be saved, before the rename: a hit keeps the old file.
+    const scan = scanText(fs.readFileSync(temp, 'utf8'), scanLists);
+    if (scan.gate > 0 || scan.strict > 0) {
+      fs.rmSync(temp, { force: true });
+      return { code: 1, err: `save-notes: the strict scan found a listed id in the v1 notes (gate ${scan.gate}, strict ${scan.strict}); nothing saved` };
+    }
+    fs.renameSync(temp, target);
+  } catch (e) {
+    fs.rmSync(temp, { force: true });
+    return { code: 1, err: `save-notes: could not write ${target}: ${e.code || 'error'}` };
+  }
+  return { code: 0, out: target, tests: Object.keys(stamped.tests || {}).length, masked: scrubbed.masked };
+}
+
+function mainV1(argv) {
+  const [notes, data, facts, out] = ['--v1-notes', '--v1-data', '--facts', '--out'].map((f) => arg(argv, f));
+  if (!notes || !data || !facts || !out) { console.error('save-notes: --v1-notes, --v1-data, --facts and --out are required'); return 2; }
+  const r = saveV1Notes({ notes, data, facts, out });
+  if (r.err) { console.error(r.err); return r.code; }
+  console.log(`save-notes: wrote ${r.out} (${r.tests} v1 test ${r.tests === 1 ? 'note' : 'notes'})`);
+  return 0;
+}
+
 export function main(argv) {
+  if (argv.includes('--v1-notes')) return mainV1(argv);
   const notes = arg(argv, '--notes');
   const facts = arg(argv, '--facts');
   if (!notes || !facts) { console.error('save-notes: --notes and --facts are required'); return 2; }
