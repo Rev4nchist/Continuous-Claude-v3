@@ -231,8 +231,8 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
     assert.ok(page_.of('v1-areas').includes('2026-12-01, overdue'), page_.of('v1-areas'));
   });
   it('P3 the page paints its own ground in both themes: the host paints white, so light text would vanish in dark mode', () => {
-    const rule = /\n\.v1 \{([^}]*)\}/.exec(readTemplate().replace(/\r/g, ''))[1];
-    assert.match(rule, /background:\s*light-dark\(/);
+    // On body, not only on the 980 px column: a wide screen would keep white bands beside it.
+    assert.match(readTemplate(), /@media \(prefers-color-scheme: dark\) \{ body \{ background: #12161f; \} \}/);
   });
   it('P2 the fragment has the title of its page', () => {
     assert.ok(readTemplate().includes('<title>CCv3 v1 Done</title>'));
