@@ -219,18 +219,65 @@ describe('E: EAS and Expo cloud commands', () => {
     expectBoth(['echo "# eas build"', 'echo ok # eas build', "# don't run eas build\nls"], 'allow');
   });
 
+  // RED for the raw-text backstop (probe-8, probe-9): a quote in a heredoc or here-string body hides later lines.
+  it('F12: a quote in a heredoc or here-string body does not hide the call', () => {
+    expectBoth([
+      "git commit -F - <<'EOF'\nit's done\nEOF\neas build",
+      "git commit -F - <<EOF\nit's done\nEOF\neas build",
+      "bash <<'EOF'\necho it's\neas build\nEOF",
+      "gh pr create --body-file - <<'EOF'\nThe CLI's gate: `eas build`\nEOF",
+    ], 'ask', ['Bash']);
+    expectBoth([
+      "git commit -m @'\nit's done\n'@\neas build",
+      "$m = @'\nit's done\n'@\neas build",
+      'git commit -m @"\nsay "hi\n"@\neas build',
+    ], 'ask', ['PowerShell']);
+  });
+
+  it('F13: the raw-text backstop asks where no parser reads the call', () => {
+    expectBoth([
+      'e""as build', "ea''s submit", 'eas bu""ild', './node_modules/.bin/e\\as build', 'with-env eas build', 'mise x -- eas build',
+      'doppler run --command "eas build"', 'direnv exec . eas build', 'echo eas build | bash', 'npm exec -y --foo bar eas-cli@12 deploy',
+      'EAS BUILD', 'C:\\x\\eas.cmd build', 'x=eas; $x build', 'bun --env-file .env x eas-cli build', 'npx @expo/cli publish',
+      'with-env eas credentials', 'with-env eas env:list', 'with-env eas secret:view', 'with-env eas build:cancel',
+      'with-env npx testflight', 'with-env submit-expo-feedback', 'with-env @expo/agent-cli',
+    ]);
+    expectBoth(['e`as build', 'Start-Process eas -ArgumentList build', 'iex "eas build"', '& ("eas") submit'], 'ask', ['PowerShell']);
+    expectBoth([
+      "x=$'\\''\ny='\ngit commit -F - <<EOF\n'\neas build\nEOF",
+      'x="${y:-"\'"}"\nz=\'\ngit commit -F - <<EOF\n\'\neas build\nEOF',
+    ], 'ask', ['Bash']);
+  });
+
+  it('F14: the backstop leaves reads and local work alone', () => {
+    expectBoth([
+      'eas whoami', 'eas build:list', 'eas build:view 123', 'eas channel:view main', 'eas config', 'eas --version',
+      'npx expo export', 'npx expo-doctor', 'npx expo start', 'npx expo prebuild', 'npx expo install expo-camera', 'cat eas.json',
+      'cd C:\\dev\\app; npx expo start', 'git add eas.json && git commit -m "chore: update profile"', 'ls .eas/workflows',
+      'npm i -g eas-cli', 'npm run eas-build-post-install', 'node C:/x/lane.mjs note expo-eas-gate "build done"',
+    ], 'allow');
+  });
+
+  it('F15: backstop speed stays under 50 ms', () => {
+    const inputs = ['a:'.repeat(10000) + ' eas', 'eas ' + '-'.repeat(20000), '"'.repeat(20000) + 'eas', '\\'.repeat(20000) + ' expo',
+      'eas '.repeat(5000), 'build '.repeat(3400) + 'eas.json'];
+    for (const command of inputs) for (const tool of SHELLS) expect(fastest(command, tool), command.slice(0, 20)).toBeLessThan(50);
+  }, 60000);
+
   it('F1 (T2): quoted, escaped, commented and message-body text passes', () => {
     expectBoth([
       'echo ok # (eas build)', 'node -e "console.log(1)" # (eas build)', 'npx expo start --host tunnel.example.com',
       'npx expo start "see --tunnel"', 'echo ok # eas build',
     ], 'allow');
+    expectBoth(['git commit -m "fix \\" (eas build)"', 'node -e "console.log(\\"(eas build)\\")"'], 'allow', ['Bash']);
+    // A heredoc body is read like any other line (no skip: each skip rule was fooled). Use a message file.
     expectBoth([
-      'git commit -m "fix \\" (eas build)"', 'node -e "console.log(\\"(eas build)\\")"',
       'git commit -F - <<EOF\nfix (eas build)\n\neas build now asks\nEOF',
       "git commit -F - <<'EOF'\neas submit asks\nEOF",
       'gh pr create --title x --body-file - <<EOF\nfix (eas build)\neas update\nEOF',
-    ], 'allow', ['Bash']);
-    expectBoth(['bash <<EOF\neas build\nEOF', 'git commit -F - <<EOF\nx $(eas build)\nEOF', 'git commit -F - <<EOF | bash\neas build\nEOF'], 'ask', ['Bash']);
+      'bash <<EOF\neas build\nEOF', 'git commit -F - <<EOF\nx $(eas build)\nEOF', 'git commit -F - <<EOF | bash\neas build\nEOF',
+    ], 'ask', ['Bash']);
+    expectBoth(['git commit -F msg.txt', 'gh pr create --title x --body-file body.md'], 'allow');
   });
 
   it('F1b: a PowerShell path that ends in a backslash does not hide the next command', () => {

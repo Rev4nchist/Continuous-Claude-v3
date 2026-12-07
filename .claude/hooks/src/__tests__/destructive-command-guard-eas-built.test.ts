@@ -2,8 +2,8 @@
  * Counsel re-check of card expo-eas-gate, items 1 to 5, against the BUILT guard (dist). The commands are payload
  * data: nothing runs eas, expo, az or bash.
  *   - a long heredoc line or many openers take more than 50 ms                      -> B1
- *   - a message-body skip hides a command that bash runs                           -> B2
- *   - backticks in a quoted message body ask                                       -> B2b
+ *   - heredoc or comment text hides a command that bash runs                       -> B2, B2c
+ *   - the message-file workaround asks                                             -> B2b
  *   - an interpreter payload, a deep call string or a glued `time(` passes         -> B3, B4, B5
  */
 import { execFileSync } from 'node:child_process';
@@ -65,7 +65,7 @@ describe('counsel re-check on the built guard', () => {
     expect(slow).toEqual([]);
   }, 60000);
 
-  it('B2: a message-body skip hides no command that bash runs', () => {
+  it('B2: a command after another heredoc asks', () => {
     expectGate([
       ': <<END\ngit commit -F - <<EOF\nEND\neas build\nEOF',
       'cat <<OUTER | head\ngit commit -F - <<EOF\nOUTER\neas build\nEOF',
@@ -76,7 +76,7 @@ describe('counsel re-check on the built guard', () => {
 
   // Each row makes a simple quote count differ from bash's, so bash runs the "eas build" line (probe-6).
   // `$'...'` and a nested `${...}` quote also fool parseExecutable itself: known limits, not rows.
-  it('B2c: quoting the guard cannot follow keeps the body', () => {
+  it('B2c: comments and quoting before a heredoc or a line do not hide it', () => {
     expectGate([
       "# '\nx='\ngit commit -F - <<EOF\n'\neas build\nEOF",
       'x="$(echo \'"\')"\ny=\'\ngit commit -F - <<EOF\n\'\neas build\nEOF',
@@ -85,17 +85,29 @@ describe('counsel re-check on the built guard', () => {
     ], true);
   }, 30000);
 
-  it('B2b: a quoted message body is text', () => {
+  // Known limit: a heredoc message that quotes a command asks. The workaround is a message file.
+  it('B2b: a message heredoc asks, and a message file passes', () => {
+    expectGate(['git commit -F msg.txt', 'gh pr create --title "feat: gate" --body-file body.md'], false);
     expectGate([
       "git commit -F - <<'EOF'\nfix: the gate asks for `eas build`\nEOF",
       "gh pr create --title \"feat: gate\" --body-file - <<'EOF'\nThe CLI's gate: `eas build` and `$(eas submit)` ask.\n\n- `eas login`\nEOF",
-    ], false);
-    expectGate([
       'git commit -F - <<EOF\nx `eas build`\nEOF',
       "git commit -F - <<'EOF'\nnote\nEOF\necho `eas build`",
       "git commit -F - <<'EOF'\none ` tick\nEOF\necho `eas build`",
     ], true);
   }, 30000);
+
+  it('B6: the backstop on the built hook: heredoc, here-string, spliced and path-named forms', () => {
+    expectGate([
+      "git commit -F - <<'EOF'\nit's done\nEOF\neas build",
+      "bash <<'EOF'\necho it's\neas build\nEOF",
+      'e""as bu""ild',
+      './node_modules/.bin/eas build',
+    ], true);
+    expectGate(["git commit -m @'\nit's done\n'@\neas build", 'git commit -m @"\nsay "hi\n"@\neas build', 'e`as build'], true, 'PowerShell');
+    expectGate(['eas build:list', 'eas whoami', 'npx expo start', 'cat eas.json'], false);
+    expectGate(['eas whoami', 'npx expo export'], false, 'PowerShell');
+  }, 60000);
 
   it('B3: an interpreter payload is split before the EAS check', () => {
     expectGate(['nice -n 5 bash -c "true && eas build"'], true);
