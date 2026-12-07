@@ -134,6 +134,11 @@ describe('B1 card 1: the links of the notes are checked against the data', () =>
     fails(w({ basis: 'guess' }), /wins\.1.*basis/);
     fails({ wins: { 99: { title: 'x', test_ids: ['coord.1'], basis: 'reading' } } }, /wins\.99/);
   });
+  it('L4 a test id that is not text is a reason, not a throw', () => {
+    for (const bad of [{ toString: 1 }, ['coord.1'], 5, null]) {
+      assert.doesNotThrow(() => fails(w({ test_ids: [bad] }), /wins\.1.*test_ids/), JSON.stringify(bad));
+    }
+  });
   it('L3 a ruling with a moved title, a date that is no date, or no text fails', () => {
     fails(d({ title: 'Another title' }), /decisions\.1.*title/);
     fails(d({ ruled_at: 'yesterday' }), /decisions\.1.*ruled_at/);
