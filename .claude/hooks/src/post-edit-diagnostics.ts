@@ -9,7 +9,7 @@
 
 import { readFileSync, existsSync } from 'fs';
 import { spawnSync } from 'child_process';
-import { dirname, join, relative, resolve } from 'path';
+import { basename, dirname, join, relative, resolve } from 'path';
 import { queryDaemonSync, trackHookActivitySync } from './lib/daemon-client.js';
 import { mutateBus, addFileInPlay } from './shared/context-bus.js';
 import { getBusId } from './shared/session-bus-id.js';
@@ -75,6 +75,17 @@ export function recordBusFilesInPlay(filePath: string, sessionId?: string): void
 }
 
 /**
+ * The `.claude/worktrees` folder that holds `dir`, or null. A linked worktree has no node_modules of its own: one shared
+ * store link sits in that folder, above the worktree root (scripts/worktree/shared-deps.mjs).
+ */
+function worktreeStoreDir(dir: string): string | null {
+  for (let at = dir; dirname(at) !== at; at = dirname(at)) {
+    if (basename(at) === 'worktrees' && basename(dirname(at)) === '.claude') return at;
+  }
+  return null;
+}
+
+/**
  * Resolve the tsc invocation as a direct Node entrypoint call (D2e-02).
  *
  * `spawnSync('tsc', ...)` resolves to `tsc.cmd` on Windows, and modern Node
@@ -88,13 +99,14 @@ export function recordBusFilesInPlay(filePath: string, sessionId?: string): void
  * codegraph `node <npm-shim.js>` pattern (see windows-platform.md).
  *
  * Resolution is deterministic and dependency-free: it probes the project's own
- * node_modules and the hooks' bundled node_modules. Returns null when typescript
- * is not installed in either location; the caller treats null like "tsc not
+ * node_modules, the hooks' bundled node_modules and the shared worktree store.
+ * Returns null when typescript is in none of them; the caller treats null like "tsc not
  * found" and skips diagnostics (the bus `edited` write still happens upstream).
  *
  * Search order: the CCV3_TSC override (path to a tsc JS entry, e.g. a scratch TS 7 install),
  * then `node_modules/typescript` in startDir and each parent up to stopDir, then the hooks'
- * own bundled copy under stopDir. So each project uses the typescript it installed.
+ * own bundled copy under stopDir, then the shared worktree store. So each project uses the
+ * typescript it installed.
  *
  * @param startDir Folder to start the search in (the tsconfig's folder).
  * @param stopDir Highest folder to search (the project root). Defaults to startDir.
@@ -115,6 +127,8 @@ export function resolveTscCommand(
     dir = parent;
   }
   candidates.push(join(stop, '.claude', 'hooks', 'node_modules', 'typescript', 'bin', 'tsc'));
+  const store = worktreeStoreDir(resolve(startDir));
+  if (store) candidates.push(join(store, 'node_modules', 'typescript', 'bin', 'tsc'));
   if (process.env.CCV3_TSC) {
     // An explicit override must not silently fall back to another compiler.
     candidates.length = 1;

@@ -357,7 +357,7 @@ if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_T
 // src/post-edit-diagnostics.ts
 import { readFileSync as readFileSync6, existsSync as existsSync7 } from "fs";
 import { spawnSync as spawnSync2 } from "child_process";
-import { dirname as dirname6, join as join9, relative as relative2, resolve as resolve5 } from "path";
+import { basename as basename3, dirname as dirname6, join as join9, relative as relative2, resolve as resolve5 } from "path";
 
 // src/lib/daemon-client.ts
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from "fs";
@@ -1570,6 +1570,12 @@ function recordBusFilesInPlay(filePath, sessionId) {
   } catch {
   }
 }
+function worktreeStoreDir(dir) {
+  for (let at = dir; dirname6(at) !== at; at = dirname6(at)) {
+    if (basename3(at) === "worktrees" && basename3(dirname6(at)) === ".claude") return at;
+  }
+  return null;
+}
 function resolveTscCommand(startDir, stopDir = startDir) {
   const candidates = [];
   if (process.env.CCV3_TSC) candidates.push(process.env.CCV3_TSC);
@@ -1582,6 +1588,8 @@ function resolveTscCommand(startDir, stopDir = startDir) {
     dir = parent;
   }
   candidates.push(join9(stop, ".claude", "hooks", "node_modules", "typescript", "bin", "tsc"));
+  const store = worktreeStoreDir(resolve5(startDir));
+  if (store) candidates.push(join9(store, "node_modules", "typescript", "bin", "tsc"));
   if (process.env.CCV3_TSC) {
     candidates.length = 1;
   }
