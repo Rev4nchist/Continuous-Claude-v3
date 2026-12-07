@@ -230,11 +230,11 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
     const page_ = drawn(renderV1(FACTS, data, {}, readTemplate()));
     assert.ok(page_.of('v1-areas').includes('2026-12-01, overdue'), page_.of('v1-areas'));
   });
-  it('A1 each area carries its tests for the drawer: definition, start text, how read, and a dated proof only for a note', () => {
+  it('A1 each area carries its tests for the drawer: definition, start text, evidence, and a dated proof only for a note', () => {
     const noted = { tests: { 'apps.1': { status: 'met', evidence_ref: 'merge of the fix', evidence_at: Date.parse('2026-12-06T02:00:00Z') } } };
     const [first, second] = buildView(FACTS, data, noted).areas.find((a) => a.key === 'apps').tests;
     assert.deepEqual(
-      [first.definition, first.baseline, first.read, first.status, first.proof],
+      [first.definition, first.baseline, first.evidence, first.status, first.proof],
       ['Definition apps 0', 'Epsilon', 'Zeta', 'met', { ref: 'merge of the fix', date: '2026-12-05' }],
       'the proof date is the Chicago day of evidence_at',
     );
@@ -243,7 +243,7 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
   it('A2 the page draws the tests of an area inside a drawer that starts closed', () => {
     const noted = { tests: { 'apps.1': { status: 'met', evidence_ref: 'merge of the fix', evidence_at: Date.parse('2026-12-06T12:00:00Z') } } };
     const areas = drawn(renderV1(FACTS, data, noted, readTemplate())).of('v1-areas');
-    for (const part of ['Definition apps 0', 'Epsilon', 'Zeta', 'apps.1', 'Proof, 2026-12-06: merge of the fix']) assert.ok(areas.includes(part), `${part} in ${areas}`);
+    for (const part of ['Definition apps 0', 'Epsilon', 'Zeta', 'apps.1', 'Evidence: Zeta', 'Proof, 2026-12-06: merge of the fix']) assert.ok(areas.includes(part), `${part} in ${areas}`);
     assert.equal(areas.split('Proof, ').length - 1, 1, 'a test with no note has no proof line');
     assert.ok(readTemplate().includes("el('details'"), 'a details element, closed until the reader opens it');
   });
