@@ -4,16 +4,13 @@
 
 <div class="lb" id="lb">
 <a class="lb-skip" href="#lb-main">Skip to content</a>
-<p class="lb-pointer" role="note" style="margin:0;padding:8px 14px;font-size:13px;color:var(--color-fg-muted)">For the live view, open the Agentic OS app at http://127.0.0.1:3010. This page does not refresh by itself.</p>
 <div class="lb-frame">
 <nav class="lb-side" aria-label="Views">
   <div class="lb-brand"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h6"/></svg>CCv3 lanes</div>
   <ul class="lb-nav">
-    <li><button class="lb-nav-item" data-act="view" data-val="overview" aria-controls="overview" aria-current="page"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9H3z"/></svg>Overview<span class="lb-count"><b class="dash-skeleton" data-draw="n" data-id="board.asks">—</b><span class="lb-sr"> wait on you</span></span></button></li>
+    <li><button class="lb-nav-item" data-act="view" data-val="overview" aria-controls="overview" aria-current="page"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9H3z"/></svg>Overview</button></li>
     <li><button class="lb-nav-item" data-act="view" data-val="goals" aria-controls="goals"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>Goals<span class="lb-count"><b class="dash-skeleton" data-draw="n" data-id="goals.working">—</b><span class="lb-sr"> goals in work</span></span></button></li>
-    <li><button class="lb-nav-item" data-act="view" data-val="assignments" aria-controls="assignments"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3 3-5 6-5s6 2 6 5M16 5a3 3 0 010 6M21 20c0-2-1-4-3-4.5"/></svg>Assignments<span class="lb-count"><b class="dash-skeleton" data-draw="n" data-id="board.held">—</b><span class="lb-sr"> held now</span></span></button></li>
-    <li><button class="lb-nav-item" data-act="view" data-val="waves" aria-controls="waves"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/></svg>Review waves<span class="lb-count"><b class="dash-skeleton" data-draw="n" data-id="prog.blocked">—</b><span class="lb-sr"> program lanes blocked</span></span></button></li>
-    <li><button class="lb-nav-item" data-act="view" data-val="upgrades" aria-controls="upgrades"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>Planned upgrades</button></li>
+    <li><button class="lb-nav-item" data-act="view" data-val="assignments" aria-controls="assignments"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3 3-5 6-5s6 2 6 5M16 5a3 3 0 010 6M21 20c0-2-1-4-3-4.5"/></svg>Assignments</button></li>
   </ul>
   <p class="lb-meta lb-side-foot">Export <span data-draw="fresh" data-f="export_shown">—</span></p>
 </nav>
@@ -32,9 +29,7 @@
 
   <div class="lb-alerts" id="ov-alerts" role="region" aria-label="Critical alerts" hidden>
     <ul class="lb-alert-list">
-      <li data-show="al-go" hidden><button class="lb-alert" data-act="alert" data-val="waves"><span aria-hidden="true">!</span><span><span class="lb-sr">Critical: </span>The review engine says GO, but no build lane is in work.</span></button></li>
-      <li data-show="al-idle" hidden><button class="lb-alert" data-act="alert" data-val="assignments|idle"><span aria-hidden="true">!</span><span><span class="lb-sr">Critical: </span><b class="dash-skeleton" data-draw="n" data-id="alert.idle">—</b> <span data-draw="pl" data-id="alert.idle" data-one="held lane has" data-many="held lanes have">—</span> been idle up to <b class="dash-skeleton" data-draw="n" data-id="alert.idle_d">—</b> days with a live lease.</span></button></li>
-      <li data-show="al-asks" hidden><button class="lb-alert" data-act="alert" data-val="assignments"><span aria-hidden="true">!</span><span><span class="lb-sr">Critical: </span><b class="dash-skeleton" data-draw="n" data-id="alert.old_asks">—</b> asks to you are older than <b class="dash-skeleton" data-draw="n" data-id="limit.ask_alert_days">—</b> days.</span></button></li>
+      <li data-show="al-go" hidden><p class="lb-alert lb-alert--static"><span aria-hidden="true">!</span><span><span class="lb-sr">Critical: </span>The review engine says GO, but no build lane is in work.</span></p></li>
       <li data-show="al-unb" hidden><button class="lb-alert" data-act="alert" data-val="goals"><span aria-hidden="true">!</span><span><span class="lb-sr">Critical: </span><b class="dash-skeleton" data-draw="n" data-id="alert.unbanded">—</b> lanes have no band, were never started and are older than <b class="dash-skeleton" data-draw="n" data-id="limit.unbanded_days">—</b> days.</span></button></li>
     </ul>
   </div>
@@ -59,22 +54,22 @@
   </div>
 
   <div class="lb-two">
-    <section class="lb-card" aria-labelledby="h-needs">
-      <div class="lb-card-head"><h2 class="lb-h3" id="h-needs">Needs you</h2><span class="lb-meta">Oldest ask first</span></div>
+    <section class="lb-card" aria-labelledby="h-hygiene">
+      <div class="lb-card-head"><h2 class="lb-h3" id="h-hygiene">Board hygiene</h2><span class="lb-meta">Counts of open lanes</span></div>
       <ul class="lb-cats">
-        <li class="lb-cat"><span class="lb-cat-label">Asked you</span><span class="lb-cat-value" data-draw="cat" data-id="board.asks">—</span><span class="lb-meta">oldest <span data-draw="n" data-id="board.ask_oldest_d">—</span> d · <span data-draw="n" data-id="board.asks_blocked">—</span> blocked</span></li>
+        <li class="lb-cat"><span class="lb-cat-label">Flagged asks to you</span><span class="lb-cat-value" data-draw="cat" data-id="board.asks">—</span><span class="lb-meta">The list is on <a href="https://claude.ai/artifact/Kce9uoo2xouCuPoTFtM5hW" target="_blank" rel="noopener noreferrer">Today</a>.</span></li>
         <li class="lb-cat"><span class="lb-cat-label">Blocked, no ask to you</span><span class="lb-cat-value" data-draw="cat" data-id="board.noask">—</span><span class="lb-meta">Not counted as waiting on you.</span></li>
-        <li class="lb-cat"><span class="lb-cat-label">Lease lapsed</span><span class="lb-cat-value" data-draw="cat" data-id="board.lapsed">—</span><span class="lb-meta">Active lanes no session holds.</span></li>
-        <li class="lb-cat"><span class="lb-cat-label">Unbanded, never started, over <b class="dash-skeleton" data-draw="n" data-id="limit.unbanded_days">—</b> days</span><span class="lb-cat-value" data-draw="cat" data-id="alert.unbanded">—</span><span class="lb-meta">Pick a band or drop them.</span></li>
+        <li class="lb-cat"><span class="lb-cat-label">Unbanded, never started, over <b class="dash-skeleton" data-draw="n" data-id="limit.unbanded_days">—</b> days</span><span class="lb-cat-value" data-draw="cat" data-id="alert.unbanded">—</span></li>
+        <li class="lb-cat"><span class="lb-cat-label">Never claimed</span><span class="lb-cat-value" data-draw="cat" data-id="board.never">—</span></li>
+        <li class="lb-cat"><span class="lb-cat-label">Churn</span><span class="lb-cat-value" data-draw="cat" data-id="board.churn">—</span><span class="lb-meta">Claims or moves; the table is under Assignments.</span></li>
+        <li class="lb-cat"><span class="lb-cat-label">No done-when</span><span class="lb-cat-value" data-draw="cat" data-id="board.no_done_when">—</span></li>
+        <li class="lb-cat"><span class="lb-cat-label">No NEXT in the note</span><span class="lb-cat-value" data-draw="cat" data-id="board.no_next">—</span><span class="lb-meta"><span data-draw="n" data-id="board.next_unchecked">—</span> not checked: the export holds no flag for them.</span></li>
       </ul>
-      <div data-draw="needs-rows"></div>
-      <details class="lb-more"><summary>Show every ask</summary><div data-draw="needs-all"></div></details>
     </section>
     <section class="lb-card" aria-labelledby="h-health">
       <div class="lb-card-head"><h2 class="lb-h3" id="h-health">Board health</h2></div>
       <dl class="lb-kv">
         <dt>P0 open</dt><dd><span class="lb-gate-row"><span><span data-draw="n" data-id="board.p0_open">—</span> of cap <span data-draw="n" data-id="limit.p0_cap">—</span></span><span class="lb-grow" data-draw="p0bar"></span></span><span class="lb-chip is-flag" data-show="p0over" hidden><span>! over the cap</span></span></dd>
-        <dt>Held now</dt><dd><span data-draw="n" data-id="board.held">—</span> lanes; no live-work limit is set</dd>
         <dt>Open over 7 days</dt><dd><span data-draw="n" data-id="board.older7">—</span> of <span data-draw="n" data-id="board.open">—</span> open</dd>
         <dt>Never claimed</dt><dd><span data-draw="n" data-id="board.never">—</span> open lanes</dd>
         <dt>Blocked</dt><dd><span data-draw="n" data-id="board.blocked">—</span>, of which <span data-draw="n" data-id="board.noask">—</span> have no ask to you</dd>
@@ -86,10 +81,50 @@
 
   <div class="lb-grid">
     <button class="lb-card lb-quick" data-act="view" data-val="goals"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg><span class="lb-quick-title">Goals</span><span class="lb-quick-text"><span data-draw="n" data-id="goals.working">—</span> in work · <span data-draw="n" data-id="goals.met">—</span> met · <span data-draw="n" data-id="goals.no_end">—</span> with no finish line</span></button>
-    <button class="lb-card lb-quick" data-act="view" data-val="assignments"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3 3-5 6-5s6 2 6 5"/></svg><span class="lb-quick-title">Assignments</span><span class="lb-quick-text"><span data-draw="n" data-id="board.claims_week">—</span> claims in 7 days · <span data-draw="n" data-id="board.held">—</span> held now</span></button>
-    <button class="lb-card lb-quick" data-act="view" data-val="waves"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/></svg><span class="lb-quick-title">Review waves</span><span class="lb-quick-text">wave <span data-draw="wavenow">—</span> next open · <span data-draw="n" data-id="prog.done">—</span> done, <span data-draw="n" data-id="prog.open">—</span> open</span></button>
-    <button class="lb-card lb-quick" data-act="view" data-val="upgrades"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><span class="lb-quick-title">Planned upgrades</span><span class="lb-quick-text"><span data-draw="n" data-id="upg.roadmap_n">—</span> roadmap items · <span data-draw="n" data-id="upg.phase_n">—</span> plan phases</span></button>
+    <button class="lb-card lb-quick" data-act="view" data-val="assignments"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3 3-5 6-5s6 2 6 5"/></svg><span class="lb-quick-title">Assignments</span><span class="lb-quick-text"><span data-draw="n" data-id="board.claims_week">—</span> claims in 7 days</span></button>
   </div>
+
+  <section class="lb-card lb-section" aria-labelledby="h-engine">
+    <div class="lb-card-head"><h2 class="lb-h3" id="h-engine">Review engine</h2><span class="lb-chip" data-show="parked" hidden><span>Parked to 2027</span></span></div>
+    <dl class="lb-kv">
+      <dt>Done</dt><dd><span data-draw="n" data-id="prog.done">—</span> of <span data-draw="n" data-id="prog.lanes">—</span> lanes</dd>
+      <dt>In work</dt><dd><span data-draw="n" data-id="prog.in_work">—</span> lanes</dd>
+      <dt>Blocked</dt><dd><span data-draw="n" data-id="prog.blocked">—</span> lanes</dd>
+      <dt>Planned</dt><dd><span data-draw="n" data-id="prog.planned">—</span> lanes</dd>
+    </dl>
+    <p class="lb-note">The route to done for each area is on <a href="https://claude.ai/artifact/BHZ3CL52bwUeEAC4zo2Fzw" target="_blank" rel="noopener noreferrer">CCv3 v1 Done</a>.</p>
+  </section>
+
+  <section class="lb-card lb-section" aria-labelledby="h-areas">
+    <div><h2 class="lb-h2" id="h-areas">By area</h2><p class="lb-note">Open lanes by the v1 area the seat mapped them to. A lane the seat has not mapped yet stays in the Unmapped row. A lane whose export holds no NEXT flag counts under "NEXT not checked", never under "No NEXT".</p></div>
+    <div class="lb-callouts">
+      <span class="lb-chip"><span>guards <span data-draw="n" data-id="area.guards.open">—</span></span></span>
+      <span class="lb-chip"><span>context <span data-draw="n" data-id="area.context.open">—</span></span></span>
+      <span class="lb-chip"><span>continuity <span data-draw="n" data-id="area.continuity.open">—</span></span></span>
+      <span class="lb-chip"><span>coord <span data-draw="n" data-id="area.coord.open">—</span></span></span>
+      <span class="lb-chip"><span>pr <span data-draw="n" data-id="area.pr.open">—</span></span></span>
+      <span class="lb-chip"><span>review <span data-draw="n" data-id="area.review.open">—</span></span></span>
+      <span class="lb-chip"><span>apps <span data-draw="n" data-id="area.apps.open">—</span></span></span>
+      <span class="lb-chip"><span>t3 <span data-draw="n" data-id="area.t3.open">—</span></span></span>
+      <span class="lb-chip"><span>2027 (parked) <span data-draw="n" data-id="area.2027.open">—</span></span></span>
+      <span class="lb-chip"><span>Unmapped <span data-draw="n" data-id="area.unmapped.open">—</span></span></span>
+    </div>
+    <div class="lb-scroll" role="region" aria-label="Open lanes by area" tabindex="0">
+      <table class="lb-t" data-area-table data-source="rollup"><thead><tr><th>Area</th><th class="n">Open</th><th class="n">In work</th><th class="n">Blocked</th><th class="n">Asks</th><th class="n">No done-when</th><th class="n">No NEXT</th><th class="n">NEXT not checked</th></tr></thead>
+      <tbody>
+        <tr data-row="guards"><th scope="row">guards</th><td class="n"><span data-draw="n" data-id="area.guards.open">—</span></td><td class="n"><span data-draw="n" data-id="area.guards.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.guards.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.guards.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.guards.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.guards.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.guards.next_unchecked">—</span></td></tr>
+        <tr data-row="context"><th scope="row">context</th><td class="n"><span data-draw="n" data-id="area.context.open">—</span></td><td class="n"><span data-draw="n" data-id="area.context.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.context.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.context.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.context.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.context.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.context.next_unchecked">—</span></td></tr>
+        <tr data-row="continuity"><th scope="row">continuity</th><td class="n"><span data-draw="n" data-id="area.continuity.open">—</span></td><td class="n"><span data-draw="n" data-id="area.continuity.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.continuity.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.continuity.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.continuity.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.continuity.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.continuity.next_unchecked">—</span></td></tr>
+        <tr data-row="coord"><th scope="row">coord</th><td class="n"><span data-draw="n" data-id="area.coord.open">—</span></td><td class="n"><span data-draw="n" data-id="area.coord.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.coord.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.coord.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.coord.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.coord.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.coord.next_unchecked">—</span></td></tr>
+        <tr data-row="pr"><th scope="row">pr</th><td class="n"><span data-draw="n" data-id="area.pr.open">—</span></td><td class="n"><span data-draw="n" data-id="area.pr.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.pr.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.pr.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.pr.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.pr.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.pr.next_unchecked">—</span></td></tr>
+        <tr data-row="review"><th scope="row">review</th><td class="n"><span data-draw="n" data-id="area.review.open">—</span></td><td class="n"><span data-draw="n" data-id="area.review.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.review.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.review.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.review.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.review.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.review.next_unchecked">—</span></td></tr>
+        <tr data-row="apps"><th scope="row">apps</th><td class="n"><span data-draw="n" data-id="area.apps.open">—</span></td><td class="n"><span data-draw="n" data-id="area.apps.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.apps.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.apps.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.apps.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.apps.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.apps.next_unchecked">—</span></td></tr>
+        <tr data-row="t3"><th scope="row">t3</th><td class="n"><span data-draw="n" data-id="area.t3.open">—</span></td><td class="n"><span data-draw="n" data-id="area.t3.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.t3.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.t3.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.t3.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.t3.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.t3.next_unchecked">—</span></td></tr>
+        <tr data-row="2027"><th scope="row">2027 (parked)</th><td class="n"><span data-draw="n" data-id="area.2027.open">—</span></td><td class="n"><span data-draw="n" data-id="area.2027.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.2027.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.2027.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.2027.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.2027.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.2027.next_unchecked">—</span></td></tr>
+        <tr data-row="unmapped"><th scope="row">Unmapped</th><td class="n"><span data-draw="n" data-id="area.unmapped.open">—</span></td><td class="n"><span data-draw="n" data-id="area.unmapped.in_work">—</span></td><td class="n"><span data-draw="n" data-id="area.unmapped.blocked">—</span></td><td class="n"><span data-draw="n" data-id="area.unmapped.asks">—</span></td><td class="n"><span data-draw="n" data-id="area.unmapped.no_done_when">—</span></td><td class="n"><span data-draw="n" data-id="area.unmapped.no_next">—</span></td><td class="n"><span data-draw="n" data-id="area.unmapped.next_unchecked">—</span></td></tr>
+      </tbody></table>
+    </div>
+  </section>
 
   <section class="lb-card lb-section" aria-labelledby="h-lens">
     <div class="lb-section-head">
@@ -222,22 +257,10 @@
   <header class="lb-head">
     <div>
       <h1 class="lb-h1" id="h-asg" tabindex="-1">Assignments</h1>
-      <p class="lb-lede" data-read lang="en"><b class="dash-skeleton" data-draw="n" data-id="board.held">—</b> lanes are held now. <b class="dash-skeleton" data-draw="n" data-id="board.asks">—</b> wait on your answer. <b class="dash-skeleton" data-draw="n" data-id="board.claims_week">—</b> session claims in the last 7 days, and <b class="dash-skeleton" data-draw="n" data-id="board.churn">—</b> open lanes show churn.</p>
+      <p class="lb-lede" data-read lang="en"><b class="dash-skeleton" data-draw="n" data-id="board.claims_week">—</b> session claims in the last 7 days, and <b class="dash-skeleton" data-draw="n" data-id="board.churn">—</b> open lanes show churn.</p>
     </div>
   </header>
-  <p class="lb-note">Who took and finished what needs an export change: each claim row says only "session" or "owner", so this view shows claims, holds and asks, not names.</p>
-
-  <section class="lb-section" aria-labelledby="h-held">
-    <h2 class="lb-h2" id="h-held">Held now</h2>
-    <p class="lb-note">One tile per lane a session holds. Idle time counts from the last work, and a note is not work. Over <b class="dash-skeleton" data-draw="n" data-id="limit.idle_alert_days">—</b> days with a live lease is an alert; over <b class="dash-skeleton" data-draw="n" data-id="limit.idle_mark_days">—</b> day gets an orange edge. The review engine master card is left out: its seat coordinates and does no build work under it.</p>
-    <div data-draw="held-tiles"></div>
-  </section>
-
-  <section class="lb-section" aria-labelledby="h-move">
-    <h2 class="lb-h2" id="h-move">Your move</h2>
-    <p class="lb-note">Lanes that wait on your answer, by the day the ask was set, newest first. A day that holds more than half the asks was set together. An ask older than <b class="dash-skeleton" data-draw="n" data-id="limit.ask_alert_days">—</b> days is an alert.</p>
-    <div class="lb-days" data-draw="ask-days"></div>
-  </section>
+  <p class="lb-note">Who took and finished what needs an export change: each claim row says only "session" or "owner", so this view shows claims and churn, not names. Sessions and asks are on Today.</p>
 
   <section class="lb-card lb-section" aria-labelledby="h-claims">
     <div><h2 class="lb-h2" id="h-claims">Claims per day</h2><p class="lb-note">Session claims, reclaims and your placements in Now or Next, per day of the lane board.</p></div>
@@ -253,75 +276,8 @@
   <section class="lb-section" aria-labelledby="h-churn">
     <div><h2 class="lb-h2" id="h-churn">Churn</h2><p class="lb-note">Open lanes with <b class="dash-skeleton" data-draw="n" data-id="limit.churn_claims">—</b> or more claims, or a claim that moved to another session.</p></div>
     <div class="lb-scroll" role="region" aria-label="Churn" tabindex="0">
-      <table class="lb-t lb-t--wide" data-source="lanes" data-row-key="k"><thead><tr><th data-field="title">Lane</th><th data-field="project">Goal</th><th data-field="state">State</th><th class="n" data-field="claims">Claims</th><th class="n" data-field="reassigned_n">Moved</th></tr></thead><tbody data-draw="churn-rows"></tbody></table>
+      <table class="lb-t lb-t--wide" data-source="lanes" data-row-key="k"><thead><tr><th data-field="title">Lane</th><th data-field="project">Goal</th><th data-field="state">State</th><th class="n" data-field="claims">Claims</th><th class="n" data-field="reassigned_n">Moved</th><th data-field="area">Area</th><th data-field="has_done_when">Done-when</th><th data-field="has_next">NEXT</th><th data-field="has_waits_on">Waits on</th></tr></thead><tbody data-draw="churn-rows"></tbody></table>
     </div>
-  </section>
-</section>
-
-<!-- ============================== WAVES ============================== -->
-<section id="waves" class="lb-view" aria-labelledby="h-waves" hidden>
-  <header class="lb-head">
-    <div>
-      <h1 class="lb-h1" id="h-waves" tabindex="-1">Review engine waves</h1>
-      <p class="lb-lede" data-read lang="en">The program says <b data-draw="tx" data-id="prog.go">—</b>. <b class="dash-skeleton" data-draw="n" data-id="prog.in_work">—</b> lanes in work, <b class="dash-skeleton" data-draw="n" data-id="prog.units_used">—</b> of <b class="dash-skeleton" data-draw="n" data-id="prog.units_cap">—</b> units used. <b class="dash-skeleton" data-draw="n" data-id="prog.done">—</b> program lanes done, <b class="dash-skeleton" data-draw="n" data-id="prog.blocked">—</b> blocked. Wave <b data-draw="wavenow">—</b> is in play. The next decision point, <b data-draw="tx" data-id="prog.dp_open">—</b>, has <b class="dash-skeleton" data-draw="n" data-id="prog.dp_open">—</b> items open.</p>
-    </div>
-  </header>
-  <div class="lb-alerts" id="wv-stall" role="region" aria-label="Critical alert" hidden>
-    <p class="lb-alert lb-alert--static"><span aria-hidden="true">!</span><span>Critical: the program says GO, but no build lane is in work and no unit is used. The master card is coordination, not build work.</span></p>
-  </div>
-
-  <section class="lb-section" aria-labelledby="h-gates">
-    <div><h2 class="lb-h2" id="h-gates">The gates that replace the finish lane</h2><p class="lb-note">The map replaced the review engine's finish lane with these gates. The goal is met only when every gate is done. Each bar is the gate's dependency lanes done of total. Pick a gate for the lanes still open.</p><p class="lb-note">A full bar does not open a gate. The pre-pr CLI gate has every dependency lane done and stays blocked: it waits on counted weeks of engine records, and the last engine sweep ran on 16 Nov 2026. No builder works on this program today. The finish-line review of 30 Nov 2026 puts CodeRabbit replacement at about 20 percent; see the CCv3 Finish Line page.</p></div>
-    <div class="lb-gates" data-draw="gates"></div>
-    <section class="lb-panel" id="gate-panel" aria-labelledby="gp-h" hidden>
-      <div class="lb-detail-head"><h3 class="lb-h3" id="gp-h">Open lanes in the way of the <span data-draw="gtw">—</span> gate, by wave</h3><button class="lb-btn" data-act="close" data-close="gate-panel" data-param="p_gate">Close</button></div>
-      <div data-draw="gp-lanes"></div>
-    </section>
-  </section>
-
-  <section class="lb-card lb-section" aria-labelledby="h-ladder">
-    <div><h2 class="lb-h2" id="h-ladder">Wave ladder</h2><p class="lb-note">Each lane waits on its own dependencies in earlier waves. A done lane is not a running process: the accrual lane closed on 16 Nov 2026 and the engine sweep has not run since. The orange ring marks the next open wave. Pick a wave for its lanes.</p></div>
-    <ul class="lb-bar-key" aria-hidden="true"><li><i class="lb-key s-done"></i>Done</li><li><i class="lb-key s-work"></i>In work</li><li><i class="lb-key s-blocked"></i>Blocked</li><li><i class="lb-key s-backlog"></i>The rest</li></ul>
-    <ul class="lb-ladder" data-draw="ladder"></ul>
-    <section class="lb-panel" id="wave-panel" aria-labelledby="wvp-h" hidden>
-      <div class="lb-detail-head"><h3 class="lb-h3" id="wvp-h">Wave <span data-draw="wvw">—</span> lanes</h3><button class="lb-btn" data-act="close" data-close="wave-panel" data-param="p_wave">Close</button></div>
-      <div data-draw="wvp-lanes"></div>
-    </section>
-  </section>
-</section>
-
-<!-- ============================== UPGRADES ============================== -->
-<section id="upgrades" class="lb-view" aria-labelledby="h-upg" hidden>
-  <header class="lb-head">
-    <div>
-      <h1 class="lb-h1" id="h-upg" tabindex="-1">Planned upgrades</h1>
-      <p class="lb-lede" data-read lang="en">The planned upgrades, read from main when the data was built. <span data-show="upg-all">All <b class="dash-skeleton" data-draw="n" data-id="upg.sources">—</b> sources were checked.</span><span data-show="upg-nc" hidden><b class="dash-skeleton" data-draw="n" data-id="upg.not_checked">—</b> of <b class="dash-skeleton" data-draw="n" data-id="upg.sources">—</b> sources were not checked: <span data-draw="tx" data-id="upg.not_checked">—</span>.</span></p>
-    </div>
-  </header>
-  <section class="lb-card lb-section" aria-labelledby="h-upg-prog">
-    <h2 class="lb-h3" id="h-upg-prog">Review engine program</h2>
-    <dl class="lb-kv">
-      <dt>Done</dt><dd><span data-draw="uv" data-f="done">—</span> lanes</dd>
-      <dt>In work</dt><dd><span data-draw="uv" data-f="in_work">—</span> lanes</dd>
-      <dt>Blocked</dt><dd><span data-draw="uv" data-f="blocked">—</span> lanes</dd>
-      <dt>Planned</dt><dd><span data-draw="uv" data-f="planned">—</span> lanes</dd>
-    </dl>
-  </section>
-  <section class="lb-section" aria-labelledby="h-upg-tracks">
-    <div><h2 class="lb-h2" id="h-upg-tracks">Other tracks</h2><p class="lb-note">Open lanes of the board by track. Program lanes are counted above, not here; the review-engine row holds lanes on that track that are not program lanes.</p></div>
-    <div class="lb-scroll" role="region" aria-label="Other tracks" tabindex="0">
-      <table class="lb-t" data-source="upgrades" data-row-key="section,ord"><thead><tr><th data-field="item">Track</th><th class="n" data-field="planned">Planned</th><th class="n" data-field="in_work">In work</th><th class="n" data-field="blocked">Blocked</th></tr></thead><tbody data-draw="upg-tracks"></tbody></table>
-    </div>
-  </section>
-  <section class="lb-section" aria-labelledby="h-upg-road">
-    <div><h2 class="lb-h2" id="h-upg-road">Planned in the roadmap</h2><p class="lb-note">Open items of the Planned section of the committed roadmap on main. The last commit to that file is 23 Oct 2026, and items with a July date are old. None of the five finish-line areas is in this list. <span data-draw="n" data-id="upg.roadmap_closed">—</span> <span data-draw="pl" data-id="upg.roadmap_closed" data-one="item marked CLOSED there is" data-many="items marked CLOSED there are">—</span> left out.</p></div>
-    <div class="lb-scroll" role="region" aria-label="Roadmap items" tabindex="0">
-      <table class="lb-t" data-source="upgrades" data-row-key="section,ord"><thead><tr><th data-field="item">Item</th><th data-field="priority">Priority</th></tr></thead><tbody data-draw="upg-road"></tbody></table>
-    </div>
-  </section>
-  <section class="lb-card lb-section" aria-labelledby="h-upg-phase">
-    <div><h2 class="lb-h3" id="h-upg-phase">Plan phases</h2><p class="lb-note">From the redesign brief. The brief holds no state, so these show order only. State from main on 1 Dec 2026: Phase 0 is done (both merges on main). Phase 1 reader PRs are on main; its exit check was not re-run. Phases 2 to 5 have some PRs on main and no recorded exit check. The app did not answer on port 3010 at the last check.</p></div>
-    <ol class="lb-plain" data-draw="upg-phases"></ol>
   </section>
 </section>
 
