@@ -150,6 +150,14 @@ function checkRunOpts(o) {
   if (o.range !== undefined && parseRange(o.range).error) return parseRange(o.range).error;
   if (o.promptVersion !== undefined && !PROMPT_VERSIONS.includes(o.promptVersion)) return `--prompt-version needs ${PROMPT_VERSIONS.join(' or ')}, got ${JSON.stringify(o.promptVersion)}`;
   if (o.arm !== undefined && !armOk(o.arm)) return `--arm needs 1 to 40 characters of [a-z0-9._-], not starting with "-", not ending with "." and not holding "..", got ${JSON.stringify(o.arm)}`;
+  // Card re-gate-shadow-run: --live-range makes a --range run a LIVE run (the pre-pr engine step: the PR does not exist yet). It names its branch and takes no eval flag.
+  if (o.liveRange !== undefined || o.branch !== undefined) {
+    if (o.range === undefined) return '--live-range needs --range <base>..<head>';
+    if (o.liveRange !== true) return '--branch is only for --live-range: pass --live-range as well';
+    if (typeof o.branch !== 'string' || o.branch === '') return '--live-range needs --branch <name>: the branch whose record folder the run writes';
+    const evalFlag = ['promptVersion', 'model', 'backend', 'arm'].find((k) => o[k] !== undefined);
+    if (evalFlag) return `--live-range is a live run: it takes none of --prompt-version, --model, --backend or --arm (got ${evalFlag})`;
+  }
   const model = o.model === undefined ? { ok: true } : checkModel(backend, o.model);
   return model.ok ? null : model.reason;
 }
@@ -161,7 +169,7 @@ const NON_DEFAULT_FLAGS = Object.freeze([['range', '--range'], ['promptVersion',
  * any of --range, --prompt-version, --model, --backend or --arm is present, whatever its value (a flag that repeats the default is still a flag run).
  */
 function nonDefaultWhy(o) {
-  const hit = NON_DEFAULT_FLAGS.find(([key]) => o[key] !== undefined);
+  const hit = NON_DEFAULT_FLAGS.find(([key]) => o[key] !== undefined && !(key === 'range' && o.liveRange === true)); // --live-range: a range run on the live path
   return hit ? `a run with ${hit[1]}` : null;
 }
 
@@ -635,7 +643,10 @@ function baseConfig(s) {
 /** The target of the run: a --range from local git, else the PR through gh. */
 async function loadTarget(s) {
   const { d, opts } = s;
-  if (opts.range !== undefined) return resolveRangeTarget({ root: d.root, range: opts.range }, { git: d.git });
+  if (opts.range !== undefined) {
+    const target = resolveRangeTarget({ root: d.root, range: opts.range }, { git: d.git });
+    return opts.liveRange === true ? { ...target, branch: opts.branch } : target; // live: the record folder is the branch's, where READY reads it
+  }
   return resolveTarget({ root: d.root, pr: opts.pr, gh: d.gh, repo: d.repo }, { git: d.git, withLock: d.withLock, stateDir: d.P.aux, stateRoot: d.P.records, env: d.env, remote: d.remote });
 }
 
@@ -703,7 +714,7 @@ const liveOf = (deps) => ({ root: deps.liveStateRoot ?? recordsRoot({ env: {} })
 function refOf(s) {
   const { target } = s;
   const arm = s.armKey === null ? '' : `-${s.armKey}`;
-  if (target.range) return `eval-range-${target.pullBaseSha.slice(0, 8)}-${target.head.slice(0, 8)}${arm}`;
+  if (target.range && s.opts.liveRange !== true) return `eval-range-${target.pullBaseSha.slice(0, 8)}-${target.head.slice(0, 8)}${arm}`;
   return s.evalRun ? `eval-${target.pr}-${target.head.slice(0, 8)}${arm}` : `branch-${s.slug}`;
 }
 
@@ -1188,6 +1199,8 @@ export function parseArgs(argv) {
       case '--model': out.model = argv[++i]; if (out.model === undefined) return { error: '--model needs a model id' }; break;
       case '--backend': out.backend = argv[++i]; if (out.backend === undefined) return { error: '--backend needs a name' }; break;
       case '--arm': out.arm = argv[++i]; if (out.arm === undefined) return { error: '--arm needs an id' }; break;
+      case '--live-range': out.liveRange = true; break;
+      case '--branch': out.branch = argv[++i]; if (out.branch === undefined) return { error: '--branch needs a branch name' }; break;
       case '--fresh': out.fresh = true; break;
       case '--json': out.json = true; break;
       case '--engine-here': out.engineHere = true; break;

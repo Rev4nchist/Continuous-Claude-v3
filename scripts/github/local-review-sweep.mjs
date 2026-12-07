@@ -240,7 +240,12 @@ function ledgerUnreadable(ctx) {
     return err?.code === 'ENOENT' ? null : `${err?.code ?? 'error'}: ${clip(String(err?.message ?? err), 120)}`;
   }
 }
-const noRoom = (load) => load.liveStarts + 1 + load.retryMax > load.cap;
+/**
+ * Card re-gate-shadow-run (DP2.5, seat ruling 2026-12-06): of the 150 weekly live starts, 100 are reserved for the pre-pr engine step, so the sweep stops at 50
+ * (all live starts count, pre-pr's too: the pre-pr runs come first). A lower cap in the root config still wins. The cap itself stays where the config sets it.
+ */
+export const SWEEP_CEILING = 50;
+const noRoom = (load) => load.liveStarts + 1 + load.retryMax > Math.min(load.cap, SWEEP_CEILING);
 
 function cliDirs(ctx) {
   if (ctx.args.cliDirs) return ctx.args.cliDirs;
@@ -922,7 +927,8 @@ async function cliBands(ctx, eng, heads) {
 
 async function finish(ctx, stopped, cliHeads, eng) {
   const since = ctx.now() - WINDOW_DAYS * DAY;
-  const rows = readList(ctx).filter((r) => Date.parse(r.ts) >= since);
+  // A via "pre-pr" line is the finish line of a shadow record the pre-pr engine step wrote: not a sweep run, so it is no run and no unaudited run here.
+  const rows = readList(ctx).filter((r) => Date.parse(r.ts) >= since && r.via !== 'pre-pr');
   const inWindow = cliHeads.filter((h) => Date.parse(`${h.date}T23:59:59.999Z`) >= since);
   const bands = await cliBands(ctx, eng, inWindow);
   const window = { days: WINDOW_DAYS, ...runsWindow(ctx, rows), readAudit: auditWindow(ctx, rows), cli: cliWindow(ctx, inWindow, bands) };

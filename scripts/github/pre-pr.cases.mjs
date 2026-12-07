@@ -6201,9 +6201,9 @@ test('SH6: the quota: 100 pre-pr runs in 7 days stop the step with a SKIP "quota
   assert.equal(room.calls.length, 1);
 });
 
-test('SH7: the live cap of 150 starts is never passed: 148 live starts and a retry leave no room (SKIP quota); eval starts do not count', async () => {
+test('SH7: the live cap of 150 starts is never passed: 149 live starts and a retry leave no room (SKIP quota); eval starts do not count', async () => {
   const w = enWorld();
-  enLedgerStarts(w, 148);
+  enLedgerStarts(w, 149);
   const r = await PRE.runEngineShadow(w.args);
   assert.equal(r.status, 'SKIP', r.detail);
   assert.match(r.detail, /quota/);
@@ -6212,8 +6212,8 @@ test('SH7: the live cap of 150 starts is never passed: 148 live starts and a ret
   enLedgerStarts(evals, 200, { ref: 'eval-7-abcd1234' });
   assert.equal((await PRE.runEngineShadow(evals.args)).status, 'PASS');
   const edge = enWorld();
-  enLedgerStarts(edge, 147);
-  assert.equal((await PRE.runEngineShadow(edge.args)).status, 'PASS', '147 + 1 + 1 retry = 149 stays under 150');
+  enLedgerStarts(edge, 148);
+  assert.equal((await PRE.runEngineShadow(edge.args)).status, 'PASS', '148 + 1 + 1 retry = 150 stays at the cap, as the sweep rule counts it');
 });
 
 test('SH8: the engine step is off unless a runner is given or the CLI turns it on; PRE_PR_ENGINE=0 turns the CLI default off', async () => {

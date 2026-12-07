@@ -217,34 +217,34 @@ const seedLive = (w, n) => seedLedger(w, [...noiseRows(), ...Array.from({ length
 
 // ---------- T1 live cap ----------
 
-test('T1 the cap is checked before EACH run with room for 1 + retry_max: 98 live starts allow one run, its start row fills the room, and the sweep stops', async () => {
+test('T1 the ceiling is checked before EACH run with room for 1 + retry_max: 48 live starts allow one run, its start row fills the room, and the sweep stops', async () => {
   // Breaks when: the cap is checked once per sweep, the retry room is left out, or liveStarts counts a row that is not a live review start.
   const w = world({ pulls: [pullOf(1), pullOf(2)] });
-  seedLive(w, 98);
+  seedLive(w, 48);
   assert.equal(await sweep(w), SWEEP_EXIT.CAP);
   assert.equal(stubCalls().length, 1);
   const r = reportOf(w);
   assert.equal(r.stopped, 'live-cap');
-  assert.deepEqual(r.ledger, { liveStarts: 99, cap: WEEKLY_LIVE_CAP, retryMax: 1, overCap: false });
+  assert.deepEqual(r.ledger, { liveStarts: 49, cap: WEEKLY_LIVE_CAP, retryMax: 1, overCap: false });
 });
 
-test('T1b liveStarts skips eval refs, old rows, other purposes, end rows and notStarted runs; 99 live starts refuse the first run (99 + 1 + 1 > 100)', async () => {
+test('T1b liveStarts skips eval refs, old rows, other purposes, end rows and notStarted runs; 49 live starts refuse the first run (49 + 1 + 1 > 50)', async () => {
   // Breaks when: liveStarts counts a row that is not a live start, or the check uses ">= cap" on the count alone.
   const w = world({ pulls: [pullOf(1)] });
-  seedLive(w, 99);
-  assert.equal(liveStarts(jsonl(w.cursorLedger), NOW), 99);
+  seedLive(w, 49);
+  assert.equal(liveStarts(jsonl(w.cursorLedger), NOW), 49);
   assert.equal(await sweep(w), SWEEP_EXIT.CAP);
   assert.equal(stubCalls().length, 0);
 });
 
-test('T1e a ledger line that cannot be read counts as a live start: 97 starts and 2 damaged lines refuse the run (99 + 1 + 1 > 100)', async () => {
+test('T1e a ledger line that cannot be read counts as a live start: 47 starts and 2 damaged lines refuse the run (49 + 1 + 1 > 50)', async () => {
   // Breaks when: the cap check reads only the lines that parse (a damaged line can be a start row, so the check must err toward refusing).
   const w = world({ pulls: [pullOf(1)] });
-  seedLive(w, 97);
+  seedLive(w, 47);
   appendFileSync(w.cursorLedger, '{"ts":"2026-11-1\n[1,2]\n');
   assert.equal(await sweep(w), SWEEP_EXIT.CAP, w.logs.join('\n'));
   assert.equal(stubCalls().length, 0);
-  assert.deepEqual(reportOf(w).ledger, { liveStarts: 99, cap: WEEKLY_LIVE_CAP, retryMax: 1, overCap: false, damaged: 2 });
+  assert.deepEqual(reportOf(w).ledger, { liveStarts: 49, cap: WEEKLY_LIVE_CAP, retryMax: 1, overCap: false, damaged: 2 });
 });
 
 test('T1c local_review.weekly_live_cap in the root config replaces the constant; a count above the cap sets overCap', async () => {
@@ -445,11 +445,11 @@ test('T4c a pinned run with no --frozen-sha is rehearsal and not counted (counte
   assert.equal(row.frozenEngineVersion, null);
 });
 
-test('T1d retry_max comes from the config of the engine that runs: retry_max 0 leaves room for a run at 99 live starts', async () => {
+test('T1d retry_max comes from the config of the engine that runs: retry_max 0 leaves room for a run at 49 live starts', async () => {
   // Breaks when: the retry room is read from the root config or fixed at the default.
   const { repo, prHead, sha } = repoWithHeads({ localReview: { retry_max: 0 } });
   const { w, over } = pinnedWorld(repo, [pullOf(1, { band: 'HIGH', head: prHead })]);
-  seedLive(w, 99);
+  seedLive(w, 49);
   assert.equal(await sweep(w, ['--engine-sha', sha], over), SWEEP_EXIT.OK, w.logs.join('\n'));
   assert.equal(stubCalls().length, 1);
   assert.equal(reportOf(w).ledger.retryMax, 0);
