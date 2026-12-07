@@ -135,21 +135,33 @@ const methodIs = (verbs: string): string =>
   String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
 // An ARM capacity resource itself (not a subpath such as /skus), with or without a host, trailing slash allowed.
 const CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
-const seg = (rest: string): RegExp => new RegExp(SEG_START + rest, 'i');
-export const SEGMENT_PATTERNS: DPattern[] = [
-  { name: 'Fabric capacity suspend/resume/resize/delete', re: seg(String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`) },
-  { name: 'Az.Fabric capacity cmdlet (suspend/resume/update/remove)', re: seg(String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`) },
+// One table, two readings. \`re\` is anchored at a segment start (the parser path). \`head\` and \`tail\` feed the
+// raw-text backstop (card guard-comment-quote): head is the program words, tail what must follow on the same line.
+interface SegmentPattern extends DPattern { head: string; tail: string; flags: string; }
+const row = (name: string, head: string, tail = '', flags = 'i'): SegmentPattern =>
+  ({ name, head, tail, flags, re: new RegExp(SEG_START + head + tail, flags) });
+export const SEGMENT_PATTERNS: SegmentPattern[] = [
+  row('Fabric capacity suspend/resume/resize/delete', String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`),
+  row('Az.Fabric capacity cmdlet (suspend/resume/update/remove)', String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`),
   // az resource on a capacity: delete, update (--set sku...), create (PUT), invoke-action suspend|resume.
-  { name: 'az resource change of a Fabric capacity', re: seg(String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`) },
+  row('az resource change of a Fabric capacity', String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b`,
+    String.raw`.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`),
   // Fabric CLI verbs that act on a capacity path (.capacities/<name>.Capacity). Case-sensitive on purpose.
-  { name: 'Fabric CLI capacity stop/start/set/rm/create', re: new RegExp(SEG_START + String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`) },
-  { name: 'Fabric capacity suspend/resume via REST', re: seg(HTTP_CLIENT + String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`) },
+  row('Fabric CLI capacity stop/start/set/rm/create', String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b`,
+    String.raw`.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`, ''),
+  row('Fabric capacity suspend/resume via REST', HTTP_CLIENT, String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`),
   // ARM PATCH, PUT or DELETE on the capacity resource itself changes its SKU or removes it. GET and subpaths stay allowed.
-  { name: 'Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)', re: seg(HTTP_CLIENT + methodIs('patch|put|delete') + CAPACITY_RESOURCE) },
+  row('Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)', HTTP_CLIENT, methodIs('patch|put|delete') + CAPACITY_RESOURCE),
   // PUT .../dataAccessRoles replaces EVERY OneLake role (DefaultReader too). A named role
   // (.../dataAccessRoles/<name>) and POST are not the bulk replace.
-  { name: 'OneLake bulk PUT dataAccessRoles (replaces ALL roles)', re: seg(HTTP_CLIENT + methodIs('put') + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`) },
+  row('OneLake bulk PUT dataAccessRoles (replaces ALL roles)', HTTP_CLIENT, methodIs('put') + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`),
 ];
+// The backstop's compiled form: where the program words first stand as a word, then the whole row from there.
+const BACKSTOP = SEGMENT_PATTERNS.map((p) => ({
+  name: p.name,
+  find: new RegExp(String.raw`(?<![\w.-])(?:${p.head})`, p.flags),
+  whole: new RegExp(String.raw`^(?:${p.head})${p.tail}`, p.flags),
+}));
 // PowerShell TOOL only. On the PowerShell tool a recursive delete is the command itself,
 // unquoted, so it can be gated without the false-positive problem described below (which is
 // about the Bash tool, where `Remove-Item` only ever appears inside a quoted payload). Aliases:
@@ -562,6 +574,24 @@ export function normalizeEscapes(s: string, tool: string): string {
 }
 
 /**
+ * The raw-text backstop for the segment rows. parseExecutable does not know comments, heredocs or here-strings, so
+ * one quote mark in them hid every later line. This reads no quoting: each line of the executable view, as typed and
+ * with quotes, backslashes and backticks removed. The first program word of a line covers every later one, because a
+ * tail starts with `.*`. A quoted mention of such a command asks too; a document that `cat` writes does not.
+ */
+function namesSegmentCall(command: string, tool: string): string | null {
+  const view = normalizeEscapes(executableView(command, tool), tool);
+  const spliced = view.replace(/["'\\`]/g, '');
+  for (const line of new Set([...view.split('\n'), ...spliced.split('\n')])) {
+    for (const p of BACKSTOP) {
+      const found = p.find.exec(line);
+      if (found && p.whole.test(line.slice(found.index))) return p.name;
+    }
+  }
+  return null;
+}
+
+/**
  * The text without its comments. parseExecutable does not know comments, so a quote in one (`# it's`) swallowed
  * the next lines. The EAS check reads this as a SECOND view, so it can only add an ask.
  */
@@ -730,8 +760,8 @@ function unparsedRedirect(bare: string): string | null {
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash'): string | null {
   const hit = classifyShell(command, depth, tool);
   if (hit || typeof command !== 'string' || depth > 0) return hit;
-  // The EAS backstop: the raw text, no parser, after every parsed reading found nothing.
-  return namesOutwardEas(command) ? EAS_PATTERN : null;
+  // The backstops: the raw text, no parser, after every parsed reading found nothing.
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null);
 }
 
 function classifyShell(command: string, depth: number, tool: string): string | null {
