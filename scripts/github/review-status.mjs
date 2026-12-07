@@ -2051,14 +2051,18 @@ function readJsonl(file) {
  * caller reads no record (fail closed). A damaged ledger line is skipped, as the ledger's own reader does: it can only drop an id, which refuses a record.
  */
 export function readEngineInput({ branch, head, env = process.env }) {
+  // READ ORDER (card review-record-checks, CLI run 1 finding 2): the records first, then the sweep list, the start marks and the ledger. The writers go the
+  // other way (the sweep writes the mark, then the engine writes the record, then the sweep writes its finish line), so every record this reader lists
+  // already has its mark on disk when the marks are read. Reading the marks first left a window where a record was listed with no mark.
+  const records = engineRecordsAt({ branch, head, env });
   const sweep = readJsonl(path.join(engineStateRoot(env), 'cli-pairs', 'sweep-runs.jsonl'));
   if (sweep.bad > 0) throw new Error(`sweep-runs.jsonl holds ${sweep.bad} line(s) that cannot be read`);
-  // The start marks the sweep writes before each pinned run (card review-record-checks). An unreadable line may hide a mark: fail closed, as above.
+  // The start marks the sweep writes before each pinned run. An unreadable line may hide a mark: fail closed, as above.
   const starts = readJsonl(path.join(engineStateRoot(env), 'cli-pairs', 'sweep-starts.jsonl'));
   if (starts.bad > 0) throw new Error(`sweep-starts.jsonl holds ${starts.bad} line(s) that cannot be read`);
   const ledgerFile = env.CURSOR_REVIEW_LEDGER || path.join(os.homedir(), '.claude', 'state', 'cursor-review-ledger.jsonl');
   return {
-    records: engineRecordsAt({ branch, head, env }),
+    records,
     pinnedRunIds: sweep.rows.filter((r) => r.pinned === true && typeof r.runId === 'string').map((r) => r.runId),
     startHeads: [...new Set(starts.rows.filter((r) => r.pinned === true && typeof r.head === 'string').map((r) => r.head.toLowerCase()))],
     finishedRunIds: sweep.rows.filter((r) => typeof r.runId === 'string').map((r) => r.runId),
