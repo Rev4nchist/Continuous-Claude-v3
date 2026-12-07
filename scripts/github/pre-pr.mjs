@@ -126,6 +126,7 @@ import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-ad
 import { killTree, processChildren } from './lib/proc.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot } from '../lib/resolve-deps.mjs';
+import { windowsTests } from './test-scripts-list.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
 import { classify, matchGlob } from './review-router.mjs';
@@ -277,41 +278,10 @@ const REPORT_REGISTRY_TESTS = ['artifact-url', 'backfill', 'check-drift', 'conve
 const SCRIPTS_MISC_TESTS = ['scripts/check-agent-model-drift.test.mjs', 'scripts/hooks/hook-trace-report.test.mjs', 'scripts/hooks/trace-marker-check.test.mjs', 'scripts/tools/test/safe-replace.test.mjs', 'scripts/usage/token-report.test.mjs', 'scripts/tri-model/sync-current-state.test.mjs', 'scripts/fourthos-weekly/test/publish-local.test.mjs', 'scripts/work-tracker/test/apply-rows.test.mjs', '.claude/skills/session-review/scripts/test/extract.test.mjs', '.claude/skills/session-review/scripts/test/render-html.test.mjs'];
 const coordTest = (name) => `scripts/coordination/${name}.test.mjs`;
 // Step 3 of card coord-test-gate-coverage (Dave, 2026-11-17: a pre-pr gate on Windows, not CI): the files that only `npm run test:scripts`
-// named, by name and in its order (a missing file fails the gate). The 8 other test:scripts files already run in a CI step, so the gate does not
-// run the npm script (239 s against 72 s for these 46). Tests WS2 and WS3 keep this list and package.json in step.
-export const SCRIPTS_WINDOWS_TESTS = [
-  'scripts/harness-doctor-cleanup.test.mjs', 'scripts/settings/apply-registrations.test.mjs', 'scripts/settings/remove-registrations.test.mjs',
-  'scripts/scheduled/scheduled-health-check.test.mjs', 'scripts/scheduled/register-ccv3-tasks.test.mjs', 'scripts/scheduled/scheduled-reminder-tick.test.mjs',
-  'scripts/scheduled/scheduled-lane-snapshot.test.mjs', 'scripts/scheduled/scheduled-open-prs.test.mjs', 'scripts/scheduled/scheduled-escape-miner.test.mjs', 'scripts/scheduled/backup-state-lib.test.mjs',
-  'scripts/scheduled/zip-lite.test.mjs', 'scripts/scheduled/backup-notion.test.mjs', 'scripts/scheduled/backup-drill.test.mjs',
-  'scripts/scheduled/backup-state.test.mjs', 'scripts/scheduled/scheduled-state-backup.test.mjs', 'scripts/coordination/reminder-tick.test.mjs',
-  'scripts/coordination/reminder-core.test.mjs', 'scripts/coordination/lane-dash-project.test.mjs', 'scripts/coordination/lane-dash-metrics.test.mjs',
-  'scripts/coordination/lane-dash-flow.test.mjs', 'scripts/coordination/lane-dash-config.test.mjs', 'scripts/coordination/export-dash-data.test.mjs',
-  'scripts/coordination/seat-facts.test.mjs',
-  'scripts/coordination/prepr-start-text.test.mjs',
-  'scripts/pricing/refresh-prices.test.mjs', 'scripts/measurement/cost-reconcile.test.mjs', 'scripts/measurement/cost-reconcile-parity.test.mjs',
-  'scripts/scheduled/scheduled-cost-reconcile.test.mjs', 'scripts/scheduled/scheduled-blocklist-update.test.mjs', 'scripts/msys/reap-retire.test.mjs',
-  '.claude/scripts/security/cf-validate.test.mjs', '.claude/scripts/security/sink-spy.test.mjs', 'scripts/coordination/factory-rows.test.mjs',
-  'scripts/coordination/export-factory-data.test.mjs', 'scripts/coordination/fleetops-auto-core.test.mjs', 'scripts/coordination/fleetops-auto-tick.test.mjs',
-  'scripts/review-engine/map-parse.test.mjs', 'scripts/review-engine/map-check.test.mjs', 'scripts/review-engine/seed-file.test.mjs',
-  'scripts/review-engine/program-cli.test.mjs', 'scripts/review-engine/rule-trigger.test.mjs', 'scripts/review-engine/pack-rank.test.mjs',
-  'scripts/review-engine/facts-holds.test.mjs', 'scripts/review-engine/ready.test.mjs', 'scripts/review-engine/sync.test.mjs',
-  'scripts/review-engine/board-check.test.mjs', 'scripts/review-engine/claims.test.mjs', 'scripts/review-engine/orphans.test.mjs',
-  'scripts/review-engine/status.test.mjs', 'scripts/review-engine/contract-seam.test.mjs', 'scripts/review-engine/args.test.mjs',
-  'scripts/review-engine/db-board.test.mjs', 'scripts/review-engine/lane-cli.test.mjs', 'scripts/review-engine/source.test.mjs',
-  'scripts/review-engine/diff.test.mjs',
-  'scripts/reports/upgrades-status.test.mjs',
-  'scripts/pages/collect-facts.test.mjs', 'scripts/pages/build-pages.test.mjs', 'scripts/pages/csv-changes.test.mjs', 'scripts/pages/publish-count.test.mjs',
-  'scripts/pages/pages-preflight.test.mjs',
-  'scripts/pages/v1/extract-check.test.mjs',
-  'scripts/pages/v1/v1-render.test.mjs',
-  'scripts/pages/v1/v1-notes.test.mjs',
-  'scripts/pages/v1/v1-template.test.mjs',
-  'scripts/pages/v1/v1-check.test.mjs',
-  'scripts/pages/progress/v2-rules.test.mjs', 'scripts/pages/progress/page-code.test.mjs',
-  'scripts/pages/finish-line.test.mjs',
-  'scripts/factory/factory-init.test.mjs',
-];
+// names, by name (a missing file fails the gate). Card coord-test-list-one-source: the names are the unmarked lines of scripts/github/test-scripts.list,
+// the one list that npm run test:scripts also reads. The lines marked " ci" run in a CI step already, so the gate does not run them
+// (the whole npm script took 239 s against 72 s for the rest). Tests WS2 and WS3 keep the list and the gates in step.
+export const SCRIPTS_WINDOWS_TESTS = windowsTests();
 // Its scripts/coordination files are named one by one (test and source): a change elsewhere in that folder does not add the 72 s gate.
 // The last five are modules that the tested code imports (PR 648 critic finding 2): a change to lane-dep.mjs must run contract-seam.test.mjs.
 const SCRIPTS_WINDOWS_COORD = [
@@ -442,7 +412,7 @@ export const SURFACES = [
   { id: 'report-registry', globs: ['scripts/report-registry/**'], gates: [{ id: 'report-registry-tests', cmd: 'node', args: ['--test', ...REPORT_REGISTRY_TESTS], cwd: '.', timeoutMs: 5 * MIN }] },
   {
     id: 'gate-coverage',
-    globs: ['**/*.test.*', '**/*.spec.*', '**/test_*.py', '**/*_test.py', '.github/workflows/*.yml', 'scripts/github/pre-pr.mjs', 'scripts/github/gate-coverage*', '**/package.json', 'apps/agentic-os/playwright.pure.config.ts', '.claude/hooks/vitest.config.ts'],
+    globs: ['**/*.test.*', '**/*.spec.*', '**/test_*.py', '**/*_test.py', '.github/workflows/*.yml', 'scripts/github/pre-pr.mjs', 'scripts/github/gate-coverage*', 'scripts/github/test-scripts.list', 'scripts/github/test-scripts-list.mjs', '**/package.json', 'apps/agentic-os/playwright.pure.config.ts', '.claude/hooks/vitest.config.ts'],
     gates: [cheapGate('gate-coverage', 'scripts/github/gate-coverage.mjs')],
   },
   // scripts/eval/review-eval: every file below (fixtures, config) runs the eval node tests. The folder runs in about 5 s.

@@ -328,8 +328,9 @@ test('E15 the tasks.json entry is exactly the planned one (warnExit [10], hidden
 
 test('E16 npm run test:scripts lists this test file', () => {
   // Breaks when the file is dropped from the list: the wrapper would then have no gate that runs.
-  const scripts = JSON.parse(readFileSync(PACKAGE, 'utf8')).scripts['test:scripts'];
-  assert.ok(scripts.split(/\s+/).includes('scripts/scheduled/scheduled-escape-miner.test.mjs'));
+  // The one list is scripts/github/test-scripts.list (card coord-test-list-one-source); package.json only runs its runner.
+  const names = readFileSync(join(dirname(PACKAGE), 'scripts', 'github', 'test-scripts.list'), 'utf8').split(/\r?\n/).map((l) => l.split(' ')[0]);
+  assert.ok(names.includes('scripts/scheduled/scheduled-escape-miner.test.mjs'));
 });
 
 test('E17 both scripts start in the repo folder, even when the wrapper is started from another folder', win, () => {
