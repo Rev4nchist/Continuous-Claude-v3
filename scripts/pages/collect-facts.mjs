@@ -105,6 +105,7 @@ export function boardFacts(rows, nowMs) {
       // holder is the session's chosen name (the export's `holder`); the label with its handle is the fallback. goal is the GOAL sentence of the note.
       lane: r.id, holder: r.holder || r.holder_label || null, goal: r.goal || null, title: r.title, band: r.band || null,
       last_work_at: r.last_work_at || null, last_note_at: r.last_note_at || null, lease_expires_at: r.lease_expires_at || null,
+      has_next: typeof r.has_next === 'boolean' ? r.has_next : null,
       // B2: a session that wrote a note is not idle. The idle time counts from the newer of the last work and the last note.
       idle_hours: Number.isFinite(lastSign(r)) ? Math.floor((nowMs - lastSign(r)) / HOUR) : null,
       lapsed: Number.isFinite(when(r.lease_expires_at)) ? when(r.lease_expires_at) < nowMs : false,
