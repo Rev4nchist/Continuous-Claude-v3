@@ -6095,3 +6095,150 @@ test('AM8: an app gate named like an inherited Object member is refused with one
   assert.ok(result.lines.some((l) => /^FAIL\b.*app_gates/.test(l)), result.lines.join('\n'));
   assert.ok(!existsSync(path.join(repo.dir, STAMP_REL)), 'no stamp');
 });
+
+// ---------- card re-gate-shadow-run: the engine step of pre-pr (report-only) ----------
+// pre-pr starts one advisory engine run beside the CLI review (after the fast steps pass), inside the held run lock. The step is PASS, NOTE or SKIP, never
+// FAIL, and it never changes the stamp. A record it writes gets one finish line in cli-pairs/sweep-runs.jsonl so READY counts it at a head that holds a sweep
+// start mark. The quota: 100 pre-pr runs a week, and the live cap of 150 starts is never passed.
+const EN_HEAD = 'a'.repeat(40);
+const EN_BASE = 'b'.repeat(40);
+const EN_ENGINE_SHA = 'e'.repeat(40);
+
+function enWorld(over = {}) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'prepr-engine-'));
+  const recordsRoot = path.join(dir, 'records');
+  const ledgerFile = path.join(dir, 'ledger.jsonl');
+  const recordPath = path.join(recordsRoot, 'feat-x', EN_HEAD, 'r1.json');
+  mkdirSync(path.dirname(recordPath), { recursive: true });
+  writeFileSync(recordPath, JSON.stringify({ runId: 'r1', head: EN_HEAD, engineSha: EN_ENGINE_SHA, band: { band: 'MID' }, status: 'ok' }));
+  const calls = [];
+  const kills = [];
+  const okJson = { exit: 0, recordPath, runId: 'r1', status: 'ok', findingCount: 2, mode: 'full', trusted: true };
+  const spawnEngine = over.spawnEngine ?? ((spec) => { calls.push(spec); return { promise: Promise.resolve({ status: 0, stdout: JSON.stringify(over.stdout ?? okJson), stderr: '' }), kill: () => kills.push(1) }; });
+  const args = { root: dir, branch: 'feat/x', head: EN_HEAD, baseCommit: EN_BASE, recordsRoot, ledgerFile, now: new Date('2026-12-06T20:00:00Z'), spawnEngine, limitMs: 200, ...over.args };
+  return { dir, recordsRoot, ledgerFile, calls, kills, args, recordPath, listFile: path.join(recordsRoot, 'cli-pairs', 'sweep-runs.jsonl') };
+}
+const enList = (w) => (existsSync(w.listFile) ? readFileSync(w.listFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const enSeedList = (w, rows) => { mkdirSync(path.dirname(w.listFile), { recursive: true }); writeFileSync(w.listFile, rows.map((r) => `${JSON.stringify(r)}\n`).join('')); };
+const enOwnLine = (i, over = {}) => ({ v: 1, ts: '2026-12-05T20:00:00.000Z', pr: null, kind: 'pre-pr', head: EN_HEAD, runId: `own-${i}`, status: 'ok', counted: false, engineSha: EN_ENGINE_SHA, audit: 'not-run', pinned: false, via: 'pre-pr', ...over });
+const enLedgerStarts = (w, n, over = {}) => {
+  const rows = Array.from({ length: n }, (_, i) => ({ ts: '2026-12-06T10:00:00.000Z', phase: 'start', id: `live-${i}`, ref: 'branch-feat-y', purpose: 'review', ...over }));
+  writeFileSync(w.ledgerFile, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+};
+
+test('SH1: a finished engine run is a PASS row that names the record, and one finish line with every field the sweep readers expect is appended', async () => {
+  const w = enWorld();
+  const r = await PRE.runEngineShadow(w.args);
+  assert.equal(r.step, 'engine');
+  assert.equal(r.status, 'PASS', r.detail);
+  assert.match(r.detail, /r1/);
+  const [line] = enList(w);
+  assert.deepEqual(
+    { runId: line.runId, head: line.head, status: line.status, counted: line.counted, engineSha: line.engineSha, audit: line.audit, via: line.via, pinned: line.pinned, pr: line.pr, kind: line.kind, band: line.band },
+    { runId: 'r1', head: EN_HEAD, status: 'ok', counted: false, engineSha: EN_ENGINE_SHA, audit: 'not-run', via: 'pre-pr', pinned: false, pr: null, kind: 'pre-pr', band: 'MID' },
+  );
+  assert.equal(enList(w).length, 1);
+  assert.ok(Number.isFinite(Date.parse(line.ts)));
+});
+
+test('SH2: the engine is called with the live range flags and the pinned base, and the step needs no PR', async () => {
+  const w = enWorld();
+  await PRE.runEngineShadow(w.args);
+  assert.equal(w.calls.length, 1);
+  const argv = w.calls[0].args;
+  assert.ok(argv.some((a) => /local-review\.mjs$/.test(a)), argv.join(' '));
+  assert.equal(argv[argv.indexOf('--range') + 1], `${EN_BASE}..${EN_HEAD}`);
+  assert.ok(argv.includes('--live-range'));
+  assert.equal(argv[argv.indexOf('--branch') + 1], 'feat/x');
+  assert.ok(argv.includes('--json'));
+  assert.equal(argv.includes('--engine-here'), false, 'never the checkout engine: the engine pins itself at fork/main');
+  assert.equal(argv.includes('--pr'), false);
+});
+
+test('SH3: an engine skip is a SKIP row that names the reason and writes no finish line', async () => {
+  const w = enWorld({ stdout: { exit: 0, skipReason: 'band LOW is not reviewed', recordPath: null } });
+  const r = await PRE.runEngineShadow(w.args);
+  assert.equal(r.status, 'SKIP', r.detail);
+  assert.match(r.detail, /band LOW is not reviewed/);
+  assert.deepEqual(enList(w), []);
+});
+
+test('SH4: a failed, refused, busy or unreadable engine answer is a NOTE, never a FAIL, and writes no finish line', async () => {
+  for (const [label, spec] of [['exit 1', { status: 1, stdout: JSON.stringify({ exit: 1, reason: 'the agent failed' }) }], ['exit 2', { status: 2, stdout: '' }], ['exit 3', { status: 3, stdout: JSON.stringify({ exit: 3, reason: 'ref-cap reached (8)' }) }], ['not JSON', { status: 0, stdout: 'garbage' }]]) {
+    const w = enWorld({ spawnEngine: () => ({ promise: Promise.resolve({ stderr: '', ...spec }), kill: () => {} }) });
+    const r = await PRE.runEngineShadow(w.args);
+    assert.equal(r.status, 'NOTE', `${label}: ${r.detail}`);
+    assert.deepEqual(enList(w), [], label);
+  }
+});
+
+test('SH5: an engine that hangs is stopped at the limit: a NOTE "not finished", the child is killed once, the step ends within the limit and writes no finish line', async () => {
+  const w = enWorld({ spawnEngine: () => ({ promise: new Promise(() => {}), kill: () => w.kills.push(1) }), args: { limitMs: 60 } });
+  const t0 = Date.now();
+  const r = await PRE.runEngineShadow(w.args);
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  assert.equal(r.status, 'NOTE', r.detail);
+  assert.match(r.detail, /not finished/);
+  assert.equal(w.kills.length, 1);
+  assert.deepEqual(enList(w), []);
+});
+
+test('SH6: the quota: 100 pre-pr runs in 7 days stop the step with a SKIP "quota" and no engine call; 99 do not; old lines and lines of the sweep do not count', async () => {
+  const full = enWorld();
+  enSeedList(full, Array.from({ length: 100 }, (_, i) => enOwnLine(i)));
+  const stopped = await PRE.runEngineShadow(full.args);
+  assert.equal(stopped.status, 'SKIP', stopped.detail);
+  assert.match(stopped.detail, /quota/);
+  assert.equal(full.calls.length, 0);
+  const room = enWorld();
+  enSeedList(room, [
+    ...Array.from({ length: 99 }, (_, i) => enOwnLine(i)),
+    enOwnLine('old', { ts: '2026-11-20T20:00:00.000Z' }), // 16 days old
+    { v: 1, ts: '2026-12-05T20:00:00.000Z', runId: 'sw-1', head: EN_HEAD, status: 'ok', pinned: true, engineSha: EN_ENGINE_SHA }, // a sweep line has no via
+  ]);
+  const ran = await PRE.runEngineShadow(room.args);
+  assert.equal(ran.status, 'PASS', ran.detail);
+  assert.equal(room.calls.length, 1);
+});
+
+test('SH7: the live cap of 150 starts is never passed: 148 live starts and a retry leave no room (SKIP quota); eval starts do not count', async () => {
+  const w = enWorld();
+  enLedgerStarts(w, 148);
+  const r = await PRE.runEngineShadow(w.args);
+  assert.equal(r.status, 'SKIP', r.detail);
+  assert.match(r.detail, /quota/);
+  assert.equal(w.calls.length, 0);
+  const evals = enWorld();
+  enLedgerStarts(evals, 200, { ref: 'eval-7-abcd1234' });
+  assert.equal((await PRE.runEngineShadow(evals.args)).status, 'PASS');
+  const edge = enWorld();
+  enLedgerStarts(edge, 147);
+  assert.equal((await PRE.runEngineShadow(edge.args)).status, 'PASS', '147 + 1 + 1 retry = 149 stays under 150');
+});
+
+test('SH8: the engine step is off unless a runner is given or the CLI turns it on; PRE_PR_ENGINE=0 turns the CLI default off', async () => {
+  assert.equal(PRE.engineEnabled({}), true);
+  assert.equal(PRE.engineEnabled({ PRE_PR_ENGINE: '0' }), false);
+  assert.equal(PRE.engineEnabled({ PRE_PR_ENGINE: '1' }), true);
+  const repo = makeRepo();
+  const { result } = await prePr(repo, {});
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.ok(!result.lines.some((l) => /\bengine\b/.test(l)), 'no engine row when the step is not wired');
+});
+
+test('SH9: in a full run the engine step starts after the fast steps pass, adds one row, and a NOTE or SKIP row leaves the stamp as it was', async () => {
+  const w = enWorld({ spawnEngine: () => ({ promise: new Promise(() => {}), kill: () => {} }) });
+  const repo = makeRepo();
+  const { result } = await prePr(repo, { engineRunner: w.args.spawnEngine, engineState: { recordsRoot: w.recordsRoot, ledgerFile: w.ledgerFile }, engineLimitMs: 60 });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.ok(result.lines.some((l) => /^NOTE engine\b/.test(l)), result.lines.join('\n'));
+  assert.ok(existsSync(path.join(repo.dir, STAMP_REL)), 'the stamp is written');
+});
+
+test('SH10: a run whose fast steps fail starts no engine run', async () => {
+  const w = enWorld();
+  const repo = makeRepo();
+  const { result } = await prePr(repo, { bodyText: 'not an evidence block\n', engineRunner: w.args.spawnEngine, engineState: { recordsRoot: w.recordsRoot, ledgerFile: w.ledgerFile }, engineLimitMs: 60 });
+  assert.equal(result.ok, false, 'an evidence FAIL ends the run');
+  assert.equal(w.calls.length, 0, 'no engine call after a fast-step FAIL');
+});

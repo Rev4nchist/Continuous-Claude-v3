@@ -1316,3 +1316,75 @@ test('N3 an open pull whose branch name has a bad shape is skipped and counted (
   assert.equal(reportOf(w).skipped.badPull, refs.length);
   assert.equal(w.ghCalls.filter((a) => /\/pulls\/(?!50\b)\d+/.test(String(a[1]))).length, 0, 'no gh call for a skipped pull');
 });
+
+// ---------- card re-gate-shadow-run: the sweep and the pre-pr finish lines ----------
+// pre-pr appends one finish line per shadow record to sweep-runs.jsonl: v, ts, pr null, kind 'pre-pr', head, runId, status 'ok', counted false,
+// engineSha (the self-pin sha), audit 'not-run', pinned false, band, via 'pre-pr'. Every reader of that file must read it correctly.
+const prePrLine = (over = {}) => ({ v: 1, ts: new Date(NOW - DAY).toISOString(), pr: null, kind: 'pre-pr', head: H(3), runId: 'pp-1', status: 'ok', counted: false, engineSha: 'f'.repeat(40), audit: 'not-run', pinned: false, band: 'MID', via: 'pre-pr', ...over });
+
+test('T17 the sweep ceiling is 50 live starts (the rest of the 150 is the pre-pr share): 48 live starts allow one run, 49 refuse the first run (49 + 1 + 1 > 50)', async () => {
+  // Breaks when: the sweep still stops at the cap alone (it would take the share that pre-pr runs need), or the retry room is left out.
+  const some = world({ pulls: [pullOf(1), pullOf(2)] });
+  seedLive(some, 48);
+  assert.equal(await sweep(some), SWEEP_EXIT.CAP);
+  assert.equal(stubCalls().length, 1, 'one run fits in 48 + 1 + 1');
+  assert.equal(reportOf(some).stopped, 'live-cap');
+  const none = world({ pulls: [pullOf(1)] });
+  seedLive(none, 49);
+  assert.equal(await sweep(none), SWEEP_EXIT.CAP);
+  assert.equal(stubCalls().length, 0);
+});
+
+test('T17b a root config cap below the ceiling still wins (cap 3 refuses at 3), and a config cap of 150 does not raise the sweep ceiling above 50', async () => {
+  // Breaks when: the ceiling replaces the config cap instead of capping it, or a raised cap lets the sweep take the pre-pr share.
+  const low = world({ pulls: [pullOf(1)] });
+  put(low.root, 'review-router.config.json', JSON.stringify({ local_review: { weekly_live_cap: 3 } }));
+  seedLedger(low, Array.from({ length: 2 }, (_, i) => liveRow(i)));
+  assert.equal(await sweep(low), SWEEP_EXIT.CAP);
+  assert.equal(stubCalls().length, 0);
+  const high = world({ pulls: [pullOf(1)] });
+  put(high.root, 'review-router.config.json', JSON.stringify({ local_review: { weekly_live_cap: 150 } }));
+  seedLive(high, 49);
+  assert.equal(await sweep(high), SWEEP_EXIT.CAP);
+  assert.equal(stubCalls().length, 0);
+});
+
+test('T18 a via:"pre-pr" line is not a sweep run: the report window leaves it out of the run count and out of the unaudited count', async () => {
+  // Breaks when: finish() counts every list line as a sweep run, so every shadow record adds an "unaudited" run that no one can audit.
+  const w = world({ pulls: [] });
+  seedList(w, [
+    { v: 1, ts: new Date(NOW - DAY).toISOString(), runId: 'sweep-1', pr: 1, head: H(1), engineSha: null, kind: 'open-head', status: 'ok', audit: 'pass', band: 'MID' },
+    prePrLine(),
+    prePrLine({ runId: 'pp-2', head: H(4) }),
+  ]);
+  assert.equal(await sweep(w), SWEEP_EXIT.OK, w.logs.join('\n'));
+  const win = reportOf(w).window;
+  assert.equal(win.runs, 1, 'only the sweep line is a sweep run');
+  assert.equal(win.readAudit.unaudited, 1, 'the two pre-pr lines are not unaudited sweep runs');
+});
+
+test('T18b reader openNotRun: a via:"pre-pr" line (another engine sha) at an open head does not stop the sweep from running that head', async () => {
+  // Breaks when: alreadyRun matches a line by head alone, or reads a line with no sweep fields as a failed or ok sweep run of this engine.
+  const w = world({ pulls: [pullOf(3)] });
+  seedList(w, [prePrLine()]);
+  assert.equal(await sweep(w), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(stubCalls().length, 1, 'the open head ran');
+  assert.equal(reportOf(w).skipped.alreadyRun, 0);
+});
+
+test('T18c reader earlierTargets: a via:"pre-pr" line at an earlier CLI-Major head does not stop the earlier-head run', async () => {
+  // Breaks when: the earlier-head list reads a pre-pr line as an earlier sweep run of the head.
+  const { w, early, earlyRuns } = earlierWorld([]);
+  seedList(w, [prePrLine({ head: early })]);
+  assert.equal(await sweep(w), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(earlyRuns(), 1, 'the earlier head ran');
+});
+
+test('T18d reader cliBands: the band of a via:"pre-pr" line is the band of its head in the CLI window', async () => {
+  // Breaks when: the band map ignores a line with no sweep fields, or the line breaks the window.
+  const { w, early } = earlierWorld([]);
+  seedList(w, [prePrLine({ head: early, band: 'MID' })]);
+  assert.equal(await sweep(w, ['--pairs-only']), SWEEP_EXIT.OK, w.logs.join('\n'));
+  const cli = reportOf(w).window.cli;
+  assert.deepEqual(Object.keys(cli.byBand), ['MID'], JSON.stringify(cli));
+});

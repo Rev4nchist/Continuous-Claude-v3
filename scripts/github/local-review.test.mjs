@@ -2883,3 +2883,55 @@ test('p4-wire: --backend claude is still refused with its own text, and BACKENDS
   assert.equal(r.exit, EXIT.REFUSED);
   assert.match(r.reason, /not wired yet/);
 });
+
+// ---------- card re-gate-shadow-run: --live-range (a pre-pr run before the PR exists is a live run) ----------
+
+test('--live-range: parseArgs needs --range and --branch and refuses every eval flag beside it (breaks if the flag is accepted alone or turns a live run into a mixed run)', () => {
+  assert.deepEqual(parseArgs(['--range', 'a..b', '--live-range', '--branch', 'feat/x', '--json']), { range: 'a..b', liveRange: true, branch: 'feat/x', json: true });
+  assert.match(parseArgs(['--range', 'a..b', '--live-range']).error, /--branch/);
+  assert.match(parseArgs(['--pr', '5', '--live-range', '--branch', 'feat/x']).error, /--range/);
+  assert.match(parseArgs(['--live-range', '--branch', 'feat/x']).error, /--range/);
+  assert.match(parseArgs(['--range', 'a..b', '--branch', 'feat/x']).error, /--live-range/);
+  for (const extra of [['--arm', 'a1'], ['--model', 'grok-4.7-xhigh'], ['--prompt-version', 'v2'], ['--backend', 'cursor']]) {
+    assert.match(parseArgs(['--range', 'a..b', '--live-range', '--branch', 'feat/x', ...extra]).error, /live-range/, extra.join(' '));
+  }
+  assert.match(parseArgs(['--range', 'a..b', '--live-range', '--branch']).error, /--branch/);
+});
+
+test('--live-range run: a live cap ref branch-<slug>, the record in <branch folder>/<head40> where READY reads it, pr null, the branch name from the flag (breaks if a range run stays an eval run)', async () => {
+  const w = rangeWorld();
+  const r = await run(w, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' });
+  assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
+  assert.equal(w.ghCalls.length, 0, 'no gh call: the PR does not exist yet');
+  const rec = readRecord(r);
+  assert.equal(rec.pr, null);
+  assert.deepEqual(rec.target, { range: `${BASE}..${HEAD}` });
+  assert.equal(rec.branch, 'feat/x');
+  assert.equal(r.recordPath, path.join(w.stateRoot, 'feat-x', HEAD, `${rec.runId}.json`));
+  assert.equal(w.reserveCalls[0][1].ref, 'branch-feat-x');
+  const end = lines(w.cursorLedger).filter((l) => l.phase === 'end')[0];
+  assert.equal(end.pr, null);
+  assert.equal(end.head, HEAD);
+});
+
+test('--live-range run: the live rules apply: a complete record at the head skips ("range done"), and the per-branch cap of 8 stops run 9 with exit 3 (breaks if the run keeps its own eval cap ref)', async () => {
+  const w = rangeWorld();
+  assert.equal((await run(w, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' })).exit, EXIT.OK);
+  const again = await run(w, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' });
+  assert.equal(again.exit, EXIT.OK);
+  assert.match(String(again.skipReason), /range done/);
+  const capped = rangeWorld();
+  seedCap(capped, 'branch-feat-x', 8);
+  const stopped = await run(capped, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' });
+  assert.equal(stopped.exit, EXIT.CAP, JSON.stringify(stopped));
+  assert.match(String(stopped.reason), /ref-cap/);
+});
+
+test('--live-range without --branch is refused (exit 2) before any git, gh or ledger call (breaks if a live range run could pick a range- branch folder)', async () => {
+  const w = rangeWorld();
+  const r = await run(w, { pr: undefined, range: RANGE, liveRange: true });
+  assert.equal(r.exit, EXIT.REFUSED, JSON.stringify(r));
+  assert.match(String(r.reason), /--branch/);
+  assert.equal(w.ghCalls.length, 0);
+  assert.equal(w.reserveCalls.length, 0);
+});
