@@ -123,6 +123,9 @@ const COUNSEL: Array<[string, string, string]> = [
     ['3a', t, `cd app # it's\naz rest --method put --url ${ROLES}&echo ok`],
     ['3a', t, "cd app # it's\nfab stop foo.Capacity&"],
   ]),
+  // A quoted separator before the target and a glued one after it: each split cuts one of the two (probe-quoted-sep.txt).
+  ...['Bash', PS].flatMap((t) => ['&', ';', '|'].flatMap((sep) => ['"', "'"].map((q): [string, string, string] =>
+    ['3b', t, `cd app # it's\naz rest --uri-parameters ${q}a${sep}b${q} --method put --url ${ROLES}${sep}`]))),
 ];
 const CONTROLS: Array<[string, string]> = [
   ['Bash', "cat > notes.md <<'EOF'\naz fabric capacity suspend --name c\nEOF"],
