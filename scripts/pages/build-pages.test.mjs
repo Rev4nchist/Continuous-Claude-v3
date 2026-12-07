@@ -620,13 +620,14 @@ test('V3 a lane id the export does not hold prints "not found" with the export t
 
 test('V4 a listed id in the v1 data or notes is masked before the fragment is written', (t) => {
   const data = extractV1(page(fixtureArrays()));
-  data.arrays.wins[0][1] = 'Case 7654321 closed';
+  data.arrays.garea[0].n = 'Area 7654321';
   const s = v1Setup(t, { data, notes: { verdict: 'See 1234567890 for the thread' } });
   const r = build(s.argv());
   assert.equal(r.code, 0, r.err);
   const html = fs.readFileSync(path.join(s.files.out, 'v1.html'), 'utf8');
   assert.ok(!html.includes('7654321') && !html.includes('1234567890'));
   assert.ok(r.manifest.masked >= 2);
+  assert.equal(r.manifest.held_back, 0, 'the mask took them out, not the hold-back');
 });
 
 test('V5 v1DataBlockProblems finds a data block that does not parse, a missing one, and passes a good one', () => {

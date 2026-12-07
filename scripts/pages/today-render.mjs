@@ -78,7 +78,7 @@ function heldCounts(facts, notes) {
  * The problems of a typed headline: a whole number (digits, or a word from zero to twenty) that equals a count the facts hold. The page computes
  * those counts, so a typed one can go stale. A number inside a date, a sha or a decimal is not a whole number here. Returns a list of one-line strings.
  */
-export function headlineProblems(notes, facts) {
+export function headlineProblems(notes, facts, _v1 = null) {
   const h = isRecord(notes) && typeof notes.headline === 'string' ? notes.headline : '';
   if (!h || !isRecord(facts)) return [];
   const held = heldCounts(facts, notes);
@@ -170,8 +170,12 @@ function sessionsTable(f, notes) {
   return `<div class="scroll"><table><thead><tr><th>Session</th><th>Lane</th><th>Goal</th><th>Last event</th><th>Next</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
 
-/** The page. `facts` is facts.json; `notes` is today-notes.json (or {}). */
-export function renderToday(facts, notes = {}) {
+/**
+ * The page. `facts` is facts.json; `notes` is today-notes.json (or {}).
+ * `_v1` is the loadV1 result { counted, tests, url } of the run, or null with no v1 page: the third argument of render and headlineProblems
+ * (card pages-v1-build-publish). Today does not read it until card B3 draws the v1 line.
+ */
+export function renderToday(facts, notes = {}, _v1 = null) {
   const f = { ...facts, notes };
   const stuck = (facts.stuck || []).map((s) => (STUCK_TEXT[s.kind] || (() => s.kind))(s.n));
   const stuckBox = stuck.length ? `<div class="stuck"><b>Stuck:</b> ${esc(stuck.join('; '))}.${notes.stuck_cause ? ` ${esc(notes.stuck_cause)}` : ''}</div>` : '';

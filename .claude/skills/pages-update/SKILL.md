@@ -1,6 +1,6 @@
 ---
 name: pages-update
-description: Refresh Dave's tracking pages (Today and the Lane Progress data) from one facts file. The Lane Progress page code is in scripts/pages/progress/page-*; a page change is a PR there. Use when the user types "/pages-update", "/pages-update week" or "/pages-update check". Not for new pages or the scheduled tick.
+description: Refresh Dave's tracking pages (Today and the Lane Progress data) from one facts file. The Lane Progress page code is in scripts/pages/progress/page-*; a page change is a PR there. Use when the user types "/pages-update", "/pages-update week", "/pages-update v1" or "/pages-update check". Not for new pages or the scheduled tick.
 disable-model-invocation: true
 ---
 
@@ -13,6 +13,7 @@ It runs one collector and one build, then publishes. Design: the pages-hone summ
 
 - default: Today, then the Lane Progress data.
 - `week`: the same pages as the default. Dave retired the Finish Line page: its artifact points to CCv3 v1 Done. No mode builds or publishes it: `build-pages.mjs --pages finish` exits 1 with one line.
+- `v1`: Today, then Path to done (the CCv3 v1 Done page, entry `ccv3-v1-done` in `.claude/artifacts.json`). The Lane Progress data is not touched. The v1 data and notes are git-excluded files under `.claudedocs/` (the defaults are in `loadV1`, `build-pages.mjs`); a missing notes file means no notes.
 - `check`: collect, build and scan only. It publishes nothing and records no CSV hash. It does save the notes file on this machine (step 4a): that is a local file, not a publish.
 
 Typing the command with a mode is Dave's yes for the pages that mode names. No new artifact page is made.
@@ -38,10 +39,11 @@ Typing the command with a mode is Dave's yes for the pages that mode names. No n
 2. Collect: `node scripts/pages/collect-facts.mjs --day <the day on the preflight clock line> --export <run folder>/lane-dash --out <run folder>/facts.json`. It runs the lane export into that folder first and reads it from there: the live `~/.claude/state/lane-dash` folder is never written, and a failed export run stops the run (no older export is used). Print one line per source with its read time: ok, stale or not checked. Stop when the clock, git or the lane export failed.
 3. Notes: read `facts.json`. Write `today-notes.json` (one headline, one GOAL sentence per session, one recommendation per open ask, the open taps as `open_taps`: a list of `{ "text": ..., "recommendation": ... }` objects, an empty list when none, and the stuck cause). Mark each flagged ask in `decisions`: `{ "<lane id>": { "action": "decide" or "none", "text": "..." } }`; a lane id with no ask row stops the save. Write the headline without a number that the facts hold (lands, asks, held lanes): the build and the save stop on one. The build rejects an `HH:MM` in a notes field. Skip when facts did not change.
 4. Build: `node scripts/pages/build-pages.mjs --facts <facts.json> --notes <today-notes.json> --pages today --out <run folder>/today`. One shared scrub runs first. Then `node scripts/coordination/scan-listed.mjs` on every built file (gate 0, strict 0). One hit stops the run. A number that equals a listed id prints "held back".
+   Mode `v1`: build with `--pages today,v1`. The build also reads `--v1-data`, `--v1-notes`, `--artifacts` and `--lanes` (the defaults are in `loadV1` and `~/.claude/state/lane-dash/lanes-all.json`). It stops on a status override with no `evidence_ref`, and it prints a lane id that the lane export does not hold as "not found" with the export time. Read that line: the export can be hours old.
    Lane Progress data: `node scripts/pages/progress/build-v2-data.mjs --out <run folder>/progress --facts <facts.json>`. It takes the one clock from the `asof` of the same `facts.json` that Today uses, and exits 2 without it. `--ref <git ref>` is optional (default `fork/main`). Its cells use all three matchers. A first-screen number that went blank prints `FIRST SCREEN HELD BACK`: report it.
 4a. Save the notes, in every mode, after the scan passed (skip it when step 3 was skipped): `node scripts/pages/save-notes.mjs --notes <today-notes.json> --facts <facts.json>`. It writes the file the Agentic OS home reads (`~/.claude/state/pages/today-notes.json`), stamped with the day of the facts, after the build's own checks (no typed time, listed ids masked, `open_taps` objects). One line on exit 1: stop and report it; the old file stays. Never write that file by hand.
 5. Check: parse and compile each page. Take a 390 px shot only when a template hash changed. Read the first screen.
-6. Publish, in this order: Today, Lane Progress data. List the changes with `node scripts/pages/csv-changes.mjs --dir <run folder>/progress/data`. Upload only the CHANGED CSVs, then one batch dataset update. After the uploads are accepted run the same command with `--record <ids>`. Check mode never records.
+6. Publish, in this order: Today, Path to done (mode `v1` only), Lane Progress data (not in mode `v1`). Path to done has no pin block yet (card pages-pins-one-source): read the live page first and check by hand that its title is "CCv3 v1 Done", then publish `v1.html` to the `ccv3-v1-done` url. List the changes with `node scripts/pages/csv-changes.mjs --dir <run folder>/progress/data`. Upload only the CHANGED CSVs, then one batch dataset update. After the uploads are accepted run the same command with `--record <ids>`. Check mode never records.
 7. Report in at most 8 lines: per page CHANGED or UNCHANGED, the as-of time from the clock, the publishes used, the notes file saved (its day) or not, source problems, what waits on Dave.
 
 ## Proof
