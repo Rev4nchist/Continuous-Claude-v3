@@ -138,6 +138,19 @@
       ]
     },
     {
+      "id": "eas",
+      "files": [
+        "eas-safety.md"
+      ],
+      "mode": "deny-first",
+      "subagent": "block",
+      "segment": [
+        "^(eas|eas-cli|testflight|submit-expo-feedback)(\\.cmd|\\.exe|\\.ps1)?(\\s|$)",
+        "^(npx|bunx|bun\\s+x|pnpm(\\s+(dlx|exec))?|yarn(\\s+(dlx|exec))?|npm\\s+(exec|x))(\\.cmd|\\.exe)?(\\s+-\\S+)*\\s+(eas|eas-cli|testflight|submit-expo-feedback|@expo/agent-cli)(@\\S+)?(\\s|$)",
+        "^((npx|bunx|yarn|pnpm)(\\.cmd)?(\\s+-\\S+)*\\s+)?expo(\\.cmd|\\.exe)?\\s+(login|register|logout|start\\b.*(--tunnel|\\stunnel|=tunnel))"
+      ]
+    },
+    {
       "id": "git-merge",
       "files": [
         "git-merge-workflow.md"

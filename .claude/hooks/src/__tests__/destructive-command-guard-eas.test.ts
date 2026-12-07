@@ -84,6 +84,15 @@ describe('E: EAS and Expo cloud commands', () => {
     expectBoth(['eas whoami (eas build)', 'Write-Output (eas submit)'], 'ask', ['PowerShell']);
   });
 
+  it('E6b: a runner call string asks; a heredoc message and package commands pass', () => {
+    expectBoth(['npx -c "eas build"', "npm exec -c 'eas submit'", 'npx --call="eas update"', 'pnpm exec -c "expo start --tunnel"'], 'ask');
+    expectBoth([
+      'npx -c "eas build:list"', 'npm view eas-cli version', 'pnpm add -D eas-cli', 'yarn add eas-cli', 'eas whoami 2>&1',
+    ], 'allow');
+    expectBoth(['git commit -m "$(cat <<\'EOF\'\nfix: the guard asks (eas submit)\n\neas build now asks\nEOF\n)"'], 'allow', ['Bash']);
+    expectBoth(["git commit -m @'\nfix: the guard asks (eas submit)\neas build now asks\n'@"], 'allow', ['PowerShell']);
+  });
+
   it('E7: other outward Expo commands ask, local ones pass', () => {
     expectBoth([
       'expo start --tunnel', 'npx expo start --tunnel', 'yarn expo start -c --tunnel', 'npx expo start --host tunnel',

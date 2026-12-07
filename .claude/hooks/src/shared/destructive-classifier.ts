@@ -134,7 +134,39 @@ const methodIs = (verbs: string): string =>
 // An ARM capacity resource itself (not a subpath such as /skus), with or without a host, trailing slash allowed.
 const CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
 const seg = (rest: string): RegExp => new RegExp(SEG_START + rest, 'i');
+
+// EAS and Expo cloud commands (card expo-eas-gate). After `eas login` the token on disk serves every session.
+// The gate FAILS CLOSED: every eas verb asks except EAS_READ, so a verb that EAS adds later does not pass.
+// EAS_LEAD adds Bash keywords and launchers to LEAD_ITEM. Each item stays disjoint from the LEAD_ITEM ones
+// (`do {` and `else {` belong there), because overlapping lead-ins backtrack exponentially (see LEAD_ITEM).
+// LAUNCHER below is not reused: it is declared after this table.
+const EAS_LEAD = String.raw`(?:(?:then|elif|until|command|exec|!)(?=\s)|(?:do|else)(?=\s+[^{\s])|(?:if|while)(?=\s+[^(\s])|env(?:\s+-u\s+(?!-)\S+|\s+-(?!u(?:\s|$))\S+)*(?=\s)|timeout(?:\s+-\S+)*\s+(?!-)\S+(?=\s)|(?:xargs|nice)(?:\s+-n\s+-?\d+|\s+-(?!n(?:\s|$))\S+)*(?=\s))`;
+const EAS_START = String.raw`^\s*(?:(?:${LEAD_ITEM}|${EAS_LEAD})\s*)*`;
+// npx, bunx, bun x, pnpm [dlx|exec], yarn [dlx|exec], npm exec|x. The two flag forms are disjoint.
+const JS_RUNNER = String.raw`(?:(?:npx|bunx|bun\s+x|pnpm(?:\s+(?:dlx|exec))?|yarn(?:\s+(?:dlx|exec))?|npm(?:\.cmd)?\s+(?:exec|x))(?:\.cmd|\.exe|\.ps1)?(?:\s+(?:(?:-p|--package)(?:=|\s+)\S+|-(?!(?:p|-package)(?:[=\s]|$))\S*))*\s+)?`;
+// A program by name: bare, with a path, or quoted (a path with spaces), with an optional Windows extension.
+const program = (name: string): string => {
+  const exe = String.raw`(?:${name})(?:@[^\s"']+)?(?:\.cmd|\.exe|\.ps1)?`;
+  return String.raw`(?:"(?:[^"]*[\\/])?${exe}"|'(?:[^']*[\\/])?${exe}'|(?:[^\s"'=]*[\\/])?${exe})`;
+};
+// Exact, anchored read list: `x:list` and `x:view` pass only when the verb ends there (`build:list-foo` asks).
+const EAS_READ = String.raw`(?:[a-z][a-z-]*(?::[a-z-]+)*:(?:list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)(?=[\s)<>]|$|["'](?=\s|$))`;
+const EAS_CALL = JS_RUNNER + program('eas|eas-cli') + String.raw`\s+(?!(?:--\s+)?${EAS_READ})[^\s)<>]`;
+const EXPO_CALL = JS_RUNNER + '(?:'
+  + program('expo') + String.raw`\s+(?:(?:login|register|logout)(?=[\s)]|$)|start\b.*\s(?:--tunnel\b|(?:--host|-m)(?:=|\s+)tunnel\b))`
+  + '|' + program('testflight|submit-expo-feedback') + String.raw`(?=[\s)]|$)`
+  + String.raw`|["']?@expo/agent-cli\b)`;
+// A `(` outside quotes opens a command in a PowerShell expression or a Bash process substitution
+// (`eas whoami (eas build)`, `cat <(eas build)`), which no segment starts with.
+const AFTER_PAREN = String.raw`^(?:[^"']|"[^"]*"|'[^']*')*?\(\s*`;
+// `npx -c "..."` and `npm exec --call=...` run the string as a command line.
+const CALL_STRING = String.raw`(?:npx|bunx|npm(?:\.cmd)?\s+(?:exec|x)|pnpm\s+exec|yarn\s+exec)(?:\.cmd|\.exe|\.ps1)?\s.*?(?<=\s)(?:-c|--call)(?:=|\s+)["']?`;
+
 export const SEGMENT_PATTERNS: DPattern[] = [
+  { name: 'EAS cloud command (spends, publishes or changes the account)', re: new RegExp(EAS_START + EAS_CALL, 'i') },
+  { name: 'Expo outward command (tunnel, sign-in, TestFlight, feedback, agent CLI)', re: new RegExp(EAS_START + EXPO_CALL, 'i') },
+  { name: 'EAS or Expo cloud command in a runner call string', re: new RegExp(`${EAS_START}${CALL_STRING}(?:${EAS_CALL}|${EXPO_CALL})`, 'i') },
+  { name: 'EAS or Expo cloud command inside parentheses', re: new RegExp(`${AFTER_PAREN}(?:${EAS_CALL}|${EXPO_CALL})`, 'i') },
   { name: 'Fabric capacity suspend/resume/resize/delete', re: seg(String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`) },
   { name: 'Az.Fabric capacity cmdlet (suspend/resume/update/remove)', re: seg(String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`) },
   // az resource on a capacity: delete, update (--set sku...), create (PUT), invoke-action suspend|resume.
@@ -674,6 +706,8 @@ const GUARDED_VERBS: RegExp[][] = [
   [/\bgit\b/i, /\b(?:reset|clean|push|checkout|restore|switch|branch|worktree|submodule|rebase|stash|update-ref|reflog|gc|filter-branch|filter-repo)\b/i],
   [/\bdocker(?:-compose)?\b/i, /\b(?:prune|rm|rmi|down)\b/i],
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
+  // `eas.json` is a file, not the CLI.
+  [/(?<![-\w.])(?:eas|eas-cli|testflight)(?:\.cmd|\.exe)?(?![-\w.])/i],
 ];
 
 function unparsedRedirect(bare: string): string | null {
