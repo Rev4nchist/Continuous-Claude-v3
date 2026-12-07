@@ -70,7 +70,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { computeVersions as realComputeVersions, listsAt } from '../eval/review-eval/engine-version.mjs';
 import { auditReplay, defaultStatePath, newestByRunId, readLines } from '../eval/review-eval/read-audit.mjs';
-import { DEFAULT_REPO, countRuns, readLedger, reserveRun } from './cursor-review.mjs';
+import { DEFAULT_REPO, countRuns, finishRun, readLedger, reserveRun } from './cursor-review.mjs';
 import { LOCAL_REVIEW_DEFAULTS } from './local-review.mjs';
 import { branchSlug, listRecords, stateRoot as recordsRoot } from './local-review/record.mjs';
 import { CATCHERS_JSON, parseAgentStream } from './pre-pr.mjs';
@@ -664,6 +664,7 @@ export function planOrder(targets, { bandCounts = DEFAULT_BAND_COUNTS, skipCriti
 /**
  * The reviewHead call. Pinned: LOCAL_REVIEW_PINNED and no selfPath, so the copy's own path meets checkPin. Unpinned: engineHere, no pin in env.
  * `ceiling` is held under the ledger lock through deps.reserveRun.
+ * deps.finishRun is this checkout's too: it closes a torn ledger tail before the end line, which an older pinned copy does not.
  */
 async function callEngine(ctx, eng, t, fresh, ceiling) {
   const env = { ...ctx.env };
@@ -678,7 +679,7 @@ async function callEngine(ctx, eng, t, fresh, ceiling) {
   const d = {
     ...extra, git: engineGit(ctx), gh: earlier ? headGh(ctx.gh, t.pr, t.head) : ctx.gh, env, stateRoot: ctx.records, cursorLedger: ctx.cursorLedger,
     tmpRoot: ctx.tmpRoot, now: ctx.now, stderr: ctx.log, ...(ctx.runAgent ? { runAgent: ctx.runAgent } : {}), ...(ctx.agent ? { agent: ctx.agent } : {}),
-    reserveRun: boundReserve(ceiling),
+    reserveRun: boundReserve(ceiling), finishRun,
   };
   try { return await eng.engine.reviewHead(opts, d); } catch (err) { return { exit: SWEEP_EXIT.FAILED, recordPath: null, reason: `reviewHead threw: ${err.message}` }; }
 }

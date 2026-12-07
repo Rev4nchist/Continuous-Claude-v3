@@ -31,6 +31,7 @@ import test, { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BAND_SET_FILES, REVIEWER_SET_FILES, bandVersion, computeVersions as realComputeVersions } from '../eval/review-eval/engine-version.mjs';
 import { readLines } from '../eval/review-eval/read-audit.mjs';
+import { countRuns, readLedger } from './cursor-review.mjs';
 import { checkPin, pinEngine } from './local-review.mjs';
 import { writeRecord } from './local-review/record.mjs';
 import { engineEvidence, readEngineInput } from './review-status.mjs';
@@ -1698,6 +1699,28 @@ test('SF-3h the real frozen engine 01f63c79 runs under the sweep, and its reserv
   const repo = frozenRepo();
   assert.doesNotMatch(readFileSync(path.join(repo.dir, 'scripts', 'github', 'local-review.mjs'), 'utf8'), /sweep_ceiling|sweepCeiling/);
   await ceilingHolds(t, repo);
+});
+
+test('SF-3j the end line of the real frozen engine 01f63c79 closes a torn ledger tail first: its end line parses and the torn start still counts', async (t) => {
+  // Breaks when: the sweep does not give the engine this checkout's finishRun, so the frozen copy appends its end line onto the torn tail.
+  if (sourceGit(['cat-file', '-e', `${FROZEN_SHA}^{commit}`]).status !== 0) { t.skip('this clone has no 01f63c79 (a shallow clone)'); return; }
+  const repo = frozenRepo();
+  const { w, over, agentCalls } = realWorld(repo);
+  seedLive(w, 1);
+  const runAgent = async (spec) => {
+    agentCalls.push(spec);
+    // Another writer dies after a complete start line and before its newline.
+    appendFileSync(w.cursorLedger, JSON.stringify(liveRow('torn-start', { ref: 'branch-other' })));
+    return agentRunIn(spec.cwd);
+  };
+  assert.equal(await sweep(w, pinnedArgv(repo), { ...over, runAgent }), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(agentCalls.length, 1, w.logs.join('\n'));
+  const { entries, damaged } = readLedger(w.cursorLedger);
+  const ownEnds = entries.filter((e) => e.phase === 'end' && e.engineSha === repo.sha);
+  assert.deepEqual(
+    [damaged, ownEnds.length, countRuns(entries, { now: NOW, ref: 'branch-other' })], [0, 1, 1],
+    '[damaged lines, parsed end lines of the frozen run, counted torn-tail starts]',
+  );
 });
 
 test('SF-3c a missing or bad local_review.sweep_ceiling in the sweep\'s own config refuses the sweep: no ledger start and no start mark', async (t) => {
