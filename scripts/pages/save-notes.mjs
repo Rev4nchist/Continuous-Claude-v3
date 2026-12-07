@@ -146,6 +146,7 @@ export function saveV1Notes({ notes: notesFile, data: dataFile, facts: factsFile
   try { facts = readJson(factsFile); } catch { return { code: 1, err: 'save-notes: the facts file is missing or not JSON' }; }
   if (!out) return { code: 1, err: 'save-notes: --out is required for the v1 notes' };
   if (!isRecord(data) || !Array.isArray(data.tests)) return { code: 1, err: 'save-notes: the v1 data file has no tests list' };
+  if (data.tests.some((t) => !isRecord(t) || typeof t.id !== 'string')) return { code: 1, err: 'save-notes: the v1 data file has an entry in tests that is not an object with a string id' };
   if (!isRecord(notes)) return { code: 1, err: 'save-notes: the v1 notes are not a JSON object' };
   if (notes.tests !== undefined && !isRecord(notes.tests)) return { code: 1, err: 'save-notes: tests must be an object of testId: { status, evidence_ref, evidence_at }' };
   const typed = typedTimes(notes);

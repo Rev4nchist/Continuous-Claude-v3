@@ -3,6 +3,7 @@
   "note": "Structure only. No v1 text lives in the repo. Types: s string, n number, {tuple:[...]} fixed row, {list:T} rows of T, {object:{...},optional:[...]} keyed row.",
   "idRule": "A test id is <areaKey>.<n>, n counted from 1 in the order of that area's tests in garea. The seat appends a new test at the end of its area and never reorders, so an id never moves.",
   "statuses": ["met", "partial", "not_met"],
+  "startDay": "12-05",
   "areaKeys": ["guards", "context", "continuity", "coord", "pr", "review", "apps", "t3"],
   "arrays": {
     "cal": { "list": { "tuple": ["s", "n", "n", "n", "s"] } },
