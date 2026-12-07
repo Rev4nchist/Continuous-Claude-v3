@@ -282,6 +282,17 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
     assert.ok(history.includes('not dated'), history);
     assert.deepEqual(buildView(FACTS, data, {}).history.map((b) => [b.key, b.date, b.rows.length]), [['old', null, 0], ['rev', null, 0]]);
   });
+  it('A3 a note with no usable evidence_at gives no proof date, never the day of the build', () => {
+    for (const at of [undefined, 'x', NaN]) {
+      const noted = { tests: { 'apps.1': { status: 'met', evidence_ref: 'r', evidence_at: at } } };
+      assert.equal(buildView(FACTS, data, noted).areas.find((a) => a.key === 'apps').tests[0].proof.date, null, String(at));
+    }
+  });
+  it('P8b each cell of a history row has the name of its column', () => {
+    const history = drawn(renderV1(FACTS, data, { history: { old: '2026-12-05', rev: '2026-12-05' } }, readTemplate())).of('v1-history');
+    const [old, rev] = [data.arrays.old[0], data.arrays.rev[0]];
+    for (const part of [`Verdict: ${old[1]}`, `New form: ${old[2]}`, `Why: ${old[3]}`, `When: ${rev[1]}`, `Now: ${rev[2]}`]) assert.ok(history.includes(part), `${part} in ${history}`);
+  });
   it('P3 the page paints its own ground in both themes: the host paints white, so light text would vanish in dark mode', () => {
     // On body, not only on the 980 px column: a wide screen would keep white bands beside it.
     assert.match(readTemplate(), /@media \(prefers-color-scheme: dark\) \{ body \{ background: #12161f; \} \}/);
