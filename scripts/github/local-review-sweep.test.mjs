@@ -86,7 +86,10 @@ function stream(tree, outside) {
 const BEFORE_START = {
   'ref-cap': { exit: 3, reason: 'ref-cap reached (8)' },
   cap: { exit: 3, reason: 'cap reached (240)' },
-  refused: { exit: 2, reason: 'branch name "x" collides with the engine folder' },
+  'sweep-ceiling': { exit: 3, reason: 'sweep-ceiling reached (50)' },
+  'ledger-exit1': { exit: 1, reason: 'ledger-unreadable: no sweep start without the counts (EISDIR)' },
+  'ledger-exit3': { exit: 3, reason: 'ledger-unreadable: no sweep start without the counts (EISDIR)' },
+  refused:{ exit: 2, reason: 'branch name "x" collides with the engine folder' },
   'refused-pin': { exit: 2, reason: 'not started from a pinned engine copy: run without LOCAL_REVIEW_PINNED so the engine pins itself' },
   skip: { exit: 0, skipReason: 'range done: a complete record exists at this head' },
 };
@@ -170,6 +173,9 @@ function fakeRepoGit(w) {
 
 const fakeVersions = ({ sha }) => ({ engineVersion: `ev-${sha.slice(0, 6)}`, bandVersion: `bv-${sha.slice(0, 6)}` });
 
+/** The config the sweep itself reads (deps.root): a sweep refuses to run without local_review.sweep_ceiling. */
+const rootConfig = (dir, localReview = { sweep_ceiling: 50 }) => put(dir, 'review-router.config.json', `${JSON.stringify({ local_review: localReview, matrix: {} })}\n`);
+
 function world(over = {}) {
   const T = tmp('w');
   const w = {
@@ -178,6 +184,7 @@ function world(over = {}) {
     pulls: [], commitPulls: {}, shas: {}, worktrees: '', headSha: H('f'), missing: new Set(), ghCalls: [], repoGitCalls: [], logs: [], out: [], ...over,
   };
   for (const d of [w.root, w.tmpRoot, w.cliDir]) mkdirSync(d, { recursive: true });
+  rootConfig(w.root);
   resetStub();
   return w;
 }
@@ -252,7 +259,7 @@ test('T1e a ledger line that cannot be read counts as a live start: 47 starts an
 test('T1c local_review.weekly_live_cap in the root config replaces the constant; a count above the cap sets overCap', async () => {
   // Breaks when: the sweep ignores the config key a later lane adds, or does not report a count over the cap.
   const w = world({ pulls: [pullOf(1)] });
-  put(w.root, 'review-router.config.json', JSON.stringify({ local_review: { weekly_live_cap: 3 } }));
+  rootConfig(w.root, { sweep_ceiling: 50, weekly_live_cap: 3 });
   seedLedger(w, Array.from({ length: 4 }, (_, i) => liveRow(i)));
   assert.equal(await sweep(w), SWEEP_EXIT.CAP);
   assert.equal(stubCalls().length, 0);
@@ -301,12 +308,14 @@ function engineRepo({ localReview = {} } = {}) {
     for (const f of REVIEWER_SET_FILES) put(dir, f, f === 'scripts/github/local-review.mjs' ? STUB_SRC(marker) : `// ${f} ${marker}\n`);
     put(dir, 'scripts/github/local-review/prompt.mjs', 'export const PROMPT_VERSION = 1;\n');
     for (const f of BAND_SET_FILES) put(dir, f, f === 'scripts/github/review-router.mjs' ? '// band rules\n' : `// ${f}\n`);
-    // sweep_ceiling: a sweep refuses a pinned config without it (row 3). Pass sweep_ceiling: undefined to leave it out.
-    put(dir, 'review-router.config.json', `${JSON.stringify({ local_review: { sweep_ceiling: 50, ...localReview }, matrix: {} })}\n`);
+    put(dir, 'review-router.config.json', `${JSON.stringify({ local_review: localReview, matrix: {} })}\n`);
     put(dir, 'docs/outside.md', 'not part of the copy\n');
     gitOk(git, 'add', '-A');
     gitOk(git, 'commit', '-q', '-m', marker);
-    return gitOk(git, 'rev-parse', 'HEAD');
+    const sha = gitOk(git, 'rev-parse', 'HEAD');
+    // The committed (so pinned) config has no sweep_ceiling. The uncommitted one is the config the sweep itself reads (its root).
+    rootConfig(dir, { sweep_ceiling: 50, ...localReview });
+    return sha;
   };
   return { dir, git, commit };
 }
@@ -731,6 +740,7 @@ test('T8b the plain-text report names the void run head and prints the CLI-Major
   assert.match(text, new RegExp(`read audit: 1 void run\\(s\\) \\[stub-1-2 PR 2 head ${H(2)} rules outside-path(,answer-key)?\\]`));
   assert.match(text, /CLI-Major heads: 0/);
   assert.match(text, /ledger load: 1 live starts in 7 days of a cap of 100/);
+  assert.match(text, /the sweep stops at the effective ceiling of 50 \(sweep_ceiling 50\)/); // below the cap of 100: the ceiling is the effective one
   assert.match(text, /STOPPED: void/);
 });
 
@@ -1341,12 +1351,12 @@ test('T17 the sweep ceiling is 50 live starts (the rest of the 150 is the pre-pr
 test('T17b a root config cap below the ceiling still wins (cap 3 refuses at 3), and a config cap of 150 does not raise the sweep ceiling above 50', async () => {
   // Breaks when: the ceiling replaces the config cap instead of capping it, or a raised cap lets the sweep take the pre-pr share.
   const low = world({ pulls: [pullOf(1)] });
-  put(low.root, 'review-router.config.json', JSON.stringify({ local_review: { weekly_live_cap: 3 } }));
+  rootConfig(low.root, { sweep_ceiling: 50, weekly_live_cap: 3 });
   seedLedger(low, Array.from({ length: 2 }, (_, i) => liveRow(i)));
   assert.equal(await sweep(low), SWEEP_EXIT.CAP);
   assert.equal(stubCalls().length, 0);
   const high = world({ pulls: [pullOf(1)] });
-  put(high.root, 'review-router.config.json', JSON.stringify({ local_review: { weekly_live_cap: 150 } }));
+  rootConfig(high.root, { sweep_ceiling: 50, weekly_live_cap: 150 });
   seedLive(high, 49);
   assert.equal(await sweep(high), SWEEP_EXIT.CAP);
   assert.equal(stubCalls().length, 0);
@@ -1357,11 +1367,11 @@ test('SF-5 the live-cap stop line names the effective ceiling: the lower of the 
   const stopLine = (w) => w.logs.filter((l) => /live cap:/.test(l)).join('\n');
   const named = (n) => new RegExp(`(?:cap|ceiling|limit)(?: of)? ${n}\\b`);
   const low = world({ pulls: [pullOf(1)] });
-  put(low.root, 'review-router.config.json', JSON.stringify({ local_review: { weekly_live_cap: 3 } }));
+  rootConfig(low.root, { sweep_ceiling: 50, weekly_live_cap: 3 });
   seedLedger(low, Array.from({ length: 2 }, (_, i) => liveRow(i)));
   assert.equal(await sweep(low), SWEEP_EXIT.CAP);
   assert.match(stopLine(low), named(3), 'a config cap below the ceiling is the one that stopped');
-  const high = world({ pulls: [pullOf(1)] }); // no root config: the cap is WEEKLY_LIVE_CAP, above the ceiling
+  const high = world({ pulls: [pullOf(1)] }); // no weekly_live_cap in the root config: the cap is WEEKLY_LIVE_CAP, above the ceiling
   seedLive(high, 49);
   assert.equal(await sweep(high), SWEEP_EXIT.CAP);
   assert.ok(WEEKLY_LIVE_CAP > 50, 'the sweep ceiling of 50 is the lower number');
@@ -1373,8 +1383,9 @@ test('SF-4 a record read error at one head, other than ENOENT, skips that head w
   const { repo, prHead, sha } = repoWithHeads();
   const { w, over } = pinnedWorld(repo, [pullOf(6, { band: 'HIGH', head: prHead, ref: 'feat/pr-6' }), pullOf(7, { band: 'HIGH', head: sha, ref: 'feat/pr-7' })]);
   put(w.stateRoot, path.join('feat-pr-6', prHead), 'a file where the head folder belongs: reading it as a folder gives ENOTDIR');
-  await sweep(w, ['--engine-sha', sha], over);
+  const exit = await sweep(w, ['--engine-sha', sha], over);
   assert.deepEqual(stubCalls().map((c) => c.opts.pr), [7], w.logs.join('\n'));
+  assert.equal(exit, SWEEP_EXIT.FAILED, `a head skipped for a read error is not a clean sweep: ${w.logs.join('\n')}`);
   assert.deepEqual(jsonl(startsFile(w)).map((m) => m.head), [sha], 'no start mark for the head that was skipped');
   const about = w.logs.filter((l) => /PR 6\b/.test(l) || l.includes(prHead.slice(0, 12)));
   assert.equal(about.length, 1, w.logs.join('\n'));
@@ -1567,7 +1578,7 @@ test('T19d an untrusted (rehearsal) record at the head does not stop a trusted p
   assert.equal(sweepLines(w).length, 1);
 });
 
-// ---------- card re-shadow-followups, row 3: local_review.sweep_ceiling of the pinned config, held under the ledger lock ----------
+// ---------- card re-shadow-followups, row 3: local_review.sweep_ceiling of the sweep's own config, held under the ledger lock ----------
 
 function patchConfig(dir, patch) {
   const file = path.join(dir, 'review-router.config.json');
@@ -1577,11 +1588,11 @@ function patchConfig(dir, patch) {
 }
 
 /**
- * A real-engine repo whose committed (so pinned) config holds this sweep_ceiling. The uncommitted config of the checkout then says 50, so a
- * number read from the checkout, not from the pinned copy, shows.
+ * A real-engine repo whose committed (so pinned) config has no sweep_ceiling, as the frozen copy. `pinned` changes the committed block.
+ * The uncommitted config of the checkout, which the sweep reads, says 50.
  */
-function ceilingRepo(patch = (lr) => { lr.sweep_ceiling = 50; }) {
-  const repo = realEngineRepo({ patchLocalReview: patch });
+function ceilingRepo(pinned = (lr) => { delete lr.sweep_ceiling; }) {
+  const repo = realEngineRepo({ patchLocalReview: pinned });
   patchConfig(repo.dir, (lr) => { lr.sweep_ceiling = 50; });
   return repo;
 }
@@ -1598,10 +1609,8 @@ function arriveBeforeReserve(w, over, n) {
   return { ...over, engineDeps: { agentVersion } };
 }
 
-test('SF-3b with a real pinned engine the sweep ceiling holds at the reservation, the retry included', async (t) => {
-  // Breaks when: the ceiling is only the read-only precheck of the sweep, or the retry is reserved without it.
-  const repo = ceilingRepo();
-
+/** The cases of a copy that knows no ceiling: the sweep runs, and the ledger lock still holds the ceiling, the retry included. */
+async function ceilingHolds(t, repo) {
   await t.test('control: with room the sweep run completes and takes one start', async () => {
     const { w, over, agentCalls } = realWorld(repo);
     seedLive(w, 48);
@@ -1612,10 +1621,10 @@ test('SF-3b with a real pinned engine the sweep ceiling holds at the reservation
   await t.test('two starts arrive after the precheck: the first reservation is refused', async () => {
     const { w, over, agentCalls } = realWorld(repo);
     seedLive(w, 48);
-    await sweep(w, pinnedArgv(repo), arriveBeforeReserve(w, over, 2));
+    const exit = await sweep(w, pinnedArgv(repo), arriveBeforeReserve(w, over, 2));
     assert.equal(jsonl(startsFile(w)).length, 1, `the precheck passed, so the start mark was written: ${w.logs.join('\n')}`);
     assert.equal(agentCalls.length, 0, `50 live starts: no start is left for the sweep: ${w.logs.join('\n')}`);
-    assert.equal(liveNow(w), 50);
+    assert.deepEqual([liveNow(w), exit, reportOf(w).stopped], [50, SWEEP_EXIT.CAP, 'live-cap'], w.logs.join('\n'));
   });
 
   await t.test('one start arrives during attempt 1: the retry is refused', async () => {
@@ -1631,10 +1640,74 @@ test('SF-3b with a real pinned engine the sweep ceiling holds at the reservation
     assert.equal(agentCalls.length, 1, `49 and 1 more make 50: the retry gets no start: ${w.logs.join('\n')}`);
     assert.equal(liveNow(w), 50);
   });
+
+  await t.test('the ledger cannot be read at the reservation: the pass stops as ledger-unreadable and files no failed run', async () => {
+    const { w, over, agentCalls } = realWorld(repo);
+    seedLive(w, 1);
+    const agentVersion = () => { rmSync(w.cursorLedger, { force: true }); mkdirSync(w.cursorLedger, { recursive: true }); return '2026.11.01-test'; };
+    const exit = await sweep(w, pinnedArgv(repo), { ...over, engineDeps: { agentVersion } });
+    assert.equal(agentCalls.length, 0, w.logs.join('\n'));
+    assert.deepEqual([exit, reportOf(w).stopped, reportOf(w).skipped.failed, sweepLines(w).length], [SWEEP_EXIT.CAP, 'ledger-unreadable', 0, 0], w.logs.join('\n'));
+  });
+}
+
+test('SF-3b a pinned copy with no sweep_ceiling runs, and the ceiling of the sweep holds under the ledger lock, the retry included', async (t) => {
+  // Breaks when: the ceiling is only the read-only precheck of the sweep, comes from the pinned copy, or the engine is not given the bound reserveRun.
+  await ceilingHolds(t, ceilingRepo());
+
+  await t.test('a weekly_live_cap below the ceiling is the number held under the lock', async () => {
+    const low = ceilingRepo();
+    patchConfig(low.dir, (lr) => { lr.weekly_live_cap = 40; });
+    const { w, over, agentCalls } = realWorld(low);
+    seedLive(w, 38);
+    await sweep(w, pinnedArgv(low), arriveBeforeReserve(w, over, 2));
+    assert.deepEqual([agentCalls.length, liveNow(w), reportOf(w).stopped], [0, 40, 'live-cap'], w.logs.join('\n'));
+  });
 });
 
-test('SF-3c a missing or bad local_review.sweep_ceiling in the pinned config refuses the sweep run: no ledger start and no start mark', async (t) => {
-  // Breaks when: the ceiling has a default in code, comes from the checkout config, or is checked only after the start mark.
+/** The path F frozen engine (docs/review-engine/decisions.md). It has no sweep_ceiling key and no ceiling code. */
+const FROZEN_SHA = '01f63c799af0658dcc20af667427317b887fafd7';
+const sourceGit = (args, opts = {}) => spawnSync('git', args, { cwd: REPO_ROOT, windowsHide: true, maxBuffer: 256 * 1024 * 1024, ...opts });
+
+/** A temp repo that holds the frozen engine blob for blob (as the base commit), one PR commit on feat/e2e, and the root config of the sweep. */
+function frozenRepo() {
+  const dir = tmp('frozen');
+  const git = realGit(dir);
+  gitOk(git, 'init', '-q', '-b', 'main');
+  const files = sourceGit(['ls-tree', '-r', '-z', '--name-only', FROZEN_SHA, '--', 'scripts/github', 'scripts/ratchets', 'review-router.config.json'], { encoding: 'utf8' }).stdout
+    .split('\0').filter((f) => f && !f.endsWith('.test.mjs') && !f.split('/').includes('fixtures'));
+  for (const rel of files) put(dir, rel, sourceGit(['cat-file', 'blob', `${FROZEN_SHA}:${rel}`]).stdout);
+  gitOk(git, 'add', '-A');
+  gitOk(git, 'commit', '-q', '-m', 'frozen engine');
+  const sha = gitOk(git, 'rev-parse', 'HEAD');
+  for (const rel of ['scripts/github/local-review.mjs', 'scripts/github/cursor-review.mjs', 'review-router.config.json']) {
+    assert.equal(gitOk(git, 'rev-parse', `${sha}:${rel}`), sourceGit(['rev-parse', `${FROZEN_SHA}:${rel}`], { encoding: 'utf8' }).stdout.trim(), `${rel} is the frozen blob`);
+  }
+  gitOk(git, 'switch', '-q', '-c', 'feat/e2e');
+  put(dir, 'src/app.mjs', 'l1\nl2\nl3\n');
+  gitOk(git, 'add', '-A');
+  gitOk(git, 'commit', '-q', '-m', 'pr');
+  const head = gitOk(git, 'rev-parse', 'HEAD');
+  rootConfig(dir);
+  return { dir, git, sha, head };
+}
+
+test('SF-3h the real frozen engine 01f63c79 runs under the sweep, and its reservations are held to the ceiling', async (t) => {
+  // Breaks when: the frozen copy is refused for its missing key, or it reserves with its own reserveRun, not the one the sweep binds.
+  if (sourceGit(['cat-file', '-e', `${FROZEN_SHA}^{commit}`]).status !== 0) { t.skip('this clone has no 01f63c79 (a shallow clone): SF-3b covers a copy with no key'); return; }
+  const repo = frozenRepo();
+  assert.doesNotMatch(readFileSync(path.join(repo.dir, 'scripts', 'github', 'local-review.mjs'), 'utf8'), /sweep_ceiling|sweepCeiling/);
+  await ceilingHolds(t, repo);
+});
+
+test('SF-3c a missing or bad local_review.sweep_ceiling in the sweep\'s own config refuses the sweep: no ledger start and no start mark', async (t) => {
+  // Breaks when: the ceiling has a default in code, is read from the pinned copy, or is checked only after the start mark.
+  const refusedSweep = (w, exit) => {
+    assert.equal(existsSync(startsFile(w)), false, `no start mark: ${w.logs.join('\n')}`);
+    assert.equal(existsSync(w.cursorLedger), false, 'no ledger start');
+    assert.equal(exit, SWEEP_EXIT.FAILED, w.logs.join('\n'));
+    assert.equal(w.logs.filter((l) => /sweep_ceiling/.test(l)).length, 1, w.logs.join('\n'));
+  };
   const cases = [
     ['missing key', (lr) => { delete lr.sweep_ceiling; }],
     ['zero', (lr) => { lr.sweep_ceiling = 0; }],
@@ -1642,20 +1715,27 @@ test('SF-3c a missing or bad local_review.sweep_ceiling in the pinned config ref
     ['a fraction', (lr) => { lr.sweep_ceiling = 49.5; }],
   ];
   for (const [label, patch] of cases) {
-    await t.test(label, async () => {
-      const repo = ceilingRepo(patch);
+    await t.test(`${label}, with a good key in the pinned copy`, async () => {
+      const repo = ceilingRepo((lr) => { lr.sweep_ceiling = 50; });
+      patchConfig(repo.dir, patch);
       const { w, over, agentCalls } = realWorld(repo);
-      const exit = await sweep(w, pinnedArgv(repo), over);
-      assert.equal(existsSync(startsFile(w)), false, `no start mark: ${w.logs.join('\n')}`);
-      assert.equal(existsSync(w.cursorLedger), false, 'no ledger start');
+      refusedSweep(w, await sweep(w, pinnedArgv(repo), over));
       assert.equal(agentCalls.length, 0);
-      assert.notEqual(exit, SWEEP_EXIT.OK);
-      assert.equal(w.logs.filter((l) => /sweep_ceiling/.test(l)).length, 1, w.logs.join('\n'));
     });
   }
 
-  await t.test('the number is the one of the pinned config: a ceiling of 10 stops the sweep at 9 live starts', async () => {
-    const repo = ceilingRepo((lr) => { lr.sweep_ceiling = 10; });
+  await t.test('no config file: a sweep is refused, with a target and with none', async () => {
+    for (const pulls of [[pullOf(1)], []]) {
+      const w = world({ pulls });
+      rmSync(path.join(w.root, 'review-router.config.json'));
+      refusedSweep(w, await sweep(w));
+      assert.equal(stubCalls().length, 0);
+    }
+  });
+
+  await t.test('the number is the one of the sweep\'s config: 10 there stops at 9 live starts although the pinned copy says 50', async () => {
+    const repo = ceilingRepo((lr) => { lr.sweep_ceiling = 50; });
+    patchConfig(repo.dir, (lr) => { lr.sweep_ceiling = 10; });
     const { w, over, agentCalls } = realWorld(repo);
     seedLedger(w, Array.from({ length: 9 }, (_, i) => liveRow(i)));
     const exit = await sweep(w, pinnedArgv(repo), over);
@@ -1719,6 +1799,40 @@ test('SF-3e a head with a shadow record whose sweep start is refused after the s
     assert.equal(agentCalls.length, 1, `the sweep start was refused: ${w.logs.join('\n')}`);
     assert.equal(liveNow(w), 50);
   });
+});
+
+test('SF-3g a sweep-ceiling refusal of the engine stops the pass as live-cap; it is not counted as a busy slot', async (t) => {
+  // Breaks when: the sweep reads the refusal as a busy slot, so it goes on to ask the engine for every later head.
+  const stoppedAsLiveCap = (w, exit) => {
+    assert.deepEqual([exit, reportOf(w).stopped, reportOf(w).skipped.busy], [SWEEP_EXIT.CAP, 'live-cap', 0], w.logs.join('\n'));
+  };
+
+  await t.test('stub engine: no later head is asked', async () => {
+    const w = world({ pulls: [pullOf(1, { result: 'sweep-ceiling' }), pullOf(2, { result: 'sweep-ceiling' })] });
+    const exit = await sweep(w);
+    assert.equal(stubCalls().length, 1, w.logs.join('\n'));
+    stoppedAsLiveCap(w, exit);
+  });
+
+  await t.test('real pinned engine: the sweep reads the refusal text the engine gives', async () => {
+    const repo = ceilingRepo();
+    const { w, over } = realWorld(repo);
+    seedLive(w, 48);
+    stoppedAsLiveCap(w, await sweep(w, pinnedArgv(repo), arriveBeforeReserve(w, over, 2)));
+  });
+});
+
+test('SF-3i an engine answer of ledger-unreadable (exit 1 or exit 3) stops the pass as ledger-unreadable and files no failed run', async (t) => {
+  // Breaks when: the refusal is filed as a failed run or read as a busy slot, so the pass goes on, and two such lines block the head.
+  for (const result of ['ledger-exit1', 'ledger-exit3']) {
+    await t.test(result, async () => {
+      const w = world({ pulls: [pullOf(1, { result }), pullOf(2, { result })] });
+      const exit = await sweep(w);
+      assert.equal(stubCalls().length, 1, w.logs.join('\n'));
+      const r = reportOf(w);
+      assert.deepEqual([exit, r.stopped, r.skipped.failed, r.skipped.busy, r.runs.length, existsSync(listFile(w))], [SWEEP_EXIT.CAP, 'ledger-unreadable', 0, 0, 0, false], w.logs.join('\n'));
+    });
+  }
 });
 
 test('T18c reader earlierTargets:a via:"pre-pr" line at an earlier CLI-Major head does not stop the earlier-head run', async () => {

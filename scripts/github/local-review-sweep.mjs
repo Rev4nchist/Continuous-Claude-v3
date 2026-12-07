@@ -37,6 +37,10 @@
  *   7 days with purpose review and a ref that does not start with eval-. A run is refused, and the sweep stops, when starts + 1 + retry_max
  *   would pass the cap (retry_max from the config of the engine that runs, else LOCAL_REVIEW_DEFAULTS). The report sets overCap above the cap.
  *   A ledger file that exists and cannot be read (not ENOENT) refuses the run: the count is unknown, so it fails closed (exit 3).
+ *   Sweep ceiling. local_review.sweep_ceiling of the root config (never of a pinned copy) also limits that check (the lower number wins). No
+ *   code default: a missing or bad value stops the sweep before any start mark (exit 1). The same lower number is held under the ledger lock:
+ *   the engine gets this checkout's reserveRun bound to it (deps.reserveRun), so it holds for a pinned copy that knows no ceiling. The
+ *   'sweep-ceiling' refusal stops the sweep like the live cap, and a 'ledger-unreadable' refusal like the unreadable ledger (exit 3).
  * Facts. The engine's usage line names catchers.md, but it reads the --facts file as text (local-review.mjs:902). By the map the sweep passes the
  *   text of .claude/cache/pre-pr/catchers.json of the PR branch's worktree, only when that worktree is at the head under review.
  * Files. <records>/cli-pairs/<pr>/<sha40>.txt: the CLI output (never rewritten). <records>/cli-pairs/sweep-runs.jsonl: one line per engine
@@ -66,7 +70,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { computeVersions as realComputeVersions, listsAt } from '../eval/review-eval/engine-version.mjs';
 import { auditReplay, defaultStatePath, newestByRunId, readLines } from '../eval/review-eval/read-audit.mjs';
-import { DEFAULT_REPO, countRuns, readLedger } from './cursor-review.mjs';
+import { DEFAULT_REPO, countRuns, readLedger, reserveRun } from './cursor-review.mjs';
 import { LOCAL_REVIEW_DEFAULTS } from './local-review.mjs';
 import { branchSlug, listRecords, stateRoot as recordsRoot } from './local-review/record.mjs';
 import { CATCHERS_JSON, parseAgentStream } from './pre-pr.mjs';
@@ -200,13 +204,16 @@ export function liveStarts(entries, now) {
   return countRuns(live, { now });
 }
 
-/** The cap: local_review.weekly_live_cap of the root config when it is a whole number above 0, else WEEKLY_LIVE_CAP. */
-function liveCap(root) {
+/** local_review.<key> of the root config when it is a whole number above 0, else null. */
+function rootCount(root, key) {
   try {
-    const v = JSON.parse(readFileSync(path.join(root, CONFIG_FILE), 'utf8'))?.local_review?.weekly_live_cap;
-    return Number.isInteger(v) && v > 0 ? v : WEEKLY_LIVE_CAP;
-  } catch { return WEEKLY_LIVE_CAP; }
+    const v = JSON.parse(readFileSync(path.join(root, CONFIG_FILE), 'utf8'))?.local_review?.[key];
+    return Number.isInteger(v) && v > 0 ? v : null;
+  } catch { return null; }
 }
+
+/** The cap: local_review.weekly_live_cap of the root config, else WEEKLY_LIVE_CAP. */
+const liveCap = (root) => rootCount(root, 'weekly_live_cap') ?? WEEKLY_LIVE_CAP;
 
 const isRetryMax = (v) => Number.isInteger(v) && v >= 0;
 
@@ -246,11 +253,11 @@ function ledgerUnreadable(ctx) {
   }
 }
 /**
- * Card re-gate-shadow-run (DP2.5, seat ruling 2026-12-06): of the 150 weekly live starts, 100 shadow STARTS (retries and verify calls count) are reserved for the pre-pr engine step, so the sweep stops at 50
- * (all live starts count, pre-pr's too: the pre-pr runs come first). A lower cap in the root config still wins. The cap itself stays where the config sets it.
+ * The reserveRun the sweep gives the engine: this checkout's, bound to `sweepCeiling` = min(local_review.sweep_ceiling, the weekly live cap), so the
+ * ledger lock holds it. Card re-gate-shadow-run (DP2.5, seat ruling 2026-12-06): part of the weekly live starts is reserved for the pre-pr engine
+ * step, so the sweep stops at the ceiling (all live starts count, pre-pr's too: the pre-pr runs come first).
  */
-export const SWEEP_CEILING = 50;
-const noRoom = (load) => load.liveStarts + 1 + load.retryMax > Math.min(load.cap, SWEEP_CEILING);
+const boundReserve = (sweepCeiling) => (file, entry, opts) => reserveRun(file, entry, { ...opts, sweepCeiling });
 
 function cliDirs(ctx) {
   if (ctx.args.cliDirs) return ctx.args.cliDirs;
@@ -654,8 +661,11 @@ export function planOrder(targets, { bandCounts = DEFAULT_BAND_COUNTS, skipCriti
 
 // ---------- one run ----------
 
-/** The reviewHead call. Pinned: LOCAL_REVIEW_PINNED and no selfPath, so the copy's own path meets checkPin. Unpinned: engineHere, no pin in env. */
-async function callEngine(ctx, eng, t, fresh) {
+/**
+ * The reviewHead call. Pinned: LOCAL_REVIEW_PINNED and no selfPath, so the copy's own path meets checkPin. Unpinned: engineHere, no pin in env.
+ * `ceiling` is held under the ledger lock through deps.reserveRun.
+ */
+async function callEngine(ctx, eng, t, fresh, ceiling) {
   const env = { ...ctx.env };
   delete env.LOCAL_REVIEW_PINNED;
   if (eng.pinned) env.LOCAL_REVIEW_PINNED = ctx.args.engineSha;
@@ -668,6 +678,7 @@ async function callEngine(ctx, eng, t, fresh) {
   const d = {
     ...extra, git: engineGit(ctx), gh: earlier ? headGh(ctx.gh, t.pr, t.head) : ctx.gh, env, stateRoot: ctx.records, cursorLedger: ctx.cursorLedger,
     tmpRoot: ctx.tmpRoot, now: ctx.now, stderr: ctx.log, ...(ctx.runAgent ? { runAgent: ctx.runAgent } : {}), ...(ctx.agent ? { agent: ctx.agent } : {}),
+    reserveRun: boundReserve(ceiling),
   };
   try { return await eng.engine.reviewHead(opts, d); } catch (err) { return { exit: SWEEP_EXIT.FAILED, recordPath: null, reason: `reviewHead threw: ${err.message}` }; }
 }
@@ -832,7 +843,8 @@ function refused(ctx, t, res) {
  * exit 0 with a skipReason (skip() :484, from stepTarget :517-518, stepBand :526, stepRange :583/:598, all before withSlot :815); a
  * refusal, exit 2 (refuse() :479 from checkPin :803, loadConfig :805, stepTarget :511/:513, stepBand :525, writeReviewDir :775 before
  * runAttempts :776); a busy slot, exit 3 (withSlot :796, before stepRun); a reserveRun refusal, exit 3 'cap'/'ref-cap' (:777 when no
- * attempt ran; cursor-review.mjs reserveRun :163/:165 returns before its append :168). Every other answer can follow a reserved start
+ * attempt ran; cursor-review.mjs reserveRun :163/:165 returns before its append :168; so do its 'sweep-ceiling' refusal, which stops the sweep
+ * as 'live-cap', and its 'ledger-unreadable' refusal, which stops it as 'ledger-unreadable'). Every other answer can follow a reserved start
  * (:671), so it writes a failed list line: exit 1 with no record (record write failed :748 after the start; also a lock refusal or an
  * agent that cannot be resolved, which come before it: kept conservative), exit 0 with no record and no skipReason, a throw. -> stop or null.
  */
@@ -842,6 +854,15 @@ function noRecord(ctx, eng, t, res) {
   if (res.exit === 0 && res.skipReason) { bump(s.engineSkip, res.skipReason); return null; }
   if (res.exit === 2) return refused(ctx, t, res);
   if (res.exit === 3 && /^ref-cap/.test(reason)) { s.perBranchCap += 1; return null; }
+  // Before any start. A pinned copy older than the reason gives exit 3 for it, the current engine exit 1: the text decides.
+  if ((res.exit === 1 || res.exit === 3) && /^ledger-unreadable/.test(reason)) {
+    ctx.log(`local-review-sweep: the Cursor ledger ${ctx.cursorLedger} could not be read at the reservation of PR ${t.pr} (${clip(reason)}): the sweep stops`);
+    return 'ledger-unreadable';
+  }
+  if (res.exit === 3 && /^sweep-ceiling/.test(reason)) {
+    ctx.log(`local-review-sweep: the sweep ceiling refused the start of PR ${t.pr} (${clip(reason)}): the sweep stops`);
+    return 'live-cap';
+  }
   if (res.exit === 3 && /^cap reached/.test(reason)) {
     ctx.log(`local-review-sweep: the engine's weekly cap refused PR ${t.pr}: the sweep stops`);
     return 'engine-cap';
@@ -889,7 +910,13 @@ function rangeDone(ctx, eng, t) {
  * written only for a call that will run: never beside an unfinished shadow record, and never for a call the engine would answer with 'range done'.
  */
 function noPinnedRun(ctx, eng, t, fresh) {
-  if (unfinishedShadow(ctx, t)) return SHADOW_UNFINISHED;
+  // The records of this head cannot be read (listRecords throws for any error but a missing folder): skip this head only.
+  try {
+    if (unfinishedShadow(ctx, t)) return SHADOW_UNFINISHED;
+  } catch (err) {
+    ctx.failed = true;
+    return `the records at the head cannot be read: ${err?.code ?? clip(String(err?.message ?? err), 80)}`;
+  }
   return !fresh && rangeDone(ctx, eng, t) ? RANGE_DONE : null;
 }
 
@@ -902,8 +929,9 @@ async function runTarget(ctx, t) {
     ctx.log(`local-review-sweep: the Cursor ledger ${ctx.cursorLedger} exists and cannot be read (${load.unreadable}): no run without the live count; the sweep stops`);
     return 'ledger-unreadable';
   }
-  if (noRoom(load)) {
-    ctx.log(`local-review-sweep: live cap: ${load.liveStarts} live starts in 7 days + 1 + retry_max ${load.retryMax} pass the cap of ${load.cap}: the sweep stops`);
+  const limit = Math.min(load.cap, ctx.sweepCeiling);
+  if (load.liveStarts + 1 + load.retryMax > limit) {
+    ctx.log(`local-review-sweep: live cap: ${load.liveStarts} live starts in 7 days + 1 + retry_max ${load.retryMax} pass the ${ctx.sweepCeiling < load.cap ? 'sweep ceiling' : 'cap'} of ${limit}: the sweep stops`);
     return 'live-cap';
   }
   const fresh = runsFresh(ctx, t);
@@ -914,7 +942,7 @@ async function runTarget(ctx, t) {
     return null;
   }
   if (eng.pinned && !appendStartMark(ctx, t)) return null;
-  const res = (await callEngine(ctx, eng, t, fresh)) ?? {};
+  const res = (await callEngine(ctx, eng, t, fresh, limit)) ?? {};
   if (!res.recordPath) return noRecord(ctx, eng, t, res);
   ctx.runsStarted += 1;
   return afterRun(ctx, eng, t, res);
@@ -984,7 +1012,7 @@ async function finish(ctx, stopped, cliHeads, eng) {
   const inWindow = cliHeads.filter((h) => Date.parse(`${h.date}T23:59:59.999Z`) >= since);
   const bands = await cliBands(ctx, eng, inWindow);
   const window = { days: WINDOW_DAYS, ...runsWindow(ctx, rows), readAudit: auditWindow(ctx, rows), cli: cliWindow(ctx, inWindow, bands) };
-  Object.assign(ctx.report, { stopped, ledger: ledgerLoad(ctx, eng), window });
+  Object.assign(ctx.report, { stopped, ledger: ledgerLoad(ctx, eng), sweepCeiling: ctx.sweepCeiling, window });
   return { exit: exitOf(stopped, ctx.failed), report: ctx.report };
 }
 
@@ -1016,7 +1044,8 @@ export function textReport(r) {
     `skipped: ${skips}`,
     (r.ledger.unreadable ? `ledger load: UNKNOWN, the Cursor ledger cannot be read (${r.ledger.unreadable}); cap ${r.ledger.cap}`
       : `ledger load: ${r.ledger.liveStarts} live starts in 7 days of a cap of ${r.ledger.cap} (retry_max ${r.ledger.retryMax})${r.ledger.overCap ? ', OVER THE CAP' : ''}`)
-      + (r.ledger.damaged ? `; ${r.ledger.damaged} ledger line(s) cannot be read and count as starts` : ''),
+      + (r.ledger.damaged ? `; ${r.ledger.damaged} ledger line(s) cannot be read and count as starts` : '')
+      + (r.sweepCeiling ? `; the sweep stops at the effective ceiling of ${Math.min(r.ledger.cap, r.sweepCeiling)} (sweep_ceiling ${r.sweepCeiling})` : '; sweep_ceiling unknown'),
     runs,
     ...Object.entries(w.cli.byBand).map(([b, x]) => `  risk band ${b}: ${x.cliHeads} CLI head(s), ${x.withRecord} with an engine record (${pct(x.share)})`),
     `CLI-Major heads: ${w.cli.majorHeads}, ${w.cli.majorWithRecord} with an engine record (${pct(w.cli.majorShare)})`,
@@ -1053,6 +1082,7 @@ function makeCtx(args, deps) {
     log: deps.log ?? ((s) => process.stderr.write(`${s}\n`)), out: deps.out ?? ((s) => process.stdout.write(`${s}\n`)),
     runAgent: deps.runAgent, agent: deps.agent, engineDeps: deps.engineDeps ?? {}, versions: new Map(), planBands: new Map(), runsStarted: 0, failed: false,
     readLedgerText: deps.readLedgerText ?? ((f) => readFileSync(f, 'utf8')), appendFile: deps.appendFile ?? appendFileSync,
+    sweepCeiling: rootCount(root, 'sweep_ceiling'),
   };
   ctx.report = newReport(ctx);
   return ctx;
@@ -1099,6 +1129,11 @@ export async function sweep(ctx, bandCounts) {
   ctx.report.mode = eng.pinned ? 'pinned' : 'unpinned';
   const order = await plan(ctx, eng, cliHeads, bandCounts);
   if (ctx.args.dryRun) return finish(ctx, null, cliHeads, eng);
+  // Fail closed before any start mark, with a target or with none.
+  if (ctx.sweepCeiling === null) {
+    ctx.log(`local-review-sweep: ${path.join(ctx.root, CONFIG_FILE)} has no local_review.sweep_ceiling that is a whole number above 0: no run; the sweep stops`);
+    return finish(ctx, 'error', cliHeads, eng);
+  }
   for (const t of order) {
     if (ctx.args.maxRuns && ctx.runsStarted >= ctx.args.maxRuns) break;
     const stop = await runTarget(ctx, t);

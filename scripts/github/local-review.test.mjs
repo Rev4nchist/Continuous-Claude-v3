@@ -1597,7 +1597,7 @@ test('the backend gets the contract input and the engine opts: deps.runAgent, de
  * modelVerified and modelMismatch must be computed against input.model: runError voids a run only when modelMismatch is true.
  */
 const ENGINE_READS = {
-  run: ['durationMs', 'error', 'spawnedAt', 'status', 'stderr', 'stdout', 'timedOut', 'toolStats'],
+  run: ['durationMs', 'error', 'notStarted', 'spawnedAt', 'status', 'stderr', 'stdout', 'timedOut', 'toolStats'],
   parsed: ['modelMismatch', 'modelVerified', 'notRun', 'ok', 'problems', 'text', 'usage'],
 };
 
@@ -1633,10 +1633,10 @@ test('the engine reads exactly these fields of run and parsed, over an ok run, a
 
 /** Per call (ok, exit 1, time-out, spawn error, its retry), the pinned fields that the returned run and parsed objects do not have. */
 const missingKeys = (returned) => returned.map((r) => ({ run: ENGINE_READS.run.filter((k) => !r.run.includes(k)), parsed: ENGINE_READS.parsed.filter((k) => !r.parsed.includes(k)) }));
-const NO_ERR = { run: ['error', 'spawnedAt', 'toolStats'], parsed: ['notRun'] };
-// ok, exit 1, time-out, spawn error (error is set), its retry. notRun is a key only on a run that the agent did not start; spawnedAt and
-// toolStats are set by the real runAgent only, not by the test fixtures.
-const PINNED_MISSING_KEYS = [NO_ERR, NO_ERR, NO_ERR, { run: ['spawnedAt', 'toolStats'], parsed: ['notRun'] }, NO_ERR];
+const NO_ERR = { run: ['error', 'notStarted', 'spawnedAt', 'toolStats'], parsed: ['notRun'] };
+// ok, exit 1, time-out, spawn error (error is set), its retry. notRun and notStarted are keys only on a run that the agent did not start;
+// spawnedAt and toolStats are set by the real runAgent only, not by the test fixtures.
+const PINNED_MISSING_KEYS = [NO_ERR, NO_ERR, NO_ERR, { run: ['notStarted', 'spawnedAt', 'toolStats'], parsed: ['notRun'] }, NO_ERR];
 
 // ---------- the engine seam: trust and stages ----------
 
@@ -3501,39 +3501,28 @@ test('SF-8: each waiting entry keeps its own wait limit; an entry with no limit 
   }
 });
 
-test('SF-3f: every reservation of a sweep run (reviewHead sweepRun) carries sweepCeiling from the engine config, retry and verify calls included', async (t) => {
-  // Breaks when: one reserveRun path of a sweep run drops the option, the number is in code, or a config without the key is accepted.
-  const withCeiling = (w, value) => {
-    w.configPath = tempConfig(w, (c) => { if (value === undefined) delete c.local_review.sweep_ceiling; else c.local_review.sweep_ceiling = value; });
-    return w;
+test('SF-3f: every agent call of the engine (first, retry, verify) is reserved through deps.reserveRun: the sweep holds its ceiling there', async (t) => {
+  // Breaks when: one agent call reserves with the imported reserveRun, or with none, so the reserveRun the sweep binds cannot refuse it.
+  const admit = (n) => {
+    let calls = 0;
+    return { reserveRun: (...a) => { calls += 1; return calls > n ? { ok: false, reason: 'sweep-ceiling', count: 50 } : reserveRun(...a); } };
   };
-  const ceilings = (w) => w.reserveCalls.map((c) => c[2].sweepCeiling);
 
-  await t.test('control: a run that is not a sweep run needs no key and passes no ceiling', async () => {
-    const w = withCeiling(world(), undefined);
-    assert.equal((await run(w)).exit, EXIT.OK);
-    assert.deepEqual(ceilings(w), [undefined]);
+  await t.test('the first attempt: a refusal gives exit 3 with the reason text the sweep reads, and no agent call', async () => {
+    const w = world();
+    const r = await run(w, {}, admit(0));
+    assert.deepEqual([r.exit, r.reason, w.agentCalls.length], [EXIT.CAP, 'sweep-ceiling reached (50)', 0]);
   });
 
-  await t.test('the first attempt and the retry', async () => {
-    const w = withCeiling(world({ runs: [spawnErrRun(), agentRun()] }), 37);
-    assert.equal((await run(w, { sweepRun: true })).exit, EXIT.OK);
-    assert.deepEqual(ceilings(w), [37, 37]);
+  await t.test('the retry', async () => {
+    const w = world({ runs: [spawnErrRun(), agentRun()] });
+    await run(w, {}, admit(1));
+    assert.equal(w.agentCalls.length, 1);
   });
 
   await t.test('the verify calls of a v2 run', async () => {
-    const w = withCeiling(verifyWorld([finding({ pReal: 0.9 })]), 37);
-    assert.equal((await run(w, { sweepRun: true, ...V2 })).exit, EXIT.OK);
-    assert.deepEqual(ceilings(w), [37, 37], 'the review call and one verify call');
-  });
-
-  await t.test('a missing or bad key refuses a sweep run before any reservation', async () => {
-    for (const value of [undefined, 0, '50']) {
-      const w = withCeiling(world(), value);
-      const r = await run(w, { sweepRun: true });
-      assert.equal(r.exit, EXIT.REFUSED, `${JSON.stringify(value)} ${JSON.stringify(r)}`);
-      assert.match(String(r.reason), /sweep_ceiling/);
-      assert.equal(w.reserveCalls.length + w.agentCalls.length, 0);
-    }
+    const w = verifyWorld([finding({ pReal: 0.9 })]);
+    await run(w, V2, admit(1));
+    assert.equal(w.agentCalls.length, 1, 'the review call only');
   });
 });
