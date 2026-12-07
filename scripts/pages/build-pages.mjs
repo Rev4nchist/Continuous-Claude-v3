@@ -33,6 +33,9 @@ const V1_TEMPLATE = path.join(HERE, 'v1', 'v1-template.html');
 const V1_ARTIFACT_ID = 'ccv3-v1-done';
 const PROGRESS_ARTIFACT_ID = 'pages-lane-progress';
 const isTestEntry = (t) => t !== null && typeof t === 'object' && !Array.isArray(t) && typeof t.id === 'string';
+/** A wins or decisions row: three texts. The page draws them, so another shape is a broken data file. */
+const isTextRow = (r) => Array.isArray(r) && r.length >= 3 && r.slice(0, 3).every((c) => typeof c === 'string');
+const ROW_LISTS = { wins: 'wins', dec: 'decisions' };
 /** The v1 page of a run: the A6 fragment drawn from the v1 data and notes of loadV1. */
 const renderV1Page = (facts, _notes, v1) => renderV1(facts, v1.data, v1.notes, fs.readFileSync(V1_TEMPLATE, 'utf8'), { progress: v1.progress });
 const PAGES = {
@@ -180,6 +183,8 @@ export function loadV1(argv, root) {
   try { data = readJson(dataFile); } catch { return { err: `build-pages: the v1 data file is missing or not JSON: ${dataFile}` }; }
   if (!data || typeof data !== 'object' || typeof data.arrays !== 'object' || !data.arrays || !Array.isArray(data.tests)) return { err: `build-pages: the v1 data file has no arrays or tests: ${dataFile}` };
   if (!data.tests.every(isTestEntry)) return { err: `build-pages: the v1 data file has a test entry that is not an object with a string id: ${dataFile}` };
+  const badList = Object.keys(ROW_LISTS).find((k) => !Array.isArray(data.arrays[k]) || !data.arrays[k].every(isTextRow));
+  if (badList) return { err: `build-pages: the v1 data file has no good ${ROW_LISTS[badList]} list: ${dataFile}` };
   if (joinById(data, {}).some((t) => typeof t.due !== 'string')) return { err: `build-pages: the v1 data file has a test due that is not text: ${dataFile}` };
   let notes = {};
   try {
