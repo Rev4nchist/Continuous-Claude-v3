@@ -155,6 +155,13 @@ describe('B1 card 1: the links of the notes are checked against the data', () =>
     fails({ history: { proc: '2026-12-05' } }, /history\.proc/);
     fails({ history: [] }, /history/);
   });
+  it('H2 a written date is a real date of a known text block', () => {
+    assert.deepEqual(checkV1Notes({ written: { roadmap: '2026-12-06', evidence: '2026-12-06' } }, data), []);
+    fails({ written: { roadmap: 'today' } }, /written\.roadmap/);
+    fails({ written: { evidence: '2026-02-30' } }, /written\.evidence/);
+    fails({ written: { wins: '2026-12-06' } }, /written\.wins/);
+    fails({ written: [] }, /written/);
+  });
   it('L4 a test id that is not text is a reason, not a throw', () => {
     for (const bad of [{ toString: 1 }, ['coord.1'], 5, null]) {
       assert.doesNotThrow(() => fails(w({ test_ids: [bad] }), /wins\.1.*test_ids/), JSON.stringify(bad));

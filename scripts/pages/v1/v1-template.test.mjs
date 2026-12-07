@@ -232,18 +232,19 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
   });
   it('A1 each area carries its tests for the drawer: definition, start text, evidence, and a dated proof only for a note', () => {
     const noted = { tests: { 'apps.1': { status: 'met', evidence_ref: 'merge of the fix', evidence_at: Date.parse('2026-12-06T02:00:00Z') } } };
-    const [first, second] = buildView(FACTS, data, noted).areas.find((a) => a.key === 'apps').tests;
+    const [first, second] = buildView(FACTS, data, { ...noted, written: { evidence: '2026-12-06' } }).areas.find((a) => a.key === 'apps').tests;
     assert.deepEqual(
       [first.definition, first.baseline, first.evidence, first.status, first.proof],
-      ['Definition apps 0', 'Epsilon', 'Zeta', 'met', { ref: 'merge of the fix', date: '2026-12-05' }],
+      ['Definition apps 0', 'Epsilon', null, 'met', { ref: 'merge of the fix', date: '2026-12-05' }],
       'the proof date is the Chicago day of evidence_at',
     );
     assert.equal(second.proof, null);
+    assert.equal(second.evidence, 'Zeta', 'a test with no note keeps the dated evidence of the data');
   });
   it('A2 the page draws the tests of an area inside a drawer that starts closed', () => {
     const noted = { tests: { 'apps.1': { status: 'met', evidence_ref: 'merge of the fix', evidence_at: Date.parse('2026-12-06T12:00:00Z') } } };
-    const areas = drawn(renderV1(FACTS, data, noted, readTemplate())).of('v1-areas');
-    for (const part of ['Definition apps 0', 'Epsilon', 'Zeta', 'apps.1', 'Evidence: Zeta', 'Proof, 2026-12-06: merge of the fix']) assert.ok(areas.includes(part), `${part} in ${areas}`);
+    const areas = drawn(renderV1(FACTS, data, { ...noted, written: { evidence: '2026-12-04' } }, readTemplate())).of('v1-areas');
+    for (const part of ['Definition apps 0', 'Epsilon', 'Zeta', 'apps.1', 'Evidence, as written 2026-12-04: Zeta', 'Proof, 2026-12-06: merge of the fix']) assert.ok(areas.includes(part), `${part} in ${areas}`);
     assert.equal(areas.split('Proof, ').length - 1, 1, 'a test with no note has no proof line');
     assert.ok(readTemplate().includes("el('details'"), 'a details element, closed until the reader opens it');
   });
@@ -268,7 +269,8 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
     assert.equal(buildView(FACTS, data, {}, exported).roadmap[0].items[0].link, null);
   });
   it('P5b the page draws the rail and never the status typed in the data', () => {
-    const rail = drawn(renderV1(FACTS, data, met(road()), readTemplate(), exported)).of('v1-roadmap');
+    const rail = drawn(renderV1(FACTS, data, met({ ...road(), written: { roadmap: '2026-12-04' } }), readTemplate(), exported)).of('v1-roadmap');
+    assert.ok(rail.includes('as written 2026-12-04'), rail);
     for (const part of [item(1, 1)[1], item(1, 1)[2], item(1, 1)[3], item(1, 1)[4], data.arrays.phases[0].g, data.arrays.phases[0].x, 'apps.1', 'Met', 'real-lane: in the lane export', 'ghost-lane: not found in the lane export']) assert.ok(rail.includes(part), `${part} in ${rail}`);
     assert.ok(!rail.includes(item(1, 1)[0]), 'the typed status of the data');
     const bare = drawn(renderV1(FACTS, data, {}, readTemplate())).of('v1-roadmap');
@@ -292,6 +294,15 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
     const history = drawn(renderV1(FACTS, data, { history: { old: '2026-12-05', rev: '2026-12-05' } }, readTemplate())).of('v1-history');
     const [old, rev] = [data.arrays.old[0], data.arrays.rev[0]];
     for (const part of [`Verdict: ${old[1]}`, `New form: ${old[2]}`, `Why: ${old[3]}`, `When: ${rev[1]}`, `Now: ${rev[2]}`]) assert.ok(history.includes(part), `${part} in ${history}`);
+  });
+  it('W3 text of the data with no written date is not drawn and not in the page', () => {
+    const html = renderV1(FACTS, data, {}, readTemplate());
+    const page_ = drawn(html);
+    const phase = data.arrays.phases[0];
+    for (const hidden of [phase.g, phase.x, item(1, 1)[2], item(1, 1)[3]]) assert.ok(!html.includes(hidden), hidden);
+    assert.ok(page_.of('v1-roadmap').includes(item(1, 1)[1]) && page_.of('v1-roadmap').includes(item(1, 1)[4]), 'titles and dates stay');
+    assert.ok(page_.of('v1-roadmap').includes('not dated, left out'), page_.of('v1-roadmap'));
+    assert.ok(!page_.of('v1-areas').includes('Zeta') && !page_.of('v1-areas').includes('Evidence'), page_.of('v1-areas'));
   });
   it('P3 the page paints its own ground in both themes: the host paints white, so light text would vanish in dark mode', () => {
     // On body, not only on the 980 px column: a wide screen would keep white bands beside it.
