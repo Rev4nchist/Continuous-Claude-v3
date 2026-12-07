@@ -14,6 +14,9 @@ The `destructive-command-guard` hook is the gate. This text is not.
 - `eas whoami`, `eas config`, `eas diagnostics`
 - `eas help`, `eas --help`, `eas -h`, `eas --version`, `eas -v`
 
+## Text that names a command
+The guard also reads the raw text. Any command that names `eas` or `expo` with an outward word asks: a commit message, a search, a note. For commit and PR text, write a file, then `git commit -F <path>` or `gh ... --body-file <path>`. For a search, use the Grep tool.
+
 ## Local work (passes)
 `npx expo start`, `npx expo export`, `npx expo prebuild`, `npx expo install`, `npx create-expo-app`.
 

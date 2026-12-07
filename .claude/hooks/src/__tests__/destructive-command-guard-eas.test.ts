@@ -65,19 +65,23 @@ describe('E: EAS and Expo cloud commands', () => {
   it('E4: read verbs pass, also through a runner', () => {
     expectBoth([
       'eas build:list', 'eas build:view abc', 'eas channel:view main', 'eas whoami',
-      'eas config', 'eas diagnostics', 'eas help', 'eas help build', 'eas --help', 'eas -h', 'eas --version', 'eas -v', 'eas',
+      'eas config', 'eas diagnostics', 'eas help', 'eas --help', 'eas -h', 'eas --version', 'eas -v', 'eas',
       'npx eas-cli@latest build:list', 'npm exec eas-cli -- whoami', 'cd app && eas build:list | head -5',
       'eas build:list --json > builds.json',
     ], 'allow');
   });
 
-  it('E5: text that only names eas passes', () => {
+  // The raw-text backstop cannot tell a mention from a call, so a mention with an outward word asks.
+  it('E5: text that names an outward call asks; other mentions pass', () => {
     expectBoth([
       'echo "eas build"', "echo 'eas submit'", 'git commit -m "eas build"', 'git commit -m "docs (eas build)"',
-      'grep -r "eas build" .', 'cat eas.json', 'git add eas.json', 'ls ./releases/build', 'npm run eas-build-post-install',
-      'cd ./eas && ls', 'mkdir eas', 'rg "expo start --tunnel" docs', 'which eas',
+      'grep -r "eas build" .', 'rg "expo start --tunnel" docs', 'eas help build',
+    ]);
+    expectBoth(["Select-String 'eas submit' notes.md"], 'ask', ['PowerShell']);
+    expectBoth([
+      'cat eas.json', 'git add eas.json', 'ls ./releases/build', 'npm run eas-build-post-install', 'cd ./eas && ls', 'mkdir eas', 'which eas',
     ], 'allow');
-    expectBoth(["Select-String 'eas submit' notes.md", 'Get-Command eas'], 'allow', ['PowerShell']);
+    expectBoth(['Get-Command eas'], 'allow', ['PowerShell']);
   });
 
   it('E6: a call inside a wrapper, substitution or parenthesis asks', () => {
@@ -91,8 +95,8 @@ describe('E: EAS and Expo cloud commands', () => {
     expectBoth([
       'npx -c "eas build:list"', 'npm view eas-cli version', 'pnpm add -D eas-cli', 'yarn add eas-cli', 'eas whoami 2>&1',
     ], 'allow');
-    expectBoth(['git commit -m "$(cat <<\'EOF\'\nfix: the guard asks (eas submit)\n\neas build now asks\nEOF\n)"'], 'allow', ['Bash']);
-    expectBoth(["git commit -m @'\nfix: the guard asks (eas submit)\neas build now asks\n'@"], 'allow', ['PowerShell']);
+    expectBoth(['git commit -m "$(cat <<\'EOF\'\nfix: the guard asks (eas submit)\n\neas build now asks\nEOF\n)"'], 'ask', ['Bash']);
+    expectBoth(["git commit -m @'\nfix: the guard asks (eas submit)\neas build now asks\n'@"], 'ask', ['PowerShell']);
   });
 
   it('E7: other outward Expo commands ask, local ones pass', () => {
@@ -159,7 +163,7 @@ describe('E: EAS and Expo cloud commands', () => {
       expect(fastest(long, tool), tool + ' ms').toBeLessThanOrEqual(50);
     }
     expectBoth(['$a='.repeat(7000) + 'eas build', 'env '.repeat(70) + 'eas whoami', '$a='.repeat(70) + 'eas whoami'], 'ask');
-    expectBoth(['env '.repeat(10) + 'eas whoami', '$a='.repeat(10) + 'eas whoami'], 'allow');
+    expectBoth(['nohup '.repeat(10) + 'eas whoami', '$a='.repeat(10) + 'eas whoami'], 'allow');
   });
 
   it('F6: env wrappers, sudo value flags and yarn workspace run do not hide the call', () => {
@@ -176,7 +180,7 @@ describe('E: EAS and Expo cloud commands', () => {
     expectBoth(['sudo -h host eas build', 'sudo -u me -g us eas build']);
     expectBoth(['yarn workspace app run eas build']);
     expectBoth([
-      'doppler run -- eas build:list', 'env-cmd -f .env eas whoami', 'yarn workspace app run eas whoami', 'doppler secrets',
+      'doppler run -- eas build:list', 'env-cmd -f local.cfg eas whoami', 'yarn workspace app run eas whoami', 'doppler secrets',
       'doppler run -- npm start', 'op item get eas', 'mise exec -- node eas.js', 'yarn workspace app add eas-cli',
     ], 'allow');
   });
@@ -216,7 +220,8 @@ describe('E: EAS and Expo cloud commands', () => {
     expectBoth([
       "cd app # it's the app\neas build", "ls # can't stop\nnpx eas-cli submit", "echo ok; # don't\n(eas update)",
     ]);
-    expectBoth(['echo "# eas build"', 'echo ok # eas build', "# don't run eas build\nls"], 'allow');
+    expectBoth(['echo "# eas build"', 'echo ok # eas build', "# don't run eas build\nls"]);
+    expectBoth(['echo "# eas whoami"', 'echo ok # eas.json build'], 'allow');
   });
 
   // RED for the raw-text backstop (probe-8, probe-9): a quote in a heredoc or here-string body hides later lines.
@@ -264,12 +269,12 @@ describe('E: EAS and Expo cloud commands', () => {
     for (const command of inputs) for (const tool of SHELLS) expect(fastest(command, tool), command.slice(0, 20)).toBeLessThan(50);
   }, 60000);
 
-  it('F1 (T2): quoted, escaped, commented and message-body text passes', () => {
+  it('F1 (T2): quoted, commented and message text that names an outward call asks (backstop)', () => {
     expectBoth([
       'echo ok # (eas build)', 'node -e "console.log(1)" # (eas build)', 'npx expo start --host tunnel.example.com',
       'npx expo start "see --tunnel"', 'echo ok # eas build',
-    ], 'allow');
-    expectBoth(['git commit -m "fix \\" (eas build)"', 'node -e "console.log(\\"(eas build)\\")"'], 'allow', ['Bash']);
+    ]);
+    expectBoth(['git commit -m "fix \\" (eas build)"', 'node -e "console.log(\\"(eas build)\\")"'], 'ask', ['Bash']);
     // A heredoc body is read like any other line (no skip: each skip rule was fooled). Use a message file.
     expectBoth([
       'git commit -F - <<EOF\nfix (eas build)\n\neas build now asks\nEOF',

@@ -710,6 +710,53 @@ function segmentHit(segment, tool, split, depth) {
   if (!GUARD_WORD.test(segment)) return false;
   return commandsOf(segment, tool).some((words) => commandHit(words, tool, split, depth));
 }
+var PROGRAM_WORD = /(?:(?<![\w.@-])(?:eas|eas-cli|expo|expo-cli)|@expo\/cli)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![\w.-])/i;
+var ALONE_WORD = /(?<![\w.-])(?:testflight|submit-expo-feedback)(?![\w.-])|@expo\/agent-cli/i;
+var OUTWARD_WORDS = /* @__PURE__ */ new Set([
+  "build",
+  "submit",
+  "update",
+  "deploy",
+  "credentials",
+  "workflow",
+  "init",
+  "login",
+  "register",
+  "logout",
+  "tunnel",
+  "publish",
+  "channel",
+  "branch",
+  "device",
+  "env",
+  "secret",
+  "webhook",
+  "project",
+  "metadata",
+  "upload",
+  "open",
+  "fingerprint"
+]);
+function isOutwardWord(token) {
+  const parts = token.toLowerCase().replace(/^-+/, "").split(":");
+  if (parts.length === 1) return OUTWARD_WORDS.has(parts[0]);
+  if (parts[0].length < 2) return false;
+  const verb = parts[parts.length - 1];
+  return parts[0] === "env" || parts[0] === "secret" || verb !== "list" && verb !== "view";
+}
+function textNamesCall(text) {
+  if (ALONE_WORD.test(text)) return true;
+  if (!PROGRAM_WORD.test(text)) return false;
+  return (text.match(/[\w-]+(?::[\w-]+)*/g) ?? []).some(isOutwardWord);
+}
+function namesOutwardEas(command) {
+  try {
+    const spliced = command.replace(/[\\`]\r?\n/g, "").replace(/["'\\`]/g, "");
+    return textNamesCall(command) || textNamesCall(spliced);
+  } catch {
+    return true;
+  }
+}
 function isOutwardEasCommand(segment, tool, split) {
   try {
     return segmentHit(segment, tool, split, 0);
@@ -1160,69 +1207,38 @@ function executableView(command, tool) {
   if (end) flush();
   return out.join("\n");
 }
-var MESSAGE_COMMAND = /^\s*(?:cd\s+[^\s;&|<>"'\x60$()][^;&|<>"'\x60$()]*&&\s*)?(?:git(?:\s+-C\s+\S+)?\s+commit|gh\s+(?:pr|issue)\s+(?:create|comment|edit))\b/;
-var STDIN_FILE = /\s(?:-F|--file|--body-file)[\s=]-(?=\s|$)/;
-var HEREDOC_MARK = /^<<(-?)\s*(['"]?)([A-Za-z_]\w*)\2\s*$/;
-function messageMarker(line) {
-  const at = line.indexOf("<<");
-  if (at < 0) return null;
-  const head = line.slice(0, at);
-  const mark = HEREDOC_MARK.exec(line.slice(at));
-  const command = mark ? MESSAGE_COMMAND.exec(head) : null;
-  if (!mark || !command) return null;
-  const rest = head.slice(command[0].length);
-  if (/[|;&<]/.test(rest) || !STDIN_FILE.test(rest)) return null;
-  return { word: mark[3], tabs: mark[1] === "-", quoted: mark[2] !== "" };
-}
-function quoteAfter(text, open) {
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i];
-    if (c === "\\" && open !== "'") i += 1;
-    else if (c === open) open = "";
-    else if (!open && (c === '"' || c === "'")) open = c;
-  }
-  return open;
-}
-function endsBody(line, marker) {
-  const text = marker.tabs ? line.replace(/^\t+/, "") : line;
-  return text.replace(/\r$/, "") === marker.word;
-}
-function dropMessageBodies(view, tool, quotedOnly = false) {
-  if (tool === "PowerShell" || !view.includes("<<") || !EAS_WORD.test(view)) return view;
-  const out = [];
-  let open = null;
-  let quote = "";
-  let doubt = false;
-  for (const line of view.split("\n")) {
-    if (open) {
-      const drop = !quotedOnly || open.quoted;
-      if (endsBody(line, open)) open = null;
-      else if (!drop) out.push(line);
-      continue;
-    }
-    out.push(line);
-    const marker = doubt ? null : messageMarker(line);
-    if (marker && !quoteAfter(line.slice(0, line.indexOf("<<")), quote)) open = marker;
-    else if (line.includes("<<")) doubt = true;
-    quote = quoteAfter(line, quote);
-  }
-  return out.join("\n");
-}
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
   if (tool !== "PowerShell") return s.replace(/\\\r?\n/g, " ");
   return s.replace(/`\r?\n/g, " ").replace(/`([A-Za-z0-9])/g, "$1").replace(/`./g, "").replace(/\\(\r?\n)/g, "\\ $1");
 }
+function uncommented(text) {
+  let out = "";
+  let open = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (!open && c === "#" && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i += 1;
+      continue;
+    }
+    out += c;
+    if (c === "\\" && open !== "'") out += text[++i] ?? "";
+    else if (c === open) open = "";
+    else if (!open && (c === '"' || c === "'")) open = c;
+  }
+  return out;
+}
 function classifySegments(view, tool, parse = parseExecutable) {
   try {
     for (const seg2 of parse(normalizeEscapes(view, tool)).segments) {
       for (const p of SEGMENT_PATTERNS) if (p.re.test(seg2)) return p.name;
     }
-    const text = normalizeEscapes(dropMessageBodies(view, tool), tool);
+    const text = normalizeEscapes(view, tool);
     const evened = (run, at, all) => /["']/.test(all[at + run.length] ?? "") ? run + run : run;
-    for (const seg2 of parse(tool === "PowerShell" ? text.replace(/\\+/g, evened) : text).segments) {
-      if (isOutwardEasCommand(seg2, tool, splitCommand)) return EAS_PATTERN;
+    const typed = tool === "PowerShell" ? text.replace(/\\+/g, evened) : text;
+    for (const read of /* @__PURE__ */ new Set([typed, uncommented(typed)])) {
+      for (const seg2 of parse(read).segments) if (isOutwardEasCommand(seg2, tool, splitCommand)) return EAS_PATTERN;
     }
   } catch {
     if (EAS_WORD.test(view)) return EAS_PATTERN;
@@ -1302,6 +1318,11 @@ function unparsedRedirect(bare) {
   return "unparsed redirect target";
 }
 function classifyDestructive(command, depth = 0, tool = "Bash") {
+  const hit = classifyShell(command, depth, tool);
+  if (hit || typeof command !== "string" || depth > 0) return hit;
+  return namesOutwardEas(command) ? EAS_PATTERN : null;
+}
+function classifyShell(command, depth, tool) {
   const hit = classifyText(command, depth, tool);
   if (hit || typeof command !== "string") return hit;
   const joined = normalizeEscapes(command, tool);
@@ -1335,12 +1356,6 @@ function classifyQuotesKept(command, tool = "Bash") {
   }
   return null;
 }
-function payloadsOf(parsed, tool, wrapped = parsed.segments.map((s) => matchWrapper(s, tool))) {
-  return [
-    ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }] : []),
-    ...parsed.substitutions.map((s) => ({ text: s, tool }))
-  ];
-}
 function classifyText(command, depth, tool) {
   if (!command || typeof command !== "string") return null;
   if (wrapperForcePush(command)) return "git push --force";
@@ -1359,13 +1374,11 @@ function classifyText(command, depth, tool) {
       const wrapped = segments.map((s) => matchWrapper(s, tool));
       const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
       if (interpHit) return interpHit;
-      const spoken = dropMessageBodies(view, tool, true);
-      const said = spoken === view ? null : payloadsOf(parseExecutable(normalizeEscapes(spoken, tool)), tool);
-      for (const payload of payloadsOf({ segments, substitutions }, tool, wrapped)) {
-        const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
-        if (inner && !(said && inner === EAS_PATTERN)) return inner;
-      }
-      for (const payload of said ?? []) {
+      const payloads = [
+        ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }] : []),
+        ...substitutions.map((s) => ({ text: s, tool }))
+      ];
+      for (const payload of payloads) {
         const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
         if (inner) return inner;
       }
@@ -1758,6 +1771,7 @@ function decide(command, input, env = process.env, scopedDeps) {
       if (pattern) break;
     }
   }
+  if (!pattern && namesOutwardEas(command)) pattern = EAS_PATTERN;
   if (overridden) return pattern ? { decision: "allow", pattern, override: true } : { decision: "allow" };
   if (!pattern) return { decision: "allow", ...ignored };
   const scoped = SCOPED_PATTERNS.has(pattern) ? scopedCleanupKind(command, input, scopedDeps) : null;

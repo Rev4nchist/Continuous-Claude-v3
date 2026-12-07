@@ -67,6 +67,7 @@ import { logGuardDecision, logGuardError } from './shared/guard-log.js';
 import { scopedCleanupKind, type ScopedCleanupDeps, type ScopedKind } from './shared/scoped-cleanup.js';
 import { readShellCommand, dialectsFor, mayRunUnderCmd } from './shared/shell-tools.js';
 import { blankDocHeredocBody } from './shared/doc-heredoc.js';
+import { EAS_PATTERN, namesOutwardEas } from './shared/eas-command.js';
 
 // Re-exported so existing imports (and the test file) keep working.
 export { classifyDestructive, stripQuotedStrings, parseExecutable, extractShellWrapperPayloads, normalizeGitGlobalOptions };
@@ -165,6 +166,8 @@ export function decide(
       if (pattern) break;
     }
   }
+  // The EAS backstop reads the command as typed, so no blanked heredoc body hides a call from it.
+  if (!pattern && namesOutwardEas(command)) pattern = EAS_PATTERN;
   if (overridden) return pattern ? { decision: 'allow', pattern, override: true } : { decision: 'allow' };
   if (!pattern) return { decision: 'allow', ...ignored };
   // Scoped cleanup (replay item 9.1): one literal recursive delete under the session scratchpad

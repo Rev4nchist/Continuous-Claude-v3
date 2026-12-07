@@ -10,7 +10,7 @@
 // Each pattern is HIGH blast radius (irreversible / large scope) and chosen to
 // avoid matching the safe everyday form (e.g. recursive rm only, not `rm -f file`;
 // force-push only, not plain push; DB drops only inside a DB-CLI invocation).
-import { EAS_PATTERN, isOutwardEasCommand } from './eas-command.js';
+import { EAS_PATTERN, isOutwardEasCommand, namesOutwardEas } from './eas-command.js';
 
 export interface DPattern { name: string; re: RegExp; }
 
@@ -136,7 +136,6 @@ const methodIs = (verbs: string): string =>
 // An ARM capacity resource itself (not a subpath such as /skus), with or without a host, trailing slash allowed.
 const CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
 const seg = (rest: string): RegExp => new RegExp(SEG_START + rest, 'i');
-
 export const SEGMENT_PATTERNS: DPattern[] = [
   { name: 'Fabric capacity suspend/resume/resize/delete', re: seg(String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`) },
   { name: 'Az.Fabric capacity cmdlet (suspend/resume/update/remove)', re: seg(String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`) },
@@ -545,72 +544,6 @@ export function executableView(command: string, tool: string): string {
   return out.join('\n');
 }
 
-// `git commit -F -` and `gh ... --body-file -` read the heredoc as text, not as commands. Only the EAS check
-// drops these bodies; every other pattern reads what it read before. Anchored at the line start (an optional
-// plain `cd x &&` first), with nothing after the marker, so a pipe into a shell keeps its body. Three small
-// regexes, each linear: one large one took quadratic time on a long line.
-const MESSAGE_COMMAND = /^\s*(?:cd\s+[^\s;&|<>"'\x60$()][^;&|<>"'\x60$()]*&&\s*)?(?:git(?:\s+-C\s+\S+)?\s+commit|gh\s+(?:pr|issue)\s+(?:create|comment|edit))\b/;
-const STDIN_FILE = /\s(?:-F|--file|--body-file)[\s=]-(?=\s|$)/;
-const HEREDOC_MARK = /^<<(-?)\s*(['"]?)([A-Za-z_]\w*)\2\s*$/;
-
-interface MessageMarker { word: string; tabs: boolean; quoted: boolean }
-
-/** The heredoc this line gives to a message command, or null. */
-function messageMarker(line: string): MessageMarker | null {
-  const at = line.indexOf('<<');
-  if (at < 0) return null;
-  const head = line.slice(0, at);
-  const mark = HEREDOC_MARK.exec(line.slice(at));
-  const command = mark ? MESSAGE_COMMAND.exec(head) : null;
-  if (!mark || !command) return null;
-  const rest = head.slice(command[0].length);
-  if (/[|;&<]/.test(rest) || !STDIN_FILE.test(rest)) return null;
-  return { word: mark[3], tabs: mark[1] === '-', quoted: mark[2] !== '' };
-}
-
-/** The Bash quote still open after `text`, given the one open before it. */
-function quoteAfter(text: string, open: string): string {
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i];
-    if (c === '\\' && open !== "'") i += 1;
-    else if (c === open) open = '';
-    else if (!open && (c === '"' || c === "'")) open = c;
-  }
-  return open;
-}
-
-/** Bash ends a heredoc only at the exact marker; `<<-` also strips leading tabs. */
-function endsBody(line: string, marker: MessageMarker): boolean {
-  const text = marker.tabs ? line.replace(/^\t+/, '') : line;
-  return text.replace(/\r$/, '') === marker.word;
-}
-
-/**
- * The view without message bodies. A body goes only when no other heredoc was opened before it: any doubt
- * keeps the text, so the command asks. `quotedOnly` drops only the bodies that bash does not expand.
- */
-function dropMessageBodies(view: string, tool: string, quotedOnly = false): string {
-  if (tool === 'PowerShell' || !view.includes('<<') || !EAS_WORD.test(view)) return view;
-  const out: string[] = [];
-  let open: MessageMarker | null = null;
-  let quote = '';
-  let doubt = false;
-  for (const line of view.split('\n')) {
-    if (open) {
-      const drop = !quotedOnly || open.quoted;
-      if (endsBody(line, open)) open = null;
-      else if (!drop) out.push(line);
-      continue;
-    }
-    out.push(line);
-    const marker = doubt ? null : messageMarker(line);
-    if (marker && !quoteAfter(line.slice(0, line.indexOf('<<')), quote)) open = marker;
-    else if (line.includes('<<')) doubt = true;
-    quote = quoteAfter(line, quote);
-  }
-  return out.join('\n');
-}
-
 const splitCommand = (command: string): string[] => parseExecutable(command).segments;
 // The EAS and Expo program names as whole words. `eas.json` is a file, not the CLI.
 const EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
@@ -629,6 +562,27 @@ export function normalizeEscapes(s: string, tool: string): string {
 }
 
 /**
+ * The text without its comments. parseExecutable does not know comments, so a quote in one (`# it's`) swallowed
+ * the next lines. The EAS check reads this as a SECOND view, so it can only add an ask.
+ */
+function uncommented(text: string): string {
+  let out = '';
+  let open = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (!open && c === '#' && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) {
+      while (i + 1 < text.length && text[i + 1] !== '\n') i += 1;
+      continue;
+    }
+    out += c;
+    if (c === '\\' && open !== "'") out += text[++i] ?? '';
+    else if (c === open) open = '';
+    else if (!open && (c === '"' || c === "'")) open = c;
+  }
+  return out;
+}
+
+/**
  * Test SEGMENT_PATTERNS against each top-level command segment (quotes kept). Joining continuations
  * first matters: otherwise a multi-line Invoke-RestMethod splits into segments no pattern can see whole.
  */
@@ -639,10 +593,11 @@ export function classifySegments(view: string, tool: string, parse = parseExecut
     }
     // PowerShell: `\` never escapes a quote (`cd "C:\app\"; eas build` runs eas). parseExecutable follows bash
     // rules, so a run of backslashes before a quote is doubled here, for this check only. The word stays whole.
-    const text = normalizeEscapes(dropMessageBodies(view, tool), tool);
+    const text = normalizeEscapes(view, tool);
     const evened = (run: string, at: number, all: string): string => (/["']/.test(all[at + run.length] ?? '') ? run + run : run);
-    for (const seg of parse(tool === 'PowerShell' ? text.replace(/\\+/g, evened) : text).segments) {
-      if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
+    const typed = tool === 'PowerShell' ? text.replace(/\\+/g, evened) : text;
+    for (const read of new Set([typed, uncommented(typed)])) {
+      for (const seg of parse(read).segments) if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
     }
   } catch {
     // fail-open for every pattern but one: a text that names an EAS word asks.
@@ -773,6 +728,13 @@ function unparsedRedirect(bare: string): string | null {
  * with its redirects blanked, then the fail-closed row for a redirect target nothing could read.
  */
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash'): string | null {
+  const hit = classifyShell(command, depth, tool);
+  if (hit || typeof command !== 'string' || depth > 0) return hit;
+  // The EAS backstop: the raw text, no parser, after every parsed reading found nothing.
+  return namesOutwardEas(command) ? EAS_PATTERN : null;
+}
+
+function classifyShell(command: string, depth: number, tool: string): string | null {
   const hit = classifyText(command, depth, tool);
   if (hit || typeof command !== 'string') return hit;
   const joined = normalizeEscapes(command, tool);
@@ -819,18 +781,6 @@ export function classifyQuotesKept(command: string, tool: string = 'Bash'): stri
   return null;
 }
 
-/** The wrapper payloads and substitutions a parsed command runs. A powershell/pwsh payload runs as PowerShell. */
-function payloadsOf(
-  parsed: { segments: string[]; substitutions: string[] },
-  tool: string,
-  wrapped = parsed.segments.map((s) => matchWrapper(s, tool)),
-): Array<{ text: string; tool: string }> {
-  return [
-    ...wrapped.flatMap((w) => (w ? [{ text: w.payload, tool: w.shell === 'powershell' ? 'PowerShell' : tool }] : [])),
-    ...parsed.substitutions.map((s) => ({ text: s, tool })),
-  ];
-}
-
 function classifyText(command: string, depth: number, tool: string): string | null {
   if (!command || typeof command !== 'string') return null;
   // R2: the top-level scan reads the RAW command, heredoc bodies included, as on fork/main. A body that
@@ -856,15 +806,12 @@ function classifyText(command: string, depth: number, tool: string): string | nu
       const wrapped = segments.map((s) => matchWrapper(s, tool));
       const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
       if (interpHit) return interpHit;
-      // A backtick in a quoted message body is text. The EAS verdict is read from the view without those
-      // bodies; every other pattern reads what it read before.
-      const spoken = dropMessageBodies(view, tool, true);
-      const said = spoken === view ? null : payloadsOf(parseExecutable(normalizeEscapes(spoken, tool)), tool);
-      for (const payload of payloadsOf({ segments, substitutions }, tool, wrapped)) {
-        const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
-        if (inner && !(said && inner === EAS_PATTERN)) return inner;
-      }
-      for (const payload of said ?? []) {
+      // A powershell/pwsh payload runs as PowerShell, whichever tool launched it.
+      const payloads = [
+        ...wrapped.flatMap((w) => (w ? [{ text: w.payload, tool: w.shell === 'powershell' ? 'PowerShell' : tool }] : [])),
+        ...substitutions.map((s) => ({ text: s, tool })),
+      ];
+      for (const payload of payloads) {
         const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
         if (inner) return inner;
       }

@@ -245,6 +245,43 @@ function segmentHit(segment: string, tool: string, split: Split, depth: number):
   return commandsOf(segment, tool).some((words) => commandHit(words, tool, split, depth));
 }
 
+// The backstop (Dave's tap, 2026-12-07): five rounds on the shell parser each left a way past it. This reads the
+// text with NO parser. It can only add an ask to what the parser path finds.
+const PROGRAM_WORD = /(?:(?<![\w.@-])(?:eas|eas-cli|expo|expo-cli)|@expo\/cli)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![\w.-])/i;
+const ALONE_WORD = /(?<![\w.-])(?:testflight|submit-expo-feedback)(?![\w.-])|@expo\/agent-cli/i;
+const OUTWARD_WORDS = new Set([
+  'build', 'submit', 'update', 'deploy', 'credentials', 'workflow', 'init', 'login', 'register', 'logout', 'tunnel', 'publish',
+  'channel', 'branch', 'device', 'env', 'secret', 'webhook', 'project', 'metadata', 'upload', 'open', 'fingerprint',
+]);
+
+/** One word of the text. `name:verb` is outward unless the verb is `list` or `view`; `env:` and `secret:` always are. */
+function isOutwardWord(token: string): boolean {
+  const parts = token.toLowerCase().replace(/^-+/, '').split(':');
+  if (parts.length === 1) return OUTWARD_WORDS.has(parts[0]);
+  if (parts[0].length < 2) return false; // `C:app` is a drive path whose backslash was spliced out
+  const verb = parts[parts.length - 1];
+  return parts[0] === 'env' || parts[0] === 'secret' || (verb !== 'list' && verb !== 'view');
+}
+
+function textNamesCall(text: string): boolean {
+  if (ALONE_WORD.test(text)) return true;
+  if (!PROGRAM_WORD.test(text)) return false;
+  return (text.match(/[\w-]+(?::[\w-]+)*/g) ?? []).some(isOutwardWord);
+}
+
+/**
+ * True when the text names the CLI and an outward word, as typed or with quotes, backslashes and backticks
+ * spliced out (`e""as bu\ild`). A commit message or a search that names such a command asks too.
+ */
+export function namesOutwardEas(command: string): boolean {
+  try {
+    const spliced = command.replace(/[\\`]\r?\n/g, '').replace(/["'\\`]/g, '');
+    return textNamesCall(command) || textNamesCall(spliced);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * True when the segment runs a guarded EAS or Expo command. `split` cuts a command line into segments.
  * A throw asks: this guard reads shell text, so a fault in it fails closed.
