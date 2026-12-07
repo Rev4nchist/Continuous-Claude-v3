@@ -501,7 +501,8 @@ var LAUNCHERS = {
   timeout: { values: /* @__PURE__ */ new Set(["-k", "-s", "--kill-after", "--signal"]), args: 1 },
   xargs: { values: /* @__PURE__ */ new Set(["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"]) },
   nice: { values: /* @__PURE__ */ new Set(["-n"]) },
-  sudo: { values: /* @__PURE__ */ new Set(["-u", "-g"]) },
+  sudo: { values: /* @__PURE__ */ new Set(["-u", "-g", "-p", "-C", "-h"]) },
+  "env-cmd": { values: /* @__PURE__ */ new Set(["-f", "-e"]) },
   exec: { values: /* @__PURE__ */ new Set(["-a"]) },
   stdbuf: { values: /* @__PURE__ */ new Set(["-i", "-o", "-e"]) },
   wsl: { values: /* @__PURE__ */ new Set(["-d", "-u", "--cd", "--distribution", "--user"]) },
@@ -526,6 +527,8 @@ var RUNNER_VALUES = /* @__PURE__ */ new Set([
   "--loglevel"
 ]);
 var RUNNER_SUBCOMMANDS = /* @__PURE__ */ new Set(["exec", "x", "dlx", "run", "run-script"]);
+var WRAPPERS = { doppler: "run", op: "run", dotenvx: "run", infisical: "run", mise: "exec" };
+var MAX_LEAD_INS = 64;
 var CALL_FLAGS = /* @__PURE__ */ new Set(["-c", "--call"]);
 var SPLIT_FLAGS = /* @__PURE__ */ new Set(["-S", "--split-string"]);
 function commandsOf(segment, tool) {
@@ -618,12 +621,47 @@ function programHit(name, args) {
   if (verb === "login" || verb === "register" || verb === "logout") return true;
   return verb === "start" && opensTunnel(args);
 }
+function cutAssignments(word) {
+  const prefix = /\$[\w:]+=/y;
+  let at = 0;
+  let count = 0;
+  while (count <= MAX_LEAD_INS && prefix.test(word)) {
+    at = prefix.lastIndex;
+    count += 1;
+  }
+  return { rest: word.slice(at), count };
+}
+function walkRunner(words, from, name) {
+  let step = skipFlags(words, from, RUNNER_VALUES, CALL_FLAGS);
+  const strings = [...step.strings];
+  const wordAt = () => words[step.next]?.toLowerCase() ?? "";
+  const pass = (count) => {
+    step = skipFlags(words, step.next + count, RUNNER_VALUES, CALL_FLAGS);
+    strings.push(...step.strings);
+  };
+  let sub = false;
+  if (wordAt() === "workspace") {
+    pass(2);
+    sub = true;
+  }
+  if (RUNNER_SUBCOMMANDS.has(wordAt())) {
+    pass(1);
+    sub = true;
+  }
+  return { next: step.next, strings, runs: sub || name !== "npm" };
+}
+function afterWrapper(words, from, sub) {
+  const dashes = words.indexOf("--", from);
+  return dashes > 0 && words.slice(from, dashes).includes(sub) ? dashes + 1 : -1;
+}
 function commandHit(words, tool, split, depth) {
   const nested = (strings) => depth < 3 && strings.some((s) => split(s).some((seg2) => segmentHit(seg2, tool, split, depth + 1)));
   let i = 0;
+  let leadIns = 0;
   while (i < words.length) {
+    if (leadIns > MAX_LEAD_INS) return true;
+    leadIns += 1;
     const word = words[i];
-    const assigned = /^\$[\w:]+=(.*)$/.exec(word);
     if (/^[A-Za-z_]\w*=/.test(word)) {
       i += 1;
       continue;
@@ -632,12 +670,15 @@ function commandHit(words, tool, split, depth) {
       i += 2;
       continue;
     }
-    if (assigned) {
-      if (!assigned[1]) {
-        i += 1;
-        continue;
+    const { rest, count } = cutAssignments(word);
+    if (count) {
+      leadIns += count - 1;
+      if (!rest) i += 1;
+      else {
+        words = [rest, ...words.slice(i + 1)];
+        i = 0;
       }
-      return commandHit([assigned[1], ...words.slice(i + 1)], tool, split, depth + 1);
+      continue;
     }
     const name = baseName(word);
     if (KEYWORDS.has(name) || /^\[\w+\]$/.test(name)) {
@@ -648,19 +689,14 @@ function commandHit(words, tool, split, depth) {
       if (nested(skipped.strings)) return true;
       i = skipped.next + args;
     } else if (RUNNERS.has(name)) {
-      const before = skipFlags(words, i + 1, RUNNER_VALUES, CALL_FLAGS);
-      if (nested(before.strings)) return true;
-      i = before.next;
-      const sub = words[i]?.toLowerCase();
-      if (sub !== void 0 && (RUNNER_SUBCOMMANDS.has(sub) || sub === "workspace")) {
-        const after = skipFlags(words, i + (sub === "workspace" ? 2 : 1), RUNNER_VALUES, CALL_FLAGS);
-        if (nested(after.strings)) return true;
-        i = after.next;
-      } else if (name === "npm") {
-        return false;
-      }
+      const runner = walkRunner(words, i + 1, name);
+      if (nested(runner.strings)) return true;
+      if (!runner.runs) return false;
+      i = runner.next;
     } else {
-      return programHit(name, words.slice(i + 1));
+      const wrapped = Object.hasOwn(WRAPPERS, name) ? afterWrapper(words, i + 1, WRAPPERS[name]) : -1;
+      if (wrapped < 0) return programHit(name, words.slice(i + 1));
+      i = wrapped;
     }
   }
   return false;
