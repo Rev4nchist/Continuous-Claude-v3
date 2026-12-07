@@ -1,9 +1,11 @@
 /**
  * today-render -- the Today page as one HTML string, from facts.json and today-notes.json. Pure: no file, no clock, no network.
  * Every time on the page comes from the facts (the clock of the collector). The notes carry text only; the build rejects a typed time in them.
- * Phone first: stale banner, one headline, four tiles, a Stuck line only when true, the Waits on you list, lands, sessions, Not today.
+ * Phone first: stale banner, one headline, the v1 lines, four tiles, a Stuck line only when true, the Waits on you list, lands, sessions, Not today.
+ * The v1 input is null (no v1 data: no line), { broken: true } (one "not checked" line) or { counted, tests, url } of loadV1.
  */
 import { chicago, LANE_EXPORT_STALE_HOURS } from './collect-facts.mjs';
+import { dueDay } from './v1/v1-render.mjs';
 
 export const PAGE_TITLE = 'Today';
 const STALE_HOURS = 18;
@@ -55,8 +57,8 @@ const ONES = 'one two three four five six seven eight nine'.split(' ');
 /** A compound number word, "twenty-one" or "twenty one", is one count (21 to 99). */
 const COMPOUND = new RegExp(`\\b(${Object.keys(TENS).join('|')})[- ](${ONES.join('|')})\\b`, 'gi');
 
-/** The counts the facts hold, as { number: label }. A count of 0 is left out: a headline may say "no lands". */
-function heldCounts(facts, notes) {
+/** The counts the page computes, as { number: label }. A count of 0 is left out: a headline may say "no lands". */
+function heldCounts(facts, notes, v1) {
   const out = new Map();
   const add = (n, label) => { if (Number.isInteger(n) && n > 0 && !out.has(n)) out.set(n, label); };
   add((facts.lands || []).length, 'lands');
@@ -71,6 +73,8 @@ function heldCounts(facts, notes) {
   // The open taps are typed by the seat in the notes: they are not a count of the facts, so a headline may name them.
   const m = decideModel(facts, notes);
   if (m) add(m.decide.length, 'decide today');
+  add(v1?.counted?.met, 'v1 tests met');
+  add(v1?.counted?.total, 'v1 tests');
   return out;
 }
 
@@ -78,10 +82,10 @@ function heldCounts(facts, notes) {
  * The problems of a typed headline: a whole number (digits, or a word from zero to twenty) that equals a count the facts hold. The page computes
  * those counts, so a typed one can go stale. A number inside a date, a sha or a decimal is not a whole number here. Returns a list of one-line strings.
  */
-export function headlineProblems(notes, facts, _v1 = null) {
+export function headlineProblems(notes, facts, v1 = null) {
   const h = isRecord(notes) && typeof notes.headline === 'string' ? notes.headline : '';
   if (!h || !isRecord(facts)) return [];
-  const held = heldCounts(facts, notes);
+  const held = heldCounts(facts, notes, v1);
   const found = [];
   for (const m of h.matchAll(/(?<![\w.:/-])(\d+)(?![\w:/-]|\.\d)/g)) found.push(Number(m[1]));
   // Compound words first (21 to 99); they are cut out so "twenty-one" is not read again as twenty and one.
@@ -164,18 +168,51 @@ function landsTable(f) {
   return `<div class="scroll"><table><thead><tr><th>Merged (Chicago)</th><th>PR</th><th>Card</th><th>Main CI</th><th>Commit</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
 
+/** The newer of the last work and the last note, or null: a session that wrote a note is not quiet. */
+const lastEvent = (s) => [s.last_work_at, s.last_note_at].filter((t) => Number.isFinite(Date.parse(t))).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
+/** The seat's typed next wins. "no NEXT in note" needs a real false: an export without the flag says nothing. */
+const nextCell = (s, typed) => typed || (s.has_next === false ? 'no NEXT in note' : '');
+
 function sessionsTable(f, notes) {
   const by = notes.sessions || {};
-  const rows = f.board.sessions.map((s) => `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${esc((by[s.lane] || {}).goal || s.goal || s.title)}</td><td>${s.last_work_at ? stamp(s.last_work_at, f.day.date) : 'not checked'}</td><td>${esc((by[s.lane] || {}).next || '')}</td></tr>`);
+  const rows = f.board.sessions.map((s) => {
+    const at = lastEvent(s);
+    return `<tr><td>${esc(s.holder || 'no holder')}</td><td><code>${esc(s.lane)}</code></td><td>${esc((by[s.lane] || {}).goal || s.goal || s.title)}</td><td>${at ? stamp(at, f.day.date) : 'not checked'}</td><td>${esc(nextCell(s, (by[s.lane] || {}).next))}</td></tr>`;
+  });
   return `<div class="scroll"><table><thead><tr><th>Session</th><th>Lane</th><th>Goal</th><th>Last event</th><th>Next</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
 
 /**
- * The page. `facts` is facts.json; `notes` is today-notes.json (or {}).
- * `_v1` is the loadV1 result { counted, tests, url } of the run, or null with no v1 page: the third argument of render and headlineProblems
- * (card pages-v1-build-publish). Today does not read it until card B3 draws the v1 line.
+ * The one dated v1 read: the oldest overdue open test, else the next one due. A tie takes the lowest id. Null when no open test has a date.
+ * One line only, never a list. The day is the day of the facts clock, as on the v1 page.
  */
-export function renderToday(facts, notes = {}, _v1 = null) {
+function datedRead(tests, facts) {
+  const today = String(facts.asof?.chicago || '').slice(0, 10);
+  if (!today) return null;
+  const open = tests.filter((t) => t.status !== 'met').map((t) => ({ ...t, date: dueDay(t.due, today) })).filter((t) => t.date)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id, 'en', { numeric: true }));
+  const first = open[0];
+  return first ? { ...first, overdue: first.date < today } : null;
+}
+
+/** The link colour of the theme, written with the v1 lines only: they hold the one link style of the page. */
+const V1_STYLE = '<style>p a{color:var(--moss)}</style>';
+
+/** The v1 count and the dated read under the headline. Each links to the top of the v1 page; the test id prints as plain text. */
+function v1Lines(facts, v1) {
+  if (!v1) return '';
+  if (v1.broken) return '<p>v1 tests: not checked</p>';
+  const link = (text) => `<a href="${esc(v1.url)}">${esc(text)}</a>`;
+  const read = datedRead(v1.tests, facts);
+  const line = read ? `<p>${read.overdue ? 'Overdue' : 'Next dated'} read: ${esc(read.date.slice(5))}, ${esc(read.name)} (${esc(read.id)}). ${link('Path to done')}</p>` : '';
+  return `${V1_STYLE}<p>${link(`v1 tests met ${v1.counted.met} of ${v1.counted.total}`)}</p>${line}\n`;
+}
+
+/**
+ * The page. `facts` is facts.json; `notes` is today-notes.json (or {}).
+ * `v1` is the third argument of render and headlineProblems (see the file header). With null the page holds no v1 text.
+ */
+export function renderToday(facts, notes = {}, v1 = null) {
   const f = { ...facts, notes };
   const stuck = (facts.stuck || []).map((s) => (STUCK_TEXT[s.kind] || (() => s.kind))(s.n));
   const stuckBox = stuck.length ? `<div class="stuck"><b>Stuck:</b> ${esc(stuck.join('; '))}.${notes.stuck_cause ? ` ${esc(notes.stuck_cause)}` : ''}</div>` : '';
@@ -200,7 +237,7 @@ export function renderToday(facts, notes = {}, _v1 = null) {
 ${exportBanner}
 <h1>${PAGE_TITLE}</h1><div class="sub">${esc(facts.day.date)}${facts.day.why !== 'today' && facts.day.why !== 'given' ? ` (${esc(facts.day.why)})` : ''}</div>
 <p class="headline">${esc(notes.headline || (f.board ? `${facts.lands.length} lands on ${facts.day.date}. ${f.board.asks.count} lane asks wait on you.` : `${facts.lands.length} lands on ${facts.day.date}. Lane facts are not checked.`))}</p>
-<div class="tiles">${tiles(f)}</div>${stuckBox}
+${v1Lines(facts, v1)}<div class="tiles">${tiles(f)}</div>${stuckBox}
 <h2>Waits on you</h2>${waits(f, notes)}
 <h2>Lands</h2>${landsTable(f)}<p class="sub">PR taps today: ${facts.taps ? facts.taps.count : 'not checked'}. Pre-pr: ${facts.runs ? `${facts.runs.starts} starts, ${facts.runs.fail} FAIL of ${facts.runs.ends} ended` : 'not checked'}.</p>
 <h2>Sessions</h2>${f.board ? sessionsTable(f, notes) : `<p>${NO_BOARD}</p>`}
