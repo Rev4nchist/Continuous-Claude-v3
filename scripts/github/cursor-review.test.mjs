@@ -2388,3 +2388,11 @@ test('FX-L10: the options shadowReserve, liveCap and shadowRefCap replace the de
   assert.equal(fxShadow(two(), {}, { shadowReserve: 3, liveCap: 3, shadowRefCap: 3 }).ok, true);
   assert.equal(fxShadow(two(), {}, { perRefCap: 1 }).ok, true, 'local-review passes per_branch_cap with every reservation');
 });
+
+test('FX-L11: a damaged ledger line counts as a start for a shadow reservation (weekly reserve and live cap), and a plain run is not held', () => {
+  const damaged = () => ledgerWith([...fxRows(1, { prefix: 's', shadow: true }), '{"ts":"2026-', 'not json']);
+  assert.equal(fxShadow(damaged(), {}, { shadowReserve: 3 }).reason, 'shadow-reserve', '1 shadow start and 2 damaged lines fill a reserve of 3');
+  assert.equal(fxShadow(damaged(), {}, { liveCap: 3 }).reason, 'live-cap', '1 live start and 2 damaged lines fill a live cap of 3');
+  assert.equal(fxShadow(damaged(), {}, { shadowReserve: 4, liveCap: 4 }).ok, true, 'room for one more');
+  assert.equal(fxPlain(damaged(), {}, { cap: 2 }).ok, true, 'other reviews: damaged lines still count in no cap');
+});

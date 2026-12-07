@@ -241,7 +241,7 @@ function ledgerUnreadable(ctx) {
   }
 }
 /**
- * Card re-gate-shadow-run (DP2.5, seat ruling 2026-12-06): of the 150 weekly live starts, 100 are reserved for the pre-pr engine step, so the sweep stops at 50
+ * Card re-gate-shadow-run (DP2.5, seat ruling 2026-12-06): of the 150 weekly live starts, 100 shadow STARTS (retries and verify calls count) are reserved for the pre-pr engine step, so the sweep stops at 50
  * (all live starts count, pre-pr's too: the pre-pr runs come first). A lower cap in the root config still wins. The cap itself stays where the config sets it.
  */
 export const SWEEP_CEILING = 50;
@@ -560,9 +560,10 @@ function openNotRun(ctx, eng, open) {
  * for good; failed lines block from the second one. A failed line is a status other than ok (also the line of a start that gave no record),
  * or a run whose engine copy went away or changed (copyGone, copyChanged: the sweep reports that run as failed, though its record says ok).
  * So a failed run gets one more try, and a rehearsal line of the checkout engine never blocks a pinned run.
+ * A via "pre-pr" line (a shadow record: not counted, not audited) never blocks, so the sweep still writes its own record at that head.
  */
 function alreadyRun(rows, head, engineSha) {
-  const mine = rows.filter((r) => r.head === head && (r.engineSha ?? null) === engineSha);
+  const mine = rows.filter((r) => r.via !== 'pre-pr' && r.head === head && (r.engineSha ?? null) === engineSha);
   const failed = (r) => r.status !== 'ok' || r.copyGone === true || r.copyChanged === true;
   if (mine.some((r) => r.audit === 'void' || !failed(r))) return true;
   return mine.filter(failed).length >= 2;
@@ -927,7 +928,7 @@ async function cliBands(ctx, eng, heads) {
 
 async function finish(ctx, stopped, cliHeads, eng) {
   const since = ctx.now() - WINDOW_DAYS * DAY;
-  // A via "pre-pr" line is the finish line of a shadow record the pre-pr engine step wrote: not a sweep run, so it is no run and no unaudited run here.
+  // A via "pre-pr" line is the finish line of a shadow record (local-review.mjs --live-range writes it): not a sweep run, so it is no run and no unaudited run here.
   const rows = readList(ctx).filter((r) => Date.parse(r.ts) >= since && r.via !== 'pre-pr');
   const inWindow = cliHeads.filter((h) => Date.parse(`${h.date}T23:59:59.999Z`) >= since);
   const bands = await cliBands(ctx, eng, inWindow);

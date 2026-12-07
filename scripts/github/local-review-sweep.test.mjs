@@ -1372,6 +1372,23 @@ test('T18b reader openNotRun: a via:"pre-pr" line (another engine sha) at an ope
   assert.equal(reportOf(w).skipped.alreadyRun, 0);
 });
 
+test('T18e a via:"pre-pr" line of the SAME engine never blocks the head: ok, twice failed and void shadow lines leave it a sweep target (seat ruling 2026-12-07)', async () => {
+  // Breaks when: alreadyRun counts a shadow line. A shadow record is not counted and not audited, so the sweep must still write its own record at that head.
+  const same = { engineSha: null };
+  const cases = [
+    [prePrLine(same)],
+    [prePrLine({ ...same, status: 'failed' }), prePrLine({ ...same, status: 'failed', runId: 'pp-2' })],
+    [prePrLine({ ...same, audit: 'void' })],
+  ];
+  for (const lines of cases) {
+    const w = world({ pulls: [pullOf(3)] });
+    seedList(w, lines);
+    assert.equal(await sweep(w), SWEEP_EXIT.OK, w.logs.join('\n'));
+    assert.equal(stubCalls().length, 1, `the open head ran beside ${JSON.stringify(lines.map((l) => [l.status, l.audit]))}`);
+    assert.equal(reportOf(w).skipped.alreadyRun, 0);
+  }
+});
+
 test('T18c reader earlierTargets: a via:"pre-pr" line at an earlier CLI-Major head does not stop the earlier-head run', async () => {
   // Breaks when: the earlier-head list reads a pre-pr line as an earlier sweep run of the head.
   const { w, early, earlyRuns } = earlierWorld([]);

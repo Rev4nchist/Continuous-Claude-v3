@@ -125,7 +125,8 @@ import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.m
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
 import { killTree, processChildren } from './lib/proc.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
-import { primaryRoot } from '../lib/resolve-deps.mjs';
+import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
+import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
 import { windowsTests } from './test-scripts-list.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
@@ -137,8 +138,7 @@ import { claimCliRun2, noRun2TapText } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase } from './lib/merge-base.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
-import { defaultLedgerPath, readLedger } from './cursor-review.mjs';
-import { homedir } from 'node:os';
+import { stateRoot } from './local-review/record.mjs';
 import { BAND_SET_FILES, REVIEWER_SET_DIR, REVIEWER_SET_FILES } from '../eval/review-eval/engine-version.mjs';
 import { demotedDecision, liveRecordsRoot, savePair } from '../eval/review-eval/band-state.mjs';
 import { acquire as acquireRunLock, lockMode, logRun, releaseSync as releaseRunLockSync, setHeavy, setPhase, waitForGrant } from '../coordination/run-lock.mjs';
@@ -2298,153 +2298,59 @@ export function logCliMissing(entry, env = process.env) {
   } catch { /* a log problem never stops the run */ }
 }
 
-// ---------- the engine step (card re-gate-shadow-run, DP2.5: report-only, a quota inside the live cap) ----------
-// One advisory run of the local review engine on the head, beside the CLI review and the test gates, started when the fast steps passed, inside the run lock
-// this run already holds. It is PASS (a record), SKIP (a reason) or NOTE (it ended badly or was stopped): never FAIL, and it never changes the stamp.
-// The engine is started as `local-review.mjs --range <base>..<head> --live-range --branch <branch>`: it pins itself at fork/main (a trusted record, never
-// --engine-here) and writes the record where READY reads it. A record gets ONE finish line in cli-pairs/sweep-runs.jsonl (via "pre-pr"), so READY counts it at a
-// head that holds a sweep start mark. The launcher is this checkout's local-review.mjs, but the engine it pins is fork/main's: until --live-range is on fork/main
-// the pinned copy refuses the flag (exit 2) and the step is a NOTE.
+// ---------- the engine step (card re-gate-shadow-run: report-only) ----------
+// One advisory run of the local review engine on a head that passed. The run adds one 'engine' row before the stamp (never a FAIL) and starts nothing.
+// After the stamp, the END row and the lock release, main() starts a detached worker and does not wait for it: the PRIMARY checkout's
+// local-review.mjs --range <base>..<head> --live-range --branch <branch>. That script pins the engine at fork/main (until --live-range is there, the pinned
+// copy refuses it), holds its own time limit and start limits, and writes the record and its finish line. Its output goes to <records>/cli-pairs/shadow-logs/.
 
-/** Of the weekly live starts, pre-pr may use this many (the sweep stops at 50: local-review-sweep.mjs SWEEP_CEILING). Decided by Dave, DP2.5. */
-export const ENGINE_PREPR_RESERVE = 100;
-/** The weekly cap of live starts (review-router.config.json local_review.weekly_live_cap). The step never passes it. */
-export const ENGINE_LIVE_CAP = 150;
-/** How long the run waits for the engine after its last other step. */
-export const ENGINE_WAIT_AFTER_MS = 4 * MIN;
-const ENGINE_WEEK_MS = 7 * 24 * 60 * MIN;
-const ENGINE_RETRY_MAX = 1;
-
-/** True unless PRE_PR_ENGINE is 0. The command line uses it; the library entry stays off unless a runner is given (the tests). */
+/** True unless PRE_PR_ENGINE is 0. The command line uses it; the library entry adds no engine row unless the caller passes `engine`. */
 export const engineEnabled = (env = process.env) => env.PRE_PR_ENGINE !== '0';
-const engineRecordsRoot = (env = process.env) => env.LOCAL_REVIEW_STATE_DIR || path.join(homedir(), '.claude', 'state', 'local-review');
-const engineClip = (s, n = 160) => (String(s).length > n ? `${String(s).slice(0, n - 3)}...` : String(s));
 
-/** { rows, bad, unreadable }: the JSON object lines of a file. A missing file gives no rows. */
-function engineJsonLines(file) {
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch (err) { return err?.code === 'ENOENT' ? { rows: [], bad: 0 } : { rows: [], bad: 0, unreadable: true }; }
-  const rows = [];
-  let bad = 0;
-  for (const line of text.split('\n')) {
-    if (line.trim() === '') continue;
-    try { const o = JSON.parse(line); if (o && typeof o === 'object' && !Array.isArray(o)) rows.push(o); else bad += 1; } catch { bad += 1; }
-  }
-  return { rows, bad };
+/** { row, shadow }: the engine row of the run, and what to start after the stamp (null: nothing). */
+function engineStep({ engine, mode, base, head, branch, baseCommit, failed }) {
+  const why = !engine ? 'the engine step is off (PRE_PR_ENGINE=0)'
+    : mode !== 'ccv3' ? 'not a CCv3 repository: the engine reviews CCv3 only'
+      : base !== 'main' ? `the base is ${base}, not main: the engine reviews against main only`
+        : failed || !head || !branch || !baseCommit ? 'the head did not pass: no engine run' : null;
+  if (why) return { row: { ...result('engine', 'SKIP', why), skipReason: 'engine' }, shadow: null };
+  return { row: result('engine', 'NOTE', 'the engine run starts in the background after the stamp (report only)'), shadow: { head, branch, baseCommit } };
 }
 
-/**
- * The room for one engine run: { ok, reason?, own, total }. own = the pre-pr finish lines (via "pre-pr") of the last 7 days in sweep-runs.jsonl, against the reserve;
- * total = every live start of the last 7 days in the cursor ledger (the sweep's rule: purpose review, ref not eval-, notStarted skipped, a damaged line counts as
- * a start), against the cap with room for the start and one retry. A line that cannot be read counts: the step errs toward not running.
- */
-export function engineQuota({ ledgerFile, listFile, now, cap = ENGINE_LIVE_CAP, reserve = ENGINE_PREPR_RESERVE, retryMax = ENGINE_RETRY_MAX }) {
-  const t = now.getTime();
-  const list = engineJsonLines(listFile);
-  if (list.unreadable) return { ok: false, reason: 'quota: the run list cannot be read, so the weekly share is unknown' };
-  const own = list.rows.filter((r) => r.via === 'pre-pr' && Date.parse(r.ts) > t - ENGINE_WEEK_MS).length + list.bad;
-  const ledger = readLedger(ledgerFile);
-  const unstarted = new Set(ledger.entries.filter((e) => e.notStarted === true && e.id).map((e) => e.id));
-  const live = ledger.entries.filter((e) => e.phase === 'start' && e.purpose === 'review' && !String(e.ref ?? '').startsWith('eval-') && !unstarted.has(e.id) && Date.parse(e.ts) > t - ENGINE_WEEK_MS);
-  const total = new Set(live.map((e) => e.id)).size + ledger.damaged;
-  if (own >= reserve) return { ok: false, reason: `quota: ${own} of ${reserve} pre-pr engine runs used in the last 7 days`, own, total };
-  if (total + 1 + retryMax > cap) return { ok: false, reason: `quota: ${total} live starts in the last 7 days, and one run may take ${1 + retryMax} of the cap of ${cap}`, own, total };
-  return { ok: true, own, total };
-}
-
-/** The last JSON object line of the engine's output, or null. */
-function engineAnswer(stdout) {
-  const lines = String(stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    try { const o = JSON.parse(lines[i]); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch { /* a log line */ }
-  }
-  return null;
-}
-
-/** The default engine process: node local-review.mjs as a child, its output collected. -> { promise, kill }. */
-export function defaultSpawnEngine({ command, args, cwd, env }) {
-  const child = spawn(command, args, { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const promise = new Promise((resolve) => {
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (c) => { if (stdout.length < 1_000_000) stdout += c; });
-    child.stderr.on('data', (c) => { if (stderr.length < 100_000) stderr += c; });
-    child.on('error', (err) => resolve({ status: null, stdout, stderr: `${stderr}${err.message}` }));
-    child.on('close', (status) => resolve({ status, stdout, stderr }));
-  });
-  return { promise, kill: () => { try { killTree(child.pid); } catch { /* the child may be gone */ } } };
-}
-
-/** The finish line of one shadow record and its append. -> null, or the problem text. */
-function writeEngineFinishLine({ listFile, now, head, parsed, record }) {
-  const line = {
-    v: 1, ts: now.toISOString(), pr: null, kind: 'pre-pr', head, runId: parsed.runId ?? record.runId, recordPath: parsed.recordPath,
-    engineSha: record.engineSha ?? null, status: record.status ?? 'ok', counted: false, audit: 'not-run', pinned: false, band: record.band?.band ?? null, via: 'pre-pr',
-  };
-  try {
-    mkdirSync(path.dirname(listFile), { recursive: true });
-    appendFileSync(listFile, `${JSON.stringify(line)}\n`);
-    return null;
-  } catch (err) { return String(err?.message ?? err).split('\n')[0]; }
-}
-
-/** The step row of one engine answer. */
-function engineRow({ out, head, listFile, now }) {
-  const row = (status, detail, extra = {}) => ({ ...result('engine', status, detail), ...extra });
-  const parsed = engineAnswer(out?.stdout);
-  if (out?.status !== 0) return row('NOTE', `the engine ended with exit ${out?.status ?? 'none'}${parsed?.reason ? `: ${engineClip(parsed.reason)}` : ''}; no record (report only)`);
-  if (!parsed) return row('NOTE', 'the engine answer could not be read; no record (report only)');
-  if (parsed.skipReason) return row('SKIP', `the engine skipped this head: ${engineClip(parsed.skipReason)}`, { skipReason: 'engine' });
-  if (!parsed.recordPath) return row('NOTE', `the engine wrote no record${parsed.reason ? `: ${engineClip(parsed.reason)}` : ''} (report only)`);
-  let record;
-  try { record = JSON.parse(readFileSync(parsed.recordPath, 'utf8')); } catch (err) { return row('NOTE', `the engine record cannot be read (${engineClip(err?.message ?? err, 80)}); report only`); }
-  const problem = writeEngineFinishLine({ listFile, now, head, parsed, record });
-  if (problem) return row('NOTE', `the engine record ${record.runId} exists, but its finish line was not written (${engineClip(problem, 80)}): READY may ignore it at a head with a sweep start mark`);
-  if (record.status !== 'ok') return row('NOTE', `the engine record ${record.runId} has status ${record.status}; report only`);
-  return row('PASS', `engine record ${record.runId}, ${parsed.findingCount ?? (record.findings ?? []).length} finding(s)${parsed.trusted === false ? ', untrusted' : ''}, advisory only (report only)`);
-}
-
-/**
- * Starts the engine step and returns at once: { done, kill, promise }. The promise gives the step row. A skip (no target, quota) is settled before any process starts.
- * Deps: spawnEngine({ command, args, cwd, env }) -> { promise, kill }; recordsRoot, ledgerFile, liveCap, now, env.
- */
-export function startEngineShadow({ root, branch, head, baseCommit, recordsRoot = engineRecordsRoot(), ledgerFile = defaultLedgerPath(), now = new Date(), spawnEngine = defaultSpawnEngine, liveCap = ENGINE_LIVE_CAP, env = process.env }) {
-  const state = { done: false, stopped: false, kill: () => {}, promise: null };
-  const settle = (r) => { state.done = true; return r; };
-  const skip = (reason, detail) => settle({ ...result('engine', 'SKIP', detail), skipReason: reason });
-  if (!head || !baseCommit || !branch) { state.promise = Promise.resolve(skip('no-target', 'no head, base commit or branch to review')); return state; }
-  const listFile = path.join(recordsRoot, 'cli-pairs', 'sweep-runs.jsonl');
-  const quota = engineQuota({ ledgerFile, listFile, now, cap: Number.isInteger(liveCap) && liveCap > 0 ? liveCap : ENGINE_LIVE_CAP });
-  if (!quota.ok) { state.promise = Promise.resolve(skip('quota', `${quota.reason}; no engine run (report only)`)); return state; }
+/** Starts the detached worker and returns { pid, logPath }. Nobody waits for it. Throws when it cannot start. */
+export function spawnShadowWorker({ root, head, branch, baseCommit, env = process.env, recordsRoot = stateRoot({ env }), now = new Date(), spawn: start = spawnDetachedHidden }) {
+  const primary = primaryRootStrict(root); // strict: the worker must never hold a builder worktree
+  if (!primary) throw new Error('cannot find the primary checkout');
   const childEnv = { ...env };
   delete childEnv.LOCAL_REVIEW_PINNED; // the engine pins itself at fork/main
-  const spec = { command: process.execPath, args: [path.join(root, 'scripts', 'github', 'local-review.mjs'), '--range', `${baseCommit}..${head}`, '--live-range', '--branch', branch, '--json'], cwd: root, env: childEnv };
-  let run;
-  try { run = spawnEngine(spec); } catch (err) { state.promise = Promise.resolve(settle(result('engine', 'NOTE', `the engine could not start (${engineClip(err?.message ?? err, 80)}); report only`))); return state; }
-  state.kill = () => { try { run.kill(); } catch { /* the child may be gone */ } };
-  state.promise = Promise.resolve(run.promise).then(
-    (out) => settle(state.stopped ? result('engine', 'NOTE', 'the engine run was stopped; no record counted (report only)') : engineRow({ out, head, listFile, now })),
-    (err) => settle(result('engine', 'NOTE', `the engine run failed (${engineClip(err?.message ?? err, 80)}); report only`)),
-  );
-  return state;
+  const dir = path.join(recordsRoot, 'cli-pairs', 'shadow-logs');
+  mkdirSync(dir, { recursive: true });
+  const logPath = path.join(dir, `${head.slice(0, 8)}-${now.toISOString().replace(/:/g, '-')}.log`);
+  const args = [path.join(primary, 'scripts', 'github', 'local-review.mjs'), '--range', `${baseCommit}..${head}`, '--live-range', '--branch', branch, '--json'];
+  const fd = openSync(logPath, 'a');
+  try {
+    const child = start(process.execPath, args, { cwd: primary, env: childEnv, stdio: ['ignore', fd, fd] });
+    child.on('error', () => {}); // a late spawn error must not end a passed run; the missing pid reports it
+    if (!child.pid) throw new Error('the worker process did not start');
+    child.unref();
+    return { pid: child.pid, logPath };
+  } finally { closeSync(fd); }
 }
 
-/** Waits for a started engine step for at most limitMs, then stops the child and gives a NOTE. Never throws, never gives a FAIL. */
-export async function awaitEngineShadow(state, limitMs = ENGINE_WAIT_AFTER_MS) {
-  if (state.done) return state.promise;
-  let timer;
-  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, limitMs)); });
-  const settled = await Promise.race([state.promise, timeout]);
-  clearTimeout(timer);
-  if (settled) return settled;
-  state.stopped = true;
-  state.kill();
-  return result('engine', 'NOTE', `the engine run was not finished ${Math.round(Math.max(0, limitMs) / 1000)} s after the other steps: stopped, no record (report only)`);
-}
-
-/** The whole step for one head: start, then wait up to limitMs. */
-export async function runEngineShadow({ limitMs = ENGINE_WAIT_AFTER_MS, ...args }) {
-  return awaitEngineShadow(startEngineShadow(args), limitMs);
+/**
+ * The end of a run in main(): the END row, the lock release, then (only after a PASS) the shadow worker and one line about it. The worker starts after
+ * the release, so it holds no run-lock place. A worker that cannot start changes nothing: the stamp stands.
+ */
+export function endRun({ root, run, reportEnd, releaseLock, startShadow = spawnShadowWorker, say }) {
+  reportEnd();
+  releaseLock();
+  if (!run.ok || !run.shadow) return;
+  try {
+    const { pid, logPath } = startShadow({ root, ...run.shadow });
+    say(`pre-pr: engine run started in the background (pid ${pid}, report only); log ${logPath}`);
+  } catch (err) {
+    say(`pre-pr: the engine run did not start (${String(err?.message ?? err).split('\n')[0]}); the stamp stands`);
+  }
 }
 
 /** True when this change set runs the hooks-vitest gate: the heavy part of a run (the run lock counts it apart). */
@@ -2470,13 +2376,13 @@ async function startCrStep(args) {
 const gateFailedWhileReviewLine = (gateId) => `pre-pr: gate ${gateId} FAILED; waiting for the CLI review to end so its output is saved`;
 
 /**
- * Runs every step. Writes the log always and the stamp only on a full pass. Returns { ok, results, lines, head, branch, logPath, stampPath }.
+ * Runs every step. Writes the log always and the stamp only on a full pass. Returns { ok, results, lines, head, branch, logPath, stampPath, shadow }.
  * The CodeRabbit step starts BEFORE the first test gate when every fast step passed (summary, git, changes, evidence, env) and PRE_PR_SERIAL_CR is not 1;
  * the gates run beside it and the run waits for it before git:stable. A review that is alive when this function throws is stopped (H4).
  */
 export async function runPrePr(opts) {
-  const ctl = { cr: null, eng: null };
-  try { return await runPrePrSteps(opts, ctl); } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); if (ctl.eng && !ctl.eng.done) ctl.eng.kill(); }
+  const ctl = { cr: null };
+  try { return await runPrePrSteps(opts, ctl); } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
 }
 
 /** The step result of a review that started early, with its wall time from its start. */
@@ -2505,7 +2411,7 @@ export function resolveConfig({ root, git, readFile = readFileSync, config }) {
   return config ?? loadStricterConfig({ root, git, readFile });
 }
 
-async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = (r, b) => fetchBase(r, b), ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = false, engineRunner = undefined, engineState = {}, engineLimitMs = ENGINE_WAIT_AFTER_MS }, ctl) {
+async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = (r, b) => fetchBase(r, b), ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined }, ctl) {
   const serialCr = env.PRE_PR_SERIAL_CR === '1';
   const stampPath = path.join(root, STAMP_REL);
   const runId = randomUUID();
@@ -2572,10 +2478,6 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
   // the gates settle; it does not hold the review back when its rewrite already passes the evidence check. Any other FAIL does.
   const holdsReview = results.some((r) => r.status === 'FAIL' && r !== settledByGates);
   const rewritePasses = !settledByGates || greenRewrite({ git, base, bodyText, head, paths: changes.paths, config: cfg, evidence: settledByGates }) !== null;
-  // Card re-gate-shadow-run: the engine step starts beside the review and the gates, only when the fast steps passed (the same condition as the review), in a CCv3 run (the engine skips a docs-only head by its own band rule).
-  if ((engine || engineRunner) && mode === 'ccv3' && head !== null && !holdsReview && rewritePasses) {
-    ctl.eng = startEngineShadow({ root, branch, head, baseCommit, now, spawnEngine: engineRunner, recordsRoot: engineState.recordsRoot, ledgerFile: engineState.ledgerFile, liveCap: cfg.local_review?.weekly_live_cap, env });
-  }
   if (!serialCr && !skipCr && head !== null && !holdsReview && rewritePasses) ctl.cr = await startCrStep(crArgs());
   for (const gate of envRes.gates.filter((g) => !g.cheap)) await runOneGate(gate);
   // The run lock stops counting this run as heavy once the review runs and no test gate does. A lock write that fails (EBUSY, EPERM) must not stop the run.
@@ -2615,8 +2517,6 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
   // Q1: a review that ran early while any step failed (a gate, or a stale GREEN that the run could not settle, O3) is marked on its counter row,
   // so it uses no slot (the first of a Chicago day) and is no finished run.
   if (ctl.cr && crStep.runAt && results.some((r) => r !== crStep && r.status === 'FAIL')) markRunGateFailed(root, branch, base, head, crStep.runAt, crTimeout + 10 * MIN);
-  // The engine step: wait for it at most engineLimitMs after the last other step, then stop it. NOTE or SKIP or PASS, never a FAIL: it cannot change ok or the stamp.
-  if (ctl.eng) results.push(await measureAsync(() => awaitEngineShadow(ctl.eng, engineLimitMs)));
   const crFinished = finishedRuns(root, branch, base);
   const partialSkip = crStep.skipReason === 'cap' ? { earned: crStep.partialEarned ?? 0, unreviewed: crStep.unreviewedFiles ?? 0 } : { earned: 0, unreviewed: 0 };
   // Rule A: a cap skip that only a partial run earns needs the PR body line. A finished run earns it with no line.
@@ -2630,6 +2530,9 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
   if (crStep.skipReason === 'answer-key') guardLog({ hook: 'pre-pr', decision: 'answer-key', reason: crStep.detail, count: crStep.answerKeyPaths, head });
   // A tree that was already dirty at the start is reported once, by git:clean.
   if (head !== null && !results.some((r) => r.step === 'git:clean' && r.status === 'FAIL')) results.push(measure(() => checkStable(git, head)));
+  // Card re-gate-shadow-run: one engine row before the stamp, and what main() starts after it. Never a FAIL, so it cannot change ok.
+  const eng = engine === undefined ? null : engineStep({ engine, mode, base, head, branch, baseCommit, failed: results.some((r) => r.status === 'FAIL') });
+  if (eng) results.push(eng.row);
   const ok = head !== null && !results.some((r) => r.status === 'FAIL');
   const lines = formatLines(results);
   const bodySha = createHash('sha256').update(String(bodyText ?? '')).digest('hex');
@@ -2644,7 +2547,7 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
     const crSkipped = cr?.status === 'SKIP';
     writeFileSync(stampPath, JSON.stringify({ head, branch, at: now.toISOString(), body_sha256: bodySha, base_commit: baseCommit || null, summary_sha256: summary.sha ?? null, summary_ok: summary.ok === true, cr_finished_runs: crFinished, cr_partial_earned: partialSkip.earned, cr_unreviewed_files: partialSkip.unreviewed, cr_skipped: crSkipped, cr_skip_reason: crSkipped ? cr.skipReason ?? null : null, cr_docs_only: crSkipped && cr.skipReason === 'docs-only', cr_answer_key: crSkipped && cr.skipReason === 'answer-key', answer_key_paths: crSkipped && cr.skipReason === 'answer-key' ? cr.answerKeyPaths ?? 0 : 0, docs_verified: docsVerified, cr_retry_minutes: crSkipped ? cr.retryMinutes ?? null : null, results: slim }, null, 2));
   }
-  return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null };
+  return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null, shadow: eng?.shadow ?? null };
 }
 
 /**
@@ -2984,9 +2887,14 @@ async function main() {
   const run = await runPrePr({
     root, mode, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
     keepGoing: args.includes('--keep-going'), crTimeout: crTimeoutMs(args), log: (line) => console.error(line), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() }, ...(held ? { onPhase: held.onPhase } : {}),
-    engine: engineEnabled(), engineState: { recordsRoot: liveRecordsRoot() },
+    engine: engineEnabled(),
   });
-  if (held) reportRunEnd({ pid: process.pid, head: run.head ? run.head.slice(0, 8) : null, run, startedAt });
+  endRun({
+    root, run,
+    reportEnd: () => { if (held) reportRunEnd({ pid: process.pid, head: run.head ? run.head.slice(0, 8) : null, run, startedAt }); },
+    releaseLock: () => { try { releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }); } catch { /* the store is gone */ } },
+    say: args.includes('--json') ? (line) => console.error(line) : (line) => console.log(line), // under --json stdout stays one JSON document
+  });
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok: run.ok, head: run.head, branch: run.branch, logPath: run.logPath, stampPath: run.stampPath, results: run.results.map(({ step, status, detail, notes }) => ({ step, status, detail, notes })) }));
   } else {
