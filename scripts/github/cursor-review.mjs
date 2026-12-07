@@ -113,10 +113,12 @@ export const repoTag = (repo, root) => (typeof repo === 'string' && repo !== '' 
 
 export const defaultLedgerPath = (env = process.env) => env.CURSOR_REVIEW_LEDGER || path.join(os.homedir(), '.claude', 'state', 'cursor-review-ledger.jsonl');
 
-/** { entries, damaged }. A missing file is empty. A line that is not a JSON object is skipped and counted. */
-export function readLedger(file) {
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch { return { entries: [], damaged: 0 }; }
+/** The ledger text. A missing file is ''. Any other read error throws. */
+function ledgerText(file) {
+  try { return readFileSync(file, 'utf8'); } catch (err) { if (err?.code === 'ENOENT') return ''; throw err; }
+}
+
+function parseLedger(text) {
   const entries = [];
   let damaged = 0;
   for (const line of text.split(/\r?\n/)) {
@@ -127,6 +129,13 @@ export function readLedger(file) {
     } catch { damaged += 1; }
   }
   return { entries, damaged };
+}
+
+/** { entries, damaged }. A missing or unreadable file is empty. A line that is not a JSON object is skipped and counted. */
+export function readLedger(file) {
+  let text;
+  try { text = ledgerText(file); } catch { return { entries: [], damaged: 0 }; }
+  return parseLedger(text);
 }
 
 /** The number of distinct runs inside the rolling window (optionally for one ref). A run counts by its earliest line. Runs that never started are skipped. */
@@ -150,21 +159,75 @@ export function countRuns(entries, { now, ref, windowMs = WEEK_MS }) {
   return n;
 }
 
+/** The shared per-ref count: shadow runs are left out, their end lines too (an end line carries no shadow field, so the id decides). */
+function plainRefCount(entries, { now, ref }) {
+  const shadowIds = new Set(entries.filter((e) => e.shadow === true && e.id).map((e) => e.id));
+  return countRuns(entries.filter((e) => e.shadow !== true && !shadowIds.has(e.id)), { now, ref });
+}
+
+/**
+ * The first limit a shadow start meets, as a refusal, or null. All three count STARTS (a retry is a start); notStarted runs used none.
+ * A damaged line counts as a start of the weekly reserve and of the live cap. It names no ref, so it counts for no ref.
+ */
+function shadowRefusal({ entries, damaged }, { now, ref, reserve, liveCap, refCap }) {
+  const unstarted = new Set(entries.filter((e) => e.notStarted === true && e.id).map((e) => e.id));
+  const starts = entries.filter((e) => e.phase === 'start' && !unstarted.has(e.id));
+  const shadows = starts.filter((e) => e.shadow === true);
+  const live = starts.filter((e) => e.purpose === 'review' && !String(e.ref ?? '').startsWith('eval-'));
+  const limits = [
+    ['shadow-reserve', countRuns(shadows, { now }) + damaged, reserve],
+    ['live-cap', countRuns(live, { now }) + damaged, liveCap],
+    ['shadow-ref-cap', countRuns(shadows, { now, ref }), refCap],
+  ];
+  const hit = limits.find(([, count, max]) => count >= max);
+  return hit ? { ok: false, reason: hit[0], count: hit[1] } : null;
+}
+
+/**
+ * The ledger against every limit of one start: { refusal } or { total } (the runs of the week). Reads only. reserveRun runs it under the ledger lock;
+ * checkShadowRun runs it with no lock. The limit defaults live here, for both.
+ */
+function startLimits(file, entry, { t, cap = WEEKLY_CAP, perRefCap = PER_REF_CAP, shadowReserve = 100, liveCap = 150, shadowRefCap = 8 }) {
+  const shadow = entry.shadow === true;
+  let ledger;
+  try { ledger = parseLedger(ledgerText(file)); } catch (err) {
+    if (shadow) return { refusal: { ok: false, reason: 'ledger-unreadable', count: 0, detail: `ledger-unreadable: no shadow start without the counts (${err?.code ?? err?.message})` } };
+    ledger = { entries: [], damaged: 0 };
+  }
+  const { entries } = ledger;
+  const total = countRuns(entries, { now: t });
+  if (total >= cap) return { refusal: { ok: false, reason: 'cap', count: total } };
+  if (shadow) {
+    const refused = shadowRefusal(ledger, { now: t, ref: entry.ref, reserve: shadowReserve, liveCap, refCap: shadowRefCap });
+    return refused ? { refusal: refused } : { total };
+  }
+  const forRef = plainRefCount(entries, { now: t, ref: entry.ref });
+  return forRef >= perRefCap ? { refusal: { ok: false, reason: 'ref-cap', count: forRef } } : { total };
+}
+
+/**
+ * The read-only form of the shadow limits (card re-gate-shadow-run, E6): the refusal reserveRun would give a shadow start on this ref now, else
+ * { ok: true }. It writes and reserves nothing, so a later reserveRun can still refuse: reserveRun stays the authority. Options: now and the limits.
+ */
+export function checkShadowRun(file, ref, { now = Date.now, ...limits } = {}) {
+  return startLimits(file, { ref, shadow: true }, { ...limits, t: now() }).refusal ?? { ok: true };
+}
+
 /**
  * Counts, then appends a start line, under a lock, so two sessions cannot both take the last slot.
  * { ok: true, id, count } or { ok: false, reason: 'cap' | 'ref-cap' | 'lock', count }.
+ * entry.shadow === true is a pre-pr shadow start (card re-gate-shadow-run). It takes no perRefCap. It is refused with 'shadow-reserve' (shadowReserve shadow
+ * starts in 7 days), 'live-cap' (liveCap live starts: purpose review, ref not eval-), 'shadow-ref-cap' (shadowRefCap shadow starts on this ref) or
+ * 'ledger-unreadable' (any read error but a missing file: it fails closed).
  */
-export function reserveRun(file, entry, { now = Date.now, cap = WEEKLY_CAP, perRefCap = PER_REF_CAP, ...lockOpts } = {}) {
+export function reserveRun(file, entry, { now = Date.now, cap, perRefCap, shadowReserve, liveCap, shadowRefCap, ...lockOpts } = {}) {
   mkdirSync(path.dirname(file), { recursive: true });
   return withLock(file, lockOpts, () => {
-    const { entries } = readLedger(file);
     const t = now();
-    const total = countRuns(entries, { now: t });
-    if (total >= cap) return { ok: false, reason: 'cap', count: total };
-    const forRef = countRuns(entries, { now: t, ref: entry.ref });
-    if (forRef >= perRefCap) return { ok: false, reason: 'ref-cap', count: forRef };
+    const { refusal, total } = startLimits(file, entry, { t, cap, perRefCap, shadowReserve, liveCap, shadowRefCap });
+    if (refusal) return refusal;
     const id = randomUUID();
-    const line = { ts: new Date(t).toISOString(), phase: 'start', id, ref: entry.ref, model: entry.model, band: entry.band ?? null, sessionId: entry.sessionId ?? null, repo: entry.repo ?? null, purpose: normalizePurpose(entry.purpose) };
+    const line = { ts: new Date(t).toISOString(), phase: 'start', id, ref: entry.ref, model: entry.model, band: entry.band ?? null, sessionId: entry.sessionId ?? null, repo: entry.repo ?? null, purpose: normalizePurpose(entry.purpose), ...(entry.shadow === true ? { shadow: true } : {}) };
     appendFileSync(file, `${JSON.stringify(line)}\n`);
     return { ok: true, id, count: total + 1 };
   });

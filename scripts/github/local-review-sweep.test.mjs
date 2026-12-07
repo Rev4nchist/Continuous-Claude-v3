@@ -31,7 +31,9 @@ import test, { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BAND_SET_FILES, REVIEWER_SET_FILES, computeVersions as realComputeVersions } from '../eval/review-eval/engine-version.mjs';
 import { readLines } from '../eval/review-eval/read-audit.mjs';
-import { checkPin } from './local-review.mjs';
+import { checkPin, pinEngine } from './local-review.mjs';
+import { writeRecord } from './local-review/record.mjs';
+import { engineEvidence, readEngineInput } from './review-status.mjs';
 import {
   DEFAULT_BAND_COUNTS, FROZEN_LABEL, REHEARSAL_LABEL, SWEEP_EXIT, WEEKLY_LIVE_CAP, liveStarts, main, parseArgs, parseWorktrees, planOrder, proveCopy, sweepVersions,
 } from './local-review-sweep.mjs';
@@ -217,34 +219,34 @@ const seedLive = (w, n) => seedLedger(w, [...noiseRows(), ...Array.from({ length
 
 // ---------- T1 live cap ----------
 
-test('T1 the cap is checked before EACH run with room for 1 + retry_max: 98 live starts allow one run, its start row fills the room, and the sweep stops', async () => {
+test('T1 the ceiling is checked before EACH run with room for 1 + retry_max: 48 live starts allow one run, its start row fills the room, and the sweep stops', async () => {
   // Breaks when: the cap is checked once per sweep, the retry room is left out, or liveStarts counts a row that is not a live review start.
   const w = world({ pulls: [pullOf(1), pullOf(2)] });
-  seedLive(w, 98);
+  seedLive(w, 48);
   assert.equal(await sweep(w), SWEEP_EXIT.CAP);
   assert.equal(stubCalls().length, 1);
   const r = reportOf(w);
   assert.equal(r.stopped, 'live-cap');
-  assert.deepEqual(r.ledger, { liveStarts: 99, cap: WEEKLY_LIVE_CAP, retryMax: 1, overCap: false });
+  assert.deepEqual(r.ledger, { liveStarts: 49, cap: WEEKLY_LIVE_CAP, retryMax: 1, overCap: false });
 });
 
-test('T1b liveStarts skips eval refs, old rows, other purposes, end rows and notStarted runs; 99 live starts refuse the first run (99 + 1 + 1 > 100)', async () => {
+test('T1b liveStarts skips eval refs, old rows, other purposes, end rows and notStarted runs; 49 live starts refuse the first run (49 + 1 + 1 > 50)', async () => {
   // Breaks when: liveStarts counts a row that is not a live start, or the check uses ">= cap" on the count alone.
   const w = world({ pulls: [pullOf(1)] });
-  seedLive(w, 99);
-  assert.equal(liveStarts(jsonl(w.cursorLedger), NOW), 99);
+  seedLive(w, 49);
+  assert.equal(liveStarts(jsonl(w.cursorLedger), NOW), 49);
   assert.equal(await sweep(w), SWEEP_EXIT.CAP);
   assert.equal(stubCalls().length, 0);
 });
 
-test('T1e a ledger line that cannot be read counts as a live start: 97 starts and 2 damaged lines refuse the run (99 + 1 + 1 > 100)', async () => {
+test('T1e a ledger line that cannot be read counts as a live start: 47 starts and 2 damaged lines refuse the run (49 + 1 + 1 > 50)', async () => {
   // Breaks when: the cap check reads only the lines that parse (a damaged line can be a start row, so the check must err toward refusing).
   const w = world({ pulls: [pullOf(1)] });
-  seedLive(w, 97);
+  seedLive(w, 47);
   appendFileSync(w.cursorLedger, '{"ts":"2026-11-1\n[1,2]\n');
   assert.equal(await sweep(w), SWEEP_EXIT.CAP, w.logs.join('\n'));
   assert.equal(stubCalls().length, 0);
-  assert.deepEqual(reportOf(w).ledger, { liveStarts: 99, cap: WEEKLY_LIVE_CAP, retryMax: 1, overCap: false, damaged: 2 });
+  assert.deepEqual(reportOf(w).ledger, { liveStarts: 49, cap: WEEKLY_LIVE_CAP, retryMax: 1, overCap: false, damaged: 2 });
 });
 
 test('T1c local_review.weekly_live_cap in the root config replaces the constant; a count above the cap sets overCap', async () => {
@@ -445,11 +447,11 @@ test('T4c a pinned run with no --frozen-sha is rehearsal and not counted (counte
   assert.equal(row.frozenEngineVersion, null);
 });
 
-test('T1d retry_max comes from the config of the engine that runs: retry_max 0 leaves room for a run at 99 live starts', async () => {
+test('T1d retry_max comes from the config of the engine that runs: retry_max 0 leaves room for a run at 49 live starts', async () => {
   // Breaks when: the retry room is read from the root config or fixed at the default.
   const { repo, prHead, sha } = repoWithHeads({ localReview: { retry_max: 0 } });
   const { w, over } = pinnedWorld(repo, [pullOf(1, { band: 'HIGH', head: prHead })]);
-  seedLive(w, 99);
+  seedLive(w, 49);
   assert.equal(await sweep(w, ['--engine-sha', sha], over), SWEEP_EXIT.OK, w.logs.join('\n'));
   assert.equal(stubCalls().length, 1);
   assert.equal(reportOf(w).ledger.retryMax, 0);
@@ -1315,4 +1317,239 @@ test('N3 an open pull whose branch name has a bad shape is skipped and counted (
   assert.deepEqual(stubCalls().map((c) => c.opts.pr), [50]);
   assert.equal(reportOf(w).skipped.badPull, refs.length);
   assert.equal(w.ghCalls.filter((a) => /\/pulls\/(?!50\b)\d+/.test(String(a[1]))).length, 0, 'no gh call for a skipped pull');
+});
+
+// ---------- card re-gate-shadow-run: the sweep and the pre-pr finish lines ----------
+// pre-pr appends one finish line per shadow record to sweep-runs.jsonl: v, ts, pr null, kind 'pre-pr', head, runId, status 'ok', counted false,
+// engineSha (the self-pin sha), audit 'not-run', pinned false, band, via 'pre-pr'. Every reader of that file must read it correctly.
+const prePrLine = (over = {}) => ({ v: 1, ts: new Date(NOW - DAY).toISOString(), pr: null, kind: 'pre-pr', head: H(3), runId: 'pp-1', status: 'ok', counted: false, engineSha: 'f'.repeat(40), audit: 'not-run', pinned: false, band: 'MID', via: 'pre-pr', ...over });
+
+test('T17 the sweep ceiling is 50 live starts (the rest of the 150 is the pre-pr share): 48 live starts allow one run, 49 refuse the first run (49 + 1 + 1 > 50)', async () => {
+  // Breaks when: the sweep still stops at the cap alone (it would take the share that pre-pr runs need), or the retry room is left out.
+  const some = world({ pulls: [pullOf(1), pullOf(2)] });
+  seedLive(some, 48);
+  assert.equal(await sweep(some), SWEEP_EXIT.CAP);
+  assert.equal(stubCalls().length, 1, 'one run fits in 48 + 1 + 1');
+  assert.equal(reportOf(some).stopped, 'live-cap');
+  const none = world({ pulls: [pullOf(1)] });
+  seedLive(none, 49);
+  assert.equal(await sweep(none), SWEEP_EXIT.CAP);
+  assert.equal(stubCalls().length, 0);
+});
+
+test('T17b a root config cap below the ceiling still wins (cap 3 refuses at 3), and a config cap of 150 does not raise the sweep ceiling above 50', async () => {
+  // Breaks when: the ceiling replaces the config cap instead of capping it, or a raised cap lets the sweep take the pre-pr share.
+  const low = world({ pulls: [pullOf(1)] });
+  put(low.root, 'review-router.config.json', JSON.stringify({ local_review: { weekly_live_cap: 3 } }));
+  seedLedger(low, Array.from({ length: 2 }, (_, i) => liveRow(i)));
+  assert.equal(await sweep(low), SWEEP_EXIT.CAP);
+  assert.equal(stubCalls().length, 0);
+  const high = world({ pulls: [pullOf(1)] });
+  put(high.root, 'review-router.config.json', JSON.stringify({ local_review: { weekly_live_cap: 150 } }));
+  seedLive(high, 49);
+  assert.equal(await sweep(high), SWEEP_EXIT.CAP);
+  assert.equal(stubCalls().length, 0);
+});
+
+test('T18 a via:"pre-pr" line is not a sweep run: the report window leaves it out of the run count and out of the unaudited count', async () => {
+  // Breaks when: finish() counts every list line as a sweep run, so every shadow record adds an "unaudited" run that no one can audit.
+  const w = world({ pulls: [] });
+  seedList(w, [
+    { v: 1, ts: new Date(NOW - DAY).toISOString(), runId: 'sweep-1', pr: 1, head: H(1), engineSha: null, kind: 'open-head', status: 'ok', audit: 'pass', band: 'MID' },
+    prePrLine(),
+    prePrLine({ runId: 'pp-2', head: H(4) }),
+  ]);
+  assert.equal(await sweep(w), SWEEP_EXIT.OK, w.logs.join('\n'));
+  const win = reportOf(w).window;
+  assert.equal(win.runs, 1, 'only the sweep line is a sweep run');
+  assert.equal(win.readAudit.unaudited, 1, 'the two pre-pr lines are not unaudited sweep runs');
+});
+
+test('T18b reader openNotRun: a via:"pre-pr" line (another engine sha) at an open head does not stop the sweep from running that head', async () => {
+  // Breaks when: alreadyRun matches a line by head alone, or reads a line with no sweep fields as a failed or ok sweep run of this engine.
+  const w = world({ pulls: [pullOf(3)] });
+  seedList(w, [prePrLine()]);
+  assert.equal(await sweep(w), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(stubCalls().length, 1, 'the open head ran');
+  assert.equal(reportOf(w).skipped.alreadyRun, 0);
+});
+
+// ---------- the REAL reviewHead beside a shadow record: only the agent is stubbed (git, the review tree and the records are real; gh is a fake) ----------
+
+/** A temp repo: the real engine and config as fork/main (`sha`), and one PR commit (`head`) on feat/e2e. */
+function realEngineRepo() {
+  const repo = engineRepo();
+  repo.commit('seed');
+  const tracked = spawnSync('git', ['ls-files', '-z', '--', 'scripts/github', 'scripts/ratchets', 'review-router.config.json'], { cwd: REPO_ROOT, encoding: 'utf8' }).stdout
+    .split('\0').filter((f) => f && !f.endsWith('.test.mjs') && !f.split('/').includes('fixtures'));
+  // The working-tree bytes, so the engine under test is the one of this checkout.
+  for (const rel of tracked) { mkdirSync(path.dirname(path.join(repo.dir, rel)), { recursive: true }); copyFileSync(path.join(REPO_ROOT, rel), path.join(repo.dir, rel)); }
+  put(repo.dir, 'src/app.mjs', 'l1\nl2\nl3\n');
+  gitOk(repo.git, 'add', '-A');
+  gitOk(repo.git, 'commit', '-q', '-m', 'real engine');
+  const sha = gitOk(repo.git, 'rev-parse', 'HEAD');
+  gitOk(repo.git, 'update-ref', 'refs/remotes/fork/main', sha);
+  gitOk(repo.git, 'checkout', '-q', '-b', 'feat/e2e');
+  put(repo.dir, 'src/app.mjs', 'l1\nl2\nl3\nl4\n');
+  gitOk(repo.git, 'add', '-A');
+  gitOk(repo.git, 'commit', '-q', '-m', 'pr change');
+  return { ...repo, sha, head: gitOk(repo.git, 'rev-parse', 'HEAD') };
+}
+
+/** A world with PR 21 open on feat/e2e. `agentCalls` counts every agent run; the agent is the only stub of the engine. */
+function realWorld(repo) {
+  const pull = pullOf(21, { head: repo.head, ref: 'feat/e2e' });
+  pull.base.sha = repo.sha;
+  const w = world({ pulls: [pull] });
+  const agentCalls = [];
+  const agent = { cmd: 'fake-node', prefixArgs: [] };
+  const runAgent = async (spec) => { agentCalls.push(spec); return agentRunIn(spec.cwd); };
+  const engineDeps = { agentVersion: () => '2026.11.01-test' };
+  const over = { git: repo.git, root: repo.dir, importEngine: undefined, computeVersions: undefined, runAgent, agent, engineDeps };
+  return { w, over, agentCalls, runAgent, agent };
+}
+
+const pinnedArgv = (repo) => ['--engine-sha', repo.sha, '--frozen-sha', repo.sha];
+const sweepLines = (w) => jsonl(listFile(w)).filter((r) => r.via !== 'pre-pr');
+
+/** The pre-pr shadow run of the head: the real reviewHead of a pinned copy, as `--live-range` runs it. */
+async function shadowRun(repo, rw) {
+  const { w, runAgent, agent } = rw;
+  const pin = pinEngine({ root: repo.dir, env: { PATH: 'x' } }, { git: repo.git, stateRoot: w.stateRoot, stateDir: path.dirname(w.stateRoot) });
+  assert.equal(pin.ok, true, pin.reason);
+  const engine = await import(pathToFileURL(path.join(pin.dir, 'scripts', 'github', 'local-review.mjs')).href);
+  const r = await engine.reviewHead({ range: `${repo.sha}..${repo.head}`, liveRange: true, branch: 'feat/e2e', root: repo.dir }, {
+    env: { PATH: 'x', LOCAL_REVIEW_PINNED: repo.sha }, git: repo.git, runAgent, agent, agentVersion: () => '2026.11.01-test', readOpenPr: async () => null,
+    stateRoot: w.stateRoot, cursorLedger: w.cursorLedger, tmpRoot: w.tmpRoot, now: () => NOW - 3600_000,
+    liveStateRoot: path.join(w.T, 'live-elsewhere'), liveCursorLedger: path.join(w.T, 'live-cursor-ledger.jsonl'),
+  });
+  assert.equal(r.exit, 0, JSON.stringify(r));
+  const record = JSON.parse(readFileSync(r.recordPath, 'utf8'));
+  assert.equal(record.trusted, true, 'the shadow record is one READY can accept');
+  assert.equal(record.pr, null);
+  return record;
+}
+
+/** What READY reads at the head, from the temp state only. */
+function readyAt(w, head) {
+  const env = { LOCAL_REVIEW_STATE_DIR: w.stateRoot, CURSOR_REVIEW_LEDGER: w.cursorLedger };
+  return engineEvidence({ ...readEngineInput({ branch: 'feat/e2e', head, env }), head });
+}
+
+test('T18e a via:"pre-pr" line of the SAME engine never blocks the head: with ok, twice failed and void shadow lines the REAL engine runs and the sweep writes its own line (seat ruling 2026-12-07)', async () => {
+  // Breaks when: alreadyRun counts a shadow line, or the open-head call has no fresh: true (the engine then answers "range done" on the shadow record).
+  const repo = realEngineRepo();
+  const same = { engineSha: null, head: repo.head };
+  const cases = [
+    [prePrLine(same)],
+    [prePrLine({ ...same, status: 'failed' }), prePrLine({ ...same, status: 'failed', runId: 'pp-2' })],
+    [prePrLine({ ...same, audit: 'void' })],
+  ];
+  for (const lines of cases) {
+    const label = JSON.stringify(lines.map((l) => [l.status, l.audit]));
+    const { w, over, agentCalls } = realWorld(repo);
+    writeRecord({ runId: 'pp-1', pr: null, branch: 'feat/e2e', head: repo.head, status: 'ok', trusted: false, coverage: { complete: true }, findings: [], ts: new Date(NOW - DAY).toISOString() }, { stateRoot: w.stateRoot });
+    seedList(w, lines);
+    assert.equal(await sweep(w, [], over), SWEEP_EXIT.OK, w.logs.join('\n'));
+    assert.equal(agentCalls.length, 1, `the open head ran beside ${label}: ${w.logs.join('\n')}`);
+    assert.deepEqual(sweepLines(w).map((r) => [r.head, r.status]), [[repo.head, 'ok']], label);
+    assert.equal(reportOf(w).skipped.alreadyRun, 0);
+  }
+});
+
+test('T19 a head with a complete shadow record: the sweep writes one counted line and exactly one start mark, a second pass adds neither, and READY still reads the shadow record', async () => {
+  // Breaks when: the open-head call has no fresh: true (range done: no line, and one more start mark on every pass).
+  const repo = realEngineRepo();
+  const rw = realWorld(repo);
+  const { w, over, agentCalls } = rw;
+  const shadow = await shadowRun(repo, rw);
+  assert.equal(existsSync(startsFile(w)), false, 'a shadow run writes no start mark');
+  assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(agentCalls.length, 2, 'the shadow run and one sweep run');
+  assert.deepEqual(sweepLines(w).map((r) => [r.head, r.status, r.counted]), [[repo.head, 'ok', true]], JSON.stringify(sweepLines(w)));
+  assert.equal(jsonl(startsFile(w)).length, 1);
+  assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(agentCalls.length, 2);
+  assert.equal(sweepLines(w).length, 1);
+  assert.equal(jsonl(startsFile(w)).length, 1);
+  const ready = readyAt(w, repo.head);
+  assert.deepEqual([ready.state, ready.runId], ['ok', shadow.runId], JSON.stringify(ready.ignored));
+});
+
+test('T19b a complete shadow record whose finish line was never written: no start mark and no engine call on any pass, and READY reads the shadow record', async () => {
+  // Breaks when: the sweep marks the head (READY then ignores a record that no finish line names, for good), also with a fresh call for an older line.
+  const repo = realEngineRepo();
+  for (const older of [[], [prePrLine({ head: repo.head, status: 'failed', runId: 'pp-old' })]]) {
+    const rw = realWorld(repo);
+    const { w, over, agentCalls } = rw;
+    const shadow = await shadowRun(repo, rw);
+    rmSync(listFile(w));
+    if (older.length) seedList(w, older);
+    for (let pass = 1; pass <= 2; pass += 1) {
+      assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+      assert.equal(existsSync(startsFile(w)), false, `pass ${pass}, ${older.length} older line(s): no start mark`);
+      assert.equal(agentCalls.length, 1, `pass ${pass}: only the shadow run used the agent`);
+      assert.deepEqual(Object.values(reportOf(w).skipped.engineSkip), [1], JSON.stringify(reportOf(w).skipped));
+    }
+    assert.equal(sweepLines(w).length, 0);
+    const ready = readyAt(w, repo.head);
+    assert.deepEqual([ready.state, ready.runId], ['ok', shadow.runId], JSON.stringify(ready.ignored));
+  }
+});
+
+test('T19c a range the engine would answer "range done" gets no new start mark: the record of a sweep killed before its finish line keeps one mark over later passes', async () => {
+  // Breaks when: the mark is appended before the sweep knows that the engine will run.
+  const repo = realEngineRepo();
+  const { w, over, agentCalls } = realWorld(repo);
+  await sweep(w, pinnedArgv(repo), { ...over, audit: () => { throw new Error('planted kill'); } }).catch(() => {});
+  assert.equal(jsonl(startsFile(w)).length, 1);
+  assert.equal(sweepLines(w).length, 0, 'no finish line: the sweep died first');
+  for (let pass = 1; pass <= 2; pass += 1) {
+    assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+    assert.equal(jsonl(startsFile(w)).length, 1, `pass ${pass}: no new mark`);
+    assert.equal(agentCalls.length, 1);
+    assert.equal(reportOf(w).skipped.engineSkip['range done: a complete record exists at this head'], 1);
+  }
+});
+
+test('T19e an engine skip the sweep cannot foresee leaves one mark for that head and engine over many passes; a new head gets its own mark', async () => {
+  // Breaks when: every pass appends one more mark for a head that is marked already (an empty delta, a skip-listed author, a band that is off).
+  const { repo, prHead, sha } = repoWithHeads();
+  const { w, over } = pinnedWorld(repo, [pullOf(6, { band: 'HIGH', head: prHead, result: 'skip' })]);
+  for (let pass = 1; pass <= 3; pass += 1) {
+    assert.equal(await sweep(w, ['--engine-sha', sha], over), SWEEP_EXIT.OK, w.logs.join('\n'));
+    assert.deepEqual(jsonl(startsFile(w)).map((m) => m.head), [prHead], `pass ${pass}`);
+  }
+  assert.equal(stubCalls().length, 3, 'the engine is still asked on each pass');
+  w.pulls = [pullOf(6, { band: 'HIGH', head: sha, result: 'skip' })];
+  assert.equal(await sweep(w, ['--engine-sha', sha], over), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.deepEqual(jsonl(startsFile(w)).map((m) => m.head), [prHead, sha]);
+});
+
+test('T19d an untrusted (rehearsal) record at the head does not stop a trusted pinned run: the check before the mark uses the engine trust rule', async () => {
+  // Breaks when: the "range done" check reads every record, while the pinned engine reads trusted records only.
+  const repo = realEngineRepo();
+  const { w, over, agentCalls } = realWorld(repo);
+  writeRecord({ runId: 'rehearsal-1', pr: 21, branch: 'feat/e2e', head: repo.head, status: 'ok', trusted: false, coverage: { complete: true }, findings: [], ts: new Date(NOW - DAY).toISOString() }, { stateRoot: w.stateRoot });
+  assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(agentCalls.length, 1);
+  assert.equal(jsonl(startsFile(w)).length, 1);
+  assert.equal(sweepLines(w).length, 1);
+});
+
+test('T18c reader earlierTargets: a via:"pre-pr" line at an earlier CLI-Major head does not stop the earlier-head run', async () => {
+  // Breaks when: the earlier-head list reads a pre-pr line as an earlier sweep run of the head.
+  const { w, early, earlyRuns } = earlierWorld([]);
+  seedList(w, [prePrLine({ head: early })]);
+  assert.equal(await sweep(w), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(earlyRuns(), 1, 'the earlier head ran');
+});
+
+test('T18d reader cliBands: the band of a via:"pre-pr" line is the band of its head in the CLI window', async () => {
+  // Breaks when: the band map ignores a line with no sweep fields, or the line breaks the window.
+  const { w, early } = earlierWorld([]);
+  seedList(w, [prePrLine({ head: early, band: 'MID' })]);
+  assert.equal(await sweep(w, ['--pairs-only']), SWEEP_EXIT.OK, w.logs.join('\n'));
+  const cli = reportOf(w).window.cli;
+  assert.deepEqual(Object.keys(cli.byBand), ['MID'], JSON.stringify(cli));
 });

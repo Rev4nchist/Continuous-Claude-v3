@@ -4894,3 +4894,18 @@ test('AM4: the committed review-router.config.json records none for the scratch 
   assert.equal(RS.appReviewersOf(cfg, 'Rev4nchist/Continuous-Claude-v3'), 'greptile', 'the CCv3 repo keeps Greptile');
   assert.equal(RS.appReviewersOf(cfg, 'someone/else'), 'greptile', 'an unlisted repo keeps Greptile');
 });
+
+test('ER21: reader readEngineInput: a via:"pre-pr" finish line names its run (finishedRunIds) and is never a pinned run, so a shadow record at a head with a start mark counts', () => {
+  const line = { v: 1, ts: '2026-12-06T20:00:00.000Z', pr: null, kind: 'pre-pr', head: HEAD, runId: 'r1', status: 'ok', counted: false, engineSha: ER_SHA, audit: 'not-run', pinned: false, via: 'pre-pr' };
+  const { root, env } = erState({ pinned: `${JSON.stringify(line)}\n` });
+  try {
+    writeFileSync(path.join(root, 'cli-pairs', 'sweep-starts.jsonl'), `${JSON.stringify({ v: 1, pinned: true, pr: 1, head: HEAD, engineSha: ER_SHA })}\n`);
+    const got = RS.readEngineInput({ branch: 'feat/x', head: HEAD, env });
+    assert.deepEqual(got.pinnedRunIds, []);
+    assert.deepEqual([...got.finishedRunIds], ['r1']);
+    assert.deepEqual([...got.startHeads], [HEAD]);
+    const r = erEval({ ...got, reportOnly: false });
+    assert.equal(r.localReview.state, 'ok', JSON.stringify(r.localReview.ignored));
+    assert.equal(r.localReview.runId, 'r1');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

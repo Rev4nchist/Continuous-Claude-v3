@@ -2,14 +2,14 @@
 // Run: node --test scripts/github/cursor-review.test.mjs
 // The parser samples in fixtures/cursor-review/ are the raw JSON outputs of the 2026-11-01 Cursor runs (PR 217, 222, 225, 238).
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test, { after } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   AGENT_FILES, BAND_MODEL, DEFAULT_REPO, EXIT, MODEL_ALLOWLIST, PER_REF_CAP, TREE_EXCLUDES, WEEKLY_CAP, WEEK_MS,
   buildAgentEnv, buildPrompt, countRuns, defaultExtract, finishRun, isAgentFile, isExcluded, main, parseArgs, parseReviewOutput, prepareReview, readLedger, reserveRun,
@@ -2247,4 +2247,152 @@ test('E2E: PowerShell with buildAgentEnv(process.env) runs bash -c "uname -s" as
   assert.equal(r.error, undefined, 'no time-out: ' + r.error?.message);
   assert.match(String(r.stdout), /MINGW/);
   assert.ok(ms < 10_000, `took ${ms} ms`);
+});
+
+// ---------- card re-gate-shadow-run, fix round: the shadow reservation (plan section 2) ----------
+// A reservation with entry.shadow === true is a pre-pr shadow start. reserveRun checks its limits under the ledger lock, before it appends the start line.
+// Limits (options of reserveRun, with these defaults): shadowReserve 100 (shadow starts in 7 days), liveCap 150 (live starts: purpose review, ref not
+// eval-), shadowRefCap 8 (shadow starts on one ref). Refusal reasons: 'shadow-reserve', 'live-cap', 'shadow-ref-cap', 'ledger-unreadable'.
+
+const fxRows = (n, { ref = null, prefix = 'fx', ts = NOW - 1000, ...over } = {}) => Array.from({ length: n }, (_, i) => JSON.stringify({
+  ts: new Date(ts).toISOString(), phase: 'start', id: `${prefix}-${i}`, ref: ref ?? `branch-${prefix}-${i}`, model: 'grok-4.7-high', band: 'MID', purpose: 'review', ...over,
+}));
+/** The end lines of the rows of fxRows: like finishRun they carry no shadow field. */
+const fxEnds = (n, { ref, prefix }) => Array.from({ length: n }, (_, i) => JSON.stringify({ ts: new Date(NOW - 500).toISOString(), phase: 'end', id: `${prefix}-${i}`, ref, purpose: 'review', exit: 0 }));
+const fxEntry = (over = {}) => ({ ref: 'branch-feat-x', model: 'grok-4.7-high', band: 'MID', purpose: 'review', ...over });
+const fxShadow = (file, over = {}, opts = {}) => reserveRun(file, fxEntry({ shadow: true, ...over }), { now: () => NOW, ...opts });
+const fxPlain = (file, over = {}, opts = {}) => reserveRun(file, fxEntry(over), { now: () => NOW, ...opts });
+const fxText = (file) => readFileSync(file, 'utf8');
+
+test('FX-L1: the start line of a shadow reservation carries shadow:true; the ref is unchanged, and a plain reservation has no shadow key', () => {
+  const file = ledgerWith([]);
+  assert.equal(fxPlain(file, { ref: 'branch-a' }).ok, true);
+  assert.equal(fxShadow(file, { ref: 'branch-b' }).ok, true);
+  const [plain, shadow] = readLedger(file).entries;
+  assert.equal(Object.hasOwn(plain, 'shadow'), false, 'a plain line keeps its old key set');
+  assert.equal(shadow.shadow, true, JSON.stringify(shadow));
+  assert.equal(shadow.ref, 'branch-b');
+});
+
+test('FX-L2: the weekly reserve counts shadow STARTS with no end line: 99 allow one more, 100 refuse (shadow-reserve), a refusal writes no line, and a plain run is not held', () => {
+  const room = ledgerWith(fxRows(99, { shadow: true }));
+  assert.equal(fxShadow(room).ok, true, '99 used: the 100th start is allowed');
+  const before = fxText(room);
+  const refused = fxShadow(room, { ref: 'branch-other' });
+  assert.equal(refused.ok, false, 'the 101st start is refused: the reservation above counted at once');
+  assert.equal(refused.reason, 'shadow-reserve');
+  assert.equal(fxText(room), before, 'no line for a refused start');
+  assert.equal(fxPlain(room, { ref: 'branch-other' }).ok, true, 'the reserve holds shadow starts only');
+});
+
+test('FX-L3: shadow starts older than 7 days leave the reserve, and plain starts never fill it', () => {
+  const file = ledgerWith([
+    ...fxRows(100, { prefix: 'old', ts: NOW - WEEK_MS - 60_000, shadow: true }),
+    ...fxRows(40, { prefix: 'plain' }),
+    ...fxRows(99, { prefix: 'new', shadow: true }),
+  ]);
+  assert.equal(fxShadow(file).ok, true, '99 shadow starts inside the week');
+  assert.equal(fxShadow(file, { ref: 'branch-other' }).reason, 'shadow-reserve', 'the next one is the 101st inside the week');
+});
+
+test('FX-L4: a shadow start may not take the live starts past 150: 149 allow it, 150 refuse (live-cap); eval refs, other purposes, old and notStarted runs do not count; a plain run is not held at 150', () => {
+  const noise = [
+    ...fxRows(30, { prefix: 'ev', ref: 'eval-7-abcd1234' }),
+    ...fxRows(30, { prefix: 'bench', purpose: 'bench' }),
+    ...fxRows(30, { prefix: 'stale', ts: NOW - WEEK_MS - 60_000 }),
+    ...fxRows(1, { prefix: 'ns' }),
+    JSON.stringify({ ts: new Date(NOW - 400).toISOString(), phase: 'end', id: 'ns-0', purpose: 'review', exit: 1, notStarted: true }),
+  ];
+  const file = ledgerWith([...fxRows(149), ...noise]);
+  assert.equal(fxShadow(file).ok, true, '149 live starts: the 150th is allowed');
+  const before = fxText(file);
+  const refused = fxShadow(file, { ref: 'branch-other' });
+  assert.equal(refused.ok, false, '150 live starts: a shadow start would be the 151st');
+  assert.equal(refused.reason, 'live-cap');
+  assert.equal(fxText(file), before);
+  assert.equal(fxPlain(file, { ref: 'branch-other' }).ok, true, 'other reviews: no change');
+});
+
+test('FX-L5: six processes that reserve a shadow start at the same time at 148 live starts get exactly two (the 150 check runs under the ledger lock)', { timeout: 120_000 }, async () => {
+  const dir = tmp('fx-race');
+  const file = path.join(dir, 'ledger.jsonl');
+  writeFileSync(file, `${fxRows(148, { ts: Date.now() - 60_000 }).join('\n')}\n`);
+  const script = path.join(dir, 'reserve.mjs');
+  writeFileSync(script, `import { reserveRun } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'cursor-review.mjs')).href)};
+const [file, ref, at] = process.argv.slice(2);
+while (Date.now() < Number(at)) await new Promise((r) => setTimeout(r, 5));
+const r = reserveRun(file, { ref, model: 'grok-4.7-high', band: 'MID', purpose: 'review', shadow: true }, { lockWaitMs: 60000 });
+process.stdout.write(JSON.stringify(r));
+`);
+  const at = String(Date.now() + 2000);
+  const one = (i) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, file, `branch-race-${i}`, at], { windowsHide: true });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    child.on('error', reject);
+    child.on('close', () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(`no answer: ${err}`)); } });
+  });
+  const answers = await Promise.all([0, 1, 2, 3, 4, 5].map(one));
+  assert.equal(answers.filter((r) => r.ok).length, 2, JSON.stringify(answers));
+  assert.deepEqual([...new Set(answers.filter((r) => !r.ok).map((r) => r.reason))], ['live-cap']);
+});
+
+test('FX-L6: 8 shadow starts on one ref refuse the ninth shadow start (shadow-ref-cap); another ref is free', () => {
+  const file = ledgerWith([...fxRows(8, { prefix: 's', ref: 'branch-feat-x', shadow: true }), ...fxEnds(8, { ref: 'branch-feat-x', prefix: 's' })]);
+  const before = fxText(file);
+  const refused = fxShadow(file);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reason, 'shadow-ref-cap', JSON.stringify(refused));
+  assert.equal(fxText(file), before);
+  assert.equal(fxShadow(file, { ref: 'branch-feat-y' }).ok, true);
+});
+
+test('FX-L7: the shared cap of 8 per branch ignores shadow runs, their end lines included: 7 plain starts beside 8 shadow runs allow the 8th plain start, then ref-cap', () => {
+  const file = ledgerWith([
+    ...fxRows(8, { prefix: 's', ref: 'branch-feat-x', shadow: true }), ...fxEnds(8, { ref: 'branch-feat-x', prefix: 's' }),
+    ...fxRows(7, { prefix: 'p', ref: 'branch-feat-x' }),
+  ]);
+  const eighth = fxPlain(file);
+  assert.equal(eighth.ok, true, JSON.stringify(eighth));
+  const ninth = fxPlain(file);
+  assert.equal(ninth.ok, false);
+  assert.equal(ninth.reason, 'ref-cap');
+  assert.equal(ninth.count, 8, 'the count of the shared cap holds no shadow run');
+});
+
+test('FX-L8: plain starts never fill the shadow branch cap: 8 plain starts on a ref still allow a shadow start on it', () => {
+  const file = ledgerWith(fxRows(8, { prefix: 'p', ref: 'branch-feat-x' }));
+  const r = fxShadow(file);
+  assert.equal(r.ok, true, JSON.stringify(r));
+});
+
+test('FX-L9: a ledger that cannot be read refuses a shadow start (ledger-unreadable, fail closed); a missing ledger is not an error', () => {
+  const dir = tmp('fx-unreadable');
+  const asFolder = path.join(dir, 'ledger.jsonl');
+  mkdirSync(asFolder, { recursive: true }); // reading a folder fails with EISDIR, which is not "no such file"
+  const refused = fxShadow(asFolder);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reason, 'ledger-unreadable', JSON.stringify(refused));
+  const missing = path.join(dir, 'none', 'ledger.jsonl');
+  assert.equal(fxShadow(missing).ok, true);
+  assert.equal(readLedger(missing).entries[0].shadow, true);
+});
+
+test('FX-L10: the options shadowReserve, liveCap and shadowRefCap replace the defaults of one reservation, and the shared perRefCap never applies to a shadow start', () => {
+  const two = () => ledgerWith(fxRows(2, { prefix: 's', ref: 'branch-feat-x', shadow: true }));
+  assert.equal(fxShadow(two(), {}, { shadowReserve: 2 }).reason, 'shadow-reserve');
+  assert.equal(fxShadow(two(), {}, { liveCap: 2 }).reason, 'live-cap');
+  assert.equal(fxShadow(two(), {}, { shadowRefCap: 2 }).reason, 'shadow-ref-cap');
+  assert.equal(fxShadow(two(), {}, { shadowReserve: 3, liveCap: 3, shadowRefCap: 3 }).ok, true);
+  assert.equal(fxShadow(two(), {}, { perRefCap: 1 }).ok, true, 'local-review passes per_branch_cap with every reservation');
+});
+
+test('FX-L11: a damaged ledger line counts as a start for a shadow reservation (weekly reserve and live cap), and a plain run is not held', () => {
+  const damaged = () => ledgerWith([...fxRows(1, { prefix: 's', shadow: true }), '{"ts":"2026-', 'not json']);
+  assert.equal(fxShadow(damaged(), {}, { shadowReserve: 3 }).reason, 'shadow-reserve', '1 shadow start and 2 damaged lines fill a reserve of 3');
+  assert.equal(fxShadow(damaged(), {}, { liveCap: 3 }).reason, 'live-cap', '1 live start and 2 damaged lines fill a live cap of 3');
+  assert.equal(fxShadow(damaged(), {}, { shadowReserve: 4, liveCap: 4 }).ok, true, 'room for one more');
+  assert.equal(fxPlain(damaged(), {}, { cap: 2 }).ok, true, 'other reviews: damaged lines still count in no cap');
 });
