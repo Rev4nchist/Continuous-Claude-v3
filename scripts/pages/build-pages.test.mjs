@@ -835,3 +835,17 @@ test('V11 a wins or decisions list of the wrong shape is a plain broken-file rea
     assert.ok(v1.err.includes(s.files.data), `case ${i}: the reason names the data file`);
   }
 });
+
+test('V12 a test with no date yet (due null or absent) is a good data file in both modes', (t) => {
+  const nulled = extractV1(page(fixtureArrays()));
+  nulled.arrays.garea[0].t[0][2] = null;
+  const absent = extractV1(page(fixtureArrays()));
+  absent.arrays.garea[0].t[0].length = 2;
+  for (const [name, data] of [['null', nulled], ['absent', absent]]) {
+    const s = v1Setup(t, { data, notes: {} });
+    const r = build(s.argv('today,v1'));
+    assert.equal(r.code, 0, `${name}: ${r.err}`);
+    assert.ok(todayHtml(s).includes('v1 tests met '), `${name}: the count prints`);
+    assert.ok(!todayHtml(s).includes('v1 tests: not checked'), name);
+  }
+});
