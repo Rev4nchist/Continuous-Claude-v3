@@ -8,12 +8,12 @@
  *   - a long line takes more than 50 ms                                      -> G6
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { classifyDestructive } from '../shared/destructive-classifier.js';
+import { classifyDestructive, SEGMENT_PATTERNS } from '../shared/destructive-classifier.js';
 
 const CAP = 'https://management.azure.com/subscriptions/1/resourceGroups/r/providers/Microsoft.Fabric/capacities/c';
 const ROLES = 'https://api.fabric.microsoft.com/v1/workspaces/w/items/i/dataAccessRoles';
@@ -90,6 +90,59 @@ describe('G: segment-row backstop', () => {
   }, 60000);
 });
 
+// Counsel re-check of e3bff977 (2026-12-07): probes 1 to 8 and 10. Probe 9 is in H2.
+const PS = 'PowerShell';
+const ARM_CAP = CAP;
+const COUNSEL: Array<[string, string, string]> = [
+  ['1', PS, "$x = @'\nit's done\n'@; Suspend-AzFabricCapacity -Name c"],
+  ['2', PS, "$x = @'\naz fabric capacity suspend --name c\n'@ | pwsh -Command -"],
+  ...['Bash', PS].flatMap((t): Array<[string, string, string]> => [
+    ['3', t, "cd app # it's\naz >log fabric capacity suspend --name c"],
+    ['3', t, `cd app # it's\naz 2>&1 rest --method delete --url ${ARM_CAP}`],
+    ['4', t, `cd app # it's\naz rest --method put --url ${ROLES}; echo ok`],
+    ['4', t, "cd app # it's\nfab stop foo.Capacity; echo ok"],
+  ]),
+  ['5', 'Bash', "cat > x.sh <<'EOF'\naz fabric capacity suspend --name c\nEOF\nbash x.sh"],
+  ['5', 'Bash', "tee >(bash) <<'EOF'\naz fabric capacity suspend --name c\nEOF"],
+  ['6', PS, '& "C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd" fabric capacity delete --name c'],
+  ['6', PS, "'fab' stop '.capacities\\c'"],
+  ['7', PS, 'Suspend`-AzFabricCapacity -Name c'],
+  ['7', PS, `curl \`-X DELETE ${ARM_CAP}`],
+  // Not counsel's: a quoted separator before the target must not cut the call from it.
+  ['q', 'Bash', `cd app # it's\naz rest --query "a | b" --method delete --url ${ARM_CAP}`],
+];
+const CONTROLS: Array<[string, string]> = [
+  ['Bash', "cat > notes.md <<'EOF'\naz fabric capacity suspend --name c\nEOF"],
+  ['Bash', `curl -X GET ${ARM_CAP} ; curl -X DELETE https://example.com/x`],
+  [PS, `curl -X DELETE https://example.com/x && curl -X GET ${ARM_CAP}`],
+];
+
+describe('H: counsel probes on the source', () => {
+  it('H1: probes 1 to 7 ask and the controls stay allowed', () => {
+    expect(COUNSEL.filter(([, tool, c]) => !asks(c, tool)).map(([id, tool]) => `${id} ${tool}`)).toEqual([]);
+    expect(CONTROLS.filter(([tool, c]) => asks(c, tool))).toEqual([]);
+  });
+  it('H2: probe 9, many heredoc openers stay under 50 ms', () => {
+    const openers = "cat <<'A'\nA\n";
+    const slow: string[] = [];
+    for (const command of [openers.repeat(1666), 'echo "\n' + openers.repeat(1660) + 'echo >log \\\nhi']) {
+      let best = Infinity;
+      for (let i = 0; i < 6 && best >= 50; i += 1) {
+        const start = performance.now();
+        classifyDestructive(command, 0, 'Bash');
+        if (i > 0) best = Math.min(best, performance.now() - start);
+      }
+      if (best >= 50) slow.push(`${Math.round(best)} ms`);
+    }
+    expect(slow).toEqual([]);
+  }, 60000);
+  it('H3: probe 10, the anchored patterns are the ones of main', () => {
+    const main = JSON.parse(readFileSync(new URL('./fixtures/segment-patterns.main.json', import.meta.url), 'utf8'));
+    expect(SEGMENT_PATTERNS.map((p) => [p.re.source, p.re.flags])).toEqual(main);
+  });
+});
+
+const AUTO_ALLOW = fileURLToPath(new URL('../../dist/permission-auto-allow.mjs', import.meta.url));
 const HOOK = fileURLToPath(new URL('../../dist/destructive-command-guard.mjs', import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), 'segment-backstop-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -112,5 +165,17 @@ describe('segment-row backstop on the built hook', () => {
     ];
     expect(rows.filter(([tool, c]) => verdict(c, tool) !== 'ask')).toEqual([]);
     expect(verdict("# it's\naz fabric capacity show --name c", 'Bash')).toBe('allow');
+  }, 30000);
+
+  it('counsel probes 1 to 8 on the built guard', () => {
+    expect(COUNSEL.filter(([, tool, c]) => verdict(c, tool) !== 'ask').map(([id, tool]) => `${id} ${tool}`)).toEqual([]);
+    expect(CONTROLS.filter(([tool, c]) => verdict(c, tool) !== 'allow')).toEqual([]);
+  }, 60000);
+
+  it('counsel probe 1 on the built permission-auto-allow: no allow', () => {
+    const payload = { session_id: 'segment-backstop', hook_event_name: 'PermissionRequest', tool_name: PS, tool_input: { command: COUNSEL[0][2] } };
+    const out = execFileSync('node', [AUTO_ALLOW], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, VITEST: '' } }).trim();
+    expect(out).not.toBe('');
+    expect(out).not.toContain('"allow"');
   }, 30000);
 });
