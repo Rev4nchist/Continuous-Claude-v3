@@ -231,9 +231,8 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
     assert.ok(page_.of('v1-areas').includes('2026-12-01, overdue'), page_.of('v1-areas'));
   });
   it('P3 the page paints its own ground in both themes: the host paints white, so light text would vanish in dark mode', () => {
-    const rule = /
-.v1 {([^}]*)}/.exec(readTemplate().replace(//g, ''))[1];
-    assert.match(rule, /background:s*light-dark(/);
+    const rule = /\n\.v1 \{([^}]*)\}/.exec(readTemplate().replace(/\r/g, ''))[1];
+    assert.match(rule, /background:\s*light-dark\(/);
   });
   it('P2 the fragment has the title of its page', () => {
     assert.ok(readTemplate().includes('<title>CCv3 v1 Done</title>'));
