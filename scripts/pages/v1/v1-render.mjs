@@ -2,7 +2,8 @@
  * v1-render -- the counts, the join and the notes check of the v1 Done page (card pages-v1-join-count).
  * Pure: no file, no clock, no network. The data is the output of extract-check.mjs (git-ignored); the notes are v1-notes.json:
  * { tests: { "<id>": { status, evidence_ref, evidence_at } }, wins: { "<row>": { title, test_ids, basis } },
- *   decisions: { "<row>": { title, ruled_at, ruling } }, reopen: "<text>", verdict: "<text>" }.
+ *   decisions: { "<row>": { title, ruled_at, ruling } }, roadmap: { "<phase>.<item>": { title, test_id | lane_id, basis } },
+ *   history: { old: "YYYY-MM-DD", rev: "YYYY-MM-DD" }, reopen: "<text>", verdict: "<text>" }.
  * A row number is the 1-based place in the data; the title must equal the title of that row, so a new extract cannot move a link in silence.
  * The id rule lives in extract-check.mjs (testId, joinTests): this file imports it.
  */
@@ -42,7 +43,7 @@ export function checkCounts(typed, counted) {
 export function checkV1Notes(notes, data, mask = (s) => s) {
   if (!isObject(notes)) return ['the v1 notes are not a JSON object'];
   const rows = (key, array, problemsOf) => checkRows(notes, data, key, array, problemsOf, mask);
-  return [...checkOverrides(notes, data), ...rows('wins', 'wins', winProblems), ...rows('decisions', 'dec', rulingProblems)];
+  return [...checkOverrides(notes, data), ...rows('wins', 'wins', winProblems), ...rows('decisions', 'dec', rulingProblems), ...checkRoadmap(notes, data, mask), ...checkHistory(notes)];
 }
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -82,6 +83,46 @@ function checkRows(notes, data, key, array, problemsOf, mask) {
     if (!isObject(entry)) return [`${key}.${n}: must be an object`];
     const title = entry.title === row[0] || entry.title === mask(row[0]) ? [] : ['title differs from the title of that row in the data'];
     return [...title, ...problemsOf(entry, data)].map((p) => `${key}.${n}: ${p}`);
+  });
+}
+
+/** The blocks of the closed history and their headings. A key is the data array of the block. */
+const HISTORY = { old: 'Re-review of the earlier card', rev: 'Where the plan goes against an earlier word' };
+const LANE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
+
+/** The lane ids the roadmap notes name, for the check against the lane export. */
+export const roadmapLaneIds = (notes) => Object.values(notes?.roadmap ?? {}).map((e) => e?.lane_id).filter((id) => typeof id === 'string');
+
+function linkProblems(entry, data) {
+  const out = [];
+  const [test, lane] = [entry.test_id !== undefined, entry.lane_id !== undefined];
+  if (test === lane) out.push('name one of test_id or lane_id');
+  else if (test && !data.tests.some((t) => t.id === entry.test_id)) out.push(isText(entry.test_id) ? `${entry.test_id} is not a test id in the data` : 'test_id must be text');
+  else if (lane && !(typeof entry.lane_id === 'string' && LANE_ID.test(entry.lane_id))) out.push('lane_id must be a lane id: lower case words joined by hyphens');
+  if (!BASES.includes(entry.basis)) out.push(`basis must be one of ${BASES.join(', ')}`);
+  return out;
+}
+
+/** Roadmap notes are keyed "<phase>.<item>", both counted from 1; the item title is the second cell of its row. */
+function checkRoadmap(notes, data, mask) {
+  if (notes.roadmap === undefined) return [];
+  if (!isObject(notes.roadmap)) return ['roadmap must be an object keyed by phase.item'];
+  return Object.entries(notes.roadmap).flatMap(([key, entry]) => {
+    const m = /^([1-9]\d*)\.([1-9]\d*)$/.exec(key);
+    const row = m ? data.arrays?.phases?.[Number(m[1]) - 1]?.i?.[Number(m[2]) - 1] : undefined;
+    if (!row) return [`roadmap.${key}: not an item of the data`];
+    if (!isObject(entry)) return [`roadmap.${key}: must be an object`];
+    const title = entry.title === row[1] || entry.title === mask(row[1]) ? [] : ['title differs from the title of that item in the data'];
+    return [...title, ...linkProblems(entry, data)].map((p) => `roadmap.${key}: ${p}`);
+  });
+}
+
+function checkHistory(notes) {
+  if (notes.history === undefined) return [];
+  if (!isObject(notes.history)) return ['history must be an object of block: date'];
+  return Object.entries(notes.history).flatMap(([key, date]) => {
+    if (!Object.hasOwn(HISTORY, key)) return [`history.${key}: not a history block`];
+    return isDate(date) ? [] : [`history.${key}: must be a date, YYYY-MM-DD`];
   });
 }
 
@@ -214,9 +255,33 @@ function decisionsView(data, notes) {
   return { open, ruled };
 }
 
+/** The link of one roadmap item. A test gives its status; a lane gives only found, not found or not checked (null). */
+function roadmapLink(entry, tests, lanes) {
+  if (!entry) return null;
+  if (entry.test_id !== undefined) return { kind: 'test', id: entry.test_id, status: tests.find((t) => t.id === entry.test_id)?.status, basis: entry.basis };
+  return { kind: 'lane', id: entry.lane_id, found: lanes?.export_at ? !lanes.not_found.includes(entry.lane_id) : null, basis: entry.basis };
+}
+
+/** P5: the phases of the data. The status the data types (first cell of an item) and its "now" flag are never drawn. */
+function roadmapView(data, notes, tests, lanes) {
+  return data.arrays.phases.map((p, i) => ({
+    name: p.n, when: p.w, goal: p.g, exit: p.x,
+    items: p.i.map((r, k) => ({ title: r[1], owner: r[2], detail: r[3], date: r[4], link: roadmapLink(notes?.roadmap?.[`${i + 1}.${k + 1}`], tests, lanes) })),
+  }));
+}
+
+/** P8: closed history. A block shows its rows only with a date in the notes. No number of it feeds a count. */
+function historyView(data, notes) {
+  return Object.entries(HISTORY).map(([key, title]) => {
+    const date = notes?.history?.[key] ?? null;
+    return { key, title, date, rows: date ? data.arrays[key] : [] };
+  });
+}
+
 /**
  * Everything the page draws, as plain data: P1 answer strip, P2 areas with pins and the calendar scale, P4 wins, P6 decisions, P7 reopen
- * rule with the link of All lane progress (`links.progress`), P9 footer. Pure.
+ * rule with the link of All lane progress (`links.progress`), P3 drawer tests, P5 roadmap (`links.lanes`: the lane export check), P8 history,
+ * P9 footer. Pure.
  * The day comes from facts.asof (a typed date in the notes changes nothing). Counts come from countTests only.
  */
 export function buildView(facts, data, notes, links = {}) {
@@ -264,6 +329,8 @@ export function buildView(facts, data, notes, links = {}) {
     next_reads: nextReads,
     wins: winsView(data, notes, tests),
     decisions: decisionsView(data, notes),
+    roadmap: roadmapView(data, notes, tests, links.lanes),
+    history: historyView(data, notes),
     reopen: { text: notes && typeof notes.reopen === 'string' ? notes.reopen : '', progress_url: links.progress ?? null },
     footer: {
       built: asofText(facts),

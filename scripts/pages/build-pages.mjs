@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { readIdList, maskListed } from '../coordination/board-mask.mjs';
 import { renderToday, headlineProblems } from './today-render.mjs';
 import { verifyData } from './v1/extract-check.mjs';
-import { renderV1, joinById, countTests, checkV1Notes, findDataBlock as findV1Block } from './v1/v1-render.mjs';
+import { renderV1, joinById, countTests, checkV1Notes, roadmapLaneIds, findDataBlock as findV1Block } from './v1/v1-render.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..', '..');
@@ -35,9 +35,11 @@ const PROGRESS_ARTIFACT_ID = 'pages-lane-progress';
 const isTestEntry = (t) => t !== null && typeof t === 'object' && !Array.isArray(t) && typeof t.id === 'string';
 /** A wins or decisions row: three texts. The page draws them, so another shape is a broken data file. */
 const isTextRow = (r) => Array.isArray(r) && r.length >= 3 && r.slice(0, 3).every((c) => typeof c === 'string');
-const ROW_LISTS = { wins: 'wins', dec: 'decisions' };
+const ROW_LISTS = { wins: 'wins', dec: 'decisions', old: 'old', rev: 'rev' };
+const isItemRow = (r) => Array.isArray(r) && r.length >= 5 && r.slice(0, 5).every((c) => typeof c === 'string');
+const isPhase = (p) => p !== null && typeof p === 'object' && ['n', 'w', 'g', 'x'].every((k) => typeof p[k] === 'string') && Array.isArray(p.i) && p.i.every(isItemRow);
 /** The v1 page of a run: the A6 fragment drawn from the v1 data and notes of loadV1. */
-const renderV1Page = (facts, _notes, v1) => renderV1(facts, v1.data, v1.notes, fs.readFileSync(V1_TEMPLATE, 'utf8'), { progress: v1.progress });
+const renderV1Page = (facts, _notes, v1) => renderV1(facts, v1.data, v1.notes, fs.readFileSync(V1_TEMPLATE, 'utf8'), { progress: v1.progress, lanes: v1.lanes });
 const PAGES = {
   today: { file: 'today.html', render: renderToday },
   v1: { file: 'v1.html', render: renderV1Page },
@@ -185,6 +187,7 @@ export function loadV1(argv, root) {
   if (!data.tests.every(isTestEntry)) return { err: `build-pages: the v1 data file has a test entry that is not an object with a string id: ${dataFile}` };
   const badList = Object.keys(ROW_LISTS).find((k) => !Array.isArray(data.arrays[k]) || !data.arrays[k].every(isTextRow));
   if (badList) return { err: `build-pages: the v1 data file has no good ${ROW_LISTS[badList]} list: ${dataFile}` };
+  if (!Array.isArray(data.arrays.phases) || !data.arrays.phases.every(isPhase)) return { err: `build-pages: the v1 data file has no good phases list: ${dataFile}` };
   // No date yet is null or absent. Any other type would break the date read.
   if (joinById(data, {}).some((t) => t.due != null && typeof t.due !== 'string')) return { err: `build-pages: the v1 data file has a test due that is not text: ${dataFile}` };
   let notes = {};
@@ -209,7 +212,7 @@ export function loadV1(argv, root) {
     const exp = JSON.parse(readOptional(lanesFile) ?? 'null');
     if (exp && Array.isArray(exp.rows) && typeof exp.exportedAt === 'string') {
       const held = new Set(exp.rows.map((r) => r && r.id));
-      const ids = laneIdsOf(data);
+      const ids = [...new Set([...laneIdsOf(data), ...roadmapLaneIds(notes)])];
       lanes = { checked: ids.length, export_at: exp.exportedAt, not_found: ids.filter((id) => !held.has(id)) };
     }
   } catch { /* an unreadable export reads not checked */ }
