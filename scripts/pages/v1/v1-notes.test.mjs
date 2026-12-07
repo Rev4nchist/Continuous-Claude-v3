@@ -162,6 +162,24 @@ describe('B1 card 1: the links of the notes are checked against the data', () =>
     fails({ written: { wins: '2026-12-06' } }, /written\.wins/);
     fails({ written: [] }, /written/);
   });
+  it('C1 an evidence_at that is a number but not a date is refused', () => {
+    for (const at of [1e20, -1e20]) assert.ok(checkV1Notes({ tests: { 'coord.1': { status: 'met', evidence_ref: 'r', evidence_at: at } } }, data).some((p) => /coord.1.*evidence_at/.test(p)), String(at));
+  });
+  it('C2 a masked title that fits two rows is refused, for a win and for a roadmap item', () => {
+    const two = fixtureData(STATUSES);
+    const mask = (s) => s.replace(/\d{3}/g, 'xxx');
+    two.arrays.wins[0][0] = 'Title 111';
+    two.arrays.wins[1][0] = 'Title 222';
+    two.arrays.phases[0].i[0][1] = 'Item 333';
+    two.arrays.phases[1].i[0][1] = 'Item 444';
+    const notes = { wins: { 1: { title: 'Title xxx', test_ids: ['coord.1'], basis: 'reading' } }, roadmap: { '1.1': { title: 'Item xxx', test_id: 'coord.1', basis: 'reading' } } };
+    const problems = checkV1Notes(notes, two, mask);
+    assert.ok(problems.some((p) => /wins.1.*title/.test(p)), JSON.stringify(problems));
+    assert.ok(problems.some((p) => /roadmap.1.1.*title/.test(p)), JSON.stringify(problems));
+    two.arrays.wins[1][0] = 'Another row';
+    two.arrays.phases[1].i[0][1] = 'Another item';
+    assert.deepEqual(checkV1Notes(notes, two, mask), [], 'one fit only: the masked title passes');
+  });
   it('L4 a test id that is not text is a reason, not a throw', () => {
     for (const bad of [{ toString: 1 }, ['coord.1'], 5, null]) {
       assert.doesNotThrow(() => fails(w({ test_ids: [bad] }), /wins\.1.*test_ids/), JSON.stringify(bad));

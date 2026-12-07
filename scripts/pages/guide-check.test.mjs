@@ -74,6 +74,13 @@ test('a copied page count fails', () => {
   }
 });
 
+test('a count after a PR reference, and a label-first count, are copied counts', () => {
+  for (const line of ['We reviewed PR #974 and 13 asks today.', 'Open asks: 13', 'Held lanes: 4.', 'lands = 7']) {
+    assert.equal(problems(`${good()}\n${line}`).length, 1, line);
+  }
+  assert.deepEqual(problems(`${good()}\nThe next reads of the tests: 12-31. PRs 960, 961 and 962 changed the page.`), []);
+});
+
 test('PR numbers, dates, card ids and run limits are not counts', () => {
   const lines = [
     'PRs 960 to 974 changed the tests of the pages.',
