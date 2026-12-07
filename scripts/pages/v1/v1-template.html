@@ -26,7 +26,8 @@ body { margin: 0; background: #ffffff; }
 .v1-item small { display: block; color: var(--mute); }
 .v1-state { float: right; margin-left: 8px; font-size: 13px; font-weight: 600; }
 .v1 a { color: var(--met); }
-.v1-phase { margin-bottom: 14px; overflow-wrap: anywhere; }
+#v1-roadmap { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 12px; align-items: start; }
+.v1-phase { border: 1px solid var(--line); border-radius: 8px; padding: 0 10px 8px; overflow-wrap: anywhere; }
 .v1-phase h3 { font-size: 16px; margin: 8px 0 2px; }
 .v1-phase small, .v1-exit { display: block; color: var(--mute); }
 .v1-item small.v1-link { color: var(--ink); font-weight: 600; }
@@ -133,7 +134,7 @@ body { margin: 0; background: #ffffff; }
       row.appendChild(state);
       row.appendChild(el('small', '', t.id + (t.due ? ', due ' + t.due : ', no date')));
       row.appendChild(el('small', '', t.definition));
-      row.appendChild(el('small', '', 'How read: ' + t.read));
+      row.appendChild(el('small', '', 'Evidence: ' + t.evidence));
       row.appendChild(el('small', '', 'On ' + view.scale.start_date + ': ' + t.baseline));
       if (t.proof) row.appendChild(el('small', '', 'Proof, ' + t.proof.date + ': ' + t.proof.ref));
       box.appendChild(row);

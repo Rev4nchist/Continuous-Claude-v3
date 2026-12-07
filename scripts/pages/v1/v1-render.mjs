@@ -224,9 +224,9 @@ export function makeDayScale(startDay, endDay) {
 /** The calendar day of a moment in the time zone of the page, YYYY-MM-DD. */
 const dayOf = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
 
-/** P3: one test of the area drawer. `read` is the how-read text of the data; `proof` exists only when a note set the status. */
+/** P3: one test of the area drawer. `evidence` is the evidence text of the data; `proof` exists only when a note set the status. */
 const drawerTest = (t, tz) => ({
-  id: t.id, name: t.name, status: t.status, due: t.due, definition: t.definition, baseline: t.baseline, read: t.evidence,
+  id: t.id, name: t.name, status: t.status, due: t.due, definition: t.definition, baseline: t.baseline, evidence: t.evidence,
   proof: t.evidence_ref === undefined ? null : { ref: t.evidence_ref, date: dayOf(t.evidence_at, tz) },
 });
 
