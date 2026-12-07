@@ -181,7 +181,7 @@ test('P13: publish-page refuses an --out that reaches outside .claudedocs throug
 const regions = () => import('./page-regions.mjs');
 const CLEAN = [
   '<section id="overview"><button data-act="view" data-val="overview" aria-controls="overview">Overview</button>',
-  '<table data-area-table><tbody data-draw="area-rows"></tbody></table></section>',
+  '<table data-area-table><tbody data-draw="area-rows"><tr data-row="unmapped"></tr></tbody></table></section>',
   '<script>draw(\'area-rows\', () => { row.setAttribute(\'data-row\', \'unmapped\'); }); data-row="unmapped"</script>',
 ].join('\n');
 
@@ -205,6 +205,41 @@ test('P15: the region check names each problem: an ask list, held-now tiles, a d
     [`${CLEAN}<td data-field="holder"></td>`, /holder/],
     [CLEAN.replace(/data-row/g, 'data-x'), /unmapped/],
     [CLEAN.replace('data-area-table', 'data-other'), /area/],
+    // CLI run 1 minor B: an unmapped row elsewhere on the page (or in a script) is not a row of the by-area table
+    [`${CLEAN.replace('<tr data-row="unmapped"></tr>', '')}<tr data-row="unmapped"></tr>`, /unmapped/],
   ];
   for (const [text, re] of cases) assert.match(regionProblems(text).join('\n'), re, re.toString());
+});
+
+// ---- CLI run 1 minor A: a withheld weekly count is not a zero --------------------------------------------------------------------------------
+// The page script marks the pure weekly rules between two comment lines; the test runs that text itself, with the page's N().
+function weeklyRules() {
+  const src = readFileSync(join(HERE, 'page-script.js'), 'utf8').replace(/\r\n/g, '\n');
+  const m = /\/\*weekly-rules:start\*\/([\s\S]*?)\/\*weekly-rules:end\*\//.exec(src);
+  assert.ok(m, 'page-script.js holds no weekly-rules block');
+  return new Function('N', `${m[1]}; return { weekCell, weekRow, weekRank };`)((v) => { const x = Number(v); return Number.isFinite(x) ? x : 0; });
+}
+const WK = [
+  { key: 'a', week_end: '2026-11-08', week_start: '2026-11-02', goal: 'g1', closed: '5' },
+  { key: 'b', week_end: '2026-11-08', week_start: '2026-11-02', goal: 'g2', closed: '' },
+  { key: 'c', week_end: '2026-11-08', week_start: '2026-11-02', goal: 'g3', closed: '2' },
+  { key: 'd', week_end: '2026-11-15', week_start: '2026-11-09', goal: 'g1', closed: '1' },
+  { key: 'e', week_end: '2026-11-15', week_start: '2026-11-09', goal: 'g2', closed: '9' },
+  { key: 'f', week_end: '2026-11-15', week_start: '2026-11-09', goal: 'g3', closed: '0' },
+];
+
+test('P16: a blank weekly cell draws no segment, marks its week not shown and adds nothing to the rank sum; a real 0 stays a 0', () => {
+  const { weekCell, weekRow, weekRank } = weeklyRules();
+  assert.equal(weekCell(WK, '2026-11-08', 'g2'), null, 'blank cell');
+  assert.equal(weekCell(WK, '2026-11-08', 'gX'), null, 'no row');
+  assert.equal(weekCell(WK, '2026-11-15', 'g3'), 0, 'a real zero');
+  const w1 = weekRow(WK, '2026-11-08', ['g1', 'g2'], ['g1', 'g2', 'g3']);
+  assert.equal(w1.held, true, 'the week with a blank cell is held back');
+  assert.equal(w1.g2, 0, 'no height for the blank segment');
+  assert.equal(w1.other, 2);
+  assert.equal(w1.h, 7, 'the stack height adds the shown cells only');
+  const w2 = weekRow(WK, '2026-11-15', ['g1', 'g2'], ['g1', 'g2', 'g3']);
+  assert.equal(w2.held, false, 'every cell of the week is shown');
+  assert.equal(w2.h, 10);
+  assert.deepEqual(weekRank(WK), [['g2', 9], ['g1', 6], ['g3', 2]], 'a blank cell adds no 0 and no count to the rank');
 });
