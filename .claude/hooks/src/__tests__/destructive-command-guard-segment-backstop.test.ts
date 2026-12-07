@@ -117,10 +117,19 @@ const COUNSEL: Array<[string, string, string]> = [
   ['8', PS, `curl -X DELETE https://example.com/x && curl -X GET ${ARM_CAP}`],
   // Not counsel's: a quoted separator before the target must not cut the call from it.
   ['q', 'Bash', `cd app # it's\naz rest --query "a | b" --method delete --url ${ARM_CAP}`],
+  // CLI run 1: counsel T3 with a single "&" as the glued separator (probe-amp.txt).
+  ...['Bash', PS].flatMap((t): Array<[string, string, string]> => [
+    ['3a', t, `cd app # it's\naz rest --method put --url ${ROLES}&`],
+    ['3a', t, `cd app # it's\naz rest --method put --url ${ROLES}&echo ok`],
+    ['3a', t, "cd app # it's\nfab stop foo.Capacity&"],
+  ]),
 ];
 const CONTROLS: Array<[string, string]> = [
   ['Bash', "cat > notes.md <<'EOF'\naz fabric capacity suspend --name c\nEOF"],
   ['Bash', `curl -X GET ${ARM_CAP} ; echo ok`],
+  ['Bash', `az rest --method get --url "${ROLES}?a=1&b=2"`],
+  ['Bash', `curl "${ARM_CAP}?api-version=1&x=2"`],
+  ['Bash', `az rest --method put --url ${ROLES}/reader &`],
 ];
 
 describe('H: counsel probes on the source', () => {
