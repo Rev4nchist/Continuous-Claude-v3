@@ -185,7 +185,8 @@ export function loadV1(argv, root) {
   if (!data.tests.every(isTestEntry)) return { err: `build-pages: the v1 data file has a test entry that is not an object with a string id: ${dataFile}` };
   const badList = Object.keys(ROW_LISTS).find((k) => !Array.isArray(data.arrays[k]) || !data.arrays[k].every(isTextRow));
   if (badList) return { err: `build-pages: the v1 data file has no good ${ROW_LISTS[badList]} list: ${dataFile}` };
-  if (joinById(data, {}).some((t) => typeof t.due !== 'string')) return { err: `build-pages: the v1 data file has a test due that is not text: ${dataFile}` };
+  // No date yet is null or absent. Any other type would break the date read.
+  if (joinById(data, {}).some((t) => t.due != null && typeof t.due !== 'string')) return { err: `build-pages: the v1 data file has a test due that is not text: ${dataFile}` };
   let notes = {};
   try {
     const text = readOptional(notesFile);
