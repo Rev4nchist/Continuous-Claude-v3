@@ -74,6 +74,17 @@ describe('counsel re-check on the built guard', () => {
     ], true);
   }, 30000);
 
+  // Each row makes a simple quote count differ from bash's, so bash runs the "eas build" line (probe-6).
+  it('B2c: quoting the guard cannot follow keeps the body', () => {
+    expectGate([
+      "# '\nx='\ngit commit -F - <<EOF\n'\neas build\nEOF",
+      "x=$'\\''\ny='\ngit commit -F - <<EOF\n'\neas build\nEOF",
+      'x="$(echo \'"\')"\ny=\'\ngit commit -F - <<EOF\n\'\neas build\nEOF',
+      'x="${y:-"\'"}"\nz=\'\ngit commit -F - <<EOF\n\'\neas build\nEOF',
+      'git commit -F - # <<EOF\neas build\nEOF',
+    ], true);
+  }, 30000);
+
   it('B2b: a quoted message body is text', () => {
     expectGate([
       "git commit -F - <<'EOF'\nfix: the gate asks for `eas build`\nEOF",
