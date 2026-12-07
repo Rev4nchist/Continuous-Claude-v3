@@ -797,3 +797,55 @@ test('B10 overdue is judged by the clock day, not by the page day: a run before 
   const html = renderToday(A2_FACTS({ day: { date: '2026-12-01', why: 'before 06:00' } }), {}, B_V1([B_TEST('g.1', '12-01')]));
   assert.deepEqual(reads(html), ['Overdue read: 12-01, Read g.1 (g.1). ']);
 });
+
+test('V10 a test entry that is no object with a string id, or a due that is no text, is a broken v1 file with a plain reason', (t) => {
+  const nullEntry = extractV1(page(fixtureArrays()));
+  nullEntry.tests[0] = null;
+  const badDue = extractV1(page(fixtureArrays()));
+  badDue.arrays.garea[0].t[0][1] = 'not_met';
+  badDue.arrays.garea[0].t[0][2] = { toString: 1 };
+  for (const [data, reason] of [[nullEntry, /test entry/], [badDue, /due/]]) {
+    const s = v1Setup(t, { data, notes: {} });
+    const today = build(s.argv('today'));
+    assert.equal(today.code, 0, today.err);
+    assert.match(today.line, reason);
+    assert.ok(todayHtml(s).includes('v1 tests: not checked'));
+    const v1 = build(s.argv('v1'));
+    assert.equal(v1.code, 1);
+    assert.match(v1.err, reason);
+    assert.ok(v1.err.includes(s.files.data), 'the reason names the data file');
+  }
+});
+
+test('V11 a wins or decisions list of the wrong shape is a plain broken-file reason, with or without notes', (t) => {
+  const breaks = [
+    (a) => { delete a.wins; },
+    (a) => { a.wins[0] = null; },
+    (a) => { delete a.dec; },
+    (a) => { a.dec[0] = 5; },
+    (a) => { a.dec[0] = ['only a title']; },
+  ];
+  for (const [i, damage] of breaks.entries()) {
+    const data = extractV1(page(fixtureArrays()));
+    damage(data.arrays);
+    const s = v1Setup(t, { data });
+    const v1 = build(s.argv('v1'));
+    assert.equal(v1.code, 1, `case ${i}`);
+    assert.match(v1.err, /wins|decisions/, `case ${i}`);
+    assert.ok(v1.err.includes(s.files.data), `case ${i}: the reason names the data file`);
+  }
+});
+
+test('V12 a test with no date yet (due null or absent) is a good data file in both modes', (t) => {
+  const nulled = extractV1(page(fixtureArrays()));
+  nulled.arrays.garea[0].t[0][2] = null;
+  const absent = extractV1(page(fixtureArrays()));
+  absent.arrays.garea[0].t[0].length = 2;
+  for (const [name, data] of [['null', nulled], ['absent', absent]]) {
+    const s = v1Setup(t, { data, notes: {} });
+    const r = build(s.argv('today,v1'));
+    assert.equal(r.code, 0, `${name}: ${r.err}`);
+    assert.ok(todayHtml(s).includes('v1 tests met '), `${name}: the count prints`);
+    assert.ok(!todayHtml(s).includes('v1 tests: not checked'), name);
+  }
+});

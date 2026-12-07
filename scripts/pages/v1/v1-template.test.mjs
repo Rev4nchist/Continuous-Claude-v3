@@ -161,3 +161,80 @@ describe('T6 and T7: pins, due days and the footer', () => {
     ]);
   });
 });
+
+/*
+ * Card pages-v1-sections (B1 card 1): P4 wins, P6 decisions, P7 reopen rule, the pin date as visible text, a title.
+ * The inline script of the template runs here against a small stand-in for document: the tests read the text a viewer would see.
+ */
+function drawn(html) {
+  const make = (tag) => ({ tag, className: '', textContent: '', title: '', href: '', style: {}, kids: [], appendChild(k) { this.kids.push(k); return k; } });
+  const byId = new Map();
+  const document = {
+    createElement: make,
+    getElementById: (id) => { if (!byId.has(id)) byId.set(id, make('#' + id)); return byId.get(id); },
+  };
+  document.getElementById('data').textContent = findDataBlock(html)[2];
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+  new Function('document', script)(document);
+  const text = (n) => [n.textContent, ...n.kids.map(text)].filter(Boolean).join(' ');
+  const find = (n, pred) => [...(pred(n) ? [n] : []), ...n.kids.flatMap((k) => find(k, pred))];
+  return { of: (id) => text(document.getElementById(id)), links: (id) => find(document.getElementById(id), (n) => n.tag === 'a') };
+}
+
+describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
+  const data = dataWith({ pr: [['not_met', '12-01'], ['met', '12-08']] });
+  const title = (name, n) => data.arrays[name][n - 1][0];
+  const win = (n, test_ids) => ({ title: title('wins', n), test_ids, basis: 'reading' });
+  const notes = () => ({
+    wins: { 1: win(1, ['apps.1']), 2: win(2, ['apps.1', 'apps.2']) },
+    decisions: { 1: { title: title('dec', 1), ruled_at: '2026-12-05', ruling: 'Adopt it' } },
+    reopen: 'A card needs a real reason.',
+  });
+  const met = (v) => { v.tests = { 'apps.1': { status: 'met', evidence_ref: 'r', evidence_at: 1 } }; return v; };
+
+  it('W1 a win state comes from its linked tests: all met, some, none; a win with no link says so', () => {
+    const all = met(notes());
+    all.tests['apps.2'] = { status: 'met', evidence_ref: 'r', evidence_at: 1 };
+    const none = notes();
+    none.tests = { 'apps.1': { status: 'not_met', evidence_ref: 'r', evidence_at: 1 }, 'apps.2': { status: 'not_met', evidence_ref: 'r', evidence_at: 1 } };
+    const some = met(notes());
+    some.tests['apps.2'] = { status: 'not_met', evidence_ref: 'r', evidence_at: 1 };
+    const states = (n) => buildView(FACTS, data, n).wins.map((w) => w.state);
+    assert.deepEqual(states(all).slice(0, 3), ['met', 'met', 'not_linked']);
+    assert.equal(states(some)[1], 'partial');
+    assert.equal(states(none)[1], 'not_met');
+  });
+  it('W2 the page draws each win with its state, and says when a link is only a reading', () => {
+    const page_ = drawn(renderV1(FACTS, data, met(notes()), readTemplate()));
+    const wins = page_.of('v1-wins');
+    assert.ok(wins.includes(title('wins', 1)) && wins.includes('Met') && wins.includes('Not linked'), wins);
+    assert.ok(wins.includes('Tests linked by reading, not confirmed'), wins);
+    assert.ok(!wins.includes(data.arrays.wins[0][2]), 'the proof sentence with its dates is not drawn');
+  });
+  it('D1 a decision with ruled_at is not open: it is a dated line, and the open count is computed', () => {
+    const v = buildView(FACTS, data, notes());
+    assert.ok(!v.decisions.open.some((d) => d.title === title('dec', 1)));
+    assert.deepEqual(v.decisions.ruled.map((d) => [d.title, d.ruled_at, d.ruling]), [[title('dec', 1), '2026-12-05', 'Adopt it']]);
+    assert.equal(v.decisions.open.length, data.arrays.dec.length - 1);
+    const page_ = drawn(renderV1(FACTS, data, notes(), readTemplate()));
+    assert.ok(!page_.of('v1-open').includes(title('dec', 1)));
+    assert.ok(page_.of('v1-open-head').includes(String(data.arrays.dec.length - 1)));
+    assert.ok(page_.of('v1-ruled').includes('2026-12-05') && page_.of('v1-ruled').includes('Adopt it'));
+  });
+  it('R1 the reopen rule is drawn with a link to All lane progress and no count of lanes', () => {
+    const page_ = drawn(renderV1(FACTS, data, notes(), readTemplate(), { progress: 'https://claude.ai/artifact/PROGRESS' }));
+    assert.ok(page_.of('v1-reopen').includes('A card needs a real reason.'));
+    assert.deepEqual(page_.links('v1-reopen').map((a) => [a.href, a.textContent]), [['https://claude.ai/artifact/PROGRESS', 'All lane progress']]);
+  });
+  it('P1 the pin date and "overdue" are visible text, not only a tooltip', () => {
+    const page_ = drawn(renderV1(FACTS, data, {}, readTemplate()));
+    assert.ok(page_.of('v1-areas').includes('2026-12-01, overdue'), page_.of('v1-areas'));
+  });
+  it('P3 the page paints its own ground in both themes: the host paints white, so light text would vanish in dark mode', () => {
+    // On body, not only on the 980 px column: a wide screen would keep white bands beside it.
+    assert.match(readTemplate(), /@media \(prefers-color-scheme: dark\) \{ body \{ background: #12161f; \} \}/);
+  });
+  it('P2 the fragment has the title of its page', () => {
+    assert.ok(readTemplate().includes('<title>CCv3 v1 Done</title>'));
+  });
+});
