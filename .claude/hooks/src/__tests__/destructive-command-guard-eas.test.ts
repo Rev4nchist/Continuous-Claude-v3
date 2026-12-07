@@ -17,7 +17,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { decide } from '../destructive-command-guard.js';
-import { classifyDestructive, classifyQuotesKept } from '../shared/destructive-classifier.js';
+import { classifyDestructive, classifyQuotesKept, classifySegments } from '../shared/destructive-classifier.js';
+import { EAS_PATTERN, isOutwardEasCommand } from '../shared/eas-command.js';
 
 const SHELLS = ['Bash', 'PowerShell'] as const;
 const verdict = (cmd: string, tool: string) => decide(cmd, { tool_name: tool, permission_mode: 'default' }, {}).decision;
@@ -178,6 +179,24 @@ describe('E: EAS and Expo cloud commands', () => {
       'doppler run -- eas build:list', 'env-cmd -f .env eas whoami', 'yarn workspace app run eas whoami', 'doppler secrets',
       'doppler run -- npm start', 'op item get eas', 'mise exec -- node eas.js', 'yarn workspace app add eas-cli',
     ], 'allow');
+  });
+
+  const throws = (): never => { throw new Error('forced parser fault'); };
+
+  it('F7: a throw inside the EAS check asks', () => {
+    for (const tool of SHELLS) {
+      expect(isOutwardEasCommand('npx -c "ls eas.json"', tool, (s) => [s]), tool + ' control').toBe(false);
+      expect(isOutwardEasCommand('npx -c "ls eas.json"', tool, throws), tool).toBe(true);
+    }
+  });
+
+  it('F8: a parser throw asks only when the raw text names an EAS word', () => {
+    for (const tool of SHELLS) {
+      expect(classifySegments('eas build', tool, throws), tool).toBe(EAS_PATTERN);
+      expect(classifySegments('npx testflight', tool, throws), tool).toBe(EAS_PATTERN);
+      expect(classifySegments('git status; cat eas.json', tool, throws), tool + ' no EAS word').toBeNull();
+      expect(classifySegments('ls -la', tool, throws), tool).toBeNull();
+    }
   });
 
   it('F1 (T2): quoted, escaped, commented and message-body text passes', () => {
