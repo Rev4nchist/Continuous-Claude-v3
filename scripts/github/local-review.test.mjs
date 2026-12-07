@@ -2898,51 +2898,310 @@ test('--live-range: parseArgs needs --range and --branch and refuses every eval 
   assert.match(parseArgs(['--range', 'a..b', '--live-range', '--branch']).error, /--branch/);
 });
 
-test('--live-range run: a live cap ref branch-<slug>, the record in <branch folder>/<head40> where READY reads it, pr null, the branch name from the flag (breaks if a range run stays an eval run)', async () => {
-  const w = rangeWorld();
-  const r = await run(w, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' });
+// ---------- card re-gate-shadow-run, fix round: --live-range runs from a pinned engine on a real temp repo (plan sections 2, 3 and 4) ----------
+// Guard 1 refuses --engine-here, so a live-range run is a pinned run. Guards 4 and 5 read git, so these cases use REAL git: a work repo and a separate
+// bare "fork" repo whose main is `base` (the second of two main commits, old and base), branch feat/x with two commits (mid, head). As in the primary
+// checkout, HEAD is NOT the branch (detached at old) and local main is stale (at old): a guard that reads HEAD or local main fails the control runs.
+// The open-PR read is the injected deps.readOpenPr; gh throws.
+
+function liveRepo() {
+  const dir = tmp('fx-repo');
+  const g = (...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true });
+    assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const commit = (rel, text, message) => {
+    mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    writeFileSync(path.join(dir, rel), text);
+    g('add', '.');
+    g('commit', '-q', '-m', message);
+    return g('rev-parse', 'HEAD');
+  };
+  g('init', '-q', '-b', 'main');
+  const old = commit('src/app.mjs', SRC, 'old');
+  const base = commit('src/b.mjs', SRC, 'base');
+  const forkDir = path.join(tmp('fx-fork'), 'fork.git');
+  g('clone', '-q', '--bare', dir, forkDir);
+  g('remote', 'add', 'fork', forkDir);
+  g('fetch', '-q', 'fork');
+  g('checkout', '-q', '-b', 'feat/x');
+  const mid = commit('src/app.mjs', `${SRC}mid\n`, 'mid');
+  const head = commit('src/b.mjs', `${SRC}head\n`, 'head');
+  g('branch', '-f', 'main', old);
+  g('checkout', '-q', '--detach', old);
+  assert.equal(g('rev-parse', 'refs/remotes/fork/main'), base);
+  return { dir, old, base, mid, head };
+}
+
+function liveWorld(over = {}) {
+  const w = world(over);
+  w.repo = liveRepo();
+  w.engine = engineCopy();
+  w.prReads = [];
+  w.openPr = null; // no open PR
+  w.errLines = [];
+  return w;
+}
+
+const pinnedSelf = (w) => path.join(w.stateRoot, 'engine', SHA, 'scripts', 'github', 'local-review.mjs');
+
+const liveDeps = (w, over = {}) => deps(w, {
+  git: undefined, // real git in w.repo.dir
+  gh: async (args) => { w.ghCalls.push(args); throw new Error('no gh call in tests'); },
+  readOpenPr: async (query) => { w.prReads.push(query); return w.openPr; },
+  env: { PATH: 'x', LOCAL_REVIEW_PINNED: SHA }, selfPath: pinnedSelf(w), selfRoot: w.engine, stderr: (m) => w.errLines.push(m),
+  liveCursorLedger: path.join(w.T, 'live-cursor-ledger.jsonl'),
+  ...over,
+});
+
+const liveRun = (w, opts = {}, over = {}) => reviewHead(
+  { range: `${w.repo.base}..${w.repo.head}`, liveRange: true, branch: 'feat/x', root: w.repo.dir, ...opts },
+  liveDeps(w, over),
+);
+
+const ledgerStarts = (w) => (existsSync(w.cursorLedger) ? lines(w.cursorLedger).filter((l) => l.phase === 'start') : []);
+const finishList = (w) => path.join(w.stateRoot, 'cli-pairs', 'sweep-runs.jsonl');
+const finishLines = (w) => (existsSync(finishList(w)) && statSync(finishList(w)).isFile() ? lines(finishList(w)) : []);
+const seedStarts = (w, ref, n, over = {}) => {
+  mkdirSync(path.dirname(w.cursorLedger), { recursive: true });
+  for (let i = 0; i < n; i += 1) {
+    appendFileSync(w.cursorLedger, `${JSON.stringify({ ts: new Date(NOW - 1000).toISOString(), phase: 'start', id: `${over.shadow ? 's' : 'p'}-${ref}-${i}`, ref, purpose: 'review', ...over })}\n`);
+  }
+};
+const openPr = (over = {}) => ({ number: 12, draft: false, user: { login: 'dave' }, labels: [], ...over });
+
+/** A refusal: exit 2, the reason, and nothing spent or written. */
+function assertRefused(w, r, why, label = '') {
+  assert.equal(r.exit, EXIT.REFUSED, `${label} ${JSON.stringify(r)}`);
+  assert.match(String(r.reason), why, label);
+  assert.equal(r.recordPath, null, label);
+  assert.equal(w.reserveCalls.length, 0, `${label}: no start reserved`);
+  assert.equal(w.agentCalls.length, 0, `${label}: no agent call`);
+  assert.deepEqual(finishLines(w), [], `${label}: no finish line`);
+}
+
+test('FX-S1: a pinned live-range run writes the record in <branch>/<head>, reads the open PR once for the branch, and reserves under branch-<slug> with shadow:true; a plain PR run has no shadow tag', async () => {
+  const w = liveWorld();
+  const r = await liveRun(w, {}, { liveStateRoot: w.stateRoot });
   assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
-  assert.equal(w.ghCalls.length, 0, 'no gh call: the PR does not exist yet');
   const rec = readRecord(r);
   assert.equal(rec.pr, null);
-  assert.deepEqual(rec.target, { range: `${BASE}..${HEAD}` });
   assert.equal(rec.branch, 'feat/x');
-  assert.equal(r.recordPath, path.join(w.stateRoot, 'feat-x', HEAD, `${rec.runId}.json`));
+  assert.deepEqual(rec.target, { range: `${w.repo.base}..${w.repo.head}` });
+  assert.equal(r.recordPath, path.join(w.stateRoot, 'feat-x', w.repo.head, `${rec.runId}.json`));
+  assert.equal(w.ghCalls.length, 0);
   assert.equal(w.reserveCalls[0][1].ref, 'branch-feat-x');
-  const end = lines(w.cursorLedger).filter((l) => l.phase === 'end')[0];
-  assert.equal(end.pr, null);
-  assert.equal(end.head, HEAD);
+  assert.equal(w.reserveCalls[0][1].shadow, true);
+  assert.deepEqual(ledgerStarts(w).map((l) => [l.ref, l.shadow]), [['branch-feat-x', true]]);
+  assert.deepEqual(w.prReads.map((q) => [q.branch, q.repo]), [['feat/x', 'Rev4nchist/Continuous-Claude-v3']]);
+  const plain = world();
+  await run(plain);
+  assert.notEqual(plain.reserveCalls[0][1].shadow, true, 'a PR review is not a shadow start');
+  assert.equal(Object.hasOwn(ledgerStarts(plain)[0], 'shadow'), false);
 });
 
-test('--live-range run: the live rules apply: a complete record at the head skips ("range done"), and the per-branch cap of 8 stops run 9 with exit 3 (breaks if the run keeps its own eval cap ref)', async () => {
-  const w = rangeWorld();
-  assert.equal((await run(w, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' })).exit, EXIT.OK);
-  const again = await run(w, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' });
+test('FX-S2: every attempt of a live-range run reserves a shadow start, the retry included', async () => {
+  const w = liveWorld({ runs: [spawnErrRun(), agentRun()] });
+  const r = await liveRun(w);
+  assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
+  assert.deepEqual(ledgerStarts(w).map((l) => l.shadow), [true, true]);
+});
+
+test('FX-S3: the shadow branch cap is counted apart: 8 plain starts on the branch do not stop a live-range run; 8 shadow starts stop it with exit 3 (shadow-ref-cap)', async () => {
+  const free = liveWorld();
+  seedStarts(free, 'branch-feat-x', 8);
+  const ran = await liveRun(free);
+  assert.equal(ran.exit, EXIT.OK, JSON.stringify(ran));
+  const full = liveWorld();
+  seedStarts(full, 'branch-feat-x', 8, { shadow: true });
+  const stopped = await liveRun(full);
+  assert.equal(stopped.exit, EXIT.CAP, JSON.stringify(stopped));
+  assert.match(String(stopped.reason), /shadow-ref-cap/);
+  assert.equal(full.agentCalls.length, 0);
+});
+
+test('FX-S4: while a worker holds a slot for this ref and head, a second live-range run is refused at once (exit 3) and reserves nothing; another head or a dead holder does not block', async () => {
+  const hold = (w, head) => {
+    mkdirSync(w.aux, { recursive: true });
+    writeFileSync(path.join(w.aux, 'local-review-slots.json'), JSON.stringify({ active: [{ runKey: `branch-feat-x@${head.slice(0, 12)}-4242-abcdef12`, pid: 4242, startedAt: new Date(NOW - 1000).toISOString() }] }));
+  };
+  const noWait = { sleep: async () => { throw new Error('the run waited for a slot'); } };
+  const w = liveWorld();
+  hold(w, w.repo.head);
+  const r = await liveRun(w, {}, noWait);
+  assert.equal(r.exit, EXIT.CAP, JSON.stringify(r));
+  assert.match(String(r.reason), /same head|already/i);
+  assert.equal(w.reserveCalls.length, 0);
+  assert.equal(w.agentCalls.length, 0);
+  const other = liveWorld();
+  hold(other, other.repo.mid);
+  assert.equal((await liveRun(other, {}, noWait)).exit, EXIT.OK, 'one slot of two is free and the head differs');
+  const dead = liveWorld();
+  hold(dead, dead.repo.head);
+  assert.equal((await liveRun(dead, {}, { ...noWait, pidAlive: () => false })).exit, EXIT.OK, 'a dead holder is dropped');
+});
+
+test('FX-S5: a live-range run holds its starts to local_review.weekly_live_cap of the engine config (the liveCap option of reserveRun)', async () => {
+  const w = liveWorld();
+  w.configPath = tempConfig(w, (c) => { c.local_review.weekly_live_cap = 3; });
+  seedStarts(w, 'branch-other', 3);
+  const r = await liveRun(w);
+  assert.equal(r.exit, EXIT.CAP, JSON.stringify(r));
+  assert.match(String(r.reason), /live-cap/);
+  assert.equal(w.agentCalls.length, 0);
+});
+
+test('FX-F1: after the record, a live-range run appends one finish line to cli-pairs/sweep-runs.jsonl with the fields the sweep and READY read', async () => {
+  const w = liveWorld();
+  mkdirSync(path.dirname(finishList(w)), { recursive: true });
+  writeFileSync(finishList(w), '{"v":1,"runId":"earlier"}\n');
+  let linesAtRecordWrite = null;
+  const r = await liveRun(w, {}, { writeRecord: (...a) => { linesAtRecordWrite = finishLines(w).length; return writeRecord(...a); } });
+  assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
+  assert.equal(linesAtRecordWrite, 1, 'no line of this run before its record exists');
+  const all = finishLines(w);
+  assert.equal(all.length, 2, 'appended, not rewritten');
+  const rec = readRecord(r);
+  const { ts, ...line } = all[1];
+  assert.ok(Number.isFinite(Date.parse(ts)), String(ts));
+  assert.deepEqual(line, {
+    v: 1, pr: null, kind: 'pre-pr', head: w.repo.head, runId: rec.runId, recordPath: r.recordPath, engineSha: SHA, status: 'ok', counted: false,
+    audit: 'not-run', pinned: false, band: rec.band.band, via: 'pre-pr',
+  });
+});
+
+test('FX-F2: a failed review record gets a finish line with status failed; a PR run and a plain --range eval run get none', async () => {
+  const w = liveWorld({ runs: [failRun(1)] });
+  const r = await liveRun(w);
+  assert.equal(r.exit, EXIT.FAILED, JSON.stringify(r));
+  assert.deepEqual(finishLines(w).map((l) => [l.runId, l.status, l.via]), [[readRecord(r).runId, 'failed', 'pre-pr']]);
+  const plain = world();
+  assert.equal((await run(plain)).exit, EXIT.OK);
+  assert.deepEqual(finishLines(plain), []);
+  const evalRange = rangeWorld();
+  assert.equal((await run(evalRange, { pr: undefined, range: RANGE }, { liveCursorLedger: path.join(evalRange.T, 'live-cursor-ledger.jsonl') })).exit, EXIT.OK);
+  assert.deepEqual(finishLines(evalRange), []);
+});
+
+test('FX-F3: a finish line that cannot be appended is logged and changes neither the exit code nor the record', async () => {
+  const w = liveWorld();
+  mkdirSync(finishList(w), { recursive: true }); // a folder where the list file belongs
+  const r = await liveRun(w);
+  assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
+  assert.equal(readRecord(r).status, 'ok');
+  assert.ok(w.errLines.some((l) => /finish line/i.test(l)), w.errLines.join('\n'));
+});
+
+test('FX-F4: a skipped head (record already complete, or a band that is not reviewed) reserves no start and writes no finish line', async () => {
+  const w = liveWorld();
+  assert.equal((await liveRun(w)).exit, EXIT.OK);
+  assert.equal(finishLines(w).length, 1);
+  const again = await liveRun(w);
   assert.equal(again.exit, EXIT.OK);
   assert.match(String(again.skipReason), /range done/);
-  const capped = rangeWorld();
-  seedCap(capped, 'branch-feat-x', 8);
-  const stopped = await run(capped, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' });
-  assert.equal(stopped.exit, EXIT.CAP, JSON.stringify(stopped));
-  assert.match(String(stopped.reason), /ref-cap/);
-});
-
-test('--live-range without --branch is refused (exit 2) before any git, gh or ledger call (breaks if a live range run could pick a range- branch folder)', async () => {
-  const w = rangeWorld();
-  const r = await run(w, { pr: undefined, range: RANGE, liveRange: true });
-  assert.equal(r.exit, EXIT.REFUSED, JSON.stringify(r));
-  assert.match(String(r.reason), /--branch/);
-  assert.equal(w.ghCalls.length, 0);
-  assert.equal(w.reserveCalls.length, 0);
-});
-
-test('--live-range run with a band outside local_review.bands is a skip row with no ledger start: it takes nothing from the live cap or the pre-pr quota (breaks if a skipped head reserves a start)', async () => {
-  const w = rangeWorld();
-  w.configPath = tempConfig(w, (c) => { c.local_review.bands = ['HIGH']; });
-  const r = await run(w, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' });
+  assert.equal(ledgerStarts(w).length, 1);
+  assert.equal(finishLines(w).length, 1);
+  const low = liveWorld();
+  low.configPath = tempConfig(low, (c) => { c.local_review.bands = ['HIGH']; });
+  const r = await liveRun(low);
   assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
   assert.match(String(r.skipReason), /is not reviewed/);
   assert.equal(r.recordPath, null);
-  assert.equal(w.reserveCalls.length, 0, 'no start reserved: the cap ledger is untouched');
-  assert.equal(existsSync(w.cursorLedger) ? lines(w.cursorLedger).filter((l) => l.phase === 'start').length : 0, 0);
+  assert.equal(ledgerStarts(low).length, 0);
+  assert.deepEqual(finishLines(low), []);
+});
+
+test('FX-G1: --live-range refuses --engine-here, on the command line and through reviewHead', async () => {
+  assert.match(String(parseArgs(['--range', 'a..b', '--live-range', '--branch', 'feat/x', '--engine-here']).error), /engine-here/);
+  const w = liveWorld();
+  assertRefused(w, await liveRun(w, { engineHere: true }, { env: { PATH: 'x' } }), /engine-here/, 'unpinned');
+  assertRefused(w, await liveRun(w, { engineHere: true }), /engine-here/, 'pinned');
+});
+
+test('FX-G2: --live-range refuses evalRun through reviewHead', async () => {
+  const w = liveWorld();
+  assertRefused(w, await liveRun(w, { evalRun: true }), /eval/i);
+});
+
+test('FX-G4: --live-range refuses a range base that is not merge-base(fork/main, head), older or newer than it', async () => {
+  const w = liveWorld();
+  for (const key of ['old', 'mid']) assertRefused(w, await liveRun(w, { range: `${w.repo[key]}..${w.repo.head}` }), /merge.?base/i, key);
+  assert.equal((await liveRun(w)).exit, EXIT.OK, 'the merge base itself runs');
+});
+
+test('FX-G5: --live-range refuses a head that is not the tip of refs/heads/<branch>, and a branch that does not exist', async () => {
+  const w = liveWorld();
+  assertRefused(w, await liveRun(w, { range: `${w.repo.base}..${w.repo.mid}` }), /tip/i, 'an earlier head');
+  assertRefused(w, await liveRun(w, { branch: 'feat/none' }), /tip|feat\/none/i, 'no such branch');
+  assert.equal((await liveRun(w)).exit, EXIT.OK, 'the tip runs');
+});
+
+test('FX-G6: a failed open-PR read refuses the range (fail closed)', async () => {
+  const w = liveWorld();
+  assertRefused(w, await liveRun(w, {}, { readOpenPr: async () => { throw new Error('gh: 502'); } }), /open PR|pull request/i);
+});
+
+test('FX-G7: an open PR whose author or labels cannot be read refuses the range', async () => {
+  const w = liveWorld();
+  const bad = {
+    'no user': openPr({ user: undefined }), 'no login': openPr({ user: { login: null } }),
+    'no labels': openPr({ labels: undefined }), 'labels not a list': openPr({ labels: 'risk:high' }),
+  };
+  for (const [label, pr] of Object.entries(bad)) assertRefused(w, await liveRun(w, {}, { readOpenPr: async () => pr }), /author|labels/i, label);
+});
+
+test('FX-G8: with an open PR, a skip-listed author and a draft skip the head: no start, no record', async () => {
+  for (const [label, over, why] of [['author', { user: { login: 'dependabot[bot]' } }, /skip list/], ['draft', { draft: true }, /^draft$/]]) {
+    const w = liveWorld();
+    w.openPr = openPr(over);
+    const r = await liveRun(w);
+    assert.equal(r.exit, EXIT.OK, `${label} ${JSON.stringify(r)}`);
+    assert.match(String(r.skipReason), why, label);
+    assert.equal(w.reserveCalls.length + w.agentCalls.length, 0, label);
+    assert.deepEqual(finishLines(w), [], label);
+  }
+});
+
+test('FX-G9: with an open PR the label band applies (risk:high gives CRITICAL); with no PR there are no labels', async () => {
+  const none = liveWorld();
+  const plain = await liveRun(none);
+  assert.equal(plain.exit, EXIT.OK, JSON.stringify(plain));
+  assert.notEqual(readRecord(plain).band.band, 'CRITICAL');
+  const w = liveWorld();
+  w.openPr = openPr({ labels: [{ name: 'risk:high' }] });
+  const r = await liveRun(w);
+  assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
+  assert.equal(readRecord(r).band.band, 'CRITICAL');
+  assert.equal(w.reserveCalls[0][1].band, 'CRITICAL');
+});
+
+test('FX-G10: the default open-PR reader asks deps.gh for the open pulls of owner:branch (encoded); a gh error refuses, an empty list means no PR, a listed PR is applied', async () => {
+  const through = (answer) => {
+    const w = liveWorld();
+    return { w, go: () => liveRun(w, {}, { readOpenPr: undefined, gh: async (args) => { w.ghCalls.push(args); return answer(); } }) };
+  };
+  const broken = through(() => { throw new Error('HTTP 401'); });
+  assertRefused(broken.w, await broken.go(), /open PR|pull request/i, 'gh error');
+  const notList = through(() => ({ message: 'Not Found' }));
+  assertRefused(notList.w, await notList.go(), /open PR|pull request/i, 'an answer that is no list');
+  const empty = through(() => []);
+  assert.equal((await empty.go()).exit, EXIT.OK, 'no open PR');
+  const asked = empty.w.ghCalls.flat().join(' ');
+  assert.match(asked, /repos\/Rev4nchist\/Continuous-Claude-v3\/pulls\?/);
+  assert.ok(asked.includes(`head=${encodeURIComponent('Rev4nchist:feat/x')}`), asked);
+  assert.match(asked, /state=open/);
+  const bot = through(() => [openPr({ user: { login: 'dependabot[bot]' } })]);
+  assert.match(String((await bot.go()).skipReason), /skip list/);
+});
+
+test('FX-G11: a preset LOCAL_REVIEW_PINNED does not carry a live-range run from a script outside engine/<sha>/ (the plan adds no new guard; this pins checkPin on this path)', async () => {
+  const w = liveWorld();
+  assertRefused(w, await liveRun(w, {}, { selfPath: path.join(w.engine, '..', 'elsewhere', 'local-review.mjs') }), /refused/);
+});
+
+test('FX-G12: a live-range run with no --branch is refused (exit 2) before any ledger call or open-PR read', async () => {
+  const w = liveWorld();
+  assertRefused(w, await liveRun(w, { branch: undefined }), /--branch/);
+  assert.equal(w.prReads.length, 0);
 });
