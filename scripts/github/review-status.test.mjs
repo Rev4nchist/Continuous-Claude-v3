@@ -4802,6 +4802,29 @@ test('ER19: a start mark file with a line that cannot be read throws (fail close
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('ER20: a record that is listed always has its start mark visible: a sweep that writes mark and record while the reader runs cannot leave a half record that counts', () => {
+  // The sweep writes the mark, then the engine writes the record. readEngineInput reads three places. The plant happens at the THIRD read of the
+  // state root (the env getter counts them), the moment between the reader's second and third place. Breaks when the marks are read before the records:
+  // the mark read is then already done and empty, the record is listed afterwards, and it counts with no mark.
+  const root = mkdtempSync(path.join(tmpdir(), 'er-race-'));
+  let reads = 0;
+  const plant = () => {
+    erMkdir(path.join(root, 'cli-pairs'), { recursive: true });
+    writeFileSync(path.join(root, 'cli-pairs', 'sweep-starts.jsonl'), `${JSON.stringify({ v: 1, pinned: true, pr: 1, head: HEAD, engineSha: ER_SHA })}\n`);
+    erMkdir(path.join(root, 'feat-x', HEAD), { recursive: true });
+    writeFileSync(path.join(root, 'feat-x', HEAD, 'r9.json'), JSON.stringify(erRecord({ runId: 'r9' })));
+  };
+  const env = { CURSOR_REVIEW_LEDGER: path.join(root, 'none.jsonl'), get LOCAL_REVIEW_STATE_DIR() { reads += 1; if (reads === 3) plant(); return root; } };
+  try {
+    const got = RS.readEngineInput({ branch: 'feat/x', head: HEAD, env });
+    assert.equal(reads, 3, 'three reads of the state root: the test counts them');
+    const listed = got.records.map((r) => r.runId);
+    assert.ok(listed.length === 0 || [...got.startHeads].includes(HEAD), `listed ${JSON.stringify(listed)} but the start marks read are ${JSON.stringify([...got.startHeads])}`);
+    const ready = erEval({ ...got, reportOnly: false });
+    assert.ok(ready.localReview.state === 'missing', 'the half record does not count at READY');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // Lane app-pr-ready-land, PR 2 (seat ruling 2026-12-02). The app reviewer rule is read from the PRIMARY checkout's main branch
 // (through the git common dir), never from the running script's own folder: a PR worktree must not lower its own bar.
 function arGit(cwd, ...args) {
