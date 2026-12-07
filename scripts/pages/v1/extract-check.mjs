@@ -170,8 +170,12 @@ export function extractV1(html, source = {}) {
   return { schema: SCHEMA.version, source: { ...source, sha256: sha(html), bytes: Buffer.byteLength(html) }, counts, arrays, tests: joinTests(arrays) };
 }
 
-/** Compare a data object with the page it came from. { ok, problems:[{array, what}] }. */
-export function verifyData(data, html) {
+/**
+ * Compare a data object with the page it came from. { ok, problems:[{array, what}] }.
+ * arraysOnly (build-pages --check): the 14 arrays and their stored counts only. The derived test list and the source hash are skipped,
+ * because a prose edit outside the arrays must not fail the check. runExtract keeps the full check.
+ */
+export function verifyData(data, html, { arraysOnly = false } = {}) {
   const problems = [];
   const add = (array, what) => problems.push({ array, what });
   let fresh;
@@ -188,6 +192,7 @@ export function verifyData(data, html) {
     const stored = data.counts[name];
     if (!stored || ['rows', 'arrays', 'leaves', 'sha256'].some((f) => stored[f] !== want[f])) add(name, 'stored counts differ from the page');
   }
+  if (arraysOnly) return { ok: problems.length === 0, problems };
   if (JSON.stringify(data.tests) !== JSON.stringify(fresh.tests)) add('tests', 'test list differs from the page');
   if (data.source && data.source.sha256 !== fresh.source.sha256) add('source', 'the page changed since the extract');
   return { ok: problems.length === 0, problems };
@@ -209,7 +214,10 @@ function realTarget(p) {
 /** Read the page, extract, verify, then read it again just before the write (a seat edit in between fails). The page is never written. */
 export function runExtract({ src, out, write = true, hooks = {} }) {
   if (write) {
-    if (fs.existsSync(out) && fs.lstatSync(out).isSymbolicLink()) throw new ExtractError('out', 'the output path is a symbolic link: a write would land on its target');
+    // lstat, not existsSync: existsSync follows a link, so a dangling link looks absent. Only ENOENT means no output file yet.
+    let outStat = null;
+    try { outStat = fs.lstatSync(out); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (outStat && outStat.isSymbolicLink()) throw new ExtractError('out', 'the output path is a symbolic link: a write would land on its target');
     if (realTarget(out) === realTarget(src)) throw new ExtractError('out', 'the output path is the page itself (same file)');
     if (fs.existsSync(out)) {
       const o = fs.statSync(out, { bigint: true }); const s = fs.statSync(src, { bigint: true });

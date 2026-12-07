@@ -1,0 +1,89 @@
+<style>
+.v1 { --ink: light-dark(#1d2330, #e6e9f0); --mute: light-dark(#5b6475, #9aa3b5); --line: light-dark(#d9dde6, #333a4a); --met: light-dark(#2f6b3a, #7fc48a); --part: light-dark(#b4661a, #f0a860); --not: light-dark(#a33b3b, #e58a8a); color-scheme: light dark; color: var(--ink); font: 15px/1.5 system-ui, sans-serif; max-width: 980px; margin: 0 auto; padding: 16px; }
+.v1 h2 { font-size: 15px; margin: 0 0 6px; color: var(--mute); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.v1-verdict { font-size: 20px; line-height: 1.35; margin: 0 0 14px; }
+.v1-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: 8px; margin-bottom: 14px; }
+.v1-counts div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.v1-counts strong { display: block; font-size: 26px; line-height: 1.1; }
+.v1-counts span { color: var(--mute); font-size: 13px; }
+.v1-reads { margin: 0 0 18px; padding-left: 18px; }
+.v1-area { display: grid; grid-template-columns: minmax(8rem, 14rem) 1fr; gap: 6px 14px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.v1-area b { font-weight: 600; }
+.v1-area small { display: block; color: var(--mute); }
+.v1-track { position: relative; height: 22px; border-radius: 6px; background: light-dark(#eef0f5, #232836); }
+.v1-bar { position: absolute; top: 0; left: 0; bottom: 0; border-radius: 6px; opacity: .35; }
+.v1-tick { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
+.v1-pin { position: absolute; top: 3px; width: 10px; height: 16px; margin-left: -5px; border-radius: 3px; background: var(--ink); }
+.v1-today { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--not); }
+.v1-foot { margin-top: 18px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--mute); font-size: 13px; }
+.v1-empty { color: var(--mute); }
+</style>
+<div class="v1" id="v1">
+  <section aria-labelledby="v1-h-answer">
+    <h2 id="v1-h-answer">Answer</h2>
+    <p class="v1-verdict" id="v1-verdict"></p>
+    <div class="v1-counts" id="v1-counts"></div>
+    <h2>Next reads</h2>
+    <ol class="v1-reads" id="v1-reads"></ol>
+  </section>
+  <section aria-labelledby="v1-h-areas">
+    <h2 id="v1-h-areas">Areas</h2>
+    <div id="v1-areas"></div>
+  </section>
+  <footer class="v1-foot" id="v1-foot"></footer>
+</div>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+(function () {
+  var view = JSON.parse(document.getElementById('data').textContent);
+  var $ = function (id) { return document.getElementById(id); };
+  var el = function (tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+  var COLOR = { met: 'var(--met)', partial: 'var(--part)', not_met: 'var(--not)' };
+
+  $('v1-verdict').textContent = view.verdict || '';
+  var counts = $('v1-counts');
+  [['met', 'Met'], ['partial', 'Partial'], ['not_met', 'Not met'], ['total', 'Total']].forEach(function (k) {
+    var box = el('div');
+    box.appendChild(el('strong', '', String(view.counts[k[0]])));
+    box.appendChild(el('span', '', k[1]));
+    counts.appendChild(box);
+  });
+  var days = el('div');
+  days.appendChild(el('strong', '', String(view.days_left)));
+  days.appendChild(el('span', '', 'Days left'));
+  counts.appendChild(days);
+
+  var reads = $('v1-reads');
+  if (!view.next_reads.length) reads.appendChild(el('li', 'v1-empty', 'No upcoming dated read is open'));
+  view.next_reads.forEach(function (r) { reads.appendChild(el('li', '', r.name + ' (' + r.date + ')')); });
+
+  var areas = $('v1-areas');
+  view.areas.forEach(function (a) {
+    var row = el('div', 'v1-area');
+    var label = el('div');
+    label.appendChild(el('b', '', a.name));
+    label.appendChild(el('small', '', a.counts.met + ' of ' + a.counts.total + ' met'));
+    row.appendChild(label);
+    var track = el('div', 'v1-track');
+    view.scale.ticks.forEach(function (t) { var tk = el('i', 'v1-tick'); tk.style.left = t.pct; tk.title = t.date; track.appendChild(tk); });
+    if (a.state === 'met') {
+      var done = el('i', 'v1-bar'); done.style.right = '0'; done.style.background = COLOR.met; track.appendChild(done);
+    } else if (a.pin) {
+      var bar = el('i', 'v1-bar'); bar.style.width = a.pin.pct; bar.style.background = a.counts.not_met ? COLOR.not_met : COLOR.partial;
+      track.appendChild(bar);
+      var pin = el('i', 'v1-pin'); pin.style.left = a.pin.pct; pin.title = a.pin.date + (a.pin.overdue ? ' (overdue)' : '');
+      if (a.pin.overdue) pin.style.background = COLOR.not_met;
+      track.appendChild(pin);
+    } else {
+      track.appendChild(el('span', 'v1-empty', 'Open, no date'));
+    }
+    var today = el('i', 'v1-today'); today.style.left = view.today_pct; today.title = view.asof_date; track.appendChild(today);
+    row.appendChild(track);
+    areas.appendChild(row);
+  });
+
+  var foot = $('v1-foot');
+  foot.appendChild(el('div', '', view.footer.built));
+  foot.appendChild(el('div', '', view.footer.sources.map(function (s) { return s.name + ' ' + s.state; }).join(', ')));
+})();
+</script>

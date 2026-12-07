@@ -10,6 +10,7 @@ scripts/coordination/lane-dash-config.test.mjs
 scripts/coordination/lane-dash-flow.test.mjs
 scripts/coordination/lane-dash-metrics.test.mjs
 scripts/coordination/lane-dash-project.test.mjs
+scripts/coordination/prepr-start-text.test.mjs
 scripts/coordination/reminder-core.test.mjs
 scripts/coordination/reminder-sync.test.mjs ci
 scripts/coordination/reminder-tick.test.mjs
@@ -35,8 +36,10 @@ scripts/pages/progress/page-code.test.mjs
 scripts/pages/progress/v2-rules.test.mjs
 scripts/pages/publish-count.test.mjs
 scripts/pages/v1/extract-check.test.mjs
+scripts/pages/v1/v1-check.test.mjs
 scripts/pages/v1/v1-notes.test.mjs
 scripts/pages/v1/v1-render.test.mjs
+scripts/pages/v1/v1-template.test.mjs
 scripts/pricing/refresh-prices.test.mjs
 scripts/reports/upgrades-status.test.mjs
 scripts/review-engine/args.test.mjs

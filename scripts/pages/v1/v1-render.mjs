@@ -98,3 +98,100 @@ export function forScript(value) {
     .split(String.fromCharCode(0x2028)).join('\\u2028')
     .split(String.fromCharCode(0x2029)).join('\\u2029');
 }
+
+// --- card pages-v1-template: the view of the page and the fragment ---
+
+const MARKER = '@@DATA@@';
+const DAY_MS = 86400000;
+const isoDay = (iso) => { const [y, m, d] = iso.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / DAY_MS); };
+const dayIso = (day) => new Date(day * DAY_MS).toISOString().slice(0, 10);
+
+/**
+ * The date a due text names, as YYYY-MM-DD, or null. A due text starts with MM-DD ("12-12", "12-12 [S]", "12-31 re-read") or is "Today".
+ * The year comes from the facts clock (asofDate, YYYY-MM-DD): the year that puts the MM-DD nearest the as-of date. A month more than 6 months
+ * before the as-of month is in the next year; a month more than 6 months after it is in the year before.
+ */
+export function dueDay(due, asofDate) {
+  const text = String(due ?? '');
+  if (/^\s*today\b/i.test(text)) return asofDate;
+  const m = /^\s*(\d{1,2})-(\d{1,2})(?!\d)/.exec(text);
+  if (!m) return null;
+  const [month, day] = [Number(m[1]), Number(m[2])];
+  const [asofYear, asofMonth] = asofDate.split('-').map(Number);
+  let year = asofYear;
+  if (asofMonth - month > 6) year += 1;
+  else if (month - asofMonth > 6) year -= 1;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+  return check.toISOString().slice(0, 10);
+}
+
+/** The one day scale of the page. Day numbers in, a percent text out (clamped to 0..100); the calendar pins and the today marker all use it. */
+export function makeDayScale(startDay, endDay) {
+  const span = endDay - startDay;
+  return (day) => `${(span > 0 ? Math.min(100, Math.max(0, ((day - startDay) / span) * 100)) : 0).toFixed(2)}%`;
+}
+
+const sourceState = (s) => (s.ok ? (s.stale ? 'stale' : 'ok') : 'not checked');
+
+/**
+ * Everything the page draws, as plain data: P1 answer strip, P2 areas with pins and the calendar scale, P9 footer. Pure.
+ * The day comes from facts.asof (a typed date in the notes changes nothing). Counts come from countTests only.
+ */
+export function buildView(facts, data, notes) {
+  const chicago = facts && facts.asof && /^(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}$/.exec(facts.asof.chicago || '');
+  if (!chicago) throw new Error('the facts have no clock (facts.asof.chicago): the page cannot place today');
+  const today = chicago[1];
+  const tests = joinById(data, notes);
+  const dues = tests.map((t) => dueDay(t.due, today)).filter(Boolean);
+  let start = dueDay(SCHEMA.startDay, today);
+  if (start > today) start = `${Number(start.slice(0, 4)) - 1}${start.slice(4)}`;
+  const startDay = isoDay(start);
+  const todayDay = isoDay(today);
+  const endDay = Math.max(todayDay, ...dues.map(isoDay), startDay);
+  const pct = makeDayScale(startDay, endDay);
+  const ticks = [];
+  for (let d = startDay; d <= endDay; d += 7) ticks.push({ date: dayIso(d), pct: pct(d) });
+  const areas = data.arrays.garea.map((g) => {
+    const mine = tests.filter((t) => t.area === g.k);
+    const counts = { met: 0, partial: 0, not_met: 0, total: mine.length };
+    for (const t of mine) if (t.status in counts) counts[t.status] += 1;
+    const openDays = mine.filter((t) => t.status !== 'met').map((t) => dueDay(t.due, today)).filter(Boolean).map(isoDay);
+    const pinDay = openDays.length ? Math.max(...openDays) : null;
+    // met: every test met. open: an open test has a date (the pin). open_undated: an open test, or no test, and no date to draw.
+    const state = counts.total > 0 && counts.met === counts.total ? 'met' : pinDay === null ? 'open_undated' : 'open';
+    return {
+      key: g.k, name: g.n, color: g.c, counts, state,
+      pin: pinDay === null ? null : { date: dayIso(pinDay), pct: pct(pinDay), overdue: pinDay < todayDay },
+      tests: mine.map((t) => ({ id: t.id, name: t.name, status: t.status, due: t.due })),
+    };
+  });
+  const nextReads = tests
+    .filter((t) => t.status !== 'met')
+    .map((t) => ({ id: t.id, name: t.name, due: t.due, date: dueDay(t.due, today) }))
+    .filter((t) => t.date && t.date >= today)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+    .slice(0, 3);
+  return {
+    asof_date: today,
+    verdict: notes && typeof notes.verdict === 'string' ? notes.verdict : '',
+    counts: countTests(data, notes),
+    days_left: Math.max(0, endDay - todayDay),
+    scale: { start_date: start, end_date: dayIso(endDay), ticks },
+    today_pct: pct(todayDay),
+    areas,
+    next_reads: nextReads,
+    footer: {
+      built: asofText(facts),
+      sources: (facts.sources || []).map((s) => ({ name: s.name, state: sourceState(s), ...(s.read_at ? { read_at: s.read_at } : {}) })),
+    },
+  };
+}
+
+/** The page fragment: the template with its one data marker replaced by the view. No file, no clock: everything is passed in. */
+export function renderV1(facts, data, notes, template) {
+  if (template.split(MARKER).length - 1 !== 1) throw new Error(`the v1 template needs exactly one data marker (${MARKER})`);
+  const block = findDataBlock(template);
+  if (!block || !block[2].includes(MARKER)) throw new Error(`the v1 template needs the data marker (${MARKER}) inside its data element (a script tag with type application/json and id data)`);
+  return template.replace(MARKER, () => forScript(buildView(facts, data, notes)));
+}
