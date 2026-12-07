@@ -602,7 +602,7 @@ function segmentHit(segment, tool, split, depth) {
   return commandsOf(segment, tool).some((words) => commandHit(words, tool, split, depth));
 }
 var PROGRAM_WORD = /(?:(?<![\w.@-])(?:eas|eas-cli|expo|expo-cli)|@expo\/cli)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![\w.-])/i;
-var ALONE_WORD = /(?<![\w.-])(?:testflight|submit-expo-feedback)(?![\w.-])|@expo\/agent-cli/i;
+var ALONE_WORD = /(?<![\w.-])(?:testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![\w.-])|@expo\/agent-cli/i;
 var OUTWARD_WORDS = /* @__PURE__ */ new Set([
   "build",
   "submit",

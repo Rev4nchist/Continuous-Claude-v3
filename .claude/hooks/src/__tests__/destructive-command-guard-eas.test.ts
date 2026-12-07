@@ -254,6 +254,14 @@ describe('E: EAS and Expo cloud commands', () => {
     ], 'ask', ['Bash']);
   });
 
+  it('F13b: the names that ask alone also ask with a Windows suffix', () => {
+    expectBoth([
+      'Start-Process testflight.cmd', 'Start-Process -FilePath testflight.exe', 'Start-Process submit-expo-feedback.cmd',
+      'with-env testflight.cmd', 'with-env testflight.ps1', 'with-env submit-expo-feedback.bat',
+    ]);
+    expectBoth(['cat testflight.json', 'ls docs/testflight.md'], 'allow');
+  });
+
   it('F14: the backstop leaves reads and local work alone', () => {
     expectBoth([
       'eas whoami', 'eas build:list', 'eas build:view 123', 'eas channel:view main', 'eas config', 'eas --version',

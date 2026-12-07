@@ -248,7 +248,7 @@ function segmentHit(segment: string, tool: string, split: Split, depth: number):
 // The backstop (Dave's tap, 2026-12-07): five rounds on the shell parser each left a way past it. This reads the
 // text with NO parser. It can only add an ask to what the parser path finds.
 const PROGRAM_WORD = /(?:(?<![\w.@-])(?:eas|eas-cli|expo|expo-cli)|@expo\/cli)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![\w.-])/i;
-const ALONE_WORD = /(?<![\w.-])(?:testflight|submit-expo-feedback)(?![\w.-])|@expo\/agent-cli/i;
+const ALONE_WORD = /(?<![\w.-])(?:testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![\w.-])|@expo\/agent-cli/i;
 const OUTWARD_WORDS = new Set([
   'build', 'submit', 'update', 'deploy', 'credentials', 'workflow', 'init', 'login', 'register', 'logout', 'tunnel', 'publish',
   'channel', 'branch', 'device', 'env', 'secret', 'webhook', 'project', 'metadata', 'upload', 'open', 'fingerprint',
