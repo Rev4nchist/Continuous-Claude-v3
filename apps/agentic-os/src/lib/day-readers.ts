@@ -70,6 +70,14 @@ function stamp(iso: string, day: string | null): string | null {
   return date === day ? hhmm : `${date.slice(5)} ${hhmm}`;
 }
 
+/** The newer of the last work and the last note, as the Today page picks it: a session that wrote a note is not quiet. */
+function lastEvent(row: Record<string, unknown>, day: string | null): string {
+  const newest = [row.last_work_at, row.last_note_at]
+    .filter((t): t is string => typeof t === 'string' && Number.isFinite(Date.parse(t)))
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  return (newest ? stamp(newest, day) : null) ?? NOT_CHECKED;
+}
+
 function sourceOk(facts: Record<string, unknown>, name: string): boolean {
   if (!Array.isArray(facts.sources)) return false;
   const source = facts.sources.find((s) => isRecord(s) && s.name === name);
@@ -105,7 +113,7 @@ function sessionsReader(facts: Record<string, unknown>, day: string | null): Day
       lane,
       holder: text(row.holder) ?? 'no holder',
       goal: text(row.title) ?? lane,
-      lastEvent: (typeof row.last_work_at === 'string' ? stamp(row.last_work_at, day) : null) ?? NOT_CHECKED,
+      lastEvent: lastEvent(row, day),
       band: text(row.band),
       lapsed: row.lapsed === true,
       idleHours: finite(row.idle_hours) ? row.idle_hours : null,
