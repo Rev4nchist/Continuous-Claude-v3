@@ -179,6 +179,19 @@ describe('X30 to X32: the findings of CLI run 2 on PR 962 (carried into card pag
   });
 });
 
+describe('C1: finding of CLI run 2 on PR 966 (carried into card pages-v1-template)', () => {
+  it('C1 an output path that is a dangling symbolic link is refused and its target is not created', (t) => {
+    const dir = ignoredRepo();
+    const src = path.join(dir, 'page.html');
+    const target = path.join(dir, 'missing-target.json');
+    const out = path.join(dir, 'data.json');
+    fs.writeFileSync(src, page(fixtureArrays()));
+    try { fs.symlinkSync(target, out); } catch (e) { t.skip(`no permission to make a symbolic link here (${e.code})`); return; }
+    assert.throws(() => runExtract({ src, out }), (e) => e.array === 'out' && /symbolic link/.test(e.message));
+    assert.equal(fs.existsSync(target), false, 'the write did not create the target');
+  });
+});
+
 describe('X24 to X25: files', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v1x-'));
   it('X24 the CLI leaves the page as it was and refuses an output path git does not ignore', () => {
