@@ -117,3 +117,28 @@ describe('N2 and N4: saveV1Notes', () => {
     assert.equal(fs.existsSync(out2), false);
   });
 });
+
+describe('B1 card 1: the links of the notes are checked against the data', () => {
+  const data = fixtureData(STATUSES);
+  const w = (over) => ({ wins: { 1: { title: data.arrays.wins[0][0], test_ids: ['coord.1'], basis: 'reading', ...over } } });
+  const d = (over) => ({ decisions: { 1: { title: data.arrays.dec[0][0], ruled_at: '2026-12-05', ruling: 'Yes', ...over } } });
+  const fails = (notes, re) => { const p = checkV1Notes(notes, data); assert.ok(p.some((x) => re.test(x)), JSON.stringify(notes) + ' -> ' + JSON.stringify(p)); };
+
+  it('L1 good links pass, with and without a tests block', () => {
+    assert.deepEqual(checkV1Notes({ ...w(), ...d(), reopen: 'text' }, data), []);
+  });
+  it('L2 a win link with a moved title, an unknown test, no test, an unknown basis or an unknown row fails', () => {
+    fails(w({ title: 'Another title' }), /wins\.1.*title/);
+    fails(w({ test_ids: ['nope.9'] }), /wins\.1.*nope\.9/);
+    fails(w({ test_ids: [] }), /wins\.1.*test_ids/);
+    fails(w({ basis: 'guess' }), /wins\.1.*basis/);
+    fails({ wins: { 99: { title: 'x', test_ids: ['coord.1'], basis: 'reading' } } }, /wins\.99/);
+  });
+  it('L3 a ruling with a moved title, a date that is no date, or no text fails', () => {
+    fails(d({ title: 'Another title' }), /decisions\.1.*title/);
+    fails(d({ ruled_at: 'yesterday' }), /decisions\.1.*ruled_at/);
+    fails(d({ ruled_at: '2026-13-40' }), /decisions\.1.*ruled_at/);
+    fails(d({ ruling: ' ' }), /decisions\.1.*ruling/);
+    fails({ decisions: [] }, /decisions/);
+  });
+});
