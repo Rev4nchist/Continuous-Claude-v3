@@ -98,3 +98,58 @@ test('go-idle alert: it shows when GO is set and nothing is in work, and it is o
   assert.equal(rules.goIdleAlert({ ...idle, cap: { used: 2 } }, false), false);
   assert.equal(rules.goIdleAlert({ go: true, counts: { byState: {} } }, false), true, 'missing counts read as zero, as the build read them before');
 });
+
+// ---- card progress-regions-cut: the lane-to-area map and the by-area rollup -------------------------------------------------------------
+const AREA_MAP = JSON.stringify({ schema: 1, lanes: { 'lane-a': 'guards', 'lane-b': 'apps', 'lane-c': '2027', 'lane-gone': 'pr' } });
+
+test('area map: a valid file reads, and the answer for a lane is its area, 2027, or unmapped', () => {
+  const m = rules.parseAreaMap(AREA_MAP);
+  assert.equal(rules.areaOf('lane-a', m), 'guards');
+  assert.equal(rules.areaOf('lane-c', m), '2027');
+  assert.equal(rules.areaOf('lane-new', m), 'unmapped', 'a lane the seat has not mapped is never given an area');
+  assert.equal(rules.areaOf('lane-a', null), 'unmapped', 'no map file: every lane is unmapped');
+  assert.deepEqual(rules.AREA_KEYS, ['guards', 'context', 'continuity', 'coord', 'pr', 'review', 'apps', 't3']);
+});
+
+test('area map: an unknown area value, a wrong schema, bad JSON or a non-object lanes stop the build', () => {
+  const bad = [JSON.stringify({ schema: 1, lanes: { x: 'billing' } }), JSON.stringify({ schema: 1, lanes: { x: 'unmapped' } }), JSON.stringify({ schema: 2, lanes: {} }),
+    '{not json', JSON.stringify({ schema: 1, lanes: ['x'] }), JSON.stringify({ schema: 1 }), JSON.stringify({ schema: 1, lanes: { x: 7 } })];
+  for (const t of bad) assert.throws(() => rules.parseAreaMap(t), /lane-areas/, t);
+  assert.throws(() => rules.parseAreaMap(JSON.stringify({ schema: 1, lanes: { x: 'billing' } })), /billing/, 'the message names the bad value');
+});
+
+test('area map: map rows for lanes that are not on the board are counted, not an error', () => {
+  const m = rules.parseAreaMap(AREA_MAP);
+  assert.equal(rules.staleMapRows(m, new Set(['lane-a', 'lane-b', 'lane-c', 'lane-new'])), 1);
+  assert.equal(rules.staleMapRows(null, new Set(['x'])), 0);
+});
+
+test('area rollup: counts per area in the fixed order, the unmapped row is always last and present at zero', () => {
+  const L = (area, o = {}) => ({ area, state: 'ready', ask_day: '', has_done_when: 'y', has_next: 'y', ...o });
+  const rows = rules.areaRollup([
+    L('guards', { state: 'held' }), L('guards', { state: 'blocked', ask_day: '2026-12-01' }), L('guards', { state: 'done' }),
+    L('apps', { has_done_when: 'n' }), L('apps', { has_next: 'n' }), L('apps', { has_next: '' }), L('2027', { state: 'active' }),
+  ]);
+  assert.deepEqual(rows.map((r) => r.area), ['guards', 'context', 'continuity', 'coord', 'pr', 'review', 'apps', 't3', '2027', 'unmapped']);
+  const g = rows.find((r) => r.area === 'guards');
+  assert.deepEqual([g.open, g.in_work, g.blocked, g.asks], [2, 1, 1, 1], 'a done lane is not open');
+  const a = rows.find((r) => r.area === 'apps');
+  assert.deepEqual([a.open, a.no_done_when, a.no_next, a.next_unchecked], [3, 1, 1, 1], 'an unknown NEXT flag counts as unchecked, never as no NEXT');
+  assert.equal(rows.find((r) => r.area === '2027').in_work, 1, 'a lapsed lease (active) counts as in work, as the gate counts do');
+  const u = rows.at(-1);
+  assert.equal(u.area, 'unmapped');
+  assert.deepEqual([u.open, u.in_work, u.blocked, u.asks, u.no_done_when, u.no_next, u.next_unchecked], [0, 0, 0, 0, 0, 0, 0]);
+});
+
+test('area rollup: a lane whose area is not one of the known keys lands in unmapped, never in a new row', () => {
+  const rows = rules.areaRollup([{ area: 'billing', state: 'ready', ask_day: '', has_done_when: 'y', has_next: 'y' }]);
+  assert.equal(rows.length, 10);
+  assert.equal(rows.at(-1).open, 1);
+});
+
+test('lane flags: an export flag reads as y or n, and a missing flag reads as not checked (empty)', () => {
+  assert.equal(rules.flagOf({ has_next: true }, 'has_next'), 'y');
+  assert.equal(rules.flagOf({ has_next: false }, 'has_next'), 'n');
+  assert.equal(rules.flagOf({}, 'has_next'), '', 'an export from before the flag existed says nothing');
+  assert.equal(rules.flagOf({ has_next: 'true' }, 'has_next'), '', 'only a real boolean counts');
+});
