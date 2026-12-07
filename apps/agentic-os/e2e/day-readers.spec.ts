@@ -24,6 +24,7 @@ import { buildDayReaders } from '../src/lib/day-readers';
  *   8 a Stuck line is shown while the facts say nothing is stuck
  *   9 an unknown Stuck kind throws or shows an empty line
  *   10 a malformed row throws or shows an empty line
+ *   11 the last event ignores a newer note, or a note-only session reads "not checked" (card pages-today-v1-line)
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -118,6 +119,20 @@ test('5 a session row equals the Today page cell: holder, lane, goal and last ev
   expect(r.sessions.items.map((s) => [s.holder, s.lane, s.goal, s.lastEvent])).toEqual(rows.map((row) => row.slice(0, 4)));
   expect(r.sessions.items[1]).toMatchObject({ holder: 'no holder', lastEvent: 'not checked', lapsed: true, idleHours: null });
   expect(r.sessions.items[0]).toMatchObject({ lapsed: false, idleHours: 0, band: 'P1' });
+});
+
+test('11 the last event is the newer of the last work and the last note, as on the Today page', () => {
+  const row = (lane: string, last_work_at: string | null, last_note_at: string | null) => ({ ...FACTS.board.sessions[0], lane, last_work_at, last_note_at });
+  const sessions = [
+    row('note-newer', '2026-12-01T17:00:00Z', '2026-12-01T18:00:00Z'),
+    row('work-newer', '2026-12-01T19:00:00Z', '2026-12-01T18:00:00Z'),
+    row('note-only', null, '2026-12-01T18:00:00Z'),
+    row('bad-note', '2026-12-01T17:00:00Z', 'not a time'),
+  ];
+  const facts = { ...FACTS, board: { ...FACTS.board, sessions } };
+  const home = buildDayReaders(facts).sessions.items.map((s) => s.lastEvent);
+  expect(home).toEqual(['12:00', '13:00', '12:00', '11:00']);
+  expect(home).toEqual(pageRows(today.renderToday(facts, {}), 'Sessions').map((cells) => cells[3]));
 });
 
 test('6 sessions and Stuck are "not checked" while the lane export is not ok, even with rows present', () => {

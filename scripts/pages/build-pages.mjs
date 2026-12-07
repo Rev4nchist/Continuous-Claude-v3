@@ -6,7 +6,7 @@
  * Usage: node scripts/pages/build-pages.mjs --facts <facts.json> --out <run folder> [--notes <today-notes.json>] [--pages today[,v1]]
  *        [--root <repo root of the id list>] [--v1-data <v1-data.json>] [--v1-notes <v1-notes.json>] [--artifacts <artifacts.json>] [--lanes <lanes-all.json>]
  * --pages v1 (card pages-v1-build-publish) builds the v1 fragment into v1.html from the git-excluded v1 data and notes (see loadV1).
- * The v1 value of loadV1 is the third argument of render and headlineProblems; Today does not read it until card B3.
+ * The v1 value of loadV1 is the third argument of render and headlineProblems. Today reads it in every mode (see v1OfRun).
  * The Finish Line page is retired (Dave, 2026-12-05): its artifact holds a pointer to CCv3 v1 Done, and a build would overwrite it with the
  * old scorecard. --pages finish exits 1 with one line and builds nothing. The old renderer and its loader are deleted (card pages-v1-build-publish).
  * Steps: read facts and notes, reject a typed time in a notes field, scrub every string with the listed-id mask, render, write into the run folder,
@@ -158,6 +158,7 @@ export function v1DataBlockProblems(html) {
   return [];
 }
 
+const v1DataFile = (argv, root) => arg(argv, '--v1-data') || path.join(root, '.claudedocs', 'ccv3-done-2026-12-05', 'v1-data.json');
 const readOptional = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
 
 /**
@@ -168,7 +169,7 @@ const readOptional = (file) => { try { return fs.readFileSync(file, 'utf8'); } c
  * unreadable export reads "not checked" (checked 0, export_at null); the report never prints lane state, only found or not found.
  */
 export function loadV1(argv, root) {
-  const dataFile = arg(argv, '--v1-data') || path.join(root, '.claudedocs', 'ccv3-done-2026-12-05', 'v1-data.json');
+  const dataFile = v1DataFile(argv, root);
   const notesFile = arg(argv, '--v1-notes') || path.join(path.dirname(dataFile), 'v1-notes.json');
   const artifactsFile = arg(argv, '--artifacts') || path.join(root, '.claude', 'artifacts.json');
   const lanesFile = arg(argv, '--lanes') || path.join(os.homedir(), '.claude', 'state', 'lane-dash', 'lanes-all.json');
@@ -199,6 +200,18 @@ export function loadV1(argv, root) {
   return { data, notes, counted: countTests(data, notes), tests: joinById(data, notes), url, lanes };
 }
 
+/**
+ * The v1 value of a run, or { err } that stops it. Mode v1 stops on any bad input. A run without the v1 page still draws the v1 line on
+ * Today: no data file means null (the page is unchanged), a bad file means { broken: true } and `note` says why.
+ */
+function v1OfRun(argv, root, pages) {
+  if (pages.includes('v1')) return loadV1(argv, root);
+  if (!fs.existsSync(v1DataFile(argv, root))) return null;
+  let loaded;
+  try { loaded = loadV1(argv, root); } catch (e) { loaded = { err: `build-pages: the v1 data could not be read: ${e.message}` }; }
+  return loaded.err ? { broken: true, note: `v1 on Today: not checked (${loaded.err.replace(/^build-pages: /, '')})` } : loaded;
+}
+
 /** The one line the build prints about the v1 lane ids. */
 function v1Line(lanes) {
   if (!lanes.export_at) return 'v1: lane ids: lane export: not checked';
@@ -222,19 +235,18 @@ export function build(argv) {
   const typed = typedTimes(notes);
   if (typed.length) return { code: 1, err: `build-pages: a clock time is typed in the notes (${typed.join(', ')}); the page takes times from the facts` };
   const root = path.resolve(arg(argv, '--root') || primaryRoot());
-  let v1 = null;
-  if (pages.includes('v1')) {
-    v1 = loadV1(argv, root);
-    if (v1.err) return { code: 1, err: v1.err };
-  }
+  let v1;
+  try { v1 = v1OfRun(argv, root, pages); } catch (e) { return { code: 1, err: `build-pages: the v1 data could not be read: ${e.message}` }; }
+  if (v1?.err) return { code: 1, err: v1.err };
   const headline = headlineProblems(notes, facts, v1);
   if (headline.length) return { code: 1, err: `build-pages: ${headline[0]}` };
   let ids;
   try { ids = readIdList(root); } catch { return { code: 1, err: 'build-pages: the listed-id list could not be read; nothing built' }; }
   const sf = scrubDeep(facts, ids);
   const sn = scrubDeep(notes, ids);
-  const sv = v1 ? scrubDeep({ data: v1.data, notes: v1.notes }, ids) : null;
-  const v1Scrubbed = v1 ? { ...v1, data: sv.value.data, notes: sv.value.notes } : null;
+  // Every part a page prints from: data and notes (v1 page), tests (the dated read on Today).
+  const sv = v1 && !v1.broken ? scrubDeep({ data: v1.data, notes: v1.notes, tests: v1.tests }, ids) : null;
+  const v1Scrubbed = sv ? { ...v1, ...sv.value } : v1;
   const masked = sf.masked + sn.masked + (sv ? sv.masked : 0);
   fs.mkdirSync(outDir, { recursive: true });
   const files = [];
@@ -249,12 +261,13 @@ export function build(argv) {
   for (const f of files) { const buf = fs.readFileSync(f.file); f.bytes = buf.length; f.sha256 = sha(buf); }
   const scan = spawnSync(process.execPath, [SCAN, '--root', root, ...files.map((x) => x.file)], { encoding: 'utf8' });
   const manifest = { built_from: path.basename(factsFile), masked, held_back: held, files, scan: { exit: scan.status, text: (scan.stdout || '').trim().split('\n').pop() } };
-  if (v1) manifest.v1 = { counted: v1.counted, lanes: v1.lanes };
+  const v1Page = pages.includes('v1');
+  if (v1Page) manifest.v1 = { counted: v1.counted, lanes: v1.lanes };
   fs.writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   const blockProblems = files.filter((f) => f.page === 'v1').flatMap((f) => v1DataBlockProblems(fs.readFileSync(f.file, 'utf8')));
   if (blockProblems.length) return { code: 1, manifest, err: `build-pages: the v1 page is not good: ${blockProblems[0]}; no page may publish` };
   if (scan.status !== 0) return { code: 1, manifest, err: `build-pages: scan-listed stopped the run (${manifest.scan.text}); no page may publish` };
-  return { code: 0, manifest, line: v1 ? v1Line(v1.lanes) : undefined };
+  return { code: 0, manifest, line: v1Page ? v1Line(v1.lanes) : v1?.note };
 }
 
 /**
