@@ -26,6 +26,8 @@ body { margin: 0; background: #ffffff; }
 .v1-item small { display: block; color: var(--mute); }
 .v1-state { float: right; margin-left: 8px; font-size: 13px; font-weight: 600; }
 .v1 a { color: var(--met); }
+.v1-drawer { padding: 0 0 8px; overflow-wrap: anywhere; }
+.v1-drawer summary { cursor: pointer; color: var(--mute); font-size: 13px; }
 </style>
 <div class="v1" id="v1">
   <section aria-labelledby="v1-h-answer">
@@ -62,6 +64,7 @@ body { margin: 0; background: #ffffff; }
   var $ = function (id) { return document.getElementById(id); };
   var el = function (tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   var COLOR = { met: 'var(--met)', partial: 'var(--part)', not_met: 'var(--not)' };
+  var STATE = { met: 'Met', partial: 'In part', not_met: 'Not met', not_linked: 'Not linked' };
 
   $('v1-verdict').textContent = view.verdict || '';
   var counts = $('v1-counts');
@@ -104,9 +107,27 @@ body { margin: 0; background: #ffffff; }
     var today = el('i', 'v1-today'); today.style.left = view.today_pct; today.title = view.asof_date; track.appendChild(today);
     row.appendChild(track);
     areas.appendChild(row);
+    areas.appendChild(drawer(a));
   });
 
-  var STATE = { met: 'Met', partial: 'In part', not_met: 'Not met', not_linked: 'Not linked' };
+  function drawer(a) {
+    var box = el('details', 'v1-drawer');
+    box.appendChild(el('summary', '', 'Tests (' + a.tests.length + ')'));
+    a.tests.forEach(function (t) {
+      var row = el('div', 'v1-item');
+      row.appendChild(el('b', '', t.name));
+      var state = el('span', 'v1-state', STATE[t.status]);
+      if (COLOR[t.status]) state.style.color = COLOR[t.status];
+      row.appendChild(state);
+      row.appendChild(el('small', '', t.id + (t.due ? ', due ' + t.due : ', no date')));
+      row.appendChild(el('small', '', t.definition));
+      row.appendChild(el('small', '', 'How read: ' + t.read));
+      row.appendChild(el('small', '', 'On ' + view.scale.start_date + ': ' + t.baseline));
+      if (t.proof) row.appendChild(el('small', '', 'Proof, ' + t.proof.date + ': ' + t.proof.ref));
+      box.appendChild(row);
+    });
+    return box;
+  }
   var item = function (parent, title) { var box = el('div', 'v1-item'); box.appendChild(el('b', '', title)); parent.appendChild(box); return box; };
   view.wins.forEach(function (w) {
     var box = item($('v1-wins'), w.title);

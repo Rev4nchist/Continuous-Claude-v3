@@ -180,7 +180,16 @@ export function makeDayScale(startDay, endDay) {
   return (day) => `${(span > 0 ? Math.min(100, Math.max(0, ((day - startDay) / span) * 100)) : 0).toFixed(2)}%`;
 }
 
-const sourceState = (s) => (s.ok ? (s.stale ? 'stale' : 'ok') : 'not checked');
+/** The calendar day of a moment in the time zone of the page, YYYY-MM-DD. */
+const dayOf = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
+
+/** P3: one test of the area drawer. `read` is the how-read text of the data; `proof` exists only when a note set the status. */
+const drawerTest = (t, tz) => ({
+  id: t.id, name: t.name, status: t.status, due: t.due, definition: t.definition, baseline: t.baseline, read: t.evidence,
+  proof: t.evidence_ref === undefined ? null : { ref: t.evidence_ref, date: dayOf(t.evidence_at, tz) },
+});
+
+const sourceState = (s) =>(s.ok ? (s.stale ? 'stale' : 'ok') : 'not checked');
 
 /** P4: each win with the state its linked tests give. No link reads "not_linked". The proof sentence of the data is not drawn: it types dates. */
 function winsView(data, notes, tests) {
@@ -235,7 +244,7 @@ export function buildView(facts, data, notes, links = {}) {
     return {
       key: g.k, name: g.n, color: g.c, counts, state,
       pin: pinDay === null ? null : { date: dayIso(pinDay), pct: pct(pinDay), overdue: pinDay < todayDay },
-      tests: mine.map((t) => ({ id: t.id, name: t.name, status: t.status, due: t.due })),
+      tests: mine.map((t) => drawerTest(t, facts.asof.tz || 'America/Chicago')),
     };
   });
   const nextReads = tests
