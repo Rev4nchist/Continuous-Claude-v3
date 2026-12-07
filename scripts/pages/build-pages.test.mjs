@@ -797,3 +797,22 @@ test('B10 overdue is judged by the clock day, not by the page day: a run before 
   const html = renderToday(A2_FACTS({ day: { date: '2026-12-01', why: 'before 06:00' } }), {}, B_V1([B_TEST('g.1', '12-01')]));
   assert.deepEqual(reads(html), ['Overdue read: 12-01, Read g.1 (g.1). ']);
 });
+
+test('V10 a test entry that is no object with a string id, or a due that is no text, is a broken v1 file with a plain reason', (t) => {
+  const nullEntry = extractV1(page(fixtureArrays()));
+  nullEntry.tests[0] = null;
+  const badDue = extractV1(page(fixtureArrays()));
+  badDue.arrays.garea[0].t[0][1] = 'not_met';
+  badDue.arrays.garea[0].t[0][2] = { toString: 1 };
+  for (const [data, reason] of [[nullEntry, /test entry/], [badDue, /due/]]) {
+    const s = v1Setup(t, { data, notes: {} });
+    const today = build(s.argv('today'));
+    assert.equal(today.code, 0, today.err);
+    assert.match(today.line, reason);
+    assert.ok(todayHtml(s).includes('v1 tests: not checked'));
+    const v1 = build(s.argv('v1'));
+    assert.equal(v1.code, 1);
+    assert.match(v1.err, reason);
+    assert.ok(v1.err.includes(s.files.data), 'the reason names the data file');
+  }
+});
