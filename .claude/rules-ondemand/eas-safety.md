@@ -10,7 +10,7 @@ The `destructive-command-guard` hook is the gate. This text is not.
 - `eas login`, `eas build:configure` and `eas update:configure` ask on purpose. Dave signs in himself.
 
 ## Read list (passes)
-- `eas <name>:list`, `eas <name>:view`, but no `env:` verb: it can print secret values.
+- `eas <name>:list`, `eas <name>:view`, but no `env:` or `secret:` verb: it can print secret values.
 - `eas whoami`, `eas config`, `eas diagnostics`
 - `eas help`, `eas --help`, `eas -h`, `eas --version`, `eas -v`
 

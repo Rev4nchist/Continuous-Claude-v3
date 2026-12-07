@@ -13,8 +13,8 @@ export const EAS_PATTERN = 'EAS or Expo cloud command (spends, publishes or chan
 // Cheap test first: most commands name none of the three.
 const GUARD_WORD = /eas|expo|testflight/i;
 
-// Exact read list. `env:` verbs are out: they can print secret values.
-const EAS_READ = /^(?:(?!env:)[a-z][a-z-]*(?::[a-z-]+)*:(?:list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)$/i;
+// Exact read list. `env:` and `secret:` verbs are out: they can print secret values.
+const EAS_READ = /^(?:(?!env:|secret:)[a-z][a-z-]*(?::[a-z-]+)*:(?:list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)$/i;
 const ALWAYS_ASK = new Set(['testflight', 'submit-expo-feedback', '@expo/agent-cli']);
 const KEYWORDS = new Set([
   '!', '&', '.', '%', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', 'try', 'finally', 'time', 'nohup', 'call',
@@ -49,6 +49,7 @@ const MAX_LEAD_INS = 64;
 // A flag whose value is itself a command line.
 const CALL_FLAGS = new Set(['-c', '--call']);
 const SPLIT_FLAGS = new Set(['-S', '--split-string']);
+const NESTED_CALL = /(?:^|\s)(?:-c|--call|-S|--split-string)(?:[\s=]|$)/;
 
 type Split = (command: string) => string[];
 
@@ -195,8 +196,13 @@ function afterWrapper(words: string[], from: number, sub: string): number {
 
 /** Walk one command from its first word to the program it runs. */
 function commandHit(words: string[], tool: string, split: Split, depth: number): boolean {
-  const nested = (strings: string[]): boolean =>
-    depth < 3 && strings.some((s) => split(s).some((seg) => segmentHit(seg, tool, split, depth + 1)));
+  const nested = (strings: string[]): boolean => {
+    // Fail closed: a call string left at the depth cap asks. So does a PowerShell call string that holds another
+    // one, because its nested quoting is not read here.
+    if (depth >= 3) return strings.length > 0;
+    if (tool === 'PowerShell' && strings.some((s) => NESTED_CALL.test(s))) return true;
+    return strings.some((s) => split(s).some((seg) => segmentHit(seg, tool, split, depth + 1)));
+  };
   let i = 0;
   let leadIns = 0;
   while (i < words.length) {

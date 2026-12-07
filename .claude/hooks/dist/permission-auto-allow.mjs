@@ -360,7 +360,7 @@ import { readFileSync } from "node:fs";
 // src/shared/eas-command.ts
 var EAS_PATTERN = "EAS or Expo cloud command (spends, publishes or changes the account)";
 var GUARD_WORD = /eas|expo|testflight/i;
-var EAS_READ = /^(?:(?!env:)[a-z][a-z-]*(?::[a-z-]+)*:(?:list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)$/i;
+var EAS_READ = /^(?:(?!env:|secret:)[a-z][a-z-]*(?::[a-z-]+)*:(?:list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)$/i;
 var ALWAYS_ASK = /* @__PURE__ */ new Set(["testflight", "submit-expo-feedback", "@expo/agent-cli"]);
 var KEYWORDS = /* @__PURE__ */ new Set([
   "!",
@@ -422,6 +422,7 @@ var WRAPPERS = { doppler: "run", op: "run", dotenvx: "run", infisical: "run", mi
 var MAX_LEAD_INS = 64;
 var CALL_FLAGS = /* @__PURE__ */ new Set(["-c", "--call"]);
 var SPLIT_FLAGS = /* @__PURE__ */ new Set(["-S", "--split-string"]);
+var NESTED_CALL = /(?:^|\s)(?:-c|--call|-S|--split-string)(?:[\s=]|$)/;
 function commandsOf(segment, tool) {
   const commands = [[]];
   let word = "";
@@ -546,7 +547,11 @@ function afterWrapper(words, from, sub) {
   return dashes > 0 && words.slice(from, dashes).includes(sub) ? dashes + 1 : -1;
 }
 function commandHit(words, tool, split, depth) {
-  const nested = (strings) => depth < 3 && strings.some((s) => split(s).some((seg2) => segmentHit(seg2, tool, split, depth + 1)));
+  const nested = (strings) => {
+    if (depth >= 3) return strings.length > 0;
+    if (tool === "PowerShell" && strings.some((s) => NESTED_CALL.test(s))) return true;
+    return strings.some((s) => split(s).some((seg2) => segmentHit(seg2, tool, split, depth + 1)));
+  };
   let i = 0;
   let leadIns = 0;
   while (i < words.length) {
@@ -698,7 +703,7 @@ var DESTRUCTIVE_PATTERNS = [
   // scans around down were cubic on `docker compose down` x500). A -v after any down is after the first.
   { name: "docker compose down --volumes", re: /\bdocker(?:-compose|\s+compose)\b(?=([^;&|\n]*?\sdown(?=\s|$)))\1[^;&|\n]*\s(?:-v|--volumes)\b/i }
 ];
-var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time(?=\s)|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
+var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time(?=\s|\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
 var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
@@ -1033,26 +1038,56 @@ function executableView(command, tool) {
   if (end) flush();
   return out.join("\n");
 }
-var MESSAGE_HEREDOC = /^\s*(?:cd\s+[^;&|<>"'\x60$()]+&&\s*)?(?:git(?:\s+-C\s+\S+)?\s+commit|gh\s+(?:pr|issue)\s+(?:create|comment|edit))\b[^|;&<]*\s(?:-F|--file|--body-file)[\s=]-(?:\s[^|;&<]*)?<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*$/;
-function dropMessageBodies(view, tool) {
-  if (tool === "PowerShell" || !view.includes("<<")) return view;
+var MESSAGE_COMMAND = /^\s*(?:cd\s+[^\s;&|<>"'\x60$()][^;&|<>"'\x60$()]*&&\s*)?(?:git(?:\s+-C\s+\S+)?\s+commit|gh\s+(?:pr|issue)\s+(?:create|comment|edit))\b/;
+var STDIN_FILE = /\s(?:-F|--file|--body-file)[\s=]-(?=\s|$)/;
+var HEREDOC_MARK = /^<<(-?)\s*(['"]?)([A-Za-z_]\w*)\2\s*$/;
+function messageMarker(line) {
+  const at = line.indexOf("<<");
+  if (at < 0) return null;
+  const head = line.slice(0, at);
+  const mark = HEREDOC_MARK.exec(line.slice(at));
+  const command = mark ? MESSAGE_COMMAND.exec(head) : null;
+  if (!mark || !command) return null;
+  const rest = head.slice(command[0].length);
+  if (/[|;&<]/.test(rest) || !STDIN_FILE.test(rest)) return null;
+  return { word: mark[3], tabs: mark[1] === "-", quoted: mark[2] !== "" };
+}
+function quoteAfter(text, open) {
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === "\\" && open !== "'") i += 1;
+    else if (c === open) open = "";
+    else if (!open && (c === '"' || c === "'")) open = c;
+  }
+  return open;
+}
+function endsBody(line, marker) {
+  const text = marker.tabs ? line.replace(/^\t+/, "") : line;
+  return text.replace(/\r$/, "") === marker.word;
+}
+function dropMessageBodies(view, tool, quotedOnly = false) {
+  if (tool === "PowerShell" || !view.includes("<<") || !EAS_WORD.test(view)) return view;
   const out = [];
-  const seen = [];
-  let end = null;
+  let open = null;
+  let quote = "";
+  let doubt = false;
   for (const line of view.split("\n")) {
-    if (end !== null) {
-      if (line.trim() === end) end = null;
+    if (open) {
+      const drop = !quotedOnly || open.quoted;
+      if (endsBody(line, open)) open = null;
+      else if (!drop) out.push(line);
       continue;
     }
     out.push(line);
-    const m = MESSAGE_HEREDOC.exec(line);
-    if (m && !hasOpenQuote([...seen, line.slice(0, line.indexOf("<<"))].join("\n"), tool)) end = m[2];
-    seen.push(line);
+    const marker = doubt ? null : messageMarker(line);
+    if (marker && !quoteAfter(line.slice(0, line.indexOf("<<")), quote)) open = marker;
+    else if (line.includes("<<")) doubt = true;
+    quote = quoteAfter(line, quote);
   }
   return out.join("\n");
 }
 var splitCommand = (command) => parseExecutable(command).segments;
-var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight)(?:\.cmd|\.exe)?(?![-\w.])/i;
+var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
   if (tool !== "PowerShell") return s.replace(/\\\r?\n/g, " ");
   return s.replace(/`\r?\n/g, " ").replace(/`([A-Za-z0-9])/g, "$1").replace(/`./g, "").replace(/\\(\r?\n)/g, "\\ $1");
@@ -1063,7 +1098,8 @@ function classifySegments(view, tool, parse = parseExecutable) {
       for (const p of SEGMENT_PATTERNS) if (p.re.test(seg2)) return p.name;
     }
     const text = normalizeEscapes(dropMessageBodies(view, tool), tool);
-    for (const seg2 of parse(tool === "PowerShell" ? text.replace(/\\(?=["'])/g, "\\ ") : text).segments) {
+    const evened = (run, at, all) => /["']/.test(all[at + run.length] ?? "") ? run + run : run;
+    for (const seg2 of parse(tool === "PowerShell" ? text.replace(/\\+/g, evened) : text).segments) {
       if (isOutwardEasCommand(seg2, tool, splitCommand)) return EAS_PATTERN;
     }
   } catch {
@@ -1099,7 +1135,7 @@ function classifyInterpreterSegments(segments, tool) {
     if (payload !== null) {
       for (const p of SEGMENT_PATTERNS) if (p.re.test(payload)) return p.name;
     }
-    if (payload !== null && isOutwardEasCommand(payload, tool, splitCommand)) return EAS_PATTERN;
+    if (payload !== null && splitCommand(payload).some((s) => isOutwardEasCommand(s, tool, splitCommand))) return EAS_PATTERN;
   }
   return null;
 }
@@ -1163,6 +1199,12 @@ function classifyDestructive(command, depth = 0, tool = "Bash") {
   }
   return unparsedRedirect(lastBare);
 }
+function payloadsOf(parsed, tool, wrapped = parsed.segments.map((s) => matchWrapper(s, tool))) {
+  return [
+    ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }] : []),
+    ...parsed.substitutions.map((s) => ({ text: s, tool }))
+  ];
+}
 function classifyText(command, depth, tool) {
   if (!command || typeof command !== "string") return null;
   if (wrapperForcePush(command)) return "git push --force";
@@ -1181,11 +1223,13 @@ function classifyText(command, depth, tool) {
       const wrapped = segments.map((s) => matchWrapper(s, tool));
       const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
       if (interpHit) return interpHit;
-      const payloads = [
-        ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }] : []),
-        ...substitutions.map((s) => ({ text: s, tool }))
-      ];
-      for (const payload of payloads) {
+      const spoken = dropMessageBodies(view, tool, true);
+      const said = spoken === view ? null : payloadsOf(parseExecutable(normalizeEscapes(spoken, tool)), tool);
+      for (const payload of payloadsOf({ segments, substitutions }, tool, wrapped)) {
+        const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
+        if (inner && !(said && inner === EAS_PATTERN)) return inner;
+      }
+      for (const payload of said ?? []) {
         const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
         if (inner) return inner;
       }

@@ -19,9 +19,11 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 function verdict(command: string, tool = 'Bash', permissionMode = 'default'): string {
   const payload = { session_id: 'eas-built', hook_event_name: 'PreToolUse', tool_name: tool, permission_mode: permissionMode, tool_input: { command } };
-  const env = { ...process.env, CLAUDE_AGENT_ID: '', CI: '', SKIP_DESTRUCTIVE_GUARD: '', CCV3_GUARD_DECISIONS_LOG: join(scratch, 'guard.jsonl') };
+  // VITEST must be empty: with it set, the hook does not run main() and every row would read "allow".
+  const env = { ...process.env, VITEST: '', CLAUDE_AGENT_ID: '', CI: '', SKIP_DESTRUCTIVE_GUARD: '', CCV3_GUARD_DECISIONS_LOG: join(scratch, 'guard.jsonl') };
   const out = execFileSync('node', [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env }).trim();
-  return JSON.parse(out || '{}').hookSpecificOutput?.permissionDecision ?? 'allow';
+  expect(out, 'the hook printed nothing, so it did not run').not.toBe('');
+  return JSON.parse(out).hookSpecificOutput?.permissionDecision ?? 'allow';
 }
 
 /** Ask in default mode and deny under bypass, or allow in both. */
