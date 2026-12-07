@@ -607,8 +607,10 @@ function matchSegmentRow(part: string): string | null {
 /** The ways one line is read, with no quote reading: any view that matches asks. */
 function segmentViews(line: string, tool: string): Set<string> {
   const bases = [line, line.replace(/["']/g, ''), line.replace(/["'\\]/g, ''), line.replace(/`/g, ''), line.replace(/["'`]/g, '')];
-  // A closing ) or } glued to the target (`$(... dataAccessRoles)`) fails an end anchor: a space view too.
-  return new Set(bases.flatMap((base) => [base, stripRedirects(base, tool)]).flatMap((view) => [view, view.replace(/[)}]/g, ' ')]));
+  // A closer or separator glued to the target (`dataAccessRoles)`, `...Roles&`) fails an end anchor: space views
+  // too. The separator view cuts nothing, so a quoted separator earlier in the line keeps the head with the target.
+  return new Set(bases.flatMap((base) => [base, stripRedirects(base, tool)])
+    .flatMap((view) => [view, view.replace(/[)}]/g, ' '), view.replace(/[;&|]/g, ' ')]));
 }
 
 /**
@@ -624,7 +626,8 @@ function namesSegmentCall(command: string, tool: string): string | null {
     for (const view of segmentViews(line, tool)) {
       // The whole line and each statement: a split end lets an end anchor match, and the whole line keeps a call
       // whose quoted argument holds a separator.
-      for (const part of [view, ...view.split(/;|&&|\|\||\|/)]) {
+      // Two splits, added up: a single "&" glued to the target needs the second one, which also cuts inside "2>&1".
+      for (const part of [view, ...view.split(/;|&&|\|\||\|/), ...view.split(/[;&|]/)]) {
         const hit = matchSegmentRow(part);
         if (hit) return hit;
       }

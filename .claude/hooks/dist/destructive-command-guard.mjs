@@ -1272,7 +1272,7 @@ function matchSegmentRow(part) {
 }
 function segmentViews(line, tool) {
   const bases = [line, line.replace(/["']/g, ""), line.replace(/["'\\]/g, ""), line.replace(/`/g, ""), line.replace(/["'`]/g, "")];
-  return new Set(bases.flatMap((base) => [base, stripRedirects(base, tool)]).flatMap((view) => [view, view.replace(/[)}]/g, " ")]));
+  return new Set(bases.flatMap((base) => [base, stripRedirects(base, tool)]).flatMap((view) => [view, view.replace(/[)}]/g, " "), view.replace(/[;&|]/g, " ")]));
 }
 function namesSegmentCall(command, tool) {
   const text = tool === "PowerShell" ? command : blankDocHeredocBody(command);
@@ -1280,7 +1280,7 @@ function namesSegmentCall(command, tool) {
   for (const line of lines) {
     if (!SEGMENT_HINT.test(line.replace(/["'\\`]/g, ""))) continue;
     for (const view of segmentViews(line, tool)) {
-      for (const part of [view, ...view.split(/;|&&|\|\||\|/)]) {
+      for (const part of [view, ...view.split(/;|&&|\|\||\|/), ...view.split(/[;&|]/)]) {
         const hit = matchSegmentRow(part);
         if (hit) return hit;
       }
