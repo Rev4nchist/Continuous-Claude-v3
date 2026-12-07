@@ -239,7 +239,14 @@ function segmentHit(segment: string, tool: string, split: Split, depth: number):
   return commandsOf(segment, tool).some((words) => commandHit(words, tool, split, depth));
 }
 
-/** True when the segment runs a guarded EAS or Expo command. `split` cuts a command line into segments. */
+/**
+ * True when the segment runs a guarded EAS or Expo command. `split` cuts a command line into segments.
+ * A throw asks: this guard reads shell text, so a fault in it fails closed.
+ */
 export function isOutwardEasCommand(segment: string, tool: string, split: Split): boolean {
-  return segmentHit(segment, tool, split, 0);
+  try {
+    return segmentHit(segment, tool, split, 0);
+  } catch {
+    return true;
+  }
 }

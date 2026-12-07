@@ -566,6 +566,8 @@ function dropMessageBodies(view: string, tool: string): string {
 }
 
 const splitCommand = (command: string): string[] => parseExecutable(command).segments;
+// The EAS and Expo program names as whole words. `eas.json` is a file, not the CLI.
+const EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight)(?:\.cmd|\.exe)?(?![-\w.])/i;
 
 /**
  * Join line continuations and resolve escapes, so a pattern sees the command the shell sees.
@@ -584,19 +586,20 @@ export function normalizeEscapes(s: string, tool: string): string {
  * Test SEGMENT_PATTERNS against each top-level command segment (quotes kept). Joining continuations
  * first matters: otherwise a multi-line Invoke-RestMethod splits into segments no pattern can see whole.
  */
-function classifySegments(view: string, tool: string): string | null {
+export function classifySegments(view: string, tool: string, parse = parseExecutable): string | null {
   try {
-    for (const seg of parseExecutable(normalizeEscapes(view, tool)).segments) {
+    for (const seg of parse(normalizeEscapes(view, tool)).segments) {
       for (const p of SEGMENT_PATTERNS) if (p.re.test(seg)) return p.name;
     }
     // PowerShell: `\` never escapes a quote (`cd "C:\app\"; eas build` runs eas). parseExecutable follows bash
     // rules, so the two are parted here, for this check only.
     const text = normalizeEscapes(dropMessageBodies(view, tool), tool);
-    for (const seg of parseExecutable(tool === 'PowerShell' ? text.replace(/\\(?=["'])/g, '\\ ') : text).segments) {
+    for (const seg of parse(tool === 'PowerShell' ? text.replace(/\\(?=["'])/g, '\\ ') : text).segments) {
       if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
     }
   } catch {
-    // fail-open
+    // fail-open for every pattern but one: a text that names an EAS word asks.
+    if (EAS_WORD.test(view)) return EAS_PATTERN;
   }
   return null;
 }
@@ -706,8 +709,7 @@ const GUARDED_VERBS: RegExp[][] = [
   [/\bgit\b/i, /\b(?:reset|clean|push|checkout|restore|switch|branch|worktree|submodule|rebase|stash|update-ref|reflog|gc|filter-branch|filter-repo)\b/i],
   [/\bdocker(?:-compose)?\b/i, /\b(?:prune|rm|rmi|down)\b/i],
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
-  // `eas.json` is a file, not the CLI.
-  [/(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight)(?:\.cmd|\.exe)?(?![-\w.])/i],
+  [EAS_WORD],
 ];
 
 function unparsedRedirect(bare: string): string | null {

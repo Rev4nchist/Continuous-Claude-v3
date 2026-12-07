@@ -706,7 +706,11 @@ function segmentHit(segment, tool, split, depth) {
   return commandsOf(segment, tool).some((words) => commandHit(words, tool, split, depth));
 }
 function isOutwardEasCommand(segment, tool, split) {
-  return segmentHit(segment, tool, split, 0);
+  try {
+    return segmentHit(segment, tool, split, 0);
+  } catch {
+    return true;
+  }
 }
 
 // src/shared/destructive-classifier.ts
@@ -1170,20 +1174,22 @@ function dropMessageBodies(view, tool) {
   return out.join("\n");
 }
 var splitCommand = (command) => parseExecutable(command).segments;
+var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight)(?:\.cmd|\.exe)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
   if (tool !== "PowerShell") return s.replace(/\\\r?\n/g, " ");
   return s.replace(/`\r?\n/g, " ").replace(/`([A-Za-z0-9])/g, "$1").replace(/`./g, "").replace(/\\(\r?\n)/g, "\\ $1");
 }
-function classifySegments(view, tool) {
+function classifySegments(view, tool, parse = parseExecutable) {
   try {
-    for (const seg2 of parseExecutable(normalizeEscapes(view, tool)).segments) {
+    for (const seg2 of parse(normalizeEscapes(view, tool)).segments) {
       for (const p of SEGMENT_PATTERNS) if (p.re.test(seg2)) return p.name;
     }
     const text = normalizeEscapes(dropMessageBodies(view, tool), tool);
-    for (const seg2 of parseExecutable(tool === "PowerShell" ? text.replace(/\\(?=["'])/g, "\\ ") : text).segments) {
+    for (const seg2 of parse(tool === "PowerShell" ? text.replace(/\\(?=["'])/g, "\\ ") : text).segments) {
       if (isOutwardEasCommand(seg2, tool, splitCommand)) return EAS_PATTERN;
     }
   } catch {
+    if (EAS_WORD.test(view)) return EAS_PATTERN;
   }
   return null;
 }
@@ -1248,8 +1254,7 @@ var GUARDED_VERBS = [
   [/\bgit\b/i, /\b(?:reset|clean|push|checkout|restore|switch|branch|worktree|submodule|rebase|stash|update-ref|reflog|gc|filter-branch|filter-repo)\b/i],
   [/\bdocker(?:-compose)?\b/i, /\b(?:prune|rm|rmi|down)\b/i],
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
-  // `eas.json` is a file, not the CLI.
-  [/(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight)(?:\.cmd|\.exe)?(?![-\w.])/i]
+  [EAS_WORD]
 ];
 function unparsedRedirect(bare) {
   let found = false;
