@@ -125,7 +125,8 @@ import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.m
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
 import { killTree, processChildren } from './lib/proc.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
-import { primaryRoot } from '../lib/resolve-deps.mjs';
+import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
+import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
 import { windowsTests } from './test-scripts-list.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
@@ -137,6 +138,7 @@ import { claimCliRun2, noRun2TapText } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase } from './lib/merge-base.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
+import { stateRoot } from './local-review/record.mjs';
 import { BAND_SET_FILES, REVIEWER_SET_DIR, REVIEWER_SET_FILES } from '../eval/review-eval/engine-version.mjs';
 import { demotedDecision, liveRecordsRoot, savePair } from '../eval/review-eval/band-state.mjs';
 import { acquire as acquireRunLock, lockMode, logRun, releaseSync as releaseRunLockSync, setHeavy, setPhase, waitForGrant } from '../coordination/run-lock.mjs';
@@ -2296,6 +2298,61 @@ export function logCliMissing(entry, env = process.env) {
   } catch { /* a log problem never stops the run */ }
 }
 
+// ---------- the engine step (card re-gate-shadow-run: report-only) ----------
+// One advisory run of the local review engine on a head that passed. The run adds one 'engine' row before the stamp (never a FAIL) and starts nothing.
+// After the stamp, the END row and the lock release, main() starts a detached worker and does not wait for it: the PRIMARY checkout's
+// local-review.mjs --range <base>..<head> --live-range --branch <branch>. That script pins the engine at fork/main (until --live-range is there, the pinned
+// copy refuses it), holds its own time limit and start limits, and writes the record and its finish line. Its output goes to <records>/cli-pairs/shadow-logs/.
+
+/** True unless PRE_PR_ENGINE is 0. The command line uses it; the library entry adds no engine row unless the caller passes `engine`. */
+export const engineEnabled = (env = process.env) => env.PRE_PR_ENGINE !== '0';
+
+/** { row, shadow }: the engine row of the run, and what to start after the stamp (null: nothing). */
+function engineStep({ engine, mode, base, head, branch, baseCommit, failed }) {
+  const why = !engine ? 'the engine step is off (PRE_PR_ENGINE=0)'
+    : mode !== 'ccv3' ? 'not a CCv3 repository: the engine reviews CCv3 only'
+      : base !== 'main' ? `the base is ${base}, not main: the engine reviews against main only`
+        : failed || !head || !branch || !baseCommit ? 'the head did not pass: no engine run' : null;
+  if (why) return { row: { ...result('engine', 'SKIP', why), skipReason: 'engine' }, shadow: null };
+  return { row: result('engine', 'NOTE', 'the engine run starts in the background after the stamp (report only)'), shadow: { head, branch, baseCommit } };
+}
+
+/** Starts the detached worker and returns { pid, logPath }. Nobody waits for it. Throws when it cannot start. */
+export function spawnShadowWorker({ root, head, branch, baseCommit, env = process.env, recordsRoot = stateRoot({ env }), now = new Date(), spawn: start = spawnDetachedHidden }) {
+  const primary = primaryRootStrict(root); // strict: the worker must never hold a builder worktree
+  if (!primary) throw new Error('cannot find the primary checkout');
+  const childEnv = { ...env };
+  delete childEnv.LOCAL_REVIEW_PINNED; // the engine pins itself at fork/main
+  const dir = path.join(recordsRoot, 'cli-pairs', 'shadow-logs');
+  mkdirSync(dir, { recursive: true });
+  const logPath = path.join(dir, `${head.slice(0, 8)}-${now.toISOString().replace(/:/g, '-')}.log`);
+  const args = [path.join(primary, 'scripts', 'github', 'local-review.mjs'), '--range', `${baseCommit}..${head}`, '--live-range', '--branch', branch, '--json'];
+  const fd = openSync(logPath, 'a');
+  try {
+    const child = start(process.execPath, args, { cwd: primary, env: childEnv, stdio: ['ignore', fd, fd] });
+    child.on('error', () => {}); // a late spawn error must not end a passed run; the missing pid reports it
+    if (!child.pid) throw new Error('the worker process did not start');
+    child.unref();
+    return { pid: child.pid, logPath };
+  } finally { closeSync(fd); }
+}
+
+/**
+ * The end of a run in main(): the END row, the lock release, then (only after a PASS) the shadow worker and one line about it. The worker starts after
+ * the release, so it holds no run-lock place. A worker that cannot start changes nothing: the stamp stands.
+ */
+export function endRun({ root, run, reportEnd, releaseLock, startShadow = spawnShadowWorker, say }) {
+  reportEnd();
+  releaseLock();
+  if (!run.ok || !run.shadow) return;
+  try {
+    const { pid, logPath } = startShadow({ root, ...run.shadow });
+    say(`pre-pr: engine run started in the background (pid ${pid}, report only); log ${logPath}`);
+  } catch (err) {
+    say(`pre-pr: the engine run did not start (${String(err?.message ?? err).split('\n')[0]}); the stamp stands`);
+  }
+}
+
 /** True when this change set runs the hooks-vitest gate: the heavy part of a run (the run lock counts it apart). */
 export const isHeavyRun = (paths, externals = []) => gatesFor(paths, externals).some((g) => g.id === 'hooks-vitest');
 
@@ -2319,7 +2376,7 @@ async function startCrStep(args) {
 const gateFailedWhileReviewLine = (gateId) => `pre-pr: gate ${gateId} FAILED; waiting for the CLI review to end so its output is saved`;
 
 /**
- * Runs every step. Writes the log always and the stamp only on a full pass. Returns { ok, results, lines, head, branch, logPath, stampPath }.
+ * Runs every step. Writes the log always and the stamp only on a full pass. Returns { ok, results, lines, head, branch, logPath, stampPath, shadow }.
  * The CodeRabbit step starts BEFORE the first test gate when every fast step passed (summary, git, changes, evidence, env) and PRE_PR_SERIAL_CR is not 1;
  * the gates run beside it and the run waits for it before git:stable. A review that is alive when this function throws is stopped (H4).
  */
@@ -2354,7 +2411,7 @@ export function resolveConfig({ root, git, readFile = readFileSync, config }) {
   return config ?? loadStricterConfig({ root, git, readFile });
 }
 
-async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = (r, b) => fetchBase(r, b), ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {} }, ctl) {
+async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = (r, b) => fetchBase(r, b), ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined }, ctl) {
   const serialCr = env.PRE_PR_SERIAL_CR === '1';
   const stampPath = path.join(root, STAMP_REL);
   const runId = randomUUID();
@@ -2473,6 +2530,9 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
   if (crStep.skipReason === 'answer-key') guardLog({ hook: 'pre-pr', decision: 'answer-key', reason: crStep.detail, count: crStep.answerKeyPaths, head });
   // A tree that was already dirty at the start is reported once, by git:clean.
   if (head !== null && !results.some((r) => r.step === 'git:clean' && r.status === 'FAIL')) results.push(measure(() => checkStable(git, head)));
+  // Card re-gate-shadow-run: one engine row before the stamp, and what main() starts after it. Never a FAIL, so it cannot change ok.
+  const eng = engine === undefined ? null : engineStep({ engine, mode, base, head, branch, baseCommit, failed: results.some((r) => r.status === 'FAIL') });
+  if (eng) results.push(eng.row);
   const ok = head !== null && !results.some((r) => r.status === 'FAIL');
   const lines = formatLines(results);
   const bodySha = createHash('sha256').update(String(bodyText ?? '')).digest('hex');
@@ -2487,7 +2547,7 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
     const crSkipped = cr?.status === 'SKIP';
     writeFileSync(stampPath, JSON.stringify({ head, branch, at: now.toISOString(), body_sha256: bodySha, base_commit: baseCommit || null, summary_sha256: summary.sha ?? null, summary_ok: summary.ok === true, cr_finished_runs: crFinished, cr_partial_earned: partialSkip.earned, cr_unreviewed_files: partialSkip.unreviewed, cr_skipped: crSkipped, cr_skip_reason: crSkipped ? cr.skipReason ?? null : null, cr_docs_only: crSkipped && cr.skipReason === 'docs-only', cr_answer_key: crSkipped && cr.skipReason === 'answer-key', answer_key_paths: crSkipped && cr.skipReason === 'answer-key' ? cr.answerKeyPaths ?? 0 : 0, docs_verified: docsVerified, cr_retry_minutes: crSkipped ? cr.retryMinutes ?? null : null, results: slim }, null, 2));
   }
-  return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null };
+  return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null, shadow: eng?.shadow ?? null };
 }
 
 /**
@@ -2827,8 +2887,14 @@ async function main() {
   const run = await runPrePr({
     root, mode, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
     keepGoing: args.includes('--keep-going'), crTimeout: crTimeoutMs(args), log: (line) => console.error(line), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() }, ...(held ? { onPhase: held.onPhase } : {}),
+    engine: engineEnabled(),
   });
-  if (held) reportRunEnd({ pid: process.pid, head: run.head ? run.head.slice(0, 8) : null, run, startedAt });
+  endRun({
+    root, run,
+    reportEnd: () => { if (held) reportRunEnd({ pid: process.pid, head: run.head ? run.head.slice(0, 8) : null, run, startedAt }); },
+    releaseLock: () => { try { releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }); } catch { /* the store is gone */ } },
+    say: args.includes('--json') ? (line) => console.error(line) : (line) => console.log(line), // under --json stdout stays one JSON document
+  });
   if (args.includes('--json')) {
     console.log(JSON.stringify({ ok: run.ok, head: run.head, branch: run.branch, logPath: run.logPath, stampPath: run.stampPath, results: run.results.map(({ step, status, detail, notes }) => ({ step, status, detail, notes })) }));
   } else {

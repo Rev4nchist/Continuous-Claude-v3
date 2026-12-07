@@ -112,6 +112,10 @@ process.env.RUN_LOCK_DIR = mkdtempSync(path.join(os.tmpdir(), 'prepr-runlock-env
 // Card re-prepr-cli-consumer: a passing CLI run copies its output to <records root>/cli-pairs. The default records root is this variable, so a run
 // that forgets to inject one writes to a temp folder, never to the live ~/.claude/state/local-review. Children inherit process.env.
 process.env.LOCAL_REVIEW_STATE_DIR = mkdtempSync(path.join(os.tmpdir(), 'prepr-records-env-'));
+// Card re-gate-shadow-run: the engine step and its worker read the cursor ledger and the grok slots. Both go to temp files for this process and its children.
+const FX_STATE = mkdtempSync(path.join(os.tmpdir(), 'prepr-cursor-env-'));
+process.env.CURSOR_REVIEW_LEDGER = path.join(FX_STATE, 'cursor-review-ledger.jsonl');
+process.env.CCV3_GROK_SLOTS_FILE = path.join(FX_STATE, 'grok-slots.json');
 const LOCK_SAMPLES_ENV ={ ...process.env, RUN_LOCK_TEST_SAMPLES: JSON.stringify({ free: [8, 8, 8], load: [10, 10, 10] }) };
 const tempLedger = () =>path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-ledger-')), 'coderabbit-paid.jsonl');
 
@@ -6094,4 +6098,230 @@ test('AM8: an app gate named like an inherited Object member is refused with one
   assert.deepEqual(gateRuns, []);
   assert.ok(result.lines.some((l) => /^FAIL\b.*app_gates/.test(l)), result.lines.join('\n'));
   assert.ok(!existsSync(path.join(repo.dir, STAMP_REL)), 'no stamp');
+});
+
+/// ---------- card re-gate-shadow-run, fix round: the engine row, the shadow worker and the order after the stamp (plan section 1) ----------
+// pre-pr starts no engine while it runs. It adds one 'engine' row before the stamp (only when the caller passes `engine`), returns `shadow` (what to
+// start, or null), and main() calls endRun: END row, lock release, spawnShadowWorker, one line. The worker is detached and nobody waits for it.
+// Plain words for the two seams the cases inject: spawn(cmd, args, options) is spawnDetachedHidden; startShadow(target) is spawnShadowWorker.
+
+const fxTemp = (label) => mkdtempSync(path.join(os.tmpdir(), `prepr-fx-${label}-`));
+const fxEngineRows = (result) => result.results.filter((r) => r.step === 'engine');
+const fxReal = (p) => nodeFs.realpathSync.native(p);
+const fxWait = async (cond, ms) => {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  return cond();
+};
+
+test('FX-P1: a passing CCv3 run on base main holds one engine NOTE row in the results and in the stamp, and returns what to start', async () => {
+  const repo = makeRepo();
+  const { result } = await prePr(repo, { engine: true, skipCr: true });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  const rows = fxEngineRows(result);
+  assert.equal(rows.length, 1, result.lines.join('\n'));
+  assert.equal(rows[0].status, 'NOTE');
+  assert.match(rows[0].detail, /starts in the background after the stamp/);
+  const stamp = JSON.parse(readFileSync(result.stampPath, 'utf8'));
+  assert.deepEqual(stamp.results.filter((r) => r.step === 'engine'), [{ step: 'engine', status: 'NOTE', detail: rows[0].detail }]);
+  assert.deepEqual(result.shadow, { head: repo.head, branch: 'feat/x', baseCommit: git(repo.dir, 'merge-base', 'HEAD', 'main') });
+});
+
+test('FX-P2: engine off is a SKIP row and nothing to start; the stamp differs from the engine-on stamp only in the engine row; a caller that passes no engine option gets no row', async () => {
+  assert.equal(PRE.engineEnabled({}), true);
+  assert.equal(PRE.engineEnabled({ PRE_PR_ENGINE: '0' }), false);
+  const repo = makeRepo();
+  const at = new Date();
+  const stampOf = async (engine) => {
+    const { result } = await prePr(repo, { engine, skipCr: true, now: at });
+    assert.equal(result.ok, true, result.lines.join('\n'));
+    return { result, stamp: JSON.parse(readFileSync(result.stampPath, 'utf8')) };
+  };
+  const off = await stampOf(false);
+  assert.deepEqual(fxEngineRows(off.result).map((r) => r.status), ['SKIP'], off.result.lines.join('\n'));
+  assert.match(fxEngineRows(off.result)[0].detail, /\boff\b/);
+  assert.equal(off.result.shadow, null);
+  const on = await stampOf(true);
+  const without = (s) => ({ ...s, results: s.results.filter((r) => r.step !== 'engine') });
+  assert.deepEqual(without(on.stamp), without(off.stamp));
+  const unwired = await stampOf(undefined);
+  assert.equal(fxEngineRows(unwired.result).length, 0);
+  assert.ok(!unwired.result.shadow);
+});
+
+test('FX-P3: a run that is not CCv3 gets an engine SKIP row that says so, and nothing to start', async () => {
+  const repo = makeRepo();
+  const { result } = await prePr(repo, { engine: true, mode: 'app', config: APP_CONFIG([{ id: 'app-test', cmd: 'node', args: ['--test'], timeoutMs: 60000 }]), skipCr: true });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.deepEqual(fxEngineRows(result).map((r) => r.status), ['SKIP'], result.lines.join('\n'));
+  assert.match(fxEngineRows(result)[0].detail, /CCv3/);
+  assert.equal(result.shadow, null);
+});
+
+test('FX-P4: a run on a base that is not main gets an engine SKIP row that says so, and nothing to start', async () => {
+  const repo = makeRepo();
+  git(repo.dir, 'branch', 'dev', 'main');
+  const { result } = await prePr(repo, { engine: true, base: 'dev', skipCr: true });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.deepEqual(fxEngineRows(result).map((r) => r.status), ['SKIP'], result.lines.join('\n'));
+  assert.match(fxEngineRows(result)[0].detail, /\bbase\b.*\bmain\b/);
+  assert.equal(result.shadow, null);
+});
+
+test('FX-P5: a head that fails (a fast step, or a gate) returns nothing to start, and the engine row is never a FAIL', async () => {
+  for (const [label, extra] of [['evidence', { bodyText: 'not an evidence block\n' }], ['gate', { exec: () => ({ status: 1, stdout: '', stderr: 'red' }) }]]) {
+    const repo = makeRepo();
+    const { result } = await prePr(repo, { engine: true, skipCr: true, ...extra });
+    assert.equal(result.ok, false, `${label}: ${result.lines.join('\n')}`);
+    assert.equal(result.shadow, null, label);
+    assert.ok(!fxEngineRows(result).some((r) => r.status === 'FAIL'), label);
+  }
+});
+
+test('FX-P6: a SIGTERM during the run leaves no engine process: pre-pr has started none before its end', () => {
+  const repo = makeRepo();
+  const dir = fxTemp('sigterm');
+  const pidFile = path.join(dir, 'engine.pid');
+  // A planted engine in the temp checkout, ignored by git so the tree stays clean and the change set stays docs-only.
+  mkdirSync(path.join(repo.dir, 'scripts', 'github'), { recursive: true });
+  writeFileSync(path.join(repo.dir, 'scripts', 'github', 'local-review.mjs'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => process.exit(0), 60000);`);
+  writeFileSync(path.join(repo.dir, '.git', 'info', 'exclude'), 'scripts/\n');
+  const script = path.join(dir, 'child.mjs');
+  writeFileSync(script, `import { existsSync, readFileSync } from 'node:fs';
+import { installRunLockHandlers, runPrePr } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'pre-pr.mjs')).href)};
+const config = JSON.parse(readFileSync(${JSON.stringify(path.join(REPO_ROOT, 'review-router.config.json'))}, 'utf8'));
+const nap = new Int32Array(new SharedArrayBuffer(4));
+installRunLockHandlers();
+await runPrePr({
+  root: ${JSON.stringify(repo.dir)}, base: 'main', config, engine: true, skipCr: true, crStore: null, bodyText: 'Proof type: docs\\n', fetch: () => null, guardLog: () => {},
+  envCheck: ({ gates }) => ({ fail: null, others: [], note: null, blocked: new Set(), gates }),
+  summaryCheck: () => ({ result: { step: 'summary', status: 'PASS', detail: 'stub summary', notes: [] }, sha: 'a'.repeat(64), ok: true }),
+  exec: () => ({ status: 0, stdout: 'Tests  1 passed (1)\\n', stderr: '' }),
+  gateLogPath: ${JSON.stringify(path.join(dir, 'gates.jsonl'))}, ledgerPath: ${JSON.stringify(path.join(dir, 'paid.jsonl'))},
+  osvLockfiles: [], findOsv: () => null, findPssa: () => null,
+  // Called after the gates: the run is still going. Give a started engine 3 s to show itself, then stop the run as a closed terminal does.
+  findZizmor: () => {
+    const end = Date.now() + 3000;
+    while (!existsSync(${JSON.stringify(pidFile)}) && Date.now() < end) Atomics.wait(nap, 0, 0, 50);
+    console.log('SIGNAL');
+    process.emit('SIGTERM');
+    return null;
+  },
+});
+console.log('RAN TO THE END');
+`);
+  const r = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0;
+  try {
+    assert.match(r.stdout, /SIGNAL/, `${r.stdout}\n${r.stderr}`);
+    assert.equal(r.status, 143, `${r.stdout}\n${r.stderr}`);
+    assert.equal(pid, 0, `an engine process (pid ${pid}) was started before the run ended`);
+  } finally {
+    // The pid comes from the file our own planted engine wrote a moment ago: stop only that one.
+    if (pid > 0) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  }
+});
+
+const fxSteps = (run, over = {}) => {
+  const order = [];
+  const targets = [];
+  const said = [];
+  const args = {
+    root: 'C:/builder', run,
+    reportEnd: () => order.push('end-row'), releaseLock: () => order.push('release'),
+    startShadow: (target) => { order.push('spawn'); targets.push(target); return { pid: 4242, logPath: 'C:/records/cli-pairs/shadow-logs/aaaaaaaa-1.log' }; },
+    say: (line) => { order.push('say'); said.push(line); },
+    ...over,
+  };
+  return { order, targets, said, args };
+};
+const FX_SHADOW = { head: 'a'.repeat(40), branch: 'feat/x', baseCommit: 'b'.repeat(40) };
+
+test('FX-P7: after a PASS the order is END row, lock release, spawn, one line; the spawn gets the checkout, head, branch and base commit', async () => {
+  const s = fxSteps({ ok: true, shadow: FX_SHADOW });
+  await PRE.endRun(s.args);
+  assert.deepEqual(s.order, ['end-row', 'release', 'spawn', 'say']);
+  assert.deepEqual(s.targets, [{ root: 'C:/builder', ...FX_SHADOW }]);
+  assert.equal(s.said.length, 1);
+  assert.match(s.said[0], /shadow-logs/);
+});
+
+test('FX-P8: a failed head, or a run with nothing to start, still writes the END row and releases the lock, and spawns nothing', async () => {
+  for (const [label, run] of [['failed', { ok: false, shadow: null }], ['failed with a stale target', { ok: false, shadow: FX_SHADOW }], ['off', { ok: true, shadow: null }]]) {
+    const s = fxSteps(run);
+    await PRE.endRun(s.args);
+    assert.deepEqual(s.order, ['end-row', 'release'], label);
+  }
+});
+
+test('FX-P9: a worker that cannot start never turns a passed run into an error: one line says why', async () => {
+  const s = fxSteps({ ok: true, shadow: FX_SHADOW }, { startShadow: () => { throw new Error('spawn EACCES'); } });
+  await PRE.endRun(s.args);
+  assert.equal(s.said.length, 1, JSON.stringify(s.said));
+  assert.match(s.said[0], /EACCES/);
+});
+
+/** A primary checkout with a builder worktree on feat/x. `engine` is the text of the primary's scripts/github/local-review.mjs. */
+function fxCheckouts(engine = '') {
+  const primary = fxTemp('primary');
+  git(primary, 'init', '-q', '-b', 'main');
+  mkdirSync(path.join(primary, 'scripts', 'github'), { recursive: true });
+  writeFileSync(path.join(primary, 'scripts', 'github', 'local-review.mjs'), engine);
+  git(primary, 'add', '.');
+  git(primary, 'commit', '-q', '-m', 'base');
+  const builder = path.join(fxTemp('builder'), 'wt');
+  git(primary, 'worktree', 'add', '-q', '-b', 'feat/x', builder);
+  return { primary, builder, recordsRoot: path.join(fxTemp('records'), 'local-review') };
+}
+const fxFakeSpawn = (calls) => (cmd, args, options) => {
+  const call = { cmd, args, options, unref: 0 };
+  calls.push(call);
+  if (Array.isArray(options?.stdio) && typeof options.stdio[1] === 'number') nodeFs.writeSync(options.stdio[1], 'to stdout\n');
+  if (Array.isArray(options?.stdio) && typeof options.stdio[2] === 'number') nodeFs.writeSync(options.stdio[2], 'to stderr\n');
+  return { pid: 4242, unref: () => { call.unref += 1; }, on: () => {} };
+};
+
+test('FX-P10: the worker is the PRIMARY checkout\'s local-review.mjs with cwd there, never the builder worktree, as a live-range run that pins itself', async () => {
+  const c = fxCheckouts();
+  const calls = [];
+  const env = { PATH: process.env.PATH, KEEP: '1', LOCAL_REVIEW_PINNED: 'f'.repeat(40) };
+  await PRE.spawnShadowWorker({ root: c.builder, ...FX_SHADOW, recordsRoot: c.recordsRoot, env, now: new Date('2026-12-07T10:00:00Z'), spawn: fxFakeSpawn(calls) });
+  assert.equal(calls.length, 1);
+  const [{ cmd, args, options }] = calls;
+  assert.equal(cmd, process.execPath);
+  assert.equal(fxReal(args[0]), fxReal(path.join(c.primary, 'scripts', 'github', 'local-review.mjs')));
+  assert.deepEqual(args.slice(1), ['--range', `${FX_SHADOW.baseCommit}..${FX_SHADOW.head}`, '--live-range', '--branch', 'feat/x', '--json']);
+  assert.equal(fxReal(options.cwd), fxReal(c.primary));
+  assert.equal(options.env.KEEP, '1');
+  assert.equal('LOCAL_REVIEW_PINNED' in options.env, false);
+});
+
+test('FX-P11: the worker writes stdout and stderr to <records>/cli-pairs/shadow-logs/<head8>-<time>.log, and the parent calls unref', async () => {
+  const c = fxCheckouts();
+  const calls = [];
+  const out = await PRE.spawnShadowWorker({ root: c.builder, ...FX_SHADOW, recordsRoot: c.recordsRoot, env: {}, now: new Date('2026-12-07T10:00:00Z'), spawn: fxFakeSpawn(calls) });
+  assert.equal(path.dirname(out.logPath), path.join(c.recordsRoot, 'cli-pairs', 'shadow-logs'));
+  assert.match(path.basename(out.logPath), /^aaaaaaaa-[\w.-]+\.log$/);
+  assert.ok(readFileSync(out.logPath, 'utf8').includes('to stdout\nto stderr\n'), 'both streams reach the log file');
+  assert.equal(calls[0].options.stdio[0], 'ignore');
+  assert.equal(calls[0].unref, 1);
+  assert.equal(out.pid, 4242);
+});
+
+test('FX-P12: with the real spawn the parent ends at once and the worker lives on to write its log from the primary checkout', async () => {
+  const c = fxCheckouts("setTimeout(() => process.stdout.write(`DONE ${JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) })}\\n`), 4000);\n");
+  const dir = fxTemp('parent');
+  const script = path.join(dir, 'parent.mjs');
+  writeFileSync(script, `import { spawnShadowWorker } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'pre-pr.mjs')).href)};
+const out = await spawnShadowWorker(${JSON.stringify({ root: c.builder, ...FX_SHADOW, recordsRoot: c.recordsRoot })});
+process.stdout.write(JSON.stringify(out));
+`);
+  const r = spawnSync(process.execPath, [script], { cwd: c.builder, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  const { logPath } = JSON.parse(r.stdout);
+  assert.doesNotMatch(readFileSync(logPath, 'utf8'), /DONE/, 'the parent did not wait for the worker');
+  assert.equal(await fxWait(() => /DONE .*\n/.test(readFileSync(logPath, 'utf8')), 30_000), true, 'the worker survived the parent');
+  const done = JSON.parse(/DONE (.*)\n/.exec(readFileSync(logPath, 'utf8'))[1]);
+  assert.equal(fxReal(done.cwd), fxReal(c.primary));
+  assert.deepEqual(done.argv.slice(0, 4), ['--range', `${FX_SHADOW.baseCommit}..${FX_SHADOW.head}`, '--live-range', '--branch']);
 });
