@@ -528,24 +528,41 @@ dash.calc('burnup', {
     const [g, b] = c.split('~');
     laneList(el, (R('lanes') || []).filter((l) => l.state !== 'done' && l.never_claimed === 'y' && l.project === g && (l.band || 'none') === b).sort((x, y) => N(y.age_d) - N(x.age_d)), { empty: 'No lanes in this cell.' });
   }, { what: 'the lanes' });
-  /* Weekly bars: heights from the per-day rows; labels and tooltips print the weekly cells. */
+  /* The weekly rules, pure (page-code.test.mjs P16 runs this block). A blank cell is a count the publishing check held back: it is no height,
+     no part of the rank and it marks its week as not shown. A real 0 is a 0. */
+  /*weekly-rules:start*/
+  const weekCell = (rows, wk, goalKey) => { const r = rows.find((q) => q.week_end === wk && q.goal === goalKey); return !r || r.closed === '' ? null : N(r.closed); };
+  const weekRow = (rows, wk, top, goalsAll) => {
+    const o = { week_end: wk, held: false, h: 0 };
+    const add = (k) => { const v = weekCell(rows, wk, k); if (v === null) { o.held = true; return 0; } return v; };
+    for (const k of top) o[k] = add(k);
+    o.other = goalsAll.filter((k) => !top.includes(k)).reduce((a, k) => a + add(k), 0);
+    o.h = [...top, 'other'].reduce((a, k) => a + o[k], 0);
+    return o;
+  };
+  const weekRank = (rows) => {
+    const m = new Map();
+    for (const r of rows) if (r.goal !== '_all') m.set(r.goal, (m.get(r.goal) ?? 0) + (r.closed === '' ? 0 : N(r.closed)));
+    return [...m].sort((a, b) => b[1] - a[1]);
+  };
+  /*weekly-rules:end*/
+  /* Weekly bars: heights from the per-goal rows of weekly.csv; labels and tooltips print the weekly cells. */
   draw('weekly', ['weekly', 'goals'], (el) => {
     const rows = R('weekly'), focus = P().p_goal;
     const weeks = [...new Set(rows.map((r) => r.week_end))].sort();
     const wkOf = new Map(rows.filter((r) => r.goal === '_all').map((r) => [r.week_end, r]));
-    /* The stack heights are the per-goal rows of weekly.csv: the page adds up no daily rows. */
-    const height = (wk, goalKey) => N(rows.find((r) => r.week_end === wk && r.goal === goalKey)?.closed);
-    const rank = d3.rollups(rows.filter((r) => r.goal !== '_all'), (v) => d3.sum(v, (r) => N(r.closed)), (r) => r.goal).sort((a, b) => b[1] - a[1]);
+    const rank = weekRank(rows);
     const top = focus ? [focus] : rank.slice(0, K.top_goals).map((x) => x[0]);
     const keys = [...top, 'other'];
     const COL = focus ? ['var(--lb-c0)', 'var(--cds-chart-muted)'] : ['var(--lb-c0)', 'var(--lb-c1)', 'var(--lb-c2)', 'var(--cds-chart-muted)'];
     const goalsAll = R('goals').map((g) => g.key);
-    const table = weeks.map((wk) => { const o = { week_end: wk }; for (const k of top) o[k] = height(wk, k); o.other = d3.sum(goalsAll.filter((k) => !top.includes(k)), (k) => height(wk, k)); o.h = keys.reduce((a, k) => a + o[k], 0); return o; });
+    const table = weeks.map((wk) => weekRow(rows, wk, top, goalsAll));
+    const heldWk = new Set(table.filter((r) => r.held).map((r) => r.week_end));
     const w = Math.max(17.5 * REM, el.clientWidth), ht = 13.75 * REM, m = { t: 22, r: 8, b: 40, l: 34 };
     const x = d3.scaleBand().domain(weeks).range([m.l, w - m.r]).padding(0.3);
     const bw = Math.min(56, x.bandwidth());
     const y = d3.scaleLinear().domain([0, d3.max(table, (r) => r.h) || 1]).nice().range([ht - m.b, m.t]);
-    const totText = (wk) => { const r = wkOf.get(wk); return !r || r.closed === '' ? 'not shown' : r.closed; };
+    const totText = (wk) => { const r = wkOf.get(wk); return !r || r.closed === '' || heldWk.has(wk) ? 'not shown' : r.closed; };
     const svg = d3.create('svg').attr('viewBox', `0 0 ${w} ${ht}`).attr('height', ht).attr('role', 'img')
       .attr('aria-label', `Lanes closed per week for 5 weeks: ${weeks.map((wk) => `week to ${day(wk)} ${totText(wk)}`).join(', ')}.`);
     svg.append('g').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(4).tickSize(-(w - m.l - m.r))).call((a) => a.select('.domain').remove());

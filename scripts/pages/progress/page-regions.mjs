@@ -32,6 +32,8 @@ export function regionProblems(text) {
   for (const n of new Set(attr(text, 'data-draw'))) if (!handled.has(n)) bad.push(`the draw name ${n} has no handler in the page script`);
   if (/data-field="holder"|\br\.holder\b|'lanes',\s*'holder'/.test(text)) bad.push('a holder is drawn on a lane row: the card never shows a holder');
   if (!/\bdata-area-table\b/.test(text)) bad.push('the by-area table (data-area-table) is missing');
-  if (!/\bdata-row="unmapped"/.test(text)) bad.push('the by-area table has no unmapped row');
+  // The row must sit inside the by-area table element: a row elsewhere on the page, or a mention in a script, is not the table's row.
+  const table = /<table\b[^>]*\bdata-area-table\b[^>]*>[\s\S]*?<\/table>/.exec(text)?.[0] ?? '';
+  if (!/\bdata-row="unmapped"/.test(table)) bad.push('the by-area table has no unmapped row inside it');
   return [...new Set(bad)];
 }
