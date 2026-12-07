@@ -31,7 +31,9 @@ import test, { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BAND_SET_FILES, REVIEWER_SET_FILES, computeVersions as realComputeVersions } from '../eval/review-eval/engine-version.mjs';
 import { readLines } from '../eval/review-eval/read-audit.mjs';
-import { checkPin } from './local-review.mjs';
+import { checkPin, pinEngine } from './local-review.mjs';
+import { writeRecord } from './local-review/record.mjs';
+import { engineEvidence, readEngineInput } from './review-status.mjs';
 import {
   DEFAULT_BAND_COUNTS, FROZEN_LABEL, REHEARSAL_LABEL, SWEEP_EXIT, WEEKLY_LIVE_CAP, liveStarts, main, parseArgs, parseWorktrees, planOrder, proveCopy, sweepVersions,
 } from './local-review-sweep.mjs';
@@ -1372,21 +1374,167 @@ test('T18b reader openNotRun: a via:"pre-pr" line (another engine sha) at an ope
   assert.equal(reportOf(w).skipped.alreadyRun, 0);
 });
 
-test('T18e a via:"pre-pr" line of the SAME engine never blocks the head: ok, twice failed and void shadow lines leave it a sweep target (seat ruling 2026-12-07)', async () => {
-  // Breaks when: alreadyRun counts a shadow line. A shadow record is not counted and not audited, so the sweep must still write its own record at that head.
-  const same = { engineSha: null };
+// ---------- the REAL reviewHead beside a shadow record: only the agent is stubbed (git, the review tree and the records are real; gh is a fake) ----------
+
+/** A temp repo: the real engine and config as fork/main (`sha`), and one PR commit (`head`) on feat/e2e. */
+function realEngineRepo() {
+  const repo = engineRepo();
+  repo.commit('seed');
+  const tracked = spawnSync('git', ['ls-files', '-z', '--', 'scripts/github', 'scripts/ratchets', 'review-router.config.json'], { cwd: REPO_ROOT, encoding: 'utf8' }).stdout
+    .split('\0').filter((f) => f && !f.endsWith('.test.mjs') && !f.split('/').includes('fixtures'));
+  // The working-tree bytes, so the engine under test is the one of this checkout.
+  for (const rel of tracked) { mkdirSync(path.dirname(path.join(repo.dir, rel)), { recursive: true }); copyFileSync(path.join(REPO_ROOT, rel), path.join(repo.dir, rel)); }
+  put(repo.dir, 'src/app.mjs', 'l1\nl2\nl3\n');
+  gitOk(repo.git, 'add', '-A');
+  gitOk(repo.git, 'commit', '-q', '-m', 'real engine');
+  const sha = gitOk(repo.git, 'rev-parse', 'HEAD');
+  gitOk(repo.git, 'update-ref', 'refs/remotes/fork/main', sha);
+  gitOk(repo.git, 'checkout', '-q', '-b', 'feat/e2e');
+  put(repo.dir, 'src/app.mjs', 'l1\nl2\nl3\nl4\n');
+  gitOk(repo.git, 'add', '-A');
+  gitOk(repo.git, 'commit', '-q', '-m', 'pr change');
+  return { ...repo, sha, head: gitOk(repo.git, 'rev-parse', 'HEAD') };
+}
+
+/** A world with PR 21 open on feat/e2e. `agentCalls` counts every agent run; the agent is the only stub of the engine. */
+function realWorld(repo) {
+  const pull = pullOf(21, { head: repo.head, ref: 'feat/e2e' });
+  pull.base.sha = repo.sha;
+  const w = world({ pulls: [pull] });
+  const agentCalls = [];
+  const agent = { cmd: 'fake-node', prefixArgs: [] };
+  const runAgent = async (spec) => { agentCalls.push(spec); return agentRunIn(spec.cwd); };
+  const engineDeps = { agentVersion: () => '2026.11.01-test' };
+  const over = { git: repo.git, root: repo.dir, importEngine: undefined, computeVersions: undefined, runAgent, agent, engineDeps };
+  return { w, over, agentCalls, runAgent, agent };
+}
+
+const pinnedArgv = (repo) => ['--engine-sha', repo.sha, '--frozen-sha', repo.sha];
+const sweepLines = (w) => jsonl(listFile(w)).filter((r) => r.via !== 'pre-pr');
+
+/** The pre-pr shadow run of the head: the real reviewHead of a pinned copy, as `--live-range` runs it. */
+async function shadowRun(repo, rw) {
+  const { w, runAgent, agent } = rw;
+  const pin = pinEngine({ root: repo.dir, env: { PATH: 'x' } }, { git: repo.git, stateRoot: w.stateRoot, stateDir: path.dirname(w.stateRoot) });
+  assert.equal(pin.ok, true, pin.reason);
+  const engine = await import(pathToFileURL(path.join(pin.dir, 'scripts', 'github', 'local-review.mjs')).href);
+  const r = await engine.reviewHead({ range: `${repo.sha}..${repo.head}`, liveRange: true, branch: 'feat/e2e', root: repo.dir }, {
+    env: { PATH: 'x', LOCAL_REVIEW_PINNED: repo.sha }, git: repo.git, runAgent, agent, agentVersion: () => '2026.11.01-test', readOpenPr: async () => null,
+    stateRoot: w.stateRoot, cursorLedger: w.cursorLedger, tmpRoot: w.tmpRoot, now: () => NOW - 3600_000,
+    liveStateRoot: path.join(w.T, 'live-elsewhere'), liveCursorLedger: path.join(w.T, 'live-cursor-ledger.jsonl'),
+  });
+  assert.equal(r.exit, 0, JSON.stringify(r));
+  const record = JSON.parse(readFileSync(r.recordPath, 'utf8'));
+  assert.equal(record.trusted, true, 'the shadow record is one READY can accept');
+  assert.equal(record.pr, null);
+  return record;
+}
+
+/** What READY reads at the head, from the temp state only. */
+function readyAt(w, head) {
+  const env = { LOCAL_REVIEW_STATE_DIR: w.stateRoot, CURSOR_REVIEW_LEDGER: w.cursorLedger };
+  return engineEvidence({ ...readEngineInput({ branch: 'feat/e2e', head, env }), head });
+}
+
+test('T18e a via:"pre-pr" line of the SAME engine never blocks the head: with ok, twice failed and void shadow lines the REAL engine runs and the sweep writes its own line (seat ruling 2026-12-07)', async () => {
+  // Breaks when: alreadyRun counts a shadow line, or the open-head call has no fresh: true (the engine then answers "range done" on the shadow record).
+  const repo = realEngineRepo();
+  const same = { engineSha: null, head: repo.head };
   const cases = [
     [prePrLine(same)],
     [prePrLine({ ...same, status: 'failed' }), prePrLine({ ...same, status: 'failed', runId: 'pp-2' })],
     [prePrLine({ ...same, audit: 'void' })],
   ];
   for (const lines of cases) {
-    const w = world({ pulls: [pullOf(3)] });
+    const label = JSON.stringify(lines.map((l) => [l.status, l.audit]));
+    const { w, over, agentCalls } = realWorld(repo);
+    writeRecord({ runId: 'pp-1', pr: null, branch: 'feat/e2e', head: repo.head, status: 'ok', trusted: false, coverage: { complete: true }, findings: [], ts: new Date(NOW - DAY).toISOString() }, { stateRoot: w.stateRoot });
     seedList(w, lines);
-    assert.equal(await sweep(w), SWEEP_EXIT.OK, w.logs.join('\n'));
-    assert.equal(stubCalls().length, 1, `the open head ran beside ${JSON.stringify(lines.map((l) => [l.status, l.audit]))}`);
+    assert.equal(await sweep(w, [], over), SWEEP_EXIT.OK, w.logs.join('\n'));
+    assert.equal(agentCalls.length, 1, `the open head ran beside ${label}: ${w.logs.join('\n')}`);
+    assert.deepEqual(sweepLines(w).map((r) => [r.head, r.status]), [[repo.head, 'ok']], label);
     assert.equal(reportOf(w).skipped.alreadyRun, 0);
   }
+});
+
+test('T19 a head with a complete shadow record: the sweep writes one counted line and exactly one start mark, a second pass adds neither, and READY still reads the shadow record', async () => {
+  // Breaks when: the open-head call has no fresh: true (range done: no line, and one more start mark on every pass).
+  const repo = realEngineRepo();
+  const rw = realWorld(repo);
+  const { w, over, agentCalls } = rw;
+  const shadow = await shadowRun(repo, rw);
+  assert.equal(existsSync(startsFile(w)), false, 'a shadow run writes no start mark');
+  assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(agentCalls.length, 2, 'the shadow run and one sweep run');
+  assert.deepEqual(sweepLines(w).map((r) => [r.head, r.status, r.counted]), [[repo.head, 'ok', true]], JSON.stringify(sweepLines(w)));
+  assert.equal(jsonl(startsFile(w)).length, 1);
+  assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(agentCalls.length, 2);
+  assert.equal(sweepLines(w).length, 1);
+  assert.equal(jsonl(startsFile(w)).length, 1);
+  const ready = readyAt(w, repo.head);
+  assert.deepEqual([ready.state, ready.runId], ['ok', shadow.runId], JSON.stringify(ready.ignored));
+});
+
+test('T19b a complete shadow record whose finish line was never written: no start mark and no engine call on any pass, and READY reads the shadow record', async () => {
+  // Breaks when: the sweep marks the head (READY then ignores a record that no finish line names, for good), also with a fresh call for an older line.
+  const repo = realEngineRepo();
+  for (const older of [[], [prePrLine({ head: repo.head, status: 'failed', runId: 'pp-old' })]]) {
+    const rw = realWorld(repo);
+    const { w, over, agentCalls } = rw;
+    const shadow = await shadowRun(repo, rw);
+    rmSync(listFile(w));
+    if (older.length) seedList(w, older);
+    for (let pass = 1; pass <= 2; pass += 1) {
+      assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+      assert.equal(existsSync(startsFile(w)), false, `pass ${pass}, ${older.length} older line(s): no start mark`);
+      assert.equal(agentCalls.length, 1, `pass ${pass}: only the shadow run used the agent`);
+      assert.deepEqual(Object.values(reportOf(w).skipped.engineSkip), [1], JSON.stringify(reportOf(w).skipped));
+    }
+    assert.equal(sweepLines(w).length, 0);
+    const ready = readyAt(w, repo.head);
+    assert.deepEqual([ready.state, ready.runId], ['ok', shadow.runId], JSON.stringify(ready.ignored));
+  }
+});
+
+test('T19c a range the engine would answer "range done" gets no new start mark: the record of a sweep killed before its finish line keeps one mark over later passes', async () => {
+  // Breaks when: the mark is appended before the sweep knows that the engine will run.
+  const repo = realEngineRepo();
+  const { w, over, agentCalls } = realWorld(repo);
+  await sweep(w, pinnedArgv(repo), { ...over, audit: () => { throw new Error('planted kill'); } }).catch(() => {});
+  assert.equal(jsonl(startsFile(w)).length, 1);
+  assert.equal(sweepLines(w).length, 0, 'no finish line: the sweep died first');
+  for (let pass = 1; pass <= 2; pass += 1) {
+    assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+    assert.equal(jsonl(startsFile(w)).length, 1, `pass ${pass}: no new mark`);
+    assert.equal(agentCalls.length, 1);
+    assert.equal(reportOf(w).skipped.engineSkip['range done: a complete record exists at this head'], 1);
+  }
+});
+
+test('T19e an engine skip the sweep cannot foresee leaves one mark for that head and engine over many passes; a new head gets its own mark', async () => {
+  // Breaks when: every pass appends one more mark for a head that is marked already (an empty delta, a skip-listed author, a band that is off).
+  const { repo, prHead, sha } = repoWithHeads();
+  const { w, over } = pinnedWorld(repo, [pullOf(6, { band: 'HIGH', head: prHead, result: 'skip' })]);
+  for (let pass = 1; pass <= 3; pass += 1) {
+    assert.equal(await sweep(w, ['--engine-sha', sha], over), SWEEP_EXIT.OK, w.logs.join('\n'));
+    assert.deepEqual(jsonl(startsFile(w)).map((m) => m.head), [prHead], `pass ${pass}`);
+  }
+  assert.equal(stubCalls().length, 3, 'the engine is still asked on each pass');
+  w.pulls = [pullOf(6, { band: 'HIGH', head: sha, result: 'skip' })];
+  assert.equal(await sweep(w, ['--engine-sha', sha], over), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.deepEqual(jsonl(startsFile(w)).map((m) => m.head), [prHead, sha]);
+});
+
+test('T19d an untrusted (rehearsal) record at the head does not stop a trusted pinned run: the check before the mark uses the engine trust rule', async () => {
+  // Breaks when: the "range done" check reads every record, while the pinned engine reads trusted records only.
+  const repo = realEngineRepo();
+  const { w, over, agentCalls } = realWorld(repo);
+  writeRecord({ runId: 'rehearsal-1', pr: 21, branch: 'feat/e2e', head: repo.head, status: 'ok', trusted: false, coverage: { complete: true }, findings: [], ts: new Date(NOW - DAY).toISOString() }, { stateRoot: w.stateRoot });
+  assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(agentCalls.length, 1);
+  assert.equal(jsonl(startsFile(w)).length, 1);
+  assert.equal(sweepLines(w).length, 1);
 });
 
 test('T18c reader earlierTargets: a via:"pre-pr" line at an earlier CLI-Major head does not stop the earlier-head run', async () => {

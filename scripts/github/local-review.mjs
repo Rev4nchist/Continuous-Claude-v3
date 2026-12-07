@@ -14,6 +14,8 @@
  * --range <base>..<head> --live-range --branch <name> is the one range run that is LIVE: the shadow run pre-pr starts after its stamp. It runs from a pinned engine,
  * takes no eval flag, needs the head at the tip of the branch and the base at merge-base(fork/main, head), applies an open PR of the branch (draft, author, labels),
  * reserves each attempt as a shadow start, and appends a finish line to cli-pairs/sweep-runs.jsonl after its record.
+ * It reads its shadow quota (it reserves nothing) before it pins and again before it takes a slot. At most 2 shadow runs wait for a slot at one time:
+ * the next one exits 3. After the wait a head that is no longer the branch tip is refused.
  *
  * Run without LOCAL_REVIEW_PINNED, it pins the engine first: it extracts scripts/ and review-router.config.json at fork/main to
  * <state>/local-review/engine/<sha>/ and starts that copy as a child process. The pinned process refuses (exit 2) when its own file is
@@ -41,7 +43,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  BAND_MODEL, DEFAULT_REPO, EXIT, MODEL_ALLOWLIST, buildAgentEnv, defaultLedgerPath, finishRun, isExcluded, prepareReview, reserveRun,
+  BAND_MODEL, DEFAULT_REPO, EXIT, MODEL_ALLOWLIST, buildAgentEnv, checkShadowRun, defaultLedgerPath, finishRun, isExcluded, prepareReview, reserveRun,
   resolveAgent, runAgent,
 } from './cursor-review.mjs';
 import { pidAlive, withLock } from './lib/file-lock.mjs';
@@ -66,6 +68,8 @@ const SLOT_LOG_EVERY_MS = 60_000;
 /** How long a review waits for one of its slots before it exits 3. local_review.slot_wait_min in review-router.config.json overrides it. */
 export const DEFAULT_SLOT_WAIT_MIN = 60;
 const SLOT_GRACE_MS = 10 * MIN;
+/** How many --live-range (shadow) runs may wait for a slot at one time. A waiting worker holds processes and memory. */
+const SHADOW_MAX_WAITING = 2;
 const TMP_GRACE_MS = 30 * MIN;
 const KEEP_ENGINES = 3;
 const SHA40 = /^[0-9a-f]{40}$/;
@@ -524,14 +528,45 @@ function slotDeps(deps) {
   };
 }
 
-function tryTake({ file, runKey, max, timeoutMs, sole }, d) {
+/** The waiting list sits beside slots.json, in its own file: an older engine copy rewrites slots.json with the active list only. */
+const waitingFile = (file) => `${file.replace(/\.json$/, '')}.waiting.json`;
+
+/** Call under the slot lock. True when runKey holds a waiting place (it takes a free one). A waiter with a dead pid, or older than its wait, holds none. */
+function holdPlace(file, runKey, { maxWaiting, waitMs }, d, t) {
+  const list = waitingFile(file);
+  const live = readSlots(list).filter((e) => d.pidAlive(e.pid) && t - Date.parse(e.startedAt) <= waitMs + SLOT_GRACE_MS);
+  if (live.some((e) => e.runKey === runKey)) return true;
+  if (live.length >= maxWaiting) return false;
+  writeSlots(list, [...live, { runKey, pid: d.pid, startedAt: new Date(t).toISOString() }]);
+  return true;
+}
+
+/**
+ * Takes runKey off the waiting list, under the slot lock. A held lock or a failed write leaves the entry (it stops counting when this process ends)
+ * and never throws: the caller may hold a slot by now.
+ */
+function leavePlace(file, runKey, d) {
+  try {
+    withLock(file, { lockWaitMs: d.lockWaitMs, lockStaleMs: 30_000 }, () => {
+      const list = waitingFile(file);
+      writeSlots(list, readSlots(list).filter((e) => e.runKey !== runKey));
+    });
+  } catch (err) {
+    d.log(`waiting list not updated: ${err.message}`);
+  }
+}
+
+function tryTake({ file, runKey, max, timeoutMs, sole, queue }, d) {
   mkdirSync(path.dirname(file), { recursive: true });
   return withLock(file, { lockWaitMs: d.lockWaitMs, lockStaleMs: 30_000 }, () => {
     const t = d.now();
     const alive = (e) => d.pidAlive(e.pid) && t - Date.parse(e.startedAt) <= timeoutMs + SLOT_GRACE_MS;
     const live = readSlots(file).filter(alive);
     if (sole && live.some((e) => String(e.runKey).startsWith(sole))) return { ok: false, reason: 'same-head' };
-    if (live.length >= max) return { ok: false, reason: 'busy', active: live.length };
+    if (live.length >= max) {
+      if (queue && !holdPlace(file, runKey, queue, d, t)) return { ok: false, reason: 'queue-full' };
+      return { ok: false, reason: 'busy', active: live.length };
+    }
     writeSlots(file, [...live, { runKey, pid: d.pid, startedAt: new Date(t).toISOString() }]);
     return { ok: true };
   });
@@ -541,24 +576,33 @@ function tryTake({ file, runKey, max, timeoutMs, sole }, d) {
  * Takes one of `max` slots in slots.json ({active:[{runKey,pid,startedAt}]}), under the lock only for the take. Entries with a dead pid or an age
  * over timeoutMs + 10 min are dropped. At the limit it polls every 15 s until waitMs has passed and logs when it starts to wait and then about once a minute.
  * With `sole` (a runKey prefix) a live holder of that prefix refuses at once.
- * -> { ok:true } | { ok:false, reason:'busy'|'lock'|'same-head' }. deps (tests): { now, pidAlive, pid, sleep, lockWaitMs, pollMs, log }.
+ * With `maxWaiting` the run waits only while it holds one of that many places on the waiting list (all callers with maxWaiting share the list), and it
+ * leaves the list when this call ends. No free place: reason 'queue-full' at once.
+ * -> { ok:true } | { ok:false, reason:'busy'|'lock'|'same-head'|'queue-full' }. deps (tests): { now, pidAlive, pid, sleep, lockWaitMs, pollMs, log }.
  */
-export async function takeSlot({ runKey, max, timeoutMs, waitMs, file, sole }, deps = {}) {
+export async function takeSlot({ runKey, max, timeoutMs, waitMs, file, sole, maxWaiting }, deps = {}) {
   const d = slotDeps(deps);
   const began = d.now();
   const deadline = began + waitMs;
+  const queue = maxWaiting !== undefined && waitMs > 0 ? { maxWaiting, waitMs } : null;
   let lastLogAt = -Infinity;
-  for (;;) {
-    const r = tryTake({ file, runKey, max, timeoutMs, sole }, d);
-    if (r.ok || r.reason === 'lock' || r.reason === 'same-head') return r;
-    const left = deadline - d.now();
-    if (left <= 0) return r;
-    const waited = d.now() - began;
-    if (waited - lastLogAt >= SLOT_LOG_EVERY_MS) {
-      lastLogAt = waited;
-      d.log(`waiting for a review slot: ${r.active} of ${max} slots busy; waited ${Math.round(waited / 1000)} s of ${Math.round(waitMs / 1000)} s`);
+  let waits = false;
+  try {
+    for (;;) {
+      const r = tryTake({ file, runKey, max, timeoutMs, sole, queue }, d);
+      if (r.ok || r.reason !== 'busy') return r;
+      waits = true;
+      const left = deadline - d.now();
+      if (left <= 0) return r;
+      const waited = d.now() - began;
+      if (waited - lastLogAt >= SLOT_LOG_EVERY_MS) {
+        lastLogAt = waited;
+        d.log(`waiting for a review slot: ${r.active} of ${max} slots busy; waited ${Math.round(waited / 1000)} s of ${Math.round(waitMs / 1000)} s`);
+      }
+      await d.sleep(Math.min(d.pollMs, left));
     }
-    await d.sleep(Math.min(d.pollMs, left));
+  } finally {
+    if (queue && waits) leavePlace(file, runKey, d);
   }
 }
 
@@ -659,6 +703,12 @@ function baseConfig(s) {
 
 const labelReadable = (l) => typeof (typeof l === 'string' ? l : l?.name) === 'string';
 
+/** True when head is the commit refs/heads/<branch> names now. */
+function atTip(d, branch, head) {
+  const tip = d.git(['show-ref', '--verify', '--hash', `refs/heads/${branch}`]);
+  return tip.status === 0 && String(tip.stdout).trim() === head;
+}
+
 /**
  * The guards of --live-range, and what an open PR adds to the synthetic pull (draft, author, labels). The record folder is the branch's, where READY reads it.
  * Throws BAD_INPUT (exit 2) when the head is not the tip of refs/heads/<branch>, the range base is not merge-base(<remote>/main, head), or the open PR, its
@@ -666,8 +716,7 @@ const labelReadable = (l) => typeof (typeof l === 'string' ? l : l?.name) === 's
  */
 async function liveTarget(s, target) {
   const { d, opts: { branch } } = s;
-  const tip = d.git(['show-ref', '--verify', '--hash', `refs/heads/${branch}`]);
-  if (tip.status !== 0 || String(tip.stdout).trim() !== target.head) throw badInput(`--live-range: ${target.head.slice(0, 8)} is not the tip of refs/heads/${branch}`);
+  if (!atTip(d, branch, target.head)) throw badInput(`--live-range: ${target.head.slice(0, 8)} is not the tip of refs/heads/${branch}`);
   const base = d.git(['merge-base', target.head, `refs/remotes/${d.remote}/main`]);
   if (base.status !== 0 || String(base.stdout).trim() !== target.pullBaseSha) throw badInput(`--live-range: the range base ${target.pullBaseSha.slice(0, 8)} is not merge-base(${d.remote}/main, head)`);
   let pr;
@@ -745,6 +794,23 @@ function liveClash(why, P, live) {
 /** The live paths of a run: the injected ones (tests), else the real defaults with no environment override. */
 const liveOf = (deps) => ({ root: deps.liveStateRoot ?? recordsRoot({ env: {} }), cursorLedger: deps.liveCursorLedger ?? defaultLedgerPath({}) });
 
+/** The cap ref of a live run on a branch folder name. */
+const branchRef = (slug) => `branch-${slug}`;
+
+/** The result of a start the ledger refuses: a lock or an unreadable ledger is a failure (exit 1), every limit is exit 3. */
+const refuseStart = (d, stopped) => refuse(d, ['lock', 'ledger-unreadable'].includes(stopped.reason) ? EXIT.FAILED : EXIT.CAP, stopped.detail ?? `${stopped.reason} reached (${stopped.count})`);
+
+/**
+ * The shadow quota of a --live-range run, read only (card re-gate-shadow-run, E6): the refusal result, or null when a start has room now. It is read
+ * before the costly work (the pin, the open-PR read, the slot wait, the review tree). reserveRun stays the authority.
+ */
+function shadowQuotaStop(d, branch, liveCap) {
+  let ref;
+  try { ref = branchRef(branchSlug(branch)); } catch { return null; } // the target step refuses a bad branch name
+  const r = checkShadowRun(d.P.cursorLedger, ref, { now: d.now, liveCap });
+  return r.ok ? null : refuseStart(d, r);
+}
+
 /**
  * The cap ref of a run. An eval run (evalRun) has its own ref, so it neither eats the live per-branch cap nor meets it. The eval budget caps it
  * (review-eval/budget.mjs). A flag run adds its arm key, so two arms on one head or range have two refs.
@@ -753,7 +819,7 @@ function refOf(s) {
   const { target } = s;
   const arm = s.armKey === null ? '' : `-${s.armKey}`;
   if (target.range && s.opts.liveRange !== true) return `eval-range-${target.pullBaseSha.slice(0, 8)}-${target.head.slice(0, 8)}${arm}`;
-  return s.evalRun ? `eval-${target.pr}-${target.head.slice(0, 8)}${arm}` : `branch-${s.slug}`;
+  return s.evalRun ? `eval-${target.pr}-${target.head.slice(0, 8)}${arm}` : branchRef(s.slug);
 }
 
 /**
@@ -1087,7 +1153,7 @@ function saveTrace(s, { prep, final, record, dir, verifyRuns = [] }) {
 async function stageRun(s, c) {
   const { d } = s;
   c.out = await runAttempts(s, c.prep, c.plan);
-  if (c.out.stopped && !c.out.prev) return refuse(d, ['lock', 'ledger-unreadable'].includes(c.out.stopped.reason) ? EXIT.FAILED : EXIT.CAP, c.out.stopped.detail ?? `${c.out.stopped.reason} reached (${c.out.stopped.count})`);
+  if (c.out.stopped && !c.out.prev) return refuseStart(d, c.out.stopped);
   c.final = c.out.prev;
   return null;
 }
@@ -1196,11 +1262,17 @@ async function withSlot(s) {
   const { d, cfg } = s;
   const lead = `${s.ref}@${s.target.head.slice(0, 12)}-`;
   const runKey = `${lead}${d.slotDeps.pid ?? process.pid}-${randomUUID().slice(0, 8)}`;
-  const sole = s.opts.liveRange === true ? lead : undefined; // card re-gate-shadow-run: one shadow run for a head at a time
-  const slot = await takeSlot({ runKey, max: cfg.max_concurrent, timeoutMs: (s.timeoutMs + grokWaitMs({}, d.env)) * (1 + cfg.retry_max), waitMs: cfg.slot_wait_min * MIN, file: d.P.slots, sole }, d.slotDeps);
+  const live = s.opts.liveRange === true;
+  const sole = live ? lead : undefined; // card re-gate-shadow-run: one shadow run for a head at a time
+  const slot = await takeSlot({ runKey, max: cfg.max_concurrent, timeoutMs: (s.timeoutMs + grokWaitMs({}, d.env)) * (1 + cfg.retry_max), waitMs: cfg.slot_wait_min * MIN, file: d.P.slots, sole, maxWaiting: live ? SHADOW_MAX_WAITING : undefined }, d.slotDeps);
   if (slot.reason === 'same-head') return refuse(d, EXIT.CAP, 'a review of the same head already holds a slot');
+  if (slot.reason === 'queue-full') return refuse(d, EXIT.CAP, `${SHADOW_MAX_WAITING} shadow runs already wait for a review slot: this head gets no shadow run`);
   if (!slot.ok) return refuse(d, EXIT.CAP, slot.reason === 'busy' ? `all ${cfg.max_concurrent} review slots are busy after ${cfg.slot_wait_min} min` : slot.detail ?? 'the slot lock is held');
-  try { return await stepRun(s); } finally { releaseSlot({ runKey, file: d.P.slots }, d.slotDeps); }
+  try {
+    // The wait can be long: a newer commit on the branch makes this head superseded, and its review would spend a start for nothing.
+    if (live && !atTip(d, s.opts.branch, s.target.head)) return refuse(d, EXIT.REFUSED, `--live-range: ${s.target.head.slice(0, 8)} is no longer the tip of refs/heads/${s.opts.branch}: a newer head superseded it`);
+    return await stepRun(s);
+  } finally { releaseSlot({ runKey, file: d.P.slots }, d.slotDeps); }
 }
 
 const noTarget = (o) => (o.range === undefined && (!Number.isInteger(o.pr) || o.pr <= 0) ? 'a PR number or a range is required (--pr <n> or --range <base>..<head>)' : null);
@@ -1223,6 +1295,8 @@ async function runHead(opts, d) {
     backend: opts.backend ?? DEFAULT_BACKEND, promptVersion: opts.promptVersion ?? PROMPT_VERSION, engineMainSha: trust.mainSha, nonDefault: why !== null, why, armKey: null,
   };
   if (!s.cfg.enabled) return skip(d, { pr: opts.pr ?? null, ...(opts.range ? { range: opts.range } : {}), reason: 'local_review.enabled is false' });
+  const full = opts.liveRange === true ? shadowQuotaStop(d, opts.branch, s.cfg.weekly_live_cap) : null; // before the open-PR read and the slot
+  if (full) return full;
   const early = (await stepTarget(s)) ?? stepBand(s) ?? stepModel(s) ?? (await stepRange(s));
   if (early) return early;
   s.agent = d.agent ?? resolveAgent({ env: d.env });
@@ -1315,6 +1389,19 @@ function report(r, json, out) {
   else if (r.reason) out(`local-review: ${r.reason}`);
 }
 
+/**
+ * The shadow quota before the pin: the exit code of a refusal (written to the output), or null. No pinned copy exists yet, so the live cap comes from
+ * this checkout's config (an unreadable one leaves the default of reserveRun). The pinned engine reads the quota again with its own config.
+ */
+function quotaBeforePin(args, deps, out) {
+  const d = makeDeps(args, deps);
+  const conf = loadConfig(d.configPath);
+  const stop = shadowQuotaStop(d, args.branch, conf.ok ? conf.cfg.weekly_live_cap : undefined);
+  if (!stop) return null;
+  report(stop, args.json, out);
+  return stop.exit;
+}
+
 /** Returns the exit code. deps (tests): reviewHead deps plus stdout, stderr, env, root, repoRoot (a function, default: git rev-parse), pinEngine, runAgent. */
 export async function main(argv, deps = {}) {
   const out = deps.stdout ?? ((s) => process.stdout.write(`${s}\n`));
@@ -1327,7 +1414,10 @@ export async function main(argv, deps = {}) {
   const clash = liveClash(nonDefaultWhy(args), statePaths(deps, env), liveOf(deps));
   if (clash) { err(`local-review: ${clash}`); return EXIT.REFUSED; }
   const root = deps.root ?? (deps.repoRoot ?? repoRoot)();
-  if (relaunching) return relaunch(argv, { root, env, out, err, deps });
+  if (relaunching) {
+    const full = args.liveRange === true ? quotaBeforePin({ ...args, root }, { ...deps, env, stderr: err }, out) : null;
+    return full ?? relaunch(argv, { root, env, out, err, deps });
+  }
   const gates = args.gates ? readTextArg('--gates', args.gates) : {};
   if (gates.error) { err(`local-review: ${gates.error}`); return EXIT.REFUSED; }
   const facts = args.facts ? readTextArg('--facts', args.facts) : {};

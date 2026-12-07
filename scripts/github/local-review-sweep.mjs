@@ -25,7 +25,9 @@
  *   runs fail does not spend a start in every sweep. The key has no kind: a line of an earlier-head run blocks the same head when it is the
  *   open head. An ok line blocks also when its record is incomplete. An open head with no list line is called without fresh; the engine
  *   then skips it itself, with no ledger start and no list line, when a complete record (status ok, coverage complete) exists at that
- *   branch and head (resolveRange 'done', local-review.mjs:353-360, :598). The branch name of an open pull is shape-checked (N3,
+ *   branch and head (resolveRange 'done' in local-review.mjs). A head with a via "pre-pr" line (a shadow record) is called with fresh, so the
+ *   sweep writes its own counted line. A pinned run asks first (noPinnedRun): no start mark and no call when the engine would answer 'done',
+ *   or when a complete shadow record at the head has no finish line. The branch name of an open pull is shape-checked (N3,
  *   branchShapeOk); a bad one is counted as badPull. The PR of a CLI head: by commit, then (no commit hit) by the
  *   worktree branch; exactly one candidate, on the worktree branch when one is known, else ambiguousPr or noPr. .failed.txt files are counted.
  * Order. CRITICAL, then HIGH, then MID and ELEVATED by the --band-counts share (pushes per risk band over 4 weeks; DEFAULT_BAND_COUNTS without
@@ -66,7 +68,7 @@ import { computeVersions as realComputeVersions, listsAt } from '../eval/review-
 import { auditReplay, defaultStatePath, newestByRunId, readLines } from '../eval/review-eval/read-audit.mjs';
 import { DEFAULT_REPO, countRuns, readLedger } from './cursor-review.mjs';
 import { LOCAL_REVIEW_DEFAULTS } from './local-review.mjs';
-import { branchSlug, stateRoot as recordsRoot } from './local-review/record.mjs';
+import { branchSlug, listRecords, stateRoot as recordsRoot } from './local-review/record.mjs';
 import { CATCHERS_JSON, parseAgentStream } from './pre-pr.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -95,6 +97,9 @@ const USAGE = 'usage: local-review-sweep.mjs [--engine-sha <sha40>] [--frozen-sh
 /** The engine's refusals of the pin rule (checkPin): every later run would be refused too, so the sweep stops. */
 const PIN_REFUSAL = /not started from a pinned engine copy|LOCAL_REVIEW_PINNED is not a 40-character sha|this process runs from .*: refused/;
 const DRY_NO_COMMITS = 'risk band unknown (commits not here)';
+/** The engine's skip reason for a head with a complete record (stepRange in local-review.mjs). */
+const RANGE_DONE = 'range done: a complete record exists at this head';
+const SHADOW_UNFINISHED = 'a shadow record with no finish line is at this head: READY reads it only while no start mark names the head';
 
 const clip = (s, n = 200) => (String(s).length > n ? `${String(s).slice(0, n - 3)}...` : String(s));
 const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
@@ -650,7 +655,7 @@ export function planOrder(targets, { bandCounts = DEFAULT_BAND_COUNTS, skipCriti
 // ---------- one run ----------
 
 /** The reviewHead call. Pinned: LOCAL_REVIEW_PINNED and no selfPath, so the copy's own path meets checkPin. Unpinned: engineHere, no pin in env. */
-async function callEngine(ctx, eng, t) {
+async function callEngine(ctx, eng, t, fresh) {
   const env = { ...ctx.env };
   delete env.LOCAL_REVIEW_PINNED;
   if (eng.pinned) env.LOCAL_REVIEW_PINNED = ctx.args.engineSha;
@@ -658,7 +663,7 @@ async function callEngine(ctx, eng, t) {
   if (eng.pinned) for (const k of ['selfPath', 'selfRoot', 'configPath']) delete extra[k];
   const earlier = t.kind === 'earlier-head';
   const opts = {
-    pr: t.pr, root: ctx.root, repo: ctx.repo, factsText: t.factsText, ...(eng.pinned ? {} : { engineHere: true }), ...(earlier ? { withholdBody: true, fresh: true } : {}),
+    pr: t.pr, root: ctx.root, repo: ctx.repo, factsText: t.factsText, ...(eng.pinned ? {} : { engineHere: true }), ...(earlier ? { withholdBody: true } : {}), ...(fresh ? { fresh: true } : {}),
   };
   const d = {
     ...extra, git: engineGit(ctx), gh: earlier ? headGh(ctx.gh, t.pr, t.head) : ctx.gh, env, stateRoot: ctx.records, cursorLedger: ctx.cursorLedger,
@@ -677,10 +682,12 @@ const startsPath = (ctx) => path.join(ctx.records, 'cli-pairs', 'sweep-starts.js
  * inside it, and the finish line (appendList) comes after the run and the audit. A kill between the two left a pinned-copy record that READY read as a
  * live one. This line goes to its own file (a start line in sweep-runs.jsonl would read as a failed line to alreadyRun) before the engine call;
  * review-status.mjs readEngineInput reads it. Pinned runs only. Returns false after one logged line when the mark cannot be written: no run without it.
+ * One mark per head and engine: READY reads only which heads are marked, so a head that the engine skips on each pass does not grow the file.
  */
 function appendStartMark(ctx, t) {
   const line = { v: 1, ts: new Date(ctx.now()).toISOString(), pinned: true, pr: t.pr, head: t.head, engineSha: ctx.args.engineSha, kind: t.kind };
   try {
+    if (readLines(startsPath(ctx)).some((m) => m?.pinned === true && m.head === t.head && m.engineSha === ctx.args.engineSha)) return true;
     mkdirSync(path.dirname(startsPath(ctx)), { recursive: true });
     ctx.appendFile(startsPath(ctx), `${JSON.stringify(line)}\n`);
     return true;
@@ -849,6 +856,43 @@ function noRecord(ctx, eng, t, res) {
   return null;
 }
 
+/**
+ * An earlier head always runs fresh. So does a head with a shadow finish line: the shadow record is not counted and not audited, and without fresh the
+ * engine would answer 'range done' on it, so the sweep would never write its own line there.
+ */
+const runsFresh = (ctx, t) => t.kind === 'earlier-head' || readList(ctx).some((r) => r.via === 'pre-pr' && r.head === t.head);
+
+/** True when a complete, trusted shadow record (pr null) at the head has a runId that no list line names: its finish line was never written (yet). */
+function unfinishedShadow(ctx, t) {
+  const named = new Set(readList(ctx).map((r) => r.runId));
+  return listRecords({ branch: t.branch, head: t.head }, { stateRoot: ctx.records, env: ctx.env }).records
+    .some(({ record: r }) => r.pr === null && r.trusted === true && r.status === 'ok' && r.coverage?.complete === true && !named.has(r.runId));
+}
+
+/** True when the engine copy would answer 'range done' to a call without fresh: its own resolveRange, with its own trust rule. A check that fails says false. */
+function rangeDone(ctx, eng, t) {
+  const { computeTrust, resolveRange } = eng.engine;
+  if (typeof computeTrust !== 'function' || typeof resolveRange !== 'function') return false;
+  const git = engineGit(ctx);
+  const isAncestor = (a, b) => git(['merge-base', '--is-ancestor', a, b]).status === 0;
+  try {
+    const trustedOnly = computeTrust({ selfRoot: eng.dir, git, remote: ctx.engineDeps.remote }).trusted;
+    return resolveRange({ branch: t.branch, head: t.head, trustedOnly }, { stateRoot: ctx.records, env: ctx.env, isAncestor }).mode === 'done';
+  } catch (err) {
+    ctx.log(`local-review-sweep: PR ${t.pr}: the range check before the start mark failed (${clip(String(err?.message ?? err))}): the engine decides`);
+    return false;
+  }
+}
+
+/**
+ * Why a pinned target gets no start mark and no engine call, or null. READY ignores a record at a marked head that no finish line names, so a mark is
+ * written only for a call that will run: never beside an unfinished shadow record, and never for a call the engine would answer with 'range done'.
+ */
+function noPinnedRun(ctx, eng, t, fresh) {
+  if (unfinishedShadow(ctx, t)) return SHADOW_UNFINISHED;
+  return !fresh && rangeDone(ctx, eng, t) ? RANGE_DONE : null;
+}
+
 /** Engine copy proof, cap check (with the retry room of that engine), the run, then the record steps. Returns a stop reason or null. */
 async function runTarget(ctx, t) {
   const eng = await loadEngine(ctx);
@@ -862,8 +906,15 @@ async function runTarget(ctx, t) {
     ctx.log(`local-review-sweep: live cap: ${load.liveStarts} live starts in 7 days + 1 + retry_max ${load.retryMax} pass the cap of ${load.cap}: the sweep stops`);
     return 'live-cap';
   }
+  const fresh = runsFresh(ctx, t);
+  const why = eng.pinned ? noPinnedRun(ctx, eng, t, fresh) : null;
+  if (why) {
+    bump(ctx.report.skipped.engineSkip, why);
+    ctx.log(`local-review-sweep: PR ${t.pr} at ${String(t.head).slice(0, 12)}: no start mark and no run (${why})`);
+    return null;
+  }
   if (eng.pinned && !appendStartMark(ctx, t)) return null;
-  const res = (await callEngine(ctx, eng, t)) ?? {};
+  const res = (await callEngine(ctx, eng, t, fresh)) ?? {};
   if (!res.recordPath) return noRecord(ctx, eng, t, res);
   ctx.runsStarted += 1;
   return afterRun(ctx, eng, t, res);

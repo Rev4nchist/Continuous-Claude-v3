@@ -184,34 +184,50 @@ function shadowRefusal({ entries, damaged }, { now, ref, reserve, liveCap, refCa
 }
 
 /**
+ * The ledger against every limit of one start: { refusal } or { total } (the runs of the week). Reads only. reserveRun runs it under the ledger lock;
+ * checkShadowRun runs it with no lock. The limit defaults live here, for both.
+ */
+function startLimits(file, entry, { t, cap = WEEKLY_CAP, perRefCap = PER_REF_CAP, shadowReserve = 100, liveCap = 150, shadowRefCap = 8 }) {
+  const shadow = entry.shadow === true;
+  let ledger;
+  try { ledger = parseLedger(ledgerText(file)); } catch (err) {
+    if (shadow) return { refusal: { ok: false, reason: 'ledger-unreadable', count: 0, detail: `ledger-unreadable: no shadow start without the counts (${err?.code ?? err?.message})` } };
+    ledger = { entries: [], damaged: 0 };
+  }
+  const { entries } = ledger;
+  const total = countRuns(entries, { now: t });
+  if (total >= cap) return { refusal: { ok: false, reason: 'cap', count: total } };
+  if (shadow) {
+    const refused = shadowRefusal(ledger, { now: t, ref: entry.ref, reserve: shadowReserve, liveCap, refCap: shadowRefCap });
+    return refused ? { refusal: refused } : { total };
+  }
+  const forRef = plainRefCount(entries, { now: t, ref: entry.ref });
+  return forRef >= perRefCap ? { refusal: { ok: false, reason: 'ref-cap', count: forRef } } : { total };
+}
+
+/**
+ * The read-only form of the shadow limits (card re-gate-shadow-run, E6): the refusal reserveRun would give a shadow start on this ref now, else
+ * { ok: true }. It writes and reserves nothing, so a later reserveRun can still refuse: reserveRun stays the authority. Options: now and the limits.
+ */
+export function checkShadowRun(file, ref, { now = Date.now, ...limits } = {}) {
+  return startLimits(file, { ref, shadow: true }, { ...limits, t: now() }).refusal ?? { ok: true };
+}
+
+/**
  * Counts, then appends a start line, under a lock, so two sessions cannot both take the last slot.
  * { ok: true, id, count } or { ok: false, reason: 'cap' | 'ref-cap' | 'lock', count }.
  * entry.shadow === true is a pre-pr shadow start (card re-gate-shadow-run). It takes no perRefCap. It is refused with 'shadow-reserve' (shadowReserve shadow
  * starts in 7 days), 'live-cap' (liveCap live starts: purpose review, ref not eval-), 'shadow-ref-cap' (shadowRefCap shadow starts on this ref) or
  * 'ledger-unreadable' (any read error but a missing file: it fails closed).
  */
-export function reserveRun(file, entry, { now = Date.now, cap = WEEKLY_CAP, perRefCap = PER_REF_CAP, shadowReserve = 100, liveCap = 150, shadowRefCap = 8, ...lockOpts } = {}) {
+export function reserveRun(file, entry, { now = Date.now, cap, perRefCap, shadowReserve, liveCap, shadowRefCap, ...lockOpts } = {}) {
   mkdirSync(path.dirname(file), { recursive: true });
   return withLock(file, lockOpts, () => {
-    const shadow = entry.shadow === true;
-    let ledger;
-    try { ledger = parseLedger(ledgerText(file)); } catch (err) {
-      if (shadow) return { ok: false, reason: 'ledger-unreadable', count: 0, detail: `ledger-unreadable: no shadow start without the counts (${err?.code ?? err?.message})` };
-      ledger = { entries: [], damaged: 0 };
-    }
-    const { entries } = ledger;
     const t = now();
-    const total = countRuns(entries, { now: t });
-    if (total >= cap) return { ok: false, reason: 'cap', count: total };
-    if (shadow) {
-      const refused = shadowRefusal(ledger, { now: t, ref: entry.ref, reserve: shadowReserve, liveCap, refCap: shadowRefCap });
-      if (refused) return refused;
-    } else {
-      const forRef = plainRefCount(entries, { now: t, ref: entry.ref });
-      if (forRef >= perRefCap) return { ok: false, reason: 'ref-cap', count: forRef };
-    }
+    const { refusal, total } = startLimits(file, entry, { t, cap, perRefCap, shadowReserve, liveCap, shadowRefCap });
+    if (refusal) return refusal;
     const id = randomUUID();
-    const line = { ts: new Date(t).toISOString(), phase: 'start', id, ref: entry.ref, model: entry.model, band: entry.band ?? null, sessionId: entry.sessionId ?? null, repo: entry.repo ?? null, purpose: normalizePurpose(entry.purpose), ...(shadow ? { shadow: true } : {}) };
+    const line = { ts: new Date(t).toISOString(), phase: 'start', id, ref: entry.ref, model: entry.model, band: entry.band ?? null, sessionId: entry.sessionId ?? null, repo: entry.repo ?? null, purpose: normalizePurpose(entry.purpose), ...(entry.shadow === true ? { shadow: true } : {}) };
     appendFileSync(file, `${JSON.stringify(line)}\n`);
     return { ok: true, id, count: total + 1 };
   });

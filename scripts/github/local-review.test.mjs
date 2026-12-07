@@ -3205,3 +3205,150 @@ test('FX-G12: a live-range run with no --branch is refused (exit 2) before any l
   assertRefused(w, await liveRun(w, { branch: undefined }), /--branch/);
   assert.equal(w.prReads.length, 0);
 });
+
+// ---------- card re-gate-shadow-run, fix round 3 (E6): the quota check before the pin and the slot, a bounded wait, and the tip after the wait ----------
+
+const slotsOf = (w) => path.join(w.aux, 'local-review-slots.json');
+const waitingOf = (w) => path.join(w.aux, 'local-review-slots.waiting.json');
+const busySlots = (w) => seedSlots(slotsOf(w), [entry('a', 1), entry('b', 2)]);
+const activeKeys = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).active.map((e) => e.runKey) : []);
+const neverWaits = { sleep: async () => { throw new Error('the run waited for a slot'); } };
+
+/** One full ledger per shadow limit. */
+const FULL_QUOTAS = {
+  'shadow-reserve': (w) => seedStarts(w, 'branch-other', 100, { shadow: true }),
+  'live-cap': (w) => { w.configPath = tempConfig(w, (c) => { c.local_review.weekly_live_cap = 3; }); seedStarts(w, 'branch-other', 3); },
+  'shadow-ref-cap': (w) => seedStarts(w, 'branch-feat-x', 8, { shadow: true }),
+  'ledger-unreadable': (w) => mkdirSync(w.cursorLedger, { recursive: true }),
+};
+
+test('FX-Q1: a full shadow quota ends a live-range run before the open-PR read and before any slot wait, and reserves nothing', async () => {
+  // Breaks when: the quota is first read by reserveRun, after the slot wait and the review tree.
+  for (const [reason, fill] of Object.entries(FULL_QUOTAS)) {
+    const w = liveWorld();
+    fill(w);
+    busySlots(w);
+    const r = await liveRun(w, {}, neverWaits);
+    assert.equal(r.exit, reason === 'ledger-unreadable' ? EXIT.FAILED : EXIT.CAP, `${reason} ${JSON.stringify(r)}`);
+    assert.match(String(r.reason), new RegExp(reason), reason);
+    assert.equal(w.reserveCalls.length, 0, `${reason}: nothing reserved`);
+    assert.equal(w.prReads.length, 0, `${reason}: no open-PR read`);
+    assert.equal(w.prepared + w.agentCalls.length, 0, reason);
+  }
+});
+
+test('FX-Q2: the command line checks the shadow quota before it pins the engine; the check writes nothing, and with room the pin runs', async () => {
+  // Breaks when: main() pins (a fetch and an engine extract) before it reads the quota, or the check reserves a start.
+  const through = async (fill) => {
+    const w = liveWorld();
+    fill(w);
+    const err = [];
+    let pins = 0;
+    const before = existsSync(w.cursorLedger) && statSync(w.cursorLedger).isFile() ? readFileSync(w.cursorLedger, 'utf8') : null;
+    const code = await main(['--range', `${w.repo.base}..${w.repo.head}`, '--live-range', '--branch', 'feat/x', '--json'], {
+      env: { PATH: 'x' }, root: w.repo.dir, stateRoot: w.stateRoot, cursorLedger: w.cursorLedger, configPath: w.configPath, now: () => NOW,
+      liveStateRoot: path.join(w.T, 'live-elsewhere'), liveCursorLedger: path.join(w.T, 'live-cursor-ledger.jsonl'),
+      stdout: () => {}, stderr: (m) => err.push(m), pinEngine: () => { pins += 1; return { ok: false, reason: 'stub pin' }; },
+    });
+    return { w, code, pins, before, err: err.join('\n') };
+  };
+  for (const [reason, fill] of Object.entries(FULL_QUOTAS)) {
+    const x = await through(fill);
+    assert.equal(x.pins, 0, `${reason}: no pin`);
+    assert.equal(x.code, reason === 'ledger-unreadable' ? EXIT.FAILED : EXIT.CAP, `${reason} ${x.err}`);
+    assert.match(x.err, new RegExp(reason), 'the refusal is in the output');
+    if (x.before !== null) assert.equal(readFileSync(x.w.cursorLedger, 'utf8'), x.before, `${reason}: the ledger is unchanged`);
+  }
+  const room = await through((w) => seedStarts(w, 'branch-other', 99, { shadow: true }));
+  assert.equal(room.pins, 1, room.err);
+  assert.equal(readFileSync(room.w.cursorLedger, 'utf8'), room.before, 'the check reserves nothing');
+  const empty = await through(() => {});
+  assert.equal(empty.pins, 1, empty.err);
+  assert.equal(existsSync(empty.w.cursorLedger), false, 'the check creates no ledger');
+});
+
+test('FX-W1: with 2 live shadow runs already waiting, a third is refused at once (exit 3) with the reason in its output; a PR review still waits', async () => {
+  // Breaks when: the number of waiting shadow workers has no bound.
+  const seed = (w) => { busySlots(w); seedSlots(waitingOf(w), [entry('w1', 11), entry('w2', 12)]); };
+  const w = liveWorld();
+  seed(w);
+  const r = await liveRun(w, {}, neverWaits);
+  assert.equal(r.exit, EXIT.CAP, JSON.stringify(r));
+  assert.match(String(r.reason), /already wait/);
+  assert.ok(w.errLines.some((l) => /already wait/.test(l)), w.errLines.join('\n'));
+  assert.equal(w.reserveCalls.length + w.agentCalls.length, 0);
+  assert.deepEqual(activeKeys(waitingOf(w)), ['w1', 'w2'], 'the waiting list is unchanged');
+  const plain = world();
+  seed(plain);
+  assert.equal((await run(plain, {}, { sleep: async () => { seedSlots(slotsOf(plain), [entry('a', 1)]); } })).exit, EXIT.OK, 'a PR review is not a shadow worker');
+});
+
+test('FX-W2: a dead or over-age waiter holds no place; a shadow run registers while it waits and leaves the list when it gets a slot', async () => {
+  // Breaks when: a killed worker blocks its place for good, or a run that got a slot stays on the waiting list.
+  const cases = {
+    dead: { seed: [entry('w1', 11), entry('w2', 12)], pidAlive: (pid) => pid !== 11 && pid !== 12 },
+    'over-age': { seed: [entry('w1', 11, 5 * 3600_000), entry('w2', 12, 5 * 3600_000)], pidAlive: () => true },
+  };
+  for (const [label, c] of Object.entries(cases)) {
+    const w = liveWorld();
+    busySlots(w);
+    seedSlots(waitingOf(w), c.seed);
+    let whileWaiting = null;
+    const sleep = async () => { whileWaiting = activeKeys(waitingOf(w)); seedSlots(slotsOf(w), [entry('a', 1)]); };
+    const r = await liveRun(w, {}, { pidAlive: c.pidAlive, sleep });
+    assert.equal(r.exit, EXIT.OK, `${label} ${JSON.stringify(r)}`);
+    assert.equal(whileWaiting.length, 1, `${label}: only this run waits, got ${JSON.stringify(whileWaiting)}`);
+    assert.match(whileWaiting[0], /^branch-feat-x@/, label);
+    assert.deepEqual(activeKeys(waitingOf(w)), [], `${label}: left the list`);
+  }
+});
+
+test('FX-W3: takeSlot with maxWaiting 2: the third is queue-full; a waiter that times out or gets a slot frees its place', async () => {
+  // Breaks when: a waiter that leaves keeps its place, or the limit is off by one.
+  const file = slotFile();
+  seedSlots(file, [entry('a', 1), entry('b', 2)]);
+  const waiter = (runKey) => {
+    const x = { clock: NOW, wake: null };
+    const sleep = () => new Promise((resolve) => { x.wake = resolve; });
+    x.done = takeSlot(slotArgs(file, { runKey, waitMs: 60_000, maxWaiting: 2 }), slotDeps({ now: () => x.clock, sleep }));
+    return x;
+  };
+  const refusedNow = (runKey) => takeSlot(slotArgs(file, { runKey, waitMs: 60_000, maxWaiting: 2 }), slotDeps({ ...neverWaits }));
+  const one = waiter('one');
+  const two = waiter('two');
+  assert.equal((await refusedNow('three')).reason, 'queue-full');
+  one.clock = NOW + 120_000; // past its deadline
+  one.wake();
+  assert.equal((await one.done).reason, 'busy');
+  const four = waiter('four');
+  assert.ok(four.wake, 'four waits in the place that one left');
+  assert.equal((await refusedNow('five')).reason, 'queue-full');
+  seedSlots(file, [entry('a', 1)]);
+  two.wake();
+  assert.equal((await two.done).ok, true);
+  const six = waiter('six');
+  assert.equal(six.wake !== null, true, 'six waits in the place that two left');
+  seedSlots(file, [entry('a', 1)]);
+  four.wake();
+  assert.equal((await four.done).ok, true);
+  seedSlots(file, [entry('a', 1)]);
+  six.wake();
+  assert.equal((await six.done).ok, true);
+});
+
+test('FX-T1: a head that is no longer the branch tip after the slot wait is refused, spends nothing and releases its slot', async () => {
+  // Breaks when: the tip is checked only before the wait.
+  const w = liveWorld();
+  busySlots(w);
+  const moveAndFree = async () => {
+    const moved = spawnSync('git', ['update-ref', 'refs/heads/feat/x', w.repo.mid], { cwd: w.repo.dir, encoding: 'utf8', windowsHide: true });
+    assert.equal(moved.status, 0, moved.stderr);
+    seedSlots(slotsOf(w), [entry('a', 1)]);
+  };
+  const r = await liveRun(w, {}, { sleep: moveAndFree });
+  assert.equal(r.exit, EXIT.REFUSED, JSON.stringify(r));
+  assert.match(String(r.reason), /tip/);
+  assert.equal(w.reserveCalls.length + w.agentCalls.length + w.prepared, 0, 'nothing prepared or reserved');
+  assert.deepEqual(activeKeys(slotsOf(w)), ['a'], 'its slot is released');
+  assert.deepEqual(finishLines(w), []);
+});
