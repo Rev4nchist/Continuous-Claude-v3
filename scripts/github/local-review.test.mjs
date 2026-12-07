@@ -2935,3 +2935,14 @@ test('--live-range without --branch is refused (exit 2) before any git, gh or le
   assert.equal(w.ghCalls.length, 0);
   assert.equal(w.reserveCalls.length, 0);
 });
+
+test('--live-range run with a band outside local_review.bands is a skip row with no ledger start: it takes nothing from the live cap or the pre-pr quota (breaks if a skipped head reserves a start)', async () => {
+  const w = rangeWorld();
+  w.configPath = tempConfig(w, (c) => { c.local_review.bands = ['HIGH']; });
+  const r = await run(w, { pr: undefined, range: RANGE, liveRange: true, branch: 'feat/x' });
+  assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
+  assert.match(String(r.skipReason), /is not reviewed/);
+  assert.equal(r.recordPath, null);
+  assert.equal(w.reserveCalls.length, 0, 'no start reserved: the cap ledger is untouched');
+  assert.equal(existsSync(w.cursorLedger) ? lines(w.cursorLedger).filter((l) => l.phase === 'start').length : 0, 0);
+});

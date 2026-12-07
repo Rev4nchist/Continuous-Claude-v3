@@ -6242,3 +6242,16 @@ test('SH10: a run whose fast steps fail starts no engine run', async () => {
   assert.equal(result.ok, false, 'an evidence FAIL ends the run');
   assert.equal(w.calls.length, 0, 'no engine call after a fast-step FAIL');
 });
+
+test('SH11: a SKIP row of the engine (LOW band) takes nothing from the pre-pr quota or the live cap: no finish line, no ledger start, the next run has the same room', async () => {
+  const w = enWorld({ stdout: { exit: 0, skipReason: 'band LOW is not reviewed', recordPath: null } });
+  enSeedList(w, Array.from({ length: 99 }, (_, i) => enOwnLine(i)));
+  enLedgerStarts(w, 148);
+  const before = PRE.engineQuota({ ledgerFile: w.ledgerFile, listFile: w.listFile, now: w.args.now });
+  assert.equal(before.ok, true, JSON.stringify(before));
+  const r = await PRE.runEngineShadow(w.args);
+  assert.equal(r.status, 'SKIP', r.detail);
+  const after = PRE.engineQuota({ ledgerFile: w.ledgerFile, listFile: w.listFile, now: w.args.now });
+  assert.deepEqual({ own: after.own, total: after.total, ok: after.ok }, { own: before.own, total: before.total, ok: true }, 'the skip changed neither count');
+  assert.equal(enList(w).length, 99, 'no finish line was added');
+});
