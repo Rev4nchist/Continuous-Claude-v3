@@ -321,7 +321,8 @@ test('E12 --export that names an existing file (not a folder) exits 2 with the e
   fs.writeFileSync(g.scratch, 'a file, not a folder');
   const r = collect(g.argv('--export', g.scratch, '--exporter', g.stub), g.env);
   assert.equal(r.code, 2);
-  assert.match(r.err, /export/);
+  assert.match(r.err, /the lane export run failed: /);
+  assert.ok(r.err.includes(path.basename(g.scratch)), 'the line names the folder');
   assert.doesNotMatch(r.err, /\n\s+at /, 'no stack trace');
   assert.equal(r.facts?.board, undefined, 'no board from the older export');
   assert.equal(fs.existsSync(g.marker), false, 'the exporter never ran');
@@ -346,4 +347,10 @@ test('E13 idle hours count from the newer of the last work and the last note, an
   assert.equal(by.c.idle_hours, 2, 'no work event, a note');
   assert.equal(by.d.idle_hours, null, 'neither');
   assert.equal(by.e.idle_hours, 1, 'an older note does not make a newer work event older');
+});
+
+test('E14 the session row carries has_next of the export, and null when the export has no boolean (B3)', () => {
+  const row = (id, over) => ({ id, title: 't', state: 'active', held: true, lease_expires_at: '2026-12-02T00:00:00Z', ...over });
+  const s = boardFacts([row('a', { has_next: true }), row('b', { has_next: false }), row('c', {}), row('d', { has_next: 'true' })], Date.parse('2026-12-01T20:00:00Z')).sessions;
+  assert.deepEqual(s.map((x) => x.has_next), [true, false, null, null]);
 });

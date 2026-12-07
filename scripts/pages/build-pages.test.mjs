@@ -637,10 +637,12 @@ test('V5 v1DataBlockProblems finds a data block that does not parse, a missing o
   assert.equal(BP.v1DataBlockProblems('<p>no block</p>').length, 1);
 });
 
-test('V6 adding v1 to a run leaves the bytes of today.html unchanged', (t) => {
+test('V6 the same v1 data gives the same today.html in mode today and in mode today,v1', (t) => {
   const s = v1Setup(t, { notes: {} });
   const only = path.join(s.dir, 'only');
-  assert.equal(build(['--facts', s.files.facts, '--out', only, '--root', s.root, '--pages', 'today']).code, 0);
+  const alone = s.argv('today');
+  alone[alone.indexOf('--out') + 1] = only;
+  assert.equal(build(alone).code, 0);
   assert.equal(build(s.argv('today,v1')).code, 0);
   assert.equal(fs.readFileSync(path.join(s.files.out, 'today.html'), 'utf8'), fs.readFileSync(path.join(only, 'today.html'), 'utf8'));
   assert.ok(fs.existsSync(path.join(s.files.out, 'v1.html')));
@@ -675,4 +677,117 @@ test('V9 a missing lane export reads "not checked" and does not stop the build',
   assert.equal(r.manifest.v1.lanes.export_at, null);
   assert.deepEqual(r.manifest.v1.lanes.not_found, []);
   assert.match(r.line, /lane export: not checked/);
+});
+
+/*
+ * Card pages-today-v1-line (B3): the v1 count line (T1), one dated read (T3) and the session cells (T4) on Today.
+ *
+ * Ways it can fail (one test each):
+ *   B1 the v1 count is not drawn, or has no link
+ *   B2 a headline that types the v1 count passes
+ *   B3 the dated read is the wrong test, or more than one prints
+ *   B4 the last event ignores a newer note
+ *   B5 the Next cell does not say that the note has no NEXT
+ *   B6 mode today with a v1 data file draws no line (the default run would drop it)
+ *   B7 mode today with no v1 data file changes the page
+ *   B8 mode today with a broken v1 file stops the build or hides the fact; mode v1 must still stop
+ *   B9 a listed id in a test name reaches today.html
+ */
+const B_TEST = (id, due, status = 'not_met', name = `Read ${id}`) => ({ id, area: id.split('.')[0], name, status, due });
+const B_V1 = (tests = [], counted = { met: 12, partial: 3, not_met: 5, total: 20 }) => ({ counted, tests, url: 'https://claude.ai/artifact/V1URL' });
+const reads = (html) => html.match(/(Overdue|Next dated) read:[^<]*/g) || [];
+
+test('B1 the v1 count prints as "12 of 20" inside a link to the v1 page; no v1 input draws no line', () => {
+  const html = renderToday(A2_FACTS(), {}, B_V1());
+  assert.ok(html.includes('<a href="https://claude.ai/artifact/V1URL">v1 tests met 12 of 20</a>'));
+  assert.ok(!renderToday(A2_FACTS(), {}).includes('v1 tests'));
+});
+
+test('B2 a headline that types the v1 met or total count is a problem with the v1 input, and not without it', () => {
+  const facts = A2_FACTS();
+  assert.equal(TR.headlineProblems({ headline: '12 tests pass' }, facts, B_V1()).length, 1);
+  assert.equal(TR.headlineProblems({ headline: 'Twenty tests to go' }, facts, B_V1()).length, 1);
+  assert.equal(TR.headlineProblems({ headline: '12 tests pass' }, facts, null).length, 0);
+  assert.equal(TR.headlineProblems({ headline: '12 tests pass' }, facts, { broken: true }).length, 0);
+});
+
+test('B3 one dated read: the oldest overdue open test, else the next due one; a met test is skipped; a tie takes the lowest id', () => {
+  // The facts day is 2026-12-02.
+  const next = renderToday(A2_FACTS(), {}, B_V1([B_TEST('g.1', '12-12'), B_TEST('g.2', '12-05', 'met'), B_TEST('g.10', '12-09'), B_TEST('g.3', '12-09')]));
+  assert.deepEqual(reads(next), ['Next dated read: 12-09, Read g.3 (g.3). ']);
+  const late = renderToday(A2_FACTS(), {}, B_V1([B_TEST('g.1', '12-02'), B_TEST('g.2', '11-30'), B_TEST('g.3', '11-28', 'partial'), B_TEST('g.4', '11-20', 'met')]));
+  assert.deepEqual(reads(late), ['Overdue read: 11-28, Read g.3 (g.3). ']);
+  assert.deepEqual(reads(renderToday(A2_FACTS(), {}, B_V1([B_TEST('g.1', 'Run once'), B_TEST('g.2', '12-09', 'met')]))), []);
+  assert.ok(renderToday(A2_FACTS(), {}, B_V1([B_TEST('g.1', '12-09', 'not_met', '<b>x</b>')])).includes('&lt;b&gt;x&lt;/b&gt;'));
+});
+
+const B_SESSION = (over) => ({ lane: 'card-x', holder: 'h', title: 't', band: null, goal: null, last_work_at: null, last_note_at: null, lease_expires_at: null, idle_hours: null, lapsed: false, ...over });
+const sessionRow = (over, notes = {}) => {
+  const facts = A2_FACTS();
+  facts.board.sessions = [B_SESSION(over)];
+  return renderToday(facts, notes).match(/<td><code>card-x<\/code><\/td>[\s\S]*?<\/tr>/)[0];
+};
+
+test('B4 the last event is the newer of the last work and the last note; neither reads "not checked"', () => {
+  assert.ok(sessionRow({ last_work_at: '2026-12-02T11:00:00Z', last_note_at: '2026-12-02T12:00:00Z' }).includes('<td>06:00</td>'), 'the note is newer');
+  assert.ok(sessionRow({ last_work_at: '2026-12-02T12:30:00Z', last_note_at: '2026-12-02T11:00:00Z' }).includes('<td>06:30</td>'), 'the work is newer');
+  assert.ok(sessionRow({ last_note_at: '2026-12-02T12:00:00Z' }).includes('<td>06:00</td>'), 'a note and no work');
+  assert.ok(sessionRow({}).includes('<td>not checked</td>'));
+});
+
+test('B5 the Next cell: the seat text wins, has_next false says so, has_next true or unknown stays empty', () => {
+  assert.ok(sessionRow({ has_next: false }).includes('<td>no NEXT in note</td>'));
+  assert.ok(sessionRow({ has_next: false }, { sessions: { 'card-x': { next: 'Open the PR' } } }).includes('<td>Open the PR</td>'));
+  for (const has of [true, null, undefined]) assert.ok(sessionRow({ has_next: has }).endsWith('<td></td></tr>'), String(has));
+});
+
+const todayHtml = (s) => fs.readFileSync(path.join(s.files.out, 'today.html'), 'utf8');
+
+test('B6 mode today reads the v1 data file and draws the count of countTests', (t) => {
+  const s = v1Setup(t, { notes: {} });
+  const r = build(s.argv('today'));
+  assert.equal(r.code, 0, r.err);
+  const c = countTests(extractV1(page(fixtureArrays())), {});
+  assert.ok(todayHtml(s).includes(`>v1 tests met ${c.met} of ${c.total}</a>`));
+  assert.equal(fs.existsSync(path.join(s.files.out, 'v1.html')), false);
+  assert.equal(r.manifest.v1, undefined, 'the v1 report belongs to mode v1');
+});
+
+test('B7 mode today with no v1 data file gives the page it gave before', (t) => {
+  const s = v1Setup(t, { notes: {} });
+  fs.rmSync(s.files.data);
+  const r = build(s.argv('today'));
+  assert.equal(r.code, 0, r.err);
+  assert.equal(todayHtml(s), renderToday(V1_FACTS(), {}));
+  assert.equal(r.line, undefined);
+});
+
+test('B8 a broken v1 file: mode today says "not checked" and reports why; mode v1 stops', (t) => {
+  const bad = extractV1(page(fixtureArrays()));
+  bad.arrays.garea.pop(); // parses as JSON, and the join throws
+  for (const text of ['{ not json', JSON.stringify(bad)]) {
+    const s = v1Setup(t, { notes: {} });
+    fs.writeFileSync(s.files.data, text);
+    const r = build(s.argv('today'));
+    assert.equal(r.code, 0, r.err);
+    assert.ok(todayHtml(s).includes('v1 tests: not checked'));
+    assert.match(r.line, /v1 .*not checked/);
+    const v = build(s.argv('today,v1'));
+    assert.equal(v.code, 1);
+    assert.match(v.err, /v1/);
+  }
+});
+
+test('B9 a listed id in a test name is masked before today.html is written', (t) => {
+  const data = extractV1(page(fixtureArrays()));
+  const old = data.arrays.garea[0].t[0][0];
+  const named = 'Read 7654321';
+  data.arrays.garea[0].t[0] = [named, 'not_met', '11-30', 'Zeta'];
+  data.arrays.areas[0].t.find((x) => x[0] === old)[0] = named;
+  const s = v1Setup(t, { data, notes: {} });
+  const r = build(s.argv('today'));
+  assert.equal(r.code, 0, r.err);
+  assert.ok(todayHtml(s).includes('Overdue read: 11-30'), 'the read is drawn');
+  assert.ok(!todayHtml(s).includes('7654321'));
+  assert.equal(r.manifest.held_back, 0, 'the mask took it out, not the hold-back');
 });
