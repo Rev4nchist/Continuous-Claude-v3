@@ -26,6 +26,13 @@ body { margin: 0; background: #ffffff; }
 .v1-item small { display: block; color: var(--mute); }
 .v1-state { float: right; margin-left: 8px; font-size: 13px; font-weight: 600; }
 .v1 a { color: var(--met); }
+#v1-roadmap { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 12px; align-items: start; }
+.v1-phase { border: 1px solid var(--line); border-radius: 8px; padding: 0 10px 8px; overflow-wrap: anywhere; }
+.v1-phase h3 { font-size: 16px; margin: 8px 0 2px; }
+.v1-phase small, .v1-exit { display: block; color: var(--mute); }
+.v1-item small.v1-link { color: var(--ink); font-weight: 600; }
+.v1-drawer { padding: 0 0 8px; overflow-wrap: anywhere; }
+.v1-drawer summary { cursor: pointer; color: var(--mute); font-size: 13px; }
 </style>
 <div class="v1" id="v1">
   <section aria-labelledby="v1-h-answer">
@@ -38,6 +45,11 @@ body { margin: 0; background: #ffffff; }
   <section aria-labelledby="v1-h-areas">
     <h2 id="v1-h-areas">Areas</h2>
     <div id="v1-areas"></div>
+  </section>
+  <section aria-labelledby="v1-h-roadmap">
+    <h2 id="v1-h-roadmap">Roadmap</h2>
+    <p class="v1-empty" id="v1-roadmap-written"></p>
+    <div id="v1-roadmap"></div>
   </section>
   <section aria-labelledby="v1-h-wins">
     <h2 id="v1-h-wins">Six wins</h2>
@@ -53,6 +65,10 @@ body { margin: 0; background: #ffffff; }
     <h2 id="v1-h-reopen">After done</h2>
     <div id="v1-reopen"></div>
   </section>
+  <section aria-labelledby="v1-h-history">
+    <h2 id="v1-h-history">History, closed</h2>
+    <div id="v1-history"></div>
+  </section>
   <footer class="v1-foot" id="v1-foot"></footer>
 </div>
 <script type="application/json" id="data">@@DATA@@</script>
@@ -62,6 +78,7 @@ body { margin: 0; background: #ffffff; }
   var $ = function (id) { return document.getElementById(id); };
   var el = function (tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   var COLOR = { met: 'var(--met)', partial: 'var(--part)', not_met: 'var(--not)' };
+  var STATE = { met: 'Met', partial: 'In part', not_met: 'Not met', not_linked: 'Not linked' };
 
   $('v1-verdict').textContent = view.verdict || '';
   var counts = $('v1-counts');
@@ -104,9 +121,27 @@ body { margin: 0; background: #ffffff; }
     var today = el('i', 'v1-today'); today.style.left = view.today_pct; today.title = view.asof_date; track.appendChild(today);
     row.appendChild(track);
     areas.appendChild(row);
+    areas.appendChild(drawer(a));
   });
 
-  var STATE = { met: 'Met', partial: 'In part', not_met: 'Not met', not_linked: 'Not linked' };
+  function drawer(a) {
+    var box = el('details', 'v1-drawer');
+    box.appendChild(el('summary', '', 'Tests (' + a.tests.length + ')'));
+    a.tests.forEach(function (t) {
+      var row = el('div', 'v1-item');
+      row.appendChild(el('b', '', t.name));
+      var state = el('span', 'v1-state', STATE[t.status]);
+      if (COLOR[t.status]) state.style.color = COLOR[t.status];
+      row.appendChild(state);
+      row.appendChild(el('small', '', t.id + (t.due ? ', due ' + t.due : ', no date')));
+      row.appendChild(el('small', '', t.definition));
+      if (t.evidence !== null) row.appendChild(el('small', '', 'Evidence, as written ' + view.written.evidence + ': ' + t.evidence));
+      row.appendChild(el('small', '', 'On ' + view.scale.start_date + ': ' + t.baseline));
+      if (t.proof) row.appendChild(el('small', '', 'Proof, ' + (t.proof.date || 'no date') + ': ' + t.proof.ref));
+      box.appendChild(row);
+    });
+    return box;
+  }
   var item = function (parent, title) { var box = el('div', 'v1-item'); box.appendChild(el('b', '', title)); parent.appendChild(box); return box; };
   view.wins.forEach(function (w) {
     var box = item($('v1-wins'), w.title);
@@ -127,6 +162,38 @@ body { margin: 0; background: #ffffff; }
   if (!view.decisions.open.length) $('v1-open').appendChild(el('div', 'v1-empty', 'No decision is open'));
   view.decisions.ruled.forEach(function (d) { item($('v1-ruled'), d.title).appendChild(el('small', '', d.ruled_at + ': ' + d.ruling)); });
   if (!view.decisions.ruled.length) $('v1-ruled').appendChild(el('div', 'v1-empty', 'No ruling is recorded'));
+
+  var linkText = function (l) {
+    if (l.kind === 'test') return l.id + ': ' + STATE[l.status];
+    if (l.found === null) return l.id + ': lane export not checked';
+    return l.id + (l.found ? ': in the lane export' : ': not found in the lane export');
+  };
+  var asWritten = view.written.roadmap;
+  $('v1-roadmap-written').textContent = asWritten ? 'Text as written ' + asWritten : 'Roadmap text is not dated, left out';
+  view.roadmap.forEach(function (p) {
+    var phase = el('div', 'v1-phase');
+    phase.appendChild(el('h3', '', p.name + ' (' + p.when + ')'));
+    if (asWritten) phase.appendChild(el('small', '', p.goal));
+    p.items.forEach(function (it) {
+      var box = item(phase, it.title);
+      box.appendChild(el('small', '', asWritten ? it.date + ', ' + it.owner : it.date));
+      if (asWritten) box.appendChild(el('small', '', it.detail));
+      if (it.link) box.appendChild(el('small', 'v1-link', linkText(it.link) + (it.link.basis === 'reading' ? ' (linked by reading, not confirmed)' : '')));
+    });
+    if (asWritten) phase.appendChild(el('small', 'v1-exit', 'Exit: ' + p.exit));
+    $('v1-roadmap').appendChild(phase);
+  });
+
+  view.history.forEach(function (h) {
+    if (!h.date) { $('v1-history').appendChild(el('div', 'v1-empty', h.title + ': not dated, not shown')); return; }
+    var block = el('details', 'v1-drawer');
+    block.appendChild(el('summary', '', h.title + ', ' + h.date));
+    h.rows.forEach(function (r) {
+      var box = item(block, r[0]);
+      r.slice(1).forEach(function (c, i) { box.appendChild(el('small', '', (h.columns[i] ? h.columns[i] + ': ' : '') + c)); });
+    });
+    $('v1-history').appendChild(block);
+  });
 
   var reopen = $('v1-reopen');
   reopen.appendChild(el('p', view.reopen.text ? '' : 'v1-empty', view.reopen.text || 'No reopen rule is recorded'));

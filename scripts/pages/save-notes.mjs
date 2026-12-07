@@ -152,9 +152,8 @@ export function saveV1Notes({ notes: notesFile, data: dataFile, facts: factsFile
   const typed = typedTimes(notes);
   if (typed.length) return { code: 1, err: `save-notes: a clock time is typed in the v1 notes (${typed.join(', ')}); the page takes times from the facts` };
   const stamped = stampV1Notes(notes, facts);
-  const problems = checkV1Notes(stamped, data);
-  if (problems.length) return { code: 1, err: `save-notes: ${problems[0]}` };
   // The mask list and the scan lists, as in saveNotes: a test passes its own; a run reads both from the primary checkout.
+  // They load before the notes check: a title saved earlier is the masked one.
   let scanLists = lists;
   let list = ids;
   try {
@@ -162,6 +161,8 @@ export function saveV1Notes({ notes: notesFile, data: dataFile, facts: factsFile
     if (scanLists === undefined) scanLists = { listA: list, setB: new Set(), minInt: 7, hide: null };
     if (list === undefined) list = readIdList(path.resolve(root || primaryRoot()));
   } catch { return { code: 1, err: 'save-notes: the listed-id list could not be read; nothing saved' }; }
+  const problems = checkV1Notes(stamped, data, (s) => scrubDeep(s, list).value);
+  if (problems.length) return { code: 1, err: `save-notes: ${problems[0]}` };
   const scrubbed = scrubDeep(stamped, list);
   const target = path.resolve(out);
   const temp = `${target}.${process.pid}.tmp`;

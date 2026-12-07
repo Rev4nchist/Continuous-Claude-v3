@@ -9,9 +9,9 @@ import { renderToday } from './today-render.mjs';
 import { extractV1 } from './v1/extract-check.mjs';
 import { countTests, findDataBlock } from './v1/v1-render.mjs';
 import { fixtureArrays, page } from './v1/fixture.mjs';
-import { DATASET_REL, EVAL_CONFIG_REL } from '../coordination/board-mask.mjs';
+import { DATASET_REL, EVAL_CONFIG_REL, readIdList } from '../coordination/board-mask.mjs';
 import * as TR from './today-render.mjs'; // namespace: a missing export fails its own test, not the whole file
-import { saveNotes } from './save-notes.mjs';
+import { saveNotes, saveV1Notes } from './save-notes.mjs';
 
 test('a clock time typed in a notes field is found with its path, and a plain number is not', () => {
   const hits = typedTimes({ headline: 'Lands by 14:30 today', sessions: { a: { goal: 'ship 3 cards' } }, not_today: ['wait until 9:05'] });
@@ -646,6 +646,42 @@ test('V6 the same v1 data gives the same today.html in mode today and in mode to
   assert.equal(build(s.argv('today,v1')).code, 0);
   assert.equal(fs.readFileSync(path.join(s.files.out, 'today.html'), 'utf8'), fs.readFileSync(path.join(only, 'today.html'), 'utf8'));
   assert.ok(fs.existsSync(path.join(s.files.out, 'v1.html')));
+});
+
+test('V13 a win title that holds a listed id: the saved notes (masked title) save again and build', (t) => {
+  const data = extractV1(page(fixtureArrays()));
+  data.arrays.wins[0][0] = 'Title 7654321';
+  const s = v1Setup(t, { data });
+  const typed = path.join(s.dir, 'typed.json');
+  fs.writeFileSync(typed, JSON.stringify({ wins: { 1: { title: 'Title 7654321', test_ids: ['guards.1'], basis: 'reading' } } }));
+  const save = (from) => saveV1Notes({ notes: from, data: s.files.data, facts: s.files.facts, out: s.files.notes, ids: readIdList(s.root), lists: { listA: [], setB: new Set(), minInt: 7, hide: null } });
+  assert.equal(save(typed).code, 0);
+  assert.ok(!fs.readFileSync(s.files.notes, 'utf8').includes('7654321'), 'the saved file holds no listed id');
+  assert.equal(save(s.files.notes).err, undefined, 'a second save of the saved file');
+  const r = build(s.argv());
+  assert.equal(r.code, 0, r.err);
+});
+
+test('V14 a lane id of a roadmap note is checked against the lane export and drawn as found or not found', (t) => {
+  const data = extractV1(page(fixtureArrays()));
+  const items = data.arrays.phases[0].i;
+  const notes = { roadmap: { '1.1': { title: items[0][1], lane_id: 'real-lane', basis: 'record' }, '1.2': { title: items[1][1], lane_id: 'ghost-lane', basis: 'record' } } };
+  const s = v1Setup(t, { data, notes });
+  const r = build(s.argv());
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.manifest.v1.lanes.not_found, ['ghost-lane']);
+  const view = JSON.parse(findDataBlock(fs.readFileSync(path.join(s.files.out, 'v1.html'), 'utf8'))[2]);
+  assert.deepEqual(view.roadmap[0].items.slice(0, 2).map((i) => i.link.found), [true, false]);
+});
+
+test('V15 a data file whose phases or history lists have a bad shape stops the build with one line', (t) => {
+  for (const spoil of [(a) => { a.phases = 'x'; }, (a) => { a.phases[0].i = null; }, (a) => { a.phases[0].i[0] = [1, 2, 3, 4, 5]; }, (a) => { delete a.old; }, (a) => { a.rev = [null]; }]) {
+    const data = extractV1(page(fixtureArrays()));
+    spoil(data.arrays);
+    const r = build(v1Setup(t, { data, notes: {} }).argv());
+    assert.equal(r.code, 1, String(spoil));
+    assert.match(r.err, /v1 data file/, String(spoil));
+  }
 });
 
 test('V7 a missing notes file reads as no notes, by default and when named', (t) => {

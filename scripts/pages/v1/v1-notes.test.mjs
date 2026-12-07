@@ -134,6 +134,39 @@ describe('B1 card 1: the links of the notes are checked against the data', () =>
     fails(w({ basis: 'guess' }), /wins\.1.*basis/);
     fails({ wins: { 99: { title: 'x', test_ids: ['coord.1'], basis: 'reading' } } }, /wins\.99/);
   });
+  const road = (over, key = '1.1') => ({ roadmap: { [key]: { title: data.arrays.phases[0].i[0][1], test_id: 'coord.1', basis: 'reading', ...over } } });
+  it('R5 a roadmap link names one row, its title, and exactly one of a known test or a lane id', () => {
+    assert.deepEqual(checkV1Notes(road(), data), []);
+    assert.deepEqual(checkV1Notes(road({ test_id: undefined, lane_id: 'some-lane' }), data), []);
+    fails(road({ title: 'Another title' }), /roadmap\.1\.1.*title/);
+    fails(road({}, '1.99'), /roadmap\.1\.99/);
+    fails(road({}, '1'), /roadmap\.1:/);
+    fails(road({ test_id: 'nope.9' }), /roadmap\.1\.1.*nope\.9/);
+    fails(road({ test_id: undefined }), /roadmap\.1\.1.*one of test_id or lane_id/);
+    fails(road({ lane_id: 'some-lane' }), /roadmap\.1\.1.*one of test_id or lane_id/);
+    fails(road({ test_id: undefined, lane_id: { toString: 1 } }), /roadmap\.1\.1.*lane_id/);
+    fails(road({ test_id: undefined, lane_id: 'Not A Lane' }), /roadmap\.1\.1.*lane_id/);
+    fails(road({ basis: 'guess' }), /roadmap\.1\.1.*basis/);
+    fails({ roadmap: [] }, /roadmap/);
+  });
+  it('H1 a history date is a real date of a known block', () => {
+    assert.deepEqual(checkV1Notes({ history: { old: '2026-12-05', rev: '2026-12-05' } }, data), []);
+    fails({ history: { old: 'soon' } }, /history\.old/);
+    fails({ history: { proc: '2026-12-05' } }, /history\.proc/);
+    fails({ history: [] }, /history/);
+  });
+  it('H2 a written date is a real date of a known text block', () => {
+    assert.deepEqual(checkV1Notes({ written: { roadmap: '2026-12-06', evidence: '2026-12-06' } }, data), []);
+    fails({ written: { roadmap: 'today' } }, /written\.roadmap/);
+    fails({ written: { evidence: '2026-02-30' } }, /written\.evidence/);
+    fails({ written: { wins: '2026-12-06' } }, /written\.wins/);
+    fails({ written: [] }, /written/);
+  });
+  it('L4 a test id that is not text is a reason, not a throw', () => {
+    for (const bad of [{ toString: 1 }, ['coord.1'], 5, null]) {
+      assert.doesNotThrow(() => fails(w({ test_ids: [bad] }), /wins\.1.*test_ids/), JSON.stringify(bad));
+    }
+  });
   it('L3 a ruling with a moved title, a date that is no date, or no text fails', () => {
     fails(d({ title: 'Another title' }), /decisions\.1.*title/);
     fails(d({ ruled_at: 'yesterday' }), /decisions\.1.*ruled_at/);
