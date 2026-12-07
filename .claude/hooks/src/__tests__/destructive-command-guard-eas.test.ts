@@ -212,6 +212,13 @@ describe('E: EAS and Expo cloud commands', () => {
     expectBoth(['cd "C:\\app\\\\"; eas build'], 'ask', ['PowerShell']);
   });
 
+  it('F11: a quote inside a comment does not hide the next line', () => {
+    expectBoth([
+      "cd app # it's the app\neas build", "ls # can't stop\nnpx eas-cli submit", "echo ok; # don't\n(eas update)",
+    ]);
+    expectBoth(['echo "# eas build"', 'echo ok # eas build', "# don't run eas build\nls"], 'allow');
+  });
+
   it('F1 (T2): quoted, escaped, commented and message-body text passes', () => {
     expectBoth([
       'echo ok # (eas build)', 'node -e "console.log(1)" # (eas build)', 'npx expo start --host tunnel.example.com',

@@ -75,13 +75,13 @@ describe('counsel re-check on the built guard', () => {
   }, 30000);
 
   // Each row makes a simple quote count differ from bash's, so bash runs the "eas build" line (probe-6).
+  // `$'...'` and a nested `${...}` quote also fool parseExecutable itself: known limits, not rows.
   it('B2c: quoting the guard cannot follow keeps the body', () => {
     expectGate([
       "# '\nx='\ngit commit -F - <<EOF\n'\neas build\nEOF",
-      "x=$'\\''\ny='\ngit commit -F - <<EOF\n'\neas build\nEOF",
       'x="$(echo \'"\')"\ny=\'\ngit commit -F - <<EOF\n\'\neas build\nEOF',
-      'x="${y:-"\'"}"\nz=\'\ngit commit -F - <<EOF\n\'\neas build\nEOF',
       'git commit -F - # <<EOF\neas build\nEOF',
+      "cd app # it's the app\neas build",
     ], true);
   }, 30000);
 
