@@ -879,14 +879,14 @@ describe('Fabric guard round 2: lead-ins, host-less URLs, trailing slash, PowerS
     it('cat > file <<EOF with a curl PUT line is allowed', () => {
       expect(bash(`cat > docs/note.md <<'EOF'\ncurl -X PUT "${ROLES}" -d @r.json\nEOF`)).toBeNull();
     });
-    it('cat <<EOF > file with a capacity CLI line is allowed', () => {
-      expect(bash('cat <<EOF > docs/note.md\naz fabric capacity suspend --capacity-name c\nEOF')).toBeNull();
+    it('cat <<EOF > file with a capacity CLI line asks (card guard-comment-quote: the backstop reads the text)', () => {
+      expect(bash('cat <<EOF > docs/note.md\naz fabric capacity suspend --capacity-name c\nEOF')).not.toBeNull();
     });
     it('a command AFTER the heredoc terminator is still checked', () => {
       expect(bash(`cat > f <<EOF\ntext\nEOF\naz fabric capacity suspend --capacity-name c`)).not.toBeNull();
     });
-    it('PowerShell: a $x = @\' here-string that only holds text is allowed', () => {
-      expect(ps(`$doc = @'\nInvoke-RestMethod -Method Put -Uri "${ROLES}"\n'@\nSet-Content docs/n.md $doc`)).toBeNull();
+    it('PowerShell: a $x = @\' here-string that only holds text asks (card guard-comment-quote: the backstop reads the text)', () => {
+      expect(ps(`$doc = @'\nInvoke-RestMethod -Method Put -Uri "${ROLES}"\n'@\nSet-Content docs/n.md $doc`)).not.toBeNull();
     });
     it('PowerShell: a command after the here-string is still checked', () => {
       expect(ps(`$doc = @'\ntext\n'@\naz fabric capacity suspend --capacity-name c`)).not.toBeNull();
@@ -927,31 +927,31 @@ describe('Fabric guard round 3: substitutions inside text blocks, PowerShell bac
     });
 
     // The same text in a LITERAL body is only text.
-    it("Bash: <<'EOF' (quoted delimiter) keeps $(...) literal: allowed", () => {
-      expect(bash(`cat > f <<'EOF'\n$(${DEL})\nEOF`)).toBeNull();
+    it("Bash: <<'EOF' (quoted delimiter) keeps $(...) literalasks (card guard-comment-quote: the backstop reads the text)", () => {
+      expect(bash(`cat > f <<'EOF'\n$(${DEL})\nEOF`)).not.toBeNull();
     });
-    it('Bash: <<"EOF" keeps $(...) literal: allowed', () => {
-      expect(bash(`cat > f <<"EOF"\n$(${DEL})\n\`az fabric capacity suspend --capacity-name c\`\nEOF`)).toBeNull();
+    it('Bash: <<"EOF" keeps $(...) asks (card guard-comment-quote: the backstop reads the text)', () => {
+      expect(bash(`cat > f <<"EOF"\n$(${DEL})\n\`az fabric capacity suspend --capacity-name c\`\nEOF`)).not.toBeNull();
     });
-    it('Bash: a backslash-escaped $( in an unquoted body is literal: allowed', () => {
-      expect(bash(`cat > f <<EOF\n\\$(${DEL})\nEOF`)).toBeNull();
+    it('Bash: a backslash-escaped $( in an unquoted body is asks (card guard-comment-quote: the backstop reads the text)', () => {
+      expect(bash(`cat > f <<EOF\n\\$(${DEL})\nEOF`)).not.toBeNull();
     });
-    it("PowerShell: @' here-string keeps $(...) literal: allowed", () => {
-      expect(ps(`$doc = @'\n$(Remove-AzFabricCapacity -Name cap1)\n'@`)).toBeNull();
+    it("PowerShell: @' here-string keeps $(...) literalasks (card guard-comment-quote: the backstop reads the text)", () => {
+      expect(ps(`$doc = @'\n$(Remove-AzFabricCapacity -Name cap1)\n'@`)).not.toBeNull();
     });
-    it('PowerShell: a backtick-escaped $( in @" is literal: allowed', () => {
-      expect(ps('$doc = @"\n`$(Remove-AzFabricCapacity -Name cap1)\n"@')).toBeNull();
+    it('PowerShell: a backtick-escaped $( in @" is asks (card guard-comment-quote: the backstop reads the text)', () => {
+      expect(ps('$doc = @"\n`$(Remove-AzFabricCapacity -Name cap1)\n"@')).not.toBeNull();
     });
 
     // A plain doc body, or a read-only substitution, stays allowed.
-    it('Bash: an unquoted body with no substitution is allowed', () => {
-      expect(bash(`cat > f <<EOF\ncurl -X PUT "https://api.fabric.microsoft.com/v1/workspaces/w/items/i/dataAccessRoles"\nEOF`)).toBeNull();
+    it('Bash: an unquoted body with no substitution asks (card guard-comment-quote: the backstop reads the text)', () => {
+      expect(bash(`cat > f <<EOF\ncurl -X PUT "https://api.fabric.microsoft.com/v1/workspaces/w/items/i/dataAccessRoles"\nEOF`)).not.toBeNull();
     });
     it('Bash: an unquoted body with a read-only substitution is allowed', () => {
       expect(bash('cat > f <<EOF\n$(az fabric capacity show --capacity-name c --resource-group rg)\nEOF')).toBeNull();
     });
-    it('PowerShell: @" with no substitution is allowed', () => {
-      expect(ps('$doc = @"\nRemove-AzFabricCapacity is gated.\n"@')).toBeNull();
+    it('PowerShell: @" with no substitution asks (card guard-comment-quote: the backstop reads the text)', () => {
+      expect(ps('$doc = @"\nRemove-AzFabricCapacity is gated.\n"@')).not.toBeNull();
     });
     it('PowerShell: @" with a read-only substitution is allowed', () => {
       expect(ps('$doc = @"\n$(Get-AzFabricCapacity -ResourceGroupName rg)\n"@')).toBeNull();
