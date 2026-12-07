@@ -3,10 +3,12 @@
  * build-pages -- builds the page files of /pages-update into one per-run folder, scrubs them and scans them.
  * Builds the Today page. The Lane Progress data has its own builder (scripts/pages/progress/).
  *
- * Usage: node scripts/pages/build-pages.mjs --facts <facts.json> --out <run folder> [--notes <today-notes.json>] [--pages today]
- *        [--root <repo root of the id list>]
+ * Usage: node scripts/pages/build-pages.mjs --facts <facts.json> --out <run folder> [--notes <today-notes.json>] [--pages today[,v1]]
+ *        [--root <repo root of the id list>] [--v1-data <v1-data.json>] [--v1-notes <v1-notes.json>] [--artifacts <artifacts.json>] [--lanes <lanes-all.json>]
+ * --pages v1 (card pages-v1-build-publish) builds the v1 fragment into v1.html from the git-excluded v1 data and notes (see loadV1).
+ * The v1 value of loadV1 is the third argument of render and headlineProblems; Today does not read it until card B3.
  * The Finish Line page is retired (Dave, 2026-12-05): its artifact holds a pointer to CCv3 v1 Done, and a build would overwrite it with the
- * old scorecard. --pages finish exits 1 with one line and builds nothing. loadFinishInputs stays for the renderer tests.
+ * old scorecard. --pages finish exits 1 with one line and builds nothing. The old renderer and its loader are deleted (card pages-v1-build-publish).
  * Steps: read facts and notes, reject a typed time in a notes field, scrub every string with the listed-id mask, render, write into the run folder,
  *        then run scan-listed on every written file (gate 0, strict 0). One hit exits 1 and the run folder keeps the files for a look.
  * The bytes that publish are the bytes in the run folder: the scan reads them and the publish reads them.
@@ -15,19 +17,25 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
+import * as os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readIdList, maskListed } from '../coordination/board-mask.mjs';
 import { renderToday, headlineProblems } from './today-render.mjs';
 import { verifyData } from './v1/extract-check.mjs';
-import { findDataBlock, MARKER } from './finish-line-render.mjs';
+import { renderV1, joinById, countTests, checkV1Notes, findDataBlock as findV1Block } from './v1/v1-render.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..', '..');
 const SCAN = path.join(REPO, 'scripts', 'coordination', 'scan-listed.mjs');
 const TYPED_TIME = /\b([01]?\d|2[0-3]):[0-5]\d\b/;
+const V1_TEMPLATE = path.join(HERE, 'v1', 'v1-template.html');
+const V1_ARTIFACT_ID = 'ccv3-v1-done';
+/** The v1 page of a run: the A6 fragment drawn from the v1 data and notes of loadV1. */
+const renderV1Page = (facts, _notes, v1) => renderV1(facts, v1.data, v1.notes, fs.readFileSync(V1_TEMPLATE, 'utf8'));
 const PAGES = {
   today: { file: 'today.html', render: renderToday },
+  v1: { file: 'v1.html', render: renderV1Page },
 };
 /** Pages that no longer build. Each name maps to the one line the build prints. */
 const RETIRED = {
@@ -131,25 +139,71 @@ const arg = (argv, name) => { const i = argv.indexOf(name); return i >= 0 ? argv
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
+const LANE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
+
+/** The lane ids the v1 data names: the hyphenated ids in the first cell of each `work` row, comma separated. */
+export function laneIdsOf(data) {
+  const ids = new Set();
+  for (const row of data.arrays.work || []) {
+    for (const part of String(Array.isArray(row) ? row[0] ?? '' : '').split(',')) if (LANE_ID.test(part.trim())) ids.add(part.trim());
+  }
+  return [...ids];
+}
+
+/** The problems of the data block of a built v1 page: it must be there and parse as JSON. Run after the hold-back, which rewrites text. */
+export function v1DataBlockProblems(html) {
+  const block = findV1Block(html);
+  if (!block) return ['the page has no data block'];
+  try { JSON.parse(block[2]); } catch { return ['the data block does not parse as JSON after the hold-back']; }
+  return [];
+}
+
+const readOptional = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
+
 /**
- * The Finish Line criteria and template for a run. Returns { criteria, template } or { err }, err one line.
- * Both files are kept out of the repo (the repo is public, and the criteria are research notes): the default is
- * .claudedocs/finish-line of the primary checkout, which git excludes. --criteria and --template point elsewhere.
+ * The v1 inputs of a run: { data, notes, counted, tests, url, lanes } or { err }, err one line.
+ * data is v1-data.json (--v1-data, default .claudedocs/ccv3-done-2026-12-05/v1-data.json of the primary checkout, git-excluded).
+ * notes is v1-notes.json beside it (--v1-notes); a missing notes file reads as no notes. url is the ccv3-v1-done entry of artifacts.json (--artifacts).
+ * lanes: the lane ids of the data checked against the lane export (--lanes, default ~/.claude/state/lane-dash/lanes-all.json). A missing or
+ * unreadable export reads "not checked" (checked 0, export_at null); the report never prints lane state, only found or not found.
  */
-export function loadFinishInputs(argv, root) {
-  const dir = path.join(root, '.claudedocs', 'finish-line');
-  const criteriaFile = arg(argv, '--criteria') || path.join(dir, 'criteria.json');
-  const templateFile = arg(argv, '--template') || path.join(dir, 'template.html');
-  const missing = (what, file) => `build-pages: the Finish Line ${what} file is missing: ${file}. It is kept out of the repo (.claudedocs is git-excluded): restore it there or pass --${what}.`;
-  if (!fs.existsSync(criteriaFile)) return { err: missing('criteria', criteriaFile) };
-  if (!fs.existsSync(templateFile)) return { err: missing('template', templateFile) };
-  let criteria;
-  try { criteria = readJson(criteriaFile); } catch { return { err: `build-pages: the Finish Line criteria file is not valid JSON: ${criteriaFile}` }; }
-  const template = fs.readFileSync(templateFile, 'utf8');
-  if (template.split(MARKER).length - 1 !== 1) return { err: `build-pages: the Finish Line template needs exactly one data marker (${MARKER}): ${templateFile}` };
-  const block = findDataBlock(template);
-  if (!block || !block[2].includes(MARKER)) return { err: `build-pages: the Finish Line template needs the data marker (${MARKER}) inside its data element, a script tag with type application/json and id data: ${templateFile}` };
-  return { criteria, template };
+export function loadV1(argv, root) {
+  const dataFile = arg(argv, '--v1-data') || path.join(root, '.claudedocs', 'ccv3-done-2026-12-05', 'v1-data.json');
+  const notesFile = arg(argv, '--v1-notes') || path.join(path.dirname(dataFile), 'v1-notes.json');
+  const artifactsFile = arg(argv, '--artifacts') || path.join(root, '.claude', 'artifacts.json');
+  const lanesFile = arg(argv, '--lanes') || path.join(os.homedir(), '.claude', 'state', 'lane-dash', 'lanes-all.json');
+  let data;
+  try { data = readJson(dataFile); } catch { return { err: `build-pages: the v1 data file is missing or not JSON: ${dataFile}` }; }
+  if (!data || typeof data !== 'object' || typeof data.arrays !== 'object' || !data.arrays || !Array.isArray(data.tests)) return { err: `build-pages: the v1 data file has no arrays or tests: ${dataFile}` };
+  let notes = {};
+  try {
+    const text = readOptional(notesFile);
+    if (text !== null) notes = JSON.parse(text);
+  } catch { return { err: `build-pages: the v1 notes file is not JSON: ${notesFile}` }; }
+  const typed = typedTimes(notes, 'v1-notes');
+  if (typed.length) return { err: `build-pages: a clock time is typed in the v1 notes (${typed.join(', ')}); the page takes times from the facts` };
+  const problems = checkV1Notes(notes, data);
+  if (problems.length) return { err: `build-pages: the v1 notes are not good: ${problems[0]}` };
+  let url = null;
+  try { url = (readJson(artifactsFile).artifacts || []).find((a) => a && a.id === V1_ARTIFACT_ID)?.url ?? null; } catch { url = null; }
+  if (typeof url !== 'string' || !url) return { err: `build-pages: ${artifactsFile} has no ${V1_ARTIFACT_ID} entry with a url` };
+  let lanes = { checked: 0, export_at: null, not_found: [] };
+  try {
+    const exp = JSON.parse(readOptional(lanesFile) ?? 'null');
+    if (exp && Array.isArray(exp.rows) && typeof exp.exportedAt === 'string') {
+      const held = new Set(exp.rows.map((r) => r && r.id));
+      const ids = laneIdsOf(data);
+      lanes = { checked: ids.length, export_at: exp.exportedAt, not_found: ids.filter((id) => !held.has(id)) };
+    }
+  } catch { /* an unreadable export reads not checked */ }
+  return { data, notes, counted: countTests(data, notes), tests: joinById(data, notes), url, lanes };
+}
+
+/** The one line the build prints about the v1 lane ids. */
+function v1Line(lanes) {
+  if (!lanes.export_at) return 'v1: lane ids: lane export: not checked';
+  const gone = lanes.not_found.map((id) => `${id}: not found (lane export read ${lanes.export_at})`);
+  return `v1: lane ids checked ${lanes.checked}; ${gone.length ? gone.join('; ') : 'all found'}`;
 }
 
 export function build(argv) {
@@ -167,18 +221,25 @@ export function build(argv) {
   if (notesFile) { try { notes = readJson(notesFile); } catch { return { code: 1, err: 'build-pages: notes file is missing or not JSON' }; } }
   const typed = typedTimes(notes);
   if (typed.length) return { code: 1, err: `build-pages: a clock time is typed in the notes (${typed.join(', ')}); the page takes times from the facts` };
-  const headline = headlineProblems(notes, facts);
-  if (headline.length) return { code: 1, err: `build-pages: ${headline[0]}` };
   const root = path.resolve(arg(argv, '--root') || primaryRoot());
+  let v1 = null;
+  if (pages.includes('v1')) {
+    v1 = loadV1(argv, root);
+    if (v1.err) return { code: 1, err: v1.err };
+  }
+  const headline = headlineProblems(notes, facts, v1);
+  if (headline.length) return { code: 1, err: `build-pages: ${headline[0]}` };
   let ids;
   try { ids = readIdList(root); } catch { return { code: 1, err: 'build-pages: the listed-id list could not be read; nothing built' }; }
   const sf = scrubDeep(facts, ids);
   const sn = scrubDeep(notes, ids);
-  const masked = sf.masked + sn.masked;
+  const sv = v1 ? scrubDeep({ data: v1.data, notes: v1.notes }, ids) : null;
+  const v1Scrubbed = v1 ? { ...v1, data: sv.value.data, notes: sv.value.notes } : null;
+  const masked = sf.masked + sn.masked + (sv ? sv.masked : 0);
   fs.mkdirSync(outDir, { recursive: true });
   const files = [];
   for (const p of pages) {
-    const html = PAGES[p].render(sf.value, sn.value);
+    const html = PAGES[p].render(sf.value, sn.value, v1Scrubbed);
     const target = path.join(outDir, PAGES[p].file);
     fs.writeFileSync(target, html);
     files.push({ page: p, file: target, bytes: Buffer.byteLength(html), sha256: sha(Buffer.from(html)) });
@@ -188,9 +249,12 @@ export function build(argv) {
   for (const f of files) { const buf = fs.readFileSync(f.file); f.bytes = buf.length; f.sha256 = sha(buf); }
   const scan = spawnSync(process.execPath, [SCAN, '--root', root, ...files.map((x) => x.file)], { encoding: 'utf8' });
   const manifest = { built_from: path.basename(factsFile), masked, held_back: held, files, scan: { exit: scan.status, text: (scan.stdout || '').trim().split('\n').pop() } };
+  if (v1) manifest.v1 = { counted: v1.counted, lanes: v1.lanes };
   fs.writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  const blockProblems = files.filter((f) => f.page === 'v1').flatMap((f) => v1DataBlockProblems(fs.readFileSync(f.file, 'utf8')));
+  if (blockProblems.length) return { code: 1, manifest, err: `build-pages: the v1 page is not good: ${blockProblems[0]}; no page may publish` };
   if (scan.status !== 0) return { code: 1, manifest, err: `build-pages: scan-listed stopped the run (${manifest.scan.text}); no page may publish` };
-  return { code: 0, manifest };
+  return { code: 0, manifest, line: v1 ? v1Line(v1.lanes) : undefined };
 }
 
 /**
@@ -219,6 +283,7 @@ export function main(argv) {
     for (const f of r.manifest.files) console.log(`${f.page}: ${f.bytes} bytes sha256 ${f.sha256.slice(0, 12)}`);
     console.log(`masked ${r.manifest.masked}; ${r.manifest.scan.text}`);
   }
+  if (r.line) console.log(r.line);
   return r.code;
 }
 
