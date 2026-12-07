@@ -270,7 +270,7 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
   });
   it('P5b the page draws the rail and never the status typed in the data', () => {
     const rail = drawn(renderV1(FACTS, data, met({ ...road(), written: { roadmap: '2026-12-04' } }), readTemplate(), exported)).of('v1-roadmap');
-    assert.ok(rail.includes('as written 2026-12-04'), rail);
+    assert.ok(drawn(renderV1(FACTS, data, { written: { roadmap: '2026-12-04' } }, readTemplate())).of('v1-roadmap-written').includes('as written 2026-12-04'));
     for (const part of [item(1, 1)[1], item(1, 1)[2], item(1, 1)[3], item(1, 1)[4], data.arrays.phases[0].g, data.arrays.phases[0].x, 'apps.1', 'Met', 'real-lane: in the lane export', 'ghost-lane: not found in the lane export']) assert.ok(rail.includes(part), `${part} in ${rail}`);
     assert.ok(!rail.includes(item(1, 1)[0]), 'the typed status of the data');
     const bare = drawn(renderV1(FACTS, data, {}, readTemplate())).of('v1-roadmap');
@@ -301,7 +301,7 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
     const phase = data.arrays.phases[0];
     for (const hidden of [phase.g, phase.x, item(1, 1)[2], item(1, 1)[3]]) assert.ok(!html.includes(hidden), hidden);
     assert.ok(page_.of('v1-roadmap').includes(item(1, 1)[1]) && page_.of('v1-roadmap').includes(item(1, 1)[4]), 'titles and dates stay');
-    assert.ok(page_.of('v1-roadmap').includes('not dated, left out'), page_.of('v1-roadmap'));
+    assert.ok(page_.of('v1-roadmap-written').includes('not dated, left out'), page_.of('v1-roadmap-written'));
     assert.ok(!page_.of('v1-areas').includes('Zeta') && !page_.of('v1-areas').includes('Evidence'), page_.of('v1-areas'));
   });
   it('P3 the page paints its own ground in both themes: the host paints white, so light text would vanish in dark mode', () => {
