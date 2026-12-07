@@ -5,12 +5,12 @@ After `eas login`, the token on disk serves every session. EAS commands can spen
 ## The gate
 The `destructive-command-guard` hook is the gate. This text is not.
 - Every `eas` command asks Dave, except the read list below. A new EAS verb asks too.
-- An unattended session or a subagent gets a deny, not an ask.
+- An unattended session or a subagent gets a deny, not an ask. Then give Dave the exact command to run. Do not retry it or reword it.
 - Also asks: `expo start --tunnel` (a public URL), `expo login|register|logout`, `npx testflight`, `submit-expo-feedback`, `@expo/agent-cli`.
 - `eas login`, `eas build:configure` and `eas update:configure` ask on purpose. Dave signs in himself.
 
 ## Read list (passes)
-- `eas <name>:list`, `eas <name>:view`
+- `eas <name>:list`, `eas <name>:view`, but no `env:` verb: it can print secret values.
 - `eas whoami`, `eas config`, `eas diagnostics`
 - `eas help`, `eas --help`, `eas -h`, `eas --version`, `eas -v`
 

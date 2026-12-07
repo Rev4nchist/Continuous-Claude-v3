@@ -10,6 +10,8 @@
 // Each pattern is HIGH blast radius (irreversible / large scope) and chosen to
 // avoid matching the safe everyday form (e.g. recursive rm only, not `rm -f file`;
 // force-push only, not plain push; DB drops only inside a DB-CLI invocation).
+import { EAS_PATTERN, isOutwardEasCommand } from './eas-command.js';
+
 export interface DPattern { name: string; re: RegExp; }
 
 /**
@@ -125,7 +127,7 @@ export const DESTRUCTIVE_PATTERNS: DPattern[] = [
 // Lead-ins: VAR=x, `$x =`, `[void]`, `(`, `{`, `try {`, `if (...) {`, `ForEach-Object {`, `&`, sudo.
 // A VAR=x value runs to the next whitespace: if it could stop early, `x=/nohup` also split into `x=/` and
 // the `nohup` item, and a run of those took exponential time (found in the round-2 C1 audit).
-const LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
+const LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time(?=\s)|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
 const SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 const HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 // The HTTP method, any spelling: --method x, --request x, -X x, -m x, -Method x, -Method:x, -CustomMethod x, -Meth x.
@@ -135,38 +137,7 @@ const methodIs = (verbs: string): string =>
 const CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
 const seg = (rest: string): RegExp => new RegExp(SEG_START + rest, 'i');
 
-// EAS and Expo cloud commands (card expo-eas-gate). After `eas login` the token on disk serves every session.
-// The gate FAILS CLOSED: every eas verb asks except EAS_READ, so a verb that EAS adds later does not pass.
-// EAS_LEAD adds Bash keywords and launchers to LEAD_ITEM. Each item stays disjoint from the LEAD_ITEM ones
-// (`do {` and `else {` belong there), because overlapping lead-ins backtrack exponentially (see LEAD_ITEM).
-// LAUNCHER below is not reused: it is declared after this table.
-const EAS_LEAD = String.raw`(?:(?:then|elif|until|command|exec|!)(?=\s)|(?:do|else)(?=\s+[^{\s])|(?:if|while)(?=\s+[^(\s])|env(?:\s+-u\s+(?!-)\S+|\s+-(?!u(?:\s|$))\S+)*(?=\s)|timeout(?:\s+-\S+)*\s+(?!-)\S+(?=\s)|(?:xargs|nice)(?:\s+-n\s+-?\d+|\s+-(?!n(?:\s|$))\S+)*(?=\s))`;
-const EAS_START = String.raw`^\s*(?:(?:${LEAD_ITEM}|${EAS_LEAD})\s*)*`;
-// npx, bunx, bun x, pnpm [dlx|exec], yarn [dlx|exec], npm exec|x. The two flag forms are disjoint.
-const JS_RUNNER = String.raw`(?:(?:npx|bunx|bun\s+x|pnpm(?:\s+(?:dlx|exec))?|yarn(?:\s+(?:dlx|exec))?|npm(?:\.cmd)?\s+(?:exec|x))(?:\.cmd|\.exe|\.ps1)?(?:\s+(?:(?:-p|--package)(?:=|\s+)\S+|-(?!(?:p|-package)(?:[=\s]|$))\S*))*\s+)?`;
-// A program by name: bare, with a path, or quoted (a path with spaces), with an optional Windows extension.
-const program = (name: string): string => {
-  const exe = String.raw`(?:${name})(?:@[^\s"']+)?(?:\.cmd|\.exe|\.ps1)?`;
-  return String.raw`(?:"(?:[^"]*[\\/])?${exe}"|'(?:[^']*[\\/])?${exe}'|(?:[^\s"'=]*[\\/])?${exe})`;
-};
-// Exact, anchored read list: `x:list` and `x:view` pass only when the verb ends there (`build:list-foo` asks).
-const EAS_READ = String.raw`(?:[a-z][a-z-]*(?::[a-z-]+)*:(?:list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)(?=[\s)<>]|$|["'](?=\s|$))`;
-const EAS_CALL = JS_RUNNER + program('eas|eas-cli') + String.raw`\s+(?!(?:--\s+)?${EAS_READ})[^\s)<>]`;
-const EXPO_CALL = JS_RUNNER + '(?:'
-  + program('expo') + String.raw`\s+(?:(?:login|register|logout)(?=[\s)]|$)|start\b.*\s(?:--tunnel\b|(?:--host|-m)(?:=|\s+)tunnel\b))`
-  + '|' + program('testflight|submit-expo-feedback') + String.raw`(?=[\s)]|$)`
-  + String.raw`|["']?@expo/agent-cli\b)`;
-// A `(` outside quotes opens a command in a PowerShell expression or a Bash process substitution
-// (`eas whoami (eas build)`, `cat <(eas build)`), which no segment starts with.
-const AFTER_PAREN = String.raw`^(?:[^"']|"[^"]*"|'[^']*')*?\(\s*`;
-// `npx -c "..."` and `npm exec --call=...` run the string as a command line.
-const CALL_STRING = String.raw`(?:npx|bunx|npm(?:\.cmd)?\s+(?:exec|x)|pnpm\s+exec|yarn\s+exec)(?:\.cmd|\.exe|\.ps1)?\s.*?(?<=\s)(?:-c|--call)(?:=|\s+)["']?`;
-
 export const SEGMENT_PATTERNS: DPattern[] = [
-  { name: 'EAS cloud command (spends, publishes or changes the account)', re: new RegExp(EAS_START + EAS_CALL, 'i') },
-  { name: 'Expo outward command (tunnel, sign-in, TestFlight, feedback, agent CLI)', re: new RegExp(EAS_START + EXPO_CALL, 'i') },
-  { name: 'EAS or Expo cloud command in a runner call string', re: new RegExp(`${EAS_START}${CALL_STRING}(?:${EAS_CALL}|${EXPO_CALL})`, 'i') },
-  { name: 'EAS or Expo cloud command inside parentheses', re: new RegExp(`${AFTER_PAREN}(?:${EAS_CALL}|${EXPO_CALL})`, 'i') },
   { name: 'Fabric capacity suspend/resume/resize/delete', re: seg(String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`) },
   { name: 'Az.Fabric capacity cmdlet (suspend/resume/update/remove)', re: seg(String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`) },
   // az resource on a capacity: delete, update (--set sku...), create (PUT), invoke-action suspend|resume.
@@ -574,6 +545,28 @@ export function executableView(command: string, tool: string): string {
   return out.join('\n');
 }
 
+// `git commit -F -` and `gh ... --body-file -` read the heredoc as text, not as commands. Only the EAS check
+// drops these bodies; every other pattern reads what it read before. Anchored at the line start (an optional
+// plain `cd x &&` first), with nothing after the marker, so a pipe into a shell keeps its body.
+const MESSAGE_HEREDOC = /^\s*(?:cd\s+[^;&|<>"'\x60$()]+&&\s*)?(?:git(?:\s+-C\s+\S+)?\s+commit|gh\s+(?:pr|issue)\s+(?:create|comment|edit))\b[^|;&<]*\s(?:-F|--file|--body-file)[\s=]-(?:\s[^|;&<]*)?<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*$/;
+
+function dropMessageBodies(view: string, tool: string): string {
+  if (tool === 'PowerShell' || !view.includes('<<')) return view;
+  const out: string[] = [];
+  const seen: string[] = [];
+  let end: string | null = null;
+  for (const line of view.split('\n')) {
+    if (end !== null) { if (line.trim() === end) end = null; continue; }
+    out.push(line);
+    const m = MESSAGE_HEREDOC.exec(line);
+    if (m && !hasOpenQuote([...seen, line.slice(0, line.indexOf('<<'))].join('\n'), tool)) end = m[2];
+    seen.push(line);
+  }
+  return out.join('\n');
+}
+
+const splitCommand = (command: string): string[] => parseExecutable(command).segments;
+
 /**
  * Join line continuations and resolve escapes, so a pattern sees the command the shell sees.
  * Bash: a backslash before a newline continues the line. PowerShell: a backtick does, and a backtick
@@ -595,6 +588,12 @@ function classifySegments(view: string, tool: string): string | null {
   try {
     for (const seg of parseExecutable(normalizeEscapes(view, tool)).segments) {
       for (const p of SEGMENT_PATTERNS) if (p.re.test(seg)) return p.name;
+    }
+    // PowerShell: `\` never escapes a quote (`cd "C:\app\"; eas build` runs eas). parseExecutable follows bash
+    // rules, so the two are parted here, for this check only.
+    const text = normalizeEscapes(dropMessageBodies(view, tool), tool);
+    for (const seg of parseExecutable(tool === 'PowerShell' ? text.replace(/\\(?=["'])/g, '\\ ') : text).segments) {
+      if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
     }
   } catch {
     // fail-open
@@ -640,6 +639,7 @@ function classifyInterpreterSegments(segments: string[], tool: string): string |
     // B3: a Fabric call after the exec flag (`nice -n 5 bash -c "az fabric capacity suspend ..."`).
     const payload = afterExecFlag(dequoted);
     if (payload !== null) for (const p of SEGMENT_PATTERNS) if (p.re.test(payload)) return p.name;
+    if (payload !== null && isOutwardEasCommand(payload, tool, splitCommand)) return EAS_PATTERN;
   }
   return null;
 }
@@ -707,7 +707,7 @@ const GUARDED_VERBS: RegExp[][] = [
   [/\bdocker(?:-compose)?\b/i, /\b(?:prune|rm|rmi|down)\b/i],
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
   // `eas.json` is a file, not the CLI.
-  [/(?<![-\w.])(?:eas|eas-cli|testflight)(?:\.cmd|\.exe)?(?![-\w.])/i],
+  [/(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight)(?:\.cmd|\.exe)?(?![-\w.])/i],
 ];
 
 function unparsedRedirect(bare: string): string | null {

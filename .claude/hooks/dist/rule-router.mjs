@@ -485,6 +485,22 @@ function outputDeny(reason, decision = "deny") {
   }));
 }
 
+// src/shared/eas-command.ts
+var DOTENV_FLAGS = ["-e", "-v", "-c"];
+var LAUNCHERS = {
+  command: { values: /* @__PURE__ */ new Set() },
+  env: { values: /* @__PURE__ */ new Set(["-u", "-C", "--unset", "--chdir"]) },
+  timeout: { values: /* @__PURE__ */ new Set(["-k", "-s", "--kill-after", "--signal"]), args: 1 },
+  xargs: { values: /* @__PURE__ */ new Set(["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"]) },
+  nice: { values: /* @__PURE__ */ new Set(["-n"]) },
+  sudo: { values: /* @__PURE__ */ new Set(["-u", "-g"]) },
+  exec: { values: /* @__PURE__ */ new Set(["-a"]) },
+  stdbuf: { values: /* @__PURE__ */ new Set(["-i", "-o", "-e"]) },
+  wsl: { values: /* @__PURE__ */ new Set(["-d", "-u", "--cd", "--distribution", "--user"]) },
+  dotenv: { values: new Set(DOTENV_FLAGS) },
+  "dotenv-cli": { values: new Set(DOTENV_FLAGS) }
+};
+
 // src/shared/destructive-classifier.ts
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
@@ -579,29 +595,13 @@ var DESTRUCTIVE_PATTERNS = [
   // scans around down were cubic on `docker compose down` x500). A -v after any down is after the first.
   { name: "docker compose down --volumes", re: /\bdocker(?:-compose|\s+compose)\b(?=([^;&|\n]*?\sdown(?=\s|$)))\1[^;&|\n]*\s(?:-v|--volumes)\b/i }
 ];
-var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
+var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time(?=\s)|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
 var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
 var CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
 var seg = (rest) => new RegExp(SEG_START + rest, "i");
-var EAS_LEAD = String.raw`(?:(?:then|elif|until|command|exec|!)(?=\s)|(?:do|else)(?=\s+[^{\s])|(?:if|while)(?=\s+[^(\s])|env(?:\s+-u\s+(?!-)\S+|\s+-(?!u(?:\s|$))\S+)*(?=\s)|timeout(?:\s+-\S+)*\s+(?!-)\S+(?=\s)|(?:xargs|nice)(?:\s+-n\s+-?\d+|\s+-(?!n(?:\s|$))\S+)*(?=\s))`;
-var EAS_START = String.raw`^\s*(?:(?:${LEAD_ITEM}|${EAS_LEAD})\s*)*`;
-var JS_RUNNER = String.raw`(?:(?:npx|bunx|bun\s+x|pnpm(?:\s+(?:dlx|exec))?|yarn(?:\s+(?:dlx|exec))?|npm(?:\.cmd)?\s+(?:exec|x))(?:\.cmd|\.exe|\.ps1)?(?:\s+(?:(?:-p|--package)(?:=|\s+)\S+|-(?!(?:p|-package)(?:[=\s]|$))\S*))*\s+)?`;
-var program = (name) => {
-  const exe = String.raw`(?:${name})(?:@[^\s"']+)?(?:\.cmd|\.exe|\.ps1)?`;
-  return String.raw`(?:"(?:[^"]*[\\/])?${exe}"|'(?:[^']*[\\/])?${exe}'|(?:[^\s"'=]*[\\/])?${exe})`;
-};
-var EAS_READ = String.raw`(?:[a-z][a-z-]*(?::[a-z-]+)*:(?:list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)(?=[\s)<>]|$|["'](?=\s|$))`;
-var EAS_CALL = JS_RUNNER + program("eas|eas-cli") + String.raw`\s+(?!(?:--\s+)?${EAS_READ})[^\s)<>]`;
-var EXPO_CALL = JS_RUNNER + "(?:" + program("expo") + String.raw`\s+(?:(?:login|register|logout)(?=[\s)]|$)|start\b.*\s(?:--tunnel\b|(?:--host|-m)(?:=|\s+)tunnel\b))` + "|" + program("testflight|submit-expo-feedback") + String.raw`(?=[\s)]|$)` + String.raw`|["']?@expo/agent-cli\b)`;
-var AFTER_PAREN = String.raw`^(?:[^"']|"[^"]*"|'[^']*')*?\(\s*`;
-var CALL_STRING = String.raw`(?:npx|bunx|npm(?:\.cmd)?\s+(?:exec|x)|pnpm\s+exec|yarn\s+exec)(?:\.cmd|\.exe|\.ps1)?\s.*?(?<=\s)(?:-c|--call)(?:=|\s+)["']?`;
 var SEGMENT_PATTERNS = [
-  { name: "EAS cloud command (spends, publishes or changes the account)", re: new RegExp(EAS_START + EAS_CALL, "i") },
-  { name: "Expo outward command (tunnel, sign-in, TestFlight, feedback, agent CLI)", re: new RegExp(EAS_START + EXPO_CALL, "i") },
-  { name: "EAS or Expo cloud command in a runner call string", re: new RegExp(`${EAS_START}${CALL_STRING}(?:${EAS_CALL}|${EXPO_CALL})`, "i") },
-  { name: "EAS or Expo cloud command inside parentheses", re: new RegExp(`${AFTER_PAREN}(?:${EAS_CALL}|${EXPO_CALL})`, "i") },
   { name: "Fabric capacity suspend/resume/resize/delete", re: seg(String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`) },
   { name: "Az.Fabric capacity cmdlet (suspend/resume/update/remove)", re: seg(String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`) },
   // az resource on a capacity: delete, update (--set sku...), create (PUT), invoke-action suspend|resume.

@@ -165,6 +165,11 @@ describe('E: EAS and Expo cloud commands', () => {
     expectBoth(['bash <<EOF\neas build\nEOF', 'git commit -F - <<EOF\nx $(eas build)\nEOF', 'git commit -F - <<EOF | bash\neas build\nEOF'], 'ask', ['Bash']);
   });
 
+  it('F1b: a PowerShell path that ends in a backslash does not hide the next command', () => {
+    expectBoth(['cd "C:\\app\\"; eas build', "Set-Location 'C:\\app\\'; eas submit", 'cd "C:\\app\\" && npx eas-cli build'], 'ask', ['PowerShell']);
+    expectBoth(['cd "C:\\app\\"; eas build:list'], 'allow', ['PowerShell']);
+  });
+
   it('F2 (T3): quoted env values, env launchers and common launchers', () => {
     expectBoth([
       'EXPO_TOKEN="a b" eas build', "FOO='a b' eas build", 'env EXPO_TOKEN="a b" eas build', 'EXPO_TOKEN=a\\ b eas build',

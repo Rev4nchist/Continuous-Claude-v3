@@ -145,9 +145,10 @@
       "mode": "deny-first",
       "subagent": "block",
       "segment": [
-        "^(eas|eas-cli|testflight|submit-expo-feedback)(\\.cmd|\\.exe|\\.ps1)?(\\s|$)",
-        "^(npx|bunx|bun\\s+x|pnpm(\\s+(dlx|exec))?|yarn(\\s+(dlx|exec))?|npm\\s+(exec|x))(\\.cmd|\\.exe)?(\\s+-\\S+)*\\s+(eas|eas-cli|testflight|submit-expo-feedback|@expo/agent-cli)(@\\S+)?(\\s|$)",
-        "^((npx|bunx|yarn|pnpm)(\\.cmd)?(\\s+-\\S+)*\\s+)?expo(\\.cmd|\\.exe)?\\s+(login|register|logout|start\\b.*(--tunnel|\\stunnel|=tunnel))"
+        "^((npx|pnpx|bunx|bun|pnpm|yarn|npm)(\\.cmd|\\.exe|\\.ps1)?\\s+)?((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*((exec|x|dlx|run)\\s+((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*)?([\"']?[^\\s\"']*[\\\\/])?(eas|eas-cli)(@[^\\s\"']+)?(\\.cmd|\\.exe|\\.ps1)?[\"']?\\s+(?!(--\\s+)?((?!env:)[a-z][a-z-]*(:[a-z-]+)*:(list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)(\\s|$))\\S",
+        "^((npx|pnpx|bunx|bun|pnpm|yarn|npm)(\\.cmd|\\.exe|\\.ps1)?\\s+)?((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*((exec|x|dlx|run)\\s+((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*)?([\"']?[^\\s\"']*[\\\\/])?(expo|expo-cli|@expo/cli)(@[^\\s\"']+)?(\\.cmd|\\.exe|\\.ps1)?[\"']?\\s+(login|register|logout|start\\b.*\\s(--tunnel(\\s|$)|(--host|-m)(=|\\s+)[\"']?tunnel[\"']?(\\s|$)))",
+        "^((npx|pnpx|bunx|bun|pnpm|yarn|npm)(\\.cmd|\\.exe|\\.ps1)?\\s+)?((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*((exec|x|dlx|run)\\s+((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*)?([\"']?[^\\s\"']*[\\\\/])?(testflight|submit-expo-feedback|@expo/agent-cli)(@[^\\s\"']+)?(\\.cmd|\\.exe|\\.ps1)?[\"']?(\\s|$)",
+        "^((npx|npm|pnpm|yarn)(\\.cmd|\\.exe|\\.ps1)?\\s+)?((exec|x)\\s+)?(-c|--call)(=|\\s+)[\"'][^\"']*\\b(eas|eas-cli)\\s+(?!((?!env:)[a-z][a-z-]*(:[a-z-]+)*:(list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)([\"'\\s]|$))"
       ]
     },
     {
