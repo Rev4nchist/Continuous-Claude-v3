@@ -13,12 +13,15 @@ import { fileURLToPath } from 'node:url';
 const QUESTIONS = ['How to read each page', 'What /pages-update does', 'How to fix a wrong count'];
 const PAGE_IDS = { today: 'pages-today', done: 'ccv3-v1-done', progress: 'pages-lane-progress' };
 const DEFAULT_ARTIFACTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.claude', 'artifacts.json');
-// A PR reference is not a count: it is removed before the count rules read the text.
-const PR_REFERENCE = /\bPRs?\s*#?\d+(?:\s*(?:,|and|to)\s*#?\d+)*/gi;
+const COUNTED = '(?:(?:open|held|new|blocked|done|v1|flagged)\\s+)?(?:tests?|lands?|lanes?|asks?)\\b';
+// A PR reference is not a count: it is removed before the count rules read the text. A list stops before a number that counts something.
+const PR_REFERENCE = new RegExp(`\\bPRs?\\s*#?\\d+(?:\\s*(?:,|and|to)\\s*#?\\d+(?!\\d|\\s+${COUNTED}))*`, 'gi');
 // Narrow on purpose. A number after a letter, '#', '.' or '-' (a date, a version, a card id) never matches.
 const COUNT_RULES = [
-  /(?<![\w#.-])\d+\s+(?:(?:open|held|new|blocked|done|v1|flagged)\s+)?(?:tests?|lands?|lanes?|asks?)\b/gi,
+  new RegExp(`(?<![\\w#.-])\\d+\\s+${COUNTED}`, 'gi'),
   /(?<![\w#.-])\d+\s+of\s+\d+\s+(?:tests?\s+)?met\b/gi,
+  // The label first: "Open asks: 13". A date or a time after the label is not a count.
+  new RegExp(`\\b${COUNTED}\\s*[:=]\\s*\\d+(?![\\w:-]|\\.\\d)`, 'gi'),
 ];
 
 /** { today, done, progress } from the parsed artifacts.json. A missing entry throws. */

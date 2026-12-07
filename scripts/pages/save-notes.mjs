@@ -23,7 +23,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readIdList } from '../coordination/board-mask.mjs';
 import { loadLists, scanText } from '../coordination/scan-listed.mjs';
-import { primaryRoot, scrubDeep, typedTimes } from './build-pages.mjs';
+import { primaryRoot, scrubDeep, typedTimes, loadV1 } from './build-pages.mjs';
 import { headlineProblems } from './today-render.mjs';
 import { checkV1Notes, stampV1Notes } from './v1/v1-render.mjs';
 
@@ -82,7 +82,7 @@ function decisionsProblem(notes, facts) {
  * Check the notes and save them. { notes, facts, out } are file paths; `ids` is the listed-id list (a test passes its own; a run reads it).
  * Returns { code: 0, out, taps, day, masked } or { code: 1, err }, err one line. Nothing is written on code 1.
  */
-export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists, root, env = process.env }) {
+export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists, root, env = process.env, v1 = null }) {
   let notes; let facts;
   try { notes = readJson(notesFile); } catch { return { code: 1, err: 'save-notes: the notes file is missing or not JSON' }; }
   try { facts = readJson(factsFile); } catch { return { code: 1, err: 'save-notes: the facts file is missing or not JSON' }; }
@@ -94,7 +94,7 @@ export function saveNotes({ notes: notesFile, facts: factsFile, out, ids, lists,
   if (typed.length) return { code: 1, err: `save-notes: a clock time is typed in the notes (${typed.join(', ')}); the page takes times from the facts` };
   const decisions = decisionsProblem(notes, facts);
   if (decisions) return { code: 1, err: `save-notes: ${decisions}` };
-  const headline = headlineProblems(notes, facts);
+  const headline = headlineProblems(notes, facts, v1);
   if (headline.length) return { code: 1, err: `save-notes: ${headline[0]}` };
   // An explicit `out` may be relative to the folder of the run; the environment value may not (see defaultOut).
   let named = { out };
@@ -192,12 +192,20 @@ function mainV1(argv) {
   return 0;
 }
 
+/** The v1 counts the headline rule reads, from the same files as the build. No data or bad data gives null: the build says it then. */
+function todayV1(argv) {
+  try {
+    const loaded = loadV1(argv, path.resolve(arg(argv, '--root') || primaryRoot()));
+    return loaded.err ? null : loaded;
+  } catch { return null; }
+}
+
 export function main(argv) {
   if (argv.includes('--v1-notes')) return mainV1(argv);
   const notes = arg(argv, '--notes');
   const facts = arg(argv, '--facts');
   if (!notes || !facts) { console.error('save-notes: --notes and --facts are required'); return 2; }
-  const r = saveNotes({ notes, facts, out: arg(argv, '--out'), root: arg(argv, '--root') });
+  const r = saveNotes({ notes, facts, out: arg(argv, '--out'), root: arg(argv, '--root'), v1: todayV1(argv) });
   if (r.err) { console.error(r.err); return r.code; }
   console.log(`save-notes: wrote ${r.out} (${r.taps} open ${r.taps === 1 ? 'tap' : 'taps'}, day ${r.day}, masked ${r.masked})`);
   return 0;
