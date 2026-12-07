@@ -57,12 +57,13 @@ describe('E: EAS and Expo cloud commands', () => {
 
   it('E3: the read list is exact and sits at the verb position only', () => {
     expectBoth(['eas build:list-foo', 'eas env:view-x', 'eas whoami-now', 'eas configure', 'eas build --help', 'eas submit -h',
-      'eas build --version', 'eas deploy list'], 'ask');
+      'eas build --version', 'eas deploy list',
+      'eas env:list', 'eas env:list --environment production', 'eas env:view'], 'ask');
   });
 
   it('E4: read verbs pass, also through a runner', () => {
     expectBoth([
-      'eas build:list', 'eas build:view abc', 'eas env:list --environment production', 'eas channel:view main', 'eas whoami',
+      'eas build:list', 'eas build:view abc', 'eas channel:view main', 'eas whoami',
       'eas config', 'eas diagnostics', 'eas help', 'eas help build', 'eas --help', 'eas -h', 'eas --version', 'eas -v', 'eas',
       'npx eas-cli@latest build:list', 'npm exec eas-cli -- whoami', 'cd app && eas build:list | head -5',
       'eas build:list --json > builds.json',
@@ -117,15 +118,82 @@ describe('E: EAS and Expo cloud commands', () => {
     expect(classifyQuotesKept('eas build:list')).toBeNull();
   });
 
-  it('E10: long repeated input stays fast', () => {
-    const attacks = [
-      'env '.repeat(2000) + 'x', 'npx ' + '--package=a '.repeat(2000) + 'x', 'timeout 1 '.repeat(2000) + 'x',
-      'then '.repeat(2000) + 'x', '('.repeat(4000), 'eas ' + '--'.repeat(2000), './'.repeat(3000) + 'x', 'a=/env '.repeat(500) + 'x',
-    ];
-    for (const cmd of attacks) {
+  // The fastest of 5 runs after a warm-up: load on the machine must not fail a correct build.
+  const fastest = (cmd: string, tool: string): number => {
+    classifyDestructive(cmd, 0, tool);
+    let best = Infinity;
+    for (let i = 0; i < 5 && best >= 50; i += 1) {
       const start = performance.now();
-      for (const tool of SHELLS) classifyDestructive(cmd, 0, tool);
-      expect(performance.now() - start, cmd.slice(0, 20)).toBeLessThan(1000);
+      classifyDestructive(cmd, 0, tool);
+      best = Math.min(best, performance.now() - start);
     }
+    return best;
+  };
+
+  it('E10: long input stays under 50 ms, also when it holds a guard word', () => {
+    const minified = 'node <<EOF\n' + 'f(a(b(c(1))))'.repeat(1500) + '\nEOF';
+    const withWord = 'node <<EOF\nconst m = "expo"; ' + 'f(a(b(c(1))))'.repeat(1500) + '\nEOF';
+    const attacks = [
+      ...['(', '{', ')', '.'].flatMap((c) => [c.repeat(20000), c.repeat(20000) + ' eas.json', c.repeat(20000) + ' expo']),
+      '(a'.repeat(10000) + ' eas', '<('.repeat(10000) + ' expo', minified, withWord,
+      'env '.repeat(2000) + 'eas.json', 'npx ' + '--package=a '.repeat(2000) + 'eas.json', 'timeout 1 '.repeat(2000) + 'eas.json',
+      'then '.repeat(2000) + 'eas.json', 'eas ' + '--'.repeat(2000), './'.repeat(3000) + 'eas.json', 'a=/env '.repeat(500) + 'eas.json',
+      'A="x" '.repeat(30) + 'zz eas', 'cross-env A=1 '.repeat(30) + 'zz eas', 'dotenv -e x -- '.repeat(30) + 'zz eas',
+      'pnpm -C a '.repeat(30) + 'zz eas', 'npx -c '.repeat(3000) + 'eas.json', '"'.repeat(20000) + ' eas',
+    ];
+    const slow: string[] = [];
+    for (const cmd of attacks) {
+      for (const tool of SHELLS) {
+        const ms = fastest(cmd, tool);
+        if (ms >= 50) slow.push(tool + ' ' + Math.round(ms) + ' ms: ' + cmd.slice(0, 24));
+      }
+    }
+    expect(slow).toEqual([]);
+  }, 60000);
+
+  it('F1 (T2): quoted, escaped, commented and message-body text passes', () => {
+    expectBoth([
+      'echo ok # (eas build)', 'node -e "console.log(1)" # (eas build)', 'npx expo start --host tunnel.example.com',
+      'npx expo start "see --tunnel"', 'echo ok # eas build',
+    ], 'allow');
+    expectBoth([
+      'git commit -m "fix \\" (eas build)"', 'node -e "console.log(\\"(eas build)\\")"',
+      'git commit -F - <<EOF\nfix (eas build)\n\neas build now asks\nEOF',
+      "git commit -F - <<'EOF'\neas submit asks\nEOF",
+      'gh pr create --title x --body-file - <<EOF\nfix (eas build)\neas update\nEOF',
+    ], 'allow', ['Bash']);
+    expectBoth(['bash <<EOF\neas build\nEOF', 'git commit -F - <<EOF\nx $(eas build)\nEOF', 'git commit -F - <<EOF | bash\neas build\nEOF'], 'ask', ['Bash']);
+  });
+
+  it('F2 (T3): quoted env values, env launchers and common launchers', () => {
+    expectBoth([
+      'EXPO_TOKEN="a b" eas build', "FOO='a b' eas build", 'env EXPO_TOKEN="a b" eas build', 'EXPO_TOKEN=a\\ b eas build',
+      'cross-env EAS_NO_VCS=1 eas build', 'npx cross-env A=1 eas build', 'dotenv -e .env -- eas build', 'npx dotenv-cli -e .env eas build',
+      'env -C /tmp eas build', 'env -S "eas build"', 'command -p eas build', 'exec -a foo eas build', 'time -p eas build',
+      'timeout -k 5 10 eas build', 'xargs -P 4 eas build', 'wsl eas build', 'sudo -u me eas build', 'corepack yarn eas build',
+    ], 'ask', ['Bash']);
+  });
+
+  it('F3 (T3): runner flags, Windows suffixes, paths and other package names', () => {
+    expectBoth([
+      'npm --prefix app exec eas build', 'npm exec --prefix app eas build', 'npm exec -w apps/mobile -- eas build',
+      'pnpm -C app exec eas build', 'pnpm --dir app exec eas build', 'pnpm -C app dlx eas-cli build', 'yarn --cwd app dlx eas-cli build',
+      'bun --cwd app x eas build', 'npx --registry http://r.example eas-cli build', 'yarn workspace app eas build', 'pnpm --filter app exec eas build',
+      'npm.exe exec eas build', 'npm.ps1 exec eas build', 'pnpm.cmd dlx eas-cli build', 'pnpm.ps1 exec eas build', 'yarn.cmd dlx eas-cli build',
+      'bun.exe x eas-cli build', 'pnpx eas-cli build', 'yarn run eas build', 'bun run eas build',
+      '/usr/local/bin/npx eas-cli build', '"C:\\Program Files\\nodejs\\npx.cmd" eas-cli build',
+      'npx @expo/cli start --tunnel', 'npx expo-cli login',
+    ], 'ask');
+  });
+
+  it('F4 (T3): chained call strings, quoted tunnel values and the redirect gap', () => {
+    expectBoth([
+      'npx -c "cd app && eas build"', 'npx -c "FOO=1 eas build"', 'npx -c "echo hi; eas build"', 'npx --call="cd app && eas build"',
+      'npx expo start --host="tunnel"', "npx expo start --host 'tunnel'", 'npx expo start -m "tunnel"',
+      'function f { eas build }',
+    ], 'ask');
+    expectBoth(['expo >$(a $(b $(c))) login', 'npx expo login>$(a $(b $(c)))'], 'ask', ['Bash']);
+    expect(classifyQuotesKept('npx expo start --host="tunnel"', 'PowerShell')).not.toBeNull();
+    expect(decide('npx expo start --host="tunnel"', { tool_name: 'mcp__plugin_desktop-commander_desktop-commander__start_process', permission_mode: 'default' }, {}).decision).toBe('ask');
   });
 });
