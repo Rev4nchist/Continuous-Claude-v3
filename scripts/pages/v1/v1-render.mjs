@@ -39,9 +39,10 @@ export function checkCounts(typed, counted) {
 }
 
 /** One line per problem of the notes, against the data. Empty when the notes are good. The clock-time rule runs in saveV1Notes (one rule, build-pages typedTimes). */
-export function checkV1Notes(notes, data) {
+export function checkV1Notes(notes, data, mask = (s) => s) {
   if (!isObject(notes)) return ['the v1 notes are not a JSON object'];
-  return [...checkOverrides(notes, data), ...checkRows(notes, data, 'wins', 'wins', winProblems), ...checkRows(notes, data, 'decisions', 'dec', rulingProblems)];
+  const rows = (key, array, problemsOf) => checkRows(notes, data, key, array, problemsOf, mask);
+  return [...checkOverrides(notes, data), ...rows('wins', 'wins', winProblems), ...rows('decisions', 'dec', rulingProblems)];
 }
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -54,6 +55,7 @@ function winProblems(link, data) {
   const out = [];
   const ids = new Set(data.tests.map((t) => t.id));
   if (!Array.isArray(link.test_ids) || !link.test_ids.length) out.push('test_ids must name at least one test');
+  else if (!link.test_ids.every(isText)) out.push('test_ids must hold test ids as text');
   else for (const id of link.test_ids) if (!ids.has(id)) out.push(`${id} is not a test id in the data`);
   if (!BASES.includes(link.basis)) out.push(`basis must be one of ${BASES.join(', ')}`);
   return out;
@@ -66,8 +68,11 @@ function rulingProblems(ruling) {
   return out;
 }
 
-/** The notes block `key`: one entry per row of the data array `array`, keyed by the row number and carrying the row title. */
-function checkRows(notes, data, key, array, problemsOf) {
+/**
+ * The notes block `key`: one entry per row of the data array `array`, keyed by the row number and carrying the row title.
+ * A saved title went through the listed-id mask, so the title of the row passes as written or as `mask` writes it.
+ */
+function checkRows(notes, data, key, array, problemsOf, mask) {
   if (notes[key] === undefined) return [];
   if (!isObject(notes[key])) return [`${key} must be an object keyed by the row number`];
   const rows = data.arrays?.[array] ?? [];
@@ -75,7 +80,7 @@ function checkRows(notes, data, key, array, problemsOf) {
     const row = /^[1-9]\d*$/.test(n) ? rows[Number(n) - 1] : undefined;
     if (!row) return [`${key}.${n}: not a row of the data`];
     if (!isObject(entry)) return [`${key}.${n}: must be an object`];
-    const title = entry.title === row[0] ? [] : ['title differs from the title of that row in the data'];
+    const title = entry.title === row[0] || entry.title === mask(row[0]) ? [] : ['title differs from the title of that row in the data'];
     return [...title, ...problemsOf(entry, data)].map((p) => `${key}.${n}: ${p}`);
   });
 }

@@ -194,7 +194,10 @@ export function loadV1(argv, root) {
   } catch { return { err: `build-pages: the v1 notes file is not JSON: ${notesFile}` }; }
   const typed = typedTimes(notes, 'v1-notes');
   if (typed.length) return { err: `build-pages: a clock time is typed in the v1 notes (${typed.join(', ')}); the page takes times from the facts` };
-  const problems = checkV1Notes(notes, data);
+  // An unreadable list masks nothing here: build() reads it again and stops the run.
+  let listed = [];
+  try { listed = readIdList(root); } catch { listed = []; }
+  const problems = checkV1Notes(notes, data, (s) => scrubDeep(s, listed).value);
   if (problems.length) return { err: `build-pages: the v1 notes are not good: ${problems[0]}` };
   let entries = [];
   try { entries = readJson(artifactsFile).artifacts || []; } catch { entries = []; }
