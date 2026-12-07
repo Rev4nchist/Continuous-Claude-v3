@@ -11,6 +11,7 @@
 // avoid matching the safe everyday form (e.g. recursive rm only, not `rm -f file`;
 // force-push only, not plain push; DB drops only inside a DB-CLI invocation).
 import { EAS_PATTERN, isOutwardEasCommand, namesOutwardEas } from './eas-command.js';
+import { blankDocHeredocBody } from './doc-heredoc.js';
 
 export interface DPattern { name: string; re: RegExp; }
 
@@ -516,6 +517,25 @@ function bodySubstitutions(body: string, tool: string): string[] {
   return out;
 }
 
+// `stuck`: a double quote that BASH_QUOTED can never close (a backslash before a line end inside it).
+export type OpenQuote = '' | '"' | "'" | 'stuck';
+
+/**
+ * hasOpenQuote for Bash, one line at a time: the state after `line`, given the state before it. A line end follows
+ * `line`. Joining every earlier line again for each heredoc opener took quadratic time.
+ */
+export function bashQuoteAfter(line: string, open: OpenQuote): OpenQuote {
+  let state = open;
+  for (let i = 0; i < line.length && state !== 'stuck'; i += 1) {
+    const c = line[i];
+    if (c === '\\' && state !== "'") {
+      if (i + 1 >= line.length || line[i + 1] === '\r') { if (state === '"') state = 'stuck'; } else i += 1;
+    } else if (c === state) state = '';
+    else if (!state && (c === '"' || c === "'")) state = c;
+  }
+  return state;
+}
+
 /**
  * What the shell would EXECUTE, with text blocks reduced. A block that only WRITES TEXT is not a call,
  * so a doc that quotes a Fabric command stays allowed. A literal block (`<<'EOF'`, `<<"EOF"`, `@'...'@`)
@@ -529,7 +549,7 @@ function bodySubstitutions(body: string, tool: string): string[] {
  */
 export function executableView(command: string, tool: string): string {
   const out: string[] = [];
-  const seen: string[] = []; // command lines outside any block, to test for an open quote
+  let quote: OpenQuote = ''; // the quote left open by the command lines outside any block
   let end: RegExp | null = null;
   let expands = false;
   let body: string[] = [];
@@ -547,10 +567,10 @@ export function executableView(command: string, tool: string): string {
       continue;
     }
     out.push(line);
-    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*\S+)?\s*$/);
-    const before = m ? [...seen, line.slice(0, line.indexOf('<<'))].join('\n') : '';
-    seen.push(line);
-    if (m && !hasOpenQuote(before, tool)) { end = new RegExp(`^\\s*${m[2]}\\s*$`); expands = m[1] === ''; }
+    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<()]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*[^\s()]+)?\s*$/);
+    const open = m !== null && bashQuoteAfter(line.slice(0, line.indexOf('<<')), quote) !== '';
+    quote = bashQuoteAfter(line, quote);
+    if (m && !open) { end = new RegExp(`^\\s*${m[2]}\\s*$`); expands = m[1] === ''; }
   }
   if (end) flush();
   return out.join('\n');
@@ -573,19 +593,41 @@ export function normalizeEscapes(s: string, tool: string): string {
   return s.replace(/`\r?\n/g, ' ').replace(/`([A-Za-z0-9])/g, '$1').replace(/`./g, '').replace(/\\(\r?\n)/g, '\\ $1');
 }
 
+// Every segment row names one of these. A line without them is not read further.
+const SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
+
+function matchSegmentRow(part: string): string | null {
+  for (const p of BACKSTOP) {
+    const found = p.find.exec(part);
+    if (found && p.whole.test(part.slice(found.index))) return p.name;
+  }
+  return null;
+}
+
+/** The ways one line is read, with no quote reading: any view that matches asks. */
+function segmentViews(line: string, tool: string): Set<string> {
+  const bases = [line, line.replace(/["']/g, ''), line.replace(/["'\\]/g, ''), line.replace(/`/g, ''), line.replace(/["'`]/g, '')];
+  // A closing ) or } glued to the target (`$(... dataAccessRoles)`) fails an end anchor: a space view too.
+  return new Set(bases.flatMap((base) => [base, stripRedirects(base, tool)]).flatMap((view) => [view, view.replace(/[)}]/g, ' ')]));
+}
+
 /**
  * The raw-text backstop for the segment rows. parseExecutable does not know comments, heredocs or here-strings, so
- * one quote mark in them hid every later line. This reads no quoting: each line of the executable view, as typed and
- * with quotes, backslashes and backticks removed. The first program word of a line covers every later one, because a
- * tail starts with `.*`. A quoted mention of such a command asks too; a document that `cat` writes does not.
+ * one quote mark in them hid every later line. This reads the command text itself, never a view that a parser cut
+ * down; its one exemption is the literal .md or .txt document of blankDocHeredocBody. A quoted mention asks too.
  */
 function namesSegmentCall(command: string, tool: string): string | null {
-  const view = normalizeEscapes(executableView(command, tool), tool);
-  const spliced = view.replace(/["'\\`]/g, '');
-  for (const line of new Set([...view.split('\n'), ...spliced.split('\n')])) {
-    for (const p of BACKSTOP) {
-      const found = p.find.exec(line);
-      if (found && p.whole.test(line.slice(found.index))) return p.name;
+  const text = tool === 'PowerShell' ? command : blankDocHeredocBody(command);
+  const lines = new Set([...text.split('\n'), ...text.replace(/[\\`]\r?\n/g, ' ').split('\n')]);
+  for (const line of lines) {
+    if (!SEGMENT_HINT.test(line.replace(/["'\\`]/g, ''))) continue;
+    for (const view of segmentViews(line, tool)) {
+      // The whole line and each statement: a split end lets an end anchor match, and the whole line keeps a call
+      // whose quoted argument holds a separator.
+      for (const part of [view, ...view.split(/;|&&|\|\||\|/)]) {
+        const hit = matchSegmentRow(part);
+        if (hit) return hit;
+      }
     }
   }
   return null;

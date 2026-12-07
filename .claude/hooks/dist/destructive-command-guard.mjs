@@ -765,6 +765,31 @@ function isOutwardEasCommand(segment, tool, split) {
   }
 }
 
+// src/shared/doc-heredoc.ts
+var PATH = String.raw`(?<path>[\w./\\:~-]+\.(?:md|txt))`;
+var DELIM = String.raw`(?<dash>-?)(?<q>['"])(?<d>[A-Za-z_]\w*)\k<q>`;
+var HEAD_FILE_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]+>>?[ \t]*${PATH}[ \t]*<<${DELIM}[ \t]*$`);
+var HEAD_MARKER_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]*<<${DELIM}[ \t]*>>?[ \t]*${PATH}[ \t]*$`);
+var ODD_BREAK = /[\r\0\v\f\x85\u2028\u2029]/;
+function blankDocHeredocBody(command) {
+  if (!command.includes("<<") || ODD_BREAK.test(command)) return command;
+  const lines = command.split("\n");
+  const head = HEAD_FILE_FIRST.exec(lines[0]) ?? HEAD_MARKER_FIRST.exec(lines[0]);
+  if (!head || !head.groups) return command;
+  const { dash, d } = head.groups;
+  let close = -1;
+  for (let i = 1; i < lines.length; i++) {
+    const line = dash ? lines[i].replace(/^\t+/, "") : lines[i];
+    if (line === d) {
+      close = i;
+      break;
+    }
+  }
+  if (close < 1) return command;
+  if (lines.slice(close + 1).some((l) => l.trim() !== "")) return command;
+  return lines.map((l, i) => i >= 1 && i < close ? " ".repeat(l.length) : l).join("\n");
+}
+
 // src/shared/destructive-classifier.ts
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
@@ -908,9 +933,6 @@ var BASH_QUOTED = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'/g;
 var ESCAPE_CHARS = "\\`";
 function stripQuotedStrings(command, tool = "Bash") {
   return command.replace(tool === "PowerShell" ? PS_QUOTED : BASH_QUOTED, (m) => ESCAPE_CHARS.includes(m[0]) ? m : m[0] + m[0]);
-}
-function hasOpenQuote(text, tool) {
-  return /["']/.test(text.replace(tool === "PowerShell" ? PS_QUOTED : BASH_QUOTED, ""));
 }
 function parseExecutable(command) {
   const segments = [];
@@ -1182,9 +1204,22 @@ function bodySubstitutions(body, tool) {
   }
   return out;
 }
+function bashQuoteAfter(line, open) {
+  let state = open;
+  for (let i = 0; i < line.length && state !== "stuck"; i += 1) {
+    const c = line[i];
+    if (c === "\\" && state !== "'") {
+      if (i + 1 >= line.length || line[i + 1] === "\r") {
+        if (state === '"') state = "stuck";
+      } else i += 1;
+    } else if (c === state) state = "";
+    else if (!state && (c === '"' || c === "'")) state = c;
+  }
+  return state;
+}
 function executableView(command, tool) {
   const out = [];
-  const seen = [];
+  let quote = "";
   let end = null;
   let expands = false;
   let body = [];
@@ -1210,10 +1245,10 @@ function executableView(command, tool) {
       continue;
     }
     out.push(line);
-    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*\S+)?\s*$/);
-    const before = m ? [...seen, line.slice(0, line.indexOf("<<"))].join("\n") : "";
-    seen.push(line);
-    if (m && !hasOpenQuote(before, tool)) {
+    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<()]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*[^\s()]+)?\s*$/);
+    const open = m !== null && bashQuoteAfter(line.slice(0, line.indexOf("<<")), quote) !== "";
+    quote = bashQuoteAfter(line, quote);
+    if (m && !open) {
       end = new RegExp(`^\\s*${m[2]}\\s*$`);
       expands = m[1] === "";
     }
@@ -1227,13 +1262,28 @@ function normalizeEscapes(s, tool) {
   if (tool !== "PowerShell") return s.replace(/\\\r?\n/g, " ");
   return s.replace(/`\r?\n/g, " ").replace(/`([A-Za-z0-9])/g, "$1").replace(/`./g, "").replace(/\\(\r?\n)/g, "\\ $1");
 }
+var SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
+function matchSegmentRow(part) {
+  for (const p of BACKSTOP) {
+    const found = p.find.exec(part);
+    if (found && p.whole.test(part.slice(found.index))) return p.name;
+  }
+  return null;
+}
+function segmentViews(line, tool) {
+  const bases = [line, line.replace(/["']/g, ""), line.replace(/["'\\]/g, ""), line.replace(/`/g, ""), line.replace(/["'`]/g, "")];
+  return new Set(bases.flatMap((base) => [base, stripRedirects(base, tool)]).flatMap((view) => [view, view.replace(/[)}]/g, " ")]));
+}
 function namesSegmentCall(command, tool) {
-  const view = normalizeEscapes(executableView(command, tool), tool);
-  const spliced = view.replace(/["'\\`]/g, "");
-  for (const line of /* @__PURE__ */ new Set([...view.split("\n"), ...spliced.split("\n")])) {
-    for (const p of BACKSTOP) {
-      const found = p.find.exec(line);
-      if (found && p.whole.test(line.slice(found.index))) return p.name;
+  const text = tool === "PowerShell" ? command : blankDocHeredocBody(command);
+  const lines = /* @__PURE__ */ new Set([...text.split("\n"), ...text.replace(/[\\`]\r?\n/g, " ").split("\n")]);
+  for (const line of lines) {
+    if (!SEGMENT_HINT.test(line.replace(/["'\\`]/g, ""))) continue;
+    for (const view of segmentViews(line, tool)) {
+      for (const part of [view, ...view.split(/;|&&|\|\||\|/)]) {
+        const hit = matchSegmentRow(part);
+        if (hit) return hit;
+      }
     }
   }
   return null;
@@ -1745,31 +1795,6 @@ function mayRunUnderCmd(tool) {
 }
 function dialectsFor(tool) {
   return tool && SHELL_TOOLS.get(tool)?.dialects || ["Bash"];
-}
-
-// src/shared/doc-heredoc.ts
-var PATH = String.raw`(?<path>[\w./\\:~-]+\.(?:md|txt))`;
-var DELIM = String.raw`(?<dash>-?)(?<q>['"])(?<d>[A-Za-z_]\w*)\k<q>`;
-var HEAD_FILE_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]+>>?[ \t]*${PATH}[ \t]*<<${DELIM}[ \t]*$`);
-var HEAD_MARKER_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]*<<${DELIM}[ \t]*>>?[ \t]*${PATH}[ \t]*$`);
-var ODD_BREAK = /[\r\0\v\f\x85\u2028\u2029]/;
-function blankDocHeredocBody(command) {
-  if (!command.includes("<<") || ODD_BREAK.test(command)) return command;
-  const lines = command.split("\n");
-  const head = HEAD_FILE_FIRST.exec(lines[0]) ?? HEAD_MARKER_FIRST.exec(lines[0]);
-  if (!head || !head.groups) return command;
-  const { dash, d } = head.groups;
-  let close = -1;
-  for (let i = 1; i < lines.length; i++) {
-    const line = dash ? lines[i].replace(/^\t+/, "") : lines[i];
-    if (line === d) {
-      close = i;
-      break;
-    }
-  }
-  if (close < 1) return command;
-  if (lines.slice(close + 1).some((l) => l.trim() !== "")) return command;
-  return lines.map((l, i) => i >= 1 && i < close ? " ".repeat(l.length) : l).join("\n");
 }
 
 // src/destructive-command-guard.ts

@@ -503,6 +503,12 @@ var LAUNCHERS = {
   "dotenv-cli": { values: new Set(DOTENV_FLAGS) }
 };
 
+// src/shared/doc-heredoc.ts
+var PATH = String.raw`(?<path>[\w./\\:~-]+\.(?:md|txt))`;
+var DELIM = String.raw`(?<dash>-?)(?<q>['"])(?<d>[A-Za-z_]\w*)\k<q>`;
+var HEAD_FILE_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]+>>?[ \t]*${PATH}[ \t]*<<${DELIM}[ \t]*$`);
+var HEAD_MARKER_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]*<<${DELIM}[ \t]*>>?[ \t]*${PATH}[ \t]*$`);
+
 // src/shared/destructive-classifier.ts
 var abbrev = (word2, min) => word2.slice(0, min) + [...word2.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
@@ -636,9 +642,6 @@ var BASH_QUOTED = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'/g;
 var ESCAPE_CHARS = "\\`";
 function stripQuotedStrings(command, tool = "Bash") {
   return command.replace(tool === "PowerShell" ? PS_QUOTED : BASH_QUOTED, (m) => ESCAPE_CHARS.includes(m[0]) ? m : m[0] + m[0]);
-}
-function hasOpenQuote(text, tool) {
-  return /["']/.test(text.replace(tool === "PowerShell" ? PS_QUOTED : BASH_QUOTED, ""));
 }
 function parseExecutable(command) {
   const segments = [];
@@ -888,9 +891,22 @@ function bodySubstitutions(body, tool) {
   }
   return out;
 }
+function bashQuoteAfter(line, open) {
+  let state = open;
+  for (let i = 0; i < line.length && state !== "stuck"; i += 1) {
+    const c = line[i];
+    if (c === "\\" && state !== "'") {
+      if (i + 1 >= line.length || line[i + 1] === "\r") {
+        if (state === '"') state = "stuck";
+      } else i += 1;
+    } else if (c === state) state = "";
+    else if (!state && (c === '"' || c === "'")) state = c;
+  }
+  return state;
+}
 function executableView(command, tool) {
   const out = [];
-  const seen = [];
+  let quote = "";
   let end = null;
   let expands = false;
   let body = [];
@@ -916,10 +932,10 @@ function executableView(command, tool) {
       continue;
     }
     out.push(line);
-    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*\S+)?\s*$/);
-    const before = m ? [...seen, line.slice(0, line.indexOf("<<"))].join("\n") : "";
-    seen.push(line);
-    if (m && !hasOpenQuote(before, tool)) {
+    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<()]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*[^\s()]+)?\s*$/);
+    const open = m !== null && bashQuoteAfter(line.slice(0, line.indexOf("<<")), quote) !== "";
+    quote = bashQuoteAfter(line, quote);
+    if (m && !open) {
       end = new RegExp(`^\\s*${m[2]}\\s*$`);
       expands = m[1] === "";
     }
