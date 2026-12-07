@@ -10,6 +10,8 @@
 // Each pattern is HIGH blast radius (irreversible / large scope) and chosen to
 // avoid matching the safe everyday form (e.g. recursive rm only, not `rm -f file`;
 // force-push only, not plain push; DB drops only inside a DB-CLI invocation).
+import { EAS_PATTERN, isOutwardEasCommand, namesOutwardEas } from './eas-command.js';
+
 export interface DPattern { name: string; re: RegExp; }
 
 /**
@@ -125,7 +127,7 @@ export const DESTRUCTIVE_PATTERNS: DPattern[] = [
 // Lead-ins: VAR=x, `$x =`, `[void]`, `(`, `{`, `try {`, `if (...) {`, `ForEach-Object {`, `&`, sudo.
 // A VAR=x value runs to the next whitespace: if it could stop early, `x=/nohup` also split into `x=/` and
 // the `nohup` item, and a run of those took exponential time (found in the round-2 C1 audit).
-const LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
+const LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time(?=\s|\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
 const SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 const HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 // The HTTP method, any spelling: --method x, --request x, -X x, -m x, -Method x, -Method:x, -CustomMethod x, -Meth x.
@@ -542,6 +544,10 @@ export function executableView(command: string, tool: string): string {
   return out.join('\n');
 }
 
+const splitCommand = (command: string): string[] => parseExecutable(command).segments;
+// The EAS and Expo program names as whole words. `eas.json` is a file, not the CLI.
+const EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
+
 /**
  * Join line continuations and resolve escapes, so a pattern sees the command the shell sees.
  * Bash: a backslash before a newline continues the line. PowerShell: a backtick does, and a backtick
@@ -556,16 +562,46 @@ export function normalizeEscapes(s: string, tool: string): string {
 }
 
 /**
+ * The text without its comments. parseExecutable does not know comments, so a quote in one (`# it's`) swallowed
+ * the next lines. The EAS check reads this as a SECOND view, so it can only add an ask.
+ */
+function uncommented(text: string): string {
+  let out = '';
+  let open = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (!open && c === '#' && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) {
+      while (i + 1 < text.length && text[i + 1] !== '\n') i += 1;
+      continue;
+    }
+    out += c;
+    if (c === '\\' && open !== "'") out += text[++i] ?? '';
+    else if (c === open) open = '';
+    else if (!open && (c === '"' || c === "'")) open = c;
+  }
+  return out;
+}
+
+/**
  * Test SEGMENT_PATTERNS against each top-level command segment (quotes kept). Joining continuations
  * first matters: otherwise a multi-line Invoke-RestMethod splits into segments no pattern can see whole.
  */
-function classifySegments(view: string, tool: string): string | null {
+export function classifySegments(view: string, tool: string, parse = parseExecutable): string | null {
   try {
-    for (const seg of parseExecutable(normalizeEscapes(view, tool)).segments) {
+    for (const seg of parse(normalizeEscapes(view, tool)).segments) {
       for (const p of SEGMENT_PATTERNS) if (p.re.test(seg)) return p.name;
     }
+    // PowerShell: `\` never escapes a quote (`cd "C:\app\"; eas build` runs eas). parseExecutable follows bash
+    // rules, so a run of backslashes before a quote is doubled here, for this check only. The word stays whole.
+    const text = normalizeEscapes(view, tool);
+    const evened = (run: string, at: number, all: string): string => (/["']/.test(all[at + run.length] ?? '') ? run + run : run);
+    const typed = tool === 'PowerShell' ? text.replace(/\\+/g, evened) : text;
+    for (const read of new Set([typed, uncommented(typed)])) {
+      for (const seg of parse(read).segments) if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
+    }
   } catch {
-    // fail-open
+    // fail-open for every pattern but one: a text that names an EAS word asks.
+    if (EAS_WORD.test(view)) return EAS_PATTERN;
   }
   return null;
 }
@@ -608,6 +644,7 @@ function classifyInterpreterSegments(segments: string[], tool: string): string |
     // B3: a Fabric call after the exec flag (`nice -n 5 bash -c "az fabric capacity suspend ..."`).
     const payload = afterExecFlag(dequoted);
     if (payload !== null) for (const p of SEGMENT_PATTERNS) if (p.re.test(payload)) return p.name;
+    if (payload !== null && splitCommand(payload).some((s) => isOutwardEasCommand(s, tool, splitCommand))) return EAS_PATTERN;
   }
   return null;
 }
@@ -674,6 +711,7 @@ const GUARDED_VERBS: RegExp[][] = [
   [/\bgit\b/i, /\b(?:reset|clean|push|checkout|restore|switch|branch|worktree|submodule|rebase|stash|update-ref|reflog|gc|filter-branch|filter-repo)\b/i],
   [/\bdocker(?:-compose)?\b/i, /\b(?:prune|rm|rmi|down)\b/i],
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
+  [EAS_WORD],
 ];
 
 function unparsedRedirect(bare: string): string | null {
@@ -690,6 +728,13 @@ function unparsedRedirect(bare: string): string | null {
  * with its redirects blanked, then the fail-closed row for a redirect target nothing could read.
  */
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash'): string | null {
+  const hit = classifyShell(command, depth, tool);
+  if (hit || typeof command !== 'string' || depth > 0) return hit;
+  // The EAS backstop: the raw text, no parser, after every parsed reading found nothing.
+  return namesOutwardEas(command) ? EAS_PATTERN : null;
+}
+
+function classifyShell(command: string, depth: number, tool: string): string | null {
   const hit = classifyText(command, depth, tool);
   if (hit || typeof command !== 'string') return hit;
   const joined = normalizeEscapes(command, tool);

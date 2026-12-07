@@ -357,6 +357,305 @@ if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_T
 // src/permission-auto-allow.ts
 import { readFileSync } from "node:fs";
 
+// src/shared/eas-command.ts
+var EAS_PATTERN = "EAS or Expo cloud command (spends, publishes or changes the account)";
+var GUARD_WORD = /eas|expo|testflight/i;
+var EAS_READ = /^(?:(?!env:|secret:)[a-z][a-z-]*(?::[a-z-]+)*:(?:list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)$/i;
+var ALWAYS_ASK = /* @__PURE__ */ new Set(["testflight", "submit-expo-feedback", "@expo/agent-cli"]);
+var KEYWORDS = /* @__PURE__ */ new Set([
+  "!",
+  "&",
+  ".",
+  "%",
+  "then",
+  "do",
+  "else",
+  "elif",
+  "if",
+  "while",
+  "until",
+  "try",
+  "finally",
+  "time",
+  "nohup",
+  "call",
+  "builtin",
+  "cross-env",
+  "corepack",
+  "foreach-object",
+  "where-object"
+]);
+var DOTENV_FLAGS = ["-e", "-v", "-c"];
+var LAUNCHERS = {
+  command: { values: /* @__PURE__ */ new Set() },
+  env: { values: /* @__PURE__ */ new Set(["-u", "-C", "--unset", "--chdir"]) },
+  timeout: { values: /* @__PURE__ */ new Set(["-k", "-s", "--kill-after", "--signal"]), args: 1 },
+  xargs: { values: /* @__PURE__ */ new Set(["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"]) },
+  nice: { values: /* @__PURE__ */ new Set(["-n"]) },
+  sudo: { values: /* @__PURE__ */ new Set(["-u", "-g", "-p", "-C", "-h"]) },
+  "env-cmd": { values: /* @__PURE__ */ new Set(["-f", "-e"]) },
+  exec: { values: /* @__PURE__ */ new Set(["-a"]) },
+  stdbuf: { values: /* @__PURE__ */ new Set(["-i", "-o", "-e"]) },
+  wsl: { values: /* @__PURE__ */ new Set(["-d", "-u", "--cd", "--distribution", "--user"]) },
+  dotenv: { values: new Set(DOTENV_FLAGS) },
+  "dotenv-cli": { values: new Set(DOTENV_FLAGS) }
+};
+var RUNNERS = /* @__PURE__ */ new Set(["npx", "pnpx", "bunx", "bun", "pnpm", "yarn", "npm"]);
+var RUNNER_VALUES = /* @__PURE__ */ new Set([
+  "-p",
+  "--package",
+  "-w",
+  "--workspace",
+  "-C",
+  "--dir",
+  "--cwd",
+  "--prefix",
+  "--registry",
+  "--filter",
+  "-F",
+  "--userconfig",
+  "--cache",
+  "--loglevel"
+]);
+var RUNNER_SUBCOMMANDS = /* @__PURE__ */ new Set(["exec", "x", "dlx", "run", "run-script"]);
+var WRAPPERS = { doppler: "run", op: "run", dotenvx: "run", infisical: "run", mise: "exec" };
+var MAX_LEAD_INS = 64;
+var CALL_FLAGS = /* @__PURE__ */ new Set(["-c", "--call"]);
+var SPLIT_FLAGS = /* @__PURE__ */ new Set(["-S", "--split-string"]);
+var NESTED_CALL = /(?:^|\s)(?:-c|--call|-S|--split-string)(?:[\s=]|$)/;
+function commandsOf(segment, tool) {
+  const commands = [[]];
+  let word = "";
+  let hasWord = false;
+  let dropNext = false;
+  const endWord = () => {
+    if (!hasWord) return;
+    if (dropNext) dropNext = false;
+    else commands[commands.length - 1].push(word);
+    word = "";
+    hasWord = false;
+  };
+  const bash = tool !== "PowerShell";
+  for (let i = 0; i < segment.length; i += 1) {
+    const c = segment[i];
+    if (c === '"' || c === "'") {
+      hasWord = true;
+      for (i += 1; i < segment.length && segment[i] !== c; i += 1) {
+        if (bash && c === '"' && segment[i] === "\\" && '"\\$`'.includes(segment[i + 1] ?? "x")) i += 1;
+        word += segment[i];
+      }
+    } else if (bash && c === "\\" && ` "'#(){}<>\\;&|`.includes(segment[i + 1] ?? "x")) {
+      word += segment[i + 1];
+      hasWord = true;
+      i += 1;
+    } else if (/\s/.test(c)) {
+      endWord();
+    } else if (c === "#" && !hasWord) {
+      while (i + 1 < segment.length && segment[i + 1] !== "\n") i += 1;
+    } else if (c === "(" || c === ")" || c === "{" || c === "}") {
+      endWord();
+      dropNext = false;
+      if (commands[commands.length - 1].length) commands.push([]);
+    } else if (c === "<" || c === ">") {
+      if (/^\d+$/.test(word)) {
+        word = "";
+        hasWord = false;
+      }
+      endWord();
+      dropNext = true;
+    } else {
+      word += c;
+      hasWord = true;
+    }
+  }
+  endWord();
+  return commands;
+}
+function baseName(word) {
+  const lower = word.toLowerCase();
+  const scoped = /^(@[a-z0-9-]+\/[a-z0-9-]+)(?:@|$)/.exec(lower);
+  if (scoped) return scoped[1];
+  const last = lower.slice(Math.max(lower.lastIndexOf("/"), lower.lastIndexOf("\\")) + 1);
+  const at = last.indexOf("@", 1);
+  return (at > 0 ? last.slice(0, at) : last).replace(/\.(?:cmd|exe|ps1|bat)$/, "");
+}
+function skipFlags(words, from, values, commandFlags = /* @__PURE__ */ new Set()) {
+  const strings = [];
+  let i = from;
+  while (i < words.length && words[i].startsWith("-")) {
+    const flag = words[i];
+    if (flag === "--") return { next: i + 1, strings };
+    const eq = flag.indexOf("=");
+    const name = eq > 0 ? flag.slice(0, eq) : flag;
+    if (commandFlags.has(name)) {
+      strings.push(eq > 0 ? flag.slice(eq + 1) : words[i + 1] ?? "");
+      i += eq > 0 ? 1 : 2;
+    } else {
+      i += values.has(flag) ? 2 : 1;
+    }
+  }
+  return { next: i, strings };
+}
+function opensTunnel(args) {
+  return args.some((arg, i) => {
+    if (arg === "--tunnel" || /^(?:--host|-m)=tunnel$/.test(arg)) return true;
+    return /^(?:--host|-m)=?$/.test(arg) && args[i + 1] === "tunnel";
+  });
+}
+function programHit(name, args) {
+  if (ALWAYS_ASK.has(name)) return true;
+  if (name === "eas" || name === "eas-cli") {
+    const verb2 = args[args[0] === "--" ? 1 : 0];
+    return verb2 !== void 0 && !verb2.startsWith("=") && !EAS_READ.test(verb2);
+  }
+  if (name !== "expo" && name !== "expo-cli" && name !== "@expo/cli") return false;
+  const verb = args.find((a) => !a.startsWith("-"))?.toLowerCase();
+  if (verb === "login" || verb === "register" || verb === "logout") return true;
+  return verb === "start" && opensTunnel(args);
+}
+function cutAssignments(word) {
+  const prefix = /\$[\w:]+=/y;
+  let at = 0;
+  let count = 0;
+  while (count <= MAX_LEAD_INS && prefix.test(word)) {
+    at = prefix.lastIndex;
+    count += 1;
+  }
+  return { rest: word.slice(at), count };
+}
+function walkRunner(words, from, name) {
+  let step = skipFlags(words, from, RUNNER_VALUES, CALL_FLAGS);
+  const strings = [...step.strings];
+  const wordAt = () => words[step.next]?.toLowerCase() ?? "";
+  const pass = (count) => {
+    step = skipFlags(words, step.next + count, RUNNER_VALUES, CALL_FLAGS);
+    strings.push(...step.strings);
+  };
+  let sub = false;
+  if (wordAt() === "workspace") {
+    pass(2);
+    sub = true;
+  }
+  if (RUNNER_SUBCOMMANDS.has(wordAt())) {
+    pass(1);
+    sub = true;
+  }
+  return { next: step.next, strings, runs: sub || name !== "npm" };
+}
+function afterWrapper(words, from, sub) {
+  const dashes = words.indexOf("--", from);
+  return dashes > 0 && words.slice(from, dashes).includes(sub) ? dashes + 1 : -1;
+}
+function commandHit(words, tool, split, depth) {
+  const nested = (strings) => {
+    if (depth >= 3) return strings.length > 0;
+    if (tool === "PowerShell" && strings.some((s) => NESTED_CALL.test(s))) return true;
+    return strings.some((s) => split(s).some((seg2) => segmentHit(seg2, tool, split, depth + 1)));
+  };
+  let i = 0;
+  let leadIns = 0;
+  while (i < words.length) {
+    if (leadIns > MAX_LEAD_INS) return true;
+    leadIns += 1;
+    const word = words[i];
+    if (/^[A-Za-z_]\w*=/.test(word)) {
+      i += 1;
+      continue;
+    }
+    if (word.startsWith("$") && words[i + 1] === "=") {
+      i += 2;
+      continue;
+    }
+    const { rest, count } = cutAssignments(word);
+    if (count) {
+      leadIns += count - 1;
+      if (!rest) i += 1;
+      else {
+        words = [rest, ...words.slice(i + 1)];
+        i = 0;
+      }
+      continue;
+    }
+    const name = baseName(word);
+    if (KEYWORDS.has(name) || /^\[\w+\]$/.test(name)) {
+      i = skipFlags(words, i + 1, /* @__PURE__ */ new Set()).next;
+    } else if (Object.hasOwn(LAUNCHERS, name)) {
+      const { values, args = 0 } = LAUNCHERS[name];
+      const skipped = skipFlags(words, i + 1, values, name === "env" ? SPLIT_FLAGS : void 0);
+      if (nested(skipped.strings)) return true;
+      i = skipped.next + args;
+    } else if (RUNNERS.has(name)) {
+      const runner = walkRunner(words, i + 1, name);
+      if (nested(runner.strings)) return true;
+      if (!runner.runs) return false;
+      i = runner.next;
+    } else {
+      const wrapped = Object.hasOwn(WRAPPERS, name) ? afterWrapper(words, i + 1, WRAPPERS[name]) : -1;
+      if (wrapped < 0) return programHit(name, words.slice(i + 1));
+      i = wrapped;
+    }
+  }
+  return false;
+}
+function segmentHit(segment, tool, split, depth) {
+  if (!GUARD_WORD.test(segment)) return false;
+  return commandsOf(segment, tool).some((words) => commandHit(words, tool, split, depth));
+}
+var PROGRAM_WORD = /(?:(?<![\w.@-])(?:eas|eas-cli|expo|expo-cli)|@expo\/cli)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![\w.-])/i;
+var ALONE_WORD = /(?<![\w.-])(?:testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![\w.-])|@expo\/agent-cli/i;
+var OUTWARD_WORDS = /* @__PURE__ */ new Set([
+  "build",
+  "submit",
+  "update",
+  "deploy",
+  "credentials",
+  "workflow",
+  "init",
+  "login",
+  "register",
+  "logout",
+  "tunnel",
+  "publish",
+  "channel",
+  "branch",
+  "device",
+  "env",
+  "secret",
+  "webhook",
+  "project",
+  "metadata",
+  "upload",
+  "open",
+  "fingerprint"
+]);
+function isOutwardWord(token) {
+  const parts = token.toLowerCase().replace(/^-+/, "").split(":");
+  if (parts.length === 1) return OUTWARD_WORDS.has(parts[0]);
+  if (parts[0].length < 2) return false;
+  const verb = parts[parts.length - 1];
+  return parts[0] === "env" || parts[0] === "secret" || verb !== "list" && verb !== "view";
+}
+function textNamesCall(text) {
+  if (ALONE_WORD.test(text)) return true;
+  if (!PROGRAM_WORD.test(text)) return false;
+  return (text.match(/[\w-]+(?::[\w-]+)*/g) ?? []).some(isOutwardWord);
+}
+function namesOutwardEas(command) {
+  try {
+    const spliced = command.replace(/[\\`]\r?\n/g, "").replace(/["'\\`]/g, "");
+    return textNamesCall(command) || textNamesCall(spliced);
+  } catch {
+    return true;
+  }
+}
+function isOutwardEasCommand(segment, tool, split) {
+  try {
+    return segmentHit(segment, tool, split, 0);
+  } catch {
+    return true;
+  }
+}
+
 // src/shared/destructive-classifier.ts
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
@@ -451,7 +750,7 @@ var DESTRUCTIVE_PATTERNS = [
   // scans around down were cubic on `docker compose down` x500). A -v after any down is after the first.
   { name: "docker compose down --volumes", re: /\bdocker(?:-compose|\s+compose)\b(?=([^;&|\n]*?\sdown(?=\s|$)))\1[^;&|\n]*\s(?:-v|--volumes)\b/i }
 ];
-var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
+var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time(?=\s|\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
 var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
@@ -786,16 +1085,41 @@ function executableView(command, tool) {
   if (end) flush();
   return out.join("\n");
 }
+var splitCommand = (command) => parseExecutable(command).segments;
+var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
   if (tool !== "PowerShell") return s.replace(/\\\r?\n/g, " ");
   return s.replace(/`\r?\n/g, " ").replace(/`([A-Za-z0-9])/g, "$1").replace(/`./g, "").replace(/\\(\r?\n)/g, "\\ $1");
 }
-function classifySegments(view, tool) {
+function uncommented(text) {
+  let out = "";
+  let open = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (!open && c === "#" && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i += 1;
+      continue;
+    }
+    out += c;
+    if (c === "\\" && open !== "'") out += text[++i] ?? "";
+    else if (c === open) open = "";
+    else if (!open && (c === '"' || c === "'")) open = c;
+  }
+  return out;
+}
+function classifySegments(view, tool, parse = parseExecutable) {
   try {
-    for (const seg2 of parseExecutable(normalizeEscapes(view, tool)).segments) {
+    for (const seg2 of parse(normalizeEscapes(view, tool)).segments) {
       for (const p of SEGMENT_PATTERNS) if (p.re.test(seg2)) return p.name;
     }
+    const text = normalizeEscapes(view, tool);
+    const evened = (run, at, all) => /["']/.test(all[at + run.length] ?? "") ? run + run : run;
+    const typed = tool === "PowerShell" ? text.replace(/\\+/g, evened) : text;
+    for (const read of /* @__PURE__ */ new Set([typed, uncommented(typed)])) {
+      for (const seg2 of parse(read).segments) if (isOutwardEasCommand(seg2, tool, splitCommand)) return EAS_PATTERN;
+    }
   } catch {
+    if (EAS_WORD.test(view)) return EAS_PATTERN;
   }
   return null;
 }
@@ -827,6 +1151,7 @@ function classifyInterpreterSegments(segments, tool) {
     if (payload !== null) {
       for (const p of SEGMENT_PATTERNS) if (p.re.test(payload)) return p.name;
     }
+    if (payload !== null && splitCommand(payload).some((s) => isOutwardEasCommand(s, tool, splitCommand))) return EAS_PATTERN;
   }
   return null;
 }
@@ -858,7 +1183,8 @@ var GUARDED_VERBS = [
   [/(?<![-\w.])(?:rm|rmdir|rd|del|erase|ri|find|xargs|rsync|dd|shred|wipefs|blkdiscard|truncate|Remove-Item)(?![-\w])|\bmkfs\b/i],
   [/\bgit\b/i, /\b(?:reset|clean|push|checkout|restore|switch|branch|worktree|submodule|rebase|stash|update-ref|reflog|gc|filter-branch|filter-repo)\b/i],
   [/\bdocker(?:-compose)?\b/i, /\b(?:prune|rm|rmi|down)\b/i],
-  [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i]
+  [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
+  [EAS_WORD]
 ];
 function unparsedRedirect(bare) {
   let found = false;
@@ -870,6 +1196,11 @@ function unparsedRedirect(bare) {
   return "unparsed redirect target";
 }
 function classifyDestructive(command, depth = 0, tool = "Bash") {
+  const hit = classifyShell(command, depth, tool);
+  if (hit || typeof command !== "string" || depth > 0) return hit;
+  return namesOutwardEas(command) ? EAS_PATTERN : null;
+}
+function classifyShell(command, depth, tool) {
   const hit = classifyText(command, depth, tool);
   if (hit || typeof command !== "string") return hit;
   const joined = normalizeEscapes(command, tool);

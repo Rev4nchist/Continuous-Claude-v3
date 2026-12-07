@@ -486,6 +486,23 @@ function outputDeny(reason, decision = "deny") {
   }));
 }
 
+// src/shared/eas-command.ts
+var DOTENV_FLAGS = ["-e", "-v", "-c"];
+var LAUNCHERS = {
+  command: { values: /* @__PURE__ */ new Set() },
+  env: { values: /* @__PURE__ */ new Set(["-u", "-C", "--unset", "--chdir"]) },
+  timeout: { values: /* @__PURE__ */ new Set(["-k", "-s", "--kill-after", "--signal"]), args: 1 },
+  xargs: { values: /* @__PURE__ */ new Set(["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"]) },
+  nice: { values: /* @__PURE__ */ new Set(["-n"]) },
+  sudo: { values: /* @__PURE__ */ new Set(["-u", "-g", "-p", "-C", "-h"]) },
+  "env-cmd": { values: /* @__PURE__ */ new Set(["-f", "-e"]) },
+  exec: { values: /* @__PURE__ */ new Set(["-a"]) },
+  stdbuf: { values: /* @__PURE__ */ new Set(["-i", "-o", "-e"]) },
+  wsl: { values: /* @__PURE__ */ new Set(["-d", "-u", "--cd", "--distribution", "--user"]) },
+  dotenv: { values: new Set(DOTENV_FLAGS) },
+  "dotenv-cli": { values: new Set(DOTENV_FLAGS) }
+};
+
 // src/shared/destructive-classifier.ts
 var abbrev = (word2, min) => word2.slice(0, min) + [...word2.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
@@ -580,7 +597,7 @@ var DESTRUCTIVE_PATTERNS = [
   // scans around down were cubic on `docker compose down` x500). A -v after any down is after the first.
   { name: "docker compose down --volumes", re: /\bdocker(?:-compose|\s+compose)\b(?=([^;&|\n]*?\sdown(?=\s|$)))\1[^;&|\n]*\s(?:-v|--volumes)\b/i }
 ];
-var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
+var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\)|&|\.|sudo|time(?=\s|\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\s*\{|(?:if|elseif|foreach|while|switch)\s*\((?:[^()]|\([^()]*\))*\)\s*\{)`;
 var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;

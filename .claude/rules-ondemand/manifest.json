@@ -138,6 +138,20 @@
       ]
     },
     {
+      "id": "eas",
+      "files": [
+        "eas-safety.md"
+      ],
+      "mode": "deny-first",
+      "subagent": "block",
+      "segment": [
+        "^((npx|pnpx|bunx|bun|pnpm|yarn|npm)(\\.cmd|\\.exe|\\.ps1|\\.bat)?\\s+)?((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*((exec|x|dlx|run)\\s+((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*)?([\"']?[^\\s\"']*[\\\\/])?(eas|eas-cli)(@[^\\s\"']+)?(\\.cmd|\\.exe|\\.ps1|\\.bat)?[\"']?\\s+(?!(--\\s+)?((?!(env|secret):)[a-z][a-z-]*(:[a-z-]+)*:(list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)(\\s|$))\\S",
+        "^((npx|pnpx|bunx|bun|pnpm|yarn|npm)(\\.cmd|\\.exe|\\.ps1|\\.bat)?\\s+)?((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*((exec|x|dlx|run)\\s+((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*)?([\"']?[^\\s\"']*[\\\\/])?(expo|expo-cli|@expo/cli)(@[^\\s\"']+)?(\\.cmd|\\.exe|\\.ps1|\\.bat)?[\"']?\\s+(login|register|logout|start\\b.*\\s(--tunnel(\\s|$)|(--host|-m)(=|\\s+)[\"']?tunnel[\"']?(\\s|$)))",
+        "^((npx|pnpx|bunx|bun|pnpm|yarn|npm)(\\.cmd|\\.exe|\\.ps1|\\.bat)?\\s+)?((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*((exec|x|dlx|run)\\s+((-p|-w|-C|-F|--package|--workspace|--dir|--cwd|--prefix|--registry|--filter)(=|\\s+)\\S+\\s+|-(?!(p|w|C|F|c|-package|-workspace|-dir|-cwd|-prefix|-registry|-filter|-call)(=|\\s|$))\\S*\\s+)*)?([\"']?[^\\s\"']*[\\\\/])?(testflight|submit-expo-feedback|@expo/agent-cli)(@[^\\s\"']+)?(\\.cmd|\\.exe|\\.ps1|\\.bat)?[\"']?(\\s|$)",
+        "^((npx|npm|pnpm|yarn)(\\.cmd|\\.exe|\\.ps1|\\.bat)?\\s+)?((exec|x)\\s+)?(-c|--call)(=|\\s+)[\"'][^\"']*\\b((expo|expo-cli)\\s+(login|register|logout|start(\\s+-[-A-Za-z]{1,20}){0,3}\\s+(--tunnel|(--host|-m)(=|\\s+)tunnel([\"'\\s]|$)))|(eas|eas-cli)\\s+(?!((?!(env|secret):)[a-z][a-z-]*(:[a-z-]+)*:(list|view)|whoami|config|diagnostics|help|--help|-h|--version|-v)([\"'\\s]|$)))"
+      ]
+    },
+    {
       "id": "git-merge",
       "files": [
         "git-merge-workflow.md"

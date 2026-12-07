@@ -36,6 +36,10 @@ rule file — before relying on it. Step 6 of the integration checklist exists t
 when the vendor ships an MCP server. Prefer MCP where it is the only transport, where auth is
 interactive, or where the operation genuinely has no CLI equivalent.
 
+## Added after the snapshot below
+
+- **Expo / EAS CLI** (`eas`, `expo`), 2026-12-07: gated, not installed. The command guard asks before outward commands; rule `eas-safety.md`. The Expo plugin and MCP server are not vetted.
+
 ---
 
 <!-- archived-rule:cli-integration-strategy.md ref:014d2c6 -->
