@@ -136,7 +136,7 @@ body { margin: 0; background: #ffffff; }
       row.appendChild(el('small', '', t.definition));
       row.appendChild(el('small', '', 'Evidence: ' + t.evidence));
       row.appendChild(el('small', '', 'On ' + view.scale.start_date + ': ' + t.baseline));
-      if (t.proof) row.appendChild(el('small', '', 'Proof, ' + t.proof.date + ': ' + t.proof.ref));
+      if (t.proof) row.appendChild(el('small', '', 'Proof, ' + (t.proof.date || 'no date') + ': ' + t.proof.ref));
       box.appendChild(row);
     });
     return box;
@@ -187,7 +187,7 @@ body { margin: 0; background: #ffffff; }
     block.appendChild(el('summary', '', h.title + ', ' + h.date));
     h.rows.forEach(function (r) {
       var box = item(block, r[0]);
-      r.slice(1).forEach(function (c) { box.appendChild(el('small', '', c)); });
+      r.slice(1).forEach(function (c, i) { box.appendChild(el('small', '', (h.columns[i] ? h.columns[i] + ': ' : '') + c)); });
     });
     $('v1-history').appendChild(block);
   });

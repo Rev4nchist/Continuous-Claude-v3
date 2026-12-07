@@ -87,7 +87,10 @@ function checkRows(notes, data, key, array, problemsOf, mask) {
 }
 
 /** The blocks of the closed history and their headings. A key is the data array of the block. */
-const HISTORY = { old: 'Re-review of the earlier card', rev: 'Where the plan goes against an earlier word' };
+const HISTORY = {
+  old: { title: 'Re-review of the earlier card', columns: ['Verdict', 'New form', 'Why'] },
+  rev: { title: 'Where the plan goes against an earlier word', columns: ['When', 'Now'] },
+};
 const LANE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
 
 /** The lane ids the roadmap notes name, for the check against the lane export. */
@@ -227,7 +230,7 @@ const dayOf = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year:
 /** P3: one test of the area drawer. `evidence` is the evidence text of the data; `proof` exists only when a note set the status. */
 const drawerTest = (t, tz) => ({
   id: t.id, name: t.name, status: t.status, due: t.due, definition: t.definition, baseline: t.baseline, evidence: t.evidence,
-  proof: t.evidence_ref === undefined ? null : { ref: t.evidence_ref, date: dayOf(t.evidence_at, tz) },
+  proof: t.evidence_ref === undefined ? null : { ref: t.evidence_ref, date: Number.isFinite(t.evidence_at) ? dayOf(t.evidence_at, tz) : null },
 });
 
 const sourceState = (s) =>(s.ok ? (s.stale ? 'stale' : 'ok') : 'not checked');
@@ -272,9 +275,9 @@ function roadmapView(data, notes, tests, lanes) {
 
 /** P8: closed history. A block shows its rows only with a date in the notes. No number of it feeds a count. */
 function historyView(data, notes) {
-  return Object.entries(HISTORY).map(([key, title]) => {
+  return Object.entries(HISTORY).map(([key, { title, columns }]) => {
     const date = notes?.history?.[key] ?? null;
-    return { key, title, date, rows: date ? data.arrays[key] : [] };
+    return { key, title, date, columns, rows: date ? data.arrays[key] : [] };
   });
 }
 
