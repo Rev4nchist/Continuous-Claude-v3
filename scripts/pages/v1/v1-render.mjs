@@ -3,7 +3,7 @@
  * Pure: no file, no clock, no network. The data is the output of extract-check.mjs (git-ignored); the notes are v1-notes.json:
  * { tests: { "<id>": { status, evidence_ref, evidence_at } }, wins: { "<row>": { title, test_ids, basis } },
  *   decisions: { "<row>": { title, ruled_at, ruling } }, roadmap: { "<phase>.<item>": { title, test_id | lane_id, basis } },
- *   history: { old: "YYYY-MM-DD", rev: "YYYY-MM-DD" }, reopen: "<text>", verdict: "<text>" }.
+ *   history: { old: "YYYY-MM-DD", rev: "YYYY-MM-DD" }, written: { roadmap: "YYYY-MM-DD", evidence: "YYYY-MM-DD" }, reopen: "<text>", verdict: "<text>" }.
  * A row number is the 1-based place in the data; the title must equal the title of that row, so a new extract cannot move a link in silence.
  * The id rule lives in extract-check.mjs (testId, joinTests): this file imports it.
  */
@@ -43,7 +43,7 @@ export function checkCounts(typed, counted) {
 export function checkV1Notes(notes, data, mask = (s) => s) {
   if (!isObject(notes)) return ['the v1 notes are not a JSON object'];
   const rows = (key, array, problemsOf) => checkRows(notes, data, key, array, problemsOf, mask);
-  return [...checkOverrides(notes, data), ...rows('wins', 'wins', winProblems), ...rows('decisions', 'dec', rulingProblems), ...checkRoadmap(notes, data, mask), ...checkHistory(notes)];
+  return [...checkOverrides(notes, data), ...rows('wins', 'wins', winProblems), ...rows('decisions', 'dec', rulingProblems), ...checkRoadmap(notes, data, mask), ...checkDates(notes, 'history', HISTORY), ...checkDates(notes, 'written', WRITTEN)];
 }
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -91,6 +91,8 @@ const HISTORY = {
   old: { title: 'Re-review of the earlier card', columns: ['Verdict', 'New form', 'Why'] },
   rev: { title: 'Where the plan goes against an earlier word', columns: ['When', 'Now'] },
 };
+/** The text blocks of the data that read as current unless the page dates them. */
+const WRITTEN = { roadmap: true, evidence: true };
 const LANE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
 
 /** The lane ids the roadmap notes name, for the check against the lane export. */
@@ -120,12 +122,13 @@ function checkRoadmap(notes, data, mask) {
   });
 }
 
-function checkHistory(notes) {
-  if (notes.history === undefined) return [];
-  if (!isObject(notes.history)) return ['history must be an object of block: date'];
-  return Object.entries(notes.history).flatMap(([key, date]) => {
-    if (!Object.hasOwn(HISTORY, key)) return [`history.${key}: not a history block`];
-    return isDate(date) ? [] : [`history.${key}: must be a date, YYYY-MM-DD`];
+/** The notes block `name`: one real date per known block. */
+function checkDates(notes, name, blocks) {
+  if (notes[name] === undefined) return [];
+  if (!isObject(notes[name])) return [`${name} must be an object of block: date`];
+  return Object.entries(notes[name]).flatMap(([key, date]) => {
+    if (!Object.hasOwn(blocks, key)) return [`${name}.${key}: not a ${name} block`];
+    return isDate(date) ? [] : [`${name}.${key}: must be a date, YYYY-MM-DD`];
   });
 }
 
@@ -227,9 +230,9 @@ export function makeDayScale(startDay, endDay) {
 /** The calendar day of a moment in the time zone of the page, YYYY-MM-DD. */
 const dayOf = (ms, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
 
-/** P3: one test of the area drawer. `evidence` is the evidence text of the data; `proof` exists only when a note set the status. */
-const drawerTest = (t, tz) => ({
-  id: t.id, name: t.name, status: t.status, due: t.due, definition: t.definition, baseline: t.baseline, evidence: t.evidence,
+/** P3: one test of the area drawer. `evidence` is the evidence text of the data, only with its written date and no note; `proof` exists only when a note set the status. */
+const drawerTest = (t, tz, written) => ({
+  id: t.id, name: t.name, status: t.status, due: t.due, definition: t.definition, baseline: t.baseline, evidence: written && t.evidence_ref === undefined ? t.evidence : null,
   proof: t.evidence_ref === undefined ? null : { ref: t.evidence_ref, date: Number.isFinite(t.evidence_at) ? dayOf(t.evidence_at, tz) : null },
 });
 
@@ -267,9 +270,10 @@ function roadmapLink(entry, tests, lanes) {
 
 /** P5: the phases of the data. The status the data types (first cell of an item) and its "now" flag are never drawn. */
 function roadmapView(data, notes, tests, lanes) {
+  const text = (v) => (notes?.written?.roadmap ? v : null);
   return data.arrays.phases.map((p, i) => ({
-    name: p.n, when: p.w, goal: p.g, exit: p.x,
-    items: p.i.map((r, k) => ({ title: r[1], owner: r[2], detail: r[3], date: r[4], link: roadmapLink(notes?.roadmap?.[`${i + 1}.${k + 1}`], tests, lanes) })),
+    name: p.n, when: p.w, goal: text(p.g), exit: text(p.x),
+    items: p.i.map((r, k) => ({ title: r[1], owner: text(r[2]), detail: text(r[3]), date: r[4], link: roadmapLink(notes?.roadmap?.[`${i + 1}.${k + 1}`], tests, lanes) })),
   }));
 }
 
@@ -312,7 +316,7 @@ export function buildView(facts, data, notes, links = {}) {
     return {
       key: g.k, name: g.n, color: g.c, counts, state,
       pin: pinDay === null ? null : { date: dayIso(pinDay), pct: pct(pinDay), overdue: pinDay < todayDay },
-      tests: mine.map((t) => drawerTest(t, facts.asof.tz || 'America/Chicago')),
+      tests: mine.map((t) => drawerTest(t, facts.asof.tz || 'America/Chicago', notes?.written?.evidence)),
     };
   });
   const nextReads = tests
@@ -334,6 +338,7 @@ export function buildView(facts, data, notes, links = {}) {
     decisions: decisionsView(data, notes),
     roadmap: roadmapView(data, notes, tests, links.lanes),
     history: historyView(data, notes),
+    written: { roadmap: notes?.written?.roadmap ?? null, evidence: notes?.written?.evidence ?? null },
     reopen: { text: notes && typeof notes.reopen === 'string' ? notes.reopen : '', progress_url: links.progress ?? null },
     footer: {
       built: asofText(facts),

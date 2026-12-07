@@ -48,6 +48,7 @@ body { margin: 0; background: #ffffff; }
   </section>
   <section aria-labelledby="v1-h-roadmap">
     <h2 id="v1-h-roadmap">Roadmap</h2>
+    <p class="v1-empty" id="v1-roadmap-written"></p>
     <div id="v1-roadmap"></div>
   </section>
   <section aria-labelledby="v1-h-wins">
@@ -134,7 +135,7 @@ body { margin: 0; background: #ffffff; }
       row.appendChild(state);
       row.appendChild(el('small', '', t.id + (t.due ? ', due ' + t.due : ', no date')));
       row.appendChild(el('small', '', t.definition));
-      row.appendChild(el('small', '', 'Evidence: ' + t.evidence));
+      if (t.evidence !== null) row.appendChild(el('small', '', 'Evidence, as written ' + view.written.evidence + ': ' + t.evidence));
       row.appendChild(el('small', '', 'On ' + view.scale.start_date + ': ' + t.baseline));
       if (t.proof) row.appendChild(el('small', '', 'Proof, ' + (t.proof.date || 'no date') + ': ' + t.proof.ref));
       box.appendChild(row);
@@ -167,17 +168,19 @@ body { margin: 0; background: #ffffff; }
     if (l.found === null) return l.id + ': lane export not checked';
     return l.id + (l.found ? ': in the lane export' : ': not found in the lane export');
   };
+  var asWritten = view.written.roadmap;
+  $('v1-roadmap-written').textContent = asWritten ? 'Text as written ' + asWritten : 'Roadmap text is not dated, left out';
   view.roadmap.forEach(function (p) {
     var phase = el('div', 'v1-phase');
     phase.appendChild(el('h3', '', p.name + ' (' + p.when + ')'));
-    phase.appendChild(el('small', '', p.goal));
+    if (asWritten) phase.appendChild(el('small', '', p.goal));
     p.items.forEach(function (it) {
       var box = item(phase, it.title);
-      box.appendChild(el('small', '', it.date + ', ' + it.owner));
-      box.appendChild(el('small', '', it.detail));
+      box.appendChild(el('small', '', asWritten ? it.date + ', ' + it.owner : it.date));
+      if (asWritten) box.appendChild(el('small', '', it.detail));
       if (it.link) box.appendChild(el('small', 'v1-link', linkText(it.link) + (it.link.basis === 'reading' ? ' (linked by reading, not confirmed)' : '')));
     });
-    phase.appendChild(el('small', 'v1-exit', 'Exit: ' + p.exit));
+    if (asWritten) phase.appendChild(el('small', 'v1-exit', 'Exit: ' + p.exit));
     $('v1-roadmap').appendChild(phase);
   });
 
