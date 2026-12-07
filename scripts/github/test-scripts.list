@@ -30,6 +30,7 @@ scripts/msys/reap-retire.test.mjs
 scripts/pages/build-pages.test.mjs
 scripts/pages/collect-facts.test.mjs
 scripts/pages/csv-changes.test.mjs
+scripts/pages/guide-check.test.mjs
 scripts/pages/pages-preflight.test.mjs
 scripts/pages/progress/page-code.test.mjs
 scripts/pages/progress/v2-rules.test.mjs
