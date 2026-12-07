@@ -141,3 +141,39 @@ test('L6: the runner passes a failing test through as a non-zero exit, and passe
     assert.equal(spawnSync(process.execPath, [RUNNER, '--root', good.root], { encoding: 'utf8' }).status, 0);
   } finally { bad.done(); good.done(); }
 });
+
+test('L7: readTestList throws on a blank, comment, CI-typo, conflict-marker or two-name line, on an empty list and on a listed file that is missing (node --test would skip them and exit 0)', async () => {
+  // Breaks if a bad line reaches `node --test`: Node v22 runs the valid files, skips the bad argument and exits 0, so a test drops out unseen.
+  const { readTestList } = await lib();
+  const files = { 'ok.test.mjs': PASS, 'two.test.mjs': PASS };
+  const bads = { blank: 'ok.test.mjs\n\ntwo.test.mjs\n', comment: 'ok.test.mjs\n# note\n', typo: 'ok.test.mjs\ntwo.test.mjs CI\n', conflict: '<<<<<<< HEAD\nok.test.mjs\n=======\ntwo.test.mjs\n>>>>>>> main\n',
+    twoNames: 'ok.test.mjs two.test.mjs\n', empty: '', missingFile: 'ok.test.mjs\ngone.test.mjs\n' };
+  for (const [kind, text] of Object.entries(bads)) {
+    const s = stubRoot(text, files);
+    try { assert.throws(() => readTestList(s.root), undefined, `${kind}: readTestList accepted it`); } finally { s.done(); }
+  }
+  const good = stubRoot('ok.test.mjs ci\ntwo.test.mjs\n', files);
+  try { assert.deepEqual(readTestList(good.root).map((e) => e.path), ['ok.test.mjs', 'two.test.mjs']); } finally { good.done(); }
+});
+
+test('L8: windowsTests throws when no line is unmarked (pre-pr would run node --test with no path and find tests by itself)', async () => {
+  const { windowsTests } = await lib();
+  const s = stubRoot('ok.test.mjs ci\n', { 'ok.test.mjs': PASS });
+  try { assert.throws(() => windowsTests(s.root)); } finally { s.done(); }
+});
+
+test('L9: the runner exits non-zero when one of two listed files is missing, or a line is bad, and runs nothing', () => {
+  const missing = stubRoot('pass.test.mjs\ngone.test.mjs\n', { 'pass.test.mjs': PASS });
+  const typo = stubRoot('pass.test.mjs\npass.test.mjs CI\n', { 'pass.test.mjs': PASS });
+  try {
+    for (const s of [missing, typo]) {
+      assert.notEqual(spawnSync(process.execPath, [RUNNER, '--root', s.root], { encoding: 'utf8' }).status, 0);
+      assert.notEqual(spawnSync(process.execPath, [RUNNER, '--root', s.root, '--list-only'], { encoding: 'utf8' }).status, 0);
+    }
+  } finally { missing.done(); typo.done(); }
+});
+
+test('L10: the live gate-coverage check passes with the list test in the tree (it names the test in ciGaps)', () => {
+  const r = spawnSync(process.execPath, [join(HERE, 'gate-coverage.mjs')], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+});
