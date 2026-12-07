@@ -34,7 +34,8 @@ const V1_ARTIFACT_ID = 'ccv3-v1-done';
 const PROGRESS_ARTIFACT_ID = 'pages-lane-progress';
 const isTestEntry = (t) => t !== null && typeof t === 'object' && !Array.isArray(t) && typeof t.id === 'string';
 /** A wins or decisions row: three texts. The page draws them, so another shape is a broken data file. */
-const isTextRow = (r) => Array.isArray(r) && r.length >= 3 && r.slice(0, 3).every((c) => typeof c === 'string');
+const isTextRow = (r, cells) => Array.isArray(r) && r.length >= cells && r.slice(0, cells).every((c) => typeof c === 'string');
+const ROW_CELLS = { wins: 3, dec: 3, old: 4, rev: 3 };
 const ROW_LISTS = { wins: 'wins', dec: 'decisions', old: 'old', rev: 'rev' };
 const isItemRow = (r) => Array.isArray(r) && r.length >= 5 && r.slice(0, 5).every((c) => typeof c === 'string');
 const isPhase = (p) => p !== null && typeof p === 'object' && ['n', 'w', 'g', 'x'].every((k) => typeof p[k] === 'string') && Array.isArray(p.i) && p.i.every(isItemRow);
@@ -185,7 +186,7 @@ export function loadV1(argv, root) {
   try { data = readJson(dataFile); } catch { return { err: `build-pages: the v1 data file is missing or not JSON: ${dataFile}` }; }
   if (!data || typeof data !== 'object' || typeof data.arrays !== 'object' || !data.arrays || !Array.isArray(data.tests)) return { err: `build-pages: the v1 data file has no arrays or tests: ${dataFile}` };
   if (!data.tests.every(isTestEntry)) return { err: `build-pages: the v1 data file has a test entry that is not an object with a string id: ${dataFile}` };
-  const badList = Object.keys(ROW_LISTS).find((k) => !Array.isArray(data.arrays[k]) || !data.arrays[k].every(isTextRow));
+  const badList = Object.keys(ROW_LISTS).find((k) => !Array.isArray(data.arrays[k]) || !data.arrays[k].every((r) => isTextRow(r, ROW_CELLS[k])));
   if (badList) return { err: `build-pages: the v1 data file has no good ${ROW_LISTS[badList]} list: ${dataFile}` };
   if (!Array.isArray(data.arrays.phases) || !data.arrays.phases.every(isPhase)) return { err: `build-pages: the v1 data file has no good phases list: ${dataFile}` };
   // No date yet is null or absent. Any other type would break the date read.
@@ -265,7 +266,13 @@ export function build(argv) {
   const sn = scrubDeep(notes, ids);
   // Every part a page prints from: data and notes (v1 page), tests (the dated read on Today).
   const sv = v1 && !v1.broken ? scrubDeep({ data: v1.data, notes: v1.notes, tests: v1.tests }, ids) : null;
-  const v1Scrubbed = sv ? { ...v1, ...sv.value } : v1;
+  // The page draws masked lane ids, so the not-found list is masked the same way. A masked id is never drawn as found.
+  const drawnLanes = () => {
+    const mask = (s) => scrubDeep(s, ids).value;
+    const hidden = roadmapLaneIds(v1.notes).filter((id) => mask(id) !== id).map(mask);
+    return { ...v1.lanes, not_found: [...v1.lanes.not_found.map(mask), ...hidden] };
+  };
+  const v1Scrubbed = sv ? { ...v1, ...sv.value, lanes: drawnLanes() } : v1;
   const masked = sf.masked + sn.masked + (sv ? sv.masked : 0);
   fs.mkdirSync(outDir, { recursive: true });
   const files = [];

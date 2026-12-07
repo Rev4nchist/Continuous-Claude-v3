@@ -11,7 +11,7 @@ import { countTests, findDataBlock } from './v1/v1-render.mjs';
 import { fixtureArrays, page } from './v1/fixture.mjs';
 import { DATASET_REL, EVAL_CONFIG_REL, readIdList } from '../coordination/board-mask.mjs';
 import * as TR from './today-render.mjs'; // namespace: a missing export fails its own test, not the whole file
-import { saveNotes, saveV1Notes } from './save-notes.mjs';
+import { saveNotes, saveV1Notes, main as saveNotesMain } from './save-notes.mjs';
 
 test('a clock time typed in a notes field is found with its path, and a plain number is not', () => {
   const hits = typedTimes({ headline: 'Lands by 14:30 today', sessions: { a: { goal: 'ship 3 cards' } }, not_today: ['wait until 9:05'] });
@@ -682,6 +682,50 @@ test('V15 a data file whose phases or history lists have a bad shape stops the b
     assert.equal(r.code, 1, String(spoil));
     assert.match(r.err, /v1 data file/, String(spoil));
   }
+});
+
+test('V16 a missing lane whose id holds a listed id is never drawn as found', (t) => {
+  const data = extractV1(page(fixtureArrays()));
+  const items = data.arrays.phases[0].i;
+  const notes = { roadmap: { '1.1': { title: items[0][1], lane_id: 'ghost-7654321', basis: 'record' }, '1.2': { title: items[1][1], lane_id: 'real-lane', basis: 'record' } } };
+  const s = v1Setup(t, { data, notes });
+  const r = build(s.argv());
+  assert.equal(r.code, 0, r.err);
+  const html = fs.readFileSync(path.join(s.files.out, 'v1.html'), 'utf8');
+  assert.ok(!html.includes('7654321'));
+  assert.deepEqual(JSON.parse(findDataBlock(html)[2]).roadmap[0].items.slice(0, 2).map((i) => i.link.found), [false, true]);
+});
+
+test('V17 an old history row needs all four text cells', (t) => {
+  for (const spoil of [(a) => { a.old[0] = a.old[0].slice(0, 3); }, (a) => { a.old[0][3] = { toString: 1 }; }]) {
+    const data = extractV1(page(fixtureArrays()));
+    spoil(data.arrays);
+    const r = build(v1Setup(t, { data, notes: {} }).argv());
+    assert.equal(r.code, 1, String(spoil));
+    assert.match(r.err, /v1 data file has no good old list/, String(spoil));
+  }
+});
+
+test('V18 save-notes stops a headline that types a v1 count, as the build does', (t) => {
+  const s = v1Setup(t);
+  const folder = path.join(s.root, '.claudedocs', 'ccv3-done-2026-12-05');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.copyFileSync(s.files.data, path.join(folder, 'v1-data.json'));
+  fs.mkdirSync(path.join(s.root, '.claude'), { recursive: true });
+  fs.copyFileSync(s.files.artifacts, path.join(s.root, '.claude', 'artifacts.json'));
+  const total = countTests(extractV1(page(fixtureArrays())), {}).total;
+  const run = (headline) => {
+    const notes = path.join(s.dir, 'today.json');
+    fs.writeFileSync(notes, JSON.stringify({ headline, open_taps: [] }));
+    const said = [];
+    const keep = { log: console.log, error: console.error };
+    console.log = console.error = (line) => said.push(String(line));
+    try { return { code: saveNotesMain(['--notes', notes, '--facts', s.files.facts, '--out', path.join(s.dir, 'saved.json'), '--root', s.root]), said: said.join('\n') }; } finally { Object.assign(console, keep); }
+  };
+  assert.equal(run('Pages work today').code, 0, run('Pages work today').said);
+  const typed = run(`${total} tests to go`);
+  assert.equal(typed.code, 1, typed.said);
+  assert.match(typed.said, /headline types/);
 });
 
 test('V7 a missing notes file reads as no notes, by default and when named', (t) => {
