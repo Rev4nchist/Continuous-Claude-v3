@@ -247,6 +247,41 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
     assert.equal(areas.split('Proof, ').length - 1, 1, 'a test with no note has no proof line');
     assert.ok(readTemplate().includes("el('details'"), 'a details element, closed until the reader opens it');
   });
+  const item = (p, i) => data.arrays.phases[p - 1].i[i - 1];
+  const road = () => ({
+    roadmap: {
+      '1.1': { title: item(1, 1)[1], test_id: 'apps.1', basis: 'reading' },
+      '1.2': { title: item(1, 2)[1], lane_id: 'real-lane', basis: 'record' },
+      '1.3': { title: item(1, 3)[1], lane_id: 'ghost-lane', basis: 'record' },
+    },
+  });
+  const exported = { lanes: { export_at: '2026-12-06T20:00:00.000Z', not_found: ['ghost-lane'] } };
+
+  it('P5a a test link takes the test status, a lane link says only found or not found, no link means no status', () => {
+    const items = buildView(FACTS, data, met(road()), exported).roadmap[0].items;
+    assert.deepEqual(items.map((i) => i.link), [
+      { kind: 'test', id: 'apps.1', status: 'met', basis: 'reading' },
+      { kind: 'lane', id: 'real-lane', found: true, basis: 'record' },
+      { kind: 'lane', id: 'ghost-lane', found: false, basis: 'record' },
+    ]);
+    assert.equal(buildView(FACTS, data, road()).roadmap[0].items[1].link.found, null, 'no export: not checked');
+    assert.equal(buildView(FACTS, data, {}, exported).roadmap[0].items[0].link, null);
+  });
+  it('P5b the page draws the rail and never the status typed in the data', () => {
+    const rail = drawn(renderV1(FACTS, data, met(road()), readTemplate(), exported)).of('v1-roadmap');
+    for (const part of [item(1, 1)[1], item(1, 1)[2], item(1, 1)[3], item(1, 1)[4], data.arrays.phases[0].g, data.arrays.phases[0].x, 'apps.1', 'Met', 'real-lane: in the lane export', 'ghost-lane: not found in the lane export']) assert.ok(rail.includes(part), `${part} in ${rail}`);
+    assert.ok(!rail.includes(item(1, 1)[0]), 'the typed status of the data');
+    const bare = drawn(renderV1(FACTS, data, {}, readTemplate())).of('v1-roadmap');
+    assert.ok(!/\b(Met|In part|Not met|Not linked)\b/.test(bare), 'an unlinked item shows no status: ' + bare);
+  });
+  it('P8 each history block is closed, dated by the notes, and left out with a line when it has no date', () => {
+    const page_ = drawn(renderV1(FACTS, data, { history: { old: '2026-12-05' } }, readTemplate()));
+    const history = page_.of('v1-history');
+    assert.ok(history.includes('2026-12-05') && history.includes(data.arrays.old[0][0]) && history.includes(data.arrays.old[0][3]), history);
+    assert.ok(!history.includes(data.arrays.rev[0][0]), 'a block with no date is not shown');
+    assert.ok(history.includes('not dated'), history);
+    assert.deepEqual(buildView(FACTS, data, {}).history.map((b) => [b.key, b.date, b.rows.length]), [['old', null, 0], ['rev', null, 0]]);
+  });
   it('P3 the page paints its own ground in both themes: the host paints white, so light text would vanish in dark mode', () => {
     // On body, not only on the 980 px column: a wide screen would keep white bands beside it.
     assert.match(readTemplate(), /@media \(prefers-color-scheme: dark\) \{ body \{ background: #12161f; \} \}/);

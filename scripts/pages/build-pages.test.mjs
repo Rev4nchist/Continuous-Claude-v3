@@ -662,6 +662,28 @@ test('V13 a win title that holds a listed id: the saved notes (masked title) sav
   assert.equal(r.code, 0, r.err);
 });
 
+test('V14 a lane id of a roadmap note is checked against the lane export and drawn as found or not found', (t) => {
+  const data = extractV1(page(fixtureArrays()));
+  const items = data.arrays.phases[0].i;
+  const notes = { roadmap: { '1.1': { title: items[0][1], lane_id: 'real-lane', basis: 'record' }, '1.2': { title: items[1][1], lane_id: 'ghost-lane', basis: 'record' } } };
+  const s = v1Setup(t, { data, notes });
+  const r = build(s.argv());
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.manifest.v1.lanes.not_found, ['ghost-lane']);
+  const view = JSON.parse(findDataBlock(fs.readFileSync(path.join(s.files.out, 'v1.html'), 'utf8'))[2]);
+  assert.deepEqual(view.roadmap[0].items.slice(0, 2).map((i) => i.link.found), [true, false]);
+});
+
+test('V15 a data file whose phases or history lists have a bad shape stops the build with one line', (t) => {
+  for (const spoil of [(a) => { a.phases = 'x'; }, (a) => { a.phases[0].i = null; }, (a) => { a.phases[0].i[0] = [1, 2, 3, 4, 5]; }, (a) => { delete a.old; }, (a) => { a.rev = [null]; }]) {
+    const data = extractV1(page(fixtureArrays()));
+    spoil(data.arrays);
+    const r = build(v1Setup(t, { data, notes: {} }).argv());
+    assert.equal(r.code, 1, String(spoil));
+    assert.match(r.err, /v1 data file/, String(spoil));
+  }
+});
+
 test('V7 a missing notes file reads as no notes, by default and when named', (t) => {
   const s = v1Setup(t);
   assert.equal(fs.existsSync(s.files.notes), false);
