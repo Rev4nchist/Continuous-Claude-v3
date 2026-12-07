@@ -230,6 +230,23 @@ describe('B1 card 1: wins, decisions, reopen rule, pin date and title', () => {
     const page_ = drawn(renderV1(FACTS, data, {}, readTemplate()));
     assert.ok(page_.of('v1-areas').includes('2026-12-01, overdue'), page_.of('v1-areas'));
   });
+  it('A1 each area carries its tests for the drawer: definition, start text, how read, and a dated proof only for a note', () => {
+    const noted = { tests: { 'apps.1': { status: 'met', evidence_ref: 'merge of the fix', evidence_at: Date.parse('2026-12-06T02:00:00Z') } } };
+    const [first, second] = buildView(FACTS, data, noted).areas.find((a) => a.key === 'apps').tests;
+    assert.deepEqual(
+      [first.definition, first.baseline, first.read, first.status, first.proof],
+      ['Definition apps 0', 'Epsilon', 'Zeta', 'met', { ref: 'merge of the fix', date: '2026-12-05' }],
+      'the proof date is the Chicago day of evidence_at',
+    );
+    assert.equal(second.proof, null);
+  });
+  it('A2 the page draws the tests of an area inside a drawer that starts closed', () => {
+    const noted = { tests: { 'apps.1': { status: 'met', evidence_ref: 'merge of the fix', evidence_at: Date.parse('2026-12-06T12:00:00Z') } } };
+    const areas = drawn(renderV1(FACTS, data, noted, readTemplate())).of('v1-areas');
+    for (const part of ['Definition apps 0', 'Epsilon', 'Zeta', 'apps.1', 'Proof, 2026-12-06: merge of the fix']) assert.ok(areas.includes(part), `${part} in ${areas}`);
+    assert.equal(areas.split('Proof, ').length - 1, 1, 'a test with no note has no proof line');
+    assert.ok(readTemplate().includes("el('details'"), 'a details element, closed until the reader opens it');
+  });
   it('P3 the page paints its own ground in both themes: the host paints white, so light text would vanish in dark mode', () => {
     // On body, not only on the 980 px column: a wide screen would keep white bands beside it.
     assert.match(readTemplate(), /@media \(prefers-color-scheme: dark\) \{ body \{ background: #12161f; \} \}/);
