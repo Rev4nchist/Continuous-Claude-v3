@@ -822,10 +822,10 @@ test('17 contract: the real review-status (--fixture, no network) with one faile
 // ---------------------------------------------------------------- wiring (done-when)
 
 test('wiring: package.json test:scripts and the ccv3-checks workflow name the new tests', () => {
-  // Breaks when either test file is left out of npm run test:scripts, or the CI step for the script test is missing.
-  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert.match(pkg.scripts['test:scripts'], /scripts\/github\/open-prs\.test\.mjs/);
-  assert.match(pkg.scripts['test:scripts'], /scripts\/scheduled\/scheduled-open-prs\.test\.mjs/);
+  // Breaks when either test file is left out of npm run test:scripts (its one list, scripts/github/test-scripts.list), or the CI step for the script test is missing.
+  const list = readFileSync(join(ROOT, 'scripts', 'github', 'test-scripts.list'), 'utf8');
+  assert.match(list, /^scripts\/github\/open-prs\.test\.mjs/m);
+  assert.match(list, /^scripts\/scheduled\/scheduled-open-prs\.test\.mjs/m);
   const yml = readFileSync(join(ROOT, '.github', 'workflows', 'ccv3-checks.yml'), 'utf8');
   assert.match(yml, /- name: open-prs unit tests\r?\n\s+timeout-minutes: 5\r?\n\s+run: node --test scripts\/github\/open-prs\.test\.mjs/);
 });

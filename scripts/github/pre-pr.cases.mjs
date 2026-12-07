@@ -433,7 +433,8 @@ test('WS4: gate test-scripts gets at least 10 minutes, as checks-tests (72 s alo
 
 // ---------- step 3 of card coord-test-gate-coverage: the Windows gate of the test:scripts-only files (Dave, 2026-11-17) ----------
 
-const TEST_SCRIPTS = () => JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).scripts['test:scripts'].split(/\s+/).filter((w) => /\.test\.mjs$/.test(w));
+// The names that npm run test:scripts runs: the lines of scripts/github/test-scripts.list, the one source (a trailing " ci" marks a file that a CI step runs).
+const TEST_SCRIPTS = () => readFileSync(path.join(REPO_ROOT, 'scripts/github/test-scripts.list'), 'utf8').split(/\r?\n/).filter(Boolean).map((l) => l.split(' ')[0]);
 
 test('WS1: a change in a test:scripts-only folder runs gate test-scripts with the named files; other changes do not', async () => {
   // Real paths only (PR 648 critic): the scheduled wrappers under .claude/scripts/scheduled, and the coordination modules the tested code imports.
@@ -472,6 +473,20 @@ test('WS3: every test:scripts name is in SCRIPTS_WINDOWS_TESTS, another pre-pr g
   const names = new Set(PRE.SCRIPTS_WINDOWS_TESTS ?? []);
   const loose = TEST_SCRIPTS().filter((n) => !names.has(n) && !ci.has(n) && !prepr.has(n));
   assert.deepEqual(loose, [], 'test:scripts names that no gate runs: add them to SCRIPTS_WINDOWS_TESTS in pre-pr.mjs');
+});
+
+test('WS3b: every line marked " ci" in the list is run by a CI step itself (a pre-pr gate does not count: the mark would hide the test from the Windows gate)', async () => {
+  const { readSources } = await import('./gate-coverage.mjs');
+  const { ci } = await readSources(REPO_ROOT);
+  const marked = readFileSync(path.join(REPO_ROOT, 'scripts/github/test-scripts.list'), 'utf8').split(/\r?\n/).filter((l) => l.endsWith(' ci')).map((l) => l.split(' ')[0]);
+  assert.ok(marked.length >= 9, 'no ci-marked line was read: the check would be vacuous');
+  assert.deepEqual(marked.filter((n) => !ci.has(n)), [], 'ci-marked names that no CI step runs: drop the mark so the pre-pr gate runs them');
+});
+
+test('WS5: a change to the list file or its reader runs the gate-coverage gate (a list-only PR that drops a line must not skip it)', async () => {
+  for (const p of ['scripts/github/test-scripts.list', 'scripts/github/test-scripts-list.mjs']) {
+    assert.ok(ids(gatesFor([p], REPO_ROOT)).includes('gate-coverage'), `${p}: no gate-coverage gate`);
+  }
 });
 
 test('GW4c: a change to test-map.mjs runs test-map.test.mjs, and one under scripts/github/local-review runs the tests in that folder (breaks if either test file is left out of every gate)', async () => {

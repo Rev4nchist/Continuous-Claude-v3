@@ -371,6 +371,54 @@ test('T4 --engine-sha extracts the engine into <records>/engine/<sha>/, imports 
   assert.equal(row.frozenEngineVersion, sweepVersions({ sha, root: repo.dir, git: repo.git }).engineVersion);
 });
 
+// ---------- review-record-checks: the pinned start mark comes first ----------
+
+const startsFile = (w) => path.join(w.stateRoot, 'cli-pairs', 'sweep-starts.jsonl');
+
+test('T4d a sweep killed after the engine wrote its record and before the finish line leaves the pinned start mark on disk', async () => {
+  // Breaks when: the mark is written only after the run (a kill then leaves a pinned-copy record that READY cannot tell from a live one).
+  const { repo, prHead, sha } = repoWithHeads();
+  const { w, over } = pinnedWorld(repo, [pullOf(9, { band: 'HIGH', head: prHead, ref: 'feat/pr-9' })]);
+  const killed = await sweep(w, ['--engine-sha', sha], { ...over, audit: () => { throw new Error('planted kill'); } }).then(() => null, (err) => err);
+  assert.ok(killed === null || /planted kill/.test(killed.message), String(killed));
+  const dir = path.join(w.stateRoot, 'feat-pr-9', prHead);
+  assert.equal(readdirSync(dir).filter((n) => n.endsWith('.json')).length, 1, 'the engine wrote its record before the kill');
+  assert.equal(jsonl(listFile(w)).length, 0, 'no finish line: the sweep died first');
+  const marks = jsonl(startsFile(w));
+  assert.equal(marks.length, 1, 'the start mark is on disk');
+  assert.equal(marks[0].pinned, true);
+  assert.equal(marks[0].head, prHead);
+  assert.equal(marks[0].engineSha, sha);
+  assert.equal(marks[0].pr, 9);
+});
+
+test('T4e a pinned run writes its start mark BEFORE the engine call, with the sweep list untouched; an unpinned run writes none', async () => {
+  // Breaks when: the mark is written after callEngine, goes into sweep-runs.jsonl (alreadyRun would read it as a failed line), or an unpinned run marks its head.
+  const { repo, prHead, sha } = repoWithHeads();
+  const { w, over } = pinnedWorld(repo, [pullOf(8, { band: 'HIGH', head: prHead, ref: 'feat/pr-8' })]);
+  let marksSeenByEngine = null;
+  const seen = { ...over, importEngine: async (u) => { const m = await import(u); return { ...m, reviewHead: async (o, d) => { marksSeenByEngine = jsonl(startsFile(w)).length; return m.reviewHead(o, d); } }; } };
+  assert.equal(await sweep(w, ['--engine-sha', sha], seen), SWEEP_EXIT.OK, w.logs.join('\n'));
+  assert.equal(marksSeenByEngine, 1, 'the mark was on disk when the engine started');
+  const rows = jsonl(listFile(w));
+  assert.equal(rows.length, 1, 'sweep-runs.jsonl keeps one finish line per run');
+  assert.ok(rows.every((r) => typeof r.runId === 'string'));
+  const plain = world({ pulls: [pullOf(5, { band: 'HIGH' })] });
+  assert.equal(await sweep(plain), SWEEP_EXIT.OK, plain.logs.join('\n'));
+  assert.equal(jsonl(startsFile(plain)).length, 0, 'an unpinned run writes no start mark');
+});
+
+test('T4f a start mark that cannot be written stops the run before the engine call: no engine call, a logged line, the sweep fails', async () => {
+  // Breaks when: a failed mark write is ignored and the pinned engine runs without its mark.
+  const { repo, prHead, sha } = repoWithHeads();
+  const { w, over } = pinnedWorld(repo, [pullOf(7, { band: 'HIGH', head: prHead, ref: 'feat/pr-7' })]);
+  const real = appendFileSync;
+  const exit = await sweep(w, ['--engine-sha', sha], { ...over, appendFile: (f, text) => { if (String(f).endsWith('sweep-starts.jsonl')) throw new Error('planted disk full'); return real(f, text); } });
+  assert.notEqual(exit, SWEEP_EXIT.OK);
+  assert.equal(stubCalls().length, 0, 'the engine was not called');
+  assert.ok(w.logs.some((l) => /start mark/.test(l) && /planted disk full/.test(l)), w.logs.join('\n'));
+});
+
 test('T4b a --frozen-sha whose engineVersion differs gives the rehearsal label', async () => {
   // Breaks when: the label ignores --frozen-sha, or compares SHAs instead of engineVersions.
   const { repo, prHead, sha } = repoWithHeads();

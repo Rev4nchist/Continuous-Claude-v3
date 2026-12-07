@@ -676,6 +676,18 @@
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
     {
+      "path": "scripts/pages/v1/v1-template.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/pages/v1/v1-check.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/coordination/prepr-start-text.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
       "path": "scripts/pages/progress/v2-rules.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
@@ -878,6 +890,10 @@
     {
       "path": "scripts/factory/factory-init.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/github/test-scripts-list.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only: its git fixtures set core.hooksPath=NUL and the run needs the Windows runner; CI has no step (card coord-test-list-one-source)"
     }
   ],
   "deadGates": []

@@ -76,7 +76,7 @@ name an event that runs it, or give `na` with the reason.
    lines. Pre-pr refuses a missing or stale summary (config `pre_pr.summary_mode`, set to `fail` on 2026-11-07) and prints a facts line
    (files, lines added and removed). On the refusal, write the file, paste it to Dave, and run pre-pr again.
    The Open PR question shows the Change sentence.
-1. Run `node scripts/github/pre-pr.mjs --body <draft.md>` from the repo root. Use a clean branch and a
+1. Run `node scripts/github/pre-pr.mjs --body <draft.md> --wait-lock` from the repo root. Use a clean branch and a
    draft body with the Evidence block. The script runs the gates for the files you changed. It checks the
    Evidence against the head. It runs one `cr review --agent`. Fix the findings, commit, and run it again.
    Run `git fetch fork` and merge `fork/main` into the branch immediately before pre-pr and again right

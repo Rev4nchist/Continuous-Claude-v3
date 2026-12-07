@@ -1776,13 +1776,17 @@ export function engineReportOnlyOf(config) {
  * Why a record does not count for READY, or null when it counts. One text per record, the first problem found.
  * source 'shadow' and selfCheck are refused although no writer sets them today (the card names them): a later writer is then refused by default.
  */
-function engineRecordProblem(rec, { head, pinned, ledger, highRisk }) {
+function engineRecordProblem(rec, { head, pinned, startHeads, finished, ledger, highRisk }) {
   if (rec?.head !== head) return 'record of another head';
   if (rec.source === 'shadow') return 'shadow record';
   if (rec.selfCheck) return 'selfCheck record';
   if (rec.trusted !== true) return 'record is not trusted';
   if (pinned.has(rec.runId)) return 'pinned-copy record (never read by READY)';
+  // Card review-record-checks. The sweep marks a head BEFORE it runs a pinned copy there. A record at a marked head that no finish line names may
+  // be the half-done record of a killed pinned run (the finish line, which carries pinned:true, was never written): never read it. Fail closed.
+  if (startHeads.has(String(head).toLowerCase()) && !finished.has(rec.runId)) return 'pinned run at this head has no finished list line';
   if (rec.status !== 'ok' || rec.coverage?.complete !== true) return 'run is not complete';
+  if (!Array.isArray(rec.findings)) return 'record has no findings array';
   if (typeof rec.cursorRunId !== 'string' || rec.cursorRunId === '') return 'record has no cursorRunId';
   if (!ledger.has(rec.cursorRunId)) return 'cursorRunId is not in the cursor ledger';
   if (!ENGINE_SHA40.test(String(rec.engineMainSha ?? ''))) return 'record has no engineMainSha';
@@ -1795,8 +1799,11 @@ function engineRecordProblem(rec, { head, pinned, ledger, highRisk }) {
  * ledgerIds: ids in the cursor ledger. Returns { state: 'ok' | 'missing', reportOnly, runId, cursorRunId, engineMainSha, majorsOpen, ignored: [{ runId, why }], recordsSeen }.
  * Open Majors are recomputed over the accepted records only: the stored majorsOpen of a record is a union over every run at the head, with no trust filter.
  */
-export function engineEvidence({ records = [], head, pinnedRunIds = [], ledgerIds = [], labels = [], reportOnly = true } = {}) {
-  const ctx = { head, pinned: new Set(pinnedRunIds), ledger: new Set(ledgerIds), highRisk: labels.includes('risk:high') };
+export function engineEvidence({ records = [], head, pinnedRunIds = [], startHeads = [], finishedRunIds = [], ledgerIds = [], labels = [], reportOnly = true } = {}) {
+  const ctx = {
+    head, pinned: new Set(pinnedRunIds), startHeads: new Set([...startHeads].map((h) => String(h).toLowerCase())), finished: new Set(finishedRunIds),
+    ledger: new Set(ledgerIds), highRisk: labels.includes('risk:high'),
+  };
   const accepted = [];
   const ignored = [];
   for (const rec of records) {
@@ -1932,7 +1939,7 @@ export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, review
   }
 
   // The engine record. null input = a repo or a caller that does not read it: nothing changes. Report-only (the default) adds no reason.
-  const localReview = engine ? engineEvidence({ records: engine.records, head, pinnedRunIds: engine.pinnedRunIds, ledgerIds: engine.ledgerIds, labels, reportOnly: engine.reportOnly !== false }) : null;
+  const localReview = engine ? engineEvidence({ records: engine.records, head, pinnedRunIds: engine.pinnedRunIds, startHeads: engine.startHeads, finishedRunIds: engine.finishedRunIds, ledgerIds: engine.ledgerIds, labels, reportOnly: engine.reportOnly !== false }) : null;
   if (localReview && !localReview.reportOnly) {
     if (localReview.state === 'missing') reasons.push(`no trusted engine record for head ${head.slice(0, 7)} (engine_gate.report_only is false)`);
     else if (localReview.majorsOpen > 0) reasons.push(`the engine record holds ${localReview.majorsOpen} open Major finding(s) (engine_gate.report_only is false)`);
@@ -2038,17 +2045,27 @@ function readJsonl(file) {
 /**
  * The engine input of evaluate for one head, read from disk (card re-gate-ready-a).
  * records: every record object at <state root>/<branch>/<head>/. pinnedRunIds: runId of each sweep line with pinned:true, from <state root>/cli-pairs/sweep-runs.jsonl.
+ * startHeads: the heads of the sweep start marks (cli-pairs/sweep-starts.jsonl, written before each pinned run). finishedRunIds: every runId a sweep-runs.jsonl line names.
  * ledgerIds: the id of each line of the cursor ledger (CURSOR_REVIEW_LEDGER, else ~/.claude/state/cursor-review-ledger.jsonl).
  * A missing folder or file gives an empty list. A pinned list with a line that cannot be read THROWS: that line may hide a pinned run, so the
  * caller reads no record (fail closed). A damaged ledger line is skipped, as the ledger's own reader does: it can only drop an id, which refuses a record.
  */
 export function readEngineInput({ branch, head, env = process.env }) {
+  // READ ORDER (card review-record-checks, CLI run 1 finding 2): the records first, then the sweep list, the start marks and the ledger. The writers go the
+  // other way (the sweep writes the mark, then the engine writes the record, then the sweep writes its finish line), so every record this reader lists
+  // already has its mark on disk when the marks are read. Reading the marks first left a window where a record was listed with no mark.
+  const records = engineRecordsAt({ branch, head, env });
   const sweep = readJsonl(path.join(engineStateRoot(env), 'cli-pairs', 'sweep-runs.jsonl'));
   if (sweep.bad > 0) throw new Error(`sweep-runs.jsonl holds ${sweep.bad} line(s) that cannot be read`);
+  // The start marks the sweep writes before each pinned run. An unreadable line may hide a mark: fail closed, as above.
+  const starts = readJsonl(path.join(engineStateRoot(env), 'cli-pairs', 'sweep-starts.jsonl'));
+  if (starts.bad > 0) throw new Error(`sweep-starts.jsonl holds ${starts.bad} line(s) that cannot be read`);
   const ledgerFile = env.CURSOR_REVIEW_LEDGER || path.join(os.homedir(), '.claude', 'state', 'cursor-review-ledger.jsonl');
   return {
-    records: engineRecordsAt({ branch, head, env }),
+    records,
     pinnedRunIds: sweep.rows.filter((r) => r.pinned === true && typeof r.runId === 'string').map((r) => r.runId),
+    startHeads: [...new Set(starts.rows.filter((r) => r.pinned === true && typeof r.head === 'string').map((r) => r.head.toLowerCase()))],
+    finishedRunIds: sweep.rows.filter((r) => typeof r.runId === 'string').map((r) => r.runId),
     ledgerIds: readJsonl(ledgerFile).rows.filter((r) => typeof r.id === 'string').map((r) => r.id),
   };
 }

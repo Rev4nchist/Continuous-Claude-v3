@@ -1,0 +1,23 @@
+/**
+ * run-test-scripts -- `npm run test:scripts`: run every test named in scripts/github/test-scripts.list with node --test.
+ *
+ * Flags: --root <dir> reads the list and runs the tests under <dir> (default: this repo); --list-only prints the names and runs nothing.
+ * The exit code is the one of node --test, so a failing test fails the run.
+ */
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { REPO_ROOT, readTestList } from './test-scripts-list.mjs';
+
+const args = process.argv.slice(2);
+const at = args.indexOf('--root');
+const root = at >= 0 && args[at + 1] ? resolve(args[at + 1]) : REPO_ROOT;
+let names;
+try { names = readTestList(root).map((e) => e.path); } catch (err) { console.error(`run-test-scripts: ${err.message}`); process.exit(2); }
+if (args.includes('--list-only')) { console.log(names.join('\n')); process.exit(0); }
+
+// A caller that is itself under node --test sets NODE_TEST_CONTEXT, and a nested node --test then runs no file and exits 0.
+const env = { ...process.env };
+delete env.NODE_TEST_CONTEXT;
+const r = spawnSync(process.execPath, ['--test', ...names], { cwd: root, env, stdio: 'inherit' });
+if (r.error) { console.error(`run-test-scripts: ${r.error.message}`); process.exit(2); }
+process.exit(r.status ?? 1);

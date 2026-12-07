@@ -70,6 +70,14 @@ describe('M1 to M4: the four findings of CLI run 1 on PR for card pages-v1-join-
       assert.match(r.err, /data/);
     }
   });
+  it('C2 an entry of data.tests that is not an object with a string id is code 1, not a crash', () => {
+    const notes = write('c2.json', { tests: { 'coord.1': { status: 'met', evidence_ref: 'ref' } } });
+    for (const [i, bad] of [[null], [{}], [{ id: 5 }], ['x']].entries()) {
+      const r = saveV1Notes({ notes, data: write('c2-data.json', { tests: bad }), facts, out: path.join(dir, `c2-out-${i}.json`), ids: [], lists });
+      assert.equal(r.code, 1, JSON.stringify(bad));
+      assert.match(r.err, /data/);
+    }
+  });
   it('M4 a tests value that is not an object is code 1 and nothing is saved', () => {
     for (const [i, bad] of [[], null, '', 0, false].entries()) {
       const notes = write('m4.json', { tests: bad });
