@@ -1,7 +1,10 @@
 /**
  * v1-render -- the counts, the join and the notes check of the v1 Done page (card pages-v1-join-count).
  * Pure: no file, no clock, no network. The data is the output of extract-check.mjs (git-ignored); the notes are v1-notes.json:
- * { tests: { "<id>": { status, evidence_ref, evidence_at } } }. The id rule lives in extract-check.mjs (testId, joinTests): this file imports it.
+ * { tests: { "<id>": { status, evidence_ref, evidence_at } }, wins: { "<row>": { title, test_ids, basis } },
+ *   decisions: { "<row>": { title, ruled_at, ruling } }, reopen: "<text>", verdict: "<text>" }.
+ * A row number is the 1-based place in the data; the title must equal the title of that row, so a new extract cannot move a link in silence.
+ * The id rule lives in extract-check.mjs (testId, joinTests): this file imports it.
  */
 import { joinTests, SCHEMA } from './extract-check.mjs';
 
@@ -37,9 +40,49 @@ export function checkCounts(typed, counted) {
 
 /** One line per problem of the notes, against the data. Empty when the notes are good. The clock-time rule runs in saveV1Notes (one rule, build-pages typedTimes). */
 export function checkV1Notes(notes, data) {
-  if (notes === null || typeof notes !== 'object' || Array.isArray(notes)) return ['the v1 notes are not a JSON object'];
+  if (!isObject(notes)) return ['the v1 notes are not a JSON object'];
+  return [...checkOverrides(notes, data), ...checkRows(notes, data, 'wins', 'wins', winProblems), ...checkRows(notes, data, 'decisions', 'dec', rulingProblems)];
+}
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isText = (v) => typeof v === 'string' && v.trim() !== '';
+/** A real calendar date written YYYY-MM-DD. */
+const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(Date.parse(v)).toISOString().slice(0, 10) === v;
+const BASES = ['record', 'reading'];
+
+function winProblems(link, data) {
+  const out = [];
+  const ids = new Set(data.tests.map((t) => t.id));
+  if (!Array.isArray(link.test_ids) || !link.test_ids.length) out.push('test_ids must name at least one test');
+  else for (const id of link.test_ids) if (!ids.has(id)) out.push(`${id} is not a test id in the data`);
+  if (!BASES.includes(link.basis)) out.push(`basis must be one of ${BASES.join(', ')}`);
+  return out;
+}
+
+function rulingProblems(ruling) {
+  const out = [];
+  if (!isDate(ruling.ruled_at)) out.push('ruled_at must be a date, YYYY-MM-DD');
+  if (!isText(ruling.ruling)) out.push('ruling is missing');
+  return out;
+}
+
+/** The notes block `key`: one entry per row of the data array `array`, keyed by the row number and carrying the row title. */
+function checkRows(notes, data, key, array, problemsOf) {
+  if (notes[key] === undefined) return [];
+  if (!isObject(notes[key])) return [`${key} must be an object keyed by the row number`];
+  const rows = data.arrays?.[array] ?? [];
+  return Object.entries(notes[key]).flatMap(([n, entry]) => {
+    const row = /^[1-9]\d*$/.test(n) ? rows[Number(n) - 1] : undefined;
+    if (!row) return [`${key}.${n}: not a row of the data`];
+    if (!isObject(entry)) return [`${key}.${n}: must be an object`];
+    const title = entry.title === row[0] ? [] : ['title differs from the title of that row in the data'];
+    return [...title, ...problemsOf(entry, data)].map((p) => `${key}.${n}: ${p}`);
+  });
+}
+
+function checkOverrides(notes, data) {
   if (notes.tests === undefined) return [];
-  if (notes.tests === null || typeof notes.tests !== 'object' || Array.isArray(notes.tests)) return ['tests must be an object of testId: { status, evidence_ref, evidence_at }'];
+  if (!isObject(notes.tests)) return ['tests must be an object of testId: { status, evidence_ref, evidence_at }'];
   const ids = new Set(data.tests.map((t) => t.id));
   const problems = [];
   for (const [id, o] of Object.entries(notes.tests)) {
@@ -134,11 +177,35 @@ export function makeDayScale(startDay, endDay) {
 
 const sourceState = (s) => (s.ok ? (s.stale ? 'stale' : 'ok') : 'not checked');
 
+/** P4: each win with the state its linked tests give. No link reads "not_linked". The proof sentence of the data is not drawn: it types dates. */
+function winsView(data, notes, tests) {
+  const byId = new Map(tests.map((t) => [t.id, t]));
+  return data.arrays.wins.map((row, i) => {
+    const link = notes?.wins?.[i + 1];
+    const mine = (link?.test_ids ?? []).map((id) => byId.get(id)).filter(Boolean);
+    const state = !mine.length ? 'not_linked' : mine.every((t) => t.status === 'met') ? 'met' : mine.some((t) => t.status !== 'not_met') ? 'partial' : 'not_met';
+    return { n: i + 1, title: row[0], why: row[1], state, basis: link?.basis ?? null, tests: mine.map((t) => ({ id: t.id, name: t.name, status: t.status })) };
+  });
+}
+
+/** P6: a decision with a ruling in the notes is a dated line; every other one is open. */
+function decisionsView(data, notes) {
+  const open = [];
+  const ruled = [];
+  data.arrays.dec.forEach((row, i) => {
+    const r = notes?.decisions?.[i + 1];
+    if (r) ruled.push({ n: i + 1, title: row[0], ruled_at: r.ruled_at, ruling: r.ruling });
+    else open.push({ n: i + 1, title: row[0], detail: row[1], recommended: row[2] });
+  });
+  return { open, ruled };
+}
+
 /**
- * Everything the page draws, as plain data: P1 answer strip, P2 areas with pins and the calendar scale, P9 footer. Pure.
+ * Everything the page draws, as plain data: P1 answer strip, P2 areas with pins and the calendar scale, P4 wins, P6 decisions, P7 reopen
+ * rule with the link of All lane progress (`links.progress`), P9 footer. Pure.
  * The day comes from facts.asof (a typed date in the notes changes nothing). Counts come from countTests only.
  */
-export function buildView(facts, data, notes) {
+export function buildView(facts, data, notes, links = {}) {
   const chicago = facts && facts.asof && /^(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}$/.exec(facts.asof.chicago || '');
   if (!chicago) throw new Error('the facts have no clock (facts.asof.chicago): the page cannot place today');
   const today = chicago[1];
@@ -181,6 +248,9 @@ export function buildView(facts, data, notes) {
     today_pct: pct(todayDay),
     areas,
     next_reads: nextReads,
+    wins: winsView(data, notes, tests),
+    decisions: decisionsView(data, notes),
+    reopen: { text: notes && typeof notes.reopen === 'string' ? notes.reopen : '', progress_url: links.progress ?? null },
     footer: {
       built: asofText(facts),
       sources: (facts.sources || []).map((s) => ({ name: s.name, state: sourceState(s), ...(s.read_at ? { read_at: s.read_at } : {}) })),
@@ -189,9 +259,9 @@ export function buildView(facts, data, notes) {
 }
 
 /** The page fragment: the template with its one data marker replaced by the view. No file, no clock: everything is passed in. */
-export function renderV1(facts, data, notes, template) {
+export function renderV1(facts, data, notes, template, links = {}) {
   if (template.split(MARKER).length - 1 !== 1) throw new Error(`the v1 template needs exactly one data marker (${MARKER})`);
   const block = findDataBlock(template);
   if (!block || !block[2].includes(MARKER)) throw new Error(`the v1 template needs the data marker (${MARKER}) inside its data element (a script tag with type application/json and id data)`);
-  return template.replace(MARKER, () => forScript(buildView(facts, data, notes)));
+  return template.replace(MARKER, () => forScript(buildView(facts, data, notes, links)));
 }

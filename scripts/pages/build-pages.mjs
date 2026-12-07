@@ -31,8 +31,10 @@ const SCAN = path.join(REPO, 'scripts', 'coordination', 'scan-listed.mjs');
 const TYPED_TIME = /\b([01]?\d|2[0-3]):[0-5]\d\b/;
 const V1_TEMPLATE = path.join(HERE, 'v1', 'v1-template.html');
 const V1_ARTIFACT_ID = 'ccv3-v1-done';
+const PROGRESS_ARTIFACT_ID = 'pages-lane-progress';
+const isTestEntry = (t) => t !== null && typeof t === 'object' && !Array.isArray(t) && typeof t.id === 'string';
 /** The v1 page of a run: the A6 fragment drawn from the v1 data and notes of loadV1. */
-const renderV1Page = (facts, _notes, v1) => renderV1(facts, v1.data, v1.notes, fs.readFileSync(V1_TEMPLATE, 'utf8'));
+const renderV1Page = (facts, _notes, v1) => renderV1(facts, v1.data, v1.notes, fs.readFileSync(V1_TEMPLATE, 'utf8'), { progress: v1.progress });
 const PAGES = {
   today: { file: 'today.html', render: renderToday },
   v1: { file: 'v1.html', render: renderV1Page },
@@ -162,7 +164,8 @@ const v1DataFile = (argv, root) => arg(argv, '--v1-data') || path.join(root, '.c
 const readOptional = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
 
 /**
- * The v1 inputs of a run: { data, notes, counted, tests, url, lanes } or { err }, err one line.
+ * The v1 inputs of a run: { data, notes, counted, tests, url, progress, lanes } or { err }, err one line. progress is the url of the
+ * All lane progress page, or null.
  * data is v1-data.json (--v1-data, default .claudedocs/ccv3-done-2026-12-05/v1-data.json of the primary checkout, git-excluded).
  * notes is v1-notes.json beside it (--v1-notes); a missing notes file reads as no notes. url is the ccv3-v1-done entry of artifacts.json (--artifacts).
  * lanes: the lane ids of the data checked against the lane export (--lanes, default ~/.claude/state/lane-dash/lanes-all.json). A missing or
@@ -176,6 +179,8 @@ export function loadV1(argv, root) {
   let data;
   try { data = readJson(dataFile); } catch { return { err: `build-pages: the v1 data file is missing or not JSON: ${dataFile}` }; }
   if (!data || typeof data !== 'object' || typeof data.arrays !== 'object' || !data.arrays || !Array.isArray(data.tests)) return { err: `build-pages: the v1 data file has no arrays or tests: ${dataFile}` };
+  if (!data.tests.every(isTestEntry)) return { err: `build-pages: the v1 data file has a test entry that is not an object with a string id: ${dataFile}` };
+  if (joinById(data, {}).some((t) => typeof t.due !== 'string')) return { err: `build-pages: the v1 data file has a test due that is not text: ${dataFile}` };
   let notes = {};
   try {
     const text = readOptional(notesFile);
@@ -185,8 +190,10 @@ export function loadV1(argv, root) {
   if (typed.length) return { err: `build-pages: a clock time is typed in the v1 notes (${typed.join(', ')}); the page takes times from the facts` };
   const problems = checkV1Notes(notes, data);
   if (problems.length) return { err: `build-pages: the v1 notes are not good: ${problems[0]}` };
-  let url = null;
-  try { url = (readJson(artifactsFile).artifacts || []).find((a) => a && a.id === V1_ARTIFACT_ID)?.url ?? null; } catch { url = null; }
+  let entries = [];
+  try { entries = readJson(artifactsFile).artifacts || []; } catch { entries = []; }
+  const urlOf = (id) => entries.find((a) => a && a.id === id)?.url ?? null;
+  const url = urlOf(V1_ARTIFACT_ID);
   if (typeof url !== 'string' || !url) return { err: `build-pages: ${artifactsFile} has no ${V1_ARTIFACT_ID} entry with a url` };
   let lanes = { checked: 0, export_at: null, not_found: [] };
   try {
@@ -197,7 +204,7 @@ export function loadV1(argv, root) {
       lanes = { checked: ids.length, export_at: exp.exportedAt, not_found: ids.filter((id) => !held.has(id)) };
     }
   } catch { /* an unreadable export reads not checked */ }
-  return { data, notes, counted: countTests(data, notes), tests: joinById(data, notes), url, lanes };
+  return { data, notes, counted: countTests(data, notes), tests: joinById(data, notes), url, progress: urlOf(PROGRESS_ARTIFACT_ID), lanes };
 }
 
 /**
