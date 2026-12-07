@@ -22,7 +22,7 @@ import { classifyDestructive, classifyQuotesKept } from '../shared/destructive-c
 const SHELLS = ['Bash', 'PowerShell'] as const;
 const verdict = (cmd: string, tool: string) => decide(cmd, { tool_name: tool, permission_mode: 'default' }, {}).decision;
 
-function expectBoth(commands: string[], wanted: 'ask' | 'allow', shells: readonly string[] = SHELLS): void {
+function expectBoth(commands: string[], wanted: 'ask' | 'allow' = 'ask', shells: readonly string[] = SHELLS): void {
   const wrong: string[] = [];
   for (const tool of shells) for (const cmd of commands) if (verdict(cmd, tool) !== wanted) wrong.push(`${tool}: ${cmd}`);
   expect(wrong, `expected ${wanted}`).toEqual([]);
@@ -150,6 +150,35 @@ describe('E: EAS and Expo cloud commands', () => {
     }
     expect(slow).toEqual([]);
   }, 60000);
+
+  it('F5: a long run of lead-ins asks quickly, and over the fixed count it fails closed', () => {
+    const long = '$a='.repeat(20000) + 'eas build';
+    for (const tool of SHELLS) {
+      expect(verdict(long, tool), tool).toBe('ask');
+      expect(fastest(long, tool), tool + ' ms').toBeLessThanOrEqual(50);
+    }
+    expectBoth(['$a='.repeat(7000) + 'eas build', 'env '.repeat(70) + 'eas whoami', '$a='.repeat(70) + 'eas whoami'], 'ask');
+    expectBoth(['env '.repeat(10) + 'eas whoami', '$a='.repeat(10) + 'eas whoami'], 'allow');
+  });
+
+  it('F6: env wrappers, sudo value flags and yarn workspace run do not hide the call', () => {
+    expectBoth(['doppler run -- eas build']);
+    expectBoth(['op run -- eas build']);
+    expectBoth(['dotenvx run -- eas build']);
+    expectBoth(['mise exec -- eas build']);
+    expectBoth(['infisical run -- eas build']);
+    expectBoth(['doppler --project x run --config prd -- npx eas-cli submit', 'npx dotenvx run -f .env -- eas update']);
+    expectBoth(['env-cmd -f .env eas build']);
+    expectBoth(['env-cmd -e production eas build', 'env-cmd -f .env -- eas build']);
+    expectBoth(['sudo -p x eas build']);
+    expectBoth(['sudo -C 3 eas build']);
+    expectBoth(['sudo -h host eas build', 'sudo -u me -g us eas build']);
+    expectBoth(['yarn workspace app run eas build']);
+    expectBoth([
+      'doppler run -- eas build:list', 'env-cmd -f .env eas whoami', 'yarn workspace app run eas whoami', 'doppler secrets',
+      'doppler run -- npm start', 'op item get eas', 'mise exec -- node eas.js', 'yarn workspace app add eas-cli',
+    ], 'allow');
+  });
 
   it('F1 (T2): quoted, escaped, commented and message-body text passes', () => {
     expectBoth([
