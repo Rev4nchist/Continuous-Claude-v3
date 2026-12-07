@@ -29,7 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BAND_SET_FILES, REVIEWER_SET_FILES, computeVersions as realComputeVersions } from '../eval/review-eval/engine-version.mjs';
+import { BAND_SET_FILES, REVIEWER_SET_FILES, bandVersion, computeVersions as realComputeVersions } from '../eval/review-eval/engine-version.mjs';
 import { readLines } from '../eval/review-eval/read-audit.mjs';
 import { checkPin, pinEngine } from './local-review.mjs';
 import { writeRecord } from './local-review/record.mjs';
@@ -301,7 +301,8 @@ function engineRepo({ localReview = {} } = {}) {
     for (const f of REVIEWER_SET_FILES) put(dir, f, f === 'scripts/github/local-review.mjs' ? STUB_SRC(marker) : `// ${f} ${marker}\n`);
     put(dir, 'scripts/github/local-review/prompt.mjs', 'export const PROMPT_VERSION = 1;\n');
     for (const f of BAND_SET_FILES) put(dir, f, f === 'scripts/github/review-router.mjs' ? '// band rules\n' : `// ${f}\n`);
-    put(dir, 'review-router.config.json', `${JSON.stringify({ local_review: localReview, matrix: {} })}\n`);
+    // sweep_ceiling: a sweep refuses a pinned config without it (row 3). Pass sweep_ceiling: undefined to leave it out.
+    put(dir, 'review-router.config.json', `${JSON.stringify({ local_review: { sweep_ceiling: 50, ...localReview }, matrix: {} })}\n`);
     put(dir, 'docs/outside.md', 'not part of the copy\n');
     gitOk(git, 'add', '-A');
     gitOk(git, 'commit', '-q', '-m', marker);
@@ -1351,7 +1352,35 @@ test('T17b a root config cap below the ceiling still wins (cap 3 refuses at 3), 
   assert.equal(stubCalls().length, 0);
 });
 
-test('T18 a via:"pre-pr" line is not a sweep run: the report window leaves it out of the run count and out of the unaudited count', async () => {
+test('SF-5 the live-cap stop line names the effective ceiling: the lower of the config cap and the sweep ceiling', async () => {
+  // Breaks when: the line prints the config cap although the sweep stopped at its own lower ceiling.
+  const stopLine = (w) => w.logs.filter((l) => /live cap:/.test(l)).join('\n');
+  const named = (n) => new RegExp(`(?:cap|ceiling|limit)(?: of)? ${n}\\b`);
+  const low = world({ pulls: [pullOf(1)] });
+  put(low.root, 'review-router.config.json', JSON.stringify({ local_review: { weekly_live_cap: 3 } }));
+  seedLedger(low, Array.from({ length: 2 }, (_, i) => liveRow(i)));
+  assert.equal(await sweep(low), SWEEP_EXIT.CAP);
+  assert.match(stopLine(low), named(3), 'a config cap below the ceiling is the one that stopped');
+  const high = world({ pulls: [pullOf(1)] }); // no root config: the cap is WEEKLY_LIVE_CAP, above the ceiling
+  seedLive(high, 49);
+  assert.equal(await sweep(high), SWEEP_EXIT.CAP);
+  assert.ok(WEEKLY_LIVE_CAP > 50, 'the sweep ceiling of 50 is the lower number');
+  assert.match(stopLine(high), named(50), 'the ceiling is the one that stopped');
+});
+
+test('SF-4 a record read error at one head, other than ENOENT, skips that head with one log line and no start mark; the next head still runs', async () => {
+  // Breaks when: the error of listRecords in unfinishedShadow leaves runTarget and ends the whole sweep.
+  const { repo, prHead, sha } = repoWithHeads();
+  const { w, over } = pinnedWorld(repo, [pullOf(6, { band: 'HIGH', head: prHead, ref: 'feat/pr-6' }), pullOf(7, { band: 'HIGH', head: sha, ref: 'feat/pr-7' })]);
+  put(w.stateRoot, path.join('feat-pr-6', prHead), 'a file where the head folder belongs: reading it as a folder gives ENOTDIR');
+  await sweep(w, ['--engine-sha', sha], over);
+  assert.deepEqual(stubCalls().map((c) => c.opts.pr), [7], w.logs.join('\n'));
+  assert.deepEqual(jsonl(startsFile(w)).map((m) => m.head), [sha], 'no start mark for the head that was skipped');
+  const about = w.logs.filter((l) => /PR 6\b/.test(l) || l.includes(prHead.slice(0, 12)));
+  assert.equal(about.length, 1, w.logs.join('\n'));
+});
+
+test('T18 a via:"pre-pr" line is not a sweep run:the report window leaves it out of the run count and out of the unaudited count', async () => {
   // Breaks when: finish() counts every list line as a sweep run, so every shadow record adds an "unaudited" run that no one can audit.
   const w = world({ pulls: [] });
   seedList(w, [
@@ -1377,13 +1406,14 @@ test('T18b reader openNotRun: a via:"pre-pr" line (another engine sha) at an ope
 // ---------- the REAL reviewHead beside a shadow record: only the agent is stubbed (git, the review tree and the records are real; gh is a fake) ----------
 
 /** A temp repo: the real engine and config as fork/main (`sha`), and one PR commit (`head`) on feat/e2e. */
-function realEngineRepo() {
+function realEngineRepo({ patchLocalReview } = {}) {
   const repo = engineRepo();
   repo.commit('seed');
   const tracked = spawnSync('git', ['ls-files', '-z', '--', 'scripts/github', 'scripts/ratchets', 'review-router.config.json'], { cwd: REPO_ROOT, encoding: 'utf8' }).stdout
     .split('\0').filter((f) => f && !f.endsWith('.test.mjs') && !f.split('/').includes('fixtures'));
   // The working-tree bytes, so the engine under test is the one of this checkout.
   for (const rel of tracked) { mkdirSync(path.dirname(path.join(repo.dir, rel)), { recursive: true }); copyFileSync(path.join(REPO_ROOT, rel), path.join(repo.dir, rel)); }
+  if (patchLocalReview) patchConfig(repo.dir, patchLocalReview);
   put(repo.dir, 'src/app.mjs', 'l1\nl2\nl3\n');
   gitOk(repo.git, 'add', '-A');
   gitOk(repo.git, 'commit', '-q', '-m', 'real engine');
@@ -1537,7 +1567,161 @@ test('T19d an untrusted (rehearsal) record at the head does not stop a trusted p
   assert.equal(sweepLines(w).length, 1);
 });
 
-test('T18c reader earlierTargets: a via:"pre-pr" line at an earlier CLI-Major head does not stop the earlier-head run', async () => {
+// ---------- card re-shadow-followups, row 3: local_review.sweep_ceiling of the pinned config, held under the ledger lock ----------
+
+function patchConfig(dir, patch) {
+  const file = path.join(dir, 'review-router.config.json');
+  const cfg = JSON.parse(readFileSync(file, 'utf8'));
+  patch(cfg.local_review);
+  put(dir, 'review-router.config.json', `${JSON.stringify(cfg)}\n`);
+}
+
+/**
+ * A real-engine repo whose committed (so pinned) config holds this sweep_ceiling. The uncommitted config of the checkout then says 50, so a
+ * number read from the checkout, not from the pinned copy, shows.
+ */
+function ceilingRepo(patch = (lr) => { lr.sweep_ceiling = 50; }) {
+  const repo = realEngineRepo({ patchLocalReview: patch });
+  patchConfig(repo.dir, (lr) => { lr.sweep_ceiling = 50; });
+  return repo;
+}
+
+const liveNow = (w) => liveStarts(jsonl(w.cursorLedger), NOW);
+
+/** Another session takes `n` live starts when the engine asks for the agent version: after the sweep precheck, before the reservation. Once. */
+function arriveBeforeReserve(w, over, n) {
+  let done = false;
+  const agentVersion = () => {
+    if (!done) { done = true; seedLedger(w, Array.from({ length: n }, (_, i) => liveRow(`late-${i}`))); }
+    return '2026.11.01-test';
+  };
+  return { ...over, engineDeps: { agentVersion } };
+}
+
+test('SF-3b with a real pinned engine the sweep ceiling holds at the reservation, the retry included', async (t) => {
+  // Breaks when: the ceiling is only the read-only precheck of the sweep, or the retry is reserved without it.
+  const repo = ceilingRepo();
+
+  await t.test('control: with room the sweep run completes and takes one start', async () => {
+    const { w, over, agentCalls } = realWorld(repo);
+    seedLive(w, 48);
+    assert.equal(await sweep(w, pinnedArgv(repo), over), SWEEP_EXIT.OK, w.logs.join('\n'));
+    assert.deepEqual([agentCalls.length, liveNow(w)], [1, 49]);
+  });
+
+  await t.test('two starts arrive after the precheck: the first reservation is refused', async () => {
+    const { w, over, agentCalls } = realWorld(repo);
+    seedLive(w, 48);
+    await sweep(w, pinnedArgv(repo), arriveBeforeReserve(w, over, 2));
+    assert.equal(jsonl(startsFile(w)).length, 1, `the precheck passed, so the start mark was written: ${w.logs.join('\n')}`);
+    assert.equal(agentCalls.length, 0, `50 live starts: no start is left for the sweep: ${w.logs.join('\n')}`);
+    assert.equal(liveNow(w), 50);
+  });
+
+  await t.test('one start arrives during attempt 1: the retry is refused', async () => {
+    const { w, over, agentCalls } = realWorld(repo);
+    seedLive(w, 48);
+    const runAgent = async (spec) => {
+      agentCalls.push(spec);
+      if (agentCalls.length > 1) return agentRunIn(spec.cwd);
+      seedLedger(w, [liveRow('during-attempt')]);
+      return { status: null, stdout: '', stderr: '', timedOut: false, error: 'spawn ENOENT', durationMs: 1 };
+    };
+    await sweep(w, pinnedArgv(repo), { ...over, runAgent });
+    assert.equal(agentCalls.length, 1, `49 and 1 more make 50: the retry gets no start: ${w.logs.join('\n')}`);
+    assert.equal(liveNow(w), 50);
+  });
+});
+
+test('SF-3c a missing or bad local_review.sweep_ceiling in the pinned config refuses the sweep run: no ledger start and no start mark', async (t) => {
+  // Breaks when: the ceiling has a default in code, comes from the checkout config, or is checked only after the start mark.
+  const cases = [
+    ['missing key', (lr) => { delete lr.sweep_ceiling; }],
+    ['zero', (lr) => { lr.sweep_ceiling = 0; }],
+    ['the text "50"', (lr) => { lr.sweep_ceiling = '50'; }],
+    ['a fraction', (lr) => { lr.sweep_ceiling = 49.5; }],
+  ];
+  for (const [label, patch] of cases) {
+    await t.test(label, async () => {
+      const repo = ceilingRepo(patch);
+      const { w, over, agentCalls } = realWorld(repo);
+      const exit = await sweep(w, pinnedArgv(repo), over);
+      assert.equal(existsSync(startsFile(w)), false, `no start mark: ${w.logs.join('\n')}`);
+      assert.equal(existsSync(w.cursorLedger), false, 'no ledger start');
+      assert.equal(agentCalls.length, 0);
+      assert.notEqual(exit, SWEEP_EXIT.OK);
+      assert.equal(w.logs.filter((l) => /sweep_ceiling/.test(l)).length, 1, w.logs.join('\n'));
+    });
+  }
+
+  await t.test('the number is the one of the pinned config: a ceiling of 10 stops the sweep at 9 live starts', async () => {
+    const repo = ceilingRepo((lr) => { lr.sweep_ceiling = 10; });
+    const { w, over, agentCalls } = realWorld(repo);
+    seedLedger(w, Array.from({ length: 9 }, (_, i) => liveRow(i)));
+    const exit = await sweep(w, pinnedArgv(repo), over);
+    assert.equal(agentCalls.length, 0, `9 + 1 + 1 passes 10: ${w.logs.join('\n')}`);
+    assert.equal(exit, SWEEP_EXIT.CAP);
+    assert.equal(existsSync(startsFile(w)), false);
+  });
+});
+
+test('SF-3d adding local_review.sweep_ceiling leaves bandVersion unchanged', (t) => {
+  // Passes today. Breaks when: bandVersion starts to hash local_review, or the key is shipped inside the matrix block.
+  const real = JSON.parse(readFileSync(REAL_CONFIG, 'utf8'));
+  const repo = engineRepo();
+  repo.commit('seed');
+  const versionsWith = (ceiling) => {
+    const cfg = structuredClone(real);
+    if (ceiling === undefined) delete cfg.local_review.sweep_ceiling; else cfg.local_review.sweep_ceiling = ceiling;
+    put(repo.dir, 'review-router.config.json', `${JSON.stringify(cfg)}\n`);
+    gitOk(repo.git, 'commit', '-q', '-a', '-m', `sweep_ceiling ${ceiling}`);
+    return realComputeVersions({ sha: gitOk(repo.git, 'rev-parse', 'HEAD'), root: repo.dir, git: repo.git });
+  };
+  const without = versionsWith(undefined);
+  const withKey = versionsWith(50);
+  assert.equal(withKey.bandVersion, without.bandVersion);
+  assert.equal(bandVersion({ files: withKey.bandFiles, matrix: real.matrix }), without.bandVersion, 'the real matrix block');
+  assert.equal(Object.hasOwn(real.matrix, 'sweep_ceiling'), false);
+  t.diagnostic(`engineVersion without the key ${without.engineVersion}, with the key ${withKey.engineVersion}`);
+});
+
+test('SF-3e a head with a shadow record whose sweep start is refused after the start mark is still read by READY', async (t) => {
+  // Breaks when: a refused sweep start leaves state that makes READY drop the shadow record at the marked head.
+  const repo = ceilingRepo();
+  const readsShadow = (w, shadow) => {
+    const ready = readyAt(w, repo.head);
+    assert.deepEqual([ready.state, ready.runId], ['ok', shadow.runId], JSON.stringify(ready.ignored));
+  };
+
+  await t.test('control: a ref-cap refusal after the mark leaves the shadow record readable, through its finish line', async () => {
+    const rw = realWorld(repo);
+    const { w, over, agentCalls } = rw;
+    const shadow = await shadowRun(repo, rw);
+    seedLedger(w, Array.from({ length: 8 }, (_, i) => liveRow(`ref-${i}`, { ref: 'branch-feat-e2e' })));
+    await sweep(w, pinnedArgv(repo), over);
+    assert.equal(jsonl(startsFile(w)).length, 1);
+    assert.equal(agentCalls.length, 1, 'only the shadow run used the agent');
+    assert.equal(reportOf(w).skipped.perBranchCap, 1);
+    readsShadow(w, shadow);
+    rmSync(listFile(w));
+    assert.equal(readyAt(w, repo.head).state, 'missing', 'with the mark and no finish line READY drops the record');
+  });
+
+  await t.test('a sweep-ceiling refusal under the lock leaves the shadow record readable', async () => {
+    const rw = realWorld(repo);
+    const { w, over, agentCalls } = rw;
+    const shadow = await shadowRun(repo, rw);
+    seedLive(w, 47);
+    assert.equal(liveNow(w), 48, 'the shadow start is a live start');
+    await sweep(w, pinnedArgv(repo), arriveBeforeReserve(w, over, 2));
+    assert.equal(jsonl(startsFile(w)).length, 1, `the precheck passed, so the start mark was written: ${w.logs.join('\n')}`);
+    readsShadow(w, shadow);
+    assert.equal(agentCalls.length, 1, `the sweep start was refused: ${w.logs.join('\n')}`);
+    assert.equal(liveNow(w), 50);
+  });
+});
+
+test('T18c reader earlierTargets:a via:"pre-pr" line at an earlier CLI-Major head does not stop the earlier-head run', async () => {
   // Breaks when: the earlier-head list reads a pre-pr line as an earlier sweep run of the head.
   const { w, early, earlyRuns } = earlierWorld([]);
   seedList(w, [prePrLine({ head: early })]);
