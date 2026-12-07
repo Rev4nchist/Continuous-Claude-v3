@@ -4,7 +4,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { typedTimes, scrubDeep, build, holdSpan, holdLine } from './build-pages.mjs';
+import * as BP from './build-pages.mjs'; // namespace: a missing export fails its own test, not the whole file
 import { renderToday } from './today-render.mjs';
+import { extractV1 } from './v1/extract-check.mjs';
+import { countTests, findDataBlock } from './v1/v1-render.mjs';
+import { fixtureArrays, page } from './v1/fixture.mjs';
+import { DATASET_REL, EVAL_CONFIG_REL } from '../coordination/board-mask.mjs';
 import * as TR from './today-render.mjs'; // namespace: a missing export fails its own test, not the whole file
 import { saveNotes } from './save-notes.mjs';
 
@@ -532,4 +537,142 @@ test('X3 the page script carries the export read time and checks it against the 
   const html = renderToday(xFacts('2026-12-02T12:30:00Z', false), {});
   assert.ok(html.includes(`var e=${Date.parse('2026-12-02T12:30:00Z')}`), 'export read time in the script');
   assert.ok(html.includes("getElementById('stale-export')"));
+});
+
+/*
+ * Card pages-v1-build-publish (A7): --pages v1 builds the A6 fragment from the v1 data and notes. Synthetic data only (v1/fixture.mjs).
+ * The loader loadV1 returns { counted, tests, url }, and the v1 value is the third argument of render and headlineProblems.
+ *
+ * Ways it can fail (one test each):
+ *   V1 --pages v1 builds no fragment, or one the scan stops, or one whose counts differ from countTests
+ *   V2 a status override with no evidence_ref builds a page
+ *   V3 a lane id the export does not hold is not reported, the report has no export time, or the page prints lane state
+ *   V4 a listed id in the v1 data or notes reaches the fragment
+ *   V5 a data block that does not parse after the hold-back passes
+ *   V6 adding v1 to a run changes the bytes of today.html
+ *   V7 a missing notes file is a failure, not "no notes"
+ *   V8 the loader result lacks counted, tests or url, or the url is not the ccv3-v1-done entry
+ *   V9 a missing lane export stops the build, not a "not checked"
+ */
+const V1_FACTS = () => ({
+  asof: { iso: '2026-12-02T13:00:00Z', chicago: '2026-12-02 07:00', tz: 'America/Chicago' },
+  day: { date: '2026-12-02', why: 'today' }, lands: [], taps: { count: 0 }, runs: null, stuck: [], sources: [],
+  board: { asks: { count: 0, oldest_days: 0, rows: [] }, sessions: [], new_cards: 0 },
+});
+function v1Setup(t, { data, notes, lanes = { exportedAt: '2026-12-02T03:00:00.000Z', rows: [{ id: 'real-lane' }] } } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgu-v1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'root');
+  for (const rel of [DATASET_REL, EVAL_CONFIG_REL]) fs.mkdirSync(path.join(root, path.dirname(rel)), { recursive: true });
+  fs.writeFileSync(path.join(root, DATASET_REL), JSON.stringify({ prs: [{ pr: 7654321 }], findings: [{ pr: 7654321, comment_id: 1234567890 }] }));
+  fs.writeFileSync(path.join(root, EVAL_CONFIG_REL), JSON.stringify({}));
+  const w = (name, value) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(value)); return f; };
+  const files = {
+    facts: w('facts.json', V1_FACTS()),
+    data: w('v1-data.json', data || extractV1(page(fixtureArrays()))),
+    artifacts: w('artifacts.json', { artifacts: [{ id: 'other', url: 'https://claude.ai/artifact/OTHER' }, { id: 'ccv3-v1-done', url: 'https://claude.ai/artifact/V1URL' }] }),
+    notes: path.join(dir, 'v1-notes.json'),
+    lanes: path.join(dir, 'lanes-all.json'),
+    out: path.join(dir, 'out'),
+  };
+  if (notes !== undefined) fs.writeFileSync(files.notes, JSON.stringify(notes));
+  if (lanes !== null) fs.writeFileSync(files.lanes, JSON.stringify(lanes));
+  const argv = (pages = 'v1') => ['--facts', files.facts, '--out', files.out, '--root', root, '--pages', pages,
+    '--v1-data', files.data, '--v1-notes', files.notes, '--artifacts', files.artifacts, '--lanes', files.lanes];
+  return { dir, root, files, argv };
+}
+
+test('V1 --pages v1 builds the fragment into the run folder, the scan passes, and the counts are the countTests counts', (t) => {
+  const s = v1Setup(t, { notes: {} });
+  const r = build(s.argv());
+  assert.equal(r.code, 0, r.err);
+  const html = fs.readFileSync(path.join(s.files.out, 'v1.html'), 'utf8');
+  assert.ok(!html.includes('@@DATA@@'));
+  const view = JSON.parse(findDataBlock(html)[2]);
+  assert.deepEqual(view.counts, countTests(extractV1(page(fixtureArrays())), {}));
+  assert.deepEqual(r.manifest.v1.counted, view.counts);
+  assert.match(r.manifest.scan.text, /gate 0/);
+  assert.match(r.manifest.scan.text, /strict 0/);
+});
+
+test('V2 a status override with no evidence_ref fails the build and writes nothing', (t) => {
+  const s = v1Setup(t, { notes: { tests: { 'guards.1': { status: 'met', evidence_at: 1764000000000 } } } });
+  const r = build(s.argv());
+  assert.equal(r.code, 1);
+  assert.match(r.err, /guards\.1/);
+  assert.match(r.err, /evidence_ref/);
+  assert.equal(fs.existsSync(s.files.out), false);
+});
+
+test('V3 a lane id the export does not hold prints "not found" with the export time, and the page prints no lane state', (t) => {
+  const data = extractV1(page(fixtureArrays()));
+  data.arrays.work[0][0] = 'ghost-lane, real-lane';
+  const s = v1Setup(t, { data, notes: {} });
+  const r = build(s.argv());
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.manifest.v1.lanes.not_found, ['ghost-lane']);
+  assert.equal(r.manifest.v1.lanes.checked, 2);
+  assert.equal(r.manifest.v1.lanes.export_at, '2026-12-02T03:00:00.000Z');
+  assert.match(r.line, /ghost-lane: not found/);
+  assert.match(r.line, /2026-12-02T03:00:00/);
+  assert.deepEqual(Object.keys(r.manifest.v1.lanes).sort(), ['checked', 'export_at', 'not_found']);
+});
+
+test('V4 a listed id in the v1 data or notes is masked before the fragment is written', (t) => {
+  const data = extractV1(page(fixtureArrays()));
+  data.arrays.garea[0].n = 'Area 7654321';
+  const s = v1Setup(t, { data, notes: { verdict: 'See 1234567890 for the thread' } });
+  const r = build(s.argv());
+  assert.equal(r.code, 0, r.err);
+  const html = fs.readFileSync(path.join(s.files.out, 'v1.html'), 'utf8');
+  assert.ok(!html.includes('7654321') && !html.includes('1234567890'));
+  assert.ok(r.manifest.masked >= 2);
+  assert.equal(r.manifest.held_back, 0, 'the mask took them out, not the hold-back');
+});
+
+test('V5 v1DataBlockProblems finds a data block that does not parse, a missing one, and passes a good one', () => {
+  const good = '<script type="application/json" id="data">{"a":1}</script>';
+  assert.deepEqual(BP.v1DataBlockProblems(good), []);
+  assert.equal(BP.v1DataBlockProblems('<script type="application/json" id="data">{"a":</script>').length, 1);
+  assert.equal(BP.v1DataBlockProblems('<p>no block</p>').length, 1);
+});
+
+test('V6 adding v1 to a run leaves the bytes of today.html unchanged', (t) => {
+  const s = v1Setup(t, { notes: {} });
+  const only = path.join(s.dir, 'only');
+  assert.equal(build(['--facts', s.files.facts, '--out', only, '--root', s.root, '--pages', 'today']).code, 0);
+  assert.equal(build(s.argv('today,v1')).code, 0);
+  assert.equal(fs.readFileSync(path.join(s.files.out, 'today.html'), 'utf8'), fs.readFileSync(path.join(only, 'today.html'), 'utf8'));
+  assert.ok(fs.existsSync(path.join(s.files.out, 'v1.html')));
+});
+
+test('V7 a missing notes file reads as no notes, by default and when named', (t) => {
+  const s = v1Setup(t);
+  assert.equal(fs.existsSync(s.files.notes), false);
+  const r = build(s.argv());
+  assert.equal(r.code, 0, r.err);
+  const loaded = BP.loadV1(['--v1-data', s.files.data, '--v1-notes', path.join(s.dir, 'nope.json'), '--artifacts', s.files.artifacts, '--lanes', s.files.lanes], s.root);
+  assert.equal(loaded.err, undefined);
+  assert.deepEqual(loaded.notes, {});
+});
+
+test('V8 loadV1 returns { counted, tests, url } with the url of the ccv3-v1-done entry, and fails when that entry is missing', (t) => {
+  const s = v1Setup(t, { notes: {} });
+  const flags = ['--v1-data', s.files.data, '--v1-notes', s.files.notes, '--artifacts', s.files.artifacts, '--lanes', s.files.lanes];
+  const v1 = BP.loadV1(flags, s.root);
+  assert.equal(v1.url, 'https://claude.ai/artifact/V1URL');
+  assert.deepEqual(v1.counted, countTests(extractV1(page(fixtureArrays())), {}));
+  assert.equal(v1.tests.length, v1.counted.total);
+  fs.writeFileSync(s.files.artifacts, JSON.stringify({ artifacts: [{ id: 'other', url: 'x' }] }));
+  assert.match(BP.loadV1(flags, s.root).err, /ccv3-v1-done/);
+});
+
+test('V9 a missing lane export reads "not checked" and does not stop the build', (t) => {
+  const s = v1Setup(t, { notes: {}, lanes: null });
+  const r = build(s.argv());
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.manifest.v1.lanes.checked, 0);
+  assert.equal(r.manifest.v1.lanes.export_at, null);
+  assert.deepEqual(r.manifest.v1.lanes.not_found, []);
+  assert.match(r.line, /lane export: not checked/);
 });
