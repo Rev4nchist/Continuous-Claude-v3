@@ -5,7 +5,7 @@
  * line and no comment. A trailing " ci" (one space) marks a file that a CI step already runs: `npm run test:scripts`
  * runs it, the pre-pr gate does not. Two cards that each add one test then touch different lines and git merges them.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -45,12 +45,24 @@ export function listProblems(entries, tracked) {
   return problems;
 }
 
-/** Entries of the list file under `root` (default: this repo). A missing or unreadable file throws: a gate that reads no names must not pass. */
+/**
+ * Entries of the list file under `root` (default: this repo). It throws on a missing file, an empty list, any bad line (blank, comment, two names,
+ * a wrong mark, a conflict marker) and any listed file that is not on disk. Node v22 runs `node --test ok.test.mjs missing.test.mjs` for the first
+ * file only and exits 0, so a name that passes through unchecked drops a test without a sound. pre-pr.mjs and run-test-scripts.mjs both read here.
+ */
 export function readTestList(root = REPO_ROOT) {
-  return parseList(readFileSync(join(root, LIST_REL), 'utf8'));
+  const entries = parseList(readFileSync(join(root, LIST_REL), 'utf8'));
+  if (!entries.length) throw new Error(`${LIST_REL} is empty`);
+  const bad = entries.filter((e) => e.bad).map((e) => JSON.stringify(e.path));
+  if (bad.length) throw new Error(`${LIST_REL} has ${bad.length} bad line(s): ${bad.join(', ')}`);
+  const gone = entries.filter((e) => !existsSync(join(root, e.path))).map((e) => e.path);
+  if (gone.length) throw new Error(`${LIST_REL} names ${gone.length} file(s) that are not on disk: ${gone.join(', ')}`);
+  return entries;
 }
 
 /** The names the pre-pr gate runs: every line without the CI mark. */
 export function windowsTests(root = REPO_ROOT) {
-  return readTestList(root).filter((e) => !e.ci).map((e) => e.path);
+  const names = readTestList(root).filter((e) => !e.ci).map((e) => e.path);
+  if (!names.length) throw new Error(`${LIST_REL} has no line without the " ci" mark: the pre-pr gate would run no test file`);
+  return names;
 }

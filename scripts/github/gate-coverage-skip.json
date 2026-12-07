@@ -890,6 +890,10 @@
     {
       "path": "scripts/factory/factory-init.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/github/test-scripts-list.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only: its git fixtures set core.hooksPath=NUL and the run needs the Windows runner; CI has no step (card coord-test-list-one-source)"
     }
   ],
   "deadGates": []

@@ -412,7 +412,7 @@ export const SURFACES = [
   { id: 'report-registry', globs: ['scripts/report-registry/**'], gates: [{ id: 'report-registry-tests', cmd: 'node', args: ['--test', ...REPORT_REGISTRY_TESTS], cwd: '.', timeoutMs: 5 * MIN }] },
   {
     id: 'gate-coverage',
-    globs: ['**/*.test.*', '**/*.spec.*', '**/test_*.py', '**/*_test.py', '.github/workflows/*.yml', 'scripts/github/pre-pr.mjs', 'scripts/github/gate-coverage*', '**/package.json', 'apps/agentic-os/playwright.pure.config.ts', '.claude/hooks/vitest.config.ts'],
+    globs: ['**/*.test.*', '**/*.spec.*', '**/test_*.py', '**/*_test.py', '.github/workflows/*.yml', 'scripts/github/pre-pr.mjs', 'scripts/github/gate-coverage*', 'scripts/github/test-scripts.list', 'scripts/github/test-scripts-list.mjs', '**/package.json', 'apps/agentic-os/playwright.pure.config.ts', '.claude/hooks/vitest.config.ts'],
     gates: [cheapGate('gate-coverage', 'scripts/github/gate-coverage.mjs')],
   },
   // scripts/eval/review-eval: every file below (fixtures, config) runs the eval node tests. The folder runs in about 5 s.

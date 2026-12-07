@@ -11,9 +11,8 @@ import { REPO_ROOT, readTestList } from './test-scripts-list.mjs';
 const args = process.argv.slice(2);
 const at = args.indexOf('--root');
 const root = at >= 0 && args[at + 1] ? resolve(args[at + 1]) : REPO_ROOT;
-const names = readTestList(root).map((e) => e.path);
-
-if (!names.length) { console.error('run-test-scripts: the list is empty'); process.exit(2); }
+let names;
+try { names = readTestList(root).map((e) => e.path); } catch (err) { console.error(`run-test-scripts: ${err.message}`); process.exit(2); }
 if (args.includes('--list-only')) { console.log(names.join('\n')); process.exit(0); }
 
 // A caller that is itself under node --test sets NODE_TEST_CONTEXT, and a nested node --test then runs no file and exits 0.
