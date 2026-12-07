@@ -1,4 +1,7 @@
+<title>CCv3 v1 Done</title>
 <style>
+body { margin: 0; background: #ffffff; }
+@media (prefers-color-scheme: dark) { body { background: #12161f; } }
 .v1 { --ink: light-dark(#1d2330, #e6e9f0); --mute: light-dark(#5b6475, #9aa3b5); --line: light-dark(#d9dde6, #333a4a); --met: light-dark(#2f6b3a, #7fc48a); --part: light-dark(#b4661a, #f0a860); --not: light-dark(#a33b3b, #e58a8a); color-scheme: light dark; color: var(--ink); font: 15px/1.5 system-ui, sans-serif; max-width: 980px; margin: 0 auto; padding: 16px; }
 .v1 h2 { font-size: 15px; margin: 0 0 6px; color: var(--mute); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .v1-verdict { font-size: 20px; line-height: 1.35; margin: 0 0 14px; }
@@ -17,6 +20,12 @@
 .v1-today { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--not); }
 .v1-foot { margin-top: 18px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--mute); font-size: 13px; }
 .v1-empty { color: var(--mute); }
+.v1-area small.v1-over { color: var(--not); font-weight: 600; }
+.v1 section { margin-top: 18px; }
+.v1-item { padding: 8px 0; border-top: 1px solid var(--line); }
+.v1-item small { display: block; color: var(--mute); }
+.v1-state { float: right; margin-left: 8px; font-size: 13px; font-weight: 600; }
+.v1 a { color: var(--met); }
 </style>
 <div class="v1" id="v1">
   <section aria-labelledby="v1-h-answer">
@@ -29,6 +38,20 @@
   <section aria-labelledby="v1-h-areas">
     <h2 id="v1-h-areas">Areas</h2>
     <div id="v1-areas"></div>
+  </section>
+  <section aria-labelledby="v1-h-wins">
+    <h2 id="v1-h-wins">Six wins</h2>
+    <div id="v1-wins"></div>
+  </section>
+  <section aria-labelledby="v1-open-head">
+    <h2 id="v1-open-head"></h2>
+    <div id="v1-open"></div>
+    <h2>Ruled</h2>
+    <div id="v1-ruled"></div>
+  </section>
+  <section aria-labelledby="v1-h-reopen">
+    <h2 id="v1-h-reopen">After done</h2>
+    <div id="v1-reopen"></div>
   </section>
   <footer class="v1-foot" id="v1-foot"></footer>
 </div>
@@ -63,6 +86,7 @@
     var label = el('div');
     label.appendChild(el('b', '', a.name));
     label.appendChild(el('small', '', a.counts.met + ' of ' + a.counts.total + ' met'));
+    if (a.pin && a.state !== 'met') label.appendChild(el('small', a.pin.overdue ? 'v1-over' : '', 'Due ' + a.pin.date + (a.pin.overdue ? ', overdue' : '')));
     row.appendChild(label);
     var track = el('div', 'v1-track');
     view.scale.ticks.forEach(function (t) { var tk = el('i', 'v1-tick'); tk.style.left = t.pct; tk.title = t.date; track.appendChild(tk); });
@@ -81,6 +105,32 @@
     row.appendChild(track);
     areas.appendChild(row);
   });
+
+  var STATE = { met: 'Met', partial: 'In part', not_met: 'Not met', not_linked: 'Not linked' };
+  var item = function (parent, title) { var box = el('div', 'v1-item'); box.appendChild(el('b', '', title)); parent.appendChild(box); return box; };
+  view.wins.forEach(function (w) {
+    var box = item($('v1-wins'), w.title);
+    var state = el('span', 'v1-state', STATE[w.state]);
+    if (COLOR[w.state]) state.style.color = COLOR[w.state];
+    box.appendChild(state);
+    box.appendChild(el('small', '', w.why));
+    if (w.tests.length) box.appendChild(el('small', '', 'Tests: ' + w.tests.map(function (t) { return t.name + ' (' + t.id + ', ' + STATE[t.status].toLowerCase() + ')'; }).join('; ')));
+    if (w.basis === 'reading') box.appendChild(el('small', '', 'Tests linked by reading, not confirmed'));
+  });
+
+  $('v1-open-head').textContent = 'Open decisions (' + view.decisions.open.length + ')';
+  view.decisions.open.forEach(function (d) {
+    var box = item($('v1-open'), d.title);
+    box.appendChild(el('small', '', d.detail));
+    box.appendChild(el('small', '', 'Recommended: ' + d.recommended));
+  });
+  if (!view.decisions.open.length) $('v1-open').appendChild(el('div', 'v1-empty', 'No decision is open'));
+  view.decisions.ruled.forEach(function (d) { item($('v1-ruled'), d.title).appendChild(el('small', '', d.ruled_at + ': ' + d.ruling)); });
+  if (!view.decisions.ruled.length) $('v1-ruled').appendChild(el('div', 'v1-empty', 'No ruling is recorded'));
+
+  var reopen = $('v1-reopen');
+  reopen.appendChild(el('p', view.reopen.text ? '' : 'v1-empty', view.reopen.text || 'No reopen rule is recorded'));
+  if (view.reopen.progress_url) { var link = el('a', '', 'All lane progress'); link.href = view.reopen.progress_url; reopen.appendChild(link); }
 
   var foot = $('v1-foot');
   foot.appendChild(el('div', '', view.footer.built));
