@@ -791,3 +791,9 @@ test('B9 a listed id in a test name is masked before today.html is written', (t)
   assert.ok(!todayHtml(s).includes('7654321'));
   assert.equal(r.manifest.held_back, 0, 'the mask took it out, not the hold-back');
 });
+
+test('B10 overdue is judged by the clock day, not by the page day: a run before 06:00 shows the day before', () => {
+  // The page covers 12-01; the clock reads 12-02. A read due 12-01 is overdue.
+  const html = renderToday(A2_FACTS({ day: { date: '2026-12-01', why: 'before 06:00' } }), {}, B_V1([B_TEST('g.1', '12-01')]));
+  assert.deepEqual(reads(html), ['Overdue read: 12-01, Read g.1 (g.1). ']);
+});
