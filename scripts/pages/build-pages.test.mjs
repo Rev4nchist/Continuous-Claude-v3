@@ -816,3 +816,22 @@ test('V10 a test entry that is no object with a string id, or a due that is no t
     assert.ok(v1.err.includes(s.files.data), 'the reason names the data file');
   }
 });
+
+test('V11 a wins or decisions list of the wrong shape is a plain broken-file reason, with or without notes', (t) => {
+  const breaks = [
+    (a) => { delete a.wins; },
+    (a) => { a.wins[0] = null; },
+    (a) => { delete a.dec; },
+    (a) => { a.dec[0] = 5; },
+    (a) => { a.dec[0] = ['only a title']; },
+  ];
+  for (const [i, damage] of breaks.entries()) {
+    const data = extractV1(page(fixtureArrays()));
+    damage(data.arrays);
+    const s = v1Setup(t, { data });
+    const v1 = build(s.argv('v1'));
+    assert.equal(v1.code, 1, `case ${i}`);
+    assert.match(v1.err, /wins|decisions/, `case ${i}`);
+    assert.ok(v1.err.includes(s.files.data), `case ${i}: the reason names the data file`);
+  }
+});
