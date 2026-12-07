@@ -202,6 +202,9 @@ test('P15: the region check names each problem: an ask list, held-now tiles, a d
     [`${CLEAN}<button data-act="alert" data-val="assignments|idle">!</button>`, /assignments/],
     [`${CLEAN}<div aria-controls="upgrades"></div>`, /upgrades/],
     [`${CLEAN}<div data-draw="no-handler-for-this"></div>`, /no-handler-for-this/],
+    // card pages-carry-doc-pass: a cut draw name fails even with a handler, and a view the page does not have fails even with an element of that id
+    [`${CLEAN}<div data-draw="needs-rows"></div><script>draw('needs-rows', () => {})</script>`, /needs-rows/],
+    [`${CLEAN}<div id="waves"></div><button data-act="view" data-val="waves">Waves</button>`, /waves/],
     [`${CLEAN}<td data-field="holder"></td>`, /holder/],
     [CLEAN.replace(/data-row/g, 'data-x'), /unmapped/],
     [CLEAN.replace('data-area-table', 'data-other'), /area/],

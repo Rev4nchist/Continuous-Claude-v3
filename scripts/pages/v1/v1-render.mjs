@@ -69,6 +69,9 @@ function rulingProblems(ruling) {
   return out;
 }
 
+/** The title as written, or as the mask writes it when only one title of the list masks to that text. */
+const sameTitle = (given, title, all, mask) => given === title || (given === mask(title) && all.filter((t) => mask(t) === given).length === 1);
+
 /**
  * The notes block `key`: one entry per row of the data array `array`, keyed by the row number and carrying the row title.
  * A saved title went through the listed-id mask, so the title of the row passes as written or as `mask` writes it.
@@ -81,7 +84,7 @@ function checkRows(notes, data, key, array, problemsOf, mask) {
     const row = /^[1-9]\d*$/.test(n) ? rows[Number(n) - 1] : undefined;
     if (!row) return [`${key}.${n}: not a row of the data`];
     if (!isObject(entry)) return [`${key}.${n}: must be an object`];
-    const title = entry.title === row[0] || entry.title === mask(row[0]) ? [] : ['title differs from the title of that row in the data'];
+    const title = sameTitle(entry.title, row[0], rows.map((r) => r[0]), mask) ? [] : ['title differs from the title of that row in the data'];
     return [...title, ...problemsOf(entry, data)].map((p) => `${key}.${n}: ${p}`);
   });
 }
@@ -117,7 +120,8 @@ function checkRoadmap(notes, data, mask) {
     const row = m ? data.arrays?.phases?.[Number(m[1]) - 1]?.i?.[Number(m[2]) - 1] : undefined;
     if (!row) return [`roadmap.${key}: not an item of the data`];
     if (!isObject(entry)) return [`roadmap.${key}: must be an object`];
-    const title = entry.title === row[1] || entry.title === mask(row[1]) ? [] : ['title differs from the title of that item in the data'];
+    const all = data.arrays.phases.flatMap((p) => p.i.map((r) => r[1]));
+    const title = sameTitle(entry.title, row[1], all, mask) ? [] : ['title differs from the title of that item in the data'];
     return [...title, ...linkProblems(entry, data)].map((p) => `roadmap.${key}: ${p}`);
   });
 }
@@ -142,7 +146,7 @@ function checkOverrides(notes, data) {
     if (o === null || typeof o !== 'object' || Array.isArray(o)) { problems.push(`${id}: must be { status, evidence_ref, evidence_at }`); continue; }
     if (!STATUS_KEYS.includes(o.status)) problems.push(`${id}: status must be one of ${STATUS_KEYS.join(', ')}`);
     if (typeof o.evidence_ref !== 'string' || o.evidence_ref.trim() === '') problems.push(`${id}: evidence_ref is missing`);
-    if (typeof o.evidence_at !== 'number' || !Number.isFinite(o.evidence_at)) problems.push(`${id}: evidence_at is missing (save-notes stamps it from the facts clock)`);
+    if (typeof o.evidence_at !== 'number' || Number.isNaN(new Date(o.evidence_at).getTime())) problems.push(`${id}: evidence_at is missing or not a date (save-notes stamps it from the facts clock)`);
   }
   return problems;
 }
