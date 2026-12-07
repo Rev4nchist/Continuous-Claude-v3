@@ -199,6 +199,19 @@ describe('E: EAS and Expo cloud commands', () => {
     }
   });
 
+  it('F9: the fault path knows the script suffixes and the feedback package', () => {
+    for (const command of ['eas.ps1 build', 'eas.bat build', 'expo.ps1 login', 'testflight.ps1', 'npx submit-expo-feedback']) {
+      for (const tool of SHELLS) expect(classifySegments(command, tool, throws), `${tool} ${command}`).toBe(EAS_PATTERN);
+    }
+    expectBoth(['eas.ps1 >$(a $(b $(c))) build'], 'ask', ['Bash']);
+  });
+
+  it('F10: secret verbs ask, and a quoted .bin path stays one word on PowerShell', () => {
+    expectBoth(['eas secret:list', 'eas secret:view', 'npx eas-cli secret:list']);
+    expectBoth(['node_modules\\.bin\\"eas" build', '.\\node_modules\\.bin\\"eas.cmd" submit'], 'ask', ['PowerShell']);
+    expectBoth(['cd "C:\\app\\\\"; eas build'], 'ask', ['PowerShell']);
+  });
+
   it('F1 (T2): quoted, escaped, commented and message-body text passes', () => {
     expectBoth([
       'echo ok # (eas build)', 'node -e "console.log(1)" # (eas build)', 'npx expo start --host tunnel.example.com',

@@ -24,12 +24,13 @@ const ASK = [
   'cd app && eas build', 'npx expo start --tunnel', 'npm exec expo start --tunnel', 'pnpm dlx expo start --tunnel', 'bun x expo start --tunnel',
   'yarn dlx expo login', 'npx expo start --host="tunnel"', 'npx @expo/cli start --tunnel', 'npx expo-cli login',
   'npx testflight', 'npx submit-expo-feedback "x"', 'npx @expo/agent-cli build', '@expo/agent-cli run',
+  'eas.bat build', 'npx -c "expo start --tunnel"', 'npx -c "expo login"', 'eas secret:list', 'npx -c "eas secret:view"',
 ];
 const PASS = [
   'eas whoami', 'eas build:list', 'eas build:view 123', 'eas config', 'eas diagnostics', 'eas help', 'eas --help', 'eas --version',
   'eas', 'npx eas-cli build:list', 'npx eas-cli@latest whoami', 'npm exec eas-cli -- whoami', 'cat eas.json', 'echo "eas build"',
   'npm i -g eas-cli', 'pnpm add -D eas-cli', 'npx expo start', 'npx expo export', 'npx expo-doctor',
-  'npx expo start --host tunnel.example.com', 'grep -r "eas build" .',
+  'npx expo start --host tunnel.example.com', 'grep -r "eas build" .', 'npx -c "expo start"', 'npx -c "eas build:list"',
 ];
 // rule-router.ts is outside this card: it strips few lead-ins and matches with no i flag. The guard asks on each.
 const GAPS: Array<[string, string]> = [
