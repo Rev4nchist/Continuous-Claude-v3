@@ -65,12 +65,12 @@ export function stampV1Notes(notes, facts) {
   return { ...notes, tests };
 }
 
-// copy of finish-line-render.mjs; the original goes in A7
+// from the retired finish-line-render.mjs (deleted in card pages-v1-build-publish)
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const zoneName = (ms, tz) => new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' }).formatToParts(ms).find((p) => p.type === 'timeZoneName')?.value ?? 'CT';
 
-// copy of finish-line-render.mjs; the original goes in A7 (same fault in the original: data-id and data-type pass as id and type; A7 deletes it)
+// from the retired finish-line-render.mjs (deleted in card pages-v1-build-publish)
 /** The data element of a page: a script tag with a JSON type and id="data", the two attributes in either order. Whole attribute names only. */
 export function findDataBlock(html) {
   const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/g;
@@ -80,7 +80,7 @@ export function findDataBlock(html) {
   return null;
 }
 
-// copy of finish-line-render.mjs; the original goes in A7
+// from the retired finish-line-render.mjs (deleted in card pages-v1-build-publish)
 /** The as-of line of a page header, from the clock of the facts: weekday, date, time and the zone name of that day. */
 export function asofText(facts) {
   const a = facts && facts.asof;

@@ -112,17 +112,6 @@ export function boardFacts(rows, nowMs) {
   };
 }
 
-/** What the Finish Line page reads from the lane export: each lane's state and band, and each goal's end lanes. */
-export function finishFacts(rows, projects) {
-  const lanes = Object.fromEntries(rows.map((r) => [r.id, { state: r.state, band: r.band ?? null }]));
-  const goals = projects.map((p) => {
-    const total = Number(p.terminal_total) || 0;
-    const done = Number(p.terminal_done) || 0;
-    return { name: p.name, status: !total ? 'no end set' : done >= total ? 'done' : 'open', terminal: total ? `${done} of ${total}` : 'none' };
-  });
-  return { lanes, goals };
-}
-
 /** The Stuck line triggers that the facts can prove. GO-with-no-lane needs the program status, a later source: it is not checked here. */
 export function stuckFrom(board, runs) {
   const out = [];
@@ -302,14 +291,6 @@ export function collect(argv, env = process.env) {
     note('lane-export', age.ok, board.exportedAt || null);
     if (age.stale) sources[sources.length - 1].stale = true;
   } else note('lane-export', false, null);
-
-  // The Finish Line page reads the end lanes of each goal from projects.json. A missing file leaves facts.finish out: the page then says not checked.
-  const projText = exportFailed ? null : readText(path.join(readDir, 'projects.json'));
-  let projects = null;
-  try { projects = projText && JSON.parse(projText); } catch { /* facts.finish stays out */ }
-  const projOk = !!(projects && Array.isArray(projects.rows));
-  note('projects', projOk, projOk ? projects.exportedAt || null : null);
-  if (board && Array.isArray(board.rows) && projOk) facts.finish = finishFacts(board.rows, projects.rows);
 
   if (facts.board) {
     facts.stuck = stuckFrom(facts.board, facts.runs);
