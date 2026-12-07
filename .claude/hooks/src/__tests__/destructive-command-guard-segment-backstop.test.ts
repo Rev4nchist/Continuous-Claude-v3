@@ -108,13 +108,19 @@ const COUNSEL: Array<[string, string, string]> = [
   ['6', PS, "'fab' stop '.capacities\\c'"],
   ['7', PS, 'Suspend`-AzFabricCapacity -Name c'],
   ['7', PS, `curl \`-X DELETE ${ARM_CAP}`],
+  // Counsel T3 with ")" as the glued closer (own probe).
+  ['3p', 'Bash', `cd app # it's\nx=$(az rest --method put --url ${ROLES})`],
+  ['3p', PS, `cd app # it's\n$x = (az rest --method put --url ${ROLES})`],
+  ['3p', 'Bash', "cd app # it's\n(fab stop foo.Capacity)"],
+  // Counsel E1 / probe 8: asks on purpose (seat ruling). The whole line is read, so no quote tracking is needed.
+  ['8', 'Bash', `curl -X GET ${ARM_CAP} ; curl -X DELETE https://example.com/x`],
+  ['8', PS, `curl -X DELETE https://example.com/x && curl -X GET ${ARM_CAP}`],
   // Not counsel's: a quoted separator before the target must not cut the call from it.
   ['q', 'Bash', `cd app # it's\naz rest --query "a | b" --method delete --url ${ARM_CAP}`],
 ];
 const CONTROLS: Array<[string, string]> = [
   ['Bash', "cat > notes.md <<'EOF'\naz fabric capacity suspend --name c\nEOF"],
-  ['Bash', `curl -X GET ${ARM_CAP} ; curl -X DELETE https://example.com/x`],
-  [PS, `curl -X DELETE https://example.com/x && curl -X GET ${ARM_CAP}`],
+  ['Bash', `curl -X GET ${ARM_CAP} ; echo ok`],
 ];
 
 describe('H: counsel probes on the source', () => {
