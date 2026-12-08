@@ -154,8 +154,8 @@ test('a change to review-router.mjs changes bandVersion and not reviewerVersion'
 });
 
 // 4
-test('the five exempt local_review keys change neither version, also from absent to present', () => {
-  // Breaks when: an exempt key is hashed, or the filter misses one of the five.
+test('the six exempt local_review keys change neither version, also from absent to present', () => {
+  // Breaks when: an exempt key is hashed, or the filter misses one of the six.
   const r = makeRepo();
   const base = at(r, r.sha0);
   const edits = {
@@ -164,6 +164,7 @@ test('the five exempt local_review keys change neither version, also from absent
     per_branch_cap: (lr) => { lr.per_branch_cap = 99; },
     slot_wait_min: (lr) => { lr.slot_wait_min = 1; },
     headless_daily_cap: (lr) => { delete lr.headless_daily_cap; }, // present -> absent
+    sweep_ceiling: (lr) => { lr.sweep_ceiling = 50; }, // absent -> present
   };
   for (const [k, edit] of Object.entries(edits)) {
     const v = at(r, r.commit({ [CONFIG]: configWith((c) => edit(c.local_review)) }));
@@ -174,13 +175,13 @@ test('the five exempt local_review keys change neither version, also from absent
   assert.equal(v.reviewerVersion, base.reviewerVersion, 'all caps at once');
 });
 
-test('the exempt list is exactly the five cap and slot keys of the map', () => {
-  // Breaks when: a key is added to or removed from EXEMPT_LOCAL_REVIEW_KEYS without a map change.
-  assert.deepEqual([...EXEMPT_LOCAL_REVIEW_KEYS].sort(), ['headless_daily_cap', 'max_concurrent', 'per_branch_cap', 'slot_wait_min', 'weekly_live_cap']);
+test('the exempt list is exactly the six cap and slot keys', () => {
+  // Breaks when: a key is added to or removed from EXEMPT_LOCAL_REVIEW_KEYS without a ruling. sweep_ceiling: card re-shadow-followups.
+  assert.deepEqual([...EXEMPT_LOCAL_REVIEW_KEYS].sort(), ['headless_daily_cap', 'max_concurrent', 'per_branch_cap', 'slot_wait_min', 'sweep_ceiling', 'weekly_live_cap']);
 });
 
 test('every other local_review key changes reviewerVersion only', () => {
-  // Breaks when: the filter removes more than the five keys (timeout_min, skip_authors, ...), or the block is not hashed.
+  // Breaks when: the filter removes more than the six keys (timeout_min, skip_authors, ...), or the block is not hashed.
   const r = makeRepo();
   const base = at(r, r.sha0);
   const edits = {

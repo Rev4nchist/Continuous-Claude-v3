@@ -531,13 +531,16 @@ function slotDeps(deps) {
 /** The waiting list sits beside slots.json, in its own file: an older engine copy rewrites slots.json with the active list only. */
 const waitingFile = (file) => `${file.replace(/\.json$/, '')}.waiting.json`;
 
-/** Call under the slot lock. True when runKey holds a waiting place (it takes a free one). A waiter with a dead pid, or older than its wait, holds none. */
+/**
+ * Call under the slot lock. True when runKey holds a waiting place (it takes a free one). A waiter with a dead pid, or older than its own wait limit,
+ * holds none. An entry with no stored limit (an older engine copy wrote it) is judged by the caller's.
+ */
 function holdPlace(file, runKey, { maxWaiting, waitMs }, d, t) {
   const list = waitingFile(file);
-  const live = readSlots(list).filter((e) => d.pidAlive(e.pid) && t - Date.parse(e.startedAt) <= waitMs + SLOT_GRACE_MS);
+  const live = readSlots(list).filter((e) => d.pidAlive(e.pid) && t - Date.parse(e.startedAt) <= (e.waitMs ?? waitMs) + SLOT_GRACE_MS);
   if (live.some((e) => e.runKey === runKey)) return true;
   if (live.length >= maxWaiting) return false;
-  writeSlots(list, [...live, { runKey, pid: d.pid, startedAt: new Date(t).toISOString() }]);
+  writeSlots(list, [...live, { runKey, pid: d.pid, startedAt: new Date(t).toISOString(), waitMs }]);
   return true;
 }
 
@@ -644,12 +647,14 @@ export function sweepTmp({ tmpRoot = os.tmpdir(), maxAgeMs, now = Date.now() }) 
 
 // ---------- reviewHead ----------
 
-/** The open-PR read of --live-range: the first open pull of <owner>:<branch>, or null when there is none. Throws when gh gives no list. */
+/** The open-PR read of --live-range: the first open pull of <owner>:<branch>, or null for an empty list. Throws when gh gives no list, or an empty first entry. */
 const openPrReader = (gh) => async ({ branch, repo }) => {
   const head = encodeURIComponent(`${repo.split('/')[0]}:${branch}`);
   const list = await gh(['api', `repos/${repo}/pulls?head=${head}&state=open`]);
   if (!Array.isArray(list)) throw new Error('gh gave no list of pulls');
-  return list.length === 0 ? null : list[0];
+  if (list.length === 0) return null;
+  if (!list[0]) throw new Error('gh gave a list entry that is not a pull');
+  return list[0];
 };
 
 function makeDeps(opts, deps) {
@@ -969,7 +974,10 @@ function runError(run, parsed, timeoutMs, model) {
   return null;
 }
 
-/** Retry only on a spawn error (Dave 2026-11-02, main spec). Never on a non-zero exit, a time-out, a model mismatch or notRun. */
+/**
+ * Retry when the backend names a run error (Dave 2026-11-02, main spec: a spawn error). That includes the not-started results (grok-busy,
+ * hook-bash-hang, cli-config-race, the last with a non-zero exit). Never on a time-out, a model mismatch, notRun, or a non-zero exit with no run error.
+ */
 const retryable = (cur) => !cur.run.timedOut && !cur.parsed.modelMismatch && !cur.parsed.notRun && Boolean(cur.run.error);
 
 async function runOnce(s, prep, plan, runId, attempt) {
@@ -980,13 +988,16 @@ async function runOnce(s, prep, plan, runId, attempt) {
   return { runId, attempt, run, parsed, error: runError(run, parsed, s.timeoutMs, route.model) };
 }
 
+/** The ledger end line of one attempt, once: an attempt that is already ended gets no second line. notStarted frees its start in every count. */
 function endLine(s, cur, extra = {}) {
   const { d, route } = s;
+  if (cur.ended) return;
   d.finishRun(d.P.cursorLedger, cur.runId, {
     ref: s.ref, model: route.model, band: route.band, sessionId: d.env.CLAUDE_CODE_SESSION_ID || null, durationMs: cur.run.durationMs ?? null, spawnedAt: cur.run.spawnedAt ? new Date(cur.run.spawnedAt).toISOString() : null,
-    exit: cur.error ? EXIT.FAILED : EXIT.OK, timedOut: Boolean(cur.run.timedOut), modelVerified: cur.parsed.modelVerified, usage: cur.parsed.usage,
+    exit: cur.error ? EXIT.FAILED : EXIT.OK, timedOut: Boolean(cur.run.timedOut), modelVerified: cur.parsed.modelVerified, usage: cur.parsed.usage, ...(cur.run.notStarted ? { notStarted: true } : {}),
     ...(cur.error ? { error: clip(cur.error, 300) } : {}), repo: d.repo, purpose: 'review', pr: s.target.pr, ...(s.target.range ? { range: s.target.range } : {}), head: s.target.head, mode: s.range.mode, engineSha: s.pin.engineSha, ...extra,
   }, { now: d.now });
+  cur.ended = true;
 }
 
 /** The ledger reservation of one agent call. A --live-range run is a shadow start: reserveRun holds it to its own limits and to weekly_live_cap. */
@@ -997,7 +1008,10 @@ function reserveCall(s) {
   return d.reserveRun(d.P.cursorLedger, entry, { now: d.now, perRefCap: cfg.per_branch_cap, ...(live ? { liveCap: cfg.weekly_live_cap } : {}) });
 }
 
-/** Reserve (cap keyed on the branch), run, and retry once. A superseded attempt gets its end line when the next attempt is reserved. */
+/**
+ * Reserve (cap keyed on the branch), run, and retry once. A superseded attempt gets its end line when the next attempt is reserved. An attempt that
+ * never started gets it before that reservation, so the retry does not count it.
+ */
 async function runAttempts(s, prep, plan) {
   const { d, route, cfg } = s;
   const runs = [];
@@ -1009,6 +1023,7 @@ async function runAttempts(s, prep, plan) {
     prev = await runOnce(s, prep, plan, reserved.id, n);
     runs.push({ runId: prev.runId, attempt: n, model: route.model, exit: prev.run.status, timedOut: Boolean(prev.run.timedOut), durationMs: prev.run.durationMs ?? null, usage: prev.parsed.usage, modelVerified: Boolean(prev.parsed.modelVerified) });
     if (!retryable(prev)) break;
+    if (prev.run.notStarted && n <= cfg.retry_max) endLine(s, prev);
   }
   return { stopped: null, prev, runs };
 }
@@ -1104,7 +1119,7 @@ function writeFinishLine(s, record, recordPath) {
   }
 }
 
-/** Writes the record first, then the ledger end line with the record's path and sha256. */
+/** Writes the record first, then the ledger end line with the record's path and sha256. An attempt that is already ended (never started, no retry reserved) keeps its early line. */
 function persist(s, final, record, error) {
   const { d } = s;
   let written;
