@@ -2,6 +2,10 @@
 // Every outside call is a fake: nothing here reads GitHub, the lane board or the seat facts store, and nothing lands.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { main as sendWordMain } from '../coordination/send-word.mjs';
 import { landWrap, openStarts, parseArgs } from './land-wrap.mjs';
 
 const HEAD = 'a'.repeat(40);
@@ -35,12 +39,13 @@ function world(over = {}) {
     },
     readRows: () => w.goRows,
     board: () => { if (w.boardError) throw new Error('no board'); return { lanes: w.lanes }; },
-    git: (args) => { calls.push(['git', ...args]); return { status: args[0] === 'merge-base' && !w.onMain ? 1 : 0, stdout: '' }; },
+    git: (args) => { calls.push(['git', ...args]); return { status: (args[0] === 'merge-base' && !w.onMain) || (args[0] === 'fetch' && w.fetchFails) ? 1 : 0, stdout: '' }; },
     run: (what, ...args) => {
       calls.push([what, ...args]);
       if (what === 'tap') return { status: w.tap, stdout: '' };
       if (what === 'land') { merged = w.landMerges; return { status: w.landExit, stdout: 'LANDED' }; }
       if (what === 'recheck') return { status: 0, stdout: 'PASS recheck PR 7\nLAND DONE text' };
+      if (w.sender) return w.sender(args);
       return { status: 0, stdout: 'sent' };
     },
     recheckOn: () => w.recheckOn,
@@ -160,4 +165,75 @@ test('only --pr and --lane are taken: -IgnoreReview and every other argument is 
     assert.throws(() => parseArgs(['--pr', '7', '--lane', 'card-x', extra]), /unknown argument/, extra);
   }
   assert.throws(() => parseArgs(['--lane', 'card-x']), /--pr/);
+});
+
+/** The real send-word.mjs with its own checks. Only the lane tool, the scanner and the log file are stand-ins: nothing reaches the board. */
+function realSender(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'land-wrap-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const board = { me: null, me_name: 'Me', lanes: [{ id: 'other', state: 'active', owner_name: 'Beta', owner_session_id: '11111111-1111-1111-1111-111111111111' }] };
+  const lane = path.join(dir, 'lane.mjs');
+  fs.writeFileSync(lane, [
+    "import fs from 'node:fs';",
+    "const [verb, text] = process.argv.slice(2);",
+    `if (verb === 'board') console.log(JSON.stringify(${JSON.stringify(board)}));`,
+    "if (verb === 'say') fs.appendFileSync(new URL('./said.txt', import.meta.url), text);",
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'scan.mjs'), 'process.exit(0);');
+  const env = {
+    SEND_WORD_ALLOW_ENV: '1', SEND_WORD_LANE_CLI: lane, SEND_WORD_SCAN_CLI: path.join(dir, 'scan.mjs'),
+    SEND_WORD_FLAGS: path.join(dir, 'no-flags.json'), SEND_WORD_HEARTBEAT_DIR: path.join(dir, 'wake-watch'),
+  };
+  const errors = [];
+  return {
+    errors,
+    said: () => (fs.existsSync(path.join(dir, 'said.txt')) ? fs.readFileSync(path.join(dir, 'said.txt'), 'utf8') : ''),
+    sender: (args) => {
+      const argv = args.map((a, i) => (args[i - 1] === '--log' ? path.join(dir, 'log.md') : a));
+      const status = sendWordMain(argv, env, { out: () => {}, err: (line) => errors.push(line) });
+      return { status, stdout: '' };
+    },
+  };
+}
+
+test('the real sender accepts the partial LAND DONE and fills its time', (t) => {
+  const real = realSender(t);
+  const lanes = [{ id: 'other', state: 'active', note: 'HOOK BUILD START (one)' }];
+  const { result } = wrap({ lanes, recheckOn: true, sender: real.sender });
+  assert.equal(result.exitCode, 0, text(result) + real.errors.join(''));
+  assert.match(real.said(), /LAND DONE PR 7 .*\d{2}:\d{2} C[SD]T/);
+});
+
+test('the sent word names the lane of the open run and copies no note text', (t) => {
+  const real = realSender(t);
+  const lanes = [{ id: 'other', state: 'active', note: 'HOOK BUILD START 15:07 CST for 5ff6835b' }];
+  const { result } = wrap({ lanes, recheckOn: true, sender: real.sender });
+  assert.equal(result.exitCode, 0, text(result) + real.errors.join(''));
+  assert.match(real.said(), /open run on lane other/);
+  assert.doesNotMatch(real.said(), /15:07|5ff6835b/);
+});
+
+test('the last START or END in a note decides whether a run is open', () => {
+  const lane = (note) => [{ id: 'a', state: 'active', note }];
+  assert.deepEqual(openStarts(lane('PRE-PR START abc. PRE-PR END PASS abc.')), []);
+  assert.deepEqual(openStarts(lane('HOOK BUILD START one, HOOK BUILD END PASS one')), []);
+  assert.deepEqual(openStarts(lane('PRE-PR END FAIL abc. PRE-PR START def (waiting).')), [{ lane: 'a', text: 'PRE-PR START def (waiting)' }]);
+});
+
+test('a failed fetch of main stops the run before the band is read', () => {
+  const w = world({ fetchFails: true });
+  delete w.deps.config;
+  const result = landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
+  assert.equal(result.exitCode, 2, text(result));
+  assert.match(text(result), /fetch of fork\/main failed/);
+  assert.equal(w.ran('land').length, 0);
+});
+
+test('a failed fetch after a -NoSync land exits 2, keeps the land lines and sends nothing', () => {
+  const { result, ran } = wrap({ boardError: true, fetchFails: true, recheckOn: true });
+  assert.equal(result.exitCode, 2, text(result));
+  assert.match(text(result), /LANDED/);
+  assert.match(text(result), /fetch failed/);
+  assert.doesNotMatch(text(result), /LAND DONE PR/);
+  assert.equal(ran('send').length, 0);
 });
