@@ -14,7 +14,7 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromeFlags, checkHost, checkNavigation, isPublicAddress, startGuard } from './net-guard.mjs';
 import { resolveWorkspace, outputRefusal, isRemotePath, shotPath } from './workspace.mjs';
 
@@ -253,6 +253,38 @@ describe('found by the security review', () => {
     fs.symlinkSync(path.join(home, '.claude', 'not-made-yet'), link, 'junction');
     assert.match(String(outputRefusal(link, { home })), /refused/);
     assert.match(String(outputRefusal(path.join(link, 'a.png'), { home })), /refused/);
+  });
+
+  // A link with no target is not followed by hand: its text can hold `..` behind another link, which no text rule reads the way the OS does.
+  it('19: an output through a link with no target is refused, wherever the link points', () => {
+    const link = path.join(tmp, 'dangling-outside');
+    fs.symlinkSync(path.join(tmp, 'never-made'), link, 'junction');
+    assert.match(String(outputRefusal(link, { home: path.join(tmp, 'home') })), /refused/);
+    assert.match(String(outputRefusal(path.join(link, 'a.png'), { home: path.join(tmp, 'home') })), /refused/);
+  });
+
+  it('20: the IPv6 benchmarking and documentation ranges are not public', () => {
+    for (const address of ['2001:2::1', '3fff::1', '3fff:fff:ffff::1']) assert.equal(isPublicAddress(address), false, address);
+    assert.equal(isPublicAddress('2606:4700:4700::1111'), true);
+  });
+
+  it('21: a finished command does not wait for its time limit before the process ends', () => {
+    const url = pathToFileURL(path.join(HERE, 'cdp.mjs')).href;
+    const code = `import { timeout } from ${JSON.stringify(url)}; process.stdout.write(String(await timeout(Promise.resolve('done'), 60000)) + ' ' + String(await timeout(new Promise(() => {}), 10)))`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(r.status, 0, r.stderr || 'the process was still running after 15 s');
+    assert.equal(r.stdout, 'done undefined');
+  });
+
+  // The page scripts are template strings: a regex escape with one backslash reaches the page as a plain letter.
+  it('22: no page script loses a backslash from a regex escape', () => {
+    const source = fs.readFileSync(path.join(HERE, 'measure.mjs'), 'utf8');
+    for (const name of ['DIGEST', 'CHECK']) {
+      const start = source.indexOf(`const ${name} = \``);
+      const body = source.slice(start, source.indexOf('})()`', start));
+      assert.ok(start >= 0 && body.length > 500, name);
+      assert.deepEqual(body.split('\n').filter((l) => /(?<!\\)\\[sSdDwWb]/.test(l)).map((l) => l.trim().slice(0, 100)), [], name);
+    }
   });
 
   it('16: every file the command line writes passes the output check', () => {
