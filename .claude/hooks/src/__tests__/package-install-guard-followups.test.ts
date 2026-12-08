@@ -25,7 +25,7 @@ const NET_STUB = fileURLToPath(new URL('./package-guard-net-stub.cjs', import.me
 
 interface Run { decision: string | undefined; reason: string }
 
-function runHook(command: string, tool = 'Bash', env: Record<string, string> = {}): Run {
+function runHook(command: string, tool = 'Bash', env: Record<string, string> = {}, spawnMs = 20_000): Run {
   const rcHome = mkdtempSync(join(tmpdir(), 'pig-fu-home-'));
   const cwd = mkdtempSync(join(tmpdir(), 'pig-fu-cwd-'));
   writeFileSync(join(cwd, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}');
@@ -47,7 +47,7 @@ function runHook(command: string, tool = 'Bash', env: Record<string, string> = {
   const res = spawnSync(process.execPath, ['-r', NET_STUB, DIST], {
     input: JSON.stringify({ session_id: 'test-session', tool_name: tool, tool_input: { command }, cwd }),
     encoding: 'utf8',
-    timeout: 20_000,
+    timeout: spawnMs,
     env: childEnv,
     cwd,
   });
@@ -314,8 +314,16 @@ describe('rule 4: a string piped into iex gets the verdict of the bare iex comma
   it('a parser error with a piped iex asks', () => {
     const LONG = 'A'.repeat(40_000);
     const heredoc = (after: string) => `cat <<${LONG}\nx\n${LONG}\n${after}`;
-    expect(runHook(heredoc('"npm install lodash" | iex'), 'Bash').decision).toBe('ask');
-    expect(runHook(heredoc('echo "hello" | Invoke-Expression'), 'Bash').decision).toBe('ask');
-    expect(runHook(heredoc('echo hi'), 'Bash').decision).toBeUndefined();
+    // A slow input for the built hook: the 20 s default fails under load (card test-speed-pr4-421). The longer limit
+    // hides that guard latency here; card guard-long-input-timeout owns it.
+    const longRun = (command: string): Run => runHook(command, 'Bash', {}, 90_000);
+    expect(longRun(heredoc('"npm install lodash" | iex')).decision).toBe('ask');
+    expect(longRun(heredoc('echo "hello" | Invoke-Expression')).decision).toBe('ask');
+    expect(longRun(heredoc('echo hi')).decision).toBeUndefined();
+  });
+
+  // What the row above reads under load: spawnSync kills the hook at its limit and there is no exit status.
+  it('a hook run past its spawn limit fails the row', () => {
+    expect(() => runHook('echo hi', 'Bash', {}, 1)).toThrow(/expected null/);
   });
 });
