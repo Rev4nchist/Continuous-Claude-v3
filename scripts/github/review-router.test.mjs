@@ -54,6 +54,7 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildAppConfig } from '../factory/factory-init.mjs';
 import {
   globToRegExp, matchGlob, classify, creditsState, route, decide, previousClassFrom, stateFrom, builderOf,
   ROUTER_MARKER, renderComment, findRouterComment, planOps, applyOps, maskMarker, changedPaths, codeRabbitRateLimited, ledgerLine,
@@ -1494,4 +1495,42 @@ test('DM4 with coderabbit.demoted.critical false, absent, a string or a number t
     assert.equal(JSON.stringify(crit(demotedCfg(critical))), base, `critical ${JSON.stringify(critical)}`);
   }
   assert.equal(JSON.stringify(crit(cfg({ deep_enabled: true, coderabbit: {} }))), base, 'a coderabbit block with no demoted key');
+});
+
+// Card factory-prepr-app-mode (audit T5). Ways it can fail:
+//   FR1 a factory app gets review:coderabbit (class normal), or review:coderabbit with deep-held (deep_enabled false)
+//   FR2 the CCv3 labels change for some class
+//   FR3 decide() drops the reviewer policy, so the real router still asks for the bot
+const FR_CLASSES = ['docs', 'normal', 'steering', 'infra', 'r3'];
+const FR_CREDITS = { status: 'unknown', used: null, u3_due: false };
+
+test('FR1: with an app reviewer policy, no class of a factory config gets a CodeRabbit label', () => {
+  const real = JSON.parse(readFileSync(new URL('../../review-router.config.json', import.meta.url), 'utf8'));
+  const app = buildAppConfig([{ id: 'tests', cmd: 'node', args: ['--test'] }], real);
+  for (const reviewers of ['none', 'greptile']) {
+    for (const cls of FR_CLASSES) {
+      const r = route(cls, [], app, FR_CREDITS, reviewers);
+      assert.deepEqual(r.wanted.filter((l) => l === 'review:coderabbit' || l === 'review:deep-held'), [], `${reviewers} ${cls}`);
+      assert.deepEqual(r.add, r.wanted, `${reviewers} ${cls}`);
+      assert.ok(r.wanted.includes(`risk:${cls}`));
+    }
+  }
+});
+
+test('FR2: with no app policy the CCv3 labels of every class are unchanged', () => {
+  const real = JSON.parse(readFileSync(new URL('../../review-router.config.json', import.meta.url), 'utf8'));
+  const held = ['review:coderabbit', 'review:deep-held'];
+  const want = {
+    docs: ['risk:docs'], normal: ['risk:normal', 'review:coderabbit'],
+    steering: ['risk:steering', ...held], infra: ['risk:infra', ...held], r3: ['risk:r3', 'risk:high', ...held],
+  };
+  for (const cls of FR_CLASSES) assert.deepEqual(route(cls, [], { ...real, deep_enabled: false }, FR_CREDITS).wanted, want[cls], cls);
+});
+
+test('FR3: decide() passes the app reviewer policy to route()', () => {
+  const pr = { number: 1, head: 'a'.repeat(40), draft: false, state: 'open', paths: ['src/a.js'], files: [{ filename: 'src/a.js', status: 'modified', additions: 1, deletions: 0 }] };
+  const ccv3 = decide('opened', pr, [], null, BASE, {});
+  const app = decide('opened', pr, [], null, BASE, { reviewers: 'greptile' });
+  assert.ok(ccv3.add.includes('review:coderabbit'), JSON.stringify(ccv3.add));
+  assert.ok(!app.add.includes('review:coderabbit'), JSON.stringify(app.add));
 });
