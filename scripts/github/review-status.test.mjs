@@ -4115,8 +4115,8 @@ test('NC12b: a details_url with no /actions/runs/<id>/ shares the key "?": the n
   assert.ok(mixed.reasons.includes('check "semgrep" is completed/failure'), why(mixed));
 });
 
-// F2 (Opus review): the required-checks and base lines apply only where the proof gate applies (PROOF_REPOS: CCv3). Another repo
-// has other workflows, so the 8 CCv3 job names say nothing about it.
+// F2 (Opus review): the 8 CCv3 job names and the base line apply only where the proof gate applies (PROOF_REPOS: CCv3). Another repo
+// has other workflows: its floor is the required_checks of its contract (card factory-repo-contract).
 const BASE_LINE = /^base branch ".*" is not main/;
 test('NC13a: proofGate false: another repo is held to its own contract jobs, not the CCv3 jobs, and reads no base line', () => {
   const stacked = input({ ci: [APP_CHECKS] });
@@ -4233,7 +4233,7 @@ test('NC16: requiredChecksAgeMin holds the whole minutes since the push, only fo
   const stacked = CASE1([]);
   stacked.pull.base = { ref: 'feat/x' };
   assert.equal(evaluate(stacked).requiredChecksAgeMin, null, 'base not main: no missing line');
-  assert.equal(evaluate({ ...CASE1([]), proofGate: false }).requiredChecksAgeMin, null, 'proof gate off: no missing line');
+  assert.equal(evaluate({ ...CASE1([]), proofGate: false }).requiredChecksAgeMin, null, 'proof gate off and no contract: no missing line');
   for (const r of [evaluate(CASE1([])), evaluate(CASE2([]))]) assert.equal(r.reasons.some((x) => /\d+ min\b/.test(x)), false, why(r));
 });
 

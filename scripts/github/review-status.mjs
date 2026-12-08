@@ -2070,6 +2070,8 @@ export function appReviewersFromMain(repoName, fromDir) {
 
 /** The contract of `repoName` from the same read as appReviewersFromMain: { contract, problem }. Never the working tree, never a branch. */
 export function appContractFromMain(repoName, fromDir) {
+  // No git read for the CCv3 repo: every READY poll of a CCv3 PR passes here.
+  if (PROOF_REPOS.has(String(repoName ?? '').toLowerCase())) return appContractOf(null, repoName);
   const config = configFromMain(fromDir);
   return config === null ? { contract: null, problem: 'review-router.config.json on main cannot be read' } : appContractOf(config, repoName);
 }
