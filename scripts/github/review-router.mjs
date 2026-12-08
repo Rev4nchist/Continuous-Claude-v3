@@ -44,7 +44,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appendFileSync, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { pullLabelNames, latestCodeRabbitSummary, codeRabbitNotice, commitsNamed, shaIsHead } from './review-status.mjs';
+import { pullLabelNames, latestCodeRabbitSummary, codeRabbitNotice, commitsNamed, shaIsHead, appReviewersFromMain } from './review-status.mjs';
 import { globToRegExp, matchGlob } from './lib/answer-paths.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -267,11 +267,13 @@ function creditNotes(config, credits, held) {
 }
 
 /**
- * route(cls, labelsNow, config, credits) -> { add, wanted, comment, held }
+ * route(cls, labelsNow, config, credits, reviewers) -> { add, wanted, comment, held }
+ *   reviewers: the contract policy of an app repo (none or greptile), else null (CCv3). An app never gets a CodeRabbit label: READY reads
+ *   review:deep and review:deep-held as a CodeRabbit need, and neither policy names that bot.
  *   wanted: every label the class asks for. add: the ones not on the PR yet.
  *   held: 'apex_d3' (deep_enabled false) or 'credits_u2', else null.
  */
-export function route(cls, labelsNow, config, credits) {
+export function route(cls, labelsNow, config, credits, reviewers = null) {
   const wanted = [`risk:${cls}`];
   if (cls === 'r3') wanted.push('risk:high');
   let held = null;
@@ -289,7 +291,8 @@ export function route(cls, labelsNow, config, credits) {
     }
   }
   const add = wanted.filter((l) => !labelsNow.includes(l));
-  return { add, wanted, comment: notes.length ? notes.join('\n\n') : null, held };
+  const routed = { add, wanted, comment: notes.length ? notes.join('\n\n') : null, held };
+  return reviewers ? withoutBot(routed) : routed;
 }
 
 // ---------- decide ----------
@@ -481,7 +484,9 @@ export function decide(event, pr, labelsNow, previousClass, config, opts = {}) {
   const effective = higher(previousClass, seen);
   // coderabbit.demoted.critical (re-demote-mechanism): at CRITICAL the router stops asking for the PR bot. Rule 2 (opts.engineTrigger) and the blind sample (opts.blindSample) keep the ask.
   const demoted = demotedCritical(config) && band?.band === 'CRITICAL' && !opts.engineTrigger && opts.blindSample !== true;
-  const r = demoted ? withoutBot(route(effective, labelsNow, config, credits)) : route(effective, labelsNow, config, credits);
+  const reviewers = opts.reviewers ?? null; // an app repo only
+  const asked = route(effective, labelsNow, config, credits, reviewers);
+  const r = demoted ? withoutBot(asked) : asked;
   let { add } = r;
   let reason;
   if (previousClass === null) {
@@ -494,7 +499,7 @@ export function decide(event, pr, labelsNow, previousClass, config, opts = {}) {
     // needing CodeRabbit. Every other label the new class wants is added, even if it looks removed:
     // the router keeps no history of what an earlier run added under an earlier config.
     const deepLabel = add.includes('review:deep') || add.includes('review:deep-held') || labelsNow.includes('review:deep') || labelsNow.includes('review:deep-held');
-    const crRemoved = previousClass !== null && route(previousClass, [], config, credits).wanted.includes('review:coderabbit') && !labelsNow.includes('review:coderabbit');
+    const crRemoved = previousClass !== null && route(previousClass, [], config, credits, reviewers).wanted.includes('review:coderabbit') && !labelsNow.includes('review:coderabbit');
     if (deepLabel && crRemoved) add = add.filter((l) => l !== 'review:coderabbit');
   } else if (releasable(opts.previousHeld, r, labelsNow, credits)) {
     // The saved state says the router held this PR, and the hold is gone (deep review switched on, or
@@ -740,7 +745,9 @@ function main() {
     const existing = findRouterComment(comments);
     const saved = stateFrom(existing?.body);
     const now = new Date();
-    const d = decide(event, prState, labels, saved.class, config, { now, previousHeld: saved.held, previousPathway: saved.pathway, previousPclass: saved.pclass, previousConsumed: saved.consumed, confirmed: confirmedMarkers(comments, head, saved.consumed) });
+    // A repo other than CCv3 routes by its contract policy, read from main of this clone. It reads 'greptile' when the repo has no entry.
+    const reviewers = repo.toLowerCase() === DEFAULT_REPO.toLowerCase() ? null : appReviewersFromMain(repo, HERE);
+    const d = decide(event, prState, labels, saved.class, config, { now, reviewers, previousHeld: saved.held, previousPathway: saved.pathway, previousPclass: saved.pclass, previousConsumed: saved.consumed, confirmed: confirmedMarkers(comments, head, saved.consumed) });
     const ops = planOps(d, existing);
     const done = applyOps(ops, { repo, pr: number, dryRun, gh });
     emitLedger(ledgerLine({ d, pr: prState, event, ops, now }));

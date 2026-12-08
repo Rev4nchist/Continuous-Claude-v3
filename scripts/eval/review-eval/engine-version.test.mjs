@@ -419,21 +419,21 @@ test('BAND_SET_IMPORT_EXEMPT is exactly review-status.mjs and frozen; without it
   assert.deepEqual(gaps, [`${ROUTER} -> scripts/github/review-status.mjs`]);
 });
 
-test('guard: review-router.mjs imports only the five status helpers, and classify, bandOf and globToRegExp use none of them', () => {
-  // Breaks when: the exempt import names a sixth helper, or a band function starts to call a status helper (the exemption would then hide band code).
+test('guard: review-router.mjs imports only the six status helpers, and classify, bandOf and globToRegExp use none of them', () => {
+  // Breaks when: the exempt import names a seventh helper, or a band function starts to call a status helper (the exemption would then hide band code).
   // The function sources come from Function.prototype.toString of the imported functions: the exact source text, no brace counting of regex or
   // string braces. Each source must start with its own "function <name>(" and be long, so an empty or wrong source cannot pass.
-  const FIVE = ['codeRabbitNotice', 'commitsNamed', 'latestCodeRabbitSummary', 'pullLabelNames', 'shaIsHead'];
+  const SIX = ['appReviewersFromMain', 'codeRabbitNotice', 'commitsNamed', 'latestCodeRabbitSummary', 'pullLabelNames', 'shaIsHead'];
   const text = readFileSync(path.join(WORKTREE, ...ROUTER.split('/')), 'utf8');
   const lines = text.split(/\r?\n/).filter((l) => /from\s*['"]\.\/review-status\.mjs['"]/.test(l));
   assert.equal(lines.length, 1, 'one import line of review-status.mjs');
   const names = /import\s*\{([^}]*)\}/.exec(lines[0])[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0]).filter(Boolean);
-  assert.deepEqual(names.sort(), FIVE);
+  assert.deepEqual(names.sort(), SIX);
   const fns = { classify: router.classify, bandOf: router.bandOf, globToRegExp: router.globToRegExp };
   for (const [name, fn] of Object.entries(fns)) {
     const src = fn.toString();
     assert.ok(src.startsWith(`function ${name}(`) && src.length > 100, `${name} source: ${src.slice(0, 40)}`);
-    for (const helper of FIVE) assert.ok(!new RegExp(`\\b${helper}\\b`).test(src), `${name} uses ${helper}`);
+    for (const helper of SIX) assert.ok(!new RegExp(`\\b${helper}\\b`).test(src), `${name} uses ${helper}`);
   }
 });
 

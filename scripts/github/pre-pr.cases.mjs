@@ -67,7 +67,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync, unlinkSync } from 'node:fs';
+import { closeSync, cpSync, existsSync,mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync, unlinkSync } from 'node:fs';
 import nodeFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -5434,15 +5434,29 @@ test('PFL9: the built --preflight runs to a PASS: exit 0, PREFLIGHT PASS, no loc
   const gateLog = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-log-')), 'pre-pr-gates.jsonl');
   const body = path.join(repo.dir, '..', `pf9-body-${Date.now()}.md`);
   writeFileSync(body, 'Proof type: docs\n');
-  const env = { ...process.env, RUN_LOCK_DIR: lockDir, PRE_PR_GATE_LOG: gateLog };
-  const r = spawnSync(process.execPath, [PF_CLI, '--preflight', '--body', body], { cwd: repo.dir, encoding: 'utf8', windowsHide: true, env });
+  // An app needs a contract on main of the clone that holds the script (card factory-prepr-app-mode). So the CLI runs from a copy of scripts/ in a
+  // temp harness repo that has one. The app's origin names that repo; GIT_ALLOW_PROTOCOL=file keeps the fetch off the network.
+  const harness = mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-harness-'));
+  cpSync(path.join(REPO_ROOT, 'scripts'), path.join(harness, 'scripts'), { recursive: true, filter: (src) => path.basename(src) !== 'node_modules' });
+  // The script checks at load that each file of its test list is on disk. The copy holds scripts/ only, so its list keeps those rows only.
+  const list = path.join(harness, 'scripts', 'github', 'test-scripts.list');
+  writeFileSync(list, readFileSync(list, 'utf8').split('\n').filter((line) => !line.startsWith('.claude/')).join('\n'));
+  writeFileSync(path.join(harness, 'review-router.config.json'), JSON.stringify({ appRepos:{ 'o/app': { remote: 'origin', required_checks: ['checks'], reviewers: 'none', cli_review: false, migrations: 'none' } } }));
+  git(harness, 'init', '-q', '-b', 'main');
+  git(harness, 'add', 'review-router.config.json');
+  git(harness, 'commit', '-q', '-m', 'contract');
+  git(repo.dir, 'remote', 'add', 'origin', 'https://github.com/o/app.git');
+  git(repo.dir, 'update-ref', 'refs/remotes/origin/main', 'main');
+  const cli = path.join(harness, 'scripts', 'github', 'pre-pr.mjs');
+  const env = { ...process.env, RUN_LOCK_DIR: lockDir, PRE_PR_GATE_LOG: gateLog, GIT_ALLOW_PROTOCOL: 'file' };
+  const r = spawnSync(process.execPath, [cli, '--preflight', '--body', body], { cwd: repo.dir, encoding: 'utf8', windowsHide: true, env });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stdout, /PREFLIGHT PASS/);
   assert.doesNotMatch(r.stdout, /coderabbit/);
   assert.deepEqual(readdirSync(lockDir), [], 'no lock file and no runs.jsonl row');
   assert.equal(existsSync(gateLog), false, 'no gate-log row');
   assert.equal(existsSync(path.join(repo.dir, STAMP_REL)), false, 'no stamp');
-  const asJson = spawnSync(process.execPath, [PF_CLI, '--preflight', '--body', body, '--json'], { cwd: repo.dir, encoding: 'utf8', windowsHide: true, env });
+  const asJson = spawnSync(process.execPath, [cli, '--preflight', '--body', body, '--json'], { cwd: repo.dir, encoding: 'utf8', windowsHide: true, env });
   assert.equal(asJson.status, 0, `${asJson.stdout}\n${asJson.stderr}`);
   const doc = JSON.parse(asJson.stdout);
   assert.equal(doc.preflight, true);
@@ -6012,6 +6026,8 @@ test('RU8: a stop after the first output checkpoint still leaves a reused row th
 //   AM4 the CCv3 repo loses its gate: the default mode and mode 'ccv3' must keep running context-budget
 //   AM5 a broken app_gates entry is skipped without a word (the run would pass with fewer gates than the app asked for)
 const APP_CONFIG = (appGates) => ({ ...CONFIG, pre_pr: { ...(CONFIG.pre_pr ?? {}), app_gates: appGates } });
+// Card factory-prepr-app-mode: an app run reads its contract (remote, cli_review) from CCv3 main. Tests inject it.
+const APP_RUN = (over = {}) => ({ mode: 'app', appContract: { contract: { remote: 'origin', required_checks: ['checks'], reviewers: 'none', cli_review: false, migrations: 'none', ...over }, problem: null } });
 
 test('AM1: pre-pr in a folder that is not a git repo stops loudly and never reads the CCv3 checkout', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'prepr-nogit-'));
@@ -6025,7 +6041,7 @@ test('AM1: pre-pr in a folder that is not a git repo stops loudly and never read
 test('AM2: an app run with no app gate runs none of the CCv3 gates and gets no stamp (a run with 0 gates is vacuous: seat ruling 2026-12-01)', async () => {
   const repo = makeRepo();
   for (const config of [CONFIG, APP_CONFIG([])]) {
-    const { result, gateRuns } = await prePr(repo, { mode: 'app', config });
+    const { result, gateRuns } = await prePr(repo, { ...APP_RUN(), config });
     assert.deepEqual(gateRuns, [], 'context-budget is a CCv3 script: it does not exist in an app');
     assert.equal(result.ok, false, result.lines.join('\n'));
     assert.ok(result.lines.some((l) => /^FAIL\b.*app mode: 0 gates; add pre_pr\.app_gates to review-router\.config\.json/.test(l)), result.lines.join('\n'));
@@ -6038,7 +6054,7 @@ test('AM3: an app run runs the gates of the app config, in the app root', async 
   const specs = [];
   const exec = (spec) => { specs.push(spec); return { status: 0, stdout: 'ok\n', stderr: '' }; };
   const config = APP_CONFIG([{ id: 'app-test', cmd: 'node', args: ['--test'], timeoutMs: 60000 }]);
-  const { result } = await prePr(repo, { mode: 'app', config, exec });
+  const { result } = await prePr(repo, { ...APP_RUN(), config, exec });
   assert.deepEqual(specs.map((s) => s.id), ['app-test']);
   assert.equal(specs[0].cwd, repo.dir);
   assert.equal(result.ok, true, result.lines.join('\n'));
@@ -6068,12 +6084,86 @@ test('AM5: a broken app_gates entry fails the run, names the key, and runs no ga
   ];
   for (const appGates of bad) {
     const repo = makeRepo();
-    const { result, gateRuns } = await prePr(repo, { mode: 'app', config: APP_CONFIG(appGates) });
+    const { result, gateRuns } = await prePr(repo, { ...APP_RUN(), config: APP_CONFIG(appGates) });
     assert.equal(result.ok, false, `${JSON.stringify(appGates)} must not pass quietly`);
     assert.deepEqual(gateRuns, [], JSON.stringify(appGates));
     assert.ok(result.lines.some((l) => /^FAIL\b.*app_gates/.test(l)), `${JSON.stringify(appGates)}: ${result.lines.join('\n')}`);
     assert.ok(!existsSync(path.join(repo.dir, STAMP_REL)), 'no stamp');
   }
+});
+
+// Card factory-prepr-app-mode (audit T4). Ways it can fail:
+//   FA1 the behind check of an app compares with the CCv3 remote fork, so a head behind origin/main passes
+//   FA2 an app run starts the CodeRabbit CLI although its contract does not enable it
+//   FA3 an app run never starts the CLI although its contract enables it
+//   FA4 an app with no contract runs on with the CCv3 remote and the CLI
+//   FA5 the contract is read for a remote whose name is not the contract remote
+const ONE_APP_GATE = () => APP_CONFIG([{ id: 'app-test', cmd: 'node', args: ['--test'], timeoutMs: 60000 }]);
+const CODE_FILES = { files: { 'src/a.js': 'export const a = 1;\n' } };
+
+test('FA1: an app head behind origin/main fails git:behind and names origin, never fork', async () => {
+  const repo = makeRepo();
+  const ahead = git(repo.dir, 'commit-tree', '-p', 'main', '-m', 'ahead', 'main^{tree}');
+  git(repo.dir, 'update-ref', 'refs/remotes/origin/main', ahead);
+  const { result } = await prePr(repo, { ...APP_RUN(), config: ONE_APP_GATE() });
+  const behind = result.results.find((r) => r.step === 'git:behind');
+  assert.equal(behind.status, 'FAIL', result.lines.join('\n'));
+  assert.match(behind.detail, /behind origin\/main/);
+  assert.doesNotMatch(behind.detail, /\bfork\b/);
+});
+
+test('FA6: the gate skip line and the log header of an app behind origin/main name origin, never fork', async () => {
+  const repo = makeRepo();
+  const ahead = git(repo.dir, 'commit-tree', '-p', 'main', '-m', 'ahead', 'main^{tree}');
+  git(repo.dir, 'update-ref', 'refs/remotes/origin/main', ahead);
+  const { result } = await prePr(repo, { ...APP_RUN(), config: ONE_APP_GATE() });
+  const gate = result.results.find((r) => r.step === 'gate:app-test');
+  assert.equal(gate.status, 'SKIP', result.lines.join('\n'));
+  assert.match(gate.detail, /merge origin\/main/);
+  assert.doesNotMatch(gate.detail, /\bfork\b/);
+  const logDir = path.join(repo.dir, '.claude', 'cache', 'e2e');
+  const header = readFileSync(path.join(logDir, readdirSync(logDir).find((f) => /pre-pr-[0-9a-f]+-\d+\.log$/.test(f))), 'utf8');
+  assert.match(header, /origin\/main fetched first/);
+});
+
+test('FA2: an app run with cli_review false makes no CLI call and records the skip reason app-config', async () => {
+  const repo = makeRepo();
+  const { result, crCalls } = await prePr(repo, { ...APP_RUN(), config: ONE_APP_GATE() });
+  assert.equal(crCalls.length, 0);
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  const stamp = JSON.parse(readFileSync(path.join(repo.dir, STAMP_REL), 'utf8'));
+  assert.equal(stamp.cr_skip_reason, 'app-config');
+});
+
+test('FA3: an app run with cli_review true runs the CLI', async () => {
+  const repo = makeRepo(CODE_FILES);
+  // A code change needs a code proof: with the default docs body the evidence step stops the run before the CLI step.
+  const bodyText = greenBody({ green: git(repo.dir, 'rev-parse', 'HEAD') });
+  const { result, crCalls } = await prePr(repo, { ...APP_RUN({ cli_review: true }), config: ONE_APP_GATE(), bodyText });
+  const cr = result.results.find((r) => r.step === 'coderabbit');
+  assert.notEqual(cr.skipReason, 'app-config', result.lines.join('\n'));
+  assert.ok(crCalls.length >= 1, result.lines.join('\n'));
+});
+
+test('FA4: an app with no contract fails the run, starts no gate and no CLI, and gets no stamp', async () => {
+  const repo = makeRepo();
+  const appContract = { contract: null, problem: 'no appRepos entry' };
+  const { result, gateRuns, crCalls } = await prePr(repo, { mode: 'app', appContract, config: ONE_APP_GATE() });
+  assert.equal(result.ok, false);
+  assert.ok(result.lines.some((l) => /^FAIL\b.*app-contract.*no appRepos entry/.test(l)), result.lines.join('\n'));
+  assert.deepEqual([gateRuns.length, crCalls.length], [0, 0]);
+  assert.ok(!existsSync(path.join(repo.dir, STAMP_REL)));
+});
+
+test('FA5: appRunOf takes the one remote whose repo has a contract that names that remote', () => {
+  const remotes = { origin: 'https://github.com/o/app.git', fork: 'git@github.com:o/other.git' };
+  const run = (args) => ({ status: 0, stdout: args.length === 1 ? Object.keys(remotes).join('\n') : `${remotes[args[2]]}\n`, stderr: '' });
+  const entry = (remote) => ({ contract: { remote }, problem: null });
+  const read = (repo) => (repo === 'o/app' ? entry('origin') : { contract: null, problem: 'no appRepos entry' });
+  assert.deepEqual(PRE.appRunOf(run, read), { contract: { remote: 'origin' }, repo: 'o/app', problem: null });
+  const wrongName = PRE.appRunOf(run, (repo) => (repo === 'o/app' ? entry('upstream') : { contract: null, problem: 'x' }));
+  assert.equal(wrongName.contract, null);
+  assert.match(wrongName.problem, /o\/app/);
 });
 
 test('AM6: modeOf reads the git repo of the root: the CCv3 checkout and its worktrees are ccv3, any other repo is app', () => {
@@ -6093,7 +6183,7 @@ test('AM7: --help names every exit code, exit 2 included', () => {
 test('AM8: an app gate named like an inherited Object member is refused with one FAIL line that names app_gates, and the real env step never throws', async () => {
   assert.ok(PRE.appGatesOf(APP_CONFIG([{ id: 'constructor', cmd: 'node', args: ['--test'] }])).problems.length > 0, 'appGatesOf accepts the id constructor');
   const repo = makeRepo();
-  const { result, gateRuns } = await prePr(repo, { mode: 'app', config: APP_CONFIG([{ id: 'constructor', cmd: 'node', args: ['--test'] }]), envCheck: envStep });
+  const { result, gateRuns } = await prePr(repo, { ...APP_RUN(), config: APP_CONFIG([{ id: 'constructor', cmd: 'node', args: ['--test'] }]), envCheck: envStep });
   assert.equal(result.ok, false, result.lines.join('\n'));
   assert.deepEqual(gateRuns, []);
   assert.ok(result.lines.some((l) => /^FAIL\b.*app_gates/.test(l)), result.lines.join('\n'));
@@ -6151,7 +6241,7 @@ test('FX-P2: engine off is a SKIP row and nothing to start; the stamp differs fr
 
 test('FX-P3: a run that is not CCv3 gets an engine SKIP row that says so, and nothing to start', async () => {
   const repo = makeRepo();
-  const { result } = await prePr(repo, { engine: true, mode: 'app', config: APP_CONFIG([{ id: 'app-test', cmd: 'node', args: ['--test'], timeoutMs: 60000 }]), skipCr: true });
+  const { result } = await prePr(repo, { engine: true, ...APP_RUN(), config: APP_CONFIG([{ id: 'app-test', cmd: 'node', args: ['--test'], timeoutMs: 60000 }]), skipCr: true });
   assert.equal(result.ok, true, result.lines.join('\n'));
   assert.deepEqual(fxEngineRows(result).map((r) => r.status), ['SKIP'], result.lines.join('\n'));
   assert.match(fxEngineRows(result)[0].detail, /CCv3/);

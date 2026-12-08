@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 const clip = (text, n = 200) => String(text ?? '').trim().split(/\r?\n/)[0].slice(0, n);
 
 /** [owner, repo] of a github.com remote url (https, scp-style or ssh://, with or without .git), or null (an alias host fails closed). */
-function ownerRepo(url) {
+export function ownerRepo(url) {
   const scp = /^[^@/\s]+@github\.com:([^/]+)\/(.+?)(?:\.git)?\/?$/.exec(url);
   if (scp) return [scp[1], scp[2]];
   try {
