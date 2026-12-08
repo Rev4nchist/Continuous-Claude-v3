@@ -432,4 +432,8 @@ describe('CR 2: a parser error fails closed, and a command after a newline is st
   it('the same long heredoc with nothing to analyse stays allowed', () => {
     expect(runHook(heredoc('echo hi'), 'Bash').decision).toBeUndefined();
   });
+  // What the rows above read under load: spawnSync kills the hook at its limit and there is no exit status.
+  it('a hook run past its spawn limit fails the row', () => {
+    expect(() => runHook(heredoc('echo hi'), 'Bash', {}, 1)).toThrow(/expected null/);
+  });
 });
