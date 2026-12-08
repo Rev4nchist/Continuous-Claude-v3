@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { decide, decideOrAsk } from '../destructive-command-guard.js';
+import { decide, decideOrAsk, type Decision } from '../destructive-command-guard.js';
+import { classifySegments } from '../shared/destructive-classifier.js';
 import { EAS_PATTERN } from '../shared/eas-command.js';
 
 const END = 'A'.repeat(40000);
@@ -61,6 +62,15 @@ ${after('ls')}`, ATTENDED, NO_ENV)).toMatchObject({ decision: 'allow', override:
     const boom = (): never => { throw new TypeError('boom'); };
     expect(decideOrAsk('ls', ATTENDED, NO_ENV, boom)).toMatchObject({ decision: 'ask', pattern: 'parse error (TypeError: boom)' });
     expect(decideOrAsk('ls', { tool_name: 'Bash', permission_mode: 'bypassPermissions' }, NO_ENV, boom).decision).toBe('deny');
+  });
+
+  it('a throw inside the segment reading is not swallowed', () => {
+    const fault = (): never => { throw new TypeError('segment fault'); };
+    const read = (): Decision => {
+      classifySegments('ls -la', 'Bash', fault);
+      return { decision: 'allow' };
+    };
+    expect(decideOrAsk('ls -la', ATTENDED, NO_ENV, read)).toMatchObject({ decision: 'ask', pattern: 'parse error (TypeError: segment fault)' });
   });
 });
 
