@@ -181,6 +181,12 @@ export function branchRuleBody() {
   };
 }
 
+/** The appRepos block of a new app, for Dave to add to the CCv3 config (review-status.mjs appContractOf reads it). The jobs are those of the two workflows written here. */
+export function appContractBlock(name) {
+  const entry = { remote: 'origin', required_checks: ['checks', 'gitleaks'], reviewers: 'greptile', cli_review: false, migrations: 'none' };
+  return { appRepos: { [name.toLowerCase()]: entry } };
+}
+
 /** What each step for Dave looks like. Every one is printed, never run. */
 function printOnlySteps({ root, name, key }) {
   const body = JSON.stringify(branchRuleBody());
@@ -189,9 +195,11 @@ function printOnlySteps({ root, name, key }) {
       command: `gh api -X PUT repos/${name}/branches/main/protection --input branch-protection.json   (body: ${body})` },
     { id: 'register', dave: true, why: 'rule B6.2: a board entry for this repo, so the Open and Land taps apply and the lane board has a page',
       command: `node C:/Users/dkhay/.claude/scripts/lane.mjs project register ${root.replace(/\\/g, '/')} --key ${key}` },
-    { id: 'land-flags', dave: true, why: 'the land script needs the repo and its folder, and no sync of the CCv3 live copy',
-      command: `pwsh -File scripts/github/land-pr.ps1 -Pr <N> -Repo ${name} -RepoPath ${root.replace(/\\/g, '/')} -NoSync` },
-    { id: 'review-routing', dave: true, why: 'review routing is Greptile Base with a tap per review (a repo with no appRepos key in the CCv3 config gets Greptile by default). The Greptile GitHub app must be installed on the repo. A review of none needs Dave\'s tap; never CodeRabbit',
+    { id: 'contract', dave: true, why: 'READY and the land script refuse this repo until review-router.config.json on CCv3 main holds its entry. This step never writes the CCv3 tree. migrations is "none": give the folder rule if the app has migrations',
+      command: `add to review-router.config.json in the CCv3 repo: ${JSON.stringify(appContractBlock(name))}` },
+    { id: 'land-flags', dave: true, why: 'the land script runs from the CCv3 checkout and needs the repo, its folder and its remote, and no sync of the CCv3 live copy',
+      command: `pwsh -File scripts/github/land-pr.ps1 -Pr <N> -Repo ${name} -RepoPath ${root.replace(/\\/g, '/')} -Remote origin -NoSync` },
+    { id: 'review-routing', dave: true, why: 'review routing is Greptile Base with a tap per review (the reviewers field of the contract block above). The Greptile GitHub app must be installed on the repo. A review of none needs Dave\'s tap; never CodeRabbit',
       command: `Install the Greptile GitHub app on ${name} (GitHub settings, Dave's yes)` },
   ];
 }
