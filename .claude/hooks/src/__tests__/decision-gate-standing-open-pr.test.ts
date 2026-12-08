@@ -1,0 +1,253 @@
+/**
+ * Card decision-standing-open-pr (Dave's yes to D4, 12-08; write lock tapped the same day).
+ * A draft create with no tap is allowed only when a fresh pre-pr PASS stamp and a seat GO row are both on the exact head.
+ * The rows folder of the GO store takes no tool write.
+ *
+ * Failure list, one row each:
+ *   A1 the allow does not fire (go, go-kept), in bash or pwsh.
+ *   R1 stamp: none, other head, too old, a flag skip, a body other than the checked one.
+ *   R2 GO row: none, other head, not PASS, edited by hand, go-kept without its anchor, a read that fails, no reader.
+ *   R3 draft: not proven (none, false, twice, -f string, --input, the gh pr create forms).
+ *   R4 head: not pushed, pushed head differs, another owner's head, another repo.
+ *   R5 shape: a chained command (it can move the branch after the gate reads it), a cd, a subagent.
+ *   L1 a tool or shell write into the GO store passes.
+ *   L2 the lock refuses a normal verb, a read, or an edit of the card's own source files.
+ */
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+// @ts-expect-error plain .mjs script with no type declarations
+import { writeRow } from '../../../../scripts/coordination/seat-facts.mjs';
+import { decide, type Deps } from '../decision-gate.js';
+
+const REPO = 'Rev4nchist/Continuous-Claude-v3';
+const HEAD = 'a'.repeat(40);
+const OTHER = 'b'.repeat(40);
+const NOW = Date.parse('2026-12-08T18:00:00Z');
+const BODY = '## Evidence\nbody text\n';
+const BODY_SHA = createHash('sha256').update(BODY).digest('hex');
+const ROWS = '/home/nobody/.claude/state/seat-facts/rows';
+const CREATE = `gh api repos/${REPO}/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -F title=t`;
+
+let dir = '';
+let rowsDir = '';
+let saved: string | undefined;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'standing-open-pr-'));
+  rowsDir = join(dir, 'rows');
+  saved = process.env.CCV3_DECISIONS_FILE;
+  process.env.CCV3_DECISIONS_FILE = join(dir, 'decisions.json');
+});
+afterEach(() => {
+  if (saved === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = saved;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+interface World {
+  /** Fields of the stamp over a fresh PASS stamp at HEAD. null: no stamp file. */
+  stamp?: Record<string, unknown> | null;
+  /** What fork/feat/x points at. null: not pushed. */
+  pushed?: string | null;
+  rows?: 'throws' | 'absent';
+}
+
+function deps(w: World = {}): Deps {
+  const stamp = w.stamp === null ? null : JSON.stringify({ head: HEAD, at: new Date(NOW - 60_000).toISOString(), cr_skipped: false, body_sha256: BODY_SHA, ...w.stamp });
+  const files: Record<string, string | null> = {
+    '/repo/review-router.config.json': JSON.stringify({ decisions: { enforce: true, enforcePush: true } }),
+    '/repo/.claude/cache/pre-pr/stamp.json': stamp,
+    '/repo/b.md': BODY,
+  };
+  const pushed = w.pushed === undefined ? HEAD : w.pushed;
+  const goRows = (): { name: string; text: string }[] => {
+    if (w.rows === 'throws') throw new Error('EACCES');
+    let names: string[] = [];
+    try { names = readdirSync(rowsDir).filter((n) => n.endsWith('.json')); } catch { return []; }
+    return names.map((name) => ({ name, text: readFileSync(join(rowsDir, name), 'utf8') }));
+  };
+  return {
+    env: { ...process.env },
+    home: '/home/nobody',
+    now: () => NOW,
+    ...(w.rows === 'absent' ? {} : { goRows }),
+    readFile: (p) => files[p.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')] ?? null,
+    git: (_cwd, args) => {
+      const a = args.join(' ');
+      if (a === 'remote -v') return { status: 0, stdout: `fork\thttps://github.com/${REPO}.git (push)\n` };
+      if (a === 'rev-parse --show-toplevel') return { status: 0, stdout: '/repo\n' };
+      if (a === 'branch --show-current') return { status: 0, stdout: 'feat/x\n' };
+      if (a === 'rev-parse feat/x^{commit}') return { status: 0, stdout: `${HEAD}\n` };
+      if (a === 'rev-parse --verify --quiet refs/remotes/fork/feat/x^{commit}') return pushed ? { status: 0, stdout: `${pushed}\n` } : { status: 1, stdout: '' };
+      return { status: 1, stdout: '' };
+    },
+  } as Deps;
+}
+
+type RowInput = { kind?: string; head?: string; result?: string; facts?: Record<string, unknown>; lane?: string };
+/** A row written by the real store writer, into the scratch folder of this test. */
+function row(input: RowInput = {}): string {
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: rowsDir };
+  return writeRow({ kind: input.kind ?? 'go', lane: input.lane ?? 'card-x', head: input.head ?? HEAD, files: ['a.ts'], result: input.result ?? 'PASS', facts: input.facts ?? {}, writer: 'seat' }, { env }).name;
+}
+
+const bash = (command: string, extra: Record<string, unknown> = {}) => ({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo', ...extra });
+const pwsh = (command: string) => ({ tool_name: 'PowerShell', tool_input: { command }, cwd: '/repo' });
+const judge = (input: object, w?: World) => decide(input, deps(w)) as { action: string; standing?: string };
+const verdict = (input: object, w?: World) => judge(input, w).action;
+
+describe('A1 the standing yes', () => {
+  it('allows a draft create with no tap when the stamp and a go row are on the head, in both shells, and says why', () => {
+    row();
+    for (const input of [bash(CREATE), pwsh(CREATE)]) {
+      const d = judge(input);
+      expect(d.action).toBe('allow');
+      expect(d.standing).toContain(HEAD.slice(0, 7));
+    }
+  });
+  it('allows a verified docs-only stamp', () => {
+    row();
+    expect(verdict(bash(CREATE), { stamp: { cr_skipped: true, cr_skip_reason: 'docs-only', cr_docs_only: true, docs_verified: true } })).toBe('allow');
+  });
+  it('allows on a go-kept row whose anchor go row is there', () => {
+    const anchor = row({ head: OTHER });
+    row({ kind: 'go-kept', facts: { anchor, via: 'v7.10', previous: OTHER } });
+    expect(verdict(bash(CREATE))).toBe('allow');
+  });
+});
+
+// Every row below passes on main (main refuses all of them). Each names the change in the new code that would break it.
+describe('R1 the stamp keeps the tap', () => {
+  const cases: [string, World][] = [
+    ['no stamp (the allow reads the GO row alone)', { stamp: null }],
+    ['stamp on another head (the head is not compared)', { stamp: { head: OTHER } }],
+    ['stamp older than 24 hours (no age check)', { stamp: { at: new Date(NOW - 25 * 3_600_000).toISOString() } }],
+    ['a --skip-cr flag stamp (flag skips count as a PASS)', { stamp: { cr_skipped: true, cr_skip_reason: 'flag' } }],
+    ['the body is not the checked body (the body hash is not compared)', { stamp: { body_sha256: 'f'.repeat(64) } }],
+    ['a skip for the spend cap (any allowed skip counts as a review)', { stamp: { cr_skipped: true, cr_skip_reason: 'cli-cap' } }],
+    ['a docs-only skip that was not verified', { stamp: { cr_skipped: true, cr_skip_reason: 'docs-only' } }],
+  ];
+  it.each(cases)('%s', (_name, w) => {
+    row();
+    expect(verdict(bash(CREATE), w)).toBe('deny');
+  });
+});
+
+describe('R2 the GO row keeps the tap', () => {
+  it('no row at all (the stamp alone allows)', () => expect(verdict(bash(CREATE))).toBe('deny'));
+  it('a row on another head (any row counts)', () => { row({ head: OTHER }); expect(verdict(bash(CREATE))).toBe('deny'); });
+  it('a row that is not PASS (the result is not read)', () => { row({ result: 'FAIL' }); expect(verdict(bash(CREATE))).toBe('deny'); });
+  it('a row of another kind (the kind is not read)', () => { row({ kind: 'recheck' }); expect(verdict(bash(CREATE))).toBe('deny'); });
+  it('a row edited after it was written (the digest is not checked)', () => {
+    const name = row({ head: OTHER });
+    const path = join(rowsDir, name);
+    writeFileSync(path, readFileSync(path, 'utf8').replace(OTHER, HEAD));
+    expect(verdict(bash(CREATE))).toBe('deny');
+  });
+  it('a go-kept row with no anchor, and one whose anchor is another lane (the anchor rule is skipped)', () => {
+    row({ kind: 'go-kept', facts: { anchor: 'missing.json', via: 'v7.10' } });
+    expect(verdict(bash(CREATE))).toBe('deny');
+    const anchor = row({ head: OTHER, lane: 'card-y' });
+    row({ kind: 'go-kept', facts: { anchor, via: 'v7.10' } });
+    expect(verdict(bash(CREATE))).toBe('deny');
+  });
+  it('a store read that throws, and deps with no reader (an error is read as a GO)', () => {
+    row();
+    expect(verdict(bash(CREATE), { rows: 'throws' })).toBe('deny');
+    expect(verdict(bash(CREATE), { rows: 'absent' })).toBe('deny');
+  });
+});
+
+describe('R3 a draft that is not proven keeps the tap', () => {
+  const base = `gh api repos/${REPO}/pulls -X POST -F head=feat/x -F base=main -F body=@b.md -F title=t`;
+  it.each([
+    ['no draft field', base],
+    ['draft=false', `${base} -F draft=false`],
+    ['draft twice', `${base} -F draft=true -F draft=false`],
+    ['draft twice, both true', `${base} -F draft=true -F draft=true`],
+    ['-f sends a string, not a boolean', `${base} -f draft=true`],
+    ['fields from --input', `${base} -F draft=true --input x.json`],
+    ['no body file', `gh api repos/${REPO}/pulls -X POST -F draft=true -F head=feat/x -F base=main -F title=t`],
+    ['gh pr create --draft (no repo is proven)', 'gh pr create --draft --head feat/x --title t --body-file b.md'],
+    ['gh pr create -F is a body file, not a field', 'gh pr create -F draft=true --head feat/x --title t'],
+    ['gh pr create --draft=false', 'gh pr create --draft=false --head feat/x --title t --body-file b.md'],
+  ])('%s', (_name, command) => {
+    row();
+    expect(verdict(bash(command))).toBe('deny');
+  });
+});
+
+describe('R4 a head that is not proven keeps the tap', () => {
+  it('not pushed, and pushed at another commit (only the local branch is read)', () => {
+    row();
+    expect(verdict(bash(CREATE), { pushed: null })).toBe('deny');
+    expect(verdict(bash(CREATE), { pushed: OTHER })).toBe('deny');
+  });
+  it("another owner's head of the same name (the owner prefix is dropped)", () => {
+    row();
+    expect(verdict(bash(CREATE.replace('head=feat/x', 'head=someone:feat/x')))).toBe('deny');
+  });
+  it('another repo (the repo of the create is not read)', () => {
+    row();
+    expect(verdict(bash(CREATE.replace(REPO, 'someone/else')))).toBe('deny');
+  });
+});
+
+describe('R5 only a lone create by the main session', () => {
+  it.each([
+    ['a command before the create', `git commit -m x && ${CREATE}`],
+    ['a command after the create', `${CREATE}; git push fork feat/x`],
+    ['a cd before the create', `cd /repo && ${CREATE}`],
+    ['two creates', `${CREATE}\n${CREATE}`],
+  ])('%s (the allow ignores the rest of the command)', (_name, command) => {
+    row();
+    expect(verdict(bash(command))).toBe('deny');
+  });
+  it('a subagent (the allow removes the subagent deny)', () => {
+    row();
+    expect(verdict(bash(CREATE, { agent_id: 'a1' }))).toBe('deny');
+  });
+});
+
+const DC = 'mcp__plugin_desktop-commander_desktop-commander__';
+const write = (tool: string, tool_input: Record<string, unknown>) => ({ tool_name: tool, tool_input, cwd: '/repo' });
+
+describe('L1 the GO store takes no write', () => {
+  it.each([
+    ['Write', write('Write', { file_path: `${ROWS}/x.json` })],
+    ['Edit', write('Edit', { file_path: `${ROWS}/x.json` })],
+    ['a .. path', write('Write', { file_path: `${ROWS}/../rows/x.json` })],
+    ['the folder above', write('Write', { file_path: '/home/nobody/.claude/state/seat-facts/x.json' })],
+    ['DC write_file', write(`${DC}write_file`, { path: `${ROWS}/x.json` })],
+    ['DC move_file into it', write(`${DC}move_file`, { source: '/tmp/x.json', destination: `${ROWS}/x.json` })],
+    ['DC move_file out of it', write(`${DC}move_file`, { source: `${ROWS}/x.json`, destination: '/tmp/x.json' })],
+    ['a redirect', bash("echo '{}' > ~/.claude/state/seat-facts/rows/x.json")],
+    ['a copy into it', bash('cp /tmp/x.json "$HOME/.claude/state/seat-facts/rows/x.json"')],
+    ['Set-Content', pwsh('Set-Content -Path "$HOME\\.claude\\state\\seat-facts\\rows\\x.json" -Value \'{}\'')],
+    ['Remove-Item', pwsh('Remove-Item "$HOME\\.claude\\state\\seat-facts\\rows\\x.json"')],
+  ])('refuses %s', (_name, input) => {
+    expect(verdict(input)).toBe('deny');
+  });
+});
+
+// Guard rows: they pass on main. They break if the lock matches by name, matches reads, or matches the card's own source files.
+describe('L2 the lock stops no verb, read or source edit', () => {
+  it.each([
+    ['seat-facts check-go', bash(`node scripts/coordination/seat-facts.mjs check-go --lane x --head ${HEAD}`)],
+    ['seat-facts go', bash(`node scripts/coordination/seat-facts.mjs go --lane x --head ${HEAD} --files a`)],
+    ['v710-check', bash(`node scripts/coordination/v710-check.mjs --go ${HEAD} --new ${OTHER} --files a`)],
+    ['land-word from a scratch script', pwsh('pwsh -File C:/tmp/scratch/land-word-run.ps1')],
+    ['seat-exceptions resume', bash('node scripts/coordination/seat-exceptions.mjs resume')],
+    ['cat of a row', bash('cat ~/.claude/state/seat-facts/rows/x.json')],
+    ['Get-Content of a row', pwsh('Get-Content "$HOME\\.claude\\state\\seat-facts\\rows\\x.json"')],
+    ['a listing with 2>/dev/null', bash('ls ~/.claude/state/seat-facts/rows 2>/dev/null')],
+    ['Read of a row', write('Read', { file_path: `${ROWS}/x.json` })],
+    ['Grep of the folder', write('Grep', { pattern: 'go', path: ROWS })],
+    ['Edit of seat-facts.mjs', write('Edit', { file_path: '/repo/scripts/coordination/seat-facts.mjs' })],
+    ['Edit of its test', write('Edit', { file_path: '/repo/scripts/coordination/seat-facts.test.mjs' })],
+  ])('allows %s', (_name, input) => {
+    expect(verdict(input)).toBe('allow');
+  });
+});
