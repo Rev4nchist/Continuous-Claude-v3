@@ -1,15 +1,15 @@
 {
   "version": 1,
-  "note": "Settings for the lane dashboard export (scripts/coordination/export-dash-data.mjs). A limit is null until Dave sets a number: wip_limit, never_started_cap, dave_queue_cap. There is no default of 3. Only the P0 cap of 5 can turn a figure red until Dave sets a limit. board_url is not set here: the loader takes the board page url from the agentic-os-lane-board entry of .claude/artifacts.json.",
+  "note": "Settings for the lane dashboard export (scripts/coordination/export-dash-data.mjs). A limit is null until Dave sets a number: wip_limit, never_started_cap, dave_queue_cap. There is no default. Dave set wip_limit 6 and dave_queue_cap 3 on 2026-12-06; never_started_cap is not set. The page only marks a figure over a limit; nothing is blocked. board_url is not set here: the loader takes the board page url from the agentic-os-lane-board entry of .claude/artifacts.json.",
   "board": "continuous-claude",
   "stale_after_hours": 36,
   "projects_stale_after_hours": 168,
   "band_history_start": "2026-11-07",
   "targets": [
     { "key": "p0_cap", "value": 5, "label": "P0 soft cap", "source": "Lane board rule (COORDINATION.md): at most 5 open P0 lanes." },
-    { "key": "wip_limit", "value": null, "label": "Live work limit", "source": "Not set. Source: Dave. Dave picks a number, or leaves it unset. Until then nothing is marked over a limit." },
+    { "key": "wip_limit", "value": 6, "label": "Live work limit", "source": "Dave, 2026-12-06 evening (tap): wip 6. The page marks, nothing blocks." },
     { "key": "never_started_cap", "value": null, "label": "Cap on never-started lanes", "source": "Not set. Source: Dave. Until then the page ranks Growing projects by net flow." },
-    { "key": "dave_queue_cap", "value": null, "label": "Cap on the Waiting-on-Dave queue", "source": "Not set. Source: Dave. Until then the page marks no queue as too long." },
+    { "key": "dave_queue_cap", "value": 3, "label": "Cap on the Waiting-on-Dave queue", "source": "Dave, 2026-12-06 evening (tap): queue 3. The page marks, nothing blocks." },
     { "key": "window_days", "value": 7, "label": "Window in days", "source": "Page choice: the word \"week\" on the page." },
     { "key": "age_edge_1", "value": 1, "label": "Age edge 1 (days)", "source": "PROPOSAL for the age buckets." },
     { "key": "age_edge_2", "value": 3, "label": "Age edge 2 (days)", "source": "PROPOSAL for the age buckets." },
