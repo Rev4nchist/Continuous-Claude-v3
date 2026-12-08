@@ -14,11 +14,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as PRE from './pre-pr.mjs';
+import { failedFiles, rerunAlone } from './lib/rerun-alone.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
@@ -83,7 +84,7 @@ const loc = (dir, rel) => `  location: '${path.join(dir, rel).replace(/\\/g, '\\
 const notOk = (dir, rel, n, extra = '') => `not ok ${n} - row ${n}\n  ---\n${rel ? `${loc(dir, rel)}\n` : ''}  failureType: 'testCodeFailure'\n${extra}  ...`;
 const counts = (tests, fail, cancelled = 0) => `# tests ${tests}\n# pass ${tests - fail - cancelled}\n# fail ${fail}\n# cancelled ${cancelled}\n`;
 const failTap = (dir, rels, over = {}) => ({ status: 1, stderr: '', stdout: `${rels.map((r, i) => notOk(dir, r, i + 1)).join('\n')}\n${counts(9, over.fail ?? rels.length, over.cancelled ?? 0)}` });
-const PASS_TAP = { status: 0, stdout: counts(3, 0), stderr: '' };
+const PASS_TAP = { status: 0, stdout: `ok 1 - row 1\nok 2 - row 2\n${counts(3, 0)}`, stderr: '' };
 
 /** An exec that answers the skills-tests gate: `first` for the suite, `alone(rel)` for a rerun of one file. Other gates pass. */
 function skillsExec(first, alone = () => PASS_TAP) {
@@ -211,6 +212,7 @@ function realChildren(spec) {
   try { return PRE.defaultExecAsync(spec); } finally { if (held !== undefined) process.env.NODE_TEST_CONTEXT = held; }
 }
 
+// Also pins a known limit the seat accepted (counsel E2): a fault that shows only in the first run, or only beside other files, passes as FLAKE.
 test('RA8: a real flaky file passes the run and is named', async () => {
   const marker = tmp('prepr-ra-marker-', 'ran'); // outside the repo: the run checks that the tree is unchanged
   const dir = makeRepo({ 'scripts/skills/flaky.test.mjs': flakyFile(marker) });
@@ -227,4 +229,78 @@ test('RA8: a real failing file fails the run as REAL', async () => {
   assert.match(r.gate('skills-tests').detail, /^REAL scripts\/skills\/real\.test\.mjs/);
   assert.equal(r.stamp(), null);
   console.log(`# ${r.run.lines.find((l) => l.includes('REAL'))}`);
+});
+
+// ---------- counsel 2026-12-08 (HOLD at 9c77711a): each with a real node --test child ----------
+const childExec = (spec) => realChildren({ ...spec, id: 'skills-tests' });
+const gateFor = (...args) => ({ id: 'g', cmd: 'node', args, cwd: '.', timeoutMs: 60_000 });
+async function direct(dir, args, extra = {}) {
+  const gate = gateFor(...args);
+  const first = await PRE.runGate(gate, { root: dir, exec: childExec, git: () => ({ status: 0, stdout: '', stderr: '' }) });
+  const calls = [];
+  const exec = (spec) => { calls.push(spec); return childExec(spec); };
+  return { first, calls, result: await rerunAlone({ gate, first, root: dir, exec, ...extra }) };
+}
+const imports = "import { test, describe } from 'node:test';\nimport { existsSync, writeFileSync } from 'node:fs';\n";
+
+test('CT1 (T1): a file that only skips its test when run alone is REAL', async () => {
+  const marker = JSON.stringify(tmp('prepr-ra-ct1-', 'ran'));
+  const dir = makeRepo({ 'scripts/skills/s.test.mjs': imports + "const again = existsSync(" + marker + ");\ntest('flips to skip', { skip: again }, () => { writeFileSync(" + marker + ", 'x'); throw new Error('first'); });\n" });
+  const r = await prePr(dir, realChildren);
+  assert.equal(r.gate('skills-tests').status, 'FAIL', r.run.lines.join('\n'));
+  assert.match(r.gate('skills-tests').detail, /^REAL scripts\/skills\/s\.test\.mjs/);
+  assert.equal(r.stamp(), null);
+});
+
+test('CT2 (T2): a helper file that does not register the failing test when run alone is not a FLAKE', async () => {
+  const dir = makeRepo({
+    'scripts/skills/helper.test.mjs': "import { test } from 'node:test';\nexport function register() { test('registered fails', () => { throw new Error('real'); }); }\ntest('own passes', () => {});\n",
+    'scripts/skills/suite.test.mjs': "import { register } from './helper.test.mjs';\nregister();\n",
+  });
+  const r = await prePr(dir, realChildren);
+  assert.equal(r.gate('skills-tests').status, 'FAIL', r.run.lines.join('\n'));
+  assert.doesNotMatch(r.gate('skills-tests').detail, /^FLAKE/);
+  assert.equal(r.stamp(), null);
+});
+
+test('CT3 (T3): describe rows do not hide a failure that the runner counts and no line names', async () => {
+  const dir = makeRepo({ 'scripts/skills/d.test.mjs': imports + "describe('outer', () => { describe('inner', () => { test('leaf', () => { throw new Error('x'); }); }); });\n" });
+  const out = (await direct(dir, ['--test', 'scripts/skills/d.test.mjs'])).first.output;
+  assert.match(out, /^# fail 1$/m);
+  assert.equal(failedFiles(out, dir).files?.length, 1, 'the real shape is still rerun');
+  assert.match(failedFiles(out.replace(/^# fail 1$/m, '# fail 2'), dir).reason ?? '', /counts 2 failure/);
+});
+
+test('CT4 (T4): alone runs are capped per file and per gate, and a capped file is REAL', async () => {
+  const files = {};
+  for (const n of ['a', 'b', 'c']) {
+    const marker = JSON.stringify(tmp('prepr-ra-ct4-', n));
+    files["scripts/skills/" + n + ".test.mjs"] = imports + "test('hangs alone', async () => { if (!existsSync(" + marker + ")) { writeFileSync(" + marker + ", 'x'); throw new Error('first'); } await new Promise((r) => setTimeout(r, 20_000)); });\n";
+  }
+  const dir = makeRepo(files);
+  const t0 = Date.now();
+  const x = await direct(dir, ['--test', 'scripts/skills/*.test.mjs'], { limits: { fileMs: 1500, totalMs: 2500 } });
+  assert.ok(Date.now() - t0 < 15_000, "took " + (Date.now() - t0) + " ms");
+  assert.equal(x.result.status, 'FAIL');
+  assert.match(x.result.detail, /^REAL .*a\.test\.mjs.*b\.test\.mjs.*c\.test\.mjs/);
+  assert.ok(x.calls.every((c) => c.timeoutMs <= 1500), JSON.stringify(x.calls.map((c) => c.timeoutMs)));
+  assert.ok(x.calls.length < 3, 'a file past the total cap is not started');
+});
+
+test('CT5 (E4): a flag in two tokens means no rerun', async () => {
+  const dir = makeRepo({ 'scripts/skills/f.test.mjs': imports + "test('foo', () => { throw new Error('x'); });\n" });
+  const x = await direct(dir, ['--test', '--test-name-pattern', 'foo', 'scripts/skills/f.test.mjs']);
+  assert.equal(x.result.status, 'FAIL');
+  assert.equal(x.calls.length, 0);
+  assert.ok(x.result.notes.some((n) => n.startsWith('no rerun alone: ')));
+});
+
+test('CT6 (E5, PT3): a directory named like a test file and a junction out of the checkout are refused', () => {
+  const dir = makeRepo({ 'scripts/skills/dir.test.mjs/inside.txt': 'x\n' });
+  const outside = tmp('prepr-ra-out-');
+  writeFileSync(path.join(outside, 'o.test.mjs'), '// o\n');
+  symlinkSync(outside, path.join(dir, 'scripts', 'link'), 'junction');
+  for (const rel of ['scripts/skills/dir.test.mjs', 'scripts/link/o.test.mjs']) {
+    assert.match(failedFiles(failTap(dir, [rel]).stdout, dir).reason ?? '', /not a test file of this checkout/, rel);
+  }
 });
