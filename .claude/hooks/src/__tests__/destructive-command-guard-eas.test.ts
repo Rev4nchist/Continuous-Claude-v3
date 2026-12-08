@@ -194,12 +194,13 @@ describe('E: EAS and Expo cloud commands', () => {
     }
   });
 
-  it('F8: a parser throw asks only when the raw text names an EAS word', () => {
+  // The guard answers a rethrow with ask (card guard-throw-asks), so no parser fault allows a command.
+  it('F8: a parser throw names an EAS word, and any other text passes the throw on', () => {
     for (const tool of SHELLS) {
       expect(classifySegments('eas build', tool, throws), tool).toBe(EAS_PATTERN);
       expect(classifySegments('npx testflight', tool, throws), tool).toBe(EAS_PATTERN);
-      expect(classifySegments('git status; cat eas.json', tool, throws), tool + ' no EAS word').toBeNull();
-      expect(classifySegments('ls -la', tool, throws), tool).toBeNull();
+      expect(() => classifySegments('git status; cat eas.json', tool, throws), tool + ' no EAS word').toThrow('forced parser fault');
+      expect(() => classifySegments('ls -la', tool, throws), tool).toThrow('forced parser fault');
     }
   });
 
