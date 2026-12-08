@@ -245,6 +245,43 @@ describe('found by the security review', () => {
     assert.equal((await viaProxy(g.port, 'http://good.example/after')).status, 200);
   });
 
+  it('15: a link whose target does not exist yet cannot lead an output into ~/.claude', () => {
+    const home = path.join(tmp, 'home2');
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    const link = path.join(tmp, 'dangling');
+    // A junction needs no privilege on Windows; elsewhere this is a plain symlink.
+    fs.symlinkSync(path.join(home, '.claude', 'not-made-yet'), link, 'junction');
+    assert.match(String(outputRefusal(link, { home })), /refused/);
+    assert.match(String(outputRefusal(path.join(link, 'a.png'), { home })), /refused/);
+  });
+
+  it('16: every file the command line writes passes the output check', () => {
+    const source = fs.readFileSync(path.join(HERE, 'measure.mjs'), 'utf8');
+    assert.deepEqual(source.split('\n').filter((l) => /writeFileSync\((?!allowed\()/.test(l)).map((l) => l.trim()), []);
+  });
+
+  it('17: a command still waiting when the browser ends fails, and so does a later one', async () => {
+    const { commandQueue } = await import('./cdp.mjs');
+    const sent = [];
+    const queue = commandQueue((message) => sent.push(message));
+    const first = queue.send({ method: 'a' });
+    queue.reply({ id: sent[0].id, result: { x: 1 } });
+    assert.deepEqual(await first, { x: 1 });
+    const waiting = queue.send({ method: 'Page.captureScreenshot' });
+    queue.close('the browser ended');
+    await assert.rejects(waiting, /browser ended/);
+    await assert.rejects(queue.send({ method: 'b' }), /browser ended/);
+    assert.match(fs.readFileSync(path.join(HERE, 'measure.mjs'), 'utf8'), /browser\.on\('exit'/);
+  });
+
+  it('18: a navigation that the browser reports as failed throws', async () => {
+    const { navigate } = await import('./cdp.mjs');
+    const answer = (result) => async () => result;
+    await assert.rejects(navigate(answer({ errorText: 'net::ERR_CERT_AUTHORITY_INVALID' }), 'https://good.example/'), /ERR_CERT_AUTHORITY_INVALID/);
+    await navigate(answer({ frameId: 'f' }), 'https://good.example/');
+    assert.match(fs.readFileSync(path.join(HERE, 'measure.mjs'), 'utf8'), /await navigate\(send, url\)/);
+  });
+
   it('14: a neighbour inside a network of this machine is refused', () => {
     assert.equal(isPublicAddress('2600:1700:1234:5678::1', ['2600:1700:1234:5678:aaaa::5/64']), false);
     assert.equal(isPublicAddress('2600:1700:1234:9999::1', ['2600:1700:1234:5678:aaaa::5/64']), true);
