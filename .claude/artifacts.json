@@ -433,12 +433,12 @@
       "session": "*",
       "refresh": "at-handoff",
       "content_model": "narrative-snapshot",
-      "last_published": "2026-12-06",
+      "last_published": "2026-12-07",
       "verified": {
-        "on": "2026-12-06",
-        "by_session": "610bfde4",
-        "webfetch": "Artifact read of the url at 10:48 CST: owned by you, title CCv3 v1 Done, version 1796575197-970e, 76,507 bytes live. The source file is also 76,507 bytes.",
-        "listing": "Artifact list shows CCv3 v1 Done at this url, updated 2026-12-06. Both checks ran before this entry was written."
+        "on": "2026-12-07",
+        "by_session": "6208bb9d",
+        "webfetch": "Artifact read of the url at 16:10 CST: owned by you, title CCv3 v1 Done, version 1796681405-7310, 79,033 bytes live. Byte-identical to the source file.",
+        "listing": "Artifact list shows CCv3 v1 Done at this url, updated 2026-12-07. Both checks ran before this entry was written."
       },
       "notes": [
         "Hand-maintained by the RE seat. Read the live url with the Artifact tool before any publish, then publish source to this same url.",

@@ -20,7 +20,7 @@ The nightly task `CCv3-Lane-Snapshot` runs the export at 23:55 Central. It write
 
 ## Either account
 
-The page lives in Dave's Notion workspace, not in a claude.ai account. The `notion` MCP server of this machine reaches it from a session on either claude.ai account. It is set in user scope (`~/.claude.json`), not in `.claude/machine-config/mcp.json`. Use only its tools `notion-fetch`, `notion-create-attachment`, `notion-update-page` and `notion-get-file-download-urls`. In the session their runtime names are `mcp__notion__notion-fetch`, `mcp__notion__notion-create-attachment`, `mcp__notion__notion-update-page` and `mcp__notion__notion-get-file-download-urls`. A tool named `mcp__claude_ai_Notion__...` is the connector: never call it here. Never use the claude.ai Notion connector: it belongs to one claude.ai account. If the `notion` server is missing in this session, skip the refresh (step 5): take no lock, write no failed state, report it.
+The page lives in Dave's Notion workspace, not in a claude.ai account. The `notion` MCP server of this machine reaches it from a session on either claude.ai account. It is set in user scope (`~/.claude.json`), not in `.claude/machine-config/mcp.json`. Use only its tools `notion-fetch`, `notion-create-file-upload`, `notion-update-page` and `notion-get-file-download-urls`. In the session their runtime names are `mcp__notion__notion-fetch`, `mcp__notion__notion-create-file-upload`, `mcp__notion__notion-update-page` and `mcp__notion__notion-get-file-download-urls`. A tool named `mcp__claude_ai_Notion__...` is the connector: never call it here. Never use the claude.ai Notion connector: it belongs to one claude.ai account. If the `notion` server is missing in this session, skip the refresh (step 5): take no lock, write no failed state, report it.
 
 ## Rules
 
@@ -40,7 +40,8 @@ The page lives in Dave's Notion workspace, not in a claude.ai account. The `noti
 - Lane titles, lane goals and holder names go on the page (Dave decided).
 - A refresh changes data only. A design change goes through the template in `scripts/coordination/fleetops/` and a pull request.
 - Never pass `allow_deleting_content: true`. If a write asks for it, stop and report: someone added a child page or database.
-- Use only `node` (run from your shell tool), the Read and Write tools, and the four `notion` server tools above. Put no credential anywhere.
+- Use only `node` (run from your shell tool), the Read and Write tools, and the four `notion` server tools above.
+- Credentials (Dave's rule): put no credential anywhere, with one exception. The one-time upload key that `notion-create-file-upload` returns for this one file may go into one file, `<your scratchpad folder>/out/upload-spec.json`. The upload script deletes that file at once, also when it fails, and sends the key only to `api.notion.com`. The key lives about 10 minutes. Never log it, print it, put it on a command line, or put it in a note or a message.
 
 ## Steps
 
@@ -76,8 +77,13 @@ The page lives in Dave's Notion workspace, not in a claude.ai account. The `noti
       From here every stop in steps 6 to 8 ends with the failed release (see Rules). A lock over 20 minutes old counts as dead and the next session takes it over.
 6. Upload and write, in this one turn (an upload expires after 1 hour if it is not placed). First run `node R/scripts/coordination/fleetops-html.mjs --lock-touch --session <sid8>` (exit 3: you lost the lock; stop and report, release nothing).
    0. Read `refresh.json` again. If its `key` is not the manifest `exportedAt`, a newer export ran. Keep the lock (no release). Start again from step 3 with new copies; step 5.2 rekeys the lock to the new `exportedAt`. Restart at most once: on a second newer export, run the failed release with step 6.0. This keeps an older render from overwriting a newer one.
-   1. Read `out/fleetops.html` with the Read tool and `allow_large: true`, so the whole file comes back in one read (it is about 55 KB). Call `notion-create-attachment` with `content` = that text unchanged and `filename` = `FleetOps live board.html`. Keep the `file-upload://<id>` it returns.
-      - Compare the returned `content_length` with `htmlBytes` in `out/manifest.json`. If they differ, the copy is not exact: do not place the upload (it expires by itself), run the failed release with step 6.1, and report.
+   1. Upload the file from disk. Never read `out/fleetops.html` and never copy its text into a tool call.
+      - Call `notion-create-file-upload` with `filename` = `FleetOps live board.html`.
+      - With the Write tool, write `<your scratchpad folder>/out/upload-spec.json`: one JSON object with the `upload_url` and the `upload_headers` that the call returned, and nothing else.
+      - Run at once: `node R/.claude/skills/fleetops-refresh/upload-html.mjs <your scratchpad folder>/out`
+        The script reads the file and deletes it, checks `fleetops.html` against `manifest.json`, sends it, and compares the stored `content_length` with `htmlBytes`. It prints `upload-html: uploaded N bytes, source file-upload://<id>` and exits 0. Keep that source.
+      - If the command did not start at all, overwrite `upload-spec.json` with `{}` with the Write tool.
+      - Exit 1 prints `upload-html: FAILED, <reason>`. Do not place anything: an unplaced upload expires by itself. Do the three steps above once more with a new `notion-create-file-upload` call. A second exit 1: run the failed release with step 6.1, and report the line.
    2. Read `out/page.md`. Replace the single line `{{FLEETOPS_EMBED}}` with `<embed source="file-upload://<id>" />`. Change nothing else.
    3. Run `node R/scripts/coordination/fleetops-html.mjs --lock-touch --session <sid8>` right before the write. Exit 3: you lost the lock; write nothing, release nothing, report it. Then call `notion-update-page` with `command: "replace_content"`, `page_id` = the page id, `new_str` = that text, `allow_async: false`. Do not pass `allow_deleting_content`. A refusal that lists child pages or databases: run the failed release with step 6.3, and report the list. Do not retry.
 7. Read back.
@@ -87,7 +93,7 @@ The page lives in Dave's Notion workspace, not in a claude.ai account. The `noti
    3. Check the uploaded file itself. Call `notion-get-file-download-urls` with the `notion-file-block://...` source of the embed from the read-back. The signed url carries a token and expires in about 5 minutes: never put it on a command line or in a message. Write it alone to `<your scratchpad folder>/out/upload-url.txt` with the Write tool, then run at once:
       `node R/scripts/coordination/fleetops-html.mjs --verify-upload @<your scratchpad folder>/out/upload-url.txt --manifest <your scratchpad folder>/out/manifest.json`
       The script reads the url from the file and deletes the file.
-      It prints `verify-upload: sha ok|MISMATCH, bytes N` and exits 0 only when the uploaded file is byte-identical to the rendered file. A MISMATCH means the copy into the upload was not exact: run steps 6 and 7 again once. A second MISMATCH: follow step 7.5 (it runs the failed release).
+      It prints `verify-upload: sha ok|MISMATCH, bytes N` and exits 0 only when the uploaded file is byte-identical to the rendered file. A MISMATCH means the page holds other bytes than the rendered file: run steps 6 and 7 again once. A second MISMATCH: follow step 7.5 (it runs the failed release).
    4. Fail with a listed id above 0: this is a leak. Replace the page body at once with the single line `FleetOps is being rebuilt.`, also when you lost the lock. Tell Dave the page history in Notion still holds the leaked version and that he must remove it there. Leave the pending flag on. Run the failed release with step 7.4 (exit 3 from the release: report it). Stop.
    5. Fail for another reason: leave the pending flag on, run the failed release with step 7.5, and report what differed. Notion keeps the page history; Dave can restore an older version.
 8. Clear the pending flag. Only when step 7 passed. First run `node R/scripts/coordination/fleetops-html.mjs --lock-touch --session <sid8>` (exit 3: you lost the lock; stop and report, release nothing). Use the `key` from your last read of `refresh.json`.
