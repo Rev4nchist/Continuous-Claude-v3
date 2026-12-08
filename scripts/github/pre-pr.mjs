@@ -97,6 +97,8 @@
  * base_commit. Only HEAD is checked at the last moment. --wait-lock (or PRE_PR_WAIT_LOCK=1) waits up to 60 minutes for a run-lock place in turn.
  * Run-lock lines on stderr: PRE-PR START pid <pid> head <sha8> <heavy|light> free <GB> load <pct> mode <warn|grant>, PRE-PR END pid <pid> head <sha8>
  * <PASS|FAIL> <first failing step> <minutes>; both are also rows of run-locks/runs.jsonl.
+ * A failed node --test gate runs each failed file alone once (lib/rerun-alone.mjs): all pass alone = FLAKE, the gate is PASS and the console, the
+ * stamp, the gate row and the END row name each file; a fail alone = REAL. vitest gates and app gates are never rerun.
  * Exit 0 = no step failed and a stamp was written. Exit 1 = a step failed (any old stamp is removed).
  * Exit 2 = bad usage (no --body, or the body file cannot be read). Exit 3 = an internal error (an exception inside the run,
  * for example a missing review-router.config.json); the message goes to stderr.
@@ -128,6 +130,7 @@ import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
 import { windowsTests } from './test-scripts-list.mjs';
+import { rerunAlone } from './lib/rerun-alone.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
 import { classify, matchGlob } from './review-router.mjs';
@@ -2467,7 +2470,12 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
       : cause ? result(`gate:${gate.id}`, 'SKIP', stopsEvenKeepGoing(cause)
         ? `not run: ${cause.step} failed, and a head that is behind gets no stamp, also with --keep-going (merge fork/${base} by V7.10, then run pre-pr again)`
         : `not run: ${cause.step} failed, and a run stops at the first FAIL (pass --keep-going to run every gate)`)
-        : await measureAsync(() => runGate(withBase(gate, base), { root, exec, git }));
+        : await measureAsync(async () => {
+          const ran = withBase(gate, base);
+          const first = await runGate(ran, { root, exec, git });
+          // A failed node --test file runs alone once before the verdict (card prepr-rerun-alone). App gates stay as they are.
+          return mode === 'app' ? first : rerunAlone({ gate: ran, first, root, exec, log });
+        });
     results.push(gateResult);
     if (ctl.cr && !ctl.cr.done && gateResult.status === 'FAIL' && !warnedGate) { warnedGate = true; log(gateFailedWhileReviewLine(gate.id)); }
     if (ctl.cr) await tick(); // one loop turn between gates: the review's timers and events run (M1)
@@ -2543,9 +2551,10 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
   if (ok) {
     mkdirSync(path.dirname(stampPath), { recursive: true });
     const slim = results.map(({ step, status, detail }) => ({ step, status, detail }));
+    const flakes = results.flatMap((r) => r.flakes ?? []); // test files that failed in a suite and passed alone
     const cr = results.find((r) => r.step === 'coderabbit');
     const crSkipped = cr?.status === 'SKIP';
-    writeFileSync(stampPath, JSON.stringify({ head, branch, at: now.toISOString(), body_sha256: bodySha, base_commit: baseCommit || null, summary_sha256: summary.sha ?? null, summary_ok: summary.ok === true, cr_finished_runs: crFinished, cr_partial_earned: partialSkip.earned, cr_unreviewed_files: partialSkip.unreviewed, cr_skipped: crSkipped, cr_skip_reason: crSkipped ? cr.skipReason ?? null : null, cr_docs_only: crSkipped && cr.skipReason === 'docs-only', cr_answer_key: crSkipped && cr.skipReason === 'answer-key', answer_key_paths: crSkipped && cr.skipReason === 'answer-key' ? cr.answerKeyPaths ?? 0 : 0, docs_verified: docsVerified, cr_retry_minutes: crSkipped ? cr.retryMinutes ?? null : null, results: slim }, null, 2));
+    writeFileSync(stampPath, JSON.stringify({ head, branch, at: now.toISOString(), body_sha256: bodySha, base_commit: baseCommit || null, summary_sha256: summary.sha ?? null, summary_ok: summary.ok === true, cr_finished_runs: crFinished, cr_partial_earned: partialSkip.earned, cr_unreviewed_files: partialSkip.unreviewed, cr_skipped: crSkipped, cr_skip_reason: crSkipped ? cr.skipReason ?? null : null, cr_docs_only: crSkipped && cr.skipReason === 'docs-only', cr_answer_key: crSkipped && cr.skipReason === 'answer-key', answer_key_paths: crSkipped && cr.skipReason === 'answer-key' ? cr.answerKeyPaths ?? 0 : 0, docs_verified: docsVerified, cr_retry_minutes: crSkipped ? cr.retryMinutes ?? null : null, ...(flakes.length ? { flakes } : {}), results: slim }, null, 2));
   }
   return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null, shadow: eng?.shadow ?? null };
 }
@@ -2699,7 +2708,9 @@ export function reportRunEnd({ pid, head, run, startedAt, now = Date.now(), lock
   const minutes = Number(((now - (state.started?.at ?? startedAt)) / MIN).toFixed(1));
   state.ended = true;
   say(`PRE-PR END pid ${pid} head ${head ?? 'none'} ${result} ${failing ?? '-'} ${minutes.toFixed(1)}`);
-  try { lock.logRun({ event: 'end', pid, head: head ?? null, result, failing, minutes }); } catch { /* a log problem never stops the run */ }
+  const flakes = run.results.flatMap((x) => x.flakes ?? []);
+  for (const file of flakes) say(`pre-pr: FLAKE ${file} (failed in the suite, passed alone)`);
+  try { lock.logRun({ event: 'end', pid, head: head ?? null, result, failing, minutes, ...(flakes.length ? { flakes } : {}) }); } catch { /* a log problem never stops the run */ }
 }
 
 /**
