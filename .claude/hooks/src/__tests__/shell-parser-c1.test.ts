@@ -60,14 +60,21 @@ const REMOTES: Record<string, (inSub: boolean) => [string, string]> = {
 };
 
 /** `throwIn`: a git read run in a folder that ends with `dir` throws an error with this code (spawnSync: ETIMEDOUT on the timeout, ENOENT for a missing folder). */
-interface World { scanLeft?: () => number; throwIn?: { dir: string; code: string }; clock?: { left: number }; fixedLeft?: number }
+interface World { scanLeft?: () => number; throwIn?: { dir: string; code: string }; clock?: { left: number }; fixedLeft?: number; parseBudgetMs?: number; parseOpts?: Deps['parseOpts'] }
+/**
+ * For a row that asks what the PARSER says. The gate gives the whole parse 7 s and each PowerShell walker 6 s; under a full
+ * suite two cold pwsh starts can pass 7 s, and the row then reads the clock path instead (card test-f1-5-pwsh-parse-load).
+ */
+const UNHURRIED: World = { parseBudgetMs: 90000, parseOpts: { timeoutMs: 40000 } };
 /** The `timeout` option of each PB-5 push-URL read (the shape judge reads the fetch URL itself, with no option: not counted). */
 let pushReads: { t: number | undefined; leftBefore: number | undefined }[] = [];
 function deps(w: World = {}): Deps {
   const config = JSON.stringify({ decisions: { enforce: true } });
   return {
-    env: { ...process.env, CCV3_DECISIONS_FILE: join(dir, 'decisions.json') },
+    env: { ...process.env, CCV3_DECISIONS_FILE: join(dir, 'decisions.json'), CCV3_GUARD_DECISIONS_LOG: join(dir, 'guard.jsonl') },
     home: '/home/nobody',
+    ...(w.parseBudgetMs === undefined ? {} : { parseBudgetMs: w.parseBudgetMs }),
+    ...(w.parseOpts ? { parseOpts: w.parseOpts } : {}),
     ...(w.scanLeft ? { scanLeft: w.scanLeft } : w.clock ? { scanLeft: () => w.clock!.left } : w.fixedLeft !== undefined ? { scanLeft: () => w.fixedLeft! } : {}),
     readFile: (p: string) => (p.replace(/\\/g, '/').endsWith('/review-router.config.json') ? config : null),
     git: (cwd: string, args: string[], opts?: { timeout?: number }) => {
@@ -162,8 +169,27 @@ describe('F1: a text that does not parse and holds a guarded call is denied', ()
     shipTap();
     landTap(5);
     for (const c of [`pwsh -Command "${PUSH} }"`, `pwsh -c "${MERGE} }"`, `powershell -Command "${PUSH} }"`]) {
-      expect(await patIn(pwsh(c)), c).toBe('parse-error');
+      expect(await patIn(pwsh(c), UNHURRIED), c).toBe('parse-error');
     }
+  }, 300000);
+  it('F1-5b (late parse): the clock path still denies the inner-shell forms and a force push; a plain broken push does not', async () => {
+    const late: World = { parseBudgetMs: 1 };
+    // Known limit, accepted by the seat: PowerShell refuses a script with a parse error, so nothing runs. Untapped it warns.
+    const input = pwsh(`${PUSH} }`);
+    const plain = async () => decide(input, await withParsed(JSON.stringify(input), deps(late))) as { action: string; warn?: unknown };
+    const untapped = await plain();
+    expect(untapped.action).toBe('allow');
+    expect(untapped.warn).toBeTruthy();
+    shipTap();
+    landTap(5);
+    expect((await plain()).action).toBe('allow');
+    const rows: [string, string][] = [
+      [`pwsh -Command "${PUSH} }"`, 'push-target-unresolved'],
+      [`pwsh -c "${MERGE} }"`, 'merge-no-head'],
+      [`powershell -Command "${PUSH} }"`, 'push-target-unresolved'],
+      ['git push --force fork main }', 'push-unsafe'],
+    ];
+    for (const [c, want] of rows) expect(await patIn(pwsh(c), late), c).toBe(want);
   });
   it('F1-6 (control): an inner text that parses stays with the parser (a tapped push in bash -c is not parse-error)', async () => {
     shipTap();

@@ -6309,7 +6309,17 @@ test('FX-P11: the worker writes stdout and stderr to <records>/cli-pairs/shadow-
 });
 
 test('FX-P12: with the real spawn the parent ends at once and the worker lives on to write its log from the primary checkout', async () => {
-  const c = fxCheckouts("setTimeout(() => process.stdout.write(`DONE ${JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) })}\\n`), 4000);\n");
+  // The worker ends only after a release file that is made when the parent is gone, so a slow machine cannot let it finish first. Its wait is bounded.
+  const release = path.join(fxTemp('release'), 'go');
+  const c = fxCheckouts(`import { existsSync } from 'node:fs';
+const end = Date.now() + 20_000;
+const poll = setInterval(() => {
+  const released = existsSync(${JSON.stringify(release)});
+  if (!released && Date.now() < end) return;
+  clearInterval(poll);
+  process.stdout.write(released ? \`DONE \${JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) })}\\n\` : 'NOT RELEASED\\n');
+}, 50);
+`);
   const dir = fxTemp('parent');
   const script = path.join(dir, 'parent.mjs');
   writeFileSync(script, `import { spawnShadowWorker } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'pre-pr.mjs')).href)};
@@ -6319,7 +6329,8 @@ process.stdout.write(JSON.stringify(out));
   const r = spawnSync(process.execPath, [script], { cwd: c.builder, encoding: 'utf8', timeout: 60_000, windowsHide: true });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   const { logPath } = JSON.parse(r.stdout);
-  assert.doesNotMatch(readFileSync(logPath, 'utf8'), /DONE/, 'the parent did not wait for the worker');
+  assert.doesNotMatch(readFileSync(logPath, 'utf8'), /DONE|NOT RELEASED/, 'the parent did not wait for the worker');
+  writeFileSync(release, '');
   assert.equal(await fxWait(() => /DONE .*\n/.test(readFileSync(logPath, 'utf8')), 30_000), true, 'the worker survived the parent');
   const done = JSON.parse(/DONE (.*)\n/.exec(readFileSync(logPath, 'utf8'))[1]);
   assert.equal(fxReal(done.cwd), fxReal(c.primary));

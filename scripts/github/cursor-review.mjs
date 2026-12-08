@@ -165,18 +165,26 @@ function plainRefCount(entries, { now, ref }) {
   return countRuns(entries.filter((e) => e.shadow !== true && !shadowIds.has(e.id)), { now, ref });
 }
 
+/** The start lines of the ledger, without the runs that never started. */
+function startedRows(entries) {
+  const unstarted = new Set(entries.filter((e) => e.notStarted === true && e.id).map((e) => e.id));
+  return entries.filter((e) => e.phase === 'start' && !unstarted.has(e.id));
+}
+
+/** The live starts of the week (purpose review, ref not eval-, shadow starts too) plus the damaged lines. */
+function liveCount({ entries, damaged }, now) {
+  return countRuns(startedRows(entries).filter((e) => e.purpose === 'review' && !String(e.ref ?? '').startsWith('eval-')), { now }) + damaged;
+}
+
 /**
  * The first limit a shadow start meets, as a refusal, or null. All three count STARTS (a retry is a start); notStarted runs used none.
  * A damaged line counts as a start of the weekly reserve and of the live cap. It names no ref, so it counts for no ref.
  */
-function shadowRefusal({ entries, damaged }, { now, ref, reserve, liveCap, refCap }) {
-  const unstarted = new Set(entries.filter((e) => e.notStarted === true && e.id).map((e) => e.id));
-  const starts = entries.filter((e) => e.phase === 'start' && !unstarted.has(e.id));
-  const shadows = starts.filter((e) => e.shadow === true);
-  const live = starts.filter((e) => e.purpose === 'review' && !String(e.ref ?? '').startsWith('eval-'));
+function shadowRefusal(ledger, { now, ref, reserve, liveCap, refCap }) {
+  const shadows = startedRows(ledger.entries).filter((e) => e.shadow === true);
   const limits = [
-    ['shadow-reserve', countRuns(shadows, { now }) + damaged, reserve],
-    ['live-cap', countRuns(live, { now }) + damaged, liveCap],
+    ['shadow-reserve', countRuns(shadows, { now }) + ledger.damaged, reserve],
+    ['live-cap', liveCount(ledger, now), liveCap],
     ['shadow-ref-cap', countRuns(shadows, { now, ref }), refCap],
   ];
   const hit = limits.find(([, count, max]) => count >= max);
@@ -187,16 +195,19 @@ function shadowRefusal({ entries, damaged }, { now, ref, reserve, liveCap, refCa
  * The ledger against every limit of one start: { refusal } or { total } (the runs of the week). Reads only. reserveRun runs it under the ledger lock;
  * checkShadowRun runs it with no lock. The limit defaults live here, for both.
  */
-function startLimits(file, entry, { t, cap = WEEKLY_CAP, perRefCap = PER_REF_CAP, shadowReserve = 100, liveCap = 150, shadowRefCap = 8 }) {
+function startLimits(file, entry, { t, cap = WEEKLY_CAP, perRefCap = PER_REF_CAP, shadowReserve = 100, liveCap = 150, shadowRefCap = 8, sweepCeiling }) {
   const shadow = entry.shadow === true;
+  const swept = sweepCeiling !== undefined;
   let ledger;
   try { ledger = parseLedger(ledgerText(file)); } catch (err) {
-    if (shadow) return { refusal: { ok: false, reason: 'ledger-unreadable', count: 0, detail: `ledger-unreadable: no shadow start without the counts (${err?.code ?? err?.message})` } };
+    if (shadow || swept) return { refusal: { ok: false, reason: 'ledger-unreadable', count: 0, detail: `ledger-unreadable: no ${shadow ? 'shadow' : 'sweep'} start without the counts (${err?.code ?? err?.message})` } };
     ledger = { entries: [], damaged: 0 };
   }
   const { entries } = ledger;
   const total = countRuns(entries, { now: t });
   if (total >= cap) return { refusal: { ok: false, reason: 'cap', count: total } };
+  const live = swept ? liveCount(ledger, t) : 0;
+  if (swept && live >= sweepCeiling) return { refusal: { ok: false, reason: 'sweep-ceiling', count: live } };
   if (shadow) {
     const refused = shadowRefusal(ledger, { now: t, ref: entry.ref, reserve: shadowReserve, liveCap, refCap: shadowRefCap });
     return refused ? { refusal: refused } : { total };
@@ -219,23 +230,32 @@ export function checkShadowRun(file, ref, { now = Date.now, ...limits } = {}) {
  * entry.shadow === true is a pre-pr shadow start (card re-gate-shadow-run). It takes no perRefCap. It is refused with 'shadow-reserve' (shadowReserve shadow
  * starts in 7 days), 'live-cap' (liveCap live starts: purpose review, ref not eval-), 'shadow-ref-cap' (shadowRefCap shadow starts on this ref) or
  * 'ledger-unreadable' (any read error but a missing file: it fails closed).
+ * Option sweepCeiling (a start of the sweep): refused with 'sweep-ceiling' at that many live starts and damaged lines, and with 'ledger-unreadable' as above.
  */
-export function reserveRun(file, entry, { now = Date.now, cap, perRefCap, shadowReserve, liveCap, shadowRefCap, ...lockOpts } = {}) {
+export function reserveRun(file, entry, { now = Date.now, cap, perRefCap, shadowReserve, liveCap, shadowRefCap, sweepCeiling, ...lockOpts } = {}) {
   mkdirSync(path.dirname(file), { recursive: true });
   return withLock(file, lockOpts, () => {
     const t = now();
-    const { refusal, total } = startLimits(file, entry, { t, cap, perRefCap, shadowReserve, liveCap, shadowRefCap });
+    const { refusal, total } = startLimits(file, entry, { t, cap, perRefCap, shadowReserve, liveCap, shadowRefCap, sweepCeiling });
     if (refusal) return refusal;
     const id = randomUUID();
     const line = { ts: new Date(t).toISOString(), phase: 'start', id, ref: entry.ref, model: entry.model, band: entry.band ?? null, sessionId: entry.sessionId ?? null, repo: entry.repo ?? null, purpose: normalizePurpose(entry.purpose), ...(entry.shadow === true ? { shadow: true } : {}) };
-    appendFileSync(file, `${JSON.stringify(line)}\n`);
+    appendLedgerLine(file, line);
     return { ok: true, id, count: total + 1 };
   });
 }
 
+/** Appends one ledger line. A tail with no newline (a torn write) is closed first, so the new line is not lost inside the damaged one. */
+function appendLedgerLine(file, line) {
+  let text = '';
+  try { text = ledgerText(file); } catch { /* the append below reports a file that cannot be written */ }
+  const lead = text === '' || text.endsWith('\n') ? '' : '\n';
+  appendFileSync(file, `${lead}${JSON.stringify(line)}\n`);
+}
+
 /** Appends the end line of a run. It carries repo (null when unknown) and purpose (other when unknown), like the start line. */
 export function finishRun(file, id, patch, { now = Date.now } = {}) {
-  appendFileSync(file, `${JSON.stringify({ ts: new Date(now()).toISOString(), phase: 'end', id, ...patch, repo: patch.repo ?? null, purpose: normalizePurpose(patch.purpose) })}\n`);
+  appendLedgerLine(file, { ts: new Date(now()).toISOString(), phase: 'end', id, ...patch, repo: patch.repo ?? null, purpose: normalizePurpose(patch.purpose) });
 }
 
 // ---------- prompt ----------
