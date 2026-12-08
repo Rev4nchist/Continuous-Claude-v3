@@ -1325,8 +1325,9 @@ function classifySegments(view, tool, parse = parseExecutable) {
     for (const read of /* @__PURE__ */ new Set([typed, uncommented(typed)])) {
       for (const seg of parse(read).segments) if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
     }
-  } catch {
+  } catch (err) {
     if (EAS_WORD.test(view)) return EAS_PATTERN;
+    throw err;
   }
   return null;
 }

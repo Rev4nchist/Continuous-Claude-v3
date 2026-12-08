@@ -674,9 +674,10 @@ export function classifySegments(view: string, tool: string, parse = parseExecut
     for (const read of new Set([typed, uncommented(typed)])) {
       for (const seg of parse(read).segments) if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
     }
-  } catch {
-    // fail-open for every pattern but one: a text that names an EAS word asks.
+  } catch (err) {
+    // Fail closed: a text that names an EAS word asks by that name. Any other throw passes on and becomes a verdict.
     if (EAS_WORD.test(view)) return EAS_PATTERN;
+    throw err;
   }
   return null;
 }
@@ -803,6 +804,7 @@ function unparsedRedirect(bare: string): string | null {
  * with its redirects blanked, then the fail-closed row for a redirect target nothing could read.
  * A parser that throws is a verdict too (fail closed): the backstops still run, then the parse error is the pattern.
  * It is returned at every depth, so the catch around a wrapper payload cannot swallow it.
+ * A throw in the depth-0 backstop readings leaves this function, and the guard's decideOrAsk answers it.
  */
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash'): string | null {
   let hit: string | null = null;
