@@ -234,7 +234,7 @@ import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } f
 import { HELD_LANES_TIMEOUT_MS, ownCardBranch, readHeldLanes } from './shared/held-lanes.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
 import { CALL_START, GLOBAL_OPT, PATH_PREFIX, VAL, gitCallRe, isGitToken, isSafeToken, safeCallRe } from './shared/git-call.js';
-import { logGuardDecision, logGuardError, maskSecrets } from './shared/guard-log.js';
+import { boundedForMask, logGuardDecision, logGuardError, maskSecrets } from './shared/guard-log.js';
 import { blankInertQuotes, docAppendReadable, isDocAppend, isTextOnlyCommand } from './shared/inert-quotes.js';
 import { maskQuoted, quotedSpans } from './shared/mask-quotes.js';
 import { routerFlag } from './shared/router-config.js';
@@ -4336,7 +4336,8 @@ export function denyCommandHead(input: HookInput, deps?: Deps): string | undefin
     const ids = deps.holdoutIds(input.cwd || process.cwd());
     if (countIdsIn(`${cmd.text}\n${cmd.text.replace(/\0/g, '')}`, ids) > 0) return undefined;
     // maskSecrets first: its opaque-run mask needs a digit, so a digit written N before it would hide a token from it (CR run 1).
-    return maskSecrets(cmd.text).replace(/\b[0-9a-f]{7,40}\b/gi, '<sha>').replace(/\d+/g, 'N');
+    // The id scan above reads the whole text. The mask reads the bounded text: a deny must be printed inside the hook's time limit.
+    return maskSecrets(boundedForMask(cmd.text)).replace(/\b[0-9a-f]{7,40}\b/gi, '<sha>').replace(/\d+/g, 'N');
   } catch {
     return undefined;
   }
