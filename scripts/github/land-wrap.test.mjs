@@ -233,6 +233,13 @@ test('the last START or END in a note decides whether a run is open', () => {
   assert.deepEqual(openStarts(lane('PRE-PR END FAIL abc. PRE-PR START def (waiting).')), [{ lane: 'a', text: 'PRE-PR START def (waiting)' }]);
 });
 
+test('each kind of run is open on its own: an END of one kind closes no START of the other', () => {
+  const lane = (note) => [{ id: 'a', state: 'active', note }];
+  assert.deepEqual(openStarts(lane('PRE-PR START abc. HOOK BUILD END PASS abc.')), [{ lane: 'a', text: 'PRE-PR START abc' }]);
+  assert.deepEqual(openStarts(lane('HOOK BUILD START one. PRE-PR END PASS abc.')), [{ lane: 'a', text: 'HOOK BUILD START one' }]);
+  assert.deepEqual(openStarts(lane('PRE-PR START abc. HOOK BUILD START one.')).map((o) => o.text), ['PRE-PR START abc', 'HOOK BUILD START one']);
+});
+
 test('a failed fetch of main stops the run before the band is read', () => {
   const w = world({ fetchFails: true });
   delete w.deps.config;
