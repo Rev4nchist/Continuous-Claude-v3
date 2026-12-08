@@ -59,6 +59,10 @@ const ciJob = (name, k, over = {}) => ({
   id: 101 + k, name, app: { slug: 'github-actions' }, status: 'completed', conclusion: 'success', started_at: '2026-10-26T00:31:00Z', ...over,
 });
 const CI_GREEN = CI_JOBS.map((name, k) => ciJob(name, k));
+// A repo that is not the CCv3 repo: the contract review-status reads from CCv3 main, and its one CI job.
+const APP_ENTRY = Object.freeze({ remote: 'origin', required_checks: ['checks'], reviewers: 'none', cli_review: false, migrations: 'none' });
+const APP_OK = Object.freeze({ contract: APP_ENTRY, problem: null });
+const APP_CHECKS = Object.freeze(ciJob('checks', 0, { id: 301 }));
 /** CI_GREEN without the named jobs: a test swaps in its own run for one job instead of adding a second run of that name. */
 const ciExcept = (...names) => CI_GREEN.filter((j) => !names.includes(j.name));
 
@@ -1860,7 +1864,7 @@ test('proof: no exemption for a person commit, an unsigned commit, a User accoun
 });
 
 test('proof: proofGate false (a repo other than CCv3) skips the check', () => {
-  const r = evaluate({ ...input({ proofBody: '' }), proofGate: false });
+  const r = evaluate({ ...input({ proofBody: '', ci: [APP_CHECKS] }), proofGate: false, appContract: APP_OK });
   assert.equal(r.ready, true, readyOrWhy(r));
   assert.equal(r.proof.status, 'off');
   assert.equal(proofReasons(r).length, 0);
@@ -3385,7 +3389,8 @@ const withCiJobs = (f) => {
   const have = new Set(f.checkRuns.map((c) => c.name));
   const at = f.checkRuns.find((c) => c.name === 'ratchets')?.started_at ?? f.headCommittedAt;
   const added = CI_GREEN.filter((j) => !have.has(j.name)).map((j, k) => ({ ...j, id: 900000000000 + k, started_at: at }));
-  return { ...f, checkRuns: [...f.checkRuns, ...added] };
+  // The fixtures hold proofGate false (their old PR bodies have no proof block), so their floor comes in as a contract: the same 8 jobs.
+  return { ...f, appContract: { contract: { ...APP_ENTRY, required_checks: CI_JOBS }, problem: null }, checkRuns: [...f.checkRuns, ...added] };
 };
 // The merged PR as it stood while open: only the PR state changes, so the reasons left are the review reasons.
 const asOpen = (f) => ({ ...f, pull: { ...f.pull, state: 'open', merged: false, draft: false, mergeable_state: 'clean' } });
@@ -4110,18 +4115,47 @@ test('NC12b: a details_url with no /actions/runs/<id>/ shares the key "?": the n
   assert.ok(mixed.reasons.includes('check "semgrep" is completed/failure'), why(mixed));
 });
 
-// F2 (Opus review): the required-checks and base lines apply only where the proof gate applies (PROOF_REPOS: CCv3). Another repo
-// has other workflows, so the 8 CCv3 job names say nothing about it.
+// F2 (Opus review): the 8 CCv3 job names and the base line apply only where the proof gate applies (PROOF_REPOS: CCv3). Another repo
+// has other workflows: its floor is the required_checks of its contract (card factory-repo-contract).
 const BASE_LINE = /^base branch ".*" is not main/;
-test('NC13a: proofGate false: zero check runs read no required-checks line, and a base other than main reads no base line', () => {
-  const zero = evaluate({ ...input({ runs: [], ci: [] }), proofGate: false });
-  assert.equal(checksLineOf(zero), null, why(zero));
-  const stacked = input({ ci: [] });
+test('NC13a: proofGate false: another repo is held to its own contract jobs, not the CCv3 jobs, and reads no base line', () => {
+  const stacked = input({ ci: [APP_CHECKS] });
   stacked.pull.base = { ref: 'feat/x' };
-  const r = evaluate({ ...stacked, proofGate: false });
+  const r = evaluate({ ...stacked, proofGate: false, appContract: APP_OK });
   assert.equal(r.reasons.some((x) => BASE_LINE.test(x)), false, why(r));
   assert.equal(checksLineOf(r), null, why(r));
-  assert.equal(r.ready, true, `Greptile green, no CI, another repo: today's rule reads READY: ${why(r)}`);
+  assert.equal(r.ready, true, `the contract job is green, so no CCv3 job name is asked for: ${why(r)}`);
+});
+
+// Card factory-repo-contract (audit T2, E1). A repo that is not the CCv3 repo has a CI floor: the required_checks of its contract.
+test('FC1: an app head with zero check runs is NOT ready and names the missing contract job (T2)', () => {
+  const r = evaluate({ ...input({ ci: [] }), proofGate: false, appContract: APP_OK });
+  assert.equal(r.ready, false, why(r));
+  assert.deepEqual(checksOf(r)?.names, ['checks'], why(r));
+});
+
+test('FC2: no contract, a refused contract and an omitted input are all NOT ready (fail closed)', () => {
+  for (const appContract of [undefined, null, { contract: null, problem: 'no appRepos entry' }]) {
+    const r = evaluate({ ...input({ ci: [APP_CHECKS] }), proofGate: false, appContract });
+    assert.equal(r.ready, false, why(r));
+    assert.ok(r.reasons.some((x) => /^no app contract/.test(x)), why(r));
+  }
+});
+
+test('FC3: a contract job that ended skipped is not green, and a green re-run clears an older failure', () => {
+  const skipped = evaluate({ ...input({ ci: [{ ...APP_CHECKS, conclusion: 'skipped' }] }), proofGate: false, appContract: APP_OK });
+  assert.equal(skipped.ready, false, why(skipped));
+  assert.equal(checksOf(skipped)?.kind, ENDED, why(skipped));
+  const url = 'https://github.com/o/r/actions/runs/9/job/1';
+  const rerun = [{ ...APP_CHECKS, id: 1, conclusion: 'failure', details_url: url }, { ...APP_CHECKS, id: 2, details_url: url }];
+  const r = evaluate({ ...input({ ci: rerun }), proofGate: false, appContract: APP_OK });
+  assert.equal(r.ready, true, why(r));
+});
+
+test('FC4: a job of the right name from another app is not the contract job', () => {
+  const r = evaluate({ ...input({ ci: [{ ...APP_CHECKS, app: { slug: 'someone-else' } }] }), proofGate: false, appContract: APP_OK });
+  assert.equal(r.ready, false, why(r));
+  assert.deepEqual(checksOf(r)?.names, ['checks'], why(r));
 });
 
 test('NC13b: proofGate true (the default) with zero check runs reads the required-checks line', () => {
@@ -4199,7 +4233,7 @@ test('NC16: requiredChecksAgeMin holds the whole minutes since the push, only fo
   const stacked = CASE1([]);
   stacked.pull.base = { ref: 'feat/x' };
   assert.equal(evaluate(stacked).requiredChecksAgeMin, null, 'base not main: no missing line');
-  assert.equal(evaluate({ ...CASE1([]), proofGate: false }).requiredChecksAgeMin, null, 'proof gate off: no missing line');
+  assert.equal(evaluate({ ...CASE1([]), proofGate: false }).requiredChecksAgeMin, null, 'proof gate off and no contract: no missing line');
   for (const r of [evaluate(CASE1([])), evaluate(CASE2([]))]) assert.equal(r.reasons.some((x) => /\d+ min\b/.test(x)), false, why(r));
 });
 
@@ -4480,7 +4514,7 @@ test('MT7: mergeOnlyOf lives in review-status.mjs and cr-paid.mjs still exports 
 // Lane app-pr-ready-land, PR 1 (seat ruling 2026-11-30 13:58). A repo that is not the CCv3 repo gets its reviewer rule from
 // appRepos["owner/name"].reviewers in the CCv3 checkout's review-router.config.json (never from the PR): `none` or Greptile (the default).
 const SCRATCH = 'Rev4nchist/factory-scratch-check';
-const appInput = (over = {}) => ({ ...input({ runs: [], prBody: 'Summary text.', ...over.input }), proofGate: false, ...over.top });
+const appInput = (over = {}) => ({ ...input({ runs: [], ci: [APP_CHECKS], prBody: 'Summary text.', ...over.input }), proofGate: false, appContract: APP_OK, ...over.top });
 
 test('AR1: appReviewersOf says none only for a listed non-CCv3 repo with the literal value none; every other case is greptile', () => {
   assert.equal(typeof RS.appReviewersOf, 'function', 'review-status.mjs must export appReviewersOf');
@@ -4893,6 +4927,59 @@ test('AM4: the committed review-router.config.json records none for the scratch 
   assert.equal(RS.appReviewersOf(cfg, 'Rev4nchist/Factory-Scratch-Check'), 'none');
   assert.equal(RS.appReviewersOf(cfg, 'Rev4nchist/Continuous-Claude-v3'), 'greptile', 'the CCv3 repo keeps Greptile');
   assert.equal(RS.appReviewersOf(cfg, 'someone/else'), 'greptile', 'an unlisted repo keeps Greptile');
+});
+
+// Card factory-repo-contract: the whole appRepos entry is one contract, validated on load.
+const fcConfig = (entry, key = 'rev4nchist/factory-scratch-check') => ({ appRepos: { [key]: entry } });
+const FC_MIGRATIONS = { dir: 'supabase/migrations', db_url_env: 'APP_DB_URL', applied_table: 'public.__migrations' };
+
+test('FC5: appContractOf returns a full valid entry, with migrations none or a folder rule', () => {
+  for (const migrations of ['none', FC_MIGRATIONS]) {
+    const entry = { ...APP_ENTRY, migrations };
+    assert.deepEqual(RS.appContractOf(fcConfig(entry), SCRATCH), { contract: entry, problem: null });
+  }
+});
+
+test('FC6: appContractOf refuses every bad shape with a problem text and no contract', () => {
+  const without = (k) => Object.fromEntries(Object.entries(APP_ENTRY).filter(([n]) => n !== k));
+  const bad = [
+    ...Object.keys(APP_ENTRY).map((k) => [`no ${k}`, without(k)]),
+    ['unknown key', { ...APP_ENTRY, required_check: ['checks'] }],
+    ...['', '-x', 'a b', 'a/b', 7].map((v) => [`remote ${v}`, { ...APP_ENTRY, remote: v }]),
+    ...[[], 'checks', ['checks', 'checks'], [' '], [1]].map((v) => [`required_checks ${JSON.stringify(v)}`, { ...APP_ENTRY, required_checks: v }]),
+    ['reviewers', { ...APP_ENTRY, reviewers: 'coderabbit' }],
+    ['cli_review', { ...APP_ENTRY, cli_review: 'false' }],
+    ...[null, {}, 'None', { ...FC_MIGRATIONS, dir: '../x' }, { ...FC_MIGRATIONS, dir: '/abs' }, { ...FC_MIGRATIONS, db_url_env: 'CONTINUOUS_CLAUDE_DB_URL' },
+      { ...FC_MIGRATIONS, db_url_env: 'postgresql://u@h/db' }, { ...FC_MIGRATIONS, applied_table: 'a; drop' }, { ...FC_MIGRATIONS, extra: 1 }]
+      .map((v) => [`migrations ${JSON.stringify(v)}`, { ...APP_ENTRY, migrations: v }]),
+    ['entry is a list', []],
+  ];
+  for (const [what, entry] of bad) {
+    const got = RS.appContractOf(fcConfig(entry), SCRATCH);
+    assert.equal(got.contract, null, what);
+    assert.ok(typeof got.problem === 'string' && got.problem.length > 0, what);
+  }
+  for (const config of [null, {}, { appRepos: [] }, { appRepos: { 'o/r': APP_ENTRY, 'O/R': APP_ENTRY } }]) assert.equal(RS.appContractOf(config, 'o/r').contract, null, JSON.stringify(config));
+  const ccv3 = 'Rev4nchist/Continuous-Claude-v3';
+  assert.equal(RS.appContractOf(fcConfig(APP_ENTRY, ccv3.toLowerCase()), ccv3).contract, null, 'the CCv3 repo has no app contract');
+});
+
+test('FC7: appContractFromMain reads main of the primary checkout, never the branch, and every read problem gives no contract', () => {
+  const text = (remote) => JSON.stringify(fcConfig({ ...APP_ENTRY, remote }));
+  const f = arFixture(text('origin'), text('evil'));
+  const notGit = mkdtempSync(path.join(tmpdir(), 'fc-nogit-'));
+  try {
+    assert.equal(RS.appContractFromMain(SCRATCH, f.wt).contract?.remote, 'origin');
+    assert.equal(RS.appContractFromMain(SCRATCH, notGit).contract, null);
+  } finally { rmSync(f.root, { recursive: true, force: true }); rmSync(notGit, { recursive: true, force: true }); }
+});
+
+test('FC8: the committed config gives the scratch repo a valid contract that matches the factory CI jobs', () => {
+  const cfg = JSON.parse(readFileSync(new URL('../../review-router.config.json', import.meta.url), 'utf8'));
+  const got = RS.appContractOf(cfg, SCRATCH);
+  assert.equal(got.problem, null);
+  assert.equal(got.contract.remote, 'origin');
+  assert.deepEqual(got.contract.required_checks, ['checks', 'gitleaks']);
 });
 
 test('ER21: reader readEngineInput: a via:"pre-pr" finish line names its run (finishedRunIds) and is never a pinned run, so a shadow record at a head with a start mark counts', () => {
