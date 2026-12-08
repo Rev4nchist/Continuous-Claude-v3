@@ -56,8 +56,18 @@ var MASKS = [
 function maskSecrets(text) {
   return MASKS.reduce((acc, [re, to]) => acc.replace(re, to), text);
 }
+var MASK_INPUT_CHARS = 4096;
+function boundedForMask(text) {
+  if (text.length <= MASK_INPUT_CHARS) return text;
+  let head = text.slice(0, MASK_INPUT_CHARS);
+  const quote = head.search(/["']/);
+  if (quote >= 0) head = head.slice(0, quote);
+  let end = head.length;
+  while (end > 0 && !/\s/.test(head[end - 1])) end -= 1;
+  return `${head.slice(0, end)}***`;
+}
 function commandHead(command) {
-  return maskSecrets(command).replace(/\s+/g, " ").trim().slice(0, COMMAND_HEAD_CHARS);
+  return maskSecrets(boundedForMask(command)).replace(/\s+/g, " ").trim().slice(0, COMMAND_HEAD_CHARS);
 }
 function shouldWrite(env) {
   return !!env.CCV3_GUARD_DECISIONS_LOG || !Object.hasOwn(env, "VITEST");
@@ -82,7 +92,7 @@ var PATH_MASKS = [
 function maskedPath(value, max = PATH_CHARS) {
   if (typeof value !== "string" || !value) return void 0;
   const kept = [];
-  const shielded = value.replace(UUID_SEGMENT, (_m, sep2, uuid) => {
+  const shielded = boundedForMask(value).replace(UUID_SEGMENT, (_m, sep2, uuid) => {
     kept.push(uuid);
     return `${sep2}${MARK_OPEN}${kept.length - 1}${MARK_CLOSE}`;
   });
@@ -109,7 +119,7 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       hook,
       tool,
       decision,
-      reason: maskSecrets(String(reason)).replace(/\s+/g, " ").trim().slice(0, REASON_CHARS),
+      reason: maskSecrets(boundedForMask(String(reason))).replace(/\s+/g, " ").trim().slice(0, REASON_CHARS),
       session_id: input?.session_id || "",
       agent: !!agent,
       source: guardSource(env)
