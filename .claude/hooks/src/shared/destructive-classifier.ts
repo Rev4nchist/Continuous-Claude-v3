@@ -801,12 +801,29 @@ function unparsedRedirect(bare: string): string | null {
  * its `>`). Only when that finds nothing do the others run: the text with its line continuations joined
  * (`git \<newline>push --force`: the patterns and the quote strip read the raw text), then each of those
  * with its redirects blanked, then the fail-closed row for a redirect target nothing could read.
+ * A parser that throws is a verdict too (fail closed): the backstops still run, then the parse error is the pattern.
+ * It is returned at every depth, so the catch around a wrapper payload cannot swallow it.
  */
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash'): string | null {
-  const hit = classifyShell(command, depth, tool);
-  if (hit || typeof command !== 'string' || depth > 0) return hit;
+  let hit: string | null = null;
+  let failed: string | null = null;
+  try {
+    hit = classifyShell(command, depth, tool);
+  } catch (err) {
+    failed = parseErrorPattern(err);
+  }
+  if (hit || typeof command !== 'string' || depth > 0) return hit ?? failed;
   // The backstops: the raw text, no parser, after every parsed reading found nothing.
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null);
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : failed);
+}
+
+export const PARSE_ERROR_PREFIX = 'parse error';
+
+/** The pattern name for a text the guard could not read. A RegExp error quotes its whole source first, so the cause is at the end. */
+export function parseErrorPattern(err: unknown): string {
+  const error = err instanceof Error ? err : new Error(String(err));
+  const cause = error.message.slice(error.message.lastIndexOf('/: ') + 1).replace(/^: /, '').slice(-60);
+  return `${PARSE_ERROR_PREFIX} (${error.name}: ${cause})`;
 }
 
 function classifyShell(command: string, depth: number, tool: string): string | null {
@@ -871,27 +888,24 @@ function classifyText(command: string, depth: number, tool: string): string | nu
   const view = executableView(command, tool);
   const segHit = classifySegments(view, tool);
   if (segHit) return segHit;
+  // No catch here: a parser throw reaches classifyDestructive and becomes a parse-error verdict.
   if (depth < 4) {
-    try {
-      // parseExecutable follows bash rules, where a backtick starts a command substitution.
-      // In PowerShell the backtick is only the escape character, so resolve escapes first
-      // (normalizeEscapes), or an escaped quote in a message ("say `"git reset --hard`"")
-      // parses as a command.
-      const { segments, substitutions } = parseExecutable(normalizeEscapes(view, tool));
-      const wrapped = segments.map((s) => matchWrapper(s, tool));
-      const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
-      if (interpHit) return interpHit;
-      // A powershell/pwsh payload runs as PowerShell, whichever tool launched it.
-      const payloads = [
-        ...wrapped.flatMap((w) => (w ? [{ text: w.payload, tool: w.shell === 'powershell' ? 'PowerShell' : tool }] : [])),
-        ...substitutions.map((s) => ({ text: s, tool })),
-      ];
-      for (const payload of payloads) {
-        const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
-        if (inner) return inner;
-      }
-    } catch {
-      // fail-open: a parser hiccup must never brick the guard
+    // parseExecutable follows bash rules, where a backtick starts a command substitution.
+    // In PowerShell the backtick is only the escape character, so resolve escapes first
+    // (normalizeEscapes), or an escaped quote in a message ("say `"git reset --hard`"")
+    // parses as a command.
+    const { segments, substitutions } = parseExecutable(normalizeEscapes(view, tool));
+    const wrapped = segments.map((s) => matchWrapper(s, tool));
+    const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
+    if (interpHit) return interpHit;
+    // A powershell/pwsh payload runs as PowerShell, whichever tool launched it.
+    const payloads = [
+      ...wrapped.flatMap((w) => (w ? [{ text: w.payload, tool: w.shell === 'powershell' ? 'PowerShell' : tool }] : [])),
+      ...substitutions.map((s) => ({ text: s, tool })),
+    ];
+    for (const payload of payloads) {
+      const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
+      if (inner) return inner;
     }
   }
   return null;

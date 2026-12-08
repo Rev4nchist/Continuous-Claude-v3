@@ -1271,9 +1271,21 @@ function unparsedRedirect(bare) {
   return "unparsed redirect target";
 }
 function classifyDestructive(command, depth = 0, tool = "Bash") {
-  const hit = classifyShell(command, depth, tool);
-  if (hit || typeof command !== "string" || depth > 0) return hit;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null);
+  let hit = null;
+  let failed = null;
+  try {
+    hit = classifyShell(command, depth, tool);
+  } catch (err) {
+    failed = parseErrorPattern(err);
+  }
+  if (hit || typeof command !== "string" || depth > 0) return hit ?? failed;
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : failed);
+}
+var PARSE_ERROR_PREFIX = "parse error";
+function parseErrorPattern(err) {
+  const error = err instanceof Error ? err : new Error(String(err));
+  const cause = error.message.slice(error.message.lastIndexOf("/: ") + 1).replace(/^: /, "").slice(-60);
+  return `${PARSE_ERROR_PREFIX} (${error.name}: ${cause})`;
 }
 function classifyShell(command, depth, tool) {
   const hit = classifyText(command, depth, tool);
@@ -1308,20 +1320,17 @@ function classifyText(command, depth, tool) {
   const segHit = classifySegments(view, tool);
   if (segHit) return segHit;
   if (depth < 4) {
-    try {
-      const { segments, substitutions } = parseExecutable(normalizeEscapes(view, tool));
-      const wrapped = segments.map((s) => matchWrapper(s, tool));
-      const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
-      if (interpHit) return interpHit;
-      const payloads = [
-        ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }] : []),
-        ...substitutions.map((s) => ({ text: s, tool }))
-      ];
-      for (const payload of payloads) {
-        const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
-        if (inner) return inner;
-      }
-    } catch {
+    const { segments, substitutions } = parseExecutable(normalizeEscapes(view, tool));
+    const wrapped = segments.map((s) => matchWrapper(s, tool));
+    const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
+    if (interpHit) return interpHit;
+    const payloads = [
+      ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }] : []),
+      ...substitutions.map((s) => ({ text: s, tool }))
+    ];
+    for (const payload of payloads) {
+      const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
+      if (inner) return inner;
     }
   }
   return null;
