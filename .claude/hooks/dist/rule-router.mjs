@@ -26,7 +26,10 @@ function guardLogPath(env = process.env) {
   const home = env.USERPROFILE || env.HOME || homedir();
   return env.CCV3_GUARD_DECISIONS_LOG || join(home, ".claude", "logs", "guard-decisions.jsonl");
 }
-var SECRET_NAME = "[\\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)[\\w.-]*";
+var SECRET_WORD = "(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)";
+var NAME_START = "(?<![\\w.-])";
+var ASSIGNED_NAME = `${NAME_START}(?=[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
+var FLAG_NAME = `${NAME_START}(?=[\\w.]*-[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
 var MASKS = [
   // A URL inside quotes may hold a password with a space: the closing quote ends it, not the space.
   [/(["'])([a-z][\w+.-]*:\/\/)[^\s/@:"']+:(?:(?!\1)[^/@])+@/gi, "$1$2***@"],
@@ -41,8 +44,8 @@ var MASKS = [
   // `sshpass -p pw ssh host`
   [/(\bsshpass\s+-p\s*)(?:"[^"]*"|'[^']*'|[^\s"']+)/g, "$1***"],
   [/\b(Bearer|Basic|Token)\s+[^\s'"]+/gi, "$1 ***"],
-  [new RegExp(`(${SECRET_NAME})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2***"],
-  [new RegExp(`(--?${SECRET_NAME})(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, "gi"), "$1$2***"],
+  [new RegExp(`${ASSIGNED_NAME}(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2***"],
+  [new RegExp(`${FLAG_NAME}(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, "gi"), "$1$2***"],
   [/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "***"],
   [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, "***"],
   [/\bgithub_pat_\w+/g, "***"],
@@ -57,8 +60,18 @@ var MASKS = [
 function maskSecrets(text) {
   return MASKS.reduce((acc, [re, to]) => acc.replace(re, to), text);
 }
+var MASK_INPUT_CHARS = 4096;
+function boundedForMask(text) {
+  if (text.length <= MASK_INPUT_CHARS) return text;
+  let head = text.slice(0, MASK_INPUT_CHARS);
+  const quote = head.search(/["']/);
+  if (quote >= 0) head = head.slice(0, quote);
+  let end = head.length;
+  while (end > 0 && !/\s/.test(head[end - 1])) end -= 1;
+  return `${head.slice(0, end)}***`;
+}
 function commandHead(command) {
-  return maskSecrets(command).replace(/\s+/g, " ").trim().slice(0, COMMAND_HEAD_CHARS);
+  return maskSecrets(boundedForMask(command)).replace(/\s+/g, " ").trim().slice(0, COMMAND_HEAD_CHARS);
 }
 function shouldWrite(env) {
   return !!env.CCV3_GUARD_DECISIONS_LOG || !Object.hasOwn(env, "VITEST");
@@ -83,7 +96,7 @@ var PATH_MASKS = [
 function maskedPath(value, max = PATH_CHARS) {
   if (typeof value !== "string" || !value) return void 0;
   const kept = [];
-  const shielded = value.replace(UUID_SEGMENT, (_m, sep2, uuid) => {
+  const shielded = boundedForMask(value).replace(UUID_SEGMENT, (_m, sep2, uuid) => {
     kept.push(uuid);
     return `${sep2}${MARK_OPEN}${kept.length - 1}${MARK_CLOSE}`;
   });
@@ -110,7 +123,7 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       hook,
       tool,
       decision,
-      reason: maskSecrets(String(reason)).replace(/\s+/g, " ").trim().slice(0, REASON_CHARS),
+      reason: maskSecrets(boundedForMask(String(reason))).replace(/\s+/g, " ").trim().slice(0, REASON_CHARS),
       session_id: input?.session_id || "",
       agent: !!agent,
       source: guardSource(env)
@@ -131,7 +144,7 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
 }
 var ERROR_FIELD_CHARS = 200;
 function oneLine(text) {
-  return maskSecrets(text).replace(/\s+/g, " ").trim().slice(0, ERROR_FIELD_CHARS);
+  return maskSecrets(boundedForMask(text)).replace(/\s+/g, " ").trim().slice(0, ERROR_FIELD_CHARS);
 }
 function errorMessage(err) {
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : safeJson(err);
@@ -331,10 +344,10 @@ function bumpDropped(file) {
   fs.writeFileSync(file, `${JSON.stringify({ dropped: n + 1, ts: (/* @__PURE__ */ new Date()).toISOString() })}
 `);
 }
-function appendTraceRow(row, opts = {}) {
+function appendTraceRow(row2, opts = {}) {
   try {
     const dir = opts.dir ?? traceDir(process.env);
-    const day = row.ts.slice(0, 10);
+    const day = row2.ts.slice(0, 10);
     const file = join2(dir, `hook-trace-${day}.jsonl`);
     let size = 0;
     try {
@@ -351,7 +364,7 @@ function appendTraceRow(row, opts = {}) {
       bumpDropped(join2(dir, `hook-trace-${day}.dropped`));
       return "dropped";
     }
-    fs.appendFileSync(file, `${JSON.stringify(row)}
+    fs.appendFileSync(file, `${JSON.stringify(row2)}
 `);
     return "written";
   } catch {
@@ -444,7 +457,7 @@ function bootTrace(env = process.env, _bootCall) {
     process.on("exit", (code) => {
       try {
         const f = extractPayloadFields(stdinText);
-        const row = buildRow({
+        const row2 = buildRow({
           ts: /* @__PURE__ */ new Date(),
           name,
           event: f.event,
@@ -457,7 +470,7 @@ function bootTrace(env = process.env, _bootCall) {
           error: errText,
           source: traceSource(env, process.argv[1])
         });
-        appendTraceRow(row, { dir: traceDir(env) });
+        appendTraceRow(row2, { dir: traceDir(env) });
       } catch {
       }
     });
@@ -501,6 +514,12 @@ var LAUNCHERS = {
   dotenv: { values: new Set(DOTENV_FLAGS) },
   "dotenv-cli": { values: new Set(DOTENV_FLAGS) }
 };
+
+// src/shared/doc-heredoc.ts
+var PATH = String.raw`(?<path>[\w./\\:~-]+\.(?:md|txt))`;
+var DELIM = String.raw`(?<dash>-?)(?<q>['"])(?<d>[A-Za-z_]\w*)\k<q>`;
+var HEAD_FILE_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]+>>?[ \t]*${PATH}[ \t]*<<${DELIM}[ \t]*$`);
+var HEAD_MARKER_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]*<<${DELIM}[ \t]*>>?[ \t]*${PATH}[ \t]*$`);
 
 // src/shared/destructive-classifier.ts
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
@@ -601,21 +620,35 @@ var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
 var CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
-var seg = (rest) => new RegExp(SEG_START + rest, "i");
+var row = (name, head, tail = "", flags = "i") => ({ name, head, tail, flags, re: new RegExp(SEG_START + head + tail, flags) });
 var SEGMENT_PATTERNS = [
-  { name: "Fabric capacity suspend/resume/resize/delete", re: seg(String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`) },
-  { name: "Az.Fabric capacity cmdlet (suspend/resume/update/remove)", re: seg(String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`) },
+  row("Fabric capacity suspend/resume/resize/delete", String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`),
+  row("Az.Fabric capacity cmdlet (suspend/resume/update/remove)", String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`),
   // az resource on a capacity: delete, update (--set sku...), create (PUT), invoke-action suspend|resume.
-  { name: "az resource change of a Fabric capacity", re: seg(String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`) },
+  row(
+    "az resource change of a Fabric capacity",
+    String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b`,
+    String.raw`.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`
+  ),
   // Fabric CLI verbs that act on a capacity path (.capacities/<name>.Capacity). Case-sensitive on purpose.
-  { name: "Fabric CLI capacity stop/start/set/rm/create", re: new RegExp(SEG_START + String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`) },
-  { name: "Fabric capacity suspend/resume via REST", re: seg(HTTP_CLIENT + String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`) },
+  row(
+    "Fabric CLI capacity stop/start/set/rm/create",
+    String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b`,
+    String.raw`.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`,
+    ""
+  ),
+  row("Fabric capacity suspend/resume via REST", HTTP_CLIENT, String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`),
   // ARM PATCH, PUT or DELETE on the capacity resource itself changes its SKU or removes it. GET and subpaths stay allowed.
-  { name: "Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)", re: seg(HTTP_CLIENT + methodIs("patch|put|delete") + CAPACITY_RESOURCE) },
+  row("Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)", HTTP_CLIENT, methodIs("patch|put|delete") + CAPACITY_RESOURCE),
   // PUT .../dataAccessRoles replaces EVERY OneLake role (DefaultReader too). A named role
   // (.../dataAccessRoles/<name>) and POST are not the bulk replace.
-  { name: "OneLake bulk PUT dataAccessRoles (replaces ALL roles)", re: seg(HTTP_CLIENT + methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`) }
+  row("OneLake bulk PUT dataAccessRoles (replaces ALL roles)", HTTP_CLIENT, methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`)
 ];
+var BACKSTOP = SEGMENT_PATTERNS.map((p) => ({
+  name: p.name,
+  find: new RegExp(String.raw`(?<![\w.-])(?:${p.head})`, p.flags),
+  whole: new RegExp(String.raw`^(?:${p.head})${p.tail}`, p.flags)
+}));
 var PS_QUOTED = /`.|"(?:[^"`]|`.)*"|'(?:[^']|'')*'/g;
 var BASH_QUOTED = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'/g;
 var ESCAPE_CHARS = "\\`";
@@ -625,83 +658,83 @@ function stripQuotedStrings(command, tool = "Bash") {
 function parseExecutable(command) {
   const segments = [];
   const substitutions = [];
-  let seg2 = "";
+  let seg = "";
   let inSingle = false;
   let inDouble = false;
   const n = command.length;
   let i = 0;
   const pushSeg = () => {
-    const t = seg2.trim();
+    const t = seg.trim();
     if (t) segments.push(t);
-    seg2 = "";
+    seg = "";
   };
   while (i < n) {
     const c = command[i];
     const next = command[i + 1];
     if (inSingle) {
-      seg2 += c;
+      seg += c;
       if (c === "'") inSingle = false;
       i++;
       continue;
     }
     if (inDouble) {
       if (c === "\\" && next !== void 0) {
-        seg2 += c + next;
+        seg += c + next;
         i += 2;
         continue;
       }
       if (c === '"') {
         inDouble = false;
-        seg2 += c;
+        seg += c;
         i++;
         continue;
       }
       if (c === "$" && next === "(") {
         const { inner, end } = readBalanced(command, i + 2, "(", ")");
         substitutions.push(inner);
-        seg2 += command.slice(i, end);
+        seg += command.slice(i, end);
         i = end;
         continue;
       }
       if (c === "`") {
         const { inner, end } = readBacktick(command, i + 1);
         substitutions.push(inner);
-        seg2 += command.slice(i, end);
+        seg += command.slice(i, end);
         i = end;
         continue;
       }
-      seg2 += c;
+      seg += c;
       i++;
       continue;
     }
     if (c === "\\" && next !== void 0) {
-      seg2 += c + next;
+      seg += c + next;
       i += 2;
       continue;
     }
     if (c === "'") {
       inSingle = true;
-      seg2 += c;
+      seg += c;
       i++;
       continue;
     }
     if (c === '"') {
       inDouble = true;
-      seg2 += c;
+      seg += c;
       i++;
       continue;
     }
     if (c === "$" && next === "(") {
       const { inner, end } = readBalanced(command, i + 2, "(", ")");
       substitutions.push(inner);
-      seg2 += command.slice(i, end);
+      seg += command.slice(i, end);
       i = end;
       continue;
     }
     if (c === "`") {
       const { inner, end } = readBacktick(command, i + 1);
       substitutions.push(inner);
-      seg2 += command.slice(i, end);
+      seg += command.slice(i, end);
       i = end;
       continue;
     }
@@ -716,7 +749,7 @@ function parseExecutable(command) {
       continue;
     }
     if (c === "&" && next === ">") {
-      seg2 += i > 0 && !/\s/.test(command[i - 1]) ? " &" : "&";
+      seg += i > 0 && !/\s/.test(command[i - 1]) ? " &" : "&";
       i++;
       continue;
     }
@@ -725,7 +758,7 @@ function parseExecutable(command) {
       i++;
       continue;
     }
-    seg2 += c;
+    seg += c;
     i++;
   }
   pushSeg();
@@ -818,9 +851,9 @@ function unwrapPayload(raw) {
 }
 var dropQuotes = (s) => s.replace(/["']/g, "");
 function matchWrapper(segment, tool = "Bash") {
-  const seg2 = stripRedirects(segment, tool);
+  const seg = stripRedirects(segment, tool);
   for (const { shell, re } of WRAPPER_RES) {
-    const m = seg2.match(re);
+    const m = seg.match(re);
     if (!m || !(m[1] || m[3])) continue;
     if (!m[1]) {
       const dequote = shell === "posix" || shell === "eval" || /^["']/.test(m[3]);
@@ -949,9 +982,9 @@ function commandSegments(command, tool) {
 var test = (patterns, value) => !!patterns && patterns.some((p) => new RegExp(p).test(value));
 var LANE_SEGMENT = /^node(?:\.exe)?(?:\s+-[\w-]+(?:=\S+)?)*\s+(?:"[^"]*[\\/]lane\.mjs"|'[^']*[\\/]lane\.mjs'|(?:[^\s"']*[\\/])?lane\.mjs)(?:\s|$)/;
 var isLaneSegment = (segment) => LANE_SEGMENT.test(segment);
-function segmentHit(r, seg2) {
-  if (r.laneSegment === "skip" && r.subagent !== "block" && isLaneSegment(seg2)) return false;
-  return test(r.segment, seg2);
+function segmentHit(r, seg) {
+  if (r.laneSegment === "skip" && r.subagent !== "block" && isLaneSegment(seg)) return false;
+  return test(r.segment, seg);
 }
 function matchRules(input, manifest) {
   const tool = input.tool_name || "";
@@ -960,7 +993,7 @@ function matchRules(input, manifest) {
     if (COMMAND_TOOLS.has(tool)) {
       const command = typeof ti.command === "string" ? ti.command : "";
       if (!command) return false;
-      return commandSegments(command, tool).some((seg2) => test(r.command, seg2)) || quotedSegments(command, tool).some((seg2) => segmentHit(r, seg2));
+      return commandSegments(command, tool).some((seg) => test(r.command, seg)) || quotedSegments(command, tool).some((seg) => segmentHit(r, seg));
     }
     if (AGENT_TOOLS.has(tool)) return test(r.agent, String(ti.subagent_type || ""));
     if (tool === "Skill") return test(r.skill, String(ti.skill || ""));
@@ -1079,12 +1112,12 @@ function triggerWords(input, fired) {
   const ti = input.tool_input || {};
   if (!COMMAND_TOOLS.has(tool)) return String(ti.subagent_type ?? ti.skill ?? tool).slice(0, 60);
   const segs = quotedSegments(String(ti.command ?? ""), tool);
-  const plain = (seg3) => stripLeaders(stripQuotedStrings(seg3, tool));
-  const hit = segs.find((seg3) => fired.some((r) => test(r.command, plain(seg3)) || segmentHit(r, seg3)));
-  const seg2 = hit ?? segs[0] ?? "";
-  const [cmd = "", arg] = plain(seg2).split(/\s+/);
+  const plain = (seg2) => stripLeaders(stripQuotedStrings(seg2, tool));
+  const hit = segs.find((seg2) => fired.some((r) => test(r.command, plain(seg2)) || segmentHit(r, seg2)));
+  const seg = hit ?? segs[0] ?? "";
+  const [cmd = "", arg] = plain(seg).split(/\s+/);
   const words = arg === void 0 ? cmd : `${cmd} ${/^[-\w.]+$/.test(arg) ? arg : "<arg>"}`;
-  const script = /(?:^|[\s"'\\/])([\w.-]+\.(?:ps1|mjs|cjs|js|py|sh|bat))(?=["'\s]|$)/i.exec(seg2)?.[1];
+  const script = /(?:^|[\s"'\\/])([\w.-]+\.(?:ps1|mjs|cjs|js|py|sh|bat))(?=["'\s]|$)/i.exec(seg)?.[1];
   return script && !words.includes(script) ? `${words} ${script}` : words;
 }
 function logFire(input, d, fired, extra = {}) {

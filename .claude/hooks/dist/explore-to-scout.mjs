@@ -26,7 +26,10 @@ function guardLogPath(env = process.env) {
   const home = env.USERPROFILE || env.HOME || homedir();
   return env.CCV3_GUARD_DECISIONS_LOG || join(home, ".claude", "logs", "guard-decisions.jsonl");
 }
-var SECRET_NAME = "[\\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)[\\w.-]*";
+var SECRET_WORD = "(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)";
+var NAME_START = "(?<![\\w.-])";
+var ASSIGNED_NAME = `${NAME_START}(?=[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
+var FLAG_NAME = `${NAME_START}(?=[\\w.]*-[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
 var MASKS = [
   // A URL inside quotes may hold a password with a space: the closing quote ends it, not the space.
   [/(["'])([a-z][\w+.-]*:\/\/)[^\s/@:"']+:(?:(?!\1)[^/@])+@/gi, "$1$2***@"],
@@ -41,8 +44,8 @@ var MASKS = [
   // `sshpass -p pw ssh host`
   [/(\bsshpass\s+-p\s*)(?:"[^"]*"|'[^']*'|[^\s"']+)/g, "$1***"],
   [/\b(Bearer|Basic|Token)\s+[^\s'"]+/gi, "$1 ***"],
-  [new RegExp(`(${SECRET_NAME})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2***"],
-  [new RegExp(`(--?${SECRET_NAME})(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, "gi"), "$1$2***"],
+  [new RegExp(`${ASSIGNED_NAME}(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2***"],
+  [new RegExp(`${FLAG_NAME}(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, "gi"), "$1$2***"],
   [/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "***"],
   [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, "***"],
   [/\bgithub_pat_\w+/g, "***"],
@@ -57,8 +60,18 @@ var MASKS = [
 function maskSecrets(text) {
   return MASKS.reduce((acc, [re, to]) => acc.replace(re, to), text);
 }
+var MASK_INPUT_CHARS = 4096;
+function boundedForMask(text) {
+  if (text.length <= MASK_INPUT_CHARS) return text;
+  let head = text.slice(0, MASK_INPUT_CHARS);
+  const quote = head.search(/["']/);
+  if (quote >= 0) head = head.slice(0, quote);
+  let end = head.length;
+  while (end > 0 && !/\s/.test(head[end - 1])) end -= 1;
+  return `${head.slice(0, end)}***`;
+}
 function commandHead(command) {
-  return maskSecrets(command).replace(/\s+/g, " ").trim().slice(0, COMMAND_HEAD_CHARS);
+  return maskSecrets(boundedForMask(command)).replace(/\s+/g, " ").trim().slice(0, COMMAND_HEAD_CHARS);
 }
 function shouldWrite(env) {
   return !!env.CCV3_GUARD_DECISIONS_LOG || !Object.hasOwn(env, "VITEST");
@@ -83,7 +96,7 @@ var PATH_MASKS = [
 function maskedPath(value, max = PATH_CHARS) {
   if (typeof value !== "string" || !value) return void 0;
   const kept = [];
-  const shielded = value.replace(UUID_SEGMENT, (_m, sep2, uuid) => {
+  const shielded = boundedForMask(value).replace(UUID_SEGMENT, (_m, sep2, uuid) => {
     kept.push(uuid);
     return `${sep2}${MARK_OPEN}${kept.length - 1}${MARK_CLOSE}`;
   });
@@ -110,7 +123,7 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       hook,
       tool,
       decision,
-      reason: maskSecrets(String(reason)).replace(/\s+/g, " ").trim().slice(0, REASON_CHARS),
+      reason: maskSecrets(boundedForMask(String(reason))).replace(/\s+/g, " ").trim().slice(0, REASON_CHARS),
       session_id: input?.session_id || "",
       agent: !!agent,
       source: guardSource(env)

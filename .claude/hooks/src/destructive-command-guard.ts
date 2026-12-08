@@ -25,7 +25,8 @@
  * stripping quoted-string contents, so destructive keywords inside a commit
  * message / echo / diagnostic do NOT false-trigger. Scope = UNQUOTED shell ops
  * (DB DROP/PowerShell Remove-Item are deliberately out — see note by the pattern list).
- * Fail-OPEN on any parse/logic error — a guard bug must never brick all Bash.
+ * Fail-CLOSED on a parse or logic error once the command text is read: ask (deny when unattended), and the reason
+ * names the error (card guard-throw-asks). Only malformed input or a failure to load the hook stays fail-open.
  * Override: prefix the command with SKIP_DESTRUCTIVE_GUARD=1 (detected in the
  * command string, since a PreToolUse hook does not inherit the command's env). Dave uses it;
  * the deny text does NOT mention it, because agents followed that advice 59 of 59 times.
@@ -61,6 +62,8 @@ import {
   extractShellWrapperPayloads,
   normalizeGitGlobalOptions,
   classifyQuotesKept,
+  parseErrorPattern,
+  PARSE_ERROR_PREFIX,
 } from './shared/destructive-classifier.js';
 import { isUnattended, overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/unattended.js';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
@@ -177,10 +180,21 @@ export function decide(
   return { decision: isUnattended(input, env) ? 'deny' : 'ask', pattern, ...ignored };
 }
 
+/** decide(), with a throw anywhere in it answered as a verdict. */
+export function decideOrAsk(command: string, input: HookInput, env: NodeJS.ProcessEnv = process.env, run: typeof decide = decide): Decision {
+  try {
+    return run(command, input, env);
+  } catch (err) {
+    logGuardError(HOOK, err);
+    return { decision: isUnattended(input, env) ? 'deny' : 'ask', pattern: parseErrorPattern(err) };
+  }
+}
+
 export function reasonFor(decision: 'ask' | 'deny', pattern: string, command: string, overrideIgnored = false): string {
+  const what = pattern.startsWith(PARSE_ERROR_PREFIX) ? 'command the guard could not read' : 'destructive command';
   const head = decision === 'deny'
-    ? `BLOCKED (fail-closed): destructive command in an unattended/bypass context`
-    : `CONFIRM: this is a destructive command`;
+    ? `BLOCKED (fail-closed): ${what} in an unattended/bypass context`
+    : `CONFIRM: this is a ${what}`;
   return `${head}\n\nMatched: ${pattern}\nCommand: ${command.slice(0, 300)}\n\n${
     decision === 'deny'
       ? `An interactive confirmation would hang a headless/autonomous run, so this is denied. Ask Dave for a yes, or state the reason this command is needed. Do not work around this block.`
@@ -214,7 +228,7 @@ async function main(): Promise<void> {
   const command = shell.text;
   if (!command.trim()) { console.log('{}'); return; }
 
-  const { decision, pattern, override, scoped, overrideIgnored } = decide(command, input);
+  const { decision, pattern, override, scoped, overrideIgnored } = decideOrAsk(command, input);
   if (override && pattern) logGuardDecision(HOOK, input, 'override', pattern, { command });
   // A 'warn' row for an override that was typed and ignored, so the daily override report counts the attempts.
   if (overrideIgnored) logGuardDecision(HOOK, input, 'warn', 'override-ignored: SKIP_DESTRUCTIVE_GUARD', { command });
@@ -242,6 +256,6 @@ function emit(input: HookInput, decision: 'ask' | 'deny', pattern: string, comma
 if (!process.env.VITEST && /(^|[\\/])destructive-command-guard\.(mjs|js|ts)$/.test(process.argv[1] || '')) {
   main().catch((err) => {
     logGuardError(HOOK, err);
-    console.log('{}'); // fail-open: a guard crash must never brick Bash
+    console.log('{}'); // fail-open: reached only before the command text is read, or if the answer itself cannot be written
   });
 }

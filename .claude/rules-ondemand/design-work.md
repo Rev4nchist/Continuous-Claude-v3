@@ -20,6 +20,7 @@ row that matches:
 | Slides or a deck | `fourth-presentation-suite` (Fourth EBR/QBR/sales), `frontend-slides` (other HTML decks) | none |
 | An architecture, sequence or data-flow diagram | `archify` | `excalidraw-mcp` for an editable canvas |
 | React or Next.js performance on the built UI | `react-perf`, `next-best-practices` | the `react-perf-reviewer` agent |
+| Study a reference (URL, screenshot, video) before a build | Dave types `/extract-taste` (public web hosts only) | ffmpeg for video |
 
 Pick one primary skill. Do not stack `scroll-craft` and `landing-page-builder` on the same page.
 

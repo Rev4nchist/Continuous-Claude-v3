@@ -11,6 +11,7 @@
 // avoid matching the safe everyday form (e.g. recursive rm only, not `rm -f file`;
 // force-push only, not plain push; DB drops only inside a DB-CLI invocation).
 import { EAS_PATTERN, isOutwardEasCommand, namesOutwardEas } from './eas-command.js';
+import { blankDocHeredocBody } from './doc-heredoc.js';
 
 export interface DPattern { name: string; re: RegExp; }
 
@@ -135,21 +136,33 @@ const methodIs = (verbs: string): string =>
   String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
 // An ARM capacity resource itself (not a subpath such as /skus), with or without a host, trailing slash allowed.
 const CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
-const seg = (rest: string): RegExp => new RegExp(SEG_START + rest, 'i');
-export const SEGMENT_PATTERNS: DPattern[] = [
-  { name: 'Fabric capacity suspend/resume/resize/delete', re: seg(String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`) },
-  { name: 'Az.Fabric capacity cmdlet (suspend/resume/update/remove)', re: seg(String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`) },
+// One table, two readings. \`re\` is anchored at a segment start (the parser path). \`head\` and \`tail\` feed the
+// raw-text backstop (card guard-comment-quote): head is the program words, tail what must follow on the same line.
+interface SegmentPattern extends DPattern { head: string; tail: string; flags: string; }
+const row = (name: string, head: string, tail = '', flags = 'i'): SegmentPattern =>
+  ({ name, head, tail, flags, re: new RegExp(SEG_START + head + tail, flags) });
+export const SEGMENT_PATTERNS: SegmentPattern[] = [
+  row('Fabric capacity suspend/resume/resize/delete', String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`),
+  row('Az.Fabric capacity cmdlet (suspend/resume/update/remove)', String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`),
   // az resource on a capacity: delete, update (--set sku...), create (PUT), invoke-action suspend|resume.
-  { name: 'az resource change of a Fabric capacity', re: seg(String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`) },
+  row('az resource change of a Fabric capacity', String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b`,
+    String.raw`.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`),
   // Fabric CLI verbs that act on a capacity path (.capacities/<name>.Capacity). Case-sensitive on purpose.
-  { name: 'Fabric CLI capacity stop/start/set/rm/create', re: new RegExp(SEG_START + String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`) },
-  { name: 'Fabric capacity suspend/resume via REST', re: seg(HTTP_CLIENT + String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`) },
+  row('Fabric CLI capacity stop/start/set/rm/create', String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b`,
+    String.raw`.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`, ''),
+  row('Fabric capacity suspend/resume via REST', HTTP_CLIENT, String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`),
   // ARM PATCH, PUT or DELETE on the capacity resource itself changes its SKU or removes it. GET and subpaths stay allowed.
-  { name: 'Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)', re: seg(HTTP_CLIENT + methodIs('patch|put|delete') + CAPACITY_RESOURCE) },
+  row('Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)', HTTP_CLIENT, methodIs('patch|put|delete') + CAPACITY_RESOURCE),
   // PUT .../dataAccessRoles replaces EVERY OneLake role (DefaultReader too). A named role
   // (.../dataAccessRoles/<name>) and POST are not the bulk replace.
-  { name: 'OneLake bulk PUT dataAccessRoles (replaces ALL roles)', re: seg(HTTP_CLIENT + methodIs('put') + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`) },
+  row('OneLake bulk PUT dataAccessRoles (replaces ALL roles)', HTTP_CLIENT, methodIs('put') + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`),
 ];
+// The backstop's compiled form: where the program words first stand as a word, then the whole row from there.
+const BACKSTOP = SEGMENT_PATTERNS.map((p) => ({
+  name: p.name,
+  find: new RegExp(String.raw`(?<![\w.-])(?:${p.head})`, p.flags),
+  whole: new RegExp(String.raw`^(?:${p.head})${p.tail}`, p.flags),
+}));
 // PowerShell TOOL only. On the PowerShell tool a recursive delete is the command itself,
 // unquoted, so it can be gated without the false-positive problem described below (which is
 // about the Bash tool, where `Remove-Item` only ever appears inside a quoted payload). Aliases:
@@ -504,6 +517,25 @@ function bodySubstitutions(body: string, tool: string): string[] {
   return out;
 }
 
+// `stuck`: a double quote that BASH_QUOTED can never close (a backslash before a line end inside it).
+export type OpenQuote = '' | '"' | "'" | 'stuck';
+
+/**
+ * hasOpenQuote for Bash, one line at a time: the state after `line`, given the state before it. A line end follows
+ * `line`. Joining every earlier line again for each heredoc opener took quadratic time.
+ */
+export function bashQuoteAfter(line: string, open: OpenQuote): OpenQuote {
+  let state = open;
+  for (let i = 0; i < line.length && state !== 'stuck'; i += 1) {
+    const c = line[i];
+    if (c === '\\' && state !== "'") {
+      if (i + 1 >= line.length || line[i + 1] === '\r') { if (state === '"') state = 'stuck'; } else i += 1;
+    } else if (c === state) state = '';
+    else if (!state && (c === '"' || c === "'")) state = c;
+  }
+  return state;
+}
+
 /**
  * What the shell would EXECUTE, with text blocks reduced. A block that only WRITES TEXT is not a call,
  * so a doc that quotes a Fabric command stays allowed. A literal block (`<<'EOF'`, `<<"EOF"`, `@'...'@`)
@@ -517,7 +549,7 @@ function bodySubstitutions(body: string, tool: string): string[] {
  */
 export function executableView(command: string, tool: string): string {
   const out: string[] = [];
-  const seen: string[] = []; // command lines outside any block, to test for an open quote
+  let quote: OpenQuote = ''; // the quote left open by the command lines outside any block
   let end: RegExp | null = null;
   let expands = false;
   let body: string[] = [];
@@ -535,10 +567,10 @@ export function executableView(command: string, tool: string): string {
       continue;
     }
     out.push(line);
-    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*\S+)?\s*$/);
-    const before = m ? [...seen, line.slice(0, line.indexOf('<<'))].join('\n') : '';
-    seen.push(line);
-    if (m && !hasOpenQuote(before, tool)) { end = new RegExp(`^\\s*${m[2]}\\s*$`); expands = m[1] === ''; }
+    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<()]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*[^\s()]+)?\s*$/);
+    const open = m !== null && bashQuoteAfter(line.slice(0, line.indexOf('<<')), quote) !== '';
+    quote = bashQuoteAfter(line, quote);
+    if (m && !open) { end = new RegExp(`^\\s*${m[2]}\\s*$`); expands = m[1] === ''; }
   }
   if (end) flush();
   return out.join('\n');
@@ -559,6 +591,49 @@ const EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo
 export function normalizeEscapes(s: string, tool: string): string {
   if (tool !== 'PowerShell') return s.replace(/\\\r?\n/g, ' ');
   return s.replace(/`\r?\n/g, ' ').replace(/`([A-Za-z0-9])/g, '$1').replace(/`./g, '').replace(/\\(\r?\n)/g, '\\ $1');
+}
+
+// Every segment row names one of these. A line without them is not read further.
+const SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
+
+function matchSegmentRow(part: string): string | null {
+  for (const p of BACKSTOP) {
+    const found = p.find.exec(part);
+    if (found && p.whole.test(part.slice(found.index))) return p.name;
+  }
+  return null;
+}
+
+/** The ways one line is read, with no quote reading: any view that matches asks. */
+function segmentViews(line: string, tool: string): Set<string> {
+  const bases = [line, line.replace(/["']/g, ''), line.replace(/["'\\]/g, ''), line.replace(/`/g, ''), line.replace(/["'`]/g, '')];
+  // A closer or separator glued to the target (`dataAccessRoles)`, `...Roles&`) fails an end anchor: space views
+  // too. The separator view cuts nothing, so a quoted separator earlier in the line keeps the head with the target.
+  return new Set(bases.flatMap((base) => [base, stripRedirects(base, tool)])
+    .flatMap((view) => [view, view.replace(/[)}]/g, ' '), view.replace(/[;&|]/g, ' ')]));
+}
+
+/**
+ * The raw-text backstop for the segment rows. parseExecutable does not know comments, heredocs or here-strings, so
+ * one quote mark in them hid every later line. This reads the command text itself, never a view that a parser cut
+ * down; its one exemption is the literal .md or .txt document of blankDocHeredocBody. A quoted mention asks too.
+ */
+function namesSegmentCall(command: string, tool: string): string | null {
+  const text = tool === 'PowerShell' ? command : blankDocHeredocBody(command);
+  const lines = new Set([...text.split('\n'), ...text.replace(/[\\`]\r?\n/g, ' ').split('\n')]);
+  for (const line of lines) {
+    if (!SEGMENT_HINT.test(line.replace(/["'\\`]/g, ''))) continue;
+    for (const view of segmentViews(line, tool)) {
+      // The whole line and each statement: a split end lets an end anchor match, and the whole line keeps a call
+      // whose quoted argument holds a separator.
+      // Two splits, added up: a single "&" glued to the target needs the second one, which also cuts inside "2>&1".
+      for (const part of [view, ...view.split(/;|&&|\|\||\|/), ...view.split(/[;&|]/)]) {
+        const hit = matchSegmentRow(part);
+        if (hit) return hit;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -599,9 +674,10 @@ export function classifySegments(view: string, tool: string, parse = parseExecut
     for (const read of new Set([typed, uncommented(typed)])) {
       for (const seg of parse(read).segments) if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
     }
-  } catch {
-    // fail-open for every pattern but one: a text that names an EAS word asks.
+  } catch (err) {
+    // Fail closed: a text that names an EAS word asks by that name. Any other throw passes on and becomes a verdict.
     if (EAS_WORD.test(view)) return EAS_PATTERN;
+    throw err;
   }
   return null;
 }
@@ -726,12 +802,30 @@ function unparsedRedirect(bare: string): string | null {
  * its `>`). Only when that finds nothing do the others run: the text with its line continuations joined
  * (`git \<newline>push --force`: the patterns and the quote strip read the raw text), then each of those
  * with its redirects blanked, then the fail-closed row for a redirect target nothing could read.
+ * A parser that throws is a verdict too (fail closed): the backstops still run, then the parse error is the pattern.
+ * It is returned at every depth, so the catch around a wrapper payload cannot swallow it.
+ * A throw in the depth-0 backstop readings leaves this function, and the guard's decideOrAsk answers it.
  */
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash'): string | null {
-  const hit = classifyShell(command, depth, tool);
-  if (hit || typeof command !== 'string' || depth > 0) return hit;
-  // The EAS backstop: the raw text, no parser, after every parsed reading found nothing.
-  return namesOutwardEas(command) ? EAS_PATTERN : null;
+  let hit: string | null = null;
+  let failed: string | null = null;
+  try {
+    hit = classifyShell(command, depth, tool);
+  } catch (err) {
+    failed = parseErrorPattern(err);
+  }
+  if (hit || typeof command !== 'string' || depth > 0) return hit ?? failed;
+  // The backstops: the raw text, no parser, after every parsed reading found nothing.
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : failed);
+}
+
+export const PARSE_ERROR_PREFIX = 'parse error';
+
+/** The pattern name for a text the guard could not read. A RegExp error quotes its whole source first, so the cause is at the end. */
+export function parseErrorPattern(err: unknown): string {
+  const error = err instanceof Error ? err : new Error(String(err));
+  const cause = error.message.slice(error.message.lastIndexOf('/: ') + 1).replace(/^: /, '').slice(-60);
+  return `${PARSE_ERROR_PREFIX} (${error.name}: ${cause})`;
 }
 
 function classifyShell(command: string, depth: number, tool: string): string | null {
@@ -796,27 +890,24 @@ function classifyText(command: string, depth: number, tool: string): string | nu
   const view = executableView(command, tool);
   const segHit = classifySegments(view, tool);
   if (segHit) return segHit;
+  // No catch here: a parser throw reaches classifyDestructive and becomes a parse-error verdict.
   if (depth < 4) {
-    try {
-      // parseExecutable follows bash rules, where a backtick starts a command substitution.
-      // In PowerShell the backtick is only the escape character, so resolve escapes first
-      // (normalizeEscapes), or an escaped quote in a message ("say `"git reset --hard`"")
-      // parses as a command.
-      const { segments, substitutions } = parseExecutable(normalizeEscapes(view, tool));
-      const wrapped = segments.map((s) => matchWrapper(s, tool));
-      const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
-      if (interpHit) return interpHit;
-      // A powershell/pwsh payload runs as PowerShell, whichever tool launched it.
-      const payloads = [
-        ...wrapped.flatMap((w) => (w ? [{ text: w.payload, tool: w.shell === 'powershell' ? 'PowerShell' : tool }] : [])),
-        ...substitutions.map((s) => ({ text: s, tool })),
-      ];
-      for (const payload of payloads) {
-        const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
-        if (inner) return inner;
-      }
-    } catch {
-      // fail-open: a parser hiccup must never brick the guard
+    // parseExecutable follows bash rules, where a backtick starts a command substitution.
+    // In PowerShell the backtick is only the escape character, so resolve escapes first
+    // (normalizeEscapes), or an escaped quote in a message ("say `"git reset --hard`"")
+    // parses as a command.
+    const { segments, substitutions } = parseExecutable(normalizeEscapes(view, tool));
+    const wrapped = segments.map((s) => matchWrapper(s, tool));
+    const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
+    if (interpHit) return interpHit;
+    // A powershell/pwsh payload runs as PowerShell, whichever tool launched it.
+    const payloads = [
+      ...wrapped.flatMap((w) => (w ? [{ text: w.payload, tool: w.shell === 'powershell' ? 'PowerShell' : tool }] : [])),
+      ...substitutions.map((s) => ({ text: s, tool })),
+    ];
+    for (const payload of payloads) {
+      const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
+      if (inner) return inner;
     }
   }
   return null;

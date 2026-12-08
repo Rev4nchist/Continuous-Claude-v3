@@ -21,8 +21,17 @@ function guardLogPath(env = process.env) {
 function maskSecrets(text) {
   return MASKS.reduce((acc, [re, to]) => acc.replace(re, to), text);
 }
+function boundedForMask(text) {
+  if (text.length <= MASK_INPUT_CHARS) return text;
+  let head = text.slice(0, MASK_INPUT_CHARS);
+  const quote = head.search(/["']/);
+  if (quote >= 0) head = head.slice(0, quote);
+  let end = head.length;
+  while (end > 0 && !/\s/.test(head[end - 1])) end -= 1;
+  return `${head.slice(0, end)}***`;
+}
 function commandHead(command) {
-  return maskSecrets(command).replace(/\s+/g, " ").trim().slice(0, COMMAND_HEAD_CHARS);
+  return maskSecrets(boundedForMask(command)).replace(/\s+/g, " ").trim().slice(0, COMMAND_HEAD_CHARS);
 }
 function shouldWrite(env) {
   return !!env.CCV3_GUARD_DECISIONS_LOG || !Object.hasOwn(env, "VITEST");
@@ -39,7 +48,7 @@ function pathText(value, max = PATH_CHARS) {
 function maskedPath(value, max = PATH_CHARS) {
   if (typeof value !== "string" || !value) return void 0;
   const kept = [];
-  const shielded = value.replace(UUID_SEGMENT, (_m, sep2, uuid) => {
+  const shielded = boundedForMask(value).replace(UUID_SEGMENT, (_m, sep2, uuid) => {
     kept.push(uuid);
     return `${sep2}${MARK_OPEN}${kept.length - 1}${MARK_CLOSE}`;
   });
@@ -66,7 +75,7 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       hook,
       tool,
       decision,
-      reason: maskSecrets(String(reason)).replace(/\s+/g, " ").trim().slice(0, REASON_CHARS),
+      reason: maskSecrets(boundedForMask(String(reason))).replace(/\s+/g, " ").trim().slice(0, REASON_CHARS),
       session_id: input?.session_id || "",
       agent: !!agent,
       source: guardSource(env)
@@ -86,7 +95,7 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
   }
 }
 function oneLine(text) {
-  return maskSecrets(text).replace(/\s+/g, " ").trim().slice(0, ERROR_FIELD_CHARS);
+  return maskSecrets(boundedForMask(text)).replace(/\s+/g, " ").trim().slice(0, ERROR_FIELD_CHARS);
 }
 function errorMessage(err) {
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : safeJson(err);
@@ -115,7 +124,7 @@ function logGuardError(hook, err, opts = {}) {
   } catch {
   }
 }
-var COMMAND_HEAD_CHARS, REASON_CHARS, PATH_CHARS, TARGET_FIELD, SECRET_NAME, MASKS, UUID_SEGMENT, MARK_OPEN, MARK_CLOSE, UUID_MARK, PATH_MASKS, ERROR_FIELD_CHARS;
+var COMMAND_HEAD_CHARS, REASON_CHARS, PATH_CHARS, TARGET_FIELD, SECRET_WORD, NAME_START, ASSIGNED_NAME, FLAG_NAME, MASKS, MASK_INPUT_CHARS, UUID_SEGMENT, MARK_OPEN, MARK_CLOSE, UUID_MARK, PATH_MASKS, ERROR_FIELD_CHARS;
 var init_guard_log = __esm({
   "src/shared/guard-log.ts"() {
     "use strict";
@@ -131,7 +140,10 @@ var init_guard_log = __esm({
       Task: "subagent_type",
       Skill: "skill"
     };
-    SECRET_NAME = "[\\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)[\\w.-]*";
+    SECRET_WORD = "(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)";
+    NAME_START = "(?<![\\w.-])";
+    ASSIGNED_NAME = `${NAME_START}(?=[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
+    FLAG_NAME = `${NAME_START}(?=[\\w.]*-[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
     MASKS = [
       // A URL inside quotes may hold a password with a space: the closing quote ends it, not the space.
       [/(["'])([a-z][\w+.-]*:\/\/)[^\s/@:"']+:(?:(?!\1)[^/@])+@/gi, "$1$2***@"],
@@ -146,8 +158,8 @@ var init_guard_log = __esm({
       // `sshpass -p pw ssh host`
       [/(\bsshpass\s+-p\s*)(?:"[^"]*"|'[^']*'|[^\s"']+)/g, "$1***"],
       [/\b(Bearer|Basic|Token)\s+[^\s'"]+/gi, "$1 ***"],
-      [new RegExp(`(${SECRET_NAME})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2***"],
-      [new RegExp(`(--?${SECRET_NAME})(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, "gi"), "$1$2***"],
+      [new RegExp(`${ASSIGNED_NAME}(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2***"],
+      [new RegExp(`${FLAG_NAME}(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, "gi"), "$1$2***"],
       [/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "***"],
       [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, "***"],
       [/\bgithub_pat_\w+/g, "***"],
@@ -159,6 +171,7 @@ var init_guard_log = __esm({
       // Any other long opaque run that mixes letters and digits (hex, base64url keys).
       [/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}/g, "***"]
     ];
+    MASK_INPUT_CHARS = 4096;
     UUID_SEGMENT = /(^|[\\/])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=$|[\\/.])/gi;
     MARK_OPEN = String.fromCharCode(57344);
     MARK_CLOSE = String.fromCharCode(57345);
@@ -5275,7 +5288,7 @@ function denyCommandHead(input, deps) {
     const ids = deps.holdoutIds(input.cwd || process.cwd());
     if (countIdsIn2(`${cmd.text}
 ${cmd.text.replace(/\0/g, "")}`, ids) > 0) return void 0;
-    return maskSecrets(cmd.text).replace(/\b[0-9a-f]{7,40}\b/gi, "<sha>").replace(/\d+/g, "N");
+    return maskSecrets(boundedForMask(cmd.text)).replace(/\b[0-9a-f]{7,40}\b/gi, "<sha>").replace(/\d+/g, "N");
   } catch {
     return void 0;
   }

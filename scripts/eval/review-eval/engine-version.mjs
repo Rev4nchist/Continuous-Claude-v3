@@ -52,8 +52,8 @@ export const REVIEWER_SET_DIR = 'scripts/github/local-review/';
 export const BAND_SET_FILES = Object.freeze(['scripts/github/review-router.mjs', 'scripts/github/lib/answer-paths.mjs', 'scripts/github/lib/answer-key.mjs']);
 /**
  * Imports of the band set that stay outside both sets. review-router.mjs:47 imports PR status helpers from review-status.mjs (pullLabelNames,
- * latestCodeRabbitSummary, codeRabbitNotice, commitsNamed, shaIsHead). bandOf and CRITICAL_TRUST_BOUNDARY do not use them. Exempt by the
- * coordinator's final ruling; a guard test checks that classify, bandOf and globToRegExp name none of the five.
+ * latestCodeRabbitSummary, codeRabbitNotice, commitsNamed, shaIsHead, appReviewersFromMain). bandOf and CRITICAL_TRUST_BOUNDARY do not use them. Exempt by the
+ * coordinator's final ruling; a guard test checks that classify, bandOf and globToRegExp name none of the six.
  */
 export const BAND_SET_IMPORT_EXEMPT = Object.freeze(['scripts/github/review-status.mjs']);
 export const CONFIG_FILE = 'review-router.config.json';

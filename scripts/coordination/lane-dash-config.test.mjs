@@ -59,9 +59,10 @@ describe('wip_limit (defect a)', () => {
 describe('the committed lane-dash.config.json', () => {
   const cfg = loadConfig(CONFIG_FILE);
 
-  it('leaves every Dave limit unset (null) until Dave sets one', () => {
-    // Breaks if someone commits a proposed number such as wip_limit 3.
-    for (const key of LIMIT_KEYS) assert.equal(val(cfg, key), null, key);
+  it('holds the limits Dave set (live work 6, Waiting-on-Dave 3) and leaves never-started unset', () => {
+    // Breaks if someone commits another number, or sets a limit Dave did not give. Dave's taps, 2026-12-06.
+    assert.deepEqual(Object.fromEntries(LIMIT_KEYS.map((key) => [key, val(cfg, key)])), { wip_limit: 6, dave_queue_cap: 3, never_started_cap: null });
+    for (const key of ['wip_limit', 'dave_queue_cap']) assert.match(row(cfg, key).source, /^Dave, 2026-12-06/, key);
   });
 
   it('every target row has a source text, and the p0 cap is 5', () => {
