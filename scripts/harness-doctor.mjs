@@ -689,6 +689,32 @@ export function reminderSyncCheck(o) {
   return result('PASS', 'schedule', 'reminder-sync', `last sync ok or not run yet (failCount ${fails}, last tick ${s?.ranAt ?? 'unknown'})`);
 }
 
+// The same shape the backup wrapper accepts (scheduled-state-backup.ps1): DPAPI text from ConvertFrom-SecureString.
+const DPAPI_TEXT = /^01000000d08c9ddf0115d1118c7a00c04fc297eb[0-9a-fA-F]+$/;
+const BACKUP_CREDENTIAL_FIX = 'make it with Read-Host -AsSecureString | ConvertFrom-SecureString (never type the value on a command line)';
+
+/** Text of a file as Get-Content reads it: UTF-16LE when it starts with that byte order mark (PowerShell 5.1 ">"), else UTF-8. */
+function readByBom(file) {
+  const bytes = readFileSync(file);
+  return bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.subarray(2).toString('utf16le') : bytes.toString('utf8');
+}
+
+/**
+ * The Notion credential of the nightly state backup. Checked only on a machine with the backup database config. The file content is
+ * never printed. Decryption is not tried here: the task's own exit code shows a file that this user cannot decrypt.
+ */
+export function backupCredentialCheck(o) {
+  const state = join(o.home, '.claude', 'state');
+  const row = (status, detail) => result(status, 'schedule', 'backup-credential', detail);
+  if (!existsSync(join(state, 'backup-notion.json'))) return row('PASS', 'no backup database config: nothing to check');
+  const file = join(state, 'backup-notion-token');
+  if (!existsSync(file)) return row('FAIL', `no Notion credential at ${file}: the nightly state backup uploads nothing; ${BACKUP_CREDENTIAL_FIX}`);
+  let stored;
+  try { stored = readByBom(file).trim(); } catch (err) { return row('FAIL', `cannot read ${file}: ${msg(err)}`); }
+  if (!DPAPI_TEXT.test(stored)) return row('FAIL', `${file} is not DPAPI protected, so the backup does not use it; ${BACKUP_CREDENTIAL_FIX}`);
+  return row('PASS', 'a DPAPI protected credential file is present');
+}
+
 const README_REL = ['docs', 'harness-strategy', 'README.md'];
 const README_TASK_TOKEN = /\bCCv3-[A-Za-z]\w*(?:-\w+)*/gi;
 
@@ -722,7 +748,7 @@ export function readmeTaskCheck(o) {
   return result('FAIL', 'schedule', 'readme-tasks', `${readme} names a task that is not in tasks.json: ${list}`);
 }
 
-const scheduleSection = (o) => [...scheduleChecks(o), reminderSyncCheck(o), readmeTaskCheck(o)];
+const scheduleSection = (o) => [...scheduleChecks(o), reminderSyncCheck(o), backupCredentialCheck(o), readmeTaskCheck(o)];
 
 // ---- blocklist ----
 const BLOCKLIST_REL = '.claude/hooks/src/shared/malicious-packages.json';
