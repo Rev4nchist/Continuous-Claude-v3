@@ -693,6 +693,12 @@ export function reminderSyncCheck(o) {
 const DPAPI_TEXT = /^01000000d08c9ddf0115d1118c7a00c04fc297eb[0-9a-fA-F]+$/;
 const BACKUP_CREDENTIAL_FIX = 'make it with Read-Host -AsSecureString | ConvertFrom-SecureString (never type the value on a command line)';
 
+/** Text of a file as Get-Content reads it: UTF-16LE when it starts with that byte order mark (PowerShell 5.1 ">"), else UTF-8. */
+function readByBom(file) {
+  const bytes = readFileSync(file);
+  return bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.subarray(2).toString('utf16le') : bytes.toString('utf8');
+}
+
 /**
  * The Notion credential of the nightly state backup. Checked only on a machine with the backup database config. The file content is
  * never printed. Decryption is not tried here: the task's own exit code shows a file that this user cannot decrypt.
@@ -704,7 +710,7 @@ export function backupCredentialCheck(o) {
   const file = join(state, 'backup-notion-token');
   if (!existsSync(file)) return row('FAIL', `no Notion credential at ${file}: the nightly state backup uploads nothing; ${BACKUP_CREDENTIAL_FIX}`);
   let stored;
-  try { stored = readFileSync(file, 'utf8').trim(); } catch (err) { return row('FAIL', `cannot read ${file}: ${msg(err)}`); }
+  try { stored = readByBom(file).trim(); } catch (err) { return row('FAIL', `cannot read ${file}: ${msg(err)}`); }
   if (!DPAPI_TEXT.test(stored)) return row('FAIL', `${file} is not DPAPI protected, so the backup does not use it; ${BACKUP_CREDENTIAL_FIX}`);
   return row('PASS', 'a DPAPI protected credential file is present');
 }

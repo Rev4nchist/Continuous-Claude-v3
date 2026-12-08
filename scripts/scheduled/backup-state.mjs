@@ -130,8 +130,13 @@ function removeTree(dir) {
   rmdirSync(dir);
 }
 
+/** A run folder under a dated folder still names a scratch database that no sweep has cleaned yet. */
+const holdsDrillRecord = (dated) => readdirSync(dated, { withFileTypes: true })
+  .some((run) => run.isDirectory() && existsSync(join(dated, run.name, 'drill-pending.json')));
+
 /**
  * Remove dated folders (YYYY-MM-DD, plain folders only) older than 14 days from `dir`, the backups root. Returns the removed names.
+ * A folder that still holds a drill-pending.json stays: the sweep needs that record.
  * Nothing outside `dir` is touched. Refused with an error (nothing removed): a root that is not a string, not absolute, not an existing folder,
  * the home folder, a drive root, or opts.repo; a now that is not a real date. A dated folder that holds opts.keep (the current run) stays.
  */
@@ -146,7 +151,7 @@ export function pruneLocal(dir, { now, keep = null, repo = null } = {}) {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     if (!e.isDirectory() || !isDate(e.name) || days(now) - days(e.name) <= KEEP_LOCAL_DAYS) continue;
     const full = join(dir, e.name);
-    if (lstatSync(full).isSymbolicLink() || (keep && holds(full, keep))) continue;
+    if (lstatSync(full).isSymbolicLink() || (keep && holds(full, keep)) || holdsDrillRecord(full)) continue;
     removeTree(full);
     gone.push(e.name);
   }
