@@ -2298,13 +2298,13 @@ export function clipEnds(text, max) {
   return `${s.slice(0, half)}\n... ${s.length - 2 * half} characters cut ...\n${s.slice(-half)}`;
 }
 
-export function writeLog({ root, now, head, branch, base, bodySha, results, lines }) {
+export function writeLog({ root, now, head, branch, base, bodySha, results, lines, remote = FORK }) {
   const dir = path.join(root, '.claude', 'cache', 'e2e');
   mkdirSync(dir, { recursive: true });
   // The time is in the name: a re-run on the same head must not overwrite the log of the run before it.
   const file = path.join(dir, `${dayOf(now)}-pre-pr-${head.slice(0, 7)}-${clockOf(now)}.log`);
   const outputs = results.filter((r) => r.output).map((r) => `\n===== ${r.step}: ${r.command}\n${clipEnds(r.output.replace(ANSI, ''), 200_000)}`);
-  const head2 = [`pre-pr ${now.toISOString()}`, `head ${head}`, `branch ${branch}`, `base ${base} (local ref; fork/${base} fetched first, see git:behind)`, `body_sha256 ${bodySha}`, ''];
+  const head2 = [`pre-pr ${now.toISOString()}`, `head ${head}`, `branch ${branch}`, `base ${base} (local ref; ${remote}/${base} fetched first, see git:behind)`, `body_sha256 ${bodySha}`, ''];
   writeFileSync(file, [...head2, ...lines, ...outputs, ''].join('\n'));
   return file;
 }
@@ -2495,7 +2495,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
     const cause = stopCause();
     const gateResult = envRes.blocked.has(gate.id) ? result(`gate:${gate.id}`, 'SKIP', 'not run: env failed, a package this gate needs is missing (see the env line)')
       : cause ? result(`gate:${gate.id}`, 'SKIP', stopsEvenKeepGoing(cause)
-        ? `not run: ${cause.step} failed, and a head that is behind gets no stamp, also with --keep-going (merge fork/${base} by V7.10, then run pre-pr again)`
+        ? `not run: ${cause.step} failed, and a head that is behind gets no stamp, also with --keep-going (merge ${remoteOf(git)}/${base} by V7.10, then run pre-pr again)`
         : `not run: ${cause.step} failed, and a run stops at the first FAIL (pass --keep-going to run every gate)`)
         : await measureAsync(() => runGate(withBase(gate, base), { root, exec, git }));
     results.push(gateResult);
@@ -2568,7 +2568,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   const ok = head !== null && !results.some((r) => r.status === 'FAIL');
   const lines = formatLines(results);
   const bodySha = createHash('sha256').update(String(bodyText ?? '')).digest('hex');
-  const logPath = head ? writeLog({ root, now, head, branch, base, bodySha, results, lines }) : null;
+  const logPath = head ? writeLog({ root, now, head, branch, base, bodySha, results, lines, remote: remoteOf(git) }) : null;
   // One row per step in the append-only gate log. A log problem is swallowed, so it cannot change a verdict or the stamp.
   try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results, durations, runId, now, branch, head: head ?? '', base })); } catch { /* a log problem never stops the run */ }
   if (existsSync(stampPath)) unlinkSync(stampPath);
