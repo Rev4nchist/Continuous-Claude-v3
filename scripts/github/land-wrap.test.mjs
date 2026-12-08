@@ -33,7 +33,7 @@ function world(over = {}) {
     gh: (endpoint) => {
       if (endpoint.includes('/files?')) return w.files.map((filename) => ({ filename, status: 'modified' }));
       return {
-        state: merged ? 'closed' : 'open', merged, merge_commit_sha: merged ? MERGE : null,
+        state: merged ? 'closed' : 'open', merged, merge_commit_sha: merged ? (w.mergeSha ?? MERGE) : null,
         head: { sha: w.head }, changed_files: w.changedFiles ?? w.files.length, labels: [],
       };
     },
@@ -183,7 +183,10 @@ function realSender(t) {
   const env = {
     SEND_WORD_ALLOW_ENV: '1', SEND_WORD_LANE_CLI: lane, SEND_WORD_SCAN_CLI: path.join(dir, 'scan.mjs'),
     SEND_WORD_FLAGS: path.join(dir, 'no-flags.json'), SEND_WORD_HEARTBEAT_DIR: path.join(dir, 'wake-watch'),
+    SEND_WORD_NOW_SEQ: path.join(dir, 'clock.txt'),
   };
+  // A fixed clock: a row that asserts a time is absent must not fail at that minute of the day. 09:30 CST.
+  fs.writeFileSync(env.SEND_WORD_NOW_SEQ, '2026-12-08T15:30:00Z\n'.repeat(4));
   const errors = [];
   return {
     errors,
@@ -201,7 +204,7 @@ test('the real sender accepts the partial LAND DONE and fills its time', (t) => 
   const lanes = [{ id: 'other', state: 'active', note: 'HOOK BUILD START (one)' }];
   const { result } = wrap({ lanes, recheckOn: true, sender: real.sender });
   assert.equal(result.exitCode, 0, text(result) + real.errors.join(''));
-  assert.match(real.said(), /LAND DONE PR 7 .*\d{2}:\d{2} C[SD]T/);
+  assert.match(real.said(), /LAND DONE PR 7 .* at 09:30 CST:/);
 });
 
 test('the sent word names the lane of the open run and copies no note text', (t) => {
@@ -211,6 +214,16 @@ test('the sent word names the lane of the open run and copies no note text', (t)
   assert.equal(result.exitCode, 0, text(result) + real.errors.join(''));
   assert.match(real.said(), /open run on lane other/);
   assert.doesNotMatch(real.said(), /15:07|5ff6835b/);
+});
+
+test('an all-digit merge sha puts no digit run into the sent word', (t) => {
+  // The listed-id scan reads any run of three or more digits, inside a sha too. The sha here has no letter at all.
+  const real = realSender(t);
+  const lanes = [{ id: 'other', state: 'active', note: 'HOOK BUILD START (one)' }];
+  const { result } = wrap({ lanes, recheckOn: true, sender: real.sender, mergeSha: '1234567890'.repeat(4) });
+  assert.equal(result.exitCode, 0, text(result) + real.errors.join(''));
+  assert.match(real.said(), /merge sha ends in 90/);
+  assert.doesNotMatch(real.said(), /\d{3,}/);
 });
 
 test('the last START or END in a note decides whether a run is open', () => {
@@ -236,4 +249,14 @@ test('a failed fetch after a -NoSync land exits 2, keeps the land lines and send
   assert.match(text(result), /fetch failed/);
   assert.doesNotMatch(text(result), /LAND DONE PR/);
   assert.equal(ran('send').length, 0);
+});
+
+test('a git that throws after a -NoSync land still keeps the land lines and exits 2', () => {
+  const w = world({ boardError: true, recheckOn: true });
+  w.deps.git = () => { throw new Error('git fetch failed: spawnSync git ETIMEDOUT'); };
+  const result = landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
+  assert.equal(result.exitCode, 2, text(result));
+  assert.match(text(result), /LANDED/);
+  assert.match(text(result), /ETIMEDOUT/);
+  assert.equal(w.ran('send').length, 0);
 });
