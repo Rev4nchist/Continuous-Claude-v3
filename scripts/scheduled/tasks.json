@@ -8,7 +8,6 @@
       "allowedExit": [0],
       "maxAgeHours": 48,
       "llm": false,
-      "hidden": true,
       "wake": false
     },
     {
@@ -20,7 +19,6 @@
       "maxAgeHours": 48,
       "llm": false,
       "battery": true,
-      "hidden": true,
       "wake": true
     },
     {
@@ -31,7 +29,6 @@
       "allowedExit": [0],
       "maxAgeHours": 336,
       "llm": false,
-      "hidden": true,
       "wake": false
     },
     {
@@ -42,7 +39,6 @@
       "allowedExit": [0],
       "maxAgeHours": 336,
       "llm": true,
-      "hidden": true,
       "wake": false
     },
     {

@@ -16,9 +16,8 @@
     llm   true -> the task starts on battery and keeps running when the laptop goes on battery.
           false -> the Windows default: no start on battery, stopped when going on battery.
     battery  true -> the same battery behaviour as llm, for a job that is not an LLM job.
-    hidden   true -> the action is conhost.exe --headless powershell.exe run-task.ps1 -TaskName <name> -Script <.bat or .ps1>,
-             so Task Scheduler opens no window (-WindowStyle Hidden still flashed one). conhost.exe --headless returns 0 for
-             every job, so run-task.ps1 records the real exit code for the harness doctor (card sched-tasks-headless).
+    hidden   true -> a .ps1 action runs through conhost.exe --headless powershell.exe, so Task Scheduler opens no window
+             (-WindowStyle Hidden still flashed one; the 2026-11-07 live test of the conhost form showed no flash).
              Only the tasks that set it change.
     wake  true -> the task wakes the laptop (WakeToRun). Use it with llm=true, or the wake does nothing on battery.
     catchUp  "daily HH:MM" -> a second daily trigger at a time the machine is awake (card sched-tasks-failing-1109). A daily task that the
@@ -75,16 +74,15 @@ function Get-Trigger([string]$text) {
   throw "unsupported trigger '$text'"
 }
 
-$launcher = Join-Path $ClaudeHome 'scripts\scheduled\run-task.ps1'
-
-function Get-ActionParts([string]$installed, [string]$name, [bool]$hidden = $false) {
-  if ($hidden) {
-    # conhost --headless opens no window (-WindowStyle Hidden still flashed one), but it returns 0 whatever the job exits
-    # with. run-task.ps1 runs the .bat or .ps1 and writes the exit code to a state file that the harness doctor reads.
-    $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
-    return @($conhost, ('--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $launcher + '" -TaskName "' + $name + '" -Script "' + $installed + '"'))
+function Get-ActionParts([string]$installed, [bool]$hidden = $false) {
+  if ($installed.EndsWith('.ps1')) {
+    if ($hidden) {
+      # conhost --headless gives powershell.exe no console, so Task Scheduler opens no window. -WindowStyle Hidden still flashed one.
+      $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+      return @($conhost, ('--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $installed + '"'))
+    }
+    return @('powershell.exe', ('-NoProfile -ExecutionPolicy Bypass -File "' + $installed + '"'))
   }
-  if ($installed.EndsWith('.ps1')) { return @('powershell.exe', ('-NoProfile -ExecutionPolicy Bypass -File "' + $installed + '"')) }
   return @('cmd.exe', ('/c "' + $installed + '"'))
 }
 
@@ -114,18 +112,10 @@ function Get-Installed($t) {
   Join-Path $ClaudeHome ($rel -replace '/', '\')
 }
 
-# The files a task needs: its script, and the launcher when it is hidden.
-function Get-MissingFiles($t) {
-  $need = @(Get-Installed $t)
-  if ($t.hidden -eq $true) { $need += $launcher }
-  @($need | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
-}
-
-# Check every installed file first, so -Apply never registers some tasks and then refuses.
-$absent = @($tasks | ForEach-Object { Get-MissingFiles $_ } | Select-Object -Unique)
-$missing = $absent.Count
+# Check every installed script first, so -Apply never registers some tasks and then refuses.
+$missing = @($tasks | Where-Object { -not (Test-Path -LiteralPath (Get-Installed $_) -PathType Leaf) }).Count
 if ($Apply -and $missing -gt 0) {
-  foreach ($p in $absent) { Write-Host "[MISSING] $p" }
+  foreach ($t in $tasks) { $p = Get-Installed $t; if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Write-Host "[MISSING] $p" } }
   Write-Host "[REFUSED] $missing installed script(s) missing. Run the forward sync first. Nothing registered."
   exit 1
 }
@@ -142,7 +132,7 @@ function Get-TaskSettings($t) {
 
 foreach ($t in $tasks) {
   $installed = Get-Installed $t
-  $parts = Get-ActionParts $installed $t.name ($t.hidden -eq $true)
+  $parts = Get-ActionParts $installed ($t.hidden -eq $true)
   $trig = Get-Trigger $t.trigger   # a bad trigger fails the dry run too, not only -Apply
   $settings = Get-TaskSettings $t
   $llm = if ($t.llm -eq $true) { 'true' } else { 'false' }
@@ -153,8 +143,7 @@ foreach ($t in $tasks) {
   $catchTrig = $null
   if ($t.catchUp) { $catchTrig = Get-Trigger ([string]$t.catchUp); Write-Host ("  catch-up: {0}" -f $t.catchUp) }
   if ($t.wake -eq $true -and $t.llm -ne $true -and $t.battery -ne $true) { Write-Host "[WARN] $($t.name): wake=true needs llm=true or battery=true. A task that is blocked on battery is stopped at once, so the wake does nothing there." }
-  $gone = Get-MissingFiles $t
-  if ($gone.Count -gt 0) { foreach ($p in $gone) { Write-Host "  [MISSING] $p" }; continue }
+  if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) { Write-Host "  [MISSING] $installed"; continue }
   if (-not $Apply) { continue }
   $action = New-ScheduledTaskAction -Execute $parts[0] -Argument $parts[1] -WorkingDirectory $ClaudeHome
   # The main trigger first, the catch-up second: the harness doctor reads the first calendar trigger.

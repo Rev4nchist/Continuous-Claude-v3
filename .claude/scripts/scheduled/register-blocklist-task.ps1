@@ -7,8 +7,7 @@
   $env:USERPROFILE\.claude\scripts\scheduled\. It
     1. refuses (exit 1) if that .bat does not exist, so the task never points at a missing file;
     2. exports the task's current XML to a timestamped backup under $env:USERPROFILE\.claude\state\;
-    3. sets the task action to: conhost.exe --headless powershell.exe run-task.ps1 -TaskName <name> -Script "<BatPath>",
-       working directory $env:USERPROFILE\.claude. It refuses (exit 1) when run-task.ps1 is not next to the .bat.
+    3. sets the task action to: cmd.exe /c "<BatPath>", working directory $env:USERPROFILE\.claude.
   The trigger (daily 06:30, set by register-ccv3-tasks.ps1 from tasks.json) and the principal (current user) are not touched.
 
   -WhatIf prints what would change and changes nothing, not even the backup file.
@@ -42,16 +41,8 @@ if (-not $task) {
   exit 1
 }
 
-$launcher = Join-Path (Split-Path $BatPath -Parent) 'run-task.ps1'
-if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
-  Write-Host "[REFUSED] $launcher does not exist. Run the forward sync first. The task is unchanged."
-  exit 1
-}
-
 $oldAction = $task.Actions | Select-Object -First 1
-# The same hidden form as register-ccv3-tasks.ps1: no window, and run-task.ps1 records the exit code that conhost loses.
-$newExe = Join-Path $env:SystemRoot 'System32\conhost.exe'
-$newArgs = '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $launcher + '" -TaskName "' + $TaskName + '" -Script "' + $BatPath + '"'
+$newArgs = '/c "' + $BatPath + '"'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backup = Join-Path $BackupDir ($TaskName + '-' + $stamp + '.xml')
 
@@ -59,14 +50,14 @@ Write-Host "Task:      $TaskName (user $($task.Principal.UserId); trigger and us
 foreach ($trg in $task.Triggers) { Write-Host "Trigger:   starts $($trg.StartBoundary), every $($trg.DaysInterval) day(s) (unchanged)" }
 Write-Host "Backup:    $backup"
 Write-Host "Old:       $($oldAction.Execute) $($oldAction.Arguments)  [dir $($oldAction.WorkingDirectory)]"
-Write-Host "New:       $newExe $newArgs  [dir $WorkingDirectory]"
+Write-Host "New:       cmd.exe $newArgs  [dir $WorkingDirectory]"
 
-if ($PSCmdlet.ShouldProcess($TaskName, "back up to $backup, then set action to $newExe $newArgs")) {
+if ($PSCmdlet.ShouldProcess($TaskName, "back up to $backup, then set action to cmd.exe $newArgs")) {
   if (-not (Test-Path -LiteralPath $BackupDir)) { New-Item -ItemType Directory -Path $BackupDir | Out-Null }
   $xml = Export-ScheduledTask -TaskName $TaskName
   Set-Content -LiteralPath $backup -Value $xml -Encoding Unicode
   if (-not (Test-Path -LiteralPath $backup)) { Write-Host "[ERROR] backup was not written; task unchanged"; exit 1 }
-  $action = New-ScheduledTaskAction -Execute $newExe -Argument $newArgs -WorkingDirectory $WorkingDirectory
+  $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $newArgs -WorkingDirectory $WorkingDirectory
   Set-ScheduledTask -TaskName $TaskName -Action $action | Out-Null
   $now = (Get-ScheduledTask -TaskName $TaskName).Actions | Select-Object -First 1
   Write-Host "Done. Task now runs: $($now.Execute) $($now.Arguments)  [dir $($now.WorkingDirectory)]"

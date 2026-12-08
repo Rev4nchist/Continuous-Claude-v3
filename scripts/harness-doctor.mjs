@@ -9,7 +9,6 @@
  *   --out   also write the same JSON to <file> (parent dirs are created). Needs no --json. A failed write exits 2.
  *
  * It runs no Docker, no network and no paid call. It writes only the --json and --out artifacts.
- * A hidden task's exit code comes from ~/.claude/state/scheduled-exit/<task>.json (run-task.ps1), not from Last Result.
  * schedule:* reads scripts/scheduled/tasks.json and runs `schtasks /query /v /fo csv` (read-only, Windows only).
  * schedule:readme-tasks reads docs/harness-strategy/README.md and FAILs when it names a CCv3-* task that tasks.json does not list.
  * blocklist:age reads git history. Test seam: HARNESS_DOCTOR_SCHTASKS_DIR holds fake <task>.csv schtasks output.
@@ -532,9 +531,9 @@ function hiddenDrift(t, xml) {
   const isConhost = /(^|[\\/])conhost\.exe"?$/i.test(command.trim());
   const headless = /^\s*--headless\b/i.test(args);
   if (t.hidden === true) {
-    if (isConhost && headless) return /run-task.ps1/i.test(args) ? null : 'hidden: the registered action does not run run-task.ps1, so the exit code of the job is lost';
+    if (isConhost && headless) return null;
     const got = isConhost ? 'conhost.exe without --headless first' : `${command.trim() || 'no command'} (not conhost.exe --headless)`;
-    return `hidden: the registered action is ${got}, tasks.json hidden=true wants conhost.exe --headless powershell.exe run-task.ps1`;
+    return `hidden: the registered action is ${got}, tasks.json hidden=true wants conhost.exe --headless powershell.exe`;
   }
   return isConhost && headless ? 'hidden: the registered action runs through conhost.exe --headless, tasks.json hidden is not true' : null;
 }
@@ -594,41 +593,6 @@ function judgeTask(t, row, now, xml = null) {
     : result('PASS', 'schedule', t.name, `last result ${code}, last run ${row.lastRun} (${hours.toFixed(1)} h ago, limit ${t.maxAgeHours})`);
 }
 
-// A record that started this long before the last run belongs to an earlier run. Under the shortest repeat (5 minutes).
-const RECORD_SLACK_MS = 2 * 60 * 1000;
-
-/** The exit record that run-task.ps1 writes for one task: { startedMs, exit } (exit null: no end yet), or { problem }. */
-function readExitRecord(home, name) {
-  if (!home) return { problem: 'no home folder to read it from' };
-  const file = join(home, '.claude', 'state', 'scheduled-exit', `${name}.json`);
-  if (!existsSync(file)) return { problem: `missing ${file}` };
-  try {
-    const r = readJson(file);
-    const startedMs = Date.parse(r?.startedAt);
-    if (Number.isNaN(startedMs) || (r.exit !== null && !Number.isInteger(r.exit))) return { problem: `${file} has no startedAt or a bad exit` };
-    return { startedMs, exit: r.exit };
-  } catch (err) { return { problem: `${file} is not valid JSON: ${msg(err)}` }; }
-}
-
-/**
- * A hidden task runs through conhost.exe --headless, which returns 0 whatever the job exits with (card sched-tasks-headless).
- * So its Last Result 0 is judged from the exit record. Any other Last Result is a scheduler fact (running, terminated, never
- * ran) and stays as judgeTask reads it.
- */
-function judgeRecorded(t, row, now, xml, home) {
-  const base = judgeTask(t, row, now, xml);
-  const ran = parseRunTime(row.lastRun);
-  if (t.hidden !== true || Number(row.lastResult) !== 0 || Number.isNaN(ran) || new Date(ran).getFullYear() === 1999) return base;
-  const note = (status, text) => result(status, 'schedule', t.name, `${text}; last run ${row.lastRun}`);
-  const record = readExitRecord(home, t.name);
-  if (record.problem) return note('WARN', `no usable exit record (${record.problem}): conhost returns 0 for every job, so this run is not checked`);
-  if (record.startedMs < ran - RECORD_SLACK_MS) return note('WARN', `the exit record of ${fmtLocal(record.startedMs)} is older than the last run: run-task.ps1 did not record this one`);
-  if (record.exit === null) {
-    return now - record.startedMs > (t.execLimitMin ?? 0) * 60 * 1000 ? note('FAIL', `the job started ${fmtLocal(record.startedMs)} and never ended (limit ${t.execLimitMin} min)`) : base;
-  }
-  return judgeTask(t, { ...row, lastResult: String(record.exit) }, now, xml);
-}
-
 /** Folds registration drift into the task's one row. A FAIL stays a FAIL, a WARN stays a WARN, a PASS with drift becomes a WARN. No XML query: no drift check. */
 function withDrift(base, t, xml) {
   if (!xml) return base;
@@ -638,7 +602,7 @@ function withDrift(base, t, xml) {
   return result(base.status === 'PASS' ? 'WARN' : base.status, 'schedule', t.name, `${base.detail}; registration drift: ${text}`);
 }
 
-function checkTask(t, query, queryXml, now, home) {
+function checkTask(t, query, queryXml, now) {
   const problem = entryProblem(t);
   if (problem) return result('WARN', 'schedule', t?.name || 'entry', `tasks.json entry ${problem}`);
   const q = query(t.name);
@@ -647,7 +611,7 @@ function checkTask(t, query, queryXml, now, home) {
   const row = taskRow(q.stdout, t.name);
   if (row.warn) return result('WARN', 'schedule', t.name, row.warn);
   const xml = queryXml ? queryXml(t.name) : null; // one XML read serves the first-run date and the drift check
-  return withDrift(judgeRecorded(t, row, now, xml, home), t, xml);
+  return withDrift(judgeTask(t, row, now, xml), t, xml);
 }
 
 /**
@@ -667,7 +631,7 @@ export function scheduleChecks(o, deps = {}) {
   try { tasks = readJson(file).tasks; } catch (err) { return [result('WARN', 'schedule', 'tasks', `${file} is not valid JSON: ${msg(err)}`)]; }
   if (!Array.isArray(tasks)) return [result('WARN', 'schedule', 'tasks', `${file} has no "tasks" array`)];
   if (!tasks.length) return [result('PASS', 'schedule', 'tasks', `${file} lists 0 tasks`)];
-  return tasks.map((t) => checkTask(t, query, queryXml, deps.now ?? Date.now(), o.home));
+  return tasks.map((t) => checkTask(t, query, queryXml, deps.now ?? Date.now()));
 }
 
 /**
