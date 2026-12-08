@@ -5,7 +5,8 @@
  *   node scripts/scheduled/backup-state.mjs --dry-run --out <dir>   make the four files, the manifest, the row and the drill result in <dir>;
  *                                                                   no Notion call. The drill runs on a scratch database.
  *   node scripts/scheduled/backup-state.mjs                         the real night: files in ~/.claude/state/backups/<date>/run-<time>-<pid>, upload, one row.
- *                                                                   Needs the credential and the database id (Dave's yes, not set up yet).
+ *                                                                   The upload needs the credential and the database id. With either one missing the night
+ *                                                                   still makes and drills the local files, then exits 2 with the named status.
  *   --repo <dir>                                                    the checkout that holds .claudedocs (the primary checkout; default: this one)
  *   --allow-trash                                                let the retention step move old rows to the Notion trash (Dave's yes).
  *
@@ -159,14 +160,32 @@ function sliceReader(path) {
   return { readSlice: (s, e) => { const b = Buffer.alloc(e - s); readSync(fd, b, 0, e - s, s); return b; }, close: () => closeSync(fd) };
 }
 
+/** pruneLocal when a root is set. A refusal or an error is a log line, never a failed night. */
+function pruneAfter({ pruneRoot, date, outDir, repo, log, say }) {
+  if (pruneRoot === undefined) return;
+  try { pruneLocal(pruneRoot, { now: date, keep: outDir, repo }); } catch (e) { log(`local prune skipped: ${say(e)}`); }
+}
+
 /**
- * opts: { date, home, repo, outDir, dryRun, notion, minDumpBytes, allowTrash, secrets, pruneRoot }
+ * No upload is possible (no credential, no config): keep the local files, record why, exit 2.
+ * Old copies go only after a new good one, so a run of bad nights never removes the last copy.
+ */
+function endLocalOnly(result, localOnly, ctx) {
+  const { date, outDir } = ctx;
+  writeJson(join(outDir, `FAILED-${date}.json`), { date, status: localOnly.status, error: localOnly.error, local: result.status });
+  if (result.status === 'ok') pruneAfter(ctx);
+  return { ...result, status: localOnly.status, exitCode: 2, local: result.status };
+}
+
+/**
+ * opts: { date, home, repo, outDir, dryRun, notion, minDumpBytes, allowTrash, secrets, pruneRoot, localOnly }
  * pruneRoot: the backups root to prune after a real night; unset means no prune. A bad value is logged as "local prune skipped", never acted on.
+ * localOnly: { status, error } when no upload is possible. The files and the drill are made, Notion is never called.
  * deps: { dump(outPath), readLive() -> { counts, ids }, drill({ dumpPath, live }), log(line) }
- * Returns { status, exitCode, manifest, drill, row, trashed }.
+ * Returns { status, exitCode, manifest, drill, row, trashed }, and local (the status of the files) for a localOnly run.
  */
 export async function runBackup(opts, deps) {
-  const { date, home, repo, outDir, dryRun = false, notion = null, minDumpBytes = MiB, allowTrash = false, secrets = [], pruneRoot } = opts;
+  const { date, home, repo, outDir, dryRun = false, notion = null, minDumpBytes = MiB, allowTrash = false, secrets = [], pruneRoot, localOnly = null } = opts;
   const log = (m) => deps.log(String(m)); // every message passed in is already masked by say()
   const say = (e) => maskText(e?.message ?? String(e), { secrets });
   mkdirSync(outDir, { recursive: true });
@@ -247,6 +266,8 @@ export async function runBackup(opts, deps) {
   writeJson(join(outDir, 'row.json'), row);
   const result = { status, exitCode: status === 'ok' ? 0 : 1, manifest, drill, row, trashed: [] };
   if (dryRun) return result;
+  const pruneCtx = { pruneRoot, date, outDir, repo, log, say };
+  if (localOnly) return endLocalOnly(result, localOnly, pruneCtx);
 
   try {
     await notion.createRow(row);
@@ -261,7 +282,7 @@ export async function runBackup(opts, deps) {
     result.trashed = kept.trashed;
     log(`retention: ${kept.wouldTrash.length} row(s) outside the window, ${kept.trashed.length} trashed`);
   } catch (e) { log(`retention skipped: ${say(e)}`); }
-  if (pruneRoot !== undefined) { try { pruneLocal(pruneRoot, { now: date, keep: outDir, repo }); } catch (e) { log(`local prune skipped: ${say(e)}`); } }
+  pruneAfter(pruneCtx);
   return result;
 }
 
@@ -332,26 +353,24 @@ async function main(argv) {
   const outDir = val('--out') ?? runOutDir({ home, date });
   const pruneRoot = val('--out') ? undefined : join(home, '.claude', 'state', 'backups');
   if (dryRun && !val('--out')) throw new Error('--dry-run needs --out <dir>');
-  const docker = existsSync(DOCKER_EXE) ? DOCKER_EXE : 'docker';
+  // CCV3_BACKUP_DOCKER is the test seam: a run with no credential reaches Docker, and a test must not dump the live database.
+  const docker = process.env.CCV3_BACKUP_DOCKER || (existsSync(DOCKER_EXE) ? DOCKER_EXE : 'docker');
   const node = process.execPath;
 
   let notion = null;
   let secrets = [];
   let config = null;
+  let localOnly = null;
   if (!dryRun) {
     const cred = takeCredential(process.env);
     const configFile = process.env.CCV3_BACKUP_CONFIG ?? join(home, '.claude', 'state', 'backup-notion.json');
-    const stop = (status, error) => {
-      mkdirSync(outDir, { recursive: true });
-      writeJson(join(outDir, `FAILED-${date}.json`), { date, status, error });
-      console.error(`backup-state: ${status}; nothing uploaded`);
-      return 2;
-    };
-    if (cred.status) return stop(cred.status, CREDENTIAL_TEXT[cred.status]);
-    if (!existsSync(configFile)) return stop('no-config', 'the Notion database id file is not set up');
-    config = JSON.parse(readFileSync(configFile, 'utf8'));
-    secrets = [cred.token];
-    notion = makeNotion({ token: cred.token, parent: config.parent, queryPath: config.queryPath });
+    secrets = cred.token ? [cred.token] : [];
+    if (cred.status) localOnly = { status: cred.status, error: CREDENTIAL_TEXT[cred.status] };
+    else if (!existsSync(configFile)) localOnly = { status: 'no-config', error: 'the Notion database id file is not set up' };
+    else {
+      config = JSON.parse(readFileSync(configFile, 'utf8'));
+      notion = makeNotion({ token: cred.token, parent: config.parent, queryPath: config.queryPath });
+    }
   }
 
   const dbCtx = { db: 'continuous_claude', container: CONTAINER, user: 'claude', docker };
@@ -367,7 +386,8 @@ async function main(argv) {
     // Only a default run folder has run siblings to sweep: a run with --out (a test, a dry run) never reads the real state folder.
     sweep: pruneRoot ? () => sweepPendingDrills({ root: pruneRoot, sh, repo, container: CONTAINER, docker, node, skip: outDir }) : undefined,
   };
-  const r = await runBackup({ date, home, repo, outDir, dryRun, notion, allowTrash: flag('--allow-trash') || allowTrashFrom(config), secrets, pruneRoot }, deps);
+  const r = await runBackup({ date, home, repo, outDir, dryRun, notion, allowTrash: flag('--allow-trash') || allowTrashFrom(config), secrets, pruneRoot, localOnly }, deps);
+  if (localOnly) console.error(`backup-state: ${r.status}; nothing uploaded; local copy: ${r.local}`);
   console.log(JSON.stringify({ status: r.status, exitCode: r.exitCode, drill: r.drill.drill, files: r.manifest.files.map((f) => ({ name: f.name, bytes: f.bytes })), outDir }));
   return r.exitCode;
 }
