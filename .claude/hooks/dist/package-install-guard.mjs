@@ -28508,6 +28508,546 @@ var malicious_packages_default = {
       reason: "Malware in kairo-bail-f3 (GHSA-3hpj-fmwf-fvvg)",
       date: "2026-12-06",
       advisory: "https://github.com/advisories/GHSA-3hpj-fmwf-fvvg"
+    },
+    kivra_client: {
+      blocked_all: true,
+      reason: "Malware in kivra_client (GHSA-m9xq-q986-p5rr)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-m9xq-q986-p5rr"
+    },
+    "dc-scope-check-probe": {
+      blocked_all: true,
+      reason: "Malware in dc-scope-check-probe (GHSA-88jr-9qc3-f732)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-88jr-9qc3-f732"
+    },
+    dc_poc_runner_smoke: {
+      blocked_all: true,
+      reason: "Malware in dc_poc_runner_smoke (GHSA-q73q-p2h8-34x5)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-q73q-p2h8-34x5"
+    },
+    "org.nuget.system.runtime.compilerservices.unsafe": {
+      blocked_all: true,
+      reason: "Malicious code in org.nuget.system.runtime.compilerservices.unsafe (npm) (GHSA-vmr6-jfcj-h3wv)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-vmr6-jfcj-h3wv"
+    },
+    "faster-axios": {
+      blocked_all: true,
+      reason: "Malicious code in faster-axios (npm) (GHSA-f82j-4h3c-47x6)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-f82j-4h3c-47x6"
+    },
+    gatecrash: {
+      blocked_all: true,
+      reason: "Malicious code in gatecrash (npm) (GHSA-252j-4rc6-754r)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-252j-4rc6-754r"
+    },
+    pixsvg: {
+      blocked_all: true,
+      reason: "Malware in pixsvg (GHSA-3869-7hhm-7w9r)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-3869-7hhm-7w9r"
+    },
+    furukotest: {
+      blocked_all: true,
+      reason: "Malicious code in furukotest (npm) (GHSA-cv55-8g8m-gw82)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-cv55-8g8m-gw82"
+    },
+    lynxwp: {
+      blocked_all: true,
+      reason: "Malicious code in lynxwp (npm) (GHSA-8rjg-7xp8-xw3q)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-8rjg-7xp8-xw3q"
+    },
+    "insomnia-plugin-api-lint-utils": {
+      blocked_all: true,
+      reason: "Malicious code in insomnia-plugin-api-lint-utils (npm) (GHSA-4p5x-j24x-jjx2)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-4p5x-j24x-jjx2"
+    },
+    "json-bigint-rs": {
+      blocked_all: true,
+      reason: "Malware in json-bigint-rs (GHSA-x5w8-c9f3-3x4v)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-x5w8-c9f3-3x4v"
+    },
+    "@atedone/request-normalizer": {
+      blocked_all: true,
+      reason: "Malware in @atedone/request-normalizer (GHSA-8984-c8hg-9mr9)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-8984-c8hg-9mr9"
+    },
+    "@atedone/workspace-context": {
+      blocked_all: true,
+      reason: "Malware in @atedone/workspace-context (GHSA-4gvq-wg6j-g3p3)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-4gvq-wg6j-g3p3"
+    },
+    "@atedone/workspace-bootstrap": {
+      blocked_all: true,
+      reason: "Malware in @atedone/workspace-bootstrap (GHSA-933r-qpfp-fgfm)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-933r-qpfp-fgfm"
+    },
+    "test-supply-npm-transitive-proof": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-transitive-proof (GHSA-h3xj-5m62-rvcp)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-h3xj-5m62-rvcp"
+    },
+    "test-supply-npm-lib-3": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-lib-3 (GHSA-6gf4-jq9m-3m97)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-6gf4-jq9m-3m97"
+    },
+    "test-supply-npm-lib-4": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-lib-4 (GHSA-whqc-3pf8-r3vf)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-whqc-3pf8-r3vf"
+    },
+    "test-supply-npm-lib-2": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-lib-2 (GHSA-94qc-3fx2-rx53)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-94qc-3fx2-rx53"
+    },
+    "test-supply-npm-lib-1": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-lib-1 (GHSA-476f-xh7f-hj3w)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-476f-xh7f-hj3w"
+    },
+    "atedone-nexus-time-shadow-poc": {
+      blocked_all: true,
+      reason: "Malware in atedone-nexus-time-shadow-poc (GHSA-c2rx-w2fj-mmwj)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-c2rx-w2fj-mmwj"
+    },
+    "oktzprobe-unscoped": {
+      blocked_all: true,
+      reason: "Malware in oktzprobe-unscoped (GHSA-rrcc-4jgf-hw5r)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-rrcc-4jgf-hw5r"
+    },
+    "@oktz/curve25519-linux-arm64-gnu": {
+      blocked_all: true,
+      reason: "Malware in @oktz/curve25519-linux-arm64-gnu (GHSA-7g65-qff3-c5gx)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-7g65-qff3-c5gx"
+    },
+    "@oktz/curve25519-linux-arm64-musl": {
+      blocked_all: true,
+      reason: "Malware in @oktz/curve25519-linux-arm64-musl (GHSA-2g2w-wvhv-c4h9)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-2g2w-wvhv-c4h9"
+    },
+    "@oktz/curve25519-linux-x64-gnu": {
+      blocked_all: true,
+      reason: "Malware in @oktz/curve25519-linux-x64-gnu (GHSA-w538-26c2-cw2h)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-w538-26c2-cw2h"
+    },
+    "@oktz/curve25519-linux-x64-musl": {
+      blocked_all: true,
+      reason: "Malware in @oktz/curve25519-linux-x64-musl (GHSA-3c9j-wffw-7vwf)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-3c9j-wffw-7vwf"
+    },
+    onigis: {
+      blocked_all: true,
+      reason: "Malware in onigis (GHSA-hxqf-xh56-vx8q)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-hxqf-xh56-vx8q"
+    },
+    "oktz-permtest-unscoped": {
+      blocked_all: true,
+      reason: "Malware in oktz-permtest-unscoped (GHSA-9754-2rw7-79jm)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-9754-2rw7-79jm"
+    },
+    "oktz-signal": {
+      blocked_all: true,
+      reason: "Malware in oktz-signal (GHSA-xqrx-mh7x-vv4m)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-xqrx-mh7x-vv4m"
+    },
+    "oktz-curve25519": {
+      blocked_all: true,
+      reason: "Malware in oktz-curve25519 (GHSA-jhwh-mg9r-g682)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-jhwh-mg9r-g682"
+    },
+    libasignal: {
+      blocked_all: true,
+      reason: "Malware in libasignal (GHSA-2q39-vpcc-72h9)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-2q39-vpcc-72h9"
+    },
+    "monte-apk-lib": {
+      blocked_all: true,
+      reason: "Malware in monte-apk-lib (GHSA-c925-qrrh-j4j5)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-c925-qrrh-j4j5"
+    },
+    "lily-baileys": {
+      blocked_all: true,
+      reason: "Malware in lily-baileys (GHSA-qgcx-q7mx-x2hg)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-qgcx-q7mx-x2hg"
+    },
+    "r-security": {
+      blocked_all: true,
+      reason: "Malware in r-security (GHSA-5frh-jqcv-2853)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-5frh-jqcv-2853"
+    },
+    "@rafaellxd/cfsolve": {
+      blocked_all: true,
+      reason: "Malware in @rafaellxd/cfsolve (GHSA-w22v-c52j-pv3x)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-w22v-c52j-pv3x"
+    },
+    "zyphraxd-features": {
+      blocked_all: true,
+      reason: "Malware in zyphraxd-features (GHSA-4553-m974-q6ff)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-4553-m974-q6ff"
+    },
+    "fixo-baileys": {
+      blocked_all: true,
+      reason: "Malware in fixo-baileys (GHSA-ghqv-fp59-8jrg)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-ghqv-fp59-8jrg"
+    },
+    "@eliteprotech/libsignal-node": {
+      blocked_all: true,
+      reason: "Malware in @eliteprotech/libsignal-node (GHSA-738w-jxw2-f63g)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-738w-jxw2-f63g"
+    },
+    "chromestaff-baileys": {
+      blocked_all: true,
+      reason: "Malware in chromestaff-baileys (GHSA-g67j-257g-2gqx)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-g67j-257g-2gqx"
+    },
+    "@selfpentest/demo-cc": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/demo-cc (GHSA-h522-8xgr-vf6r)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-h522-8xgr-vf6r"
+    },
+    "@selfpentest/eslint-pentest-plugin": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/eslint-pentest-plugin (GHSA-r3xc-j5gv-63hf)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-r3xc-j5gv-63hf"
+    },
+    "@selfpentest/bundled-lies": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/bundled-lies (GHSA-r47q-8865-pr34)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-r47q-8865-pr34"
+    },
+    "@selfpentest/webpack-plugin": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/webpack-plugin (GHSA-fq6g-r637-28m8)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-fq6g-r637-28m8"
+    },
+    "@selfpentest/pentest-my-ci": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/pentest-my-ci (GHSA-rgqr-636h-928j)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-rgqr-636h-928j"
+    },
+    "@selfpentest/bin-confusion": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/bin-confusion (GHSA-6w3f-6xjx-fhf6)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-6w3f-6xjx-fhf6"
+    },
+    "@selfpentest/notpasswdstrength": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/notpasswdstrength (GHSA-3h8c-54pr-f494)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-3h8c-54pr-f494"
+    },
+    "tw-button-forms": {
+      blocked_all: true,
+      reason: "Malicious code in tw-button-forms (npm) (GHSA-m95x-q453-rp47)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-m95x-q453-rp47"
+    },
+    "org.nuget.google.protobuf": {
+      blocked_all: true,
+      reason: "Malicious code in org.nuget.google.protobuf (npm) (GHSA-7pw2-3pw6-h4p4)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-7pw2-3pw6-h4p4"
+    },
+    "player-core-base": {
+      blocked_all: true,
+      reason: "Malicious code in player-core-base (npm) (GHSA-vhw5-x4fr-f7qw)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-vhw5-x4fr-f7qw"
+    },
+    "store-topstraching-by": {
+      blocked_all: true,
+      reason: "Malicious code in store-topstraching-by (npm) (GHSA-6g37-xhmg-65hq)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-6g37-xhmg-65hq"
+    },
+    "com.niftyhat.fuzzysharp": {
+      blocked_all: true,
+      reason: "Malicious code in com.niftyhat.fuzzysharp (npm) (GHSA-pq99-pvj4-4q6c)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-pq99-pvj4-4q6c"
+    },
+    "com.unity.localization": {
+      blocked_all: true,
+      reason: "Malicious code in com.unity.localization (npm) (GHSA-47xh-vrgp-3xxv)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-47xh-vrgp-3xxv"
+    },
+    "com.unity.profiling.core": {
+      blocked_all: true,
+      reason: "Malicious code in com.unity.profiling.core (npm) (GHSA-5g3w-w833-wqgm)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-5g3w-w833-wqgm"
+    },
+    "com.cysharp.zstring": {
+      blocked_all: true,
+      reason: "Malicious code in com.cysharp.zstring (npm) (GHSA-jc3g-g35c-gf63)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-jc3g-g35c-gf63"
+    },
+    bezier_curves_sketchup_plugin_development_upd_nr: {
+      blocked_all: true,
+      reason: "Malware in bezier_curves_sketchup_plugin_development_upd_nr (GHSA-h3q3-jg7v-vj4v)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-h3q3-jg7v-vj4v"
+    },
+    rasathanthram_2006_malayalam_1cddvdrip_xvid_ac3_51_sub_rmrmtorrent_link__jet: {
+      blocked_all: true,
+      reason: "Malware in rasathanthram_2006_malayalam_1cddvdrip_xvid_ac3_51_sub_rmrmtorrent_link__jet (GHSA-3jf8-8pq8-gp6c)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-3jf8-8pq8-gp6c"
+    },
+    trainer_nfs_most_wanted_1_2_money_editor_teleporter_epub_best__tt: {
+      blocked_all: true,
+      reason: "Malware in trainer_nfs_most_wanted_1_2_money_editor_teleporter_epub_best__tt (GHSA-pf6q-3pvp-rqg7)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-pf6q-3pvp-rqg7"
+    },
+    agama_vidhi_in_tamil_pdf_27_2zmnx: {
+      blocked_all: true,
+      reason: "Malware in agama_vidhi_in_tamil_pdf_27_2zmnx (GHSA-xfg2-fjc8-59xj)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-xfg2-fjc8-59xj"
+    },
+    total_uninstaller_3_3_0_161_crack_cracksnow_free_hot__bur6: {
+      blocked_all: true,
+      reason: "Malware in total_uninstaller_3_3_0_161_crack_cracksnow_free_hot__bur6 (GHSA-xxw2-h3hp-9wgw)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-xxw2-h3hp-9wgw"
+    },
+    the_fake_book_jazz_pdf_new__rf3x6: {
+      blocked_all: true,
+      reason: "Malware in the_fake_book_jazz_pdf_new__rf3x6 (GHSA-35m7-c8g2-wpr7)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-35m7-c8g2-wpr7"
+    },
+    radiohead_ok_computer_full_repack_album_zip_0m: {
+      blocked_all: true,
+      reason: "Malware in radiohead_ok_computer_full_repack_album_zip_0m (GHSA-653g-vqrq-wxmm)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-653g-vqrq-wxmm"
+    },
+    bjqkm_xv: {
+      blocked_all: true,
+      reason: "Malware in bjqkm_xv (GHSA-x3hq-gm5j-9885)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-x3hq-gm5j-9885"
+    },
+    "film-voir-super-mario-bros-le-film-film-complet-en-francais": {
+      blocked_all: true,
+      reason: "Malware in film-voir-super-mario-bros-le-film-film-complet-en-francais (GHSA-6jp5-64f4-rp7r)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-6jp5-64f4-rp7r"
+    },
+    "film-voir-super-mario-bros-le-film-film-en-entier-francais": {
+      blocked_all: true,
+      reason: "Malware in film-voir-super-mario-bros-le-film-film-en-entier-francais (GHSA-45gm-8xj9-j228)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-45gm-8xj9-j228"
+    },
+    "pelisplus-super-mario-bros-la-pelicula-online-latino": {
+      blocked_all: true,
+      reason: "Malware in pelisplus-super-mario-bros-la-pelicula-online-latino (GHSA-3w7h-cm2h-phj3)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-3w7h-cm2h-phj3"
+    },
+    "shazam-2_furia_delgi-dei-streaming-ita_film_completo_in_italiano": {
+      blocked_all: true,
+      reason: "Malware in shazam-2_furia_delgi-dei-streaming-ita_film_completo_in_italiano (GHSA-rxfv-4qj7-j9fr)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-rxfv-4qj7-j9fr"
+    },
+    shazam_2_streaming_italiano_completo_hd: {
+      blocked_all: true,
+      reason: "Malware in shazam_2_streaming_italiano_completo_hd (GHSA-mp8m-p9qj-xf2v)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-mp8m-p9qj-xf2v"
+    },
+    shazam_2_streaming_italiano_completo_shazam_furia_degli_dei: {
+      blocked_all: true,
+      reason: "Malware in shazam_2_streaming_italiano_completo_shazam_furia_degli_dei (GHSA-x6ff-98xr-4gq2)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-x6ff-98xr-4gq2"
+    },
+    windows_10_enterprise_2016_ltsb_x64_v5_lite_ivankehayov_serial_key_ivd: {
+      blocked_all: true,
+      reason: "Malware in windows_10_enterprise_2016_ltsb_x64_v5_lite_ivankehayov_serial_key_ivd (GHSA-4rmx-4764-rgh8)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-4rmx-4764-rgh8"
+    },
+    the_revenant_movie_verified_in_hindi_hd_0h: {
+      blocked_all: true,
+      reason: "Malware in the_revenant_movie_verified_in_hindi_hd_0h (GHSA-2wv5-88m2-w9qf)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-2wv5-88m2-w9qf"
+    },
+    pokemon_global_revolution_pc_password_crack_zszvc: {
+      blocked_all: true,
+      reason: "Malware in pokemon_global_revolution_pc_password_crack_zszvc (GHSA-fv57-ff88-524c)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-fv57-ff88-524c"
+    },
+    trigonometriaparaleigospdf_new__gurt: {
+      blocked_all: true,
+      reason: "Malware in trigonometriaparaleigospdf_new__gurt (GHSA-46hg-8wv7-8g9h)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-46hg-8wv7-8g9h"
+    },
+    "w-a-t-ch-thesuperm-ariob-rosm-ovie-2023-fullm-ov-ie-o-n-l-i-n-e": {
+      blocked_all: true,
+      reason: "Malware in w-a-t-ch-thesuperm-ariob-rosm-ovie-2023-fullm-ov-ie-o-n-l-i-n-e (GHSA-wm3m-vm2c-667m)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-wm3m-vm2c-667m"
+    },
+    "sisi-und-ich-stream-deutsch-2023-filme-hd-kostenlos": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-stream-deutsch-2023-filme-hd-kostenlos (GHSA-6r9g-hvq5-8gfx)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-6r9g-hvq5-8gfx"
+    },
+    "sisi-und-ich-2023-film-online-stream-kostenlos": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-2023-film-online-stream-kostenlos (GHSA-g9p8-9r56-j74m)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-g9p8-9r56-j74m"
+    },
+    "sisi-und-ich-stream-deutsch-kostenlos-film-complet": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-stream-deutsch-kostenlos-film-complet (GHSA-wh2g-c6wf-4jmc)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-wh2g-c6wf-4jmc"
+    },
+    "sisi-und-ich-film-online-stream-deutsch-anschauen": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-film-online-stream-deutsch-anschauen (GHSA-86fc-6whx-346x)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-86fc-6whx-346x"
+    },
+    "film-hd-sisi-und-ich-stream-deutsch-2023-kostenlos": {
+      blocked_all: true,
+      reason: "Malware in film-hd-sisi-und-ich-stream-deutsch-2023-kostenlos (GHSA-wrmr-2j74-j9fc)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-wrmr-2j74-j9fc"
+    },
+    "sisi-und-ich-stream-auf-deutsch-kostenlos-anschauen": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-stream-auf-deutsch-kostenlos-anschauen (GHSA-92hw-vrxq-hq5w)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-92hw-vrxq-hq5w"
+    },
+    "sisi-und-ich-2023-stream-deutsch-film-kostenlos": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-2023-stream-deutsch-film-kostenlos (GHSA-c7xh-p636-v7q7)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-c7xh-p636-v7q7"
+    },
+    surah_baqarah_arabic_text_pdf__j0: {
+      blocked_all: true,
+      reason: "Malware in surah_baqarah_arabic_text_pdf__j0 (GHSA-pg2r-62fw-p3fj)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-pg2r-62fw-p3fj"
+    },
+    roy_full_hd_movie_free_ubdlh: {
+      blocked_all: true,
+      reason: "Malware in roy_full_hd_movie_free_ubdlh (GHSA-5982-m6x9-hm3x)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-5982-m6x9-hm3x"
+    },
+    "avatar-2-the-way-of-waterfull-movies-online-at-home-4k-now": {
+      blocked_all: true,
+      reason: "Malware in avatar-2-the-way-of-waterfull-movies-online-at-home-4k-now (GHSA-37p5-q59c-3c5c)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-37p5-q59c-3c5c"
+    },
+    mkz59_ipn: {
+      blocked_all: true,
+      reason: "Malware in mkz59_ipn (GHSA-pm73-5pj2-9ch7)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-pm73-5pj2-9ch7"
+    },
+    roland_cutstudio_torrent_link_k8u: {
+      blocked_all: true,
+      reason: "Malware in roland_cutstudio_torrent_link_k8u (GHSA-vrfr-57mw-h4wc)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-vrfr-57mw-h4wc"
+    },
+    dbartisan_9_crack_taringa_0l79: {
+      blocked_all: true,
+      reason: "Malware in dbartisan_9_crack_taringa_0l79 (GHSA-9wvh-55fh-8vc9)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-9wvh-55fh-8vc9"
+    },
+    "4fq_px5": {
+      blocked_all: true,
+      reason: "Malware in 4fq_px5 (GHSA-mf23-5q8w-f9xx)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-mf23-5q8w-f9xx"
+    },
+    vrg7zhg_jogpj: {
+      blocked_all: true,
+      reason: "Malware in vrg7zhg_jogpj (GHSA-9rhx-4c8c-c2px)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-9rhx-4c8c-c2px"
+    },
+    joserafaelpocaterracuentosgrotescospdf49_sow: {
+      blocked_all: true,
+      reason: "Malware in joserafaelpocaterracuentosgrotescospdf49_sow (GHSA-hfq6-p85v-ggrg)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-hfq6-p85v-ggrg"
+    },
+    gta_kaman_koyu_indir_patched_full_4yi: {
+      blocked_all: true,
+      reason: "Malware in gta_kaman_koyu_indir_patched_full_4yi (GHSA-r952-9r4p-r9g6)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-r952-9r4p-r9g6"
+    },
+    dhoom3film_updated_telugu_b9q: {
+      blocked_all: true,
+      reason: "Malware in dhoom3film_updated_telugu_b9q (GHSA-v3cv-x2pp-jg64)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-v3cv-x2pp-jg64"
     }
   }
 };
