@@ -484,12 +484,12 @@ test('E1: the seams do nothing without SEAT_FACTS_ALLOW_ENV=1: read uses the def
 
 test('E1b: the default store is <home>/.claude/state/seat-facts/rows', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
-  const home = makeTempDir('seat-facts-home-');
-  const env = { ...e.env(), SEAT_FACTS_DIR: '', HOME: home, USERPROFILE: home };
+  // With no SEAT_FACTS_DIR the stand-ins do not count (S1), so the holder comes from this home's own lane CLI and the real session id.
+  const h = fakeHome();
+  const env = { ...e.env(), SEAT_FACTS_DIR: '', HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: HOLDER };
   const r = spawnSync(process.execPath, [SCRIPT, 'go', '--lane', LANE, '--head', repo.G, '--files', FILES], { cwd: repo.dir, encoding: 'utf8', env });
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  const dir = path.join(home, '.claude', 'state', 'seat-facts', 'rows');
-  assert.equal(readdirSync(dir).filter((n) => n.endsWith('.json')).length, 1);
+  assert.equal(rowCount(h.rows), 1);
 });
 
 test('E2: the exported writeRow refuses a bad result, a bad head and a missing kind, and writes nothing', async () => {
