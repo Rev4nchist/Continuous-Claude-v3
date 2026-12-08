@@ -86,12 +86,22 @@ describe('a repeated secret name does not make the name mask slow', () => {
   ])('%s', (_name, command) => {
     expect(timed(() => commandHead(command))).toBeLessThan(FAST_MS);
   }, 60_000);
+
+  // Some callers give maskSecrets a whole command, so the name masks must be linear and not only small under the cut.
+  // The digit that ends the second row lets the long-run mask take the whole run at once: the name masks are what is timed.
+  it.each<[string, string]>([
+    ['100,000 characters of key.', 'key.'.repeat(25_000)],
+    ['100,000 characters of -key and a digit', `${'-key'.repeat(25_000)}1`],
+  ])('maskSecrets: %s', (_name, text) => {
+    expect(timed(() => maskSecrets(text))).toBeLessThan(FAST_MS);
+  }, 60_000);
 });
 
 describe('the name mask masks what it masked before', () => {
   it.each<[string, string, string]>([
     ['a second name inside the value of a plain one', `foo=token=${PW}`, 'foo=token=***'],
-    ['a name right after a quoted value', `a="x"token=${PW}`, 'a="x"token=***'],
+    ['a second flag that follows a plain one', `a-b x-token ${PW}`, 'a-b x-token ***'],
+    ['a name right after a quoted value',`a="x"token=${PW}`, 'a="x"token=***'],
     ['a name with dots and a hyphen', `my-app.api_key: ${PW}`, 'my-app.api_key: ***'],
     ['a hyphen inside the run, then the name', `run my-api.key ${PW}`, 'run my-api.key ***'],
     ['a flag', `run --client-secret ${PW}`, 'run --client-secret ***'],
