@@ -72,8 +72,8 @@ function fixture(prNumbers = [11, 12]) {
   write(path.join(root, EVAL_CONFIG_REL), '{}');
   const [a, b] = lands;
   write(path.join(state, 'land-outcomes.jsonl'), jl([
-    { schema: 1, ts: at(10), pr: 99, repo: 'other/repo', headSha: a.head, mergeSha: a.merge, method: 'merge', reviewers: ['none'], crRounds: 0, ignoreReview: false },
-    ...lands.map((l, i) => ({ schema: 1, ts: at(100 * (i + 1)), pr: l.pr, repo: REPO, headSha: l.head, mergeSha: l.merge, method: 'merge', reviewers: ['coderabbit'], crRounds: 1, ignoreReview: false, openMajors: null })),
+    { schema: 1, ts: at(10), pr: 99, repo: 'other/repo', headSha: a.head, mergeSha: a.merge, method: 'merge', mergeCall: 'ok', reviewers: ['none'], crRounds: 0, ignoreReview: false },
+    ...lands.map((l, i) => ({ schema: 1, ts: at(100 * (i + 1)), pr: l.pr, repo: REPO, headSha: l.head, mergeSha: l.merge, method: 'merge', mergeCall: 'ok', reviewers: ['coderabbit'], crRounds: 1, ignoreReview: false, openMajors: null })),
   ]));
   write(path.join(state, 'run-locks', 'runs.jsonl'), jl([
     // PR 11: the run is at the FIRST branch commit, not the landed head.
@@ -87,10 +87,10 @@ function fixture(prNumbers = [11, 12]) {
     { ts: ms(123), event: 'end', pid: 5, head: b.head.slice(0, 8), result: 'PASS', minutes: 3 },
   ]));
   write(path.join(state, 'ccv3-mods', 'decision-log.jsonl'), jl([
-    { v: 1, kind: 'tap', at: at(60), step: 'open-pr', pr: a.pr, repo: REPO, session: 'aaaaaaaa Builder one', label: 'secret label' },
-    { v: 1, kind: 'tap', at: at(90), step: 'land', pr: a.pr, repo: REPO, session: 'aaaaaaaa Builder one', label: 'secret label' },
-    { v: 1, kind: 'tap', at: at(190), step: 'land', pr: b.pr, repo: REPO, session: 'aaaaaaaa Builder one', label: 'secret label' },
-    { v: 1, kind: 'tap', at: at(191), step: 'land', pr: a.pr, repo: 'other/repo', session: 'bbbbbbbb Other', label: 'x' },
+    { v: 1, kind: 'tap', head: 'abcdef12', at: at(60), step: 'open-pr', pr: a.pr, repo: REPO, session: 'aaaaaaaa Builder one', label: 'secret label' },
+    { v: 1, kind: 'tap', head: 'abcdef12', at: at(90), step: 'land', pr: a.pr, repo: REPO, session: 'aaaaaaaa Builder one', label: 'secret label' },
+    { v: 1, kind: 'tap', head: 'abcdef12', at: at(190), step: 'land', pr: b.pr, repo: REPO, session: 'aaaaaaaa Builder one', label: 'secret label' },
+    { v: 1, kind: 'tap', head: 'abcdef12', at: at(191), step: 'land', pr: a.pr, repo: 'other/repo', session: 'bbbbbbbb Other', label: 'x' },
   ]));
   write(path.join(state, 'lane-dash', 'pr-spend.json'), JSON.stringify({ schema: 1, exportedAt: at(150), rows: [
     { repo: REPO, pr: a.pr, coderabbit: { usd: 0.5, rounds: 1, files: 2 }, engine: { runs: 1, timedOut: 0, tokens: { in: 1, out: 2 } } },
@@ -243,5 +243,44 @@ describe('refusals', () => {
     const r = run(f, ['--out', path.join(f.state, 'lane-dash', 'pr-spend.json')]);
     assert.equal(r.code, 1, r.err);
     assert.deepEqual([tree(f.state), tree(f.transcripts)], before1);
+  });
+});
+
+describe('the findings of the CLI review', () => {
+  it('13: decisions that moved into a dated archive still count and still tie the asks', () => {
+    const f = fixture();
+    const live = path.join(f.state, 'ccv3-mods', 'decision-log.jsonl');
+    const rows = fs.readFileSync(live, 'utf8').split('\n').filter(Boolean);
+    fs.writeFileSync(path.join(f.state, 'ccv3-mods', 'decision-log.20261114T160000Z.jsonl'), rows.slice(0, 2).join('\n') + '\n');
+    fs.writeFileSync(live, rows.slice(2).join('\n') + '\n');
+    const { byPr, doc } = join(f);
+    assert.deepEqual(byPr[11].decisions, { total: 2, steps: { land: 1, 'open-pr': 1 } });
+    assert.equal(byPr[11].asks.count, 2);
+    assert.equal(doc.sources.decisions.read, 4);
+  });
+
+  it('13b: a decision log file that is there and cannot be read gives exit 2', () => {
+    const f = fixture();
+    fs.mkdirSync(path.join(f.state, 'ccv3-mods', 'decision-log.20261114T160000Z.jsonl'));
+    const r = run(f);
+    assert.equal(r.code, 2, r.err);
+    assert.ok(!fs.existsSync(f.out));
+  });
+
+  it('14: an escape row with no primary field counts as primary, as every other reader counts it', () => {
+    const f = fixture();
+    fs.appendFileSync(path.join(f.state, 'review-engine', 'escapes.jsonl'), jl([{ pr: 502, blamedPr: 11, blamedMergeSha: f.lands[0].merge, fixSha: 'f3' }]));
+    assert.deepEqual(join(f).byPr[11].escapes, { all: 3, primary: 2 });
+  });
+
+  it('15: only ok and failed-but-merged rows are lands; a merged-elsewhere row neither shows nor pushes a land out', () => {
+    const f = fixture([11, 12, 13]);
+    const file2 = path.join(f.state, 'land-outcomes.jsonl');
+    const rows = fs.readFileSync(file2, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const of = (pr) => rows.find((r) => r.pr === pr && r.repo === REPO);
+    of(12).mergeCall = 'failed-but-merged';
+    Object.assign(of(13), { mergeCall: 'merged-elsewhere', mergeSha: null });
+    fs.writeFileSync(file2, jl(rows));
+    assert.deepEqual(join(f, ['--lands', '2']).doc.rows.map((r) => r.pr), [11, 12]);
   });
 });
