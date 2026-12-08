@@ -57,7 +57,7 @@ export const BAND_SET_FILES = Object.freeze(['scripts/github/review-router.mjs',
  */
 export const BAND_SET_IMPORT_EXEMPT = Object.freeze(['scripts/github/review-status.mjs']);
 export const CONFIG_FILE = 'review-router.config.json';
-export const EXEMPT_LOCAL_REVIEW_KEYS = Object.freeze(['weekly_live_cap', 'max_concurrent', 'per_branch_cap', 'slot_wait_min', 'headless_daily_cap']);
+export const EXEMPT_LOCAL_REVIEW_KEYS = Object.freeze(['weekly_live_cap', 'max_concurrent', 'per_branch_cap', 'slot_wait_min', 'headless_daily_cap', 'sweep_ceiling']);
 
 const REVIEWER_TAG = 'reviewer-set v1';
 const BAND_TAG = 'band-set v1';
