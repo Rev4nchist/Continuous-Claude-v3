@@ -21,6 +21,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { countListed, readIdList } from './board-mask.mjs';
+import { decisionLogRead } from '../github/lib/decisions.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ASK_LEDGER = path.join(HERE, 'ask-ledger.mjs');
@@ -29,6 +30,8 @@ const STORES = {
   spend: 'lane-dash/pr-spend.json', escapes: 'review-engine/escapes.jsonl',
 };
 const MUST_MATCH = ['runs', 'decisions', 'asks'];
+// land-pr.ps1: readers count these two as lands made by the land step and skip "merged-elsewhere".
+const LANDED = ['ok', 'failed-but-merged'];
 const WORD = /^[A-Za-z][A-Za-z-]{0,30}$/;
 const FLAGS = ['--lands', '--repo', '--state-dir', '--transcripts', '--root', '--out'];
 
@@ -67,7 +70,16 @@ function repoOf(root) {
   return m[1];
 }
 
+/** The decision log rotates into dated files: read the archives and the current file, and refuse a file that cannot be read. */
+function readDecisions(stateDir) {
+  const log = decisionLogRead({ file: path.join(stateDir, STORES.decisions) });
+  if (!log.exists || log.unreadable.length) throw new Refusal(2, 'decisions: the store is missing or unreadable');
+  if (!log.rows.length) throw new Refusal(2, 'decisions: the store has no row');
+  return { rows: log.rows, doc: null };
+}
+
 function readStore(stateDir, name) {
+  if (name === 'decisions') return readDecisions(stateDir);
   let text;
   try { text = fs.readFileSync(path.join(stateDir, STORES[name]), 'utf8'); } catch { throw new Refusal(2, `${name}: the store is missing or unreadable`); }
   let rows;
@@ -85,7 +97,7 @@ function readStore(stateDir, name) {
 /** The newest N lands of one repository, oldest first. The last row of a PR wins. */
 function lastLands(rows, repo, count) {
   const byPr = new Map();
-  for (const r of rows) if (r.repo === repo && Number.isInteger(r.pr) && Number.isFinite(Date.parse(r.ts))) byPr.set(r.pr, r);
+  for (const r of rows) if (r.repo === repo && LANDED.includes(r.mergeCall) && Number.isInteger(r.pr) && Number.isFinite(Date.parse(r.ts))) byPr.set(r.pr, r);
   return [...byPr.values()].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)).slice(-count);
 }
 
@@ -159,7 +171,7 @@ function spendOf(spend, land) {
 /** Distinct fix commits that blame this land's merge commit. Early data: a young land has had little time to be blamed. */
 function escapesOf(rows, land) {
   const mine = rows.filter((r) => r.blamedMergeSha === land.mergeSha);
-  return { all: new Set(mine.map((r) => r.fixSha)).size, primary: new Set(mine.filter((r) => r.primary === true).map((r) => r.fixSha)).size };
+  return { all: new Set(mine.map((r) => r.fixSha)).size, primary: new Set(mine.filter((r) => r.primary !== false).map((r) => r.fixSha)).size };
 }
 
 function record(j, uses, spend, escapes, now) {
