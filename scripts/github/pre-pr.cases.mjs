@@ -67,7 +67,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync, unlinkSync } from 'node:fs';
+import { closeSync, cpSync, existsSync,mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync, unlinkSync } from 'node:fs';
 import nodeFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -5434,15 +5434,29 @@ test('PFL9: the built --preflight runs to a PASS: exit 0, PREFLIGHT PASS, no loc
   const gateLog = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-log-')), 'pre-pr-gates.jsonl');
   const body = path.join(repo.dir, '..', `pf9-body-${Date.now()}.md`);
   writeFileSync(body, 'Proof type: docs\n');
-  const env = { ...process.env, RUN_LOCK_DIR: lockDir, PRE_PR_GATE_LOG: gateLog };
-  const r = spawnSync(process.execPath, [PF_CLI, '--preflight', '--body', body], { cwd: repo.dir, encoding: 'utf8', windowsHide: true, env });
+  // An app needs a contract on main of the clone that holds the script (card factory-prepr-app-mode). So the CLI runs from a copy of scripts/ in a
+  // temp harness repo that has one. The app's origin names that repo; GIT_ALLOW_PROTOCOL=file keeps the fetch off the network.
+  const harness = mkdtempSync(path.join(os.tmpdir(), 'prepr-pf9-harness-'));
+  cpSync(path.join(REPO_ROOT, 'scripts'), path.join(harness, 'scripts'), { recursive: true, filter: (src) => path.basename(src) !== 'node_modules' });
+  // The script checks at load that each file of its test list is on disk. The copy holds scripts/ only, so its list keeps those rows only.
+  const list = path.join(harness, 'scripts', 'github', 'test-scripts.list');
+  writeFileSync(list, readFileSync(list, 'utf8').split('\n').filter((line) => !line.startsWith('.claude/')).join('\n'));
+  writeFileSync(path.join(harness, 'review-router.config.json'), JSON.stringify({ appRepos:{ 'o/app': { remote: 'origin', required_checks: ['checks'], reviewers: 'none', cli_review: false, migrations: 'none' } } }));
+  git(harness, 'init', '-q', '-b', 'main');
+  git(harness, 'add', 'review-router.config.json');
+  git(harness, 'commit', '-q', '-m', 'contract');
+  git(repo.dir, 'remote', 'add', 'origin', 'https://github.com/o/app.git');
+  git(repo.dir, 'update-ref', 'refs/remotes/origin/main', 'main');
+  const cli = path.join(harness, 'scripts', 'github', 'pre-pr.mjs');
+  const env = { ...process.env, RUN_LOCK_DIR: lockDir, PRE_PR_GATE_LOG: gateLog, GIT_ALLOW_PROTOCOL: 'file' };
+  const r = spawnSync(process.execPath, [cli, '--preflight', '--body', body], { cwd: repo.dir, encoding: 'utf8', windowsHide: true, env });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stdout, /PREFLIGHT PASS/);
   assert.doesNotMatch(r.stdout, /coderabbit/);
   assert.deepEqual(readdirSync(lockDir), [], 'no lock file and no runs.jsonl row');
   assert.equal(existsSync(gateLog), false, 'no gate-log row');
   assert.equal(existsSync(path.join(repo.dir, STAMP_REL)), false, 'no stamp');
-  const asJson = spawnSync(process.execPath, [PF_CLI, '--preflight', '--body', body, '--json'], { cwd: repo.dir, encoding: 'utf8', windowsHide: true, env });
+  const asJson = spawnSync(process.execPath, [cli, '--preflight', '--body', body, '--json'], { cwd: repo.dir, encoding: 'utf8', windowsHide: true, env });
   assert.equal(asJson.status, 0, `${asJson.stdout}\n${asJson.stderr}`);
   const doc = JSON.parse(asJson.stdout);
   assert.equal(doc.preflight, true);
