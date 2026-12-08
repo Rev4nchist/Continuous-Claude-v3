@@ -8,6 +8,9 @@
  *  1. A long input of any family makes a log field slow (command, reason, error, cwd).
  *  2. A faster log leaks: a secret that crosses the cut of the input shows its head in the log.
  *  3. The built package guard still answers late on the input that showed the defect.
+ *  4. A repeated secret name makes the name mask backtrack inside the cut (card guard-mask-linear).
+ *  5. The faster name mask masks less, or more, than before.
+ *  6. The decision-gate deny path masks the whole text, or its bound hides a listed id from the scan.
  */
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -15,7 +18,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { commandHead, logGuardDecision, logGuardError } from '../shared/guard-log.js';
+import { commandHead, logGuardDecision, logGuardError, maskSecrets } from '../shared/guard-log.js';
+import { denyCommandHead } from '../decision-gate.js';
 
 // Joined at run time, so no secret-looking literal sits in this file.
 const j = (...parts: string[]): string => parts.join('');
@@ -69,6 +73,60 @@ describe('a secret that crosses the input cut stays out of the head', () => {
   it('a short command reads as before', () => {
     expect(commandHead(`curl -u usr:${PW} https://h.example`)).toBe('curl -u usr:*** https://h.example');
   });
+});
+
+describe('a repeated secret name does not make the name mask slow', () => {
+  // Each row is at most 4096 characters, so the cut does not run and the mask reads every character.
+  it.each<[string, string]>([
+    ['key repeated', 'key'.repeat(1365)],
+    ['key. repeated', 'key.'.repeat(1024)],
+    ['--key repeated', '--key'.repeat(819)],
+    ['xkeyx repeated', 'xkeyx'.repeat(819)],
+    ['a hyphen then key repeated', `-${'key'.repeat(1364)}`],
+  ])('%s', (_name, command) => {
+    expect(timed(() => commandHead(command))).toBeLessThan(FAST_MS);
+  }, 60_000);
+
+  // Some callers give maskSecrets a whole command, so the name masks must be linear and not only small under the cut.
+  // The digit that ends the second row lets the long-run mask take the whole run at once: the name masks are what is timed.
+  it.each<[string, string]>([
+    ['100,000 characters of key.', 'key.'.repeat(25_000)],
+    ['100,000 characters of -key and a digit', `${'-key'.repeat(25_000)}1`],
+  ])('maskSecrets: %s', (_name, text) => {
+    expect(timed(() => maskSecrets(text))).toBeLessThan(FAST_MS);
+  }, 60_000);
+});
+
+describe('the name mask masks what it masked before', () => {
+  it.each<[string, string, string]>([
+    ['a second name inside the value of a plain one', `foo=token=${PW}`, 'foo=token=***'],
+    ['a second flag that follows a plain one', `a-b x-token ${PW}`, 'a-b x-token ***'],
+    ['a name right after a quoted value',`a="x"token=${PW}`, 'a="x"token=***'],
+    ['a name with dots and a hyphen', `my-app.api_key: ${PW}`, 'my-app.api_key: ***'],
+    ['a hyphen inside the run, then the name', `run my-api.key ${PW}`, 'run my-api.key ***'],
+    ['a flag', `run --client-secret ${PW}`, 'run --client-secret ***'],
+    ['no hyphen and no equals sign', 'run apikey value', 'run apikey value'],
+    ['the name before the only hyphen', 'run key-name value', 'run key-name value'],
+  ])('%s', (_name, text, out) => {
+    expect(maskSecrets(text)).toBe(out);
+  });
+});
+
+describe('the decision-gate deny path masks a bounded text', () => {
+  const LISTED = '12345678'; // a made-up listed id of eight digits
+  const deps = { holdoutIds: () => [LISTED] } as unknown as Parameters<typeof denyCommandHead>[1];
+  const head = (command: string): string | undefined =>
+    denyCommandHead({ tool_name: 'Bash', tool_input: { command }, cwd: tmpdir() } as Parameters<typeof denyCommandHead>[0], deps);
+
+  it('a long command gives at most the cut', () => {
+    const out = head(`git status ${'word '.repeat(8_000)}`)!;
+    expect(out.startsWith('git status')).toBe(true);
+    expect(out.length).toBeLessThan(4_200);
+  }, 60_000);
+
+  it('a listed id after the cut still removes the head', () => {
+    expect(head(`git status ${'word '.repeat(8_000)}${LISTED}`)).toBeUndefined();
+  }, 60_000);
 });
 
 describe('the built package guard answers fast on the input that showed the defect', () => {
