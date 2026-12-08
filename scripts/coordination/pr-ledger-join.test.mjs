@@ -197,20 +197,27 @@ describe('refusals', () => {
     assert.ok(!stdout.includes(String(LISTED)));
   });
 
-  it('9: a listed id in a string field refuses the whole output with exit 3', () => {
+  it('9: a field outside the fixed form becomes "other", so a listed id in it never leaves', () => {
     const f = fixture();
     const file = path.join(f.state, 'land-outcomes.jsonl');
-    const r0 = fs.readFileSync(file, 'utf8').replace('"method":"merge","reviewers":["coderabbit"]', `"method":"merge","reviewers":["#${LISTED}"]`);
-    fs.writeFileSync(file, r0);
-    const r = run(f, ['--repo', `acme/widgets`]);
-    // A reviewer name outside the fixed form becomes "other": the id never leaves. Nothing else may carry it.
-    assert.equal(r.code, 0, r.err);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll('"reviewers":["coderabbit"]', `"reviewers":["#${LISTED}"]`));
+    const { byPr } = join(f);
+    assert.deepEqual(byPr[11].land.reviewers, ['other']);
     assert.ok(!fs.readFileSync(f.out, 'utf8').includes(String(LISTED)));
-    const g = fixture();
-    const bad = run(g, ['--repo', `acme/${LISTED}`]);
-    assert.notEqual(bad.code, 0);
-    assert.ok(!fs.existsSync(g.out));
-    assert.ok(!bad.err.includes(String(LISTED)));
+  });
+
+  it('9b: a listed id that does reach a string field refuses the whole output with exit 3', () => {
+    // Breaks if the final check over the string fields is removed. The repository name is a string field with no fixed form.
+    const f = fixture();
+    const repo = `acme/${LISTED}`;
+    for (const rel of [['land-outcomes.jsonl'], ['ccv3-mods', 'decision-log.jsonl'], ['lane-dash', 'pr-spend.json']]) {
+      const file = path.join(f.state, ...rel);
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll(REPO, repo));
+    }
+    const r = run(f, ['--repo', repo]);
+    assert.equal(r.code, 3, `exit ${r.code}: ${r.err}`);
+    assert.ok(!fs.existsSync(f.out));
+    assert.ok(!r.err.includes(String(LISTED)) && !r.out.includes(String(LISTED)));
   });
 
   it('10: no list in the root gives exit 3', () => {
