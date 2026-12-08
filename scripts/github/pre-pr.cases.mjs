@@ -6086,7 +6086,6 @@ test('AM5: a broken app_gates entry fails the run, names the key, and runs no ga
 //   FA5 the contract is read for a remote whose name is not the contract remote
 const ONE_APP_GATE = () => APP_CONFIG([{ id: 'app-test', cmd: 'node', args: ['--test'], timeoutMs: 60000 }]);
 const CODE_FILES = { files: { 'src/a.js': 'export const a = 1;\n' } };
-const APP_BODY = 'Proof type: refactor\n';
 
 test('FA1: an app head behind origin/main fails git:behind and names origin, never fork', async () => {
   const repo = makeRepo();
@@ -6124,7 +6123,9 @@ test('FA2: an app run with cli_review false makes no CLI call and records the sk
 
 test('FA3: an app run with cli_review true runs the CLI', async () => {
   const repo = makeRepo(CODE_FILES);
-  const { result, crCalls } = await prePr(repo, { ...APP_RUN({ cli_review: true }), config: ONE_APP_GATE() });
+  // A code change needs a code proof: with the default docs body the evidence step stops the run before the CLI step.
+  const bodyText = greenBody({ green: git(repo.dir, 'rev-parse', 'HEAD') });
+  const { result, crCalls } = await prePr(repo, { ...APP_RUN({ cli_review: true }), config: ONE_APP_GATE(), bodyText });
   const cr = result.results.find((r) => r.step === 'coderabbit');
   assert.notEqual(cr.skipReason, 'app-config', result.lines.join('\n'));
   assert.ok(crCalls.length >= 1, result.lines.join('\n'));
