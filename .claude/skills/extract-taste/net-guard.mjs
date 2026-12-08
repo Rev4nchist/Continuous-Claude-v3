@@ -18,14 +18,21 @@ global6.addSubnet('2000::', 3, 'ipv6')
 const reserved6 = new BlockList()
 for (const [net, bits] of [['2001::', 32], ['2001:db8::', 32], ['2002::', 16]]) reserved6.addSubnet(net, bits, 'ipv6')
 
-const ownAddresses = () => Object.values(networkInterfaces()).flat().map((i) => i.address.split('%')[0])
+// the whole network of each interface, not only this machine's address: a neighbour and the router are not public hosts
+const ownAddresses = () => Object.values(networkInterfaces()).flat().map((i) => (i.cidr ?? i.address).replace(/%[^/]*/, ''))
 const systemResolve = (host) => lookup(host, { all: true, verbatim: true })
 
 export function isPublicAddress(address, own = ownAddresses()) {
   const family = isIP(address)
   if (!family) return false
   const mine = new BlockList()
-  for (const a of own) if (isIP(a)) mine.addAddress(a, isIP(a) === 4 ? 'ipv4' : 'ipv6')
+  for (const entry of own) {
+    const [a, bits] = String(entry).split('/')
+    const type = isIP(a) === 4 ? 'ipv4' : 'ipv6'
+    if (!isIP(a)) continue
+    if (bits === undefined || Number(bits) === 0) mine.addAddress(a, type)
+    else mine.addSubnet(a, Number(bits), type)
+  }
   if (family === 4) return !reserved.check(address, 'ipv4') && !mine.check(address, 'ipv4')
   return global6.check(address, 'ipv6') && !reserved6.check(address, 'ipv6') && !mine.check(address, 'ipv6')
 }
@@ -96,7 +103,16 @@ export async function startGuard({ resolve = systemResolve, connect = (to) => ne
     res.end('refused')
   }
 
-  const server = createServer(async (req, res) => {
+  // a hostile server must not end the run: every failure of one request is one 502
+  const fail = (res) => {
+    try {
+      if (!res.headersSent) res.writeHead(502)
+      res.end()
+    } catch {
+      res.destroy()
+    }
+  }
+  const forward = async (req, res) => {
     let url
     try {
       url = new URL(req.url)
@@ -113,12 +129,23 @@ export async function startGuard({ resolve = systemResolve, connect = (to) => ne
     const upstream = request(
       { method: req.method, path: url.pathname + url.search, headers, createConnection: () => track(connect({ host: verdict.address, port })) },
       (answer) => {
-        res.writeHead(answer.statusCode, answer.headers)
+        const passed = { ...answer.headers }
+        for (const name of ['connection', 'keep-alive', 'proxy-connection', 'trailer', 'transfer-encoding', 'upgrade']) delete passed[name]
+        try {
+          res.writeHead(answer.statusCode, passed)
+        } catch {
+          answer.destroy()
+          return fail(res)
+        }
+        answer.on('error', () => res.destroy())
         answer.pipe(res)
       },
     )
-    upstream.on('error', () => (res.headersSent ? res.destroy() : (res.writeHead(502), res.end())))
+    upstream.on('error', () => (res.headersSent ? res.destroy() : fail(res)))
     req.pipe(upstream)
+  }
+  const server = createServer((req, res) => {
+    forward(req, res).catch(() => fail(res))
   })
 
   // https and wss: the browser asks for a tunnel to host:port

@@ -18,7 +18,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromeFlags, checkNavigation, startGuard } from './net-guard.mjs'
-import { outputRefusal, resolveWorkspace } from './workspace.mjs'
+import { isRemotePath, outputRefusal, resolveWorkspace, shotPath } from './workspace.mjs'
 
 // Any Chromium works: CHROME_PATH, then the usual installs on macOS, Linux and Windows, then
 // the copies Playwright and Puppeteer download.
@@ -66,6 +66,8 @@ async function withPage(fn) {
       buf = []
       from = at + 1
       if (msg.method === 'Runtime.exceptionThrown') errors.push(String(msg.params?.exceptionDetails?.exception?.description ?? msg.params?.exceptionDetails?.text).split('\n')[0])
+      // a dialog stops every script on the page: close it
+      if (msg.method === 'Page.javascriptDialogOpening') raw('Page.handleJavaScriptDialog', { accept: false }, msg.sessionId).catch(() => {})
       if (msg.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(msg.params?.type)) errors.push((msg.params.args ?? []).map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 300))
       if (msg.method) {
         const w = waiters.get(msg.method)
@@ -123,14 +125,16 @@ async function go(send, events, url) {
 }
 
 async function evaluate(send, expression) {
-  const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  // a page can stall its own scripts: give up after two minutes rather than hang
+  const r = await timeout(send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }), 120_000)
+  if (!r) throw new Error('The page did not answer in 120 s.')
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text)
   return r.result.value
 }
 
 async function screenshot(send, file, clip, scale = 1) {
   const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: !!clip, ...(clip ? { clip: { ...clip, scale } } : {}) })
-  writeFileSync(file, Buffer.from(r.data, 'base64'))
+  writeFileSync(allowed(file), Buffer.from(r.data, 'base64'))
 }
 
 const viewport = (send, width, height, mobile = false, dpr = 1) =>
@@ -591,7 +595,11 @@ async function check(file, out) {
         await sleep(300)
         box = await evaluate(send, `(() => { const r = document.querySelector('.tc-frame').getBoundingClientRect(); return { x: r.x, y: r.y, width: Math.ceil(r.width), height: Math.ceil(r.height) } })()`)
       }
-      const f = join(out, `${it.id}.png`)
+      const f = shotPath(out, it.id)
+      if (!f) {
+        r.problems.push('Piece id may hold only letters, digits, "-" and "_": ' + String(it.id).slice(0, 60))
+        continue
+      }
       await screenshot(send, f, box)
       shots.push(f)
     }
@@ -625,7 +633,11 @@ const flag = (n, d) => {
   const i = rest.indexOf('--' + n)
   return i >= 0 ? Number(rest[i + 1]) : d
 }
+// a network path would reach another host past the browser's guard
+const FILE_ARGS = { image: [a, b], grid: [a, b], crop: [a, rest[0]], pick: [a], check: [a, b], shot: [a, b], site: [b] }
 try {
+  const remote = (FILE_ARGS[cmd] ?? []).find((p) => p && isRemotePath(p))
+  if (remote) throw new Error(`refused: ${remote} is a network or namespaced path.`)
   if (cmd === 'where') console.log(allowed(resolveWorkspace()))
   else if (cmd === 'site' && a && b) await site(a, resolve(b))
   else if (cmd === 'image' && a && b) await image(resolve(a), resolve(b))
