@@ -468,6 +468,8 @@ test('C1b takeCredential hands over the token and removes it from the env that e
 function liveRun(t, env) {
   const clean = { ...process.env, USERPROFILE: t.home, HOME: t.home };
   for (const k of Object.keys(clean)) if (k.startsWith('CCV3_BACKUP_')) delete clean[k];
+  // A run with no credential still makes the local copy, so it reaches Docker. A test must never dump the live database.
+  clean.CCV3_BACKUP_DOCKER = path.join(t.root, 'no-docker.exe');
   const r = spawnSync(process.execPath, [SCRIPT, '--date', '2026-11-25', '--out', t.out, '--repo', t.repo], { env: { ...clean, ...env }, encoding: 'utf8', timeout: 60000 });
   const failedPath = path.join(t.out, 'FAILED-2026-11-25.json');
   const failed = fs.existsSync(failedPath) ? JSON.parse(fs.readFileSync(failedPath, 'utf8')) : null;
@@ -494,7 +496,52 @@ test('C3 with no credential the run exits 2 as no-credential; an old plain token
     const none = liveRun(t, {});
     assert.equal(none.code, 2);
     assert.equal(none.failed.status, 'no-credential');
+    // Breaks when the run stops before the dump again: the FAILED file then says nothing about a local copy.
+    assert.equal(none.failed.local, 'dump-failed', 'with a Docker that does not exist the local dump was tried and failed');
     assert.ok(!none.text.includes(FRESH), 'the plain file must not be read or printed');
+  } finally { t.clean(); }
+});
+
+// ---- card state-backup-credential: no credential or no config means no upload, never no copy ----
+const LOCAL_ONLY = { status: 'no-credential', error: 'no credential was handed to the task' };
+const datedFolder = (t, root, date) => { t.put(`${root}/${date}/run-031000-1/keep.txt`, 'x'); };
+
+test('L1 a run with no credential still makes the dump, the zips, the manifest and the drill, makes no Notion call and exits 2', async () => {
+  const t = tree();
+  try {
+    const r = await runBackup({ ...base(t), localOnly: LOCAL_ONLY }, deps());
+    assert.equal(r.status, 'no-credential');
+    assert.equal(r.exitCode, 2);
+    for (const n of ['ccv3-lanedb-2026-11-25.dump.gz', 'ccv3-state-2026-11-25.zip', 'ccv3-coordination-2026-11-25.zip', 'ccv3-seat-2026-11-25.zip', 'manifest.json', 'drill.json']) {
+      assert.ok(fs.existsSync(path.join(t.out, n)), n);
+    }
+    const failed = JSON.parse(fs.readFileSync(path.join(t.out, 'FAILED-2026-11-25.json'), 'utf8'));
+    assert.deepEqual([failed.status, failed.local], ['no-credential', 'ok']);
+  } finally { t.clean(); }
+});
+
+test('L2 a failed local copy keeps the credential status, names the local failure and prunes nothing', async () => {
+  // Breaks when old copies are removed on a night that made no new one: after 14 such nights no copy is left.
+  const t = tree();
+  try {
+    datedFolder(t, 'backups', '2026-10-01');
+    const r = await runBackup({ ...base(t), localOnly: LOCAL_ONLY, pruneRoot: path.join(t.root, 'backups') },
+      deps({ dump: async () => { throw new Error('dump broke'); } }));
+    assert.deepEqual([r.status, r.exitCode], ['no-credential', 2]);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(t.out, 'FAILED-2026-11-25.json'), 'utf8')).local, 'dump-failed');
+    assert.ok(fs.existsSync(path.join(t.root, 'backups/2026-10-01')), 'the old copy stays');
+  } finally { t.clean(); }
+});
+
+test('L3 a good local copy applies the same 14 day bound that an uploaded night applies', async () => {
+  // Breaks when only an upload prunes: a machine without a credential then keeps every dump for ever.
+  const t = tree();
+  try {
+    datedFolder(t, 'backups', '2026-11-01');
+    datedFolder(t, 'backups', '2026-11-20');
+    await runBackup({ ...base(t), localOnly: LOCAL_ONLY, pruneRoot: path.join(t.root, 'backups') }, deps());
+    assert.ok(!fs.existsSync(path.join(t.root, 'backups/2026-11-01')), '24 days old: removed');
+    assert.ok(fs.existsSync(path.join(t.root, 'backups/2026-11-20')), '5 days old: kept');
   } finally { t.clean(); }
 });
 
@@ -551,4 +598,16 @@ test('T4 the REAL runner passes the abort signal to its child: a sleeping node c
   assert.notEqual(r, 'too slow', 'the child was not stopped');
   assert.notEqual(r.code, 0);
   assert.ok(Date.now() - started < 5000);
+});
+
+test('L4 an old dated folder that still holds a drill-pending record is kept; other old folders go', () => {
+  // Breaks when the prune removes the record: no later sweep can then find the scratch database it names.
+  const t = tree();
+  try {
+    t.put('backups/2026-10-01/run-031000-1/drill-pending.json', '{}');
+    datedFolder(t, 'backups', '2026-10-02');
+    pruneLocal(path.join(t.root, 'backups'), { now: '2026-11-25', repo: t.repo });
+    assert.ok(fs.existsSync(path.join(t.root, 'backups/2026-10-01/run-031000-1/drill-pending.json')), 'the record stays');
+    assert.ok(!fs.existsSync(path.join(t.root, 'backups/2026-10-02')), 'a folder with no record is still removed');
+  } finally { t.clean(); }
 });
