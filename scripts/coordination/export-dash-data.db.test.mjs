@@ -526,10 +526,10 @@ describe('export-dash-data.mjs against a scratch database', () => {
     assert.ok(p.unassigned);
   });
 
-  it('targets: wip_limit is null (defect a), with a source column', () => {
-    // Breaks if the export hard-codes wip_limit 3.
+  it('targets: wip_limit is the committed number (defect a), with a source column', () => {
+    // Breaks if the export hard-codes wip_limit 3 or drops the number of the committed config.
     const t = Object.fromEntries(readDoc(dir, 'targets').rows.map((r) => [r.key, r]));
-    assert.equal(t.wip_limit.value, null);
+    assert.equal(t.wip_limit.value, 6);
     assert.equal(t.p0_cap.value, 5);
     assert.ok(t.wip_limit.source.length > 0);
     assert.equal(t.trend_min_days.value, 7);
