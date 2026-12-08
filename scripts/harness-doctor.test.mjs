@@ -1024,8 +1024,9 @@ test('hidden:true and the registered action is the old -WindowStyle Hidden power
   assert.match(c.detail, /hidden/);
 });
 
-test('hidden:true and the registered action is conhost.exe --headless powershell.exe is a PASS', () => {
-  assert.equal(driftOf(hiddenTask(), hiddenXml(HEADLESS_ARGS, CONHOST)).status, 'PASS');
+test('hidden:true and the registered action is conhost.exe --headless powershell.exe run-task.ps1 is a PASS', () => {
+  const c = recorded(exitRecord());
+  assert.equal(c.status, 'PASS', c.detail);
 });
 
 test('hidden:true and conhost.exe without --headless first is a WARN naming hidden and --headless', () => {
@@ -1041,7 +1042,7 @@ test('hidden not set but the registered action is conhost --headless is a WARN; 
   const c = driftOf(task({ trigger: 'every 5m', battery: true }), hiddenXml(HEADLESS_ARGS, CONHOST));
   assert.equal(c.status, 'WARN', c.detail);
   assert.match(c.detail, /hidden/);
-  assert.equal(driftOf(hiddenTask(), hiddenXml(null)).status, 'PASS', 'an XML with no action block is not compared');
+  assert.equal(recorded(exitRecord(), { args: null }).status, 'PASS', 'an XML with no action block is not compared');
 });
 
 test('hidden not set and the registered action is the plain powershell form is a PASS', () => {
@@ -1052,6 +1053,72 @@ test('F15: a tasks.json entry with hidden that is not true or false is a WARN on
   const c = only(sched([task({ hidden: 'yes' })], csvOk));
   assert.equal(c.status, 'WARN', c.detail);
   assert.match(c.detail, /hidden is not true or false/);
+});
+
+// ---- exit records (card sched-tasks-headless): conhost.exe --headless returns 0 whatever the job exits with ----
+// run-task.ps1 writes <home>/.claude/state/scheduled-exit/<task>.json and the doctor judges that code. How it can fail, one test each:
+//   X1 the job exits 7, Last Result is 0: still a PASS      X2 a warnExit code is lost      X3 a good record is not a PASS
+//   X4 no record, or a record that is not JSON: a PASS      X5 a record of an older run is trusted
+//   X6 a job that started and never ended is a PASS         X7 a scheduler code (terminated task) is replaced by the record
+//   X8 an action that skips run-task.ps1 is not reported
+const LAUNCH_ARGS = '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;C:\\x\\run-task.ps1&quot; -TaskName &quot;CCv3-Fake-Task&quot; -Script &quot;C:\\x\\t.ps1&quot;';
+const exitRecord = (over = {}) => ({ task: TASK_NAME, startedAt: iso(HOUR), endedAt: iso(HOUR - 1000), exit: 0, ...over });
+function recorded(record, { lastResult = '0', t = hiddenTask(), args = LAUNCH_ARGS } = {}) {
+  const o = schedRepo({ tasks: [t] });
+  o.home = tempDir('hdoc-exit-');
+  if (record !== null) put(join(o.home, '.claude', 'state', 'scheduled-exit', `${TASK_NAME}.json`), typeof record === 'string' ? record : JSON.stringify(record));
+  return only(scheduleChecks(o, { platform: 'win32', query: fakeQuery({ [TASK_NAME]: taskCsv(TASK_NAME, { 'Last Result': lastResult }) }), queryXml: fakeQueryXml({ [TASK_NAME]: hiddenXml(args, CONHOST) }) }));
+}
+
+test('X1: a hidden task whose job exited 7 is a FAIL although its Last Result is 0', () => {
+  const c = recorded(exitRecord({ exit: 7 }));
+  assert.equal(c.status, 'FAIL', c.detail);
+  assert.match(c.detail, /7 is not in allowedExit/);
+});
+
+test('X2: a recorded exit in warnExit is a WARN', () => {
+  const c = recorded(exitRecord({ exit: 10 }), { t: hiddenTask({ warnExit: [10] }) });
+  assert.equal(c.status, 'WARN', c.detail);
+  assert.match(c.detail, /10 is in warnExit/);
+});
+
+test('X3: a recorded exit 0 from the last run is a PASS', () => {
+  const c = recorded(exitRecord());
+  assert.equal(c.status, 'PASS', c.detail);
+});
+
+test('X4: no exit record, or one that is not JSON, is a WARN that names the record', () => {
+  for (const record of [null, '{nope']) {
+    const c = recorded(record);
+    assert.equal(c.status, 'WARN', c.detail);
+    assert.match(c.detail, /exit record/);
+  }
+});
+
+test('X5: a record that is older than the last run is a WARN, whatever code it holds', () => {
+  const c = recorded(exitRecord({ startedAt: iso(30 * HOUR), endedAt: iso(30 * HOUR) }));
+  assert.equal(c.status, 'WARN', c.detail);
+  assert.match(c.detail, /older than the last run/);
+});
+
+test('X6: a job that started, never ended and is past its time limit is a FAIL; inside the limit it is not', () => {
+  const c = recorded(exitRecord({ endedAt: null, exit: null }));
+  assert.equal(c.status, 'FAIL', c.detail);
+  assert.match(c.detail, /never ended/);
+  const fresh = recorded(exitRecord({ startedAt: iso(1000), endedAt: null, exit: null }));
+  assert.equal(fresh.status, 'PASS', fresh.detail);
+});
+
+test('X7: a non-zero Last Result is a scheduler fact and wins over a good record', () => {
+  const c = recorded(exitRecord(), { lastResult: '267014' });
+  assert.equal(c.status, 'FAIL', c.detail);
+  assert.match(c.detail, /267014/);
+});
+
+test('X8: a hidden task whose action does not run run-task.ps1 is drift', () => {
+  const c = recorded(exitRecord(), { args: HEADLESS_ARGS });
+  assert.equal(c.status, 'WARN', c.detail);
+  assert.match(c.detail, /run-task\.ps1/);
 });
 
 // ---- F8: the Notion sync of the reminder tick must be visible when it keeps failing ----
