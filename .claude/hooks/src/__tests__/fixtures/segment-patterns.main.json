@@ -1,0 +1,30 @@
+[
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*az(?:\\.cmd|\\.exe)?\\s+fabric\\s+capacity\\s+(?:suspend|resume|update|delete)\\b",
+    "i"
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\\b",
+    "i"
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*az(?:\\.cmd|\\.exe)?\\s+resource\\s+(?:delete|update|create|invoke-action)\\b.*Microsoft\\.(?:Fabric|PowerBIDedicated)\\/capacities",
+    "i"
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*fab(?:\\.exe)?\\s+(?:stop|start|set|rm|create)\\b.*(?:\\.capacities[\\\\/]|\\.Capacity(?:[\"'\\s]|$))",
+    ""
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:az(?:\\.cmd|\\.exe)?\\s+rest|fab(?:\\.exe)?\\s+api|curl(?:\\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\\b.*\\/capacities\\/[^/\\s\"'?#]+\\/(?:suspend|resume)\\b",
+    "i"
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:az(?:\\.cmd|\\.exe)?\\s+rest|fab(?:\\.exe)?\\s+api|curl(?:\\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\\b(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\\w*)[\\s=:]+[\"']?(?:patch|put|delete)\\b|\\s-[Xm]\\s*[\"']?(?:patch|put|delete)\\b)).*(?:Microsoft\\.(?:Fabric|PowerBIDedicated)\\/|management\\.azure\\.com\\S*\\/)capacities\\/[^/\\s\"'?#]+\\/?(?:[?#\"'\\s]|$)",
+    "i"
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:az(?:\\.cmd|\\.exe)?\\s+rest|fab(?:\\.exe)?\\s+api|curl(?:\\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\\b(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\\w*)[\\s=:]+[\"']?(?:put)\\b|\\s-[Xm]\\s*[\"']?(?:put)\\b)).*\\/dataAccessRoles\\/?(?:[?#\"'\\s]|$)",
+    "i"
+  ]
+]
