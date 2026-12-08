@@ -16,8 +16,17 @@ taste/<source-slug>/index.html   values (:root) + rules (header) + one <template
 taste/<source-slug>/canvas.js    copied from canvas/, never edited
 ```
 
-`taste/` at the repo root unless the user names a folder. A canvas that exists for the source is
-updated in place: keep its ids, names and positions.
+**Where it goes (CCv3).** Run `M where` first. It prints the folder for canvases:
+`EXTRACT_TASTE_HOME`, else `<git root>/taste`. Below, `taste/` means that folder. It refuses a folder
+inside the harness (a CCv3 checkout or `~/.claude`): then ask the user for a folder, or set
+`EXTRACT_TASTE_HOME`, and never write the canvas anywhere else. A canvas that exists for the source
+is updated in place: keep its ids, names and positions.
+
+**What it may open (CCv3).** Public web hosts only. `measure.mjs` refuses `file:` and local, private
+and reserved addresses, and every request of a page passes the same check. A "Refused a request to …"
+line is that check working: report it, do not work around it. Limit: `check` and `shot <local file>`
+open a local file, and the check does not see `file:` requests, so a canvas page can show another
+local file in its screenshot. Open only canvases you wrote.
 
 `M` = `node <this folder>/measure.mjs`: Node 18+ and any Chromium (Chrome, Edge, Brave, Chromium,
 or `CHROME_PATH`). **Without them, still do the job** (see "Without Chrome") and say which values
@@ -201,8 +210,8 @@ words or pictures.
 - **Image or video:** look at it directly; get its pixel size (`sips -g pixelWidth -g pixelHeight`
   or `ffprobe`); crop and enlarge with `ffmpeg -i in.png -vf "crop=w:h:x:y,scale=iw*4:ih*4:flags=neighbor" out.png`
   when ffmpeg exists. Mark eyed values `≈` in the header.
-- **URL:** fetch the HTML and its stylesheets and read fonts, colours, radii and timings from the
-  CSS; ask for a screenshot to see the composition.
+- **URL:** only a public web address. Fetch the HTML and its stylesheets and read fonts, colours,
+  radii and timings from the CSS; ask for a screenshot to see the composition.
 - **Check:** read the file against the list in step 5 yourself, and say that `check` did not run.
 
 ## The canvas
