@@ -318,4 +318,9 @@ describe('rule 4: a string piped into iex gets the verdict of the bare iex comma
     expect(runHook(heredoc('echo "hello" | Invoke-Expression'), 'Bash').decision).toBe('ask');
     expect(runHook(heredoc('echo hi'), 'Bash').decision).toBeUndefined();
   });
+
+  // What the row above reads under load: spawnSync kills the hook at its limit and there is no exit status.
+  it('a hook run past its spawn limit fails the row', () => {
+    expect(() => runHook('echo hi', 'Bash', {}, 1)).toThrow(/expected null/);
+  });
 });
