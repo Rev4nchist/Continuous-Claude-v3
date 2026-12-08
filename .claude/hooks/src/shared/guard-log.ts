@@ -112,9 +112,28 @@ export function maskSecrets(text: string): string {
   return MASKS.reduce((acc, [re, to]) => acc.replace(re, to), text);
 }
 
-/** At most the first 80 characters of a command, tokens masked first. Pure. */
+/** The most text one log field gives to the masks. Several masks are quadratic on a long run of one character. */
+const MASK_INPUT_CHARS = 4096;
+
+/**
+ * The part of a long text that is safe to mask and cut. A guard logs before it answers, and a hook that passes its
+ * timeout does not block the call (card guard-long-input-timeout), so the masks must never see a whole long command.
+ * A longer text keeps its first MASK_INPUT_CHARS, ends before the first quote mark and ends at a space: no quoted
+ * value and no word is left half, so a secret cannot cross the cut unmasked. A shorter text is returned as it is. Pure.
+ */
+function boundedForMask(text: string): string {
+  if (text.length <= MASK_INPUT_CHARS) return text;
+  let head = text.slice(0, MASK_INPUT_CHARS);
+  const quote = head.search(/["']/);
+  if (quote >= 0) head = head.slice(0, quote);
+  let end = head.length;
+  while (end > 0 && !/\s/.test(head[end - 1])) end -= 1;
+  return `${head.slice(0, end)}***`;
+}
+
+/** At most the first 80 characters of a command, tokens masked first. A very long command is bounded before that. Pure. */
 export function commandHead(command: string): string {
-  return maskSecrets(command).replace(/\s+/g, ' ').trim().slice(0, COMMAND_HEAD_CHARS);
+  return maskSecrets(boundedForMask(command)).replace(/\s+/g, ' ').trim().slice(0, COMMAND_HEAD_CHARS);
 }
 
 /**
@@ -165,7 +184,7 @@ const PATH_MASKS: Array<[RegExp, string]> = [
 function maskedPath(value: unknown, max = PATH_CHARS): string | undefined {
   if (typeof value !== 'string' || !value) return undefined;
   const kept: string[] = [];
-  const shielded = value.replace(UUID_SEGMENT, (_m, sep: string, uuid: string) => {
+  const shielded = boundedForMask(value).replace(UUID_SEGMENT,(_m, sep: string, uuid: string) => {
     kept.push(uuid);
     return `${sep}${MARK_OPEN}${kept.length - 1}${MARK_CLOSE}`;
   });
@@ -206,7 +225,7 @@ export function logGuardDecision(
       hook,
       tool,
       decision,
-      reason: maskSecrets(String(reason)).replace(/\s+/g, ' ').trim().slice(0, REASON_CHARS),
+      reason: maskSecrets(boundedForMask(String(reason))).replace(/\s+/g, ' ').trim().slice(0, REASON_CHARS),
       session_id: input?.session_id || '',
       agent: !!agent,
       source: guardSource(env),
@@ -230,7 +249,7 @@ const ERROR_FIELD_CHARS = 200;
 
 /** One line of text, secrets masked, cut to a safe length. Pure. */
 function oneLine(text: string): string {
-  return maskSecrets(text).replace(/\s+/g, ' ').trim().slice(0, ERROR_FIELD_CHARS);
+  return maskSecrets(boundedForMask(text)).replace(/\s+/g, ' ').trim().slice(0, ERROR_FIELD_CHARS);
 }
 
 /** The message of any thrown value, first line only. A value that is not an Error is turned into text. */
