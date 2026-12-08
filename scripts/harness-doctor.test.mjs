@@ -2515,3 +2515,9 @@ test('BC4 DPAPI text, with or without a final newline, passes', () => {
   assert.equal(credentialRow({ stored: BLOB }).status, 'PASS');
   assert.equal(credentialRow({ stored: `${BLOB}\r\n` }).status, 'PASS');
 });
+
+test('BC5 DPAPI text saved as UTF-16 with a byte order mark passes, as the wrapper accepts it', () => {
+  // Windows PowerShell 5.1 writes UTF-16LE for ">" and Out-File, and Get-Content -Raw reads it back.
+  const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${BLOB}\r\n`, 'utf16le')]);
+  assert.equal(credentialRow({ stored: utf16 }).status, 'PASS');
+});

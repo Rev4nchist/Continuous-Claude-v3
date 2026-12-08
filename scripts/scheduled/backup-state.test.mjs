@@ -599,3 +599,15 @@ test('T4 the REAL runner passes the abort signal to its child: a sleeping node c
   assert.notEqual(r.code, 0);
   assert.ok(Date.now() - started < 5000);
 });
+
+test('L4 an old dated folder that still holds a drill-pending record is kept; other old folders go', () => {
+  // Breaks when the prune removes the record: no later sweep can then find the scratch database it names.
+  const t = tree();
+  try {
+    t.put('backups/2026-10-01/run-031000-1/drill-pending.json', '{}');
+    datedFolder(t, 'backups', '2026-10-02');
+    pruneLocal(path.join(t.root, 'backups'), { now: '2026-11-25', repo: t.repo });
+    assert.ok(fs.existsSync(path.join(t.root, 'backups/2026-10-01/run-031000-1/drill-pending.json')), 'the record stays');
+    assert.ok(!fs.existsSync(path.join(t.root, 'backups/2026-10-02')), 'a folder with no record is still removed');
+  } finally { t.clean(); }
+});
