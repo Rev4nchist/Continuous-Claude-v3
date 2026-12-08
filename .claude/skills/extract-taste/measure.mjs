@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { commandQueue, navigate } from './cdp.mjs'
+import { commandQueue, navigate, timeout } from './cdp.mjs'
 import { chromeFlags, checkNavigation, startGuard } from './net-guard.mjs'
 import { isRemotePath, outputRefusal, resolveWorkspace, shotPath } from './workspace.mjs'
 
@@ -113,7 +113,6 @@ function allowed(out) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const timeout =(p, ms) => Promise.race([p, sleep(ms).then(() => undefined)])
 
 async function go(send, events, url) {
   const loaded = events('Page.loadEventFired')
@@ -552,7 +551,7 @@ const CHECK = `(async () => {
     grounds.push(lum(getComputedStyle(host).backgroundColor))
     // large lines, to catch the same headline shown in several pieces
     for (const el of root.querySelectorAll('*')) {
-      const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').replace(/\s+/g, ' ').trim().toLowerCase()
+      const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').replace(/\\s+/g, ' ').trim().toLowerCase()
       if (own.length < 4 || parseFloat(getComputedStyle(el).fontSize) < 28) continue
       ;(big[own] ||= new Set()).add(id)
     }

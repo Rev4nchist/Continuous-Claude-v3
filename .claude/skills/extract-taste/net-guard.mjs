@@ -16,7 +16,7 @@ for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], 
 const global6 = new BlockList()
 global6.addSubnet('2000::', 3, 'ipv6')
 const reserved6 = new BlockList()
-for (const [net, bits] of [['2001::', 32], ['2001:db8::', 32], ['2002::', 16]]) reserved6.addSubnet(net, bits, 'ipv6')
+for (const [net, bits] of [['2001::', 32], ['2001:2::', 48], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20]]) reserved6.addSubnet(net, bits, 'ipv6')
 
 // the whole network of each interface, not only this machine's address: a neighbour and the router are not public hosts
 const ownAddresses = () => Object.values(networkInterfaces()).flat().map((i) => (i.cidr ?? i.address).replace(/%[^/]*/, ''))

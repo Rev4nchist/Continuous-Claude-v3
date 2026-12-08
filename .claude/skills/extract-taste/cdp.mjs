@@ -1,4 +1,13 @@
-// CCv3 addition to extract-taste: the two places where a silent browser failure must become an error.
+// CCv3 addition to extract-taste: the browser protocol pieces that are tested without a browser.
+
+/** The value of p, or undefined after ms. The timer is cleared, so a finished command lets the process end. */
+export function timeout(p, ms) {
+  let timer
+  const late = new Promise((r) => {
+    timer = setTimeout(r, ms)
+  })
+  return Promise.race([p, late]).finally(() => clearTimeout(timer))
+}
 
 /** The commands that wait for a reply from the browser. When the browser ends, each of them fails, and so does every later one. */
 export function commandQueue(write) {

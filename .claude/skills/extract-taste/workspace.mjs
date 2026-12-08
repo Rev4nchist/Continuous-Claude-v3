@@ -1,6 +1,6 @@
 // CCv3 addition to extract-taste: where canvases and captures may be written.
 // EXTRACT_TASTE_HOME names the folder; without it, <git root>/taste. Never inside the harness: a CCv3 checkout or ~/.claude.
-import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 
@@ -14,28 +14,26 @@ function* ancestors(dir) {
   }
 }
 
-// The target of a link, or null when the path is no link (or does not exist).
-function linkTarget(full) {
+function isLink(full) {
   try {
-    return lstatSync(full).isSymbolicLink() ? resolve(dirname(full), readlinkSync(full)) : null
+    return lstatSync(full).isSymbolicLink()
   } catch {
-    return null
+    return false
   }
 }
 
 // The real path of the nearest part that exists, so a link cannot lead back into the harness.
-// A link whose target does not exist yet is followed by hand: a write through it would create the target. A loop of links gives null.
-function real(target, hops = 0) {
-  if (hops > 40) return null
+// A link that cannot be resolved (no target, or a loop) gives null. Its text is never followed by hand: `..` behind another link
+// does not read the way the OS reads it.
+function real(target) {
   const full = resolve(target)
   try {
     return realpathSync.native(full)
   } catch {
-    const to = linkTarget(full)
-    if (to) return real(to, hops + 1)
+    if (isLink(full)) return null
     const up = dirname(full)
     if (up === full) return full
-    const parent = real(up, hops)
+    const parent = real(up)
     return parent === null ? null : join(parent, basename(full))
   }
 }
@@ -60,7 +58,7 @@ export function outputRefusal(target, { home = homedir() } = {}) {
   // on Windows a colon after the drive letter names a data stream of a file or folder
   if (process.platform === 'win32' && resolve(target).slice(2).includes(':')) return `refused: ${target} names a data stream.`
   const path = real(target)
-  if (path === null) return `refused: ${target} is a chain of links with no end.`
+  if (path === null) return `refused: ${target} passes through a link whose target cannot be checked.`
   const active = fold(real(join(home, '.claude')) ?? join(home, '.claude'))
   if (fold(path) === active || fold(path).startsWith(active + sep)) return `refused: ${path} is inside ~/.claude. Set EXTRACT_TASTE_HOME to a folder outside the harness.`
   for (const dir of ancestors(path)) {

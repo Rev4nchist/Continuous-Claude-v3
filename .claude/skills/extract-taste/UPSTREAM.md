@@ -16,6 +16,7 @@ Upstream blob ids at that commit: `SKILL.md` 68766e0f, `measure.mjs` 45145f11, `
   addresses; refuses output inside the harness; adds `where`.
 - `measure.mjs`: a failed navigation and a browser that ends are errors (`cdp.mjs`); every written file passes the output check.
 - `SKILL.md`: without Chrome, the agent does not fetch an address itself.
+- `measure.mjs`: the time limit timer is cleared (`timeout` is in `cdp.mjs`); the `check` page script keeps its `\\s` escape.
 - New: `net-guard.mjs`, `workspace.mjs`, `cdp.mjs`, `net-guard.test.mjs`.
 - `canvas/` and `LICENSE` are unchanged.
 
