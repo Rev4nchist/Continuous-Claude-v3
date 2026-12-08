@@ -11,6 +11,7 @@ import { planInit, applyInit, FILES } from './factory-init.mjs';
 import * as FI from './factory-init.mjs';
 import { bandOf } from '../github/review-router.mjs';
 import { appGatesOf } from '../github/pre-pr.mjs';
+import { appContractOf } from '../github/review-status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, 'factory-init.mjs');
@@ -127,6 +128,33 @@ test('FI6: apply runs git config only. The steps for Dave (gh, lane.mjs register
   const verbs = [...new Set(calls.map((a) => a[0]))];
   assert.ok(verbs.every((v) => ['config', 'rev-parse'].includes(v)), `git verbs used: ${verbs.join(', ')}`);
   assert.ok(!calls.some((a) => /gh|lane|greptile|coderabbit/i.test(a.join(' '))), 'a Dave step was run');
+});
+
+// Card factory-repo-contract (audit T1, E1): the printed land command names the app remote, and the contract block is printed for Dave.
+test('FI-C1: the printed land command names -Remote origin and the CCv3 land script', () => {
+  const dir = scratchRepo();
+  const plan = planInit({ root: dir, name: 'rev4nchist/scratch-app' });
+  const land = plan.printOnly.find((p) => p.id === 'land-flags');
+  assert.match(land.command, /-Remote origin\b/);
+});
+
+test('FI-C2: the printed appRepos block passes the contract validator and names the jobs of the written workflows; CCv3 is not written', () => {
+  const dir = scratchRepo();
+  const ccv3Config = path.join(REPO_ROOT, 'review-router.config.json');
+  const before = fs.readFileSync(ccv3Config, 'utf8');
+  const plan = planInit({ root: dir, name: 'Rev4nchist/Scratch-App' });
+  const step = plan.printOnly.find((p) => p.id === 'contract');
+  assert.ok(step && step.dave === true, "the contract step is printed for Dave's tap");
+  const block = JSON.parse(step.command.slice(step.command.indexOf('{')));
+  assert.deepEqual(Object.keys(block.appRepos), ['rev4nchist/scratch-app']);
+  const got = appContractOf(block, 'Rev4nchist/Scratch-App');
+  assert.equal(got.problem, null);
+  assert.equal(got.contract.remote, 'origin');
+  const jobs = plan.writes.filter((w) => w.path.startsWith('.github/workflows/'))
+    .flatMap((w) => [...w.content.split(/^jobs:\s*$/m)[1].matchAll(/^ {2}([A-Za-z0-9_-]+):\s*$/gm)].map((m) => m[1]));
+  assert.deepEqual([...got.contract.required_checks].sort(), jobs.sort());
+  applyInit(plan, {});
+  assert.equal(fs.readFileSync(ccv3Config, 'utf8'), before);
 });
 
 test('FI7: no step names CodeRabbit for an app repo, and the review routing line says Greptile with a tap per review', () => {
