@@ -2472,3 +2472,46 @@ test('memory:embedding-daemon reads a real python process without the seam (Wind
     child.kill(); // only our own child
   }
 });
+
+// ---- card state-backup-credential: one row that names a missing or unusable backup credential in plain words ----
+import { backupCredentialCheck } from './harness-doctor.mjs';
+
+const BLOB = '01000000d08c9ddf0115d1118c7a00c04fc297eb' + 'ab'.repeat(20); // the shape of DPAPI text, not a real one
+function credentialHome({ config = true, stored = null } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'hd-bc-'));
+  const state = join(home, '.claude', 'state');
+  mkdirSync(state, { recursive: true });
+  if (config) writeFileSync(join(state, 'backup-notion.json'), '{}');
+  if (stored !== null) writeFileSync(join(state, 'backup-notion-token'), stored);
+  return home;
+}
+function credentialRow(opts) {
+  const home = credentialHome(opts);
+  try { return backupCredentialCheck({ home }); } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+test('BC1 a machine with no backup database config has nothing to check', () => {
+  const c = credentialRow({ config: false });
+  assert.equal(c.check, 'backup-credential');
+  assert.equal(c.status, 'PASS');
+});
+
+test('BC2 a config with no credential file is a FAIL that says nothing is uploaded', () => {
+  const c = credentialRow({});
+  assert.equal(c.status, 'FAIL');
+  assert.match(c.detail, /uploads nothing/);
+  assert.match(c.detail, /backup-notion-token/);
+});
+
+test('BC3 a plain-text credential file is a FAIL and its content is never printed', () => {
+  const stored = 'plain-value-' + 'q'.repeat(12);
+  const c = credentialRow({ stored });
+  assert.equal(c.status, 'FAIL');
+  assert.match(c.detail, /not DPAPI protected/);
+  assert.ok(!c.detail.includes(stored), c.detail);
+});
+
+test('BC4 DPAPI text, with or without a final newline, passes', () => {
+  assert.equal(credentialRow({ stored: BLOB }).status, 'PASS');
+  assert.equal(credentialRow({ stored: `${BLOB}\r\n` }).status, 'PASS');
+});
