@@ -6099,6 +6099,20 @@ test('FA1: an app head behind origin/main fails git:behind and names origin, nev
   assert.doesNotMatch(behind.detail, /\bfork\b/);
 });
 
+test('FA6: the gate skip line and the log header of an app behind origin/main name origin, never fork', async () => {
+  const repo = makeRepo();
+  const ahead = git(repo.dir, 'commit-tree', '-p', 'main', '-m', 'ahead', 'main^{tree}');
+  git(repo.dir, 'update-ref', 'refs/remotes/origin/main', ahead);
+  const { result } = await prePr(repo, { ...APP_RUN(), config: ONE_APP_GATE() });
+  const gate = result.results.find((r) => r.step === 'gate:app-test');
+  assert.equal(gate.status, 'SKIP', result.lines.join('\n'));
+  assert.match(gate.detail, /merge origin\/main/);
+  assert.doesNotMatch(gate.detail, /\bfork\b/);
+  const logDir = path.join(repo.dir, '.claude', 'cache', 'e2e');
+  const header = readFileSync(path.join(logDir, readdirSync(logDir).find((f) => /pre-pr-[0-9a-f]+-\d+\.log$/.test(f))), 'utf8');
+  assert.match(header, /origin\/main fetched first/);
+});
+
 test('FA2: an app run with cli_review false makes no CLI call and records the skip reason app-config', async () => {
   const repo = makeRepo();
   const { result, crCalls } = await prePr(repo, { ...APP_RUN(), config: ONE_APP_GATE() });
