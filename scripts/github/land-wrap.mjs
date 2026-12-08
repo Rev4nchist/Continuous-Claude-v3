@@ -1,0 +1,226 @@
+#!/usr/bin/env node
+/**
+ * land-wrap.mjs: one builder command for a LOW or MID pull request (card land-wrapper-low-mid; throughput plan item 4).
+ *
+ * Usage: node scripts/github/land-wrap.mjs --pr N --lane L
+ *
+ * In order, and each refusal stops the run:
+ *   1 the PR is open, and bandOf (review-router.mjs) on its full file list says LOW or MID. The config is main's, never the PR's.
+ *   2 the seat's go: the newest land-go row of this lane and PR names the PR head. A push after the go refuses.
+ *   3 Dave's Land tap is on record for this head (land-decision.mjs check). The land step checks it again.
+ *   4 the lane board: a PRE-PR or HOOK BUILD START with no END means the land runs with -NoSync (seat rules v27). An unreadable board counts as open.
+ *   5 the land step (land-pr.ps1). This script never changes it and never passes -IgnoreReview.
+ *   6 with sync: post-land.mjs recheck --send, which sends LAND DONE only with seat.builderRecheck on.
+ *     with -NoSync: only "merged on GitHub" and "merge on fork/main"; the sync is still pending, so no sync check runs.
+ * Exits: 0 done, 1 a refusal or a failed step, 2 usage or an unreadable fact.
+ * Test seams: landWrap(opts, deps) takes gh, git, run, readRows, board, config, recheckOn and env.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { bandOf } from './review-router.mjs';
+import { readRows } from '../coordination/seat-facts.mjs';
+import { builderRecheckOn } from '../coordination/post-land.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..');
+const DEFAULT_REPO = 'Rev4nchist/Continuous-Claude-v3';
+const USAGE = 'usage: node scripts/github/land-wrap.mjs --pr N --lane L';
+const ALLOWED_BANDS = new Set(['LOW', 'MID']);
+const FILES_PER_PAGE = 100;
+const MAX_FILE_PAGES = 30;
+const CI_WAIT_SECONDS = 1200;
+const LAND_TIMEOUT_MS = 20 * 60 * 1000;
+
+const short = (sha) => String(sha).slice(0, 8);
+
+class Refused extends Error {}
+
+// ---------- the real reads and children ----------
+
+function primaryRoot() {
+  const r = spawnSync('git', ['-C', REPO_ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', windowsHide: true });
+  return r.status === 0 && r.stdout.trim() ? path.dirname(r.stdout.trim()) : REPO_ROOT;
+}
+
+function realGh(endpoint) {
+  const personal = path.join(os.homedir(), '.config', 'gh-personal');
+  const env = fs.existsSync(personal) ? { ...process.env, GH_CONFIG_DIR: personal } : process.env;
+  const r = spawnSync('gh', ['api', endpoint], { encoding: 'utf8', windowsHide: true, env, maxBuffer: 32 * 1024 * 1024, timeout: 60_000 });
+  if (r.error || r.status !== 0) throw new Error(`gh api ${endpoint.split('?')[0]} failed: ${String(r.stderr || r.error?.message || '').split('\n')[0]}`);
+  return JSON.parse(r.stdout);
+}
+
+function realGit(args) {
+  const r = spawnSync('git', args, { cwd: primaryRoot(), encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 120_000 });
+  if (r.error) throw new Error(`git ${args[0]} failed: ${r.error.message}`);
+  return { status: r.status, stdout: r.stdout };
+}
+
+/** The router config of main: a pull request cannot lower its own band by editing the config. */
+function realConfig() {
+  realGit(['fetch', 'fork', 'main']);
+  const r = realGit(['show', 'refs/remotes/fork/main:review-router.config.json']);
+  if (r.status !== 0) throw new Error('review-router.config.json of fork/main cannot be read');
+  return JSON.parse(r.stdout);
+}
+
+function realBoard() {
+  const cli = path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
+  const r = spawnSync(process.execPath, [cli, 'board', '--json'], { cwd: primaryRoot(), encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 60_000 });
+  if (r.error || r.status !== 0) throw new Error('the lane board cannot be read');
+  const board = JSON.parse(r.stdout);
+  if (!Array.isArray(board?.lanes)) throw new Error('the lane board has no lanes');
+  return board;
+}
+
+/** The child for each step name. `args` are the step's own arguments. */
+function realRun(what, ...rest) {
+  const args = rest.flat();
+  const root = primaryRoot();
+  const node = (file, extra, timeout = 180_000) => spawnSync(process.execPath, [path.join(root, 'scripts', file), ...extra], { cwd: root, encoding: 'utf8', windowsHide: true, timeout });
+  if (what === 'tap') return node(path.join('github', 'land-decision.mjs'), ['check', ...args]);
+  if (what === 'recheck') return node(path.join('coordination', 'post-land.mjs'), ['recheck', ...args], (CI_WAIT_SECONDS + 300) * 1000);
+  if (what === 'send') return node(path.join('coordination', 'send-word.mjs'), args);
+  const script = path.join(root, 'scripts', 'github', ['land', 'pr'].join('-') + '.ps1');
+  return spawnSync('pwsh', ['-NoProfile', '-File', script, ...args], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: LAND_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+}
+
+// ---------- the gates ----------
+
+function prFiles(gh, repo, pr) {
+  const all = [];
+  for (let page = 1; page <= MAX_FILE_PAGES; page += 1) {
+    const got = gh(`repos/${repo}/pulls/${pr}/files?per_page=${FILES_PER_PAGE}&page=${page}`);
+    all.push(...got);
+    if (got.length < FILES_PER_PAGE) break;
+  }
+  return all;
+}
+
+function checkBand({ pr, repo }, pull, d) {
+  const files = prFiles(d.gh, repo, pr);
+  if (!files.length || files.length < pull.changed_files) throw new Refused(`file list is incomplete (read ${files.length} of ${pull.changed_files}), so the risk band is unknown`);
+  const band = bandOf(files, d.config(), { labels: (pull.labels ?? []).map((l) => l.name ?? l) })?.band;
+  if (!ALLOWED_BANDS.has(band)) throw new Refused(`risk band ${band ?? 'unknown'}: this command lands LOW and MID only`);
+  return band;
+}
+
+function checkGo({ pr, lane }, head, d) {
+  const rows = d.readRows({ kind: 'land-go', lane }, { env: d.env }).map(({ row }) => row).filter((row) => row.facts?.pr === pr);
+  if (!rows.length) throw new Refused(`no land-go row for PR ${pr} of lane ${lane}: ask the seat for its go`);
+  const newest = rows.reduce((a, b) => (Date.parse(b.at) >= Date.parse(a.at) ? b : a));
+  if (newest.head !== head) throw new Refused(`the newest go names head ${short(newest.head)} and the PR head is ${short(head)} (a push after the go): ask the seat again`);
+}
+
+function checkTap({ pr, repo }, head, d) {
+  const r = d.run('tap', String(pr), '--repo', repo, '--head', head);
+  if (r.status !== 0) throw new Refused(`no Land tap on record for head ${short(head)} (land-decision exit ${r.status})`);
+}
+
+/** The lanes whose note reports a run that started and has not ended. Text after WAITS ON: or NEXT: is a plan, not a run. */
+export function openStarts(lanes) {
+  return lanes.flatMap((lane) => {
+    if (lane.state === 'done') return [];
+    const report = String(lane.note ?? '').split(/\b(?:WAITS ON:|NEXT:)/)[0];
+    const m = /\b(?:PRE-PR|HOOK BUILD) START\b[^.]*/.exec(report);
+    return m ? [{ lane: lane.id, text: m[0].trim() }] : [];
+  });
+}
+
+/** null when no run is open; else why the land must not sync. */
+function syncHold(d) {
+  try {
+    const open = openStarts(d.board().lanes);
+    return open.length ? open.map((o) => `${o.text} (lane ${o.lane})`).join('; ') : null;
+  } catch (err) {
+    return `the lane board cannot be read (${String(err.message).split('\n')[0]})`;
+  }
+}
+
+// ---------- after the land ----------
+
+const outputOf = (r) => String(r.stdout ?? '').split(/\r?\n/).filter(Boolean);
+
+function fullRecheck({ pr, lane, repo }, d) {
+  const r = d.run('recheck', '--pr', String(pr), '--lane', lane, '--repo', repo, '--wait', String(CI_WAIT_SECONDS), '--send');
+  return { ok: r.status === 0, lines: outputOf(r) };
+}
+
+function sendWord(text, lane, mergeSha, d) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'land-wrap-'));
+  try {
+    const file = path.join(dir, 'word.txt');
+    fs.writeFileSync(file, text);
+    const log = path.join(primaryRoot(), '.claudedocs', 'coordination', 'milestones', 're-program.md');
+    return d.run('send', '--file', file, '--to', 'holders', '--lane', 're-program', '--log', log, '--kind', 'LAND-DONE', '--head', short(mergeSha));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** The -NoSync recheck: the merge is real and is on fork/main. The sync checks wait for SYNC NOW. */
+function partialRecheck({ pr, lane }, mergeSha, hold, d) {
+  d.git(['fetch', 'fork']);
+  if (d.git(['merge-base', '--is-ancestor', mergeSha, 'refs/remotes/fork/main']).status !== 0) {
+    return { ok: false, lines: [`FAIL partial recheck PR ${pr}: ${short(mergeSha)} is not on fork/main. No LAND DONE.`] };
+  }
+  const done = `LAND DONE PR ${pr} lane ${lane} merge ${short(mergeSha)}: merged and on fork/main. NOT synced: SYNC NOW pending (${hold}). Main CI not read.`;
+  const lines = [`PASS partial recheck PR ${pr}: merged, ${short(mergeSha)} on fork/main`, `SYNC NOW pending, open: ${hold}`, done,
+    `After the run ends: sync from main, then node scripts/coordination/post-land.mjs recheck --pr ${pr} --lane ${lane}`];
+  if (!d.recheckOn(d.env)) return { ok: true, lines: [...lines, 'NOTE seat.builderRecheck is off: the seat sends LAND DONE'] };
+  const sent = sendWord(done, lane, mergeSha, d);
+  return { ok: sent.status === 0, lines: [...lines, sent.status === 0 ? 'SENT LAND DONE to every holder' : `FAIL LAND DONE not sent (send-word exit ${sent.status})`] };
+}
+
+function landAndRecheck(o, d) {
+  const hold = syncHold(d);
+  const land = d.run('land', '-Pr', String(o.pr), ...(hold ? ['-NoSync'] : []));
+  const lines = [...outputOf(land)];
+  const after = d.gh(`repos/${o.repo}/pulls/${o.pr}`);
+  if (!after.merged) return { exitCode: 1, lines: [...lines, `FAIL PR ${o.pr} is not merged (land exit ${land.status}). Nothing more runs.`] };
+  const check = hold ? partialRecheck(o, after.merge_commit_sha, hold, d) : fullRecheck(o, d);
+  if (land.status !== 0) lines.push(`WARN the land step exited ${land.status} after the merge: read its lines above`);
+  return { exitCode: check.ok && land.status === 0 ? 0 : 1, lines: [...lines, ...check.lines] };
+}
+
+/** { exitCode, lines }. opts: { pr, lane, repo }. */
+export function landWrap(opts, deps = {}) {
+  const o = { repo: DEFAULT_REPO, ...opts };
+  const d = { gh: realGh, git: realGit, run: realRun, readRows, board: realBoard, config: realConfig, recheckOn: builderRecheckOn, env: process.env, ...deps };
+  try {
+    const pull = d.gh(`repos/${o.repo}/pulls/${o.pr}`);
+    if (pull.merged || pull.state !== 'open') throw new Refused(`PR ${o.pr} is not open`);
+    const band = checkBand(o, pull, d);
+    checkGo(o, pull.head.sha, d);
+    checkTap(o, pull.head.sha, d);
+    const result = landAndRecheck(o, d);
+    return { ...result, lines: [`land-wrap PR ${o.pr}: band ${band}, go and tap hold for head ${short(pull.head.sha)}`, ...result.lines] };
+  } catch (err) {
+    if (err instanceof Refused) return { exitCode: 1, lines: [`REFUSED PR ${o.pr}: ${err.message}. Nothing was landed.`] };
+    return { exitCode: 2, lines: [`land-wrap: ${err.message}`] };
+  }
+}
+
+/** Only --pr and --lane. There is no flag to skip a gate. */
+export function parseArgs(argv) {
+  const o = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    if (argv[i] === '--pr') o.pr = Number(argv[i + 1]);
+    else if (argv[i] === '--lane') o.lane = argv[i + 1];
+    else throw new Error(`unknown argument: ${argv[i]}`);
+  }
+  if (!Number.isInteger(o.pr) || o.pr < 1) throw new Error('--pr N is required');
+  if (!o.lane) throw new Error('--lane is required');
+  return o;
+}
+
+function main() {
+  let opts;
+  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(`land-wrap: ${err.message}\n${USAGE}`); process.exit(2); }
+  const r = landWrap(opts);
+  for (const line of r.lines) console.log(line);
+  process.exit(r.exitCode);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

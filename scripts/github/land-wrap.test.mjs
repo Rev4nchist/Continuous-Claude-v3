@@ -36,7 +36,7 @@ function world(over = {}) {
     readRows: () => w.goRows,
     board: () => { if (w.boardError) throw new Error('no board'); return { lanes: w.lanes }; },
     git: (args) => { calls.push(['git', ...args]); return { status: args[0] === 'merge-base' && !w.onMain ? 1 : 0, stdout: '' }; },
-    run: (what, args) => {
+    run: (what, ...args) => {
       calls.push([what, ...args]);
       if (what === 'tap') return { status: w.tap, stdout: '' };
       if (what === 'land') { merged = w.landMerges; return { status: w.landExit, stdout: 'LANDED' }; }
@@ -61,7 +61,7 @@ test('a MID pull request with a go and a tap lands with sync and runs the full r
 for (const [name, files, band] of [
   ['HIGH', ['gates/secret.mjs'], /band HIGH/],
   ['CRITICAL', ['guards/x.mjs'], /band CRITICAL/],
-  ['ELEVATED', ['gates/b.mjs'], /band (ELEVATED|HIGH)/],
+  ['ELEVATED', ['gates/b.json'], /band ELEVATED/],
 ]) {
   test(`${name} is refused before any child runs`, () => {
     const { result, calls } = wrap({ files });
