@@ -16,6 +16,7 @@ scripts/coordination/reminder-sync.test.mjs ci
 scripts/coordination/reminder-tick.test.mjs
 scripts/coordination/seat-facts.test.mjs
 scripts/factory/factory-init.test.mjs
+scripts/telemetry/pr-ledger-join.test.mjs
 scripts/github/open-prs.test.mjs ci
 scripts/github/pr-spend.test.mjs ci
 scripts/github/test-scripts-list.test.mjs
