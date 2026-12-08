@@ -12,7 +12,8 @@
  * `agent` is true when the payload has agent_id or CLAUDE_AGENT_ID is set. `cwd` and `permission_mode` come from
  * the payload: they decide a guard's result, so a replay needs them. `target` is the thing a non-command tool acts
  * on: file_path (Read, Edit, Write), subagent_type (Agent), skill (Skill). `cwd` and a file_path `target` are paths:
- * they are masked, then cut at 300 characters (mask first, so a token across the cut leaks no head). A skill or
+ * they are masked, then cut at 300 characters (mask first, so a token across the cut leaks no head). A text over
+ * 4096 characters is bounded before the mask (boundedForMask). A skill or
  * agent name is cut but not masked. Hyphenated folder names are kept. A standalone UUID path segment, with or
  * without an extension, is kept, because a replay needs it. A secret-shaped folder or NAME=value
  * segment is written as `***`. This stores more than the 80-character command did. The file is owner-only (0o600).
@@ -27,8 +28,9 @@
  * (logGuardError) in the catch that turns a crash into its allow or deny output.
  *
  * Secrets: the log never holds a raw command. `reason` is a rule name, and `command` is at most
- * the first 80 characters of the command after obvious tokens are masked. The mask runs on the
- * whole command BEFORE the cut, so a token that straddles character 80 cannot leak its head.
+ * the first 80 characters of the command after obvious tokens are masked. The mask runs BEFORE
+ * the 80-character cut, so a token that straddles character 80 cannot leak its head. A command over
+ * 4096 characters is first bounded so that no word or quoted value is left half (boundedForMask).
  *
  * Tests: set CCV3_GUARD_DECISIONS_LOG to a temp file. Under VITEST with no override this logger
  * does nothing. A test or probe that spawns a BUILT hook runs without VITEST, so it must set
@@ -76,7 +78,18 @@ export function guardLogPath(env: NodeJS.ProcessEnv = process.env): string {
   return env.CCV3_GUARD_DECISIONS_LOG || join(home, '.claude', 'logs', 'guard-decisions.jsonl');
 }
 
-const SECRET_NAME = '[\\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)[\\w.-]*';
+const SECRET_WORD = '(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)';
+
+/**
+ * A name is one whole run of [\w.-]. The mask tries each run once: the lookbehind refuses a start inside a run, and
+ * the lookahead finds a secret word in one pass. Two [\w.-]* around the word took cubic time on a repeated name
+ * (card guard-mask-linear). The lookahead keeps the word test inside the pattern, so a run with no secret word
+ * consumes nothing and the name after it is still read.
+ */
+const NAME_START = '(?<![\\w.-])';
+const ASSIGNED_NAME = `${NAME_START}(?=[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
+/** A flag needs a hyphen before the secret word. The first hyphen of the run is the only one to try. */
+const FLAG_NAME = `${NAME_START}(?=[\\w.]*-[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
 
 /** Ordered: specific shapes first, the generic long-token catch last. */
 const MASKS: Array<[RegExp, string]> = [
@@ -93,8 +106,8 @@ const MASKS: Array<[RegExp, string]> = [
   // `sshpass -p pw ssh host`
   [/(\bsshpass\s+-p\s*)(?:"[^"]*"|'[^']*'|[^\s"']+)/g, '$1***'],
   [/\b(Bearer|Basic|Token)\s+[^\s'"]+/gi, '$1 ***'],
-  [new RegExp(`(${SECRET_NAME})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, 'gi'), '$1$2***'],
-  [new RegExp(`(--?${SECRET_NAME})(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, 'gi'), '$1$2***'],
+  [new RegExp(`${ASSIGNED_NAME}(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, 'gi'), '$1$2***'],
+  [new RegExp(`${FLAG_NAME}(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, 'gi'), '$1$2***'],
   [/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, '***'],
   [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, '***'],
   [/\bgithub_pat_\w+/g, '***'],
@@ -120,8 +133,9 @@ const MASK_INPUT_CHARS = 4096;
  * timeout does not block the call (card guard-long-input-timeout), so the masks must never see a whole long command.
  * A longer text keeps its first MASK_INPUT_CHARS, ends before the first quote mark and ends at a space: no quoted
  * value and no word is left half, so a secret cannot cross the cut unmasked. A shorter text is returned as it is. Pure.
+ * A caller that masks a command before it logs it (decision-gate denyCommandHead) uses the same bound.
  */
-function boundedForMask(text: string): string {
+export function boundedForMask(text: string): string {
   if (text.length <= MASK_INPUT_CHARS) return text;
   let head = text.slice(0, MASK_INPUT_CHARS);
   const quote = head.search(/["']/);

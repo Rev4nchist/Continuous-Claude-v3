@@ -94,7 +94,7 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
   } catch {
   }
 }
-var COMMAND_HEAD_CHARS, REASON_CHARS, PATH_CHARS, TARGET_FIELD, SECRET_NAME, MASKS, MASK_INPUT_CHARS, UUID_SEGMENT, MARK_OPEN, MARK_CLOSE, UUID_MARK, PATH_MASKS;
+var COMMAND_HEAD_CHARS, REASON_CHARS, PATH_CHARS, TARGET_FIELD, SECRET_WORD, NAME_START, ASSIGNED_NAME, FLAG_NAME, MASKS, MASK_INPUT_CHARS, UUID_SEGMENT, MARK_OPEN, MARK_CLOSE, UUID_MARK, PATH_MASKS;
 var init_guard_log = __esm({
   "src/shared/guard-log.ts"() {
     "use strict";
@@ -110,7 +110,10 @@ var init_guard_log = __esm({
       Task: "subagent_type",
       Skill: "skill"
     };
-    SECRET_NAME = "[\\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)[\\w.-]*";
+    SECRET_WORD = "(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)";
+    NAME_START = "(?<![\\w.-])";
+    ASSIGNED_NAME = `${NAME_START}(?=[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
+    FLAG_NAME = `${NAME_START}(?=[\\w.]*-[\\w.-]*?${SECRET_WORD})([\\w.-]+)`;
     MASKS = [
       // A URL inside quotes may hold a password with a space: the closing quote ends it, not the space.
       [/(["'])([a-z][\w+.-]*:\/\/)[^\s/@:"']+:(?:(?!\1)[^/@])+@/gi, "$1$2***@"],
@@ -125,8 +128,8 @@ var init_guard_log = __esm({
       // `sshpass -p pw ssh host`
       [/(\bsshpass\s+-p\s*)(?:"[^"]*"|'[^']*'|[^\s"']+)/g, "$1***"],
       [/\b(Bearer|Basic|Token)\s+[^\s'"]+/gi, "$1 ***"],
-      [new RegExp(`(${SECRET_NAME})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2***"],
-      [new RegExp(`(--?${SECRET_NAME})(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, "gi"), "$1$2***"],
+      [new RegExp(`${ASSIGNED_NAME}(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2***"],
+      [new RegExp(`${FLAG_NAME}(\\s+)("[^"]*"|'[^']*'|[^\\s'"-][^\\s'"]*)`, "gi"), "$1$2***"],
       [/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "***"],
       [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, "***"],
       [/\bgithub_pat_\w+/g, "***"],
