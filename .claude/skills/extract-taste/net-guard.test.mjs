@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromeFlags, checkHost, checkNavigation, isPublicAddress, startGuard } from './net-guard.mjs';
-import { resolveWorkspace, outputRefusal } from './workspace.mjs';
+import { resolveWorkspace, outputRefusal, isRemotePath, shotPath } from './workspace.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = '93.184.216.34';
@@ -204,5 +204,50 @@ describe('the workspace', () => {
     const good = run(path.join(tmp, 'w'));
     assert.equal(good.status, 0, good.stderr);
     assert.equal(good.stdout.trim(), path.join(tmp, 'w'));
+  });
+});
+
+describe('found by the security review', () => {
+  it('11: a canvas template id cannot name a screenshot outside the output folder', () => {
+    const dir = path.join(tmp, 'shots');
+    for (const id of ['..\\..\\.claude\\skills\\pwn', '../../pwn', 'a/b', 'C:\\x', '', '.', '..']) assert.equal(shotPath(dir, id), null, id);
+    assert.equal(shotPath(dir, 'primary-action_2'), path.join(dir, 'primary-action_2.png'));
+  });
+
+  it('12: a network or namespaced path is refused, as an output and as an input', () => {
+    const home = path.join(tmp, 'home');
+    const spellings = ['\\\\host\\share\\x', '//host/share/x', `\\\\?\\${path.join(home, '.claude', 'skills', 'a.png')}`, `\\\\.\\${path.join(home, '.claude', 'a.png')}`];
+    for (const p of spellings) {
+      assert.match(outputRefusal(p, { home }), /refused/, p);
+      assert.equal(isRemotePath(p), true, p);
+    }
+    if (process.platform === 'win32') assert.match(outputRefusal(`${path.join(home, '.claude')}:stream`, { home }), /refused/);
+    assert.equal(isRemotePath(path.join(tmp, 'a.png')), false);
+  });
+
+  it('12b: the command line refuses a network path before a browser starts', () => {
+    for (const args of [['image', '//host.invalid/share/a.png', path.join(tmp, 'o')], ['shot', '//host.invalid/share/a.html', path.join(tmp, 'o.png')], ['check', '//host.invalid/share/index.html'], ['pick', '//host.invalid/share/a.png', '1,1']]) {
+      const r = spawnSync(process.execPath, [path.join(HERE, 'measure.mjs'), ...args], { encoding: 'utf8', timeout: 20000 });
+      assert.equal(r.status, 1, args.join(' '));
+      assert.match(r.stderr, /refused/, args.join(' '));
+    }
+  });
+
+  it('13: a malformed answer of a public server does not kill the proxy', async () => {
+    const answers = ['HTTP/1.1 099 Bad\r\ncontent-length: 0\r\n\r\n', 'HTTP/1.1 200 OK\r\ntrailer: x\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok'];
+    let next = 0;
+    const raw = net.createServer((s) => { s.once('data', () => s.end(answers[next++] ?? 'HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok')); });
+    await new Promise((ok) => raw.listen(0, '127.0.0.1', ok));
+    closers.push(() => new Promise((ok) => raw.close(ok)));
+    const g = await guard({ resolve: resolveTo({ 'good.example': [PUBLIC] }), connect: () => net.connect(raw.address().port, '127.0.0.1') });
+    assert.equal((await viaProxy(g.port, 'http://good.example/status')).status, 502);
+    assert.equal((await viaProxy(g.port, 'http://good.example/trailer')).status, 200);
+    assert.equal((await viaProxy(g.port, 'http://good.example/after')).status, 200);
+  });
+
+  it('14: a neighbour inside a network of this machine is refused', () => {
+    assert.equal(isPublicAddress('2600:1700:1234:5678::1', ['2600:1700:1234:5678:aaaa::5/64']), false);
+    assert.equal(isPublicAddress('2600:1700:1234:9999::1', ['2600:1700:1234:5678:aaaa::5/64']), true);
+    assert.equal(isPublicAddress('93.184.216.40', ['93.184.216.34/24']), false);
   });
 });
