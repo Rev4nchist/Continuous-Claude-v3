@@ -8,7 +8,7 @@
  *   1 the PR is open, and bandOf (review-router.mjs) on its full file list says LOW or MID. The config is main's, never the PR's.
  *   2 the seat's go: the newest land-go row of this lane and PR names the PR head. A push after the go refuses.
  *   3 Dave's Land tap is on record for this head (land-decision.mjs check). The land step checks it again.
- *   4 the lane board: a note whose last PRE-PR or HOOK BUILD word is START means the land runs with -NoSync (seat rules v27). An unreadable board counts as open.
+ *   4 the lane board: a note whose last PRE-PR word, or last HOOK BUILD word, is START means the land runs with -NoSync (seat rules v27). An unreadable board counts as open.
  *   5 the land step (land-pr.ps1). This script never changes it and never passes -IgnoreReview.
  *   6 with sync: post-land.mjs recheck --send, which sends LAND DONE only with seat.builderRecheck on.
  *     with -NoSync: only "merged on GitHub" and "merge on fork/main"; the sync is still pending, so no sync check runs.
@@ -120,13 +120,20 @@ function checkTap({ pr, repo }, head, d) {
   if (r.status !== 0) throw new Refused(`no Land tap on record for head ${short(head)} (land-decision exit ${r.status})`);
 }
 
-/** The lanes whose note reports a run that started and has not ended: the last START or END decides. Text after WAITS ON: or NEXT: is a plan, not a run. */
+const RUN_KINDS = ['PRE-PR', 'HOOK BUILD'];
+
+/**
+ * The runs a lane note reports as started and not ended, one entry per kind. A kind is open when its last word is START: the END of one
+ * kind closes no START of the other. Text after WAITS ON: or NEXT: is a plan, not a run.
+ */
 export function openStarts(lanes) {
   return lanes.flatMap((lane) => {
     if (lane.state === 'done') return [];
     const report = String(lane.note ?? '').split(/\b(?:WAITS ON:|NEXT:)/)[0];
-    const last = [...report.matchAll(/\b(?:PRE-PR|HOOK BUILD) (START|END)\b/g)].at(-1);
-    return last?.[1] === 'START' ? [{ lane: lane.id, text: report.slice(last.index).split('.')[0].trim() }] : [];
+    return RUN_KINDS.flatMap((kind) => {
+      const last = [...report.matchAll(new RegExp(`\\b${kind} (START|END)\\b`, 'g'))].at(-1);
+      return last?.[1] === 'START' ? [{ lane: lane.id, text: report.slice(last.index).split('.')[0].trim() }] : [];
+    });
   });
 }
 
