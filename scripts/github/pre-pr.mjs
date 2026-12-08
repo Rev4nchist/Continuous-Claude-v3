@@ -131,11 +131,11 @@ import { windowsTests } from './test-scripts-list.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
 import { classify, matchGlob } from './review-router.mjs';
-import { parseProof, proofProblems } from './review-status.mjs';
+import { appContractFromMain, parseProof, proofProblems } from './review-status.mjs';
 import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservation, reserveCliSpend } from './cr-paid.mjs';
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
 import { claimCliRun2, noRun2TapText } from './lib/cli-run2.mjs';
-import { defaultOpenPr, mergeBase } from './lib/merge-base.mjs';
+import { defaultOpenPr, mergeBase, ownerRepo } from './lib/merge-base.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
 import { stateRoot } from './local-review/record.mjs';
@@ -585,7 +585,8 @@ export function buildInputExternals(root) {
 // pre-pr runs from the CCv3 checkout on any repo. For the CCv3 repo (its primary checkout and every worktree) the gates are SURFACES and ALWAYS_GATES, as
 // before. For another repo (an app) none of them apply: the context-budget gate runs a CCv3 script by a path that does not exist in an app, so no stamp
 // could ever exist. An app run uses only the gates its own review-router.config.json names in pre_pr.app_gates, and none is a FAIL (a run that runs
-// nothing is a vacuous gate). Every other step (summary, git, changes, evidence, run lock, CLI review, stamp) is the same.
+// nothing is a vacuous gate). Its contract (appRepos on CCv3 main, review-status.mjs appContractFromMain) names the remote the run compares with and
+// whether the CodeRabbit CLI runs (cli_review); no contract is one FAIL line. Every other step (summary, git, changes, evidence, run lock, stamp) is the same.
 
 /** The git common dir of a folder as a real path, or null. One checkout and all of its worktrees share it. */
 function gitCommonDir(dir) {
@@ -639,8 +640,9 @@ export function appGatesOf(config) {
 }
 
 /** The gates a run uses, and its one FAIL line when the app's gate list is missing or broken (null otherwise). 'ccv3' keeps gatesFor exactly as it was. */
-function runGates({ mode, cfg, paths, root }) {
+function runGates({ mode, cfg, paths, root, app = null }) {
   if (mode !== 'app') return { gates: gatesFor(paths, buildInputExternals(root), onDisk(root)), fail: null };
+  if (!app?.contract) return { gates: [], fail: result('app-contract', 'FAIL', `no app contract (${app?.problem ?? 'not read'}). Add the repo's appRepos entry to review-router.config.json on CCv3 main (Dave's tap)`) };
   const { gates, problems } = appGatesOf(cfg);
   const fail = problems.length === 0 ? null : result('app-gates', 'FAIL', problems.length === 1 ? problems[0] : `${problems.length} problems in pre_pr.app_gates of review-router.config.json`, problems);
   return { gates: fail ? [] : gates, fail };
@@ -760,6 +762,29 @@ export function checkStable(git, head) {
 
 /** The fork remote: every CCv3 push goes there (CONTEXT.md). runPrePr fetches the base from it first (fetchBase). */
 const FORK = 'fork';
+/** The remote a run compares with: `fork` for CCv3, the contract remote for an app (onRemote puts it on the run's git runner). */
+const remoteOf = (git) => git?.remote ?? FORK;
+const onRemote = (git, remote) => Object.assign((...args) => git(...args), { remote });
+
+/**
+ * The contract of an app clone: { contract, repo, problem }. It is the one git remote whose GitHub repo has a contract that names that same
+ * remote. `read(owner/name)` gives { contract, problem } from CCv3 main.
+ */
+export function appRunOf(git, read = (repo) => appContractFromMain(repo, SCRIPT_ROOT)) {
+  const names = String(git(['remote']).stdout ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const hits = [];
+  const misses = [];
+  for (const name of names) {
+    const parsed = ownerRepo(String(git(['remote', 'get-url', name]).stdout ?? '').trim());
+    if (!parsed) continue;
+    const repo = parsed.join('/');
+    const got = read(repo);
+    if (got.contract?.remote === name) hits.push({ contract: got.contract, repo, problem: null });
+    else misses.push(`remote ${name} is ${repo}: ${got.problem ?? `its contract remote is ${got.contract?.remote}`}`);
+  }
+  if (hits.length === 1) return hits[0];
+  return { contract: null, repo: null, problem: hits.length > 1 ? 'two remotes each have a contract' : misses.join('; ') || 'no GitHub remote' };
+}
 /** The time limit of the fetch before the behind check. A slow or dead network must not hold the run. */
 export const FETCH_TIMEOUT_MS = 30_000;
 
@@ -768,18 +793,18 @@ export const FETCH_TIMEOUT_MS = 30_000;
  * Returns { state, detail }: "ok", "failed" (the exit, the time limit or the spawn error; the caller keeps the old
  * comparison) or "no-remote" (no fork remote, so nothing to fetch). Never throws. A credential prompt is switched off.
  */
-export function fetchBase(root, base, { timeoutMs = FETCH_TIMEOUT_MS } = {}) {
+export function fetchBase(root, base, { timeoutMs = FETCH_TIMEOUT_MS, remote = FORK } = {}) {
   const run = (args, extra = {}) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, ...extra });
-  if (run(['remote', 'get-url', FORK]).status !== 0) return { state: 'no-remote', detail: `no ${FORK} remote` };
+  if (run(['remote', 'get-url', remote]).status !== 0) return { state: 'no-remote', detail: `no ${remote} remote` };
   // The spawn timeout kills git.exe only. On Windows git-remote-https or ssh can keep the stderr pipe open, so the network
   // limits below stop a hung transfer in git itself, and stdout and stdin are not piped.
   const env = fetchEnv(process.env, run(['config', '--get', 'core.sshCommand']).stdout?.trim() ?? '');
-  const refspec = `+refs/heads/${base}:refs/remotes/${FORK}/${base}`;
-  const r = run(['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=15', 'fetch', '--quiet', FORK, refspec], { timeout: timeoutMs, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  const refspec = `+refs/heads/${base}:refs/remotes/${remote}/${base}`;
+  const r = run(['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=15', 'fetch', '--quiet', remote, refspec], { timeout: timeoutMs, env, stdio: ['ignore', 'ignore', 'pipe'] });
   if (r.error?.code === 'ETIMEDOUT') return { state: 'failed', detail: `timed out after ${Math.round(timeoutMs / 1000)} s` };
   if (r.error) return { state: 'failed', detail: clip(String(r.error.message), 100) };
   if (r.status !== 0) return { state: 'failed', detail: clip((r.stderr || '').trim().split(/\r?\n/).pop() || `exit ${r.status}`, 100) };
-  return { state: 'ok', detail: `fetched ${FORK}/${base}` };
+  return { state: 'ok', detail: `fetched ${remote}/${base}` };
 }
 
 /**
@@ -801,27 +826,28 @@ function behindCount(git, ref) {
 }
 
 /** What the compared text says about the fork ref: fetched just now, a fetch that failed, or no fetch. */
-function behindCaveat(base, hasFork, fetched) {
+function behindCaveat(base, hasFork, fetched, remote) {
   const fresh = fetched?.state === 'ok' && hasFork;
-  if (fresh) return `compared with local ${base} and ${FORK}/${base}, fetched just now; local ${base} is not fetched, so run git fetch first if it may be stale`;
-  const compared = `compared with local ${base}${hasFork ? ` and the last-fetched ${FORK}/${base}` : ''}`;
-  if (fetched?.state === 'failed') return `fetch of ${FORK}/${base} failed (${fetched.detail}); ${compared}, so the ${FORK} side may be stale`;
+  if (fresh) return `compared with local ${base} and ${remote}/${base}, fetched just now; local ${base} is not fetched, so run git fetch first if it may be stale`;
+  const compared = `compared with local ${base}${hasFork ? ` and the last-fetched ${remote}/${base}` : ''}`;
+  if (fetched?.state === 'failed') return `fetch of ${remote}/${base} failed (${fetched.detail}); ${compared}, so the ${remote} side may be stale`;
   return `${compared}; no fetch was done, so run git fetch first if ${base} may be stale`;
 }
 
 function checkBehind(git, base, fetched = null) {
   if (git(['rev-parse', '--verify', '--quiet', base]).status !== 0) return result('git:behind', 'FAIL', `base ref "${base}" does not exist locally`);
-  const forkRef = `refs/remotes/${FORK}/${base}`;
+  const remote = remoteOf(git);
+  const forkRef = `refs/remotes/${remote}/${base}`;
   const hasFork = git(['rev-parse', '--verify', '--quiet', forkRef]).status === 0;
-  const counts = [{ name: base, ...behindCount(git, base) }, ...(hasFork ? [{ name: `${FORK}/${base}`, ...behindCount(git, forkRef) }] : [])];
+  const counts = [{ name: base, ...behindCount(git, base) }, ...(hasFork ? [{ name: `${remote}/${base}`, ...behindCount(git, forkRef) }] : [])];
   const broken = counts.find((c) => c.error);
   if (broken) return result('git:behind', 'FAIL', broken.error);
-  const caveat = behindCaveat(base, hasFork, fetched);
+  const caveat = behindCaveat(base, hasFork, fetched, remote);
   const asFetched = fetched?.state === 'ok' ? '' : ' (as last fetched)';
   const behind = counts.filter((c) => c.n > 0).map((c) => `${c.n} commit(s) behind ${c.name}${c.name === base ? '' : asFetched}`);
   // Merge, not rebase: the CLI run cap keys on the branch's first own commit, which a merge keeps and a rebase rewrites.
   if (behind.length > 0) {
-    const how = `run git fetch ${FORK} ${base}, then git merge ${FORK}/${base} --no-edit, then run pre-pr.mjs again (a rebase rewrites the first own commit and starts a new CodeRabbit CLI run count, so never rebase)`;
+    const how = `run git fetch ${remote} ${base}, then git merge ${remote}/${base} --no-edit, then run pre-pr.mjs again (a rebase rewrites the first own commit and starts a new CodeRabbit CLI run count, so never rebase)`;
     return result('git:behind', 'FAIL', `${behind.join('; ')}: ${how} (${caveat})`);
   }
   return result('git:behind', 'PASS', `0 commits behind ${counts.map((c) => c.name).join(' and ')} (${caveat})`);
@@ -852,7 +878,7 @@ export const isDocsOnly = (paths, config) => classify(paths, config).class === '
 export function prCommitList(git, base = 'main') {
   // fork/<base> is what GitHub compares the PR against; the local base may lag and would then count a base commit as a PR commit.
   let r = null;
-  for (const ref of [`${FORK}/${base}`, base]) {
+  for (const ref of [`${remoteOf(git)}/${base}`, base]) {
     const got = git(['rev-list', '--reverse', `${ref}..HEAD`]);
     if (got.status === 0) { r = got; break; }
   }
@@ -934,7 +960,7 @@ export function greenLineHint({ bodyText, bodyPath, head }) {
  * Any git failure reads as false.
  */
 export function onlyBaseMergedSince(git, base, oldSha, head) {
-  const forkRef = `refs/remotes/${FORK}/${base}`;
+  const forkRef = `refs/remotes/${remoteOf(git)}/${base}`;
   const hasFork = git(['rev-parse', '--verify', '--quiet', forkRef]).status === 0;
   const range = [`${oldSha}..${head}`, '--not', base, ...(hasFork ? [forkRef] : [])];
   const own = git(['rev-list', '--no-merges', ...range]);
@@ -1030,7 +1056,7 @@ export function isNonCodePath(p, config) {
  */
 export function carriesNewCode(git, base, lastHead, head, config) {
   if (!lastHead || !head || !config) return true;
-  const forkRef = `refs/remotes/${FORK}/${base}`;
+  const forkRef = `refs/remotes/${remoteOf(git)}/${base}`;
   const hasFork = git(['rev-parse', '--verify', '--quiet', forkRef]).status === 0;
   const range = [`${lastHead}..${head}`, '--not', base, ...(hasFork ? [forkRef] : [])];
   const merges = git(['rev-list', '--merges', ...range]);
@@ -1927,7 +1953,7 @@ export function guardBaseOf(_git, base) {
  * ref during the run changes nothing the run reads. The merge base is an ancestor of HEAD by construction.
  */
 export function resolveBaseCommit(git, base) {
-  const forkRef = `refs/remotes/${FORK}/${base}`;
+  const forkRef = `refs/remotes/${remoteOf(git)}/${base}`;
   const ref = git(['rev-parse', '--verify', '--quiet', forkRef]).status === 0 ? forkRef : base;
   const r = git(['merge-base', 'HEAD', ref]);
   const sha = r.stdout.trim();
@@ -2411,7 +2437,7 @@ export function resolveConfig({ root, git, readFile = readFileSync, config }) {
   return config ?? loadStricterConfig({ root, git, readFile });
 }
 
-async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = (r, b) => fetchBase(r, b), ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined }, ctl) {
+async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = null, ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined }, ctl) {
   const serialCr = env.PRE_PR_SERIAL_CR === '1';
   const stampPath = path.join(root, STAMP_REL);
   const runId = randomUUID();
@@ -2423,9 +2449,13 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
   const head = headRun.status === 0 ? headRun.stdout.trim() : null;
   const branch = git(['branch', '--show-current']).stdout.trim();
   // The fetch comes first: the config is read after it, so the stricter rule sees the fork/main that the fetch brought (coord-cap-override PR A).
+  // An app compares with its contract remote and runs the CodeRabbit CLI only when the contract says so.
+  const app = mode === 'app' ? appContract ?? appRunOf(git) : null;
+  if (app?.contract) git = onRemote(git, app.contract.remote);
+  const appSkipsCr = mode === 'app' && app?.contract?.cli_review !== true;
   const fetchT0 = performance.now();
-  const fetched = fetch(root, base);
-  if (fetched?.state === 'failed') log(`pre-pr: fetch of ${FORK}/${base} failed (${fetched.detail}); the behind check uses the last-fetched ref`);
+  const fetched = (fetch ?? ((r, b) => fetchBase(r, b, { remote: remoteOf(git) })))(root, base);
+  if (fetched?.state === 'failed') log(`pre-pr: fetch of ${remoteOf(git)}/${base} failed (${fetched.detail}); the behind check uses the last-fetched ref`);
   const fetchMs = performance.now() - fetchT0;
   const cfg = resolveConfig({ root, git, config });
   // Step 0: the plain summary the session wrote. A note this week unless the config says fail (pre_pr.summary_mode).
@@ -2438,14 +2468,14 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
   durations.set(results.find((r) => r.step === 'git:behind') ?? results[0], Math.round(fetchMs + performance.now() - checkT0));
   // R1: the base is pinned once, after the fetch. The changes step, the guard and the CLI all read this commit.
   const baseCommit = head ? resolveBaseCommit(git, base) : '';
-  const noBase = head && !baseCommit ? { paths: [], result: result('changes', 'FAIL', `cannot resolve the base commit (git merge-base HEAD ${FORK}/${base} failed): no change set and no CLI review without it`) } : null;
+  const noBase = head && !baseCommit ? { paths: [], result: result('changes', 'FAIL', `cannot resolve the base commit (git merge-base HEAD ${remoteOf(git)}/${base} failed): no change set and no CLI review without it`) } : null;
   const changes = noBase ?? (head ? measure(() => changedFiles(git, base, baseCommit)) : { paths: [], result: result('changes', 'FAIL', 'cannot read HEAD') });
   if (head && !noBase) durations.set(changes.result, durations.get(changes));
   results.push(changes.result);
   const docsVerified = isDocsOnly(changes.paths, cfg);
   const evidenceAt = results.length;
   results.push(measure(() => checkEvidence({ body: bodyText, head: head ?? '', paths: changes.paths, config: cfg, commits: head ? prCommitList(git, base) : [] })));
-  const gateSet = runGates({ mode, cfg, paths: changes.paths, root }); // app mode: the app's own gates, or one FAIL line (no list, or a broken entry)
+  const gateSet = runGates({ mode, cfg, paths: changes.paths, root, app }); // app mode: the app's own gates, or one FAIL line (no contract, no list, or a broken entry)
   if (gateSet.fail) results.push(gateSet.fail);
   // Fail-fast (Dave, 2026-11-04): the first FAIL stops the rest of the gates, which take minutes. One FAIL does not stop them: an evidence
   // FAIL that only a gate pass can settle (a stale GREEN sha after a clean merge of the base, see greenRewriteCandidate).
@@ -2478,7 +2508,7 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
   // the gates settle; it does not hold the review back when its rewrite already passes the evidence check. Any other FAIL does.
   const holdsReview = results.some((r) => r.status === 'FAIL' && r !== settledByGates);
   const rewritePasses = !settledByGates || greenRewrite({ git, base, bodyText, head, paths: changes.paths, config: cfg, evidence: settledByGates }) !== null;
-  if (!serialCr && !skipCr && head !== null && !holdsReview && rewritePasses) ctl.cr = await startCrStep(crArgs());
+  if (!appSkipsCr && !serialCr && !skipCr && head !== null && !holdsReview && rewritePasses) ctl.cr = await startCrStep(crArgs());
   for (const gate of envRes.gates.filter((g) => !g.cheap)) await runOneGate(gate);
   // The run lock stops counting this run as heavy once the review runs and no test gate does. A lock write that fails (EBUSY, EPERM) must not stop the run.
   const toCrPhase = () => { try { onPhase('cr'); } catch (err) { log(`pre-pr: could not set the run lock phase (${String(err?.message ?? err).split('\n')[0]}); the run goes on`); } };
@@ -2510,7 +2540,9 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
     if (pssa) results.push(pssa);
   }
   const failedBefore = results.some((r) => r.status === 'FAIL');
-  results.push(ctl.cr ? await awaitEarlyCr(ctl.cr, durations) : await measureAsync(async () => (failedBefore && !skipCr
+  results.push(ctl.cr ? await awaitEarlyCr(ctl.cr, durations) : await measureAsync(async () => (appSkipsCr
+    ? skipped('app-config', 'not run: the app contract does not enable the CodeRabbit CLI (cli_review)')
+    : failedBefore && !skipCr
     ? skipped('earlier-step-failed', 'not run: an earlier step failed, so no CLI review run is spent on a head that cannot pass')
     : await runCodeRabbit({ ...crArgs(), onSpawned: (started) => { if (started) toCrPhase(); } })))); // serial mode: phase cr only when a review really starts
   const crStep = results[results.length - 1];
@@ -2556,7 +2588,7 @@ async function runPrePrSteps({ root, mode = 'ccv3', base = 'main', bodyText, bod
  * stamp, a runs.jsonl row, a gate-log row or a counter row; it also leaves an old stamp alone (a real run removes one on a summary FAIL). A stale GREEN
  * that the run settles by itself after its gates is a NOTE here, as in the run. Returns { ok, results, lines, head, branch }.
  */
-export async function runPreflight({ root, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, config, git = makeGit(root), exec = defaultExecAsync, envCheck = envStep, fetch = (r, b) => fetchBase(r, b), summaryCheck = checkSummary, log = () => {} }) {
+export async function runPreflight({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, config, git = makeGit(root), exec = defaultExecAsync, envCheck = envStep, fetch = null, summaryCheck = checkSummary, log = () => {} }) {
   const headRun = git(['rev-parse', 'HEAD']);
   const head = headRun.status === 0 ? headRun.stdout.trim() : null;
   const branch = git(['branch', '--show-current']).stdout.trim();
@@ -2565,21 +2597,23 @@ export async function runPreflight({ root, mode = 'ccv3', base = 'main', bodyTex
     const lines = [...formatLines(results), `PREFLIGHT ${ok ? 'PASS' : 'FAIL'} (no stamp, no run lock, no CLI review)`];
     return { ok, results, lines, head, branch };
   };
-  const fetched = fetch(root, base);
-  if (fetched?.state === 'failed') log(`pre-pr: fetch of ${FORK}/${base} failed (${fetched.detail}); the behind check uses the last-fetched ref`);
+  const app = mode === 'app' ? appContract ?? appRunOf(git) : null;
+  if (app?.contract) git = onRemote(git, app.contract.remote);
+  const fetched = (fetch ?? ((r, b) => fetchBase(r, b, { remote: remoteOf(git) })))(root, base);
+  if (fetched?.state === 'failed') log(`pre-pr: fetch of ${remoteOf(git)}/${base} failed (${fetched.detail}); the behind check uses the last-fetched ref`);
   let cfg;
   try { cfg = resolveConfig({ root, git, config }); } catch (err) { return done([result('config', 'FAIL', `cannot read the review config (${String(err?.message ?? err).split('\n')[0]})`)]); }
   const summary = summaryCheck({ root, head: head ?? '', branch, base, git, mode: cfg.pre_pr?.summary_mode === 'fail' ? 'fail' : 'note' });
   const results = [summary.result, ...checkGit(git, base, fetched)];
   const baseCommit = head ? resolveBaseCommit(git, base) : '';
   const changes = head && !baseCommit
-    ? { paths: [], result: result('changes', 'FAIL', `cannot resolve the base commit (git merge-base HEAD ${FORK}/${base} failed): no change set without it`) }
+    ? { paths: [], result: result('changes', 'FAIL', `cannot resolve the base commit (git merge-base HEAD ${remoteOf(git)}/${base} failed): no change set without it`) }
     : (head ? changedFiles(git, base, baseCommit) : { paths: [], result: result('changes', 'FAIL', 'cannot read HEAD') });
   results.push(changes.result);
   const evidenceAt = results.length;
   results.push(checkEvidence({ body: bodyText, head: head ?? '', paths: changes.paths, config: cfg, commits: head ? prCommitList(git, base) : [] }));
   const evidence = results[evidenceAt];
-  const gateSet = runGates({ mode, cfg, paths: changes.paths, root });
+  const gateSet = runGates({ mode, cfg, paths: changes.paths, root, app });
   if (gateSet.fail) results.push(gateSet.fail);
   // A stale GREEN after a clean merge of the base: the run rewrites the line after its gates passed. Only when that rewrite would pass is it a NOTE.
   if (head && bodyPath && greenRewriteCandidate({ git, base, bodyText, head, evidence }) && greenRewrite({ git, base, bodyText, head, paths: changes.paths, config: cfg, evidence }) !== null) {
@@ -2838,9 +2872,10 @@ async function main() {
     const mergeRoot = repoRoot();
     if (!mergeRoot) { console.error(`pre-pr: ${process.cwd()} is not inside a git repository, so there is nothing to merge.`); process.exit(2); }
     const mergeGit = makeGit(mergeRoot);
+    const remote = (modeOf(mergeRoot) === 'app' ? appRunOf(mergeGit).contract?.remote : null) ?? FORK;
     const baseArg = mergeBaseOption(args);
     if (baseArg.error) { console.error(`pre-pr: ${baseArg.error}\n${USAGE}`); process.exit(2); }
-    const merged = mergeBase({ git: mergeGit, base: baseArg.name ?? 'main', fork: FORK, fetch: ({ base }) => fetchBase(mergeRoot, base), openPr: ({ branch }) => defaultOpenPr({ git: mergeGit, fork: FORK, branch }) });
+    const merged = mergeBase({ git: mergeGit, base: baseArg.name ?? 'main', fork: remote, fetch: ({ base }) => fetchBase(mergeRoot, base, { remote }), openPr: ({ branch }) => defaultOpenPr({ git: mergeGit, fork: remote, branch }) });
     console.log(merged.lines.join('\n'));
     process.exit(merged.ok ? 0 : 1);
   }
@@ -2881,7 +2916,11 @@ async function main() {
     }
     process.exit(1);
   }
-  const held = await takeRunLock({ bodyPath, wait, factsOf: () => runFacts(root, base) });
+  const held = await takeRunLock({ bodyPath, wait, factsOf: () => {
+    const git = makeGit(root);
+    const remote = mode === 'app' ? appRunOf(git).contract?.remote : null;
+    return runFacts(root, base, remote ? onRemote(git, remote) : git);
+  } });
   // The wait can take up to 60 minutes: read the body again after the grant (L1).
   try { bodyText = readFileSync(path.resolve(bodyPath), 'utf8'); } catch (err) { console.error(`pre-pr: cannot read the body file ${bodyPath} after the wait (${String(err.message).split('\n')[0]})`); process.exit(2); }
   const run = await runPrePr({
