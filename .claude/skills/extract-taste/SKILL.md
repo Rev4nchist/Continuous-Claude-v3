@@ -211,8 +211,9 @@ words or pictures.
 - **Image or video:** look at it directly; get its pixel size (`sips -g pixelWidth -g pixelHeight`
   or `ffprobe`); crop and enlarge with `ffmpeg -i in.png -vf "crop=w:h:x:y,scale=iw*4:ih*4:flags=neighbor" out.png`
   when ffmpeg exists. Mark eyed values `≈` in the header.
-- **URL:** only a public web address. Fetch the HTML and its stylesheets and read fonts, colours,
-  radii and timings from the CSS; ask for a screenshot to see the composition.
+- **URL:** do not fetch it yourself. The public-host check runs only inside `measure.mjs`, and a
+  public page can redirect to a private one. Ask for a screenshot, and for the HTML and CSS as saved
+  files when you need exact fonts, colours, radii and timings.
 - **Check:** read the file against the list in step 5 yourself, and say that `check` did not run.
 
 ## The canvas

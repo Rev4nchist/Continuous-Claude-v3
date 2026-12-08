@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { commandQueue, navigate } from './cdp.mjs'
 import { chromeFlags, checkNavigation, startGuard } from './net-guard.mjs'
 import { isRemotePath, outputRefusal, resolveWorkspace, shotPath } from './workspace.mjs'
 
@@ -53,10 +54,14 @@ async function withPage(fn) {
   const browser = spawn(chrome, [...chromeFlags(guard.port), '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--hide-scrollbars', '--mute-audio', 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] })
   const input = browser.stdio[3]
   const output = browser.stdio[4]
-  const pending = new Map()
+  const queue = commandQueue((message) => input.write(JSON.stringify(message) + '\0'))
+  const ended = () => queue.close('The browser ended before it answered.')
+  browser.on('exit', ended)
+  browser.on('error', ended)
+  input.on('error', ended)
+  output.on('close', ended)
   const waiters = new Map()
   const errors = []
-  let id = 0
   let buf = []
   output.on('data', (chunk) => {
     let from = 0
@@ -76,20 +81,12 @@ async function withPage(fn) {
           w.forEach((f) => f())
         }
       }
-      const p = msg.id === undefined ? undefined : pending.get(msg.id)
-      if (!p) continue
-      pending.delete(msg.id)
-      if (msg.error) p.fail(new Error(msg.error.message))
-      else p.ok(msg.result ?? {})
+      queue.reply(msg)
     }
     buf.push(chunk.subarray(from))
   })
   let session
-  const raw = (method, params = {}, sessionId) =>
-    new Promise((ok, fail) => {
-      pending.set(++id, { ok, fail })
-      input.write(JSON.stringify({ id, method, params, sessionId }) + '\0')
-    })
+  const raw = (method, params = {}, sessionId) => queue.send({ method, params, sessionId })
   const send = (method, params = {}) => raw(method, params, session)
   const events = (method) => new Promise((ok) => waiters.set(method, [...(waiters.get(method) ?? []), ok]))
   try {
@@ -120,7 +117,7 @@ const timeout =(p, ms) => Promise.race([p, sleep(ms).then(() => undefined)])
 
 async function go(send, events, url) {
   const loaded = events('Page.loadEventFired')
-  await send('Page.navigate', { url })
+  await navigate(send, url)
   await timeout(loaded, 30_000)
 }
 
@@ -398,9 +395,9 @@ async function site(target, out) {
     }
     const hovers = await hoverShots(send, out)
     const digest = await evaluate(send, DIGEST)
-    writeFileSync(join(out, 'digest.json'), JSON.stringify(digest, null, 2))
+    writeFileSync(allowed(join(out, 'digest.json')), JSON.stringify(digest, null, 2))
     const md = digestMarkdown(digest)
-    writeFileSync(join(out, 'digest.md'), md)
+    writeFileSync(allowed(join(out, 'digest.md')), md)
 
     await viewport(send, 390, 844, true, 2)
     await go(send, events, url)
@@ -456,7 +453,7 @@ async function image(file, out) {
         light: Math.round(pts.filter((p) => lum(p) > 160).length / total * 100), dark: Math.round(pts.filter((p) => lum(p) < 60).length / total * 100) }
     })()`),
   )
-  writeFileSync(join(out, 'palette.json'), JSON.stringify(result, null, 2))
+  writeFileSync(allowed(join(out, 'palette.json')), JSON.stringify(result, null, 2))
   console.log(`${file} · ${result.size[0]}×${result.size[1]} · ${result.light}% light, ${result.dark}% dark pixels`)
   console.log('hex       share  lum  sat')
   for (const p of result.palette) console.log(`${p.hex}  ${String(p.share).padStart(5)}%  ${String(p.lum).padStart(3)}  ${String(p.sat).padStart(3)}`)

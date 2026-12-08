@@ -14,7 +14,9 @@ Upstream blob ids at that commit: `SKILL.md` 68766e0f, `measure.mjs` 45145f11, `
   the workspace and host rules added.
 - `measure.mjs`: starts the host guard before the browser and passes the browser through it; refuses non-public and non-web
   addresses; refuses output inside the harness; adds `where`.
-- New: `net-guard.mjs`, `workspace.mjs`, `net-guard.test.mjs`.
+- `measure.mjs`: a failed navigation and a browser that ends are errors (`cdp.mjs`); every written file passes the output check.
+- `SKILL.md`: without Chrome, the agent does not fetch an address itself.
+- New: `net-guard.mjs`, `workspace.mjs`, `cdp.mjs`, `net-guard.test.mjs`.
 - `canvas/` and `LICENSE` are unchanged.
 
 To take a newer upstream commit: diff it against the commit above, review it, and re-apply the changes listed here.

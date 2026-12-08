@@ -1,6 +1,6 @@
 // CCv3 addition to extract-taste: where canvases and captures may be written.
 // EXTRACT_TASTE_HOME names the folder; without it, <git root>/taste. Never inside the harness: a CCv3 checkout or ~/.claude.
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 
@@ -14,14 +14,29 @@ function* ancestors(dir) {
   }
 }
 
+// The target of a link, or null when the path is no link (or does not exist).
+function linkTarget(full) {
+  try {
+    return lstatSync(full).isSymbolicLink() ? resolve(dirname(full), readlinkSync(full)) : null
+  } catch {
+    return null
+  }
+}
+
 // The real path of the nearest part that exists, so a link cannot lead back into the harness.
-function real(target) {
+// A link whose target does not exist yet is followed by hand: a write through it would create the target. A loop of links gives null.
+function real(target, hops = 0) {
+  if (hops > 40) return null
   const full = resolve(target)
   try {
     return realpathSync.native(full)
   } catch {
+    const to = linkTarget(full)
+    if (to) return real(to, hops + 1)
     const up = dirname(full)
-    return up === full ? full : join(real(up), basename(full))
+    if (up === full) return full
+    const parent = real(up, hops)
+    return parent === null ? null : join(parent, basename(full))
   }
 }
 
@@ -45,7 +60,8 @@ export function outputRefusal(target, { home = homedir() } = {}) {
   // on Windows a colon after the drive letter names a data stream of a file or folder
   if (process.platform === 'win32' && resolve(target).slice(2).includes(':')) return `refused: ${target} names a data stream.`
   const path = real(target)
-  const active = fold(real(join(home, '.claude')))
+  if (path === null) return `refused: ${target} is a chain of links with no end.`
+  const active = fold(real(join(home, '.claude')) ?? join(home, '.claude'))
   if (fold(path) === active || fold(path).startsWith(active + sep)) return `refused: ${path} is inside ~/.claude. Set EXTRACT_TASTE_HOME to a folder outside the harness.`
   for (const dir of ancestors(path)) {
     if (existsSync(join(dir, 'scripts', 'sync-to-active.sh')) && existsSync(join(dir, '.claude', 'skills'))) {
