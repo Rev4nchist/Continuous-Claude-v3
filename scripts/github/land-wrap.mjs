@@ -8,7 +8,7 @@
  *   1 the PR is open, and bandOf (review-router.mjs) on its full file list says LOW or MID. The config is main's, never the PR's.
  *   2 the seat's go: the newest land-go row of this lane and PR names the PR head. A push after the go refuses.
  *   3 Dave's Land tap is on record for this head (land-decision.mjs check). The land step checks it again.
- *   4 the lane board: a PRE-PR or HOOK BUILD START with no END means the land runs with -NoSync (seat rules v27). An unreadable board counts as open.
+ *   4 the lane board: a note whose last PRE-PR or HOOK BUILD word is START means the land runs with -NoSync (seat rules v27). An unreadable board counts as open.
  *   5 the land step (land-pr.ps1). This script never changes it and never passes -IgnoreReview.
  *   6 with sync: post-land.mjs recheck --send, which sends LAND DONE only with seat.builderRecheck on.
  *     with -NoSync: only "merged on GitHub" and "merge on fork/main"; the sync is still pending, so no sync check runs.
@@ -59,10 +59,10 @@ function realGit(args) {
   return { status: r.status, stdout: r.stdout };
 }
 
-/** The router config of main: a pull request cannot lower its own band by editing the config. */
-function realConfig() {
-  realGit(['fetch', 'fork', 'main']);
-  const r = realGit(['show', 'refs/remotes/fork/main:review-router.config.json']);
+/** The router config of main: a pull request cannot lower its own band by editing the config. A failed fetch stops: an old copy can name a lower band. */
+function mainConfig(git) {
+  if (git(['fetch', 'fork', 'main']).status !== 0) throw new Error('git fetch of fork/main failed, so the router config may be old');
+  const r = git(['show', 'refs/remotes/fork/main:review-router.config.json']);
   if (r.status !== 0) throw new Error('review-router.config.json of fork/main cannot be read');
   return JSON.parse(r.stdout);
 }
@@ -120,23 +120,27 @@ function checkTap({ pr, repo }, head, d) {
   if (r.status !== 0) throw new Refused(`no Land tap on record for head ${short(head)} (land-decision exit ${r.status})`);
 }
 
-/** The lanes whose note reports a run that started and has not ended. Text after WAITS ON: or NEXT: is a plan, not a run. */
+/** The lanes whose note reports a run that started and has not ended: the last START or END decides. Text after WAITS ON: or NEXT: is a plan, not a run. */
 export function openStarts(lanes) {
   return lanes.flatMap((lane) => {
     if (lane.state === 'done') return [];
     const report = String(lane.note ?? '').split(/\b(?:WAITS ON:|NEXT:)/)[0];
-    const m = /\b(?:PRE-PR|HOOK BUILD) START\b[^.]*/.exec(report);
-    return m ? [{ lane: lane.id, text: m[0].trim() }] : [];
+    const last = [...report.matchAll(/\b(?:PRE-PR|HOOK BUILD) (START|END)\b/g)].at(-1);
+    return last?.[1] === 'START' ? [{ lane: lane.id, text: report.slice(last.index).split('.')[0].trim() }] : [];
   });
 }
 
-/** null when no run is open; else why the land must not sync. */
+/**
+ * null when no run is open; else why the land must not sync. `text` is for the output. `word` is for the sent message and holds no note text:
+ * send-word.mjs refuses a typed clock time, and a note can hold one.
+ */
 function syncHold(d) {
   try {
     const open = openStarts(d.board().lanes);
-    return open.length ? open.map((o) => `${o.text} (lane ${o.lane})`).join('; ') : null;
+    if (!open.length) return null;
+    return { text: open.map((o) => `${o.text} (lane ${o.lane})`).join('; '), word: open.map((o) => `open run on lane ${o.lane}`).join('; ') };
   } catch (err) {
-    return `the lane board cannot be read (${String(err.message).split('\n')[0]})`;
+    return { text: `the lane board cannot be read (${String(err.message).split('\n')[0]})`, word: 'the lane board cannot be read' };
   }
 }
 
@@ -161,12 +165,16 @@ function sendWord(text, lane, mergeSha, d) {
 
 /** The -NoSync recheck: the merge is real and is on fork/main. The sync checks wait for SYNC NOW. */
 function partialRecheck({ pr, lane }, mergeSha, hold, d) {
-  d.git(['fetch', 'fork']);
+  // The merge is done, so a failed fetch does not throw: the land lines must stay in the output.
+  if (d.git(['fetch', 'fork']).status !== 0) {
+    return { ok: false, exitCode: 2, lines: [`FAIL partial recheck PR ${pr}: git fetch failed after the merge ${short(mergeSha)}. No LAND DONE.`] };
+  }
   if (d.git(['merge-base', '--is-ancestor', mergeSha, 'refs/remotes/fork/main']).status !== 0) {
     return { ok: false, lines: [`FAIL partial recheck PR ${pr}: ${short(mergeSha)} is not on fork/main. No LAND DONE.`] };
   }
-  const done = `LAND DONE PR ${pr} lane ${lane} merge ${short(mergeSha)}: merged and on fork/main. NOT synced: SYNC NOW pending (${hold}). Main CI not read.`;
-  const lines = [`PASS partial recheck PR ${pr}: merged, ${short(mergeSha)} on fork/main`, `SYNC NOW pending, open: ${hold}`, done,
+  // send-word.mjs fills TIME from its own clock read and refuses a word without it.
+  const done = `LAND DONE PR ${pr} lane ${lane} merge ${short(mergeSha)} at TIME: merged and on fork/main. NOT synced: SYNC NOW pending (${hold.word}). Main CI not read.`;
+  const lines = [`PASS partial recheck PR ${pr}: merged, ${short(mergeSha)} on fork/main`, `SYNC NOW pending, open: ${hold.text}`, done,
     `After the run ends: sync from main, then node scripts/coordination/post-land.mjs recheck --pr ${pr} --lane ${lane}`];
   if (!d.recheckOn(d.env)) return { ok: true, lines: [...lines, 'NOTE seat.builderRecheck is off: the seat sends LAND DONE'] };
   const sent = sendWord(done, lane, mergeSha, d);
@@ -181,13 +189,14 @@ function landAndRecheck(o, d) {
   if (!after.merged) return { exitCode: 1, lines: [...lines, `FAIL PR ${o.pr} is not merged (land exit ${land.status}). Nothing more runs.`] };
   const check = hold ? partialRecheck(o, after.merge_commit_sha, hold, d) : fullRecheck(o, d);
   if (land.status !== 0) lines.push(`WARN the land step exited ${land.status} after the merge: read its lines above`);
-  return { exitCode: check.ok && land.status === 0 ? 0 : 1, lines: [...lines, ...check.lines] };
+  return { exitCode: check.exitCode ?? (check.ok && land.status === 0 ? 0 : 1), lines: [...lines, ...check.lines] };
 }
 
 /** { exitCode, lines }. opts: { pr, lane, repo }. */
 export function landWrap(opts, deps = {}) {
   const o = { repo: DEFAULT_REPO, ...opts };
-  const d = { gh: realGh, git: realGit, run: realRun, readRows, board: realBoard, config: realConfig, recheckOn: builderRecheckOn, env: process.env, ...deps };
+  const d = { gh: realGh, git: realGit, run: realRun, readRows, board: realBoard, recheckOn: builderRecheckOn, env: process.env, ...deps };
+  d.config ??= () => mainConfig(d.git);
   try {
     const pull = d.gh(`repos/${o.repo}/pulls/${o.pr}`);
     if (pull.merged || pull.state !== 'open') throw new Refused(`PR ${o.pr} is not open`);
