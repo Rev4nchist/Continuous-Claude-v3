@@ -111,7 +111,7 @@
     "shared/db-utils-pg.ts": "0fcf1b7ca2a369cbb6f4234e6d2c129b701cc7b606a35afe4d550977a9f2627d",
     "shared/db-utils.ts": "84cc10b397f44fd3ab2782463de896ea2f2ce0b232995be7b0c6a2a0ebb10a48",
     "shared/decisions-store.ts": "77b79db10ddf0bfc43c9a4c932d73b108e17176d9205cedc10edd77724315481",
-    "shared/destructive-classifier.ts": "93f0ed14ed6a334f3d4990196c8d034297e4fbd7cf140969ef24b9852dc432a6",
+    "shared/destructive-classifier.ts": "045b573bad89a276df7cfda20299dcb4cf2e360b26ded81c7f8442ec4bfa7f42",
     "shared/dist-freshness.ts": "81266efb6d6878c4297fe7c8c5c3c3e71cf9f62fbd183ef5772f60a30dd9dc73",
     "shared/doc-heredoc.ts": "8b21641c587f76b60828bca241f7fdeefbdb988fb5513f15c1114a5ece48c655",
     "shared/done-proof.ts": "cd8fbdb11a5b63ff68c44765fbf0272e2f2a7b85234827908a71c96f3b0b081c",
@@ -212,7 +212,7 @@
   },
   "external": {
     ".claude/hooks/src/shared/malicious-packages.json": {
-      "sha256": "74659c8c3add0c16d48e08289dc7eb77c026ff5bcd721823cc1220a0afd8e5b0"
+      "sha256": "fd37fdbf8062fa2184ccb78be57b7077f4dfaaf555d9d17d72a87cb4e9a1c047"
     },
     ".claude/hooks/src/shell-ast-walk.ps1": {
       "sha256": "e75cb941647a46cc4860057df3662f4b07349abdb30959572b0eb73895aefbbb"

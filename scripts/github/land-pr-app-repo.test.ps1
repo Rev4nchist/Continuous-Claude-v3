@@ -12,6 +12,11 @@
 #   an app repo whose remote url cannot be read is let through                 -> G5 (a local path url is refused for an app repo)
 #   the CCv3 land stops syncing ~/.claude, or an app land syncs it             -> S1 (app: sync skipped), S2 (CCv3: sync runs)
 #   an app land hands the app remote to the none-check, which fetches it in the CCv3 clone -> B1 (--remote fork, --band-base main); a CCv3 land changes -> B2
+# Card factory-repo-contract (audit T1, T2, T3). The app contract comes from main of the clone that holds the script (here: the temp "own root").
+#   an app with no contract, or a -Remote that differs from it, still runs         -> C1, C2 (refused before any gh call)
+#   an app land without -Remote still uses the CCv3 remote fork (T1)               -> T1
+#   an app head is held to the CCv3 job names, or to no job at all (T2)            -> T2a (zero runs refused, names the app jobs), T2b (green passes)
+#   the remote branch delete looks for git-safe.ps1 in the app clone (T3)          -> T3
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'land-pr.ps1'
 $fail = 0; $pass = 0
@@ -23,23 +28,33 @@ function Check([string]$name, [bool]$ok) {
 $tmpRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
 $work = Join-Path $tmpRoot ('land-pr-app-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work | Out-Null
-# A copy of land-pr.ps1 in a temp "own root" with no review-router.config.json, so the land check of this checkout cannot apply.
-$ownGithub = Join-Path $work 'own\scripts\github'
+# A copy of the land step in a temp "own root", a git repo whose main holds the app contract and no decisions key, so the land check of this checkout cannot apply.
+$own = Join-Path $work 'own'
+$ownGithub = Join-Path $own 'scripts\github'
 New-Item -ItemType Directory -Force -Path $ownGithub | Out-Null
 Copy-Item -LiteralPath $script -Destination (Join-Path $ownGithub 'land-pr.ps1') -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'review-status.mjs') -Destination (Join-Path $ownGithub 'review-status.mjs') -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\git-safe.ps1') -Destination (Join-Path $own 'scripts\git-safe.ps1') -Force
+$entry = @{ remote = 'origin'; required_checks = @('checks', 'gitleaks'); reviewers = 'none'; cli_review = $false; migrations = 'none' }
+Set-Content -LiteralPath (Join-Path $own 'review-router.config.json') -Value (@{ appRepos = @{ 'rev4nchist/factory-scratch-check' = $entry } } | ConvertTo-Json -Depth 6)
 $script = Join-Path $ownGithub 'land-pr.ps1'
+$realNode = (Get-Command node -CommandType Application | Select-Object -First 1).Source
 $oldPath = $env:PATH
 $sha = '0123456789abcdef0123456789abcdef01234567'
 $gitq = @('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL')
 $ccv3 = 'Rev4nchist/Continuous-Claude-v3'
 $app = 'Rev4nchist/Factory-Scratch-Check'
+git init -q -b main $own 2>&1 | Out-Null
+git -C $own add -A 2>&1 | Out-Null
+git -C $own @gitq commit -q -m own 2>&1 | Out-Null
 # No case may reach a network transport. GIT_SSH_COMMAND names a stub that leaves a flag and fails, so a fetch that reaches ssh is seen (N1).
 # GIT_ALLOW_PROTOCOL is not set: it would make git refuse ssh before the stub runs, and N1 could never fail.
 $sshFlag = Join-Path $work 'ssh-was-called.flag'
 $sshStub = Join-Path $work 'ssh-stub.cmd'
 Set-Content -LiteralPath $sshStub -Encoding ascii -Value @('@echo off', "echo called> `"$sshFlag`"", 'exit /b 255')
 
-function New-Case([string]$name, [string]$RemoteUrl, [string]$PrRepo, [string]$RemoteName = 'fork', [bool]$Unmerged = $false) {
+function New-Case([string]$name, [string]$RemoteUrl, [string]$PrRepo, [string]$RemoteName = '', [bool]$Unmerged = $false, [object[]]$Runs = @()) {
+  if (-not $RemoteName) { $RemoteName = if ($PrRepo -eq $ccv3) { 'fork' } else { 'origin' } }
   $dir = Join-Path $work $name; $stub = Join-Path $dir 'stub'; $repo = Join-Path $dir 'repo'; $bare = Join-Path $dir 'fork.git'
   New-Item -ItemType Directory -Force -Path $stub, $repo | Out-Null
   git init -q -b main $repo 2>&1 | Out-Null
@@ -50,16 +65,21 @@ function New-Case([string]$name, [string]$RemoteUrl, [string]$PrRepo, [string]$R
   git -C $repo remote add $RemoteName $RemoteUrl
   if ($RemoteUrl -match '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)') { git -C $repo config "url.$($bare -replace '\\', '/').insteadOf" $RemoteUrl }
   git -C $repo push -q $bare main 2>&1 | Out-Null
+  git -C $repo push -q $bare main:feat/x 2>&1 | Out-Null
+  Set-Content -LiteralPath (Join-Path $stub 'runs.json') -Value (ConvertTo-Json -Compress -Depth 6 -InputObject @(@{ total_count = @($Runs).Count; check_runs = @($Runs) }))
+  Set-Content -LiteralPath (Join-Path $stub 'statuses.json') -Value '[{"total_count":0,"statuses":[]}]'
   $pull = (@{ merged = (-not $Unmerged); head = @{ ref = 'feat/x'; sha = $sha } } | ConvertTo-Json -Compress)
   Set-Content -LiteralPath (Join-Path $stub 'status.json') -Value (@{ ready = $true; head = $sha; mergeable_state = 'clean'; reasons = @() } | ConvertTo-Json -Compress)
   Set-Content -LiteralPath (Join-Path $stub 'pull.json') -Value $pull
   Set-Content -LiteralPath (Join-Path $stub 'gh.cmd') -Encoding ascii -Value @(
     '@echo off',
     'echo %*>> "%~dp0gh.log"',
+    'echo %*| findstr /c:"check-runs" >nul && (type "%~dp0runs.json" & exit /b 0)',
+    'echo %*| findstr /c:"per_page" >nul && (type "%~dp0statuses.json" & exit /b 0)',
     "if `"%~1`"==`"api`" if `"%~2`"==`"repos/$PrRepo/pulls/7`" (type `"%~dp0pull.json`" & exit /b 0)",
     'exit /b 1')
   # An unmerged case reaches the none-pick check: the stub node answers the READY and re-check steps, logs the none-check arguments and refuses (exit 1), so nothing merges.
-  $nodeLines = if ($Unmerged) { @('@echo off', 'echo %~1| findstr /c:"review-status" >nul && goto rs', 'echo %~1| findstr /c:"land-none-check" >nul && goto ln', 'exit /b 0', ':rs', 'type "%~dp0status.json"', 'exit /b 0', ':ln', 'echo %*> "%~dp0none-args.txt"', 'echo REFUSED: stub none-check', 'exit /b 1') } else { @('@echo off', 'exit /b 0') }
+  $nodeLines = if ($Unmerged) { @('@echo off', 'echo %~1| findstr /c:"input-type" >nul && goto real', 'echo %~1| findstr /c:"review-status" >nul && goto rs', 'echo %~1| findstr /c:"land-none-check" >nul && goto ln', 'exit /b 0', ':rs', 'type "%~dp0status.json"', 'exit /b 0', ':ln', 'echo %*> "%~dp0none-args.txt"', 'echo REFUSED: stub none-check', 'exit /b 1', ':real', "`"$realNode`" %*") } else { @('@echo off', 'echo %~1| findstr /c:"input-type" >nul && goto real', 'exit /b 0', ':real', "`"$realNode`" %*") }
   Set-Content -LiteralPath (Join-Path $stub 'node.cmd') -Encoding ascii -Value $nodeLines
   Set-Content -LiteralPath (Join-Path $stub 'bash.cmd') -Encoding ascii -Value @('@echo off', 'echo ran> "%~dp0sync.flag"', 'echo stub bash: sync ran', 'exit /b 0')
   [pscustomobject]@{ Stub = $stub; Repo = $repo; GhLog = (Join-Path $stub 'gh.log'); SyncFlag = (Join-Path $stub 'sync.flag'); NoneArgs = (Join-Path $stub 'none-args.txt') }
@@ -135,6 +155,38 @@ try {
   $noneArgs = if (Test-Path $c.NoneArgs) { Get-Content -LiteralPath $c.NoneArgs -Raw } else { '' }
   Check 'B2 CCv3 land: the none-check was reached' (Test-Path $c.NoneArgs)
   Check 'B2 CCv3 land: the none-check got --remote fork and no --band-base' ($noneArgs -match '--remote fork\b' -and $noneArgs -notmatch '--band-base')
+
+  # C1: an app repo with no contract is refused before any gh call.
+  $other = 'Rev4nchist/No-Contract-App'
+  $c = New-Case 'c1' "https://github.com/$other.git" $other
+  $r = Invoke-Land $c @('-Repo', $other, '-RepoPath', $c.Repo, '-NoSync')
+  Check 'C1 no contract: exit 1, says no app contract, no gh call' ($r.Code -eq 1 -and $r.Text -match 'no app contract' -and -not (Test-Path $c.GhLog))
+
+  # C2: a -Remote that differs from the contract is refused.
+  $c = New-Case 'c2' "https://github.com/$app.git" $app 'fork'
+  $r = Invoke-Land $c @('-Repo', $app, '-RepoPath', $c.Repo, '-Remote', 'fork', '-NoSync')
+  Check 'C2 -Remote against the contract: exit 1, names the contract remote, no gh call' ($r.Code -eq 1 -and $r.Text -match 'contract remote' -and -not (Test-Path $c.GhLog))
+
+  # T1: no -Remote: the app land uses the contract remote.
+  $c = New-Case 't1' "https://github.com/$app.git" $app
+  $r = Invoke-Land $c @('-Repo', $app, '-RepoPath', $c.Repo, '-NoSync')
+  Check 'T1 no -Remote: LANDED, and the fetch used origin' ($r.Code -eq 0 -and $r.Text -match 'fetch origin --prune' -and $r.Text -match 'LANDED #7')
+  # T3: the app clone has no scripts\git-safe.ps1; the remote branch is still deleted.
+  Check 'T3 remote branch deleted with the git-safe.ps1 of the land checkout' ($r.Text -match 'deleted origin/feat/x' -and -not (git -C (Join-Path $work 't1\fork.git') branch --list 'feat/x'))
+
+  # T2a: zero check runs on an unmerged app head, under -IgnoreReview: refused, with the app job names and none of CCv3.
+  $c = New-Case 't2a' "https://github.com/$app.git" $app '' $true
+  $r = Invoke-Land $c @('-Repo', $app, '-RepoPath', $c.Repo, '-NoSync', '-IgnoreReview', '-WaiverReason', 'test')
+  $ghText = if (Test-Path $c.GhLog) { Get-Content -LiteralPath $c.GhLog -Raw } else { '' }
+  Check 'T2a zero runs: refused, names checks and gitleaks, nothing merged' ($r.Code -eq 1 -and $r.Text -match 'required check "checks" missing' -and $r.Text -match 'required check "gitleaks" missing' -and $ghText -notmatch 'merge_method')
+  Check 'T2a zero runs: no CCv3 job name is asked for' ($r.Text -notmatch 'ratchets')
+
+  # T2b: the two app jobs green: the CI gate passes and the merge call is made (the stub gh refuses it, so nothing lands).
+  $green = @(@{ id = 1; name = 'checks'; status = 'completed'; conclusion = 'success'; app = @{ slug = 'github-actions' } }, @{ id = 2; name = 'gitleaks'; status = 'completed'; conclusion = 'success'; app = @{ slug = 'github-actions' } })
+  $c = New-Case 't2b' "https://github.com/$app.git" $app '' $true $green
+  $r = Invoke-Land $c @('-Repo', $app, '-RepoPath', $c.Repo, '-NoSync', '-IgnoreReview', '-WaiverReason', 'test')
+  $ghText = if (Test-Path $c.GhLog) { Get-Content -LiteralPath $c.GhLog -Raw } else { '' }
+  Check 'T2b green app jobs: the merge call is made' ($ghText -match 'merge_method' -and $r.Text -notmatch 'required check')
 
   # N1: no case above reached a network transport (follow-up (a) of PR 898: the ssh url forms G4b and G4c used to reach a real fetch).
   Check 'N1 no network: the ssh stub was never called by any case' (-not (Test-Path $sshFlag))

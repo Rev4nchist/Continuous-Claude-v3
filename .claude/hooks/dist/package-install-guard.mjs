@@ -331,10 +331,10 @@ function bumpDropped(file) {
   fs.writeFileSync(file, `${JSON.stringify({ dropped: n + 1, ts: (/* @__PURE__ */ new Date()).toISOString() })}
 `);
 }
-function appendTraceRow(row, opts = {}) {
+function appendTraceRow(row2, opts = {}) {
   try {
     const dir = opts.dir ?? traceDir(process.env);
-    const day = row.ts.slice(0, 10);
+    const day = row2.ts.slice(0, 10);
     const file = join2(dir, `hook-trace-${day}.jsonl`);
     let size = 0;
     try {
@@ -351,7 +351,7 @@ function appendTraceRow(row, opts = {}) {
       bumpDropped(join2(dir, `hook-trace-${day}.dropped`));
       return "dropped";
     }
-    fs.appendFileSync(file, `${JSON.stringify(row)}
+    fs.appendFileSync(file, `${JSON.stringify(row2)}
 `);
     return "written";
   } catch {
@@ -444,7 +444,7 @@ function bootTrace(env = process.env, _bootCall) {
     process.on("exit", (code) => {
       try {
         const f = extractPayloadFields(stdinText);
-        const row = buildRow({
+        const row2 = buildRow({
           ts: /* @__PURE__ */ new Date(),
           name,
           event: f.event,
@@ -457,7 +457,7 @@ function bootTrace(env = process.env, _bootCall) {
           error: errText,
           source: traceSource(env, process.argv[1])
         });
-        appendTraceRow(row, { dir: traceDir(env) });
+        appendTraceRow(row2, { dir: traceDir(env) });
       } catch {
       }
     });
@@ -502,6 +502,12 @@ var LAUNCHERS = {
   dotenv: { values: new Set(DOTENV_FLAGS) },
   "dotenv-cli": { values: new Set(DOTENV_FLAGS) }
 };
+
+// src/shared/doc-heredoc.ts
+var PATH = String.raw`(?<path>[\w./\\:~-]+\.(?:md|txt))`;
+var DELIM = String.raw`(?<dash>-?)(?<q>['"])(?<d>[A-Za-z_]\w*)\k<q>`;
+var HEAD_FILE_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]+>>?[ \t]*${PATH}[ \t]*<<${DELIM}[ \t]*$`);
+var HEAD_MARKER_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]*<<${DELIM}[ \t]*>>?[ \t]*${PATH}[ \t]*$`);
 
 // src/shared/destructive-classifier.ts
 var abbrev = (word2, min) => word2.slice(0, min) + [...word2.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
@@ -602,110 +608,121 @@ var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
 var CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
-var seg = (rest) => new RegExp(SEG_START + rest, "i");
+var row = (name, head, tail = "", flags = "i") => ({ name, head, tail, flags, re: new RegExp(SEG_START + head + tail, flags) });
 var SEGMENT_PATTERNS = [
-  { name: "Fabric capacity suspend/resume/resize/delete", re: seg(String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`) },
-  { name: "Az.Fabric capacity cmdlet (suspend/resume/update/remove)", re: seg(String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`) },
+  row("Fabric capacity suspend/resume/resize/delete", String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`),
+  row("Az.Fabric capacity cmdlet (suspend/resume/update/remove)", String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`),
   // az resource on a capacity: delete, update (--set sku...), create (PUT), invoke-action suspend|resume.
-  { name: "az resource change of a Fabric capacity", re: seg(String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`) },
+  row(
+    "az resource change of a Fabric capacity",
+    String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b`,
+    String.raw`.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`
+  ),
   // Fabric CLI verbs that act on a capacity path (.capacities/<name>.Capacity). Case-sensitive on purpose.
-  { name: "Fabric CLI capacity stop/start/set/rm/create", re: new RegExp(SEG_START + String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`) },
-  { name: "Fabric capacity suspend/resume via REST", re: seg(HTTP_CLIENT + String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`) },
+  row(
+    "Fabric CLI capacity stop/start/set/rm/create",
+    String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b`,
+    String.raw`.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`,
+    ""
+  ),
+  row("Fabric capacity suspend/resume via REST", HTTP_CLIENT, String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`),
   // ARM PATCH, PUT or DELETE on the capacity resource itself changes its SKU or removes it. GET and subpaths stay allowed.
-  { name: "Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)", re: seg(HTTP_CLIENT + methodIs("patch|put|delete") + CAPACITY_RESOURCE) },
+  row("Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)", HTTP_CLIENT, methodIs("patch|put|delete") + CAPACITY_RESOURCE),
   // PUT .../dataAccessRoles replaces EVERY OneLake role (DefaultReader too). A named role
   // (.../dataAccessRoles/<name>) and POST are not the bulk replace.
-  { name: "OneLake bulk PUT dataAccessRoles (replaces ALL roles)", re: seg(HTTP_CLIENT + methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`) }
+  row("OneLake bulk PUT dataAccessRoles (replaces ALL roles)", HTTP_CLIENT, methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`)
 ];
+var BACKSTOP = SEGMENT_PATTERNS.map((p) => ({
+  name: p.name,
+  find: new RegExp(String.raw`(?<![\w.-])(?:${p.head})`, p.flags),
+  whole: new RegExp(String.raw`^(?:${p.head})${p.tail}`, p.flags)
+}));
 var PS_QUOTED = /`.|"(?:[^"`]|`.)*"|'(?:[^']|'')*'/g;
 var BASH_QUOTED = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'/g;
 var ESCAPE_CHARS = "\\`";
 function stripQuotedStrings(command, tool = "Bash") {
   return command.replace(tool === "PowerShell" ? PS_QUOTED : BASH_QUOTED, (m) => ESCAPE_CHARS.includes(m[0]) ? m : m[0] + m[0]);
 }
-function hasOpenQuote(text, tool) {
-  return /["']/.test(text.replace(tool === "PowerShell" ? PS_QUOTED : BASH_QUOTED, ""));
-}
 function parseExecutable(command) {
   const segments = [];
   const substitutions = [];
-  let seg2 = "";
+  let seg = "";
   let inSingle = false;
   let inDouble = false;
   const n = command.length;
   let i = 0;
   const pushSeg = () => {
-    const t = seg2.trim();
+    const t = seg.trim();
     if (t) segments.push(t);
-    seg2 = "";
+    seg = "";
   };
   while (i < n) {
     const c = command[i];
     const next = command[i + 1];
     if (inSingle) {
-      seg2 += c;
+      seg += c;
       if (c === "'") inSingle = false;
       i++;
       continue;
     }
     if (inDouble) {
       if (c === "\\" && next !== void 0) {
-        seg2 += c + next;
+        seg += c + next;
         i += 2;
         continue;
       }
       if (c === '"') {
         inDouble = false;
-        seg2 += c;
+        seg += c;
         i++;
         continue;
       }
       if (c === "$" && next === "(") {
         const { inner, end } = readBalanced(command, i + 2, "(", ")");
         substitutions.push(inner);
-        seg2 += command.slice(i, end);
+        seg += command.slice(i, end);
         i = end;
         continue;
       }
       if (c === "`") {
         const { inner, end } = readBacktick(command, i + 1);
         substitutions.push(inner);
-        seg2 += command.slice(i, end);
+        seg += command.slice(i, end);
         i = end;
         continue;
       }
-      seg2 += c;
+      seg += c;
       i++;
       continue;
     }
     if (c === "\\" && next !== void 0) {
-      seg2 += c + next;
+      seg += c + next;
       i += 2;
       continue;
     }
     if (c === "'") {
       inSingle = true;
-      seg2 += c;
+      seg += c;
       i++;
       continue;
     }
     if (c === '"') {
       inDouble = true;
-      seg2 += c;
+      seg += c;
       i++;
       continue;
     }
     if (c === "$" && next === "(") {
       const { inner, end } = readBalanced(command, i + 2, "(", ")");
       substitutions.push(inner);
-      seg2 += command.slice(i, end);
+      seg += command.slice(i, end);
       i = end;
       continue;
     }
     if (c === "`") {
       const { inner, end } = readBacktick(command, i + 1);
       substitutions.push(inner);
-      seg2 += command.slice(i, end);
+      seg += command.slice(i, end);
       i = end;
       continue;
     }
@@ -720,7 +737,7 @@ function parseExecutable(command) {
       continue;
     }
     if (c === "&" && next === ">") {
-      seg2 += i > 0 && !/\s/.test(command[i - 1]) ? " &" : "&";
+      seg += i > 0 && !/\s/.test(command[i - 1]) ? " &" : "&";
       i++;
       continue;
     }
@@ -729,7 +746,7 @@ function parseExecutable(command) {
       i++;
       continue;
     }
-    seg2 += c;
+    seg += c;
     i++;
   }
   pushSeg();
@@ -822,9 +839,9 @@ function unwrapPayload(raw) {
 }
 var dropQuotes = (s) => s.replace(/["']/g, "");
 function matchWrapper(segment, tool = "Bash") {
-  const seg2 = stripRedirects(segment, tool);
+  const seg = stripRedirects(segment, tool);
   for (const { shell, re } of WRAPPER_RES) {
-    const m = seg2.match(re);
+    const m = seg.match(re);
     if (!m || !(m[1] || m[3])) continue;
     if (!m[1]) {
       const dequote = shell === "posix" || shell === "eval" || /^["']/.test(m[3]);
@@ -874,9 +891,22 @@ function bodySubstitutions(body, tool) {
   }
   return out;
 }
+function bashQuoteAfter(line, open) {
+  let state = open;
+  for (let i = 0; i < line.length && state !== "stuck"; i += 1) {
+    const c = line[i];
+    if (c === "\\" && state !== "'") {
+      if (i + 1 >= line.length || line[i + 1] === "\r") {
+        if (state === '"') state = "stuck";
+      } else i += 1;
+    } else if (c === state) state = "";
+    else if (!state && (c === '"' || c === "'")) state = c;
+  }
+  return state;
+}
 function executableView(command, tool) {
   const out = [];
-  const seen = [];
+  let quote = "";
   let end = null;
   let expands = false;
   let body = [];
@@ -902,10 +932,10 @@ function executableView(command, tool) {
       continue;
     }
     out.push(line);
-    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*\S+)?\s*$/);
-    const before = m ? [...seen, line.slice(0, line.indexOf("<<"))].join("\n") : "";
-    seen.push(line);
-    if (m && !hasOpenQuote(before, tool)) {
+    const m = line.match(/^\s*(?:cat|tee)\b[^|;&<()]*<<-?\s*(['"]?)([A-Za-z_]\w*)\1\s*(?:>>?\s*[^\s()]+)?\s*$/);
+    const open = m !== null && bashQuoteAfter(line.slice(0, line.indexOf("<<")), quote) !== "";
+    quote = bashQuoteAfter(line, quote);
+    if (m && !open) {
       end = new RegExp(`^\\s*${m[2]}\\s*$`);
       expands = m[1] === "";
     }
@@ -28478,6 +28508,546 @@ var malicious_packages_default = {
       reason: "Malware in kairo-bail-f3 (GHSA-3hpj-fmwf-fvvg)",
       date: "2026-12-06",
       advisory: "https://github.com/advisories/GHSA-3hpj-fmwf-fvvg"
+    },
+    kivra_client: {
+      blocked_all: true,
+      reason: "Malware in kivra_client (GHSA-m9xq-q986-p5rr)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-m9xq-q986-p5rr"
+    },
+    "dc-scope-check-probe": {
+      blocked_all: true,
+      reason: "Malware in dc-scope-check-probe (GHSA-88jr-9qc3-f732)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-88jr-9qc3-f732"
+    },
+    dc_poc_runner_smoke: {
+      blocked_all: true,
+      reason: "Malware in dc_poc_runner_smoke (GHSA-q73q-p2h8-34x5)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-q73q-p2h8-34x5"
+    },
+    "org.nuget.system.runtime.compilerservices.unsafe": {
+      blocked_all: true,
+      reason: "Malicious code in org.nuget.system.runtime.compilerservices.unsafe (npm) (GHSA-vmr6-jfcj-h3wv)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-vmr6-jfcj-h3wv"
+    },
+    "faster-axios": {
+      blocked_all: true,
+      reason: "Malicious code in faster-axios (npm) (GHSA-f82j-4h3c-47x6)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-f82j-4h3c-47x6"
+    },
+    gatecrash: {
+      blocked_all: true,
+      reason: "Malicious code in gatecrash (npm) (GHSA-252j-4rc6-754r)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-252j-4rc6-754r"
+    },
+    pixsvg: {
+      blocked_all: true,
+      reason: "Malware in pixsvg (GHSA-3869-7hhm-7w9r)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-3869-7hhm-7w9r"
+    },
+    furukotest: {
+      blocked_all: true,
+      reason: "Malicious code in furukotest (npm) (GHSA-cv55-8g8m-gw82)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-cv55-8g8m-gw82"
+    },
+    lynxwp: {
+      blocked_all: true,
+      reason: "Malicious code in lynxwp (npm) (GHSA-8rjg-7xp8-xw3q)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-8rjg-7xp8-xw3q"
+    },
+    "insomnia-plugin-api-lint-utils": {
+      blocked_all: true,
+      reason: "Malicious code in insomnia-plugin-api-lint-utils (npm) (GHSA-4p5x-j24x-jjx2)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-4p5x-j24x-jjx2"
+    },
+    "json-bigint-rs": {
+      blocked_all: true,
+      reason: "Malware in json-bigint-rs (GHSA-x5w8-c9f3-3x4v)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-x5w8-c9f3-3x4v"
+    },
+    "@atedone/request-normalizer": {
+      blocked_all: true,
+      reason: "Malware in @atedone/request-normalizer (GHSA-8984-c8hg-9mr9)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-8984-c8hg-9mr9"
+    },
+    "@atedone/workspace-context": {
+      blocked_all: true,
+      reason: "Malware in @atedone/workspace-context (GHSA-4gvq-wg6j-g3p3)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-4gvq-wg6j-g3p3"
+    },
+    "@atedone/workspace-bootstrap": {
+      blocked_all: true,
+      reason: "Malware in @atedone/workspace-bootstrap (GHSA-933r-qpfp-fgfm)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-933r-qpfp-fgfm"
+    },
+    "test-supply-npm-transitive-proof": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-transitive-proof (GHSA-h3xj-5m62-rvcp)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-h3xj-5m62-rvcp"
+    },
+    "test-supply-npm-lib-3": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-lib-3 (GHSA-6gf4-jq9m-3m97)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-6gf4-jq9m-3m97"
+    },
+    "test-supply-npm-lib-4": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-lib-4 (GHSA-whqc-3pf8-r3vf)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-whqc-3pf8-r3vf"
+    },
+    "test-supply-npm-lib-2": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-lib-2 (GHSA-94qc-3fx2-rx53)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-94qc-3fx2-rx53"
+    },
+    "test-supply-npm-lib-1": {
+      blocked_all: true,
+      reason: "Malware in test-supply-npm-lib-1 (GHSA-476f-xh7f-hj3w)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-476f-xh7f-hj3w"
+    },
+    "atedone-nexus-time-shadow-poc": {
+      blocked_all: true,
+      reason: "Malware in atedone-nexus-time-shadow-poc (GHSA-c2rx-w2fj-mmwj)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-c2rx-w2fj-mmwj"
+    },
+    "oktzprobe-unscoped": {
+      blocked_all: true,
+      reason: "Malware in oktzprobe-unscoped (GHSA-rrcc-4jgf-hw5r)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-rrcc-4jgf-hw5r"
+    },
+    "@oktz/curve25519-linux-arm64-gnu": {
+      blocked_all: true,
+      reason: "Malware in @oktz/curve25519-linux-arm64-gnu (GHSA-7g65-qff3-c5gx)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-7g65-qff3-c5gx"
+    },
+    "@oktz/curve25519-linux-arm64-musl": {
+      blocked_all: true,
+      reason: "Malware in @oktz/curve25519-linux-arm64-musl (GHSA-2g2w-wvhv-c4h9)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-2g2w-wvhv-c4h9"
+    },
+    "@oktz/curve25519-linux-x64-gnu": {
+      blocked_all: true,
+      reason: "Malware in @oktz/curve25519-linux-x64-gnu (GHSA-w538-26c2-cw2h)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-w538-26c2-cw2h"
+    },
+    "@oktz/curve25519-linux-x64-musl": {
+      blocked_all: true,
+      reason: "Malware in @oktz/curve25519-linux-x64-musl (GHSA-3c9j-wffw-7vwf)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-3c9j-wffw-7vwf"
+    },
+    onigis: {
+      blocked_all: true,
+      reason: "Malware in onigis (GHSA-hxqf-xh56-vx8q)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-hxqf-xh56-vx8q"
+    },
+    "oktz-permtest-unscoped": {
+      blocked_all: true,
+      reason: "Malware in oktz-permtest-unscoped (GHSA-9754-2rw7-79jm)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-9754-2rw7-79jm"
+    },
+    "oktz-signal": {
+      blocked_all: true,
+      reason: "Malware in oktz-signal (GHSA-xqrx-mh7x-vv4m)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-xqrx-mh7x-vv4m"
+    },
+    "oktz-curve25519": {
+      blocked_all: true,
+      reason: "Malware in oktz-curve25519 (GHSA-jhwh-mg9r-g682)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-jhwh-mg9r-g682"
+    },
+    libasignal: {
+      blocked_all: true,
+      reason: "Malware in libasignal (GHSA-2q39-vpcc-72h9)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-2q39-vpcc-72h9"
+    },
+    "monte-apk-lib": {
+      blocked_all: true,
+      reason: "Malware in monte-apk-lib (GHSA-c925-qrrh-j4j5)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-c925-qrrh-j4j5"
+    },
+    "lily-baileys": {
+      blocked_all: true,
+      reason: "Malware in lily-baileys (GHSA-qgcx-q7mx-x2hg)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-qgcx-q7mx-x2hg"
+    },
+    "r-security": {
+      blocked_all: true,
+      reason: "Malware in r-security (GHSA-5frh-jqcv-2853)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-5frh-jqcv-2853"
+    },
+    "@rafaellxd/cfsolve": {
+      blocked_all: true,
+      reason: "Malware in @rafaellxd/cfsolve (GHSA-w22v-c52j-pv3x)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-w22v-c52j-pv3x"
+    },
+    "zyphraxd-features": {
+      blocked_all: true,
+      reason: "Malware in zyphraxd-features (GHSA-4553-m974-q6ff)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-4553-m974-q6ff"
+    },
+    "fixo-baileys": {
+      blocked_all: true,
+      reason: "Malware in fixo-baileys (GHSA-ghqv-fp59-8jrg)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-ghqv-fp59-8jrg"
+    },
+    "@eliteprotech/libsignal-node": {
+      blocked_all: true,
+      reason: "Malware in @eliteprotech/libsignal-node (GHSA-738w-jxw2-f63g)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-738w-jxw2-f63g"
+    },
+    "chromestaff-baileys": {
+      blocked_all: true,
+      reason: "Malware in chromestaff-baileys (GHSA-g67j-257g-2gqx)",
+      date: "2026-12-08",
+      advisory: "https://github.com/advisories/GHSA-g67j-257g-2gqx"
+    },
+    "@selfpentest/demo-cc": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/demo-cc (GHSA-h522-8xgr-vf6r)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-h522-8xgr-vf6r"
+    },
+    "@selfpentest/eslint-pentest-plugin": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/eslint-pentest-plugin (GHSA-r3xc-j5gv-63hf)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-r3xc-j5gv-63hf"
+    },
+    "@selfpentest/bundled-lies": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/bundled-lies (GHSA-r47q-8865-pr34)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-r47q-8865-pr34"
+    },
+    "@selfpentest/webpack-plugin": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/webpack-plugin (GHSA-fq6g-r637-28m8)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-fq6g-r637-28m8"
+    },
+    "@selfpentest/pentest-my-ci": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/pentest-my-ci (GHSA-rgqr-636h-928j)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-rgqr-636h-928j"
+    },
+    "@selfpentest/bin-confusion": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/bin-confusion (GHSA-6w3f-6xjx-fhf6)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-6w3f-6xjx-fhf6"
+    },
+    "@selfpentest/notpasswdstrength": {
+      blocked_all: true,
+      reason: "Malware in @selfpentest/notpasswdstrength (GHSA-3h8c-54pr-f494)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-3h8c-54pr-f494"
+    },
+    "tw-button-forms": {
+      blocked_all: true,
+      reason: "Malicious code in tw-button-forms (npm) (GHSA-m95x-q453-rp47)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-m95x-q453-rp47"
+    },
+    "org.nuget.google.protobuf": {
+      blocked_all: true,
+      reason: "Malicious code in org.nuget.google.protobuf (npm) (GHSA-7pw2-3pw6-h4p4)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-7pw2-3pw6-h4p4"
+    },
+    "player-core-base": {
+      blocked_all: true,
+      reason: "Malicious code in player-core-base (npm) (GHSA-vhw5-x4fr-f7qw)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-vhw5-x4fr-f7qw"
+    },
+    "store-topstraching-by": {
+      blocked_all: true,
+      reason: "Malicious code in store-topstraching-by (npm) (GHSA-6g37-xhmg-65hq)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-6g37-xhmg-65hq"
+    },
+    "com.niftyhat.fuzzysharp": {
+      blocked_all: true,
+      reason: "Malicious code in com.niftyhat.fuzzysharp (npm) (GHSA-pq99-pvj4-4q6c)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-pq99-pvj4-4q6c"
+    },
+    "com.unity.localization": {
+      blocked_all: true,
+      reason: "Malicious code in com.unity.localization (npm) (GHSA-47xh-vrgp-3xxv)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-47xh-vrgp-3xxv"
+    },
+    "com.unity.profiling.core": {
+      blocked_all: true,
+      reason: "Malicious code in com.unity.profiling.core (npm) (GHSA-5g3w-w833-wqgm)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-5g3w-w833-wqgm"
+    },
+    "com.cysharp.zstring": {
+      blocked_all: true,
+      reason: "Malicious code in com.cysharp.zstring (npm) (GHSA-jc3g-g35c-gf63)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-jc3g-g35c-gf63"
+    },
+    bezier_curves_sketchup_plugin_development_upd_nr: {
+      blocked_all: true,
+      reason: "Malware in bezier_curves_sketchup_plugin_development_upd_nr (GHSA-h3q3-jg7v-vj4v)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-h3q3-jg7v-vj4v"
+    },
+    rasathanthram_2006_malayalam_1cddvdrip_xvid_ac3_51_sub_rmrmtorrent_link__jet: {
+      blocked_all: true,
+      reason: "Malware in rasathanthram_2006_malayalam_1cddvdrip_xvid_ac3_51_sub_rmrmtorrent_link__jet (GHSA-3jf8-8pq8-gp6c)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-3jf8-8pq8-gp6c"
+    },
+    trainer_nfs_most_wanted_1_2_money_editor_teleporter_epub_best__tt: {
+      blocked_all: true,
+      reason: "Malware in trainer_nfs_most_wanted_1_2_money_editor_teleporter_epub_best__tt (GHSA-pf6q-3pvp-rqg7)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-pf6q-3pvp-rqg7"
+    },
+    agama_vidhi_in_tamil_pdf_27_2zmnx: {
+      blocked_all: true,
+      reason: "Malware in agama_vidhi_in_tamil_pdf_27_2zmnx (GHSA-xfg2-fjc8-59xj)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-xfg2-fjc8-59xj"
+    },
+    total_uninstaller_3_3_0_161_crack_cracksnow_free_hot__bur6: {
+      blocked_all: true,
+      reason: "Malware in total_uninstaller_3_3_0_161_crack_cracksnow_free_hot__bur6 (GHSA-xxw2-h3hp-9wgw)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-xxw2-h3hp-9wgw"
+    },
+    the_fake_book_jazz_pdf_new__rf3x6: {
+      blocked_all: true,
+      reason: "Malware in the_fake_book_jazz_pdf_new__rf3x6 (GHSA-35m7-c8g2-wpr7)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-35m7-c8g2-wpr7"
+    },
+    radiohead_ok_computer_full_repack_album_zip_0m: {
+      blocked_all: true,
+      reason: "Malware in radiohead_ok_computer_full_repack_album_zip_0m (GHSA-653g-vqrq-wxmm)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-653g-vqrq-wxmm"
+    },
+    bjqkm_xv: {
+      blocked_all: true,
+      reason: "Malware in bjqkm_xv (GHSA-x3hq-gm5j-9885)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-x3hq-gm5j-9885"
+    },
+    "film-voir-super-mario-bros-le-film-film-complet-en-francais": {
+      blocked_all: true,
+      reason: "Malware in film-voir-super-mario-bros-le-film-film-complet-en-francais (GHSA-6jp5-64f4-rp7r)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-6jp5-64f4-rp7r"
+    },
+    "film-voir-super-mario-bros-le-film-film-en-entier-francais": {
+      blocked_all: true,
+      reason: "Malware in film-voir-super-mario-bros-le-film-film-en-entier-francais (GHSA-45gm-8xj9-j228)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-45gm-8xj9-j228"
+    },
+    "pelisplus-super-mario-bros-la-pelicula-online-latino": {
+      blocked_all: true,
+      reason: "Malware in pelisplus-super-mario-bros-la-pelicula-online-latino (GHSA-3w7h-cm2h-phj3)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-3w7h-cm2h-phj3"
+    },
+    "shazam-2_furia_delgi-dei-streaming-ita_film_completo_in_italiano": {
+      blocked_all: true,
+      reason: "Malware in shazam-2_furia_delgi-dei-streaming-ita_film_completo_in_italiano (GHSA-rxfv-4qj7-j9fr)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-rxfv-4qj7-j9fr"
+    },
+    shazam_2_streaming_italiano_completo_hd: {
+      blocked_all: true,
+      reason: "Malware in shazam_2_streaming_italiano_completo_hd (GHSA-mp8m-p9qj-xf2v)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-mp8m-p9qj-xf2v"
+    },
+    shazam_2_streaming_italiano_completo_shazam_furia_degli_dei: {
+      blocked_all: true,
+      reason: "Malware in shazam_2_streaming_italiano_completo_shazam_furia_degli_dei (GHSA-x6ff-98xr-4gq2)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-x6ff-98xr-4gq2"
+    },
+    windows_10_enterprise_2016_ltsb_x64_v5_lite_ivankehayov_serial_key_ivd: {
+      blocked_all: true,
+      reason: "Malware in windows_10_enterprise_2016_ltsb_x64_v5_lite_ivankehayov_serial_key_ivd (GHSA-4rmx-4764-rgh8)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-4rmx-4764-rgh8"
+    },
+    the_revenant_movie_verified_in_hindi_hd_0h: {
+      blocked_all: true,
+      reason: "Malware in the_revenant_movie_verified_in_hindi_hd_0h (GHSA-2wv5-88m2-w9qf)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-2wv5-88m2-w9qf"
+    },
+    pokemon_global_revolution_pc_password_crack_zszvc: {
+      blocked_all: true,
+      reason: "Malware in pokemon_global_revolution_pc_password_crack_zszvc (GHSA-fv57-ff88-524c)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-fv57-ff88-524c"
+    },
+    trigonometriaparaleigospdf_new__gurt: {
+      blocked_all: true,
+      reason: "Malware in trigonometriaparaleigospdf_new__gurt (GHSA-46hg-8wv7-8g9h)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-46hg-8wv7-8g9h"
+    },
+    "w-a-t-ch-thesuperm-ariob-rosm-ovie-2023-fullm-ov-ie-o-n-l-i-n-e": {
+      blocked_all: true,
+      reason: "Malware in w-a-t-ch-thesuperm-ariob-rosm-ovie-2023-fullm-ov-ie-o-n-l-i-n-e (GHSA-wm3m-vm2c-667m)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-wm3m-vm2c-667m"
+    },
+    "sisi-und-ich-stream-deutsch-2023-filme-hd-kostenlos": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-stream-deutsch-2023-filme-hd-kostenlos (GHSA-6r9g-hvq5-8gfx)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-6r9g-hvq5-8gfx"
+    },
+    "sisi-und-ich-2023-film-online-stream-kostenlos": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-2023-film-online-stream-kostenlos (GHSA-g9p8-9r56-j74m)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-g9p8-9r56-j74m"
+    },
+    "sisi-und-ich-stream-deutsch-kostenlos-film-complet": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-stream-deutsch-kostenlos-film-complet (GHSA-wh2g-c6wf-4jmc)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-wh2g-c6wf-4jmc"
+    },
+    "sisi-und-ich-film-online-stream-deutsch-anschauen": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-film-online-stream-deutsch-anschauen (GHSA-86fc-6whx-346x)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-86fc-6whx-346x"
+    },
+    "film-hd-sisi-und-ich-stream-deutsch-2023-kostenlos": {
+      blocked_all: true,
+      reason: "Malware in film-hd-sisi-und-ich-stream-deutsch-2023-kostenlos (GHSA-wrmr-2j74-j9fc)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-wrmr-2j74-j9fc"
+    },
+    "sisi-und-ich-stream-auf-deutsch-kostenlos-anschauen": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-stream-auf-deutsch-kostenlos-anschauen (GHSA-92hw-vrxq-hq5w)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-92hw-vrxq-hq5w"
+    },
+    "sisi-und-ich-2023-stream-deutsch-film-kostenlos": {
+      blocked_all: true,
+      reason: "Malware in sisi-und-ich-2023-stream-deutsch-film-kostenlos (GHSA-c7xh-p636-v7q7)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-c7xh-p636-v7q7"
+    },
+    surah_baqarah_arabic_text_pdf__j0: {
+      blocked_all: true,
+      reason: "Malware in surah_baqarah_arabic_text_pdf__j0 (GHSA-pg2r-62fw-p3fj)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-pg2r-62fw-p3fj"
+    },
+    roy_full_hd_movie_free_ubdlh: {
+      blocked_all: true,
+      reason: "Malware in roy_full_hd_movie_free_ubdlh (GHSA-5982-m6x9-hm3x)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-5982-m6x9-hm3x"
+    },
+    "avatar-2-the-way-of-waterfull-movies-online-at-home-4k-now": {
+      blocked_all: true,
+      reason: "Malware in avatar-2-the-way-of-waterfull-movies-online-at-home-4k-now (GHSA-37p5-q59c-3c5c)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-37p5-q59c-3c5c"
+    },
+    mkz59_ipn: {
+      blocked_all: true,
+      reason: "Malware in mkz59_ipn (GHSA-pm73-5pj2-9ch7)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-pm73-5pj2-9ch7"
+    },
+    roland_cutstudio_torrent_link_k8u: {
+      blocked_all: true,
+      reason: "Malware in roland_cutstudio_torrent_link_k8u (GHSA-vrfr-57mw-h4wc)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-vrfr-57mw-h4wc"
+    },
+    dbartisan_9_crack_taringa_0l79: {
+      blocked_all: true,
+      reason: "Malware in dbartisan_9_crack_taringa_0l79 (GHSA-9wvh-55fh-8vc9)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-9wvh-55fh-8vc9"
+    },
+    "4fq_px5": {
+      blocked_all: true,
+      reason: "Malware in 4fq_px5 (GHSA-mf23-5q8w-f9xx)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-mf23-5q8w-f9xx"
+    },
+    vrg7zhg_jogpj: {
+      blocked_all: true,
+      reason: "Malware in vrg7zhg_jogpj (GHSA-9rhx-4c8c-c2px)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-9rhx-4c8c-c2px"
+    },
+    joserafaelpocaterracuentosgrotescospdf49_sow: {
+      blocked_all: true,
+      reason: "Malware in joserafaelpocaterracuentosgrotescospdf49_sow (GHSA-hfq6-p85v-ggrg)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-hfq6-p85v-ggrg"
+    },
+    gta_kaman_koyu_indir_patched_full_4yi: {
+      blocked_all: true,
+      reason: "Malware in gta_kaman_koyu_indir_patched_full_4yi (GHSA-r952-9r4p-r9g6)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-r952-9r4p-r9g6"
+    },
+    dhoom3film_updated_telugu_b9q: {
+      blocked_all: true,
+      reason: "Malware in dhoom3film_updated_telugu_b9q (GHSA-v3cv-x2pp-jg64)",
+      date: "2026-12-07",
+      advisory: "https://github.com/advisories/GHSA-v3cv-x2pp-jg64"
     }
   }
 };
@@ -29243,11 +29813,11 @@ var RAW_MANAGER = /\b(?:npm|pnpm|yarn|bun|pip\d*|uv|poetry|pdm|conda)\b/i;
 var RAW_SET_MANAGER = /\b(?:npm|pnpm)\b/i;
 function rawConfigMarkers(command) {
   const text = command.replace(/[\\'"`]/g, "");
-  const writes = text.split(/[;&|\r\n]/).filter((seg2) => (
+  const writes = text.split(/[;&|\r\n]/).filter((seg) => (
     // Whole shell words only: eslint-config-prettier, set-value and lodash.set are package names, not config writes.
-    RAW_MANAGER.test(seg2) && /(?:^|\s)(?:config|c)(?=\s|$)/i.test(seg2) || RAW_SET_MANAGER.test(seg2) && /(?:^|\s)set(?=\s|$)/i.test(seg2)
+    RAW_MANAGER.test(seg) && /(?:^|\s)(?:config|c)(?=\s|$)/i.test(seg) || RAW_SET_MANAGER.test(seg) && /(?:^|\s)set(?=\s|$)/i.test(seg)
   ));
-  return [.../* @__PURE__ */ new Set([...writes.map((seg2) => seg2.trim().slice(0, 80)), ...[...text.matchAll(RAW_CONFIG_WORD)].map((m) => m[0]), ...builtNameMarkers(command, text)])];
+  return [.../* @__PURE__ */ new Set([...writes.map((seg) => seg.trim().slice(0, 80)), ...[...text.matchAll(RAW_CONFIG_WORD)].map((m) => m[0]), ...builtNameMarkers(command, text)])];
 }
 var EXPANSION = /[{$*?[`]/;
 var BUILT_ENV_NAME = /(?<![A-Za-z0-9_])(?:npm_config_|PIP_|UV_|YARN_|BUN_CONFIG_)[A-Za-z0-9_]*[{$*?[`]/i;
@@ -29267,7 +29837,7 @@ function builtNameMarkers(command, stripped) {
 function persistentConfigMarkers(command, tool, depth = 0) {
   try {
     const { segments, substitutions } = parseExecutable(normalizeEscapes(executableView(command, tool), tool));
-    const own = segments.flatMap((seg2) => [...indexConfigMarkers(stripQuotedStrings(seg2, tool), PERSISTENT_CONFIG), ...registrySet(seg2)]);
+    const own = segments.flatMap((seg) => [...indexConfigMarkers(stripQuotedStrings(seg, tool), PERSISTENT_CONFIG), ...registrySet(seg)]);
     if (depth >= 3) return own;
     const nested = [...substitutions, ...wrapperPayloadsFromSegments(segments)];
     const decoded = segments.flatMap((s) => encodedCommands(s).payloads);

@@ -1,6 +1,7 @@
 .claude/scripts/security/cf-validate.test.mjs
 .claude/scripts/security/sink-spy.test.mjs
 .claude/skills/extract-taste/net-guard.test.mjs ci
+.claude/skills/fleetops-refresh/upload-html.test.mjs ci
 scripts/architecture/build-system-map.test.mjs ci
 scripts/coordination/export-dash-data.test.mjs
 scripts/coordination/export-factory-data.test.mjs
@@ -11,6 +12,7 @@ scripts/coordination/lane-dash-config.test.mjs
 scripts/coordination/lane-dash-flow.test.mjs
 scripts/coordination/lane-dash-metrics.test.mjs
 scripts/coordination/lane-dash-project.test.mjs
+scripts/coordination/pr-ledger-join.test.mjs
 scripts/coordination/prepr-start-text.test.mjs
 scripts/coordination/reminder-core.test.mjs
 scripts/coordination/reminder-sync.test.mjs ci

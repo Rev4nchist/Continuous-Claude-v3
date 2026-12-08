@@ -82,8 +82,9 @@ describe('segment-table command hidden in the wrapped echo', () => {
   it('start_process: wrapped Fabric suspend asks', () => {
     expect(verdict(wrap(FAB), dcStart(wrap(FAB), 'cmd'))).toBe('ask');
   });
-  it('the wrapped Fabric suspend under Bash is inert quote text: allow', () => {
-    expect(verdict(wrap(FAB), viaBash(wrap(FAB)))).toBe('allow');
+  // card guard-comment-quote: the raw-text backstop reads no quoting, so a quoted mention asks
+  it('the wrapped Fabric suspend under Bash is quote text, and still asks', () => {
+    expect(verdict(wrap(FAB), viaBash(wrap(FAB)))).toBe('ask');
   });
 });
 
@@ -97,8 +98,9 @@ describe('segment-table call with a double-quoted URL hidden in the wrapped echo
   it('start_process: wrapped az rest suspend with a quoted URL asks', () => {
     expect(verdict(wrap(REST), dcStart(wrap(REST), 'cmd'))).toBe('ask');
   });
-  it('the wrapped az rest suspend under Bash is inert quote text: allow', () => {
-    expect(verdict(wrap(REST), viaBash(wrap(REST)))).toBe('allow');
+  // card guard-comment-quote: the raw-text backstop reads no quoting, so a quoted mention asks
+  it('the wrapped az rest suspend under Bash is quote text, and still asks', () => {
+    expect(verdict(wrap(REST), viaBash(wrap(REST)))).toBe('ask');
   });
 });
 

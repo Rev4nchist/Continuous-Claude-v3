@@ -260,9 +260,6 @@ try {
   New-Junction $siblingLink $fx4.Target
   git -C $fx4.Repo push -q fork $branch 2>&1 | Out-Null   # the PR branch exists on the remote, as it does after a real PR
   Check 'W4 harness: the primary is on the PR branch and a sibling worktree holds a junction' (((git -C $fx4.Repo branch --show-current) -eq $branch) -and (Test-Path -LiteralPath $siblingLink))
-  # land-pr deletes the remote branch through <repo>\scripts\git-safe.ps1. Give the fixture a real copy, or the delete would fail and the check below could not tell a skip from a failure.
-  New-Item -ItemType Directory -Force -Path (Join-Path $fx4.Repo 'scripts') | Out-Null
-  Copy-Item -LiteralPath (Join-Path $here '..\git-safe.ps1') -Destination (Join-Path $fx4.Repo 'scripts\git-safe.ps1')
   Check 'W4 harness: the PR branch exists on the remote before the run' ([bool](git -C $fx4.Repo ls-remote --heads fork $branch))
   $run4 = Invoke-Land $fx4.Repo
   Check 'W4 wiring: land-pr exits 0' ($run4.Code -eq 0)
@@ -281,8 +278,6 @@ try {
   # remote delete must re-read the primary's branch and keep the remote branch.
   $fx5 = New-Fixture 'w5'
   git -C $fx5.Repo push -q fork $branch 2>&1 | Out-Null
-  New-Item -ItemType Directory -Force -Path (Join-Path $fx5.Repo 'scripts') | Out-Null
-  Copy-Item -LiteralPath (Join-Path $here '..\git-safe.ps1') -Destination (Join-Path $fx5.Repo 'scripts\git-safe.ps1')
   Check 'W5 harness: the primary is on main and the PR branch exists on the remote' (((git -C $fx5.Repo branch --show-current) -eq 'main') -and [bool](git -C $fx5.Repo ls-remote --heads fork $branch))
   $run5 = Invoke-Land $fx5.Repo @('-TestSwitchPrimary')   # test-only switch: land-pr.ps1 switches the primary to the branch after the worktree step
   Check 'W5 wiring: land-pr exits 0 and the primary was switched to the PR branch' ($run5.Code -eq 0 -and ((git -C $fx5.Repo branch --show-current) -eq $branch))
@@ -293,8 +288,6 @@ try {
   # W6: the old test-only env vars have no effect. A user's shell that still sets them must not change a real land.
   $fx6 = New-Fixture 'w6'
   git -C $fx6.Repo push -q fork $branch 2>&1 | Out-Null
-  New-Item -ItemType Directory -Force -Path (Join-Path $fx6.Repo 'scripts') | Out-Null
-  Copy-Item -LiteralPath (Join-Path $here '..\git-safe.ps1') -Destination (Join-Path $fx6.Repo 'scripts\git-safe.ps1')
   $env:LAND_PR_TEST_FAIL_UNLINK = '1'; $env:LAND_PR_TEST_SWITCH_PRIMARY = '1'
   try { $run6 = Invoke-Land $fx6.Repo } finally { Remove-Item Env:\LAND_PR_TEST_FAIL_UNLINK, Env:\LAND_PR_TEST_SWITCH_PRIMARY -ErrorAction SilentlyContinue }
   Check 'W6 wiring: land-pr exits 0 and the old FAIL_UNLINK env var injects no failure (the worktree is removed)' ($run6.Code -eq 0 -and -not (Test-Path -LiteralPath $fx6.Worktree) -and $run6.Text -notmatch 'link not removed')

@@ -34,7 +34,7 @@ function dryRun(extraArgs = [], tasks = TASKS) {
   const root = mkdtempSync(join(tmpdir(), 'reg-'));
   const home = join(root, 'home');
   mkdirSync(join(home, 'scripts', 'scheduled'), { recursive: true });
-  for (const f of ['a.bat', 'b.ps1', 'c.bat', 'd.bat', 'e.ps1']) writeFileSync(join(home, 'scripts', 'scheduled', f), 'rem stub\r\n');
+  for (const f of ['a.bat', 'b.ps1', 'c.bat', 'd.bat', 'e.ps1', 'run-task.ps1']) writeFileSync(join(home, 'scripts', 'scheduled', f), 'rem stub\r\n');
   const tasksFile = join(root, 'tasks.json');
   writeFileSync(tasksFile, JSON.stringify({ tasks }));
   const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-TasksFile', tasksFile, '-ClaudeHome', home, ...extraArgs],
@@ -90,7 +90,7 @@ test('dry run: a task with hidden:true runs through conhost.exe --headless power
   const line = r.lineOf('CCv3-T-Battery');
   const conhost = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'conhost.exe').toLowerCase();
   assert.ok(line.toLowerCase().startsWith(`ccv3-t-battery: ${conhost} --headless powershell.exe -noprofile -executionpolicy bypass -file "`), line);
-  assert.match(line, / -File ".*e\.ps1"  \[/);
+  assert.match(line, / -File ".*run-task\.ps1" -TaskName "CCv3-T-Battery" -Script ".*e\.ps1"  \[/);
   assert.doesNotMatch(line, /WindowStyle/);
 });
 
@@ -125,7 +125,7 @@ test('dry run on the REAL tasks.json: CCv3-Lane-Snapshot is daily 23:55, allowed
   const tasks = JSON.parse(readFileSync(realTasks, 'utf8')).tasks;
   const home = join(mkdtempSync(join(tmpdir(), 'reg-real-')), 'home');
   mkdirSync(join(home, 'scripts', 'scheduled'), { recursive: true });
-  for (const t of tasks) writeFileSync(join(home, 'scripts', 'scheduled', basename(t.script)), 'rem stub\r\n');
+  for (const f of [...tasks.map((x) => basename(x.script)), 'run-task.ps1']) writeFileSync(join(home, 'scripts', 'scheduled', f), 'rem stub\r\n');
   const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-TasksFile', realTasks, '-ClaudeHome', home, '-Only', 'CCv3-Lane-Snapshot'],
     { encoding: 'utf8', windowsHide: true, timeout: 90000 });
   assert.equal(r.status, 0, (r.stdout ?? '') + (r.stderr ?? ''));
@@ -133,7 +133,7 @@ test('dry run on the REAL tasks.json: CCv3-Lane-Snapshot is daily 23:55, allowed
   assert.ok(line, r.stdout);
   const conhost = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'conhost.exe').toLowerCase();
   assert.ok(line.toLowerCase().startsWith(`ccv3-lane-snapshot: ${conhost} --headless powershell.exe -noprofile -executionpolicy bypass -file "`), line);
-  assert.match(line, / -File ".*scheduled-lane-snapshot\.ps1"  \[daily 23:55, limit 5 min, llm=false battery=allow wake=no\]$/);
+  assert.match(line, / -File ".*run-task\.ps1" -TaskName "CCv3-Lane-Snapshot" -Script ".*scheduled-lane-snapshot\.ps1"  \[daily 23:55, limit 5 min, llm=false battery=allow wake=no\]$/);
   assert.doesNotMatch(line, /WindowStyle/);
   assert.match(r.stdout, /^DRY RUN: nothing changed/m);
 });
@@ -197,14 +197,14 @@ test('dry run on the REAL tasks.json: CCv3-Blocklist-Update is daily 06:30, wake
   try {
     const home = join(root, 'home');
     mkdirSync(join(home, 'scripts', 'scheduled'), { recursive: true });
-    for (const t of tasks) writeFileSync(join(home, 'scripts', 'scheduled', basename(t.script)), 'rem stub\r\n');
+    for (const f of [...tasks.map((x) => basename(x.script)), 'run-task.ps1']) writeFileSync(join(home, 'scripts', 'scheduled', f), 'rem stub\r\n');
     const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-TasksFile', realTasks, '-ClaudeHome', home, '-Only', 'CCv3-Blocklist-Update'],
       { encoding: 'utf8', windowsHide: true, timeout: 90000 });
     assert.equal(r.status, 0, (r.stdout ?? '') + (r.stderr ?? ''));
     const line = (r.stdout ?? '').split(/\r?\n/).find((l) => l.startsWith('CCv3-Blocklist-Update:'));
     assert.ok(line, r.stdout);
     // Dave 2026-11-15: wake at 06:30 and allow battery, so a sleeping laptop on battery still runs it before the checks.
-    assert.match(line, /^CCv3-Blocklist-Update: cmd\.exe \/c ".*scheduled-blocklist-update\.bat"  \[daily 06:30, limit 30 min, llm=false battery=allow wake=yes\]$/);
+    assert.match(line, /conhost\.exe --headless powershell\.exe .*run-task\.ps1" -TaskName "CCv3-Blocklist-Update" -Script ".*scheduled-blocklist-update\.bat"  \[daily 06:30, limit 30 min, llm=false battery=allow wake=yes\]$/);
     assert.doesNotMatch(r.stdout, /^\[WARN\] CCv3-Blocklist-Update/m, 'wake with battery blocked would do nothing on battery');
     assert.match(r.stdout, /^DRY RUN: nothing changed/m);
   } finally {
@@ -263,4 +263,95 @@ test('RC4 dry run: a trigger or catchUp with a clock value out of range is refus
     assert.match(r.out + r.err, /Nothing registered/, `${field} ${value}`);
     assert.equal(r.lines.some((l) => l.startsWith('CCv3-T-WakeOnly:')), false, `${field} ${value}: no task line before the refusal`);
   }
+});
+
+// ---------------------------------------------------------------- headless launcher (card sched-tasks-headless)
+// conhost.exe --headless opens no window and always returns 0, so run-task.ps1 runs the job and writes its exit code to a file.
+// How it can fail, one test each:
+//   H1 a task of the real tasks.json is not headless      H2 a hidden .bat keeps the plain cmd.exe form
+//   H3 a missing launcher is registered anyway            L1 the launcher loses the code of a .bat or a .ps1
+//   L2 no record exists while the job runs (a killed job leaves no trace)      L3 a missing job script looks like a pass
+//   B1 register-blocklist-task.ps1 still sets the cmd.exe action
+test('H1 every task of the REAL tasks.json runs through conhost --headless and run-task.ps1', win, () => {
+  const realTasks = join(dirname(SCRIPT), '..', '..', '..', 'scripts', 'scheduled', 'tasks.json');
+  const tasks = JSON.parse(readFileSync(realTasks, 'utf8')).tasks;
+  const home = join(mkdtempSync(join(tmpdir(), 'reg-all-')), 'home');
+  mkdirSync(join(home, 'scripts', 'scheduled'), { recursive: true });
+  for (const f of [...tasks.map((x) => basename(x.script)), 'run-task.ps1']) writeFileSync(join(home, 'scripts', 'scheduled', f), 'rem stub\r\n');
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-TasksFile', realTasks, '-ClaudeHome', home], { encoding: 'utf8', windowsHide: true, timeout: 90000 });
+  assert.equal(r.status, 0, (r.stdout ?? '') + (r.stderr ?? ''));
+  for (const { name } of tasks) {
+    const line = r.stdout.split(/\r?\n/).find((l) => l.startsWith(name + ':'));
+    assert.match(line, /conhost\.exe --headless powershell\.exe .*run-task\.ps1" -TaskName "CCv3-/i, name);
+  }
+});
+
+test('H2 a hidden .bat task runs through the launcher too', win, () => {
+  const r = dryRun([], [{ ...TASKS[0], hidden: true }]);
+  assert.match(r.lineOf('CCv3-T-Plain'), /conhost\.exe --headless powershell\.exe .*run-task\.ps1" -TaskName "CCv3-T-Plain" -Script ".*a\.bat"  \[/i);
+});
+
+test('H3 a hidden task with no installed launcher is reported MISSING (the same check that refuses -Apply)', win, () => {
+  // Dry run only. NEVER pass -Apply in a test: a broken check registers a real task, and a shadowed Register-ScheduledTask
+  // is replaced when the ScheduledTasks module loads (both happened in the RED run of this card).
+  const root = mkdtempSync(join(tmpdir(), 'reg-nolaunch-'));
+  const home = join(root, 'home');
+  mkdirSync(join(home, 'scripts', 'scheduled'), { recursive: true });
+  writeFileSync(join(home, 'scripts', 'scheduled', 'e.ps1'), 'rem stub');
+  const tasksFile = join(root, 'tasks.json');
+  writeFileSync(tasksFile, JSON.stringify({ tasks: [TASKS[4]] }));
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-TasksFile', tasksFile, '-ClaudeHome', home], { encoding: 'utf8', windowsHide: true, timeout: 90000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /\[MISSING\] .*run-task\.ps1/);
+});
+
+const LAUNCHER = join(dirname(SCRIPT), 'run-task.ps1');
+function launch(fileName, body, { create = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'run task '));
+  const job = join(root, fileName);
+  const stateDir = join(root, 'state');
+  if (create) writeFileSync(job, body);
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LAUNCHER, '-TaskName', 'SCRATCH-task', '-Script', job, '-StateDir', stateDir], { encoding: 'utf8', windowsHide: true, timeout: 90000 });
+  const read = (f) => JSON.parse(readFileSync(f, 'utf8'));
+  return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? ''), root, record: () => read(join(stateDir, 'SCRATCH-task.json')), read };
+}
+
+test('L1 the launcher returns and records the exit code of a .bat and of a .ps1, in a path with a space', win, () => {
+  for (const [name, body, want] of [['j.bat', '@exit /b 7\r\n', 7], ['j.ps1', 'exit 9\r\n', 9], ['ok.bat', '@exit /b 0\r\n', 0]]) {
+    const r = launch(name, body);
+    assert.equal(r.code, want, name + ': ' + r.out);
+    const rec = r.record();
+    assert.equal(rec.exit, want, name);
+    assert.equal(rec.task, 'SCRATCH-task');
+    assert.ok(Date.parse(rec.endedAt) >= Date.parse(rec.startedAt), JSON.stringify(rec));
+  }
+});
+
+test('L2 while the job runs the record holds a start and no end', win, () => {
+  const r = launch('peek.bat', '@copy "%~dp0state\\SCRATCH-task.json" "%~dp0during.json" >nul\r\n');
+  assert.equal(r.code, 0, r.out);
+  const during = r.read(join(r.root, 'during.json'));
+  assert.ok(during.startedAt);
+  assert.equal(during.endedAt, null);
+  assert.equal(during.exit, null);
+});
+
+test('L3 a missing job script is a non-zero exit, in the process and in the record', win, () => {
+  const r = launch('gone.ps1', '', { create: false });
+  assert.notEqual(r.code, 0, r.out);
+  assert.equal(r.record().exit, r.code);
+});
+
+test('B1 register-blocklist-task.ps1 sets the headless launcher action (WhatIf, a faked task)', win, () => {
+  const root = mkdtempSync(join(tmpdir(), 'reg-block-'));
+  const bat = join(root, 'scheduled-blocklist-update.bat');
+  writeFileSync(bat, '@echo off\r\n');
+  writeFileSync(join(root, 'run-task.ps1'), 'rem stub\r\n');
+  const script = join(dirname(SCRIPT), 'register-blocklist-task.ps1');
+  // A function shadows the cmdlet, so the script never reads the real Task Scheduler.
+  const fake = "function Get-ScheduledTask { [pscustomobject]@{ Principal = [pscustomobject]@{ UserId = 'u' }; Triggers = @(); Actions = @([pscustomobject]@{ Execute = 'old.exe'; Arguments = ''; WorkingDirectory = '' }) } }";
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', fake + "; & '" + script + "' -BatPath '" + bat + "' -WorkingDirectory '" + root + "' -BackupDir '" + root + "' -WhatIf"], { encoding: 'utf8', windowsHide: true, timeout: 90000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const line = r.stdout.split(/\r?\n/).find((l) => l.startsWith('New:'));
+  assert.match(line, /conhost\.exe --headless powershell\.exe .*run-task\.ps1" -TaskName "CCv3-Blocklist-Update" -Script ".*scheduled-blocklist-update\.bat"/i);
 });
