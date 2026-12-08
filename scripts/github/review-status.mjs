@@ -159,6 +159,51 @@ export function appReviewersOf(config, repoName) {
 }
 const APP_NONE_NEED = Object.freeze({ greptile: false, coderabbit: false, held: null, source: 'app-config' });
 
+// ---------- card factory-repo-contract: the per-repo contract of a repo that is not the CCv3 repo ----------
+// appRepos["owner/name"] holds every field below and nothing else. A missing or bad field refuses the whole contract (fail closed).
+//   remote           the git remote name of the app clone (the land step uses it)
+//   required_checks  the github-actions job names that must end success on the head
+//   reviewers        'none' or 'greptile' (appReviewersOf)
+//   cli_review       whether pre-pr app mode runs the CodeRabbit CLI (card factory-prepr-app-mode)
+//   migrations       'none', or { dir, db_url_env, applied_table } (card factory-migration-gate). db_url_env is a variable NAME, never a url.
+// A database variable of the harness is refused: an app never reads the harness database.
+const HARNESS_DB_ENVS = ['CONTINUOUS_CLAUDE_DB_URL', 'DATABASE_URL', 'OPC_POSTGRES_URL'];
+const matches = (value, re) => typeof value === 'string' && re.test(value);
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const sameKeys = (value, keys) => isPlainObject(value) && Object.keys(value).sort().join() === [...keys].sort().join();
+const isRelativeDir = (v) => matches(v, /^[\w.-]+(\/[\w.-]+)*$/) && !v.split('/').some((part) => part === '.' || part === '..');
+const isMigrationRule = (v) => v === 'none' || (sameKeys(v, ['dir', 'db_url_env', 'applied_table']) && isRelativeDir(v.dir)
+  && matches(v.db_url_env, /^[A-Z][A-Z0-9_]*$/) && !HARNESS_DB_ENVS.includes(v.db_url_env) && matches(v.applied_table, /^[a-z_]\w*(\.[a-z_]\w*)?$/));
+const isJobList = (v) => Array.isArray(v) && v.length > 0 && v.every((n) => typeof n === 'string' && n.trim() !== '') && new Set(v).size === v.length;
+const CONTRACT_FIELDS = Object.freeze({
+  remote: (v) => matches(v, /^[A-Za-z0-9][\w.-]*$/),
+  required_checks: isJobList,
+  reviewers: (v) => v === 'none' || v === 'greptile',
+  cli_review: (v) => typeof v === 'boolean',
+  migrations: isMigrationRule,
+});
+
+/** Why an appRepos entry is no contract, or null. */
+function contractProblem(entry) {
+  if (!isPlainObject(entry)) return 'the appRepos entry is not an object';
+  const unknown = Object.keys(entry).filter((k) => !Object.hasOwn(CONTRACT_FIELDS, k));
+  if (unknown.length > 0) return `unknown field(s): ${unknown.join(', ')}`;
+  const bad = Object.keys(CONTRACT_FIELDS).filter((k) => !CONTRACT_FIELDS[k](entry[k]));
+  return bad.length > 0 ? `missing or bad field(s): ${bad.join(', ')}` : null;
+}
+
+/** { contract, problem } for `repoName` in `config`: exactly one of the two is null. The CCv3 repo has no app contract. */
+export function appContractOf(config, repoName) {
+  const want = String(repoName ?? '').toLowerCase();
+  const refused = (problem) => ({ contract: null, problem });
+  if (!want || PROOF_REPOS.has(want)) return refused('not an app repo');
+  const all = config?.appRepos;
+  const hits = isPlainObject(all) ? Object.keys(all).filter((k) => k.toLowerCase() === want) : [];
+  if (hits.length !== 1) return refused(hits.length === 0 ? 'no appRepos entry' : 'two appRepos keys name this repo');
+  const problem = contractProblem(all[hits[0]]);
+  return problem ? refused(problem) : { contract: all[hits[0]], problem: null };
+}
+
 export function needsCodeRabbitReview(labels) {
   return requiredBots(labels).coderabbit;
 }
@@ -1669,7 +1714,7 @@ export const REQUIRED_CHECK_RUNS = Object.freeze(['ratchets', 'hooks', 'agentic-
 const CHECKS_WAIT_MS = 10 * 60 * 1000;
 const isBadRun = (c) => c.status !== 'completed' || !['success', 'neutral', 'skipped'].includes(c.conclusion);
 // A look-alike name from another app is not one of the 8: it keeps the rule for other runs.
-const isRequiredRun = (c) => REQUIRED_CHECK_RUNS.includes(c.name) && c.app?.slug === 'github-actions';
+const isRequiredRun = (c, names) => names.includes(c.name) && c.app?.slug === 'github-actions';
 const runStart = (c) => Date.parse(c.started_at ?? c.created_at ?? '');
 const newerRun = (a, b) => ((b.id ?? 0) > (a.id ?? 0) || ((b.id ?? 0) === (a.id ?? 0) && runStart(b) > runStart(a)) ? b : a);
 
@@ -1679,9 +1724,9 @@ const workflowRunOf = (c) => /\/actions\/runs\/(\d+)\//.exec(c.details_url ?? ''
 
 /** name -> the newest try per workflow run of each required job on the head. A re-run has a higher id, so only its last try counts;
  *  a second workflow run of the same job is its own key, so its green job never hides a failure of the first. */
-function newestRequiredRuns(checkRuns) {
+function newestRequiredRuns(checkRuns, names) {
   const byName = new Map();
-  for (const c of checkRuns.filter(isRequiredRun)) {
+  for (const c of checkRuns.filter((r) => isRequiredRun(r, names))) {
     const tries = byName.get(c.name) ?? new Map();
     const key = workflowRunOf(c);
     tries.set(key, tries.has(key) ? newerRun(tries.get(key), c) : c);
@@ -1692,10 +1737,10 @@ function newestRequiredRuns(checkRuns) {
 
 /** The required jobs with no good run, in two kinds: `absent` (no run at all) and `ended` (no newest try failed or still runs,
  *  but one ended skipped or neutral). A running or failed newest try has its own check line instead. */
-function requiredGaps(newest) {
+function requiredGaps(newest, names) {
   const absent = [];
   const ended = [];
-  for (const n of REQUIRED_CHECK_RUNS) {
+  for (const n of names) {
     const runs = newest.get(n) ?? [];
     if (runs.length === 0) absent.push(n);
     else if (!runs.some(isBadRun) && runs.some((c) => c.conclusion !== 'success')) ended.push(n);
@@ -1723,6 +1768,7 @@ function missingChecksReason(missing, head, age) {
 
 /** One line for every required job whose newest run ended skipped or neutral: none of the 8 has a job-level if, so it must succeed. */
 const endedChecksReason = (ended, head) => `required checks ended skipped or neutral on head ${head.slice(0, 7)}: ${ended.join(', ')}. A required job must end success`;
+const noContractReason = (appContract) => `no app contract for this repo (${appContract?.problem ?? 'not read'}). Add its appRepos entry to review-router.config.json on CCv3 main (Dave's tap)`;
 
 // ---------- card re-gate-ready-a: READY from the engine record (report-only by default) ----------
 // The engine's record is evidence for READY. It never replaces a review in this card: with engine_gate.report_only true (the code
@@ -1818,7 +1864,7 @@ export function engineEvidence({ records = [], head, pinnedRunIds = [], startHea
   };
 }
 
-export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, reviews = [], comments = [], commentEdits, headCommittedAt, greptileAuto = true, commits = [], proofGate = true, appReviewers = 'greptile', nowMs = Date.now(), carry = null, engine = null }) {
+export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, reviews = [], comments = [], commentEdits, headCommittedAt, greptileAuto = true, commits = [], proofGate = true, appReviewers = 'greptile', appContract = null, nowMs = Date.now(), carry = null, engine = null }) {
   const head = pull.head.sha;
   const labels = pullLabelNames(pull);
   const dependabot = isDependabotPr(pull, commits);
@@ -1848,10 +1894,12 @@ export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, review
   // A required job counts by its newest try per workflow run only: a green re-run clears an old failure, a new failure blocks,
   // and a failure in one workflow run blocks whatever another run of the job did. Other runs keep their rule.
   const allRuns = checkRuns || [];
-  const required = newestRequiredRuns(allRuns);
+  // The CI floor: the CCv3 jobs for the CCv3 repo, the contract's required_checks for any other repo.
+  const floor = proofGate ? REQUIRED_CHECK_RUNS : appContract?.contract?.required_checks ?? [];
+  const required = newestRequiredRuns(allRuns, floor);
   const newestTries = new Set([...required.values()].flat());
-  const badRuns = allRuns.filter((c) => !isGreptileRun(c) && (!isRequiredRun(c) || newestTries.has(c))).filter(isBadRun);
-  const gaps = requiredGaps(required);
+  const badRuns = allRuns.filter((c) => !isGreptileRun(c) && (!isRequiredRun(c, floor) || newestTries.has(c))).filter(isBadRun);
+  const gaps = requiredGaps(required, floor);
   const baseRef = pull.base?.ref;
   const unresolved = threads.filter((t) => !t.isResolved).length;
   const outsideDiff = codeRabbitOutsideDiff({ head, reviews });
@@ -1878,11 +1926,12 @@ export function evaluate({ pull, combined, checkRuns, threads, bodyEdits, review
   for (const s of badStatuses) reasons.push(`status "${s.context}" is ${s.state}`);
   for (const c of badRuns) reasons.push(`check "${c.name}" is ${c.status}/${c.conclusion}`);
   // The CI workflows trigger only on pull_request to main: another base gets no runs, so it gets this line instead of the missing one.
-  // These lines apply only where the proof gate applies (PROOF_REPOS): another repo has its own workflows, not these 8 jobs.
+  // The base line applies only to the CCv3 repo (PROOF_REPOS). Another repo is held to the jobs of its contract, and with no contract it is not ready.
   // requiredChecksAgeMin: whole minutes since the push, set only when the missing line is written and the push time is known.
   let requiredChecksAgeMin = null;
   if (proofGate && baseRef !== 'main') reasons.push(`base branch "${baseRef ?? '(none)'}" is not main: the required checks run only for PRs to main`);
-  else if (proofGate) {
+  else if (!proofGate && !appContract?.contract) reasons.push(noContractReason(appContract));
+  else {
     if (gaps.absent.length > 0) {
       const age = pushAgeMs({ checkRuns: allRuns, headCommittedAt, nowMs });
       if (Number.isFinite(age)) requiredChecksAgeMin = Math.max(0, Math.floor(age / 60000));
@@ -2015,13 +2064,25 @@ function readGreptileAuto(baseRef) {
  */
 export function appReviewersFromMain(repoName, fromDir) {
   if (PROOF_REPOS.has(String(repoName ?? '').toLowerCase())) return 'greptile';
+  const config = configFromMain(fromDir);
+  return config === null ? 'greptile' : appReviewersOf(config, repoName);
+}
+
+/** The contract of `repoName` from the same read as appReviewersFromMain: { contract, problem }. Never the working tree, never a branch. */
+export function appContractFromMain(repoName, fromDir) {
+  const config = configFromMain(fromDir);
+  return config === null ? { contract: null, problem: 'review-router.config.json on main cannot be read' } : appContractOf(config, repoName);
+}
+
+/** review-router.config.json as committed on refs/heads/main of the clone that owns `fromDir`, parsed, or null on any read problem. */
+function configFromMain(fromDir) {
   const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1024 * 1024 };
   try {
     const common = execFileSync('git', ['-C', fromDir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], quiet).trim();
-    if (!common) return 'greptile';
+    if (!common) return null;
     const text = execFileSync('git', ['--git-dir', common, 'show', 'refs/heads/main:review-router.config.json'], quiet);
-    return appReviewersOf(JSON.parse(text), repoName);
-  } catch { return 'greptile'; }
+    return JSON.parse(text);
+  } catch { return null; }
 }
 
 /** appReviewersFromMain for the live repo, from the clone that holds this script. */
@@ -2219,6 +2280,7 @@ function readLiveInputs() {
     pull, combined, checkRuns, threads: rt.nodes, bodyEdits: readBodyEdits(prq.userContentEdits, bodyEditsPageReader(gh, owner, name, pr)), reviews, comments, commentEdits, headCommittedAt, greptileAuto, commits,
     proofGate: PROOF_REPOS.has(repo.toLowerCase()),
     appReviewers: readAppReviewers(),
+    appContract: appContractFromMain(repo, path.dirname(fileURLToPath(import.meta.url))),
     engine: readLiveEngine(pull),
   };
 }

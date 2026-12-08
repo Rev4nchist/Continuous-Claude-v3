@@ -44,6 +44,10 @@
   Every step is idempotent: re-running after a partial failure picks up where it stopped.
   -CleanupOnly skips steps 1-2 for a PR that is already merged.
 
+  App repos (-Repo other than CCv3): the remote and the required CI jobs come from the repo's contract, appRepos["owner/name"]
+  in review-router.config.json on main of the clone that holds this script. No valid contract refuses before any gh call.
+  -Remote may be left out; a -Remote that differs from the contract refuses. git-safe.ps1 is the one beside this script's checkout.
+
   One lander at a time: the ready check, the pre-merge re-check, the none-pick check and the migration gate run
   OUTSIDE the lock (the ready check is slow). The script takes a lock file ($env:CCV3_LAND_LOCK, else
   ~/.claude/state/land.lock) just before the merge call and holds it through the fetch, the fast-forward of main,
@@ -122,7 +126,8 @@ function Invoke-LandDecision([string[]]$DecisionArgs) {
 # (docs/github/auth-routing.md). Where it does not exist, gh's own default login is the account.
 $ghPersonal = Join-Path $HOME '.config\gh-personal'
 if (-not $env:GH_CONFIG_DIR -and (Test-Path $ghPersonal)) { $env:GH_CONFIG_DIR = $ghPersonal }
-$gitSafe = Join-Path $RepoPath 'scripts\git-safe.ps1'
+# git-safe.ps1 is the one of the checkout this script runs from: an app clone has no copy.
+$gitSafe = Join-Path $PSScriptRoot '..\git-safe.ps1'
 $done = [System.Collections.Generic.List[string]]::new()
 function Step($msg) { Write-Host "-> $msg" }
 # The one line land-none-check.mjs prints (the provenance line, or a WARNING under -IgnoreReview) goes into the LANDED summary.
@@ -153,6 +158,23 @@ function Get-RemoteRepoName([string]$Url) {
 }
 if (-not $isCcv3Repo -and -not $PSBoundParameters.ContainsKey('RepoPath')) {
   Fail "-Repo $Repo is not the CCv3 repo, so it needs an explicit -RepoPath (the clone of $Repo). The default path is the CCv3 clone. Nothing was merged."
+}
+# An app repo takes its remote and its required CI jobs from its contract: appRepos in review-router.config.json on main of the CCv3 clone that
+# holds this script (review-status.mjs appContractFromMain), never from the PR or the app clone. No valid contract: nothing runs.
+function Get-AppContract {
+  $stop = "no app contract for ${Repo}"
+  $mod = ([Uri](Join-Path $PSScriptRoot 'review-status.mjs')).AbsoluteUri
+  $out = 'import(process.argv.at(-3)).then(m => console.log(JSON.stringify(m.appContractFromMain(process.argv.at(-2), process.argv.at(-1)))), e => { console.error(e.message); process.exit(1) })' | node --input-type=module - $mod $Repo $PSScriptRoot 2>$null
+  if ($LASTEXITCODE) { Fail "$stop (review-status.mjs could not read it). Nothing was merged." }
+  try { $read = $out | Out-String | ConvertFrom-Json -ErrorAction Stop } catch { Fail "$stop (the read is not JSON). Nothing was merged." }
+  if (-not $read.contract) { Fail "$stop ($($read.problem)). Add its appRepos entry to review-router.config.json on CCv3 main, with Dave's tap. Nothing was merged." }
+  return $read.contract
+}
+$appContract = $null
+if (-not $isCcv3Repo) {
+  $appContract = Get-AppContract
+  if ($PSBoundParameters.ContainsKey('Remote') -and $Remote -cne $appContract.remote) { Fail "-Remote '$Remote' differs from the contract remote '$($appContract.remote)' of $Repo. Nothing was merged." }
+  $Remote = $appContract.remote
 }
 $remoteUrl = "$(git -C $RepoPath config --get "remote.$Remote.url" 2>$null)".Trim()
 $remoteRepoName = Get-RemoteRepoName $remoteUrl
@@ -619,7 +641,7 @@ if (-not $pull.merged -and -not $CleanupOnly) {
     # only gate. Fails closed on a read error, a cut-off page or an unreadable job list.
     Step "CI check gate for #$Pr at $($head.Substring(0,7))"
     $redChecks = @(Get-RedChecks $head)
-    $requiredNames = Get-RequiredCheckNames
+    $requiredNames = if ($isCcv3Repo) { Get-RequiredCheckNames } else { @($appContract.required_checks) }
     $notGreen = @(Get-MissingRequiredChecks $script:HeadCheckRuns $requiredNames)
     if ($redChecks.Count -or $notGreen.Count) {
       foreach ($rc in $redChecks) { Write-Host "  red: $rc" -ForegroundColor Red }

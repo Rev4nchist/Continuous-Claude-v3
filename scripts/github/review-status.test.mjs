@@ -3389,7 +3389,8 @@ const withCiJobs = (f) => {
   const have = new Set(f.checkRuns.map((c) => c.name));
   const at = f.checkRuns.find((c) => c.name === 'ratchets')?.started_at ?? f.headCommittedAt;
   const added = CI_GREEN.filter((j) => !have.has(j.name)).map((j, k) => ({ ...j, id: 900000000000 + k, started_at: at }));
-  return { ...f, checkRuns: [...f.checkRuns, ...added] };
+  // The fixtures hold proofGate false (their old PR bodies have no proof block), so their floor comes in as a contract: the same 8 jobs.
+  return { ...f, appContract: { contract: { ...APP_ENTRY, required_checks: CI_JOBS }, problem: null }, checkRuns: [...f.checkRuns, ...added] };
 };
 // The merged PR as it stood while open: only the PR state changes, so the reasons left are the review reasons.
 const asOpen = (f) => ({ ...f, pull: { ...f.pull, state: 'open', merged: false, draft: false, mergeable_state: 'clean' } });
