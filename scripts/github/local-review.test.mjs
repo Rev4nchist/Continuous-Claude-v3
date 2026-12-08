@@ -11,7 +11,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { BAND_MODEL, EXIT, MODEL_ALLOWLIST, defaultLedgerPath, finishRun, parseReviewOutput, reserveRun, runAgent as realRunAgent } from './cursor-review.mjs';
+import { BAND_MODEL, EXIT, MODEL_ALLOWLIST, checkShadowRun, countRuns, defaultLedgerPath, finishRun, parseReviewOutput, reserveRun, runAgent as realRunAgent } from './cursor-review.mjs';
 import {
   ENGINE_FILES, buildEngineEnv, checkPin, computeTrust, loadConfig, main, parseArgs, parseNameStatus, pinEngine, releaseSlot, resolveRange,
   pathspecDiffArgv, resolveTarget, reviewHead, routeBand, sweepTmp, takeSlot,
@@ -1597,7 +1597,7 @@ test('the backend gets the contract input and the engine opts: deps.runAgent, de
  * modelVerified and modelMismatch must be computed against input.model: runError voids a run only when modelMismatch is true.
  */
 const ENGINE_READS = {
-  run: ['durationMs', 'error', 'spawnedAt', 'status', 'stderr', 'stdout', 'timedOut', 'toolStats'],
+  run: ['durationMs', 'error', 'notStarted', 'spawnedAt', 'status', 'stderr', 'stdout', 'timedOut', 'toolStats'],
   parsed: ['modelMismatch', 'modelVerified', 'notRun', 'ok', 'problems', 'text', 'usage'],
 };
 
@@ -1633,10 +1633,10 @@ test('the engine reads exactly these fields of run and parsed, over an ok run, a
 
 /** Per call (ok, exit 1, time-out, spawn error, its retry), the pinned fields that the returned run and parsed objects do not have. */
 const missingKeys = (returned) => returned.map((r) => ({ run: ENGINE_READS.run.filter((k) => !r.run.includes(k)), parsed: ENGINE_READS.parsed.filter((k) => !r.parsed.includes(k)) }));
-const NO_ERR = { run: ['error', 'spawnedAt', 'toolStats'], parsed: ['notRun'] };
-// ok, exit 1, time-out, spawn error (error is set), its retry. notRun is a key only on a run that the agent did not start; spawnedAt and
-// toolStats are set by the real runAgent only, not by the test fixtures.
-const PINNED_MISSING_KEYS = [NO_ERR, NO_ERR, NO_ERR, { run: ['spawnedAt', 'toolStats'], parsed: ['notRun'] }, NO_ERR];
+const NO_ERR = { run: ['error', 'notStarted', 'spawnedAt', 'toolStats'], parsed: ['notRun'] };
+// ok, exit 1, time-out, spawn error (error is set), its retry. notRun and notStarted are keys only on a run that the agent did not start;
+// spawnedAt and toolStats are set by the real runAgent only, not by the test fixtures.
+const PINNED_MISSING_KEYS = [NO_ERR, NO_ERR, NO_ERR, { run: ['notStarted', 'spawnedAt', 'toolStats'], parsed: ['notRun'] }, NO_ERR];
 
 // ---------- the engine seam: trust and stages ----------
 
@@ -3052,7 +3052,22 @@ test('FX-S5: a live-range run holds its starts to local_review.weekly_live_cap o
   assert.equal(w.agentCalls.length, 0);
 });
 
-test('FX-F1: after the record, a live-range run appends one finish line to cli-pairs/sweep-runs.jsonl with the fields the sweep and READY read', async () => {
+test('SF-9: the weekly live cap refuses at reservation time, after the early quota check of the run passed with room', async () => {
+  // Breaks when: reserveCall drops the liveCap option, so only the early read-only check holds the config cap.
+  const w = liveWorld();
+  w.configPath = tempConfig(w, (c) => { c.local_review.weekly_live_cap = 3; });
+  seedStarts(w, 'branch-other', 2);
+  // The open-PR read comes after the early check and before the reservation: another session takes the last live start here.
+  const readOpenPr = async (query) => { w.prReads.push(query); seedStarts(w, 'branch-other', 1, { id: 'late-live' }); return null; };
+  const r = await liveRun(w, {}, { readOpenPr });
+  assert.equal(w.prReads.length, 1, `the early check passed, so the run reached the open-PR read: ${JSON.stringify(r)}`);
+  assert.equal(r.exit, EXIT.CAP, JSON.stringify(r));
+  assert.match(String(r.reason), /live-cap/);
+  assert.equal(w.reserveCalls.length, 1, 'the reservation is what refused');
+  assert.equal(w.agentCalls.length, 0);
+});
+
+test('FX-F1:after the record, a live-range run appends one finish line to cli-pairs/sweep-runs.jsonl with the fields the sweep and READY read', async () => {
   const w = liveWorld();
   mkdirSync(path.dirname(finishList(w)), { recursive: true });
   writeFileSync(finishList(w), '{"v":1,"runId":"earlier"}\n');
@@ -3351,4 +3366,163 @@ test('FX-T1: a head that is no longer the branch tip after the slot wait is refu
   assert.equal(w.reserveCalls.length + w.agentCalls.length + w.prepared, 0, 'nothing prepared or reserved');
   assert.deepEqual(activeKeys(slotsOf(w)), ['a'], 'its slot is released');
   assert.deepEqual(finishLines(w), []);
+});
+
+// ---------- card re-shadow-followups ----------
+
+// The three not-started results of the cursor backend. The first two come from the real runAgent (a busy grok gate, a hung hook preflight).
+// The third has the shape markCliConfigRace gives (not exported).
+const NOT_STARTED = {
+  'grok-busy': (spec) => realRunAgent(spec, { platform: 'linux', gateEnv: {}, gate: async () => ({ ok: false, reason: 'busy', waitedMs: 3_600_000 }) }),
+  'hook-bash-hang': (spec) => realRunAgent(spec, { platform: 'win32', gateEnv: {}, preflight: async () => ({ ok: false, reason: 'planted' }) }),
+  'cli-config-race': () => ({ status: 1, stdout: '', stderr: 'EPERM', timedOut: false, error: 'cli-config-race', notStarted: true, durationMs: 4000, waitedMs: 0 }),
+};
+
+/** The ledger lines of this run's own attempts, in file order: <phase><attempt>, plus ' notStarted'. Seeded ids start with 's-' or 'other'. */
+function attemptTrail(w) {
+  const mine = lines(w.cursorLedger).filter((l) => !/^(s-|other)/.test(l.id));
+  const ids = mine.filter((l) => l.phase === 'start').map((l) => l.id);
+  return mine.map((l) => `${l.phase}${ids.indexOf(l.id) + 1}${l.notStarted === true ? ' notStarted' : ''}`);
+}
+const quotaUsed = (w) => countRuns(lines(w.cursorLedger), { now: NOW, ref: 'branch-feat-x' });
+const nearBranchCap = (runs) => { const w = liveWorld({ runs }); seedStarts(w, 'branch-feat-x', 7, { shadow: true }); return w; };
+
+test('SF-1: an attempt that never started gets one end row with notStarted, before the retry is reserved', async (t) => {
+  // Breaks when: endLine drops notStarted, the end row waits for the retry reservation, or a run id gets two end rows.
+  await t.test('at the shadow branch cap the retry is admitted and the quota count is unchanged', async () => {
+    const w = nearBranchCap([NOT_STARTED['grok-busy'], agentRun()]);
+    const r = await liveRun(w);
+    assert.equal(w.agentCalls.length, 2, `the retry ran: ${JSON.stringify(r)}`);
+    assert.equal(r.exit, EXIT.OK, JSON.stringify(r));
+    assert.equal(quotaUsed(w), 8, '7 seeded starts and the retry: the attempt that never started is not counted');
+    assert.deepEqual(checkShadowRun(w.cursorLedger, 'branch-feat-x', { now: () => NOW }), { ok: false, reason: 'shadow-ref-cap', count: 8 });
+  });
+
+  await t.test('each not-started error is retried, and its end row comes before the retry start', async () => {
+    for (const [error, notStarted] of Object.entries(NOT_STARTED)) {
+      const w = liveWorld({ runs: [notStarted, agentRun()] });
+      const r = await liveRun(w);
+      assert.equal(r.exit, EXIT.OK, `${error} ${JSON.stringify(r)}`);
+      assert.equal(w.agentCalls.length, 2, `${error}: retried`);
+      assert.deepEqual(attemptTrail(w), ['start1', 'end1 notStarted', 'start2', 'end2'], error);
+    }
+  });
+
+  await t.test('a refused retry reservation leaves one end row for the unstarted attempt, also when the record write fails', async () => {
+    for (const [label, over] of [['record written', {}], ['record write fails', { writeRecord: () => { throw new Error('planted'); } }]]) {
+      // Another session takes a start on the branch while this attempt waits, so the retry meets the cap although the attempt is freed.
+      const taken = (spec) => { seedStarts(w, 'branch-feat-x', 1, { shadow: true, id: 'other-1' }); return NOT_STARTED['grok-busy'](spec); };
+      const w = nearBranchCap([taken, agentRun()]);
+      const r = await liveRun(w, {}, over);
+      assert.equal(r.exit, EXIT.FAILED, `${label} ${JSON.stringify(r)}`);
+      assert.equal(w.reserveCalls.length, 2, `${label}: the retry asked for a start`);
+      assert.equal(w.agentCalls.length, 1, `${label}: and did not get one`);
+      if (r.recordPath) assert.ok(readRecord(r).problems.some((p) => /retry was not reserved \(shadow-ref-cap\)/.test(p)), JSON.stringify(readRecord(r).problems));
+      assert.deepEqual(attemptTrail(w), ['start1', 'end1 notStarted'], label);
+      assert.equal(quotaUsed(w), 8, `${label}: 7 seeded starts and the other session's`);
+    }
+  });
+
+  await t.test('two attempts that never started use no quota and have one end row each', async () => {
+    const w = nearBranchCap([NOT_STARTED['grok-busy'], NOT_STARTED['grok-busy']]);
+    const r = await liveRun(w);
+    assert.equal(r.exit, EXIT.FAILED, JSON.stringify(r));
+    assert.equal(w.agentCalls.length, 2, `the retry ran: ${JSON.stringify(r)}`);
+    assert.deepEqual(attemptTrail(w), ['start1', 'end1 notStarted', 'start2', 'end2 notStarted']);
+    assert.equal(quotaUsed(w), 7);
+  });
+
+  await t.test('control: an attempt that started keeps the order of today (reserve the retry, then end the first)', async () => {
+    const w = liveWorld({ runs: [spawnErrRun(), agentRun()] });
+    assert.equal((await liveRun(w)).exit, EXIT.OK);
+    assert.deepEqual(attemptTrail(w), ['start1', 'start2', 'end1', 'end2']);
+    const full = nearBranchCap([spawnErrRun(), agentRun()]);
+    assert.equal((await liveRun(full)).exit, EXIT.FAILED);
+    assert.equal(full.agentCalls.length, 1, 'a started attempt is counted, so the retry meets the cap');
+    assert.deepEqual(attemptTrail(full), ['start1', 'end1']);
+  });
+});
+
+test('SF-6: the default open-PR reader refuses a list whose first entry is not a pull; only an empty list means no PR', async () => {
+  // Breaks when: a [null] answer reads as "no open PR", so the draft, author and label rules are skipped.
+  const through = async (list) => {
+    const w = liveWorld();
+    const r = await liveRun(w, {}, { readOpenPr: undefined, gh: async (args) => { w.ghCalls.push(args); return list; } });
+    return { w, r };
+  };
+  const empty = (await through([])).r;
+  assert.equal(empty.exit, EXIT.OK, `an empty list is no PR: ${JSON.stringify(empty)}`);
+  // The shapes that are refused already come first; the null entries are last.
+  for (const list of [[false], [{}], ['x'], [[]], [null], [null, openPr()]]) {
+    const { w, r } = await through(list);
+    assertRefused(w, r, /open PR|pull request/i, JSON.stringify(list));
+  }
+});
+
+test('SF-8: each waiting entry keeps its own wait limit; an entry with no limit is judged by the caller', async (t) => {
+  // Breaks when: the waiting list ages every entry by the wait limit of the run that reads it.
+  const MINUTE = 60_000;
+  const busyFile = () => { const file = slotFile(); seedSlots(file, [entry('a', 1), entry('b', 2)]); return file; };
+  const waiting = (file) => activeKeys(file.replace(/\.json$/, '.waiting.json'));
+  const pending = [];
+  const arrive = (file, runKey, waitMs, at) => {
+    const x = { clock: at, wake: null };
+    const sleep = () => new Promise((resolve) => { x.wake = resolve; });
+    x.done = takeSlot(slotArgs(file, { runKey, waitMs, maxWaiting: 1 }), slotDeps({ now: () => x.clock, sleep }));
+    pending.push(x);
+    return x;
+  };
+  const later = NOW + 15 * MINUTE; // past 1 min + the 10 min grace, inside 60 min, and the two active slots are still live
+  try {
+    await t.test('control: an entry with no limit (an older engine copy) falls back to the limit of the caller', () => {
+      for (const [waitMs, expected] of [[MINUTE, ['new']], [60 * MINUTE, ['old']]]) {
+        const file = busyFile();
+        seedSlots(file.replace(/\.json$/, '.waiting.json'), [entry('old', 11)]);
+        arrive(file, 'new', waitMs, later);
+        assert.deepEqual(waiting(file), expected, `caller wait ${waitMs / MINUTE} min`);
+      }
+    });
+    await t.test('a short-wait caller does not drop a long-wait waiter', async () => {
+      const file = busyFile();
+      arrive(file, 'long-waiter', 60 * MINUTE, NOW);
+      const short = arrive(file, 'short-caller', MINUTE, later);
+      assert.deepEqual(waiting(file), ['long-waiter'], 'a short-wait caller must not drop a long-wait waiter');
+      assert.equal((await short.done).reason, 'queue-full');
+    });
+    await t.test('a waiter past its own limit holds no place for a long-wait caller', () => {
+      const file = busyFile();
+      arrive(file, 'short-waiter', MINUTE, NOW);
+      arrive(file, 'long-caller', 60 * MINUTE, later);
+      assert.deepEqual(waiting(file), ['long-caller'], 'a waiter past its own limit holds no place for a long-wait caller');
+    });
+  } finally {
+    for (const x of pending) { x.clock = NOW + 600 * MINUTE; x.wake?.(); }
+    await Promise.allSettled(pending.map((x) => x.done));
+  }
+});
+
+test('SF-3f: every agent call of the engine (first, retry, verify) is reserved through deps.reserveRun: the sweep holds its ceiling there', async (t) => {
+  // Breaks when: one agent call reserves with the imported reserveRun, or with none, so the reserveRun the sweep binds cannot refuse it.
+  const admit = (n) => {
+    let calls = 0;
+    return { reserveRun: (...a) => { calls += 1; return calls > n ? { ok: false, reason: 'sweep-ceiling', count: 50 } : reserveRun(...a); } };
+  };
+
+  await t.test('the first attempt: a refusal gives exit 3 with the reason text the sweep reads, and no agent call', async () => {
+    const w = world();
+    const r = await run(w, {}, admit(0));
+    assert.deepEqual([r.exit, r.reason, w.agentCalls.length], [EXIT.CAP, 'sweep-ceiling reached (50)', 0]);
+  });
+
+  await t.test('the retry', async () => {
+    const w = world({ runs: [spawnErrRun(), agentRun()] });
+    await run(w, {}, admit(1));
+    assert.equal(w.agentCalls.length, 1);
+  });
+
+  await t.test('the verify calls of a v2 run', async () => {
+    const w = verifyWorld([finding({ pReal: 0.9 })]);
+    await run(w, V2, admit(1));
+    assert.equal(w.agentCalls.length, 1, 'the review call only');
+  });
 });

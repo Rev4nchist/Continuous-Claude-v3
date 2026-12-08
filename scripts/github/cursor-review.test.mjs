@@ -2396,3 +2396,89 @@ test('FX-L11: a damaged ledger line counts as a start for a shadow reservation (
   assert.equal(fxShadow(damaged(), {}, { shadowReserve: 4, liveCap: 4 }).ok, true, 'room for one more');
   assert.equal(fxPlain(damaged(), {}, { cap: 2 }).ok, true, 'other reviews: damaged lines still count in no cap');
 });
+
+test('SF-3a: reserveRun holds a sweep start to sweepCeiling, under the ledger lock', async (t) => {
+  // Breaks when: the ceiling is checked outside reserveRun, outside its lock, or counts other rows than the sweep precheck counts.
+  const sweepStart = (file, ref = 'branch-sweep') => fxPlain(file, { ref }, { sweepCeiling: 50 });
+
+  await t.test('two starts at 49 live starts: the first is allowed, the second is refused and writes nothing', () => {
+    const file = ledgerWith(fxRows(49, { prefix: 'p' }));
+    assert.equal(sweepStart(file, 'branch-one').ok, true);
+    const before = fxText(file);
+    assert.deepEqual(sweepStart(file, 'branch-two'), { ok: false, reason: 'sweep-ceiling', count: 50 });
+    assert.equal(fxText(file), before);
+  });
+
+  await t.test('shadow starts and damaged lines count; eval refs, other purposes, old and notStarted runs do not', () => {
+    const file = ledgerWith([
+      ...fxRows(47, { prefix: 'p' }), ...fxRows(1, { prefix: 's', shadow: true }), '{"ts":"2026-',
+      ...fxRows(10, { prefix: 'ev', ref: 'eval-7-abcd1234' }), ...fxRows(10, { prefix: 'b', purpose: 'bench' }),
+      ...fxRows(10, { prefix: 'old', ts: NOW - WEEK_MS - 60_000 }),
+      ...fxRows(1, { prefix: 'ns' }), JSON.stringify({ ts: new Date(NOW - 500).toISOString(), phase: 'end', id: 'ns-0', purpose: 'review', notStarted: true }),
+    ]);
+    assert.equal(sweepStart(file, 'branch-one').ok, true, '47 + 1 shadow + 1 damaged = 49: one more fits');
+    assert.equal(sweepStart(file, 'branch-two').reason, 'sweep-ceiling');
+  });
+
+  await t.test('control: a start without sweepCeiling is not held at 50', () => {
+    assert.equal(fxPlain(ledgerWith(fxRows(60, { prefix: 'p' })), { ref: 'branch-pr' }).ok, true);
+  });
+
+  await t.test('a ledger that cannot be read refuses a sweep start (fail closed)', () => {
+    const asFolder = path.join(tmp('sweep-unreadable'), 'ledger.jsonl');
+    mkdirSync(asFolder, { recursive: true });
+    assert.equal(sweepStart(asFolder).reason, 'ledger-unreadable');
+  });
+
+  await t.test('six processes at 49 live starts get exactly one start between them', { timeout: 120_000 }, async () => {
+    const dir = tmp('sweep-race');
+    const file = path.join(dir, 'ledger.jsonl');
+    writeFileSync(file, `${fxRows(49, { ts: Date.now() - 60_000 }).join('\n')}\n`);
+    const script = path.join(dir, 'reserve.mjs');
+    writeFileSync(script, `import { reserveRun } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'cursor-review.mjs')).href)};
+const [file, ref, at] = process.argv.slice(2);
+while (Date.now() < Number(at)) await new Promise((r) => setTimeout(r, 5));
+const r = reserveRun(file, { ref, model: 'grok-4.7-high', band: 'MID', purpose: 'review' }, { sweepCeiling: 50, lockWaitMs: 60000 });
+process.stdout.write(JSON.stringify(r));
+`);
+    const at = String(Date.now() + 2000);
+    const one = (i) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [script, file, `branch-race-${i}`, at], { windowsHide: true });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (c) => { out += c; });
+      child.stderr.on('data', (c) => { err += c; });
+      child.on('error', reject);
+      child.on('close', () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(`no answer: ${err}`)); } });
+    });
+    const answers = await Promise.all([0, 1, 2, 3, 4, 5].map(one));
+    assert.equal(answers.filter((r) => r.ok).length, 1, `${answers.filter((r) => r.ok).length} of 6 got a start`);
+    assert.deepEqual([...new Set(answers.filter((r) => !r.ok).map((r) => r.reason))], ['sweep-ceiling']);
+  });
+});
+
+test('SF-2: after a ledger tail with no newline,the next start line and end line begin on a new line', async (t) => {
+  // Breaks when: reserveRun or finishRun appends straight onto a torn line, so the new line is lost inside the damaged one.
+  const torn = () => {
+    const file = ledgerWith([]);
+    writeFileSync(file, '{"ts":"2026-11-02T11:00:00.000Z","phase":"sta');
+    return file;
+  };
+
+  await t.test('reserveRun: with a torn tail and shadowReserve 2 the second start is refused', () => {
+    const file = torn();
+    const first = fxShadow(file, {}, { shadowReserve: 2 });
+    assert.equal(first.ok, true, 'the torn line is 1 of the 2');
+    const second = fxShadow(file, {}, { shadowReserve: 2 });
+    assert.equal(second.reason, 'shadow-reserve', `the torn line and the first start fill the reserve: ${JSON.stringify(second)}`);
+    assert.deepEqual(readLedger(file).entries.map((e) => e.id), [first.id]);
+    assert.equal(readLedger(file).damaged, 1);
+  });
+
+  await t.test('finishRun: the end line can be read back', () => {
+    const file = torn();
+    finishRun(file, 'run-1', { ref: 'branch-feat-x', exit: 1, notStarted: true }, { now: () => NOW });
+    assert.deepEqual(readLedger(file).entries.map((e) => [e.phase, e.id]), [['end', 'run-1']]);
+    assert.equal(readLedger(file).damaged, 1);
+  });
+});
