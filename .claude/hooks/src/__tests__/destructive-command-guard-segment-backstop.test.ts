@@ -46,6 +46,10 @@ const asks = (command: string, tool: string): boolean => classifyDestructive(com
 const missed = (calls: string[], wraps: Array<(c: string) => string>, tool: string): string[] =>
   calls.flatMap((c) => wraps.map((w) => w(c))).filter((c) => !asks(c, tool));
 
+// Wall-clock limit of G6 and H2. In the full parallel suite the inputs took 50 to 61 ms (2026-12-08), and 10 to 43 ms alone.
+// The quadratic quote read that H2 guards took 145 ms and 703 ms alone, so 100 ms still fails it.
+const SLOW_MS = 100;
+
 describe('G: segment-row backstop', () => {
   it('G1: Bash comment and heredoc', () => {
     expect(missed(CALLS, BASH_WRAPS, 'Bash')).toEqual([]);
@@ -70,7 +74,7 @@ describe('G: segment-row backstop', () => {
     ];
     expect(allowed.filter((c) => asks(c, 'Bash'))).toEqual([]);
   });
-  it('G6: long lines stay under 50 ms', () => {
+  it('G6: long lines stay under 100 ms', () => {
     const inputs = ['curl '.repeat(4000), 'az rest '.repeat(2500), 'curl -X DELETE ' + 'management.azure.com/'.repeat(1000),
       'fab stop ' + '.capacities'.repeat(2000), 'az resource delete ' + 'Microsoft.Fabric/'.repeat(1200), 'a\n'.repeat(10000),
       'az fabric '.repeat(2000), '"'.repeat(20000)];
@@ -78,12 +82,12 @@ describe('G: segment-row backstop', () => {
     for (const command of inputs) {
       for (const tool of ['Bash', 'PowerShell']) {
         let best = Infinity;
-        for (let i = 0; i < 6 && best >= 50; i += 1) {
+        for (let i = 0; i < 6 && best >= SLOW_MS; i += 1) {
           const start = performance.now();
           classifyDestructive(command, 0, tool);
           if (i > 0) best = Math.min(best, performance.now() - start);
         }
-        if (best >= 50) slow.push(`${tool} ${Math.round(best)} ms: ${command.slice(0, 24)}`);
+        if (best >= SLOW_MS) slow.push(`${tool} ${Math.round(best)} ms: ${command.slice(0, 24)}`);
       }
     }
     expect(slow).toEqual([]);
@@ -140,17 +144,17 @@ describe('H: counsel probes on the source', () => {
     expect(COUNSEL.filter(([, tool, c]) => !asks(c, tool)).map(([id, tool]) => `${id} ${tool}`)).toEqual([]);
     expect(CONTROLS.filter(([tool, c]) => asks(c, tool))).toEqual([]);
   });
-  it('H2: probe 9, many heredoc openers stay under 50 ms', () => {
+  it('H2: probe 9, many heredoc openers stay under 100 ms', () => {
     const openers = "cat <<'A'\nA\n";
     const slow: string[] = [];
     for (const command of [openers.repeat(1666), 'echo "\n' + openers.repeat(1660) + 'echo >log \\\nhi']) {
       let best = Infinity;
-      for (let i = 0; i < 6 && best >= 50; i += 1) {
+      for (let i = 0; i < 6 && best >= SLOW_MS; i += 1) {
         const start = performance.now();
         classifyDestructive(command, 0, 'Bash');
         if (i > 0) best = Math.min(best, performance.now() - start);
       }
-      if (best >= 50) slow.push(`${Math.round(best)} ms`);
+      if (best >= SLOW_MS) slow.push(`${Math.round(best)} ms`);
     }
     expect(slow).toEqual([]);
   }, 60000);
