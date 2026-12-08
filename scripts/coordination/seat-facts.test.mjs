@@ -118,6 +118,34 @@ const FILES = 'card.mjs,card.test.mjs';
 const go = (e, head, extra = []) => e.run(['go', '--lane', LANE, '--head', head, '--files', FILES, ...extra]);
 const checkGo = (e, head, lane = LANE) => e.run(['check-go', '--lane', lane, '--head', head]);
 
+// ---------- the stand-in seams never decide who writes into the real store ----------
+
+/** A temp home whose own lane CLI is the stub, so "the real store" of the child is under this home and never the machine's. */
+function fakeHome() {
+  const home = makeTempDir('seat-facts-home-');
+  const scripts = path.join(home, '.claude', 'scripts');
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(path.join(scripts, 'lane.mjs'), readFileSync(stubLaneCli(makeTempDir('seat-facts-stub-')), 'utf8'));
+  return { home, factsRoot: path.join(home, '.claude', 'state', 'seat-facts'), rows: path.join(home, '.claude', 'state', 'seat-facts', 'rows') };
+}
+
+const rowCount = (dir) => (existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith('.json')).length : 0);
+
+for (const [name, dirOf] of [
+  ['SEAT_FACTS_DIR unset', () => ''],
+  ['SEAT_FACTS_DIR is the real store', (h) => h.rows],
+  ['SEAT_FACTS_DIR is under the real store', (h) => path.join(h.factsRoot, 'other', '..', 'rows')],
+]) {
+  test(`S1: seams on, ${name}: a stand-in lane CLI and session id do not make a seat; go writes nothing and exits 4`, () => {
+    const repo = makeRepo(); const e = makeEnv(repo); const h = fakeHome();
+    const r = e.run(['go', '--lane', LANE, '--head', repo.G, '--files', FILES], 'holder', {
+      SEAT_FACTS_DIR: dirOf(h), HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: OTHER,
+    });
+    assert.equal(r.status, 4, r.out);
+    assert.equal(rowCount(h.rows), 0, 'no row in the real store of this home');
+  });
+}
+
 // ---------- T1 to T4: the go row ----------
 
 test('T1: a go by the holder of re-program writes one row with every field', () => {
