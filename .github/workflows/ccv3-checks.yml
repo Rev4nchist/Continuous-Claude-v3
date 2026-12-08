@@ -172,6 +172,9 @@ jobs:
       - name: every checkout sets persist-credentials false (zizmor artipacked)
         timeout-minutes: 5
         run: node --test scripts/ratchets/ccv3-checks-persist-credentials.test.mjs
+      - name: extract-taste host check and workspace rule (no browser)
+        timeout-minutes: 5
+        run: node --test .claude/skills/extract-taste/net-guard.test.mjs
       - name: Install root dev dependencies (Playwright test runner, no scripts, no browser download)
         timeout-minutes: 5
         run: npm ci --ignore-scripts

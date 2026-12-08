@@ -1,5 +1,6 @@
 .claude/scripts/security/cf-validate.test.mjs
 .claude/scripts/security/sink-spy.test.mjs
+.claude/skills/extract-taste/net-guard.test.mjs ci
 .claude/skills/fleetops-refresh/upload-html.test.mjs ci
 scripts/architecture/build-system-map.test.mjs ci
 scripts/coordination/export-dash-data.test.mjs
