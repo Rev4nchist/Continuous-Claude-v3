@@ -165,15 +165,17 @@ function sendWord(text, lane, mergeSha, d) {
 
 /** The -NoSync recheck: the merge is real and is on fork/main. The sync checks wait for SYNC NOW. */
 function partialRecheck({ pr, lane }, mergeSha, hold, d) {
-  // The merge is done, so a failed fetch does not throw: the land lines must stay in the output.
-  if (d.git(['fetch', 'fork']).status !== 0) {
-    return { ok: false, exitCode: 2, lines: [`FAIL partial recheck PR ${pr}: git fetch failed after the merge ${short(mergeSha)}. No LAND DONE.`] };
+  const failed = (why) => ({ ok: false, lines: [`FAIL partial recheck PR ${pr}: ${why}. No LAND DONE.`] });
+  // The merge is done, so nothing here may throw out of this function: the land lines must stay in the output.
+  try {
+    if (d.git(['fetch', 'fork']).status !== 0) return { ...failed(`git fetch failed after the merge ${short(mergeSha)}`), exitCode: 2 };
+    if (d.git(['merge-base', '--is-ancestor', mergeSha, 'refs/remotes/fork/main']).status !== 0) return failed(`${short(mergeSha)} is not on fork/main`);
+  } catch (err) {
+    return { ...failed(`${String(err.message).split('\n')[0]} after the merge ${short(mergeSha)}`), exitCode: 2 };
   }
-  if (d.git(['merge-base', '--is-ancestor', mergeSha, 'refs/remotes/fork/main']).status !== 0) {
-    return { ok: false, lines: [`FAIL partial recheck PR ${pr}: ${short(mergeSha)} is not on fork/main. No LAND DONE.`] };
-  }
-  // send-word.mjs fills TIME from its own clock read and refuses a word without it.
-  const done = `LAND DONE PR ${pr} lane ${lane} merge ${short(mergeSha)} at TIME: merged and on fork/main. NOT synced: SYNC NOW pending (${hold.word}). Main CI not read.`;
+  // send-word.mjs fills TIME from its own clock read and refuses a word without it. The sha is named by its last two characters:
+  // the listed-id scan reads any run of three or more digits, inside a sha too.
+  const done = `LAND DONE PR ${pr} lane ${lane} at TIME: merge sha ends in ${mergeSha.slice(-2)}, merged and on fork/main. NOT synced: SYNC NOW pending (${hold.word}). Main CI not read.`;
   const lines = [`PASS partial recheck PR ${pr}: merged, ${short(mergeSha)} on fork/main`, `SYNC NOW pending, open: ${hold.text}`, done,
     `After the run ends: sync from main, then node scripts/coordination/post-land.mjs recheck --pr ${pr} --lane ${lane}`];
   if (!d.recheckOn(d.env)) return { ok: true, lines: [...lines, 'NOTE seat.builderRecheck is off: the seat sends LAND DONE'] };
