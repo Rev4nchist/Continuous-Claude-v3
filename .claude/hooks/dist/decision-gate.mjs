@@ -503,9 +503,9 @@ var init_trace_boot = __esm({
 // src/decision-gate.ts
 init_trace_boot();
 import { spawnSync as spawnSync2 } from "child_process";
-import { existsSync as existsSync4, readFileSync as readFileSync7 } from "fs";
+import { existsSync as existsSync5, readFileSync as readFileSync8 } from "fs";
 import { homedir as homedir6 } from "os";
-import { isAbsolute as isAbsolute2, join as join7, posix as posix2, resolve as resolve3 } from "path";
+import { isAbsolute as isAbsolute2, join as join8, posix as posix2, resolve as resolve3 } from "path";
 
 // src/pr-opened-review-loop.ts
 init_trace_boot();
@@ -2524,6 +2524,87 @@ var ghRemote2 = (git) => ghRemote(git);
 var openPrKey2 = openPrKey;
 var needsGithubField2 = needsGithubField;
 
+// src/shared/standing-open.ts
+init_trace_boot();
+import { createHash } from "node:crypto";
+import { existsSync as existsSync4, readFileSync as readFileSync7, readdirSync as readdirSync2 } from "node:fs";
+import { join as join7 } from "node:path";
+function readGoRows(home) {
+  const dir = join7(home, ".claude", "state", "seat-facts", "rows");
+  if (!existsSync4(dir)) return [];
+  return readdirSync2(dir).filter((n) => n.endsWith(".json")).map((name) => ({ name, text: readFileSync7(join7(dir, name), "utf8") }));
+}
+function canon(v) {
+  if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}`;
+  return JSON.stringify(v) ?? "null";
+}
+var sha256 = (text) => createHash("sha256").update(text).digest("hex");
+function passRow(text) {
+  try {
+    const row = JSON.parse(text);
+    const { digest, ...rest } = row;
+    return row.schema === 1 && row.result === "PASS" && typeof row.lane === "string" && digest === sha256(canon(rest)) ? row : null;
+  } catch {
+    return null;
+  }
+}
+function hasGoRow(files, head) {
+  return files.some((f) => {
+    const row = passRow(f.text);
+    if (row === null || row.head !== head) return false;
+    if (row.kind === "go") return true;
+    if (row.kind !== "go-kept") return false;
+    const anchor = files.find((a) => a.name === row.facts?.anchor);
+    const go = anchor ? passRow(anchor.text) : null;
+    return go !== null && go.kind === "go" && go.lane === row.lane;
+  });
+}
+var FIELD_FLAGS = /* @__PURE__ */ new Set(["-F", "--field", "-f", "--raw-field"]);
+var TYPED_FLAGS = /* @__PURE__ */ new Set(["-F", "--field"]);
+var FIELD_KEYS = /* @__PURE__ */ new Set(["head", "base", "title", "body", "draft"]);
+function draftCreateOf(words, repo) {
+  const fields = /* @__PURE__ */ new Map();
+  let endpoint = false;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w.toLowerCase() === `repos/${repo}/pulls`.toLowerCase() && !endpoint) {
+      endpoint = true;
+      continue;
+    }
+    if ((w === "-X" || w === "--method") && words[i + 1] === "POST") {
+      i++;
+      continue;
+    }
+    if (!FIELD_FLAGS.has(w)) return null;
+    const pair = words[++i] ?? "";
+    const eq = pair.indexOf("=");
+    const key = pair.slice(0, eq);
+    if (eq <= 0 || !FIELD_KEYS.has(key) || fields.has(key)) return null;
+    fields.set(key, { value: pair.slice(eq + 1), typed: TYPED_FLAGS.has(w) });
+  }
+  const draft = fields.get("draft");
+  const body = fields.get("body");
+  const head = fields.get("head")?.value ?? "";
+  if (!endpoint || draft?.value !== "true" || !draft.typed || head === "" || head.includes(":")) return null;
+  if (!body || !body.typed || !body.value.startsWith("@") || body.value.length < 2 || body.value === "@-") return null;
+  if ([...fields].some(([key, f]) => key !== "body" && f.typed && f.value.startsWith("@"))) return null;
+  return { head, bodyPath: body.value.slice(1) };
+}
+var MAX_AGE_MS2 = 24 * 36e5;
+var FUTURE_SLACK_MS = 5 * 6e4;
+function stampProves(raw, head, body, now) {
+  if (raw === null || body === null) return false;
+  try {
+    const s = JSON.parse(raw);
+    const age = now - Date.parse(String(s.at));
+    const docsOnly = s.cr_skipped === true && s.cr_skip_reason === "docs-only" && s.cr_docs_only === true && s.docs_verified === true;
+    return s.head === head && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body);
+  } catch {
+    return false;
+  }
+}
+
 // src/decision-gate.ts
 var HOOK = "decision-gate";
 var noCreds = stripCredentials;
@@ -2546,7 +2627,7 @@ var PUSH_REFSPEC_WHY = "a refspec that names a ref outside refs/heads and refs/t
 var PUSH_REPO_OPT_WHY = "a --repo option names the push target, so the remote this gate reads is not where the push goes. Name the fork remote and push from the repo.";
 var PUSH_ORIGIN_WHY = "a push to origin is never allowed: origin is upstream (parcadei), not the fork. Push to the fork remote.";
 var pushUnresolvedWhy = (what) => `${what}, so its ship decision cannot be found. Name the remote and branch (git push fork <branch>) and run it from the repo.`;
-var STORE_WHY = "only decision-ledger writes the decision store, from Dave's tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion.";
+var STORE_WHY = "only decision-ledger writes the decision store, from Dave's tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts): only node scripts/coordination/seat-facts.mjs writes it, and a read stays allowed.";
 var PAID_MENTION_RE = /@coderabbitai/i;
 var PAID_FLAG_RE = /use[-_\s]*credits/i;
 var PAID_WHY = "a paid CodeRabbit request runs only through node scripts/github/cr-paid.mjs post --pr N, which reads Dave's priced yes.";
@@ -2672,6 +2753,8 @@ var CORRUPT_EFFECT = "folders outside CCv3 were not checked for Dave's tap (noth
 var registryCorruptWhy = (file, dir) => `the project registry ${prose(fwd2(file))} exists but cannot be parsed (read twice), so this folder (${at(dir)}) cannot be checked for Dave's tap, and a push, PR create or merge outside CCv3 stays blocked. Fix the file (valid JSON with a projects list), or ask Dave.`;
 var norm = (p) => p.replace(/\\/g, "/").toLowerCase();
 var STORE_PATH_RE = /ccv3-mods\/decisions\.json(?:\.|$)/;
+var GO_STORE_PATH_RE = /\.claude\/state\/seat-facts(?:\/|$)/;
+var GO_STORE_TEXT_RE = /\.claude\/+state\/+seat-facts(?![\w.-])/;
 var STORE_TEXT_RE = /ccv3-mods\/+decisions\.json(?![\w-])/;
 function dropAliasSuffix(p) {
   const cut = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1;
@@ -2681,7 +2764,7 @@ function dropAliasSuffix(p) {
 function isStorePath(p, deps, cwd) {
   const full = norm(resolve3(cwd, dropAliasSuffix(p)));
   const store = norm(decisionsPath2(deps.env));
-  return STORE_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
+  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
 }
 var escRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function readCopyRe(deps) {
@@ -2705,6 +2788,8 @@ var LOOP_RE = /\b(?:for|foreach|while|until|xargs|seq)\b|ForEach-Object|\d+\.\.\
 function writesStoreText(text, deps) {
   if (USE_TAP_RE.test(text) || CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text)) return true;
   const flat = text.replace(/\\/g, "/");
+  const go = norm(flat);
+  if ([go, squashQuotes(go)].some((t) => GO_STORE_TEXT_RE.test(t)) && WRITE_SIGNAL_RE.test(flat)) return true;
   const lower = norm(flat.replace(readCopyRe(deps), " "));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath2(deps.env)));
   const code = CODE_SIGNAL_RE.test(text);
@@ -3731,7 +3816,7 @@ function knownDirs(dirs, home) {
     const lead = HOME_LEAD.exec(raw);
     const rest = lead === null ? "" : raw.slice(lead[0].length);
     if (lead === null || hasUnexpandedPart(rest.replace(/^[\\/]+/, ""))) return [];
-    return [home.startsWith("/") ? posix2.join(home, rest) : join7(home, rest)];
+    return [home.startsWith("/") ? posix2.join(home, rest) : join8(home, rest)];
   });
 }
 var firstCovered = (deps, dirs) => dirs.find((d) => coveredAmong(deps, [d]) !== null) ?? null;
@@ -3936,7 +4021,7 @@ var enforcing = (deps, cwd) => routerFlag(cwd, deps.readFile, deps.home, "decisi
 var enforcingPush = (deps, cwd) => routerFlag(cwd, deps.readFile, deps.home, "decisions", "enforcePush");
 function homeFlag(deps, key) {
   try {
-    const cfg = JSON.parse(deps.readFile(join7(deps.home, "continuous-claude", "review-router.config.json")) ?? "null");
+    const cfg = JSON.parse(deps.readFile(join8(deps.home, "continuous-claude", "review-router.config.json")) ?? "null");
     return cfg?.decisions?.[key];
   } catch {
     return null;
@@ -4469,7 +4554,28 @@ function segmentsOf2(raw, shell, kindOf = segmentKind) {
 }
 var shellOf = (input) => (input.tool_name || input.tool) === "PowerShell" ? "pwsh" : "bash";
 var ALLOW = { action: "allow" };
-function judgeCreate(s, deps, dir, cmd) {
+var STANDING = /* @__PURE__ */ new WeakMap();
+function standingYes(input, deps, dir, branch, head) {
+  try {
+    const tool = input.tool_name || input.tool;
+    const raw = String(input.tool_input?.command ?? "").trim();
+    if (tool !== "Bash" && tool !== "PowerShell" || input.agent_id || !deps.goRows || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return false;
+    const rest = raw.replace(/^gh\s+api\s/, "");
+    const pwsh = tool === "PowerShell";
+    const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
+    const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
+    if (create === null || create.head !== branch) return false;
+    const pushed = deps.git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/fork/${branch}^{commit}`]);
+    const top = deps.git(dir, ["rev-parse", "--show-toplevel"]);
+    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return false;
+    const body = deps.readFile(resolve3(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
+    const stamp = deps.readFile(join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json"));
+    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(), head);
+  } catch {
+    return false;
+  }
+}
+function judgeCreate(s, deps, dir, cmd, input) {
   const route = routeOf(deps, dir, cmd);
   if (route === "app") return judgeAppCreate(s.tail ?? s.ftext ?? s.text, s.pwsh === true, deps, dir, cmd, s.read);
   if (route === "foreign") return deny("repo-foreign", goThereWhy(cmd.repo));
@@ -4483,7 +4589,10 @@ function judgeCreate(s, deps, dir, cmd) {
   if (r.status !== 0) return deny("head-unresolved", `cannot read the head of ${branch} in ${dir}, so its open-pr decision cannot be found. Run the command again from the repo.`);
   const head = r.stdout.trim();
   const d = decisionRead2({ step: "open-pr", key: decisionKey2({ branch }), head });
-  return d && isOpenPrLabel(d.label) ? ALLOW : deny("open-pr", openPrWhy(branch, head));
+  if (d && isOpenPrLabel(d.label)) return ALLOW;
+  if (!standingYes(input, deps, dir, branch, head)) return deny("open-pr", openPrWhy(branch, head));
+  STANDING.set(deps, `standing open-pr yes: ${branch} at ${head.slice(0, 7)} (pre-pr stamp and seat GO row), no tap`);
+  return ALLOW;
 }
 function judgeLand(shape, deps, dir, cmd) {
   const route = shape.kind === "merge" ? routeOf(deps, dir, cmd) : "ccv3";
@@ -4600,7 +4709,7 @@ function dirsAfter(cwd, cds, shell, loose, dir = null) {
 }
 var pushDirsOf = (p, cwd, shell) => dirsAfter(cwd, p.cds, shell, p.loose, p.dir);
 var POSITION_WHY = "popd, Pop-Location, cd - or a bare cd moves the folder to a place this text does not name, so the checkout this command runs in cannot be known. Run the command with one absolute cd (cd <full path> && ...) and no popd.";
-function judgeAt(s, deps, cwd, shell, named) {
+function judgeAt(s, deps, cwd, shell, named, input) {
   const at2 = s.at;
   const cmd = cmdRepoOf(s, named, deps.env);
   const dirs = dirsAfter(cwd, at2.cds, shell, at2.loose);
@@ -4611,7 +4720,7 @@ function judgeAt(s, deps, cwd, shell, named) {
     const ccv3 = cmd.named === CCV3_REPO || all.some((d) => isCcv3Checkout(deps, d));
     return ccv3 ? [deny("position-unknown", POSITION_WHY)] : appPositionAt(deps, all, "other", s.kind === "create" ? { sub: "open-pr" } : { sub: s.kind === "ready" ? "ready" : "merge", pr: s.pr ?? "<pr>" });
   }
-  return dirs.map((d) => s.kind === "create" ? judgeCreate(s, deps, d, cmd) : s.kind === "ready" ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd));
+  return dirs.map((d) => s.kind === "create" ? judgeCreate(s, deps, d, cmd, input) : s.kind === "ready" ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd));
 }
 function unexpandedDeny(deps, dirs, lost, scope, appScope, soft = true) {
   const dir = firstCovered(deps, knownDirs(dirs, deps.home));
@@ -5092,7 +5201,7 @@ function judgeCommand(input, deps, notes, denies = []) {
         denies.push(movedDeny(s, deps, cwd, shell, cmd.text, Boolean(input.agent_id), unregistered));
         continue;
       }
-      const found = s.kind === "push" ? judgePushAt(s, deps, cwd, shell, { subagent: Boolean(input.agent_id), chained, alone, flow: pushes.length > 0 && shipFlow(cmd.text, shell), text: cmd.text, shell, modelled, unregistered }, add) : judgeAt(s, deps, cwd, shell, named);
+      const found = s.kind === "push" ? judgePushAt(s, deps, cwd, shell, { subagent: Boolean(input.agent_id), chained, alone, flow: pushes.length > 0 && shipFlow(cmd.text, shell), text: cmd.text, shell, modelled, unregistered }, add) : judgeAt(s, deps, cwd, shell, named, input);
       for (const d of found) {
         if (d.action === "deny") add(d);
         else if (d.notice) notes.add(d.notice);
@@ -5188,7 +5297,9 @@ function decide(input, deps, found = []) {
   CWDS.set(call, input.cwd || process.cwd());
   const denies = judge(input, call, notes, found);
   const notice = notes.size === 0 ? {} : { notice: [...notes][0] };
-  if (denies.length === 0) return useReadyTaps(call, notes.size === 0 ? ALLOW : { action: "allow", ...notice });
+  const standing = STANDING.get(call);
+  STANDING.delete(call);
+  if (denies.length === 0) return useReadyTaps(call, notes.size === 0 && !standing ? ALLOW : { action: "allow", ...notice, ...standing ? { audit: standing } : {} });
   const cwd = input.cwd || process.cwd();
   const live = denies.find((d) => hardAppDeny(d) || enforcingScope(d.scope, deps, cwd, d.homeFlags));
   if (live) {
@@ -5567,7 +5678,7 @@ function runGate(run) {
 function makeGit(opts = {}) {
   const now = opts.now ?? Date.now;
   const spawn2 = opts.spawn ?? ((_cmd, args, o) => spawnSync2("git", args, o));
-  const exists = opts.exists ?? existsSync4;
+  const exists = opts.exists ?? existsSync5;
   return (cwd, args, read = {}) => {
     const own = read.timeout ?? GIT_TIMEOUT_MS;
     const left = opts.deadline === void 0 ? own : opts.deadline - now();
@@ -5590,7 +5701,7 @@ function realDeps(opts = {}) {
     appGit: makeGit({ ...run, deadline: t0 + HOOK_BUDGET_MS }),
     readFile: (p) => {
       try {
-        return existsSync4(p) ? readFileSync7(p, "utf8") : null;
+        return existsSync5(p) ? readFileSync8(p, "utf8") : null;
       } catch {
         return null;
       }
@@ -5600,7 +5711,8 @@ function realDeps(opts = {}) {
     tapScope: { registry: () => registry ??= readRegistry({ env: process.env }) },
     // The push scan: the ids come from the primary checkout of the folder being pushed (the dataset is git-ignored, so a worktree has none).
     holdoutIds: (dir) => loadHoldoutIds(primaryRootOf(makeGit(run), dir)),
-    answerKeyHits: answerKeyHitsOf2
+    answerKeyHits: answerKeyHitsOf2,
+    goRows: () => readGoRows(homedir6())
   };
 }
 function primaryRootOf(git, dir) {

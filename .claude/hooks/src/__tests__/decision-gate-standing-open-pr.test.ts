@@ -95,7 +95,7 @@ function row(input: RowInput = {}): string {
 
 const bash = (command: string, extra: Record<string, unknown> = {}) => ({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo', ...extra });
 const pwsh = (command: string) => ({ tool_name: 'PowerShell', tool_input: { command }, cwd: '/repo' });
-const judge = (input: object, w?: World) => decide(input, deps(w)) as { action: string; standing?: string };
+const judge = (input: object, w?: World) => decide(input, deps(w)) as { action: string; audit?: string };
 const verdict = (input: object, w?: World) => judge(input, w).action;
 
 describe('A1 the standing yes', () => {
@@ -104,7 +104,7 @@ describe('A1 the standing yes', () => {
     for (const input of [bash(CREATE), pwsh(CREATE)]) {
       const d = judge(input);
       expect(d.action).toBe('allow');
-      expect(d.standing).toContain(HEAD.slice(0, 7));
+      expect(d.audit).toContain(HEAD.slice(0, 7));
     }
   });
   it('allows a verified docs-only stamp', () => {
