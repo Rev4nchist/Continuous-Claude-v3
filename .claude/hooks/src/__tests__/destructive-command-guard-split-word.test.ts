@@ -9,7 +9,7 @@
  * so a split word is two words and must NOT ask. That row stays a control.
  */
 import { describe, expect, it } from 'vitest';
-import { classifyDestructive } from '../shared/destructive-classifier.js';
+import { classifyDestructive, SEGMENT_PATTERNS } from '../shared/destructive-classifier.js';
 
 const asks = (command: string, tool = 'Bash'): boolean => classifyDestructive(command, 0, tool) !== null;
 const join = (...words: string[]): string => words.join(' ');
@@ -69,16 +69,105 @@ describe('SB: the cost of a long padded line', () => {
     }
     expect(best).toBeLessThan(1000);
   });
-  it('SB2: a pad that holds the literal "capacities" (the cheap skip does not apply) also answers inside the hook timeout', () => {
-    // Holds the literal 'capacities' and a DELETE verb, but never a resource name, so no row matches early.
-    const command = `# it's\ncurl -X DELETE ${'management.azure.com/capacities'.repeat(1000)}\n${eas}`;
+  // Counsel pads (.claudedocs/adversarial/2026-12-09-redteam-guard-split-word.md, T1 and E1). Each holds the literal
+  // 'capacities' and every decoration that segmentViews reads, so no cheap skip applies: the cost is the regex itself.
+  const DECO = `"a" 'b' \\c \`d\` ) } ; >o`;
+  const bound = (command: string, tool = 'Bash'): void => {
     let best = Infinity;
     for (let i = 0; i < 3 && best >= 1000; i += 1) {
       const start = performance.now();
-      const verdict = classifyDestructive(command, 0, 'Bash');
+      const verdict = classifyDestructive(command, 0, tool);
       best = Math.min(best, performance.now() - start);
       expect(verdict).not.toBeNull();
     }
     expect(best).toBeLessThan(1000);
+  };
+  it('SB2: the Chair pad (capacities, decorations, a DELETE verb, 25 KB) asks inside the hook timeout', () => {
+    bound(`# ${DECO} curl -X DELETE capacities ${'management.azure.com/'.repeat(1200)}\n${eas}`);
+  });
+  it('SB3: the Grok pad (capacities repeated, decorations, a trailing git row) asks inside the hook timeout', () => {
+    bound(`# ${DECO} fabric capacity dataAccessRoles azfabriccapacity curl -X DELETE ${'management.azure.com/capacities/'.repeat(750)}\n${GIT_ROW}`);
+  });
+  it('SB4: a real DELETE on a capacity resource still asks, so the anchor lost no match', () => {
+    for (const url of [
+      'https://management.azure.com/subscriptions/s/resourceGroups/r/providers/Microsoft.Fabric/capacities/c1?api-version=2023-11-01',
+      'management.azure.com/subscriptions/s/providers/Microsoft.PowerBIDedicated/capacities/c1',
+      'https://management.azure.com/subscriptions/s/capacities/c1',
+    ]) {
+      expect(asks(`curl -X DELETE "${url}"`), url).toBe(true);
+      expect(asks(`# it's\ncurl -X DELETE '${url}'`), url).toBe(true);
+    }
+    expect(asks(`curl -X GET "https://management.azure.com/subscriptions/s/capacities/c1"`)).toBe(false);
+  });
+});
+
+describe('T2: the comment-free reading inside a wrapper payload', () => {
+  it('T2: bash -c, pwsh -Command and a command substitution ask after a closed comment pair', () => {
+    expect(asks(`bash -c "cd app # it's\n${GIT_ROW}\necho 'done'"`), 'bash -c').toBe(true);
+    expect(asks(`pwsh -Command "ls # it's\nRemove-Item build -Recurse\nWrite-Output 'done'"`), 'pwsh -Command').toBe(true);
+    expect(asks(`echo "$( # it's\n${RM_ROW}\necho 'x'\n)"`), 'substitution').toBe(true);
+  });
+  it('T2 control: a wrapper payload with a plain comment and no row still passes', () => {
+    expect(asks(`bash -c "cd app # it's the app\nls -la\necho 'done'"`)).toBe(false);
+  });
+});
+
+describe('T3: PowerShell has no backslash escape', () => {
+  const PS = 'PowerShell';
+  it('T3: a path that ends in a backslash does not hide the comment that follows', () => {
+    expect(asks(`cd "C:\\app\\" # it's\nRemove-Item build -Recurse\nWrite-Output 'done'`, PS)).toBe(true);
+  });
+  it('T3 control: the main-ALLOW case stays allowed (a quoted git text after a trailing-backslash path)', () => {
+    expect(asks(`Write-Output "C:\\dir\\" ; Write-Output " # note"\nWrite-Output "git reset --hard"`, PS)).toBe(false);
+  });
+  it('T3 control: Bash still reads a backslash as an escape', () => {
+    expect(asks(`echo "a\\" # it's"\n${GIT_ROW}`)).toBe(true);
+  });
+});
+
+describe('T4: PowerShell block comments and here-strings', () => {
+  const PS = 'PowerShell';
+  it('T4: a block comment with an apostrophe does not hide the delete after it', () => {
+    expect(asks(`<# it's #>\nRemove-Item build -Recurse\nWrite-Output 'done'`, PS)).toBe(true);
+  });
+  it('T4: a single-quote here-string and a double-quote here-string do not hide it either', () => {
+    expect(asks(`$t = @'\nit's\n'@\nRemove-Item build -Recurse\nWrite-Output 'done'`, PS)).toBe(true);
+    expect(asks(`$t = @"\nit's\n"@\nRemove-Item build -Recurse\nWrite-Output 'done'`, PS)).toBe(true);
+  });
+  it('T4 control: a block comment with no row passes', () => {
+    expect(asks(`<# it's #>\nGet-ChildItem\nWrite-Output 'done'`, PS)).toBe(false);
+  });
+});
+
+describe('T5: a Bash continuation inside any word joins with nothing', () => {
+  it('T5: split rm, git reset and git push --force ask', () => {
+    for (const c of [`r\\\nm -rf build`, `git re\\\nset --hard HEAD~1`, `git push --fo\\\nrce origin main`]) {
+      expect(asks(c), c).toBe(true);
+    }
+  });
+  it('T5 control: a continuation between words and a harmless split word stay as before', () => {
+    expect(asks(`git push \\\n  --force origin main`)).toBe(true);
+    expect(asks(`ls pre\\\nfix`)).toBe(false);
+  });
+});
+
+describe('E2: every segment row holds its need word', () => {
+  const FIXTURES: Record<string, string> = {
+    'Fabric capacity suspend/resume/resize/delete': `az fabric ${FABRIC}`,
+    'Az.Fabric capacity cmdlet (suspend/resume/update/remove)': 'Suspend-AzFabricCapacity -Name c',
+    'az resource change of a Fabric capacity': 'az resource delete --ids /providers/Microsoft.Fabric/capacities/c',
+    'Fabric CLI capacity stop/start/set/rm/create': 'fab stop .capacities/c.Capacity',
+    'Fabric capacity suspend/resume via REST': 'curl -X POST "https://management.azure.com/x/capacities/c/suspend"',
+    'Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)': 'curl -X DELETE "https://management.azure.com/x/capacities/c"',
+    'OneLake bulk PUT dataAccessRoles (replaces ALL roles)': 'curl -X PUT "https://onelake.dfs.fabric.microsoft.com/w/l/dataAccessRoles"',
+  };
+  it('E2: a fixture for each row exists, holds the need word, and asks', () => {
+    expect(Object.keys(FIXTURES).sort()).toEqual(SEGMENT_PATTERNS.map((p) => p.name).sort());
+    for (const p of SEGMENT_PATTERNS) {
+      const fixture = FIXTURES[p.name];
+      expect(p.need, p.name).not.toBe('');
+      expect(fixture.toLowerCase().includes(p.need), p.name).toBe(true);
+      expect(asks(fixture), p.name).toBe(true);
+    }
   });
 });
