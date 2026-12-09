@@ -843,11 +843,44 @@ function Save-E2eArtifacts([string]$Source, [string]$Destination) {
   }
 }
 
+# Card land-held-defer. Get-WorktreeHold: $null when the worktree folder can be renamed (nothing holds it), else the reason text.
+# It locks the worktree for the probe, renames the folder away and back, retries for $RetrySeconds, and always unlocks.
+function Get-WorktreeHold([string]$RepoPath, [string]$Path, [int]$RetrySeconds) {
+  $probe = "$Path.held-probe"
+  $deadline = [DateTime]::UtcNow.AddSeconds($RetrySeconds)
+  git -C $RepoPath worktree lock $Path 2>&1 | Out-Null
+  try {
+    while ($true) {
+      $reason = $null
+      try { Move-Item -LiteralPath $Path -Destination $probe -ErrorAction Stop } catch { $reason = ($_.Exception.Message -split "`r?`n")[0] }
+      if (-not $reason) {
+        $back = $false
+        for ($k = 0; $k -lt 10 -and -not $back; $k++) {
+          try { Move-Item -LiteralPath $probe -Destination $Path -ErrorAction Stop; $back = $true } catch { Start-Sleep -Seconds 1 }
+        }
+        if (-not $back) { throw "the probe renamed $Path to $probe and could not rename it back: rename it by hand" }
+        return $null
+      }
+      if ([DateTime]::UtcNow -ge $deadline) { return $reason }
+      Start-Sleep -Seconds 1
+    }
+  } finally { git -C $RepoPath worktree unlock $Path 2>&1 | Out-Null }
+}
+# Write-ReaperMarker: ~/.claude/state/reaper/pending/<leaf>.json ($env:CCV3_REAPER_STATE replaces the state folder; tests use it). Returns the file.
+function Write-ReaperMarker([string]$Leaf, $Data) {
+  $dir = if ($env:CCV3_REAPER_STATE) { $env:CCV3_REAPER_STATE } else { Join-Path $HOME '.claude\state\reaper' }
+  $pending = Join-Path $dir 'pending'
+  New-Item -ItemType Directory -Force -Path $pending | Out-Null
+  $file = Join-Path $pending "$Leaf.json"
+  ($Data | ConvertTo-Json -Compress) | Set-Content -LiteralPath $file -Encoding utf8
+  $file
+}
+
 # The merge and the sync are done and the lock is released. A cleanup failure (for example 'Permission denied' on a
 # worktree that holds a copied node_modules) is a warning: it never changes the exit code and never blocks the next lander.
 try {
 $wtLines = git -C $RepoPath worktree list --porcelain
-$wtPath = $null; $primaryOnBranch = $false
+$wtPath = $null; $primaryOnBranch = $false; $deferred = $false
 for ($i = 0; $i -lt $wtLines.Count; $i++) {
   if ($wtLines[$i] -eq "branch refs/heads/$branch") { $wtPath = ($wtLines[$i - 2] -replace '^worktree ', '') }
 }
@@ -891,14 +924,32 @@ if ($wtPath) {
         Write-Host "  kept worktree $wtPath`: link not removed ($named)"
       } else {
         if ($links.Removed.Count) { $done.Add("unlinked $($links.Removed.Count) link(s) in the worktree") }
-        git -C $RepoPath worktree remove $wtPath 2>&1 | Out-Host
-        if ($LASTEXITCODE -eq 0) { $done.Add("removed worktree $wtPath") } else { Write-Host "  could not remove worktree $wtPath" }
+        # Card land-held-defer: a process that stands in the folder (a builder shell) makes Windows refuse the delete, and git then leaves
+        # an empty folder with the branch gone. Probe first. A held folder, or a failed remove, is deferred: the worktree stays registered
+        # and a marker tells CCv3-Worktree-Reaper to retry it every hour.
+        $heldRetry = 60; if ($env:CCV3_LAND_HELD_RETRY_SEC -match '^\d+$') { $heldRetry = [int]$env:CCV3_LAND_HELD_RETRY_SEC }
+        $holdReason = Get-WorktreeHold -RepoPath $RepoPath -Path $wtPath -RetrySeconds $heldRetry
+        $deferReason = $null
+        if ($holdReason) { $deferReason = "the folder is held: $holdReason" }
+        else {
+          git -C $RepoPath worktree remove $wtPath 2>&1 | Out-Host
+          if ($LASTEXITCODE -eq 0) { $done.Add("removed worktree $wtPath") } else { Write-Host "  could not remove worktree $wtPath"; $deferReason = 'git worktree remove failed' }
+        }
+        if ($deferReason) {
+          $deferred = $true
+          $headSha = "$(git -C $wtPath rev-parse HEAD 2>$null)".Trim()
+          $markerFile = Write-ReaperMarker -Leaf (Split-Path $wtPath -Leaf) -Data ([ordered]@{ path = $wtPath; branch = $branch; pr = $Pr; head = $headSha; at = (Get-Date -Format 'o'); reason = $deferReason })
+          Write-Host "  DEFERRED worktree $wtPath ($deferReason): it stays registered and CCv3-Worktree-Reaper retries it every hour (marker $markerFile)"
+          $done.Add("deferred worktree cleanup $wtPath to the reaper")
+        }
       }
     }
   }
 }
 if ($TestSwitchPrimary) { git -C $RepoPath checkout -q $branch 2>&1 | Out-Null }   # TEST-ONLY: another session switches the primary here
-if (git -C $RepoPath branch --list $branch) {
+if ($deferred) {
+  Write-Host "  kept local $branch (its worktree is deferred to the reaper and still registered)"   # never delete a branch while its worktree is held
+} elseif (git -C $RepoPath branch --list $branch) {
   git -C $RepoPath branch -d $branch 2>&1 | Out-Host
   if ($LASTEXITCODE -eq 0) { $done.Add("deleted local $branch") } else { Write-Host "  kept local $branch (git branch -d refused)" }
 }

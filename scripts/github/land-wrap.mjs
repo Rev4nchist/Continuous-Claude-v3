@@ -249,9 +249,21 @@ export function parseArgs(argv) {
   return o;
 }
 
+/**
+ * Card land-held-defer: true when `cwd` is inside a .claude/worktrees folder. A shell that stands in a worktree holds that folder on Windows,
+ * so the land step cannot remove it. This catches only the foreground shell: a convenience, not a proof (the land step probes the hold itself).
+ */
+export function insideWorktrees(cwd) {
+  return /[\\/]\.claude[\\/]worktrees([\\/]|$)/i.test(path.resolve(cwd));
+}
+
 function main() {
   let opts;
   try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(`land-wrap: ${err.message}\n${USAGE}`); process.exit(2); }
+  if (insideWorktrees(process.cwd())) {
+    console.log(`REFUSED PR ${opts.pr}: this shell stands inside ${process.cwd()} (under .claude/worktrees), which holds that folder open. cd to the primary checkout first, then run again. Nothing was landed.`);
+    process.exit(1);
+  }
   const r = landWrap(opts);
   for (const line of r.lines) console.log(line);
   process.exit(r.exitCode);
