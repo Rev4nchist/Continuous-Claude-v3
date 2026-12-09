@@ -173,10 +173,9 @@ def distill(
     if argv is None:
         return None
 
-    env = dict(os.environ)
-    # Subscription auth (the env API key on this machine is invalid / 401s and
-    # would take precedence — same convention as run-research.ps1).
-    env.pop("ANTHROPIC_API_KEY", None)
+    # Subscription auth. Any ANTHROPIC_* name in the child env (API key, auth token, base
+    # URL) switches `claude -p` to API billing, so drop them all, not only the key.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")}
     # Recursion sentinel: extraction hooks in the child session check this and
     # no-op, so the distiller can never cascade.
     env["CCV3_DISTILL_CHILD"] = "1"
