@@ -14,7 +14,8 @@
  *   lane     no open lane on the board matches the folder name, the branch, or the id after card/. An unreadable board keeps every folder.
  *   finished HEAD is an ancestor of main (or fork/main), or every line of `git cherry main HEAD` starts with "-"
  *   clean    no tracked or untracked change; the only ignored files are node_modules, .venv, __pycache__, .pytest_cache, .ruff_cache,
- *            .mypy_cache, .tldr, .claude/cache/** and a .claude/settings.local.json that holds only what local-settings.mjs writes
+ *            .mypy_cache, .tldr, .claude/cache/**, a .claude/settings.local.json that holds only what local-settings.mjs writes, and the
+ *            apps/agentic-os build output (.next, .next-e2e*, test-results, playwright-report, next-env.d.ts, and an AGENTS.md that starts with the Next.js rules marker)
  *   saved    .claude/cache/e2e is copied to <root>/.claudedocs/e2e-<name> first; an existing copy keeps the folder
  *   quiet    the newest file is 24 h old, or a land marker (~/.claude/state/reaper/pending/<name>.json) names the folder
  *   process  no process command line names the folder (one process list per run; an unreadable list keeps every folder)
@@ -44,7 +45,10 @@ const HOUR = 3600 * 1000;
 const QUIET_MS = 24 * HOUR;
 const HELD_ALERT_MS = 48 * HOUR;
 const TMP_NAMES = /^(land-pr-sync-|blocklist-update-)/;
-const ALLOWED_SEGMENTS = new Set(['node_modules', '.venv', '__pycache__', '.pytest_cache', '.ruff_cache', '.mypy_cache', '.tldr']);
+// The plan's list, plus build and test output of apps/agentic-os (seen on aph1base in the real dry run, 12-09): .next, .next-e2e*, test-results, playwright-report, next-env.d.ts.
+const ALLOWED_SEGMENTS = new Set(['node_modules', '.venv', '__pycache__', '.pytest_cache', '.ruff_cache', '.mypy_cache', '.tldr', '.next', 'test-results', 'playwright-report']);
+const ALLOWED_NAMES = /^(\.next-e2e.*|next-env\.d\.ts)$/;
+const NEXT_RULES_MARK = '<!-- BEGIN:nextjs-agent-rules -->'; // the first line of the AGENTS.md that Next.js generates in apps/agentic-os (gitignored there)
 const SETTINGS_LOCAL = '.claude/settings.local.json';
 const LOCAL_SETTINGS_DENY = 'mcp__claude_ai_Vercel';
 
@@ -94,7 +98,8 @@ export function ignoredAllowed(rel, dir) {
       return JSON.stringify(Object.keys(j)) === '["permissions"]' && JSON.stringify(Object.keys(j.permissions ?? {})) === '["deny"]' && JSON.stringify(j.permissions.deny) === JSON.stringify([LOCAL_SETTINGS_DENY]);
     } catch { return false; }
   }
-  if (p.split('/').some((seg) => ALLOWED_SEGMENTS.has(seg))) return true;
+  if (p.split('/').some((seg) => ALLOWED_SEGMENTS.has(seg) || ALLOWED_NAMES.test(seg))) return true;
+  if (p.endsWith('/AGENTS.md') || p === 'AGENTS.md') { try { return readFileSync(path.join(dir, p), 'utf8').startsWith(NEXT_RULES_MARK); } catch { return false; } }
   // git collapses a directory that holds only ignored files to one line (".claude"): look inside it. Every entry must be allowed; a link is never entered.
   const full = path.join(dir, p);
   let st;
@@ -358,7 +363,7 @@ export function main(argv = process.argv.slice(2)) {
     else if (['--root', '--home', '--lanes-file'].includes(a) && argv[i + 1]) o[a === '--lanes-file' ? 'lanesFile' : a.slice(2)] = argv[++i];
     else { console.error(USAGE); return 2; }
   }
-  const root = path.resolve(o.root ?? primaryRoot());
+  const root = path.resolve(o.root ?? primaryRoot(OWN_CHECKOUT));
   const home = o.home ?? os.homedir();
   const lanes = o.lanesFile ? parseLanes(readFileSync(o.lanesFile, 'utf8')) : fetchLanes(root, home);
   const res = run({ root, home, apply: o.apply, lanes, procLines: processLines(), landRunning: landIsRunning(home), codeOk: o.apply ? codeIsCommitted() : true });

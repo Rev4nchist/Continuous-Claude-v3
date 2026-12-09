@@ -29,7 +29,7 @@ function makePrimary() {
   const home = mkdtempSync(path.join(tmp, 'home-'));
   git(root, 'init', '-q', '-b', 'main');
   writeFileSync(path.join(root, 'README.md'), 'one\n');
-  writeFileSync(path.join(root, '.gitignore'), 'node_modules\n.env\n.claude/cache/\n.claudedocs/\n');
+  writeFileSync(path.join(root, '.gitignore'), 'node_modules\n.env\n.claude/cache/\n.claudedocs/\n.next-e2e*\ntest-results/\nnext-env.d.ts\nAGENTS.md\nnotes.local\n');
   git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'one');
   mkdirSync(path.join(root, '.claude', 'worktrees'), { recursive: true });
   return { root, home, wt: path.join(root, '.claude', 'worktrees') };
@@ -218,6 +218,22 @@ test('wN: a link that cannot be unlinked keeps the whole folder and its target',
   assert.deepEqual([rowOf(res, 'wt-stuck').action, rowOf(res, 'wt-stuck').proof], ['keep', 'links']);
   assert.equal(listed(p, dir), true);
   assert.equal(readFileSync(path.join(target, 'keep.txt'), 'utf8'), 'must survive');
+});
+
+// wO: allow any AGENTS.md or any ignored name -> a hand-written ignored note is deleted; refuse the generated build output -> aph1base stays forever.
+test('wO: generated build output (.next-e2e, test-results, next-env.d.ts, a Next AGENTS.md) does not keep a folder; other ignored files do', () => {
+  const p = makePrimary(); const gen = addWt(p, 'wt-gen'); const note = addWt(p, 'wt-note'); const hand = addWt(p, 'wt-hand');
+  for (const d of [gen, note, hand]) mkdirSync(path.join(d, 'app'), { recursive: true });
+  mkdirSync(path.join(gen, 'app', '.next-e2e'), { recursive: true }); writeFileSync(path.join(gen, 'app', '.next-e2e', 'b.js'), 'x');
+  mkdirSync(path.join(gen, 'app', 'test-results'), { recursive: true }); writeFileSync(path.join(gen, 'app', 'test-results', 'r.json'), '{}');
+  writeFileSync(path.join(gen, 'app', 'next-env.d.ts'), '// x'); writeFileSync(path.join(gen, 'app', 'AGENTS.md'), '<!-- BEGIN:nextjs-agent-rules -->\ngenerated\n');
+  writeFileSync(path.join(hand, 'app', 'AGENTS.md'), 'my own notes, written by hand\n');
+  writeFileSync(path.join(note, 'notes.local'), 'a hand-written ignored note\n');
+  for (const d of [gen, note, hand]) age(d, 3);
+  const res = run(opts(p));
+  assert.equal(rowOf(res, 'wt-gen').action, 'removed', JSON.stringify(rowOf(res, 'wt-gen')));
+  assert.deepEqual([rowOf(res, 'wt-hand').action, rowOf(res, 'wt-hand').proof], ['keep', 'clean']);
+  assert.deepEqual([rowOf(res, 'wt-note').action, rowOf(res, 'wt-note').proof], ['keep', 'clean']);
 });
 
 // wM: a process that names the path, a running land, or --apply from uncommitted code must each stop every removal.
