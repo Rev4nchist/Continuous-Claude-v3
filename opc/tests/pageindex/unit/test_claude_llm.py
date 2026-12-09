@@ -82,7 +82,7 @@ class TestClaudeComplete:
         mock_cli_call.assert_called_once_with("Test", "haiku")
 
     @patch("scripts.pageindex.claude_llm._cli_available", return_value=False)
-    @patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test-key"})
+    @patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test-key", "CCV3_ALLOW_API_FALLBACK": "1"})
     @patch("scripts.pageindex.claude_llm._anthropic_sdk_call")
     def test_falls_back_to_api(self, mock_api_call, mock_cli_available):
         mock_api_call.return_value = "API response"
