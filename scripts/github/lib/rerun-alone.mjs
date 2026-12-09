@@ -19,6 +19,7 @@ const DIRECTIVE = /\s#\s*(?:SKIP|TODO)\b/i;
 const NEXT = /^\s*(?:(?:not )?ok \d+ |# Subtest:)/;
 const LOCATION = /^\s*location:\s*'(.+):\d+:\d+'\s*$/;
 const SUITE = /^\s*type:\s*'suite'\s*$/;
+const FAILURE_TYPE = /^\s*failureType:\s*'(\w+)'\s*$/;
 const BLOCK_KEY = /^(\s*)[\w-]+:\s*\|-?\s*$/;
 const TEST_FILE = /\.test\.[cm]?[jt]s$/;
 const FLAG = /^--test$|^--[\w-]+=/;
@@ -52,7 +53,8 @@ function failureRows(lines) {
     const end = lines.findIndex((l, j) => j > i && NEXT.test(l));
     const block = lines.slice(i + 1, end === -1 ? undefined : end);
     const loc = block.map((l) => LOCATION.exec(l)).find(Boolean);
-    return [{ name: t[1], location: loc ? loc[1].replace(/\\\\/g, '\\') : null, suite: block.some((l) => SUITE.test(l)) }];
+    const type = block.map((l) => FAILURE_TYPE.exec(l)).find(Boolean);
+    return [{ name: t[1], location: loc ? loc[1].replace(/\\\\/g, '\\') : null, suite: block.some((l) => SUITE.test(l)), failureType: type ? type[1] : null }];
   });
 }
 
@@ -81,6 +83,12 @@ export function failedFiles(output, root) {
   // A file with describe() rows only has no name to look for in the alone run, and node exits 0 on such a failure.
   const unnamed = files.find((f) => names.get(f).length === 0);
   if (unnamed) return { reason: `${path.basename(unnamed)} has a failure that names no test` };
+  // CodeRabbit at 7db18715: a describe body or a hook that throws is a failure of its own, also beside a named leaf failure.
+  // The alone run would pass the leaf and node exits 0 on the suite failure. A describe() row that only wraps a failed leaf
+  // has the failure type subtestsFailed and stays eligible.
+  const ownSuite = new Set(rows.filter((r) => r.suite && r.failureType !== 'subtestsFailed').map((r) => real(path.resolve(root, r.location))));
+  const mixed = files.find((f) => ownSuite.has(f));
+  if (mixed) return { reason: `${path.basename(mixed)} has a suite failure (a describe body or a hook) beside a named test failure` };
   const outside = (f) => { const rel = path.relative(base, f); return rel.startsWith('..') || path.isAbsolute(rel); };
   const bad = files.find((f) => !TEST_FILE.test(f) || !isFile(f) || outside(f));
   if (bad) return { reason: `${path.basename(bad)} is not a test file of this checkout` };
@@ -94,8 +102,10 @@ function passedAlone(r, failedNames) {
   const lines = tapLines(r.stdout); // stdout only: the counts are the runner's own
   if (!(countOf(lines, 'tests') > 0 && countOf(lines, 'pass') > 0 && countOf(lines, 'fail') === 0) || countOf(lines, 'cancelled')) return false;
   const passed = lines.map((l) => OK.exec(l)?.[1]).filter((n) => n !== undefined && !DIRECTIVE.test(n));
+  // Every result line of the alone run, with a SKIP or TODO directive cut off: a failed name that also names another line is ambiguous.
+  const results = lines.map((l) => (OK.exec(l) ?? NOT_OK.exec(l))?.[1]).filter((n) => n !== undefined).map((n) => n.replace(DIRECTIVE, ''));
   const times = (list, name) => list.filter((n) => n === name).length;
-  return failedNames.every((n) => times(passed, n) >= times(failedNames, n));
+  return failedNames.every((n) => times(passed, n) >= times(failedNames, n) && times(results, n) === times(passed, n));
 }
 
 const flakeNote = (name) => `FLAKE ${name} - failed in the suite, passed alone`;
