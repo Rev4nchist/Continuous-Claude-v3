@@ -1,34 +1,45 @@
 #!/usr/bin/env node
 /**
- * migration-gate.mjs - land-pr.ps1 refuses to merge a PR that adds a drizzle migration the live database has not applied.
+ * migration-gate.mjs - the land step refuses to merge a PR whose migrations the database has not applied.
  *
  * Why: code that needs a column ships with the migration that adds it. If the merge comes first, every session that syncs
  * main runs code against a database without the column. The order is: apply the migration, then merge (Dave: strict, apply-first).
  *
- * Usage: node scripts/github/migration-gate.mjs <head-sha-or-ref> [--repo-path <dir>] [--base main] [--remote <name>] [--fixture <file>]
+ * Usage: node scripts/github/migration-gate.mjs <head-sha-or-ref> --remote <name> [--repo-path <dir>] [--base main] [--fixture <file>]
+ *   --remote     the remote of --repo-path whose url names the repo. It picks the rule below. A missing head is fetched from it once.
  *   --repo-path  the git checkout that holds the PR head (default: the repo that holds this script). A worktree shares the object store.
- *   --base       the branch the PR merges into (default main). The new migrations are the .sql files the PR adds since the merge base.
- *   --remote     when <head> is not in the checkout, fetch it from this remote once.
+ *   --base       the branch the PR merges into (default main). The changes are those since the merge base.
  *   --fixture    { newMigrations: [...], journalCount, dbCount, dbError }: no git and no database (tests).
- * Database: CONTINUOUS_CLAUDE_DB_URL, then DATABASE_URL, then OPC_POSTGRES_URL, then the live default (same chain as lane.mjs).
- * It reads agentic_os.__migrations (the drizzle table, see apps/agentic-os/drizzle.config.ts) in one READ ONLY transaction and writes nothing.
  *
- * Exit: 0 = no new migration, or the database has them all. 1 = refused: the database is behind, the head is unknown,
- * or the PR adds a migration and the database cannot be read ("cannot verify migrations; refusing").
- * A PR with no new migration never needs the database: it passes even when the database is down.
+ * The rule (card factory-migration-gate). A remote url that names the CCv3 repo, or no readable url in this script's own clone, takes
+ * the CCv3 rule. Any other repo takes the app rule. No readable url in another clone is refused.
+ *
+ * CCv3 rule: the .sql files the PR adds in apps/agentic-os/drizzle. Database: CONTINUOUS_CLAUDE_DB_URL, then DATABASE_URL, then
+ * OPC_POSTGRES_URL, then the live default (same chain as lane.mjs). It reads agentic_os.__migrations (the drizzle table).
+ *
+ * App rule: every .sql file the PR adds, changes or deletes, anywhere. The repo's contract (appRepos on CCv3 main) says where migrations live.
+ * A delete outside the folder (or under "none") passes. Refused: no contract; SQL under "none"; SQL outside the folder; a changed or deleted migration; the variable named by db_url_env not set;
+ * a database that has fewer rows in applied_table than the folder has .sql files at the head. An app never reads a harness database url.
+ * Both rules read the database in one READ ONLY transaction and write nothing.
+ *
+ * Exit: 0 = no migration to check, or the database has them all. 1 = refused. A PR with no new SQL never needs a database.
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
+import { ownerRepo } from './lib/merge-base.mjs';
+import { PROOF_REPOS, appContractFromMain } from './review-status.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..', '..');
 const DRIZZLE_REL = 'apps/agentic-os/drizzle';
 const JOURNAL_REL = `${DRIZZLE_REL}/meta/_journal.json`;
+const CCV3_TABLE = 'agentic_os.__migrations';
+const TABLE_NAME = /^[a-z_]\w*(\.[a-z_]\w*)?$/;
 
-/** The decision, without any I/O. `newMigrations` are the tags the PR adds. */
+/** The decision of the CCv3 rule, without any I/O. `newMigrations` are the tags the PR adds. */
 export function decide({ newMigrations, journalCount, dbCount, dbError }) {
   if (!newMigrations.length) return { ok: true, message: 'migration gate: the PR adds no migration; nothing to check' };
   const tags = newMigrations.join(', ');
@@ -43,8 +54,10 @@ export function decide({ newMigrations, journalCount, dbCount, dbError }) {
   return { ok: true, message: `migration gate: the database has ${dbCount} migration(s), the PR head's journal lists ${journalCount}; ${tags} is applied` };
 }
 
-/** The row count of agentic_os.__migrations. Throws a short message when it cannot be read (a missing pg is the one ENV: message). */
-export async function countAppliedMigrations(url) {
+/** The row count of a migrations table. Throws a short message when it cannot be read (a missing pg is the one ENV: message). */
+export async function countAppliedMigrations(url, table = CCV3_TABLE) {
+  // The name goes into the SQL as an identifier, so only a plain schema.table passes.
+  if (!TABLE_NAME.test(table)) throw new Error(`'${table}' is not a table name`);
   // Loaded here, not at the top: a PR with no migration never needs pg or the database. The resolver finds pg in this
   // checkout or the primary one (scripts/lib/resolve-deps.mjs).
   const { Client } = requireDep('pg', { repoRoot: REPO });
@@ -52,8 +65,8 @@ export async function countAppliedMigrations(url) {
   try {
     await c.connect();
     await c.query('BEGIN READ ONLY');
-    if (!(await c.query("SELECT to_regclass('agentic_os.__migrations') AS t")).rows[0].t) throw new Error('agentic_os.__migrations does not exist');
-    const n = Number((await c.query('SELECT count(*) AS n FROM agentic_os.__migrations')).rows[0].n);
+    if (!(await c.query('SELECT to_regclass($1) AS t', [table])).rows[0].t) throw new Error(`${table} does not exist`);
+    const n = Number((await c.query(`SELECT count(*) AS n FROM ${table}`)).rows[0].n);
     await c.query('ROLLBACK');
     return n;
   } finally { await c.end().catch(() => {}); }
@@ -65,15 +78,20 @@ export async function countAppliedMigrations(url) {
  */
 export const addedMigrationFiles = (names) => names.filter((f) => new RegExp(`^${DRIZZLE_REL}/\\d{4}_[^/]+\\.sql$`, 'i').test(f));
 
-const git = (repoPath, args) => execFileSync('git', ['-C', repoPath, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+const git = (repoPath, args) => execFileSync('git', ['-C', repoPath, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+const tryGit = (repoPath, args) => { try { return git(repoPath, args).trim(); } catch { return null; } };
+
+/** Throws a short message when the head is not in the checkout and one fetch does not bring it. */
+function ensureHead({ head, repoPath, remote }) {
+  const has = () => tryGit(repoPath, ['rev-parse', '--verify', `${head}^{commit}`]) !== null;
+  if (has()) return;
+  if (remote) tryGit(repoPath, ['fetch', '-q', remote, head]);
+  if (!has()) throw new Error(`head ${head} is not in ${repoPath}${remote ? ` and could not be fetched from ${remote}` : ''}; fetch it and run again`);
+}
 
 /** { newMigrations, journalCount } for the PR head, from git only. Throws a short message when the head is unknown. */
 export function readPrFacts({ head, repoPath, base = 'main', remote }) {
-  const has = () => { try { git(repoPath, ['rev-parse', '--verify', `${head}^{commit}`]); return true; } catch { return false; } };
-  if (!has()) {
-    if (remote) { try { git(repoPath, ['fetch', '-q', remote, head]); } catch { /* reported below */ } }
-    if (!has()) throw new Error(`head ${head} is not in ${repoPath}${remote ? ` and could not be fetched from ${remote}` : ''}; fetch it and run again`);
-  }
+  ensureHead({ head, repoPath, remote });
   const mergeBase = git(repoPath, ['merge-base', base, head]).trim();
   // --no-renames: a deleted migration plus a similar new one is a rename to git, and --diff-filter=A would drop the new file.
   // :(icase): git matches the folder case-blind too, so an upper-case folder name is read
@@ -91,31 +109,104 @@ export function readPrFacts({ head, repoPath, base = 'main', remote }) {
   return { newMigrations, journalCount: tags.length };
 }
 
+const commonDir = (dir) => {
+  const found = tryGit(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!found) return null;
+  return process.platform === 'win32' ? resolve(found).toLowerCase() : resolve(found);
+};
+
+/**
+ * Which rule a checkout takes: { app: null } for the CCv3 rule, { app: 'owner/name' } for the app rule. The url is the raw configured
+ * one, as the land step reads it. Throws when it names no repo and the checkout is not this script's own clone.
+ */
+export function repoRuleOf(repoPath, remote) {
+  const parsed = remote ? ownerRepo(tryGit(repoPath, ['config', '--get', `remote.${remote}.url`]) ?? '') : null;
+  if (parsed) {
+    const name = parsed.join('/');
+    return { app: PROOF_REPOS.has(name.toLowerCase()) ? null : name };
+  }
+  const own = commonDir(HERE);
+  if (own && commonDir(repoPath) === own) return { app: null };
+  throw new Error(`cannot tell which repo ${repoPath} is: pass --remote <name> with a github.com url`);
+}
+
+/** The .sql files the PR adds, changes or deletes since the merge base: [{ status, file }]. A rename is a delete and an add. */
+function changedSql({ head, repoPath, base, remote }) {
+  ensureHead({ head, repoPath, remote });
+  // The remote's base when the clone has it: a local main that already holds the PR's commits would hide them.
+  const tracking = `refs/remotes/${remote}/${base}`;
+  const from = tryGit(repoPath, ['rev-parse', '--verify', '--quiet', tracking]) ? tracking : base;
+  const mergeBase = git(repoPath, ['merge-base', from, head]).trim();
+  // -z: without it git quotes a non-ASCII name, and the quoted name does not end in .sql.
+  const parts = git(repoPath, ['diff', '--no-renames', '--name-status', '-z', mergeBase, head]).split('\0');
+  const changes = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) changes.push({ status: parts[i], file: parts[i + 1] });
+  return changes.filter((c) => /\.sql$/i.test(c.file));
+}
+
+const inFolder = (file, dir) => file.toLowerCase().startsWith(`${dir.toLowerCase()}/`);
+const filesInFolderAt = (repoPath, head, dir) => git(repoPath, ['ls-tree', '-r', '-z', '--name-only', head])
+  .split('\0').filter((f) => /\.sql$/i.test(f) && inFolder(f, dir));
+
+/** The verdict of the app rule. `io` holds the contract read, the environment and the table count (tests inject them). */
+export async function checkAppMigrations({ head, repoPath, base = 'main', remote, repo }, io = {}) {
+  const { readContract = (name) => appContractFromMain(name, HERE), env = process.env, countRows = countAppliedMigrations } = io;
+  const changes = changedSql({ head, repoPath, base, remote });
+  if (!changes.length) return { ok: true, message: `migration gate: ${repo}: 0 SQL file(s) added, changed or deleted; nothing to check` };
+  const seen = `${changes.length} SQL file(s) checked: ${changes.map((c) => c.file).join(', ')}`;
+  const refuse = (why) => ({ ok: false, message: `migration gate: refusing ${repo}. ${why}. ${seen}` });
+  const { contract, problem } = readContract(repo);
+  if (!contract) return refuse(`No app contract (${problem})`);
+  const rule = contract.migrations;
+  const dir = rule === 'none' ? null : rule.dir;
+  // A delete outside the migration folder changes nothing the contract names. Inside it, a delete would lower the count the check compares.
+  const judged = changes.filter((c) => c.status !== 'D' || (dir !== null && inFolder(c.file, dir)));
+  if (!judged.length) return { ok: true, message: `migration gate: ${repo}: only deletes outside a migration folder; ${seen}` };
+  if (dir === null) return refuse('Its contract says migrations "none": name the folder and DB rule in appRepos on CCv3 main (Dave\'s tap)');
+  const outside = judged.filter((c) => !inFolder(c.file, rule.dir));
+  if (outside.length) return refuse(`SQL outside ${rule.dir}, the folder the contract names: ${outside.map((c) => c.file).join(', ')}`);
+  const edited = judged.filter((c) => c.status !== 'A');
+  if (edited.length) return refuse(`The PR changes a migration that exists, or deletes one (${edited.map((c) => c.file).join(', ')}): add a new file instead`);
+  if (!TABLE_NAME.test(rule.applied_table)) return refuse(`applied_table '${rule.applied_table}' is not a table name`);
+  const url = env[rule.db_url_env];
+  if (!url) return refuse(`${rule.db_url_env} is not set, so the app database cannot be read`);
+  const listed = filesInFolderAt(repoPath, head, rule.dir).length;
+  let applied;
+  try { applied = await countRows(url, rule.applied_table); } catch (e) { return refuse(`Cannot verify migrations (${String(e.message).split('\n')[0]})`); }
+  if (applied < listed) return refuse(`The database is behind: it has ${applied} row(s) in ${rule.applied_table}, ${rule.dir} lists ${listed}. Apply the migration first`);
+  return { ok: true, message: `migration gate: ${repo}: the database has ${applied} row(s), ${rule.dir} lists ${listed}; ${seen}` };
+}
+
 const dbUrl = () => process.env.CONTINUOUS_CLAUDE_DB_URL || process.env.DATABASE_URL || process.env.OPC_POSTGRES_URL
   || 'postgresql://claude:claude_dev@localhost:5432/continuous_claude';
+
+/** The verdict for a real head: pick the rule, then run it. */
+async function checkHead({ head, repoPath, base, remote }) {
+  const { app } = repoRuleOf(repoPath, remote);
+  if (app) return checkAppMigrations({ head, repoPath, base, remote, repo: app });
+  const facts = readPrFacts({ head, repoPath, base, remote });
+  // The database is read only when the PR adds a migration: a docs PR must not depend on it being up.
+  if (facts.newMigrations.length) {
+    try { facts.dbCount = await countAppliedMigrations(dbUrl()); } catch (e) { facts.dbError = String(e.message).split('\n')[0]; }
+  }
+  return decide({ dbCount: 0, ...facts });
+}
 
 async function main(argv) {
   const opt = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
   const fixtureFile = opt('--fixture');
-  const positional = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--')));
-  let facts;
+  const head = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--')))[0];
+  let verdict;
   if (fixtureFile) {
-    facts = JSON.parse(readFileSync(fixtureFile, 'utf8'));
+    verdict = decide({ newMigrations: [], dbCount: 0, journalCount: 0, ...JSON.parse(readFileSync(fixtureFile, 'utf8')) });
   } else {
-    const head = positional[0];
-    if (!head) { console.error('usage: migration-gate.mjs <head-sha> [--repo-path <dir>] [--base main] [--remote <name>]'); return 2; }
+    if (!head) { console.error('usage: migration-gate.mjs <head-sha> --remote <name> [--repo-path <dir>] [--base main]'); return 2; }
     try {
-      facts = readPrFacts({ head, repoPath: resolve(opt('--repo-path', REPO)), base: opt('--base', 'main'), remote: opt('--remote') });
+      verdict = await checkHead({ head, repoPath: resolve(opt('--repo-path', REPO)), base: opt('--base', 'main'), remote: opt('--remote') });
     } catch (e) {
-      console.log(`migration gate: refusing. ${String(e.message).trim().split('\n')[0]}`);
-      return 1;
-    }
-    // The database is read only when the PR adds a migration: a docs PR must not depend on it being up.
-    if (facts.newMigrations.length) {
-      try { facts.dbCount = await countAppliedMigrations(dbUrl()); } catch (e) { facts.dbError = String(e.message).split('\n')[0]; }
+      verdict = { ok: false, message: `migration gate: refusing. ${String(e.message).trim().split('\n')[0]}` };
     }
   }
-  const verdict = decide({ newMigrations: [], dbCount: 0, journalCount: 0, ...facts });
   console.log(verdict.message);
   return verdict.ok ? 0 : 1;
 }
