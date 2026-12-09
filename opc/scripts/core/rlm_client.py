@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 Sandbox = Literal["docker", "modal", "e2b", "daytona", "prime"]
 Backend = Literal["claude_cli", "anthropic"]
 
+# Sonnet and Opus 5.5 think before they answer, and thinking counts toward max_tokens.
+# 4096 cut the answer off. 16384 leaves room for the thinking and the text.
+MAX_RESPONSE_TOKENS = 16384
+DEFAULT_MODEL = "claude-sonnet-5-5"
+
 
 @dataclass(frozen=True)
 class RLMPolicy:
@@ -39,7 +44,7 @@ class RLMPolicy:
     max_budget_usd: float = 2.00            # silent-no-op on anthropic today; still set
     max_timeout_s: float = 900.0
     max_tokens: int = 1_500_000
-    max_response_tokens: int = 4096   # per-iteration Anthropic max_tokens; bounds generation-loop cost (32768 default was 8-min worst case)
+    max_response_tokens: int = MAX_RESPONSE_TOKENS   # per-iteration Anthropic max_tokens; still bounds generation-loop cost (32768 default was 8-min worst case)
     max_concurrent_subcalls: int = 4
     min_context_chars: int = 300_000        # below: fall back to vanilla
     fallback_on_error: bool = True
@@ -70,7 +75,7 @@ def rlm_complete(
     context: str,
     *,
     policy: RLMPolicy | None = None,
-    model: str = "claude-sonnet-4-6",
+    model: str = DEFAULT_MODEL,
     api_key: str | None = None,
     on_trajectory: Callable[[dict[str, Any]], None] | None = None,
     trajectory_dir: Path | None = None,
@@ -233,7 +238,7 @@ def _vanilla_via_sdk(
     client = anthropic.Anthropic(api_key=api_key)
     resp = client.messages.create(
         model=model,
-        max_tokens=4096,
+        max_tokens=MAX_RESPONSE_TOKENS,
         system=[
             {
                 "type": "text",
@@ -248,7 +253,23 @@ def _vanilla_via_sdk(
         ],
         messages=[{"role": "user", "content": question}],
     )
-    return resp.content[0].text
+    return _first_text(resp)
+
+
+def _first_text(message: Any) -> str:
+    """Return the text of the first text block. content[0] may be a thinking block.
+
+    A reply that stopped at max_tokens is cut off: raise, never return half an answer.
+    """
+    if getattr(message, "stop_reason", None) == "max_tokens":
+        raise RuntimeError(
+            "Anthropic response stopped at max_tokens "
+            "(thinking counts toward the cap); raise max_tokens"
+        )
+    for block in message.content:
+        if getattr(block, "type", None) == "text":
+            return block.text
+    raise RuntimeError("Anthropic response has no text block")
 
 
 def _vanilla_via_cli(question: str, context: str, *, model: str) -> str:

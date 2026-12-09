@@ -76,7 +76,7 @@ class _Stub:
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
-    def __enter__(self) -> "_Stub":
+    def __enter__(self) -> _Stub:
         self.thread.start()
         return self
 
@@ -111,7 +111,8 @@ def test_rlm_complete_sends_16384_max_tokens_and_sonnet_5_5_by_default(stub):
 
 
 def test_rlm_complete_raises_when_the_reply_stopped_at_max_tokens(stub):
-    stub.reply = _message([{"type": "thinking", "thinking": "x" * 50, "signature": "s"}], "max_tokens")
+    thought = {"type": "thinking", "thinking": "x" * 50, "signature": "s"}
+    stub.reply = _message([thought], "max_tokens")
     with pytest.raises(RuntimeError, match="max_tokens"):
         rlm_complete("q", "short context", policy=RLMPolicy(backend="anthropic"))
 
@@ -138,7 +139,9 @@ def test_rlm_cli_default_model_is_sonnet_5_5():
 def test_rlm_complete_cli_path_child_env_has_no_anthropic_names(monkeypatch):
     """The rlm entry point on the claude_cli backend: no ANTHROPIC_* name reaches `claude -p`."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
-    ok = subprocess.CompletedProcess(args=["claude"], returncode=0, stdout='{"result": "ok"}', stderr="")
+    ok = subprocess.CompletedProcess(
+        args=["claude"], returncode=0, stdout='{"result": "ok"}', stderr=""
+    )
     with patch("scripts.core.rlm_claude_cli_client.subprocess.run", return_value=ok) as run:
         result = rlm_complete("q", "short context", policy=RLMPolicy(backend="claude_cli"))
     assert result.answer == "ok"
