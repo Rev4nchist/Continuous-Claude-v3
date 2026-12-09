@@ -1,12 +1,216 @@
 #!/usr/bin/env node
 /**
- * land-combined-check.mjs - RED stub (card land-combined-check). It does what the land step does today: it checks nothing.
- * The real helper replaces this file in the fix commit.
+ * land-combined-check.mjs - the land step checks the MERGED tree before it merges (card land-combined-check, P0b).
+ *
+ * Why: two PRs that are green alone, on disjoint files, can break main once both are merged (one renames foo(), the other
+ * calls it). GitHub shows "mergeable clean" because git sees no textual conflict. This helper joins the PR head into a
+ * throwaway worktree of the remote main tip, runs the fast checks there, and refuses when they fail.
+ * It never touches the PR head, a branch or a ref: the READY check, the Land tap and the stamp stay valid.
+ *
+ * Usage: node scripts/github/land-combined-check.mjs --repo-path <dir> --remote <name> --head <sha> [--base main]
+ *          [--mode enforce|warn] [--check-cmd "<command>"] [--timeout-sec N] [--log <file>]
+ *   --mode        enforce (default): a failed check refuses (exit 1). warn: the same finding prints a WARNING and exits 0 (rollback).
+ *   --check-cmd   one command run in the merged tree instead of the default checks (tests, or a repo with its own check).
+ *   --timeout-sec the limit for each check (default 600). A hung check is stopped and refused: the land lock is not held for ever.
+ *   --log         one JSON row per run (default ~/.claude/logs/land-combined.log).
+ *
+ * The default checks look at the files the PR changes in the merged tree:
+ *   .claude/hooks/**   hooks build, then vitest on the changed hook test files
+ *   any *.test.mjs     node --test on the changed test files
+ *   no file under .claude/hooks, scripts or .githooks (docs, opc, data): "no code", it passes with nothing to run
+ *   a code change with no check that applies (checks_run 0) is a REFUSAL: a pass with nothing run is not a pass.
+ *
+ * Exit: 0 = pass, skipped, or a warn-mode finding. 1 = refused (conflict, a failed or hung check, checks_run 0).
+ *       2 = could not check (a git error). In enforce mode the land stops on 2 as well; in warn mode it only warns.
+ *
+ * The temp worktree lives in <repo>/.claude/worktrees/_land-combined-*, so the shared store link (node_modules) serves it.
+ * It is removed with git worktree remove. A link inside it keeps it (a link must never be followed by a remove).
  */
-export function runCombinedCheck() {
-  return { ok: true, code: 0, skipped: true, checksRun: 0, message: 'combined check: not implemented' };
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const CODE_PREFIXES = ['.claude/hooks/', 'scripts/', '.githooks/'];
+const GITQ = ['-c', 'user.name=land-combined-check', '-c', 'user.email=land-combined-check@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL'];
+
+const git = (cwd, args, opts = {}) => execFileSync('git', [...GITQ, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
+const short = (sha) => String(sha).slice(0, 7);
+
+/** A command line to an argument list: words and "double quoted" groups. No shell, so a kill reaches the program itself. */
+export function tokenize(line) {
+  const out = [];
+  for (const m of String(line).matchAll(/"([^"]*)"|(\S+)/g)) out.push(m[1] ?? m[2]);
+  return out;
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop())) {
-  console.log(runCombinedCheck().message);
+/** The checks that apply to the changed files. Each is { name, argv, cwd, shell }. Pure: no I/O. */
+export function defaultChecks(changed, tree) {
+  const checks = [];
+  const hookFiles = changed.filter((f) => f.startsWith('.claude/hooks/'));
+  if (hookFiles.length) {
+    checks.push({ name: 'hooks build', argv: ['cmd', '/c', 'npm', 'run', 'build'], cwd: join(tree, '.claude', 'hooks'), shell: false });
+    const tests = hookFiles.filter((f) => /\/__tests__\/.+\.test\.ts$/.test(f) && existsSync(join(tree, f)));
+    if (tests.length) {
+      const vitest = join(tree, '.claude', 'hooks', 'node_modules', 'vitest', 'vitest.mjs');
+      checks.push({ name: 'vitest on changed hook tests', argv: [process.execPath, vitest, 'run', ...tests.map((f) => f.replace(/^\.claude\/hooks\//, ''))], cwd: join(tree, '.claude', 'hooks'), shell: false });
+    }
+  }
+  const nodeTests = changed.filter((f) => /\.test\.mjs$/.test(f) && existsSync(join(tree, f)));
+  if (nodeTests.length) checks.push({ name: 'node --test on changed tests', argv: [process.execPath, '--test', ...nodeTests], cwd: tree, shell: false });
+  return checks;
+}
+
+const isCode = (file) => CODE_PREFIXES.some((p) => file.startsWith(p));
+
+function fetchWithRetry(repoPath, remote, ref, tries = 3) {
+  let last = null;
+  for (let n = 0; n < tries; n += 1) {
+    try { git(repoPath, ['fetch', '-q', remote, ref]); return null; } catch (err) { last = err; }
+  }
+  return last;
+}
+
+/** True when a link (junction, symlink) sits in the first levels of the tree: a remove would follow it. */
+function holdsLink(dir, depth = 3) {
+  if (depth < 0) return false;
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return true; }
+  for (const e of entries) {
+    if (e.name === '.git') continue;
+    const p = join(dir, e.name);
+    let st;
+    try { st = lstatSync(p); } catch { return true; }
+    if (st.isSymbolicLink()) return true;
+    if (e.isDirectory() && holdsLink(p, depth - 1)) return true;
+  }
+  return false;
+}
+
+/** Remove our own temp worktree. Only a folder named _land-combined-* under <repo>/.claude/worktrees is ever touched. Returns a note or ''. */
+function removeTempTree(repoPath, tree) {
+  const root = resolve(repoPath, '.claude', 'worktrees') + sep;
+  const full = resolve(tree);
+  if (!full.startsWith(root) || !/^_land-combined-/.test(basename(full))) return `kept ${full}: not one of our temp folders`;
+  if (!existsSync(full)) { try { git(repoPath, ['worktree', 'prune']); } catch { /* nothing to prune */ } return ''; }
+  if (holdsLink(full)) return `kept ${full}: it holds a link, remove it by hand`;
+  try {
+    // Our own throwaway tree: a hook build or the join leaves changed files, so the plain remove would refuse.
+    git(repoPath, ['worktree', 'remove', '--force', full]);
+  } catch (err) {
+    return `kept ${full}: ${String(err.message).split('\n')[0]}`;
+  }
+  try { git(repoPath, ['worktree', 'prune']); } catch { /* the folder is gone: a stale record is harmless */ }
+  return '';
+}
+
+function runOne(check, timeoutSec) {
+  const [cmd, ...args] = check.argv;
+  const res = spawnSync(cmd, args, { cwd: check.cwd, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: check.shell === true, windowsHide: true });
+  const timedOut = res.error?.code === 'ETIMEDOUT' || (res.signal === 'SIGKILL' && res.status === null);
+  const tail = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim().split('\n').slice(-6).join(' | ').slice(0, 400);
+  return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '' };
+}
+
+/**
+ * The check. Synchronous: the land step waits for it under the land lock.
+ * deps.onWorktree(path) is called when the temp worktree exists (tests count it).
+ */
+export function runCombinedCheck(opts, deps = {}) {
+  const { repoPath, remote, head, base = 'main', mode = 'enforce', timeoutSec = 600 } = opts;
+  const started = Date.now();
+  const enforce = mode !== 'warn';
+  const finish = (r) => {
+    const out = { checksRun: 0, ...r };
+    if (!out.ok && !enforce) { out.ok = true; out.code = 0; out.message = out.message.replace('combined check: refused:', 'combined check: WARNING (warn mode, not refused):').replace('combined check: could not check:', 'combined check: WARNING (warn mode, could not check):'); }
+    out.seconds = Math.round((Date.now() - started) / 100) / 10;
+    if (opts.log) {
+      try {
+        mkdirSync(dirname(opts.log), { recursive: true });
+        appendFileSync(opts.log, `${JSON.stringify({ at: new Date().toISOString(), head: short(head), base, mode, ok: out.ok, code: out.code, skipped: Boolean(out.skipped), checksRun: out.checksRun, seconds: out.seconds, message: out.message })}\n`);
+      } catch { /* a log that cannot be written never changes the verdict */ }
+    }
+    return out;
+  };
+  const cannot = (why) => finish({ ok: false, code: 2, message: `combined check: could not check: ${why}` });
+  const refuse = (why, extra = {}) => finish({ ok: false, code: 1, message: `combined check: refused: ${why}`, ...extra });
+
+  const fetchError = fetchWithRetry(repoPath, remote, base);
+  if (fetchError) return cannot(`git fetch ${remote} ${base} failed (${String(fetchError.message).split('\n')[0]})`);
+  let baseSha;
+  try { baseSha = git(repoPath, ['rev-parse', `${remote}/${base}^{commit}`]); } catch (err) { return cannot(`no ${remote}/${base}: ${String(err.message).split('\n')[0]}`); }
+  try { git(repoPath, ['cat-file', '-e', `${head}^{commit}`]); } catch {
+    if (fetchWithRetry(repoPath, remote, head)) return cannot(`the PR head ${short(head)} is not in this checkout and could not be fetched`);
+  }
+  try { git(repoPath, ['merge-base', '--is-ancestor', baseSha, head]); return finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (the PR head is up to date with ${remote}/${base} ${short(baseSha)})` }); } catch { /* behind: check the merged tree */ }
+
+  const tree = join(repoPath, '.claude', 'worktrees', `_land-combined-${process.pid}-${Date.now().toString(36)}`);
+  let result;
+  try {
+    mkdirSync(dirname(tree), { recursive: true });
+    git(repoPath, ['worktree', 'add', '--detach', '-q', tree, baseSha]);
+    deps.onWorktree?.(tree);
+    try {
+      git(tree, ['merge', '--no-commit', '--no-ff', head]);
+    } catch (err) {
+      let files = '';
+      try { files = git(tree, ['diff', '--name-only', '--diff-filter=U']).split('\n').filter(Boolean).join(', '); } catch { /* none readable */ }
+      result = refuse(`the PR conflicts with ${remote}/${base} ${short(baseSha)}${files ? ` in ${files}` : ` (${String(err.message).split('\n')[0]})`}`);
+      return result;
+    }
+    const changed = git(tree, ['diff', '--cached', '--name-only']).split('\n').filter(Boolean);
+    let checks;
+    if (Array.isArray(opts.checks)) checks = opts.checks;
+    else if (opts.checkCmd) checks = [{ name: opts.checkCmd, argv: tokenize(opts.checkCmd).map((w, i) => (i === 0 && w === 'node' ? process.execPath : w)), cwd: tree, shell: false }];
+    else if (!changed.some(isCode)) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no code in the PR: ${changed.length} file(s) outside .claude/hooks, scripts and .githooks)` }));
+    else checks = defaultChecks(changed, tree);
+    if (!checks.length) return (result = refuse('checks_run 0: the PR changes code and no check applies, so no check ran. A pass with nothing run is not a pass', { checksRun: 0 }));
+    let run = 0;
+    for (const check of checks) {
+      const one = runOne(check, timeoutSec);
+      run += 1;
+      if (one.timedOut) return (result = refuse(`check "${check.name}" timed out after ${timeoutSec} s on the merged tree of ${short(baseSha)} and ${short(head)}`, { checksRun: run }));
+      if (!one.ok) return (result = refuse(`check failed on the merged tree of ${remote}/${base} ${short(baseSha)} and the PR head ${short(head)}: "${check.name}" (exit ${one.status ?? one.error}) ${one.tail}`.trim(), { checksRun: run }));
+    }
+    return (result = finish({ ok: true, code: 0, checksRun: run, message: `combined check: PASS (${run} check(s) on the merged tree of ${remote}/${base} ${short(baseSha)} and ${short(head)})` }));
+  } catch (err) {
+    return (result = cannot(String(err.message).split('\n')[0]));
+  } finally {
+    const note = existsSync(tree) ? removeTempTree(repoPath, tree) : '';
+    if (note && result) result.message += ` [${note}]`;
+  }
+}
+
+function parseArgs(argv) {
+  const o = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    const value = () => { i += 1; return argv[i]; };
+    if (a === '--repo-path') o.repoPath = value();
+    else if (a === '--remote') o.remote = value();
+    else if (a === '--head') o.head = value();
+    else if (a === '--base') o.base = value();
+    else if (a === '--mode') o.mode = value();
+    else if (a === '--check-cmd') o.checkCmd = value();
+    else if (a === '--timeout-sec') o.timeoutSec = Number(value());
+    else if (a === '--log') o.log = value();
+    else throw new Error(`unknown argument ${a}`);
+  }
+  for (const k of ['repoPath', 'remote', 'head']) if (!o[k]) throw new Error(`--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is required`);
+  if (o.mode && !['enforce', 'warn'].includes(o.mode)) throw new Error('--mode is enforce or warn');
+  if (o.timeoutSec !== undefined && !(o.timeoutSec > 0)) throw new Error('--timeout-sec takes a positive number');
+  return o;
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  let opts;
+  try { opts = parseArgs(process.argv.slice(2)); } catch (err) {
+    console.error(`land-combined-check: ${err.message}\nusage: node scripts/github/land-combined-check.mjs --repo-path <dir> --remote <name> --head <sha> [--base main] [--mode enforce|warn] [--check-cmd "<cmd>"] [--timeout-sec N] [--log <file>]`);
+    process.exit(2);
+  }
+  const out = runCombinedCheck({ log: join(homedir(), '.claude', 'logs', 'land-combined.log'), ...opts });
+  console.log(out.message);
+  process.exit(out.code);
 }

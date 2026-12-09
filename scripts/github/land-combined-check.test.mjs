@@ -91,7 +91,7 @@ function renameCase() {
 }
 
 const opts = (r, extra = {}) => ({ repoPath: r.repo, remote: 'fork', head: r.head, base: 'main', checkCmd: 'node check.mjs', mode: 'enforce', timeoutSec: 60, ...extra });
-const tempTrees = (repo) => git(repo, 'worktree', 'list', '--porcelain').split('\n').filter((l) => /^worktree .*land-combined/i.test(l));
+const tempTrees = (repo) => git(repo, 'worktree', 'list', '--porcelain').split('\n').filter((l) => /^worktree .*[\\/]_land-combined-/i.test(l));
 const refs = (repo) => git(repo, 'for-each-ref', '--format=%(refname) %(objectname)');
 
 test('C1: a PR that is green alone is refused when main already renamed what it calls', () => {
@@ -195,6 +195,6 @@ test('C9: the check moves no ref, leaves the working tree clean and leaves no te
   assert.equal(refs(r.repo), before);
   assert.equal(git(r.repo, 'rev-parse', 'HEAD'), head);
   assert.equal(git(r.repo, 'status', '--porcelain'), '');
-  const leftovers = existsSync(join(r.repo, '.claude', 'worktrees')) ? readdirSync(join(r.repo, '.claude', 'worktrees')).filter((n) => /land-combined/i.test(n)) : [];
+  const leftovers = existsSync(join(r.repo, '.claude', 'worktrees')) ? readdirSync(join(r.repo, '.claude', 'worktrees')).filter((n) => /^_land-combined-/i.test(n)) : [];
   assert.deepEqual(leftovers, []);
 });
