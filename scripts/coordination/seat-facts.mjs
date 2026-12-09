@@ -103,6 +103,8 @@ const isInside = (root, p) => {
 function scratchStore(env) {
   const dir = seam(env, 'SEAT_FACTS_DIR');
   if (!dir) return false;
+  // A UNC path (\\host\share or //host/share) can name the real store through an admin share, and path.relative cannot compare it with a drive path.
+  if (/^[\\/]{2}/.test(dir)) return false;
   const target = realOf(dir);
   return homes().every((home) => !isInside(realOf(path.join(home, '.claude', 'state', 'seat-facts')), target));
 }
@@ -166,6 +168,9 @@ export function writeRow(input, opts = {}) {
   const base = JSON.parse(JSON.stringify({ schema: SCHEMA, kind: input.kind, lane: input.lane, head: input.head, files: input.files, result: input.result, facts: input.facts, writer: input.writer, at: opts.now ?? new Date().toISOString(), script: SCRIPT_NAME }));
   const row = { ...base, digest: digestOf(base) };
   const dir = storeDir(env);
+  // The check at the go verb ran before the lane CLI stand-in did. A stand-in may have linked the seam folder to the real store since.
+  // A seam folder is used only while it is still scratch; the default store (no seam folder) is not affected.
+  if (seam(env, 'SEAT_FACTS_DIR') && !scratchStore(env)) throw new Error('seat-facts: the seam folder is not a scratch folder (it is, or now resolves into, the real store or a UNC path); nothing written');
   mkdirSync(dir, { recursive: true });
   const nonce = `${process.pid}-${randomBytes(4).toString('hex')}`;
   const stamp = String(Date.now()).padStart(14, '0');
