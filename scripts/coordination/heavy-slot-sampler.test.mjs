@@ -613,3 +613,31 @@ test('aa: heavyRuns() with no folder reads RUN_LOCK_DIR, and seat-assign names n
   assert.equal(src.includes("'run-locks'"), false);
   rmSync(dir, { recursive: true, force: true });
 });
+
+// Seat word 12-08 (commit-free floor lowered to 8 GB until measured), one row each:
+//   bb commit free    a row kind has no commitFreeGB, or the report loses the lowest value        (leave a row without it)
+//   cc memory read    a failed or short PowerShell answer gives a false 0 instead of null          (Number('') is 0)
+test('bb: start, tick, minute and end rows carry commitFreeGB, and the report gives the lowest one', () => {
+  const dir = tmp('bb');
+  lock(dir, { pid: 4101, startedAt: T0 });
+  let commit = 20;
+  const { d, rows, clock } = deps(dir, { readMemory: () => ({ freeGB: 12, standbyGB: 9, commitFreeGB: commit }), readProcesses: () => [proc(30, 1, 'node --test')] });
+  const st = S.createState();
+  S.poll(st, d);
+  commit = 9.5; clock.now = T0 + MIN; S.poll(st, d);
+  commit = 14; rmSync(join(dir, readdirSync(dir)[0])); clock.now = T0 + 2 * MIN; S.poll(st, d);
+  assert.deepEqual([...new Set(rows.map((r) => r.event))].sort(), ['end', 'small', 'start', 'tick']);
+  assert.ok(rows.every((r) => typeof r.commitFreeGB === 'number'), 'every row kind has the field');
+  const rep = S.report(rows);
+  assert.equal(rep.minCommitFreeGB, 9.5);
+  assert.match(S.formatReport(rep), /commit free[^\n]*9\.5/i);
+  assert.equal(S.report([row('tick', 1, 12, 10)]).minCommitFreeGB, null, 'old rows have no value');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('cc: the memory answer gives null for a part that is missing or not a number, never 0', () => {
+  assert.deepEqual(S.parseMemory('10737418240 15728640\r\n'), { standbyGB: 10, commitFreeGB: 15 });
+  assert.deepEqual(S.parseMemory(''), { standbyGB: null, commitFreeGB: null });
+  assert.deepEqual(S.parseMemory('10737418240'), { standbyGB: 10, commitFreeGB: null });
+  assert.deepEqual(S.parseMemory('x -1'), { standbyGB: null, commitFreeGB: null });
+});
