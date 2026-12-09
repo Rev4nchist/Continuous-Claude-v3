@@ -18,6 +18,8 @@
  *   P12 a WAITS ON lane whose holder has no live heartbeat is counted        -> count every WAITS ON, or none
  *   P13 the CLI writes nothing, exits 2 with no transcript and 1 on a bad flag -> write a cache file, or exit 0 on an empty folder
  *   P14 the report line names no session id, pipe name or message text      -> print the matched text
+ *   P15 a WAITS ON of nothing, none, n/a or empty is no wait                  -> count every note that has the words WAITS ON
+ *   P16 --day filters the lane say counts too                                 -> count the says of every day
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -160,7 +162,40 @@ describe('P12 the watcher count', () => {
     ];
     const live = new Set([SID(2).slice(0, 8)]);
     const r = countWaitsOnNoWatcher(lanes, (sid8) => ({ live: live.has(sid8) }));
-    assert.equal(r.waiting, 2); assert.equal(r.noWatcher, 1); assert.deepEqual(r.lanes, ['a']);
+    assert.equal(r.waiting, 1); assert.equal(r.noWatcher, 1); assert.deepEqual(r.lanes, ['a']);
+  });
+  it('P15 a WAITS ON of nothing, none, n/a or empty is no wait (the same rule as the Stop nudge)', () => {
+    const lanes = [
+      lane('n1', 'x WAITS ON: nothing yet. NEXT: y', SID(1)),
+      lane('n2', 'WAITS ON: none. NEXT: y', SID(2)),
+      lane('n3', 'WAITS ON: N/A; NEXT: y', SID(3)),
+      lane('n4', 'WAITS ON: NEXT: y', SID(4)),
+      lane('w1', 'WAITS ON: the seat slot word. NEXT: y', SID(5)),
+    ];
+    const r = countWaitsOnNoWatcher(lanes, () => ({ live: false }));
+    assert.equal(r.waiting, 1); assert.deepEqual(r.lanes, ['w1']);
+  });
+});
+
+describe('P16 the day filter reaches the lane say counts', () => {
+  const DAY2 = 24 * 3600;
+  const rows = [title(SID(1), 'Builder A'),
+    sayRow(10, 'node C:/Users/dkhay/.claude/scripts/lane.mjs say "START pre-pr on the head"'),
+    sayRow(DAY2 + 10, 'node C:/Users/dkhay/.claude/scripts/lane.mjs say "START pre-pr on the next day"'),
+    sayRow(DAY2 + 20, 'node C:/Users/dkhay/.claude/scripts/lane.mjs say "READY from Builder A, result 12 of 12" --to "RE Program Seat"')];
+  it('P16 pairSends with a day counts only the says of that day', () => {
+    const sess = sessionsOf([[SID(1), rows]]);
+    const all = pairSends(sess).sayStats;
+    assert.equal(all.total, 3);
+    const one = pairSends(sess, { inDay: (ms) => ms < T0 + DAY2 * 1000 }).sayStats;
+    assert.equal(one.total, 1); assert.equal(one.seatWordNoTo, 1); assert.equal(one.withTo, 0);
+  });
+  it('P16 the CLI with --day prints the say counts of that day only', () => {
+    const d = folder();
+    write(d, SID(1), rows);
+    const r = run(['--dir', d, '--day', '2026-12-09', '--tz-offset-min', '-360', '--no-lanes']);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /lane say: 1 in all, 0 with --to, seat word with no --to \(heuristic by the first word\): 1/);
   });
 });
 
