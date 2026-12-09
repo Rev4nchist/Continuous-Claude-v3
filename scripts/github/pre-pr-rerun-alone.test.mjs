@@ -295,6 +295,31 @@ test('CT5 (E4): a flag in two tokens means no rerun', async () => {
   assert.ok(x.result.notes.some((n) => n.startsWith('no rerun alone: ')));
 });
 
+// ---------- CLI review at bb8dcec9: a file whose failure names no test, beside a file that really flakes ----------
+const bodyThrows = "describe('boom', () => { throw new Error('body'); });";
+const NAMES_NO_TEST = {
+  'a describe body that always throws': () => "test('other', () => {});\n" + bodyThrows,
+  'a describe after hook that always throws': () => "describe('boom', () => { after(() => { throw new Error('after'); }); test('inner', () => {}); });",
+  'a describe body that throws in the first run only': () => {
+    const marker = JSON.stringify(tmp('prepr-ra-su-x-', 'ran'));
+    return "test('other', () => {});\nif (!existsSync(" + marker + ")) { writeFileSync(" + marker + ", 'x'); " + bodyThrows + " }";
+  },
+};
+
+for (const [shape, source] of Object.entries(NAMES_NO_TEST)) {
+  test(`SU: ${shape} is no FLAKE: no rerun, the gate stays FAIL`, async () => {
+    const dir = makeRepo({
+      'scripts/skills/x.test.mjs': "import { test, describe, after } from 'node:test';\nimport { existsSync, writeFileSync } from 'node:fs';\n" + source() + '\n',
+      'scripts/skills/y.test.mjs': flakyFile(tmp('prepr-ra-su-y-', 'ran')),
+    });
+    const r = await prePr(dir, realChildren);
+    const gate = r.gate('skills-tests');
+    assert.equal(gate.status, 'FAIL', r.run.lines.join('\n'));
+    assert.ok(r.run.lines.some((l) => l.includes('no rerun alone: x.test.mjs has a failure that names no test')), r.run.lines.join('\n'));
+    assert.equal(r.stamp(), null);
+  });
+}
+
 test('CT6 (E5, PT3): a directory named like a test file and a junction out of the checkout are refused', () => {
   const dir = makeRepo({ 'scripts/skills/dir.test.mjs/inside.txt': 'x\n' });
   const outside = tmp('prepr-ra-out-');
