@@ -138,28 +138,31 @@ const methodIs = (verbs: string): string =>
 const CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
 // One table, two readings. \`re\` is anchored at a segment start (the parser path). \`head\` and \`tail\` feed the
 // raw-text backstop (card guard-comment-quote): head is the program words, tail what must follow on the same line.
-interface SegmentPattern extends DPattern { head: string; tail: string; flags: string; }
-const row = (name: string, head: string, tail = '', flags = 'i'): SegmentPattern =>
-  ({ name, head, tail, flags, re: new RegExp(SEG_START + head + tail, flags) });
+// `need` is a lowercase literal that every match of the row holds (card guard-split-word). The backstop skips a line view
+// without it, so a long padded line costs a substring search per row, not a regex run per row and view.
+interface SegmentPattern extends DPattern { head: string; tail: string; flags: string; need: string; }
+const row = (name: string, head: string, tail = '', flags = 'i', need = ''): SegmentPattern =>
+  ({ name, head, tail, flags, need, re: new RegExp(SEG_START + head + tail, flags) });
 export const SEGMENT_PATTERNS: SegmentPattern[] = [
-  row('Fabric capacity suspend/resume/resize/delete', String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`),
-  row('Az.Fabric capacity cmdlet (suspend/resume/update/remove)', String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`),
+  row('Fabric capacity suspend/resume/resize/delete', String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`, '', 'i', 'capacity'),
+  row('Az.Fabric capacity cmdlet (suspend/resume/update/remove)', String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`, '', 'i', 'azfabriccapacity'),
   // az resource on a capacity: delete, update (--set sku...), create (PUT), invoke-action suspend|resume.
   row('az resource change of a Fabric capacity', String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b`,
-    String.raw`.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`),
+    String.raw`.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`, 'i', 'capacities'),
   // Fabric CLI verbs that act on a capacity path (.capacities/<name>.Capacity). Case-sensitive on purpose.
   row('Fabric CLI capacity stop/start/set/rm/create', String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b`,
-    String.raw`.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`, ''),
-  row('Fabric capacity suspend/resume via REST', HTTP_CLIENT, String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`),
+    String.raw`.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`, '', 'capacit'),
+  row('Fabric capacity suspend/resume via REST', HTTP_CLIENT, String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`, 'i', 'capacities'),
   // ARM PATCH, PUT or DELETE on the capacity resource itself changes its SKU or removes it. GET and subpaths stay allowed.
-  row('Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)', HTTP_CLIENT, methodIs('patch|put|delete') + CAPACITY_RESOURCE),
+  row('Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)', HTTP_CLIENT, methodIs('patch|put|delete') + CAPACITY_RESOURCE, 'i', 'capacities'),
   // PUT .../dataAccessRoles replaces EVERY OneLake role (DefaultReader too). A named role
   // (.../dataAccessRoles/<name>) and POST are not the bulk replace.
-  row('OneLake bulk PUT dataAccessRoles (replaces ALL roles)', HTTP_CLIENT, methodIs('put') + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`),
+  row('OneLake bulk PUT dataAccessRoles (replaces ALL roles)', HTTP_CLIENT, methodIs('put') + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`, 'i', 'dataaccessroles'),
 ];
 // The backstop's compiled form: where the program words first stand as a word, then the whole row from there.
 const BACKSTOP = SEGMENT_PATTERNS.map((p) => ({
   name: p.name,
+  need: p.need,
   find: new RegExp(String.raw`(?<![\w.-])(?:${p.head})`, p.flags),
   whole: new RegExp(String.raw`^(?:${p.head})${p.tail}`, p.flags),
 }));
@@ -597,7 +600,9 @@ export function normalizeEscapes(s: string, tool: string): string {
 const SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
 
 function matchSegmentRow(part: string): string | null {
+  const lower = part.toLowerCase();
   for (const p of BACKSTOP) {
+    if (p.need && !lower.includes(p.need)) continue;
     const found = p.find.exec(part);
     if (found && p.whole.test(part.slice(found.index))) return p.name;
   }
@@ -620,7 +625,10 @@ function segmentViews(line: string, tool: string): Set<string> {
  */
 function namesSegmentCall(command: string, tool: string): string | null {
   const text = tool === 'PowerShell' ? command : blankDocHeredocBody(command);
-  const lines = new Set([...text.split('\n'), ...text.replace(/[\\`]\r?\n/g, ' ').split('\n')]);
+  // A Bash backslash-newline joins with NOTHING (`fab\<newline>ric` runs as fabric), so a word split that way is
+  // rebuilt too. PowerShell: a backtick-newline is whitespace, so the space join above is the right reading there.
+  const bashJoined = tool === 'PowerShell' ? [] : text.replace(/\\\r?\n/g, '').split('\n');
+  const lines = new Set([...text.split('\n'), ...text.replace(/[\\`]\r?\n/g, ' ').split('\n'), ...bashJoined]);
   for (const line of lines) {
     if (!SEGMENT_HINT.test(line.replace(/["'\\`]/g, ''))) continue;
     for (const view of segmentViews(line, tool)) {
@@ -816,7 +824,24 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   }
   if (hit || typeof command !== 'string' || depth > 0) return hit ?? failed;
   // The backstops: the raw text, no parser, after every parsed reading found nothing.
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : failed);
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
+    ?? classifyUncommented(command, tool, failed) ?? failed;
+}
+
+/**
+ * Card guard-split-word: a quote mark in a comment (`# it's`) pairs with a LATER quote, and parseExecutable then reads
+ * the lines between them as one string. The segment rows have their own raw-text backstop; the git and delete rows
+ * did not. This reads the command with its comments cut out, so the rows after a comment see their own quotes.
+ * Add-only: it runs after every other reading found nothing, so it can only add an ask.
+ */
+function classifyUncommented(command: string, tool: string, failed: string | null): string | null {
+  const bare = uncommented(command);
+  if (bare === command) return null;
+  try {
+    return classifyShell(bare, 0, tool);
+  } catch (err) {
+    return failed ?? parseErrorPattern(err); // a throw here is a verdict too: the same fail-closed answer as above
+  }
 }
 
 export const PARSE_ERROR_PREFIX = 'parse error';

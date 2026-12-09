@@ -69,4 +69,16 @@ describe('SB: the cost of a long padded line', () => {
     }
     expect(best).toBeLessThan(1000);
   });
+  it('SB2: a pad that holds the literal "capacities" (the cheap skip does not apply) also answers inside the hook timeout', () => {
+    // Holds the literal 'capacities' and a DELETE verb, but never a resource name, so no row matches early.
+    const command = `# it's\ncurl -X DELETE ${'management.azure.com/capacities'.repeat(1000)}\n${eas}`;
+    let best = Infinity;
+    for (let i = 0; i < 3 && best >= 1000; i += 1) {
+      const start = performance.now();
+      const verdict = classifyDestructive(command, 0, 'Bash');
+      best = Math.min(best, performance.now() - start);
+      expect(verdict).not.toBeNull();
+    }
+    expect(best).toBeLessThan(1000);
+  });
 });
