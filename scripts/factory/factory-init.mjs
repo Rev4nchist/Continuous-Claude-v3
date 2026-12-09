@@ -181,14 +181,67 @@ export function branchRuleBody() {
   };
 }
 
-/** The appRepos block of a new app, for Dave to add to the CCv3 config (review-status.mjs appContractOf reads it). The jobs are those of the two workflows written here. */
-export function appContractBlock(name) {
-  const entry = { remote: 'origin', required_checks: ['checks', 'gitleaks'], reviewers: 'greptile', cli_review: false, migrations: 'none' };
+const indentOf = (line) => line.length - line.trimStart().length;
+const yamlText = (raw) => /^(["'])(.*?)\1\s*(?:#.*)?$/.exec(raw)?.[2] ?? raw.replace(/\s+#.*$/, '').trim();
+
+/** The lines of the `jobs:` block, without blank and comment lines. [] when the file has no such block. */
+function jobLines(text) {
+  const lines = String(text).split(/\r?\n/).filter((l) => l.trim() !== '' && !l.trim().startsWith('#'));
+  const start = lines.findIndex((l) => /^jobs:\s*(#.*)?$/.test(l));
+  if (start < 0) return [];
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => indentOf(l) === 0);
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/** The check-run name of one job (its `name:`, else its id), or null when only a run can tell: matrix, reusable workflow, expression, one-line map. */
+function checkNameOf({ id, inline, body }) {
+  if (inline || body.length === 0) return null;
+  const own = body.filter((l) => indentOf(l) === indentOf(body[0])).map((l) => l.trim());
+  if (own.some((l) => /^(strategy|uses):/.test(l))) return null;
+  const named = own.find((l) => l.startsWith('name:'));
+  if (!named) return id;
+  const name = yamlText(named.slice('name:'.length).trim());
+  return name === '' || name.includes('${{') || /^[>|]/.test(name) ? null : name;
+}
+
+/** The jobs of a workflow file: { names } are the check-run names that can be read, { unread } the ids of the others. No YAML library: this step has no dependency. */
+export function workflowJobs(text) {
+  const lines = jobLines(text);
+  const jobs = [];
+  for (const line of lines) {
+    if (indentOf(line) > indentOf(lines[0])) { jobs.at(-1)?.body.push(line); continue; }
+    const m = /^(["']?)([A-Za-z_][\w-]*)\1:(.*)$/.exec(line.trim());
+    if (m) jobs.push({ id: m[2], inline: !/^\s*(#.*)?$/.test(m[3]), body: [] });
+  }
+  const read = jobs.map((job) => ({ id: job.id, name: checkNameOf(job) }));
+  return { names: read.filter((j) => j.name !== null).map((j) => j.name), unread: read.filter((j) => j.name === null).map((j) => j.id) };
+}
+
+/** The required checks of the two workflow files as they will be after an apply, with a note for each kept file and each job left out. */
+function requiredChecksOf(base, writes, force) {
+  const checks = [];
+  const notes = [];
+  for (const w of writes.filter((x) => x.path.startsWith('.github/workflows/'))) {
+    const kept = w.status === 'differs' && !force;
+    const { names, unread } = workflowJobs(kept ? readIf(path.join(base, w.path)) : w.content);
+    checks.push(...names);
+    if (kept) notes.push(`the existing ${w.path} stays: the contract names its jobs (${names.join(', ') || 'none read'})`);
+    if (unread.length > 0) notes.push(`${w.path}: the check name of ${unread.join(', ')} cannot be read (matrix, reusable workflow, expression or one-line job); add it to required_checks by hand`);
+  }
+  const unique = [...new Set(checks)];
+  if (unique.length === 0) notes.push('no CI job was read: the printed contract has no required check and is refused until you add one');
+  return { checks: unique, notes };
+}
+
+/** The appRepos block of a new app, for Dave to add to the CCv3 config (review-status.mjs appContractOf reads it). */
+export function appContractBlock(name, checks = ['checks', 'gitleaks']) {
+  const entry = { remote: 'origin', required_checks: checks, reviewers: 'greptile', cli_review: false, migrations: 'none' };
   return { appRepos: { [name.toLowerCase()]: entry } };
 }
 
 /** What each step for Dave looks like. Every one is printed, never run. */
-function printOnlySteps({ root, name, key }) {
+function printOnlySteps({ root, name, key, checks }) {
   const body = JSON.stringify(branchRuleBody());
   return [
     { id: 'branch-rule', dave: true, why: 'a GitHub repo setting: main needs a pull request and the "checks" job green, no force push',
@@ -196,7 +249,7 @@ function printOnlySteps({ root, name, key }) {
     { id: 'register', dave: true, why: 'rule B6.2: a board entry for this repo, so the Open and Land taps apply and the lane board has a page',
       command: `node C:/Users/dkhay/.claude/scripts/lane.mjs project register ${root.replace(/\\/g, '/')} --key ${key}` },
     { id: 'contract', dave: true, why: 'READY and the land script refuse this repo until review-router.config.json on CCv3 main holds its entry. This step never writes the CCv3 tree. migrations is "none": give the folder rule if the app has migrations',
-      command: `add to review-router.config.json in the CCv3 repo: ${JSON.stringify(appContractBlock(name))}` },
+      command: `add to review-router.config.json in the CCv3 repo: ${JSON.stringify(appContractBlock(name, checks))}` },
     { id: 'land-flags', dave: true, why: 'the land script runs from the CCv3 checkout and needs the repo, its folder and its remote, and no sync of the CCv3 live copy',
       command: `pwsh -File scripts/github/land-pr.ps1 -Pr <N> -Repo ${name} -RepoPath ${root.replace(/\\/g, '/')} -Remote origin -NoSync` },
     { id: 'review-routing', dave: true, why: 'review routing is Greptile Base with a tap per review (the reviewers field of the contract block above). The Greptile GitHub app must be installed on the repo. A review of none needs Dave\'s tap; never CodeRabbit',
@@ -251,7 +304,9 @@ export function planInit({ root, name, gates: given = [], git = realGit, force =
     }
   }
   out.gitConfig.push({ key: 'core.hooksPath', value: '.githooks' });
-  out.printOnly = printOnlySteps({ root: base, name: out.name, key: out.key });
+  const required = requiredChecksOf(base, out.writes, force);
+  out.notes.push(...required.notes);
+  out.printOnly = printOnlySteps({ root: base, name: out.name, key: out.key, checks: required.checks });
   return out;
 }
 
