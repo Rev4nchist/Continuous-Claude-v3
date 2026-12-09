@@ -103,8 +103,9 @@ const pathOf = (fromLabel, toLabel) => (isSeat(toLabel) ? 'builder-to-seat' : is
 /** The first tool call of the receiver after `ts`, or null. `acts` is in file order, so it is sorted. */
 function firstAct(acts, ts) { for (const a of acts) if (a > ts) return a; return null; }
 
-/** Pair every SendMessage and every `say --to` with the receiver's row. Returns { pairs, unpaired, sayStats, skipped }. */
-export function pairSends(sessions) {
+/** Pair every SendMessage and every `say --to` with the receiver's row. Returns { pairs, unpaired, sayStats, skipped }.
+ *  `inDay(ms)` limits the lane say counts to one day (the sends are filtered by the caller). */
+export function pairSends(sessions, { inDay = () => true } = {}) {
   const pairs = [];
   const unpaired = [];
   const sayStats = { total: 0, withTo: 0, seatWordNoTo: 0, unpaired: 0 };
@@ -128,6 +129,7 @@ export function pairSends(sessions) {
         arriveS: (best.ts - send.ts) / 1000, actS: act === null ? null : (act - best.ts) / 1000, totalS: act === null ? null : (act - send.ts) / 1000 });
     }
     for (const say of sender.says) {
+      if (!inDay(say.ts)) continue;
       sayStats.total += 1;
       if (say.to) sayStats.withTo += 1;
       else if (!isSeat(sender.label) && SEAT_WORD.test(norm(say.text))) sayStats.seatWordNoTo += 1;
@@ -180,9 +182,18 @@ export function summarize(pairs, { day = null, tzOffsetMin = 0 } = {}) {
   });
 }
 
-/** Lanes that say WAITS ON and are held (state active): how many, and how many have no live wake-watch heartbeat. */
+// Same rule as the Stop nudge (.claude/hooks/src/shared/wait-nudge.ts): the WAITS ON value ends at "NEXT:". "nothing", "none", "n/a" and an empty value are no wait.
+const WAITS_VALUE = /\bWAITS\s+ON\s*:\s*([\s\S]*?)(?=\bNEXT\s*:|$)/i;
+const NO_WAIT = /^(?:nothing|none|n\/a)\b/i;
+function waitsOnSomething(note) {
+  const m = WAITS_VALUE.exec(note || '');
+  const value = m ? m[1].replace(/^[\s.,;:-]+|[\s.,;:-]+$/g, '') : '';
+  return value !== '' && !NO_WAIT.test(value);
+}
+
+/** Lanes that say WAITS ON a real thing and are held (state active): how many, and how many have no live wake-watch heartbeat. */
 export function countWaitsOnNoWatcher(lanes, live = (sid8) => isLive(sid8)) {
-  const waiting = lanes.filter((l) => l.state === 'active' && l.owner_session_id && /WAITS ON/.test(l.note || ''));
+  const waiting = lanes.filter((l) => l.state === 'active' && l.owner_session_id && waitsOnSomething(l.note));
   const bad = waiting.filter((l) => !live(String(l.owner_session_id).slice(0, 8)).live);
   return { waiting: waiting.length, noWatcher: bad.length, lanes: bad.map((l) => l.id) };
 }
@@ -241,8 +252,8 @@ export function run(argv) {
     const stats = all.map((f) => ({ f, st: fs.statSync(path.join(dir, f)) })).filter((x) => x.st.mtimeMs >= dayStart);
     const big = stats.filter((x) => x.st.size > MAX_BYTES).length;
     const sessions = stats.filter((x) => x.st.size <= MAX_BYTES).map((x) => parseSession(fs.readFileSync(path.join(dir, x.f), 'utf8'), x.f));
-    const { pairs, unpaired, sayStats, skipped } = pairSends(sessions);
     const inDay = (ms) => !a.day || dayOf(ms, tz) === a.day;
+    const { pairs, unpaired, sayStats, skipped } = pairSends(sessions, { inDay });
     const lanes = a.lanes ? boardLanes() : null;
     const waits = lanes ? countWaitsOnNoWatcher(lanes) : null;
     const rows = summarize(pairs, { day: a.day, tzOffsetMin: tz });
