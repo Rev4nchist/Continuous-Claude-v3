@@ -17,7 +17,7 @@
  *   start  a heavy lock appeared        one row for each new run, runsAtOnce = runs live after it
  *   tick   once a minute while runs live  one row for all runs, runs = [{pid, kind, phase}]
  *   end    a heavy lock vanished        minutes (wall time from the lock's startedAt), minFreeGB (lowest sample while it lived)
- *   fields: ts (ms), event, runsAtOnce, freeGB, standbyGB, loadPct, and for start and end: pid, kind, phase, heavy, head, session.
+ *   fields: ts (ms), event, runsAtOnce, freeGB, standbyGB, commitFreeGB (GB), loadPct, and for start and end: pid, kind, phase, heavy, head, session.
  * A failed log write never stops the watch.
  *
  * Test runs that take no lock (card prepr-sampler-small-runs). Once a minute the watch also reads the process table and writes
@@ -200,7 +200,7 @@ export function poll(state, deps) {
     try { mem = deps.readMemory(); } catch { /* a failed read logs a null */ }
     let load = null;
     try { load = deps.readLoad(); } catch { /* same */ }
-    sample = { freeGB: mem.freeGB, standbyGB: mem.standbyGB, loadPct: load };
+    sample = { freeGB: mem.freeGB, standbyGB: mem.standbyGB, commitFreeGB: mem.commitFreeGB ?? null, loadPct: load };
     return sample;
   };
   const write = (row) => { try { deps.append(row); } catch { /* a log problem never stops the watch */ } };
@@ -221,22 +221,22 @@ export function poll(state, deps) {
 
   for (const r of added) {
     const run = state.runs.get(r.pid);
-    write({ ts: now, event: 'start', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session });
+    write({ ts: now, event: 'start', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, commitFreeGB: s.commitFreeGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session });
   }
   if (added.length) state.lastTickMs = now;
 
   if (tickDue) {
-    write({ ts: now, event: 'tick', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct, runs: live.map((r) => ({ pid: r.pid, kind: r.kind, phase: r.phase })) });
+    write({ ts: now, event: 'tick', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, commitFreeGB: s.commitFreeGB, loadPct: s.loadPct, runs: live.map((r) => ({ pid: r.pid, kind: r.kind, phase: r.phase })) });
     state.lastTickMs = now;
   }
 
   if (minute) {
     const { event, ...counts } = minute;
-    write({ ts: now, event, runsAtOnce: countNow, ...counts, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct });
+    write({ ts: now, event, runsAtOnce: countNow, ...counts, freeGB: s.freeGB, standbyGB: s.standbyGB, commitFreeGB: s.commitFreeGB, loadPct: s.loadPct });
   }
 
   for (const run of gone) {
-    write({ ts: now, event: 'end', runsAtOnce: countNow + 1, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session, minutes: Number(((now - run.startedAt) / MIN).toFixed(1)), minFreeGB: run.minFreeGB });
+    write({ ts: now, event: 'end', runsAtOnce: countNow + 1, freeGB: s.freeGB, standbyGB: s.standbyGB, commitFreeGB: s.commitFreeGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session, minutes: Number(((now - run.startedAt) / MIN).toFixed(1)), minFreeGB: run.minFreeGB });
     state.runs.delete(run.pid);
   }
 }
@@ -299,6 +299,8 @@ const median = (a) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
+const lowestOf = (values) => (values.length ? values.reduce((a, b) => Math.min(a, b)) : null);
+
 /** Samples (start and tick rows) by the count of runs at once. The floor is judged on freeGB only. */
 export function report(rows, { day } = {}) {
   const samples = rows.filter((r) => (r.event === 'start' || r.event === 'tick') && r.runsAtOnce >= 1 && typeof r.freeGB === 'number' && (!day || dayOf(r.ts) === day));
@@ -314,6 +316,7 @@ export function report(rows, { day } = {}) {
   const minutes = rows.filter((r) => ['idle', 'small', 'unknown'].includes(r.event) && (!day || dayOf(r.ts) === day));
   const count = (test) => minutes.filter(test).length;
   return {
+    minCommitFreeGB: lowestOf(rows.filter((r) => typeof r.commitFreeGB === 'number' && (!day || dayOf(r.ts) === day)).map((r) => r.commitFreeGB)),
     idleMinutes: count((r) => r.event === 'idle'),
     smallRunMinutes: { suite: count((r) => r.suite > 0), singleFile: count((r) => r.singleFile > 0) },
     unknownMinutes: count((r) => r.event === 'unknown'),
@@ -323,7 +326,7 @@ export function report(rows, { day } = {}) {
 export function formatReport(rep) {
   const lines = [`Heavy-slot log${rep.day ? ` for ${rep.day}` : ''}: ${rep.samples} samples. Free memory is os.freemem (cache that Windows frees on demand counts as free). Floor ${rep.floorGB} GB.`];
   const small = rep.smallRunMinutes;
-  const apart = `Idle minutes: ${rep.idleMinutes}. Minutes with a suite run outside the lock: ${small.suite}. With a single-file run: ${small.singleFile}. Process read failed: ${rep.unknownMinutes}.`;
+  const apart = `Idle minutes: ${rep.idleMinutes}. Minutes with a suite run outside the lock: ${small.suite}. With a single-file run: ${small.singleFile}. Process read failed: ${rep.unknownMinutes}. Lowest commit free: ${rep.minCommitFreeGB ?? '-'} GB.`;
   if (!rep.buckets.length) { lines.push('No heavy-run sample in this log.', apart); return lines.join('\n'); }
   lines.push('runs at once | samples | min free GB | median free GB | max load % | samples under floor');
   for (const b of rep.buckets) lines.push(`${b.runsAtOnce} run${b.runsAtOnce === 1 ? '' : 's'} at once | ${b.samples} | ${r2(b.minFreeGB)} | ${r2(b.medianFreeGB)} | ${b.maxLoadPct ?? '-'} | ${b.under3GB}`);
@@ -358,17 +361,23 @@ export function createLoadReader() {
   return { update, read: () => { if (last == null) { sleepSync(500); update(); } return last; } };
 }
 
-/** Free memory as run-lock reads it, and the standby cache for reference. A failed standby read gives null. */
+/** "<standby bytes> <commit-free KB>" to GB. A part that is missing or not a number is null, never 0. */
+export function parseMemory(text) {
+  const [standby, commit] = String(text).trim().split(/\s+/);
+  const gb = (part, unit) => (/^\d+$/.test(part ?? '') ? r2(Number(part) / unit) : null);
+  return { standbyGB: gb(standby, 2 ** 30), commitFreeGB: gb(commit, 2 ** 20) };
+}
+
+/** Free memory as run-lock reads it, the standby cache for reference, and the free commit (Win32_OperatingSystem FreeVirtualMemory). A failed read gives nulls. */
 export function realMemory() {
   const freeGB = r2(os.freemem() / 2 ** 30);
-  let standbyGB = null;
+  let extra = parseMemory('');
   try {
-    const cmd = '(Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | ForEach-Object { $_.StandbyCacheNormalPriorityBytes + $_.StandbyCacheReserveBytes + $_.StandbyCacheCoreBytes })';
+    const cmd = "$m = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory; $o = Get-CimInstance Win32_OperatingSystem; '{0} {1}' -f ($m.StandbyCacheNormalPriorityBytes + $m.StandbyCacheReserveBytes + $m.StandbyCacheCoreBytes), $o.FreeVirtualMemory";
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 20_000 });
-    const n = Number(String(r.stdout || '').trim());
-    if (r.status === 0 && Number.isFinite(n) && n >= 0) standbyGB = r2(n / 2 ** 30);
-  } catch { /* null */ }
-  return { freeGB, standbyGB };
+    if (r.status === 0) extra = parseMemory(r.stdout);
+  } catch { /* nulls */ }
+  return { freeGB, ...extra };
 }
 
 /** The process table: ids of every process, the command line of node processes only. null when the read fails (fail open). */
