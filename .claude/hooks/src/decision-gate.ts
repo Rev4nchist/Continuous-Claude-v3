@@ -6,9 +6,10 @@
  * DECISION in the store, scripts/github/lib/decisions.mjs) when that tap is not on record. The deny text names the question to ask.
  *   open-pr   a PR create (gh api .../pulls POST, gh pr create): needs "Open draft PR" for (branch, head of the branch).
  *             Standing yes (Dave, 12-08): in a CCv3 checkout one draft create runs with no tap (standingYes, shared/standing-open.ts) when
- *             ALL hold: the command is one plain `gh api repos/<CCv3>/pulls` with -F draft=true, -F body=@<file> and a named head; fork/<branch>
- *             is that head; a pre-pr stamp under 24 hours old matches head and body, and its code review ran (or a verified docs-only
- *             branch); and the seat GO store has a go or go-kept row for the head. Anything else keeps the tap. A subagent never gets it.
+ *             ALL hold: the command is one plain `gh api repos/<CCv3>/pulls` with -F draft=true, base=main, -F body=@<file> (a relative, drive
+ *             or /<drive>/ path) and a named head, with no doubled quote in PowerShell; fork/<branch> is that head; a pre-pr stamp under 24
+ *             hours old (a time with a zone) matches head and body, holds the result rows of a real run, and its code review ran (or a
+ *             verified docs-only branch); and the seat GO store has a go or go-kept row for the head. Anything else keeps the tap. A subagent never gets it.
  *             The allow is logged. A land and a merge keep their tap.
  *   land      land-pr.ps1, gh pr merge, gh api .../merge: need "Land now" or "Land when READY" for the PR. A PreToolUse hook
  *             does not call GitHub for the PR head. So land-pr.ps1 (which pins the head itself, land-decision.mjs) passes on a PR-level
@@ -21,7 +22,12 @@
  *             effort (a loop built from variables is not seen). Only decision-ledger writes decisions. A plain read passes.
  *             The same lock holds the seat GO store (.claude/state/seat-facts), because a row there opens a draft with no tap: a tool
  *             write by path, and shell text that names the folder beside a write word. A run of seat-facts.mjs names no path and passes.
- *             Not seen: a script that builds the path in code. The pre-pr stamp is not locked.
+ *             The pre-pr stamp (.claude/cache/pre-pr/stamp.json) is locked the same way (pre-pr writes it from its own process).
+ *             NOT SEEN, and not stopped: the lock is a guard against mistakes and common shapes, not against code written to get round it.
+ *             A GO row or a stamp can still be written by (1) code that imports writeRow (node -e, a scratch script), (2) CLAUDE_CODE_SESSION_ID
+ *             set to the seat's id on the real seat-facts.mjs go, (3) a program that builds the path (python -c, [IO.File]::WriteAllText, a
+ *             PowerShell alias such as sc, ac or ni), (4) a junction or link to the folder. Two more bounds: a GO row never expires and has no
+ *             revoke row, and the pushed head is read from the local fork/<branch> ref, as pre-pr-gate reads it. Dave sees all of this at the Land tap.
  *   push      git push (git, git.exe, git-safe.ps1, git-for.ps1; any -C, -c, --no-pager before the verb) to the fork from a CCv3 checkout,
  *             to a branch other than main: needs "Commit and push" or "Push only" (ship step) for that branch and for the TREE being pushed.
  *             "Commit and push" is bound to the index tree before the commit (ship-ask.mjs), so the check compares it with <src|HEAD>^{tree}
@@ -373,7 +379,7 @@ const PUSH_REFSPEC_WHY = 'a refspec that names a ref outside refs/heads and refs
 const PUSH_REPO_OPT_WHY = 'a --repo option names the push target, so the remote this gate reads is not where the push goes. Name the fork remote and push from the repo.';
 const PUSH_ORIGIN_WHY = 'a push to origin is never allowed: origin is upstream (parcadei), not the fork. Push to the fork remote.';
 const pushUnresolvedWhy = (what: string): string => `${what}, so its ship decision cannot be found. Name the remote and branch (git push fork <branch>) and run it from the repo.`;
-const STORE_WHY = 'only decision-ledger writes the decision store, from Dave\'s tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts): only node scripts/coordination/seat-facts.mjs writes it, and a read stays allowed.';
+const STORE_WHY = 'only decision-ledger writes the decision store, from Dave\'s tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts) and the pre-pr stamp (.claude/cache/pre-pr/stamp.json): the seat-facts.mjs verbs and pre-pr write them, and a read stays allowed. The lock stops tool writes and plain shell text. It does not stop code that builds the path (a node -e that imports writeRow, a changed CLAUDE_CODE_SESSION_ID, a link to the folder); that is a limit, not a permission.';
 // Paid-run guard (PR 655), tripwire only: raw text that holds BOTH words. One word alone is no hit: 30+ tracked files, search commands and commit
 // messages name the flag. It closes no route (a script the model writes can build the string); the control is postPaid in cr-paid.mjs.
 const PAID_MENTION_RE = /@coderabbitai/i;
@@ -610,6 +616,9 @@ const STORE_PATH_RE = /ccv3-mods\/decisions\.json(?:\.|$)/;
 // The seat GO store lets a draft open with no tap, so it is locked too. By path only: a run of seat-facts.mjs names no path and stays allowed.
 const GO_STORE_PATH_RE = /\.claude\/state\/seat-facts(?:\/|$)/;
 const GO_STORE_TEXT_RE = /\.claude\/+state\/+seat-facts(?![\w.-])/;
+// The pre-pr stamp is the second fact of the standing yes (counsel T5): it takes no tool write either. pre-pr itself writes it from its own process.
+const STAMP_PATH_RE = /\.claude\/cache\/pre-pr\/stamp\.json(?:\.|$)/;
+const STAMP_TEXT_RE = /\.claude\/+cache\/+pre-pr\/+stamp\.json(?![\w-])/;
 
 // For shell TEXT the path is not at the end: arguments, quotes or a ; follow it. Any prefix ($HOME, ~, %USERPROFILE%, a drive) ends the same way.
 // A name that goes on (decisions.jsonx, decisions.json-old) is another file. A dot is not a word char here: decisions.json.lock is the lock.
@@ -629,7 +638,7 @@ function dropAliasSuffix(p: string): string {
 function isStorePath(p: string, deps: Deps, cwd: string): boolean {
   const full = norm(resolve(cwd, dropAliasSuffix(p))); // always resolve: it collapses a .. in an absolute path too
   const store = norm(decisionsPath(deps.env));
-  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
+  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || STAMP_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
 }
 
 // Only flags that take no value may sit before the store: -Destination, -t and --target-directory name the store as the DESTINATION, so they never match.
@@ -642,7 +651,8 @@ function readCopyRe(deps: Deps): RegExp {
 }
 const STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
 const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
-const WRITE_SIGNAL_RE = /(?<![\d&])>|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
+// A > is a write unless it follows a digit other than 1 (2>/dev/null drops errors) or an & (>&). A 1> is a plain redirect of stdout (counsel T5).
+const WRITE_SIGNAL_RE = /(?<![02-9&])>|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 const CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
 
 // Code (node -e) that names the store is a write unless it only reads: it calls a read API and holds nothing that can write, copy, open, run a program or load code.
@@ -670,7 +680,7 @@ function writesStoreText(text: string, deps: Deps): boolean {
   if (USE_TAP_RE.test(text) || (CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text))) return true;
   const flat = text.replace(/\\/g, '/');
   const go = norm(flat);
-  if ([go, squashQuotes(go)].some((t) => GO_STORE_TEXT_RE.test(t)) && WRITE_SIGNAL_RE.test(flat)) return true;
+  if ([go, squashQuotes(go)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t)) && WRITE_SIGNAL_RE.test(flat)) return true;
   // A copy whose first source is the store only reads it. The mention is cut out; a later mention (the destination, a second command) still counts.
   const lower = norm(flat.replace(readCopyRe(deps), ' '));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath(deps.env)));
@@ -3155,6 +3165,8 @@ function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, 
     if ((tool !== 'Bash' && tool !== 'PowerShell') || input.agent_id || !deps.goRows || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return false;
     const rest = raw.replace(/^gh\s+api\s/, '');
     const pwsh = tool === 'PowerShell';
+    // Counsel T1: PowerShell reads '' inside '...' (and "" inside "...") as one literal quote; pairedWords joins the pieces instead. Deny, never parse.
+    if (pwsh && /''|""/.test(rest)) return false;
     const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
     const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
     if (create === null || create.head !== branch) return false;

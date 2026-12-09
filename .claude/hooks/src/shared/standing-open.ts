@@ -5,8 +5,11 @@
  *
  * The GO row reader mirrors the digest of scripts/coordination/seat-facts.mjs (verifyRow). That file is not imported: it runs main()
  * when it is bundled. The test writes its rows with the real writeRow, so a change of the row format fails there.
- * Limit, told to Dave: the stamp and the rows are plain files. The gate locks tool writes of the rows; a script that builds the path
- * in code can still write one.
+ * Limits, told to Dave at the Land tap: the stamp and the rows are plain files, and the digest catches drift, not forgery. The gate locks
+ * tool writes and plain shell text for both. It does not stop (1) code that imports writeRow (node -e, a scratch script), (2) the
+ * seat's session id set on the real go verb, (3) a program that builds the path (python -c, [IO.File]::WriteAllText, a PowerShell
+ * alias), (4) a junction to the folder. A GO row never expires and cannot be revoked (the 24 h stamp age bounds the window); the
+ * pushed head is the local fork/<branch> ref, as in pre-pr-gate. The allow opens a draft only: the Land tap stays Dave's.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -82,11 +85,31 @@ export function draftCreateOf(words: string[], repo: string): DraftCreate | null
   const body = fields.get('body');
   const head = fields.get('head')?.value ?? '';
   if (!endpoint || draft?.value !== 'true' || !draft.typed || head === '' || head.includes(':')) return null;
+  // Seat ruling P2: a draft for another base is another change.
+  if (fields.get('base')?.value !== 'main') return null;
   if (!body || !body.typed || !body.value.startsWith('@') || body.value.length < 2 || body.value === '@-') return null;
   // A typed value that opens with @ reads a file: only the checked body file may be sent.
   if ([...fields].some(([key, f]) => key !== 'body' && f.typed && f.value.startsWith('@'))) return null;
-  return { head, bodyPath: body.value.slice(1) };
+  const bodyPath = body.value.slice(1);
+  // Seat ruling T2: a path that opens with / or \ is read one way by node and another by Git Bash (/tmp is %TEMP% there). Only /<drive>/ is safe.
+  if (/^[\\/]/.test(bodyPath) && !/^\/[A-Za-z]\//.test(bodyPath)) return null;
+  return { head, bodyPath };
 }
+
+/** The statuses a passed pre-pr run can hold (a FAIL row means no stamp is written, so a stamp with one was not made by pre-pr). */
+const OK_STATUS = new Set(['PASS', 'NOTE', 'SKIP']);
+/** Steps that every stamp written by pre-pr holds as PASS (its own names, scripts/github/pre-pr.mjs). */
+const MUST_PASS = ['summary', 'git:branch', 'git:clean', 'git:behind', 'evidence', 'git:stable'];
+/** Seat ruling T5: the stamp holds the result rows of a real run. A hand-written stamp that skips them keeps the tap. Not a lock: see the file header. */
+function resultsProve(results: unknown, docsOnly: boolean): boolean {
+  if (!Array.isArray(results) || results.length === 0) return false;
+  const rows = results as { step?: unknown; status?: unknown }[];
+  if (!rows.every((r) => r !== null && typeof r === 'object' && typeof r.step === 'string' && typeof r.status === 'string' && OK_STATUS.has(r.status))) return false;
+  const passes = (step: string): boolean => rows.some((r) => r.step === step && r.status === 'PASS');
+  return MUST_PASS.every(passes) && (docsOnly || passes('coderabbit'));
+}
+/** A time with Z or an offset: a bare time is read in the zone of the machine. */
+const HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/;
 
 const MAX_AGE_MS = 24 * 3_600_000;
 const FUTURE_SLACK_MS = 5 * 60_000;
@@ -100,8 +123,8 @@ export function stampProves(raw: string | null, head: string, body: string | nul
     const s = JSON.parse(raw) as Record<string, unknown>;
     const age = now - Date.parse(String(s.at));
     const docsOnly = s.cr_skipped === true && s.cr_skip_reason === 'docs-only' && s.cr_docs_only === true && s.docs_verified === true;
-    return s.head === head && Number.isFinite(age) && age <= MAX_AGE_MS && age >= -FUTURE_SLACK_MS
-      && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body);
+    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS && age >= -FUTURE_SLACK_MS
+      && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly);
   } catch {
     return false;
   }

@@ -2587,10 +2587,23 @@ function draftCreateOf(words, repo) {
   const body = fields.get("body");
   const head = fields.get("head")?.value ?? "";
   if (!endpoint || draft?.value !== "true" || !draft.typed || head === "" || head.includes(":")) return null;
+  if (fields.get("base")?.value !== "main") return null;
   if (!body || !body.typed || !body.value.startsWith("@") || body.value.length < 2 || body.value === "@-") return null;
   if ([...fields].some(([key, f]) => key !== "body" && f.typed && f.value.startsWith("@"))) return null;
-  return { head, bodyPath: body.value.slice(1) };
+  const bodyPath = body.value.slice(1);
+  if (/^[\\/]/.test(bodyPath) && !/^\/[A-Za-z]\//.test(bodyPath)) return null;
+  return { head, bodyPath };
 }
+var OK_STATUS = /* @__PURE__ */ new Set(["PASS", "NOTE", "SKIP"]);
+var MUST_PASS = ["summary", "git:branch", "git:clean", "git:behind", "evidence", "git:stable"];
+function resultsProve(results, docsOnly) {
+  if (!Array.isArray(results) || results.length === 0) return false;
+  const rows = results;
+  if (!rows.every((r) => r !== null && typeof r === "object" && typeof r.step === "string" && typeof r.status === "string" && OK_STATUS.has(r.status))) return false;
+  const passes = (step) => rows.some((r) => r.step === step && r.status === "PASS");
+  return MUST_PASS.every(passes) && (docsOnly || passes("coderabbit"));
+}
+var HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/;
 var MAX_AGE_MS2 = 24 * 36e5;
 var FUTURE_SLACK_MS = 5 * 6e4;
 function stampProves(raw, head, body, now) {
@@ -2599,7 +2612,7 @@ function stampProves(raw, head, body, now) {
     const s = JSON.parse(raw);
     const age = now - Date.parse(String(s.at));
     const docsOnly = s.cr_skipped === true && s.cr_skip_reason === "docs-only" && s.cr_docs_only === true && s.docs_verified === true;
-    return s.head === head && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body);
+    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly);
   } catch {
     return false;
   }
@@ -2627,7 +2640,7 @@ var PUSH_REFSPEC_WHY = "a refspec that names a ref outside refs/heads and refs/t
 var PUSH_REPO_OPT_WHY = "a --repo option names the push target, so the remote this gate reads is not where the push goes. Name the fork remote and push from the repo.";
 var PUSH_ORIGIN_WHY = "a push to origin is never allowed: origin is upstream (parcadei), not the fork. Push to the fork remote.";
 var pushUnresolvedWhy = (what) => `${what}, so its ship decision cannot be found. Name the remote and branch (git push fork <branch>) and run it from the repo.`;
-var STORE_WHY = "only decision-ledger writes the decision store, from Dave's tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts): only node scripts/coordination/seat-facts.mjs writes it, and a read stays allowed.";
+var STORE_WHY = "only decision-ledger writes the decision store, from Dave's tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts) and the pre-pr stamp (.claude/cache/pre-pr/stamp.json): the seat-facts.mjs verbs and pre-pr write them, and a read stays allowed. The lock stops tool writes and plain shell text. It does not stop code that builds the path (a node -e that imports writeRow, a changed CLAUDE_CODE_SESSION_ID, a link to the folder); that is a limit, not a permission.";
 var PAID_MENTION_RE = /@coderabbitai/i;
 var PAID_FLAG_RE = /use[-_\s]*credits/i;
 var PAID_WHY = "a paid CodeRabbit request runs only through node scripts/github/cr-paid.mjs post --pr N, which reads Dave's priced yes.";
@@ -2755,6 +2768,8 @@ var norm = (p) => p.replace(/\\/g, "/").toLowerCase();
 var STORE_PATH_RE = /ccv3-mods\/decisions\.json(?:\.|$)/;
 var GO_STORE_PATH_RE = /\.claude\/state\/seat-facts(?:\/|$)/;
 var GO_STORE_TEXT_RE = /\.claude\/+state\/+seat-facts(?![\w.-])/;
+var STAMP_PATH_RE = /\.claude\/cache\/pre-pr\/stamp\.json(?:\.|$)/;
+var STAMP_TEXT_RE = /\.claude\/+cache\/+pre-pr\/+stamp\.json(?![\w-])/;
 var STORE_TEXT_RE = /ccv3-mods\/+decisions\.json(?![\w-])/;
 function dropAliasSuffix(p) {
   const cut = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1;
@@ -2764,7 +2779,7 @@ function dropAliasSuffix(p) {
 function isStorePath(p, deps, cwd) {
   const full = norm(resolve3(cwd, dropAliasSuffix(p)));
   const store = norm(decisionsPath2(deps.env));
-  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
+  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || STAMP_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
 }
 var escRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function readCopyRe(deps) {
@@ -2773,7 +2788,7 @@ function readCopyRe(deps) {
 }
 var STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
 var STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
-var WRITE_SIGNAL_RE = /(?<![\d&])>|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
+var WRITE_SIGNAL_RE = /(?<![02-9&])>|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 var CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
 var READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 var CODE_CAN_WRITE_RE = new RegExp([
@@ -2789,7 +2804,7 @@ function writesStoreText(text, deps) {
   if (USE_TAP_RE.test(text) || CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text)) return true;
   const flat = text.replace(/\\/g, "/");
   const go = norm(flat);
-  if ([go, squashQuotes(go)].some((t) => GO_STORE_TEXT_RE.test(t)) && WRITE_SIGNAL_RE.test(flat)) return true;
+  if ([go, squashQuotes(go)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t)) && WRITE_SIGNAL_RE.test(flat)) return true;
   const lower = norm(flat.replace(readCopyRe(deps), " "));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath2(deps.env)));
   const code = CODE_SIGNAL_RE.test(text);
@@ -4562,6 +4577,7 @@ function standingYes(input, deps, dir, branch, head) {
     if (tool !== "Bash" && tool !== "PowerShell" || input.agent_id || !deps.goRows || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return false;
     const rest = raw.replace(/^gh\s+api\s/, "");
     const pwsh = tool === "PowerShell";
+    if (pwsh && /''|""/.test(rest)) return false;
     const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
     const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
     if (create === null || create.head !== branch) return false;

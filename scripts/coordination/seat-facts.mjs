@@ -37,7 +37,11 @@
  * Test seams, read ONLY when SEAT_FACTS_ALLOW_ENV is exactly "1" (the send-word.mjs pattern; a stray variable in a real shell does nothing):
  *   SEAT_FACTS_DIR (the row store), SEAT_FACTS_LANE_CLI (a script that stands in for lane.mjs), SEAT_FACTS_SESSION_ID (the writer's session id).
  *   SEAT_FACTS_LANE_CLI and SEAT_FACTS_SESSION_ID count only when SEAT_FACTS_DIR is set outside ~/.claude/state/seat-facts: a stand-in never
- *   decides who writes into the real store.
+ *   decides who writes into the real store. A UNC folder (\\host\share, //host/share) is never scratch, and writeRow checks the folder again
+ *   just before it writes (a stand-in lane CLI that links the folder to the real store after the first check writes nothing).
+ *   Not stopped: code that imports writeRow, the seat's CLAUDE_CODE_SESSION_ID set on the real go verb, a program that writes the folder
+ *   by a path built in code, and a junction made after the last check. The decision-gate lock (a tool write, plain shell text) is a guard
+ *   against mistakes, not against code written to get round it. A row never expires and has no revoke kind.
  * Exports for the later cards: writeRow, readRows, verifyRow, checkGo, holderOf, storeDir.
  */
 import { createHash, randomBytes } from 'node:crypto';
