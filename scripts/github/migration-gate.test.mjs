@@ -279,6 +279,19 @@ describe('an app repo takes its migration rule from its contract (audit T6)', ()
     st.heads.outside = branch('pr-outside', [['db/seed.SQL', '-- seed\n']]);
     st.heads.edited = branch('pr-edited', [['supabase/migrations/0000_base.sql', '-- changed\n']]);
     st.heads.accent = branch('pr-accent', [['db/café.sql', '-- x\n']]);
+    // One migration deleted and one added: the file count at the head stays the same.
+    git('switch', '-q', 'main');
+    git('switch', '-q', '-c', 'pr-swap');
+    fs.rmSync(path.join(st.repo, 'supabase/migrations/0000_base.sql'));
+    put('supabase/migrations/0001_new.sql', 'create table b ();\n');
+    git('add', '-A');
+    git('commit', '-q', '--no-verify', '-m', 'swap');
+    st.heads.swap = git('rev-parse', 'HEAD');
+    git('switch', '-q', 'main');
+    git('switch', '-q', '-c', 'pr-delete');
+    git('rm', '-q', 'supabase/migrations/0000_base.sql');
+    git('commit', '-q', '--no-verify', '-m', 'delete');
+    st.heads.deleted = git('rev-parse', 'HEAD');
   });
 
   after(async () => {
@@ -327,6 +340,29 @@ describe('an app repo takes its migration rule from its contract (audit T6)', ()
     const v = await check(st.heads.edited);
     assert.equal(v.ok, false, v.message);
     assert.match(v.message, /changes a migration/);
+  });
+
+  it('MA10: a deleted migration is refused, alone and swapped for a new one', async () => {
+    await applied(1);
+    for (const head of [st.heads.swap, st.heads.deleted]) {
+      const v = await check(head);
+      assert.equal(v.ok, false, v.message);
+      assert.match(v.message, /changes a migration/);
+      assert.deepEqual(v.calls, []);
+    }
+  });
+
+  it('MA11: a "none" contract refuses added SQL, passes a delete, and a zero-SQL PR reads no database', async () => {
+    const added = await check(st.heads.supabase, { migrations: 'none' });
+    assert.equal(added.ok, false, added.message);
+    assert.match(added.message, /migrations "none"/);
+    const deleted = await check(st.heads.deleted, { migrations: 'none' });
+    assert.equal(deleted.ok, true, deleted.message);
+    const elsewhere = await check(st.heads.deleted, { migrations: { ...FOLDER, dir: 'db' } });
+    assert.equal(elsewhere.ok, true, elsewhere.message);
+    const docs = await check(st.heads.docs);
+    assert.equal(docs.ok, true, docs.message);
+    assert.deepEqual([...added.calls, ...deleted.calls, ...elsewhere.calls, ...docs.calls], []);
   });
 
   it('MA7: an unset database variable refuses, with no other url', async () => {
