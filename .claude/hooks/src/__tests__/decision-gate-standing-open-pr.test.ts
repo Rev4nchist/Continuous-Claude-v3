@@ -58,6 +58,8 @@ interface World {
   /** What fork/feat/x points at. null: not pushed. */
   pushed?: string | null;
   rows?: 'throws' | 'absent';
+  /** The output of `git remote -v` (default: fork is CCv3). */
+  remote?: string;
 }
 
 function deps(w: World = {}): Deps {
@@ -83,7 +85,7 @@ function deps(w: World = {}): Deps {
     readFile: (p) => files[p.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')] ?? null,
     git: (_cwd, args) => {
       const a = args.join(' ');
-      if (a === 'remote -v') return { status: 0, stdout: `fork\thttps://github.com/${REPO}.git (push)\n` };
+      if (a === 'remote -v') return { status: 0, stdout: w.remote ?? `fork\thttps://github.com/${REPO}.git (push)\n` };
       if (a === 'rev-parse --show-toplevel') return { status: 0, stdout: '/repo\n' };
       if (a === 'branch --show-current') return { status: 0, stdout: 'feat/x\n' };
       if (a === 'rev-parse feat/x^{commit}') return { status: 0, stdout: `${HEAD}\n` };
@@ -393,5 +395,40 @@ describe('E4 only the rows of the head are read', () => {
     d.goRows = (h?: string) => { seen.push(h); return inner(h); };
     expect((decide(bash(CREATE), d) as { action: string }).action).toBe('allow');
     expect(seen).toEqual([HEAD]);
+  });
+});
+
+// CLI run 1 of the pre-pr on b4067202 (13:04 CST 12-09): two real findings of the gate. Each names the change that turns it red.
+describe('F1 &> writes a file, and >&2 does not', () => {
+  const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
+  it.each([
+    ['an &> redirect into the stamp', bash(`echo '{}' &> ${STAMP_REL}`)],
+    ['an &>> redirect into the stamp', bash(`echo '{}' &>> ${STAMP_REL}`)],
+    ['an &> redirect into the GO store', bash("echo '{}' &> ~/.claude/state/seat-facts/rows/x.json")],
+    ['a >& redirect into the stamp (bash: both streams to the file)', bash(`echo '{}' >& ${STAMP_REL}`)],
+    ['a >& redirect into the GO store', bash("echo '{}' >& ~/.claude/state/seat-facts/rows/x.json")],
+  ])('refuses %s', (_name, input) => {
+    // change that turns it red: a lookbehind that skips every > that follows an &
+    expect(verdict(input)).toBe('deny');
+  });
+  it.each([
+    ['a 1>&2 duplication in a listing of the GO store', bash('ls ~/.claude/state/seat-facts/rows 1>&2')],
+    ['a 2>&1 duplication in a listing of the GO store', bash('ls ~/.claude/state/seat-facts/rows 2>&1')],
+    ['a >&2 duplication in a read of the stamp', bash(`cat ${STAMP_REL} >&2`)],
+  ])('guard: allows %s', (_name, input) => {
+    // change that turns it red: a rule that counts every 1> as a write, fd duplication included
+    expect(verdict(input)).toBe('allow');
+  });
+});
+
+describe('F2 the standing yes is for a CCv3 checkout', () => {
+  it('keeps the tap when the folder is not a CCv3 checkout, though the command names CCv3 and everything else matches', () => {
+    row();
+    // change that turns it red: drop isCcv3Checkout before the fork ref read in standingYes
+    expect(verdict(bash(CREATE), { remote: 'origin\thttps://github.com/someone/unrelated-app.git (push)\n' })).not.toBe('allow');
+  });
+  it('control: the same world with the CCv3 remote allows', () => {
+    row();
+    expect(verdict(bash(CREATE))).toBe('allow');
   });
 });
