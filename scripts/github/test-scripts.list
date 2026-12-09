@@ -3,6 +3,7 @@
 .claude/skills/extract-taste/net-guard.test.mjs ci
 .claude/skills/fleetops-refresh/upload-html.test.mjs ci
 scripts/architecture/build-system-map.test.mjs ci
+scripts/coordination/comms-pairing.test.mjs
 scripts/coordination/export-dash-data.test.mjs
 scripts/coordination/export-factory-data.test.mjs
 scripts/coordination/factory-rows.test.mjs

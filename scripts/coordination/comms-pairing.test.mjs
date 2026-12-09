@@ -81,11 +81,11 @@ describe('P1 P2 P3 the pairing of a SendMessage', () => {
 describe('P4 P5 the match and the path', () => {
   it('P4 two sends with the same first words pair with their own arrivals, one each', () => {
     const head = 'GO ask from Builder A. '.padEnd(90, 'x');
-    const b = [title(SID(1), 'Builder A'), sendRow(10, SEAT, `${head} first`), sendRow(100, SEAT, `${head} second`)];
-    const s = [title(SID(2), SEAT), idleArrival(11, 'Builder A', `${head} first`), toolRow(14), idleArrival(103, 'Builder A', `${head} second`), toolRow(110)];
+    const b = [title(SID(1), 'Builder A'), sendRow(10, SEAT, `${head} first`), sendRow(11, SEAT, `${head} second`)];
+    const s = [title(SID(2), SEAT), idleArrival(12, 'Builder A', `${head} first`), toolRow(14), idleArrival(14.5, 'Builder A', `${head} second`), toolRow(20)];
     const { pairs } = pairSends(sessionsOf([[SID(1), b], [SID(2), s]]));
     assert.equal(pairs.length, 2);
-    assert.deepEqual(pairs.map((p) => p.arriveS), [1, 3]);
+    assert.deepEqual(pairs.map((p) => p.arriveS), [2, 3.5]); // without the used flag both sends take the 12 s arrival: [2, 1]
   });
   it('P5 the path is builder-to-seat, seat-to-builder or builder-to-builder', () => {
     const a = [title(SID(1), 'Builder A'), sendRow(10, SEAT, 'one to the seat'), sendRow(20, 'Builder B', 'two to a builder')];
