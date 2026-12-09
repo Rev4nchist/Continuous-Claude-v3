@@ -1,5 +1,5 @@
 // The gate-outcome log: one JSON line per pre-pr step, appended to one file (default ~/.claude/logs/pre-pr-gates.jsonl).
-// Fields: ts, branch, head, base, run_id, step, status, ms, detail. No PR body, no file contents, no step output.
+// Fields: ts, branch, head, base, run_id, step, status, ms, detail, and flakes (only on a step with a FLAKE file). No PR body, no file contents, no step output.
 // Reader: scripts/github/pre-pr-gate-stats.mjs. Design: .claudedocs/2026-11-07-prepr-checks-effectiveness.md, change 3.
 import { appendFileSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
@@ -31,7 +31,7 @@ export function cleanDetail(detail) {
 export function gateRows({ results, durations, runId, now, branch, head, base }) {
   return results.map((r) => ({
     ts: now.toISOString(), branch, head, base, run_id: runId, step: r.step, status: r.status,
-    ms: durations.has(r) ? durations.get(r) : null, detail: cleanDetail(r.detail),
+    ms: durations.has(r) ? durations.get(r) : null, detail: cleanDetail(r.detail), ...(r.flakes ? { flakes: r.flakes } : {}),
   }));
 }
 
