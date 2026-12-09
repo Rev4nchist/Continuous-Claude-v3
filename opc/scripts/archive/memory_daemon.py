@@ -380,6 +380,9 @@ def extract_memories(session_id: str, project_dir: str, started_at=None):
 Look for decisions, what worked, what failed, and patterns discovered.
 Store each learning using store_learning.py with appropriate type and tags."""
 
+        # The .env load above puts API keys in os.environ. A `claude -p` child that sees an
+        # ANTHROPIC_* name bills the API, not the subscription, so the child gets none.
+        child_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")}
         proc = subprocess.Popen(
             [
                 "claude", "-p",
@@ -391,6 +394,7 @@ Store each learning using store_learning.py with appropriate type and tags."""
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=child_env,
             start_new_session=True  # Detach from parent
         )
         active_extractions[proc.pid] = session_id
