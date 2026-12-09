@@ -23,6 +23,7 @@ const GO_ROW = { row: { kind: 'land-go', head: HEAD, at: '2026-12-08T20:00:00Z',
 function world(over = {}) {
   const calls = [];
   let merged = false;
+  let pullReads = 0;
   const w = {
     files: ['src/a.mjs'], head: HEAD, goRows: [GO_ROW], tap: 0, landExit: 0, landMerges: true, onMain: true,
     lanes: [], boardError: false, recheckOn: false, ...over,
@@ -32,9 +33,12 @@ function world(over = {}) {
     config: () => CONFIG,
     gh: (endpoint) => {
       if (endpoint.includes('/files?')) return w.files.map((filename) => ({ filename, status: 'modified' }));
+      // The reads of the pull request, in order: the first, one just before the land, one after it. pullHeads sets the head each read returns.
+      pullReads += 1;
+      if (merged && w.ghFailsAfterLand) throw new Error('gh api repos/o/r/pulls/7 failed: HTTP 502');
       return {
         state: merged ? 'closed' : 'open', merged, merge_commit_sha: merged ? (w.mergeSha ?? MERGE) : null,
-        head: { sha: w.head }, changed_files: w.changedFiles ?? w.files.length, labels: [],
+        head: { sha: w.pullHeads?.[pullReads - 1] ?? w.head }, changed_files: w.changedFiles ?? w.files.length, labels: [],
       };
     },
     readRows: () => w.goRows,
@@ -256,6 +260,52 @@ test('a failed fetch after a -NoSync land exits 2, keeps the land lines and send
   assert.match(text(result), /fetch failed/);
   assert.doesNotMatch(text(result), /LAND DONE PR/);
   assert.equal(ran('send').length, 0);
+});
+
+// Finding 1 of CLI run 2: the output of send-word.mjs was dropped. It holds the filled word and the SendMessage line for the receivers.
+test('the output of send-word reaches the builder: the filled word and the SendMessage line', () => {
+  const sender = () => ({ status: 0, stdout: 'SENT marker\nLAND DONE PR 7 filled text\n', stderr: 'send-word: SendMessage: Beta\n' });
+  const lanes = [{ id: 'other', state: 'active', note: 'HOOK BUILD START (one)' }];
+  const { result } = wrap({ lanes, recheckOn: true, sender });
+  assert.equal(result.exitCode, 0, text(result));
+  assert.match(text(result), /LAND DONE PR 7 filled text/);
+  assert.match(text(result), /send-word: SendMessage: Beta/);
+});
+
+test('a refused send keeps the reason of send-word in the output', () => {
+  const sender = () => ({ status: 2, stdout: '', stderr: 'send-word: the scan stopped the send\n' });
+  const lanes = [{ id: 'other', state: 'active', note: 'HOOK BUILD START (one)' }];
+  const { result } = wrap({ lanes, recheckOn: true, sender });
+  assert.equal(result.exitCode, 1);
+  assert.match(text(result), /LAND DONE not sent/);
+  assert.match(text(result), /the scan stopped the send/);
+});
+
+// Finding 2: the head can change between the checks and the land step. land-pr.ps1 has no head argument and stays unchanged.
+test('a head that moved after the checks is refused before the land step runs', () => {
+  const { result, ran } = wrap({ pullHeads: [HEAD, 'c'.repeat(40)] });
+  assert.equal(result.exitCode, 1);
+  assert.match(text(result), /REFUSED/);
+  assert.match(text(result), /head moved.*cccccccc/);
+  assert.equal(ran('land').length, 0);
+});
+
+test('a merge of another head than the checked one is reported with that head and sends no LAND DONE', () => {
+  const { result, ran } = wrap({ pullHeads: [HEAD, HEAD, 'd'.repeat(40)], recheckOn: true });
+  assert.equal(result.exitCode, 1);
+  assert.match(text(result), /merged head dddddddd.*checked head aaaaaaaa/);
+  assert.doesNotMatch(text(result), /LAND DONE PR/);
+  assert.equal(ran('send').length, 0);
+  assert.equal(ran('recheck').length, 0);
+});
+
+// Finding 3: a failed GitHub read after the land threw out of landAndRecheck and dropped the land lines.
+test('a failed read of the PR after the land keeps the land lines and prints the recheck command', () => {
+  const { result } = wrap({ ghFailsAfterLand: true });
+  assert.equal(result.exitCode, 2, text(result));
+  assert.match(text(result), /LANDED/);
+  assert.match(text(result), /may have merged/);
+  assert.match(text(result), /post-land\.mjs recheck --pr 7 --lane card-x/);
 });
 
 test('a git that throws after a -NoSync land still keeps the land lines and exits 2', () => {

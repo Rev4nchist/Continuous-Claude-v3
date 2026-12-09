@@ -187,15 +187,31 @@ function partialRecheck({ pr, lane }, mergeSha, hold, d) {
     `After the run ends: sync from main, then node scripts/coordination/post-land.mjs recheck --pr ${pr} --lane ${lane}`];
   if (!d.recheckOn(d.env)) return { ok: true, lines: [...lines, 'NOTE seat.builderRecheck is off: the seat sends LAND DONE'] };
   const sent = sendWord(done, lane, mergeSha, d);
-  return { ok: sent.status === 0, lines: [...lines, sent.status === 0 ? 'SENT LAND DONE to every holder' : `FAIL LAND DONE not sent (send-word exit ${sent.status})`] };
+  // send-word prints the filled word on stdout and the SendMessage line for the receivers on stderr: both go to the builder.
+  const said = [...outputOf(sent), ...String(sent.stderr ?? '').split(/\r?\n/).filter(Boolean)];
+  return { ok: sent.status === 0, lines: [...lines, ...said, sent.status === 0 ? 'SENT LAND DONE to every holder' : `FAIL LAND DONE not sent (send-word exit ${sent.status})`] };
 }
 
-function landAndRecheck(o, d) {
+/**
+ * land-pr.ps1 takes no head argument and stays unchanged, so the head is read again just before it runs, and the merged head is compared after.
+ * The tap check inside land-pr.ps1 binds the head too; the seat go is the fact only this command holds.
+ */
+function landAndRecheck(o, d, head) {
   const hold = syncHold(d);
+  const now = d.gh(`repos/${o.repo}/pulls/${o.pr}`).head.sha;
+  if (now !== head) throw new Refused(`the PR head moved from ${short(head)} to ${short(now)} after the go and tap were checked: ask the seat again`);
   const land = d.run('land', '-Pr', String(o.pr), ...(hold ? ['-NoSync'] : []));
   const lines = [...outputOf(land)];
-  const after = d.gh(`repos/${o.repo}/pulls/${o.pr}`);
+  let after;
+  try {
+    after = d.gh(`repos/${o.repo}/pulls/${o.pr}`);
+  } catch (err) {
+    return { exitCode: 2, lines: [...lines, `FAIL the read of PR ${o.pr} failed after the land step (exit ${land.status}): ${String(err.message).split('\n')[0]}. The PR may have merged. Check: node scripts/coordination/post-land.mjs recheck --pr ${o.pr} --lane ${o.lane}`] };
+  }
   if (!after.merged) return { exitCode: 1, lines: [...lines, `FAIL PR ${o.pr} is not merged (land exit ${land.status}). Nothing more runs.`] };
+  if (after.head.sha !== head) {
+    return { exitCode: 1, lines: [...lines, `FAIL PR ${o.pr} merged head ${short(after.head.sha)} is not the checked head ${short(head)}: the go and tap named ${short(head)}. No LAND DONE. Read the merge ${short(after.merge_commit_sha)} and tell the seat.`] };
+  }
   const check = hold ? partialRecheck(o, after.merge_commit_sha, hold, d) : fullRecheck(o, d);
   if (land.status !== 0) lines.push(`WARN the land step exited ${land.status} after the merge: read its lines above`);
   return { exitCode: check.exitCode ?? (check.ok && land.status === 0 ? 0 : 1), lines: [...lines, ...check.lines] };
@@ -212,7 +228,7 @@ export function landWrap(opts, deps = {}) {
     const band = checkBand(o, pull, d);
     checkGo(o, pull.head.sha, d);
     checkTap(o, pull.head.sha, d);
-    const result = landAndRecheck(o, d);
+    const result = landAndRecheck(o, d, pull.head.sha);
     return { ...result, lines: [`land-wrap PR ${o.pr}: band ${band}, go and tap hold for head ${short(pull.head.sha)}`, ...result.lines] };
   } catch (err) {
     if (err instanceof Refused) return { exitCode: 1, lines: [`REFUSED PR ${o.pr}: ${err.message}. Nothing was landed.`] };
