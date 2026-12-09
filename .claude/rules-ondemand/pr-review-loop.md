@@ -168,8 +168,22 @@ command. A script builds each question, so you do not choose the options or thei
 - Every paid action needs a tap. A paid review pick (`coderabbit`, `both`) gets a second question whose first
   option is "No, keep the PR a draft". A paid round needs his priced tap; post only with `node scripts/github/cr-paid.mjs post --pr N`.
   A dialog that returns the first row twice records nothing paid.
-- With `decisions.enforce` true, `decision-gate` denies a PR create without the Open PR tap, and a land or merge
-  without the Land tap. It denies a write to the decision store from any tool. No override exists. With the flag false the gate only warns.
+- With `decisions.enforce` true, `decision-gate` denies a PR create without the Open PR tap (except the standing yes below), and a land or merge
+  without the Land tap. It denies a write to the decision store and to the seat GO store from any tool. No override exists. With the flag false the gate only warns.
+- Standing yes for a draft open (Dave, 12-08; CCv3 only): step 2 needs no tap when pre-pr passed on the seat's GO head. Run the create ALONE, from the
+  checkout that holds the stamp, in this form: `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main
+  -F body=@<file> -f title=<title>`. The body path is relative, a drive path or `/c/...`, never `/tmp/...`; PowerShell text holds no doubled quote.
+  The gate then checks these, all at once:
+  - The folder is a CCv3 checkout, and `fork/<branch>` is the head.
+  - The stamp has a time with a zone, is under 24 hours old, and matches the head and the body file.
+  - The stamp holds the result rows of a real pre-pr run, and its CLI review ran (or the branch is verified docs-only).
+  - A `go` or `go-kept` row is at the head.
+  Anything else is denied as before: then ask the Open PR tap. That covers a chained command, `gh pr create`, a skipped review for another reason and a subagent.
+  The allow is logged. Land keeps its tap. Known limits, shown to Dave at the Land tap:
+  - The GO store and the stamp are plain files. The lock stops tool writes and plain shell text.
+  - It does not stop code that imports `writeRow`, a set `CLAUDE_CODE_SESSION_ID`, a path built in code, or a junction.
+  - A GO row never expires and has no revoke row. The 24 hour stamp age bounds it.
+  - The pushed head is the local `fork/<branch>` ref, as in pre-pr-gate.
 - Step 1 gate: `git push fork <branch>` (any wrapper: `git`, `git-safe.ps1`, `git-for.ps1`) needs the "Commit and push" or "Push only" tap for
   that branch and for the tree you push. "Commit and push" binds the staged tree, not the head, so a commit after the tap does not void it.
   "Push only" is offered when nothing is staged and commits are ahead. It binds HEAD's tree and passes only a bare push: the command holds nothing but
