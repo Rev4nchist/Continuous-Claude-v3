@@ -24,6 +24,7 @@ scripts/github/pr-spend.test.mjs ci
 scripts/github/test-scripts-list.test.mjs
 scripts/harness-doctor-cleanup.test.mjs
 scripts/harness-doctor.test.mjs ci
+scripts/hooks/bench-corpus.test.mjs
 scripts/hooks/hook-coverage-ratchet.test.mjs ci
 scripts/lib/resolve-deps.test.mjs ci
 scripts/lib/spawn-hidden.test.mjs ci
