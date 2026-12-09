@@ -336,7 +336,9 @@ def run_arm(args: argparse.Namespace, opc_dir: str) -> dict:
         cmd.append("--no-prefilter")
     if args.user_tool_results:
         cmd.append("--user-tool-results")
-    env = dict(os.environ, CONTINUOUS_CLAUDE_DB_URL=DEAD_DB_URL, CCV3_DISTILL="0")
+    # No ANTHROPIC_* name in the arm env: a `claude -p` child that sees one bills the API.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")}
+    env.update(CONTINUOUS_CLAUDE_DB_URL=DEAD_DB_URL, CCV3_DISTILL="0")
     proc = subprocess.run(
         cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=3600
     )
