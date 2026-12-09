@@ -24,7 +24,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from scripts.core.rlm_client import RLMPolicy, rlm_complete
+from scripts.core.rlm_client import DEFAULT_MODEL, RLMPolicy, rlm_complete
 
 
 def _short_ts() -> str:
@@ -37,7 +37,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--question", required=True)
     ap.add_argument("--input-file", required=True)
     ap.add_argument("--budget-usd", type=float, default=2.00)
-    ap.add_argument("--model", default="claude-sonnet-4-6")
+    ap.add_argument("--model", default=DEFAULT_MODEL)
     return ap
 
 
