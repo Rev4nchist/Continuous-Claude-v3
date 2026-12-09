@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error plain .mjs script with no type declarations
 import { writeRow } from '../../../../scripts/coordination/seat-facts.mjs';
 import { decide, type Deps } from '../decision-gate.js';
-import { draftCreateOf } from '../shared/standing-open.js';
+import { draftCreateOf, hasGoRow, readGoRows } from '../shared/standing-open.js';
 
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 const HEAD = 'a'.repeat(40);
@@ -353,5 +353,45 @@ describe('P2 base main and a stamp time with a zone', () => {
   it('allows a stamp time with an offset', () => {
     row();
     expect(verdict(bash(CREATE), { stamp: { at: '2026-12-08T17:59:00+00:00' } })).toBe('allow');
+  });
+});
+
+// E4: the red-team measured p95 4.2 s at 2,000 rows against a 10 s hook timeout (the hook allows on timeout). Row names carry the head's first 8 characters.
+describe('E4 only the rows of the head are read', () => {
+  const homeRows = (): string => join(dir, 'home', '.claude', 'state', 'seat-facts', 'rows');
+  const put = (o: RowInput = {}): string => writeRow(
+    { kind: o.kind ?? 'go', lane: o.lane ?? 'card-x', head: o.head ?? HEAD, files: ['a.ts'], result: 'PASS', facts: o.facts ?? {}, writer: 'seat' },
+    { env: { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: homeRows() } },
+  ).name;
+  it('reads the rows named for the head and the anchor of a go-kept row, and no other row', () => {
+    for (let i = 0; i < 30; i++) put({ head: i.toString(16).padStart(40, 'c'), lane: `l${i}` });
+    const anchor = put({ head: OTHER });
+    const kept = put({ kind: 'go-kept', facts: { anchor, via: 'v7.10', previous: OTHER } });
+    const files = readGoRows(join(dir, 'home'), HEAD);
+    expect(files.map((f) => f.name).sort()).toEqual([anchor, kept].sort());
+    expect(hasGoRow(files, HEAD)).toBe(true);
+  });
+  it('a go row of the head is the only file read when no go-kept row names an anchor', () => {
+    for (let i = 0; i < 5; i++) put({ head: OTHER, lane: `l${i}` });
+    const go = put();
+    expect(readGoRows(join(dir, 'home'), HEAD).map((f) => f.name)).toEqual([go]);
+  });
+  it('a head with no row reads nothing, and a missing folder reads nothing', () => {
+    put({ head: OTHER });
+    expect(readGoRows(join(dir, 'home'), HEAD)).toEqual([]);
+    expect(readGoRows(join(dir, 'nowhere'), HEAD)).toEqual([]);
+  });
+  it('with no head it still reads every row (the old reader)', () => {
+    put(); put({ head: OTHER });
+    expect(readGoRows(join(dir, 'home')).length).toBe(2);
+  });
+  it('the gate asks its reader for the head it checks', () => {
+    row();
+    const seen: unknown[] = [];
+    const d = deps();
+    const inner = d.goRows!;
+    d.goRows = (h?: string) => { seen.push(h); return inner(h); };
+    expect((decide(bash(CREATE), d) as { action: string }).action).toBe('allow');
+    expect(seen).toEqual([HEAD]);
   });
 });
