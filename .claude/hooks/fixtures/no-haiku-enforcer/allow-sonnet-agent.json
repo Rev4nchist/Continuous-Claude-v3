@@ -1,0 +1,6 @@
+{
+  "case": "allow-sonnet-agent",
+  "event": "PreToolUse",
+  "input": { "session_id": "fixture", "tool_name": "Agent", "tool_input": { "description": "fixture", "prompt": "say ok", "model": "sonnet" } },
+  "expect": { "exit": [0], "shape": "empty" }
+}
