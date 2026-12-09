@@ -165,6 +165,8 @@ function Set-LandEnv($case, $paths, [string]$staleMin = '') {
   $env:PATH = "$($case.Stub);$oldPath"
   $env:CCV3_LAND_LOCK = $paths.Lock; $env:CCV3_LAND_LOCK_LOG = $paths.Log; $env:CCV3_SYNC_CURSOR = $paths.Cursor
   $env:CLAUDE_CODE_GIT_BASH_PATH = Join-Path $case.Stub 'bash.cmd'
+  $env:CCV3_REAPER_STATE = Join-Path (Split-Path $paths.Lock) 'reaper'   # card land-held-defer: a deferred cleanup writes its marker here, never to ~/.claude
+  $env:CCV3_LAND_HELD_RETRY_SEC = '1'
   if ($staleMin) { $env:CCV3_LAND_LOCK_STALE_MIN = $staleMin } else { Remove-Item Env:\CCV3_LAND_LOCK_STALE_MIN -ErrorAction SilentlyContinue }
   $found = (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
   if ($found -ne (Join-Path $case.Stub 'gh.cmd')) { throw "harness: gh resolves to '$found', not the stub; stopping before any real gh call" }
@@ -374,6 +376,11 @@ try {
   $r = Invoke-Land $c $p @()
   Check 'J cleanup failure: exit 0, LANDED and SYNC CONFIRMED printed, a warning names the worktree' ($r.Code -eq 0 -and $r.Text -match 'LANDED #7' -and $r.Text -match 'SYNC CONFIRMED' -and $r.Text -match 'could not remove worktree')
   Check 'J cleanup failure: the cleanup ran after the lock was released' ((Test-Path (Join-Path $c.Stub 'lock-free-at-cleanup.flag')) -and -not (Test-Path (Join-Path $c.Stub 'lock-held-at-cleanup.flag')) -and -not (Test-Path $p.Lock))
+  # J5 (card land-held-defer): a failed remove is a deferred cleanup: DEFERRED in the output, the old line kept, and a marker for the reaper. The worktree and the branch stay.
+  $jMarker = Join-Path (Split-Path $p.Lock) 'reaper\pending\wiring.json'
+  Check 'J5 cleanup failure: the output says DEFERRED and keeps the "could not remove worktree" line' ($r.Text -match 'DEFERRED' -and $r.Text -match 'could not remove worktree')
+  Check 'J5 cleanup failure: a marker for the reaper names the branch and the PR' ((Test-Path -LiteralPath $jMarker) -and (Read-Text $jMarker) -match [regex]::Escape($branch) -and (Read-Text $jMarker) -match '"pr":\s*7')
+  Check 'J5 cleanup failure: the worktree and the local branch are kept' ((Test-Path -LiteralPath (Join-Path $c.Repo '.claude\worktrees\wiring')) -and [bool](git -C $c.Repo branch --list $branch))
 
   # J2-J4: the cleanup step RAISES (the stub lists a worktree path that is too long to resolve). It is still only a warning.
   # The wording says "merged" always, and "and synced" only when the cursor check passed.
@@ -412,7 +419,7 @@ try {
 finally {
   if ($holder -and -not $holder.HasExited) { $holder.Kill() }   # the process this test started above
   $env:PATH = $oldPath
-  Remove-Item Env:\CCV3_LAND_LOCK, Env:\CCV3_LAND_LOCK_LOG, Env:\CCV3_SYNC_CURSOR, Env:\CCV3_LAND_LOCK_STALE_MIN, Env:\CLAUDE_CODE_GIT_BASH_PATH -ErrorAction SilentlyContinue
+  Remove-Item Env:\CCV3_LAND_LOCK, Env:\CCV3_LAND_LOCK_LOG, Env:\CCV3_SYNC_CURSOR, Env:\CCV3_LAND_LOCK_STALE_MIN, Env:\CLAUDE_CODE_GIT_BASH_PATH, Env:\CCV3_REAPER_STATE, Env:\CCV3_LAND_HELD_RETRY_SEC -ErrorAction SilentlyContinue
   $full = [System.IO.Path]::GetFullPath($work)
   if ($full.StartsWith($tmpRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $full -Leaf).StartsWith('land-pr-lock-test-')) {
     Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue

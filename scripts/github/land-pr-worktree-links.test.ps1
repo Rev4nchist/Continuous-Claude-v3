@@ -293,6 +293,35 @@ try {
   Check 'W6 wiring: land-pr exits 0 and the old FAIL_UNLINK env var injects no failure (the worktree is removed)' ($run6.Code -eq 0 -and -not (Test-Path -LiteralPath $fx6.Worktree) -and $run6.Text -notmatch 'link not removed')
   Check 'W6 wiring: the old SWITCH_PRIMARY env var does not switch the primary (still on main)' ((git -C $fx6.Repo branch --show-current) -eq 'main')
   if ($fail) { Write-Host '---- w6 land-pr output ----'; Write-Host $run6.Text; Write-Host '---- end ----' }
+
+  # W7 (card land-held-defer): a process holds the worktree folder (its working folder). Windows refuses the delete, so the land
+  # must NOT remove it: the worktree stays whole and registered, the branch stays, a marker for the reaper is written and the
+  # output says DEFERRED. A forced or half remove would leave an empty folder with the branch gone (the 12-09 leftovers).
+  $fx7 = New-Fixture 'w7'
+  git -C $fx7.Repo push -q fork $branch 2>&1 | Out-Null
+  $holder = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 600') -WorkingDirectory $fx7.Worktree -PassThru -WindowStyle Hidden
+  try {
+    Start-Sleep -Seconds 2
+    $env:CCV3_REAPER_STATE = Join-Path $work 'reaper-state'; $env:CCV3_LAND_HELD_RETRY_SEC = '2'
+    $run7 = Invoke-Land $fx7.Repo
+    $marker = Join-Path $env:CCV3_REAPER_STATE 'pending\wiring.json'
+    $registered = [bool](git -C $fx7.Repo worktree list --porcelain | Where-Object { $_ -like '*worktrees/wiring' -or $_ -like '*worktrees\wiring' })
+    $note = $null; if (Test-Path -LiteralPath $marker) { try { $note = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json } catch { } }
+    Check 'W7 harness: a live process holds the worktree folder' ((-not $holder.HasExited) -and (Test-Path -LiteralPath $fx7.Worktree))
+    Check 'W7 wiring: land-pr exits 0 (a deferred cleanup is no failure)' ($run7.Code -eq 0)
+    Check 'W7 wiring: the worktree folder is whole (its files are still there)' (Test-Path -LiteralPath (Join-Path $fx7.Worktree 'README.md'))
+    Check 'W7 wiring: the worktree is still registered with git' $registered
+    Check 'W7 wiring: the local branch is kept (git branch -d was not tried against a held worktree)' ([bool](git -C $fx7.Repo branch --list $branch))
+    Check 'W7 wiring: a marker names the folder, the branch and the PR' ($null -ne $note -and "$($note.branch)" -eq $branch -and "$($note.path)" -like '*wiring' -and [int]$note.pr -eq 7 -and "$($note.reason)" -ne '')
+    Check 'W7 wiring: the output says DEFERRED and names the reaper' ($run7.Text -match 'DEFERRED' -and $run7.Text -match 'CCv3-Worktree-Reaper')
+    Check 'W7 wiring: no removal is reported' ($run7.Text -notmatch 'removed worktree')
+    if ($fail) { Write-Host '---- w7 land-pr output ----'; Write-Host $run7.Text; Write-Host '---- end ----' }
+  } finally {
+    try { Stop-Process -Id $holder.Id -ErrorAction SilentlyContinue } catch { }
+    Remove-Item Env:\CCV3_REAPER_STATE, Env:\CCV3_LAND_HELD_RETRY_SEC -ErrorAction SilentlyContinue
+  }
+  # W8 (reaper removes it after the holder exits) needs scripts/worktree/reap-worktrees.mjs from card worktree-reaper; it is added after that card lands.
+  Write-Host 'SKIP  W8: reap-worktrees.mjs is not in this tree yet (card worktree-reaper); the case is added after it lands'
 }
 finally {
   $env:PATH = $oldPath
