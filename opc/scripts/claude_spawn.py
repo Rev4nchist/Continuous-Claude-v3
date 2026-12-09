@@ -561,7 +561,8 @@ def _build_spawn_environment(
     Returns:
         Environment dict for subprocess.
     """
-    env = os.environ.copy()
+    # No ANTHROPIC_* name reaches the child: a key in its env switches `claude -p` to API billing.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")}
     env.update(
         {
             "DEPTH_LEVEL": str(depth_level + 1),

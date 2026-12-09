@@ -22,17 +22,23 @@ Design notes:
 - model_name maps to `--model <name>`. Aliases like `sonnet`, `opus` work.
 - system messages flatten into `--system-prompt`. Other message roles are
   concatenated into the positional prompt argument as `Role: content`.
-- `--bare` is used to avoid pulling in hooks / plugins / auto-memory on each
-  invocation. Keeps latency tight and behavior deterministic.
+- `bare=True` (the default) turns hooks off and loads no MCP servers on each invocation, with
+  `--settings`, `--setting-sources` and `--strict-mcp-config`. It does not pass `--bare`:
+  that flag never reads the subscription login.
+- The child process gets no ANTHROPIC_* environment name, so a stray key cannot switch
+  the call to API billing.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import os
 import shutil
 import subprocess
+import tempfile
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
 from rlm.clients.base_lm import BaseLM
@@ -45,6 +51,31 @@ logger = logging.getLogger(__name__)
 # threshold the prompt at 24K -- larger prompts route through stdin instead.
 # See _run() for the WinError 206 disambiguation that catches threshold misses.
 _MAX_ARGV_PROMPT_CHARS = 24000
+
+# `--bare` skips hooks, plugins and auto-memory, but it also never reads the subscription
+# login: it accepts only an ANTHROPIC_API_KEY, so every call bills the API. The isolation
+# below keeps the login and turns the same things off.
+# The settings go in a file: inline JSON loses its quotes when `claude` resolves to a .cmd launcher.
+_ISOLATION_SETTINGS = {"disableAllHooks": True}
+# Only the local source: user settings can carry an apiKeyHelper, which would bill the API too.
+_SETTING_SOURCES = "local"
+
+
+def _isolation_flags() -> list[str]:
+    path = Path(tempfile.gettempdir()) / "ccv3-claude-cli-isolation.json"
+    text = json.dumps(_ISOLATION_SETTINGS)
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8")
+    return ["--settings", str(path), "--setting-sources", _SETTING_SOURCES, "--strict-mcp-config"]
+
+
+def _child_env() -> dict[str, str]:
+    """A copy of the environment without any ANTHROPIC_* name.
+
+    A key in the child env switches `claude -p` to API billing. The parent environment stays
+    as it is, because the SDK path reads ANTHROPIC_API_KEY from it.
+    """
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")}
 
 
 class ClaudeCliClient(BaseLM):
@@ -179,7 +210,7 @@ class ClaudeCliClient(BaseLM):
     ) -> list[str]:
         argv: list[str] = [self.cli_path, "-p"]
         if self.bare:
-            argv.append("--bare")
+            argv.extend(_isolation_flags())
         argv.extend(["--output-format", self.output_format])
 
         chosen_model = model or self.model_name
@@ -220,6 +251,7 @@ class ClaudeCliClient(BaseLM):
                 errors="replace",
                 timeout=self.timeout,
                 check=False,
+                env=_child_env(),
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
