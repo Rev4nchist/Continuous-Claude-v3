@@ -1,7 +1,8 @@
 // Card prepr-rerun-alone: after a node --test gate FAILs, run each failed file alone once.
 // All pass alone: FLAKE, the gate is PASS and names each file. Any fail alone: REAL, the gate stays FAIL.
 // Seat ruling 2026-12-08: one rerun only. Anything unclear stays FAIL with no rerun (a time-out, a start error, an env or post-check FAIL,
-// no named file, more failures counted than named, a cancelled test, an unknown flag shape, more than RERUN_MAX_FILES files).
+// no named file, a file whose failure names no test, more failures counted than named, a cancelled test, an unknown flag shape,
+// more than RERUN_MAX_FILES files).
 // vitest gates are never rerun: their retry and flake ledger rule stays as it is.
 // Counsel 2026-12-08: a file passed alone only when each test that failed in it is seen passing there, and the reruns have a time cap.
 import { realpathSync, statSync } from 'node:fs';
@@ -57,7 +58,8 @@ function failureRows(lines) {
 
 /**
  * The failed test files of a TAP output: { files, base, names } (names: file -> the test names that failed in it), or { reason } when a
- * rerun would not be safe. A describe() row keeps its file in the set, but node does not count it in "# fail", so it names no failure.
+ * rerun would not be safe. A describe() row keeps its file in the set, but node does not count it in "# fail", so it names no failure:
+ * a file with such rows only means no rerun.
  */
 export function failedFiles(output, root) {
   const lines = tapLines(output);
@@ -76,6 +78,9 @@ export function failedFiles(output, root) {
     names.set(file, [...(names.get(file) ?? []), ...(row.suite ? [] : [row.name])]);
   }
   const files = [...names.keys()];
+  // A file with describe() rows only has no name to look for in the alone run, and node exits 0 on such a failure.
+  const unnamed = files.find((f) => names.get(f).length === 0);
+  if (unnamed) return { reason: `${path.basename(unnamed)} has a failure that names no test` };
   const outside = (f) => { const rel = path.relative(base, f); return rel.startsWith('..') || path.isAbsolute(rel); };
   const bad = files.find((f) => !TEST_FILE.test(f) || !isFile(f) || outside(f));
   if (bad) return { reason: `${path.basename(bad)} is not a test file of this checkout` };
