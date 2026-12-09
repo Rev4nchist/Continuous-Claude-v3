@@ -2803,6 +2803,25 @@ var STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
 var STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
 var WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 var CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
+var WRITE_VERB_RE = /\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
+var COMMIT_MESSAGE_RE = /(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
+var STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;&|<>()]*))/g;
+function plainTargetElsewhere(target) {
+  if (target === "" || /[$`%*?[\]{}]|\.\./.test(target)) return false;
+  if (!/^(?:\/|~\/|[A-Za-z]:\/)/.test(target)) return false;
+  const t = norm(target);
+  return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t));
+}
+function storeFactWrite(flat) {
+  const scan = flat.replace(COMMIT_MESSAGE_RE, '$1""');
+  const lower = norm(scan);
+  if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
+  if (WRITE_VERB_RE.test(scan)) return true;
+  for (const m of scan.matchAll(STORE_REDIRECT_RE)) {
+    if (!plainTargetElsewhere(m[1] ?? m[2] ?? m[3] ?? "")) return true;
+  }
+  return false;
+}
 var READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 var CODE_CAN_WRITE_RE = new RegExp([
   "write|append|copy|rename|unlink|\\brm|truncate|open|link|mkdir|chmod|chown|utimes|stream|child_process|spawn|exec|eval|\\bFunction\\b|import\\s*\\(|\\bflags?\\b|O_[A-Z]",
@@ -2817,7 +2836,7 @@ function writesStoreText(text, deps) {
   if (USE_TAP_RE.test(text) || CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text)) return true;
   const flat = text.replace(/\\/g, "/");
   const go = norm(flat);
-  if ([go, squashQuotes(go)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t)) && WRITE_SIGNAL_RE.test(flat)) return true;
+  if (storeFactWrite(flat)) return true;
   const lower = norm(flat.replace(readCopyRe(deps), " "));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath2(deps.env)));
   const code = CODE_SIGNAL_RE.test(text);

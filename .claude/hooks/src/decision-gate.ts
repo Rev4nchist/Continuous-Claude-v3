@@ -656,6 +656,33 @@ const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
 const WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 const CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
 
+// Card decision-gate-store-rule-quoted-text (CodeRabbit CLI run 2 on PR 1010): a store path that is only NAMED is not a write.
+// The GO store and the stamp are judged by their writes: a write verb, or a redirect whose target is not a plain absolute path elsewhere.
+const WRITE_VERB_RE = /\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
+// The message of a git commit is text, not a command, unless it can run something: a $ or a backtick keeps it (and the deny).
+const COMMIT_MESSAGE_RE = /(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
+const STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;&|<>()]*))/g;
+
+/** A redirect target that is a literal absolute path outside both stores. Relative, empty, variable or .. targets are not provable, so they fail closed. */
+function plainTargetElsewhere(target: string): boolean {
+  if (target === '' || /[$`%*?[\]{}]|\.\./.test(target)) return false;
+  if (!/^(?:\/|~\/|[A-Za-z]:\/)/.test(target)) return false;
+  const t = norm(target);
+  return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t));
+}
+
+/** True when shell text that names the GO store or the stamp also writes one of them, or writes in a way the gate cannot place. */
+function storeFactWrite(flat: string): boolean {
+  const scan = flat.replace(COMMIT_MESSAGE_RE, '$1""');
+  const lower = norm(scan);
+  if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
+  if (WRITE_VERB_RE.test(scan)) return true;
+  for (const m of scan.matchAll(STORE_REDIRECT_RE)) {
+    if (!plainTargetElsewhere(m[1] ?? m[2] ?? m[3] ?? '')) return true;
+  }
+  return false;
+}
+
 // Code (node -e) that names the store is a write unless it only reads: it calls a read API and holds nothing that can write, copy, open, run a program or load code.
 // Anything else stays denied (fail closed). `=>` and `>` still count as a write signal above.
 // require() may load only fs or the store file itself: any other module, a variable argument, string building, a template or bracket access on a string can reach a writer, so it stays denied.
@@ -681,7 +708,7 @@ function writesStoreText(text: string, deps: Deps): boolean {
   if (USE_TAP_RE.test(text) || (CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text))) return true;
   const flat = text.replace(/\\/g, '/');
   const go = norm(flat);
-  if ([go, squashQuotes(go)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t)) && WRITE_SIGNAL_RE.test(flat)) return true;
+  if (storeFactWrite(flat)) return true;
   // A copy whose first source is the store only reads it. The mention is cut out; a later mention (the destination, a second command) still counts.
   const lower = norm(flat.replace(readCopyRe(deps), ' '));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath(deps.env)));
