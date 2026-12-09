@@ -209,6 +209,17 @@ test('wL: a removal writes one audit row with the HEAD sha', () => {
   assert.equal(rows[0].head, head);
 });
 
+// wN: skip the rescan after the unlink step -> a worktree whose link cannot be removed goes to git worktree remove with the link inside.
+test('wN: a link that cannot be unlinked keeps the whole folder and its target', () => {
+  const p = makePrimary(); const dir = addWt(p, 'wt-stuck'); const target = canary();
+  symlinkSync(target, path.join(dir, 'node_modules'), 'junction');
+  age(dir, 3);
+  const res = run(opts(p, { deps: { unlink: () => { throw new Error('EPERM'); } } }));
+  assert.deepEqual([rowOf(res, 'wt-stuck').action, rowOf(res, 'wt-stuck').proof], ['keep', 'links']);
+  assert.equal(listed(p, dir), true);
+  assert.equal(readFileSync(path.join(target, 'keep.txt'), 'utf8'), 'must survive');
+});
+
 // wM: a process that names the path, a running land, or --apply from uncommitted code must each stop every removal.
 test('wM: a process naming the folder keeps it; a running land keeps all; uncommitted reaper code keeps all', () => {
   const p = makePrimary(); const a = addWt(p, 'wt-proc'); const b = addWt(p, 'wt-other'); age(a, 3); age(b, 3);
