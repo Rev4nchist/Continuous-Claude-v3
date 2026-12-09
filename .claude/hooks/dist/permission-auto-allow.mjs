@@ -782,7 +782,7 @@ var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\
 var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
-var CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
+var CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com(?:(?!management\.azure\.com)\S)*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
 var row = (name, head, tail = "", flags = "i", need = "") => ({ name, head, tail, flags, need, re: new RegExp(SEG_START + head + tail, flags) });
 var SEGMENT_PATTERNS = [
   row("Fabric capacity suspend/resume/resize/delete", String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`, "", "i", "capacity"),
@@ -1144,8 +1144,11 @@ function executableView(command, tool) {
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
-  if (tool !== "PowerShell") return s.replace(/\\\r?\n/g, " ");
+  if (tool !== "PowerShell") return s.replace(/\\\r?\n/g, "");
   return s.replace(/`\r?\n/g, " ").replace(/`([A-Za-z0-9])/g, "$1").replace(/`./g, "").replace(/\\(\r?\n)/g, "\\ $1");
+}
+function spaceJoined(s, tool) {
+  return tool === "PowerShell" ? normalizeEscapes(s, tool) : s.replace(/\\\r?\n/g, " ");
 }
 var SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
 function matchSegmentRow(part) {
@@ -1168,7 +1171,7 @@ function namesSegmentCall(command, tool) {
   for (const line of lines) {
     if (!SEGMENT_HINT.test(line.replace(/["'\\`]/g, ""))) continue;
     for (const view of segmentViews(line, tool)) {
-      for (const part of [view, ...view.split(/;|&&|\|\||\|/), ...view.split(/[;&|]/)]) {
+      for (const part of /* @__PURE__ */ new Set([view, ...view.split(/;|&&|\|\||\|/), ...view.split(/[;&|]/)])) {
         const hit = matchSegmentRow(part);
         if (hit) return hit;
       }
@@ -1176,17 +1179,35 @@ function namesSegmentCall(command, tool) {
   }
   return null;
 }
-function uncommented(text) {
+function uncommented(text, tool = "Bash") {
+  const ps = tool === "PowerShell";
+  const escape = ps ? "`" : "\\";
   let out = "";
   let open = "";
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
+    if (!open && ps) {
+      if (c === "<" && text[i + 1] === "#") {
+        const end = text.indexOf("#>", i + 2);
+        i = end < 0 ? text.length : end + 1;
+        out += " ";
+        continue;
+      }
+      if (c === "@" && /^@['"]\r?\n/.test(text.slice(i, i + 4))) {
+        const quote = text[i + 1];
+        const close = text.indexOf(`
+${quote}@`, i + 2);
+        i = close < 0 ? text.length : close + 2;
+        out += `${quote}${quote}`;
+        continue;
+      }
+    }
     if (!open && c === "#" && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) {
       while (i + 1 < text.length && text[i + 1] !== "\n") i += 1;
       continue;
     }
     out += c;
-    if (c === "\\" && open !== "'") out += text[++i] ?? "";
+    if (c === escape && open !== "'") out += text[++i] ?? "";
     else if (c === open) open = "";
     else if (!open && (c === '"' || c === "'")) open = c;
   }
@@ -1200,7 +1221,7 @@ function classifySegments(view, tool, parse = parseExecutable) {
     const text = normalizeEscapes(view, tool);
     const evened = (run, at, all) => /["']/.test(all[at + run.length] ?? "") ? run + run : run;
     const typed = tool === "PowerShell" ? text.replace(/\\+/g, evened) : text;
-    for (const read of /* @__PURE__ */ new Set([typed, uncommented(typed)])) {
+    for (const read of /* @__PURE__ */ new Set([typed, uncommented(typed, tool)])) {
       for (const seg of parse(read).segments) if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
     }
   } catch (err) {
@@ -1289,14 +1310,15 @@ function classifyDestructive(command, depth = 0, tool = "Bash") {
   } catch (err) {
     failed = parseErrorPattern(err);
   }
-  if (hit || typeof command !== "string" || depth > 0) return hit ?? failed;
+  if (hit || typeof command !== "string") return hit ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? failed;
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? failed;
 }
-function classifyUncommented(command, tool, failed) {
-  const bare = uncommented(command);
+function classifyUncommented(command, tool, failed, depth = 0) {
+  const bare = uncommented(command, tool);
   if (bare === command) return null;
   try {
-    return classifyShell(bare, 0, tool);
+    return classifyShell(bare, depth, tool);
   } catch (err) {
     return failed ?? parseErrorPattern(err);
   }
@@ -1311,9 +1333,9 @@ function classifyShell(command, depth, tool) {
   const hit = classifyText(command, depth, tool);
   if (hit || typeof command !== "string") return hit;
   const joined = normalizeEscapes(command, tool);
-  const variants = joined === command ? [command] : [command, joined];
-  if (variants.length > 1) {
-    const joinedHit = classifyText(joined, depth, tool);
+  const variants = [.../* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)])];
+  for (const text of variants.slice(1)) {
+    const joinedHit = classifyText(text, depth, tool);
     if (joinedHit) return joinedHit;
   }
   if (!/[<>]/.test(command)) return null;

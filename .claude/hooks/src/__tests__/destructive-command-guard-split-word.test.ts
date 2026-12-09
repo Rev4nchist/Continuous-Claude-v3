@@ -99,6 +99,25 @@ describe('SB: the cost of a long padded line', () => {
     }
     expect(asks(`curl -X GET "https://management.azure.com/subscriptions/s/capacities/c1"`)).toBe(false);
   });
+  it('SB5: the row regex gives the same answer as main on short lines (the host guard changes cost, not the match set)', () => {
+    // The old resource part of main (adfa02d7), the oracle. The row's own head is cut: only the resource part is compared.
+    const OLD = /(?:Microsoft\.(?:Fabric|PowerBIDedicated)\/|management\.azure\.com\S*\/)capacities\/[^/\s"'?#]+\/?(?:[?#"'\s]|$)/i;
+    const row = SEGMENT_PATTERNS.find((p) => p.name.startsWith('Fabric capacity SKU change'));
+    expect(row).toBeDefined();
+    const NEW = new RegExp(`^${row!.re.source.slice(row!.re.source.indexOf('.*(?:Microsoft'))}`, 'i');
+    const corpus = [
+      'https://management.azure.com/subscriptions/s/providers/Microsoft.Fabric/capacities/c1',
+      'management.azure.com/a/management.azure.com/b/capacities/c1/',
+      'x management.azure.com/capacities/c1?api-version=1',
+      'management.azure.com/capacities/c1/skus',
+      'management.azure.com/capacities/',
+      'Microsoft.PowerBIDedicated/capacities/c1"',
+      'Microsoft.Fabric/capacities/a/b',
+      'no host here capacities/c1',
+      '"management.azure.com/x/capacities/c1"',
+    ];
+    for (const line of corpus) expect(NEW.test(line), line).toBe(new RegExp(`^.*${OLD.source}`, 'i').test(line));
+  });
 });
 
 describe('T2: the comment-free reading inside a wrapper payload', () => {

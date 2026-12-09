@@ -135,7 +135,10 @@ const HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|
 const methodIs = (verbs: string): string =>
   String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
 // An ARM capacity resource itself (not a subpath such as /skus), with or without a host, trailing slash allowed.
-const CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
+// The host part cannot span another host name: `(?:(?!management\.azure\.com)\S)*` stops at the next one. A match that
+// started at an earlier host name also matches from the later one, so no match is lost, and a token with k copies of the
+// host costs k short scans, not k scans of the whole token (card guard-split-word: a 25 KB token took 8.7 s).
+const CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com(?:(?!management\.azure\.com)\S)*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
 // One table, two readings. \`re\` is anchored at a segment start (the parser path). \`head\` and \`tail\` feed the
 // raw-text backstop (card guard-comment-quote): head is the program words, tail what must follow on the same line.
 // `need` is a lowercase literal that every match of the row holds (card guard-split-word). The backstop skips a line view
@@ -592,8 +595,14 @@ const EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo
  * a space after it stops parseExecutable (bash rules) from swallowing the newline.
  */
 export function normalizeEscapes(s: string, tool: string): string {
-  if (tool !== 'PowerShell') return s.replace(/\\\r?\n/g, ' ');
+  // Bash joins the two lines with NOTHING (`r\<newline>m -rf x` runs rm). The old space join is spaceJoined: a second reading.
+  if (tool !== 'PowerShell') return s.replace(/\\\r?\n/g, '');
   return s.replace(/`\r?\n/g, ' ').replace(/`([A-Za-z0-9])/g, '$1').replace(/`./g, '').replace(/\\(\r?\n)/g, '\\ $1');
+}
+
+/** The text with a Bash continuation joined by a space, as before card guard-split-word. An extra reading, so no old match is lost. */
+function spaceJoined(s: string, tool: string): string {
+  return tool === 'PowerShell' ? normalizeEscapes(s, tool) : s.replace(/\\\r?\n/g, ' ');
 }
 
 // Every segment row names one of these. A line without them is not read further.
@@ -635,7 +644,7 @@ function namesSegmentCall(command: string, tool: string): string | null {
       // The whole line and each statement: a split end lets an end anchor match, and the whole line keeps a call
       // whose quoted argument holds a separator.
       // Two splits, added up: a single "&" glued to the target needs the second one, which also cuts inside "2>&1".
-      for (const part of [view, ...view.split(/;|&&|\|\||\|/), ...view.split(/[;&|]/)]) {
+      for (const part of new Set([view, ...view.split(/;|&&|\|\||\|/), ...view.split(/[;&|]/)])) {
         const hit = matchSegmentRow(part);
         if (hit) return hit;
       }
@@ -648,17 +657,37 @@ function namesSegmentCall(command: string, tool: string): string | null {
  * The text without its comments. parseExecutable does not know comments, so a quote in one (`# it's`) swallowed
  * the next lines. The EAS check reads this as a SECOND view, so it can only add an ask.
  */
-function uncommented(text: string): string {
+function uncommented(text: string, tool = 'Bash'): string {
+  const ps = tool === 'PowerShell';
+  // PowerShell: a backslash is a path character, the backtick escapes (and not inside single quotes).
+  const escape = ps ? '`' : '\\';
   let out = '';
   let open = '';
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
+    if (!open && ps) {
+      // `<# ... #>` is a block comment. A here-string (`@'` or `@"` then a newline, closed by `'@` or `"@` at a line
+      // start) is data: both can hold a quote mark that would pair with a later one. Each becomes an empty string.
+      if (c === '<' && text[i + 1] === '#') {
+        const end = text.indexOf('#>', i + 2);
+        i = end < 0 ? text.length : end + 1;
+        out += ' ';
+        continue;
+      }
+      if (c === '@' && /^@['"]\r?\n/.test(text.slice(i, i + 4))) {
+        const quote = text[i + 1];
+        const close = text.indexOf(`\n${quote}@`, i + 2);
+        i = close < 0 ? text.length : close + 2; // the index of the closing '@
+        out += `${quote}${quote}`;
+        continue;
+      }
+    }
     if (!open && c === '#' && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) {
       while (i + 1 < text.length && text[i + 1] !== '\n') i += 1;
       continue;
     }
     out += c;
-    if (c === '\\' && open !== "'") out += text[++i] ?? '';
+    if (c === escape && open !== "'") out += text[++i] ?? '';
     else if (c === open) open = '';
     else if (!open && (c === '"' || c === "'")) open = c;
   }
@@ -679,7 +708,7 @@ export function classifySegments(view: string, tool: string, parse = parseExecut
     const text = normalizeEscapes(view, tool);
     const evened = (run: string, at: number, all: string): string => (/["']/.test(all[at + run.length] ?? '') ? run + run : run);
     const typed = tool === 'PowerShell' ? text.replace(/\\+/g, evened) : text;
-    for (const read of new Set([typed, uncommented(typed)])) {
+    for (const read of new Set([typed, uncommented(typed, tool)])) {
       for (const seg of parse(read).segments) if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
     }
   } catch (err) {
@@ -822,7 +851,10 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   } catch (err) {
     failed = parseErrorPattern(err);
   }
-  if (hit || typeof command !== 'string' || depth > 0) return hit ?? failed;
+  if (hit || typeof command !== 'string') return hit ?? failed;
+  // A wrapper payload (bash -c, pwsh -Command, a substitution) is read comment-free too: the outer quotes hid its
+  // comment from the depth-0 reading. The other backstops read the whole raw text, payload included, at depth 0.
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? failed;
   // The backstops: the raw text, no parser, after every parsed reading found nothing.
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
     ?? classifyUncommented(command, tool, failed) ?? failed;
@@ -834,11 +866,11 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
  * did not. This reads the command with its comments cut out, so the rows after a comment see their own quotes.
  * Add-only: it runs after every other reading found nothing, so it can only add an ask.
  */
-function classifyUncommented(command: string, tool: string, failed: string | null): string | null {
-  const bare = uncommented(command);
+function classifyUncommented(command: string, tool: string, failed: string | null, depth = 0): string | null {
+  const bare = uncommented(command, tool);
   if (bare === command) return null;
   try {
-    return classifyShell(bare, 0, tool);
+    return classifyShell(bare, depth, tool);
   } catch (err) {
     return failed ?? parseErrorPattern(err); // a throw here is a verdict too: the same fail-closed answer as above
   }
@@ -857,9 +889,9 @@ function classifyShell(command: string, depth: number, tool: string): string | n
   const hit = classifyText(command, depth, tool);
   if (hit || typeof command !== 'string') return hit;
   const joined = normalizeEscapes(command, tool);
-  const variants = joined === command ? [command] : [command, joined];
-  if (variants.length > 1) {
-    const joinedHit = classifyText(joined, depth, tool);
+  const variants = [...new Set([command, joined, spaceJoined(command, tool)])];
+  for (const text of variants.slice(1)) {
+    const joinedHit = classifyText(text, depth, tool);
     if (joinedHit) return joinedHit;
   }
   if (!/[<>]/.test(command)) return null;
@@ -885,7 +917,7 @@ export function classifyQuotesKept(command: string, tool: string = 'Bash'): stri
   if (!command || typeof command !== 'string') return null;
   const patterns = tool === 'PowerShell' ? [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS] : DESTRUCTIVE_PATTERNS;
   const joined = normalizeEscapes(command, tool);
-  for (const text of joined === command ? [command] : [command, joined]) {
+  for (const text of new Set([command, joined, spaceJoined(command, tool)])) {
     const scan = normalizeGitGlobalOptions(normalizeGitWrappers(text));
     for (const p of patterns) if (p.re.test(scan)) return p.name;
     // The segment table (Fabric calls) too. Each quote mark becomes a break, so a call inside quotes
