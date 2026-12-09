@@ -1,8 +1,7 @@
 """
 Claude LLM wrapper for PageIndex.
 
-Routes LLM calls through Claude Code CLI (preferred) or Anthropic SDK (fallback,
-only with CCV3_ALLOW_API_FALLBACK=1).
+Routes LLM calls through Claude Code CLI (preferred) or Anthropic SDK (fallback).
 CLI uses sonnet-5.5, API uses haiku-4.5 for cost efficiency.
 """
 import subprocess
@@ -31,32 +30,6 @@ CLI_MODEL_MAP = {
 # Default models for each backend
 CLI_DEFAULT_MODEL = "sonnet"   # CLI uses sonnet-5.5 (better quality)
 API_DEFAULT_MODEL = "haiku"    # API uses haiku-4.5 (cost efficient)
-
-
-# The automatic fall back from the CLI to the paid API needs this variable set to 1.
-# A caller that passes prefer_api chose the API on purpose and does not need it.
-API_FALLBACK_OPT_IN = "CCV3_ALLOW_API_FALLBACK"
-
-
-def _child_env() -> dict:
-    """A copy of the environment without any ANTHROPIC_* name.
-
-    A key in the child env switches `claude -p` to API billing. The parent environment stays
-    as it is, because the SDK path reads ANTHROPIC_API_KEY from it.
-    """
-    return {k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")}
-
-
-def _api_fallback_allowed() -> bool:
-    return os.getenv(API_FALLBACK_OPT_IN) == "1"
-
-
-def _no_cli_error(api_key) -> RuntimeError:
-    if api_key:
-        return RuntimeError(
-            f"Claude CLI is not available. The automatic fall back to the paid API is off: set {API_FALLBACK_OPT_IN}=1 to allow it."
-        )
-    return RuntimeError("Neither Claude CLI nor ANTHROPIC_API_KEY available")
 
 
 def _first_text(message) -> str:
@@ -112,8 +85,7 @@ def _cli_call(prompt: str, model: str) -> str:
             ["claude", "-p", prompt, "--output-format", "json", "--model", cli_model],
             capture_output=True,
             text=True,
-            timeout=120,
-            env=_child_env(),
+            timeout=120
         )
         if result.returncode != 0:
             logger.error(f"Claude CLI call failed: {result.stderr}")
@@ -137,8 +109,7 @@ async def _cli_call_async(prompt: str, model: str) -> str:
         proc = await asyncio.create_subprocess_exec(
             "claude", "-p", prompt, "--output-format", "json", "--model", cli_model,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=_child_env(),
+            stderr=asyncio.subprocess.PIPE
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
 
@@ -192,12 +163,12 @@ def claude_complete(prompt: str, model: str = "sonnet", prefer_api: bool = False
         # CLI primary (default)
         logger.debug(f"Using Claude CLI with model {model}")
         return _cli_call(prompt, model)
-    elif api_key and _api_fallback_allowed():
-        # API fallback, only with the opt-in
+    elif api_key:
+        # API fallback
         logger.debug(f"CLI not available, falling back to API with model {model}")
         return _anthropic_sdk_call(prompt, model, api_key)
     else:
-        raise _no_cli_error(api_key)
+        raise RuntimeError("Neither Claude CLI nor ANTHROPIC_API_KEY available")
 
 
 async def claude_complete_async(prompt: str, model: str = "sonnet", prefer_api: bool = False) -> str:
@@ -220,11 +191,11 @@ async def claude_complete_async(prompt: str, model: str = "sonnet", prefer_api: 
     elif _cli_available():
         logger.debug(f"Using Claude CLI (async) with model {model}")
         return await _cli_call_async(prompt, model)
-    elif api_key and _api_fallback_allowed():
+    elif api_key:
         logger.debug(f"CLI not available, falling back to API (async) with model {model}")
         return await _anthropic_sdk_call_async(prompt, model, api_key)
     else:
-        raise _no_cli_error(api_key)
+        raise RuntimeError("Neither Claude CLI nor ANTHROPIC_API_KEY available")
 
 
 def map_openai_model_to_claude(model: str) -> str:
