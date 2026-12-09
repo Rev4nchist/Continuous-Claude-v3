@@ -109,6 +109,11 @@ describe('Q5 the rule stops no normal command', () => {
     ['a read of the stamp', bash(`cat ${STAMP}`)],
     ['a read of a GO row', bash(`cat ${ROWS}/x.json`)],
     ['a listing that drops errors', bash(`ls ${ROWS} 2>/dev/null`)],
+    // These name no store path, so the gate line `if (!named) return false` in storeFactWrite must pass them. A relative, variable or .. target is only denied beside a store path.
+    ['a plain relative redirect, no store path', bash('echo x > out.txt')],
+    ['a plain relative append, no store path', bash('echo x >> out.log')],
+    ['a plain variable target, no store path', bash('echo x > $OUT')],
+    ['a plain parent-folder target, no store path', bash('echo x > ../out.txt')],
     ['pre-pr itself', bash('node scripts/github/pre-pr.mjs --preflight --body b.md')],
   ])('allows %s', (_name, input) => {
     expect(verdict(input)).toBe('allow');
