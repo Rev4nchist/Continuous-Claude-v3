@@ -547,7 +547,8 @@ export const SURFACES = [
     // scripts/**/*-probe.mjs: probe-scratch-guard.test.mjs (T2, T3) scans every probe under scripts/, not only coordination.
     globs: ['scripts/coordination/**', 'scripts/**/*-probe.mjs', '.claude/scripts/lane.mjs', 'docker/init-schema.sql', 'apps/agentic-os/drizzle/**'],
     gates: [
-      { id: 'coordination-tests', cmd: 'node', args: ['--test', ...COORDINATION_TESTS.map(coordTest)], cwd: '.', timeoutMs: 5 * MIN },
+      // 10 min: alone at load 34-42 it took 321 s on clean main and 346.5 s on a card (gate-timing-2026-12-09.log), against the old 5 min.
+      { id: 'coordination-tests', cmd: 'node', args: ['--test', ...COORDINATION_TESTS.map(coordTest)], cwd: '.', timeoutMs: 10 * MIN },
       // Step 2b. Their own gate ids: test CO1 compares the coordination-* gates with the plain file names of CI job coordination-db.
       { id: 'drill-tests', cmd: 'node', args: ['--test', ...COORD_DRILL_TESTS], cwd: '.', timeoutMs: 5 * MIN },
       { id: 'dash-export-db-test', cmd: 'node', args: ['--test', 'scripts/coordination/export-dash-data.db.test.mjs'], cwd: '.', timeoutMs: 5 * MIN },
