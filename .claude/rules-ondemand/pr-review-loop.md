@@ -168,8 +168,13 @@ command. A script builds each question, so you do not choose the options or thei
 - Every paid action needs a tap. A paid review pick (`coderabbit`, `both`) gets a second question whose first
   option is "No, keep the PR a draft". A paid round needs his priced tap; post only with `node scripts/github/cr-paid.mjs post --pr N`.
   A dialog that returns the first row twice records nothing paid.
-- With `decisions.enforce` true, `decision-gate` denies a PR create without the Open PR tap, and a land or merge
-  without the Land tap. It denies a write to the decision store from any tool. No override exists. With the flag false the gate only warns.
+- With `decisions.enforce` true, `decision-gate` denies a PR create without the Open PR tap (except the standing yes below), and a land or merge
+  without the Land tap. It denies a write to the decision store and to the seat GO store from any tool. No override exists. With the flag false the gate only warns.
+- Standing yes for a draft open (Dave, 12-08; CCv3 only): step 2 needs no tap when pre-pr passed on the seat's GO head. Run the create ALONE, from the
+  checkout that holds the stamp, in this form: `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main
+  -F body=@<file> -f title=<title>`. The gate then checks: `fork/<branch>` is the head; the stamp is under 24 hours old, matches the head and the body
+  file, and its CLI review ran (or a verified docs-only branch); a `go` or `go-kept` row is at the head. Anything else (a chained command, `gh pr create`,
+  a skipped review for another reason, a subagent) is denied as before: then ask the Open PR tap. The allow is logged. Land keeps its tap.
 - Step 1 gate: `git push fork <branch>` (any wrapper: `git`, `git-safe.ps1`, `git-for.ps1`) needs the "Commit and push" or "Push only" tap for
   that branch and for the tree you push. "Commit and push" binds the staged tree, not the head, so a commit after the tap does not void it.
   "Push only" is offered when nothing is staged and commits are ahead. It binds HEAD's tree and passes only a bare push: the command holds nothing but
