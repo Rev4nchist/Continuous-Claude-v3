@@ -106,7 +106,10 @@ export function heavyRuns({ lockDir = defaultLockDir(), pidAlive = realPidAlive,
 
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 /** node flags whose value is the next token, so that value is not read as the script. */
-const VALUE_FLAGS = new Set(['--import', '--require', '-r', '--loader', '--experimental-loader', '--env-file', '--conditions', '-C']);
+const NODE_TEST_VALUE_FLAGS = new Set(['--test-name-pattern', '--test-skip-pattern', '--test-reporter', '--test-reporter-destination', '--test-concurrency', '--test-timeout', '--test-shard']);
+const VALUE_FLAGS = new Set(['--import', '--require', '-r', '--loader', '--experimental-loader', '--env-file', '--conditions', '-C', ...NODE_TEST_VALUE_FLAGS]);
+/** vitest flags whose value is the next token, so that value is not read as a file selector. */
+const VITEST_VALUE_FLAGS = new Set(['--config', '-c', '--root', '-r', '--dir', '--reporter', '--outputFile', '--project', '--testNamePattern', '-t', '--environment', '--pool', '--shard', '--mode', '-m']);
 const baseName = (p) => p.split(/[\\/]/).pop().toLowerCase();
 const tokens = (line) => (line.match(/"[^"]*"|[^\s"]+/g) ?? []).map((t) => t.replace(/^"|"$/g, ''));
 const bySize = (files, others) => (files.length === 1 && others.length === 0 && !files[0].includes('*') ? 'single-file' : 'suite');
@@ -121,6 +124,16 @@ function scriptIndex(args) {
   return -1;
 }
 
+/** The tokens of args from `from` that are not flags and not the value of a value flag. */
+function positionals(args, from, valueFlags) {
+  const out = [];
+  for (let i = from; i < args.length; i += 1) {
+    if (valueFlags.has(args[i])) i += 1;
+    else if (!args[i].startsWith('-')) out.push(args[i]);
+  }
+  return out;
+}
+
 /** 'suite', 'single-file' or null for a command line. Only a node program that runs tests counts. */
 export function classifyTestRun(line) {
   const [exe, ...args] = tokens(String(line ?? ''));
@@ -129,10 +142,13 @@ export function classifyTestRun(line) {
   const at = scriptIndex(args);
   const script = at < 0 ? '' : args[at];
   if (['vitest.mjs', 'vitest'].includes(baseName(script))) {
-    const rest = args.slice(at + 1).filter((a) => !a.startsWith('-') && a !== 'run' && a !== 'watch');
+    const rest = positionals(args, at + 1, VITEST_VALUE_FLAGS).filter((a) => a !== 'run' && a !== 'watch');
     return bySize(rest.filter((a) => TEST_FILE.test(a)), rest.filter((a) => !TEST_FILE.test(a)));
   }
-  if (args.includes('--test')) return bySize(args.filter((a) => !a.startsWith('-') && TEST_FILE.test(a)), []);
+  if (args.slice(0, at < 0 ? args.length : at).includes('--test')) {
+    const selectors = positionals(args, at < 0 ? args.length : at, NODE_TEST_VALUE_FLAGS);
+    return bySize(selectors.filter((a) => TEST_FILE.test(a)), selectors.filter((a) => !TEST_FILE.test(a)));
+  }
   return TEST_FILE.test(script) ? 'single-file' : null;
 }
 
