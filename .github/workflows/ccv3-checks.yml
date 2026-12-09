@@ -399,6 +399,7 @@ jobs:
           scripts/coordination/tap-table.test.mjs
           scripts/coordination/land-word.test.mjs
           scripts/coordination/post-land.test.mjs
+          scripts/github/land-wrap.test.mjs
           scripts/coordination/seat-exceptions.test.mjs
           scripts/coordination/land-cascade.test.mjs
           scripts/coordination/run-probes.test.mjs
