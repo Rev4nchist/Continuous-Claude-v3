@@ -93,7 +93,7 @@ export function wrapWordText() {
     '4. A lock in progress ends cleanly: run the failed release with its step number. Never leave a lock held.',
     'Failures of 11-26 this word stops:',
     '- START words sent before the run lock granted: the lock answered WAIT (exit 75) and nothing ran. Run pre-pr.mjs --preflight first. A START goes out after PREFLIGHT PASS and the V7.3 reads, and before the run. When the run lock answers WAIT (exit 75), write VOID <START time> head <sha>: nothing ran. Name the START you void: a VOID with no time and head closes nothing.',
-    '- A folder removed before the seat named it. Remove no folder and no worktree. The seat names each one. Unlink a junction first.',
+    '- A folder removed before the seat named it. Remove no folder and no worktree. The seat names each one. Unlink a junction first. The one exception is the hourly reaper CCv3-Worktree-Reaper: it removes a folder only after its own safety proofs pass and the seat has set its MODE to apply. Never run it with --apply yourself.',
     '- A FleetOps refresh cut at step 6.1. The holder of the publish lock finishes the step or runs the failed release with the step number.',
     'Never: /compact another session, kill a session, force-delete a folder.',
   ].join('\n');
