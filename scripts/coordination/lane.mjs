@@ -137,6 +137,7 @@ import { freeMergedClaims } from './lane-claims-free.mjs';
 import { findCycle, parseSeedFile } from './lane-seed-file.mjs';
 import { bandTag, laneOrderSql } from './lane-sort.mjs';
 import { tickMarker } from './tick-marker.mjs';
+import { sayWarning } from './lane-say-warn.mjs';
 import { processMatchSummary } from './process-match.mjs';
 import {
   assertFuture, fmtCT, isDbUnreachable, overdueLabel, parseAction, parseDue, parseFor, remindDetail, resolvePri,
@@ -2228,6 +2229,9 @@ const commands = {
     }
     const sent = `sent to ${to ? L(to) : `board ${board.key}`}${laneId ? ` re ${laneId}` : ''}`;
     const note = to ? await idleNote(c, to) : null;
+    // Card comms-latency part 1: a seat word with no --to posts as before; one stderr line says it does not wake an idle seat. Stdout and the exit code stay.
+    const warn = sayWarning({ body, to, sender: L(myId) });
+    if (warn) process.stderr.write(`${warn}\n`);
     return note ? `${sent}\n${note}` : sent;
   },
 

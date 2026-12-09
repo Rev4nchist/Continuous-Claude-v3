@@ -37,7 +37,7 @@ const MAX_BYTES = 300 * 1024 * 1024;
 const SEND_KEY = 60;
 const BANNER_KEY = 40;
 const SEAT_RE = /Program Seat/i;
-const SEAT_WORD = /^(START|END|READY|SLOT ASK|HANDOFF DONE|SYNC DONE|SYNC NOW|LAND|GO ASK|CLAIMED|BLOCKED|WRAP|NUDGE)\b/i;
+const SEAT_WORD = /^(START|END|READY|SLOT ASK|HANDOFF DONE|SYNC DONE|SYNC NOW|LAND|GO ASK|CLAIMED|BLOCKED|WRAP)\b/i;
 const IDLE_HEAD = 'Another Claude session sent a message:';
 const FROM_NAME = /<cross-session-message[^>]*\bfrom-name="([^"]*)"[^>]*>\n?([\s\S]*?)(?:\n<\/cross-session-message>|$)/;
 const SAY_CMD = /lane\.mjs["']?\s+say\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)')([\s\S]*)$/;

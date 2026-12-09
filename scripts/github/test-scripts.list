@@ -13,6 +13,8 @@ scripts/coordination/lane-dash-config.test.mjs
 scripts/coordination/lane-dash-flow.test.mjs
 scripts/coordination/lane-dash-metrics.test.mjs
 scripts/coordination/lane-dash-project.test.mjs
+scripts/coordination/lane-say-warn-e2e.test.mjs
+scripts/coordination/lane-say-warn.test.mjs
 scripts/coordination/pr-ledger-join.test.mjs
 scripts/coordination/prepr-start-text.test.mjs
 scripts/coordination/reminder-core.test.mjs
