@@ -1,0 +1,6 @@
+{
+  "case": "deny-haiku-agent",
+  "event": "PreToolUse",
+  "input": { "session_id": "fixture", "tool_name": "Agent", "tool_input": { "description": "fixture", "prompt": "say ok", "model": "haiku" } },
+  "expect": { "exit": [0], "shape": "gate", "decision": "deny" }
+}
