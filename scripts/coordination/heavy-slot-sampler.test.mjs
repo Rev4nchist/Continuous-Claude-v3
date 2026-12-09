@@ -541,6 +541,14 @@ test('t4: a vitest option value is no file selector, with a space or with =', ()
   assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts src/b.test.ts'), 'suite');
 });
 
+test('t5: a vitest worker or timeout option value is no file selector, with a space or with =', () => {
+  const is = (cmd) => S.classifyTestRun(cmd);
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --maxWorkers 1'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --maxWorkers=1'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --testTimeout 20000'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts src/b.test.ts --maxWorkers 1'), 'suite');
+});
+
 test('u: the children of one run are not more runs', () => {
   const list = [
     proc(10, 1, 'cmd.exe /d /s /c npm run test:scripts'),
@@ -662,4 +670,9 @@ test('cc: the memory answer gives null for a part that is missing or not a numbe
   assert.deepEqual(S.parseMemory(''), { standbyGB: null, commitFreeGB: null });
   assert.deepEqual(S.parseMemory('10737418240'), { standbyGB: 10, commitFreeGB: null });
   assert.deepEqual(S.parseMemory('x -1'), { standbyGB: null, commitFreeGB: null });
+});
+
+test('cc2: an empty standby field keeps its place, so the commit value never moves into it', () => {
+  assert.deepEqual(S.parseMemory(' 15728640\r\n'), { standbyGB: null, commitFreeGB: 15 });
+  assert.deepEqual(S.parseMemory('10737418240 \r\n'), { standbyGB: 10, commitFreeGB: null });
 });
