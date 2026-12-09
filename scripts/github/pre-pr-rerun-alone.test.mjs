@@ -345,6 +345,16 @@ test('CR2 (Minor): two tests with one name, one skipped alone, do not let a fail
   assert.equal(r.stamp(), null);
 });
 
+// ---------- seat ruling 2026-12-09: the coordination-tests gate cap (folded into PR 1006) ----------
+// Measured alone at load 34-42 (.claudedocs/e2e-prepr-sampler-small-runs/gate-timing-2026-12-09.log): 321.0 s on clean main
+// (adfa02d7) and 346.5 s on the sampler card. The cap was 5 min (300 s), so every PR that touched scripts/coordination timed out.
+test('CG1: the coordination-tests gate allows 10 minutes (it took 321 s on clean main and 346.5 s on a card)', () => {
+  const gate = PRE.SURFACES.flatMap((s) => s.gates ?? []).find((g) => g.id === 'coordination-tests');
+  assert.ok(gate, 'the gate exists');
+  assert.ok(gate.timeoutMs > 346_500, `the limit ${gate.timeoutMs / 1000} s is under the measured 346.5 s`);
+  assert.equal(gate.timeoutMs, 10 * 60_000);
+});
+
 test('CT6 (E5, PT3): a directory named like a test file and a junction out of the checkout are refused', () => {
   const dir = makeRepo({ 'scripts/skills/dir.test.mjs/inside.txt': 'x\n' });
   const outside = tmp('prepr-ra-out-');
