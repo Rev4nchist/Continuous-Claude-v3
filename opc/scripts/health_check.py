@@ -28,6 +28,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import deque
@@ -2498,9 +2499,19 @@ def check_anthropic_api_ping() -> CheckResult:
 def check_claude_cli_responsive() -> CheckResult:
     start = time.perf_counter()
     # `claude -p "prompt"` is non-interactive ("print" mode).
-    # --bare skips hooks/skills/auto-memory so the ping is pure CLI transport.
-    p = _run(["claude", "-p", "ping", "--output-format", "json", "--bare"],
-             timeout=60, shell=True)
+    # The ping must turn hooks off and use the subscription login. The --bare flag does the
+    # first but never reads the login (it bills the API key), so use settings instead.
+    # The settings go in a file: inline JSON loses its quotes behind a .cmd launcher.
+    settings = Path(tempfile.gettempdir()) / "ccv3-claude-cli-isolation.json"
+    text = json.dumps({"disableAllHooks": True})
+    if not settings.is_file() or settings.read_text(encoding="utf-8") != text:
+        settings.write_text(text, encoding="utf-8")
+    # Any ANTHROPIC_* name in the child env also switches `claude -p` to API billing.
+    child_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")}
+    p = _run(["claude", "-p", "ping", "--output-format", "json",
+              "--settings", str(settings), "--setting-sources", "local",
+              "--strict-mcp-config"],
+             timeout=60, shell=True, env=child_env)
     dur = int((time.perf_counter() - start) * 1000)
     if p.returncode != 0:
         return _warn("claude-cli-responsive", "external",
