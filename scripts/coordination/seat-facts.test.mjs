@@ -24,7 +24,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
@@ -134,7 +134,8 @@ const rowCount = (dir) => (existsSync(dir) ? readdirSync(dir).filter((n) => n.en
 for (const [name, dirOf] of [
   ['SEAT_FACTS_DIR unset', () => ''],
   ['SEAT_FACTS_DIR is the real store', (h) => h.rows],
-  ['SEAT_FACTS_DIR is under the real store', (h) => path.join(h.factsRoot, 'other', '..', 'rows')],
+  // path.join would collapse the `..`: build the text by hand so the child sees it, and make `other` so any kernel can walk it (CLI run 1, minor).
+  ['SEAT_FACTS_DIR is under the real store', (h) => { mkdirSync(path.join(h.factsRoot, 'other'), { recursive: true }); return `${h.factsRoot}${path.sep}other${path.sep}..${path.sep}rows`; }],
 ]) {
   test(`S1: seams on, ${name}: a stand-in lane CLI and session id do not make a seat; go writes nothing and exits 4`, () => {
     const repo = makeRepo(); const e = makeEnv(repo); const h = fakeHome();
@@ -177,7 +178,10 @@ test('S3: the stand-in lane CLI links the scratch folder to the real store after
   const r = e.run(['go', '--lane', LANE, '--head', repo.G, '--files', FILES], 'holder', {
     SEAT_FACTS_DIR: scratch, SEAT_FACTS_LANE_CLI: racy, HOME: h.home, USERPROFILE: h.home,
   });
-  assert.notEqual(r.status, 0, r.out);
+  // CLI run 1 (minor): prove the race happened and that writeRow's re-check is the cause, not any other non-zero exit.
+  assert.equal(realpathSync(scratch), realpathSync(h.rows), 'the stand-in CLI linked the scratch folder to the real store');
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /seam folder is not a scratch folder/, r.out);
   assert.equal(rowCount(h.rows), 0, 'no row in the real store of this home');
 });
 
