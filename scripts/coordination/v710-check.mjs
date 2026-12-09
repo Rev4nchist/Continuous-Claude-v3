@@ -167,6 +167,8 @@ export function v710Check({ cwd, go, head, files }) {
     const goSha = commitOf(git, go);
     const headSha = commitOf(git, head);
     git(['rev-parse', '--verify', '--quiet', FORK_MAIN]);
+    // The new head is the GO head: no merge came in, so nothing changed since the GO. The merge walk below needs at least one merge.
+    if (goSha === headSha) return { exitCode: 0, lines: [`same head: ${headSha.slice(0, 8)} is the GO head, no merge to check`, 'V7.10: the GO stays'] };
     const shape = shapeProblems(git, goSha, headSha);
     if (shape.problems.length) return { exitCode: 1, lines: [...shape.problems, 'V7.10: the seat must read this head'] };
     const names = namesCheck(git, headSha, files);

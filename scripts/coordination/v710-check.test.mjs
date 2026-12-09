@@ -583,6 +583,43 @@ test('M4: a commit that is not a merge between two merges needs a seat read', ()
   } finally { r.done(); }
 });
 
+test('E1 (v710-same-head-crash): --new equals --go: the GO stays, with a plain line and no crash', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    const go = r.commit('card change');
+    const res = v710Check({ cwd: r.dir, go, head: go, files: ['a.mjs'] });
+    assert.equal(res.exitCode, 0, res.lines.join('\n'));
+    const text = res.lines.join('\n');
+    assert.doesNotMatch(text, /reading|undefined|second/i, 'no crash text');
+    assert.match(text, /same head|equal|no merge/i, 'says why the GO stays');
+    assert.match(text, /the GO stays/);
+  } finally { r.done(); }
+});
+
+test('E2 (v710-same-head-crash): the CLI with equal heads exits 0, the full sha and a short sha of the same commit count as equal', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    const go = r.commit('card change');
+    for (const head of [go, go.slice(0, 8)]) {
+      const run = spawnSync(process.execPath, [SCRIPT, '--go', go, '--new', head, '--files', 'a.mjs'], { cwd: r.dir, encoding: 'utf8', windowsHide: true });
+      assert.equal(run.status, 0, `${head}: ${run.stdout}${run.stderr}`);
+      assert.match(run.stdout, /the GO stays/);
+    }
+  } finally { r.done(); }
+});
+
+test('E3 (v710-same-head-crash): equal heads still need --files, and an unknown commit still exits 2', () => {
+  const r = makeRepo();
+  try {
+    r.edit('a.mjs', 2, 'own change at line 2');
+    const go = r.commit('card change');
+    assert.equal(v710Check({ cwd: r.dir, go, head: go, files: [] }).exitCode, 2);
+    assert.equal(v710Check({ cwd: r.dir, go: 'deadbeef', head: 'deadbeef', files: ['a.mjs'] }).exitCode, 2);
+  } finally { r.done(); }
+});
+
 test('M5: an older merge brings a side branch that is not on fork/main: the check fails', () => {
   const r = makeRepo();
   try {
