@@ -335,7 +335,7 @@ export interface Deps {
   /** Card coord-gate-deadline PR 2: the ms left of the whole gate (GATE_TOTAL_MS from the hook start). withParsed gives each walker read walkerTimeoutFor(this). Absent (tests): the walker keeps its own default. */
   gateLeft?: () => number;
   /** The standing yes (shared/standing-open.ts): the row files of the seat GO store. Absent (the old tests) or a throw: the tap stays. */
-  goRows?: () => GoRowFile[];
+  goRows?: (head?: string) => GoRowFile[];
   /** The clock of the stamp age. Absent: Date.now. */
   now?: () => number;
 }
@@ -3175,7 +3175,7 @@ function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, 
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === '') return false;
     const body = deps.readFile(resolve(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
     const stamp = deps.readFile(join(top.stdout.trim(), '.claude', 'cache', 'pre-pr', 'stamp.json'));
-    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(), head);
+    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(head), head);
   } catch {
     return false;
   }
@@ -4786,7 +4786,7 @@ export function realDeps(opts: { start?: number } & Pick<GitOptions, 'now' | 'sp
     // The push scan: the ids come from the primary checkout of the folder being pushed (the dataset is git-ignored, so a worktree has none).
     holdoutIds: (dir) => loadHoldoutIds(primaryRootOf(makeGit(run), dir)),
     answerKeyHits: answerKeyHitsOf,
-    goRows: () => readGoRows(homedir()),
+    goRows: (head) => readGoRows(homedir(), head),
   };
 }
 

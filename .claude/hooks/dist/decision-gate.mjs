@@ -2529,10 +2529,23 @@ init_trace_boot();
 import { createHash } from "node:crypto";
 import { existsSync as existsSync4, readFileSync as readFileSync7, readdirSync as readdirSync2 } from "node:fs";
 import { join as join7 } from "node:path";
-function readGoRows(home) {
+function readGoRows(home, head) {
   const dir = join7(home, ".claude", "state", "seat-facts", "rows");
   if (!existsSync4(dir)) return [];
-  return readdirSync2(dir).filter((n) => n.endsWith(".json")).map((name) => ({ name, text: readFileSync7(join7(dir, name), "utf8") }));
+  const names = readdirSync2(dir).filter((n) => n.endsWith(".json"));
+  const read = (name) => ({ name, text: readFileSync7(join7(dir, name), "utf8") });
+  if (!head) return names.map(read);
+  const mark = `-${head.slice(0, 8)}-`;
+  const own = names.filter((n) => n.includes(mark)).map(read);
+  const anchors = /* @__PURE__ */ new Set();
+  for (const f of own) {
+    try {
+      const a = JSON.parse(f.text).facts?.anchor;
+      if (typeof a === "string" && !own.some((o) => o.name === a) && names.includes(a)) anchors.add(a);
+    } catch {
+    }
+  }
+  return [...own, ...[...anchors].map(read)];
 }
 function canon(v) {
   if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
@@ -4586,7 +4599,7 @@ function standingYes(input, deps, dir, branch, head) {
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return false;
     const body = deps.readFile(resolve3(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
     const stamp = deps.readFile(join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json"));
-    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(), head);
+    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(head), head);
   } catch {
     return false;
   }
@@ -5728,7 +5741,7 @@ function realDeps(opts = {}) {
     // The push scan: the ids come from the primary checkout of the folder being pushed (the dataset is git-ignored, so a worktree has none).
     holdoutIds: (dir) => loadHoldoutIds(primaryRootOf(makeGit(run), dir)),
     answerKeyHits: answerKeyHitsOf2,
-    goRows: () => readGoRows(homedir6())
+    goRows: (head) => readGoRows(homedir6(), head)
   };
 }
 function primaryRootOf(git, dir) {

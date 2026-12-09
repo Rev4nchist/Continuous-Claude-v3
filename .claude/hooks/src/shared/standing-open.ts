@@ -16,11 +16,29 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface GoRowFile { name: string; text: string }
-/** The row files of the GO store under a home folder. No folder: no rows. A read error throws: the caller keeps the tap. */
-export function readGoRows(home: string): GoRowFile[] {
+/**
+ * The row files of the GO store under a home folder. No folder: no rows. A read error throws: the caller keeps the tap.
+ * With a head, only the files whose name carries the head's first 8 characters are read (writeRow names a file
+ * <ms>-<kind>-<head8>-<nonce>.json), plus the anchor file that a go-kept row of the head names. The store grows by about 500 rows a day and a full
+ * read took p95 4.2 s at 2,000 rows (red-team E4, hook timeout 10 s). hasGoRow still checks the head, the digest and the anchor, so a file
+ * named for another head cannot count.
+ */
+export function readGoRows(home: string, head?: string): GoRowFile[] {
   const dir = join(home, '.claude', 'state', 'seat-facts', 'rows');
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((n) => n.endsWith('.json')).map((name) => ({ name, text: readFileSync(join(dir, name), 'utf8') }));
+  const names = readdirSync(dir).filter((n) => n.endsWith('.json'));
+  const read = (name: string): GoRowFile => ({ name, text: readFileSync(join(dir, name), 'utf8') });
+  if (!head) return names.map(read);
+  const mark = `-${head.slice(0, 8)}-`;
+  const own = names.filter((n) => n.includes(mark)).map(read);
+  const anchors = new Set<string>();
+  for (const f of own) {
+    try {
+      const a = (JSON.parse(f.text) as Row).facts?.anchor;
+      if (typeof a === 'string' && !own.some((o) => o.name === a) && names.includes(a)) anchors.add(a);
+    } catch { /* a torn file counts for nothing */ }
+  }
+  return [...own, ...[...anchors].map(read)];
 }
 
 interface Row { schema?: unknown; kind?: unknown; lane?: unknown; head?: unknown; result?: unknown; facts?: { anchor?: unknown }; digest?: unknown }
