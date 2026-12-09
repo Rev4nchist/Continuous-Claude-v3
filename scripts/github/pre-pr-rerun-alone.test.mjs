@@ -320,6 +320,31 @@ for (const [shape, source] of Object.entries(NAMES_NO_TEST)) {
   });
 }
 
+// ---------- CodeRabbit at 7db18715 (PR 1006): two ways a real failure passed as a FLAKE ----------
+test('CR1 (Major): a flaky leaf beside a describe body that always throws is no FLAKE', async () => {
+  const marker = JSON.stringify(tmp('prepr-ra-cr1-', 'ran'));
+  const leaf = "test('flaky leaf', () => { if (!existsSync(" + marker + ")) { writeFileSync(" + marker + ", 'x'); throw new Error('first'); } });\n";
+  const dir = makeRepo({ 'scripts/skills/m.test.mjs': imports + leaf + bodyThrows + '\n' });
+  const r = await prePr(dir, realChildren);
+  const gate = r.gate('skills-tests');
+  assert.equal(gate.status, 'FAIL', r.run.lines.join('\n'));
+  assert.doesNotMatch(gate.detail, /^FLAKE/);
+  assert.ok(r.run.lines.some((l) => l.includes('no rerun alone: m.test.mjs has a suite failure')), r.run.lines.join('\n'));
+  assert.equal(r.stamp(), null);
+});
+
+test('CR2 (Minor): two tests with one name, one skipped alone, do not let a failed test pass', async () => {
+  const marker = JSON.stringify(tmp('prepr-ra-cr2-', 'ran'));
+  const again = "const again = existsSync(" + marker + ");\n";
+  const second = "test('same', { skip: again }, () => { writeFileSync(" + marker + ", 'x'); throw new Error('first'); });\n";
+  const dir = makeRepo({ 'scripts/skills/dup.test.mjs': imports + again + "test('same', () => {});\n" + second });
+  const r = await prePr(dir, realChildren);
+  const gate = r.gate('skills-tests');
+  assert.equal(gate.status, 'FAIL', r.run.lines.join('\n'));
+  assert.match(gate.detail, /^REAL scripts\/skills\/dup\.test\.mjs/);
+  assert.equal(r.stamp(), null);
+});
+
 test('CT6 (E5, PT3): a directory named like a test file and a junction out of the checkout are refused', () => {
   const dir = makeRepo({ 'scripts/skills/dir.test.mjs/inside.txt': 'x\n' });
   const outside = tmp('prepr-ra-out-');
