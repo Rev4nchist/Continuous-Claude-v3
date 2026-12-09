@@ -131,6 +131,7 @@ import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
 import { windowsTests } from './test-scripts-list.mjs';
 import { rerunAlone } from './lib/rerun-alone.mjs';
+import { applyFlakeCap } from './lib/node-flake-cap.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
 import { classify, matchGlob } from './review-router.mjs';
@@ -2505,7 +2506,9 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
           const ran = withBase(gate, base);
           const first = await runGate(ran, { root, exec, git });
           // A failed node --test file runs alone once before the verdict (card prepr-rerun-alone). App gates stay as they are.
-          return mode === 'app' ? first : rerunAlone({ gate: ran, first, root, exec, log });
+          if (mode === 'app') return first;
+          // Card node-flake-ledger: a file that FLAKEd twice in 7 days (this run counts) fails, as the hooks-vitest ledger does.
+          return applyFlakeCap(await rerunAlone({ gate: ran, first, root, exec, log }), { logFile: gateLogFile ?? gateLogPath(), runId, now });
         });
     results.push(gateResult);
     if (ctl.cr && !ctl.cr.done && gateResult.status === 'FAIL' && !warnedGate) { warnedGate = true; log(gateFailedWhileReviewLine(gate.id)); }
