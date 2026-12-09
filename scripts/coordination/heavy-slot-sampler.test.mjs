@@ -519,6 +519,28 @@ test('t: a test runner command is a single-file run or a suite; other commands a
   assert.equal(is(null), null);
 });
 
+test('t2: a --test after the script is an argument of that script, not a node option', () => {
+  const is = (cmd) => S.classifyTestRun(cmd);
+  assert.equal(is('node scripts/tool.mjs --test'), null);
+  assert.equal(is('node scripts/tool.mjs --test a.test.mjs'), null);
+  assert.equal(is('node --test'), 'suite');
+});
+
+test('t3: every positional selector after node --test counts; an option value does not', () => {
+  const is = (cmd) => S.classifyTestRun(cmd);
+  assert.equal(is('node --test a.test.mjs "test/**/*.js"'), 'suite', 'a second selector, a glob, makes a suite');
+  assert.equal(is('node --test a.test.mjs test'), 'suite', 'a second selector, a folder, makes a suite');
+  assert.equal(is('node --test --test-name-pattern two a.test.mjs'), 'single-file', 'an option value is no selector');
+  assert.equal(is('node --test --test-reporter=spec a.test.mjs'), 'single-file');
+});
+
+test('t4: a vitest option value is no file selector, with a space or with =', () => {
+  const is = (cmd) => S.classifyTestRun(cmd);
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --config vitest.config.ts'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --config=vitest.config.ts'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts src/b.test.ts'), 'suite');
+});
+
 test('u: the children of one run are not more runs', () => {
   const list = [
     proc(10, 1, 'cmd.exe /d /s /c npm run test:scripts'),
