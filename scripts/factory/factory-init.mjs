@@ -169,10 +169,10 @@ function mergedIgnore(existing) {
 
 const readIf = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
 
-/** The branch-rule body that is printed for Dave (never sent): a pull request with zero approvals and the "checks" job green, no force push. */
-export function branchRuleBody() {
+/** The branch-rule body that is printed for Dave (never sent): a pull request with zero approvals and the contract's jobs green, no force push. */
+export function branchRuleBody(checks = ['checks', 'gitleaks']) {
   return {
-    required_status_checks: { strict: true, contexts: ['checks'] },
+    required_status_checks: { strict: true, contexts: checks },
     enforce_admins: false,
     required_pull_request_reviews: { required_approving_review_count: 0 },
     restrictions: null,
@@ -218,13 +218,32 @@ export function workflowJobs(text) {
   return { names: read.filter((j) => j.name !== null).map((j) => j.name), unread: read.filter((j) => j.name === null).map((j) => j.id) };
 }
 
+/** True when the `on:` of a workflow names pull_request: a word, a list or a map key. pull_request_target and a branch of that name do not count. */
+export function runsOnPullRequest(text) {
+  const lines = String(text).split(/\r?\n/).filter((l) => l.trim() !== '' && !l.trim().startsWith('#'));
+  const start = lines.findIndex((l) => /^(["']?)on\1:/.test(l));
+  if (start < 0) return false;
+  const inline = lines[start].slice(lines[start].indexOf(':') + 1).replace(/#.*$/, '').trim();
+  if (inline) return inline.replace(/[[\]{}"']/g, ' ').split(/[\s,:]+/).includes('pull_request');
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => indentOf(l) === 0 && !l.startsWith('-'));
+  const block = end < 0 ? rest : rest.slice(0, end);
+  const keyOf = (line) => line.trim().replace(/^-\s*/, '').split(/[:#]/)[0].trim().replace(/^["']|["']$/g, '');
+  return block.some((l) => indentOf(l) === indentOf(block[0]) && keyOf(l) === 'pull_request');
+}
+
 /** The required checks of the two workflow files as they will be after an apply, with a note for each kept file and each job left out. */
 function requiredChecksOf(base, writes, force) {
   const checks = [];
   const notes = [];
   for (const w of writes.filter((x) => x.path.startsWith('.github/workflows/'))) {
     const kept = w.status === 'differs' && !force;
-    const { names, unread } = workflowJobs(kept ? readIf(path.join(base, w.path)) : w.content);
+    const text = kept ? readIf(path.join(base, w.path)) : w.content;
+    const { names, unread } = workflowJobs(text);
+    if (!runsOnPullRequest(text)) {
+      notes.push(`the existing ${w.path} has no pull_request trigger: its jobs (${[...names, ...unread].join(', ') || 'none read'}) never report on a pull request and are not required`);
+      continue;
+    }
     checks.push(...names);
     if (kept) notes.push(`the existing ${w.path} stays: the contract names its jobs (${names.join(', ') || 'none read'})`);
     if (unread.length > 0) notes.push(`${w.path}: the check name of ${unread.join(', ')} cannot be read (matrix, reusable workflow, expression or one-line job); add it to required_checks by hand`);
@@ -242,9 +261,9 @@ export function appContractBlock(name, checks = ['checks', 'gitleaks']) {
 
 /** What each step for Dave looks like. Every one is printed, never run. */
 function printOnlySteps({ root, name, key, checks }) {
-  const body = JSON.stringify(branchRuleBody());
+  const body = JSON.stringify(branchRuleBody(checks));
   return [
-    { id: 'branch-rule', dave: true, why: 'a GitHub repo setting: main needs a pull request and the "checks" job green, no force push',
+    { id: 'branch-rule', dave: true, why: 'a GitHub repo setting: main needs a pull request and the jobs of the contract green, no force push',
       command: `gh api -X PUT repos/${name}/branches/main/protection --input branch-protection.json   (body: ${body})` },
     { id: 'register', dave: true, why: 'rule B6.2: a board entry for this repo, so the Open and Land taps apply and the lane board has a page',
       command: `node C:/Users/dkhay/.claude/scripts/lane.mjs project register ${root.replace(/\\/g, '/')} --key ${key}` },
