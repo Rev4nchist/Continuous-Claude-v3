@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error plain .mjs script with no type declarations
 import { writeRow } from '../../../../scripts/coordination/seat-facts.mjs';
 import { decide, type Deps } from '../decision-gate.js';
+import { draftCreateOf } from '../shared/standing-open.js';
 
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 const HEAD = 'a'.repeat(40);
@@ -29,6 +30,9 @@ const NOW = Date.parse('2026-12-08T18:00:00Z');
 const BODY = '## Evidence\nbody text\n';
 const BODY_SHA = createHash('sha256').update(BODY).digest('hex');
 const ROWS = '/home/nobody/.claude/state/seat-facts/rows';
+/** The result rows of a real pre-pr stamp (a real one holds 22 PASS rows and 3 NOTE rows). */
+const PASS_RESULTS = ['summary', 'git:branch', 'git:clean', 'git:behind', 'changes', 'evidence', 'coderabbit', 'git:stable']
+  .map((step) => ({ step, status: 'PASS', detail: 'ok' })).concat([{ step: 'zizmor', status: 'NOTE', detail: 'x' }]);
 const CREATE = `gh api repos/${REPO}/pulls -X POST -F draft=true -F head=feat/x -F base=main -F body=@b.md -F title=t`;
 
 let dir = '';
@@ -49,17 +53,20 @@ afterEach(() => {
 interface World {
   /** Fields of the stamp over a fresh PASS stamp at HEAD. null: no stamp file. */
   stamp?: Record<string, unknown> | null;
+  /** More files the reader can open (path under /repo or absolute), by the path the hook asks for. */
+  files?: Record<string, string>;
   /** What fork/feat/x points at. null: not pushed. */
   pushed?: string | null;
   rows?: 'throws' | 'absent';
 }
 
 function deps(w: World = {}): Deps {
-  const stamp = w.stamp === null ? null : JSON.stringify({ head: HEAD, at: new Date(NOW - 60_000).toISOString(), cr_skipped: false, body_sha256: BODY_SHA, ...w.stamp });
+  const stamp = w.stamp === null ? null : JSON.stringify({ head: HEAD, at: new Date(NOW - 60_000).toISOString(), cr_skipped: false, body_sha256: BODY_SHA, results: PASS_RESULTS, ...w.stamp });
   const files: Record<string, string | null> = {
     '/repo/review-router.config.json': JSON.stringify({ decisions: { enforce: true, enforcePush: true } }),
     '/repo/.claude/cache/pre-pr/stamp.json': stamp,
     '/repo/b.md': BODY,
+    ...w.files,
   };
   const pushed = w.pushed === undefined ? HEAD : w.pushed;
   const goRows = (): { name: string; text: string }[] => {
@@ -249,5 +256,102 @@ describe('L2 the lock stops no verb, read or source edit', () => {
     ['Edit of its test', write('Edit', { file_path: '/repo/scripts/coordination/seat-facts.test.mjs' })],
   ])('allows %s', (_name, input) => {
     expect(verdict(input)).toBe('allow');
+  });
+});
+
+// ---------- counsel red-team on 5a56d61a (seat ruling 2026-12-09): each row is RED on that head ----------
+
+describe('T1 PowerShell doubled quotes: the gate and PowerShell must read one word', () => {
+  // In PowerShell '' inside '...' is a literal ' and "" inside "..." is a literal ". The paired-word reader joins the pieces instead.
+  const base = `gh api repos/${REPO}/pulls -X POST -F draft=true -F base=main -F title=t`;
+  it.each([
+    ["'' in the head (PowerShell sends feat'/x)", `${base} -F 'head=feat''/x' -F body=@b.md`],
+    ["'' in the body path (PowerShell reads b'.md)", `${base} -F head=feat/x -F 'body=@b''.md'`],
+    ['"" in the head', `${base} -F "head=feat""/x" -F body=@b.md`],
+  ])('refuses %s', (_name, command) => {
+    row();
+    expect(verdict(pwsh(command))).toBe('deny');
+  });
+  it('guard: single quoted words with no doubled quote still allow in PowerShell, and the same Bash text (bash joins them) is not refused for it', () => {
+    row();
+    expect(verdict(pwsh(`${base} -F 'head=feat/x' -F 'body=@b.md'`))).toBe('allow');
+    expect(verdict(bash(`${base} -F 'head=feat''/x' -F body=@b.md`))).toBe('allow');
+  });
+});
+
+describe('T2 a body path the gate and gh read as two files', () => {
+  const withBody = (p: string) => CREATE.replace('body=@b.md', `body=@${p}`);
+  it.each([
+    ['Bash /tmp path (MSYS maps it to the temp folder, node to C:\\tmp)', bash(withBody('/tmp/body.md'))],
+    ['PowerShell /tmp path', pwsh(withBody('/tmp/body.md'))],
+  ])('refuses %s', (_name, input) => {
+    row();
+    expect(verdict(input, { files: { '/tmp/body.md': BODY } })).toBe('deny');
+  });
+  it('draftCreateOf takes a /<drive>/ path and a relative path, and refuses any other leading /', () => {
+    const words = (p: string) => ['repos/Rev4nchist/Continuous-Claude-v3/pulls', '-X', 'POST', '-F', 'draft=true', '-F', 'head=feat/x', '-F', 'base=main', '-F', `body=@${p}`];
+    expect(draftCreateOf(words('/c/Users/x/b.md'), 'rev4nchist/continuous-claude-v3')?.bodyPath).toBe('/c/Users/x/b.md');
+    expect(draftCreateOf(words('b.md'), 'rev4nchist/continuous-claude-v3')?.bodyPath).toBe('b.md');
+    expect(draftCreateOf(words('C:/x/b.md'), 'rev4nchist/continuous-claude-v3')?.bodyPath).toBe('C:/x/b.md');
+    expect(draftCreateOf(words('/tmp/b.md'), 'rev4nchist/continuous-claude-v3')).toBeNull();
+    expect(draftCreateOf(words('//host/share/b.md'), 'rev4nchist/continuous-claude-v3')).toBeNull();
+  });
+});
+
+describe('T5 the 1> redirect, the stamp file and the PASS rows', () => {
+  const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
+  it.each([
+    ['a 1> redirect into the GO store', bash("echo '{}' 1> ~/.claude/state/seat-facts/rows/x.json")],
+    ['Write of the stamp', write('Write', { file_path: `/repo/${STAMP_REL}` })],
+    ['Edit of the stamp', write('Edit', { file_path: `/repo/${STAMP_REL}` })],
+    ['DC write_file of the stamp', write(`${DC}write_file`, { path: `/repo/${STAMP_REL}` })],
+    ['a redirect into the stamp', bash(`echo '{}' > ${STAMP_REL}`)],
+    ['Set-Content of the stamp', pwsh(`Set-Content -Path ${STAMP_REL} -Value '{}'`)],
+    ['a copy over the stamp', bash(`cp /tmp/x.json ${STAMP_REL}`)],
+  ])('refuses %s', (_name, input) => {
+    expect(verdict(input)).toBe('deny');
+  });
+  it.each([
+    ['a 2> redirect that only drops errors', bash('ls ~/.claude/state/seat-facts/rows 2>/dev/null')],
+    ['pre-pr itself (it writes the stamp, the command names no path)', bash('node scripts/github/pre-pr.mjs --preflight --body b.md')],
+    ['a read of the stamp (cat)', bash(`cat ${STAMP_REL}`)],
+    ['a read of the stamp (Read)', write('Read', { file_path: `/repo/${STAMP_REL}` })],
+    ['a read of the stamp (Get-Content)', pwsh(`Get-Content ${STAMP_REL}`)],
+  ])('guard: allows %s', (_name, input) => {
+    expect(verdict(input)).toBe('allow');
+  });
+  it.each([
+    ['results missing (a hand-written stamp)', { results: undefined }],
+    ['results empty', { results: [] }],
+    ['a FAIL row', { results: [...PASS_RESULTS, { step: 'gate:x', status: 'FAIL', detail: 'x' }] }],
+    ['an unknown status', { results: [...PASS_RESULTS, { step: 'gate:x', status: 'MAYBE', detail: 'x' }] }],
+    ['the evidence row is not PASS', { results: PASS_RESULTS.map((r) => (r.step === 'evidence' ? { ...r, status: 'NOTE' } : r)) }],
+    ['the review row is missing', { results: PASS_RESULTS.filter((r) => r.step !== 'coderabbit') }],
+  ])('the stamp keeps the tap with %s', (_name, stamp) => {
+    row();
+    expect(verdict(bash(CREATE), { stamp })).toBe('deny');
+  });
+  it('a verified docs-only stamp needs no review row', () => {
+    row();
+    const results = PASS_RESULTS.filter((r) => r.step !== 'coderabbit');
+    expect(verdict(bash(CREATE), { stamp: { results, cr_skipped: true, cr_skip_reason: 'docs-only', cr_docs_only: true, docs_verified: true } })).toBe('allow');
+  });
+});
+
+describe('P2 base main and a stamp time with a zone', () => {
+  it.each([
+    ['base is not main', CREATE.replace('base=main', 'base=develop')],
+    ['no base', CREATE.replace(' -F base=main', '')],
+  ])('refuses %s', (_name, command) => {
+    row();
+    expect(verdict(bash(command))).toBe('deny');
+  });
+  it('refuses a stamp time with no Z and no offset (it would be read in the local zone)', () => {
+    row();
+    expect(verdict(bash(CREATE), { stamp: { at: '2026-12-08T12:00:00' } })).toBe('deny');
+  });
+  it('allows a stamp time with an offset', () => {
+    row();
+    expect(verdict(bash(CREATE), { stamp: { at: '2026-12-08T17:59:00+00:00' } })).toBe('allow');
   });
 });
