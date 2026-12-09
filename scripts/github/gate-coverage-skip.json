@@ -520,6 +520,10 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/github/lib/gate-log.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
       "path": "scripts/github/lib/grok-slots.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
