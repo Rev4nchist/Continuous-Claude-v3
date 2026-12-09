@@ -157,6 +157,77 @@ test('FI-C2: the printed appRepos block passes the contract validator and names 
   assert.equal(fs.readFileSync(ccv3Config, 'utf8'), before);
 });
 
+// Card factory-contract-job-names: the contract names the jobs the workflow files will really have, a kept file included.
+// Ways it can fail: a kept file's jobs are not read; a job with `name:` is listed by its id; a step name is read as a job name;
+// a job whose check name cannot be read is guessed; --force still reads the file it replaces.
+const putWorkflow = (dir, file, lines) => {
+  fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.github', 'workflows', file), `${lines.join('\r\n')}\r\n`);
+};
+const contractJobs = (plan) => {
+  const step = plan.printOnly.find((p) => p.id === 'contract');
+  return JSON.parse(step.command.slice(step.command.indexOf('{'))).appRepos['rev4nchist/k'].required_checks;
+};
+
+test('FI-C3: a kept ci.yml gives the contract its own jobs, and the written gitleaks.yml adds its job', () => {
+  const dir = scratchRepo();
+  putWorkflow(dir, 'ci.yml', ['name: ci', 'on: [pull_request]', 'jobs:', '  # comment', '  build:', '    runs-on: ubuntu-latest', '    steps:',
+    '      - name: not a job name', '        run: node --test', '  lint:', '    name: "Lint and types"  # shown in GitHub', '    runs-on: ubuntu-latest', '    steps:', '      - run: echo x']);
+  const plan = planInit({ root: dir, name: 'rev4nchist/k' });
+  assert.deepEqual(contractJobs(plan), ['build', 'Lint and types', 'gitleaks']);
+  assert.ok(plan.notes.some((l) => l.includes('ci.yml') && l.includes('Lint and types')), plan.notes.join('\n'));
+  assert.deepEqual(contractJobs(planInit({ root: dir, name: 'rev4nchist/k', force: true })), ['checks', 'gitleaks'], '--force replaces the file');
+});
+
+test('FI-C4: a job whose check name cannot be read is left out and named in a note, never guessed', () => {
+  const dir = scratchRepo();
+  putWorkflow(dir, 'ci.yml', ['on: pull_request', 'jobs:', '  test:', '    strategy:', '      matrix:', '        node: [20, 22]', '    runs-on: ubuntu-latest',
+    '  shared:', '    uses: ./.github/workflows/x.yml', '  titled:', '    name: build ${{ github.ref }}', '  plain:', '    runs-on: ubuntu-latest']);
+  putWorkflow(dir, 'gitleaks.yml', ['on:', '  pull_request:', 'jobs:', '  scan: { runs-on: ubuntu-latest }']);
+  const plan = planInit({ root: dir, name: 'rev4nchist/k' });
+  assert.deepEqual(contractJobs(plan), ['plain']);
+  for (const id of ['test', 'shared', 'titled', 'scan']) assert.ok(plan.notes.some((l) => l.includes('cannot be read') && l.includes(id)), `${id}: ${plan.notes.join('\n')}`);
+});
+
+test('FI-C5: no readable job gives an empty list, which the contract validator refuses, and a note says so', () => {
+  const dir = scratchRepo();
+  putWorkflow(dir, 'ci.yml', ['name: empty']);
+  putWorkflow(dir, 'gitleaks.yml', ['name: empty']);
+  const plan = planInit({ root: dir, name: 'rev4nchist/k' });
+  assert.deepEqual(contractJobs(plan), []);
+  assert.ok(plan.notes.some((l) => /no CI job/.test(l)), plan.notes.join('\n'));
+});
+
+const branchContexts = (plan) => {
+  const step = plan.printOnly.find((p) => p.id === 'branch-rule');
+  return JSON.parse(step.command.slice(step.command.indexOf('(body: ') + '(body: '.length, step.command.lastIndexOf(')'))).required_status_checks.contexts;
+};
+
+test('FI-C6: the printed branch rule requires the same jobs as the contract', () => {
+  const dir = scratchRepo();
+  putWorkflow(dir, 'ci.yml', ['on: [pull_request]', 'jobs:', '  build:', '    runs-on: ubuntu-latest']);
+  const plan = planInit({ root: dir, name: 'rev4nchist/k' });
+  assert.deepEqual(branchContexts(plan), ['build', 'gitleaks']);
+  assert.deepEqual(branchContexts(plan), contractJobs(plan));
+});
+
+test('FI-C7: a kept workflow with no pull_request trigger is left out with a note; each trigger form counts', () => {
+  const job = ['jobs:', '  build:', '    runs-on: ubuntu-latest'];
+  const jobsWith = (on) => {
+    const dir = scratchRepo();
+    putWorkflow(dir, 'ci.yml', [...on, ...job]);
+    return planInit({ root: dir, name: 'rev4nchist/k' });
+  };
+  for (const on of [['on: pull_request'], ['on: [push, pull_request]'], ['"on":', '  push:', '  pull_request:', '    branches: [main]'], ['on:', '- push', '- pull_request'], ['on: # why', '  - "pull_request"']]) {
+    assert.deepEqual(contractJobs(jobsWith(on)), ['build', 'gitleaks'], on.join(' | '));
+  }
+  for (const on of [['on: push'], ['on:', '  push:', '    branches: [pull_request]'], ['on: [pull_request_target]'], ['name: no trigger']]) {
+    const plan = jobsWith(on);
+    assert.deepEqual(contractJobs(plan), ['gitleaks'], on.join(' | '));
+    assert.ok(plan.notes.some((l) => l.includes('ci.yml') && l.includes('no pull_request trigger') && l.includes('build')), plan.notes.join('; '));
+  }
+});
+
 test('FI7: no step names CodeRabbit for an app repo, and the review routing line says Greptile with a tap per review', () => {
   const dir = scratchRepo();
   const out = cli(['--repo', dir, '--name', 'rev4nchist/scratch-app']).stdout;
@@ -202,7 +273,7 @@ test('FI9 (finding 2): CI is built from the config that stays. A kept config wit
 test('FI10 (finding 3): the printed branch-rule body requires a pull request with zero approvals, and the printed text carries that exact body', () => {
   assert.equal(typeof FI.branchRuleBody, 'function', 'branchRuleBody is exported');
   const expected = {
-    required_status_checks: { strict: true, contexts: ['checks'] },
+    required_status_checks: { strict: true, contexts: ['checks', 'gitleaks'] },
     enforce_admins: false,
     required_pull_request_reviews: { required_approving_review_count: 0 },
     restrictions: null,
