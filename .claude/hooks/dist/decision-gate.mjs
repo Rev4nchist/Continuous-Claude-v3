@@ -2801,7 +2801,7 @@ function readCopyRe(deps) {
 }
 var STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
 var STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
-var WRITE_SIGNAL_RE = /(?<![02-9&])>|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
+var WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 var CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
 var READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 var CODE_CAN_WRITE_RE = new RegExp([
@@ -4594,6 +4594,7 @@ function standingYes(input, deps, dir, branch, head) {
     const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
     const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
     if (create === null || create.head !== branch) return false;
+    if (!isCcv3Checkout(deps, dir)) return false;
     const pushed = deps.git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/fork/${branch}^{commit}`]);
     const top = deps.git(dir, ["rev-parse", "--show-toplevel"]);
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return false;

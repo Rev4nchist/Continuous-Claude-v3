@@ -260,8 +260,8 @@ import { defaultEntry, PROGRAM_WORDS, strip, VERB_WORDS } from './shared/shell-j
 import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
-// @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
+// @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
 const HOOK = 'decision-gate';
@@ -651,8 +651,9 @@ function readCopyRe(deps: Deps): RegExp {
 }
 const STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
 const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
-// A > is a write unless it follows a digit other than 1 (2>/dev/null drops errors) or an & (>&). A 1> is a plain redirect of stdout (counsel T5).
-const WRITE_SIGNAL_RE = /(?<![02-9&])>|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
+// A > is a write unless it follows a digit other than 1 (2>/dev/null drops errors) or is an fd duplication (>&2, 1>&2, 2>&1).
+// A 1> is a plain redirect of stdout (counsel T5). &> and >& with a file name write a file (CLI run 1 of b4067202: the old lookbehind skipped every > after an &).
+const WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 const CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
 
 // Code (node -e) that names the store is a write unless it only reads: it calls a read API and holds nothing that can write, copy, open, run a program or load code.
@@ -3170,6 +3171,8 @@ function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, 
     const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
     const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
     if (create === null || create.head !== branch) return false;
+    // CLI run 1 (minor): the create names CCv3, but the folder must be a CCv3 checkout too. A git failure throws and the catch denies.
+    if (!isCcv3Checkout(deps, dir)) return false;
     const pushed = deps.git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/fork/${branch}^{commit}`]);
     const top = deps.git(dir, ['rev-parse', '--show-toplevel']);
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === '') return false;
