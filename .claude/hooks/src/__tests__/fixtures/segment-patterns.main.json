@@ -20,7 +20,7 @@
     "i"
   ],
   [
-    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:az(?:\\.cmd|\\.exe)?\\s+rest|fab(?:\\.exe)?\\s+api|curl(?:\\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\\b(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\\w*)[\\s=:]+[\"']?(?:patch|put|delete)\\b|\\s-[Xm]\\s*[\"']?(?:patch|put|delete)\\b)).*(?:Microsoft\\.(?:Fabric|PowerBIDedicated)\\/|management\\.azure\\.com\\S*\\/)capacities\\/[^/\\s\"'?#]+\\/?(?:[?#\"'\\s]|$)",
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:az(?:\\.cmd|\\.exe)?\\s+rest|fab(?:\\.exe)?\\s+api|curl(?:\\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\\b(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\\w*)[\\s=:]+[\"']?(?:patch|put|delete)\\b|\\s-[Xm]\\s*[\"']?(?:patch|put|delete)\\b)).*(?:Microsoft\\.(?:Fabric|PowerBIDedicated)\\/|management\\.azure\\.com(?:(?!management\\.azure\\.com)\\S)*\\/)capacities\\/[^/\\s\"'?#]+\\/?(?:[?#\"'\\s]|$)",
     "i"
   ],
   [

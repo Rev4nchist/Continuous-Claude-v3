@@ -32,6 +32,10 @@ CLI_MODEL_MAP = {
 CLI_DEFAULT_MODEL = "sonnet"   # CLI uses sonnet-5.5 (better quality)
 API_DEFAULT_MODEL = "haiku"    # API uses haiku-4.5 (cost efficient)
 
+# Sonnet and Opus 5.5 think before they answer, and thinking counts toward max_tokens.
+# 4096 cut the answer off. 16384 leaves room for the thinking and the text.
+SDK_MAX_TOKENS = 16384
+
 
 # The automatic fall back from the CLI to the paid API needs this variable set to 1.
 # A caller that passes prefer_api chose the API on purpose and does not need it.
@@ -80,7 +84,7 @@ def _anthropic_sdk_call(prompt: str, model: str, api_key: str) -> str:
 
     message = client.messages.create(
         model=model_id,
-        max_tokens=4096,
+        max_tokens=SDK_MAX_TOKENS,
         messages=[{"role": "user", "content": prompt}]
     )
 
@@ -96,7 +100,7 @@ async def _anthropic_sdk_call_async(prompt: str, model: str, api_key: str) -> st
 
     message = await client.messages.create(
         model=model_id,
-        max_tokens=4096,
+        max_tokens=SDK_MAX_TOKENS,
         messages=[{"role": "user", "content": prompt}]
     )
 

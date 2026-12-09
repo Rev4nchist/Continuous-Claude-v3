@@ -36,6 +36,7 @@ Life cycle (reference: Lane life cycle):
 Ownership (reference: Ownership):
 - One writer per file set. Work on your own branch. On a card you hold, commit and push your own branch and make its worktree with no question. Commit only your own files, one commit run at a time. A `re-` card keeps Dave's yes for each commit and push.
 - Open PR, land, new card, band and every paid step keep Dave's yes on every card. A push to `origin` is a hard block.
+- One standing yes (Dave, 12-08, CCv3): a draft PR opens with no tap when pre-pr passed on the seat's GO head. Form and limits: `pr-review-loop.md` "Ship flow: five taps". `decision-gate` denies any tool write to the GO row store.
 - Run a `*-probe.mjs` only with `CONTINUOUS_CLAUDE_DB_URL` set to a scratch database. Stage `.claude/hooks/dist/*` only for your own hook build.
 
 Messages (reference: Messages and ids):
