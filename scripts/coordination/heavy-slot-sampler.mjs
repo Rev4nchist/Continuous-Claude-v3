@@ -109,7 +109,7 @@ const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 const NODE_TEST_VALUE_FLAGS = new Set(['--test-name-pattern', '--test-skip-pattern', '--test-reporter', '--test-reporter-destination', '--test-concurrency', '--test-timeout', '--test-shard']);
 const VALUE_FLAGS = new Set(['--import', '--require', '-r', '--loader', '--experimental-loader', '--env-file', '--conditions', '-C', ...NODE_TEST_VALUE_FLAGS]);
 /** vitest flags whose value is the next token, so that value is not read as a file selector. */
-const VITEST_VALUE_FLAGS = new Set(['--config', '-c', '--root', '-r', '--dir', '--reporter', '--outputFile', '--project', '--testNamePattern', '-t', '--environment', '--pool', '--shard', '--mode', '-m']);
+const VITEST_VALUE_FLAGS = new Set(['--config', '-c', '--root', '-r', '--dir', '--reporter', '--outputFile', '--project', '--testNamePattern', '-t', '--environment', '--pool', '--shard', '--mode', '-m', '--maxWorkers', '--minWorkers', '--maxConcurrency', '--testTimeout', '--hookTimeout', '--retry', '--bail']);
 const baseName = (p) => p.split(/[\\/]/).pop().toLowerCase();
 const tokens = (line) => (line.match(/"[^"]*"|[^\s"]+/g) ?? []).map((t) => t.replace(/^"|"$/g, ''));
 const bySize = (files, others) => (files.length === 1 && others.length === 0 && !files[0].includes('*') ? 'single-file' : 'suite');
@@ -379,7 +379,7 @@ export function createLoadReader() {
 
 /** "<standby bytes> <commit-free KB>" to GB. A part that is missing or not a number is null, never 0. */
 export function parseMemory(text) {
-  const [standby, commit] = String(text).trim().split(/\s+/);
+  const [standby, commit] = String(text).trimEnd().split(' ');
   const gb = (part, unit) => (/^\d+$/.test(part ?? '') ? r2(Number(part) / unit) : null);
   return { standbyGB: gb(standby, 2 ** 30), commitFreeGB: gb(commit, 2 ** 20) };
 }
