@@ -5,6 +5,12 @@
  * Denies, in a CCv3 checkout and in a covered app folder (see "App folders" below), a command that needs Dave's tap (an AskUserQuestion answer, written by decision-ledger as a
  * DECISION in the store, scripts/github/lib/decisions.mjs) when that tap is not on record. The deny text names the question to ask.
  *   open-pr   a PR create (gh api .../pulls POST, gh pr create): needs "Open draft PR" for (branch, head of the branch).
+ *             Standing yes (Dave, 12-08): in a CCv3 checkout one draft create runs with no tap (standingYes, shared/standing-open.ts) when
+ *             ALL hold: the command is one plain `gh api repos/<CCv3>/pulls` with -F draft=true, base=main, -F body=@<file> (a relative, drive
+ *             or /<drive>/ path) and a named head, with no doubled quote in PowerShell; fork/<branch> is that head; a pre-pr stamp under 24
+ *             hours old (a time with a zone) matches head and body, holds the result rows of a real run, and its code review ran (or a
+ *             verified docs-only branch); and the seat GO store has a go or go-kept row for the head. Anything else keeps the tap. A subagent never gets it.
+ *             The allow is logged. A land and a merge keep their tap.
  *   land      land-pr.ps1, gh pr merge, gh api .../merge: need "Land now" or "Land when READY" for the PR. A PreToolUse hook
  *             does not call GitHub for the PR head. So land-pr.ps1 (which pins the head itself, land-decision.mjs) passes on a PR-level
  *             tap, and a raw merge command passes only with sha= or --match-head-commit equal to the tapped head.
@@ -14,6 +20,14 @@
  *             store or runs its code (node -e ...). Shell text that uses a tap up (land-decision.mjs use) or loops
  *             pr-checkpoint.mjs --json --pr is denied too: the model must not burn taps from a shell. That text check is best
  *             effort (a loop built from variables is not seen). Only decision-ledger writes decisions. A plain read passes.
+ *             The same lock holds the seat GO store (.claude/state/seat-facts), because a row there opens a draft with no tap: a tool
+ *             write by path, and shell text that names the folder beside a write word. A run of seat-facts.mjs names no path and passes.
+ *             The pre-pr stamp (.claude/cache/pre-pr/stamp.json) is locked the same way (pre-pr writes it from its own process).
+ *             NOT SEEN, and not stopped: the lock is a guard against mistakes and common shapes, not against code written to get round it.
+ *             A GO row or a stamp can still be written by (1) code that imports writeRow (node -e, a scratch script), (2) CLAUDE_CODE_SESSION_ID
+ *             set to the seat's id on the real seat-facts.mjs go, (3) a program that builds the path (python -c, [IO.File]::WriteAllText, a
+ *             PowerShell alias such as sc, ac or ni), (4) a junction or link to the folder. Two more bounds: a GO row never expires and has no
+ *             revoke row, and the pushed head is read from the local fork/<branch> ref, as pre-pr-gate reads it. Dave sees all of this at the Land tap.
  *   push      git push (git, git.exe, git-safe.ps1, git-for.ps1; any -C, -c, --no-pager before the verb) to the fork from a CCv3 checkout,
  *             to a branch other than main: needs "Commit and push" or "Push only" (ship step) for that branch and for the TREE being pushed.
  *             "Commit and push" is bound to the index tree before the commit (ship-ask.mjs), so the check compares it with <src|HEAD>^{tree}
@@ -215,7 +229,7 @@
  * Unreadable input (not JSON) has no visible shape: it passes, with one line on stderr. Blocking it would block all work.
  * A subagent (agent_id) never has a tap: its create, land and merge are denied, and so is a push to the fork of a CCv3 checkout (a push in
  * another repo, or to another remote, is not ours), and so is any push in a covered folder. -CleanupOnly never merges, so it passes.
- * There is NO override: no SKIP_* variable. Dave's tap is the only way. The hook guards against mistakes, not a hostile agent:
+ * There is NO override: no SKIP_* variable. Dave's tap is the only way, except the standing yes for a draft open above. The hook guards against mistakes, not a hostile agent:
  * a command built from variables, an indirect script, or a store write from a language other than node is not seen.
  * Known best-effort gap: a Windows 8.3 short name of the store (DECISI~1.JSN) reaches the same file and is not seen.
  * A tool path is read with a ::$DATA or :stream suffix and trailing dots or spaces removed. The fields read are PATH_FIELDS.
@@ -246,6 +260,7 @@ import { defaultEntry, PROGRAM_WORDS, strip, VERB_WORDS } from './shared/shell-j
 import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
+import { draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
@@ -319,6 +334,10 @@ export interface Deps {
   parseBudgetMs?: number;
   /** Card coord-gate-deadline PR 2: the ms left of the whole gate (GATE_TOTAL_MS from the hook start). withParsed gives each walker read walkerTimeoutFor(this). Absent (tests): the walker keeps its own default. */
   gateLeft?: () => number;
+  /** The standing yes (shared/standing-open.ts): the row files of the seat GO store. Absent (the old tests) or a throw: the tap stays. */
+  goRows?: (head?: string) => GoRowFile[];
+  /** The clock of the stamp age. Absent: Date.now. */
+  now?: () => number;
 }
 /**
  * Which flag decides a deny: `push` is decisions.enforcePush, `other` is decisions.enforce, `app-push` is a push in a covered folder
@@ -360,7 +379,7 @@ const PUSH_REFSPEC_WHY = 'a refspec that names a ref outside refs/heads and refs
 const PUSH_REPO_OPT_WHY = 'a --repo option names the push target, so the remote this gate reads is not where the push goes. Name the fork remote and push from the repo.';
 const PUSH_ORIGIN_WHY = 'a push to origin is never allowed: origin is upstream (parcadei), not the fork. Push to the fork remote.';
 const pushUnresolvedWhy = (what: string): string => `${what}, so its ship decision cannot be found. Name the remote and branch (git push fork <branch>) and run it from the repo.`;
-const STORE_WHY = 'only decision-ledger writes the decision store, from Dave\'s tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion.';
+const STORE_WHY = 'only decision-ledger writes the decision store, from Dave\'s tap in AskUserQuestion. Do not write it by hand. To record a decision, ask the question with AskUserQuestion. The same lock holds the seat GO store (.claude/state/seat-facts) and the pre-pr stamp (.claude/cache/pre-pr/stamp.json): the seat-facts.mjs verbs and pre-pr write them, and a read stays allowed. The lock stops tool writes and plain shell text. It does not stop code that builds the path (a node -e that imports writeRow, a changed CLAUDE_CODE_SESSION_ID, a link to the folder); that is a limit, not a permission.';
 // Paid-run guard (PR 655), tripwire only: raw text that holds BOTH words. One word alone is no hit: 30+ tracked files, search commands and commit
 // messages name the flag. It closes no route (a script the model writes can build the string); the control is postPaid in cr-paid.mjs.
 const PAID_MENTION_RE = /@coderabbitai/i;
@@ -594,6 +613,12 @@ const registryCorruptWhy = (file: string, dir: string): string =>
 
 const norm = (p: string): string => p.replace(/\\/g, '/').toLowerCase();
 const STORE_PATH_RE = /ccv3-mods\/decisions\.json(?:\.|$)/;
+// The seat GO store lets a draft open with no tap, so it is locked too. By path only: a run of seat-facts.mjs names no path and stays allowed.
+const GO_STORE_PATH_RE = /\.claude\/state\/seat-facts(?:\/|$)/;
+const GO_STORE_TEXT_RE = /\.claude\/+state\/+seat-facts(?![\w.-])/;
+// The pre-pr stamp is the second fact of the standing yes (counsel T5): it takes no tool write either. pre-pr itself writes it from its own process.
+const STAMP_PATH_RE = /\.claude\/cache\/pre-pr\/stamp\.json(?:\.|$)/;
+const STAMP_TEXT_RE = /\.claude\/+cache\/+pre-pr\/+stamp\.json(?![\w-])/;
 
 // For shell TEXT the path is not at the end: arguments, quotes or a ; follow it. Any prefix ($HOME, ~, %USERPROFILE%, a drive) ends the same way.
 // A name that goes on (decisions.jsonx, decisions.json-old) is another file. A dot is not a word char here: decisions.json.lock is the lock.
@@ -613,7 +638,7 @@ function dropAliasSuffix(p: string): string {
 function isStorePath(p: string, deps: Deps, cwd: string): boolean {
   const full = norm(resolve(cwd, dropAliasSuffix(p))); // always resolve: it collapses a .. in an absolute path too
   const store = norm(decisionsPath(deps.env));
-  return STORE_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
+  return STORE_PATH_RE.test(full) || GO_STORE_PATH_RE.test(full) || STAMP_PATH_RE.test(full) || full === store || full.startsWith(`${store}.`);
 }
 
 // Only flags that take no value may sit before the store: -Destination, -t and --target-directory name the store as the DESTINATION, so they never match.
@@ -626,7 +651,9 @@ function readCopyRe(deps: Deps): RegExp {
 }
 const STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
 const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
-const WRITE_SIGNAL_RE = /(?<![\d&])>|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
+// A > is a write unless it follows a digit other than 1 (2>/dev/null drops errors) or is an fd duplication (>&2, 1>&2, 2>&1).
+// A 1> is a plain redirect of stdout (counsel T5). &> and >& with a file name write a file (CLI run 1 of b4067202: the old lookbehind skipped every > after an &).
+const WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 const CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
 
 // Code (node -e) that names the store is a write unless it only reads: it calls a read API and holds nothing that can write, copy, open, run a program or load code.
@@ -653,6 +680,8 @@ const LOOP_RE = /\b(?:for|foreach|while|until|xargs|seq)\b|ForEach-Object|\d+\.\
 function writesStoreText(text: string, deps: Deps): boolean {
   if (USE_TAP_RE.test(text) || (CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text))) return true;
   const flat = text.replace(/\\/g, '/');
+  const go = norm(flat);
+  if ([go, squashQuotes(go)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t)) && WRITE_SIGNAL_RE.test(flat)) return true;
   // A copy whose first source is the store only reads it. The mention is cut out; a later mention (the destination, a second command) still counts.
   const lower = norm(flat.replace(readCopyRe(deps), ' '));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath(deps.env)));
@@ -3121,10 +3150,41 @@ const shellOf = (input: HookInput): 'bash' | 'pwsh' => ((input.tool_name || inpu
 const ALLOW: Decision = { action: 'allow' };
 
 /**
- * Create: the open-pr decision for (branch, head of the branch). A create from main, or outside CCv3 and every covered folder, is not gated.
+ * Create: the open-pr decision for (branch, head of the branch), or the standing yes (standingYes, CCv3 only). A create from main, or outside CCv3 and every covered folder, is not gated.
  * In a CCv3 checkout a create that names another repo is denied (R5c). Outside CCv3 the covered-folder rule decides (judgeAppCreate).
  */
-function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decision {
+/** The allows of the standing yes one decide() call found (per-call Deps, as READY_PENDING): the audit line of the log. */
+const STANDING = new WeakMap<Deps, string>();
+/**
+ * The standing yes: the whole command is one plain `gh api` draft create of CCv3 (unmodelled refuses a second command, a pipe or a
+ * redirect), its head is the pushed head, and a pre-pr stamp, the body file and a seat GO row all match it. Any doubt or error: false.
+ */
+function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, head: string): boolean {
+  try {
+    const tool = input.tool_name || input.tool;
+    const raw = String(input.tool_input?.command ?? '').trim();
+    if ((tool !== 'Bash' && tool !== 'PowerShell') || input.agent_id || !deps.goRows || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return false;
+    const rest = raw.replace(/^gh\s+api\s/, '');
+    const pwsh = tool === 'PowerShell';
+    // Counsel T1: PowerShell reads '' inside '...' (and "" inside "...") as one literal quote; pairedWords joins the pieces instead. Deny, never parse.
+    if (pwsh && /''|""/.test(rest)) return false;
+    const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
+    const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
+    if (create === null || create.head !== branch) return false;
+    // CLI run 1 (minor): the create names CCv3, but the folder must be a CCv3 checkout too. A git failure throws and the catch denies.
+    if (!isCcv3Checkout(deps, dir)) return false;
+    const pushed = deps.git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/fork/${branch}^{commit}`]);
+    const top = deps.git(dir, ['rev-parse', '--show-toplevel']);
+    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === '') return false;
+    const body = deps.readFile(resolve(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
+    const stamp = deps.readFile(join(top.stdout.trim(), '.claude', 'cache', 'pre-pr', 'stamp.json'));
+    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(head), head);
+  } catch {
+    return false;
+  }
+}
+
+function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: HookInput): Decision {
   const route = routeOf(deps, dir, cmd);
   // Round 3 C1 (seat ruling A): both paths read the head from the raw tail, not from the &-cut text.
   if (route === 'app') return judgeAppCreate(s.tail ?? s.ftext ?? s.text!, s.pwsh === true, deps, dir, cmd, s.read);
@@ -3141,7 +3201,10 @@ function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decision 
   if (r.status !== 0) return deny('head-unresolved', `cannot read the head of ${branch} in ${dir}, so its open-pr decision cannot be found. Run the command again from the repo.`);
   const head = r.stdout.trim();
   const d = decisionRead({ step: 'open-pr', key: decisionKey({ branch }), head });
-  return d && isOpenPrLabel(d.label) ? ALLOW : deny('open-pr', openPrWhy(branch, head));
+  if (d && isOpenPrLabel(d.label)) return ALLOW;
+  if (!standingYes(input, deps, dir, branch, head)) return deny('open-pr', openPrWhy(branch, head));
+  STANDING.set(deps, `standing open-pr yes: ${branch} at ${head.slice(0, 7)} (pre-pr stamp and seat GO row), no tap`);
+  return ALLOW;
 }
 
 /** Land or merge: a land decision for the PR whose label allows it (and whose head is the sha= of its own segment, when the segment has one). */
@@ -3311,7 +3374,7 @@ const pushDirsOf = (p: PushShape, cwd: string, shell: 'bash' | 'pwsh'): string[]
 const POSITION_WHY = 'popd, Pop-Location, cd - or a bare cd moves the folder to a place this text does not name, so the checkout this command runs in cannot be known. Run the command with one absolute cd (cd <full path> && ...) and no popd.';
 
 /** Every deny of one create, land or merge: judged in each folder on its cd path. A position that is unknown is denied when CCv3 may be the place. */
-function judgeAt(s: Shape, deps: Deps, cwd: string, shell: 'bash' | 'pwsh', named: string | null): Decision[] {
+function judgeAt(s: Shape, deps: Deps, cwd: string, shell: 'bash' | 'pwsh', named: string | null, input: HookInput): Decision[] {
   const at = s.at!;
   const cmd = cmdRepoOf(s, named, deps.env);
   const dirs = dirsAfter(cwd, at.cds, shell, at.loose);
@@ -3325,7 +3388,7 @@ function judgeAt(s: Shape, deps: Deps, cwd: string, shell: 'bash' | 'pwsh', name
     // No CCv3 folder: a covered folder on the path denies too (R3a).
     return ccv3 ? [deny('position-unknown', POSITION_WHY)] : appPositionAt(deps, all, 'other', s.kind === 'create' ? { sub: 'open-pr' } : { sub: s.kind === 'ready' ? 'ready' : 'merge', pr: s.pr ?? '<pr>' });
   }
-  return dirs.map((d) => (s.kind === 'create' ? judgeCreate(s, deps, d, cmd) : s.kind === 'ready' ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd)));
+  return dirs.map((d) => (s.kind === 'create' ? judgeCreate(s, deps, d, cmd, input) : s.kind === 'ready' ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd)));
 }
 
 /**
@@ -4059,7 +4122,7 @@ function judgeCommand(input: HookInput, deps: Deps, notes: Set<string>, denies: 
         denies.push(movedDeny(s, deps, cwd, shell, cmd.text, Boolean(input.agent_id), unregistered));
         continue;
       }
-      const found = s.kind === 'push' ? judgePushAt(s, deps, cwd, shell, { subagent: Boolean(input.agent_id), chained, alone, flow: pushes.length > 0 && shipFlow(cmd.text, shell), text: cmd.text, shell, modelled, unregistered }, add) : judgeAt(s, deps, cwd, shell, named);
+      const found = s.kind === 'push' ? judgePushAt(s, deps, cwd, shell, { subagent: Boolean(input.agent_id), chained, alone, flow: pushes.length > 0 && shipFlow(cmd.text, shell), text: cmd.text, shell, modelled, unregistered }, add) : judgeAt(s, deps, cwd, shell, named, input);
       for (const d of found) {
         if (d.action === 'deny') add(d);
         else if (d.notice) notes.add(d.notice);
@@ -4195,7 +4258,9 @@ export function decide(input: HookInput, deps: Deps, found: Deny[] = []): Decisi
   CWDS.set(call, input.cwd || process.cwd());
   const denies = judge(input, call, notes, found);
   const notice = notes.size === 0 ? {} : { notice: [...notes][0] };
-  if (denies.length === 0) return useReadyTaps(call, notes.size === 0 ? ALLOW : { action: 'allow', ...notice });
+  const standing = STANDING.get(call);
+  STANDING.delete(call);
+  if (denies.length === 0) return useReadyTaps(call, notes.size === 0 && !standing ? ALLOW : { action: 'allow', ...notice, ...(standing ? { audit: standing } : {}) });
   const cwd = input.cwd || process.cwd();
   const live = denies.find((d) => hardAppDeny(d) || enforcingScope(d.scope, deps, cwd, d.homeFlags));
   if (live) {
@@ -4724,6 +4789,7 @@ export function realDeps(opts: { start?: number } & Pick<GitOptions, 'now' | 'sp
     // The push scan: the ids come from the primary checkout of the folder being pushed (the dataset is git-ignored, so a worktree has none).
     holdoutIds: (dir) => loadHoldoutIds(primaryRootOf(makeGit(run), dir)),
     answerKeyHits: answerKeyHitsOf,
+    goRows: (head) => readGoRows(homedir(), head),
   };
 }
 

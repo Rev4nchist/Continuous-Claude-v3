@@ -901,33 +901,37 @@ var LEAD_ITEM = String.raw`(?:[A-Za-z_]\w*=\S*(?=\s|$)|\$\w+\s*=|\[\w+\]|\(|\{|\
 var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
-var CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com\S*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
-var row = (name, head, tail = "", flags = "i") => ({ name, head, tail, flags, re: new RegExp(SEG_START + head + tail, flags) });
+var CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com(?:(?!management\.azure\.com)\S)*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
+var row = (name, head, tail = "", flags = "i", need = "") => ({ name, head, tail, flags, need, re: new RegExp(SEG_START + head + tail, flags) });
 var SEGMENT_PATTERNS = [
-  row("Fabric capacity suspend/resume/resize/delete", String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`),
-  row("Az.Fabric capacity cmdlet (suspend/resume/update/remove)", String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`),
+  row("Fabric capacity suspend/resume/resize/delete", String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`, "", "i", "capacity"),
+  row("Az.Fabric capacity cmdlet (suspend/resume/update/remove)", String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`, "", "i", "azfabriccapacity"),
   // az resource on a capacity: delete, update (--set sku...), create (PUT), invoke-action suspend|resume.
   row(
     "az resource change of a Fabric capacity",
     String.raw`az(?:\.cmd|\.exe)?\s+resource\s+(?:delete|update|create|invoke-action)\b`,
-    String.raw`.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`
+    String.raw`.*Microsoft\.(?:Fabric|PowerBIDedicated)/capacities`,
+    "i",
+    "capacities"
   ),
   // Fabric CLI verbs that act on a capacity path (.capacities/<name>.Capacity). Case-sensitive on purpose.
   row(
     "Fabric CLI capacity stop/start/set/rm/create",
     String.raw`fab(?:\.exe)?\s+(?:stop|start|set|rm|create)\b`,
     String.raw`.*(?:\.capacities[\\/]|\.Capacity(?:["'\s]|$))`,
-    ""
+    "",
+    "capacit"
   ),
-  row("Fabric capacity suspend/resume via REST", HTTP_CLIENT, String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`),
+  row("Fabric capacity suspend/resume via REST", HTTP_CLIENT, String.raw`.*/capacities/[^/\s"'?#]+/(?:suspend|resume)\b`, "i", "capacities"),
   // ARM PATCH, PUT or DELETE on the capacity resource itself changes its SKU or removes it. GET and subpaths stay allowed.
-  row("Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)", HTTP_CLIENT, methodIs("patch|put|delete") + CAPACITY_RESOURCE),
+  row("Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)", HTTP_CLIENT, methodIs("patch|put|delete") + CAPACITY_RESOURCE, "i", "capacities"),
   // PUT .../dataAccessRoles replaces EVERY OneLake role (DefaultReader too). A named role
   // (.../dataAccessRoles/<name>) and POST are not the bulk replace.
-  row("OneLake bulk PUT dataAccessRoles (replaces ALL roles)", HTTP_CLIENT, methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`)
+  row("OneLake bulk PUT dataAccessRoles (replaces ALL roles)", HTTP_CLIENT, methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`, "i", "dataaccessroles")
 ];
 var BACKSTOP = SEGMENT_PATTERNS.map((p) => ({
   name: p.name,
+  need: p.need,
   find: new RegExp(String.raw`(?<![\w.-])(?:${p.head})`, p.flags),
   whole: new RegExp(String.raw`^(?:${p.head})${p.tail}`, p.flags)
 }));
@@ -1272,12 +1276,17 @@ function executableView(command, tool) {
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
-  if (tool !== "PowerShell") return s.replace(/\\\r?\n/g, " ");
+  if (tool !== "PowerShell") return s.replace(/\\\r?\n/g, "");
   return s.replace(/`\r?\n/g, " ").replace(/`([A-Za-z0-9])/g, "$1").replace(/`./g, "").replace(/\\(\r?\n)/g, "\\ $1");
+}
+function spaceJoined(s, tool) {
+  return tool === "PowerShell" ? normalizeEscapes(s, tool) : s.replace(/\\\r?\n/g, " ");
 }
 var SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
 function matchSegmentRow(part) {
+  const lower = part.toLowerCase();
   for (const p of BACKSTOP) {
+    if (p.need && !lower.includes(p.need)) continue;
     const found = p.find.exec(part);
     if (found && p.whole.test(part.slice(found.index))) return p.name;
   }
@@ -1289,11 +1298,12 @@ function segmentViews(line, tool) {
 }
 function namesSegmentCall(command, tool) {
   const text = tool === "PowerShell" ? command : blankDocHeredocBody(command);
-  const lines = /* @__PURE__ */ new Set([...text.split("\n"), ...text.replace(/[\\`]\r?\n/g, " ").split("\n")]);
+  const bashJoined = tool === "PowerShell" ? [] : text.replace(/\\\r?\n/g, "").split("\n");
+  const lines = /* @__PURE__ */ new Set([...text.split("\n"), ...text.replace(/[\\`]\r?\n/g, " ").split("\n"), ...bashJoined]);
   for (const line of lines) {
     if (!SEGMENT_HINT.test(line.replace(/["'\\`]/g, ""))) continue;
     for (const view of segmentViews(line, tool)) {
-      for (const part of [view, ...view.split(/;|&&|\|\||\|/), ...view.split(/[;&|]/)]) {
+      for (const part of /* @__PURE__ */ new Set([view, ...view.split(/;|&&|\|\||\|/), ...view.split(/[;&|]/)])) {
         const hit = matchSegmentRow(part);
         if (hit) return hit;
       }
@@ -1301,17 +1311,35 @@ function namesSegmentCall(command, tool) {
   }
   return null;
 }
-function uncommented(text) {
+function uncommented(text, tool = "Bash") {
+  const ps = tool === "PowerShell";
+  const escape = ps ? "`" : "\\";
   let out = "";
   let open = "";
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
+    if (!open && ps) {
+      if (c === "<" && text[i + 1] === "#") {
+        const end = text.indexOf("#>", i + 2);
+        i = end < 0 ? text.length : end + 1;
+        out += " ";
+        continue;
+      }
+      if (c === "@" && /^@['"]\r?\n/.test(text.slice(i, i + 4))) {
+        const quote = text[i + 1];
+        const close = text.indexOf(`
+${quote}@`, i + 2);
+        i = close < 0 ? text.length : close + 2;
+        out += `${quote}${quote}`;
+        continue;
+      }
+    }
     if (!open && c === "#" && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) {
       while (i + 1 < text.length && text[i + 1] !== "\n") i += 1;
       continue;
     }
     out += c;
-    if (c === "\\" && open !== "'") out += text[++i] ?? "";
+    if (c === escape && open !== "'") out += text[++i] ?? "";
     else if (c === open) open = "";
     else if (!open && (c === '"' || c === "'")) open = c;
   }
@@ -1325,7 +1353,7 @@ function classifySegments(view, tool, parse = parseExecutable) {
     const text = normalizeEscapes(view, tool);
     const evened = (run, at, all) => /["']/.test(all[at + run.length] ?? "") ? run + run : run;
     const typed = tool === "PowerShell" ? text.replace(/\\+/g, evened) : text;
-    for (const read of /* @__PURE__ */ new Set([typed, uncommented(typed)])) {
+    for (const read of /* @__PURE__ */ new Set([typed, uncommented(typed, tool)])) {
       for (const seg of parse(read).segments) if (isOutwardEasCommand(seg, tool, splitCommand)) return EAS_PATTERN;
     }
   } catch (err) {
@@ -1414,8 +1442,18 @@ function classifyDestructive(command, depth = 0, tool = "Bash") {
   } catch (err) {
     failed = parseErrorPattern(err);
   }
-  if (hit || typeof command !== "string" || depth > 0) return hit ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : failed);
+  if (hit || typeof command !== "string") return hit ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? failed;
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? failed;
+}
+function classifyUncommented(command, tool, failed, depth = 0) {
+  const bare = uncommented(command, tool);
+  if (bare === command) return null;
+  try {
+    return classifyShell(bare, depth, tool);
+  } catch (err) {
+    return failed ?? parseErrorPattern(err);
+  }
 }
 var PARSE_ERROR_PREFIX = "parse error";
 function parseErrorPattern(err) {
@@ -1427,9 +1465,9 @@ function classifyShell(command, depth, tool) {
   const hit = classifyText(command, depth, tool);
   if (hit || typeof command !== "string") return hit;
   const joined = normalizeEscapes(command, tool);
-  const variants = joined === command ? [command] : [command, joined];
-  if (variants.length > 1) {
-    const joinedHit = classifyText(joined, depth, tool);
+  const variants = [.../* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)])];
+  for (const text of variants.slice(1)) {
+    const joinedHit = classifyText(text, depth, tool);
     if (joinedHit) return joinedHit;
   }
   if (!/[<>]/.test(command)) return null;
@@ -1447,7 +1485,7 @@ function classifyQuotesKept(command, tool = "Bash") {
   if (!command || typeof command !== "string") return null;
   const patterns = tool === "PowerShell" ? [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS] : DESTRUCTIVE_PATTERNS;
   const joined = normalizeEscapes(command, tool);
-  for (const text of joined === command ? [command] : [command, joined]) {
+  for (const text of /* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)])) {
     const scan = normalizeGitGlobalOptions(normalizeGitWrappers(text));
     for (const p of patterns) if (p.re.test(scan)) return p.name;
     for (const mark of [";", " "]) {
