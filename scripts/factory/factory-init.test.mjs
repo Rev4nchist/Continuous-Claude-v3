@@ -307,3 +307,36 @@ test('FI12 (finding 5): a --gate argument with a shell character is refused, fai
   assert.match(plan.refusal ?? '', /newline/);
   assert.equal(cli(['--repo', scratchRepo(), '--gate', 'node --test --test-name-pattern=ok']).status, 0);
 });
+
+/** Text that must never reach a new project's files: it is CCv3 workflow text, not the app's. */
+const CCV3_TEXT = [
+  [/dave/i, 'a personal name'],
+  [/ccv3|continuous-claude/i, 'the harness name'],
+  [/scripts[\\/]/i, 'a CCv3 script path'],
+  [/factory-init|factory-repo/i, 'a CCv3 card or tool name'],
+  [/\bcards?\b/i, 'a card id'],
+  [/\blanes?\b/i, 'a lane id'],
+  [/C:[\\/]Users/i, 'a local user path'],
+];
+
+function writtenFiles(dir) {
+  return fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => path.join(e.parentPath ?? e.path, e.name))
+    .filter((f) => !f.split(path.sep).includes('.git'));
+}
+
+test('FI-N1: every file --apply writes holds neutral text: no CCv3 path, card id, lane id, tool name or personal name', () => {
+  const dir = scratchRepo();
+  const r = cli(['--repo', dir, '--name', 'owner/scratch-app', '--apply']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const files = writtenFiles(dir).filter((f) => FILES.some((w) => f.replace(/\\/g, '/').endsWith(w)));
+  assert.ok(files.length >= FILES.length, `the scan must read the written files (read ${files.length})`);
+  const hits = [];
+  for (const f of files) {
+    fs.readFileSync(f, 'utf8').split(/\r?\n/).forEach((line, i) => {
+      for (const [re, what] of CCV3_TEXT) if (re.test(line)) hits.push(`${path.relative(dir, f)}:${i + 1} ${what}: ${line.trim().slice(0, 90)}`);
+    });
+  }
+  assert.deepEqual(hits, [], `CCv3 text in a new project:\n${hits.join('\n')}`);
+});

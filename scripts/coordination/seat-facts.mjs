@@ -36,6 +36,12 @@
  *
  * Test seams, read ONLY when SEAT_FACTS_ALLOW_ENV is exactly "1" (the send-word.mjs pattern; a stray variable in a real shell does nothing):
  *   SEAT_FACTS_DIR (the row store), SEAT_FACTS_LANE_CLI (a script that stands in for lane.mjs), SEAT_FACTS_SESSION_ID (the writer's session id).
+ *   SEAT_FACTS_LANE_CLI and SEAT_FACTS_SESSION_ID count only when SEAT_FACTS_DIR is set outside ~/.claude/state/seat-facts: a stand-in never
+ *   decides who writes into the real store. A UNC folder (\\host\share, //host/share) is never scratch, and writeRow checks the folder again
+ *   just before it writes (a stand-in lane CLI that links the folder to the real store after the first check writes nothing).
+ *   Not stopped: code that imports writeRow, the seat's CLAUDE_CODE_SESSION_ID set on the real go verb, a program that writes the folder
+ *   by a path built in code, and a junction made after the last check. The decision-gate lock (a tool write, plain shell text) is a guard
+ *   against mistakes, not against code written to get round it. A row never expires and has no revoke kind.
  * Exports for the later cards: writeRow, readRows, verifyRow, checkGo, holderOf, storeDir.
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -72,8 +78,44 @@ export function storeDir(env = process.env) {
   return seam(env, 'SEAT_FACTS_DIR') || path.join(os.homedir(), '.claude', 'state', 'seat-facts', 'rows');
 }
 
-const laneCliPath = (env) => seam(env, 'SEAT_FACTS_LANE_CLI') || path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
-const sessionIdOf = (env) => (seamsOn(env) && env.SEAT_FACTS_SESSION_ID) || env.CLAUDE_CODE_SESSION_ID || '';
+/** The path with links resolved as far as it exists, so a junction or a .. cannot hide where it points. */
+function realOf(p) {
+  let current = path.resolve(p);
+  const tail = [];
+  for (;;) {
+    try { return path.join(realpathSync.native(current), ...tail); } catch { /* not there yet: try the parent */ }
+    const parent = path.dirname(current);
+    if (parent === current) return path.resolve(p);
+    tail.unshift(path.basename(current));
+    current = parent;
+  }
+}
+
+/** The home folders whose store is real: the one the environment names and the account's own (a changed HOME does not move the second). */
+function homes() {
+  const list = [os.homedir()];
+  try { list.push(os.userInfo().homedir); } catch { /* no passwd entry: the environment home alone */ }
+  return list;
+}
+
+const isInside = (root, p) => {
+  const rel = path.relative(root, p);
+  return !(rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel));
+};
+
+/** True only when SEAT_FACTS_DIR is set and lies outside every real store: only then may a stand-in decide who the seat is. */
+function scratchStore(env) {
+  const dir = seam(env, 'SEAT_FACTS_DIR');
+  if (!dir) return false;
+  // A UNC path (\\host\share or //host/share) can name the real store through an admin share, and path.relative cannot compare it with a drive path.
+  if (/^[\\/]{2}/.test(dir)) return false;
+  const target = realOf(dir);
+  return homes().every((home) => !isInside(realOf(path.join(home, '.claude', 'state', 'seat-facts')), target));
+}
+
+const standIn = (env, name) => (scratchStore(env) ? env[name] || '' : '');
+const laneCliPath = (env) => standIn(env, 'SEAT_FACTS_LANE_CLI') || path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
+const sessionIdOf = (env) => standIn(env, 'SEAT_FACTS_SESSION_ID') || env.CLAUDE_CODE_SESSION_ID || '';
 
 // ---------- rows ----------
 
@@ -130,6 +172,9 @@ export function writeRow(input, opts = {}) {
   const base = JSON.parse(JSON.stringify({ schema: SCHEMA, kind: input.kind, lane: input.lane, head: input.head, files: input.files, result: input.result, facts: input.facts, writer: input.writer, at: opts.now ?? new Date().toISOString(), script: SCRIPT_NAME }));
   const row = { ...base, digest: digestOf(base) };
   const dir = storeDir(env);
+  // The check at the go verb ran before the lane CLI stand-in did. A stand-in may have linked the seam folder to the real store since.
+  // A seam folder is used only while it is still scratch; the default store (no seam folder) is not affected.
+  if (seam(env, 'SEAT_FACTS_DIR') && !scratchStore(env)) throw new Error('seat-facts: the seam folder is not a scratch folder (it is, or now resolves into, the real store or a UNC path); nothing written');
   mkdirSync(dir, { recursive: true });
   const nonce = `${process.pid}-${randomBytes(4).toString('hex')}`;
   const stamp = String(Date.now()).padStart(14, '0');
