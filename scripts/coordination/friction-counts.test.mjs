@@ -398,3 +398,33 @@ describe('lock files and one snapshot (card friction-counts-lock-snapshot)', () 
     assert.ok(b.keys.has('hook-build:8'));
   });
 });
+
+describe('flakes in the pre-pr run counts (card node-flake-ledger, E3)', () => {
+  const kstart = (kind, pid) => ({ ts: NOW - HOUR, event: 'start', kind, pid, head: 'cafe1234' });
+  const kend = (kind, pid, flakes) => ({ ts: NOW - HOUR + 1000, event: 'end', kind, pid, head: 'cafe1234', result: 'PASS', minutes: 3, ...(flakes ? { flakes } : {}) });
+
+  it('NF1: the pre-pr count adds "FLAKE n", the number of ended runs that had a FLAKE file, only when n is above 0; no file name is printed (breaks if parseRuns drops the flakes key or the line ignores it)', () => {
+    const dir = listRoot();
+    const d = put(dir, 'd.jsonl', [tap('land')]);
+    const r = put(dir, 'r.jsonl', [
+      kstart('pre-pr', 601), kend('pre-pr', 601, ['scripts/x/a.test.mjs', 'scripts/x/b.test.mjs']), // one run, two files: counts once
+      kstart('pre-pr', 602), kend('pre-pr', 602, ['scripts/x/c.test.mjs']),
+      kstart('pre-pr', 603), kend('pre-pr', 603), // no flakes key: not a flaky run
+      kstart('pre-pr', 604), kend('pre-pr', 604, []), // an empty list: not a flaky run
+      kstart('hook-build', 701), kend('hook-build', 701, ['scripts/x/d.test.mjs']), // hook-build rows never count
+    ]);
+    const out = run(args(dir, d, r));
+    assert.equal(out.code, 0, out.err);
+    assert.match(oneLine(out), /\| pre-pr \(1d\): starts 4 ends 4 FAIL 0 FAIL<1min 0 ERROR 0 lost 0 FLAKE 2 \| hook-build \(1d\): starts 1 ends 1 lost 0$/);
+    assert.ok(!oneLine(out).includes('a.test.mjs'), 'no file name is printed');
+  });
+
+  it('NF2: with no flaky run the line is the old line (no "FLAKE" word)', () => {
+    const dir = listRoot();
+    const d = put(dir, 'd.jsonl', [tap('land')]);
+    const r = put(dir, 'r.jsonl', [kstart('pre-pr', 611), kend('pre-pr', 611)]);
+    const out = run(args(dir, d, r));
+    assert.equal(out.code, 0, out.err);
+    assert.ok(!/FLAKE/.test(oneLine(out)), oneLine(out));
+  });
+});
