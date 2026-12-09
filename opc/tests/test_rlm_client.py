@@ -74,7 +74,7 @@ def test_rlm_policy_defaults_scaled_for_audit_corpora():
     assert p.max_tokens >= 1_500_000, p.max_tokens
     assert p.max_iterations >= 40, p.max_iterations
     assert p.max_timeout_s >= 900.0, p.max_timeout_s
-    assert p.max_response_tokens == 4096  # preserved cap on per-turn loops
+    assert p.max_response_tokens == 16384  # room for 5.5 thinking plus the answer; still a cap on per-turn loops
 
 
 def test_rlm_auto_scales_for_large_context(monkeypatch):
