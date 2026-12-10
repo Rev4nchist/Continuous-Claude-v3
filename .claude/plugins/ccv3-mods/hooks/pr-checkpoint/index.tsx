@@ -256,7 +256,7 @@ const prepare = async ($: EngineInterface, sessionRoot: string, pr: number, rawB
   if (body === null) return fail(missingBody(rawBody, root, sessionRoot))
   const dependabot = info.author?.login === 'dependabot[bot]'
   // --no-ledger: the facts call writes no offer and counts no miss. The ledger step is a second call after the head check (ledgerBlock).
-  const ran = await run($, engineArgv(sessionRoot, ...factsFlags(pr, dependabot)), root, ENGINE_TIMEOUT_MS)
+  const ran = await run($, engineArgv(sessionRoot, ...factsFlags(pr, dependabot), ...repoFlags(await originRepoOf($, root))), root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return fail(`pr-checkpoint did not finish (timed out or failed to start: ${ran.text}). Nothing was recorded. The PR stays a draft.`)
   if (ran.code !== 0) return fail(`pr-checkpoint exited ${ran.code}: ${lastLine(ran.err || ran.out)}. Nothing was recorded. The PR stays a draft.`)
   const result = parseResult(ran.out)
@@ -324,7 +324,7 @@ const recordPathway = async (
   // read different configs (session root against the PR checkout), so the mod never guesses which one is on.
   // A re-pick marker adds --repick-since: a tap made before the PR went back to draft is refused (the engine fails closed on an unreadable value).
   const prFlag = ['--pr', String(a.pr), ...repickFlags(repickSinceOf(await $.store.get(`${REPICK_PREFIX}${a.pr}`)))]
-  const ran = await run($, engineArgv(await engineRoot($, a.root), '--confirm', pathway, '--by', by, '--body', a.body, ...prFlag), a.root, ENGINE_TIMEOUT_MS)
+  const ran = await run($, engineArgv(await engineRoot($, a.root), '--confirm', pathway, '--by', by, '--body', a.body, ...prFlag, ...repoFlags(await originRepoOf($, a.root))), a.root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return { stage: 'confirm', text: `--confirm could not run (${ran.text})` }
   if (ran.code !== 0) return { stage: 'confirm', text: lastLine(ran.err || ran.out) || `--confirm exited ${ran.code}` }
   let printed: Partial<CheckpointRecord>
@@ -691,7 +691,7 @@ const draftAtHead = async ($: EngineInterface, root: string, pr: number, head: s
 const ledgerBlock = async ($: EngineInterface, root: string, pending: Pending, askAnyway: boolean): Promise<LedgerBlock | string | null> => {
   // The marker time reaches the engine as --repick-since: a tap made before the PR went back to draft is stale there, even when the drop did not run.
   const since = repickSinceOf(await $.store.get(`${REPICK_PREFIX}${pending.pr}`))
-  const ran = await run($, engineArgv(root, ...ledgerFlags(pending.pr, askAnyway, pending.dependabot === true, since)), pending.root, ENGINE_TIMEOUT_MS)
+  const ran = await run($, engineArgv(root, ...ledgerFlags(pending.pr, askAnyway, pending.dependabot === true, since), ...repoFlags(await originRepoOf($, pending.root))), pending.root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return `pr-checkpoint did not finish the question (timed out or failed to start: ${ran.text}). Nothing was recorded. The PR stays a draft.`
   if (ran.code !== 0) return `pr-checkpoint exited ${ran.code}: ${lastLine(ran.err || ran.out)}. Nothing was recorded. The PR stays a draft.`
   return parseResult(ran.out)?.ledger ?? null
