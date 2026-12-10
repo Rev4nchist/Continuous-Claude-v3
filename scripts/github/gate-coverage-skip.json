@@ -938,6 +938,10 @@
     {
       "path": "scripts/github/test-scripts-list.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only: its git fixtures set core.hooksPath=NUL and the run needs the Windows runner; CI has no step (card coord-test-list-one-source)"
+    },
+    {
+      "path": "scripts/github/node-flake-cap.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card node-flake-ledger)"
     }
   ],
   "deadGates": []
