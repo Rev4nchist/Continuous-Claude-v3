@@ -1588,7 +1588,6 @@ function unparsedRedirect(bare) {
   return "unparsed redirect target";
 }
 function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true) {
-  if (depth === 0 && tool !== "PowerShell" && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command) && GUARDED_VERBS.some((words) => words.every((w) => w.test(command)))) return BIG_HEREDOC_PATTERN;
   let hit = null;
   let failed = null;
   try {
@@ -1602,6 +1601,9 @@ function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true)
 }
 function classifyNeutralized(command, tool, failed, depth = 0) {
   if (tool === "PowerShell") return null;
+  if (command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command)) {
+    return GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null;
+  }
   const bare = neutralizeHeredocBodies(command);
   if (bare === command) return null;
   try {

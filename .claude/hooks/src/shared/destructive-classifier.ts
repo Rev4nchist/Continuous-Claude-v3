@@ -969,9 +969,6 @@ function unparsedRedirect(bare: string): string | null {
  * A throw in the depth-0 backstop readings leaves this function, and the guard's decideOrAsk answers it.
  */
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash', heredocs = true): string | null {
-  // Fail closed on the raw text, before any parse: a big heredoc command that names a guarded verb asks at once.
-  if (depth === 0 && tool !== 'PowerShell' && typeof command === 'string' && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command)
-    && GUARDED_VERBS.some((words) => words.every((w) => w.test(command)))) return BIG_HEREDOC_PATTERN;
   let hit: string | null = null;
   let failed: string | null = null;
   try {
@@ -994,6 +991,11 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
  */
 function classifyNeutralized(command: string, tool: string, failed: string | null, depth = 0): string | null {
   if (tool === 'PowerShell') return null;
+  // Size bar: the extra reading is the new cost, and a hook that runs past its limit asks nothing. Over the bar it does not run:
+  // a heredoc command that names a guarded verb asks on its raw text. Every other reading has run before this, as on main.
+  if (command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command)) {
+    return GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null;
+  }
   const bare = neutralizeHeredocBodies(command);
   if (bare === command) return null;
   try {

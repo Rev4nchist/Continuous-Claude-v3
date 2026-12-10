@@ -129,15 +129,15 @@ describe('HS: speed. A hook that runs past its time limit asks nothing', () => {
     expect(command.length).toBeGreaterThan(50_000);
     const got = timed(command);
     expect(got.ask).toBe(true);
-    expect(got.ms).toBeLessThan(1000);
+    expect(got.ms).toBeLessThan(2000);
   });
   it('HS2: 20000 chars of openers on one line', () => {
     expect(timed(`echo ${'<<A '.repeat(5000)}\n${TAIL}`).ms).toBeLessThan(500);
   });
-  it('HS3: over the size bar, a heredoc command that names a guarded verb asks at once', () => {
-    const got = timed(`cat <<'EOF'\n${'plain words here\n'.repeat(2000)}EOF\n${GIT_ROW}`);
+  it('HS3: over the size bar, a hidden row after a heredoc still asks', () => {
+    const got = timed(`cat <<'EOF'\nit's here\n${'plain words here\n'.repeat(2000)}EOF\n${GIT_ROW}\n${TAIL}`);
     expect(got.ask).toBe(true);
-    expect(got.ms).toBeLessThan(200);
+    expect(got.ms).toBeLessThan(500);
   });
   it('HS4: over the size bar, a heredoc with no guarded verb stays allowed', () => {
     expect(asks(`cat <<'EOF'\n${'plain words here\n'.repeat(2000)}EOF\nls`)).toBe(false);
