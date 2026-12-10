@@ -36,8 +36,9 @@ export function gateStats(rows, { days = null, now = new Date() } = {}) {
   const by = new Map();
   for (const row of rows) {
     if (Date.parse(row.ts) < since) continue;
-    const g = by.get(row.step) ?? { gate: row.step, runs: 0, fails: 0, times: [] };
+    const g = by.get(row.step) ?? { gate: row.step, runs: 0, fails: 0, flakes: 0, times: [] };
     g.runs += 1;
+    if (Array.isArray(row.flakes) && row.flakes.length > 0) g.flakes += 1;
     if (row.status === 'FAIL') g.fails += 1;
     if (Number.isFinite(row.ms)) g.times.push(row.ms);
     by.set(row.step, g);
@@ -51,8 +52,8 @@ export function formatStats(stats) {
   if (stats.length === 0) return 'no gate rows found';
   const width = Math.max(4, ...stats.map((s) => s.gate.length));
   const cell = (v) => String(v ?? '-').padStart(8);
-  const head = `${'gate'.padEnd(width)}${cell('runs')}${cell('fails')}${cell('p50 ms')}${cell('p90 ms')}`;
-  return [head, ...stats.map((s) => `${s.gate.padEnd(width)}${cell(s.runs)}${cell(s.fails)}${cell(s.p50)}${cell(s.p90)}`)].join('\n');
+  const head = `${'gate'.padEnd(width)}${cell('runs')}${cell('fails')}${cell('p50 ms')}${cell('p90 ms')}${cell('flakes')}`;
+  return [head, ...stats.map((s) => `${s.gate.padEnd(width)}${cell(s.runs)}${cell(s.fails)}${cell(s.p50)}${cell(s.p90)}${cell(s.flakes ?? 0)}`)].join('\n');
 }
 
 function option(args, name) {
