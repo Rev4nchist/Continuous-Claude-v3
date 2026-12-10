@@ -16,6 +16,9 @@
 #   a green main CI blocks the sync, or the CI helper is not given the repo and the sha     -> W7
 #   warn mode holds the sync on a red CI                                                    -> W8
 #   -NoSync still waits for CI                                                              -> W9
+#   a mode written in capitals reaches the helper as written and the helper rejects it        -> W10 (the helper must get the lower-case word)
+#   an unreadable config is dropped with no word, so a broken gate looks like a quiet default -> W11 (a WARNING names the file)
+#   an app repo (not the CCv3 repo) runs the CCv3 combined check on a tree that is not its own -> W12 (the guard is in the source)
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'land-pr.ps1'
 $fail = 0; $pass = 0
@@ -180,6 +183,22 @@ try {
   $c = New-Case 'w9' -CiExit 1 -Config $enforce; $p = New-Paths 'w9'
   $r = Invoke-Land $c $p
   Check 'W9 -NoSync: the CI helper never ran and the land exits 0' (-not (Test-Path $c.CiArgs) -and $r.Code -eq 0)
+
+  # W10: a mode written in capitals is lower-cased before it reaches the helper (case-sensitive match on purpose).
+  $c = New-Case 'w10' -CombinedExit 1 -Config '{"land":{"combined_check":"ENFORCE"}}'; $p = New-Paths 'w10'
+  $r = Invoke-Land $c $p
+  Check 'W10 capitals: the helper got the lower-case word enforce, and enforce refused the land' ((Read-Text $c.CombinedArgs) -cmatch '--mode enforce' -and $r.Code -eq 1 -and -not (Test-Path $c.Merge))
+
+  # W11: a config that cannot be read prints a WARNING that names the file; the default (warn) still applies and the land goes on.
+  $c = New-Case 'w11' -Config '{ this is not json'; $p = New-Paths 'w11'
+  $r = Invoke-Land $c $p
+  Check 'W11 unreadable config: a WARNING names the config file' ($r.Text -match 'WARNING: .*review-router\.config\.json.*cannot be read')
+  Check 'W11 unreadable config: the default warn mode applies and the land succeeds' ((Read-Text $c.CombinedArgs) -cmatch '--mode warn' -and $r.Code -eq 0)
+
+  # W12: the combined check runs for the CCv3 repo only. A real app-repo land needs the app contract harness (land-pr-app-repo.test.ps1),
+  # so this row reads the source: the check block must be guarded by $isCcv3Repo, and the warning text must say the skip.
+  $src = Get-Content -LiteralPath $script -Raw
+  Check 'W12 app repo: the combined check block is guarded by isCcv3Repo' ($src -match 'if \(\$isCcv3Repo -and \$combinedMode -ne ''off''\)')
 }
 finally {
   $env:PATH = $oldPath

@@ -45,20 +45,38 @@ export function tokenize(line) {
   return out;
 }
 
-/** The checks that apply to the changed files. Each is { name, argv, cwd, shell }. Pure: no I/O. */
+/**
+ * vitest for the throwaway tree. The tree has no node_modules of its own: the hooks packages are reached through the shared store link
+ * (<repo>/.claude/worktrees/node_modules), one folder above the tree. Walk up from the tree's hooks folder to that folder, no further:
+ * a stray vitest higher up must not stand in. Returns the vitest.mjs path or null.
+ */
+export function findVitest(tree) {
+  const stop = dirname(tree);
+  let dir = join(tree, '.claude', 'hooks');
+  for (;;) {
+    const found = join(dir, 'node_modules', 'vitest', 'vitest.mjs');
+    if (existsSync(found)) return found;
+    const up = dirname(dir);
+    if (dir === stop || up === dir) return null;
+    dir = up;
+  }
+}
+
+/** The checks that apply to the changed files. Each is { name, argv, cwd }. No shell is ever used (see runOne). Throws when vitest is needed and not found. */
 export function defaultChecks(changed, tree) {
   const checks = [];
   const hookFiles = changed.filter((f) => f.startsWith('.claude/hooks/'));
   if (hookFiles.length) {
-    checks.push({ name: 'hooks build', argv: ['cmd', '/c', 'npm', 'run', 'build'], cwd: join(tree, '.claude', 'hooks'), shell: false });
+    checks.push({ name: 'hooks build', argv: ['cmd', '/c', 'npm', 'run', 'build'], cwd: join(tree, '.claude', 'hooks') });
     const tests = hookFiles.filter((f) => /\/__tests__\/.+\.test\.ts$/.test(f) && existsSync(join(tree, f)));
     if (tests.length) {
-      const vitest = join(tree, '.claude', 'hooks', 'node_modules', 'vitest', 'vitest.mjs');
-      checks.push({ name: 'vitest on changed hook tests', argv: [process.execPath, vitest, 'run', ...tests.map((f) => f.replace(/^\.claude\/hooks\//, ''))], cwd: join(tree, '.claude', 'hooks'), shell: false });
+      const vitest = findVitest(tree);
+      if (!vitest) throw new Error(`vitest not found from ${join(tree, '.claude', 'hooks')} up to ${dirname(tree)} (the shared store link .claude/worktrees/node_modules is missing: run scripts/worktree/shared-deps.mjs --check)`);
+      checks.push({ name: 'vitest on changed hook tests', argv: [process.execPath, vitest, 'run', ...tests.map((f) => f.replace(/^\.claude\/hooks\//, ''))], cwd: join(tree, '.claude', 'hooks') });
     }
   }
   const nodeTests = changed.filter((f) => /\.test\.mjs$/.test(f) && existsSync(join(tree, f)));
-  if (nodeTests.length) checks.push({ name: 'node --test on changed tests', argv: [process.execPath, '--test', ...nodeTests], cwd: tree, shell: false });
+  if (nodeTests.length) checks.push({ name: 'node --test on changed tests', argv: [process.execPath, '--test', ...nodeTests], cwd: tree });
   return checks;
 }
 
@@ -107,7 +125,7 @@ function removeTempTree(repoPath, tree) {
 
 function runOne(check, timeoutSec) {
   const [cmd, ...args] = check.argv;
-  const res = spawnSync(cmd, args, { cwd: check.cwd, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: check.shell === true, windowsHide: true });
+  const res = spawnSync(cmd, args, { cwd: check.cwd, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
   const timedOut = res.error?.code === 'ETIMEDOUT' || (res.signal === 'SIGKILL' && res.status === null);
   const tail = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim().split('\n').slice(-6).join(' | ').slice(0, 400);
   return { ok: !timedOut && res.status === 0 && !res.error, timedOut, status: res.status, tail, error: res.error && !timedOut ? res.error.message : '' };
@@ -162,7 +180,7 @@ export function runCombinedCheck(opts, deps = {}) {
     const changed = git(tree, ['diff', '--cached', '--name-only']).split('\n').filter(Boolean);
     let checks;
     if (Array.isArray(opts.checks)) checks = opts.checks;
-    else if (opts.checkCmd) checks = [{ name: opts.checkCmd, argv: tokenize(opts.checkCmd).map((w, i) => (i === 0 && w === 'node' ? process.execPath : w)), cwd: tree, shell: false }];
+    else if (opts.checkCmd) checks = [{ name: opts.checkCmd, argv: tokenize(opts.checkCmd).map((w, i) => (i === 0 && w === 'node' ? process.execPath : w)), cwd: tree }];
     else if (!changed.some(isCode)) return (result = finish({ ok: true, code: 0, skipped: true, message: `combined check: skipped (no code in the PR: ${changed.length} file(s) outside .claude/hooks, scripts and .githooks)` }));
     else checks = defaultChecks(changed, tree);
     if (!checks.length) return (result = refuse('checks_run 0: the PR changes code and no check applies, so no check ran. A pass with nothing run is not a pass', { checksRun: 0 }));

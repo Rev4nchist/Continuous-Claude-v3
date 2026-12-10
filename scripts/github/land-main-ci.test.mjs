@@ -74,3 +74,45 @@ test('M8: an unreadable answer is exit 2, never green', () => {
 test('M9: another workflow\'s run does not stand in for the named one', () => {
   assert.equal(decideMainCi({ runs: [run('completed', 'success', 'gitleaks')], checkRuns: [] }).state, 'pending');
 });
+
+/** A paged gh stub: `pages` is a list of arrays of check-runs; `total` is the total_count it reports. Records each path. */
+function pagedGh(pages, total, runs = [run('completed', 'success')]) {
+  const calls = [];
+  const gh = (path) => {
+    calls.push(path);
+    if (/actions\/runs/.test(path)) return { total_count: runs.length, workflow_runs: runs };
+    const page = Number((path.match(/[?&]page=(\d+)/) ?? [0, 1])[1]);
+    return { total_count: total, check_runs: pages[page - 1] ?? [] };
+  };
+  return { gh, calls };
+}
+const many = (n, name, conclusion = 'success') => Array.from({ length: n }, (_, i) => cr(`${name}${i}`, 'completed', conclusion));
+
+test('M10: a red check-run on page 2 is found (one page of 100 is not the whole list)', () => {
+  const s = pagedGh([many(100, 'ok'), [cr('late', 'completed', 'failure')]], 101);
+  const out = waitForMainCi({ repo: 'o/r', sha: SHA, timeoutSec: 100, pollSec: 20 }, { gh: s.gh, ...clock() });
+  assert.equal(out.state, 'red');
+  assert.match(out.message, /late failure/);
+});
+
+test('M11: fewer items than total_count after the page limit is exit 2, never green', () => {
+  const s = pagedGh(Array.from({ length: 30 }, () => many(100, 'ok')), 5000);
+  const out = waitForMainCi({ repo: 'o/r', sha: SHA, timeoutSec: 100, pollSec: 20 }, { gh: s.gh, ...clock() });
+  assert.equal(out.state, 'error');
+  assert.equal(out.code, 2);
+  assert.match(out.message, /of 5000/);
+});
+
+test('M12: an empty page before total_count is reached is exit 2, and the loop ends', () => {
+  const s = pagedGh([many(100, 'ok')], 250);
+  const out = waitForMainCi({ repo: 'o/r', sha: SHA, timeoutSec: 100, pollSec: 20 }, { gh: s.gh, ...clock() });
+  assert.equal(out.code, 2);
+  assert.ok(s.calls.length < 30, `stopped reading (${s.calls.length} calls)`);
+});
+
+test('M13: a list that fits on one page is read once and stays green', () => {
+  const s = pagedGh([many(3, 'ok')], 3);
+  const out = waitForMainCi({ repo: 'o/r', sha: SHA, timeoutSec: 100, pollSec: 20 }, { gh: s.gh, ...clock() });
+  assert.equal(out.state, 'green');
+  assert.equal(s.calls.filter((p) => /check-runs/.test(p)).length, 1);
+});

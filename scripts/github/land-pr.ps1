@@ -531,8 +531,12 @@ function Get-CombinedCheckMode {
       if (-not (Test-Path -LiteralPath $cfg)) { continue }
       $value = (Get-Content -LiteralPath $cfg -Raw | ConvertFrom-Json).land.combined_check
       if ($null -eq $value) { continue }
-      $found += $(if ($rank.ContainsKey("$value")) { "$value" } else { 'enforce' })
-    } catch { }
+      $word = "$value".ToLowerInvariant()
+      $found += $(if ($rank.ContainsKey($word)) { $word } else { 'enforce' })
+    } catch {
+      # A config that exists and cannot be read must not look like a quiet default. The other root, then the default 'warn', still decide.
+      Write-Host "  WARNING: land.combined_check: $cfg cannot be read ($("$($_.Exception.Message)".Split("`n")[0])). That root is ignored." -ForegroundColor Yellow
+    }
   }
   if (-not $found.Count) { return 'warn' }
   return ($found | Sort-Object { $rank[$_] } | Select-Object -Last 1)
@@ -698,7 +702,10 @@ if (-not $pull.merged -and -not $CleanupOnly) {
   # PR head is joined to the main tip in a throwaway worktree and the fast checks run there. Nothing is pushed or changed: the READY
   # check, the Land tap and the stamp stay valid. A hung check is stopped at its time limit, so the lock is not held for ever.
   $combinedMode = Get-CombinedCheckMode
-  if ($combinedMode -ne 'off') {
+  if (-not $isCcv3Repo) {
+    Write-Host "  combined check skipped: it joins the PR head to the CCv3 main tip and runs the CCv3 checks, which do not fit $Repo"
+  }
+  if ($isCcv3Repo -and $combinedMode -ne 'off') {
     Step "combined check for #$Pr ($combinedMode): the PR head joined to $Remote/main in a temp worktree"
     $combinedOut = node (Join-Path $PSScriptRoot 'land-combined-check.mjs') --repo-path $RepoPath --remote $Remote --head $head --mode $combinedMode
     $combinedCode = $LASTEXITCODE

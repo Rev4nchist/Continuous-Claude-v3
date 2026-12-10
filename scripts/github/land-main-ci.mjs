@@ -10,7 +10,8 @@
  * Red:   a failed check-run at any time, or the workflow run ended with anything else (cancelled counts: a push to main cancels the run of
  *        the commit before it, and a cancelled run proves nothing). Pending: no run yet, or a run still going. Pending is polled.
  *
- * Exit: 0 green. 1 red. 3 timeout (still pending). 2 unreadable (gh failed): the caller treats 2 like red and holds the sync.
+ * Exit: 0 green. 1 red. 3 timeout (still pending). 2 unreadable (gh failed, or fewer items read than total_count): the caller treats 2 like red and holds the sync.
+ * Both lists are read page by page (100 per page, at most 10 pages).
  */
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -32,6 +33,27 @@ export function decideMainCi({ runs, checkRuns }, workflow = 'ccv3-checks') {
   return { state: 'green', message: `workflow ${workflow} succeeded (${checkRuns.length} check-run(s), none failed)` };
 }
 
+const MAX_PAGES = 10;
+
+/**
+ * Every item of one list endpoint. One page holds at most 100, so a commit with more check-runs hid a red one past page 1.
+ * Reads page by page until the items reach total_count. Fewer items than total_count (an empty page, or MAX_PAGES reached)
+ * throws: the caller reports exit 2 and never counts a partial list as green. A body with no total_count counts as complete.
+ */
+function readAll(gh, base, key) {
+  const items = [];
+  let total = 0;
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const body = gh(`${base}${base.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    const got = body[key] ?? [];
+    items.push(...got);
+    total = Number.isInteger(body.total_count) ? body.total_count : items.length;
+    if (items.length >= total || !got.length) break;
+  }
+  if (items.length < total) throw new Error(`read ${items.length} of ${total} ${key}`);
+  return items;
+}
+
 /** Poll until green, red or the time limit. `gh(path)` returns parsed JSON and throws when it cannot; `sleep(ms)` waits. */
 export function waitForMainCi({ repo, sha, workflow = 'ccv3-checks', timeoutSec = 1200, pollSec = 20 }, { gh, sleep, now = () => Date.now() }) {
   const deadline = now() + timeoutSec * 1000;
@@ -39,8 +61,8 @@ export function waitForMainCi({ repo, sha, workflow = 'ccv3-checks', timeoutSec 
     let facts;
     try {
       facts = {
-        runs: gh(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`).workflow_runs ?? [],
-        checkRuns: gh(`repos/${repo}/commits/${sha}/check-runs?per_page=100`).check_runs ?? [],
+        runs: readAll(gh, `repos/${repo}/actions/runs?head_sha=${sha}`, 'workflow_runs'),
+        checkRuns: readAll(gh, `repos/${repo}/commits/${sha}/check-runs`, 'check_runs'),
       };
     } catch (err) {
       return { state: 'error', code: 2, message: `main CI: cannot read the CI of ${sha.slice(0, 7)}: ${String(err.message).split('\n')[0]}` };

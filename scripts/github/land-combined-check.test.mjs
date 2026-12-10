@@ -15,6 +15,8 @@
  *   a hung check holds the land lock for ever, or leaves its worktree behind                               -> C7
  *   a docs-only PR is forced through the code checks (nothing would apply)                                 -> C8
  *   the check changes the repo, the PR head or any ref                                                     -> C9
+ *   vitest is looked up inside the throwaway tree only, where no node_modules exists, so every PR that
+ *   changes a hook test is refused in enforce mode (CLI run 1, major)                                      -> C10 (found in the shared store), C11 (not found: a loud error)
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +25,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync } from '
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runCombinedCheck } from './land-combined-check.mjs';
+import { runCombinedCheck, defaultChecks } from './land-combined-check.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'land-combined-check.mjs');
@@ -197,4 +199,31 @@ test('C9: the check moves no ref, leaves the working tree clean and leaves no te
   assert.equal(git(r.repo, 'status', '--porcelain'), '');
   const leftovers = existsSync(join(r.repo, '.claude', 'worktrees')) ? readdirSync(join(r.repo, '.claude', 'worktrees')).filter((n) => /^_land-combined-/i.test(n)) : [];
   assert.deepEqual(leftovers, []);
+});
+
+/** A temp "repo" with .claude/worktrees/_land-combined-x (the throwaway tree) holding one hook test, as the real tree does. */
+function hookTree(withStore) {
+  const dir = mkdtempSync(join(tmpdir(), 'land-combined-vitest-'));
+  const worktrees = join(dir, '.claude', 'worktrees');
+  const tree = join(worktrees, '_land-combined-x');
+  mkdirSync(join(tree, '.claude', 'hooks', 'src', '__tests__'), { recursive: true });
+  writeFileSync(join(tree, '.claude', 'hooks', 'src', '__tests__', 'a.test.ts'), 'export {};\n');
+  const vitest = join(worktrees, 'node_modules', 'vitest', 'vitest.mjs');
+  if (withStore) { mkdirSync(dirname(vitest), { recursive: true }); writeFileSync(vitest, '// stub\n'); }
+  return { tree, vitest };
+}
+
+test('C10: a hook test PR gets a vitest check that points at the shared store, not at a path inside the bare tree', () => {
+  const { tree, vitest } = hookTree(true);
+  const checks = defaultChecks(['.claude/hooks/src/__tests__/a.test.ts'], tree);
+  const run = checks.find((c) => /vitest/.test(c.name));
+  assert.ok(run, 'a vitest check is planned');
+  assert.equal(run.argv[1], vitest);
+  assert.ok(existsSync(run.argv[1]), 'the vitest file named by the check exists');
+  assert.ok(run.argv.includes('src/__tests__/a.test.ts'));
+});
+
+test('C11: no vitest anywhere near the tree is a loud error, never a check that fails for a missing file', () => {
+  const { tree } = hookTree(false);
+  assert.throws(() => defaultChecks(['.claude/hooks/src/__tests__/a.test.ts'], tree), /vitest not found/);
 });
