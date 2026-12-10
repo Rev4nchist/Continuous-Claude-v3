@@ -582,6 +582,40 @@ export function executableView(command: string, tool: string): string {
   return out.join('\n');
 }
 
+// A heredoc opener: `<<` (not `<<<`), an optional `-`, then the tag as a word (a backslash may precede it) or in quotes.
+const HEREDOC_OPENER = /(?<!<)<<(?!<)(-?)[ \t]*(?:\\?([A-Za-z_]\w*)|'([^'\n]*)'|"([^"\n]*)")/g;
+
+/**
+ * Card guard-heredoc-apostrophe. A quote mark in a heredoc body (`it's`) pairs with a LATER quote, so the quote readings take the
+ * lines between them for one string and a destructive row after the heredoc passes. This reads the command with every quote mark,
+ * backtick and backslash of every heredoc body line replaced by a space (any tag, quoted or bare, `<<-` with tabs, two openers on
+ * one line, an unterminated body). The words of the body stay in the text: a body that runs (`bash <<EOF`) still asks for a row
+ * it holds. The caller uses this as an extra reading, so it can only add an ask. An opener in an open quote is text, not an opener.
+ * Known limit: `$((x<<y))` reads as an opener, so a later quote is blanked until a line `y`; that can only add an ask.
+ */
+export function neutralizeHeredocBodies(command: string): string {
+  if (!/<<(?!<)/.test(command)) return command;
+  const lines = command.split('\n');
+  const pending: { tag: string; dash: boolean }[] = [];
+  let quote: OpenQuote = ''; // the quote left open by the command lines outside any body
+  let changed = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (pending.length) {
+      const { tag, dash } = pending[0];
+      if ((dash ? lines[i].replace(/^\t+/, '') : lines[i]) === tag) { pending.shift(); continue; }
+      const blank = lines[i].replace(/["'`\\]/g, ' ');
+      if (blank !== lines[i]) { lines[i] = blank; changed = true; }
+      continue;
+    }
+    for (const m of lines[i].matchAll(HEREDOC_OPENER)) {
+      if (bashQuoteAfter(lines[i].slice(0, m.index), quote) !== '') continue;
+      pending.push({ tag: m[2] ?? m[3] ?? m[4] ?? '', dash: m[1] === '-' });
+    }
+    quote = bashQuoteAfter(lines[i], quote);
+  }
+  return changed ? lines.join('\n') : command;
+}
+
 const splitCommand = (command: string): string[] => parseExecutable(command).segments;
 // The EAS and Expo program names as whole words. `eas.json` is a file, not the CLI.
 const EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
@@ -854,10 +888,25 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   if (hit || typeof command !== 'string') return hit ?? failed;
   // A wrapper payload (bash -c, pwsh -Command, a substitution) is read comment-free too: the outer quotes hid its
   // comment from the depth-0 reading. The other backstops read the whole raw text, payload included, at depth 0.
-  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? classifyNeutralized(command, tool, failed, depth) ?? failed;
   // The backstops: the raw text, no parser, after every parsed reading found nothing.
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
-    ?? classifyUncommented(command, tool, failed) ?? failed;
+    ?? classifyUncommented(command, tool, failed) ?? classifyNeutralized(command, tool, failed) ?? failed;
+}
+
+/**
+ * Card guard-heredoc-apostrophe: the command with the quote marks of its heredoc bodies blanked (neutralizeHeredocBodies), read
+ * again, with its comments cut out as well. Add-only, like classifyUncommented. Bash only: PowerShell has no heredoc.
+ */
+function classifyNeutralized(command: string, tool: string, failed: string | null, depth = 0): string | null {
+  if (tool === 'PowerShell') return null;
+  const bare = neutralizeHeredocBodies(command);
+  if (bare === command) return null;
+  try {
+    return classifyShell(bare, depth, tool) ?? classifyUncommented(bare, tool, failed, depth);
+  } catch (err) {
+    return failed ?? parseErrorPattern(err);
+  }
 }
 
 /**

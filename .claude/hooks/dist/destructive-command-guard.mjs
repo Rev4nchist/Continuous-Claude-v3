@@ -1273,6 +1273,35 @@ function executableView(command, tool) {
   if (end) flush();
   return out.join("\n");
 }
+var HEREDOC_OPENER = /(?<!<)<<(?!<)(-?)[ \t]*(?:\\?([A-Za-z_]\w*)|'([^'\n]*)'|"([^"\n]*)")/g;
+function neutralizeHeredocBodies(command) {
+  if (!/<<(?!<)/.test(command)) return command;
+  const lines = command.split("\n");
+  const pending = [];
+  let quote = "";
+  let changed = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (pending.length) {
+      const { tag, dash } = pending[0];
+      if ((dash ? lines[i].replace(/^\t+/, "") : lines[i]) === tag) {
+        pending.shift();
+        continue;
+      }
+      const blank = lines[i].replace(/["'`\\]/g, " ");
+      if (blank !== lines[i]) {
+        lines[i] = blank;
+        changed = true;
+      }
+      continue;
+    }
+    for (const m of lines[i].matchAll(HEREDOC_OPENER)) {
+      if (bashQuoteAfter(lines[i].slice(0, m.index), quote) !== "") continue;
+      pending.push({ tag: m[2] ?? m[3] ?? m[4] ?? "", dash: m[1] === "-" });
+    }
+    quote = bashQuoteAfter(lines[i], quote);
+  }
+  return changed ? lines.join("\n") : command;
+}
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
@@ -1443,8 +1472,18 @@ function classifyDestructive(command, depth = 0, tool = "Bash") {
     failed = parseErrorPattern(err);
   }
   if (hit || typeof command !== "string") return hit ?? failed;
-  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? classifyNeutralized(command, tool, failed, depth) ?? failed;
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? classifyNeutralized(command, tool, failed) ?? failed;
+}
+function classifyNeutralized(command, tool, failed, depth = 0) {
+  if (tool === "PowerShell") return null;
+  const bare = neutralizeHeredocBodies(command);
+  if (bare === command) return null;
+  try {
+    return classifyShell(bare, depth, tool) ?? classifyUncommented(bare, tool, failed, depth);
+  } catch (err) {
+    return failed ?? parseErrorPattern(err);
+  }
 }
 function classifyUncommented(command, tool, failed, depth = 0) {
   const bare = uncommented(command, tool);
