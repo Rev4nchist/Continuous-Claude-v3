@@ -96,3 +96,79 @@ test('R5: the CLI --apply 2 with no --repo names DEFAULT_REPO in every gh call (
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(r.calls.map(repoOf), [DEFAULT_REPO, DEFAULT_REPO, DEFAULT_REPO, DEFAULT_REPO]);
 });
+
+// ---- part 2d: the facts read names the repo too (seat ruling 12-09: fold the engine facts call into this card) ------------------------
+// F1 readPrView with a repo names it in the pinned PR lookup   F2 no repo keeps DEFAULT_REPO (control)
+// F3 the fork-aware fallback accepts a PR url of the chosen repo, and only of it
+// F4 openDraft names the chosen repo (the probe gate)           F5 the capacity read lists the comments of the chosen repo
+// F6 --repo is accepted with --json and --confirm, still checked as owner/name, still refused alone
+import * as engine from './pr-checkpoint.mjs';
+import { capacityFact } from './lib/capacity-fact.mjs';
+
+/** A fake gh script (PR_CHECKPOINT_GH) that logs argv. A call with -R and a branch name fails when `pinnedFails`; a bare `pr view` answers `url`. */
+function ghScript({ pinnedFails = false, url = '' } = {}) {
+  const dir = makeTempDir('pr-checkpoint-facts-');
+  const log = path.join(dir, 'gh.log');
+  const script = path.join(dir, 'fake-gh.mjs');
+  writeFileSync(script, [
+    "import fs from 'node:fs';",
+    'const a = process.argv.slice(2);',
+    `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n');`,
+    `if (a[0] === 'pr' && a[1] === 'view' && a.includes('-R') && ${pinnedFails} && a[2] !== '7') process.exit(1);`,
+    `if (a[0] === 'pr' && a[1] === 'view') console.log(JSON.stringify({ labels: [], number: 7, author: { login: 'x' }, url: ${JSON.stringify(url)}, state: 'OPEN', isDraft: true }));`,
+  ].join('\n'));
+  const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  return { script, calls };
+}
+const withGh = (script, fn) => {
+  const before = process.env.PR_CHECKPOINT_GH;
+  process.env.PR_CHECKPOINT_GH = script;
+  try { return fn(); } finally { if (before === undefined) delete process.env.PR_CHECKPOINT_GH; else process.env.PR_CHECKPOINT_GH = before; }
+};
+
+test('F1: readPrView with a repo names that repo in the pinned lookup', () => {
+  const g = ghScript();
+  withGh(g.script, () => engine.readPrView(APP, () => 'card/x'));
+  assert.deepEqual(g.calls().map(repoOf), [APP]);
+});
+
+test('F2: readPrView with no repo names DEFAULT_REPO (control)', () => {
+  const g = ghScript();
+  withGh(g.script, () => engine.readPrView(undefined, () => 'card/x'));
+  assert.deepEqual(g.calls().map(repoOf), [DEFAULT_REPO]);
+});
+
+test('F3: the fallback view accepts a PR url of the chosen repo, and a url of another repo is refused', () => {
+  const ok = ghScript({ pinnedFails: true, url: `https://github.com/${APP}/pull/7` });
+  const mine = withGh(ok.script, () => engine.readPrView(APP, () => 'card/x'));
+  assert.equal(mine.number, 7, JSON.stringify(mine));
+  const other = ghScript({ pinnedFails: true, url: `https://github.com/${APP}/pull/7` });
+  const none = withGh(other.script, () => engine.readPrView(undefined, () => 'card/x'));
+  assert.equal(none.number, null, 'an app PR url is not accepted for the default repo');
+});
+
+test('F4: openDraft names the chosen repo; no repo names DEFAULT_REPO', () => {
+  const a = ghScript();
+  assert.equal(withGh(a.script, () => engine.openDraft(7, APP)), true);
+  assert.deepEqual(a.calls().map(repoOf), [APP]);
+  const d = ghScript();
+  withGh(d.script, () => engine.openDraft(7));
+  assert.deepEqual(d.calls().map(repoOf), [DEFAULT_REPO]);
+});
+
+test('F5: the capacity read lists the comments of the chosen repo; no repo lists DEFAULT_REPO', () => {
+  const seen = [];
+  const gh = (args) => { seen.push(args.find((a) => a.startsWith('repos/'))); return { status: 0, stdout: '[[]]', stderr: '' }; };
+  const base = { now: new Date().toISOString(), pr: 7, dependabot: false, policy: {}, probe: false, root: makeTempDir('pr-checkpoint-cap-') };
+  capacityFact({ ...base, repo: APP }, { gh });
+  capacityFact(base, { gh });
+  assert.match(seen[0] ?? '', new RegExp(`^repos/${APP}/issues/7/comments`));
+  assert.match(seen[seen.length - 1] ?? '', new RegExp(`^repos/${DEFAULT_REPO}/issues/7/comments`));
+});
+
+test('F6: --repo is accepted with --json and --confirm, checked as owner/name, and refused alone', () => {
+  assert.equal(engine.usageProblem({ '--json': true, '--repo': APP }), null);
+  assert.equal(engine.usageProblem({ '--confirm': 'none', '--by': 'dave', '--body': 'b.md', '--repo': APP }), null);
+  assert.match(String(engine.usageProblem({ '--json': true, '--repo': 'not a repo' })), /owner\/name/);
+  assert.match(String(engine.usageProblem({ '--repo': APP })), /--repo needs/);
+});
