@@ -167,3 +167,32 @@ describe('Q5 the rule stops no normal command', () => {
     expect(verdict(input)).toBe('allow');
   });
 });
+
+// CodeRabbit CLI run 2 on this card (head 701e3fee), found real by a built-hook probe: the card allowed what main denies (25-cr2-probe-card-vs-main.txt).
+describe('Q9 a forge through an escaped space or a wrapper stays denied', () => {
+  it.each([
+    ['an escaped space and .. in the target walk into the stamp', bash(String.raw`echo '{}' > /tmp/a\ b/../../repo/${STAMP}`)],
+    ['an escaped space in a plain target beside the stamp', bash(String.raw`cat ${STAMP} > /tmp/a\ b.json`)],
+    ['eval around a commit whose message holds the redirect', bash(`eval git commit -m "x > ${STAMP}"`)],
+    ['sh -c around a commit whose message holds the redirect', bash(`sh -c 'git commit -m "x > ${STAMP}"'`)],
+    ['bash -c around a commit with a double quoted payload', bash(`bash -c "git commit -m 'x > ${STAMP}'"`)],
+    ['eval around a commit, GO store', bash(`eval git commit -m "x > ${ROWS}/a.json"`)],
+    ['a command prefix before git keeps the message text', bash(`command git commit -m "x > ${STAMP}"`)],
+  ])('refuses %s', (_name, input) => {
+    expect(verdict(input)).toBe('deny');
+  });
+});
+
+describe('Q9 the fix keeps the plain shapes allowed', () => {
+  it.each([
+    ['a commit that starts the command', bash(`git commit -m "rm ${STAMP}"`)],
+    ['a commit after a cd', bash(`cd /repo && git commit -m "rm ${STAMP}"`)],
+    ['a commit after a semicolon', bash(`echo hi; git commit -m "rm ${STAMP}"`)],
+    ['a commit after a new line', bash(`echo hi\ngit commit -m "rm ${STAMP}"`)],
+    ['a commit in a subshell', bash(`(git commit -m "rm ${STAMP}")`)],
+    ['a read to an absolute file elsewhere', bash(`cat ${STAMP} > /tmp/s.json`)],
+    ['a backslash path with no space', pwsh(`Get-Content ${STAMP} > C:\\tmp\\s.json`)],
+  ])('allows %s', (_name, input) => {
+    expect(verdict(input)).toBe('allow');
+  });
+});
