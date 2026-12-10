@@ -94,15 +94,19 @@ test('R5 a second copy while the first runs exits 0 at once and starts no second
   const fx = fixture();
   const wait = join(fx.root, 'release');
   const first = spawn('powershell.exe', PS_ARGS, { env: envFor(fx, { FAKE_WAIT_FILE: wait }), windowsHide: true, stdio: 'ignore' });
-  const end = Date.now() + 40000;
-  while (!existsSync(fx.call) && Date.now() < end) await sleep(200);
-  assert.ok(existsSync(fx.call), 'the first run never started its child');
-  const second = run({ ...fx, call: join(fx.root, 'call2.json') });
-  assert.equal(second.status, 0, second.log + second.err);
-  assert.match(second.log, /already running, exiting/);
-  assert.equal(existsSync(join(fx.root, 'call2.json')), false);
-  writeFileSync(wait, 'go');
-  await new Promise((r) => first.once('exit', r));
+  // The release and the exit wait are in finally: a failed assertion must not leave the first child running (it holds the fixture folder).
+  try {
+    const end = Date.now() + 40000;
+    while (!existsSync(fx.call) && Date.now() < end) await sleep(200);
+    assert.ok(existsSync(fx.call), 'the first run never started its child');
+    const second = run({ ...fx, call: join(fx.root, 'call2.json') });
+    assert.equal(second.status, 0, second.log + second.err);
+    assert.match(second.log, /already running, exiting/);
+    assert.equal(existsSync(join(fx.root, 'call2.json')), false);
+  } finally {
+    writeFileSync(wait, 'go');
+    if (first.exitCode === null && first.signalCode === null) await new Promise((r) => first.once('exit', r));
+  }
 });
 
 test('R6 tasks.json registers the reaper hourly with a warn exit of 10 and no model', () => {

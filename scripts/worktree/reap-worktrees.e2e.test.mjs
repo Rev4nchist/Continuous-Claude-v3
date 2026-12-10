@@ -3,7 +3,7 @@
 // Each test names the change that breaks it.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -246,4 +246,22 @@ test('wM: a process naming the folder keeps it; a running land keeps all; uncomm
   assert.equal(rowOf(run(opts(p2, { landRunning: true })), 'wt-land').proof, 'land');
   const p3 = makePrimary(); const d = addWt(p3, 'wt-code'); age(d, 3);
   assert.equal(rowOf(run(opts(p3, { codeOk: false })), 'wt-code').proof, 'code');
+});
+
+// wP: the shape of the pre-pr cli-smoke gate. The script is copied with its sibling folders into a folder that has no .git, and runs with no
+// arguments from a temp cwd and a temp HOME. It must end with one fail-closed line, a non-zero exit and no stack frame.
+// Breaks it: the git worktree list failure is thrown out of main() again (an uncaught error with a stack frame, as at fa78c48b).
+test('wP: no arguments in a copy with no .git ends with one fail-closed line, a non-zero exit and no stack frame', () => {
+  const box = mkdtempSync(path.join(tmp, 'nogit-'));
+  const keep = (src) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(src);
+  for (const d of ['worktree', 'lib']) cpSync(path.join(HERE, '..', d), path.join(box, 'scripts', d), { recursive: true, filter: keep });
+  const home = mkdtempSync(path.join(tmp, 'home-nogit-'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home }; for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[k];
+  const r = spawnSync(process.execPath, [path.join(box, 'scripts', 'worktree', 'reap-worktrees.mjs')], { cwd: home, env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  const lines = String(r.stderr ?? '').split(/\r?\n/).filter(Boolean);
+  assert.notEqual(r.status, 0, 'a reaper that cannot list worktrees must not exit 0');
+  assert.doesNotMatch(String(r.stderr), /\n\s+at /, 'no stack frame');
+  assert.equal(lines.length, 1, `one line on stderr, got: ${lines.join(' | ')}`);
+  assert.match(lines[0], /^reap-worktrees: /);
+  assert.ok(!existsSync(path.join(home, '.claude', 'logs', 'worktree-reaper.jsonl')), 'nothing was removed or logged');
 });

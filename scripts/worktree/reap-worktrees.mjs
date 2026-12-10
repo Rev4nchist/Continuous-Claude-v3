@@ -30,7 +30,7 @@
  * rmdir/unlink on one entry at a time. A dry run writes nothing except ~/.claude/state/reaper/last-run.json.
  *
  * Usage: node scripts/worktree/reap-worktrees.mjs [--apply] [--root <primary>] [--home <dir>] [--lanes-file <file>] [--json] | --help
- * Exit: 0 done, 10 an error row or a folder held for over 48 h, 2 usage.
+ * Exit: 0 done, 10 an error row or a folder held for over 48 h, 11 the worktree list could not be read (nothing removed), 2 usage.
  */
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -366,7 +366,10 @@ export function main(argv = process.argv.slice(2)) {
   const root = path.resolve(o.root ?? primaryRoot(OWN_CHECKOUT));
   const home = o.home ?? os.homedir();
   const lanes = o.lanesFile ? parseLanes(readFileSync(o.lanesFile, 'utf8')) : fetchLanes(root, home);
-  const res = run({ root, home, apply: o.apply, lanes, procLines: processLines(), landRunning: landIsRunning(home), codeOk: o.apply ? codeIsCommitted() : true });
+  let res;
+  // Fail closed: a root with no readable git worktree list (a copy with no .git, a broken checkout) removes nothing. One line, exit 11, no stack.
+  try { res = run({ root, home, apply: o.apply, lanes, procLines: processLines(), landRunning: landIsRunning(home), codeOk: o.apply ? codeIsCommitted() : true }); }
+  catch (err) { console.error(`reap-worktrees: ${String(err?.message ?? err).split('\n')[0]}; nothing was removed`); return 11; }
   process.stdout.write(o.json ? `${JSON.stringify(res, null, 2)}\n` : format(res, o.apply));
   return res.alerts.length ? 10 : 0;
 }
