@@ -253,6 +253,54 @@ export function snapshotOf(input) {
   return { exportedAt: new Date(nowMs).toISOString(), read: res.read, builders };
 }
 
+/** Hours a card may sit with no note before the plain view calls it stuck. */
+export const STUCK_H = 4;
+// A parked card holds a lease far past the 90 minute normal one (lane.mjs park runs 2h to 7d). A parked card waits on purpose.
+const PARKED_AHEAD = 100 * MIN;
+const WAITS_ON_DAVE = /WAITS ON:(?:(?!NEXT:|MS:)[^|])*\bDave\b/i;
+const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+
+/**
+ * The plain view for Dave (card seat-resume-plain-view): Needs Dave, In flight, Stuck over STUCK_H h. One blurb line for each open PR, then one for
+ * each builder card with no open PR. Read only. An unread PR list gives openPrs null, never a count of zero.
+ */
+export function plainView(input) {
+  const { nowMs, lanes = [], openPrs = null } = input;
+  const prsRead = !!openPrs && Array.isArray(openPrs.rows);
+  const prRows = prsRead ? openPrs.rows : [];
+  const buckets = { needsDave: [], stuck: [], inFlight: [] };
+  const parked = (l) => (ms(l.lease_expires_at) ?? 0) - nowMs > PARKED_AHEAD;
+  const quiet = (l) => !!l && !parked(l) && ms(l.updated_at) !== null && nowMs - ms(l.updated_at) > STUCK_H * 60 * MIN;
+  const listed = new Set();
+  for (const p of prRows) {
+    const lane = lanes.find((l) => l.branch === p.headRef) ?? lanes.find((l) => `card/${l.id}` === p.headRef);
+    if (lane) listed.add(lane.id);
+    const tapped = p.lastTap?.step === 'land' && p.lastTap.headMatches !== false;
+    const [bucket, state] = p.draft === true ? ['needsDave', 'a draft: waits on your review pick']
+      : tapped ? ['inFlight', 'your Land tap is recorded: waits on the land']
+        : p.ready === true ? ['needsDave', 'ready: waits on your Land tap']
+          : quiet(lane) ? ['stuck', `not ready, no card note for ${Math.floor((nowMs - ms(lane.updated_at)) / (60 * MIN))} h`]
+            : ['inFlight', p.ready === false ? 'checks or review not done' : 'state not read'];
+    buckets[bucket].push(`PR ${p.pr}: ${lane?.title ? oneLine(lane.title) : `${oneLine(p.headRef)} (no card)`} (${state})`);
+  }
+  const prsListed = buckets.needsDave.length + buckets.stuck.length + buckets.inFlight.length;
+  for (const l of builderLanes(lanes)) {
+    if (listed.has(l.id)) continue;
+    const [bucket, state] = WAITS_ON_DAVE.test(String(l.note ?? '')) ? ['needsDave', 'waits on you']
+      : quiet(l) ? ['stuck', `no card note for ${Math.floor((nowMs - ms(l.updated_at)) / (60 * MIN))} h`]
+        : ['inFlight', parked(l) ? 'parked' : 'work in progress'];
+    buckets[bucket].push(`card ${l.id}: ${oneLine(l.title) || '(no title)'} (${state})`);
+  }
+  const head = [['needsDave', 'Needs Dave'], ['inFlight', 'In flight'], ['stuck', `Stuck over ${STUCK_H} h`]];
+  const lines = ['plain view'];
+  for (const [key, name] of head) {
+    lines.push(`${name} (${buckets[key].length}):`);
+    for (const l of buckets[key]) lines.push(`  ${l}`);
+  }
+  lines.push(`open PRs in this view: ${prsRead ? `${prsListed} of ${prRows.length}` : 'not read'}`);
+  return { buckets, openPrs: prsRead ? prRows.length : null, prsListed, lines };
+}
+
 /**
  * The block a new seat reads first (a seat that compacts or wraps). It has the read count, one line for each builder (lane, label, head, wait,
  * last fact, open run, READY, taps), the open PRs, the exceptions, what was not checked and what was checked. Every part prints, also when empty
@@ -261,7 +309,7 @@ export function snapshotOf(input) {
 export function resumeText(input) {
   const snap = snapshotOf(input);
   const res = exceptionsOf(input);
-  const out = [readLine(snap.read), 'builders (lane | label | head | wait | last fact | run | READY | taps):'];
+  const out = [readLine(snap.read), ...plainView(input).lines, 'builders (lane | label | head | wait | last fact | run | READY | taps):'];
   for (const b of snap.builders) {
     const wait = b.waitsOnAgeMin === null ? 'no wait on the seat' : `waits ${b.waitsOnAgeMin} min`;
     const last = b.lastFact ? `last ${b.lastFact.kind} ${b.lastFact.result}` : 'no fact row';
