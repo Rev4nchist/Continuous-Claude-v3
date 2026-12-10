@@ -295,6 +295,28 @@ test('wS: a copy that holds every source file byte for byte lets the folder go; 
   assert.deepEqual([missing.action, missing.proof], ['keep', 'saved']);
 });
 
+// wT: compare through a linked destination, or accept one inside the worktree -> a file matches itself and the only copy is deleted.
+test('wT: a destination that is a link, or resolves into the worktree, keeps the folder and its evidence', () => {
+  const evidence = (name) => {
+    const p = makePrimary(); const dir = addWt(p, name); const src = path.join(dir, '.claude', 'cache', 'e2e');
+    mkdirSync(src, { recursive: true }); writeFileSync(path.join(src, 'out.txt'), 'proof');
+    mkdirSync(path.join(p.root, '.claudedocs'), { recursive: true });
+    return { p, dir, src, dest: path.join(p.root, '.claudedocs', `e2e-${name}`) };
+  };
+  const check = (c, name) => {
+    age(c.dir, 3);
+    const row = rowOf(run(opts(c.p)), name);
+    assert.deepEqual([row.action, row.proof], ['keep', 'saved'], JSON.stringify(row));
+    assert.equal(readFileSync(path.join(c.src, 'out.txt'), 'utf8'), 'proof', `${name}: the evidence is still there`);
+  };
+  const toSrc = evidence('wt-link-src'); symlinkSync(toSrc.src, toSrc.dest, 'junction'); check(toSrc, 'wt-link-src');
+  const toCopy = evidence('wt-link-out'); const other = canary(); writeFileSync(path.join(other, 'out.txt'), 'proof'); symlinkSync(other, toCopy.dest, 'junction'); check(toCopy, 'wt-link-out');
+  // The parent folder of the destination is a link into the worktree: the destination itself is a plain folder.
+  const viaParent = evidence('wt-link-parent'); rmSync(path.join(viaParent.p.root, '.claudedocs'), { recursive: true });
+  const inside = path.join(viaParent.dir, '.claude', 'cache', 'docs'); mkdirSync(path.join(inside, 'e2e-wt-link-parent'), { recursive: true }); writeFileSync(path.join(inside, 'e2e-wt-link-parent', 'out.txt'), 'proof');
+  symlinkSync(inside, path.join(viaParent.p.root, '.claudedocs'), 'junction'); check(viaParent, 'wt-link-parent');
+});
+
 // wP: the shape of the pre-pr cli-smoke gate. The script is copied with its sibling folders into a folder that has no .git, and runs with no
 // arguments from a temp cwd and a temp HOME. It must end with one fail-closed line, a non-zero exit and no stack frame.
 // Breaks it: the git worktree list failure is thrown out of main() again (an uncaught error with a stack frame, as at fa78c48b).
