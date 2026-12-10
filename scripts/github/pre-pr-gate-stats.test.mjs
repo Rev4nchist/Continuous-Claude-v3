@@ -70,3 +70,14 @@ test('GS4: the CLI prints one line per gate, honours --days and --file, and --he
   assert.equal(missing.status, 0);
   assert.match(missing.stdout, /no gate rows/i);
 });
+
+test('GS5 (card node-flake-ledger, E3): a flakes column counts the runs of a step whose row names a FLAKE file, and the table prints it', () => {
+  const flaky = (files) => ({ ...row('gate:a', 'PASS', 10), flakes: files });
+  const rows = [flaky(['scripts/x/a.test.mjs', 'scripts/x/b.test.mjs']), flaky(['scripts/x/c.test.mjs']), row('gate:a', 'PASS', 20), flaky([]), row('gate:b', 'PASS', 5)];
+  const stats = gateStats(rows, { now: NOW });
+  assert.equal(stats.find((s) => s.gate === 'gate:a').flakes, 2, 'a row with a non-empty flakes list counts once, whatever the number of files');
+  assert.equal(stats.find((s) => s.gate === 'gate:b').flakes, 0);
+  const lines = formatStats(stats).split('\n');
+  assert.match(lines[0], /\bflakes\b/, 'the header names the column');
+  assert.match(lines.find((l) => l.startsWith('gate:a')), /\b2\b.*$/);
+});
