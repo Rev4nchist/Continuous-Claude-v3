@@ -186,3 +186,20 @@ test('BC14: the decision-gate push-main fixture expects exactly deny', () => {
   const f = readCorpus().fixtures.find((x) => x.guard === 'decision-gate' && x.name === 'push-main');
   assert.deepEqual(f.expect, ['deny']);
 });
+
+// BC15 (card csr-measure-fixes, finding 2): the rule-router writes its session markers under CLAUDE_RULE_ROUTER_STATE_DIR, else os.tmpdir().
+// Breaks it: the bench env does not set the variable -> every run leaves marker folders in the real temp folder.
+test('BC15: the child env keeps the rule-router markers inside the sandbox home', () => {
+  let seen;
+  runOnce({ repo: 'R', guard: 'rule-router', payload: { tool_name: 'Read', tool_input: {} }, home: 'H', proj: 'P', session: 's', spawn: (cmd, args, opts) => { seen = opts; return { status: 0, stdout: '{}' }; } });
+  assert.equal(seen.env.CLAUDE_RULE_ROUTER_STATE_DIR, 'H');
+});
+
+// BC16 (finding 3): a fixture of kind none must take the ignored-tool path of its guard. For file-claims a Bash call takes the shell branch.
+// Breaks it: a file-claims none fixture uses a shell tool again.
+test('BC16: every none fixture of file-claims uses a tool the guard ignores, not a shell tool', () => {
+  const { fixtures } = readCorpus();
+  const none = fixtures.filter((f) => f.guard === 'file-claims' && f.kind === 'none');
+  assert.ok(none.length >= 1, 'file-claims needs a none fixture');
+  for (const f of none) assert.ok(!['Bash', 'PowerShell'].includes(f.payload.tool_name), `${f.name} uses ${f.payload.tool_name}`);
+});
