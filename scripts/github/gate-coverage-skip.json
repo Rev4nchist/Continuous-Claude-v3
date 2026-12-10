@@ -952,6 +952,10 @@
       "reason": "Windows pre-pr gate test-scripts only: its git fixtures set core.hooksPath=NUL and the run needs the Windows runner; CI has no step (card coord-test-list-one-source)"
     },
     {
+      "path": "scripts/github/pre-pr-node-tap-fail.test.mjs",
+      "reason": "pre-pr gate github-tests only (it runs scripts/github/*.test.mjs); CI has no step for this file: it spawns real node --test children that need a clean NODE_TEST_CONTEXT (card node-gate-tap-fail)"
+    },
+    {
       "path": "scripts/github/pr-checkpoint-repo.test.mjs",
       "reason": "pre-pr gate github-tests only; CI has no step; the file was run alone at the head (card decision-gate-origin-repo-aware)"
     }
