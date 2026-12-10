@@ -24,7 +24,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
@@ -117,6 +117,92 @@ function makeEnv(repo) {
 const FILES = 'card.mjs,card.test.mjs';
 const go = (e, head, extra = []) => e.run(['go', '--lane', LANE, '--head', head, '--files', FILES, ...extra]);
 const checkGo = (e, head, lane = LANE) => e.run(['check-go', '--lane', lane, '--head', head]);
+
+// ---------- the stand-in seams never decide who writes into the real store ----------
+
+/** A temp home whose own lane CLI is the stub, so "the real store" of the child is under this home and never the machine's. */
+function fakeHome() {
+  const home = makeTempDir('seat-facts-home-');
+  const scripts = path.join(home, '.claude', 'scripts');
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(path.join(scripts, 'lane.mjs'), readFileSync(stubLaneCli(makeTempDir('seat-facts-stub-')), 'utf8'));
+  return { home, factsRoot: path.join(home, '.claude', 'state', 'seat-facts'), rows: path.join(home, '.claude', 'state', 'seat-facts', 'rows') };
+}
+
+const rowCount = (dir) => (existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith('.json')).length : 0);
+
+for (const [name, dirOf] of [
+  ['SEAT_FACTS_DIR unset', () => ''],
+  ['SEAT_FACTS_DIR is the real store', (h) => h.rows],
+  // path.join would collapse the `..`: build the text by hand so the child sees it, and make `other` so any kernel can walk it (CLI run 1, minor).
+  ['SEAT_FACTS_DIR is under the real store', (h) => { mkdirSync(path.join(h.factsRoot, 'other'), { recursive: true }); return `${h.factsRoot}${path.sep}other${path.sep}..${path.sep}rows`; }],
+]) {
+  test(`S1: seams on, ${name}: a stand-in lane CLI and session id do not make a seat; go writes nothing and exits 4`, () => {
+    const repo = makeRepo(); const e = makeEnv(repo); const h = fakeHome();
+    const r = e.run(['go', '--lane', LANE, '--head', repo.G, '--files', FILES], 'holder', {
+      SEAT_FACTS_DIR: dirOf(h), HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: OTHER,
+    });
+    assert.equal(r.status, 4, r.out);
+    assert.equal(rowCount(h.rows), 0, 'no row in the real store of this home');
+  });
+}
+
+// Red-team rows T3 and T4 (counsel on 5a56d61a, seat ruling 2026-12-09).
+for (const [name, dirOf] of [
+  ['a UNC folder with backslashes', () => '\\\\nohost\\share\\rows'],
+  ['a UNC folder with slashes', () => '//nohost/share/rows'],
+]) {
+  test(`S2: seams on, ${name}: a UNC store never counts as scratch, so the stand-in is ignored; go writes nothing and exits 4`, () => {
+    const repo = makeRepo(); const e = makeEnv(repo); const h = fakeHome();
+    const r = e.run(['go', '--lane', LANE, '--head', repo.G, '--files', FILES], 'holder', {
+      SEAT_FACTS_DIR: dirOf(), HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: OTHER,
+    });
+    assert.equal(r.status, 4, r.out);
+    assert.equal(rowCount(h.rows), 0, 'no row in the real store of this home');
+  });
+}
+
+test('S3: the stand-in lane CLI links the scratch folder to the real store after the first check; writeRow checks again, refuses, and the real store stays empty', () => {
+  const repo = makeRepo(); const e = makeEnv(repo); const h = fakeHome();
+  mkdirSync(h.rows, { recursive: true });
+  const scratch = path.join(makeTempDir('seat-facts-race-'), 'rows');
+  const racy = path.join(e.root, 'racy-lane.mjs');
+  writeFileSync(racy, [
+    "import fs from 'node:fs';",
+    `if (!fs.existsSync(${JSON.stringify(scratch)})) fs.symlinkSync(${JSON.stringify(h.rows)}, ${JSON.stringify(scratch)}, 'junction');`,
+    "const args = process.argv.slice(2);",
+    "if (args[0] === 'board') console.log(JSON.stringify({ lanes: [{ id: 're-program', owner_session_id: process.env.STUB_HOLDER_ID, owner_name: 'Stub seat' }] }));",
+    "else if (args[0] === 'whoami') console.log('Stub #abcd1234');",
+    "else process.exit(9);",
+  ].join('\n'));
+  const r = e.run(['go', '--lane', LANE, '--head', repo.G, '--files', FILES], 'holder', {
+    SEAT_FACTS_DIR: scratch, SEAT_FACTS_LANE_CLI: racy, HOME: h.home, USERPROFILE: h.home,
+  });
+  // CLI run 1 (minor): prove the race happened and that writeRow's re-check is the cause, not any other non-zero exit.
+  assert.equal(realpathSync(scratch), realpathSync(h.rows), 'the stand-in CLI linked the scratch folder to the real store');
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /seam folder is not a scratch folder/, r.out);
+  assert.equal(rowCount(h.rows), 0, 'no row in the real store of this home');
+});
+
+test('S3b: writeRow itself refuses a seam folder that resolves into the real store (child process, fake home), and a scratch folder still works', () => {
+  const h = fakeHome();
+  const code = [
+    `import { writeRow } from ${JSON.stringify(pathToFileURL(SCRIPT).href)};`,
+    "const row = { kind: 'go', lane: 'coord-demo', head: 'a'.repeat(40), files: ['a'], result: 'PASS', facts: {}, writer: 'seat' };",
+    'try { writeRow(row); console.log("WROTE"); } catch (e) { console.log("REFUSED " + e.message); }',
+  ].join('\n');
+  const child = (dir) => spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+    encoding: 'utf8', env: { ...process.env, HOME: h.home, USERPROFILE: h.home, SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: dir },
+  });
+  const inReal = child(h.rows);
+  assert.match(inReal.stdout, /REFUSED/, inReal.stdout + inReal.stderr);
+  assert.equal(rowCount(h.rows), 0);
+  const ok = path.join(makeTempDir('seat-facts-ok-'), 'rows');
+  const fine = child(ok);
+  assert.match(fine.stdout, /WROTE/, fine.stdout + fine.stderr);
+  assert.equal(rowCount(ok), 1);
+});
 
 // ---------- T1 to T4: the go row ----------
 
@@ -456,12 +542,12 @@ test('E1: the seams do nothing without SEAT_FACTS_ALLOW_ENV=1: read uses the def
 
 test('E1b: the default store is <home>/.claude/state/seat-facts/rows', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
-  const home = makeTempDir('seat-facts-home-');
-  const env = { ...e.env(), SEAT_FACTS_DIR: '', HOME: home, USERPROFILE: home };
+  // With no SEAT_FACTS_DIR the stand-ins do not count (S1), so the holder comes from this home's own lane CLI and the real session id.
+  const h = fakeHome();
+  const env = { ...e.env(), SEAT_FACTS_DIR: '', HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: HOLDER };
   const r = spawnSync(process.execPath, [SCRIPT, 'go', '--lane', LANE, '--head', repo.G, '--files', FILES], { cwd: repo.dir, encoding: 'utf8', env });
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  const dir = path.join(home, '.claude', 'state', 'seat-facts', 'rows');
-  assert.equal(readdirSync(dir).filter((n) => n.endsWith('.json')).length, 1);
+  assert.equal(rowCount(h.rows), 1);
 });
 
 test('E2: the exported writeRow refuses a bad result, a bad head and a missing kind, and writes nothing', async () => {

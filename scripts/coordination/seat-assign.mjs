@@ -269,7 +269,7 @@ function realPrimary() {
 function realMemoryRead() {
   let heavy = null;
   return import('./heavy-slot-sampler.mjs').then((s) => {
-    try { heavy = s.heavyRuns({ lockDir: path.join(os.homedir(), '.claude', 'state', 'run-locks') }).length; } catch { heavy = null; }
+    try { heavy = s.heavyRuns().length; } catch { heavy = null; }
     return { freeGB: Math.round((os.freemem() / 2 ** 30) * 10) / 10, heavyRuns: heavy };
   });
 }
