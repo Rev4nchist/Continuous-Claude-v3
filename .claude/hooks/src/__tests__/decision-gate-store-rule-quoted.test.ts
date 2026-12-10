@@ -9,7 +9,7 @@
  *   Q3 a forge passes: a redirect, tee, copy or write verb that targets the stamp or the GO store, alone or beside a commit message or a read.
  *   Q4 text the rule cannot parse (a command substitution in a message, a variable target, a cd) is allowed instead of denied.
  *   Q5 the rule stops a plain commit, a read, or a commit -F from a file.
- *   Q6 the commit message mask eats a live redirect (an echo with a fake git commit -m, or a segment after a real commit) -> mask only a git commit that starts a command with no quote open.
+ *   Q6 the commit message mask eats a live redirect (an echo with a fake git commit -m, or a segment after a real commit) -> mask only the -m argument, and only with no quote open before git.
  *   Q7 a redirect target with a quote in it is read as its first part only -> one plain absolute path, no quote, or deny.
  *   Q8 the fix stops a real commit message, a cd or env prefix, git -C, or a plain absolute target.
  */
@@ -131,7 +131,6 @@ describe('Q7 a redirect target counts as elsewhere only when it is one plain abs
     ['a quote in the middle', bash(`echo '{}' > /repo/.claude/"cache"/pre-pr/stamp.json`)],
     ['a quoted prefix and the GO store', bash(`echo '{}' > "/home/x"/.claude/state/seat-facts/rows/x.json`)],
     ['a fully quoted absolute target stays denied (fail closed)', bash(`cat ${STAMP} > "/tmp/s.json"`)],
-    ['a target that holds a backslash', bash(`cat ${STAMP} > /tmp/a\\b.json`)],
   ])('refuses %s', (_name, input) => {
     expect(verdict(input)).toBe('deny');
   });

@@ -660,12 +660,27 @@ const CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|
 // The GO store and the stamp are judged by their writes: a write verb, or a redirect whose target is not a plain absolute path elsewhere.
 const WRITE_VERB_RE = /\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 // The message of a git commit is text, not a command, unless it can run something: a $ or a backtick keeps it (and the deny).
+// CLI run 1 on this card: only the quoted -m or --message argument is masked, and only where no quote is open before the `git`. `echo "git commit -m " > stamp ""` is an echo:
+// the quote before its fake git is open, so its fake message cannot eat the live redirect. Every other segment (after && ; | or a new line) is read as it is.
 const COMMIT_MESSAGE_RE = /(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
-const STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;&|<>()]*))/g;
+// The whole redirect target is one token (quotes and all), so a quoted prefix such as "/repo"/.claude/... is seen in full.
+const STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*([^\s;&|<>()]*)/g;
 
-/** A redirect target that is a literal absolute path outside both stores. Relative, empty, variable or .. targets are not provable, so they fail closed. */
+/** The text before `at` holds no open quote: an even number of double quotes and of single quotes. An odd count fails closed (the message is not masked). */
+const quotesClosed = (text: string, at: number): boolean => {
+  const before = text.slice(0, at);
+  return (before.split('"').length - 1) % 2 === 0 && (before.split("'").length - 1) % 2 === 0;
+};
+
+/** Cut the -m message of every real `git commit` command out of the text. A `git commit -m` inside a quote (an echo) stays as text. */
+function maskCommitMessages(flat: string): string {
+  return flat.replace(COMMIT_MESSAGE_RE, (whole: string, head: string, _msg: string, at: number) =>
+    quotesClosed(flat, at) ? `${head}""` : whole);
+}
+
+/** A redirect target that is one plain literal absolute path outside both stores. Relative, empty, variable, .. or any quoted target is not provable, so it fails closed. */
 function plainTargetElsewhere(target: string): boolean {
-  if (target === '' || /[$`%*?[\]{}]|\.\./.test(target)) return false;
+  if (target === '' || /[$`%*?[\]{}"']|\.\./.test(target)) return false;
   if (!/^(?:\/|~\/|[A-Za-z]:\/)/.test(target)) return false;
   const t = norm(target);
   return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t));
@@ -673,12 +688,12 @@ function plainTargetElsewhere(target: string): boolean {
 
 /** True when shell text that names the GO store or the stamp also writes one of them, or writes in a way the gate cannot place. */
 function storeFactWrite(flat: string): boolean {
-  const scan = flat.replace(COMMIT_MESSAGE_RE, '$1""');
+  const scan = maskCommitMessages(flat);
   const lower = norm(scan);
   if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
   if (WRITE_VERB_RE.test(scan)) return true;
   for (const m of scan.matchAll(STORE_REDIRECT_RE)) {
-    if (!plainTargetElsewhere(m[1] ?? m[2] ?? m[3] ?? '')) return true;
+    if (!plainTargetElsewhere(m[1] ?? '')) return true;
   }
   return false;
 }

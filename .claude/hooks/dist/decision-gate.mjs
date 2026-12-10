@@ -2805,20 +2805,27 @@ var WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-
 var CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
 var WRITE_VERB_RE = /\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 var COMMIT_MESSAGE_RE = /(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
-var STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;&|<>()]*))/g;
+var STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*([^\s;&|<>()]*)/g;
+var quotesClosed = (text, at2) => {
+  const before = text.slice(0, at2);
+  return (before.split('"').length - 1) % 2 === 0 && (before.split("'").length - 1) % 2 === 0;
+};
+function maskCommitMessages(flat) {
+  return flat.replace(COMMIT_MESSAGE_RE, (whole, head, _msg, at2) => quotesClosed(flat, at2) ? `${head}""` : whole);
+}
 function plainTargetElsewhere(target) {
-  if (target === "" || /[$`%*?[\]{}]|\.\./.test(target)) return false;
+  if (target === "" || /[$`%*?[\]{}"']|\.\./.test(target)) return false;
   if (!/^(?:\/|~\/|[A-Za-z]:\/)/.test(target)) return false;
   const t = norm(target);
   return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t));
 }
 function storeFactWrite(flat) {
-  const scan = flat.replace(COMMIT_MESSAGE_RE, '$1""');
+  const scan = maskCommitMessages(flat);
   const lower = norm(scan);
   if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
   if (WRITE_VERB_RE.test(scan)) return true;
   for (const m of scan.matchAll(STORE_REDIRECT_RE)) {
-    if (!plainTargetElsewhere(m[1] ?? m[2] ?? m[3] ?? "")) return true;
+    if (!plainTargetElsewhere(m[1] ?? "")) return true;
   }
   return false;
 }
