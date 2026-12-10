@@ -392,6 +392,47 @@ test('the shared store link node_modules is never an orphan, even when it is old
   assert.doesNotMatch(c.detail, /node_modules/);
 });
 
+// Card worktree-reaper: the doctor reads ~/.claude/state/reaper/last-run.json and kept.json that reap-worktrees.mjs writes.
+const reaperFiles = (fx, last, kept) => {
+  const dir = join(fx.home, '.claude', 'state', 'reaper');
+  if (last) put(join(dir, 'last-run.json'), JSON.stringify(last));
+  if (kept) put(join(dir, 'kept.json'), JSON.stringify(kept));
+};
+const hoursAgo = (h) => Date.now() - h * HOUR;
+
+test('sync:reaper is a PASS that says absent while the reaper has never run (the task is not registered yet)', () => {
+  // Breaks when a missing state file becomes a WARN: the doctor would warn on every machine before the reaper is switched on.
+  const c = run(fixture()).checks['sync:reaper'];
+  assert.equal(c.status, 'PASS', c.detail);
+  assert.match(c.detail, /^absent: /);
+});
+
+test('sync:reaper is a WARN when the last reaper run is older than 3 h', () => {
+  // Breaks when the age test is dropped or the limit moves: a dead hourly task would go unnoticed.
+  const fx = fixture();
+  reaperFiles(fx, { at: new Date(hoursAgo(4)).toISOString(), apply: true, removed: 1, kept: 2, errors: 0 });
+  const stale = run(fx).checks['sync:reaper'];
+  assert.equal(stale.status, 'WARN');
+  assert.match(stale.detail, /no reaper run in the last 3 h/);
+  const fx2 = fixture();
+  reaperFiles(fx2, { at: new Date(hoursAgo(2)).toISOString(), apply: true, removed: 0, kept: 1, errors: 0 });
+  assert.equal(run(fx2).checks['sync:reaper'].status, 'PASS');
+});
+
+test('sync:reaper is a WARN naming a folder kept for more than 3 days, with the proof that keeps it; a younger one is not', () => {
+  // Breaks when kept.json is not read, the 3 day limit moves, or the proof name is left out of the text.
+  const fx = fixture();
+  reaperFiles(fx, { at: new Date(hoursAgo(1)).toISOString(), apply: true, removed: 0, kept: 2, errors: 0 }, {
+    'stuck-one': { since: hoursAgo(80), proof: 'clean', reason: 'ignored file(s) outside the allowlist: x' },
+    'new-one': { since: hoursAgo(10), proof: 'quiet', reason: 'under 24 h' },
+  });
+  const c = run(fx).checks['sync:reaper'];
+  assert.equal(c.status, 'WARN');
+  assert.match(c.detail, /stuck-one/);
+  assert.match(c.detail, /clean/);
+  assert.doesNotMatch(c.detail, /new-one/);
+});
+
 test('a --repo reached through a link still matches its listed worktrees (no false orphan)', () => {
   const fx = fixture();
   git(fx.repo, 'worktree', 'add', '-q', '-b', 'wt-linked', join(fx.repo, '.claude', 'worktrees', 'linked-one'));
