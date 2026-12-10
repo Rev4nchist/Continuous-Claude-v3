@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'seat-exceptions.mjs');
 const mod = await import('./seat-exceptions.mjs');
-const { exceptionsOf, snapshotOf, resumeText, renderText, STALL_MIN } = mod;
+const { exceptionsOf, snapshotOf, resumeText, renderText, plainView, STALL_MIN } = mod;
 
 const MIN = 60_000;
 const NOW = Date.parse('2026-11-29T04:00:00Z');
@@ -778,4 +778,57 @@ test('Q53: the resume builder line shows an open run of its head with its age, a
   assert.match(line(open), /run open 12 min/);
   const closed = base({ runs: [{ ts: ago(12), event: 'start', pid: 111, head: 'aaaaaaaa' }, { ts: ago(3), event: 'end', pid: 111, head: 'aaaaaaaa', result: 'PASS' }] });
   assert.match(line(closed), /no open run/);
+});
+
+// Card seat-resume-plain-view: three buckets (Needs Dave, In flight, Stuck over N h) and one blurb line per open PR. Read only, no exception rule changes.
+const OLD = iso(ago(5 * 60));
+const lane = (id, over = {}) => ({ id, title: `Title of ${id}`, owner_session_id: BLD_SID, owner_name: 'Coord standard', state: 'active', note: 'working', updated_at: iso(ago(2)), lease_expires_at: iso(NOW + 60 * MIN), branch: `card/${id}`, ...over });
+const pr = (n, id, over = {}) => ({ pr: n, headRef: `card/${id}`, head: H40, draft: false, ready: true, lastTap: null, ...over });
+const viewInput = (lanes, prs) => base({ lanes: [base().lanes[0], ...lanes], openPrs: { rows: prs, landed: { rows: [] } } });
+const where = (view, text) => Object.entries(view.buckets).filter(([, lines]) => lines.some((l) => l.includes(text))).map(([k]) => k);
+
+test('Q26: the view lists every open PR once, one line each, and its PR count equals the open-PR count', () => {
+  const ids = ['a1', 'b2', 'c3', 'd4'];
+  const view = plainView(viewInput(ids.map((id) => lane(id)), [pr(11, 'a1'), pr(12, 'b2', { draft: true, ready: false }), pr(13, 'c3', { ready: false }), pr(14, 'd4', { lastTap: { step: 'land', headMatches: true } })]));
+  assert.equal(view.openPrs, 4);
+  assert.equal(view.prsListed, 4);
+  const lines = Object.values(view.buckets).flat();
+  for (const n of [11, 12, 13, 14]) assert.equal(lines.filter((l) => l.startsWith(`PR ${n}:`)).length, 1, `PR ${n}`);
+});
+
+test('Q27: a READY PR with no Land tap and a draft need Dave; a tapped or unready PR is in flight; a quiet unready one is stuck', () => {
+  const lanes = [lane('a1'), lane('b2'), lane('c3'), lane('d4', { updated_at: OLD }), lane('e5')];
+  const view = plainView(viewInput(lanes, [pr(11, 'a1'), pr(12, 'b2', { draft: true, ready: false }), pr(13, 'c3', { ready: false }), pr(14, 'd4', { ready: false }), pr(15, 'e5', { lastTap: { step: 'land', headMatches: true } })]));
+  assert.deepEqual(where(view, 'PR 11:'), ['needsDave']);
+  assert.deepEqual(where(view, 'PR 12:'), ['needsDave']);
+  assert.deepEqual(where(view, 'PR 13:'), ['inFlight']);
+  assert.deepEqual(where(view, 'PR 14:'), ['stuck']);
+  assert.deepEqual(where(view, 'PR 15:'), ['inFlight']);
+  const stale = plainView(viewInput([lane('a1')], [pr(11, 'a1', { lastTap: { step: 'land', headMatches: false } })]));
+  assert.deepEqual(where(stale, 'PR 11:'), ['needsDave'], 'a Land tap for an older head is no tap');
+});
+
+test('Q28: a card with no PR is listed once: waiting on Dave, stuck when quiet past the limit, never stuck while parked', () => {
+  const lanes = [lane('w1', { note: 'WAITS ON: Dave tap for the card' }), lane('s1', { updated_at: OLD }), lane('p1', { updated_at: OLD, lease_expires_at: iso(NOW + 5 * 60 * MIN) }), lane('f1')];
+  const view = plainView(viewInput(lanes, []));
+  assert.deepEqual(where(view, 'card w1:'), ['needsDave']);
+  assert.deepEqual(where(view, 'card s1:'), ['stuck']);
+  assert.deepEqual(where(view, 'card p1:'), ['inFlight']);
+  assert.deepEqual(where(view, 'card f1:'), ['inFlight']);
+});
+
+test('Q29: the blurb is the card title on one line, and a PR with no card names its branch', () => {
+  const view = plainView(viewInput([lane('a1', { title: 'Two\nlines here' })], [pr(11, 'a1'), pr(12, 'zz-none')]));
+  const lines = Object.values(view.buckets).flat();
+  assert.ok(lines.some((l) => l.startsWith('PR 11: Two lines here (')), lines.join('\n'));
+  assert.ok(lines.some((l) => l.startsWith('PR 12: card/zz-none (no card) (')), lines.join('\n'));
+});
+
+test('Q30: resume prints the view after the read line, and an unread PR list is said, not counted as zero', () => {
+  const text = resumeText(viewInput([lane('a1')], [pr(11, 'a1')])).split('\n');
+  assert.match(text[0], /^read:/);
+  assert.match(text[1], /^plain view/);
+  assert.ok(text.some((l) => l === 'open PRs in this view: 1 of 1'), text.join('\n'));
+  const unread = resumeText(base({ openPrs: null }));
+  assert.match(unread, /open PRs in this view: not read/);
 });
