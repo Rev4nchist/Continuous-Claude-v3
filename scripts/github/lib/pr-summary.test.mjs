@@ -64,6 +64,7 @@ const FIELDS = (head, over = {}) => ({
   'You will see': 'A new summary line at the top of the pre-pr output.',
   Risk: 'Low. The check only adds a note this week.',
   'Not included': 'The fail mode and the model-written summary.',
+  Impact: 'You read one line less.',
   ...over,
 });
 
@@ -288,9 +289,10 @@ test('PS19: summaryFieldsOf returns Problem, Change and You will see, each the f
     problem: 'Dave cannot see what a pull request does before it opens.',
     change: 'Pre-pr now reads a short plain summary and prints it first.',
     youWillSee: 'A new summary line at the top of the pre-pr output.',
+    impact: 'You read one line less.',
   });
-  assert.deepEqual(summaryFieldsOf('- **Problem:** p1\n* You will see: y1\nProblem: p2\nChange:   \n'), { problem: 'p1', change: null, youWillSee: 'y1' });
-  for (const bad of [null, undefined, 7, '']) assert.deepEqual(summaryFieldsOf(bad), { problem: null, change: null, youWillSee: null });
+  assert.deepEqual(summaryFieldsOf('- **Problem:** p1\n* You will see: y1\nProblem: p2\nChange:   \n'), { problem: 'p1', change: null, youWillSee: 'y1', impact: null });
+  for (const bad of [null, undefined, 7, '']) assert.deepEqual(summaryFieldsOf(bad), { problem: null, change: null, youWillSee: null, impact: null });
   assert.equal(summaryFieldsOf(textOf(FIELDS('abc1234'))).change, changeOf(textOf(FIELDS('abc1234'))), 'one parser: the Change equals changeOf');
 });
 
@@ -379,4 +381,45 @@ test('RN-PS1: a summary that names the old path of a moved file is not told "not
   const r = check(dir, textOf(FIELDS(head, { Change: 'Moves `scripts/old/mover.mjs` to `scripts/new/mover.mjs`.' })));
   assert.equal(r.result.status, 'PASS', all(r));
   assert.doesNotMatch(all(r), /not a file in this diff/);
+});
+
+// Card pr-summary-impact-note: the optional "Impact:" line (how the change touches dev work). A missing line is a NOTE, never a FAIL.
+test('IM1: summaryFieldsOf returns the first Impact value, or null', () => {
+  assert.equal(summaryFieldsOf(textOf(FIELDS('abc1234', { Impact: 'You run one fewer command.' }))).impact, 'You run one fewer command.');
+  assert.equal(summaryFieldsOf(textOf(FIELDS('abc1234', { Impact: undefined }))).impact, null);
+  assert.equal(summaryFieldsOf('**Impact:** bold form\n').impact, 'bold form');
+});
+
+test('IM2: a missing Impact line is a NOTE that names it, never a FAIL, and the summary stays ok', () => {
+  const dir = makeRepo();
+  const r = check(dir, textOf(FIELDS(headOf(dir), { Impact: undefined })));
+  assert.equal(r.result.status, 'NOTE');
+  assert.equal(r.ok, true);
+  assert.match(all(r), /Impact/);
+});
+
+test('IM3: an empty or a repeated Impact line is a NOTE, never a FAIL', () => {
+  const dir = makeRepo();
+  const head = headOf(dir);
+  for (const text of [textOf(FIELDS(head, { Impact: '  ' })), `${textOf(FIELDS(head))}Impact: a second one.\n`]) {
+    const r = check(dir, text);
+    assert.equal(r.result.status, 'NOTE', all(r));
+    assert.equal(r.ok, true);
+    assert.match(all(r), /Impact/);
+  }
+});
+
+test('IM4: another FAIL-class problem stays first and still FAILs without an Impact line', () => {
+  const dir = makeRepo();
+  const r = check(dir, textOf(FIELDS(headOf(dir), { Impact: undefined, Branch: 'feat/other' })));
+  assert.equal(r.result.status, 'FAIL');
+  assert.match(r.result.detail, /Branch/);
+});
+
+test('IM5: a long Impact sentence and its words count against the file cap are NOTEs', () => {
+  const dir = makeRepo();
+  const long = `${Array.from({ length: 25 }, () => 'word').join(' ')}.`;
+  const r = check(dir, textOf(FIELDS(headOf(dir), { Impact: long })));
+  assert.equal(r.result.status, 'NOTE');
+  assert.match(all(r), /sentence in Impact has 25 words/);
 });

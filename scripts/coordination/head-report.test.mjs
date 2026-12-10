@@ -148,7 +148,7 @@ function makeEnv(repo, { bigList = false } = {}) {
   const list = listRoot(bigList);
   const summary = (extra = '') => write(repo.dir, '.claude/cache/pre-pr/summary.md', [
     'Branch: work', `Head: ${git(repo.dir, 'rev-parse', 'HEAD')}`, 'Base: main', `Problem: demo problem${extra}`, 'Change: demo change.',
-    'You will see: nothing.', 'Risk: Low, test only.', 'Not included: nothing.',
+    'You will see: nothing.', 'Risk: Low, test only.', 'Not included: nothing.', 'Impact: none.',
   ].join('\n') + '\n');
   /** Runs head-report in the repo. A fresh summary of the current head is written first unless noSummary. */
   const run = (args = [], { extraEnv = {}, noSummary = false, summaryExtra = '', lane = LANE } = {}) => {
@@ -419,7 +419,7 @@ test('H20: a summary detail that holds a listed id is withheld, the FLAG line st
   const repo = makeRepo(); const e = makeEnv(repo);
   write(repo.dir, '.claude/cache/pre-pr/summary.md', [
     `Branch: PR ${HOLD4}`, `Head: ${git(repo.dir, 'rev-parse', 'HEAD')}`, 'Base: main', 'Problem: demo problem', 'Change: demo change.',
-    'You will see: nothing.', 'Risk: Low, test only.', 'Not included: nothing.',
+    'You will see: nothing.', 'Risk: Low, test only.', 'Not included: nothing.', 'Impact: none.',
   ].join('\n') + '\n');
   const r = e.run(['--body', e.body], { noSummary: true });
   assert.equal(r.status, 1, r.all);
