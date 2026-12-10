@@ -5492,3 +5492,57 @@ describe('pr-checkpoint part 2c: the PR read comes from the checkout origin', ()
     expect(new Set(viewRepos(seen))).toEqual(new Set([APP_REPO]))
   })
 })
+
+// ---- part 2e: the engine calls of the tool carry the repo too (seat ruling 12-09: the facts call is in this card) --------------------
+// E1 the facts call carries --repo for an app origin      E2 so does the confirm call      E3 so does the ledger call (checkpoint.ledger on)
+// E4 an upstream or unreadable origin: no engine call carries --repo (a CCv3 checkout is unchanged)
+describe('pr-checkpoint part 2e: the engine facts, ledger and confirm calls name the checkout origin repo', () => {
+  const APP_REPO = 'Rev4nchist/factory-scratch-check'
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+  const engineArgs = (seen: { run: Run[] }) => seen.run.filter(r => r.argv.some(a => a.includes('pr-checkpoint.mjs'))).map(r => r.argv.slice(2))
+  const withRepo = (args: string[]) => args.includes('--repo') && args[args.indexOf('--repo') + 1] === APP_REPO
+  const press = async ($: Engine) => {
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+  }
+
+  test('E1 the facts call carries --repo <owner/name>', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await press($)
+    const facts = engineArgs(seen).filter(a => a.includes('--no-ledger'))
+    expect(facts.length).toBeGreaterThan(0)
+    expect(facts.every(withRepo), JSON.stringify(facts)).toBe(true)
+  })
+
+  test('E2 the confirm call carries --repo <owner/name>', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await press($)
+    const confirm = engineArgs(seen).filter(a => a.includes('--confirm'))
+    expect(confirm.length).toBe(1)
+    expect(withRepo(confirm[0]!), JSON.stringify(confirm)).toBe(true)
+  })
+
+  test('E3 the ledger call carries --repo <owner/name>', async ($, on) => {
+    const LEDGER_ON = { [CONFIG]: JSON.stringify({ checkpoint: { enforce: false, ledger: true } }) }
+    const spec = {
+      header: 'PR #7',
+      question: 'PR #7, band MID, 7 files.\nRecommended: CodeRabbit review.',
+      options: [{ label: 'Keep as draft ($0)', description: 'b' }, { label: 'CodeRabbit review (may cost up to $1.75) (Recommended)', description: 'a' }],
+    }
+    const ledger = { state: 'ask', ask: spec, reasked: 0, text: 'ask' }
+    const { seen } = world(on, { files: LEDGER_ON, origin: { stdout: APP }, json: { stdout: JSON.stringify({ ...engineJson(), ledger }) } })
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    const ledgerCalls = engineArgs(seen).filter(a => a.includes('--json') && !a.includes('--no-ledger'))
+    expect(ledgerCalls.length).toBeGreaterThan(0)
+    expect(ledgerCalls.every(withRepo), JSON.stringify(ledgerCalls)).toBe(true)
+  })
+
+  for (const [name, origin] of [['upstream', 'https://github.com/parcadei/Continuous-Claude-v3.git\n'], ['unreadable', undefined]] as const) {
+    test(`E4 ${name} origin: no engine call carries --repo`, async ($, on) => {
+      const { seen } = world(on, origin ? { origin: { stdout: origin } } : {})
+      await press($)
+      expect(engineArgs(seen).filter(a => a.includes('--repo'))).toEqual([])
+    })
+  }
+})
