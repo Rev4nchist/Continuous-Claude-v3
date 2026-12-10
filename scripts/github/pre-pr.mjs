@@ -2396,7 +2396,7 @@ async function startCrStep(args) {
   const state = { done: false, t0: performance.now() };
   let spawned;
   const ready = new Promise((resolve) => { spawned = resolve; });
-  state.promise = runCodeRabbit({ ...args, onSpawned: spawned }).finally(() => { state.done = true; spawned(); });
+  state.promise = runCodeRabbit({ ...args, onSpawned: spawned }).finally(() => { state.done = true; state.t1 = performance.now(); spawned(); }); // t1: the review's own end (crMs)
   state.promise.catch(() => {}); // awaited later: a rejection in between must not be an unhandled one
   await ready;
   return state;
@@ -2415,10 +2415,10 @@ export async function runPrePr(opts) {
   try { return await runPrePrSteps(opts, ctl); } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
 }
 
-/** The step result of a review that started early, with its wall time from its start. */
-async function awaitEarlyCr(cr, durations) {
+/** The step result of a review that started early, with its wall time from its start to the moment it settled (cr.t1), not to this await after the gates. */
+export async function awaitEarlyCr(cr, durations) {
   const r = await cr.promise;
-  if (r && typeof r === 'object') durations.set(r, Math.round(performance.now() - cr.t0));
+  if (r && typeof r === 'object') durations.set(r, Math.round((Number.isFinite(cr.t1) ? cr.t1 : performance.now()) - cr.t0));
   return r;
 }
 

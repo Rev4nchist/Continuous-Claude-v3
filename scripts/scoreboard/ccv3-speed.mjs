@@ -31,6 +31,7 @@ export const HOOK_FIX_AT = '2026-12-04T01:29:31.000Z';
 /** The CI workflow whose jobs are the baseline: the required checks of main. The small workflows (route, gitleaks) are not speed work. */
 export const CI_WORKFLOW = 'ccv3-checks.yml';
 const DAY_MS = 24 * 3600 * 1000;
+const MAX_WAIT_MS = 60 * 60 * 1000; // the run-lock wait limit (run-lock.mjs): a longer queued wait has no start to pair with
 
 /** The Monday (UTC, YYYY-MM-DD) of the week of a timestamp (ms, ISO text or Date), or null when it is not a time. */
 export function weekOf(ts) {
@@ -74,9 +75,12 @@ export function lockStarts(rows) {
   for (const r of rows) {
     if (!finite(r.ts)) continue;
     // A wait row with queued:false is a refusal that did not queue: that process exits 75 with no start, and a later process may reuse its pid.
-    if (r.event === 'wait' && r.queued !== false && r.pid !== undefined && !firstWait.has(r.pid)) firstWait.set(r.pid, r.ts);
+    // A queued wait that timed out writes no end row (run-lock.mjs waitForGrant): a wait older than the 60 minute limit is dead. A later wait of the same pid replaces it.
+    const old = firstWait.get(r.pid);
+    const dead = finite(old) && r.ts - old > MAX_WAIT_MS;
+    if (r.event === 'wait' && r.queued !== false && r.pid !== undefined && (!firstWait.has(r.pid) || dead)) firstWait.set(r.pid, r.ts);
     if (r.event === 'start') {
-      const w = firstWait.get(r.pid);
+      const w = dead ? undefined : old;
       starts.push({ ts: r.ts, head: String(r.head ?? ''), pid: r.pid, free: finite(r.free) ? r.free : null, load: finite(r.load) ? r.load : null, lockWaitMs: finite(w) && w <= r.ts ? r.ts - w : 0 });
       firstWait.delete(r.pid);
     }
