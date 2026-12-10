@@ -114,7 +114,7 @@ const unbilled = (status) => status === 529 || (status >= 400 && status < 500 &&
 
 // ---------- the client ----------
 
-function settings(options) {
+export function settings(options) {
   const { live = false, transport } = options;
   if (!live && !transport) throw new Error('api-credits: a transport is needed unless live: true is passed');
   return {

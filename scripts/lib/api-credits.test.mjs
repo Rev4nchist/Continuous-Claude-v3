@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createApiCredits, liveTransport, registryLevelCheck } from './api-credits.mjs';
+import { createApiCredits, liveTransport, registryLevelCheck, settings } from './api-credits.mjs';
 import { POOLS, periodOf, readState, reserve, setConsole, stateFile, summarize } from './api-ledger.mjs';
 import { scanCallers } from './api-credits-callers.mjs';
 import { childEnv } from './headless.mjs';
@@ -86,6 +86,22 @@ test('an unpriced parameter, a server tool, an image block and stale prices are 
 
 test('live is explicit: with no live flag and no transport the client refuses to exist', () => {
   assert.throws(() => createApiCredits({ stateDir: fresh('s') }), /live/);
+});
+
+// In live mode only the defaults run: any seam would let a caller replace a guard.
+const SEAMS = {
+  transport: async () => ({ status: 200, text: '{}' }), env: {}, now: () => NOW, root: '.', stateDir: '.', pricesPath: 'x.json',
+  readIdList: () => [], levelCheck: async () => null, lockOpts: {}, rename: () => {}, requireConsole: false,
+};
+for (const [seam, value] of Object.entries(SEAMS)) {
+  test(`live mode refuses the seam ${seam}`, () => {
+    assert.throws(() => createApiCredits({ live: true, [seam]: value }), /live mode takes no/);
+  });
+}
+
+test('live mode uses the real env and needs a Console figure; without live the env is empty unless it is passed', () => {
+  assert.deepEqual([settings({ live: true }).env, settings({ live: true }).requireConsole], [process.env, true]);
+  assert.deepEqual([settings({ transport: ok200 }).env, settings({ transport: ok200 }).requireConsole], [{}, false]);
 });
 
 test('the fake key never shows in a result, an error, the ledger, console output or a child env', async () => {
@@ -358,7 +374,7 @@ test('every id-list error and an unreadable REVIEW.md refuse', async () => {
 });
 
 test('live mode refuses a missing, old or drifted Console figure', async () => {
-  const c = client({ live: true });
+  const c = client({ requireConsole: true });
   const send = () => c.api.send({ workload: 'router-judge', body: body() });
   const file = stateFile(c.stateDir, 'B');
   assert.equal((await send()).reason, 'console');
