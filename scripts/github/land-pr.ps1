@@ -518,6 +518,30 @@ function Test-DecisionsEnforced {
   return ((Test-EnforceIn $RepoPath) -or (Test-EnforceIn (Join-Path $PSScriptRoot '..\..')))
 }
 
+# land.combined_check of review-router.config.json (card land-combined-check): 'enforce' refuses a PR whose merged tree fails the fast checks
+# and holds the sync until main CI is green; 'warn' (the default while the pilot runs) prints the same findings and never stops the land;
+# 'off' skips both. Of the two roots (-RepoPath and the checkout this script runs from) the stricter value wins; a value that is not one of
+# the three counts as 'enforce' (a typo must not switch a gate off). A missing or unreadable file gives the default 'warn'.
+function Get-CombinedCheckMode {
+  $rank = @{ off = 0; warn = 1; enforce = 2 }
+  $found = @()
+  foreach ($root in @($RepoPath, (Join-Path $PSScriptRoot '..\..'))) {
+    try {
+      $cfg = Join-Path $root 'review-router.config.json'
+      if (-not (Test-Path -LiteralPath $cfg)) { continue }
+      $value = (Get-Content -LiteralPath $cfg -Raw | ConvertFrom-Json).land.combined_check
+      if ($null -eq $value) { continue }
+      $word = "$value".ToLowerInvariant()
+      $found += $(if ($rank.ContainsKey($word)) { $word } else { 'enforce' })
+    } catch {
+      # A config that exists and cannot be read must not look like a quiet default. The other root, then the default 'warn', still decide.
+      Write-Host "  WARNING: land.combined_check: $cfg cannot be read ($("$($_.Exception.Message)".Split("`n")[0])). That root is ignored." -ForegroundColor Yellow
+    }
+  }
+  if (-not $found.Count) { return 'warn' }
+  return ($found | Sort-Object { $rank[$_] } | Select-Object -Last 1)
+}
+
 # Red CI checks on a head commit, one line each. Review bots are not CI: the Greptile app's check run and CodeRabbit's commit status
 # are review results, which -IgnoreReview skips (review-status.mjs reads them the same way). Red means a run that ended
 # failure, timed_out, startup_failure or action_required, or a commit status that is failure or error. Skipped, neutral,
@@ -674,6 +698,24 @@ if (-not $pull.merged -and -not $CleanupOnly) {
   if ($LASTEXITCODE) { Fail "migration gate refused #$Pr (exit $LASTEXITCODE). Nothing was merged. Apply the migration to the live database (drizzle-kit migrate, after reading the SQL), then re-run." }
   # One lander at a time: every check above is read-only and runs outside the lock. From here to the sync-cursor check only one run works.
   Hold-LandLock
+  # Combined check (card land-combined-check): two PRs that are green alone can break main once both are merged. Inside the lock the
+  # PR head is joined to the main tip in a throwaway worktree and the fast checks run there. Nothing is pushed or changed: the READY
+  # check, the Land tap and the stamp stay valid. A hung check is stopped at its time limit, so the lock is not held for ever.
+  $combinedMode = Get-CombinedCheckMode
+  if (-not $isCcv3Repo) {
+    Write-Host "  combined check skipped: it joins the PR head to the CCv3 main tip and runs the CCv3 checks, which do not fit $Repo"
+  }
+  if ($isCcv3Repo -and $combinedMode -ne 'off') {
+    Step "combined check for #$Pr ($combinedMode): the PR head joined to $Remote/main in a temp worktree"
+    $combinedOut = node (Join-Path $PSScriptRoot 'land-combined-check.mjs') --repo-path $RepoPath --remote $Remote --head $head --mode $combinedMode
+    $combinedCode = $LASTEXITCODE
+    $combinedOut | Out-Host
+    # Only enforce stops the land. In warn mode the helper itself exits 0 on a finding; a helper that did not run at all (node missing,
+    # a crash) is a warning too, so the pilot cannot strand a land.
+    if ($combinedCode -and $combinedMode -eq 'enforce') { Fail "combined check stopped #$Pr (exit $combinedCode). Nothing was merged. Read the line above: fix main or the PR, then re-run. land.combined_check = warn in review-router.config.json turns the stop into a warning." }
+    if ($combinedCode) { Write-Host "  WARNING (warn mode): the combined check did not run cleanly (exit $combinedCode). The land goes on." -ForegroundColor Yellow }
+    $done.Add("combined check ($combinedMode)")
+  }
   Step "merging #$Pr ($Method) pinned to head $($head.Substring(0,7))"
   $mergeCallAt = [DateTime]::UtcNow   # for the ledger's mergeCall
   $res = gh api "repos/$Repo/pulls/$Pr/merge" -X PUT -f "merge_method=$Method" -f "sha=$head" 2>&1
@@ -742,7 +784,26 @@ function Get-SyncStatus {
   [pscustomobject]@{ Ok = [bool](-not $err -and $cursor -and $cursor -eq $mainSha); Cursor = $cursor; Main = $mainSha; Error = $err }
 }
 if (-not $NoSync -and -not $syncWanted) { Write-Host "  sync skipped: not the CCv3 repo ($Repo)" }
-if ($syncWanted) {
+# Main CI gate (card land-combined-check): main goes live in ~/.claude only after the ccv3-checks workflow is green on the merge commit.
+# On red, on a timeout or on an unreadable answer the sync is HELD in enforce mode: the cursor stays where it was and the land exits 1
+# after the LANDED line, as for any unconfirmed sync. In warn mode the same finding is only a warning. It runs inside the held section,
+# so no second lander starts while it waits; the limit is 20 minutes (land-main-ci.mjs).
+$ciHold = ''
+$ciMode = Get-CombinedCheckMode
+if ($syncWanted -and $ciMode -ne 'off') {
+  $ciSha = if ($pull.merge_commit_sha) { "$($pull.merge_commit_sha)" } else { "$(git -C $RepoPath rev-parse main)".Trim() }
+  Step "wait for main CI on $($ciSha.Substring(0, [Math]::Min(7, $ciSha.Length))) before the sync ($ciMode)"
+  $ciOut = node (Join-Path $PSScriptRoot 'land-main-ci.mjs') --repo $Repo --sha $ciSha
+  $ciCode = $LASTEXITCODE
+  $ciOut | Out-Host
+  if ($ciCode) {
+    $ciWhy = "$($ciOut | Select-Object -Last 1)"
+    if (-not $ciWhy) { $ciWhy = "main CI is not green (exit $ciCode)" }
+    if ($ciMode -eq 'enforce') { $ciHold = $ciWhy }
+    else { Write-Host "  WARNING (warn mode): $ciWhy. The sync goes on." -ForegroundColor Yellow }
+  }
+}
+if ($syncWanted -and -not $ciHold) {
     # Always sync from a throwaway detached worktree of main, never from the primary checkout.
     # Other sessions share the primary checkout: on 2026-10-24 one switched it to a feature branch
     # mid-sync, and 8 of 10 synced hooks came from that branch while the cursor said main.
@@ -920,6 +981,7 @@ if ($remoteRef -and $primaryOnBranch) {
 }
 
 Write-Host "LANDED #${Pr}: $($done -join '; ')" -ForegroundColor Green
+if ($ciHold) { Write-Host "SYNC HELD: $ciHold. The sync cursor is unchanged. Fix main (or revert the merge), then sync by hand from a detached worktree of main (SYNC_MAIN_DETACHED=1, Git Bash) once CI is green." -ForegroundColor Red }
 if ($syncStatus) {
   $short = { param($s) if ($s) { $s.Substring(0, [Math]::Min(8, $s.Length)) } else { 'missing' } }
   if ($syncStatus.Ok) { Write-Host "SYNC CONFIRMED: cursor $(& $short $syncStatus.Cursor) equals main" -ForegroundColor Green }

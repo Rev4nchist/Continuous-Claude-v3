@@ -262,6 +262,10 @@
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },
     {
+      "path": "scripts/github/land-pr-combined.test.ps1",
+      "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
+    },
+    {
       "path": "scripts/github/land-pr-e2e-copy.test.ps1",
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },
@@ -508,7 +512,15 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/github/land-combined-check.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
       "path": "scripts/github/land-decision.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
+      "path": "scripts/github/land-main-ci.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
     {
