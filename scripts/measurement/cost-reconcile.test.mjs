@@ -426,6 +426,20 @@ test('E1 a run leaves the projects folder as it was and --no-run-state writes no
   assert.equal(kinds(lines, 'summary').length, 1);
 });
 
+test('A1 reconcile() reports the API pool ledgers: a line per pool, a warn at 80 percent exits 10, a fail at 90 exits 1', () => {
+  const env = makeEnv([cleanSession(1)]);
+  const apiState = join(env.root, 'api-state');
+  mkdirSync(apiState, { recursive: true });
+  const seed = (microUsd) => writeFileSync(join(apiState, 'api-credits-pool-B.json'), JSON.stringify({ version: 1, console: null, open: [], rows: [{ microUsd, at: new Date().toISOString(), settledAt: new Date().toISOString() }] }));
+  for (const [microUsd, level, exit] of [[80_000_000, 'warn', 10], [90_000_000, 'fail', 1]]) {
+    seed(microUsd);
+    const { lines, exitCode } = reconcile(opts(env, { apiState }));
+    assert.equal(kinds(lines, 'api-pool')[0].spentUsd, microUsd / 1e6);
+    assert.equal(kinds(lines, 'finding').find((f) => f.code === 'api-pool').level, level);
+    assert.equal(exitCode, exit);
+  }
+});
+
 test('E5 the fake clean session gives the hand-made residual per model and per session', () => {
   const env = makeEnv([cleanSession(1)]);
   const { lines } = reconcile(opts(env));
