@@ -757,18 +757,19 @@ function labelNames(text) {
  * (gh resolves the current branch's PR, fork-aware). That call cannot be pinned with -R, and origin here is parcadei, so its
  * answer counts only when the PR url is in DEFAULT_REPO.
  */
-function readPrView() {
+export function readPrView(repo, branchOf = () => git(['branch', '--show-current']).trim()) {
   const none = viewFields('');
   let branch;
-  try { branch = git(['branch', '--show-current']).trim(); } catch { return none; }
+  try { branch = branchOf(); } catch { return none; }
   if (!branch) return none;
   const gh = ghRunner();
-  const pinned = gh(['pr', 'view', branch, '--json', 'labels,number,author', ...REPO_ARGS]);
+  // Card decision-gate-origin-repo-aware (part 2d): a factory app repo names its own repo; no repo keeps DEFAULT_REPO.
+  const pinned = gh(['pr', 'view', branch, '--json', 'labels,number,author', ...repoArgsOf(repo)]);
   if (pinned.status === 0) return viewFields(pinned.stdout);
   const open = gh(['pr', 'view', '--json', 'labels,url,number,author']);
   let url = '';
   try { url = String(JSON.parse(open.stdout).url ?? ''); } catch { /* no JSON: not read */ }
-  return open.status === 0 && url.startsWith(`https://github.com/${DEFAULT_REPO}/pull/`) ? viewFields(open.stdout) : none;
+  return open.status === 0 && url.startsWith(`https://github.com/${repo ?? DEFAULT_REPO}/pull/`) ? viewFields(open.stdout) : none;
 }
 
 const hasMatrix = (configText) => { try { return Boolean(JSON.parse(configText).matrix); } catch { return false; } };
@@ -798,8 +799,8 @@ const PROBE_VIEW_TIMEOUT_MS = 20000;
 const PAID_VIEW_TIMEOUT_MS = 20000;
 
 /** `gh pr view <n>` says the PR is OPEN, a draft, and has that number. Any gh error or odd answer is false. */
-function openDraft(pr) {
-  const r = ghRunner(process.env, PROBE_VIEW_TIMEOUT_MS)(['pr', 'view', String(pr), '--json', 'state,isDraft,number', ...REPO_ARGS]);
+export function openDraft(pr, repo) {
+  const r = ghRunner(process.env, PROBE_VIEW_TIMEOUT_MS)(['pr', 'view', String(pr), '--json', 'state,isDraft,number', ...repoArgsOf(repo)]);
   if (r.status !== 0) return false;
   try { const o = JSON.parse(r.stdout); return o.state === 'OPEN' && o.isDraft === true && o.number === pr; } catch { return false; }
 }
@@ -812,7 +813,7 @@ function probeGate({ opts, view, facts, policy }) {
   return () => {
     if (opts.probe !== true || !Number.isInteger(opts.pr)) return false;
     if (view.number !== null && view.number !== opts.pr) return false;
-    return questionShown(recommend(facts, policy)) && openDraft(opts.pr);
+    return questionShown(recommend(facts, policy)) && openDraft(opts.pr, opts.repo);
   };
 }
 
@@ -820,10 +821,10 @@ function probeGate({ opts, view, facts, policy }) {
  * The live capacity fact (capacity-fact.mjs). It reads the PR comments and, behind the probe gate, may post one "@coderabbitai rate limit" comment, so it
  * runs only when the stamp lets the checkpoint go on. Dependabot: the --dependabot flag, the commit authors or the PR author. Never throws.
  */
-function readCapacity({ now, stamp, view, pr, dependabot, policy, gate }) {
+function readCapacity({ now, stamp, view, pr, dependabot, policy, gate, repo }) {
   if (!stamp) return idleCapacity(now);
   try {
-    return capacityFact({ now, pr, dependabot: dependabot || /dependabot/i.test(view.author), policy, probe: gate, root: workTop() });
+    return capacityFact({ now, pr, dependabot: dependabot || /dependabot/i.test(view.author), policy, probe: gate, root: workTop(), ...(repo ? { repo } : {}) });
   } catch {
     return idleCapacity(now);
   }
@@ -837,7 +838,7 @@ function gatherFacts(configText, stateDir, readMonth = ledgerMonthFiles, opts = 
   const dependabot = isDependabotAuthors(git(['log', '--format=%ae', `${base}..HEAD`]));
   const stamp = readStamp(stateDir);
   // The band needs the labels (risk:high), and the capacity fact needs the PR number. Read the view only when the stamp lets the checkpoint go on.
-  const view = stamp ? readPrView() : viewFields('');
+  const view = stamp ? readPrView(opts.repo) : viewFields('');
   const labels = hasMatrix(configText) && stamp ? { labels: view.labels } : {};
   const now = new Date().toISOString();
   // The engine records join the facts only when a record exists, so a head with none gives the same facts as before (re-cr-rule2).
@@ -848,7 +849,7 @@ function gatherFacts(configText, stateDir, readMonth = ledgerMonthFiles, opts = 
   const policy = opts.policy ?? parsedOr(configText, {});
   const asDependabot = dependabot || opts.dependabot === true;
   const gate = probeGate({ opts, view, facts: { ...facts, dependabot: asDependabot }, policy });
-  const capacity = readCapacity({ now, stamp, view, pr: opts.pr ?? view.number, dependabot: asDependabot, policy, gate });
+  const capacity = readCapacity({ now, stamp, view, pr: opts.pr ?? view.number, dependabot: asDependabot, policy, gate, repo: opts.repo });
   // The blind draw joins the facts only at a rate above 0, so the salt file is never read while sampling is off (the default).
   const sample = sampleFactOf({ pr: opts.pr ?? view.number, policy });
   return { ...facts, capacity, ...(sample ? { blind_sample: sample } : {}) };
@@ -1008,12 +1009,14 @@ function dropUsage(o) {
 }
 
 /** A message for bad usage, or null. Checked before anything is read or written. */
-function usageProblem(o) {
+export function usageProblem(o) {
   const confirm = o['--confirm'] !== undefined;
   const apply = o['--apply'] !== undefined;
   if (o['--drop-taps'] === true) return o['--pr'] !== undefined && !/^[1-9]\d*$/.test(o['--pr']) ? '--pr needs a PR number' : dropUsage(o);
   if (o['--pr'] !== undefined && !apply && !/^[1-9]\d*$/.test(o['--pr'])) return '--pr needs a PR number';
-  if (o['--repo'] !== undefined && !apply) return '--repo needs --apply';
+  // --repo (a factory app repo) goes with --apply, --confirm or --json: every mode that reads or writes the PR's repo.
+  if (o['--repo'] !== undefined && !apply && !confirm && o['--json'] !== true) return '--repo needs --apply, --confirm or --json';
+  if (o['--repo'] !== undefined && !validRepo(o['--repo'])) return '--repo needs an owner/name';
   if (confirm && apply) return '--confirm and --apply cannot be combined';
   if (confirm) return confirmUsage(o);
   if (apply) return applyUsage(o);
@@ -1051,7 +1054,7 @@ function inputsOf(o, stateDir, probe = false) {
   const yaml = workFile('.coderabbit.yaml');
   const policy = { ...JSON.parse(configText), path_filters: pathFiltersFrom(existsSync(yaml) ? readFileSync(yaml, 'utf8') : '') };
   const factsFile = o['--facts'];
-  const facts = factsFile ? JSON.parse(readFileSync(factsFile, 'utf8')) : gatherFacts(configText, stateDir, undefined, { dependabot: o['--dependabot'] === true, probe, pr: o['--pr'] === undefined ? null : Number(o['--pr']), policy });
+  const facts = factsFile ? JSON.parse(readFileSync(factsFile, 'utf8')) : gatherFacts(configText, stateDir, undefined, { dependabot: o['--dependabot'] === true, probe, pr: o['--pr'] === undefined ? null : Number(o['--pr']), policy, repo: o['--repo'] });
   if (factsFile && o['--confirm'] !== undefined && !('stamp' in facts)) facts.stamp = readStamp(stateDir);
   if (o['--dependabot']) facts.dependabot = true;
   return { facts, policy };
