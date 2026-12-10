@@ -117,7 +117,8 @@ export function exceptionsOf(input) {
     for (const m of landed) {
       const at = ms(m.mergedAt);
       if (at === null || nowMs - at > AUDIT_WINDOW || nowMs - at < STALL_MIN.readyNoPrecheck * MIN) continue;
-      const has = rows.some((r) => r.row.kind === 'land-recheck' && (sameHead(r.row.head, m.sha) || sameHead(r.row.facts?.sha, m.sha)));
+      // post-land.mjs writes head = the PR head and facts.mergeSha (never facts.sha): join on the merge sha there, and on the PR number as a second key.
+      const has = rows.some((r) => r.row.kind === 'land-recheck' && (sameHead(r.row.head, m.sha) || sameHead(r.row.facts?.sha, m.sha) || sameHead(r.row.facts?.mergeSha, m.sha) || (Number.isInteger(r.row.facts?.pr) && r.row.facts.pr === m.pr)));
       if (!has) add('merge-no-recheck', String(m.pr), `PR ${m.pr} merged ${ageMin(nowMs, at)} min ago (${head8(m.sha)}) with no land-recheck row`);
     }
   }
