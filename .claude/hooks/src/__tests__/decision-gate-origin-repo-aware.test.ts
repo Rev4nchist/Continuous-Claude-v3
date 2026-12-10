@@ -213,6 +213,12 @@ describe('O: the push rule reads the origin url, not the name origin', () => {
     expect(verdict(bash(R.cc, `Set-Location ${R.a}; git push origin feat`))).toBe('deny:push-origin');
     expect(verdict(bash(R.cc, `sl ${R.a}; git push origin feat`))).toBe('deny:push-origin');
   });
+  // PR 1025 CodeRabbit finding (decision-gate.ts:2618): a command before && can fail and skip the Set-Location, so the push runs in CCv3.
+  it('E10: the Set-Location follows && (it may be skipped): denies', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `git diff --exit-code && Set-Location -LiteralPath '${R.u}'; git push origin feat`))).toBe('deny:push-origin');
+  });
   it('E6: two app Set-Locations (a second folder after the first): denies', () => {
     clearStore();
     tapShip(`${APP_REPO}@feat`);
