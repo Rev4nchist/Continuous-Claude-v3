@@ -9,7 +9,8 @@
  *   land-word.mjs precheck --pr N --lane L [--repo o/r]
  *       PASS only when: the PR is open and not merged; its head is a GO head of lane L (a go or go-kept row in the seat facts store); mergeable_state is
  *       clean; every check-run of the head (all pages, per_page 100) is completed with success or skipped; the combined commit status is success, or
- *       has no statuses at all. It writes a land-precheck row (PASS or FAIL). A PR that gh cannot read is exit 2 and writes no row.
+ *       has no statuses at all; and the review:none pick check (land-none-check.mjs, a child) holds for an open PR: its exit 1 is a cause, any other
+ *       non-zero exit fails closed. It writes a land-precheck row (PASS or FAIL). A PR that gh cannot read is exit 2 and writes no row.
  *   land-word.mjs word --pr N --lane L [--pr M --lane K ...] [--repo o/r] [--sender-lane ID]
  *       One action for several READY PRs: a precheck for each, then words/land-word.txt to the owner of the lane (send-word, owner-of). A PR that
  *       fails its precheck gets no word and is named. Exit 1 when any PR failed.
@@ -103,8 +104,27 @@ export function ciFacts(gh, repo, head) {
 
 const isGoHead = (env, lane, head) => ['go', 'go-kept'].some((kind) => readRows({ kind, lane, head }, { env }).length > 0);
 
+/**
+ * The review:none pick check, run before the Land tap (card land-precheck-none-pick). It ran only inside the land step, so a stale or missing pick
+ * stopped a land after Dave had tapped. It spawns the land-none-check.mjs entry and never imports its core: the entry checks the band code against
+ * the base before any of it loads. The entry decides the band: below HIGH it needs no record and exits 0. Gate D of the land step stays.
+ * Returns a cause text, or null. Exit 1 is a refusal; every other non-zero exit (2, a spawn that died) fails closed.
+ */
+function nonePickCause({ pr, repo, head }, deps) {
+  const args = [String(pr), '--repo', repo, '--head', head];
+  // A PR of another repo has the app's base branch; the band code lives on CCv3's main.
+  if (repo !== DEFAULT_REPO) args.push('--band-base', 'main');
+  const r = deps.run(path.join(REPO_ROOT, 'scripts', 'github', 'land-none-check.mjs'), args);
+  if (r.status === 0) return null;
+  const said = String(r.stdout || r.stderr || '').split(/\r?\n/).find((l) => l.trim())?.trim() ?? 'no output';
+  return r.status === 1
+    ? `review:none pick check refused: ${said}. The builder calls pr_checkpoint for this head, then the precheck runs again`
+    : `review:none pick check could not decide (exit ${r.status}): ${said}`;
+}
+
 /** The causes (a list of short texts) that stop a land for this pull, read from GitHub: empty means every fact holds. */
-function causesOf({ pull, pr, lane, repo }, gh, env) {
+function causesOf({ pull, pr, lane, repo }, deps) {
+  const { gh, env } = deps;
   if (pull.merged) return [`PR ${pr} is already merged`];
   if (pull.state !== 'open') return [`PR ${pr} is not open (${pull.state})`];
   const head = pull.head.sha;
@@ -113,6 +133,8 @@ function causesOf({ pull, pr, lane, repo }, gh, env) {
   if (pull.mergeable_state !== 'clean') causes.push(`mergeable_state is ${pull.mergeable_state}, not clean`);
   const ci = ciFacts(gh, repo, head);
   causes.push(...ci.hard, ...ci.running);
+  const pick = nonePickCause({ pr, repo, head }, deps);
+  if (pick) causes.push(pick);
   return causes;
 }
 
@@ -121,7 +143,7 @@ export function precheck({ pr, lane, repo }, deps) {
   const { gh, env } = deps;
   const pull = gh(`repos/${repo}/pulls/${pr}`);
   const head = pull.head.sha;
-  const causes = causesOf({ pull, pr, lane, repo }, gh, env);
+  const causes = causesOf({ pull, pr, lane, repo }, deps);
   const ok = causes.length === 0;
   writeRow({ kind: 'land-precheck', lane, head, files: [], result: ok ? 'PASS' : 'FAIL', facts: { pr, causes }, writer: `land-word precheck PR ${pr}` }, { env, now: deps.now().toISOString() });
   const lines = ok ? [`PASS precheck PR ${pr} at head ${short(head)} (lane ${lane})`] : [`FAIL precheck PR ${pr}: ${causes.join('; ')}`];
