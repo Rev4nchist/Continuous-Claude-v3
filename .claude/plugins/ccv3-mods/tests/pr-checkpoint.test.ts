@@ -1719,14 +1719,29 @@ describe('pr-checkpoint: the free-slot queue lock (Lock A path, Lock B text)', (
     ['one long token before the module', `${'a'.repeat(400_000)}slot-queue.mjs tick`],
     ['glob chars', `node ${'*?['.repeat(120_000)}slot-queue`],
   ]
+  // Card plugin-f13-timing. The call through the test harness costs about 200 ms for 400k characters before the lock reads a byte, and the "quotes and
+  // carets" line costs the lock about 220 ms more: a fixed 500 ms limit failed about half the time (504 ms, 572 ms, alone). Load only ever adds time, so
+  // each row takes the FASTEST of 3 calls (a median of 3 still failed once at load 43: 978 ms). It compares that with the fastest of 3 calls of a control
+  // line of the same length through the same harness. The limit is the larger of 1000 ms and 6 times the control. A quadratic pattern (about 3 s at 400k)
+  // and a lock that works 10 times harder (about 1.9 s for "quotes and carets") both fail it; a normal run is about 0.5 s.
+  const bestMs = async ($: Engine, command: string, runs = 3): Promise<number> => {
+    let best = Infinity
+    for (let i = 0; i < runs; i += 1) {
+      const t0 = performance.now()
+      await shell($, command)
+      best = Math.min(best, performance.now() - t0)
+    }
+    return best
+  }
+  const CONTROL = 'x '.repeat(200_000)
   for (const [label, command] of LONG) {
-    test(`F13 a 400k-character line (${label}) is judged in under 500 ms`, async ($, on) => {
+    test(`F13 a 400k-character line (${label}) is judged within 6 times a control line (floor 1000 ms)`, async ($, on) => {
       world(on)
       await start($)
       await shell($, 'git status')
-      const t0 = performance.now()
-      await shell($, command)
-      expect(performance.now() - t0).toBeLessThan(500)
+      const control = await bestMs($, CONTROL)
+      const row = await bestMs($, command)
+      expect(row, `fastest of 3: ${row.toFixed(0)} ms, control ${control.toFixed(0)} ms`).toBeLessThan(Math.max(1000, 6 * control))
     })
   }
 

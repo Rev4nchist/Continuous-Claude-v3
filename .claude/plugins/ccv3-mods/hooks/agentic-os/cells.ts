@@ -30,8 +30,26 @@ const ELLIPSIS = '…'
 /** Most pane text is this: every letter is one cell, so the length is the width and no step is built. */
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/
 
-/** The cells of one code point. Plain ASCII and Latin skip the tables. */
-const cellsOf = (code: number): number => (code < 0x300 ? 1 : inside(ZERO, code) ? 0 : inside(WIDE, code) ? 2 : 1)
+/** The cells of one code point by the tables. Marks (ZERO) win over wide (WIDE) where they overlap. */
+const measure = (code: number): number => (inside(ZERO, code) ? 0 : inside(WIDE, code) ? 2 : 1)
+
+/**
+ * The tables hold about 70 ranges, and a scan of them for each letter made a wrap of CJK or emoji text take about 35 ms. A code point is
+ * measured once and kept here (-1 = not measured yet). The array is made on first use, 1.1 MB, one byte for each code point.
+ */
+let MEMO: Int8Array | undefined
+const memoOf = (): Int8Array => (MEMO ??= new Int8Array(0x110000).fill(-1))
+
+/** The cells of one code point. Plain ASCII and Latin skip the tables and the memo. */
+const cellsOf = (code: number): number => {
+  if (code < 0x300) return 1
+  const memo = memoOf()
+  const seen = memo[code] ?? -1
+  if (seen >= 0) return seen
+  const cells = measure(code)
+  memo[code] = cells
+  return cells
+}
 
 /** One step: the code point at `at`, the zero-width marks that follow it, and where they end. */
 const stepAt = (text: string, at: number): { end: number; cells: number } => {
