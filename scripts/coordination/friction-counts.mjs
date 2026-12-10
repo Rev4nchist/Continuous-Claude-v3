@@ -77,7 +77,7 @@ export function parseRuns(text) {
       const failing = r.failing === undefined ? null : r.failing; // a hook-build end row has no failing key (run-lock.mjs): the same as null
       const ok = (r.result === 'PASS' || r.result === 'FAIL') && Number.isFinite(r.minutes) && (failing === null || typeof failing === 'string');
       const key = { kind: kindOf(r), pid: pidOf(r) };
-      if (ok) rows.push({ ts: r.ts, event: 'end', ...key, error: false, fail: r.result === 'FAIL', failing: nameOf(failing), minutes: r.minutes });
+      if (ok) rows.push({ ts: r.ts, event: 'end', ...key, error: false, fail: r.result === 'FAIL', failing: nameOf(failing), minutes: r.minutes, flaky: Array.isArray(r.flakes) && r.flakes.length > 0 });
       else if (r.result === 'ERROR' && Number.isFinite(r.minutes)) rows.push({ ts: r.ts, event: 'end', ...key, error: true }); // a run that died: no failing step, counted apart from FAIL
       else skipped += 1;
     }
@@ -103,7 +103,7 @@ export function tapCounts(rows, now, days) {
 
 /** Starts, ends, FAILs and FAILs under 1 minute in the window, the last two with a count per failing step (most first, then by name), and ERROR ends (counted in ends, never in FAIL). The by-maps have no prototype: a step named "constructor" is a key, not a function. */
 export function runCounts(rows, now, days, live = new Set()) {
-  const out = { starts: 0, ends: 0, fail: 0, failBy: Object.create(null), quick: 0, quickBy: Object.create(null), error: 0, lost: 0, hook: { starts: 0, ends: 0, lost: 0 } };
+  const out = { starts: 0, ends: 0, fail: 0, failBy: Object.create(null), quick: 0, quickBy: Object.create(null), error: 0, lost: 0, flaky: 0, hook: { starts: 0, ends: 0, lost: 0 } };
   const open = new Map(); // `${kind}:${pid}` -> starts minus ends in the window
   for (const r of rows) {
     if (!inWindow(r.ts, now, days)) continue;
@@ -115,6 +115,7 @@ export function runCounts(rows, now, days, live = new Set()) {
     side.ends += 1;
     if (r.kind === 'hook-build') continue; // FAIL, quick FAIL and ERROR count pre-pr runs only
     if (r.error) { out.error += 1; continue; }
+    if (r.flaky) out.flaky += 1; // card node-flake-ledger: a run with a FLAKE file counts once, whatever the number of files
     if (!r.fail) continue;
     out.fail += 1;
     out.failBy[r.failing] = (out.failBy[r.failing] || 0) + 1;
@@ -145,7 +146,7 @@ export function buildLine(taps, runs, days) {
   if (runs) {
     const count = (name, label, n) => { fields.push({ name, text: `${label} ${n}` }); return `${label} ${n}`; };
     runText = `pre-pr (${days}d): ${count('pre-pr starts', 'starts', runs.starts)} ${count('pre-pr ends', 'ends', runs.ends)}`
-      + ` ${count('pre-pr FAIL count', 'FAIL', runs.fail)}${byList(runs.failBy)} ${count('pre-pr FAIL<1min count', 'FAIL<1min', runs.quick)}${byList(runs.quickBy)} ${count('pre-pr ERROR count', 'ERROR', runs.error)} ${count('pre-pr lost count', 'lost', runs.lost)}`
+      + ` ${count('pre-pr FAIL count', 'FAIL', runs.fail)}${byList(runs.failBy)} ${count('pre-pr FAIL<1min count', 'FAIL<1min', runs.quick)}${byList(runs.quickBy)} ${count('pre-pr ERROR count', 'ERROR', runs.error)} ${count('pre-pr lost count', 'lost', runs.lost)}${runs.flaky > 0 ? ` ${count('pre-pr FLAKE count', 'FLAKE', runs.flaky)}` : ''}`
       + ` | hook-build (${days}d): ${count('hook-build starts', 'starts', runs.hook.starts)} ${count('hook-build ends', 'ends', runs.hook.ends)} ${count('hook-build lost count', 'lost', runs.hook.lost)}`;
     for (const k of Object.keys(runs.failBy)) fields.push({ name: 'pre-pr FAIL step name', text: k });
     for (const k of Object.keys(runs.quickBy)) fields.push({ name: 'pre-pr FAIL<1min step name', text: k });
