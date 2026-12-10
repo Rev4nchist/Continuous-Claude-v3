@@ -63,6 +63,12 @@
  *   5. Every candidate inside its 10 minutes: approve, files unmarked. The change is asked at a later Stop.
  *      Known limit: with one session on a board, that is the session's next Stop after the window.
  *
+ * Wait nudge (card comms-latency, part 2; shared/wait-nudge.ts and shared/wait-nudge-run.ts). When the publish gate gives no block, main()
+ * reads the notes of the session's active lanes (one query, 500 ms in all, shared/pg-client.ts). A note with a real WAITS ON and no live
+ * wake-watch heartbeat, or WAITS ON nothing with a NEXT step, blocks ONCE for that session and note text (state file
+ * ~/.claude/state/wait-nudge/<session>.json). stop_hook_active, a headless run, a slow read, any error or a failed record write: no block.
+ * This is the one place where this hook reads the database, so `pg` is now in the Stop bundle.
+ *
  * Approve (no output: no stdout, no stderr, exit 0) when:
  *   - stop_hook_active is true (Claude Code is already continuing because of a Stop hook)
  *   - the entrypoint starts with "sdk" (headless claude -p has no Artifact tool);
@@ -664,8 +670,14 @@ async function readStdin(): Promise<string> {
 async function main(): Promise<void> {
   const input = await readStdin();
   if (!input.trim()) return;
-  const { output } = stopGate(JSON.parse(input));
-  if (output) console.log(JSON.stringify(output));
+  const payload: unknown = JSON.parse(input);
+  const { output } = stopGate(payload);
+  if (output) { console.log(JSON.stringify(output)); return; }
+  // Card comms-latency part 2: after the publish gate gave no block, a holder whose lane note waits on something with no live wake-watch
+  // (or names a NEXT step and nothing it waits on) gets one block per note text. Fail open: a slow read or any error gives no block.
+  const { stopWaitNudge, realDeps } = await import('./shared/wait-nudge-run.js');
+  const nudge = await stopWaitNudge(payload, process.env, realDeps());
+  if (nudge.output) console.log(JSON.stringify(nudge.output));
 }
 
 // Basename check, not only VITEST: the reminder hook imports this file, and its bundle must not run this
