@@ -904,11 +904,19 @@ function recordProblem(record) {
 /** Every gh call names the fork: gh otherwise picks the repo from the cwd remotes, where origin is parcadei (review-router.mjs and review-status.mjs pin it too). */
 const REPO_ARGS = ['-R', DEFAULT_REPO];
 
+/**
+ * Card decision-gate-origin-repo-aware (part 2): --apply takes --repo <owner/name> for a factory app PR. Only a plain owner/name is a repo: no flag, no path,
+ * no dot name, no third part. Anything else is refused before a gh call. No repo keeps DEFAULT_REPO (REPO_ARGS), byte for byte.
+ */
+const REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
+export const validRepo = (repo) => typeof repo === 'string' && REPO_NAME.test(repo) && !repo.split('/').some((p) => p === '.' || p === '..');
+const repoArgsOf = (repo) => (repo === undefined ? REPO_ARGS : ['-R', repo]);
+
 const firstLine = (text) => String(text ?? '').trim().split('\n')[0];
 const failed = (error) => ({ ok: false, error });
 
-function readPr(pr, gh) {
-  const r = gh(['pr', 'view', String(pr), '--json', 'isDraft,headRefOid,labels', ...REPO_ARGS]);
+function readPr(pr, gh, repoArgs = REPO_ARGS) {
+  const r = gh(['pr', 'view', String(pr), '--json', 'isDraft,headRefOid,labels', ...repoArgs]);
   if (r.status !== 0) return { error: `Could not read PR #${pr} (${firstLine(r.stderr)}).` };
   try { return JSON.parse(r.stdout); } catch { return { error: `Could not read PR #${pr}: gh gave no JSON.` }; }
 }
@@ -931,10 +939,12 @@ Checkpoint: ${record.pathway} at ${record.head.slice(0, 7)}, chosen in /pathway.
  * pathway-confirmed comment, then mark it ready. A failed label never reaches ready: a ready PR with no label would be routed with no pathway.
  * A failed comment never reaches ready either: the router counts a ready_for_review as a new checkpoint only with that comment (PR D).
  */
-export function applyPathway({ pr, record, gh }) {
+export function applyPathway({ pr, record, gh, repo }) {
   const bad = recordProblem(record);
   if (bad) return failed(bad);
-  const live = readPr(pr, gh);
+  if (repo !== undefined && !validRepo(repo)) return failed(`The repo ${JSON.stringify(repo)} is not an owner/name. No gh call was made.`);
+  const REPO_ARGS = repoArgsOf(repo); // shadows the module default: every call below names the chosen repo
+  const live = readPr(pr, gh, REPO_ARGS);
   if (live.error) return failed(live.error);
   if (live.isDraft !== true) return failed(`PR #${pr} is not a draft, so the pathway is not applied.`);
   if (String(live.headRefOid).toLowerCase() !== record.head.toLowerCase()) {
@@ -960,7 +970,7 @@ function ghRunner(env = process.env, timeout = undefined) {
 
 // ---------- CLI ----------
 
-const VALUE_FLAGS = ['--facts', '--config', '--confirm', '--by', '--body', '--state-dir', '--apply', '--pr', '--repick-since'];
+const VALUE_FLAGS = ['--facts', '--config', '--confirm', '--by', '--body', '--state-dir', '--apply', '--pr', '--repick-since', '--repo'];
 const BOOL_FLAGS = ['--json', '--dependabot', '--probe', '--no-ledger', '--ask-anyway', '--drop-taps'];
 const PATHWAYS = ['none', 'coderabbit', 'both', 'wait'];
 
@@ -985,6 +995,7 @@ function confirmUsage(o) {
 
 function applyUsage(o) {
   if (!/^[1-9]\d*$/.test(o['--apply'])) return '--apply needs a PR number';
+  if (o['--repo'] !== undefined && !validRepo(o['--repo'])) return '--repo needs an owner/name';
   const stray = ['--facts', '--config', '--body', '--by', '--json', '--dependabot', '--probe', '--pr', '--ask-anyway', '--repick-since', '--drop-taps'].find((k) => o[k] !== undefined);
   return stray ? `${stray} is not an --apply flag: it takes --state-dir only` : null;
 }
@@ -1002,6 +1013,7 @@ function usageProblem(o) {
   const apply = o['--apply'] !== undefined;
   if (o['--drop-taps'] === true) return o['--pr'] !== undefined && !/^[1-9]\d*$/.test(o['--pr']) ? '--pr needs a PR number' : dropUsage(o);
   if (o['--pr'] !== undefined && !apply && !/^[1-9]\d*$/.test(o['--pr'])) return '--pr needs a PR number';
+  if (o['--repo'] !== undefined && !apply) return '--repo needs --apply';
   if (confirm && apply) return '--confirm and --apply cannot be combined';
   if (confirm) return confirmUsage(o);
   if (apply) return applyUsage(o);
@@ -1171,7 +1183,7 @@ function runApply(o) {
   const stateDir = o['--state-dir'] ?? defaultStateDir();
   let record = null;
   try { record = JSON.parse(readFileSync(path.join(stateDir, path.basename(PATHWAY_REL)), 'utf8')); } catch { /* recordProblem names the missing record */ }
-  const r = applyPathway({ pr: o['--apply'], record, gh: ghRunner() });
+  const r = applyPathway({ pr: o['--apply'], record, gh: ghRunner(), repo: o['--repo'] });
   if (!r.ok) return refuse(r.error);
   console.log(`pr-checkpoint: PR #${o['--apply']} labelled ${record.label} and marked ready.`);
 }
