@@ -262,6 +262,10 @@
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },
     {
+      "path": "scripts/github/land-pr-combined.test.ps1",
+      "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
+    },
+    {
       "path": "scripts/github/land-pr-e2e-copy.test.ps1",
       "reason": "shell or PowerShell test run by hand: Windows or Git Bash, some touch real state; no gate runs it"
     },
@@ -508,7 +512,15 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/github/land-combined-check.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
       "path": "scripts/github/land-decision.test.mjs",
+      "reason": "pre-pr gate only; CI has no step"
+    },
+    {
+      "path": "scripts/github/land-main-ci.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
     {
@@ -857,6 +869,14 @@
     },
     {
       "path": "scripts/scheduled/scheduled-state-backup.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/scheduled/scheduled-worktree-reaper.test.mjs",
+      "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
+    },
+    {
+      "path": "scripts/worktree/reap-worktrees.e2e.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
     {
