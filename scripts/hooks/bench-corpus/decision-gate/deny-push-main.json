@@ -1,0 +1,14 @@
+{
+  "guard": "decision-gate",
+  "kind": "deny",
+  "name": "push-main",
+  "expect": [
+    "deny"
+  ],
+  "payload": {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git push origin main"
+    }
+  }
+}

@@ -27,6 +27,7 @@ scripts/github/pr-spend.test.mjs ci
 scripts/github/test-scripts-list.test.mjs
 scripts/harness-doctor-cleanup.test.mjs
 scripts/harness-doctor.test.mjs ci
+scripts/hooks/bench-corpus.test.mjs
 scripts/hooks/hook-coverage-ratchet.test.mjs ci
 scripts/lib/resolve-deps.test.mjs ci
 scripts/lib/spawn-hidden.test.mjs ci
@@ -83,6 +84,7 @@ scripts/scheduled/scheduled-reminder-tick.test.mjs
 scripts/scheduled/scheduled-state-backup.test.mjs
 scripts/scheduled/scheduled-worktree-reaper.test.mjs
 scripts/scheduled/zip-lite.test.mjs
+scripts/scoreboard/ccv3-speed.test.mjs
 scripts/settings/apply-registrations.test.mjs
 scripts/settings/fixture-registration-check.test.mjs
 scripts/settings/remove-registrations.test.mjs

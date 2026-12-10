@@ -1,0 +1,174 @@
+{
+  "schema": 1,
+  "at": "2026-12-09T21:45:23.366Z",
+  "node": "v22.13.1",
+  "platform": "win32",
+  "runsPerFixture": 7,
+  "machine": {
+    "before": {
+      "freeGB": 7.5,
+      "loadPct": 51
+    },
+    "after": {
+      "freeGB": 7.7,
+      "loadPct": 35
+    }
+  },
+  "rows": [
+    {
+      "guard": "decision-gate",
+      "kind": "allow",
+      "name": "git-status",
+      "out": "none",
+      "n": 7,
+      "p50": 234.8,
+      "p95": 242,
+      "min": 229.5,
+      "max": 242
+    },
+    {
+      "guard": "decision-gate",
+      "kind": "deny",
+      "name": "push-main",
+      "out": "deny",
+      "n": 7,
+      "p50": 329.4,
+      "p95": 335.4,
+      "min": 323.7,
+      "max": 335.4
+    },
+    {
+      "guard": "decision-gate",
+      "kind": "none",
+      "name": "read-file",
+      "out": "none",
+      "n": 7,
+      "p50": 178.2,
+      "p95": 191.3,
+      "min": 175.6,
+      "max": 191.3
+    },
+    {
+      "guard": "destructive-command-guard",
+      "kind": "allow",
+      "name": "git-status",
+      "out": "none",
+      "n": 7,
+      "p50": 90.8,
+      "p95": 104,
+      "min": 88.5,
+      "max": 104
+    },
+    {
+      "guard": "destructive-command-guard",
+      "kind": "deny",
+      "name": "rm-recursive",
+      "out": "ask",
+      "n": 7,
+      "p50": 86.9,
+      "p95": 99.9,
+      "min": 81.9,
+      "max": 99.9
+    },
+    {
+      "guard": "destructive-command-guard",
+      "kind": "none",
+      "name": "read-file",
+      "out": "none",
+      "n": 7,
+      "p50": 91.9,
+      "p95": 101.4,
+      "min": 88.5,
+      "max": 101.4
+    },
+    {
+      "guard": "file-claims",
+      "kind": "allow",
+      "name": "write-in-project",
+      "out": "message",
+      "n": 7,
+      "p50": 156.1,
+      "p95": 165.5,
+      "min": 149.8,
+      "max": 165.5
+    },
+    {
+      "guard": "file-claims",
+      "kind": "none",
+      "name": "git-status",
+      "out": "none",
+      "n": 7,
+      "p50": 119.5,
+      "p95": 120.6,
+      "min": 115.5,
+      "max": 120.6
+    },
+    {
+      "guard": "package-install-guard",
+      "kind": "allow",
+      "name": "npm-run-build",
+      "out": "none",
+      "n": 7,
+      "p50": 162.6,
+      "p95": 166.4,
+      "min": 160.3,
+      "max": 166.4
+    },
+    {
+      "guard": "package-install-guard",
+      "kind": "deny",
+      "name": "pip-unpinned",
+      "out": "deny",
+      "n": 7,
+      "p50": 155.7,
+      "p95": 156.9,
+      "min": 149.3,
+      "max": 156.9
+    },
+    {
+      "guard": "package-install-guard",
+      "kind": "none",
+      "name": "read-file",
+      "out": "none",
+      "n": 7,
+      "p50": 125,
+      "p95": 133.1,
+      "min": 121.6,
+      "max": 133.1
+    },
+    {
+      "guard": "rule-router",
+      "kind": "allow",
+      "name": "git-status",
+      "out": "none",
+      "n": 7,
+      "p50": 109.2,
+      "p95": 114.4,
+      "min": 105.5,
+      "max": 114.4
+    },
+    {
+      "guard": "rule-router",
+      "kind": "deny",
+      "name": "lane-first-call",
+      "out": "deny",
+      "n": 7,
+      "p50": 122.9,
+      "p95": 127.5,
+      "min": 120.2,
+      "max": 127.5
+    },
+    {
+      "guard": "rule-router",
+      "kind": "none",
+      "name": "read-file",
+      "out": "none",
+      "n": 7,
+      "p50": 93.3,
+      "p95": 102.7,
+      "min": 88.6,
+      "max": 102.7
+    }
+  ],
+  "sha": "b2f8bf8a3d8c303c54c8e41f60f7b896a50712fa"
+}

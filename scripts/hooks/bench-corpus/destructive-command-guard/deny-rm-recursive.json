@@ -1,0 +1,16 @@
+{
+  "guard": "destructive-command-guard",
+  "kind": "deny",
+  "name": "rm-recursive",
+  "expect": [
+    "ask",
+    "deny",
+    "block"
+  ],
+  "payload": {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "rm -rf ./build-output"
+    }
+  }
+}
