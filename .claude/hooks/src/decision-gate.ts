@@ -662,7 +662,9 @@ const WRITE_VERB_RE = /\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-I
 // The message of a git commit is text, not a command, unless it can run something: a $ or a backtick keeps it (and the deny).
 // CLI run 1 on this card: only the quoted -m or --message argument is masked, and only where no quote is open before the `git`. `echo "git commit -m " > stamp ""` is an echo:
 // the quote before its fake git is open, so its fake message cannot eat the live redirect. Every other segment (after && ; | or a new line) is read as it is.
-const COMMIT_MESSAGE_RE = /(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
+// CLI run 2: the `git` must START its command (the text start, or after ; & | a new line or an open parenthesis). `eval git commit -m "x > stamp"` and `command git commit ...` are wrappers:
+// the shell re-reads their text, so the message is a live command and stays in the scan (fail closed).
+const COMMIT_MESSAGE_RE = /(?<=(?:^|[;&|\n(])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|"'`$]*[ \t]+)*)(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
 // The whole redirect target is one token (quotes and all), so a quoted prefix such as "/repo"/.claude/... is seen in full.
 const STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*([^\s;&|<>()]*)/g;
 
@@ -687,13 +689,16 @@ function plainTargetElsewhere(target: string): boolean {
 }
 
 /** True when shell text that names the GO store or the stamp also writes one of them, or writes in a way the gate cannot place. */
-function storeFactWrite(flat: string): boolean {
+function storeFactWrite(flat: string, raw: string): boolean {
   const scan = maskCommitMessages(flat);
   const lower = norm(scan);
   if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
   if (WRITE_VERB_RE.test(scan)) return true;
+  // CLI run 2: a backslash before a space (an escaped space) is one target word for the shell, but the flat text has turned the backslash into / and cut the target at the space.
+  // The raw text decides: any escaped space beside a redirect and a store path is a target the gate cannot place, so it is denied.
+  const escapedSpace = /\\[ \t]/.test(maskCommitMessages(raw));
   for (const m of scan.matchAll(STORE_REDIRECT_RE)) {
-    if (!plainTargetElsewhere(m[1] ?? '')) return true;
+    if (escapedSpace || !plainTargetElsewhere(m[1] ?? '')) return true;
   }
   return false;
 }
@@ -723,7 +728,7 @@ function writesStoreText(text: string, deps: Deps): boolean {
   if (USE_TAP_RE.test(text) || (CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text))) return true;
   const flat = text.replace(/\\/g, '/');
   const go = norm(flat);
-  if (storeFactWrite(flat)) return true;
+  if (storeFactWrite(flat, text)) return true;
   // A copy whose first source is the store only reads it. The mention is cut out; a later mention (the destination, a second command) still counts.
   const lower = norm(flat.replace(readCopyRe(deps), ' '));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath(deps.env)));

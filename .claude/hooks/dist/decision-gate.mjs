@@ -2804,7 +2804,7 @@ var STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
 var WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 var CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
 var WRITE_VERB_RE = /\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
-var COMMIT_MESSAGE_RE = /(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
+var COMMIT_MESSAGE_RE = /(?<=(?:^|[;&|\n(])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|"'`$]*[ \t]+)*)(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
 var STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*([^\s;&|<>()]*)/g;
 var quotesClosed = (text, at2) => {
   const before = text.slice(0, at2);
@@ -2819,13 +2819,14 @@ function plainTargetElsewhere(target) {
   const t = norm(target);
   return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t));
 }
-function storeFactWrite(flat) {
+function storeFactWrite(flat, raw) {
   const scan = maskCommitMessages(flat);
   const lower = norm(scan);
   if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
   if (WRITE_VERB_RE.test(scan)) return true;
+  const escapedSpace = /\\[ \t]/.test(maskCommitMessages(raw));
   for (const m of scan.matchAll(STORE_REDIRECT_RE)) {
-    if (!plainTargetElsewhere(m[1] ?? "")) return true;
+    if (escapedSpace || !plainTargetElsewhere(m[1] ?? "")) return true;
   }
   return false;
 }
@@ -2843,7 +2844,7 @@ function writesStoreText(text, deps) {
   if (USE_TAP_RE.test(text) || CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text)) return true;
   const flat = text.replace(/\\/g, "/");
   const go = norm(flat);
-  if (storeFactWrite(flat)) return true;
+  if (storeFactWrite(flat, text)) return true;
   const lower = norm(flat.replace(readCopyRe(deps), " "));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath2(deps.env)));
   const code = CODE_SIGNAL_RE.test(text);
