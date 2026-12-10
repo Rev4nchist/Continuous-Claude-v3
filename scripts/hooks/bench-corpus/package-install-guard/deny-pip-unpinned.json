@@ -1,0 +1,15 @@
+{
+  "guard": "package-install-guard",
+  "kind": "deny",
+  "name": "pip-unpinned",
+  "expect": [
+    "deny",
+    "ask"
+  ],
+  "payload": {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "pip install requests"
+    }
+  }
+}

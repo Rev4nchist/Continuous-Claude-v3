@@ -488,3 +488,191 @@ test("s: a lock file with a new pidStart is read at once, and an 'unknown' read 
   assert.equal(reads, afterFirstUnknown + 1, "an 'unknown' answer is not remembered");
   rmSync(dir, { recursive: true, force: true });
 });
+
+// Card prepr-sampler-small-runs: test runs that take no lock, and the minutes when nothing runs. One row for each failure:
+//   t  classify      a one-file run is called a suite, or a server is called a test run        (match any "test" in the line)
+//   u  roots only    the child processes of one run are counted as more runs                   (no ancestor test)
+//   v  lock tree     the gates of a pre-pr are counted as small runs                           (ignore the lock pids)
+//   w  idle          no idle row, an idle row on every poll, or a process read on every poll   (no 60 s gate)
+//   x  small         a small run is not logged apart from the heavy runs, or the row holds the command line
+//   y  fail open     a failed process read stops the poll or is counted as idle                (no catch, empty list)
+//   z  report        idle and small-run minutes are missing, or they change the heavy buckets
+//   aa one reader    seat-assign names its own lock folder, or heavyRuns() ignores RUN_LOCK_DIR
+const proc = (pid, ppid, cmd) => ({ pid, ppid, cmd });
+const NODE = '"C:\\Program Files\\nodejs\\node.exe"';
+
+test('t: a test runner command is a single-file run or a suite; other commands are neither', () => {
+  const is = (cmd) => S.classifyTestRun(cmd);
+  assert.equal(is(`${NODE} --test scripts/a.test.mjs`), 'single-file');
+  assert.equal(is(`node --test --test-name-pattern "two calls" "C:\\a b\\x.test.mjs"`), 'single-file');
+  assert.equal(is('node scripts/a.test.mjs'), 'single-file');
+  assert.equal(is('node --test a.test.mjs b.test.mjs'), 'suite');
+  assert.equal(is('node --test'), 'suite');
+  assert.equal(is('node --test scripts/**/*.test.mjs'), 'suite');
+  assert.equal(is('node C:/p/node_modules/vitest/vitest.mjs run'), 'suite');
+  assert.equal(is('node C:/p/node_modules/vitest/vitest.mjs run src/a.test.ts'), 'single-file');
+  assert.equal(is('node server.mjs --port 3000'), null);
+  assert.equal(is('node scripts/tool.mjs fixtures/a.test.mjs'), null, 'a test file as an argument of a tool is not a run');
+  assert.equal(is('node -e "require(\'node:test\')" --test'), null);
+  assert.equal(is('C:\\tools\\testrunner.exe --test'), null);
+  assert.equal(is(''), null);
+  assert.equal(is(null), null);
+});
+
+test('t2: a --test after the script is an argument of that script, not a node option', () => {
+  const is = (cmd) => S.classifyTestRun(cmd);
+  assert.equal(is('node scripts/tool.mjs --test'), null);
+  assert.equal(is('node scripts/tool.mjs --test a.test.mjs'), null);
+  assert.equal(is('node --test'), 'suite');
+});
+
+test('t3: every positional selector after node --test counts; an option value does not', () => {
+  const is = (cmd) => S.classifyTestRun(cmd);
+  assert.equal(is('node --test a.test.mjs "test/**/*.js"'), 'suite', 'a second selector, a glob, makes a suite');
+  assert.equal(is('node --test a.test.mjs test'), 'suite', 'a second selector, a folder, makes a suite');
+  assert.equal(is('node --test --test-name-pattern two a.test.mjs'), 'single-file', 'an option value is no selector');
+  assert.equal(is('node --test --test-reporter=spec a.test.mjs'), 'single-file');
+});
+
+test('t4: a vitest option value is no file selector, with a space or with =', () => {
+  const is = (cmd) => S.classifyTestRun(cmd);
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --config vitest.config.ts'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --config=vitest.config.ts'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts src/b.test.ts'), 'suite');
+});
+
+test('t5: a vitest worker or timeout option value is no file selector, with a space or with =', () => {
+  const is = (cmd) => S.classifyTestRun(cmd);
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --maxWorkers 1'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --maxWorkers=1'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts --testTimeout 20000'), 'single-file');
+  assert.equal(is('node C:/p/vitest.mjs run src/a.test.ts src/b.test.ts --maxWorkers 1'), 'suite');
+});
+
+test('u: the children of one run are not more runs', () => {
+  const list = [
+    proc(10, 1, 'cmd.exe /d /s /c npm run test:scripts'),
+    proc(11, 10, 'node --test scripts/**/*.test.mjs'),
+    proc(12, 11, 'node scripts/a.test.mjs'),
+    proc(13, 12, 'node --test b.test.mjs'),
+    proc(20, 1, 'node --test one.test.mjs'),
+  ];
+  assert.deepEqual(S.smallRuns(list, []), { suite: 1, singleFile: 1 });
+});
+
+test('v: a test process under a lock pid belongs to that heavy run; a loop of parent ids ends', () => {
+  const list = [
+    proc(500, 1, 'node scripts/github/pre-pr.mjs --wait-lock'),
+    proc(501, 500, 'cmd.exe /c npm test'),
+    proc(502, 501, 'node --test scripts/**/*.test.mjs'),
+    proc(600, 601, 'node --test one.test.mjs'),
+    proc(601, 600, 'cmd.exe'),
+  ];
+  assert.deepEqual(S.smallRuns(list, [500]), { suite: 0, singleFile: 1 });
+});
+
+test('w: with nothing running, one idle row a minute and one process read a minute', () => {
+  const dir = tmp('w');
+  let reads = 0;
+  const { d, rows, clock } = deps(dir, { readProcesses: () => { reads += 1; return []; } });
+  const st = S.createState();
+  for (let s = 0; s <= 120; s += 5) { clock.now = T0 + s * 1000; S.poll(st, d); }
+  assert.deepEqual(rows.map((r) => r.event), ['idle', 'idle', 'idle']);
+  assert.equal(reads, 3);
+  assert.equal(rows[0].runsAtOnce, 0);
+  assert.equal(rows[0].loadPct, 30);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('x: a small run gives a small row with its counts, beside a heavy run too, and no command line', () => {
+  const dir = tmp('x');
+  let list = [proc(20, 1, 'node --test C:/secret-folder/one.test.mjs')];
+  const { d, rows, clock } = deps(dir, { readProcesses: () => list });
+  const st = S.createState();
+  S.poll(st, d);
+  assert.deepEqual(rows.map((r) => [r.event, r.runsAtOnce, r.suite, r.singleFile]), [['small', 0, 0, 1]]);
+  assert.equal(/secret-folder|one\.test/.test(JSON.stringify(rows)), false);
+  lock(dir, { pid: 500 });
+  list = [proc(500, 1, 'node pre-pr.mjs'), proc(502, 500, 'node --test a.test.mjs b.test.mjs'), proc(30, 1, 'node --test')];
+  clock.now = T0 + MIN; S.poll(st, d);
+  const small = rows.filter((r) => r.event === 'small').at(-1);
+  assert.deepEqual([small.runsAtOnce, small.suite, small.singleFile], [1, 1, 0]);
+  assert.equal(rows.filter((r) => r.event === 'start').length, 1, 'the heavy start row is as before');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('y: a failed process read gives an unknown row, never an idle row, and the heavy rows go on', () => {
+  const dir = tmp('y');
+  const { d, rows, clock } = deps(dir, { readProcesses: () => { throw new Error('no powershell'); } });
+  const st = S.createState();
+  assert.doesNotThrow(() => S.poll(st, d));
+  clock.now = T0 + MIN; d.readProcesses = () => null; S.poll(st, d);
+  assert.deepEqual(rows.map((r) => r.event), ['unknown', 'unknown']);
+  lock(dir, { pid: 700 });
+  clock.now = T0 + MIN + 5_000; S.poll(st, d);
+  assert.equal(rows.filter((r) => r.event === 'start').length, 1);
+  assert.equal(rows.filter((r) => r.event === 'idle').length, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('z: the report counts idle, small-run and unknown minutes apart from the heavy buckets', () => {
+  const extra = (event, suite, singleFile, runsAtOnce = 0) => ({ ts: T0, event, runsAtOnce, suite, singleFile, freeGB: 1.0, loadPct: 99 });
+  const rows = [row('start', 1, 12.0, 20), extra('idle'), extra('idle'), extra('small', 1, 0), extra('small', 0, 2, 1), extra('unknown')];
+  const rep = S.report(rows);
+  assert.equal(rep.idleMinutes, 2);
+  assert.deepEqual(rep.smallRunMinutes, { suite: 1, singleFile: 1 });
+  assert.equal(rep.unknownMinutes, 1);
+  assert.equal(rep.samples, 1);
+  assert.equal(rep.minFreeGB, 12.0);
+  const text = S.formatReport(rep);
+  assert.match(text, /idle[^\n]*2/i);
+  assert.match(text, /suite[^\n]*1/i);
+  assert.match(S.formatReport(S.report([extra('idle')])), /idle[^\n]*1/i, 'a day with no heavy run still shows its idle minutes');
+});
+
+test('aa: heavyRuns() with no folder reads RUN_LOCK_DIR, and seat-assign names no folder of its own', () => {
+  const dir = tmp('aa');
+  lock(dir, { pid: process.pid, pidStart: undefined });
+  const url = new URL('./heavy-slot-sampler.mjs', import.meta.url).href;
+  const code = `const s = await import(${JSON.stringify(url)}); console.log(s.heavyRuns().length);`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, RUN_LOCK_DIR: dir } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '1');
+  const src = readFileSync(fileURLToPath(new URL('./seat-assign.mjs', import.meta.url)), 'utf8');
+  assert.match(src, /s\.heavyRuns\(\)/);
+  assert.equal(src.includes("'run-locks'"), false);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// Seat word 12-08 (commit-free floor lowered to 8 GB until measured), one row each:
+//   bb commit free    a row kind has no commitFreeGB, or the report loses the lowest value        (leave a row without it)
+//   cc memory read    a failed or short PowerShell answer gives a false 0 instead of null          (Number('') is 0)
+test('bb: start, tick, minute and end rows carry commitFreeGB, and the report gives the lowest one', () => {
+  const dir = tmp('bb');
+  lock(dir, { pid: 4101, startedAt: T0 });
+  let commit = 20;
+  const { d, rows, clock } = deps(dir, { readMemory: () => ({ freeGB: 12, standbyGB: 9, commitFreeGB: commit }), readProcesses: () => [proc(30, 1, 'node --test')] });
+  const st = S.createState();
+  S.poll(st, d);
+  commit = 9.5; clock.now = T0 + MIN; S.poll(st, d);
+  commit = 14; rmSync(join(dir, readdirSync(dir)[0])); clock.now = T0 + 2 * MIN; S.poll(st, d);
+  assert.deepEqual([...new Set(rows.map((r) => r.event))].sort(), ['end', 'small', 'start', 'tick']);
+  assert.ok(rows.every((r) => typeof r.commitFreeGB === 'number'), 'every row kind has the field');
+  const rep = S.report(rows);
+  assert.equal(rep.minCommitFreeGB, 9.5);
+  assert.match(S.formatReport(rep), /commit free[^\n]*9\.5/i);
+  assert.equal(S.report([row('tick', 1, 12, 10)]).minCommitFreeGB, null, 'old rows have no value');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('cc: the memory answer gives null for a part that is missing or not a number, never 0', () => {
+  assert.deepEqual(S.parseMemory('10737418240 15728640\r\n'), { standbyGB: 10, commitFreeGB: 15 });
+  assert.deepEqual(S.parseMemory(''), { standbyGB: null, commitFreeGB: null });
+  assert.deepEqual(S.parseMemory('10737418240'), { standbyGB: 10, commitFreeGB: null });
+  assert.deepEqual(S.parseMemory('x -1'), { standbyGB: null, commitFreeGB: null });
+});
+
+test('cc2: an empty standby field keeps its place, so the commit value never moves into it', () => {
+  assert.deepEqual(S.parseMemory(' 15728640\r\n'), { standbyGB: null, commitFreeGB: 15 });
+  assert.deepEqual(S.parseMemory('10737418240 \r\n'), { standbyGB: 10, commitFreeGB: null });
+});

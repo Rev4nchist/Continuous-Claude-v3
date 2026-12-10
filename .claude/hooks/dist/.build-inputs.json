@@ -30,7 +30,7 @@
     "import-validator.ts": "600f9de83b644f87da2e0de75609a5d6807fa69b0cafeabcb584d22afceb72b6",
     "lane-agent-tag.ts": "17f4c254e853a58437dace859e2e7870a875e2a9b30690dace77f72100ba6b37",
     "lane-board-republish-reminder.ts": "598efa5485f929874d354ef0bb677f3c2dcdab0997c279366b2ecefde90efd96",
-    "lane-board-stop-gate.ts": "50cf232359c90b5579ae6983fbc7607f59a13ac30ca890604818989222c792e7",
+    "lane-board-stop-gate.ts": "36087a6dd21c9806696cc3d475982500069dbd390d792ee073f96e668d004b1b",
     "lane-context.ts": "fac44754696cd32ccd2ad18ab701923bb170782d724d2729d859dbd570ccf106",
     "lib/daemon-client.ts": "8d99290f70017e422c3cb012fe77aa08f0d8bbe4b49426fdcdac700bb6ee2f06",
     "lib/hook-trace.ts": "952444338793fa5c1b17150c4ce11042f66d5d85daa2bd564d0d75cfc5be6813",
@@ -196,6 +196,8 @@
     "shared/types.ts": "32b94d67a71f48cf6251eb0899fc7f057f8892851e270c6afeaa2364f49f50dd",
     "shared/typosquat-detect.ts": "de230bf68115184b77c0d436f0e54d49a07af7a8d31e48afb10b75cd1c82d6c7",
     "shared/unattended.ts": "5ec646749f60c0da1358aeb864a6754b53a222365b84f11a30d7701d2f98ade9",
+    "shared/wait-nudge-run.ts": "5535ca1cf383e1a2a6f43f940388ab16a76d8adbab7abe56011a3edd9313bdd0",
+    "shared/wait-nudge.ts": "777abec15b79ad4462421cc1e7bc0b8943d2b4b554395f2feba71242b11c73cf",
     "shared/workflow-erotetic.ts": "a01be82382755aa4bef033a52c838835f4e0a6bc2e27318f3ae4881f5151152a",
     "shared/write-targets.ts": "162203b4acdad3ef810fa801997abd1678896e28d4a16824b41d3301fddf8025",
     "smart-search-router.ts": "4a4895f3cacf8901e16ecff3f5b7adad74bfb31e427d15a781be79b68f5f75eb",
@@ -213,7 +215,7 @@
   },
   "external": {
     ".claude/hooks/src/shared/malicious-packages.json": {
-      "sha256": "1392377967e292e1a7846832fbddf1abe479790326f26c4b07941dbe40ff81f9"
+      "sha256": "f8b0d144d8c7447247bc653733c213b4a16e8b04ccb41a307184cbd050584e9e"
     },
     ".claude/hooks/src/shell-ast-walk.ps1": {
       "sha256": "e75cb941647a46cc4860057df3662f4b07349abdb30959572b0eb73895aefbbb"

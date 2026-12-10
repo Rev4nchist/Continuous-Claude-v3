@@ -3,6 +3,7 @@
 .claude/skills/extract-taste/net-guard.test.mjs ci
 .claude/skills/fleetops-refresh/upload-html.test.mjs ci
 scripts/architecture/build-system-map.test.mjs ci
+scripts/coordination/comms-pairing.test.mjs
 scripts/coordination/export-dash-data.test.mjs
 scripts/coordination/export-factory-data.test.mjs
 scripts/coordination/factory-rows.test.mjs
@@ -12,6 +13,8 @@ scripts/coordination/lane-dash-config.test.mjs
 scripts/coordination/lane-dash-flow.test.mjs
 scripts/coordination/lane-dash-metrics.test.mjs
 scripts/coordination/lane-dash-project.test.mjs
+scripts/coordination/lane-say-warn-e2e.test.mjs
+scripts/coordination/lane-say-warn.test.mjs
 scripts/coordination/pr-ledger-join.test.mjs
 scripts/coordination/prepr-start-text.test.mjs
 scripts/coordination/reminder-core.test.mjs
@@ -24,6 +27,7 @@ scripts/github/pr-spend.test.mjs ci
 scripts/github/test-scripts-list.test.mjs
 scripts/harness-doctor-cleanup.test.mjs
 scripts/harness-doctor.test.mjs ci
+scripts/hooks/bench-corpus.test.mjs
 scripts/hooks/hook-coverage-ratchet.test.mjs ci
 scripts/lib/resolve-deps.test.mjs ci
 scripts/lib/spawn-hidden.test.mjs ci
@@ -79,6 +83,7 @@ scripts/scheduled/scheduled-open-prs.test.mjs
 scripts/scheduled/scheduled-reminder-tick.test.mjs
 scripts/scheduled/scheduled-state-backup.test.mjs
 scripts/scheduled/zip-lite.test.mjs
+scripts/scoreboard/ccv3-speed.test.mjs
 scripts/settings/apply-registrations.test.mjs
 scripts/settings/fixture-registration-check.test.mjs
 scripts/settings/remove-registrations.test.mjs
