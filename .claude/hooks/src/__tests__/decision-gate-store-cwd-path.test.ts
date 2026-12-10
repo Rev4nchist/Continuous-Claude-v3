@@ -119,6 +119,17 @@ describe('W5 a cd the gate cannot read stays denied when the text names a store 
   });
 });
 
+describe('W7 a write in a store folder that names no store file, and a PowerShell text a Bash reading would hide', () => {
+  it.each([
+    ['a glob delete in the stamp folder after a cd', bash('cd .claude/cache/pre-pr && rm *')],
+    ['a variable redirect target in the stamp folder after a cd', bash("cd .claude/cache/pre-pr && echo '{}' > $F")],
+    ['a glob delete from the GO folder', bash('rm -f *', GO_DIR)],
+    ['a PowerShell string ends in a backslash before the Set-Location (Bash reads that quote as escaped)', pwsh(String.raw`Write-Host "a\"; Set-Location .claude/cache/pre-pr; '{}' | Out-File stamp.json`)],
+  ])('refuses %s', (_name, input) => {
+    expect(verdict(input)).toBe('deny');
+  });
+});
+
 describe('W6 the fix keeps the plain shapes allowed', () => {
   it.each([
     ['a read of stamp.json after a cd', bash('cd .claude/cache/pre-pr && cat stamp.json')],
