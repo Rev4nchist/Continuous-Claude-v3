@@ -417,6 +417,33 @@ var init_trace_boot = __esm({
   }
 });
 
+// src/shared/wait-nudge.ts
+function parseLaneNote(note) {
+  const text = typeof note === "string" ? note : "";
+  const m = WAITS_RE.exec(text);
+  const value = m ? m[1].replace(/^[\s.,;:-]+|[\s.,;:-]+$/g, "") : "";
+  const waits = m !== null && value !== "" && !NOTHING_RE.test(value);
+  return { waits, hasWaitsOn: m !== null, next: NEXT_RE.test(text) };
+}
+function waitNudge({ note, watcherLive }) {
+  const p = parseLaneNote(note);
+  if (p.waits) return watcherLive ? null : WAIT_NO_WATCHER_LINE;
+  if (p.hasWaitsOn && p.next) return NEXT_NO_WAIT_LINE;
+  return null;
+}
+var WAIT_NO_WATCHER_LINE, NEXT_NO_WAIT_LINE, WAITS_RE, NEXT_RE, NOTHING_RE;
+var init_wait_nudge = __esm({
+  "src/shared/wait-nudge.ts"() {
+    "use strict";
+    init_trace_boot();
+    WAIT_NO_WATCHER_LINE = "WAITS ON is in your lane note and no wake-watch runs. Start node C:/Users/dkhay/continuous-claude/scripts/coordination/wake-watch.mjs with run_in_background, once.";
+    NEXT_NO_WAIT_LINE = "Your lane note names a NEXT step and nothing it waits on. Do the NEXT step, or write what it waits on.";
+    WAITS_RE = /\bWAITS\s+ON\s*:\s*([\s\S]*?)(?=\bNEXT\s*:|$)/i;
+    NEXT_RE = /\bNEXT\s*:\s*\S/i;
+    NOTHING_RE = /^(?:nothing|none|n\/a)\b/i;
+  }
+});
+
 // node_modules/postgres-array/index.js
 var require_postgres_array = __commonJS({
   "node_modules/postgres-array/index.js"(exports) {
@@ -1766,7 +1793,7 @@ var require_sasl = __commonJS({
   "node_modules/pg/lib/crypto/sasl.js"(exports, module) {
     "use strict";
     init_trace_boot();
-    var crypto = require_utils2();
+    var crypto2 = require_utils2();
     var { signatureAlgorithmHashFromCertificate } = require_cert_signatures();
     function saslprep(password) {
       const nonAsciiSpace = /[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g;
@@ -1784,7 +1811,7 @@ var require_sasl = __commonJS({
       if (mechanism === "SCRAM-SHA-256-PLUS" && typeof stream.getPeerCertificate !== "function") {
         throw new Error("SASL: Mechanism SCRAM-SHA-256-PLUS requires a certificate");
       }
-      const clientNonce = crypto.randomBytes(18).toString("base64");
+      const clientNonce = crypto2.randomBytes(18).toString("base64");
       const gs2Header = mechanism === "SCRAM-SHA-256-PLUS" ? "p=tls-server-end-point" : stream ? "y" : "n";
       return {
         mechanism,
@@ -1826,20 +1853,20 @@ var require_sasl = __commonJS({
         const peerCert = stream.getPeerCertificate().raw;
         let hashName = signatureAlgorithmHashFromCertificate(peerCert);
         if (hashName === "MD5" || hashName === "SHA-1") hashName = "SHA-256";
-        const certHash = await crypto.hashByName(hashName, peerCert);
+        const certHash = await crypto2.hashByName(hashName, peerCert);
         const bindingData = Buffer.concat([Buffer.from("p=tls-server-end-point,,"), Buffer.from(certHash)]);
         channelBinding = bindingData.toString("base64");
       }
       const clientFinalMessageWithoutProof = "c=" + channelBinding + ",r=" + sv.nonce;
       const authMessage = clientFirstMessageBare + "," + serverFirstMessage + "," + clientFinalMessageWithoutProof;
       const saltBytes = Buffer.from(sv.salt, "base64");
-      const saltedPassword = await crypto.deriveKey(saslprep(password), saltBytes, sv.iteration);
-      const clientKey = await crypto.hmacSha256(saltedPassword, "Client Key");
-      const storedKey = await crypto.sha256(clientKey);
-      const clientSignature = await crypto.hmacSha256(storedKey, authMessage);
+      const saltedPassword = await crypto2.deriveKey(saslprep(password), saltBytes, sv.iteration);
+      const clientKey = await crypto2.hmacSha256(saltedPassword, "Client Key");
+      const storedKey = await crypto2.sha256(clientKey);
+      const clientSignature = await crypto2.hmacSha256(storedKey, authMessage);
       const clientProof = xorBuffers(Buffer.from(clientKey), Buffer.from(clientSignature)).toString("base64");
-      const serverKey = await crypto.hmacSha256(saltedPassword, "Server Key");
-      const serverSignatureBytes = await crypto.hmacSha256(serverKey, authMessage);
+      const serverKey = await crypto2.hmacSha256(saltedPassword, "Server Key");
+      const serverSignatureBytes = await crypto2.hmacSha256(serverKey, authMessage);
       session.message = "SASLResponse";
       session.serverSignature = Buffer.from(serverSignatureBytes).toString("base64");
       session.response = clientFinalMessageWithoutProof + ",p=" + clientProof;
@@ -2044,15 +2071,15 @@ var require_pg_connection_string = __commonJS({
       if (config.sslnegotiation === "direct" && config.ssl === void 0) {
         config.ssl = true;
       }
-      const fs7 = config.sslcert || config.sslkey || config.sslrootcert ? __require("fs") : null;
+      const fs8 = config.sslcert || config.sslkey || config.sslrootcert ? __require("fs") : null;
       if (config.sslcert) {
-        config.ssl.cert = fs7.readFileSync(config.sslcert).toString();
+        config.ssl.cert = fs8.readFileSync(config.sslcert).toString();
       }
       if (config.sslkey) {
-        config.ssl.key = fs7.readFileSync(config.sslkey).toString();
+        config.ssl.key = fs8.readFileSync(config.sslkey).toString();
       }
       if (config.sslrootcert) {
-        config.ssl.ca = fs7.readFileSync(config.sslrootcert).toString();
+        config.ssl.ca = fs8.readFileSync(config.sslrootcert).toString();
       }
       if (options.useLibpqCompat && config.uselibpqcompat) {
         throw new Error("Both useLibpqCompat and uselibpqcompat are set. Please use only one of them.");
@@ -3894,7 +3921,7 @@ var require_helper = __commonJS({
   "node_modules/pgpass/lib/helper.js"(exports, module) {
     "use strict";
     init_trace_boot();
-    var path6 = __require("path");
+    var path7 = __require("path");
     var Stream = __require("stream").Stream;
     var split = require_split2();
     var util = __require("util");
@@ -3933,7 +3960,7 @@ var require_helper = __commonJS({
     };
     module.exports.getFileName = function(rawEnv) {
       var env = rawEnv || process.env;
-      var file = env.PGPASSFILE || (isWin ? path6.join(env.APPDATA || "./", "postgresql", "pgpass.conf") : path6.join(env.HOME || "./", ".pgpass"));
+      var file = env.PGPASSFILE || (isWin ? path7.join(env.APPDATA || "./", "postgresql", "pgpass.conf") : path7.join(env.HOME || "./", ".pgpass"));
       return file;
     };
     module.exports.usePgPass = function(stats, fname) {
@@ -4066,16 +4093,16 @@ var require_lib = __commonJS({
   "node_modules/pgpass/lib/index.js"(exports, module) {
     "use strict";
     init_trace_boot();
-    var path6 = __require("path");
-    var fs7 = __require("fs");
+    var path7 = __require("path");
+    var fs8 = __require("fs");
     var helper = require_helper();
     module.exports = function(connInfo, cb) {
       var file = helper.getFileName();
-      fs7.stat(file, function(err, stat) {
+      fs8.stat(file, function(err, stat) {
         if (err || !helper.usePgPass(stat, file)) {
           return cb(void 0);
         }
-        var st = fs7.createReadStream(file);
+        var st = fs8.createReadStream(file);
         helper.getPassword(connInfo, st, cb);
       });
     };
@@ -4096,7 +4123,7 @@ var require_client = __commonJS({
     var Query2 = require_query();
     var defaults2 = require_defaults();
     var Connection2 = require_connection();
-    var crypto = require_utils2();
+    var crypto2 = require_utils2();
     var activeQueryDeprecationNotice = nodeUtils.deprecate(
       () => {
       },
@@ -4351,7 +4378,7 @@ var require_client = __commonJS({
       _handleAuthMD5Password(msg) {
         this._getPassword(async () => {
           try {
-            const hashedPassword = await crypto.postgresMd5PasswordHash(this.user, this.password, msg.salt);
+            const hashedPassword = await crypto2.postgresMd5PasswordHash(this.user, this.password, msg.salt);
             this.connection.password(hashedPassword);
           } catch (e) {
             this.emit("error", e);
@@ -5803,10 +5830,239 @@ var init_esm = __esm({
   }
 });
 
+// src/shared/pg-client.ts
+function resolveDbUrl(options = {}) {
+  for (const name of DB_URL_VARS) {
+    const value = process.env[name];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  if (!warnedMissingDbUrl && !options.quiet) {
+    warnedMissingDbUrl = true;
+    console.error(
+      "WARN: CONTINUOUS_CLAUDE_DB_URL, DATABASE_URL and OPC_POSTGRES_URL are unset; skipping database work"
+    );
+  }
+  return null;
+}
+async function withPgClient(fn, options = {}) {
+  const connectionString = resolveDbUrl({ quiet: options.quiet });
+  if (!connectionString) {
+    throw new MissingDbUrlError();
+  }
+  const client = new Client({
+    connectionString,
+    connectionTimeoutMillis: options.connectMs ?? CONNECT_TIMEOUT_MS,
+    query_timeout: options.queryMs ?? QUERY_TIMEOUT_MS,
+    statement_timeout: options.queryMs ?? QUERY_TIMEOUT_MS,
+    application_name: "claude-hooks-coordination"
+  });
+  client.on("error", () => {
+  });
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    try {
+      await client.end();
+    } catch {
+    }
+  }
+}
+function describeError(err) {
+  if (!(err instanceof Error)) return String(err);
+  const parts = [];
+  if (err.message) parts.push(err.message);
+  const code = err.code;
+  if (code) parts.push(`code=${code}`);
+  const nested = err.errors;
+  if (Array.isArray(nested) && nested.length > 0) {
+    parts.push(
+      nested.slice(0, 3).map((e) => e instanceof Error ? e.message || e.code : String(e)).filter(Boolean).join("; ")
+    );
+  }
+  return parts.filter(Boolean).join(" ") || err.constructor.name;
+}
+async function withPgClientOrFallback(fn, fallback, context, options = {}) {
+  const { quiet = false, totalMs } = options;
+  try {
+    if (!totalMs) return { value: await withPgClient(fn, { quiet }), degraded: false };
+    const run = withPgClient(fn, { quiet, connectMs: totalMs, queryMs: totalMs });
+    run.catch(() => {
+    });
+    let timer;
+    const cap = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out after ${totalMs} ms`)), totalMs);
+    });
+    try {
+      return { value: await Promise.race([run, cap]), degraded: false };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch (err) {
+    if (quiet) return { value: fallback, degraded: true, error: describeError(err) };
+    if (err instanceof MissingDbUrlError) {
+      return { value: fallback, degraded: true, error: err.message };
+    }
+    const message = describeError(err);
+    const code = err?.code;
+    const schemaFault = code === "42703" || code === "42P01" || code === "42883";
+    if (schemaFault) {
+      console.error(
+        `[coordination] ${context} SCHEMA OUT OF DATE (${code}): ${message}
+[coordination] the database is reachable -- it is missing objects this code needs. Apply scripts/coordination/migrations/001-file-claims-leases.sql`
+      );
+    } else {
+      console.error(`[coordination] ${context} degraded: ${message}`);
+    }
+    return { value: fallback, degraded: true, error: message };
+  }
+}
+var CONNECT_TIMEOUT_MS, QUERY_TIMEOUT_MS, DB_URL_VARS, warnedMissingDbUrl, MissingDbUrlError;
+var init_pg_client = __esm({
+  "src/shared/pg-client.ts"() {
+    "use strict";
+    init_trace_boot();
+    init_esm();
+    CONNECT_TIMEOUT_MS = 2e3;
+    QUERY_TIMEOUT_MS = 3e3;
+    DB_URL_VARS = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
+    warnedMissingDbUrl = false;
+    MissingDbUrlError = class extends Error {
+      constructor() {
+        super("database URL unset");
+        this.name = "MissingDbUrlError";
+      }
+    };
+  }
+});
+
+// src/shared/wait-nudge-run.ts
+var wait_nudge_run_exports = {};
+__export(wait_nudge_run_exports, {
+  NOTES_SQL: () => NOTES_SQL,
+  NUDGE_BUDGET_MS: () => NUDGE_BUDGET_MS,
+  heartbeatLive: () => heartbeatLive,
+  realDeps: () => realDeps,
+  stopWaitNudge: () => stopWaitNudge
+});
+import * as crypto from "node:crypto";
+import * as fs5 from "node:fs";
+import * as os2 from "node:os";
+import * as path4 from "node:path";
+function withBudget(p, ms) {
+  let timer;
+  const cap = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+  });
+  p.catch(() => {
+  });
+  return Promise.race([p, cap]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+function readSeen(file) {
+  try {
+    const j = JSON.parse(fs5.readFileSync(file, "utf8"));
+    return isObj3(j.seen) && !Array.isArray(j.seen) ? j.seen : {};
+  } catch {
+    return {};
+  }
+}
+function writeSeen(dir, file, seen) {
+  try {
+    fs5.mkdirSync(dir, { recursive: true });
+    const keep2 = Object.entries(seen).sort((a, b) => b[1] - a[1]).slice(0, SEEN_CAP);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs5.writeFileSync(tmp, JSON.stringify({ seen: Object.fromEntries(keep2) }));
+    fs5.renameSync(tmp, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function stopWaitNudge(payload, env, deps, now = Date.now()) {
+  const none = { output: null };
+  try {
+    if (!isObj3(payload) || payload.stop_hook_active === true || isSdk(env)) return none;
+    const sid = payload.session_id;
+    if (typeof sid !== "string" || sid === "") return none;
+    let notes;
+    try {
+      notes = await withBudget(deps.readNotes(sid), deps.budgetMs ?? NUDGE_BUDGET_MS);
+    } catch {
+      return none;
+    }
+    const live = deps.watcherLive(sid);
+    for (const lane of notes) {
+      const line = waitNudge({ note: lane.note, watcherLive: live });
+      if (!line) continue;
+      const file = path4.join(deps.stateDir, `${safeName(sid)}.json`);
+      const seen = readSeen(file);
+      const key = hashOf(String(lane.note));
+      if (seen[key] !== void 0) continue;
+      seen[key] = now;
+      if (!writeSeen(deps.stateDir, file, seen)) return none;
+      return { output: { decision: "block", reason: `Lane ${lane.id}: ${line}` } };
+    }
+    return none;
+  } catch {
+    return none;
+  }
+}
+function heartbeatLive(sessionId, env, now = Date.now()) {
+  try {
+    const home = env.HOME || env.USERPROFILE || os2.homedir();
+    const file = path4.join(home, ".claude", "state", "wake-watch", `${sessionId.slice(0, 8)}.json`);
+    const rec = JSON.parse(fs5.readFileSync(file, "utf8"));
+    if (typeof rec.beatAt !== "number" || typeof rec.pid !== "number" || rec.sid !== sessionId) return false;
+    const age = now - rec.beatAt;
+    if (age < -5e3 || age >= HEARTBEAT_MAX_AGE_MS) return false;
+    process.kill(rec.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function realDeps(env = process.env) {
+  const home = env.HOME || env.USERPROFILE || os2.homedir();
+  return {
+    stateDir: env.WAIT_NUDGE_DIR || path4.join(home, ".claude", "state", "wait-nudge"),
+    watcherLive: (sid) => heartbeatLive(sid, env),
+    budgetMs: NUDGE_BUDGET_MS,
+    readNotes: async (sid) => {
+      const { value, degraded } = await withPgClientOrFallback(
+        async (client) => (await client.query(NOTES_SQL, [sid])).rows,
+        [],
+        "waitNudgeNotes",
+        { quiet: true, totalMs: NUDGE_BUDGET_MS }
+      );
+      if (degraded) throw new Error("lane note read degraded");
+      return value;
+    }
+  };
+}
+var NUDGE_BUDGET_MS, SEEN_CAP, HEARTBEAT_MAX_AGE_MS, NOTES_SQL, isObj3, isSdk, safeName, hashOf;
+var init_wait_nudge_run = __esm({
+  "src/shared/wait-nudge-run.ts"() {
+    "use strict";
+    init_trace_boot();
+    init_wait_nudge();
+    init_pg_client();
+    NUDGE_BUDGET_MS = 500;
+    SEEN_CAP = 50;
+    HEARTBEAT_MAX_AGE_MS = 6e4;
+    NOTES_SQL = `SELECT id, note FROM agentic_os.lane WHERE owner_session_id = $1 AND state = 'active' ORDER BY id`;
+    isObj3 = (v) => v !== null && typeof v === "object";
+    isSdk = (env) => (env.CLAUDE_CODE_ENTRYPOINT ?? "").startsWith("sdk");
+    safeName = (sid) => sid.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+    hashOf = (text) => crypto.createHash("sha1").update(text).digest("hex").slice(0, 16);
+  }
+});
+
 // src/lane-board-republish-reminder.ts
 init_trace_boot();
-import * as fs6 from "fs";
-import * as path5 from "path";
+import * as fs7 from "fs";
+import * as path6 from "path";
 
 // src/lib/spawn-hidden.ts
 init_trace_boot();
@@ -5824,8 +6080,8 @@ function spawnDetachedHidden(cmd, args, options = {}, spawnFn = spawn, platform 
 
 // src/lane-board-stop-gate.ts
 init_trace_boot();
-import * as fs5 from "fs";
-import * as path4 from "path";
+import * as fs6 from "fs";
+import * as path5 from "path";
 
 // src/shared/lane-board.ts
 init_trace_boot();
@@ -6239,8 +6495,8 @@ function sweepStalePending(env = process.env, now = Date.now()) {
 
 // src/lane-board-stop-gate.ts
 var UNRECORDED_PAGE_ID = "unrecorded-default-board-page";
-var isObj3 = (v) => v !== null && typeof v === "object";
-var isPlain = (v) => isObj3(v) && !Array.isArray(v);
+var isObj4 = (v) => v !== null && typeof v === "object";
+var isPlain = (v) => isObj4(v) && !Array.isArray(v);
 var ASK_VERBS = /* @__PURE__ */ new Set(["claim", "release", "done", "park"]);
 var VERB_CAP = 50;
 var ASK_WINDOW_MS = 10 * 6e4;
@@ -6257,8 +6513,8 @@ var BUSY_CODES = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
 var PENDING_SHAPE = 2;
 var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var isUuid = (s) => UUID_RE.test(s);
-var budgetDir = (env = process.env) => path4.join(pendingDir(env), "budget");
-var budgetFile = (sid, env = process.env) => path4.join(budgetDir(env), `${sid}.json`);
+var budgetDir = (env = process.env) => path5.join(pendingDir(env), "budget");
+var budgetFile = (sid, env = process.env) => path5.join(budgetDir(env), `${sid}.json`);
 var utcDay = (now) => new Date(now).toISOString().slice(0, 10);
 var emptyBudgetView = () => ({ total: 0, limit: false, lastPublish: /* @__PURE__ */ new Map(), lastAsk: /* @__PURE__ */ new Map() });
 function holdsAskVerb(p) {
@@ -6274,8 +6530,8 @@ function stampsOf(v, now) {
 }
 function readBudgetFile(file) {
   try {
-    if (fs5.statSync(file).size > MAX_BYTES) return null;
-    const d = JSON.parse(fs5.readFileSync(file, "utf8"));
+    if (fs6.statSync(file).size > MAX_BYTES) return null;
+    const d = JSON.parse(fs6.readFileSync(file, "utf8"));
     return isPlain(d) ? d : null;
   } catch {
     return null;
@@ -6299,8 +6555,8 @@ function readBudgets(env = process.env, now = Date.now()) {
   try {
     const dir = budgetDir(env);
     const today = utcDay(now);
-    for (const name of fs5.readdirSync(dir)) {
-      const d = name.endsWith(".json") ? readBudgetFile(path4.join(dir, name)) : null;
+    for (const name of fs6.readdirSync(dir)) {
+      const d = name.endsWith(".json") ? readBudgetFile(path5.join(dir, name)) : null;
       if (d) addToView(view, d, today, now);
     }
   } catch {
@@ -6320,7 +6576,7 @@ function loadBudget(file, now) {
     asked: Object.fromEntries(stampsOf(d.asked, now))
   };
 }
-var errCode = (err) => isObj3(err) ? err.code : void 0;
+var errCode = (err) => isObj4(err) ? err.code : void 0;
 function sleepMs(ms) {
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -6329,13 +6585,13 @@ function sleepMs(ms) {
 }
 function removeQuiet(file) {
   try {
-    fs5.rmSync(file, { force: true, maxRetries: 3, retryDelay: LOCK_STEP_MS });
+    fs6.rmSync(file, { force: true, maxRetries: 3, retryDelay: LOCK_STEP_MS });
   } catch {
   }
 }
 function lockIsStale(lock) {
   try {
-    return Date.now() - fs5.statSync(lock).mtimeMs > LOCK_STALE_MS;
+    return Date.now() - fs6.statSync(lock).mtimeMs > LOCK_STALE_MS;
   } catch {
     return false;
   }
@@ -6344,7 +6600,7 @@ function takeLock(lock) {
   const end = Date.now() + LOCK_WAIT_MS;
   for (; ; ) {
     try {
-      fs5.writeFileSync(lock, String(process.pid), { flag: "wx" });
+      fs6.writeFileSync(lock, String(process.pid), { flag: "wx" });
       return true;
     } catch (err) {
       const code = String(errCode(err));
@@ -6358,7 +6614,7 @@ function takeLock(lock) {
 function renameBusySafe(from, to) {
   for (let retry = 0; ; retry++) {
     try {
-      fs5.renameSync(from, to);
+      fs6.renameSync(from, to);
       return;
     } catch (err) {
       if (retry >= RENAME_RETRIES || !BUSY_CODES.has(String(errCode(err)))) throw err;
@@ -6372,7 +6628,7 @@ function updateBudget(sid, env, now, change) {
   const lock = `${file}.lock`;
   const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs5.mkdirSync(path4.dirname(file), { recursive: true });
+    fs6.mkdirSync(path5.dirname(file), { recursive: true });
   } catch {
     return false;
   }
@@ -6380,7 +6636,7 @@ function updateBudget(sid, env, now, change) {
   try {
     const b = loadBudget(file, now);
     change(b);
-    fs5.writeFileSync(tmp, JSON.stringify(b));
+    fs6.writeFileSync(tmp, JSON.stringify(b));
     renameBusySafe(tmp, file);
     return true;
   } catch {
@@ -6392,16 +6648,16 @@ function updateBudget(sid, env, now, change) {
 }
 function removeIfOld(file, now) {
   try {
-    const st = fs5.statSync(file);
-    if (st.isFile() && now - st.mtimeMs > BUDGET_MAX_AGE_MS) fs5.rmSync(file, { force: true });
+    const st = fs6.statSync(file);
+    if (st.isFile() && now - st.mtimeMs > BUDGET_MAX_AGE_MS) fs6.rmSync(file, { force: true });
   } catch {
   }
 }
 function sweepBudget(env = process.env, now = Date.now()) {
   try {
     const dir = budgetDir(env);
-    for (const name of fs5.readdirSync(dir)) {
-      if (/\.(json|tmp|lock)$/.test(name)) removeIfOld(path4.join(dir, name), now);
+    for (const name of fs6.readdirSync(dir)) {
+      if (/\.(json|tmp|lock)$/.test(name)) removeIfOld(path5.join(dir, name), now);
     }
   } catch {
   }
@@ -6416,12 +6672,12 @@ function blockReason(board, env = process.env, foreign = false) {
   const why = foreign ? `Another session changed the lane DB and did not publish. The lane board page for board ${board} is out of date. ` : `The lane board page for board ${board} is out of date: this session changed the lane DB and has not republished it. `;
   return why + `Other sessions update this page all day, so your held copy is old. In this order: 1. Read the live page with the Artifact tool, action read, url ${a.url}, without path (a read with path does not count). Do not open or paste the saved file. 2. Run ${renderBoardCmd(board, env)}. 3. At once publish ${primaryRepo(env)}/${a.publishFrom} with the Artifact tool to url ${a.url} (omit capabilities). If the publish is refused for any reason other than the daily publish limit, publish the same file again: the refusal counts as the read. If the refusal names the daily publish limit, do not publish again today. Then finish your turn.`;
 }
-var isSdk = (env) => (env.CLAUDE_CODE_ENTRYPOINT ?? "").startsWith("sdk");
+var isSdk2 = (env) => (env.CLAUDE_CODE_ENTRYPOINT ?? "").startsWith("sdk");
 function isHeadless2(env) {
-  return env.LANE_CONTEXT_HEADLESS !== "1" && isSdk(env);
+  return env.LANE_CONTEXT_HEADLESS !== "1" && isSdk2(env);
 }
 function mayAsk(payload, env) {
-  if (!isObj3(payload) || payload.stop_hook_active === true || isHeadless2(env)) return false;
+  if (!isObj4(payload) || payload.stop_hook_active === true || isHeadless2(env)) return false;
   return typeof payload.session_id === "string" && payload.session_id !== "";
 }
 function askAtOf(p) {
@@ -6481,7 +6737,7 @@ function decideStop(payload, env, entries, ctx = {}) {
 }
 function mtimeOf(file) {
   try {
-    return fs5.statSync(file).mtimeMs;
+    return fs6.statSync(file).mtimeMs;
   } catch {
     return void 0;
   }
@@ -6507,7 +6763,7 @@ function foreignPending(sid, board, env = process.env) {
   const stem = pendingKey(sid, DEFAULT_BOARD);
   let names;
   try {
-    names = fs5.readdirSync(dir).sort();
+    names = fs6.readdirSync(dir).sort();
   } catch {
     return [];
   }
@@ -6515,19 +6771,19 @@ function foreignPending(sid, board, env = process.env) {
   for (const name of names) {
     const base = name.slice(0, -5);
     if (!name.endsWith(".json") || name.startsWith(".") || base === stem || base.startsWith(`${stem}@`)) continue;
-    const e = foreignEntry(path4.join(dir, name), base);
+    const e = foreignEntry(path5.join(dir, name), base);
     if (e && e.board === board) out.push(e);
   }
   return out;
 }
 function foreignFor(payload, sid, env) {
-  if (!isUuid(sid) || isSdk(env)) return [];
+  if (!isUuid(sid) || isSdk2(env)) return [];
   const board = cwdBoard(payload, env);
   return board ? foreignPending(sid, board, env) : [];
 }
 function recordAsk(d, sid, own, env, now) {
   const uuid = isUuid(sid);
-  const stamps = uuid && !isSdk(env);
+  const stamps = uuid && !isSdk2(env);
   let before;
   if (stamps && !updateBudget(sid, env, now, (b) => {
     before = b.asked[d.pageId];
@@ -6550,7 +6806,7 @@ function recordAsk(d, sid, own, env, now) {
     const fresh = readPending(hit.file);
     const was = hit.pending;
     if (!fresh || fresh.askAt !== was.askAt || fresh.verbs?.length !== was.verbs?.length) return unstamp();
-    fs5.writeFileSync(hit.file, JSON.stringify({ ...fresh, stopBlocked: true }));
+    fs6.writeFileSync(hit.file, JSON.stringify({ ...fresh, stopBlocked: true }));
     return true;
   } catch {
     return unstamp();
@@ -6567,7 +6823,7 @@ function stopGate(payload, env = process.env, now = Date.now()) {
   const entries = own.map(({ file, board, pending }) => ({ board, pending, mtimeMs: mtimeOf(file) }));
   const d = decideStop(payload, env, entries, { now, budget, foreign });
   if (d.action !== "block" || !recordAsk(d, sid, own, env, now)) return { output: null };
-  const line = isSdk(env) ? "" : fleetopsLine(env, now);
+  const line = isSdk2(env) ? "" : fleetopsLine(env, now);
   return { output: { decision: "block", reason: line ? `${d.reason}
 ${line}` : d.reason } };
 }
@@ -6582,8 +6838,15 @@ async function readStdin() {
 async function main() {
   const input = await readStdin();
   if (!input.trim()) return;
-  const { output } = stopGate(JSON.parse(input));
-  if (output) console.log(JSON.stringify(output));
+  const payload = JSON.parse(input);
+  const { output } = stopGate(payload);
+  if (output) {
+    console.log(JSON.stringify(output));
+    return;
+  }
+  const { stopWaitNudge: stopWaitNudge2, realDeps: realDeps2 } = await Promise.resolve().then(() => (init_wait_nudge_run(), wait_nudge_run_exports));
+  const nudge = await stopWaitNudge2(payload, process.env, realDeps2());
+  if (nudge.output) console.log(JSON.stringify(nudge.output));
 }
 if (!process.env.VITEST && /(^|[\\/])lane-board-stop-gate\.(mjs|js|ts)$/.test(process.argv[1] || "")) {
   main().catch(() => {
@@ -6654,7 +6917,7 @@ var COMMAND_TOOLS = /* @__PURE__ */ new Set(["Bash", "PowerShell"]);
 var RENDER_DEBOUNCE_MS = 2e4;
 var RENDER_ONLY_EVERY_MS = 60 * 6e4;
 var NONE = { action: "none" };
-var isObj4 = (v) => v !== null && typeof v === "object";
+var isObj5 = (v) => v !== null && typeof v === "object";
 var stateDir = pendingDir;
 var stateFile = pendingFile;
 function reminder(verb, board) {
@@ -6753,12 +7016,12 @@ function isPublish(input) {
 }
 var isPagePublish = (input) => isPublish(input) && input.asset !== true;
 function decide(payload, pending, env = process.env, candidates = [DEFAULT_BOARD], ownedBoard = null) {
-  if (!isObj4(payload)) return NONE;
+  if (!isObj5(payload)) return NONE;
   const tool = payload.tool_name;
   if (typeof tool !== "string" || !HOOK_TOOLS.has(tool)) return NONE;
   if (typeof payload.session_id !== "string" || !payload.session_id) return NONE;
   const input = payload.tool_input;
-  if (!isObj4(input) || failed(payload)) return NONE;
+  if (!isObj5(input) || failed(payload)) return NONE;
   if (tool === "Artifact") {
     const board2 = isPagePublish(input) ? publishedBoard(input, candidates, env) : null;
     return board2 ? { action: "clear", board: board2 } : NONE;
@@ -6788,14 +7051,14 @@ function autoRender(board, env, deps) {
     const out = boardPageFile(board, env);
     if (!out) return false;
     const now = deps.now ?? Date.now();
-    const stamp = path5.join(pendingDir(env), `.render-${safeFile(board)}.json`);
+    const stamp = path6.join(pendingDir(env), `.render-${safeFile(board)}.json`);
     const prev = readPending(stamp) ?? {};
     const last = Number(prev.ts) || 0;
     const age = now - last;
     const inWindow = age >= 0 && age < RENDER_DEBOUNCE_MS;
     if (inWindow && prev.trailing) return false;
-    fs6.mkdirSync(path5.dirname(stamp), { recursive: true });
-    fs6.writeFileSync(stamp, JSON.stringify(inWindow ? { ts: last, trailing: true } : { ts: now }));
+    fs7.mkdirSync(path6.dirname(stamp), { recursive: true });
+    fs7.writeFileSync(stamp, JSON.stringify(inWindow ? { ts: last, trailing: true } : { ts: now }));
     const script = env.LANE_RENDER_SCRIPT || `${primaryRepo(env)}/scripts/coordination/render-board.mjs`;
     const render = [script, out, "--project", board];
     const args = inWindow ? ["-e", DELAYED_RENDER_SRC, String(RENDER_DEBOUNCE_MS - age), ...render] : render;
@@ -6809,11 +7072,11 @@ function autoRender(board, env, deps) {
 }
 function shouldSayRenderOnly(sid, board, env, now) {
   try {
-    const marker = path5.join(pendingDir(env), `.said-${safeFile(pendingKey(sid, board))}.json`);
+    const marker = path6.join(pendingDir(env), `.said-${safeFile(pendingKey(sid, board))}.json`);
     const last = Number(readPending(marker)?.ts) || 0;
     if (now - last < RENDER_ONLY_EVERY_MS) return false;
-    fs6.mkdirSync(path5.dirname(marker), { recursive: true });
-    fs6.writeFileSync(marker, JSON.stringify({ ts: now }));
+    fs7.mkdirSync(path6.dirname(marker), { recursive: true });
+    fs7.writeFileSync(marker, JSON.stringify({ ts: now }));
     return true;
   } catch {
     return false;
@@ -6828,9 +7091,9 @@ function boardOfPage(id, env) {
 }
 function countPublish(payload, sid, env, now) {
   try {
-    if (!isObj4(payload) || payload.tool_name !== "Artifact") return;
+    if (!isObj5(payload) || payload.tool_name !== "Artifact") return;
     const input = payload.tool_input;
-    if (!isObj4(input) || !isPagePublish(input) || failed(payload)) return;
+    if (!isObj5(input) || !isPagePublish(input) || failed(payload)) return;
     const id = typeof input.url === "string" ? artifactIdOf(input.url) : null;
     const page = id !== null && boardOfPage(id, env) !== null ? id : null;
     updateBudget(sid, env, now, (b) => {
@@ -6844,7 +7107,7 @@ function keptAskAt(file, prev) {
   if (typeof prev?.askAt === "number") return prev.askAt;
   if (!holdsAskVerb(prev)) return void 0;
   try {
-    return Math.round(fs6.statSync(file).mtimeMs);
+    return Math.round(fs7.statSync(file).mtimeMs);
   } catch {
     return void 0;
   }
@@ -6859,11 +7122,11 @@ function writePending(file, board, verb, now) {
   };
   const ask = ASK_VERBS.has(verb) ? { askAt: now } : kept;
   const shape = prev === null || prev.v === PENDING_SHAPE ? { v: PENDING_SHAPE } : {};
-  fs6.mkdirSync(path5.dirname(file), { recursive: true });
-  fs6.writeFileSync(file, JSON.stringify({ since: prev?.since ?? (/* @__PURE__ */ new Date()).toISOString(), verbs, board, ...shape, ...ask }));
+  fs7.mkdirSync(path6.dirname(file), { recursive: true });
+  fs7.writeFileSync(file, JSON.stringify({ since: prev?.since ?? (/* @__PURE__ */ new Date()).toISOString(), verbs, board, ...shape, ...ask }));
 }
 function handle(payload, env = process.env, deps = {}) {
-  const sid = isObj4(payload) && typeof payload.session_id === "string" ? payload.session_id : "";
+  const sid = isObj5(payload) && typeof payload.session_id === "string" ? payload.session_id : "";
   const now = deps.now ?? Date.now();
   countPublish(payload, sid, env, now);
   const candidates = sid ? [.../* @__PURE__ */ new Set([DEFAULT_BOARD, ...listPending(sid, env).map((e) => e.board)])] : [DEFAULT_BOARD];
@@ -6871,7 +7134,7 @@ function handle(payload, env = process.env, deps = {}) {
   const none = { output: null, decision: d };
   if (d.action === "none" || !d.board) return none;
   if (d.action === "clear") {
-    fs6.rmSync(pendingFile(sid, d.board, env), { force: true });
+    fs7.rmSync(pendingFile(sid, d.board, env), { force: true });
     return none;
   }
   if (d.action === "remind" || d.action === "mark") writePending(pendingFile(sid, d.board, env), d.board, d.verb, now);
@@ -6885,9 +7148,9 @@ function handle(payload, env = process.env, deps = {}) {
 }
 var OWNED_BOARD_SQL = "SELECT project_key FROM agentic_os.lane_event WHERE lane_id = $1 AND session_id = $2 ORDER BY id DESC LIMIT 1";
 var LOOKUP_TIMEOUT_MS = 1e3;
-var DB_URL_VARS = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
+var DB_URL_VARS2 = ["CONTINUOUS_CLAUDE_DB_URL", "DATABASE_URL", "OPC_POSTGRES_URL"];
 var defaultOwnedRun = async (sql, params) => {
-  const url = DB_URL_VARS.map((n) => process.env[n]?.trim()).find(Boolean);
+  const url = DB_URL_VARS2.map((n) => process.env[n]?.trim()).find(Boolean);
   if (!url) return [];
   const { Client: Client2 } = await Promise.resolve().then(() => (init_esm(), esm_exports));
   const client = new Client2({ connectionString: url, connectionTimeoutMillis: LOOKUP_TIMEOUT_MS, query_timeout: LOOKUP_TIMEOUT_MS });
@@ -6901,9 +7164,9 @@ var defaultOwnedRun = async (sql, params) => {
 };
 async function ownedLaneBoard(payload, env = process.env, run = defaultOwnedRun) {
   try {
-    if (!isObj4(payload) || typeof payload.tool_name !== "string" || !COMMAND_TOOLS.has(payload.tool_name)) return null;
+    if (!isObj5(payload) || typeof payload.tool_name !== "string" || !COMMAND_TOOLS.has(payload.tool_name)) return null;
     const input = payload.tool_input;
-    if (!isObj4(input) || typeof input.command !== "string" || failed(payload)) return null;
+    if (!isObj5(input) || typeof input.command !== "string" || failed(payload)) return null;
     const lc = laneChange(input.command, payload.tool_name);
     if (!lc || lc.project || !lc.laneId || !OWNER_KEYED_VERBS.has(lc.verb)) return null;
     if (cwdBoard2(payload, env)) return null;
