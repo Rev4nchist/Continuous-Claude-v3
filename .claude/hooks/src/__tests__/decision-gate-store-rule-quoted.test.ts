@@ -9,6 +9,9 @@
  *   Q3 a forge passes: a redirect, tee, copy or write verb that targets the stamp or the GO store, alone or beside a commit message or a read.
  *   Q4 text the rule cannot parse (a command substitution in a message, a variable target, a cd) is allowed instead of denied.
  *   Q5 the rule stops a plain commit, a read, or a commit -F from a file.
+ *   Q6 the commit message mask eats a live redirect (an echo with a fake git commit -m, or a segment after a real commit) -> mask only a git commit that starts a command with no quote open.
+ *   Q7 a redirect target with a quote in it is read as its first part only -> one plain absolute path, no quote, or deny.
+ *   Q8 the fix stops a real commit message, a cd or env prefix, git -C, or a plain absolute target.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -99,6 +102,52 @@ describe('Q4 text the rule cannot parse stays denied (fail closed)', () => {
     ['a cd into the store, then a relative redirect', bash("cd ~/.claude/state/seat-facts/rows && echo '{}' > a.json")],
   ])('refuses %s', (_name, input) => {
     expect(verdict(input)).toBe('deny');
+  });
+});
+
+// CodeRabbit CLI run 1 on this card (head ffa807c6), both found real by a built-hook probe: the card allowed what main denied.
+describe('Q6 a commit message mask must not hide a live redirect', () => {
+  it.each([
+    ['the finding: a fake git commit -m inside an echo, then a redirect into the stamp', bash(`echo "git commit -m " > ${STAMP} ""`)],
+    ['the same in PowerShell', pwsh(`echo "git commit -m " > ${STAMP} ""`)],
+    ['a separator inside the quote before the fake commit', bash(`echo "a; git commit -m " > ${STAMP} ""`)],
+    ['a fake commit in single quotes, then a redirect into the GO store', bash(`echo 'x && git commit -m ' > ${ROWS}/x.json ''`)],
+    ['a real commit, then a redirect into the stamp (unquoted message)', bash(`git commit -m x && echo '{}' > ${STAMP}`)],
+    ['a real commit, then a redirect into the stamp (quoted message)', bash(`git commit -m "x" && echo '{}' > ${STAMP}`)],
+    ['a real commit, then a redirect into the stamp (semicolon)', bash(`git commit -m "x"; echo '{}' > ${STAMP}`)],
+    ['a real commit, then a redirect into the stamp (pipe)', bash(`git commit -m "x" | tee ${STAMP}`)],
+    ['a real commit, then a redirect into the stamp (new line)', bash(`git commit -m "x"\necho '{}' > ${STAMP}`)],
+    ['a real commit whose own output goes into the stamp', bash(`git commit -m "x" > ${STAMP}`)],
+  ])('refuses %s', (_name, input) => {
+    expect(verdict(input)).toBe('deny');
+  });
+});
+
+describe('Q7 a redirect target counts as elsewhere only when it is one plain absolute path', () => {
+  it.each([
+    ['the finding: a quoted prefix, then the stamp', bash(`echo '{}' > "/repo"/${STAMP}`)],
+    ['a single quoted prefix, then the stamp', bash(`echo '{}' > '/repo'/${STAMP}`)],
+    ['a quoted tail', bash(`echo '{}' > /repo/".claude/cache/pre-pr/stamp.json"`)],
+    ['a quote in the middle', bash(`echo '{}' > /repo/.claude/"cache"/pre-pr/stamp.json`)],
+    ['a quoted prefix and the GO store', bash(`echo '{}' > "/home/x"/.claude/state/seat-facts/rows/x.json`)],
+    ['a fully quoted absolute target stays denied (fail closed)', bash(`cat ${STAMP} > "/tmp/s.json"`)],
+    ['a target that holds a backslash', bash(`cat ${STAMP} > /tmp/a\\b.json`)],
+  ])('refuses %s', (_name, input) => {
+    expect(verdict(input)).toBe('deny');
+  });
+});
+
+describe('Q8 the mask still frees a real commit message', () => {
+  it.each([
+    ['a commit after a cd', bash(`cd /repo && git commit -m "lock ${STAMP} -> deny"`)],
+    ['a commit with an env prefix', bash(`GIT_AUTHOR_NAME=x git commit -m "rm ${STAMP}"`)],
+    ['a commit with git -C', bash(`git -C /repo commit -m "tee ${STAMP}"`)],
+    ['two commits in a row', bash(`git commit -m "a" && git commit -m "sed ${STAMP}"`)],
+    ['a commit after a newline', bash(`git add x\ngit commit -m "cp ${STAMP}"`)],
+    ['a plain absolute target that holds no quote', bash(`cat ${STAMP} > /tmp/s.json`)],
+    ['a plain absolute target with a drive letter', bash(`cat ${STAMP} > C:/tmp/s.json`)],
+  ])('allows %s', (_name, input) => {
+    expect(verdict(input)).toBe('allow');
   });
 });
 
