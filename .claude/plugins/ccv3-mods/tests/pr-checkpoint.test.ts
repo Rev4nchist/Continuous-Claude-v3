@@ -162,6 +162,8 @@ type Opts = {
   viewSeq?: Reply[]
   /** What slot-queue.mjs prints. Unset: a good `add`. */
   slot?: Reply
+  /** What `git remote get-url origin` prints in the checkout. Unset: nothing (an unreadable origin). */
+  origin?: Reply
   /** Replies for the first `--apply` calls, in order; later calls answer by `apply`. */
   applySeq?: Reply[]
   /** What the mod's own call that returns a ready PR to draft answers. Unset: success. */
@@ -344,6 +346,7 @@ const world = (on: On, opts: Opts = {}) => {
       return done(opts.comments?.shift() ?? OK)
     }
     if (argv[0] === 'gh' && argv[1] === 'pr' && argv[2] === 'ready') return done(opts.undo ?? OK)
+    if (argv[0] === 'git' && argv.includes('get-url')) return done(opts.origin ?? { exitCode: 1, stdout: '', stderr: 'fatal: no such remote' })
     if (argv[0] === 'git' && argv.includes('worktree')) return done(opts.worktrees ?? OK)
     if (argv[0] === 'git' && argv.includes('rev-parse')) {
       const cwd = (e.init as { cwd?: string } | undefined)?.cwd ?? ''
@@ -5371,5 +5374,73 @@ describe('pr-checkpoint PR 2 group A: the ten items', () => {
       expect(w.store.get(MARKER)).toBeUndefined()
       expect(w.seen.dialogs.length).toBeGreaterThanOrEqual(1)
     })
+  })
+})
+
+// ---- part 2b: the apply call names the repo of the checkout (decision-gate-origin-repo-aware) ----------------------------------------
+// R1 an app repo origin gives --apply <pr> --repo <owner/name>         R2 the upstream (parcadei) origin gives no flag
+// R3 an unreadable origin gives no flag (today's default)               R4 an ssh url is read like an https url
+// R5 an origin that is not github owner/name gives no flag               R6 a model argument never picks the repo
+// R7 the ready lock refuses a raw ready command in an app repo, with or without a repo flag
+describe('pr-checkpoint part 2b: the repo of the apply call comes from the checkout origin', () => {
+  const applyOf = (seen: { run: Run[] }) => seen.run.find(r => r.argv.includes('--apply'))!.argv.slice(2)
+  const press = async ($: Engine) => {
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+  }
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+
+  test('R1 an app repo origin: --apply 7 --repo <owner/name>', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await press($)
+    expect(applyOf(seen)).toEqual(['--apply', '7', '--repo', 'Rev4nchist/factory-scratch-check'])
+  })
+
+  test('R2 the upstream origin (parcadei) never becomes a flag', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: 'https://github.com/parcadei/Continuous-Claude-v3.git\n' } })
+    await press($)
+    expect(applyOf(seen)).toEqual(['--apply', '7'])
+  })
+
+  test("R3 an unreadable origin keeps today's call", async ($, on) => {
+    const { seen } = world(on)
+    await press($)
+    expect(applyOf(seen)).toEqual(['--apply', '7'])
+  })
+
+  test('R4 an ssh origin is read like an https origin', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: 'git@github.com:Rev4nchist/factory-scratch-check.git\n' } })
+    await press($)
+    expect(applyOf(seen)).toEqual(['--apply', '7', '--repo', 'Rev4nchist/factory-scratch-check'])
+  })
+
+  // One world per test: a second world in one test registers its hooks after the first call.
+  for (const [i, url] of ['https://evil.example/o/n.git', 'https://github.com/a/b/c', 'https://github.com/o/..', 'not a url', ''].entries()) {
+    test(`R5.${i + 1} an origin that is not github owner/name gives no flag (${JSON.stringify(url)})`, async ($, on) => {
+      const { seen } = world(on, { origin: { stdout: `${url}\n` } })
+      await press($)
+      expect(applyOf(seen)).toEqual(['--apply', '7'])
+    })
+  }
+
+  test('R6 a repo argument from the model changes nothing', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    manualDefault = true
+    await start($)
+    const told = callTool($, { pr: 7, body: 'pr-body.md', repo: 'evil/other' })
+    await waitFor(() => lastSeen!.dialogs.length > 0)
+    lastSeen!.dialogs[0]!.answer(/coderabbit/i)
+    await told
+    expect(seen.run.flatMap(r => r.argv)).not.toContain('evil/other')
+  })
+
+  test('R7 enforce: a raw ready command is denied in an app repo, with and without a repo flag', async ($, on) => {
+    const { seen } = world(on, { files: CONFIG_ENFORCE, origin: { stdout: APP } })
+    await start($)
+    for (const command of ['gh pr ready 7', 'gh pr ready 7 -R Rev4nchist/factory-scratch-check', 'gh pr ready 7 --repo Rev4nchist/factory-scratch-check']) {
+      const out = (await $.tool.call({ tool: 'Bash', command } as never)) as unknown as { deny?: string }
+      expect(LOCK_DENIED(out), command).toBe(true)
+    }
+    expect(seen.ran).toEqual([])
   })
 })
