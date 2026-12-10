@@ -703,6 +703,43 @@ function storeFactWrite(flat: string, raw: string): boolean {
   return false;
 }
 
+// Card decision-gate-store-cwd-path: the rules above read the path TEXT. After a cd, Set-Location or pushd, or from a payload cwd that is a store folder, a write to a relative name
+// (stamp.json, rows/a.json, pre-pr/stamp.json) names no store path in the text. The target is resolved from every folder the cd chain can leave the shell in (the same chain the push rule reads).
+const STORE_DIR_RES = [/\.claude\/cache\/pre-pr(?:\/|$)/, /\.claude\/state\/seat-facts(?:\/|$)/];
+// A cd the gate cannot read (a variable, a subshell value, popd, a bare cd) cannot be resolved: it is a deny only when the text also names a store file or folder.
+const STORE_NAME_RE = /stamp\.json|decisions\.json|seat-facts|\bpre-pr\//i;
+
+/** True when the folder is a store folder: the stamp folder, the GO folder (and any folder under them), or the folder of the decision store file. */
+function inStoreDir(dir: string, deps: Deps): boolean {
+  const full = norm(resolve(dir));
+  const store = norm(decisionsPath(deps.env));
+  return STORE_DIR_RES.some((re) => re.test(full)) || full === store.slice(0, store.lastIndexOf('/'));
+}
+
+/**
+ * True when the text writes (a write verb, or a redirect to a target that is not one plain absolute path elsewhere) AND, in a folder its cd chain can leave the shell in,
+ * the shell is inside a store folder or a relative word of the text resolves to a store path. Fail closed: a cd chain that cannot be read, with a store name in the text, is a deny.
+ * A read, a write to another folder, and a cd the gate cannot read with no store named stay allowed.
+ */
+function cwdStoreWrite(text: string, deps: Deps, cwd: string): boolean {
+  const scan = maskCommitMessages(text.replace(/\\/g, '/'));
+  const writes = WRITE_VERB_RE.test(scan) || [...scan.matchAll(STORE_REDIRECT_RE)].some((m) => !plainTargetElsewhere(m[1] ?? ''));
+  if (!writes) return false;
+  const dirs = new Set<string>();
+  let lost = false;
+  for (const tool of ['Bash', 'PowerShell'] as const) {
+    const where = cdsBefore(maskQuoted(text, tool), text);
+    if (where.unknown) lost = true;
+    for (const d of dirsAfter(cwd, where.cds, tool === 'Bash' ? 'bash' : 'pwsh', where.loose)) {
+      if (isUnexpanded(d)) lost = true; else dirs.add(d);
+    }
+  }
+  if (lost && STORE_NAME_RE.test(scan)) return true;
+  // A copy whose first source is the decision store only reads it (the same cut as writesStoreText): its mention is not a word of the write.
+  const words = scan.replace(readCopyRe(deps), ' ').split(/[\s;&|()<>]+/).map(squashQuotes).filter((w) => w !== '' && !w.startsWith('-'));
+  return [...dirs].some((d) => inStoreDir(d, deps) || words.some((w) => isStorePath(w, deps, d)));
+}
+
 // Code (node -e) that names the store is a write unless it only reads: it calls a read API and holds nothing that can write, copy, open, run a program or load code.
 // Anything else stays denied (fail closed). `=>` and `>` still count as a write signal above.
 // require() may load only fs or the store file itself: any other module, a variable argument, string building, a template or bracket access on a string can reach a writer, so it stays denied.
@@ -724,11 +761,11 @@ const LOOP_RE = /\b(?:for|foreach|while|until|xargs|seq)\b|ForEach-Object|\d+\.\
  * Shell text that writes the store, runs its code, uses a tap up or loops pr-checkpoint. A read (cat, Get-Content, rg) of the path passes.
  * Best effort, like the whole gate: text built from variables or run through another script is not seen.
  */
-function writesStoreText(text: string, deps: Deps): boolean {
+function writesStoreText(text: string, deps: Deps, cwd: string): boolean {
   if (USE_TAP_RE.test(text) || (CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text))) return true;
   const flat = text.replace(/\\/g, '/');
   const go = norm(flat);
-  if (storeFactWrite(flat, text)) return true;
+  if (storeFactWrite(flat, text) || cwdStoreWrite(text, deps, cwd)) return true;
   // A copy whose first source is the store only reads it. The mention is cut out; a later mention (the destination, a second command) still counts.
   const lower = norm(flat.replace(readCopyRe(deps), ' '));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath(deps.env)));
@@ -4255,7 +4292,7 @@ function capOverrideDeny(input: HookInput, deps: Deps): boolean {
 function storeWriteCall(input: HookInput, deps: Deps): boolean {
   try {
     const cmd = readShellCommand(input);
-    return cmd.kind === 'command' && cmd.text !== '' && writesStoreText(cmd.text, deps);
+    return cmd.kind === 'command' && cmd.text !== '' && writesStoreText(cmd.text, deps, input.cwd || process.cwd());
   } catch {
     return false;
   }
