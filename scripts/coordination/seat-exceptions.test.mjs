@@ -111,6 +111,11 @@ test('Q5c: the PR number is a second key: a recheck row of PR 9 clears PR 9 when
   assert.deepEqual(kindsOf(landedInput(rec, { pr: 9, mergedAt: iso(ago(20)), sha: null })), []);
 });
 
+test('Q5b2: the merge sha alone clears the merge when the row has no facts.pr', () => {
+  const rec = recheckRow('6b-land-recheck-bbbbbbbb-1-x.json', 'b'.repeat(40), { mergeSha: 'd'.repeat(40) });
+  assert.deepEqual(kindsOf(landedInput(rec, { pr: 9, mergedAt: iso(ago(20)), sha: 'd'.repeat(40) })), []);
+});
+
 test('Q5d: a recheck row of another PR with another merge sha does not clear PR 9', () => {
   const rec = recheckRow('8-land-recheck-eeeeeeee-1-x.json', 'e'.repeat(40), { pr: 10, mergeSha: '9'.repeat(40) });
   const e = only(landedInput(rec, { pr: 9, mergedAt: iso(ago(20)), sha: 'd'.repeat(40) }), 'merge-no-recheck');
