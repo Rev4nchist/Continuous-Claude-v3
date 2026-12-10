@@ -17,8 +17,16 @@
  *   start  a heavy lock appeared        one row for each new run, runsAtOnce = runs live after it
  *   tick   once a minute while runs live  one row for all runs, runs = [{pid, kind, phase}]
  *   end    a heavy lock vanished        minutes (wall time from the lock's startedAt), minFreeGB (lowest sample while it lived)
- *   fields: ts (ms), event, runsAtOnce, freeGB, standbyGB, loadPct, and for start and end: pid, kind, phase, heavy, head, session.
- * No heavy run live: no row. A failed log write never stops the watch.
+ *   fields: ts (ms), event, runsAtOnce, freeGB, standbyGB, commitFreeGB (GB), loadPct, and for start and end: pid, kind, phase, heavy, head, session.
+ * A failed log write never stops the watch.
+ *
+ * Test runs that take no lock (card prepr-sampler-small-runs). Once a minute the watch also reads the process table and writes
+ * at most one of these rows. Their event names are new, so the report buckets above read the same rows as before.
+ *   small    node --test or vitest runs outside every lock pid: suite = N, singleFile = N, runsAtOnce = heavy runs beside them
+ *   idle     no heavy run and no small run
+ *   unknown  the process read failed. It is never counted as idle.
+ * One sample a minute counts MINUTES, not runs: a run shorter than a minute can be missed. A row never holds a command line.
+ * Not seen: pytest and other runners. A pre-pr in phase cr is not heavy, so such a minute can read as idle.
  *
  * Usage: node scripts/coordination/heavy-slot-sampler.mjs watch [--poll-seconds 5] [--max-hours 14]
  *        ... sample            print one reading as JSON, write nothing
@@ -60,7 +68,7 @@ export function realPidAlive(pid) {
 const isHeavyLock = (r) => Boolean(KINDS[r.kind]?.heavy) && (r.kind !== 'pre-pr' || (r.phase ?? 'test') === 'test');
 
 /** The live heavy runs, read from the lock files. Writes nothing. A missing folder gives an empty list. */
-export function heavyRuns({ lockDir, pidAlive = realPidAlive, pidStart = pidAlive === realPidAlive ? realPidStart : undefined, verified, now = Date.now() }) {
+export function heavyRuns({ lockDir = defaultLockDir(), pidAlive = realPidAlive, pidStart = pidAlive === realPidAlive ? realPidStart : undefined, verified, now = Date.now() } = {}) {
   let names;
   try { names = readdirSync(lockDir); } catch { return []; }
   const out = [];
@@ -94,15 +102,101 @@ export function heavyRuns({ lockDir, pidAlive = realPidAlive, pidStart = pidAliv
   return out.sort((a, b) => a.pid - b.pid);
 }
 
+// ---------- test runs that take no lock ----------
+
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
+/** node flags whose value is the next token, so that value is not read as the script. */
+const NODE_TEST_VALUE_FLAGS = new Set(['--test-name-pattern', '--test-skip-pattern', '--test-reporter', '--test-reporter-destination', '--test-concurrency', '--test-timeout', '--test-shard']);
+const VALUE_FLAGS = new Set(['--import', '--require', '-r', '--loader', '--experimental-loader', '--env-file', '--conditions', '-C', ...NODE_TEST_VALUE_FLAGS]);
+/** vitest flags whose value is the next token, so that value is not read as a file selector. */
+const VITEST_VALUE_FLAGS = new Set(['--config', '-c', '--root', '-r', '--dir', '--reporter', '--outputFile', '--project', '--testNamePattern', '-t', '--environment', '--pool', '--shard', '--mode', '-m', '--maxWorkers', '--minWorkers', '--maxConcurrency', '--testTimeout', '--hookTimeout', '--retry', '--bail']);
+const baseName = (p) => p.split(/[\\/]/).pop().toLowerCase();
+const tokens = (line) => (line.match(/"[^"]*"|[^\s"]+/g) ?? []).map((t) => t.replace(/^"|"$/g, ''));
+const bySize = (files, others) => (files.length === 1 && others.length === 0 && !files[0].includes('*') ? 'single-file' : 'suite');
+
+/** The index of the script node runs: the first token that is not a flag or a flag value. -1 for none or for inline code. */
+function scriptIndex(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    if (['-e', '--eval', '-p', '--print'].includes(args[i])) return -1;
+    if (VALUE_FLAGS.has(args[i])) i += 1;
+    else if (!args[i].startsWith('-')) return i;
+  }
+  return -1;
+}
+
+/** The tokens of args from `from` that are not flags and not the value of a value flag. */
+function positionals(args, from, valueFlags) {
+  const out = [];
+  for (let i = from; i < args.length; i += 1) {
+    if (valueFlags.has(args[i])) i += 1;
+    else if (!args[i].startsWith('-')) out.push(args[i]);
+  }
+  return out;
+}
+
+/** 'suite', 'single-file' or null for a command line. Only a node program that runs tests counts. */
+export function classifyTestRun(line) {
+  const [exe, ...args] = tokens(String(line ?? ''));
+  if (!exe || !['node', 'node.exe'].includes(baseName(exe))) return null;
+  if (args.some((a) => ['-e', '--eval', '-p', '--print'].includes(a))) return null;
+  const at = scriptIndex(args);
+  const script = at < 0 ? '' : args[at];
+  if (['vitest.mjs', 'vitest'].includes(baseName(script))) {
+    const rest = positionals(args, at + 1, VITEST_VALUE_FLAGS).filter((a) => a !== 'run' && a !== 'watch');
+    return bySize(rest.filter((a) => TEST_FILE.test(a)), rest.filter((a) => !TEST_FILE.test(a)));
+  }
+  if (args.slice(0, at < 0 ? args.length : at).includes('--test')) {
+    const selectors = positionals(args, at < 0 ? args.length : at, NODE_TEST_VALUE_FLAGS);
+    return bySize(selectors.filter((a) => TEST_FILE.test(a)), selectors.filter((a) => !TEST_FILE.test(a)));
+  }
+  return TEST_FILE.test(script) ? 'single-file' : null;
+}
+
+/** True when a parent of this process, up the chain, matches. A reused parent id can make a loop, so each id is read once. */
+function hasAncestor(row, byPid, match) {
+  const seen = new Set([row.pid]);
+  for (let up = byPid.get(row.ppid); up && !seen.has(up.pid); up = byPid.get(up.ppid)) {
+    if (match(up)) return true;
+    seen.add(up.pid);
+  }
+  return false;
+}
+
+/** Count the test runs that belong to no lock pid. The children of one run are that run. */
+export function smallRuns(processes, heavyPids) {
+  const byPid = new Map(processes.map((p) => [p.pid, p]));
+  const locked = new Set(heavyPids);
+  const runs = new Map(processes.map((p) => [p.pid, classifyTestRun(p.cmd)]));
+  const out = { suite: 0, singleFile: 0 };
+  for (const p of processes) {
+    const kind = runs.get(p.pid);
+    if (!kind || locked.has(p.pid) || hasAncestor(p, byPid, (up) => locked.has(up.pid) || Boolean(runs.get(up.pid)))) continue;
+    if (kind === 'suite') out.suite += 1;
+    else out.singleFile += 1;
+  }
+  return out;
+}
+
+/** The one row of this minute for the process table, or null when heavy runs are alone. A failed read is 'unknown'. */
+function minuteRow(readProcesses, heavyPids) {
+  let list = null;
+  try { list = readProcesses(); } catch { /* unknown */ }
+  if (!Array.isArray(list)) return { event: 'unknown' };
+  const { suite, singleFile } = smallRuns(list, heavyPids);
+  if (suite + singleFile > 0) return { event: 'small', suite, singleFile };
+  return heavyPids.length ? null : { event: 'idle' };
+}
+
 // ---------- the poll ----------
 
-export function createState() { return { runs: new Map(), lastTickMs: 0, verified: new Map() }; }
+export function createState() { return { runs: new Map(), lastTickMs: 0, lastScanMs: 0, verified: new Map() }; }
 
 const r2 = (n) => Number(Number(n).toFixed(2));
 
 /**
  * One poll: compare the live heavy runs with the state and write the rows of this moment.
  * deps: lockDir, now(), readMemory() -> {freeGB, standbyGB}, readLoad() -> percent, pidAlive, append(row).
+ * deps.readProcesses() -> [{pid, ppid, cmd}] or null (optional): with it, one idle, small or unknown row at most a minute.
  * Memory and load are read only when a row is written. A failed append never throws.
  */
 export function poll(state, deps) {
@@ -112,7 +206,8 @@ export function poll(state, deps) {
   const added = live.filter((r) => !state.runs.has(r.pid));
   const gone = [...state.runs.values()].filter((r) => !liveKeys.has(r.pid));
   const tickDue = live.length > 0 && now - state.lastTickMs >= TICK_MS && added.length === 0;
-  if (!added.length && !gone.length && !tickDue) return;
+  const scanDue = Boolean(deps.readProcesses) && now - state.lastScanMs >= TICK_MS;
+  if (!added.length && !gone.length && !tickDue && !scanDue) return;
 
   let sample = null;
   const read = () => {
@@ -121,7 +216,7 @@ export function poll(state, deps) {
     try { mem = deps.readMemory(); } catch { /* a failed read logs a null */ }
     let load = null;
     try { load = deps.readLoad(); } catch { /* same */ }
-    sample = { freeGB: mem.freeGB, standbyGB: mem.standbyGB, loadPct: load };
+    sample = { freeGB: mem.freeGB, standbyGB: mem.standbyGB, commitFreeGB: mem.commitFreeGB ?? null, loadPct: load };
     return sample;
   };
   const write = (row) => { try { deps.append(row); } catch { /* a log problem never stops the watch */ } };
@@ -131,22 +226,33 @@ export function poll(state, deps) {
   for (const r of added) state.runs.set(r.pid, { pid: r.pid, kind: r.kind, phase: r.phase, heavy: r.heavy, head: r.head, session: r.session, startedAt: r.startedAt || now, minFreeGB: null });
   // runs live while this moment is sampled: the new ones, the old ones, and (for an end row) the one that just ended
   const countNow = live.length;
+  let minute = null;
+  if (scanDue) {
+    state.lastScanMs = now;
+    minute = minuteRow(deps.readProcesses, live.map((r) => r.pid));
+  }
+  if (!added.length && !gone.length && !tickDue && !minute) return;
   const s = read();
   lowest(s);
 
   for (const r of added) {
     const run = state.runs.get(r.pid);
-    write({ ts: now, event: 'start', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session });
+    write({ ts: now, event: 'start', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, commitFreeGB: s.commitFreeGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session });
   }
   if (added.length) state.lastTickMs = now;
 
   if (tickDue) {
-    write({ ts: now, event: 'tick', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct, runs: live.map((r) => ({ pid: r.pid, kind: r.kind, phase: r.phase })) });
+    write({ ts: now, event: 'tick', runsAtOnce: countNow, freeGB: s.freeGB, standbyGB: s.standbyGB, commitFreeGB: s.commitFreeGB, loadPct: s.loadPct, runs: live.map((r) => ({ pid: r.pid, kind: r.kind, phase: r.phase })) });
     state.lastTickMs = now;
   }
 
+  if (minute) {
+    const { event, ...counts } = minute;
+    write({ ts: now, event, runsAtOnce: countNow, ...counts, freeGB: s.freeGB, standbyGB: s.standbyGB, commitFreeGB: s.commitFreeGB, loadPct: s.loadPct });
+  }
+
   for (const run of gone) {
-    write({ ts: now, event: 'end', runsAtOnce: countNow + 1, freeGB: s.freeGB, standbyGB: s.standbyGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session, minutes: Number(((now - run.startedAt) / MIN).toFixed(1)), minFreeGB: run.minFreeGB });
+    write({ ts: now, event: 'end', runsAtOnce: countNow + 1, freeGB: s.freeGB, standbyGB: s.standbyGB, commitFreeGB: s.commitFreeGB, loadPct: s.loadPct, pid: run.pid, kind: run.kind, phase: run.phase, heavy: run.heavy, head: run.head, session: run.session, minutes: Number(((now - run.startedAt) / MIN).toFixed(1)), minFreeGB: run.minFreeGB });
     state.runs.delete(run.pid);
   }
 }
@@ -209,6 +315,8 @@ const median = (a) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
+const lowestOf = (values) => (values.length ? values.reduce((a, b) => Math.min(a, b)) : null);
+
 /** Samples (start and tick rows) by the count of runs at once. The floor is judged on freeGB only. */
 export function report(rows, { day } = {}) {
   const samples = rows.filter((r) => (r.event === 'start' || r.event === 'tick') && r.runsAtOnce >= 1 && typeof r.freeGB === 'number' && (!day || dayOf(r.ts) === day));
@@ -221,15 +329,25 @@ export function report(rows, { day } = {}) {
     return { runsAtOnce: n, samples: g.length, minFreeGB: Math.min(...free), medianFreeGB: median(free), maxLoadPct: loads.length ? Math.max(...loads) : null, under3GB: free.filter((f) => f < FLOOR_GB).length };
   });
   const all = samples.map((r) => r.freeGB);
-  return { day: day || null, floorGB: FLOOR_GB, buckets, samples: samples.length, peakRunsAtOnce: buckets.length ? buckets[buckets.length - 1].runsAtOnce : 0, minFreeGB: all.length ? Math.min(...all) : null };
+  const minutes = rows.filter((r) => ['idle', 'small', 'unknown'].includes(r.event) && (!day || dayOf(r.ts) === day));
+  const count = (test) => minutes.filter(test).length;
+  return {
+    minCommitFreeGB: lowestOf(rows.filter((r) => typeof r.commitFreeGB === 'number' && (!day || dayOf(r.ts) === day)).map((r) => r.commitFreeGB)),
+    idleMinutes: count((r) => r.event === 'idle'),
+    smallRunMinutes: { suite: count((r) => r.suite > 0), singleFile: count((r) => r.singleFile > 0) },
+    unknownMinutes: count((r) => r.event === 'unknown'),
+    day: day || null, floorGB: FLOOR_GB, buckets, samples: samples.length, peakRunsAtOnce: buckets.length ? buckets[buckets.length - 1].runsAtOnce : 0, minFreeGB: all.length ? Math.min(...all) : null };
 }
 
 export function formatReport(rep) {
   const lines = [`Heavy-slot log${rep.day ? ` for ${rep.day}` : ''}: ${rep.samples} samples. Free memory is os.freemem (cache that Windows frees on demand counts as free). Floor ${rep.floorGB} GB.`];
-  if (!rep.buckets.length) { lines.push('No heavy-run sample in this log.'); return lines.join('\n'); }
+  const small = rep.smallRunMinutes;
+  const apart = `Idle minutes: ${rep.idleMinutes}. Minutes with a suite run outside the lock: ${small.suite}. With a single-file run: ${small.singleFile}. Process read failed: ${rep.unknownMinutes}. Lowest commit free: ${rep.minCommitFreeGB ?? '-'} GB.`;
+  if (!rep.buckets.length) { lines.push('No heavy-run sample in this log.', apart); return lines.join('\n'); }
   lines.push('runs at once | samples | min free GB | median free GB | max load % | samples under floor');
   for (const b of rep.buckets) lines.push(`${b.runsAtOnce} run${b.runsAtOnce === 1 ? '' : 's'} at once | ${b.samples} | ${r2(b.minFreeGB)} | ${r2(b.medianFreeGB)} | ${b.maxLoadPct ?? '-'} | ${b.under3GB}`);
   lines.push(`Peak: ${rep.peakRunsAtOnce} at once. Lowest free memory seen: ${r2(rep.minFreeGB)} GB.`);
+  lines.push(apart);
   return lines.join('\n');
 }
 
@@ -259,17 +377,34 @@ export function createLoadReader() {
   return { update, read: () => { if (last == null) { sleepSync(500); update(); } return last; } };
 }
 
-/** Free memory as run-lock reads it, and the standby cache for reference. A failed standby read gives null. */
+/** "<standby bytes> <commit-free KB>" to GB. A part that is missing or not a number is null, never 0. */
+export function parseMemory(text) {
+  const [standby, commit] = String(text).trimEnd().split(' ');
+  const gb = (part, unit) => (/^\d+$/.test(part ?? '') ? r2(Number(part) / unit) : null);
+  return { standbyGB: gb(standby, 2 ** 30), commitFreeGB: gb(commit, 2 ** 20) };
+}
+
+/** Free memory as run-lock reads it, the standby cache for reference, and the free commit (Win32_OperatingSystem FreeVirtualMemory). A failed read gives nulls. */
 export function realMemory() {
   const freeGB = r2(os.freemem() / 2 ** 30);
-  let standbyGB = null;
+  let extra = parseMemory('');
   try {
-    const cmd = '(Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | ForEach-Object { $_.StandbyCacheNormalPriorityBytes + $_.StandbyCacheReserveBytes + $_.StandbyCacheCoreBytes })';
+    const cmd = "$m = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory; $o = Get-CimInstance Win32_OperatingSystem; '{0} {1}' -f ($m.StandbyCacheNormalPriorityBytes + $m.StandbyCacheReserveBytes + $m.StandbyCacheCoreBytes), $o.FreeVirtualMemory";
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 20_000 });
-    const n = Number(String(r.stdout || '').trim());
-    if (r.status === 0 && Number.isFinite(n) && n >= 0) standbyGB = r2(n / 2 ** 30);
-  } catch { /* null */ }
-  return { freeGB, standbyGB };
+    if (r.status === 0) extra = parseMemory(r.stdout);
+  } catch { /* nulls */ }
+  return { freeGB, ...extra };
+}
+
+/** The process table: ids of every process, the command line of node processes only. null when the read fails (fail open). */
+export function realProcesses() {
+  if (process.platform !== 'win32') return null;
+  const cmd = "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; cmd = $(if ($_.Name -eq 'node.exe') { $_.CommandLine }) } } | ConvertTo-Json -Compress";
+  try {
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
+    const list = r.status === 0 ? JSON.parse(r.stdout) : null;
+    return Array.isArray(list) ? list : null;
+  } catch { return null; }
 }
 
 // ---------- CLI ----------
@@ -294,7 +429,7 @@ async function watch(argv) {
   if (!claim.ok) { console.error(`heavy-slot-sampler: a watch runs already (pid ${claim.holder}).`); return 1; }
   const load = createLoadReader();
   const state = createState();
-  const deps = { lockDir, now: Date.now, readMemory: realMemory, readLoad: load.read, pidAlive: realPidAlive, append: (row) => appendRow(logDir, row) };
+  const deps = { lockDir, now: Date.now, readMemory: realMemory, readLoad: load.read, readProcesses: realProcesses, pidAlive: realPidAlive, append: (row) => appendRow(logDir, row) };
   const stop = () => { releaseWatch(logDir); process.exit(0); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

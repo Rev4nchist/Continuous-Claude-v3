@@ -1316,6 +1316,7 @@ function uncommented(text, tool = "Bash") {
   const escape = ps ? "`" : "\\";
   let out = "";
   let open = "";
+  let tokenEnd = -2;
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
     if (!open && ps) {
@@ -1334,14 +1335,17 @@ ${quote}@`, i + 2);
         continue;
       }
     }
-    if (!open && c === "#" && (i === 0 || /[\s;&|()]/.test(text[i - 1]))) {
+    if (!open && c === "#" && (i === 0 || /[\s;&|()]/.test(text[i - 1]) || ps && tokenEnd === i - 1)) {
       while (i + 1 < text.length && text[i + 1] !== "\n") i += 1;
       continue;
     }
     out += c;
     if (c === escape && open !== "'") out += text[++i] ?? "";
-    else if (c === open) open = "";
-    else if (!open && (c === '"' || c === "'")) open = c;
+    else if (c === open) {
+      open = "";
+      tokenEnd = i;
+    } else if (!open && (c === '"' || c === "'")) open = c;
+    else if (!open && (c === "}" || c === "]")) tokenEnd = i;
   }
   return out;
 }

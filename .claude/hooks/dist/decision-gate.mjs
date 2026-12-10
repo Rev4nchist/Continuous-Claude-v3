@@ -2803,6 +2803,58 @@ var STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
 var STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
 var WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 var CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
+var WRITE_VERB_RE = /\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
+var COMMIT_MESSAGE_RE = /(?<=(?:^|[;&|\n(])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|"'`$]*[ \t]+)*)(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
+var STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*([^\s;&|<>()]*)/g;
+var quotesClosed = (text, at2) => {
+  const before = text.slice(0, at2);
+  return (before.split('"').length - 1) % 2 === 0 && (before.split("'").length - 1) % 2 === 0;
+};
+function maskCommitMessages(flat) {
+  return flat.replace(COMMIT_MESSAGE_RE, (whole, head, _msg, at2) => quotesClosed(flat, at2) ? `${head}""` : whole);
+}
+function plainTargetElsewhere(target) {
+  if (target === "" || /[$`%*?[\]{}"']|\.\./.test(target)) return false;
+  if (!/^(?:\/|~\/|[A-Za-z]:\/)/.test(target)) return false;
+  const t = norm(target);
+  return !(GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t) || STORE_TEXT_RE.test(t));
+}
+function storeFactWrite(flat, raw) {
+  const scan = maskCommitMessages(flat);
+  const lower = norm(scan);
+  if (![lower, squashQuotes(lower)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t))) return false;
+  if (WRITE_VERB_RE.test(scan)) return true;
+  const escapedSpace = /\\[ \t]/.test(maskCommitMessages(raw));
+  for (const m of scan.matchAll(STORE_REDIRECT_RE)) {
+    if (escapedSpace || !plainTargetElsewhere(m[1] ?? "")) return true;
+  }
+  return false;
+}
+var STORE_DIR_RES = [/\.claude\/cache\/pre-pr(?:\/|$)/, /\.claude\/state\/seat-facts(?:\/|$)/];
+var STORE_NAME_RE = /stamp\.json|decisions\.json|seat-facts|\bpre-pr\//i;
+function inStoreDir(dir, deps) {
+  const full = norm(resolve3(dir));
+  const store = norm(decisionsPath2(deps.env));
+  return STORE_DIR_RES.some((re) => re.test(full)) || full === store.slice(0, store.lastIndexOf("/"));
+}
+function cwdStoreWrite(text, deps, cwd) {
+  const scan = maskCommitMessages(text.replace(/\\/g, "/"));
+  const writes = WRITE_VERB_RE.test(scan) || [...scan.matchAll(STORE_REDIRECT_RE)].some((m) => !plainTargetElsewhere(m[1] ?? ""));
+  if (!writes) return false;
+  const dirs = /* @__PURE__ */ new Set();
+  let lost = false;
+  for (const tool of ["Bash", "PowerShell"]) {
+    const where = cdsBefore(maskQuoted(text, tool), text);
+    if (where.unknown) lost = true;
+    for (const d of dirsAfter(cwd, where.cds, tool === "Bash" ? "bash" : "pwsh", where.loose)) {
+      if (isUnexpanded(d)) lost = true;
+      else dirs.add(d);
+    }
+  }
+  if (lost && STORE_NAME_RE.test(scan)) return true;
+  const words = scan.replace(readCopyRe(deps), " ").split(/[\s;&|()<>]+/).map(squashQuotes).filter((w) => w !== "" && !w.startsWith("-"));
+  return [...dirs].some((d) => inStoreDir(d, deps) || words.some((w) => isStorePath(w, deps, d)));
+}
 var READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 var CODE_CAN_WRITE_RE = new RegExp([
   "write|append|copy|rename|unlink|\\brm|truncate|open|link|mkdir|chmod|chown|utimes|stream|child_process|spawn|exec|eval|\\bFunction\\b|import\\s*\\(|\\bflags?\\b|O_[A-Z]",
@@ -2813,11 +2865,11 @@ var CODE_CAN_WRITE_RE = new RegExp([
 var USE_TAP_RE = /land-decision\.mjs["']?\s+["']?use\b/i;
 var CHECKPOINT_RUN_RE = /pr-checkpoint\.mjs\b(?=[^\n]*--json)(?=[^\n]*--pr\b)/i;
 var LOOP_RE = /\b(?:for|foreach|while|until|xargs|seq)\b|ForEach-Object|\d+\.\.\d+|%\s*\{/i;
-function writesStoreText(text, deps) {
+function writesStoreText(text, deps, cwd) {
   if (USE_TAP_RE.test(text) || CHECKPOINT_RUN_RE.test(text) && LOOP_RE.test(text)) return true;
   const flat = text.replace(/\\/g, "/");
   const go = norm(flat);
-  if ([go, squashQuotes(go)].some((t) => GO_STORE_TEXT_RE.test(t) || STAMP_TEXT_RE.test(t)) && WRITE_SIGNAL_RE.test(flat)) return true;
+  if (storeFactWrite(flat, text) || cwdStoreWrite(text, deps, cwd)) return true;
   const lower = norm(flat.replace(readCopyRe(deps), " "));
   const names = [lower, squashQuotes(lower)].some((t) => STORE_TEXT_RE.test(t)) || lower.includes(norm(decisionsPath2(deps.env)));
   const code = CODE_SIGNAL_RE.test(text);
@@ -5293,7 +5345,7 @@ function capOverrideDeny(input, deps) {
 function storeWriteCall(input, deps) {
   try {
     const cmd = readShellCommand(input);
-    return cmd.kind === "command" && cmd.text !== "" && writesStoreText(cmd.text, deps);
+    return cmd.kind === "command" && cmd.text !== "" && writesStoreText(cmd.text, deps, input.cwd || process.cwd());
   } catch {
     return false;
   }

@@ -60,27 +60,23 @@ describe('SB: the cost of a long padded line', () => {
   const eas = `bash <<'EOF'\necho it's\n${join('eas', 'build', '--platform', 'ios')}\nEOF`;
   it('SB1: a 25 KB padded line before a call answers well inside the 5 s hook timeout', () => {
     const command = `${pad(1200)}\n${eas}`;
-    let best = Infinity;
-    for (let i = 0; i < 3 && best >= 1000; i += 1) {
-      const start = performance.now();
-      const verdict = classifyDestructive(command, 0, 'Bash');
-      best = Math.min(best, performance.now() - start);
-      expect(verdict).not.toBeNull();
-    }
-    expect(best).toBeLessThan(1000);
+    // One cold run (card guard-ps-hash-after-quote): a best-of-3 loop hid a slow first run, which is the one a real hook process pays.
+    const start = performance.now();
+    const verdict = classifyDestructive(command, 0, 'Bash');
+    const ms = performance.now() - start;
+    expect(verdict).not.toBeNull();
+    expect(ms).toBeLessThan(1000);
   });
   // Counsel pads (.claudedocs/adversarial/2026-12-09-redteam-guard-split-word.md, T1 and E1). Each holds the literal
   // 'capacities' and every decoration that segmentViews reads, so no cheap skip applies: the cost is the regex itself.
   const DECO = `"a" 'b' \\c \`d\` ) } ; >o`;
   const bound = (command: string, tool = 'Bash'): void => {
-    let best = Infinity;
-    for (let i = 0; i < 3 && best >= 1000; i += 1) {
-      const start = performance.now();
-      const verdict = classifyDestructive(command, 0, tool);
-      best = Math.min(best, performance.now() - start);
-      expect(verdict).not.toBeNull();
-    }
-    expect(best).toBeLessThan(1000);
+    // One cold run per row, no Math.min over retries (card guard-ps-hash-after-quote).
+    const start = performance.now();
+    const verdict = classifyDestructive(command, 0, tool);
+    const ms = performance.now() - start;
+    expect(verdict).not.toBeNull();
+    expect(ms).toBeLessThan(1000);
   };
   it('SB2: the Chair pad (capacities, decorations, a DELETE verb, 25 KB) asks inside the hook timeout', () => {
     bound(`# ${DECO} curl -X DELETE capacities ${'management.azure.com/'.repeat(1200)}\n${eas}`);
