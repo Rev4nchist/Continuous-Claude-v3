@@ -178,6 +178,7 @@ command. A script builds each question, so you do not choose the options or thei
   - The stamp has a time with a zone, is under 24 hours old, and matches the head and the body file.
   - The stamp holds the result rows of a real pre-pr run, and its CLI review ran (or the branch is verified docs-only).
   - A `go` or `go-kept` row is at the head.
+  When the stamp names the head and a GO row is at it, `ship-ask open-pr --json` asks nothing. After a gate deny, ask with `ship-ask open-pr --gate-denied --json`.
   Anything else is denied as before: then ask the Open PR tap. That covers a chained command, `gh pr create`, a skipped review for another reason and a subagent.
   The allow is logged. Land keeps its tap. Known limits, shown to Dave at the Land tap:
   - The GO store and the stamp are plain files. The lock stops tool writes and plain shell text.

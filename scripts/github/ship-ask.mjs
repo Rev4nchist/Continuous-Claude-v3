@@ -3,7 +3,7 @@
  * ship-ask.mjs: builds the AskUserQuestion spec of one ship step and writes the offer to the decision store (pathway-flow-v2, design N1).
  * Tests: scripts/github/ship-ask.test.mjs. Store: scripts/github/lib/decisions.mjs.
  *
- * Usage: node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] (--json | --text) [--facts f.json]
+ * Usage: node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] [--gate-denied] (--json | --text) [--facts f.json]
  *   cap-override: Dave decides to lift the CLI cap for ONE run. --usd N is the USD cap of that run (above the config cap), --extra-run lifts the per-branch
  *   run count; give one or both. The tap binds branch + head + the flag set + N and is used once by pre-pr.mjs or cr-fix.mjs (lib/cap-override.mjs).
  *   commit-and-push, open-pr, cli-skip: --branch B (default: the current branch). --msg is the commit message file (commit-and-push only).
@@ -37,6 +37,7 @@ import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/dec
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
+import { readRows } from '../coordination/seat-facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -452,7 +453,17 @@ function readSummaryFor(prHead) {
   return null;
 }
 
-/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now } for open-pr. */
+/** True when a go or go-kept row of the seat is at exactly this head. Any read error is false: the question is then asked. */
+function goRowAt(head) {
+  try { return Boolean(head) && ['go', 'go-kept'].some((kind) => readRows({ kind, head }).length > 0); } catch { return false; }
+}
+
+/** True when the folder is a CCv3 checkout (the standing yes is for CCv3 only). An unreadable folder is false. */
+function isCcv3Folder() {
+  try { return canonRepo(repoOfFolder(process.cwd(), { ccv3Root: ROOT, defaultRepo: DEFAULT_REPO }), DEFAULT_REPO) === DEFAULT_REPO; } catch { return false; }
+}
+
+/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now, ccv3, goRow } for open-pr. */
 export async function gatherOpenPr({ branch }) {
   const t = branchTarget(branch, process.cwd());
   const stamp = readStamp();
@@ -462,7 +473,7 @@ export async function gatherOpenPr({ branch }) {
   return {
     branch: t.name, head: t.head, missing: t.missing === true, stampHead: stamp?.head ?? null, stampAt: stamp?.at ?? null,
     rows: results.length, fails: results.filter((r) => r.status === 'FAIL').length, change: readChange(stamp), cliDetail: cli?.detail ?? null, costUsd: costOfDetail(cli?.detail),
-    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(),
+    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(), ccv3: isCcv3Folder(), goRow: goRowAt(t.head),
   };
 }
 
@@ -619,6 +630,11 @@ export function planOf(step, data, args) {
   }
   if (step === 'open-pr') {
     const ok = data.stampHead && data.fails === 0 && String(data.stampHead).toLowerCase() === String(data.head).toLowerCase();
+    // The standing yes (Dave, 12-08): decision-gate allows the create with no tap. A question here would spend a tap it does not need.
+    // This is no check: decision-gate stays the only judge, and after its deny --gate-denied asks the tap.
+    if (ok && data.ccv3 === true && data.goRow === true && args?.gateDenied !== true) {
+      return { refuse: 'No question needed: run the draft create alone (the form is in "Standing yes for a draft open"). Ask only if decision-gate denies it, with ship-ask open-pr --gate-denied --json.' };
+    }
     return { spec: ok ? openPrSpec(data) : rerunPrePrSpec(data), key: decisionKey({ branch: data.branch }), head: data.head, tree: null };
   }
   if (step === 'cli-skip') {
@@ -656,6 +672,7 @@ function parseArgs(argv) {
     if (rest[i] === '--json') { o.json = true; continue; }
     if (rest[i] === '--text') { o.text = true; continue; }
     if (rest[i] === '--extra-run') { o.extraRun = true; continue; }
+    if (rest[i] === '--gate-denied') { o.gateDenied = true; continue; }
     if (!VALUE_FLAGS.includes(rest[i]) || rest[i + 1] === undefined || rest[i + 1].startsWith('--')) return { error: `bad argument ${rest[i]}` };
     o[rest[i].slice(2)] = rest[++i];
   }
@@ -663,6 +680,7 @@ function parseArgs(argv) {
   const byPr = step === 'land' || step === 'paid-round';
   if (byPr && !/^[1-9]\d*$/.test(o.pr ?? '')) return { error: `${step} needs --pr N` };
   if (!byPr && o.pr !== undefined) return { error: `${step} takes --branch, not --pr` };
+  if (step !== 'open-pr' && o.gateDenied) return { error: '--gate-denied is an open-pr flag' };
   if (step !== 'commit-and-push' && o.msg !== undefined) return { error: '--msg is a commit-and-push flag' };
   if (o.repo !== undefined && (step !== 'land' || !/^[\w.-]+\/[\w.-]+$/.test(o.repo))) return { error: '--repo owner/name is a land flag' };
   if (step !== 'cap-override' && (o.usd !== undefined || o.extraRun)) return { error: '--usd and --extra-run are cap-override flags' };

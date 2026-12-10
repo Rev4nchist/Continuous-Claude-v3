@@ -16,7 +16,7 @@ Read the matching section of the full rule with the Read tool BEFORE the open, t
 
 Each tap is an AskUserQuestion that a script builds. Pass its JSON word for word. Act only on the label he taps.
 1. Commit and push: `node scripts/github/ship-ask.mjs commit-and-push --msg <file> --json`
-2. Open PR: `ship-ask.mjs open-pr --json`. No tap is needed when the standing yes holds (full rule, "Standing yes for a draft open").
+2. Open PR: when the standing yes holds, run the draft create with no question (full rule, "Standing yes for a draft open"). Else `ship-ask.mjs open-pr --json`.
 3. Review pick: `pr_checkpoint {pr, body}`
 4. Paid round: `ship-ask.mjs paid-round --pr <N> --json`
 5. Land: `ship-ask.mjs land --pr <N> --json`
