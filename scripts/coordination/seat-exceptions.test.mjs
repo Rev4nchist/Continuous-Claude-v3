@@ -93,6 +93,40 @@ test('Q5: a merge with no land-recheck row is one merge-no-recheck exception', (
   only(input, 'merge-no-recheck');
 });
 
+// Card seat-exceptions-recheck-join. post-land.mjs:539-542 writes head = the PR head and facts = { pr, mergeSha, builder, standsIn, failed }.
+// It never writes facts.sha. The landed list holds the GitHub merge commit sha, which differs from the PR head.
+const recheckRow = (name, head, facts, over = {}) => ({ name, row: { kind: 'land-recheck', lane: 'other', head, result: 'PASS', facts: { builder: true, standsIn: true, failed: [], ...facts }, writer: 'post-land recheck PR 9', at: iso(ago(5)), ...over } });
+const landedInput = (rec, landedRow) => base({
+  rows: [...base().rows, rec], audited: new Set(['1-go-aaaaaaaa-1-x.json', rec.name]),
+  openPrs: { rows: [], landed: { rows: [landedRow] } },
+});
+
+test('Q5b: a builder recheck row (head = PR head, facts.mergeSha = the merge sha) clears the merge', () => {
+  const rec = recheckRow('6-land-recheck-bbbbbbbb-1-x.json', 'b'.repeat(40), { pr: 9, mergeSha: 'd'.repeat(40) });
+  assert.deepEqual(kindsOf(landedInput(rec, { pr: 9, mergedAt: iso(ago(20)), sha: 'd'.repeat(40) })), []);
+});
+
+test('Q5c: the PR number is a second key: a recheck row of PR 9 clears PR 9 when the landed list has no usable merge sha', () => {
+  const rec = recheckRow('7-land-recheck-bbbbbbbb-1-x.json', 'b'.repeat(40), { pr: 9, mergeSha: 'f'.repeat(40) });
+  assert.deepEqual(kindsOf(landedInput(rec, { pr: 9, mergedAt: iso(ago(20)), sha: null })), []);
+});
+
+test('Q5b2: the merge sha alone clears the merge when the row has no facts.pr', () => {
+  const rec = recheckRow('6b-land-recheck-bbbbbbbb-1-x.json', 'b'.repeat(40), { mergeSha: 'd'.repeat(40) });
+  assert.deepEqual(kindsOf(landedInput(rec, { pr: 9, mergedAt: iso(ago(20)), sha: 'd'.repeat(40) })), []);
+});
+
+test('Q5d: a recheck row of another PR with another merge sha does not clear PR 9', () => {
+  const rec = recheckRow('8-land-recheck-eeeeeeee-1-x.json', 'e'.repeat(40), { pr: 10, mergeSha: '9'.repeat(40) });
+  const e = only(landedInput(rec, { pr: 9, mergedAt: iso(ago(20)), sha: 'd'.repeat(40) }), 'merge-no-recheck');
+  assert.equal(e.key, '9');
+});
+
+test('Q5e: a merge younger than 5 minutes with no row is not yet an exception', () => {
+  const rec = recheckRow('9-land-recheck-eeeeeeee-1-x.json', 'e'.repeat(40), { pr: 10, mergeSha: '9'.repeat(40) });
+  assert.deepEqual(kindsOf(landedInput(rec, { pr: 9, mergedAt: iso(ago(2)), sha: 'd'.repeat(40) })), []);
+});
+
 test('Q6: a START with no END for 25 minutes is one start-no-end exception; an END or a younger START is none', () => {
   const start = { ts: ago(STALL_MIN.startNoEnd + 1), event: 'start', pid: 111, head: 'aaaaaaaa' };
   const e = only(base({ runs: [start] }), 'start-no-end');
