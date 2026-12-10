@@ -193,6 +193,18 @@ function holdsAll(src, dest) {
   } catch { return false; }
 }
 
+/**
+ * True when `dest` can stand for saved evidence of the worktree `dir`: it is not itself a link, and it does not resolve into the worktree
+ * (through a linked parent too). A destination that does not exist yet is judged by its parent.
+ */
+function outsideOf(dest, dir) {
+  let isLink = false;
+  try { isLink = lstatSync(dest).isSymbolicLink(); } catch { /* not there yet */ }
+  const resolved = existsSync(dest) ? keyOf(dest) : path.join(keyOf(path.dirname(dest)), path.basename(dest));
+  const at = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return !isLink && !at.startsWith(`${keyOf(dir)}${path.sep}`);
+}
+
 /** One folder through the proofs. Returns a row. `ctx` carries everything read once per run. */
 function reapOne(ctx, c) {
   const row = { name: c.leaf, kind: c.entry ? 'worktree' : 'orphan', path: c.dir, branch: c.entry?.branch ?? null, head: c.entry?.head ?? null, action: 'keep', proof: null, reason: '' };
@@ -229,6 +241,7 @@ function reapOne(ctx, c) {
   const e2eDest = path.join(ctx.root, '.claudedocs', `e2e-${c.leaf}`);
   const hasE2e = existsSync(e2eSrc) && readdirSync(e2eSrc).length > 0;
   const copied = hasE2e && existsSync(e2eDest);
+  if (hasE2e && !outsideOf(e2eDest, c.dir)) return keep('saved', `${path.relative(ctx.root, e2eDest)} is a link or leads into the worktree: nothing is removed`);
   if (copied && !holdsAll(e2eSrc, e2eDest)) return keep('saved', `${path.relative(ctx.root, e2eDest)} exists and differs: not overwritten`);
   // quiet
   const landed = existsSync(marker);
