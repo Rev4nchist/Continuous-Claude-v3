@@ -219,6 +219,13 @@ describe('O: the push rule reads the origin url, not the name origin', () => {
     tapShip(`${APP_REPO}@feat`);
     expect(verdict(pwsh(R.cc, `git diff --exit-code && Set-Location -LiteralPath '${R.u}'; git push origin feat`))).toBe('deny:push-origin');
   });
+  it('E11: a continued line or another join before the Set-Location: denies; a complete statement and ; before it: passes', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `git diff --exit-code &&\nSet-Location -LiteralPath '${R.u}'; git push origin feat`))).toBe('deny:push-origin');
+    expect(verdict(pwsh(R.cc, `git diff --exit-code && sl '${R.u}'; git push origin feat`))).toBe('deny:push-origin');
+    expect(verdict(pwsh(R.cc, `git status; Set-Location -LiteralPath '${R.a}'; git push origin feat`))).toBe('allow');
+  });
   it('E6: two app Set-Locations (a second folder after the first): denies', () => {
     clearStore();
     tapShip(`${APP_REPO}@feat`);

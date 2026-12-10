@@ -2600,8 +2600,10 @@ function cdPositions(masked: string, raw: string): CdPositions {
     const before = masked.slice(0, m.index!);
     const piped = m.groups!.soft !== undefined || /^\||[(`]/.test(m.groups!.hard ?? '') || endsInPipe(before) || insideSubshell(before)
       || JOB_BLOCK.test(withoutClosed(before, CLOSED_BRACES)) || REMOTE_AFTER_BLOCK.test(masked.slice(end));
-    // The PowerShell cmdlet (Set-Location or its alias sl), not the shared cd name: only it earns the push relaxation of whereAt.
-    cds.push({ end, target, piped, setLoc: /^[\s;&|(]*(?:Set-Location|sl)[ \t]/i.test(m[0]) });
+    // The PowerShell cmdlet (Set-Location or its alias sl), not the shared cd name: only it earns the push relaxation of whereAt. It must also
+    // surely run: only the start of the text or a `;` stands before its name. Any other join before it (&&, ||, a pipe, a continued line) can skip it.
+    const name = /^([\s;&|(]*)(?:Set-Location|sl)[ \t]/i.exec(m[0]);
+    cds.push({ end, target, piped, setLoc: name !== null && /(?:^|;)\s*$/.test(masked.slice(0, m.index! + name[1].length)) });
   }
   return { cds, unknown, masked };
 }

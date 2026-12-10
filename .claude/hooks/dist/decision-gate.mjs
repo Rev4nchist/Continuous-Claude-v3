@@ -4181,7 +4181,8 @@ function cdPositions(masked, raw) {
     }
     const before = masked.slice(0, m.index);
     const piped = m.groups.soft !== void 0 || /^\||[(`]/.test(m.groups.hard ?? "") || endsInPipe(before) || insideSubshell(before) || JOB_BLOCK.test(withoutClosed(before, CLOSED_BRACES)) || REMOTE_AFTER_BLOCK.test(masked.slice(end));
-    cds.push({ end, target, piped, setLoc: /^[\s;&|(]*(?:Set-Location|sl)[ \t]/i.test(m[0]) });
+    const name = /^([\s;&|(]*)(?:Set-Location|sl)[ \t]/i.exec(m[0]);
+    cds.push({ end, target, piped, setLoc: name !== null && /(?:^|;)\s*$/.test(masked.slice(0, m.index + name[1].length)) });
   }
   return { cds, unknown, masked };
 }
