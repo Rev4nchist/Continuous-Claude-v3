@@ -207,7 +207,7 @@ const checkoutOf = async ($: EngineInterface, root: string, branch: string): Pro
 
 /** The checkout of a PR's branch for a command that gave no pending checkpoint: one read of the PR, then checkoutOf. Any failure: the session root. */
 const checkoutOfPr = async ($: EngineInterface, sessionRoot: string, pr: number): Promise<string> => {
-  const viewed = await run($, viewArgv(pr), sessionRoot, VIEW_TIMEOUT_MS)
+  const viewed = await run($, viewArgv(pr, await originRepoOf($, sessionRoot)), sessionRoot, VIEW_TIMEOUT_MS)
   if (!viewed.ok || viewed.code !== 0) return sessionRoot
   try {
     const branch = (JSON.parse(viewed.out) as { headRefName?: unknown }).headRefName
@@ -240,7 +240,7 @@ const engineRoot = async ($: EngineInterface, fallback: string): Promise<string>
  * It records nothing. The PR number and the body path come from the tool or the command; the body resolves in the PR checkout.
  */
 const prepare = async ($: EngineInterface, sessionRoot: string, pr: number, rawBody: string): Promise<Prepared | Failure> => {
-  const viewed = await run($, viewArgv(pr), sessionRoot, VIEW_TIMEOUT_MS)
+  const viewed = await run($, viewArgv(pr, await originRepoOf($, sessionRoot)), sessionRoot, VIEW_TIMEOUT_MS)
   if (!viewed.ok) return fail(`Could not read PR #${pr} (${viewed.text}). Nothing was recorded.`)
   if (viewed.code !== 0) return fail(`Could not read PR #${pr}: ${firstLine(viewed.err || viewed.out)}. Nothing was recorded.`)
   let info: { isDraft?: unknown; headRefOid?: unknown; headRefName?: unknown; author?: { login?: unknown }; labels?: unknown }
@@ -364,7 +364,7 @@ const recordPathway = async (
 
 /** Why the PR is no longer what the checkpoint read, or null: a second read right before the record (the first read was before the engine ran). */
 const driftSince = async ($: EngineInterface, root: string, pending: Pending): Promise<string | null> => {
-  const ran = await run($, viewArgv(pending.pr), root, VIEW_TIMEOUT_MS)
+  const ran = await run($, viewArgv(pending.pr, await originRepoOf($, root)), root, VIEW_TIMEOUT_MS)
   if (!ran.ok) return `could not read the PR again (${ran.text})`
   if (ran.code !== 0) return `could not read the PR again (${firstLine(ran.err || ran.out) || `gh exited ${ran.code}`})`
   let info: { isDraft?: unknown; headRefOid?: unknown; labels?: unknown }
@@ -659,7 +659,7 @@ const returnedToDraft = async ($: EngineInterface, pending: Pick<Pending, 'pr' |
  * IS a draft but at another head (the head now), so a caller can tell a draft at another head from a PR that is no draft. Never throws.
  */
 const draftAtHead = async ($: EngineInterface, root: string, pr: number, head: string): Promise<{ why: string; unreadable: boolean; draftHead?: string } | null> => {
-  const ran = await run($, viewArgv(pr), root, VIEW_TIMEOUT_MS)
+  const ran = await run($, viewArgv(pr, await originRepoOf($, root)), root, VIEW_TIMEOUT_MS)
   if (!ran.ok) return { why: ran.text, unreadable: true }
   if (ran.code !== 0) return { why: firstLine(ran.err || ran.out) || `gh exited ${ran.code}`, unreadable: true }
   let info: { isDraft?: unknown; headRefOid?: unknown } | null

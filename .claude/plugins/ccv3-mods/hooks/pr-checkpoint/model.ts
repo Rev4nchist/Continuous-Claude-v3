@@ -147,7 +147,8 @@ export const cleanupOpenText = (pr: number, what: string[]): string =>
 export const cleanupUncheckedText = (pr: number, why: string): string =>
   `PR #${pr} could not be checked before the cleanup (${why}). Nothing was cleaned, asked or recorded. Call pr_checkpoint again.`
 
-export const viewArgv = (pr: number): string[] => ['gh', 'pr', 'view', String(pr), '--json', 'isDraft,headRefOid,headRefName,author,labels,number', '-R', REPO]
+/** The PR read. `repo` is the checkout origin's owner/name (repoOfOrigin); null keeps the CCv3 default. */
+export const viewArgv = (pr: number, repo: string | null = null): string[] => ['gh', 'pr', 'view', String(pr), '--json', 'isDraft,headRefOid,headRefName,author,labels,number', '-R', repo ?? REPO]
 
 /** Whether the `labels` of a gh pr view carry risk:high (the one label the band reads), or null when the list is absent or malformed. */
 export const riskHighOf = (labels: unknown): boolean | null =>
