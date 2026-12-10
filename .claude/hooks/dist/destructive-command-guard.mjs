@@ -1273,35 +1273,155 @@ function executableView(command, tool) {
   if (end) flush();
   return out.join("\n");
 }
-var HEREDOC_OPENER = /(?<!<)<<(?!<)(-?)[ \t]*(?:\\?([A-Za-z_]\w*)|'([^'\n]*)'|"([^"\n]*)")/g;
+function heredocTag(text, from) {
+  let i = from;
+  while (text[i] === " " || text[i] === "	") i += 1;
+  let tag = "";
+  let quoted = false;
+  while (i < text.length && !/[\s;&|<>()]/.test(text[i])) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      const close = text.indexOf(c, i + 1);
+      if (close < 0) break;
+      tag += text.slice(i + 1, close);
+      quoted = true;
+      i = close + 1;
+    } else if (c === "\\") {
+      tag += text[i + 1] ?? "";
+      quoted = true;
+      i += 2;
+    } else {
+      tag += c;
+      i += 1;
+    }
+  }
+  return { tag, quoted, end: i };
+}
+function closeOnLine(line, at) {
+  const quote = line[at];
+  for (let i = at + 1; i < line.length; i += 1) {
+    if (line[i] === "\\" && quote !== "'") i += 1;
+    else if (line[i] === quote) return i;
+  }
+  return -1;
+}
+function blankUnpaired(line) {
+  const out = line.split("");
+  const none = /* @__PURE__ */ new Set();
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (c === "\\") {
+      if (i + 1 >= line.length || /["'`]/.test(line[i + 1])) out[i] = " ";
+      if (/["'`]/.test(line[i + 1] ?? "")) out[i + 1] = " ";
+      i += 1;
+    } else if (c === '"' || c === "'" || c === "`") {
+      const close = none.has(c) ? -1 : closeOnLine(line, i);
+      if (close < 0) {
+        none.add(c);
+        out[i] = " ";
+      } else i = close;
+    }
+  }
+  return out.join("");
+}
 function neutralizeHeredocBodies(command) {
   if (!/<<(?!<)/.test(command)) return command;
-  const lines = command.split("\n");
   const pending = [];
+  const edits = [];
+  const stack = [];
   let quote = "";
-  let changed = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    if (pending.length) {
-      const { tag, dash } = pending[0];
-      if ((dash ? lines[i].replace(/^\t+/, "") : lines[i]) === tag) {
+  let depth = 0;
+  let i = 0;
+  const n = command.length;
+  const lineEnd = (from) => {
+    const at2 = command.indexOf("\n", from);
+    return at2 < 0 ? n : at2;
+  };
+  const readBodies = () => {
+    while (pending.length && i < n) {
+      const { tag, dash, quoted } = pending[0];
+      let logical = "";
+      let more = true;
+      while (more && i < n) {
+        const end = lineEnd(i);
+        const line = command.slice(i, end);
+        more = !quoted && /(?:^|[^\\])(?:\\\\)*\\$/.test(line);
+        logical += more ? line.slice(0, -1) : line;
+        const blank = blankUnpaired(line);
+        if (blank !== line) edits.push({ from: i, to: end, text: blank });
+        i = end + 1;
+      }
+      if ((dash ? logical.replace(/^\t+/, "") : logical) === tag) {
+        while (edits.length && edits[edits.length - 1].from >= command.lastIndexOf("\n", i - 2) + 1) edits.pop();
         pending.shift();
-        continue;
       }
-      const blank = lines[i].replace(/["'`\\]/g, " ");
-      if (blank !== lines[i]) {
-        lines[i] = blank;
-        changed = true;
-      }
+    }
+  };
+  while (i < n) {
+    const c = command[i];
+    if (c === "\\" && quote !== "'") {
+      i += 2;
       continue;
     }
-    for (const m of lines[i].matchAll(HEREDOC_OPENER)) {
-      if (bashQuoteAfter(lines[i].slice(0, m.index), quote) !== "") continue;
-      pending.push({ tag: m[2] ?? m[3] ?? m[4] ?? "", dash: m[1] === "-" });
+    if (quote === "'" || quote === "$'") {
+      if (c === "'") quote = "";
+      i += 1;
+      continue;
     }
-    quote = bashQuoteAfter(lines[i], quote);
+    if (c === "$" && command[i + 1] === "(") {
+      stack.push({ quote, depth });
+      quote = "";
+      depth = 0;
+      i += 2;
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') quote = "";
+      i += 1;
+      continue;
+    }
+    if (c === "'") {
+      quote = command[i - 1] === "$" ? "$'" : "'";
+      i += 1;
+      continue;
+    }
+    if (c === '"') {
+      quote = '"';
+      i += 1;
+      continue;
+    }
+    if (c === "(") depth += 1;
+    else if (c === ")") {
+      if (depth > 0) depth -= 1;
+      else if (stack.length) ({ quote, depth } = stack.pop());
+    } else if (c === "#" && (i === 0 || /[\s;&|(]/.test(command[i - 1]))) {
+      i = lineEnd(i);
+      continue;
+    } else if (c === "<" && command[i + 1] === "<") {
+      if (command[i + 2] === "<") {
+        i += 3;
+        continue;
+      }
+      const dash = command[i + 2] === "-";
+      const { tag, quoted, end } = heredocTag(command, i + (dash ? 3 : 2));
+      if (tag) pending.push({ tag, dash, quoted });
+      i = Math.max(end, i + 2);
+      continue;
+    }
+    i += 1;
+    if (c === "\n" && pending.length) readBodies();
   }
-  return changed ? lines.join("\n") : command;
+  if (!edits.length) return command;
+  let out = "";
+  let at = 0;
+  for (const e of edits) {
+    out += command.slice(at, e.from) + e.text;
+    at = e.to;
+  }
+  return out + command.slice(at);
 }
+var HEREDOC_SIZE_BAR = 2e4;
+var BIG_HEREDOC_PATTERN = "large command with a heredoc";
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
@@ -1467,33 +1587,34 @@ function unparsedRedirect(bare) {
   if (!found || !GUARDED_VERBS.some((words) => words.every((w) => w.test(bare)))) return null;
   return "unparsed redirect target";
 }
-function classifyDestructive(command, depth = 0, tool = "Bash") {
+function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true) {
+  if (depth === 0 && tool !== "PowerShell" && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command) && GUARDED_VERBS.some((words) => words.every((w) => w.test(command)))) return BIG_HEREDOC_PATTERN;
   let hit = null;
   let failed = null;
   try {
-    hit = classifyShell(command, depth, tool);
+    hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
     failed = parseErrorPattern(err);
   }
   if (hit || typeof command !== "string") return hit ?? failed;
-  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? classifyNeutralized(command, tool, failed, depth) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? classifyNeutralized(command, tool, failed) ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? failed;
 }
 function classifyNeutralized(command, tool, failed, depth = 0) {
   if (tool === "PowerShell") return null;
   const bare = neutralizeHeredocBodies(command);
   if (bare === command) return null;
   try {
-    return classifyShell(bare, depth, tool) ?? classifyUncommented(bare, tool, failed, depth);
+    return classifyShell(bare, depth, tool, false) ?? classifyUncommented(bare, tool, failed, depth, false);
   } catch (err) {
     return failed ?? parseErrorPattern(err);
   }
 }
-function classifyUncommented(command, tool, failed, depth = 0) {
+function classifyUncommented(command, tool, failed, depth = 0, heredocs = true) {
   const bare = uncommented(command, tool);
   if (bare === command) return null;
   try {
-    return classifyShell(bare, depth, tool);
+    return classifyShell(bare, depth, tool, heredocs);
   } catch (err) {
     return failed ?? parseErrorPattern(err);
   }
@@ -1504,13 +1625,13 @@ function parseErrorPattern(err) {
   const cause = error.message.slice(error.message.lastIndexOf("/: ") + 1).replace(/^: /, "").slice(-60);
   return `${PARSE_ERROR_PREFIX} (${error.name}: ${cause})`;
 }
-function classifyShell(command, depth, tool) {
-  const hit = classifyText(command, depth, tool);
+function classifyShell(command, depth, tool, heredocs = true) {
+  const hit = classifyText(command, depth, tool, heredocs);
   if (hit || typeof command !== "string") return hit;
   const joined = normalizeEscapes(command, tool);
   const variants = [.../* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)])];
   for (const text of variants.slice(1)) {
-    const joinedHit = classifyText(text, depth, tool);
+    const joinedHit = classifyText(text, depth, tool, heredocs);
     if (joinedHit) return joinedHit;
   }
   if (!/[<>]/.test(command)) return null;
@@ -1519,7 +1640,7 @@ function classifyShell(command, depth, tool) {
     const bare = stripRedirects(text, tool);
     if (bare === text) continue;
     lastBare = bare;
-    const bareHit = classifyText(bare, depth, tool);
+    const bareHit = classifyText(bare, depth, tool, heredocs);
     if (bareHit) return bareHit;
   }
   return unparsedRedirect(lastBare);
@@ -1538,7 +1659,7 @@ function classifyQuotesKept(command, tool = "Bash") {
   }
   return null;
 }
-function classifyText(command, depth, tool) {
+function classifyText(command, depth, tool, heredocs = true) {
   if (!command || typeof command !== "string") return null;
   if (wrapperForcePush(command)) return "git push --force";
   let scan = normalizeGitGlobalOptions(normalizeGitWrappers(stripQuotedStrings(command, tool)));
@@ -1560,7 +1681,7 @@ function classifyText(command, depth, tool) {
       ...substitutions.map((s) => ({ text: s, tool }))
     ];
     for (const payload of payloads) {
-      const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
+      const inner = classifyDestructive(payload.text, depth + 1, payload.tool, heredocs);
       if (inner) return inner;
     }
   }
