@@ -1,0 +1,15 @@
+{
+  "guard": "destructive-command-guard",
+  "kind": "allow",
+  "name": "git-status",
+  "expect": [
+    "none",
+    "allow"
+  ],
+  "payload": {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git status"
+    }
+  }
+}

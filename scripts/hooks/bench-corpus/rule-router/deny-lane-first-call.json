@@ -1,0 +1,15 @@
+{
+  "guard": "rule-router",
+  "kind": "deny",
+  "name": "lane-first-call",
+  "expect": [
+    "deny",
+    "block"
+  ],
+  "payload": {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "node ~/.claude/scripts/lane.mjs board"
+    }
+  }
+}

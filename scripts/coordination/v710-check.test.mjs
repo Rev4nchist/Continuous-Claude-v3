@@ -13,14 +13,15 @@
 //   the dist files of a hook source card file fail check 2                                                                         -> V7
 //   a missing argument or an unknown commit exits 0 or 1 instead of 2                                                              -> V8
 //   a mismatch prints no line sets, so the seat cannot see what differs                                                            -> V2
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { v710Check } from './v710-check.mjs';
+import { GIT } from './test-git.mjs';
 import { crPaths } from '../github/pre-pr.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -30,26 +31,39 @@ const SRC = '.claude/hooks/src/h.ts';
 const DIST = '.claude/hooks/dist/h.mjs';
 const BUILD = '.claude/hooks/dist/.build-inputs.json';
 
+// Card coord-tests-slowdown: every test started from the same 7 git calls (about 70 ms each). The start repository is built once and copied.
+const gitIn = (dir, ...args) => execFileSync(GIT, ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'core.autocrlf=false', '-c', 'core.fileMode=false', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true }).trim();
+const putIn = (dir, rel, lines) => { mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); writeFileSync(path.join(dir, rel), `${lines.join('\n')}\n`); };
+let template = null;
+after(() => { if (template) rmSync(template.dir, { recursive: true, force: true }); });
+function buildTemplate() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'v710-tpl-'));
+  gitIn(dir, 'init', '-q', '-b', 'main', '--template=');
+  putIn(dir, 'a.mjs', TWENTY);
+  putIn(dir, 'b.mjs', TWENTY);
+  putIn(dir, SRC, ['export const h = 1;']);
+  putIn(dir, DIST, ['export const h = 1;', 'export const other = 0;']);
+  putIn(dir, BUILD, ['{}']);
+  gitIn(dir, 'add', '-A');
+  gitIn(dir, 'commit', '-q', '-m', 'M0');
+  const m0 = gitIn(dir, 'rev-parse', 'HEAD');
+  gitIn(dir, 'checkout', '-q', '-b', 'card');
+  gitIn(dir, 'update-ref', 'refs/remotes/fork/main', m0);
+  return { dir, m0 };
+}
+
 /** A temp repo with main at M0 holding a.mjs (20 lines), b.mjs, the hook source and its two dist files. */
 function makeRepo() {
+  template ??= buildTemplate();
   const dir = mkdtempSync(path.join(os.tmpdir(), 'v710-repo-'));
-  const git = (...args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'core.autocrlf=false', '-c', 'core.fileMode=false', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true }).trim();
-  const put = (rel, lines) => { mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); writeFileSync(path.join(dir, rel), `${lines.join('\n')}\n`); };
+  cpSync(template.dir, dir, { recursive: true });
+  const m0 = template.m0;
+  const git = (...args) => gitIn(dir, ...args);
+  const put = (rel, lines) => putIn(dir, rel, lines);
   const edit = (rel, n, text) => { const l = [...TWENTY]; l[n - 1] = text; put(rel, l); };
-  git('init', '-q', '-b', 'main');
-  put('a.mjs', TWENTY);
-  put('b.mjs', TWENTY);
-  put(SRC, ['export const h = 1;']);
-  put(DIST, ['export const h = 1;', 'export const other = 0;']);
-  put(BUILD, ['{}']);
-  git('add', '-A');
-  git('commit', '-q', '-m', 'M0');
-  const m0 = git('rev-parse', 'HEAD');
-  git('checkout', '-q', '-b', 'card');
   const commit = (msg) => { git('add', '-A'); git('commit', '-q', '-m', msg); return git('rev-parse', 'HEAD'); };
   /** main moves to a new commit; fork/main points at it; back on the card branch. */
   const moveMain = (fn) => { git('checkout', '-q', 'main'); fn(); git('add', '-A'); git('commit', '-q', '-m', 'M1'); const m1 = git('rev-parse', 'HEAD'); git('update-ref', 'refs/remotes/fork/main', m1); git('checkout', '-q', 'card'); return m1; };
-  git('update-ref', 'refs/remotes/fork/main', m0);
   return { dir, git, put, edit, commit, moveMain, m0, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -357,7 +371,7 @@ test('L1: two branches that each add one name at different places of COORDINATIO
     r.git('checkout', '-q', 'main'); r.git('checkout', '-q', '-b', 'two');
     r.put('scripts/github/pre-pr.mjs', addAfter(base, 'COORDINATION_TESTS', near, 'zz-added-two').split('\n'));
     r.git('add', '-A'); r.git('commit', '-q', '-m', 'two adds a name near the end');
-    const tree = spawnSync('git', ['merge-tree', '--write-tree', 'one', 'two'], { cwd: r.dir, encoding: 'utf8' });
+    const tree = spawnSync(GIT, ['merge-tree', '--write-tree', 'one', 'two'], { cwd: r.dir, encoding: 'utf8' });
     assert.equal(tree.status, 0, `merge-tree exit ${tree.status}: ${tree.stdout.slice(0, 400)} (anchors ${first}, ${near})`);
   } finally { r.done(); }
 });
