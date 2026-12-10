@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "at": "2026-12-09T21:45:23.366Z",
+  "at": "2026-12-10T14:54:26.947Z",
   "node": "v22.13.1",
   "platform": "win32",
   "runsPerFixture": 7,
   "machine": {
     "before": {
-      "freeGB": 7.5,
-      "loadPct": 51
+      "freeGB": 5.4,
+      "loadPct": 47
     },
     "after": {
-      "freeGB": 7.7,
-      "loadPct": 35
+      "freeGB": 5.5,
+      "loadPct": 42
     }
   },
   "rows": [
@@ -21,10 +21,10 @@
       "name": "git-status",
       "out": "none",
       "n": 7,
-      "p50": 234.8,
-      "p95": 242,
-      "min": 229.5,
-      "max": 242
+      "p50": 242,
+      "p95": 278.6,
+      "min": 224,
+      "max": 278.6
     },
     {
       "guard": "decision-gate",
@@ -32,10 +32,10 @@
       "name": "push-main",
       "out": "deny",
       "n": 7,
-      "p50": 329.4,
-      "p95": 335.4,
-      "min": 323.7,
-      "max": 335.4
+      "p50": 330.3,
+      "p95": 371.3,
+      "min": 313.6,
+      "max": 371.3
     },
     {
       "guard": "decision-gate",
@@ -43,10 +43,10 @@
       "name": "read-file",
       "out": "none",
       "n": 7,
-      "p50": 178.2,
-      "p95": 191.3,
-      "min": 175.6,
-      "max": 191.3
+      "p50": 202.4,
+      "p95": 205.1,
+      "min": 186.5,
+      "max": 205.1
     },
     {
       "guard": "destructive-command-guard",
@@ -54,10 +54,10 @@
       "name": "git-status",
       "out": "none",
       "n": 7,
-      "p50": 90.8,
-      "p95": 104,
-      "min": 88.5,
-      "max": 104
+      "p50": 111.9,
+      "p95": 138.2,
+      "min": 108.4,
+      "max": 138.2
     },
     {
       "guard": "destructive-command-guard",
@@ -65,10 +65,10 @@
       "name": "rm-recursive",
       "out": "ask",
       "n": 7,
-      "p50": 86.9,
-      "p95": 99.9,
-      "min": 81.9,
-      "max": 99.9
+      "p50": 110.2,
+      "p95": 129.8,
+      "min": 100.6,
+      "max": 129.8
     },
     {
       "guard": "destructive-command-guard",
@@ -76,32 +76,32 @@
       "name": "read-file",
       "out": "none",
       "n": 7,
-      "p50": 91.9,
-      "p95": 101.4,
-      "min": 88.5,
-      "max": 101.4
+      "p50": 97.1,
+      "p95": 102.3,
+      "min": 92.1,
+      "max": 102.3
     },
     {
       "guard": "file-claims",
       "kind": "allow",
       "name": "write-in-project",
-      "out": "message",
+      "out": "none",
       "n": 7,
-      "p50": 156.1,
-      "p95": 165.5,
-      "min": 149.8,
-      "max": 165.5
+      "p50": 157.9,
+      "p95": 245.8,
+      "min": 146.3,
+      "max": 245.8
     },
     {
       "guard": "file-claims",
       "kind": "none",
-      "name": "git-status",
+      "name": "read-file",
       "out": "none",
       "n": 7,
-      "p50": 119.5,
-      "p95": 120.6,
-      "min": 115.5,
-      "max": 120.6
+      "p50": 116.9,
+      "p95": 164.2,
+      "min": 113.5,
+      "max": 164.2
     },
     {
       "guard": "package-install-guard",
@@ -109,10 +109,10 @@
       "name": "npm-run-build",
       "out": "none",
       "n": 7,
-      "p50": 162.6,
-      "p95": 166.4,
-      "min": 160.3,
-      "max": 166.4
+      "p50": 163.7,
+      "p95": 191.6,
+      "min": 153.8,
+      "max": 191.6
     },
     {
       "guard": "package-install-guard",
@@ -120,10 +120,10 @@
       "name": "pip-unpinned",
       "out": "deny",
       "n": 7,
-      "p50": 155.7,
-      "p95": 156.9,
-      "min": 149.3,
-      "max": 156.9
+      "p50": 154.6,
+      "p95": 156.6,
+      "min": 142.3,
+      "max": 156.6
     },
     {
       "guard": "package-install-guard",
@@ -131,10 +131,10 @@
       "name": "read-file",
       "out": "none",
       "n": 7,
-      "p50": 125,
-      "p95": 133.1,
-      "min": 121.6,
-      "max": 133.1
+      "p50": 114.4,
+      "p95": 118.1,
+      "min": 110.4,
+      "max": 118.1
     },
     {
       "guard": "rule-router",
@@ -142,10 +142,10 @@
       "name": "git-status",
       "out": "none",
       "n": 7,
-      "p50": 109.2,
-      "p95": 114.4,
-      "min": 105.5,
-      "max": 114.4
+      "p50": 103.8,
+      "p95": 125.9,
+      "min": 96.6,
+      "max": 125.9
     },
     {
       "guard": "rule-router",
@@ -153,10 +153,10 @@
       "name": "lane-first-call",
       "out": "deny",
       "n": 7,
-      "p50": 122.9,
-      "p95": 127.5,
-      "min": 120.2,
-      "max": 127.5
+      "p50": 131.1,
+      "p95": 157.9,
+      "min": 121.1,
+      "max": 157.9
     },
     {
       "guard": "rule-router",
@@ -164,11 +164,11 @@
       "name": "read-file",
       "out": "none",
       "n": 7,
-      "p50": 93.3,
-      "p95": 102.7,
-      "min": 88.6,
-      "max": 102.7
+      "p50": 96,
+      "p95": 117.5,
+      "min": 92.2,
+      "max": 117.5
     }
   ],
-  "sha": "b2f8bf8a3d8c303c54c8e41f60f7b896a50712fa"
+  "sha": "fb0e5d8e8c635c00c334254799e0bce986f05c35"
 }
