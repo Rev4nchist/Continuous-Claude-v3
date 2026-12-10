@@ -134,6 +134,46 @@ test('SA4: open-pr offers the draft PR only for a clean stamp at this head', asy
   }
 });
 
+test('SA4d: open-pr asks nothing for CCv3 when the stamp names this head and a GO row is at the head', async () => {
+  const m = await load();
+  const standing = { ...OPEN, ccv3: true, goRow: true };
+  const none = m.planOf('open-pr', standing, {});
+  assert.equal(none.spec, undefined);
+  assert.match(none.refuse, /No question needed: run the draft create.*--gate-denied/s);
+  // Each missing condition keeps the question.
+  for (const [name, over] of [['no GO row', { goRow: false }], ['app repo', { ccv3: false }]]) {
+    assert.equal(m.planOf('open-pr', { ...standing, ...over }, {}).spec.options[0].label, 'Open draft PR (Recommended)', name);
+  }
+  assert.match(m.planOf('open-pr', { ...standing, stampHead: OLD }, {}).spec.options[0].label, /^Re-run pre-pr/, 'a moved head asks for a re-run, GO row or not');
+  // The decision gate stays the judge: after its deny the tap can still be asked.
+  assert.equal(m.planOf('open-pr', standing, { gateDenied: true }).spec.options[0].label, 'Open draft PR (Recommended)');
+});
+
+test('SA4e: the real open-pr path reads the GO row store and the repo of the folder', async () => {
+  const repo = temp('shipask-standing-');
+  const gitIn = (...a) => spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' });
+  gitIn('init', '-q', '-b', 'feat/real');
+  writeFileSync(path.join(repo, 'a.txt'), '1\n');
+  gitIn('add', 'a.txt');
+  gitIn('commit', '-q', '-m', 'one');
+  gitIn('remote', 'add', 'fork', `https://github.com/${DEFAULT_REPO}.git`);
+  const head = gitIn('rev-parse', 'HEAD').stdout.trim();
+  const dir = path.join(repo, '.claude', 'cache', 'pre-pr');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'stamp.json'), JSON.stringify({ head, at: new Date().toISOString(), results: [{ step: 'summary', status: 'PASS', detail: 'x' }] }));
+  const rows = temp('shipask-gorows-');
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: rows };
+  const ask = (extra = []) => run(['open-pr', '--branch', 'feat/real', '--json', ...extra], { cwd: repo, env });
+  const before = ask();
+  assert.equal(before.status, 0, before.stderr);
+  const { writeRow } = await import(pathToFileURL(path.join(HERE, '..', 'coordination', 'seat-facts.mjs')).href);
+  writeRow({ kind: 'go', lane: 'a-lane', head, files: ['a.txt'], result: 'PASS', facts: {}, writer: 'test' }, { env: { ...process.env, ...env } });
+  const after = ask();
+  assert.equal(after.status, 1, after.stdout);
+  assert.match(after.stderr, /no question: No question needed: run the draft create/);
+  assert.equal(ask(['--gate-denied']).status, 0, 'after a gate deny the tap is asked');
+});
+
 test('SA4b: open-pr shows the Change sentence in place of the CLI cost line, in 3 lines; with no Change the CLI line stays', async () => {
   const m = await load();
   const change = 'Pre-pr now reads a plain summary of the PR and prints it before any gate runs.';
