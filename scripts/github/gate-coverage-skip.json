@@ -416,6 +416,18 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/coordination/comms-pairing.test.mjs",
+      "reason": "pre-pr gate only, like its coordination neighbours; CI has no step (card comms-latency)"
+    },
+    {
+      "path": "scripts/coordination/lane-say-warn.test.mjs",
+      "reason": "pre-pr gate only, like its coordination neighbours; CI has no step (card comms-latency)"
+    },
+    {
+      "path": "scripts/coordination/lane-say-warn-e2e.test.mjs",
+      "reason": "pre-pr gate only: it needs a scratch Postgres database like lane-dep-claim, whose CI job is a separate step; CI has no step for this file (card comms-latency)"
+    },
+    {
       "path": "scripts/coordination/export-dash-data.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only (Dave, 2026-11-17: a pre-pr gate on Windows, not CI); CI has no step"
     },
