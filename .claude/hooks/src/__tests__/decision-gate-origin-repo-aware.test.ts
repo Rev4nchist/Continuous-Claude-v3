@@ -166,6 +166,40 @@ describe('O: the push rule reads the origin url, not the name origin', () => {
     tapShip(`${APP_REPO}@feat`);
     expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}'; git push origin feat`))).toBe('allow');
   });
+  // Seat ruling 12-09 (a guard that reads shell text fails closed): the push passes only when the text resolves to ONE final folder whose origin is not
+  // parcadei. Each escape below must still deny: it is judged against the CCv3 checkout (origin = parcadei) when the folder is not surely the app repo.
+  // The app tap is on record in each, so an allow would be the failure.
+  it('E1: Set-Location to the app repo, then back to the CCv3 checkout, then the push: denies', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}'; Set-Location -LiteralPath '${R.cc}'; git push origin feat`))).toBe('deny:push-origin');
+  });
+  it('E2: a variable path in the Set-Location: denies', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `$p = '${R.a}'; Set-Location -LiteralPath $p; git push origin feat`))).toMatch(/^deny:/); // today: warn:cd-unexpanded (scope push only warns)
+  });
+  it('E3: git -C <CCv3 checkout> inside an app Set-Location: denies', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}'; git -C ${R.cc} push origin feat`))).toBe('deny:push-origin');
+  });
+  it('E4: Push-Location back to the CCv3 checkout after the app Set-Location: denies', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}'; Push-Location -LiteralPath '${R.cc}'; git push origin feat`))).toBe('deny:push-origin');
+  });
+  it('E5: the Set-Location sits inside a script block or an if: denies', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `if ($env:NOPE) { Set-Location -LiteralPath '${R.a}' }; git push origin feat`))).toBe('deny:push-origin');
+    expect(verdict(pwsh(R.cc, `& { Set-Location -LiteralPath '${R.a}' }; git push origin feat`))).toBe('deny:push-origin');
+  });
+  it('E6: two app Set-Locations (a second folder after the first): denies', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}'; Set-Location -LiteralPath '${R.b}'; git push origin feat`))).toMatch(/^deny:/);
+  });
   it('O10: a push to origin from a repo no registry entry covers is not judged by the gate (control)', () => {
     clearStore();
     expect(verdict(bash(R.u, 'git push origin feat'))).toBe('allow');
