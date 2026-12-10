@@ -3437,7 +3437,7 @@ var REDIRECT_RE = /(?:^|\s)\d*[<>]+\S*/g;
 var VALUE_OPTS = /* @__PURE__ */ new Set(["--repo", "--receive-pack", "--exec", "--push-option", "-o"]);
 var FORCE_LONG = /^--(?:force(?:-with-lease|-if-includes)?|mirror|all|branches|tags|delete|prune)(?:=.*)?$/;
 var PUSH_KINDS = [[PUSH_GIT, isGitToken], [PUSH_SAFE, (t) => isSafeToken(t, PUSH_WRAPPERS)]];
-function pushCallsOf(masked, raw, atStart, before = { cds: [], unknown: false, loose: false }, cutView = masked, kinds = PUSH_KINDS) {
+function pushCallsOf(masked, raw, atStart, before = { cds: [], unknown: false, loose: false }, cutView = masked, kinds = PUSH_KINDS, relax = false) {
   const calls = [];
   for (const [re, valid] of kinds) {
     for (const m of masked.matchAll(re)) {
@@ -3447,7 +3447,7 @@ function pushCallsOf(masked, raw, atStart, before = { cds: [], unknown: false, l
       const optsStart = tokenStart + m[2].length;
       const end = m.index + m[0].length;
       const cut = cutView.slice(end).search(ARGS_END_RE);
-      const own = cdsBefore(masked.slice(0, tokenStart), raw.slice(0, tokenStart), true);
+      const own = cdsBefore(masked.slice(0, tokenStart), raw.slice(0, tokenStart), relax);
       calls.push({
         opts: raw.slice(optsStart, optsStart + m[3].length),
         args: raw.slice(end, cut < 0 ? raw.length : end + cut),
@@ -3584,13 +3584,13 @@ var plainCdUnquoted = (view) => {
     return quotesBefore % 2 === 0 ? `${lead}${cd} ${path4} ` : match;
   });
 };
-function pushCallsIn(raw, cmdExe = false, kinds = PUSH_KINDS) {
+function pushCallsIn(raw, cmdExe = false, kinds = PUSH_KINDS, relax = false) {
   const bash = joinContinuations(raw, "bash");
   const pwsh = joinContinuations(raw, "pwsh");
   const maskedBash = maskQuoted(bash, "Bash");
   const maskedPwshOnBash = maskQuoted(bash, "PowerShell");
   const maskedPwsh = maskQuoted(pwsh, "PowerShell");
-  const calls = [...pushCallsOf(maskedBash, bash, false, void 0, maskedBash, kinds), ...pushCallsOf(maskedPwsh, pwsh, false, void 0, maskedPwsh, kinds)];
+  const calls = [...pushCallsOf(maskedBash, bash, false, void 0, maskedBash, kinds, relax), ...pushCallsOf(maskedPwsh, pwsh, false, void 0, maskedPwsh, kinds, relax)];
   if (cmdExe) {
     const cmdBash = plainCdUnquoted(bash);
     const cmdPwsh = plainCdUnquoted(pwsh);
@@ -3749,7 +3749,7 @@ function pushShapesOf(raw, tool) {
   const seen = /* @__PURE__ */ new Map();
   const verdict = rawVerdict(raw, tool);
   const offList = verdict === null ? !steadyCommand(raw, tool === "PowerShell" ? "pwsh" : "bash") : verdict.kind !== "ok";
-  for (const call of pushCallsIn(raw, mayRunUnderCmd(tool))) {
+  for (const call of pushCallsIn(raw, mayRunUnderCmd(tool), PUSH_KINDS, tool === "PowerShell")) {
     for (const shape of pushShapesFrom(call)) {
       const p = shape.push;
       if (offList) p.plain = false;

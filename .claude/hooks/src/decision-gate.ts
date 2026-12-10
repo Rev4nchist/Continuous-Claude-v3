@@ -1535,7 +1535,7 @@ interface RawPush { opts: string; args: string; cds: string[]; loose: boolean; u
  */
 type CallKinds = [RegExp, (token: string) => boolean][];
 const PUSH_KINDS: CallKinds = [[PUSH_GIT, isGitToken], [PUSH_SAFE, (t) => isSafeToken(t, PUSH_WRAPPERS)]];
-function pushCallsOf(masked: string, raw: string, atStart: boolean, before: Where = { cds: [], unknown: false, loose: false }, cutView: string = masked, kinds: CallKinds = PUSH_KINDS): RawPush[] {
+function pushCallsOf(masked: string, raw: string, atStart: boolean, before: Where = { cds: [], unknown: false, loose: false }, cutView: string = masked, kinds: CallKinds = PUSH_KINDS, relax = false): RawPush[] {
   const calls: RawPush[] = [];
   for (const [re, valid] of kinds) {
     for (const m of masked.matchAll(re)) {
@@ -1545,7 +1545,7 @@ function pushCallsOf(masked: string, raw: string, atStart: boolean, before: Wher
       const optsStart = tokenStart + m[2].length;
       const end = m.index! + m[0].length;
       const cut = cutView.slice(end).search(ARGS_END_RE);
-      const own = cdsBefore(masked.slice(0, tokenStart), raw.slice(0, tokenStart), true);
+      const own = cdsBefore(masked.slice(0, tokenStart), raw.slice(0, tokenStart), relax);
       calls.push({
         opts: raw.slice(optsStart, optsStart + m[3].length), args: raw.slice(end, cut < 0 ? raw.length : end + cut),
         cds: [...before.cds, ...own.cds], loose: before.loose || own.loose, unknown: before.unknown || own.unknown,
@@ -1746,13 +1746,15 @@ const plainCdUnquoted = (view: string): string => {
  * echo 'x & git push fork b & rem ' runs the push. Then a third reading (only when blanking changed the text) sees a call inside quotes.
  * The arguments of that call end at the first break in the real text (quotes kept). A double-quoted echo of a push is denied too (accepted over-deny).
  */
-function pushCallsIn(raw: string, cmdExe = false, kinds: CallKinds = PUSH_KINDS): RawPush[] {
+function pushCallsIn(raw: string, cmdExe = false, kinds: CallKinds = PUSH_KINDS, relax = false): RawPush[] {
   const bash = joinContinuations(raw, 'bash');
   const pwsh = joinContinuations(raw, 'pwsh');
   const maskedBash = maskQuoted(bash, 'Bash');
   const maskedPwshOnBash = maskQuoted(bash, 'PowerShell');
   const maskedPwsh = maskQuoted(pwsh, 'PowerShell');
-  const calls = [...pushCallsOf(maskedBash, bash, false, undefined, maskedBash, kinds), ...pushCallsOf(maskedPwsh, pwsh, false, undefined, maskedPwsh, kinds)];
+  // `relax` (the PowerShell tool only, CLI run 1 finding on the card decision-gate-origin-repo-aware): the Bash tool has no Set-Location command, so
+  // its text never earns the one-literal-Set-Location reading of whereAt; the cmd-wrapped views never do either.
+  const calls = [...pushCallsOf(maskedBash, bash, false, undefined, maskedBash, kinds, relax), ...pushCallsOf(maskedPwsh, pwsh, false, undefined, maskedPwsh, kinds, relax)];
   if (cmdExe) {
     const cmdBash = plainCdUnquoted(bash);
     const cmdPwsh = plainCdUnquoted(pwsh);
@@ -1938,7 +1940,7 @@ export function pushShapesOf(raw: string, tool?: string): Shape[] {
   // Fix round 5 (ruling A): a push stays on the list only when the WHOLE text is the strict reading (rawVerdict 'ok').
   const verdict = rawVerdict(raw, tool);
   const offList = verdict === null ? !steadyCommand(raw, tool === 'PowerShell' ? 'pwsh' : 'bash') : verdict.kind !== 'ok';
-  for (const call of pushCallsIn(raw, mayRunUnderCmd(tool))) {
+  for (const call of pushCallsIn(raw, mayRunUnderCmd(tool), PUSH_KINDS, tool === 'PowerShell')) {
     for (const shape of pushShapesFrom(call)) {
       const p = shape.push!;
       if (offList) p.plain = false;
