@@ -44,6 +44,8 @@ import {
   dropTapsFlags,
   editedPr,
   engineArgv,
+  repoFlags,
+  repoOfOrigin,
   factsFlags,
   firstLine,
   flagFailedText,
@@ -175,6 +177,12 @@ const gitLines = async ($: EngineInterface, root: string, argv: string[]): Promi
   return ran.ok && ran.code === 0 ? ran.out : null
 }
 
+/** The repo of the checkout's own origin, for the engine's --apply. Any read failure, a foreign url or the upstream: null, today's default. */
+const originRepoOf = async ($: EngineInterface, root: string): Promise<string | null> => {
+  const out = await gitLines($, root, ['git', 'remote', 'get-url', 'origin'])
+  return out === null ? null : repoOfOrigin(out)
+}
+
 const stampAt = async ($: EngineInterface, root: string): Promise<string | null> => {
   try {
     const at = (JSON.parse(await $.fs.read(`${root}/.claude/cache/pre-pr/stamp.json`)) as { at?: unknown }).at
@@ -277,7 +285,8 @@ type Outcome =
 
 /** --apply for a confirmed record. A refusal keeps the record confirmed. */
 const applyRecord = async ($: EngineInterface, root: string, record: CheckpointRecord): Promise<Outcome> => {
-  const ran = await run($, engineArgv(await engineRoot($, root), '--apply', String(record.pr)), root, APPLY_TIMEOUT_MS)
+  const repo = await originRepoOf($, root)
+  const ran = await run($, engineArgv(await engineRoot($, root), '--apply', String(record.pr), ...repoFlags(repo)), root, APPLY_TIMEOUT_MS)
   if (!ran.ok) return { stage: 'apply', text: `--apply could not run (${ran.text})` }
   if (ran.code !== 0) return { stage: 'apply', text: lastLine(ran.err || ran.out) || `--apply exited ${ran.code}` }
   const applied: CheckpointRecord = { ...record, state: 'applied', appliedAt: await $.clock.now() }
