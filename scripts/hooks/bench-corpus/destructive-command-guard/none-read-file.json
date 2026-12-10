@@ -1,0 +1,14 @@
+{
+  "guard": "destructive-command-guard",
+  "kind": "none",
+  "name": "read-file",
+  "expect": [
+    "none"
+  ],
+  "payload": {
+    "tool_name": "Read",
+    "tool_input": {
+      "file_path": "${PROJ}/README.md"
+    }
+  }
+}
