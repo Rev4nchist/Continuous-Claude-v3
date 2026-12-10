@@ -195,6 +195,17 @@ describe('O: the push rule reads the origin url, not the name origin', () => {
     expect(verdict(pwsh(R.cc, `if ($env:NOPE) { Set-Location -LiteralPath '${R.a}' }; git push origin feat`))).toBe('deny:push-origin');
     expect(verdict(pwsh(R.cc, `& { Set-Location -LiteralPath '${R.a}' }; git push origin feat`))).toBe('deny:push-origin');
   });
+  it('E7: the Set-Location follows a || (it may not run): denies', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `Test-Path nope || Set-Location -LiteralPath '${R.a}'; git push origin feat`))).toBe('deny:push-origin');
+  });
+  it('E8: the Set-Location is joined to the push by || or & (only ; counts): denies', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}' || git push origin feat`))).toBe('deny:push-origin');
+    expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}' & git push origin feat`))).toBe('deny:push-origin');
+  });
   it('E6: two app Set-Locations (a second folder after the first): denies', () => {
     clearStore();
     tapShip(`${APP_REPO}@feat`);

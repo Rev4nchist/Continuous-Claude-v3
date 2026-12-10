@@ -640,7 +640,7 @@ describe('G3 git push to the fork', () => {
     it('a cd before the push into a folder that is not CCv3 still passes the push when joined by && (T18 covers ;)', () => {
       expect(denied(bash(`cd ${OTHER_DIR} && ${PUSH}`), W)).toBe(false);
       expect(denied(bash(`cd ${OTHER_DIR}; ${PUSH}`), W)).toBe(true);
-      expect(denied(pwsh(`Set-Location C:\\other; ${PUSH}`), W)).toBe(true);
+      expect(denied(pwsh(`Set-Location C:\\other; ${PUSH}`), W)).toBe(false); // origin-repo-aware part 1: one literal Set-Location is the final folder
     });
     it('every folder on the cd path is judged: a cd back into the repo needs the tap, and with the tap both folders pass', () => {
       const cmd = `cd ${OTHER_DIR} && cd /repo && ${PUSH}`;
@@ -1680,7 +1680,9 @@ describe('T18 the payload cwd is judged when a cd before the shape can fail', ()
       expect(denied(bash(cmd), W), cmd).toBe(true);
     });
     it('denies the PowerShell forms', () => {
-      expect(denied(pwsh(`Set-Location C:\\other; ${PUSH}`), W)).toBe(true);
+      // Card decision-gate-origin-repo-aware, part 1 (seat ruling 12-09): ONE unconditional literal PowerShell Set-Location joined by `;` alone is the final
+      // folder of a PUSH, so it passes on that folder (E1 to E6 of decision-gate-origin-repo-aware.test.ts keep the escapes denied). The || forms stay denied.
+      expect(denied(pwsh(`Set-Location C:\\other; ${PUSH}`), W)).toBe(false);
       expect(denied(pwsh(`Set-Location C:\\other || ${PUSH}`), W)).toBe(true);
       expect(denied(pwsh(`$true || Set-Location C:\\other && ${PUSH}`), W)).toBe(true);
     });
