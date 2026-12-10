@@ -93,6 +93,25 @@ test('N6: the TAP FAIL gets no rerun alone', async () => {
   assert.equal(calls.length, 0, 'no alone run starts');
 });
 
+test('N6b: a failed leaf with exit 0 is no FLAKE: the rerun path never sees it', async () => {
+  // A leaf test that passes alone, with a TAP output that says it failed and an exit 0. A detail that starts with "exit 0: " would let rerunAlone run it alone and pass it as FLAKE.
+  const dir = makeDir({ 'leaf.test.mjs': "import { it } from 'node:test';\nit('leaf', () => {});\n" });
+  const loc = path.join(dir, 'leaf.test.mjs').replace(/\\/g, '\\\\');
+  const tap = `not ok 1 - leaf\n  ---\n  location: '${loc}:1:1'\n  ...\n# tests 1\n# pass 0\n# fail 1\n# cancelled 0\n`;
+  const gate = gateOf('--test', 'leaf.test.mjs');
+  const first = await run(dir, gate, stub(tap));
+  assert.equal(first.status, 'FAIL', first.detail);
+  const calls = [];
+  const out = await rerunAlone({ gate, first, root: dir, exec: (spec) => { calls.push(spec); return realChild(spec); } });
+  assert.equal(out.status, 'FAIL', out.detail);
+  assert.equal(calls.length, 0, 'no alone run starts');
+});
+
+test('N8: an indented "not ok" line under a passing top-level line is no result of the file', async () => {
+  const nested = 'ok 1 - parent\n    not ok 1 - nested\n# tests 1\n# pass 1\n# fail 0\n# cancelled 0\n';
+  assert.equal((await run(os.tmpdir(), gateOf('--test', 'x.test.mjs'), stub(nested))).status, 'PASS');
+});
+
 test('N7: a plain failing leaf test keeps the old exit detail', async () => {
   const dir = makeDir({ 'l.test.mjs': LEAF_FAIL });
   const r = await run(dir, gateOf('--test', 'l.test.mjs'));
