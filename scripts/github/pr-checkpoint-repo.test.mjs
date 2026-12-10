@@ -147,6 +147,17 @@ test('F3: the fallback view accepts a PR url of the chosen repo, and a url of an
   assert.equal(none.number, null, 'an app PR url is not accepted for the default repo');
 });
 
+// CLI run 1 finding (pr-checkpoint.mjs:772): the repo is typed in any letter case, GitHub returns the canonical case. The compare ignores case but keeps the owner/name boundary.
+test('F3b: the fallback view compares the repo case-insensitively and still refuses another repo', () => {
+  const lower = APP.toLowerCase();
+  const canon = ghScript({ pinnedFails: true, url: 'https://github.com/Rev4nchist/Factory-Scratch-Check/pull/7' });
+  const got = withGh(canon.script, () => engine.readPrView(lower, () => 'card/x'));
+  assert.equal(got.number, 7, 'a lowercase --repo reads the canonical-case url: ' + JSON.stringify(got));
+  const prefix = ghScript({ pinnedFails: true, url: `https://github.com/${lower}-other/pull/7` });
+  const none = withGh(prefix.script, () => engine.readPrView(lower, () => 'card/x'));
+  assert.equal(none.number, null, 'a longer repo name with the same prefix is another repo');
+});
+
 test('F4: openDraft names the chosen repo; no repo names DEFAULT_REPO', () => {
   const a = ghScript();
   assert.equal(withGh(a.script, () => engine.openDraft(7, APP)), true);

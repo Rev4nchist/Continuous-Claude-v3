@@ -769,7 +769,8 @@ export function readPrView(repo, branchOf = () => git(['branch', '--show-current
   const open = gh(['pr', 'view', '--json', 'labels,url,number,author']);
   let url = '';
   try { url = String(JSON.parse(open.stdout).url ?? ''); } catch { /* no JSON: not read */ }
-  return open.status === 0 && url.startsWith(`https://github.com/${repo ?? DEFAULT_REPO}/pull/`) ? viewFields(open.stdout) : none;
+  // The typed repo may differ in letter case from the url GitHub returns; the `/pull/` boundary keeps another repo with the same prefix out.
+  return open.status === 0 && url.toLowerCase().startsWith(`https://github.com/${(repo ?? DEFAULT_REPO).toLowerCase()}/pull/`) ? viewFields(open.stdout) : none;
 }
 
 const hasMatrix = (configText) => { try { return Boolean(JSON.parse(configText).matrix); } catch { return false; } };
