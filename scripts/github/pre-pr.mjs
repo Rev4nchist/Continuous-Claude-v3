@@ -130,7 +130,7 @@ import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
 import { windowsTests } from './test-scripts-list.mjs';
-import { rerunAlone } from './lib/rerun-alone.mjs';
+import { rerunAlone, tapFailure } from './lib/rerun-alone.mjs';
 import { applyFlakeCap } from './lib/node-flake-cap.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
@@ -1259,6 +1259,10 @@ export function runGate(gate, { root, exec, git }) {
       const env = envPrefix(clean, { primary: primaryRoot(root), status: r.status, summary: summaryLine(out) });
       return { ...result(step, 'FAIL', env ?? withAlso(`exit ${r.status}: ${summaryLine(out)}`, gate, clean), failNotes(clean, root)), ...base };
     }
+    // Card node-gate-tap-fail: a node --test gate that exits 0 still fails on a TAP failure (a describe body or an after hook that throws). The detail does not
+    // start with "exit N: ", so rerunAlone leaves it alone: a failure of a suite itself has no test to run alone.
+    const tapBad = gate.cmd === 'node' && gate.args[0] === '--test' ? tapFailure(clean) : null;
+    if (tapBad) return { ...result(step, 'FAIL', `TAP failure with exit 0: ${tapBad}`, failNotes(clean, root)), ...base };
     if (gate.postCheck) {
       const posts = gate.postCheck.argv.map((a) => git(a));
       const files = posts.flatMap((p) => p.stdout.split(/\r?\n/).filter(Boolean));
