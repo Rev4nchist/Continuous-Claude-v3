@@ -1,5 +1,6 @@
 // The gate-outcome log: one JSON line per pre-pr step, appended to one file (default ~/.claude/logs/pre-pr-gates.jsonl).
 // Fields: ts, branch, head, base, run_id, step, status, ms, detail, and flakes (only on a step with a FLAKE file). No PR body, no file contents, no step output.
+// A timed run (card csr-measure) also puts wallMs, crMs, nonCrSumMs and criticalPath on every row. An older row has none of them: a reader must count only rows that have wallMs.
 // Reader: scripts/github/pre-pr-gate-stats.mjs. Design: .claudedocs/2026-11-07-prepr-checks-effectiveness.md, change 3.
 import { appendFileSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
@@ -27,11 +28,34 @@ export function cleanDetail(detail) {
   return text.length <= DETAIL_MAX ? text : `${text.slice(0, DETAIL_MAX - 3)}...`;
 }
 
-/** The rows of one run: one per result, in order. `durations` is a WeakMap from a result to its wall time in ms. */
-export function gateRows({ results, durations, runId, now, branch, head, base }) {
+const msOf = (durations, r) => { const v = durations.has(r) ? durations.get(r) : null; return Number.isFinite(v) ? v : null; };
+
+/**
+ * The timing of one run (card csr-measure): wallMs (the run's own wall time), crMs (the coderabbit step), nonCrSumMs (the sum of every other step;
+ * a step with no time counts 0) and criticalPath (the step with the largest time, or null when no step has a time). Pure: no clock read.
+ */
+export function runTimings({ results, durations, wallMs }) {
+  let crMs = 0;
+  let nonCrSumMs = 0;
+  let longest = null;
+  for (const r of results) {
+    const ms = msOf(durations, r);
+    if (ms === null) continue;
+    if (r.step === 'coderabbit') crMs += ms; else nonCrSumMs += ms;
+    if (ms > 0 && (longest === null || ms > longest.ms)) longest = { step: r.step, ms };
+  }
+  return { wallMs, crMs, nonCrSumMs, criticalPath: longest ? longest.step : null };
+}
+
+/**
+ * The rows of one run: one per result, in order. `durations` is a WeakMap from a result to its wall time in ms.
+ * `wallMs` (a finite number above 0) adds the four timing fields of runTimings to every row; without it the row keeps its old shape.
+ */
+export function gateRows({ results, durations, runId, now, branch, head, base, wallMs }) {
+  const timing = Number.isFinite(wallMs) && wallMs > 0 ? runTimings({ results, durations, wallMs }) : {};
   return results.map((r) => ({
     ts: now.toISOString(), branch, head, base, run_id: runId, step: r.step, status: r.status,
-    ms: durations.has(r) ? durations.get(r) : null, detail: cleanDetail(r.detail), ...(r.flakes ? { flakes: r.flakes } : {}),
+    ms: durations.has(r) ? durations.get(r) : null, detail: cleanDetail(r.detail), ...(r.flakes ? { flakes: r.flakes } : {}), ...timing,
   }));
 }
 

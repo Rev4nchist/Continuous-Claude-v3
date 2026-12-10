@@ -1,0 +1,15 @@
+{
+  "guard": "package-install-guard",
+  "kind": "allow",
+  "name": "npm-run-build",
+  "expect": [
+    "none",
+    "allow"
+  ],
+  "payload": {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "npm run build"
+    }
+  }
+}

@@ -2447,6 +2447,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   const runId = randomUUID();
   // Wall time per step, kept beside the results (a WeakMap): a result object, the stamp and --json stay as they were.
   const durations = new WeakMap();
+  const runT0 = performance.now(); // card csr-measure: the run's own wall time (the lock wait is not in it; the scoreboard joins that from runs.jsonl)
   const measure = (fn) => { const t0 = performance.now(); const r = fn(); if (r && typeof r === 'object') durations.set(r, Math.round(performance.now() - t0)); return r; };
   const measureAsync = async (fn) => { const t0 = performance.now(); const r = await fn(); if (r && typeof r === 'object') durations.set(r, Math.round(performance.now() - t0)); return r; };
   const headRun = git(['rev-parse', 'HEAD']);
@@ -2579,7 +2580,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   const bodySha = createHash('sha256').update(String(bodyText ?? '')).digest('hex');
   const logPath = head ? writeLog({ root, now, head, branch, base, bodySha, results, lines, remote: remoteOf(git) }) : null;
   // One row per step in the append-only gate log. A log problem is swallowed, so it cannot change a verdict or the stamp.
-  try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results, durations, runId, now, branch, head: head ?? '', base })); } catch { /* a log problem never stops the run */ }
+  try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results, durations, runId, now, branch, head: head ?? '', base, wallMs: Math.round(performance.now() - runT0) })); } catch { /* a log problem never stops the run */ }
   if (existsSync(stampPath)) unlinkSync(stampPath);
   if (ok) {
     mkdirSync(path.dirname(stampPath), { recursive: true });
