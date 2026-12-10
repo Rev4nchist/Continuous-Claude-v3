@@ -1,14 +1,14 @@
 {
   "guard": "file-claims",
   "kind": "none",
-  "name": "git-status",
+  "name": "read-file",
   "expect": [
     "none"
   ],
   "payload": {
-    "tool_name": "Bash",
+    "tool_name": "Read",
     "tool_input": {
-      "command": "git status"
+      "file_path": "${PROJ}/README.md"
     }
   }
 }

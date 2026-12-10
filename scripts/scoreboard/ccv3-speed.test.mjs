@@ -157,3 +157,15 @@ test('SB9: an unknown argument or a bad --weeks exits 2', () => {
   assert.equal(cli({ 'gates.jsonl': '', 'runs.jsonl': '' }, ['--week', '3']).status, 2);
   assert.equal(cli({ 'gates.jsonl': '', 'runs.jsonl': '' }, ['--weeks', '0']).status, 2);
 });
+
+// SB14 (card csr-measure-fixes, finding 4): a queued wait whose process timed out writes no end row, so a reused pid must not pair with it a day later.
+// Breaks it: the 60 minute wait limit is dropped -> lockWaitMs is 86,400,000 ms, and the stale first wait hides the new wait of the same pid.
+test('SB14: a wait older than the 60 minute limit is not paired with a start of the same pid, and a new wait replaces it', () => {
+  const H = 3600000;
+  const stale = lockStarts([{ ts: 0, event: 'wait', pid: 7 }, { ts: 24 * H, event: 'start', pid: 7, head: 'aaaaaaaa', free: 5, load: 10 }]);
+  assert.equal(stale[0].lockWaitMs, 0);
+  const replaced = lockStarts([{ ts: 0, event: 'wait', pid: 7 }, { ts: 25 * H, event: 'wait', pid: 7 }, { ts: 25 * H + 5000, event: 'start', pid: 7, head: 'aaaaaaaa', free: 5, load: 10 }]);
+  assert.equal(replaced[0].lockWaitMs, 5000);
+  const valid = lockStarts([{ ts: 1000, event: 'wait', pid: 7 }, { ts: 1000 + 59 * 60000, event: 'start', pid: 7, head: 'aaaaaaaa', free: 5, load: 10 }]);
+  assert.equal(valid[0].lockWaitMs, 59 * 60000);
+});
