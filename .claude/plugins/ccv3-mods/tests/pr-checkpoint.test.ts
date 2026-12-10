@@ -481,10 +481,10 @@ const counts = (seen: { run: Run[] }) => ({
 })
 
 /** Calls the tool the way the model does and leaves the dialog open for the test to answer. `told` settles when the call ends. */
-const openPane = async ($: Engine) => {
+const openPane = async ($: Engine, input: Rec = {}) => {
   manualDefault = true
   await start($)
-  const told = callTool($, { pr: 7, body: 'pr-body.md' })
+  const told = callTool($, { pr: 7, body: 'pr-body.md', ...input })
   await waitFor(() => lastSeen!.dialogs.length > 0)
   const dialog = lastSeen!.dialogs[0]
   return {
@@ -5442,5 +5442,53 @@ describe('pr-checkpoint part 2b: the repo of the apply call comes from the check
       expect(LOCK_DENIED(out), command).toBe(true)
     }
     expect(seen.ran).toEqual([])
+  })
+})
+
+// ---- part 2c: the read of the pending checkpoint names the repo of the checkout (seat ruling 12-09, same card) ------------------------
+// V1 an app checkout reads its own PR     V2 the upstream origin keeps the CCv3 repo     V3 an unreadable origin keeps the CCv3 repo
+// V4 a repo argument from the model changes nothing     V5 /pathway reads the app repo too
+describe('pr-checkpoint part 2c: the PR read comes from the checkout origin', () => {
+  const APP_REPO = 'Rev4nchist/factory-scratch-check'
+  const CCV3_REPO = 'Rev4nchist/Continuous-Claude-v3'
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+  const viewRepos = (seen: { run: Run[] }) =>
+    seen.run.filter(r => r.argv[0] === 'gh' && r.argv[1] === 'pr' && r.argv[2] === 'view').map(r => r.argv[r.argv.indexOf('-R') + 1])
+  // A closed dialog is asked again; the press helper closes those too and waits for the call to end.
+  const open = async ($: Engine, input: Rec = {}) => {
+    const { pane } = await openPane($, input)
+    await pane.press({ key: 'dismiss' })
+  }
+
+  test('V1 an app checkout reads its own PR', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await open($)
+    expect(viewRepos(seen)).toEqual([APP_REPO])
+  })
+
+  test('V2 the upstream origin keeps the CCv3 repo', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: 'https://github.com/parcadei/Continuous-Claude-v3.git\n' } })
+    await open($)
+    expect(viewRepos(seen)).toEqual([CCV3_REPO])
+  })
+
+  test('V3 an unreadable origin keeps the CCv3 repo', async ($, on) => {
+    const { seen } = world(on)
+    await open($)
+    expect(viewRepos(seen)).toEqual([CCV3_REPO])
+  })
+
+  test('V4 a repo argument from the model changes nothing', async ($, on) => {
+    const { seen } = world(on)
+    await open($, { repo: 'evil/other' })
+    expect(viewRepos(seen)).toEqual([CCV3_REPO])
+  })
+
+  test('V5 /pathway reads the app repo too', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await start($)
+    await slash($, '7 none --body pr-body.md')
+    expect(viewRepos(seen).length).toBeGreaterThan(0)
+    expect(new Set(viewRepos(seen))).toEqual(new Set([APP_REPO]))
   })
 })
