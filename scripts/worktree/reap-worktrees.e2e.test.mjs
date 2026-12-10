@@ -248,6 +248,53 @@ test('wM: a process naming the folder keeps it; a running land keeps all; uncomm
   assert.equal(rowOf(run(opts(p3, { codeOk: false })), 'wt-code').proof, 'code');
 });
 
+/** A worktree that is old, has a junction and holds e2e output. */
+function heldCase(name) {
+  const p = makePrimary(); const dir = addWt(p, name); const target = canary();
+  symlinkSync(target, path.join(dir, 'node_modules'), 'junction');
+  mkdirSync(path.join(dir, '.claude', 'cache', 'e2e'), { recursive: true }); writeFileSync(path.join(dir, '.claude', 'cache', 'e2e', 'out.txt'), 'proof');
+  age(dir, 3);
+  return { p, dir, target, dest: path.join(p.root, '.claudedocs', `e2e-${name}`) };
+}
+// A rename that always fails stands for a held folder, so these rows run on every platform.
+const busyRename = () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); };
+
+// wQ: unlink or copy before the hold probe -> a held folder loses its node_modules link and gets a copy it never asked for.
+test('wQ: a held folder keeps its junction and gets no e2e copy', () => {
+  const c = heldCase('wt-held-q');
+  const res = run(opts(c.p, { deps: { rename: busyRename } }));
+  assert.deepEqual([rowOf(res, 'wt-held-q').action, rowOf(res, 'wt-held-q').proof], ['keep', 'hold']);
+  assert.equal(lstatSync(path.join(c.dir, 'node_modules'), { throwIfNoEntry: false })?.isSymbolicLink(), true, 'the junction is still there');
+  assert.equal(existsSync(c.dest), false, 'no copy for a held folder');
+});
+
+// wR: the first run changes a held folder -> the next run says 'saved', never probes again and the 48 h alert cannot fire.
+test('wR: a folder held for over 48 h is still held on the next run and is alerted', () => {
+  const c = heldCase('wt-held-r'); const now = Date.now();
+  run(opts(c.p, { now, deps: { rename: busyRename } }));
+  const res = run(opts(c.p, { now: now + 49 * 3600000, deps: { rename: busyRename } }));
+  assert.equal(rowOf(res, 'wt-held-r').proof, 'hold', JSON.stringify(rowOf(res, 'wt-held-r')));
+  assert.ok(res.alerts.some((a) => /^wt-held-r: held for over 48 h/.test(a)), `alerts: ${res.alerts}`);
+});
+
+// wS: refuse every existing copy -> a folder whose output is already saved stays forever; accept a copy that differs or lacks a file -> output is lost.
+test('wS: a copy that holds every source file byte for byte lets the folder go; a differing or missing file keeps it', () => {
+  const put = (base, rel, text) => { mkdirSync(path.dirname(path.join(base, rel)), { recursive: true }); writeFileSync(path.join(base, rel), text); };
+  const make = (name, saved) => {
+    const p = makePrimary(); const dir = addWt(p, name); const src = path.join(dir, '.claude', 'cache', 'e2e');
+    put(src, 'out.txt', 'proof'); put(src, path.join('sub', 'two.txt'), 'two');
+    for (const [rel, text] of saved) put(path.join(p.root, '.claudedocs', `e2e-${name}`), rel, text);
+    age(dir, 3);
+    return rowOf(run(opts(p)), name);
+  };
+  const same = make('wt-same', [['out.txt', 'proof'], [path.join('sub', 'two.txt'), 'two'], ['other-evidence.md', 'x']]);
+  assert.equal(same.action, 'removed', JSON.stringify(same));
+  const differs = make('wt-differs', [['out.txt', 'PROOF'], [path.join('sub', 'two.txt'), 'two']]);
+  assert.deepEqual([differs.action, differs.proof], ['keep', 'saved']);
+  const missing = make('wt-missing', [['out.txt', 'proof']]);
+  assert.deepEqual([missing.action, missing.proof], ['keep', 'saved']);
+});
+
 // wP: the shape of the pre-pr cli-smoke gate. The script is copied with its sibling folders into a folder that has no .git, and runs with no
 // arguments from a temp cwd and a temp HOME. It must end with one fail-closed line, a non-zero exit and no stack frame.
 // Breaks it: the git worktree list failure is thrown out of main() again (an uncaught error with a stack frame, as at fa78c48b).
