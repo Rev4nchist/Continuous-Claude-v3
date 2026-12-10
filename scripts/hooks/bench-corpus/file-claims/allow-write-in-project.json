@@ -1,0 +1,17 @@
+{
+  "guard": "file-claims",
+  "kind": "allow",
+  "name": "write-in-project",
+  "expect": [
+    "none",
+    "message",
+    "allow"
+  ],
+  "payload": {
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "${PROJ}/notes.txt",
+      "content": "hello"
+    }
+  }
+}

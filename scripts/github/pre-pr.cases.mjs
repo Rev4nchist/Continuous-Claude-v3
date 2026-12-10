@@ -3494,7 +3494,11 @@ test('GL1: a run writes one row per step with ts, branch, head, base, run_id, st
   assert.equal(rows.length, result.results.length);
   assert.deepEqual(rows.map((r) => [r.step, r.status]), result.results.map((r) => [r.step, r.status]));
   for (const r of rows) {
-    assert.deepEqual(Object.keys(r).sort(), ['base', 'branch', 'detail', 'head', 'ms', 'run_id', 'status', 'step', 'ts']);
+    // The nine fields of a row, plus the four timing fields of a timed run (card csr-measure): wallMs, crMs, nonCrSumMs, criticalPath.
+    assert.deepEqual(Object.keys(r).sort(), ['base', 'branch', 'crMs', 'criticalPath', 'detail', 'head', 'ms', 'nonCrSumMs', 'run_id', 'status', 'step', 'ts', 'wallMs']);
+    assert.ok(Number.isFinite(r.wallMs) && r.wallMs > 0, `wallMs of ${r.step} is ${r.wallMs}`);
+    assert.ok(Number.isFinite(r.crMs) && r.crMs >= 0 && Number.isFinite(r.nonCrSumMs) && r.nonCrSumMs >= 0);
+    assert.ok(r.criticalPath === null || typeof r.criticalPath === 'string');
     assert.equal(r.head, repo.head);
     assert.equal(r.branch, 'feat/x');
     assert.equal(r.base, 'main');
@@ -3504,6 +3508,7 @@ test('GL1: a run writes one row per step with ts, branch, head, base, run_id, st
     assert.equal(typeof r.detail, 'string');
   }
   assert.equal(new Set(rows.map((r) => r.run_id)).size, 1);
+  assert.equal(new Set(rows.map((r) => r.wallMs)).size, 1, 'one run has one wall time on every row');
   assert.equal(typeof rows.find((r) => r.step === 'gate:context-budget').ms, 'number');
   assert.equal(typeof rows.find((r) => r.step === 'coderabbit').ms, 'number');
 });

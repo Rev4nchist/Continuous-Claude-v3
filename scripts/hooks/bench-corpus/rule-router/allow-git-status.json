@@ -1,0 +1,14 @@
+{
+  "guard": "rule-router",
+  "kind": "allow",
+  "name": "git-status",
+  "expect": [
+    "none"
+  ],
+  "payload": {
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git status"
+    }
+  }
+}
