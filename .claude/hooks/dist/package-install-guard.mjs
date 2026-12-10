@@ -29671,6 +29671,84 @@ var malicious_packages_default = {
       reason: "Malware in poi-plugin-onekey-assistant (GHSA-ccc3-mq3g-62gf)",
       date: "2026-12-09",
       advisory: "https://github.com/advisories/GHSA-ccc3-mq3g-62gf"
+    },
+    "b4n1-audit": {
+      blocked_all: true,
+      reason: "Malware in b4n1-audit (GHSA-84xf-82x2-m8g6)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-84xf-82x2-m8g6"
+    },
+    "quiet-lantern-e9db": {
+      blocked_all: true,
+      reason: "Malicious code in quiet-lantern-e9db (npm) (GHSA-gqmx-c5rf-66gc)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-gqmx-c5rf-66gc"
+    },
+    "quiet-lantern-741e": {
+      blocked_all: true,
+      reason: "Malicious code in quiet-lantern-741e (npm) (GHSA-8mrp-r43m-c48h)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-8mrp-r43m-c48h"
+    },
+    "quiet-lantern-b4f6": {
+      blocked_all: true,
+      reason: "Malicious code in quiet-lantern-b4f6 (npm) (GHSA-7fmw-hpv6-37hh)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-7fmw-hpv6-37hh"
+    },
+    "lane-m2-snackager-probe": {
+      blocked_all: true,
+      reason: "Malicious code in lane-m2-snackager-probe (npm) (GHSA-f7g6-gpcx-8r4v)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-f7g6-gpcx-8r4v"
+    },
+    "lane-m-snackager-probe": {
+      blocked_all: true,
+      reason: "Malicious code in lane-m-snackager-probe (npm) (GHSA-38p8-6x8h-6hvw)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-38p8-6x8h-6hvw"
+    },
+    "lane-m-snackager-clean": {
+      blocked_all: true,
+      reason: "Malicious code in lane-m-snackager-clean (npm) (GHSA-8jvw-c8q3-jrrh)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-8jvw-c8q3-jrrh"
+    },
+    "lane-m2-probe-late": {
+      blocked_all: true,
+      reason: "Malicious code in lane-m2-probe-late (npm) (GHSA-f2hx-x247-8rhj)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-f2hx-x247-8rhj"
+    },
+    "@marwan58/oly-cli": {
+      blocked_all: true,
+      reason: "Malicious code in @marwan58/oly-cli (npm) (GHSA-3h53-pf93-x8f7)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-3h53-pf93-x8f7"
+    },
+    "lane-m-snackager-clean2": {
+      blocked_all: true,
+      reason: "Malicious code in lane-m-snackager-clean2 (npm) (GHSA-x6xj-wc77-jg2w)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-x6xj-wc77-jg2w"
+    },
+    "@qamarlynx/agent-skill-scanner": {
+      blocked_all: true,
+      reason: "Malware in @qamarlynx/agent-skill-scanner (GHSA-5vr5-g5c4-fjhx)",
+      date: "2026-12-09",
+      advisory: "https://github.com/advisories/GHSA-5vr5-g5c4-fjhx"
+    },
+    "@crewx/doc": {
+      blocked_all: true,
+      reason: "Malware in @crewx/doc (GHSA-vgm6-55gw-5g7r)",
+      date: "2026-12-09",
+      advisory: "https://github.com/advisories/GHSA-vgm6-55gw-5g7r"
+    },
+    "@motionvanta/motionvanta-framezorix-motion": {
+      blocked_all: true,
+      reason: "Malware in @motionvanta/motionvanta-framezorix-motion (GHSA-w6wj-r8x3-qx3x)",
+      date: "2026-12-10",
+      advisory: "https://github.com/advisories/GHSA-w6wj-r8x3-qx3x"
     }
   }
 };
