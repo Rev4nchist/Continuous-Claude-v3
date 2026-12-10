@@ -1866,7 +1866,8 @@ test('runAgent does not space off win32, and a spacer that throws does not stop 
 // Breaks if two runAgent calls in one second spawn their agents less than the gap apart (real clock, 80 ms gap, real lock and stamp file).
 test('two runAgent calls at the same instant spawn their agents at least one gap apart', async () => {
   const file = stampFile();
-  const spacer = (o) => cr.spaceAgentStart({ ...o, file, gapMs: 80 });
+  // A stall on the caller that booked the first start (a loaded machine): the spacing code is still right, the wall-clock gap is not.
+  const spacer = async (o) => { const r = await cr.spaceAgentStart({ ...o, file, gapMs: 80 }); if (r.waitedMs === 0) await new Promise((done) => setTimeout(done, 60)); return r; };
   const spawnAt = [];
   const run = () => {
     const child = fakeChild();
