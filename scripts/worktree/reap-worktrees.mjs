@@ -16,12 +16,15 @@
  *   clean    no tracked or untracked change; the only ignored files are node_modules, .venv, __pycache__, .pytest_cache, .ruff_cache,
  *            .mypy_cache, .tldr, .claude/cache/**, a .claude/settings.local.json that holds only what local-settings.mjs writes, and the
  *            apps/agentic-os build output (.next, .next-e2e*, test-results, playwright-report, next-env.d.ts, and an AGENTS.md that starts with the Next.js rules marker)
- *   saved    .claude/cache/e2e is copied to <root>/.claudedocs/e2e-<name> first; an existing copy keeps the folder
+ *   saved    .claude/cache/e2e is copied to <root>/.claudedocs/e2e-<name>; an existing copy keeps the folder unless it holds every
+ *            source file byte for byte (then nothing is copied)
  *   quiet    the newest file is 24 h old, or a land marker (~/.claude/state/reaper/pending/<name>.json) names the folder
  *   process  no process command line names the folder (one process list per run; an unreadable list keeps every folder)
  *   land     no land runs (the land lock is not held)
- *   links    each junction or symlink is unlinked with a NON-recursive delete (a tracked symlink is left to git), then the folder is scanned again
  *   hold     git worktree lock, rename the folder away and back, unlock. A folder a process holds fails the rename: kept as held.
+ *            It runs before any change to the folder.
+ *   links    each junction or symlink is unlinked with a NON-recursive delete (a tracked symlink is left to git), then the folder is scanned again
+ *   copy     the e2e copy of the saved proof runs here
  *   remove   plain `git worktree remove` (no --force), then `git worktree prune`. An unregistered folder: only empty folders, bottom-up,
  *            non-recursive; a file or a link keeps the whole folder.
  * Each removal writes one row with the HEAD sha to ~/.claude/logs/worktree-reaper.jsonl.
@@ -177,6 +180,19 @@ const readJson = (f, fallback) => { try { return JSON.parse(readFileSync(f, 'utf
 const stateDir = (home) => path.join(home, '.claude', 'state', 'reaper');
 const markerOf = (home, leaf) => path.join(stateDir(home), 'pending', `${leaf}.json`);
 
+/** True when every file under `src` is in `dest` as a regular file with the same bytes. A link or any read error is false. */
+function holdsAll(src, dest) {
+  try {
+    return readdirSync(src, { withFileTypes: true }).every((e) => {
+      const from = path.join(src, e.name);
+      const to = path.join(dest, e.name);
+      if (e.isSymbolicLink()) return false;
+      if (e.isDirectory()) return lstatSync(to).isDirectory() && holdsAll(from, to);
+      return lstatSync(to).isFile() && readFileSync(from).equals(readFileSync(to));
+    });
+  } catch { return false; }
+}
+
 /** One folder through the proofs. Returns a row. `ctx` carries everything read once per run. */
 function reapOne(ctx, c) {
   const row = { name: c.leaf, kind: c.entry ? 'worktree' : 'orphan', path: c.dir, branch: c.entry?.branch ?? null, head: c.entry?.head ?? null, action: 'keep', proof: null, reason: '' };
@@ -212,7 +228,8 @@ function reapOne(ctx, c) {
   const e2eSrc = path.join(c.dir, '.claude', 'cache', 'e2e');
   const e2eDest = path.join(ctx.root, '.claudedocs', `e2e-${c.leaf}`);
   const hasE2e = existsSync(e2eSrc) && readdirSync(e2eSrc).length > 0;
-  if (hasE2e && existsSync(e2eDest)) return keep('saved', `${path.relative(ctx.root, e2eDest)} exists: not overwritten`);
+  const copied = hasE2e && existsSync(e2eDest);
+  if (copied && !holdsAll(e2eSrc, e2eDest)) return keep('saved', `${path.relative(ctx.root, e2eDest)} exists and differs: not overwritten`);
   // quiet
   const landed = existsSync(marker);
   if (!landed && ctx.now - newestMs(c.dir) < QUIET_MS) return keep('quiet', 'the newest file is under 24 h old and no land marker names the folder');
@@ -221,6 +238,11 @@ function reapOne(ctx, c) {
   const needles = [fwd(c.dir).toLowerCase(), c.dir.toLowerCase()];
   if (ctx.procLines.some((l) => needles.some((n) => l.toLowerCase().includes(n)))) return keep('process', 'a process command line names the folder');
   if (ctx.landRunning) return keep('land', 'a land runs');
+  // hold: before any change, so a held folder stays as it is and is tried again
+  if (ctx.apply) {
+    const held = holdProbe(ctx, c.dir);
+    if (held) return held.error ? Object.assign(row, { action: 'error', proof: 'hold', reason: held.error }) : keep('hold', held.reason);
+  }
   // links
   const skip = trackedSymlinks(c.dir);
   const links = findLinks(c.dir, skip);
@@ -229,12 +251,9 @@ function reapOne(ctx, c) {
   const left = findLinks(c.dir, skip);
   if (left.length) return keep('links', `${left.length} link(s) could not be unlinked`);
   // saved (copy)
-  if (hasE2e) {
+  if (hasE2e && !copied) {
     try { mkdirSync(path.dirname(e2eDest), { recursive: true }); cpSync(e2eSrc, e2eDest, { recursive: true, errorOnExist: true, force: false }); } catch (err) { return keep('saved', `the e2e copy failed: ${err.message}`); }
   }
-  // hold
-  const held = holdProbe(ctx, c.dir);
-  if (held) return held.error ? Object.assign(row, { action: 'error', proof: 'hold', reason: held.error }) : keep('hold', held.reason);
   // remove
   const rm = git(ctx.root, ['worktree', 'remove', c.dir]);
   if (!rm.ok) return Object.assign(row, { action: 'error', proof: 'remove', reason: `git worktree remove refused: ${rm.err.split(/\r?\n/)[0]}` });
