@@ -75,6 +75,74 @@ describe('HP: prose in a heredoc stays allowed', () => {
   });
 });
 
+// Internal review of PR 1027 (critic and aegis). Each HB row ends with a quote after the row: without it nothing is hidden.
+const hidden = (before: string): string => `${before}\n${GIT_ROW}\n${TAIL}`;
+
+describe('HB: shapes the first fix left open', () => {
+  it.each([
+    ['a digit tag', "cat <<1\nit's here\n1"],
+    ['a bang tag', "cat <<!\nit's here\n!"],
+    ['a dotted tag', "cat <<.X\nit's here\n.X"],
+    ['a hyphen tag', "cat <<END-OF\nEND\nit's here\nEND-OF"],
+    ['a part-quoted tag', "cat <<E'O'F\nit's here\nEOF"],
+    ['a quote in a comment line', "# say \"hi\ncat <<'EOF'\nit's here\nEOF"],
+    ['a line continuation inside double quotes', "echo \"a\\\nb\"\ncat <<'EOF'\nit's here\nEOF"],
+    ['a line continuation in a bare-tag body', "cat <<EOF\nx\\\nEOF\nit's here\nEOF"],
+    ['a heredoc inside a quoted substitution', "x=\"$(cat <<'EOF'\nit's \"x\nEOF\n)\""],
+  ])('HB: %s', (_name, before) => {
+    expect(asks(hidden(before))).toBe(true);
+  });
+  it('HB: a wrapper payload after a heredoc is still read', () => {
+    expect(asks(`cat <<'EOF'\nit's here\nEOF\nbash -c '${GIT_ROW}'\n${TAIL}`)).toBe(true);
+  });
+});
+
+describe('HQ: quoted words in a heredoc body stay quoted', () => {
+  it('HQ1: a quoted command in a commit message does not ask', () => {
+    expect(asks(`git commit -F - <<'EOF'\nfix: stop "${RM_ROW}" in CI\nEOF`)).toBe(false);
+  });
+  it('HQ2: an apostrophe on one line and a quoted command on another', () => {
+    expect(asks(`git commit -F - <<'EOF'\nit's a fix\nstop "${RM_ROW}" in CI\nEOF`)).toBe(false);
+  });
+  it('HQ3: a body ends at its tag, so a later quoted string stays quoted', () => {
+    expect(asks(`cat <<-'EOF'\n\tit's here\n\tEOF\necho '${RM_ROW}'`)).toBe(false);
+    expect(asks(`cat <<'A' <<'B'\nit's\nA\nit's\nB\necho '${RM_ROW}'`)).toBe(false);
+  });
+});
+
+// Heredocs nested in substitutions, ten wide and three deep: the payload readings multiply with each extra reading.
+function nestedHeredocs(): string {
+  let level = "$(cat <<'E' >/dev/null\nit's\nE\n# it's\necho \"q\" 'r')";
+  for (let d = 0; d < 3; d += 1) level = `$(echo ${Array.from({ length: 10 }, () => level).join(' ')} <<'E'\nit's it's\nE\n)`;
+  return `echo ${level}\n# it's a note\n${GIT_ROW}\n${TAIL}`;
+}
+const timed = (command: string): { ms: number; ask: boolean } => {
+  const start = performance.now();
+  const ask = asks(command);
+  return { ms: performance.now() - start, ask };
+};
+
+describe('HS: speed. A hook that runs past its time limit asks nothing', () => {
+  it('HS1: 54 KB of nested heredocs asks, fast', () => {
+    const command = nestedHeredocs();
+    expect(command.length).toBeGreaterThan(50_000);
+    const got = timed(command);
+    expect(got.ask).toBe(true);
+    expect(got.ms).toBeLessThan(1000);
+  });
+  it('HS2: 20000 chars of openers on one line', () => {
+    expect(timed(`echo ${'<<A '.repeat(5000)}\n${TAIL}`).ms).toBeLessThan(500);
+  });
+  it('HS3: over the size bar, a heredoc command that names a guarded verb asks at once', () => {
+    const got = timed(`cat <<'EOF'\n${'plain words here\n'.repeat(2000)}EOF\n${GIT_ROW}`);
+    expect(got.ask).toBe(true);
+    expect(got.ms).toBeLessThan(200);
+  });
+  it('HS4: over the size bar, a heredoc with no guarded verb stays allowed', () => {
+    expect(asks(`cat <<'EOF'\n${'plain words here\n'.repeat(2000)}EOF\nls`)).toBe(false);
+  });
+});
+
 describe('HC: controls that ask on main already', () => {
   it('HC1: the row alone', () => {
     expect(asks(GIT_ROW)).toBe(true);
