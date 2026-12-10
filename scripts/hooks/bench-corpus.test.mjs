@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } fr
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { bench, CORPUS_DIR, classOf, freezeRefusal, GUARDS, main, readCorpus, runOnce } from './bench-corpus.mjs';
+import { BASELINE_FILE, bench, CORPUS_DIR, classOf, freezeRefusal, GUARDS, main, readCorpus, runOnce } from './bench-corpus.mjs';
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'bench-corpus-test-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -66,7 +66,13 @@ test('BC5: classOf follows the trace out classes', () => {
   assert.equal(classOf(j({ hookSpecificOutput: { permissionDecision: 'ask' } })), 'ask');
   assert.equal(classOf(j({ decision: 'block' })), 'block');
   assert.equal(classOf(j({ hookSpecificOutput: { additionalContext: 'x' } })), 'inject');
-  assert.equal(classOf(j({ result: 'continue', message: 'warn' })), 'message');
+  assert.equal(classOf(j({ systemMessage: 'warn' })), 'message');
+  // trace-boot.ts classifyObject reads systemMessage only: a bare message key is none there, so it is none here.
+  assert.equal(classOf(j({ result: 'continue', message: 'warn' })), 'none');
+  // trace-boot.ts classifyOut falls back to key tests when the text is not one JSON value (several lines, or cut): so does the bench.
+  assert.equal(classOf(`${j({ note: 1 })}\n${j({ hookSpecificOutput: { permissionDecision: 'deny' } })}`), 'deny');
+  assert.equal(classOf(`${j({ note: 1 })}\n${j({ decision: 'block' })}`), 'block');
+  assert.equal(classOf(`x\n${j({ hookSpecificOutput: { additionalContext: 'a' } })}`), 'inject');
   for (const quiet of ['', '{}', j({ result: 'continue' }), 'not json', '[1]']) assert.equal(classOf(quiet), 'none', quiet);
 });
 
@@ -127,4 +133,56 @@ test('BC10: runOnce puts the placeholders in the payload and the sandbox home in
   assert.equal(seen.opts.env.USERPROFILE, 'H');
   assert.equal(seen.opts.env.HOME, 'H');
   assert.equal(seen.opts.env.CONTINUOUS_CLAUDE_DB_URL, '');
+});
+
+// BC11: treat an empty stdout from a killed, timed-out or unspawned hook as the class none -> a dead hook passes a fixture that expects none.
+test('BC11: a run with a spawn error or a signal is failed, not a none sample; a plain empty output is still none', () => {
+  const go = (r) => runOnce({ repo: 'R', guard: 'g', payload: { tool_name: 'Read', tool_input: {} }, home: 'H', proj: 'P', session: 's', spawn: () => r });
+  assert.equal(go({ status: null, stdout: '', error: new Error('spawn x ENOENT') }).failed, true);
+  assert.equal(go({ status: null, stdout: '', signal: 'SIGTERM' }).failed, true);
+  assert.equal(go({ status: null, stdout: '', error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }).failed, true);
+  assert.equal(go({ status: 0, stdout: '' }).failed, false);
+  assert.equal(go({ status: 0, stdout: '' }).out, 'none');
+  assert.notEqual(go({ status: null, stdout: '', signal: 'SIGKILL' }).out, 'none');
+});
+
+// BC12: keep a failed run in the p50 or the drift check -> one dead run shifts the timing and a fixture that expects none accepts it.
+test('BC12: failed timed runs are counted apart, left out of the timing and the drift check, and a row with one is flagged', () => {
+  let call = 0;
+  const spawn = () => { call += 1; return call === 3 ? { status: null, stdout: '', signal: 'SIGTERM' } : { status: 0, stdout: '{}' }; };
+  const rep = bench({ fixtures: [fx({ expect: ['none'] })], runs: 3, spawn, machine: () => ({ freeGB: 1, loadPct: 1 }) });
+  const row = rep.rows[0];
+  assert.equal(row.failed, 1);
+  assert.equal(row.drift, undefined, 'a failed run is not a drift class');
+  assert.equal(row.n, 2, 'the timing counts the two good runs');
+  const dead = bench({ fixtures: [fx({ expect: ['none'] })], runs: 2, spawn: () => ({ status: null, stdout: '', signal: 'SIGTERM' }), machine: () => ({ freeGB: 1, loadPct: 1 }) }).rows[0];
+  assert.equal(dead.failed, 2);
+  assert.equal(dead.p50, null);
+});
+
+// BC13: write the baseline before the drift check -> a freeze that drifts replaces the accepted baseline.
+test('BC13: a freeze with a drifted or failed row writes nothing and exits 1; a clean freeze writes the baseline', () => {
+  const quiet = console.error;
+  const log = console.log;
+  console.error = () => {};
+  console.log = () => {};
+  const row = { guard: 'g', kind: 'none', name: 'n', out: 'none', n: 1, p50: 1, p95: 1, min: 1, max: 1 };
+  const report = (rows) => () => ({ schema: 1, at: 'x', node: 'v', platform: 'p', runsPerFixture: 1, machine: { before: { freeGB: 1, loadPct: 1 }, after: {} }, rows });
+  const sha = 'a'.repeat(40);
+  try {
+    for (const bad of [{ ...row, drift: ['deny'] }, { ...row, failed: 1 }]) {
+      const writes = [];
+      assert.equal(main(['freeze', '--sha', sha], undefined, { benchFn: report([bad]), refuse: () => null, write: (f) => writes.push(f) }), 1);
+      assert.deepEqual(writes, [], 'nothing is written');
+    }
+    const writes = [];
+    assert.equal(main(['freeze', '--sha', sha], undefined, { benchFn: report([row]), refuse: () => null, write: (f) => writes.push(f) }), 0);
+    assert.deepEqual(writes, [BASELINE_FILE]);
+  } finally { console.error = quiet; console.log = log; }
+});
+
+// BC14: let the push-main fixture accept inject or ask -> a regression from a hard deny to a warning passes the bench.
+test('BC14: the decision-gate push-main fixture expects exactly deny', () => {
+  const f = readCorpus().fixtures.find((x) => x.guard === 'decision-gate' && x.name === 'push-main');
+  assert.deepEqual(f.expect, ['deny']);
 });

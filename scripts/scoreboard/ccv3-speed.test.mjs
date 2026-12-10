@@ -83,9 +83,44 @@ test('SB10: the gh read asks for the ccv3-checks.yml runs on main and then the j
     return JSON.stringify(args[1].includes('/jobs') ? { jobs: [{ name: 'checks', started_at: '2026-12-09T10:00:00Z', completed_at: '2026-12-09T10:02:00Z', conclusion: 'success' }] } : { workflow_runs: [{ id: 5, created_at: '2026-12-09T10:00:00Z' }] });
   };
   const runs = readCiFromGh('o/r', 3, CI_WORKFLOW, exec);
-  assert.match(calls[0], /^repos\/o\/r\/actions\/workflows\/ccv3-checks\.yml\/runs\?per_page=3&status=completed&branch=main$/);
+  assert.match(calls[0], /^repos\/o\/r\/actions\/workflows\/ccv3-checks\.yml\/runs\?per_page=3&status=completed&branch=main&page=1$/);
   assert.match(calls[1], /^repos\/o\/r\/actions\/runs\/5\/jobs/);
   assert.equal(runs[0].jobs[0].name, 'checks');
+});
+
+// SB11: count a wait that never queued (queued:false) as the start of a lock wait -> a later process that reuses the pid reports a wait of days.
+test('SB11: a wait row with queued:false does not start a lock wait; a queued one and one with no flag do', () => {
+  const starts = lockStarts([
+    { ts: 1000, event: 'wait', pid: 7, queued: false }, { ts: 9000, event: 'start', pid: 7, head: 'aaaaaaaa' },
+    { ts: 2000, event: 'wait', pid: 8, queued: true }, { ts: 9000, event: 'start', pid: 8, head: 'bbbbbbbb' },
+    { ts: 3000, event: 'wait', pid: 9 }, { ts: 9000, event: 'start', pid: 9, head: 'cccccccc' },
+  ]);
+  assert.deepEqual(starts.map((s) => s.lockWaitMs), [0, 7000, 6000]);
+});
+
+// SB12: widen the join to a start AFTER the run -> a run takes the free memory, load and lock wait of a later run of the same head.
+test('SB12: a start of the same head after the run time is not joined; the earlier start is, and no earlier start gives nulls', () => {
+  const at = Date.parse('2026-12-09T10:00:00Z');
+  const run = { runId: 'a', ts: '2026-12-09T10:00:00Z', head: 'aaaaaaaa11112222' };
+  const early = { ts: at - 60000, event: 'start', pid: 1, head: 'aaaaaaaa', free: 9, load: 40 };
+  const later = { ts: at + 500, event: 'start', pid: 2, head: 'aaaaaaaa', free: 2, load: 80 };
+  assert.deepEqual([joinRuns([run], lockStarts([early, later]))[0].free, joinRuns([run], lockStarts([later]))[0].free], [9, null]);
+  assert.equal(joinRuns([run], lockStarts([{ ...later, ts: at }]))[0].free, 2, 'a start stamped exactly at the run time stays eligible');
+});
+
+// SB13: ask for one page only -> --jobs-runs above 100 returns at most 100 runs.
+test('SB13: the gh read pages until it has the requested number of runs or the list ends', () => {
+  const calls = [];
+  const exec = (_cmd, args) => {
+    calls.push(args[1]);
+    if (args[1].includes('/jobs')) return JSON.stringify({ jobs: [] });
+    const page = Number(/page=(\d+)/.exec(args[1])?.[1] ?? 1);
+    const n = page === 1 ? 100 : page === 2 ? 50 : 0;
+    return JSON.stringify({ workflow_runs: Array.from({ length: n }, (_, i) => ({ id: page * 1000 + i, created_at: '2026-12-09T10:00:00Z' })) });
+  };
+  assert.equal(readCiFromGh('o/r', 120, CI_WORKFLOW, exec).length, 120);
+  assert.match(calls[0], /per_page=100&status=completed&branch=main&page=1$/);
+  assert.equal(readCiFromGh('o/r', 500, CI_WORKFLOW, exec).length, 150, 'the list ends at 150 runs');
 });
 
 function cli(files, extra = []) {
