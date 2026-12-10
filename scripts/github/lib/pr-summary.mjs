@@ -1,6 +1,7 @@
 // Step 0 of pre-pr: the plain summary the session writes before the run (.claude/cache/pre-pr/summary.md).
 // Design: .claudedocs/2026-11-07-prepr-plain-summary-design.md. Tests: lib/pr-summary.test.mjs.
 // The file has one label per line: Branch, Head, Base, Problem, Change, You will see, Risk, Not included.
+// One more line is optional: Impact (how the change touches dev work). Without it the check only notes.
 // A problem that would FAIL is a NOTE unless mode is 'fail' (the one-week trial; the default is 'note'). checkSummary never throws.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -8,7 +9,8 @@ import path from 'node:path';
 
 export const SUMMARY_REL = '.claude/cache/pre-pr/summary.md';
 export const LABELS = ['Branch', 'Head', 'Base', 'Problem', 'Change', 'You will see', 'Risk', 'Not included'];
-const TEXT_LABELS = ['Problem', 'Change', 'You will see', 'Risk', 'Not included'];
+const OPTIONAL_LABEL = 'Impact';
+const TEXT_LABELS = ['Problem', 'Change', 'You will see', 'Risk', 'Not included', OPTIONAL_LABEL];
 const MAX_FILES_SINCE = 5;
 const MAX_SENTENCE_WORDS = 20;
 const MAX_FIELD_WORDS = 80;
@@ -27,15 +29,15 @@ export function changeOf(text) {
   return parseFields(text).get('Change')?.[0] || null;
 }
 
-/** { problem, change, youWillSee } of a summary text: the first value of each label, or null. The Land dialog shows them. */
+/** { problem, change, youWillSee, impact } of a summary text: the first value of each label, or null. The Land dialog shows them. */
 export function summaryFieldsOf(text) {
   const fields = typeof text === 'string' ? parseFields(text) : new Map();
   const first = (label) => fields.get(label)?.[0] || null;
-  return { problem: first('Problem'), change: first('Change'), youWillSee: first('You will see') };
+  return { problem: first('Problem'), change: first('Change'), youWillSee: first('You will see'), impact: first(OPTIONAL_LABEL) };
 }
 
 // "Label: text", also written as a markdown bullet ("- Label: text") or in bold ("**Label:** text").
-const LABEL_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(Branch|Head|Base|Problem|Change|You will see|Risk|Not included)(?:\*\*)?:(?:\*\*)?[ \t]*(.*)$/;
+const LABEL_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(Branch|Head|Base|Problem|Change|You will see|Risk|Not included|Impact)(?:\*\*)?:(?:\*\*)?[ \t]*(.*)$/;
 
 /** Label -> list of values, one per line that holds a label. */
 function parseFields(text) {
@@ -113,6 +115,14 @@ function lengthProblems(fields, text) {
   return out;
 }
 
+/** The optional Impact line: missing, empty or repeated is a note, never a FAIL. These come after every other problem. */
+function impactProblems(fields) {
+  const values = fields.get(OPTIONAL_LABEL);
+  if (!values) return [{ fail: false, text: `no "${OPTIONAL_LABEL}:" line (optional: one sentence on how this changes our dev work)` }];
+  if (values.length > 1) return [{ fail: false, text: `label "${OPTIONAL_LABEL}" appears more than once` }];
+  return values[0] === '' ? [{ fail: false, text: `label "${OPTIONAL_LABEL}" is empty` }] : [];
+}
+
 /** The 1-based line of the Head label, counted the way parseFields splits the text (CRLF and LF alike); 0 when there is none. */
 const headLineOf = (text) => lf(text).split('\n').findIndex((line) => LABEL_LINE.exec(line)?.[1] === 'Head') + 1;
 
@@ -126,6 +136,7 @@ function problemsOf(text, { branch, head, base, git, file }) {
   out.push(...lengthProblems(fields, text));
   const paths = diffPaths(git, base);
   if (paths) out.push(...unknownPaths(text, paths).map((p) => ({ fail: false, text: `\`${p}\` is not a file in this diff` })));
+  out.push(...impactProblems(fields));
   return out;
 }
 
