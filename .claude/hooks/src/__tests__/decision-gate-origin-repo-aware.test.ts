@@ -153,6 +153,19 @@ describe('O: the push rule reads the origin url, not the name origin', () => {
     tapShip(`${APP_REPO}@feat`);
     expect(verdict(bash(R.a, 'pwsh -NoProfile -File scripts/git-safe.ps1 push origin feat'))).toBe('allow');
   });
+  // The shape Factory contract met on 12-09 (factory-transfer-e2e, 11:20 CST): the PowerShell tool, the tool cwd in the CCv3 checkout, and a
+  // Set-Location to the app repo inside the command text. The deny line was "a push to origin is never allowed: origin is upstream (parcadei)".
+  const pwsh = (cwd: string, command: string) => ({ tool_name: 'PowerShell', tool_input: { command }, cwd, session_id: 's-origin-repo-aware' });
+  it('O11: PowerShell, session cwd in CCv3, Set-Location to the covered app repo, a piped push of its own origin: passes with the ship tap', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}'; git push origin feat 2>&1 | Select-Object -Last 4`))).toBe('allow');
+  });
+  it('O12: the same without the pipe passes with the ship tap', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}'; git push origin feat`))).toBe('allow');
+  });
   it('O10: a push to origin from a repo no registry entry covers is not judged by the gate (control)', () => {
     clearStore();
     expect(verdict(bash(R.u, 'git push origin feat'))).toBe('allow');
