@@ -24,7 +24,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DECISIONS_ENV, decisionKey, decisionRead, decisionRecord, offerWrite } from './lib/decisions.mjs';
 import { CAP_LIFT_LABEL, capOverrideKey } from './lib/cap-override.mjs';
-import { crPaths, runCodeRabbit } from './pre-pr.mjs';
+import { run2Needed } from './lib/cli-run2.mjs';
+import { crPaths, peekCliRun2, runCodeRabbit } from './pre-pr.mjs';
 import { CLI_RUN2_LABEL, capOverrideSpec, planOf } from './ship-ask.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -183,4 +184,44 @@ test('RN10: the cap-override tap key and the run-2 tap key are different decisio
   const cap = capOverrideKey({ branch: BRANCH, usd: null, extraRun: true });
   assert.notEqual(run2, cap);
   assert.equal(capOverrideSpec({ branch: BRANCH, head: HEAD, usd: null, extraRun: true, total: 3, cap: 3, files: 4, estimateUsd: 1 }).options.some((o) => o.label === CAP_LIFT_LABEL), true);
+});
+
+// ---------- card prepr-run2-peek: one rule for "this run will ask for the run-2 tap", read before the run lock ----------
+// How it can fail: the rule and the claim disagree (a valid run is stopped, or the slot is held for a refusal) -> RN11, RN12;
+// the peek uses up Dave's tap -> RN13; an unreadable counter stops a run before the lock -> RN14.
+
+test('RN11: run2Needed says needed only for a finished run, new code, a counted slot left and no exit before the claim', () => {
+  const done = [{ head: '1'.repeat(40), complete: true }];
+  const base = { runs: done, newCode: true, counted: 1, limit: 2 };
+  assert.equal(run2Needed(base).needed, true);
+  for (const [name, over] of [['--skip-cr or app mode', { skip: true }], ['a saved review of this head', { savedHead: true }], ['no finished run', { runs: [{ head: '1'.repeat(40), complete: false }] }], ['no new code', { newCode: false }], ['no counted run', { counted: 0 }], ['at the cap', { counted: 2 }], ['the extra-run flag below the limit', { extraRun: true }], ['the usage read blocks the run', { usageBlocked: true }]]) {
+    const got = run2Needed({ ...base, ...over });
+    assert.equal(got.needed, false, name);
+    assert.ok(got.reason, `${name}: a reason`);
+  }
+  assert.equal(run2Needed({ ...base, runs: null }).needed, 'unknown');
+});
+
+test('RN12: over counter fixtures the peek says needed exactly when the run calls the claim', async () => {
+  for (const [name, spec] of [['no runs', { runs: 0 }], ['one finished', { runs: 1 }], ['one unfinished', { runs: 1, finished: false }], ['two finished', { runs: 2 }]]) {
+    const f = fixture(spec);
+    const peek = peekCliRun2({ root: f.root, branch: BRANCH, head: HEAD, base: 'main', config: null });
+    let claimed = 0;
+    await runCodeRabbit(opts(f, { claimRun2: () => { claimed += 1; return { ok: true, tapAt: 'x' }; } }));
+    assert.equal(peek.needed, claimed === 1, `${name}: peek ${JSON.stringify(peek)}, claimed ${claimed}`);
+  }
+});
+
+test('RN13: the peek reports a recorded tap and leaves it in the store', () => {
+  const f = fixture({ runs: 1 });
+  assert.equal(peekCliRun2({ root: f.root, branch: BRANCH, head: HEAD, base: 'main', config: null }).tapped, false);
+  const key = tapRun2();
+  assert.equal(peekCliRun2({ root: f.root, branch: BRANCH, head: HEAD, base: 'main', config: null }).tapped, true);
+  assert.notEqual(tapOf(key), null, 'the tap is not used');
+});
+
+test('RN14: an unreadable run counter is unknown, so nothing stops before the lock', () => {
+  const f = fixture({ runs: 1 });
+  writeFileSync(f.counter, 'not json');
+  assert.equal(peekCliRun2({ root: f.root, branch: BRANCH, head: HEAD, base: 'main', config: null }).needed, 'unknown');
 });
