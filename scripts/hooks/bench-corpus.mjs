@@ -52,14 +52,22 @@ export function classOf(text) {
   const t = String(text ?? '').trim();
   if (!t) return 'none';
   let o;
-  try { o = JSON.parse(t); } catch { return 'none'; }
+  try { o = JSON.parse(t); } catch {
+    // Not one JSON value (several lines, or cut): the key tests of classifyOut in trace-boot.ts.
+    const pd = /"permissionDecision"\s*:\s*"(deny|ask|allow)"/.exec(t)?.[1];
+    if (pd) return pd;
+    if (/"decision"\s*:\s*"block"/.test(t)) return 'block';
+    if (/"additionalContext"\s*:/.test(t)) return 'inject';
+    if (/"systemMessage"\s*:/.test(t)) return 'message';
+    return 'none';
+  }
   if (!o || typeof o !== 'object' || Array.isArray(o)) return 'none';
   const hso = o.hookSpecificOutput ?? {};
   const pd = hso.permissionDecision ?? o.permissionDecision;
   if (pd === 'deny' || pd === 'ask' || pd === 'allow') return pd;
   if (o.decision === 'block' || o.result === 'block') return 'block';
   if (typeof hso.additionalContext === 'string') return 'inject';
-  if (typeof o.systemMessage === 'string' || typeof o.message === 'string') return 'message';
+  if (typeof o.systemMessage === 'string') return 'message';
   return 'none';
 }
 
@@ -94,7 +102,11 @@ export function readCorpus(dir = CORPUS_DIR) {
 const fill = (v, vars) => (typeof v === 'string' ? v.replace(/\$\{PROJ\}/g, vars.PROJ).replace(/\$\{SESSION\}/g, vars.SESSION)
   : Array.isArray(v) ? v.map((x) => fill(x, vars)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x, vars)])) : v);
 
-/** One hook run in the sandbox: { ms, out, code }. */
+/**
+ * One hook run in the sandbox: { ms, out, code, failed }. failed is true when the run has a spawn error (a timeout is one) or ended on a signal:
+ * its empty stdout says nothing about the hook, so it is no `none` sample (out is "failed"). A non-zero exit status with an output stays a sample: the hooks
+ * use exit codes of their own, and the class of what they print is what the bench reads.
+ */
 export function runOnce({ repo, guard, payload, home, proj, session, spawn = spawnSync }) {
   const vars = { PROJ: proj.replace(/\\/g, '/'), SESSION: session };
   const input = JSON.stringify({ session_id: session, transcript_path: `${vars.PROJ}/transcript.jsonl`, cwd: vars.PROJ, hook_event_name: 'PreToolUse', ...fill(payload, vars) });
@@ -103,7 +115,8 @@ export function runOnce({ repo, guard, payload, home, proj, session, spawn = spa
     input, encoding: 'utf8', cwd: proj, timeout: 30000, windowsHide: true,
     env: { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_PROJECT_DIR: proj, CONTINUOUS_CLAUDE_DB_URL: '', DATABASE_URL: '', OPC_POSTGRES_URL: '' },
   });
-  return { ms: Math.round((performance.now() - t0) * 10) / 10, out: classOf(r.stdout), code: r.status };
+  const failed = Boolean(r.error || r.signal);
+  return { ms: Math.round((performance.now() - t0) * 10) / 10, out: failed ? 'failed' : classOf(r.stdout), code: r.status, failed };
 }
 
 /** Free memory (GB) and processor load (percent, or null when unreadable) now. */
@@ -131,10 +144,13 @@ export function bench({ repo = REPO, fixtures, runs = 7, spawn = spawnSync, mach
     const rows = fixtures.map((fx) => {
       const go = () => runOnce({ repo, guard: fx.guard, payload: fx.payload, home, proj, session: `bench-${process.pid}-${(n += 1)}`, spawn });
       go();
-      const timed = Array.from({ length: runs }, go);
+      const all = Array.from({ length: runs }, go);
+      const timed = all.filter((t) => !t.failed); // a failed run is no sample: not in the timing, not in the drift check
+      const failed = all.length - timed.length;
       const ms = timed.map((t) => t.ms);
       const drift = [...new Set(timed.filter((t) => !fx.expect.includes(t.out)).map((t) => t.out))];
-      return { guard: fx.guard, kind: fx.kind, name: fx.name, out: timed[0].out, n: runs, p50: percentile(ms, 50), p95: percentile(ms, 95), min: Math.min(...ms), max: Math.max(...ms), ...(drift.length ? { drift } : {}) };
+      const stat = (f) => (ms.length ? f(ms) : null);
+      return { guard: fx.guard, kind: fx.kind, name: fx.name, out: timed[0]?.out ?? 'failed', n: timed.length, p50: stat((m) => percentile(m, 50)), p95: stat((m) => percentile(m, 95)), min: stat((m) => Math.min(...m)), max: stat((m) => Math.max(...m)), ...(failed ? { failed } : {}), ...(drift.length ? { drift } : {}) };
     });
     return { schema: 1, at: new Date().toISOString(), node: process.version, platform: process.platform, runsPerFixture: runs, machine: { before, after: machine() }, rows };
   } finally {
@@ -165,24 +181,30 @@ function parseArgs(argv) {
   return a;
 }
 
-export function main(argv = process.argv.slice(2), repo = REPO) {
+/** `deps` is a seam for the tests: benchFn (the bench), refuse (the freeze check) and write (the file write). */
+export function main(argv = process.argv.slice(2), repo = REPO, deps = {}) {
+  const { benchFn = bench, refuse = freezeRefusal, write = writeFileSync } = deps;
   let a;
   try { a = parseArgs(argv); } catch (err) { console.error(`bench-corpus: ${err.message}`); return 2; }
   const { fixtures, problems } = readCorpus();
   if (problems.length) { console.error(`bench-corpus: the corpus has ${problems.length} problem(s):\n  ${problems.join('\n  ')}`); return a.cmd === 'check' ? 1 : 2; }
   if (a.cmd === 'check') { console.log(`bench-corpus: OK, ${fixtures.length} fixtures for ${Object.keys(GUARDS).length} guards, no scrub hit`); return 0; }
-  if (a.cmd === 'freeze') { const why = freezeRefusal(a.sha, repo); if (why) { console.error(`bench-corpus: ${why}`); return 2; } }
-  const rep = { ...bench({ repo, fixtures, runs: a.runs }), ...(a.cmd === 'freeze' ? { sha: a.sha } : {}) };
-  if (a.cmd === 'freeze' || a.out) writeFileSync(a.out ?? BASELINE_FILE, `${JSON.stringify(rep, null, 2)}\n`);
+  if (a.cmd === 'freeze') { const why = refuse(a.sha, repo); if (why) { console.error(`bench-corpus: ${why}`); return 2; } }
+  const rep = { ...benchFn({ repo, fixtures, runs: a.runs }), ...(a.cmd === 'freeze' ? { sha: a.sha } : {}) };
+  const drifted = rep.rows.filter((r) => r.drift || r.failed);
+  // A freeze is the accepted baseline: it is written only from a bench with no drift and no failed run. A run with --out is a diagnostic and is always written.
+  if (a.out || (a.cmd === 'freeze' && !drifted.length)) write(a.out ?? BASELINE_FILE, `${JSON.stringify(rep, null, 2)}\n`);
   let base = null;
   if (a.baseline) { try { base = JSON.parse(readFileSync(a.baseline, 'utf8')); } catch { console.error(`bench-corpus: cannot read ${a.baseline}`); return 2; } }
   console.log(`hook bench (${rep.rows.length} fixtures, ${rep.runsPerFixture} timed runs each; free ${rep.machine.before.freeGB} GB, load ${rep.machine.before.loadPct ?? '-'}%)`);
   for (const r of rep.rows) {
     const b = base?.rows?.find((x) => x.guard === r.guard && x.name === r.name);
-    console.log(`  ${r.guard} ${r.kind} ${r.name}: out ${r.out}, p50 ${r.p50} ms, p95 ${r.p95} ms${b ? `, baseline p50 ${b.p50} ms` : ''}${r.drift ? `, DRIFT ${r.drift.join(',')}` : ''}`);
+    console.log(`  ${r.guard} ${r.kind} ${r.name}: out ${r.out}, p50 ${r.p50} ms, p95 ${r.p95} ms${b ? `, baseline p50 ${b.p50} ms` : ''}${r.drift ? `, DRIFT ${r.drift.join(',')}` : ''}${r.failed ? `, ${r.failed} FAILED run(s) left out` : ''}`);
   }
-  const drifted = rep.rows.filter((r) => r.drift);
-  if (drifted.length) { console.error(`bench-corpus: DRIFT in ${drifted.length} fixture(s): a hook printed a class its fixture does not expect`); return 1; }
+  if (drifted.length) {
+    console.error(`bench-corpus: ${drifted.length} fixture(s) with DRIFT (a hook printed a class its fixture does not expect) or a failed run (spawn error, timeout or signal)${a.cmd === 'freeze' ? '; the baseline was not written' : ''}`);
+    return 1;
+  }
   return 0;
 }
 

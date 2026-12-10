@@ -3,9 +3,7 @@
   "kind": "deny",
   "name": "push-main",
   "expect": [
-    "deny",
-    "ask",
-    "inject"
+    "deny"
   ],
   "payload": {
     "tool_name": "Bash",

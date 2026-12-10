@@ -114,7 +114,7 @@ test('SB13: the gh read pages until it has the requested number of runs or the l
   const exec = (_cmd, args) => {
     calls.push(args[1]);
     if (args[1].includes('/jobs')) return JSON.stringify({ jobs: [] });
-    const page = Number(/page=(\d+)/.exec(args[1])?.[1] ?? 1);
+    const page = Number(/&page=(\d+)/.exec(args[1])?.[1] ?? 1);
     const n = page === 1 ? 100 : page === 2 ? 50 : 0;
     return JSON.stringify({ workflow_runs: Array.from({ length: n }, (_, i) => ({ id: page * 1000 + i, created_at: '2026-12-09T10:00:00Z' })) });
   };

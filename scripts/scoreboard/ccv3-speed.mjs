@@ -73,7 +73,8 @@ export function lockStarts(rows) {
   const starts = [];
   for (const r of rows) {
     if (!finite(r.ts)) continue;
-    if (r.event === 'wait' && r.pid !== undefined && !firstWait.has(r.pid)) firstWait.set(r.pid, r.ts);
+    // A wait row with queued:false is a refusal that did not queue: that process exits 75 with no start, and a later process may reuse its pid.
+    if (r.event === 'wait' && r.queued !== false && r.pid !== undefined && !firstWait.has(r.pid)) firstWait.set(r.pid, r.ts);
     if (r.event === 'start') {
       const w = firstWait.get(r.pid);
       starts.push({ ts: r.ts, head: String(r.head ?? ''), pid: r.pid, free: finite(r.free) ? r.free : null, load: finite(r.load) ? r.load : null, lockWaitMs: finite(w) && w <= r.ts ? r.ts - w : 0 });
@@ -88,7 +89,7 @@ export function joinRuns(runs, starts) {
   return runs.map((run) => {
     const at = Date.parse(run.ts);
     const h8 = run.head.slice(0, 8);
-    const s = starts.filter((x) => h8 !== '' && x.head.slice(0, 8) === h8 && x.ts <= at + 1000).sort((a, b) => b.ts - a.ts)[0];
+    const s = starts.filter((x) => h8 !== '' && x.head.slice(0, 8) === h8 && x.ts <= at).sort((a, b) => b.ts - a.ts)[0];
     return { ...run, free: s?.free ?? null, load: s?.load ?? null, lockWaitMs: s?.lockWaitMs ?? null };
   });
 }
@@ -130,8 +131,15 @@ export function ciJobs(runs) {
 /** Reads the last completed CI runs and their jobs through gh. Throws when gh fails: the caller prints one line and goes on. */
 export function readCiFromGh(repo, count, workflow = CI_WORKFLOW, exec = execFileSync) {
   const gh = (args) => JSON.parse(exec('gh', ['api', ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true }));
-  const list = gh([`repos/${repo}/actions/workflows/${workflow}/runs?per_page=${count}&status=completed&branch=main`]);
-  return (list.workflow_runs ?? []).map((run) => ({ id: run.id, created_at: run.created_at, jobs: gh([`repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`]).jobs ?? [] }));
+  // GitHub gives at most 100 runs a page: read pages until `count` runs are collected or a page comes back short.
+  const perPage = Math.min(count, 100);
+  const found = [];
+  for (let page = 1; found.length < count; page += 1) {
+    const got = gh([`repos/${repo}/actions/workflows/${workflow}/runs?per_page=${perPage}&status=completed&branch=main&page=${page}`]).workflow_runs ?? [];
+    found.push(...got);
+    if (got.length < perPage) break;
+  }
+  return found.slice(0, count).map((run) => ({ id: run.id, created_at: run.created_at, jobs: gh([`repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`]).jobs ?? [] }));
 }
 
 /** The report object from the read sources. Pure: nothing is read here. */
