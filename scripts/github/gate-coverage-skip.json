@@ -946,6 +946,10 @@
     {
       "path": "scripts/github/test-scripts-list.test.mjs",
       "reason": "Windows pre-pr gate test-scripts only: its git fixtures set core.hooksPath=NUL and the run needs the Windows runner; CI has no step (card coord-test-list-one-source)"
+    },
+    {
+      "path": "scripts/github/pre-pr-node-tap-fail.test.mjs",
+      "reason": "pre-pr gate github-tests only (it runs scripts/github/*.test.mjs); CI has no step for this file: it spawns real node --test children that need a clean NODE_TEST_CONTEXT (card node-gate-tap-fail)"
     }
   ],
   "deadGates": []
