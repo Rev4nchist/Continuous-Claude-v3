@@ -206,6 +206,13 @@ describe('O: the push rule reads the origin url, not the name origin', () => {
     expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}' || git push origin feat`))).toBe('deny:push-origin');
     expect(verdict(pwsh(R.cc, `Set-Location -LiteralPath '${R.a}' & git push origin feat`))).toBe('deny:push-origin');
   });
+  // CLI run 1 finding (decision-gate.ts:1548): the Bash tool has no Set-Location command, so the push runs in the session folder (CCv3, origin = parcadei).
+  it('E9: the BASH tool, Set-Location to the app repo, then the push: denies (the relaxation is PowerShell only)', () => {
+    clearStore();
+    tapShip(`${APP_REPO}@feat`);
+    expect(verdict(bash(R.cc, `Set-Location ${R.a}; git push origin feat`))).toBe('deny:push-origin');
+    expect(verdict(bash(R.cc, `sl ${R.a}; git push origin feat`))).toBe('deny:push-origin');
+  });
   it('E6: two app Set-Locations (a second folder after the first): denies', () => {
     clearStore();
     tapShip(`${APP_REPO}@feat`);
