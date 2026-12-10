@@ -2321,9 +2321,16 @@ function priorOf(view: string, masks: string[], from: number): Prior {
 const priorId = (p: Prior): string => (p.repos.length === 0 && !p.nonLiteral ? '' : `|GH_REPO=${p.repos.join(',')}${p.nonLiteral ? '$' : ''}`);
 /** The id part of the redirect-aware cut: empty when it equals the base cut. */
 const fullId = (own: Own): string => (own.ftext === own.text ? '' : `|${own.ftext}`);
+/** The values of one flag of a land text, quotes off. */
+const flagValues = (text: string, name: string): string[] => [...text.matchAll(new RegExp(`(?:^|\\s)-${name}(?![\\w-])(?:\\s+|[:=])("[^"]*"|'[^']*'|[^\\s;&|]+)`, 'gi'))].map((m) => m[1].replace(/^["']|["']$/g, ''));
+/** The repo part of a land's id, empty with no -Repo and no -RepoPath: lands of one PR number for two repos are two shapes. */
+const repoId = (text: string): string => {
+  const named = [flagValues(text, 'Repo').join(',').toLowerCase(), flagValues(text, 'RepoPath').join(',')].join('|');
+  return named === '|' ? '' : `|${named}`;
+};
 /** A merge keeps its own command in the id (F1): two merges of one PR and head with different -R values are two shapes. */
 const landId = (shape: Shape, at: Where, own: Own, prior: Prior): string =>
-  `${shape.kind}|${shape.pr}|${shape.sha}${shape.shaBad ? '!' : ''}|${whereId(at)}${shape.kind === 'merge' ? `|${own.ftext}${priorId(prior)}` : ''}`;
+  `${shape.kind}|${shape.pr}|${shape.sha}${shape.shaBad ? '!' : ''}|${whereId(at)}${shape.kind === 'merge' ? `|${own.ftext}${priorId(prior)}` : repoId(own.ftext)}`;
 /** The folders a segment may run in, one `Where` per distinct reading of the cds before it. */
 const distinctWheres = (wheres: Where[]): Where[] => wheres.filter((w, i) => wheres.findIndex((o) => whereId(o) === whereId(w)) === i);
 
@@ -2427,10 +2434,11 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
   }
   const withMergesAndCreates = withAstCreates(withAstMerges(out, parsed, pwshTool), parsed, pwshTool);
   // C2a: a parser land shape that the hand reader already has (same PR, same sha) adds nothing; any other one is one more shape.
-  const seenLand = new Set(withMergesAndCreates.filter((s) => s.kind === 'land').map((s) => `${s.pr}|${s.sha}`));
+  const landKey = (s: Shape): string => `${s.pr}|${s.sha}${repoId(s.ftext ?? s.text ?? '')}`;
+  const seenLand = new Set(withMergesAndCreates.filter((s) => s.kind === 'land').map(landKey));
   // Union mode (the hand reader runs): the hand land shapes already cover every form of the corpus, so the parser adds none (no new deny, no regression of a
   // hand exemption such as a doc append next to a Set-Location). The parser land shapes decide alone under astOnly, the state C2b makes real.
-  const lands = (astOnly ? astLandShapes(parsed, raw, exempt, text, pwshTool) : []).filter((s) => { const k = `${s.pr}|${s.sha}`; if (seenLand.has(k)) return false; seenLand.add(k); return true; });
+  const lands = (astOnly ? astLandShapes(parsed, raw, exempt, text, pwshTool) : []).filter((s) => { const k = landKey(s); if (seenLand.has(k)) return false; seenLand.add(k); return true; });
   return [...withMergesAndCreates, ...lands, ...pushShapesOf(raw, tool)];
 }
 
@@ -3310,9 +3318,8 @@ function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: Hoo
  * owner/name, and a -RepoPath whose origin does not name -Repo are denied. No -Repo (or the CCv3 repo) keeps the CCv3 key, as before.
  */
 function landRepoOf(text: string, deps: Deps, dir: string): { repo?: string } | Deny {
-  const words = (name: string): string[] => [...text.matchAll(new RegExp(`(?:^|\\s)-${name}(?![\\w-])(?:\\s+|[:=])("[^"]*"|'[^']*'|[^\\s;&|]+)`, 'gi'))].map((m) => m[1].replace(/^["']|["']$/g, ''));
-  const repos = [...new Set(words('Repo').map((v) => v.toLowerCase()))];
-  const paths = [...new Set(words('RepoPath'))];
+  const repos = [...new Set(flagValues(text, 'Repo').map((v) => v.toLowerCase()))];
+  const paths = [...new Set(flagValues(text, 'RepoPath'))];
   const bad = (why: string): Deny => deny('land', `the repo of this land cannot be read from its text (${why}), so its land decision cannot be found. Name one literal -Repo <owner/name> and a -RepoPath whose origin is that repo.`);
   if (repos.length === 0) return {};
   if (repos.length > 1) return bad('two -Repo values');

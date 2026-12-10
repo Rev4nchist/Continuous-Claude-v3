@@ -264,4 +264,35 @@ describe('L: a land names its own repo with -Repo and -RepoPath', () => {
     tap('land', decisionKey({ pr: 2 }), 'Land now (Recommended)');
     expect(verdict(bash(R.cc, LAND('')))).toBe('allow');
   });
+  it('L9: a -Repo value the gate cannot read denies, with both taps on record (fail closed)', () => {
+    clearStore();
+    tap('land', decisionKey({ repo: APP_REPO, pr: 2 }), 'Land now (Recommended)');
+    tap('land', decisionKey({ pr: 2 }), 'Land now (Recommended)');
+    for (const flags of ['-Repo $repo', '-Repo "$env:LAND_REPO"', '-Repo (Get-Content repo.txt)', '-Repo owner', '-Repo:$r']) {
+      expect(verdict({ ...bash(R.cc, LAND(flags)), tool_name: 'PowerShell' }), flags).toBe('deny:land');
+    }
+  });
+  // CLI review finding at dd3603d6: two lands of one PR number in one command were de-duplicated to one, so one tap covered both repos.
+  const twoLands = (first: string, second: string): string[] => [`${LAND(first)}; ${LAND(second)}`, `${LAND(first)} && ${LAND(second)}`];
+  const APP_FLAG = '-Repo Rev4nchist/factory-scratch-check';
+  const OTHER_FLAG = '-Repo Rev4nchist/app-b';
+  const rows: [string, () => string, string, string][] = [
+    ['L5: app tap only, app land then CCv3 land of the same number', () => decisionKey({ repo: APP_REPO, pr: 2 }), APP_FLAG, ''],
+    ['L6: CCv3 tap only, CCv3 land then app land of the same number', () => decisionKey({ pr: 2 }), '', APP_FLAG],
+    ['L7: tap for one app repo only, lands of two app repos', () => decisionKey({ repo: APP_REPO, pr: 2 }), APP_FLAG, OTHER_FLAG],
+  ];
+  it.each(rows)('%s: denies', (_name, key, first, second) => {
+    clearStore();
+    tap('land', key(), 'Land now (Recommended)');
+    for (const command of twoLands(first, second)) {
+      expect(verdict(bash(R.cc, command))).toBe('deny:land');
+      expect(verdict({ ...bash(R.cc, command), tool_name: 'PowerShell' })).toBe('deny:land');
+    }
+  });
+  it('L8: both taps on record, lands of both repos in one command: passes', () => {
+    clearStore();
+    tap('land', decisionKey({ repo: APP_REPO, pr: 2 }), 'Land now (Recommended)');
+    tap('land', decisionKey({ pr: 2 }), 'Land now (Recommended)');
+    for (const command of twoLands(APP_FLAG, '')) expect(verdict(bash(R.cc, command))).toBe('allow');
+  });
 });

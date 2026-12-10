@@ -4008,7 +4008,12 @@ function priorOf(view, masks, from) {
 }
 var priorId = (p) => p.repos.length === 0 && !p.nonLiteral ? "" : `|GH_REPO=${p.repos.join(",")}${p.nonLiteral ? "$" : ""}`;
 var fullId = (own) => own.ftext === own.text ? "" : `|${own.ftext}`;
-var landId = (shape, at2, own, prior) => `${shape.kind}|${shape.pr}|${shape.sha}${shape.shaBad ? "!" : ""}|${whereId(at2)}${shape.kind === "merge" ? `|${own.ftext}${priorId(prior)}` : ""}`;
+var flagValues2 = (text, name) => [...text.matchAll(new RegExp(`(?:^|\\s)-${name}(?![\\w-])(?:\\s+|[:=])("[^"]*"|'[^']*'|[^\\s;&|]+)`, "gi"))].map((m) => m[1].replace(/^["']|["']$/g, ""));
+var repoId = (text) => {
+  const named = [flagValues2(text, "Repo").join(",").toLowerCase(), flagValues2(text, "RepoPath").join(",")].join("|");
+  return named === "|" ? "" : `|${named}`;
+};
+var landId = (shape, at2, own, prior) => `${shape.kind}|${shape.pr}|${shape.sha}${shape.shaBad ? "!" : ""}|${whereId(at2)}${shape.kind === "merge" ? `|${own.ftext}${priorId(prior)}` : repoId(own.ftext)}`;
 var distinctWheres = (wheres) => wheres.filter((w, i) => wheres.findIndex((o) => whereId(o) === whereId(w)) === i);
 function shapesOf(raw, tool, parsed, astOnly = false) {
   const text = normalizeGh(blankInertQuotes(raw, tool));
@@ -4088,9 +4093,10 @@ function shapesOf(raw, tool, parsed, astOnly = false) {
     }
   }
   const withMergesAndCreates = withAstCreates(withAstMerges(out3, parsed, pwshTool), parsed, pwshTool);
-  const seenLand = new Set(withMergesAndCreates.filter((s) => s.kind === "land").map((s) => `${s.pr}|${s.sha}`));
+  const landKey = (s) => `${s.pr}|${s.sha}${repoId(s.ftext ?? s.text ?? "")}`;
+  const seenLand = new Set(withMergesAndCreates.filter((s) => s.kind === "land").map(landKey));
   const lands = (astOnly ? astLandShapes(parsed, raw, exempt, text, pwshTool) : []).filter((s) => {
-    const k = `${s.pr}|${s.sha}`;
+    const k = landKey(s);
     if (seenLand.has(k)) return false;
     seenLand.add(k);
     return true;
@@ -4680,9 +4686,8 @@ function judgeCreate(s, deps, dir, cmd, input) {
   return ALLOW;
 }
 function landRepoOf(text, deps, dir) {
-  const words = (name) => [...text.matchAll(new RegExp(`(?:^|\\s)-${name}(?![\\w-])(?:\\s+|[:=])("[^"]*"|'[^']*'|[^\\s;&|]+)`, "gi"))].map((m) => m[1].replace(/^["']|["']$/g, ""));
-  const repos = [...new Set(words("Repo").map((v) => v.toLowerCase()))];
-  const paths = [...new Set(words("RepoPath"))];
+  const repos = [...new Set(flagValues2(text, "Repo").map((v) => v.toLowerCase()))];
+  const paths = [...new Set(flagValues2(text, "RepoPath"))];
   const bad = (why) => deny("land", `the repo of this land cannot be read from its text (${why}), so its land decision cannot be found. Name one literal -Repo <owner/name> and a -RepoPath whose origin is that repo.`);
   if (repos.length === 0) return {};
   if (repos.length > 1) return bad("two -Repo values");
