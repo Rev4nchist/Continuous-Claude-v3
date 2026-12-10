@@ -59,3 +59,26 @@ test('CM6: a bad wallMs (NaN, a string, a negative, 0) writes the old row shape'
     assert.equal('wallMs' in rowsOf([R('a')], [1], bad)[0], false, String(bad));
   }
 });
+
+// CM7 (card csr-measure-fixes, finding 1): the review time is read when the review SETTLES, not when the caller awaits it after the gates.
+// Breaks it: awaitEarlyCr reads performance.now() at the await again (crMs = max(review, gates), criticalPath names coderabbit wrongly).
+test('CM7: a review that settled early keeps its own duration when it is awaited later', async () => {
+  const { awaitEarlyCr } = await import('../pre-pr.mjs');
+  const now = performance.now();
+  const result = { step: 'coderabbit', status: 'PASS', detail: '' };
+  const cr = { t0: now - 5000, t1: now - 4970, promise: Promise.resolve(result) }; // settled 30 ms after it started, awaited 4.97 s later
+  const durations = new WeakMap();
+  assert.equal(await awaitEarlyCr(cr, durations), result);
+  assert.ok(durations.get(result) >= 29 && durations.get(result) <= 31, `duration ${durations.get(result)} ms, want about 30`);
+});
+
+// CM8: a review with no settle time yet (t1 unset) is timed to the moment it is awaited, never 0 or NaN.
+// Breaks it: the fallback to the await time is dropped.
+test('CM8: a review with no settle time yet is timed from its start to now', async () => {
+  const { awaitEarlyCr } = await import('../pre-pr.mjs');
+  const result = { step: 'coderabbit', status: 'PASS', detail: '' };
+  const cr = { t0: performance.now() - 100, promise: Promise.resolve(result) };
+  const durations = new WeakMap();
+  await awaitEarlyCr(cr, durations);
+  assert.ok(durations.get(result) >= 100 && durations.get(result) < 5000, `duration ${durations.get(result)} ms`);
+});
