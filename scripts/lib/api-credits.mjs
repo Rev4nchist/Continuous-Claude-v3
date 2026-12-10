@@ -1,0 +1,345 @@
+#!/usr/bin/env node
+// api-credits.mjs: the one path to the Anthropic API for the two credit pools (card bg-api-seam; Dave's exception, 2026-12-10).
+// A caller names a workload, never a pool or a key. Order of a send: check, build the bytes, scrub them, reserve dollars, send once.
+// - The two pool variables (keyName in api-ledger.mjs) are read at call time and sent only in x-api-key. Never ANTHROPIC_API_KEY.
+//   Refused when either name exists at User or Machine level (a launcher puts the key into this process only).
+// - Live is explicit: without live: true the caller must inject a transport.
+// - Zero transport retries. A result nobody knows is money spent.
+//
+// CLI: node scripts/lib/api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { POOLS, consoleProblem, periodOf, readState, record, release, reserve, setBatchId, setConsole, stateFile, summarize } from './api-ledger.mjs';
+import { scrub } from './api-scrub.mjs';
+import { spawnDetachedHidden } from './spawn-hidden.mjs';
+
+export const WORKLOADS = Object.freeze({ 'router-judge': 'B', 'guard-fuzz': 'B', 'app-reviewer': 'A' });
+const PRICES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.claude', 'plugins', 'ccv3-mods', 'hooks', 'shared', 'prices.json');
+const PRICE_MAX_AGE_MS = 45 * 86_400_000;
+const BASE_URL = 'https://api.anthropic.com';
+const BATCH_PRICE = 0.5;
+const BATCH_ID = /^msgbatch_[A-Za-z0-9_-]{1,80}$/;
+const BODY_KEYS = new Set(['model', 'max_tokens', 'system', 'messages', 'tools', 'tool_choice', 'temperature', 'stop_sequences', 'thinking', 'output_config', 'cache_control']);
+const BLOCKS = new Set(['text', 'tool_use', 'tool_result', 'thinking', 'redacted_thinking']);
+const LEVELS = [['User', 'HKCU\\Environment'], ['Machine', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment']];
+
+const refuse = (reason, detail) => ({ ok: false, reason, ...(detail ? { detail } : {}) });
+
+// ---------- the User/Machine level check ----------
+
+/** reg.exe's exit code only (stdio ignored: the value is never read). Resolves a number, or a reason string. */
+function regExit(spawnHidden, exe, args, env, timeoutMs) {
+  return new Promise((resolve) => {
+    let child;
+    try { child = spawnHidden(exe, args, { stdio: 'ignore', env }); } catch { resolve('did not start'); return; }
+    const timer = setTimeout(() => { child.kill(); resolve('time-out'); }, timeoutMs);
+    child.on('error', () => { clearTimeout(timer); resolve('did not start'); });
+    child.on('exit', (code) => { clearTimeout(timer); resolve(code ?? 'was killed'); });
+  });
+}
+
+/** () => null when neither key name exists at User or Machine level, else the reason. Exit 1 is absent; everything else refuses. */
+export function registryLevelCheck({ spawnHidden = spawnDetachedHidden, platform = process.platform, env = process.env, timeoutMs = 10_000 } = {}) {
+  return async () => {
+    if (platform !== 'win32') return 'the level check needs Windows';
+    const exe = path.win32.join(env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'reg.exe');
+    const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(CCV3_|ANTHROPIC_)/i.test(k)));
+    for (const { keyName } of Object.values(POOLS)) {
+      for (const [level, hive] of LEVELS) {
+        const code = await regExit(spawnHidden, exe, ['query', hive, '/v', keyName], clean, timeoutMs);
+        if (code === 0) return `${keyName} is set at ${level} level`;
+        if (code !== 1) return `the ${level} level check failed (${typeof code === 'number' ? `code ${code}` : code})`;
+      }
+    }
+    return null;
+  };
+}
+
+// ---------- the transport ----------
+
+/** One request, no retry, no redirect. The key goes only into x-api-key. */
+export function liveTransport(fetchFn = fetch) {
+  return async ({ method, path: apiPath, body, apiKey }) => {
+    const res = await fetchFn(`${BASE_URL}${apiPath}`, {
+      method, body, redirect: 'error', signal: AbortSignal.timeout(600_000),
+      headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    });
+    return { status: res.status, text: await res.text() };
+  };
+}
+
+// ---------- the request allow-list and the price ----------
+
+const blocksOk = (content) => typeof content === 'string' || content === undefined
+  || (Array.isArray(content) && content.every((b) => BLOCKS.has(b?.type) && (b.type !== 'tool_result' || blocksOk(b.content))));
+
+/** null, or why this body has a part the reserve cannot price. */
+function bodyProblem(body, prices) {
+  const extra = Object.keys(body ?? {}).find((k) => !BODY_KEYS.has(k));
+  if (extra) return `the parameter ${extra} is not priced`;
+  const entry = Object.hasOwn(prices.models, body?.model ?? '') ? prices.models[body.model] : null;
+  if (!entry || entry.retired || /haiku/i.test(body.model)) return 'the model is not allowed';
+  if (!Number.isInteger(body.max_tokens) || body.max_tokens < 1) return 'max_tokens is missing';
+  if (!Array.isArray(body.messages) || !body.messages.every((m) => blocksOk(m?.content))) return 'a message block is not allowed';
+  if (!blocksOk(body.system)) return 'a system block is not allowed';
+  return (body.tools ?? []).every((t) => t?.type === undefined || t.type === 'custom') ? null : 'a server tool is not priced';
+}
+
+/** The most this request can cost: bytes/3 input tokens at the dearest input rate, max_tokens at the output rate, times geo. */
+function worstMicro(prices, body) {
+  const e = prices.models[body.model];
+  const tokens = Math.ceil(Buffer.byteLength(JSON.stringify(body)) / 3);
+  const geo = prices.modifiers.usGeoMultiplier;
+  return Math.ceil((tokens * Math.max(e.input, e.write5m, e.write1h) + body.max_tokens * e.output) * geo);
+}
+
+/** The cost of a usage block, or null when it cannot be read. */
+function actualMicro(prices, model, usage, factor = 1) {
+  const e = prices.models[model];
+  const parts = [usage?.input_tokens, usage?.output_tokens, usage?.cache_creation_input_tokens ?? 0, usage?.cache_read_input_tokens ?? 0];
+  if (!parts.every((v) => Number.isInteger(v) && v >= 0)) return null;
+  const [input, output, written, read] = parts;
+  const short = usage.cache_creation?.ephemeral_5m_input_tokens ?? 0;
+  const writes = short * e.write5m + (written - short) * e.write1h;
+  const geo = usage.inference_geo === 'us' ? prices.modifiers.usGeoMultiplier : 1;
+  return Math.ceil((input * e.input + output * e.output + writes + read * e.cacheHit) * geo * factor);
+}
+
+const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
+/** A status that proves nothing was billed: rate limit, overload and the other client errors (408 can follow processing). */
+const unbilled = (status) => status === 529 || (status >= 400 && status < 500 && status !== 408);
+
+// ---------- the client ----------
+
+function settings(options) {
+  const { live = false, transport } = options;
+  if (!live && !transport) throw new Error('api-credits: a transport is needed unless live: true is passed');
+  return {
+    live, transport: transport ?? liveTransport(), env: process.env, now: Date.now, readIdList: undefined,
+    root: path.join(os.homedir(), 'continuous-claude'), stateDir: path.join(os.homedir(), '.claude', 'state'),
+    levelCheck: registryLevelCheck(), pricesPath: PRICES, ...Object.fromEntries(Object.entries(options).filter(([k, v]) => v !== undefined && k !== 'transport')),
+  };
+}
+
+const io = (s) => ({ now: s.now(), lockOpts: s.lockOpts, rename: s.rename });
+
+/** The key stays inside this function. The reply text never carries it, and a transport fault gives back no error object. */
+async function call(s, pool, request) {
+  const apiKey = s.env[POOLS[pool].keyName];
+  if (!apiKey) return { status: 0, text: '', fault: 'no-key' };
+  try {
+    const res = await s.transport({ ...request, apiKey });
+    return { status: res.status, text: String(res.text ?? '').split(apiKey).join('[key]') };
+  } catch {
+    return { status: 0, text: '', fault: 'transport' };
+  }
+}
+
+/** The checks before any money moves. Returns { pool, bytes, prices } or a refusal. */
+async function prepare(s, workload, bodies, payload, paths) {
+  if (!Object.hasOwn(WORKLOADS, workload)) return refuse('workload');
+  const pool = WORKLOADS[workload];
+  const prices = parse(readFileSync(s.pricesPath, 'utf8'));
+  if (!prices || !(s.now() - Date.parse(prices.fetchedAt) <= PRICE_MAX_AGE_MS)) return refuse('prices', 'prices.json is stale or broken');
+  const bad = bodies.map((b) => bodyProblem(b, prices)).find(Boolean);
+  if (bad) return refuse('body', bad);
+  const bytes = JSON.stringify(payload);
+  const leak = scrub({ body: payload, bytes, paths, root: s.root, readIdList: s.readIdList });
+  if (leak) return refuse('scrub', leak);
+  const level = await s.levelCheck();
+  if (level) return refuse('level', level);
+  if (!s.env[POOLS[pool].keyName]) return refuse('key', `${POOLS[pool].keyName} is not in this process`);
+  const stale = s.live ? consoleProblem(readState(stateFile(s.stateDir, pool)), s.now(), POOLS[pool].anchorDay) : null;
+  return stale ? refuse('console', stale) : { ok: true, pool, bytes, prices };
+}
+
+const hold = (s, pool, entry) => reserve(stateFile(s.stateDir, pool), { pool, ...entry }, io(s));
+
+async function send(s, { workload, body, paths }) {
+  const ready = await prepare(s, workload, [body], body, paths);
+  if (!ready.ok) return ready;
+  const { pool, bytes, prices } = ready;
+  const held = hold(s, pool, { kind: 'sync', workload, model: body.model, microUsd: worstMicro(prices, body) });
+  if (!held.ok) return held;
+  const file = stateFile(s.stateDir, pool);
+  const res = await call(s, pool, { method: 'POST', path: '/v1/messages', body: bytes });
+  if (res.fault === 'no-key' || unbilled(res.status)) {
+    release(file, held.id, io(s));
+    return refuse('api', `status ${res.status}`);
+  }
+  const data = res.status === 200 ? parse(res.text) : null;
+  const cost = data ? actualMicro(prices, body.model, data.usage) : null;
+  record(file, held.id, cost === null ? { status: 'unknown' } : { microUsd: cost, status: 'actual' }, io(s));
+  return data ? { ok: true, data, reservationId: held.id } : refuse('unknown', `status ${res.status}: counted as spent`);
+}
+
+const requestsProblem = (requests) => {
+  const ids = Array.isArray(requests) ? requests.map((r) => r?.custom_id) : [];
+  return ids.length && ids.every((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id ?? '')) && new Set(ids).size === ids.length ? null : 'the batch needs requests with unique custom_id values';
+};
+
+async function createBatch(s, { workload, requests, paths }) {
+  const bad = requestsProblem(requests);
+  if (bad) return refuse('body', bad);
+  const ready = await prepare(s, workload, requests.map((r) => r.params), { requests }, paths);
+  if (!ready.ok) return ready;
+  const { pool, bytes, prices } = ready;
+  const models = Object.fromEntries(requests.map((r) => [r.custom_id, r.params.model]));
+  const microUsd = requests.reduce((total, r) => total + worstMicro(prices, r.params), 0);
+  const held = hold(s, pool, { kind: 'batch', workload, models, microUsd, bodyHash: createHash('sha256').update(bytes).digest('hex') });
+  if (!held.ok) return held;
+  const file = stateFile(s.stateDir, pool);
+  const res = await call(s, pool, { method: 'POST', path: '/v1/messages/batches', body: bytes });
+  if (res.fault === 'no-key' || unbilled(res.status)) {
+    release(file, held.id, io(s));
+    return refuse('api', `status ${res.status}`);
+  }
+  const id = res.status === 200 ? parse(res.text)?.id : null;
+  if (!BATCH_ID.test(id ?? '')) return refuse('unknown', 'the batch may exist: it stays reserved; run settle');
+  setBatchId(file, held.id, id, io(s));
+  return { ok: true, batchId: id, reservationId: held.id };
+}
+
+/** The cost of an ended batch, or null while any request has no readable result. */
+function batchCost(prices, models, text) {
+  const lines = text.split('\n').filter((l) => l.trim()).map(parse);
+  const byId = new Map(lines.map((l) => [l?.custom_id, l?.result]));
+  let total = 0;
+  for (const [id, model] of Object.entries(models)) {
+    const result = byId.get(id);
+    if (['errored', 'canceled', 'expired'].includes(result?.type)) continue;
+    const cost = result?.type === 'succeeded' ? actualMicro(prices, model, result.message?.usage, BATCH_PRICE) : null;
+    if (cost === null) return null;
+    total += cost;
+  }
+  return total;
+}
+
+async function settleOne(s, pool, row, prices) {
+  const get = async (apiPath) => {
+    const res = await call(s, pool, { method: 'GET', path: apiPath });
+    return res.status === 200 ? res.text : null;
+  };
+  const base = `/v1/messages/batches/${row.batchId}`;
+  if (parse((await get(base)) ?? '')?.processing_status !== 'ended') return false;
+  const text = await get(`${base}/results`);
+  const cost = text === null ? null : batchCost(prices, row.models, text);
+  if (cost === null) return false;
+  setBatchId(stateFile(s.stateDir, pool), row.id, row.batchId, io(s));
+  record(stateFile(s.stateDir, pool), row.id, { microUsd: cost, status: 'actual' }, io(s));
+  return true;
+}
+
+const STUCK_MS = 15 * 60_000;
+
+/** Listed batches that can be this orphan: unknown to the ledger, created just after the reservation, same request count. */
+const candidatesOf = (row, listed, known) => listed.filter((b) => {
+  const wait = Date.parse(b.created_at) - Date.parse(row.at);
+  const count = Object.values(b.request_counts ?? {}).reduce((total, v) => total + v, 0);
+  return BATCH_ID.test(b.id ?? '') && !known.has(b.id) && wait >= -60_000 && wait <= STUCK_MS && count === Object.keys(row.models).length;
+}).map((b) => b.id);
+
+/** Lists the batches of the org, then attaches and settles an orphan only when one candidate's results carry its custom_ids. */
+async function settleOrphan(s, pool, row, prices) {
+  const res = await call(s, pool, { method: 'GET', path: '/v1/messages/batches?limit=100' });
+  const state = readState(stateFile(s.stateDir, pool));
+  const known = new Set([...state.rows, ...state.open].map((r) => r.batchId));
+  const candidates = candidatesOf(row, (res.status === 200 ? parse(res.text)?.data : null) ?? [], known);
+  if (candidates.length !== 1) return { settled: false, candidates };
+  const done = await settleOne(s, pool, { ...row, batchId: candidates[0] }, prices);
+  return { settled: done, candidates };
+}
+
+/** Settles ended batches. An orphan with no single match, and an old sync reservation, are returned: they stay reserved. */
+async function settle(s) {
+  const level = await s.levelCheck();
+  if (level) return refuse('level', level);
+  const prices = parse(readFileSync(s.pricesPath, 'utf8'));
+  const orphans = [];
+  const stuck = [];
+  let settled = 0;
+  let open = 0;
+  for (const pool of Object.keys(POOLS)) {
+    for (const row of readState(stateFile(s.stateDir, pool)).open) {
+      const seen = { pool, id: row.id, at: row.at, microUsd: row.microUsd };
+      if (row.kind !== 'batch') {
+        if (s.now() - Date.parse(row.at) > STUCK_MS) stuck.push(seen);
+      } else if (!row.batchId) {
+        const found = await settleOrphan(s, pool, row, prices);
+        if (found.settled) settled += 1;
+        else orphans.push({ ...seen, candidates: found.candidates });
+      } else if (BATCH_ID.test(row.batchId) && await settleOne(s, pool, row, prices)) settled += 1;
+      else open += 1;
+    }
+  }
+  return { ok: true, settled, open, orphans, stuck };
+}
+
+/** Finds the pool that holds an open reservation id. */
+const poolOf = (s, id) => Object.keys(POOLS).find((p) => readState(stateFile(s.stateDir, p)).open.some((r) => r.id === id));
+
+/** Books a reservation with no known result as spent in full (after Dave checks the Console). There is no release. */
+function chargeOrphan(s, id) {
+  const pool = poolOf(s, id);
+  return pool ? record(stateFile(s.stateDir, pool), id, { status: 'unknown' }, io(s)) : refuse('no-reservation');
+}
+
+function attach(s, id, batchId) {
+  const pool = poolOf(s, id);
+  if (!pool || !BATCH_ID.test(batchId ?? '')) return refuse('no-reservation');
+  return setBatchId(stateFile(s.stateDir, pool), id, batchId, io(s));
+}
+
+/** Every ledger or id fault becomes a refusal: nothing that throws here may let a request go. */
+const guarded = (fn) => async (...args) => {
+  try { return await fn(...args); } catch (err) { return refuse('ledger', String(err?.message ?? 'error')); }
+};
+
+export function createApiCredits(options = {}) {
+  const s = settings(options);
+  return {
+    root: s.root,
+    send: guarded((req) => send(s, req)),
+    createBatch: guarded((req) => createBatch(s, req)),
+    settle: guarded(() => settle(s)),
+    chargeOrphan: (id) => chargeOrphan(s, id),
+    attach: (id, batchId) => attach(s, id, batchId),
+  };
+}
+
+// ---------- CLI ----------
+
+const flag = (argv, name) => { const i = argv.indexOf(name); return i < 0 ? undefined : argv[i + 1]; };
+
+function status(stateDir) {
+  return Object.entries(POOLS).map(([pool, p]) => {
+    const state = readState(stateFile(stateDir, pool));
+    const { spent, reserved } = summarize(state, Date.now(), p.anchorDay);
+    return { pool, period: periodOf(Date.now(), p.anchorDay), spentUsd: spent / 1e6, reservedUsd: reserved / 1e6, capUsd: p.microUsd / 1e6, console: state.console, open: state.open.map(({ id, at, kind, batchId, microUsd }) => ({ id, at, kind, batchId, usd: microUsd / 1e6 })) };
+  });
+}
+
+async function main(argv) {
+  const stateDir = path.join(os.homedir(), '.claude', 'state');
+  const [verb] = argv;
+  if (verb === 'status') return status(stateDir);
+  if (verb === 'console') {
+    const pool = flag(argv, '--pool');
+    return setConsole(stateFile(stateDir, pool), pool, Number(flag(argv, '--usd') ?? NaN));
+  }
+  const offline = async () => { throw new Error('this verb sends nothing'); };
+  if (verb === 'charge') return createApiCredits({ transport: offline }).chargeOrphan(flag(argv, '--id'));
+  if (verb === 'attach') return createApiCredits({ transport: offline }).attach(flag(argv, '--id'), flag(argv, '--batch'));
+  if (verb === 'settle' && argv.includes('--live')) return createApiCredits({ live: true }).settle();
+  throw new Error('usage: api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main(process.argv.slice(2)).then(
+    (out) => { process.stdout.write(`${JSON.stringify(out)}\n`); process.exitCode = out?.ok === false ? 1 : 0; },
+    (err) => { process.stderr.write(`api-credits: ${err.message}\n`); process.exitCode = 2; },
+  );
+}

@@ -12,6 +12,7 @@
  * Usage: node scripts/measurement/cost-reconcile.mjs [options]
  *   --projects <dir>     transcripts (default ~/.claude/projects)
  *   --state <dir>        agent ledger state (default ~/.claude/state/agentic-os)
+ *   --api-state <dir>    API credit pool ledgers (default: the parent of --state). Read only; month to date whatever --since-hours says
  *   --prices <file>      prices.json (default the plugin's file)
  *   --baseline <file>    capture bands (default scripts/measurement/capture-baseline.json)
  *   --run-state <file>   rolling window and run history (default .claude/cache/cost-reconcile/run-state.json). The only file this script writes
@@ -38,7 +39,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  checkPriceRow, evaluateBands, foldTranscripts, groupLedger, isClean, isHaiku, ledgerModelRows, loadPrices, median, readLedger,
+  apiSection, checkPriceRow, evaluateBands, foldTranscripts, groupLedger, isClean, isHaiku, ledgerModelRows, loadPrices, median, readLedger,
   replayBands, singleSessionLevel, stat, updateWindow, windowSig,
 } from './cost-reconcile-lib.mjs';
 
@@ -297,6 +298,9 @@ export function reconcile(o) {
     lines.push(...c.lines);
     summary.compare = c.summary;
   }
+  const api = apiSection(o.apiState ?? dirname(o.state), now.getTime());
+  lines.push(...api.lines);
+  findings.push(...api.findings);
   const failing = findings.filter((f) => f.level === 'fail');
   summary.findings = { fail: failing.length, warn: findings.filter((f) => f.level === 'warn').length, info: findings.filter((f) => f.level === 'info').length };
   summary.status = failing.length ? 'fail' : summary.findings.warn ? 'warn' : 'ok';
@@ -313,6 +317,7 @@ export function parseArgs(argv) {
     const a = argv[i];
     if (a === '--projects') o.projects = resolve(take(i++));
     else if (a === '--state') o.state = resolve(take(i++));
+    else if (a === '--api-state') o.apiState = resolve(take(i++));
     else if (a === '--prices') o.prices = resolve(take(i++));
     else if (a === '--baseline') o.baseline = resolve(take(i++));
     else if (a === '--run-state') o.runState = resolve(take(i++));

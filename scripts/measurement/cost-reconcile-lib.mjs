@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { POOLS, readState, stateFile, summarize } from '../lib/api-ledger.mjs';
 
 const M = 1_000_000;
 export const SYNTHETIC = '<synthetic>';
@@ -328,4 +329,23 @@ export const replayBands = (baseline, residuals, ends = residuals.map((_, i) => 
     steps.push({ end, n: r.n, median: r.median, status: r.status });
   });
   return { steps, fails: steps.filter((s) => s.status === 'fail').length, warns: steps.filter((s) => s.status === 'warn').length };
+};
+
+/** Month to date of the API credit pools (read only): one line per pool with a ledger, a warn at 80% of the pool, a fail at 90%. */
+export const apiSection = (dir, now) => {
+  const lines = [];
+  const findings = [];
+  for (const [pool, p] of Object.entries(POOLS)) {
+    try {
+      const state = readState(stateFile(dir, pool));
+      if (!state.rows.length && !state.open.length && !state.console) continue;
+      const { spent, reserved } = summarize(state, now, p.anchorDay);
+      lines.push({ kind: 'api-pool', pool, spentUsd: spent / 1e6, reservedUsd: reserved / 1e6, capUsd: p.microUsd / 1e6 });
+      const share = (spent + reserved) / p.microUsd;
+      if (share >= 0.8) findings.push({ kind: 'finding', level: share >= 0.9 ? 'fail' : 'warn', code: 'api-pool', pool, message: `API pool ${pool} is at ${(share * 100).toFixed(1)}% of its month (spent plus reserved)` });
+    } catch (error) {
+      findings.push({ kind: 'finding', level: 'fail', code: 'api-ledger', pool, message: `API pool ${pool}: ${error.message}` });
+    }
+  }
+  return { lines, findings };
 };
