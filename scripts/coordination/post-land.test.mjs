@@ -1,7 +1,7 @@
 // Tests for post-land.mjs (card coord-seat-land-tail, part 2: the six-check recheck after a land).
 // Every row uses a temp git repo with a fork/main ref, a temp sync cursor, a temp live folder, a temp seat facts store, a stubbed gh and stubbed child runner.
 // Run: node --test scripts/coordination/post-land.test.mjs
-import { afterEach, describe, test } from 'node:test';
+import { after, afterEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { driftProblems, mapToLive, postLand } from './post-land.mjs';
 import { readRows, writeRow } from './seat-facts.mjs';
+import { GIT } from './test-git.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SYNC_SCRIPT = path.join(HERE, '..', 'sync-to-active.sh');
@@ -25,27 +26,46 @@ const dirs = [];
 afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop(), { recursive: true, force: true }); });
 
 const GIT_FLAGS = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false'];
-const git = (cwd, ...args) => { const r = spawnSync('git', [...GIT_FLAGS, ...args], { cwd, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+const git = (cwd, ...args) => { const r = spawnSync(GIT, [...GIT_FLAGS, ...args], { cwd, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
 
-/** A fixture: temp repo (a base commit, then the merge commit of the PR), fork/main at the merge, cursor at the merge, live folder equal to the merge. */
-function fixture(world = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-land-'));
-  dirs.push(dir);
-  const repo = path.join(dir, 'repo');
+// Card coord-tests-slowdown: a git call costs 57 to 85 ms on this machine, and 70 fixtures made 7 to 10 calls each (init, add, commit, rev-parse, update-ref).
+// The history depends only on the file list and the real folders, so it is built once per such pair and copied for each test.
+const TEMPLATE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'post-land-tpl-'));
+after(() => fs.rmSync(TEMPLATE_ROOT, { recursive: true, force: true }));
+const templates = new Map();
+function baseRepo(files, realDirs) {
+  const key = JSON.stringify([files, realDirs]);
+  const known = templates.get(key);
+  if (known) return known;
+  const repo = path.join(TEMPLATE_ROOT, `r${templates.size}`);
   fs.mkdirSync(repo);
-  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'init', '-q', '-b', 'main', '--template=');  // no sample hooks: each copied file costs a call to the file system
   const write = (rel, body) => { const f = path.join(repo, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); };
-  const files = world.files ?? DEFAULT_FILES;
   write('README.md', 'base\n');
   for (const f of files) if (f.status === 'modified') write(f.filename, 'old\n');
   git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', 'base');
   const baseSha = git(repo, 'rev-parse', 'HEAD');
   for (const f of files) if (f.status !== 'removed') write(f.filename, bodyOf(f.filename));
   write('docs/merge-marker.md', 'keeps the merge commit non-empty when every PR file is a removal\n');
-  for (const rel of world.realDirs ?? []) fs.cpSync(path.join(REAL_ROOT, rel), path.join(repo, rel), { recursive: true });
+  for (const rel of realDirs) fs.cpSync(path.join(REAL_ROOT, rel), path.join(repo, rel), { recursive: true });
   git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', 'the merge of the PR');
   const mergeSha = git(repo, 'rev-parse', 'HEAD');
-  git(repo, 'update-ref', 'refs/remotes/fork/main', world.forkMain ?? mergeSha);
+  git(repo, 'update-ref', 'refs/remotes/fork/main', mergeSha);
+  const made = { repo, baseSha, mergeSha };
+  templates.set(key, made);
+  return made;
+}
+
+/** A fixture: temp repo (a base commit, then the merge commit of the PR), fork/main at the merge, cursor at the merge, live folder equal to the merge. */
+function fixture(world = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-land-'));
+  dirs.push(dir);
+  const repo = path.join(dir, 'repo');
+  const files = world.files ?? DEFAULT_FILES;
+  const { repo: templateRepo, baseSha, mergeSha } = baseRepo(files, world.realDirs ?? []);
+  fs.cpSync(templateRepo, repo, { recursive: true });
+  const write = (rel, body) => { const f = path.join(repo, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); };
+  if (world.forkMain) git(repo, 'update-ref', 'refs/remotes/fork/main', world.forkMain);
   const live = path.join(dir, 'live');
   fs.mkdirSync(live);
   for (const f of files) {
@@ -105,7 +125,7 @@ function fixture(world = {}) {
   };
   const gitStub = (args, { okStatus = [0] } = {}) => {
     if (args[0] === 'fetch') { calls.fetch = (calls.fetch ?? 0) + 1; return { status: 0, stdout: '' }; }
-    const r = spawnSync('git', [...GIT_FLAGS, ...args], { cwd: repo, encoding: 'utf8' });
+    const r = spawnSync(GIT, [...GIT_FLAGS, ...args], { cwd: repo, encoding: 'utf8' });
     if (!okStatus.includes(r.status)) throw new Error(`git ${args[0]} failed: ${String(r.stderr).split('\n')[0]}`);
     return { status: r.status, stdout: r.stdout };
   };

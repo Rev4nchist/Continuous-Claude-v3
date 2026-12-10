@@ -23,11 +23,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir, registerTempCleanup } from '../lib/temp-tracker.mjs';
 import { readRows, writeRow } from './seat-facts.mjs';
+import { GIT } from './test-git.mjs';
 import { DATASET_REL, EVAL_CONFIG_REL, GOLD_DIR_REL } from './board-mask.mjs';
 
 registerTempCleanup();
@@ -42,7 +43,7 @@ const HOLD4 = '4711'; // a made-up holdout PR number (the list below holds it)
 // Fixed dates: every commit of a test repo has the same hash on every run (a random head once made H2 flaky: its digits met a listed number).
 const FIXED_DATE = '2026-01-01T00:00:00Z';
 const git = (cwd, ...args) => {
-  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE } });
+  const r = spawnSync(GIT, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE } });
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 };
@@ -50,15 +51,18 @@ const write = (dir, rel, text) => { mkdirSync(path.dirname(path.join(dir, rel)),
 const lines = (n, tag = 'x') => `${Array.from({ length: n }, (_, i) => `${tag}${i}`).join('\n')}\n`;
 const commit = (dir, msg) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', msg); return git(dir, 'rev-parse', 'HEAD'); };
 
-/** A work repo on branch work (fork/main at A), with a bare fork remote. G adds card.mjs and card.test.mjs. */
-function makeRepo() {
-  const root = makeTempDir('head-report-');
+/**
+ * The work repo and its bare fork remote are built once (17 git calls, about 70 ms each) and copied for each test (card coord-tests-slowdown).
+ * The copy keeps every hash (fixed dates). Only the fork url holds a path, so each test sets it to its own bare folder.
+ */
+let template = null;
+function buildTemplate() {
+  const root = makeTempDir('head-report-tpl-');
   const bare = path.join(root, 'fork.git');
   const dir = path.join(root, 'repo');
-  const other = path.join(root, 'other');
   mkdirSync(dir);
-  git(root, 'init', '-q', '--bare', '-b', 'main', bare);
-  git(dir, 'init', '-q', '-b', 'main');
+  git(root, 'init', '-q', '--bare', '-b', 'main', '--template=', bare);
+  git(dir, 'init', '-q', '-b', 'main', '--template=');
   write(dir, 'base.txt', 'base\n');
   const A = commit(dir, 'A');
   git(dir, 'remote', 'add', 'fork', bare);
@@ -69,6 +73,20 @@ function makeRepo() {
   write(dir, 'card.mjs', lines(10, 'c'));
   write(dir, 'card.test.mjs', lines(10, 't'));
   const G = commit(dir, 'G');
+  return { bare, dir, A, G };
+}
+
+/** A work repo on branch work (fork/main at A), with a bare fork remote. G adds card.mjs and card.test.mjs. */
+function makeRepo() {
+  template ??= buildTemplate();
+  const { A, G } = template;
+  const root = makeTempDir('head-report-');
+  const bare = path.join(root, 'fork.git');
+  const dir = path.join(root, 'repo');
+  const other = path.join(root, 'other');
+  cpSync(template.bare, bare, { recursive: true });
+  cpSync(template.dir, dir, { recursive: true });
+  git(dir, 'remote', 'set-url', 'fork', bare);
   let n = 0;
   /** A new commit on fork/main made by another clone. It does not fetch: the command under test must. */
   const mainStep = () => {
