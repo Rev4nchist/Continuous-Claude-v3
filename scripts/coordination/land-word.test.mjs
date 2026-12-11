@@ -420,4 +420,13 @@ describe('precheck: the review:none pick', () => {
     assert.equal(f.calls.run.some((c) => /land-decision|send-word/.test(c.file)), false);
     assert.equal(readRows({ kind: 'land-go' }, { env: f.env }).length, 0);
   });
+
+  // CLI finding at a3eba0f: land-pr -IgnoreReview only warns on this check, so the seat go of such a land must not stop on it.
+  test('N7 a go with the seat waiver warns on a refused pick and goes on, and prints the check line', () => {
+    const f = fixture({ noneStatus: 1, noneOut: REFUSAL }); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, ignoreReview: true }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), /WARN review:none pick check refused: .*record is for head 21a84a4/);
+    assert.equal(readRows({ kind: 'land-go' }, { env: f.env }).length, 1);
+  });
 });
