@@ -302,7 +302,8 @@ try {
   $holder = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 600') -WorkingDirectory $fx7.Worktree -PassThru -WindowStyle Hidden
   try {
     Start-Sleep -Seconds 2
-    $env:CCV3_REAPER_STATE = Join-Path $work 'reaper-state'; $env:CCV3_LAND_HELD_RETRY_SEC = '2'
+    $reapHome = Join-Path $work 'reaper-home'
+    $env:CCV3_REAPER_STATE = Join-Path $reapHome '.claude\state\reaper'; $env:CCV3_LAND_HELD_RETRY_SEC = '2'
     $run7 = Invoke-Land $fx7.Repo
     $marker = Join-Path $env:CCV3_REAPER_STATE 'pending\wiring.json'
     $registered = [bool](git -C $fx7.Repo worktree list --porcelain | Where-Object { $_ -like '*worktrees/wiring' -or $_ -like '*worktrees\wiring' })
@@ -316,12 +317,29 @@ try {
     Check 'W7 wiring: the output says DEFERRED and names the reaper' ($run7.Text -match 'DEFERRED' -and $run7.Text -match 'CCv3-Worktree-Reaper')
     Check 'W7 wiring: no removal is reported' ($run7.Text -notmatch 'removed worktree')
     if ($fail) { Write-Host '---- w7 land-pr output ----'; Write-Host $run7.Text; Write-Host '---- end ----' }
+
+    # W8: the reaper takes the deferred folder. It reads the marker W7 wrote, so the folder needs no 24 h of quiet. Its CLI refuses --apply from a
+    # card branch, so run() is called on this throwaway fixture repo, with an empty lane list and an empty process list.
+    $reaper = ([Uri](Join-Path $PSScriptRoot '..\worktree\reap-worktrees.mjs')).AbsoluteUri
+    $reapJs = Join-Path $work 'reap-w8.mjs'
+    Set-Content -LiteralPath $reapJs -Encoding utf8 -Value @(
+      "import { run } from '$reaper';",
+      'const [root, home] = process.argv.slice(2);',
+      "const res = run({ root, home, apply: true, lanes: [], procLines: [], landRunning: false });",
+      "console.log(JSON.stringify(res.rows.find((r) => r.name === 'wiring') ?? null));")
+    $held = (& node $reapJs $fx7.Repo $reapHome | Select-Object -Last 1) | ConvertFrom-Json
+    Check 'W8 control: while the holder lives the reaper keeps the folder as held' ($held.action -eq 'keep' -and $held.proof -eq 'hold' -and (Test-Path -LiteralPath (Join-Path $fx7.Worktree 'README.md')))
+    Stop-Process -Id $holder.Id -ErrorAction SilentlyContinue
+    [void]$holder.WaitForExit(10000)
+    $gone = (& node $reapJs $fx7.Repo $reapHome | Select-Object -Last 1) | ConvertFrom-Json
+    Check 'W8 wiring: after the holder exits the reaper removes the folder' ($gone.action -eq 'removed' -and -not (Test-Path -LiteralPath $fx7.Worktree))
+    Check 'W8 wiring: the marker is gone and the branch is still there' (-not (Test-Path -LiteralPath $marker) -and [bool](git -C $fx7.Repo branch --list $branch))
+    Check 'W8 wiring: the junction target and its file survive' (Test-Path -LiteralPath $fx7.TargetFile)
+    if ($fail) { Write-Host '---- w8 reaper rows ----'; Write-Host ($held | ConvertTo-Json -Compress); Write-Host ($gone | ConvertTo-Json -Compress); Write-Host '---- end ----' }
   } finally {
     try { Stop-Process -Id $holder.Id -ErrorAction SilentlyContinue } catch { }
     Remove-Item Env:\CCV3_REAPER_STATE, Env:\CCV3_LAND_HELD_RETRY_SEC -ErrorAction SilentlyContinue
   }
-  # W8 (reaper removes it after the holder exits) needs scripts/worktree/reap-worktrees.mjs from card worktree-reaper; it is added after that card lands.
-  Write-Host 'SKIP  W8: reap-worktrees.mjs is not in this tree yet (card worktree-reaper); the case is added after it lands'
 }
 finally {
   $env:PATH = $oldPath
