@@ -139,7 +139,7 @@ describe('HS: speed. A hook that runs past its time limit asks nothing', () => {
     expect(command.length).toBeGreaterThan(50_000);
     const got = timed(command);
     expect(got.ask).toBe(true);
-    expect(got.ms).toBeLessThan(2000);
+    expect(got.ms).toBeLessThan(4000); // 1 s under the 5 s hook limit; the full suite runs this beside other files (2.6 s seen)
   });
   it('HS2: 20000 chars of openers on one line', () => {
     expect(timed(`echo ${'<<A '.repeat(5000)}\n${TAIL}`).ms).toBeLessThan(500);

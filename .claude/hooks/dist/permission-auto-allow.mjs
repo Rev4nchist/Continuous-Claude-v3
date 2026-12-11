@@ -1272,7 +1272,7 @@ function neutralizeHeredocBodies(command) {
       }
       const dash = command[i + 2] === "-";
       const { tag, quoted, end } = heredocTag(command, i + (dash ? 3 : 2));
-      if (tag) pending.push({ tag, dash, quoted });
+      if (tag || quoted) pending.push({ tag, dash, quoted });
       i = Math.max(end, i + 2);
       continue;
     }
