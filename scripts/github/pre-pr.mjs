@@ -130,14 +130,15 @@ import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
 import { windowsTests } from './test-scripts-list.mjs';
-import { rerunAlone } from './lib/rerun-alone.mjs';
+import { rerunAlone, tapFailure } from './lib/rerun-alone.mjs';
+import { applyFlakeCap } from './lib/node-flake-cap.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
 import { classify, matchGlob } from './review-router.mjs';
 import { appContractFromMain, parseProof, proofProblems } from './review-status.mjs';
 import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservation, reserveCliSpend } from './cr-paid.mjs';
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
-import { claimCliRun2, noRun2TapText } from './lib/cli-run2.mjs';
+import { claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase, ownerRepo } from './lib/merge-base.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
@@ -1258,6 +1259,10 @@ export function runGate(gate, { root, exec, git }) {
       const env = envPrefix(clean, { primary: primaryRoot(root), status: r.status, summary: summaryLine(out) });
       return { ...result(step, 'FAIL', env ?? withAlso(`exit ${r.status}: ${summaryLine(out)}`, gate, clean), failNotes(clean, root)), ...base };
     }
+    // Card node-gate-tap-fail: a node --test gate that exits 0 still fails on a TAP failure (a describe body or an after hook that throws). The detail does not
+    // start with "exit N: ", so rerunAlone leaves it alone: a failure of a suite itself has no test to run alone.
+    const tapBad = gate.cmd === 'node' && gate.args[0] === '--test' ? tapFailure(clean) : null;
+    if (tapBad) return { ...result(step, 'FAIL', `TAP failure with exit 0: ${tapBad}`, failNotes(clean, root)), ...base };
     if (gate.postCheck) {
       const posts = gate.postCheck.argv.map((a) => git(a));
       const files = posts.flatMap((p) => p.stdout.split(/\r?\n/).filter(Boolean));
@@ -1882,6 +1887,39 @@ function savedReviewFor(e2e, short) {
   return existsSync(e2e) ? readdirSync(e2e).find((n) => new RegExp(`^\\d{4}-\\d{2}-\\d{2}-pre-pr-cr-${short}\\.txt$`).test(n)) : undefined;
 }
 
+/** A run that starts no CLI review: the skip flag, or an app whose contract does not ask for one. */
+const crSkipOf = ({ mode, app, skipCr }) => skipCr || (mode === 'app' && app?.contract?.cli_review !== true);
+
+/**
+ * Will this run ask for Dave's run-2 tap (card prepr-run2-peek)? It reads and writes nothing, and it never uses the tap. { needed, reason, tapped }.
+ * Needed is true only when every exit before the claim that it can read cheaply is ruled out; a read that throws gives 'unknown', and the claim in
+ * reviewUnderLock stays the fail-closed check. Not read here: the usage call (a rate limit, or an estimate over the daily cap).
+ */
+export function peekCliRun2({ root, branch, head, base = 'main', config = null, git = makeGit(root), skip = false, capOverride = null, now = new Date(), ledgerPath = null, guardPaths = undefined, bandDeps = {} }) {
+  try {
+    const paths = guardPaths === undefined ? bothSidePaths(git, `${resolveBaseCommit(git, base)}...HEAD`) : guardPaths;
+    const changed = () => changedFiles(git, base, resolveBaseCommit(git, base)).paths;
+    const noCli = skip
+      || Boolean(answerKeyCheck({ root, paths }))
+      || demotedDecision({ config, changedPaths: config ? changed() : [], head, branch, root, deps: bandDeps }).skip;
+    let runs = null;
+    try { runs = readCounter(crPaths(root, branch, base).counter, branch).runs; } catch { /* unknown */ }
+    const needed = run2Needed({
+      skip: noCli,
+      savedHead: Boolean(savedReviewFor(path.join(root, '.claude', 'cache', 'e2e'), head.slice(0, 7))),
+      runs,
+      newCode: runs ? carriesNewCode(makeGit(root), base, lastReviewedOf(runs), head, config) : true,
+      counted: runs ? countedRuns(runs) : 0,
+      limit: CR_RUN_LIMIT,
+      extraRun: capOverride?.extraRun === true,
+      usageBlocked: cliCapBlock(config ? cliCapOf(config, { override: capOverride?.usd }) : null, now, ledgerPath) !== null,
+    });
+    return { ...needed, tapped: hasRun2Tap({ branch, head }) };
+  } catch (err) {
+    return { needed: 'unknown', reason: String(err?.message ?? err).split('\n')[0], tapped: false };
+  }
+}
+
 /** The verdict of a saved review, as a PASS or FAIL step that says why no run was made. */
 function reusedReview({ root, e2e, saved, base, why }) {
   // The cost of the saved run was logged when it was paid. A reused line that said "billed" again would read as new spend.
@@ -2149,7 +2187,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   try { counter = readCounter(counterFile, branch); } catch { return result('coderabbit', 'FAIL', `the run counter ${rel(root, counterFile)} is unreadable: repair the file, then re-run. A reset of the 2-run cap is for the seat or Dave to decide`); }
   // The head the CLI last reviewed to the end. A head with no new code since then needs no review: its saved output is reused, with no
   // run and no slot (Dave, 2026-11-04). With no saved output the run goes on and uses no slot (the row says newCode false).
-  const lastReviewed = [...counter.runs].reverse().find((r) => r.complete === true)?.head ?? null;
+  const lastReviewed = lastReviewedOf(counter.runs);
   const newCode = carriesNewCode(makeGit(root), base, lastReviewed, head, config);
   const savedLast = !newCode && lastReviewed ? savedReviewFor(e2e, lastReviewed.slice(0, 7)) : undefined;
   if (savedLast) {
@@ -2213,7 +2251,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     // Dave's tap for CLI run 2 (card coord-seat-run2-ask): a run after a finished one with new code since, below the run limit, starts only with the tap of this branch
     // and head. Claimed once, here, after the head check and before the cap tap, so a refusal costs no other tap. A counted run that never finished asks nothing (planOf in
     // ship-ask.mjs asks only after a finished run; the two agree). A refusal gives the slot back and starts no CLI.
-    if (lastReviewed && newCode && counted >= 1 && counted < CR_RUN_LIMIT) {
+    if (run2Needed({ runs: counter.runs, newCode, counted, limit: CR_RUN_LIMIT, extraRun }).needed === true) {
       const claim = claimRun2({ branch, head });
       if (!claim.ok) {
         giveBack();
@@ -2396,7 +2434,7 @@ async function startCrStep(args) {
   const state = { done: false, t0: performance.now() };
   let spawned;
   const ready = new Promise((resolve) => { spawned = resolve; });
-  state.promise = runCodeRabbit({ ...args, onSpawned: spawned }).finally(() => { state.done = true; spawned(); });
+  state.promise = runCodeRabbit({ ...args, onSpawned: spawned }).finally(() => { state.done = true; state.t1 = performance.now(); spawned(); }); // t1: the review's own end (crMs)
   state.promise.catch(() => {}); // awaited later: a rejection in between must not be an unhandled one
   await ready;
   return state;
@@ -2415,10 +2453,10 @@ export async function runPrePr(opts) {
   try { return await runPrePrSteps(opts, ctl); } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
 }
 
-/** The step result of a review that started early, with its wall time from its start. */
-async function awaitEarlyCr(cr, durations) {
+/** The step result of a review that started early, with its wall time from its start to the moment it settled (cr.t1), not to this await after the gates. */
+export async function awaitEarlyCr(cr, durations) {
   const r = await cr.promise;
-  if (r && typeof r === 'object') durations.set(r, Math.round(performance.now() - cr.t0));
+  if (r && typeof r === 'object') durations.set(r, Math.round((Number.isFinite(cr.t1) ? cr.t1 : performance.now()) - cr.t0));
   return r;
 }
 
@@ -2506,7 +2544,9 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
           const ran = withBase(gate, base);
           const first = await runGate(ran, { root, exec, git });
           // A failed node --test file runs alone once before the verdict (card prepr-rerun-alone). App gates stay as they are.
-          return mode === 'app' ? first : rerunAlone({ gate: ran, first, root, exec, log });
+          if (mode === 'app') return first;
+          // Card node-flake-ledger: a file that FLAKEd twice in 7 days (this run counts) fails, as the hooks-vitest ledger does.
+          return applyFlakeCap(await rerunAlone({ gate: ran, first, root, exec, log }), { logFile: gateLogFile ?? gateLogPath(), runId, now });
         });
     results.push(gateResult);
     if (ctl.cr && !ctl.cr.done && gateResult.status === 'FAIL' && !warnedGate) { warnedGate = true; log(gateFailedWhileReviewLine(gate.id)); }
@@ -2599,7 +2639,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
  * stamp, a runs.jsonl row, a gate-log row or a counter row; it also leaves an old stamp alone (a real run removes one on a summary FAIL). A stale GREEN
  * that the run settles by itself after its gates is a NOTE here, as in the run. Returns { ok, results, lines, head, branch }.
  */
-export async function runPreflight({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, config, git = makeGit(root), exec = defaultExecAsync, envCheck = envStep, fetch = null, summaryCheck = checkSummary, log = () => {} }) {
+export async function runPreflight({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, config, skipCr = false, peek = peekCliRun2, git = makeGit(root), exec = defaultExecAsync, envCheck = envStep, fetch = null, summaryCheck = checkSummary, log = () => {} }) {
   const headRun = git(['rev-parse', 'HEAD']);
   const head = headRun.status === 0 ? headRun.stdout.trim() : null;
   const branch = git(['branch', '--show-current']).stdout.trim();
@@ -2639,6 +2679,9 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
       : cause ? result(`gate:${gate.id}`, 'SKIP', `not run: ${cause.step} failed, and a run stops at the first FAIL`)
         : await runGate(withBase(gate, base), { root, exec, git }));
   }
+  // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked.
+  const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() } }) : null;
+  if (run2?.needed === true && !run2.tapped) results.push(result('coderabbit:run2', 'NOTE', `CLI review run 2 will need Dave's tap: ask ship-ask cli-run2 before START (node scripts/github/ship-ask.mjs cli-run2 --branch ${branch} --json)`));
   return done(results);
 }
 
@@ -2856,6 +2899,24 @@ export function summaryBeforeLock({ root, base = 'main', config, readFile = read
 }
 
 /**
+ * The run-2 tap check before the run lock (card prepr-run2-peek): a run that the claim would refuse must not hold a slot for its whole length.
+ * Returns the FAIL result, or null. It writes nothing: no counter row, no gate-log row, no stamp. Only a certain need with no tap stops.
+ */
+export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract = undefined, config, git = makeGit(root), skipCr = false, capOverride = null, bandDeps = {}, peek = peekCliRun2 }) {
+  let cfg;
+  try { cfg = resolveConfig({ root, git, config }); } catch { return null; } // the run reports a bad config itself
+  const headRun = git(['rev-parse', 'HEAD']);
+  const head = headRun.status === 0 ? headRun.stdout.trim() : '';
+  const branch = git(['branch', '--show-current']).stdout.trim();
+  if (!head || !branch) return null;
+  const app = mode === 'app' ? appContract ?? appRunOf(git) : null;
+  const runGit = app?.contract ? onRemote(git, app.contract.remote) : git;
+  const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps });
+  if (run2.needed !== true || run2.tapped) return null;
+  return result('coderabbit', 'FAIL', noRun2TapText());
+}
+
+/**
  * The cap override of this run, read from the command line only (card coord-cap-override, PART B): null with no flag, else { usd, extraRun }.
  * Exits 1 before anything starts (no lock, no run spent) on a bad flag value, on a USD value that is not above the config cap, and on a flag
  * with no live tap of Dave's for this branch, head and flag set. The tap is only READ here; runCodeRabbit claims it once, just before the CLI starts.
@@ -2906,7 +2967,7 @@ async function main() {
   }
   const mode = modeOf(root); // 'ccv3' for this repo and its worktrees (every CCv3 gate), 'app' for any other repo (only the gates of its own config)
   if (args.includes('--preflight')) { // card prepr-preflight: the quick checks only, before the run lock, the cap flags and the CLI
-    const pf = await runPreflight({ root, mode, base: option(args, '--base') ?? 'main', bodyText, bodyPath: path.resolve(bodyPath), log: (line) => console.error(line) });
+    const pf = await runPreflight({ root, mode, base: option(args, '--base') ?? 'main', skipCr: args.includes('--skip-cr'), bodyText, bodyPath: path.resolve(bodyPath), log: (line) => console.error(line) });
     if (args.includes('--json')) console.log(JSON.stringify({ ok: pf.ok, preflight: true, head: pf.head, branch: pf.branch, results: pf.results.map(({ step, status, detail, notes }) => ({ step, status, detail, notes })) }));
     else console.log(pf.lines.join('\n'));
     process.exit(pf.ok ? 0 : 1);
@@ -2917,7 +2978,8 @@ async function main() {
   const capOverride = capOverrideOfArgs(args, root);
   const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
-  const earlyFail = summaryBeforeLock({ root, base });
+  const summaryFail = summaryBeforeLock({ root, base });
+  const earlyFail = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
   if (earlyFail) {
     if (args.includes('--json')) { // one document, the shape of every other run
       const g = makeGit(root);
@@ -2925,7 +2987,7 @@ async function main() {
       console.log(JSON.stringify({ ok: false, head: headRun.status === 0 ? headRun.stdout.trim() : null, branch: g(['branch', '--show-current']).stdout.trim(), logPath: null, stampPath: null, results: [{ step: earlyFail.step, status: earlyFail.status, detail: earlyFail.detail, notes: earlyFail.notes }] }));
     } else {
       console.log(formatLines([earlyFail]).join('\n'));
-      console.log('RESULT FAIL: no stamp (stopped before the run lock: the summary check failed)');
+      console.log(`RESULT FAIL: no stamp (stopped before the run lock: ${summaryFail ? 'the summary check failed' : 'CLI review run 2 has no tap'})`);
     }
     process.exit(1);
   }

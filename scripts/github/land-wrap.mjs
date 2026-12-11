@@ -8,12 +8,13 @@
  *   1 the PR is open, and bandOf (review-router.mjs) on its full file list says LOW or MID. The config is main's, never the PR's.
  *   2 the seat's go: the newest land-go row of this lane and PR names the PR head. A push after the go refuses.
  *   3 Dave's Land tap is on record for this head (land-decision.mjs check). The land step checks it again.
- *   4 the lane board: a note whose last PRE-PR word, or last HOOK BUILD word, is START means the land runs with -NoSync (seat rules v27). An unreadable board counts as open.
+ *   4 the run store (run-locks): a live pre-pr or hook-build lock file, or a start row in runs.jsonl with no end row and a live process, means the land
+ *     runs with -NoSync (seat rules v27). A run store that cannot be read counts as open. A lane note with a START word only prints a WARN line.
  *   5 the land step (land-pr.ps1). This script never changes it and never passes -IgnoreReview.
  *   6 with sync: post-land.mjs recheck --send, which sends LAND DONE only with seat.builderRecheck on.
  *     with -NoSync: only "merged on GitHub" and "merge on fork/main"; the sync is still pending, so no sync check runs.
  * Exits: 0 done, 1 a refusal or a failed step, 2 usage or an unreadable fact.
- * Test seams: landWrap(opts, deps) takes gh, git, run, readRows, board, config, recheckOn and env.
+ * Test seams: landWrap(opts, deps) takes gh, git, run, readRows, board, config, recheckOn, env, runDir and pidAlive.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { bandOf } from './review-router.mjs';
 import { readRows } from '../coordination/seat-facts.mjs';
 import { builderRecheckOn } from '../coordination/post-land.mjs';
+import { defaultDir as runLockDir } from '../coordination/run-lock.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
@@ -33,6 +35,9 @@ const FILES_PER_PAGE = 100;
 const MAX_FILE_PAGES = 30;
 const CI_WAIT_SECONDS = 1200;
 const LAND_TIMEOUT_MS = 20 * 60 * 1000;
+// A start row older than this is not a run: a crash leaves the row, and Windows gives its pid to another process later.
+const RUN_ROW_MAX_MS = 4 * 60 * 60 * 1000;
+const KIND_NAMES = { 'pre-pr': 'pre-pr', 'hook-build': 'hook build' };
 
 const short = (sha) => String(sha).slice(0, 8);
 
@@ -137,17 +142,60 @@ export function openStarts(lanes) {
   });
 }
 
+/** Signal 0 only asks. EPERM means the process is there and belongs to another user. */
+function realPidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
+/** The start rows of runs.jsonl with no end row after them, by kind and pid. A pre-pr row has no kind. A torn line is skipped. Throws when the file cannot be read. */
+function unendedRows(dir, now) {
+  const open = new Map();
+  for (const line of fs.readFileSync(path.join(dir, 'runs.jsonl'), 'utf8').split('\n')) {
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    const kind = row?.kind ?? 'pre-pr';
+    if (row?.event === 'start') open.set(`${kind} ${row.pid}`, { kind, pid: row.pid, ts: row.ts, head: row.head });
+    else if (row?.event === 'end') open.delete(`${kind} ${row.pid}`);
+  }
+  return [...open.values()].filter((r) => now - r.ts < RUN_ROW_MAX_MS);
+}
+
+/** The lock files of runs that hold the machine. A queued waiter (phase wait) has not started. */
+function lockRuns(dir) {
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.lock') && f !== 'gate.lock').flatMap((f) => {
+    try {
+      const l = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      return l.phase === 'wait' ? [] : [{ kind: l.kind, pid: l.pid, head: l.head }];
+    } catch { return []; } // removed between the list and the read: that run ended
+  });
+}
+
+/** The pre-pr and hook-build runs that are open now, one per kind and pid. Read only: it sweeps nothing. */
+export function openRuns({ dir, pidAlive = realPidAlive, now = Date.now() }) {
+  const all = [...unendedRows(dir, now), ...lockRuns(dir)].filter((r) => KIND_NAMES[r.kind] && pidAlive(r.pid));
+  return [...new Map(all.map((r) => [`${r.kind} ${r.pid}`, { kind: r.kind, pid: r.pid, head: r.head }])).values()];
+}
+
+/** The lane notes only warn: a note stays at START after a failed run until its holder writes it again. */
+function noteWarnings(d) {
+  try {
+    return openStarts(d.board().lanes).map((o) => `WARN a lane note still says ${o.text} (lane ${o.lane}). The run store decides.`);
+  } catch (err) {
+    return [`WARN the lane board cannot be read (${String(err.message).split('\n')[0]}). The run store decides.`];
+  }
+}
+
 /**
- * null when no run is open; else why the land must not sync. `text` is for the output. `word` is for the sent message and holds no note text:
- * send-word.mjs refuses a typed clock time, and a note can hold one.
+ * null when no run is open; else why the land must not sync. `text` is for the output. `word` is for the sent message and holds no pid and no sha:
+ * send-word.mjs refuses a long digit run.
  */
 function syncHold(d) {
   try {
-    const open = openStarts(d.board().lanes);
+    const open = openRuns({ dir: d.runDir, pidAlive: d.pidAlive });
     if (!open.length) return null;
-    return { text: open.map((o) => `${o.text} (lane ${o.lane})`).join('; '), word: open.map((o) => `open run on lane ${o.lane}`).join('; ') };
+    return { text: open.map((o) => `${KIND_NAMES[o.kind]} pid ${o.pid} head ${o.head ?? 'not named'}`).join('; '), word: [...new Set(open.map((o) => `open ${KIND_NAMES[o.kind]} run`))].join('; ') };
   } catch (err) {
-    return { text: `the lane board cannot be read (${String(err.message).split('\n')[0]})`, word: 'the lane board cannot be read' };
+    return { text: `the run store cannot be read (${String(err.code ?? err.message).split('\n')[0]})`, word: 'the run store cannot be read' };
   }
 }
 
@@ -197,11 +245,12 @@ function partialRecheck({ pr, lane }, mergeSha, hold, d) {
  * The tap check inside land-pr.ps1 binds the head too; the seat go is the fact only this command holds.
  */
 function landAndRecheck(o, d, head) {
+  const warnings = noteWarnings(d);
   const hold = syncHold(d);
   const now = d.gh(`repos/${o.repo}/pulls/${o.pr}`).head.sha;
   if (now !== head) throw new Refused(`the PR head moved from ${short(head)} to ${short(now)} after the go and tap were checked: ask the seat again`);
   const land = d.run('land', '-Pr', String(o.pr), ...(hold ? ['-NoSync'] : []));
-  const lines = [...outputOf(land)];
+  const lines = [...warnings, ...outputOf(land)];
   let after;
   try {
     after = d.gh(`repos/${o.repo}/pulls/${o.pr}`);
@@ -220,7 +269,7 @@ function landAndRecheck(o, d, head) {
 /** { exitCode, lines }. opts: { pr, lane, repo }. */
 export function landWrap(opts, deps = {}) {
   const o = { repo: DEFAULT_REPO, ...opts };
-  const d = { gh: realGh, git: realGit, run: realRun, readRows, board: realBoard, recheckOn: builderRecheckOn, env: process.env, ...deps };
+  const d = { gh: realGh, git: realGit, run: realRun, readRows, board: realBoard, recheckOn: builderRecheckOn, env: process.env, runDir: runLockDir(), pidAlive: realPidAlive, ...deps };
   d.config ??= () => mainConfig(d.git);
   try {
     const pull = d.gh(`repos/${o.repo}/pulls/${o.pr}`);

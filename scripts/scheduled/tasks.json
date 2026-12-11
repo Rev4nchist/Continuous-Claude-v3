@@ -122,6 +122,19 @@
       "battery": true,
       "hidden": true,
       "wake": false
+    },
+    {
+      "name": "CCv3-Worktree-Reaper",
+      "script": ".claude/scripts/scheduled/scheduled-worktree-reaper.ps1",
+      "trigger": "every 60m",
+      "execLimitMin": 10,
+      "allowedExit": [0],
+      "warnExit": [10],
+      "maxAgeHours": 3,
+      "llm": false,
+      "battery": true,
+      "hidden": true,
+      "wake": false
     }
   ]
 }

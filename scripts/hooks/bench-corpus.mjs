@@ -113,7 +113,7 @@ export function runOnce({ repo, guard, payload, home, proj, session, spawn = spa
   const t0 = performance.now();
   const r = spawn(process.execPath, [path.join(repo, '.claude', 'hooks', 'dist', `${guard}.mjs`)], {
     input, encoding: 'utf8', cwd: proj, timeout: 30000, windowsHide: true,
-    env: { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_PROJECT_DIR: proj, CONTINUOUS_CLAUDE_DB_URL: '', DATABASE_URL: '', OPC_POSTGRES_URL: '' },
+    env: { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_PROJECT_DIR: proj, CLAUDE_RULE_ROUTER_STATE_DIR: home, CONTINUOUS_CLAUDE_DB_URL: '', DATABASE_URL: '', OPC_POSTGRES_URL: '' },
   });
   const failed = Boolean(r.error || r.signal);
   return { ms: Math.round((performance.now() - t0) * 10) / 10, out: failed ? 'failed' : classOf(r.stdout), code: r.status, failed };

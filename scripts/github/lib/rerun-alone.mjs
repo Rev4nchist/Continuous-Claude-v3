@@ -39,6 +39,19 @@ function tapLines(text) {
   });
 }
 
+/**
+ * Card node-gate-tap-fail: node v22.13.1 exits 0 when only a describe() body or an after() hook throws. The TAP output then holds a top-level
+ * "not ok" line and "# fail 0". The reason text of the first failure a gate must not pass on the exit code alone, or null.
+ * A top-level result line has no indent: nested lines and the bodies of "|-" error blocks (tapLines) are not results. SKIP and TODO lines are no failures.
+ */
+export function tapFailure(output) {
+  const lines = tapLines(output);
+  const bad = lines.find((l) => /^not ok \d+ /.test(l) && !DIRECTIVE.test(l));
+  if (bad) return `a top-level result line says "${bad.trim().slice(0, 120)}"`;
+  const fail = countOf(lines, 'fail');
+  return fail !== null && fail > 0 ? `the runner counts ${fail} failure(s)` : null;
+}
+
 /** The last top-level "# <name> N" count of a TAP output, or null. */
 function countOf(lines, name) {
   const found = lines.map((l) => new RegExp(`^# ${name} (\\d+)$`).exec(l)).filter(Boolean).at(-1);
