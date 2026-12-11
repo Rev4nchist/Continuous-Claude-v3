@@ -7,6 +7,9 @@
 //   spends run 2        the early run starts after a finished run, so it is a second paid run
 //   slot wasted         pre-pr starts while the early run holds the CLI lock, and fails after its gates
 //   no reuse (guard)    a later review of the same head starts the CLI again. Passes today: the design rests on it.
+//   orphan review       a signal ends the early run and its CodeRabbit child runs on: a slot held, the result lost
+//   false START         the seat gets EARLY CR START for a step that starts no review (a saved review is reused)
+import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -177,4 +180,31 @@ test('a gate FAIL mark writes nothing while another run holds the CLI lock', asy
   prePr.markEarlyGateFail(f.counter, BRANCH, 'gate:hooks-vitest', lock);
   assert.equal(readFileSync(f.counter, 'utf8'), before);
   assert.equal(existsSync(lock), true, 'the lock of the other run stays');
+});
+
+test('a signal during the review stops the CodeRabbit child, and the handlers are removed after the run', async () => {
+  const f = fixture();
+  const proc = new EventEmitter();
+  const exits = [];
+  proc.exit = (code) => exits.push(code);
+  let stops = 0;
+  const runner = (o) => {
+    if (o.args[0] !== 'usage') proc.emit('SIGTERM');
+    return f.opts.runner(o);
+  };
+  await early(f, { runner, proc, stopChild: () => { stops += 1; } });
+  assert.deepEqual([stops, exits], [1, [143]]);
+  assert.deepEqual(proc.eventNames(), [], 'no handler stays after the run');
+});
+
+test('START is announced once for a real review, and not for a step that reuses a saved one', async () => {
+  const f = fixture();
+  let starts = 0;
+  const onStart = () => { starts += 1; };
+  assert.equal((await early(f, { onStart })).started, true);
+  assert.equal(starts, 1);
+  writeFileSync(f.counter, JSON.stringify({ branch: BRANCH, runs: [] }));
+  const again = await early(f, { onStart });
+  assert.equal(f.calls.length, 1, 'the second step reused the saved review');
+  assert.deepEqual([again.started, starts], [false, 1]);
 });
