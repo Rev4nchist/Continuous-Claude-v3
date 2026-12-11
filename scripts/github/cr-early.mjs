@@ -15,7 +15,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bothSidePaths, changedFiles, countedRuns, crPaths, defaultCrRunner, fetchBase, guardBaseOf, isDocsOnly, makeGit, resolveBaseCommit, resolveConfig, runCodeRabbit } from './pre-pr.mjs';
+import { bothSidePaths, changedFiles, countedRuns, crPaths, defaultCrRunner, fetchBase, guardBaseOf, isDocsOnly, killActiveCr, killTree, makeGit, resolveBaseCommit, resolveConfig, runCodeRabbit } from './pre-pr.mjs';
 import { cliCapOf } from './cr-paid.mjs';
 import { liveRecordsRoot } from '../eval/review-eval/band-state.mjs';
 import { realSamples } from '../coordination/run-lock.mjs';
@@ -68,12 +68,26 @@ function refusal({ treeClean, goHead, head, v710Exit, rows }) {
 
 const readPasses = (r) => r.freeGB >= MIN_FREE_GB && r.loadPct < MAX_LOAD;
 
+/** Stop the live review child. By pid first: a closed terminal gives node about 5 s, and the tree walk takes that long. */
+const stopReviewChild = () => killActiveCr((c) => {
+  try { process.kill(c.pid, 'SIGKILL'); } catch { /* gone already */ }
+  killTree(c.pid);
+});
+
+/** A signal ends this process with no 'exit' event unless a handler asks for one. Returns the call that removes the handlers. */
+function stopOnSignal(proc, stop) {
+  const signals = [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(process.platform === 'win32' ? [['SIGBREAK', 149]] : [])];
+  const handlers = [['exit', stop], ...signals.map(([signal, code]) => [signal, () => { stop(); proc.exit(code); }])];
+  for (const [name, handler] of handlers) proc.on(name, handler);
+  return () => { for (const [name, handler] of handlers) proc.removeListener(name, handler); };
+}
+
 /**
  * { ok, lines }. `o` holds the options of runCodeRabbit plus the facts the caller read (treeClean, goHead, v710Exit) and the seams
- * reads, sleep and lockFile. `onStart` runs once, right before the review, so the START line is written only for a run that starts.
+ * reads, sleep, lockFile, proc and stopChild. `onStart` runs once, when a review really starts: a reuse or a skip announces nothing.
  */
 export async function earlyReview(o) {
-  const { treeClean, goHead, v710Exit, reads = machineRead, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), lockFile = defaultLockFile(), onStart = () => {}, ...run } = o;
+  const { treeClean, goHead, v710Exit, reads = machineRead, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), lockFile = defaultLockFile(), onStart = () => {}, proc = process, stopChild = stopReviewChild, ...run } = o;
   const no = (why) => ({ ok: false, started: false, lines: [`REFUSED: ${why}. No CLI review was started.`] });
   const counter = crPaths(run.root, run.branch, run.base).counter;
   const why = refusal({ treeClean, goHead, head: run.head, v710Exit, rows: counterRows(counter) });
@@ -84,13 +98,20 @@ export async function earlyReview(o) {
   const second = await reads();
   if (!readPasses(second)) return no(`second machine read: ${second.freeGB.toFixed(1)} GB free, load ${second.loadPct}`);
   if (!takeLock(lockFile, { pid: process.pid, branch: run.branch, at: new Date().toISOString() })) return no(`another early review holds ${lockFile}`);
-  try {
+  const removeHandlers = stopOnSignal(proc, stopChild);
+  let started = false;
+  const onSpawned = (spawned) => {
+    if (!spawned || started) return;
+    started = true;
     onStart();
+  };
+  try {
     const refuse = () => ({ ok: false, reason: 'early-review' });
     // early: the counter row says so from its first write, under the CLI lock. This script writes the counter nowhere else.
-    const r = await runCodeRabbit({ ...run, capOverride: null, claimRun2: refuse, claimOverride: refuse, early: true });
-    return { ok: r.status === 'PASS', started: true, status: r.status, lines: [`${r.status} coderabbit - ${r.detail}`, ...(r.notes ?? []).map((n) => `    ${n}`)] };
+    const r = await runCodeRabbit({ ...run, capOverride: null, claimRun2: refuse, claimOverride: refuse, early: true, onSpawned });
+    return { ok: r.status === 'PASS', started, status: r.status, lines: [`${r.status} coderabbit - ${r.detail}`, ...(r.notes ?? []).map((n) => `    ${n}`)] };
   } finally {
+    removeHandlers();
     rmSync(lockFile, { force: true });
   }
 }
