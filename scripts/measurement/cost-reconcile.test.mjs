@@ -444,6 +444,15 @@ test('A1 reconcile() reports the API pool ledgers: a line per pool, a warn at 80
   }
 });
 
+test('A2 reconcile() fails both pools when --api-state names a folder with no ledger', () => {
+  const env = makeEnv([cleanSession(1)]);
+  const apiState = join(env.root, 'empty-api-state');
+  mkdirSync(apiState, { recursive: true });
+  const { lines, exitCode } = reconcile(opts(env, { apiState }));
+  assert.deepEqual(kinds(lines, 'finding').filter((f) => f.code === 'api-ledger').map((f) => [f.pool, f.level]), [['A', 'fail'], ['B', 'fail']]);
+  assert.equal(exitCode, 1);
+});
+
 test('E5 the fake clean session gives the hand-made residual per model and per session', () => {
   const env = makeEnv([cleanSession(1)]);
   const { lines } = reconcile(opts(env));

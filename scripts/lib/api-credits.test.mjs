@@ -834,3 +834,78 @@ test('F13: the CLI refuses a moved decision store', () => {
   try { execFileSync(process.execPath, [cli, 'correct', '--id', 'x', '--usd', '1'], { env: { ...process.env, CCV3_DECISIONS_FILE: path.join(TMP, 'd.json') }, stdio: 'pipe' }); } catch (err) { out = String(err.stderr); }
   assert.match(out, /decision store may not be moved/);
 });
+
+// ---------- pre-slot review rows (aegis and critic on 506cc15d) ----------
+
+test('R1: live mode refuses a moved home folder', async () => {
+  const was = process.env.USERPROFILE;
+  await withEnv({}, () => {
+    process.env.USERPROFILE = fresh('moved');
+    process.env.HOME = process.env.USERPROFILE;
+    try { assert.throws(() => createApiCredits({ live: true }), /home folder/); } finally {
+      if (was === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = was;
+      delete process.env.HOME;
+    }
+  });
+});
+
+test('R2: a refused live start still takes the pool keys out of process.env', async () => {
+  await withEnv({ CCV3_MAX_API_KEY: KEY, ANTHROPIC_API_KEY: 'x' }, () => {
+    assert.throws(() => createApiCredits({ live: true }), /ANTHROPIC_API_KEY/);
+    assert.equal(process.env.CCV3_MAX_API_KEY, undefined);
+  });
+});
+
+test('R3: a UTF-16 profile and a shell profile that name a pool key refuse', () => {
+  for (const [rel, encode] of [['Documents/PowerShell/profile.ps1', (t) => Buffer.from('﻿' + t, 'utf16le')], ['.bashrc', (t) => Buffer.from(t)], ['.bash_profile', (t) => Buffer.from(t)], ['Documents/WindowsPowerShell/Microsoft.VSCode_profile.ps1', (t) => Buffer.from(t)]]) {
+    const home = fresh('enc');
+    mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
+    writeFileSync(path.join(home, rel), encode('CCV3_MAX_API_KEY=x'));
+    assert.match(seam.fileLevelCheck({ home, root: home, programFiles: home }) ?? '', /names a pool key/, rel);
+  }
+});
+
+test('R4: a batch id is set once', () => {
+  const file = stateFile(fresh('attach'), 'B');
+  const { id } = reserve(file, { pool: 'B', microUsd: 1000, kind: 'batch', models: { a: MODEL } }, { now: NOW });
+  assert.equal(ledger.setBatchId(file, id, 'msgbatch_one').ok, true);
+  assert.equal(ledger.setBatchId(file, id, 'msgbatch_two').ok, false);
+  assert.equal(readState(file).open[0].batchId, 'msgbatch_one');
+});
+
+test('R5: the console verb refuses an amount that is not a plain number', () => {
+  const home = fresh('amount');
+  for (const usd of ['', ' ', '1e3', 'x']) {
+    assert.throws(() => execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'console', '--pool', 'B', '--usd', usd], { env: { ...process.env, USERPROFILE: home, HOME: home }, stdio: 'pipe' }), undefined, JSON.stringify(usd));
+  }
+  assert.equal(existsSync(stateFile(path.join(home, '.claude', 'state'), 'B')), false);
+});
+
+test('F13: a declined question can be asked again; a failed write leaves a failed audit line', async () => {
+  await unknownRow(async ({ decisions, run }) => {
+    run(0.1);
+    tap(decisions, offers(decisions)[0], 'Keep the row');
+    assert.equal(run(0.1).reason, 'declined');
+    assert.equal(run(0.1).reason, 'needs-tap');
+  });
+  await unknownRow(async ({ stateDir, id, file, decisions }) => {
+    const { correct } = await import('./api-correct.mjs');
+    const run = (io) => correct({ stateDir, id, usd: 0.1, now: NOW, io });
+    run();
+    tap(decisions, offers(decisions)[0], 'Set the row to $0.10');
+    assert.throws(() => run({ rename: () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); } }), /ledger write failed/);
+    assert.equal(readState(file).rows[0].status, 'unknown');
+    const lines = readFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).result);
+    assert.deepEqual(lines, ['intent', 'failed']);
+  });
+});
+
+test('R6: a script that only removes ANTHROPIC_API_KEY passes the ratchet; one that reads it does not', () => {
+  const repo = repoWith({
+    'scripts/a.ps1': 'Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue\n', 'scripts/b.mjs': 'delete env.ANTHROPIC_API_KEY;\n',
+    'scripts/c.sh': 'unset ANTHROPIC_API_KEY\n', 'scripts/d.bat': 'set "ANTHROPIC_API_KEY="\r\n', 'scripts/e.py': 'env.pop("ANTHROPIC_API_KEY", None)\n',
+    'scripts/f.test.mjs': 'process.env.ANTHROPIC_API_KEY = "x";\n', 'scripts/g.mjs': 'const k = process.env.ANTHROPIC_API_KEY;\n',
+    'scripts/h.mjs': 'const isLiveRequest = true;\n', 'scripts/i.mjs': 'delete env.ANTHROPIC_API_KEY; send(process.env.ANTHROPIC_API_KEY);\n',
+  });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/g.mjs', 'scripts/i.mjs']);
+});
