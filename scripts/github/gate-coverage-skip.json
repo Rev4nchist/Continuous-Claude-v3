@@ -958,6 +958,10 @@
     {
       "path": "scripts/github/pr-checkpoint-repo.test.mjs",
       "reason": "pre-pr gate github-tests only; CI has no step; the file was run alone at the head (card decision-gate-origin-repo-aware)"
+    },
+    {
+      "path": "scripts/github/cr-early.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card prepr-cli-early)"
     }
   ],
   "deadGates": []
