@@ -425,6 +425,20 @@ test('the caller ratchet passes on this repo and fails on a new caller', () => {
   assert.deepEqual(scanCallers(repo).added, ['scripts/c0.mjs', 'scripts/c1.mjs', 'scripts/c2.mjs', 'scripts/c3.mjs']);
 });
 
+test('the ratchet flags a file that builds a request with liveRequest, also a baseline caller and the rest of the seam', () => {
+  const repo = fresh('request');
+  const git = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: 'ignore' });
+  git('init', '-q');
+  const own = ['scripts/lib/api-credits.mjs', 'scripts/lib/api-credits.test.mjs', 'scripts/lib/api-credits-callers.mjs'];
+  const others = ['scripts/lib/api-ledger.mjs', 'scripts/new.mjs', 'scripts/rules/rule-router-probe.mjs'];
+  for (const f of [...own, ...others]) {
+    mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
+    writeFileSync(path.join(repo, f), "import { liveRequest } from './api-credits.mjs';\n");
+  }
+  git('add', '-A');
+  assert.deepEqual(scanCallers(repo).added, others);
+});
+
 test('cost-reconcile reads the pool ledgers: month to date, warn at 80 percent, fail at 90, fail on a broken file', async () => {
   const { apiSection } = await import('../measurement/cost-reconcile-lib.mjs');
   const dir = fresh('recon');
