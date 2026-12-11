@@ -87,3 +87,52 @@ test('GW3: the migration check fails on no files and on a planted public table',
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('GW6: pre-pr and CI judge the hook registrations of the template, not the live settings', () => {
+  const gate = gatesFor(['.claude/settings.json.template']).find((g) => g.id === 'hook-contract');
+  assert.equal(gate.args[0], 'scripts/ratchets/hook-contract-template.mjs');
+  assert.ok(job('ratchets').includes('node scripts/ratchets/hook-contract-template.mjs'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'guards-wire-'));
+  try {
+    const empty = path.join(dir, 'broken.template');
+    writeFileSync(empty, JSON.stringify({ hooks: {} }));
+    const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, gate.args[0]), ...args], { cwd: ROOT, encoding: 'utf8', windowsHide: true }).status;
+    assert.equal(run(), 0, 'the repo template passes');
+    assert.equal(run('--template', empty), 1, 'a template with no registrations must fail');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('GW7: every file a guard reads runs its gate', () => {
+  const listed = [...read('scripts/coordination/liveness-predicate-guard.mjs').matchAll(/\{ file: '([^']+)'/g)].map((m) => m[1]);
+  assert.ok(listed.length >= 7, `read ${listed.length} guarded files`);
+  const trees = JSON.parse(/const TREES = (\[[^\]]*\])/.exec(read('scripts/coordination/lane-path-guard.mjs'))[1].replaceAll("'", '"'));
+  const rows = [
+    ...listed.map((f) => ['liveness-predicate', f]),
+    ...trees.map((t) => ['lane-path', `${t}/x.md`]),
+    ['hook-contract', '.claude/hooks/package.json'],
+    ['hook-contract', 'scripts/hooks/trace-marker-check.mjs'],
+  ];
+  for (const [id, file] of rows) assert.ok(gatesFor([file]).some((g) => g.id === id), `${file} does not run ${id}`);
+});
+
+test('GW8: no guard step is switched off, and the lane-path baseline of CI is the one of the base branch', () => {
+  const live = job('ratchets').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.doesNotMatch(live, /\|\| true|continue-on-error/);
+  assert.match(live, /lane-path-guard\.mjs "\$\{base\[@\]\}"/);
+  assert.match(live, /git show "\$\{BASE_SHA\}:scripts\/coordination\/lane-path-guard\.baseline\.json"/);
+});
+
+test('GW9: the lint runner says ENV when no venv holds the tool', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'guards-wire-'));
+  try {
+    cpSync(path.join(ROOT, 'scripts/ratchets/opc-lint-run.mjs'), path.join(dir, 'scripts', 'ratchets', 'opc-lint-run.mjs'), { recursive: true });
+    mkdirSync(path.join(dir, 'opc'));
+    const r = spawnSync(process.execPath, [path.join(dir, 'scripts', 'ratchets', 'opc-lint-run.mjs'), '--tool', 'ruff'], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_CEILING_DIRECTORIES: tmpdir() } });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /ENV: no ruff in opc\/\.venv/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

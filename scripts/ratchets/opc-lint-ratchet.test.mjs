@@ -16,12 +16,13 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'opc-lint-ratchet.mjs');
 
-function run({ tool, report, baseline, prev, files = 3 }) {
+function run({ tool, report, baseline, prev, prevPath, files = 3 }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'opc-lint-'));
   try {
     const at = (name, text) => { const p = path.join(dir, name); writeFileSync(p, text); return p; };
     const args = [SCRIPT, '--tool', tool, '--root', dir, '--report', at('report', report), '--baseline', at('base.json', JSON.stringify(baseline))];
     if (prev) args.push('--prev', at('prev.json', JSON.stringify(prev)));
+    if (prevPath) args.push('--prev', path.join(dir, prevPath));
     if (tool === 'ruff') args.push('--files', at('files.txt', Array.from({ length: files }, (_, i) => `f${i}.py`).join('\n')));
     // ruff writes absolute paths: the report tokens {root} become the temp root.
     writeFileSync(path.join(dir, 'report'), report.replaceAll('{root}', dir.replaceAll('\\', '\\\\')));
@@ -75,4 +76,10 @@ test('LR5: backslash and slash paths are one key', () => {
   const baseline = base({ 'src/a.py::arg-type': 1 });
   assert.equal(run({ tool: 'mypy', report: mypy([mypyLine('src\\a.py', 'arg-type')]), baseline }).code, 0);
   assert.equal(run({ tool: 'mypy', report: mypy([mypyLine('src/a.py', 'arg-type')]), baseline }).code, 0);
+});
+
+test('LR6: a --prev file that is not there is not checked, never a silent skip of the shrink check', () => {
+  const r = run({ tool: 'ruff', report: ruff(), baseline: base({}), prevPath: 'no-such-base.json' });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /not checked: .*no-such-base\.json/);
 });
