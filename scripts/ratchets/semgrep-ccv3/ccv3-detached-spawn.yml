@@ -1,0 +1,21 @@
+rules:
+  - id: ccv3-detached-spawn
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A hook starts a detached child itself. On Windows this opens a console window or loses the child.
+      Use spawnDetachedHidden from .claude/hooks/src/lib/spawn-hidden.ts.
+    paths:
+      include:
+        - ".claude/hooks/src/**"
+      exclude:
+        - ".claude/hooks/src/lib/spawn-hidden.ts"
+        - "**/__tests__/**"
+    patterns:
+      - pattern-either:
+          - pattern: "spawn($CMD, $ARGS, {..., detached: true, ...})"
+          - pattern: "spawn($CMD, {..., detached: true, ...})"
+          - pattern: "$CP.spawn($CMD, $ARGS, {..., detached: true, ...})"
+          - pattern: "$CP.spawn($CMD, {..., detached: true, ...})"
+    metadata:
+      source: ".coderabbit.yaml path_instructions (card llm-rules-to-semgrep)"

@@ -1,0 +1,36 @@
+rules:
+  - id: ccv3-shell-option
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A child process gets shell: true or a shell option that is not a fixed value. The shell then reads
+      the arguments. Pass an argv array and no shell.
+    # The scope of the CodeRabbit instruction this rule replaces: hook sources and scripts/github. Other scripts are not in it.
+    paths:
+      include:
+        - ".claude/hooks/src/**"
+        - "scripts/github/**"
+      exclude:
+        - "**/__tests__/**"
+        - "*.test.mjs"
+        - "*.cases.mjs"
+    patterns:
+      - pattern-either:
+          - pattern-inside: spawn(...)
+          - pattern-inside: spawnSync(...)
+          - pattern-inside: exec(...)
+          - pattern-inside: execSync(...)
+          - pattern-inside: execFile(...)
+          - pattern-inside: execFileSync(...)
+          - pattern-inside: $CP.spawn(...)
+          - pattern-inside: $CP.spawnSync(...)
+          - pattern-inside: $CP.execFile(...)
+          - pattern-inside: $CP.execFileSync(...)
+      - pattern: "{..., shell: $VALUE, ...}"
+      - pattern-not: "{..., shell: false, ...}"
+      - pattern-not: "{..., shell: undefined, ...}"
+      # A choice between a fixed string and none is fixed too (pre-plan-memory.ts picks cmd.exe on Windows).
+      - pattern-not: "{..., shell: $C ? \"...\" : undefined, ...}"
+      - pattern-not: "{..., shell: \"...\", ...}"
+    metadata:
+      source: ".coderabbit.yaml path_instructions (card llm-rules-to-semgrep)"

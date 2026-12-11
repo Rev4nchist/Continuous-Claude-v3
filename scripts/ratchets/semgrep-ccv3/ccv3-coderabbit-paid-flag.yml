@@ -1,0 +1,23 @@
+rules:
+  - id: ccv3-coderabbit-paid-flag
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      An argument list adds a CodeRabbit paid-usage or API-key flag. Only cr-paid.mjs posts a paid
+      comment, on Dave's priced tap.
+    paths:
+      include:
+        - "scripts/github/**"
+      exclude:
+        - "scripts/github/cr-paid.mjs"
+        - "*.test.mjs"
+        - "*.cases.mjs"
+    patterns:
+      - pattern-either:
+          - pattern: "[..., $FLAG, ...]"
+          - pattern: $LIST.push(..., $FLAG, ...)
+      - metavariable-regex:
+          metavariable: $FLAG
+          regex: ^['"`]--(use-credits|api-key)([=].*)?['"`]$
+    metadata:
+      source: ".coderabbit.yaml path_instructions, scripts/github/** (card llm-rules-to-semgrep)"
