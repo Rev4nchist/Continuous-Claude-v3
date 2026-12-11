@@ -16,7 +16,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as prePr from './pre-pr.mjs';
-import { acquire } from '../coordination/run-lock.mjs';
+import { acquire, releaseSync, waitForGrant } from '../coordination/run-lock.mjs';
+import { laneReporter } from './lib/prepr-armed.mjs';
+import { openStarts } from './land-wrap.mjs';
 
 const T0 = Date.parse('2026-12-10T23:00:00Z');
 const made = [];
@@ -124,4 +126,43 @@ test('why a head is new: first, same, merge of main, new commits, rewritten', ()
   assert.equal(why('a'), 'merge-main');
   assert.equal(why('a', gitOf({ ownCommits: 'c0ffee\n' })), 'new-commits');
   assert.equal(why('a', gitOf({ ancestor: false })), 'rewritten');
+});
+
+test('two queued heads run back to back: the second is granted within 90 s of the release', async () => {
+  const s = store();
+  let now = T0;
+  let releasedAt = null;
+  const deps = { ...s.d, now: () => now, sleep: async (ms) => {
+    now += ms;
+    if (!releasedAt && now - T0 >= 5 * 60_000) { releasedAt = now; releaseSync({ pid: 100, kind: 'pre-pr' }, s.d); }
+  } };
+  assert.equal((await acquire({ kind: 'pre-pr', pid: 100, holder: 'first' }, deps)).granted, true);
+  const r = await waitForGrant({ kind: 'pre-pr', pid: 101, holder: 'second', maxRunning: 1 }, deps, { maxMs: 4 * 60 * 60_000 });
+  assert.equal(r.granted, true);
+  assert.ok(releasedAt !== null && now >= releasedAt, 'not before the first run freed its place');
+  assert.ok(now - releasedAt <= 90_000, `idle gap ${(now - releasedAt) / 1000} s`);
+});
+
+test('the START row names why the head is new', async () => {
+  const calls = [];
+  await prePr.takeRunLock({ bodyPath: 'body.md', why: () => 'merge-main', factsOf: () => ({ head: 'aaaaaaa1', heavy: false }), lock: fakeLock(calls), say: () => {}, install: () => {}, pid: 101 });
+  assert.equal(calls.find((c) => c[0] === 'log' && c[1].event === 'start')[1].why, 'merge-main');
+});
+
+test('the lane lines are the words land-wrap reads, and a failed write is printed', () => {
+  const sent = [];
+  const said = [];
+  const report = laneReporter({ lane: 'card-x', say: (l) => said.push(l), run: (cmd, args) => { sent.push(args.slice(1)); return { status: sent.length === 2 ? 1 : 0 }; } });
+  report({ word: 'START', head: 'bbbbbbb2' });
+  assert.equal(openStarts([{ id: 'card-x', state: 'active', note: sent[0][2] }]).length, 1, 'START reads as an open run');
+  assert.equal(sent[1][0], 'say');
+  assert.equal(said.length, 1, 'the failed say is printed');
+  report({ word: 'END', head: 'bbbbbbb2', result: 'PASS' });
+  assert.deepEqual(openStarts([{ id: 'card-x', state: 'active', note: sent[2][2] }]), [], 'END closes it');
+});
+
+test('a run stopped by an error still writes its END line', () => {
+  const lines = [];
+  prePr.endRowAtExit(3, { state: { started: { pid: 1, head: 'bbbbbbb2', at: T0, report: (e) => lines.push(e) }, ended: false }, lock: { logRun: () => {} } });
+  assert.deepEqual(lines, [{ word: 'END', head: 'bbbbbbb2', result: 'ERROR' }]);
 });

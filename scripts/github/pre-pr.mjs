@@ -140,6 +140,7 @@ import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservatio
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
 import { claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase, ownerRepo } from './lib/merge-base.mjs';
+import { QUEUE_WAIT_MS, laneOfBranch, laneReporter, lastGateHead, queueRefusal, whyNewHead } from './lib/prepr-armed.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
 import { stateRoot } from './local-review/record.mjs';
@@ -2687,7 +2688,7 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
 
 // ---------- CLI ----------
 
-const USAGE = 'usage: node scripts/github/pre-pr.mjs --body <evidence-draft.md> [--base main] [--skip-cr] [--keep-going] [--cr-timeout-min N] [--wait-lock] [--json] [--cli-cap-usd N] [--cli-extra-run] [--preflight]\n       node scripts/github/pre-pr.mjs --merge-base [--base main]   (merges fork/<base> into the branch and stops: no gates, no lock, no CLI, no push)';
+const USAGE = 'usage: node scripts/github/pre-pr.mjs --body <evidence-draft.md> [--base main] [--skip-cr] [--keep-going] [--cr-timeout-min N] [--wait-lock] [--queue] [--json] [--cli-cap-usd N] [--cli-extra-run] [--preflight]\n       node scripts/github/pre-pr.mjs --merge-base [--base main]   (merges fork/<base> into the branch and stops: no gates, no lock, no CLI, no push)';
 
 function option(args, name) {
   const i = args.indexOf(name);
@@ -2740,16 +2741,18 @@ export function runFacts(root, base, git = makeGit(root)) {
  * place in turn, then exits 75. A lock error: in warn mode the run goes on; in grant mode it is tried 3 more times, 10 s apart, then exit 75 (M6).
  * The lock is freed at exit. GRANTED is not safe from a change of main: the pin keeps the run on its base, and git:behind is a check at the start.
  * Returns { file, onPhase } on a grant: onPhase(phase) writes the phase of this lock (test, then cr). Every dep is a seam for a test.
+ * `queue` (--queue) is an armed run: { maxWaitMs, merge(), report(event) }. It asks for one running pre-pr only, merges main after the grant and
+ * before the START row, and writes its own START line. `why()` names why the head is new, for the START row.
  */
-export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE_LOCK, say = console.error, exit = process.exit, sleep = sleepMs, install = installRunLockHandlers, pid = process.pid }) {
+export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE_LOCK, say = console.error, exit = process.exit, sleep = sleepMs, install = installRunLockHandlers, pid = process.pid, queue = null, why = null }) {
   install(); // before a wait: a wait record is freed at exit and on a signal
   const holder = `pre-pr ${path.basename(bodyPath)}`;
   let askedHeavy = false; // the heavy flag of the last ask: the lock was granted with it
-  const optsNow = () => { const o = { kind: 'pre-pr', pid, holder, ...factsOf() }; askedHeavy = o.heavy === true; return o; };
+  const optsNow = () => { const o = { kind: 'pre-pr', pid, holder, ...factsOf(), ...(queue ? { maxRunning: 1 } : {}) }; askedHeavy = o.heavy === true; return o; };
   let r;
   for (let attempt = 0; r === undefined; attempt += 1) {
     try {
-      r = wait ? await lock.waitForGrant(optsNow) : await lock.acquire(optsNow());
+      r = wait ? await lock.waitForGrant(optsNow, undefined, queue ? { maxMs: queue.maxWaitMs } : undefined) : await lock.acquire(optsNow());
     } catch (err) {
       const why = String(err?.message ?? err).split('\n')[0];
       if (lock.mode() !== 'grant') { say(`pre-pr: the run lock is not available (${why}); the run goes on`); return undefined; }
@@ -2764,10 +2767,21 @@ export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE
     exit(EXIT_LOCK_WAIT);
     return undefined;
   }
+  if (queue) {
+    let merged;
+    try { merged = await queue.merge(); } catch (err) { merged = { ok: false, lines: [`pre-pr: the merge of main stopped: ${String(err?.message ?? err).split('\n')[0]}`] }; }
+    for (const line of merged.lines ?? []) say(line);
+    if (!merged.ok) {
+      say('pre-pr: no run. The lock is freed. A merged head stays as it is: send the seat the lines above.');
+      exit(1);
+      return undefined;
+    }
+  }
   const facts = factsOf();
   say(`PRE-PR START pid ${pid} head ${facts.head ?? 'none'} ${facts.heavy ? 'heavy' : 'light'} free ${r.freeGB} load ${r.loadPct} mode ${r.mode}`);
-  lock.logRun({ event: 'start', pid, head: facts.head, heavy: facts.heavy, free: r.freeGB, load: r.loadPct, mode: r.mode });
-  if (lock === LIVE_LOCK) runLog.started = { pid, head: facts.head ?? null, at: Date.now() }; // a test's fake lock leaves the process state alone
+  lock.logRun({ event: 'start', pid, head: facts.head, heavy: facts.heavy, free: r.freeGB, load: r.loadPct, mode: r.mode, ...(why ? { why: why() } : {}) });
+  queue?.report({ word: 'START', head: facts.head });
+  if (lock === LIVE_LOCK) runLog.started = { pid, head: facts.head ?? null, at: Date.now(), report: queue?.report }; // a test's fake lock leaves the process state alone
   if (facts.heavy && !askedHeavy) {
     // A commit in the read window: the grant read light, this run's own change read finds the hooks-vitest gate. The lock turns heavy for the next ask; no limit is checked again.
     try { if (lock.setHeavy({ file: r.file, pid }).changed) say('NOTE pre-pr: the change set runs the hooks-vitest gate, so the run lock is now marked heavy (the grant read it as light)'); } catch (err) { say(`pre-pr: could not set the run lock to heavy (${String(err?.message ?? err).split('\n')[0]}); the run goes on`); }
@@ -2790,6 +2804,7 @@ export function reportRunEnd({ pid, head, run, startedAt, now = Date.now(), lock
   const flakes = run.results.flatMap((x) => x.flakes ?? []);
   for (const file of flakes) say(`pre-pr: FLAKE ${file} (failed in the suite, passed alone)`);
   try { lock.logRun({ event: 'end', pid, head: head ?? null, result, failing, minutes, ...(flakes.length ? { flakes } : {}) }); } catch { /* a log problem never stops the run */ }
+  try { state.started?.report?.({ word: 'END', head: head ?? 'none', result }); } catch { /* the line is printed by the reporter; it never stops the run */ }
 }
 
 /**
@@ -2800,7 +2815,8 @@ export function endRowAtExit(code, { state = runLog, lock = LIVE_LOCK, now = Dat
   try {
     if (!state.started || state.ended) return false;
     state.ended = true;
-    const { pid, head, at } = state.started;
+    const { pid, head, at, report } = state.started;
+    try { report?.({ word: 'END', head: head ?? 'none', result: 'ERROR' }); } catch { /* the END row below still goes */ }
     lock.logRun({ event: 'end', pid, head: head ?? null, result: 'ERROR', failing: null, exitCode: code, minutes: Number(((now - at) / MIN).toFixed(1)) });
     return true;
   } catch { return false; }
@@ -2976,7 +2992,8 @@ async function main() {
   if (timeoutProblem) console.error(`pre-pr: ${timeoutProblem}`);
   const base = option(args, '--base') ?? 'main';
   const capOverride = capOverrideOfArgs(args, root);
-  const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
+  const queued = args.includes('--queue');
+  const wait = queued || args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
   const summaryFail = summaryBeforeLock({ root, base });
   const earlyFail = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
@@ -2991,7 +3008,17 @@ async function main() {
     }
     process.exit(1);
   }
-  const held = await takeRunLock({ bodyPath, wait, factsOf: () => {
+  const armed = queued ? await armQueue({ root, base, mode, bodyText, bodyPath: path.resolve(bodyPath), capOverride }) : null;
+  if (armed?.refusal) {
+    console.log(`RESULT FAIL: not armed (${armed.refusal}). Nothing was queued; run pre-pr the usual way.`);
+    process.exit(1);
+  }
+  const why = () => {
+    const git = makeGit(root);
+    const headRun = git(['rev-parse', 'HEAD']);
+    return whyNewHead({ lastHead: lastGateHead(gateLogPath(), git(['branch', '--show-current']).stdout.trim()), head: headRun.stdout.trim(), git });
+  };
+  const held = await takeRunLock({ bodyPath, wait, why, queue: armed?.queue ?? null, factsOf: () => {
     const git = makeGit(root);
     const remote = mode === 'app' ? appRunOf(git).contract?.remote : null;
     return runFacts(root, base, remote ? onRemote(git, remote) : git);
@@ -3017,6 +3044,43 @@ async function main() {
   }
   process.exit(run.ok ? 0 : 1);
 }
+
+/**
+ * The arm step of --queue: { refusal } or { queue }. It takes no place. The seat facts and the V7.10 check are loaded here, not at the top:
+ * v710-check.mjs imports this file.
+ */
+async function armQueue({ root, base, mode, bodyText, bodyPath, capOverride }) {
+  if (mode !== 'ccv3') return { refusal: '--queue is for this repo only' };
+  const git = makeGit(root);
+  const branch = git(['branch', '--show-current']).stdout.trim();
+  const lane = laneOfBranch(branch);
+  if (!lane) return { refusal: `the branch ${branch || '(none)'} is not a card branch` };
+  if (fetchBase(root, base)?.state !== 'ok') return { refusal: `the fetch of ${FORK}/${base} failed` };
+  const [{ readRows }, { v710Check }, { bandOf }] = await Promise.all([import('../coordination/seat-facts.mjs'), import('../coordination/v710-check.mjs'), import('./review-router.mjs')]);
+  const goRow = readRows({ kind: 'go', lane }).map(({ row }) => row).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1) ?? null;
+  const head = git(['rev-parse', 'HEAD']).stdout.trim();
+  const keeps = (newHead) => v710Check({ cwd: root, go: goRow.head, head: newHead, files: goRow.files });
+  const baseCommit = resolveBaseCommit(git, base);
+  const config = resolveConfig({ root, git });
+  const band = baseCommit ? bandOf(changedFiles(git, base, baseCommit).paths, config) : null;
+  const run2 = peekCliRun2({ root, branch, head, base, config, git, capOverride });
+  const refusal = queueRefusal({ band, goRow, v710Exit: goRow ? keeps(head).exitCode : 1, capFlag: capOverride !== null, run2: run2.needed !== false });
+  if (refusal) return { refusal };
+  // The quick checks of the run, now: a FAIL found after the grant costs the slot. git:behind is not one of them, the merge settles it.
+  const quick = await runPreflight({ root, mode, base, bodyText, bodyPath });
+  const failed = quick.results.find((r) => r.status === 'FAIL' && r.step !== 'git:behind');
+  if (failed) return { refusal: `${failed.step} fails: ${failed.detail}` };
+  const merge = async () => {
+    const merged = mergeBase({ git, base, fork: FORK, fetch: (a) => fetchBase(root, a.base), openPr: ({ branch: b }) => defaultOpenPr({ git, fork: FORK, branch: b }) });
+    if (!merged.ok) return merged;
+    const check = keeps(merged.newHead);
+    return { ok: check.exitCode === 0, lines: [...merged.lines.filter((l) => !/keep a seat GO|then push/.test(l)), ...check.lines] };
+  };
+  console.error(`pre-pr: armed ${branch} at ${head.slice(0, 8)} (GO ${goRow.head.slice(0, 8)}). It waits up to ${QUEUE_WAIT_MS / 3_600_000} hours. Do not change the branch.`);
+  return { queue: { maxWaitMs: QUEUE_WAIT_MS, merge, report: laneReporter({ lane, say: (l) => console.error(l) }) } };
+}
+
+export { queueRefusal, whyNewHead };
 
 function isDirectRun() {
   if (!process.argv[1]) return false;

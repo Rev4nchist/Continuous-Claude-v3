@@ -477,7 +477,10 @@ function prePrRefusals({ opts, live, unlocked, own, now, freeGB, refuse, limits 
   const inTest = tests.length + unlocked.length;
   const heavyTest = tests.filter(heavyOf).length + unlocked.length;
   if (freeGB < PRE_PR_MIN_FREE_GB && !live.some((r) => r.kind === 'loop')) refuse('memory', `free memory ${num(freeGB)} GB under ${PRE_PR_MIN_FREE_GB} GB`);
-  if (inTest >= limits.test) refuse('slots', `${inTest} pre-pr runs in the test phase, the limit in force is ${limits.test} (${limits.source})`);
+  // An armed run (pre-pr --queue, card prepr-wait-queue) asks for its own, lower limit: it must not start beside a running one.
+  const armed = Number.isInteger(opts.maxRunning) && opts.maxRunning >= 1 && opts.maxRunning < limits.test;
+  const most = armed ? opts.maxRunning : limits.test;
+  if (inTest >= most) refuse('slots', `${inTest} pre-pr runs in the test phase, the limit in force is ${most} (${armed ? 'this run asks for it' : limits.source})`);
   if (opts.heavy === true && heavyTest >= limits.heavy) refuse('heavy', `${heavyTest} heavy pre-pr run in the test phase (it runs the hooks-vitest gate), the heavy limit in force is ${limits.heavy} (${limits.source})`);
   const since = own?.waitSince ?? now;
   const orderOf = (r) => r.waitSince ?? r.startedAt;
