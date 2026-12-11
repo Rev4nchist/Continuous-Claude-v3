@@ -159,7 +159,7 @@ command. A script builds each question, so you do not choose the options or thei
 | 4 Paid round | `Paid round` | `node scripts/github/ship-ask.mjs paid-round --pr <N> --json` | nothing: the first option is "No, keep it free". A Yes row exists only on cr-paid ALLOW; ESCALATE or no verdict gives "No" and "Stop here" |
 | 5 Land | `Land` | `node scripts/github/ship-ask.mjs land --pr <N> --json` | `pwsh -File scripts/github/land-pr.ps1 -Pr <N>` |
 
-- A ship-ask exit code other than 0 means no question can be asked (the reason is on stderr). Do not ask. "No question needed" means run the draft create alone.
+- A ship-ask exit code other than 0 means no question can be asked (the reason is on stderr). Do not ask. "No question needed" depends on the step. For open-pr it means run the draft create alone. For land it means the review pick "No review, land when READY" already recorded the Land tap for this head: wait for READY and the seat's go, then run `land-pr.ps1`.
 - The `decision-ledger` hook records only an exact option label. Free text, Esc, a timeout, an empty answer or
   an array records nothing. The hook then says "re-ask n of 2". Ask again, at most 2 times. After that, say
   "Nothing was recorded" and stop. The PR stays a draft.
@@ -182,7 +182,7 @@ command. A script builds each question, so you do not choose the options or thei
   - A `go` or `go-kept` row is at the head.
   When the stamp names the head and a GO row is at it, `ship-ask open-pr --json` asks nothing. After a gate deny, ask with `ship-ask open-pr --gate-denied --json`.
   Anything else is denied as before: then ask the Open PR tap. That covers a chained command, `gh pr create`, a skipped review for another reason and a subagent.
-  The allow is logged. Land keeps its tap. Known limits, shown to Dave at the Land tap:
+  The allow is logged. Land keeps its tap, except when the HIGH or CRITICAL review pick "No review, land when READY" recorded it for this head. Known limits, shown to Dave at the Land tap:
   - The GO store and the stamp are plain files. The lock stops tool writes and plain shell text.
   - It does not stop code that imports `writeRow`, a set `CLAUDE_CODE_SESSION_ID`, a path built in code, or a junction.
   - A GO row never expires and has no revoke row. The 24 hour stamp age bounds it.

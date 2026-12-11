@@ -132,6 +132,11 @@ test('LP5: "No review, land on CI", the paid row and the wait row write no land 
   tap(labelOf(paid.ask(), /^CodeRabbit review/), 'cli');
   assert.equal(paid.confirm('coderabbit', { FAKE_GH_HEAD: HEAD }).status, 0);
   assert.equal(D.decisionRowRead(land()), null, 'a paid pick lands nothing');
+  const wait = setup();
+  tap(labelOf(wait.ask(), /^Keep as draft/), 'cli');
+  // The wait pick records nothing (the PR stays a draft), so the confirm is refused; it must write no land decision either way.
+  assert.notEqual(wait.confirm('wait', { FAKE_GH_HEAD: HEAD }).status, 0, 'wait records nothing');
+  assert.equal(D.decisionRowRead(land()), null, 'the wait row lands nothing');
 });
 
 test('LP6: a PR head that is not the picked head, or a failed GitHub read, writes no land decision; the record stays and the review tap is used', () => {
@@ -168,6 +173,11 @@ test('LP8: a confirm by default or auto never writes a land decision, and a conf
   const none = setup();
   assert.notEqual(none.confirm('none', { FAKE_GH_HEAD: HEAD }).status, 0, 'no tap, no record');
   assert.equal(D.decisionRowRead(land()), null);
+  // --by auto: a tap on the row is not the confirm's tap; whatever the confirm does, it writes no land decision.
+  const auto = setup();
+  tap(labelOf(auto.ask(), ROW), 'cli');
+  auto.confirm('none', { FAKE_GH_HEAD: HEAD }, 'auto');
+  assert.equal(D.decisionRowRead(land()), null, 'auto writes no land decision');
 });
 
 test('LP9: land-decision.mjs accepts the pick row for this head, refuses another head, and uses it up after the merge', () => {
@@ -193,4 +203,34 @@ test('LP10: the drop at a return to draft removes the land decision of the pick 
   assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
   assert.equal(D.decisionRowRead(land()), null, 'the pick row is gone');
   assert.ok(D.decisionRowRead(land(OTHER)), 'the Land-screen tap stays');
+});
+
+test('LP11: a later pick of another pathway at the same head removes the land decision of the earlier pick, and keeps a Land-screen tap', () => {
+  const t = setup({ labels: ['risk:high'] });
+  tap(labelOf(t.ask(), ROW), 'cli');
+  assert.equal(t.confirm('none', { FAKE_GH_HEAD: HEAD }).status, 0);
+  assert.equal(D.decisionRowRead(land())?.label, LAND_PICK_LABEL, 'the first pick wrote the land decision');
+  tap(labelOf(t.ask(), /^CodeRabbit review/), 'cli');
+  assert.equal(t.confirm('coderabbit', { FAKE_GH_HEAD: HEAD }).status, 0);
+  assert.equal(D.decisionRowRead(land()), null, 'the pick that said land is replaced: no land decision stays');
+  // A Land-screen tap at the same head is Dave's own tap: a later review pick must not remove it.
+  const s = setup({ labels: ['risk:high'] });
+  assert.equal(D.offerWrite({ step: 'land', key: KEY, head: HEAD, spec: { header: 'Land', question: 'q', options: [{ label: 'Land now (Recommended)' }, { label: 'Keep open' }] } }).ok, true);
+  assert.deepEqual(D.decisionRecord({ ...land(), label: 'Land now (Recommended)' }), { ok: true });
+  tap(labelOf(s.ask(), /^CodeRabbit review/), 'cli');
+  assert.equal(s.confirm('coderabbit', { FAKE_GH_HEAD: HEAD }).status, 0);
+  assert.equal(D.decisionRowRead(land())?.label, 'Land now (Recommended)', 'the Land-screen tap stays');
+});
+
+test('LP12: dropKey with landPick removes review, paid-round and pick land rows in one update, and keeps a Land-screen tap', () => {
+  const t = setup();
+  tap(labelOf(t.ask(), ROW), 'cli');
+  assert.deepEqual(D.decisionUse({ ...review(), landRow: true }).ok, true);
+  assert.equal(D.decisionRowRead(land())?.label, LAND_PICK_LABEL);
+  tap(labelOf(t.ask(), /^No review, land on CI/), 'cli');
+  assert.ok(D.decisionRowRead(review()), 'a review tap is open before the drop');
+  const r = D.dropKey({ steps: ['review', 'paid-round'], key: KEY, landPick: true });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(D.decisionRowRead(review()), null, 'the review tap is gone');
+  assert.equal(D.decisionRowRead(land()), null, 'the pick land row is gone in the same update');
 });

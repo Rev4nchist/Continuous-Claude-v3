@@ -386,6 +386,12 @@ export function decisionUse({ step, key, head, label, at, check, returnRow = fal
     if (!row) return { ok: false, reason: 'no-decision' };
     const paid = paidRound === true ? paidRowFrom(store, { key, head, row }) : null;
     const land = landRow === true ? landRowFrom(store, { key, head, row }) : null;
+    // A review tap that is NOT the land pick replaces an earlier land pick at this head (the same lock): the pick that said "land when READY" is no longer the pick.
+    // A Land-screen tap (another label) stays. Only a review step can have written a pick row.
+    if (step === 'review' && landRow !== true) {
+      const landId = idOf({ step: 'land', key, head });
+      if (store.decisions[landId]?.label === LAND_PICK_LABEL) delete store.decisions[landId];
+    }
     // `returnRow`: the used row's stamp, taken inside the lock before the delete (a paid confirm copies it; no other caller asks for it).
     return { ok: true, ...(returnRow === true ? { row: stampedRow(row) } : {}), ...(paid ? { paid } : {}), ...(land ? { land } : {}) };
   });
@@ -401,12 +407,16 @@ export const LAND_PICK_LABEL = 'Land when READY (from the review pick)';
 /**
  * Writes the land decision of a used review tap into the store under the lock the caller holds: step `land`, the key and head of the used tap, the label
  * LAND_PICK_LABEL, the tap's own tapAt and entry stamp. { ok: true } or { ok: false, reason }: no stamp, no yes (the same rule as the paid-round row).
- * It replaces an older land row of the same key and head, so a Land-screen tap at this head is overwritten by the later pick, never kept beside it.
+ * It replaces an older pick row of the same key and head. An older land row of another label (a Land-screen tap, Dave's own) stays as it is and is never overwritten:
+ * it already counts as the Land tap for this head, and a later drop must not remove it.
  */
 function landRowFrom(store, { key, head, row }) {
   const stamp = stampedRow(row);
   if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: 'no-stamp: the tap has no tap time or entry point' };
-  store.decisions[idOf({ step: 'land', key, head })] = { label: LAND_PICK_LABEL, at: new Date().toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
+  const landId = idOf({ step: 'land', key, head });
+  const older = store.decisions[landId];
+  if (older && older.label !== LAND_PICK_LABEL) return { ok: true, kept: true };
+  store.decisions[landId] = { label: LAND_PICK_LABEL, at: new Date().toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
 }
 
@@ -468,14 +478,21 @@ export function missBump({ step, key, head }) {
  * would lose the taps of every other PR. A store that is not there is a good empty drop.
  * Used when a PR goes back to draft: a tap Dave made for the old question must not record for the new one (card prflow-paid-run-guard).
  */
-export function dropKey({ steps, key } = {}) {
+export function dropKey({ steps, key, landPick = false } = {}) {
   if (!Array.isArray(steps) || steps.length === 0 || !steps.every((s) => STEPS.includes(s)) || !isText(key)) return { ok: false, reason: 'bad-drop: steps and key are needed' };
   const prefixes = steps.map((step) => `${step}\n${key}\n`); // the id of idOf, up to the head
+  const landPrefix = `land\n${key}\n`;
   return update((store) => {
     let dropped = 0;
     for (const group of [store.offers, store.decisions, store.misses]) {
       for (const id of Object.keys(group)) {
         if (prefixes.some((prefix) => id.startsWith(prefix))) { delete group[id]; dropped += 1; }
+      }
+    }
+    // `landPick`: in the SAME update, the land decisions of the key whose label is LAND_PICK_LABEL go too (a Land-screen tap stays). One lock, no half drop.
+    if (landPick === true) {
+      for (const id of Object.keys(store.decisions)) {
+        if (id.startsWith(landPrefix) && store.decisions[id]?.label === LAND_PICK_LABEL) { delete store.decisions[id]; dropped += 1; }
       }
     }
     return { ok: true, dropped };

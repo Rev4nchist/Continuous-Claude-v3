@@ -56,7 +56,7 @@ import { monthOf } from './cr-paid.mjs';
 import { answerKeyHitsOf } from './lib/answer-key.mjs';
 import { capacityFact, idleCapacity, parseRateLimitReply } from './lib/capacity-fact.mjs';
 import { askSpecOf, isLandRowLabel, ledgerConfirmCheck, ledgerStep, ledgerUse, slotStateOf } from './lib/checkpoint-ledger.mjs';
-import { DECISIONS_ENV, capCentsOfLabel, decisionKey, decisionsPath, dropKey, dropLandPick } from './lib/decisions.mjs';
+import { DECISIONS_ENV, capCentsOfLabel, decisionKey, decisionsPath, dropKey } from './lib/decisions.mjs';
 
 export { capacityFact, parseRateLimitReply };
 
@@ -1198,12 +1198,11 @@ export function landYesCheck({ pr, head, pathway, label, band, gh = ghRunner(pro
  */
 function runDrop(o) {
   const pr = Number(o['--pr']);
-  const r = dropKey({ steps: ['review', 'paid-round'], key: decisionKey({ pr }) });
+  // One update: the review and paid-round rows and the land decision of a "No review, land when READY" pick go together, at every head; a Land-screen tap stays
+  // (card high-pick-land-when-ready). A failure leaves the store as it was.
+  const r = dropKey({ steps: ['review', 'paid-round'], key: decisionKey({ pr }), landPick: true });
   if (!r.ok) return refuse(`the taps of PR #${pr} could not be cleared (${r.reason}). Nothing was dropped.${r.reason === 'unreadable-store' && r.detail ? ` ${r.detail}.` : ''}`);
-  // The land decision of a "No review, land when READY" pick goes too, at every head; a Land-screen tap stays (card high-pick-land-when-ready).
-  const l = dropLandPick({ key: decisionKey({ pr }) });
-  if (!l.ok) return refuse(`the land decision of the pick of PR #${pr} could not be cleared (${l.reason}). The review taps were dropped.${l.reason === 'unreadable-store' && l.detail ? ` ${l.detail}.` : ''}`);
-  console.log(JSON.stringify({ ok: true, dropped: r.dropped + l.dropped }));
+  console.log(JSON.stringify({ ok: true, dropped: r.dropped }));
 }
 
 function runApply(o) {
