@@ -1081,3 +1081,116 @@ test('S4: a tap from an earlier period stores nothing', async () => {
     assert.equal(readState(file).console, null);
   });
 });
+
+// ---------- card api-credits-launch-smoke: the key launcher and the smoke verb ----------
+// No row passes --send to the CLI or -Send to the launcher with a stored credential: the send path runs on an injected transport only.
+// The launcher rows read one throwaway credential (pid in its name) and delete it. They never read either real credential.
+
+const LAUNCH = path.join(HERE, 'api-credits-launch.ps1');
+const LAUNCH_ARGS = ['-NoProfile', '-NonInteractive', '-File', LAUNCH];
+
+test('K1: the smoke plan sends nothing and writes nothing, and says what a send would cost', async () => {
+  for (const [pool, workload] of [['A', 'api-smoke-a'], ['B', 'api-smoke-b']]) {
+    assert.equal(seam.WORKLOADS[workload], pool);
+    const c = client();
+    const out = await c.raw.smoke({ pool });
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.deepEqual([out.sent, out.pool, out.model, out.call, out.keyPresent], [false, pool, 'claude-sonnet-5-5', 'POST /v1/messages', true]);
+    assert.ok(out.worstUsd > 0 && out.worstUsd < 0.01, String(out.worstUsd));
+    assert.deepEqual([out.cap.capUsd, out.cap.stopUsd, out.cap.spentUsd, out.cap.reservedUsd], [POOLS[pool].microUsd / 1e6, POOLS[pool].microUsd * 0.9 / 1e6, 0, 0]);
+    assert.equal(c.calls.length, 0);
+    assert.equal(existsSync(stateFile(c.stateDir, pool)), false);
+  }
+});
+
+test('K2: the plan reports a missing key and a missing Console figure, and is not ready', async () => {
+  const c = client({ requireConsole: true, testKey: undefined });
+  const out = await c.raw.smoke({ pool: 'B' });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.deepEqual([out.sent, out.keyPresent, out.ready], [false, false, false]);
+  assert.equal(typeof out.console, 'string');
+  assert.equal(c.calls.length, 0);
+});
+
+test('K3: only an explicit send calls once, books the real usage and shows the org', async () => {
+  const c = client({ transport: async () => ({ status: 200, text: JSON.stringify({ id: 'msg_1', usage }), headers: { 'anthropic-organization-id': 'org-test-1' } }) });
+  const out = await c.raw.smoke({ pool: 'B', send: true });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.deepEqual([out.sent, out.pool, out.orgId, out.costUsd], [true, 'B', 'org-test-1', (100 * 2 + 200 * 10) / 1e6]);
+  assert.deepEqual(out.usage, usage);
+  assert.equal(c.calls.length, 1);
+  assert.equal(stateOf(c.stateDir).rows.length, 1);
+  assert.ok(!JSON.stringify(out).includes(KEY));
+  assert.equal((await c.raw.smoke({ pool: 'B', send: 'yes' })).sent, false, 'only true sends');
+});
+
+test('K4: a send without a Console figure, and an unknown pool, make no call', async () => {
+  const c = client({ requireConsole: true });
+  const out = await c.raw.smoke({ pool: 'B', send: true });
+  assert.equal(out.reason, 'console', JSON.stringify(out));
+  assert.equal((await c.raw.smoke({ pool: 'C', send: true })).reason, 'pool');
+  assert.equal((await c.raw.smoke({ send: true })).reason, 'pool');
+  assert.equal(c.calls.length, 0);
+  assert.equal(stateOf(c.stateDir).rows.length + stateOf(c.stateDir).open.length, 0);
+});
+
+test('K5: the CLI smoke verb needs --live, and with no key and no --send it prints a plan and sends nothing', () => {
+  const env = { ...process.env, CCV3_ULTRA_API_KEY: '', CCV3_MAX_API_KEY: '' };
+  delete env.CCV3_ULTRA_API_KEY;
+  delete env.CCV3_MAX_API_KEY;
+  assert.throws(() => execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'smoke', '--pool', 'B'], { env, stdio: 'pipe' }), /usage|live/i);
+  const plan = JSON.parse(execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'smoke', '--pool', 'B', '--live'], { env, encoding: 'utf8' }));
+  assert.deepEqual([plan.ok, plan.sent, plan.keyPresent, plan.ready], [true, false, false, false]);
+});
+
+test('K6: the launcher names exactly the two pool keys and no Anthropic variable', () => {
+  const text = readFileSync(LAUNCH, 'utf8');
+  assert.deepEqual([...new Set(text.match(/CCV3_[A-Z]+_API_KEY/g))].sort(), Object.values(POOLS).map((p) => p.keyName).sort());
+  assert.ok(!/ANTHROPIC_/i.test(text), 'the launcher never sets or strips an Anthropic variable');
+});
+
+test('K7: the ratchet lets the launcher name the pool keys and nobody else', () => {
+  const text = 'param($Pool)\n$name = "CCV3_MAX_API_KEY"\n';
+  assert.deepEqual(scanCallers(repoWith({ 'scripts/lib/api-credits-launch.ps1': text, 'scripts/lib/api-credits.mjs': '// seam\n' })).added, []);
+  assert.deepEqual(scanCallers(repoWith({ 'scripts/lib/other-launch.ps1': text, 'scripts/lib/api-credits.mjs': '// seam\n' })).added, ['scripts/lib/other-launch.ps1']);
+});
+
+const throwaway = () => `CCV3_TEST_THROWAWAY_${process.pid}`;
+const cmdkey = (...a) => execFileSync('cmdkey.exe', a, { stdio: 'ignore', windowsHide: true });
+function launch(args) {
+  try { return { code: 0, out: execFileSync('pwsh', [...LAUNCH_ARGS, ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (err) {
+    return { code: err.status, out: `${err.stdout ?? ''}${err.stderr ?? ''}` };
+  }
+}
+
+test('K8: the launcher gives a stored key to its child only, and prints none of it', { skip: !WIN }, () => {
+  const target = throwaway();
+  cmdkey(`/generic:${target}`, '/user:ccv3', `/pass:${KEY}`);
+  try {
+    const run = launch(['-Pool', 'B', '-TestTarget', target]);
+    assert.equal(run.code, 0, run.out);
+    assert.ok(!run.out.includes(KEY), 'the key is in no output');
+    const plan = JSON.parse(run.out.trim().split('\n').pop());
+    assert.deepEqual([plan.sent, plan.keyPresent], [false, true]);
+    assert.equal(process.env.CCV3_MAX_API_KEY, undefined);
+  } finally { cmdkey(`/delete:${target}`); }
+});
+
+test('K9: the launcher refuses a missing credential, a value that is no key, a real name as test target and a test send', { skip: !WIN }, () => {
+  const target = throwaway();
+  const missing = launch(['-Pool', 'B', '-TestTarget', target]);
+  assert.equal(missing.code, 3, missing.out);
+  assert.ok(missing.out.includes(target));
+  cmdkey(`/generic:${target}`, '/user:ccv3', '/pass:not-a-key-value');
+  try {
+    const bad = launch(['-Pool', 'B', '-TestTarget', target]);
+    assert.equal(bad.code, 4, bad.out);
+    assert.ok(!bad.out.includes('not-a-key-value'), 'no byte of a bad value is shown');
+  } finally { cmdkey(`/delete:${target}`); }
+  const real = launch(['-Pool', 'B', '-TestTarget', 'CCV3_MAX_API_KEY']);
+  assert.notEqual(real.code, 0);
+  assert.match(real.out, /TestTarget/);
+  const send = launch(['-Pool', 'B', '-TestTarget', target, '-Send']);
+  assert.notEqual(send.code, 0);
+  assert.match(send.out, /Send/);
+});
