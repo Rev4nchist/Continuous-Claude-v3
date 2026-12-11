@@ -118,7 +118,8 @@ function lengthProblems(fields, text) {
 /** The optional Impact line: missing, empty or repeated is a note, never a FAIL. These come after every other problem. */
 function impactProblems(fields) {
   const values = fields.get(OPTIONAL_LABEL);
-  if (!values) return [{ fail: false, text: `no "${OPTIONAL_LABEL}:" line (optional: one sentence on how this changes our dev work)` }];
+  // `optional`: a hint only. Alone it keeps the status PASS: head-report flags every other status, which would make the line required.
+  if (!values) return [{ fail: false, optional: true, text: `no "${OPTIONAL_LABEL}:" line (optional: one sentence on how this changes our dev work)` }];
   if (values.length > 1) return [{ fail: false, text: `label "${OPTIONAL_LABEL}" appears more than once` }];
   return values[0] === '' ? [{ fail: false, text: `label "${OPTIONAL_LABEL}" is empty` }] : [];
 }
@@ -150,11 +151,11 @@ function check({ root, head, branch, base = 'main', git, readFile = (f) => readF
   try { text = readFile(file); } catch { text = null; }
   const problems = typeof text === 'string'
     ? problemsOf(text, { branch, head, base, git, file })
-    : [{ fail: true, text: `no summary file at ${SUMMARY_REL}: write it now (Branch, Head, Base, Problem, Change, You will see, Risk, Not included; one "Label: text" line for each, not a heading), paste it to Dave in chat, then run pre-pr again` }];
+    : [{ fail: true, text: `no summary file at ${SUMMARY_REL}: write it now (Branch, Head, Base, Problem, Change, You will see, Risk, Not included, and the optional Impact; one "Label: text" line for each, not a heading), paste it to Dave in chat, then run pre-pr again` }];
   const sha = typeof text === 'string' ? hashOf(text) : null;
   const sorted = [...problems.filter((p) => p.fail), ...problems.filter((p) => !p.fail)];
   const failing = sorted.some((p) => p.fail);
-  if (sorted.length === 0) return done('PASS', `summary matches ${branch} at ${short(head)}${facts ? ` (${facts})` : ''}`, [], sha, facts, true);
+  if (sorted.every((p) => p.optional)) return done('PASS', `summary matches ${branch} at ${short(head)}${facts ? ` (${facts})` : ''}`, sorted.map((p) => p.text), sha, facts, true);
   const status = failing && mode === 'fail' ? 'FAIL' : 'NOTE';
   const rest = sorted.slice(1).map((p) => p.text);
   const fixes = sorted.flatMap((p) => (p.fix ? [p.fix] : []));
