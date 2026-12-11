@@ -374,6 +374,8 @@ function chargeOrphan(s, id) {
 function attach(s, id, batchId) {
   const pool = poolOf(s, id);
   if (!pool || !BATCH_ID.test(batchId ?? '')) return refuse('no-reservation');
+  const holds = (p) => { const { rows, open } = readState(stateFile(s.stateDir, p)); return [...rows, ...open].some((r) => r.batchId === batchId); };
+  if (Object.keys(POOLS).some(holds)) return refuse('batch-held', 'a ledger already holds this batch id');
   return setBatchId(stateFile(s.stateDir, pool), id, batchId, io(s));
 }
 
