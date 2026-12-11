@@ -1590,20 +1590,19 @@ function unparsedRedirect(bare) {
 function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true) {
   let hit = null;
   let failed = null;
+  const overBar = depth === 0 && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
+  if (overBar) heredocs = false;
   try {
     hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
     failed = parseErrorPattern(err);
   }
   if (hit || typeof command !== "string") return hit ?? failed;
-  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth, heredocs) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed, 0, heredocs) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
 }
 function classifyNeutralized(command, tool, failed, depth = 0) {
   if (tool === "PowerShell") return null;
-  if (command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command)) {
-    return GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null;
-  }
   const bare = neutralizeHeredocBodies(command);
   if (bare === command) return null;
   try {

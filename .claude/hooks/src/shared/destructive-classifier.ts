@@ -971,6 +971,10 @@ function unparsedRedirect(bare: string): string | null {
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash', heredocs = true): string | null {
   let hit: string | null = null;
   let failed: string | null = null;
+  // The size bar reads the WHOLE command, before anything walks it (card guard-size-bar-fix). A payload is never longer than its
+  // command, so over the bar the extra reading runs at no depth and a large nested command costs what the other readings cost.
+  const overBar = depth === 0 && typeof command === 'string' && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
+  if (overBar) heredocs = false;
   try {
     hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
@@ -979,10 +983,12 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   if (hit || typeof command !== 'string') return hit ?? failed;
   // A wrapper payload (bash -c, pwsh -Command, a substitution) is read comment-free too: the outer quotes hid its
   // comment from the depth-0 reading. The other backstops read the whole raw text, payload included, at depth 0.
-  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth, heredocs) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
   // The backstops: the raw text, no parser, after every parsed reading found nothing.
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
-    ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? failed;
+    ?? classifyUncommented(command, tool, failed, 0, heredocs) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null)
+    // Over the bar the extra reading did not run: a heredoc command that names a guarded verb asks on its raw text.
+    ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
 }
 
 /**
@@ -991,11 +997,6 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
  */
 function classifyNeutralized(command: string, tool: string, failed: string | null, depth = 0): string | null {
   if (tool === 'PowerShell') return null;
-  // Size bar: the extra reading is the new cost, and a hook that runs past its limit asks nothing. Over the bar it does not run:
-  // a heredoc command that names a guarded verb asks on its raw text. Every other reading has run before this, as on main.
-  if (command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command)) {
-    return GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null;
-  }
   const bare = neutralizeHeredocBodies(command);
   if (bare === command) return null;
   try {
