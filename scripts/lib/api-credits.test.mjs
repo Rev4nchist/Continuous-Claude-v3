@@ -576,16 +576,16 @@ test('F2: a key name in a Claude settings file or a PowerShell profile refuses',
   const places = ['.claude/settings.json', '.claude/settings.local.json', 'Documents/PowerShell/Microsoft.PowerShell_profile.ps1', 'Documents/PowerShell/profile.ps1',
     'Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1', 'OneDrive/Documents/PowerShell/profile.ps1', 'continuous-claude/.claude/settings.local.json'];
   const clean = fresh('home');
-  assert.equal(seam.fileLevelCheck({ home: clean, root: path.join(clean, 'continuous-claude'), programFiles: clean }), null);
+  assert.equal(seam.fileLevelCheck({ home: clean, root: path.join(clean, 'continuous-claude'), programFiles: clean, windowsDir: clean }), null);
   for (const rel of places) {
     const home = fresh('home');
     mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
     writeFileSync(path.join(home, rel), '{"env":{"ccv3_max_api_key":"x"}}');
-    assert.match(seam.fileLevelCheck({ home, root: path.join(home, 'continuous-claude'), programFiles: home }) ?? '', /names a pool key/, rel);
+    assert.match(seam.fileLevelCheck({ home, root: path.join(home, 'continuous-claude'), programFiles: home, windowsDir: home }) ?? '', /names a pool key/, rel);
   }
   const blocked = fresh('home');
   mkdirSync(path.join(blocked, '.claude', 'settings.json'), { recursive: true });
-  assert.match(seam.fileLevelCheck({ home: blocked, root: blocked, programFiles: blocked }) ?? '', /cannot be read/);
+  assert.match(seam.fileLevelCheck({ home: blocked, root: blocked, programFiles: blocked, windowsDir: blocked }) ?? '', /cannot be read/);
 });
 
 test('F3: reg.exe comes from a fixed path, never from SystemRoot', async () => {
@@ -897,7 +897,7 @@ test('R3: a UTF-16 profile and a shell profile that name a pool key refuse', () 
     const home = fresh('enc');
     mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
     writeFileSync(path.join(home, rel), encode('CCV3_MAX_API_KEY=x'));
-    assert.match(seam.fileLevelCheck({ home, root: home, programFiles: home }) ?? '', /names a pool key/, rel);
+    assert.match(seam.fileLevelCheck({ home, root: home, programFiles: home, windowsDir: home }) ?? '', /names a pool key/, rel);
   }
 });
 
@@ -1108,8 +1108,10 @@ test('R9: a pop that keeps the value counts as a read; del and a null assignment
   const repo = repoWith({
     'scripts/a.py': 'key = os.environ.pop("ANTHROPIC_API_KEY", None)\n', 'scripts/b.py': 'del env["ANTHROPIC_API_KEY"]\n',
     'scripts/c.ps1': '$env:ANTHROPIC_API_KEY = $null\n', 'scripts/d.py': 'os.environ.pop("ANTHROPIC_API_KEY", None)\n',
+    // No word boundary: a longer word or a longer value is no removal.
+    'scripts/e.sh': 'set_model ANTHROPIC_API_KEY\n', 'scripts/f.ps1': '$env:ANTHROPIC_API_KEY = $nullable\n',
   });
-  assert.deepEqual(scanCallers(repo).added, ['scripts/a.py']);
+  assert.deepEqual(scanCallers(repo).added, ['scripts/a.py', 'scripts/e.sh', 'scripts/f.ps1']);
 });
 
 test('R10: the ledger and correct modules cannot be loaded through require, a template literal or a split import', () => {
@@ -1120,9 +1122,32 @@ test('R10: the ledger and correct modules cannot be loaded through require, a te
   assert.deepEqual(scanCallers(repo).added, ['scripts/a.cjs', 'scripts/b.mjs', 'scripts/c.mjs', 'scripts/d.cjs']);
 });
 
-test('R11: a live caller that names transport elsewhere in its file passes; a seam inside the call fails', () => {
-  const repo = repoWith({ 'scripts/live.mjs': '// the transport is not ours\ncreateApiCredits({ live: true });\n', 'scripts/bad.mjs': 'createApiCredits({ stateDir: g({ a: 1 }), transport: t });\n' });
-  assert.deepEqual(scanCallers(repo).added, ['scripts/bad.mjs']);
+test('R11: outside the seam and the tests only createApiCredits({ live: true }) passes; every other form fails', () => {
+  const repo = repoWith({
+    'scripts/live.mjs': '// the transport is not ours\ncreateApiCredits({ live: true });\n',
+    'scripts/bad.mjs': 'createApiCredits({ stateDir: g({ a: 1 }), transport: t });\n',
+    'scripts/var.mjs': 'const o = { transport: t };\ncreateApiCredits(o);\n',
+    'scripts/spread.mjs': 'createApiCredits({ ...o });\n',
+    'scripts/space.mjs': 'createApiCredits ({ transport: t });\n',
+    'scripts/alias.mjs': "import { createApiCredits as mk } from './x.mjs';\nmk({ transport: t });\n",
+    'scripts/assign.mjs': 'const mk = createApiCredits;\nmk({ transport: t });\n',
+    'scripts/call.mjs': 'createApiCredits.call(null, { transport: t });\n',
+    'scripts/string.mjs': "const s = ')';\ncreateApiCredits({ x: s, transport: t });\n",
+  });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/alias.mjs', 'scripts/assign.mjs', 'scripts/bad.mjs', 'scripts/call.mjs', 'scripts/space.mjs', 'scripts/spread.mjs', 'scripts/string.mjs', 'scripts/var.mjs']);
+});
+
+test('R12: only the seam and the test may name the correct module; headless.mjs may not', () => {
+  const line = "import { correct } from './api-correct.mjs';\n";
+  const repo = repoWith({ 'scripts/lib/api-credits.mjs': line, 'scripts/lib/api-correct.mjs': '// api-correct\n', 'scripts/lib/api-credits.test.mjs': line, 'scripts/lib/headless.mjs': line });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/lib/headless.mjs']);
+});
+
+test('R13: the cost report reads the ledger and may not import a function that writes it', () => {
+  const text = readFileSync(path.join(REPO, 'scripts', 'measurement', 'cost-reconcile-lib.mjs'), 'utf8');
+  const names = (/import\s*\{([^}]*)\}\s*from\s*'\.\.\/lib\/api-ledger\.mjs'/.exec(text)?.[1] ?? '').split(',').map((n) => n.trim()).filter(Boolean);
+  assert.ok(names.length > 0, 'the import was found');
+  assert.deepEqual(names.filter((n) => !['POOLS', 'readState', 'stateFile', 'summarize', 'consoleProblem', 'periodStartChicago'].includes(n)), []);
 });
 
 // ---------- card api-credits-launch-smoke: the key launcher and the smoke verb ----------
@@ -1185,9 +1210,12 @@ test('K2c: the smoke result reuses the cost that send booked, also when prices.j
 
 // ---------- card api-seam-followups, hardening ----------
 
-test('H1: live takes only the boolean true; any other truthy value is refused', () => {
-  for (const live of ['yes', 'false', 1, {}, []]) assert.throws(() => createApiCredits({ live }), /live/, JSON.stringify(live));
-  assert.doesNotThrow(() => createApiCredits({ live: undefined, transport: ok200, stateDir: fresh('s'), testKey: KEY }));
+test('H1: live takes only the boolean true; any other truthy value is refused', async () => {
+  // No key variable in the env, so only the live check can refuse here.
+  await withEnv({}, () => {
+    for (const live of ['yes', 'false', 1, {}, []]) assert.throws(() => createApiCredits({ live }), /live must be true or false/, JSON.stringify(live));
+    assert.doesNotThrow(() => createApiCredits({ live: undefined, transport: ok200, stateDir: fresh('s'), testKey: KEY }));
+  });
 });
 
 const okLines = (ids) => ids.map((id) => JSON.stringify({ custom_id: id, result: { type: 'succeeded', message: { usage } } })).join('\n');
@@ -1208,6 +1236,14 @@ test('H3: one ledger fault stops no other batch from settling', async () => {
   const out = await c.api.settle();
   assert.deepEqual([out.ok, out.settled, out.faults], [true, 1, 1], JSON.stringify(out));
   assert.deepEqual([stateOf(c.stateDir).rows.length, stateOf(c.stateDir).open.length], [1, 1]);
+  assert.deepEqual(out.faulted.map((f) => f.id), [stateOf(c.stateDir).open[0].id], 'the faulted reservation is named');
+});
+
+test('H3b: settle refuses at once when prices.json is broken: it is no ledger fault', async () => {
+  const pricesPath = path.join(fresh('prices'), 'prices.json');
+  writeFileSync(pricesPath, '{');
+  const c = client({ pricesPath });
+  assert.equal((await c.api.settle()).reason, 'prices');
 });
 
 test('H4: an orphan is found on a later page of the batch list', async () => {
@@ -1228,6 +1264,61 @@ test('H4: an orphan is found on a later page of the batch list', async () => {
   assert.equal(stateOf(c.stateDir).rows[0].batchId, 'msgbatch_found');
 });
 
+test('H4b: the batch list is not trusted to be in order: a page that ends old does not end the search', async () => {
+  const old = { id: 'msgbatch_old', created_at: new Date(NOW - 3_600_000).toISOString(), request_counts: { succeeded: 9 } };
+  const found = { id: 'msgbatch_found', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } };
+  const clock = { at: NOW };
+  const c = client({ now: () => clock.at, transport: async (req) => {
+    if (req.method === 'POST') return reply(502, {});
+    if (req.path.includes('after_id=msgbatch_old')) return reply(200, { data: [found], has_more: false });
+    if (req.path.includes('/v1/messages/batches?')) return reply(200, { data: [old], has_more: true, last_id: 'msgbatch_old' });
+    return req.path.endsWith('/results') ? reply(200, okLines(['a', 'b'])) : reply(200, { processing_status: 'ended' });
+  } });
+  await c.api.createBatch({ workload: 'router-judge', requests });
+  clock.at = NOW + 20 * 60_000;
+  assert.equal((await c.api.settle()).settled, 1);
+});
+
+test('H4c: a failed later page, or a list that never ends, settles nothing and names the orphan', async () => {
+  for (const second of [() => reply(500, {}), () => reply(200, { data: [{ id: 'msgbatch_x', created_at: new Date(NOW + 3 * 3_600_000).toISOString(), request_counts: { succeeded: 2 } }], has_more: true, last_id: 'msgbatch_x' })]) {
+    const clock = { at: NOW };
+    const c = client({ now: () => clock.at, transport: async (req) => {
+      if (req.method === 'POST') return reply(502, {});
+      if (req.path.includes('after_id=')) return second();
+      return reply(200, { data: [{ id: 'msgbatch_y', created_at: new Date(NOW + 3 * 3_600_000).toISOString(), request_counts: { succeeded: 2 } }], has_more: true, last_id: 'msgbatch_y' });
+    } });
+    await c.api.createBatch({ workload: 'router-judge', requests });
+    clock.at = NOW + 20 * 60_000;
+    const out = await c.api.settle();
+    assert.deepEqual([out.settled, out.orphans.length], [0, 1], JSON.stringify(out));
+  }
+});
+
+test('H6: an attached id that does not fit, or that two reservations could share, is named in the settle result', async () => {
+  const mk = () => client({ transport: async (req) => {
+    if (req.method === 'POST') return reply(500, {});
+    if (req.path.endsWith('/results')) return reply(200, okLines(['a', 'b']));
+    return reply(200, { processing_status: 'ended', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } });
+  } });
+  const late = client({ transport: async (req) => (req.method === 'POST' ? reply(500, {}) : req.path.endsWith('/results') ? reply(200, okLines(['a', 'b'])) : reply(200, { processing_status: 'ended', created_at: new Date(NOW + 3 * 3_600_000).toISOString(), request_counts: { succeeded: 2 } })) });
+  await late.api.createBatch({ workload: 'router-judge', requests });
+  late.api.attach(stateOf(late.stateDir).open[0].id, 'msgbatch_late');
+  assert.deepEqual((await late.api.settle()).misfit.map((m) => m.batchId), ['msgbatch_late']);
+  const twin = mk();
+  await twin.api.createBatch({ workload: 'router-judge', requests });
+  await twin.api.createBatch({ workload: 'router-judge', requests: requests.map((r) => ({ ...r, params: body({ max_tokens: 999 }) })) });
+  twin.api.attach(stateOf(twin.stateDir).open[0].id, 'msgbatch_twin');
+  const out = await twin.api.settle();
+  assert.deepEqual([out.settled, out.misfit.length], [0, 1], JSON.stringify(out));
+});
+
+test('H8: an amount that is not a safe integer of micro-dollars is refused before any tap is spent', async () => {
+  const { correct, storeConsole } = await import('./api-correct.mjs');
+  const stateDir = fresh('amount');
+  assert.equal(correct({ stateDir, id: 'x', usd: 1e12 }).reason, 'amount');
+  assert.equal(storeConsole({ stateDir, pool: 'B', usd: 1e12 }).reason, 'amount');
+});
+
 test('H5: a typed batch id books only a batch made at the reservation time with the same request count', async () => {
   const typed = async (createdAt, counts) => {
     const c = client({ transport: async (req) => {
@@ -1243,6 +1334,8 @@ test('H5: a typed batch id books only a batch made at the reservation time with 
   assert.equal((await typed(new Date(NOW + 3 * 3_600_000).toISOString(), { succeeded: 2 })).rows, 0, 'made hours later');
   assert.equal((await typed(new Date(NOW + 1000).toISOString(), { succeeded: 3 })).rows, 0, 'a different request count');
   assert.equal((await typed(undefined, undefined)).rows, 0, 'no creation time');
+  assert.equal((await typed(undefined, { succeeded: 2 })).rows, 0, 'no creation time alone');
+  assert.equal((await typed(new Date(NOW + 1000).toISOString(), undefined)).rows, 0, 'no request count alone');
 });
 
 test('H2: a ledger amount above the safe integer range is a bad shape', () => {
