@@ -75,7 +75,7 @@ describe('RB: over the bar, a word split by a continuation is still a guarded ve
   });
   it('RB5: a CRLF continuation and a PowerShell backtick are joined too', () => {
     expect(classifyDestructive(overBar('git res\\\r\net --hard HEAD~1'), 0, 'Bash')).toBe(BIG_HEREDOC_PATTERN);
-    expect(classifyDestructive(overBar('git res`et --hard HEAD~1'), 0, 'PowerShell')).not.toBeNull();
+    expect(classifyDestructive(overBar('git res`et --hard HEAD~1'), 0, 'PowerShell')).toBe(BIG_HEREDOC_PATTERN);
   });
   it('RB4: a split harmless verb stays allowed', () => {
     expect(classifyDestructive(overBar(`git sta${CUT}tus`), 0, 'Bash')).toBeNull();

@@ -36,6 +36,8 @@ const SHAPES: Record<string, string> = {
   "a case word over two lines": L("x=\"$(case \"a\nb\" in *) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
   "an ANSI-C case word": L("x=\"$(case $'a b' in a*) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
   "esac split by a continuation": L("x=\"$(case 'a b' in a*) echo 'say \"hi';; es\\\nac)\"", ROW, 'echo "done"'),
+  'an ANSI-C quote over two lines': L("echo $'a", "it\\'s'", ROW, TAIL),
+  'a dotnet delete over the size bar': L(`: ${'x'.repeat(20_100)}`, `cat <<"it's"`, 'hello', "it's", `pwsh -c "[IO.Directory]::${'Delete'}('C:/x', $true)"`, TAIL),
   'a device write over the size bar': doc(DEVICE, `: ${'x'.repeat(20_100)}`),
 };
 
@@ -55,21 +57,22 @@ describe('LB: each line is read alone, so no earlier quote can hide a row', () =
   });
 
   it('LB: many lines inside a heredoc are read and stay allowed, inside the time bound', () => {
-    const command = L("cat > big.ts <<'EOF'", ...Array.from({ length: 2000 }, (_, i) => `const v${i} = a < b > c; // it's`), 'EOF');
+    const command = L("cat > big.ts <<'EOF'", ...Array.from({ length: 500 }, (_, i) => `const v${i} = a < b > c; // it's`), 'EOF');
+    expect(command.length).toBeLessThan(20_000); // under the size bar, so the lines are read
     const start = performance.now();
     expect(classifyDestructive(command, 0, 'Bash')).toBeNull();
     expect(performance.now() - start).toBeLessThan(4000);
   });
 
   // Security review: the line reading must not delay a verdict that another reading already has.
-  it('LB: a parse error is the verdict before any line is read', () => {
+  it('LB: a text the parser cannot read keeps its parse-error verdict', () => {
     const split = L('echo x > /dev/s\\', 'da');
     const command = L(split, `cat <<${'A'.repeat(40_000)}`, 'x');
     expect(classifyDestructive(command, 0, 'Bash')?.startsWith(PARSE_ERROR_PREFIX)).toBe(true);
   });
 
   it('LB: the deadline is checked inside the reading of one line', () => {
-    // Clock: the start, the loop check and the line itself are in time; the payload inside the line is past the deadline.
+    // Clock: the start, the line and its first payload are in time; the next payload is past the deadline.
     const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValueOnce(100).mockReturnValueOnce(100).mockReturnValue(10_000);
     try {
       expect(classifyDestructive(L("bash -c 'ls' <<EOF >/dev/null", 'EOF'), 0, 'Bash')).toBe(LINE_BUDGET_PATTERN);
