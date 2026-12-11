@@ -131,7 +131,7 @@ export const repickSinceOf = (marker: unknown): string | null => {
 }
 
 /** The drop of the taps of a PR returned to draft (the engine deletes the review and paid-round taps, offers and misses of the PR). */
-export const dropTapsFlags = (pr: number): string[] => ['--drop-taps', '--pr', String(pr)]
+export const dropTapsFlags = (pr: number, repo: string | null = null): string[] => ['--drop-taps', '--pr', String(pr), ...repoFlags(repo)]
 export const dropFailedText = (pr: number, why: string): string => `The taps of PR #${pr} could not be cleared (${why}). Nothing was recorded. The PR stays a draft. Tell Dave.`
 /** The re-pick marker had no readable time and its repair could not be saved: the engine keeps rejecting old taps, so nothing is asked. A new call retries. */
 export const markerFailedText = (pr: number): string =>
@@ -503,7 +503,7 @@ export const changeStopText = (pr: number): string => `No valid answer came back
 export const undoFailedText = (pr: number, why: string): string => `Could not return #${pr} to draft (${why}). Nothing was changed. Nothing was recorded.`
 export const notDraftText = (pr: number): string => `PR #${pr} is not a draft. The checkpoint applies to a draft PR only. Nothing was recorded.`
 /** `gh pr ready <n> --undo`, run by the mod itself (not a model tool call, so the locks do not see it). */
-export const undoArgv = (pr: number): string[] => ['gh', 'pr', 'ready', String(pr), '--undo', '-R', REPO]
+export const undoArgv = (pr: number, repo: string | null = null): string[] => ['gh', 'pr', 'ready', String(pr), '--undo', '-R', repo ?? REPO]
 /** The free-slot queue drop of a PR returned to draft: the queue must not post `@coderabbitai review` on it. `script` is the queue script path. */
 export const slotDropArgv = (script: string, pr: number): string[] => ['node', script, 'drop', '--pr', String(pr), '--reason', 'returned-to-draft', '--json']
 

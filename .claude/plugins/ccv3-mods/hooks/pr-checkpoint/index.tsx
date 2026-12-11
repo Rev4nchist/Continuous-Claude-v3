@@ -99,7 +99,7 @@ import {
 } from './model'
 import type { LedgerBlock, LockPattern, LockShapes, PathwayChoice } from './model'
 import { paidCountOf } from './model'
-import { GRANT_PREFIX, RECORD_PREFIX, allowedRound, askNotice, coverDecline, dropAsksOfPr, enqueueRound, grantReadable, keptNotice, loadAsks, raiseQueued, rootOf, saveAsks } from './tick-asks'
+import { GRANT_PREFIX, RECORD_PREFIX, allowedRound, originRepoOf,askNotice, coverDecline, dropAsksOfPr, enqueueRound, grantReadable, keptNotice, loadAsks, raiseQueued, rootOf, saveAsks } from './tick-asks'
 
 /** The same atom the other modules declare (same plugin and key, same default): an atom is read only where it is declared. */
 const mode = atom({ plugin: 'ccv3-mods', key: 'mode' } as const, 'interactive' as 'interactive' | 'headless')
@@ -126,7 +126,7 @@ const sessionId = async ($: EngineInterface): Promise<string> => $.session.id()
 // ---- store -----------------------------------------------------------------------------------------------------------------
 
 /** riskHigh: whether the PR carried risk:high when the checkpoint read it (null: unread; absent: a pending stored by an older mod). A flip makes the recommendation stale. */
-type Pending = { pr: number; body: string; root: string; result: CheckpointResult; covers: string[]; stamp: string | null; prHead: string; at: number; riskHigh?: boolean | null; dependabot?: boolean }
+type Pending = { pr: number; body: string; root: string; result: CheckpointResult; covers: string[]; stamp: string | null; prHead: string; at: number; riskHigh?: boolean | null; dependabot?: boolean; repo?: string | null }
 
 const isPending = (value: unknown): value is Pending => {
   const p = value as Partial<Pending> | null | undefined
@@ -166,7 +166,8 @@ const fail = (text: string): Failure => ({ ok: false, text })
  * `why` replaces that sentence (a subagent call).
  */
 const textPlan = async ($: EngineInterface, root: string, checkout: string = root, via: string | null = null, waiting: number | null = null, why?: string): Promise<string> => {
-  const ran = await run($, engineArgv(root), checkout, ENGINE_TIMEOUT_MS)
+  // The text mode reads the PR view by branch name, so an app checkout names its repo too.
+  const ran = await run($, engineArgv(root, ...repoFlags(await originRepoOf($, checkout))), checkout, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return `pr-checkpoint could not run (${ran.text}). Nothing was recorded. The PR stays a draft.`
   const out = (ran.out || ran.err).trim()
   return `${out}\nNothing was recorded. The PR stays a draft. ${why ?? whyTextOnly(via, waiting)}`
@@ -175,12 +176,6 @@ const textPlan = async ($: EngineInterface, root: string, checkout: string = roo
 const gitLines = async ($: EngineInterface, root: string, argv: string[]): Promise<string | null> => {
   const ran = await run($, argv, root, GIT_TIMEOUT_MS)
   return ran.ok && ran.code === 0 ? ran.out : null
-}
-
-/** The repo of the checkout's own origin, for the engine's --apply. Any read failure, a foreign url or the upstream: null, today's default. */
-const originRepoOf = async ($: EngineInterface, root: string): Promise<string | null> => {
-  const out = await gitLines($, root, ['git', 'remote', 'get-url', 'origin'])
-  return out === null ? null : repoOfOrigin(out)
 }
 
 const stampAt = async ($: EngineInterface, root: string): Promise<string | null> => {
@@ -256,7 +251,8 @@ const prepare = async ($: EngineInterface, sessionRoot: string, pr: number, rawB
   if (body === null) return fail(missingBody(rawBody, root, sessionRoot))
   const dependabot = info.author?.login === 'dependabot[bot]'
   // --no-ledger: the facts call writes no offer and counts no miss. The ledger step is a second call after the head check (ledgerBlock).
-  const ran = await run($, engineArgv(sessionRoot, ...factsFlags(pr, dependabot), ...repoFlags(await originRepoOf($, root))), root, ENGINE_TIMEOUT_MS)
+  const repo = await originRepoOf($, root)
+  const ran = await run($, engineArgv(sessionRoot, ...factsFlags(pr, dependabot), ...repoFlags(repo)), root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return fail(`pr-checkpoint did not finish (timed out or failed to start: ${ran.text}). Nothing was recorded. The PR stays a draft.`)
   if (ran.code !== 0) return fail(`pr-checkpoint exited ${ran.code}: ${lastLine(ran.err || ran.out)}. Nothing was recorded. The PR stays a draft.`)
   const result = parseResult(ran.out)
@@ -272,7 +268,7 @@ const prepare = async ($: EngineInterface, sessionRoot: string, pr: number, rawB
   const numstat = await gitLines($, root, ['git', 'diff', '--numstat', 'fork/main...HEAD'])
   return {
     ok: true,
-    pending: { pr, body, root, result, covers: coversRows(subjects, numstat), stamp: await stampAt($, root), prHead, at: await $.clock.now(), riskHigh: riskHighOf(info.labels), dependabot },
+    pending: { pr, body, root, result, covers: coversRows(subjects, numstat), stamp: await stampAt($, root), prHead, at: await $.clock.now(), riskHigh: riskHighOf(info.labels), dependabot, repo },
   }
 }
 
@@ -283,9 +279,18 @@ type Outcome =
   | { stage: 'confirm' | 'apply'; text: string }
   | { stage: 'done'; record: CheckpointRecord }
 
+/**
+ * Why the repo may not be used, or null. originRepoOf reads null for CCv3 AND for a failed read, so a later read that differs from the stored
+ * one stops: it would act on the CCv3 PR of the same number. Absent (stored by an older mod): not checked.
+ */
+const movedRepo = (stored: string | null | undefined, now: string | null): string | null =>
+  stored === undefined || stored === now ? null : `the checkout's origin no longer reads as ${stored ?? 'CCv3'}`
+
 /** --apply for a confirmed record. A refusal keeps the record confirmed. */
 const applyRecord = async ($: EngineInterface, root: string, record: CheckpointRecord): Promise<Outcome> => {
   const repo = await originRepoOf($, root)
+  const moved = movedRepo(record.repo, repo)
+  if (moved) return { stage: 'apply', text: moved }
   const ran = await run($, engineArgv(await engineRoot($, root), '--apply', String(record.pr), ...repoFlags(repo)), root, APPLY_TIMEOUT_MS)
   if (!ran.ok) return { stage: 'apply', text: `--apply could not run (${ran.text})` }
   if (ran.code !== 0) return { stage: 'apply', text: lastLine(ran.err || ran.out) || `--apply exited ${ran.code}` }
@@ -300,22 +305,22 @@ const applyRecord = async ($: EngineInterface, root: string, record: CheckpointR
       // Own try: the record above is applied and is reported.
     }
   }
-  await enqueueApplied($, applied)
+  await enqueueApplied($, applied, repo)
   return { stage: 'done', record: applied }
 }
 
 const isQueueBand = (band: unknown): band is string => typeof band === 'string' && QUEUE_BANDS.includes(band)
 
 /** A coderabbit or both record in band HIGH or CRITICAL joins the free-slot queue, which posts its review. A failed add never fails the apply. */
-const enqueueApplied = async ($: EngineInterface, record: CheckpointRecord): Promise<void> => {
+const enqueueApplied = async ($: EngineInterface, record: CheckpointRecord, appRepo: string | null): Promise<void> => {
   if ((record.pathway !== 'coderabbit' && record.pathway !== 'both') || !isQueueBand(record.band)) return
-  await slotAdd($, { pr: record.pr, band: record.band, head: record.head, round: 1 }).catch(() => false)
+  await slotAdd($, { pr: record.pr, band: record.band, head: record.head, round: 1, appRepo }).catch(() => false)
 }
 
 /** --confirm then --apply, as the engine's two steps. Nothing is stored when --confirm refuses. */
 const recordPathway = async (
   $: EngineInterface,
-  a: { pr: number; root: string; body: string; result: CheckpointResult },
+  a: { pr: number; root: string; body: string; result: CheckpointResult; repo?: string | null },
   pathway: string,
   by: string,
   via: NonNullable<CheckpointRecord['via']>,
@@ -324,7 +329,10 @@ const recordPathway = async (
   // read different configs (session root against the PR checkout), so the mod never guesses which one is on.
   // A re-pick marker adds --repick-since: a tap made before the PR went back to draft is refused (the engine fails closed on an unreadable value).
   const prFlag = ['--pr', String(a.pr), ...repickFlags(repickSinceOf(await $.store.get(`${REPICK_PREFIX}${a.pr}`)))]
-  const ran = await run($, engineArgv(await engineRoot($, a.root), '--confirm', pathway, '--by', by, '--body', a.body, ...prFlag, ...repoFlags(await originRepoOf($, a.root))), a.root, ENGINE_TIMEOUT_MS)
+  const repo = await originRepoOf($, a.root)
+  const moved = movedRepo(a.repo, repo)
+  if (moved) return { stage: 'confirm', text: moved }
+  const ran = await run($, engineArgv(await engineRoot($, a.root), '--confirm', pathway, '--by', by, '--body', a.body, ...prFlag, ...repoFlags(repo)), a.root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return { stage: 'confirm', text: `--confirm could not run (${ran.text})` }
   if (ran.code !== 0) return { stage: 'confirm', text: lastLine(ran.err || ran.out) || `--confirm exited ${ran.code}` }
   let printed: Partial<CheckpointRecord>
@@ -351,6 +359,7 @@ const recordPathway = async (
     session: await sessionId($),
     capacity: a.result.capacity,
     root: a.root,
+    repo,
   } as CheckpointRecord
   // A grant belongs to the record it was made under (its budget and rounds). A new record voids it, or it would cover the new one.
   await $.store.delete(`${GRANT_PREFIX}${a.pr}`)
@@ -364,7 +373,10 @@ const recordPathway = async (
 
 /** Why the PR is no longer what the checkpoint read, or null: a second read right before the record (the first read was before the engine ran). */
 const driftSince = async ($: EngineInterface, root: string, pending: Pending): Promise<string | null> => {
-  const ran = await run($, viewArgv(pending.pr, await originRepoOf($, root)), root, VIEW_TIMEOUT_MS)
+  const repo = await originRepoOf($, root)
+  const moved = movedRepo(pending.repo, repo)
+  if (moved) return moved
+  const ran = await run($, viewArgv(pending.pr, repo), root, VIEW_TIMEOUT_MS)
   if (!ran.ok) return `could not read the PR again (${ran.text})`
   if (ran.code !== 0) return `could not read the PR again (${firstLine(ran.err || ran.out) || `gh exited ${ran.code}`})`
   let info: { isDraft?: unknown; headRefOid?: unknown; labels?: unknown }
@@ -401,7 +413,7 @@ const autoConfirm = async ($: EngineInterface, pending: Pending): Promise<AutoOu
   try {
     const drift = await driftSince($, pending.root, pending)
     if (drift) return { kind: 'failed', why: drift, stage: 'check' }
-    const out = await recordPathway($, { pr: pending.pr, root: pending.root, body: pending.body, result }, 'none', 'auto', 'auto')
+    const out = await recordPathway($, { pr: pending.pr, root: pending.root, body: pending.body, result, repo: pending.repo }, 'none', 'auto', 'auto')
     if (out.stage !== 'done') return { kind: 'failed', why: out.text, stage: out.stage }
     return { kind: 'done', record: out.record }
   } catch (err) {
@@ -440,7 +452,7 @@ const recordChoice = async ($: EngineInterface, pending: Pending, choice: Pathwa
   const drift = await driftSince($, pending.root, pending)
   if (drift) return { text: movedText(pr, drift), recorded: null }
   try {
-    let out = await recordPathway($, { pr, root: pending.root, body: pending.body, result: pending.result }, choice.pathway, choice.by, 'dialog')
+    let out = await recordPathway($, { pr, root: pending.root, body: pending.body, result: pending.result, repo: pending.repo }, choice.pathway, choice.by, 'dialog')
     for (let tries = 0; out.stage === 'apply' && tries < MAX_RETRIES; tries += 1) {
       const record = readRecord(await $.store.get(`${RECORD_PREFIX}${pr}`))
       if (!record) break
@@ -490,25 +502,28 @@ const actOnChoice = async ($: EngineInterface, pending: Pending, choice: Pathway
 async function changePick($: EngineInterface, root: string, pr: number, head: string): Promise<string | null> {
   const record = readRecord(await $.store.get(`${RECORD_PREFIX}${pr}`))
   if (!record || head === '' || record.head !== head) return notDraftText(pr)
+  const repo = await originRepoOf($, root)
+  const moved = movedRepo(record.repo, repo)
+  if (moved) return `PR #${pr}: nothing was changed, because ${moved}.`
   const label = record.label ?? record.pathway
   const labels = changeLabels(label)
   const when = chicagoTime(typeof record.at === 'string' ? record.at : null)
   const heard = await askUntil($, changeQuestion(pr, label, record.decided_by, when), labels, clip(`PR #${pr}`, 12), text => (labels.includes(text) ? text : null))
   if (!('hit' in heard)) return changeStopText(pr)
   if (heard.hit === labels[0]) return changeKeptText(pr, label)
-  const undone = await run($, undoArgv(pr), root, VIEW_TIMEOUT_MS)
+  const undone = await run($, undoArgv(pr, repo), root, VIEW_TIMEOUT_MS)
   if (!undone.ok) return undoFailedText(pr, undone.text)
   if (undone.code !== 0) return undoFailedText(pr, firstLine(undone.err || undone.out) || `gh exited ${undone.code}`)
-  return cleanupReturn($, root, pr, null)
+  return cleanupReturn($, root, pr, null, false, repo)
 }
 
 /**
  * Asks the engine to drop the stored taps of a PR that went back to draft (`--drop-taps`: review and paid-round, every head). Null: done.
  * A string is the stop text: the taps could not be cleared, so nothing is asked and nothing is recorded. Never throws.
  */
-const dropTaps = async ($: EngineInterface, root: string, pr: number): Promise<string | null> => {
+const dropTaps = async ($: EngineInterface, root: string, pr: number, repo: string | null): Promise<string | null> => {
   try {
-    const ran = await run($, engineArgv(await engineRoot($, root), ...dropTapsFlags(pr)), root, ENGINE_TIMEOUT_MS)
+    const ran = await run($, engineArgv(await engineRoot($, root), ...dropTapsFlags(pr, repo)), root, ENGINE_TIMEOUT_MS)
     if (!ran.ok) return dropFailedText(pr, ran.text)
     return ran.code === 0 ? null : dropFailedText(pr, lastLine(ran.err || ran.out) || `exit ${ran.code}`)
   } catch (err) {
@@ -524,14 +539,14 @@ const dropTaps = async ($: EngineInterface, root: string, pr: number): Promise<s
  * `strict`: the marker was unreadable, so its repair must be saved: a failed write is a stop (the old marker keeps the engine rejecting old taps).
  * Otherwise a failed marker write is tolerated (only the second layer; the drop below still runs). Null: done. A string: the stop text.
  */
-const cleanupReturn = async ($: EngineInterface, root: string, pr: number, head: string | null, strict = false): Promise<string | null> => {
+const cleanupReturn = async ($: EngineInterface, root: string, pr: number, head: string | null, strict: boolean, repo: string | null): Promise<string | null> => {
   const marker: Record<string, unknown> = { ...(head === null ? {} : { head }), at: await $.clock.now() }
   try {
     await $.store.set(`${REPICK_PREFIX}${pr}`, marker)
   } catch {
     if (strict) return markerFailedText(pr)
   }
-  return cleanSteps($, root, pr, marker)
+  return cleanSteps($, root, pr, marker, repo)
 }
 
 /**
@@ -539,7 +554,7 @@ const cleanupReturn = async ($: EngineInterface, root: string, pr: number, head:
  * taps. Each step has its own try, so a failure of one never skips the next. A step that fails keeps the cleanup open: no `dropped: true`, a stop text,
  * and a call that finds the marker with no flag runs every step again (an entry that is already absent from the queue is complete).
  */
-const cleanSteps = async ($: EngineInterface, root: string, pr: number, marker: Record<string, unknown>): Promise<string | null> => {
+const cleanSteps = async ($: EngineInterface, root: string, pr: number, marker: Record<string, unknown>, repo: string | null): Promise<string | null> => {
   const open: string[] = []
   // Another session can finish an apply of the SAME PR after this cleanup read the draft: that ready period owns the grant, the queue entry and the taps now (L7).
   // The applied record is read again before each destructive step; one applied after the marker stops the cleanup. This narrows the window to a few milliseconds
@@ -564,9 +579,12 @@ const cleanSteps = async ($: EngineInterface, root: string, pr: number, marker: 
   }
   if (await superseded()) return supersededStop
   try {
-    const found = await slotScript($)
+    // An app PR is never queued (the queue is CCv3 only), and its number may be a CCv3 PR's entry: nothing to drop.
+    const found = repo === null ? await slotScript($) : null
     // No queue script in any root: nothing proves the entry is gone, so the cleanup stays open (no `dropped: true`).
-    if (!found) {
+    if (repo !== null) {
+      // Done.
+    } else if (!found) {
       open.push('the queue entry')
     } else {
       const ran = await run($, slotDropArgv(found.script, pr), found.root, VIEW_TIMEOUT_MS)
@@ -576,7 +594,7 @@ const cleanSteps = async ($: EngineInterface, root: string, pr: number, marker: 
     open.push('the queue entry')
   }
   if (await superseded()) return supersededStop
-  return dropOnce($, root, pr, marker, open)
+  return dropOnce($, root, pr, marker, repo, open)
 }
 
 /**
@@ -585,8 +603,8 @@ const cleanSteps = async ($: EngineInterface, root: string, pr: number, marker: 
  * entry must not outlive the return to draft). If the flag cannot be saved the answer is a stop (the taps are cleared, nothing is asked): a question
  * now would get a tap that the next call drops as stale. Null: done. A string: the stop text.
  */
-const dropOnce = async ($: EngineInterface, root: string, pr: number, marker: Record<string, unknown>, open: string[] = []): Promise<string | null> => {
-  const stop = await dropTaps($, root, pr)
+const dropOnce = async ($: EngineInterface, root: string, pr: number, marker: Record<string, unknown>, repo: string | null, open: string[] = []): Promise<string | null> => {
+  const stop = await dropTaps($, root, pr, repo)
   if (stop !== null) return stop
   if (open.length > 0) return cleanupOpenText(pr, open)
   try {
@@ -613,20 +631,25 @@ const prepareChanging = async ($: EngineInterface, root: string, pr: number, bod
  * auto-confirm must not record it for him. The record outlives the undo and a later push, so the test holds on every later call, whichever session makes
  * it and whatever failed in between. Every cleanup is guarded by a fresh read of the PR (`cleaning`).
  */
-const returnedToDraft = async ($: EngineInterface, pending: Pick<Pending, 'pr' | 'prHead' | 'root'>, drafted = true): Promise<{ repick: boolean; stop: string | null; movedTo?: string }> => {
+const returnedToDraft = async ($: EngineInterface, pending: Pick<Pending, 'pr' | 'prHead' | 'root' | 'repo'>, drafted = true): Promise<{ repick: boolean; stop: string | null; movedTo?: string }> => {
   const { pr, prHead, root } = pending
+  // Read once: every read, drop and queue step below acts on this repo.
+  const repo = await originRepoOf($, root)
   // The applied record of ANY head: a return by hand at head A followed by a push of head B leaves a record of A, and the PR is still the one that was ready.
-  // The record is read first, the PR after it (`cleaning`): the record is the candidate, the fresh read decides.
+  // The record is read first, the PR after it (`cleaning`): the record is the candidate, the fresh read decides. A record of another repo is another PR.
   const record = readRecord(await $.store.get(`${RECORD_PREFIX}${pr}`))
-  const applied = record !== null && record.state === 'applied' ? record : null
+  const applied = record !== null && record.state === 'applied' && movedRepo(record.repo, repo) === null ? record : null
   // The re-pick marker outlives the record state and the head: a failed --apply leaves the record `confirmed`, and a new push changes the head.
   const stored = await $.store.get(`${REPICK_PREFIX}${pr}`)
+  // A stored pending checkpoint of an app PR whose origin no longer reads: a cleanup would act on the CCv3 PR of that number.
+  const lost = movedRepo(pending.repo, repo)
+  if (lost && (record !== null || stored != null)) return { repick: true, stop: `PR #${pr}: no cleanup ran, because ${lost}.` }
   // Every cleanup first reads the PR again and runs only on a draft at the expected head (another session may have applied the same head since `prepare`
   // read it, and its queue entry must stay). `drafted`: the caller read the PR as a draft; a stored pending checkpoint (a bare /pathway, the phone) did not,
   // so a PR that is no draft there, or moved, is no cleanup and no stop: only a read that fails is a stop (the return would go unseen).
   // `clean` takes the head for the marker: the expected head, or (a stored pending checkpoint, a draft at ANOTHER head: a return by hand, then a push) the fresh one.
   const cleaning = async (repick: boolean, clean: (head: string) => Promise<string | null>) => {
-    const fresh = await draftAtHead($, root, pr, prHead)
+    const fresh = await draftAtHead($, root, pr, prHead, repo)
     if (fresh === null) return { repick: true, stop: await clean(prHead) }
     // A candidate exists (the callers are reached only with an applied record, or a marker with no flag) and the fresh read shows a draft at another head:
     // the PR was returned and pushed. Its grant, queue entry and taps are the old ready period's, so they go. Only a PR that is no draft keeps them.
@@ -641,25 +664,25 @@ const returnedToDraft = async ($: EngineInterface, pending: Pick<Pending, 'pr' |
   if (stored == null) {
     if (applied === null) return { repick: false, stop: null }
     // An undo by another session, by hand, by the land tap or on the GitHub page: no mod code ran, so no cleanup ran. The marker time makes the engine read an older tap as stale.
-    return cleaning(false, head => cleanupReturn($, root, pr, head))
+    return cleaning(false, head => cleanupReturn($, root, pr, head, false, repo))
   }
   const marker = typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, unknown>) : {}
   // A marker with no readable time keeps the engine rejecting every tap, even one on the new offer, so it is repaired first (flag or no flag).
-  if (repickSinceOf(marker) === REPICK_UNREADABLE) return cleaning(true, head => cleanupReturn($, root, pr, head, true))
+  if (repickSinceOf(marker) === REPICK_UNREADABLE) return cleaning(true, head => cleanupReturn($, root, pr, head, true, repo))
   // `dropped: true` is the proof of ONE return. A record applied after the marker is a later ready period: its taps are not cleaned yet.
   const appliedAt = applied?.appliedAt
-  if (typeof appliedAt === 'number' && Number.isFinite(appliedAt) && appliedAt > (marker.at as number)) return cleaning(true, head => cleanupReturn($, root, pr, head))
+  if (typeof appliedAt === 'number' && Number.isFinite(appliedAt) && appliedAt > (marker.at as number)) return cleaning(true, head => cleanupReturn($, root, pr, head, false, repo))
   // Without the flag (a step failed, or the marker is older than the flag) every step of the cleanup runs again, on the marker as it is.
   if (marker.dropped === true) return { repick: true, stop: null }
-  return cleaning(true, () => cleanSteps($, root, pr, marker))
+  return cleaning(true, () => cleanSteps($, root, pr, marker, repo))
 }
 
 /**
  * One fresh read of the PR: null when it is a draft at `head`, else why it is not (and whether the read itself failed). `draftHead`: set only when the PR
  * IS a draft but at another head (the head now), so a caller can tell a draft at another head from a PR that is no draft. Never throws.
  */
-const draftAtHead = async ($: EngineInterface, root: string, pr: number, head: string): Promise<{ why: string; unreadable: boolean; draftHead?: string } | null> => {
-  const ran = await run($, viewArgv(pr, await originRepoOf($, root)), root, VIEW_TIMEOUT_MS)
+const draftAtHead = async ($: EngineInterface, root: string, pr: number, head: string, repo: string | null): Promise<{ why: string; unreadable: boolean; draftHead?: string } | null> => {
+  const ran = await run($, viewArgv(pr, repo), root, VIEW_TIMEOUT_MS)
   if (!ran.ok) return { why: ran.text, unreadable: true }
   if (ran.code !== 0) return { why: firstLine(ran.err || ran.out) || `gh exited ${ran.code}`, unreadable: true }
   let info: { isDraft?: unknown; headRefOid?: unknown } | null
@@ -691,7 +714,10 @@ const draftAtHead = async ($: EngineInterface, root: string, pr: number, head: s
 const ledgerBlock = async ($: EngineInterface, root: string, pending: Pending, askAnyway: boolean): Promise<LedgerBlock | string | null> => {
   // The marker time reaches the engine as --repick-since: a tap made before the PR went back to draft is stale there, even when the drop did not run.
   const since = repickSinceOf(await $.store.get(`${REPICK_PREFIX}${pending.pr}`))
-  const ran = await run($, engineArgv(root, ...ledgerFlags(pending.pr, askAnyway, pending.dependabot === true, since), ...repoFlags(await originRepoOf($, pending.root))), pending.root, ENGINE_TIMEOUT_MS)
+  const repo = await originRepoOf($, pending.root)
+  const moved = movedRepo(pending.repo, repo)
+  if (moved) return `pr-checkpoint did not finish the question (${moved}). Nothing was recorded. The PR stays a draft.`
+  const ran = await run($, engineArgv(root, ...ledgerFlags(pending.pr, askAnyway, pending.dependabot === true, since), ...repoFlags(repo)), pending.root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return `pr-checkpoint did not finish the question (timed out or failed to start: ${ran.text}). Nothing was recorded. The PR stays a draft.`
   if (ran.code !== 0) return `pr-checkpoint exited ${ran.code}: ${lastLine(ran.err || ran.out)}. Nothing was recorded. The PR stays a draft.`
   return parseResult(ran.out)?.ledger ?? null
@@ -1002,7 +1028,7 @@ const commandReply = async ($: EngineInterface, e: CommandEvent, trace: Trace): 
   if (returned.stop !== null) return say('refused', returned.stop)
   // Only a composer command or a bridge command for the pending PR gets here (the check above). The bridge is Remote Control, not Dave's keyboard.
   const via = e.origin.kind === 'bridge' ? 'bridge' : 'composer'
-  const out = await recordPathway($, { pr, root: next.root, body: next.body, result }, pathway, by, via)
+  const out = await recordPathway($, { pr, root: next.root, body: next.body, result, repo: next.repo }, pathway, by, via)
   if (out.stage !== 'done') {
     return say('not-recorded', out.stage === 'apply' ? `PR #${pr}: ${pathway} is confirmed, but --apply was refused: ${out.text}` : `PR #${pr}: ${pathway} was not recorded: ${out.text}`)
   }

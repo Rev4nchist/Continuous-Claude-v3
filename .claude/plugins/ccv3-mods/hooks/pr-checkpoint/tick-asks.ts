@@ -9,10 +9,12 @@ import {
   ASK_LEASE_MS,
   ASK_MAX_DISMISSED,
   ENGINE_REL,
+  GIT_TIMEOUT_MS,
   answerOfLabel,
   askSpec,
   commentArgv,
   firstLine,
+  repoOfOrigin,
   stateArgv,
 } from './model'
 
@@ -38,6 +40,12 @@ export async function rootOf($: EngineInterface): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+/** The repo of the checkout's own origin, for the engine's --repo. Any read failure, a foreign url or the upstream: null, today's default. */
+export async function originRepoOf($: EngineInterface, root: string): Promise<string | null> {
+  const ran = await run($, ['git', 'remote', 'get-url', 'origin'], root, GIT_TIMEOUT_MS)
+  return ran.ok && ran.code === 0 ? repoOfOrigin(ran.out) : null
 }
 
 // ---- the queue --------------------------------------------------------------------------------------------------------------------
@@ -150,7 +158,10 @@ const isQueueBand = (band: unknown): band is string => typeof band === 'string' 
  */
 export async function enqueueRound($: EngineInterface, record: CheckpointRecord | null, round: number, head: string): Promise<boolean> {
   if (!record || !isQueueBand(record.band)) return false
-  return slotAdd($, { pr: record.pr, band: record.band, head, round }).catch(() => false)
+  // The record's own repo, never the granting session's origin: a record with no repo is an older CCv3 record (the CCv3 default), and a
+  // session in an app checkout must not give it that checkout's identity. An app record names its repo and is not queued.
+  const appRepo = record.repo ?? null
+  return slotAdd($, { pr: record.pr, band: record.band, head, round, appRepo }).catch(() => false)
 }
 
 /** `open`: the PR is open and not a draft, at `head` (the head the read printed). */
