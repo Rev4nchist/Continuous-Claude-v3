@@ -1,6 +1,6 @@
 // Shared headless `claude -p` wrapper (main spec 13.6): one key strip, one ledger, one day cap.
 // - The prompt goes on stdin (a long argv arrived empty for claude on Windows; trigger-probe.mjs:154).
-// - ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are deleted from the child env, so the run bills the subscription.
+// - ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN and the CCV3_ credit keys are deleted from the child env, so the run bills the subscription.
 // - No tools, one turn, strict empty MCP config, hooks off, never --bare, never Opus.
 // - Ledger ~/.claude/state/headless-review-ledger.jsonl. 200 start rows per America/Chicago day, counted under withLock
 //   (HEADLESS_DAILY_CAP; Dave, 2026-11-14: "cap 200 - at least"; it was 30).
@@ -29,6 +29,8 @@ export function childEnv(base = process.env) {
   const env = { ...base };
   delete env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_AUTH_TOKEN;
+  // The API credit keys (api-credits.mjs). Any letter case: Windows names ignore case, a plain object does not.
+  for (const name of Object.keys(env)) if (/^CCV3_(ULTRA|MAX)_API_KEY$/i.test(name)) delete env[name];
   return env;
 }
 

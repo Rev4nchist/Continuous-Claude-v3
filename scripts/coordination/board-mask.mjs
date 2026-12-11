@@ -172,7 +172,7 @@ const LANE_TEXT = ['title', 'scope', 'note', 'track', 'branch', 'done_when', 'ra
 const SESSION_LANE_TEXT = ['title', 'scope', 'note'];
 
 /** The text as a reader sees it: compatibility forms folded (fullwidth digits), invisible marks removed, each white-space run one space. */
-const readerView = (s) => s.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ');
+export const readerView = (s) => s.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ');
 
 /**
  * Masks, in place, every lane text the page shows, at the source: right after the DB read, before any HTML escape, JSON.stringify or cut
