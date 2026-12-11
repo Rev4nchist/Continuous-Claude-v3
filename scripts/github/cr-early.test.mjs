@@ -1,0 +1,97 @@
+// Card prepr-cli-early: CLI review run 1 on the GO head while the card waits in the queue, outside the run slot.
+// Design: .claudedocs/e2e-prepr-cli-early/plan.md. No network, no real CodeRabbit run, no run lock: a fake runner and a temp root.
+//
+// How it can fail, one test each:
+//   no early run        nothing runs the CLI alone, or its output is not saved where pre-pr reads it
+//   wrong head          the early run reviews a head that has no seat GO, or a dirty tree
+//   spends run 2        the early run starts after a finished run, so it is a second paid run
+//   slot wasted         pre-pr starts while the early run holds the CLI lock, and fails after its gates
+//   no reuse (guard)    a later review of the same head starts the CLI again. Passes today: the design rests on it.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { crPaths, runCodeRabbit, runPreflight } from './pre-pr.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, '..', '..');
+const HEAD = 'a'.repeat(40);
+const BASE40 = 'c'.repeat(40);
+const BRANCH = 'card/early';
+
+const ev = (...objs) => `${objs.map((o) => JSON.stringify(o)).join('\n')}\n`;
+const CONTEXT = { type: 'review_context', workingDirectory: '/x', currentBranch: BRANCH, baseBranch: 'main', expectedDuration: 120 };
+const DONE = { type: 'complete', status: 'review_completed', findings: 0, outcome: 'completed' };
+const USAGE_OK = ev({ type: 'usage', remaining: 5, fullCapacityInMs: 0 });
+
+/** A temp root with REVIEW.md, a fake cr runner, a temp ledger and a counter with `runs` finished runs. */
+function fixture({ runs = 0 } = {}) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cr-early-'));
+  writeFileSync(path.join(root, 'REVIEW.md'), readFileSync(path.join(REPO, 'REVIEW.md'), 'utf8'));
+  const calls = [];
+  const runner = (o) => {
+    if (o.args[0] === 'usage') return { status: 0, stdout: USAGE_OK, stderr: '' };
+    calls.push(o);
+    return { status: 0, stdout: ev(CONTEXT, DONE), stderr: '' };
+  };
+  const counter = crPaths(root, BRANCH).counter;
+  mkdirSync(path.dirname(counter), { recursive: true });
+  writeFileSync(counter, JSON.stringify({ branch: BRANCH, runs: Array.from({ length: runs }, (_, i) => ({ head: String(i + 1).repeat(40), at: `2026-12-10T0${i}:00:00.000Z`, outcome: 'finished', complete: true, newCode: true })) }));
+  const ledgerPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'cr-early-ledger-')), 'paid.jsonl');
+  return { root, calls, counter, opts: { root, branch: BRANCH, head: HEAD, base: 'main', now: new Date('2026-12-10T20:00:00Z'), runner, ledgerPath, crStore: null, baseCommit: BASE40, guardPaths: ['src/clean.mjs'], cliCapUsd: 3 } };
+}
+
+/** What the script reads before it may run: the tree is clean and the head is the seat GO head. */
+const READY = { treeClean: true, goHead: HEAD, v710Exit: 0 };
+
+async function early(f, change = {}) {
+  const mod = await import('./cr-early.mjs').catch(() => ({}));
+  assert.equal(typeof mod.earlyReview, 'function', 'scripts/github/cr-early.mjs exports earlyReview');
+  return mod.earlyReview({ ...f.opts, ...READY, ...change });
+}
+
+test('the early run calls the CLI once and writes one finished counter row', async () => {
+  const f = fixture();
+  const r = await early(f);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(f.calls.length, 1);
+  const rows = JSON.parse(readFileSync(f.counter, 'utf8')).runs;
+  assert.deepEqual(rows.map((x) => [x.head, x.complete]), [[HEAD, true]]);
+});
+
+test('no GO head, a head the GO does not cover, or a dirty tree: no CLI call', async () => {
+  for (const change of [{ goHead: null }, { goHead: 'b'.repeat(40), v710Exit: 1 }, { treeClean: false }]) {
+    const f = fixture();
+    const r = await early(f, change);
+    assert.equal(r.ok, false, JSON.stringify(change));
+    assert.equal(f.calls.length, 0, JSON.stringify(change));
+  }
+});
+
+test('after a finished run the early run is refused: it is run 1 only', async () => {
+  const f = fixture({ runs: 1 });
+  const r = await early(f);
+  assert.equal(r.ok, false);
+  assert.equal(f.calls.length, 0);
+});
+
+test('preflight fails while a CLI review holds the lock of this branch, so no slot is spent', async () => {
+  const f = fixture();
+  const { lock } = crPaths(f.root, BRANCH);
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, head: HEAD, at: new Date().toISOString() }));
+  const git = (args) => ({ status: 0, stderr: '', stdout: args.includes('--show-current') ? `${BRANCH}\n` : args[0] === 'rev-parse' ? `${HEAD}\n` : '' });
+  const config = JSON.parse(readFileSync(path.join(REPO, 'review-router.config.json'), 'utf8'));
+  const summaryCheck = () => ({ result: { step: 'summary', status: 'PASS', detail: 'ok', notes: [] }, ok: true });
+  const r = await runPreflight({ root: f.root, bodyText: '', config, git, fetch: () => ({ state: 'ok' }), summaryCheck, envCheck: () => ({ gates: [], others: [], blocked: new Set() }) });
+  assert.match(r.lines.join('\n'), /FAIL coderabbit - .*in progress/);
+});
+
+test('guard: a second review of the same head reuses the saved output and starts no CLI', async () => {
+  const f = fixture();
+  assert.equal((await runCodeRabbit(f.opts)).status, 'PASS');
+  const again = await runCodeRabbit(f.opts);
+  assert.match(again.detail, /reused the saved CLI output .*no run, no slot used/);
+  assert.equal(f.calls.length, 1);
+});
