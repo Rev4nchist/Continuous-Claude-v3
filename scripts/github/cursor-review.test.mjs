@@ -1863,20 +1863,40 @@ test('runAgent does not space off win32, and a spacer that throws does not stop 
   assert.equal((await run('win32', async () => { throw new Error('bug'); })).status, 0);
 });
 
-// Breaks if two runAgent calls in one second spawn their agents less than the gap apart (real clock, 80 ms gap, real lock and stamp file).
+// Breaks if two runAgent calls at one instant do not book starts one gap apart, or if a call spawns before its own wait ends: runAgent must await
+// the spacer, and spaceAgentStart must add the gap and sleep it. No wall clock: the clock is frozen at one instant and the test releases the sleep itself,
+// so a loaded machine can only delay the run, never change the result.
 test('two runAgent calls at the same instant spawn their agents at least one gap apart', async () => {
   const file = stampFile();
-  const spacer = (o) => cr.spaceAgentStart({ ...o, file, gapMs: 80 });
-  const spawnAt = [];
+  const sleeps = [];
+  const held = [];
+  const sleep = (ms) => new Promise((release) => { sleeps.push(ms); held.push(release); });
+  const starts = [];
+  let spawns = 0;
+  let first;
+  const firstSpawned = new Promise((done) => { first = done; });
   const run = () => {
+    let waitedMs;
+    // The caller that booked the first start stalls (a loaded machine). The result must not depend on it.
+    const spacer = async (o) => {
+      const r = await cr.spaceAgentStart({ ...o, file, gapMs: 80, now: () => 1_000_000, sleep });
+      starts.push(r.startAt);
+      waitedMs = r.waitedMs;
+      if (waitedMs === 0) await new Promise((done) => setTimeout(done, 20));
+      return r;
+    };
     const child = fakeChild();
-    const spawnFn = () => { spawnAt.push(Date.now()); setTimeout(() => child.emit('close', 0), 5); return child; };
+    const spawnFn = () => { spawns += 1; if (!waitedMs) first();setTimeout(() => child.emit('close', 0), 5); return child; };
     return runAgentReal(spec(5000), { gate: noGate, spacer, preflight: () => ({ ok: true }), platform: 'win32', spawnFn, gateEnv: {} });
   };
-  await Promise.all([run(), run()]);
-  spawnAt.sort((a, b) => a - b);
-  assert.equal(spawnAt.length, 2);
-  assert.ok(spawnAt[1] - spawnAt[0] >= 70, `${spawnAt[1] - spawnAt[0]} ms apart`);
+  const both = Promise.all([run(), run()]);
+  await firstSpawned;
+  assert.equal(spawns, 1, 'only the first caller has spawned: the second still waits out its gap');
+  assert.deepEqual(sleeps, [80], 'the second caller sleeps the whole gap, because both start at one instant');
+  for (const release of held) release();
+  await both;
+  assert.equal(spawns, 2);
+  assert.deepEqual([...starts].sort((a, b) => a - b), [1_000_000, 1_000_080]);
 });
 
 // ---- cli-config.json rename race ----

@@ -44,6 +44,8 @@ import {
   dropTapsFlags,
   editedPr,
   engineArgv,
+  repoFlags,
+  repoOfOrigin,
   factsFlags,
   firstLine,
   flagFailedText,
@@ -175,6 +177,12 @@ const gitLines = async ($: EngineInterface, root: string, argv: string[]): Promi
   return ran.ok && ran.code === 0 ? ran.out : null
 }
 
+/** The repo of the checkout's own origin, for the engine's --apply. Any read failure, a foreign url or the upstream: null, today's default. */
+const originRepoOf = async ($: EngineInterface, root: string): Promise<string | null> => {
+  const out = await gitLines($, root, ['git', 'remote', 'get-url', 'origin'])
+  return out === null ? null : repoOfOrigin(out)
+}
+
 const stampAt = async ($: EngineInterface, root: string): Promise<string | null> => {
   try {
     const at = (JSON.parse(await $.fs.read(`${root}/.claude/cache/pre-pr/stamp.json`)) as { at?: unknown }).at
@@ -199,7 +207,7 @@ const checkoutOf = async ($: EngineInterface, root: string, branch: string): Pro
 
 /** The checkout of a PR's branch for a command that gave no pending checkpoint: one read of the PR, then checkoutOf. Any failure: the session root. */
 const checkoutOfPr = async ($: EngineInterface, sessionRoot: string, pr: number): Promise<string> => {
-  const viewed = await run($, viewArgv(pr), sessionRoot, VIEW_TIMEOUT_MS)
+  const viewed = await run($, viewArgv(pr, await originRepoOf($, sessionRoot)), sessionRoot, VIEW_TIMEOUT_MS)
   if (!viewed.ok || viewed.code !== 0) return sessionRoot
   try {
     const branch = (JSON.parse(viewed.out) as { headRefName?: unknown }).headRefName
@@ -232,7 +240,7 @@ const engineRoot = async ($: EngineInterface, fallback: string): Promise<string>
  * It records nothing. The PR number and the body path come from the tool or the command; the body resolves in the PR checkout.
  */
 const prepare = async ($: EngineInterface, sessionRoot: string, pr: number, rawBody: string): Promise<Prepared | Failure> => {
-  const viewed = await run($, viewArgv(pr), sessionRoot, VIEW_TIMEOUT_MS)
+  const viewed = await run($, viewArgv(pr, await originRepoOf($, sessionRoot)), sessionRoot, VIEW_TIMEOUT_MS)
   if (!viewed.ok) return fail(`Could not read PR #${pr} (${viewed.text}). Nothing was recorded.`)
   if (viewed.code !== 0) return fail(`Could not read PR #${pr}: ${firstLine(viewed.err || viewed.out)}. Nothing was recorded.`)
   let info: { isDraft?: unknown; headRefOid?: unknown; headRefName?: unknown; author?: { login?: unknown }; labels?: unknown }
@@ -248,7 +256,7 @@ const prepare = async ($: EngineInterface, sessionRoot: string, pr: number, rawB
   if (body === null) return fail(missingBody(rawBody, root, sessionRoot))
   const dependabot = info.author?.login === 'dependabot[bot]'
   // --no-ledger: the facts call writes no offer and counts no miss. The ledger step is a second call after the head check (ledgerBlock).
-  const ran = await run($, engineArgv(sessionRoot, ...factsFlags(pr, dependabot)), root, ENGINE_TIMEOUT_MS)
+  const ran = await run($, engineArgv(sessionRoot, ...factsFlags(pr, dependabot), ...repoFlags(await originRepoOf($, root))), root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return fail(`pr-checkpoint did not finish (timed out or failed to start: ${ran.text}). Nothing was recorded. The PR stays a draft.`)
   if (ran.code !== 0) return fail(`pr-checkpoint exited ${ran.code}: ${lastLine(ran.err || ran.out)}. Nothing was recorded. The PR stays a draft.`)
   const result = parseResult(ran.out)
@@ -277,7 +285,8 @@ type Outcome =
 
 /** --apply for a confirmed record. A refusal keeps the record confirmed. */
 const applyRecord = async ($: EngineInterface, root: string, record: CheckpointRecord): Promise<Outcome> => {
-  const ran = await run($, engineArgv(await engineRoot($, root), '--apply', String(record.pr)), root, APPLY_TIMEOUT_MS)
+  const repo = await originRepoOf($, root)
+  const ran = await run($, engineArgv(await engineRoot($, root), '--apply', String(record.pr), ...repoFlags(repo)), root, APPLY_TIMEOUT_MS)
   if (!ran.ok) return { stage: 'apply', text: `--apply could not run (${ran.text})` }
   if (ran.code !== 0) return { stage: 'apply', text: lastLine(ran.err || ran.out) || `--apply exited ${ran.code}` }
   const applied: CheckpointRecord = { ...record, state: 'applied', appliedAt: await $.clock.now() }
@@ -315,7 +324,7 @@ const recordPathway = async (
   // read different configs (session root against the PR checkout), so the mod never guesses which one is on.
   // A re-pick marker adds --repick-since: a tap made before the PR went back to draft is refused (the engine fails closed on an unreadable value).
   const prFlag = ['--pr', String(a.pr), ...repickFlags(repickSinceOf(await $.store.get(`${REPICK_PREFIX}${a.pr}`)))]
-  const ran = await run($, engineArgv(await engineRoot($, a.root), '--confirm', pathway, '--by', by, '--body', a.body, ...prFlag), a.root, ENGINE_TIMEOUT_MS)
+  const ran = await run($, engineArgv(await engineRoot($, a.root), '--confirm', pathway, '--by', by, '--body', a.body, ...prFlag, ...repoFlags(await originRepoOf($, a.root))), a.root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return { stage: 'confirm', text: `--confirm could not run (${ran.text})` }
   if (ran.code !== 0) return { stage: 'confirm', text: lastLine(ran.err || ran.out) || `--confirm exited ${ran.code}` }
   let printed: Partial<CheckpointRecord>
@@ -355,7 +364,7 @@ const recordPathway = async (
 
 /** Why the PR is no longer what the checkpoint read, or null: a second read right before the record (the first read was before the engine ran). */
 const driftSince = async ($: EngineInterface, root: string, pending: Pending): Promise<string | null> => {
-  const ran = await run($, viewArgv(pending.pr), root, VIEW_TIMEOUT_MS)
+  const ran = await run($, viewArgv(pending.pr, await originRepoOf($, root)), root, VIEW_TIMEOUT_MS)
   if (!ran.ok) return `could not read the PR again (${ran.text})`
   if (ran.code !== 0) return `could not read the PR again (${firstLine(ran.err || ran.out) || `gh exited ${ran.code}`})`
   let info: { isDraft?: unknown; headRefOid?: unknown; labels?: unknown }
@@ -650,7 +659,7 @@ const returnedToDraft = async ($: EngineInterface, pending: Pick<Pending, 'pr' |
  * IS a draft but at another head (the head now), so a caller can tell a draft at another head from a PR that is no draft. Never throws.
  */
 const draftAtHead = async ($: EngineInterface, root: string, pr: number, head: string): Promise<{ why: string; unreadable: boolean; draftHead?: string } | null> => {
-  const ran = await run($, viewArgv(pr), root, VIEW_TIMEOUT_MS)
+  const ran = await run($, viewArgv(pr, await originRepoOf($, root)), root, VIEW_TIMEOUT_MS)
   if (!ran.ok) return { why: ran.text, unreadable: true }
   if (ran.code !== 0) return { why: firstLine(ran.err || ran.out) || `gh exited ${ran.code}`, unreadable: true }
   let info: { isDraft?: unknown; headRefOid?: unknown } | null
@@ -682,7 +691,7 @@ const draftAtHead = async ($: EngineInterface, root: string, pr: number, head: s
 const ledgerBlock = async ($: EngineInterface, root: string, pending: Pending, askAnyway: boolean): Promise<LedgerBlock | string | null> => {
   // The marker time reaches the engine as --repick-since: a tap made before the PR went back to draft is stale there, even when the drop did not run.
   const since = repickSinceOf(await $.store.get(`${REPICK_PREFIX}${pending.pr}`))
-  const ran = await run($, engineArgv(root, ...ledgerFlags(pending.pr, askAnyway, pending.dependabot === true, since)), pending.root, ENGINE_TIMEOUT_MS)
+  const ran = await run($, engineArgv(root, ...ledgerFlags(pending.pr, askAnyway, pending.dependabot === true, since), ...repoFlags(await originRepoOf($, pending.root))), pending.root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return `pr-checkpoint did not finish the question (timed out or failed to start: ${ran.text}). Nothing was recorded. The PR stays a draft.`
   if (ran.code !== 0) return `pr-checkpoint exited ${ran.code}: ${lastLine(ran.err || ran.out)}. Nothing was recorded. The PR stays a draft.`
   return parseResult(ran.out)?.ledger ?? null

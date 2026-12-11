@@ -889,6 +889,7 @@ init_trace_boot();
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync as readFileSync2, statSync, unlinkSync as unlinkSync2, writeSync } from "node:fs";
 var MUTEX_STALE_MS = 2e3;
+var HELD_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES"]);
 var sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 var readLock = (lock) => {
   try {
@@ -951,19 +952,24 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
   const lock = `${file}.lock`;
   const token = `${process.pid} ${randomUUID()}`;
   const began = Date.now();
+  let seen = false;
   for (; ; ) {
     try {
       createExclusive(lock, token);
       break;
     } catch (err) {
-      if (err.code !== "EEXIST") throw err;
+      if (!HELD_CODES.has(err.code)) throw err;
+      seen ||= err.code === "EEXIST";
       let taken = false;
       try {
         taken = staleContent(lock, lockStaleMs) !== null && takeOver(lock, lockStaleMs);
       } catch {
       }
       if (taken) continue;
-      if (Date.now() - began >= lockWaitMs) return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      if (Date.now() - began >= lockWaitMs) {
+        if (!seen && readLock(lock) === null) throw err;
+        return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      }
       sleepSync(25);
     }
   }
@@ -3437,7 +3443,7 @@ var REDIRECT_RE = /(?:^|\s)\d*[<>]+\S*/g;
 var VALUE_OPTS = /* @__PURE__ */ new Set(["--repo", "--receive-pack", "--exec", "--push-option", "-o"]);
 var FORCE_LONG = /^--(?:force(?:-with-lease|-if-includes)?|mirror|all|branches|tags|delete|prune)(?:=.*)?$/;
 var PUSH_KINDS = [[PUSH_GIT, isGitToken], [PUSH_SAFE, (t) => isSafeToken(t, PUSH_WRAPPERS)]];
-function pushCallsOf(masked, raw, atStart, before = { cds: [], unknown: false, loose: false }, cutView = masked, kinds = PUSH_KINDS) {
+function pushCallsOf(masked, raw, atStart, before = { cds: [], unknown: false, loose: false }, cutView = masked, kinds = PUSH_KINDS, relax = false) {
   const calls = [];
   for (const [re, valid] of kinds) {
     for (const m of masked.matchAll(re)) {
@@ -3447,7 +3453,7 @@ function pushCallsOf(masked, raw, atStart, before = { cds: [], unknown: false, l
       const optsStart = tokenStart + m[2].length;
       const end = m.index + m[0].length;
       const cut = cutView.slice(end).search(ARGS_END_RE);
-      const own = cdsBefore(masked.slice(0, tokenStart), raw.slice(0, tokenStart));
+      const own = cdsBefore(masked.slice(0, tokenStart), raw.slice(0, tokenStart), relax);
       calls.push({
         opts: raw.slice(optsStart, optsStart + m[3].length),
         args: raw.slice(end, cut < 0 ? raw.length : end + cut),
@@ -3584,13 +3590,13 @@ var plainCdUnquoted = (view) => {
     return quotesBefore % 2 === 0 ? `${lead}${cd} ${path4} ` : match;
   });
 };
-function pushCallsIn(raw, cmdExe = false, kinds = PUSH_KINDS) {
+function pushCallsIn(raw, cmdExe = false, kinds = PUSH_KINDS, relax = false) {
   const bash = joinContinuations(raw, "bash");
   const pwsh = joinContinuations(raw, "pwsh");
   const maskedBash = maskQuoted(bash, "Bash");
   const maskedPwshOnBash = maskQuoted(bash, "PowerShell");
   const maskedPwsh = maskQuoted(pwsh, "PowerShell");
-  const calls = [...pushCallsOf(maskedBash, bash, false, void 0, maskedBash, kinds), ...pushCallsOf(maskedPwsh, pwsh, false, void 0, maskedPwsh, kinds)];
+  const calls = [...pushCallsOf(maskedBash, bash, false, void 0, maskedBash, kinds, relax), ...pushCallsOf(maskedPwsh, pwsh, false, void 0, maskedPwsh, kinds, relax)];
   if (cmdExe) {
     const cmdBash = plainCdUnquoted(bash);
     const cmdPwsh = plainCdUnquoted(pwsh);
@@ -3749,7 +3755,7 @@ function pushShapesOf(raw, tool) {
   const seen = /* @__PURE__ */ new Map();
   const verdict = rawVerdict(raw, tool);
   const offList = verdict === null ? !steadyCommand(raw, tool === "PowerShell" ? "pwsh" : "bash") : verdict.kind !== "ok";
-  for (const call of pushCallsIn(raw, mayRunUnderCmd(tool))) {
+  for (const call of pushCallsIn(raw, mayRunUnderCmd(tool), PUSH_KINDS, tool === "PowerShell")) {
     for (const shape of pushShapesFrom(call)) {
       const p = shape.push;
       if (offList) p.plain = false;
@@ -4008,7 +4014,12 @@ function priorOf(view, masks, from) {
 }
 var priorId = (p) => p.repos.length === 0 && !p.nonLiteral ? "" : `|GH_REPO=${p.repos.join(",")}${p.nonLiteral ? "$" : ""}`;
 var fullId = (own) => own.ftext === own.text ? "" : `|${own.ftext}`;
-var landId = (shape, at2, own, prior) => `${shape.kind}|${shape.pr}|${shape.sha}${shape.shaBad ? "!" : ""}|${whereId(at2)}${shape.kind === "merge" ? `|${own.ftext}${priorId(prior)}` : ""}`;
+var flagValues2 = (text, name) => [...text.matchAll(new RegExp(`(?:^|\\s)-${name}(?![\\w-])(?:\\s+|[:=])("[^"]*"|'[^']*'|[^\\s;&|]+)`, "gi"))].map((m) => m[1].replace(/^["']|["']$/g, ""));
+var repoId = (text) => {
+  const named = [flagValues2(text, "Repo").join(",").toLowerCase(), flagValues2(text, "RepoPath").join(",")].join("|");
+  return named === "|" ? "" : `|${named}`;
+};
+var landId = (shape, at2, own, prior) => `${shape.kind}|${shape.pr}|${shape.sha}${shape.shaBad ? "!" : ""}|${whereId(at2)}${shape.kind === "merge" ? `|${own.ftext}${priorId(prior)}` : repoId(own.ftext)}`;
 var distinctWheres = (wheres) => wheres.filter((w, i) => wheres.findIndex((o) => whereId(o) === whereId(w)) === i);
 function shapesOf(raw, tool, parsed, astOnly = false) {
   const text = normalizeGh(blankInertQuotes(raw, tool));
@@ -4088,9 +4099,10 @@ function shapesOf(raw, tool, parsed, astOnly = false) {
     }
   }
   const withMergesAndCreates = withAstCreates(withAstMerges(out3, parsed, pwshTool), parsed, pwshTool);
-  const seenLand = new Set(withMergesAndCreates.filter((s) => s.kind === "land").map((s) => `${s.pr}|${s.sha}`));
+  const landKey = (s) => `${s.pr}|${s.sha}${repoId(s.ftext ?? s.text ?? "")}`;
+  const seenLand = new Set(withMergesAndCreates.filter((s) => s.kind === "land").map(landKey));
   const lands = (astOnly ? astLandShapes(parsed, raw, exempt, text, pwshTool) : []).filter((s) => {
-    const k = `${s.pr}|${s.sha}`;
+    const k = landKey(s);
     if (seenLand.has(k)) return false;
     seenLand.add(k);
     return true;
@@ -4151,7 +4163,7 @@ function moveTo(base, target, shell) {
   if (absoluteText(t)) return t;
   return isUnexpanded(base) ? base : resolve3(base, t);
 }
-var cdsBefore = (masked, raw) => whereAt(cdPositions(masked, raw), masked.length);
+var cdsBefore = (masked, raw, pushRelax = false) => whereAt(cdPositions(masked, raw), masked.length, pushRelax);
 function looseJoin(between) {
   const joiners = between.replace(FD_REDIRECT, " ").match(/&&|\|\||[;&|\r\n]/g) ?? [];
   return !(joiners.length > 0 && joiners.every((j) => j === "&&"));
@@ -4181,16 +4193,19 @@ function cdPositions(masked, raw) {
     }
     const before = masked.slice(0, m.index);
     const piped = m.groups.soft !== void 0 || /^\||[(`]/.test(m.groups.hard ?? "") || endsInPipe(before) || insideSubshell(before) || JOB_BLOCK.test(withoutClosed(before, CLOSED_BRACES)) || REMOTE_AFTER_BLOCK.test(masked.slice(end));
-    cds.push({ end, target, piped });
+    const name = /^([\s;&|(]*)(?:Set-Location|sl)[ \t]/i.exec(m[0]);
+    cds.push({ end, target, piped, setLoc: name !== null && /(?:^|;)\s*$/.test(masked.slice(0, m.index + name[1].length)) });
   }
   return { cds, unknown, masked };
 }
-function whereAt(pos, from) {
+var LITERAL_ABS_DIR = /^(?:'(?:[A-Za-z]:[\\/]|\/)[^']*'|"(?:[A-Za-z]:[\\/]|\/)[^"$`]*"|(?:[A-Za-z]:[\\/]|\/)[^\s$`~*?%'"]*)$/;
+function whereAt(pos, from, pushRelax = false) {
   const before = pos.cds.filter((c) => c.end <= from);
+  const settled = pushRelax && before.length === 1 && before[0].setLoc && !before[0].piped && LITERAL_ABS_DIR.test(before[0].target) && !pos.unknown.some((end) => end <= from) && /^[ \t]*;[ \t]*$/.test(pos.masked.slice(before[0].end, from));
   return {
     cds: before.map((c) => c.target),
     unknown: pos.unknown.some((end) => end <= from),
-    loose: before.some((c) => c.piped || looseJoin(pos.masked.slice(c.end, from)))
+    loose: !settled && before.some((c) => c.piped || looseJoin(pos.masked.slice(c.end, from)))
   };
 }
 function pushDir(cwd, cds, shell) {
@@ -4676,7 +4691,23 @@ function judgeCreate(s, deps, dir, cmd, input) {
   STANDING.set(deps, `standing open-pr yes: ${branch} at ${head.slice(0, 7)} (pre-pr stamp and seat GO row), no tap`);
   return ALLOW;
 }
-function judgeLand(shape, deps, dir, cmd) {
+function landRepoOf(text, deps, dir) {
+  const repos = [...new Set(flagValues2(text, "Repo").map((v) => v.toLowerCase()))];
+  const paths = [...new Set(flagValues2(text, "RepoPath"))];
+  const bad = (why) => deny("land", `the repo of this land cannot be read from its text (${why}), so its land decision cannot be found. Name one literal -Repo <owner/name> and a -RepoPath whose origin is that repo.`);
+  if (repos.length === 0) return {};
+  if (repos.length > 1) return bad("two -Repo values");
+  const repo = repos[0];
+  if (hasUnexpandedPart(repo) || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repo)) return bad(`-Repo ${repo.slice(0, 60)} is not a literal owner/name`);
+  if (repo === CCV3_REPO) return {};
+  for (const path4 of paths) {
+    if (hasUnexpandedPart(path4)) return bad("-RepoPath holds a variable or a glob");
+    const url = fetchUrlOf(deps, resolve3(dir, path4), "origin");
+    if (url === null || keyRepo2({ url }) !== repo) return bad(`the origin of -RepoPath ${path4.slice(0, 80)} does not name ${repo}`);
+  }
+  return { repo };
+}
+function judgeLand(shape, deps, dir, cmd, landText = "") {
   const route = shape.kind === "merge" ? routeOf(deps, dir, cmd) : "ccv3";
   if (route === "app") return judgeAppMerge(shape, deps, dir, cmd);
   if (route === "foreign") return deny("repo-foreign", goThereWhy(cmd.repo));
@@ -4684,7 +4715,9 @@ function judgeLand(shape, deps, dir, cmd) {
   if (shape.kind === "merge" && shape.shaBad) return deny("merge-no-head", `PR #${shape.pr}: ${HEAD_UNREAD_WHY(shape.pr)} The Land question must be tapped first (ship-ask.mjs land --pr ${shape.pr} --json).`);
   const sha = shape.sha ?? void 0;
   if (shape.kind === "merge" && !sha) return deny("merge-no-head", `${shape.pr ? `PR #${shape.pr}` : "this PR"}: a raw merge command names no head, so Dave's tap cannot be tied to the head that would land. Run land-pr.ps1 -Pr ${shape.pr ?? "<n>"} (it pins the head), or pass the tapped head: gh api .../merge -f sha=<head>, gh pr merge --match-head-commit <head>. The Land question must be tapped first (ship-ask.mjs land --pr ${shape.pr ?? "<n>"} --json).`);
-  const key = decisionKey2({ pr: shape.pr });
+  const target = shape.kind === "land" ? landRepoOf(landText, deps, dir) : {};
+  if ("action" in target) return target;
+  const key = decisionKey2({ ...target, pr: shape.pr });
   const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && isLandLabel(r.label) && (!sha || r.head.toLowerCase() === sha));
   return ok ? ALLOW : deny("land", landWhy(shape.pr));
 }
@@ -4802,7 +4835,9 @@ function judgeAt(s, deps, cwd, shell, named, input) {
     const ccv3 = cmd.named === CCV3_REPO || all.some((d) => isCcv3Checkout(deps, d));
     return ccv3 ? [deny("position-unknown", POSITION_WHY)] : appPositionAt(deps, all, "other", s.kind === "create" ? { sub: "open-pr" } : { sub: s.kind === "ready" ? "ready" : "merge", pr: s.pr ?? "<pr>" });
   }
-  return dirs.map((d) => s.kind === "create" ? judgeCreate(s, deps, d, cmd, input) : s.kind === "ready" ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd));
+  const whole = readCommand(input);
+  const landText = s.kind === "land" ? s.ftext ?? s.text ?? (whole.kind === "command" ? whole.text : "") : "";
+  return dirs.map((d) => s.kind === "create" ? judgeCreate(s, deps, d, cmd, input) : s.kind === "ready" ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd, landText));
 }
 function unexpandedDeny(deps, dirs, lost, scope, appScope, soft = true) {
   const dir = firstCovered(deps, knownDirs(dirs, deps.home));
@@ -4836,7 +4871,11 @@ function judgePushAt(s, deps, cwd, shell, ctx, sink) {
   const fromChain = [];
   for (const d of chainOnly) fromChain.push(emit(judgeAppPushAt(s, deps, d, subagent, chained, alone, ctx.flow, c4)));
   const lost = dirs.find(isUnexpanded);
-  if (lost !== void 0) return [unexpandedDeny(deps, [cwd, ...dirs], lost, "push", "app-push", softPush(p, subagent))];
+  if (lost !== void 0) {
+    const known = shell === "pwsh" ? dirs.filter((d) => !isUnexpanded(d)).map((d) => emit(judgePush(s, deps, d, c4))).filter((d) => d.action === "deny") : [];
+    if (known.length > 0) return known;
+    return [unexpandedDeny(deps, [cwd, ...dirs], lost, "push", "app-push", softPush(p, subagent))];
+  }
   const fixedByDir = p.dir !== null && resolveDir("/a", p.dir, shell) === resolveDir("/b", p.dir, shell);
   if (p.unknown && !fixedByDir) {
     const all = [.../* @__PURE__ */ new Set([cwd, ...dirs])];
@@ -5224,6 +5263,7 @@ function judgeAppPush(shape, deps, dir, place, subagent, chained, alone, flow, c
   if (!k.ok && k.why === "multi-pushurl") return d("push-urls", appPushUrlsWhy(dir, k.remote ?? "", k.keys ?? []));
   if (!k.ok && k.why === "no-branch") return d("push-target-unresolved", appPushUnresolvedWhy(dir, "the branch of this push cannot be named (detached HEAD?)"));
   if (!k.ok) return d("push-remote-unresolved", appNameRemoteWhy(deps, dir));
+  if (k.key.toLowerCase().startsWith("parcadei/")) return hardOf(d("push-origin", PUSH_ORIGIN_WHY));
   if (p.src?.startsWith("-")) return d("push-target-unresolved", appPushUnresolvedWhy(dir, `${p.src} is not a ref`));
   const config = pushConfigOf(deps, dir, k.remote, p);
   if (config.kind === "unsafe") return d("push-unsafe", appUnsafeConfigWhy(dir, k.remote, config.key));

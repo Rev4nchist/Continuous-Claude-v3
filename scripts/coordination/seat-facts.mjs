@@ -13,8 +13,9 @@
  *   The store is cooperative, like the lane board: any session can write a row file by hand, and the exported writeRow does not test the holder
  *   (only the go verb does). Rule V7.8 rests on the seat and the builders using the verbs, not on this file keeping a forger out.
  *
- * Verbs (a bare command, run in the checkout that holds the heads):
- *   go --lane L --head <40 hex> --files a,b [--next-files x,y --next-max-lines N] [--allow-control-plane]
+ * Verbs (a bare command, run in the checkout that holds the heads; go and check-go take --repo <folder>: a factory app repo whose heads the
+ * CCv3 checkout does not have. The seat check still reads the CCv3 board):
+ *   go --lane L --head <40 hex> --files a,b [--repo <folder>] [--next-files x,y --next-max-lines N] [--allow-control-plane]
  *       The seat records GO for a head and the exact card files. Exit 4 for a session that does not hold re-program (nothing written).
  *       A go row names no next files by default. --next-files needs --next-max-lines. A control-plane or critical file in --next-files is
  *       refused (exit 3) without --allow-control-plane.
@@ -261,7 +262,7 @@ const controlHits = (files) => {
 
 // ---------- args ----------
 
-const FLAGS = { value: ['--lane', '--head', '--files', '--next-files', '--next-max-lines', '--kind'], bool: ['--allow-control-plane', '--json'] };
+const FLAGS = { value: ['--lane', '--head', '--files', '--next-files', '--next-max-lines', '--kind', '--repo'], bool: ['--allow-control-plane', '--json'] };
 
 function parseArgs(argv) {
   const opts = {};
@@ -419,16 +420,31 @@ function verifyVerb(ctx) {
   return { exitCode: bad.length ? 1 : 0, lines };
 }
 
+/**
+ * Card decision-gate-origin-repo-aware (part 3): the folder whose commits a head is looked up in. --repo <folder> names a factory app repo
+ * (its heads are no commits of the CCv3 checkout); without it the cwd, as before. A folder that is no git checkout is a usage error.
+ * The seat check (the holder of re-program, read from the CCv3 board) does not depend on this folder.
+ */
+function workDir(opts, cwd) {
+  if (opts.repo === undefined) return cwd;
+  let top = '';
+  try { top = gitRunner(path.resolve(cwd, opts.repo))(['rev-parse', '--show-toplevel']).stdout.trim(); } catch { /* named below */ }
+  if (!top) throw new UsageError(`--repo ${opts.repo} is not a git checkout`);
+  return top;
+}
+
 /** { exitCode, lines, warn? } of one command line. Throws UsageError for a bad command (the CLI prints it and exits 2). */
 export function run(argv, { cwd = process.cwd(), env = process.env } = {}) {
   const [verb, ...rest] = argv;
   if (!['go', 'check-go', 'read', 'verify'].includes(verb)) throw new UsageError(`usage: seat-facts.mjs go|check-go|read|verify (see the file header); got ${verb ?? 'nothing'}`);
   const opts = parseArgs(rest);
-  const ctx = { env, git: gitRunner(cwd) };
+  if (opts.repo !== undefined && !['go', 'check-go'].includes(verb)) throw new UsageError(`--repo is a go and check-go flag, not a ${verb} flag`);
+  const work = workDir(opts, cwd);
+  const ctx = { env, git: gitRunner(work) };
   if (verb === 'go') return goVerb(opts, ctx);
   if (verb === 'check-go') {
     const head = fullHead(ctx.git, opts.head);
-    return checkGo({ lane: opts.lane, head, cwd, env });
+    return checkGo({ lane: opts.lane, head, cwd: work, env });
   }
   if (verb === 'read') return readVerb(opts, ctx);
   return verifyVerb(ctx);

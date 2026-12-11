@@ -109,6 +109,17 @@ test('R5 a second copy while the first runs exits 0 at once and starts no second
   }
 });
 
+test('R7 --apply in the extra arguments is refused: only the MODE file adds it', win, () => {
+  // Breaks when an extra argument reaches the reaper as --apply while the log says dry-run (bare, quoted, split by quotes or in capitals).
+  for (const extra of ['--apply', '"--apply"', '--json --apply', '--ap""ply', '--APPLY']) {
+    const fx = fixture();
+    const r = run(fx, { CCV3_WORKTREE_REAPER_EXTRA_ARGS: extra });
+    assert.equal(r.status, 2, `${extra}: ${r.log}${r.err}`);
+    assert.equal(existsSync(fx.call), false, `${extra}: the reaper must not start`);
+    assert.match(r.log, /ERROR: CCV3_WORKTREE_REAPER_EXTRA_ARGS holds --apply/, extra);
+  }
+});
+
 test('R6 tasks.json registers the reaper hourly with a warn exit of 10 and no model', () => {
   // Breaks when the entry is missing, runs a model, or lets exit 10 fail the doctor instead of warning.
   const t = JSON.parse(readFileSync(TASKS, 'utf8')).tasks.find((x) => x.name === 'CCv3-Worktree-Reaper');

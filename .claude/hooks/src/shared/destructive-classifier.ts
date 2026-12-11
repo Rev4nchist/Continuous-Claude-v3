@@ -582,6 +582,129 @@ export function executableView(command: string, tool: string): string {
   return out.join('\n');
 }
 
+/** The tag word after "<<" or "<<-": quotes and backslashes removed, as bash does. Quoted: the body is literal. */
+function heredocTag(text: string, from: number): { tag: string; quoted: boolean; end: number } {
+  let i = from;
+  while (text[i] === ' ' || text[i] === '\t') i += 1;
+  let tag = '';
+  let quoted = false;
+  while (i < text.length && !/[\s;&|<>()]/.test(text[i])) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      const close = text.indexOf(c, i + 1);
+      if (close < 0) break;
+      tag += text.slice(i + 1, close); quoted = true; i = close + 1;
+    } else if (c === '\\') { tag += text[i + 1] ?? ''; quoted = true; i += 2; }
+    else { tag += c; i += 1; }
+  }
+  return { tag, quoted, end: i };
+}
+
+/** Where the quote at "at" closes on this line, or -1. A backslash escapes inside double quotes and backticks. */
+function closeOnLine(line: string, at: number): number {
+  const quote = line[at];
+  for (let i = at + 1; i < line.length; i += 1) {
+    if (line[i] === '\\' && quote !== "'") i += 1;
+    else if (line[i] === quote) return i;
+  }
+  return -1;
+}
+
+/** A body line with only its UNPAIRED quote marks blanked, so a quoted phrase in prose stays a quoted string. */
+function blankUnpaired(line: string): string {
+  const out = line.split('');
+  const none = new Set<string>(); // a kind with no closing mark: no later mark of it is searched again
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (c === '\\') {
+      if (i + 1 >= line.length || /["'`]/.test(line[i + 1])) out[i] = ' ';
+      if (/["'`]/.test(line[i + 1] ?? '')) out[i + 1] = ' ';
+      i += 1;
+    } else if (c === '"' || c === "'" || c === '`') {
+      const close = none.has(c) ? -1 : closeOnLine(line, i);
+      if (close < 0) { none.add(c); out[i] = ' '; } else i = close;
+    }
+  }
+  return out.join('');
+}
+
+/**
+ * Card guard-heredoc-apostrophe. A lone quote mark in a heredoc body (an apostrophe in a word) pairs with a LATER quote, so the
+ * quote readings take the lines between them for one string and a destructive row after the heredoc passes. This reads the
+ * command with the unpaired quote marks of every body line blanked. One pass, left to right: it carries the quote state, skips
+ * comments, reads a "$(" inside double quotes as code, and reads the tag as a whole shell word. The words of the body stay: a
+ * body that runs still asks for a row it holds. The caller uses this as an extra reading, so it can only add an ask.
+ * Known limits: "$((x<<y))" reads as an opener, so a later unpaired quote is blanked until a line "y" (that can only add an
+ * ask). A quoted string that runs over two body lines is blanked as two unpaired marks (also add-only).
+ */
+export function neutralizeHeredocBodies(command: string): string {
+  if (!/<<(?!<)/.test(command)) return command;
+  const pending: { tag: string; dash: boolean; quoted: boolean }[] = [];
+  const edits: { from: number; to: number; text: string }[] = [];
+  const stack: { quote: '' | '"'; depth: number }[] = []; // the contexts a "$(" left
+  let quote = '' as '' | '"' | "'" | "$'";
+  let depth = 0;
+  let i = 0;
+  const n = command.length;
+  const lineEnd = (from: number): number => { const at = command.indexOf('\n', from); return at < 0 ? n : at; };
+  const readBodies = (): void => {
+    while (pending.length && i < n) {
+      const { tag, dash, quoted } = pending[0];
+      let logical = '';
+      let more = true;
+      while (more && i < n) {
+        const end = lineEnd(i);
+        const line = command.slice(i, end);
+        // An unquoted tag: a line that ends in an odd run of backslashes joins the next one before the tag is compared.
+        more = !quoted && /(?:^|[^\\])(?:\\\\)*\\$/.test(line);
+        logical += more ? line.slice(0, -1) : line;
+        const blank = blankUnpaired(line);
+        if (blank !== line) edits.push({ from: i, to: end, text: blank });
+        i = end + 1;
+      }
+      if ((dash ? logical.replace(/^\t+/, '') : logical) === tag) {
+        while (edits.length && edits[edits.length - 1].from >= command.lastIndexOf('\n', i - 2) + 1) edits.pop(); // the tag line stays as typed
+        pending.shift();
+      }
+    }
+  };
+  while (i < n) {
+    const c = command[i];
+    if (c === '\\' && quote !== "'") { i += 2; continue; }
+    if (quote === "'" || quote === "$'") { if (c === "'") quote = ''; i += 1; continue; }
+    if (c === '$' && command[i + 1] === '(') { stack.push({ quote, depth }); quote = ''; depth = 0; i += 2; continue; }
+    if (quote === '"') { if (c === '"') quote = ''; i += 1; continue; }
+    if (c === "'") { quote = command[i - 1] === '$' ? "$'" : "'"; i += 1; continue; }
+    if (c === '"') { quote = '"'; i += 1; continue; }
+    if (c === '(') depth += 1;
+    else if (c === ')') {
+      if (depth > 0) depth -= 1;
+      else if (stack.length) ({ quote, depth } = stack.pop()!);
+    } else if (c === '#' && (i === 0 || /[\s;&|(]/.test(command[i - 1]))) { i = lineEnd(i); continue; }
+    else if (c === '<' && command[i + 1] === '<') {
+      if (command[i + 2] === '<') { i += 3; continue; }
+      const dash = command[i + 2] === '-';
+      const { tag, quoted, end } = heredocTag(command, i + (dash ? 3 : 2));
+      if (tag || quoted) pending.push({ tag, dash, quoted }); // <<'' is a real tag: a blank line closes it
+      i = Math.max(end, i + 2);
+      continue;
+    }
+    i += 1;
+    if (c === '\n' && pending.length) readBodies();
+  }
+  if (!edits.length) return command;
+  let out = '';
+  let at = 0;
+  for (const e of edits) { out += command.slice(at, e.from) + e.text; at = e.to; }
+  return out + command.slice(at);
+}
+
+// Over this size the extra readings are not worth their time: a hook that runs past its limit asks nothing at all.
+const HEREDOC_SIZE_BAR = 20_000;
+export const BIG_HEREDOC_PATTERN = 'large command with a heredoc';
+// Set at each depth-0 call. Its own flag: "heredocs" means "do not blank this text again" and must not carry the size state.
+let wholeCommandOverBar = false;
+
 const splitCommand = (command: string): string[] => parseExecutable(command).segments;
 // The EAS and Expo program names as whole words. `eas.json` is a file, not the CLI.
 const EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
@@ -847,21 +970,43 @@ function unparsedRedirect(bare: string): string | null {
  * It is returned at every depth, so the catch around a wrapper payload cannot swallow it.
  * A throw in the depth-0 backstop readings leaves this function, and the guard's decideOrAsk answers it.
  */
-export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash'): string | null {
+export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash', heredocs = true): string | null {
   let hit: string | null = null;
   let failed: string | null = null;
+  // The size bar reads the WHOLE command, before anything walks it (card guard-size-bar-fix). A payload is never longer than its
+  // command, so over the bar the extra reading runs at no depth and a large nested command costs what the other readings cost.
+  const overBar = depth === 0 && typeof command === 'string' && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
+  if (depth === 0) wholeCommandOverBar = overBar;
   try {
-    hit = classifyShell(command, depth, tool);
+    hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
     failed = parseErrorPattern(err);
   }
   if (hit || typeof command !== 'string') return hit ?? failed;
   // A wrapper payload (bash -c, pwsh -Command, a substitution) is read comment-free too: the outer quotes hid its
   // comment from the depth-0 reading. The other backstops read the whole raw text, payload included, at depth 0.
-  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
   // The backstops: the raw text, no parser, after every parsed reading found nothing.
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
-    ?? classifyUncommented(command, tool, failed) ?? failed;
+    ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null)
+    // Over the bar the extra reading did not run: a heredoc command that names a guarded verb asks on its raw text.
+    ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
+}
+
+/**
+ * Card guard-heredoc-apostrophe: the command with the quote marks of its heredoc bodies blanked (neutralizeHeredocBodies), read
+ * again, with its comments cut out as well. Add-only, like classifyUncommented. Bash only: PowerShell has no heredoc.
+ */
+function classifyNeutralized(command: string, tool: string, failed: string | null, depth = 0): string | null {
+  if (tool === 'PowerShell' || wholeCommandOverBar) return null;
+  const bare = neutralizeHeredocBodies(command);
+  if (bare === command) return null;
+  try {
+    // heredocs = false: a payload read from here is not neutralized again, so the readings do not multiply per level.
+    return classifyShell(bare, depth, tool, false) ?? classifyUncommented(bare, tool, failed, depth, false);
+  } catch (err) {
+    return failed ?? parseErrorPattern(err);
+  }
 }
 
 /**
@@ -870,11 +1015,11 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
  * did not. This reads the command with its comments cut out, so the rows after a comment see their own quotes.
  * Add-only: it runs after every other reading found nothing, so it can only add an ask.
  */
-function classifyUncommented(command: string, tool: string, failed: string | null, depth = 0): string | null {
+function classifyUncommented(command: string, tool: string, failed: string | null, depth = 0, heredocs = true): string | null {
   const bare = uncommented(command, tool);
   if (bare === command) return null;
   try {
-    return classifyShell(bare, depth, tool);
+    return classifyShell(bare, depth, tool, heredocs);
   } catch (err) {
     return failed ?? parseErrorPattern(err); // a throw here is a verdict too: the same fail-closed answer as above
   }
@@ -889,13 +1034,13 @@ export function parseErrorPattern(err: unknown): string {
   return `${PARSE_ERROR_PREFIX} (${error.name}: ${cause})`;
 }
 
-function classifyShell(command: string, depth: number, tool: string): string | null {
-  const hit = classifyText(command, depth, tool);
+function classifyShell(command: string, depth: number, tool: string, heredocs = true): string | null {
+  const hit = classifyText(command, depth, tool, heredocs);
   if (hit || typeof command !== 'string') return hit;
   const joined = normalizeEscapes(command, tool);
   const variants = [...new Set([command, joined, spaceJoined(command, tool)])];
   for (const text of variants.slice(1)) {
-    const joinedHit = classifyText(text, depth, tool);
+    const joinedHit = classifyText(text, depth, tool, heredocs);
     if (joinedHit) return joinedHit;
   }
   if (!/[<>]/.test(command)) return null;
@@ -904,7 +1049,7 @@ function classifyShell(command: string, depth: number, tool: string): string | n
     const bare = stripRedirects(text, tool);
     if (bare === text) continue;
     lastBare = bare;
-    const bareHit = classifyText(bare, depth, tool);
+    const bareHit = classifyText(bare, depth, tool, heredocs);
     if (bareHit) return bareHit;
   }
   return unparsedRedirect(lastBare);
@@ -936,7 +1081,7 @@ export function classifyQuotesKept(command: string, tool: string = 'Bash'): stri
   return null;
 }
 
-function classifyText(command: string, depth: number, tool: string): string | null {
+function classifyText(command: string, depth: number, tool: string, heredocs = true): string | null {
   if (!command || typeof command !== 'string') return null;
   // R2: the top-level scan reads the RAW command, heredoc bodies included, as on fork/main. A body that
   // `cat > x.sh` writes can run on the next line (`bash x.sh`), so prose that names a destructive command asks.
@@ -967,7 +1112,7 @@ function classifyText(command: string, depth: number, tool: string): string | nu
       ...substitutions.map((s) => ({ text: s, tool })),
     ];
     for (const payload of payloads) {
-      const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
+      const inner = classifyDestructive(payload.text, depth + 1, payload.tool, heredocs);
       if (inner) return inner;
     }
   }

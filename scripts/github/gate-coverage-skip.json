@@ -376,6 +376,10 @@
     {
       "path": "tests/workflow-tests/suites/vercel-cli.test.mjs",
       "reason": "pending join: step 2 of card coord-test-gate-coverage (one PR per folder group; the Linux result is not known yet)"
+    },
+    {
+      "path": "scripts/coordination/seat-facts-app-repo.test.mjs",
+      "reason": "no gate runs it: the coordination lists sit in pre-pr.mjs (critical file, left alone); the file was run alone at the head (card decision-gate-origin-repo-aware)"
     }
   ],
   "ciGaps": [
@@ -950,6 +954,18 @@
     {
       "path": "scripts/github/pre-pr-node-tap-fail.test.mjs",
       "reason": "pre-pr gate github-tests only (it runs scripts/github/*.test.mjs); CI has no step for this file: it spawns real node --test children that need a clean NODE_TEST_CONTEXT (card node-gate-tap-fail)"
+    },
+    {
+      "path": "scripts/github/node-flake-cap.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card node-flake-ledger)"
+    },
+    {
+      "path": "scripts/github/pr-checkpoint-repo.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step; the file was run alone at the head (card decision-gate-origin-repo-aware)"
+    },
+    {
+      "path": "scripts/github/cr-early.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card prepr-cli-early)"
     }
   ],
   "deadGates": []
