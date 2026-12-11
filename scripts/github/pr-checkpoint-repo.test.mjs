@@ -183,3 +183,10 @@ test('F6: --repo is accepted with --json and --confirm, checked as owner/name, a
   assert.match(String(engine.usageProblem({ '--json': true, '--repo': 'not a repo' })), /owner\/name/);
   assert.match(String(engine.usageProblem({ '--repo': APP })), /--repo needs/);
 });
+
+// Card pr-checkpoint-app-repo-ledger (item e): the text plan reads the PR view by branch name, so an app checkout names its repo there too.
+test('APE2: --repo is a text-mode flag, and a bad repo is still refused there', async () => {
+  const { usageProblem } = await import('./pr-checkpoint.mjs');
+  assert.equal(usageProblem({ '--repo': 'Rev4nchist/factory-scratch-check' }), null);
+  assert.equal(usageProblem({ '--repo': '../x' }), '--repo needs an owner/name');
+});

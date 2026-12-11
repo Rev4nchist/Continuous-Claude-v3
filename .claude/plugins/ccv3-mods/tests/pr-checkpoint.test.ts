@@ -2711,6 +2711,14 @@ describe('pr-checkpoint: the apply puts the PR in the free-slot queue (T1)', () 
   const withBand = (band: string | null) => ({ json: { stdout: JSON.stringify(engineJson({ auto: { eligible: false, band, reason: 'a person decides' } })) } })
   const ADD_HIGH = ['add', '--pr', '7', '--band', 'HIGH', '--head', HEAD, '--session', SESSION, '--json']
 
+  test('APC1 an app origin of band HIGH makes no queue entry and says why', async ($, on) => {
+    const { seen } = world(on, { ...withBand('HIGH'), origin: { stdout: 'https://github.com/Rev4nchist/factory-scratch-check.git\n' } })
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+    expect(slotRuns(seen)).toEqual([])
+    expect(seen.toasts.filter(text => text.includes('Rev4nchist/factory-scratch-check') && text.includes('CCv3 only')).length).toBe(1)
+  })
+
   test('T1 a HIGH coderabbit apply runs add --band HIGH on the record head, stores the band, and toasts the queue line', async ($, on) => {
     const { seen, store } = world(on, withBand('HIGH'))
     const { pane } = await openPane($)
@@ -4486,6 +4494,13 @@ describe('pr-checkpoint PR 1 taps: the drop of the taps of a PR returned to draf
   const ledgerCalls = (seen: { run: Run[] }) => seen.run.filter(isLedgerCall).map(r => r.argv.slice(2).join(' '))
   const returned = (over: Parameters<typeof world>[1] = {}) => ({ files: LEDGER, json: autoJson(), store: { 'checkpoint:pr:7': RECORD }, viewSeq: [ready], answer: BACK, ledgerSeq: [ASK, ASK], ...over })
 
+  test('APA1 an app origin: the tap drop of a return to draft is --drop-taps --pr 7 --repo <owner/name>', async ($, on) => {
+    const w = world(on, returned({ origin: { stdout: 'https://github.com/Rev4nchist/factory-scratch-check.git\n' } }))
+    await start($)
+    await call($)
+    expect(drops(w.seen).map(r => r.argv.slice(2).join(' '))).toEqual(['--drop-taps --pr 7 --repo Rev4nchist/factory-scratch-check'])
+  })
+
   test('AM1 a return to draft in the mod: undo, then ONE --drop-taps --pr 7, then the question is built', async ($, on) => {
     const w = world(on, returned())
     await start($)
@@ -5560,4 +5575,21 @@ describe('pr-checkpoint part 2e: the engine facts, ledger and confirm calls name
       expect(engineArgs(seen).filter(a => a.includes('--repo'))).toEqual([])
     })
   }
+})
+
+// ---- card pr-checkpoint-app-repo-ledger: the drop of the taps and the text plan name the checkout origin repo ------------------
+// APA1 a return to draft in an app checkout: --drop-taps carries --repo     APE1 the text plan call of an app checkout carries --repo
+describe('pr-checkpoint: an app checkout names its repo on the tap drop and the text plan', () => {
+  const APP_REPO = 'Rev4nchist/factory-scratch-check'
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+  const engine = (seen: { run: Run[] }) => seen.run.filter(r => r.argv.some(a => a.includes('pr-checkpoint.mjs'))).map(r => r.argv.slice(2))
+
+  test('APE1 a headless command: the text plan call carries --repo <owner/name>', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await start($, false)
+    await slash($, '7 none --body pr-body.md')
+    const calls = engine(seen)
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.every(a => a[a.indexOf('--repo') + 1] === APP_REPO), JSON.stringify(calls)).toBe(true)
+  })
 })
