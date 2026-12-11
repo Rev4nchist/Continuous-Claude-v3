@@ -7,7 +7,9 @@
  * checkout (a worktree has no venv of its own). ruff checks all of opc; mypy checks opc/src for Python 3.12, the
  * version the opc CI job installs.
  *
- * Usage: node scripts/ratchets/opc-lint-run.mjs --tool ruff|mypy [--prev <base-branch baseline>]
+ * ruff gets the .py files that git tracks under opc as explicit arguments, and the ratchet fails on a tracked file ruff did not check.
+ *
+ * Usage: node scripts/ratchets/opc-lint-run.mjs --tool ruff|mypy [--prev <base-branch baseline>] [--record <out.json>]
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -67,13 +69,25 @@ const save = (name, text) => {
   return file;
 };
 
+/** The .py files git tracks under opc, relative to opc. Ruff finds files by its own rules and skips a tracked file that an ignore pattern matches. */
+function trackedPython() {
+  const r = spawnSync('git', ['ls-files', '-z', '--', 'opc/*.py', 'opc/*.pyi', 'opc/*.ipynb'], { cwd: ROOT, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  if (r.status !== 0) fail(`not checked: git ls-files exit ${r.status}: ${r.stderr ?? r.error?.message ?? ''}`);
+  // A tracked file deleted in the working tree is not a file to lint.
+  return r.stdout.split('\0').filter(Boolean).map((f) => f.slice('opc/'.length)).filter((f) => existsSync(path.join(OPC, f)));
+}
+
 let code = 1;
 try {
-  const args = ['--tool', tool, '--root', OPC, '--baseline', path.join(HERE, `opc-${tool}-baseline.json`)];
+  // --record writes a new baseline instead of judging against one.
+  const record = valueOf('--record');
+  const args = ['--tool', tool, '--root', OPC, ...(record ? ['--record', path.resolve(record)] : ['--baseline', path.join(HERE, `opc-${tool}-baseline.json`)])];
   if (tool === 'ruff') {
-    const check = run(['check', '.', '--no-cache', '--output-format=json']);
-    const files = run(['check', '.', '--no-cache', '--show-files']);
-    args.push('--report', save('ruff.json', check.stdout), '--files', save('files.txt', files.stdout));
+    // Explicit files, so an ignore pattern cannot hide one; --force-exclude keeps the exclude settings of the ruff config.
+    const tracked = trackedPython();
+    const check = run(['check', ...tracked, '--no-cache', '--force-exclude', '--output-format=json']);
+    const files = run(['check', ...tracked, '--no-cache', '--force-exclude', '--show-files']);
+    args.push('--report', save('ruff.json', check.stdout), '--files', save('files.txt', files.stdout), '--tracked', save('tracked.txt', tracked.join('\n')));
   } else {
     const check = run(['src', '--no-incremental', '--python-version', PYTHON_VERSION, '--python-executable', found.python]);
     args.push('--report', save('mypy.txt', check.stdout));

@@ -9,7 +9,7 @@
  *
  * A run that checked fewer files than minChecked, or that stopped early, is "not checked" (exit 1).
  *
- * Usage: node scripts/ratchets/opc-lint-ratchet.mjs --tool ruff --report <ruff.json> --files <show-files.txt> --root <opc dir>
+ * Usage: node scripts/ratchets/opc-lint-ratchet.mjs --tool ruff --report <ruff.json> --files <show-files.txt> --tracked <git-files.txt> --root <opc dir>
  *          (--baseline <json> [--prev <json>] | --record <out.json>)
  *        node scripts/ratchets/opc-lint-ratchet.mjs --tool mypy --report <mypy.txt> --root <opc dir> (--baseline ... | --record ...)
  */
@@ -17,7 +17,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const FLAGS = ['--tool', '--report', '--files', '--root', '--baseline', '--prev', '--record'];
+const FLAGS = ['--tool', '--report', '--files', '--tracked', '--root', '--baseline', '--prev', '--record'];
 /** The share of the checked files that a recorded baseline takes as the floor. */
 export const FLOOR_SHARE = 0.9;
 const slashed = (p) => p.replaceAll('\\', '/');
@@ -35,7 +35,19 @@ export function readRuff(reportText, filesText, root) {
     const key = `${rel}::${f.code ?? 'syntax'}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return { counts, checked: filesText.split(/\r?\n/).filter((l) => l.trim()).length };
+  const listed = filesText.split(/\r?\n/).filter((l) => l.trim());
+  return { counts, checked: listed.length, checkedFiles: new Set(listed.map((l) => slashed(path.relative(root, path.resolve(root, l.trim()))))) };
+}
+
+/**
+ * The tracked .py files that ruff did not check. Ruff skips a tracked file that a .gitignore or .ignore pattern matches, and a
+ * pull request can add an .ignore file: new Python then passes with "0 problems". The runner hands ruff the tracked files and
+ * this gate compares the two lists (aegis, card guards-wire-ci).
+ */
+export function uncheckedTracked(trackedText, checkedFiles) {
+  const tracked = trackedText.split(/\r?\n/).map((l) => slashed(l.trim())).filter(Boolean);
+  if (!tracked.length) throw new NotChecked('the tracked list is empty');
+  return tracked.filter((file) => !checkedFiles.has(file));
 }
 
 /** The same from mypy's text output. */
@@ -73,6 +85,7 @@ function argsOf(argv) {
   if (!['ruff', 'mypy'].includes(out.tool)) throw new NotChecked('--tool ruff|mypy is required');
   if (!out.report || !out.root || (!out.baseline && !out.record)) throw new NotChecked('--report, --root and --baseline or --record are required');
   if (out.tool === 'ruff' && !out.files) throw new NotChecked('ruff needs --files, the output of ruff check --show-files');
+  if (out.tool === 'ruff' && !out.tracked) throw new NotChecked('ruff needs --tracked, the .py files git tracks under opc, one per line');
   return out;
 }
 
@@ -83,11 +96,13 @@ const readText = (file) => {
 function judge(args) {
   // ruff reports real paths: a short or linked temp folder must not turn every key into ../.. text.
   const root = existsSync(args.root) ? realpathSync.native(args.root) : args.root;
-  const { counts, checked } = args.tool === 'ruff' ? readRuff(readText(args.report), readText(args.files), root) : readMypy(readText(args.report));
+  const { counts, checked, checkedFiles } = args.tool === 'ruff' ? readRuff(readText(args.report), readText(args.files), root) : readMypy(readText(args.report));
   const total = [...counts.values()].reduce((a, n) => a + n, 0);
+  const unchecked = args.tool === 'ruff' ? uncheckedTracked(readText(args.tracked), checkedFiles) : [];
 
   if (args.record) {
     if (!checked) throw new NotChecked('no file was checked');
+    if (unchecked.length) throw new NotChecked(`${unchecked.length} tracked file(s) were not checked, first: ${unchecked[0]}`);
     const entries = Object.fromEntries([...counts].sort(([a], [b]) => (a < b ? -1 : 1)));
     writeFileSync(args.record, `${JSON.stringify({ minChecked: Math.max(1, Math.floor(checked * FLOOR_SHARE)), count: total, entries }, null, 2)}\n`);
     console.log(`opc-lint-ratchet: recorded ${total} ${args.tool} findings from ${checked} files to ${args.record}`);
@@ -97,6 +112,7 @@ function judge(args) {
   const base = readBaseline(readText(args.baseline), 'the baseline');
   const bad = [];
   if (checked < base.minChecked) bad.push(`CHECKED FLOOR: ${args.tool} checked ${checked} files, the baseline requires at least ${base.minChecked}`);
+  for (const file of unchecked) bad.push(`UNCHECKED: ${file} is tracked by git and ruff did not check it (an ignore pattern?)`);
   for (const [key, n] of counts) {
     const known = base.entries.get(key) ?? 0;
     if (n > known) bad.push(`NEW: ${key} (${n}, baseline ${known})`);
