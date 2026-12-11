@@ -168,6 +168,7 @@ function realKeyProblem({ env = {}, testKey }) {
 
 export function settings(options) {
   const { live = false, ...seams } = options;
+  if (typeof live !== 'boolean') throw new Error('api-credits: live must be true or false');
   const given = Object.keys(seams).filter((k) => seams[k] !== undefined);
   if (live && given.length) throw new Error(`api-credits: live mode takes no ${given.join(', ')}: only the defaults run`);
   if (!live && !seams.transport) throw new Error('api-credits: a transport is needed unless live: true is passed');
@@ -254,7 +255,7 @@ async function send(s, { workload, body, paths }) {
   const data = res.status === 200 ? parse(res.text) : null;
   const cost = data ? actualMicro(prices, sent.model, data.usage) : null;
   const note = booked(() => record(file, held.id, cost === null ? { status: 'unknown' } : { microUsd: cost, status: 'actual' }, io(s)));
-  return { ...(data ? { ok: true, data, reservationId: held.id, ...(res.orgId ? { orgId: res.orgId } : {}) } : refuse('unknown', `status ${res.status}: counted as spent`)), ...note };
+  return { ...(data ? { ok: true, data, reservationId: held.id, costMicro: cost, ...(res.orgId ? { orgId: res.orgId } : {}) } : refuse('unknown', `status ${res.status}: counted as spent`)), ...note };
 }
 
 const requestsProblem = (requests) => {
@@ -305,7 +306,10 @@ async function settleOne(s, pool, row, prices) {
     return res.status === 200 ? res.text : null;
   };
   const base = `/v1/messages/batches/${row.batchId}`;
-  if (parse((await get(base)) ?? '')?.processing_status !== 'ended') return false;
+  const status = parse((await get(base)) ?? '');
+  if (status?.processing_status !== 'ended') return false;
+  // An id that a person typed (attach) must name a batch made at the reservation time with the same request count.
+  if (row.attached && !fitsRow(row, status)) return false;
   const text = await get(`${base}/results`);
   const cost = text === null ? null : batchCost(prices, row.models, text);
   return cost === null ? false : bookBatch(stateFile(s.stateDir, pool), row.id, { batchId: row.batchId, microUsd: cost }, io(s)).ok;
@@ -319,22 +323,43 @@ const IN_FLIGHT_MS = SEND_TIMEOUT_MS + 60_000;
 const ambiguous = (row, state) => [...state.rows, ...state.open].some((other) => other.id !== row.id && other.kind === 'batch'
   && Math.abs(Date.parse(other.at) - Date.parse(row.at)) <= STUCK_MS && Object.keys(other.models ?? {}).some((id) => Object.hasOwn(row.models, id)));
 
-/** Listed batches that can be this orphan: unknown to the ledger, created just after the reservation, same request count. */
-const candidatesOf = (row, listed, known) => listed.filter((b) => {
-  const wait = Date.parse(b.created_at) - Date.parse(row.at);
-  const count = Object.values(b.request_counts ?? {}).reduce((total, v) => total + v, 0);
-  return BATCH_ID.test(b.id ?? '') && !known.has(b.id) && wait >= -60_000 && wait <= STUCK_MS && count === Object.keys(row.models).length;
-}).map((b) => b.id);
+/** A batch made just after the reservation, with the same request count. Both fields must be there. */
+const fitsRow = (row, b) => {
+  const wait = Date.parse(b?.created_at) - Date.parse(row.at);
+  const count = Object.values(b?.request_counts ?? {}).reduce((total, v) => total + v, 0);
+  return wait >= -60_000 && wait <= STUCK_MS && count === Object.keys(row.models).length;
+};
+
+/** Listed batches that can be this orphan: unknown to the ledger and a fit for the reservation. */
+const candidatesOf = (row, listed, known) => listed.filter((b) => BATCH_ID.test(b.id ?? '') && !known.has(b.id) && fitsRow(row, b)).map((b) => b.id);
+
+const MAX_PAGES = 10;
+
+/** The batches of the org, newest first, until the list reaches the time of the reservation. null: a page failed or the list is too long. */
+async function listBatches(s, pool, row) {
+  const listed = [];
+  let after = null;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const res = await call(s, pool, { method: 'GET', path: `/v1/messages/batches?limit=100${after ? `&after_id=${encodeURIComponent(after)}` : ''}` });
+    const body = res.status === 200 ? parse(res.text) : null;
+    if (!Array.isArray(body?.data)) return null;
+    listed.push(...body.data);
+    const oldest = Date.parse(body.data.at(-1)?.created_at);
+    if (!body.has_more || oldest < Date.parse(row.at) - 60_000) return listed;
+    after = body.last_id ?? body.data.at(-1)?.id;
+    if (!after) return null;
+  }
+  return null;
+}
 
 /** Lists the batches of the org, then attaches and settles an orphan only when one candidate's results carry its custom_ids. */
 async function settleOrphan(s, pool, row, prices) {
   if (s.now() - Date.parse(row.at) <= IN_FLIGHT_MS) return { settled: false, candidates: [] };
-  const res = await call(s, pool, { method: 'GET', path: '/v1/messages/batches?limit=100' });
+  const listed = await listBatches(s, pool, row);
   const state = snapshot(stateFile(s.stateDir, pool), io(s));
   const known = new Set([...state.rows, ...state.open].map((r) => r.batchId));
-  const page = res.status === 200 ? parse(res.text) : null;
-  const candidates = candidatesOf(row, page?.data ?? [], known);
-  if (candidates.length !== 1 || page.has_more || ambiguous(row, state)) return { settled: false, candidates };
+  const candidates = candidatesOf(row, listed ?? [], known);
+  if (!listed || candidates.length !== 1 || ambiguous(row, state)) return { settled: false, candidates };
   const done = await settleOne(s, pool, { ...row, batchId: candidates[0] }, prices);
   return { settled: done, candidates };
 }
@@ -348,20 +373,24 @@ async function settle(s) {
   const stuck = [];
   let settled = 0;
   let open = 0;
+  let faults = 0;
   for (const pool of Object.keys(POOLS)) {
     for (const row of snapshot(stateFile(s.stateDir, pool), io(s)).open) {
       const seen = { pool, id: row.id, at: row.at, microUsd: row.microUsd };
-      if (row.kind !== 'batch') {
-        if (s.now() - Date.parse(row.at) > STUCK_MS) stuck.push(seen);
-      } else if (!row.batchId) {
-        const found = await settleOrphan(s, pool, row, prices);
-        if (found.settled) settled += 1;
-        else orphans.push({ ...seen, candidates: found.candidates });
-      } else if (BATCH_ID.test(row.batchId) && await settleOne(s, pool, row, prices)) settled += 1;
-      else open += 1;
+      // One ledger fault leaves that reservation at its worst case and stops no other batch.
+      try {
+        if (row.kind !== 'batch') {
+          if (s.now() - Date.parse(row.at) > STUCK_MS) stuck.push(seen);
+        } else if (!row.batchId) {
+          const found = await settleOrphan(s, pool, row, prices);
+          if (found.settled) settled += 1;
+          else orphans.push({ ...seen, candidates: found.candidates });
+        } else if (BATCH_ID.test(row.batchId) && await settleOne(s, pool, row, prices)) settled += 1;
+        else open += 1;
+      } catch { faults += 1; open += 1; }
     }
   }
-  return { ok: true, settled, open, orphans, stuck };
+  return { ok: true, settled, open, orphans, stuck, faults };
 }
 
 /** Finds the pool that holds an open reservation id. */
@@ -378,7 +407,7 @@ function attach(s, id, batchId) {
   if (!pool || !BATCH_ID.test(batchId ?? '')) return refuse('no-reservation');
   const holds = (p) => { const { rows, open } = readState(stateFile(s.stateDir, p)); return [...rows, ...open].some((r) => r.batchId === batchId); };
   if (Object.keys(POOLS).some(holds)) return refuse('batch-held', 'a ledger already holds this batch id');
-  return setBatchId(stateFile(s.stateDir, pool), id, batchId, io(s));
+  return setBatchId(stateFile(s.stateDir, pool), id, batchId, io(s), { attached: true });
 }
 
 /** What one smoke call would cost and which gate is still open. It sends nothing and writes nothing. */
@@ -409,9 +438,8 @@ async function smoke(s, { pool, send: go } = {}) {
   if (go !== true) return smokePlan(s, pool, body);
   const out = await send(s, { workload: `api-smoke-${pool.toLowerCase()}`, body, paths: [] });
   if (!out.ok) return out;
-  // The call is paid and booked: a fault in this figure may never turn it into a refusal, or the operator sends again.
-  let cost = null;
-  try { cost = actualMicro(parse(readFileSync(s.pricesPath, 'utf8')), body.model, out.data.usage); } catch { /* the figure is unknown; the ledger has the real one */ }
+  // The cost is the one that send booked: a paid call never turns into a refusal because of a second read.
+  const cost = out.costMicro ?? null;
   return { ok: true, sent: true, pool, model: body.model, usage: out.data.usage, costUsd: cost === null ? null : cost / 1e6, orgId: out.orgId ?? null, reservationId: out.reservationId, ...(out.ledgerWarning ? { ledgerWarning: out.ledgerWarning } : {}) };
 }
 

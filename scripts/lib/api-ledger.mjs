@@ -27,7 +27,7 @@ export function periodOf(ms, anchorDay = 1) {
   return at.toISOString().slice(0, 7);
 }
 
-const isMoney = (v) => Number.isInteger(v) && v >= 0;
+const isMoney = (v) => Number.isSafeInteger(v) && v >= 0;
 const isTime = (v) => Number.isFinite(Date.parse(v));
 const goodRow = (r) => isMoney(r?.microUsd) && isTime(r.at) && isTime(r.settledAt);
 const goodOpen = (r) => isMoney(r?.microUsd) && isTime(r.at) && typeof r.id === 'string';
@@ -110,10 +110,11 @@ export const release = (file, id, io) => update(file, (state) => {
   return { ok: true };
 }, io);
 
-export const setBatchId = (file, id, batchId, io) => update(file, (state) => {
+/** Sets the batch id of an open reservation once. `attached` marks an id that a person typed: settle checks its time and size. */
+export const setBatchId = (file, id, batchId, io, { attached = false } = {}) => update(file, (state) => {
   const row = state.open.find((r) => r.id === id);
   const set = Boolean(row) && (row.batchId ?? batchId) === batchId; // set once: a wrong attach cannot move it
-  if (set) row.batchId = batchId;
+  if (set) { row.batchId = batchId; if (attached) row.attached = true; }
   return { ok: set, save: set };
 }, io);
 

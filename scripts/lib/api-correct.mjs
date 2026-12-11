@@ -51,6 +51,7 @@ function audited(stateDir, line, write) {
   let done;
   try { done = write(); } catch (err) { audit('failed'); throw err; }
   if (!done.ok) audit('failed');
+  else { try { audit('done'); } catch { /* the change is made; the intent line stands */ } }
   return done;
 }
 
