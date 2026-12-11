@@ -374,6 +374,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 var MUTEX_STALE_MS = 2e3;
+var HELD_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES"]);
 var sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 var readLock = (lock) => {
   try {
@@ -436,19 +437,24 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
   const lock = `${file}.lock`;
   const token = `${process.pid} ${randomUUID()}`;
   const began = Date.now();
+  let seen = false;
   for (; ; ) {
     try {
       createExclusive(lock, token);
       break;
     } catch (err) {
-      if (err.code !== "EEXIST") throw err;
+      if (!HELD_CODES.has(err.code)) throw err;
+      seen ||= err.code === "EEXIST";
       let taken = false;
       try {
         taken = staleContent(lock, lockStaleMs) !== null && takeOver(lock, lockStaleMs);
       } catch {
       }
       if (taken) continue;
-      if (Date.now() - began >= lockWaitMs) return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      if (Date.now() - began >= lockWaitMs) {
+        if (!seen && readLock(lock) === null) throw err;
+        return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      }
       sleepSync(25);
     }
   }

@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 
 const MUTEX_STALE_MS = 2000;
+const HELD_CODES = new Set(['EEXIST', 'EPERM', 'EACCES']);
 
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
@@ -76,24 +77,31 @@ function takeOver(lock, lockStaleMs) {
 /**
  * Runs fn while holding `<file>.lock` and returns its value.
  * Returns { ok: false, reason: 'lock', detail } when the lock stays held past lockWaitMs; fn does not run.
- * An open error other than EEXIST (for example a missing folder) is thrown.
+ * Windows answers EPERM or EACCES for a create while another process removes the lock, so both count as held. When the wait ends, no create
+ * ever found the lock and no lock file is readable now, that error is thrown: it is a permission problem, not a holder. Any other open error
+ * (a missing folder) is thrown at once.
  */
 export function withLock(file, { lockWaitMs = 5000, lockStaleMs = 30_000 } = {}, fn) {
   const lock = `${file}.lock`;
   const token = `${process.pid} ${randomUUID()}`;
   const began = Date.now();
+  let seen = false; // a create found the lock file: someone held it
   for (;;) {
     try {
       createExclusive(lock, token);
       break;
     } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
+      if (!HELD_CODES.has(err.code)) throw err;
+      seen ||= err.code === 'EEXIST';
       let taken = false;
       try { // the cheap judgement filters; takeOver judges again under the mutex
         taken = staleContent(lock, lockStaleMs) !== null && takeOver(lock, lockStaleMs);
       } catch { /* the lock vanished: wait and retry below */ }
       if (taken) continue;
-      if (Date.now() - began >= lockWaitMs) return { ok: false, reason: 'lock', detail: `the lock ${lock} is held by another session` };
+      if (Date.now() - began >= lockWaitMs) {
+        if (!seen && readLock(lock) === null) throw err;
+        return { ok: false, reason: 'lock', detail: `the lock ${lock} is held by another session` };
+      }
       sleepSync(25);
     }
   }
