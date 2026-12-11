@@ -6,10 +6,11 @@
 // one, so a correction tap can never read as a flag skip, a cap lift or a run-2 tap, and none of those reads as a correction.
 // The `head` of the decision is a hash of the ledger row, not a git head: a row that changed needs a new tap.
 import { createHash } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { POOLS, correctRow, setConsole, snapshot, stateFile } from './api-ledger.mjs';
-import { decisionKey, decisionRead, decisionUse, offerWrite } from '../github/lib/decisions.mjs';
+import { POOLS, correctRow, periodOf, setConsole, snapshot, stateFile } from './api-ledger.mjs';
+import { DECISIONS_ENV, DECISION_LOG_ENV, decisionKey, decisionRead, decisionUse, offerRead, offerWrite } from '../github/lib/decisions.mjs';
 
 const STEP = 'cli-skip';
 const KEEP_ROW = 'Keep the row';
@@ -17,6 +18,15 @@ const KEEP_FIGURE = 'Keep the figure';
 const dollars = (micro) => `$${(micro / 1e6).toFixed(2)}`;
 const hashOf = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const keyOf = (rest) => `${decisionKey({ branch: 'api-credits' })}!${rest}`;
+
+const realName = (p) => { try { return realpathSync.native(p).toLowerCase(); } catch { return path.resolve(p).toLowerCase(); } };
+
+/**
+ * A moved decision store may hold a self-made tap. It never reaches the ledger of the real account, whoever imports this
+ * file; a test gives its own ledger folder.
+ */
+const movedStore = (stateDir) => Boolean(process.env[DECISIONS_ENV] || process.env[DECISION_LOG_ENV])
+  && realName(stateDir) === realName(path.join(os.userInfo().homedir, '.claude', 'state'));
 
 /**
  * Claims Dave's tap for one change: { ok: true, tapAt }, or the refusal. With no tap it writes the offer and returns the question.
@@ -28,9 +38,10 @@ function claim(t, spec) {
     const offered = offerWrite({ ...t, spec });
     return offered.ok ? { ok: false, reason: 'needs-tap', ask: spec } : { ok: false, reason: offered.reason };
   }
+  const offeredAt = offerRead(t)?.at; // read before the use drops the offer
   const used = decisionUse({ ...t, label: tap.label, at: tap.at }); // a "keep" tap is spent too: the next run asks again
   if (tap.label.replace(/ \(Recommended\)$/, '') !== spec.options[0].label) return { ok: false, reason: 'declined' };
-  return used.ok ? { ok: true, tapAt: tap.at } : { ok: false, reason: used.reason };
+  return used.ok ? { ok: true, tapAt: tap.at, offeredAt } : { ok: false, reason: used.reason };
 }
 
 /** The intent line goes first, so a change with no line cannot happen. A second line says when the write failed. */
@@ -71,6 +82,7 @@ const figureQuestion = (pool, figure, microUsd) => ({
 
 /** { ok: true } or { ok: false, reason: 'amount' | 'no-unknown-row' | 'needs-tap' | 'declined' | ... , ask? }. */
 export function correct({ stateDir, id, usd, now = Date.now(), io }) {
+  if (movedStore(stateDir)) return { ok: false, reason: 'moved-store' };
   const microUsd = Math.round(usd * 1e6);
   if (!Number.isFinite(usd) || usd < 0) return { ok: false, reason: 'amount' };
   const found = findRow(stateDir, id);
@@ -84,6 +96,7 @@ export function correct({ stateDir, id, usd, now = Date.now(), io }) {
 
 /** Stores the Console figure of a pool, after Dave's tap: it can lift a refusal of live calls. Same results as correct. */
 export function storeConsole({ stateDir, pool, usd, now = Date.now(), io }) {
+  if (movedStore(stateDir)) return { ok: false, reason: 'moved-store' };
   if (!Object.hasOwn(POOLS, pool ?? '')) return { ok: false, reason: 'pool' };
   if (!Number.isFinite(usd) || usd < 0) return { ok: false, reason: 'amount' };
   const microUsd = Math.round(usd * 1e6);
@@ -91,6 +104,10 @@ export function storeConsole({ stateDir, pool, usd, now = Date.now(), io }) {
   const { console: figure } = snapshot(file);
   const tap = claim({ step: STEP, key: keyOf(`console:${pool}:${microUsd}`), head: hashOf(figure) }, figureQuestion(pool, figure, microUsd));
   if (!tap.ok) return tap;
-  const line = { at: new Date(now).toISOString(), what: 'console', pool, fromUsd: figure?.usd ?? null, toUsd: usd, tapAt: tap.tapAt };
-  return audited(stateDir, line, () => setConsole(file, pool, usd, now, io));
+  // The figure was read when it was offered. It never takes the time of this run, and it cannot cross into a new period.
+  const readAt = Date.parse(tap.offeredAt ?? '');
+  const { anchorDay } = POOLS[pool];
+  if (!Number.isFinite(readAt) || periodOf(readAt, anchorDay) !== periodOf(now, anchorDay)) return { ok: false, reason: 'old-period' };
+  const line = { at: new Date(now).toISOString(), what: 'console', pool, fromUsd: figure?.usd ?? null, toUsd: usd, readAt: tap.offeredAt, tapAt: tap.tapAt };
+  return audited(stateDir, line, () => setConsole(file, pool, usd, readAt, io));
 }

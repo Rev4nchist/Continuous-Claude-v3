@@ -15,6 +15,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const KEY_NAMES = 'CCV3_ULTRA_API_KEY|CCV3_MAX_API_KEY';
 const ENDPOINT = 'x-api-key|api\\.anthropic\\.com';
 const SDK = "@anthropic-ai/sdk|ANTHROPIC_API_KEY|^[[:space:]]*(from|import)[[:space:]]+anthropic([[:space:].]|$)";
+// The tap-gated ledger changes: only their CLI and its test import them.
+const CORRECT = "(from|import\\()[[:space:]]*['\"][^'\"]*api-correct";
 // delete env.X, Remove-Item Env:X, unset X, env -u X, set "X=", env.pop("X").
 const STRIP = /(delete\s+[\w.\[\]'"]*ANTHROPIC_API_KEY['"]?\]?|Remove-Item\s+(-Path\s+)?['"]?Env:\\?ANTHROPIC_API_KEY|unset\s+ANTHROPIC_API_KEY|-u\s+ANTHROPIC_API_KEY|set\s+"?ANTHROPIC_API_KEY="?(?=\s|$)|\.pop\(\s*['"]ANTHROPIC_API_KEY['"])/gi;
 const LEDGER = "(from|import\\()[[:space:]]*['\"][^'\"]*api-ledger";
@@ -114,6 +116,7 @@ export function scanCallers(root) {
   const added = [...new Set([
     ...naming(KEY_NAMES, SEAM), ...naming(ENDPOINT, [...SEAM, ...BASELINE]), ...sdk(),
     ...naming(LEDGER, [...SEAM, 'scripts/measurement/cost-reconcile-lib.mjs']), ...search(['-w', '-e', BUILDER], BUILDER_FILES), ...seams,
+    ...naming(CORRECT, ['scripts/lib/api-credits.mjs', 'scripts/lib/api-credits.test.mjs']),
   ])].sort();
   return { added, scanned };
 }
