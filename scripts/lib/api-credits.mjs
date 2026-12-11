@@ -309,8 +309,8 @@ async function settleOne(s, pool, row, prices) {
   const base = `/v1/messages/batches/${row.batchId}`;
   const status = parse((await get(base)) ?? '');
   if (status?.processing_status !== 'ended') return false;
-  // An id that a person typed (attach) must name a batch made at the reservation time with the same request count.
-  if (row.attached && !fitsRow(row, status)) return false;
+  // An id that a person typed (attach) must name a batch made at the reservation time with the same request count. true | false | 'misfit'.
+  if (row.attached && !fitsRow(row, status)) return 'misfit';
   const text = await get(`${base}/results`);
   const cost = text === null ? null : batchCost(prices, row.models, text);
   return cost === null ? false : bookBatch(stateFile(s.stateDir, pool), row.id, { batchId: row.batchId, microUsd: cost }, io(s)).ok;
@@ -336,8 +336,8 @@ const candidatesOf = (row, listed, known) => listed.filter((b) => BATCH_ID.test(
 
 const MAX_PAGES = 10;
 
-/** The batches of the org, newest first, until the list reaches the time of the reservation. null: a page failed or the list is too long. */
-async function listBatches(s, pool, row) {
+/** Every batch of the org, page by page. The order of the list is not trusted: the whole list is read. null: a page failed or the list is too long. */
+async function listBatches(s, pool) {
   const listed = [];
   let after = null;
   for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -345,8 +345,7 @@ async function listBatches(s, pool, row) {
     const body = res.status === 200 ? parse(res.text) : null;
     if (!Array.isArray(body?.data)) return null;
     listed.push(...body.data);
-    const oldest = Date.parse(body.data.at(-1)?.created_at);
-    if (!body.has_more || oldest < Date.parse(row.at) - 60_000) return listed;
+    if (!body.has_more) return listed;
     after = body.last_id ?? body.data.at(-1)?.id;
     if (!after) return null;
   }
@@ -356,29 +355,37 @@ async function listBatches(s, pool, row) {
 /** Lists the batches of the org, then attaches and settles an orphan only when one candidate's results carry its custom_ids. */
 async function settleOrphan(s, pool, row, prices) {
   if (s.now() - Date.parse(row.at) <= IN_FLIGHT_MS) return { settled: false, candidates: [] };
-  const listed = await listBatches(s, pool, row);
+  const listed = await listBatches(s, pool);
   const state = snapshot(stateFile(s.stateDir, pool), io(s));
   const known = new Set([...state.rows, ...state.open].map((r) => r.batchId));
   const candidates = candidatesOf(row, listed ?? [], known);
   if (!listed || candidates.length !== 1 || ambiguous(row, state)) return { settled: false, candidates };
   const done = await settleOne(s, pool, { ...row, batchId: candidates[0] }, prices);
-  return { settled: done, candidates };
+  return { settled: done === true, candidates };
 }
+
+const faultText = (err) => String(err?.message ?? 'error').slice(0, 120);
 
 /** Settles ended batches. An orphan with no single match, and an old sync reservation, are returned: they stay reserved. */
 async function settle(s) {
   const level = await s.levelCheck();
   if (level) return refuse('level', level);
   const prices = parse(readFileSync(s.pricesPath, 'utf8'));
+  // Broken or old prices are no ledger fault: nothing can be priced, so nothing is tried.
+  if (!prices || !(s.now() - Date.parse(prices.fetchedAt) <= PRICE_MAX_AGE_MS)) return refuse('prices', 'prices.json is stale or broken');
   const orphans = [];
   const stuck = [];
+  const faulted = [];
+  const misfit = [];
   let settled = 0;
   let open = 0;
   let faults = 0;
   for (const pool of Object.keys(POOLS)) {
-    for (const row of snapshot(stateFile(s.stateDir, pool), io(s)).open) {
+    let state;
+    try { state = snapshot(stateFile(s.stateDir, pool), io(s)); } catch (err) { faults += 1; faulted.push({ pool, id: null, reason: faultText(err) }); continue; }
+    for (const row of state.open) {
       const seen = { pool, id: row.id, at: row.at, microUsd: row.microUsd };
-      // One ledger fault leaves that reservation at its worst case and stops no other batch.
+      // One ledger fault leaves that reservation at its worst case and stops no other batch. The row is named, not lost.
       try {
         if (row.kind !== 'batch') {
           if (s.now() - Date.parse(row.at) > STUCK_MS) stuck.push(seen);
@@ -386,12 +393,23 @@ async function settle(s) {
           const found = await settleOrphan(s, pool, row, prices);
           if (found.settled) settled += 1;
           else orphans.push({ ...seen, candidates: found.candidates });
-        } else if (BATCH_ID.test(row.batchId) && await settleOne(s, pool, row, prices)) settled += 1;
-        else open += 1;
-      } catch { faults += 1; open += 1; }
+        } else if (!BATCH_ID.test(row.batchId)) {
+          open += 1;
+        } else if (row.attached && ambiguous(row, state)) {
+          open += 1;
+          misfit.push({ ...seen, batchId: row.batchId, reason: 'another reservation shares its request ids' });
+        } else {
+          const done = await settleOne(s, pool, row, prices);
+          if (done === true) settled += 1;
+          else {
+            open += 1;
+            if (done === 'misfit') misfit.push({ ...seen, batchId: row.batchId, reason: 'the batch was not made at the reservation time with its request count' });
+          }
+        }
+      } catch (err) { faults += 1; open += 1; faulted.push({ ...seen, reason: faultText(err) }); }
     }
   }
-  return { ok: true, settled, open, orphans, stuck, faults };
+  return { ok: true, settled, open, orphans, stuck, faults, faulted, misfit };
 }
 
 /** Finds the pool that holds an open reservation id. */
@@ -498,7 +516,7 @@ async function main(argv) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main(process.argv.slice(2)).then(
-    (out) => { process.stdout.write(`${JSON.stringify(out)}\n`); process.exitCode = out?.ok === false ? 1 : 0; },
+    (out) => { process.stdout.write(`${JSON.stringify(out)}\n`); process.exitCode = out?.ok === false || out?.faults > 0 ? 1 : 0; },
     (err) => { process.stderr.write(`api-credits: ${err.message}\n`); process.exitCode = 2; },
   );
 }

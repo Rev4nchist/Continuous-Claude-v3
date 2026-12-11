@@ -20,7 +20,7 @@ const SDK = "@anthropic-ai/sdk|ANTHROPIC_API_KEY|^[[:space:]]*(from|import)[[:sp
 const CORRECT = 'api-correct';
 // delete env.X, del env["X"], Remove-Item Env:X, $env:X = $null, unset X, env -u X, set "X=". A statement that only pops X is a removal (POP_ONLY);
 // a pop whose value is kept is a read.
-const STRIP = /(del(?:ete)?\s+[\w.\[\]'"]*ANTHROPIC_API_KEY['"]?\]?|Remove-Item\s+(-Path\s+)?['"]?Env:\\?ANTHROPIC_API_KEY|\$env:ANTHROPIC_API_KEY\s*=\s*\$null|unset\s+ANTHROPIC_API_KEY|-u\s+ANTHROPIC_API_KEY|set\s+"?ANTHROPIC_API_KEY="?(?=\s|$))/gi;
+const STRIP = /(\bdel(?:ete)?\s+[\w.\[\]'"]*ANTHROPIC_API_KEY['"]?\]?|Remove-Item\s+(-Path\s+)?['"]?Env:\\?ANTHROPIC_API_KEY|\$env:ANTHROPIC_API_KEY\s*=\s*\$null\b(?!\s*\?\?)|\bunset\s+ANTHROPIC_API_KEY|\s-u\s+ANTHROPIC_API_KEY|\bset\s+"?ANTHROPIC_API_KEY="?(?=\s|$))/gi;
 const POP_ONLY = /^\s*[\w.[\]'"]*\.pop\(\s*['"]ANTHROPIC_API_KEY['"][^)]*\)\s*;?\s*(#.*)?$/i;
 const LEDGER = 'api-ledger';
 const CODE = /\.(mjs|cjs|js|ts|mts|tsx|jsx|py|ps1|psm1|sh|bat|cmd|yml|yaml)$/i;
@@ -102,19 +102,12 @@ const SDK_BASELINE = Object.freeze([
   'scripts/sync-tasks-dashboard.ps1',
 ]);
 
-/** True when a createApiCredits( call names a test seam inside its own parentheses (a call that never closes counts: it fails closed). */
-export function callsWithSeam(text) {
-  for (let at = text.indexOf('createApiCredits('); at >= 0; at = text.indexOf('createApiCredits(', at + 1)) {
-    let depth = 0;
-    let end = -1;
-    for (let i = at + 'createApiCredits'.length; i < text.length; i += 1) {
-      if (text[i] === '(') depth += 1;
-      else if (text[i] === ')') { depth -= 1; if (depth === 0) { end = i; break; } }
-    }
-    if (end < 0 || /\b(transport|testKey|levelCheck)\b/.test(text.slice(at, end + 1))) return true;
-  }
-  return false;
-}
+const LIVE_CALL = /createApiCredits\s*\(\s*\{\s*live\s*:\s*true\s*,?\s*\}\s*\)/g;
+// Any other way to reach the factory: a call, an optional call, call/apply/bind, an alias import, an assignment or an object entry.
+const OTHER_USE = /createApiCredits\s*(?:\(|\?\.|\.(?:call|apply|bind)\b)|createApiCredits\s+as\b|[=:,]\s*createApiCredits\b/;
+
+/** True when a file reaches createApiCredits in any way except the exact live call. Outside the seam and the tests nothing else is allowed. */
+export const usesFactoryBeyondLive = (text) => OTHER_USE.test(text.replace(LIVE_CALL, ''));
 
 /** { added, scanned }: the code files outside the seam and the baseline that name a pattern. Throws when git cannot list or search. */
 export function scanCallers(root) {
@@ -131,12 +124,12 @@ export function scanCallers(root) {
   const reads = (file) => git(['grep', '-h', '-I', '-i', '-E', '-e', SDK, '--', file]).split('\n').filter(Boolean)
     .some((line) => !POP_ONLY.test(line) && /ANTHROPIC_API_KEY|anthropic/i.test(line.replace(STRIP, '')));
   const sdk = () => naming(SDK, [...SEAM, ...SDK_BASELINE]).filter(reads);
-  // A test seam named inside the createApiCredits( call itself, not anywhere else in the file.
-  const seams = search(['-w', '-e', 'createApiCredits'], SEAM).filter((f) => !/\.test\.[a-z]+$/i.test(f)).filter((f) => callsWithSeam(readFileSync(path.join(root, f), 'utf8')));
+  // Outside the seam and the tests, only the exact live call: any other form may carry a test seam (a variable, a spread, an alias).
+  const seams = search(['-w', '-e', 'createApiCredits'], SEAM).filter((f) => !/\.test\.[a-z]+$/i.test(f)).filter((f) => usesFactoryBeyondLive(readFileSync(path.join(root, f), 'utf8')));
   const added = [...new Set([
     ...naming(KEY_NAMES, [...SEAM, LAUNCHER]), ...naming(ENDPOINT, [...SEAM, ...BASELINE]), ...sdk(),
     ...naming(LEDGER, [...SEAM, 'scripts/measurement/cost-reconcile-lib.mjs', 'scripts/measurement/cost-reconcile.test.mjs']), ...search(['-w', '-e', BUILDER], BUILDER_FILES), ...seams,
-    ...naming(CORRECT, SEAM),
+    ...naming(CORRECT, ['scripts/lib/api-credits.mjs', 'scripts/lib/api-credits.test.mjs', 'scripts/lib/api-correct.mjs', 'scripts/lib/api-credits-callers.mjs', 'scripts/lib/api-ledger.mjs']),
   ])].sort();
   return { added, scanned };
 }

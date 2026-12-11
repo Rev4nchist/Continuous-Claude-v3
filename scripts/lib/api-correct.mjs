@@ -87,7 +87,7 @@ const figureQuestion = (pool, figure, microUsd) => ({
 export function correct({ stateDir, id, usd, now = Date.now(), io }) {
   if (movedStore(stateDir)) return { ok: false, reason: 'moved-store' };
   const microUsd = Math.round(usd * 1e6);
-  if (!Number.isFinite(usd) || usd < 0) return { ok: false, reason: 'amount' };
+  if (!Number.isFinite(usd) || usd < 0 || !Number.isSafeInteger(microUsd)) return { ok: false, reason: 'amount' };
   const found = findRow(stateDir, id);
   if (!found) return { ok: false, reason: 'no-unknown-row' };
   const { pool, row } = found;
@@ -101,8 +101,8 @@ export function correct({ stateDir, id, usd, now = Date.now(), io }) {
 export function storeConsole({ stateDir, pool, usd, now = Date.now(), io }) {
   if (movedStore(stateDir)) return { ok: false, reason: 'moved-store' };
   if (!Object.hasOwn(POOLS, pool ?? '')) return { ok: false, reason: 'pool' };
-  if (!Number.isFinite(usd) || usd < 0) return { ok: false, reason: 'amount' };
   const microUsd = Math.round(usd * 1e6);
+  if (!Number.isFinite(usd) || usd < 0 || !Number.isSafeInteger(microUsd)) return { ok: false, reason: 'amount' };
   const file = stateFile(stateDir, pool);
   const { console: figure } = snapshot(file);
   const tap = claim({ step: STEP, key: keyOf(`console:${pool}:${microUsd}`), head: hashOf(figure) }, figureQuestion(pool, figure, microUsd));
