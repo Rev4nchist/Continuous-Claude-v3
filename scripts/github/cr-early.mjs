@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+/**
+ * cr-early.mjs: CLI review run 1 on the seat GO head, while the card waits in the queue (card prepr-cli-early).
+ *
+ * Usage: node scripts/github/cr-early.mjs        (in the card's worktree, after the GO, before the slot word)
+ *
+ * It runs runCodeRabbit() of pre-pr.mjs alone: no gates, no run lock, no stamp. pre-pr later reuses the saved review on the same
+ * head, or on that head plus clean merges of fork/main. It is run 1 only: it never claims the run 2 tap or the cap tap.
+ * It reads the machine twice (3 GB free, load under 70) and takes one small lock file of its own: one early review at a time.
+ * It is a separate file because run-lock counts a lock-less pre-pr.mjs process as a running pre-pr.
+ * Exit: 0 reviewed, 1 refused or the review did not finish, 2 an unreadable fact.
+ */
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { bothSidePaths, changedFiles, countedRuns, crPaths, defaultCrRunner, fetchBase, guardBaseOf, isDocsOnly, makeGit, resolveBaseCommit, resolveConfig, runCodeRabbit } from './pre-pr.mjs';
+import { cliCapOf } from './cr-paid.mjs';
+import { liveRecordsRoot } from '../eval/review-eval/band-state.mjs';
+import { realSamples } from '../coordination/run-lock.mjs';
+
+const MIN_FREE_GB = 3;
+const MAX_LOAD = 70;
+const SECOND_READ_MS = 30_000;
+const TIMEOUT_MS = 30 * 60_000;
+const SEAT = 'RE Program Seat';
+
+const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+const defaultLockFile = () => path.join(os.homedir(), '.claude', 'state', 'cr-early.lock');
+async function machineRead() {
+  const s = await realSamples();
+  return { freeGB: median(s.free), loadPct: median(s.load) };
+}
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
+/** The machine-wide early-review lock. false when a live process holds it. A dead holder's file is replaced. */
+function takeLock(file, info) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try { writeFileSync(file, JSON.stringify(info), { flag: 'wx' }); return true; } catch (err) { if (err.code !== 'EEXIST') throw err; }
+    let holder = null;
+    try { holder = JSON.parse(readFileSync(file, 'utf8')); } catch { return false; } // half written: another run is taking it
+    if (pidAlive(holder.pid)) return false;
+    rmSync(file, { force: true });
+  }
+  return false;
+}
+
+/** The counter rows of this branch. A missing file is no run; a file that cannot be read throws. */
+function counterRows(file) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (err) { if (err.code === 'ENOENT') return []; throw err; }
+  return JSON.parse(text).runs;
+}
+
+/** Why this head may not be reviewed early, or null. */
+function refusal({ treeClean, goHead, head, v710Exit, rows }) {
+  if (!treeClean) return 'the tree is not clean: the review reads committed work only';
+  if (!goHead) return 'no seat GO row for this lane: ask the seat for a GO first';
+  if (head !== goHead && v710Exit !== 0) return 'this head is not covered by the seat GO (V7.10 check)';
+  if (countedRuns(rows) > 0 || rows.some((r) => r.complete === true)) return 'this branch has a CLI run already: the early review is run 1 only';
+  return null;
+}
+
+const readPasses = (r) => r.freeGB >= MIN_FREE_GB && r.loadPct < MAX_LOAD;
+
+function markEarly(file, head, at) {
+  const doc = JSON.parse(readFileSync(file, 'utf8'));
+  for (const row of doc.runs) if (row.head === head && row.at === at) row.early = true;
+  writeFileSync(file, JSON.stringify(doc, null, 2));
+}
+
+/**
+ * { ok, lines }. `o` holds the options of runCodeRabbit plus the facts the caller read (treeClean, goHead, v710Exit) and the seams
+ * reads, sleep and lockFile. `onStart` runs once, right before the review, so the START line is written only for a run that starts.
+ */
+export async function earlyReview(o) {
+  const { treeClean, goHead, v710Exit, reads = machineRead, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), lockFile = defaultLockFile(), onStart = () => {}, ...run } = o;
+  const no = (why) => ({ ok: false, started: false, lines: [`REFUSED: ${why}. No CLI review was started.`] });
+  const counter = crPaths(run.root, run.branch, run.base).counter;
+  const why = refusal({ treeClean, goHead, head: run.head, v710Exit, rows: counterRows(counter) });
+  if (why) return no(why);
+  const first = await reads();
+  if (!readPasses(first)) return no(`first machine read: ${first.freeGB.toFixed(1)} GB free, load ${first.loadPct} (floor ${MIN_FREE_GB} GB, load under ${MAX_LOAD})`);
+  await sleep(SECOND_READ_MS);
+  const second = await reads();
+  if (!readPasses(second)) return no(`second machine read: ${second.freeGB.toFixed(1)} GB free, load ${second.loadPct}`);
+  if (!takeLock(lockFile, { pid: process.pid, branch: run.branch, at: new Date().toISOString() })) return no(`another early review holds ${lockFile}`);
+  try {
+    onStart();
+    const refuse = () => ({ ok: false, reason: 'early-review' });
+    const r = await runCodeRabbit({ ...run, capOverride: null, claimRun2: refuse, claimOverride: refuse });
+    if (r.runAt) markEarly(counter, run.head, r.runAt);
+    return { ok: r.status === 'PASS', started: true, status: r.status, lines: [`${r.status} coderabbit - ${r.detail}`, ...(r.notes ?? []).map((n) => `    ${n}`)] };
+  } finally {
+    rmSync(lockFile, { force: true });
+  }
+}
+
+// ---------- the script ----------
+
+/** The facts of this checkout: the GO row, the V7.10 check, the tree, the band config. Loaded here: v710-check imports pre-pr.mjs. */
+async function factsOfCheckout() {
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true });
+  if (top.status !== 0) throw new Error('this folder is not a git checkout');
+  const root = path.resolve(top.stdout.trim());
+  const git = makeGit(root);
+  const branch = git(['branch', '--show-current']).stdout.trim();
+  const lane = /^card\/([A-Za-z0-9._-]+)$/.exec(branch)?.[1];
+  if (!lane) throw new Error(`the branch ${branch || '(none)'} is not a card branch`);
+  if (fetchBase(root, 'main')?.state !== 'ok') throw new Error('the fetch of fork/main failed');
+  const [{ readRows }, { v710Check }] = await Promise.all([import('../coordination/seat-facts.mjs'), import('../coordination/v710-check.mjs')]);
+  const goRow = readRows({ kind: 'go', lane }).map(({ row }) => row).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1) ?? null;
+  const head = git(['rev-parse', 'HEAD']).stdout.trim();
+  const baseCommit = resolveBaseCommit(git, 'main');
+  if (!baseCommit) throw new Error('the base commit cannot be read');
+  const config = resolveConfig({ root, git });
+  const paths = changedFiles(git, 'main', baseCommit).paths;
+  const status = git(['status', '--porcelain']);
+  return {
+    root, branch, lane, head, baseCommit, config, base: 'main', now: new Date(), runner: defaultCrRunner, timeoutMs: TIMEOUT_MS,
+    log: (line) => console.error(line), cliCapUsd: cliCapOf(config), changedPaths: paths, docsOnly: isDocsOnly(paths, config),
+    guardPaths: bothSidePaths(git, `${baseCommit}...HEAD`), guardBase: guardBaseOf(git, 'main'), headGit: git, bandDeps: { recordsRoot: liveRecordsRoot() },
+    treeClean: status.status === 0 && status.stdout.trim() === '', goHead: goRow?.head ?? null,
+    v710Exit: goRow ? v710Check({ cwd: root, go: goRow.head, head, files: goRow.files }).exitCode : 1,
+  };
+}
+
+/** The lane note and the seat line. A line that cannot be written is printed, so the builder sends it by hand. */
+function laneLine(lane, text) {
+  const cli = path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
+  const clock = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+  for (const args of [['note', lane, `${clock} ${text}`], ['say', `lane ${lane}: ${clock} ${text}`, '--to', SEAT]]) {
+    const r = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+    if (r.error || r.status !== 0) console.error(`cr-early: this lane line was not written, send it by hand: ${args.join(' ')}`);
+  }
+}
+
+async function main() {
+  const { lane, ...facts } = await factsOfCheckout();
+  const short = facts.head.slice(0, 8);
+  const out = await earlyReview({ ...facts, onStart: () => laneLine(lane, `EARLY CR START ${short}. No PRE-PR START on this branch until it ends.`) });
+  for (const line of out.lines) console.log(line);
+  if (out.started) laneLine(lane, `EARLY CR END ${out.status} ${short}. NEXT: send the findings to the seat before a slot word.`);
+  process.exit(out.ok ? 0 : 1);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => { console.error(`cr-early: ${err.message}`); process.exit(2); });
+}

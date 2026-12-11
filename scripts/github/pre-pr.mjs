@@ -2133,6 +2133,22 @@ async function codeRabbitStep({ root, branch, head, base, now, runner, skip, tim
   }
 }
 
+/** The live holder of the CLI lock of this branch, or null (card prepr-cli-early): an early review, or another pre-pr, still runs. A dead or unreadable lock is none. */
+function crLockHolder(root, branch, base) {
+  try {
+    const holder = JSON.parse(readFileSync(crPaths(root, branch, base).lock, 'utf8'));
+    return Number.isInteger(holder.pid) && pidAlive(holder.pid) ? holder : null;
+  } catch { return null; }
+}
+
+/** A gate FAIL after an early review (card prepr-cli-early): its counter row names the gate, so the run 2 tap can say why. It stays run 1. Writes only when an early row exists. */
+export function markEarlyGateFail(counterFile, branch, gate) {
+  try {
+    if (!readCounter(counterFile, branch).runs.some((r) => r.early === true)) return;
+    updateCounter(counterFile, branch, (doc) => { for (const row of doc.runs) if (row.early === true) row.failedGate = gate; });
+  } catch { /* a counter that cannot be written never stops the run */ }
+}
+
 /** The deps of the paid ledger helpers in cr-paid.mjs: the step's clock, and a ledger path when the caller gives one. */
 const ledgerDeps = (now, ledgerPath) => ({ now: () => now, ...(ledgerPath ? { ledgerPath } : {}) });
 
@@ -2596,6 +2612,8 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
     ? skipped('earlier-step-failed', 'not run: an earlier step failed, so no CLI review run is spent on a head that cannot pass')
     : await runCodeRabbit({ ...crArgs(), onSpawned: (started) => { if (started) toCrPhase(); } })))); // serial mode: phase cr only when a review really starts
   const crStep = results[results.length - 1];
+  const failedGate = results.find((r) => r.status === 'FAIL' && String(r.step).startsWith('gate:'))?.step;
+  if (failedGate && branch) markEarlyGateFail(crPaths(root, branch, base).counter, branch, failedGate);
   // Q1: a review that ran early while any step failed (a gate, or a stale GREEN that the run could not settle, O3) is marked on its counter row,
   // so it uses no slot (the first of a Chicago day) and is no finished run.
   if (ctl.cr && crStep.runAt && results.some((r) => r !== crStep && r.status === 'FAIL')) markRunGateFailed(root, branch, base, head, crStep.runAt, crTimeout + 10 * MIN);
@@ -2682,6 +2700,9 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
   // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked.
   const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() } }) : null;
   if (run2?.needed === true && !run2.tapped) results.push(result('coderabbit:run2', 'NOTE', `CLI review run 2 will need Dave's tap: ask ship-ask cli-run2 before START (node scripts/github/ship-ask.mjs cli-run2 --branch ${branch} --json)`));
+  // A CLI review that still runs on this branch (cr-early.mjs) would fail the run at its CLI step, after the gates spent the slot.
+  const busy = branch ? crLockHolder(root, branch, base) : null;
+  if (busy) results.push(result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${busy.pid}) on ${branch}: wait for it, then run pre-pr`));
   return done(results);
 }
 
@@ -2913,6 +2934,8 @@ export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract
   const runGit = app?.contract ? onRemote(git, app.contract.remote) : git;
   const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps });
   if (run2.needed !== true || run2.tapped) return null;
+  // A run that is refused removes the stamp, and so does this stop before the lock (seat carry from PR 1032): an old stamp never stands for a refused head.
+  try { if (existsSync(path.join(root, STAMP_REL))) unlinkSync(path.join(root, STAMP_REL)); } catch { /* the gate hook still reads the head of the stamp */ }
   return result('coderabbit', 'FAIL', noRun2TapText());
 }
 

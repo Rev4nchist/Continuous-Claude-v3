@@ -8,12 +8,13 @@
 //   slot wasted         pre-pr starts while the early run holds the CLI lock, and fails after its gates
 //   no reuse (guard)    a later review of the same head starts the CLI again. Passes today: the design rests on it.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { crPaths, runCodeRabbit, runPreflight } from './pre-pr.mjs';
+import * as prePr from './pre-pr.mjs';
+import { STAMP_REL, crPaths, run2BeforeLock, runCodeRabbit, runPreflight } from './pre-pr.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -40,7 +41,8 @@ function fixture({ runs = 0 } = {}) {
   mkdirSync(path.dirname(counter), { recursive: true });
   writeFileSync(counter, JSON.stringify({ branch: BRANCH, runs: Array.from({ length: runs }, (_, i) => ({ head: String(i + 1).repeat(40), at: `2026-12-10T0${i}:00:00.000Z`, outcome: 'finished', complete: true, newCode: true })) }));
   const ledgerPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'cr-early-ledger-')), 'paid.jsonl');
-  return { root, calls, counter, opts: { root, branch: BRANCH, head: HEAD, base: 'main', now: new Date('2026-12-10T20:00:00Z'), runner, ledgerPath, crStore: null, baseCommit: BASE40, guardPaths: ['src/clean.mjs'], cliCapUsd: 3 } };
+  const seams = { reads: async () => ({ freeGB: 8, loadPct: 10 }), sleep: async () => {}, lockFile: path.join(mkdtempSync(path.join(os.tmpdir(), 'cr-early-lock-')), 'cr-early.lock') };
+  return { root, calls, counter, seams, opts: { root, branch: BRANCH, head: HEAD, base: 'main', now: new Date('2026-12-10T20:00:00Z'), runner, ledgerPath, crStore: null, baseCommit: BASE40, guardPaths: ['src/clean.mjs'], cliCapUsd: 3 } };
 }
 
 /** What the script reads before it may run: the tree is clean and the head is the seat GO head. */
@@ -49,7 +51,7 @@ const READY = { treeClean: true, goHead: HEAD, v710Exit: 0 };
 async function early(f, change = {}) {
   const mod = await import('./cr-early.mjs').catch(() => ({}));
   assert.equal(typeof mod.earlyReview, 'function', 'scripts/github/cr-early.mjs exports earlyReview');
-  return mod.earlyReview({ ...f.opts, ...READY, ...change });
+  return mod.earlyReview({ ...f.opts, ...f.seams, ...READY, ...change });
 }
 
 test('the early run calls the CLI once and writes one finished counter row', async () => {
@@ -94,4 +96,56 @@ test('guard: a second review of the same head reuses the saved output and starts
   const again = await runCodeRabbit(f.opts);
   assert.match(again.detail, /reused the saved CLI output .*no run, no slot used/);
   assert.equal(f.calls.length, 1);
+});
+
+test('a busy machine at the first or the second read: no CLI call', async () => {
+  for (const seq of [[{ freeGB: 8, loadPct: 75 }], [{ freeGB: 8, loadPct: 10 }, { freeGB: 2.5, loadPct: 10 }]]) {
+    const f = fixture();
+    let i = 0;
+    const r = await early(f, { reads: async () => seq[Math.min(i++, seq.length - 1)] });
+    assert.equal(r.ok, false);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('one early review at a time on the machine: a live holder refuses, and the lock is freed after a run', async () => {
+  const busy = fixture();
+  writeFileSync(busy.seams.lockFile, JSON.stringify({ pid: process.pid, branch: 'card/other' }));
+  assert.equal((await early(busy)).ok, false);
+  assert.equal(busy.calls.length, 0);
+  const free = fixture();
+  assert.equal((await early(free)).ok, true);
+  assert.equal(existsSync(free.seams.lockFile), false);
+});
+
+test('the row of an early run is marked early, and a later gate FAIL is written on it', async () => {
+  const f = fixture();
+  await early(f);
+  const rows = () => JSON.parse(readFileSync(f.counter, 'utf8')).runs;
+  assert.equal(rows()[0].early, true);
+  assert.equal(typeof prePr.markEarlyGateFail, 'function', 'pre-pr.mjs exports markEarlyGateFail');
+  prePr.markEarlyGateFail(f.counter, BRANCH, 'gate:hooks-vitest');
+  assert.equal(rows()[0].failedGate, 'gate:hooks-vitest');
+  assert.equal(rows()[0].complete, true, 'it stays run 1');
+});
+
+test('the run-2 stop before the lock removes the old stamp of this checkout', () => {
+  const f = fixture();
+  const stamp = path.join(f.root, STAMP_REL);
+  mkdirSync(path.dirname(stamp), { recursive: true });
+  writeFileSync(stamp, JSON.stringify({ head: HEAD }));
+  const git = (args) => ({ status: 0, stderr: '', stdout: args.includes('--show-current') ? `${BRANCH}\n` : `${HEAD}\n` });
+  const config = JSON.parse(readFileSync(path.join(REPO, 'review-router.config.json'), 'utf8'));
+  const r = run2BeforeLock({ root: f.root, config, git, peek: () => ({ needed: true, tapped: false }) });
+  assert.equal(r.status, 'FAIL');
+  assert.equal(existsSync(stamp), false);
+});
+
+test('after a counted run that did not finish, the early run is refused: it would be a second paid run with no tap', async () => {
+  const f = fixture({ runs: 1 });
+  const doc = JSON.parse(readFileSync(f.counter, 'utf8'));
+  doc.runs[0] = { ...doc.runs[0], outcome: 'failed', complete: false };
+  writeFileSync(f.counter, JSON.stringify(doc));
+  assert.equal((await early(f)).ok, false);
+  assert.equal(f.calls.length, 0);
 });
