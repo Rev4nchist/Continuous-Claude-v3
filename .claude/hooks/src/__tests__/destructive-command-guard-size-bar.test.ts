@@ -55,3 +55,25 @@ describe('SB: the size bar reads the whole command', () => {
     expect(ms).toBeLessThan(4000);
   });
 });
+
+// Card guard-raw-text-backstop: Bash joins a backslash-newline with nothing, so the raw-text check must read the joined text too.
+const CUT = '\\\n';
+const SPLIT_RESET = `git res${CUT}et --hard HEAD~1`;
+const overBar = (inner: string): string => lines(PAD, "cat <<'EOF'", "it's here", 'EOF', inner, TAIL);
+
+describe('RB: over the bar, a word split by a continuation is still a guarded verb', () => {
+  it('RB1: a split verb inside a payload asks', () => {
+    const command = lines(PAD, 'echo "$(', "cat <<'EOF'", "it's here", 'EOF', SPLIT_RESET, TAIL, ')"');
+    expect(classifyDestructive(command, 0, 'Bash')).toBe(BIG_HEREDOC_PATTERN);
+  });
+  it('RB2: a split verb after a heredoc asks', () => {
+    expect(classifyDestructive(overBar(SPLIT_RESET), 0, 'Bash')).toBe(BIG_HEREDOC_PATTERN);
+  });
+  it('RB3: a split program name asks', () => {
+    expect(classifyDestructive(overBar(`gi${CUT}t reset --hard HEAD~1`), 0, 'Bash')).toBe(BIG_HEREDOC_PATTERN);
+    expect(classifyDestructive(overBar(`r${CUT}m -rf /tmp/zz`), 0, 'Bash')).toBe(BIG_HEREDOC_PATTERN);
+  });
+  it('RB4: a split harmless verb stays allowed', () => {
+    expect(classifyDestructive(overBar(`git sta${CUT}tus`), 0, 'Bash')).toBeNull();
+  });
+});
