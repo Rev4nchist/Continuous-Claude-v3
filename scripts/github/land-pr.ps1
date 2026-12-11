@@ -905,11 +905,15 @@ function Save-E2eArtifacts([string]$Source, [string]$Destination) {
 }
 
 # Card land-held-defer. Get-WorktreeHold: $null when the worktree folder can be renamed (nothing holds it), else the reason text.
-# It locks the worktree for the probe, renames the folder away and back, retries for $RetrySeconds, and always unlocks.
+# It locks the worktree for the probe, renames the folder away and back, retries for $RetrySeconds, and unlocks the lock it took.
 function Get-WorktreeHold([string]$RepoPath, [string]$Path, [int]$RetrySeconds) {
   $probe = "$Path.held-probe"
+  # A move onto an existing folder would nest the worktree inside it.
+  if (Test-Path -LiteralPath $probe) { return "a leftover $probe exists: remove or rename it by hand" }
   $deadline = [DateTime]::UtcNow.AddSeconds($RetrySeconds)
+  # A lock that fails is somebody else's lock (a session, an agent, the reaper): never unlock it.
   git -C $RepoPath worktree lock $Path 2>&1 | Out-Null
+  if ($LASTEXITCODE) { return 'git worktree lock failed (it is locked already)' }
   try {
     while ($true) {
       $reason = $null
@@ -972,33 +976,43 @@ if ($wtPath) {
     if ($saveProblem) {
       Write-Host "  kept worktree $wtPath`: e2e artifacts not saved ($saveProblem)"
     } else {
-      # Unlink every junction and symlink first; git would delete through them (see Remove-WorktreeLinks).
-      # Tracked symlinks are left to git (it removes them as files). -TestFailUnlink is
-      # TEST-ONLY: when set, every unlink fails, so a test can reach the "link not removed" branch.
-      $tracked = Get-TrackedSymlinkPaths -Worktree $wtPath
-      $failUnlink = { param($info) throw 'unlink failure injected by -TestFailUnlink' }
-      $links = if ($tracked.Error) { [pscustomobject]@{ Removed = @(); Remaining = @(); Error = "cannot list tracked symlinks: $($tracked.Error)" } }
-        elseif ($TestFailUnlink) { Remove-WorktreeLinks -Path $wtPath -SkipPaths $tracked.Paths -Delete $failUnlink }
-        else { Remove-WorktreeLinks -Path $wtPath -SkipPaths $tracked.Paths }
-      if ($links.Remaining.Count -or $links.Error) {
-        $named = if ($links.Remaining.Count) { $links.Remaining -join ', ' } else { $links.Error }
-        Write-Host "  kept worktree $wtPath`: link not removed ($named)"
-      } else {
-        if ($links.Removed.Count) { $done.Add("unlinked $($links.Removed.Count) link(s) in the worktree") }
-        # Card land-held-defer: a process that stands in the folder (a builder shell) makes Windows refuse the delete, and git then leaves
-        # an empty folder with the branch gone. Probe first. A held folder, or a failed remove, is deferred: the worktree stays registered
-        # and a marker tells CCv3-Worktree-Reaper to retry it every hour.
-        $heldRetry = 60; if ($env:CCV3_LAND_HELD_RETRY_SEC -match '^\d+$') { $heldRetry = [int]$env:CCV3_LAND_HELD_RETRY_SEC }
-        $holdReason = Get-WorktreeHold -RepoPath $RepoPath -Path $wtPath -RetrySeconds $heldRetry
-        $deferReason = $null
-        if ($holdReason) { $deferReason = "the folder is held: $holdReason" }
-        else {
+      # Card land-held-defer: a process that stands in the folder (a builder shell) makes Windows refuse the delete, and git then leaves
+      # an empty folder with the branch gone. Probe first, before the links go: a held worktree keeps them. A held folder, or a failed
+      # remove, is deferred: the worktree stays registered and a marker tells CCv3-Worktree-Reaper to retry it every hour.
+      $heldRetry = 60; if ($env:CCV3_LAND_HELD_RETRY_SEC -match '^\d+$') { $heldRetry = [int]$env:CCV3_LAND_HELD_RETRY_SEC }
+      $headSha = "$(git -C $wtPath rev-parse HEAD 2>$null)".Trim()
+      $holdReason = Get-WorktreeHold -RepoPath $RepoPath -Path $wtPath -RetrySeconds $heldRetry
+      $deferReason = $null
+      if ($holdReason) { $deferReason = "the folder is held: $holdReason" }
+      else {
+        # Unlink every junction and symlink first; git would delete through them (see Remove-WorktreeLinks).
+        # Tracked symlinks are left to git (it removes them as files). -TestFailUnlink is
+        # TEST-ONLY: when set, every unlink fails, so a test can reach the "link not removed" branch.
+        $tracked = Get-TrackedSymlinkPaths -Worktree $wtPath
+        $failUnlink = { param($info) throw 'unlink failure injected by -TestFailUnlink' }
+        $links = if ($tracked.Error) { [pscustomobject]@{ Removed = @(); Remaining = @(); Error = "cannot list tracked symlinks: $($tracked.Error)" } }
+          elseif ($TestFailUnlink) { Remove-WorktreeLinks -Path $wtPath -SkipPaths $tracked.Paths -Delete $failUnlink }
+          else { Remove-WorktreeLinks -Path $wtPath -SkipPaths $tracked.Paths }
+        if ($links.Remaining.Count -or $links.Error) {
+          $named = if ($links.Remaining.Count) { $links.Remaining -join ', ' } else { $links.Error }
+          Write-Host "  kept worktree $wtPath`: link not removed ($named)"
+        } else {
+          if ($links.Removed.Count) { $done.Add("unlinked $($links.Removed.Count) link(s) in the worktree") }
           git -C $RepoPath worktree remove $wtPath 2>&1 | Out-Host
           if ($LASTEXITCODE -eq 0) { $done.Add("removed worktree $wtPath") } else { Write-Host "  could not remove worktree $wtPath"; $deferReason = 'git worktree remove failed' }
         }
-        if ($deferReason) {
-          $deferred = $true
-          $headSha = "$(git -C $wtPath rev-parse HEAD 2>$null)".Trim()
+      }
+      if ($deferReason) {
+        $deferred = $true
+        # The reaper takes only a registered folder under .claude\worktrees whose head it finds in main, so promise a retry only then.
+        $registered = [bool](@(git -C $RepoPath worktree list --porcelain) -like 'worktree *' | Where-Object { (& $normWt $_) -ieq (& $normWt $wtPath) })
+        if (-not $registered) {
+          Write-Host "  kept folder $wtPath ($deferReason): it is no longer registered as a worktree. Delete it by hand."
+          $done.Add("kept unregistered folder $wtPath")
+        } elseif ($Method -eq 'squash' -or $wtPath -notmatch '[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$') {
+          Write-Host "  kept worktree $wtPath ($deferReason): the reaper cannot take it, so remove it by hand: git worktree remove $wtPath; git branch -d $branch"
+          $done.Add("kept worktree $wtPath")
+        } else {
           $markerFile = Write-ReaperMarker -Leaf (Split-Path $wtPath -Leaf) -Data ([ordered]@{ path = $wtPath; branch = $branch; pr = $Pr; head = $headSha; at = (Get-Date -Format 'o'); reason = $deferReason })
           Write-Host "  DEFERRED worktree $wtPath ($deferReason): it stays registered and CCv3-Worktree-Reaper retries it every hour (marker $markerFile)"
           $done.Add("deferred worktree cleanup $wtPath to the reaper")
@@ -1009,7 +1023,7 @@ if ($wtPath) {
 }
 if ($TestSwitchPrimary) { git -C $RepoPath checkout -q $branch 2>&1 | Out-Null }   # TEST-ONLY: another session switches the primary here
 if ($deferred) {
-  Write-Host "  kept local $branch (its worktree is deferred to the reaper and still registered)"   # never delete a branch while its worktree is held
+  Write-Host "  kept local $branch (its worktree folder is kept)"   # never delete the local branch while its worktree is held; the merged remote branch still goes
 } elseif (git -C $RepoPath branch --list $branch) {
   git -C $RepoPath branch -d $branch 2>&1 | Out-Host
   if ($LASTEXITCODE -eq 0) { $done.Add("deleted local $branch") } else { Write-Host "  kept local $branch (git branch -d refused)" }

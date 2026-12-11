@@ -148,9 +148,17 @@ function New-Case([string]$name, [int]$recheckExit = 0, [switch]$Sleep, [string]
       'type "%~dp0wtlist.txt"',
       'exit /b 0',
       ':wr',
+      'if exist "%~dp0wt-half.flag" goto half',
       'if not exist "%~dp0wt-fail.flag" goto pass',
       'if exist "%CCV3_LAND_LOCK%" (echo held> "%~dp0lock-held-at-cleanup.flag") else (echo free> "%~dp0lock-free-at-cleanup.flag")',
       "echo error: failed to delete 'node_modules': Permission denied 1>&2",
+      'exit /b 1',
+      # The half remove: git drops the registration and then cannot delete the folder (real git, then a leftover file).
+      ':half',
+      "`"$realGit`" %*",
+      "mkdir `"$repo\.claude\worktrees\wiring`" 2>nul",
+      "echo left> `"$repo\.claude\worktrees\wiring\left.txt`"",
+      "echo error: failed to delete: Permission denied 1>&2",
       'exit /b 1')
   }
   [pscustomobject]@{ Name = $name; Stub = $stub; Repo = $repo; Merge = (Join-Path $stub 'merge.flag'); MergeLog = (Join-Path $stub 'merge.log') }
@@ -381,6 +389,14 @@ try {
   Check 'J5 cleanup failure: the output says DEFERRED and keeps the "could not remove worktree" line' ($r.Text -match 'DEFERRED' -and $r.Text -match 'could not remove worktree')
   Check 'J5 cleanup failure: a marker for the reaper names the branch and the PR' ((Test-Path -LiteralPath $jMarker) -and (Read-Text $jMarker) -match [regex]::Escape($branch) -and (Read-Text $jMarker) -match '"pr":\s*7')
   Check 'J5 cleanup failure: the worktree and the local branch are kept' ((Test-Path -LiteralPath (Join-Path $c.Repo '.claude\worktrees\wiring')) -and [bool](git -C $c.Repo branch --list $branch))
+
+  # J6: a remove that fails AFTER git dropped the registration. The reaper cannot retry it, so the land must not say it will.
+  $c = New-Case 'j6' -GitStub -Worktree; $p = New-Paths 'j6'
+  Set-Content -LiteralPath (Join-Path $c.Stub 'wt-half.flag') -Value '1'
+  Set-Content -LiteralPath $p.Cursor -Value "$(git -C $c.Repo rev-parse main)".Trim() -NoNewline
+  $r = Invoke-Land $c $p @()
+  Check 'J6 half remove: exit 0 and the output says clean it by hand, with no promise of a retry' ($r.Code -eq 0 -and $r.Text -match 'no longer registered' -and $r.Text -notmatch 'retries it every hour')
+  Check 'J6 half remove: no marker is written' (-not (Test-Path -LiteralPath (Join-Path (Split-Path $p.Lock) 'reaper\pending\wiring.json')))
 
   # J2-J4: the cleanup step RAISES (the stub lists a worktree path that is too long to resolve). It is still only a warning.
   # The wording says "merged" always, and "and synced" only when the cursor check passed.

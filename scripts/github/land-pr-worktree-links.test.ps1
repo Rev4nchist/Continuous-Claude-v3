@@ -316,6 +316,9 @@ try {
     Check 'W7 wiring: a marker names the folder, the branch and the PR' ($null -ne $note -and "$($note.branch)" -eq $branch -and "$($note.path)" -like '*wiring' -and [int]$note.pr -eq 7 -and "$($note.reason)" -ne '')
     Check 'W7 wiring: the output says DEFERRED and names the reaper' ($run7.Text -match 'DEFERRED' -and $run7.Text -match 'CCv3-Worktree-Reaper')
     Check 'W7 wiring: no removal is reported' ($run7.Text -notmatch 'removed worktree')
+    Check 'W7 wiring: a deferred worktree keeps its links (its holder still uses them)' (Test-Path -LiteralPath (Join-Path $fx7.Worktree 'node_modules'))
+    # The PR is merged: the remote branch goes. Only the local branch stays with its worktree.
+    Check 'W7 wiring: the remote branch is deleted as in any land' (-not (git -C $fx7.Repo ls-remote --heads fork $branch))
     if ($fail) { Write-Host '---- w7 land-pr output ----'; Write-Host $run7.Text; Write-Host '---- end ----' }
 
     # W8: the reaper takes the deferred folder. It reads the marker W7 wrote, so the folder needs no 24 h of quiet. Its CLI refuses --apply from a
@@ -340,6 +343,32 @@ try {
     try { Stop-Process -Id $holder.Id -ErrorAction SilentlyContinue } catch { }
     Remove-Item Env:\CCV3_REAPER_STATE, Env:\CCV3_LAND_HELD_RETRY_SEC -ErrorAction SilentlyContinue
   }
+
+  # W9: a worktree somebody else locked stays locked and in place. The probe takes its own lock only when it can.
+  $env:CCV3_REAPER_STATE = Join-Path $work 'w9-reaper'; $env:CCV3_LAND_HELD_RETRY_SEC = '1'
+  $fx9 = New-Fixture 'w9'
+  git -C $fx9.Repo worktree lock --reason keep-me $fx9.Worktree 2>&1 | Out-Null
+  $run9 = Invoke-Land $fx9.Repo
+  $list9 = (git -C $fx9.Repo worktree list --porcelain) -join "`n"
+  Check 'W9 wiring: a worktree locked by another party is kept, with its files' ($run9.Code -eq 0 -and (Test-Path -LiteralPath (Join-Path $fx9.Worktree 'README.md')))
+  Check 'W9 wiring: the lock and its reason stay' ($list9 -match 'locked keep-me')
+  if ($fail) { Write-Host '---- w9 land-pr output ----'; Write-Host $run9.Text; Write-Host '---- end ----' }
+
+  # W10: a folder already sits at the probe name. A move would nest the worktree inside it.
+  $fx10 = New-Fixture 'w10'
+  New-Item -ItemType Directory -Force -Path "$($fx10.Worktree).held-probe" | Out-Null
+  $run10 = Invoke-Land $fx10.Repo
+  Check 'W10 wiring: the worktree is not moved into a leftover probe folder' ($run10.Code -eq 0 -and (Test-Path -LiteralPath (Join-Path $fx10.Worktree 'README.md')) -and -not (Test-Path -LiteralPath (Join-Path "$($fx10.Worktree).held-probe" 'wiring')))
+  if ($fail) { Write-Host '---- w10 land-pr output ----'; Write-Host $run10.Text; Write-Host '---- end ----' }
+
+  # W11: a squash land. The reaper never sees the branch head in main, so no retry is promised and no marker is written.
+  $env:CCV3_REAPER_STATE = Join-Path $work 'w11-reaper'
+  $fx11 = New-Fixture 'w11'
+  git -C $fx11.Repo worktree lock $fx11.Worktree 2>&1 | Out-Null
+  $run11 = Invoke-Land $fx11.Repo @('-Method', 'squash')
+  Check 'W11 wiring: a squash land that keeps the worktree says remove it by hand and writes no marker' ($run11.Text -match 'remove it by hand' -and $run11.Text -notmatch 'retries it every hour' -and -not (Test-Path -LiteralPath (Join-Path $env:CCV3_REAPER_STATE 'pending\wiring.json')))
+  if ($fail) { Write-Host '---- w11 land-pr output ----'; Write-Host $run11.Text; Write-Host '---- end ----' }
+  Remove-Item Env:\CCV3_REAPER_STATE, Env:\CCV3_LAND_HELD_RETRY_SEC -ErrorAction SilentlyContinue
 }
 finally {
   $env:PATH = $oldPath
