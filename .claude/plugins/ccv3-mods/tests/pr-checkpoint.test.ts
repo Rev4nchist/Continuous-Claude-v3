@@ -166,6 +166,8 @@ type Opts = {
   origin?: Reply
   /** Replies for the first `--apply` calls, in order; later calls answer by `apply`. */
   applySeq?: Reply[]
+  /** The origin stops reading once the mod has run an engine call with this flag: a later re-read fails. */
+  originLostAfter?: string
   /** What the mod's own call that returns a ready PR to draft answers. Unset: success. */
   undo?: Reply
   /** What the engine's `--drop-taps` answers (the tap drop of a PR returned to draft). Unset: success. */
@@ -346,7 +348,7 @@ const world = (on: On, opts: Opts = {}) => {
       return done(opts.comments?.shift() ?? OK)
     }
     if (argv[0] === 'gh' && argv[1] === 'pr' && argv[2] === 'ready') return done(opts.undo ?? OK)
-    if (argv[0] === 'git' && argv.includes('get-url')) return done(opts.origin ?? { exitCode: 1, stdout: '', stderr: 'fatal: no such remote' })
+    if (argv[0] === 'git' && argv.includes('get-url')) return done((opts.originLostAfter && seen.run.some(r => r.argv.includes(opts.originLostAfter!)) ? undefined : opts.origin) ?? { exitCode: 1, stdout: '', stderr: 'fatal: no such remote' })
     if (argv[0] === 'git' && argv.includes('worktree')) return done(opts.worktrees ?? OK)
     if (argv[0] === 'git' && argv.includes('rev-parse')) {
       const cwd = (e.init as { cwd?: string } | undefined)?.cwd ?? ''
@@ -5592,4 +5594,35 @@ describe('pr-checkpoint: an app checkout names its repo on the tap drop and the 
     expect(calls.length).toBeGreaterThan(0)
     expect(calls.every(a => a[a.indexOf('--repo') + 1] === APP_REPO), JSON.stringify(calls)).toBe(true)
   })
+})
+
+// APB1 the pending checkpoint of an app PR whose origin cannot be read again records nothing     APB2 the same origin records as before
+// originRepoOf answers null for CCv3 AND for a failed read, so a re-read could silently take the CCv3 PR of the same number.
+describe('pr-checkpoint: a pending checkpoint keeps the repo it read', () => {
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+  const pending = { pr: 7, body: 'pr-body.md', root: ROOT, result: engineJson(), covers: [], stamp: null, prHead: HEAD, at: NOW, repo: 'Rev4nchist/factory-scratch-check' }
+
+  test('APB3 an origin lost after the confirm: no apply call', async ($, on) => {
+    const w = world(on, { origin: { stdout: APP }, originLostAfter: '--confirm' })
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+    expect(counts(w.seen).confirm).toBe(1)
+    expect(w.seen.run.filter(r => r.argv.includes('--apply'))).toEqual([])
+  })
+
+  test('APB4 an origin lost after the facts call: no ledger call', async ($, on) => {
+    const w = world(on, { files: { [CONFIG]: JSON.stringify({ checkpoint: { enforce: false, ledger: true } }) }, origin: { stdout: APP }, originLostAfter: '--no-ledger' })
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.run.filter(r => r.argv.includes('--json') && !r.argv.includes('--no-ledger') && r.argv.some(a => a.includes('pr-checkpoint.mjs')))).toEqual([])
+  })
+
+  for (const [name, origin, confirmed] of [['APB1 an unreadable origin', undefined, 0], ['APB2 the same origin', APP, 1]] as const) {
+    test(`${name}: ${confirmed} confirm calls`, async ($, on) => {
+      const w = world(on, { store: { [PENDING]: pending }, answer: /^CodeRabbit/, ...(origin ? { origin: { stdout: origin } } : {}) })
+      await start($)
+      await slash($, '') // the bare command asks about the STORED pending checkpoint; a typed word would read it all again
+      expect(counts(w.seen).confirm).toBe(confirmed)
+    })
+  }
 })

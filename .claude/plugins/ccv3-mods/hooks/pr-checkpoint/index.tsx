@@ -126,7 +126,7 @@ const sessionId = async ($: EngineInterface): Promise<string> => $.session.id()
 // ---- store -----------------------------------------------------------------------------------------------------------------
 
 /** riskHigh: whether the PR carried risk:high when the checkpoint read it (null: unread; absent: a pending stored by an older mod). A flip makes the recommendation stale. */
-type Pending = { pr: number; body: string; root: string; result: CheckpointResult; covers: string[]; stamp: string | null; prHead: string; at: number; riskHigh?: boolean | null; dependabot?: boolean }
+type Pending = { pr: number; body: string; root: string; result: CheckpointResult; covers: string[]; stamp: string | null; prHead: string; at: number; riskHigh?: boolean | null; dependabot?: boolean; repo?: string | null }
 
 const isPending = (value: unknown): value is Pending => {
   const p = value as Partial<Pending> | null | undefined
@@ -251,7 +251,8 @@ const prepare = async ($: EngineInterface, sessionRoot: string, pr: number, rawB
   if (body === null) return fail(missingBody(rawBody, root, sessionRoot))
   const dependabot = info.author?.login === 'dependabot[bot]'
   // --no-ledger: the facts call writes no offer and counts no miss. The ledger step is a second call after the head check (ledgerBlock).
-  const ran = await run($, engineArgv(sessionRoot, ...factsFlags(pr, dependabot), ...repoFlags(await originRepoOf($, root))), root, ENGINE_TIMEOUT_MS)
+  const repo = await originRepoOf($, root)
+  const ran = await run($, engineArgv(sessionRoot, ...factsFlags(pr, dependabot), ...repoFlags(repo)), root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return fail(`pr-checkpoint did not finish (timed out or failed to start: ${ran.text}). Nothing was recorded. The PR stays a draft.`)
   if (ran.code !== 0) return fail(`pr-checkpoint exited ${ran.code}: ${lastLine(ran.err || ran.out)}. Nothing was recorded. The PR stays a draft.`)
   const result = parseResult(ran.out)
@@ -267,7 +268,7 @@ const prepare = async ($: EngineInterface, sessionRoot: string, pr: number, rawB
   const numstat = await gitLines($, root, ['git', 'diff', '--numstat', 'fork/main...HEAD'])
   return {
     ok: true,
-    pending: { pr, body, root, result, covers: coversRows(subjects, numstat), stamp: await stampAt($, root), prHead, at: await $.clock.now(), riskHigh: riskHighOf(info.labels), dependabot },
+    pending: { pr, body, root, result, covers: coversRows(subjects, numstat), stamp: await stampAt($, root), prHead, at: await $.clock.now(), riskHigh: riskHighOf(info.labels), dependabot, repo },
   }
 }
 
@@ -278,9 +279,18 @@ type Outcome =
   | { stage: 'confirm' | 'apply'; text: string }
   | { stage: 'done'; record: CheckpointRecord }
 
+/**
+ * Why the repo may not be used, or null. originRepoOf reads null for CCv3 AND for a failed read, so a later read that differs from the stored
+ * one stops: it would act on the CCv3 PR of the same number. Absent (stored by an older mod): not checked.
+ */
+const movedRepo = (stored: string | null | undefined, now: string | null): string | null =>
+  stored === undefined || stored === now ? null : `the checkout's origin no longer reads as ${stored ?? 'CCv3'}`
+
 /** --apply for a confirmed record. A refusal keeps the record confirmed. */
 const applyRecord = async ($: EngineInterface, root: string, record: CheckpointRecord): Promise<Outcome> => {
   const repo = await originRepoOf($, root)
+  const moved = movedRepo(record.repo, repo)
+  if (moved) return { stage: 'apply', text: moved }
   const ran = await run($, engineArgv(await engineRoot($, root), '--apply', String(record.pr), ...repoFlags(repo)), root, APPLY_TIMEOUT_MS)
   if (!ran.ok) return { stage: 'apply', text: `--apply could not run (${ran.text})` }
   if (ran.code !== 0) return { stage: 'apply', text: lastLine(ran.err || ran.out) || `--apply exited ${ran.code}` }
@@ -319,7 +329,8 @@ const recordPathway = async (
   // read different configs (session root against the PR checkout), so the mod never guesses which one is on.
   // A re-pick marker adds --repick-since: a tap made before the PR went back to draft is refused (the engine fails closed on an unreadable value).
   const prFlag = ['--pr', String(a.pr), ...repickFlags(repickSinceOf(await $.store.get(`${REPICK_PREFIX}${a.pr}`)))]
-  const ran = await run($, engineArgv(await engineRoot($, a.root), '--confirm', pathway, '--by', by, '--body', a.body, ...prFlag, ...repoFlags(await originRepoOf($, a.root))), a.root, ENGINE_TIMEOUT_MS)
+  const repo = await originRepoOf($, a.root)
+  const ran = await run($, engineArgv(await engineRoot($, a.root), '--confirm', pathway, '--by', by, '--body', a.body, ...prFlag, ...repoFlags(repo)), a.root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return { stage: 'confirm', text: `--confirm could not run (${ran.text})` }
   if (ran.code !== 0) return { stage: 'confirm', text: lastLine(ran.err || ran.out) || `--confirm exited ${ran.code}` }
   let printed: Partial<CheckpointRecord>
@@ -346,6 +357,7 @@ const recordPathway = async (
     session: await sessionId($),
     capacity: a.result.capacity,
     root: a.root,
+    repo,
   } as CheckpointRecord
   // A grant belongs to the record it was made under (its budget and rounds). A new record voids it, or it would cover the new one.
   await $.store.delete(`${GRANT_PREFIX}${a.pr}`)
@@ -359,7 +371,10 @@ const recordPathway = async (
 
 /** Why the PR is no longer what the checkpoint read, or null: a second read right before the record (the first read was before the engine ran). */
 const driftSince = async ($: EngineInterface, root: string, pending: Pending): Promise<string | null> => {
-  const ran = await run($, viewArgv(pending.pr, await originRepoOf($, root)), root, VIEW_TIMEOUT_MS)
+  const repo = await originRepoOf($, root)
+  const moved = movedRepo(pending.repo, repo)
+  if (moved) return moved
+  const ran = await run($, viewArgv(pending.pr, repo), root, VIEW_TIMEOUT_MS)
   if (!ran.ok) return `could not read the PR again (${ran.text})`
   if (ran.code !== 0) return `could not read the PR again (${firstLine(ran.err || ran.out) || `gh exited ${ran.code}`})`
   let info: { isDraft?: unknown; headRefOid?: unknown; labels?: unknown }
@@ -686,7 +701,10 @@ const draftAtHead = async ($: EngineInterface, root: string, pr: number, head: s
 const ledgerBlock = async ($: EngineInterface, root: string, pending: Pending, askAnyway: boolean): Promise<LedgerBlock | string | null> => {
   // The marker time reaches the engine as --repick-since: a tap made before the PR went back to draft is stale there, even when the drop did not run.
   const since = repickSinceOf(await $.store.get(`${REPICK_PREFIX}${pending.pr}`))
-  const ran = await run($, engineArgv(root, ...ledgerFlags(pending.pr, askAnyway, pending.dependabot === true, since), ...repoFlags(await originRepoOf($, pending.root))), pending.root, ENGINE_TIMEOUT_MS)
+  const repo = await originRepoOf($, pending.root)
+  const moved = movedRepo(pending.repo, repo)
+  if (moved) return `pr-checkpoint did not finish the question (${moved}). Nothing was recorded. The PR stays a draft.`
+  const ran = await run($, engineArgv(root, ...ledgerFlags(pending.pr, askAnyway, pending.dependabot === true, since), ...repoFlags(repo)), pending.root, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return `pr-checkpoint did not finish the question (timed out or failed to start: ${ran.text}). Nothing was recorded. The PR stays a draft.`
   if (ran.code !== 0) return `pr-checkpoint exited ${ran.code}: ${lastLine(ran.err || ran.out)}. Nothing was recorded. The PR stays a draft.`
   return parseResult(ran.out)?.ledger ?? null
