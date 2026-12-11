@@ -15,6 +15,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'no
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
 import { bothSidePaths, changedFiles, countedRuns, crPaths, defaultCrRunner, fetchBase, guardBaseOf, isDocsOnly, killActiveCr, killTree, makeGit, resolveBaseCommit, resolveConfig, runCodeRabbit } from './pre-pr.mjs';
 import { cliCapOf } from './cr-paid.mjs';
 import { liveRecordsRoot } from '../eval/review-eval/band-state.mjs';
@@ -87,7 +88,7 @@ function stopOnSignal(proc, stop) {
  * reads, sleep, lockFile, proc and stopChild. `onStart` runs once, when a review really starts: a reuse or a skip announces nothing.
  */
 export async function earlyReview(o) {
-  const { treeClean, goHead, v710Exit, reads = machineRead, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), lockFile = defaultLockFile(), onStart = () => {}, proc = process, stopChild = stopReviewChild, ...run } = o;
+  const { treeClean, goHead, v710Exit, reads = machineRead, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), lockFile = defaultLockFile(), onStart = () => {}, proc = process, stopChild = stopReviewChild, onStop = () => {}, ...run } = o;
   const no = (why) => ({ ok: false, started: false, lines: [`REFUSED: ${why}. No CLI review was started.`] });
   const counter = crPaths(run.root, run.branch, run.base).counter;
   const why = refusal({ treeClean, goHead, head: run.head, v710Exit, rows: counterRows(counter) });
@@ -98,7 +99,14 @@ export async function earlyReview(o) {
   const second = await reads();
   if (!readPasses(second)) return no(`second machine read: ${second.freeGB.toFixed(1)} GB free, load ${second.loadPct}`);
   if (!takeLock(lockFile, { pid: process.pid, branch: run.branch, at: new Date().toISOString() })) return no(`another early review holds ${lockFile}`);
-  const removeHandlers = stopOnSignal(proc, () => { stopChild(); rmSync(lockFile, { force: true }); }); // the exit skips the finally below
+  let stopped = false; // a signal raises 'exit' too: stop once
+  const removeHandlers = stopOnSignal(proc, () => {
+    if (stopped) return;
+    stopped = true;
+    stopChild();
+    rmSync(lockFile, { force: true }); // the exit skips the finally below
+    onStop();
+  });
   let started = false;
   const onSpawned = (spawned) => {
     if (!spawned || started) return;
@@ -145,14 +153,22 @@ async function factsOfCheckout() {
   };
 }
 
+/** The two lane tool calls of one line: the note of this lane and the message to the seat. */
+function laneCalls(lane, text) {
+  const clock = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+  return {
+    cli: path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs'),
+    calls: [['note', lane, `${clock} ${text}`], ['say', `lane ${lane}: ${clock} ${text}`, '--to', SEAT]],
+  };
+}
+
 /**
  * The lane note and the seat line. A line that cannot be written is printed, so the builder sends it by hand. Never spawnSync:
  * the START line goes out while the review child runs, and a blocked loop runs no signal handler.
  */
 async function laneLine(lane, text) {
-  const cli = path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
-  const clock = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
-  for (const args of [['note', lane, `${clock} ${text}`], ['say', `lane ${lane}: ${clock} ${text}`, '--to', SEAT]]) {
+  const { cli, calls } = laneCalls(lane, text);
+  for (const args of calls) {
     const ok = await new Promise((resolve) => {
       const child = spawn(process.execPath, [cli, ...args], { stdio: 'ignore', windowsHide: true, timeout: 30_000 });
       child.on('error', () => resolve(false));
@@ -162,18 +178,29 @@ async function laneLine(lane, text) {
   }
 }
 
+/** The END of a stopped review: detached children that outlive this process, with no console window. */
+function lastLaneLine(lane, text) {
+  const { cli, calls } = laneCalls(lane, text);
+  for (const args of calls) spawnDetachedHidden(process.execPath, [cli, ...args], { stdio: 'ignore' }).unref();
+}
+
 /**
  * The review with its START and END lines. The lines run one after the other and never hold the review back. A START always gets
- * an END: the seat holds the branch until it reads one.
+ * an END: the seat holds the branch until it reads one. A signal ends the process with no finally, so it uses sendLast, which
+ * must not wait.
  */
-export async function announced(facts, send, review = earlyReview) {
+export async function announced(facts, send, review = earlyReview, sendLast = () => {}) {
   const short = String(facts.head).slice(0, 8);
   let started = false;
   let sent = Promise.resolve();
   const say = (text) => { sent = sent.then(() => send(text)); };
   let end = 'ERROR';
   try {
-    const out = await review({ ...facts, onStart: () => { started = true; say(`EARLY CR START ${short}. No PRE-PR START on this branch until it ends.`); } });
+    const out = await review({
+      ...facts,
+      onStart: () => { started = true; say(`EARLY CR START ${short}. No PRE-PR START on this branch until it ends.`); },
+      onStop: () => { if (started) sendLast(`EARLY CR END INTERRUPTED ${short}. The review was stopped and has no result.`); },
+    });
     end = out.status;
     return out;
   } finally {
@@ -184,7 +211,7 @@ export async function announced(facts, send, review = earlyReview) {
 
 async function main() {
   const { lane, ...facts } = await factsOfCheckout();
-  const out = await announced(facts, (text) => laneLine(lane, text));
+  const out = await announced(facts, (text) => laneLine(lane, text), earlyReview, (text) => lastLaneLine(lane, text));
   for (const line of out.lines) console.log(line);
   process.exit(out.ok ? 0 : 1);
 }
