@@ -44,7 +44,7 @@ test('LR1: the baseline findings pass; a new key and a higher count fail', () =>
   const fresh = run({ tool: 'ruff', report: ruff(['a.py', 'F401'], ['b.py', 'E722']), baseline });
   assert.equal(fresh.code, 1);
   assert.match(fresh.out, /NEW: b\.py::E722/);
-  assert.equal(run({ tool: 'ruff', report: ruff(['a.py', 'F401'], ['a.py', 'F401']), baseline }).code, 1);
+  assert.match(run({ tool: 'ruff', report: ruff(['a.py', 'F401'], ['a.py', 'F401']), baseline }).out, /NEW: a\.py::F401 \(2, baseline 1\)/);
 });
 
 test('LR2: a finding that is gone must leave the baseline', () => {
@@ -64,9 +64,9 @@ test('LR3: the baseline may only shrink against the base branch', () => {
 });
 
 test('LR4: too few checked files, no summary line and an early stop all fail', () => {
-  assert.equal(run({ tool: 'ruff', report: ruff(), baseline: base({}), files: 2 }).code, 1);
-  assert.equal(run({ tool: 'mypy', report: mypy([], 2), baseline: base({}) }).code, 1);
-  assert.equal(run({ tool: 'mypy', report: '', baseline: base({}) }).code, 1);
+  assert.match(run({ tool: 'ruff', report: ruff(), baseline: base({}), files: 2 }).out, /CHECKED FLOOR/);
+  assert.match(run({ tool: 'mypy', report: mypy([], 2), baseline: base({}) }).out, /CHECKED FLOOR/);
+  assert.match(run({ tool: 'mypy', report: '', baseline: base({}) }).out, /did not finish/);
   const stopped = 'numpy/__init__.pyi:7: error: Type statement  [syntax]\nFound 1 error in 1 file (errors prevented further checking)';
   assert.equal(run({ tool: 'mypy', report: stopped, baseline: base({ 'numpy/__init__.pyi::syntax': 1 }) }).code, 1);
   assert.equal(run({ tool: 'mypy', report: mypy([]), baseline: base({}) }).code, 0);

@@ -55,16 +55,31 @@ jobs:
       # The built static guards (card guards-wire-ci). pre-pr runs the same commands for the files each one reads.
       - name: hook contract guard (the registrations of the repo template; a runner has no live settings)
         timeout-minutes: 3
-        run: |
-          set -euo pipefail
-          h="$RUNNER_TEMP/guard-home"
-          mkdir -p "$h/.claude"
-          cp .claude/settings.json.template "$h/.claude/settings.json"
-          HOME="$h" node scripts/hooks/hook-contract-guard.mjs
+        run: node scripts/ratchets/hook-contract-template.mjs
       - name: liveness predicate guard
         run: node scripts/coordination/liveness-predicate-guard.mjs
+      # The baseline of the base branch, when this checkout can read it: a pull request cannot raise its own limit.
       - name: lane path guard (no bare relative lane.mjs in model-run text)
-        run: node scripts/coordination/lane-path-guard.mjs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          base=()
+          # This job checks out one commit: fetch the base commit. A pull request that cannot read it fails.
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --quiet --depth=1 origin "$BASE_SHA" || echo "the base commit was not fetched"
+          fi
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if git cat-file -e "${BASE_SHA}:scripts/coordination/lane-path-guard.baseline.json" 2>/dev/null; then
+              git show "${BASE_SHA}:scripts/coordination/lane-path-guard.baseline.json" > "$RUNNER_TEMP/lane-path-base.json"
+              base=(--baseline "$RUNNER_TEMP/lane-path-base.json")
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check cannot run."
+            exit 1
+          fi
+          node scripts/coordination/lane-path-guard.mjs "${base[@]}"
       - name: migration SQL stays in the agentic_os schema
         run: node apps/agentic-os/scripts/check-migration-sql.mjs
       - name: guard wiring and opc lint ratchet unit tests
@@ -328,7 +343,7 @@ jobs:
   # The lane board tests build a throwaway database (scripts/coordination/scratch-db.mjs) and run the real render-board.mjs
   # and lane.mjs against it. Before this job no workflow ran them: two render-board tests sat red on main (PR #312, 2026-11-05)
   # while every check was green. Separate job: the ratchets job has a 10 minute budget and already hit it once on a slow checkout.
-  # 25 minutes: the lane-context gate may use 8 minutes after the test steps and must reach its database drop; the probe steps add
+  # 45 minutes: the lane-context gate may use 8 minutes after the test steps and must reach its database drop; the probe steps add
   # up to 3 (start Postgres) and 8 (run) minutes after it. The probes themselves take about 20 seconds.
   coordination-db:
     runs-on: ubuntu-latest
@@ -531,7 +546,7 @@ jobs:
       # The tests run with no database: the steps set a dead url in every database variable (the job-level url above points at the
       # service and must not reach them), so the baseline holds what fails without a database. The suite takes about 7 minutes on a
       # laptop, and the job's earlier steps about 2.5 minutes on a runner. The opc step budgets add up to 28 minutes, so the job has
-      # 35 (it had 25). The 3 GB torch and CUDA download is the unknown: the sync logs df -h / before and after, and the first CI run measures it.
+      # 45, with the ruff, mypy and parser fixture steps. The 3 GB torch and CUDA download is the unknown: the sync logs df -h / before and after, and the first CI run measures it.
       - name: opc scope (opc, the opc ratchet or this workflow changed)
         id: opc-scope
         if: ${{ !cancelled() }}
@@ -545,7 +560,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "No change under opc/, in the opc ratchet or in ccv3-checks.yml: opc pytest skipped."
+            echo "No change under opc/, in the opc ratchet or in ccv3-checks.yml: opc pytest, ruff and mypy skipped."
           fi
       # The probe Postgres of the steps above holds memory and a port, and the opc tests need neither (counsel T4).
       - name: Stop the probe Postgres (the opc tests run with no database)

@@ -544,7 +544,7 @@ export const SURFACES = [
   // CI job coordination-db fails on a drifted row (tap-table.test.mjs R1, R18), but the 'coordination' surface above only fires on
   // scripts/coordination/**. PR 882 (c9657a21) passed pre-pr and failed CI for that reason. The check ends in well under a second.
   // The built static guards (card guards-wire-ci). Each row lists the files its guard reads; CI runs the same commands.
-  { id: 'hook-contract', globs: ['.claude/hooks/src/**', '.claude/hooks/dist/**', '.claude/settings.json.template', 'scripts/hooks/hook-contract-guard.mjs'], gates: [cheapGate('hook-contract', 'scripts/hooks/hook-contract-guard.mjs')] },
+  { id: 'hook-contract', globs: ['.claude/hooks/src/**', '.claude/hooks/dist/**', '.claude/hooks/package.json', '.claude/settings.json.template', 'scripts/hooks/hook-contract-guard.mjs', 'scripts/hooks/trace-marker-check.mjs', 'scripts/ratchets/hook-contract-template.mjs'], gates: [cheapGate('hook-contract', 'scripts/ratchets/hook-contract-template.mjs')] },
   {
     id: 'liveness-predicate',
     // The GUARDED list of the guard, and the guard itself.

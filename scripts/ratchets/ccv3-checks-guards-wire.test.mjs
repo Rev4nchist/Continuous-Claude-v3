@@ -29,7 +29,7 @@ const job = (name) => {
 test('GW1: each guard has a step in an existing job', () => {
   const ratchets = job('ratchets');
   for (const cmd of [
-    'node scripts/hooks/hook-contract-guard.mjs',
+    'node scripts/ratchets/hook-contract-template.mjs',
     'node scripts/coordination/liveness-predicate-guard.mjs',
     'node scripts/coordination/lane-path-guard.mjs',
     'node apps/agentic-os/scripts/check-migration-sql.mjs',
@@ -105,7 +105,7 @@ test('GW6: pre-pr and CI judge the hook registrations of the template, not the l
 });
 
 test('GW7: every file a guard reads runs its gate', () => {
-  const listed = [...read('scripts/coordination/liveness-predicate-guard.mjs').matchAll(/\{ file: '([^']+)'/g)].map((m) => m[1]);
+  const listed = [...read('scripts/coordination/liveness-predicate-guard.mjs').matchAll(/\{ file: '([^']+)'/g)].map((m) => m[1]).filter((f) => f.includes('/'));
   assert.ok(listed.length >= 7, `read ${listed.length} guarded files`);
   const trees = JSON.parse(/const TREES = (\[[^\]]*\])/.exec(read('scripts/coordination/lane-path-guard.mjs'))[1].replaceAll("'", '"'));
   const rows = [

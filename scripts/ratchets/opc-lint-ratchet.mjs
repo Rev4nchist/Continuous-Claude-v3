@@ -105,7 +105,8 @@ function judge(args) {
     const n = counts.get(key) ?? 0;
     if (n < known) bad.push(`FIXED: ${key} (${n}, baseline ${known}). Lower or remove it in the baseline in this pull request.`);
   }
-  if (args.prev && existsSync(args.prev)) {
+  // A --prev file that is not there is a broken caller, not a first run: the caller leaves the flag out for that.
+  if (args.prev) {
     const prev = readBaseline(readText(args.prev), 'the base branch baseline');
     for (const [key, n] of base.entries) if (n > (prev.entries.get(key) ?? 0)) bad.push(`GREW: ${key} (the baseline may only shrink)`);
     if (base.minChecked < prev.minChecked) bad.push(`FLOOR LOWERED: minChecked fell from ${prev.minChecked} to ${base.minChecked}`);

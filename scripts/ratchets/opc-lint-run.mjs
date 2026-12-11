@@ -50,7 +50,14 @@ function venvTool() {
 const found = venvTool();
 if (!found) fail(`ENV: no ${tool} in opc/.venv of this checkout or the primary checkout. Run: uv sync --frozen --extra dev, in opc.`);
 
-const run = (args) => spawnSync(found.exe, args, { cwd: OPC, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+const run = (args) => {
+  const r = spawnSync(found.exe, args, { cwd: OPC, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  // Exit 0 and 1 are results. Anything else is a crash: say why, the ratchet then calls the run not checked.
+  if (r.status !== 0 && r.status !== 1) process.stderr.write(`opc-lint-run: ${tool} exit ${r.status}: ${r.error?.message ?? r.stderr ?? ''}\n`);
+  return r;
+};
+// The version in the log shows a gap between this venv and the uv.lock of the branch.
+process.stdout.write(`opc-lint-run: ${run(['--version']).stdout}`);
 const work = mkdtempSync(path.join(tmpdir(), 'opc-lint-run-'));
 const save = (name, text) => {
   const file = path.join(work, name);
