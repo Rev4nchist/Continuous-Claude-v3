@@ -298,7 +298,7 @@ export function reconcile(o) {
     lines.push(...c.lines);
     summary.compare = c.summary;
   }
-  const api = apiSection(o.apiState ?? dirname(o.state), now.getTime());
+  const api = apiSection(o.apiState ?? dirname(o.state), now.getTime(), { explicit: Boolean(o.apiState) });
   lines.push(...api.lines);
   findings.push(...api.findings);
   const failing = findings.filter((f) => f.level === 'fail');

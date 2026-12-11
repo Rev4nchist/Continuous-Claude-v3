@@ -1,19 +1,23 @@
 #!/usr/bin/env node
 // api-credits.mjs: the one path to the Anthropic API for the two credit pools (card bg-api-seam; Dave's exception, 2026-12-10).
 // A caller names a workload, never a pool or a key. Order of a send: check, build the bytes, scrub them, reserve dollars, send once.
-// - The two pool variables (keyName in api-ledger.mjs) are read at call time and sent only in x-api-key. Never ANTHROPIC_API_KEY.
-//   Refused when either name exists at User or Machine level (a launcher puts the key into this process only).
+// - A live client takes the two pool variables (keyName in api-ledger.mjs) out of process.env and sends them only in x-api-key.
+//   Refused when ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is set, and when a pool name exists at User or Machine level, in a
+//   Claude settings file or in a PowerShell profile (a launcher puts the key into this process only).
 // - Live is explicit: without live: true the caller must inject a transport. With live: true no other option is accepted.
 // - Zero transport retries. A result nobody knows is money spent.
 //
 // CLI: node scripts/lib/api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH
+//        | correct --id ID --usd N (needs Dave's tap: see api-correct.mjs)
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { POOLS, consoleProblem, periodOf, readState, record, release, reserve, setBatchId, setConsole, stateFile, summarize } from './api-ledger.mjs';
+import { POOLS, bookBatch, consoleProblem, periodOf, periodStartChicago, readState, record, release, reserve, setBatchId, setConsole, snapshot, stateFile, summarize } from './api-ledger.mjs';
 import { scrub } from './api-scrub.mjs';
+import { correct } from './api-correct.mjs';
+import { DECISIONS_ENV, DECISION_LOG_ENV } from '../github/lib/decisions.mjs';
 import { spawnDetachedHidden } from './spawn-hidden.mjs';
 
 export const WORKLOADS = Object.freeze({ 'router-judge': 'B', 'guard-fuzz': 'B', 'app-reviewer': 'A' });
@@ -41,15 +45,38 @@ function regExit(spawnHidden, exe, args, env, timeoutMs) {
   });
 }
 
+const REG_EXE = 'C:\\Windows\\System32\\reg.exe'; // fixed: SystemRoot is the caller's to set
+const poolNames = () => Object.values(POOLS).map((p) => p.keyName);
+
+/** The files that put a variable into every session or shell. A file that a profile loads in turn is not followed. */
+const sessionFiles = (home, root, programFiles) => [
+  ...[home, root].flatMap((base) => ['settings.json', 'settings.local.json'].map((f) => path.join(base, '.claude', f))),
+  ...[path.join(home, 'Documents'), path.join(home, 'OneDrive', 'Documents')].flatMap((docs) => ['PowerShell', 'WindowsPowerShell']
+    .flatMap((shell) => ['profile.ps1', 'Microsoft.PowerShell_profile.ps1'].map((f) => path.join(docs, shell, f)))),
+  ...['profile.ps1', 'Microsoft.PowerShell_profile.ps1'].map((f) => path.join(programFiles, 'PowerShell', '7', f)),
+];
+
+/** null when no settings file or profile names a pool key, else the reason. A name check only: nothing that is read is shown. */
+export function fileLevelCheck({ home = os.homedir(), root = path.join(home, 'continuous-claude'), programFiles = 'C:\\Program Files' } = {}) {
+  const names = new RegExp(poolNames().join('|'), 'i');
+  for (const file of sessionFiles(home, root, programFiles)) {
+    try {
+      if (names.test(readFileSync(file, 'utf8'))) return `${file} names a pool key`;
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') return `${file} cannot be read`;
+    }
+  }
+  return null;
+}
+
 /** () => null when neither key name exists at User or Machine level, else the reason. Exit 1 is absent; everything else refuses. */
-export function registryLevelCheck({ spawnHidden = spawnDetachedHidden, platform = process.platform, env = process.env, timeoutMs = 10_000 } = {}) {
+export function registryLevelCheck({ spawnHidden = spawnDetachedHidden, platform = process.platform, env = process.env, timeoutMs = 10_000, names = poolNames() } = {}) {
   return async () => {
     if (platform !== 'win32') return 'the level check needs Windows';
-    const exe = path.win32.join(env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'reg.exe');
     const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(CCV3_|ANTHROPIC_)/i.test(k)));
-    for (const { keyName } of Object.values(POOLS)) {
+    for (const keyName of names) {
       for (const [level, hive] of LEVELS) {
-        const code = await regExit(spawnHidden, exe, ['query', hive, '/v', keyName], clean, timeoutMs);
+        const code = await regExit(spawnHidden, REG_EXE, ['query', hive, '/v', keyName], clean, timeoutMs);
         if (code === 0) return `${keyName} is set at ${level} level`;
         if (code !== 1) return `the ${level} level check failed (${typeof code === 'number' ? `code ${code}` : code})`;
       }
@@ -68,11 +95,13 @@ export function liveRequest({ method, path: apiPath, body, apiKey }) {
   };
 }
 
+const SEND_TIMEOUT_MS = 600_000;
+
 // The one sender. Never exported, and handed to no caller: only a live client holds it. One try, no retry.
 async function sendLive(request) {
   const { url, init } = liveRequest(request);
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(600_000) });
-  return { status: res.status, text: await res.text() };
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+  return { status: res.status, text: await res.text(), headers: Object.fromEntries(res.headers) };
 }
 
 // ---------- the request allow-list and the price ----------
@@ -104,9 +133,11 @@ function worstMicro(prices, body) {
 function actualMicro(prices, model, usage, factor = 1) {
   const e = prices.models[model];
   const parts = [usage?.input_tokens, usage?.output_tokens, usage?.cache_creation_input_tokens ?? 0, usage?.cache_read_input_tokens ?? 0];
-  if (!parts.every((v) => Number.isInteger(v) && v >= 0)) return null;
+  const count = (v) => Number.isInteger(v) && v >= 0;
+  if (!parts.every(count)) return null;
   const [input, output, written, read] = parts;
   const short = usage.cache_creation?.ephemeral_5m_input_tokens ?? 0;
+  if (!count(short) || short > written) return null;
   const writes = short * e.write5m + (written - short) * e.write1h;
   const geo = usage.inference_geo === 'us' ? prices.modifiers.usGeoMultiplier : 1;
   return Math.ceil((input * e.input + output * e.output + writes + read * e.cacheHit) * geo * factor);
@@ -132,12 +163,27 @@ export function settings(options) {
   if (!live && !seams.transport) throw new Error('api-credits: a transport is needed unless live: true is passed');
   const realKey = !live && realKeyProblem(seams);
   if (realKey) throw new Error(`api-credits: without live ${realKey}`);
-  // Without live the env is empty: the real key never reaches an injected transport by default.
+  // The env is empty: a live client gets its keys from takeKeys, and an injected transport never sees one by default.
   return {
-    live, requireConsole: live, env: live ? process.env : {}, now: Date.now, readIdList: undefined,
+    live, requireConsole: live, env: {}, now: Date.now, readIdList: undefined,
     root: path.join(os.homedir(), 'continuous-claude'), stateDir: path.join(os.homedir(), '.claude', 'state'),
-    levelCheck: registryLevelCheck(), pricesPath: PRICES, ...Object.fromEntries(given.map((k) => [k, seams[k]])),
+    levelCheck: async () => fileLevelCheck() ?? registryLevelCheck()(), pricesPath: PRICES, ...Object.fromEntries(given.map((k) => [k, seams[k]])),
   };
+}
+
+const OTHER_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+
+/** Moves the pool keys out of process.env, so no child process inherits them. A second live client in one process finds none. */
+function takeKeys() {
+  const other = OTHER_KEY_VARS.find((k) => process.env[k]);
+  if (other) throw new Error(`api-credits: live mode refuses while ${other} is set`);
+  const taken = {};
+  for (const keyName of poolNames()) {
+    if (process.env[keyName] === undefined) continue;
+    taken[keyName] = process.env[keyName];
+    delete process.env[keyName];
+  }
+  return taken;
 }
 
 const keyOf = (s, pool) => (s.live ? s.env[POOLS[pool].keyName] : s.testKey);
@@ -149,28 +195,31 @@ async function call(s, pool, request) {
   if (!apiKey) return { status: 0, text: '', fault: 'no-key' };
   try {
     const res = await s.transport({ ...request, apiKey });
-    return { status: res.status, text: String(res.text ?? '').split(apiKey).join('[key]') };
+    const mask = (v) => String(v ?? '').split(apiKey).join('[key]');
+    const org = res.headers?.['anthropic-organization-id'];
+    return { status: res.status, text: mask(res.text), ...(org ? { orgId: mask(org) } : {}) };
   } catch {
     return { status: 0, text: '', fault: 'transport' };
   }
 }
 
-/** The checks before any money moves. Returns { pool, bytes, prices } or a refusal. */
-async function prepare(s, workload, bodies, payload, paths) {
+/** The checks before any money moves, on the parsed bytes that will be sent. Returns { pool, bytes, sent, prices } or a refusal. */
+async function prepare(s, workload, payload, bodiesOf, paths) {
   if (!Object.hasOwn(WORKLOADS, workload)) return refuse('workload');
   const pool = WORKLOADS[workload];
   const prices = parse(readFileSync(s.pricesPath, 'utf8'));
   if (!prices || !(s.now() - Date.parse(prices.fetchedAt) <= PRICE_MAX_AGE_MS)) return refuse('prices', 'prices.json is stale or broken');
-  const bad = bodies.map((b) => bodyProblem(b, prices)).find(Boolean);
-  if (bad) return refuse('body', bad);
   const bytes = JSON.stringify(payload);
-  const leak = scrub({ body: payload, bytes, paths, root: s.root, readIdList: s.readIdList });
+  const sent = JSON.parse(bytes);
+  const bad = bodiesOf(sent).map((b) => bodyProblem(b, prices)).find(Boolean);
+  if (bad) return refuse('body', bad);
+  const leak = scrub({ body: sent, bytes, paths, root: s.root, readIdList: s.readIdList });
   if (leak) return refuse('scrub', leak);
   const level = await s.levelCheck();
   if (level) return refuse('level', level);
   if (!keyOf(s, pool)) return refuse('key', `${POOLS[pool].keyName} is not in this process`);
   const stale = s.requireConsole ? consoleProblem(readState(stateFile(s.stateDir, pool)), s.now(), POOLS[pool].anchorDay) : null;
-  return stale ? refuse('console', stale) : { ok: true, pool, bytes, prices };
+  return stale ? refuse('console', stale) : { ok: true, pool, bytes, sent, prices };
 }
 
 /** A ledger write after the API answered. A fault must not hide what happened: the reservation stays at its worst case. */
@@ -181,18 +230,18 @@ const booked = (write) => {
 const hold = (s, pool, entry) => reserve(stateFile(s.stateDir, pool), { pool, ...entry }, io(s));
 
 async function send(s, { workload, body, paths }) {
-  const ready = await prepare(s, workload, [body], body, paths);
+  const ready = await prepare(s, workload, body, (sent) => [sent], paths);
   if (!ready.ok) return ready;
-  const { pool, bytes, prices } = ready;
-  const held = hold(s, pool, { kind: 'sync', workload, model: body.model, microUsd: worstMicro(prices, body) });
+  const { pool, bytes, sent, prices } = ready;
+  const held = hold(s, pool, { kind: 'sync', workload, model: sent.model, microUsd: worstMicro(prices, sent) });
   if (!held.ok) return held;
   const file = stateFile(s.stateDir, pool);
   const res = await call(s, pool, { method: 'POST', path: '/v1/messages', body: bytes });
   if (res.fault === 'no-key' || unbilled(res.status)) return { ...refuse('api', `status ${res.status}`), ...booked(() => release(file, held.id, io(s))) };
   const data = res.status === 200 ? parse(res.text) : null;
-  const cost = data ? actualMicro(prices, body.model, data.usage) : null;
+  const cost = data ? actualMicro(prices, sent.model, data.usage) : null;
   const note = booked(() => record(file, held.id, cost === null ? { status: 'unknown' } : { microUsd: cost, status: 'actual' }, io(s)));
-  return { ...(data ? { ok: true, data, reservationId: held.id } : refuse('unknown', `status ${res.status}: counted as spent`)), ...note };
+  return { ...(data ? { ok: true, data, reservationId: held.id, ...(res.orgId ? { orgId: res.orgId } : {}) } : refuse('unknown', `status ${res.status}: counted as spent`)), ...note };
 }
 
 const requestsProblem = (requests) => {
@@ -203,11 +252,14 @@ const requestsProblem = (requests) => {
 async function createBatch(s, { workload, requests, paths }) {
   const bad = requestsProblem(requests);
   if (bad) return refuse('body', bad);
-  const ready = await prepare(s, workload, requests.map((r) => r.params), { requests }, paths);
+  const ready = await prepare(s, workload, { requests }, (parsed) => parsed.requests.map((r) => r.params), paths);
   if (!ready.ok) return ready;
   const { pool, bytes, prices } = ready;
-  const models = Object.fromEntries(requests.map((r) => [r.custom_id, r.params.model]));
-  const microUsd = requests.reduce((total, r) => total + worstMicro(prices, r.params), 0);
+  const { requests: sent } = ready.sent;
+  const changed = requestsProblem(sent);
+  if (changed) return refuse('body', changed);
+  const models = Object.fromEntries(sent.map((r) => [r.custom_id, r.params.model]));
+  const microUsd = sent.reduce((total, r) => total + worstMicro(prices, r.params), 0);
   const held = hold(s, pool, { kind: 'batch', workload, models, microUsd, bodyHash: createHash('sha256').update(bytes).digest('hex') });
   if (!held.ok) return held;
   const file = stateFile(s.stateDir, pool);
@@ -218,10 +270,11 @@ async function createBatch(s, { workload, requests, paths }) {
   return { ok: true, batchId: id, reservationId: held.id, ...booked(() => setBatchId(file, held.id, id, io(s))) };
 }
 
-/** The cost of an ended batch, or null while any request has no readable result. */
-function batchCost(prices, models, text) {
+/** The cost of an ended batch, or null while any request has no readable result. `exact`: the results name these requests and no other. */
+function batchCost(prices, models, text, exact) {
   const lines = text.split('\n').filter((l) => l.trim()).map(parse);
   const byId = new Map(lines.map((l) => [l?.custom_id, l?.result]));
+  if (exact && (byId.size !== Object.keys(models).length || lines.length !== byId.size)) return null;
   let total = 0;
   for (const [id, model] of Object.entries(models)) {
     const result = byId.get(id);
@@ -233,7 +286,7 @@ function batchCost(prices, models, text) {
   return total;
 }
 
-async function settleOne(s, pool, row, prices) {
+async function settleOne(s, pool, row, prices, exact = false) {
   const get = async (apiPath) => {
     const res = await call(s, pool, { method: 'GET', path: apiPath });
     return res.status === 200 ? res.text : null;
@@ -241,14 +294,17 @@ async function settleOne(s, pool, row, prices) {
   const base = `/v1/messages/batches/${row.batchId}`;
   if (parse((await get(base)) ?? '')?.processing_status !== 'ended') return false;
   const text = await get(`${base}/results`);
-  const cost = text === null ? null : batchCost(prices, row.models, text);
-  if (cost === null) return false;
-  setBatchId(stateFile(s.stateDir, pool), row.id, row.batchId, io(s));
-  record(stateFile(s.stateDir, pool), row.id, { microUsd: cost, status: 'actual' }, io(s));
-  return true;
+  const cost = text === null ? null : batchCost(prices, row.models, text, exact);
+  return cost === null ? false : bookBatch(stateFile(s.stateDir, pool), row.id, { batchId: row.batchId, microUsd: cost }, io(s)).ok;
 }
 
 const STUCK_MS = 15 * 60_000;
+// A create can still be on its way: the send time-out plus a margin.
+const IN_FLIGHT_MS = SEND_TIMEOUT_MS + 60_000;
+
+/** Another batch of the same time that shares a custom_id: the results of one could pass for the other. */
+const ambiguous = (row, state) => [...state.rows, ...state.open].some((other) => other.id !== row.id && other.kind === 'batch'
+  && Math.abs(Date.parse(other.at) - Date.parse(row.at)) <= STUCK_MS && Object.keys(other.models ?? {}).some((id) => Object.hasOwn(row.models, id)));
 
 /** Listed batches that can be this orphan: unknown to the ledger, created just after the reservation, same request count. */
 const candidatesOf = (row, listed, known) => listed.filter((b) => {
@@ -259,12 +315,14 @@ const candidatesOf = (row, listed, known) => listed.filter((b) => {
 
 /** Lists the batches of the org, then attaches and settles an orphan only when one candidate's results carry its custom_ids. */
 async function settleOrphan(s, pool, row, prices) {
+  if (s.now() - Date.parse(row.at) <= IN_FLIGHT_MS) return { settled: false, candidates: [] };
   const res = await call(s, pool, { method: 'GET', path: '/v1/messages/batches?limit=100' });
-  const state = readState(stateFile(s.stateDir, pool));
+  const state = snapshot(stateFile(s.stateDir, pool), io(s));
   const known = new Set([...state.rows, ...state.open].map((r) => r.batchId));
-  const candidates = candidatesOf(row, (res.status === 200 ? parse(res.text)?.data : null) ?? [], known);
-  if (candidates.length !== 1) return { settled: false, candidates };
-  const done = await settleOne(s, pool, { ...row, batchId: candidates[0] }, prices);
+  const page = res.status === 200 ? parse(res.text) : null;
+  const candidates = candidatesOf(row, page?.data ?? [], known);
+  if (candidates.length !== 1 || page.has_more || ambiguous(row, state)) return { settled: false, candidates };
+  const done = await settleOne(s, pool, { ...row, batchId: candidates[0] }, prices, true);
   return { settled: done, candidates };
 }
 
@@ -278,7 +336,7 @@ async function settle(s) {
   let settled = 0;
   let open = 0;
   for (const pool of Object.keys(POOLS)) {
-    for (const row of readState(stateFile(s.stateDir, pool)).open) {
+    for (const row of snapshot(stateFile(s.stateDir, pool), io(s)).open) {
       const seen = { pool, id: row.id, at: row.at, microUsd: row.microUsd };
       if (row.kind !== 'batch') {
         if (s.now() - Date.parse(row.at) > STUCK_MS) stuck.push(seen);
@@ -315,7 +373,7 @@ const guarded = (fn) => async (...args) => {
 
 export function createApiCredits(options = {}) {
   const s = settings(options);
-  if (s.live) s.transport = sendLive;
+  if (s.live) Object.assign(s, { transport: sendLive, env: takeKeys() });
   return {
     root: s.root,
     send: guarded((req) => send(s, req)),
@@ -334,7 +392,7 @@ function status(stateDir) {
   return Object.entries(POOLS).map(([pool, p]) => {
     const state = readState(stateFile(stateDir, pool));
     const { spent, reserved } = summarize(state, Date.now(), p.anchorDay);
-    return { pool, period: periodOf(Date.now(), p.anchorDay), spentUsd: spent / 1e6, reservedUsd: reserved / 1e6, capUsd: p.microUsd / 1e6, console: state.console, open: state.open.map(({ id, at, kind, batchId, microUsd }) => ({ id, at, kind, batchId, usd: microUsd / 1e6 })) };
+    return { pool, period: periodOf(Date.now(), p.anchorDay), periodStartedChicago: periodStartChicago(Date.now(), p.anchorDay), spentUsd: spent / 1e6, reservedUsd: reserved / 1e6, capUsd: p.microUsd / 1e6, console: state.console, open: state.open.map(({ id, at, kind, batchId, microUsd }) => ({ id, at, kind, batchId, usd: microUsd / 1e6 })) };
   });
 }
 
@@ -349,8 +407,13 @@ async function main(argv) {
   const offline = async () => { throw new Error('this verb sends nothing'); };
   if (verb === 'charge') return createApiCredits({ transport: offline }).chargeOrphan(flag(argv, '--id'));
   if (verb === 'attach') return createApiCredits({ transport: offline }).attach(flag(argv, '--id'), flag(argv, '--batch'));
+  if (verb === 'correct') {
+    // Dave's tap is read from the real store only: a moved store would hold a self-made tap.
+    if (process.env[DECISIONS_ENV] || process.env[DECISION_LOG_ENV]) throw new Error('correct: the decision store may not be moved');
+    return correct({ stateDir, id: flag(argv, '--id'), usd: Number(flag(argv, '--usd') ?? NaN) });
+  }
   if (verb === 'settle' && argv.includes('--live')) return createApiCredits({ live: true }).settle();
-  throw new Error('usage: api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH');
+  throw new Error('usage: api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH | correct --id ID --usd N');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

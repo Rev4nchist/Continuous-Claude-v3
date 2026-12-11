@@ -20,12 +20,10 @@ export class LedgerError extends Error {}
 
 export const stateFile = (dir, pool) => path.join(dir, `api-credits-pool-${pool}.json`);
 
-const CHICAGO = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' });
-
-/** The credit period of a time as YYYY-MM: the Chicago month, shifted so that it starts on the anchor day of the pool. */
+/** The credit period of a time as YYYY-MM: the UTC month (the Console's clock), shifted so that it starts on the anchor day of the pool. */
 export function periodOf(ms, anchorDay = 1) {
-  const [y, m, d] = CHICAGO.format(new Date(ms)).split('-').map(Number);
-  const at = new Date(Date.UTC(y, m - 1 - (d < anchorDay ? 1 : 0), 1));
+  const t = new Date(ms);
+  const at = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() - (t.getUTCDate() < anchorDay ? 1 : 0), 1));
   return at.toISOString().slice(0, 7);
 }
 
@@ -97,6 +95,7 @@ export function reserve(file, entry, { now = Date.now(), anchorDay, ...io } = {}
 
 /** Moves an open reservation to a spent row in one write. With no microUsd the whole reservation is spent. */
 export function record(file, id, { microUsd, status }, { now = Date.now(), ...io } = {}) {
+  if (microUsd !== undefined && !isMoney(microUsd)) throw new LedgerError('the amount is not whole micro-dollars');
   return update(file, (state) => {
     const at = state.open.findIndex((r) => r.id === id);
     if (at < 0) return { ok: false, save: false };
@@ -117,6 +116,40 @@ export const setBatchId = (file, id, batchId, io) => update(file, (state) => {
   return { ok: Boolean(row), save: Boolean(row) };
 }, io);
 
+/** The state of one pool, read under its lock. */
+export const snapshot = (file, io) => update(file, (state) => ({ ok: true, state, save: false }), io).state;
+
+/** One locked step for a batch that settle found: it is booked only while it is still open. */
+export function bookBatch(file, id, { batchId, microUsd }, { now = Date.now(), ...io } = {}) {
+  if (!isMoney(microUsd)) throw new LedgerError('the amount is not whole micro-dollars');
+  return update(file, (state) => {
+    const at = state.open.findIndex((r) => r.id === id);
+    if (at < 0 || (state.open[at].batchId ?? batchId) !== batchId || state.rows.some((r) => r.batchId === batchId)) return { ok: false, save: false };
+    const [{ bodyHash, ...held }] = state.open.splice(at, 1);
+    state.rows.push({ ...held, batchId, microUsd, status: 'actual', settledAt: new Date(now).toISOString() });
+    return { ok: true };
+  }, io);
+}
+
+/** Sets one unknown row to a known amount. api-correct.mjs calls it, after Dave's tap. */
+export function correctRow(file, id, microUsd, io) {
+  if (!isMoney(microUsd)) throw new LedgerError('the amount is not whole micro-dollars');
+  return update(file, (state) => {
+    const row = state.rows.find((r) => r.id === id && r.status === 'unknown');
+    if (!row) return { ok: false, reason: 'no-unknown-row', save: false };
+    Object.assign(row, { microUsd, status: 'corrected' });
+    return { ok: true };
+  }, io);
+}
+
+const CHICAGO_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', dateStyle: 'medium', timeStyle: 'short' });
+
+/** The start of the running period (00:00 UTC on the anchor day) in Chicago time, for reports. */
+export function periodStartChicago(now, anchorDay = 1) {
+  const [y, m] = periodOf(now, anchorDay).split('-').map(Number);
+  return CHICAGO_TIME.format(new Date(Date.UTC(y, m - 1, anchorDay)));
+}
+
 /** Stores the month-to-date figure that Dave read from the Console of this pool's org. */
 export const setConsole = (file, pool, usd, now = Date.now(), io) => {
   if (!POOLS[pool] || !Number.isFinite(usd) || usd < 0) throw new LedgerError('the Console figure needs a pool and a dollar amount');
@@ -131,6 +164,8 @@ export function consoleProblem(state, now, anchorDay = 1) {
   const c = state.console;
   if (!c || !Number.isFinite(c.usd) || !isTime(c.at)) return 'no Console figure is stored';
   const at = Date.parse(c.at);
+  if (at > now) return 'the Console figure is dated in the future';
+  if (periodOf(at, anchorDay) !== periodOf(now, anchorDay)) return 'the Console figure is from an earlier period: store a new one';
   if (now - at > CONSOLE_MAX_AGE_MS) return 'the Console figure is more than 8 days old';
   const period = periodOf(at, anchorDay);
   const then = sum(state.rows.filter((r) => Date.parse(r.settledAt) <= at && inPeriod(r, period, anchorDay)));

@@ -5,7 +5,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -743,6 +743,9 @@ const api = createApiCredits({ stateDir: ${JSON.stringify(dir)}, root: ${JSON.st
 await api.createBatch({ workload: 'router-judge', paths: [], requests: ${JSON.stringify(requests)} });`);
   assert.equal(run.code, 9, run.out);
   assert.equal(stateOf(dir).open[0].batchId ?? null, null);
+  // The dead process left its lock: a lock with no live owner is taken over once it is old.
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(`${stateFile(dir, 'B')}.lock`, old, old);
   const c = orphanClient({ listed: ['msgbatch_x'], stateDir: dir });
   c.clock.at = NOW + 20 * MIN;
   const out = await c.api.settle();

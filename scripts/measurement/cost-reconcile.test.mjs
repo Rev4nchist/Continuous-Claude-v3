@@ -100,6 +100,8 @@ function makeEnv(sessions) {
   const env = { root, projects: join(root, 'projects'), state: join(root, 'state'), e2e: join(root, 'e2e'), runState: join(root, 'cache', 'run-state.json') };
   mkdirSync(env.state, { recursive: true });
   mkdirSync(env.e2e, { recursive: true });
+  // Healthy API pool ledgers (nothing spent), beside the state folder: an unconfigured pool is a warn.
+  for (const pool of ['A', 'B']) writeFileSync(join(root, `api-credits-pool-${pool}.json`), JSON.stringify({ version: 1, rows: [], open: [], console: { usd: 0, at: new Date().toISOString() } }));
   for (const s of sessions) {
     const main = join(env.projects, 'proj', `${s.sid}.jsonl`);
     writeJsonl(main, [...(s.main ?? []), ...(s.ledger ?? [])]);

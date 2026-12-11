@@ -3,20 +3,23 @@
 // Limit: the path filters see only the paths a caller declares in `paths`. The id and secret scans see the whole body.
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { readIdList as readBoardIds, countListed } from '../coordination/board-mask.mjs';
+import { readIdList as readBoardIds, countListed, readerView } from '../coordination/board-mask.mjs';
 import { TREE_EXCLUDES } from '../github/cursor-review.mjs';
 import { answerKeyCheck, slashLower } from '../github/lib/answer-paths.mjs';
 
 // Worktrees hold their own copies of every excluded folder, so the whole tree is out.
-const EXCLUDED = [...TREE_EXCLUDES, '.claude/worktrees'].map(slashLower);
+const EXCLUDED = [...TREE_EXCLUDES, '.claude/worktrees', 'docs/self-improvement/audits', '.sync-quarantine'].map(slashLower);
+// Files that hold secrets by their name, at any depth.
+const SECRET_FILES = /(^|\/)(\.env[^/]*|\.credentials\.json)(\/|$)/;
 
 const SECRETS = [
   /sk-ant-[A-Za-z0-9_-]{8,}/, /\bsk-[A-Za-z0-9_-]{20,}/, /\bgh[pousr]_[A-Za-z0-9]{20,}/, /\bgithub_pat_[A-Za-z0-9_]{20,}/, /\bAKIA[0-9A-Z]{16}\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\bxox[abposr]-[A-Za-z0-9-]{10,}/, /\bAIza[A-Za-z0-9_-]{30,}/, /\bnpg_[A-Za-z0-9]{8,}/,
+  /\bntn_[A-Za-z0-9]{20,}/, /\bsk_live_[A-Za-z0-9]{16,}/, /\bxai-[A-Za-z0-9]{20,}/, /\blin_api_[A-Za-z0-9]{20,}/, /\bsntrys_[A-Za-z0-9_=-]{20,}/,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"']+:[^\s/@"']{3,}@/i, /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
 ];
 
-const excluded = (rel) => EXCLUDED.some((e) => rel === e || rel.startsWith(`${e}/`));
+const excluded = (rel) => SECRET_FILES.test(rel) || EXCLUDED.some((e) => rel === e || rel.startsWith(`${e}/`));
 const outside = (rel) => rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 
 /** The paths relative to the root, as given and after realpath. Throws a reason string for a path the filters cannot accept. */
@@ -61,7 +64,9 @@ function idProblem(root, text, readIdList) {
 
 /** null when the body may leave the machine, else the reason (it never holds body text). */
 export function scrub({ body, bytes, paths, root, readIdList = readBoardIds }) {
-  const text = `${bytes}\n${stringsOf(body).join('\n')}`;
+  const raw = `${bytes}\n${stringsOf(body).join('\n')}`;
+  // The reader's view too: wide forms folded, invisible marks removed, space runs joined.
+  const text = `${raw}\n${readerView(raw)}`;
   return pathProblem(root, paths)
     ?? idProblem(root, text, readIdList)
     ?? (SECRETS.some((re) => re.test(text)) ? 'the body holds a secret-shaped string' : null);
