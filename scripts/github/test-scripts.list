@@ -29,6 +29,7 @@ scripts/harness-doctor-cleanup.test.mjs
 scripts/harness-doctor.test.mjs ci
 scripts/hooks/bench-corpus.test.mjs
 scripts/hooks/hook-coverage-ratchet.test.mjs ci
+scripts/lib/api-credits.test.mjs ci
 scripts/lib/resolve-deps.test.mjs ci
 scripts/lib/spawn-hidden.test.mjs ci
 scripts/lib/stop-process-tree.test.mjs ci
