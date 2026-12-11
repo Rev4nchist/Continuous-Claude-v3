@@ -2099,15 +2099,15 @@ function storeNote(store, before, { verdict, parsed, root }) {
  * preflight, a cap and a review_skipped result use none. Findings never fail the step. `log` gets a progress line each minute.
  * `runner` may be sync or async.
  */
-export async function runCodeRabbit({ root, branch, head, base, now, runner, skip = false, timeoutMs = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, cliCapUsd = null, ledgerPath = null, config = null, changedPaths = null, docsOnly = false, guardPaths = undefined, guardBase = undefined, headGit = null, baseCommit = undefined, crStore = liveCrStore(), onSpawned = undefined, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {} }) {
+export async function runCodeRabbit({ root, branch, head, base, now, runner, skip = false, timeoutMs = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, cliCapUsd = null, ledgerPath = null, config = null, changedPaths = null, docsOnly = false, guardPaths = undefined, guardBase = undefined, headGit = null, baseCommit = undefined, crStore = liveCrStore(), onSpawned = undefined, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false }) {
   try {
-    return await codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps });
+    return await codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early });
   } finally {
     onSpawned?.(); // the step ended without a review (a skip, a reuse, a cap, a failed preflight): the caller must not wait for a spawn
   }
 }
 
-async function codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps }) {
+async function codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early }) {
   if (skip) return skipped('flag', '--skip-cr: no CLI review was run (the pre-pr-gate hook denies a stamp that skipped it by flag)');
   const keyCheck = answerKeyCheck({ root, paths: guardPaths === undefined ? changedPaths : guardPaths });
   if (keyCheck) return answerKeyStep(keyCheck, guardBase, base);
@@ -2127,7 +2127,7 @@ async function codeRabbitStep({ root, branch, head, base, now, runner, skip, tim
   const lock = acquireLock(paths.lock, { pid: process.pid, head, at: now.toISOString() }, { nowMs: now.getTime(), staleMs: timeoutMs + 10 * MIN });
   if (!lock.ok) return result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${lock.pid ?? 'unknown'}${lock.head ? `, head ${String(lock.head).slice(0, 7)}` : ''}) on ${branch}: wait for it, then run pre-pr.mjs again. If no run is going, delete the lock file ${paths.lock}`);
   try {
-    return await reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit: pin, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps });
+    return await reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit: pin, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early });
   } finally {
     rmSync(paths.lock, { force: true });
   }
@@ -2142,10 +2142,12 @@ function crLockHolder(root, branch, base) {
 }
 
 /** A gate FAIL after an early review (card prepr-cli-early): its counter row names the gate, so the run 2 tap can say why. It stays run 1. Writes only when an early row exists. */
-export function markEarlyGateFail(counterFile, branch, gate) {
+export function markEarlyGateFail(counterFile, branch, gate, lockFile = null) {
   try {
     if (!readCounter(counterFile, branch).runs.some((r) => r.early === true)) return;
-    updateCounter(counterFile, branch, (doc) => { for (const row of doc.runs) if (row.early === true) row.failedGate = gate; });
+    const t = new Date();
+    const lock = lockFile ? acquireLock(lockFile, { pid: process.pid, at: t.toISOString() }, { nowMs: t.getTime(), staleMs: 40 * MIN }) : null;
+    try { updateCounter(counterFile, branch, (doc) => { for (const row of doc.runs) if (row.early === true) row.failedGate = gate; }); } finally { if (lock?.ok) rmSync(lockFile, { force: true }); }
   } catch { /* a counter that cannot be written never stops the run */ }
 }
 
@@ -2197,7 +2199,7 @@ function removeRunningFiles(running) {
   for (const file of [running, `${running}.err`]) { try { rmSync(file, { force: true }); } catch { /* held by a process: harmless */ } }
 }
 
-async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit, crStore, onSpawned, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {} }) {
+async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit, crStore, onSpawned, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false }) {
   const counterFile = paths.counter;
   let counter;
   try { counter = readCounter(counterFile, branch); } catch { return result('coderabbit', 'FAIL', `the run counter ${rel(root, counterFile)} is unreadable: repair the file, then re-run. A reset of the 2-run cap is for the seat or Dave to decide`); }
@@ -2248,7 +2250,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   }
   try {
     const storeBefore = snapshotStore(crStore);
-    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}) };
+    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}), ...(early ? { early: true } : {}) };
     // Every write re-reads the counter and changes only this run's row: the copy read at the start of the step is old, and writing it back
     // would erase a gateFailed mark that another run of this branch wrote in the meantime (see markRunGateFailed).
     // The first write always appends (a fixed clock gives an older row of the same head the same time); later writes find the LAST row of this head and time.
@@ -2613,7 +2615,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
     : await runCodeRabbit({ ...crArgs(), onSpawned: (started) => { if (started) toCrPhase(); } })))); // serial mode: phase cr only when a review really starts
   const crStep = results[results.length - 1];
   const failedGate = results.find((r) => r.status === 'FAIL' && String(r.step).startsWith('gate:'))?.step;
-  if (failedGate && branch) markEarlyGateFail(crPaths(root, branch, base).counter, branch, failedGate);
+  if (failedGate && branch) { const p = crPaths(root, branch, base); markEarlyGateFail(p.counter, branch, failedGate, p.lock); }
   // Q1: a review that ran early while any step failed (a gate, or a stale GREEN that the run could not settle, O3) is marked on its counter row,
   // so it uses no slot (the first of a Chicago day) and is no finished run.
   if (ctl.cr && crStep.runAt && results.some((r) => r !== crStep && r.status === 'FAIL')) markRunGateFailed(root, branch, base, head, crStep.runAt, crTimeout + 10 * MIN);

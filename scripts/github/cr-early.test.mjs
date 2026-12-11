@@ -149,3 +149,21 @@ test('after a counted run that did not finish, the early run is refused: it woul
   assert.equal((await early(f)).ok, false);
   assert.equal(f.calls.length, 0);
 });
+
+// Seat finding at 380931e1: a second write after the review could drop a row that another run wrote in between.
+test('the early mark is on the row from its first write, and a row another run adds during the review survives', async () => {
+  const f = fixture();
+  let during = null;
+  const runner = (o) => {
+    if (o.args[0] === 'usage') return f.opts.runner(o);
+    const doc = JSON.parse(readFileSync(f.counter, 'utf8'));
+    during = doc.runs.at(-1);
+    doc.runs.push({ head: 'f'.repeat(40), at: '2026-12-10T21:00:00.000Z', outcome: 'finished', complete: true, newCode: true });
+    writeFileSync(f.counter, JSON.stringify(doc));
+    return f.opts.runner(o);
+  };
+  assert.equal((await early(f, { runner })).ok, true);
+  assert.equal(during.early, true, 'the row is early while the CLI runs: no later write marks it');
+  const rows = JSON.parse(readFileSync(f.counter, 'utf8')).runs;
+  assert.deepEqual(rows.map((r) => [r.head, r.early === true]), [[HEAD, true], ['f'.repeat(40), false]]);
+});

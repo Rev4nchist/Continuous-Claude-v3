@@ -68,12 +68,6 @@ function refusal({ treeClean, goHead, head, v710Exit, rows }) {
 
 const readPasses = (r) => r.freeGB >= MIN_FREE_GB && r.loadPct < MAX_LOAD;
 
-function markEarly(file, head, at) {
-  const doc = JSON.parse(readFileSync(file, 'utf8'));
-  for (const row of doc.runs) if (row.head === head && row.at === at) row.early = true;
-  writeFileSync(file, JSON.stringify(doc, null, 2));
-}
-
 /**
  * { ok, lines }. `o` holds the options of runCodeRabbit plus the facts the caller read (treeClean, goHead, v710Exit) and the seams
  * reads, sleep and lockFile. `onStart` runs once, right before the review, so the START line is written only for a run that starts.
@@ -93,8 +87,8 @@ export async function earlyReview(o) {
   try {
     onStart();
     const refuse = () => ({ ok: false, reason: 'early-review' });
-    const r = await runCodeRabbit({ ...run, capOverride: null, claimRun2: refuse, claimOverride: refuse });
-    if (r.runAt) markEarly(counter, run.head, r.runAt);
+    // early: the counter row says so from its first write, under the CLI lock. This script writes the counter nowhere else.
+    const r = await runCodeRabbit({ ...run, capOverride: null, claimRun2: refuse, claimOverride: refuse, early: true });
     return { ok: r.status === 'PASS', started: true, status: r.status, lines: [`${r.status} coderabbit - ${r.detail}`, ...(r.notes ?? []).map((n) => `    ${n}`)] };
   } finally {
     rmSync(lockFile, { force: true });
