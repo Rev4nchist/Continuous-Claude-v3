@@ -958,6 +958,10 @@ const GUARDED_VERBS: RegExp[][] = [
   [EAS_WORD],
 ];
 
+// The rows of the pattern tables that name no guarded verb: a block-device write and the .NET delete. Both are linear;
+// the whole tables are not (an unfinished start scans to the end of the text each time).
+const RAW_ONLY = [/(?:>|of=)\s*\/dev\/(?:sd|nvme|disk|hd)/i, /\[(?:System\.)?IO\.Directory\]::Delete/i];
+
 /**
  * Card guard-raw-text-backstop: a guarded verb in the text as typed, or in the text the shell reads after it joins
  * continuations (`git res\<newline>et` runs reset). Two views, so a join can only add an ask.
@@ -965,8 +969,7 @@ const GUARDED_VERBS: RegExp[][] = [
 function namesGuardedVerb(command: string, tool: string): boolean {
   return [command, normalizeEscapes(command, tool)]
     .some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view)))
-      // The rows themselves too: a row that names no guarded verb (a device write, [IO.Directory]) is not lost.
-      || [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS].some((p) => p.re.test(view)));
+      || RAW_ONLY.some((p) => p.test(view)));
 }
 
 function unparsedRedirect(bare: string): string | null {
@@ -1007,8 +1010,8 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
     ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null)
     // Over the bar the extra reading did not run: a heredoc command that names a guarded verb asks on its raw text.
-    ?? (overBar && namesGuardedVerb(command, tool) ? failed ?? BIG_HEREDOC_PATTERN : null)
-    ?? failed ?? namesLineCall(command, tool);
+    ?? failed ?? (overBar && namesGuardedVerb(command, tool) ? BIG_HEREDOC_PATTERN : null)
+    ?? namesLineCall(command, tool);
 }
 
 /**

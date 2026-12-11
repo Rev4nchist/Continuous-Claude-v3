@@ -1449,8 +1449,9 @@ var GUARDED_VERBS = [
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
   [EAS_WORD]
 ];
+var RAW_ONLY = [/(?:>|of=)\s*\/dev\/(?:sd|nvme|disk|hd)/i, /\[(?:System\.)?IO\.Directory\]::Delete/i];
 function namesGuardedVerb(command, tool) {
-  return [command, normalizeEscapes(command, tool)].some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))) || [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS].some((p) => p.re.test(view)));
+  return [command, normalizeEscapes(command, tool)].some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))) || RAW_ONLY.some((p) => p.test(view)));
 }
 function unparsedRedirect(bare) {
   let found = false;
@@ -1475,7 +1476,7 @@ function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true)
   }
   if (hit || typeof command !== "string") return hit ?? failed;
   if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && namesGuardedVerb(command, tool) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed ?? namesLineCall(command, tool);
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? failed ?? (overBar && namesGuardedVerb(command, tool) ? BIG_HEREDOC_PATTERN : null) ?? namesLineCall(command, tool);
 }
 var LOST_STATE_HINTS = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\]|\\[\s\S])*\\'/]];
 var lostState = (text) => LOST_STATE_HINTS.some((all) => all.every((w) => w.test(text)));
