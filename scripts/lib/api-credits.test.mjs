@@ -148,8 +148,9 @@ test('the registry check: exit 1 passes; exit 0, another code, an error and a ti
     spawned.push({ cmd, args, opts });
     const child = new EventEmitter();
     child.kill = () => {};
-    if (mode === 'error') setImmediate(() => child.emit('error', new Error('x')));
-    else if (mode !== 'hang') setImmediate(() => child.emit('exit', code));
+    // A loaded runner answers late: the reply comes after 80 ms, longer than a short fixed timer.
+    if (mode === 'error') setTimeout(() => child.emit('error', new Error('x')), 80);
+    else if (mode !== 'hang') setTimeout(() => child.emit('exit', code), 80);
     return child;
   };
   const check = (code, mode) => registryLevelCheck({ spawnHidden: fake(code, mode), platform: 'win32', timeoutMs: 40, env: { SystemRoot: 'C:\\Windows', CCV3_MAX_API_KEY: KEY, ANTHROPIC_API_KEY: KEY } })();
