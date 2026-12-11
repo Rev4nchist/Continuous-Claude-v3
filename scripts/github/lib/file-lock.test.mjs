@@ -99,7 +99,7 @@ test('a lock path that cannot be read or removed times out as held instead of sp
 });
 
 // Breaks if every open error is treated as "held" (it would spin until the wait time, then report a false lock).
-test('an error other than EEXIST is thrown, not reported as a held lock', () => {
+test('an open error other than EEXIST, EPERM or EACCES is thrown at once, not reported as a held lock', () => {
   const file = path.join(tmp(), 'no-such-dir', 'state.json');
   assert.throws(() => withLock(file, { lockWaitMs: 60 }, () => 'never'), { code: 'ENOENT' });
 });
@@ -338,6 +338,14 @@ test('a create that stays denied with no lock past the wait throws and names the
   assert.ok(Date.now() - began >= 100, 'it waited before it threw');
 });
 
+// Breaks if the check for a readable lock at the deadline goes: every create is denied, so none ever answered EEXIST, yet a holder is there.
+test('creates that are all denied while a holder keeps its lock time out with reason lock', () => {
+  const file = path.join(tmp(), 'state.json');
+  writeFileSync(`${file}.lock`, `${process.pid} live-token`);
+  const out = withCreateAnswers(`${file}.lock`, () => 'EPERM', () => withLock(file, { lockWaitMs: 100 }, () => 'never'));
+  assert.equal(out.reason, 'lock');
+});
+
 // Breaks if one denied answer turns a lock that another holder keeps into a thrown error.
 test('a denied answer on a lock that another holder keeps still times out with reason lock', () => {
   const file = path.join(tmp(), 'state.json');
@@ -351,7 +359,10 @@ test('six processes that contend for one lock never get an error', { timeout: 12
   const dir = tmp();
   const file = path.join(dir, 'state.json');
   const script = path.join(dir, 'contend.mjs');
-  writeFileSync(script, `import { withLock } from ${JSON.stringify(LOCK_URL)};
+  const start = path.join(dir, 'start');
+  writeFileSync(script, `import { existsSync } from 'node:fs';
+import { withLock } from ${JSON.stringify(LOCK_URL)};
+for (const end = Date.now() + 10000; !existsSync(process.argv[3]) && Date.now() < end;) await new Promise((r) => setTimeout(r, 5));
 const errors = [];
 for (let i = 0; i < 150; i += 1) {
   try { if (withLock(process.argv[2], { lockWaitMs: 60000 }, () => 'ran') !== 'ran') errors.push('lock'); } catch (err) { errors.push(err.code); }
@@ -359,7 +370,7 @@ for (let i = 0; i < 150; i += 1) {
 process.stdout.write(JSON.stringify(errors));
 `);
   const one = () => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [script, file], { windowsHide: true });
+    const child = spawn(process.execPath, [script, file, start], { windowsHide: true });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -367,6 +378,9 @@ process.stdout.write(JSON.stringify(errors));
     child.on('error', reject);
     child.on('close', () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(`no answer: ${err}`)); } });
   });
-  const errors = await Promise.all(Array.from({ length: 6 }, one));
+  const runs = Array.from({ length: 6 }, one);
+  await sleep(600); // let all six start before any of them takes the lock
+  writeFileSync(start, '1');
+  const errors = await Promise.all(runs);
   assert.deepEqual(errors.flat(), []);
 });

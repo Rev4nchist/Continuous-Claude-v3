@@ -77,8 +77,9 @@ function takeOver(lock, lockStaleMs) {
 /**
  * Runs fn while holding `<file>.lock` and returns its value.
  * Returns { ok: false, reason: 'lock', detail } when the lock stays held past lockWaitMs; fn does not run.
- * Windows answers EPERM or EACCES for a create while another process removes the lock, so both count as held. When the wait ends with no lock
- * file ever seen, that error is thrown: it is a permission problem, not a holder. Any other open error (a missing folder) is thrown at once.
+ * Windows answers EPERM or EACCES for a create while another process removes the lock, so both count as held. When the wait ends, no create
+ * ever found the lock and no lock file is readable now, that error is thrown: it is a permission problem, not a holder. Any other open error
+ * (a missing folder) is thrown at once.
  */
 export function withLock(file, { lockWaitMs = 5000, lockStaleMs = 30_000 } = {}, fn) {
   const lock = `${file}.lock`;
