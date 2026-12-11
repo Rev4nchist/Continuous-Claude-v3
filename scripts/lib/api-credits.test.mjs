@@ -1,4 +1,6 @@
 // api-credits seam (card bg-api-seam): api-ledger, api-scrub, api-credits and api-credits-callers. No network, no real ~/.claude, no real registry.
+// Exception (card api-credits-launch-smoke): K5, K8, K10, K11 and K12 run the CLI in live mode without --send. It only READS the real ledger and
+// runs the real registry level check. They use one throwaway credential, never a real one.
 // Ways it can fail, one test each: a key reaches a sink; a key at User or Machine level is accepted; a wrong pool; an over-cap send;
 // a lost reservation (race, rename fault, crash, 5xx); a blind batch re-send; a scrub filter that lets a body through; a new caller.
 import { after, test } from 'node:test';
@@ -1243,6 +1245,17 @@ test('K10: the launcher takes only a key of the exact shape, and only the pool n
   const lower = launch(['-Pool', 'b', '-TestTarget', target]);
   assert.notEqual(lower.code, 0);
   assert.ok(!/no credential/.test(lower.out), 'a lower-case pool is refused before any credential is read');
+});
+
+test('K12: a fault inside the launcher has its own exit code and shows no value', { skip: !WIN }, () => {
+  const target = throwaway();
+  cmdkey(`/generic:${target}`, '/user:ccv3', `/pass:${KEY}`);
+  try {
+    const run = launch(['-Pool', 'B', '-TestTarget', target], { PATH: path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32') });
+    assert.equal(run.code, 13, run.out);
+    assert.ok(!run.out.includes(KEY));
+  } finally { cmdkey(`/delete:${target}`); }
+  assert.match(readFileSync(LAUNCH, 'utf8'), /ValidatePattern\('\^CCV3_TEST_THROWAWAY_\[0-9\]\+\\z'/);
 });
 
 test('K11: the child gets no NODE_OPTIONS from the launcher environment', { skip: !WIN }, () => {
