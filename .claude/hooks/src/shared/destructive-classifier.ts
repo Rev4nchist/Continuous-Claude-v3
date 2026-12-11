@@ -781,6 +781,10 @@ function namesSegmentCall(command: string, tool: string): string | null {
   return null;
 }
 
+// A PowerShell here-string opener. PowerShell 7 and Windows PowerShell take any blank before the newline, NEL (U+0085)
+// included, which `\s` does not hold. Sticky: it reads at lastIndex only.
+const PS_HERE_OPENER = /@['"](?:[^\S\r\n]|\u0085)*\r?\n/y;
+
 /**
  * The text without its comments. parseExecutable does not know comments, so a quote in one (`# it's`) swallowed
  * the next lines. The EAS check reads this as a SECOND view, so it can only add an ask.
@@ -797,15 +801,16 @@ function uncommented(text: string, tool = 'Bash'): string {
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
     if (!open && ps) {
-      // `<# ... #>` is a block comment. A here-string (`@'` or `@"` then a newline, closed by `'@` or `"@` at a line
-      // start) is data: both can hold a quote mark that would pair with a later one. Each becomes an empty string.
+      // `<# ... #>` is a block comment. A here-string (`@'` or `@"`, blanks, then a newline, closed by `'@` or `"@` at a
+      // line start) is data: both can hold a quote mark that would pair with a later one. Each becomes an empty string.
       if (c === '<' && text[i + 1] === '#') {
         const end = text.indexOf('#>', i + 2);
         i = end < 0 ? text.length : end + 1;
         out += ' ';
         continue;
       }
-      if (c === '@' && /^@['"]\r?\n/.test(text.slice(i, i + 4))) {
+      PS_HERE_OPENER.lastIndex = i;
+      if (c === '@' && PS_HERE_OPENER.test(text)) {
         const quote = text[i + 1];
         const close = text.indexOf(`\n${quote}@`, i + 2);
         i = close < 0 ? text.length : close + 2; // the index of the closing '@
