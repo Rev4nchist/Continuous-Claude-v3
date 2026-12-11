@@ -60,15 +60,19 @@ export function registryLevelCheck({ spawnHidden = spawnDetachedHidden, platform
 
 // ---------- the transport ----------
 
-/** One request, no retry, no redirect. The key goes only into x-api-key. */
-export function liveTransport(fetchFn = fetch) {
-  return async ({ method, path: apiPath, body, apiKey }) => {
-    const res = await fetchFn(`${BASE_URL}${apiPath}`, {
-      method, body, redirect: 'error', signal: AbortSignal.timeout(600_000),
-      headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    });
-    return { status: res.status, text: await res.text() };
+/** The URL and fetch options of one request: no redirect, the key only in x-api-key. It sends nothing. */
+export function liveRequest({ method, path: apiPath, body, apiKey }) {
+  return {
+    url: `${BASE_URL}${apiPath}`,
+    init: { method, body, redirect: 'error', headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' } },
   };
+}
+
+// The one sender. Never exported, and handed to no caller: only a live client holds it. One try, no retry.
+async function sendLive(request) {
+  const { url, init } = liveRequest(request);
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(600_000) });
+  return { status: res.status, text: await res.text() };
 }
 
 // ---------- the request allow-list and the price ----------
@@ -114,24 +118,34 @@ const unbilled = (status) => status === 529 || (status >= 400 && status < 500 &&
 
 // ---------- the client ----------
 
+/** Why these options could carry a real key outside live mode, or null. */
+function realKeyProblem({ env = {}, testKey }) {
+  const named = Object.keys(env).find((k) => /^CCV3_(ULTRA|MAX)_API_KEY$/i.test(k));
+  if (named) return `the env may not hold ${named}: pass testKey`;
+  return testKey && Object.values(POOLS).some((p) => process.env[p.keyName] === testKey) ? 'testKey may not be a pool key' : null;
+}
+
 export function settings(options) {
   const { live = false, ...seams } = options;
   const given = Object.keys(seams).filter((k) => seams[k] !== undefined);
   if (live && given.length) throw new Error(`api-credits: live mode takes no ${given.join(', ')}: only the defaults run`);
   if (!live && !seams.transport) throw new Error('api-credits: a transport is needed unless live: true is passed');
+  const realKey = !live && realKeyProblem(seams);
+  if (realKey) throw new Error(`api-credits: without live ${realKey}`);
   // Without live the env is empty: the real key never reaches an injected transport by default.
   return {
-    live, requireConsole: live, transport: live ? liveTransport() : undefined, env: live ? process.env : {}, now: Date.now, readIdList: undefined,
+    live, requireConsole: live, env: live ? process.env : {}, now: Date.now, readIdList: undefined,
     root: path.join(os.homedir(), 'continuous-claude'), stateDir: path.join(os.homedir(), '.claude', 'state'),
     levelCheck: registryLevelCheck(), pricesPath: PRICES, ...Object.fromEntries(given.map((k) => [k, seams[k]])),
   };
 }
 
+const keyOf = (s, pool) => (s.live ? s.env[POOLS[pool].keyName] : s.testKey);
 const io = (s) => ({ now: s.now(), lockOpts: s.lockOpts, rename: s.rename });
 
 /** The key stays inside this function. The reply text never carries it, and a transport fault gives back no error object. */
 async function call(s, pool, request) {
-  const apiKey = s.env[POOLS[pool].keyName];
+  const apiKey = keyOf(s, pool);
   if (!apiKey) return { status: 0, text: '', fault: 'no-key' };
   try {
     const res = await s.transport({ ...request, apiKey });
@@ -154,7 +168,7 @@ async function prepare(s, workload, bodies, payload, paths) {
   if (leak) return refuse('scrub', leak);
   const level = await s.levelCheck();
   if (level) return refuse('level', level);
-  if (!s.env[POOLS[pool].keyName]) return refuse('key', `${POOLS[pool].keyName} is not in this process`);
+  if (!keyOf(s, pool)) return refuse('key', `${POOLS[pool].keyName} is not in this process`);
   const stale = s.requireConsole ? consoleProblem(readState(stateFile(s.stateDir, pool)), s.now(), POOLS[pool].anchorDay) : null;
   return stale ? refuse('console', stale) : { ok: true, pool, bytes, prices };
 }
@@ -303,6 +317,7 @@ const guarded = (fn) => async (...args) => {
 
 export function createApiCredits(options = {}) {
   const s = settings(options);
+  if (s.live) s.transport = sendLive;
   return {
     root: s.root,
     send: guarded((req) => send(s, req)),
