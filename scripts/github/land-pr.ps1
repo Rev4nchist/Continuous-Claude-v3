@@ -38,7 +38,10 @@
   5. Clean up: copy the worktree's gitignored .claude/cache/e2e/ to <repo>\.claudedocs\e2e-pr<N>
      (a differing file already there is never overwritten), then remove the PR's worktree (clean
      worktrees only; kept when the copy fails or conflicts; every junction and symlink in it is
-     unlinked first, and a link that cannot be unlinked keeps the worktree),
+     unlinked first, and a link that cannot be unlinked keeps the worktree). Before the unlink it
+     probes that nothing holds the folder (lock, rename away and back; $env:CCV3_LAND_HELD_RETRY_SEC,
+     60): a held folder or a failed remove is kept, and either a reaper marker is written
+     ($env:CCV3_REAPER_STATE) or the by-hand command is printed. Then
      delete the local branch with -d (merged-only), delete the remote branch on fork. When the primary
   checkout is on the PR branch, it keeps the primary AND the remote branch, and prints what to do.
   Every step is idempotent: re-running after a partial failure picks up where it stopped.
@@ -1009,21 +1012,31 @@ if ($wtPath) {
         }
       }
       if ($deferReason) {
-        $registered = [bool](@(git -C $RepoPath worktree list --porcelain) -like 'worktree *' | Where-Object { (& $normWt $_) -ieq (& $normWt $wtPath) })
+        # An unread list is not "gone": the folder may still hold its links, so it counts as registered.
+        $listed = @(git -C $RepoPath worktree list --porcelain)
+        $registered = ($LASTEXITCODE -ne 0) -or [bool]($listed -like 'worktree *' | Where-Object { (& $normWt $_) -ieq (& $normWt $wtPath) })
         $deferred = $registered   # a branch stays only while a worktree holds it
-        # The reaper scans only <CCv3 primary>\.claude\worktrees and takes a head it finds in main, so promise a retry only then.
+        # The reaper scans only <CCv3 primary>\.claude\worktrees and takes a head it finds in main (its own test: an ancestor, or
+        # every `git cherry` line is "-"), so promise a retry only then. Never decide from -Method: a web squash leaves it at merge.
         $scanned = $isCcv3Repo -and ((& $normWt (Split-Path $wtPath -Parent)) -ieq (& $normWt (Join-Path $RepoPath '.claude\worktrees')))
+        $inMain = $false
+        foreach ($ref in 'main', "$Remote/main") { git -C $RepoPath merge-base --is-ancestor $headSha $ref 2>$null; if ($LASTEXITCODE -eq 0) { $inMain = $true } }
+        if (-not $inMain) {
+          $cherry = @(git -C $RepoPath cherry main $headSha 2>$null)
+          $inMain = ($LASTEXITCODE -eq 0) -and -not ($cherry -notlike '-*')
+        }
         if (-not $registered) {
           Write-Host "  kept folder $wtPath ($deferReason): it is no longer registered as a worktree. Delete it by hand."
           $done.Add("kept unregistered folder $wtPath")
-        } elseif ($Method -eq 'squash' -or -not $scanned) {
-          $drop = if ($Method -eq 'squash') { '-D' } else { '-d' }   # git branch -d refuses a squash-merged branch
-          Write-Host "  kept worktree $wtPath ($deferReason): the reaper cannot take it, so remove it by hand: git worktree remove $wtPath; git branch $drop $branch"
+        } elseif (-not $inMain -or -not $scanned) {
+          # Never print a plain remove: it deletes through the junctions the held folder still has. -CleanupOnly unlinks them first.
+          $where = if ($isCcv3Repo) { '' } else { " -Repo $Repo -RepoPath '$RepoPath'" }
+          Write-Host "  kept worktree $wtPath ($deferReason): the reaper cannot take it, so remove it by hand once nothing holds it: pwsh -NoProfile -File '$PSCommandPath' -Pr $Pr -CleanupOnly -NoSync$where (it unlinks the links first)"
           $done.Add("kept worktree $wtPath")
         } else {
           $markerFile = Write-ReaperMarker -Leaf (Split-Path $wtPath -Leaf) -Data ([ordered]@{ path = $wtPath; branch = $branch; pr = $Pr; head = $headSha; at = (Get-Date -Format 'o'); reason = $deferReason })
           $when = if ($deferReason -match 'lock failed') { 'retries it once the lock is gone' } else { 'retries it every hour' }
-          Write-Host "  DEFERRED worktree $wtPath ($deferReason): it stays registered and CCv3-Worktree-Reaper $when (marker $markerFile)"
+          Write-Host "  DEFERRED worktree $wtPath ($deferReason): it stays registered and CCv3-Worktree-Reaper $when, and removes it only when its MODE file says apply (marker $markerFile). The local branch stays: after the folder is gone, run git branch -d $branch"
           $done.Add("deferred worktree cleanup $wtPath to the reaper")
         }
       }
