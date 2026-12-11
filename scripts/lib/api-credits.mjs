@@ -173,6 +173,11 @@ async function prepare(s, workload, bodies, payload, paths) {
   return stale ? refuse('console', stale) : { ok: true, pool, bytes, prices };
 }
 
+/** A ledger write after the API answered. A fault must not hide what happened: the reservation stays at its worst case. */
+const booked = (write) => {
+  try { write(); return {}; } catch (err) { return { ledgerWarning: String(err?.message ?? 'error') }; }
+};
+
 const hold = (s, pool, entry) => reserve(stateFile(s.stateDir, pool), { pool, ...entry }, io(s));
 
 async function send(s, { workload, body, paths }) {
@@ -183,14 +188,11 @@ async function send(s, { workload, body, paths }) {
   if (!held.ok) return held;
   const file = stateFile(s.stateDir, pool);
   const res = await call(s, pool, { method: 'POST', path: '/v1/messages', body: bytes });
-  if (res.fault === 'no-key' || unbilled(res.status)) {
-    release(file, held.id, io(s));
-    return refuse('api', `status ${res.status}`);
-  }
+  if (res.fault === 'no-key' || unbilled(res.status)) return { ...refuse('api', `status ${res.status}`), ...booked(() => release(file, held.id, io(s))) };
   const data = res.status === 200 ? parse(res.text) : null;
   const cost = data ? actualMicro(prices, body.model, data.usage) : null;
-  record(file, held.id, cost === null ? { status: 'unknown' } : { microUsd: cost, status: 'actual' }, io(s));
-  return data ? { ok: true, data, reservationId: held.id } : refuse('unknown', `status ${res.status}: counted as spent`);
+  const note = booked(() => record(file, held.id, cost === null ? { status: 'unknown' } : { microUsd: cost, status: 'actual' }, io(s)));
+  return { ...(data ? { ok: true, data, reservationId: held.id } : refuse('unknown', `status ${res.status}: counted as spent`)), ...note };
 }
 
 const requestsProblem = (requests) => {
@@ -210,14 +212,10 @@ async function createBatch(s, { workload, requests, paths }) {
   if (!held.ok) return held;
   const file = stateFile(s.stateDir, pool);
   const res = await call(s, pool, { method: 'POST', path: '/v1/messages/batches', body: bytes });
-  if (res.fault === 'no-key' || unbilled(res.status)) {
-    release(file, held.id, io(s));
-    return refuse('api', `status ${res.status}`);
-  }
+  if (res.fault === 'no-key' || unbilled(res.status)) return { ...refuse('api', `status ${res.status}`), ...booked(() => release(file, held.id, io(s))) };
   const id = res.status === 200 ? parse(res.text)?.id : null;
   if (!BATCH_ID.test(id ?? '')) return refuse('unknown', 'the batch may exist: it stays reserved; run settle');
-  setBatchId(file, held.id, id, io(s));
-  return { ok: true, batchId: id, reservationId: held.id };
+  return { ok: true, batchId: id, reservationId: held.id, ...booked(() => setBatchId(file, held.id, id, io(s))) };
 }
 
 /** The cost of an ended batch, or null while any request has no readable result. */
