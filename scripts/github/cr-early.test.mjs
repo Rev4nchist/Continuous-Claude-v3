@@ -208,3 +208,61 @@ test('START is announced once for a real review, and not for a step that reuses 
   assert.equal(f.calls.length, 1, 'the second step reused the saved review');
   assert.deepEqual([again.started, starts], [false, 1]);
 });
+
+// Review pass on 75bc8874 (aegis 2 low, critic 1 high and mediums).
+const rowsOf = (f) => JSON.parse(readFileSync(f.counter, 'utf8')).runs;
+const writeRows = (f, runs) => writeFileSync(f.counter, JSON.stringify({ branch: BRANCH, runs }));
+const OPEN_ROW = { head: 'b'.repeat(40), at: '2026-12-10T19:00:00.000Z', outcome: 'started', newCode: true };
+const FAILED_ROW = { ...OPEN_ROW, outcome: 'failed', complete: false };
+
+test('run 1 is checked again under the CLI lock: a row written during the reads, or a stopped run, starts no CLI', async () => {
+  for (const row of [FAILED_ROW, OPEN_ROW]) {
+    const f = fixture();
+    const r = await early(f, { sleep: async () => writeRows(f, [row]) });
+    assert.equal(r.ok, false, row.outcome);
+    assert.equal(f.calls.length, 0, row.outcome);
+    assert.equal(rowsOf(f).length, 1, row.outcome);
+  }
+});
+
+test('a signal removes the early lock before the exit', async () => {
+  const f = fixture();
+  const proc = new EventEmitter();
+  let lockAtExit = null;
+  proc.exit = () => { lockAtExit = existsSync(f.seams.lockFile); };
+  const runner = (o) => { if (o.args[0] !== 'usage') proc.emit('SIGINT'); return f.opts.runner(o); };
+  await early(f, { runner, proc, stopChild: () => {} });
+  assert.equal(lockAtExit, false);
+});
+
+test('an early lock older than the longest review is replaced, also when its pid is alive', async () => {
+  const f = fixture();
+  writeFileSync(f.seams.lockFile, JSON.stringify({ pid: process.pid, branch: 'card/other', at: new Date(Date.now() - 3_600_000).toISOString() }));
+  assert.equal((await early(f)).ok, true);
+});
+
+test('the review does not wait for the START line, and a throw after START still sends an END line', async () => {
+  const mod = await import('./cr-early.mjs');
+  assert.equal(typeof mod.announced, 'function', 'cr-early.mjs exports announced');
+  const sent = [];
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  const send = (text) => { sent.push(text.split(' ').slice(0, 3).join(' ')); return slow; };
+  let wentOn = false;
+  const review = async ({ onStart }) => { onStart(); wentOn = true; release(); throw new Error('counter write failed'); };
+  await assert.rejects(mod.announced({ head: HEAD }, send, review), /counter write failed/);
+  assert.equal(wentOn, true);
+  assert.deepEqual(sent, ['EARLY CR START', 'EARLY CR END']);
+});
+
+test('preflight ignores a CLI lock when the run uses no CLI, or when the lock is older than a review', async () => {
+  const config = JSON.parse(readFileSync(path.join(REPO, 'review-router.config.json'), 'utf8'));
+  const summaryCheck = () => ({ result: { step: 'summary', status: 'PASS', detail: 'ok', notes: [] }, ok: true });
+  const git = (args) => ({ status: 0, stderr: '', stdout: args.includes('--show-current') ? `${BRANCH}\n` : args[0] === 'rev-parse' ? `${HEAD}\n` : '' });
+  for (const [at, skipCr] of [[new Date(), true], [new Date(Date.now() - 3_600_000), false]]) {
+    const f = fixture();
+    writeFileSync(crPaths(f.root, BRANCH).lock, JSON.stringify({ pid: process.pid, head: HEAD, at: at.toISOString() }));
+    const r = await runPreflight({ root: f.root, bodyText: '', config, git, skipCr, fetch: () => ({ state: 'ok' }), summaryCheck, envCheck: () => ({ gates: [], others: [], blocked: new Set() }) });
+    assert.doesNotMatch(r.lines.join('\n'), /in progress/, `skipCr ${skipCr}`);
+  }
+});
