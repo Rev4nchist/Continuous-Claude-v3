@@ -112,7 +112,7 @@ const REFUSED = [
 test('arm refusals: a safe MID head is armed, each unsafe head gets a reason', () => {
   assert.equal(typeof prePr.queueRefusal, 'function', 'pre-pr.mjs exports queueRefusal');
   assert.equal(prePr.queueRefusal(SAFE), null);
-  for (const [name, change] of REFUSED) assert.match(String(prePr.queueRefusal({ ...SAFE, ...change })), /\S/, name);
+  for (const [name, change] of REFUSED) assert.equal(typeof prePr.queueRefusal({ ...SAFE, ...change }), 'string', name);
 });
 
 /** A git that answers the two reads of whyNewHead. */
