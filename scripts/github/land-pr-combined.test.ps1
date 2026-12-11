@@ -40,7 +40,7 @@ $branch = 'fix/combined-wiring'
 $prUrl = 'repos/Rev4nchist/Continuous-Claude-v3/pulls/7'
 $gitq = @('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=NUL')
 
-function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [string]$Config = '') {
+function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [string]$Config = '', [int]$RunsExit = 0) {
   $dir = Join-Path $work $name; $stub = Join-Path $dir 'stub'; $repo = Join-Path $dir 'repo'; $remote = Join-Path $dir 'fork.git'
   New-Item -ItemType Directory -Force -Path $stub, $repo | Out-Null
   git init -q -b main $repo 2>&1 | Out-Null
@@ -57,6 +57,7 @@ function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [stri
   Set-Content -LiteralPath (Join-Path $stub 'status.json') -Value (@{ ready = $true; head = $sha; mergeable_state = 'clean'; reasons = @() } | ConvertTo-Json -Compress)
   Set-Content -LiteralPath (Join-Path $stub 'combined-exit.txt') -Value $CombinedExit
   Set-Content -LiteralPath (Join-Path $stub 'ci-exit.txt') -Value $CiExit
+  Set-Content -LiteralPath (Join-Path $stub 'runs-exit.txt') -Value $RunsExit
   Set-Content -LiteralPath (Join-Path $stub 'gh.cmd') -Encoding ascii -Value @(
     '@echo off',
     "if `"%~1`"==`"api`" if `"%~2`"==`"$prUrl/merge`" goto merge",
@@ -82,6 +83,7 @@ function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [stri
     'echo %~1| findstr /c:"migration-gate" >nul && goto ok',
     'echo %~1| findstr /c:"land-combined-check" >nul && goto cc',
     'echo %~1| findstr /c:"land-main-ci" >nul && goto ci',
+    'echo %~1| findstr /c:"land-wrap" >nul && goto runs',
     'echo stub node: unexpected arguments: %* 1>&2',
     'exit /b 9',
     ':rs',
@@ -98,6 +100,11 @@ function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [stri
     'echo %*>> "%~dp0ci-args.txt"',
     'echo main CI: stub answer',
     'set /p code=<"%~dp0ci-exit.txt"',
+    'exit /b %code%',
+    ':runs',
+    'echo %*>> "%~dp0runs-args.txt"',
+    'echo open runs: stub answer',
+    'set /p code=<"%~dp0runs-exit.txt"',
     'exit /b %code%')
   # The sync stub writes the cursor the way the real sync does, so a confirmed sync exits 0.
   Set-Content -LiteralPath (Join-Path $stub 'bash.cmd') -Encoding ascii -Value @(
@@ -105,7 +112,7 @@ function New-Case([string]$name, [int]$CombinedExit = 0, [int]$CiExit = 0, [stri
     'echo ran> "%~dp0bash-ran.flag"',
     'git rev-parse main> "%CCV3_SYNC_CURSOR%"',
     'exit /b 0')
-  [pscustomobject]@{ Name = $name; Stub = $stub; Repo = $repo; Merge = (Join-Path $stub 'merge.flag'); CombinedArgs = (Join-Path $stub 'combined-args.txt'); CiArgs = (Join-Path $stub 'ci-args.txt'); BashRan = (Join-Path $stub 'bash-ran.flag') }
+  [pscustomobject]@{ Name = $name; Stub = $stub; Repo = $repo; Merge = (Join-Path $stub 'merge.flag'); CombinedArgs = (Join-Path $stub 'combined-args.txt'); CiArgs = (Join-Path $stub 'ci-args.txt'); RunsArgs = (Join-Path $stub 'runs-args.txt'); BashRan = (Join-Path $stub 'bash-ran.flag') }
 }
 function New-Paths([string]$name) {
   $d = Join-Path $work "$name-state"; New-Item -ItemType Directory -Force -Path $d | Out-Null
@@ -199,6 +206,24 @@ try {
   # so this row reads the source: the check block must be guarded by $isCcv3Repo, and the warning text must say the skip.
   $src = Get-Content -LiteralPath $script -Raw
   Check 'W12 app repo: the combined check block is guarded by isCcv3Repo' ($src -match 'if \(\$isCcv3Repo -and \$combinedMode -ne ''off''\)')
+
+  # W13: a run opened while the land waited for main CI: the sync is held, the run is named, exit 1 (card land-sync-reread).
+  $c = New-Case 'w13' -Config $enforce -RunsExit 1; $p = New-Paths 'w13'
+  $r = Invoke-Land $c $p @()
+  Check 'W13 open run: the reader was asked with --open-runs' ((Read-Text $c.RunsArgs) -match '--open-runs')
+  Check 'W13 open run: SYNC NOW pending names the run' ($r.Text -match 'SYNC NOW pending: open runs: stub answer')
+  Check 'W13 open run: the sync did not run and the cursor was not written' (-not (Test-Path $c.BashRan) -and -not (Test-Path $p.Cursor))
+  Check 'W13 open run: merged (LANDED line) and exit 1' ($r.Text -match 'LANDED #7' -and $r.Code -eq 1)
+
+  # W14: a reader that fails in another way holds the sync too (fail closed).
+  $c = New-Case 'w14' -RunsExit 9; $p = New-Paths 'w14'
+  $r = Invoke-Land $c $p @()
+  Check 'W14 reader failure: the sync did not run' (-not (Test-Path $c.BashRan) -and $r.Text -match 'SYNC NOW pending' -and $r.Code -eq 1)
+
+  # W15: -NoSync never reads the run store.
+  $c = New-Case 'w15' -RunsExit 1; $p = New-Paths 'w15'
+  $r = Invoke-Land $c $p
+  Check 'W15 -NoSync: the reader never ran and the land exits 0' (-not (Test-Path $c.RunsArgs) -and $r.Code -eq 0)
 }
 finally {
   $env:PATH = $oldPath

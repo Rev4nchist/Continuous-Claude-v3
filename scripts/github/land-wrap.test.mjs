@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { main as sendWordMain } from '../coordination/send-word.mjs';
 import { insideWorktrees, landWrap, openStarts, parseArgs } from './land-wrap.mjs';
 
@@ -374,4 +376,41 @@ test('LW-H1: started from a folder under .claude/worktrees, land-wrap prints REF
   // The control, with no child: a run from outside would call the real gh (spawnSync does not run the stub gh.cmd).
   assert.equal(insideWorktrees(inside), true);
   assert.equal(insideWorktrees(path.join(base, 'primary')), false);
+});
+
+// card land-sync-reread: a lock file that cannot be read is a live run, and --open-runs is the reader the land step calls before the sync.
+for (const [name, content] of [
+  ['an empty lock file', ''],
+  ['a torn lock file', '{"kind": "pre-pr", "pi'],
+  ['a lock file with no pid', '{"kind": "pre-pr"}'],
+  ['a lock file that holds null', 'null'],
+]) {
+  test(`${name} is a live run: -NoSync`, () => {
+    const w = world();
+    fs.writeFileSync(path.join(w.deps.runDir, 'pre-pr-41-1.lock'), content);
+    const result = landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
+    assert.deepEqual(w.ran('land')[0], ['land', '-Pr', '7', '-NoSync'], text(result));
+    assert.match(text(result), /pre-pr-41-1\.lock/);
+  });
+}
+
+const openRunsCli = (dir) => spawnSync(process.execPath, [fileURLToPath(new URL('./land-wrap.mjs', import.meta.url)), '--open-runs'], {
+  encoding: 'utf8', env: { ...process.env, RUN_LOCK_DIR: dir }, windowsHide: true, timeout: 60_000,
+});
+
+test('--open-runs with no open run exits 0', () => {
+  const r = openRunsCli(runStore([START, END], []));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test('--open-runs with an open run exits 1 and names it', () => {
+  const r = openRunsCli(runStore([{ ...START, pid: process.pid }], []));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`pre-pr pid ${process.pid} head 5ff6835b`));
+});
+
+test('--open-runs with a store that cannot be read exits 1 and says so', () => {
+  const r = openRunsCli(runStore(null, []));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /run store cannot be read/);
 });
