@@ -111,7 +111,7 @@
     "shared/db-utils-pg.ts": "0fcf1b7ca2a369cbb6f4234e6d2c129b701cc7b606a35afe4d550977a9f2627d",
     "shared/db-utils.ts": "84cc10b397f44fd3ab2782463de896ea2f2ce0b232995be7b0c6a2a0ebb10a48",
     "shared/decisions-store.ts": "77b79db10ddf0bfc43c9a4c932d73b108e17176d9205cedc10edd77724315481",
-    "shared/destructive-classifier.ts": "f0f3a3b9d88e847c41f34b8333d6017bf9da33d00fe2df5bb75f6be877cc574c",
+    "shared/destructive-classifier.ts": "e1e22163d85161661550d17faf4b46668f232ad2fc45a0eaa945c7261887b333",
     "shared/dist-freshness.ts": "81266efb6d6878c4297fe7c8c5c3c3e71cf9f62fbd183ef5772f60a30dd9dc73",
     "shared/doc-heredoc.ts": "8b21641c587f76b60828bca241f7fdeefbdb988fb5513f15c1114a5ece48c655",
     "shared/done-proof.ts": "cd8fbdb11a5b63ff68c44765fbf0272e2f2a7b85234827908a71c96f3b0b081c",
