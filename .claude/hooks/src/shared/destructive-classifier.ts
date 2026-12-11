@@ -12,6 +12,7 @@
 // force-push only, not plain push; DB drops only inside a DB-CLI invocation).
 import { EAS_PATTERN, isOutwardEasCommand, namesOutwardEas } from './eas-command.js';
 import { blankDocHeredocBody } from './doc-heredoc.js';
+import { Script } from 'node:vm';
 
 export interface DPattern { name: string; re: RegExp; }
 
@@ -979,6 +980,56 @@ function unparsedRedirect(bare: string): string | null {
   return 'unparsed redirect target';
 }
 
+export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash', heredocs = true): string | null {
+  if (depth > 0) return readCommand(command, depth, tool, heredocs);
+  return readUnderDeadline(command, () => readCommand(command, depth, tool, heredocs));
+}
+
+/**
+ * Card guard-classifier-deadline. A hook past its 5 s limit asks nothing, so the command runs. A pattern row that rescans a
+ * long text from each start (`\bgit\s+push\b[^&|;]*--mirror`) is one uninterruptible call: no check between calls can stop it.
+ * A vm timeout can. A command of DEADLINE_MIN_CHARS or more is read under one deadline; past it the read stops and asks.
+ * A shorter command is far under the limit, so it takes no wrapper and pays no vm cost (about 1.6 ms a call), unless the
+ * caller forces one (`always`: the guard does for a desktop-commander shell, which is read in two dialects and cost 3 to 4 s
+ * under 10,000 characters). The guard wraps its whole decide() read, so the dialects, the quotes-kept reading and the EAS
+ * backstop share one deadline. A read already under a deadline takes no second one.
+ */
+const DEADLINE_MIN_CHARS = 10_000;
+let deadlineMs = 3_000;
+let underDeadline = false;
+export const DEADLINE_PATTERN = 'command too slow to read';
+/** Test seam: the deadline in ms. Returns the old value. */
+export function setClassifierDeadline(ms: number): number {
+  const old = deadlineMs;
+  deadlineMs = ms;
+  return old;
+}
+export function readUnderDeadline(command: string, read: () => string | null, always = false): string | null {
+  if (underDeadline || typeof command !== 'string' || (command.length < DEADLINE_MIN_CHARS && !always)) return read();
+  underDeadline = true;
+  try {
+    return runWithTimeout(read);
+  } finally {
+    underDeadline = false;
+  }
+}
+const READ_SLOT = '__ccv3ClassifierRead';
+let runReadScript: Script | undefined; // made at the first long read, so a hook that never reads one does not pay for the compile
+function runWithTimeout(read: () => string | null): string | null {
+  const slots = globalThis as unknown as Record<string, (() => string | null) | undefined>;
+  const before = slots[READ_SLOT];
+  slots[READ_SLOT] = read;
+  runReadScript ??= new Script(`globalThis.${READ_SLOT}()`);
+  try {
+    return runReadScript.runInThisContext({ timeout: deadlineMs }) as string | null;
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw err;
+    return DEADLINE_PATTERN; // the stop leaves no `finally` behind: readCommand sets its own flags again at each depth-0 entry
+  } finally {
+    slots[READ_SLOT] = before;
+  }
+}
+
 /**
  * Add-only scans. The text as typed comes first, so every old match stays (including `> /dev/sda`, which needs
  * its `>`). Only when that finds nothing do the others run: the text with its line continuations joined
@@ -988,9 +1039,10 @@ function unparsedRedirect(bare: string): string | null {
  * It is returned at every depth, so the catch around a wrapper payload cannot swallow it.
  * A throw in the depth-0 backstop readings leaves this function, and the guard's decideOrAsk answers it.
  */
-export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash', heredocs = true): string | null {
+function readCommand(command: string, depth: number, tool: string, heredocs: boolean): string | null {
   let hit: string | null = null;
   let failed: string | null = null;
+  if (depth === 0) lineDeadline = 0; // a stop inside the line reading leaves it set: a payload read must not see it
   if (depth > 0 && lineDeadline && performance.now() > lineDeadline) return LINE_BUDGET_PATTERN;
   // The size bar reads the WHOLE command, before anything walks it (card guard-size-bar-fix). A payload is never longer than its
   // command, so over the bar the extra reading runs at no depth and a large nested command costs what the other readings cost.
