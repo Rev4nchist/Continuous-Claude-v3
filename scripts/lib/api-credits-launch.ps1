@@ -9,19 +9,21 @@
   Store a key ONCE, by hand, not on a command line (a command line lands in the shell history):
     Control Panel > Credential Manager > Windows Credentials > Add a generic credential.
     Internet or network address: the key name (CCV3_ULTRA_API_KEY for pool A, CCV3_MAX_API_KEY for pool B). User name: any. Password: the key.
-  Exit codes: the child's own exit code passes through (0 ok, 1 refusal, 2 error). The launcher's own: 10 bad use, 11 no credential, 12 the stored value is no key.
+  Exit codes: the child's own exit code passes through (0 ok, 1 refusal, 2 error). The launcher's own: 10 bad use, 11 no credential, 12 the stored value is no key, 13 a fault of the launcher itself.
   A bad parameter (for example -Pool a) stops PowerShell itself with exit 1.
   -TestTarget reads a throwaway credential named CCV3_TEST_THROWAWAY_<digits> in place of the real one. It refuses -Send.
 #>
 param(
   [Parameter(Mandatory)][ValidateSet('A', 'B', IgnoreCase = $false)][string]$Pool,
   [switch]$Send,
-  [ValidatePattern('^CCV3_TEST_THROWAWAY_[0-9]+$')][string]$TestTarget
+  [ValidatePattern('^CCV3_TEST_THROWAWAY_[0-9]+\z', Options = 'None')][string]$TestTarget
 )
 $ErrorActionPreference = 'Stop'
 
 # A reason on stderr and an exit code. The reason names a target or a rule, never a value.
 function Stop-Launch([int]$Code, [string]$Reason) { [Console]::Error.WriteLine("api-credits-launch: $Reason"); exit $Code }
+# A fault of the launcher itself (node not found, a compile or start error) has its own code, apart from the child's refusal (1). Only the error type is shown.
+trap { Stop-Launch 13 "the launcher failed ($($_.Exception.GetType().Name))" }
 
 $names = @{ A = 'CCV3_ULTRA_API_KEY'; B = 'CCV3_MAX_API_KEY' }
 $keyName = $names[$Pool]

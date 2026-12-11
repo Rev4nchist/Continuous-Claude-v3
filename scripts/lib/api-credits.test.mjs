@@ -1196,8 +1196,10 @@ test('K7: the ratchet lets the launcher name the pool keys and nobody else', () 
 
 const throwaway = () => `CCV3_TEST_THROWAWAY_${process.pid}`;
 const cmdkey = (...a) => execFileSync('cmdkey.exe', a, { stdio: 'ignore', windowsHide: true });
+// The full path, so a row may cut PATH for the launcher without losing pwsh itself.
+const PWSH = WIN ? execFileSync('where.exe', ['pwsh'], { encoding: 'utf8', windowsHide: true }).split(/\r?\n/)[0] : 'pwsh';
 function launch(args, extraEnv = {}) {
-  try { return { code: 0, out: execFileSync('pwsh', [...LAUNCH_ARGS, ...args], { encoding: 'utf8', windowsHide: true, env: cleanEnv(extraEnv), stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (err) {
+  try { return { code: 0, out: execFileSync(PWSH, [...LAUNCH_ARGS, ...args], { encoding: 'utf8', windowsHide: true, env: cleanEnv(extraEnv), stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (err) {
     return { code: err.status, out: `${err.stdout ?? ''}${err.stderr ?? ''}` };
   }
 }
