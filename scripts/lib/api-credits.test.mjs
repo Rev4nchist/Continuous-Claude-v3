@@ -907,5 +907,95 @@ test('R6: a script that only removes ANTHROPIC_API_KEY passes the ratchet; one t
     'scripts/f.test.mjs': 'process.env.ANTHROPIC_API_KEY = "x";\n', 'scripts/g.mjs': 'const k = process.env.ANTHROPIC_API_KEY;\n',
     'scripts/h.mjs': 'const isLiveRequest = true;\n', 'scripts/i.mjs': 'delete env.ANTHROPIC_API_KEY; send(process.env.ANTHROPIC_API_KEY);\n',
   });
-  assert.deepEqual(scanCallers(repo).added, ['scripts/g.mjs', 'scripts/i.mjs']);
+  assert.deepEqual(scanCallers(repo).added, ['scripts/f.test.mjs', 'scripts/g.mjs', 'scripts/i.mjs']);
+});
+
+test('R7: a test file is not exempt from the SDK rule; it is exempt from the seam rule only', () => {
+  const repo = repoWith({ 'scripts/x.test.mjs': "import Anthropic from '@anthropic-ai/sdk';\n", 'scripts/y.test.mjs': 'createApiCredits({ transport: t });\n' });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/x.test.mjs']);
+});
+
+test('R8: a batch id that the ledger refuses gives a warning with the batch id', async () => {
+  const c = client({ transport: () => {
+    const file = stateFile(c.stateDir, 'B');
+    ledger.setBatchId(file, readState(file).open[0].id, 'msgbatch_wrong');
+    return reply(200, { id: 'msgbatch_right' });
+  } });
+  const out = await c.api.createBatch({ workload: 'router-judge', requests });
+  assert.equal(out.batchId, 'msgbatch_right', JSON.stringify(out));
+  assert.match(out.ledgerWarning ?? '', /refused/);
+});
+
+// ---------- the Dave-only Console figure (Dave's tap, 2026-12-11 08:14) ----------
+
+/** Runs fn with an unknown-row ledger and the console tap of the same temp store. */
+const consoleCase = (fn) => unknownRow(async (c) => {
+  const { storeConsole } = await import('./api-correct.mjs');
+  await fn({ ...c, store: (usd, io) => storeConsole({ stateDir: c.stateDir, pool: 'B', usd, now: NOW, io }) });
+});
+
+test('C1: without a tap no figure is stored; one tap stores it once and writes an audit line', async () => {
+  await consoleCase(async ({ stateDir, file, decisions, store }) => {
+    const first = store(4.4);
+    assert.equal(first.reason, 'needs-tap', JSON.stringify(first));
+    assert.equal(first.ask.options[0].label, 'Store $4.40 for pool B');
+    assert.equal(readState(file).console, null);
+    const [offer] = offers(decisions);
+    assert.match(offer.key, /@api-credits!console:B:4400000$/);
+    tap(decisions, offer, 'Store $4.40 for pool B');
+    assert.equal(store(4.4).ok, true);
+    assert.equal(readState(file).console.usd, 4.4);
+    assert.equal(store(4.4).reason, 'needs-tap', 'the tap is used once');
+    const lines = readFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(lines.map((l) => [l.what, l.result, l.toUsd]), [['console', 'intent', 4.4]]);
+  });
+});
+
+test('C2: a tap for one amount stores no other, Keep stores nothing, a bad amount or pool asks nothing', async () => {
+  await consoleCase(async ({ file, stateDir, decisions, store }) => {
+    store(1);
+    tap(decisions, offers(decisions)[0], 'Store $1.00 for pool B');
+    assert.equal(store(2).reason, 'needs-tap');
+    tap(decisions, offers(decisions).find((o) => o.key.endsWith(':2000000')), 'Keep the figure');
+    assert.equal(store(2).reason, 'declined');
+    assert.equal(readState(file).console, null);
+    const { storeConsole } = await import('./api-correct.mjs');
+    const open = offers(decisions).length;
+    for (const [pool, usd] of [['C', 1], ['B', Number.NaN], ['B', -1]]) assert.equal(storeConsole({ stateDir, pool, usd }).ok, false);
+    assert.equal(offers(decisions).length, open);
+  });
+});
+
+test('C3: a console tap is no correct, flag skip, cap lift or run 2, and none of those is a console tap', async () => {
+  const { hasRun2Tap, run2Key } = await import('../github/lib/cli-run2.mjs');
+  await consoleCase(async ({ file, decisions, store, run }) => {
+    store(0.1);
+    const offer = offers(decisions)[0];
+    tap(decisions, offer, 'Store $0.10 for pool B');
+    const branchKey = decisions.decisionKey({ branch: 'api-credits' });
+    assert.equal(decisions.decisionRead({ step: 'cli-skip', key: branchKey, head: offer.head }), null);
+    assert.equal(hasRun2Tap({ branch: 'api-credits', head: offer.head }), false);
+    assert.ok(!offer.key.startsWith(branchKey + '!cap') && offer.key !== run2Key({ branch: 'api-credits' }));
+    assert.equal(run(0.1).reason, 'needs-tap');
+    assert.equal(readState(file).rows[0].status, 'unknown');
+  });
+  await consoleCase(async ({ decisions, store, run }) => {
+    run(0.1);
+    const correctOffer = offers(decisions)[0];
+    tap(decisions, correctOffer, 'Set the row to $0.10');
+    store(0.1);
+    const { head } = offers(decisions).find((o) => o.key.includes('!console:'));
+    const branchKey = decisions.decisionKey({ branch: 'api-credits' });
+    for (const key of [branchKey, branchKey + '!run2', branchKey + '!cap:x']) {
+      decisions.offerWrite({ step: 'cli-skip', key, head, spec: { header: 'H', question: 'Q?', options: [{ label: 'Store $0.10 for pool B' }, { label: 'No' }] } });
+      decisions.decisionRecord({ step: 'cli-skip', key, head, label: 'Store $0.10 for pool B' });
+    }
+    assert.equal(store(0.1).reason, 'needs-tap');
+  });
+});
+
+test('C4: the CLI console verb refuses a moved decision store', () => {
+  let out = '';
+  try { execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'console', '--pool', 'B', '--usd', '1'], { env: { ...process.env, CCV3_DECISIONS_FILE: path.join(TMP, 'd.json') }, stdio: 'pipe' }); } catch (err) { out = String(err.stderr); }
+  assert.match(out, /decision store may not be moved/);
 });
