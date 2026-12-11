@@ -1,4 +1,6 @@
 // api-credits seam (card bg-api-seam): api-ledger, api-scrub, api-credits and api-credits-callers. No network, no real ~/.claude, no real registry.
+// Exception (card api-credits-launch-smoke): K5, K8, K10, K11 and K12 run the CLI in live mode without --send. It only READS the real ledger and
+// runs the real registry level check. They use one throwaway credential, never a real one.
 // Ways it can fail, one test each: a key reaches a sink; a key at User or Machine level is accepted; a wrong pool; an over-cap send;
 // a lost reservation (race, rename fault, crash, 5xx); a blind batch re-send; a scrub filter that lets a body through; a new caller.
 import { after, test } from 'node:test';
@@ -146,11 +148,13 @@ test('the registry check: exit 1 passes; exit 0, another code, an error and a ti
     spawned.push({ cmd, args, opts });
     const child = new EventEmitter();
     child.kill = () => {};
-    if (mode === 'error') setImmediate(() => child.emit('error', new Error('x')));
-    else if (mode !== 'hang') setImmediate(() => child.emit('exit', code));
+    // A loaded runner answers late: the reply comes after 80 ms, longer than a short fixed timer.
+    if (mode === 'error') setTimeout(() => child.emit('error', new Error('x')), 80);
+    else if (mode !== 'hang') setTimeout(() => child.emit('exit', code), 80);
     return child;
   };
-  const check = (code, mode) => registryLevelCheck({ spawnHidden: fake(code, mode), platform: 'win32', timeoutMs: 40, env: { SystemRoot: 'C:\\Windows', CCV3_MAX_API_KEY: KEY, ANTHROPIC_API_KEY: KEY } })();
+  // Only the hang case needs a short timer. A reply case waits long enough that a slow runner cannot turn it into a time-out.
+  const check = (code, mode) => registryLevelCheck({ spawnHidden: fake(code, mode), platform: 'win32', timeoutMs: mode === 'hang' ? 40 : 5_000, env: { SystemRoot: 'C:\\Windows', CCV3_MAX_API_KEY: KEY, ANTHROPIC_API_KEY: KEY } })();
   assert.equal(await check(1), null);
   assert.equal(spawned.length, 4, 'two names at two levels');
   assert.ok(spawned.every((s) => /System32[\\/]reg\.exe$/i.test(s.cmd) && s.opts.stdio === 'ignore' && !JSON.stringify(s.opts.env).includes(KEY)));
@@ -1080,4 +1084,193 @@ test('S4: a tap from an earlier period stores nothing', async () => {
     assert.equal(later.reason, 'old-period', JSON.stringify(later));
     assert.equal(readState(file).console, null);
   });
+});
+
+// ---------- card api-credits-launch-smoke: the key launcher and the smoke verb ----------
+// No row passes --send to the CLI or -Send to the launcher with a stored credential: the send path runs on an injected transport only.
+// The launcher rows read one throwaway credential (pid in its name) and delete it. They never read either real credential.
+
+const LAUNCH = path.join(HERE, 'api-credits-launch.ps1');
+const LAUNCH_ARGS = ['-NoProfile', '-NonInteractive', '-File', LAUNCH];
+
+test('K1: the smoke plan sends nothing and writes nothing, and says what a send would cost', async () => {
+  for (const [pool, workload] of [['A', 'api-smoke-a'], ['B', 'api-smoke-b']]) {
+    assert.equal(seam.WORKLOADS[workload], pool);
+    const c = client();
+    const out = await c.raw.smoke({ pool });
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.deepEqual([out.sent, out.pool, out.model, out.call, out.keyPresent], [false, pool, 'claude-sonnet-5-5', 'POST /v1/messages', true]);
+    assert.ok(out.worstUsd > 0 && out.worstUsd < 0.01, String(out.worstUsd));
+    assert.deepEqual([out.cap.capUsd, out.cap.stopUsd, out.cap.spentUsd, out.cap.reservedUsd], [POOLS[pool].microUsd / 1e6, POOLS[pool].microUsd * 0.9 / 1e6, 0, 0]);
+    assert.deepEqual([out.ready, out.blocked, out.fits], [true, null, true]);
+    assert.equal(c.calls.length, 0);
+    assert.equal(existsSync(stateFile(c.stateDir, pool)), false);
+  }
+});
+
+test('K2: the plan reports a missing key and a missing Console figure, and is not ready', async () => {
+  const c = client({ requireConsole: true, testKey: undefined });
+  const out = await c.raw.smoke({ pool: 'B' });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.deepEqual([out.sent, out.keyPresent, out.ready], [false, false, false]);
+  assert.equal(typeof out.console, 'string');
+  assert.equal(c.calls.length, 0);
+});
+
+test('K2b: each closed gate alone makes the plan not ready, and the plan names it', async () => {
+  const cases = [
+    [{ testKey: undefined }, /key/],
+    [{ requireConsole: true }, /console/],
+    [{ levelCheck: async () => 'CCV3_MAX_API_KEY is set at User level' }, /level/],
+    [{ readIdList: undefined }, /scrub/],
+  ];
+  for (const [over, gate] of cases) {
+    const out = await client(over).raw.smoke({ pool: 'B' });
+    assert.deepEqual([out.ok, out.ready], [true, false], JSON.stringify(over));
+    assert.match(out.blocked, gate, JSON.stringify(out));
+  }
+  const full = client();
+  for (let i = 0; i < 18; i += 1) assert.equal(reserve(stateFile(full.stateDir, 'B'), { pool: 'B', microUsd: 5_000_000, kind: 'sync' }, { now: NOW, anchorDay: 1 }).ok, true);
+  const out = await full.raw.smoke({ pool: 'B' });
+  assert.deepEqual([out.ok, out.blocked, out.fits, out.ready], [true, null, false, false], JSON.stringify(out));
+});
+
+test('K2c: a prices.json that is gone after the send does not turn a paid call into a refusal', async () => {
+  const pricesPath = path.join(fresh('prices'), 'prices.json');
+  copyFileSync(path.join(REPO, '.claude', 'plugins', 'ccv3-mods', 'hooks', 'shared', 'prices.json'), pricesPath);
+  const c = client({ pricesPath, transport: async () => { rmSync(pricesPath); return { status: 200, text: JSON.stringify({ id: 'msg_1', usage }), headers: {} }; } });
+  const out = await c.raw.smoke({ pool: 'B', send: true });
+  assert.deepEqual([out.ok, out.sent, out.costUsd], [true, true, null], JSON.stringify(out));
+  assert.equal(c.calls.length, 1);
+});
+
+test('K3: only an explicit send calls once, books the real usage and shows the org', async () => {
+  const c = client({ transport: async () => ({ status: 200, text: JSON.stringify({ id: 'msg_1', usage }), headers: { 'anthropic-organization-id': 'org-test-1' } }) });
+  const out = await c.raw.smoke({ pool: 'B', send: true });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.deepEqual([out.sent, out.pool, out.orgId, out.costUsd], [true, 'B', 'org-test-1', (100 * 2 + 200 * 10) / 1e6]);
+  assert.deepEqual(out.usage, usage);
+  assert.equal(c.calls.length, 1);
+  assert.equal(stateOf(c.stateDir).rows.length, 1);
+  assert.ok(!JSON.stringify(out).includes(KEY));
+  assert.equal((await c.raw.smoke({ pool: 'B', send: 'yes' })).sent, false, 'only true sends');
+});
+
+test('K4: a send without a Console figure, and an unknown pool, make no call', async () => {
+  const c = client({ requireConsole: true });
+  const out = await c.raw.smoke({ pool: 'B', send: true });
+  assert.equal(out.reason, 'console', JSON.stringify(out));
+  assert.equal((await c.raw.smoke({ pool: 'C', send: true })).reason, 'pool');
+  assert.equal((await c.raw.smoke({ send: true })).reason, 'pool');
+  assert.equal(c.calls.length, 0);
+  assert.equal(stateOf(c.stateDir).rows.length + stateOf(c.stateDir).open.length, 0);
+});
+
+/** The test's own env without any key variable: the child must not depend on what the machine holds. */
+const cleanEnv = (extra = {}) => {
+  const env = { ...process.env };
+  for (const k of KEY_VARS) delete env[k];
+  return Object.assign(env, extra);
+};
+
+test('K5: the CLI smoke verb needs --live, and with no key and no --send it prints a plan and sends nothing', { skip: !WIN }, () => {
+  const env = cleanEnv();
+  assert.throws(() => execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'smoke', '--pool', 'B'], { env, stdio: 'pipe' }), /usage|live/i);
+  const plan = JSON.parse(execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'smoke', '--pool', 'B', '--live'], { env, encoding: 'utf8' }));
+  assert.deepEqual([plan.ok, plan.sent, plan.keyPresent, plan.ready], [true, false, false, false]);
+});
+
+test('K6: the launcher names exactly the two pool keys and no Anthropic variable', () => {
+  const text = readFileSync(LAUNCH, 'utf8');
+  assert.deepEqual([...new Set(text.match(/CCV3_[A-Z]+_API_KEY/g))].sort(), Object.values(POOLS).map((p) => p.keyName).sort());
+  assert.ok(!/ANTHROPIC_/i.test(text), 'the launcher never sets or strips an Anthropic variable');
+});
+
+test('K7: the ratchet lets the launcher name the pool keys and nobody else', () => {
+  const text = 'param($Pool)\n$name = "CCV3_MAX_API_KEY"\n';
+  assert.deepEqual(scanCallers(repoWith({ 'scripts/lib/api-credits-launch.ps1': text, 'scripts/lib/api-credits.mjs': '// seam\n' })).added, []);
+  assert.deepEqual(scanCallers(repoWith({ 'scripts/lib/other-launch.ps1': text, 'scripts/lib/api-credits.mjs': '// seam\n' })).added, ['scripts/lib/other-launch.ps1']);
+  // The launcher is excused from the key-name rule only: it may not call the API or import the ledger.
+  for (const extra of ['Invoke-RestMethod https://api.anthropic.com/v1/messages', 'x-api-key', 'import { x } from "./api-ledger.mjs"']) {
+    assert.deepEqual(scanCallers(repoWith({ 'scripts/lib/api-credits-launch.ps1': `${text}${extra}\n`, 'scripts/lib/api-credits.mjs': '// seam\n' })).added, ['scripts/lib/api-credits-launch.ps1'], extra);
+  }
+});
+
+const throwaway = () => `CCV3_TEST_THROWAWAY_${process.pid}`;
+const cmdkey = (...a) => execFileSync('cmdkey.exe', a, { stdio: 'ignore', windowsHide: true });
+// The full path, so a row may cut PATH for the launcher without losing pwsh itself.
+const PWSH = WIN ? execFileSync('where.exe', ['pwsh'], { encoding: 'utf8', windowsHide: true }).split(/\r?\n/)[0] : 'pwsh';
+function launch(args, extraEnv = {}) {
+  try { return { code: 0, out: execFileSync(PWSH, [...LAUNCH_ARGS, ...args], { encoding: 'utf8', windowsHide: true, env: cleanEnv(extraEnv), stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (err) {
+    return { code: err.status, out: `${err.stdout ?? ''}${err.stderr ?? ''}` };
+  }
+}
+
+test('K8: the launcher gives a stored key to its child only, and prints none of it', { skip: !WIN }, () => {
+  const target = throwaway();
+  cmdkey(`/generic:${target}`, '/user:ccv3', `/pass:${KEY}`);
+  try {
+    const run = launch(['-Pool', 'B', '-TestTarget', target]);
+    assert.equal(run.code, 0, run.out);
+    assert.ok(!run.out.includes(KEY), 'the key is in no output');
+    const plan = JSON.parse(run.out.trim().split('\n').pop());
+    assert.deepEqual([plan.sent, plan.keyPresent], [false, true]);
+  } finally { cmdkey(`/delete:${target}`); }
+  assert.ok(!/SetEnvironmentVariable|setx|\[Environment\]::/i.test(readFileSync(LAUNCH, 'utf8')), 'the launcher sets no variable at User or Machine level');
+});
+
+test('K9: the launcher refuses a missing credential, a value that is no key, a real name as test target and a test send', { skip: !WIN }, () => {
+  const target = throwaway();
+  const missing = launch(['-Pool', 'B', '-TestTarget', target]);
+  assert.equal(missing.code, 11, missing.out);
+  assert.ok(missing.out.includes(target));
+  cmdkey(`/generic:${target}`, '/user:ccv3', '/pass:not-a-key-value');
+  try {
+    const bad = launch(['-Pool', 'B', '-TestTarget', target]);
+    assert.equal(bad.code, 12, bad.out);
+    assert.ok(!bad.out.includes('not-a-key-value'), 'no byte of a bad value is shown');
+  } finally { cmdkey(`/delete:${target}`); }
+  const real = launch(['-Pool', 'B', '-TestTarget', 'CCV3_MAX_API_KEY']);
+  assert.notEqual(real.code, 0);
+  assert.match(real.out, /TestTarget/);
+  const send = launch(['-Pool', 'B', '-TestTarget', target, '-Send']);
+  assert.equal(send.code, 10, send.out);
+  assert.match(send.out, /Send/);
+});
+
+test('K10: the launcher takes only a key of the exact shape, and only the pool names A and B in capitals', { skip: !WIN }, () => {
+  const target = throwaway();
+  cmdkey(`/generic:${target}`, '/user:ccv3', `/pass:${KEY.toUpperCase()}`);
+  try {
+    const upper = launch(['-Pool', 'B', '-TestTarget', target]);
+    assert.equal(upper.code, 12, upper.out);
+    assert.ok(!upper.out.toUpperCase().includes(KEY.toUpperCase()));
+  } finally { cmdkey(`/delete:${target}`); }
+  const lower = launch(['-Pool', 'b', '-TestTarget', target]);
+  assert.notEqual(lower.code, 0);
+  assert.ok(!/no credential/.test(lower.out), 'a lower-case pool is refused before any credential is read');
+});
+
+test('K12: a fault inside the launcher has its own exit code and shows no value', { skip: !WIN }, () => {
+  const target = throwaway();
+  cmdkey(`/generic:${target}`, '/user:ccv3', `/pass:${KEY}`);
+  try {
+    const run = launch(['-Pool', 'B', '-TestTarget', target], { PATH: path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32') });
+    assert.equal(run.code, 13, run.out);
+    assert.ok(!run.out.includes(KEY));
+  } finally { cmdkey(`/delete:${target}`); }
+  assert.match(readFileSync(LAUNCH, 'utf8'), /ValidatePattern\('\^CCV3_TEST_THROWAWAY_\[0-9\]\+\\z'/);
+});
+
+test('K11: the child gets no NODE_OPTIONS from the launcher environment', { skip: !WIN }, () => {
+  const target = throwaway();
+  const marker = path.join(fresh('marker'), 'ran');
+  const hook = path.join(path.dirname(marker), 'hook.cjs');
+  writeFileSync(hook, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x');\n`);
+  cmdkey(`/generic:${target}`, '/user:ccv3', `/pass:${KEY}`);
+  try {
+    const run = launch(['-Pool', 'B', '-TestTarget', target], { NODE_OPTIONS: `--require=${hook.replace(/\\/g, '/')}` });
+    assert.equal(run.code, 0, run.out);
+    assert.equal(existsSync(marker), false, 'code from NODE_OPTIONS ran in the process that holds the key');
+  } finally { cmdkey(`/delete:${target}`); }
 });
