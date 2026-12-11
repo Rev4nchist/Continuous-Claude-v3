@@ -15,6 +15,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const KEY_NAMES = 'CCV3_ULTRA_API_KEY|CCV3_MAX_API_KEY';
 const ENDPOINT = 'x-api-key|api\\.anthropic\\.com';
 const SDK = "@anthropic-ai/sdk|ANTHROPIC_API_KEY|^[[:space:]]*(from|import)[[:space:]]+anthropic([[:space:].]|$)";
+// delete env.X, Remove-Item Env:X, unset X, env -u X, set "X=", env.pop("X").
+const STRIP = /(delete\s+[\w.\[\]'"]*ANTHROPIC_API_KEY['"]?\]?|Remove-Item\s+(-Path\s+)?['"]?Env:\\?ANTHROPIC_API_KEY|unset\s+ANTHROPIC_API_KEY|-u\s+ANTHROPIC_API_KEY|set\s+"?ANTHROPIC_API_KEY="?(?=\s|$)|\.pop\(\s*['"]ANTHROPIC_API_KEY['"])/gi;
 const LEDGER = "(from|import\\()[[:space:]]*['\"][^'\"]*api-ledger";
 const CODE = /\.(mjs|cjs|js|ts|mts|tsx|jsx|py|ps1|psm1|sh|bat|cmd|yml|yaml)$/i;
 const SEAM = [
@@ -104,10 +106,14 @@ export function scanCallers(root) {
     return named.split('\0').filter((f) => f && code(f) && !allowed.includes(f));
   };
   const naming = (pattern, allowed) => search(['-i', '-E', '-e', pattern], allowed);
+  // The SDK rule: a test file, and a line that only removes the variable (the headless billing rule asks for it), do not count.
+  const reads = (file) => git(['grep', '-h', '-I', '-i', '-E', '-e', SDK, '--', file]).split('\n').filter(Boolean)
+    .some((line) => /ANTHROPIC_API_KEY|anthropic/i.test(line.replace(STRIP, '')));
+  const sdk = () => naming(SDK, [...SEAM, ...SDK_BASELINE]).filter((f) => !/\.test\.[a-z]+$/i.test(f) && reads(f));
   const seams = search(['-w', '-E', '--all-match', '-e', 'createApiCredits', '-e', 'transport|testKey|levelCheck'], SEAM).filter((f) => !/\.test\.[a-z]+$/i.test(f));
   const added = [...new Set([
-    ...naming(KEY_NAMES, SEAM), ...naming(ENDPOINT, [...SEAM, ...BASELINE]), ...naming(SDK, [...SEAM, ...SDK_BASELINE]),
-    ...naming(LEDGER, [...SEAM, 'scripts/measurement/cost-reconcile-lib.mjs']), ...naming(BUILDER, BUILDER_FILES), ...seams,
+    ...naming(KEY_NAMES, SEAM), ...naming(ENDPOINT, [...SEAM, ...BASELINE]), ...sdk(),
+    ...naming(LEDGER, [...SEAM, 'scripts/measurement/cost-reconcile-lib.mjs']), ...search(['-w', '-e', BUILDER], BUILDER_FILES), ...seams,
   ])].sort();
   return { added, scanned };
 }

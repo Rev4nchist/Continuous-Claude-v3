@@ -32,7 +32,7 @@ const questionOf = (pool, row, microUsd) => ({
 });
 
 /** { ok: true } or { ok: false, reason: 'amount' | 'no-unknown-row' | 'needs-tap' | 'declined' | ... , ask? }. */
-export function correct({ stateDir, id, usd, now = Date.now() }) {
+export function correct({ stateDir, id, usd, now = Date.now(), io }) {
   const microUsd = Math.round(usd * 1e6);
   if (!Number.isFinite(usd) || usd < 0) return { ok: false, reason: 'amount' };
   const found = findRow(stateDir, id);
@@ -45,11 +45,17 @@ export function correct({ stateDir, id, usd, now = Date.now() }) {
     const offered = offerWrite({ ...t, spec });
     return offered.ok ? { ok: false, reason: 'needs-tap', ask: spec } : { ok: false, reason: offered.reason };
   }
-  if (tap.label.replace(/ \(Recommended\)$/, '') !== spec.options[0].label) return { ok: false, reason: 'declined' };
+  if (tap.label.replace(/ \(Recommended\)$/, '') !== spec.options[0].label) {
+    decisionUse({ ...t, label: tap.label, at: tap.at }); // a "keep" tap is spent too: the next run asks again
+    return { ok: false, reason: 'declined' };
+  }
   const used = decisionUse({ ...t, label: tap.label, at: tap.at });
   if (!used.ok) return { ok: false, reason: used.reason };
-  // The audit line goes first: a correction with no line cannot happen.
-  const line = { at: new Date(now).toISOString(), pool, id, fromMicroUsd: row.microUsd, toMicroUsd: microUsd, tapAt: tap.at };
-  appendFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), `${JSON.stringify(line)}\n`);
-  return correctRow(stateFile(stateDir, pool), id, microUsd);
+  // The intent line goes first, so a correction with no line cannot happen. A second line says when the write failed.
+  const audit = (result) => appendFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), `${JSON.stringify({ at: new Date(now).toISOString(), result, pool, id, fromMicroUsd: row.microUsd, toMicroUsd: microUsd, tapAt: tap.at })}\n`);
+  audit('intent');
+  let done;
+  try { done = correctRow(stateFile(stateDir, pool), id, microUsd, io); } catch (err) { audit('failed'); throw err; }
+  if (!done.ok) audit('failed');
+  return done;
 }

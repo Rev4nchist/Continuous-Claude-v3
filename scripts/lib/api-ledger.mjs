@@ -112,8 +112,9 @@ export const release = (file, id, io) => update(file, (state) => {
 
 export const setBatchId = (file, id, batchId, io) => update(file, (state) => {
   const row = state.open.find((r) => r.id === id);
-  if (row) row.batchId = batchId;
-  return { ok: Boolean(row), save: Boolean(row) };
+  const set = Boolean(row) && (row.batchId ?? batchId) === batchId; // set once: a wrong attach cannot move it
+  if (set) row.batchId = batchId;
+  return { ok: set, save: set };
 }, io);
 
 /** The state of one pool, read under its lock. */

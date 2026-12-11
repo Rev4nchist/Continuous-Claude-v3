@@ -54,14 +54,22 @@ const sessionFiles = (home, root, programFiles) => [
   ...[path.join(home, 'Documents'), path.join(home, 'OneDrive', 'Documents')].flatMap((docs) => ['PowerShell', 'WindowsPowerShell']
     .flatMap((shell) => ['profile.ps1', 'Microsoft.PowerShell_profile.ps1'].map((f) => path.join(docs, shell, f)))),
   ...['profile.ps1', 'Microsoft.PowerShell_profile.ps1'].map((f) => path.join(programFiles, 'PowerShell', '7', f)),
+  ...['Documents', path.join('OneDrive', 'Documents')].flatMap((docs) => ['PowerShell', 'WindowsPowerShell'].map((shell) => path.join(home, docs, shell, 'Microsoft.VSCode_profile.ps1'))),
+  ...['.bashrc', '.bash_profile', '.profile'].map((f) => path.join(home, f)),
 ];
+
+/** The text of a file, also when Windows PowerShell wrote it as UTF-16. */
+const textOf = (file) => {
+  const bytes = readFileSync(file);
+  return bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.toString('utf16le') : bytes.toString('utf8');
+};
 
 /** null when no settings file or profile names a pool key, else the reason. A name check only: nothing that is read is shown. */
 export function fileLevelCheck({ home = os.homedir(), root = path.join(home, 'continuous-claude'), programFiles = 'C:\\Program Files' } = {}) {
   const names = new RegExp(poolNames().join('|'), 'i');
   for (const file of sessionFiles(home, root, programFiles)) {
     try {
-      if (names.test(readFileSync(file, 'utf8'))) return `${file} names a pool key`;
+      if (names.test(textOf(file))) return `${file} names a pool key`;
     } catch (err) {
       if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') return `${file} cannot be read`;
     }
@@ -175,14 +183,16 @@ const OTHER_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 
 /** Moves the pool keys out of process.env, so no child process inherits them. A second live client in one process finds none. */
 function takeKeys() {
-  const other = OTHER_KEY_VARS.find((k) => process.env[k]);
-  if (other) throw new Error(`api-credits: live mode refuses while ${other} is set`);
   const taken = {};
   for (const keyName of poolNames()) {
     if (process.env[keyName] === undefined) continue;
     taken[keyName] = process.env[keyName];
     delete process.env[keyName];
   }
+  const other = OTHER_KEY_VARS.find((k) => process.env[k]);
+  if (other) throw new Error(`api-credits: live mode refuses while ${other} is set`);
+  // The ledger, the scrub root and the file check follow the home folder, so a moved one would hide the real ledger.
+  if (path.resolve(os.homedir()) !== path.resolve(os.userInfo().homedir)) throw new Error('api-credits: live mode refuses a moved home folder');
   return taken;
 }
 
@@ -387,6 +397,8 @@ export function createApiCredits(options = {}) {
 // ---------- CLI ----------
 
 const flag = (argv, name) => { const i = argv.indexOf(name); return i < 0 ? undefined : argv[i + 1]; };
+/** A dollar amount typed as a plain number, else NaN: Number('') is 0. */
+const amount = (argv) => (/^\d+(\.\d+)?$/.test(flag(argv, '--usd') ?? '') ? Number(flag(argv, '--usd')) : NaN);
 
 function status(stateDir) {
   return Object.entries(POOLS).map(([pool, p]) => {
@@ -402,7 +414,7 @@ async function main(argv) {
   if (verb === 'status') return status(stateDir);
   if (verb === 'console') {
     const pool = flag(argv, '--pool');
-    return setConsole(stateFile(stateDir, pool), pool, Number(flag(argv, '--usd') ?? NaN));
+    return setConsole(stateFile(stateDir, pool), pool, amount(argv));
   }
   const offline = async () => { throw new Error('this verb sends nothing'); };
   if (verb === 'charge') return createApiCredits({ transport: offline }).chargeOrphan(flag(argv, '--id'));
@@ -410,7 +422,7 @@ async function main(argv) {
   if (verb === 'correct') {
     // Dave's tap is read from the real store only: a moved store would hold a self-made tap.
     if (process.env[DECISIONS_ENV] || process.env[DECISION_LOG_ENV]) throw new Error('correct: the decision store may not be moved');
-    return correct({ stateDir, id: flag(argv, '--id'), usd: Number(flag(argv, '--usd') ?? NaN) });
+    return correct({ stateDir, id: flag(argv, '--id'), usd: amount(argv) });
   }
   if (verb === 'settle' && argv.includes('--live')) return createApiCredits({ live: true }).settle();
   throw new Error('usage: api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH | correct --id ID --usd N');
