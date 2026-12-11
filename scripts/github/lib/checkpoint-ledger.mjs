@@ -60,7 +60,8 @@ export function paidCountOf(size) {
   return Number.isInteger(size.total) && size.total >= 0 ? size.total : size.files;
 }
 
-/** The label of a pathway row, with its cost. The words are the mod's (model.ts labelFor): both copies must give one text. */
+/** The label of a pathway row, with its cost. The words are the mod's (model.ts labelFor): both copies must give one text. The land row ("No review, land when READY")
+ *  is engine-only: the mod copy has no such row; with the ledger on it forwards the engine's question. */
 function labelOf(pathway, result, slot) {
   const up = usd(paidCountOf(result.size) * PER_FILE);
   if (pathway === 'none') return 'No review, land on CI ($0)';

@@ -81,6 +81,7 @@ function setup({ capacity = null, labels = [], paths = FIVE } = {}) {
 const labelOf = (spec, re) => spec.options.find((o) => re.test(o.label))?.label;
 const tap = (label, entry) => assert.deepEqual(D.decisionRecord({ ...review(), label, ...(entry === undefined ? {} : { entry }) }), { ok: true }, label);
 
+// Note for LP1: the config sets deep_enabled false. With deep review on, the question can hold 4 rows (`both` is open) and the land row then does not show (LP2).
 test('LP1: at HIGH and at CRITICAL the pick question has the row "No review, land when READY ($0)" after "No review, land on CI ($0)", with 2 to 4 options', () => {
   for (const [name, opts] of [['HIGH', {}], ['CRITICAL', { labels: ['risk:high'] }], ['HIGH, free slot', { capacity: FREE }]]) {
     const spec = setup(opts).ask();

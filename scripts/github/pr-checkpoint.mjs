@@ -1135,6 +1135,8 @@ function runConfirm(o) {
   mkdirSync(stateDir, { recursive: true });
   // Dave's tap is used up BEFORE the record is written, and a failed use refuses: a tap that stays after a record would let a second --confirm write again.
   // A record write that fails after the use leaves no tap and no record, so the next call asks again. --by auto has no tap and keeps its order.
+  // The exception is the land row of a "No review, land when READY" pick: it is written in the use step, so a failed record write leaves it. A later review
+  // pick at the same head removes it (decisionUse), and a drop of the taps removes it (dropKey landPick).
   // The PR is read BEFORE the tap is used (seat option A, CLI run 3). The paid row is then written in the very step that uses the tap up (decisionUse paidRound):
   // a drop of the taps that lands in between leaves no tap, so the confirm is refused and no row exists; a drop after the use removes the row. A pick is confirmed
   // while the PR is a draft (applyPathway needs that), so the draft state says nothing here. A failed read or a moved head: no paid row, the tap is still used.
@@ -1194,7 +1196,8 @@ export function landYesCheck({ pr, head, pathway, label, band, repo, gh = ghRunn
 }
 
 /**
- * --drop-taps --pr N: removes the taps, offers and misses of the review and paid-round questions of PR N, at every head, in one store update.
+ * --drop-taps --pr N: removes the taps, offers and misses of the review and paid-round questions of PR N, and the land decision of a "No review, land when READY"
+ * pick (a Land-screen tap stays), at every head, in one store update.
  * The mod runs it when a PR goes back to draft. It reads no facts. It only deletes, so the worst a caller can cause is one more question to Dave:
  * it never records a pick and never spends.
  */
