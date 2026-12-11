@@ -34,7 +34,8 @@
   3. fetch fork --prune; fast-forward local main (never a reset; refuses if main diverged).
   4. Sync ~/.claude from main (scripts/sync-to-active.sh --changed, via Git Bash). It always syncs
      from a temporary detached worktree of main and removes it afterwards. The primary checkout is
-     never used or switched: another session can switch it mid-sync.
+     never used or switched: another session can switch it mid-sync. Right before the sync it reads the open runs again
+     (land-wrap.mjs --open-runs): an open run, or a read that fails, holds the sync and prints SYNC NOW pending (exit 1).
   5. Clean up: copy the worktree's gitignored .claude/cache/e2e/ to <repo>\.claudedocs\e2e-pr<N>
      (a differing file already there is never overwritten), then remove the PR's worktree (clean
      worktrees only; kept when the copy fails or conflicts; every junction and symlink in it is
@@ -806,7 +807,18 @@ if ($syncWanted -and $ciMode -ne 'off') {
     else { Write-Host "  WARNING (warn mode): $ciWhy. The sync goes on." -ForegroundColor Yellow }
   }
 }
+# Card land-sync-reread: the CI wait can take 20 minutes, and a run can start in it. Read the open runs again right before the sync.
+# Any non-zero exit holds the sync (fail closed): an open run, a torn lock, a run store that cannot be read, or a reader that did not start.
+$runHold = ''
 if ($syncWanted -and -not $ciHold) {
+  $runsOut = node (Join-Path $PSScriptRoot 'land-wrap.mjs') --open-runs
+  $runsCode = $LASTEXITCODE
+  if ($runsCode) {
+    $runHold = "$($runsOut | Select-Object -Last 1)"
+    if (-not $runHold) { $runHold = "the open runs could not be read (exit $runsCode)" }
+  }
+}
+if ($syncWanted -and -not $ciHold -and -not $runHold) {
     # Always sync from a throwaway detached worktree of main, never from the primary checkout.
     # Other sessions share the primary checkout: on 2026-10-24 one switched it to a feature branch
     # mid-sync, and 8 of 10 synced hooks came from that branch while the cursor said main.
@@ -1069,6 +1081,7 @@ if ($remoteRef -and $primaryOnBranch) {
 
 Write-Host "LANDED #${Pr}: $($done -join '; ')" -ForegroundColor Green
 if ($ciHold) { Write-Host "SYNC HELD: $ciHold. The sync cursor is unchanged. Fix main (or revert the merge), then sync by hand from a detached worktree of main (SYNC_MAIN_DETACHED=1, Git Bash) once CI is green." -ForegroundColor Red }
+if ($runHold) { Write-Host "SYNC NOW pending: $runHold. The sync cursor is unchanged. After the run ends, sync by hand from a detached worktree of main (SYNC_MAIN_DETACHED=1, Git Bash)." -ForegroundColor Yellow }
 if ($syncStatus) {
   $short = { param($s) if ($s) { $s.Substring(0, [Math]::Min(8, $s.Length)) } else { 'missing' } }
   if ($syncStatus.Ok) { Write-Host "SYNC CONFIRMED: cursor $(& $short $syncStatus.Cursor) equals main" -ForegroundColor Green }

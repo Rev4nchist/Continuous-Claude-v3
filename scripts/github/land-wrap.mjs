@@ -3,6 +3,9 @@
  * land-wrap.mjs: one builder command for a LOW or MID pull request (card land-wrapper-low-mid; throughput plan item 4).
  *
  * Usage: node scripts/github/land-wrap.mjs --pr N --lane L
+ *        node scripts/github/land-wrap.mjs --open-runs
+ *   --open-runs only reads the run store: exit 0 when no run is open, else exit 1 and one line that names the runs. The land step
+ *   calls it right before its sync (card land-sync-reread).
  *
  * In order, and each refusal stops the run:
  *   0 this shell does not stand under .claude/worktrees (it would hold the folder the land removes).
@@ -30,7 +33,7 @@ import { defaultDir as runLockDir } from '../coordination/run-lock.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
 const DEFAULT_REPO = 'Rev4nchist/Continuous-Claude-v3';
-const USAGE = 'usage: node scripts/github/land-wrap.mjs --pr N --lane L';
+const USAGE = 'usage: node scripts/github/land-wrap.mjs --pr N --lane L | --open-runs';
 const ALLOWED_BANDS = new Set(['LOW', 'MID']);
 const FILES_PER_PAGE = 100;
 const MAX_FILE_PAGES = 30;
@@ -161,20 +164,28 @@ function unendedRows(dir, now) {
   return [...open.values()].filter((r) => now - r.ts < RUN_ROW_MAX_MS);
 }
 
-/** The lock files of runs that hold the machine. A queued waiter (phase wait) has not started. */
+/**
+ * The lock files of runs that hold the machine. A queued waiter (phase wait) has not started. run-lock.mjs does not write a new lock
+ * in one step, so a file can be read empty or half written: such a file, or one that cannot be read, is a live run (fail closed).
+ * Only a file that is gone ran to its end.
+ */
 function lockRuns(dir) {
   return fs.readdirSync(dir).filter((f) => f.endsWith('.lock') && f !== 'gate.lock').flatMap((f) => {
+    let l = null;
     try {
-      const l = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-      return l.phase === 'wait' ? [] : [{ kind: l.kind, pid: l.pid, head: l.head }];
-    } catch { return []; } // removed between the list and the read: that run ended
+      l = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+    } catch (err) {
+      if (err.code === 'ENOENT') return []; // removed between the list and the read: that run ended
+    }
+    if (typeof l?.kind !== 'string' || !Number.isInteger(l.pid)) return [{ unread: f }];
+    return l.phase === 'wait' ? [] : [{ kind: l.kind, pid: l.pid, head: l.head }];
   });
 }
 
 /** The pre-pr and hook-build runs that are open now, one per kind and pid. Read only: it sweeps nothing. */
 export function openRuns({ dir, pidAlive = realPidAlive, now = Date.now() }) {
-  const all = [...unendedRows(dir, now), ...lockRuns(dir)].filter((r) => KIND_NAMES[r.kind] && pidAlive(r.pid));
-  return [...new Map(all.map((r) => [`${r.kind} ${r.pid}`, { kind: r.kind, pid: r.pid, head: r.head }])).values()];
+  const all = [...unendedRows(dir, now), ...lockRuns(dir)].filter((r) => r.unread || (KIND_NAMES[r.kind] && pidAlive(r.pid)));
+  return [...new Map(all.map((r) => [r.unread ?? `${r.kind} ${r.pid}`, r.unread ? { unread: r.unread } : { kind: r.kind, pid: r.pid, head: r.head }])).values()];
 }
 
 /** The lane notes only warn: a note stays at START after a failed run until its holder writes it again. */
@@ -194,7 +205,10 @@ function syncHold(d) {
   try {
     const open = openRuns({ dir: d.runDir, pidAlive: d.pidAlive });
     if (!open.length) return null;
-    return { text: open.map((o) => `${KIND_NAMES[o.kind]} pid ${o.pid} head ${o.head ?? 'not named'}`).join('; '), word: [...new Set(open.map((o) => `open ${KIND_NAMES[o.kind]} run`))].join('; ') };
+    return {
+      text: open.map((o) => (o.unread ? `unreadable lock file ${o.unread}` : `${KIND_NAMES[o.kind]} pid ${o.pid} head ${o.head ?? 'not named'}`)).join('; '),
+      word: [...new Set(open.map((o) => (o.unread ? 'unreadable lock file' : `open ${KIND_NAMES[o.kind]} run`)))].join('; '),
+    };
   } catch (err) {
     return { text: `the run store cannot be read (${String(err.code ?? err.message).split('\n')[0]})`, word: 'the run store cannot be read' };
   }
@@ -308,8 +322,14 @@ export function insideWorktrees(cwd) {
 }
 
 function main() {
+  const argv = process.argv.slice(2);
+  if (argv.length === 1 && argv[0] === '--open-runs') {
+    const hold = syncHold({ runDir: runLockDir(), pidAlive: realPidAlive });
+    console.log(hold ? hold.text : 'no open run');
+    process.exit(hold ? 1 : 0);
+  }
   let opts;
-  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(`land-wrap: ${err.message}\n${USAGE}`); process.exit(2); }
+  try { opts = parseArgs(argv); } catch (err) { console.error(`land-wrap: ${err.message}\n${USAGE}`); process.exit(2); }
   if (insideWorktrees(process.cwd())) {
     console.log(`REFUSED PR ${opts.pr}: this shell stands inside ${process.cwd()} (under .claude/worktrees), which holds that folder open. cd to the primary checkout first, then run again. Nothing was landed.`);
     process.exit(1);
