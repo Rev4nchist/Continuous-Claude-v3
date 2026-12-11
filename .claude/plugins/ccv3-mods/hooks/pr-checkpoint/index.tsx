@@ -99,7 +99,7 @@ import {
 } from './model'
 import type { LedgerBlock, LockPattern, LockShapes, PathwayChoice } from './model'
 import { paidCountOf } from './model'
-import { GRANT_PREFIX, RECORD_PREFIX, allowedRound, askNotice, coverDecline, dropAsksOfPr, enqueueRound, grantReadable, keptNotice, loadAsks, raiseQueued, rootOf, saveAsks } from './tick-asks'
+import { GRANT_PREFIX, RECORD_PREFIX, allowedRound, originRepoOf,askNotice, coverDecline, dropAsksOfPr, enqueueRound, grantReadable, keptNotice, loadAsks, raiseQueued, rootOf, saveAsks } from './tick-asks'
 
 /** The same atom the other modules declare (same plugin and key, same default): an atom is read only where it is declared. */
 const mode = atom({ plugin: 'ccv3-mods', key: 'mode' } as const, 'interactive' as 'interactive' | 'headless')
@@ -166,7 +166,8 @@ const fail = (text: string): Failure => ({ ok: false, text })
  * `why` replaces that sentence (a subagent call).
  */
 const textPlan = async ($: EngineInterface, root: string, checkout: string = root, via: string | null = null, waiting: number | null = null, why?: string): Promise<string> => {
-  const ran = await run($, engineArgv(root), checkout, ENGINE_TIMEOUT_MS)
+  // The text mode reads the PR view by branch name, so an app checkout names its repo too.
+  const ran = await run($, engineArgv(root, ...repoFlags(await originRepoOf($, checkout))), checkout, ENGINE_TIMEOUT_MS)
   if (!ran.ok) return `pr-checkpoint could not run (${ran.text}). Nothing was recorded. The PR stays a draft.`
   const out = (ran.out || ran.err).trim()
   return `${out}\nNothing was recorded. The PR stays a draft. ${why ?? whyTextOnly(via, waiting)}`
@@ -175,12 +176,6 @@ const textPlan = async ($: EngineInterface, root: string, checkout: string = roo
 const gitLines = async ($: EngineInterface, root: string, argv: string[]): Promise<string | null> => {
   const ran = await run($, argv, root, GIT_TIMEOUT_MS)
   return ran.ok && ran.code === 0 ? ran.out : null
-}
-
-/** The repo of the checkout's own origin, for the engine's --apply. Any read failure, a foreign url or the upstream: null, today's default. */
-const originRepoOf = async ($: EngineInterface, root: string): Promise<string | null> => {
-  const out = await gitLines($, root, ['git', 'remote', 'get-url', 'origin'])
-  return out === null ? null : repoOfOrigin(out)
 }
 
 const stampAt = async ($: EngineInterface, root: string): Promise<string | null> => {
@@ -300,16 +295,16 @@ const applyRecord = async ($: EngineInterface, root: string, record: CheckpointR
       // Own try: the record above is applied and is reported.
     }
   }
-  await enqueueApplied($, applied)
+  await enqueueApplied($, applied, repo)
   return { stage: 'done', record: applied }
 }
 
 const isQueueBand = (band: unknown): band is string => typeof band === 'string' && QUEUE_BANDS.includes(band)
 
 /** A coderabbit or both record in band HIGH or CRITICAL joins the free-slot queue, which posts its review. A failed add never fails the apply. */
-const enqueueApplied = async ($: EngineInterface, record: CheckpointRecord): Promise<void> => {
+const enqueueApplied = async ($: EngineInterface, record: CheckpointRecord, appRepo: string | null): Promise<void> => {
   if ((record.pathway !== 'coderabbit' && record.pathway !== 'both') || !isQueueBand(record.band)) return
-  await slotAdd($, { pr: record.pr, band: record.band, head: record.head, round: 1 }).catch(() => false)
+  await slotAdd($, { pr: record.pr, band: record.band, head: record.head, round: 1, appRepo }).catch(() => false)
 }
 
 /** --confirm then --apply, as the engine's two steps. Nothing is stored when --confirm refuses. */
@@ -508,7 +503,7 @@ async function changePick($: EngineInterface, root: string, pr: number, head: st
  */
 const dropTaps = async ($: EngineInterface, root: string, pr: number): Promise<string | null> => {
   try {
-    const ran = await run($, engineArgv(await engineRoot($, root), ...dropTapsFlags(pr)), root, ENGINE_TIMEOUT_MS)
+    const ran = await run($, engineArgv(await engineRoot($, root), ...dropTapsFlags(pr, await originRepoOf($, root))), root, ENGINE_TIMEOUT_MS)
     if (!ran.ok) return dropFailedText(pr, ran.text)
     return ran.code === 0 ? null : dropFailedText(pr, lastLine(ran.err || ran.out) || `exit ${ran.code}`)
   } catch (err) {

@@ -1016,8 +1016,7 @@ export function usageProblem(o) {
   const apply = o['--apply'] !== undefined;
   if (o['--drop-taps'] === true) return o['--pr'] !== undefined && !/^[1-9]\d*$/.test(o['--pr']) ? '--pr needs a PR number' : dropUsage(o);
   if (o['--pr'] !== undefined && !apply && !/^[1-9]\d*$/.test(o['--pr'])) return '--pr needs a PR number';
-  // --repo (a factory app repo) goes with --apply, --confirm or --json: every mode that reads or writes the PR's repo.
-  if (o['--repo'] !== undefined && !apply && !confirm && o['--json'] !== true) return '--repo needs --apply, --confirm or --json';
+  // --repo (a factory app repo) goes with every mode, the text plan too: each one reads or writes the PR's repo.
   if (o['--repo'] !== undefined && !validRepo(o['--repo'])) return '--repo needs an owner/name';
   if (confirm && apply) return '--confirm and --apply cannot be combined';
   if (confirm) return confirmUsage(o);
