@@ -144,6 +144,7 @@ function New-Case([string]$name, [int]$recheckExit = 0, [switch]$Sleep, [string]
       'if %n% LEQ %max% exit /b 1',
       'goto pass',
       ':wl',
+      'if exist "%~dp0wl-fail-after-remove.flag" if exist "%~dp0lock-free-at-cleanup.flag" exit /b 1',
       'if not exist "%~dp0wtlist.txt" goto pass',
       'type "%~dp0wtlist.txt"',
       'exit /b 0',
@@ -398,6 +399,13 @@ try {
   Check 'J6 half remove: exit 0 and the output says clean it by hand, with no promise of a retry' ($r.Code -eq 0 -and $r.Text -match 'no longer registered' -and $r.Text -notmatch 'retries it every hour')
   Check 'J6 half remove: the merged local branch goes (no worktree holds it)' (-not (git -C $c.Repo branch --list $branch))
   Check 'J6 half remove: no marker is written' (-not (Test-Path -LiteralPath (Join-Path (Split-Path $p.Lock) 'reaper\pending\wiring.json')))
+
+  # J7: the second worktree list fails after a failed remove. Unknown is not "gone": the folder may still hold its links.
+  $c = New-Case 'j7' -GitStub -Worktree; $p = New-Paths 'j7'
+  Set-Content -LiteralPath (Join-Path $c.Stub 'wl-fail-after-remove.flag') -Value '1'
+  Set-Content -LiteralPath $p.Cursor -Value "$(git -C $c.Repo rev-parse main)".Trim() -NoNewline
+  $r = Invoke-Land $c $p @()
+  Check 'J7 unread worktree list: no "Delete it by hand", and the local branch is kept' ($r.Code -eq 0 -and $r.Text -notmatch 'Delete it by hand' -and $r.Text -notmatch 'no longer registered' -and [bool](git -C $c.Repo branch --list $branch))
 
   # J2-J4: the cleanup step RAISES (the stub lists a worktree path that is too long to resolve). It is still only a warning.
   # The wording says "merged" always, and "and synced" only when the cursor check passed.
