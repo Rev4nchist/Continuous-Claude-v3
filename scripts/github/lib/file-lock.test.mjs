@@ -2,7 +2,8 @@
 // Run: node --test scripts/github/lib/file-lock.test.mjs
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
@@ -302,4 +303,70 @@ test('a takeover mutex whose owner is dead does not block the lock forever', () 
   utimesSync(`${file}.lock.takeover`, old, old);
   assert.equal(withLock(file, { lockWaitMs: 2000, lockStaleMs: 30_000 }, () => 'mine'), 'mine');
   assert.deepEqual(readdirSync(dir), []);
+});
+
+// --- Windows answers EPERM or EACCES, not EEXIST, for a create while another process removes the lock (card file-lock-eperm-retry). ---
+
+// Replaces openSync for the lock create only. `answers` is called with the attempt number and returns an error code to throw, or null.
+function withCreateAnswers(lock, answers, run) {
+  const real = fs.openSync;
+  let attempt = 0;
+  fs.openSync = (target, flags, ...rest) => {
+    const code = target === lock && flags === 'wx' ? answers((attempt += 1)) : null;
+    if (code) throw Object.assign(new Error(`${code}: injected`), { code });
+    return real(target, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  try { return run(); } finally { fs.openSync = real; syncBuiltinESMExports(); }
+}
+
+// Breaks if withLock throws on the first EPERM or EACCES instead of waiting and trying again.
+for (const code of ['EPERM', 'EACCES']) {
+  test(`a create that answers ${code} a few times is retried, and fn runs`, () => {
+    const file = path.join(tmp(), 'state.json');
+    const out = withCreateAnswers(`${file}.lock`, (n) => (n <= 3 ? code : null), () => withLock(file, { lockWaitMs: 2000 }, () => 'mine'));
+    assert.equal(out, 'mine');
+    assert.equal(existsSync(`${file}.lock`), false);
+  });
+}
+
+// Breaks if a real permission problem (no lock file at all, past the wait) is reported as a held lock and its code is lost.
+test('a create that stays denied with no lock past the wait throws and names the code', () => {
+  const file = path.join(tmp(), 'state.json');
+  const began = Date.now();
+  assert.throws(() => withCreateAnswers(`${file}.lock`, () => 'EPERM', () => withLock(file, { lockWaitMs: 100 }, () => 'never')), { code: 'EPERM' });
+  assert.ok(Date.now() - began >= 100, 'it waited before it threw');
+});
+
+// Breaks if one denied answer turns a lock that another holder keeps into a thrown error.
+test('a denied answer on a lock that another holder keeps still times out with reason lock', () => {
+  const file = path.join(tmp(), 'state.json');
+  writeFileSync(`${file}.lock`, `${process.pid} live-token`);
+  const out = withCreateAnswers(`${file}.lock`, (n) => (n % 2 ? 'EPERM' : null), () => withLock(file, { lockWaitMs: 100 }, () => 'never'));
+  assert.equal(out.reason, 'lock');
+});
+
+// The real race: six processes take and release one lock 150 times each. Breaks if any create error from that contention reaches the caller.
+test('six processes that contend for one lock never get an error', { timeout: 120_000 }, async () => {
+  const dir = tmp();
+  const file = path.join(dir, 'state.json');
+  const script = path.join(dir, 'contend.mjs');
+  writeFileSync(script, `import { withLock } from ${JSON.stringify(LOCK_URL)};
+const errors = [];
+for (let i = 0; i < 150; i += 1) {
+  try { if (withLock(process.argv[2], { lockWaitMs: 60000 }, () => 'ran') !== 'ran') errors.push('lock'); } catch (err) { errors.push(err.code); }
+}
+process.stdout.write(JSON.stringify(errors));
+`);
+  const one = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, file], { windowsHide: true });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', reject);
+    child.on('close', () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(`no answer: ${err}`)); } });
+  });
+  const errors = await Promise.all(Array.from({ length: 6 }, one));
+  assert.deepEqual(errors.flat(), []);
 });
