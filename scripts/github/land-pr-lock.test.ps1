@@ -106,8 +106,12 @@ function New-Case([string]$name, [int]$recheckExit = 0, [switch]$Sleep, [string]
     'echo %~1| findstr /c:"land-recheck" >nul && goto lr',
     'echo %~1| findstr /c:"land-none-check" >nul && goto ln',
     'echo %~1| findstr /c:"migration-gate" >nul && goto mg',
+    'echo %~1| findstr /c:"land-wrap" >nul && goto lw',
     'echo stub node: unexpected arguments: %* 1>&2',
     'exit /b 9',
+    ':lw',
+    'echo no open run',
+    'exit /b 0',
     ':rs',
     'type "%~dp0status.json"',
     'exit /b 0',
@@ -364,6 +368,7 @@ try {
   $r = Invoke-Land $c $p @()
   Check 'H1 cursor equals main: SYNC CONFIRMED with the 8 character sha, after LANDED, exit 0' ($r.Code -eq 0 -and $r.Text -match "SYNC CONFIRMED: cursor $($mainSha.Substring(0,8)) equals main" -and $r.Text.IndexOf('LANDED #7') -ge 0 -and $r.Text.IndexOf('LANDED #7') -lt $r.Text.IndexOf('SYNC CONFIRMED'))
   Check 'H1 cursor equals main: the lock is released' (-not (Test-Path $p.Lock))
+  Check 'H1 cursor equals main: the stub Git Bash ran, so the sync step was reached' ($r.Text -match 'stub git bash')
   $c = New-Case 'h2'; $p = New-Paths 'h2'
   Set-Content -LiteralPath $p.Cursor -Value 'aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee' -NoNewline
   $mainSha = "$(git -C $c.Repo rev-parse main)".Trim()
