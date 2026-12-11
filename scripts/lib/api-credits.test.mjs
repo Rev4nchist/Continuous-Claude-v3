@@ -471,7 +471,7 @@ test('live mode refuses a missing, old or drifted Console figure', async () => {
 });
 
 test('nothing exported can send: no transport export, and live settings hand none out', () => {
-  assert.equal(seam.liveTransport, undefined);
+  assert.deepEqual(Object.keys(seam).sort(), ['WORKLOADS', 'createApiCredits', 'fileLevelCheck', 'liveRequest', 'registryLevelCheck', 'settings'], 'a new export needs a look at who can send');
   assert.equal(settings({ live: true }).transport, undefined);
 });
 
@@ -1081,7 +1081,48 @@ test('S4: a tap from an earlier period stores nothing', async () => {
     const later = storeConsole({ stateDir, pool: 'B', usd: 1, now: Date.now() + 40 * 86_400_000 });
     assert.equal(later.reason, 'old-period', JSON.stringify(later));
     assert.equal(readState(file).console, null);
+    const lines = readFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(lines.map((l) => [l.what, l.result]), [['console', 'refused: old-period']], 'a spent tap that stores nothing leaves a line');
   });
+});
+
+test('I1: the Console figure is written only while the stored figure is still the one that was approved', () => {
+  const file = stateFile(fresh('cas'), 'B');
+  assert.equal(setConsole(file, 'B', 1, NOW, undefined, { expect: null }).ok, true);
+  assert.equal(setConsole(file, 'B', 2, NOW + 1000, undefined, { expect: null }).ok, false, 'a figure is stored now');
+  assert.equal(readState(file).console.usd, 1);
+  assert.equal(setConsole(file, 'B', 3, NOW + 2000, undefined, { expect: readState(file).console }).ok, true);
+  assert.equal(readState(file).console.usd, 3);
+});
+
+test('J1: the all-users Windows PowerShell 5.1 profile is read for the pool names', () => {
+  const win = fresh('win');
+  const dir = path.join(win, 'System32', 'WindowsPowerShell', 'v1.0');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'profile.ps1'), '$env:CCV3_MAX_API_KEY = "x"\n');
+  const none = fresh('none');
+  assert.match(seam.fileLevelCheck({ home: none, root: none, programFiles: none, windowsDir: win }) ?? '', /names a pool key/);
+});
+
+test('R9: a pop that keeps the value counts as a read; del and a null assignment count as a removal', () => {
+  const repo = repoWith({
+    'scripts/a.py': 'key = os.environ.pop("ANTHROPIC_API_KEY", None)\n', 'scripts/b.py': 'del env["ANTHROPIC_API_KEY"]\n',
+    'scripts/c.ps1': '$env:ANTHROPIC_API_KEY = $null\n', 'scripts/d.py': 'os.environ.pop("ANTHROPIC_API_KEY", None)\n',
+  });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/a.py']);
+});
+
+test('R10: the ledger and correct modules cannot be loaded through require, a template literal or a split import', () => {
+  const repo = repoWith({
+    'scripts/a.cjs': "const x = require('./api-correct.mjs');\n", 'scripts/b.mjs': 'const x = await import(`./api-correct.mjs`);\n',
+    'scripts/c.mjs': "const x = await import(\n  './api-ledger.mjs');\n", 'scripts/d.cjs': "const x = require('./api-ledger.mjs');\n", 'scripts/ok.mjs': 'const x = 1;\n',
+  });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/a.cjs', 'scripts/b.mjs', 'scripts/c.mjs', 'scripts/d.cjs']);
+});
+
+test('R11: a live caller that names transport elsewhere in its file passes; a seam inside the call fails', () => {
+  const repo = repoWith({ 'scripts/live.mjs': '// the transport is not ours\ncreateApiCredits({ live: true });\n', 'scripts/bad.mjs': 'createApiCredits({ stateDir: g({ a: 1 }), transport: t });\n' });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/bad.mjs']);
 });
 
 // ---------- card api-credits-launch-smoke: the key launcher and the smoke verb ----------
