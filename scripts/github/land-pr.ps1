@@ -914,22 +914,28 @@ function Get-WorktreeHold([string]$RepoPath, [string]$Path, [int]$RetrySeconds) 
   # A lock that fails is somebody else's lock (a session, an agent, the reaper): never unlock it.
   git -C $RepoPath worktree lock $Path 2>&1 | Out-Null
   if ($LASTEXITCODE) { return 'git worktree lock failed (it is locked already)' }
+  $unlock = $true
   try {
     while ($true) {
       $reason = $null
-      try { Move-Item -LiteralPath $Path -Destination $probe -ErrorAction Stop } catch { $reason = ($_.Exception.Message -split "`r?`n")[0] }
+      # Directory.Move is one rename or nothing. Never Move-Item: on "access denied" (a holder in a subfolder) it moves file by file and
+      # walks the junctions into other checkouts.
+      try { [System.IO.Directory]::Move($Path, $probe) } catch { $reason = ($_.Exception.Message -split "`r?`n")[0] }
       if (-not $reason) {
         $back = $false
         for ($k = 0; $k -lt 10 -and -not $back; $k++) {
-          try { Move-Item -LiteralPath $probe -Destination $Path -ErrorAction Stop; $back = $true } catch { Start-Sleep -Seconds 1 }
+          try { [System.IO.Directory]::Move($probe, $Path); $back = $true } catch { Start-Sleep -Seconds 1 }
         }
-        if (-not $back) { throw "the probe renamed $Path to $probe and could not rename it back: rename it by hand" }
+        if (-not $back) {
+          $unlock = $false   # the lock keeps a later prune from dropping the registration
+          throw "the probe renamed $Path to $probe and could not rename it back: rename it by hand, then run git worktree unlock $Path"
+        }
         return $null
       }
       if ([DateTime]::UtcNow -ge $deadline) { return $reason }
       Start-Sleep -Seconds 1
     }
-  } finally { git -C $RepoPath worktree unlock $Path 2>&1 | Out-Null }
+  } finally { if ($unlock) { git -C $RepoPath worktree unlock $Path 2>&1 | Out-Null } }
 }
 # Write-ReaperMarker: ~/.claude/state/reaper/pending/<leaf>.json ($env:CCV3_REAPER_STATE replaces the state folder; tests use it). Returns the file.
 function Write-ReaperMarker([string]$Leaf, $Data) {
@@ -1003,18 +1009,21 @@ if ($wtPath) {
         }
       }
       if ($deferReason) {
-        $deferred = $true
-        # The reaper takes only a registered folder under .claude\worktrees whose head it finds in main, so promise a retry only then.
         $registered = [bool](@(git -C $RepoPath worktree list --porcelain) -like 'worktree *' | Where-Object { (& $normWt $_) -ieq (& $normWt $wtPath) })
+        $deferred = $registered   # a branch stays only while a worktree holds it
+        # The reaper scans only <CCv3 primary>\.claude\worktrees and takes a head it finds in main, so promise a retry only then.
+        $scanned = $isCcv3Repo -and ((& $normWt (Split-Path $wtPath -Parent)) -ieq (& $normWt (Join-Path $RepoPath '.claude\worktrees')))
         if (-not $registered) {
           Write-Host "  kept folder $wtPath ($deferReason): it is no longer registered as a worktree. Delete it by hand."
           $done.Add("kept unregistered folder $wtPath")
-        } elseif ($Method -eq 'squash' -or $wtPath -notmatch '[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$') {
-          Write-Host "  kept worktree $wtPath ($deferReason): the reaper cannot take it, so remove it by hand: git worktree remove $wtPath; git branch -d $branch"
+        } elseif ($Method -eq 'squash' -or -not $scanned) {
+          $drop = if ($Method -eq 'squash') { '-D' } else { '-d' }   # git branch -d refuses a squash-merged branch
+          Write-Host "  kept worktree $wtPath ($deferReason): the reaper cannot take it, so remove it by hand: git worktree remove $wtPath; git branch $drop $branch"
           $done.Add("kept worktree $wtPath")
         } else {
           $markerFile = Write-ReaperMarker -Leaf (Split-Path $wtPath -Leaf) -Data ([ordered]@{ path = $wtPath; branch = $branch; pr = $Pr; head = $headSha; at = (Get-Date -Format 'o'); reason = $deferReason })
-          Write-Host "  DEFERRED worktree $wtPath ($deferReason): it stays registered and CCv3-Worktree-Reaper retries it every hour (marker $markerFile)"
+          $when = if ($deferReason -match 'lock failed') { 'retries it once the lock is gone' } else { 'retries it every hour' }
+          Write-Host "  DEFERRED worktree $wtPath ($deferReason): it stays registered and CCv3-Worktree-Reaper $when (marker $markerFile)"
           $done.Add("deferred worktree cleanup $wtPath to the reaper")
         }
       }

@@ -352,6 +352,7 @@ try {
   $list9 = (git -C $fx9.Repo worktree list --porcelain) -join "`n"
   Check 'W9 wiring: a worktree locked by another party is kept, with its files' ($run9.Code -eq 0 -and (Test-Path -LiteralPath (Join-Path $fx9.Worktree 'README.md')))
   Check 'W9 wiring: the lock and its reason stay' ($list9 -match 'locked keep-me')
+  Check 'W9 wiring: the output says the reaper waits for the lock' ($run9.Text -match 'once the lock is gone')
   if ($fail) { Write-Host '---- w9 land-pr output ----'; Write-Host $run9.Text; Write-Host '---- end ----' }
 
   # W10: a folder already sits at the probe name. A move would nest the worktree inside it.
@@ -368,6 +369,32 @@ try {
   $run11 = Invoke-Land $fx11.Repo @('-Method', 'squash')
   Check 'W11 wiring: a squash land that keeps the worktree says remove it by hand and writes no marker' ($run11.Text -match 'remove it by hand' -and $run11.Text -notmatch 'retries it every hour' -and -not (Test-Path -LiteralPath (Join-Path $env:CCV3_REAPER_STATE 'pending\wiring.json')))
   if ($fail) { Write-Host '---- w11 land-pr output ----'; Write-Host $run11.Text; Write-Host '---- end ----' }
+
+  # W12: the holder stands in a SUBFOLDER, so the rename is refused as access denied, not as a sharing violation. The probe must not
+  # fall back to a file-by-file move: that walks the node_modules junction into another checkout.
+  $env:CCV3_REAPER_STATE = Join-Path $work 'w12-reaper'
+  $fx12 = New-Fixture 'w12'
+  $sub = Join-Path $fx12.Worktree 'sub'; New-Item -ItemType Directory -Force -Path $sub | Out-Null
+  $holder12 = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 600') -WorkingDirectory $sub -PassThru -WindowStyle Hidden
+  try {
+    Start-Sleep -Seconds 2
+    $run12 = Invoke-Land $fx12.Repo
+    Check 'W12 wiring: the junction target keeps its files' (Test-Path -LiteralPath $fx12.TargetFile)
+    Check 'W12 wiring: the worktree is whole and no probe folder is left' ((Test-Path -LiteralPath (Join-Path $fx12.Worktree 'README.md')) -and (Test-Path -LiteralPath (Join-Path $fx12.Worktree 'node_modules')) -and -not (Test-Path -LiteralPath "$($fx12.Worktree).held-probe"))
+    if ($fail) { Write-Host '---- w12 land-pr output ----'; Write-Host $run12.Text; Write-Host '---- end ----' }
+  } finally { try { Stop-Process -Id $holder12.Id -ErrorAction SilentlyContinue } catch { } }
+
+  # W13: a worktree nested under another worktree is not one the reaper scans: no promise, no marker.
+  $env:CCV3_REAPER_STATE = Join-Path $work 'w13-reaper'
+  $fx13 = New-Fixture 'w13'
+  $nested = Join-Path $fx13.Repo '.claude\worktrees\outer\.claude\worktrees\wiring'
+  New-Item -ItemType Directory -Force -Path (Split-Path $nested) | Out-Null
+  git -C $fx13.Repo worktree move $fx13.Worktree $nested 2>&1 | Out-Null
+  git -C $fx13.Repo worktree lock $nested 2>&1 | Out-Null
+  $run13 = Invoke-Land $fx13.Repo
+  Check 'W13 harness: the nested worktree exists' (Test-Path -LiteralPath (Join-Path $nested 'README.md'))
+  Check 'W13 wiring: a nested worktree gets remove it by hand and no marker' ($run13.Text -match 'remove it by hand' -and -not (Test-Path -LiteralPath (Join-Path $env:CCV3_REAPER_STATE 'pending\wiring.json')))
+  if ($fail) { Write-Host '---- w13 land-pr output ----'; Write-Host $run13.Text; Write-Host '---- end ----' }
   Remove-Item Env:\CCV3_REAPER_STATE, Env:\CCV3_LAND_HELD_RETRY_SEC -ErrorAction SilentlyContinue
 }
 finally {

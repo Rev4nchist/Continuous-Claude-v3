@@ -396,6 +396,7 @@ try {
   Set-Content -LiteralPath $p.Cursor -Value "$(git -C $c.Repo rev-parse main)".Trim() -NoNewline
   $r = Invoke-Land $c $p @()
   Check 'J6 half remove: exit 0 and the output says clean it by hand, with no promise of a retry' ($r.Code -eq 0 -and $r.Text -match 'no longer registered' -and $r.Text -notmatch 'retries it every hour')
+  Check 'J6 half remove: the merged local branch goes (no worktree holds it)' (-not (git -C $c.Repo branch --list $branch))
   Check 'J6 half remove: no marker is written' (-not (Test-Path -LiteralPath (Join-Path (Split-Path $p.Lock) 'reaper\pending\wiring.json')))
 
   # J2-J4: the cleanup step RAISES (the stub lists a worktree path that is too long to resolve). It is still only a warning.
