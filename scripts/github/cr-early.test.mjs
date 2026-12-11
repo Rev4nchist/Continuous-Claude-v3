@@ -266,3 +266,17 @@ test('preflight ignores a CLI lock when the run uses no CLI, or when the lock is
     assert.doesNotMatch(r.lines.join('\n'), /in progress/, `skipCr ${skipCr}`);
   }
 });
+
+test('a signal during the review sends one END line, and a run with no signal sends none that way', async () => {
+  const mod = await import('./cr-early.mjs');
+  for (const signalled of [true, false]) {
+    const f = fixture();
+    const proc = new EventEmitter();
+    // As the real process does: exit() raises 'exit' before it ends.
+    proc.exit = () => { proc.emit('exit'); };
+    const runner = (o) => { if (signalled && o.args[0] !== 'usage') queueMicrotask(() => proc.emit('SIGHUP')); return f.opts.runner(o); };
+    const last = [];
+    await mod.announced({ ...f.opts, ...f.seams, ...READY, runner: async (o) => { const out = runner(o); await null; return out; }, proc, stopChild: () => {} }, async () => {}, mod.earlyReview, (text) => last.push(text.split(' ').slice(0, 4).join(' ')));
+    assert.deepEqual(last, signalled ? ['EARLY CR END INTERRUPTED'] : [], `signalled ${signalled}`);
+  }
+});
