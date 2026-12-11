@@ -160,3 +160,33 @@ test('GW10: the lane-path baseline of a pull request may not grow, even when no 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// GW11 (critic, card guards-wire-ci): the opc lint steps of coordination-db are pinned, not only named.
+const step = (name) => {
+  const from = workflow.indexOf(`- name: ${name}`);
+  assert.ok(from >= 0, `no step "${name}"`);
+  const rest = workflow.slice(from + 3);
+  const next = rest.search(/^ {6}(?:- name:|# )/m);
+  return (next < 0 ? workflow.slice(from) : workflow.slice(from, from + 3 + next)).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+};
+
+test('GW11: the ruff and mypy steps compare with the base baseline, run on a baseline change, and are not switched off', () => {
+  for (const [name, tool] of [['opc ruff ratchet', 'ruff'], ['opc mypy ratchet', 'mypy']]) {
+    const live = step(name);
+    assert.match(live, new RegExp(`git show "\\$\\{BASE_SHA\\}:scripts/ratchets/opc-${tool}-baseline\\.json"`), `${tool}: no base baseline read`);
+    assert.match(live, new RegExp(`opc-lint-run\\.mjs --tool ${tool} "\\$\\{prev\\[@\\]\\}"`), `${tool}: --prev is not passed`);
+    assert.match(live, /elif \[ "\$EVENT_NAME" = "pull_request" \]; then\n[^\n]*\n\s+exit 1/, `${tool}: a pull request with no base commit must fail`);
+    assert.doesNotMatch(live, /\|\| true|continue-on-error/, `${tool}: switched off`);
+  }
+  assert.doesNotMatch(step('parser fixtures'), /\|\| true|continue-on-error/);
+  const scope = /grep -zqE '([^']+)'/.exec(step('opc scope (opc, the opc ratchet or this workflow changed)'))[1];
+  for (const file of ['scripts/ratchets/opc-lint-run.mjs', 'scripts/ratchets/opc-lint-ratchet.mjs', 'scripts/ratchets/opc-ruff-baseline.json', 'scripts/ratchets/opc-mypy-baseline.json']) {
+    assert.ok(new RegExp(scope).test(file), `a change to ${file} does not start the opc lint steps`);
+  }
+});
+
+test('GW12: the lint runner hands ruff the tracked files and the ratchet the same list', () => {
+  const runner = read('scripts/ratchets/opc-lint-run.mjs');
+  assert.match(runner, /ls-files/);
+  assert.match(runner, /'--tracked'/);
+});

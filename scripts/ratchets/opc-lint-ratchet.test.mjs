@@ -16,14 +16,16 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'opc-lint-ratchet.mjs');
 
-function run({ tool, report, baseline, prev, prevPath, files = 3 }) {
+function run({ tool, report, baseline, prev, prevPath, files = 3, tracked }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'opc-lint-'));
   try {
     const at = (name, text) => { const p = path.join(dir, name); writeFileSync(p, text); return p; };
     const args = [SCRIPT, '--tool', tool, '--root', dir, '--report', at('report', report), '--baseline', at('base.json', JSON.stringify(baseline))];
     if (prev) args.push('--prev', at('prev.json', JSON.stringify(prev)));
     if (prevPath) args.push('--prev', path.join(dir, prevPath));
-    if (tool === 'ruff') args.push('--files', at('files.txt', Array.from({ length: files }, (_, i) => `f${i}.py`).join('\n')));
+    if (tool === 'ruff') args.push('--files', at('files.txt', Array.from({ length: files }, (_, i) => path.join(dir, `f${i}.py`)).join('\n')));
+    // The tracked list: the .py files that git holds under opc, as paths relative to the opc folder.
+    if (tool === 'ruff') args.push('--tracked', at('tracked.txt', (tracked ?? Array.from({ length: files }, (_, i) => `f${i}.py`)).join('\n')));
     // ruff writes absolute paths: the report tokens {root} become the temp root.
     writeFileSync(path.join(dir, 'report'), report.replaceAll('{root}', dir.replaceAll('\\', '\\\\')));
     const r = spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true });
@@ -82,4 +84,19 @@ test('LR6: a --prev file that is not there is not checked, never a silent skip o
   const r = run({ tool: 'ruff', report: ruff(), baseline: base({}), prevPath: 'no-such-base.json' });
   assert.equal(r.code, 1);
   assert.match(r.out, /not checked: .*no-such-base\.json/);
+});
+
+test('LR7: a tracked file that ruff did not check fails, so an ignore file cannot hide new Python', () => {
+  const baseline = base({});
+  const all = run({ tool: 'ruff', report: ruff(), baseline, tracked: ['f0.py', 'f1.py', 'f2.py'] });
+  assert.equal(all.code, 0, all.out);
+  const hidden = run({ tool: 'ruff', report: ruff(), baseline, tracked: ['f0.py', 'f1.py', 'f2.py', 'scripts/new/hidden.py'] });
+  assert.equal(hidden.code, 1);
+  assert.match(hidden.out, /UNCHECKED: scripts\/new\/hidden\.py/);
+});
+
+test('LR8: an empty tracked list is not checked, never a pass', () => {
+  const r = run({ tool: 'ruff', report: ruff(), baseline: base({}), tracked: [] });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /not checked: the tracked list is empty/);
 });
