@@ -3,6 +3,7 @@
  * ship-ask.mjs: builds the AskUserQuestion spec of one ship step and writes the offer to the decision store (pathway-flow-v2, design N1).
  * Tests: scripts/github/ship-ask.test.mjs. Store: scripts/github/lib/decisions.mjs.
  *
+ * --gate-denied (open-pr only): ask the Open PR tap after decision-gate denied a standing create.
  * Usage: node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] [--gate-denied] (--json | --text) [--facts f.json]
  *   cap-override: Dave decides to lift the CLI cap for ONE run. --usd N is the USD cap of that run (above the config cap), --extra-run lifts the per-branch
  *   run count; give one or both. The tap binds branch + head + the flag set + N and is used once by pre-pr.mjs or cr-fix.mjs (lib/cap-override.mjs).
@@ -455,7 +456,12 @@ function readSummaryFor(prHead) {
 
 /** True when a go or go-kept row of the seat is at exactly this head. Any read error is false: the question is then asked. */
 function goRowAt(head) {
-  try { return Boolean(head) && ['go', 'go-kept'].some((kind) => readRows({ kind, head }).length > 0); } catch { return false; }
+  try { return Boolean(head) && readRows({ head }).some(({ row }) => ['go', 'go-kept'].includes(row.kind) && row.result === 'PASS'); } catch { return false; }
+}
+
+/** True when decisions.enforce is true. With the flag false the gate only warns, so the question is then asked. */
+function isEnforced() {
+  try { return JSON.parse(readFileSync(path.join(ROOT, 'review-router.config.json'), 'utf8'))?.decisions?.enforce === true; } catch { return false; }
 }
 
 /** True when the folder is a CCv3 checkout (the standing yes is for CCv3 only). An unreadable folder is false. */
@@ -463,17 +469,19 @@ function isCcv3Folder() {
   try { return canonRepo(repoOfFolder(process.cwd(), { ccv3Root: ROOT, defaultRepo: DEFAULT_REPO }), DEFAULT_REPO) === DEFAULT_REPO; } catch { return false; }
 }
 
-/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now, ccv3, goRow } for open-pr. */
+/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now, ccv3, goRow, enforced } for open-pr. */
 export async function gatherOpenPr({ branch }) {
   const t = branchTarget(branch, process.cwd());
   const stamp = readStamp();
   const results = Array.isArray(stamp?.results) ? stamp.results : [];
   const cli = results.find((r) => r.step === 'coderabbit');
   const left = await capLeft();
+  const ccv3 = isCcv3Folder();
+  const goRow = ccv3 && stamp?.head === t.head && goRowAt(t.head); // the store scan is slow: only when the skip can happen
   return {
     branch: t.name, head: t.head, missing: t.missing === true, stampHead: stamp?.head ?? null, stampAt: stamp?.at ?? null,
     rows: results.length, fails: results.filter((r) => r.status === 'FAIL').length, change: readChange(stamp), cliDetail: cli?.detail ?? null, costUsd: costOfDetail(cli?.detail),
-    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(), ccv3: isCcv3Folder(), goRow: goRowAt(t.head),
+    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(), ccv3, goRow, enforced: isEnforced(),
   };
 }
 
@@ -632,7 +640,7 @@ export function planOf(step, data, args) {
     const ok = data.stampHead && data.fails === 0 && String(data.stampHead).toLowerCase() === String(data.head).toLowerCase();
     // The standing yes (Dave, 12-08): decision-gate allows the create with no tap. A question here would spend a tap it does not need.
     // This is no check: decision-gate stays the only judge, and after its deny --gate-denied asks the tap.
-    if (ok && data.ccv3 === true && data.goRow === true && args?.gateDenied !== true) {
+    if (ok && data.ccv3 === true && data.goRow === true && data.enforced === true && args?.gateDenied !== true) {
       return { refuse: 'No question needed: run the draft create alone (the form is in "Standing yes for a draft open"). Ask only if decision-gate denies it, with ship-ask open-pr --gate-denied --json.' };
     }
     return { spec: ok ? openPrSpec(data) : rerunPrePrSpec(data), key: decisionKey({ branch: data.branch }), head: data.head, tree: null };

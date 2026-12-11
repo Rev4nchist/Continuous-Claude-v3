@@ -154,12 +154,12 @@ command. A script builds each question, so you do not choose the options or thei
 | Step | Header | Get the question | The first option runs |
 |---|---|---|---|
 | 1 Commit and push | `Commit`, or `Push` when nothing is staged | `node scripts/github/ship-ask.mjs commit-and-push --msg <file> --json` | `git commit -F <file> && pwsh -File scripts/git-safe.ps1 push fork <branch>` in one command. "Push only" runs the push alone |
-| 2 Open the PR | `Open PR` | `node scripts/github/ship-ask.mjs open-pr --json` | `gh api .../pulls -X POST -F draft=true -F body=@<file>` |
+| 2 Open the PR | `Open PR` | `node scripts/github/ship-ask.mjs open-pr --json` (after a gate deny: add `--gate-denied`) | `gh api .../pulls -X POST -F draft=true -F body=@<file>` |
 | 3 Review choice | `PR #<N>` | call `pr_checkpoint {pr}`; with `checkpoint.ledger` true it returns the question | the tool records his pick (call it again after the answer) |
 | 4 Paid round | `Paid round` | `node scripts/github/ship-ask.mjs paid-round --pr <N> --json` | nothing: the first option is "No, keep it free". A Yes row exists only on cr-paid ALLOW; ESCALATE or no verdict gives "No" and "Stop here" |
 | 5 Land | `Land` | `node scripts/github/ship-ask.mjs land --pr <N> --json` | `pwsh -File scripts/github/land-pr.ps1 -Pr <N>` |
 
-- A ship-ask exit code other than 0 means no question can be asked (the reason is on stderr). Do not ask.
+- A ship-ask exit code other than 0 means no question can be asked (the reason is on stderr). Do not ask. "No question needed" means run the draft create alone.
 - The `decision-ledger` hook records only an exact option label. Free text, Esc, a timeout, an empty answer or
   an array records nothing. The hook then says "re-ask n of 2". Ask again, at most 2 times. After that, say
   "Nothing was recorded" and stop. The PR stays a draft.
