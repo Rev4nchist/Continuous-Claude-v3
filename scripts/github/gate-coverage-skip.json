@@ -416,10 +416,6 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
-      "path": "scripts/checks/parser-fixtures.test.mjs",
-      "reason": "pre-pr gate only; CI has no step"
-    },
-    {
       "path": "scripts/checks/typecheck-changed.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },

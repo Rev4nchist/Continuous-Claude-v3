@@ -543,7 +543,27 @@ export const SURFACES = [
   // Card prepr-tap-table-check. docs/coordination/seat-rules.md has rows generated from STORE_STEP (ship-ask.mjs) and STEPS (lib/decisions.mjs).
   // CI job coordination-db fails on a drifted row (tap-table.test.mjs R1, R18), but the 'coordination' surface above only fires on
   // scripts/coordination/**. PR 882 (c9657a21) passed pre-pr and failed CI for that reason. The check ends in well under a second.
-  { id: 'tap-table', globs: ['scripts/github/ship-ask.mjs', 'scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'], gates: [cheapGate('tap-table-check', 'scripts/coordination/tap-table.mjs', ['--check'])] },
+  // The built static guards (card guards-wire-ci). Each row lists the files its guard reads; CI runs the same commands.
+  { id: 'hook-contract', globs: ['.claude/hooks/src/**', '.claude/hooks/dist/**', '.claude/settings.json.template', 'scripts/hooks/hook-contract-guard.mjs'], gates: [cheapGate('hook-contract', 'scripts/hooks/hook-contract-guard.mjs')] },
+  {
+    id: 'liveness-predicate',
+    // The GUARDED list of the guard, and the guard itself.
+    globs: ['.claude/hooks/src/shared/db-utils-pg.ts', '.claude/hooks/src/lane-context.ts', 'scripts/coordination/lane.mjs', 'scripts/coordination/render-board.mjs',
+      'opc/scripts/dashboard/routers/file_claims.py', 'opc/scripts/core/cleanup_sessions.py', 'scripts/coordination/t3-to-seat.mjs', 'scripts/coordination/liveness-predicate-guard.mjs'],
+    gates: [cheapGate('liveness-predicate', 'scripts/coordination/liveness-predicate-guard.mjs')],
+  },
+  {
+    id: 'lane-path',
+    globs: ['CONTEXT.md', 'CLAUDE.md', 'COORDINATION.md', 'AGENTS.md', '.claude/hooks/src/**', '.claude/rules-src/**', '.claude/rules-ondemand/**', '.claude/skills/**', 'scripts/coordination/lane-path-guard*'],
+    gates: [cheapGate('lane-path', 'scripts/coordination/lane-path-guard.mjs')],
+  },
+  { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
+  {
+    id: 'opc-lint',
+    globs: ['opc/**', 'scripts/ratchets/opc-lint-*', 'scripts/ratchets/opc-ruff-baseline.json', 'scripts/ratchets/opc-mypy-baseline.json'],
+    gates: [nodeGate('opc-ruff', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'ruff'], { timeoutMs: 3 * MIN }), nodeGate('opc-mypy', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'mypy'], { timeoutMs: 10 * MIN })],
+  },
+  { id: 'tap-table', globs: ['scripts/github/ship-ask.mjs','scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'], gates: [cheapGate('tap-table-check', 'scripts/coordination/tap-table.mjs', ['--check'])] },
   { id: 'sync', globs: ['scripts/sync-to-active*', 'scripts/sync-claude.sh'], gates: [{ id: 'sync-cursor-test', cmd: 'bash', args: ['scripts/sync-to-active-cursor.test.sh'], cwd: '.', timeoutMs: 5 * MIN }] },
   {
     // The same files as the CI job coordination-db (.github/workflows/ccv3-checks.yml), named one by one: a missing file

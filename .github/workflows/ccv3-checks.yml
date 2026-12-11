@@ -52,6 +52,24 @@ jobs:
         run: node --test scripts/ratchets/review-skip-sync.test.mjs
       - name: review-router unit tests
         run: node --test scripts/github/review-router.test.mjs
+      # The built static guards (card guards-wire-ci). pre-pr runs the same commands for the files each one reads.
+      - name: hook contract guard (the registrations of the repo template; a runner has no live settings)
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          h="$RUNNER_TEMP/guard-home"
+          mkdir -p "$h/.claude"
+          cp .claude/settings.json.template "$h/.claude/settings.json"
+          HOME="$h" node scripts/hooks/hook-contract-guard.mjs
+      - name: liveness predicate guard
+        run: node scripts/coordination/liveness-predicate-guard.mjs
+      - name: lane path guard (no bare relative lane.mjs in model-run text)
+        run: node scripts/coordination/lane-path-guard.mjs
+      - name: migration SQL stays in the agentic_os schema
+        run: node apps/agentic-os/scripts/check-migration-sql.mjs
+      - name: guard wiring and opc lint ratchet unit tests
+        timeout-minutes: 5
+        run: node --test scripts/ratchets/opc-lint-ratchet.test.mjs scripts/ratchets/ccv3-checks-guards-wire.test.mjs scripts/github/pre-pr-config-surface.test.mjs
       - name: tdd skill tidy unit tests
         run: node --test scripts/skills/tdd-tidy.test.mjs
       - name: fleetops-refresh upload unit tests
@@ -314,7 +332,7 @@ jobs:
   # up to 3 (start Postgres) and 8 (run) minutes after it. The probes themselves take about 20 seconds.
   coordination-db:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     services:
       postgres:
         # pgvector 0.8.7 on Postgres 16, built 2026-10-01: the same bits as the dev database in docker/docker-compose.yml.
@@ -523,7 +541,7 @@ jobs:
         run: |
           bash scripts/ratchets/changed-files.sh "$BASE_SHA" > "$RUNNER_TEMP/opc-changed.txt"
           # Besides opc/: the files outside it that passing opc tests read (counsel T1) and the script that lists the changed files.
-          if grep -zqE '^(opc/|scripts/ratchets/opc-pytest-|scripts/ratchets/changed-files\.sh$|docker/init-schema\.sql$|scripts/sync-to-active\.sh$|scripts/verify-setup\.sh$|\.claude/settings\.json\.template$|\.claude/templates/|\.github/workflows/ccv3-checks\.yml$)' "$RUNNER_TEMP/opc-changed.txt"; then
+          if grep -zqE '^(opc/|scripts/ratchets/opc-pytest-|scripts/ratchets/opc-lint-|scripts/ratchets/opc-ruff-|scripts/ratchets/opc-mypy-|scripts/ratchets/changed-files\.sh$|docker/init-schema\.sql$|scripts/sync-to-active\.sh$|scripts/verify-setup\.sh$|\.claude/settings\.json\.template$|\.claude/templates/|\.github/workflows/ccv3-checks\.yml$)' "$RUNNER_TEMP/opc-changed.txt"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -628,6 +646,49 @@ jobs:
             exit 1
           fi
           node scripts/ratchets/opc-pytest-ratchet.mjs --report "$RUNNER_TEMP/opc-junit.xml" --baseline scripts/ratchets/opc-pytest-baseline.json "${prev[@]}"
+      - name: opc ruff ratchet (new findings fail, the baseline may only shrink)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' && steps.opc-sync.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          prev=()
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if git cat-file -e "${BASE_SHA}:scripts/ratchets/opc-ruff-baseline.json" 2>/dev/null; then
+              git show "${BASE_SHA}:scripts/ratchets/opc-ruff-baseline.json" > "$RUNNER_TEMP/opc-base-ruff.json"
+              prev=(--prev "$RUNNER_TEMP/opc-base-ruff.json")
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check cannot run."
+            exit 1
+          fi
+          node scripts/ratchets/opc-lint-run.mjs --tool ruff "${prev[@]}"
+      - name: opc mypy ratchet (new findings fail, the baseline may only shrink)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' && steps.opc-sync.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          prev=()
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if git cat-file -e "${BASE_SHA}:scripts/ratchets/opc-mypy-baseline.json" 2>/dev/null; then
+              git show "${BASE_SHA}:scripts/ratchets/opc-mypy-baseline.json" > "$RUNNER_TEMP/opc-base-mypy.json"
+              prev=(--prev "$RUNNER_TEMP/opc-base-mypy.json")
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check cannot run."
+            exit 1
+          fi
+          node scripts/ratchets/opc-lint-run.mjs --tool mypy "${prev[@]}"
+      # parser-fixtures drives every registered parser with its inputs: about 3 minutes, too long for the ratchets job.
+      - name: parser fixtures
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: node --test scripts/checks/parser-fixtures.test.mjs
 
   trivy:
     runs-on: ubuntu-latest
