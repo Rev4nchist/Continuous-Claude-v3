@@ -330,6 +330,17 @@ test('wU: a .claudedocs that leads into another worktree keeps the folder and it
     assert.deepEqual([row.action, row.proof], ['keep', 'saved'], JSON.stringify(row));
     assert.equal(readFileSync(path.join(src, 'out.txt'), 'utf8'), 'proof', `${name}: the evidence is still there`);
   }
+  // A link whose target is gone has no real path: the folder is refused before any change, not at the copy.
+  for (const [name, at] of [['wt-sib-dangling', (r) => path.join(r, '.claudedocs')], ['wt-dest-dangling', (r) => path.join(r, '.claudedocs', 'e2e-wt-dest-dangling')]]) {
+    const p = makePrimary(); const dir = addWt(p, name);
+    const src = path.join(dir, '.claude', 'cache', 'e2e'); mkdirSync(src, { recursive: true }); writeFileSync(path.join(src, 'out.txt'), 'proof');
+    mkdirSync(path.dirname(at(p.root)), { recursive: true });
+    const gone = mkdtempSync(path.join(tmp, 'gone-')); symlinkSync(gone, at(p.root), 'junction'); rmSync(gone, { recursive: true });
+    age(dir, 3);
+    const row = rowOf(run(opts(p)), name);
+    assert.deepEqual([row.action, row.proof], ['keep', 'saved'], JSON.stringify(row));
+    assert.match(row.reason, /nothing is removed/);
+  }
 });
 
 // wP: the shape of the pre-pr cli-smoke gate. The script is copied with its sibling folders into a folder that has no .git, and runs with no
