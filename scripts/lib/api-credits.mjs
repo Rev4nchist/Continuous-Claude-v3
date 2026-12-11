@@ -3,7 +3,7 @@
 // A caller names a workload, never a pool or a key. Order of a send: check, build the bytes, scrub them, reserve dollars, send once.
 // - The two pool variables (keyName in api-ledger.mjs) are read at call time and sent only in x-api-key. Never ANTHROPIC_API_KEY.
 //   Refused when either name exists at User or Machine level (a launcher puts the key into this process only).
-// - Live is explicit: without live: true the caller must inject a transport.
+// - Live is explicit: without live: true the caller must inject a transport. With live: true no other option is accepted.
 // - Zero transport retries. A result nobody knows is money spent.
 //
 // CLI: node scripts/lib/api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH
@@ -115,12 +115,15 @@ const unbilled = (status) => status === 529 || (status >= 400 && status < 500 &&
 // ---------- the client ----------
 
 export function settings(options) {
-  const { live = false, transport } = options;
-  if (!live && !transport) throw new Error('api-credits: a transport is needed unless live: true is passed');
+  const { live = false, ...seams } = options;
+  const given = Object.keys(seams).filter((k) => seams[k] !== undefined);
+  if (live && given.length) throw new Error(`api-credits: live mode takes no ${given.join(', ')}: only the defaults run`);
+  if (!live && !seams.transport) throw new Error('api-credits: a transport is needed unless live: true is passed');
+  // Without live the env is empty: the real key never reaches an injected transport by default.
   return {
-    live, transport: transport ?? liveTransport(), env: process.env, now: Date.now, readIdList: undefined,
+    live, requireConsole: live, transport: live ? liveTransport() : undefined, env: live ? process.env : {}, now: Date.now, readIdList: undefined,
     root: path.join(os.homedir(), 'continuous-claude'), stateDir: path.join(os.homedir(), '.claude', 'state'),
-    levelCheck: registryLevelCheck(), pricesPath: PRICES, ...Object.fromEntries(Object.entries(options).filter(([k, v]) => v !== undefined && k !== 'transport')),
+    levelCheck: registryLevelCheck(), pricesPath: PRICES, ...Object.fromEntries(given.map((k) => [k, seams[k]])),
   };
 }
 
@@ -152,7 +155,7 @@ async function prepare(s, workload, bodies, payload, paths) {
   const level = await s.levelCheck();
   if (level) return refuse('level', level);
   if (!s.env[POOLS[pool].keyName]) return refuse('key', `${POOLS[pool].keyName} is not in this process`);
-  const stale = s.live ? consoleProblem(readState(stateFile(s.stateDir, pool)), s.now(), POOLS[pool].anchorDay) : null;
+  const stale = s.requireConsole ? consoleProblem(readState(stateFile(s.stateDir, pool)), s.now(), POOLS[pool].anchorDay) : null;
   return stale ? refuse('console', stale) : { ok: true, pool, bytes, prices };
 }
 
