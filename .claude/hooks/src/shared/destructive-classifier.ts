@@ -704,6 +704,8 @@ const HEREDOC_SIZE_BAR = 20_000;
 export const BIG_HEREDOC_PATTERN = 'large command with a heredoc';
 // Set at each depth-0 call. Its own flag: "heredocs" means "do not blank this text again" and must not carry the size state.
 let wholeCommandOverBar = false;
+// Set at each depth-0 call: when the whole call started. The line reading stops at this deadline.
+let wholeCommandStart = 0;
 
 const splitCommand = (command: string): string[] => parseExecutable(command).segments;
 // The EAS and Expo program names as whole words. `eas.json` is a file, not the CLI.
@@ -986,6 +988,7 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   // command, so over the bar the extra reading runs at no depth and a large nested command costs what the other readings cost.
   const overBar = depth === 0 && typeof command === 'string' && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
   if (depth === 0) wholeCommandOverBar = overBar;
+  if (depth === 0) wholeCommandStart = performance.now();
   try {
     hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
@@ -1000,23 +1003,30 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
     ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null)
     // Over the bar the extra reading did not run: a heredoc command that names a guarded verb asks on its raw text.
     ?? (overBar && namesGuardedVerb(command, tool) ? failed ?? BIG_HEREDOC_PATTERN : null)
-    ?? namesLineCall(command, tool) ?? failed;
+    ?? failed ?? namesLineCall(command, tool);
 }
 
 /**
  * Card guard-raw-text-backstop: each line of the raw text, and each continuation-joined line, read ALONE by the same
  * patterns. A quote, comment, case or heredoc state that is read wrong on one line cannot hide a row on another, so no
- * test for "is the reading unsure" is needed. Add-only and last. Its one exemption is the literal .md or .txt document of
- * blankDocHeredocBody. Bash only: a PowerShell here-string line would newly ask. It runs only when the raw text holds a
- * heredoc or a case word, the two states the reading has lost its place in; a plain multi-line string stays data.
+ * test for "is the reading unsure" is needed. Add-only and last: a parse error or another reading answers first. Its one
+ * exemption is the literal .md or .txt document of blankDocHeredocBody. It runs for a Bash reading only (a PowerShell
+ * here-string line would newly ask; desktop-commander text is read as Bash), and only when the joined text holds a
+ * heredoc opener or a case ... in, the two states the reading has lost its place in. A multi-line string in such a
+ * command is read line by line too, so it can ask without need. A hook past its time limit asks nothing, so the
+ * reading stops at a deadline for the whole call and asks.
  */
-const LOST_STATE_HINT = /<<|\bcase\b/;
+const LOST_STATE_HINT = /(?<!<)<<(?!<)|\bcase\s+(?:"[^"\n]*"|\S+)\s+in\b/;
+const LINE_DEADLINE_MS = 2_500;
+export const LINE_BUDGET_PATTERN = 'command too large to read line by line';
 function namesLineCall(command: string, tool: string): string | null {
   if (tool === 'PowerShell' || !LOST_STATE_HINT.test(normalizeEscapes(command, tool))) return null;
   const text = blankDocHeredocBody(command);
   const lines = new Set([...text.split('\n'), ...normalizeEscapes(text, tool).split('\n')]);
   lines.delete(command); // one line, already read
+  const stopAt = wholeCommandStart + LINE_DEADLINE_MS; // counted from the start: the other readings spend time too
   for (const line of lines) {
+    if (performance.now() > stopAt) return LINE_BUDGET_PATTERN;
     const hit = classifyDestructive(line, 1, tool, false);
     if (hit) return hit;
   }

@@ -1291,6 +1291,7 @@ function neutralizeHeredocBodies(command) {
 var HEREDOC_SIZE_BAR = 2e4;
 var BIG_HEREDOC_PATTERN = "large command with a heredoc";
 var wholeCommandOverBar = false;
+var wholeCommandStart = 0;
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
@@ -1464,6 +1465,7 @@ function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true)
   let failed = null;
   const overBar = depth === 0 && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
   if (depth === 0) wholeCommandOverBar = overBar;
+  if (depth === 0) wholeCommandStart = performance.now();
   try {
     hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
@@ -1471,15 +1473,19 @@ function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true)
   }
   if (hit || typeof command !== "string") return hit ?? failed;
   if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && namesGuardedVerb(command, tool) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? namesLineCall(command, tool) ?? failed;
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && namesGuardedVerb(command, tool) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed ?? namesLineCall(command, tool);
 }
-var LOST_STATE_HINT = /<<|\bcase\b/;
+var LOST_STATE_HINT = /(?<!<)<<(?!<)|\bcase\s+(?:"[^"\n]*"|\S+)\s+in\b/;
+var LINE_DEADLINE_MS = 2500;
+var LINE_BUDGET_PATTERN = "command too large to read line by line";
 function namesLineCall(command, tool) {
   if (tool === "PowerShell" || !LOST_STATE_HINT.test(normalizeEscapes(command, tool))) return null;
   const text = blankDocHeredocBody(command);
   const lines = /* @__PURE__ */ new Set([...text.split("\n"), ...normalizeEscapes(text, tool).split("\n")]);
   lines.delete(command);
+  const stopAt = wholeCommandStart + LINE_DEADLINE_MS;
   for (const line of lines) {
+    if (performance.now() > stopAt) return LINE_BUDGET_PATTERN;
     const hit = classifyDestructive(line, 1, tool, false);
     if (hit) return hit;
   }
