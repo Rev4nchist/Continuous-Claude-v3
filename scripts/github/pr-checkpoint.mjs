@@ -1140,7 +1140,7 @@ function runConfirm(o) {
   // while the PR is a draft (applyPathway needs that), so the draft state says nothing here. A failed read or a moved head: no paid row, the tap is still used.
   const paidCheck = ledger && args.by === 'dave' ? paidYesCheck({ pr, head: facts.head, pathway: args.pathway, label: check.label }) : null;
   // The land decision of the row "No review, land when READY" follows the same order: the PR is read BEFORE the tap is used, the row is written in the step that uses it.
-  const landCheck = ledger && args.by === 'dave' ? landYesCheck({ pr, head: facts.head, pathway: args.pathway, label: check.label, band: args.result.auto?.band }) : null;
+  const landCheck = ledger && args.by === 'dave' ? landYesCheck({ pr, head: facts.head, pathway: args.pathway, label: check.label, band: args.result.auto?.band, repo: o['--repo'] }) : null;
   let used = null;
   if (ledger && args.by === 'dave') {
     // The tap must be the one that was read (label AND time), and its row must still be a row of the question at THIS clock (a free slot can go while the lock waits).
@@ -1186,8 +1186,10 @@ function prHeadCheck({ pr, head, gh }) {
  * of the question is HIGH or CRITICAL. Returns null when none is due, { ok: true } when the PR head read from GitHub now is the picked head, or { ok: false, why }.
  * The row itself is written by decisionUse in the step that uses the tap up, with the stamp of that tap (no tapAt or entry stamp: no row).
  */
-export function landYesCheck({ pr, head, pathway, label, band, gh = ghRunner(process.env, PAID_VIEW_TIMEOUT_MS) }) {
+export function landYesCheck({ pr, head, pathway, label, band, repo, gh = ghRunner(process.env, PAID_VIEW_TIMEOUT_MS) }) {
   if (pathway !== 'none' || !isLandRowLabel(label) || !['HIGH', 'CRITICAL'].includes(band)) return null;
+  // The land decision is stored under the CCv3 key. A pick for another repo writes none: its PR number would fall on a CCv3 PR.
+  if (repo !== undefined && String(repo).toLowerCase() !== DEFAULT_REPO.toLowerCase()) return null;
   return prHeadCheck({ pr, head, gh });
 }
 

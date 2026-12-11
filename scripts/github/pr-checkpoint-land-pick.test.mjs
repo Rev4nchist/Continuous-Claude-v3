@@ -7,7 +7,9 @@
 //   the row is missing at HIGH or CRITICAL, or shows at LOW, or makes a 5-option question                          -> LP1, LP2, LP3
 //   the tap on the row records no land decision, or one with another head, label or tap stamp than the tap used up -> LP4
 //   a tap on "No review, land on CI", on a paid row or on the wait row writes a land decision                      -> LP5
-//   a moved PR head, an unreadable PR, a tap with no entry stamp or a wrong repo still writes the land decision     -> LP6, LP7
+//   a moved PR head, an unreadable PR or a tap with no entry stamp still writes the land decision                    -> LP6, LP7
+//   a confirm that names another repo writes a land decision under the CCv3 key                                      -> LP13
+//   a later pick of another pathway leaves the earlier land decision; a drop is not one update                       -> LP11, LP12
 //   --by auto or --by default writes a land decision                                                                -> LP8
 //   land-decision.mjs does not accept the row, or does not use it up                                                -> LP9
 //   a return to draft leaves the land decision of the pick, or removes a Land-screen tap                            -> LP10
@@ -73,7 +75,7 @@ function setup({ capacity = null, labels = [], paths = FIVE } = {}) {
   const ask = () => { const r = run(['--json', '--pr', String(PR)]); assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`); return JSON.parse(r.stdout).ledger.ask; };
   const confirm = (pathway, over = {}, by = 'dave') => run(['--confirm', pathway, '--by', by, '--body', bodyFile, '--pr', String(PR)], over);
   const drop = () => spawnSync(process.execPath, [ENGINE, '--drop-taps', '--pr', String(PR)], { encoding: 'utf8', cwd: dir, env: env() });
-  return { ask, confirm, drop, pathwayFile: path.join(state, 'pathway.json') };
+  return { ask, confirm, drop, run, bodyFile, pathwayFile: path.join(state, 'pathway.json') };
 }
 
 const labelOf = (spec, re) => spec.options.find((o) => re.test(o.label))?.label;
@@ -220,6 +222,13 @@ test('LP11: a later pick of another pathway at the same head removes the land de
   tap(labelOf(s.ask(), /^CodeRabbit review/), 'cli');
   assert.equal(s.confirm('coderabbit', { FAKE_GH_HEAD: HEAD }).status, 0);
   assert.equal(D.decisionRowRead(land())?.label, 'Land now (Recommended)', 'the Land-screen tap stays');
+});
+
+test('LP13: a confirm that names another repo writes no land decision under the CCv3 key', () => {
+  const t = setup();
+  tap(labelOf(t.ask(), ROW), 'cli');
+  t.run(['--confirm', 'none', '--by', 'dave', '--body', t.bodyFile, '--pr', String(PR), '--repo', 'acme/app-x'], { FAKE_GH_HEAD: HEAD });
+  assert.equal(D.decisionRowRead(land()), null, 'no land decision for an app repo PR number');
 });
 
 test('LP12: dropKey with landPick removes review, paid-round and pick land rows in one update, and keeps a Land-screen tap', () => {
