@@ -317,6 +317,21 @@ test('wT: a destination that is a link, or resolves into the worktree, keeps the
   symlinkSync(inside, path.join(viaParent.p.root, '.claudedocs'), 'junction'); check(viaParent, 'wt-link-parent');
 });
 
+// wU: accept a copy target outside the primary's own .claudedocs -> the "copy" sits in another removable worktree and dies with it.
+test('wU: a .claudedocs that leads into another worktree keeps the folder and its evidence, with or without a copy there', () => {
+  for (const [name, withCopy] of [['wt-sib-copied', true], ['wt-sib-new', false]]) {
+    const p = makePrimary(); const dir = addWt(p, name); const other = addWt(p, `${name}-other`);
+    const src = path.join(dir, '.claude', 'cache', 'e2e'); mkdirSync(src, { recursive: true }); writeFileSync(path.join(src, 'out.txt'), 'proof');
+    const inside = path.join(other, '.claude', 'cache', 'docs'); mkdirSync(inside, { recursive: true });
+    if (withCopy) { mkdirSync(path.join(inside, `e2e-${name}`)); writeFileSync(path.join(inside, `e2e-${name}`, 'out.txt'), 'proof'); }
+    symlinkSync(inside, path.join(p.root, '.claudedocs'), 'junction');
+    age(dir, 3); age(other, 3);
+    const row = rowOf(run(opts(p)), name);
+    assert.deepEqual([row.action, row.proof], ['keep', 'saved'], JSON.stringify(row));
+    assert.equal(readFileSync(path.join(src, 'out.txt'), 'utf8'), 'proof', `${name}: the evidence is still there`);
+  }
+});
+
 // wP: the shape of the pre-pr cli-smoke gate. The script is copied with its sibling folders into a folder that has no .git, and runs with no
 // arguments from a temp cwd and a temp HOME. It must end with one fail-closed line, a non-zero exit and no stack frame.
 // Breaks it: the git worktree list failure is thrown out of main() again (an uncaught error with a stack frame, as at fa78c48b).
