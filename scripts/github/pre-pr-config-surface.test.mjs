@@ -30,9 +30,10 @@ test('CS3: the skip-list gate fails on a planted drift and passes on the repo co
   assert.ok(gate, 'no review-skip-sync gate');
   const dir = mkdtempSync(path.join(tmpdir(), 'config-surface-'));
   try {
-    for (const rel of ['REVIEW.md', '.coderabbit.yaml', '.greptile/config.json', 'scripts/ratchets/review-skip-sync.mjs']) {
+    // The script imports from scripts/ratchets/lib, so the whole folder goes along.
+    for (const rel of ['REVIEW.md', '.coderabbit.yaml', '.greptile/config.json', 'scripts/ratchets']) {
       mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-      cpSync(path.join(ROOT, rel), path.join(dir, rel));
+      cpSync(path.join(ROOT, rel), path.join(dir, rel), { recursive: true });
     }
     const run = () => spawnSync(process.execPath, gate.args, { cwd: dir, encoding: 'utf8', windowsHide: true });
     assert.equal(run().status, 0, run().stderr);
