@@ -415,6 +415,17 @@ test('H21: a line count that equals a listed number does not withhold a PASS det
   assert.ok(!/withheld/.test(r.stdout));
 });
 
+test('H22: a summary with no Impact line raises no FLAG and exits 0', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  write(repo.dir, '.claude/cache/pre-pr/summary.md', [
+    'Branch: work', `Head: ${git(repo.dir, 'rev-parse', 'HEAD')}`, 'Base: main', 'Problem: demo problem', 'Change: demo change.',
+    'You will see: nothing.', 'Risk: Low, test only.', 'Not included: nothing.',
+  ].join('\n') + '\n');
+  const r = e.run(['--body', e.body], { noSummary: true });
+  assert.equal(r.status, 0, r.all);
+  assert.ok(!/^FLAG summary/m.test(r.stdout), r.stdout);
+});
+
 test('H20: a summary detail that holds a listed id is withheld, the FLAG line stays', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
   write(repo.dir, '.claude/cache/pre-pr/summary.md', [

@@ -390,10 +390,10 @@ test('IM1: summaryFieldsOf returns the first Impact value, or null', () => {
   assert.equal(summaryFieldsOf('**Impact:** bold form\n').impact, 'bold form');
 });
 
-test('IM2: a missing Impact line is a NOTE that names it, never a FAIL, and the summary stays ok', () => {
+test('IM2: a missing Impact line alone is a PASS with a note that names it, never a FAIL', () => {
   const dir = makeRepo();
   const r = check(dir, textOf(FIELDS(headOf(dir), { Impact: undefined })));
-  assert.equal(r.result.status, 'NOTE');
+  assert.equal(r.result.status, 'PASS');
   assert.equal(r.ok, true);
   assert.match(all(r), /Impact/);
 });
@@ -422,4 +422,14 @@ test('IM5: a long Impact sentence and its words count against the file cap are N
   const r = check(dir, textOf(FIELDS(headOf(dir), { Impact: long })));
   assert.equal(r.result.status, 'NOTE');
   assert.match(all(r), /sentence in Impact has 25 words/);
+  const huge = check(dir, textOf(FIELDS(headOf(dir), { Impact: `${Array.from({ length: 125 }, () => 'word').join(' ')}.` })));
+  assert.match(all(huge), /the file has \d+ words \(limit 120\)/, 'Impact words count against the file cap');
+});
+
+test('IM6: with another note and no Impact line, the other note stays first', () => {
+  const dir = makeRepo();
+  const r = check(dir, textOf(FIELDS(headOf(dir), { Impact: undefined, Change: `${Array.from({ length: 25 }, () => 'word').join(' ')}.` })));
+  assert.equal(r.result.status, 'NOTE');
+  assert.match(r.result.detail, /^(Change has|a sentence in Change)/);
+  assert.match(all(r), /Impact/);
 });
