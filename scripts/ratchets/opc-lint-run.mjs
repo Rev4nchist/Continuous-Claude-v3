@@ -30,6 +30,8 @@ function fail(message) {
   process.exit(1);
 }
 if (tool !== 'ruff' && tool !== 'mypy') fail('usage: --tool ruff|mypy [--prev <baseline>]');
+// A --prev with no value must not turn the shrink check off in silence.
+if (argv.includes('--prev') && (!prev || prev.startsWith('--'))) fail('--prev needs a baseline file');
 
 function primaryRoot() {
   const r = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
@@ -57,7 +59,7 @@ const run = (args) => {
   return r;
 };
 // The version in the log shows a gap between this venv and the uv.lock of the branch.
-process.stdout.write(`opc-lint-run: ${run(['--version']).stdout}`);
+console.log(`opc-lint-run: ${(run(['--version']).stdout ?? 'no version output').trim()}`);
 const work = mkdtempSync(path.join(tmpdir(), 'opc-lint-run-'));
 const save = (name, text) => {
   const file = path.join(work, name);

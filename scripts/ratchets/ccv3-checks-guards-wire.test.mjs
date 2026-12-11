@@ -120,7 +120,6 @@ test('GW7: every file a guard reads runs its gate', () => {
 test('GW8: no guard step is switched off, and the lane-path baseline of CI is the one of the base branch', () => {
   const live = job('ratchets').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
   assert.doesNotMatch(live, /\|\| true|continue-on-error/);
-  assert.match(live, /lane-path-guard\.mjs "\$\{base\[@\]\}"/);
   assert.match(live, /git show "\$\{BASE_SHA\}:scripts\/coordination\/lane-path-guard\.baseline\.json"/);
 });
 

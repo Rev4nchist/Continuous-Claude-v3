@@ -58,14 +58,13 @@ jobs:
         run: node scripts/ratchets/hook-contract-template.mjs
       - name: liveness predicate guard
         run: node scripts/coordination/liveness-predicate-guard.mjs
-      # The baseline of the base branch, when this checkout can read it: a pull request cannot raise its own limit.
+      # The guard reads the baseline of this checkout, and that baseline may not grow against the base branch.
       - name: lane path guard (no bare relative lane.mjs in model-run text)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          base=()
           # This job checks out one commit: fetch the base commit. A pull request that cannot read it fails.
           if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             git fetch --quiet --depth=1 origin "$BASE_SHA" || echo "the base commit was not fetched"
@@ -73,13 +72,15 @@ jobs:
           if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             if git cat-file -e "${BASE_SHA}:scripts/coordination/lane-path-guard.baseline.json" 2>/dev/null; then
               git show "${BASE_SHA}:scripts/coordination/lane-path-guard.baseline.json" > "$RUNNER_TEMP/lane-path-base.json"
-              base=(--baseline "$RUNNER_TEMP/lane-path-base.json")
+              node scripts/ratchets/baseline-no-growth.mjs --base "$RUNNER_TEMP/lane-path-base.json" --own scripts/coordination/lane-path-guard.baseline.json
             fi
           elif [ "$EVENT_NAME" = "pull_request" ]; then
             echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check cannot run."
             exit 1
+          else
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check is SKIPPED on this push."
           fi
-          node scripts/coordination/lane-path-guard.mjs "${base[@]}"
+          node scripts/coordination/lane-path-guard.mjs
       - name: migration SQL stays in the agentic_os schema
         run: node apps/agentic-os/scripts/check-migration-sql.mjs
       - name: guard wiring and opc lint ratchet unit tests
