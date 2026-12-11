@@ -1,0 +1,19 @@
+{
+  "reason": "Hook sources that read stdin and that .claude/settings.json.template does not register, on ddc03e95 (card llm-rules-to-semgrep). Some are machine-local by design, some are CLIs. The list may only shrink.",
+  "unregistered": [
+    "bus-session-populator",
+    "checkpoint-shapes-cli",
+    "coderabbit-guard",
+    "git-auto-commit",
+    "heartbeat",
+    "linear-branch-context",
+    "memory-awareness",
+    "permission-auto-allow",
+    "pre-compact-dispatcher",
+    "sentry-deploy-release",
+    "sentry-error-context",
+    "t3-advisory-guard",
+    "user-confirmation-detector",
+    "vercel-deploy-context"
+  ]
+}
