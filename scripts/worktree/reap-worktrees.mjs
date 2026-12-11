@@ -17,7 +17,7 @@
  *            .mypy_cache, .tldr, .claude/cache/**, a .claude/settings.local.json that holds only what local-settings.mjs writes, and the
  *            apps/agentic-os build output (.next, .next-e2e*, test-results, playwright-report, next-env.d.ts, and an AGENTS.md that starts with the Next.js rules marker)
  *   saved    .claude/cache/e2e is copied to <root>/.claudedocs/e2e-<name>; an existing copy keeps the folder unless it holds every
- *            source file byte for byte (then nothing is copied)
+ *            source file byte for byte (then nothing is copied). A link at .claudedocs or at the destination keeps the folder
  *   quiet    the newest file is 24 h old, or a land marker (~/.claude/state/reaper/pending/<name>.json) names the folder
  *   process  no process command line names the folder (one process list per run; an unreadable list keeps every folder)
  *   land     no land runs (the land lock is not held)
@@ -194,15 +194,12 @@ function holdsAll(src, dest) {
 }
 
 /**
- * True when `dest` can stand for saved evidence of the worktree `dir`: it is not itself a link, and it does not resolve into the worktree
- * (through a linked parent too). A destination that does not exist yet is judged by its parent.
+ * True when `dest` (<root>/.claudedocs/e2e-<name>) can stand for saved evidence: neither it nor .claudedocs is a link, so it is a real place
+ * under the primary checkout. A link could lead into a worktree that a run removes, or to nothing.
  */
-function outsideOf(dest, dir) {
-  let isLink = false;
-  try { isLink = lstatSync(dest).isSymbolicLink(); } catch { /* not there yet */ }
-  const resolved = existsSync(dest) ? keyOf(dest) : path.join(keyOf(path.dirname(dest)), path.basename(dest));
-  const at = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  return !isLink && !at.startsWith(`${keyOf(dir)}${path.sep}`);
+function ownDocs(dest) {
+  const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+  return !isLink(path.dirname(dest)) && !isLink(dest);
 }
 
 /** One folder through the proofs. Returns a row. `ctx` carries everything read once per run. */
@@ -241,7 +238,7 @@ function reapOne(ctx, c) {
   const e2eDest = path.join(ctx.root, '.claudedocs', `e2e-${c.leaf}`);
   const hasE2e = existsSync(e2eSrc) && readdirSync(e2eSrc).length > 0;
   const copied = hasE2e && existsSync(e2eDest);
-  if (hasE2e && !outsideOf(e2eDest, c.dir)) return keep('saved', `${path.relative(ctx.root, e2eDest)} is a link or leads into the worktree: nothing is removed`);
+  if (hasE2e && !ownDocs(e2eDest)) return keep('saved', `${path.relative(ctx.root, e2eDest)} or .claudedocs is a link: nothing is removed`);
   if (copied && !holdsAll(e2eSrc, e2eDest)) return keep('saved', `${path.relative(ctx.root, e2eDest)} exists and differs: not overwritten`);
   // quiet
   const landed = existsSync(marker);
