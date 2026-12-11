@@ -34,7 +34,7 @@ import { loadStricterConfig, readMainConfig, stricterFromRead, viewOf } from './
 import { cliCapOf } from './cr-paid.mjs';
 import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOverrideKey, takeCapFlags } from './lib/cap-override.mjs';
 import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key } from './lib/cli-run2.mjs';
-import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/decisions.mjs';
+import { DECISIONS_ENV, LAND_PICK_LABEL, decisionKey, decisionRowRead, decisionsPath, offerWrite } from './lib/decisions.mjs';
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
@@ -611,7 +611,9 @@ export function gatherLand({ pr, repo }, env = process.env) {
   // The record holds a head and no repo (written by pr-checkpoint for a CCv3 PR). It speaks for the CCv3 target only: the same head can stand in an app repo too.
   const mine = repoName === DEFAULT_REPO && record && String(record.head).toLowerCase() === String(s.head).toLowerCase() ? record : null;
   const label = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).find((n) => String(n).startsWith('review:'));
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  // Card high-pick-land-when-ready: a review pick "No review, land when READY" left a land decision at this head (CCv3 only). The Land question has nothing to add.
+  const pickLand = repoName === DEFAULT_REPO && decisionRowRead({ step: 'land', key: decisionKey({ pr }), head: s.head })?.label === LAND_PICK_LABEL;
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {
@@ -665,6 +667,7 @@ export function planOf(step, data, args) {
   if (step === 'paid-round') return { spec: paidRoundSpec(data), key, head: data.head, tree: null };
   if (data.isDraft) return { refuse: `PR #${args.pr} is a draft. Call pr_checkpoint {pr} first: land needs a ready PR.` };
   if (data.prState && data.prState !== 'open') return { refuse: `PR #${args.pr} is ${data.prState}, not open.` };
+  if (data.pickLand === true) return { refuse: `No question needed: Dave's review pick for PR #${args.pr} at ${String(data.head).slice(0, 7)} already says "land when READY". Land once READY is true, with the seat's go. A push voids it and the Land question comes back.` };
   return { spec: landSpec(data), key, head: data.head, tree: null };
 }
 

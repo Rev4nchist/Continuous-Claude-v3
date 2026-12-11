@@ -20,6 +20,15 @@ const RECOMMENDED = ' (Recommended)';
 
 const NAMES = { none: 'No review, land on CI', coderabbit: 'CodeRabbit review', both: 'CodeRabbit + Greptile', wait: 'Keep as draft' };
 
+// Card high-pick-land-when-ready (plan D4): at HIGH and CRITICAL one more row records the pick `none` AND Dave's Land decision for the same head.
+// It is a row of the question, not a pathway of the engine: its value in the offer is `none`; pr-checkpoint.mjs reads the tapped label to see the row.
+const NONE_LAND = 'none-land';
+const LAND_ROW_LABEL = 'No review, land when READY ($0)';
+const LAND_BANDS = ['HIGH', 'CRITICAL'];
+const MAX_ROWS = 4;
+/** True when the tapped label is the row "No review, land when READY". */
+export const isLandRowLabel = (label) => /^No review, land when READY \(\$0\)/.test(String(label ?? ''));
+
 /** A free fact older than this is no longer a fact: the slot may have gone. The same figure as FREE_FACT_MAX_AGE_MS in the mod (model.ts). */
 const FREE_FACT_MAX_AGE_MS = 5 * 60_000;
 /** A checkedAt this far after the clock is clock skew and still fresh. Further ahead it cannot be trusted. The same figure as FUTURE_SKEW_MS in the mod. */
@@ -55,6 +64,7 @@ export function paidCountOf(size) {
 function labelOf(pathway, result, slot) {
   const up = usd(paidCountOf(result.size) * PER_FILE);
   if (pathway === 'none') return 'No review, land on CI ($0)';
+  if (pathway === NONE_LAND) return LAND_ROW_LABEL;
   if (pathway === 'wait') return 'Keep as draft ($0)';
   if (pathway === 'both') return `CodeRabbit + Greptile (may cost up to ${up} + ${GREPTILE_CREDITS} credits)`;
   return slot === 'free' ? 'CodeRabbit now (free slot, $0)' : `CodeRabbit review (may cost up to ${up})`;
@@ -78,10 +88,15 @@ function rowsOf(result, slot) {
   const crs = open.filter((p) => p !== 'none');
   const paid = crs.filter((p) => isPaid(p, slot)).sort((a, b) => Number(b === rec) - Number(a === rec));
   const lead = rec === 'none' ? ['none'] : [];
-  return [...new Set([...lead, 'wait', ...crs.filter((p) => !isPaid(p, slot)), ...paid, ...(open.includes('none') ? ['none'] : [])])];
+  const rows = [...new Set([...lead, 'wait', ...crs.filter((p) => !isPaid(p, slot)), ...paid, ...(open.includes('none') ? ['none'] : [])])];
+  // The land row follows "No review, land on CI", at HIGH and CRITICAL only, and only while the question stays within the 4 options a store offer holds.
+  const at = rows.indexOf('none');
+  if (LAND_BANDS.includes(result.auto?.band) && at >= 0 && rows.length < MAX_ROWS) rows.splice(at + 1, 0, NONE_LAND);
+  return rows;
 }
 
 function describe(pathway, result, first, slot) {
+  if (pathway === NONE_LAND) return 'Records the pick none and your Land decision for this head. The land runs once READY is true, with no Land question. A push voids both. No bot review, $0.';
   const o = result.options.find((x) => x.pathway === pathway);
   const base = pathway === 'wait' ? 'Records nothing. The PR stays a draft.' : one(o?.reason ?? '');
   const spend = isPaid(pathway, slot) ? ' This tap records it and can cost money.' : '';
@@ -111,7 +126,7 @@ export function askSpecOf(pr, result, slotLine, now = Date.now()) {
   const rows = rowsOf(result, slot);
   const rec = recommendedOf(result);
   const options = rows.map((p, i) => ({ label: `${labelOf(p, result, slot)}${p === rec ? RECOMMENDED : ''}`, description: describe(p, result, i === 0, slot) }));
-  const values = Object.fromEntries(rows.map((p, i) => [options[i].label, p]));
+  const values = Object.fromEntries(rows.map((p, i) => [options[i].label, p === NONE_LAND ? 'none' : p]));
   return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine), options, values };
 }
 
@@ -236,8 +251,8 @@ export const ledgerConfirmProblem = (args) => ledgerConfirmCheck(args).problem;
  * `returnRow: true` adds the used row's { label, at, tapAt, entry } to an ok result, read inside the lock before the delete.
  * `paidRound: true` writes the paid-round row of the used tap in the same lock (the result then has `paid`, see decisionUse): the tap and its paid row are one step.
  */
-export function ledgerUse({ pr, head, label, at, check, returnRow = false, paidRound = false, d = store }) {
-  return d.decisionUse({ step: 'review', key: keyOf(pr), head, label, at, check, returnRow, paidRound });
+export function ledgerUse({ pr, head, label, at, check, returnRow = false, paidRound = false, landRow = false, d = store }) {
+  return d.decisionUse({ step: 'review', key: keyOf(pr), head, label, at, check, returnRow, paidRound, landRow });
 }
 
 /**

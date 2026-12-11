@@ -120,6 +120,16 @@ test('SA3: land says "Land now" only when READY; a draft or a closed PR gets no 
   assert.match(m.planOf('land', { ...LAND, prState: 'closed' }, { pr: 349 }).refuse, /closed/);
 });
 
+test('SA3b (card high-pick-land-when-ready): a land decision of the review pick at this head asks no Land question; without it the question is asked', async () => {
+  const m = await load();
+  const picked = m.planOf('land', { ...LAND, pickLand: true }, { pr: 349 });
+  assert.match(picked.refuse, /^No question needed: .*land when READY/, 'the pick already says land when READY');
+  assert.equal(picked.spec, undefined);
+  assert.ok(m.planOf('land', { ...LAND, pickLand: false }, { pr: 349 }).spec, 'no pick row: the Land question stays');
+  assert.ok(m.planOf('land', { ...LAND }, { pr: 349 }).spec, 'a head with no data about a pick asks as today');
+  assert.match(m.planOf('land', { ...LAND, pickLand: true, isDraft: true }, { pr: 349 }).refuse, /draft/, 'a draft still says call pr_checkpoint first');
+});
+
 test('SA4: open-pr offers the draft PR only for a clean stamp at this head', async () => {
   const m = await load();
   const ok = m.planOf('open-pr', OPEN, {});
