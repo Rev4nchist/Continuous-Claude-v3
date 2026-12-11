@@ -9,7 +9,8 @@
  *   land-word.mjs precheck --pr N --lane L [--repo o/r]
  *       PASS only when: the PR is open and not merged; its head is a GO head of lane L (a go or go-kept row in the seat facts store); mergeable_state is
  *       clean; every check-run of the head (all pages, per_page 100) is completed with success or skipped; the combined commit status is success, or
- *       has no statuses at all. It writes a land-precheck row (PASS or FAIL). A PR that gh cannot read is exit 2 and writes no row.
+ *       has no statuses at all; and the review:none pick check (land-none-check.mjs, a child) holds for an open PR: its exit 1 is a cause, any other
+ *       non-zero exit fails closed. It writes a land-precheck row (PASS or FAIL). A PR that gh cannot read is exit 2 and writes no row.
  *   land-word.mjs word --pr N --lane L [--pr M --lane K ...] [--repo o/r] [--sender-lane ID]
  *       One action for several READY PRs: a precheck for each, then words/land-word.txt to the owner of the lane (send-word, owner-of). A PR that
  *       fails its precheck gets no word and is named. Exit 1 when any PR failed.
@@ -21,7 +22,8 @@
  *       --self is the builder's own go. It needs the flag seat.builderSelfGo, exactly true in seat-flags.json (off: WARN, nothing sent, exit 0), and it
  *       never covers a land with -IgnoreReview: that always needs the seat go.
  * Exits: 0 ok (or WARN), 1 a FAIL or a failed send, 2 usage or an unreadable fact, 3 WAIT.
- * It never merges, pushes or writes a tap. It reads GitHub and git only, and runs land-decision.mjs and send-word.mjs as child processes.
+ * It never merges, pushes or writes a tap. It reads GitHub and git only, and runs land-decision.mjs, send-word.mjs and
+ * land-none-check.mjs (which fetches the base branch) as child processes.
  *
  * Test seams, read ONLY when LAND_WORD_ALLOW_ENV is exactly "1": LAND_WORD_LOCK (the land lock path), LAND_WORD_FLAGS (stands in for seat-flags.json).
  * landWord(opts, deps) takes the gh function, the child runner, the env and the clock as deps. The seat facts store has its own seams.
@@ -103,8 +105,34 @@ export function ciFacts(gh, repo, head) {
 
 const isGoHead = (env, lane, head) => ['go', 'go-kept'].some((kind) => readRows({ kind, lane, head }, { env }).length > 0);
 
-/** The causes (a list of short texts) that stop a land for this pull, read from GitHub: empty means every fact holds. */
-function causesOf({ pull, pr, lane, repo }, gh, env) {
+/**
+ * The review:none pick check, run before the Land tap (card land-precheck-none-pick). It ran only inside the land step, so a stale or missing pick
+ * stopped a land after Dave had tapped. It spawns the land-none-check.mjs entry and never imports its core: the entry checks the band code against
+ * the base before any of it loads. The entry decides the band: below HIGH it needs no record and exits 0. Gate D of the land step stays.
+ * Returns a cause text, or null. Exit 1 is a refusal; every other non-zero exit (2, a spawn that died) fails closed.
+ */
+function nonePickCause({ pr, repo, head }, deps) {
+  const args = [String(pr), '--repo', repo, '--head', head];
+  // A PR of another repo has the app's base branch; the band code lives on CCv3's main.
+  if (repo.toLowerCase() !== DEFAULT_REPO.toLowerCase()) args.push('--band-base', 'main');
+  // The entry of the primary checkout, which runs main: a card worktree behind main would be refused for its own band code.
+  const r = deps.run(path.join(primaryRoot(), 'scripts', 'github', 'land-none-check.mjs'), args);
+  if (r.status === 0) return null;
+  const said = [r.stdout, r.stderr].join('\n').split(/\r?\n/).find((l) => l.trim())?.trim() ?? 'no output';
+  // Exit 1 is also what node gives for a crash: only the REFUSED line is a refusal.
+  if (r.status !== 1 || !said.startsWith('REFUSED:')) return `review:none pick check could not decide (exit ${r.status}): ${said}`;
+  const remedy = said.includes('band code differs')
+    ? 'Bring the primary checkout of main up to date with fork/main, then run the precheck again; a new pick does not clear this'
+    : 'The builder calls pr_checkpoint for this head, then the precheck runs again';
+  return `review:none pick check refused: ${said}. ${remedy}`;
+}
+
+/**
+ * The causes (a list of short texts) that stop a land for this pull, read from GitHub: empty means every fact holds. With the
+ * seat waiver (go --ignore-review) the pick check goes to `warns`: land-pr -IgnoreReview only warns on it too.
+ */
+function causesOf({ pull, pr, lane, repo, ignoreReview, warns }, deps) {
+  const { gh, env } = deps;
   if (pull.merged) return [`PR ${pr} is already merged`];
   if (pull.state !== 'open') return [`PR ${pr} is not open (${pull.state})`];
   const head = pull.head.sha;
@@ -113,18 +141,22 @@ function causesOf({ pull, pr, lane, repo }, gh, env) {
   if (pull.mergeable_state !== 'clean') causes.push(`mergeable_state is ${pull.mergeable_state}, not clean`);
   const ci = ciFacts(gh, repo, head);
   causes.push(...ci.hard, ...ci.running);
+  const pick = nonePickCause({ pr, repo, head }, deps);
+  if (pick) (ignoreReview ? warns : causes).push(pick);
   return causes;
 }
 
 /** { ok, head, causes, lines }: one precheck, and its land-precheck row. Throws Unreadable when gh cannot answer. */
-export function precheck({ pr, lane, repo }, deps) {
+export function precheck({ pr, lane, repo, ignoreReview = false }, deps) {
   const { gh, env } = deps;
   const pull = gh(`repos/${repo}/pulls/${pr}`);
   const head = pull.head.sha;
-  const causes = causesOf({ pull, pr, lane, repo }, gh, env);
+  const warns = [];
+  const causes = causesOf({ pull, pr, lane, repo, ignoreReview, warns }, deps);
   const ok = causes.length === 0;
-  writeRow({ kind: 'land-precheck', lane, head, files: [], result: ok ? 'PASS' : 'FAIL', facts: { pr, causes }, writer: `land-word precheck PR ${pr}` }, { env, now: deps.now().toISOString() });
+  writeRow({ kind: 'land-precheck', lane, head, files: [], result: ok ? 'PASS' : 'FAIL', facts: { pr, causes, warns }, writer: `land-word precheck PR ${pr}` }, { env, now: deps.now().toISOString() });
   const lines = ok ? [`PASS precheck PR ${pr} at head ${short(head)} (lane ${lane})`] : [`FAIL precheck PR ${pr}: ${causes.join('; ')}`];
+  lines.push(...warns.map((w) => `WARN ${w}`));
   return { ok, head, causes, lines };
 }
 
@@ -195,13 +227,14 @@ function goMode(o, deps) {
   const { pr, lane, repo } = o;
   if (o.self && !seatFlag('builderSelfGo', deps.env)) return { exitCode: 0, lines: ['WARN go --self: seat.builderSelfGo is off; nothing sent (the seat sends the go)'] };
   if (o.self && o.ignoreReview) return { exitCode: 1, lines: [`FAIL go --self: a land with -IgnoreReview always needs the seat go`] };
-  const pre = precheck({ pr, lane, repo }, deps);
+  const pre = precheck({ pr, lane, repo, ignoreReview: Boolean(o.ignoreReview) }, deps);
   if (!pre.ok) return { exitCode: 1, lines: pre.lines };
+  const warned = pre.lines.filter((l) => l.startsWith('WARN '));
   const tap = tapOnRecord({ pr, repo, head: pre.head }, deps);
   if (tap === 2) throw new Unreadable('land-decision check could not read the tap store');
-  if (tap !== 0) return { exitCode: 1, lines: [`FAIL go PR ${pr}: no Land tap on record for this head ${short(pre.head)}`] };
+  if (tap !== 0) return { exitCode: 1, lines: [`FAIL go PR ${pr}: no Land tap on record for this head ${short(pre.head)}`, ...warned] };
   const flight = landInFlight(deps, pr, pre.head, repo);
-  if (flight) return { exitCode: 3, lines: [`WAIT go PR ${pr}: ${flight}`] };
+  if (flight) return { exitCode: 3, lines: [`WAIT go PR ${pr}: ${flight}`, ...warned] };
   // The row goes first: the go is given once the precheck and the tap pass, so a failed send must still show a land in flight (card coord-word-receiver-fix).
   writeRow({ kind: 'land-go', lane, head: pre.head, files: [], result: 'PASS', facts: { pr }, writer: `land-word go PR ${pr}` }, { env: deps.env, now: deps.now().toISOString() });
   const goText = renderWord('land-go.txt', { PR: pr, HEAD8: short(pre.head), LANE: lane });
@@ -209,10 +242,10 @@ function goMode(o, deps) {
   if (!sent.ok) {
     const block = blockLines(sent.out);
     // Only a text that send-word itself printed (it passed the scan) goes out. A refusal, such as a scan stop, never prints the raw text: that would route around the scan.
-    if (block.length) return { exitCode: 1, lines: [`SEND FAILED go PR ${pr}: ${sent.detail}. The land-go row is written. Send the go text by SendMessage.`, ...block] };
-    return { exitCode: 1, lines: [`SEND REFUSED go PR ${pr}: ${sent.detail}. The land-go row is written. No go text: the seat writes the go by hand.`] };
+    if (block.length) return { exitCode: 1, lines: [`SEND FAILED go PR ${pr}: ${sent.detail}. The land-go row is written. Send the go text by SendMessage.`, ...warned, ...block] };
+    return { exitCode: 1, lines: [`SEND REFUSED go PR ${pr}: ${sent.detail}. The land-go row is written. No go text: the seat writes the go by hand.`, ...warned] };
   }
-  return { exitCode: 0, lines: [`PASS go PR ${pr}: the go was sent for head ${short(pre.head)}`, ...blockLines(sent.out)] };
+  return { exitCode: 0, lines: [`PASS go PR ${pr}: the go was sent for head ${short(pre.head)}`, ...warned, ...blockLines(sent.out)] };
 }
 
 /** One PR of a word action: its lines and its result ('ok', 'failed'). A read error is the caller's: it becomes that PR's UNREADABLE line only. */
@@ -249,7 +282,7 @@ export function landWord(opts, deps) {
   const o = { repo: DEFAULT_REPO, ...opts };
   const d = { gh: realGh, run: realRun, env: process.env, now: () => new Date(), ...deps };
   try {
-    if (o.mode === 'precheck') { const p = precheck(o, d); return { exitCode: p.ok ? 0 : 1, lines: p.lines }; }
+    if (o.mode === 'precheck') { const p = precheck({ pr: o.pr, lane: o.lane, repo: o.repo }, d); return { exitCode: p.ok ? 0 : 1, lines: p.lines }; }
     if (o.mode === 'go') return goMode(o, d);
     if (o.mode === 'word') return wordMode(o, d);
     return { exitCode: 2, lines: [`land-word: unknown mode ${JSON.stringify(o.mode)}`, USAGE] };
@@ -280,6 +313,8 @@ export function parseArgs(argv) {
   if (!prs.length || prs.some((n) => !Number.isInteger(n) || n < 1)) throw new Error('--pr N is required');
   if (lanes.length !== prs.length) throw new Error('each --pr needs one --lane');
   if (mode !== 'word' && prs.length !== 1) throw new Error(`${mode} takes one --pr`);
+  if (o.ignoreReview && mode !== 'go') throw new Error('--ignore-review is a go option only');
+  if (o.repo !== undefined && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(o.repo)) throw new Error('--repo must be owner/name');
   o.pr = prs[0];
   o.lane = lanes[0];
   o.items = prs.map((pr, i) => ({ pr, lane: lanes[i] }));

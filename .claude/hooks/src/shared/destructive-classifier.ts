@@ -704,6 +704,10 @@ const HEREDOC_SIZE_BAR = 20_000;
 export const BIG_HEREDOC_PATTERN = 'large command with a heredoc';
 // Set at each depth-0 call. Its own flag: "heredocs" means "do not blank this text again" and must not carry the size state.
 let wholeCommandOverBar = false;
+// Set at each depth-0 call: when the whole call started. The line reading stops at this deadline.
+let wholeCommandStart = 0;
+// Set while the lines are read alone: every nested call checks it, so one costly line cannot pass the deadline. 0 is off.
+let lineDeadline = 0;
 
 const splitCommand = (command: string): string[] => parseExecutable(command).segments;
 // The EAS and Expo program names as whole words. `eas.json` is a file, not the CLI.
@@ -954,6 +958,20 @@ const GUARDED_VERBS: RegExp[][] = [
   [EAS_WORD],
 ];
 
+// The rows of the pattern tables that name no guarded verb: a block-device write and the .NET delete. Both are linear;
+// the whole tables are not (an unfinished start scans to the end of the text each time).
+const RAW_ONLY = [/(?:>|of=)\s*\/dev\/(?:sd|nvme|disk|hd)/i, /\[(?:System\.)?IO\.Directory\]::Delete/i];
+
+/**
+ * Card guard-raw-text-backstop: a guarded verb in the text as typed, or in the text the shell reads after it joins
+ * continuations (`git res\<newline>et` runs reset). Two views, so a join can only add an ask.
+ */
+function namesGuardedVerb(command: string, tool: string): boolean {
+  return [command, normalizeEscapes(command, tool)]
+    .some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view)))
+      || RAW_ONLY.some((p) => p.test(view)));
+}
+
 function unparsedRedirect(bare: string): string | null {
   let found = false;
   bare.replace(UNPARSED_REDIRECT_RE, (m, quoted?: string) => { if (quoted === undefined) found = true; return m; });
@@ -973,10 +991,12 @@ function unparsedRedirect(bare: string): string | null {
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash', heredocs = true): string | null {
   let hit: string | null = null;
   let failed: string | null = null;
+  if (depth > 0 && lineDeadline && performance.now() > lineDeadline) return LINE_BUDGET_PATTERN;
   // The size bar reads the WHOLE command, before anything walks it (card guard-size-bar-fix). A payload is never longer than its
   // command, so over the bar the extra reading runs at no depth and a large nested command costs what the other readings cost.
   const overBar = depth === 0 && typeof command === 'string' && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
   if (depth === 0) wholeCommandOverBar = overBar;
+  if (depth === 0) wholeCommandStart = performance.now();
   try {
     hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
@@ -990,7 +1010,50 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
     ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null)
     // Over the bar the extra reading did not run: a heredoc command that names a guarded verb asks on its raw text.
-    ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
+    ?? failed ?? (overBar && namesGuardedVerb(command, tool) ? BIG_HEREDOC_PATTERN : null)
+    ?? namesLineCall(command, tool);
+}
+
+/**
+ * Card guard-raw-text-backstop: each line of the raw text, and each continuation-joined line, read ALONE by the same
+ * patterns. A quote, comment, case or heredoc state that is read wrong on one line cannot hide a row on another, so no
+ * test for "is the reading unsure" is needed. Add-only and last: a parse error or another reading answers first. Its one
+ * exemption is the literal .md or .txt document of blankDocHeredocBody. It runs for a Bash reading only (a PowerShell
+ * here-string line would newly ask; desktop-commander text is read as Bash), and only when the joined text holds a
+ * hint of a state the reading has lost its place in (LOST_STATE_HINTS). A multi-line string in such a
+ * command is read line by line too, so it can ask without need. Over the size bar a command with a heredoc is not read
+ * by line. A hook past its time limit asks nothing, so the
+ * reading stops at a deadline for the whole call and asks.
+ */
+// A heredoc opener; the words case and esac (a case word can hold spaces, quotes and newlines); or an ANSI-C string with
+// an escaped quote. All are tested on the continuation-joined text.
+const LOST_STATE_HINTS: RegExp[][] = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\]|\\[\s\S])*\\'/]];
+const lostState = (text: string): boolean => LOST_STATE_HINTS.some((all) => all.every((w) => w.test(text)));
+const LINE_DEADLINE_MS = 2_500;
+export const LINE_BUDGET_PATTERN = 'command too large to read line by line';
+function namesLineCall(command: string, tool: string): string | null {
+  // Over the bar namesGuardedVerb already asked on any guarded verb or device write in the raw text, which covers every line.
+  if (wholeCommandOverBar || tool === 'PowerShell') return null;
+  const joined = normalizeEscapes(command, tool);
+  if (!lostState(joined)) return null;
+  const text = blankDocHeredocBody(command); // the document exemption of namesSegmentCall: direct callers rely on it
+  const whole = normalizeEscapes(text, tool);
+  const lines = new Set([...text.split('\n'), ...whole.split('\n')]);
+  lines.delete(command); // the whole command, already read
+  lines.delete(whole);
+  const stopAt = wholeCommandStart + LINE_DEADLINE_MS; // counted from the start: the other readings spend time too
+  lineDeadline = stopAt;
+  try {
+    for (const line of lines) {
+      // Some rows rescan one line from each start, and the deadline is not checked inside a row: a long line asks unread.
+      if (line.length > HEREDOC_SIZE_BAR) return LINE_BUDGET_PATTERN;
+      const hit = classifyDestructive(line, 1, tool, false); // asks LINE_BUDGET_PATTERN itself past the deadline
+      if (hit) return hit;
+    }
+    return null;
+  } finally {
+    lineDeadline = 0;
+  }
 }
 
 /**

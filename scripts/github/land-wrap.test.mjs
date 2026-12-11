@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { main as sendWordMain } from '../coordination/send-word.mjs';
-import { landWrap, openStarts, parseArgs } from './land-wrap.mjs';
+import { insideWorktrees, landWrap, openStarts, parseArgs } from './land-wrap.mjs';
 
 const HEAD = 'a'.repeat(40);
 const MERGE = 'b'.repeat(40);
@@ -350,4 +350,28 @@ test('a git that throws after a -NoSync land still keeps the land lines and exit
   assert.match(text(result), /LANDED/);
   assert.match(text(result), /ETIMEDOUT/);
   assert.equal(w.ran('send').length, 0);
+});
+
+// Card land-held-defer: a land from a shell that stands inside .claude/worktrees cannot remove that worktree (Windows holds the folder).
+// The command must refuse before the first gh call. The child runs with a stub gh that records every call.
+test('LW-H1: started from a folder under .claude/worktrees, land-wrap prints REFUSED and makes no gh call', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'land-wrap-held-'));
+  const stub = path.join(base, 'stub');
+  const inside = path.join(base, 'repo', '.claude', 'worktrees', 'card-x');
+  for (const d of [stub, inside]) fs.mkdirSync(d, { recursive: true });
+  const flag = path.join(stub, 'gh-called.txt');
+  fs.writeFileSync(path.join(stub, 'gh.cmd'), ['@echo off', `echo %* >> "${flag}"`, 'echo stub gh 1>&2', 'exit /b 1'].join('\r\n'));
+  const { fileURLToPath } = await import('node:url');
+  const script = fileURLToPath(new URL('./land-wrap.mjs', import.meta.url));
+  const run = (cwd) => spawnSync(process.execPath, [script, '--pr', '7', '--lane', 'card-x'], {
+    cwd, encoding: 'utf8', windowsHide: true, env: { ...process.env, PATH: `${stub}${path.delimiter}${process.env.PATH}` },
+  });
+  const held = run(inside);
+  assert.equal(held.status, 1, `${held.stdout}${held.stderr}`);
+  assert.match(held.stdout, /REFUSED PR 7: .*\.claude[\\/]worktrees.*(primary checkout|cd )/i);
+  assert.equal(fs.existsSync(flag), false, 'no gh call was made');
+  // The control, with no child: a run from outside would call the real gh (spawnSync does not run the stub gh.cmd).
+  assert.equal(insideWorktrees(inside), true);
+  assert.equal(insideWorktrees(path.join(base, 'primary')), false);
 });
