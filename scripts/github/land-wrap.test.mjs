@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { main as sendWordMain } from '../coordination/send-word.mjs';
-import { insideWorktrees, landWrap, openStarts, parseArgs } from './land-wrap.mjs';
+import { insideWorktrees, landWrap, openRuns, openStarts, parseArgs } from './land-wrap.mjs';
 
 const HEAD = 'a'.repeat(40);
 const MERGE = 'b'.repeat(40);
@@ -466,4 +466,25 @@ test('a hold made by the land step itself takes the partial recheck path and exi
   assert.equal(w.ran('recheck').length, 0, 'no full recheck: the cursor is behind on purpose');
   assert.match(text(result), /LAND DONE PR 7.*SYNC NOW pending/);
   assert.doesNotMatch(text(result), /WARN the land step exited/);
+});
+
+// CLI review 1 of b5905a35: two small holes in the fail-closed rules.
+test('a lane note that says SYNC NOW pending is not a hold made by the land step: a failed land stays a failure', () => {
+  const lanes = [{ id: 'other', state: 'active', note: 'PRE-PR START 5ff6835b SYNC NOW pending. WAITS ON: the run.' }];
+  const w = world({ lanes, landExit: 1 });
+  const result = landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
+  assert.equal(result.exitCode, 1, text(result));
+  assert.match(text(result), /WARN the land step exited 1 after the merge/);
+  assert.equal(w.ran('recheck').length, 1, 'the full recheck runs: the land step made no hold');
+});
+
+test('a nameless lock whose stat fails for any reason but a missing file holds the sync', () => {
+  const dir = runStore([], []);
+  const file = path.join(dir, 'odd.lock');
+  fs.writeFileSync(file, '');
+  const past = new Date(Date.now() - 10 * 60 * 1000);
+  fs.utimesSync(file, past, past);
+  const failing = (code) => () => { throw Object.assign(new Error(code), { code }); };
+  assert.deepEqual(openRuns({ dir, pidAlive: () => true, stat: failing('EACCES') }), [{ unread: 'odd.lock' }]);
+  assert.deepEqual(openRuns({ dir, pidAlive: () => true, stat: failing('ENOENT') }), [], 'a file that is gone ended');
 });
