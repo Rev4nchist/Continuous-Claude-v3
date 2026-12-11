@@ -3,7 +3,7 @@
 // - a CCv3 key name: the seam only. No older caller is excused.
 // - the key header or the API host, the SDK or ANTHROPIC_API_KEY: the seam, or a file in that rule's baseline.
 // - an import of the ledger (it holds the pool key names): the seam and the reconcile report.
-// - createApiCredits with transport, testKey or levelCheck: the seam and test files.
+// - createApiCredits: outside the seam and the test files only the exact call createApiCredits({ live: true }) passes.
 // Limit: it reads text. A name that is joined from parts at run time passes.
 // liveRequest builds a whole request, so only api-credits.mjs, its test and this file may name it.
 //
@@ -103,11 +103,16 @@ const SDK_BASELINE = Object.freeze([
 ]);
 
 const LIVE_CALL = /createApiCredits\s*\(\s*\{\s*live\s*:\s*true\s*,?\s*\}\s*\)/g;
-// Any other way to reach the factory: a call, an optional call, call/apply/bind, an alias import, an assignment or an object entry.
-const OTHER_USE = /createApiCredits\s*(?:\(|\?\.|\.(?:call|apply|bind)\b)|createApiCredits\s+as\b|[=:,]\s*createApiCredits\b/;
+const NAMED_IMPORT = /import\s*\{([^}]*)\}\s*from\s*(['"])[^'"]*api-credits\.mjs\2/g;
 
-/** True when a file reaches createApiCredits in any way except the exact live call. Outside the seam and the tests nothing else is allowed. */
-export const usesFactoryBeyondLive = (text) => OTHER_USE.test(text.replace(LIVE_CALL, ''));
+/**
+ * True when a file names createApiCredits in any way except a plain named import and the exact live call. Outside the seam and the tests
+ * nothing else is allowed: an alias, a rename, a variable, a spread, a bracket, an argument, even a comment fails. Reword the comment.
+ */
+export function usesFactoryBeyondLive(text) {
+  const plain = text.replace(NAMED_IMPORT, (whole, names) => whole.replace(names, names.split(',').map((n) => n.trim()).filter((n) => n !== 'createApiCredits').join(', ')));
+  return /\bcreateApiCredits\b/.test(plain.replace(LIVE_CALL, ''));
+}
 
 /** { added, scanned }: the code files outside the seam and the baseline that name a pattern. Throws when git cannot list or search. */
 export function scanCallers(root) {

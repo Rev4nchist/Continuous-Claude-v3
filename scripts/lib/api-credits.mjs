@@ -370,8 +370,9 @@ const faultText = (err) => String(err?.message ?? 'error').slice(0, 120);
 async function settle(s) {
   const level = await s.levelCheck();
   if (level) return refuse('level', level);
-  const prices = parse(readFileSync(s.pricesPath, 'utf8'));
-  // Broken or old prices are no ledger fault: nothing can be priced, so nothing is tried.
+  let prices = null;
+  try { prices = parse(readFileSync(s.pricesPath, 'utf8')); } catch { /* a missing file is refused below, like a broken one */ }
+  // Broken, missing or old prices are no ledger fault: nothing can be priced, so nothing is tried.
   if (!prices || !(s.now() - Date.parse(prices.fetchedAt) <= PRICE_MAX_AGE_MS)) return refuse('prices', 'prices.json is stale or broken');
   const orphans = [];
   const stuck = [];
@@ -406,7 +407,7 @@ async function settle(s) {
             if (done === 'misfit') misfit.push({ ...seen, batchId: row.batchId, reason: 'the batch was not made at the reservation time with its request count' });
           }
         }
-      } catch (err) { faults += 1; open += 1; faulted.push({ ...seen, reason: faultText(err) }); }
+      } catch (err) { faults += 1; faulted.push({ ...seen, reason: faultText(err) }); }
     }
   }
   return { ok: true, settled, open, orphans, stuck, faults, faulted, misfit };
