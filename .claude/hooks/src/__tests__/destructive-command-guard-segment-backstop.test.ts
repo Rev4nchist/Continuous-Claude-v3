@@ -5,7 +5,7 @@
  *   - a call on the closing line of a text block passes                      -> G3, built
  *   - a split spelling passes                                                -> G4
  *   - a read, or a document that cat writes, now asks                        -> G5
- *   - a long line takes more than 50 ms                                      -> G6
+ *   - a long line takes more than the speed limit                            -> G6 (the limit itself: S1 to S4)
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -46,23 +46,53 @@ const asks = (command: string, tool: string): boolean => classifyDestructive(com
 const missed = (calls: string[], wraps: Array<(c: string) => string>, tool: string): string[] =>
   calls.flatMap((c) => wraps.map((w) => w(c))).filter((c) => !asks(c, tool));
 
-// Wall-clock limit of G6 and H2. In the full parallel suite the inputs took 50 to 61 ms (2026-12-08), and 10 to 43 ms alone.
-// The quadratic quote read that H2 guards took 145 ms and 703 ms alone, so 100 ms still fails it.
+// Wall-clock limit of G6 and H2. In the full parallel suite the inputs took 50 to 61 ms (2026-12-08) and up to 130 ms
+// (2026-12-10), and 10 to 43 ms alone. The quadratic quote read that H2 guards took 145 ms and 703 ms alone.
+// A fixed number loses to load, so the limit follows a reference workload timed next to the input: both slow down
+// together. It never goes under SLOW_MS, and never over MAX_MS, so the 703 ms read fails on any machine.
 const SLOW_MS = 100;
-const limitFor = (_referenceMs: number): number => SLOW_MS;
+const MAX_MS = 400;
+const RATIO = 4; // times the reference, which takes 15 to 20 ms in vitest on an idle machine here, so the floor rules there
+const limitFor = (referenceMs: number): number => Math.min(MAX_MS, Math.max(SLOW_MS, RATIO * referenceMs));
+
+/** A fixed, linear text workload of the same kind as the classifier's own. The best of two runs, in ms. */
+function referenceMs(): number {
+  const text = 'az rest curl -X DELETE '.repeat(2000);
+  let best = Infinity;
+  let seen = 0;
+  for (let run = 0; run < 2; run += 1) {
+    const start = performance.now();
+    for (let i = 0; i < 15; i += 1) seen += text.split(/\s+/).length + (/curl\s+-X\s+PATCH/.test(text) ? 1 : 0);
+    best = Math.min(best, performance.now() - start);
+  }
+  expect(seen).toBeGreaterThan(0);
+  return best;
+}
+
+/** The best time of up to five runs after a warm-up, and the limit in force for it. It stops at the first run under the limit. */
+function bestUnderLimit(run: () => void): { best: number; limit: number } {
+  const limit = limitFor(referenceMs());
+  let best = Infinity;
+  for (let i = 0; i < 6 && best >= limit; i += 1) {
+    const start = performance.now();
+    run();
+    if (i > 0) best = Math.min(best, performance.now() - start);
+  }
+  return { best, limit };
+}
 
 // The rows of the limit itself, on made-up timings: they never depend on the load of this machine (card test-speed-limits-under-load).
 describe('S: the speed limit of G6 and H2', () => {
   it('S1: an idle machine keeps the 100 ms floor', () => {
     expect(limitFor(10)).toBe(100);
-    expect(limitFor(22)).toBe(100);
+    expect(limitFor(20)).toBe(100);
   });
   it('S2: a slow machine gets a longer limit: the 130 ms of 2026-12-10 passes at three times the idle reference', () => {
-    expect(limitFor(66)).toBeGreaterThan(130);
+    expect(limitFor(55)).toBeGreaterThan(130);
   });
   it('S3: the quadratic quote read (145 ms idle) still fails, idle and at three times the load', () => {
-    expect(145).toBeGreaterThan(limitFor(22));
-    expect(145 * 3).toBeGreaterThan(limitFor(66));
+    expect(145).toBeGreaterThan(limitFor(20));
+    expect(145 * 3).toBeGreaterThan(limitFor(60));
   });
   it('S4: the limit has a cap, so the 703 ms read fails however slow the machine is', () => {
     expect(703).toBeGreaterThan(limitFor(10_000));
@@ -93,20 +123,15 @@ describe('G: segment-row backstop', () => {
     ];
     expect(allowed.filter((c) => asks(c, 'Bash'))).toEqual([]);
   });
-  it('G6: long lines stay under 100 ms', () => {
+  it('G6: long lines stay under the speed limit', () => {
     const inputs = ['curl '.repeat(4000), 'az rest '.repeat(2500), 'curl -X DELETE ' + 'management.azure.com/'.repeat(1000),
       'fab stop ' + '.capacities'.repeat(2000), 'az resource delete ' + 'Microsoft.Fabric/'.repeat(1200), 'a\n'.repeat(10000),
       'az fabric '.repeat(2000), '"'.repeat(20000)];
     const slow: string[] = [];
     for (const command of inputs) {
       for (const tool of ['Bash', 'PowerShell']) {
-        let best = Infinity;
-        for (let i = 0; i < 6 && best >= SLOW_MS; i += 1) {
-          const start = performance.now();
-          classifyDestructive(command, 0, tool);
-          if (i > 0) best = Math.min(best, performance.now() - start);
-        }
-        if (best >= SLOW_MS) slow.push(`${tool} ${Math.round(best)} ms: ${command.slice(0, 24)}`);
+        const { best, limit } = bestUnderLimit(() => void classifyDestructive(command, 0, tool));
+        if (best >= limit) slow.push(`${tool} ${Math.round(best)} ms (limit ${Math.round(limit)}): ${command.slice(0, 24)}`);
       }
     }
     expect(slow).toEqual([]);
@@ -163,17 +188,12 @@ describe('H: counsel probes on the source', () => {
     expect(COUNSEL.filter(([, tool, c]) => !asks(c, tool)).map(([id, tool]) => `${id} ${tool}`)).toEqual([]);
     expect(CONTROLS.filter(([tool, c]) => asks(c, tool))).toEqual([]);
   });
-  it('H2: probe 9, many heredoc openers stay under 100 ms', () => {
+  it('H2: probe 9, many heredoc openers stay under the speed limit', () => {
     const openers = "cat <<'A'\nA\n";
     const slow: string[] = [];
     for (const command of [openers.repeat(1666), 'echo "\n' + openers.repeat(1660) + 'echo >log \\\nhi']) {
-      let best = Infinity;
-      for (let i = 0; i < 6 && best >= SLOW_MS; i += 1) {
-        const start = performance.now();
-        classifyDestructive(command, 0, 'Bash');
-        if (i > 0) best = Math.min(best, performance.now() - start);
-      }
-      if (best >= SLOW_MS) slow.push(`${Math.round(best)} ms`);
+      const { best, limit } = bestUnderLimit(() => void classifyDestructive(command, 0, 'Bash'));
+      if (best >= limit) slow.push(`${Math.round(best)} ms (limit ${Math.round(limit)})`);
     }
     expect(slow).toEqual([]);
   }, 60000);
