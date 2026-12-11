@@ -8,15 +8,15 @@
 // - Zero transport retries. A result nobody knows is money spent.
 //
 // CLI: node scripts/lib/api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH
-//        | correct --id ID --usd N (needs Dave's tap: see api-correct.mjs)
+//        | correct --id ID --usd N. console and correct need Dave's tap: see api-correct.mjs
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { POOLS, bookBatch, consoleProblem, periodOf, periodStartChicago, readState, record, release, reserve, setBatchId, setConsole, snapshot, stateFile, summarize } from './api-ledger.mjs';
+import { POOLS, bookBatch, consoleProblem, periodOf, periodStartChicago, readState, record, release, reserve, setBatchId, snapshot, stateFile, summarize } from './api-ledger.mjs';
 import { scrub } from './api-scrub.mjs';
-import { correct } from './api-correct.mjs';
+import { correct, storeConsole } from './api-correct.mjs';
 import { DECISIONS_ENV, DECISION_LOG_ENV } from '../github/lib/decisions.mjs';
 import { spawnDetachedHidden } from './spawn-hidden.mjs';
 
@@ -234,7 +234,7 @@ async function prepare(s, workload, payload, bodiesOf, paths) {
 
 /** A ledger write after the API answered. A fault must not hide what happened: the reservation stays at its worst case. */
 const booked = (write) => {
-  try { write(); return {}; } catch (err) { return { ledgerWarning: String(err?.message ?? 'error') }; }
+  try { return write()?.ok === false ? { ledgerWarning: 'the ledger refused the write' } : {}; } catch (err) { return { ledgerWarning: String(err?.message ?? 'error') }; }
 };
 
 const hold = (s, pool, entry) => reserve(stateFile(s.stateDir, pool), { pool, ...entry }, io(s));
@@ -412,16 +412,13 @@ async function main(argv) {
   const stateDir = path.join(os.homedir(), '.claude', 'state');
   const [verb] = argv;
   if (verb === 'status') return status(stateDir);
-  if (verb === 'console') {
-    const pool = flag(argv, '--pool');
-    return setConsole(stateFile(stateDir, pool), pool, amount(argv));
-  }
   const offline = async () => { throw new Error('this verb sends nothing'); };
   if (verb === 'charge') return createApiCredits({ transport: offline }).chargeOrphan(flag(argv, '--id'));
   if (verb === 'attach') return createApiCredits({ transport: offline }).attach(flag(argv, '--id'), flag(argv, '--batch'));
-  if (verb === 'correct') {
+  if (verb === 'correct' || verb === 'console') {
     // Dave's tap is read from the real store only: a moved store would hold a self-made tap.
-    if (process.env[DECISIONS_ENV] || process.env[DECISION_LOG_ENV]) throw new Error('correct: the decision store may not be moved');
+    if (process.env[DECISIONS_ENV] || process.env[DECISION_LOG_ENV]) throw new Error(`${verb}: the decision store may not be moved`);
+    if (verb === 'console') return storeConsole({ stateDir, pool: flag(argv, '--pool'), usd: amount(argv) });
     return correct({ stateDir, id: flag(argv, '--id'), usd: amount(argv) });
   }
   if (verb === 'settle' && argv.includes('--live')) return createApiCredits({ live: true }).settle();

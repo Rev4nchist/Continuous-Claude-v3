@@ -106,10 +106,10 @@ export function scanCallers(root) {
     return named.split('\0').filter((f) => f && code(f) && !allowed.includes(f));
   };
   const naming = (pattern, allowed) => search(['-i', '-E', '-e', pattern], allowed);
-  // The SDK rule: a test file, and a line that only removes the variable (the headless billing rule asks for it), do not count.
+  // The SDK rule: a line that only removes the variable (the headless billing rule asks for it) does not count. Test files count.
   const reads = (file) => git(['grep', '-h', '-I', '-i', '-E', '-e', SDK, '--', file]).split('\n').filter(Boolean)
     .some((line) => /ANTHROPIC_API_KEY|anthropic/i.test(line.replace(STRIP, '')));
-  const sdk = () => naming(SDK, [...SEAM, ...SDK_BASELINE]).filter((f) => !/\.test\.[a-z]+$/i.test(f) && reads(f));
+  const sdk = () => naming(SDK, [...SEAM, ...SDK_BASELINE]).filter(reads);
   const seams = search(['-w', '-E', '--all-match', '-e', 'createApiCredits', '-e', 'transport|testKey|levelCheck'], SEAM).filter((f) => !/\.test\.[a-z]+$/i.test(f));
   const added = [...new Set([
     ...naming(KEY_NAMES, SEAM), ...naming(ENDPOINT, [...SEAM, ...BASELINE]), ...sdk(),
