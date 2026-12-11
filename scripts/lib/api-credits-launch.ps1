@@ -9,11 +9,12 @@
   Store a key ONCE, by hand, not on a command line (a command line lands in the shell history):
     Control Panel > Credential Manager > Windows Credentials > Add a generic credential.
     Internet or network address: the key name (CCV3_ULTRA_API_KEY for pool A, CCV3_MAX_API_KEY for pool B). User name: any. Password: the key.
-  Exit codes: 0 the child ran (its own exit code passes through), 2 bad use, 3 no credential, 4 the stored value is no key.
+  Exit codes: the child's own exit code passes through (0 ok, 1 refusal, 2 error). The launcher's own: 10 bad use, 11 no credential, 12 the stored value is no key.
+  A bad parameter (for example -Pool a) stops PowerShell itself with exit 1.
   -TestTarget reads a throwaway credential named CCV3_TEST_THROWAWAY_<digits> in place of the real one. It refuses -Send.
 #>
 param(
-  [Parameter(Mandatory)][ValidateSet('A', 'B')][string]$Pool,
+  [Parameter(Mandatory)][ValidateSet('A', 'B', IgnoreCase = $false)][string]$Pool,
   [switch]$Send,
   [ValidatePattern('^CCV3_TEST_THROWAWAY_[0-9]+$')][string]$TestTarget
 )
@@ -24,7 +25,7 @@ function Stop-Launch([int]$Code, [string]$Reason) { [Console]::Error.WriteLine("
 
 $names = @{ A = 'CCV3_ULTRA_API_KEY'; B = 'CCV3_MAX_API_KEY' }
 $keyName = $names[$Pool]
-if ($Send -and $TestTarget) { Stop-Launch 2 '-TestTarget may not be used with -Send' }
+if ($Send -and $TestTarget) { Stop-Launch 10 '-TestTarget may not be used with -Send' }
 $target = if ($TestTarget) { $TestTarget } else { $keyName }
 
 Add-Type -TypeDefinition @'
@@ -54,12 +55,14 @@ public static class CcvCredential {
 '@
 
 $blob = [CcvCredential]::Read($target)
-if ($null -eq $blob) { Stop-Launch 3 "no credential named $target" }
-# Windows stores a typed password as UTF-16. A value that is not a key shape is refused with no byte shown.
-$shape = '^sk-ant-[A-Za-z0-9_-]{20,}$'
+if ($null -eq $blob) { Stop-Launch 11 "no credential named $target" }
+# Windows stores a typed password as UTF-16. A value that is not exactly a key shape is refused with no byte shown.
+# [regex]::IsMatch is case-sensitive, \z allows no trailing newline, and it leaves no $Matches copy of the value.
+$shape = '^sk-ant-[A-Za-z0-9_-]{20,}\z'
 $key = [Text.Encoding]::Unicode.GetString($blob)
-if ($key -notmatch $shape) { $key = [Text.Encoding]::UTF8.GetString($blob) }
-if ($key -notmatch $shape) { $key = $null; Stop-Launch 4 "the value of $target is not a key" }
+if (-not [regex]::IsMatch($key, $shape)) { $key = [Text.Encoding]::UTF8.GetString($blob) }
+[Array]::Clear($blob, 0, $blob.Length)
+if (-not [regex]::IsMatch($key, $shape)) { $key = $null; Stop-Launch 12 "the value of $target is not a key" }
 
 $node = (Get-Command node -ErrorAction Stop).Source
 $script = Join-Path $PSScriptRoot 'api-credits.mjs'
@@ -70,6 +73,8 @@ $psi.Arguments = $childArgs
 $psi.UseShellExecute = $false
 $psi.EnvironmentVariables[$keyName] = $key
 $key = $null
+# The child starts with a copy of this environment. It gets no second pool key and no NODE_OPTIONS (a --require would run inside the process that holds the key).
+foreach ($drop in @($names.Values | Where-Object { $_ -ne $keyName }) + 'NODE_OPTIONS') { $psi.EnvironmentVariables.Remove($drop) }
 $child = [System.Diagnostics.Process]::Start($psi)
 $psi.EnvironmentVariables.Remove($keyName)
 $child.WaitForExit()

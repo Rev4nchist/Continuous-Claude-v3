@@ -23,8 +23,10 @@ const LEDGER = "(from|import\\()[[:space:]]*['\"][^'\"]*api-ledger";
 const CODE = /\.(mjs|cjs|js|ts|mts|tsx|jsx|py|ps1|psm1|sh|bat|cmd|yml|yaml)$/i;
 const SEAM = [
   'scripts/lib/api-credits.mjs', 'scripts/lib/api-ledger.mjs', 'scripts/lib/api-credits-callers.mjs', 'scripts/lib/api-credits.test.mjs',
-  'scripts/lib/headless.mjs', 'scripts/lib/headless.test.mjs', 'scripts/lib/api-correct.mjs', 'scripts/lib/api-credits-launch.ps1',
+  'scripts/lib/headless.mjs', 'scripts/lib/headless.test.mjs', 'scripts/lib/api-correct.mjs',
 ];
+// The launcher reads a pool key from Credential Manager. It may name the keys and nothing else: no endpoint, no SDK, no ledger import.
+const LAUNCHER = 'scripts/lib/api-credits-launch.ps1';
 const BUILDER = 'liveRequest';
 const BUILDER_FILES = ['scripts/lib/api-credits.mjs', 'scripts/lib/api-credits.test.mjs', 'scripts/lib/api-credits-callers.mjs'];
 export const BASELINE = Object.freeze([
@@ -114,7 +116,7 @@ export function scanCallers(root) {
   const sdk = () => naming(SDK, [...SEAM, ...SDK_BASELINE]).filter(reads);
   const seams = search(['-w', '-E', '--all-match', '-e', 'createApiCredits', '-e', 'transport|testKey|levelCheck'], SEAM).filter((f) => !/\.test\.[a-z]+$/i.test(f));
   const added = [...new Set([
-    ...naming(KEY_NAMES, SEAM), ...naming(ENDPOINT, [...SEAM, ...BASELINE]), ...sdk(),
+    ...naming(KEY_NAMES, [...SEAM, LAUNCHER]), ...naming(ENDPOINT, [...SEAM, ...BASELINE]), ...sdk(),
     ...naming(LEDGER, [...SEAM, 'scripts/measurement/cost-reconcile-lib.mjs']), ...search(['-w', '-e', BUILDER], BUILDER_FILES), ...seams,
     ...naming(CORRECT, ['scripts/lib/api-credits.mjs', 'scripts/lib/api-credits.test.mjs']),
   ])].sort();

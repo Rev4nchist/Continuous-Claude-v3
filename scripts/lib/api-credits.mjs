@@ -383,20 +383,22 @@ function attach(s, id, batchId) {
 
 /** What one smoke call would cost and which gate is still open. It sends nothing and writes nothing. */
 async function smokePlan(s, pool, body) {
-  const prices = parse(readFileSync(s.pricesPath, 'utf8'));
-  if (!prices || !(s.now() - Date.parse(prices.fetchedAt) <= PRICE_MAX_AGE_MS)) return refuse('prices', 'prices.json is stale or broken');
   const { microUsd: cap, anchorDay } = POOLS[pool];
   const state = readState(stateFile(s.stateDir, pool));
   const { spent, reserved } = summarize(state, s.now(), anchorDay);
-  const worst = worstMicro(prices, body);
   const level = await s.levelCheck();
   const figure = s.requireConsole ? consoleProblem(state, s.now(), anchorDay) : null;
-  const keyPresent = Boolean(keyOf(s, pool));
-  const fits = worst <= cap * REQUEST_SHARE && spent + reserved + worst <= cap * STOP_SHARE;
+  // The same checks as a send, in the same order: workload, prices, body, scrub, level, key, Console figure. A refusal is named, not hidden.
+  const checked = await prepare({ ...s, levelCheck: async () => level }, `api-smoke-${pool.toLowerCase()}`, body, (sent) => [sent], []);
+  const prices = parse(readFileSync(s.pricesPath, 'utf8'));
+  const priced = prices && s.now() - Date.parse(prices.fetchedAt) <= PRICE_MAX_AGE_MS && !bodyProblem(body, prices);
+  const worst = priced ? worstMicro(prices, body) : null;
+  const fits = worst !== null && worst <= cap * REQUEST_SHARE && spent + reserved + worst <= cap * STOP_SHARE;
+  const blocked = checked.ok ? null : `${checked.reason}${checked.detail ? `: ${checked.detail}` : ''}`;
   return {
-    ok: true, sent: false, pool, call: 'POST /v1/messages', model: body.model, maxTokens: body.max_tokens, worstUsd: worst / 1e6,
-    cap: { capUsd: cap / 1e6, stopUsd: cap * STOP_SHARE / 1e6, spentUsd: spent / 1e6, reservedUsd: reserved / 1e6, afterUsd: (spent + reserved + worst) / 1e6 },
-    keyPresent, level, console: figure, ready: keyPresent && !level && !figure && fits,
+    ok: true, sent: false, pool, call: 'POST /v1/messages', model: body.model, maxTokens: body.max_tokens, worstUsd: worst === null ? null : worst / 1e6,
+    cap: { capUsd: cap / 1e6, stopUsd: cap * STOP_SHARE / 1e6, spentUsd: spent / 1e6, reservedUsd: reserved / 1e6, afterUsd: worst === null ? null : (spent + reserved + worst) / 1e6 },
+    keyPresent: Boolean(keyOf(s, pool)), level, console: figure, fits, blocked, ready: !blocked && fits,
   };
 }
 
@@ -407,7 +409,9 @@ async function smoke(s, { pool, send: go } = {}) {
   if (go !== true) return smokePlan(s, pool, body);
   const out = await send(s, { workload: `api-smoke-${pool.toLowerCase()}`, body, paths: [] });
   if (!out.ok) return out;
-  const cost = actualMicro(parse(readFileSync(s.pricesPath, 'utf8')), body.model, out.data.usage);
+  // The call is paid and booked: a fault in this figure may never turn it into a refusal, or the operator sends again.
+  let cost = null;
+  try { cost = actualMicro(parse(readFileSync(s.pricesPath, 'utf8')), body.model, out.data.usage); } catch { /* the figure is unknown; the ledger has the real one */ }
   return { ok: true, sent: true, pool, model: body.model, usage: out.data.usage, costUsd: cost === null ? null : cost / 1e6, orgId: out.orgId ?? null, reservationId: out.reservationId, ...(out.ledgerWarning ? { ledgerWarning: out.ledgerWarning } : {}) };
 }
 
