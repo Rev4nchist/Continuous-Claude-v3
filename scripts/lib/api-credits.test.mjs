@@ -1098,6 +1098,7 @@ test('K1: the smoke plan sends nothing and writes nothing, and says what a send 
     assert.deepEqual([out.sent, out.pool, out.model, out.call, out.keyPresent], [false, pool, 'claude-sonnet-5-5', 'POST /v1/messages', true]);
     assert.ok(out.worstUsd > 0 && out.worstUsd < 0.01, String(out.worstUsd));
     assert.deepEqual([out.cap.capUsd, out.cap.stopUsd, out.cap.spentUsd, out.cap.reservedUsd], [POOLS[pool].microUsd / 1e6, POOLS[pool].microUsd * 0.9 / 1e6, 0, 0]);
+    assert.deepEqual([out.ready, out.blocked, out.fits], [true, null, true]);
     assert.equal(c.calls.length, 0);
     assert.equal(existsSync(stateFile(c.stateDir, pool)), false);
   }
@@ -1110,6 +1111,33 @@ test('K2: the plan reports a missing key and a missing Console figure, and is no
   assert.deepEqual([out.sent, out.keyPresent, out.ready], [false, false, false]);
   assert.equal(typeof out.console, 'string');
   assert.equal(c.calls.length, 0);
+});
+
+test('K2b: each closed gate alone makes the plan not ready, and the plan names it', async () => {
+  const cases = [
+    [{ testKey: undefined }, /key/],
+    [{ requireConsole: true }, /console/],
+    [{ levelCheck: async () => 'CCV3_MAX_API_KEY is set at User level' }, /level/],
+    [{ readIdList: undefined }, /scrub/],
+  ];
+  for (const [over, gate] of cases) {
+    const out = await client(over).raw.smoke({ pool: 'B' });
+    assert.deepEqual([out.ok, out.ready], [true, false], JSON.stringify(over));
+    assert.match(out.blocked, gate, JSON.stringify(out));
+  }
+  const full = client();
+  for (let i = 0; i < 18; i += 1) assert.equal(reserve(stateFile(full.stateDir, 'B'), { pool: 'B', microUsd: 5_000_000, kind: 'sync' }, { now: NOW, anchorDay: 1 }).ok, true);
+  const out = await full.raw.smoke({ pool: 'B' });
+  assert.deepEqual([out.ok, out.blocked, out.fits, out.ready], [true, null, false, false], JSON.stringify(out));
+});
+
+test('K2c: a prices.json that is gone after the send does not turn a paid call into a refusal', async () => {
+  const pricesPath = path.join(fresh('prices'), 'prices.json');
+  copyFileSync(path.join(REPO, '.claude', 'plugins', 'ccv3-mods', 'hooks', 'shared', 'prices.json'), pricesPath);
+  const c = client({ pricesPath, transport: async () => { rmSync(pricesPath); return { status: 200, text: JSON.stringify({ id: 'msg_1', usage }), headers: {} }; } });
+  const out = await c.raw.smoke({ pool: 'B', send: true });
+  assert.deepEqual([out.ok, out.sent, out.costUsd], [true, true, null], JSON.stringify(out));
+  assert.equal(c.calls.length, 1);
 });
 
 test('K3: only an explicit send calls once, books the real usage and shows the org', async () => {
@@ -1134,10 +1162,15 @@ test('K4: a send without a Console figure, and an unknown pool, make no call', a
   assert.equal(stateOf(c.stateDir).rows.length + stateOf(c.stateDir).open.length, 0);
 });
 
-test('K5: the CLI smoke verb needs --live, and with no key and no --send it prints a plan and sends nothing', () => {
-  const env = { ...process.env, CCV3_ULTRA_API_KEY: '', CCV3_MAX_API_KEY: '' };
-  delete env.CCV3_ULTRA_API_KEY;
-  delete env.CCV3_MAX_API_KEY;
+/** The test's own env without any key variable: the child must not depend on what the machine holds. */
+const cleanEnv = (extra = {}) => {
+  const env = { ...process.env };
+  for (const k of KEY_VARS) delete env[k];
+  return Object.assign(env, extra);
+};
+
+test('K5: the CLI smoke verb needs --live, and with no key and no --send it prints a plan and sends nothing', { skip: !WIN }, () => {
+  const env = cleanEnv();
   assert.throws(() => execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'smoke', '--pool', 'B'], { env, stdio: 'pipe' }), /usage|live/i);
   const plan = JSON.parse(execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'smoke', '--pool', 'B', '--live'], { env, encoding: 'utf8' }));
   assert.deepEqual([plan.ok, plan.sent, plan.keyPresent, plan.ready], [true, false, false, false]);
@@ -1153,12 +1186,16 @@ test('K7: the ratchet lets the launcher name the pool keys and nobody else', () 
   const text = 'param($Pool)\n$name = "CCV3_MAX_API_KEY"\n';
   assert.deepEqual(scanCallers(repoWith({ 'scripts/lib/api-credits-launch.ps1': text, 'scripts/lib/api-credits.mjs': '// seam\n' })).added, []);
   assert.deepEqual(scanCallers(repoWith({ 'scripts/lib/other-launch.ps1': text, 'scripts/lib/api-credits.mjs': '// seam\n' })).added, ['scripts/lib/other-launch.ps1']);
+  // The launcher is excused from the key-name rule only: it may not call the API or import the ledger.
+  for (const extra of ['Invoke-RestMethod https://api.anthropic.com/v1/messages', 'x-api-key', 'import { x } from "./api-ledger.mjs"']) {
+    assert.deepEqual(scanCallers(repoWith({ 'scripts/lib/api-credits-launch.ps1': `${text}${extra}\n`, 'scripts/lib/api-credits.mjs': '// seam\n' })).added, ['scripts/lib/api-credits-launch.ps1'], extra);
+  }
 });
 
 const throwaway = () => `CCV3_TEST_THROWAWAY_${process.pid}`;
 const cmdkey = (...a) => execFileSync('cmdkey.exe', a, { stdio: 'ignore', windowsHide: true });
-function launch(args) {
-  try { return { code: 0, out: execFileSync('pwsh', [...LAUNCH_ARGS, ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (err) {
+function launch(args, extraEnv = {}) {
+  try { return { code: 0, out: execFileSync('pwsh', [...LAUNCH_ARGS, ...args], { encoding: 'utf8', windowsHide: true, env: cleanEnv(extraEnv), stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (err) {
     return { code: err.status, out: `${err.stdout ?? ''}${err.stderr ?? ''}` };
   }
 }
@@ -1172,25 +1209,51 @@ test('K8: the launcher gives a stored key to its child only, and prints none of 
     assert.ok(!run.out.includes(KEY), 'the key is in no output');
     const plan = JSON.parse(run.out.trim().split('\n').pop());
     assert.deepEqual([plan.sent, plan.keyPresent], [false, true]);
-    assert.equal(process.env.CCV3_MAX_API_KEY, undefined);
   } finally { cmdkey(`/delete:${target}`); }
+  assert.ok(!/SetEnvironmentVariable|setx|\[Environment\]::/i.test(readFileSync(LAUNCH, 'utf8')), 'the launcher sets no variable at User or Machine level');
 });
 
 test('K9: the launcher refuses a missing credential, a value that is no key, a real name as test target and a test send', { skip: !WIN }, () => {
   const target = throwaway();
   const missing = launch(['-Pool', 'B', '-TestTarget', target]);
-  assert.equal(missing.code, 3, missing.out);
+  assert.equal(missing.code, 11, missing.out);
   assert.ok(missing.out.includes(target));
   cmdkey(`/generic:${target}`, '/user:ccv3', '/pass:not-a-key-value');
   try {
     const bad = launch(['-Pool', 'B', '-TestTarget', target]);
-    assert.equal(bad.code, 4, bad.out);
+    assert.equal(bad.code, 12, bad.out);
     assert.ok(!bad.out.includes('not-a-key-value'), 'no byte of a bad value is shown');
   } finally { cmdkey(`/delete:${target}`); }
   const real = launch(['-Pool', 'B', '-TestTarget', 'CCV3_MAX_API_KEY']);
   assert.notEqual(real.code, 0);
   assert.match(real.out, /TestTarget/);
   const send = launch(['-Pool', 'B', '-TestTarget', target, '-Send']);
-  assert.notEqual(send.code, 0);
+  assert.equal(send.code, 10, send.out);
   assert.match(send.out, /Send/);
+});
+
+test('K10: the launcher takes only a key of the exact shape, and only the pool names A and B in capitals', { skip: !WIN }, () => {
+  const target = throwaway();
+  cmdkey(`/generic:${target}`, '/user:ccv3', `/pass:${KEY.toUpperCase()}`);
+  try {
+    const upper = launch(['-Pool', 'B', '-TestTarget', target]);
+    assert.equal(upper.code, 12, upper.out);
+    assert.ok(!upper.out.toUpperCase().includes(KEY.toUpperCase()));
+  } finally { cmdkey(`/delete:${target}`); }
+  const lower = launch(['-Pool', 'b', '-TestTarget', target]);
+  assert.notEqual(lower.code, 0);
+  assert.ok(!/no credential/.test(lower.out), 'a lower-case pool is refused before any credential is read');
+});
+
+test('K11: the child gets no NODE_OPTIONS from the launcher environment', { skip: !WIN }, () => {
+  const target = throwaway();
+  const marker = path.join(fresh('marker'), 'ran');
+  const hook = path.join(path.dirname(marker), 'hook.cjs');
+  writeFileSync(hook, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x');\n`);
+  cmdkey(`/generic:${target}`, '/user:ccv3', `/pass:${KEY}`);
+  try {
+    const run = launch(['-Pool', 'B', '-TestTarget', target], { NODE_OPTIONS: `--require=${hook.replace(/\\/g, '/')}` });
+    assert.equal(run.code, 0, run.out);
+    assert.equal(existsSync(marker), false, 'code from NODE_OPTIONS ran in the process that holds the key');
+  } finally { cmdkey(`/delete:${target}`); }
 });
