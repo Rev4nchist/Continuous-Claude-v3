@@ -175,7 +175,7 @@ const NAMELESS_LOCK_HOLD_MS = 2 * 60 * 1000;
  * that process is. A kill in the middle of a write leaves such a file for good, and its dead pid does not hold the sync. Only a file that
  * is gone ran to its end. A name that is not <kind>-<pid>-<start>.lock holds the sync while the file is under 2 minutes old.
  */
-function lockRuns(dir, now) {
+function lockRuns(dir, now, stat = fs.statSync) {
   return fs.readdirSync(dir).filter((f) => f.endsWith('.lock') && f !== 'gate.lock').flatMap((f) => {
     let l = null;
     try {
@@ -186,13 +186,14 @@ function lockRuns(dir, now) {
     if (typeof l?.kind === 'string' && Number.isInteger(l.pid)) return l.phase === 'wait' ? [] : [{ kind: l.kind, pid: l.pid, head: l.head }];
     const named = LOCK_NAME.exec(f);
     if (named) return KIND_NAMES[named[1]] ? [{ kind: named[1], pid: Number(named[2]) }] : [];
-    try { return now - fs.statSync(path.join(dir, f)).mtimeMs < NAMELESS_LOCK_HOLD_MS ? [{ unread: f }] : []; } catch { return []; }
+    // Only a missing file ended. A stat that fails for another reason (EACCES, EBUSY) has not shown the lock is stale: it holds.
+    try { return now - stat(path.join(dir, f)).mtimeMs < NAMELESS_LOCK_HOLD_MS ? [{ unread: f }] : []; } catch (err) { return err.code === 'ENOENT' ? [] : [{ unread: f }]; }
   });
 }
 
 /** The pre-pr and hook-build runs that are open now, one per kind and pid. Read only: it sweeps nothing. */
-export function openRuns({ dir, pidAlive = realPidAlive, now = Date.now() }) {
-  const all = [...unendedRows(dir, now), ...lockRuns(dir, now)].filter((r) => r.unread || (KIND_NAMES[r.kind] && pidAlive(r.pid)));
+export function openRuns({ dir, pidAlive = realPidAlive, now = Date.now(), stat }) {
+  const all = [...unendedRows(dir, now), ...lockRuns(dir, now, stat)].filter((r) => r.unread || (KIND_NAMES[r.kind] && pidAlive(r.pid)));
   return [...new Map(all.map((r) => [r.unread ?? `${r.kind} ${r.pid}`, r.unread ? { unread: r.unread } : { kind: r.kind, pid: r.pid, head: r.head }])).values()];
 }
 
@@ -288,7 +289,8 @@ function landAndRecheck(o, d, head) {
     return { exitCode: 1, lines: [...lines, `FAIL PR ${o.pr} merged head ${short(after.head.sha)} is not the checked head ${short(head)}: the go and tap named ${short(head)}. No LAND DONE. Read the merge ${short(after.merge_commit_sha)} and tell the seat.`] };
   }
   // The land step re-reads the open runs right before its own sync (card land-sync-reread). A hold it made is the same state as a -NoSync land.
-  const heldByLand = !hold && land.status !== 0 && /SYNC NOW pending/.test(lines.join('\n'));
+  // Only the land step's own lines count: a lane note warning in `lines` can say anything, and a failed land must never read as a hold.
+  const heldByLand = !hold && land.status !== 0 && outputOf(land).some((l) => /^SYNC NOW pending:/.test(l.trim()));
   const holdNow = hold ?? (heldByLand ? (syncHold(d) ?? { text: 'the land step held the sync', word: 'sync held by the land step' }) : null);
   const check = holdNow ? partialRecheck(o, after.merge_commit_sha, holdNow, d) : fullRecheck(o, d);
   if (land.status !== 0 && !heldByLand) lines.push(`WARN the land step exited ${land.status} after the merge: read its lines above`);
