@@ -491,9 +491,15 @@ export const SURFACES = [
   },
   {
     id: 'config',
-    globs: ['.coderabbit.yaml', 'review-router.config.json', '.claude/project-registry.json'],
+    // Every input of the two gates is listed, REVIEW.md too: it is the list the bot configs copy (card guards-wire-ci).
+    globs: ['.coderabbit.yaml', '.greptile/config.json', 'REVIEW.md', 'review-router.config.json'],
+    gates: [cheapGate('review-skip-sync', 'scripts/ratchets/review-skip-sync.mjs'), nodeTest('router-config-keys', 'scripts/github/review-router-config-keys.test.mjs', 2 * MIN)],
+  },
+  {
+    id: 'registry',
+    globs: ['.claude/project-registry.json'],
     gates: [],
-    manual: 'a config or registry file with no gate of its own: check it by hand (the review router classes it infra)',
+    manual: 'a registry file with no gate of its own: check it by hand (the review router classes it infra)',
   },
   { id: 'templates', globs: ['.claude/templates/**'], gates: [], manual: 'an always-loaded template: the context-budget gate runs anyway; the sync installs it' },
   // The github suite is the longest gate on this machine (real git, child processes and PowerShell).
