@@ -103,7 +103,8 @@ for (const [seam, value] of Object.entries(SEAMS)) {
 
 test('live settings need a Console figure and hold no key; without live the env is empty unless it is passed', () => {
   assert.deepEqual([settings({ live: true }).env, settings({ live: true }).requireConsole], [{}, true]);
-  assert.deepEqual([settings({ transport: ok200 }).env, settings({ transport: ok200 }).requireConsole], [{}, false]);
+  const fake = settings({ transport: ok200, stateDir: fresh('s') });
+  assert.deepEqual([fake.env, fake.requireConsole], [{}, false]);
 });
 
 test('the fake key never shows in a result, an error, the ledger, console output or a child env', async () => {
@@ -338,6 +339,19 @@ test('settle lists the batches and settles an orphan only on one matching candid
   const old = client();
   reserve(stateFile(old.stateDir, 'B'), { pool: 'B', microUsd: 1000, kind: 'sync' }, { now: NOW - 3_600_000 });
   assert.equal((await old.api.settle()).stuck.length, 1);
+});
+
+test('a typed batch id whose results hold other requests too books nothing', async () => {
+  const lines = ['a', 'b', 'c'].map((id) => JSON.stringify({ custom_id: id, result: { type: 'succeeded', message: { usage } } })).join('\n');
+  const c = client({ transport: (req) => (req.method === 'POST' ? reply(500, {}) : req.path.endsWith('/results') ? reply(200, lines) : reply(200, { processing_status: 'ended' })) });
+  await c.api.createBatch({ workload: 'router-judge', requests });
+  assert.equal(c.api.attach(stateOf(c.stateDir).open[0].id, 'msgbatch_typed').ok, true);
+  assert.equal((await c.api.settle()).settled, 0);
+  assert.equal(stateOf(c.stateDir).open.length, 1);
+});
+
+test('an injected transport with no stateDir is refused: it would use the real ledger', () => {
+  assert.throws(() => createApiCredits({ transport: ok200, testKey: KEY }), /stateDir/);
 });
 
 /** A rename that works once (the reservation) and then fails (the write after the API answered). */
@@ -996,7 +1010,7 @@ test('C3: a console tap is no correct, flag skip, cap lift or run 2, and none of
 
 test('C4: the CLI console verb refuses a moved decision store', () => {
   let out = '';
-  try { execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'console', '--pool', 'B', '--usd', '1'], { env: { ...process.env, CCV3_DECISIONS_FILE: path.join(TMP, 'd.json') }, stdio: 'pipe' }); } catch (err) { out = String(err.stderr); }
+  try { execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'console', '--pool', 'B', '--usd', '1'], { env: { ...process.env, USERPROFILE: TMP, HOME: TMP, CCV3_DECISIONS_FILE: path.join(TMP, 'd.json') }, stdio: 'pipe' }); } catch (err) { out = String(err.stderr); }
   assert.match(out, /decision store may not be moved/);
 });
 
