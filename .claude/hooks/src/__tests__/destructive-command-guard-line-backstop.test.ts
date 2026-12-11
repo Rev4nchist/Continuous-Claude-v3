@@ -95,6 +95,12 @@ describe('LB: each line is read alone, so no earlier quote can hide a row', () =
     expect(classifyDestructive(L("cat > notes.md <<'EOF'", "it's", ROW, "'done'", 'EOF'), 0, 'Bash')).not.toBeNull();
   });
 
+  // One long line read alone is quadratic in some rows, and the deadline is only checked between calls.
+  it('LB: a line too long to read alone ends in an ask before it is read', () => {
+    const command = L("echo $'it\\'s'", `: ${join('git', 'push', '').repeat(2_500)}`, ROW, TAIL);
+    expect(classifyDestructive(command, 0, 'Bash')).toBe(LINE_BUDGET_PATTERN);
+  });
+
   it('LB: past the deadline the line reading stops and asks', () => {
     // The clock is set, not measured: the first reading is the start of the call, every later one is past the deadline.
     const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(10_000);
