@@ -158,9 +158,9 @@ const isQueueBand = (band: unknown): band is string => typeof band === 'string' 
  */
 export async function enqueueRound($: EngineInterface, record: CheckpointRecord | null, round: number, head: string): Promise<boolean> {
   if (!record || !isQueueBand(record.band)) return false
-  // The record's repo first: a failed origin read answers like CCv3 and would queue an app PR.
-  const root = record.repo === undefined ? await rootOf($) : null
-  const appRepo = record.repo !== undefined ? record.repo : root ? await originRepoOf($, root) : null
+  // The record's own repo, never the granting session's origin: a record with no repo is an older CCv3 record (the CCv3 default), and a
+  // session in an app checkout must not give it that checkout's identity. An app record names its repo and is not queued.
+  const appRepo = record.repo ?? null
   return slotAdd($, { pr: record.pr, band: record.band, head, round, appRepo }).catch(() => false)
 }
 
