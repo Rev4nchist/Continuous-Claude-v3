@@ -10,8 +10,8 @@
  * It is a separate file because run-lock counts a lock-less pre-pr.mjs process as a running pre-pr.
  * Exit: 0 reviewed, 1 refused or the review did not finish, 2 an unreadable fact.
  */
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,7 +44,7 @@ function takeLock(file, info) {
     try { writeFileSync(file, JSON.stringify(info), { flag: 'wx' }); return true; } catch (err) { if (err.code !== 'EEXIST') throw err; }
     let holder = null;
     try { holder = JSON.parse(readFileSync(file, 'utf8')); } catch { return false; } // half written: another run is taking it
-    if (pidAlive(holder.pid)) return false;
+    if (pidAlive(holder.pid) && !(Date.now() - Date.parse(holder.at) > TIMEOUT_MS + 10 * 60_000)) return false; // Windows reuses pids
     rmSync(file, { force: true });
   }
   return false;
@@ -98,7 +98,7 @@ export async function earlyReview(o) {
   const second = await reads();
   if (!readPasses(second)) return no(`second machine read: ${second.freeGB.toFixed(1)} GB free, load ${second.loadPct}`);
   if (!takeLock(lockFile, { pid: process.pid, branch: run.branch, at: new Date().toISOString() })) return no(`another early review holds ${lockFile}`);
-  const removeHandlers = stopOnSignal(proc, stopChild);
+  const removeHandlers = stopOnSignal(proc, () => { stopChild(); rmSync(lockFile, { force: true }); }); // the exit skips the finally below
   let started = false;
   const onSpawned = (spawned) => {
     if (!spawned || started) return;
@@ -145,25 +145,57 @@ async function factsOfCheckout() {
   };
 }
 
-/** The lane note and the seat line. A line that cannot be written is printed, so the builder sends it by hand. */
-function laneLine(lane, text) {
+/**
+ * The lane note and the seat line. A line that cannot be written is printed, so the builder sends it by hand. Never spawnSync:
+ * the START line goes out while the review child runs, and a blocked loop runs no signal handler.
+ */
+async function laneLine(lane, text) {
   const cli = path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs');
   const clock = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
   for (const args of [['note', lane, `${clock} ${text}`], ['say', `lane ${lane}: ${clock} ${text}`, '--to', SEAT]]) {
-    const r = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
-    if (r.error || r.status !== 0) console.error(`cr-early: this lane line was not written, send it by hand: ${args.join(' ')}`);
+    const ok = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [cli, ...args], { stdio: 'ignore', windowsHide: true, timeout: 30_000 });
+      child.on('error', () => resolve(false));
+      child.on('close', (code) => resolve(code === 0));
+    });
+    if (!ok) console.error(`cr-early: this lane line was not written, send it by hand: ${args.join(' ')}`);
+  }
+}
+
+/**
+ * The review with its START and END lines. The lines run one after the other and never hold the review back. A START always gets
+ * an END: the seat holds the branch until it reads one.
+ */
+export async function announced(facts, send, review = earlyReview) {
+  const short = String(facts.head).slice(0, 8);
+  let started = false;
+  let sent = Promise.resolve();
+  const say = (text) => { sent = sent.then(() => send(text)); };
+  let end = 'ERROR';
+  try {
+    const out = await review({ ...facts, onStart: () => { started = true; say(`EARLY CR START ${short}. No PRE-PR START on this branch until it ends.`); } });
+    end = out.status;
+    return out;
+  } finally {
+    if (started) say(`EARLY CR END ${end} ${short}. NEXT: send the findings to the seat before a slot word.`);
+    await sent;
   }
 }
 
 async function main() {
   const { lane, ...facts } = await factsOfCheckout();
-  const short = facts.head.slice(0, 8);
-  const out = await earlyReview({ ...facts, onStart: () => laneLine(lane, `EARLY CR START ${short}. No PRE-PR START on this branch until it ends.`) });
+  const out = await announced(facts, (text) => laneLine(lane, text));
   for (const line of out.lines) console.log(line);
-  if (out.started) laneLine(lane, `EARLY CR END ${out.status} ${short}. NEXT: send the findings to the seat before a slot word.`);
   process.exit(out.ok ? 0 : 1);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// realpath as in pre-pr.mjs: a junction or another drive-letter case must not make a run that does nothing exit 0.
+function isDirectRun() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url)); }
+}
+
+if (isDirectRun()) {
   main().catch((err) => { console.error(`cr-early: ${err.message}`); process.exit(2); });
 }

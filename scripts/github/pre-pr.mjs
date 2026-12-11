@@ -2137,7 +2137,7 @@ async function codeRabbitStep({ root, branch, head, base, now, runner, skip, tim
 function crLockHolder(root, branch, base) {
   try {
     const holder = JSON.parse(readFileSync(crPaths(root, branch, base).lock, 'utf8'));
-    return Number.isInteger(holder.pid) && pidAlive(holder.pid) ? holder : null;
+    return Number.isInteger(holder.pid) && pidAlive(holder.pid) && !(Date.now() - Date.parse(holder.at) > 40 * MIN) ? holder : null;
   } catch { return null; }
 }
 
@@ -2204,6 +2204,10 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   const counterFile = paths.counter;
   let counter;
   try { counter = readCounter(counterFile, branch); } catch { return result('coderabbit', 'FAIL', `the run counter ${rel(root, counterFile)} is unreadable: repair the file, then re-run. A reset of the 2-run cap is for the seat or Dave to decide`); }
+  // The early review is run 1 only. A started row with no end is a run that was stopped or still runs: it counts here, with no cost to a normal run.
+  if (early && (countedRuns(counter.runs) > 0 || counter.runs.some((r) => r.early === true || r.complete === true || r.outcome === 'started'))) {
+    return result('coderabbit', 'FAIL', 'this branch has a CLI run already: the early review is run 1 only. No CLI run started');
+  }
   // The head the CLI last reviewed to the end. A head with no new code since then needs no review: its saved output is reused, with no
   // run and no slot (Dave, 2026-11-04). With no saved output the run goes on and uses no slot (the row says newCode false).
   const lastReviewed = lastReviewedOf(counter.runs);
@@ -2704,7 +2708,7 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
   const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() } }) : null;
   if (run2?.needed === true && !run2.tapped) results.push(result('coderabbit:run2', 'NOTE', `CLI review run 2 will need Dave's tap: ask ship-ask cli-run2 before START (node scripts/github/ship-ask.mjs cli-run2 --branch ${branch} --json)`));
   // A CLI review that still runs on this branch (cr-early.mjs) would fail the run at its CLI step, after the gates spent the slot.
-  const busy = branch ? crLockHolder(root, branch, base) : null;
+  const busy = branch && !crSkipOf({ mode, app, skipCr }) ? crLockHolder(root, branch, base) : null;
   if (busy) results.push(result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${busy.pid}) on ${branch}: wait for it, then run pre-pr`));
   return done(results);
 }
@@ -2924,7 +2928,7 @@ export function summaryBeforeLock({ root, base = 'main', config, readFile = read
 
 /**
  * The run-2 tap check before the run lock (card prepr-run2-peek): a run that the claim would refuse must not hold a slot for its whole length.
- * Returns the FAIL result, or null. It writes nothing: no counter row, no gate-log row, no stamp. Only a certain need with no tap stops.
+ * Returns the FAIL result, or null. It writes nothing: no counter row, no gate-log row. A refusal removes the old stamp. Only a certain need with no tap stops.
  */
 export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract = undefined, config, git = makeGit(root), skipCr = false, capOverride = null, bandDeps = {}, peek = peekCliRun2 }) {
   let cfg;
