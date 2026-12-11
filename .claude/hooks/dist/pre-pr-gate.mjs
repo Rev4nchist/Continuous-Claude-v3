@@ -1192,7 +1192,7 @@ function capCentsOfLabel(label) {
   const cents = m ? Math.round(Number(m[1]) * 100) : 0;
   return cents > 0 ? cents : null;
 }
-function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false }) {
+function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: "no-decision" };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -1205,8 +1205,23 @@ function decisionUse({ step, key, head, label, at, check, returnRow = false, pai
     delete store.misses[id];
     if (!row) return { ok: false, reason: "no-decision" };
     const paid = paidRound === true ? paidRowFrom(store, { key, head, row }) : null;
-    return { ok: true, ...returnRow === true ? { row: stampedRow(row) } : {}, ...paid ? { paid } : {} };
+    const land = landRow === true ? landRowFrom(store, { key, head, row }) : null;
+    if (step === "review" && landRow !== true) {
+      const landId = idOf({ step: "land", key, head });
+      if (store.decisions[landId]?.label === LAND_PICK_LABEL) delete store.decisions[landId];
+    }
+    return { ok: true, ...returnRow === true ? { row: stampedRow(row) } : {}, ...paid ? { paid } : {}, ...land ? { land } : {} };
   });
+}
+var LAND_PICK_LABEL = "Land when READY (from the review pick)";
+function landRowFrom(store, { key, head, row }) {
+  const stamp = stampedRow(row);
+  if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: "no-stamp: the tap has no tap time or entry point" };
+  const landId = idOf({ step: "land", key, head });
+  const older = store.decisions[landId];
+  if (older && older.label !== LAND_PICK_LABEL) return { ok: true, kept: true };
+  store.decisions[landId] = { label: LAND_PICK_LABEL, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
+  return { ok: true };
 }
 function paidRowFrom(store, { key, head, row }) {
   const stamp = stampedRow(row);

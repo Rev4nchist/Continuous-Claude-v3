@@ -358,6 +358,8 @@ interface HookInput { tool_name?: string; tool?: string; tool_input?: Record<str
 /** The label of a decision that lets the action run. Any other label (Keep open, Stop here, Show ..., a re-run) does not. */
 export const isOpenPrLabel = (label: string): boolean => /^Open draft PR\b/.test(label);
 export const isLandLabel = (label: string): boolean => /^Land (?:now|when READY)\b/.test(label);
+/** The label of the land row that a review pick writes (scripts/github/lib/decisions.mjs LAND_PICK_LABEL). A raw merge does not accept it. */
+const LAND_PICK_LABEL = 'Land when READY (from the review pick)';
 export const isShipLabel = (label: string): boolean => /^Commit and push\b/.test(label);
 /** The tap of ship-ask when nothing is staged. Anchored: "Push only now" is not this label. */
 export const isPushOnlyLabel = (label: string): boolean => /^Push only(?: \(Recommended\))?$/.test(label);
@@ -3349,7 +3351,9 @@ function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, landText
   const target = shape.kind === 'land' ? landRepoOf(landText, deps, dir) : {};
   if ('action' in target) return target;
   const key = decisionKey({ ...target, pr: shape.pr });
-  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && (!sha || r.head.toLowerCase() === sha));
+  // The land row that a review pick writes (card high-pick-land-when-ready) licenses land-pr.ps1 only. A raw merge has no READY check, no CI wait and no seat go,
+  // so it needs a Land-screen tap. Keep this label equal to LAND_PICK_LABEL in scripts/github/lib/decisions.mjs.
+  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && !(shape.kind === 'merge' && r.label === LAND_PICK_LABEL) && (!sha || r.head.toLowerCase() === sha));
   return ok ? ALLOW : deny('land', landWhy(shape.pr));
 }
 
