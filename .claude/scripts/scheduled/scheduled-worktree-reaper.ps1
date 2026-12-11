@@ -14,7 +14,7 @@
 #
 # Exit code: the exit code of reap-worktrees.mjs. 0 = done (a dry run included). 10 = an error row, or a folder held for over 48 h
 # (tasks.json warnExit [10] shows it as a doctor WARN). 1 = node could not start, or any other error in this file (an ERROR line is in the log).
-# 3 = reap-worktrees.mjs not found (nothing runs). 124 = killed at the time limit.
+# 2 = the extra arguments hold --apply (nothing runs). 3 = reap-worktrees.mjs not found (nothing runs). 124 = killed at the time limit.
 #
 # This file lives in the repo at .claude/scripts/scheduled/ and the forward sync installs it at ~/.claude/scripts/scheduled/
 # (with profile-paths.ps1 beside it). reap-worktrees.mjs lives in the repo (scripts\worktree\) and is not synced, so this file finds the
@@ -135,10 +135,16 @@ try {
     $mode = 'dry-run'
     try { if ((Test-Path -LiteralPath $modeFile) -and ((Get-Content -LiteralPath $modeFile -Raw -ErrorAction Stop).Trim().ToLower() -eq 'apply')) { $mode = 'apply' } } catch { $mode = 'dry-run' }
     $extra = $env:CCV3_WORKTREE_REAPER_EXTRA_ARGS
-    if ($mode -eq 'apply') { $extra = ('--apply ' + $extra).Trim() }
-    Write-Log "mode: $mode"
-    Invoke-Bounded 'worktree-reaper' $script_ $extra $secs
-    $exitCode = $script:boundedRc
+    # Only the MODE file adds --apply. Quotes are removed first: node gets the argument without them.
+    if (("$extra" -replace '"', '') -match '--apply') {
+      Write-Log 'ERROR: CCV3_WORKTREE_REAPER_EXTRA_ARGS holds --apply; only the MODE file adds it; nothing runs'
+      $exitCode = 2
+    } else {
+      if ($mode -eq 'apply') { $extra = ('--apply ' + $extra).Trim() }
+      Write-Log "mode: $mode"
+      Invoke-Bounded 'worktree-reaper' $script_ $extra $secs
+      $exitCode = $script:boundedRc
+    }
   }
   # Keep 14 days of dated logs. Only files named yyyy-MM-dd.log are touched.
   Get-ChildItem -LiteralPath $logDir -Filter '*.log' -ErrorAction SilentlyContinue |
