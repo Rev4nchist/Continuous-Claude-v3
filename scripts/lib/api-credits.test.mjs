@@ -350,7 +350,8 @@ test('a typed batch id whose results hold other requests too books nothing', asy
   const c = client({ transport: (req) => (req.method === 'POST' ? reply(500, {}) : req.path.endsWith('/results') ? reply(200, lines) : reply(200, ended)) });
   await c.api.createBatch({ workload: 'router-judge', requests });
   assert.equal(c.api.attach(stateOf(c.stateDir).open[0].id, 'msgbatch_typed').ok, true);
-  assert.equal((await c.api.settle()).settled, 0);
+  const out = await c.api.settle();
+  assert.deepEqual([out.settled, out.misfit.length], [0, 0], 'the batch fits: only the results check stops the booking');
   assert.equal(stateOf(c.stateDir).open.length, 1);
 });
 
@@ -1131,7 +1132,7 @@ test('R11: outside the seam and the tests only createApiCredits({ live: true }) 
     'scripts/var.mjs': 'const o = { transport: t };\ncreateApiCredits(o);\n',
     'scripts/spread.mjs': 'createApiCredits({ ...o });\n',
     'scripts/space.mjs': 'createApiCredits ({ transport: t });\n',
-    'scripts/alias.mjs': "import { createApiCredits as mk } from './x.mjs';\nmk({ transport: t });\n",
+    'scripts/alias.mjs': "import { createApiCredits as mk } from './lib/api-credits.mjs';\nmk({ transport: t });\n",
     'scripts/assign.mjs': 'const mk = createApiCredits;\nmk({ transport: t });\n',
     'scripts/call.mjs': 'createApiCredits.call(null, { transport: t });\n',
     'scripts/string.mjs': "const s = ')';\ncreateApiCredits({ x: s, transport: t });\n",
@@ -1244,7 +1245,7 @@ test('H3: one ledger fault stops no other batch from settling', async () => {
   assert.equal((await c.api.createBatch({ workload: 'router-judge', requests: pair('c', 'd') })).ok, true);
   failNext = true;
   const out = await c.api.settle();
-  assert.deepEqual([out.ok, out.settled, out.faults], [true, 1, 1], JSON.stringify(out));
+  assert.deepEqual([out.ok, out.settled, out.faults, out.open], [true, 1, 1, 0], JSON.stringify(out)); // a faulted row is counted in faults, not in open
   assert.deepEqual([stateOf(c.stateDir).rows.length, stateOf(c.stateDir).open.length], [1, 1]);
   assert.deepEqual(out.faulted.map((f) => f.id), [stateOf(c.stateDir).open[0].id], 'the faulted reservation is named');
 });
@@ -1254,7 +1255,10 @@ test('H3b: settle refuses at once, with no call, when prices.json is broken, mis
   const good = path.join(REPO, '.claude', 'plugins', 'ccv3-mods', 'hooks', 'shared', 'prices.json');
   const broken = path.join(dir, 'broken.json');
   writeFileSync(broken, '{');
-  for (const [pricesPath, later] of [[broken, 0], [path.join(dir, 'missing.json'), 0], [good, 60 * 86_400_000]]) {
+  // Old prices: a temp copy dated 46 days before the test clock, so a refresh of the real file cannot change this row.
+  const oldPrices = path.join(dir, 'old.json');
+  writeFileSync(oldPrices, JSON.stringify({ ...JSON.parse(readFileSync(good, 'utf8')), fetchedAt: new Date(NOW - 46 * 86_400_000).toISOString() }));
+  for (const [pricesPath, later] of [[broken, 0], [path.join(dir, 'missing.json'), 0], [oldPrices, 0]]) {
     const clock = { at: NOW };
     const c = client({ now: () => clock.at, pricesPath: good, transport: async (req) => (req.method === 'POST' ? reply(200, { id: 'msgbatch_p1' }) : reply(200, { processing_status: 'ended' })) });
     assert.equal((await c.api.createBatch({ workload: 'router-judge', requests })).ok, true);
