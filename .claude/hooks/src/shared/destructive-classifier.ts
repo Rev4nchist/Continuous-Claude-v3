@@ -1045,6 +1045,8 @@ function namesLineCall(command: string, tool: string): string | null {
   lineDeadline = stopAt;
   try {
     for (const line of lines) {
+      // Some rows rescan one line from each start, and the deadline is not checked inside a row: a long line asks unread.
+      if (line.length > HEREDOC_SIZE_BAR) return LINE_BUDGET_PATTERN;
       const hit = classifyDestructive(line, 1, tool, false); // asks LINE_BUDGET_PATTERN itself past the deadline
       if (hit) return hit;
     }

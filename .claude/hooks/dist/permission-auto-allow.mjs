@@ -1495,6 +1495,7 @@ function namesLineCall(command, tool) {
   lineDeadline = stopAt;
   try {
     for (const line of lines) {
+      if (line.length > HEREDOC_SIZE_BAR) return LINE_BUDGET_PATTERN;
       const hit = classifyDestructive(line, 1, tool, false);
       if (hit) return hit;
     }

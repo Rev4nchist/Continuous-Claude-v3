@@ -101,6 +101,12 @@ describe('LB: each line is read alone, so no earlier quote can hide a row', () =
     expect(classifyDestructive(command, 0, 'Bash')).toBe(LINE_BUDGET_PATTERN);
   });
 
+  it('LB: a 19,000-character line after a heredoc is read and stays allowed', () => {
+    const command = L("cat <<'EOF'", 'x', 'EOF', `echo ${'a '.repeat(9_500)}`);
+    expect(command.length).toBeLessThan(20_000); // under the size bar, so the line is read
+    expect(classifyDestructive(command, 0, 'Bash')).toBeNull();
+  });
+
   it('LB: past the deadline the line reading stops and asks', () => {
     // The clock is set, not measured: the first reading is the start of the call, every later one is past the deadline.
     const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(10_000);
