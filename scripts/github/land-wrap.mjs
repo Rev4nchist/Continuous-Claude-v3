@@ -164,12 +164,18 @@ function unendedRows(dir, now) {
   return [...open.values()].filter((r) => now - r.ts < RUN_ROW_MAX_MS);
 }
 
+// run-lock.mjs names a lock <kind>-<pid>-<start>.lock.
+const LOCK_NAME = /^([a-z][a-z-]*?)-(\d+)-[^.]*\.lock$/;
+// A lock whose name does not say whose it is holds the sync only while it is this fresh.
+const NAMELESS_LOCK_HOLD_MS = 2 * 60 * 1000;
+
 /**
  * The lock files of runs that hold the machine. A queued waiter (phase wait) has not started. run-lock.mjs does not write a new lock
- * in one step, so a file can be read empty or half written: such a file, or one that cannot be read, is a live run (fail closed).
- * Only a file that is gone ran to its end.
+ * in one step, so a file can be read empty or half written (fail closed): then the file name says whose it is, and the run is live while
+ * that process is. A kill in the middle of a write leaves such a file for good, and its dead pid does not hold the sync. Only a file that
+ * is gone ran to its end. A name that is not <kind>-<pid>-<start>.lock holds the sync while the file is under 2 minutes old.
  */
-function lockRuns(dir) {
+function lockRuns(dir, now) {
   return fs.readdirSync(dir).filter((f) => f.endsWith('.lock') && f !== 'gate.lock').flatMap((f) => {
     let l = null;
     try {
@@ -177,14 +183,16 @@ function lockRuns(dir) {
     } catch (err) {
       if (err.code === 'ENOENT') return []; // removed between the list and the read: that run ended
     }
-    if (typeof l?.kind !== 'string' || !Number.isInteger(l.pid)) return [{ unread: f }];
-    return l.phase === 'wait' ? [] : [{ kind: l.kind, pid: l.pid, head: l.head }];
+    if (typeof l?.kind === 'string' && Number.isInteger(l.pid)) return l.phase === 'wait' ? [] : [{ kind: l.kind, pid: l.pid, head: l.head }];
+    const named = LOCK_NAME.exec(f);
+    if (named) return KIND_NAMES[named[1]] ? [{ kind: named[1], pid: Number(named[2]) }] : [];
+    try { return now - fs.statSync(path.join(dir, f)).mtimeMs < NAMELESS_LOCK_HOLD_MS ? [{ unread: f }] : []; } catch { return []; }
   });
 }
 
 /** The pre-pr and hook-build runs that are open now, one per kind and pid. Read only: it sweeps nothing. */
 export function openRuns({ dir, pidAlive = realPidAlive, now = Date.now() }) {
-  const all = [...unendedRows(dir, now), ...lockRuns(dir)].filter((r) => r.unread || (KIND_NAMES[r.kind] && pidAlive(r.pid)));
+  const all = [...unendedRows(dir, now), ...lockRuns(dir, now)].filter((r) => r.unread || (KIND_NAMES[r.kind] && pidAlive(r.pid)));
   return [...new Map(all.map((r) => [r.unread ?? `${r.kind} ${r.pid}`, r.unread ? { unread: r.unread } : { kind: r.kind, pid: r.pid, head: r.head }])).values()];
 }
 
@@ -197,6 +205,9 @@ function noteWarnings(d) {
   }
 }
 
+/** A head from the run store goes to the output: keep letters and digits only, so a planted newline or escape cannot reshape the line. */
+const cleanHead = (head) => String(head ?? '').replace(/[^0-9A-Za-z]/g, '').slice(0, 12) || 'not named';
+
 /**
  * null when no run is open; else why the land must not sync. `text` is for the output. `word` is for the sent message and holds no pid and no sha:
  * send-word.mjs refuses a long digit run.
@@ -206,7 +217,7 @@ function syncHold(d) {
     const open = openRuns({ dir: d.runDir, pidAlive: d.pidAlive });
     if (!open.length) return null;
     return {
-      text: open.map((o) => (o.unread ? `unreadable lock file ${o.unread}` : `${KIND_NAMES[o.kind]} pid ${o.pid} head ${o.head ?? 'not named'}`)).join('; '),
+      text: open.map((o) => (o.unread ? `unreadable lock file ${o.unread}` : `${KIND_NAMES[o.kind]} pid ${o.pid} head ${cleanHead(o.head)}`)).join('; '),
       word: [...new Set(open.map((o) => (o.unread ? 'unreadable lock file' : `open ${KIND_NAMES[o.kind]} run`)))].join('; '),
     };
   } catch (err) {
@@ -276,9 +287,12 @@ function landAndRecheck(o, d, head) {
   if (after.head.sha !== head) {
     return { exitCode: 1, lines: [...lines, `FAIL PR ${o.pr} merged head ${short(after.head.sha)} is not the checked head ${short(head)}: the go and tap named ${short(head)}. No LAND DONE. Read the merge ${short(after.merge_commit_sha)} and tell the seat.`] };
   }
-  const check = hold ? partialRecheck(o, after.merge_commit_sha, hold, d) : fullRecheck(o, d);
-  if (land.status !== 0) lines.push(`WARN the land step exited ${land.status} after the merge: read its lines above`);
-  return { exitCode: check.exitCode ?? (check.ok && land.status === 0 ? 0 : 1), lines: [...lines, ...check.lines] };
+  // The land step re-reads the open runs right before its own sync (card land-sync-reread). A hold it made is the same state as a -NoSync land.
+  const heldByLand = !hold && land.status !== 0 && /SYNC NOW pending/.test(lines.join('\n'));
+  const holdNow = hold ?? (heldByLand ? (syncHold(d) ?? { text: 'the land step held the sync', word: 'sync held by the land step' }) : null);
+  const check = holdNow ? partialRecheck(o, after.merge_commit_sha, holdNow, d) : fullRecheck(o, d);
+  if (land.status !== 0 && !heldByLand) lines.push(`WARN the land step exited ${land.status} after the merge: read its lines above`);
+  return { exitCode: check.exitCode ?? (check.ok && (land.status === 0 || heldByLand) ? 0 : 1), lines: [...lines, ...check.lines] };
 }
 
 /** { exitCode, lines }. opts: { pr, lane, repo }. */
@@ -339,4 +353,8 @@ function main() {
   process.exit(r.exitCode);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+// Real paths, as run-lock.mjs compares them: a junction in the path must not turn the entry into a silent no-op that exits 0.
+const isEntry = () => {
+  try { return fs.realpathSync(process.argv[1]).toLowerCase() === fs.realpathSync(fileURLToPath(import.meta.url)).toLowerCase(); } catch { return false; }
+};
+if (process.argv[1] && isEntry()) main();

@@ -811,11 +811,12 @@ if ($syncWanted -and $ciMode -ne 'off') {
 # Any non-zero exit holds the sync (fail closed): an open run, a torn lock, a run store that cannot be read, or a reader that did not start.
 $runHold = ''
 if ($syncWanted -and -not $ciHold) {
+  # Exit 0 alone is not proof that the reader ran (a reader that loaded and did nothing also exits 0): only its own "no open run" line lets the sync go on.
   $runsOut = node (Join-Path $PSScriptRoot 'land-wrap.mjs') --open-runs
   $runsCode = $LASTEXITCODE
-  if ($runsCode) {
-    $runHold = "$($runsOut | Select-Object -Last 1)"
-    if (-not $runHold) { $runHold = "the open runs could not be read (exit $runsCode)" }
+  $runsLast = "$($runsOut | Select-Object -Last 1)".Trim()
+  if ($runsCode -or $runsLast -ne 'no open run') {
+    $runHold = if ($runsLast -and $runsCode) { $runsLast } elseif ($runsCode) { "the open runs could not be read (exit $runsCode)" } else { 'the open runs reader gave no answer' }
   }
 }
 if ($syncWanted -and -not $ciHold -and -not $runHold) {
@@ -1081,7 +1082,11 @@ if ($remoteRef -and $primaryOnBranch) {
 
 Write-Host "LANDED #${Pr}: $($done -join '; ')" -ForegroundColor Green
 if ($ciHold) { Write-Host "SYNC HELD: $ciHold. The sync cursor is unchanged. Fix main (or revert the merge), then sync by hand from a detached worktree of main (SYNC_MAIN_DETACHED=1, Git Bash) once CI is green." -ForegroundColor Red }
-if ($runHold) { Write-Host "SYNC NOW pending: $runHold. The sync cursor is unchanged. After the run ends, sync by hand from a detached worktree of main (SYNC_MAIN_DETACHED=1, Git Bash)." -ForegroundColor Yellow }
+if ($runHold) {
+  # No cursor verdict: the sync did not run, so "confirmed" or "not confirmed, sync before anyone else lands" would both mislead.
+  Write-Host "SYNC NOW pending: $runHold. The sync cursor is unchanged. After the run ends, sync by hand from a detached worktree of main (SYNC_MAIN_DETACHED=1, Git Bash)." -ForegroundColor Yellow
+  exit 1
+}
 if ($syncStatus) {
   $short = { param($s) if ($s) { $s.Substring(0, [Math]::Min(8, $s.Length)) } else { 'missing' } }
   if ($syncStatus.Ok) { Write-Host "SYNC CONFIRMED: cursor $(& $short $syncStatus.Cursor) equals main" -ForegroundColor Green }

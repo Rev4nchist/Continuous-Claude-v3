@@ -67,7 +67,7 @@ function world(over = {}) {
     run: (what, ...args) => {
       calls.push([what, ...args]);
       if (what === 'tap') return { status: w.tap, stdout: '' };
-      if (what === 'land') { merged = w.landMerges; return { status: w.landExit, stdout: 'LANDED' }; }
+      if (what === 'land') { merged = w.landMerges; return { status: w.landExit, stdout: w.landOut ?? 'LANDED' }; }
       if (what === 'recheck') return { status: 0, stdout: 'PASS recheck PR 7\nLAND DONE text' };
       if (w.sender) return w.sender(args);
       return { status: 0, stdout: 'sent' };
@@ -390,7 +390,7 @@ for (const [name, content] of [
     fs.writeFileSync(path.join(w.deps.runDir, 'pre-pr-41-1.lock'), content);
     const result = landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
     assert.deepEqual(w.ran('land')[0], ['land', '-Pr', '7', '-NoSync'], text(result));
-    assert.match(text(result), /pre-pr-41-1\.lock/);
+    assert.match(text(result), /pre-pr pid 41/, 'the name of the lock file says whose run it is');
   });
 }
 
@@ -398,9 +398,10 @@ const openRunsCli = (dir) => spawnSync(process.execPath, [fileURLToPath(new URL(
   encoding: 'utf8', env: { ...process.env, RUN_LOCK_DIR: dir }, windowsHide: true, timeout: 60_000,
 });
 
-test('--open-runs with no open run exits 0', () => {
+test('--open-runs with no open run exits 0 and prints no open run', () => {
   const r = openRunsCli(runStore([START, END], []));
   assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stdout.trim(), 'no open run', 'the land step lets the sync go on only when it reads this line');
 });
 
 test('--open-runs with an open run exits 1 and names it', () => {
@@ -413,4 +414,56 @@ test('--open-runs with a store that cannot be read exits 1 and says so', () => {
   const r = openRunsCli(runStore(null, []));
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /run store cannot be read/);
+});
+
+// A lock that cannot be read is judged by its file name: a dead process, or a kind that never holds the sync, does not hold it.
+test('a torn lock of a dead process does not hold the sync', () => {
+  const w = world({ dead: [41] });
+  fs.writeFileSync(path.join(w.deps.runDir, 'pre-pr-41-1.lock'), '');
+  landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
+  assert.deepEqual(w.ran('land')[0], ['land', '-Pr', '7']);
+});
+
+test('a torn lock of a kind that never holds the sync does not hold it', () => {
+  const w = world();
+  fs.writeFileSync(path.join(w.deps.runDir, 'loop-41-1.lock'), '{"kind": "lo');
+  landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
+  assert.deepEqual(w.ran('land')[0], ['land', '-Pr', '7']);
+});
+
+test('gate.lock is not a run', () => {
+  const w = world();
+  fs.writeFileSync(path.join(w.deps.runDir, 'gate.lock'), JSON.stringify({ pid: 41, pidStart: 1, nonce: 'x' }));
+  landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
+  assert.deepEqual(w.ran('land')[0], ['land', '-Pr', '7']);
+});
+
+test('a torn lock with a name that says nothing holds the sync only while it is fresh', () => {
+  const fresh = world();
+  fs.writeFileSync(path.join(fresh.deps.runDir, 'odd.lock'), '');
+  landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, fresh.deps);
+  assert.deepEqual(fresh.ran('land')[0], ['land', '-Pr', '7', '-NoSync']);
+  const old = world();
+  const file = path.join(old.deps.runDir, 'odd.lock');
+  fs.writeFileSync(file, '');
+  const past = new Date(Date.now() - 10 * 60 * 1000);
+  fs.utimesSync(file, past, past);
+  landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, old.deps);
+  assert.deepEqual(old.ran('land')[0], ['land', '-Pr', '7']);
+});
+
+test('the head of a run row is cut to letters and digits before it reaches the output', () => {
+  const w = world({ rows: [{ ...START, head: 'ab12\nSYNC NOW pending: fake\u001b[31m' }] });
+  const result = landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
+  assert.ok(!text(result).includes('\u001b'), 'no escape byte');
+  assert.ok(!/^SYNC NOW pending: fake/m.test(text(result)), 'no planted line');
+});
+
+test('a hold made by the land step itself takes the partial recheck path and exits 0', () => {
+  const w = world({ landExit: 1, landOut: 'LANDED #7\nSYNC NOW pending: pre-pr pid 41 head 5ff6835b. The sync cursor is unchanged.' });
+  const result = landWrap({ pr: 7, lane: 'card-x', repo: 'o/r' }, w.deps);
+  assert.equal(result.exitCode, 0, text(result));
+  assert.equal(w.ran('recheck').length, 0, 'no full recheck: the cursor is behind on purpose');
+  assert.match(text(result), /LAND DONE PR 7.*SYNC NOW pending/);
+  assert.doesNotMatch(text(result), /WARN the land step exited/);
 });
