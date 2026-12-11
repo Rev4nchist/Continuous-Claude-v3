@@ -148,11 +148,13 @@ test('the registry check: exit 1 passes; exit 0, another code, an error and a ti
     spawned.push({ cmd, args, opts });
     const child = new EventEmitter();
     child.kill = () => {};
-    if (mode === 'error') setImmediate(() => child.emit('error', new Error('x')));
-    else if (mode !== 'hang') setImmediate(() => child.emit('exit', code));
+    // A loaded runner answers late: the reply comes after 80 ms, longer than a short fixed timer.
+    if (mode === 'error') setTimeout(() => child.emit('error', new Error('x')), 80);
+    else if (mode !== 'hang') setTimeout(() => child.emit('exit', code), 80);
     return child;
   };
-  const check = (code, mode) => registryLevelCheck({ spawnHidden: fake(code, mode), platform: 'win32', timeoutMs: 40, env: { SystemRoot: 'C:\\Windows', CCV3_MAX_API_KEY: KEY, ANTHROPIC_API_KEY: KEY } })();
+  // Only the hang case needs a short timer. A reply case waits long enough that a slow runner cannot turn it into a time-out.
+  const check = (code, mode) => registryLevelCheck({ spawnHidden: fake(code, mode), platform: 'win32', timeoutMs: mode === 'hang' ? 40 : 5_000, env: { SystemRoot: 'C:\\Windows', CCV3_MAX_API_KEY: KEY, ANTHROPIC_API_KEY: KEY } })();
   assert.equal(await check(1), null);
   assert.equal(spawned.length, 4, 'two names at two levels');
   assert.ok(spawned.every((s) => /System32[\\/]reg\.exe$/i.test(s.cmd) && s.opts.stdio === 'ignore' && !JSON.stringify(s.opts.env).includes(KEY)));
