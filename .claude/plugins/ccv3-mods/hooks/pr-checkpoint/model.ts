@@ -503,7 +503,7 @@ export const changeStopText = (pr: number): string => `No valid answer came back
 export const undoFailedText = (pr: number, why: string): string => `Could not return #${pr} to draft (${why}). Nothing was changed. Nothing was recorded.`
 export const notDraftText = (pr: number): string => `PR #${pr} is not a draft. The checkpoint applies to a draft PR only. Nothing was recorded.`
 /** `gh pr ready <n> --undo`, run by the mod itself (not a model tool call, so the locks do not see it). */
-export const undoArgv = (pr: number): string[] => ['gh', 'pr', 'ready', String(pr), '--undo', '-R', REPO]
+export const undoArgv = (pr: number, repo: string | null = null): string[] => ['gh', 'pr', 'ready', String(pr), '--undo', '-R', repo ?? REPO]
 /** The free-slot queue drop of a PR returned to draft: the queue must not post `@coderabbitai review` on it. `script` is the queue script path. */
 export const slotDropArgv = (script: string, pr: number): string[] => ['node', script, 'drop', '--pr', String(pr), '--reason', 'returned-to-draft', '--json']
 

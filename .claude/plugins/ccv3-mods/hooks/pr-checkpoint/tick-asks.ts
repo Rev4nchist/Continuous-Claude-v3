@@ -158,8 +158,9 @@ const isQueueBand = (band: unknown): band is string => typeof band === 'string' 
  */
 export async function enqueueRound($: EngineInterface, record: CheckpointRecord | null, round: number, head: string): Promise<boolean> {
   if (!record || !isQueueBand(record.band)) return false
-  const root = await rootOf($)
-  const appRepo = root ? await originRepoOf($, root) : null
+  // The record's repo first: a failed origin read answers like CCv3 and would queue an app PR.
+  const root = record.repo === undefined ? await rootOf($) : null
+  const appRepo = record.repo !== undefined ? record.repo : root ? await originRepoOf($, root) : null
   return slotAdd($, { pr: record.pr, band: record.band, head, round, appRepo }).catch(() => false)
 }
 

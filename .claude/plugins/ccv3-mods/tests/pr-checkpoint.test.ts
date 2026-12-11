@@ -168,6 +168,8 @@ type Opts = {
   applySeq?: Reply[]
   /** The origin stops reading once the mod has run an engine call with this flag: a later re-read fails. */
   originLostAfter?: string
+  /** The origin stops reading once the mod has read the PR this many times. */
+  originLostAfterViews?: number
   /** What the mod's own call that returns a ready PR to draft answers. Unset: success. */
   undo?: Reply
   /** What the engine's `--drop-taps` answers (the tap drop of a PR returned to draft). Unset: success. */
@@ -348,7 +350,7 @@ const world = (on: On, opts: Opts = {}) => {
       return done(opts.comments?.shift() ?? OK)
     }
     if (argv[0] === 'gh' && argv[1] === 'pr' && argv[2] === 'ready') return done(opts.undo ?? OK)
-    if (argv[0] === 'git' && argv.includes('get-url')) return done((opts.originLostAfter && seen.run.some(r => r.argv.includes(opts.originLostAfter!)) ? undefined : opts.origin) ?? { exitCode: 1, stdout: '', stderr: 'fatal: no such remote' })
+    if (argv[0] === 'git' && argv.includes('get-url')) return done(((opts.originLostAfter && seen.run.some(r => r.argv.includes(opts.originLostAfter!))) || (opts.originLostAfterViews !== undefined && seen.run.filter(r => r.argv[1] === 'pr' && r.argv[2] === 'view').length >= opts.originLostAfterViews) ? undefined : opts.origin) ?? { exitCode: 1, stdout: '', stderr: 'fatal: no such remote' })
     if (argv[0] === 'git' && argv.includes('worktree')) return done(opts.worktrees ?? OK)
     if (argv[0] === 'git' && argv.includes('rev-parse')) {
       const cwd = (e.init as { cwd?: string } | undefined)?.cwd ?? ''
@@ -5615,6 +5617,48 @@ describe('pr-checkpoint: a pending checkpoint keeps the repo it read', () => {
     await start($)
     await callTool($, { pr: 7, body: 'pr-body.md' })
     expect(w.seen.run.filter(r => r.argv.includes('--json') && !r.argv.includes('--no-ledger') && r.argv.some(a => a.includes('pr-checkpoint.mjs')))).toEqual([])
+  })
+
+  test('APB5 an origin lost after the second PR read: no confirm call', async ($, on) => {
+    const w = world(on, { origin: { stdout: APP }, originLostAfterViews: 2 })
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+    expect(counts(w.seen).confirm).toBe(0)
+  })
+
+  const APPLIED = { pr: 7, state: 'applied', head: HEAD, pathway: 'none', label: 'review:none', budget: [0, 0], decided_by: 'dave', via: 'dialog', session: SESSION, at: '2026-11-06T20:55:00.000Z', repo: 'Rev4nchist/factory-scratch-check' }
+  const ledgerOnFiles = { [CONFIG]: JSON.stringify({ checkpoint: { enforce: false, ledger: true } }) }
+  const back = () => ({ files: ledgerOnFiles, store: { 'checkpoint:pr:7': APPLIED }, viewSeq: [{ stdout: JSON.stringify({ isDraft: false, headRefOid: HEAD, headRefName: 'feat/x', author: { login: 'dave' }, labels: [], number: 7 }) }], answer: 'Return to draft and pick again' })
+
+  test('APR1 return to draft of an app PR: the undo and the tap drop name its repo, and no queue entry goes', async ($, on) => {
+    const w = world(on, { ...back(), origin: { stdout: APP } })
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    const undo = w.seen.run.filter(r => r.argv.includes('--undo'))
+    expect(undo.map(r => r.argv[r.argv.indexOf('-R') + 1])).toEqual(['Rev4nchist/factory-scratch-check'])
+    expect(w.seen.run.filter(r => r.argv.includes('--drop-taps')).map(r => r.argv.slice(2).join(' '))).toEqual(['--drop-taps --pr 7 --repo Rev4nchist/factory-scratch-check'])
+    expect(w.seen.run.filter(r => r.argv.includes('returned-to-draft'))).toEqual([])
+  })
+
+  test('APR2 an app record and an unreadable origin: no undo and no tap drop', async ($, on) => {
+    const w = world(on, back())
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.run.filter(r => r.argv.includes('--undo') || r.argv.includes('--drop-taps'))).toEqual([])
+  })
+
+  test('APR3 a stored app pending checkpoint and an unreadable origin: no cleanup runs', async ($, on) => {
+    const w = world(on, { store: { [PENDING]: pending, 'checkpoint:pr:7': APPLIED } })
+    await start($)
+    await slash($, '')
+    expect(w.seen.run.filter(r => r.argv.includes('--drop-taps'))).toEqual([])
+  })
+
+  test('APB6 control for APB4: with a readable origin the ledger call runs once', async ($, on) => {
+    const w = world(on, { files: ledgerOnFiles, origin: { stdout: APP } })
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.run.filter(r => r.argv.includes('--json') && !r.argv.includes('--no-ledger') && r.argv.some(a => a.includes('pr-checkpoint.mjs'))).length).toBe(1)
   })
 
   for (const [name, origin, confirmed] of [['APB1 an unreadable origin', undefined, 0], ['APB2 the same origin', APP, 1]] as const) {
