@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as seam from './api-credits.mjs';
@@ -931,7 +931,7 @@ test('R8: a batch id that the ledger refuses gives a warning with the batch id',
 /** Runs fn with an unknown-row ledger and the console tap of the same temp store. */
 const consoleCase = (fn) => unknownRow(async (c) => {
   const { storeConsole } = await import('./api-correct.mjs');
-  await fn({ ...c, store: (usd, io) => storeConsole({ stateDir: c.stateDir, pool: 'B', usd, now: NOW, io }) });
+  await fn({ ...c, store: (usd, io) => storeConsole({ stateDir: c.stateDir, pool: 'B', usd, io }) });
 });
 
 test('C1: without a tap no figure is stored; one tap stores it once and writes an audit line', async () => {
@@ -998,4 +998,52 @@ test('C4: the CLI console verb refuses a moved decision store', () => {
   let out = '';
   try { execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), 'console', '--pool', 'B', '--usd', '1'], { env: { ...process.env, CCV3_DECISIONS_FILE: path.join(TMP, 'd.json') }, stdio: 'pipe' }); } catch (err) { out = String(err.stderr); }
   assert.match(out, /decision store may not be moved/);
+});
+
+// ---------- the 08:25 seat ruling ----------
+
+test('S1: with the store redirected, an import cannot change the ledger of the real account, also through a junction', async () => {
+  const real = path.join(userInfo().homedir, '.claude', 'state');
+  const link = path.join(fresh('alias'), 'state');
+  await unknownRow(async () => {
+    const { correct, storeConsole } = await import('./api-correct.mjs');
+    const dirs = existsSync(real) ? [real, (symlinkSync(real, link, 'junction'), link)] : [real];
+    try {
+      for (const stateDir of dirs) {
+        assert.equal(storeConsole({ stateDir, pool: 'B', usd: 0 }).reason, 'moved-store', stateDir);
+        assert.equal(correct({ stateDir, id: 'no-such-row', usd: 0 }).reason, 'moved-store', stateDir);
+      }
+    } finally { if (dirs.length > 1) unlinkSync(link); }
+  });
+});
+
+test('S2: the ratchet flags any import of api-correct.mjs outside its CLI and test file', () => {
+  const line = "import { correct } from './api-correct.mjs';\n";
+  const repo = repoWith({ 'scripts/lib/api-credits.mjs': line, 'scripts/lib/api-credits.test.mjs': line, 'scripts/lib/other.mjs': line,
+    'scripts/x.test.mjs': "const { storeConsole } = await import('../lib/api-correct.mjs');\n" });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/lib/other.mjs', 'scripts/x.test.mjs']);
+});
+
+test('S3: the stored figure takes the time of the offer, never of the second run', async () => {
+  await unknownRow(async ({ stateDir, file, decisions }) => {
+    const { storeConsole } = await import('./api-correct.mjs');
+    storeConsole({ stateDir, pool: 'B', usd: 1 });
+    const [offer] = offers(decisions);
+    tap(decisions, offer, 'Store $1.00 for pool B');
+    const offered = decisions.offerRead({ step: offer.step, key: offer.key, head: offer.head }).at;
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(storeConsole({ stateDir, pool: 'B', usd: 1 }).ok, true);
+    assert.equal(readState(file).console.at, offered);
+  });
+});
+
+test('S4: a tap from an earlier period stores nothing', async () => {
+  await unknownRow(async ({ stateDir, file, decisions }) => {
+    const { storeConsole } = await import('./api-correct.mjs');
+    storeConsole({ stateDir, pool: 'B', usd: 1 });
+    tap(decisions, offers(decisions)[0], 'Store $1.00 for pool B');
+    const later = storeConsole({ stateDir, pool: 'B', usd: 1, now: Date.now() + 40 * 86_400_000 });
+    assert.equal(later.reason, 'old-period', JSON.stringify(later));
+    assert.equal(readState(file).console, null);
+  });
 });
