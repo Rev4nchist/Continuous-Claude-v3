@@ -32,6 +32,7 @@ message, a page design, a CMA job). The hook fires at the tool call, too late fo
 Decisions these rules shape before any tool call:
 - Write runs through Grok, CMA creates and sends, kie.ai generation, and any deploy or delete are confirm-first.
 - CMA bills Dave's API key, not the subscription. Grok is parked on this machine.
+- Calls through `scripts/lib/api-credits.mjs` under the pool cap (90% local stop, Console hard cap, auto-reload off) need no per-call tap (Dave, 2026-12-10).
 - Fabric: run the project preflight first; stop all load on the first capacity error; never pause or resize a capacity.
 - Never merge a PR without Dave's explicit yes. Land CCv3 PRs with `scripts/github/land-pr.ps1`.
 - Never raise the Greptile review tier without Dave's yes.
