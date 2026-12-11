@@ -954,6 +954,15 @@ const GUARDED_VERBS: RegExp[][] = [
   [EAS_WORD],
 ];
 
+/**
+ * Card guard-raw-text-backstop: a guarded verb in the text as typed, or in the text the shell reads after it joins
+ * continuations (`git res\<newline>et` runs reset). Two views, so a join can only add an ask.
+ */
+function namesGuardedVerb(command: string, tool: string): boolean {
+  return [command, normalizeEscapes(command, tool)]
+    .some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))));
+}
+
 function unparsedRedirect(bare: string): string | null {
   let found = false;
   bare.replace(UNPARSED_REDIRECT_RE, (m, quoted?: string) => { if (quoted === undefined) found = true; return m; });
@@ -990,7 +999,28 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
     ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null)
     // Over the bar the extra reading did not run: a heredoc command that names a guarded verb asks on its raw text.
-    ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
+    ?? (overBar && namesGuardedVerb(command, tool) ? failed ?? BIG_HEREDOC_PATTERN : null)
+    ?? namesLineCall(command, tool) ?? failed;
+}
+
+/**
+ * Card guard-raw-text-backstop: each line of the raw text, and each continuation-joined line, read ALONE by the same
+ * patterns. A quote, comment, case or heredoc state that is read wrong on one line cannot hide a row on another, so no
+ * test for "is the reading unsure" is needed. Add-only and last. Its one exemption is the literal .md or .txt document of
+ * blankDocHeredocBody. Bash only: a PowerShell here-string line would newly ask. It runs only when the raw text holds a
+ * heredoc or a case word, the two states the reading has lost its place in; a plain multi-line string stays data.
+ */
+const LOST_STATE_HINT = /<<|\bcase\b/;
+function namesLineCall(command: string, tool: string): string | null {
+  if (tool === 'PowerShell' || !LOST_STATE_HINT.test(normalizeEscapes(command, tool))) return null;
+  const text = blankDocHeredocBody(command);
+  const lines = new Set([...text.split('\n'), ...normalizeEscapes(text, tool).split('\n')]);
+  lines.delete(command); // one line, already read
+  for (const line of lines) {
+    const hit = classifyDestructive(line, 1, tool, false);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /**

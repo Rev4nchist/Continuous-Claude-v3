@@ -23,6 +23,7 @@ const SHAPES: Record<string, string> = {
   'a hash in a parameter expansion': L("x=abc; echo ${x/ #/y}; cat <<'EOF'", "it's here", 'EOF', ROW, TAIL),
   'a hash after a continuation': L('echo a\\', '#"', `x"; cat <<'EOF'`, "it's here", 'EOF', ROW, TAIL),
   'a split heredoc opener': L('cat <\\', "<'EOF'", "it's here", 'EOF', ROW, TAIL),
+  'a case paren with no heredoc': L('x="$(case a in a) echo \'say "hi\';; esac)"', ROW, 'echo "done"'),
   'a device write over the size bar': doc(DEVICE, `: ${'x'.repeat(20_100)}`),
 };
 

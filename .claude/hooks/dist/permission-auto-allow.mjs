@@ -1447,6 +1447,9 @@ var GUARDED_VERBS = [
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
   [EAS_WORD]
 ];
+function namesGuardedVerb(command, tool) {
+  return [command, normalizeEscapes(command, tool)].some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))));
+}
 function unparsedRedirect(bare) {
   let found = false;
   bare.replace(UNPARSED_REDIRECT_RE, (m, quoted) => {
@@ -1468,7 +1471,19 @@ function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true)
   }
   if (hit || typeof command !== "string") return hit ?? failed;
   if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && namesGuardedVerb(command, tool) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? namesLineCall(command, tool) ?? failed;
+}
+var LOST_STATE_HINT = /<<|\bcase\b/;
+function namesLineCall(command, tool) {
+  if (tool === "PowerShell" || !LOST_STATE_HINT.test(normalizeEscapes(command, tool))) return null;
+  const text = blankDocHeredocBody(command);
+  const lines = /* @__PURE__ */ new Set([...text.split("\n"), ...normalizeEscapes(text, tool).split("\n")]);
+  lines.delete(command);
+  for (const line of lines) {
+    const hit = classifyDestructive(line, 1, tool, false);
+    if (hit) return hit;
+  }
+  return null;
 }
 function classifyNeutralized(command, tool, failed, depth = 0) {
   if (tool === "PowerShell" || wholeCommandOverBar) return null;
