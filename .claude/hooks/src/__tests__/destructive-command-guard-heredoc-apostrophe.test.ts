@@ -92,6 +92,16 @@ describe('HB: shapes the first fix left open', () => {
   ])('HB: %s', (_name, before) => {
     expect(asks(hidden(before))).toBe(true);
   });
+  it.each([
+    ['single quotes', "cat <<''"],
+    ['double quotes', 'cat <<""'],
+    ['tabs', "cat <<-''"],
+  ])('HB: an empty quoted tag, %s: a blank line ends the body', (_name, opener) => {
+    expect(asks(hidden(`${opener}\nit's here\n`))).toBe(true);
+  });
+  it('HB: an empty quoted tag with a harmless command stays allowed', () => {
+    expect(asks(`cat <<''\nit's here\n\nls\n${TAIL}`)).toBe(false);
+  });
   it('HB: a wrapper payload after a heredoc is still read', () => {
     expect(asks(`cat <<'EOF'\nit's here\nEOF\nbash -c '${GIT_ROW}'\n${TAIL}`)).toBe(true);
   });
