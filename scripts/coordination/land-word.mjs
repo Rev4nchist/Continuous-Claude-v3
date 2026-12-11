@@ -22,7 +22,8 @@
  *       --self is the builder's own go. It needs the flag seat.builderSelfGo, exactly true in seat-flags.json (off: WARN, nothing sent, exit 0), and it
  *       never covers a land with -IgnoreReview: that always needs the seat go.
  * Exits: 0 ok (or WARN), 1 a FAIL or a failed send, 2 usage or an unreadable fact, 3 WAIT.
- * It never merges, pushes or writes a tap. It reads GitHub and git only, and runs land-decision.mjs and send-word.mjs as child processes.
+ * It never merges, pushes or writes a tap. It reads GitHub and git only, and runs land-decision.mjs, send-word.mjs and
+ * land-none-check.mjs (which fetches the base branch) as child processes.
  *
  * Test seams, read ONLY when LAND_WORD_ALLOW_ENV is exactly "1": LAND_WORD_LOCK (the land lock path), LAND_WORD_FLAGS (stands in for seat-flags.json).
  * landWord(opts, deps) takes the gh function, the child runner, the env and the clock as deps. The seat facts store has its own seams.
@@ -113,13 +114,17 @@ const isGoHead = (env, lane, head) => ['go', 'go-kept'].some((kind) => readRows(
 function nonePickCause({ pr, repo, head }, deps) {
   const args = [String(pr), '--repo', repo, '--head', head];
   // A PR of another repo has the app's base branch; the band code lives on CCv3's main.
-  if (repo !== DEFAULT_REPO) args.push('--band-base', 'main');
-  const r = deps.run(path.join(REPO_ROOT, 'scripts', 'github', 'land-none-check.mjs'), args);
+  if (repo.toLowerCase() !== DEFAULT_REPO.toLowerCase()) args.push('--band-base', 'main');
+  // The entry of the primary checkout, which runs main: a card worktree behind main would be refused for its own band code.
+  const r = deps.run(path.join(primaryRoot(), 'scripts', 'github', 'land-none-check.mjs'), args);
   if (r.status === 0) return null;
-  const said = String(r.stdout || r.stderr || '').split(/\r?\n/).find((l) => l.trim())?.trim() ?? 'no output';
-  return r.status === 1
-    ? `review:none pick check refused: ${said}. The builder calls pr_checkpoint for this head, then the precheck runs again`
-    : `review:none pick check could not decide (exit ${r.status}): ${said}`;
+  const said = [r.stdout, r.stderr].join('\n').split(/\r?\n/).find((l) => l.trim())?.trim() ?? 'no output';
+  // Exit 1 is also what node gives for a crash: only the REFUSED line is a refusal.
+  if (r.status !== 1 || !said.startsWith('REFUSED:')) return `review:none pick check could not decide (exit ${r.status}): ${said}`;
+  const remedy = said.includes('band code differs')
+    ? 'Bring the primary checkout of main up to date with fork/main, then run the precheck again; a new pick does not clear this'
+    : 'The builder calls pr_checkpoint for this head, then the precheck runs again';
+  return `review:none pick check refused: ${said}. ${remedy}`;
 }
 
 /**
@@ -227,9 +232,9 @@ function goMode(o, deps) {
   const warned = pre.lines.filter((l) => l.startsWith('WARN '));
   const tap = tapOnRecord({ pr, repo, head: pre.head }, deps);
   if (tap === 2) throw new Unreadable('land-decision check could not read the tap store');
-  if (tap !== 0) return { exitCode: 1, lines: [`FAIL go PR ${pr}: no Land tap on record for this head ${short(pre.head)}`] };
+  if (tap !== 0) return { exitCode: 1, lines: [`FAIL go PR ${pr}: no Land tap on record for this head ${short(pre.head)}`, ...warned] };
   const flight = landInFlight(deps, pr, pre.head, repo);
-  if (flight) return { exitCode: 3, lines: [`WAIT go PR ${pr}: ${flight}`] };
+  if (flight) return { exitCode: 3, lines: [`WAIT go PR ${pr}: ${flight}`, ...warned] };
   // The row goes first: the go is given once the precheck and the tap pass, so a failed send must still show a land in flight (card coord-word-receiver-fix).
   writeRow({ kind: 'land-go', lane, head: pre.head, files: [], result: 'PASS', facts: { pr }, writer: `land-word go PR ${pr}` }, { env: deps.env, now: deps.now().toISOString() });
   const goText = renderWord('land-go.txt', { PR: pr, HEAD8: short(pre.head), LANE: lane });
@@ -237,8 +242,8 @@ function goMode(o, deps) {
   if (!sent.ok) {
     const block = blockLines(sent.out);
     // Only a text that send-word itself printed (it passed the scan) goes out. A refusal, such as a scan stop, never prints the raw text: that would route around the scan.
-    if (block.length) return { exitCode: 1, lines: [`SEND FAILED go PR ${pr}: ${sent.detail}. The land-go row is written. Send the go text by SendMessage.`, ...block] };
-    return { exitCode: 1, lines: [`SEND REFUSED go PR ${pr}: ${sent.detail}. The land-go row is written. No go text: the seat writes the go by hand.`] };
+    if (block.length) return { exitCode: 1, lines: [`SEND FAILED go PR ${pr}: ${sent.detail}. The land-go row is written. Send the go text by SendMessage.`, ...warned, ...block] };
+    return { exitCode: 1, lines: [`SEND REFUSED go PR ${pr}: ${sent.detail}. The land-go row is written. No go text: the seat writes the go by hand.`, ...warned] };
   }
   return { exitCode: 0, lines: [`PASS go PR ${pr}: the go was sent for head ${short(pre.head)}`, ...warned, ...blockLines(sent.out)] };
 }
@@ -277,7 +282,7 @@ export function landWord(opts, deps) {
   const o = { repo: DEFAULT_REPO, ...opts };
   const d = { gh: realGh, run: realRun, env: process.env, now: () => new Date(), ...deps };
   try {
-    if (o.mode === 'precheck') { const p = precheck(o, d); return { exitCode: p.ok ? 0 : 1, lines: p.lines }; }
+    if (o.mode === 'precheck') { const p = precheck({ pr: o.pr, lane: o.lane, repo: o.repo }, d); return { exitCode: p.ok ? 0 : 1, lines: p.lines }; }
     if (o.mode === 'go') return goMode(o, d);
     if (o.mode === 'word') return wordMode(o, d);
     return { exitCode: 2, lines: [`land-word: unknown mode ${JSON.stringify(o.mode)}`, USAGE] };
@@ -308,6 +313,8 @@ export function parseArgs(argv) {
   if (!prs.length || prs.some((n) => !Number.isInteger(n) || n < 1)) throw new Error('--pr N is required');
   if (lanes.length !== prs.length) throw new Error('each --pr needs one --lane');
   if (mode !== 'word' && prs.length !== 1) throw new Error(`${mode} takes one --pr`);
+  if (o.ignoreReview && mode !== 'go') throw new Error('--ignore-review is a go option only');
+  if (o.repo !== undefined && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(o.repo)) throw new Error('--repo must be owner/name');
   o.pr = prs[0];
   o.lane = lanes[0];
   o.items = prs.map((pr, i) => ({ pr, lane: lanes[i] }));
