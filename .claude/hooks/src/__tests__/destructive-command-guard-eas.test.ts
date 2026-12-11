@@ -19,7 +19,7 @@ import { describe, expect, it } from 'vitest';
 import { decide } from '../destructive-command-guard.js';
 import { classifyDestructive, classifyQuotesKept, classifySegments } from '../shared/destructive-classifier.js';
 import { EAS_PATTERN, isOutwardEasCommand } from '../shared/eas-command.js';
-import { bestUnderLimit } from './speed-limit.js';
+import { bestUnderLimit, EAS_LIMIT } from './speed-limit.js';
 
 const SHELLS = ['Bash', 'PowerShell'] as const;
 const verdict = (cmd: string, tool: string) => decide(cmd, { tool_name: tool, permission_mode: 'default' }, {}).decision;
@@ -128,9 +128,9 @@ describe('E: EAS and Expo cloud commands', () => {
   // load on the machine must not fail a correct build (F5 took 57.3 ms under load, 15 to 16 ms idle; card hooks-vitest-load-timeouts).
   // The floor is the old 50 ms bar. The cap keeps a real slowdown failing on any machine.
   const timed = (cmd: string, tool: string): { best: number; limit: number } =>
-    bestUnderLimit(() => void classifyDestructive(cmd, 0, tool), { floor: 50, max: 200, ratio: 4 });
+    bestUnderLimit(() => void classifyDestructive(cmd, 0, tool), EAS_LIMIT);
 
-  it('E10: long input stays under 50 ms, also when it holds a guard word', () => {
+  it('E10: long input stays under the speed limit (50 ms idle), also when it holds a guard word', () => {
     const minified = 'node <<EOF\n' + 'f(a(b(c(1))))'.repeat(1500) + '\nEOF';
     const withWord = 'node <<EOF\nconst m = "expo"; ' + 'f(a(b(c(1))))'.repeat(1500) + '\nEOF';
     const attacks = [

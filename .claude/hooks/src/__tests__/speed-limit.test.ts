@@ -10,9 +10,9 @@
  *   S5 the loop stops at the first run under the limit, and tries up to six times otherwise
  */
 import { describe, expect, it } from 'vitest';
-import { bestUnderLimit, limitFor } from './speed-limit.js';
+import { bestUnderLimit, EAS_LIMIT, limitFor } from './speed-limit.js';
 
-const EAS = { floor: 50, max: 200, ratio: 4 };
+const EAS = EAS_LIMIT; // the constant the eas timing bars use: a change to it is a change to every row below
 
 describe('speed-limit: the limit of a timing bar', () => {
   it('S1: an idle machine keeps the floor', () => {

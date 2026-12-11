@@ -31,7 +31,16 @@ function runFixture(file: string): Promise<{ code: number | null; output: string
     };
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
-    child.on('close', (code) => resolve({ code, output }));
+    // A child that outlives the row is stopped, so a hung run leaves no orphan. The row itself fails at 120 s.
+    const killer = setTimeout(() => child.kill(), 100_000);
+    child.on('error', (err) => {
+      clearTimeout(killer);
+      resolve({ code: null, output: `${output}\nspawn error: ${err.message}` });
+    });
+    child.on('close', (code) => {
+      clearTimeout(killer);
+      resolve({ code, output });
+    });
   });
 }
 
