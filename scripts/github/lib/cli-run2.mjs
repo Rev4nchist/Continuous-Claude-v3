@@ -37,5 +37,36 @@ export function claimCliRun2({ branch, head }, deps = {}) {
   }
 }
 
+/** The head the CLI last reviewed to the end, or null. */
+export const lastReviewedOf = (runs) => [...runs].reverse().find((r) => r?.complete === true)?.head ?? null;
+
+/**
+ * Will this pre-pr run ask for the run-2 tap? One rule for the claim in pre-pr.mjs and the read-only peek (card prepr-run2-peek), in the
+ * run's own order. { needed: true | false | 'unknown', reason }. `runs` is the run counter, null when it cannot be read. `limit` and `counted`
+ * come from the caller (this file never imports pre-pr.mjs). A stop before the lock or in preflight needs `true`: 'unknown' goes on, and the
+ * claim still fails closed.
+ */
+export function run2Needed({ skip = false, savedHead = false, runs, newCode, counted, limit, extraRun = false, usageBlocked = false }) {
+  const no = (reason) => ({ needed: false, reason });
+  if (skip) return no('this run starts no CLI review');
+  if (savedHead) return no('a saved review of this head is reused');
+  if (!Array.isArray(runs)) return { needed: 'unknown', reason: 'the run counter cannot be read' };
+  if (!lastReviewedOf(runs)) return no('no finished CLI run: this is run 1');
+  if (newCode !== true) return no('no new code since the last reviewed head');
+  if (!(counted >= 1)) return no('no counted run: this is run 1');
+  if (counted >= limit) return no('both counted runs are used');
+  if (extraRun) return no('the extra-run flag is refused below the limit before the claim');
+  if (usageBlocked) return no('the usage read stops the run before the claim');
+  return { needed: true, reason: 'run 2: new code since the last reviewed head' };
+}
+
+/** True when a tap for this branch and head is on record. It reads and never uses the tap. */
+export function hasRun2Tap({ branch, head }) {
+  try {
+    const d = decisionRead({ step: RUN2_STEP, key: run2Key({ branch }), head: String(head).toLowerCase() });
+    return Boolean(d) && isRun2Label(d.label);
+  } catch { return false; }
+}
+
 /** The text of a refusal, for the step detail. */
 export const noRun2TapText = () => 'no Dave tap for CLI review run 2 on this branch and head. Ask him first: node scripts/github/ship-ask.mjs cli-run2 --branch <branch> --json, pass its JSON to AskUserQuestion word for word, then run pre-pr again. The tap is single use and a push voids it.';
