@@ -1005,8 +1005,9 @@ function applyUsage(o) {
 /** --drop-taps takes --pr and nothing else: it reads no facts and no config, only the decision store. */
 function dropUsage(o) {
   if (o['--pr'] === undefined) return '--drop-taps needs --pr <number>';
-  const other = Object.keys(o).find((k) => k !== '--drop-taps' && k !== '--pr');
-  return other ? `${other} is not a --drop-taps flag: it takes --pr only` : null;
+  if (o['--repo'] !== undefined && !validRepo(o['--repo'])) return '--repo needs an owner/name';
+  const other = Object.keys(o).find((k) => !['--drop-taps', '--pr', '--repo'].includes(k));
+  return other ? `${other} is not a --drop-taps flag: it takes --pr and --repo only` : null;
 }
 
 /** A message for bad usage, or null. Checked before anything is read or written. */
@@ -1128,7 +1129,7 @@ function runConfirm(o) {
   const args = { result: recommend(facts, policy), facts, pathway: o['--confirm'], by: o['--by'], bodySha: bodyHash(bodyText) };
   const pr = o['--pr'] === undefined ? null : Number(o['--pr']);
   const ledger = ledgerOn(policy);
-  const check = ledger && confirmProblem(args) === null ? ledgerConfirmCheck({ pr, head: facts.head, pathway: args.pathway, by: args.by, result: args.result, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : { problem: null, label: null };
+  const check = ledger && confirmProblem(args) === null ? ledgerConfirmCheck({ pr, repo: o['--repo'], head: facts.head, pathway: args.pathway, by: args.by, result: args.result, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : { problem: null, label: null };
   const problem = confirmProblem(args) ?? check.problem;
   if (problem) return refuse(problem);
   const record = confirmRecord(args);
@@ -1138,16 +1139,16 @@ function runConfirm(o) {
   // The PR is read BEFORE the tap is used (seat option A, CLI run 3). The paid row is then written in the very step that uses the tap up (decisionUse paidRound):
   // a drop of the taps that lands in between leaves no tap, so the confirm is refused and no row exists; a drop after the use removes the row. A pick is confirmed
   // while the PR is a draft (applyPathway needs that), so the draft state says nothing here. A failed read or a moved head: no paid row, the tap is still used.
-  const paidCheck = ledger && args.by === 'dave' ? paidYesCheck({ pr, head: facts.head, pathway: args.pathway, label: check.label }) : null;
+  const paidCheck = ledger && args.by === 'dave' ? paidYesCheck({ pr, repo: o['--repo'], head: facts.head, pathway: args.pathway, label: check.label }) : null;
   let used = null;
   if (ledger && args.by === 'dave') {
     // The tap must be the one that was read (label AND time), and its row must still be a row of the question at THIS clock (a free slot can go while the lock waits).
     const rowNow = (row) => askSpecOf(pr, args.result, '', consumeClock(o, facts)).values[row.label] === args.pathway;
-    used = ledgerUse({ pr, head: facts.head, label: check.label, at: check.at, check: rowNow, returnRow: true, paidRound: paidCheck?.ok === true });
+    used = ledgerUse({ pr, repo: o['--repo'], head: facts.head, label: check.label, at: check.at, check: rowNow, returnRow: true, paidRound: paidCheck?.ok === true });
     if (!used.ok) return refuse(`Dave's tap for ${args.pathway} on PR #${pr} could not be used up (${used.reason}). Nothing was recorded. Call pr_checkpoint {pr} again.`);
   }
   writeFileSync(path.join(stateDir, path.basename(PATHWAY_REL)), `${JSON.stringify(record, null, 2)}\n`);
-  if (ledger && args.by !== 'dave') ledgerUse({ pr, head: facts.head });
+  if (ledger && args.by !== 'dave') ledgerUse({ pr, repo: o['--repo'], head: facts.head });
   // A failure to store the paid yes leaves the record as it is and gives no yes (the model asks again for a paid post).
   const noYes = paidCheck === null ? null : paidCheck.ok ? (used.paid?.ok === true ? null : (used.paid?.reason ?? 'the paid row was not written')) : paidCheck.why;
   if (noYes) console.error(`pr-checkpoint: no paid yes was stored for PR #${pr}: ${noYes}`);
@@ -1160,10 +1161,10 @@ function runConfirm(o) {
  * picked head, or { ok: false, why } (GitHub cannot be read, or the head moved). The row itself is written by decisionUse in the step that uses the tap up, with the stamp
  * of that tap (no tapAt or entry stamp: no row).
  */
-export function paidYesCheck({ pr, head, pathway, label, gh = ghRunner(process.env, PAID_VIEW_TIMEOUT_MS) }) {
+export function paidYesCheck({ pr, repo, head, pathway, label, gh = ghRunner(process.env, PAID_VIEW_TIMEOUT_MS) }) {
   if (pathway !== 'coderabbit' && pathway !== 'both') return null;
   if (capCentsOfLabel(label) === null) return null;
-  const view = gh(['pr', 'view', String(pr), '--json', 'headRefOid,number', ...REPO_ARGS]);
+  const view = gh(['pr', 'view', String(pr), '--json', 'headRefOid,number', ...repoArgsOf(repo)]);
   let live = '';
   try { live = String(JSON.parse(view.stdout).headRefOid ?? '').toLowerCase(); } catch { /* unread */ }
   if (view.status !== 0 || !/^[0-9a-f]{40}$/.test(live)) return { ok: false, why: `the PR head could not be read from GitHub (${firstLine(view.stderr) || 'no answer'})` };
@@ -1178,7 +1179,8 @@ export function paidYesCheck({ pr, head, pathway, label, gh = ghRunner(process.e
  */
 function runDrop(o) {
   const pr = Number(o['--pr']);
-  const r = dropKey({ steps: ['review', 'paid-round'], key: decisionKey({ pr }) });
+  const repo = o['--repo'];
+  const r = dropKey({ steps: ['review', 'paid-round'], key: decisionKey(repo ? { repo, pr } : { pr }) });
   if (!r.ok) return refuse(`the taps of PR #${pr} could not be cleared (${r.reason}). Nothing was dropped.${r.reason === 'unreadable-store' && r.detail ? ` ${r.detail}.` : ''}`);
   console.log(JSON.stringify({ ok: true, dropped: r.dropped }));
 }
@@ -1201,7 +1203,7 @@ function runRecommend(o) {
   const { facts, policy } = inputsOf(o, defaultStateDir(), o['--probe'] === true && o['--json'] === true);
   const result = recommend(facts, policy);
   const asks = o['--json'] && pr !== null && !o['--no-ledger'] && ledgerOn(policy);
-  const ledger = asks ? ledgerStep({ pr, result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : null;
+  const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : null;
   console.log(o['--json'] ? JSON.stringify(ledger ? { ...result, ledger } : result) : renderText(result));
 }
 
@@ -1209,7 +1211,7 @@ function main() {
   const parsed = parseArgs(process.argv.slice(2));
   const bad = parsed.error ?? usageProblem(parsed.opts);
   if (bad) {
-    console.error(`pr-checkpoint: usage: ${bad}. Modes: [--json] [--probe] [--no-ledger] [--ask-anyway] [--pr n] [--repick-since iso] [--dependabot] [--facts f] [--config c] | --confirm <pathway> --by <dave|default|auto> --body <file> [--pr n] [--repick-since iso] [--state-dir d] | --apply <pr> [--state-dir d] | --drop-taps --pr n.`);
+    console.error(`pr-checkpoint: usage: ${bad}. Modes: [--json] [--probe] [--no-ledger] [--ask-anyway] [--pr n] [--repick-since iso] [--dependabot] [--facts f] [--config c] | --confirm <pathway> --by <dave|default|auto> --body <file> [--pr n] [--repick-since iso] [--state-dir d] | --apply <pr> [--state-dir d] | --drop-taps --pr n; --repo owner/name goes with --json, --confirm, --apply and --drop-taps.`);
     process.exit(2);
   }
   const o = parsed.opts;
