@@ -6,6 +6,7 @@
  *   - a block with no trailing blank changes its answer                    -> B3
  *   - a character that does not open a here-string is taken as blank       -> B4
  *   - a long run of openers makes the read slow                            -> B5
+ *   - an @ that opens nothing rescans the whole command (no sticky flag)   -> B6
  */
 import { describe, expect, it } from 'vitest';
 import { classifyDestructive } from '../shared/destructive-classifier.js';
@@ -33,7 +34,8 @@ describe('PowerShell here-string opener with a trailing blank', () => {
   });
 
   it('B2: the double-quote opener and a recursive delete', () => {
-    expect(asks(['$s = @" ', 'say "hi', '"@', 'git reset --hard HEAD~1'].join('\n'))).toBe(true);
+    // One double quote in the body and a quoted line after the block: without the fix the quote marks pair up across the closer and hide the call.
+    expect(asks(['$s = @" ', 'say "hi', '"@', 'git reset --hard HEAD~1', 'Write-Output "done"'].join('\n'))).toBe(true);
     expect(asks(block("'", ' ', 'Remove-Item build -Recurse -Force'))).toBe(true);
   });
 
@@ -44,13 +46,24 @@ describe('PowerShell here-string opener with a trailing blank', () => {
   });
 
   it('B4: a letter or a zero-width space after the opener opens no here-string, so the answer is unchanged', () => {
+    // PowerShell rejects this text, so nothing runs and the old answer (false) is harmless. The row pins the blank class: if x or U+200B
+    // counted as a blank, the block would open as a here-string, the call after it would become visible, and the answer would turn true.
     for (const mark of ['x', '​']) {
-      expect(asks(block("'", mark, 'git status')), JSON.stringify(mark)).toBe(false);
+      expect(asks(block("'", mark, 'git reset --hard HEAD~1')), JSON.stringify(mark)).toBe(false);
     }
   });
 
   it('B5: many openers with long blank runs are read in under 2 seconds', () => {
     const command = `@'${' '.repeat(200)}`.repeat(100);
+    const start = Date.now();
+    classifyDestructive(command, 0, PS);
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
+
+  it('B6: many @ that open nothing do not rescan the command (the sticky flag), under 2 seconds', () => {
+    // The opener test sticks to the index of each @. Without the y flag each @ searches the whole text again: 40,000 of them took
+    // 5358 ms against 37 ms with the flag (measured on a copy of the classifier without the flag, 09-mutations.txt).
+    const command = '@x '.repeat(40_000);
     const start = Date.now();
     classifyDestructive(command, 0, PS);
     expect(Date.now() - start).toBeLessThan(2000);
