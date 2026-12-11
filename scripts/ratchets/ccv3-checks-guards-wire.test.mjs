@@ -136,3 +136,28 @@ test('GW9: the lint runner says ENV when no venv holds the tool', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('GW10: the lane-path baseline of a pull request may not grow, even when no path was added', () => {
+  const live = job('ratchets').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.match(live, /node scripts\/ratchets\/baseline-no-growth\.mjs --base /);
+  assert.match(live, /node scripts\/coordination\/lane-path-guard\.mjs\n/, 'the guard keeps the baseline of the checkout');
+  assert.match(live, /git fetch --quiet --depth=1 origin "\$BASE_SHA"/);
+  assert.match(live, /elif \[ "\$EVENT_NAME" = "pull_request" \]; then\n[^\n]*\n\s+exit 1/);
+  const dir = mkdtempSync(path.join(tmpdir(), 'guards-wire-'));
+  try {
+    const file = (name, files) => {
+      const p = path.join(dir, name);
+      writeFileSync(p, JSON.stringify({ files }));
+      return p;
+    };
+    const run = (base, own) => spawnSync(process.execPath, [path.join(ROOT, 'scripts/ratchets/baseline-no-growth.mjs'), '--base', base, '--own', own], { encoding: 'utf8', windowsHide: true }).status;
+    const base = file('base.json', { 'a.md': 2 });
+    assert.equal(run(base, file('same.json', { 'a.md': 2 })), 0);
+    assert.equal(run(base, file('less.json', {})), 0);
+    assert.equal(run(base, file('higher.json', { 'a.md': 9 })), 1);
+    assert.equal(run(base, file('new.json', { 'a.md': 2, 'b.md': 1 })), 1);
+    assert.equal(run(base, path.join(dir, 'none.json')), 1, 'an unreadable baseline is not checked');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
