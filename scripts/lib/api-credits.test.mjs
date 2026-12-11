@@ -350,6 +350,26 @@ test('a typed batch id whose results hold other requests too books nothing', asy
   assert.equal(stateOf(c.stateDir).open.length, 1);
 });
 
+test('attach refuses a batch id that either pool already holds', async () => {
+  const c = client({ transport: () => reply(500, {}) });
+  await c.api.createBatch({ workload: 'router-judge', requests });
+  await c.api.createBatch({ workload: 'app-reviewer', requests });
+  assert.equal(c.api.attach(stateOf(c.stateDir, 'B').open[0].id, 'msgbatch_one').ok, true);
+  assert.equal(c.api.attach(stateOf(c.stateDir, 'A').open[0].id, 'msgbatch_one').reason, 'batch-held');
+  assert.equal(stateOf(c.stateDir, 'A').open[0].batchId ?? null, null);
+});
+
+test('the CLI charge and attach verbs work on the ledger of their own home', () => {
+  const home = fresh('home');
+  const dir = path.join(home, '.claude', 'state');
+  mkdirSync(dir, { recursive: true });
+  const held = reserve(stateFile(dir, 'B'), { pool: 'B', microUsd: 1000, kind: 'batch', models: { a: MODEL } }, { now: NOW });
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath, [path.join(HERE, 'api-credits.mjs'), ...args], { env: { ...process.env, USERPROFILE: home, HOME: home }, encoding: 'utf8' }));
+  assert.equal(cli('attach', '--id', held.id, '--batch', 'msgbatch_cli').ok, true);
+  assert.equal(cli('charge', '--id', held.id).ok, true);
+  assert.equal(stateOf(dir).rows.length, 1);
+});
+
 test('an injected transport with no stateDir is refused: it would use the real ledger', () => {
   assert.throws(() => createApiCredits({ transport: ok200, testKey: KEY }), /stateDir/);
 });
@@ -462,14 +482,14 @@ test('the live request puts the key only in x-api-key and follows no redirect', 
 
 for (const name of ['CCV3_ULTRA_API_KEY', 'CCV3_MAX_API_KEY', 'ccv3_max_api_key']) {
   test(`without live an env holding ${name} is refused`, () => {
-    assert.throws(() => createApiCredits({ transport: ok200, env: { [name]: 'x' } }), /without live/);
+    assert.throws(() => createApiCredits({ transport: ok200, stateDir: fresh('s'), env: { [name]: 'x' } }), /may not hold/);
   });
 }
 
 test('without live a test key that is a real pool key of this process is refused', () => {
   const was = process.env.CCV3_MAX_API_KEY;
   process.env.CCV3_MAX_API_KEY = KEY;
-  try { assert.throws(() => createApiCredits({ transport: ok200, testKey: KEY }), /without live/); } finally {
+  try { assert.throws(() => createApiCredits({ transport: ok200, stateDir: fresh('s'), testKey: KEY }), /may not be a pool key/); } finally {
     if (was === undefined) delete process.env.CCV3_MAX_API_KEY; else process.env.CCV3_MAX_API_KEY = was;
   }
 });
