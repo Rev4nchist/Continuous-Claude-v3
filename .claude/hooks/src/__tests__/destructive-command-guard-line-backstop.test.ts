@@ -3,8 +3,8 @@
  * (probe: .claudedocs/e2e-guard-raw-text-backstop/probe-shapes.mjs). The backstop reads each line alone, with no quote
  * state from the lines before it.
  */
-import { describe, expect, it } from 'vitest';
-import { PARSE_ERROR_PREFIX, classifyDestructive } from '../shared/destructive-classifier.js';
+import { describe, expect, it, vi } from 'vitest';
+import { LINE_BUDGET_PATTERN, PARSE_ERROR_PREFIX, classifyDestructive } from '../shared/destructive-classifier.js';
 
 const join = (...words: string[]): string => words.join(' ');
 const ROW = join('git', 'reset', '--hard', 'HEAD~1');
@@ -24,6 +24,18 @@ const SHAPES: Record<string, string> = {
   'a hash after a continuation': L('echo a\\', '#"', `x"; cat <<'EOF'`, "it's here", 'EOF', ROW, TAIL),
   'a split heredoc opener': L('cat <\\', "<'EOF'", "it's here", 'EOF', ROW, TAIL),
   'a case paren with no heredoc': L('x="$(case a in a) echo \'say "hi\';; esac)"', ROW, 'echo "done"'),
+  'an ANSI-C quote, case only in an option': L("echo $'it\\'s'", ROW, TAIL, 'grep --ignore-case x /dev/null'),
+  'an ANSI-C quote in a here-string': L("cat <<< $'it\\'s'", ROW, TAIL),
+  'a case word with a space': L('x="$(case \'a b\' in \'a b\') echo \'say "hi\';; esac)"', ROW, 'echo "done"'),
+  'a case word that is a substitution': L('x="$(case $(echo a b) in \'a b\') echo \'say "hi\';; esac)"', ROW, 'echo "done"'),
+  'an ANSI-C quote and the word case in a comment': L("echo $'it\\'s' # in this case", ROW, TAIL),
+  "a single-quoted case word and a pattern star": L("x=\"$(case 'a b' in a*) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
+  "a substitution case word and a pattern star": L("x=\"$(case $(echo a b) in a*) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
+  "an escaped space in the case word": L("x=\"$(case a\\ b in a*) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
+  "a comment between the case word and in": L("x=\"$(case a # comment\nin a) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
+  "a case word over two lines": L("x=\"$(case \"a\nb\" in *) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
+  "an ANSI-C case word": L("x=\"$(case $'a b' in a*) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
+  "esac split by a continuation": L("x=\"$(case 'a b' in a*) echo 'say \"hi';; es\\\nac)\"", ROW, 'echo "done"'),
   'a device write over the size bar': doc(DEVICE, `: ${'x'.repeat(20_100)}`),
 };
 
@@ -56,11 +68,38 @@ describe('LB: each line is read alone, so no earlier quote can hide a row', () =
     expect(classifyDestructive(command, 0, 'Bash')?.startsWith(PARSE_ERROR_PREFIX)).toBe(true);
   });
 
-  it('LB: lines too costly to read in time end in an ask', () => {
-    const wrapper = (i: number): string => `bash -c "$(a >o $(b >o $(c >o v${i})))" >o`;
-    const command = L("cat <<'EOF'", 'x', 'EOF', ...Array.from({ length: 6000 }, (_, i) => wrapper(i)));
-    const start = performance.now();
-    expect(classifyDestructive(command, 0, 'Bash')).not.toBeNull();
-    expect(performance.now() - start).toBeLessThan(4500);
-  }, 60_000);
+  it('LB: the deadline is checked inside the reading of one line', () => {
+    // Clock: the start, the loop check and the line itself are in time; the payload inside the line is past the deadline.
+    const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValueOnce(100).mockReturnValueOnce(100).mockReturnValue(10_000);
+    try {
+      expect(classifyDestructive(L("bash -c 'ls' <<EOF >/dev/null", 'EOF'), 0, 'Bash')).toBe(LINE_BUDGET_PATTERN);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('LB: over the size bar no line is read, so a large harmless heredoc stays allowed', () => {
+    const command = L("cat > big.py <<'EOF'", ...Array.from({ length: 25_000 }, (_, i) => `v${i} = 1`), 'EOF');
+    const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(10_000);
+    try {
+      expect(classifyDestructive(command, 0, 'Bash')).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('LB: a document heredoc that a later quote reading opens still asks', () => {
+    expect(classifyDestructive(L("cat > notes.md <<'EOF'", "it's", ROW, "'done'", 'EOF'), 0, 'Bash')).not.toBeNull();
+  });
+
+  it('LB: past the deadline the line reading stops and asks', () => {
+    // The clock is set, not measured: the first reading is the start of the call, every later one is past the deadline.
+    const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(10_000);
+    try {
+      const command = L("cat <<'EOF'", 'x', 'EOF', 'ls', 'git status');
+      expect(classifyDestructive(command, 0, 'Bash')).toBe(LINE_BUDGET_PATTERN);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
