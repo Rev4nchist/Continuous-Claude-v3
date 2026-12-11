@@ -640,6 +640,10 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
+      "path": "scripts/github/pre-pr-queue.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card prepr-wait-queue)"
+    },
+    {
       "path": "scripts/github/reply-thread.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
