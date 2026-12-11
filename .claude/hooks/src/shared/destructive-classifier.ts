@@ -29,9 +29,6 @@ const gitFlag = (sub: string, flags: string): RegExp => new RegExp(String.raw`\b
 // (--guess, --recurse-submodules, --overwrite-ignore, --patch ...) is accepted before a path and asks.
 const CHECKOUT_SWITCH_OPTIONS = String.raw`(?:track|no-track|detach|orphan)`;
 
-// A write to a block device names no guarded verb, so the over-bar check reads it by this too.
-const DEVICE_WRITE = /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i;
-
 export const DESTRUCTIVE_PATTERNS: DPattern[] = [
   // filesystem — recursive deletion only (single-file `rm -f x` is allowed).
   // The flag may sit ANYWHERE after rm (`rm -f -r x`, `rm build -rf`, F04). It must be a SHORT
@@ -58,7 +55,7 @@ export const DESTRUCTIVE_PATTERNS: DPattern[] = [
   { name: 'wipefs (disk signature wipe)', re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?wipefs\b/i },
   { name: 'blkdiscard (device discard)', re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?blkdiscard\b/i },
   { name: 'truncate to zero', re: /\btruncate\s+-s\s*0\b/i },
-  { name: 'write to block device', re: DEVICE_WRITE },
+  { name: 'write to block device', re: /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i },
   // Windows cmd recursive/force delete (also reached via the `cmd /c …` wrapper).
   // rmdir /s is the Windows recursive form; POSIX `rmdir foo` (empty-dir only) has
   // no /s and stays allowed.
@@ -967,7 +964,9 @@ const GUARDED_VERBS: RegExp[][] = [
  */
 function namesGuardedVerb(command: string, tool: string): boolean {
   return [command, normalizeEscapes(command, tool)]
-    .some((view) => DEVICE_WRITE.test(view) || GUARDED_VERBS.some((words) => words.every((w) => w.test(view))));
+    .some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view)))
+      // The rows themselves too: a row that names no guarded verb (a device write, [IO.Directory]) is not lost.
+      || [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS].some((p) => p.re.test(view)));
 }
 
 function unparsedRedirect(bare: string): string | null {
@@ -1019,12 +1018,13 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
  * exemption is the literal .md or .txt document of blankDocHeredocBody. It runs for a Bash reading only (a PowerShell
  * here-string line would newly ask; desktop-commander text is read as Bash), and only when the joined text holds a
  * hint of a state the reading has lost its place in (LOST_STATE_HINTS). A multi-line string in such a
- * command is read line by line too, so it can ask without need. Over the size bar no line is read. A hook past its time limit asks nothing, so the
+ * command is read line by line too, so it can ask without need. Over the size bar a command with a heredoc is not read
+ * by line. A hook past its time limit asks nothing, so the
  * reading stops at a deadline for the whole call and asks.
  */
 // A heredoc opener; the words case and esac (a case word can hold spaces, quotes and newlines); or an ANSI-C string with
 // an escaped quote. All are tested on the continuation-joined text.
-const LOST_STATE_HINTS: RegExp[][] = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\\n]|\\.)*\\'/]];
+const LOST_STATE_HINTS: RegExp[][] = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\]|\\[\s\S])*\\'/]];
 const lostState = (text: string): boolean => LOST_STATE_HINTS.some((all) => all.every((w) => w.test(text)));
 const LINE_DEADLINE_MS = 2_500;
 export const LINE_BUDGET_PATTERN = 'command too large to read line by line';

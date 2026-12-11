@@ -807,7 +807,6 @@ function blankDocHeredocBody(command) {
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
 var CHECKOUT_SWITCH_OPTIONS = String.raw`(?:track|no-track|detach|orphan)`;
-var DEVICE_WRITE = /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i;
 var DESTRUCTIVE_PATTERNS = [
   // filesystem — recursive deletion only (single-file `rm -f x` is allowed).
   // The flag may sit ANYWHERE after rm (`rm -f -r x`, `rm build -rf`, F04). It must be a SHORT
@@ -834,7 +833,7 @@ var DESTRUCTIVE_PATTERNS = [
   { name: "wipefs (disk signature wipe)", re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?wipefs\b/i },
   { name: "blkdiscard (device discard)", re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?blkdiscard\b/i },
   { name: "truncate to zero", re: /\btruncate\s+-s\s*0\b/i },
-  { name: "write to block device", re: DEVICE_WRITE },
+  { name: "write to block device", re: /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i },
   // Windows cmd recursive/force delete (also reached via the `cmd /c …` wrapper).
   // rmdir /s is the Windows recursive form; POSIX `rmdir foo` (empty-dir only) has
   // no /s and stays allowed.
@@ -1583,7 +1582,7 @@ var GUARDED_VERBS = [
   [EAS_WORD]
 ];
 function namesGuardedVerb(command, tool) {
-  return [command, normalizeEscapes(command, tool)].some((view) => DEVICE_WRITE.test(view) || GUARDED_VERBS.some((words) => words.every((w) => w.test(view))));
+  return [command, normalizeEscapes(command, tool)].some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))) || [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS].some((p) => p.re.test(view)));
 }
 function unparsedRedirect(bare) {
   let found = false;
@@ -1610,7 +1609,7 @@ function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true)
   if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && namesGuardedVerb(command, tool) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed ?? namesLineCall(command, tool);
 }
-var LOST_STATE_HINTS = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\\n]|\\.)*\\'/]];
+var LOST_STATE_HINTS = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\]|\\[\s\S])*\\'/]];
 var lostState = (text) => LOST_STATE_HINTS.some((all) => all.every((w) => w.test(text)));
 var LINE_DEADLINE_MS = 2500;
 var LINE_BUDGET_PATTERN = "command too large to read line by line";
