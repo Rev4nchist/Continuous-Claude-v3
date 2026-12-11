@@ -5,11 +5,12 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as seam from './api-credits.mjs';
+import * as ledger from './api-ledger.mjs';
 import { createApiCredits, registryLevelCheck, settings } from './api-credits.mjs';
 import { POOLS, periodOf, readState, reserve, setConsole, stateFile, summarize } from './api-ledger.mjs';
 import { scanCallers } from './api-credits-callers.mjs';
@@ -100,8 +101,8 @@ for (const [seam, value] of Object.entries(SEAMS)) {
   });
 }
 
-test('live mode uses the real env and needs a Console figure; without live the env is empty unless it is passed', () => {
-  assert.deepEqual([settings({ live: true }).env, settings({ live: true }).requireConsole], [process.env, true]);
+test('live settings need a Console figure and hold no key; without live the env is empty unless it is passed', () => {
+  assert.deepEqual([settings({ live: true }).env, settings({ live: true }).requireConsole], [{}, true]);
   assert.deepEqual([settings({ transport: ok200 }).env, settings({ transport: ok200 }).requireConsole], [{}, false]);
 });
 
@@ -191,9 +192,9 @@ test('429, 529 and 4xx release; 500, 408, a broken 200 and a throw are spent-unk
   }
 });
 
-test('a month starts on the Chicago day of the pool anchor; a batch counts in both periods', () => {
-  assert.equal(periodOf(Date.parse('2027-01-01T05:59:00Z'), 1), '2026-12');
-  assert.equal(periodOf(Date.parse('2027-01-01T06:00:00Z'), 1), '2027-01');
+test('a month starts on the UTC day of the pool anchor; a batch counts in both periods', () => {
+  assert.equal(periodOf(Date.parse('2026-12-31T23:59:00Z'), 1), '2026-12');
+  assert.equal(periodOf(Date.parse('2027-01-01T00:00:00Z'), 1), '2027-01');
   assert.equal(periodOf(Date.parse('2026-12-10T18:00:00Z'), 15), '2026-11');
   const state = { rows: [{ at: '2026-12-31T20:00:00Z', settledAt: '2027-01-01T20:00:00Z', microUsd: 7 }], open: [{ microUsd: 3 }] };
   assert.deepEqual(summarize(state, Date.parse('2027-01-02T00:00:00Z'), 1), { spent: 7, reserved: 3 });
@@ -321,12 +322,14 @@ test('settle lists the batches and settles an orphan only on one matching candid
   const lines = requests.map((r) => JSON.stringify({ custom_id: r.custom_id, result: { type: 'succeeded', message: { usage } } })).join('\n');
   const listed = (ids) => ({ data: ids.map((id) => ({ id, created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } })) });
   for (const [ids, settled] of [[['msgbatch_found'], 1], [['msgbatch_a', 'msgbatch_b'], 0], [[], 0]]) {
-    const c = client({ transport: (req) => {
+    const clock = { at: NOW };
+    const c = client({ now: () => clock.at, transport: (req) => {
       if (req.method === 'POST') return reply(502, {});
       if (req.path.includes('?limit=')) return reply(200, listed(ids));
       return req.path.endsWith('/results') ? reply(200, lines) : reply(200, { processing_status: 'ended' });
     } });
     await c.api.createBatch({ workload: 'router-judge', requests });
+    clock.at = NOW + 20 * 60_000;
     const out = await c.api.settle();
     assert.equal(out.settled, settled, JSON.stringify(out));
     if (settled) assert.equal(stateOf(c.stateDir).rows[0].batchId, 'msgbatch_found');
@@ -495,4 +498,247 @@ test('cost-reconcile reads the pool ledgers: month to date, warn at 80 percent, 
   assert.deepEqual(findings.map((f) => [f.pool, f.level]), [['A', 'warn'], ['B', 'fail']]);
   writeFileSync(stateFile(dir, 'A'), '{');
   assert.equal(apiSection(dir, NOW).findings[0].level, 'fail');
+});
+
+// ---------- T3 red-team rows on PR 1034 (seat ruling 2026-12-11) ----------
+
+const WIN = process.platform === 'win32';
+const KEY_VARS = ['CCV3_ULTRA_API_KEY', 'CCV3_MAX_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+
+/** Runs fn with only the given key variables set, and restores the real ones. */
+async function withEnv(values, fn) {
+  const saved = Object.fromEntries(KEY_VARS.map((k) => [k, process.env[k]]));
+  for (const k of KEY_VARS) delete process.env[k];
+  Object.assign(process.env, values);
+  try { return await fn(); } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+}
+
+test('F1: a live client takes the pool keys out of process.env', async () => {
+  await withEnv({ CCV3_ULTRA_API_KEY: KEY, CCV3_MAX_API_KEY: KEY }, () => {
+    createApiCredits({ live: true });
+    assert.equal(process.env.CCV3_ULTRA_API_KEY, undefined);
+    assert.equal(process.env.CCV3_MAX_API_KEY, undefined);
+  });
+});
+
+for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) {
+  test(`F1: live mode refuses to start when ${name} is set`, async () => {
+    await withEnv({ [name]: 'x' }, () => assert.throws(() => createApiCredits({ live: true }), new RegExp(name)));
+  });
+}
+
+test('F2: a key name in a Claude settings file or a PowerShell profile refuses', () => {
+  const places = ['.claude/settings.json', '.claude/settings.local.json', 'Documents/PowerShell/Microsoft.PowerShell_profile.ps1', 'Documents/PowerShell/profile.ps1',
+    'Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1', 'OneDrive/Documents/PowerShell/profile.ps1', 'continuous-claude/.claude/settings.local.json'];
+  const clean = fresh('home');
+  assert.equal(seam.fileLevelCheck({ home: clean, root: path.join(clean, 'continuous-claude'), programFiles: clean }), null);
+  for (const rel of places) {
+    const home = fresh('home');
+    mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
+    writeFileSync(path.join(home, rel), '{"env":{"ccv3_max_api_key":"x"}}');
+    assert.match(seam.fileLevelCheck({ home, root: path.join(home, 'continuous-claude'), programFiles: home }) ?? '', /names a pool key/, rel);
+  }
+  const blocked = fresh('home');
+  mkdirSync(path.join(blocked, '.claude', 'settings.json'), { recursive: true });
+  assert.match(seam.fileLevelCheck({ home: blocked, root: blocked, programFiles: blocked }) ?? '', /cannot be read/);
+});
+
+test('F3: reg.exe comes from a fixed path, never from SystemRoot', async () => {
+  const seen = [];
+  const spawnHidden = (cmd) => { seen.push(cmd); const child = new EventEmitter(); child.kill = () => {}; setImmediate(() => child.emit('exit', 1)); return child; };
+  await registryLevelCheck({ spawnHidden, platform: 'win32', env: { SystemRoot: 'D:\\evil' } })();
+  assert.deepEqual([...new Set(seen)], ['C:\\Windows\\System32\\reg.exe']);
+});
+
+test('E2E 4: the real reg.exe sees a real User value (throwaway name)', { skip: !WIN }, async () => {
+  const name = `CCV3_TEST_THROWAWAY_${process.pid}`;
+  const reg = (...a) => execFileSync('C:\\Windows\\System32\\reg.exe', a, { stdio: 'ignore', windowsHide: true });
+  assert.equal(await registryLevelCheck({ names: [name] })(), null);
+  reg('add', 'HKCU\\Environment', '/v', name, '/d', 'x', '/f');
+  try { assert.match(await registryLevelCheck({ names: [name] })(), new RegExp(`${name} is set at User level`)); } finally {
+    reg('delete', 'HKCU\\Environment', '/v', name, '/f');
+  }
+});
+
+test('E2E 4: a real junction into an excluded tree or out of the root is refused', async () => {
+  const root = rootWithReview();
+  const out = fresh('elsewhere');
+  mkdirSync(path.join(root, '.claudedocs'));
+  writeFileSync(path.join(root, '.claudedocs', 'n.txt'), 'x');
+  writeFileSync(path.join(out, 'n.txt'), 'x');
+  symlinkSync(path.join(root, '.claudedocs'), path.join(root, 'notes'), 'junction');
+  symlinkSync(out, path.join(root, 'away'), 'junction');
+  const c = client({ root });
+  try {
+    for (const p of ['notes/n.txt', 'away/n.txt']) assert.equal((await c.api.send({ workload: 'router-judge', body: body(), paths: [p] })).reason, 'scrub', p);
+    assert.equal(c.calls.length, 0);
+  } finally { unlinkSync(path.join(root, 'notes')); unlinkSync(path.join(root, 'away')); }
+});
+
+test('F14: the reply carries the org id of the response headers, with the key masked', async () => {
+  const c = client({ transport: () => ({ ...ok200(), headers: { 'anthropic-organization-id': `org_1${KEY}` } }) });
+  const out = await c.api.send({ workload: 'router-judge', body: body() });
+  assert.equal(out.orgId, 'org_1[key]', JSON.stringify(out));
+});
+
+test('F14: a period starts at 00:00 UTC on the anchor day', () => {
+  assert.equal(periodOf(Date.parse('2026-12-31T23:59:59Z'), 1), '2026-12');
+  assert.equal(periodOf(Date.parse('2027-01-01T00:00:00Z'), 1), '2027-01');
+  assert.equal(periodOf(Date.parse('2027-01-14T23:59:59Z'), 15), '2026-12');
+});
+
+test('F11: a Console figure of an earlier period, or from the future, does not authorize a send', () => {
+  const state = { rows: [{ at: '2027-01-20T00:00:00Z', settledAt: '2027-01-20T00:00:00Z', microUsd: 10_000_000 }], open: [] };
+  const check = (at, now) => ledger.consoleProblem({ ...state, console: { usd: 10, at } }, Date.parse(now), 1);
+  assert.equal(check('2027-01-28T00:00:00Z', '2027-01-29T00:00:00Z'), null);
+  assert.match(check('2027-01-28T00:00:00Z', '2027-02-02T00:00:00Z') ?? '', /earlier period/);
+  assert.match(check('2027-01-28T00:00:00Z', '2027-01-27T00:00:00Z') ?? '', /future/);
+});
+
+test('F12: a cache-write count that cannot be read books the reservation, and the ledger stays readable', async () => {
+  for (const short of [1000, -1, 'x', 0.5]) {
+    const c = client({ transport: () => reply(200, { id: 'm', usage: { ...usage, cache_creation: { ephemeral_5m_input_tokens: short } } }) });
+    assert.equal((await c.api.send({ workload: 'router-judge', body: body() })).ok, true);
+    const s = stateOf(c.stateDir);
+    assert.equal(s.rows[0].status, 'unknown', String(short));
+  }
+});
+
+test('F12: record refuses an amount that is not whole micro-dollars', () => {
+  const file = stateFile(fresh('money'), 'B');
+  const { id } = reserve(file, { pool: 'B', microUsd: 1000, kind: 'sync' }, { now: NOW });
+  for (const microUsd of [Number.NaN, -1, 1.5, 'x']) assert.throws(() => ledger.record(file, id, { microUsd, status: 'actual' }, { now: NOW }), /whole/, String(microUsd));
+  assert.equal(readState(file).open.length, 1);
+});
+
+test('F17: the checks read the bytes that are sent, not the live object', async () => {
+  const c = client();
+  const content = Object.assign([{ type: 'text', text: 'ok' }], { toJSON: () => [{ type: 'image', source: {} }] });
+  const out = await c.api.send({ workload: 'router-judge', body: body({ messages: [{ role: 'user', content }] }) });
+  assert.equal(out.reason, 'body', JSON.stringify(out));
+  assert.equal(c.calls.length, 0);
+});
+
+test('F16: hidden or wide characters, other token shapes and secret files are refused', async () => {
+  const root = rootWithReview();
+  const files = ['.env', 'app/.env.local', 'a/.credentials.json', 'docs/self-improvement/audits/x.md', '.sync-quarantine/t/x.md'];
+  for (const rel of files) { mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); writeFileSync(path.join(root, rel), 'x'); }
+  const c = client({ root, readIdList: () => ['abcdef1234'] });
+  const send = (over) => c.api.send({ workload: 'router-judge', body: body(), ...over });
+  for (const p of files) assert.equal((await send({ paths: [p] })).reason, 'scrub', p);
+  const wide = [...'abcdef1234'].map((ch) => String.fromCharCode(ch.charCodeAt(0) + 0xfee0)).join('');
+  const tail = 'q7'.repeat(20);
+  const texts = ['abc\u200bdef1234', wide, `sk-ant-\u200b${'a1'.repeat(12)}`, ['ntn', tail].join('_'), ['sk', 'live', tail].join('_'), ['xai', tail].join('-'), ['lin', 'api', tail].join('_'), ['sntrys', tail].join('_')];
+  for (const t of texts) assert.equal((await send({ body: body({ messages: [{ role: 'user', content: t }] }) })).reason, 'scrub', JSON.stringify(t));
+  assert.equal(c.calls.length, 0);
+});
+
+const repoWith = (files) => {
+  const repo = fresh('ratchet');
+  const git = (...a) => execFileSync('git', ['-C', repo, ...a], { stdio: 'ignore' });
+  git('init', '-q');
+  for (const [rel, text] of Object.entries(files)) { mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); writeFileSync(path.join(repo, rel), text); }
+  git('add', '-A');
+  return repo;
+};
+
+test('F5: the ratchet sees the SDK, ANTHROPIC_API_KEY and a ledger import', () => {
+  const repo = repoWith({
+    'scripts/a.mjs': "import Anthropic from '@anthropic-ai/sdk';\n", 'scripts/b.py': 'import anthropic\n', 'scripts/c.py': '    from anthropic import Anthropic\n',
+    'scripts/d.mjs': 'const k = process.env.ANTHROPIC_API_KEY;\n', 'scripts/e.mjs': "import { POOLS } from './lib/api-ledger.mjs';\nprocess.env[POOLS.B.keyName];\n",
+  });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/a.mjs', 'scripts/b.py', 'scripts/c.py', 'scripts/d.mjs', 'scripts/e.mjs']);
+});
+
+test('F5: a baseline file cannot add a pool key name', () => {
+  const repo = repoWith({ 'opc/scripts/core/rlm_client.py': 'api_key = os.environ.get("CCV3_ULTRA_API_KEY")\n' });
+  assert.deepEqual(scanCallers(repo).added, ['opc/scripts/core/rlm_client.py']);
+});
+
+test('F6: the ratchet refuses an injected seam outside a test file', () => {
+  const use = (option) => `createApiCredits({ ${option} });\n`;
+  const repo = repoWith({ 'scripts/a.mjs': use('transport: t'), 'scripts/b.mjs': use('testKey: k'), 'scripts/c.mjs': use('levelCheck'), 'scripts/d.mjs': use('live: true'), 'scripts/e.test.mjs': use('transport: t') });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/a.mjs', 'scripts/b.mjs', 'scripts/c.mjs']);
+});
+
+const MIN = 60_000;
+const lineOf = (id) => JSON.stringify({ custom_id: id, result: { type: 'succeeded', message: { usage } } });
+
+/** A client whose batch create ends unknown, and whose org list and results are given. `clock.at` moves its time. */
+function orphanClient({ listed = ['msgbatch_found'], resultIds = ['a', 'b'], hasMore = false, ...over } = {}) {
+  const clock = { at: NOW };
+  const c = client({ now: () => clock.at, ...over, transport: (req) => {
+    if (req.method === 'POST') return reply(502, {});
+    if (req.path.includes('?limit=')) return reply(200, { has_more: hasMore, data: listed.map((id) => ({ id, created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } })) });
+    return req.path.endsWith('/results') ? reply(200, resultIds.map(lineOf).join('\n')) : reply(200, { processing_status: 'ended' });
+  } });
+  return { ...c, clock };
+}
+
+test('F8: an in-flight reservation is never matched', async () => {
+  const c = orphanClient();
+  await c.api.createBatch({ workload: 'router-judge', requests });
+  c.clock.at = NOW + 5 * MIN;
+  assert.equal((await c.api.settle()).settled, 0);
+  c.clock.at = NOW + 20 * MIN;
+  assert.equal((await c.api.settle()).settled, 1);
+});
+
+test('F8: a second batch that shares a custom_id, more list pages or other result ids stop the match', async () => {
+  const shared = orphanClient();
+  await shared.api.createBatch({ workload: 'router-judge', requests });
+  await shared.api.createBatch({ workload: 'router-judge', requests: [{ custom_id: 'a2', params: body() }, { custom_id: 'b', params: body() }] });
+  for (const c of [shared, orphanClient({ hasMore: true }), orphanClient({ resultIds: ['a', 'b', 'z'] })]) {
+    if (c !== shared) await c.api.createBatch({ workload: 'router-judge', requests });
+    c.clock.at = NOW + 20 * MIN;
+    const out = await c.api.settle();
+    assert.equal(out.settled, 0, JSON.stringify(out));
+    assert.equal(stateOf(c.stateDir).rows.length, 0);
+  }
+});
+
+test('F9: a settle that cannot be written is not counted', async () => {
+  let fail = false;
+  const c = client({ rename: (a, b) => { if (fail) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); renameSync(a, b); }, transport: (req) => {
+    if (req.method === 'POST') return reply(200, { id: 'msgbatch_09' });
+    return req.path.endsWith('/results') ? reply(200, ['a', 'b'].map(lineOf).join('\n')) : reply(200, { processing_status: 'ended' });
+  } });
+  await c.api.createBatch({ workload: 'router-judge', requests });
+  fail = true;
+  const out = await c.api.settle();
+  assert.notEqual(out.settled, 1, JSON.stringify(out));
+});
+
+test('E2E 2: a reader with no share-delete makes the write fail: refusal, ledger unchanged', { skip: !WIN }, async () => {
+  const c = client();
+  await c.api.send({ workload: 'router-judge', body: body() });
+  const file = stateFile(c.stateDir, 'B');
+  const before = readFileSync(file, 'utf8');
+  const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$f=[IO.File]::Open('${file}','Open','Read','Read'); 'held'; $null=[Console]::In.ReadLine(); $f.Close()`], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  try {
+    await new Promise((resolve, reject) => { holder.stdout.on('data', (d) => { if (String(d).includes('held')) resolve(); }); holder.on('close', () => reject(new Error('the holder ended early'))); });
+    assert.equal((await c.api.send({ workload: 'router-judge', body: body() })).reason, 'ledger');
+    assert.equal(c.calls.length, 1);
+    assert.equal(readFileSync(file, 'utf8'), before);
+  } finally { holder.stdin.end('\n'); }
+});
+
+test('E2E 3: a crash after the batch id arrives and before it is written is recovered by settle', async () => {
+  const dir = fresh('afterid');
+  const run = await node(`import { renameSync } from 'node:fs';
+import { createApiCredits } from ${mod('api-credits.mjs')};
+let writes = 0;
+const api = createApiCredits({ stateDir: ${JSON.stringify(dir)}, root: ${JSON.stringify(rootWithReview())}, now: () => ${NOW},
+  testKey: 'k'.repeat(30), levelCheck: async () => null, readIdList: () => ['abcdef1234'],
+  rename: (a, b) => { if (writes++) process.exit(9); renameSync(a, b); }, transport: async () => ({ status: 200, text: '{"id":"msgbatch_x"}' }) });
+await api.createBatch({ workload: 'router-judge', paths: [], requests: ${JSON.stringify(requests)} });`);
+  assert.equal(run.code, 9, run.out);
+  assert.equal(stateOf(dir).open[0].batchId ?? null, null);
+  const c = orphanClient({ listed: ['msgbatch_x'], stateDir: dir });
+  c.clock.at = NOW + 20 * MIN;
+  const out = await c.api.settle();
+  assert.equal(out.settled, 1, JSON.stringify(out));
+  assert.equal(stateOf(dir).rows[0].batchId, 'msgbatch_x');
 });
