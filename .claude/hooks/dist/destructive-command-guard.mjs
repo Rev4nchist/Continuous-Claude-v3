@@ -1422,6 +1422,7 @@ function neutralizeHeredocBodies(command) {
 }
 var HEREDOC_SIZE_BAR = 2e4;
 var BIG_HEREDOC_PATTERN = "large command with a heredoc";
+var wholeCommandOverBar = false;
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
@@ -1591,18 +1592,18 @@ function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true)
   let hit = null;
   let failed = null;
   const overBar = depth === 0 && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
-  if (overBar) heredocs = false;
+  if (depth === 0) wholeCommandOverBar = overBar;
   try {
     hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
     failed = parseErrorPattern(err);
   }
   if (hit || typeof command !== "string") return hit ?? failed;
-  if (depth > 0) return classifyUncommented(command, tool, failed, depth, heredocs) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed, 0, heredocs) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
 }
 function classifyNeutralized(command, tool, failed, depth = 0) {
-  if (tool === "PowerShell") return null;
+  if (tool === "PowerShell" || wholeCommandOverBar) return null;
   const bare = neutralizeHeredocBodies(command);
   if (bare === command) return null;
   try {

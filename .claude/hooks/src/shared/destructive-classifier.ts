@@ -702,6 +702,8 @@ export function neutralizeHeredocBodies(command: string): string {
 // Over this size the extra readings are not worth their time: a hook that runs past its limit asks nothing at all.
 const HEREDOC_SIZE_BAR = 20_000;
 export const BIG_HEREDOC_PATTERN = 'large command with a heredoc';
+// Set at each depth-0 call. Its own flag: "heredocs" means "do not blank this text again" and must not carry the size state.
+let wholeCommandOverBar = false;
 
 const splitCommand = (command: string): string[] => parseExecutable(command).segments;
 // The EAS and Expo program names as whole words. `eas.json` is a file, not the CLI.
@@ -974,7 +976,7 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   // The size bar reads the WHOLE command, before anything walks it (card guard-size-bar-fix). A payload is never longer than its
   // command, so over the bar the extra reading runs at no depth and a large nested command costs what the other readings cost.
   const overBar = depth === 0 && typeof command === 'string' && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
-  if (overBar) heredocs = false;
+  if (depth === 0) wholeCommandOverBar = overBar;
   try {
     hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
@@ -983,10 +985,10 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
   if (hit || typeof command !== 'string') return hit ?? failed;
   // A wrapper payload (bash -c, pwsh -Command, a substitution) is read comment-free too: the outer quotes hid its
   // comment from the depth-0 reading. The other backstops read the whole raw text, payload included, at depth 0.
-  if (depth > 0) return classifyUncommented(command, tool, failed, depth, heredocs) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
   // The backstops: the raw text, no parser, after every parsed reading found nothing.
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
-    ?? classifyUncommented(command, tool, failed, 0, heredocs) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null)
+    ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null)
     // Over the bar the extra reading did not run: a heredoc command that names a guarded verb asks on its raw text.
     ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
 }
@@ -996,7 +998,7 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
  * again, with its comments cut out as well. Add-only, like classifyUncommented. Bash only: PowerShell has no heredoc.
  */
 function classifyNeutralized(command: string, tool: string, failed: string | null, depth = 0): string | null {
-  if (tool === 'PowerShell') return null;
+  if (tool === 'PowerShell' || wholeCommandOverBar) return null;
   const bare = neutralizeHeredocBodies(command);
   if (bare === command) return null;
   try {
