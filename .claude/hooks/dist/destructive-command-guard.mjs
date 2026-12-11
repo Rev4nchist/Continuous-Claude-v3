@@ -1463,6 +1463,7 @@ function namesSegmentCall(command, tool) {
   }
   return null;
 }
+var PS_HERE_OPENER = /@['"](?:[^\S\r\n]|\u0085)*\r?\n/y;
 function uncommented(text, tool = "Bash") {
   const ps = tool === "PowerShell";
   const escape = ps ? "`" : "\\";
@@ -1478,7 +1479,8 @@ function uncommented(text, tool = "Bash") {
         out += " ";
         continue;
       }
-      if (c === "@" && /^@['"]\r?\n/.test(text.slice(i, i + 4))) {
+      PS_HERE_OPENER.lastIndex = i;
+      if (c === "@" && PS_HERE_OPENER.test(text)) {
         const quote = text[i + 1];
         const close = text.indexOf(`
 ${quote}@`, i + 2);
