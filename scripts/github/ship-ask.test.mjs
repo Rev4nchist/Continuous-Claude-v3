@@ -136,12 +136,12 @@ test('SA4: open-pr offers the draft PR only for a clean stamp at this head', asy
 
 test('SA4d: open-pr asks nothing for CCv3 when the stamp names this head and a GO row is at the head', async () => {
   const m = await load();
-  const standing = { ...OPEN, ccv3: true, goRow: true };
+  const standing = { ...OPEN, ccv3: true, goRow: true, enforced: true };
   const none = m.planOf('open-pr', standing, {});
   assert.equal(none.spec, undefined);
   assert.match(none.refuse, /No question needed: run the draft create.*--gate-denied/s);
   // Each missing condition keeps the question.
-  for (const [name, over] of [['no GO row', { goRow: false }], ['app repo', { ccv3: false }]]) {
+  for (const [name, over] of [['no GO row', { goRow: false }], ['app repo', { ccv3: false }], ['gate only warns', { enforced: false }]]) {
     assert.equal(m.planOf('open-pr', { ...standing, ...over }, {}).spec.options[0].label, 'Open draft PR (Recommended)', name);
   }
   assert.match(m.planOf('open-pr', { ...standing, stampHead: OLD }, {}).spec.options[0].label, /^Re-run pre-pr/, 'a moved head asks for a re-run, GO row or not');
@@ -167,11 +167,21 @@ test('SA4e: the real open-pr path reads the GO row store and the repo of the fol
   const before = ask();
   assert.equal(before.status, 0, before.stderr);
   const { writeRow } = await import(pathToFileURL(path.join(HERE, '..', 'coordination', 'seat-facts.mjs')).href);
-  writeRow({ kind: 'go', lane: 'a-lane', head, files: ['a.txt'], result: 'PASS', facts: {}, writer: 'test' }, { env: { ...process.env, ...env } });
+  const row = (kind, rowHead, result) => writeRow({ kind, lane: 'a-lane', head: rowHead, files: ['a.txt'], result, facts: {}, writer: 'test' }, { env: { ...process.env, ...env } });
+  row('go', 'b'.repeat(40), 'PASS');
+  assert.equal(ask().status, 0, 'a GO row at another head keeps the question');
+  row('go', head, 'FAIL');
+  assert.equal(ask().status, 0, 'a FAIL row keeps the question');
+  row('go-kept', head, 'PASS');
+  assert.equal(ask().status, 1, 'a go-kept row at the head is enough');
+  row('go', head, 'PASS');
   const after = ask();
   assert.equal(after.status, 1, after.stdout);
   assert.match(after.stderr, /no question: No question needed: run the draft create/);
   assert.equal(ask(['--gate-denied']).status, 0, 'after a gate deny the tap is asked');
+  assert.equal(run(['land', '--pr', '1', '--gate-denied', '--json'], { cwd: repo, env }).status, 2, '--gate-denied belongs to open-pr only');
+  gitIn('remote', 'set-url', 'fork', 'https://github.com/someone/app.git');
+  assert.equal(ask().status, 0, 'an app repo keeps the tap');
 });
 
 test('SA4b: open-pr shows the Change sentence in place of the CLI cost line, in 3 lines; with no Change the CLI line stays', async () => {
