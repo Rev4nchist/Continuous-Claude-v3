@@ -372,8 +372,9 @@ const deny = (pattern: string, why: string, scope: Scope = 'other'): Deny => ({ 
 /** The CCv3 text of base main 7a0e2f34, byte for byte for every branch (seat condition G4, fixer G). F2 is for the app texts only. */
 const openPrWhy = (branch: string, head: string): string =>
   `no "open-pr" decision from Dave for ${branch} at ${head.slice(0, 7)}. Ask him first: run node scripts/github/ship-ask.mjs open-pr --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then open the PR only if he taps "Open draft PR".`;
-const landWhy = (pr: string): string =>
-  `no "land" decision from Dave for PR #${pr}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr} -CleanupOnly.`;
+/** `repo`: the app repo the land named, from landRepoOf (the same value the key is read with); absent for CCv3. */
+const landWhy = (pr: string, repo?: string): string =>
+  `no "land" decision from Dave for PR #${pr}${repo ? ` of ${repo}` : ''}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr}${repo ? ` --repo ${repo}` : ''} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr}${repo ? ` -Repo ${repo} -RepoPath <clone of ${repo}>` : ''} -CleanupOnly.`;
 const pushWhy = (branch: string): string =>
   `no "ship" decision from Dave for the tree you push to ${branch}. Ask him first: run node scripts/github/ship-ask.mjs commit-and-push --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then push only after he taps "Commit and push" (files staged) or "Push only" (nothing staged). The tap is bound to one tree: the staged tree, or HEAD's tree for "Push only". A change after the tap (a merge, a new commit) needs a new tap. Run the ship as a bare commit && push: no redirect, no pipe, no trailing command. Report the result in a separate command.`;
 const PUSH_UNSAFE_WHY = 'a force, delete, mirror, all-branch or tag push can rewrite or remove remote refs, so it stays blocked even with Dave\'s tap. Push without that option. If it is really needed, ask Dave to run it himself.';
@@ -3354,7 +3355,7 @@ function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, landText
   // The land row that a review pick writes (card high-pick-land-when-ready) licenses land-pr.ps1 only. A raw merge has no READY check, no CI wait and no seat go,
   // so it needs a Land-screen tap. Keep this label equal to LAND_PICK_LABEL in scripts/github/lib/decisions.mjs.
   const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && !(shape.kind === 'merge' && r.label === LAND_PICK_LABEL) && (!sha || r.head.toLowerCase() === sha));
-  return ok ? ALLOW : deny('land', landWhy(shape.pr));
+  return ok ? ALLOW : deny('land', landWhy(shape.pr, 'repo' in target ? target.repo : undefined));
 }
 
 /** Create in a folder outside CCv3: when covered, "Open draft PR" for (key repo, branch, head). Unlike CCv3, a create from main needs a tap too. */

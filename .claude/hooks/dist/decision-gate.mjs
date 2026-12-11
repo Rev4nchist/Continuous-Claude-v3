@@ -1081,7 +1081,7 @@ function capCentsOfLabel(label) {
   const cents = m ? Math.round(Number(m[1]) * 100) : 0;
   return cents > 0 ? cents : null;
 }
-function decisionUse({ step, key, head, label, at: at2, check, returnRow = false, paidRound = false, landRow = false }) {
+function decisionUse({ step, key, head, label, at: at2, check, returnRow = false, paidRound = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: "no-decision" };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -1094,23 +1094,8 @@ function decisionUse({ step, key, head, label, at: at2, check, returnRow = false
     delete store.misses[id];
     if (!row) return { ok: false, reason: "no-decision" };
     const paid = paidRound === true ? paidRowFrom(store, { key, head, row }) : null;
-    const land = landRow === true ? landRowFrom(store, { key, head, row }) : null;
-    if (step === "review" && landRow !== true) {
-      const landId2 = idOf({ step: "land", key, head });
-      if (store.decisions[landId2]?.label === LAND_PICK_LABEL) delete store.decisions[landId2];
-    }
-    return { ok: true, ...returnRow === true ? { row: stampedRow(row) } : {}, ...paid ? { paid } : {}, ...land ? { land } : {} };
+    return { ok: true, ...returnRow === true ? { row: stampedRow(row) } : {}, ...paid ? { paid } : {} };
   });
-}
-var LAND_PICK_LABEL = "Land when READY (from the review pick)";
-function landRowFrom(store, { key, head, row }) {
-  const stamp = stampedRow(row);
-  if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: "no-stamp: the tap has no tap time or entry point" };
-  const landId2 = idOf({ step: "land", key, head });
-  const older = store.decisions[landId2];
-  if (older && older.label !== LAND_PICK_LABEL) return { ok: true, kept: true };
-  store.decisions[landId2] = { label: LAND_PICK_LABEL, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
-  return { ok: true };
 }
 function paidRowFrom(store, { key, head, row }) {
   const stamp = stampedRow(row);
@@ -2662,13 +2647,12 @@ var PATH_FIELDS = ["file_path", "notebook_path", "path", "destination", "source"
 var GIT_TIMEOUT_MS = 2e3;
 var isOpenPrLabel = (label) => /^Open draft PR\b/.test(label);
 var isLandLabel = (label) => /^Land (?:now|when READY)\b/.test(label);
-var LAND_PICK_LABEL2 = "Land when READY (from the review pick)";
 var isShipLabel = (label) => /^Commit and push\b/.test(label);
 var isPushOnlyLabel = (label) => /^Push only(?: \(Recommended\))?$/.test(label);
 var isMergeNowLabel = (label) => /^Merge now \(no READY check\)(?: \(Recommended\))?$/.test(label);
 var deny = (pattern, why, scope = "other") => ({ action: "deny", pattern, scope, reason: `BLOCKED (decision-gate): ${why}` });
 var openPrWhy = (branch, head) => `no "open-pr" decision from Dave for ${branch} at ${head.slice(0, 7)}. Ask him first: run node scripts/github/ship-ask.mjs open-pr --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then open the PR only if he taps "Open draft PR".`;
-var landWhy = (pr) => `no "land" decision from Dave for PR #${pr}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr} -CleanupOnly.`;
+var landWhy = (pr, repo) => `no "land" decision from Dave for PR #${pr}${repo ? ` of ${repo}` : ""}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr}${repo ? ` --repo ${repo}` : ""} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr}${repo ? ` -Repo ${repo} -RepoPath <clone of ${repo}>` : ""} -CleanupOnly.`;
 var pushWhy = (branch) => `no "ship" decision from Dave for the tree you push to ${branch}. Ask him first: run node scripts/github/ship-ask.mjs commit-and-push --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then push only after he taps "Commit and push" (files staged) or "Push only" (nothing staged). The tap is bound to one tree: the staged tree, or HEAD's tree for "Push only". A change after the tap (a merge, a new commit) needs a new tap. Run the ship as a bare commit && push: no redirect, no pipe, no trailing command. Report the result in a separate command.`;
 var PUSH_UNSAFE_WHY = "a force, delete, mirror, all-branch or tag push can rewrite or remove remote refs, so it stays blocked even with Dave's tap. Push without that option. If it is really needed, ask Dave to run it himself.";
 var PUSH_REFSPEC_WHY = "a refspec that names a ref outside refs/heads and refs/tags, or holds a wildcard, can send refs that must stay local (refs/eval/*). Push one branch by name: git push fork <branch>.";
@@ -4734,8 +4718,8 @@ function judgeLand(shape, deps, dir, cmd, landText = "") {
   const target = shape.kind === "land" ? landRepoOf(landText, deps, dir) : {};
   if ("action" in target) return target;
   const key = decisionKey2({ ...target, pr: shape.pr });
-  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && isLandLabel(r.label) && !(shape.kind === "merge" && r.label === LAND_PICK_LABEL2) && (!sha || r.head.toLowerCase() === sha));
-  return ok ? ALLOW : deny("land", landWhy(shape.pr));
+  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && isLandLabel(r.label) && (!sha || r.head.toLowerCase() === sha));
+  return ok ? ALLOW : deny("land", landWhy(shape.pr, "repo" in target ? target.repo : void 0));
 }
 function judgeAppCreate(text, pwsh, deps, dir, cmd, read) {
   return homeRead(inApp(deps, () => appCreate(text, pwsh, deps, dir, cmd, read)));

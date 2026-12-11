@@ -132,7 +132,8 @@ export function askSpecOf(pr, result, slotLine, now = Date.now()) {
 }
 
 const printable = ({ header, question, options }) => ({ header, question, options });
-const keyOf = (pr) => store.decisionKey({ pr });
+/** `repo` is the PR's own repo (a factory app PR, card pr-checkpoint-app-repo-ledger). Unset: the CCv3 key, as before. */
+const keyOf = (pr, repo) => store.decisionKey(repo ? { repo, pr } : { pr });
 /** The pathway of a tap: the offer's value map read at the tap's label, or null. */
 const valueOf = (triple, d, tap = d.decisionRead(triple)) => d.offerRead(triple)?.spec?.values?.[tap?.label] ?? null;
 
@@ -195,9 +196,9 @@ function changedNote(result, label, pathway) {
  * kept-draft (nothing recorded), stop (the re-asks are used up).
  */
 export function ledgerStep(args) {
-  const { pr, result, slotLine, askAnyway = false, now = Date.now(), repickSince = null, d = store, judged = 0 } = args;
+  const { pr, repo, result, slotLine, askAnyway = false, now = Date.now(), repickSince = null, d = store, judged = 0 } = args;
   if (result.recommended === null || (result.auto?.eligible === true && askAnyway !== true) || result.options.length === 0) return { state: 'none', text: 'No question is needed.' };
-  const triple = { step: 'review', key: keyOf(pr), head: result.head };
+  const triple = { step: 'review', key: keyOf(pr, repo), head: result.head };
   const spec = askSpecOf(pr, result, slotLine, now);
   const tapped = d.decisionRead(triple);
   const pathway = valueOf(triple, d, tapped);
@@ -226,12 +227,12 @@ export function ledgerStep(args) {
  * With `result` (and `now`, in ms) the tapped label must also be a row of the question as it stands now, with the same pathway: a tap on a
  * free-slot row is refused once the slot is gone. Without `result` only the tap is checked. A refusal does not use the tap up (ledgerStep does).
  */
-export function ledgerConfirmCheck({ pr, head, pathway, by, result = null, now = Date.now(), repickSince = null, d = store }) {
+export function ledgerConfirmCheck({ pr, repo, head, pathway, by, result = null, now = Date.now(), repickSince = null, d = store }) {
   const no = (problem) => ({ problem, label: null, at: null });
   if (by === 'auto') return no(null);
   if (by === 'default') return no("checkpoint.ledger is on: --by default records nothing. Only Dave's tap (--by dave) or an eligible auto-confirm records.");
   if (pr === null) return no('checkpoint.ledger is on: --confirm needs --pr <number>, the PR whose question Dave answered.');
-  const triple = { step: 'review', key: keyOf(pr), head };
+  const triple = { step: 'review', key: keyOf(pr, repo), head };
   const tapped = d.decisionRead(triple);
   if (valueOf(triple, d, tapped) !== pathway) return no(`No tap of Dave's for ${pathway} on PR #${pr} at ${String(head).slice(0, 7)}. Call pr_checkpoint {pr}: it asks Dave.`);
   if (isStale(tapped, repickSince)) return no(`${REPICK_NOTE} Call pr_checkpoint {pr}: it asks Dave again.`);
@@ -252,8 +253,8 @@ export const ledgerConfirmProblem = (args) => ledgerConfirmCheck(args).problem;
  * `returnRow: true` adds the used row's { label, at, tapAt, entry } to an ok result, read inside the lock before the delete.
  * `paidRound: true` writes the paid-round row of the used tap in the same lock (the result then has `paid`, see decisionUse): the tap and its paid row are one step.
  */
-export function ledgerUse({ pr, head, label, at, check, returnRow = false, paidRound = false, landRow = false, d = store }) {
-  return d.decisionUse({ step: 'review', key: keyOf(pr), head, label, at, check, returnRow, paidRound, landRow });
+export function ledgerUse({ pr, repo, head, label, at, check, returnRow = false, paidRound = false, landRow = false, d = store }) {
+  return d.decisionUse({ step: 'review', key: keyOf(pr, repo), head, label, at, check, returnRow, paidRound, landRow });
 }
 
 /**

@@ -206,7 +206,8 @@ async function fileHolds($: EngineInterface, pr: number): Promise<boolean> {
 
 // ---- add (the apply and the round grants) -------------------------------------------------------------------------------------
 
-export type Enqueue = { pr: number; band: string; head: string; round: number }
+/** `appRepo`: the checkout origin when it is not CCv3 (originRepoOf), else null or absent. */
+export type Enqueue = { pr: number; band: string; head: string; round: number; appRepo?: string | null }
 
 /** The bands the queue takes from a checkpoint record: the others keep the old opening ask and the model's own post. */
 export const QUEUE_BANDS: readonly string[] = ['HIGH', 'CRITICAL']
@@ -246,6 +247,11 @@ const whyFailed = (ran: Ran): string => {
  * A failure gives one toast and false; it never fails the apply or the grant. A missing script is false in silence.
  */
 export async function slotAdd($: EngineInterface, e: Enqueue): Promise<boolean> {
+  // The queue reads and posts on CCv3 only and keys by PR number: an app PR would post on the CCv3 PR of that number.
+  if (e.appRepo) {
+    $.ui.toast(`PR #${e.pr}: not queued. ${e.appRepo} is an app repo and the free CodeRabbit queue is CCv3 only.`, { timeoutMs: 10_000 })
+    return false
+  }
   const found = await slotScript($)
   if (!found) return false
   const ran = await runCli($, found, addArgv(e, await $.session.id()), VERB_TIMEOUT_MS)

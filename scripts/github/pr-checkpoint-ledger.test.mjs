@@ -1045,3 +1045,43 @@ test('LD26: the paid label prices the UNFILTERED file count (size.total, the cr-
   assert.equal(D.capCentsOfLabel(row.label), 175, 'the tap label is the cap cr-paid.mjs post compares with');
   assert.match(out.ledger.ask.question, /^PR #349, band CRITICAL, 5 files\./, 'the question line still counts the reviewable files');
 });
+
+// Card pr-checkpoint-app-repo-ledger: a factory app PR and a CCv3 PR of one number are two questions, two taps and two paid rows.
+const APP = 'rev4nchist/factory-scratch-check';
+const appReview = (head = HEAD) => ({ step: 'review', key: `${APP}#${PR}`, head });
+const askApp = (t) => t.call(['--repo', APP]).ledger.ask;
+
+test('LDR1: the question of an app PR sits under the app repo key, beside the CCv3 question of the same number', () => {
+  const t = setup();
+  t.call();
+  askApp(t);
+  assert.equal(D.offerRead(appReview())?.open, true, 'app offer');
+  assert.equal(D.offerRead(review())?.open, true, 'CCv3 offer stays open');
+});
+
+test('LDR2: a tap on the app question never records the CCv3 PR, and records the app PR', () => {
+  const t = setup();
+  tap(appReview(), labelOf(askApp(t), /^CodeRabbit review/));
+  assert.equal(t.confirm('coderabbit').status, 1, 'no CCv3 tap');
+  const r = t.confirm('coderabbit', 'dave', ['--pr', String(PR), '--repo', APP]);
+  assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
+});
+
+test('LDR3: --drop-taps --repo drops the app taps only', () => {
+  const t = setup();
+  tap(review(), labelOf(t.call().ledger.ask, /^CodeRabbit review/));
+  tap(appReview(), labelOf(askApp(t), /^CodeRabbit review/));
+  const r = t.drop(['--pr', String(PR), '--repo', APP]);
+  assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
+  assert.equal(D.decisionRead(appReview()), null, 'app tap dropped');
+  assert.notEqual(D.decisionRead(review()), null, 'CCv3 tap stays');
+});
+
+test('LDR4: the paid yes of an app PR reads the head of the app repo', async () => {
+  const { paidYesCheck } = await import('./pr-checkpoint.mjs');
+  const seen = [];
+  const gh = (args) => { seen.push(args); return { status: 0, stdout: JSON.stringify({ headRefOid: HEAD, number: PR }), stderr: '' }; };
+  const yes = paidYesCheck({ pr: PR, head: HEAD, pathway: 'coderabbit', label: 'CodeRabbit review (may cost up to $1.25)', repo: APP, gh });
+  assert.deepEqual(yes, { ok: true });
+  assert.deepEqual(seen[0].slice(-2), ['-R', APP]);
+});
