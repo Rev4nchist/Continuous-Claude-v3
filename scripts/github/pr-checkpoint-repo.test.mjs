@@ -177,9 +177,16 @@ test('F5: the capacity read lists the comments of the chosen repo; no repo lists
   assert.match(seen[seen.length - 1] ?? '', new RegExp(`^repos/${DEFAULT_REPO}/issues/7/comments`));
 });
 
-test('F6: --repo is accepted with --json and --confirm, checked as owner/name, and refused alone', () => {
+test('F6: --repo is accepted with --json, --confirm and the text plan, and checked as owner/name', () => {
   assert.equal(engine.usageProblem({ '--json': true, '--repo': APP }), null);
   assert.equal(engine.usageProblem({ '--confirm': 'none', '--by': 'dave', '--body': 'b.md', '--repo': APP }), null);
   assert.match(String(engine.usageProblem({ '--json': true, '--repo': 'not a repo' })), /owner\/name/);
-  assert.match(String(engine.usageProblem({ '--repo': APP })), /--repo needs/);
+  assert.equal(engine.usageProblem({ '--repo': APP }), null);
+});
+
+// Card pr-checkpoint-app-repo-ledger (item e): the text plan reads the PR view by branch name, so an app checkout names its repo there too.
+test('APE2: --repo is a text-mode flag, and a bad repo is still refused there', async () => {
+  const { usageProblem } = await import('./pr-checkpoint.mjs');
+  assert.equal(usageProblem({ '--repo': 'Rev4nchist/factory-scratch-check' }), null);
+  assert.equal(usageProblem({ '--repo': '../x' }), '--repo needs an owner/name');
 });
