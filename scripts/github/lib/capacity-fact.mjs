@@ -226,7 +226,8 @@ function pick(input, d, nowMs) {
  * deps: see defaultDeps. deps.now() is the wall clock (ms) of the 30 s deadline; input.now is the time the freshness rules read.
  */
 export function capacityFact(input, deps = {}) {
-  const d = { ...defaultDeps({ root: input.root }), ...deps };
+  // input.repo: a factory app repo reads its own PR comments (card decision-gate-origin-repo-aware); deps.repo still wins (test seam).
+  const d = { ...defaultDeps({ root: input.root }), ...(input.repo ? { repo: input.repo } : {}), ...deps };
   const until = d.now() + BUDGET_MS;
   d.left = () => until - d.now();
   d.key = `${d.repo}#${input.pr ?? 0}`;
