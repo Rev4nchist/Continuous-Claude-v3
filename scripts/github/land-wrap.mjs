@@ -5,6 +5,7 @@
  * Usage: node scripts/github/land-wrap.mjs --pr N --lane L
  *
  * In order, and each refusal stops the run:
+ *   0 this shell does not stand under .claude/worktrees (it would hold the folder the land removes).
  *   1 the PR is open, and bandOf (review-router.mjs) on its full file list says LOW or MID. The config is main's, never the PR's.
  *   2 the seat's go: the newest land-go row of this lane and PR names the PR head. A push after the go refuses.
  *   3 Dave's Land tap is on record for this head (land-decision.mjs check). The land step checks it again.
@@ -298,9 +299,21 @@ export function parseArgs(argv) {
   return o;
 }
 
+/**
+ * Card land-held-defer: true when `cwd` is inside a .claude/worktrees folder. A shell that stands in a worktree holds that folder on Windows,
+ * so the land step cannot remove it. This catches only the foreground shell: a convenience, not a proof (the land step probes the hold itself).
+ */
+export function insideWorktrees(cwd) {
+  return /[\\/]\.claude[\\/]worktrees([\\/]|$)/i.test(path.resolve(cwd));
+}
+
 function main() {
   let opts;
   try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(`land-wrap: ${err.message}\n${USAGE}`); process.exit(2); }
+  if (insideWorktrees(process.cwd())) {
+    console.log(`REFUSED PR ${opts.pr}: this shell stands inside ${process.cwd()} (under .claude/worktrees), which holds that folder open. cd to the primary checkout first, then run again. Nothing was landed.`);
+    process.exit(1);
+  }
   const r = landWrap(opts);
   for (const line of r.lines) console.log(line);
   process.exit(r.exitCode);
