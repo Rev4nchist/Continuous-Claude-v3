@@ -36,6 +36,14 @@ describe('SB: the size bar reads the whole command', () => {
   it('SB4: over the bar with a heredoc and no guarded verb stays allowed', () => {
     expect(classifyDestructive(lines(PAD, "cat <<'EOF'", "it's here", 'EOF', 'ls'), 0, 'Bash')).toBeNull();
   });
+  // Security review of PR 1035: the first fix passed one flag down and switched off a reading that small commands need.
+  it('SB6: under the bar, a deeply nested heredoc payload is still read', () => {
+    const command = lines(
+      "echo hi # it's", "cat <<'EOF'", "it's", 'EOF', "echo hi # it's", 'echo $(', 'x=$(', "cat <<'EOF'", 'EOF', "echo hi # it's", 'EOF',
+      "echo hi # it's", 'echo "$(', GIT_ROW, ')"',
+    );
+    expect(classifyDestructive(command, 0, 'Bash')).not.toBeNull();
+  });
   it('SB5: a 161k nested command asks inside the time bound', () => {
     const command = largeNested();
     expect(command.length).toBeGreaterThan(150_000);
