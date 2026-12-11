@@ -5031,6 +5031,24 @@ describe('pr-checkpoint PR 2 group A: the ten items', () => {
       expect(asksOf(w.store)).toEqual([])
     })
 
+    // A record with no repo is an older CCv3 record: the session that grants the round must not give it the identity of its own origin.
+    test('AD5d a round Yes from an app checkout on a record with no repo queues the round like the CCv3 default', async ($, on) => {
+      const w = world(on, round(stateView(), { origin: { stdout: 'https://github.com/Rev4nchist/factory-scratch-check.git\n' } }))
+      await start($)
+      await w.clock.advance(TICK)
+      expect((w.store.get(GRANT) as Rec).round).toBe(4)
+      expect(slotAdds(w.seen).length).toBe(1)
+      expect(asksOf(w.store)).toEqual([])
+    })
+
+    test('AD5e (control) a round Yes on a record that names an app repo queues nothing, wherever it is granted', async ($, on) => {
+      const w = world(on, round(stateView(), { store: { ...watchDoc, 'checkpoint:pr:7': record({ repo: 'Rev4nchist/factory-scratch-check' }) } }))
+      await start($)
+      await w.clock.advance(TICK)
+      expect((w.store.get(GRANT) as Rec).round).toBe(4)
+      expect(slotAdds(w.seen)).toEqual([])
+    })
+
     test('AD5b (control) an opening Yes on an open, same-head PR that is not a draft posts one review request', async ($, on) => {
       const w = world(on, opening(stateView()))
       await start($)
