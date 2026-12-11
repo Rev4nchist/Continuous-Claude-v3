@@ -5,7 +5,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -337,16 +337,60 @@ test('settle lists the batches and settles an orphan only on one matching candid
   assert.equal((await old.api.settle()).stuck.length, 1);
 });
 
+/** A rename that works once (the reservation) and then fails (the write after the API answered). */
+const failsAfterReserve = () => {
+  let writes = 0;
+  return (from, to) => {
+    if (writes++) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    renameSync(from, to);
+  };
+};
+
+test('a ledger fault after a paid reply keeps the reply, warns and leaves the worst-case reservation', async () => {
+  const c = client({ rename: failsAfterReserve() });
+  const out = await c.api.send({ workload: 'router-judge', body: body() });
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.deepEqual(out.data.usage, usage);
+  assert.match(out.ledgerWarning, /ledger write failed/);
+  assert.equal(stateOf(c.stateDir).open.length, 1);
+  assert.equal(c.calls.length, 1);
+});
+
+test('a ledger fault after an unbilled or unknown status keeps the real reason', async () => {
+  for (const [status, reason] of [[429, 'api'], [500, 'unknown']]) {
+    const c = client({ rename: failsAfterReserve(), transport: () => reply(status, {}) });
+    const out = await c.api.send({ workload: 'router-judge', body: body() });
+    assert.equal(out.reason, reason, JSON.stringify(out));
+    assert.match(out.ledgerWarning, /ledger write failed/);
+    assert.equal(stateOf(c.stateDir).open.length, 1);
+  }
+});
+
+test('a ledger fault after a batch create still returns the batch id and blocks a second create', async () => {
+  const rename = failsAfterReserve();
+  const c = client({ rename, transport: () => reply(200, { id: 'msgbatch_kept' }) });
+  const out = await c.api.createBatch({ workload: 'router-judge', requests });
+  assert.equal(out.batchId, 'msgbatch_kept', JSON.stringify(out));
+  assert.match(out.ledgerWarning, /ledger write failed/);
+  assert.equal((await c.api.createBatch({ workload: 'router-judge', requests })).ok, false);
+  assert.equal(c.calls.length, 1);
+});
+
 test('each scrub filter refuses before any reserve or send', async () => {
   const root = rootWithReview();
-  for (const rel of ['.claudedocs/a.txt', 'thoughts/b.txt', '.claude/worktrees/x/c.txt', 'scripts/eval/review-eval/gold/d.json', 'Artifacts/e.txt']) {
+  const excluded = ['.claudedocs/a.txt', 'THOUGHTS/b.txt', '.claude/worktrees/x/c.txt', 'scripts\\eval\\review-eval\\gold\\d.json', 'Artifacts/e.txt', 'ok.txt/../.claudedocs/a.txt'];
+  for (const rel of ['.claudedocs/a.txt', 'THOUGHTS/b.txt', '.claude/worktrees/x/c.txt', 'scripts/eval/review-eval/gold/d.json', 'scripts\\eval\\review-eval\\gold\\d.json', 'Artifacts/e.txt']) {
     mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     writeFileSync(path.join(root, rel), 'x');
   }
   writeFileSync(path.join(TMP, 'outside.txt'), 'x');
   const c = client({ root });
   const send = (over) => c.api.send({ workload: 'router-judge', body: body(), ...over });
-  for (const p of ['.claudedocs/a.txt', 'THOUGHTS/b.txt', '.claude/worktrees/x/c.txt', 'scripts\\eval\\review-eval\\gold\\d.json', 'Artifacts/e.txt', 'ok.txt/../.claudedocs/a.txt', '../outside.txt', path.join(TMP, 'outside.txt'), 'missing.txt']) {
+  for (const p of excluded) {
+    const out = await send({ paths: [p] });
+    assert.equal(out.detail, 'a declared path is in an excluded tree', `${p}: ${JSON.stringify(out)}`);
+  }
+  for (const p of ['../outside.txt', path.join(TMP, 'outside.txt'), 'missing.txt']) {
     assert.equal((await send({ paths: [p] })).reason, 'scrub', p);
   }
   const content = (t) => body({ messages: [{ role: 'user', content: t }] });
