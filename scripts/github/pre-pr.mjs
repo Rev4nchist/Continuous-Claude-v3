@@ -2147,6 +2147,7 @@ export function markEarlyGateFail(counterFile, branch, gate, lockFile = null) {
     if (!readCounter(counterFile, branch).runs.some((r) => r.early === true)) return;
     const t = new Date();
     const lock = lockFile ? acquireLock(lockFile, { pid: process.pid, at: t.toISOString() }, { nowMs: t.getTime(), staleMs: 40 * MIN }) : null;
+    if (lock && !lock.ok) return; // another run holds the counter: the mark is information only, so it is dropped, never raced
     try { updateCounter(counterFile, branch, (doc) => { for (const row of doc.runs) if (row.early === true) row.failedGate = gate; }); } finally { if (lock?.ok) rmSync(lockFile, { force: true }); }
   } catch { /* a counter that cannot be written never stops the run */ }
 }

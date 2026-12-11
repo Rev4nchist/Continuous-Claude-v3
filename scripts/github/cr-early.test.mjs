@@ -167,3 +167,14 @@ test('the early mark is on the row from its first write, and a row another run a
   const rows = JSON.parse(readFileSync(f.counter, 'utf8')).runs;
   assert.deepEqual(rows.map((r) => [r.head, r.early === true]), [[HEAD, true], ['f'.repeat(40), false]]);
 });
+
+test('a gate FAIL mark writes nothing while another run holds the CLI lock', async () => {
+  const f = fixture();
+  await early(f);
+  const { lock } = crPaths(f.root, BRANCH);
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, head: HEAD, at: new Date().toISOString() }));
+  const before = readFileSync(f.counter, 'utf8');
+  prePr.markEarlyGateFail(f.counter, BRANCH, 'gate:hooks-vitest', lock);
+  assert.equal(readFileSync(f.counter, 'utf8'), before);
+  assert.equal(existsSync(lock), true, 'the lock of the other run stays');
+});
