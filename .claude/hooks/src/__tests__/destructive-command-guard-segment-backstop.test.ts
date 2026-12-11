@@ -49,6 +49,25 @@ const missed = (calls: string[], wraps: Array<(c: string) => string>, tool: stri
 // Wall-clock limit of G6 and H2. In the full parallel suite the inputs took 50 to 61 ms (2026-12-08), and 10 to 43 ms alone.
 // The quadratic quote read that H2 guards took 145 ms and 703 ms alone, so 100 ms still fails it.
 const SLOW_MS = 100;
+const limitFor = (_referenceMs: number): number => SLOW_MS;
+
+// The rows of the limit itself, on made-up timings: they never depend on the load of this machine (card test-speed-limits-under-load).
+describe('S: the speed limit of G6 and H2', () => {
+  it('S1: an idle machine keeps the 100 ms floor', () => {
+    expect(limitFor(10)).toBe(100);
+    expect(limitFor(22)).toBe(100);
+  });
+  it('S2: a slow machine gets a longer limit: the 130 ms of 2026-12-10 passes at three times the idle reference', () => {
+    expect(limitFor(66)).toBeGreaterThan(130);
+  });
+  it('S3: the quadratic quote read (145 ms idle) still fails, idle and at three times the load', () => {
+    expect(145).toBeGreaterThan(limitFor(22));
+    expect(145 * 3).toBeGreaterThan(limitFor(66));
+  });
+  it('S4: the limit has a cap, so the 703 ms read fails however slow the machine is', () => {
+    expect(703).toBeGreaterThan(limitFor(10_000));
+  });
+});
 
 describe('G: segment-row backstop', () => {
   it('G1: Bash comment and heredoc', () => {
