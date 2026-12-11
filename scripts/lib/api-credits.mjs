@@ -51,7 +51,8 @@ const REG_EXE = 'C:\\Windows\\System32\\reg.exe'; // fixed: SystemRoot is the ca
 const poolNames = () => Object.values(POOLS).map((p) => p.keyName);
 
 /** The files that put a variable into every session or shell. A file that a profile loads in turn is not followed. */
-const sessionFiles = (home, root, programFiles) => [
+const sessionFiles = (home, root, programFiles, windowsDir) => [
+  ...['profile.ps1', 'Microsoft.PowerShell_profile.ps1'].map((f) => path.join(windowsDir, 'System32', 'WindowsPowerShell', 'v1.0', f)), // the all-users Windows PowerShell 5.1 profiles
   ...[home, root].flatMap((base) => ['settings.json', 'settings.local.json'].map((f) => path.join(base, '.claude', f))),
   ...[path.join(home, 'Documents'), path.join(home, 'OneDrive', 'Documents')].flatMap((docs) => ['PowerShell', 'WindowsPowerShell']
     .flatMap((shell) => ['profile.ps1', 'Microsoft.PowerShell_profile.ps1'].map((f) => path.join(docs, shell, f)))),
@@ -67,9 +68,9 @@ const textOf = (file) => {
 };
 
 /** null when no settings file or profile names a pool key, else the reason. A name check only: nothing that is read is shown. */
-export function fileLevelCheck({ home = os.homedir(), root = path.join(home, 'continuous-claude'), programFiles = 'C:\\Program Files' } = {}) {
+export function fileLevelCheck({ home = os.homedir(), root = path.join(home, 'continuous-claude'), programFiles = 'C:\\Program Files', windowsDir = 'C:\\Windows' } = {}) {
   const names = new RegExp(poolNames().join('|'), 'i');
-  for (const file of sessionFiles(home, root, programFiles)) {
+  for (const file of sessionFiles(home, root, programFiles, windowsDir)) {
     try {
       if (names.test(textOf(file))) return `${file} names a pool key`;
     } catch (err) {

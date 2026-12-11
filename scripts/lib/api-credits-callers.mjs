@@ -9,17 +9,20 @@
 //
 // CLI: node scripts/lib/api-credits-callers.mjs [--root DIR]   exit 0 ok, 1 new caller, 2 the scan cannot run
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const KEY_NAMES = 'CCV3_ULTRA_API_KEY|CCV3_MAX_API_KEY';
 const ENDPOINT = 'x-api-key|api\\.anthropic\\.com';
 const SDK = "@anthropic-ai/sdk|ANTHROPIC_API_KEY|^[[:space:]]*(from|import)[[:space:]]+anthropic([[:space:].]|$)";
-// The tap-gated ledger changes: only their CLI and its test import them.
-const CORRECT = "(from|import\\()[[:space:]]*['\"][^'\"]*api-correct";
-// delete env.X, Remove-Item Env:X, unset X, env -u X, set "X=", env.pop("X").
-const STRIP = /(delete\s+[\w.\[\]'"]*ANTHROPIC_API_KEY['"]?\]?|Remove-Item\s+(-Path\s+)?['"]?Env:\\?ANTHROPIC_API_KEY|unset\s+ANTHROPIC_API_KEY|-u\s+ANTHROPIC_API_KEY|set\s+"?ANTHROPIC_API_KEY="?(?=\s|$)|\.pop\(\s*['"]ANTHROPIC_API_KEY['"])/gi;
-const LEDGER = "(from|import\\()[[:space:]]*['\"][^'\"]*api-ledger";
+// The tap-gated ledger changes: only their CLI and its test may name the module (any import form: import, require, a template literal, a split line).
+const CORRECT = 'api-correct';
+// delete env.X, del env["X"], Remove-Item Env:X, $env:X = $null, unset X, env -u X, set "X=". A statement that only pops X is a removal (POP_ONLY);
+// a pop whose value is kept is a read.
+const STRIP = /(del(?:ete)?\s+[\w.\[\]'"]*ANTHROPIC_API_KEY['"]?\]?|Remove-Item\s+(-Path\s+)?['"]?Env:\\?ANTHROPIC_API_KEY|\$env:ANTHROPIC_API_KEY\s*=\s*\$null|unset\s+ANTHROPIC_API_KEY|-u\s+ANTHROPIC_API_KEY|set\s+"?ANTHROPIC_API_KEY="?(?=\s|$))/gi;
+const POP_ONLY = /^\s*[\w.[\]'"]*\.pop\(\s*['"]ANTHROPIC_API_KEY['"][^)]*\)\s*;?\s*(#.*)?$/i;
+const LEDGER = 'api-ledger';
 const CODE = /\.(mjs|cjs|js|ts|mts|tsx|jsx|py|ps1|psm1|sh|bat|cmd|yml|yaml)$/i;
 const SEAM = [
   'scripts/lib/api-credits.mjs', 'scripts/lib/api-ledger.mjs', 'scripts/lib/api-credits-callers.mjs', 'scripts/lib/api-credits.test.mjs',
@@ -99,6 +102,20 @@ const SDK_BASELINE = Object.freeze([
   'scripts/sync-tasks-dashboard.ps1',
 ]);
 
+/** True when a createApiCredits( call names a test seam inside its own parentheses (a call that never closes counts: it fails closed). */
+export function callsWithSeam(text) {
+  for (let at = text.indexOf('createApiCredits('); at >= 0; at = text.indexOf('createApiCredits(', at + 1)) {
+    let depth = 0;
+    let end = -1;
+    for (let i = at + 'createApiCredits'.length; i < text.length; i += 1) {
+      if (text[i] === '(') depth += 1;
+      else if (text[i] === ')') { depth -= 1; if (depth === 0) { end = i; break; } }
+    }
+    if (end < 0 || /\b(transport|testKey|levelCheck)\b/.test(text.slice(at, end + 1))) return true;
+  }
+  return false;
+}
+
 /** { added, scanned }: the code files outside the seam and the baseline that name a pattern. Throws when git cannot list or search. */
 export function scanCallers(root) {
   const git = (args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -112,13 +129,14 @@ export function scanCallers(root) {
   const naming = (pattern, allowed) => search(['-i', '-E', '-e', pattern], allowed);
   // The SDK rule: a line that only removes the variable (the headless billing rule asks for it) does not count. Test files count.
   const reads = (file) => git(['grep', '-h', '-I', '-i', '-E', '-e', SDK, '--', file]).split('\n').filter(Boolean)
-    .some((line) => /ANTHROPIC_API_KEY|anthropic/i.test(line.replace(STRIP, '')));
+    .some((line) => !POP_ONLY.test(line) && /ANTHROPIC_API_KEY|anthropic/i.test(line.replace(STRIP, '')));
   const sdk = () => naming(SDK, [...SEAM, ...SDK_BASELINE]).filter(reads);
-  const seams = search(['-w', '-E', '--all-match', '-e', 'createApiCredits', '-e', 'transport|testKey|levelCheck'], SEAM).filter((f) => !/\.test\.[a-z]+$/i.test(f));
+  // A test seam named inside the createApiCredits( call itself, not anywhere else in the file.
+  const seams = search(['-w', '-e', 'createApiCredits'], SEAM).filter((f) => !/\.test\.[a-z]+$/i.test(f)).filter((f) => callsWithSeam(readFileSync(path.join(root, f), 'utf8')));
   const added = [...new Set([
     ...naming(KEY_NAMES, [...SEAM, LAUNCHER]), ...naming(ENDPOINT, [...SEAM, ...BASELINE]), ...sdk(),
-    ...naming(LEDGER, [...SEAM, 'scripts/measurement/cost-reconcile-lib.mjs']), ...search(['-w', '-e', BUILDER], BUILDER_FILES), ...seams,
-    ...naming(CORRECT, ['scripts/lib/api-credits.mjs', 'scripts/lib/api-credits.test.mjs']),
+    ...naming(LEDGER, [...SEAM, 'scripts/measurement/cost-reconcile-lib.mjs', 'scripts/measurement/cost-reconcile.test.mjs']), ...search(['-w', '-e', BUILDER], BUILDER_FILES), ...seams,
+    ...naming(CORRECT, SEAM),
   ])].sort();
   return { added, scanned };
 }

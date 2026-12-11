@@ -153,9 +153,13 @@ export function periodStartChicago(now, anchorDay = 1) {
 }
 
 /** Stores the month-to-date figure that Dave read from the Console of this pool's org. */
-export const setConsole = (file, pool, usd, now = Date.now(), io) => {
+const sameFigure = (a, b) => (a ?? null) === (b ?? null) || (Boolean(a) && Boolean(b) && a.usd === b.usd && a.at === b.at);
+
+export const setConsole = (file, pool, usd, now = Date.now(), io, { expect } = {}) => {
   if (!POOLS[pool] || !Number.isFinite(usd) || usd < 0) throw new LedgerError('the Console figure needs a pool and a dollar amount');
   return update(file, (state) => {
+    // `expect` is the figure that was shown to Dave. Another write in between changes the question, so the tap no longer fits.
+    if (expect !== undefined && !sameFigure(state.console, expect)) return { ok: false, reason: 'changed', save: false };
     state.console = { usd, at: new Date(now).toISOString() };
     return { ok: true };
   }, io);
