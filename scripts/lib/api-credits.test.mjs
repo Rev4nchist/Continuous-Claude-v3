@@ -345,7 +345,9 @@ test('settle lists the batches and settles an orphan only on one matching candid
 
 test('a typed batch id whose results hold other requests too books nothing', async () => {
   const lines = ['a', 'b', 'c'].map((id) => JSON.stringify({ custom_id: id, result: { type: 'succeeded', message: { usage } } })).join('\n');
-  const c = client({ transport: (req) => (req.method === 'POST' ? reply(500, {}) : req.path.endsWith('/results') ? reply(200, lines) : reply(200, { processing_status: 'ended' })) });
+  // The batch fits by time and count, so the check that stops it is the results one.
+  const ended = { processing_status: 'ended', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } };
+  const c = client({ transport: (req) => (req.method === 'POST' ? reply(500, {}) : req.path.endsWith('/results') ? reply(200, lines) : reply(200, ended)) });
   await c.api.createBatch({ workload: 'router-judge', requests });
   assert.equal(c.api.attach(stateOf(c.stateDir).open[0].id, 'msgbatch_typed').ok, true);
   assert.equal((await c.api.settle()).settled, 0);
@@ -1133,8 +1135,16 @@ test('R11: outside the seam and the tests only createApiCredits({ live: true }) 
     'scripts/assign.mjs': 'const mk = createApiCredits;\nmk({ transport: t });\n',
     'scripts/call.mjs': 'createApiCredits.call(null, { transport: t });\n',
     'scripts/string.mjs': "const s = ')';\ncreateApiCredits({ x: s, transport: t });\n",
+    'scripts/rename.mjs': "const { createApiCredits: mk } = await import('./lib/api-credits.mjs');\nmk({ transport: t });\n",
+    'scripts/default.mjs': 'export default createApiCredits;\n',
+    'scripts/paren.mjs': '(createApiCredits)({ transport: t });\n',
+    'scripts/bracket.mjs': "api['createApiCredits']({ transport: t });\n",
+    'scripts/arg.mjs': 'run(createApiCredits, o);\n',
+    // These two are fine: the exact live call, also next to another name in the import.
+    'scripts/ok-import.mjs': "import { WORKLOADS, createApiCredits } from './lib/api-credits.mjs';\ncreateApiCredits({ live: true });\n",
+    'scripts/ok-import2.mjs': "import { createApiCredits } from './lib/api-credits.mjs';\nconst api = createApiCredits({ live: true });\n",
   });
-  assert.deepEqual(scanCallers(repo).added, ['scripts/alias.mjs', 'scripts/assign.mjs', 'scripts/bad.mjs', 'scripts/call.mjs', 'scripts/space.mjs', 'scripts/spread.mjs', 'scripts/string.mjs', 'scripts/var.mjs']);
+  assert.deepEqual(scanCallers(repo).added, ['scripts/alias.mjs', 'scripts/arg.mjs', 'scripts/assign.mjs', 'scripts/bad.mjs', 'scripts/bracket.mjs', 'scripts/call.mjs', 'scripts/default.mjs', 'scripts/paren.mjs', 'scripts/rename.mjs', 'scripts/space.mjs', 'scripts/spread.mjs', 'scripts/string.mjs', 'scripts/var.mjs']);
 });
 
 test('R12: only the seam and the test may name the correct module; headless.mjs may not', () => {
@@ -1239,11 +1249,29 @@ test('H3: one ledger fault stops no other batch from settling', async () => {
   assert.deepEqual(out.faulted.map((f) => f.id), [stateOf(c.stateDir).open[0].id], 'the faulted reservation is named');
 });
 
-test('H3b: settle refuses at once when prices.json is broken: it is no ledger fault', async () => {
-  const pricesPath = path.join(fresh('prices'), 'prices.json');
-  writeFileSync(pricesPath, '{');
-  const c = client({ pricesPath });
-  assert.equal((await c.api.settle()).reason, 'prices');
+test('H3b: settle refuses at once, with no call, when prices.json is broken, missing or old: it is no ledger fault', async () => {
+  const dir = fresh('prices');
+  const good = path.join(REPO, '.claude', 'plugins', 'ccv3-mods', 'hooks', 'shared', 'prices.json');
+  const broken = path.join(dir, 'broken.json');
+  writeFileSync(broken, '{');
+  for (const [pricesPath, later] of [[broken, 0], [path.join(dir, 'missing.json'), 0], [good, 60 * 86_400_000]]) {
+    const clock = { at: NOW };
+    const c = client({ now: () => clock.at, pricesPath: good, transport: async (req) => (req.method === 'POST' ? reply(200, { id: 'msgbatch_p1' }) : reply(200, { processing_status: 'ended' })) });
+    assert.equal((await c.api.createBatch({ workload: 'router-judge', requests })).ok, true);
+    const sent = c.calls.length;
+    const d = client({ now: () => clock.at + later, pricesPath, stateDir: c.stateDir, transport: async () => reply(200, {}) });
+    const out = await d.api.settle();
+    assert.deepEqual([out.reason, d.calls.length, sent], ['prices', 0, 1], pricesPath);
+    assert.equal(stateOf(c.stateDir).open.length, 1);
+  }
+});
+
+test('H3c: a pool whose ledger cannot be read does not stop the other pool', async () => {
+  const c = client({ transport: async (req) => (req.method === 'POST' ? reply(200, { id: 'msgbatch_p2' }) : req.path.endsWith('/results') ? reply(200, okLines(['a', 'b'])) : reply(200, { processing_status: 'ended', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } })) });
+  assert.equal((await c.api.createBatch({ workload: 'router-judge', requests })).ok, true);
+  writeFileSync(stateFile(c.stateDir, 'A'), '{');
+  const out = await c.api.settle();
+  assert.deepEqual([out.ok, out.settled, out.faults, out.faulted.map((f) => f.pool)], [true, 1, 1, ['A']], JSON.stringify(out));
 });
 
 test('H4: an orphan is found on a later page of the batch list', async () => {
@@ -1280,12 +1308,16 @@ test('H4b: the batch list is not trusted to be in order: a page that ends old do
 });
 
 test('H4c: a failed later page, or a list that never ends, settles nothing and names the orphan', async () => {
-  for (const second of [() => reply(500, {}), () => reply(200, { data: [{ id: 'msgbatch_x', created_at: new Date(NOW + 3 * 3_600_000).toISOString(), request_counts: { succeeded: 2 } }], has_more: true, last_id: 'msgbatch_x' })]) {
+  const fits = { id: 'msgbatch_fit', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } };
+  const far = (id) => ({ id, created_at: new Date(NOW + 3 * 3_600_000).toISOString(), request_counts: { succeeded: 2 } });
+  for (const second of [() => reply(500, {}), () => reply(200, { data: [far('msgbatch_x')], has_more: true, last_id: 'msgbatch_x' })]) {
     const clock = { at: NOW };
+    // Page 1 holds a batch that fits: a partial list would settle it. Only the whole list may.
     const c = client({ now: () => clock.at, transport: async (req) => {
       if (req.method === 'POST') return reply(502, {});
       if (req.path.includes('after_id=')) return second();
-      return reply(200, { data: [{ id: 'msgbatch_y', created_at: new Date(NOW + 3 * 3_600_000).toISOString(), request_counts: { succeeded: 2 } }], has_more: true, last_id: 'msgbatch_y' });
+      if (req.path.includes('/v1/messages/batches?')) return reply(200, { data: [fits, far('msgbatch_y')], has_more: true, last_id: 'msgbatch_y' });
+      return req.path.endsWith('/results') ? reply(200, okLines(['a', 'b'])) : reply(200, { processing_status: 'ended' });
     } });
     await c.api.createBatch({ workload: 'router-judge', requests });
     clock.at = NOW + 20 * 60_000;
@@ -1312,11 +1344,13 @@ test('H6: an attached id that does not fit, or that two reservations could share
   assert.deepEqual([out.settled, out.misfit.length], [0, 1], JSON.stringify(out));
 });
 
-test('H8: an amount that is not a safe integer of micro-dollars is refused before any tap is spent', async () => {
-  const { correct, storeConsole } = await import('./api-correct.mjs');
-  const stateDir = fresh('amount');
-  assert.equal(correct({ stateDir, id: 'x', usd: 1e12 }).reason, 'amount');
-  assert.equal(storeConsole({ stateDir, pool: 'B', usd: 1e12 }).reason, 'amount');
+test('H8: an amount that is not a safe integer of micro-dollars is refused before any question is offered', async () => {
+  await unknownRow(async ({ stateDir, id, decisions }) => {
+    const { correct, storeConsole } = await import('./api-correct.mjs');
+    assert.equal(correct({ stateDir, id, usd: 1e12 }).reason, 'amount');
+    assert.equal(storeConsole({ stateDir, pool: 'B', usd: 1e12 }).reason, 'amount');
+    assert.equal(offers(decisions).length, 0, 'no question was offered and no tap was spent');
+  });
 });
 
 test('H5: a typed batch id books only a batch made at the reservation time with the same request count', async () => {
