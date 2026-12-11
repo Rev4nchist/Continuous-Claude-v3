@@ -4,7 +4,7 @@
  * state from the lines before it.
  */
 import { describe, expect, it } from 'vitest';
-import { classifyDestructive } from '../shared/destructive-classifier.js';
+import { PARSE_ERROR_PREFIX, classifyDestructive } from '../shared/destructive-classifier.js';
 
 const join = (...words: string[]): string => words.join(' ');
 const ROW = join('git', 'reset', '--hard', 'HEAD~1');
@@ -35,16 +35,32 @@ describe('LB: each line is read alone, so no earlier quote can hide a row', () =
   it.each(Object.entries({
     'a commit body with a verb in backticks': L("git commit -F - <<'EOF'", "fix: don't `reset` the branch", 'EOF'),
     'a script heredoc': L("node <<'EOF'", 'const s = `a`; // git branch', 'EOF'),
-    'a quoted mention on one line': 'echo "run git reset --hard to undo"',
-    'many harmless lines': L('cd src', "grep -n 'it' a.ts", 'git status', 'npm test'),
+    'a quoted mention after a heredoc': L("cat <<'EOF'", 'x', 'EOF', 'echo "run git reset --hard to undo"'),
+    'many harmless lines after a heredoc': L("cat <<'EOF'", 'x', 'EOF', 'cd src', "grep -n 'it' a.ts", 'git status', 'npm test'),
+    'the word case in a commit message': L('git commit -m "fix(guard): cover the edge case', '', `Before this, ${join('git', 'push', '--force', 'origin', 'main')} passed."`),
   }))('LB allows: %s', (_name, command) => {
     expect(classifyDestructive(command, 0, 'Bash')).toBeNull();
   });
 
-  it('LB: a 150k command of short lines stays inside the time bound', () => {
-    const command = Array.from({ length: 6000 }, (_, i) => `echo "$(ls ${i})" # it's`).join('\n');
+  it('LB: many lines inside a heredoc are read and stay allowed, inside the time bound', () => {
+    const command = L("cat > big.ts <<'EOF'", ...Array.from({ length: 2000 }, (_, i) => `const v${i} = a < b > c; // it's`), 'EOF');
     const start = performance.now();
-    classifyDestructive(command, 0, 'Bash');
+    expect(classifyDestructive(command, 0, 'Bash')).toBeNull();
     expect(performance.now() - start).toBeLessThan(4000);
   });
+
+  // Security review: the line reading must not delay a verdict that another reading already has.
+  it('LB: a parse error is the verdict before any line is read', () => {
+    const split = L('echo x > /dev/s\\', 'da');
+    const command = L(split, `cat <<${'A'.repeat(40_000)}`, 'x');
+    expect(classifyDestructive(command, 0, 'Bash')?.startsWith(PARSE_ERROR_PREFIX)).toBe(true);
+  });
+
+  it('LB: lines too costly to read in time end in an ask', () => {
+    const wrapper = (i: number): string => `bash -c "$(a >o $(b >o $(c >o v${i})))" >o`;
+    const command = L("cat <<'EOF'", 'x', 'EOF', ...Array.from({ length: 6000 }, (_, i) => wrapper(i)));
+    const start = performance.now();
+    expect(classifyDestructive(command, 0, 'Bash')).not.toBeNull();
+    expect(performance.now() - start).toBeLessThan(4500);
+  }, 60_000);
 });
