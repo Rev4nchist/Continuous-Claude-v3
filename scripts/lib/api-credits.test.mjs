@@ -9,7 +9,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createApiCredits, liveTransport, registryLevelCheck, settings } from './api-credits.mjs';
+import * as seam from './api-credits.mjs';
+import { createApiCredits, registryLevelCheck, settings } from './api-credits.mjs';
 import { POOLS, periodOf, readState, reserve, setConsole, stateFile, summarize } from './api-ledger.mjs';
 import { scanCallers } from './api-credits-callers.mjs';
 import { childEnv } from './headless.mjs';
@@ -42,7 +43,7 @@ function client({ transport = ok200, ...over } = {}) {
   const stateDir = over.stateDir ?? fresh('state');
   const api = createApiCredits({
     stateDir, root: rootWithReview(), now: () => NOW,
-    env: { CCV3_ULTRA_API_KEY: KEY, CCV3_MAX_API_KEY: KEY },
+    testKey: KEY,
     levelCheck: async () => null, readIdList: () => ['abcdef1234'],
     transport: async (req) => { calls.push(req); return transport(req); },
     ...over,
@@ -91,7 +92,7 @@ test('live is explicit: with no live flag and no transport the client refuses to
 // In live mode only the defaults run: any seam would let a caller replace a guard.
 const SEAMS = {
   transport: async () => ({ status: 200, text: '{}' }), env: {}, now: () => NOW, root: '.', stateDir: '.', pricesPath: 'x.json',
-  readIdList: () => [], levelCheck: async () => null, lockOpts: {}, rename: () => {}, requireConsole: false,
+  readIdList: () => [], levelCheck: async () => null, lockOpts: {}, rename: () => {}, requireConsole: false, testKey: 'x',
 };
 for (const [seam, value] of Object.entries(SEAMS)) {
   test(`live mode refuses the seam ${seam}`, () => {
@@ -262,7 +263,7 @@ console.log(reserve(${JSON.stringify(file)}, { pool: 'B', microUsd: 4000000, kin
 /** A child that exits inside the transport: a crash between the reserve and the record. */
 const crashSource = (dir, root, call) => `import { createApiCredits } from ${mod('api-credits.mjs')};
 const api = createApiCredits({ stateDir: ${JSON.stringify(dir)}, root: ${JSON.stringify(root)}, now: () => ${NOW},
-  env: { CCV3_MAX_API_KEY: 'k'.repeat(30) }, levelCheck: async () => null, readIdList: () => ['abcdef1234'], transport: async () => process.exit(9) });
+  testKey: 'k'.repeat(30), levelCheck: async () => null, readIdList: () => ['abcdef1234'], transport: async () => process.exit(9) });
 await api.${call};`;
 
 test('a crash between reserve and record, and between batch create and the id write, keeps the whole reservation', async () => {
@@ -386,14 +387,30 @@ test('live mode refuses a missing, old or drifted Console figure', async () => {
   assert.equal((await send()).ok, true);
 });
 
-test('the live transport sends the key only in x-api-key, follows no redirect and does not retry', async () => {
-  const seen = [];
-  const t = liveTransport(async (url, init) => { seen.push({ url, init }); return { status: 503, text: async () => 'busy' }; });
-  assert.deepEqual(await t({ method: 'POST', path: '/v1/messages', body: '{}', apiKey: KEY }), { status: 503, text: 'busy' });
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].init.headers['x-api-key'], KEY);
-  assert.equal(seen[0].init.redirect, 'error');
-  assert.ok(!seen[0].url.includes(KEY) && !String(seen[0].init.body).includes(KEY));
+test('nothing exported can send: no transport export, and live settings hand none out', () => {
+  assert.equal(seam.liveTransport, undefined);
+  assert.equal(settings({ live: true }).transport, undefined);
+});
+
+test('the live request puts the key only in x-api-key and follows no redirect', () => {
+  const { url, init } = seam.liveRequest({ method: 'POST', path: '/v1/messages', body: '{}', apiKey: KEY });
+  assert.equal(init.headers['x-api-key'], KEY);
+  assert.equal(init.redirect, 'error');
+  assert.ok(!url.includes(KEY) && !String(init.body).includes(KEY));
+});
+
+for (const name of ['CCV3_ULTRA_API_KEY', 'CCV3_MAX_API_KEY', 'ccv3_max_api_key']) {
+  test(`without live an env holding ${name} is refused`, () => {
+    assert.throws(() => createApiCredits({ transport: ok200, env: { [name]: 'x' } }), /without live/);
+  });
+}
+
+test('without live a test key that is a real pool key of this process is refused', () => {
+  const was = process.env.CCV3_MAX_API_KEY;
+  process.env.CCV3_MAX_API_KEY = KEY;
+  try { assert.throws(() => createApiCredits({ transport: ok200, testKey: KEY }), /without live/); } finally {
+    if (was === undefined) delete process.env.CCV3_MAX_API_KEY; else process.env.CCV3_MAX_API_KEY = was;
+  }
 });
 
 test('the caller ratchet passes on this repo and fails on a new caller', () => {
