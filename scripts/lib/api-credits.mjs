@@ -171,6 +171,7 @@ export function settings(options) {
   if (!live && !seams.transport) throw new Error('api-credits: a transport is needed unless live: true is passed');
   const realKey = !live && realKeyProblem(seams);
   if (realKey) throw new Error(`api-credits: without live ${realKey}`);
+  if (!live && !seams.stateDir) throw new Error('api-credits: without live a stateDir is needed: the default is the real ledger');
   // The env is empty: a live client gets its keys from takeKeys, and an injected transport never sees one by default.
   return {
     live, requireConsole: live, env: {}, now: Date.now, readIdList: undefined,
@@ -280,11 +281,11 @@ async function createBatch(s, { workload, requests, paths }) {
   return { ok: true, batchId: id, reservationId: held.id, ...booked(() => setBatchId(file, held.id, id, io(s))) };
 }
 
-/** The cost of an ended batch, or null while any request has no readable result. `exact`: the results name these requests and no other. */
-function batchCost(prices, models, text, exact) {
+/** The cost of an ended batch, or null unless the results name these requests, each readable, and no other: an attached id is typed. */
+function batchCost(prices, models, text) {
   const lines = text.split('\n').filter((l) => l.trim()).map(parse);
   const byId = new Map(lines.map((l) => [l?.custom_id, l?.result]));
-  if (exact && (byId.size !== Object.keys(models).length || lines.length !== byId.size)) return null;
+  if (byId.size !== Object.keys(models).length || lines.length !== byId.size) return null;
   let total = 0;
   for (const [id, model] of Object.entries(models)) {
     const result = byId.get(id);
@@ -296,7 +297,7 @@ function batchCost(prices, models, text, exact) {
   return total;
 }
 
-async function settleOne(s, pool, row, prices, exact = false) {
+async function settleOne(s, pool, row, prices) {
   const get = async (apiPath) => {
     const res = await call(s, pool, { method: 'GET', path: apiPath });
     return res.status === 200 ? res.text : null;
@@ -304,7 +305,7 @@ async function settleOne(s, pool, row, prices, exact = false) {
   const base = `/v1/messages/batches/${row.batchId}`;
   if (parse((await get(base)) ?? '')?.processing_status !== 'ended') return false;
   const text = await get(`${base}/results`);
-  const cost = text === null ? null : batchCost(prices, row.models, text, exact);
+  const cost = text === null ? null : batchCost(prices, row.models, text);
   return cost === null ? false : bookBatch(stateFile(s.stateDir, pool), row.id, { batchId: row.batchId, microUsd: cost }, io(s)).ok;
 }
 
@@ -332,7 +333,7 @@ async function settleOrphan(s, pool, row, prices) {
   const page = res.status === 200 ? parse(res.text) : null;
   const candidates = candidatesOf(row, page?.data ?? [], known);
   if (candidates.length !== 1 || page.has_more || ambiguous(row, state)) return { settled: false, candidates };
-  const done = await settleOne(s, pool, { ...row, batchId: candidates[0] }, prices, true);
+  const done = await settleOne(s, pool, { ...row, batchId: candidates[0] }, prices);
   return { settled: done, candidates };
 }
 
@@ -413,8 +414,8 @@ async function main(argv) {
   const [verb] = argv;
   if (verb === 'status') return status(stateDir);
   const offline = async () => { throw new Error('this verb sends nothing'); };
-  if (verb === 'charge') return createApiCredits({ transport: offline }).chargeOrphan(flag(argv, '--id'));
-  if (verb === 'attach') return createApiCredits({ transport: offline }).attach(flag(argv, '--id'), flag(argv, '--batch'));
+  if (verb === 'charge') return createApiCredits({ transport: offline, stateDir }).chargeOrphan(flag(argv, '--id'));
+  if (verb === 'attach') return createApiCredits({ transport: offline, stateDir }).attach(flag(argv, '--id'), flag(argv, '--batch'));
   if (verb === 'correct' || verb === 'console') {
     // Dave's tap is read from the real store only: a moved store would hold a self-made tap.
     if (process.env[DECISIONS_ENV] || process.env[DECISION_LOG_ENV]) throw new Error(`${verb}: the decision store may not be moved`);
