@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { landWord } from './land-word.mjs';
+import { landWord, parseArgs } from './land-word.mjs';
 import { readRows, writeRow } from './seat-facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -43,7 +43,7 @@ function fixture(world = {}) {
     throw new Error(`unexpected gh call ${endpoint}`);
   };
   const run = (file, args) => {
-    calls.run.push({ file: path.basename(file), args });
+    calls.run.push({ file: path.basename(file), full: file, args });
     if (/land-decision/.test(file)) return { status: w.tap, stdout: w.tap === 0 ? 'LAND TAP OK' : 'no land tap for this head', stderr: '' };
     if (/send-word/.test(file)) {
       const f = args[args.indexOf('--file') + 1];
@@ -428,5 +428,59 @@ describe('precheck: the review:none pick', () => {
     assert.equal(r.exitCode, 0, text(r));
     assert.match(text(r), /WARN review:none pick check refused: .*record is for head 21a84a4/);
     assert.equal(readRows({ kind: 'land-go' }, { env: f.env }).length, 1);
+  });
+});
+
+// Pre-slot review of b92a603b (critic 1 high and mediums, aegis 1 low).
+describe('precheck: the review:none pick, after the review pass', () => {
+  const run = (f, extra) => landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO, ...extra }, f.deps);
+  const goRun = (f, extra) => landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, ...extra }, f.deps);
+
+  test('N8 the entry of the primary checkout runs, so a card worktree behind main is not judged by its own band code', () => {
+    const f = fixture(); f.go();
+    run(f);
+    const git = spawnSync('git', ['-C', HERE, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+    assert.equal(path.resolve(noneCalls(f)[0].full), path.resolve(path.dirname(git.stdout.trim()), 'scripts', 'github', 'land-none-check.mjs'));
+  });
+
+  test('N9 a band-code refusal names the checkout, not a new pick; exit 1 with no REFUSED line is not a refusal', () => {
+    const code = fixture({ noneStatus: 1, noneOut: 'REFUSED: band code differs from the base branch: review-router.mjs' }); code.go();
+    const first = run(code);
+    assert.match(text(first), /checkout of main/);
+    assert.doesNotMatch(text(first), /pr_checkpoint/);
+    const crash = fixture({ noneStatus: 1, noneOut: '', noneErr: 'Error: Cannot find module' }); crash.go();
+    const second = run(crash);
+    assert.match(text(second), /could not decide \(exit 1\): Error: Cannot find module/);
+    assert.doesNotMatch(text(second), /pr_checkpoint/);
+  });
+
+  test('N10 the seat waiver only warns for every child exit, and the warning stays on a go that fails', () => {
+    for (const noneStatus of [1, 2, null]) {
+      const f = fixture({ noneStatus, noneOut: REFUSAL }); f.go();
+      const r = goRun(f, { ignoreReview: true });
+      assert.equal(r.exitCode, 0, `${noneStatus}: ${text(r)}`);
+      assert.equal(readRows({ kind: 'land-precheck' }, { env: f.env })[0].row.facts.warns.length, 1);
+    }
+    for (const world of [{ tap: 1 }, { sendRefused: true }]) {
+      const f = fixture({ noneStatus: 1, noneOut: REFUSAL, ...world }); f.go();
+      const r = goRun(f, { ignoreReview: true });
+      assert.equal(r.exitCode, 1, text(r));
+      assert.match(text(r), /WARN review:none pick check refused/, JSON.stringify(world));
+    }
+  });
+
+  test('N11 the waiver is a go option only, and --repo is owner/name', () => {
+    const base = ['--pr', '807', '--lane', LANE];
+    assert.equal(parseArgs(['go', ...base, '--ignore-review']).ignoreReview, true);
+    for (const mode of ['precheck', 'word']) assert.throws(() => parseArgs([mode, ...base, '--ignore-review']), /--ignore-review/, mode);
+    assert.throws(() => parseArgs(['precheck', ...base, '--repo', '--warn']), /--repo/);
+    const f = fixture({ noneStatus: 1, noneOut: REFUSAL }); f.go();
+    assert.equal(run(f, { ignoreReview: true }).exitCode, 1, 'precheck mode never takes the waiver');
+  });
+
+  test('N12 another letter case of the CCv3 repo takes no app base', () => {
+    const f = fixture(); f.go();
+    run(f, { repo: REPO.toLowerCase() });
+    assert.deepEqual(noneCalls(f)[0].args, ['807', '--repo', REPO.toLowerCase(), '--head', GO_HEAD]);
   });
 });
