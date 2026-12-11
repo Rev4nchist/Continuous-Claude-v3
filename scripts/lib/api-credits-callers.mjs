@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Caller ratchet (card bg-api-seam): spend must not go around api-credits.mjs. A tracked code file that names a CCv3 key,
 // the key header or the API host fails, unless it is the seam itself or a caller that existed on 2026-12-10.
+// liveRequest builds a whole request, so only api-credits.mjs, its test and this file may name it.
 //
 // CLI: node scripts/lib/api-credits-callers.mjs [--root DIR]   exit 0 ok, 1 new caller, 2 the scan cannot run
 import { execFileSync } from 'node:child_process';
@@ -13,6 +14,8 @@ const SEAM = [
   'scripts/lib/api-credits.mjs', 'scripts/lib/api-ledger.mjs', 'scripts/lib/api-credits-callers.mjs', 'scripts/lib/api-credits.test.mjs',
   'scripts/lib/headless.mjs', 'scripts/lib/headless.test.mjs',
 ];
+const BUILDER = 'liveRequest';
+const BUILDER_FILES = ['scripts/lib/api-credits.mjs', 'scripts/lib/api-credits.test.mjs', 'scripts/lib/api-credits-callers.mjs'];
 export const BASELINE = Object.freeze([
   '.claude/hooks/src/__tests__/guard-log.test.ts', 'opc/scripts/core/rlm_claude_cli_client.py', 'opc/scripts/core/rlm_client.py',
   'opc/tests/test_sdk_truncation.py', 'scripts/billing-probe/agent_sdk_usage_probe.py', 'scripts/rules/rule-router-probe.mjs',
@@ -23,9 +26,12 @@ export function scanCallers(root) {
   const git = (args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const code = (f) => CODE.test(f) && !/(^|\/)(dist|node_modules)\//.test(f);
   const scanned = git(['ls-files', '-z']).split('\0').filter(code).length;
-  let named = '';
-  try { named = git(['grep', '-z', '-l', '-I', '-i', '-E', PATTERN]); } catch (err) { if (err.status !== 1) throw err; } // 1: no match
-  const added = named.split('\0').filter((f) => f && code(f) && !SEAM.includes(f) && !BASELINE.includes(f)).sort();
+  const naming = (pattern, allowed) => {
+    let named = '';
+    try { named = git(['grep', '-z', '-l', '-I', '-i', '-E', pattern]); } catch (err) { if (err.status !== 1) throw err; } // 1: no match
+    return named.split('\0').filter((f) => f && code(f) && !allowed.includes(f));
+  };
+  const added = [...new Set([...naming(PATTERN, [...SEAM, ...BASELINE]), ...naming(BUILDER, BUILDER_FILES)])].sort();
   return { added, scanned };
 }
 
