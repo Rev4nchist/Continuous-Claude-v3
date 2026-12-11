@@ -23,7 +23,7 @@ const LEDGER = "(from|import\\()[[:space:]]*['\"][^'\"]*api-ledger";
 const CODE = /\.(mjs|cjs|js|ts|mts|tsx|jsx|py|ps1|psm1|sh|bat|cmd|yml|yaml)$/i;
 const SEAM = [
   'scripts/lib/api-credits.mjs', 'scripts/lib/api-ledger.mjs', 'scripts/lib/api-credits-callers.mjs', 'scripts/lib/api-credits.test.mjs',
-  'scripts/lib/headless.mjs', 'scripts/lib/headless.test.mjs', 'scripts/lib/api-correct.mjs',
+  'scripts/lib/headless.mjs', 'scripts/lib/headless.test.mjs', 'scripts/lib/api-correct.mjs', 'scripts/lib/api-credits-launch.ps1',
 ];
 const BUILDER = 'liveRequest';
 const BUILDER_FILES = ['scripts/lib/api-credits.mjs', 'scripts/lib/api-credits.test.mjs', 'scripts/lib/api-credits-callers.mjs'];

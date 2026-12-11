@@ -7,20 +7,22 @@
 // - Live is explicit: without live: true the caller must inject a transport. With live: true no other option is accepted.
 // - Zero transport retries. A result nobody knows is money spent.
 //
-// CLI: node scripts/lib/api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH
-//        | correct --id ID --usd N. console and correct need Dave's tap: see api-correct.mjs
+// CLI: node scripts/lib/api-credits.mjs status | console --pool A|B --usd N | settle --live | smoke --pool A|B --live [--send]
+//        | charge --id ID | attach --id ID --batch MSGBATCH | correct --id ID --usd N. console and correct need Dave's tap: see api-correct.mjs
+//        smoke sends nothing without --send. Run it through api-credits-launch.ps1, which reads the pool key from Credential Manager.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { POOLS, bookBatch, consoleProblem, periodOf, periodStartChicago, readState, record, release, reserve, setBatchId, snapshot, stateFile, summarize } from './api-ledger.mjs';
+import { POOLS, REQUEST_SHARE, STOP_SHARE, bookBatch, consoleProblem, periodOf, periodStartChicago, readState, record, release, reserve, setBatchId, snapshot, stateFile, summarize } from './api-ledger.mjs';
 import { scrub } from './api-scrub.mjs';
 import { correct, storeConsole } from './api-correct.mjs';
 import { DECISIONS_ENV, DECISION_LOG_ENV } from '../github/lib/decisions.mjs';
 import { spawnDetachedHidden } from './spawn-hidden.mjs';
 
-export const WORKLOADS = Object.freeze({ 'router-judge': 'B', 'guard-fuzz': 'B', 'app-reviewer': 'A' });
+export const WORKLOADS = Object.freeze({ 'router-judge': 'B', 'guard-fuzz': 'B', 'app-reviewer': 'A', 'api-smoke-a': 'A', 'api-smoke-b': 'B' });
+const smokeBody = () => ({ model: 'claude-sonnet-5-5', max_tokens: 8, messages: [{ role: 'user', content: 'Reply with the single word: ok' }] });
 const PRICES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.claude', 'plugins', 'ccv3-mods', 'hooks', 'shared', 'prices.json');
 const PRICE_MAX_AGE_MS = 45 * 86_400_000;
 const BASE_URL = 'https://api.anthropic.com';
@@ -379,6 +381,36 @@ function attach(s, id, batchId) {
   return setBatchId(stateFile(s.stateDir, pool), id, batchId, io(s));
 }
 
+/** What one smoke call would cost and which gate is still open. It sends nothing and writes nothing. */
+async function smokePlan(s, pool, body) {
+  const prices = parse(readFileSync(s.pricesPath, 'utf8'));
+  if (!prices || !(s.now() - Date.parse(prices.fetchedAt) <= PRICE_MAX_AGE_MS)) return refuse('prices', 'prices.json is stale or broken');
+  const { microUsd: cap, anchorDay } = POOLS[pool];
+  const state = readState(stateFile(s.stateDir, pool));
+  const { spent, reserved } = summarize(state, s.now(), anchorDay);
+  const worst = worstMicro(prices, body);
+  const level = await s.levelCheck();
+  const figure = s.requireConsole ? consoleProblem(state, s.now(), anchorDay) : null;
+  const keyPresent = Boolean(keyOf(s, pool));
+  const fits = worst <= cap * REQUEST_SHARE && spent + reserved + worst <= cap * STOP_SHARE;
+  return {
+    ok: true, sent: false, pool, call: 'POST /v1/messages', model: body.model, maxTokens: body.max_tokens, worstUsd: worst / 1e6,
+    cap: { capUsd: cap / 1e6, stopUsd: cap * STOP_SHARE / 1e6, spentUsd: spent / 1e6, reservedUsd: reserved / 1e6, afterUsd: (spent + reserved + worst) / 1e6 },
+    keyPresent, level, console: figure, ready: keyPresent && !level && !figure && fits,
+  };
+}
+
+/** One minimal call per pool. The default is a plan. Only send === true sends, through the same path as any caller. */
+async function smoke(s, { pool, send: go } = {}) {
+  if (!Object.hasOwn(POOLS, pool ?? '')) return refuse('pool');
+  const body = smokeBody();
+  if (go !== true) return smokePlan(s, pool, body);
+  const out = await send(s, { workload: `api-smoke-${pool.toLowerCase()}`, body, paths: [] });
+  if (!out.ok) return out;
+  const cost = actualMicro(parse(readFileSync(s.pricesPath, 'utf8')), body.model, out.data.usage);
+  return { ok: true, sent: true, pool, model: body.model, usage: out.data.usage, costUsd: cost === null ? null : cost / 1e6, orgId: out.orgId ?? null, reservationId: out.reservationId, ...(out.ledgerWarning ? { ledgerWarning: out.ledgerWarning } : {}) };
+}
+
 /** Every ledger or id fault becomes a refusal: nothing that throws here may let a request go. */
 const guarded = (fn) => async (...args) => {
   try { return await fn(...args); } catch (err) { return refuse('ledger', String(err?.message ?? 'error')); }
@@ -394,6 +426,7 @@ export function createApiCredits(options = {}) {
     settle: guarded(() => settle(s)),
     chargeOrphan: (id) => chargeOrphan(s, id),
     attach: (id, batchId) => attach(s, id, batchId),
+    smoke: guarded((req) => smoke(s, req)),
   };
 }
 
@@ -425,7 +458,9 @@ async function main(argv) {
     return correct({ stateDir, id: flag(argv, '--id'), usd: amount(argv) });
   }
   if (verb === 'settle' && argv.includes('--live')) return createApiCredits({ live: true }).settle();
-  throw new Error('usage: api-credits.mjs status | console --pool A|B --usd N | settle --live | charge --id ID | attach --id ID --batch MSGBATCH | correct --id ID --usd N');
+  // smoke prints a plan. Only --send sends one call. The launcher (api-credits-launch.ps1) puts the pool key in this process.
+  if (verb === 'smoke' && argv.includes('--live')) return createApiCredits({ live: true }).smoke({ pool: flag(argv, '--pool'), send: argv.includes('--send') });
+  throw new Error('usage: api-credits.mjs status | console --pool A|B --usd N | settle --live | smoke --pool A|B --live [--send] | charge --id ID | attach --id ID --batch MSGBATCH | correct --id ID --usd N');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
