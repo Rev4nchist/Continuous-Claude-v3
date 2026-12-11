@@ -430,11 +430,13 @@ test('A1 reconcile() reports the API pool ledgers: a line per pool, a warn at 80
   const env = makeEnv([cleanSession(1)]);
   const apiState = join(env.root, 'api-state');
   mkdirSync(apiState, { recursive: true });
-  const seed = (microUsd) => writeFileSync(join(apiState, 'api-credits-pool-B.json'), JSON.stringify({ version: 1, console: null, open: [], rows: [{ microUsd, at: new Date().toISOString(), settledAt: new Date().toISOString() }] }));
+  const ledger = (pool, microUsd) => writeFileSync(join(apiState, `api-credits-pool-${pool}.json`), JSON.stringify({ version: 1, open: [], console: { usd: microUsd / 1e6, at: new Date(Date.now() + 1000 - 2000).toISOString() }, rows: microUsd ? [{ microUsd, at: new Date(Date.now() - 5000).toISOString(), settledAt: new Date(Date.now() - 5000).toISOString() }] : [] }));
+  ledger('A', 0);
+  const seed = (microUsd) => ledger('B', microUsd);
   for (const [microUsd, level, exit] of [[80_000_000, 'warn', 10], [90_000_000, 'fail', 1]]) {
     seed(microUsd);
     const { lines, exitCode } = reconcile(opts(env, { apiState }));
-    assert.equal(kinds(lines, 'api-pool')[0].spentUsd, microUsd / 1e6);
+    assert.equal(kinds(lines, 'api-pool').find((l) => l.pool === 'B').spentUsd, microUsd / 1e6);
     assert.equal(kinds(lines, 'finding').find((f) => f.code === 'api-pool').level, level);
     assert.equal(exitCode, exit);
   }

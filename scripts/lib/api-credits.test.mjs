@@ -489,13 +489,20 @@ test('the ratchet flags a file that builds a request with liveRequest, also a ba
 test('cost-reconcile reads the pool ledgers: month to date, warn at 80 percent, fail at 90, fail on a broken file', async () => {
   const { apiSection } = await import('../measurement/cost-reconcile-lib.mjs');
   const dir = fresh('recon');
-  assert.deepEqual(apiSection(dir, NOW), { lines: [], findings: [] });
+  const none = apiSection(dir, NOW);
+  assert.deepEqual([none.lines, none.findings.map((f) => [f.pool, f.level, f.code])], [[], [['A', 'warn', 'api-unconfigured'], ['B', 'warn', 'api-unconfigured']]]);
+  assert.deepEqual(apiSection(dir, NOW, { explicit: true }).findings.map((f) => [f.pool, f.level]), [['A', 'fail'], ['B', 'fail']]);
+  writeFileSync(stateFile(dir, 'A'), JSON.stringify({ version: 1, rows: [], open: [], console: null }));
+  assert.deepEqual(apiSection(dir, NOW).findings.filter((f) => f.pool === 'A').map((f) => [f.level, f.code]), [['fail', 'api-ledger']]);
   const fill = (pool, times, microUsd) => { for (let i = 0; i < times; i++) reserve(stateFile(dir, pool), { pool, microUsd, kind: 'sync' }, { now: NOW }); };
   fill('A', 16, 10_000_000);
   fill('B', 18, 5_000_000);
+  setConsole(stateFile(dir, 'A'), 'A', 0, NOW);
+  setConsole(stateFile(dir, 'B'), 'B', 0, NOW);
   const { lines, findings } = apiSection(dir, NOW);
   assert.deepEqual(lines.map((l) => [l.pool, l.spentUsd, l.reservedUsd, l.capUsd]), [['A', 0, 160, 200], ['B', 0, 90, 100]]);
   assert.deepEqual(findings.map((f) => [f.pool, f.level]), [['A', 'warn'], ['B', 'fail']]);
+  assert.deepEqual(apiSection(dir, NOW + 9 * 86_400_000).findings.filter((f) => f.code === 'api-console').map((f) => f.level), ['fail', 'fail']);
   writeFileSync(stateFile(dir, 'A'), '{');
   assert.equal(apiSection(dir, NOW).findings[0].level, 'fail');
 });
@@ -741,4 +748,86 @@ await api.createBatch({ workload: 'router-judge', paths: [], requests: ${JSON.st
   const out = await c.api.settle();
   assert.equal(out.settled, 1, JSON.stringify(out));
   assert.equal(stateOf(dir).rows[0].batchId, 'msgbatch_x');
+});
+
+// ---------- F13: the Dave-only correction of an unknown row (seat ruling: step cli-skip, own key, row hash as head) ----------
+
+/** A ledger with one unknown row of $4.40, and a temp decision store. */
+async function unknownRow(fn) {
+  const store = path.join(fresh('decisions'), 'decisions.json');
+  const was = process.env.CCV3_DECISIONS_FILE;
+  process.env.CCV3_DECISIONS_FILE = store;
+  try {
+    const stateDir = fresh('correct');
+    const file = stateFile(stateDir, 'B');
+    const { id } = reserve(file, { pool: 'B', microUsd: 4_400_000, kind: 'sync' }, { now: NOW });
+    ledger.record(file, id, { status: 'unknown' }, { now: NOW });
+    const { correct } = await import('./api-correct.mjs');
+    const decisions = await import('../github/lib/decisions.mjs');
+    await fn({ stateDir, file, id, decisions, run: (usd) => correct({ stateDir, id, usd, now: NOW }) });
+  } finally {
+    if (was === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = was;
+  }
+}
+const offers = (decisions) => decisions.offerList();
+const tap = (decisions, offer, label) => decisions.decisionRecord({ step: offer.step, key: offer.key, head: offer.head, label });
+
+test('F13: without a tap the row stays and the question is offered; one tap corrects it once and writes an audit line', async () => {
+  await unknownRow(async ({ stateDir, file, decisions, run }) => {
+    const first = run(0.1);
+    assert.equal(first.reason, 'needs-tap', JSON.stringify(first));
+    assert.equal(first.ask.options[0].label, 'Set the row to $0.10');
+    assert.equal(readState(file).rows[0].microUsd, 4_400_000);
+    const [offer] = offers(decisions);
+    assert.equal(offer.step, 'cli-skip');
+    assert.match(offer.key, /@api-credits!correct:B:.+:100000$/);
+    assert.equal(tap(decisions, offer, 'Set the row to $0.10').ok, true);
+    assert.equal(run(0.1).ok, true);
+    assert.deepEqual([readState(file).rows[0].microUsd, readState(file).rows[0].status], [100_000, 'corrected']);
+    const audit = readFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual([audit.length, audit[0].fromMicroUsd, audit[0].toMicroUsd], [1, 4_400_000, 100_000]);
+    assert.equal(run(0.1).reason, 'no-unknown-row');
+  });
+});
+
+test('F13: a tap for one amount does not set another, and Keep leaves the row', async () => {
+  await unknownRow(async ({ file, decisions, run }) => {
+    run(0.1);
+    tap(decisions, offers(decisions)[0], 'Set the row to $0.10');
+    assert.equal(run(0.2).reason, 'needs-tap');
+    tap(decisions, offers(decisions).find((o) => o.key.endsWith(':200000')), 'Keep the row');
+    assert.equal(run(0.2).reason, 'declined');
+    assert.equal(readState(file).rows[0].microUsd, 4_400_000);
+  });
+});
+
+test('F13: a correct tap is no flag skip, no cap lift and no run 2, and those taps are no correct', async () => {
+  const { hasRun2Tap, run2Key } = await import('../github/lib/cli-run2.mjs');
+  await unknownRow(async ({ decisions, run }) => {
+    run(0.1);
+    const offer = offers(decisions)[0];
+    tap(decisions, offer, 'Set the row to $0.10');
+    const head = offer.head;
+    const branchKey = decisions.decisionKey({ branch: 'api-credits' });
+    assert.equal(decisions.decisionRead({ step: 'cli-skip', key: branchKey, head }), null);
+    assert.equal(hasRun2Tap({ branch: 'api-credits', head }), false);
+    assert.ok(!offer.key.startsWith(branchKey + '!cap') && offer.key !== run2Key({ branch: 'api-credits' }));
+  });
+  await unknownRow(async ({ decisions, run }) => {
+    run(0.1);
+    const head = offers(decisions)[0].head;
+    const branchKey = decisions.decisionKey({ branch: 'api-credits' });
+    for (const key of [branchKey, branchKey + '!run2', branchKey + '!cap:x']) {
+      decisions.offerWrite({ step: 'cli-skip', key, head, spec: { header: 'H', question: 'Q?', options: [{ label: 'Set the row to $0.10' }, { label: 'No' }] } });
+      decisions.decisionRecord({ step: 'cli-skip', key, head, label: 'Set the row to $0.10' });
+    }
+    assert.equal(run(0.1).reason, 'needs-tap');
+  });
+});
+
+test('F13: the CLI refuses a moved decision store', () => {
+  const cli = path.join(HERE, 'api-credits.mjs');
+  let out = '';
+  try { execFileSync(process.execPath, [cli, 'correct', '--id', 'x', '--usd', '1'], { env: { ...process.env, CCV3_DECISIONS_FILE: path.join(TMP, 'd.json') }, stdio: 'pipe' }); } catch (err) { out = String(err.stderr); }
+  assert.match(out, /decision store may not be moved/);
 });
