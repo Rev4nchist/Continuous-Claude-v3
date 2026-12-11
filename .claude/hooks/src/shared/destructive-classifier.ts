@@ -29,6 +29,9 @@ const gitFlag = (sub: string, flags: string): RegExp => new RegExp(String.raw`\b
 // (--guess, --recurse-submodules, --overwrite-ignore, --patch ...) is accepted before a path and asks.
 const CHECKOUT_SWITCH_OPTIONS = String.raw`(?:track|no-track|detach|orphan)`;
 
+// A write to a block device names no guarded verb, so the over-bar check reads it by this too.
+const DEVICE_WRITE = /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i;
+
 export const DESTRUCTIVE_PATTERNS: DPattern[] = [
   // filesystem — recursive deletion only (single-file `rm -f x` is allowed).
   // The flag may sit ANYWHERE after rm (`rm -f -r x`, `rm build -rf`, F04). It must be a SHORT
@@ -55,7 +58,7 @@ export const DESTRUCTIVE_PATTERNS: DPattern[] = [
   { name: 'wipefs (disk signature wipe)', re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?wipefs\b/i },
   { name: 'blkdiscard (device discard)', re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?blkdiscard\b/i },
   { name: 'truncate to zero', re: /\btruncate\s+-s\s*0\b/i },
-  { name: 'write to block device', re: /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i },
+  { name: 'write to block device', re: DEVICE_WRITE },
   // Windows cmd recursive/force delete (also reached via the `cmd /c …` wrapper).
   // rmdir /s is the Windows recursive form; POSIX `rmdir foo` (empty-dir only) has
   // no /s and stays allowed.
@@ -706,6 +709,8 @@ export const BIG_HEREDOC_PATTERN = 'large command with a heredoc';
 let wholeCommandOverBar = false;
 // Set at each depth-0 call: when the whole call started. The line reading stops at this deadline.
 let wholeCommandStart = 0;
+// Set while the lines are read alone: every nested call checks it, so one costly line cannot pass the deadline. 0 is off.
+let lineDeadline = 0;
 
 const splitCommand = (command: string): string[] => parseExecutable(command).segments;
 // The EAS and Expo program names as whole words. `eas.json` is a file, not the CLI.
@@ -962,7 +967,7 @@ const GUARDED_VERBS: RegExp[][] = [
  */
 function namesGuardedVerb(command: string, tool: string): boolean {
   return [command, normalizeEscapes(command, tool)]
-    .some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))));
+    .some((view) => DEVICE_WRITE.test(view) || GUARDED_VERBS.some((words) => words.every((w) => w.test(view))));
 }
 
 function unparsedRedirect(bare: string): string | null {
@@ -984,6 +989,7 @@ function unparsedRedirect(bare: string): string | null {
 export function classifyDestructive(command: string, depth = 0, tool: string = 'Bash', heredocs = true): string | null {
   let hit: string | null = null;
   let failed: string | null = null;
+  if (depth > 0 && lineDeadline && performance.now() > lineDeadline) return LINE_BUDGET_PATTERN;
   // The size bar reads the WHOLE command, before anything walks it (card guard-size-bar-fix). A payload is never longer than its
   // command, so over the bar the extra reading runs at no depth and a large nested command costs what the other readings cost.
   const overBar = depth === 0 && typeof command === 'string' && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
@@ -1012,25 +1018,37 @@ export function classifyDestructive(command: string, depth = 0, tool: string = '
  * test for "is the reading unsure" is needed. Add-only and last: a parse error or another reading answers first. Its one
  * exemption is the literal .md or .txt document of blankDocHeredocBody. It runs for a Bash reading only (a PowerShell
  * here-string line would newly ask; desktop-commander text is read as Bash), and only when the joined text holds a
- * heredoc opener or a case ... in, the two states the reading has lost its place in. A multi-line string in such a
- * command is read line by line too, so it can ask without need. A hook past its time limit asks nothing, so the
+ * hint of a state the reading has lost its place in (LOST_STATE_HINTS). A multi-line string in such a
+ * command is read line by line too, so it can ask without need. Over the size bar no line is read. A hook past its time limit asks nothing, so the
  * reading stops at a deadline for the whole call and asks.
  */
-const LOST_STATE_HINT = /(?<!<)<<(?!<)|\bcase\s+(?:"[^"\n]*"|\S+)\s+in\b/;
+// A heredoc opener; the words case and esac (a case word can hold spaces, quotes and newlines); or an ANSI-C string with
+// an escaped quote. All are tested on the continuation-joined text.
+const LOST_STATE_HINTS: RegExp[][] = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\\n]|\\.)*\\'/]];
+const lostState = (text: string): boolean => LOST_STATE_HINTS.some((all) => all.every((w) => w.test(text)));
 const LINE_DEADLINE_MS = 2_500;
 export const LINE_BUDGET_PATTERN = 'command too large to read line by line';
 function namesLineCall(command: string, tool: string): string | null {
-  if (tool === 'PowerShell' || !LOST_STATE_HINT.test(normalizeEscapes(command, tool))) return null;
-  const text = blankDocHeredocBody(command);
-  const lines = new Set([...text.split('\n'), ...normalizeEscapes(text, tool).split('\n')]);
-  lines.delete(command); // one line, already read
+  // Over the bar namesGuardedVerb already asked on any guarded verb or device write in the raw text, which covers every line.
+  if (wholeCommandOverBar || tool === 'PowerShell') return null;
+  const joined = normalizeEscapes(command, tool);
+  if (!lostState(joined)) return null;
+  const text = blankDocHeredocBody(command); // the document exemption of namesSegmentCall: direct callers rely on it
+  const whole = normalizeEscapes(text, tool);
+  const lines = new Set([...text.split('\n'), ...whole.split('\n')]);
+  lines.delete(command); // the whole command, already read
+  lines.delete(whole);
   const stopAt = wholeCommandStart + LINE_DEADLINE_MS; // counted from the start: the other readings spend time too
-  for (const line of lines) {
-    if (performance.now() > stopAt) return LINE_BUDGET_PATTERN;
-    const hit = classifyDestructive(line, 1, tool, false);
-    if (hit) return hit;
+  lineDeadline = stopAt;
+  try {
+    for (const line of lines) {
+      const hit = classifyDestructive(line, 1, tool, false); // asks LINE_BUDGET_PATTERN itself past the deadline
+      if (hit) return hit;
+    }
+    return null;
+  } finally {
+    lineDeadline = 0;
   }
-  return null;
 }
 
 /**

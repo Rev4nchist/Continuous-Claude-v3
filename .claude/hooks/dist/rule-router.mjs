@@ -525,6 +525,7 @@ var HEAD_MARKER_FIRST = new RegExp(String.raw`^[ \t]*cat[ \t]*<<${DELIM}[ \t]*>>
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
 var CHECKOUT_SWITCH_OPTIONS = String.raw`(?:track|no-track|detach|orphan)`;
+var DEVICE_WRITE = /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i;
 var DESTRUCTIVE_PATTERNS = [
   // filesystem — recursive deletion only (single-file `rm -f x` is allowed).
   // The flag may sit ANYWHERE after rm (`rm -f -r x`, `rm build -rf`, F04). It must be a SHORT
@@ -551,7 +552,7 @@ var DESTRUCTIVE_PATTERNS = [
   { name: "wipefs (disk signature wipe)", re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?wipefs\b/i },
   { name: "blkdiscard (device discard)", re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?blkdiscard\b/i },
   { name: "truncate to zero", re: /\btruncate\s+-s\s*0\b/i },
-  { name: "write to block device", re: /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i },
+  { name: "write to block device", re: DEVICE_WRITE },
   // Windows cmd recursive/force delete (also reached via the `cmd /c …` wrapper).
   // rmdir /s is the Windows recursive form; POSIX `rmdir foo` (empty-dir only) has
   // no /s and stays allowed.

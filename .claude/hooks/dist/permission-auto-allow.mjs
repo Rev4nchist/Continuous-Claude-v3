@@ -688,6 +688,7 @@ function blankDocHeredocBody(command) {
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
 var CHECKOUT_SWITCH_OPTIONS = String.raw`(?:track|no-track|detach|orphan)`;
+var DEVICE_WRITE = /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i;
 var DESTRUCTIVE_PATTERNS = [
   // filesystem — recursive deletion only (single-file `rm -f x` is allowed).
   // The flag may sit ANYWHERE after rm (`rm -f -r x`, `rm build -rf`, F04). It must be a SHORT
@@ -714,7 +715,7 @@ var DESTRUCTIVE_PATTERNS = [
   { name: "wipefs (disk signature wipe)", re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?wipefs\b/i },
   { name: "blkdiscard (device discard)", re: /(?:^|[;&|(]|&&|\|\|)\s*(?:sudo\s+)?blkdiscard\b/i },
   { name: "truncate to zero", re: /\btruncate\s+-s\s*0\b/i },
-  { name: "write to block device", re: /(?:>|of=)\s*\/dev\/(sd|nvme|disk|hd)/i },
+  { name: "write to block device", re: DEVICE_WRITE },
   // Windows cmd recursive/force delete (also reached via the `cmd /c …` wrapper).
   // rmdir /s is the Windows recursive form; POSIX `rmdir foo` (empty-dir only) has
   // no /s and stays allowed.
@@ -1292,6 +1293,7 @@ var HEREDOC_SIZE_BAR = 2e4;
 var BIG_HEREDOC_PATTERN = "large command with a heredoc";
 var wholeCommandOverBar = false;
 var wholeCommandStart = 0;
+var lineDeadline = 0;
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
@@ -1449,7 +1451,7 @@ var GUARDED_VERBS = [
   [EAS_WORD]
 ];
 function namesGuardedVerb(command, tool) {
-  return [command, normalizeEscapes(command, tool)].some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))));
+  return [command, normalizeEscapes(command, tool)].some((view) => DEVICE_WRITE.test(view) || GUARDED_VERBS.some((words) => words.every((w) => w.test(view))));
 }
 function unparsedRedirect(bare) {
   let found = false;
@@ -1463,6 +1465,7 @@ function unparsedRedirect(bare) {
 function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true) {
   let hit = null;
   let failed = null;
+  if (depth > 0 && lineDeadline && performance.now() > lineDeadline) return LINE_BUDGET_PATTERN;
   const overBar = depth === 0 && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
   if (depth === 0) wholeCommandOverBar = overBar;
   if (depth === 0) wholeCommandStart = performance.now();
@@ -1475,21 +1478,30 @@ function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true)
   if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
   return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && namesGuardedVerb(command, tool) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed ?? namesLineCall(command, tool);
 }
-var LOST_STATE_HINT = /(?<!<)<<(?!<)|\bcase\s+(?:"[^"\n]*"|\S+)\s+in\b/;
+var LOST_STATE_HINTS = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\\n]|\\.)*\\'/]];
+var lostState = (text) => LOST_STATE_HINTS.some((all) => all.every((w) => w.test(text)));
 var LINE_DEADLINE_MS = 2500;
 var LINE_BUDGET_PATTERN = "command too large to read line by line";
 function namesLineCall(command, tool) {
-  if (tool === "PowerShell" || !LOST_STATE_HINT.test(normalizeEscapes(command, tool))) return null;
+  if (wholeCommandOverBar || tool === "PowerShell") return null;
+  const joined = normalizeEscapes(command, tool);
+  if (!lostState(joined)) return null;
   const text = blankDocHeredocBody(command);
-  const lines = /* @__PURE__ */ new Set([...text.split("\n"), ...normalizeEscapes(text, tool).split("\n")]);
+  const whole = normalizeEscapes(text, tool);
+  const lines = /* @__PURE__ */ new Set([...text.split("\n"), ...whole.split("\n")]);
   lines.delete(command);
+  lines.delete(whole);
   const stopAt = wholeCommandStart + LINE_DEADLINE_MS;
-  for (const line of lines) {
-    if (performance.now() > stopAt) return LINE_BUDGET_PATTERN;
-    const hit = classifyDestructive(line, 1, tool, false);
-    if (hit) return hit;
+  lineDeadline = stopAt;
+  try {
+    for (const line of lines) {
+      const hit = classifyDestructive(line, 1, tool, false);
+      if (hit) return hit;
+    }
+    return null;
+  } finally {
+    lineDeadline = 0;
   }
-  return null;
 }
 function classifyNeutralized(command, tool, failed, depth = 0) {
   if (tool === "PowerShell" || wholeCommandOverBar) return null;
