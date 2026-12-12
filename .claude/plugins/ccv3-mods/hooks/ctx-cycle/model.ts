@@ -168,6 +168,7 @@ export const resumeText = ({ command, ref, lane }: { command: string; ref: strin
   'No question to Dave. Do not run lane adopt or /rename. Do not spawn a research Task.\n' +
   (lane === null ? '' : `Run node C:/Users/dkhay/.claude/scripts/lane.mjs mine and expect lane ${lane}. If it is missing, stop and tell Dave.\n`) +
   'Rewrite your lane note now: WAITS ON the real next wait, NEXT from the handoff. The note must not say auto /compact.\n' +
+  'The last step of the resume: set the Notion row of this handoff to Status Done. Make no other Notion write.\n' +
   'Start wake-watch only when none is live for this session: check for a running wake-watch.mjs first. Seat: run CronList and re-create the check timer.\n' +
   'Then continue NEXT from the handoff.'
 

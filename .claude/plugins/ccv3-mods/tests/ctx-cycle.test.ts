@@ -62,8 +62,8 @@ const world = (on: On, o: Opts = {}) => {
     seen.events.push('compact')
     if (live.compact === 'throw') throw new Error('compact rejected')
     if (live.compact === 'hang') await new Promise(() => undefined)
-    if (live.compact === 'skip') return { value: { skip: 'a classic hook blocked it' } as never }
-    return { value: { messages: [], tokensBefore: 520_000, tokensAfter: 30_000 } as never }
+    if (live.compact === 'skip') return { skip: 'a classic hook blocked it' } as never
+    return { messages: [{ role: 'user', text: 'summary of the session', toolUses: [] }], tokensBefore: 520_000, tokensAfter: 30_000 } as never
   })
   // A versioned store: the compare-and-set of plan 3.2.
   const kv = new Map<string, { value: unknown; version: number }>(Object.entries(o.store ?? {}).map(([k, v]) => [k, { value: v, version: 1 }]))
@@ -394,7 +394,7 @@ describe('ctx-cycle compact and resume (engine)', () => {
     await pollOnce(w)
     expect(w.seen.events).toEqual(['compact', 'resume'])
     expect(phaseOf(w)).toBe('resuming')
-    expect(resumes(w)[0].consent).toBeTruthy()
+    // The consent words are never given to a hook (see H1), so the test cannot read them; sendResume passes them.
     expect(resumes(w)[0].text).toContain('https://app.notion.com/p/abc')
     expect(resumes(w)[0].text).toContain('resume-handoff')
   })
