@@ -814,3 +814,26 @@ test('B73: DP1.3 in the recommendation: an eval-only PR gets no PR bot; an engin
   assert.equal(engine.band.band, 'CRITICAL');
   assert.equal(engine.recommended, 'coderabbit', engine.why.join(' | '));
 });
+
+// Card semgrep-ccv3-followups (counsel on llm-rules-to-semgrep, Seat Disposition): the Semgrep rule pack and the repo-shape ratchet now hold rules
+// that the bot prompts held before, so a PR that loosens them must get the critical-file review. Failure it catches: the globs are on neither list.
+const RULE_GATE_FILES = [
+  'scripts/ratchets/semgrep-ccv3/ccv3-shell-option.yml',
+  'scripts/ratchets/semgrep-ccv3/ccv3-detached-spawn.yml',
+  'scripts/ratchets/semgrep-ccv3/ccv3-coderabbit-paid-flag.yml',
+  'scripts/ratchets/semgrep-ccv3/ccv3-shell-option.mjs',
+  'scripts/ratchets/repo-shape.mjs',
+  'scripts/ratchets/repo-shape-baseline.json',
+];
+test('B74: the Semgrep rule pack and the repo-shape ratchet are on checkpoint.critical and matrix.control_plane; the generic scan baseline and other ratchets are not', () => {
+  for (const f of RULE_GATE_FILES) {
+    assert.ok(LIVE.checkpoint.critical.some((g) => matchGlob(g, f)), `${f} on checkpoint.critical`);
+    assert.ok(LIVE.matrix.control_plane.some((g) => matchGlob(g, f)), `${f} on matrix.control_plane`);
+    assert.deepEqual(bandOf([f], LIVE).gateFiles, [f], `${f} counts as a control-plane gate file`);
+  }
+  for (const f of ['scripts/ratchets/semgrep-baseline.json', 'scripts/ratchets/scan-ratchet.mjs']) {
+    assert.ok(!LIVE.checkpoint.critical.some((g) => matchGlob(g, f)), `${f} not on checkpoint.critical`);
+  }
+  // A test file never counts as a gate file, even next to a gate glob (B2).
+  assert.deepEqual(bandOf(['scripts/ratchets/repo-shape.test.mjs'], LIVE).gateFiles, []);
+});
