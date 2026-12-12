@@ -227,3 +227,21 @@ test('RS20: a command that prints a file name, or a second .mjs argument, does n
   const notCommand = run({ ...CLEAN, '.claude/settings.json.template': templateWith({}, [NODE_A, { type: 'prompt', command: 'node later.mjs' }]), '.claude/hooks/src/later.ts': HOOK });
   assert.equal(notCommand.code, 1, notCommand.out);
 });
+
+// CLI run 1 at 6c90d3d2: RS21 an `import type` of a file that reads stdin made the importer look like a hook; RS22 `node --check guard.mjs` counted as a registration.
+test('RS21: a type-only import or re-export of a stdin reader does not make a hook', () => {
+  const files = { ...CLEAN, '.claude/hooks/src/shared/io.ts': 'export type T = number;\nexport const io = () => process.stdin;\n' };
+  const typeOnly = run({ ...files, '.claude/hooks/src/types.ts': "import type { T } from './shared/io.js';\nexport type U = T;\n", '.claude/hooks/src/reexp.ts': "export type { T } from './shared/io.js';\n" });
+  assert.equal(typeOnly.code, 0, typeOnly.out);
+  const value = run({ ...files, '.claude/hooks/src/uses.ts': "import { io } from './shared/io.js';\nio();\n" });
+  assert.equal(value.code, 1, value.out);
+  assert.match(value.out, /NOT REGISTERED: uses/);
+});
+
+test('RS22: a command that only checks syntax (node --check, node -c) does not register a hook', () => {
+  for (const [name, command] of [['chk', 'node --check chk.mjs'], ['dashc', 'node -c dashc.mjs']]) {
+    const r = run({ ...CLEAN, '.claude/settings.json.template': templateWith({}, [NODE_A, { type: 'command', command }]), [`.claude/hooks/src/${name}.ts`]: HOOK });
+    assert.equal(r.code, 1, `${name}: ${r.out}`);
+    assert.match(r.out, new RegExp(`NOT REGISTERED: ${name}`));
+  }
+});

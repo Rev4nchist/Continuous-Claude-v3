@@ -40,6 +40,7 @@ const baseFile = valueOf('--base', null);
 const READS_STDIN = /process\s*(?:\?\.|\.|\[\s*['"])\s*stdin|\breadStdin\b|\b(?:readFileSync|readSync)\(\s*(?:0|0x0+)\b|\/dev\/stdin|\{[^}]*\bstdin\b[^}]*\}\s*from\s*['"](?:node:)?process['"]|\{[^}]*\bstdin\b[^}]*\}\s*=\s*(?:globalThis\.)?process\b|require\(\s*['"](?:node:)?process['"]\s*\)\s*(?:\?\.|\.|\[\s*['"])\s*stdin|\[\s*['"]process['"]\s*\]\s*(?:\?\.|\.|\[\s*['"])\s*stdin|process\.openStdin/;
 // A name for process: an import, or a variable that holds it (const p = process).
 const PROCESS_ALIAS = /import\s+(?:\*\s+as\s+)?(\w+)\s*(?:,\s*\{[^}]*\})?\s*from\s*['"](?:node:)?process['"]|\b(?:const|let|var)\s+(\w+)\s*=\s*(?:globalThis\.)?process\s*(?:;|$)/gm;
+const TYPE_ONLY_STATEMENT = /\b(?:import|export)\s+type\b[^;]*?\bfrom\s*['"][^'"]+['"]\s*;?/g;
 const RELATIVE_IMPORT = /(?:from|import\s*\(?|require\()\s*['"](\.[^'"]+)['"]/g;
 
 // A relative import names a file: foo.js stands for foo.ts, a folder for its index.ts.
@@ -58,7 +59,9 @@ function readsStdin(file, seen = new Map(), depth = 0) {
     const alias = importAlias ?? varAlias;
     if (new RegExp(`\\b${alias}\\s*(?:\\?\\.|\\.|\\[\\s*['"])\\s*stdin`).test(text)) return true;
   }
-  for (const [, spec] of text.matchAll(RELATIVE_IMPORT)) {
+  // `import type` and `export type` are erased by TypeScript: they are no runtime dependency (CLI run 1 at 6c90d3d2).
+  const runtimeText = text.replace(TYPE_ONLY_STATEMENT, '');
+  for (const [, spec] of runtimeText.matchAll(RELATIVE_IMPORT)) {
     const next = resolveRelative(file, spec);
     if (next && readsStdin(next, seen, depth + 1)) return true;
   }
@@ -111,7 +114,9 @@ for (const groups of Object.values(template?.hooks ?? {})) {
         .filter((text) => typeof text === 'string')
         .flatMap((text) => text.split(/[\s"'\\/]+/))
         .find((word) => word.endsWith('.mjs'));
-      if (first && !/^echo\b/.test(String(hook?.command ?? '').trim())) registeredNames.add(first.slice(0, -4));
+      // echo prints the name and node --check or -c only parses the file: neither runs the hook.
+      const runs = !/^echo\b|\bnode(?:\.exe)?\s+(?:--check|-c)\b/.test(String(hook?.command ?? '').trim());
+      if (first && runs) registeredNames.add(first.slice(0, -4));
     }
   }
 }

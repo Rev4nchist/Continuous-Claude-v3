@@ -97,11 +97,11 @@ const WORD = 'no(?:sem(?:' + 'grep)?|open' + 'grep)';
 const SUPPRESS_DIRECTIVE = new RegExp('(?:\\/\\/|#|\\/\\*|<!--|^\\s*\\*).*\\b' + WORD + '\\b', 'i');
 // A directive with rule ids names what it hides; a bare one hides every rule on the line. Widening one into the other is a new key.
 const SUPPRESS_WITH_IDS = new RegExp('\\b' + WORD + '\\b\\s*:\\s*[\\w.-]+', 'i');
-const SUPPRESS_MAX_BYTES = 5 * 1024 * 1024;
 
 /**
  * Semgrep report -> { 'suppress|<path>': directive lines, 'suppress-bare|<path>': directive lines with no rule id } for the files the scan listed in paths.scanned.
- * A listed file that is missing, too big or unreadable is skipped; when none can be read the root is wrong and the run stops.
+ * A listed file that is missing or unreadable is skipped; when none can be read the root is wrong and the run stops. A big file is read like any other:
+ * a directive in a file that is skipped would pass.
  * Read from disk under `root`: a suppressed finding is not in the report.
  */
 export function suppressionCounts(report, root) {
@@ -113,7 +113,6 @@ export function suppressionCounts(report, root) {
     let text;
     try {
       if (!existsSync(abs)) continue;
-      if (statSync(abs).size > SUPPRESS_MAX_BYTES) { readable++; continue; }
       text = readFileSync(abs, 'utf8');
     } catch {
       continue;
@@ -291,6 +290,11 @@ export function run(argv, log = console.log) {
     const counts = Object.fromEntries(keys.map((k) => [k, current[k]]));
     const out = { tool: opts.tool, reason: opts.reason, total: keys.reduce((s, k) => s + counts[k], 0), counts };
     if (nosem) out.suppressions = Object.fromEntries(Object.keys(nosem).sort().map((k) => [k, nosem[k]]));
+    // An update without --suppressions keeps the section the reviewed baseline already holds: dropping it would turn every accepted directive into a new one.
+    else if (opts.tool === 'semgrep' && existsSync(opts.baseline)) {
+      const kept = readJson(opts.baseline, 'baseline')?.suppressions;
+      if (kept && typeof kept === 'object') out.suppressions = kept;
+    }
     // osv: every id of each key, so a group that gains an id later still matches (remapOsvKeys).
     if (osv) out.ids = Object.fromEntries(keys.map((k) => [k, osv.ids[k]]));
     writeFileSync(opts.baseline, JSON.stringify(out, null, 2) + '\n', 'utf8');

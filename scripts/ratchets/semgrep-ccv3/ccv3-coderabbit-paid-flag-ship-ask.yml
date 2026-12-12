@@ -16,6 +16,6 @@ rules:
           - pattern: '"=~/(?i)^--(use-credits|api-key)\b/"'
           - pattern: '"=~/(?i)^@coderabbitai\b.*--(use-credits|api-key)\b/"'
       - pattern-not-inside: |
-          const paidText = $C ? "@coderabbitai full review --use-credits" : "@coderabbitai review --use-credits";
+          const paidText = full ? "@coderabbitai full review --use-credits" : "@coderabbitai review --use-credits";
     metadata:
       source: ".coderabbit.yaml path_instructions, scripts/github/** (card llm-rules-to-semgrep)"

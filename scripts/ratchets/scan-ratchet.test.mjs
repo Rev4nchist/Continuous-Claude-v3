@@ -435,3 +435,18 @@ test('N7 cli: without --suppressions nothing is counted (the pack ratchet and it
   assert.equal(run(args.filter((a) => a !== '--suppressions'), () => {}), 0);
   assert.throws(() => run(['--tool', 'trivy', '--suppressions', '--report', 'x', '--baseline', 'y'], () => {}), /--suppressions needs --tool semgrep/);
 });
+
+// CLI run 1 at 6c90d3d2 (card semgrep-ccv3-followups): N12 a file over 5 MiB was skipped and counted as read, so a directive in it passed;
+// N13 --update without --suppressions wrote a baseline with no suppressions section, so every accepted directive became new at the next run.
+test('N12 suppressionCounts: a big file is read, so a directive in it counts', () => {
+  const dir = tmp({ 'big.js': `${'x'.repeat(63)}\n`.repeat(90000) + `foo(); // ${NS}: rule.a\n` });
+  const c = suppressionCounts(suppressReport(['big.js']), dir);
+  assert.equal(c['suppress|big.js'], 1);
+});
+
+test('N13 cli: --update without --suppressions keeps the suppressions section of the baseline', () => {
+  const { dir, args } = suppressDir({ 'a.js': `// ${NS}: rule.a\n` }, { 'suppress|a.js': 1 });
+  const plain = args.filter((a) => a !== '--suppressions');
+  assert.equal(run([...plain, '--update', '--reason', 'test'], () => {}), 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'base.json'), 'utf8')).suppressions, { 'suppress|a.js': 1 });
+});
