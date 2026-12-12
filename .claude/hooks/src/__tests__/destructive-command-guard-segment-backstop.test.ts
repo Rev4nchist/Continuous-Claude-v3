@@ -52,7 +52,10 @@ const missed = (calls: string[], wraps: Array<(c: string) => string>, tool: stri
 // together. It never goes under SLOW_MS, and never over MAX_MS, so the 703 ms read fails on any machine.
 const SLOW_MS = 100;
 const MAX_MS = 400;
-const RATIO = 4; // times the reference, which takes 15 to 20 ms in vitest on an idle machine here, so the floor rules there
+// Times the reference, which takes 15 to 20 ms in vitest on an idle machine here, so the floor rules there. It was 4: H2 took
+// 134 ms against a limit of 122 (reference 30.5 ms) at load 42 on 2026-12-11, a ratio of 4.4. At 5 that run passes (limit 152)
+// and the quadratic read still fails: 145 ms idle is over the floor, and over 5 times a reference of 20 ms (S3).
+const RATIO = 5;
 const limitFor = (referenceMs: number): number => Math.min(MAX_MS, Math.max(SLOW_MS, RATIO * referenceMs));
 
 /** A fixed, linear text workload of the same kind as the classifier's own. The best of two runs, in ms. */
