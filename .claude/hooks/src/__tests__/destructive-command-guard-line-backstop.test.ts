@@ -9,7 +9,9 @@ import { LINE_BUDGET_PATTERN, PARSE_ERROR_PREFIX, classifyDestructive } from '..
 const join = (...words: string[]): string => words.join(' ');
 const ROW = join('git', 'reset', '--hard', 'HEAD~1');
 const DEVICE = join('echo x >', '/dev/sda');
-const TAIL = "echo 'done'";
+// A space inside the quotes: the split-word join (card guard-split-verb-reset) leaves such a pair as typed. With `echo 'done'` the join removed
+// the pair, and the whole-text reading then found the row before the line reading ran, so the SHAPES below would no longer test that reading.
+const TAIL = "echo 'do ne'";
 const L = (...all: string[]): string => all.join('\n');
 const doc = (row: string, ...first: string[]): string => L(...first, "cat <<'EOF'", "it's here", 'EOF', row, TAIL);
 
@@ -24,11 +26,12 @@ const SHAPES: Record<string, string> = {
   'a hash after a continuation': L('echo a\\', '#"', `x"; cat <<'EOF'`, "it's here", 'EOF', ROW, TAIL),
   'a split heredoc opener': L('cat <\\', "<'EOF'", "it's here", 'EOF', ROW, TAIL),
   'a case paren with no heredoc': L('x="$(case a in a) echo \'say "hi\';; esac)"', ROW, 'echo "done"'),
-  'an ANSI-C quote, case only in an option': L("echo $'it\\'s'", ROW, TAIL, 'grep --ignore-case x /dev/null'),
+  // A space inside the ANSI-C string: the split-word join cannot turn `$'it\'s'` into `its` and remove the very quote state these two shapes test.
+  'an ANSI-C quote, case only in an option': L("echo $'it\\'s a'", ROW, TAIL, 'grep --ignore-case x /dev/null'),
   'an ANSI-C quote in a here-string': L("cat <<< $'it\\'s'", ROW, TAIL),
   'a case word with a space': L('x="$(case \'a b\' in \'a b\') echo \'say "hi\';; esac)"', ROW, 'echo "done"'),
   'a case word that is a substitution': L('x="$(case $(echo a b) in \'a b\') echo \'say "hi\';; esac)"', ROW, 'echo "done"'),
-  'an ANSI-C quote and the word case in a comment': L("echo $'it\\'s' # in this case", ROW, TAIL),
+  'an ANSI-C quote and the word case in a comment': L("echo $'it\\'s a' # in this case", ROW, TAIL),
   "a single-quoted case word and a pattern star": L("x=\"$(case 'a b' in a*) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
   "a substitution case word and a pattern star": L("x=\"$(case $(echo a b) in a*) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
   "an escaped space in the case word": L("x=\"$(case a\\ b in a*) echo 'say \"hi';; esac)\"", ROW, 'echo "done"'),
@@ -97,7 +100,9 @@ describe('LB: each line is read alone, so no earlier quote can hide a row', () =
 
   // One long line read alone is quadratic in some rows, and the deadline is only checked between calls.
   it('LB: a line too long to read alone ends in an ask before it is read', () => {
-    const command = L("echo $'it\\'s'", `: ${join('git', 'push', '').repeat(2_500)}`, ROW, TAIL);
+    // The hiding state is an ANSI-C string over two lines: the split-word join (card guard-split-verb-reset) cannot read it, so no reading
+    // but the line reading finds ROW. A one-line `echo $'it\'s'` is joined to `its` by the join, and the whole-text reading then asks first.
+    const command = L("echo $'a", "it\\'s'", `: ${join('git', 'push', '').repeat(2_500)}`, ROW, TAIL);
     expect(classifyDestructive(command, 0, 'Bash')).toBe(LINE_BUDGET_PATTERN);
   });
 

@@ -459,10 +459,8 @@ describe('Round-2: documented ACCEPTED limitations (backstop, not a sandbox)', (
   // tail of shell-construction evasion. The guard is a backstop; human confirm-first
   // + settings deny + per-tool rules also apply. Asserting toBeNull() tracks the
   // gap so a future close flips the test and forces a header/doc update.
+  // Closed by card guard-split-verb-reset (quoted command name, backslash in name): they ask now, see destructive-command-guard-split-verb.test.ts.
   const acceptedGaps = [
-    '"rm" -rf /tmp/x',                     // quoted command name
-    "'rm' -rf /tmp/x",
-    'r\\m -rf /tmp/x',                     // backslash in name
     'rm${IFS}-rf /tmp/x',                  // IFS separator
     "printf 'rm -rf /tmp/x' | sh",         // dynamic payload to shell
     "bash <<< 'rm -rf /tmp/x'",            // here-string
@@ -474,6 +472,11 @@ describe('Round-2: documented ACCEPTED limitations (backstop, not a sandbox)', (
   for (const cmd of acceptedGaps) {
     it(`[ACCEPTED GAP] not matched: ${cmd.slice(0, 38)}`, () => {
       expect(classifyDestructive(cmd)).toBeNull();
+    });
+  }
+  for (const cmd of ['"rm" -rf /tmp/x', "'rm' -rf /tmp/x", 'r\\m -rf /tmp/x']) {
+    it(`[GAP CLOSED, card guard-split-verb-reset] asks: ${cmd.slice(0, 38)}`, () => {
+      expect(classifyDestructive(cmd)).not.toBeNull();
     });
   }
 });

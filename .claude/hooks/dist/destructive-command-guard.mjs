@@ -1149,6 +1149,37 @@ function unwrapPayload(raw) {
   return s;
 }
 var dropQuotes = (s) => s.replace(/["']/g, "");
+function unquoteWords(s) {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "'") {
+      const close = s.indexOf("'", i + 1);
+      out += s.slice(i + 1, close < 0 ? s.length : close);
+      i = close < 0 ? s.length : close + 1;
+    } else if (c === '"') {
+      let k = i + 1;
+      for (; k < s.length && s[k] !== '"'; k += 1) {
+        if (s[k] === "\\" && k + 1 < s.length && '"\\$`'.includes(s[k + 1])) k += 1;
+        out += s[k];
+      }
+      i = k + 1;
+    } else if (c === "$" && s[i + 1] === "'") {
+      let k = i + 2;
+      while (k < s.length && s[k] !== "'") k += s[k] === "\\" ? 2 : 1;
+      out += decodeAnsiC(s.slice(i + 2, k)) ?? s.slice(i + 2, k);
+      i = k + 1;
+    } else if (c === "\\" && i + 1 < s.length) {
+      out += s[i + 1];
+      i += 2;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
 function matchWrapper(segment, tool = "Bash") {
   const seg = stripRedirects(segment, tool);
   for (const { shell, re } of WRAPPER_RES) {
@@ -1156,7 +1187,8 @@ function matchWrapper(segment, tool = "Bash") {
     if (!m || !(m[1] || m[3])) continue;
     if (!m[1]) {
       const dequote = shell === "posix" || shell === "eval" || /^["']/.test(m[3]);
-      return { payload: dequote ? dropQuotes(m[3]) : unwrapPayload(m[3]), shell };
+      const alt = (shell === "posix" || shell === "eval") && /\\/.test(m[3]) ? unquoteWords(m[3]) : void 0;
+      return { payload: dequote ? dropQuotes(m[3]) : unwrapPayload(m[3]), shell, alt };
     }
     if (!m[2]?.trim()) return { payload: unwrapPayload(m[1]), shell };
     const join4 = shell === "posix" ? " ; " : " ";
@@ -1436,6 +1468,265 @@ function normalizeEscapes(s, tool) {
 }
 function spaceJoined(s, tool) {
   return tool === "PowerShell" ? normalizeEscapes(s, tool) : s.replace(/\\\r?\n/g, " ");
+}
+var SPLIT_SAFE = /^[\w.\-/=:@+,%~^]*$/;
+var SPLIT_BREAK = /[\s;&|()<>]/;
+var HEREDOC_MARK = /<<-?$/;
+var CURLY_SINGLE = /[\u2018\u2019\u201a\u201b]/g;
+var CURLY_DOUBLE = /[\u201c\u201d\u201e\u201f]/g;
+var ANSI_C_SIMPLE = { a: "\x07", b: "\b", e: "\x1B", E: "\x1B", f: "\f", n: "\n", r: "\r", t: "	", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+var PS_ESCAPES = { "0": "\0", a: "\x07", b: "\b", e: "\x1B", f: "\f", n: "\n", r: "\r", t: "	", v: "\v" };
+var NESTING_LIMIT = 32;
+var OPEN_LIMIT = 64;
+var OPEN = { end: -1, exact: null, lenient: null };
+var plain = (value) => value !== null && SPLIT_SAFE.test(value) ? value : null;
+var bare = (body) => body.replace(/['"\\`]/g, "");
+function decodeAnsiC(body) {
+  let out = "";
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (c !== "\\") {
+      out += c;
+      continue;
+    }
+    const n = body[i + 1];
+    if (n === void 0) return null;
+    if (n in ANSI_C_SIMPLE) {
+      out += ANSI_C_SIMPLE[n];
+      i += 1;
+      continue;
+    }
+    const hex = /^(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))/.exec(body.slice(i + 1, i + 10));
+    if (hex) {
+      const code = parseInt(hex[1] ?? hex[2] ?? hex[3], 16);
+      if (code === 0) return out;
+      if (code > 1114111) return null;
+      out += String.fromCodePoint(code);
+      i += hex[0].length;
+      continue;
+    }
+    const oct = /^[0-7]{1,3}/.exec(body.slice(i + 1, i + 4));
+    if (oct) {
+      const code = parseInt(oct[0], 8) & 255;
+      if (code === 0) return out;
+      out += String.fromCharCode(code);
+      i += oct[0].length;
+      continue;
+    }
+    return null;
+  }
+  return out;
+}
+function decodePsDouble(body) {
+  let out = "";
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (c === "$") return null;
+    if (c !== "`") {
+      out += c;
+      continue;
+    }
+    const n = body[i + 1];
+    if (n === void 0) return null;
+    if (n === "u" && body[i + 2] === "{") {
+      const close = body.indexOf("}", i + 3);
+      const hex = close < 0 ? "" : body.slice(i + 3, close);
+      if (!/^[0-9a-fA-F]{1,6}$/.test(hex)) return null;
+      const code = parseInt(hex, 16);
+      if (code === 0 || code > 1114111) return null;
+      out += String.fromCodePoint(code);
+      i = close;
+      continue;
+    }
+    out += PS_ESCAPES[n] ?? n;
+    i += 1;
+  }
+  return out;
+}
+function endOfParen(text, from, esc, depth) {
+  let level = 1;
+  let k = from;
+  while (k < text.length && level > 0) {
+    const c = text[k];
+    if (c === "'") {
+      const e = text.indexOf("'", k + 1);
+      k = e < 0 ? text.length : e + 1;
+      continue;
+    }
+    if (c === '"') {
+      const e = endOfDouble(text, k, esc, depth + 1);
+      k = e < 0 ? text.length : e + 1;
+      continue;
+    }
+    if (c === esc) {
+      k += 2;
+      continue;
+    }
+    if (c === "#" && (k === from || /\s/.test(text[k - 1]))) {
+      const e = text.indexOf("\n", k);
+      k = e < 0 ? text.length : e;
+      continue;
+    }
+    if (esc === "\\" && c === "$" && text[k + 1] === "'") {
+      k += 2;
+      while (k < text.length && text[k] !== "'") k += text[k] === "\\" ? 2 : 1;
+      k += 1;
+      continue;
+    }
+    if (esc === "\\" && c === "`") {
+      const e = text.indexOf("`", k + 1);
+      k = e < 0 ? text.length : e + 1;
+      continue;
+    }
+    if (c === "(") level += 1;
+    else if (c === ")") level -= 1;
+    k += 1;
+  }
+  return k;
+}
+function endOfDouble(text, open, esc, depth) {
+  if (depth > NESTING_LIMIT) return -1;
+  let k = open + 1;
+  while (k < text.length) {
+    const c = text[k];
+    if (c === '"') return k;
+    if (c === esc) {
+      k += 2;
+      continue;
+    }
+    if (c === "$" && text[k + 1] === "(") {
+      k = endOfParen(text, k + 2, esc, depth);
+      continue;
+    }
+    if (c === "`" && esc === "\\") {
+      const e = text.indexOf("`", k + 1);
+      if (e < 0) return -1;
+      k = e + 1;
+      continue;
+    }
+    k += 1;
+  }
+  return -1;
+}
+function readSingle(text, i) {
+  const close = text.indexOf("'", i + 1);
+  if (close < 0) return OPEN;
+  const body = text.slice(i + 1, close);
+  return { end: close + 1, exact: plain(body), lenient: plain(bare(body)) };
+}
+function readDouble(text, open, bash) {
+  const close = endOfDouble(text, open, bash ? "\\" : "`", 0);
+  if (close < 0) return OPEN;
+  const body = text.slice(open + 1, close);
+  return { end: close + 1, exact: plain(bash ? body : decodePsDouble(body)), lenient: plain(bare(body)) };
+}
+function readAnsiC(text, i) {
+  let k = i + 2;
+  while (k < text.length && text[k] !== "'") k += text[k] === "\\" ? 2 : 1;
+  if (k >= text.length) return OPEN;
+  const body = text.slice(i + 2, k);
+  return { end: k + 1, exact: plain(decodeAnsiC(body)), lenient: plain(bare(decodeAnsiC(body) ?? body)) };
+}
+function readHereString(text, i) {
+  const quote = text[i + 1];
+  if (text[i] !== "@" || quote !== "'" && quote !== '"') return null;
+  let nl = i + 2;
+  while (text[nl] === " " || text[nl] === "	") nl += 1;
+  if (text[nl] === "\r") nl += 1;
+  if (text[nl] !== "\n") return null;
+  const close = text.indexOf(`
+${quote}@`, nl);
+  if (close < 0) return OPEN;
+  const body = text.slice(nl + 1, close).replace(/\r$/, "");
+  return { end: close + 3, exact: plain(quote === '"' && body.includes("$") ? null : body), lenient: plain(bare(body)) };
+}
+function readEscape(text, i) {
+  const next = i + 1 < text.length ? text[i + 1] : null;
+  return { end: i + 2, exact: next === null ? null : plain(next), lenient: next === null ? null : plain(/['"\\]/.test(next) ? "" : next) };
+}
+function followsHeredocMark(text, start) {
+  let j = start;
+  while (j > 0 && (text[j - 1] === " " || text[j - 1] === "	")) j -= 1;
+  return HEREDOC_MARK.test(text.slice(Math.max(0, j - 3), j));
+}
+function readPiece(text, i, first, bash) {
+  const c = text[i];
+  if (c === "'") return readSingle(text, i);
+  if (c === '"') return readDouble(text, i, bash);
+  if (bash && c === "$" && text[i + 1] === '"') return readDouble(text, i + 1, bash);
+  if (bash && c === "$" && text[i + 1] === "'") return readAnsiC(text, i);
+  if (!bash && c === "@" && (first || "=:,".includes(text[i - 1]))) {
+    const here = readHereString(text, i);
+    if (here) return here;
+  }
+  if (bash && c === "\\") return readEscape(text, i);
+  return null;
+}
+function joinSplitWords(input, tool, mode = {}) {
+  if (typeof input !== "string") return input;
+  const bash = tool !== "PowerShell";
+  const text = bash ? input : input.replace(CURLY_SINGLE, "'").replace(CURLY_DOUBLE, '"');
+  if (!/['"\\]/.test(text)) return text;
+  const out = [];
+  const n = text.length;
+  let i = 0;
+  let opens = 0;
+  while (i < n) {
+    if (SPLIT_BREAK.test(text[i])) {
+      out.push(text[i]);
+      i += 1;
+      continue;
+    }
+    const start = i;
+    let exact = followsHeredocMark(text, start) ? null : "";
+    let lenient = exact;
+    let touched = false;
+    let apartAfter = false;
+    while (i < n && !SPLIT_BREAK.test(text[i])) {
+      const at = i;
+      const piece = readPiece(text, at, at === start, bash);
+      if (piece === null) {
+        const ch = plain(text[at]);
+        exact = exact === null || ch === null ? null : exact + ch;
+        lenient = lenient === null || ch === null ? null : lenient + ch;
+        i += 1;
+        continue;
+      }
+      touched = true;
+      if (piece.end < 0) {
+        exact = null;
+        lenient = null;
+        opens += 1;
+        if (opens > OPEN_LIMIT) {
+          i = n;
+          break;
+        }
+        i = at + 1;
+        continue;
+      }
+      exact = exact === null || piece.exact === null ? null : exact + piece.exact;
+      lenient = lenient === null || piece.lenient === null ? null : lenient + piece.lenient;
+      i = piece.end;
+      const leadingQuote = at === start && (text[at] === "'" || text[at] === '"');
+      if (mode.apart && !bash && leadingQuote && i < n && !SPLIT_BREAK.test(text[i])) {
+        apartAfter = true;
+        break;
+      }
+    }
+    const value = exact ?? lenient;
+    out.push(!touched || value === null ? text.slice(start, Math.min(i, n)) : value);
+    if (apartAfter) out.push(" ");
+  }
+  return out.join("");
+}
+function keepEscapedDash(text) {
+  return text.replace(/`\r?\n/g, " ").replace(/`([\w.\-])/g, "$1").replace(/`./g, "");
+}
+function splitViews(command, joined, tool) {
+  const ps = tool === "PowerShell";
+  const texts = ps ? [command, joined, keepEscapedDash(command)] : [command, joined];
+  const modes = ps ? [{}, { apart: true }] : [{}];
+  return texts.flatMap((text) => modes.map((mode) => joinSplitWords(text, tool, mode)));
 }
 var SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
 function matchSegmentRow(part) {
@@ -1721,10 +2012,10 @@ var REDIR_OPS = String.raw`&>>?|<<<|>>|>\||>&|<&|<>|>(?!\()|(?<!<)<(?![<(])`;
 var redirectRegex = (tool) => {
   const ps = tool === "PowerShell";
   const quoted = (ps ? PS_QUOTED : BASH_QUOTED).source;
-  const plain = ps ? String.raw`(?:[^\s;&|<>()'"\x60$]|\$(?![({]))` : String.raw`(?:[^\s;&|<>()'"\\\x60$]|\$(?![({]))`;
+  const plain2 = ps ? String.raw`(?:[^\s;&|<>()'"\x60$]|\$(?![({]))` : String.raw`(?:[^\s;&|<>()'"\\\x60$]|\$(?![({]))`;
   const fd = String.raw`(?:(?<![^\s;&|(])${ps ? String.raw`(?:\d+|\*)` : String.raw`(?:\d+|\{\w+\})`})?`;
   const subst = String.raw`\$\((?:[^()]|\([^()]*\)){0,300}\)|\$\{[^{}\s]*\}` + (ps ? "" : "|`[^`]{0,300}`");
-  return new RegExp(`(${quoted})|${fd}(?:${REDIR_OPS})[ \\t]*(?=((?:${quoted}|${subst}|${plain})+))\\2(?![$\\x60(])`, "g");
+  return new RegExp(`(${quoted})|${fd}(?:${REDIR_OPS})[ \\t]*(?=((?:${quoted}|${subst}|${plain2})+))\\2(?![$\\x60(])`, "g");
 };
 var REDIRECT_RES = { Bash: redirectRegex("Bash"), PowerShell: redirectRegex("PowerShell") };
 var heredocRegex = (tool) => {
@@ -1750,15 +2041,16 @@ var GUARDED_VERBS = [
 ];
 var RAW_ONLY = [/(?:>|of=)\s*\/dev\/(?:sd|nvme|disk|hd)/i, /\[(?:System\.)?IO\.Directory\]::Delete/i];
 function namesGuardedVerb(command, tool) {
-  return [command, normalizeEscapes(command, tool)].some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))) || RAW_ONLY.some((p) => p.test(view)));
+  const joined = normalizeEscapes(command, tool);
+  return [command, joined, ...splitViews(command, joined, tool)].some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))) || RAW_ONLY.some((p) => p.test(view)));
 }
-function unparsedRedirect(bare) {
+function unparsedRedirect(bare2) {
   let found = false;
-  bare.replace(UNPARSED_REDIRECT_RE, (m, quoted) => {
+  bare2.replace(UNPARSED_REDIRECT_RE, (m, quoted) => {
     if (quoted === void 0) found = true;
     return m;
   });
-  if (!found || !GUARDED_VERBS.some((words) => words.every((w) => w.test(bare)))) return null;
+  if (!found || !GUARDED_VERBS.some((words) => words.every((w) => w.test(bare2)))) return null;
   return "unparsed redirect target";
 }
 function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true) {
@@ -1798,6 +2090,7 @@ function readCommand(command, depth, tool, heredocs) {
   let hit = null;
   let failed = null;
   if (depth === 0) lineDeadline = 0;
+  if (depth === 0) payloadMemo.clear();
   if (depth > 0 && lineDeadline && performance.now() > lineDeadline) return LINE_BUDGET_PATTERN;
   const overBar = depth === 0 && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
   if (depth === 0) wholeCommandOverBar = overBar;
@@ -1839,19 +2132,19 @@ function namesLineCall(command, tool) {
 }
 function classifyNeutralized(command, tool, failed, depth = 0) {
   if (tool === "PowerShell" || wholeCommandOverBar) return null;
-  const bare = neutralizeHeredocBodies(command);
-  if (bare === command) return null;
+  const bare2 = neutralizeHeredocBodies(command);
+  if (bare2 === command) return null;
   try {
-    return classifyShell(bare, depth, tool, false) ?? classifyUncommented(bare, tool, failed, depth, false);
+    return classifyShell(bare2, depth, tool, false) ?? classifyUncommented(bare2, tool, failed, depth, false);
   } catch (err) {
     return failed ?? parseErrorPattern(err);
   }
 }
 function classifyUncommented(command, tool, failed, depth = 0, heredocs = true) {
-  const bare = uncommented(command, tool);
-  if (bare === command) return null;
+  const bare2 = uncommented(command, tool);
+  if (bare2 === command) return null;
   try {
-    return classifyShell(bare, depth, tool, heredocs);
+    return classifyShell(bare2, depth, tool, heredocs);
   } catch (err) {
     return failed ?? parseErrorPattern(err);
   }
@@ -1866,27 +2159,36 @@ function classifyShell(command, depth, tool, heredocs = true) {
   const hit = classifyText(command, depth, tool, heredocs);
   if (hit || typeof command !== "string") return hit;
   const joined = normalizeEscapes(command, tool);
-  const variants = [.../* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)])];
+  const oldVariants = /* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)]);
+  const variants = [.../* @__PURE__ */ new Set([...oldVariants, ...splitViews(command, joined, tool)])];
   for (const text of variants.slice(1)) {
     const joinedHit = classifyText(text, depth, tool, heredocs);
     if (joinedHit) return joinedHit;
   }
   if (!/[<>]/.test(command)) return null;
   let lastBare = command;
+  const joinBares = [];
   for (const text of variants) {
-    const bare = stripRedirects(text, tool);
-    if (bare === text) continue;
-    lastBare = bare;
-    const bareHit = classifyText(bare, depth, tool, heredocs);
+    const bare2 = stripRedirects(text, tool);
+    if (bare2 === text) continue;
+    if (oldVariants.has(text)) lastBare = bare2;
+    else joinBares.push(bare2);
+    const bareHit = classifyText(bare2, depth, tool, heredocs);
     if (bareHit) return bareHit;
   }
-  return unparsedRedirect(lastBare);
+  const unparsed = unparsedRedirect(lastBare);
+  if (unparsed) return unparsed;
+  for (const bare2 of joinBares) {
+    const hit2 = unparsedRedirect(bare2);
+    if (hit2) return hit2;
+  }
+  return null;
 }
 function classifyQuotesKept(command, tool = "Bash") {
   if (!command || typeof command !== "string") return null;
   const patterns = tool === "PowerShell" ? [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS] : DESTRUCTIVE_PATTERNS;
   const joined = normalizeEscapes(command, tool);
-  for (const text of /* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)])) {
+  for (const text of /* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool), ...splitViews(command, joined, tool)])) {
     const scan = normalizeGitGlobalOptions(normalizeGitWrappers(text));
     for (const p of patterns) if (p.re.test(scan)) return p.name;
     for (const mark of [";", " "]) {
@@ -1895,6 +2197,14 @@ function classifyQuotesKept(command, tool = "Bash") {
     }
   }
   return null;
+}
+var payloadMemo = /* @__PURE__ */ new Map();
+function readPayload(text, depth, tool, heredocs) {
+  const key = `${depth}\0${tool}\0${heredocs ? 1 : 0}\0${text}`;
+  if (payloadMemo.has(key)) return payloadMemo.get(key) ?? null;
+  const hit = classifyDestructive(text, depth, tool, heredocs);
+  payloadMemo.set(key, hit);
+  return hit;
 }
 function classifyText(command, depth, tool, heredocs = true) {
   if (!command || typeof command !== "string") return null;
@@ -1914,11 +2224,11 @@ function classifyText(command, depth, tool, heredocs = true) {
     const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
     if (interpHit) return interpHit;
     const payloads = [
-      ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }] : []),
+      ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }, ...w.alt && w.alt !== w.payload ? [{ text: w.alt, tool }] : []] : []),
       ...substitutions.map((s) => ({ text: s, tool }))
     ];
     for (const payload of payloads) {
-      const inner = classifyDestructive(payload.text, depth + 1, payload.tool, heredocs);
+      const inner = readPayload(payload.text, depth + 1, payload.tool, heredocs);
       if (inner) return inner;
     }
   }
@@ -1951,10 +2261,10 @@ var SESSION_ID2 = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
 function bashRmPath(command) {
   const m = BASH_RM.exec(command);
   if (!m) return null;
-  const [, single, double, bare] = m;
-  if (bare !== void 0 && bare.includes("\\")) return null;
+  const [, single, double, bare2] = m;
+  if (bare2 !== void 0 && bare2.includes("\\")) return null;
   if (double !== void 0 && /\\[\\$`"]|\\$/.test(double)) return null;
-  return single ?? double ?? bare ?? null;
+  return single ?? double ?? bare2 ?? null;
 }
 function powershellPath(command) {
   const head = PS_HEAD.exec(command);
