@@ -1108,7 +1108,17 @@ var accountHome = () => {
   }
 };
 var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
-var decisionKey = ({ repo = REPO, pr, branch }) => pr !== void 0 && pr !== null ? `${repo}#${pr}` : `${repo}@${branch}`;
+var PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+var repoSpelling = (repo) => {
+  if (repo === null || repo === "") return REPO;
+  if (typeof repo !== "string") return repo;
+  if (repo.toLowerCase() === REPO.toLowerCase()) return REPO;
+  return PLAIN_OWNER_NAME.test(repo) ? repo.toLowerCase() : repo;
+};
+var decisionKey = ({ repo = REPO, pr, branch }) => {
+  const r = repoSpelling(repo);
+  return pr !== void 0 && pr !== null ? `${r}#${pr}` : `${r}@${branch}`;
+};
 var LOG_MAX_BYTES = 5 * 1024 * 1024;
 var empty = () => ({ version: 1, offers: {}, decisions: {}, misses: {} });
 var idOf = ({ step, key, head }) => `${step}
