@@ -28,6 +28,11 @@ type Opts = {
   answer?: string | 'dismiss'
   drop?: boolean
   store?: Record<string, unknown>
+  // Stage 3: the session state the idle poll reads, what the compact does, and what happens to the resume text.
+  status?: 'idle' | 'busy' | 'waiting' | 'absent'
+  compact?: 'ok' | 'skip' | 'throw' | 'hang'
+  dropResume?: boolean
+  onGuard?: () => void
 }
 
 // Stage 2: the handoff file fact. The mock disk is a map of path to text and mtime.
@@ -40,7 +45,7 @@ const yamlOf = (o: { sid?: string; status?: string; outcome?: string; url?: stri
 const world = (on: On, o: Opts = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const env: Record<string, string> = { USERPROFILE: 'C:/home', ...(o.env ?? {}) }
-  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0 }
+  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[] }
   on('env.get', (_$, e) => ({ value: env[e.name] }))
   on('env.set', (_$, e) => {
     env[e.name] = e.value
@@ -51,7 +56,15 @@ const world = (on: On, o: Opts = {}) => {
   on('session.cwd', () => ({ value: 'C:/r' }))
   on('session.root', () => ({ value: 'C:/r' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000, ...(o.tokens === null ? {} : { tokens: o.tokens ?? 520_000 }) }, rateLimits: [] } as never }))
-  on('session.info', () => ({ value: { state: { status: 'idle' } } as never }))
+  const live = { status: o.status ?? 'idle', compact: o.compact ?? 'ok', guard: o.guard ?? 'clear' }
+  on('session.info', () => ({ value: (live.status === 'absent' ? {} : { state: { status: live.status } }) as never }))
+  on('session.compact', async () => {
+    seen.events.push('compact')
+    if (live.compact === 'throw') throw new Error('compact rejected')
+    if (live.compact === 'hang') await new Promise(() => undefined)
+    if (live.compact === 'skip') return { value: { skip: 'a classic hook blocked it' } as never }
+    return { value: { messages: [], tokensBefore: 520_000, tokensAfter: 30_000 } as never }
+  })
   // A versioned store: the compare-and-set of plan 3.2.
   const kv = new Map<string, { value: unknown; version: number }>(Object.entries(o.store ?? {}).map(([k, v]) => [k, { value: v, version: 1 }]))
   on('store.get', (_$, e) => {
@@ -104,7 +117,8 @@ const world = (on: On, o: Opts = {}) => {
   on('process.run', (_$, e) => {
     if (!e.argv.some(p => p.includes('ctx-cycle-guard'))) return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     seen.guardRuns += 1
-    const reply = o.guard ?? 'clear'
+    o.onGuard?.()
+    const reply = live.guard
     if (reply === 'throw') throw new Error('spawn failed')
     const out = (exitCode: number, stdout: string) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (reply === 'exit1') return out(1, '')
@@ -120,11 +134,13 @@ const world = (on: On, o: Opts = {}) => {
   })
   on('prompt.submit', (_$, e) => {
     seen.submits.push({ text: e.text, consent: (e as { consent?: string }).consent })
-    return (o.drop === true ? { drop: 'refused' } : { text: e.text }) as never
+    const isResume = e.text.startsWith('Context resume')
+    if (isResume) seen.events.push('resume')
+    return ((isResume ? o.dropResume === true : o.drop === true) ? { drop: 'refused' } : { text: e.text }) as never
   })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
-  return { clock, seen, env, kv, disk }
+  return { clock, seen, env, kv, disk, live }
 }
 
 const start = ($: Engine, isInteractive = true) => $.session.start({ cwd: 'C:/r', surface: isInteractive ? 'terminal' : null, isInteractive } as never)
@@ -353,5 +369,182 @@ describe('ctx-cycle handoff check (engine)', () => {
     w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
     await turn($, { agentId: 'sub-1' })
     expect(phaseOf(w)).toBe('handoff')
+  })
+})
+
+// Stage 3: the idle poll, the compact and the resume. C6 idle only, C7 one compact and the compare-and-set race, C8 no resume after a skip,
+// C9 one resume, C10 three tries, C16 the guard just before the compact, C18 a dropped resume, C19 reload in resuming, C21 the compacting deadline.
+const POLL = 2000
+const toReady = async ($: Engine, w: ReturnType<typeof world>) => {
+  await tapped($, w)
+  w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+  await turn($)
+  expect(phaseOf(w)).toBe('ready')
+}
+const pollOnce = async (w: ReturnType<typeof world>) => {
+  await w.clock.advance(POLL)
+  await w.clock.advance(1)
+}
+const resumes = (w: ReturnType<typeof world>) => w.seen.submits.filter(s => s.text.startsWith('Context resume'))
+
+describe('ctx-cycle compact and resume (engine)', () => {
+  test('S1 ready and idle with a clear guard: one compact, then one resume with consent, in that order', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'resume'])
+    expect(phaseOf(w)).toBe('resuming')
+    expect(resumes(w)[0].consent).toBeTruthy()
+    expect(resumes(w)[0].text).toContain('https://app.notion.com/p/abc')
+    expect(resumes(w)[0].text).toContain('resume-handoff')
+  })
+
+  for (const status of ['busy', 'waiting', 'absent'] as const) {
+    test(`C6 a ${status} session never compacts; once idle it does`, async ($, on) => {
+      const w = world(on, { status })
+      await toReady($, w)
+      await pollOnce(w)
+      await pollOnce(w)
+      expect(w.seen.events).toEqual([])
+      w.live.status = 'idle'
+      await pollOnce(w)
+      expect(w.seen.events).toEqual(['compact', 'resume'])
+    })
+  }
+
+  test('C16 a guard that turns deferred at the poll holds the compact; clear again, it runs', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.live.guard = 'deferred'
+    await pollOnce(w)
+    expect(w.seen.events).toEqual([])
+    expect(phaseOf(w)).toBe('ready')
+    w.live.guard = 'clear'
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'resume'])
+  })
+
+  test('C7 another copy that writes the record between the guard and the compact wins: no compact from this copy', async ($, on) => {
+    let bump = false
+    const w = world(on, {
+      onGuard: () => {
+        if (!bump) return
+        const row = w.kv.get(`ctx-cycle:${SID}`)
+        if (row !== undefined) w.kv.set(`ctx-cycle:${SID}`, { value: row.value, version: row.version + 1 })
+      },
+    })
+    await toReady($, w)
+    bump = true
+    await pollOnce(w)
+    expect(w.seen.events).toEqual([])
+  })
+
+  test('C7 C9 a later answer turn and a second poll cause no second compact and no second resume', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    await pollOnce(w)
+    await turn($)
+    await pollOnce(w)
+    await turn($)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'resume'])
+    expect(w.seen.asks.length).toBe(1)
+  })
+
+  test('C9 the first answer turn after the resume closes the cycle (done); the next one returns it to idle', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    await pollOnce(w)
+    await turn($)
+    expect(phaseOf(w)).toBe('done')
+    await turn($)
+    expect(phaseOf(w)).toBe('idle')
+  })
+
+  test('C8 a skipped compact fails the cycle: no resume, the owner variable cleared, Dave told', async ($, on) => {
+    const w = world(on, { compact: 'skip' })
+    await toReady($, w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact'])
+    expect(phaseOf(w)).toBe('failed')
+    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+    expect(w.seen.toasts.some(t => /skipped/i.test(t))).toBe(true)
+  })
+
+  test('C10 a rejected compact tries again, and the third rejection fails the cycle', async ($, on) => {
+    const w = world(on, { compact: 'throw' })
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('ready')
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('ready')
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'compact', 'compact'])
+    expect(phaseOf(w)).toBe('failed')
+    await pollOnce(w)
+    expect(w.seen.events.length).toBe(3)
+    expect(resumes(w)).toEqual([])
+  })
+
+  test('C21 a compact that never answers fails the cycle after 5 minutes and sends no resume', async ($, on) => {
+    const w = world(on, { compact: 'hang' })
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('compacting')
+    await w.clock.advance(5 * 60_000 + 1000)
+    expect(phaseOf(w)).toBe('failed')
+    expect(resumes(w)).toEqual([])
+  })
+
+  test('C18 a dropped resume text fails the cycle and clears the owner variable', async ($, on) => {
+    const w = world(on, { dropResume: true })
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('failed')
+    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+  })
+
+  test('C15 a refused turn after the resume was sent fails the cycle', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    await pollOnce(w)
+    await turn($, { reason: 'refusal' })
+    expect(phaseOf(w)).toBe('failed')
+  })
+
+  test('C19 a reload while resuming with no resume sent fails the cycle and sends nothing', async ($, on) => {
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
+    await start($)
+    expect(phaseOf(w)).toBe('failed')
+    expect(resumes(w)).toEqual([])
+    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+  })
+
+  test('C20 a ready record older than 30 minutes at a reload fails and never compacts', async ($, on) => {
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 50, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
+    await start($)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('failed')
+    expect(w.seen.events).toEqual([])
+  })
+
+  test('C20 a ready record that is fresh at a reload resumes the poll and compacts', async ($, on) => {
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, handoff: { path: FILE, notionUrl: 'https://app.notion.com/p/abc', yamlPending: false } }
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await start($)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'resume'])
+  })
+
+  test('C5 a handoff file that went bad after ready (terminal status) holds the compact', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.disk.set(FILE, { text: yamlOf({ status: 'complete' }), mtimeMs: NOW + 6000 })
+    await pollOnce(w)
+    expect(w.seen.events).toEqual([])
+    expect(phaseOf(w)).toBe('ready')
   })
 })
