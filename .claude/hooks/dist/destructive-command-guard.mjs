@@ -805,6 +805,8 @@ function blankDocHeredocBody(command) {
 
 // src/shared/destructive-classifier.ts
 import { Script } from "node:vm";
+import { readFileSync, statSync } from "node:fs";
+import { homedir as homedir3 } from "node:os";
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
 var CHECKOUT_SWITCH_OPTIONS = String.raw`(?:track|no-track|detach|orphan)`;
@@ -1464,6 +1466,109 @@ function namesSegmentCall(command, tool) {
   }
   return null;
 }
+var DB_CLI = /(?<![\w.-])(?:Invoke-)?(?:psql|mysql|mariadb|sqlite3|sqlcmd|neonctl)(?:\.exe)?(?![\w-])/i;
+var DB_ANY = /psql|mysql|mariadb|sqlite3|sqlcmd|neonctl|dropdb/i;
+var DB_ADMIN_DROP = /(?<![\w.-])(?:dropdb(?:\.exe)?(?![\w-])|mysqladmin(?:\.exe)?(?![\w-])[^\n;&|]*\sdrop\b)/i;
+var DB_CD_WORD = /(?:^|[;&|\n({]\s*)(?:cd|pushd|chdir|sl|Set-Location|Push-Location)\s/i;
+var DB_DROP = /\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)\b|TRUNCATE(?:\s+(?!-)[\w"`[]|(?=["`[])))/i;
+var SQL_BLOCK_COMMENT = /\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\//g;
+var hasDbDrop = (sql) => DB_DROP.test(sql) || DB_DROP.test(sql.replace(SQL_BLOCK_COMMENT, " "));
+var DB_DROP_PATTERN = "DB drop inside a DB CLI call (DROP TABLE, DROP DATABASE, DROP SCHEMA, TRUNCATE)";
+var DB_FILE_PATTERN = "DB CLI call that reads a SQL file with a drop, or a file the guard cannot read";
+var DB_FILE_MAX = 1048576;
+var DB_FILE_FLAGS = {
+  // getopt: `-f x`, `-fx`, `-1f x` and `-Xf x` all read a file. `-F` (field separator) stays out: the match is case-sensitive.
+  // A quoted flag (`"-f" x`) and a long-option prefix (`--fil=x`) read a file too.
+  psql: /\s["']?(?:-[A-Za-z0-9]*f|--fil(?:e)?)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  sqlcmd: /\s["']?(?:-[Ii]nput[Ff]ile|--input-file|-i)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  sqlite3: /\s["']?-init["']?(?:=|\s+)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g
+};
+var DB_CLI_ALL = new RegExp(DB_CLI.source, "gi");
+var DB_FILE_REDIRECT = /(?<![<1-9])<(?![<(&])\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g;
+var DB_FILES_MAX = 8;
+function dbFileAsks(arg, afterCd, budget) {
+  const name = arg.replace(/^["']|["']$/g, "").trim();
+  if (name === "-" || name === "") return false;
+  if (/[$%`*?]/.test(name)) return true;
+  if (afterCd && !/^(?:[a-zA-Z]:|[\\/]|~)/.test(name)) return true;
+  if (/^[\\/]{2}/.test(name)) return true;
+  if (process.platform === "win32" && /^\/(?![a-zA-Z]\/)/.test(name)) return true;
+  try {
+    let file = name.replace(/^~(?=[\\/])/, homedir3());
+    if (process.platform === "win32") file = file.replace(/^\/([a-zA-Z])\//, "$1:/");
+    if (budget.names.has(file)) return false;
+    budget.names.add(file);
+    if (budget.names.size > DB_FILES_MAX) return true;
+    const info = statSync(file);
+    budget.bytes += info.size;
+    if (!info.isFile() || info.size > DB_FILE_MAX || budget.bytes > 2 * DB_FILE_MAX) return true;
+    const bytes = readFileSync(file);
+    if (bytes.includes(0)) return true;
+    return hasDbDrop(bytes.toString("utf8"));
+  } catch {
+    return true;
+  }
+}
+function blankQuoted(text) {
+  let out = "";
+  let open = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (!open) {
+      if (c === '"' || c === "'") open = c;
+      out += c;
+    } else if (c === open) {
+      open = "";
+      out += c;
+    } else {
+      out += " ";
+    }
+  }
+  return out;
+}
+function dbFileScan(view, orig, redirects, budget) {
+  const bounds = [];
+  let from = 0;
+  for (const cut of view.matchAll(/\r?\n|;|&&|\|\||\|/g)) {
+    bounds.push([from, cut.index]);
+    from = cut.index + cut[0].length;
+  }
+  bounds.push([from, view.length]);
+  const firstCd = view.search(DB_CD_WORD);
+  const hit = (m, at, afterCd, isRedirect, sqlcmd) => {
+    const stop = at + (m.index ?? 0) + m[0].length;
+    const arg = orig.slice(stop - m[1].length, stop);
+    if (isRedirect && redirects === "path" && !/[./\\$~]/.test(arg)) return false;
+    return (sqlcmd && !isRedirect ? arg.split(",") : [arg]).some((f) => dbFileAsks(f, afterCd, budget));
+  };
+  for (const [a, b] of bounds) {
+    const seg = view.slice(a, b);
+    const words = [...seg.matchAll(DB_CLI_ALL)];
+    if (words.length === 0) continue;
+    const afterCd = firstCd >= 0 && firstCd < a + (words[0].index ?? 0);
+    for (const m of seg.matchAll(DB_FILE_REDIRECT)) if (hit(m, a, afterCd, true, false)) return true;
+    for (let w = 0; w < words.length; w += 1) {
+      const start = a + (words[w].index ?? 0);
+      const end = w + 1 < words.length ? a + (words[w + 1].index ?? 0) : b;
+      const program = words[w][0].toLowerCase().replace(/^invoke-/, "").replace(/\.exe$/, "");
+      const re = DB_FILE_FLAGS[program];
+      if (!re) continue;
+      for (const m of view.slice(start, end).matchAll(re)) if (hit(m, start, afterCd, false, program === "sqlcmd")) return true;
+    }
+  }
+  return false;
+}
+function namesDbDrop(command, tool) {
+  if (typeof command !== "string" || !DB_ANY.test(command)) return null;
+  const text = tool === "PowerShell" ? command : blankDocHeredocBody(command);
+  if (DB_ADMIN_DROP.test(text)) return DB_DROP_PATTERN;
+  if (!DB_CLI.test(text)) return null;
+  const joined = text.replace(/[\\`]\r?\n/g, " ");
+  if (hasDbDrop(text) || hasDbDrop(joined)) return DB_DROP_PATTERN;
+  const budget = { names: /* @__PURE__ */ new Set(), bytes: 0 };
+  if (dbFileScan(blankQuoted(joined), joined, "all", budget) || dbFileScan(joined, joined, "path", budget)) return DB_FILE_PATTERN;
+  return null;
+}
 var PS_HERE_OPENER = /@['"](?:[^\S\r\n]|\u0085)*\r?\n/y;
 function uncommented(text, tool = "Bash") {
   const ps = tool === "PowerShell";
@@ -1645,7 +1750,7 @@ function readCommand(command, depth, tool, heredocs) {
   }
   if (hit || typeof command !== "string") return hit ?? failed;
   if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? failed ?? (overBar && namesGuardedVerb(command, tool) ? BIG_HEREDOC_PATTERN : null) ?? namesLineCall(command, tool);
+  return namesSegmentCall(command, tool) ?? namesDbDrop(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? failed ?? (overBar && namesGuardedVerb(command, tool) ? BIG_HEREDOC_PATTERN : null) ?? namesLineCall(command, tool);
 }
 var LOST_STATE_HINTS = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\]|\\[\s\S])*\\'/]];
 var lostState = (text) => LOST_STATE_HINTS.some((all) => all.every((w) => w.test(text)));
@@ -1776,7 +1881,7 @@ var OVERRIDE_IGNORED_NOTE = "A typed SKIP_ override is ignored in an unattended 
 
 // src/shared/scoped-cleanup.ts
 import { execFileSync } from "child_process";
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
+import { lstatSync, readdirSync, readFileSync as readFileSync2, realpathSync, statSync as statSync2 } from "fs";
 import { tmpdir } from "os";
 import * as nodePath from "path";
 var BASH_RM = /^rm[ \t]+(?:-rf|-fr|-r[ \t]+-f|-f[ \t]+-r)[ \t]+(?:'([^']*)'|"([^"]*)"|([^\s'"]+))$/;
@@ -1940,8 +2045,8 @@ function realOf(p, ctx) {
 function readSmall(p) {
   if (kindOf(p) !== "file") return null;
   try {
-    if (statSync(p).size > 4096) return null;
-    const text = readFileSync(p, "utf8");
+    if (statSync2(p).size > 4096) return null;
+    const text = readFileSync2(p, "utf8");
     return text.includes("\0") ? null : text;
   } catch {
     return null;
