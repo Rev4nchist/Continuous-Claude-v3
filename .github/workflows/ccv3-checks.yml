@@ -786,7 +786,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
-            semgrep scan --config p/default --metrics=off --json --output /src/.semgrep.json --quiet
+            semgrep scan --config p/default --exclude scripts/ratchets/semgrep-ccv3 --metrics=off --json --output /src/.semgrep.json --quiet
           mv .semgrep.json "$RUNNER_TEMP/semgrep.json"
       - name: Semgrep ratchet
         run: node scripts/ratchets/scan-ratchet.mjs --tool semgrep --report "$RUNNER_TEMP/semgrep.json" --baseline scripts/ratchets/semgrep-baseline.json --changed "$RUNNER_TEMP/changed.txt"

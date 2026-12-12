@@ -5,9 +5,11 @@
 //   RS2 pre-pr does not run repo-shape for a file it reads
 //   RS3 a moved sentence still stands in a bot prompt (two sources of truth: the prompt drifts from the rule)
 //   RS4 a moved rule has no enforcer left (rule file or ratchet missing)
+//   RS5 the p/default scan reads the rule-pack fixtures (a planted violation counts as a new finding, PR 1064 CI red)
+//   RS6 a real file sits in the rule-pack folder, where the p/default exclude would hide it
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gatesFor } from '../github/pre-pr.mjs';
@@ -71,6 +73,23 @@ test('RS3: the moved sentences are gone from both bot configs', () => {
   const greptile = JSON.parse(read('.greptile/config.json'));
   const idsLeft = (greptile.rules || []).map((r) => r.id);
   for (const gone of ['settings-template', 'no-rules-dir']) assert.ok(!idsLeft.includes(gone), `.greptile/config.json still has rule ${gone}`);
+});
+
+test('RS5: the p/default scan skips the rule-pack folder, where fixtures hold planted violations', () => {
+  const scan = step(job('semgrep'), 'semgrep scan (p/default)');
+  assert.ok(live(scan, '--config p/default'), 'the p/default scan step is missing or only in a comment');
+  assert.ok(live(scan, '--exclude scripts/ratchets/semgrep-ccv3'), 'the p/default scan reads the fixtures: a planted shell: true counts as a new finding');
+});
+
+test('RS6: every file in the rule-pack folder is a rule or the fixture of a rule, so the exclude hides no real code', () => {
+  const dir = path.join(ROOT, 'scripts', 'ratchets', 'semgrep-ccv3');
+  const files = readdirSync(dir);
+  const rules = new Set(files.filter((f) => f.endsWith('.yml')).map((f) => f.slice(0, -4)));
+  assert.ok(rules.size >= 6, `expected at least six rules, found ${rules.size}`);
+  for (const f of files) {
+    if (f.endsWith('.yml')) continue;
+    assert.ok(rules.has(f.slice(0, f.lastIndexOf('.'))), `${f} is neither a .yml rule nor a fixture with the same base name as a .yml rule`);
+  }
 });
 
 test('RS4: each moved rule has its enforcer in the tree', () => {
