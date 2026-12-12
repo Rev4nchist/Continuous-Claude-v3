@@ -20,7 +20,7 @@
  * Exit: 0 no regression, 1 regression, 2 bad input (unreadable or malformed report or baseline).
  * Node builtins only.
  */
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -87,6 +87,32 @@ export function semgrepCounts(report) {
 }
 
 const slashes = (p) => String(p).replace(/\\/g, '/');
+
+// A suppression comment hides a finding the scan would report. The directive is a comment marker followed at once by the word:
+// a string or a comment that only names the word is not one. Comment forms: //, #, /*, <!--.
+const NOSEM_DIRECTIVE = /(?:\/\/|#|\/\*|<!--)\s*nosem(?:grep)?\b/;
+const NOSEM_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Semgrep report -> { 'nosemgrep|<path>': number of directive lines } for the files the scan listed in paths.scanned.
+ * A listed file that is missing, too big or unreadable is skipped. Read from disk under `root`: a suppressed finding is not in the report.
+ */
+export function nosemgrepCounts(report, root) {
+  const counts = {};
+  for (const file of report?.paths?.scanned ?? []) {
+    const abs = path.resolve(root, file);
+    let text;
+    try {
+      if (!existsSync(abs) || statSync(abs).size > NOSEM_MAX_BYTES) continue;
+      text = readFileSync(abs, 'utf8');
+    } catch {
+      continue;
+    }
+    const n = text.split(/\r?\n/).filter((line) => NOSEM_DIRECTIVE.test(line)).length;
+    if (n) counts[`nosemgrep|${slashes(file)}`] = n;
+  }
+  return counts;
+}
 
 /**
  * `p` relative to `root`, with forward slashes and no leading slash; null when `p` is not under `root`.
@@ -236,10 +262,13 @@ export function run(argv, log = console.log) {
   const report = readJson(opts.report, 'report');
   const osv = opts.tool === 'osv' ? osvReport(report, opts.root) : null;
   const current = osv ? osv.counts : opts.tool === 'trivy' ? trivyCounts(report) : semgrepCounts(report);
+  // semgrep: the nosemgrep comments are a second set of keys with their own section in the baseline, so they never count as findings.
+  const nosem = opts.tool === 'semgrep' ? nosemgrepCounts(report, opts.root) : null;
   if (opts.update) {
     const keys = Object.keys(current).sort();
     const counts = Object.fromEntries(keys.map((k) => [k, current[k]]));
     const out = { tool: opts.tool, reason: opts.reason, total: keys.reduce((s, k) => s + counts[k], 0), counts };
+    if (nosem) out.nosemgrep = Object.fromEntries(Object.keys(nosem).sort().map((k) => [k, nosem[k]]));
     // osv: every id of each key, so a group that gains an id later still matches (remapOsvKeys).
     if (osv) out.ids = Object.fromEntries(keys.map((k) => [k, osv.ids[k]]));
     writeFileSync(opts.baseline, JSON.stringify(out, null, 2) + '\n', 'utf8');
@@ -253,6 +282,13 @@ export function run(argv, log = console.log) {
   const changed = opts.changed ? readChanged(opts.changed) : null;
   const matched = osv ? remapOsvKeys(current, osv.ids, base) : current;
   const { regressions, drift, fixed } = compare(matched, base.counts, changed);
+  // A nosemgrep comment in a file the PR did not change is not new: only a changed file blocks. A baseline with no section holds none.
+  if (nosem) {
+    const n = compare(nosem, base.nosemgrep && typeof base.nosemgrep === 'object' ? base.nosemgrep : {}, changed);
+    regressions.push(...n.regressions);
+    drift.push(...n.drift);
+    fixed.push(...n.fixed);
+  }
   const total = Object.values(current).reduce((s, n) => s + n, 0);
   for (const r of regressions) log(`NEW  ${r.key}  (baseline ${r.was}, now ${r.now})`);
   for (const d of drift) log(`DRIFT ${d.key}  (baseline ${d.was}, now ${d.now}; file not changed here, not blocking)`);

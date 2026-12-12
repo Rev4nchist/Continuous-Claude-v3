@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { trivyCounts, semgrepCounts, osvCounts, osvReport, remapOsvKeys, relativeTo, keyFile, compare, run, InputError } from './scan-ratchet.mjs';
+import { trivyCounts, semgrepCounts, nosemgrepCounts, osvCounts, osvReport, remapOsvKeys, relativeTo, keyFile, compare, run, InputError } from './scan-ratchet.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./scan-ratchet.mjs', import.meta.url));
 
@@ -335,4 +335,55 @@ test('cli: --update refuses to record a baseline from a Semgrep scan of no files
   const res = cli(['--tool', 'semgrep', '--report', join(dir, 'r.json'), '--baseline', base, '--update', '--reason', 'test']);
   assert.equal(res.status, 2, res.stdout + res.stderr);
   assert.equal(existsSync(base), false, 'a baseline was written from an empty scan');
+});
+
+// Card semgrep-ccv3-followups, gap 3 (counsel on llm-rules-to-semgrep): a nosemgrep comment hides a finding and no gate counted them.
+// Failure modes: a new directive passes unseen (N2); a prose mention counts and blocks (N1); a directive already in the baseline blocks (N3);
+// a baseline with no nosemgrep section lets every directive through (N4); a scanned file that is gone crashes the run (N5); --update drops the section (N6).
+const NS = 'no' + 'semgrep'; // the directive word, split so this test file holds no directive comment itself
+const nosemReport = (scanned) => ({ results: [], errors: [], paths: { scanned } });
+const nosemDir = (files, baseline) => {
+  const dir = tmp({ ...files, 'r.json': nosemReport(Object.keys(files)), 'base.json': { tool: 'semgrep', total: 0, counts: {}, ...(baseline ? { nosemgrep: baseline } : {}) } });
+  return { dir, args: ['--tool', 'semgrep', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir] };
+};
+
+test('N1 nosemgrepCounts: counts the directive comment forms, not prose that names the word', () => {
+  const dir = tmp({
+    'a.js': `// ${NS}: rule.a\nconst x = 1; // ${NS}\n`,
+    'b.py': `# ${NS}: rule.b\nprint("a ${NS} mention in a string")\n# the ${NS} word inside prose does not count\n`,
+    'c.html': `<!-- ${NS} -->\n/* ${NS}: r */\n`,
+  });
+  const c = nosemgrepCounts(nosemReport(['a.js', 'b.py', 'c.html']), dir);
+  assert.deepEqual(c, { 'nosemgrep|a.js': 2, 'nosemgrep|b.py': 1, 'nosemgrep|c.html': 2 });
+});
+
+test('N2 cli: a new nosemgrep comment fails and names the file', () => {
+  const { args } = nosemDir({ 'a.js': `spawn(x); // ${NS}: rule.a\n` }, {});
+  const logs = [];
+  assert.equal(run(args, (l) => logs.push(l)), 1, logs.join('\n'));
+  assert.match(logs.join('\n'), /NEW\s+nosemgrep\|a\.js/);
+});
+
+test('N3 cli: a nosemgrep comment already in the baseline passes; a second one in the same file fails', () => {
+  const one = nosemDir({ 'a.js': `// ${NS}: rule.a\n` }, { 'nosemgrep|a.js': 1 });
+  assert.equal(run(one.args, () => {}), 0);
+  const two = nosemDir({ 'a.js': `// ${NS}: rule.a\n// ${NS}: rule.b\n` }, { 'nosemgrep|a.js': 1 });
+  assert.equal(run(two.args, () => {}), 1);
+});
+
+test('N4 cli: a baseline with no nosemgrep section treats every directive as new', () => {
+  const { args } = nosemDir({ 'a.js': `// ${NS}\n` }, null);
+  assert.equal(run(args, () => {}), 1);
+});
+
+test('N5 cli: a scanned path that is not on disk is skipped, not a crash', () => {
+  const dir = tmp({ 'r.json': nosemReport(['gone.js']), 'base.json': { tool: 'semgrep', total: 0, counts: {}, nosemgrep: {} } });
+  assert.equal(run(['--tool', 'semgrep', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir], () => {}), 0);
+});
+
+test('N6 cli: --update writes the nosemgrep section, and a plain run after it passes', () => {
+  const { dir, args } = nosemDir({ 'a.js': `// ${NS}: rule.a\n` }, {});
+  assert.equal(run([...args, '--update', '--reason', 'test'], () => {}), 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'base.json'), 'utf8')).nosemgrep, { 'nosemgrep|a.js': 1 });
+  assert.equal(run(args, () => {}), 0);
 });
