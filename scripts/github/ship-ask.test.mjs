@@ -510,15 +510,16 @@ const WITHHELD = 'text withheld (it reads like the state line or an option). Rea
 test('SA14: land starts with Why, What it does, You will see, then one State line; with no summary it shows one defined line; the labels do not change', async () => {
   const m = await load();
   const { land, landWait, landSum, landWaitSum } = specsOf(m);
+  const STATE_NO_BAND = 'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads. Band unknown. Review: review none, recorded by dave.';
+  const NOT_READ_LINE = 'Suggestions: not read (no checked stamp for this head).';
   assert.deepEqual(landSum.question.split('\n'), [
-    `Why: ${SUM.problem}`, `What it does: ${SUM.change}`, `You will see: ${SUM.youWillSee}`,
-    'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads. Review: review none, recorded by dave.',
+    `Why: ${SUM.problem}`, `What it does: ${SUM.change}`, `You will see: ${SUM.youWillSee}`, STATE_NO_BAND, NOT_READ_LINE,
   ]);
   const wait = landWaitSum.question.split('\n');
   assert.equal(wait.length, 5);
   assert.match(wait[3], /^State: PR #349 is NOT READY at ccccccc: /);
   assert.equal(wait[4], 'Not ready: CI is still running.');
-  assert.deepEqual(land.question.split('\n'), [NO_SUMMARY, 'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads. Review: review none, recorded by dave.']);
+  assert.deepEqual(land.question.split('\n'), [NO_SUMMARY, STATE_NO_BAND, NOT_READ_LINE]);
   assert.equal(landWait.question.split('\n').length, 3);
   // The READY sentence about the gates left the question (seat Q5); the option description still says what runs.
   for (const s of [land, landSum]) {
@@ -530,8 +531,9 @@ test('SA14: land starts with Why, What it does, You will see, then one State lin
   assert.deepEqual(landSum.options, land.options, 'the summary changes no option');
   // One field missing: no empty line, the others stay.
   const two = m.landSpec({ ...LAND, summary: { ...SUM, youWillSee: null } }).question.split('\n');
-  assert.equal(two.length, 3);
+  assert.equal(two.length, 4);
   assert.match(two[2], /^State: /);
+  assert.equal(two[3], NOT_READ_LINE);
   assert.equal(m.landSpec({ ...LAND, summary: { problem: null, change: '  ', youWillSee: undefined } }).question.split('\n')[0], NO_SUMMARY);
 });
 
@@ -567,16 +569,17 @@ test('SA15b: READY, NOT READY and state: cannot hide behind an invisible charact
     ['a zero-width space inside an option label', 'Pick Land\u200B now.'],
   ]) {
     const lines = lineOf(text);
-    assert.deepEqual(lines.slice(0, -1), [`Why: ${WITHHELD}`], name);
-    assert.match(lines.at(-1), /^State: PR #349 is READY/, name);
+    assert.equal(lines.length, 3, name);
+    assert.equal(lines[0], `Why: ${WITHHELD}`, name);
+    assert.match(lines[1], /^State: PR #349 is READY/, name);
   }
   // Each of these characters is a line break or an invisible character in some viewer. None adds a line; none stays in the text.
   for (const [name, ch] of [['TAB', '\t'], ['VT', '\v'], ['FF', '\f'], ['CR', '\r'], ['LF', '\n'], ['NEL', '\u0085'], ['U+2028', '\u2028'], ['U+2029', '\u2029'], ['a zero-width space', '\u200B'], ['a bidi mark', '\u202E'], ['a private-use character', '\uE000']]) {
     const lines = lineOf(`first${ch}second`);
-    assert.equal(lines.length, 2, `${name}: no added line`);
+    assert.equal(lines.length, 3, `${name}: no added line`);
     assert.equal(lines[0], 'Why: first second', `${name} becomes one space`);
   }
-  assert.deepEqual(lineOf('\u200B\u2028\t'), [NO_SUMMARY, lineOf('x')[1]], 'a field of only unsafe characters is an empty field');
+  assert.deepEqual(lineOf('\u200B\u2028\t'), [NO_SUMMARY, lineOf('x')[1], lineOf('x')[2]], 'a field of only unsafe characters is an empty field');
   // Words that only look close pass.
   for (const ok of ['Already done in one step.', 'The readiness check was slow.', 'The state of the page is clear.', 'Not readying anything here.']) assert.equal(lineOf(ok)[0], `Why: ${ok}`);
   // "state:" anywhere means anywhere (seat R2): inside another word too. The cost is one marked line.
@@ -592,7 +595,7 @@ test('SA15b: READY, NOT READY and state: cannot hide behind an invisible charact
 test('SA15: a summary field cannot add a line, pass 200 characters, or pose as the state line or an option (seat L1)', async () => {
   const m = await load();
   const odd = m.landSpec({ ...LAND, summary: { problem: 'a "quoted" `path`\nINJECT\nmore', change: 'word '.repeat(80), youWillSee: 'x' } }).question.split('\n');
-  assert.equal(odd.length, 4);
+  assert.equal(odd.length, 5);
   assert.equal(odd[0], 'Why: a "quoted" `path` INJECT more');
   assert.ok(odd[1].length <= 'What it does: '.length + 200, String(odd[1].length));
   assert.ok(odd[1].endsWith('…'));
@@ -611,7 +614,7 @@ test('SA15: a summary field cannot add a line, pass 200 characters, or pose as t
       const q = withField(field, text);
       assert.ok(!q.includes(text), `${name} in ${field} is not shown`);
       const lines = q.split('\n');
-      assert.equal(lines.length, 4, `${name} in ${field}: its line stays, marked, with the other two and the State line`);
+      assert.equal(lines.length, 5, `${name} in ${field}: its line stays, marked, with the other two, the State line and the suggestions line`);
       assert.equal(lines.filter((l) => l.endsWith(`: ${WITHHELD}`)).length, 1, `${name} in ${field}: one line says the text is withheld`);
       assert.equal(lines.filter((l) => l.startsWith('State: ')).length, 1, `${name} in ${field}: one State line`);
     }
@@ -622,7 +625,7 @@ test('SA15: a summary field cannot add a line, pass 200 characters, or pose as t
   assert.match(withField('problem', 'Statements were hard to read.'), /Why: Statements were hard to read\./);
   const all = m.landSpec({ ...LAND, summary: { problem: 'READY', change: 'State: x', youWillSee: 'Keep open' } }).question.split('\n');
   assert.deepEqual(all.slice(0, 3), [`Why: ${WITHHELD}`, `What it does: ${WITHHELD}`, `You will see: ${WITHHELD}`], 'every field refused: three marked lines, never a silent drop');
-  assert.equal(all.length, 4);
+  assert.equal(all.length, 5);
 });
 
 // Card land-screen-band-suggestions: the Land question is the one sign-off screen. Band and reason on the State line, Impact in the
@@ -731,12 +734,12 @@ function landRepo() {
 }
 const SUMMARY_TEXT = 'Branch: feat/land\nProblem: Dave cannot see what the change is for.\nChange: The Land question now starts with a description.\nYou will see: Three plain lines.\nRisk: Low\n';
 /** Writes the summary file and a stamp for `head` under root. */
-async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw } = {}) {
+async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw, rows = [] } = {}) {
   const dir = path.join(root, '.claude', 'cache', 'pre-pr');
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'summary.md'), text);
   const { hashOf } = await import(pathToFileURL(path.join(HERE, 'lib', 'pr-summary.mjs')).href);
-  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), results: [{ step: 'summary', status, detail: 'x' }] }));
+  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), results: [{ step: 'summary', status, detail: 'x' }, ...rows] }));
 }
 /** The Land question of the real path, asked from cwd for a PR at `head`. The exit code must be 0. */
 function landQuestion(cwd, head) {
@@ -785,6 +788,28 @@ test('SA16: the real land path shows the summary only when its stamp binds to th
   await stampIn(repo, b);
   rmSync(path.join(repo, '.claude', 'cache', 'pre-pr', 'summary.md'));
   assert.match(landQuestion(repo, b), FALLBACK, 'a stamp with no summary file');
+});
+
+test('SL6: the real land path reads the band from the PR files and the suggestions from the stamp that binds to the head; a head it cannot read says so', async () => {
+  const { repo, g, b } = landRepo();
+  const rows = [{ step: 'coderabbit', status: 'PASS', detail: '2 finding(s) (2 minor), advisory only.' }, { step: 'osv', status: 'NOTE', detail: 'baseline 114, new 0, drift 9' }];
+  await stampIn(repo, b, { rows });
+  const q = landQuestion(repo, b).split('\n');
+  assert.equal(q.length, 5);
+  assert.match(q[3], /^State: PR #349 is READY at .{7}: mergeable clean, 0 open threads\. Band LOW \(score 0: 0 gate file\(s\)\)\. Review: /);
+  assert.equal(q[4], 'Suggestions, not blocking: coderabbit 2 findings (2 minor); osv 0 new.');
+  // A file of the land path lifts the band: the PR changes scripts/github/ship-ask.mjs (ignored by the temp repo, so it is added by force).
+  mkdirSync(path.join(repo, 'scripts', 'github'), { recursive: true });
+  writeFileSync(path.join(repo, 'scripts', 'github', 'ship-ask.mjs'), 'export const x = 1;\n');
+  g(repo, 'add', '-f', 'scripts/github/ship-ask.mjs');
+  g(repo, 'commit', '-q', '-m', 'land path file');
+  const high = g(repo, 'rev-parse', 'HEAD');
+  await stampIn(repo, high, { rows });
+  assert.match(landQuestion(repo, high).split('\n')[3], /Band HIGH \(score \d+: /);
+  // A head this repo does not hold: no band, no stamp. Both lines say so, and the question is still asked.
+  const lost = landQuestion(repo, 'e'.repeat(40)).split('\n');
+  assert.match(lost[lost.length - 2], /Band unknown\. Review: /);
+  assert.equal(lost.at(-1), 'Suggestions: not read (no checked stamp for this head).');
 });
 
 test('SA16d: a fix commit that reached the local main, but not fork/main, does not bind (breaks if the local main is excluded together with fork/main)', async () => {

@@ -35,6 +35,7 @@ import { cliCapOf } from './cr-paid.mjs';
 import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOverrideKey, takeCapFlags } from './lib/cap-override.mjs';
 import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key } from './lib/cli-run2.mjs';
 import { DECISIONS_ENV, LAND_PICK_LABEL, decisionKey, decisionRowRead, decisionsPath, offerWrite } from './lib/decisions.mjs';
+import { bandOf } from './review-router.mjs';
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
@@ -261,22 +262,69 @@ function summaryLine(text) {
   return poses ? WITHHELD : clipPoints(t, SUMMARY_MAX);
 }
 
-/** The description lines of the Land question: Why, What it does, You will see. With no field at all: the one NO_SUMMARY line. */
+/**
+ * The description lines of the Land question: Why, What it does, then Impact or You will see. Impact takes the third slot when the summary has it
+ * (card land-screen-band-suggestions). With no field at all: the one NO_SUMMARY line.
+ */
 function describeLines(summary) {
-  const rows = [['Why', summary?.problem], ['What it does', summary?.change], ['You will see', summary?.youWillSee]];
+  const third = summary?.impact ? ['Impact', summary.impact] : ['You will see', summary?.youWillSee];
+  const rows = [['Why', summary?.problem], ['What it does', summary?.change], third];
   const lines = rows.map(([label, text]) => [label, summaryLine(text)]).filter(([, text]) => text).map(([label, text]) => `${label}: ${text}`);
   return lines.length > 0 ? lines : [NO_SUMMARY];
 }
 
-/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary }. summary is { problem, change, youWillSee } of the pre-pr summary that binds to this head, or null. */
+/** The band of a PR on the State line, from a bandOf result: band, score and what raised it. A missing band reads "Band unknown." */
+function bandText(b) {
+  if (!b?.band) return 'Band unknown.';
+  const named = [...new Set([...(b.securityTier ?? []), ...(b.forceHighFiles ?? [])])].map(plainOf).filter(Boolean).join(', ');
+  const forced = b.forcedHigh && named ? `, forced HIGH by ${named}` : '';
+  return `Band ${plainOf(b.band)} (score ${plainOf(b.score)}: ${plainOf(b.G ?? 0)} gate file(s)${b.C ? ', a review config file' : ''}${b.K ? ', logic code' : ''}${forced}).`;
+}
+
+const SUGGEST_NOT_READ = 'Suggestions: not read (no checked stamp for this head).';
+
+/** The last line of a READY screen: the advisory findings, or a defined line when none were read. Text from a file passes summaryLine. */
+function suggestionLine(suggestions) {
+  if (!Array.isArray(suggestions)) return SUGGEST_NOT_READ;
+  const text = summaryLine(suggestions.filter((s) => typeof s === 'string').join('; '));
+  if (!text) return 'Suggestions, not blocking: none.';
+  return `Suggestions, not blocking: ${text}${/[.…]$/.test(text) ? '' : '.'}`;
+}
+
+/**
+ * The advisory rows of a pre-pr stamp as short lines: coderabbit, osv, zizmor, pssa. null when the stamp has no rows to read. A step that did not run reads
+ * "not run", never "0 findings". A failing gate and the engine row are never suggestions: only these four advisory steps are.
+ */
+export function suggestionsOf(results) {
+  if (!Array.isArray(results)) return null;
+  const rowOf = (step) => results.find((r) => r?.step === step);
+  const out = [];
+  const cr = rowOf('coderabbit');
+  const m = cr?.status === 'PASS' ? /^(\d+) finding\(s\)(?: \(([^)]*)\))?/.exec(String(cr.detail ?? '')) : null;
+  if (m) out.push(`coderabbit ${m[1]} finding${m[1] === '1' ? '' : 's'}${m[2] ? ` (${m[2]})` : ''}`);
+  else out.push(cr?.status === 'PASS' ? 'coderabbit ran (read the stamp)' : 'coderabbit not run');
+  const osv = rowOf('osv');
+  if (osv) {
+    const fresh = /\bnew (\d+)\b/.exec(String(osv.detail ?? ''))?.[1];
+    out.push(fresh === undefined ? 'osv not run' : `osv ${fresh} new`);
+  }
+  for (const step of ['zizmor', 'pssa']) {
+    const row = rowOf(step);
+    if (row) out.push(`${step} ${clip(plainOf(row.detail), 60)}`);
+  }
+  return out;
+}
+
+/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact } of the pre-pr summary that binds to this head, or null. band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
 export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
   const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
-  // The description first, then the machine facts on one line that starts with "State:". At most 5 lines.
+  // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 5 lines.
+  const blockers = (d.reasons ?? []).map(plainOf).filter(Boolean);
   const lines = [
     ...describeLines(d.summary),
-    `State: PR #${d.pr} is ${state} at ${String(d.head).slice(0, 7)}: mergeable ${d.mergeable ?? 'unknown'}, ${plural(d.unresolved ?? 0, 'open thread')}. Review: ${review}.`,
-    ...(d.ready ? [] : [`Not ready: ${clip((d.reasons ?? [])[0] ?? 'no reason given', 110)}.`]),
+    `State: PR #${d.pr} is ${state} at ${String(d.head).slice(0, 7)}: mergeable ${d.mergeable ?? 'unknown'}, ${plural(d.unresolved ?? 0, 'open thread')}. ${bandText(d.band)} Review: ${review}.`,
+    d.ready ? suggestionLine(d.suggestions) : `Not ready: ${blockers.length ? blockers.join('; ') : 'no reason given'}.`,
   ];
   const go = d.ready ? opt('Land now', 'Runs land-pr.ps1 for this head. A push voids this answer.', true) : opt('Land when READY', 'Run land-pr.ps1 once READY is true for this head. A push voids this answer.', true);
   return { header: 'Land', question: lines.join('\n'), options: [go, opt('Keep open', 'Nothing runs. The PR stays open.'), opt('Return to draft', 'Runs gh pr ready --undo. The review pick starts again.')] };
@@ -454,6 +502,36 @@ function readSummaryFor(prHead) {
   return null;
 }
 
+/**
+ * The suggestions of the stamp that binds to prHead: suggestionsOf of its result rows, or null when no checkout holds a stamp for that head.
+ * Never throws: a read error is null, and the screen says the suggestions were not read.
+ */
+function readSuggestionsFor(prHead) {
+  try {
+    for (const root of checkoutRoots()) {
+      const stamp = readStamp(root);
+      if (stamp && bindsTo(stamp.head, prHead, root)) return suggestionsOf(stamp.results);
+    }
+  } catch { /* the screen says the suggestions were not read */ }
+  return null;
+}
+
+/**
+ * The bandOf result for the files the PR changes against fork/main (or main) at prHead, or null. The same call pr-checkpoint makes, with the labels of the PR.
+ * Needs the head in a local checkout and the router config of this repo. Any read problem is null: the screen says "Band unknown." and never skips the word.
+ */
+function readBandFor(prHead, labels) {
+  try {
+    const config = JSON.parse(readFileSync(path.join(ROOT, 'review-router.config.json'), 'utf8'));
+    for (const base of ['fork/main', 'main']) {
+      const names = gitText(['diff', '--no-renames', '--name-only', `${base}...${prHead}`], topOf());
+      if (names === null || names === undefined) continue;
+      return bandOf(names.split(/\r?\n/).filter(Boolean), config, { labels: labels ?? [] });
+    }
+  } catch { /* the screen says "Band unknown." */ }
+  return null;
+}
+
 /** True when a go or go-kept row of the seat is at exactly this head. Any read error is false: the question is then asked. */
 function goRowAt(head) {
   try { return Boolean(head) && readRows({ head }).some(({ row }) => ['go', 'go-kept'].includes(row.kind) && row.result === 'PASS'); } catch { return false; }
@@ -613,7 +691,11 @@ export function gatherLand({ pr, repo }, env = process.env) {
   const label = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).find((n) => String(n).startsWith('review:'));
   // Card high-pick-land-when-ready: a review pick "No review, land when READY" left a land decision at this head (CCv3 only). The Land question has nothing to add.
   const pickLand = repoName === DEFAULT_REPO && decisionRowRead({ step: 'land', key: decisionKey({ pr }), head: s.head })?.label === LAND_PICK_LABEL;
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  // The band and the stamp rows are CCv3 facts: another repo has no config or stamp here, so its screen says "Band unknown." and "not read".
+  const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
+  const band = repoName === DEFAULT_REPO ? readBandFor(s.head, labelNames) : null;
+  const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head) : null;
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {
