@@ -8,6 +8,11 @@ export default defineConfig({
     environment: 'node',
     include: ['src/__tests__/**/*.test.ts'],
     exclude: ['**/node_modules/**'],
+    // A setup step (the esbuild bundle in a beforeAll) and a worker stop run slower under load, and the 10 s defaults failed two
+    // pre-pr runs of guard-raw-text-backstop (card hooks-vitest-load-timeouts). A hang still fails: a stuck step waits 60 s, not forever.
+    // vitest-load-timeouts.test.ts reads hookTimeout from this file by name, so keep the key and the number on one line.
+    hookTimeout: 60_000,
+    teardownTimeout: 60_000,
     // One run-owned temp folder for the whole run, removed at the end (src/__tests__/vitest-global-temp.ts).
     globalSetup: ['./src/__tests__/vitest-global-temp.ts'],
     // Keep test runs out of the live ~/.claude/logs/hooks.log (see shared/logger.ts).
