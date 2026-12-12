@@ -30,6 +30,13 @@ type Opts = {
   store?: Record<string, unknown>
 }
 
+// Stage 2: the handoff file fact. The mock disk is a map of path to text and mtime.
+const DIR = 'C:/r/thoughts/shared/handoffs'
+const FILE = `${DIR}/general/2026-12-12_16-29_45a61c13_ctx-test.yaml`
+const yamlOf = (o: { sid?: string; status?: string; outcome?: string; url?: string | null } = {}): string =>
+  `---\nsession: general\nsession_id: ${o.sid ?? SID}\ndate: 2026-12-12\nstatus: ${o.status ?? 'partial'}\noutcome: ${o.outcome ?? 'PARTIAL_PLUS'}\n` +
+  `${o.url === null ? '' : `notion_url: ${o.url ?? 'https://app.notion.com/p/abc'}\n`}---\n\ngoal: x\nnow: y\n`
+
 const world = (on: On, o: Opts = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const env: Record<string, string> = { USERPROFILE: 'C:/home', ...(o.env ?? {}) }
@@ -66,6 +73,28 @@ const world = (on: On, o: Opts = {}) => {
     return { value: undefined } as never
   })
   on('fs.exists', () => ({ value: true }))
+  const disk = new Map<string, { text: string; mtimeMs: number }>()
+  on('fs.list', (_$, e) => {
+    const prefix = `${e.path.replace(/\/$/, '')}/`
+    const seen2 = new Map<string, 'file' | 'dir'>()
+    for (const p of disk.keys()) {
+      if (!p.startsWith(prefix)) continue
+      const rest = p.slice(prefix.length)
+      const first = rest.split('/')[0]
+      seen2.set(first, rest.includes('/') ? 'dir' : 'file')
+    }
+    return { value: [...seen2.entries()].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0 })) } as never
+  })
+  on('fs.read', (_$, e) => {
+    const f = disk.get(e.path)
+    if (f === undefined) throw new Error('ENOENT')
+    return { value: f.text } as never
+  })
+  on('fs.stat', (_$, e) => {
+    const f = disk.get(e.path)
+    if (f === undefined) throw new Error('ENOENT')
+    return { value: { kind: 'file', size: f.text.length, mtimeMs: f.mtimeMs } } as never
+  })
   on('ui.toast', (_$, e) => {
     seen.toasts.push(e.text)
     return { value: undefined }
@@ -93,7 +122,7 @@ const world = (on: On, o: Opts = {}) => {
   })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
-  return { clock, seen, env, kv }
+  return { clock, seen, env, kv, disk }
 }
 
 const start = ($: Engine, isInteractive = true) => $.session.start({ cwd: 'C:/r', surface: isInteractive ? 'terminal' : null, isInteractive } as never)
@@ -234,5 +263,93 @@ describe('ctx-cycle ask (engine)', () => {
 
   test('the model constants the engine tests rely on are the model ones', () => {
     expect(model.DEADLINE_MS.handoff).toBe(15 * 60_000)
+  })
+})
+
+// Stage 2: after the tap the mod waits for the handoff file. C5 the file fact, C12 the deadline, C15 an aborted, refused or failed turn.
+const tapped = async ($: Engine, w: ReturnType<typeof world>) => {
+  await start($)
+  await turn($)
+  await settle(w)
+  expect(phaseOf(w)).toBe('handoff')
+}
+const recOf = (w: ReturnType<typeof world>) => w.kv.get(`ctx-cycle:${SID}`)?.value as { phase?: string; handoff?: { path: string; notionUrl: string | null }; handoffTurns?: number; failReason?: string } | undefined
+
+describe('ctx-cycle handoff check (engine)', () => {
+  test('C5 a good file after the tap moves handoff to ready and records its path and Notion URL', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    expect(phaseOf(w)).toBe('ready')
+    expect(recOf(w)?.handoff).toMatchObject({ path: FILE, notionUrl: 'https://app.notion.com/p/abc' })
+  })
+
+  const bad: Array<[string, { text: string; mtimeMs: number } | null]> = [
+    ['no file', null],
+    ['a file older than the tap', { text: yamlOf(), mtimeMs: NOW - 1000 }],
+    ['another session id', { text: yamlOf({ sid: 'other-session' }), mtimeMs: NOW + 5000 }],
+    ['a terminal status', { text: yamlOf({ status: 'complete' }), mtimeMs: NOW + 5000 }],
+    ['a terminal outcome', { text: yamlOf({ outcome: 'SUCCEEDED' }), mtimeMs: NOW + 5000 }],
+    ['no Notion URL and no pending push', { text: yamlOf({ url: null }), mtimeMs: NOW + 5000 }],
+  ]
+  for (const [name, file] of bad) {
+    test(`C5 ${name}: the phase stays handoff and the turn count rises`, async ($, on) => {
+      const w = world(on)
+      await tapped($, w)
+      if (file !== null) w.disk.set(FILE, file)
+      await turn($)
+      expect({ phase: phaseOf(w), turns: recOf(w)?.handoffTurns, handoff: recOf(w)?.handoff }).toEqual({ phase: 'handoff', turns: 1, handoff: undefined })
+    })
+  }
+
+  test('C5 a file named for another session (sid8 not in the name) is not read', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    w.disk.set(`${DIR}/general/2026-12-12_16-29_deadbeef_other.yaml`, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    expect(phaseOf(w)).toBe('handoff')
+  })
+
+  test('C5 three answer turns without a good file fail the cycle and clear the owner variable', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await turn($)
+    await turn($)
+    expect(phaseOf(w)).toBe('handoff')
+    await turn($)
+    expect(phaseOf(w)).toBe('failed')
+    expect(recOf(w)?.failReason).toMatch(/handoff/i)
+    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+  })
+
+  test('C12 no turn at all: after 15 minutes the cycle fails, the owner variable is cleared and Dave is told', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await w.clock.advance(15 * 60_000 - 10_000)
+    expect(phaseOf(w)).toBe('handoff')
+    await w.clock.advance(20_000)
+    expect(phaseOf(w)).toBe('failed')
+    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+    expect(w.seen.toasts.some(t => /handoff/i.test(t))).toBe(true)
+  })
+
+  for (const reason of ['aborted', 'error', 'refusal']) {
+    test(`C15 a ${reason} turn during the handoff fails the cycle, even with a good file`, async ($, on) => {
+      const w = world(on)
+      await tapped($, w)
+      w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+      await turn($, { reason, isAborted: reason === 'aborted' })
+      expect(phaseOf(w)).toBe('failed')
+      expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+    })
+  }
+
+  test('C5 a subagent turn does not check the file', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($, { agentId: 'sub-1' })
+    expect(phaseOf(w)).toBe('handoff')
   })
 })
