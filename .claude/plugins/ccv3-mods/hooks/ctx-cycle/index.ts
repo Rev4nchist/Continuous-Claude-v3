@@ -25,6 +25,7 @@ import {
 } from './model'
 
 const YES = 'Yes, run the cycle (Recommended)'
+const CONSENT = 'Dave tapped "Yes, run the cycle" on the Ctx handoff question'
 const NOT_NOW = 'Not now'
 const HEADER = 'Ctx handoff'
 
@@ -34,6 +35,19 @@ const safeName = (sessionId: string): string => sessionId.replace(/[^A-Za-z0-9_-
 const isOff = async ($: EngineInterface): Promise<boolean> =>
   (await $.env.get('CCV3_MODS_OFF')) === '1' || (await $.env.get('CCV3_MOD_CTX_CYCLE_OFF')) === '1'
 
+// The engine (2.1.341 and later) has these calls. The repo's copy of the types (validate-mods) is older, so each call is cast at its own call site:
+// the plugin validator needs $.noun.event(...) spelled out, and the cast leaves exactly that in the compiled code.
+type VersionedStore = {
+  get: (key: string, o: { isVersioned: true }) => Promise<{ value: unknown; version: number }>
+  set: (key: string, value: unknown, o: { ifVersion: number }) => Promise<{ isSet: boolean; version: number }>
+}
+const versionedGet = ($: EngineInterface, key: string) => ($ as unknown as { store: VersionedStore }).store.get(key, { isVersioned: true })
+const versionedSet = ($: EngineInterface, key: string, value: unknown, version: number) => ($ as unknown as { store: VersionedStore }).store.set(key, value, { ifVersion: version })
+const sessionInfo = ($: EngineInterface): Promise<{ state?: { status?: string } }> =>
+  ($ as unknown as { session: { info: () => Promise<{ state?: { status?: string } }> } }).session.info()
+const submitWithConsent = ($: EngineInterface, text: string, consent: string): Promise<unknown> =>
+  ($ as unknown as { prompt: { submit: (a: { text: string; consent: string }) => Promise<unknown> } }).prompt.submit({ text, consent })
+
 const homeOf = async ($: EngineInterface): Promise<string> => ((await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '').replace(/\\/g, '/')
 
 const fresh = (sessionId: string, now: number, loadToken: string): CycleRecord => ({ v: 2, sessionId, lane: null, phase: 'idle', level: 0, phaseAt: now, loadToken })
@@ -41,13 +55,13 @@ const fresh = (sessionId: string, now: number, loadToken: string): CycleRecord =
 type Loaded = { rec: CycleRecord | null; version: number }
 
 const load = async ($: EngineInterface, sessionId: string): Promise<Loaded> => {
-  const row = await $.store.get(keyOf(sessionId), { isVersioned: true })
+  const row = await versionedGet($, keyOf(sessionId))
   return { rec: (row.value ?? null) as CycleRecord | null, version: row.version }
 }
 
 /** Compare-and-set. The new version, or null when another copy wrote first (the caller then stops and does nothing else). */
 const save = async ($: EngineInterface, rec: CycleRecord, version: number): Promise<number | null> => {
-  const r = await $.store.set(keyOf(rec.sessionId), rec, { ifVersion: version })
+  const r = await versionedSet($, keyOf(rec.sessionId), rec, version)
   if (!r.isSet) return null
   // A mirror for the hooks that run as separate processes (the wait nudge reads the phase). Best effort: the store stays the truth.
   try {
@@ -176,7 +190,6 @@ const onBrokenTurn = async ($: EngineInterface, loadToken: string, reason: strin
 
 const POLL_MS = 2000
 const MAX_COMPACT_TRIES = 3
-const CONSENT = 'Dave tapped "Yes, run the cycle" on the Ctx handoff question'
 
 /** The first answer turn after the resume was sent closes the cycle. True when it did, so the same turn asks nothing. */
 const onResumeTurn = async ($: EngineInterface, loadToken: string): Promise<boolean> => {
@@ -196,7 +209,7 @@ const startPoll = ($: EngineInterface, sessionId: string, loadToken: string): vo
 
 /** Everything the compact needs, checked in order, the guard last so a lock that appears late still holds it back (C16). */
 const canCompactNow = async ($: EngineInterface, rec: CycleRecord): Promise<boolean> => {
-  const info = (await $.session.info()) as { state?: { status?: string } }
+  const info = await sessionInfo($)
   if (info.state?.status !== 'idle') return false
   const found = await findHandoff($, rec.sessionId)
   if (found === null || !verifyHandoff(found.text, found.mtimeMs, { sessionId: rec.sessionId, tapAt: rec.tapAt ?? rec.phaseAt }).ok) return false
@@ -258,7 +271,7 @@ const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, l
   if (resuming === null) return
   armDeadline($, sessionId, loadToken, 'resuming', t, t)
   const ref = cur.handoff?.notionUrl ?? cur.handoff?.path ?? ''
-  const sent = await $.prompt.submit({ text: resumeText({ command: RESUME_COMMAND, ref, lane: cur.lane }), consent: CONSENT })
+  const sent = await submitWithConsent($, resumeText({ command: RESUME_COMMAND, ref, lane: cur.lane }), CONSENT)
   const again = await load($, sessionId)
   if ('drop' in (sent as object)) {
     await failCycle($, again, `the resume request was refused (${String((sent as { drop?: unknown }).drop)}); run /${RESUME_COMMAND} yourself`, await $.clock.now())
@@ -286,7 +299,7 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
   const moved = await save($, { ...at.rec, phase: 'handoff', phaseAt: now, tapAt: now, handoffTurns: 0 }, at.version)
   if (moved === null) return
   armDeadline($, sessionId, loadToken, 'handoff', now, now)
-  const sent = await $.prompt.submit({ text: handoffText({ sessionId, hhmm: hhmm(now) }), consent: 'Dave tapped "Yes, run the cycle" on the Ctx handoff question' })
+  const sent = await submitWithConsent($, handoffText({ sessionId, hhmm: hhmm(now) }), CONSENT)
   if ('drop' in (sent as object)) {
     const again = await load($, sessionId)
     await failCycle($, again, `the handoff request was refused (${String((sent as { drop?: unknown }).drop)}); run /create_handoff yourself`, await $.clock.now())

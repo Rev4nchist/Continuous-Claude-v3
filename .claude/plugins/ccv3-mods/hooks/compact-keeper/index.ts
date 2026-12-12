@@ -27,7 +27,8 @@ const isOff = async ($: EngineInterface): Promise<boolean> =>
   (await $.env.get('CCV3_MODS_OFF')) === '1' || (await $.env.get('CCV3_MOD_KEEPER_OFF')) === '1'
 
 export const compactKeeper = (on: On) => {
-  on('session.compact', { trigger: 'manual' }, async ($, e, next) => {
+  // `plugin` too: the ctx-cycle mod compacts with that trigger after Dave taps Yes on the Ctx handoff question (card ctx-auto-cycle).
+  on('session.compact', { trigger: ['manual', 'plugin'] }, async ($, e, next) => {
     // A subagent compacts its own transcript: this session's plan does not belong in it.
     if (e.agentId !== undefined || (await isOff($))) return next(e)
     const view = { plan: await read($, plan), tasks: await read($, tasks), lanes: await read($, lanes), prs: await read($, prs) }

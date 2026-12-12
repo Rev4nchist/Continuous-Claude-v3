@@ -48,8 +48,8 @@ const world = (on: On, o: Opts = {}) => {
   const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[] }
   on('env.get', (_$, e) => ({ value: env[e.name] }))
   on('env.set', (_$, e) => {
-    env[e.name] = e.value
-    seen.envSet.push([e.name, e.value])
+    env[e.name] = e.value ?? ''
+    seen.envSet.push([e.name, e.value ?? ''])
     return { value: {} as never }
   })
   on('session.id', () => ({ value: SID }))
@@ -57,7 +57,8 @@ const world = (on: On, o: Opts = {}) => {
   on('session.root', () => ({ value: 'C:/r' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000, ...(o.tokens === null ? {} : { tokens: o.tokens ?? 520_000 }) }, rateLimits: [] } as never }))
   const live = { status: o.status ?? 'idle', compact: o.compact ?? 'ok', guard: o.guard ?? 'clear' }
-  on('session.info', () => ({ value: (live.status === 'absent' ? {} : { state: { status: live.status } }) as never }))
+  // session.info is newer than the repo's copy of the types, so the call is typed loosely here.
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.info', () => ({ value: (live.status === 'absent' ? {} : { state: { status: live.status } }) as never }))
   on('session.compact', async () => {
     seen.events.push('compact')
     if (live.compact === 'throw') throw new Error('compact rejected')
@@ -95,7 +96,7 @@ const world = (on: On, o: Opts = {}) => {
     for (const p of disk.keys()) {
       if (!p.startsWith(prefix)) continue
       const rest = p.slice(prefix.length)
-      const first = rest.split('/')[0]
+      const first = rest.split('/')[0] ?? ''
       seen2.set(first, rest.includes('/') ? 'dir' : 'file')
     }
     return { value: [...seen2.entries()].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0 })) } as never
@@ -261,8 +262,8 @@ describe('ctx-cycle ask (engine)', () => {
     await settle(w)
     expect(phaseOf(w)).toBe('handoff')
     expect(w.seen.submits.length).toBe(1)
-    expect(w.seen.submits[0].text).toContain(SID)
-    expect(w.seen.submits[0].text).toContain('ctx-cycle')
+    expect(w.seen.submits[0]?.text).toContain(SID)
+    expect(w.seen.submits[0]?.text).toContain('ctx-cycle')
     // The consent words are never given to a hook or the model (TYPES:14153), so no test can read them; the call passes them.
     await turn($)
     await settle(w)
@@ -395,8 +396,8 @@ describe('ctx-cycle compact and resume (engine)', () => {
     expect(w.seen.events).toEqual(['compact', 'resume'])
     expect(phaseOf(w)).toBe('resuming')
     // The consent words are never given to a hook (see H1), so the test cannot read them; sendResume passes them.
-    expect(resumes(w)[0].text).toContain('https://app.notion.com/p/abc')
-    expect(resumes(w)[0].text).toContain('resume-handoff')
+    expect(resumes(w)[0]?.text).toContain('https://app.notion.com/p/abc')
+    expect(resumes(w)[0]?.text).toContain('resume-handoff')
   })
 
   for (const status of ['busy', 'waiting', 'absent'] as const) {

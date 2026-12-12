@@ -116,7 +116,7 @@ const frontmatter = (text: string): Record<string, string> => {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
   const out: Record<string, string> = {}
   if (m === null) return out
-  for (const line of m[1].split(/\r?\n/)) {
+  for (const line of (m[1] ?? '').split(/\r?\n/)) {
     const i = line.indexOf(':')
     if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim().replace(/^["']|["']$/g, '')
   }
@@ -133,7 +133,7 @@ export const verifyHandoff = (text: string, mtimeMs: number, ctx: { sessionId: s
   if (f.session_id !== ctx.sessionId) return { ok: false, reason: 'the file belongs to another session' }
   if (TERMINAL_STATUSES.includes((f.status ?? '').toLowerCase())) return { ok: false, reason: 'the status is terminal' }
   if (f.outcome !== 'PARTIAL_PLUS' && f.outcome !== 'PARTIAL_MINUS') return { ok: false, reason: 'the outcome is not PARTIAL_PLUS or PARTIAL_MINUS' }
-  if (/^https:\/\//.test(f.notion_url ?? '')) return { ok: true, notionUrl: f.notion_url, yamlPending: false }
+  if (/^https:\/\//.test(f.notion_url ?? '')) return { ok: true, notionUrl: f.notion_url ?? null, yamlPending: false }
   if (f.notion === 'pending' && (f.notion_title ?? '') !== '') return { ok: true, notionUrl: null, yamlPending: true }
   return { ok: false, reason: 'no Notion URL and no pending push' }
 }

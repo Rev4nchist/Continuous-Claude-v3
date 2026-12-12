@@ -545,11 +545,11 @@ describe('compact keeper record (engine)', () => {
     expect(lastWrite()).toEqual([{ ...RECORD_KEPT, kept: false }])
   })
 
-  test('K14 an auto or plugin compaction records nothing', async ($, on) => {
+  test('K14 an auto compaction records nothing', async ($, on) => {
     recordWorld(on)
     await twoTasks($)
-    for (const trigger of ['auto', 'plugin']) await compact($, trigger)
-    expect(rec.calls).toBe(2)
+    await compact($, 'auto')
+    expect(rec.calls).toBe(1)
     expect(rec.writes).toEqual([])
   })
 
@@ -677,14 +677,14 @@ describe('compact keeper result shown (engine)', () => {
     expect(rec.toasts).toEqual([KEPT_LINE])
   })
 
-  test('R3 an auto or plugin compaction, a subagent and a skip result show nothing', async ($, on) => {
+  test('R3 an auto compaction, a subagent and a skip result show nothing', async ($, on) => {
     recordWorld(on)
     await twoTasks($)
-    for (const trigger of ['auto', 'plugin']) await compact($, trigger)
+    await compact($, 'auto')
     await compact($, 'manual', { agentId: 'sub-1' })
     rec.skip = 'a classic PreCompact hook said no'
     await compact($, 'manual')
-    expect(rec.calls).toBe(4)
+    expect(rec.calls).toBe(3)
     expect(rec.toasts).toEqual([])
   })
 

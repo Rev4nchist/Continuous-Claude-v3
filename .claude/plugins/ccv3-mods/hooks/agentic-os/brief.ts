@@ -343,8 +343,10 @@ export const answersAsks = (origin: { kind?: unknown } | null | undefined): bool
 
 /** The mod's own submissions arrive as prompts too: they are not Dave's answer to a brief ask.
  *  Both come from hooks/pr-loop/index.ts: the PR watcher report line, and the /land fallback
- *  text (`Dave pressed "Land" on ...`). Keep this list in step with its `$.prompt.submit` calls. */
-export const isModSubmission = (value: string): boolean => /^\s*(PR watcher:|Dave pressed "Land" on )/.test(value)
+ *  text (`Dave pressed "Land" on ...`). The ctx-cycle mod sends two more (hooks/ctx-cycle/model.ts: handoffText, resumeText).
+ *  Keep this list in step with the `$.prompt.submit` calls. */
+export const isModSubmission = (value: string): boolean =>
+  /^\s*(PR watcher:|Dave pressed "Land" on |Context (?:handoff|resume) \(code-sent by ctx-cycle)/.test(value)
 
 export type ChipState = {
   brief: Brief | null
