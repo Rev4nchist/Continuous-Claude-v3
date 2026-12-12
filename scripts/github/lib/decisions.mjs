@@ -48,6 +48,12 @@ export const decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.j
 /** The key of a PR (`repo#12`) or of a branch (`repo@feat/x`). A PR number wins when both are given. */
 export const decisionKey = ({ repo = REPO, pr, branch }) => (pr !== undefined && pr !== null ? `${repo}#${pr}` : `${repo}@${branch}`);
 
+/** True for no repo, an empty repo or the CCv3 repo (any case): the PRs whose decisions live under the plain CCv3 key. A factory app repo has its own key. */
+export const isCcv3Repo = (repo) => repo === undefined || repo === null || repo === '' || String(repo).toLowerCase() === REPO.toLowerCase();
+
+/** The key of a PR for a repo that may be unset or spelled in another case: the CCv3 repo always gives the canonical key every reader builds (land-decision, ship-ask, decision-gate). */
+export const prKeyOf = (pr, repo) => decisionKey(isCcv3Repo(repo) ? { pr } : { repo, pr });
+
 // ---- The decision log -----------------------------------------------------------------------------------------------------------------------------
 
 /** The env var that moves the log (tests, probes). Unset: the log sits beside the store file, so a temp store means a temp log. */
@@ -371,8 +377,10 @@ export function paidRoundWrite({ key, head, label, tapAt, entry }) {
  * `paidRound` (card prflow-paid-run-guard, seat option A): in the SAME lock that uses the tap up, the paid-round row of the same key and head is written from the used
  * row (its label, tapAt and entry stamp). The tap and its paid row are one step: a drop of the taps before the use leaves no tap and so no row; a drop after it removes the
  * row. The result then carries `paid`: { ok: true } or { ok: false, reason } (no price, no stamp: the tap is still used up and no row is written).
+ * `landRow` (card high-pick-land-when-ready): the same for the land decision of the pick "No review, land when READY": step `land`, label LAND_PICK_LABEL, the tap's stamp;
+ * the result carries `land`. A review use WITHOUT landRow removes an earlier pick land row of the same key and head in the same lock; a Land-screen tap stays.
  */
-export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false }) {
+export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'no-decision' };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -385,9 +393,64 @@ export function decisionUse({ step, key, head, label, at, check, returnRow = fal
     delete store.misses[id];
     if (!row) return { ok: false, reason: 'no-decision' };
     const paid = paidRound === true ? paidRowFrom(store, { key, head, row }) : null;
+    const land = landRow === true ? landRowFrom(store, { key, head, row }) : null;
+    // A review tap that is NOT the land pick replaces an earlier land pick at this head (the same lock): the pick that said "land when READY" is no longer the pick.
+    // A Land-screen tap (another label) stays. Only a review step can have written a pick row.
+    if (step === 'review' && landRow !== true) {
+      const landId = idOf({ step: 'land', key, head });
+      if (store.decisions[landId]?.label === LAND_PICK_LABEL) delete store.decisions[landId];
+    }
     // `returnRow`: the used row's stamp, taken inside the lock before the delete (a paid confirm copies it; no other caller asks for it).
-    return { ok: true, ...(returnRow === true ? { row: stampedRow(row) } : {}), ...(paid ? { paid } : {}) };
+    return { ok: true, ...(returnRow === true ? { row: stampedRow(row) } : {}), ...(paid ? { paid } : {}), ...(land ? { land } : {}) };
   });
+}
+
+/**
+ * The label of the land decision that a review pick writes (card high-pick-land-when-ready). land-decision.mjs and decision-gate.ts read the step `land` with
+ * a label that starts "Land when READY", so this one counts as Dave's Land tap for that head. Only a row with exactly this label is the pick's: dropLandPick
+ * removes those and leaves a Land-screen tap alone.
+ */
+export const LAND_PICK_LABEL = 'Land when READY (from the review pick)';
+
+/**
+ * Writes the land decision of a used review tap into the store under the lock the caller holds: step `land`, the key and head of the used tap, the label
+ * LAND_PICK_LABEL, the tap's own tapAt and entry stamp. { ok: true } or { ok: false, reason }: no stamp, no yes (the same rule as the paid-round row).
+ * It replaces an older pick row of the same key and head. An older land row that is a Land yes of Dave's own (a Land-screen "Land now" or "Land when READY") stays as it
+ * is: it already counts as the Land tap for this head, and a later drop must not remove it. An older refusal ("Keep open", "Return to draft") is replaced only when
+ * this pick tap is NEWER than it (compared by tapAt); a refusal made after the pick tap stays, and so does one whose time cannot be read.
+ */
+function landRowFrom(store, { key, head, row }) {
+  const stamp = stampedRow(row);
+  if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: 'no-stamp: the tap has no tap time or entry point' };
+  const landId = idOf({ step: 'land', key, head });
+  const older = store.decisions[landId];
+  // A Land yes of Dave's own ("Land now", "Land when READY") stays.
+  if (older && older.label !== LAND_PICK_LABEL && /^Land (?:now|when READY)\b/.test(String(older.label))) return { ok: true, kept: true };
+  // A refusal made AFTER the pick tap is Dave's later word: it stays (no yes against a newer no).
+  if (older && older.label !== LAND_PICK_LABEL) {
+    const olderMs = Date.parse(older.tapAt ?? older.at);
+    const pickMs = Date.parse(stamp.tapAt);
+    if (!(pickMs > olderMs)) return { ok: false, reason: 'refused-later: a Land refusal at this head is newer than the pick tap' };
+  }
+  store.decisions[landId] = { label: LAND_PICK_LABEL, at: new Date().toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
+  return { ok: true };
+}
+
+/**
+ * dropLandPick({ key }) -> { ok: true, dropped } | { ok: false, reason }. Removes the land decisions of the key, at ALL heads, whose label is LAND_PICK_LABEL, in ONE
+ * locked update. A land row of another label (a Land-screen tap) stays. Used when a PR goes back to draft: the pick that said "land when READY" is no longer
+ * the pick. An unreadable store is refused and left as it was, like dropKey.
+ */
+export function dropLandPick({ key } = {}) {
+  if (!isText(key)) return { ok: false, reason: 'bad-drop: a key is needed' };
+  const prefix = `land\n${key}\n`;
+  return update((store) => {
+    let dropped = 0;
+    for (const id of Object.keys(store.decisions)) {
+      if (id.startsWith(prefix) && store.decisions[id]?.label === LAND_PICK_LABEL) { delete store.decisions[id]; dropped += 1; }
+    }
+    return { ok: true, dropped };
+  }, { strict: true });
 }
 
 /** Writes the paid-round row of a used tap into the store under the lock the caller holds. { ok: true } or { ok: false, reason }: the same refusals as paidRoundWrite (no price, no stamp). */
@@ -431,14 +494,21 @@ export function missBump({ step, key, head }) {
  * would lose the taps of every other PR. A store that is not there is a good empty drop.
  * Used when a PR goes back to draft: a tap Dave made for the old question must not record for the new one (card prflow-paid-run-guard).
  */
-export function dropKey({ steps, key } = {}) {
+export function dropKey({ steps, key, landPick = false } = {}) {
   if (!Array.isArray(steps) || steps.length === 0 || !steps.every((s) => STEPS.includes(s)) || !isText(key)) return { ok: false, reason: 'bad-drop: steps and key are needed' };
   const prefixes = steps.map((step) => `${step}\n${key}\n`); // the id of idOf, up to the head
+  const landPrefix = `land\n${key}\n`;
   return update((store) => {
     let dropped = 0;
     for (const group of [store.offers, store.decisions, store.misses]) {
       for (const id of Object.keys(group)) {
         if (prefixes.some((prefix) => id.startsWith(prefix))) { delete group[id]; dropped += 1; }
+      }
+    }
+    // `landPick`: in the SAME update, the land decisions of the key whose label is LAND_PICK_LABEL go too (a Land-screen tap stays). One lock, no half drop.
+    if (landPick === true) {
+      for (const id of Object.keys(store.decisions)) {
+        if (id.startsWith(landPrefix) && store.decisions[id]?.label === LAND_PICK_LABEL) { delete store.decisions[id]; dropped += 1; }
       }
     }
     return { ok: true, dropped };

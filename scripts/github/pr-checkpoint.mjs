@@ -55,8 +55,8 @@ import { STAMP_REL, parseAgentStream } from './pre-pr.mjs';
 import { monthOf } from './cr-paid.mjs';
 import { answerKeyHitsOf } from './lib/answer-key.mjs';
 import { capacityFact, idleCapacity, parseRateLimitReply } from './lib/capacity-fact.mjs';
-import { askSpecOf, ledgerConfirmCheck, ledgerStep, ledgerUse, slotStateOf } from './lib/checkpoint-ledger.mjs';
-import { DECISIONS_ENV, capCentsOfLabel, decisionKey, decisionsPath, dropKey } from './lib/decisions.mjs';
+import { askSpecOf, isLandRowLabel, ledgerConfirmCheck, ledgerStep, ledgerUse, slotStateOf } from './lib/checkpoint-ledger.mjs';
+import { DECISIONS_ENV, capCentsOfLabel, decisionKey, decisionsPath, dropKey, isCcv3Repo, prKeyOf } from './lib/decisions.mjs';
 
 export { capacityFact, parseRateLimitReply };
 
@@ -1135,15 +1135,19 @@ function runConfirm(o) {
   mkdirSync(stateDir, { recursive: true });
   // Dave's tap is used up BEFORE the record is written, and a failed use refuses: a tap that stays after a record would let a second --confirm write again.
   // A record write that fails after the use leaves no tap and no record, so the next call asks again. --by auto has no tap and keeps its order.
+  // The exception is the land row of a "No review, land when READY" pick: it is written in the use step, so a failed record write leaves it. A later review
+  // pick at the same head removes it (decisionUse), and a drop of the taps removes it (dropKey landPick).
   // The PR is read BEFORE the tap is used (seat option A, CLI run 3). The paid row is then written in the very step that uses the tap up (decisionUse paidRound):
   // a drop of the taps that lands in between leaves no tap, so the confirm is refused and no row exists; a drop after the use removes the row. A pick is confirmed
   // while the PR is a draft (applyPathway needs that), so the draft state says nothing here. A failed read or a moved head: no paid row, the tap is still used.
   const paidCheck = ledger && args.by === 'dave' ? paidYesCheck({ pr, repo: o['--repo'], head: facts.head, pathway: args.pathway, label: check.label }) : null;
+  // The land decision of the row "No review, land when READY" follows the same order: the PR is read BEFORE the tap is used, the row is written in the step that uses it.
+  const landCheck = ledger && args.by === 'dave' ? landYesCheck({ pr, head: facts.head, pathway: args.pathway, label: check.label, band: args.result.auto?.band, repo: o['--repo'] }) : null;
   let used = null;
   if (ledger && args.by === 'dave') {
     // The tap must be the one that was read (label AND time), and its row must still be a row of the question at THIS clock (a free slot can go while the lock waits).
-    const rowNow = (row) => askSpecOf(pr, args.result, '', consumeClock(o, facts)).values[row.label] === args.pathway;
-    used = ledgerUse({ pr, repo: o['--repo'], head: facts.head, label: check.label, at: check.at, check: rowNow, returnRow: true, paidRound: paidCheck?.ok === true });
+    const rowNow = (row) => askSpecOf(pr, args.result, '', consumeClock(o, facts), o['--repo']).values[row.label] === args.pathway;
+    used = ledgerUse({ pr, repo: o['--repo'], head: facts.head, label: check.label, at: check.at, check: rowNow, returnRow: true, paidRound: paidCheck?.ok === true, landRow: landCheck?.ok === true });
     if (!used.ok) return refuse(`Dave's tap for ${args.pathway} on PR #${pr} could not be used up (${used.reason}). Nothing was recorded. Call pr_checkpoint {pr} again.`);
   }
   writeFileSync(path.join(stateDir, path.basename(PATHWAY_REL)), `${JSON.stringify(record, null, 2)}\n`);
@@ -1151,6 +1155,9 @@ function runConfirm(o) {
   // A failure to store the paid yes leaves the record as it is and gives no yes (the model asks again for a paid post).
   const noYes = paidCheck === null ? null : paidCheck.ok ? (used.paid?.ok === true ? null : (used.paid?.reason ?? 'the paid row was not written')) : paidCheck.why;
   if (noYes) console.error(`pr-checkpoint: no paid yes was stored for PR #${pr}: ${noYes}`);
+  // A failure to store the land decision leaves the record as it is: Dave is asked the Land question at READY, as before.
+  const noLand = landCheck === null ? null : landCheck.ok ? (used.land?.ok === true ? null : (used.land?.reason ?? 'the land decision was not written')) : landCheck.why;
+  if (noLand) console.error(`pr-checkpoint: no land decision was stored for PR #${pr}: ${noLand}`);
   console.log(JSON.stringify(record));
 }
 
@@ -1163,6 +1170,11 @@ function runConfirm(o) {
 export function paidYesCheck({ pr, repo, head, pathway, label, gh = ghRunner(process.env, PAID_VIEW_TIMEOUT_MS) }) {
   if (pathway !== 'coderabbit' && pathway !== 'both') return null;
   if (capCentsOfLabel(label) === null) return null;
+  return prHeadCheck({ pr, repo, head, gh });
+}
+
+/** { ok: true } when the PR head read from GitHub now is `head`, else { ok: false, why }. The read of a paid yes and of a land decision. */
+function prHeadCheck({ pr, repo, head, gh }) {
   const view = gh(['pr', 'view', String(pr), '--json', 'headRefOid,number', ...repoArgsOf(repo)]);
   let live = '';
   try { live = String(JSON.parse(view.stdout).headRefOid ?? '').toLowerCase(); } catch { /* unread */ }
@@ -1172,14 +1184,29 @@ export function paidYesCheck({ pr, repo, head, pathway, label, gh = ghRunner(pro
 }
 
 /**
- * --drop-taps --pr N: removes the taps, offers and misses of the review and paid-round questions of PR N, at every head, in one store update.
+ * Whether a land decision is due for a pick (card high-pick-land-when-ready): the pick is none, the tapped label is the row "No review, land when READY", and the band
+ * of the question is HIGH or CRITICAL. Returns null when none is due, { ok: true } when the PR head read from GitHub now is the picked head, or { ok: false, why }.
+ * The row itself is written by decisionUse in the step that uses the tap up, with the stamp of that tap (no tapAt or entry stamp: no row).
+ */
+export function landYesCheck({ pr, head, pathway, label, band, repo, gh = ghRunner(process.env, PAID_VIEW_TIMEOUT_MS) }) {
+  if (pathway !== 'none' || !isLandRowLabel(label) || !['HIGH', 'CRITICAL'].includes(band)) return null;
+  // The land decision is stored under the CCv3 key. A pick for another repo writes none: its PR number would fall on a CCv3 PR.
+  if (!isCcv3Repo(repo)) return null;
+  return prHeadCheck({ pr, head, gh });
+}
+
+/**
+ * --drop-taps --pr N: removes the taps, offers and misses of the review and paid-round questions of PR N, and the land decision of a "No review, land when READY"
+ * pick (a Land-screen tap stays), at every head, in one store update.
  * The mod runs it when a PR goes back to draft. It reads no facts. It only deletes, so the worst a caller can cause is one more question to Dave:
  * it never records a pick and never spends.
  */
 function runDrop(o) {
   const pr = Number(o['--pr']);
   const repo = o['--repo'];
-  const r = dropKey({ steps: ['review', 'paid-round'], key: decisionKey(repo ? { repo, pr } : { pr }) });
+  // One update: the review and paid-round rows and the land decision of a "No review, land when READY" pick go together, at every head; a Land-screen tap stays
+  // (card high-pick-land-when-ready). A failure leaves the store as it was.
+  const r = dropKey({ steps: ['review', 'paid-round'], key: prKeyOf(pr, repo), landPick: true });
   if (!r.ok) return refuse(`the taps of PR #${pr} could not be cleared (${r.reason}). Nothing was dropped.${r.reason === 'unreadable-store' && r.detail ? ` ${r.detail}.` : ''}`);
   console.log(JSON.stringify({ ok: true, dropped: r.dropped }));
 }
