@@ -63,6 +63,7 @@ import {
   normalizeGitGlobalOptions,
   classifyQuotesKept,
   parseErrorPattern,
+  readUnderDeadline,
   PARSE_ERROR_PREFIX,
 } from './shared/destructive-classifier.js';
 import { isUnattended, overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/unattended.js';
@@ -150,27 +151,31 @@ export function decide(
   const overridden = typedOverride && !locked;
   const ignored: { overrideIgnored?: true } = typedOverride && locked ? { overrideIgnored: true } : {};
   // A desktop-commander shell is chosen at run time, so its text is checked as Bash and PowerShell.
-  let pattern: string | null = null;
-  // The body of a quoted heredoc that writes a .md, .txt or .json file is prose, not a command (shared/doc-heredoc.ts).
-  // Bash tool, Bash reading only: PowerShell and cmd have no heredoc, and a desktop-commander REPL may run each body line.
+  // Card guard-classifier-deadline: the whole read shares one deadline, so a desktop-commander command read in two dialects, then
+  // with its quotes kept, cannot add up past the 5 s hook limit. A desktop-commander shell is wrapped at any length.
   const toolName = input.tool_name || input.tool;
-  const scanned = toolName === 'Bash' ? blankDocHeredocBody(command) : command;
-  for (const dialect of dialectsFor(toolName)) {
-    pattern = classifyDestructive(scanned, 0, dialect);
-    if (pattern) break;
-  }
-  // Third reading, Desktop Commander only, and only when blanking changed the text. The shell may be cmd.exe,
-  // where a single quote is a plain character and & breaks the command, so quoted text can run. Quotes stay.
-  // It can only add a verdict: the two readings above stay first. A double-quoted echo of a command also asks.
-  if (!pattern && mayRunUnderCmd(toolName)) {
+  const pattern = readUnderDeadline(command, () => {
+    let found: string | null = null;
+    // The body of a quoted heredoc that writes a .md, .txt or .json file is prose, not a command (shared/doc-heredoc.ts).
+    // Bash tool, Bash reading only: PowerShell and cmd have no heredoc, and a desktop-commander REPL may run each body line.
+    const scanned = toolName === 'Bash' ? blankDocHeredocBody(command) : command;
     for (const dialect of dialectsFor(toolName)) {
-      if (stripQuotedStrings(scanned, dialect) === scanned) continue;
-      pattern = classifyQuotesKept(scanned, dialect);
-      if (pattern) break;
+      found = classifyDestructive(scanned, 0, dialect);
+      if (found) break;
     }
-  }
-  // The EAS backstop reads the command as typed, so no blanked heredoc body hides a call from it.
-  if (!pattern && namesOutwardEas(command)) pattern = EAS_PATTERN;
+    // Third reading, Desktop Commander only, and only when blanking changed the text. The shell may be cmd.exe,
+    // where a single quote is a plain character and & breaks the command, so quoted text can run. Quotes stay.
+    // It can only add a verdict: the two readings above stay first. A double-quoted echo of a command also asks.
+    if (!found && mayRunUnderCmd(toolName)) {
+      for (const dialect of dialectsFor(toolName)) {
+        if (stripQuotedStrings(scanned, dialect) === scanned) continue;
+        found = classifyQuotesKept(scanned, dialect);
+        if (found) break;
+      }
+    }
+    // The EAS backstop reads the command as typed, so no blanked heredoc body hides a call from it.
+    return found ?? (namesOutwardEas(command) ? EAS_PATTERN : null);
+  }, dialectsFor(toolName).length > 1);
   if (overridden) return pattern ? { decision: 'allow', pattern, override: true } : { decision: 'allow' };
   if (!pattern) return { decision: 'allow', ...ignored };
   // Scoped cleanup (replay item 9.1): one literal recursive delete under the session scratchpad

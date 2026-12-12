@@ -685,6 +685,7 @@ function blankDocHeredocBody(command) {
 }
 
 // src/shared/destructive-classifier.ts
+import { Script } from "node:vm";
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
 var CHECKOUT_SWITCH_OPTIONS = String.raw`(?:track|no-track|detach|orphan)`;
@@ -1465,8 +1466,42 @@ function unparsedRedirect(bare) {
   return "unparsed redirect target";
 }
 function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true) {
+  if (depth > 0) return readCommand(command, depth, tool, heredocs);
+  return readUnderDeadline(command, () => readCommand(command, depth, tool, heredocs));
+}
+var DEADLINE_MIN_CHARS = 1e4;
+var deadlineMs = 3e3;
+var underDeadline = false;
+var DEADLINE_PATTERN = "command too slow to read";
+function readUnderDeadline(command, read, always = false) {
+  if (underDeadline || typeof command !== "string" || command.length < DEADLINE_MIN_CHARS && !always) return read();
+  underDeadline = true;
+  try {
+    return runWithTimeout(read);
+  } finally {
+    underDeadline = false;
+  }
+}
+var READ_SLOT = "__ccv3ClassifierRead";
+var runReadScript;
+function runWithTimeout(read) {
+  const slots = globalThis;
+  const before = slots[READ_SLOT];
+  slots[READ_SLOT] = read;
+  runReadScript ??= new Script(`globalThis.${READ_SLOT}()`);
+  try {
+    return runReadScript.runInThisContext({ timeout: deadlineMs });
+  } catch (err) {
+    if (err?.code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw err;
+    return DEADLINE_PATTERN;
+  } finally {
+    slots[READ_SLOT] = before;
+  }
+}
+function readCommand(command, depth, tool, heredocs) {
   let hit = null;
   let failed = null;
+  if (depth === 0) lineDeadline = 0;
   if (depth > 0 && lineDeadline && performance.now() > lineDeadline) return LINE_BUDGET_PATTERN;
   const overBar = depth === 0 && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
   if (depth === 0) wholeCommandOverBar = overBar;
