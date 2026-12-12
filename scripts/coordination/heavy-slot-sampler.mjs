@@ -81,7 +81,7 @@ export function heavyRuns({ lockDir = defaultLockDir(), pidAlive = realPidAlive,
     if (!rec || typeof rec !== 'object' || typeof rec.kind !== 'string' || !isHeavyLock(rec)) continue;
     if (!Number.isInteger(rec.pid) || !pidAlive(rec.pid)) continue;
     // Same holder test as run-lock: a reused pid has another start time. A lock with no pidStart (old code) counts on its pid alone.
-    // A failed read (unknown) keeps the run and is tried again at the next poll. A pid that is gone (null) or has another start time is dropped.
+    // A failed read (unknown) keeps the run and is tried again after START_UNKNOWN_RETRY_MS (30 s). A pid that is gone (null) or has another start time is dropped.
     // With a verified map (the watch state) each (pid, pidStart) pair is read once a minute, and a lock file with a new pidStart is read at once.
     // A pid that is reused inside that minute can count for up to one tick.
     if (pidStart && typeof rec.pidStart === 'number') {

@@ -2372,7 +2372,7 @@ function psSpawnOf(st, counter) {
       const s = st.alive.get(Number(m[1]));
       return { status: 0, stdout: s === undefined ? 'GONE\n' : `${isoOf(s)}\n`, stderr: '' };
     }
-    if (/Win32_Process/.test(text)) return { status: 0, stdout: (st.procLines || []).join('\n'), stderr: '' };
+    if (/Win32_Process/.test(text)) { counter.procs = (counter.procs || 0) + 1; return { status: 0, stdout: (st.procLines || []).join('\n'), stderr: '' }; }
     return { status: 1, stdout: '', stderr: 'unexpected command' };
   };
 }
@@ -2470,6 +2470,99 @@ test('RL-S3: a skipped process list never rests a grant (a lock ends, an unlocke
   assert.equal(second.granted, false, 'the unlocked run counts: the ask is still refused');
 });
 
+test('RL-S5: a cached start time never removes the lock of a NEW run that took the same pid (aegis finding)', async () => {
+  assert.equal(typeof RL.createReadCache, 'function', 'run-lock.mjs exports createReadCache');
+  const ctx = setup({ free: 8, load: 10 });
+  ctx.mode('grant');
+  live(ctx, 9000);
+  ctx.st.alive.set(4242, 5000);
+  for (const pid of [101, 102]) { live(ctx, pid); await acquire({ kind: 'pre-pr', pid, holder: 't', minutes: 600 }, ctx.d); }
+  ctx.st.load = 95;
+  const counter = { n: 0 };
+  const d = spawnDeps(ctx, counter, { readCache: RL.createReadCache() });
+  // Holder X (pid 4242, start 5000) holds a suite lock; the wait caches its start.
+  ctx.st.load = 10;
+  await acquire({ kind: 'suite', pid: 4242, holder: 'x', minutes: 600 }, ctx.d);
+  ctx.st.load = 95;
+  await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', wait: true }, d);
+  // X ends. Another run takes the same pid with another start time and writes its own lock.
+  for (const f of lockFiles(ctx.dir)) if (/^suite-4242-/.test(f)) rmSync(join(ctx.dir, f));
+  ctx.st.alive.set(4242, 500000);
+  ctx.st.load = 10;
+  await acquire({ kind: 'suite', pid: 4242, holder: 'a', minutes: 600 }, ctx.d);
+  ctx.st.load = 95;
+  await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', wait: true }, d);
+  assert.equal(lockFiles(ctx.dir).filter((f) => /^suite-4242-500000/.test(f)).length, 1, 'the live lock of the new run stays');
+});
+
+test('RL-S3b: when a lock ends between the skip test and the gate, the ask runs again with a fresh process list and does not grant', async () => {
+  const ctx = setup({ free: 8, load: 10 });
+  ctx.mode('grant');
+  live(ctx, 9000);
+  for (const pid of [101, 102]) { live(ctx, pid); await acquire({ kind: 'pre-pr', pid, holder: 't', minutes: 600 }, ctx.d); }
+  const counter = { n: 0 };
+  const d = spawnDeps(ctx, counter, { readCache: RL.createReadCache() });
+  const first = await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', wait: true }, d);
+  assert.equal(first.granted, false);
+  const readsAfterFirst = counter.procs;
+  // A run that holds no lock and is older than 2 minutes now exists. The second ask skips the list (the refusal stands without it). While it waits for
+  // the gate (another process holds it), lock 101 ends: the gate sees one lock plus nothing from the stale list, and would grant. The ask must read again.
+  ctx.st.alive.set(400, ctx.st.now - 10 * MIN);
+  ctx.st.procLines = [`400|${isoOf(ctx.st.now - 10 * MIN)}|node scripts/github/pre-pr.mjs --body x`];
+  ctx.st.alive.set(7777, 777);
+  writeFileSync(join(ctx.dir, 'gate.lock'), JSON.stringify({ pid: 7777, pidStart: 777, nonce: 'x' }));
+  const d2 = { ...d, sleep: async (ms) => {
+    ctx.st.now += ms;
+    if (ms !== 20) return; // 20 ms is the wait for the gate (the machine read sleeps 30 s earlier, before the skip test)
+    for (const f of lockFiles(ctx.dir)) if (/^pre-pr-101-/.test(f)) rmSync(join(ctx.dir, f));
+    ctx.st.alive.delete(101);
+    try { rmSync(join(ctx.dir, 'gate.lock')); } catch { /* gone */ }
+  } };
+  const second = await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', wait: true }, d2);
+  assert.equal(second.granted, false, 'the unlocked run counts: one lock plus one unlocked run is the limit of 2');
+  assert.equal(counter.procs, readsAfterFirst + 1, 'the ask read the process list again');
+});
+
+test('RL-S6: the read cache expires, the process list is read again after 5 minutes, and warn mode never skips', async () => {
+  // ttl
+  const clock = { t: 1000 };
+  const cache = RL.createReadCache({ ttlMs: 1000 });
+  let reads = 0;
+  const read = () => { reads += 1; return 555; };
+  const opt = { pidAlive: () => true, now: () => clock.t };
+  cache.get(7, read, opt); cache.get(7, read, opt);
+  assert.equal(reads, 1, 'the second get is answered by the cache');
+  clock.t += 1001; cache.get(7, read, opt);
+  assert.equal(reads, 2, 'an entry older than ttlMs is read again');
+  assert.equal(cache.get(7, read, { ...opt, expect: 555 + 5000 }), 555, 'a start that does not match the expected one is read for real');
+  assert.equal(reads, 3, 'and that read happened');
+  // the list: read at the first ask, skipped at 4 minutes, read again at 6 minutes
+  const ctx = setup({ free: 8, load: 10 });
+  ctx.mode('grant');
+  live(ctx, 9000);
+  for (const pid of [101, 102]) { live(ctx, pid); await acquire({ kind: 'pre-pr', pid, holder: 't', minutes: 600 }, ctx.d); }
+  ctx.st.load = 95;
+  const counter = { n: 0 };
+  const d = spawnDeps(ctx, counter, { readCache: RL.createReadCache() });
+  await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', wait: true }, d);
+  assert.equal(counter.procs, 1);
+  ctx.st.now += 4 * MIN;
+  await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', wait: true }, d);
+  assert.equal(counter.procs, 1, 'skipped at 4 minutes');
+  ctx.st.now += 2 * MIN;
+  await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', wait: true }, d);
+  assert.equal(counter.procs, 2, 'read again at 6 minutes');
+  // warn mode: no skip
+  const warn = setup({ free: 8, load: 95 });
+  warn.mode('warn');
+  live(warn, 9000);
+  const wc = { n: 0 };
+  const wd = spawnDeps(warn, wc, { readCache: RL.createReadCache() });
+  await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', wait: true }, wd);
+  await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', wait: true }, wd);
+  assert.equal(wc.procs, 2, 'warn mode reads the list at every ask');
+});
+
 // RL-S4: the same grant or wait on every scenario. The golden file was written by the UNCHANGED code at the RED commit.
 const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), 'run-lock-decisions.golden.json');
 function decisionScenarios() {
@@ -2496,10 +2589,13 @@ async function decide(sc, cacheOf) {
     put({ kind: 'pre-pr', pid: 300, pidStart: ctx.st.alive.get(300), holder: 'older', head: null, session: null, startedAt: ctx.st.now - 5000, expiresAt: ctx.st.now + 10 * MIN, heavy: false, phase: 'wait', waitSince: ctx.st.now - 5000 });
   }
   ctx.st.procs = Array.from({ length: sc.unlocked }, (_, i) => ({ pid: 400 + i, start: ctx.st.now - 10 * MIN }));
-  const d = { ...ctx.d, ...(cacheOf ? { readCache: cacheOf() } : {}) };
-  const ask = () => acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', heavy: sc.heavy, wait: true }, d);
+  let reads = 0;
+  const d = { ...ctx.d, prePrProcs: () => { reads += 1; return ctx.st.procs; }, ...(cacheOf ? { readCache: cacheOf(), pidAlive: () => true } : {}) };
+  const ask = async () => { const r = await acquire({ kind: 'pre-pr', pid: 9000, holder: 'w', heavy: sc.heavy, wait: true }, d); return { granted: r.granted, keys: [...(r.keys || [])] }; };
   const first = await ask();
-  return { first: { granted: first.granted, keys: [...(first.keys || [])] }, again: first.granted ? null : await ask() };
+  const readsFirst = reads;
+  const again = first.granted ? null : await ask();
+  return { first, again, readsFirst, readsAgain: reads - readsFirst };
 }
 
 test('RL-S4: a cold ask gives the same grant or wait as the unchanged code on 432 scenarios', async () => {
@@ -2523,6 +2619,11 @@ test('RL-S4b: a repeat ask with a warm read cache gives the same grant or wait o
     const r = await decide(g.sc, () => RL.createReadCache());
     assert.equal(r.first.granted, false, `first ask ${JSON.stringify(g.sc)}`);
     assert.equal(r.again.granted, false, `repeat ask ${JSON.stringify(g.sc)}`);
+    assert.deepEqual(r.again.keys, r.first.keys, `the same refusal keys ${JSON.stringify(g.sc)}`);
+    // The list is skipped on the repeat ask exactly when the same scenario with no unlocked run is refused too (from the golden file).
+    const without = golden.find((x) => JSON.stringify(x.sc) === JSON.stringify({ ...g.sc, unlocked: 0 }));
+    assert.equal(r.readsFirst, 1, 'the first ask reads the list');
+    assert.equal(r.readsAgain, without.granted ? 1 : 0, `the repeat ask ${without.granted ? 'reads' : 'skips'} the list ${JSON.stringify(g.sc)}`);
   }
   assert.ok(waits > 100, `${waits} waiting scenarios`);
 });

@@ -211,7 +211,7 @@ function hookedSamples(env) {
   } catch { return null; }
 }
 
-const READ_CACHE_TTL_MS = 10 * MIN; // a cached start time is read again after this long (card runlock-sampler-wmi)
+const READ_CACHE_TTL_MS = 5 * MIN; // a cached start time of ANOTHER process is read again after this long (card runlock-sampler-wmi)
 const PROCS_MAX_AGE_MS = 5 * MIN; // a repeat ask reads the pre-pr process list again after this long, even when a refusal stands
 
 /** The pid exists. Signal 0 only tests; EPERM means it exists. A pid that is gone is the only false. */
@@ -222,23 +222,28 @@ function osPidAlive(pid) {
 
 /**
  * The reads of ONE wait (card runlock-sampler-wmi). It holds only start times that are NUMBERS: the start time of a process never changes
- * while that process lives. An entry answers only while the pid still exists (a signal 0 test) and is under ttlMs old. A pid that is gone, an
- * 'unknown' read and a read that says null are never stored, and the cache never answers "not running": those go to a real read each time.
- * `procs` holds the last pre-pr process list of this wait ({ list, at }), used only by the skip rule in acquire.
+ * while that process lives. A cached number only CONFIRMS "same process": it answers only while the pid still exists (a signal 0 test), the entry is
+ * under ttlMs old (`forever` for the caller's own process), and it matches the start time the caller expects (the record's pidStart) within
+ * SAME_PROCESS_MS. A pid that Windows gave to a new process shows a different start: that goes to a real read. A pid that is gone, an 'unknown'
+ * read and a read that says null are never stored, and the cache never answers "not running": those go to a real read each time.
+ * `prune` drops the entries of pids that no lock names any more. `procs` holds the last pre-pr process list of this wait ({ list, at }), used only by
+ * the skip rule in acquire.
  */
 export function createReadCache({ ttlMs = READ_CACHE_TTL_MS } = {}) {
   const starts = new Map();
   return {
     procs: null,
-    get(pid, read, { pidAlive = osPidAlive, now = Date.now } = {}) {
+    get(pid, read, { pidAlive = osPidAlive, now = Date.now, expect, forever = false } = {}) {
       const t = now();
       const hit = starts.get(pid);
-      if (hit && t - hit.at < ttlMs && pidAlive(pid)) return hit.start;
+      const sameAsExpected = typeof expect !== 'number' || (hit && Math.abs(hit.start - expect) < SAME_PROCESS_MS);
+      if (hit && sameAsExpected && (forever || t - hit.at < ttlMs) && pidAlive(pid)) return hit.start;
       starts.delete(pid);
       const r = read(pid);
       if (typeof r === 'number') starts.set(pid, { start: r, at: t });
       return r;
     },
+    prune(keep) { for (const pid of [...starts.keys()]) if (!keep.has(pid)) starts.delete(pid); },
   };
 }
 
@@ -260,7 +265,8 @@ function defaults(deps = {}) {
     samples: deps.samples || (hook ? async () => hook : () => realSamples(sleep)),
     pidStart,
     // The start time of a pid for the ask loop: through the cache of this wait when there is one, else a plain read.
-    readPid: readCache ? (pid) => readCache.get(pid, pidStart, { pidAlive, now }) : (pid) => pidStart(pid),
+    // expect: the start time the caller expects (a lock record's pidStart). forever: the caller's own process (its start never changes while it runs this code).
+    readPid: readCache ? (pid, expect, forever) => readCache.get(pid, pidStart, { pidAlive, now, expect, forever }) : (pid) => pidStart(pid),
     prePrProcs: deps.prePrProcs || realPrePrProcs,
     pidAlive,
     readCache,
@@ -317,9 +323,10 @@ function startsSnapshot(d, known = new Map()) {
   const byPid = new Map(known);
   const starts = new Map();
   for (const { file, rec } of lockRecords(d.dir)) {
-    if (!byPid.has(rec.pid)) byPid.set(rec.pid, d.readPid(rec.pid));
+    if (!byPid.has(rec.pid)) byPid.set(rec.pid, d.readPid(rec.pid, rec.pidStart, false));
     starts.set(file, { start: byPid.get(rec.pid), startedAt: rec.startedAt });
   }
+  d.readCache?.prune(new Set([...byPid.keys(), d.selfPid])); // a pid that no lock names has no entry: a later run that takes it is read for real
   return starts;
 }
 
@@ -570,10 +577,10 @@ export async function acquire(opts, deps) {
   const kind = knownKind(opts.kind);
   checkMinutes(opts.minutes);
   const pid = opts.pid ?? d.selfPid;
-  const start = d.readPid(pid);
+  const start = d.readPid(pid, undefined, pid === d.selfPid);
   if (start === null) throw new Error(`pid ${pid} is not running`);
   const { freeGB, loadPct } = await machineRead(d, opts, kind);
-  const selfStart = pid === d.selfPid ? start : d.readPid(d.selfPid);
+  const selfStart = pid === d.selfPid ? start : d.readPid(d.selfPid, undefined, true);
   const starts = startsSnapshot(d, new Map(typeof start === 'number' ? [[pid, start]] : []));
   const refusals = (live, unlocked, now) => refusalsOf({ opts, pid, kind, live, unlocked, own: live.find((r) => isWaiter(r) && r.pid === pid), now, freeGB, loadPct, limits: readLimits(d.dir) });
   // The skip rule (card runlock-sampler-wmi). A repeat ask of a waiting pre-pr reads the process list only when it can change the answer. An unlocked run
@@ -600,7 +607,7 @@ export async function acquire(opts, deps) {
     const unlocked = unlockedRuns(d, live, procs);
     const own = live.find((r) => isWaiter(r) && r.pid === pid);
     const { keys, reasons } = refusals(live, unlocked, now);
-    if (skipped && reasons.length === 0) return RERUN; // nothing was written yet: ask again with a fresh read
+    if (skipped && (reasons.length === 0 || mode !== 'grant')) return RERUN; // nothing was written yet: ask again with a fresh read (a grant, or a MODE that changed since the skip test)
     const heavyLive = live.filter(takesSlot).length + unlocked.length;
     const retryAt = reasons.length ? now + RETRY_MS : now;
     const lines = unlocked.length ? [unlockedLine(unlocked)] : [];
