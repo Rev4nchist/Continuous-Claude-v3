@@ -3429,7 +3429,9 @@ function appMergeIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: 
   if (!sha) return deny('merge-no-head', appMergeNoHeadWhy(deps, dir, shape.pr, repo.offer));
   const key = decisionKey({ repo: repo.key, pr: shape.pr });
   // Part B (seat ruling 3): a ship-ask "Land now" or "Land when READY" tap under owner/name#pr counts too, for a raw merge that names the tapped head.
-  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.head.toLowerCase() === sha);
+  // Card pick-ledger-key-repo (aegis, round 1): the land row of a review pick (LAND_PICK_LABEL) licenses land-pr.ps1 only, as in judgeLand: a raw merge has no READY check,
+  // no CI wait and no seat go. A repo key that reads as the CCv3 key (a folder whose remote is an alias of CCv3) must not turn the pick row into a licence for a raw merge.
+  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.label !== LAND_PICK_LABEL && r.head.toLowerCase() === sha);
   return ok ? ALLOW : deny('land', appMergeWhy(deps, dir, repo, shape.pr));
 }
 
