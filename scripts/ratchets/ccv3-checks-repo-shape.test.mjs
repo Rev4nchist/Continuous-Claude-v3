@@ -99,6 +99,14 @@ test('RS7: the generic Semgrep ratchet step counts the suppression comments', ()
   assert.ok(!/\|\|\s*true|continue-on-error|set \+e/.test(ratchet), 'the step can pass on failure');
 });
 
+test('RS8: CodeRabbit is asked to flag a new suppression comment, a wider exclude and a growing baseline in the ratchet folder', () => {
+  const cr = read('.coderabbit.yaml');
+  const at = cr.indexOf('- path: "scripts/ratchets/**"');
+  assert.ok(at >= 0, '.coderabbit.yaml has no path_instructions entry for scripts/ratchets/**');
+  const text = cr.slice(at, at + 400);
+  for (const word of ['suppression comment', 'exclude', 'baseline']) assert.ok(text.includes(word), `the scripts/ratchets/** instruction does not name: ${word}`);
+});
+
 test('RS4: each moved rule has its enforcer in the tree', () => {
   for (const rel of [
     'scripts/ratchets/semgrep-ccv3/ccv3-shell-option.yml',
