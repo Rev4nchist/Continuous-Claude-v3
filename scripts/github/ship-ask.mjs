@@ -267,27 +267,48 @@ function summaryLine(text) {
  * (card land-screen-band-suggestions). With no field at all: the one NO_SUMMARY line.
  */
 function describeLines(summary) {
-  const third = summary?.impact ? ['Impact', summary.impact] : ['You will see', summary?.youWillSee];
+  const third = summaryLine(summary?.impact) ? ['Impact', summary.impact] : ['You will see', summary?.youWillSee];
   const rows = [['Why', summary?.problem], ['What it does', summary?.change], third];
   const lines = rows.map(([label, text]) => [label, summaryLine(text)]).filter(([, text]) => text).map(([label, text]) => `${label}: ${text}`);
   return lines.length > 0 ? lines : [NO_SUMMARY];
 }
 
+// A file name goes on the State line only when it is made of plain path characters. The PR author picks file names (.githooks/** is a forced-HIGH path),
+// so a name with a space, a quote, a bracket or a dot-space can not carry a fake sentence onto the screen.
+const PLAIN_PATH = /^[A-Za-z0-9._\-/@+]{1,80}$/;
+const NAMED_MAX = 3;
+
+/** At most NAMED_MAX plain file names, then "and N more". A name that is not plain reads "(unusual name)". */
+function namedFiles(names) {
+  const all = [...new Set(names)].map((n) => (PLAIN_PATH.test(String(n)) ? String(n) : '(unusual name)'));
+  const shown = all.slice(0, NAMED_MAX).join(', ');
+  return all.length > NAMED_MAX ? `${shown} and ${all.length - NAMED_MAX} more` : shown;
+}
+
+/** Why a CRITICAL band is CRITICAL: the risk:high label, a trust-boundary file, or else an r3 path. */
+function criticalWhy(b) {
+  if (b.labelHigh) return ', the risk:high label';
+  if (b.trustFiles?.length) return `, trust-boundary file ${namedFiles(b.trustFiles)}`;
+  return ', an r3 path';
+}
+
 /** The band of a PR on the State line, from a bandOf result: band, score and what raised it. A missing band reads "Band unknown." */
 function bandText(b) {
   if (!b?.band) return 'Band unknown.';
-  const named = [...new Set([...(b.securityTier ?? []), ...(b.forceHighFiles ?? [])])].map(plainOf).filter(Boolean).join(', ');
+  const named = namedFiles([...(b.securityTier ?? []), ...(b.forceHighFiles ?? [])]);
   const forced = b.forcedHigh && named ? `, forced HIGH by ${named}` : '';
-  return `Band ${plainOf(b.band)} (score ${plainOf(b.score)}: ${plainOf(b.G ?? 0)} gate file(s)${b.C ? ', a review config file' : ''}${b.K ? ', logic code' : ''}${forced}).`;
+  const critical = b.band === 'CRITICAL' && b.L ? criticalWhy(b) : '';
+  return `Band ${plainOf(b.band)} (score ${plainOf(b.score)}: ${plainOf(b.G ?? 0)} gate file(s)${b.C ? ', a review config file' : ''}${b.K ? ', logic code' : ''}${forced}${critical}).`;
 }
 
 const SUGGEST_NOT_READ = 'Suggestions: not read (no checked stamp for this head).';
 
-/** The last line of a READY screen: the advisory findings, or a defined line when none were read. Text from a file passes summaryLine. */
+/** The last line of a READY screen: the advisory findings, or a defined line when none were read. Each item passes summaryLine, then the joined line is cut at SUMMARY_MAX. */
 function suggestionLine(suggestions) {
   if (!Array.isArray(suggestions)) return SUGGEST_NOT_READ;
-  const text = summaryLine(suggestions.filter((s) => typeof s === 'string').join('; '));
-  if (!text) return 'Suggestions, not blocking: none.';
+  const items = suggestions.filter((s) => typeof s === 'string').map(summaryLine).filter(Boolean);
+  if (items.length === 0) return 'Suggestions, not blocking: none.';
+  const text = clipPoints(items.join('; '), SUMMARY_MAX);
   return `Suggestions, not blocking: ${text}${/[.…]$/.test(text) ? '' : '.'}`;
 }
 
@@ -298,19 +319,26 @@ function suggestionLine(suggestions) {
 export function suggestionsOf(results) {
   if (!Array.isArray(results)) return null;
   const rowOf = (step) => results.find((r) => r?.step === step);
+  const detailOf = (row) => String(row?.detail ?? '');
   const out = [];
+  // coderabbit: PASS with a count is the count; FAIL is "failed" (the CLI ran and stopped, with the count it read when the detail holds one); a SKIP or no row is "not run".
   const cr = rowOf('coderabbit');
-  const m = cr?.status === 'PASS' ? /^(\d+) finding\(s\)(?: \(([^)]*)\))?/.exec(String(cr.detail ?? '')) : null;
-  if (m) out.push(`coderabbit ${m[1]} finding${m[1] === '1' ? '' : 's'}${m[2] ? ` (${m[2]})` : ''}`);
-  else out.push(cr?.status === 'PASS' ? 'coderabbit ran (read the stamp)' : 'coderabbit not run');
+  const count = /^(?:the CLI did not finish[^;]*; the )?(\d+) finding\(s\)(?: \(([^)]*)\))?/.exec(detailOf(cr));
+  const found = count ? `${count[1]} finding${count[1] === '1' ? '' : 's'}${count[2] ? ` (${count[2]})` : ''}` : null;
+  if (cr?.status === 'PASS') out.push(found ? `coderabbit ${found}` : 'coderabbit ran (read the stamp)');
+  else if (cr?.status === 'FAIL') out.push(found ? `coderabbit failed after ${found}` : 'coderabbit failed');
+  else out.push('coderabbit not run');
+  // osv: the "new N" of its own line only ("N high/unscored advisory group(s) in M lockfile(s), baseline B, new N, ..."). Any other detail is a skip note.
   const osv = rowOf('osv');
   if (osv) {
-    const fresh = /\bnew (\d+)\b/.exec(String(osv.detail ?? ''))?.[1];
+    const fresh = /^\d+ high\/unscored advisory group\(s\) in \d+ lockfile\(s\), baseline \d+, new (\d+)\b/.exec(detailOf(osv))?.[1];
     out.push(fresh === undefined ? 'osv not run' : `osv ${fresh} new`);
   }
+  // zizmor and pssa: a skip note reads "not run"; any other detail is shown cut to 60 characters.
   for (const step of ['zizmor', 'pssa']) {
     const row = rowOf(step);
-    if (row) out.push(`${step} ${clip(plainOf(row.detail), 60)}`);
+    if (!row) continue;
+    out.push(/^(skipped|skip)\b|\bnot found\b|\bnot installed\b/i.test(detailOf(row).trim()) ? `${step} not run` : `${step} ${clip(plainOf(row.detail), 60)}`);
   }
   return out;
 }
@@ -320,7 +348,7 @@ export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
   const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
   // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 5 lines.
-  const blockers = (d.reasons ?? []).map(plainOf).filter(Boolean);
+  const blockers = [].concat(d.reasons ?? []).map(plainOf).filter(Boolean);
   const lines = [
     ...describeLines(d.summary),
     `State: PR #${d.pr} is ${state} at ${String(d.head).slice(0, 7)}: mergeable ${d.mergeable ?? 'unknown'}, ${plural(d.unresolved ?? 0, 'open thread')}. ${bandText(d.band)} Review: ${review}.`,
@@ -517,17 +545,52 @@ function readSuggestionsFor(prHead) {
 }
 
 /**
- * The bandOf result for the files the PR changes against fork/main (or main) at prHead, or null. The same call pr-checkpoint makes, with the labels of the PR.
- * Needs the head in a local checkout and the router config of this repo. Any read problem is null: the screen says "Band unknown." and never skips the word.
+ * The rows of `git diff --name-status -M -z`: tokens split on NUL, a rename or copy row "R100 old new" keeps both names. Same result shape as
+ * pr-checkpoint.mjs parseNameStatus (a rename is one file with two names), but -z keeps a non-ASCII or quoted name whole.
+ */
+export function parseNameStatusZ(text) {
+  const tokens = String(text ?? '').split('\0');
+  const out = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const status = tokens[i];
+    if (!status) continue;
+    if (/^[RC]/.test(status)) {
+      const [from, to] = [tokens[i + 1], tokens[i + 2]];
+      i += 2;
+      if (to) out.push({ filename: to, ...(status[0] === 'R' && from ? { previous_filename: from } : {}) });
+    } else {
+      const name = tokens[i + 1];
+      i += 1;
+      if (name) out.push({ filename: name });
+    }
+  }
+  return out;
+}
+
+const HEAD_SHA = /^[0-9a-f]{7,40}$/i;
+
+/**
+ * The bandOf result for the files the PR changes at prHead, or null. The same call pr-checkpoint makes (renames kept as one file), with the labels of the PR.
+ * Two rules keep the band honest: the router config is the one COMMITTED on fork/main (readMainConfig), never the checkout file, because a PR that edits
+ * its own config must not lower its own band; and a base that cannot be read, a list of no file, or a config with no matrix is null.
+ * Of the bases fork/main and main, the one with the fewest changed files counts: a base that is behind only adds files, so the band can read too
+ * high on a stale ref, never too low. Any read problem is null: the screen says "Band unknown." and never skips the word.
  */
 function readBandFor(prHead, labels) {
   try {
-    const config = JSON.parse(readFileSync(path.join(ROOT, 'review-router.config.json'), 'utf8'));
+    if (!HEAD_SHA.test(String(prHead))) return null;
+    const cwd = topOf();
+    const gitIn = (args) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 }); return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }; };
+    const { config } = readMainConfig({ git: gitIn });
+    if (!config?.matrix) return null;
+    let files = null;
     for (const base of ['fork/main', 'main']) {
-      const names = gitText(['diff', '--no-renames', '--name-only', `${base}...${prHead}`], topOf());
-      if (names === null || names === undefined) continue;
-      return bandOf(names.split(/\r?\n/).filter(Boolean), config, { labels: labels ?? [] });
+      const r = gitIn(['diff', '--name-status', '-M', '-z', `${base}...${prHead}`]);
+      if (r.status !== 0) continue;
+      const rows = parseNameStatusZ(r.stdout);
+      if (rows.length > 0 && (files === null || rows.length < files.length)) files = rows;
     }
+    return files === null ? null : bandOf(files, config, { labels: labels ?? [] });
   } catch { /* the screen says "Band unknown." */ }
   return null;
 }
@@ -693,7 +756,7 @@ export function gatherLand({ pr, repo }, env = process.env) {
   const pickLand = repoName === DEFAULT_REPO && decisionRowRead({ step: 'land', key: decisionKey({ pr }), head: s.head })?.label === LAND_PICK_LABEL;
   // The band and the stamp rows are CCv3 facts: another repo has no config or stamp here, so its screen says "Band unknown." and "not read".
   const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
-  const band = repoName === DEFAULT_REPO ? readBandFor(s.head, labelNames) : null;
+  const band = repoName === DEFAULT_REPO && isCcv3Folder() ? readBandFor(s.head, labelNames) : null;
   const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head) : null;
   return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
