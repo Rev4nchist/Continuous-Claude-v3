@@ -80,7 +80,9 @@ function scenario({ cardEdits, mainEdits, between = false, sideParent = false, f
   const stamp = { head: stampHead, branch: 'card', at, body_sha256: bodySha, base_commit: base, results: gatesFor(cardNames).map((g) => ({ step: `gate:${g.id}`, status: 'PASS', detail: '' })) };
   return { dir, remote, base, stampHead, newHead, stamp };
 }
-const keep = async (s, over = {}) => (await keepMod()).stampKeep({ stamp: s.stamp, head: s.newHead, cwd: s.dir, bodySha: 'b'.repeat(64), ...over });
+// `rootOfScript` is the checkout the lib runs from. In production it is the lib's own checkout and must equal the top level of cwd (SK31). The tests run the
+// lib from this worktree on a throwaway repo, so the helpers say the throwaway repo is the script root; SK31 overrides it.
+const keep = async (s, over = {}) => (await keepMod()).stampKeep({ stamp: s.stamp, head: s.newHead, cwd: s.dir, bodySha: 'b'.repeat(64), rootOfScript: s.dir, ...over });
 const cardEdit = { [CARD_FILE]: BASE_TEXT.replace('line one', 'card line') };
 
 test('SK1: a merge of main that touches no card file and selects no stamp gate keeps the stamp', async () => {
@@ -155,7 +157,7 @@ test('SK12: a merge whose second parent is not on fork/main is voided', async ()
 const KEY = 'Rev4nchist/Continuous-Claude-v3#900';
 const FREE = 'No review, land on CI ($0)';
 const PRICED = 'CodeRabbit review (may cost up to $4.75)';
-const spec = (label = FREE) => ({ header: 'Q', question: 'q?', options: [{ label }, { label: 'Keep open' }] });
+const spec = (label = FREE) => ({ header: 'Q', question: 'q?', options: [{ label }, { label: label === 'Keep open' ? 'Other' : 'Keep open' }] });
 const stampPath = (dir) => path.join(dir, '.claude', 'cache', 'pre-pr', 'stamp.json');
 const readText = (f) => readFileSync(f, 'utf8');
 function tapRow(d, { step, key = KEY, head, label }) {
@@ -176,7 +178,7 @@ async function carrySetup(opts = {}) {
   return { s, d, store: process.env.CCV3_DECISIONS_FILE, log: process.env.CCV3_DECISION_LOG_FILE };
 }
 const findPrFor = (s) => ({ findPr: () => ({ key: KEY, headSha: s.stampHead }) });
-const carry = async (s, deps = {}) => (await keepMod()).carryFromCwd({ cwd: s.dir, deps: { ...findPrFor(s), ...deps } });
+const carry = async (s, deps = {}) => (await keepMod()).carryFromCwd({ cwd: s.dir, deps: { ...findPrFor(s), rootOfScript: s.dir, ...deps } });
 const bound = (d, step, head) => d.decisionRead({ step, key: KEY, head });
 
 test('SK9: the carry (folder only) moves the stamp and the unused review pick and Land tap to the new head', async () => {

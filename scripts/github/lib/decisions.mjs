@@ -19,6 +19,7 @@
 // A log line is evidence only. No gate reads it, and it never grants a tap.
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { withLock } from './file-lock.mjs';
@@ -529,6 +530,49 @@ export function dropKey({ steps, key, landPick = false } = {}) {
       }
     }
     return { ok: true, dropped };
+  }, { strict: true });
+}
+
+/** The steps a carry moves from one head to the next (card prepr-stamp-disjoint-merge). Never open-pr, paid-round or cli-skip. */
+const CARRY_STEPS = Object.freeze(['review', 'land']);
+const CARRY_MAX_AGE_MS = 24 * 3600 * 1000;
+const gitOk = (cwd, args, okStatus = [0]) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }); return { ok: !r.error && okStatus.includes(r.status), status: r.status, out: String(r.stdout ?? '').trim() }; };
+
+/**
+ * decisionCarry({ key, fromHead, toHead, cwd, verdict }) -> { ok: true, carried: [step] } | { ok: false, reason }. The writer of the carry (stamp-keep.mjs carryFromCwd calls it).
+ * It does NOT trust its caller: inside the lock it proves from `cwd` that HEAD is `toHead` and that `fromHead` is a strict ancestor of it. A call with made-up heads moves nothing.
+ * One update holds the re-check, the log line (kind `carry`, written BEFORE the rows move) and the row move. A step is carried only when its row exists at `fromHead`, is not
+ * priced (capCentsOfLabel), and the new head has no row and no open offer for that step (a newer word of Dave stays). The old row moves WHOLE into the `carries` section
+ * (own age cap, read by no gate) and the row at the new head is a copy with the same `at`, `tapAt`, `entry`, `tree` and `nonce`: no time is renewed. Nothing is deleted from the log.
+ * Run twice, it moves nothing and writes no second line.
+ */
+export function decisionCarry({ key, fromHead, toHead, cwd, verdict } = {}) {
+  const isHead = (h) => /^[0-9a-f]{40}$/.test(String(h));
+  if (!isText(key) || !isHead(fromHead) || !isHead(toHead) || fromHead === toHead || !isText(cwd)) return { ok: false, reason: 'bad-carry: key, two different 40-hex heads and a folder are needed' };
+  return update((store) => {
+    if (gitOk(cwd, ['rev-parse', 'HEAD']).out.toLowerCase() !== toHead) return { ok: false, reason: 'not-head: the folder HEAD is not the new head' };
+    if (gitOk(cwd, ['merge-base', '--is-ancestor', fromHead, toHead], [0, 1]).status !== 0) return { ok: false, reason: 'not-ancestor: the old head is not an ancestor of the new head' };
+    const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
+    const now = Date.now();
+    for (const [id, row] of Object.entries(carries)) if (!(now - Date.parse(row?.carriedAt) <= CARRY_MAX_AGE_MS)) delete carries[id];
+    const todo = [];
+    for (const step of CARRY_STEPS) {
+      const from = idOf({ step, key, head: fromHead });
+      const to = idOf({ step, key, head: toHead });
+      const row = store.decisions[from];
+      if (!row || typeof row.label !== 'string' || capCentsOfLabel(row.label) !== null) continue;
+      if (store.decisions[to] || store.offers[to]?.open === true) continue;
+      todo.push({ step, from, to, row });
+    }
+    if (todo.length === 0) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: true, carried: [] }; }
+    const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, from: fromHead, to: toHead, steps: todo.map((t) => t.step), merges: Number.isInteger(verdict?.merges) ? verdict.merges : null, main: isHead(verdict?.mainSha) ? verdict.mainSha : null });
+    if (logged.ok !== true) return { ok: false, reason: `carry-log: ${logged.reason}` };
+    for (const t of todo) {
+      carries[t.from] = { ...t.row, carriedTo: toHead, carriedAt: new Date(now).toISOString() };
+      store.decisions[t.to] = { ...t.row };
+      delete store.decisions[t.from];
+    }
+    return { ok: true, carried: todo.map((t) => t.step) };
   }, { strict: true });
 }
 
