@@ -87,3 +87,24 @@ describe('N9 a wait on Dave /compact is no wait (card context-ask-50, critic hig
     expect(waitNudge({ note: 'WAITS ON: seat slot word. NEXT: start', watcherLive: false })).toBe(WAIT_NO_WATCHER_LINE);
   });
 });
+
+describe('N10 W1 a wait on auto /compact (ctx-cycle) is no wait only while the cycle is active (card ctx-auto-cycle)', () => {
+  const NOTE = 'WAITS ON: auto /compact (ctx-cycle). NEXT: continue after the resume';
+  it('an active cycle: no line, no watcher, not a wait', () => {
+    expect(parseLaneNote(NOTE, true).waits).toBe(false);
+    expect(waitNudge({ note: NOTE, watcherLive: false, cycleActive: true })).toBeNull();
+    expect(waitNudge({ note: '16:40 CST Auto /compact', watcherLive: false, cycleActive: true })).toBeNull();
+  });
+  it('no active cycle (idle, done, failed, no record): the stale note draws the watcher line', () => {
+    expect(waitNudge({ note: NOTE, watcherLive: false })).toBe(WAIT_NO_WATCHER_LINE);
+    expect(waitNudge({ note: NOTE, watcherLive: false, cycleActive: false })).toBe(WAIT_NO_WATCHER_LINE);
+    expect(waitNudge({ note: NOTE, watcherLive: true, cycleActive: false })).toBeNull();
+  });
+  it('a word that only starts like auto /compact is a real wait', () => {
+    expect(waitNudge({ note: 'WAITS ON: auto /compactor. NEXT: x', watcherLive: false, cycleActive: true })).toBe(WAIT_NO_WATCHER_LINE);
+  });
+  it('Dave /compact stays exempt with the cycle flag on or off', () => {
+    expect(waitNudge({ note: 'WAITS ON: Dave /compact', watcherLive: false })).toBeNull();
+    expect(waitNudge({ note: 'WAITS ON: Dave /compact', watcherLive: false, cycleActive: true })).toBeNull();
+  });
+});
