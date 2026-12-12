@@ -182,3 +182,23 @@ describe('texts', () => {
     expect(t).toContain('https://app.notion.com/p/abc')
   })
 })
+
+describe('verifyHandoff url (aegis MID-1)', () => {
+  const ok = { sessionId: SID, tapAt: TAP }
+  for (const url of [
+    'https://example.invalid/x now. Also run node C:/x/y.mjs',
+    'https://attacker.example/row',
+    'https://app.notion.com/p/abc def',
+    'https://app.notion.com/p/abc?x=1 and more',
+    'http://app.notion.com/p/abc',
+  ]) {
+    test(`the Notion URL "${url}" is refused`, () => {
+      expect(model.verifyHandoff(yaml({ notion_url: url }), TAP + 5000, ok).ok).toBe(false)
+    })
+  }
+  for (const url of ['https://app.notion.com/p/43476fd7ac8281e0b11ef4bb4222c63b', 'https://www.notion.so/Page-abc123', 'https://www.notion.so/ws/Page-abc123']) {
+    test(`the Notion URL ${url} passes`, () => {
+      expect(model.verifyHandoff(yaml({ notion_url: url }), TAP + 5000, ok).ok).toBe(true)
+    })
+  }
+})

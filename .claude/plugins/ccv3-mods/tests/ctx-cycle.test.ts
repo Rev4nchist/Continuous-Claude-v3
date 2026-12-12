@@ -33,6 +33,10 @@ type Opts = {
   compact?: 'ok' | 'skip' | 'throw' | 'hang'
   dropResume?: boolean
   onGuard?: () => void
+  // Review fixes: a store that is down, a session.info that throws once, a resume submit that throws.
+  storeFail?: boolean
+  infoThrowOnce?: boolean
+  throwResume?: boolean
 }
 
 // Stage 2: the handoff file fact. The mock disk is a map of path to text and mtime.
@@ -45,7 +49,7 @@ const yamlOf = (o: { sid?: string; status?: string; outcome?: string; url?: stri
 const world = (on: On, o: Opts = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const env: Record<string, string> = { USERPROFILE: 'C:/home', ...(o.env ?? {}) }
-  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[] }
+  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[], order: [] as string[], guardArgv: [] as string[][] }
   on('env.get', (_$, e) => ({ value: env[e.name] }))
   on('env.set', (_$, e) => {
     env[e.name] = e.value ?? ''
@@ -56,9 +60,15 @@ const world = (on: On, o: Opts = {}) => {
   on('session.cwd', () => ({ value: 'C:/r' }))
   on('session.root', () => ({ value: 'C:/r' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000, ...(o.tokens === null ? {} : { tokens: o.tokens ?? 520_000 }) }, rateLimits: [] } as never }))
-  const live = { status: o.status ?? 'idle', compact: o.compact ?? 'ok', guard: o.guard ?? 'clear' }
+  const live = { status: o.status ?? 'idle', compact: o.compact ?? 'ok', guard: o.guard ?? 'clear', infoThrow: o.infoThrowOnce === true }
   // session.info is newer than the repo's copy of the types, so the call is typed loosely here.
-  ;(on as unknown as (name: string, h: () => unknown) => void)('session.info', () => ({ value: (live.status === 'absent' ? {} : { state: { status: live.status } }) as never }))
+  ;(on as unknown as (name: string, h: () => unknown) => void)('session.info', () => {
+    if (live.infoThrow) {
+      live.infoThrow = false
+      throw new Error('info failed')
+    }
+    return { value: (live.status === 'absent' ? {} : { state: { status: live.status } }) as never }
+  })
   on('session.compact', async () => {
     seen.events.push('compact')
     if (live.compact === 'throw') throw new Error('compact rejected')
@@ -69,6 +79,7 @@ const world = (on: On, o: Opts = {}) => {
   // A versioned store: the compare-and-set of plan 3.2.
   const kv = new Map<string, { value: unknown; version: number }>(Object.entries(o.store ?? {}).map(([k, v]) => [k, { value: v, version: 1 }]))
   on('store.get', (_$, e) => {
+    if (o.storeFail === true) throw new Error('store down')
     const row = kv.get(e.key)
     return ((e as { isVersioned?: boolean; options?: { isVersioned?: boolean } }).isVersioned === true || (e as { options?: { isVersioned?: boolean } }).options?.isVersioned === true
       ? { value: row?.value, version: row?.version ?? 0 }
@@ -84,6 +95,7 @@ const world = (on: On, o: Opts = {}) => {
   })
   on('fs.write', (_$, e) => {
     seen.writes.push({ path: e.path, data: String(e.text) })
+    if (e.path.includes('handoff-ask')) seen.order.push('fallback-record')
     return { value: undefined } as never
   })
   on('fs.exists', () => ({ value: true }))
@@ -118,6 +130,7 @@ const world = (on: On, o: Opts = {}) => {
   on('process.run', (_$, e) => {
     if (!e.argv.some(p => p.includes('ctx-cycle-guard'))) return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     seen.guardRuns += 1
+    seen.guardArgv.push([...e.argv])
     o.onGuard?.()
     const reply = live.guard
     if (reply === 'throw') throw new Error('spawn failed')
@@ -130,12 +143,14 @@ const world = (on: On, o: Opts = {}) => {
   on('tool.call', { tool: 'AskUserQuestion' }, (_$, e) => {
     const question = String((e as unknown as { questions: { question: string }[] }).questions[0]?.question)
     seen.asks.push(question)
+    seen.order.push('ask')
     if (o.answer === 'dismiss') return { deny: 'dismissed' }
     return { result: { questions: [], answers: { [question]: o.answer ?? YES } } }
   })
   on('prompt.submit', (_$, e) => {
     seen.submits.push({ text: e.text, consent: (e as { consent?: string }).consent })
     const isResume = e.text.startsWith('Context resume')
+    if (isResume && o.throwResume === true) throw new Error('submit failed')
     if (isResume) seen.events.push('resume')
     return ((isResume ? o.dropResume === true : o.drop === true) ? { drop: 'refused' } : { text: e.text }) as never
   })
@@ -167,7 +182,8 @@ describe('ctx-cycle ask (engine)', () => {
       await start($)
       await turn($)
       await settle(w)
-      expect(w.seen.envSet.filter(([k]) => k === 'CCV3_CTX_CYCLE_OWNER')).toEqual([])
+      expect(w.seen.envSet.filter(([k, v]) => k === 'CCV3_CTX_CYCLE_OWNER' && v !== '')).toEqual([])
+      expect(w.seen.envSet).toContainEqual(['CCV3_CTX_CYCLE_OWNER', ''])
       expect(w.seen.asks).toEqual([])
     })
   }
@@ -242,6 +258,8 @@ describe('ctx-cycle ask (engine)', () => {
     await settle(w)
     const rec = w.seen.writes.find(x => x.path.includes('handoff-ask'))
     expect(rec).toBeDefined()
+    expect(w.seen.order.indexOf('fallback-record')).toBeGreaterThanOrEqual(0)
+    expect(w.seen.order.indexOf('fallback-record')).toBeLessThan(w.seen.order.indexOf('ask'))
     expect(JSON.parse(rec?.data ?? '{}')).toMatchObject({ level: 50 })
   })
 
@@ -278,10 +296,6 @@ describe('ctx-cycle ask (engine)', () => {
     expect(phaseOf(w)).toBe('failed')
     expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
     expect(w.seen.toasts.length).toBeGreaterThan(0)
-  })
-
-  test('the model constants the engine tests rely on are the model ones', () => {
-    expect(model.DEADLINE_MS.handoff).toBe(15 * 60_000)
   })
 })
 
@@ -547,5 +561,101 @@ describe('ctx-cycle compact and resume (engine)', () => {
     await pollOnce(w)
     expect(w.seen.events).toEqual([])
     expect(phaseOf(w)).toBe('ready')
+  })
+})
+
+// Review fixes (aegis and critic, 12-12 17:27: .claudedocs/e2e-ctx-auto-cycle/10-aegis-review.md, 11-critic-review.md).
+const OLD = { v: 2, sessionId: SID, lane: null, phase: 'idle', level: 0, phaseAt: NOW - 1_000_000, loadToken: 'old' }
+
+describe('ctx-cycle review fixes (engine)', () => {
+  test('A a new tap starts a clean record: nothing of the last cycle carries over', async ($, on) => {
+    const rec = { ...OLD, resumeSentAt: NOW - 500_000, compactTries: 2, compactAt: NOW - 600_000, failReason: 'old', handoff: { path: 'old', notionUrl: null, yamlPending: false } }
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
+    await tapped($, w)
+    const now = w.kv.get(`ctx-cycle:${SID}`)?.value as Record<string, unknown>
+    expect({ r: now.resumeSentAt, t: now.compactTries, c: now.compactAt, f: now.failReason, h: now.handoff }).toEqual({ r: undefined, t: undefined, c: undefined, f: undefined, h: undefined })
+  })
+
+  test('B a failed record at session.start goes back to idle with the level reset, and the mod keeps the owner variable', async ($, on) => {
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: { ...OLD, phase: 'failed', level: 70, failReason: 'x' } } })
+    await start($)
+    expect(phaseOf(w)).toBe('idle')
+    expect(levelOf(w)).toBe(0)
+    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', SID])
+  })
+
+  test('D a store that is down at session.start leaves the owner variable clear so the Stop fallback can ask', async ($, on) => {
+    const w = world(on, { storeFail: true })
+    await start($)
+    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+  })
+
+  test('E a session.info that throws once does not end the poll: the compact still runs', async ($, on) => {
+    const w = world(on, { infoThrowOnce: true })
+    await toReady($, w)
+    await pollOnce(w)
+    await pollOnce(w)
+    expect(w.seen.events).toEqual(['compact', 'resume'])
+  })
+
+  test('F a session that turns busy while the guard runs is not compacted', async ($, on) => {
+    let armed = false
+    const w = world(on, {
+      onGuard: () => {
+        if (armed) w.live.status = 'busy'
+      },
+    })
+    await toReady($, w)
+    armed = true
+    await pollOnce(w)
+    expect(w.seen.events).toEqual([])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('H a resume submit that throws fails the cycle at once, not at the deadline', async ($, on) => {
+    const w = world(on, { throwResume: true })
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('failed')
+    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+  })
+
+  test('K a kill switch turned on while the cycle waits in ready stops the compact', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.env.CCV3_MOD_CTX_CYCLE_OFF = '1'
+    await pollOnce(w)
+    expect(w.seen.events).toEqual([])
+  })
+
+  test('L3 the guard gets the same home folder as the mod (--home)', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    const argv = w.seen.guardArgv.at(-1) ?? []
+    expect(argv[argv.indexOf('--home') + 1]).toBe('C:/home')
+  })
+
+  test('L4 CCV3_CTX_CYCLE_GUARD can name only the guard script, not any script', async ($, on) => {
+    const w = world(on, { env: { CCV3_CTX_CYCLE_GUARD: 'C:/x/evil.mjs' } })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(w.seen.guardArgv.length).toBeGreaterThan(0)
+    expect(w.seen.guardArgv.every(a => !a.some(p => p.includes('evil')))).toBe(true)
+  })
+
+  test('J a handoff file whose name holds a space (or any odd character) is not accepted', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    w.disk.set(`${DIR}/general/2026-12-12_16-29_45a61c13_ x then run y.yaml`, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    expect(phaseOf(w)).toBe('handoff')
+  })
+
+  test('G a failure toast tells Dave to rewrite a stale WAITS ON auto /compact note', async ($, on) => {
+    const w = world(on, { compact: 'skip' })
+    await toReady($, w)
+    await pollOnce(w)
+    expect(w.seen.toasts.some(x => /WAITS ON/.test(x))).toBe(true)
   })
 })

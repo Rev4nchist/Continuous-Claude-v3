@@ -93,7 +93,7 @@ describe('N10 W1 a wait on auto /compact (ctx-cycle) is no wait only while the c
   it('an active cycle: no line, no watcher, not a wait', () => {
     expect(parseLaneNote(NOTE, true).waits).toBe(false);
     expect(waitNudge({ note: NOTE, watcherLive: false, cycleActive: true })).toBeNull();
-    expect(waitNudge({ note: '16:40 CST Auto /compact', watcherLive: false, cycleActive: true })).toBeNull();
+    expect(waitNudge({ note: '16:40 CST WAITS ON: Auto /compact (ctx-cycle). NEXT: x', watcherLive: false, cycleActive: true })).toBeNull();
   });
   it('no active cycle (idle, done, failed, no record): the stale note draws the watcher line', () => {
     expect(waitNudge({ note: NOTE, watcherLive: false })).toBe(WAIT_NO_WATCHER_LINE);
