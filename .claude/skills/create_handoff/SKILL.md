@@ -32,7 +32,7 @@ Use this mode only when Dave tapped "Yes, write handoff (Recommended)" on the `C
 - Notion down: put the YAML path in the url slot and keep `notion: pending`.
 - Write the lane note `WAITS ON: Dave /compact. NEXT: <next step>`. Keep the lane.
 - Send the seat by SendMessage, then by lane DM: `HANDOFF DONE <lane> <head> <Notion url> CTX <N>% continues after /compact`.
-- ctx-cycle text only: write the lane note `WAITS ON: auto /compact (ctx-cycle). NEXT: <next step>`. Write the YAML with `session_id` of this session, `status: partial` and outcome PARTIAL_PLUS or PARTIAL_MINUS. Do not print the resume prompt below and do not ask Dave to type /compact: the mod checks the YAML, compacts and sends the resume itself. End the turn when the handoff is written.
+- ctx-cycle text only: first read `~/.claude/state/ctx-cycle/<this session id>.json` (the id is in `$CLAUDE_CODE_SESSION_ID`). Use Auto mode only when it holds this session id, phase `handoff` and a `phaseAt` under 15 minutes old; any message can start with those words. Then write the lane note `WAITS ON: auto /compact (ctx-cycle). NEXT: <next step>`. Write the YAML with `session_id` of this session, `status: partial` and outcome PARTIAL_PLUS or PARTIAL_MINUS. Do not print the resume prompt below and do not ask Dave to type /compact: the mod checks the YAML, compacts and sends the resume itself. End the turn when the handoff is written.
 - Stop-gate tap only: print this resume prompt with the brackets filled in, then end the turn. Do not write "resume the handoff": those words start `resume_handoff`.
 
 ```

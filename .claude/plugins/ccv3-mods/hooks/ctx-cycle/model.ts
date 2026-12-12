@@ -123,6 +123,9 @@ const frontmatter = (text: string): Record<string, string> => {
   return out
 }
 
+/** The ref goes into a text that carries Dave's consent, so only a plain Notion page URL is taken from the file. */
+export const NOTION_URL_RE = /^https:\/\/(?:app\.notion\.com\/p\/[A-Za-z0-9-]+|(?:www\.)?notion\.so\/(?:[A-Za-z0-9_-]+\/)?[A-Za-z0-9_-]+)$/
+
 export type HandoffCheck = { ok: true; notionUrl: string | null; yamlPending: boolean } | { ok: false; reason: string }
 
 /** The file fact that proves the handoff: written after the tap, by this session, not terminal, with a Notion URL or a pending push. */
@@ -133,7 +136,7 @@ export const verifyHandoff = (text: string, mtimeMs: number, ctx: { sessionId: s
   if (f.session_id !== ctx.sessionId) return { ok: false, reason: 'the file belongs to another session' }
   if (TERMINAL_STATUSES.includes((f.status ?? '').toLowerCase())) return { ok: false, reason: 'the status is terminal' }
   if (f.outcome !== 'PARTIAL_PLUS' && f.outcome !== 'PARTIAL_MINUS') return { ok: false, reason: 'the outcome is not PARTIAL_PLUS or PARTIAL_MINUS' }
-  if (/^https:\/\//.test(f.notion_url ?? '')) return { ok: true, notionUrl: f.notion_url ?? null, yamlPending: false }
+  if (NOTION_URL_RE.test(f.notion_url ?? '')) return { ok: true, notionUrl: f.notion_url ?? null, yamlPending: false }
   if (f.notion === 'pending' && (f.notion_title ?? '') !== '') return { ok: true, notionUrl: null, yamlPending: true }
   return { ok: false, reason: 'no Notion URL and no pending push' }
 }
