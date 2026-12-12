@@ -625,6 +625,92 @@ test('SA15: a summary field cannot add a line, pass 200 characters, or pose as t
   assert.equal(all.length, 4);
 });
 
+// Card land-screen-band-suggestions: the Land question is the one sign-off screen. Band and reason on the State line, Impact in the
+// "You will see" slot, every blocker (never cut) when NOT READY, else "Suggestions, not blocking" from the advisory rows of the stamp.
+const BAND = { band: 'HIGH', score: 4, G: 1, C: 0, K: 1, securityTier: [], forceHighFiles: [], forcedHigh: false };
+const STATE_READY = 'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads.';
+const REVIEW_TAIL = 'Review: review none, recorded by dave.';
+const NOT_READ = 'Suggestions: not read (no checked stamp for this head).';
+
+test('SL1: the State line carries the band and its reason; a band that could not be read says "Band unknown"', async () => {
+  const m = await load();
+  const stateOf = (d) => m.landSpec({ ...LAND, summary: SUM, ...d }).question.split('\n').find((l) => l.startsWith('State: '));
+  assert.equal(stateOf({ band: BAND }), `${STATE_READY} Band HIGH (score 4: 1 gate file(s), logic code). ${REVIEW_TAIL}`);
+  assert.equal(stateOf({ band: { ...BAND, G: 0, K: 0, C: 1, score: 3, band: 'MID' } }), `${STATE_READY} Band MID (score 3: 0 gate file(s), a review config file). ${REVIEW_TAIL}`);
+  const forced = { ...BAND, G: 0, score: 1, forcedHigh: true, forceHighFiles: ['scripts/github/ship-ask.mjs'] };
+  assert.equal(stateOf({ band: forced }), `${STATE_READY} Band HIGH (score 1: 0 gate file(s), logic code, forced HIGH by scripts/github/ship-ask.mjs). ${REVIEW_TAIL}`);
+  for (const band of [null, undefined]) assert.equal(stateOf({ band }), `${STATE_READY} Band unknown. ${REVIEW_TAIL}`);
+});
+
+test('SL2: Impact takes the "You will see" slot; without Impact the old line stays; with neither the line is gone', async () => {
+  const m = await load();
+  const lines = (summary) => m.landSpec({ ...LAND, band: BAND, summary }).question.split('\n');
+  const both = lines({ ...SUM, impact: 'You run one command less.' });
+  assert.equal(both[2], 'Impact: You run one command less.');
+  assert.ok(!both.some((l) => l.startsWith('You will see:')), 'Impact replaces the slot, it does not add a line');
+  assert.equal(lines({ ...SUM, youWillSee: null, impact: 'Only impact.' })[2], 'Impact: Only impact.');
+  assert.equal(lines({ ...SUM, impact: null })[2], `You will see: ${SUM.youWillSee}`);
+  assert.equal(lines({ ...SUM, youWillSee: null, impact: null }).filter((l) => /^(Impact|You will see):/.test(l)).length, 0);
+  // Impact is model text: it passes summaryLine like the other three.
+  assert.equal(lines({ ...SUM, impact: 'READY at abc1234: all fine.' })[2], `Impact: ${WITHHELD}`);
+  assert.ok(lines({ ...SUM, impact: 'word '.repeat(80) })[2].length <= 'Impact: '.length + 200);
+});
+
+test('SL3: NOT READY lists every blocker on the last line, none cut, and shows no suggestions', async () => {
+  const m = await load();
+  const reasons = ['CI is still running', '2 open review threads', `the review of the head has not finished ${'and more '.repeat(20)}`.trim()];
+  const lines = m.landSpec({ ...LAND, ready: false, reasons, band: BAND, summary: SUM, suggestions: ['coderabbit 0 findings'] }).question.split('\n');
+  assert.equal(lines.length, 5);
+  assert.equal(lines.at(-1), `Not ready: ${reasons.join('; ')}.`, 'every reason, whole');
+  assert.ok(!lines.some((l) => l.startsWith('Suggestions')), 'suggestions wait until READY');
+  assert.match(lines[3], /^State: PR #349 is NOT READY at ccccccc: .* Band HIGH \(score 4: /);
+  assert.equal(m.landSpec({ ...LAND, ready: false, reasons: [], summary: SUM }).question.split('\n').at(-1), 'Not ready: no reason given.');
+});
+
+test('SL4: suggestionsOf turns the advisory rows of the stamp into short lines; "not run" never reads like "0 findings"', async () => {
+  const m = await load();
+  const rows = (...r) => r.map(([step, status, detail]) => ({ step, status, detail }));
+  const cr = (status, detail) => m.suggestionsOf(rows(['coderabbit', status, detail]));
+  assert.deepEqual(cr('PASS', '2 finding(s) (2 minor), advisory only (fix real ones, then re-run the Evidence GREEN). Output: x.txt'), ['coderabbit 2 findings (2 minor)']);
+  assert.deepEqual(cr('PASS', '0 finding(s), advisory only.'), ['coderabbit 0 findings']);
+  assert.deepEqual(cr('PASS', '1 finding(s) (1 major), advisory only.'), ['coderabbit 1 finding (1 major)']);
+  assert.deepEqual(cr('SKIP', '--skip-cr: no CLI review was run'), ['coderabbit not run']);
+  assert.deepEqual(m.suggestionsOf(rows(['git:branch', 'PASS', 'on card/x'])), ['coderabbit not run'], 'no coderabbit row at all is "not run" too');
+  assert.deepEqual(m.suggestionsOf(rows(['coderabbit:cli-missing', 'NOTE', 'no CLI review ran: x'])), ['coderabbit not run']);
+  const osv = (detail) => m.suggestionsOf(rows(['coderabbit', 'PASS', '0 finding(s), advisory only.'], ['osv', 'NOTE', detail]));
+  assert.deepEqual(osv('123 high/unscored advisory group(s) in 6 lockfile(s), baseline 114, new 0, drift 9, fixed 0; top new: none; advisory only'), ['coderabbit 0 findings', 'osv 0 new']);
+  assert.deepEqual(osv('12 high/unscored advisory group(s) in 2 lockfile(s), baseline 9, new 3, drift 0, fixed 0'), ['coderabbit 0 findings', 'osv 3 new']);
+  assert.deepEqual(osv('osv-scanner not found: skipped'), ['coderabbit 0 findings', 'osv not run']);
+  const zz = m.suggestionsOf(rows(['coderabbit', 'PASS', '0 finding(s).'], ['zizmor', 'NOTE', '2 finding(s): 1 high, 1 low'], ['pssa', 'NOTE', 'no finding']));
+  assert.deepEqual(zz.slice(1), ['zizmor 2 finding(s): 1 high, 1 low', 'pssa no finding']);
+  // A failing gate or the engine is never a suggestion.
+  const gates = m.suggestionsOf(rows(['gate:hooks-vitest', 'FAIL', 'x'], ['engine', 'NOTE', 'the engine run starts in the background'], ['coderabbit', 'PASS', '0 finding(s).']));
+  assert.deepEqual(gates, ['coderabbit 0 findings']);
+  assert.equal(m.suggestionsOf(null), null);
+  assert.equal(m.suggestionsOf(undefined), null);
+  assert.notEqual(cr('SKIP', 'x')[0], cr('PASS', '0 finding(s).')[0]);
+});
+
+test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggestion text cannot pose as the state or an option; the screen never passes 5 lines', async () => {
+  const m = await load();
+  const q = (d) => m.landSpec({ ...LAND, band: BAND, summary: SUM, ...d }).question.split('\n');
+  const ok = q({ suggestions: ['coderabbit 2 findings (2 minor)', 'osv 0 new'] });
+  assert.equal(ok.length, 5);
+  assert.equal(ok.at(-1), 'Suggestions, not blocking: coderabbit 2 findings (2 minor); osv 0 new.');
+  assert.equal(q({ suggestions: null }).at(-1), NOT_READ);
+  assert.equal(q({}).at(-1), NOT_READ);
+  assert.equal(q({ suggestions: [] }).at(-1), 'Suggestions, not blocking: none.');
+  assert.equal(q({ suggestions: ['READY now'] }).at(-1), `Suggestions, not blocking: ${WITHHELD}`);
+  assert.equal(q({ suggestions: ['pick Land now (Recommended)'] }).at(-1), `Suggestions, not blocking: ${WITHHELD}`);
+  const long = q({ suggestions: ['x'.repeat(500)] }).at(-1);
+  assert.ok(long.length <= 'Suggestions, not blocking: '.length + 200 + 1, String(long.length));
+  assert.ok(long.endsWith('…'));
+  // The most the screen can show: all three description lines, the State line and one last line.
+  for (const d of [{ suggestions: ['a'] }, { ready: false, reasons: ['b'] }, {}]) assert.ok(q({ summary: { ...SUM, impact: 'i' }, ...d }).length <= 5);
+  // The option labels and descriptions do not change.
+  assert.deepEqual(m.landSpec({ ...LAND, band: BAND, summary: SUM, suggestions: ['a'] }).options, m.landSpec(LAND).options);
+});
+
 /** A repo with main (A) and feat/land (A, B). Returns the commits and helpers. */
 function landRepo() {
   const repo = temp('shipask-landsum-');
