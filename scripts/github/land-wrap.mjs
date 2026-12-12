@@ -3,17 +3,22 @@
  * land-wrap.mjs: one builder command for a LOW or MID pull request (card land-wrapper-low-mid; throughput plan item 4).
  *
  * Usage: node scripts/github/land-wrap.mjs --pr N --lane L
+ *        node scripts/github/land-wrap.mjs --open-runs
+ *   --open-runs only reads the run store: exit 0 when no run is open, else exit 1 and one line that names the runs. The land step
+ *   calls it right before its sync (card land-sync-reread).
  *
  * In order, and each refusal stops the run:
+ *   0 this shell does not stand under .claude/worktrees (it would hold the folder the land removes).
  *   1 the PR is open, and bandOf (review-router.mjs) on its full file list says LOW or MID. The config is main's, never the PR's.
  *   2 the seat's go: the newest land-go row of this lane and PR names the PR head. A push after the go refuses.
  *   3 Dave's Land tap is on record for this head (land-decision.mjs check). The land step checks it again.
- *   4 the lane board: a note whose last PRE-PR word, or last HOOK BUILD word, is START means the land runs with -NoSync (seat rules v27). An unreadable board counts as open.
+ *   4 the run store (run-locks): a live pre-pr or hook-build lock file, or a start row in runs.jsonl with no end row and a live process, means the land
+ *     runs with -NoSync (seat rules v27). A run store that cannot be read counts as open. A lane note with a START word only prints a WARN line.
  *   5 the land step (land-pr.ps1). This script never changes it and never passes -IgnoreReview.
  *   6 with sync: post-land.mjs recheck --send, which sends LAND DONE only with seat.builderRecheck on.
  *     with -NoSync: only "merged on GitHub" and "merge on fork/main"; the sync is still pending, so no sync check runs.
  * Exits: 0 done, 1 a refusal or a failed step, 2 usage or an unreadable fact.
- * Test seams: landWrap(opts, deps) takes gh, git, run, readRows, board, config, recheckOn and env.
+ * Test seams: landWrap(opts, deps) takes gh, git, run, readRows, board, config, recheckOn, env, runDir and pidAlive.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,16 +28,20 @@ import { fileURLToPath } from 'node:url';
 import { bandOf } from './review-router.mjs';
 import { readRows } from '../coordination/seat-facts.mjs';
 import { builderRecheckOn } from '../coordination/post-land.mjs';
+import { defaultDir as runLockDir } from '../coordination/run-lock.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
 const DEFAULT_REPO = 'Rev4nchist/Continuous-Claude-v3';
-const USAGE = 'usage: node scripts/github/land-wrap.mjs --pr N --lane L';
+const USAGE = 'usage: node scripts/github/land-wrap.mjs --pr N --lane L | --open-runs';
 const ALLOWED_BANDS = new Set(['LOW', 'MID']);
 const FILES_PER_PAGE = 100;
 const MAX_FILE_PAGES = 30;
 const CI_WAIT_SECONDS = 1200;
 const LAND_TIMEOUT_MS = 20 * 60 * 1000;
+// A start row older than this is not a run: a crash leaves the row, and Windows gives its pid to another process later.
+const RUN_ROW_MAX_MS = 4 * 60 * 60 * 1000;
+const KIND_NAMES = { 'pre-pr': 'pre-pr', 'hook-build': 'hook build' };
 
 const short = (sha) => String(sha).slice(0, 8);
 
@@ -137,17 +146,83 @@ export function openStarts(lanes) {
   });
 }
 
+/** Signal 0 only asks. EPERM means the process is there and belongs to another user. */
+function realPidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
+/** The start rows of runs.jsonl with no end row after them, by kind and pid. A pre-pr row has no kind. A torn line is skipped. Throws when the file cannot be read. */
+function unendedRows(dir, now) {
+  const open = new Map();
+  for (const line of fs.readFileSync(path.join(dir, 'runs.jsonl'), 'utf8').split('\n')) {
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    const kind = row?.kind ?? 'pre-pr';
+    if (row?.event === 'start') open.set(`${kind} ${row.pid}`, { kind, pid: row.pid, ts: row.ts, head: row.head });
+    else if (row?.event === 'end') open.delete(`${kind} ${row.pid}`);
+  }
+  return [...open.values()].filter((r) => now - r.ts < RUN_ROW_MAX_MS);
+}
+
+// run-lock.mjs names a lock <kind>-<pid>-<start>.lock.
+const LOCK_NAME = /^([a-z][a-z-]*?)-(\d+)-[^.]*\.lock$/;
+// A lock whose name does not say whose it is holds the sync only while it is this fresh.
+const NAMELESS_LOCK_HOLD_MS = 2 * 60 * 1000;
+
 /**
- * null when no run is open; else why the land must not sync. `text` is for the output. `word` is for the sent message and holds no note text:
- * send-word.mjs refuses a typed clock time, and a note can hold one.
+ * The lock files of runs that hold the machine. A queued waiter (phase wait) has not started. run-lock.mjs does not write a new lock
+ * in one step, so a file can be read empty or half written (fail closed): then the file name says whose it is, and the run is live while
+ * that process is. A kill in the middle of a write leaves such a file for good, and its dead pid does not hold the sync. Only a file that
+ * is gone ran to its end. A name that is not <kind>-<pid>-<start>.lock holds the sync while the file is under 2 minutes old.
+ */
+function lockRuns(dir, now, stat = fs.statSync) {
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.lock') && f !== 'gate.lock').flatMap((f) => {
+    let l = null;
+    try {
+      l = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+    } catch (err) {
+      if (err.code === 'ENOENT') return []; // removed between the list and the read: that run ended
+    }
+    if (typeof l?.kind === 'string' && Number.isInteger(l.pid)) return l.phase === 'wait' ? [] : [{ kind: l.kind, pid: l.pid, head: l.head }];
+    const named = LOCK_NAME.exec(f);
+    if (named) return KIND_NAMES[named[1]] ? [{ kind: named[1], pid: Number(named[2]) }] : [];
+    // Only a missing file ended. A stat that fails for another reason (EACCES, EBUSY) has not shown the lock is stale: it holds.
+    try { return now - stat(path.join(dir, f)).mtimeMs < NAMELESS_LOCK_HOLD_MS ? [{ unread: f }] : []; } catch (err) { return err.code === 'ENOENT' ? [] : [{ unread: f }]; }
+  });
+}
+
+/** The pre-pr and hook-build runs that are open now, one per kind and pid. Read only: it sweeps nothing. */
+export function openRuns({ dir, pidAlive = realPidAlive, now = Date.now(), stat }) {
+  const all = [...unendedRows(dir, now), ...lockRuns(dir, now, stat)].filter((r) => r.unread || (KIND_NAMES[r.kind] && pidAlive(r.pid)));
+  return [...new Map(all.map((r) => [r.unread ?? `${r.kind} ${r.pid}`, r.unread ? { unread: r.unread } : { kind: r.kind, pid: r.pid, head: r.head }])).values()];
+}
+
+/** The lane notes only warn: a note stays at START after a failed run until its holder writes it again. */
+function noteWarnings(d) {
+  try {
+    return openStarts(d.board().lanes).map((o) => `WARN a lane note still says ${o.text} (lane ${o.lane}). The run store decides.`);
+  } catch (err) {
+    return [`WARN the lane board cannot be read (${String(err.message).split('\n')[0]}). The run store decides.`];
+  }
+}
+
+/** A head from the run store goes to the output: keep letters and digits only, so a planted newline or escape cannot reshape the line. */
+const cleanHead = (head) => String(head ?? '').replace(/[^0-9A-Za-z]/g, '').slice(0, 12) || 'not named';
+
+/**
+ * null when no run is open; else why the land must not sync. `text` is for the output. `word` is for the sent message and holds no pid and no sha:
+ * send-word.mjs refuses a long digit run.
  */
 function syncHold(d) {
   try {
-    const open = openStarts(d.board().lanes);
+    const open = openRuns({ dir: d.runDir, pidAlive: d.pidAlive });
     if (!open.length) return null;
-    return { text: open.map((o) => `${o.text} (lane ${o.lane})`).join('; '), word: open.map((o) => `open run on lane ${o.lane}`).join('; ') };
+    return {
+      text: open.map((o) => (o.unread ? `unreadable lock file ${o.unread}` : `${KIND_NAMES[o.kind]} pid ${o.pid} head ${cleanHead(o.head)}`)).join('; '),
+      word: [...new Set(open.map((o) => (o.unread ? 'unreadable lock file' : `open ${KIND_NAMES[o.kind]} run`)))].join('; '),
+    };
   } catch (err) {
-    return { text: `the lane board cannot be read (${String(err.message).split('\n')[0]})`, word: 'the lane board cannot be read' };
+    return { text: `the run store cannot be read (${String(err.code ?? err.message).split('\n')[0]})`, word: 'the run store cannot be read' };
   }
 }
 
@@ -197,11 +272,12 @@ function partialRecheck({ pr, lane }, mergeSha, hold, d) {
  * The tap check inside land-pr.ps1 binds the head too; the seat go is the fact only this command holds.
  */
 function landAndRecheck(o, d, head) {
+  const warnings = noteWarnings(d);
   const hold = syncHold(d);
   const now = d.gh(`repos/${o.repo}/pulls/${o.pr}`).head.sha;
   if (now !== head) throw new Refused(`the PR head moved from ${short(head)} to ${short(now)} after the go and tap were checked: ask the seat again`);
   const land = d.run('land', '-Pr', String(o.pr), ...(hold ? ['-NoSync'] : []));
-  const lines = [...outputOf(land)];
+  const lines = [...warnings, ...outputOf(land)];
   let after;
   try {
     after = d.gh(`repos/${o.repo}/pulls/${o.pr}`);
@@ -212,15 +288,19 @@ function landAndRecheck(o, d, head) {
   if (after.head.sha !== head) {
     return { exitCode: 1, lines: [...lines, `FAIL PR ${o.pr} merged head ${short(after.head.sha)} is not the checked head ${short(head)}: the go and tap named ${short(head)}. No LAND DONE. Read the merge ${short(after.merge_commit_sha)} and tell the seat.`] };
   }
-  const check = hold ? partialRecheck(o, after.merge_commit_sha, hold, d) : fullRecheck(o, d);
-  if (land.status !== 0) lines.push(`WARN the land step exited ${land.status} after the merge: read its lines above`);
-  return { exitCode: check.exitCode ?? (check.ok && land.status === 0 ? 0 : 1), lines: [...lines, ...check.lines] };
+  // The land step re-reads the open runs right before its own sync (card land-sync-reread). A hold it made is the same state as a -NoSync land.
+  // Only the land step's own lines count: a lane note warning in `lines` can say anything, and a failed land must never read as a hold.
+  const heldByLand = !hold && land.status !== 0 && outputOf(land).some((l) => /^SYNC NOW pending:/.test(l.trim()));
+  const holdNow = hold ?? (heldByLand ? (syncHold(d) ?? { text: 'the land step held the sync', word: 'sync held by the land step' }) : null);
+  const check = holdNow ? partialRecheck(o, after.merge_commit_sha, holdNow, d) : fullRecheck(o, d);
+  if (land.status !== 0 && !heldByLand) lines.push(`WARN the land step exited ${land.status} after the merge: read its lines above`);
+  return { exitCode: check.exitCode ?? (check.ok && (land.status === 0 || heldByLand) ? 0 : 1), lines: [...lines, ...check.lines] };
 }
 
 /** { exitCode, lines }. opts: { pr, lane, repo }. */
 export function landWrap(opts, deps = {}) {
   const o = { repo: DEFAULT_REPO, ...opts };
-  const d = { gh: realGh, git: realGit, run: realRun, readRows, board: realBoard, recheckOn: builderRecheckOn, env: process.env, ...deps };
+  const d = { gh: realGh, git: realGit, run: realRun, readRows, board: realBoard, recheckOn: builderRecheckOn, env: process.env, runDir: runLockDir(), pidAlive: realPidAlive, ...deps };
   d.config ??= () => mainConfig(d.git);
   try {
     const pull = d.gh(`repos/${o.repo}/pulls/${o.pr}`);
@@ -249,12 +329,34 @@ export function parseArgs(argv) {
   return o;
 }
 
+/**
+ * Card land-held-defer: true when `cwd` is inside a .claude/worktrees folder. A shell that stands in a worktree holds that folder on Windows,
+ * so the land step cannot remove it. This catches only the foreground shell: a convenience, not a proof (the land step probes the hold itself).
+ */
+export function insideWorktrees(cwd) {
+  return /[\\/]\.claude[\\/]worktrees([\\/]|$)/i.test(path.resolve(cwd));
+}
+
 function main() {
+  const argv = process.argv.slice(2);
+  if (argv.length === 1 && argv[0] === '--open-runs') {
+    const hold = syncHold({ runDir: runLockDir(), pidAlive: realPidAlive });
+    console.log(hold ? hold.text : 'no open run');
+    process.exit(hold ? 1 : 0);
+  }
   let opts;
-  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(`land-wrap: ${err.message}\n${USAGE}`); process.exit(2); }
+  try { opts = parseArgs(argv); } catch (err) { console.error(`land-wrap: ${err.message}\n${USAGE}`); process.exit(2); }
+  if (insideWorktrees(process.cwd())) {
+    console.log(`REFUSED PR ${opts.pr}: this shell stands inside ${process.cwd()} (under .claude/worktrees), which holds that folder open. cd to the primary checkout first, then run again. Nothing was landed.`);
+    process.exit(1);
+  }
   const r = landWrap(opts);
   for (const line of r.lines) console.log(line);
   process.exit(r.exitCode);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+// Real paths, as run-lock.mjs compares them: a junction in the path must not turn the entry into a silent no-op that exits 0.
+const isEntry = () => {
+  try { return fs.realpathSync(process.argv[1]).toLowerCase() === fs.realpathSync(fileURLToPath(import.meta.url)).toLowerCase(); } catch { return false; }
+};
+if (process.argv[1] && isEntry()) main();

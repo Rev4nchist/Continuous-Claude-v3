@@ -254,6 +254,21 @@ describe('L: a land names its own repo with -Repo and -RepoPath', () => {
     tap('land', decisionKey({ pr: 2 }), 'Land now (Recommended)');
     expect(verdict(bash(R.cc, LAND('-Repo Rev4nchist/factory-scratch-check')))).toBe('deny:land');
   });
+  // Card pr-checkpoint-app-repo-ledger (item d): the question the deny offers must write the key this land reads.
+  it('L10: an app land with no tap offers the Land question for that repo', () => {
+    clearStore();
+    const text = JSON.stringify(decide(bash(R.cc, LAND('-Repo Rev4nchist/factory-scratch-check')), deps()));
+    expect(text).toContain(`ship-ask.mjs land --pr 2 --repo ${APP_REPO} --json`);
+    // The script refuses another repo with no -RepoPath, so the offered command names it.
+    expect(text).toContain(`land-pr.ps1 -Pr 2 -Repo ${APP_REPO} -RepoPath <clone of ${APP_REPO}> -CleanupOnly`);
+  });
+  it('L11: a CCv3 land with no tap offers the Land question with no repo flag (control)', () => {
+    clearStore();
+    const text = JSON.stringify(decide(bash(R.cc, LAND('')), deps()));
+    expect(text).toContain('ship-ask.mjs land --pr 2 --json');
+    expect(text).toContain('land-pr.ps1 -Pr 2 -CleanupOnly');
+    expect(text).not.toContain('--repo');
+  });
   it('L3: -Repo and -RepoPath that name different repos are denied, tap or not', () => {
     clearStore();
     tap('land', decisionKey({ repo: APP_REPO, pr: 2 }), 'Land now (Recommended)');

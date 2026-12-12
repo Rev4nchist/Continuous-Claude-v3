@@ -685,6 +685,7 @@ function blankDocHeredocBody(command) {
 }
 
 // src/shared/destructive-classifier.ts
+import { Script } from "node:vm";
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
 var CHECKOUT_SWITCH_OPTIONS = String.raw`(?:track|no-track|detach|orphan)`;
@@ -1291,6 +1292,8 @@ function neutralizeHeredocBodies(command) {
 var HEREDOC_SIZE_BAR = 2e4;
 var BIG_HEREDOC_PATTERN = "large command with a heredoc";
 var wholeCommandOverBar = false;
+var wholeCommandStart = 0;
+var lineDeadline = 0;
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
@@ -1329,6 +1332,7 @@ function namesSegmentCall(command, tool) {
   }
   return null;
 }
+var PS_HERE_OPENER = /@['"](?:[^\S\r\n]|\u0085)*\r?\n/y;
 function uncommented(text, tool = "Bash") {
   const ps = tool === "PowerShell";
   const escape = ps ? "`" : "\\";
@@ -1344,7 +1348,8 @@ function uncommented(text, tool = "Bash") {
         out += " ";
         continue;
       }
-      if (c === "@" && /^@['"]\r?\n/.test(text.slice(i, i + 4))) {
+      PS_HERE_OPENER.lastIndex = i;
+      if (c === "@" && PS_HERE_OPENER.test(text)) {
         const quote = text[i + 1];
         const close = text.indexOf(`
 ${quote}@`, i + 2);
@@ -1447,6 +1452,10 @@ var GUARDED_VERBS = [
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
   [EAS_WORD]
 ];
+var RAW_ONLY = [/(?:>|of=)\s*\/dev\/(?:sd|nvme|disk|hd)/i, /\[(?:System\.)?IO\.Directory\]::Delete/i];
+function namesGuardedVerb(command, tool) {
+  return [command, normalizeEscapes(command, tool)].some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))) || RAW_ONLY.some((p) => p.test(view)));
+}
 function unparsedRedirect(bare) {
   let found = false;
   bare.replace(UNPARSED_REDIRECT_RE, (m, quoted) => {
@@ -1457,10 +1466,46 @@ function unparsedRedirect(bare) {
   return "unparsed redirect target";
 }
 function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true) {
+  if (depth > 0) return readCommand(command, depth, tool, heredocs);
+  return readUnderDeadline(command, () => readCommand(command, depth, tool, heredocs));
+}
+var DEADLINE_MIN_CHARS = 1e4;
+var deadlineMs = 3e3;
+var underDeadline = false;
+var DEADLINE_PATTERN = "command too slow to read";
+function readUnderDeadline(command, read, always = false) {
+  if (underDeadline || typeof command !== "string" || command.length < DEADLINE_MIN_CHARS && !always) return read();
+  underDeadline = true;
+  try {
+    return runWithTimeout(read);
+  } finally {
+    underDeadline = false;
+  }
+}
+var READ_SLOT = "__ccv3ClassifierRead";
+var runReadScript;
+function runWithTimeout(read) {
+  const slots = globalThis;
+  const before = slots[READ_SLOT];
+  slots[READ_SLOT] = read;
+  runReadScript ??= new Script(`globalThis.${READ_SLOT}()`);
+  try {
+    return runReadScript.runInThisContext({ timeout: deadlineMs });
+  } catch (err) {
+    if (err?.code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw err;
+    return DEADLINE_PATTERN;
+  } finally {
+    slots[READ_SLOT] = before;
+  }
+}
+function readCommand(command, depth, tool, heredocs) {
   let hit = null;
   let failed = null;
+  if (depth === 0) lineDeadline = 0;
+  if (depth > 0 && lineDeadline && performance.now() > lineDeadline) return LINE_BUDGET_PATTERN;
   const overBar = depth === 0 && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
   if (depth === 0) wholeCommandOverBar = overBar;
+  if (depth === 0) wholeCommandStart = performance.now();
   try {
     hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
@@ -1468,7 +1513,33 @@ function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true)
   }
   if (hit || typeof command !== "string") return hit ?? failed;
   if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? (overBar && GUARDED_VERBS.some((words) => words.every((w) => w.test(command))) ? failed ?? BIG_HEREDOC_PATTERN : null) ?? failed;
+  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? failed ?? (overBar && namesGuardedVerb(command, tool) ? BIG_HEREDOC_PATTERN : null) ?? namesLineCall(command, tool);
+}
+var LOST_STATE_HINTS = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\]|\\[\s\S])*\\'/]];
+var lostState = (text) => LOST_STATE_HINTS.some((all) => all.every((w) => w.test(text)));
+var LINE_DEADLINE_MS = 2500;
+var LINE_BUDGET_PATTERN = "command too large to read line by line";
+function namesLineCall(command, tool) {
+  if (wholeCommandOverBar || tool === "PowerShell") return null;
+  const joined = normalizeEscapes(command, tool);
+  if (!lostState(joined)) return null;
+  const text = blankDocHeredocBody(command);
+  const whole = normalizeEscapes(text, tool);
+  const lines = /* @__PURE__ */ new Set([...text.split("\n"), ...whole.split("\n")]);
+  lines.delete(command);
+  lines.delete(whole);
+  const stopAt = wholeCommandStart + LINE_DEADLINE_MS;
+  lineDeadline = stopAt;
+  try {
+    for (const line of lines) {
+      if (line.length > HEREDOC_SIZE_BAR) return LINE_BUDGET_PATTERN;
+      const hit = classifyDestructive(line, 1, tool, false);
+      if (hit) return hit;
+    }
+    return null;
+  } finally {
+    lineDeadline = 0;
+  }
 }
 function classifyNeutralized(command, tool, failed, depth = 0) {
   if (tool === "PowerShell" || wholeCommandOverBar) return null;
