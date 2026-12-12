@@ -286,6 +286,29 @@ test('AL13: the CLI shows a PR with its merge sha, counts skipped lines, and a m
   assert.equal(JSON.parse(json.stdout).rows[0].mergeSha, 'b'.repeat(40));
 });
 
+// Card pick-ledger-key-repo, counsel round (12-12): show() filtered on the stored repo as written, so a row stored in mixed case never reached the join.
+// Change that breaks it: the filter in decision-log.mjs show() compares r.repo with repoSpelling(repo) only (one side), or drops the stored text.
+test('AL17: one PR of one repo shows its mixed-case and lower-case rows under either spelling, with the stored text kept (text and JSON)', async () => {
+  const { dir, log } = fresh();
+  const d = await load();
+  for (const key of ['Acme-Org/Shop-App#9', 'acme-org/shop-app#9', 'Other-Org/Other-App#9']) { offer(d, { key }); tap(d, { key }); }
+  const ledger = path.join(dir, 'land-outcomes.jsonl');
+  writeFileSync(ledger, `${JSON.stringify({ pr: 9, repo: 'Acme-Org/Shop-App', headSha: HEAD, mergeSha: 'c'.repeat(40), mergeCall: 'ok' })}\n`);
+  const run = (...args) => spawnSync(process.execPath, [CLI, 'show', '--pr', '9', '--file', log, '--ledger', ledger, ...args], { encoding: 'utf8', env: { ...process.env, CCV3_DECISIONS_FILE: path.join(dir, 'decisions.json') } });
+  for (const repo of ['Acme-Org/Shop-App', 'acme-org/shop-app', 'ACME-ORG/SHOP-APP']) {
+    const j = run('--repo', repo, '--json');
+    assert.equal(j.status, 0, j.stderr);
+    const out = JSON.parse(j.stdout);
+    assert.deepEqual(out.rows.map((r) => r.repo).sort(), ['Acme-Org/Shop-App', 'acme-org/shop-app'], `${repo}: both rows, stored text kept`);
+    assert.deepEqual(out.rows.map((r) => r.mergeSha), ['c'.repeat(40), 'c'.repeat(40)], `${repo}: the merge sha joins on both`);
+    const t = run('--repo', repo);
+    assert.match(t.stdout, /2 tap\(s\)/, `${repo}: text mode lists both`);
+  }
+  const control = JSON.parse(run('--repo', 'Other-Org/Other-App', '--json').stdout);
+  assert.deepEqual(control.rows.map((r) => r.repo), ['Other-Org/Other-App'], 'an unrelated repo shows only its own row');
+  assert.equal(JSON.parse(run('--repo', 'nobody/nothing', '--json').stdout).rows.length, 0, 'an unknown repo shows nothing');
+});
+
 test('AL14: a log file that cannot be read is listed as unreadable, not reported as a missing log', async () => {
   const { log } = fresh();
   mkdirSync(log); // a folder where the log goes: it exists, and it cannot be read as a file
