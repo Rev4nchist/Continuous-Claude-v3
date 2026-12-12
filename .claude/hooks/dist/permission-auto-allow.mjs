@@ -1336,22 +1336,39 @@ function namesSegmentCall(command, tool) {
 }
 var DB_CLI = /(?<![\w.-])(?:Invoke-)?(?:psql|mysql|mariadb|sqlite3|sqlcmd|neonctl)(?:\.exe)?(?![\w-])/i;
 var DB_ANY = /psql|mysql|mariadb|sqlite3|sqlcmd|neonctl|dropdb/i;
-var DB_ADMIN_DROP = /(?<![\w.-])(?:dropdb(?:\.exe)?(?![\w-])|(?:mysqladmin|mariadb-admin)(?:\.exe)?(?![\w-])[^\n;&|]*\s["']?drop\b)/i;
-var DB_CD_WORD = /(?<![\w.-])(?:cd|pushd|chdir|sl|Set-Location|Push-Location)\s|\benv\s+-C\b|--chdir/i;
+var DB_ADMIN_DROP = /(?<![\w.-])(?:dropdb(?:\.exe)?(?![\w-])|(?:mysqladmin|mariadb-admin)(?:\.exe)?(?![\w-])[^\n;&|]{0,200}\s["']?drop\b)/i;
+var DB_CD_WORD = /(?<![\w.-])(?:cd|pushd|chdir|sl|Set-Location|Push-Location)(?=[\s;&|)]|$|\.\.)|\benv\b[^;&|\n]{0,80}\s-C|--chdir/i;
 var DB_DROP = /\b(?:DROP\s+(?:TABLES?|DATABASE|SCHEMA)\b|TRUNCATE(?:\s+(?!-)[\w"`[]|(?=["`[])))/i;
-function stripBlockComments(sql) {
+function stripBlockComments(sql, mode) {
   let out = "";
   let at = 0;
   for (; ; ) {
     const open = sql.indexOf("/*", at);
     if (open < 0) return out + sql.slice(at);
-    const close = sql.indexOf("*/", open + 2);
-    out += sql.slice(at, open) + " ";
-    if (close < 0) return out + sql.slice(open + 2);
-    at = close + 2;
+    out += sql.slice(at, open);
+    const keep2 = mode === "bang" && sql[open + 2] === "!";
+    let depth = 1;
+    let i = open + 2;
+    for (; i < sql.length; i += 1) {
+      if (mode === "nested" && sql[i] === "/" && sql[i + 1] === "*") {
+        depth += 1;
+        i += 1;
+      } else if (sql[i] === "*" && sql[i + 1] === "/") {
+        depth -= 1;
+        i += 1;
+        if (depth === 0) break;
+      }
+    }
+    if (depth !== 0) return out + " " + sql.slice(open + 2);
+    out += keep2 ? " " + sql.slice(open + 3, i - 1) + " " : " ";
+    at = i + 1;
   }
 }
-var hasDbDrop = (sql) => DB_DROP.test(sql) || DB_DROP.test(stripBlockComments(sql));
+function hasDbDrop(sql) {
+  if (DB_DROP.test(sql)) return true;
+  if (!sql.includes("/*")) return false;
+  return ["plain", "nested", "bang"].some((mode) => DB_DROP.test(stripBlockComments(sql, mode)));
+}
 var DB_DROP_PATTERN = "DB drop inside a DB CLI call (DROP TABLE, DROP DATABASE, DROP SCHEMA, TRUNCATE)";
 var DB_FILE_PATTERN = "DB CLI call that reads a SQL file with a drop, or a file the guard cannot read";
 var DB_FILE_MAX = 1048576;
@@ -1359,7 +1376,7 @@ var DB_FILE_FLAGS = {
   // getopt: `-f x`, `-fx`, `-1f x` and `-Xf x` all read a file. `-F` (field separator) stays out: the match is case-sensitive.
   // A quoted flag (`"-f" x`) and a long-option prefix (`--fil=x`) read a file too.
   // Only the psql short options that take no argument may stand before the f: `-Ufrank` is user "frank", not a file flag.
-  psql: /\s["']?(?:-[aAbeEnqsStxXwWl1]*f|--fil(?:e)?)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  psql: /\s["']?(?:-[aAbeEHnqsStxXwWlz01]*f|--fil(?:e)?)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
   // A sqlcmd list may quote each name: `-i "a.sql","b.sql"`.
   sqlcmd: /\s["']?(?:-[Ii]nput[Ff]ile|--input-file|-i)["']?(?:=|\s*)("[^"]*"(?:,"[^"]*")*|'[^']*'(?:,'[^']*')*|[^\s;&|<>]+)/g,
   sqlite3: /\s["']?-init["']?(?:=|\s+)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
@@ -1393,41 +1410,45 @@ function dbFileAsks(arg, afterCd, budget) {
     return true;
   }
 }
-function blankQuoted(text, ps) {
+function blankQuoted(text, ps, state) {
   const esc = ps ? "`" : "\\";
   let out = "";
   let open = "";
+  let ansi = false;
+  const done = () => {
+    if (state) state.unbalanced = open !== "";
+    return out;
+  };
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
     if (!open) {
       if (c === esc && i + 1 < text.length) {
         out += c + text[i + 1];
         i += 1;
-      } else if (c === "#" && (i === 0 || /\s/.test(text[i - 1]))) {
-        let end = i;
-        while (end < text.length && text[end] !== "\n") end += 1;
-        out += " ".repeat(end - i);
-        i = end - 1;
       } else {
-        if (c === '"' || c === "'") open = c;
+        if (c === '"' || c === "'") {
+          open = c;
+          ansi = !ps && c === "'" && text[i - 1] === "$";
+        }
         out += c;
       }
     } else if (c === open) {
       open = "";
+      ansi = false;
       out += c;
-    } else if (c === esc && open === '"' && i + 1 < text.length) {
+    } else if (c === esc && (open === '"' || ansi) && i + 1 < text.length) {
       out += "  ";
       i += 1;
     } else {
       out += " ";
     }
   }
-  return out;
+  return done();
 }
-function dbFileScan(view, orig, redirects, budget) {
+function dbFileScan(view, orig, redirects, budget, linesOnly = false) {
   const bounds = [];
   let from = 0;
-  for (const cut of view.matchAll(/\r?\n|;|&&|\|\||\|/g)) {
+  for (const cut of view.matchAll(linesOnly ? /\r?\n/g : /\r?\n|;|&&|\|\||\|/g)) {
     bounds.push([from, cut.index]);
     from = cut.index + cut[0].length;
   }
@@ -1436,7 +1457,7 @@ function dbFileScan(view, orig, redirects, budget) {
   const hit = (m, at, afterCd, isRedirect, sqlcmd) => {
     const stop = at + (m.index ?? 0) + m[0].length;
     const arg = orig.slice(stop - m[1].length, stop);
-    if (isRedirect && redirects === "path" && !/[\\/~$]|\.sql["']?$/i.test(arg)) return false;
+    if (isRedirect && redirects === "path" && (m[0].startsWith("<>") || !/[\\/~$]|\.sql(?!\w)/i.test(arg))) return false;
     return (sqlcmd && !isRedirect ? arg.split(",") : [arg]).some((f) => dbFileAsks(f, afterCd, budget));
   };
   for (const [a, b] of bounds) {
@@ -1460,12 +1481,19 @@ function dbFileScan(view, orig, redirects, budget) {
 function namesDbDrop(command, tool) {
   if (typeof command !== "string" || !DB_ANY.test(command)) return null;
   const text = tool === "PowerShell" ? command : blankDocHeredocBody(command);
-  if (DB_ADMIN_DROP.test(text)) return DB_DROP_PATTERN;
+  const joinContinuations = (s) => s.replace(/[\\`]\r?\n/g, " ");
+  const joined = joinContinuations(text);
+  if (DB_ADMIN_DROP.test(text) || DB_ADMIN_DROP.test(joined)) return DB_DROP_PATTERN;
   if (!DB_CLI.test(text)) return null;
-  const joined = text.replace(/[\\`]\r?\n/g, " ");
   if (hasDbDrop(text) || hasDbDrop(joined)) return DB_DROP_PATTERN;
   const budget = { names: /* @__PURE__ */ new Set(), bytes: 0 };
-  if (dbFileScan(blankQuoted(joined, tool === "PowerShell"), joined, "all", budget) || dbFileScan(joined, joined, "path", budget)) return DB_FILE_PATTERN;
+  const ps = tool === "PowerShell";
+  for (const t of /* @__PURE__ */ new Set([joinContinuations(uncommented(text, tool)), joined])) {
+    const state = { unbalanced: false };
+    const view = blankQuoted(t, ps, state);
+    if (dbFileScan(view, t, "all", budget) || dbFileScan(t, t, "path", budget)) return DB_FILE_PATTERN;
+    if (state.unbalanced && dbFileScan(t, t, "all", budget, true)) return DB_FILE_PATTERN;
+  }
   return null;
 }
 var PS_HERE_OPENER = /@['"](?:[^\S\r\n]|\u0085)*\r?\n/y;

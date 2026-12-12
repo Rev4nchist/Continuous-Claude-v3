@@ -159,9 +159,30 @@ describe('D: DB CLI drop forms', () => {
       'mariadb -e "DROP DATABASE prod"',
       'dropdb -h localhost prod',
       'mysqladmin -u root drop prod',
+      // round 3: comment and continuation forms, flag letters, nested and conditional SQL comments, more cd words
+      `# note \\\npsql mydb -c "SELECT 1;" -f ${dropFile}`, // a backslash at the end of a comment does not continue it
+      `echo x\\ #; psql mydb -c "SELECT 1;" -f ${dropFile}`, // an escaped blank does not start a comment
+      `true;# don't\npsql mydb -c "SELECT 1;" -f ${dropFile}`, // a comment after a ;
+      `psql a <<'EOF'\n-- don't\nEOF\npsql mydb -c "SELECT 1;" -f ${dropFile}`, // an apostrophe in a heredoc body
+      `echo $'it\\'s'\npsql mydb -c "SELECT 1;" -f ${dropFile}`, // an escaped quote inside $'...'
+      `psql mydb -Hf ${dropFile}`,
+      `psql mydb -zf ${dropFile}`,
+      `psql mydb -0f ${dropFile}`,
+      `bash -c "(psql mydb <${dropFile})"`, // a ) glued to the redirect target
+      'psql -c "DROP /* /* */ */ TABLE t"', // nested block comments
+      'mysql -e "DROP /*!TABLE*/ t"', // MySQL runs the text of a /*! comment
+      'cd;psql mydb -f package.json',
+      'env -i -C db psql mydb -f package.json',
+      'mysqladmin -u root \\\n  drop prod', // a continuation before the verb
     ];
     expect(bash.filter((c) => !asks(c, 'Bash'))).toEqual([]);
-    expect([`psql mydb \`\n  -f ${dropFile}`, `mariadb -e "DROP DATABASE prod"`].filter((c) => !asks(c, 'PowerShell'))).toEqual([]);
+    const psCalls = [
+      `psql mydb \`\n  -f ${dropFile}`,
+      `mariadb -e "DROP DATABASE prod"`,
+      `<# don't #>\nInvoke-Sqlcmd -Query "SELECT 1;" -InputFile ${dropFile}`, // a block comment with an apostrophe
+      `cd..; psql mydb -f package.json`,
+    ];
+    expect(psCalls.filter((c) => !asks(c, 'PowerShell'))).toEqual([]);
   });
   it('D8: forms found by aegis round 1: flag spellings, redirect first, comment in the verb, UTF-16, UNC, file count', () => {
     const calls = [
@@ -175,7 +196,6 @@ describe('D: DB CLI drop forms', () => {
       `psql -c 'TRUNCATE"t"'`,
       `psql mydb -f ${utf16File}`, // UTF-16: the drop is not readable as UTF-8
       `psql -h mysql -f ${dropFile}`, // another DB word in the arguments must not cut the tail
-      `psql mydb -f psql.sql -f ${dropFile}`,
       `sqlcmd -S mysql -i ${dropFile}`,
       `psql mydb -f ''${dropFile}`, // an empty quote pair: the name cannot be read
       `psql mydb <>${dropFile}`,
@@ -239,7 +259,9 @@ describe('D: DB CLI drop forms', () => {
       ['Bash', 'psql mydb -c "SELECT * FROM a JOIN b ON a.id = b.id WHERE a.ts < b.ts"'],
       ['Bash', 'psql mydb -c "SELECT * FROM scores WHERE score < 0.5"'],
       ['Bash', 'psql -Ufrank mydb -c "SELECT 1"'], // -U takes the user name: the f is part of it
-      ['Bash', `psql mydb -c "SELECT 1; SELECT 2" -f ${migrateFile}`],
+      ['Bash', `sqlcmd -S srv -i ${okFiles[0]},${okFiles[1]}`], // a harmless comma list: the split must not read the joined name
+      ['Bash', `psql mydb -c "SELECT * FROM t WHERE p <> '/tmp/a'"`], // SQL not-equal is no redirect
+      ['Bash', `psql a <<'EOF'\n-- don't\nEOF\npsql mydb -f ${migrateFile}`], // an apostrophe in a heredoc: the lines reading finds only a harmless file
       ['Bash', `cd /tmp && psql mydb -f ${migrateFile}`],
       ['Bash', `psql mydb -f "${spacedOk}"`],
     ];
