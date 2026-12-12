@@ -30,6 +30,7 @@ const keepMod = () => import(pathToFileURL(path.join(HERE, 'lib', 'stamp-keep.mj
 const decMod = () => import(pathToFileURL(path.join(HERE, 'lib', 'decisions.mjs')).href);
 const { gatesFor } = await import(pathToFileURL(path.join(HERE, 'pre-pr.mjs')).href);
 
+const REAL_CONFIG = readFileSync(path.join(HERE, '..', '..', 'review-router.config.json'), 'utf8');
 const CARD_FILE = 'scripts/github/lib/card-file.mjs';
 const BASE_TEXT = `${['line one', '', '', '', '', '', '', '', '', 'last line'].join('\n')}\n`;
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -45,6 +46,7 @@ function scenario({ cardEdits, mainEdits, between = false, sideParent = false, f
   git(dir, 'config', 'commit.gpgsign', 'false');
   put(dir, CARD_FILE, BASE_TEXT);
   put(dir, 'README.md', 'base\n');
+  put(dir, 'review-router.config.json', REAL_CONFIG); // the deny floor reads the control_plane and critical globs from this file AT THE STAMP HEAD (critic 1)
   const base = commit(dir, 'base');
   git(dir, 'update-ref', 'refs/remotes/fork/main', base);
   // The real fork/main is a bare remote. The predicate reads it with ls-remote, never the local ref (SK14).
@@ -248,13 +250,18 @@ test('SK14: the local fork/main ref lies (it points at a side commit; the bare r
   assert.match(r.why, /ls-remote|remote main|fork\/main/i);
 });
 
-const DENY_FLOOR = [
+// The hard-coded part of the floor (critic 1: real paths; ship-ask and land-decision read the stamp or taps), plus one sample path per control_plane
+// and critical glob of the config as it is at the stamp head. A glob with ** becomes a/b, a glob with * becomes x.
+const FLOOR_FIXED = [
   '.claude/hooks/dist/decision-gate.mjs', '.github/workflows/ci.yml', 'package.json', 'package-lock.json', '.claude/hooks/tsconfig.json', '.claude/hooks/vitest.config.ts',
   'scripts/github/lib/decisions.mjs', '.claude/hooks/src/decision-gate.ts', '.claude/hooks/src/shared/standing-open.ts', '.claude/hooks/src/shared/decisions-store.ts',
-  'scripts/coordination/v710-check.mjs', 'scripts/coordination/seat-facts.mjs', 'scripts/github/lib/stamp-keep.mjs', 'scripts/github/stamp-keep.mjs', 'scripts/lib/file-lock.mjs',
-  'scripts/github/review-router.config.json',
+  'scripts/coordination/v710-check.mjs', 'scripts/coordination/seat-facts.mjs', 'scripts/github/lib/stamp-keep.mjs', 'scripts/github/stamp-keep.mjs', 'scripts/github/lib/file-lock.mjs',
+  'review-router.config.json', 'scripts/github/ship-ask.mjs', 'scripts/github/land-decision.mjs', 'scripts/github/pr-checkpoint.mjs', 'scripts/github/pre-pr.mjs',
 ];
-for (const name of DENY_FLOOR) {
+const sampleOf = (glob) => glob.replace(/\*\*/g, 'a/b').replace(/\*/g, 'x');
+const cfg = JSON.parse(REAL_CONFIG);
+const FLOOR_GLOBS = [...new Set([...cfg.checkpoint.critical, ...cfg.checkpoint.parser, ...cfg.matrix.control_plane])].map(sampleOf);
+for (const name of [...new Set([...FLOOR_FIXED, ...FLOOR_GLOBS])]) {
   test(`SK15: main touches ${name} (the deny floor): not ok`, async () => {
     const s = scenario({ cardEdits: cardEdit, mainEdits: { [name]: 'x\n' } });
     const r = await keep(s);
@@ -281,7 +288,8 @@ test('SK17: the stamp changes between the check and the write: the carry aborts 
   assert.equal(JSON.parse(readText(stampPath(s.dir))).head, s.stampHead, 'the stamp is not rewritten');
 });
 
-test('SK18: a pre-pr FAIL row in the stamp voids the carry', async () => {
+// Pre-pr writes a stamp only after a full pass (critic 6), so this row is a defence in depth: a stamp with any row that is not PASS is never carried.
+test('SK18: a stamp with a result row that is not PASS voids the carry', async () => {
   const { s } = await carrySetup();
   const stamp = JSON.parse(readText(stampPath(s.dir)));
   stamp.results.push({ step: 'gate:github-tests', status: 'FAIL', detail: 'x' });
@@ -350,12 +358,17 @@ test('SK24: after a carry the old rows sit in a separate carries section, not in
   assert.equal(d.decisionRead({ step: 'review', key: KEY, head: s.stampHead }), null);
   assert.equal(d.decisionRowRead({ step: 'land', key: KEY, head: s.stampHead }), null);
   assert.equal(d.decisionUse({ step: 'land', key: KEY, head: s.stampHead }).ok, false);
-  assert.equal(d.decisionLogJoin(lines.filter((l) => l.kind === 'tap')).length >= 0, true, 'log readers filter on kind tap');
+  const taps = lines.filter((l) => l.kind === 'tap');
+  assert.equal(taps.length, 2, 'the two original taps are still the only tap lines');
+  assert.equal(taps.some((l) => l.head === s.newHead), false, 'a carry never writes a tap line at the new head');
+  // The TS readers (decisionRows in decisions-store.ts, standing-open.ts) are covered by the vitest rows SK29 in decision-gate-app-repos.test.ts (GREEN step).
 });
 
-test('SK25: a crash after the log line: the re-run moves the rows once, writes the stamp and adds no second carry line', async () => {
+// One update() holds the re-check, the log line and the row move (critic 4), so the crash point is after the store and before the stamp rename.
+// The re-run finds the rows at the new head, writes the stamp only, and dedupes the log line on (from, to).
+test('SK25: a crash after the store update: the re-run writes the stamp, moves nothing twice and adds no second carry line', async () => {
   const { s, d, log } = await carrySetup();
-  const r1 = await carry(s, { crashAfter: 'log' });
+  const r1 = await carry(s, { crashAfter: 'store' });
   assert.equal(r1.ok, false);
   assert.equal(JSON.parse(readText(stampPath(s.dir))).head, s.stampHead, 'the stamp was not written yet');
   const r2 = await carry(s);
@@ -372,16 +385,60 @@ test('SK26: neither the stamp time nor the tap time is renewed', async () => {
   const moved = d.decisionRowRead({ step: 'review', key: KEY, head: s.newHead });
   assert.equal(moved.tapAt, row.tapAt);
   assert.equal(moved.entry, row.entry);
+  assert.equal(moved.at, row.at, 'the row time, which the prune ages on, is not renewed either');
 });
 
+test('SK29: no PR for the branch, or a PR whose head is neither the old nor the new head: not ok, nothing written', async () => {
+  const { s, store } = await carrySetup();
+  const before = [stampPath(s.dir), store].map(readText);
+  const none = await carry(s, { findPr: () => null });
+  assert.equal(none.ok, false);
+  assert.match(none.why, /PR/);
+  const other = await carry(s, { findPr: () => ({ key: KEY, headSha: 'e'.repeat(40) }) });
+  assert.equal(other.ok, false);
+  assert.match(other.why, /head/i);
+  assert.deepEqual([stampPath(s.dir), store].map(readText), before);
+});
+
+test('SK30: the deny floor reads its globs at the STAMP head: a config that main widens or empties does not shrink the floor', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'review-router.config.json': JSON.stringify({ checkpoint: { critical: [], parser: [] }, matrix: { control_plane: [] } }) } });
+  const r = await keep(s);
+  assert.equal(r.ok, false, 'a change of the config is itself on the floor');
+});
+
+test('SK31: the script run from another checkout than the folder given is refused (the lib and its imports must be the folder\'s own)', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  const r = await keep(s, { rootOfScript: path.join(os.tmpdir(), 'somewhere-else') });
+  assert.equal(r.ok, false);
+  assert.match(r.why, /checkout|root/i);
+});
+
+test('SK32: a dirty tracked file in the folder is refused (the import of the gate table would run uncommitted code)', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  writeFileSync(path.join(s.dir, 'README.md'), 'changed after the merge\n');
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /dirty|uncommitted/i);
+});
+
+// The CLI runs with a throwaway folder as cwd (critic 7): a wrong implementation must never touch the live stamp.
+const runCli = (cwd, ...args) => {
+  try { return { code: 0, out: execFileSync('node', [path.join(HERE, 'stamp-keep.mjs'), ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (e) { return { code: e.status, out: `${e.stdout ?? ''}${e.stderr ?? ''}` }; }
+};
 test('SK27: the CLI takes the folder only and rejects a head, key, stamp or verdict flag', () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-cli-'));
   for (const flag of ['--head', '--from', '--to', '--key', '--stamp', '--verdict']) {
-    let out = '';
-    let code = 0;
-    try { out = execFileSync('node', [path.join(HERE, 'stamp-keep.mjs'), '--carry', flag, 'x'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { code = e.status; out = String(e.stderr ?? ''); }
-    assert.notEqual(code, 0, `${flag} is refused`);
-    assert.match(out, /not allowed|unknown|folder only/i);
+    const r = runCli(tmp, '--carry', flag, 'x');
+    assert.notEqual(r.code, 0, `${flag} is refused`);
+    assert.match(r.out, /not allowed|folder only/i);
   }
+});
+
+test('SK27b: --carry alone is not refused as a flag (it fails later, for the folder is no git checkout)', () => {
+  const r = runCli(mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-cli-')), '--carry');
+  assert.notEqual(r.code, 0);
+  assert.doesNotMatch(r.out, /not allowed|folder only|Cannot find module/i);
+  assert.match(r.out, /not a git checkout|no stamp/i);
 });
 
 test('SK28: the stamp lock is held by another process: the carry returns lock and writes nothing', async () => {
