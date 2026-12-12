@@ -46,7 +46,7 @@ const asks = (command: string, tool: string): boolean => classifyDestructive(com
 const missed = (calls: string[], wraps: Array<(c: string) => string>, tool: string): string[] =>
   calls.flatMap((c) => wraps.map((w) => w(c))).filter((c) => !asks(c, tool));
 
-// Wall-clock limit of G6 and H2. In the full parallel suite the inputs took 50 to 61 ms (2026-12-08) and up to 130 ms
+// Wall-clock limit of G6 (H2 is a growth row, see below). In the full parallel suite the inputs took 50 to 61 ms (2026-12-08) and up to 130 ms
 // (2026-12-10), and 10 to 43 ms alone. The quadratic quote read that H2 guards took 145 ms and 703 ms alone.
 // A fixed number loses to load, so the limit follows a reference workload timed next to the input: both slow down
 // together. It never goes under SLOW_MS, and never over MAX_MS, so the 703 ms read fails on any machine.
@@ -188,14 +188,33 @@ describe('H: counsel probes on the source', () => {
     expect(COUNSEL.filter(([, tool, c]) => !asks(c, tool)).map(([id, tool]) => `${id} ${tool}`)).toEqual([]);
     expect(CONTROLS.filter(([tool, c]) => asks(c, tool))).toEqual([]);
   });
-  it('H2: probe 9, many heredoc openers stay under the speed limit', () => {
+  // H2 reads the growth of the time, not the time. A fixed multiple of a reference workload lost to the load twice on 2026-12-11
+  // (127 ms against 113 and 290 ms against 277: this input costs 5.3 to 5.6 times the reference in the parallel suite), and a
+  // larger multiple would pass the quadratic read too. The growth does not follow the load: on this machine four times the
+  // openers took 2.7 to 3.3 times as long, idle and under four busy loops. A linear read takes 4 times as long, a quadratic
+  // read 16 times. The bar is 8 times. The 400 ms cap on the full input stays.
+  it('H2: probe 9, many heredoc openers: four times the input takes less than eight times as long, and under the cap', () => {
     const openers = "cat <<'A'\nA\n";
-    const slow: string[] = [];
-    for (const command of [openers.repeat(1666), 'echo "\n' + openers.repeat(1660) + 'echo >log \\\nhi']) {
-      const { best, limit } = bestUnderLimit(() => void classifyDestructive(command, 0, 'Bash'));
-      if (best >= limit) slow.push(`${Math.round(best)} ms (limit ${Math.round(limit)})`);
+    const shapes: Array<[string, (n: number) => string]> = [
+      ['plain', (n) => openers.repeat(n)],
+      ['quote and line end', (n) => 'echo "\n' + openers.repeat(n) + 'echo >log \\\nhi'],
+    ];
+    const bestMs = (command: string, runs: number): number => {
+      let best = Infinity;
+      for (let i = 0; i <= runs; i += 1) {
+        const start = performance.now();
+        classifyDestructive(command, 0, 'Bash');
+        if (i > 0) best = Math.min(best, performance.now() - start); // the first run is a warm-up
+      }
+      return best;
+    };
+    const bad: string[] = [];
+    for (const [label, make] of shapes) {
+      const small = bestMs(make(415), 8);
+      const big = bestMs(make(1660), 5);
+      if (big / small >= 8 || big >= MAX_MS) bad.push(`${label}: ${small.toFixed(1)} ms to ${big.toFixed(1)} ms, ${(big / small).toFixed(1)} times`);
     }
-    expect(slow).toEqual([]);
+    expect(bad).toEqual([]);
   }, 60000);
   it('H3: probe 10, the anchored patterns are the ones of main', () => {
     const main = JSON.parse(readFileSync(new URL('./fixtures/segment-patterns.main.json', import.meta.url), 'utf8'));
