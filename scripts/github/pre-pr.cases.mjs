@@ -168,7 +168,8 @@ test('S2: hooks source runs tsc, the build with a dist check, the payload gate, 
   const got = gatesFor(['.claude/hooks/src/pre-pr-gate.ts'], REPO_ROOT);
   // hooks-vitest-git is the second pass of the same suite (card prepr-hooks-git-heavy): the eleven serial files, one at a time.
   // hook-contract and lane-path are the built static guards (card guards-wire-ci): the hook sources are files they read.
-  assert.deepEqual(ids(got).sort(), ['context-budget', 'hook-contract', 'hook-payload', 'hooks-build', 'hooks-tsc', 'hooks-vitest', 'hooks-vitest-git', 'lane-path', 'semgrep-ccv3']);
+  // repo-shape (card llm-rules-to-semgrep) reads the hook sources to find the ones that read stdin.
+  assert.deepEqual(ids(got).sort(), ['context-budget', 'hook-contract', 'hook-payload', 'hooks-build', 'hooks-tsc', 'hooks-vitest', 'hooks-vitest-git', 'lane-path', 'repo-shape', 'semgrep-ccv3']);
   const build = got.find((g) => g.id === 'hooks-build');
   assert.ok(build.postCheck.argv.every((a) => a.includes('.claude/hooks/dist')));
   assert.deepEqual(build.postCheck.argv.map((a) => a[0]), ['diff', 'ls-files'], 'content changes and new files; never git status');
@@ -3182,7 +3183,7 @@ test('FB3: --keep-going on a behind head starts no zizmor advisory and no CLI re
 
 test('FF3: cheap gates come before the costly ones, in every change set', () => {
   const got = ids(gatesFor(['.claude/hooks/src/a.ts', '.claude/rules-src/a.md', '.claude/skills/x/SKILL.md', '.claude/agents/a.md', 'scripts/github/x.mjs']));
-  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup', 'system-map-check', 'hook-contract', 'lane-path'];
+  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup', 'system-map-check', 'hook-contract', 'lane-path', 'repo-shape'];
   for (const id of cheap) assert.ok(got.includes(id), id);
   const lastCheap = Math.max(...cheap.map((id) => got.indexOf(id)));
   const firstCostly = Math.min(...got.map((id, i) => (cheap.includes(id) ? Infinity : i)));
@@ -3195,7 +3196,8 @@ test('FF4: a failing cheap gate stops the costly gates; each is a SKIP line that
   const { result } = await prePr(repo, { bodyText: featureBody(repo.head), skipCr: true, exec: recordingExec(runs, ['context-budget']) });
   assert.equal(result.ok, false);
   // hook-contract and lane-path are cheap gates too (card guards-wire-ci) and sit before context-budget in the table.
-  assert.deepEqual(runs, ['hook-contract', 'lane-path', 'context-budget'], 'only the cheap gates ran');
+  // repo-shape (card llm-rules-to-semgrep) is a cheap gate too and sits after lane-path.
+  assert.deepEqual(runs, ['hook-contract', 'lane-path', 'repo-shape', 'context-budget'], 'only the cheap gates ran');
   assert.ok(result.lines.some((l) => /^FAIL gate:context-budget/.test(l)));
   assert.ok(result.lines.some((l) => /^SKIP gate:hooks-vitest - not run: .*gate:context-budget/.test(l)), result.lines.join('\n'));
 });
