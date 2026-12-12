@@ -27,7 +27,7 @@ export function periodOf(ms, anchorDay = 1) {
   return at.toISOString().slice(0, 7);
 }
 
-const isMoney = (v) => Number.isInteger(v) && v >= 0;
+const isMoney = (v) => Number.isSafeInteger(v) && v >= 0;
 const isTime = (v) => Number.isFinite(Date.parse(v));
 const goodRow = (r) => isMoney(r?.microUsd) && isTime(r.at) && isTime(r.settledAt);
 const goodOpen = (r) => isMoney(r?.microUsd) && isTime(r.at) && typeof r.id === 'string';
@@ -110,10 +110,11 @@ export const release = (file, id, io) => update(file, (state) => {
   return { ok: true };
 }, io);
 
-export const setBatchId = (file, id, batchId, io) => update(file, (state) => {
+/** Sets the batch id of an open reservation once. `attached` marks an id that a person typed: settle checks its time and size. */
+export const setBatchId = (file, id, batchId, io, { attached = false } = {}) => update(file, (state) => {
   const row = state.open.find((r) => r.id === id);
   const set = Boolean(row) && (row.batchId ?? batchId) === batchId; // set once: a wrong attach cannot move it
-  if (set) row.batchId = batchId;
+  if (set) { row.batchId = batchId; if (attached) row.attached = true; }
   return { ok: set, save: set };
 }, io);
 
@@ -152,9 +153,13 @@ export function periodStartChicago(now, anchorDay = 1) {
 }
 
 /** Stores the month-to-date figure that Dave read from the Console of this pool's org. */
-export const setConsole = (file, pool, usd, now = Date.now(), io) => {
+const sameFigure = (a, b) => (a ?? null) === (b ?? null) || (Boolean(a) && Boolean(b) && a.usd === b.usd && a.at === b.at);
+
+export const setConsole = (file, pool, usd, now = Date.now(), io, { expect } = {}) => {
   if (!POOLS[pool] || !Number.isFinite(usd) || usd < 0) throw new LedgerError('the Console figure needs a pool and a dollar amount');
   return update(file, (state) => {
+    // `expect` is the figure that was shown to Dave. Another write in between changes the question, so the tap no longer fits.
+    if (expect !== undefined && !sameFigure(state.console, expect)) return { ok: false, reason: 'changed', save: false };
     state.console = { usd, at: new Date(now).toISOString() };
     return { ok: true };
   }, io);

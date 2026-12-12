@@ -44,13 +44,16 @@ function claim(t, spec) {
   return used.ok ? { ok: true, tapAt: tap.at, offeredAt } : { ok: false, reason: used.reason };
 }
 
+const auditLine = (stateDir, line, result) => appendFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), `${JSON.stringify({ ...line, result })}\n`);
+
 /** The intent line goes first, so a change with no line cannot happen. A second line says when the write failed. */
 function audited(stateDir, line, write) {
-  const audit = (result) => appendFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), `${JSON.stringify({ ...line, result })}\n`);
+  const audit = (result) => auditLine(stateDir, line, result);
   audit('intent');
   let done;
   try { done = write(); } catch (err) { audit('failed'); throw err; }
   if (!done.ok) audit('failed');
+  else { try { audit('done'); } catch { /* the change is made; the intent line stands */ } }
   return done;
 }
 
@@ -84,7 +87,7 @@ const figureQuestion = (pool, figure, microUsd) => ({
 export function correct({ stateDir, id, usd, now = Date.now(), io }) {
   if (movedStore(stateDir)) return { ok: false, reason: 'moved-store' };
   const microUsd = Math.round(usd * 1e6);
-  if (!Number.isFinite(usd) || usd < 0) return { ok: false, reason: 'amount' };
+  if (!Number.isFinite(usd) || usd < 0 || !Number.isSafeInteger(microUsd)) return { ok: false, reason: 'amount' };
   const found = findRow(stateDir, id);
   if (!found) return { ok: false, reason: 'no-unknown-row' };
   const { pool, row } = found;
@@ -98,8 +101,8 @@ export function correct({ stateDir, id, usd, now = Date.now(), io }) {
 export function storeConsole({ stateDir, pool, usd, now = Date.now(), io }) {
   if (movedStore(stateDir)) return { ok: false, reason: 'moved-store' };
   if (!Object.hasOwn(POOLS, pool ?? '')) return { ok: false, reason: 'pool' };
-  if (!Number.isFinite(usd) || usd < 0) return { ok: false, reason: 'amount' };
   const microUsd = Math.round(usd * 1e6);
+  if (!Number.isFinite(usd) || usd < 0 || !Number.isSafeInteger(microUsd)) return { ok: false, reason: 'amount' };
   const file = stateFile(stateDir, pool);
   const { console: figure } = snapshot(file);
   const tap = claim({ step: STEP, key: keyOf(`console:${pool}:${microUsd}`), head: hashOf(figure) }, figureQuestion(pool, figure, microUsd));
@@ -107,7 +110,12 @@ export function storeConsole({ stateDir, pool, usd, now = Date.now(), io }) {
   // The figure was read when it was offered. It never takes the time of this run, and it cannot cross into a new period.
   const readAt = Date.parse(tap.offeredAt ?? '');
   const { anchorDay } = POOLS[pool];
-  if (!Number.isFinite(readAt) || periodOf(readAt, anchorDay) !== periodOf(now, anchorDay)) return { ok: false, reason: 'old-period' };
   const line = { at: new Date(now).toISOString(), what: 'console', pool, fromUsd: figure?.usd ?? null, toUsd: usd, readAt: tap.offeredAt, tapAt: tap.tapAt };
-  return audited(stateDir, line, () => setConsole(file, pool, usd, readAt, io));
+  if (!Number.isFinite(readAt) || periodOf(readAt, anchorDay) !== periodOf(now, anchorDay)) {
+    // The tap is spent and nothing is stored: that leaves a line, so a tap never disappears without a trace.
+    try { auditLine(stateDir, line, 'refused: old-period'); } catch { /* the refusal stands without the line */ }
+    return { ok: false, reason: 'old-period' };
+  }
+  // The figure is written only while the stored one is still the one that was shown to Dave.
+  return audited(stateDir, line, () => setConsole(file, pool, usd, readAt, io, { expect: figure ?? null }));
 }
