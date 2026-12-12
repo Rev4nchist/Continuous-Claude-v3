@@ -1090,7 +1090,10 @@ function iexPayloads(segments, tool) {
     if (!found) return;
     const tail = segment.slice(found.index + found[0].length);
     if (tail.trim()) out.push(dropQuotes(tail));
-    if (IEX_PARAMS_ONLY.test(stripRedirects(tail, tool))) lastPipeFed = i;
+    const kept = stripRedirects(tail, tool);
+    let end = kept.length;
+    while (end > 0 && " 	\r\n)};".includes(kept[end - 1])) end -= 1;
+    if (IEX_PARAMS_ONLY.test(kept.slice(0, end))) lastPipeFed = i;
   });
   if (lastPipeFed > 0) out.push(segments.slice(0, lastPipeFed).map(dropQuotes).join(" ; "));
   return out;
@@ -1613,7 +1616,7 @@ function splitViews(command, joined, tool) {
   const texts = ps ? [command, joined, keepEscapedDash(command)] : [command, joined];
   const modes = ps ? [{}, { apart: true }] : [{}];
   const views = texts.flatMap((text) => modes.map((mode) => joinSplitWords(text, tool, mode)));
-  return [.../* @__PURE__ */ new Set([...views, ...programAndDashViews(ps ? views.filter((_, i) => i % 2 === 0) : views, ps)])];
+  return [.../* @__PURE__ */ new Set([...views, ...programAndDashViews(views, ps)])];
 }
 var EXE_WORD = /(?<=^|[\s;&|(){}`'"\\/])(git|docker|rm|dd|truncate)\.exe(?=[\s;&|<>(){}`'"]|$)/gi;
 var DASH_LOOKALIKE_PARAM = /(?<=[\s(;|&{,])[–—―](?=[A-Za-z])/g;

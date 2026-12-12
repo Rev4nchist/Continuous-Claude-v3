@@ -74,6 +74,10 @@ describe('E1: a .exe program word asks like the bare word, Bash and PowerShell',
     '& "git.exe" reset --hard',
     "pwsh -Command 'git.exe reset --hard'",
     'git.exe reset `--hard',
+    // a word that starts with a quoted piece ends at it in PowerShell, so these are `git.exe reset --hard` (CodeRabbit CLI run 1, finding 2)
+    "git.exe 'reset'--hard",
+    'git.exe "reset"--hard',
+    "& git.exe 'clean'-fd",
     'C:\\Git\\usr\\bin\\rm.exe -r C:\\x',
   ])('PowerShell asks (path, quote, wrapper): %s', (c) => { expect(asks(c, 'PowerShell')).toBe(true); });
 });
@@ -120,6 +124,11 @@ const IEX_PS = [
   "'git reset --hard' | iex -Verbose",
   "'git reset --hard' | Invoke-Expression -Verbose",
   "'git reset --hard' | Write-Output | iex",
+  // the pipeline ends inside an enclosing block (CodeRabbit CLI run 1, finding 1)
+  "& { 'git reset --hard' | iex }",
+  "('git reset --hard' | iex)",
+  "{ 'git reset --hard' | iex -Verbose }",
+  "if ($x) { 'git reset --hard' | Out-String | iex; }",
   "'git reset --hard' | Out-String | iex",
   "'git reset --hard' | Out-String | Invoke-Expression -Verbose",
   // a module-qualified name

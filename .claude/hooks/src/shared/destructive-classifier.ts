@@ -491,7 +491,12 @@ function iexPayloads(segments: string[], tool: string): string[] {
     if (!found) return;
     const tail = segment.slice(found.index + found[0].length);
     if (tail.trim()) out.push(dropQuotes(tail));
-    if (IEX_PARAMS_ONLY.test(stripRedirects(tail, tool))) lastPipeFed = i;
+    // A closing brace or parenthesis (or `;`) after the parameters ends the enclosing block, not the pipeline: `& { 'git reset --hard' | iex }`.
+    // (A loop, not a `[\s)};]+$` regex: that one rescans from each start on a long run of blanks.)
+    const kept = stripRedirects(tail, tool);
+    let end = kept.length;
+    while (end > 0 && ' \t\r\n)};'.includes(kept[end - 1])) end -= 1;
+    if (IEX_PARAMS_ONLY.test(kept.slice(0, end))) lastPipeFed = i;
   });
   if (lastPipeFed > 0) out.push(segments.slice(0, lastPipeFed).map(dropQuotes).join(' ; '));
   return out;
@@ -1059,9 +1064,9 @@ function splitViews(command: string, joined: string, tool: string): string[] {
   const texts = ps ? [command, joined, keepEscapedDash(command)] : [command, joined];
   const modes: JoinMode[] = ps ? [{}, { apart: true }] : [{}];
   const views = texts.flatMap((text) => modes.map((mode) => joinSplitWords(text, tool, mode)));
-  // PowerShell: the two readings of each text differ only for a word that starts with a quoted piece, so the extra readings take the first of each pair
-  // (every extra reading is read again with each nested payload, and a long nested text paid 8 times main's cost with all six).
-  return [...new Set([...views, ...programAndDashViews(ps ? views.filter((_, i) => i % 2 === 0) : views, ps)])];
+  // Every joined reading gets the extra readings, the apart ones too (`git.exe 'reset'--hard` is `git.exe reset --hard` only in the apart reading).
+  // A reading equal to another is read once: the Set removes it, and the payload memo keeps a nested text from being read again.
+  return [...new Set([...views, ...programAndDashViews(views, ps)])];
 }
 
 /**
