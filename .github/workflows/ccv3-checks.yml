@@ -53,8 +53,30 @@ jobs:
       - name: review-router unit tests
         run: node --test scripts/github/review-router.test.mjs
       # Repo-state rules a bot prompt held before (card llm-rules-to-semgrep). pre-pr runs the same command for the files it reads.
-      - name: repo shape (no tracked rules folder or settings.json, every stdin hook registered)
-        run: node scripts/ratchets/repo-shape.mjs
+      # The baseline of unregistered hooks may not grow against the base branch. The first PR that adds the baseline has no base copy: nothing to compare.
+      - name: repo shape (no tracked rules folder or settings.json, every stdin hook registered, the baseline may not grow)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # This job checks out one commit: fetch the base commit. A pull request that cannot read it fails.
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --quiet --depth=1 origin "$BASE_SHA" || echo "the base commit was not fetched"
+          fi
+          base=()
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if git cat-file -e "${BASE_SHA}:scripts/ratchets/repo-shape-baseline.json" 2>/dev/null; then
+              git show "${BASE_SHA}:scripts/ratchets/repo-shape-baseline.json" > "$RUNNER_TEMP/repo-shape-base.json"
+              base=(--base "$RUNNER_TEMP/repo-shape-base.json")
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check cannot run."
+            exit 1
+          else
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check is SKIPPED on this push."
+          fi
+          node scripts/ratchets/repo-shape.mjs "${base[@]}"
       - name: repo-shape unit tests and wiring test
         run: node --test scripts/ratchets/repo-shape.test.mjs scripts/ratchets/ccv3-checks-repo-shape.test.mjs
       # The built static guards (card guards-wire-ci). pre-pr runs the same commands for the files each one reads.

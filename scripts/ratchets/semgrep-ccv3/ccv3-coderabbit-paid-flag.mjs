@@ -7,6 +7,14 @@ export function bad(args) {
   return one;
 }
 
+// The shapes an array-only match missed (security and critic review of 165d06c0): a constant, upper case, the paid comment text.
+// ruleid: ccv3-coderabbit-paid-flag
+export const FLAG = '--use-credits';
+// ruleid: ccv3-coderabbit-paid-flag
+export const SHOUT = '--API-KEY=abc';
+// ruleid: ccv3-coderabbit-paid-flag
+export const PAID = '@coderabbitai review --use-credits';
+
 export function good(args) {
   // ok: ccv3-coderabbit-paid-flag
   const one = ['review', '--agent'];

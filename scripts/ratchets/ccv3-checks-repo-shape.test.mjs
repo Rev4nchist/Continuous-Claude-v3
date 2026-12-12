@@ -23,11 +23,29 @@ const job = (name) => {
 };
 const ids = (gates) => gates.map((g) => g.id);
 
-test('RS1: the ratchets job runs repo-shape and its unit test', () => {
+// The text of one step of a job: from its "- name:" line to the next step.
+const step = (jobText, title) => {
+  const from = jobText.indexOf(`- name: ${title}`);
+  assert.ok(from >= 0, `no step "${title}"`);
+  const rest = jobText.slice(from + 4);
+  const next = rest.search(/^ {6}(- name:|#)/m);
+  return next < 0 ? jobText.slice(from) : jobText.slice(from, from + 4 + next);
+};
+const live = (text, command) => text.split('\n').some((l) => !l.trim().startsWith('#') && l.includes(command));
+
+test('RS1: the ratchets job runs repo-shape and its unit test, with no way to pass on failure', () => {
   const ratchets = job('ratchets');
-  assert.ok(ratchets.includes('node scripts/ratchets/repo-shape.mjs'), 'the ratchets job has no repo-shape step');
-  assert.ok(ratchets.includes('scripts/ratchets/repo-shape.test.mjs'), 'the ratchets job does not run the repo-shape unit test');
-  assert.ok(ratchets.includes('scripts/ratchets/ccv3-checks-repo-shape.test.mjs'), 'the ratchets job does not run this wiring test');
+  const shape = step(ratchets, 'repo shape');
+  assert.ok(live(shape, 'node scripts/ratchets/repo-shape.mjs'), 'the repo-shape step does not run the ratchet (or only in a comment)');
+  assert.ok(shape.includes('"${base[@]}"'), 'the step does not pass the base baseline to the ratchet');
+  assert.ok(shape.includes('scripts/ratchets/repo-shape-baseline.json'), 'the step does not read the base copy of the baseline');
+  assert.ok(shape.includes('exit 1'), 'a pull request that cannot read its base commit does not fail');
+  for (const text of [shape, step(ratchets, 'repo-shape unit tests')]) {
+    assert.ok(!/\|\|\s*true|continue-on-error|set \+e/.test(text), 'a step can pass on failure');
+  }
+  const tests = step(ratchets, 'repo-shape unit tests');
+  assert.ok(live(tests, 'scripts/ratchets/repo-shape.test.mjs'), 'the ratchets job does not run the repo-shape unit test');
+  assert.ok(live(tests, 'scripts/ratchets/ccv3-checks-repo-shape.test.mjs'), 'the ratchets job does not run this wiring test');
 });
 
 test('RS2: pre-pr runs repo-shape for each file the ratchet reads', () => {

@@ -5,6 +5,8 @@ rules:
     message: >-
       A hook starts a detached child itself. On Windows this opens a console window or loses the child.
       Use spawnDetachedHidden from .claude/hooks/src/lib/spawn-hidden.ts.
+    # Any call whose name holds spawn, fork or exec (spawnFn, realSpawn, cp.fork, ...) and that is not the relay itself.
+    # An options object built before the call is not seen: write the option in the call.
     paths:
       include:
         - ".claude/hooks/src/**"
@@ -13,9 +15,15 @@ rules:
         - "**/__tests__/**"
     patterns:
       - pattern-either:
-          - pattern: "spawn($CMD, $ARGS, {..., detached: true, ...})"
-          - pattern: "spawn($CMD, {..., detached: true, ...})"
-          - pattern: "$CP.spawn($CMD, $ARGS, {..., detached: true, ...})"
-          - pattern: "$CP.spawn($CMD, {..., detached: true, ...})"
+          - pattern: "$F($CMD, $ARGS, {..., detached: $D, ...})"
+          - pattern: "$F($CMD, {..., detached: $D, ...})"
+          - pattern: "$O.$F($CMD, $ARGS, {..., detached: $D, ...})"
+          - pattern: "$O.$F($CMD, {..., detached: $D, ...})"
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(?i)(?!.*hidden).*(spawn|fork|exec)
+      - metavariable-regex:
+          metavariable: $D
+          regex: ^(?!false$)
     metadata:
       source: ".coderabbit.yaml path_instructions (card llm-rules-to-semgrep)"

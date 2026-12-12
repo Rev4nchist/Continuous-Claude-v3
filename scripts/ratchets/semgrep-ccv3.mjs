@@ -16,7 +16,7 @@
  * (card semgrep-timeout-large-files: a 330 KB test file parses in 11 s here, and a CI runner that is 2 times slower failed it at 30 s). A file that still
  * times out is a scan-error, and a scan-error follows the rule of every scan-error: it FAILS a run without --changed (pre-pr) and a run where the file is in
  * the --changed list; with --changed and the file untouched it is DRIFT (printed, exit 0). A skipped file never passes in a touched file. The wrapper says it
- * was a timeout, in which file and rule. The engine's --timeout counts per rule and file, and the pack has three rules: one bad file can take up to 3 times the limit.
+ * was a timeout, in which file and rule. The engine's --timeout counts per rule and file, and the pack has six rules: one bad file can take up to 6 times the limit.
  * Size limit: both engines run with --max-target-bytes 0. Their default skips any file over 1,000,000 bytes without an error, so such a file passed unscanned.
  * Both scans run with --time: one line names the slowest file, and a NOTE says so when it took over half the limit. Time data that cannot be read is
  * reported as "time data unreadable" and never stops the ratchet.
@@ -49,8 +49,8 @@ const DAEMON_DOWN = /daemon|docker_engine|dockerDesktopLinuxEngine|error during 
 
 /**
  * The per-file limit of both engines, in seconds. The worst file takes 17 s on a loaded developer machine; 90 leaves 5 times room.
- * The engine counts it per rule and file (3 rules in the pack), so one bad file can take about 270 s: that is near the 5 minute pre-pr gate for this
- * ratchet. The CI step has no limit of its own; the job has 20 minutes.
+ * The engine counts it per rule and file (6 rules in the pack), so one bad file can take about 540 s: the pre-pr gate for this
+ * ratchet allows 10 minutes for that reason. The CI step has no limit of its own; the job has 20 minutes.
  */
 export const PER_FILE_TIMEOUT_S = 90;
 

@@ -3,21 +3,21 @@ rules:
     languages: [javascript, typescript]
     severity: ERROR
     message: >-
-      An argument list adds a CodeRabbit paid-usage or API-key flag. Only cr-paid.mjs posts a paid
+      A string holds a CodeRabbit paid-usage or API-key flag, or the paid review comment. Only cr-paid.mjs posts a paid
       comment, on Dave's priced tap.
+    # String literals, any position: an array, a constant, a push, an upper case spelling. A sentence that only names the
+    # flag ("never pass --use-credits") does not start with the flag, so it is not matched.
     paths:
       include:
         - "scripts/github/**"
       exclude:
         - "scripts/github/cr-paid.mjs"
+        # ship-ask.mjs shows the paid comment text in the tap question (line 305). It never posts it: cr-paid.mjs does, after the tap.
+        - "scripts/github/ship-ask.mjs"
         - "*.test.mjs"
         - "*.cases.mjs"
-    patterns:
-      - pattern-either:
-          - pattern: "[..., $FLAG, ...]"
-          - pattern: $LIST.push(..., $FLAG, ...)
-      - metavariable-regex:
-          metavariable: $FLAG
-          regex: ^['"`]--(use-credits|api-key)([=].*)?['"`]$
+    pattern-either:
+      - pattern: '"=~/(?i)^--(use-credits|api-key)\b/"'
+      - pattern: '"=~/(?i)^@coderabbitai\b.*--(use-credits|api-key)\b/"'
     metadata:
       source: ".coderabbit.yaml path_instructions, scripts/github/** (card llm-rules-to-semgrep)"
