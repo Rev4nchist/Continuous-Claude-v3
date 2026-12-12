@@ -122,7 +122,9 @@
       "scripts/github/local-review/*.mjs",
       "scripts/github/local-review/backends/**",
       "scripts/eval/review-eval/*.mjs",
-      "scripts/eval/review-eval/rubrics/**"
+      "scripts/eval/review-eval/rubrics/**",
+      "scripts/ratchets/semgrep-ccv3/**",
+      "scripts/ratchets/repo-shape*"
     ],
     "parser": [
       ".claude/hooks/src/coderabbit-guard.ts",
@@ -172,7 +174,9 @@
       "scripts/github/local-review/*.mjs",
       "scripts/github/local-review/backends/**",
       "scripts/eval/review-eval/*.mjs",
-      "scripts/eval/review-eval/rubrics/**"
+      "scripts/eval/review-eval/rubrics/**",
+      "scripts/ratchets/semgrep-ccv3/**",
+      "scripts/ratchets/repo-shape*"
     ],
     "security_tier": [
       ".claude/hooks/src/*-guard.ts",
