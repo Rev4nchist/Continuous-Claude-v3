@@ -65,8 +65,8 @@ describe('cpu-time', () => {
   it('C4: on an idle machine the run stops at the first sample under the bar', () => {
     const s = sim(1, 1, TICK_MS);
     cpuBest(s.run, { limit: 50, cpu: s.cpu, now: s.now });
-    // one warm-up, then batches of 1, 2, 4 ... 64 calls (the first with 62.4 ms of CPU), then stop.
-    expect(s.calls).toBeLessThanOrEqual(200);
+    // one warm-up, then batches of 1, 2, 4 ... 64 calls (62.4 ms of CPU), or 128 when the tick rounds that batch down, then stop.
+    expect(s.calls).toBeLessThanOrEqual(300);
   });
 
   it('C5: a counter that never moves throws, so the bar is never vacuous', () => {

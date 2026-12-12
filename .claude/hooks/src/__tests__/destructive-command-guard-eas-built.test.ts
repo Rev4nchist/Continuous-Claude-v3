@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { bestUnderLimit, EAS_LIMIT } from './speed-limit.js';
+import { cpuBest, EAS_CPU_LIMIT_MS } from './cpu-time.js';
 
 const HOOK = fileURLToPath(new URL('../../dist/destructive-command-guard.mjs', import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), 'eas-built-'));
@@ -54,13 +54,13 @@ describe('counsel re-check on the built guard', () => {
     const slow: string[] = [];
     for (const [label, command] of Object.entries(inputs)) {
       for (const tool of ['Bash', 'PowerShell']) {
-        // The 50 ms bar follows the load of the machine (card hooks-vitest-load-timeouts): it is the EAS_LIMIT floor.
-        const { best, limit } = bestUnderLimit(() => void classifyDestructive(command, 0, tool), EAS_LIMIT);
+        // The 50 ms bar counts CPU time, so load on the machine does not fail it (card speed-tests-cpu-time).
+        const { best, limit } = cpuBest(() => void classifyDestructive(command, 0, tool), { limit: EAS_CPU_LIMIT_MS });
         if (best >= limit) slow.push(`${tool} ${label}: ${Math.round(best)} ms (limit ${Math.round(limit)})`);
       }
     }
     expect(slow).toEqual([]);
-  }, 60000);
+  }, 120000);
 
   it('B2: a command after another heredoc asks', () => {
     expectGate([
