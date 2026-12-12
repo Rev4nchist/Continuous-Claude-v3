@@ -56,7 +56,7 @@ import { monthOf } from './cr-paid.mjs';
 import { answerKeyHitsOf } from './lib/answer-key.mjs';
 import { capacityFact, idleCapacity, parseRateLimitReply } from './lib/capacity-fact.mjs';
 import { askSpecOf, isLandRowLabel, ledgerConfirmCheck, ledgerStep, ledgerUse, slotStateOf } from './lib/checkpoint-ledger.mjs';
-import { DECISIONS_ENV, capCentsOfLabel, decisionKey, decisionsPath, dropKey } from './lib/decisions.mjs';
+import { DECISIONS_ENV, capCentsOfLabel, decisionKey, decisionsPath, dropKey, isCcv3Repo } from './lib/decisions.mjs';
 
 export { capacityFact, parseRateLimitReply };
 
@@ -1146,7 +1146,7 @@ function runConfirm(o) {
   let used = null;
   if (ledger && args.by === 'dave') {
     // The tap must be the one that was read (label AND time), and its row must still be a row of the question at THIS clock (a free slot can go while the lock waits).
-    const rowNow = (row) => askSpecOf(pr, args.result, '', consumeClock(o, facts)).values[row.label] === args.pathway;
+    const rowNow = (row) => askSpecOf(pr, args.result, '', consumeClock(o, facts), o['--repo']).values[row.label] === args.pathway;
     used = ledgerUse({ pr, repo: o['--repo'], head: facts.head, label: check.label, at: check.at, check: rowNow, returnRow: true, paidRound: paidCheck?.ok === true, landRow: landCheck?.ok === true });
     if (!used.ok) return refuse(`Dave's tap for ${args.pathway} on PR #${pr} could not be used up (${used.reason}). Nothing was recorded. Call pr_checkpoint {pr} again.`);
   }
@@ -1191,7 +1191,7 @@ function prHeadCheck({ pr, repo, head, gh }) {
 export function landYesCheck({ pr, head, pathway, label, band, repo, gh = ghRunner(process.env, PAID_VIEW_TIMEOUT_MS) }) {
   if (pathway !== 'none' || !isLandRowLabel(label) || !['HIGH', 'CRITICAL'].includes(band)) return null;
   // The land decision is stored under the CCv3 key. A pick for another repo writes none: its PR number would fall on a CCv3 PR.
-  if (repo !== undefined && String(repo).toLowerCase() !== DEFAULT_REPO.toLowerCase()) return null;
+  if (!isCcv3Repo(repo)) return null;
   return prHeadCheck({ pr, head, gh });
 }
 

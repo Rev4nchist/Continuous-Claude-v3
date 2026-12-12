@@ -65,7 +65,16 @@ async function childRows() {
   for (const [name, capacity] of CASES) addPriced(`files 4, total 10, ${name}`, resultOf(capacity, 'coderabbit', 4, false, 10));
   for (const [name, capacity] of CASES) addPriced(`files 4, no total, ${name}`, resultOf(capacity, 'coderabbit', 4));
   for (const total of ['x', -1, 2.5, null]) addPriced(`junk total ${JSON.stringify(total)}`, resultOf(CASES[6][1], 'coderabbit', 4, false, total));
-  process.stdout.write(JSON.stringify({ rows, priced }));
+  // The row "No review, land when READY" (card high-pick-land-when-ready): every band, and a 4-row question (both open, a free slot).
+  const bands = [];
+  const addBand = (name, band, result) => {
+    const r = { ...result, auto: { ...result.auto, band } };
+    bands.push({ name, band, engine: askSpecOf(7, r, 'slot line', NOW).options.map((o) => o.label), mod: buildPathwayAsk(7, r, NOW).choices.map((c) => c.label) });
+  };
+  // `both` held: the question has 3 rows, so the land row fits. `both` open: 4 rows (wait, CodeRabbit, both, none) and no room.
+  for (const band of ['LOW', 'MID', 'ELEVATED', 'HIGH', 'CRITICAL']) addBand(`band ${band}`, band, resultOf(CASES[6][1], 'coderabbit', 4, true));
+  addBand('band HIGH, 4 rows (both open)', 'HIGH', resultOf(CASES[6][1], 'coderabbit'));
+  process.stdout.write(JSON.stringify({ rows, priced, bands }));
 }
 
 if (process.argv[2] === '--rows') {
@@ -74,9 +83,10 @@ if (process.argv[2] === '--rows') {
 }
 
 const run = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', SELF, '--rows'], { encoding: 'utf8', cwd: ROOT });
-const out = run.status === 0 ? JSON.parse(run.stdout) : { rows: [], priced: [] };
+const out = run.status === 0 ? JSON.parse(run.stdout) : { rows: [], priced: [], bands: [] };
 const rows = out.rows;
 const priced = out.priced;
+const bands = out.bands;
 
 test('TC2: the child loaded both copies and ran all 45 cases', () => {
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
@@ -86,6 +96,20 @@ test('TC2: the child loaded both copies and ran all 45 cases', () => {
 
 test('TC1: the engine and the mod give the same row labels in the same order, for every recommendation and slot fact', () => {
   for (const row of rows) assert.deepEqual(row.engine, row.mod, row.name);
+});
+
+test('TC8: the row "No review, land when READY ($0)" shows in both copies at HIGH and CRITICAL only, right after "No review, land on CI", and not in a 4-row question', () => {
+  assert.equal(bands.length, 6, 'a vacuous pass: the band cases did not run');
+  const LAND = 'No review, land when READY ($0)';
+  for (const row of bands) {
+    assert.deepEqual(row.engine, row.mod, row.name);
+    for (const copy of ['engine', 'mod']) {
+      const at = row[copy].indexOf(LAND);
+      const shows = ['HIGH', 'CRITICAL'].includes(row.band) && !row.name.includes('4 rows');
+      assert.equal(at >= 0, shows, `${row.name}, ${copy}: ${row[copy].join(' | ')}`);
+      if (shows) assert.match(row[copy][at - 1], /^No review, land on CI/, `${row.name}, ${copy}: the row follows land on CI`);
+    }
+  }
 });
 
 test('TC4: the edge facts read the same, and right, in both copies: a checkedAt over 1 minute ahead is stale; 0 files prints the same price text', () => {

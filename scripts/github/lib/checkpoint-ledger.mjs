@@ -83,7 +83,7 @@ function recommendedOf(result) {
  * CodeRabbit row, then the paid rows (the recommendation first), then none. A paid row is never row 0. The free-slot and the paid CodeRabbit row
  * have different labels. The order depends only on the result and the clock, so a re-ask at the same time shows the same rows.
  */
-function rowsOf(result, slot) {
+function rowsOf(result, slot, repo) {
   const open = result.options.filter((o) => o.available && o.pathway !== 'wait').map((o) => o.pathway);
   const rec = recommendedOf(result);
   const crs = open.filter((p) => p !== 'none');
@@ -91,8 +91,9 @@ function rowsOf(result, slot) {
   const lead = rec === 'none' ? ['none'] : [];
   const rows = [...new Set([...lead, 'wait', ...crs.filter((p) => !isPaid(p, slot)), ...paid, ...(open.includes('none') ? ['none'] : [])])];
   // The land row follows "No review, land on CI", at HIGH and CRITICAL only, and only while the question stays within the 4 options a store offer holds.
+  // A factory app repo PR gets no land row: its land decision has its own key and the pick writes none for it (CLI run 1, finding b).
   const at = rows.indexOf('none');
-  if (LAND_BANDS.includes(result.auto?.band) && at >= 0 && rows.length < MAX_ROWS) rows.splice(at + 1, 0, NONE_LAND);
+  if (store.isCcv3Repo(repo) && LAND_BANDS.includes(result.auto?.band) && at >= 0 && rows.length < MAX_ROWS) rows.splice(at + 1, 0, NONE_LAND);
   return rows;
 }
 
@@ -122,9 +123,9 @@ function questionOf(pr, result, slotLine) {
  * The recommendation carries " (Recommended)" at its row. Row 0 is a $0 row (Keep as draft, or none when it is the recommendation). 2 to 4 options.
  * `now` is the clock in ms: the CodeRabbit slot is read at that time (slotStateOf). Tests inject it.
  */
-export function askSpecOf(pr, result, slotLine, now = Date.now()) {
+export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefined) {
   const slot = slotStateOf(result.capacity, now);
-  const rows = rowsOf(result, slot);
+  const rows = rowsOf(result, slot, repo);
   const rec = recommendedOf(result);
   const options = rows.map((p, i) => ({ label: `${labelOf(p, result, slot)}${p === rec ? RECOMMENDED : ''}`, description: describe(p, result, i === 0, slot) }));
   const values = Object.fromEntries(rows.map((p, i) => [options[i].label, p === NONE_LAND ? 'none' : p]));
@@ -199,7 +200,7 @@ export function ledgerStep(args) {
   const { pr, repo, result, slotLine, askAnyway = false, now = Date.now(), repickSince = null, d = store, judged = 0 } = args;
   if (result.recommended === null || (result.auto?.eligible === true && askAnyway !== true) || result.options.length === 0) return { state: 'none', text: 'No question is needed.' };
   const triple = { step: 'review', key: keyOf(pr, repo), head: result.head };
-  const spec = askSpecOf(pr, result, slotLine, now);
+  const spec = askSpecOf(pr, result, slotLine, now, repo);
   const tapped = d.decisionRead(triple);
   const pathway = valueOf(triple, d, tapped);
   if (pathway === null) return askAgain(pr, triple, spec, d);
@@ -237,7 +238,7 @@ export function ledgerConfirmCheck({ pr, repo, head, pathway, by, result = null,
   if (valueOf(triple, d, tapped) !== pathway) return no(`No tap of Dave's for ${pathway} on PR #${pr} at ${String(head).slice(0, 7)}. Call pr_checkpoint {pr}: it asks Dave.`);
   if (isStale(tapped, repickSince)) return no(`${REPICK_NOTE} Call pr_checkpoint {pr}: it asks Dave again.`);
   if (result === null) return { problem: null, label: tapped.label, at: tapped.at };
-  const row = askSpecOf(pr, result, '', now).values[tapped.label];
+  const row = askSpecOf(pr, result, '', now, repo).values[tapped.label];
   return row === pathway ? { problem: null, label: tapped.label, at: tapped.at } : no(`Dave's tap for ${pathway} on PR #${pr} is no longer a row of the question (the CodeRabbit slot changed). Nothing was recorded. Call pr_checkpoint {pr}: it asks Dave again.`);
 }
 

@@ -46,6 +46,9 @@ export const accountHome = () => {
 export const decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
 
 /** The key of a PR (`repo#12`) or of a branch (`repo@feat/x`). A PR number wins when both are given. */
+/** True for no repo or the CCv3 repo (any case): the PRs whose land decision lives under the plain CCv3 key. A factory app repo has its own key. */
+export const isCcv3Repo = (repo) => repo === undefined || repo === null || String(repo).toLowerCase() === REPO.toLowerCase();
+
 export const decisionKey = ({ repo = REPO, pr, branch }) => (pr !== undefined && pr !== null ? `${repo}#${pr}` : `${repo}@${branch}`);
 
 // ---- The decision log -----------------------------------------------------------------------------------------------------------------------------
@@ -417,7 +420,8 @@ function landRowFrom(store, { key, head, row }) {
   if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: 'no-stamp: the tap has no tap time or entry point' };
   const landId = idOf({ step: 'land', key, head });
   const older = store.decisions[landId];
-  if (older && older.label !== LAND_PICK_LABEL) return { ok: true, kept: true };
+  // A Land yes of Dave's own ("Land now", "Land when READY") stays. A refusal ("Keep open", "Return to draft", "Stop here") is replaced: the later pick says land.
+  if (older && older.label !== LAND_PICK_LABEL && /^Land (?:now|when READY)\b/.test(String(older.label))) return { ok: true, kept: true };
   store.decisions[landId] = { label: LAND_PICK_LABEL, at: new Date().toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
 }

@@ -390,7 +390,12 @@ const labelFor = (one: CheckpointOption, files: number, slot: SlotFact): string 
   return `${nameOf(one.pathway)} (may cost ${price})`
 }
 
-const WAIT_OPTION: CheckpointOption = { pathway: 'wait', label: null, available: true, cost: [0, 0], reason: '' }
+/** The engine's row "No review, land when READY" (LAND_ROW_LABEL, LAND_BANDS and MAX_ROWS in scripts/github/lib/checkpoint-ledger.mjs). Keep the words equal. */
+const LAND_ROW_LABEL = 'No review, land when READY ($0)'
+const LAND_ROW_BANDS = ['HIGH', 'CRITICAL']
+const MAX_ROWS = 4
+
+const WAIT_OPTION: CheckpointOption ={ pathway: 'wait', label: null, available: true, cost: [0, 0], reason: '' }
 
 /** A paid row spends money: Greptile always, CodeRabbit unless the slot is free. Its label carries the price. The tap records the pick: one question; a paid row shows its price. */
 const isPaidRow = (one: CheckpointOption, slot: SlotFact): boolean => one.pathway === 'both' || (one.pathway === 'coderabbit' && slot.state !== 'free')
@@ -455,6 +460,13 @@ export const buildPathwayAsk = (pr: number, result: CheckpointResultWithDrift, n
     pathway: one.pathway,
     by: 'dave',
   }))
+  // Card high-pick-land-when-ready: at HIGH and CRITICAL the engine adds the row "No review, land when READY" after "No review, land on CI", while the question has
+  // fewer than 4 rows (scripts/github/lib/checkpoint-ledger.mjs rowsOf). A test compares the two copies. The row is the pick `none`; only the engine, with the ledger on,
+  // also writes Dave's Land decision for it. With the ledger off the tap records `none` and the Land question comes at READY as before.
+  const noneAt = choices.findIndex(one => one.pathway === 'none')
+  if (LAND_ROW_BANDS.includes(String(result.auto?.band ?? '')) && noneAt >= 0 && choices.length < MAX_ROWS) {
+    choices.splice(noneAt + 1, 0, { label: LAND_ROW_LABEL, pathway: 'none', by: 'dave' })
+  }
   const question = questionLines(pr, result, held, recommendedFirst, now).join('\n')
   return { pr, header: clip(`PR #${pr}`, 12), question, choices }
 }

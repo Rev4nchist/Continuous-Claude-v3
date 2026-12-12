@@ -232,6 +232,28 @@ test('LP13: a confirm that names another repo writes no land decision under the 
   assert.equal(D.decisionRowRead(land()), null, 'no land decision for an app repo PR number');
 });
 
+test('LP14 (CLI run 1, finding b): the question of an app repo PR has no land row; a CCv3 question has it', () => {
+  const result = {
+    recommended: 'coderabbit', why: ['x'], size: { files: 5, total: 5 }, capacity: { state: 'unknown' }, auto: { band: 'HIGH' }, head: HEAD,
+    options: ['none', 'wait', 'coderabbit'].map((pathway) => ({ pathway, available: true, reason: 'r' })),
+  };
+  const has = (spec) => spec.options.some((o) => ROW.test(o.label));
+  assert.equal(has(LEDGER.askSpecOf(PR, result, 'unknown', Date.parse(NOW))), true, 'no repo: the CCv3 question');
+  assert.equal(has(LEDGER.askSpecOf(PR, result, 'unknown', Date.parse(NOW), DEFAULT_REPO)), true, 'the CCv3 repo named');
+  assert.equal(has(LEDGER.askSpecOf(PR, result, 'unknown', Date.parse(NOW), 'ACME/App-X')), false, 'an app repo');
+});
+
+test('LP15 (CLI run 1, finding a): a later pick replaces a Keep open or Return to draft land answer at the same head, and keeps a Land now answer', () => {
+  for (const [label, kept] of [['Keep open', false], ['Return to draft', false], ['Land now (Recommended)', true]]) {
+    const t = setup();
+    assert.equal(D.offerWrite({ step: 'land', key: KEY, head: HEAD, spec: { header: 'Land', question: 'q', options: [{ label }, { label: 'Stop here' }] } }).ok, true);
+    assert.deepEqual(D.decisionRecord({ ...land(), label }), { ok: true });
+    tap(labelOf(t.ask(), ROW), 'cli');
+    assert.equal(t.confirm('none', { FAKE_GH_HEAD: HEAD }).status, 0);
+    assert.equal(D.decisionRowRead(land())?.label, kept ? label : LAND_PICK_LABEL, label);
+  }
+});
+
 test('LP12: dropKey with landPick removes review, paid-round and pick land rows in one update, and keeps a Land-screen tap', () => {
   const t = setup();
   tap(labelOf(t.ask(), ROW), 'cli');
