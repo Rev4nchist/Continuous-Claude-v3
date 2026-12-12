@@ -45,8 +45,20 @@ export const accountHome = () => {
 /** The store file: $CCV3_DECISIONS_FILE, else <account home>/.claude/state/ccv3-mods/decisions.json. */
 export const decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
 
-/** The key of a PR (`repo#12`) or of a branch (`repo@feat/x`). A PR number wins when both are given. */
-export const decisionKey = ({ repo = REPO, pr, branch }) => (pr !== undefined && pr !== null ? `${repo}#${pr}` : `${repo}@${branch}`);
+/**
+ * One spelling of a repo for a key (card pick-ledger-key-repo, finding c of PR 1057): GitHub reads owner/name in any case as one repo. The CCv3 repo keeps its
+ * canonical spelling, so every stored CCv3 key stays as it is. Any other repo is lower case. Not a string, or empty: as given (nothing else changes).
+ */
+const repoSpelling = (repo) => {
+  if (typeof repo !== 'string' || repo === '') return repo;
+  return repo.toLowerCase() === REPO.toLowerCase() ? REPO : repo.toLowerCase();
+};
+
+/** The key of a PR (`repo#12`) or of a branch (`repo@feat/x`). A PR number wins when both are given. The repo has one spelling (repoSpelling). */
+export const decisionKey = ({ repo = REPO, pr, branch }) => {
+  const r = repoSpelling(repo);
+  return pr !== undefined && pr !== null ? `${r}#${pr}` : `${r}@${branch}`;
+};
 
 /** True for no repo, an empty repo or the CCv3 repo (any case): the PRs whose decisions live under the plain CCv3 key. A factory app repo has its own key. */
 export const isCcv3Repo = (repo) => repo === undefined || repo === null || repo === '' || String(repo).toLowerCase() === REPO.toLowerCase();
