@@ -126,6 +126,7 @@ import { findOsv as defaultFindOsv, osvAdvisory } from './lib/osv-advisory.mjs';
 import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.mjs';
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
 import { killTree, processChildren } from './lib/proc.mjs';
+import { withLock } from './lib/file-lock.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
@@ -2669,20 +2670,30 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   // Card re-gate-shadow-run: one engine row before the stamp, and what main() starts after it. Never a FAIL, so it cannot change ok.
   const eng = engine === undefined ? null : engineStep({ engine, mode, base, head, branch, baseCommit, failed: results.some((r) => r.status === 'FAIL') });
   if (eng) results.push(eng.row);
-  const ok = head !== null && !results.some((r) => r.status === 'FAIL');
-  const lines = formatLines(results);
+  let ok = head !== null && !results.some((r) => r.status === 'FAIL');
+  let lines = formatLines(results);
   const bodySha = createHash('sha256').update(String(bodyText ?? '')).digest('hex');
   const logPath = head ? writeLog({ root, now, head, branch, base, bodySha, results, lines, remote: remoteOf(git) }) : null;
   // One row per step in the append-only gate log. A log problem is swallowed, so it cannot change a verdict or the stamp.
   try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results, durations, runId, now, branch, head: head ?? '', base, wallMs: Math.round(performance.now() - runT0) })); } catch { /* a log problem never stops the run */ }
+  // Card prepr-stamp-disjoint-merge: the stamp has one lock, `<stamp>.lock`. This write and the carry (stamp-keep.mjs) both hold it. Order: stamp lock, then the store lock.
+  mkdirSync(path.dirname(stampPath), { recursive: true });
+  const writeStampNow = () => {
   if (existsSync(stampPath)) unlinkSync(stampPath);
   if (ok) {
-    mkdirSync(path.dirname(stampPath), { recursive: true });
     const slim = results.map(({ step, status, detail }) => ({ step, status, detail }));
     const flakes = results.flatMap((r) => r.flakes ?? []); // test files that failed in a suite and passed alone
     const cr = results.find((r) => r.step === 'coderabbit');
     const crSkipped = cr?.status === 'SKIP';
     writeFileSync(stampPath, JSON.stringify({ head, branch, at: now.toISOString(), body_sha256: bodySha, base_commit: baseCommit || null, summary_sha256: summary.sha ?? null, summary_ok: summary.ok === true, cr_finished_runs: crFinished, cr_partial_earned: partialSkip.earned, cr_unreviewed_files: partialSkip.unreviewed, cr_skipped: crSkipped, cr_skip_reason: crSkipped ? cr.skipReason ?? null : null, cr_docs_only: crSkipped && cr.skipReason === 'docs-only', cr_answer_key: crSkipped && cr.skipReason === 'answer-key', answer_key_paths: crSkipped && cr.skipReason === 'answer-key' ? cr.answerKeyPaths ?? 0 : 0, docs_verified: docsVerified, cr_retry_minutes: crSkipped ? cr.retryMinutes ?? null : null, ...(flakes.length ? { flakes } : {}), results: slim }, null, 2));
+  }
+  };
+  const stampLock = withLock(stampPath, {}, () => { writeStampNow(); return { ok: true }; });
+  // A held lock means a carry or another run is writing the stamp: no stamp is written and the run is a FAIL (a PASS with no stamp would be a lie).
+  if (stampLock?.ok === false) {
+    results.push(result('stamp-lock', 'FAIL', `the stamp lock is held by another process (${stampLock.detail ?? 'lock'}): the stamp was not written. Run again.`));
+    ok = false;
+    lines = formatLines(results);
   }
   return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null, shadow: eng?.shadow ?? null };
 }
@@ -2950,7 +2961,7 @@ export function summaryBeforeLock({ root, base = 'main', config, readFile = read
   const summary = summaryCheck({ root, head, branch, base, git, mode: cfg.pre_pr?.summary_mode === 'fail' ? 'fail' : 'note' });
   if (summary.result.status !== 'FAIL') return null;
   const stampPath = path.join(root, STAMP_REL);
-  try { if (existsSync(stampPath)) unlinkSync(stampPath); } catch { /* the run never trusts a stamp of another head */ }
+  try { withLock(stampPath, {}, () => { if (existsSync(stampPath)) unlinkSync(stampPath); }); } catch { /* the run never trusts a stamp of another head */ }
   try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results: [summary.result], durations: new WeakMap(), runId: randomUUID(), now, branch, head, base })); } catch { /* a log problem never changes the verdict */ }
   return summary.result;
 }
@@ -2971,7 +2982,7 @@ export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract
   const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps });
   if (run2.needed !== true || run2.tapped) return null;
   // A run that is refused removes the stamp, and so does this stop before the lock (seat carry from PR 1032): an old stamp never stands for a refused head.
-  try { if (existsSync(path.join(root, STAMP_REL))) unlinkSync(path.join(root, STAMP_REL)); } catch { /* the gate hook still reads the head of the stamp */ }
+  try { const sp = path.join(root, STAMP_REL); if (existsSync(sp)) withLock(sp, {}, () => unlinkSync(sp)); } catch { /* the gate hook still reads the head of the stamp */ }
   return result('coderabbit', 'FAIL', noRun2TapText());
 }
 
