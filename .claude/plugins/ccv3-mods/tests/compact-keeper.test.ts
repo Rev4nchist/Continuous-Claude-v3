@@ -217,13 +217,35 @@ describe('compact keeper (engine)', () => {
     expect(seen.instructions).not.toContain('Open tasks')
   })
 
-  test('K5 an auto or plugin compaction is left alone', async ($, on) => {
+  test('K5 an auto compaction is left alone', async ($, on) => {
     world(on)
     await twoTasks($)
-    for (const trigger of ['auto', 'plugin']) {
-      await compact($, trigger)
-      expect(seen.instructions).toBeUndefined()
-    }
+    await compact($, 'auto')
+    expect(seen.instructions).toBeUndefined()
+  })
+
+  // Card ctx-auto-cycle: the ctx-cycle mod compacts with trigger plugin after Dave taps Yes. That compact keeps the same plan, tasks and marker.
+  test('K17 a plugin compaction carries the open task, the keep-list and the marker like a manual one', async ($, on) => {
+    world(on)
+    await twoTasks($)
+    await compact($, 'plugin')
+    expect(seen.instructions).toContain('- beta')
+    expect(seen.instructions).toContain(keeper.KEEP_LIST)
+    expect(seen.instructions).toContain(keeperMarker('s1', 1, 2))
+  })
+
+  test('K17 a plugin compaction of a subagent is left alone', async ($, on) => {
+    world(on)
+    await twoTasks($)
+    await compact($, 'plugin', { agentId: 'sub-1' })
+    expect(seen.instructions).toBeUndefined()
+  })
+
+  test('R5 a plugin compaction with CCV3_MOD_KEEPER_OFF is left alone', async ($, on) => {
+    world(on, { CCV3_MOD_KEEPER_OFF: '1' })
+    await twoTasks($)
+    await compact($, 'plugin')
+    expect(seen.instructions).toBeUndefined()
   })
 
   test('K6 CCV3_MODS_OFF leaves the compaction alone', async ($, on) => {
