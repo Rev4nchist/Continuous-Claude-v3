@@ -854,6 +854,37 @@ function unwrapPayload(raw) {
   return s;
 }
 var dropQuotes = (s) => s.replace(/["']/g, "");
+function unquoteWords(s) {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "'") {
+      const close = s.indexOf("'", i + 1);
+      out += s.slice(i + 1, close < 0 ? s.length : close);
+      i = close < 0 ? s.length : close + 1;
+    } else if (c === '"') {
+      let k = i + 1;
+      for (; k < s.length && s[k] !== '"'; k += 1) {
+        if (s[k] === "\\" && k + 1 < s.length && '"\\$`'.includes(s[k + 1])) k += 1;
+        out += s[k];
+      }
+      i = k + 1;
+    } else if (c === "$" && s[i + 1] === "'") {
+      let k = i + 2;
+      while (k < s.length && s[k] !== "'") k += s[k] === "\\" ? 2 : 1;
+      out += decodeAnsiC(s.slice(i + 2, k)) ?? s.slice(i + 2, k);
+      i = k + 1;
+    } else if (c === "\\" && i + 1 < s.length) {
+      out += s[i + 1];
+      i += 2;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
 function matchWrapper(segment, tool = "Bash") {
   const seg = stripRedirects(segment, tool);
   for (const { shell, re } of WRAPPER_RES) {
@@ -861,7 +892,8 @@ function matchWrapper(segment, tool = "Bash") {
     if (!m || !(m[1] || m[3])) continue;
     if (!m[1]) {
       const dequote = shell === "posix" || shell === "eval" || /^["']/.test(m[3]);
-      return { payload: dequote ? dropQuotes(m[3]) : unwrapPayload(m[3]), shell };
+      const alt = (shell === "posix" || shell === "eval") && /\\/.test(m[3]) ? unquoteWords(m[3]) : void 0;
+      return { payload: dequote ? dropQuotes(m[3]) : unwrapPayload(m[3]), shell, alt };
     }
     if (!m[2]?.trim()) return { payload: unwrapPayload(m[1]), shell };
     const join4 = shell === "posix" ? " ; " : " ";
@@ -888,6 +920,43 @@ var WRAPPER_FORCE_PUSH = new RegExp(
   String.raw`git-(?:safe|for)\.ps1["']?(?:\s+${WRAPPER_OPT})*\s+["']?push\b[^\n;&|]*?\s["']?(?:--(?:force|mirror|all|delete|prune)|-[A-Za-z]*[fd][A-Za-z]*(?=[\s"']|$)|[+:]\S)`,
   "i"
 );
+var ANSI_C_SIMPLE = { a: "\x07", b: "\b", e: "\x1B", E: "\x1B", f: "\f", n: "\n", r: "\r", t: "	", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+function decodeAnsiC(body) {
+  let out = "";
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (c !== "\\") {
+      out += c;
+      continue;
+    }
+    const n = body[i + 1];
+    if (n === void 0) return null;
+    if (n in ANSI_C_SIMPLE) {
+      out += ANSI_C_SIMPLE[n];
+      i += 1;
+      continue;
+    }
+    const hex = /^(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))/.exec(body.slice(i + 1, i + 10));
+    if (hex) {
+      const code = parseInt(hex[1] ?? hex[2] ?? hex[3], 16);
+      if (code === 0) return out;
+      if (code > 1114111) return null;
+      out += String.fromCodePoint(code);
+      i += hex[0].length;
+      continue;
+    }
+    const oct = /^[0-7]{1,3}/.exec(body.slice(i + 1, i + 4));
+    if (oct) {
+      const code = parseInt(oct[0], 8) & 255;
+      if (code === 0) return out;
+      out += String.fromCharCode(code);
+      i += oct[0].length;
+      continue;
+    }
+    return null;
+  }
+  return out;
+}
 var DB_CLI = /(?<![\w.-])(?:Invoke-)?(?:psql|mysql|mariadb|sqlite3|sqlcmd|neonctl)(?:\.exe)?(?![\w-])/i;
 var DB_CLI_ALL = new RegExp(DB_CLI.source, "gi");
 var INTERPRETERS = [
