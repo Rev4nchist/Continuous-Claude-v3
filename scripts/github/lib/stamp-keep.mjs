@@ -1,27 +1,33 @@
-// stamp-keep (card prepr-stamp-disjoint-merge): a pre-pr stamp, the review pick and the Land tap of a card survive a merge of fork/main when the merged
-// main commits touch none of the card's files, no control file and no gate the stamp ran. Any other case voids, as before.
+// stamp-keep (card prepr-stamp-disjoint-merge): a pre-pr stamp, the review pick and the Land tap of a card survive a merge of fork/main when the merged main commits touch none of the
+// card's files, no control file and no gate the stamp ran. Any other case voids, as before.
 //
-// Two entries:
-//   stampKeep({ stamp, head, cwd, bodySha })  the read-only predicate. { ok: true, ... } or { ok: false, why }.
-//   carryFromCwd({ cwd })                     the ONLY writer. It takes the folder and nothing else (aegis 12-12): it reads the new head from HEAD, the old head and the
-//                                             branch from the stamp file, and the PR key from GitHub. It runs the predicate itself. No head, key, stamp or verdict comes from a caller.
-// `deps` is a test seam (findPr, rootOfScript, beforeWrite, crashAfter, lockWaitMs). The CLI never passes it, and decision-gate refuses a code run that imports this file.
-//
-// Order of work (aegis, critic): git work first (no import yet), the deny floor before any import of repo code, then the gate table of THIS checkout, then the locks.
-// The write: stamp lock, then one store update() holding the re-check, the log line and the row move, then the stamp by tmp file and rename.
+// Two entries, both SYNCHRONOUS:
+//   stampKeep({ stamp, head, cwd, ... })   the predicate. { ok: true, ... } or { ok: false, why }. Reads only.
+//                                          Network mode (no `mainSha`): it reads fork main with ls-remote and from GitHub and demands the local ref agrees.
+//                                          Local mode (`mainSha` given, the pre-read of network mode): it reads no network; the local fork/main ref must still equal that sha.
+//   carryFromCwd({ cwd })                  the ONLY writer of the stamp. It takes the folder and nothing else. It reads the new head from HEAD, the old head and the branch from the
+//                                          stamp, and the PR from GitHub, all BEFORE any lock (seat ruling: no network inside the decision store lock). Then, under the stamp lock, it calls
+//                                          decisionCarry (decisions.mjs), which runs this predicate again in local mode inside the store lock and moves the rows.
+// Every git read goes through stamp-keep-git.mjs: replace objects off, no GIT_* variable, refusal on grafts or refs/replace (counsel T1).
+// `deps` of carryFromCwd and setTestSeams are test seams. The CLI never passes them; setTestSeams does nothing outside `node --test`.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { withLock } from './file-lock.mjs';
+import { makeGit, replaceRefusal } from './stamp-keep-git.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_ROOT = path.resolve(HERE, '..', '..', '..');
-const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
+export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
 const STAMP_MAX_AGE_MS = 24 * 3600 * 1000;
+const FUTURE_SLACK_MS = 5 * 60 * 1000; // the same slack as pre-pr-gate.ts
 const MAX_MERGES = 10;
 const HEX40 = /^[0-9a-f]{40}$/;
 const GH_REPO = 'Rev4nchist/Continuous-Claude-v3';
+const require = createRequire(import.meta.url);
 
 /** The deny floor that does not come from the config. A path in M that matches voids the carry. */
 const FLOOR_FIXED = [
@@ -29,30 +35,29 @@ const FLOOR_FIXED = [
   '**/tsconfig*', '**/vitest.config.*',
   'review-router.config.json',
   'scripts/github/lib/decisions.mjs', '.claude/hooks/src/decision-gate.ts', '.claude/hooks/src/shared/standing-open.ts', '.claude/hooks/src/shared/decisions-store.ts',
-  'scripts/coordination/v710-check.mjs', 'scripts/coordination/seat-facts.mjs', 'scripts/github/lib/stamp-keep.mjs', 'scripts/github/stamp-keep*.mjs', 'scripts/github/lib/file-lock.mjs',
+  '.claude/hooks/src/pre-pr-gate.ts',
+  'scripts/coordination/v710-check.mjs', 'scripts/coordination/seat-facts.mjs', 'scripts/github/lib/stamp-keep*.mjs', 'scripts/github/stamp-keep*.mjs', 'scripts/github/lib/file-lock.mjs',
   'scripts/github/ship-ask.mjs', 'scripts/github/land-decision.mjs', 'scripts/github/pr-checkpoint.mjs', 'scripts/github/pre-pr.mjs',
   'scripts/github/test-scripts.list', // read by pre-pr.mjs on import; it sets the args of the test-scripts gate (aegis 2)
 ];
 const CONTEXT_BUDGET_INPUT = /^\.claude\/(?:rules-src|templates)\/|(?:^|\/)CLAUDE\.md$/;
 
-// `**/` also matches no folder at all (a root package.json); `**` matches any run of characters; `*` stays inside one folder name.
 // Case-insensitive: a Windows checkout ignores case, so `Scripts/Github/Pre-pr.mjs` is the floor file `scripts/github/pre-pr.mjs` (aegis 4).
+// `**/` also matches no folder at all (a root package.json); `**` matches any run of characters; `*` stays inside one folder name.
 const globRe = (glob) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\//g, '\u0001').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0001/g, '(?:.*/)?').replace(/\u0000/g, '.*')}$`, 'i');
 const globHit = (globs, file) => globs.find((g) => globRe(g).test(file)) ?? null;
 
-function makeGit(cwd) {
-  return (args, { okStatus = [0], input } = {}) => {
-    const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, input });
-    if (r.error || !okStatus.includes(r.status)) return { ok: false, status: r.status, stdout: r.stdout ?? '', err: String(r.stderr || r.error?.message || '').split('\n')[0] };
-    return { ok: true, status: r.status, stdout: r.stdout };
-  };
-}
 const real = (p) => { try { return realpathSync.native(p); } catch { return path.resolve(p); } };
 const sameDir = (a, b) => (process.platform === 'win32' ? real(a).toLowerCase() === real(b).toLowerCase() : real(a) === real(b));
 const names = (out) => out.split('\0').filter(Boolean);
 const no = (why) => ({ ok: false, why });
+const sha256 = (text) => createHash('sha256').update(String(text ?? '')).digest('hex');
 
-/** The files a module imports by a relative specifier, read from a git revision (no checkout, nothing is run). One level of text parsing, followed to a closure. */
+/** Test seam: the checkout that the script runs from. Honored only inside `node --test` (NODE_TEST_CONTEXT is set there). */
+let testSeams = {};
+export function setTestSeams(seams) { if (process.env.NODE_TEST_CONTEXT) testSeams = seams ?? {}; }
+const scriptRoot = () => testSeams.rootOfScript ?? SCRIPT_ROOT;
+
 const CODE_FILE = /\.(?:mjs|js|cjs|ts|tsx|mts|cts)$/;
 const SPEC_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])(\.{1,2}\/[^'"`\n]+)\1/g;
 const DYNAMIC_RE = /\b(?:import|require)\s*\(\s*(?!['"])|\bcreateRequire\b/;
@@ -61,10 +66,13 @@ const DYNAMIC_RE = /\b(?:import|require)\s*\(\s*(?!['"])|\bcreateRequire\b/;
  * reported (the caller voids on them: a closure that silently misses a module would fail open). `dynamic` lists the files with an import or require whose argument is not a string.
  * Data targets (.json) join the set but are not read.
  */
-function importClosure(git, rev, entries, limit = 400) {
+export function importClosure(git, rev, entries, limit = 400) {
   const files = new Set();
   const out = { files, unresolved: [], dynamic: [], truncated: false };
   const queue = [...entries];
+  // One ls-tree answers every "does this file exist" question (a cat-file spawn per candidate cost seconds). A tree that cannot be listed leaves every import unresolved: the caller voids.
+  const listed = git(['ls-tree', '-r', '--name-only', '-z', rev]);
+  const tree = new Set(listed.ok ? listed.stdout.split('\0').filter(Boolean) : []);
   while (queue.length) {
     const file = queue.shift();
     if (files.has(file)) continue;
@@ -81,14 +89,12 @@ function importClosure(git, rev, entries, limit = 400) {
       const spec = path.posix.normalize(path.posix.join(path.posix.dirname(file), m[2]));
       const stem = spec.replace(/\.(?:m?js|cjs)$/, '');
       const hit = [spec, `${stem}.ts`, `${stem}.tsx`, `${stem}.mjs`, `${stem}.js`, `${stem}.cjs`, `${spec}.mjs`, `${spec}.ts`, `${spec}.js`, `${spec}.cjs`, `${spec}.json`, `${spec}/index.mjs`, `${spec}/index.js`, `${spec}/index.ts`]
-        .find((c) => git(['cat-file', '-e', `${rev}:${c}`]).ok);
+        .find((c) => tree.has(c));
       if (hit) queue.push(hit); else out.unresolved.push(`${file}: ${m[2]}`);
     }
   }
   return out;
 }
-
-export { importClosure, makeGit };
 
 /** The floor globs of the CONFIG AT THE STAMP HEAD (never the merged one): checkpoint.critical, checkpoint.parser, matrix.control_plane. null when unreadable. */
 function floorGlobs(git, stampHead) {
@@ -102,53 +108,81 @@ function floorGlobs(git, stampHead) {
   } catch { return null; }
 }
 
-/** The merges from the stamp head to the head, newest first. { chain } or { why }. The first-parent chain must be merges of two parents only. */
-function mergeChain(git, stampHead, head) {
+/**
+ * The proof of a chain of merges from `from` (an ancestor) to `to`: every commit on the first-parent line is a merge of two parents, the second parent of each is an ancestor of
+ * the main sha, and the merge tree of the two parents equals the tree of the merge (no hand edit). { chain } or { why }.
+ */
+function proveChain(git, from, to, mainSha) {
   const chain = [];
-  let cur = head;
-  while (cur !== stampHead) {
+  let cur = to;
+  while (cur !== from) {
     const r = git(['rev-list', '--parents', '-n', '1', cur]);
     const parents = r.ok ? r.stdout.trim().split(/\s+/).slice(1) : [];
-    if (parents.length !== 2) return { why: `shape: ${cur.slice(0, 8)} is not a merge of two parents: a commit between the stamp head and the head voids the stamp` };
+    if (parents.length !== 2) return { why: `shape: ${cur.slice(0, 8)} is not a merge of two parents: a commit between ${from.slice(0, 8)} and ${to.slice(0, 8)} voids the stamp` };
     chain.push({ commit: cur, first: parents[0], second: parents[1] });
-    if (chain.length > MAX_MERGES) return { why: `shape: more than ${MAX_MERGES} merges since the stamp head` };
+    if (chain.length > MAX_MERGES) return { why: `shape: more than ${MAX_MERGES} merges since ${from.slice(0, 8)}` };
     cur = parents[0];
+  }
+  for (const m of chain) {
+    if (git(['merge-base', '--is-ancestor', m.second, mainSha], { okStatus: [0, 1] }).status !== 0) return { why: `shape: the second parent ${m.second.slice(0, 8)} of merge ${m.commit.slice(0, 8)} is not an ancestor of fork/main (${mainSha.slice(0, 8)})` };
+    const tree = git(['merge-tree', '--write-tree', m.first, m.second], { okStatus: [0, 1] });
+    const own = git(['rev-parse', `${m.commit}^{tree}`]);
+    if (!tree.ok || tree.status !== 0 || tree.stdout.split('\n')[0].trim() !== own.stdout.trim()) return { why: `merge ${m.commit.slice(0, 8)} holds a hand edit that neither parent has (merge-tree differs from the merge tree)` };
   }
   return { chain };
 }
 
-/** The sha of fork main on the REMOTE (never the local ref: `git fetch fork x:refs/remotes/fork/main` repoints it). */
-function remoteMain(git) {
+/** The sha of fork main as the local ref names it (replace objects off). null when the ref is missing. */
+function localForkMain(git) {
+  const r = git(['rev-parse', '--verify', '--quiet', 'refs/remotes/fork/main^{commit}']);
+  const sha = r.ok ? r.stdout.trim() : '';
+  return HEX40.test(sha) ? sha : null;
+}
+
+/** The sha of fork main on the REMOTE by ls-remote (never only the local ref: `git fetch fork x:refs/remotes/fork/main` repoints it). */
+function lsRemoteMain(git) {
   const r = git(['ls-remote', 'fork', 'refs/heads/main']);
   const sha = r.ok ? r.stdout.trim().split(/\s+/)[0] : '';
   return HEX40.test(sha) ? sha : null;
 }
 
-/** The sha of main as GitHub reports it (REST). GH_HOST and GIT_CONFIG_* are dropped from the environment. null when it cannot be read. `ghMain` is a test seam. */
-async function ghMainReal() {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'GH_HOST' && !k.startsWith('GIT_CONFIG')));
-  const r = spawnSync('gh', ['api', `repos/${GH_REPO}/git/ref/heads/main`, '--jq', '.object.sha'], { encoding: 'utf8', windowsHide: true, timeout: 30_000, env });
+const ghEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'GH_HOST' && !k.startsWith('GIT_')));
+
+/** The sha of main as GitHub reports it (REST). GH_HOST and GIT_* are dropped from the environment. null when it cannot be read. */
+function ghMainReal() {
+  const r = spawnSync('gh', ['api', `repos/${GH_REPO}/git/ref/heads/main`, '--jq', '.object.sha'], { encoding: 'utf8', windowsHide: true, timeout: 30_000, env: ghEnv() });
   const sha = r.status === 0 ? String(r.stdout).trim() : '';
   return HEX40.test(sha) ? sha : null;
 }
 
+/** The void marker next to the stamp: written by a pre-pr run that could not take the stamp lock. { at } or null. */
+export function voidMarkerOf(stampFile) {
+  try { const m = JSON.parse(readFileSync(`${stampFile}.void`, 'utf8')); return m && typeof m === 'object' && m.void === true ? { at: Date.parse(m.at) } : null; } catch (err) { return err?.code === 'ENOENT' ? null : { at: Number.POSITIVE_INFINITY }; }
+}
+
 /**
- * stampKeep({ stamp, head, cwd, bodySha, rootOfScript?, gatesFor?, ghMain? }) -> { ok: true, mainSha, merges, noop? } | { ok: false, why }. Reads only.
- * `rootOfScript` must be the top level of `cwd`: the gate table that runs is the one of the folder the verdict is for. `gatesFor` is a test seam.
+ * stampKeep({ stamp, head, cwd, bodySha?, mainSha?, rootOfScript?, gatesFor?, ghMain?, now? }) -> { ok: true, mainSha, merges, noop? } | { ok: false, why }. Reads only.
+ * `rootOfScript` must be the top level of `cwd`: the gate table that runs is the one of the folder the verdict is for. `gatesFor` and `ghMain` are test seams.
  */
-export async function stampKeep({ stamp, head, cwd, bodySha, rootOfScript = SCRIPT_ROOT, gatesFor: gatesOverride = null, ghMain = ghMainReal, now = Date.now() }) {
+export function stampKeep({ stamp, head, cwd, bodySha, mainSha: preRead, rootOfScript = scriptRoot(), gatesFor: gatesOverride = null, ghMain = ghMainReal, now = Date.now() }) {
   const git = makeGit(cwd);
   if (!stamp || !HEX40.test(String(stamp.head)) || typeof stamp.branch !== 'string' || !HEX40.test(String(head))) return no('the stamp has no head or branch, or the head is not 40 hex');
   if (!HEX40.test(String(stamp.base_commit))) return no('the stamp has no base_commit');
   const top = git(['rev-parse', '--show-toplevel']);
   if (!top.ok) return no('not a git checkout');
+  const refusal = replaceRefusal(git);
+  if (refusal) return no(`git history cannot be trusted: ${refusal}`);
   if (!sameDir(top.stdout.trim(), rootOfScript)) return no(`the script runs from another checkout than the folder given (root ${rootOfScript} is not ${top.stdout.trim()})`);
   const dirty = git(['status', '--porcelain', '--untracked-files=no']);
   if (!dirty.ok) return no('git status failed');
   if (dirty.stdout.trim() !== '') return no('the folder has uncommitted changes to tracked files (dirty tree): the gate table would run uncommitted code');
   if (!git(['cat-file', '-e', `${stamp.base_commit}^{commit}`]).ok) return no('the stamp base_commit is not in this checkout');
   if (git(['branch', '--show-current']).stdout.trim() !== stamp.branch) return no(`the stamp is for branch ${stamp.branch}, not the current branch`);
-  if (!(now - Date.parse(stamp.at) <= STAMP_MAX_AGE_MS)) return no('the stamp is older than 24 hours');
+  const stampAt = Date.parse(stamp.at);
+  if (!(now - stampAt <= STAMP_MAX_AGE_MS)) return no('the stamp is older than 24 hours');
+  if (stampAt - now > FUTURE_SLACK_MS) return no('the stamp time is in the future');
+  const marker = voidMarkerOf(path.join(top.stdout.trim(), ...STAMP_REL.split('/')));
+  if (marker && !(stampAt > marker.at)) return no('the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void)');
   if (typeof bodySha === 'string' && bodySha !== stamp.body_sha256) return no('the body hash changed since the stamp');
   // PASS, NOTE and SKIP rows are what a good stamp holds (a skipped CodeRabbit run is a SKIP row). Anything else, a FAIL above all, voids.
   const bad = (stamp.results ?? []).find((r) => !['PASS', 'NOTE', 'SKIP'].includes(r?.status));
@@ -159,25 +193,33 @@ export async function stampKeep({ stamp, head, cwd, bodySha, rootOfScript = SCRI
   if (head === stamp.head) return { ok: true, noop: true, merges: 0 };
   if (git(['merge-base', '--is-ancestor', stamp.head, head], { okStatus: [0, 1] }).status !== 0) return no('the stamp head is not an ancestor of the head (a rewound branch, or a head ahead of this one)');
 
-  // 1. shape, then the remote main, then the merge tree of every merge
-  const walk = mergeChain(git, stamp.head, head);
+  // 1. the main sha: network mode reads three sources that must agree; local mode (the pre-read) reads the local ref only and it must not have moved
+  const local = localForkMain(git);
+  if (!local) return no('refs/remotes/fork/main is missing in this checkout: fetch fork main first');
+  let mainSha = preRead;
+  if (mainSha === undefined) {
+    mainSha = lsRemoteMain(git);
+    if (!mainSha) return no('fork main could not be read with ls-remote');
+    // The remote `fork` is git config the model can change (remote.fork.url, insteadOf): ask GitHub itself and demand the same sha (aegis 1).
+    const answer = ghMain({ cwd });
+    const trusted = typeof answer === 'string' && HEX40.test(answer) ? answer : null; // a Promise or any other answer is "unreadable", never a crash
+    if (!trusted || trusted !== mainSha) return no(`fork main by ls-remote (${mainSha.slice(0, 8)}) is not the main that GitHub reports (${trusted ? trusted.slice(0, 8) : 'unreadable'}): the remote url may be changed, or main moved; run again`);
+    if (local !== mainSha) return no(`the local fork/main ref (${local.slice(0, 8)}) is not the remote main (${mainSha.slice(0, 8)}) by ls-remote: fetch fork main first`);
+  } else if (local !== mainSha) return no(`the local fork/main ref (${local.slice(0, 8)}) moved after the pre-read (${String(mainSha).slice(0, 8)}): run again`);
+  if (!git(['cat-file', '-e', `${mainSha}^{commit}`]).ok) return no('fork main is not in this checkout: fetch fork main first');
+
+  // 2. the merges: this carry, and (T3) the chain of an earlier carry that card_head stands for
+  const walk = proveChain(git, stamp.head, head, mainSha);
   if (walk.why) return no(walk.why);
-  const mainSha = remoteMain(git);
-  if (!mainSha) return no('fork main could not be read with ls-remote');
-  // The remote `fork` is git config the model can change (remote.fork.url, insteadOf): ask GitHub itself and demand the same sha (aegis 1).
-  const trusted = await ghMain({ cwd });
-  if (!trusted || trusted !== mainSha) return no(`fork main by ls-remote (${mainSha.slice(0, 8)}) is not the main that GitHub reports (${trusted ? trusted.slice(0, 8) : 'unreadable'}): the remote url may be changed, or main moved; run again`);
-  if (!git(['cat-file', '-e', `${mainSha}^{commit}`]).ok) return no('fork main (ls-remote) is not in this checkout: fetch fork main first');
-  for (const m of walk.chain) {
-    if (git(['merge-base', '--is-ancestor', m.second, mainSha], { okStatus: [0, 1] }).status !== 0) return no(`shape: the second parent ${m.second.slice(0, 8)} of merge ${m.commit.slice(0, 8)} is not an ancestor of fork/main on the remote (ls-remote)`);
-    const tree = git(['merge-tree', '--write-tree', m.first, m.second], { okStatus: [0, 1] });
-    const own = git(['rev-parse', `${m.commit}^{tree}`]);
-    if (!tree.ok || tree.status !== 0 || tree.stdout.split('\n')[0].trim() !== own.stdout.trim()) return no(`merge ${m.commit.slice(0, 8)} holds a hand edit that neither parent has (merge-tree differs from the merge tree)`);
+  if (cardHead !== stamp.head) {
+    if (stamp.kept_via !== 'stamp-keep') return no('the stamp names a card_head but was not written by a carry (kept_via)');
+    if (git(['merge-base', '--is-ancestor', cardHead, stamp.head], { okStatus: [0, 1] }).status !== 0) return no('the stamp card_head is not an ancestor of the stamp head');
+    const earlier = proveChain(git, cardHead, stamp.head, mainSha);
+    if (earlier.why) return no(`the earlier carry cannot be proved again: ${earlier.why}`);
   }
 
-  // 2. the name sets, from git plumbing, before any import
+  // 3. the name sets, from git plumbing, before any import
   const mDiff = git(['diff', '--name-only', '--no-renames', '-z', stamp.head, head]);
-  if (cardHead !== stamp.head && git(['merge-base', '--is-ancestor', cardHead, stamp.head], { okStatus: [0, 1] }).status !== 0) return no('the stamp card_head is not an ancestor of the stamp head');
   const cDiff = git(['diff', '--name-only', '--no-renames', '-z', stamp.base_commit, cardHead]);
   if (!mDiff.ok || !cDiff.ok) return no('git diff failed: the name sets cannot be read');
   const M = names(mDiff.stdout);
@@ -186,7 +228,7 @@ export async function stampKeep({ stamp, head, cwd, bodySha, rootOfScript = SCRI
   const touched = M.filter((f) => cardSet.has(f.toLowerCase()));
   if (touched.length) return no(`main touches a card file: ${touched.slice(0, 5).join(', ')}`);
 
-  // 3. the deny floor, read at the stamp head, before any import of repo code
+  // 4. the deny floor, read at the stamp head, before any import of repo code
   const globs = floorGlobs(git, stamp.head);
   if (!globs) return no('deny floor: review-router.config.json could not be read at the stamp head');
   for (const f of M) {
@@ -194,26 +236,30 @@ export async function stampKeep({ stamp, head, cwd, bodySha, rootOfScript = SCRI
     if (hit) return no(`deny floor: ${f} matches ${hit}`);
     if (CONTEXT_BUDGET_INPUT.test(f)) return no(`context-budget input changed: ${f}`);
   }
-  // main must not change a module that pre-pr.mjs loads, or one that a card file imports (an import runs or feeds the card's code)
-  const gateClosure = importClosure(git, stamp.head, ['scripts/github/pre-pr.mjs']);
+
+  // 5. the gate table of THIS checkout (clean tree, same root, floor passed). createRequire loads the ESM module synchronously (Node 22.12 and later).
+  let pre = null;
+  try { pre = require(path.join(SCRIPT_ROOT, 'scripts', 'github', 'pre-pr.mjs')); } catch { /* reported below */ }
+  const gf = gatesOverride ?? pre?.gatesFor;
+  if (typeof gf !== 'function') return no('the gate table could not be loaded');
+  const alwaysGates = pre?.ALWAYS_GATES ?? [];
+  // The scripts the always gates run (E3): a main change to one of them, or to what it imports, voids like a change to pre-pr.mjs itself.
+  const alwaysScripts = alwaysGates.flatMap((g) => [g.cmd, ...(g.args ?? [])]).filter((t) => typeof t === 'string' && /^(?:\.\/)?[\w./-]+\.(?:mjs|js|ts)$/.test(t)).map((t) => t.replace(/^\.\//, ''));
+  const gateClosure = importClosure(git, stamp.head, ['scripts/github/pre-pr.mjs', ...alwaysScripts]);
   const cardClosure = importClosure(git, head, C);
   // A closure that cannot be read in full fails open, so each gap voids: a cut at the limit, a specifier no file answers, a file that cannot be read, and (for the card)
-  // an import whose argument is not a string. pre-pr.mjs and its libs may load code by a computed name: that is allowed there, and the floor above covers its own files.
+  // an import whose argument is not a string. pre-pr.mjs and its libs may load code by a computed name: that is allowed there; the file with the computed import is itself in the closure.
   if (gateClosure.truncated || cardClosure.truncated) return no('import closure: too many modules to read (cut at the limit); run pre-pr again');
   const gap = [...gateClosure.unresolved, ...cardClosure.unresolved][0];
   if (gap) return no(`import closure: ${gap} cannot be resolved; run pre-pr again`);
   if (cardClosure.dynamic.length) return no(`import closure: ${cardClosure.dynamic[0]} loads code by a computed name; run pre-pr again`);
   const reached = new Set([...gateClosure.files, ...cardClosure.files].map((f) => f.toLowerCase()));
   const dep = M.find((f) => reached.has(f.toLowerCase()));
-  if (dep) return no(`import closure: ${dep} is imported by pre-pr.mjs or by a card file`);
+  if (dep) return no(`import closure: ${dep} is imported by pre-pr.mjs, by an always gate or by a card file`);
 
-  // 4. the gates: the table of THIS checkout (clean tree, same root, floor passed)
-  // The table is the one of the checkout this file lives in (SCRIPT_ROOT). The root check above proved it is the folder's own checkout; a test passes another rootOfScript.
-  const pre = await import(pathToFileURL(path.join(SCRIPT_ROOT, 'scripts', 'github', 'pre-pr.mjs')).href).catch(() => null);
-  const gf = gatesOverride ?? pre?.gatesFor;
-  if (typeof gf !== 'function') return no('the gate table could not be loaded');
+  // 6. the gates
   const externals = typeof pre?.buildInputExternals === 'function' ? pre.buildInputExternals(top.stdout.trim()) : [];
-  const always = new Set((pre?.ALWAYS_GATES ?? []).map((g) => g.id));
+  const always = new Set(alwaysGates.map((g) => g.id));
   const ran = new Set((stamp.results ?? []).map((r) => /^gate:(.+)$/.exec(String(r?.step))?.[1]).filter(Boolean));
   const fromMain = gf(M, externals, null).filter((g) => !always.has(g.id) && (g.scope ?? 'tree') === 'tree' && ran.has(g.id));
   if (fromMain.length) return no(`main selects a gate the stamp ran: ${fromMain.map((g) => g.id).join(', ')}`);
@@ -226,56 +272,66 @@ export async function stampKeep({ stamp, head, cwd, bodySha, rootOfScript = SCRI
 
 const stampFileOf = (top) => path.join(top, ...STAMP_REL.split('/'));
 
-/** The open PR of a branch: { key, headSha } or null. The real one asks GitHub (REST, never gh pr). */
-async function findPrReal({ branch }) {
-  const { prKeyOf } = await import('./decisions.mjs');
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'GH_HOST' && !k.startsWith('GIT_CONFIG')));
-  const r = spawnSync('gh', ['api', `repos/${GH_REPO}/pulls?state=open&head=${encodeURIComponent(`${GH_REPO.split('/')[0]}:${branch}`)}`], { encoding: 'utf8', windowsHide: true, timeout: 30_000, env });
+/** The open PR of a branch: { number, headSha, body } or null. The real one asks GitHub (REST, never gh pr). */
+function findPrReal({ branch }) {
+  const r = spawnSync('gh', ['api', `repos/${GH_REPO}/pulls?state=open&head=${encodeURIComponent(`${GH_REPO.split('/')[0]}:${branch}`)}`], { encoding: 'utf8', windowsHide: true, timeout: 30_000, env: ghEnv() });
   if (r.status !== 0) return null;
   try {
     // The query is a filter, not a proof: the answer must name this branch of this repo (a branch name may hold # or &).
     const list = JSON.parse(r.stdout).filter((p) => p?.head?.ref === branch && p?.head?.repo?.full_name === GH_REPO);
-    return list.length === 1 ? { key: prKeyOf(list[0].number), headSha: String(list[0].head?.sha ?? '').toLowerCase() } : null;
+    return list.length === 1 ? { number: list[0].number, headSha: String(list[0].head?.sha ?? '').toLowerCase(), body: String(list[0].body ?? '') } : null;
   } catch { return null; }
 }
 
-/** carryFromCwd({ cwd, deps? }) -> { ok: true, carried: [steps], noop? } | { ok: false, why }. Takes the folder only. */
-export async function carryFromCwd({ cwd, deps = {} }) {
-  const rootOfScript = deps.rootOfScript ?? SCRIPT_ROOT;
-  const git = makeGit(cwd);
-  const top = git(['rev-parse', '--show-toplevel']);
-  if (!top.ok) return no('not a git checkout');
-  const stampFile = stampFileOf(top.stdout.trim());
-  let text;
-  try { text = readFileSync(stampFile, 'utf8'); } catch { return no('no stamp file to carry'); }
-  let stamp;
-  try { stamp = JSON.parse(text); } catch { return no('the stamp file does not parse'); }
-  const head = git(['rev-parse', 'HEAD']).stdout.trim().toLowerCase();
-  // No bodySha here: the carry has no PR body to hash, and a hash of the stamp against itself proves nothing. The body is checked where it is read, in pre-pr-gate.ts (it compares the PR body with the stamp body_sha256).
-  const verdict = await stampKeep({ stamp, head, cwd, rootOfScript, ghMain: deps.ghMain ?? ghMainReal });
-  if (!verdict.ok) return verdict;
-  if (verdict.noop) return { ok: true, noop: true, carried: [] };
+/**
+ * carryFromCwd({ cwd, deps? }) -> { ok: true, carried: [steps], noop? } | { ok: false, why }. Takes the folder only. Synchronous.
+ * deps (tests only): findPr, ghMain, rootOfScript, beforeWrite, crashAfter, lockWaitMs.
+ */
+export function carryFromCwd({ cwd, deps = {} }) {
+  const rootOfScript = deps.rootOfScript ?? scriptRoot();
+  const prevSeams = testSeams;
+  if (deps.rootOfScript) setTestSeams({ ...testSeams, rootOfScript: deps.rootOfScript });
+  try {
+    const git = makeGit(cwd);
+    const top = git(['rev-parse', '--show-toplevel']);
+    if (!top.ok) return no('not a git checkout');
+    const stampFile = stampFileOf(top.stdout.trim());
+    let text;
+    try { text = readFileSync(stampFile, 'utf8'); } catch { return no('no stamp file to carry'); }
+    let stamp;
+    try { stamp = JSON.parse(text); } catch { return no('the stamp file does not parse'); }
+    const head = git(['rev-parse', 'HEAD']).stdout.trim().toLowerCase();
 
-  const pr = await (deps.findPr ?? findPrReal)({ cwd, branch: stamp.branch });
-  if (!pr?.key) return no('no open PR for the branch: the carry needs the PR key');
-  const prHead = String(pr.headSha ?? '').toLowerCase();
-  if (prHead !== stamp.head && prHead !== head) return no(`the PR head ${prHead.slice(0, 8)} is neither the stamp head nor the head`);
+    // BEFORE any lock: the predicate in network mode, then the PR. The decision store lock serves every session; no network call runs inside it.
+    const verdict = stampKeep({ stamp, head, cwd, rootOfScript, ghMain: deps.ghMain ?? ghMainReal });
+    if (!verdict.ok) return verdict;
+    if (verdict.noop) return { ok: true, noop: true, carried: [] };
+    const found = (deps.findPr ?? findPrReal)({ cwd, branch: stamp.branch });
+    if (!found || (found.key === undefined && !Number.isInteger(found.number))) return no('no open PR for the branch: the carry needs the PR key');
+    const prHead = String(found.headSha ?? '').toLowerCase();
+    if (prHead !== stamp.head && prHead !== head) return no(`the PR head ${prHead.slice(0, 8)} is neither the stamp head nor the head`);
+    // The body of the PR on GitHub must be the body that pre-pr checked (E4): pre-pr-gate compares the same hash at the open.
+    if (sha256(found.body) !== stamp.body_sha256) return no('the body hash changed since the stamp: the PR body on GitHub is not the body pre-pr checked');
 
-  deps.beforeWrite?.();
-  const dec = await import('./decisions.mjs');
-  const locked = withLock(stampFile, { lockWaitMs: deps.lockWaitMs ?? 5000 }, () => {
-    let again;
-    try { again = readFileSync(stampFile, 'utf8'); } catch { return no('the stamp changed between the check and the write (gone)'); }
-    if (again !== text || git(['rev-parse', 'HEAD']).stdout.trim().toLowerCase() !== head) return no('the stamp or HEAD changed between the check and the write');
-    const moved = dec.decisionCarry({ key: pr.key, fromHead: stamp.head, toHead: head, cwd, verdict: { merges: verdict.merges, mainSha: verdict.mainSha } });
-    if (!moved.ok) return no(`the store refused the carry: ${moved.reason}`);
-    if (deps.crashAfter === 'store') return no('stopped after the store update (test)');
-    const next = { ...stamp, head, card_head: stamp.card_head ?? stamp.head, kept_from: stamp.kept_from ?? stamp.head, kept_via: 'stamp-keep' };
-    const tmp = `${stampFile}.${process.pid}.tmp`;
-    mkdirSync(path.dirname(stampFile), { recursive: true });
-    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
-    renameSync(tmp, stampFile);
-    return { ok: true, carried: moved.carried };
-  });
-  return locked?.ok === false && locked.reason === 'lock' ? no('the stamp lock is held by another process (lock)') : locked;
+    deps.beforeWrite?.();
+    const dec = require('./decisions.mjs');
+    const key = found.key ?? dec.prKeyOf(found.number);
+    const locked = withLock(stampFile, { lockWaitMs: deps.lockWaitMs ?? 5000 }, () => {
+      let again;
+      try { again = readFileSync(stampFile, 'utf8'); } catch { return no('the stamp changed between the check and the write (gone)'); }
+      if (again !== text || git(['rev-parse', 'HEAD']).stdout.trim().toLowerCase() !== head) return no('the stamp or HEAD changed between the check and the write');
+      const moved = dec.decisionCarry({ key, fromHead: stamp.head, toHead: head, cwd, mainSha: verdict.mainSha, bodySha: stamp.body_sha256 });
+      if (!moved.ok) return no(`the store refused the carry: ${moved.reason}`);
+      if (deps.crashAfter === 'store') return no('stopped after the store update (test)');
+      const next = { ...stamp, head, card_head: stamp.card_head ?? stamp.head, kept_from: stamp.kept_from ?? stamp.head, kept_via: 'stamp-keep' };
+      const tmp = `${stampFile}.${process.pid}.tmp`;
+      mkdirSync(path.dirname(stampFile), { recursive: true });
+      writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+      renameSync(tmp, stampFile);
+      return { ok: true, carried: moved.carried };
+    });
+    return locked?.ok === false && locked.reason === 'lock' ? no('the stamp lock is held by another process (lock)') : locked;
+  } finally {
+    testSeams = prevSeams;
+  }
 }

@@ -20,6 +20,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,6 +31,9 @@ const keepMod = () => import(pathToFileURL(path.join(HERE, 'lib', 'stamp-keep.mj
 const decMod = () => import(pathToFileURL(path.join(HERE, 'lib', 'decisions.mjs')).href);
 const { gatesFor } = await import(pathToFileURL(path.join(HERE, 'pre-pr.mjs')).href);
 
+// The PR body that pre-pr checked: the stamp holds its hash and the carry demands that the PR body on GitHub hashes the same (counsel E4).
+const PR_BODY = 'PR body\n';
+const BODY_SHA = createHash('sha256').update(PR_BODY).digest('hex');
 const REAL_CONFIG = readFileSync(path.join(HERE, '..', '..', 'review-router.config.json'), 'utf8');
 const CARD_FILE = 'scripts/github/lib/card-file.mjs';
 const BASE_TEXT = `${['line one', '', '', '', '', '', '', '', '', 'last line'].join('\n')}\n`;
@@ -38,7 +42,7 @@ const put = (dir, rel, text) => { const f = path.join(dir, ...rel.split('/')); m
 const commit = (dir, message) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', message); return git(dir, 'rev-parse', 'HEAD'); };
 
 /** A repo whose base has CARD_FILE. The card edits `cardEdits` (name -> text), main edits `mainEdits`; then main is merged into the card. */
-function scenario({ cardEdits, mainEdits, between = false, sideParent = false, fakeFork = false, evil = false, at = new Date().toISOString(), bodySha = 'b'.repeat(64) }) {
+function scenario({ cardEdits, mainEdits, between = false, sideParent = false, fakeFork = false, evil = false, at = new Date().toISOString(), bodySha = BODY_SHA }) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-'));
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.com');
@@ -47,6 +51,7 @@ function scenario({ cardEdits, mainEdits, between = false, sideParent = false, f
   put(dir, CARD_FILE, BASE_TEXT);
   put(dir, 'README.md', 'base\n');
   put(dir, 'scripts/github/lib/helper.mjs', 'export const h = 1;\n'); // a module that a card file may import (SK38)
+  put(dir, 'scripts/rules/context-budget-guard.mjs', 'export {};\n'); // the script of the always gate: its closure is read too (E3)
   put(dir, 'scripts/github/pre-pr.mjs', 'export const stub = 1;\n'); // the closure of the gate table starts here; a stamp head with no such file cannot be checked and voids
   put(dir, 'review-router.config.json', REAL_CONFIG); // the deny floor reads the control_plane and critical globs from this file AT THE STAMP HEAD (critic 1)
   const base = commit(dir, 'base');
@@ -76,17 +81,19 @@ function scenario({ cardEdits, mainEdits, between = false, sideParent = false, f
     git(dir, 'checkout', '-q', 'card');
     git(dir, 'merge', '-q', '--no-edit', 'refs/remotes/fork/main');
   }
-  if (evil) { put(dir, 'misc/evil.txt', 'an edit that neither parent has\n'); git(dir, 'add', '-A'); git(dir, 'commit', '-q', '--amend', '--no-edit'); }
+  let clean = null;
+  if (evil) { clean = git(dir, 'rev-parse', 'HEAD'); put(dir, 'misc/evil.txt', 'an edit that neither parent has\n'); git(dir, 'add', '-A'); git(dir, 'commit', '-q', '--amend', '--no-edit'); }
   const newHead = git(dir, 'rev-parse', 'HEAD');
   const cardNames = Object.keys(cardEdits);
   const stamp = { head: stampHead, branch: 'card', at, body_sha256: bodySha, base_commit: base, results: gatesFor(cardNames).map((g) => ({ step: `gate:${g.id}`, status: 'PASS', detail: '' })) };
-  return { dir, remote, base, stampHead, newHead, stamp };
+  return { dir, remote, base, stampHead, newHead, stamp, clean };
 }
 // `rootOfScript` is the checkout the lib runs from. In production it is the lib's own checkout and must equal the top level of cwd (SK31). The tests run the
 // lib from this worktree on a throwaway repo, so the helpers say the throwaway repo is the script root; SK31 overrides it.
 // `ghMain` is what GitHub reports for main. The tests have no GitHub: it answers with the main of the ORIGINAL bare remote (s.remote), which the helper keeps fixed even when a test repoints `fork` (SK36).
-const ghOf = (s) => async () => git(s.dir, 'ls-remote', s.remote, 'refs/heads/main').split('\t')[0] || null;
-const keep = async (s, over = {}) => (await keepMod()).stampKeep({ stamp: s.stamp, head: s.newHead, cwd: s.dir, bodySha: 'b'.repeat(64), rootOfScript: s.dir, ghMain: ghOf(s), ...over });
+const forkMain = (s) => git(s.dir, 'rev-parse', 'refs/remotes/fork/main');
+const ghOf = (s) => () => git(s.dir, 'ls-remote', s.remote, 'refs/heads/main').split('\t')[0] || null;
+const keep = async (s, over = {}) => (await keepMod()).stampKeep({ stamp: s.stamp, head: s.newHead, cwd: s.dir, bodySha: BODY_SHA, rootOfScript: s.dir, ghMain: ghOf(s), ...over });
 const cardEdit = { [CARD_FILE]: BASE_TEXT.replace('line one', 'card line') };
 
 test('SK1: a merge of main that touches no card file and selects no stamp gate keeps the stamp', async () => {
@@ -175,13 +182,14 @@ async function carrySetup(opts = {}) {
   process.env.CCV3_DECISIONS_FILE = path.join(root, 'decisions.json');
   process.env.CCV3_DECISION_LOG_FILE = path.join(root, 'decision-log.jsonl');
   const d = await decMod();
+  (await keepMod()).setTestSeams({ rootOfScript: s.dir });
   tapRow(d, { step: 'review', head: s.stampHead, label: FREE });
   tapRow(d, { step: 'land', head: s.stampHead, label: 'Keep open' });
   mkdirSync(path.dirname(stampPath(s.dir)), { recursive: true });
   writeFileSync(stampPath(s.dir), JSON.stringify(s.stamp));
   return { s, d, store: process.env.CCV3_DECISIONS_FILE, log: process.env.CCV3_DECISION_LOG_FILE };
 }
-const findPrFor = (s) => ({ findPr: () => ({ key: KEY, headSha: s.stampHead }) });
+const findPrFor = (s) => ({ findPr: () => ({ key: KEY, headSha: s.stampHead, body: PR_BODY }) });
 const carry = async (s, deps = {}) => (await keepMod()).carryFromCwd({ cwd: s.dir, deps: { ...findPrFor(s), rootOfScript: s.dir, ghMain: ghOf(s), ...deps } });
 const bound = (d, step, head) => d.decisionRead({ step, key: KEY, head });
 
@@ -478,12 +486,12 @@ test('SK34: decisionCarry called by hand with an ancestor head that is not the s
   const { s, d, store } = await carrySetup();
   tapRow(d, { step: 'review', head: s.base, label: FREE });
   const before = readText(store);
-  const r = d.decisionCarry({ key: KEY, fromHead: s.base, toHead: s.newHead, cwd: s.dir });
+  const r = d.decisionCarry({ key: KEY, fromHead: s.base, toHead: s.newHead, cwd: s.dir, mainSha: forkMain(s) });
   assert.equal(r.ok, false);
   assert.match(r.reason, /stamp/);
   assert.equal(readText(store), before);
   assert.ok(bound(d, 'review', s.base), 'the row stays at the head it was');
-  const forged = d.decisionCarry({ key: KEY, fromHead: 'a'.repeat(40), toHead: 'b'.repeat(40), cwd: s.dir });
+  const forged = d.decisionCarry({ key: KEY, fromHead: 'a'.repeat(40), toHead: 'b'.repeat(40), cwd: s.dir, mainSha: forkMain(s) });
   assert.equal(forged.ok, false, 'made-up heads move nothing');
 });
 
@@ -499,7 +507,7 @@ test('SK35: a second merge of main carries again (card files are counted from th
   git(s.dir, 'checkout', '-q', 'card');
   git(s.dir, 'merge', '-q', '--no-edit', 'refs/remotes/fork/main');
   const head2 = git(s.dir, 'rev-parse', 'HEAD');
-  const r = await carry(s, { findPr: () => ({ key: KEY, headSha: first.head }) });
+  const r = await carry(s, { findPr: () => ({ key: KEY, headSha: first.head, body: PR_BODY }) });
   assert.equal(r.ok, true, r.why);
   const out = JSON.parse(readText(stampPath(s.dir)));
   assert.equal(out.head, head2);
@@ -520,8 +528,10 @@ test('SK36: the fork remote url is repointed at a repo whose main is the new hea
   const r = await keep(s);
   assert.equal(r.ok, false);
   assert.match(r.why, /GitHub/);
-  const unreadable = await keep(s, { ghMain: async () => null });
+  const unreadable = await keep(s, { ghMain: () => null });
   assert.equal(unreadable.ok, false, 'a main that GitHub cannot report is not trusted');
+  const promised = await keep(s, { ghMain: async () => s.newHead });
+  assert.equal(promised.ok, false, 'an answer that is not a plain sha (a Promise) is unreadable, not a crash');
 });
 
 test('SK37: a card file imports a module that no file answers: the closure has a gap, not ok', async () => {
@@ -557,12 +567,130 @@ test('SK39: a stamp with a SKIP row (a skipped CodeRabbit run, reason cap) is ca
 test('SK40: decisionCarry called by hand over a plain commit (a card edit after the stamp) moves nothing', async () => {
   const { s, d, store } = await carrySetup();
   put(s.dir, 'docs/notes/after.md', 'a card commit after the merge\n');
-  const plain = commit(s.dir, 'card work after the merge');
+  git(s.dir, 'add', 'docs/notes/after.md'); // only this file: `commit()` adds all and would track the stamp file
+  git(s.dir, 'commit', '-q', '-m', 'card work after the merge');
+  const plain = git(s.dir, 'rev-parse', 'HEAD');
   writeFileSync(stampPath(s.dir), JSON.stringify({ ...s.stamp, head: s.newHead }));
   tapRow(d, { step: 'review', head: s.newHead, label: FREE });
   const before = readText(store);
-  const r = d.decisionCarry({ key: KEY, fromHead: s.newHead, toHead: plain, cwd: s.dir });
+  const r = d.decisionCarry({ key: KEY, fromHead: s.newHead, toHead: plain, cwd: s.dir, mainSha: forkMain(s) });
   assert.equal(r.ok, false);
-  assert.match(r.reason, /not-merge-chain/);
+  assert.match(r.reason, /predicate: shape/);
   assert.equal(readText(store), before);
+});
+
+// ---- counsel round (12-12 about 16:56): rows SK41 to SK50 ----
+
+test('SK41: git replace (T1): the real evil merge R is replaced by a clean merge F; the predicate and the carry refuse, and the safe git runner reads R, not F', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' }, evil: true });
+  git(s.dir, 'replace', s.newHead, s.clean); // a ref under refs/replace/: plain git now shows F where HEAD still names R
+  const plain = git(s.dir, 'rev-parse', `${s.newHead}^{tree}`);
+  const safe = (await import(pathToFileURL(path.join(HERE, 'lib', 'stamp-keep-git.mjs')).href)).makeGit(s.dir)(['rev-parse', `${s.newHead}^{tree}`]).stdout.trim();
+  assert.notEqual(plain, safe, 'the replace ref makes plain git lie about the tree; the safe runner does not');
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /replace ref|cannot be trusted/);
+});
+
+test('SK42: GIT_DIR and GIT_WORK_TREE of the parent do not move the repository the predicate reads (T1)', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  const other = scenario({ cardEdits: cardEdit, mainEdits: { [CARD_FILE]: BASE_TEXT.replace('last line', 'other last line') } });
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE, GIT_NO_REPLACE_OBJECTS: process.env.GIT_NO_REPLACE_OBJECTS };
+  process.env.GIT_DIR = path.join(other.dir, '.git');
+  process.env.GIT_WORK_TREE = other.dir;
+  try {
+    const r = await keep(s);
+    assert.equal(r.ok, true, `the predicate read its own folder, not the repo of GIT_DIR: ${r.why}`);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test('SK43: an info/grafts file in the repository: not ok (T1)', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  mkdirSync(path.join(s.dir, '.git', 'info'), { recursive: true });
+  writeFileSync(path.join(s.dir, '.git', 'info', 'grafts'), '');
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /grafts/);
+});
+
+test('SK44: card_head set to another commit with no carry behind it (T3): not ok; a card_head that a real carry wrote stays ok (SK35)', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { [CARD_FILE]: BASE_TEXT.replace('last line', 'main last line') } });
+  const tampered = { ...s.stamp, card_head: s.base }; // an empty card set would let a merge that touches the card file pass
+  const r = await keep({ ...s, stamp: tampered });
+  assert.equal(r.ok, false);
+  const forged = await keep({ ...s, stamp: { ...tampered, kept_via: 'stamp-keep' } });
+  assert.equal(forged.ok, false, 'kept_via alone is not enough: the chain from card_head to the stamp head must be merges of main');
+});
+
+test('SK45: a stamp.void marker newer than the stamp voids the carry (T4); a stamp written after the marker does not', async () => {
+  const { s, store } = await carrySetup();
+  writeFileSync(`${stampPath(s.dir)}.void`, JSON.stringify({ void: true, at: new Date(Date.now() + 1000).toISOString() }));
+  const before = [stampPath(s.dir), store].map(readText);
+  const r = await carry(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /stamp\.void|voided/);
+  assert.deepEqual([stampPath(s.dir), store].map(readText), before);
+  writeFileSync(`${stampPath(s.dir)}.void`, JSON.stringify({ void: true, at: new Date(Date.now() - 3600 * 1000).toISOString() }));
+  assert.equal((await carry(s)).ok, true, 'an older marker does not void a newer stamp');
+});
+
+test('SK46: a stamp dated more than 5 minutes in the future is void (E2)', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' }, at: new Date(Date.now() + 2 * 24 * 3600 * 1000).toISOString() });
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /future/);
+});
+
+test('SK47: a tap older than 24 hours is not carried and no clock is renewed (E1)', async () => {
+  const { s, d, store } = await carrySetup();
+  const raw = JSON.parse(readText(store));
+  const old = new Date(Date.now() - 25 * 3600 * 1000).toISOString();
+  for (const id of Object.keys(raw.decisions)) raw.decisions[id].tapAt = old;
+  writeFileSync(store, JSON.stringify(raw));
+  const r = await carry(s);
+  assert.equal(r.ok, true, r.why);
+  assert.deepEqual(r.carried, [], 'neither row is carried');
+  assert.ok(bound(d, 'review', s.stampHead) && bound(d, 'land', s.stampHead), 'the old rows stay where they were');
+  assert.equal(bound(d, 'review', s.newHead), null);
+});
+
+test('SK48: main changes the script of an always gate (context-budget) (E3): not ok', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'scripts/rules/context-budget-guard.mjs': 'export const changed = 1;\n' } });
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /import closure: scripts\/rules\/context-budget-guard\.mjs/);
+});
+
+test('SK49: the pre-read of fork main differs from the local ref inside the lock (seat ruling: local re-check only): the store refuses and nothing moves', async () => {
+  const { s, d, store } = await carrySetup();
+  const before = readText(store);
+  const r = d.decisionCarry({ key: KEY, fromHead: s.stampHead, toHead: s.newHead, cwd: s.dir, mainSha: s.base });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /moved after the pre-read/);
+  assert.equal(readText(store), before);
+  assert.equal(bound(d, 'review', s.newHead), null);
+});
+
+test('SK50: the PR body on GitHub is not the body pre-pr checked (E4): not ok, nothing written', async () => {
+  const { s, store } = await carrySetup();
+  const before = [stampPath(s.dir), store].map(readText);
+  const r = await carry(s, { findPr: () => ({ key: KEY, headSha: s.stampHead, body: 'a body that was edited after pre-pr\n' }) });
+  assert.equal(r.ok, false);
+  assert.match(r.why, /body hash/);
+  assert.deepEqual([stampPath(s.dir), store].map(readText), before);
+});
+
+test('SK51: decisionCarry ignores any verdict of its caller: a made-up verdict, key or head changes nothing it proves', async () => {
+  const { s, d, store } = await carrySetup();
+  const before = readText(store);
+  const r = d.decisionCarry({ key: KEY, fromHead: s.stampHead, toHead: s.newHead, cwd: s.dir, mainSha: forkMain(s), verdict: { ok: true, merges: 1, mainSha: 'f'.repeat(40) }, bodySha: 'c'.repeat(64) });
+  assert.equal(r.ok, false, 'a wrong body hash is judged by the predicate, not accepted');
+  assert.equal(readText(store), before);
+  const good = d.decisionCarry({ key: KEY, fromHead: s.stampHead, toHead: s.newHead, cwd: s.dir, mainSha: forkMain(s), verdict: { ok: true, merges: 99, mainSha: 'f'.repeat(40) } });
+  assert.equal(good.ok, true, good.reason);
+  const line = readText(process.env.CCV3_DECISION_LOG_FILE).trim().split('\n').map((l) => JSON.parse(l)).find((l) => l.kind === 'carry');
+  assert.equal(line.merges, 1, 'the merge count is the one the predicate computed');
+  assert.equal(line.main, forkMain(s), 'the main sha is the pre-read the predicate checked, not the caller verdict');
 });

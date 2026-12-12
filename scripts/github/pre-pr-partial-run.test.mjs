@@ -410,13 +410,23 @@ test('SKL1: a held stamp lock makes the run a FAIL with no stamp; with no lock t
   const stampFile = path.join(repo.dir, STAMP_REL);
   mkdirSync(path.dirname(stampFile), { recursive: true });
   writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
-  const held = await prePr(repo, { bodyText: 'Proof type: docs\n' });
+  // Counsel T4: an older stamp is on disk when the lock stays held. The run cannot replace it, so it must void it with the marker.
+  const oldAt = '2026-12-12T10:00:00.000Z';
+  writeFileSync(stampFile, JSON.stringify({ head: 'a'.repeat(40), branch: 'old', at: oldAt }));
+  const prior = process.env.PRE_PR_STAMP_LOCK_WAIT_MS;
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200'; // the real wait is 12 s
+  let held;
+  try { held = await prePr(repo, { bodyText: 'Proof type: docs\n' }); } finally { if (prior === undefined) delete process.env.PRE_PR_STAMP_LOCK_WAIT_MS; else process.env.PRE_PR_STAMP_LOCK_WAIT_MS = prior; }
   assert.equal(held.result.ok, false, held.result.lines.join('\n'));
   assert.match(held.result.results.find((r) => r.step === 'stamp-lock')?.detail ?? '', /stamp lock is held/);
-  assert.equal(existsSync(stampFile), false, 'no stamp is written under a held lock');
+  assert.equal(JSON.parse(readFileSync(stampFile, 'utf8')).at, oldAt, 'the stamp of the locked run was not written: the old one is untouched');
+  const marker = JSON.parse(readFileSync(`${stampFile}.void`, 'utf8'));
+  assert.ok(Date.parse(marker.at) > Date.parse(oldAt), 'the void marker is newer than the old stamp, so the hook refuses the old stamp');
   unlinkSync(`${stampFile}.lock`);
   const free = await prePr(repo, { bodyText: 'Proof type: docs\n' });
   assert.equal(free.result.ok, true, free.result.lines.join('\n'));
   assert.equal(existsSync(stampFile), true);
+  assert.notEqual(JSON.parse(readFileSync(stampFile, 'utf8')).at, oldAt, 'a good run replaces the old stamp');
+  assert.equal(existsSync(`${stampFile}.void`), false, 'a good stamp write removes the void marker');
   assert.equal(existsSync(`${stampFile}.lock`), false, 'the lock is released');
 });

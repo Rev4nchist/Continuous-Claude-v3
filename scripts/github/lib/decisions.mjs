@@ -19,10 +19,11 @@
 // A log line is evidence only. No gate reads it, and it never grants a tap.
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { withLock } from './file-lock.mjs';
+import { makeGit } from './stamp-keep-git.mjs';
+import { STAMP_REL, stampKeep } from './stamp-keep.mjs';
 
 /** The env var that moves the store (tests). */
 export const DECISIONS_ENV = 'CCV3_DECISIONS_FILE';
@@ -239,6 +240,13 @@ function prune(store, now) {
     for (const [id, row] of Object.entries(group)) {
       if (!(now - Date.parse(row?.at) <= MAX_AGE_MS)) delete group[id];
     }
+  }
+  // The carries section (card prepr-stamp-disjoint-merge) has its own 24 hour cap, judged on every update of the store (counsel E1), not only on the next carry.
+  if (isPlain(store.carries)) {
+    for (const [id, row] of Object.entries(store.carries)) {
+      if (!(now - Date.parse(row?.carriedAt) <= 24 * 3600 * 1000)) delete store.carries[id];
+    }
+    if (Object.keys(store.carries).length === 0) delete store.carries;
   }
 }
 
@@ -536,49 +544,45 @@ export function dropKey({ steps, key, landPick = false } = {}) {
 /** The steps a carry moves from one head to the next (card prepr-stamp-disjoint-merge). Never open-pr, paid-round or cli-skip. */
 const CARRY_STEPS = Object.freeze(['review', 'land']);
 const CARRY_MAX_AGE_MS = 24 * 3600 * 1000;
-const gitOk = (cwd, args, okStatus = [0]) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }); return { ok: !r.error && okStatus.includes(r.status), status: r.status, out: String(r.stdout ?? '').trim() }; };
 
 /**
- * decisionCarry({ key, fromHead, toHead, cwd, verdict }) -> { ok: true, carried: [step] } | { ok: false, reason }. The writer of the carry (stamp-keep.mjs carryFromCwd calls it).
- * It does NOT trust its caller: inside the lock it proves from `cwd` that HEAD is `toHead` and that `fromHead` is a strict ancestor of it. A call with made-up heads moves nothing.
- * One update holds the re-check, the log line (kind `carry`, written BEFORE the rows move) and the row move. A step is carried only when its row exists at `fromHead`, is not
- * priced (capCentsOfLabel), and the new head has no row and no open offer for that step (a newer word of Dave stays). The old row moves WHOLE into the `carries` section
- * (own age cap, read by no gate) and the row at the new head is a copy with the same `at`, `tapAt`, `entry`, `tree` and `nonce`: no time is renewed. Nothing is deleted from the log.
- * Run twice, it moves nothing and writes no second line.
+ * decisionCarry({ key, fromHead, toHead, cwd, mainSha, bodySha }) -> { ok: true, carried: [step] } | { ok: false, reason }. The writer of the carry (stamp-keep.mjs carryFromCwd calls it).
+ * It does NOT trust its caller. Inside the store lock it runs the WHOLE predicate (stampKeep, local mode) itself: the branch, the stamp, the merge chain with the merge-tree of every
+ * merge, the second parents against fork/main, the card files, the deny floor, the import closure and the gate table. It computes the merge count itself and ignores any verdict of the caller.
+ * `mainSha` is the pre-read of fork main that the caller took BEFORE the lock (seat ruling 12-12: no network inside this lock, which serves every session's taps). The predicate
+ * demands that the local fork/main ref still equals it, with replace objects off. The lock holds a few seconds at most: about twenty local git calls and one load of the gate table.
+ * A step is carried only when its row exists at `fromHead`, is not priced (capCentsOfLabel), has a tap time under 24 hours old (E1: a carry never renews a clock), and the new head has
+ * no row and no open offer for that step (a newer word of Dave stays). The old row moves WHOLE into the `carries` section (own age cap, read by no gate; pruned on every update) and the
+ * row at the new head is a copy with the same `at`, `tapAt`, `entry`, `tree` and `nonce`. The log line (kind `carry`) is written BEFORE the rows move. Run twice, it moves nothing.
  */
-export function decisionCarry({ key, fromHead, toHead, cwd, verdict } = {}) {
+export function decisionCarry({ key, fromHead, toHead, cwd, mainSha, bodySha } = {}) {
   const isHead = (h) => /^[0-9a-f]{40}$/.test(String(h));
-  if (!isText(key) || !isHead(fromHead) || !isHead(toHead) || fromHead === toHead || !isText(cwd)) return { ok: false, reason: 'bad-carry: key, two different 40-hex heads and a folder are needed' };
+  if (!isText(key) || !isHead(fromHead) || !isHead(toHead) || !isHead(mainSha) || fromHead === toHead || !isText(cwd)) return { ok: false, reason: 'bad-carry: key, two different 40-hex heads, the pre-read main sha and a folder are needed' };
   return update((store) => {
-    if (gitOk(cwd, ['rev-parse', 'HEAD']).out.toLowerCase() !== toHead) return { ok: false, reason: 'not-head: the folder HEAD is not the new head' };
-    if (gitOk(cwd, ['merge-base', '--is-ancestor', fromHead, toHead], [0, 1]).status !== 0) return { ok: false, reason: 'not-ancestor: the old head is not an ancestor of the new head' };
-    // The old head must be the head of the pre-pr stamp of this checkout, on this branch: a tap at any other ancestor head is not the stamped one (critic 2).
-    let stamped = null;
-    try { stamped = JSON.parse(readFileSync(path.join(gitOk(cwd, ['rev-parse', '--show-toplevel']).out, '.claude', 'cache', 'pre-pr', 'stamp.json'), 'utf8')); } catch { /* no stamp */ }
-    if (String(stamped?.head ?? '').toLowerCase() !== fromHead || stamped?.branch !== gitOk(cwd, ['branch', '--show-current']).out) return { ok: false, reason: 'not-stamp-head: the old head is not the head of the stamp on this branch' };
-    // Every commit from the old head to the new head is a two-parent merge whose merge-tree equals its own tree: a plain commit (a card edit) or a merge with a hand edit moves nothing,
-    // even when a script calls this function directly (aegis 6). At most 10 merges.
-    for (let cur = toHead, n = 0; cur !== fromHead; n += 1) {
-      const parents = gitOk(cwd, ['rev-list', '--parents', '-n', '1', cur]).out.split(/\s+/).slice(1);
-      if (parents.length !== 2 || n >= 10) return { ok: false, reason: 'not-merge-chain: a commit between the old head and the new head is not a merge of two parents' };
-      const tree = gitOk(cwd, ['merge-tree', '--write-tree', parents[0], parents[1]]);
-      if (!tree.ok || tree.out.split('\n')[0].trim() !== gitOk(cwd, ['rev-parse', `${cur}^{tree}`]).out) return { ok: false, reason: 'not-merge-chain: a merge holds an edit that neither parent has' };
-      cur = parents[0];
-    }
+    const git = makeGit(cwd);
+    const top = git(['rev-parse', '--show-toplevel']);
+    if (!top.ok) return { ok: false, reason: 'not-a-checkout: the folder is not a git checkout' };
+    let stamp = null;
+    try { stamp = JSON.parse(readFileSync(path.join(top.stdout.trim(), ...STAMP_REL.split('/')), 'utf8')); } catch { /* no stamp */ }
+    // The old head must be the head of the pre-pr stamp of this checkout: a tap at any other ancestor head is not the stamped one.
+    if (String(stamp?.head ?? '').toLowerCase() !== fromHead) return { ok: false, reason: 'not-stamp-head: the old head is not the head of the stamp of this folder' };
+    if (git(['rev-parse', 'HEAD']).stdout.trim().toLowerCase() !== toHead) return { ok: false, reason: 'not-head: the folder HEAD is not the new head' };
+    const proof = stampKeep({ stamp, head: toHead, cwd, bodySha, mainSha });
+    if (!proof.ok) return { ok: false, reason: `predicate: ${proof.why}` };
     const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
     const now = Date.now();
-    for (const [id, row] of Object.entries(carries)) if (!(now - Date.parse(row?.carriedAt) <= CARRY_MAX_AGE_MS)) delete carries[id];
     const todo = [];
     for (const step of CARRY_STEPS) {
       const from = idOf({ step, key, head: fromHead });
       const to = idOf({ step, key, head: toHead });
       const row = store.decisions[from];
       if (!row || typeof row.label !== 'string' || capCentsOfLabel(row.label) !== null) continue;
+      if (!(now - Date.parse(row.tapAt ?? row.at) <= CARRY_MAX_AGE_MS)) continue; // E1: a tap older than the stamp is not kept alive by a carry
       if (store.decisions[to] || store.offers[to]?.open === true) continue;
       todo.push({ step, from, to, row });
     }
     if (todo.length === 0) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: true, carried: [] }; }
-    const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, ...parseKey(key), from: fromHead, to: toHead, steps: todo.map((t) => t.step), merges: Number.isInteger(verdict?.merges) ? verdict.merges : null, main: isHead(verdict?.mainSha) ? verdict.mainSha : null });
+    const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, ...parseKey(key), from: fromHead, to: toHead, steps: todo.map((t) => t.step), merges: proof.merges, main: proof.mainSha });
     if (logged.ok !== true) return { ok: false, reason: `carry-log: ${logged.reason}` };
     for (const t of todo) {
       carries[t.from] = { ...t.row, carriedTo: toHead, carriedAt: new Date(now).toISOString() };

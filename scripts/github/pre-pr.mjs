@@ -1336,11 +1336,28 @@ export function removeStampLocked(stampPath) {
   try {
     if (!existsSync(stampPath)) return true;
     for (let attempt = 0; attempt < 2; attempt += 1) { // a carry holds the lock for a moment: one more wait before the old stamp is reported as standing
-      const done = withLock(stampPath, {}, () => { if (existsSync(stampPath)) unlinkSync(stampPath); return { ok: true }; });
+      const done = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { if (existsSync(stampPath)) unlinkSync(stampPath); clearVoidMarker(stampPath); return { ok: true }; });
       if (done?.ok === true) return true;
     }
+    writeVoidMarker(stampPath); // the old stamp could not be removed: the marker makes the gate hook refuse it (counsel T4, fail closed)
     return false;
-  } catch { return false; }
+  } catch { writeVoidMarker(stampPath); return false; }
+}
+
+/** How long a stamp write or removal waits for `<stamp>.lock`: 12 s (a carry holds it for about a second); PRE_PR_STAMP_LOCK_WAIT_MS sets it for a test. */
+export function stampLockWaitMs() {
+  const n = Number(process.env.PRE_PR_STAMP_LOCK_WAIT_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 12_000;
+}
+/**
+ * Counsel T4: a run that cannot take the stamp lock must not leave an older stamp standing. It writes `<stamp>.void` ({ at }) with no lock; the pre-pr-gate hook refuses any stamp
+ * that is not newer than the marker. A good stamp write removes the marker. A write that fails here is swallowed (the run already reports its FAIL).
+ */
+export function writeVoidMarker(stampPath, now = new Date()) {
+  try { mkdirSync(path.dirname(stampPath), { recursive: true }); writeFileSync(`${stampPath}.void`, JSON.stringify({ void: true, at: now.toISOString() })); } catch { /* reported by the caller's FAIL row */ }
+}
+function clearVoidMarker(stampPath) {
+  try { if (existsSync(`${stampPath}.void`)) unlinkSync(`${stampPath}.void`); } catch { /* a marker that stays only voids more */ }
 }
 
 /**
@@ -2695,6 +2712,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   mkdirSync(path.dirname(stampPath), { recursive: true });
   const writeStampNow = () => {
   if (existsSync(stampPath)) unlinkSync(stampPath);
+  clearVoidMarker(stampPath); // a stamp for this run's head replaces the old one: an earlier marker no longer applies
   if (ok) {
     const slim = results.map(({ step, status, detail }) => ({ step, status, detail }));
     const flakes = results.flatMap((r) => r.flakes ?? []); // test files that failed in a suite and passed alone
@@ -2703,9 +2721,11 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
     writeFileSync(stampPath, JSON.stringify({ head, branch, at: now.toISOString(), body_sha256: bodySha, base_commit: baseCommit || null, summary_sha256: summary.sha ?? null, summary_ok: summary.ok === true, cr_finished_runs: crFinished, cr_partial_earned: partialSkip.earned, cr_unreviewed_files: partialSkip.unreviewed, cr_skipped: crSkipped, cr_skip_reason: crSkipped ? cr.skipReason ?? null : null, cr_docs_only: crSkipped && cr.skipReason === 'docs-only', cr_answer_key: crSkipped && cr.skipReason === 'answer-key', answer_key_paths: crSkipped && cr.skipReason === 'answer-key' ? cr.answerKeyPaths ?? 0 : 0, docs_verified: docsVerified, cr_retry_minutes: crSkipped ? cr.retryMinutes ?? null : null, ...(flakes.length ? { flakes } : {}), results: slim }, null, 2));
   }
   };
-  const stampLock = withLock(stampPath, {}, () => { writeStampNow(); return { ok: true }; });
+  const stampLock = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { writeStampNow(); return { ok: true }; });
   // A held lock means a carry or another run is writing the stamp: no stamp is written and the run is a FAIL (a PASS with no stamp would be a lie).
   if (stampLock?.ok === false) {
+    writeVoidMarker(stampPath, now); // counsel T4: the stamp already on disk (an older head) must not stand
+
     results.push(result('stamp-lock', 'FAIL', `the stamp lock is held by another process (${stampLock.detail ?? 'lock'}): the stamp was not written. Run again.`));
     ok = false;
     lines = formatLines(results);
