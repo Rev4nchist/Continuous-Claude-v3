@@ -1329,6 +1329,21 @@ const USAGE_TIMEOUT_MS = 60_000;
 export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
 
 /**
+ * Removes the stamp under its lock (card prepr-stamp-disjoint-merge). True when there is no stamp after the call; false when the lock stayed held (or any error), so the caller
+ * can say the old stamp stands. A refused head keeps no valid stamp today because the gate hook compares heads; the carry (stamp-keep.mjs) would be the only way to move one.
+ */
+export function removeStampLocked(stampPath) {
+  try {
+    if (!existsSync(stampPath)) return true;
+    for (let attempt = 0; attempt < 2; attempt += 1) { // a carry holds the lock for a moment: one more wait before the old stamp is reported as standing
+      const done = withLock(stampPath, {}, () => { if (existsSync(stampPath)) unlinkSync(stampPath); return { ok: true }; });
+      if (done?.ok === true) return true;
+    }
+    return false;
+  } catch { return false; }
+}
+
+/**
  * --committed: only the committed work (the gate needs a clean tree). The base is a PINNED commit (--base-commit, as cr-fix.mjs does), not a branch
  * name: the CLI reads the diff the guard checked, even when the base ref moves during the run.
  */
@@ -2961,7 +2976,8 @@ export function summaryBeforeLock({ root, base = 'main', config, readFile = read
   const summary = summaryCheck({ root, head, branch, base, git, mode: cfg.pre_pr?.summary_mode === 'fail' ? 'fail' : 'note' });
   if (summary.result.status !== 'FAIL') return null;
   const stampPath = path.join(root, STAMP_REL);
-  try { withLock(stampPath, {}, () => { if (existsSync(stampPath)) unlinkSync(stampPath); }); } catch { /* the run never trusts a stamp of another head */ }
+  const removed = removeStampLocked(stampPath);
+  if (!removed) summary.result = { ...summary.result, detail: `${summary.result.detail} (the stamp lock is held: the old stamp was not removed)` };
   try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results: [summary.result], durations: new WeakMap(), runId: randomUUID(), now, branch, head, base })); } catch { /* a log problem never changes the verdict */ }
   return summary.result;
 }
@@ -2982,8 +2998,8 @@ export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract
   const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps });
   if (run2.needed !== true || run2.tapped) return null;
   // A run that is refused removes the stamp, and so does this stop before the lock (seat carry from PR 1032): an old stamp never stands for a refused head.
-  try { const sp = path.join(root, STAMP_REL); if (existsSync(sp)) withLock(sp, {}, () => unlinkSync(sp)); } catch { /* the gate hook still reads the head of the stamp */ }
-  return result('coderabbit', 'FAIL', noRun2TapText());
+  const removed = removeStampLocked(path.join(root, STAMP_REL));
+  return result('coderabbit', 'FAIL', `${noRun2TapText()}${removed ? '' : ' (the stamp lock is held: the old stamp was not removed)'}`);
 }
 
 /**

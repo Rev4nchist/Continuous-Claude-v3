@@ -46,6 +46,8 @@ function scenario({ cardEdits, mainEdits, between = false, sideParent = false, f
   git(dir, 'config', 'commit.gpgsign', 'false');
   put(dir, CARD_FILE, BASE_TEXT);
   put(dir, 'README.md', 'base\n');
+  put(dir, 'scripts/github/lib/helper.mjs', 'export const h = 1;\n'); // a module that a card file may import (SK38)
+  put(dir, 'scripts/github/pre-pr.mjs', 'export const stub = 1;\n'); // the closure of the gate table starts here; a stamp head with no such file cannot be checked and voids
   put(dir, 'review-router.config.json', REAL_CONFIG); // the deny floor reads the control_plane and critical globs from this file AT THE STAMP HEAD (critic 1)
   const base = commit(dir, 'base');
   git(dir, 'update-ref', 'refs/remotes/fork/main', base);
@@ -82,7 +84,9 @@ function scenario({ cardEdits, mainEdits, between = false, sideParent = false, f
 }
 // `rootOfScript` is the checkout the lib runs from. In production it is the lib's own checkout and must equal the top level of cwd (SK31). The tests run the
 // lib from this worktree on a throwaway repo, so the helpers say the throwaway repo is the script root; SK31 overrides it.
-const keep = async (s, over = {}) => (await keepMod()).stampKeep({ stamp: s.stamp, head: s.newHead, cwd: s.dir, bodySha: 'b'.repeat(64), rootOfScript: s.dir, ...over });
+// `ghMain` is what GitHub reports for main. The tests have no GitHub: it answers with the main of the ORIGINAL bare remote (s.remote), which the helper keeps fixed even when a test repoints `fork` (SK36).
+const ghOf = (s) => async () => git(s.dir, 'ls-remote', s.remote, 'refs/heads/main').split('\t')[0] || null;
+const keep = async (s, over = {}) => (await keepMod()).stampKeep({ stamp: s.stamp, head: s.newHead, cwd: s.dir, bodySha: 'b'.repeat(64), rootOfScript: s.dir, ghMain: ghOf(s), ...over });
 const cardEdit = { [CARD_FILE]: BASE_TEXT.replace('line one', 'card line') };
 
 test('SK1: a merge of main that touches no card file and selects no stamp gate keeps the stamp', async () => {
@@ -178,7 +182,7 @@ async function carrySetup(opts = {}) {
   return { s, d, store: process.env.CCV3_DECISIONS_FILE, log: process.env.CCV3_DECISION_LOG_FILE };
 }
 const findPrFor = (s) => ({ findPr: () => ({ key: KEY, headSha: s.stampHead }) });
-const carry = async (s, deps = {}) => (await keepMod()).carryFromCwd({ cwd: s.dir, deps: { ...findPrFor(s), rootOfScript: s.dir, ...deps } });
+const carry = async (s, deps = {}) => (await keepMod()).carryFromCwd({ cwd: s.dir, deps: { ...findPrFor(s), rootOfScript: s.dir, ghMain: ghOf(s), ...deps } });
 const bound = (d, step, head) => d.decisionRead({ step, key: KEY, head });
 
 test('SK9: the carry (folder only) moves the stamp and the unused review pick and Land tap to the new head', async () => {
@@ -268,7 +272,7 @@ for (const name of [...new Set([...FLOOR_FIXED, ...FLOOR_GLOBS])]) {
     const s = scenario({ cardEdits: cardEdit, mainEdits: { [name]: 'x\n' } });
     const r = await keep(s);
     assert.equal(r.ok, false);
-    assert.match(r.why, /deny floor|control|critical/i);
+    assert.match(r.why, /deny floor: \S+ matches \S+/, 'the floor names the glob it matched (the import closure has its own wording)');
   });
 }
 
@@ -402,10 +406,13 @@ test('SK29: no PR for the branch, or a PR whose head is neither the old nor the 
   assert.deepEqual([stampPath(s.dir), store].map(readText), before);
 });
 
-test('SK30: the deny floor reads its globs at the STAMP head: a config that main widens or empties does not shrink the floor', async () => {
-  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'review-router.config.json': JSON.stringify({ checkpoint: { critical: [], parser: [] }, matrix: { control_plane: [] } }) } });
+test('SK30: the deny floor reads its globs at the STAMP head: main empties the config and touches a guard file, and the guard glob still stops it', async () => {
+  // The config itself is on the fixed floor, so the config edit alone would void. The guard path sorts BEFORE the config in the name list, so the reason names the glob
+  // only when the globs come from the stamp head. A floorGlobs that read the merged head would see an empty list and name the config instead.
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { '.claude/hooks/src/x-guard.ts': 'export {};\n', 'review-router.config.json': JSON.stringify({ checkpoint: { critical: [], parser: [] }, matrix: { control_plane: [] } }) } });
   const r = await keep(s);
-  assert.equal(r.ok, false, 'a change of the config is itself on the floor');
+  assert.equal(r.ok, false);
+  assert.match(r.why, /x-guard\.ts matches \.claude\/hooks\/src\/\*-guard\.ts/);
 });
 
 test('SK31: the script run from another checkout than the folder given is refused (the lib and its imports must be the folder\'s own)', async () => {
@@ -452,4 +459,110 @@ test('SK28: the stamp lock is held by another process: the carry returns lock an
   assert.equal(r.ok, false);
   assert.match(r.why, /lock/i);
   assert.deepEqual([stampPath(s.dir), store].map(readText), before);
+});
+
+// ---- critic round on the code (12-12 about 16:00): rows SK33 to SK35 ----
+
+test('SK33: a stamp that skipped the CLI review by a flag is not carried (its cli-skip tap is bound to the old head)', async () => {
+  const { s, store } = await carrySetup();
+  const stamp = JSON.parse(readText(stampPath(s.dir)));
+  writeFileSync(stampPath(s.dir), JSON.stringify({ ...stamp, cr_skipped: true, cr_skip_reason: 'flag' }));
+  const before = [stampPath(s.dir), store].map(readText);
+  const r = await carry(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /flag skip|cli-skip/i);
+  assert.deepEqual([stampPath(s.dir), store].map(readText), before);
+});
+
+test('SK34: decisionCarry called by hand with an ancestor head that is not the stamp head moves nothing', async () => {
+  const { s, d, store } = await carrySetup();
+  tapRow(d, { step: 'review', head: s.base, label: FREE });
+  const before = readText(store);
+  const r = d.decisionCarry({ key: KEY, fromHead: s.base, toHead: s.newHead, cwd: s.dir });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /stamp/);
+  assert.equal(readText(store), before);
+  assert.ok(bound(d, 'review', s.base), 'the row stays at the head it was');
+  const forged = d.decisionCarry({ key: KEY, fromHead: 'a'.repeat(40), toHead: 'b'.repeat(40), cwd: s.dir });
+  assert.equal(forged.ok, false, 'made-up heads move nothing');
+});
+
+test('SK35: a second merge of main carries again (card files are counted from the first stamped head), and kept_from stays the first head', async () => {
+  const { s, d } = await carrySetup();
+  assert.equal((await carry(s)).ok, true);
+  const first = JSON.parse(readText(stampPath(s.dir)));
+  git(s.dir, 'checkout', '-q', 'main');
+  put(s.dir, 'docs/notes/second.md', 'second note\n');
+  commit(s.dir, 'main work 2');
+  git(s.dir, 'push', '-q', 'fork', 'main');
+  git(s.dir, 'update-ref', 'refs/remotes/fork/main', 'HEAD');
+  git(s.dir, 'checkout', '-q', 'card');
+  git(s.dir, 'merge', '-q', '--no-edit', 'refs/remotes/fork/main');
+  const head2 = git(s.dir, 'rev-parse', 'HEAD');
+  const r = await carry(s, { findPr: () => ({ key: KEY, headSha: first.head }) });
+  assert.equal(r.ok, true, r.why);
+  const out = JSON.parse(readText(stampPath(s.dir)));
+  assert.equal(out.head, head2);
+  assert.equal(out.kept_from, s.stampHead, 'kept_from stays the first stamped head');
+  assert.equal(out.card_head, s.stampHead);
+  assert.ok(bound(d, 'review', head2), 'the pick moved a second time');
+});
+
+// ---- aegis round on the code (12-12 about 16:05): rows SK36 to SK40 ----
+
+test('SK36: the fork remote url is repointed at a repo whose main is the new head: ls-remote agrees with itself, GitHub does not: not ok', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  const evil = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-evil-'));
+  git(evil, 'init', '-q', '--bare', '-b', 'main');
+  git(s.dir, 'push', '-q', evil, `${s.newHead}:refs/heads/main`);
+  git(s.dir, 'remote', 'set-url', 'fork', evil);
+  assert.equal(git(s.dir, 'ls-remote', 'fork', 'refs/heads/main').split('\t')[0], s.newHead, 'the lie is set up: the repointed remote says main is the new head');
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /GitHub/);
+  const unreadable = await keep(s, { ghMain: async () => null });
+  assert.equal(unreadable.ok, false, 'a main that GitHub cannot report is not trusted');
+});
+
+test('SK37: a card file imports a module that no file answers: the closure has a gap, not ok', async () => {
+  const s = scenario({ cardEdits: { [CARD_FILE]: `import './nope.mjs';\n${BASE_TEXT}` }, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /import closure: .*cannot be resolved/);
+});
+
+test('SK38: main changes a module that a card file imports: the import closure voids (and a closure the card loads by a computed name voids too)', async () => {
+  const s = scenario({ cardEdits: { [CARD_FILE]: `import { h } from './helper.mjs';\nexport const x = h;\n${BASE_TEXT}` }, mainEdits: { 'scripts/github/lib/helper.mjs': 'export const h = 2;\n' } });
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /import closure: scripts\/github\/lib\/helper\.mjs is imported/);
+  const dyn = scenario({ cardEdits: { [CARD_FILE]: `export const load = (n) => import(n);\n${BASE_TEXT}` }, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  const d = await keep(dyn);
+  assert.equal(d.ok, false);
+  assert.match(d.why, /computed name/);
+});
+
+test('SK39: a stamp with a SKIP row (a skipped CodeRabbit run, reason cap) is carried; the stamp keeps its skip fields', async () => {
+  const { s } = await carrySetup();
+  const stamp = JSON.parse(readText(stampPath(s.dir)));
+  stamp.results.push({ step: 'coderabbit', status: 'SKIP', detail: 'cap' });
+  writeFileSync(stampPath(s.dir), JSON.stringify({ ...stamp, cr_skipped: true, cr_skip_reason: 'cap' }));
+  const r = await carry(s);
+  assert.equal(r.ok, true, r.why);
+  const out = JSON.parse(readText(stampPath(s.dir)));
+  assert.equal(out.cr_skip_reason, 'cap');
+  assert.equal(out.head, s.newHead);
+});
+
+test('SK40: decisionCarry called by hand over a plain commit (a card edit after the stamp) moves nothing', async () => {
+  const { s, d, store } = await carrySetup();
+  put(s.dir, 'docs/notes/after.md', 'a card commit after the merge\n');
+  const plain = commit(s.dir, 'card work after the merge');
+  writeFileSync(stampPath(s.dir), JSON.stringify({ ...s.stamp, head: s.newHead }));
+  tapRow(d, { step: 'review', head: s.newHead, label: FREE });
+  const before = readText(store);
+  const r = d.decisionCarry({ key: KEY, fromHead: s.newHead, toHead: plain, cwd: s.dir });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /not-merge-chain/);
+  assert.equal(readText(store), before);
 });

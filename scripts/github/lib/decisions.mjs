@@ -552,6 +552,19 @@ export function decisionCarry({ key, fromHead, toHead, cwd, verdict } = {}) {
   return update((store) => {
     if (gitOk(cwd, ['rev-parse', 'HEAD']).out.toLowerCase() !== toHead) return { ok: false, reason: 'not-head: the folder HEAD is not the new head' };
     if (gitOk(cwd, ['merge-base', '--is-ancestor', fromHead, toHead], [0, 1]).status !== 0) return { ok: false, reason: 'not-ancestor: the old head is not an ancestor of the new head' };
+    // The old head must be the head of the pre-pr stamp of this checkout, on this branch: a tap at any other ancestor head is not the stamped one (critic 2).
+    let stamped = null;
+    try { stamped = JSON.parse(readFileSync(path.join(gitOk(cwd, ['rev-parse', '--show-toplevel']).out, '.claude', 'cache', 'pre-pr', 'stamp.json'), 'utf8')); } catch { /* no stamp */ }
+    if (String(stamped?.head ?? '').toLowerCase() !== fromHead || stamped?.branch !== gitOk(cwd, ['branch', '--show-current']).out) return { ok: false, reason: 'not-stamp-head: the old head is not the head of the stamp on this branch' };
+    // Every commit from the old head to the new head is a two-parent merge whose merge-tree equals its own tree: a plain commit (a card edit) or a merge with a hand edit moves nothing,
+    // even when a script calls this function directly (aegis 6). At most 10 merges.
+    for (let cur = toHead, n = 0; cur !== fromHead; n += 1) {
+      const parents = gitOk(cwd, ['rev-list', '--parents', '-n', '1', cur]).out.split(/\s+/).slice(1);
+      if (parents.length !== 2 || n >= 10) return { ok: false, reason: 'not-merge-chain: a commit between the old head and the new head is not a merge of two parents' };
+      const tree = gitOk(cwd, ['merge-tree', '--write-tree', parents[0], parents[1]]);
+      if (!tree.ok || tree.out.split('\n')[0].trim() !== gitOk(cwd, ['rev-parse', `${cur}^{tree}`]).out) return { ok: false, reason: 'not-merge-chain: a merge holds an edit that neither parent has' };
+      cur = parents[0];
+    }
     const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
     const now = Date.now();
     for (const [id, row] of Object.entries(carries)) if (!(now - Date.parse(row?.carriedAt) <= CARRY_MAX_AGE_MS)) delete carries[id];
@@ -565,7 +578,7 @@ export function decisionCarry({ key, fromHead, toHead, cwd, verdict } = {}) {
       todo.push({ step, from, to, row });
     }
     if (todo.length === 0) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: true, carried: [] }; }
-    const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, from: fromHead, to: toHead, steps: todo.map((t) => t.step), merges: Number.isInteger(verdict?.merges) ? verdict.merges : null, main: isHead(verdict?.mainSha) ? verdict.mainSha : null });
+    const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, ...parseKey(key), from: fromHead, to: toHead, steps: todo.map((t) => t.step), merges: Number.isInteger(verdict?.merges) ? verdict.merges : null, main: isHead(verdict?.mainSha) ? verdict.mainSha : null });
     if (logged.ok !== true) return { ok: false, reason: `carry-log: ${logged.reason}` };
     for (const t of todo) {
       carries[t.from] = { ...t.row, carriedTo: toHead, carriedAt: new Date(now).toISOString() };
