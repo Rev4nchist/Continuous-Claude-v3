@@ -112,7 +112,7 @@ test('LD2: call 1 asks the review question: the recommendation marked (a paid on
   assert.ok(s.options.length >= 2 && s.options.length <= 4);
   assert.equal(s.options[0].label, 'Keep as draft ($0)', 'a paid recommendation is not row 0 (PR C)');
   assert.match(s.options[1].label, /^CodeRabbit review \(may cost up to \$1\.25\) \(Recommended\)$/);
-  assert.deepEqual(s.options.map((o) => o.label).filter((_, i) => i !== 1), ['Keep as draft ($0)', 'No review, land on CI ($0)']);
+  assert.deepEqual(s.options.map((o) => o.label).filter((_, i) => i !== 1), ['Keep as draft ($0)', 'No review, land on CI ($0)', 'No review, land when READY ($0)']); // CRITICAL: the land row (card high-pick-land-when-ready)
   assert.ok(s.options.every((o) => o.description.length > 0));
   assert.match(s.question, /^PR #349, band CRITICAL, 5 files\.\nRecommended: CodeRabbit review, because /);
   assert.match(s.question, /CodeRabbit slot: unknown/);
@@ -425,7 +425,8 @@ test('LD23: call 2 after the slot went: the tap on the free-slot row is used up,
   const t = setup({ capacity: FRESH_FREE });
   const first = t.call().ledger;
   assert.equal(first.state, 'ask');
-  assert.deepEqual(first.ask.options.map((o) => o.label), ['Keep as draft ($0)', free, 'No review, land on CI ($0)']);
+  // The band is CRITICAL here, so the row "No review, land when READY" follows land on CI (card high-pick-land-when-ready).
+  assert.deepEqual(first.ask.options.map((o) => o.label), ['Keep as draft ($0)', free, 'No review, land on CI ($0)', 'No review, land when READY ($0)']);
   tap(review(), free);
   t.retime(iso(NOW_MS + 600_000));
   // --confirm at the later time: the label is no row of the question now, so it is refused and nothing is written.
@@ -437,7 +438,7 @@ test('LD23: call 2 after the slot went: the tap on the free-slot row is used up,
   assert.equal(second.note, SLOT_NOTE, 'the re-ask says why');
   assert.ok(second.text.includes(SLOT_NOTE), 'the text field carries the note');
   assert.ok(!('note' in first) && !first.text.includes(SLOT_NOTE), 'a normal first ask has no such line');
-  assert.deepEqual(second.ask.options.map((o) => o.label), ['Keep as draft ($0)', paid, 'No review, land on CI ($0)']);
+  assert.deepEqual(second.ask.options.map((o) => o.label), ['Keep as draft ($0)', paid, 'No review, land on CI ($0)', 'No review, land when READY ($0)']);
   assert.equal(D.decisionRead(review()), null, 'the stale tap is used up');
   assert.equal(D.offerRead(review()).open, true);
   assert.deepEqual(D.offerRead(review()).labels, second.ask.options.map((o) => o.label));

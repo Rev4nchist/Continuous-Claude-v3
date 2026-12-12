@@ -202,6 +202,15 @@ describe('G2 land and merge', () => {
     expect(reasonOf(bash('gh pr merge 12 --merge'))).toContain('land-pr.ps1 -Pr 12');
     expect(denied(bash(`gh api repos/${REPO}/pulls/12/merge -X PUT -f merge_method=merge`))).toBe(true);
   });
+  it('the land row of a review pick (card high-pick-land-when-ready) licenses land-pr.ps1 only: a raw merge is denied, a Land now tap still licenses it', () => {
+    tap('land', prKey(12), HEAD, 'Land when READY (from the review pick)');
+    expect(denied(bash(LAND))).toBe(false);
+    expect(denied(bash(`gh pr merge 12 --merge --match-head-commit ${HEAD}`))).toBe(true);
+    expect(denied(bash(`gh api repos/${REPO}/pulls/12/merge -X PUT -f sha=${HEAD}`))).toBe(true);
+    rmSync(storeFile);
+    tap('land', prKey(12), HEAD, 'Land now (Recommended)');
+    expect(denied(bash(`gh pr merge 12 --merge --match-head-commit ${HEAD}`))).toBe(false);
+  });
   it('reads a merge endpoint with GET as a read', () => {
     expect(denied(bash(`gh api repos/${REPO}/pulls/12/merge -X GET`))).toBe(false);
   });

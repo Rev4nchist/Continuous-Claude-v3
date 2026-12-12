@@ -120,6 +120,46 @@ test('SA3: land says "Land now" only when READY; a draft or a closed PR gets no 
   assert.match(m.planOf('land', { ...LAND, prState: 'closed' }, { pr: 349 }).refuse, /closed/);
 });
 
+test('SA3b (card high-pick-land-when-ready): a land decision of the review pick at this head asks no Land question; without it the question is asked', async () => {
+  const m = await load();
+  const picked = m.planOf('land', { ...LAND, pickLand: true }, { pr: 349 });
+  assert.match(picked.refuse, /^No question needed: .*land when READY/, 'the pick already says land when READY');
+  assert.equal(picked.spec, undefined);
+  assert.ok(m.planOf('land', { ...LAND, pickLand: false }, { pr: 349 }).spec, 'no pick row: the Land question stays');
+  assert.ok(m.planOf('land', { ...LAND }, { pr: 349 }).spec, 'a head with no data about a pick asks as today');
+  assert.match(m.planOf('land', { ...LAND, pickLand: true, isDraft: true }, { pr: 349 }).refuse, /draft/, 'a draft still says call pr_checkpoint first');
+});
+
+test('SA3c (card high-pick-land-when-ready): gatherLand reads the store: pickLand is true only for the pick row at this head of a CCv3 PR', async () => {
+  const m = await load();
+  const d = await loadStore();
+  const dir = temp('sa3c-');
+  const storeFile = path.join(dir, 'decisions.json');
+  const stub = path.join(dir, 'status-stub.mjs');
+  writeFileSync(stub, `console.log(JSON.stringify({ head: '${HEAD}', ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [] }));\n`);
+  const saved = process.env.CCV3_DECISIONS_FILE;
+  process.env.CCV3_DECISIONS_FILE = storeFile;
+  const env = { ...process.env, SHIP_ASK_TEST: '1', CCV3_DECISIONS_FILE: storeFile, SHIP_ASK_STATUS_SCRIPT: stub };
+  const key = d.decisionKey({ pr: 349 });
+  const put = (head, label) => {
+    assert.equal(d.offerWrite({ step: 'land', key, head, spec: { header: 'Land', question: 'q', options: [{ label }, { label: 'Keep open' }] } }).ok, true);
+    assert.deepEqual(d.decisionRecord({ step: 'land', key, head, label }), { ok: true });
+  };
+  try {
+    assert.equal(m.gatherLand({ pr: 349, repo: DEFAULT_REPO }, env).pickLand, false, 'no row');
+    put(OLD, d.LAND_PICK_LABEL);
+    assert.equal(m.gatherLand({ pr: 349, repo: DEFAULT_REPO }, env).pickLand, false, 'a pick row at another head');
+    put(HEAD, 'Land now (Recommended)');
+    assert.equal(m.gatherLand({ pr: 349, repo: DEFAULT_REPO }, env).pickLand, false, 'a Land-screen tap at this head is no pick');
+    rmSync(storeFile);
+    put(HEAD, d.LAND_PICK_LABEL);
+    assert.equal(m.gatherLand({ pr: 349, repo: DEFAULT_REPO }, env).pickLand, true, 'the pick row at this head');
+    assert.equal(m.gatherLand({ pr: 349, repo: 'acme/app-x' }, env).pickLand, false, 'an app repo never reads the CCv3 row');
+  } finally {
+    if (saved === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = saved;
+  }
+});
+
 test('SA4: open-pr offers the draft PR only for a clean stamp at this head', async () => {
   const m = await load();
   const ok = m.planOf('open-pr', OPEN, {});

@@ -3519,7 +3519,7 @@ describe('pr-checkpoint: No review, land on CI at HIGH and CRITICAL', () => {
     })
     const { seen } = world(on, { json: held })
     const { dialog, pane } = await openPane($)
-    expect(dialog!.labels.map(label => label.replace(/ \(.*$/, ''))).toEqual(['Keep as draft', 'CodeRabbit review', 'No review, land on CI'])
+    expect(dialog!.labels.map(label => label.replace(/ \(.*$/, ''))).toEqual(['Keep as draft', 'CodeRabbit review', 'No review, land on CI', 'No review, land when READY'])
     expect(dialog!.labels.filter(label => label.includes('(Recommended)'))).toEqual(['Keep as draft ($0) (Recommended)'])
     await pane.press({ key: 'opt-none' })
     expect(engineCalls(seen).find(call => call.startsWith('--confirm'))).toMatch(/^--confirm none --by dave /)
