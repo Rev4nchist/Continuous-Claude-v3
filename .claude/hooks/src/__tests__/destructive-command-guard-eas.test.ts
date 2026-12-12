@@ -19,7 +19,7 @@ import { describe, expect, it } from 'vitest';
 import { decide } from '../destructive-command-guard.js';
 import { classifyDestructive, classifyQuotesKept, classifySegments } from '../shared/destructive-classifier.js';
 import { EAS_PATTERN, isOutwardEasCommand } from '../shared/eas-command.js';
-import { bestUnderLimit, EAS_LIMIT } from './speed-limit.js';
+import { cpuBest, EAS_CPU_LIMIT_MS } from './cpu-time.js';
 
 const SHELLS = ['Bash', 'PowerShell'] as const;
 const verdict = (cmd: string, tool: string) => decide(cmd, { tool_name: tool, permission_mode: 'default' }, {}).decision;
@@ -124,13 +124,12 @@ describe('E: EAS and Expo cloud commands', () => {
     expect(classifyQuotesKept('eas build:list')).toBeNull();
   });
 
-  // The fastest of 5 runs after a warm-up, against a limit that follows a reference workload timed next to the input:
-  // load on the machine must not fail a correct build (F5 took 57.3 ms under load, 15 to 16 ms idle; card hooks-vitest-load-timeouts).
-  // The floor is the old 50 ms bar. The cap keeps a real slowdown failing on any machine.
+  // The CPU time of one call, in ms, against the old 50 ms bar (card speed-tests-cpu-time). Wall time grows with the load of the
+  // machine (F5 took 57.3 ms under load and 15 to 16 ms idle); the CPU time of the process does not. See cpu-time.ts.
   const timed = (cmd: string, tool: string): { best: number; limit: number } =>
-    bestUnderLimit(() => void classifyDestructive(cmd, 0, tool), EAS_LIMIT);
+    cpuBest(() => void classifyDestructive(cmd, 0, tool), { limit: EAS_CPU_LIMIT_MS });
 
-  it('E10: long input stays under the speed limit (50 ms idle), also when it holds a guard word', () => {
+  it('E10: long input stays under the CPU bar (50 ms), also when it holds a guard word', () => {
     const minified = 'node <<EOF\n' + 'f(a(b(c(1))))'.repeat(1500) + '\nEOF';
     const withWord = 'node <<EOF\nconst m = "expo"; ' + 'f(a(b(c(1))))'.repeat(1500) + '\nEOF';
     const attacks = [
@@ -149,7 +148,7 @@ describe('E: EAS and Expo cloud commands', () => {
       }
     }
     expect(slow).toEqual([]);
-  }, 60000);
+  }, 180000);
 
   it('F5: a long run of lead-ins asks quickly, and over the fixed count it fails closed', () => {
     const long = '$a='.repeat(20000) + 'eas build';
@@ -268,7 +267,7 @@ describe('E: EAS and Expo cloud commands', () => {
     ], 'allow');
   });
 
-  it('F15: backstop speed stays under the speed limit (50 ms idle)', () => {
+  it('F15: backstop speed stays under the CPU bar (50 ms)', () => {
     const inputs = ['a:'.repeat(10000) + ' eas', 'eas ' + '-'.repeat(20000), '"'.repeat(20000) + 'eas', '\\'.repeat(20000) + ' expo',
       'eas '.repeat(5000), 'build '.repeat(3400) + 'eas.json'];
     for (const command of inputs) {
@@ -277,7 +276,7 @@ describe('E: EAS and Expo cloud commands', () => {
         expect(best, command.slice(0, 20) + ' (limit ' + Math.round(limit) + ')').toBeLessThan(limit);
       }
     }
-  }, 60000);
+  }, 120000);
 
   it('F1 (T2): quoted, commented and message text that names an outward call asks (backstop)', () => {
     expectBoth([
