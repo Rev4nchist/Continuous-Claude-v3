@@ -125,7 +125,7 @@ test('parsePathInstructions reads the real .coderabbit.yaml: block and quoted va
   assert.ok(items.length >= 8, `got ${items.length}`);
   const hook = items.find((i) => i.path === '.claude/hooks/src/**/*.ts');
   assert.match(hook.instructions, /^Claude Code hook\. Check:/);
-  assert.match(hook.instructions, /\n.*Detached children use/);
+  assert.match(hook.instructions, /\n.*stdout carries only the hook JSON/);
   assert.equal(items.find((i) => i.path === '.claude/hooks/src/__tests__/**').instructions.startsWith('Tests import the real function.'), true);
   assert.equal(items.find((i) => i.path === '.github/workflows/**').instructions.includes('pull_request_target'), true);
 });
