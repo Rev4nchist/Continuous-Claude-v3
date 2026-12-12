@@ -119,7 +119,7 @@ test('V6 every family in FAMILIES is reported', () => {
 
 // ---- compare ----
 test('C1 two runs inside 15 percent agree; one family at 20 percent fails; a different claude count fails', () => {
-  const a = { ...okAgg(), verdict: 'OK' }, b = { ...okAgg(), verdict: 'OK' };
+  const a = { ...okAgg(), verdict: 'OK', mode: 'idle' }, b = { ...okAgg(), verdict: 'OK', mode: 'idle' };
   for (const r of [a, b]) { r.totalCpuSPerHr = 10000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 1000; }
   assert.equal(compareRuns(a, b).agree, true);
   b.families.MsMpEng.cpuSPerHr = 1250; // gap 20 percent and 250 absolute
@@ -130,7 +130,7 @@ test('C1 two runs inside 15 percent agree; one family at 20 percent fails; a dif
 });
 
 test('C2 a family passes on an absolute gap under 100 CPU-s/hr even above 15 percent; the total has no floor', () => {
-  const a = { ...okAgg(), verdict: 'OK' }, b = { ...okAgg(), verdict: 'OK' };
+  const a = { ...okAgg(), verdict: 'OK', mode: 'idle' }, b = { ...okAgg(), verdict: 'OK', mode: 'idle' };
   for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; }
   b.families['embedding-daemon'].cpuSPerHr = 180; // 44 percent relative, 80 absolute
   assert.equal(compareRuns(a, b).agree, true);
@@ -142,7 +142,7 @@ test('C2 a family passes on an absolute gap under 100 CPU-s/hr even above 15 per
 });
 
 test('C3 a REFUSED record never passes compare, even when every number agrees', () => {
-  const a = { ...okAgg(), verdict: 'OK' }, b = { ...okAgg(), verdict: 'REFUSED' };
+  const a = { ...okAgg(), verdict: 'OK', mode: 'idle' }, b = { ...okAgg(), verdict: 'REFUSED', mode: 'idle' };
   for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; }
   assert.equal(compareRuns(a, b).agree, false);
   b.verdict = 'OK';
@@ -159,6 +159,29 @@ test('N2 the trace is read only after the match window past the last sample; a l
   assert.equal(traceHorizonWaitMs(1000, 1000), MATCH_WINDOW_MS + 2000);
   assert.equal(traceHorizonWaitMs(1000, 1000 + MATCH_WINDOW_MS + 2000), 0);
   assert.equal(traceHorizonWaitMs(1000, 999999), 0);
+});
+
+test('C4 a window or build run is never an idle baseline, even when every number agrees (CLI run 2, line 264)', () => {
+  const a = { ...okAgg(), verdict: 'OK', mode: 'idle' }, b = { ...okAgg(), verdict: 'OK', mode: 'window' };
+  for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; }
+  const c = compareRuns(a, b);
+  assert.equal(c.agree, false);
+  assert.ok(c.rows.some((r) => /idle/.test(r.metric) && !r.ok));
+  b.mode = 'idle';
+  assert.equal(compareRuns(a, b).agree, true);
+});
+
+test('C5 two runs of a different fleet size do not compare, even when every number agrees (CLI run 2, line 266)', () => {
+  const a = { ...okAgg(), verdict: 'OK', mode: 'idle' }, b = { ...okAgg(), verdict: 'OK', mode: 'idle' };
+  for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; }
+  assert.equal(compareRuns(a, b).agree, true);
+  b.families['desktop-commander'].avgProcs = a.families['desktop-commander'].avgProcs + 12; // one more session worth of MCP processes
+  const c = compareRuns(a, b);
+  assert.equal(c.agree, false);
+  assert.ok(c.rows.some((r) => /fleet size/.test(r.metric) && !r.ok));
+  b.families['desktop-commander'].avgProcs = a.families['desktop-commander'].avgProcs;
+  b.host = { cpus: 8, totalGB: 16 }; a.host = { cpus: 20, totalGB: 40 };
+  assert.equal(compareRuns(a, b).agree, false);
 });
 
 // ---- the fail-open count, scratch HOME ----
