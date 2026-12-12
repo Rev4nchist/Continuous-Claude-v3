@@ -347,10 +347,13 @@ test('settle lists the batches and settles an orphan only on one matching candid
 
 test('a typed batch id whose results hold other requests too books nothing', async () => {
   const lines = ['a', 'b', 'c'].map((id) => JSON.stringify({ custom_id: id, result: { type: 'succeeded', message: { usage } } })).join('\n');
-  const c = client({ transport: (req) => (req.method === 'POST' ? reply(500, {}) : req.path.endsWith('/results') ? reply(200, lines) : reply(200, { processing_status: 'ended' })) });
+  // The batch fits by time and count, so the check that stops it is the results one.
+  const ended = { processing_status: 'ended', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } };
+  const c = client({ transport: (req) => (req.method === 'POST' ? reply(500, {}) : req.path.endsWith('/results') ? reply(200, lines) : reply(200, ended)) });
   await c.api.createBatch({ workload: 'router-judge', requests });
   assert.equal(c.api.attach(stateOf(c.stateDir).open[0].id, 'msgbatch_typed').ok, true);
-  assert.equal((await c.api.settle()).settled, 0);
+  const out = await c.api.settle();
+  assert.deepEqual([out.settled, out.misfit.length], [0, 0], 'the batch fits: only the results check stops the booking');
   assert.equal(stateOf(c.stateDir).open.length, 1);
 });
 
@@ -473,7 +476,7 @@ test('live mode refuses a missing, old or drifted Console figure', async () => {
 });
 
 test('nothing exported can send: no transport export, and live settings hand none out', () => {
-  assert.equal(seam.liveTransport, undefined);
+  assert.deepEqual(Object.keys(seam).sort(), ['WORKLOADS', 'createApiCredits', 'fileLevelCheck', 'liveRequest', 'registryLevelCheck', 'settings'], 'a new export needs a look at who can send');
   assert.equal(settings({ live: true }).transport, undefined);
 });
 
@@ -578,16 +581,16 @@ test('F2: a key name in a Claude settings file or a PowerShell profile refuses',
   const places = ['.claude/settings.json', '.claude/settings.local.json', 'Documents/PowerShell/Microsoft.PowerShell_profile.ps1', 'Documents/PowerShell/profile.ps1',
     'Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1', 'OneDrive/Documents/PowerShell/profile.ps1', 'continuous-claude/.claude/settings.local.json'];
   const clean = fresh('home');
-  assert.equal(seam.fileLevelCheck({ home: clean, root: path.join(clean, 'continuous-claude'), programFiles: clean }), null);
+  assert.equal(seam.fileLevelCheck({ home: clean, root: path.join(clean, 'continuous-claude'), programFiles: clean, windowsDir: clean }), null);
   for (const rel of places) {
     const home = fresh('home');
     mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
     writeFileSync(path.join(home, rel), '{"env":{"ccv3_max_api_key":"x"}}');
-    assert.match(seam.fileLevelCheck({ home, root: path.join(home, 'continuous-claude'), programFiles: home }) ?? '', /names a pool key/, rel);
+    assert.match(seam.fileLevelCheck({ home, root: path.join(home, 'continuous-claude'), programFiles: home, windowsDir: home }) ?? '', /names a pool key/, rel);
   }
   const blocked = fresh('home');
   mkdirSync(path.join(blocked, '.claude', 'settings.json'), { recursive: true });
-  assert.match(seam.fileLevelCheck({ home: blocked, root: blocked, programFiles: blocked }) ?? '', /cannot be read/);
+  assert.match(seam.fileLevelCheck({ home: blocked, root: blocked, programFiles: blocked, windowsDir: blocked }) ?? '', /cannot be read/);
 });
 
 test('F3: reg.exe comes from a fixed path, never from SystemRoot', async () => {
@@ -826,7 +829,7 @@ test('F13: without a tap the row stays and the question is offered; one tap corr
     assert.equal(run(0.1).ok, true);
     assert.deepEqual([readState(file).rows[0].microUsd, readState(file).rows[0].status], [100_000, 'corrected']);
     const audit = readFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    assert.deepEqual([audit.length, audit[0].fromMicroUsd, audit[0].toMicroUsd], [1, 4_400_000, 100_000]);
+    assert.deepEqual([audit.length, audit[0].fromMicroUsd, audit[0].toMicroUsd, audit.map((l) => l.result)], [2, 4_400_000, 100_000, ['intent', 'done']]);
     assert.equal(run(0.1).reason, 'no-unknown-row');
   });
 });
@@ -899,7 +902,7 @@ test('R3: a UTF-16 profile and a shell profile that name a pool key refuse', () 
     const home = fresh('enc');
     mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
     writeFileSync(path.join(home, rel), encode('CCV3_MAX_API_KEY=x'));
-    assert.match(seam.fileLevelCheck({ home, root: home, programFiles: home }) ?? '', /names a pool key/, rel);
+    assert.match(seam.fileLevelCheck({ home, root: home, programFiles: home, windowsDir: home }) ?? '', /names a pool key/, rel);
   }
 });
 
@@ -985,7 +988,7 @@ test('C1: without a tap no figure is stored; one tap stores it once and writes a
     assert.equal(readState(file).console.usd, 4.4);
     assert.equal(store(4.4).reason, 'needs-tap', 'the tap is used once');
     const lines = readFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    assert.deepEqual(lines.map((l) => [l.what, l.result, l.toUsd]), [['console', 'intent', 4.4]]);
+    assert.deepEqual(lines.map((l) => [l.what, l.result, l.toUsd]), [['console', 'intent', 4.4], ['console', 'done', 4.4]]);
   });
 });
 
@@ -1083,7 +1086,81 @@ test('S4: a tap from an earlier period stores nothing', async () => {
     const later = storeConsole({ stateDir, pool: 'B', usd: 1, now: Date.now() + 40 * 86_400_000 });
     assert.equal(later.reason, 'old-period', JSON.stringify(later));
     assert.equal(readState(file).console, null);
+    const lines = readFileSync(path.join(stateDir, 'api-credits-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(lines.map((l) => [l.what, l.result]), [['console', 'refused: old-period']], 'a spent tap that stores nothing leaves a line');
   });
+});
+
+test('I1: the Console figure is written only while the stored figure is still the one that was approved', () => {
+  const file = stateFile(fresh('cas'), 'B');
+  assert.equal(setConsole(file, 'B', 1, NOW, undefined, { expect: null }).ok, true);
+  assert.equal(setConsole(file, 'B', 2, NOW + 1000, undefined, { expect: null }).ok, false, 'a figure is stored now');
+  assert.equal(readState(file).console.usd, 1);
+  assert.equal(setConsole(file, 'B', 3, NOW + 2000, undefined, { expect: readState(file).console }).ok, true);
+  assert.equal(readState(file).console.usd, 3);
+});
+
+test('J1: the all-users Windows PowerShell 5.1 profile is read for the pool names', () => {
+  const win = fresh('win');
+  const dir = path.join(win, 'System32', 'WindowsPowerShell', 'v1.0');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'profile.ps1'), '$env:CCV3_MAX_API_KEY = "x"\n');
+  const none = fresh('none');
+  assert.match(seam.fileLevelCheck({ home: none, root: none, programFiles: none, windowsDir: win }) ?? '', /names a pool key/);
+});
+
+test('R9: a pop that keeps the value counts as a read; del and a null assignment count as a removal', () => {
+  const repo = repoWith({
+    'scripts/a.py': 'key = os.environ.pop("ANTHROPIC_API_KEY", None)\n', 'scripts/b.py': 'del env["ANTHROPIC_API_KEY"]\n',
+    'scripts/c.ps1': '$env:ANTHROPIC_API_KEY = $null\n', 'scripts/d.py': 'os.environ.pop("ANTHROPIC_API_KEY", None)\n',
+    // No word boundary: a longer word or a longer value is no removal.
+    'scripts/e.sh': 'set_model ANTHROPIC_API_KEY\n', 'scripts/f.ps1': '$env:ANTHROPIC_API_KEY = $nullable\n',
+  });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/a.py', 'scripts/e.sh', 'scripts/f.ps1']);
+});
+
+test('R10: the ledger and correct modules cannot be loaded through require, a template literal or a split import', () => {
+  const repo = repoWith({
+    'scripts/a.cjs': "const x = require('./api-correct.mjs');\n", 'scripts/b.mjs': 'const x = await import(`./api-correct.mjs`);\n',
+    'scripts/c.mjs': "const x = await import(\n  './api-ledger.mjs');\n", 'scripts/d.cjs': "const x = require('./api-ledger.mjs');\n", 'scripts/ok.mjs': 'const x = 1;\n',
+  });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/a.cjs', 'scripts/b.mjs', 'scripts/c.mjs', 'scripts/d.cjs']);
+});
+
+test('R11: outside the seam and the tests only createApiCredits({ live: true }) passes; every other form fails', () => {
+  const repo = repoWith({
+    'scripts/live.mjs': '// the transport is not ours\ncreateApiCredits({ live: true });\n',
+    'scripts/bad.mjs': 'createApiCredits({ stateDir: g({ a: 1 }), transport: t });\n',
+    'scripts/var.mjs': 'const o = { transport: t };\ncreateApiCredits(o);\n',
+    'scripts/spread.mjs': 'createApiCredits({ ...o });\n',
+    'scripts/space.mjs': 'createApiCredits ({ transport: t });\n',
+    'scripts/alias.mjs': "import { createApiCredits as mk } from './lib/api-credits.mjs';\nmk({ transport: t });\n",
+    'scripts/assign.mjs': 'const mk = createApiCredits;\nmk({ transport: t });\n',
+    'scripts/call.mjs': 'createApiCredits.call(null, { transport: t });\n',
+    'scripts/string.mjs': "const s = ')';\ncreateApiCredits({ x: s, transport: t });\n",
+    'scripts/rename.mjs': "const { createApiCredits: mk } = await import('./lib/api-credits.mjs');\nmk({ transport: t });\n",
+    'scripts/default.mjs': 'export default createApiCredits;\n',
+    'scripts/paren.mjs': '(createApiCredits)({ transport: t });\n',
+    'scripts/bracket.mjs': "api['createApiCredits']({ transport: t });\n",
+    'scripts/arg.mjs': 'run(createApiCredits, o);\n',
+    // These two are fine: the exact live call, also next to another name in the import.
+    'scripts/ok-import.mjs': "import { WORKLOADS, createApiCredits } from './lib/api-credits.mjs';\ncreateApiCredits({ live: true });\n",
+    'scripts/ok-import2.mjs': "import { createApiCredits } from './lib/api-credits.mjs';\nconst api = createApiCredits({ live: true });\n",
+  });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/alias.mjs', 'scripts/arg.mjs', 'scripts/assign.mjs', 'scripts/bad.mjs', 'scripts/bracket.mjs', 'scripts/call.mjs', 'scripts/default.mjs', 'scripts/paren.mjs', 'scripts/rename.mjs', 'scripts/space.mjs', 'scripts/spread.mjs', 'scripts/string.mjs', 'scripts/var.mjs']);
+});
+
+test('R12: only the seam and the test may name the correct module; headless.mjs may not', () => {
+  const line = "import { correct } from './api-correct.mjs';\n";
+  const repo = repoWith({ 'scripts/lib/api-credits.mjs': line, 'scripts/lib/api-correct.mjs': '// api-correct\n', 'scripts/lib/api-credits.test.mjs': line, 'scripts/lib/headless.mjs': line });
+  assert.deepEqual(scanCallers(repo).added, ['scripts/lib/headless.mjs']);
+});
+
+test('R13: the cost report reads the ledger and may not import a function that writes it', () => {
+  const text = readFileSync(path.join(REPO, 'scripts', 'measurement', 'cost-reconcile-lib.mjs'), 'utf8');
+  const names = (/import\s*\{([^}]*)\}\s*from\s*'\.\.\/lib\/api-ledger\.mjs'/.exec(text)?.[1] ?? '').split(',').map((n) => n.trim()).filter(Boolean);
+  assert.ok(names.length > 0, 'the import was found');
+  assert.deepEqual(names.filter((n) => !['POOLS', 'readState', 'stateFile', 'summarize', 'consoleProblem', 'periodStartChicago'].includes(n)), []);
 });
 
 // ---------- card api-credits-launch-smoke: the key launcher and the smoke verb ----------
@@ -1135,13 +1212,177 @@ test('K2b: each closed gate alone makes the plan not ready, and the plan names i
   assert.deepEqual([out.ok, out.blocked, out.fits, out.ready], [true, null, false, false], JSON.stringify(out));
 });
 
-test('K2c: a prices.json that is gone after the send does not turn a paid call into a refusal', async () => {
+test('K2c: the smoke result reuses the cost that send booked, also when prices.json is gone after the send', async () => {
   const pricesPath = path.join(fresh('prices'), 'prices.json');
   copyFileSync(path.join(REPO, '.claude', 'plugins', 'ccv3-mods', 'hooks', 'shared', 'prices.json'), pricesPath);
   const c = client({ pricesPath, transport: async () => { rmSync(pricesPath); return { status: 200, text: JSON.stringify({ id: 'msg_1', usage }), headers: {} }; } });
   const out = await c.raw.smoke({ pool: 'B', send: true });
-  assert.deepEqual([out.ok, out.sent, out.costUsd], [true, true, null], JSON.stringify(out));
+  assert.deepEqual([out.ok, out.sent, out.costUsd], [true, true, (100 * 2 + 200 * 10) / 1e6], JSON.stringify(out));
   assert.equal(c.calls.length, 1);
+});
+
+// ---------- card api-seam-followups, hardening ----------
+
+test('H1: live takes only the boolean true; any other truthy value is refused', async () => {
+  // No key variable in the env, so only the live check can refuse here.
+  await withEnv({}, () => {
+    for (const live of ['yes', 'false', 1, {}, []]) assert.throws(() => createApiCredits({ live }), /live must be true or false/, JSON.stringify(live));
+    assert.doesNotThrow(() => createApiCredits({ live: undefined, transport: ok200, stateDir: fresh('s'), testKey: KEY }));
+  });
+});
+
+const okLines = (ids) => ids.map((id) => JSON.stringify({ custom_id: id, result: { type: 'succeeded', message: { usage } } })).join('\n');
+
+test('H3: one ledger fault stops no other batch from settling', async () => {
+  let posts = 0;
+  let failNext = false;
+  const rename = (from, to) => { if (failNext) { failNext = false; throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); } renameSync(from, to); };
+  const c = client({ rename, transport: async (req) => {
+    if (req.method === 'POST') { posts += 1; return reply(200, { id: `msgbatch_0${posts}` }); }
+    if (req.path.endsWith('/results')) return reply(200, okLines(req.path.includes('msgbatch_01') ? ['a', 'b'] : ['c', 'd']));
+    return reply(200, { processing_status: 'ended' });
+  } });
+  const pair = (x, y) => [{ custom_id: x, params: body() }, { custom_id: y, params: body() }];
+  assert.equal((await c.api.createBatch({ workload: 'router-judge', requests: pair('a', 'b') })).ok, true);
+  assert.equal((await c.api.createBatch({ workload: 'router-judge', requests: pair('c', 'd') })).ok, true);
+  failNext = true;
+  const out = await c.api.settle();
+  assert.deepEqual([out.ok, out.settled, out.faults, out.open], [true, 1, 1, 0], JSON.stringify(out)); // a faulted row is counted in faults, not in open
+  assert.deepEqual([stateOf(c.stateDir).rows.length, stateOf(c.stateDir).open.length], [1, 1]);
+  assert.deepEqual(out.faulted.map((f) => f.id), [stateOf(c.stateDir).open[0].id], 'the faulted reservation is named');
+});
+
+test('H3b: settle refuses at once, with no call, when prices.json is broken, missing or old: it is no ledger fault', async () => {
+  const dir = fresh('prices');
+  const good = path.join(REPO, '.claude', 'plugins', 'ccv3-mods', 'hooks', 'shared', 'prices.json');
+  const broken = path.join(dir, 'broken.json');
+  writeFileSync(broken, '{');
+  // Old prices: a temp copy dated 46 days before the test clock, so a refresh of the real file cannot change this row.
+  const oldPrices = path.join(dir, 'old.json');
+  writeFileSync(oldPrices, JSON.stringify({ ...JSON.parse(readFileSync(good, 'utf8')), fetchedAt: new Date(NOW - 46 * 86_400_000).toISOString() }));
+  for (const [pricesPath, later] of [[broken, 0], [path.join(dir, 'missing.json'), 0], [oldPrices, 0]]) {
+    const clock = { at: NOW };
+    const c = client({ now: () => clock.at, pricesPath: good, transport: async (req) => (req.method === 'POST' ? reply(200, { id: 'msgbatch_p1' }) : reply(200, { processing_status: 'ended' })) });
+    assert.equal((await c.api.createBatch({ workload: 'router-judge', requests })).ok, true);
+    const sent = c.calls.length;
+    const d = client({ now: () => clock.at + later, pricesPath, stateDir: c.stateDir, transport: async () => reply(200, {}) });
+    const out = await d.api.settle();
+    assert.deepEqual([out.reason, d.calls.length, sent], ['prices', 0, 1], pricesPath);
+    assert.equal(stateOf(c.stateDir).open.length, 1);
+  }
+});
+
+test('H3c: a pool whose ledger cannot be read does not stop the other pool', async () => {
+  const c = client({ transport: async (req) => (req.method === 'POST' ? reply(200, { id: 'msgbatch_p2' }) : req.path.endsWith('/results') ? reply(200, okLines(['a', 'b'])) : reply(200, { processing_status: 'ended', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } })) });
+  assert.equal((await c.api.createBatch({ workload: 'router-judge', requests })).ok, true);
+  writeFileSync(stateFile(c.stateDir, 'A'), '{');
+  const out = await c.api.settle();
+  assert.deepEqual([out.ok, out.settled, out.faults, out.faulted.map((f) => f.pool)], [true, 1, 1, ['A']], JSON.stringify(out));
+});
+
+test('H4: an orphan is found on a later page of the batch list', async () => {
+  const clock = { at: NOW };
+  const filler = Array.from({ length: 100 }, (_, i) => ({ id: `msgbatch_f${i}`, created_at: new Date(NOW + 3 * 3_600_000).toISOString(), request_counts: { succeeded: 2 } }));
+  const found = { id: 'msgbatch_found', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } };
+  const older = { id: 'msgbatch_old', created_at: new Date(NOW - 3_600_000).toISOString(), request_counts: { succeeded: 9 } };
+  const c = client({ now: () => clock.at, transport: async (req) => {
+    if (req.method === 'POST') return reply(502, {});
+    if (req.path.includes('after_id=msgbatch_f99')) return reply(200, { data: [found, older], has_more: false });
+    if (req.path.includes('/v1/messages/batches?')) return reply(200, { data: filler, has_more: true, last_id: 'msgbatch_f99' });
+    return req.path.endsWith('/results') ? reply(200, okLines(['a', 'b'])) : reply(200, { processing_status: 'ended' });
+  } });
+  await c.api.createBatch({ workload: 'router-judge', requests });
+  clock.at = NOW + 20 * 60_000;
+  const out = await c.api.settle();
+  assert.equal(out.settled, 1, JSON.stringify(out));
+  assert.equal(stateOf(c.stateDir).rows[0].batchId, 'msgbatch_found');
+});
+
+test('H4b: the batch list is not trusted to be in order: a page that ends old does not end the search', async () => {
+  const old = { id: 'msgbatch_old', created_at: new Date(NOW - 3_600_000).toISOString(), request_counts: { succeeded: 9 } };
+  const found = { id: 'msgbatch_found', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } };
+  const clock = { at: NOW };
+  const c = client({ now: () => clock.at, transport: async (req) => {
+    if (req.method === 'POST') return reply(502, {});
+    if (req.path.includes('after_id=msgbatch_old')) return reply(200, { data: [found], has_more: false });
+    if (req.path.includes('/v1/messages/batches?')) return reply(200, { data: [old], has_more: true, last_id: 'msgbatch_old' });
+    return req.path.endsWith('/results') ? reply(200, okLines(['a', 'b'])) : reply(200, { processing_status: 'ended' });
+  } });
+  await c.api.createBatch({ workload: 'router-judge', requests });
+  clock.at = NOW + 20 * 60_000;
+  assert.equal((await c.api.settle()).settled, 1);
+});
+
+test('H4c: a failed later page, or a list that never ends, settles nothing and names the orphan', async () => {
+  const fits = { id: 'msgbatch_fit', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } };
+  const far = (id) => ({ id, created_at: new Date(NOW + 3 * 3_600_000).toISOString(), request_counts: { succeeded: 2 } });
+  for (const second of [() => reply(500, {}), () => reply(200, { data: [far('msgbatch_x')], has_more: true, last_id: 'msgbatch_x' })]) {
+    const clock = { at: NOW };
+    // Page 1 holds a batch that fits: a partial list would settle it. Only the whole list may.
+    const c = client({ now: () => clock.at, transport: async (req) => {
+      if (req.method === 'POST') return reply(502, {});
+      if (req.path.includes('after_id=')) return second();
+      if (req.path.includes('/v1/messages/batches?')) return reply(200, { data: [fits, far('msgbatch_y')], has_more: true, last_id: 'msgbatch_y' });
+      return req.path.endsWith('/results') ? reply(200, okLines(['a', 'b'])) : reply(200, { processing_status: 'ended' });
+    } });
+    await c.api.createBatch({ workload: 'router-judge', requests });
+    clock.at = NOW + 20 * 60_000;
+    const out = await c.api.settle();
+    assert.deepEqual([out.settled, out.orphans.length], [0, 1], JSON.stringify(out));
+  }
+});
+
+test('H6: an attached id that does not fit, or that two reservations could share, is named in the settle result', async () => {
+  const mk = () => client({ transport: async (req) => {
+    if (req.method === 'POST') return reply(500, {});
+    if (req.path.endsWith('/results')) return reply(200, okLines(['a', 'b']));
+    return reply(200, { processing_status: 'ended', created_at: new Date(NOW + 1000).toISOString(), request_counts: { succeeded: 2 } });
+  } });
+  const late = client({ transport: async (req) => (req.method === 'POST' ? reply(500, {}) : req.path.endsWith('/results') ? reply(200, okLines(['a', 'b'])) : reply(200, { processing_status: 'ended', created_at: new Date(NOW + 3 * 3_600_000).toISOString(), request_counts: { succeeded: 2 } })) });
+  await late.api.createBatch({ workload: 'router-judge', requests });
+  late.api.attach(stateOf(late.stateDir).open[0].id, 'msgbatch_late');
+  assert.deepEqual((await late.api.settle()).misfit.map((m) => m.batchId), ['msgbatch_late']);
+  const twin = mk();
+  await twin.api.createBatch({ workload: 'router-judge', requests });
+  await twin.api.createBatch({ workload: 'router-judge', requests: requests.map((r) => ({ ...r, params: body({ max_tokens: 999 }) })) });
+  twin.api.attach(stateOf(twin.stateDir).open[0].id, 'msgbatch_twin');
+  const out = await twin.api.settle();
+  assert.deepEqual([out.settled, out.misfit.length], [0, 1], JSON.stringify(out));
+});
+
+test('H8: an amount that is not a safe integer of micro-dollars is refused before any question is offered', async () => {
+  await unknownRow(async ({ stateDir, id, decisions }) => {
+    const { correct, storeConsole } = await import('./api-correct.mjs');
+    assert.equal(correct({ stateDir, id, usd: 1e12 }).reason, 'amount');
+    assert.equal(storeConsole({ stateDir, pool: 'B', usd: 1e12 }).reason, 'amount');
+    assert.equal(offers(decisions).length, 0, 'no question was offered and no tap was spent');
+  });
+});
+
+test('H5: a typed batch id books only a batch made at the reservation time with the same request count', async () => {
+  const typed = async (createdAt, counts) => {
+    const c = client({ transport: async (req) => {
+      if (req.method === 'POST') return reply(500, {});
+      if (req.path.endsWith('/results')) return reply(200, okLines(['a', 'b']));
+      return reply(200, { processing_status: 'ended', created_at: createdAt, request_counts: counts });
+    } });
+    await c.api.createBatch({ workload: 'router-judge', requests });
+    assert.equal(c.api.attach(stateOf(c.stateDir).open[0].id, 'msgbatch_typed').ok, true);
+    return { out: await c.api.settle(), rows: stateOf(c.stateDir).rows.length };
+  };
+  assert.equal((await typed(new Date(NOW + 1000).toISOString(), { succeeded: 2 })).rows, 1, 'the right batch settles');
+  assert.equal((await typed(new Date(NOW + 3 * 3_600_000).toISOString(), { succeeded: 2 })).rows, 0, 'made hours later');
+  assert.equal((await typed(new Date(NOW + 1000).toISOString(), { succeeded: 3 })).rows, 0, 'a different request count');
+  assert.equal((await typed(undefined, undefined)).rows, 0, 'no creation time');
+  assert.equal((await typed(undefined, { succeeded: 2 })).rows, 0, 'no creation time alone');
+  assert.equal((await typed(new Date(NOW + 1000).toISOString(), undefined)).rows, 0, 'no request count alone');
+});
+
+test('H2: a ledger amount above the safe integer range is a bad shape', () => {
+  const dir = fresh('big');
+  const row = { microUsd: 1e26, at: '2026-12-10T00:00:00.000Z', settledAt: '2026-12-10T00:00:01.000Z', status: 'actual' };
+  writeFileSync(stateFile(dir, 'B'), `${JSON.stringify({ version: 1, rows: [row], open: [], console: null })}\n`);
+  assert.throws(() => readState(stateFile(dir, 'B')), /bad shape/);
 });
 
 test('K3: only an explicit send calls once, books the real usage and shows the org', async () => {
