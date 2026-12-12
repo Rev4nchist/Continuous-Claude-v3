@@ -391,6 +391,44 @@ function unwrapPayload(raw: string): string {
 const dropQuotes = (s: string): string => s.replace(/["']/g, '');
 
 /**
+ * Card guard-split-verb-reset: the text a POSIX shell passes on after it reads `s` as words: `'..'` is literal, `".."` keeps its text (a backslash
+ * before " \ $ ` goes), a backslash outside quotes goes, `$'..'` is decoded. The quote-backslash-quote idiom (`bash -c 'git '\''reset'\'' --hard'`) is
+ * the payload `git 'reset' --hard`. dropQuotes keeps the backslash, so that payload read `git \reset\ --hard`, one word. Used as one more payload,
+ * not in place of the old one: a Windows path (`C:\x`) must keep its backslash in the old reading.
+ */
+function unquoteWords(s: string): string {
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "'") {
+      const close = s.indexOf("'", i + 1);
+      out += s.slice(i + 1, close < 0 ? s.length : close);
+      i = close < 0 ? s.length : close + 1;
+    } else if (c === '"') {
+      let k = i + 1;
+      for (; k < s.length && s[k] !== '"'; k += 1) {
+        if (s[k] === '\\' && k + 1 < s.length && '"\\$`'.includes(s[k + 1])) k += 1;
+        out += s[k];
+      }
+      i = k + 1;
+    } else if (c === '$' && s[i + 1] === "'") {
+      let k = i + 2;
+      while (k < s.length && s[k] !== "'") k += s[k] === '\\' ? 2 : 1;
+      out += decodeAnsiC(s.slice(i + 2, k)) ?? s.slice(i + 2, k);
+      i = k + 1;
+    } else if (c === '\\' && i + 1 < s.length) {
+      out += s[i + 1];
+      i += 2;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/**
  * The payload of a segment that is a shell-wrapper invocation, tagged with its interpreter; else null.
  * The trailing args after a quoted payload are part of it, for every shell. pwsh, powershell and cmd join
  * EVERY argument into the command they run (B1). A POSIX payload can run its args too (`bash -c 'eval "$1"'
@@ -399,7 +437,7 @@ const dropQuotes = (s: string): string => s.replace(/["']/g, '');
  * The bare form keeps its quotes: `pwsh -File x.ps1 -C C:\repo commit -m "..."` reads `-C` as -Command (H2)
  * and must stay allowed.
  */
-function matchWrapper(segment: string, tool: string = 'Bash'): { payload: string; shell: WrapperShell } | null {
+function matchWrapper(segment: string, tool: string = 'Bash'): { payload: string; shell: WrapperShell; alt?: string } | null {
   // A redirect before the payload (`bash -c &>log "..."`, `bash -c >log "..."`) would turn the quoted payload into
   // a bare tail whose quotes blank it. Blank the redirects first, so package-install-guard (which reads
   // the same payloads) sees `npm install zz` too.
@@ -415,7 +453,9 @@ function matchWrapper(segment: string, tool: string = 'Bash'): { payload: string
     // (round 2). Accepted false positive: `bash -c echo "rm -rf x"` asks, though it only echoes $0.
     if (!m[1]) {
       const dequote = shell === 'posix' || shell === 'eval' || /^["']/.test(m[3]);
-      return { payload: dequote ? dropQuotes(m[3]) : unwrapPayload(m[3]), shell };
+      // Card guard-split-verb-reset: a POSIX or eval payload with a backslash is also read as the shell words it spells (`'git '\''reset'\'' --hard`).
+      const alt = (shell === 'posix' || shell === 'eval') && /\\/.test(m[3]) ? unquoteWords(m[3]) : undefined;
+      return { payload: dequote ? dropQuotes(m[3]) : unwrapPayload(m[3]), shell, alt };
     }
     if (!m[2]?.trim()) return { payload: unwrapPayload(m[1]), shell };
     // pwsh and cmd join their args into one command. A POSIX tail is $0, $1, ...: it runs only through
@@ -734,6 +774,260 @@ export function normalizeEscapes(s: string, tool: string): string {
 /** The text with a Bash continuation joined by a space, as before card guard-split-word. An extra reading, so no old match is lost. */
 function spaceJoined(s: string, tool: string): string {
   return tool === 'PowerShell' ? normalizeEscapes(s, tool) : s.replace(/\\\r?\n/g, ' ');
+}
+
+/**
+ * Card guard-split-verb-reset: a quote or backslash split INSIDE one shell word (`re''set`, `'reset'`, `re\set`, `$'\x72eset'`) is one word
+ * to the shell, but every verb row reads the raw letters, and the quote strip empties a quoted word. The text with such words joined is one
+ * more reading: add-only, so no old match is lost. Only a word whose quoted pieces hold plain word characters is joined. A piece with a space,
+ * a `;`, a `$` or a glob (a commit message, a pattern, a path with spaces) leaves its whole word as typed (a quote or backslash inside a piece is
+ * dropped by the lenient value only, see below), so a message that names
+ * `reset --hard` stays a message, and the join never makes a new separator or glob. One pass, no backtracking: a long run of quote marks costs
+ * a linear read. The word after a heredoc marker (`<<'EOF'`) is never joined: the join would turn a literal body into an expanding one.
+ * Each word has two values. The exact one is what the shell does once: `\x` is `x`, `$'\x72'` is `r`, a NUL ends a `$'..'` string, a PowerShell
+ * backtick-u{72} is `r`. The lenient one drops every quote and backslash: it is the word a second shell pass sees (`eval git re\\set` is
+ * `eval git re\set`, and eval joins that again). A word takes its exact value, and its lenient value only when the exact one is not plain.
+ * Mode `apart` (PowerShell): a word that starts with a quoted piece ends after that piece (`'reset'--hard` is `reset` and `--hard`), so the
+ * join keeps a space there; the plain mode glues them and misses the flag. PowerShell also reads the curly quotes (U+2018 to U+201F) as quote
+ * marks, and `@'` or `@"` ending its line as a here-string argument.
+ */
+const SPLIT_SAFE = /^[\w.\-/=:@+,%~^]*$/;
+const SPLIT_BREAK = /[\s;&|()<>]/;
+const HEREDOC_MARK = /<<-?$/;
+const CURLY_SINGLE = /[\u2018\u2019\u201a\u201b]/g;
+const CURLY_DOUBLE = /[\u201c\u201d\u201e\u201f]/g;
+const ANSI_C_SIMPLE: Record<string, string> = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+const PS_ESCAPES: Record<string, string> = { '0': '\0', a: '\x07', b: '\b', e: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+const NESTING_LIMIT = 32; // `$( )` inside `"..."` inside `$( )` ...: past this the quote counts as open and the word stays as typed
+const OPEN_LIMIT = 64; // quotes that may stay open before the join stops for the rest of the text (each one costs a scan to the end)
+
+export interface JoinMode { apart?: boolean }
+interface Piece { end: number; exact: string | null; lenient: string | null } // end -1: the quote never closes
+const OPEN: Piece = { end: -1, exact: null, lenient: null };
+const plain = (value: string | null): string | null => (value !== null && SPLIT_SAFE.test(value) ? value : null);
+const bare = (body: string): string => body.replace(/['"\\`]/g, '');
+
+/** The text of a `$'...'` body, or null when it holds an escape this reading does not know. Bash ends the string at a NUL. */
+function decodeAnsiC(body: string): string | null {
+  let out = '';
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (c !== '\\') { out += c; continue; }
+    const n = body[i + 1];
+    if (n === undefined) return null;
+    if (n in ANSI_C_SIMPLE) { out += ANSI_C_SIMPLE[n]; i += 1; continue; }
+    const hex = /^(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))/.exec(body.slice(i + 1, i + 10));
+    if (hex) {
+      const code = parseInt(hex[1] ?? hex[2] ?? hex[3], 16);
+      if (code === 0) return out;
+      if (code > 0x10ffff) return null;
+      out += String.fromCodePoint(code); i += hex[0].length; continue;
+    }
+    const oct = /^[0-7]{1,3}/.exec(body.slice(i + 1, i + 4));
+    if (oct) {
+      const code = parseInt(oct[0], 8) & 0xff; // bash keeps the low byte of \NNN
+      if (code === 0) return out;
+      out += String.fromCharCode(code); i += oct[0].length; continue;
+    }
+    return null;
+  }
+  return out;
+}
+
+/** The text of a PowerShell "..." body without a variable: a backtick escape is its character, and backtick-u{72} is a code point. */
+function decodePsDouble(body: string): string | null {
+  let out = '';
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (c === '$') return null;
+    if (c !== '`') { out += c; continue; }
+    const n = body[i + 1];
+    if (n === undefined) return null;
+    if (n === 'u' && body[i + 2] === '{') {
+      const close = body.indexOf('}', i + 3);
+      const hex = close < 0 ? '' : body.slice(i + 3, close);
+      if (!/^[0-9a-fA-F]{1,6}$/.test(hex)) return null;
+      const code = parseInt(hex, 16);
+      if (code === 0 || code > 0x10ffff) return null;
+      out += String.fromCodePoint(code); i = close; continue;
+    }
+    out += PS_ESCAPES[n] ?? n; i += 1;
+  }
+  return out;
+}
+
+/**
+ * The index just after the `)` that closes a `$(` whose body starts at `from` (text length when none). Quotes inside it are read as the shell
+ * does, with its escape character: a backslash in Bash, a backtick in PowerShell (`"$(Test-Path "C:\")"` is a closed string there).
+ */
+function endOfParen(text: string, from: number, esc: string, depth: number): number {
+  let level = 1;
+  let k = from;
+  while (k < text.length && level > 0) {
+    const c = text[k];
+    if (c === "'") { const e = text.indexOf("'", k + 1); k = e < 0 ? text.length : e + 1; continue; }
+    if (c === '"') { const e = endOfDouble(text, k, esc, depth + 1); k = e < 0 ? text.length : e + 1; continue; }
+    if (c === esc) { k += 2; continue; }
+    // A comment runs to the end of its line, so a `)` or a quote in it counts for nothing.
+    if (c === '#' && (k === from || /\s/.test(text[k - 1]))) { const e = text.indexOf('\n', k); k = e < 0 ? text.length : e; continue; }
+    if (esc === '\\' && c === '$' && text[k + 1] === "'") { // a Bash ANSI-C string: a backslash escapes the quote inside it
+      k += 2;
+      while (k < text.length && text[k] !== "'") k += text[k] === '\\' ? 2 : 1;
+      k += 1;
+      continue;
+    }
+    if (esc === '\\' && c === '`') { const e = text.indexOf('`', k + 1); k = e < 0 ? text.length : e + 1; continue; }
+    if (c === '(') level += 1;
+    else if (c === ')') level -= 1;
+    k += 1;
+  }
+  return k;
+}
+
+/** The index of the quote that closes the `"` at `open` (-1 when none). A `$( )` or a Bash backtick pair inside holds its own quotes. */
+function endOfDouble(text: string, open: number, esc: string, depth: number): number {
+  if (depth > NESTING_LIMIT) return -1;
+  let k = open + 1;
+  while (k < text.length) {
+    const c = text[k];
+    if (c === '"') return k;
+    if (c === esc) { k += 2; continue; }
+    if (c === '$' && text[k + 1] === '(') { k = endOfParen(text, k + 2, esc, depth); continue; }
+    if (c === '`' && esc === '\\') { const e = text.indexOf('`', k + 1); if (e < 0) return -1; k = e + 1; continue; }
+    k += 1;
+  }
+  return -1;
+}
+
+function readSingle(text: string, i: number): Piece {
+  const close = text.indexOf("'", i + 1);
+  if (close < 0) return OPEN;
+  const body = text.slice(i + 1, close);
+  return { end: close + 1, exact: plain(body), lenient: plain(bare(body)) };
+}
+
+function readDouble(text: string, open: number, bash: boolean): Piece {
+  const close = endOfDouble(text, open, bash ? '\\' : '`', 0);
+  if (close < 0) return OPEN;
+  const body = text.slice(open + 1, close);
+  return { end: close + 1, exact: plain(bash ? body : decodePsDouble(body)), lenient: plain(bare(body)) };
+}
+
+function readAnsiC(text: string, i: number): Piece {
+  let k = i + 2;
+  while (k < text.length && text[k] !== "'") k += text[k] === '\\' ? 2 : 1;
+  if (k >= text.length) return OPEN;
+  const body = text.slice(i + 2, k);
+  // The lenient value reads the decoded text: `$'re\x5cset'` is `re\set` for the shell, and a second pass joins that to `reset`.
+  return { end: k + 1, exact: plain(decodeAnsiC(body)), lenient: plain(bare(decodeAnsiC(body) ?? body)) };
+}
+
+/** A PowerShell here-string used as an argument: the opener ends its line (blanks allowed), the closer starts a line. */
+function readHereString(text: string, i: number): Piece | null {
+  const quote = text[i + 1];
+  if (text[i] !== '@' || (quote !== "'" && quote !== '"')) return null;
+  let nl = i + 2; // walk the blanks (a search for the line end would rescan the rest of the text for every word that starts with @')
+  while (text[nl] === ' ' || text[nl] === '\t') nl += 1;
+  if (text[nl] === '\r') nl += 1;
+  if (text[nl] !== '\n') return null;
+  const close = text.indexOf(`\n${quote}@`, nl);
+  if (close < 0) return OPEN;
+  const body = text.slice(nl + 1, close).replace(/\r$/, '');
+  return { end: close + 3, exact: plain(quote === '"' && body.includes('$') ? null : body), lenient: plain(bare(body)) };
+}
+
+/** A Bash backslash outside quotes: the next character is plain. */
+function readEscape(text: string, i: number): Piece {
+  const next = i + 1 < text.length ? text[i + 1] : null;
+  return { end: i + 2, exact: next === null ? null : plain(next), lenient: next === null ? null : plain(/['"\\]/.test(next) ? '' : next) };
+}
+
+/** True when the word at `start` follows `<<` or `<<-` (blanks between are skipped). */
+function followsHeredocMark(text: string, start: number): boolean {
+  let j = start;
+  while (j > 0 && (text[j - 1] === ' ' || text[j - 1] === '\t')) j -= 1;
+  return HEREDOC_MARK.test(text.slice(Math.max(0, j - 3), j));
+}
+
+/** One piece of the word at `i`. A bare character is its own piece. */
+function readPiece(text: string, i: number, first: boolean, bash: boolean): Piece | null {
+  const c = text[i];
+  if (c === "'") return readSingle(text, i);
+  if (c === '"') return readDouble(text, i, bash);
+  if (bash && c === '$' && text[i + 1] === '"') return readDouble(text, i + 1, bash);
+  if (bash && c === '$' && text[i + 1] === "'") return readAnsiC(text, i);
+  if (!bash && c === '@' && (first || '=:,'.includes(text[i - 1]))) { const here = readHereString(text, i); if (here) return here; }
+  if (bash && c === '\\') return readEscape(text, i);
+  return null;
+}
+
+export function joinSplitWords(input: string, tool: string, mode: JoinMode = {}): string {
+  if (typeof input !== 'string') return input;
+  const bash = tool !== 'PowerShell';
+  const text = bash ? input : input.replace(CURLY_SINGLE, "'").replace(CURLY_DOUBLE, '"');
+  if (!/['"\\]/.test(text)) return text;
+  const out: string[] = [];
+  const n = text.length;
+  let i = 0;
+  let opens = 0; // quotes that did not close so far
+  while (i < n) {
+    if (SPLIT_BREAK.test(text[i])) { out.push(text[i]); i += 1; continue; }
+    const start = i;
+    let exact: string | null = followsHeredocMark(text, start) ? null : '';
+    let lenient: string | null = exact;
+    let touched = false; // a quote or a backslash was read
+    let apartAfter = false;
+    while (i < n && !SPLIT_BREAK.test(text[i])) {
+      const at = i;
+      const piece = readPiece(text, at, at === start, bash);
+      if (piece === null) { // a bare character
+        const ch = plain(text[at]);
+        exact = exact === null || ch === null ? null : exact + ch;
+        lenient = lenient === null || ch === null ? null : lenient + ch;
+        i += 1;
+        continue;
+      }
+      touched = true;
+      if (piece.end < 0) {
+        // The quote did not close in this reading. The word stays as typed, and the reading goes on after the quote mark: a quote that
+        // this scan misread must not stop every later join (`echo "$(echo #)"` then `git 're'set` joined nothing). The number of tries is
+        // capped, so a text made of open quotes costs a few scans to its end, not one for each quote mark.
+        exact = null;
+        lenient = null;
+        opens += 1;
+        if (opens > OPEN_LIMIT) { i = n; break; }
+        i = at + 1;
+        continue;
+      }
+      exact = exact === null || piece.exact === null ? null : exact + piece.exact;
+      lenient = lenient === null || piece.lenient === null ? null : lenient + piece.lenient;
+      i = piece.end;
+      const leadingQuote = at === start && (text[at] === "'" || text[at] === '"');
+      if (mode.apart && !bash && leadingQuote && i < n && !SPLIT_BREAK.test(text[i])) { apartAfter = true; break; }
+    }
+    const value = exact ?? lenient;
+    out.push(!touched || value === null ? text.slice(start, Math.min(i, n)) : value);
+    if (apartAfter) out.push(' ');
+  }
+  return out.join('');
+}
+
+/** PowerShell: a backtick before a dash, dot or underscore keeps its character (git reset `--hard runs --hard). normalizeEscapes drops that pair whole,
+ *  so this is one more reading beside it, not a change of it. */
+function keepEscapedDash(text: string): string {
+  return text.replace(/`\r?\n/g, ' ').replace(/`([\w.\-])/g, '$1').replace(/`./g, '');
+}
+
+/**
+ * Every joined reading of one command, for the three places that read the shell text. A caller reads them with the unchanged text
+ * (a Set in two places, an array in namesGuardedVerb), so a command with no split word pays for none of them. Bash: the text and its continuation-joined form, each joined once (2 readings).
+ * PowerShell: those two, each also in mode apart, and the backtick-dash reading with its joins (up to 6).
+ */
+function splitViews(command: string, joined: string, tool: string): string[] {
+  const ps = tool === 'PowerShell';
+  const texts = ps ? [command, joined, keepEscapedDash(command)] : [command, joined];
+  const modes: JoinMode[] = ps ? [{}, { apart: true }] : [{}];
+  return texts.flatMap((text) => modes.map((mode) => joinSplitWords(text, tool, mode)));
 }
 
 // Every segment row names one of these. A line without them is not read further.
@@ -1182,10 +1476,12 @@ const RAW_ONLY = [/(?:>|of=)\s*\/dev\/(?:sd|nvme|disk|hd)/i, /\[(?:System\.)?IO\
 
 /**
  * Card guard-raw-text-backstop: a guarded verb in the text as typed, or in the text the shell reads after it joins
- * continuations (`git res\<newline>et` runs reset). Two views, so a join can only add an ask.
+ * continuations (`git res\<newline>et` runs reset). Two views, so a join can only add an ask. Card guard-split-verb-reset adds the
+ * split-word readings of splitViews (`git re''set` runs reset).
  */
 function namesGuardedVerb(command: string, tool: string): boolean {
-  return [command, normalizeEscapes(command, tool)]
+  const joined = normalizeEscapes(command, tool);
+  return [command, joined, ...splitViews(command, joined, tool)]
     .some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view)))
       || RAW_ONLY.some((p) => p.test(view)));
 }
@@ -1260,6 +1556,7 @@ function readCommand(command: string, depth: number, tool: string, heredocs: boo
   let hit: string | null = null;
   let failed: string | null = null;
   if (depth === 0) lineDeadline = 0; // a stop inside the line reading leaves it set: a payload read must not see it
+  if (depth === 0) payloadMemo.clear(); // one depth-0 call, one memo (a stop leaves entries behind: the next call starts clean)
   if (depth > 0 && lineDeadline && performance.now() > lineDeadline) return LINE_BUDGET_PATTERN;
   // The size bar reads the WHOLE command, before anything walks it (card guard-size-bar-fix). A payload is never longer than its
   // command, so over the bar the extra reading runs at no depth and a large nested command costs what the other readings cost.
@@ -1370,21 +1667,31 @@ function classifyShell(command: string, depth: number, tool: string, heredocs = 
   const hit = classifyText(command, depth, tool, heredocs);
   if (hit || typeof command !== 'string') return hit;
   const joined = normalizeEscapes(command, tool);
-  const variants = [...new Set([command, joined, spaceJoined(command, tool)])];
+  // Card guard-split-verb-reset: the same text with each split word joined (`re''set` as `reset`), also after the continuation join.
+  const oldVariants = new Set([command, joined, spaceJoined(command, tool)]);
+  const variants = [...new Set([...oldVariants, ...splitViews(command, joined, tool)])];
   for (const text of variants.slice(1)) {
     const joinedHit = classifyText(text, depth, tool, heredocs);
     if (joinedHit) return joinedHit;
   }
   if (!/[<>]/.test(command)) return null;
-  let lastBare = command;
+  let lastBare = command; // the old readings keep their own "last" text, so the fail-closed row asks exactly as before
+  const joinBares: string[] = []; // each stripped joined reading is checked too: a join must not replace a text that asked
   for (const text of variants) {
     const bare = stripRedirects(text, tool);
     if (bare === text) continue;
-    lastBare = bare;
+    if (oldVariants.has(text)) lastBare = bare;
+    else joinBares.push(bare);
     const bareHit = classifyText(bare, depth, tool, heredocs);
     if (bareHit) return bareHit;
   }
-  return unparsedRedirect(lastBare);
+  const unparsed = unparsedRedirect(lastBare);
+  if (unparsed) return unparsed;
+  for (const bare of joinBares) {
+    const hit = unparsedRedirect(bare);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /**
@@ -1398,7 +1705,7 @@ export function classifyQuotesKept(command: string, tool: string = 'Bash'): stri
   if (!command || typeof command !== 'string') return null;
   const patterns = tool === 'PowerShell' ? [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS] : DESTRUCTIVE_PATTERNS;
   const joined = normalizeEscapes(command, tool);
-  for (const text of new Set([command, joined, spaceJoined(command, tool)])) {
+  for (const text of new Set([command, joined, spaceJoined(command, tool), ...splitViews(command, joined, tool)])) {
     const scan = normalizeGitGlobalOptions(normalizeGitWrappers(text));
     for (const p of patterns) if (p.re.test(scan)) return p.name;
     // The segment table (Fabric calls) too. Each quote mark becomes a break, so a call inside quotes
@@ -1411,6 +1718,20 @@ export function classifyQuotesKept(command: string, tool: string = 'Bash'): stri
     }
   }
   return null;
+}
+
+/**
+ * Card guard-split-verb-reset: classifyShell reads one command in up to nine ways (PowerShell; Bash five), and most ways hold the same wrapper payload, so
+ * each payload was read once per way and once per level (the cost grew with the product). The answer for one payload text at one depth
+ * is the same in every way, so it is kept for the length of one depth-0 call. A throw is not kept, so it reaches the caller each time.
+ */
+const payloadMemo = new Map<string, string | null>();
+function readPayload(text: string, depth: number, tool: string, heredocs: boolean): string | null {
+  const key = `${depth}\u0000${tool}\u0000${heredocs ? 1 : 0}\u0000${text}`;
+  if (payloadMemo.has(key)) return payloadMemo.get(key) ?? null;
+  const hit = classifyDestructive(text, depth, tool, heredocs);
+  payloadMemo.set(key, hit);
+  return hit;
 }
 
 function classifyText(command: string, depth: number, tool: string, heredocs = true): string | null {
@@ -1440,11 +1761,11 @@ function classifyText(command: string, depth: number, tool: string, heredocs = t
     if (interpHit) return interpHit;
     // A powershell/pwsh payload runs as PowerShell, whichever tool launched it.
     const payloads = [
-      ...wrapped.flatMap((w) => (w ? [{ text: w.payload, tool: w.shell === 'powershell' ? 'PowerShell' : tool }] : [])),
+      ...wrapped.flatMap((w) => (w ? [{ text: w.payload, tool: w.shell === 'powershell' ? 'PowerShell' : tool }, ...(w.alt && w.alt !== w.payload ? [{ text: w.alt, tool }] : [])] : [])),
       ...substitutions.map((s) => ({ text: s, tool })),
     ];
     for (const payload of payloads) {
-      const inner = classifyDestructive(payload.text, depth + 1, payload.tool, heredocs);
+      const inner = readPayload(payload.text, depth + 1, payload.tool, heredocs);
       if (inner) return inner;
     }
   }
