@@ -106,8 +106,12 @@ function New-Case([string]$name, [int]$recheckExit = 0, [switch]$Sleep, [string]
     'echo %~1| findstr /c:"land-recheck" >nul && goto lr',
     'echo %~1| findstr /c:"land-none-check" >nul && goto ln',
     'echo %~1| findstr /c:"migration-gate" >nul && goto mg',
+    'echo %~1| findstr /c:"land-wrap" >nul && goto lw',
     'echo stub node: unexpected arguments: %* 1>&2',
     'exit /b 9',
+    ':lw',
+    'echo no open run',
+    'exit /b 0',
     ':rs',
     'type "%~dp0status.json"',
     'exit /b 0',
@@ -144,13 +148,22 @@ function New-Case([string]$name, [int]$recheckExit = 0, [switch]$Sleep, [string]
       'if %n% LEQ %max% exit /b 1',
       'goto pass',
       ':wl',
+      'if exist "%~dp0wl-fail-after-remove.flag" if exist "%~dp0lock-free-at-cleanup.flag" exit /b 1',
       'if not exist "%~dp0wtlist.txt" goto pass',
       'type "%~dp0wtlist.txt"',
       'exit /b 0',
       ':wr',
+      'if exist "%~dp0wt-half.flag" goto half',
       'if not exist "%~dp0wt-fail.flag" goto pass',
       'if exist "%CCV3_LAND_LOCK%" (echo held> "%~dp0lock-held-at-cleanup.flag") else (echo free> "%~dp0lock-free-at-cleanup.flag")',
       "echo error: failed to delete 'node_modules': Permission denied 1>&2",
+      'exit /b 1',
+      # The half remove: git drops the registration and then cannot delete the folder (real git, then a leftover file).
+      ':half',
+      "`"$realGit`" %*",
+      "mkdir `"$repo\.claude\worktrees\wiring`" 2>nul",
+      "echo left> `"$repo\.claude\worktrees\wiring\left.txt`"",
+      "echo error: failed to delete: Permission denied 1>&2",
       'exit /b 1')
   }
   [pscustomobject]@{ Name = $name; Stub = $stub; Repo = $repo; Merge = (Join-Path $stub 'merge.flag'); MergeLog = (Join-Path $stub 'merge.log') }
@@ -165,6 +178,8 @@ function Set-LandEnv($case, $paths, [string]$staleMin = '') {
   $env:PATH = "$($case.Stub);$oldPath"
   $env:CCV3_LAND_LOCK = $paths.Lock; $env:CCV3_LAND_LOCK_LOG = $paths.Log; $env:CCV3_SYNC_CURSOR = $paths.Cursor
   $env:CLAUDE_CODE_GIT_BASH_PATH = Join-Path $case.Stub 'bash.cmd'
+  $env:CCV3_REAPER_STATE = Join-Path (Split-Path $paths.Lock) 'reaper'   # card land-held-defer: a deferred cleanup writes its marker here, never to ~/.claude
+  $env:CCV3_LAND_HELD_RETRY_SEC = '1'
   if ($staleMin) { $env:CCV3_LAND_LOCK_STALE_MIN = $staleMin } else { Remove-Item Env:\CCV3_LAND_LOCK_STALE_MIN -ErrorAction SilentlyContinue }
   $found = (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
   if ($found -ne (Join-Path $case.Stub 'gh.cmd')) { throw "harness: gh resolves to '$found', not the stub; stopping before any real gh call" }
@@ -353,6 +368,7 @@ try {
   $r = Invoke-Land $c $p @()
   Check 'H1 cursor equals main: SYNC CONFIRMED with the 8 character sha, after LANDED, exit 0' ($r.Code -eq 0 -and $r.Text -match "SYNC CONFIRMED: cursor $($mainSha.Substring(0,8)) equals main" -and $r.Text.IndexOf('LANDED #7') -ge 0 -and $r.Text.IndexOf('LANDED #7') -lt $r.Text.IndexOf('SYNC CONFIRMED'))
   Check 'H1 cursor equals main: the lock is released' (-not (Test-Path $p.Lock))
+  Check 'H1 cursor equals main: the stub Git Bash ran, so the sync step was reached' ($r.Text -match 'stub git bash')
   $c = New-Case 'h2'; $p = New-Paths 'h2'
   Set-Content -LiteralPath $p.Cursor -Value 'aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee' -NoNewline
   $mainSha = "$(git -C $c.Repo rev-parse main)".Trim()
@@ -374,6 +390,27 @@ try {
   $r = Invoke-Land $c $p @()
   Check 'J cleanup failure: exit 0, LANDED and SYNC CONFIRMED printed, a warning names the worktree' ($r.Code -eq 0 -and $r.Text -match 'LANDED #7' -and $r.Text -match 'SYNC CONFIRMED' -and $r.Text -match 'could not remove worktree')
   Check 'J cleanup failure: the cleanup ran after the lock was released' ((Test-Path (Join-Path $c.Stub 'lock-free-at-cleanup.flag')) -and -not (Test-Path (Join-Path $c.Stub 'lock-held-at-cleanup.flag')) -and -not (Test-Path $p.Lock))
+  # J5 (card land-held-defer): a failed remove is a deferred cleanup: DEFERRED in the output, the old line kept, and a marker for the reaper. The worktree and the branch stay.
+  $jMarker = Join-Path (Split-Path $p.Lock) 'reaper\pending\wiring.json'
+  Check 'J5 cleanup failure: the output says DEFERRED and keeps the "could not remove worktree" line' ($r.Text -match 'DEFERRED' -and $r.Text -match 'could not remove worktree')
+  Check 'J5 cleanup failure: a marker for the reaper names the branch and the PR' ((Test-Path -LiteralPath $jMarker) -and (Read-Text $jMarker) -match [regex]::Escape($branch) -and (Read-Text $jMarker) -match '"pr":\s*7')
+  Check 'J5 cleanup failure: the worktree and the local branch are kept' ((Test-Path -LiteralPath (Join-Path $c.Repo '.claude\worktrees\wiring')) -and [bool](git -C $c.Repo branch --list $branch))
+
+  # J6: a remove that fails AFTER git dropped the registration. The reaper cannot retry it, so the land must not say it will.
+  $c = New-Case 'j6' -GitStub -Worktree; $p = New-Paths 'j6'
+  Set-Content -LiteralPath (Join-Path $c.Stub 'wt-half.flag') -Value '1'
+  Set-Content -LiteralPath $p.Cursor -Value "$(git -C $c.Repo rev-parse main)".Trim() -NoNewline
+  $r = Invoke-Land $c $p @()
+  Check 'J6 half remove: exit 0 and the output says clean it by hand, with no promise of a retry' ($r.Code -eq 0 -and $r.Text -match 'no longer registered' -and $r.Text -notmatch 'retries it every hour')
+  Check 'J6 half remove: the merged local branch goes (no worktree holds it)' (-not (git -C $c.Repo branch --list $branch))
+  Check 'J6 half remove: no marker is written' (-not (Test-Path -LiteralPath (Join-Path (Split-Path $p.Lock) 'reaper\pending\wiring.json')))
+
+  # J7: the second worktree list fails after a failed remove. Unknown is not "gone": the folder may still hold its links.
+  $c = New-Case 'j7' -GitStub -Worktree; $p = New-Paths 'j7'
+  Set-Content -LiteralPath (Join-Path $c.Stub 'wl-fail-after-remove.flag') -Value '1'
+  Set-Content -LiteralPath $p.Cursor -Value "$(git -C $c.Repo rev-parse main)".Trim() -NoNewline
+  $r = Invoke-Land $c $p @()
+  Check 'J7 unread worktree list: no "Delete it by hand", and the local branch is kept' ($r.Code -eq 0 -and $r.Text -notmatch 'Delete it by hand' -and $r.Text -notmatch 'no longer registered' -and [bool](git -C $c.Repo branch --list $branch))
 
   # J2-J4: the cleanup step RAISES (the stub lists a worktree path that is too long to resolve). It is still only a warning.
   # The wording says "merged" always, and "and synced" only when the cursor check passed.
@@ -412,7 +449,7 @@ try {
 finally {
   if ($holder -and -not $holder.HasExited) { $holder.Kill() }   # the process this test started above
   $env:PATH = $oldPath
-  Remove-Item Env:\CCV3_LAND_LOCK, Env:\CCV3_LAND_LOCK_LOG, Env:\CCV3_SYNC_CURSOR, Env:\CCV3_LAND_LOCK_STALE_MIN, Env:\CLAUDE_CODE_GIT_BASH_PATH -ErrorAction SilentlyContinue
+  Remove-Item Env:\CCV3_LAND_LOCK, Env:\CCV3_LAND_LOCK_LOG, Env:\CCV3_SYNC_CURSOR, Env:\CCV3_LAND_LOCK_STALE_MIN, Env:\CLAUDE_CODE_GIT_BASH_PATH, Env:\CCV3_REAPER_STATE, Env:\CCV3_LAND_HELD_RETRY_SEC -ErrorAction SilentlyContinue
   $full = [System.IO.Path]::GetFullPath($work)
   if ($full.StartsWith($tmpRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $full -Leaf).StartsWith('land-pr-lock-test-')) {
     Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue

@@ -1,0 +1,13 @@
+{
+  "minChecked": 10,
+  "count": 25,
+  "entries": {
+    "src/runtime/generate_test_params.py::union-attr": 11,
+    "src/runtime/generate_wrappers.py::arg-type": 3,
+    "src/runtime/harness.py::attr-defined": 1,
+    "src/runtime/harness.py::no-untyped-call": 2,
+    "src/runtime/harness.py::no-untyped-def": 4,
+    "src/runtime/mcp_client.py::arg-type": 3,
+    "src/runtime/mcp_client.py::type-arg": 1
+  }
+}

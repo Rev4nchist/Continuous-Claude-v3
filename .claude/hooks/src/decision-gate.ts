@@ -370,8 +370,9 @@ const deny = (pattern: string, why: string, scope: Scope = 'other'): Deny => ({ 
 /** The CCv3 text of base main 7a0e2f34, byte for byte for every branch (seat condition G4, fixer G). F2 is for the app texts only. */
 const openPrWhy = (branch: string, head: string): string =>
   `no "open-pr" decision from Dave for ${branch} at ${head.slice(0, 7)}. Ask him first: run node scripts/github/ship-ask.mjs open-pr --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then open the PR only if he taps "Open draft PR".`;
-const landWhy = (pr: string): string =>
-  `no "land" decision from Dave for PR #${pr}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr} -CleanupOnly.`;
+/** `repo`: the app repo the land named, from landRepoOf (the same value the key is read with); absent for CCv3. */
+const landWhy = (pr: string, repo?: string): string =>
+  `no "land" decision from Dave for PR #${pr}${repo ? ` of ${repo}` : ''}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr}${repo ? ` --repo ${repo}` : ''} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr}${repo ? ` -Repo ${repo} -RepoPath <clone of ${repo}>` : ''} -CleanupOnly.`;
 const pushWhy = (branch: string): string =>
   `no "ship" decision from Dave for the tree you push to ${branch}. Ask him first: run node scripts/github/ship-ask.mjs commit-and-push --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then push only after he taps "Commit and push" (files staged) or "Push only" (nothing staged). The tap is bound to one tree: the staged tree, or HEAD's tree for "Push only". A change after the tap (a merge, a new commit) needs a new tap. Run the ship as a bare commit && push: no redirect, no pipe, no trailing command. Report the result in a separate command.`;
 const PUSH_UNSAFE_WHY = 'a force, delete, mirror, all-branch or tag push can rewrite or remove remote refs, so it stays blocked even with Dave\'s tap. Push without that option. If it is really needed, ask Dave to run it himself.';
@@ -1535,7 +1536,7 @@ interface RawPush { opts: string; args: string; cds: string[]; loose: boolean; u
  */
 type CallKinds = [RegExp, (token: string) => boolean][];
 const PUSH_KINDS: CallKinds = [[PUSH_GIT, isGitToken], [PUSH_SAFE, (t) => isSafeToken(t, PUSH_WRAPPERS)]];
-function pushCallsOf(masked: string, raw: string, atStart: boolean, before: Where = { cds: [], unknown: false, loose: false }, cutView: string = masked, kinds: CallKinds = PUSH_KINDS): RawPush[] {
+function pushCallsOf(masked: string, raw: string, atStart: boolean, before: Where = { cds: [], unknown: false, loose: false }, cutView: string = masked, kinds: CallKinds = PUSH_KINDS, relax = false): RawPush[] {
   const calls: RawPush[] = [];
   for (const [re, valid] of kinds) {
     for (const m of masked.matchAll(re)) {
@@ -1545,7 +1546,7 @@ function pushCallsOf(masked: string, raw: string, atStart: boolean, before: Wher
       const optsStart = tokenStart + m[2].length;
       const end = m.index! + m[0].length;
       const cut = cutView.slice(end).search(ARGS_END_RE);
-      const own = cdsBefore(masked.slice(0, tokenStart), raw.slice(0, tokenStart));
+      const own = cdsBefore(masked.slice(0, tokenStart), raw.slice(0, tokenStart), relax);
       calls.push({
         opts: raw.slice(optsStart, optsStart + m[3].length), args: raw.slice(end, cut < 0 ? raw.length : end + cut),
         cds: [...before.cds, ...own.cds], loose: before.loose || own.loose, unknown: before.unknown || own.unknown,
@@ -1746,13 +1747,15 @@ const plainCdUnquoted = (view: string): string => {
  * echo 'x & git push fork b & rem ' runs the push. Then a third reading (only when blanking changed the text) sees a call inside quotes.
  * The arguments of that call end at the first break in the real text (quotes kept). A double-quoted echo of a push is denied too (accepted over-deny).
  */
-function pushCallsIn(raw: string, cmdExe = false, kinds: CallKinds = PUSH_KINDS): RawPush[] {
+function pushCallsIn(raw: string, cmdExe = false, kinds: CallKinds = PUSH_KINDS, relax = false): RawPush[] {
   const bash = joinContinuations(raw, 'bash');
   const pwsh = joinContinuations(raw, 'pwsh');
   const maskedBash = maskQuoted(bash, 'Bash');
   const maskedPwshOnBash = maskQuoted(bash, 'PowerShell');
   const maskedPwsh = maskQuoted(pwsh, 'PowerShell');
-  const calls = [...pushCallsOf(maskedBash, bash, false, undefined, maskedBash, kinds), ...pushCallsOf(maskedPwsh, pwsh, false, undefined, maskedPwsh, kinds)];
+  // `relax` (the PowerShell tool only, CLI run 1 finding on the card decision-gate-origin-repo-aware): the Bash tool has no Set-Location command, so
+  // its text never earns the one-literal-Set-Location reading of whereAt; the cmd-wrapped views never do either.
+  const calls = [...pushCallsOf(maskedBash, bash, false, undefined, maskedBash, kinds, relax), ...pushCallsOf(maskedPwsh, pwsh, false, undefined, maskedPwsh, kinds, relax)];
   if (cmdExe) {
     const cmdBash = plainCdUnquoted(bash);
     const cmdPwsh = plainCdUnquoted(pwsh);
@@ -1938,7 +1941,7 @@ export function pushShapesOf(raw: string, tool?: string): Shape[] {
   // Fix round 5 (ruling A): a push stays on the list only when the WHOLE text is the strict reading (rawVerdict 'ok').
   const verdict = rawVerdict(raw, tool);
   const offList = verdict === null ? !steadyCommand(raw, tool === 'PowerShell' ? 'pwsh' : 'bash') : verdict.kind !== 'ok';
-  for (const call of pushCallsIn(raw, mayRunUnderCmd(tool))) {
+  for (const call of pushCallsIn(raw, mayRunUnderCmd(tool), PUSH_KINDS, tool === 'PowerShell')) {
     for (const shape of pushShapesFrom(call)) {
       const p = shape.push!;
       if (offList) p.plain = false;
@@ -2319,9 +2322,16 @@ function priorOf(view: string, masks: string[], from: number): Prior {
 const priorId = (p: Prior): string => (p.repos.length === 0 && !p.nonLiteral ? '' : `|GH_REPO=${p.repos.join(',')}${p.nonLiteral ? '$' : ''}`);
 /** The id part of the redirect-aware cut: empty when it equals the base cut. */
 const fullId = (own: Own): string => (own.ftext === own.text ? '' : `|${own.ftext}`);
+/** The values of one flag of a land text, quotes off. */
+const flagValues = (text: string, name: string): string[] => [...text.matchAll(new RegExp(`(?:^|\\s)-${name}(?![\\w-])(?:\\s+|[:=])("[^"]*"|'[^']*'|[^\\s;&|]+)`, 'gi'))].map((m) => m[1].replace(/^["']|["']$/g, ''));
+/** The repo part of a land's id, empty with no -Repo and no -RepoPath: lands of one PR number for two repos are two shapes. */
+const repoId = (text: string): string => {
+  const named = [flagValues(text, 'Repo').join(',').toLowerCase(), flagValues(text, 'RepoPath').join(',')].join('|');
+  return named === '|' ? '' : `|${named}`;
+};
 /** A merge keeps its own command in the id (F1): two merges of one PR and head with different -R values are two shapes. */
 const landId = (shape: Shape, at: Where, own: Own, prior: Prior): string =>
-  `${shape.kind}|${shape.pr}|${shape.sha}${shape.shaBad ? '!' : ''}|${whereId(at)}${shape.kind === 'merge' ? `|${own.ftext}${priorId(prior)}` : ''}`;
+  `${shape.kind}|${shape.pr}|${shape.sha}${shape.shaBad ? '!' : ''}|${whereId(at)}${shape.kind === 'merge' ? `|${own.ftext}${priorId(prior)}` : repoId(own.ftext)}`;
 /** The folders a segment may run in, one `Where` per distinct reading of the cds before it. */
 const distinctWheres = (wheres: Where[]): Where[] => wheres.filter((w, i) => wheres.findIndex((o) => whereId(o) === whereId(w)) === i);
 
@@ -2425,10 +2435,11 @@ function shapesOf(raw: string, tool?: string, parsed?: Deps['parsed'], astOnly =
   }
   const withMergesAndCreates = withAstCreates(withAstMerges(out, parsed, pwshTool), parsed, pwshTool);
   // C2a: a parser land shape that the hand reader already has (same PR, same sha) adds nothing; any other one is one more shape.
-  const seenLand = new Set(withMergesAndCreates.filter((s) => s.kind === 'land').map((s) => `${s.pr}|${s.sha}`));
+  const landKey = (s: Shape): string => `${s.pr}|${s.sha}${repoId(s.ftext ?? s.text ?? '')}`;
+  const seenLand = new Set(withMergesAndCreates.filter((s) => s.kind === 'land').map(landKey));
   // Union mode (the hand reader runs): the hand land shapes already cover every form of the corpus, so the parser adds none (no new deny, no regression of a
   // hand exemption such as a doc append next to a Set-Location). The parser land shapes decide alone under astOnly, the state C2b makes real.
-  const lands = (astOnly ? astLandShapes(parsed, raw, exempt, text, pwshTool) : []).filter((s) => { const k = `${s.pr}|${s.sha}`; if (seenLand.has(k)) return false; seenLand.add(k); return true; });
+  const lands = (astOnly ? astLandShapes(parsed, raw, exempt, text, pwshTool) : []).filter((s) => { const k = landKey(s); if (seenLand.has(k)) return false; seenLand.add(k); return true; });
   return [...withMergesAndCreates, ...lands, ...pushShapesOf(raw, tool)];
 }
 
@@ -2546,7 +2557,7 @@ function moveTo(base: string, target: string, shell: 'bash' | 'pwsh'): string {
  * in the masked view, so a quoted `; cd x` is not one; the target is read from the raw text at the same offsets (both views have the same
  * length). Callers pass the text up to the start of a push: only what runs before it. The same reading as a create or a merge (whereAt).
  */
-const cdsBefore = (masked: string, raw: string): Where => whereAt(cdPositions(masked, raw), masked.length);
+const cdsBefore = (masked: string, raw: string, pushRelax = false): Where => whereAt(cdPositions(masked, raw), masked.length, pushRelax);
 
 /**
  * True when the text between a cd and the shape it runs before (masked, so a quoted break is blank) is NOT joined only by `&&`: a `;`, `||`, `|`, `&`
@@ -2583,7 +2594,7 @@ const NO_FOLDER = /^(?:[-+]|-[PLe@]+|--)$/i;
 const REMOTE_AFTER_BLOCK = /^[^;\r\n]*?\}[^;&|\r\n{]*?\s(?:-[A-Za-z]|@\w)/;
 
 /** Every cd of a masked view with the offset where it ends, and where each popd-like command ends. Read once per view: a segment takes the ones before it. */
-interface CdPositions { cds: { end: number; target: string; piped: boolean }[]; unknown: number[]; masked: string }
+interface CdPositions { cds: { end: number; target: string; piped: boolean; setLoc: boolean }[]; unknown: number[]; masked: string }
 function cdPositions(masked: string, raw: string): CdPositions {
   const cds: CdPositions['cds'] = [];
   const unknown = [...masked.matchAll(new RegExp(UNKNOWN_CD_SOURCE, 'gi'))].map((m) => m.index! + m[0].length);
@@ -2598,18 +2609,28 @@ function cdPositions(masked: string, raw: string): CdPositions {
     const before = masked.slice(0, m.index!);
     const piped = m.groups!.soft !== undefined || /^\||[(`]/.test(m.groups!.hard ?? '') || endsInPipe(before) || insideSubshell(before)
       || JOB_BLOCK.test(withoutClosed(before, CLOSED_BRACES)) || REMOTE_AFTER_BLOCK.test(masked.slice(end));
-    cds.push({ end, target, piped });
+    // The PowerShell cmdlet (Set-Location or its alias sl), not the shared cd name: only it earns the push relaxation of whereAt. It must also
+    // surely run: only the start of the text or a `;` stands before its name. Any other join before it (&&, ||, a pipe, a continued line) can skip it.
+    const name = /^([\s;&|(]*)(?:Set-Location|sl)[ \t]/i.exec(m[0]);
+    cds.push({ end, target, piped, setLoc: name !== null && /(?:^|;)\s*$/.test(masked.slice(0, m.index! + name[1].length)) });
   }
   return { cds, unknown, masked };
 }
 
+/** A cd target that is one literal absolute folder: no variable, home, glob, substitution or escape the shell expands. */
+const LITERAL_ABS_DIR = /^(?:'(?:[A-Za-z]:[\\/]|\/)[^']*'|"(?:[A-Za-z]:[\\/]|\/)[^"$`]*"|(?:[A-Za-z]:[\\/]|\/)[^\s$`~*?%'"]*)$/;
+
 /** Where a segment that starts at `from` runs: only a cd that ends before the segment counts, never one in or after it. */
-function whereAt(pos: CdPositions, from: number): Where {
+function whereAt(pos: CdPositions, from: number, pushRelax = false): Where {
   const before = pos.cds.filter((c) => c.end <= from);
+  // Seat ruling 12-09 (push only): ONE unconditional Set-Location to a literal absolute folder, joined to the push by `;` alone, is the final folder.
+  // Nothing else joins (||, |, &, a block, a second cd, a variable path): those stay loose and the push is also judged in the payload cwd.
+  const settled = pushRelax && before.length === 1 && before[0].setLoc && !before[0].piped && LITERAL_ABS_DIR.test(before[0].target)
+    && !pos.unknown.some((end) => end <= from) && /^[ \t]*;[ \t]*$/.test(pos.masked.slice(before[0].end, from));
   return {
     cds: before.map((c) => c.target),
     unknown: pos.unknown.some((end) => end <= from),
-    loose: before.some((c) => c.piped || looseJoin(pos.masked.slice(c.end, from))),
+    loose: !settled && before.some((c) => c.piped || looseJoin(pos.masked.slice(c.end, from))),
   };
 }
 
@@ -3291,8 +3312,31 @@ function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: Hoo
   return ALLOW;
 }
 
+/**
+ * Card decision-gate-origin-repo-aware, part 4: the repo a land of land-pr.ps1 is for. The script takes -Repo (the GitHub repo, default the CCv3 repo)
+ * and -RepoPath (the clone every git step runs in), and checks that they name one repo. The gate reads the repo from the land text, not from the folder
+ * of the session, so the tap of an app PR is found from a CCv3 folder. Fail closed: two -Repo values, a value the shell expands, a -Repo that is not
+ * owner/name, and a -RepoPath whose origin does not name -Repo are denied. No -Repo (or the CCv3 repo) keeps the CCv3 key, as before.
+ */
+function landRepoOf(text: string, deps: Deps, dir: string): { repo?: string } | Deny {
+  const repos = [...new Set(flagValues(text, 'Repo').map((v) => v.toLowerCase()))];
+  const paths = [...new Set(flagValues(text, 'RepoPath'))];
+  const bad = (why: string): Deny => deny('land', `the repo of this land cannot be read from its text (${why}), so its land decision cannot be found. Name one literal -Repo <owner/name> and a -RepoPath whose origin is that repo.`);
+  if (repos.length === 0) return {};
+  if (repos.length > 1) return bad('two -Repo values');
+  const repo = repos[0];
+  if (hasUnexpandedPart(repo) || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repo)) return bad(`-Repo ${repo.slice(0, 60)} is not a literal owner/name`);
+  if (repo === CCV3_REPO) return {};
+  for (const path of paths) {
+    if (hasUnexpandedPart(path)) return bad('-RepoPath holds a variable or a glob');
+    const url = fetchUrlOf(deps, resolve(dir, path), 'origin');
+    if (url === null || keyRepo({ url }) !== repo) return bad(`the origin of -RepoPath ${path.slice(0, 80)} does not name ${repo}`);
+  }
+  return { repo };
+}
+
 /** Land or merge: a land decision for the PR whose label allows it (and whose head is the sha= of its own segment, when the segment has one). */
-function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decision {
+function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, landText = ''): Decision {
   // land-pr.ps1 is CCv3 only. A merge command is gated in a CCv3 checkout, when it names CCv3, or in a covered folder (judgeAppMerge).
   const route = shape.kind === 'merge' ? routeOf(deps, dir, cmd) : 'ccv3';
   if (route === 'app') return judgeAppMerge(shape, deps, dir, cmd);
@@ -3302,9 +3346,12 @@ function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo): Decisio
   const sha = shape.sha ?? undefined;
   // A raw merge with no sha= has no head to compare, so an old tap (a head that has since moved) could land a new head. land-pr.ps1 pins the head itself.
   if (shape.kind === 'merge' && !sha) return deny('merge-no-head', `${shape.pr ? `PR #${shape.pr}` : 'this PR'}: a raw merge command names no head, so Dave's tap cannot be tied to the head that would land. Run land-pr.ps1 -Pr ${shape.pr ?? '<n>'} (it pins the head), or pass the tapped head: gh api .../merge -f sha=<head>, gh pr merge --match-head-commit <head>. The Land question must be tapped first (ship-ask.mjs land --pr ${shape.pr ?? '<n>'} --json).`);
-  const key = decisionKey({ pr: shape.pr });
+  // The land script names its own repo (-Repo, -RepoPath); a merge command keeps the CCv3 key (its repo rules are above).
+  const target = shape.kind === 'land' ? landRepoOf(landText, deps, dir) : {};
+  if ('action' in target) return target;
+  const key = decisionKey({ ...target, pr: shape.pr });
   const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && (!sha || r.head.toLowerCase() === sha));
-  return ok ? ALLOW : deny('land', landWhy(shape.pr));
+  return ok ? ALLOW : deny('land', landWhy(shape.pr, 'repo' in target ? target.repo : undefined));
 }
 
 /** Create in a folder outside CCv3: when covered, "Open draft PR" for (key repo, branch, head). Unlike CCv3, a create from main needs a tap too. */
@@ -3472,7 +3519,10 @@ function judgeAt(s: Shape, deps: Deps, cwd: string, shell: 'bash' | 'pwsh', name
     // No CCv3 folder: a covered folder on the path denies too (R3a).
     return ccv3 ? [deny('position-unknown', POSITION_WHY)] : appPositionAt(deps, all, 'other', s.kind === 'create' ? { sub: 'open-pr' } : { sub: s.kind === 'ready' ? 'ready' : 'merge', pr: s.pr ?? '<pr>' });
   }
-  return dirs.map((d) => (s.kind === 'create' ? judgeCreate(s, deps, d, cmd, input) : s.kind === 'ready' ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd)));
+  // The land text: the shape's own command, else the whole command (a shape from the squashed view holds no text). Part 4 reads -Repo and -RepoPath from it.
+  const whole = readCommand(input);
+  const landText = s.kind === 'land' ? (s.ftext ?? s.text ?? (whole.kind === 'command' ? whole.text : '')) : '';
+  return dirs.map((d) => (s.kind === 'create' ? judgeCreate(s, deps, d, cmd, input) : s.kind === 'ready' ? judgeReady(s, deps, d, cmd) : judgeLand(s, deps, d, cmd, landText)));
 }
 
 /**
@@ -3532,7 +3582,13 @@ function judgePushAt(s: Shape, deps: Deps, cwd: string, shell: 'bash' | 'pwsh', 
   const fromChain: Decision[] = [];
   for (const d of chainOnly) fromChain.push(emit(judgeAppPushAt(s, deps, d, subagent, chained, alone, ctx.flow, c4)));
   const lost = dirs.find(isUnexpanded);
-  if (lost !== undefined) return [unexpandedDeny(deps, [cwd, ...dirs], lost, 'push', 'app-push', softPush(p, subagent))];
+  if (lost !== undefined) {
+    // PowerShell (E2): a variable path in Set-Location may leave the push in a folder the text does not name. The known folders (the payload cwd, the
+    // loose fallback) are judged too, and a deny there wins over the cd-unexpanded warning: the push may run where it would be denied.
+    const known = shell === 'pwsh' ? dirs.filter((d) => !isUnexpanded(d)).map((d) => emit(judgePush(s, deps, d, c4))).filter((d) => d.action === 'deny') : [];
+    if (known.length > 0) return known;
+    return [unexpandedDeny(deps, [cwd, ...dirs], lost, 'push', 'app-push', softPush(p, subagent))];
+  }
   const fixedByDir = p.dir !== null && resolveDir('/a', p.dir, shell) === resolveDir('/b', p.dir, shell);
   if (p.unknown && !fixedByDir) {
     const all = [...new Set([cwd, ...dirs])];
@@ -4117,6 +4173,9 @@ function judgeAppPush(shape: Shape, deps: Deps, dir: string, place: Place, subag
   if (!k.ok && k.why === 'multi-pushurl') return d('push-urls', appPushUrlsWhy(dir, k.remote ?? '', k.keys ?? []));
   if (!k.ok && k.why === 'no-branch') return d('push-target-unresolved', appPushUnresolvedWhy(dir, 'the branch of this push cannot be named (detached HEAD?)'));
   if (!k.ok) return d('push-remote-unresolved', appNameRemoteWhy(deps, dir));
+  // Card decision-gate-origin-repo-aware (seat 12-09): an app repo has its own origin, so the NAME origin is no longer the test. The PUSH url of the
+  // remote decides (the key above is built from the push urls), and a URL typed in the command is the same: the upstream (parcadei) is never a target.
+  if (k.key.toLowerCase().startsWith('parcadei/')) return hardOf(d('push-origin', PUSH_ORIGIN_WHY));
   if (p.src?.startsWith('-')) return d('push-target-unresolved', appPushUnresolvedWhy(dir, `${p.src} is not a ref`));
   // Fix round 3 (critic major 4): a mirror or + push config is push-unsafe like the flag form, before the allow and before the tap.
   const config = pushConfigOf(deps, dir, k.remote, p);

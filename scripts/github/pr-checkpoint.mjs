@@ -757,18 +757,20 @@ function labelNames(text) {
  * (gh resolves the current branch's PR, fork-aware). That call cannot be pinned with -R, and origin here is parcadei, so its
  * answer counts only when the PR url is in DEFAULT_REPO.
  */
-function readPrView() {
+export function readPrView(repo, branchOf = () => git(['branch', '--show-current']).trim()) {
   const none = viewFields('');
   let branch;
-  try { branch = git(['branch', '--show-current']).trim(); } catch { return none; }
+  try { branch = branchOf(); } catch { return none; }
   if (!branch) return none;
   const gh = ghRunner();
-  const pinned = gh(['pr', 'view', branch, '--json', 'labels,number,author', ...REPO_ARGS]);
+  // Card decision-gate-origin-repo-aware (part 2d): a factory app repo names its own repo; no repo keeps DEFAULT_REPO.
+  const pinned = gh(['pr', 'view', branch, '--json', 'labels,number,author', ...repoArgsOf(repo)]);
   if (pinned.status === 0) return viewFields(pinned.stdout);
   const open = gh(['pr', 'view', '--json', 'labels,url,number,author']);
   let url = '';
   try { url = String(JSON.parse(open.stdout).url ?? ''); } catch { /* no JSON: not read */ }
-  return open.status === 0 && url.startsWith(`https://github.com/${DEFAULT_REPO}/pull/`) ? viewFields(open.stdout) : none;
+  // The typed repo may differ in letter case from the url GitHub returns; the `/pull/` boundary keeps another repo with the same prefix out.
+  return open.status === 0 && url.toLowerCase().startsWith(`https://github.com/${(repo ?? DEFAULT_REPO).toLowerCase()}/pull/`) ? viewFields(open.stdout) : none;
 }
 
 const hasMatrix = (configText) => { try { return Boolean(JSON.parse(configText).matrix); } catch { return false; } };
@@ -798,8 +800,8 @@ const PROBE_VIEW_TIMEOUT_MS = 20000;
 const PAID_VIEW_TIMEOUT_MS = 20000;
 
 /** `gh pr view <n>` says the PR is OPEN, a draft, and has that number. Any gh error or odd answer is false. */
-function openDraft(pr) {
-  const r = ghRunner(process.env, PROBE_VIEW_TIMEOUT_MS)(['pr', 'view', String(pr), '--json', 'state,isDraft,number', ...REPO_ARGS]);
+export function openDraft(pr, repo) {
+  const r = ghRunner(process.env, PROBE_VIEW_TIMEOUT_MS)(['pr', 'view', String(pr), '--json', 'state,isDraft,number', ...repoArgsOf(repo)]);
   if (r.status !== 0) return false;
   try { const o = JSON.parse(r.stdout); return o.state === 'OPEN' && o.isDraft === true && o.number === pr; } catch { return false; }
 }
@@ -812,7 +814,7 @@ function probeGate({ opts, view, facts, policy }) {
   return () => {
     if (opts.probe !== true || !Number.isInteger(opts.pr)) return false;
     if (view.number !== null && view.number !== opts.pr) return false;
-    return questionShown(recommend(facts, policy)) && openDraft(opts.pr);
+    return questionShown(recommend(facts, policy)) && openDraft(opts.pr, opts.repo);
   };
 }
 
@@ -820,10 +822,10 @@ function probeGate({ opts, view, facts, policy }) {
  * The live capacity fact (capacity-fact.mjs). It reads the PR comments and, behind the probe gate, may post one "@coderabbitai rate limit" comment, so it
  * runs only when the stamp lets the checkpoint go on. Dependabot: the --dependabot flag, the commit authors or the PR author. Never throws.
  */
-function readCapacity({ now, stamp, view, pr, dependabot, policy, gate }) {
+function readCapacity({ now, stamp, view, pr, dependabot, policy, gate, repo }) {
   if (!stamp) return idleCapacity(now);
   try {
-    return capacityFact({ now, pr, dependabot: dependabot || /dependabot/i.test(view.author), policy, probe: gate, root: workTop() });
+    return capacityFact({ now, pr, dependabot: dependabot || /dependabot/i.test(view.author), policy, probe: gate, root: workTop(), ...(repo ? { repo } : {}) });
   } catch {
     return idleCapacity(now);
   }
@@ -837,7 +839,7 @@ function gatherFacts(configText, stateDir, readMonth = ledgerMonthFiles, opts = 
   const dependabot = isDependabotAuthors(git(['log', '--format=%ae', `${base}..HEAD`]));
   const stamp = readStamp(stateDir);
   // The band needs the labels (risk:high), and the capacity fact needs the PR number. Read the view only when the stamp lets the checkpoint go on.
-  const view = stamp ? readPrView() : viewFields('');
+  const view = stamp ? readPrView(opts.repo) : viewFields('');
   const labels = hasMatrix(configText) && stamp ? { labels: view.labels } : {};
   const now = new Date().toISOString();
   // The engine records join the facts only when a record exists, so a head with none gives the same facts as before (re-cr-rule2).
@@ -848,7 +850,7 @@ function gatherFacts(configText, stateDir, readMonth = ledgerMonthFiles, opts = 
   const policy = opts.policy ?? parsedOr(configText, {});
   const asDependabot = dependabot || opts.dependabot === true;
   const gate = probeGate({ opts, view, facts: { ...facts, dependabot: asDependabot }, policy });
-  const capacity = readCapacity({ now, stamp, view, pr: opts.pr ?? view.number, dependabot: asDependabot, policy, gate });
+  const capacity = readCapacity({ now, stamp, view, pr: opts.pr ?? view.number, dependabot: asDependabot, policy, gate, repo: opts.repo });
   // The blind draw joins the facts only at a rate above 0, so the salt file is never read while sampling is off (the default).
   const sample = sampleFactOf({ pr: opts.pr ?? view.number, policy });
   return { ...facts, capacity, ...(sample ? { blind_sample: sample } : {}) };
@@ -904,11 +906,19 @@ function recordProblem(record) {
 /** Every gh call names the fork: gh otherwise picks the repo from the cwd remotes, where origin is parcadei (review-router.mjs and review-status.mjs pin it too). */
 const REPO_ARGS = ['-R', DEFAULT_REPO];
 
+/**
+ * Card decision-gate-origin-repo-aware (part 2): --apply takes --repo <owner/name> for a factory app PR. Only a plain owner/name is a repo: no flag, no path,
+ * no dot name, no third part. Anything else is refused before a gh call. No repo keeps DEFAULT_REPO (REPO_ARGS), byte for byte.
+ */
+const REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
+export const validRepo = (repo) => typeof repo === 'string' && REPO_NAME.test(repo) && !repo.split('/').some((p) => p === '.' || p === '..');
+const repoArgsOf = (repo) => (repo === undefined ? REPO_ARGS : ['-R', repo]);
+
 const firstLine = (text) => String(text ?? '').trim().split('\n')[0];
 const failed = (error) => ({ ok: false, error });
 
-function readPr(pr, gh) {
-  const r = gh(['pr', 'view', String(pr), '--json', 'isDraft,headRefOid,labels', ...REPO_ARGS]);
+function readPr(pr, gh, repoArgs = REPO_ARGS) {
+  const r = gh(['pr', 'view', String(pr), '--json', 'isDraft,headRefOid,labels', ...repoArgs]);
   if (r.status !== 0) return { error: `Could not read PR #${pr} (${firstLine(r.stderr)}).` };
   try { return JSON.parse(r.stdout); } catch { return { error: `Could not read PR #${pr}: gh gave no JSON.` }; }
 }
@@ -931,10 +941,12 @@ Checkpoint: ${record.pathway} at ${record.head.slice(0, 7)}, chosen in /pathway.
  * pathway-confirmed comment, then mark it ready. A failed label never reaches ready: a ready PR with no label would be routed with no pathway.
  * A failed comment never reaches ready either: the router counts a ready_for_review as a new checkpoint only with that comment (PR D).
  */
-export function applyPathway({ pr, record, gh }) {
+export function applyPathway({ pr, record, gh, repo }) {
   const bad = recordProblem(record);
   if (bad) return failed(bad);
-  const live = readPr(pr, gh);
+  if (repo !== undefined && !validRepo(repo)) return failed(`The repo ${JSON.stringify(repo)} is not an owner/name. No gh call was made.`);
+  const REPO_ARGS = repoArgsOf(repo); // shadows the module default: every call below names the chosen repo
+  const live = readPr(pr, gh, REPO_ARGS);
   if (live.error) return failed(live.error);
   if (live.isDraft !== true) return failed(`PR #${pr} is not a draft, so the pathway is not applied.`);
   if (String(live.headRefOid).toLowerCase() !== record.head.toLowerCase()) {
@@ -960,7 +972,7 @@ function ghRunner(env = process.env, timeout = undefined) {
 
 // ---------- CLI ----------
 
-const VALUE_FLAGS = ['--facts', '--config', '--confirm', '--by', '--body', '--state-dir', '--apply', '--pr', '--repick-since'];
+const VALUE_FLAGS = ['--facts', '--config', '--confirm', '--by', '--body', '--state-dir', '--apply', '--pr', '--repick-since', '--repo'];
 const BOOL_FLAGS = ['--json', '--dependabot', '--probe', '--no-ledger', '--ask-anyway', '--drop-taps'];
 const PATHWAYS = ['none', 'coderabbit', 'both', 'wait'];
 
@@ -985,6 +997,7 @@ function confirmUsage(o) {
 
 function applyUsage(o) {
   if (!/^[1-9]\d*$/.test(o['--apply'])) return '--apply needs a PR number';
+  if (o['--repo'] !== undefined && !validRepo(o['--repo'])) return '--repo needs an owner/name';
   const stray = ['--facts', '--config', '--body', '--by', '--json', '--dependabot', '--probe', '--pr', '--ask-anyway', '--repick-since', '--drop-taps'].find((k) => o[k] !== undefined);
   return stray ? `${stray} is not an --apply flag: it takes --state-dir only` : null;
 }
@@ -992,16 +1005,19 @@ function applyUsage(o) {
 /** --drop-taps takes --pr and nothing else: it reads no facts and no config, only the decision store. */
 function dropUsage(o) {
   if (o['--pr'] === undefined) return '--drop-taps needs --pr <number>';
-  const other = Object.keys(o).find((k) => k !== '--drop-taps' && k !== '--pr');
-  return other ? `${other} is not a --drop-taps flag: it takes --pr only` : null;
+  if (o['--repo'] !== undefined && !validRepo(o['--repo'])) return '--repo needs an owner/name';
+  const other = Object.keys(o).find((k) => !['--drop-taps', '--pr', '--repo'].includes(k));
+  return other ? `${other} is not a --drop-taps flag: it takes --pr and --repo only` : null;
 }
 
 /** A message for bad usage, or null. Checked before anything is read or written. */
-function usageProblem(o) {
+export function usageProblem(o) {
   const confirm = o['--confirm'] !== undefined;
   const apply = o['--apply'] !== undefined;
   if (o['--drop-taps'] === true) return o['--pr'] !== undefined && !/^[1-9]\d*$/.test(o['--pr']) ? '--pr needs a PR number' : dropUsage(o);
   if (o['--pr'] !== undefined && !apply && !/^[1-9]\d*$/.test(o['--pr'])) return '--pr needs a PR number';
+  // --repo (a factory app repo) goes with every mode, the text plan too: each one reads or writes the PR's repo.
+  if (o['--repo'] !== undefined && !validRepo(o['--repo'])) return '--repo needs an owner/name';
   if (confirm && apply) return '--confirm and --apply cannot be combined';
   if (confirm) return confirmUsage(o);
   if (apply) return applyUsage(o);
@@ -1039,7 +1055,7 @@ function inputsOf(o, stateDir, probe = false) {
   const yaml = workFile('.coderabbit.yaml');
   const policy = { ...JSON.parse(configText), path_filters: pathFiltersFrom(existsSync(yaml) ? readFileSync(yaml, 'utf8') : '') };
   const factsFile = o['--facts'];
-  const facts = factsFile ? JSON.parse(readFileSync(factsFile, 'utf8')) : gatherFacts(configText, stateDir, undefined, { dependabot: o['--dependabot'] === true, probe, pr: o['--pr'] === undefined ? null : Number(o['--pr']), policy });
+  const facts = factsFile ? JSON.parse(readFileSync(factsFile, 'utf8')) : gatherFacts(configText, stateDir, undefined, { dependabot: o['--dependabot'] === true, probe, pr: o['--pr'] === undefined ? null : Number(o['--pr']), policy, repo: o['--repo'] });
   if (factsFile && o['--confirm'] !== undefined && !('stamp' in facts)) facts.stamp = readStamp(stateDir);
   if (o['--dependabot']) facts.dependabot = true;
   return { facts, policy };
@@ -1112,7 +1128,7 @@ function runConfirm(o) {
   const args = { result: recommend(facts, policy), facts, pathway: o['--confirm'], by: o['--by'], bodySha: bodyHash(bodyText) };
   const pr = o['--pr'] === undefined ? null : Number(o['--pr']);
   const ledger = ledgerOn(policy);
-  const check = ledger && confirmProblem(args) === null ? ledgerConfirmCheck({ pr, head: facts.head, pathway: args.pathway, by: args.by, result: args.result, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : { problem: null, label: null };
+  const check = ledger && confirmProblem(args) === null ? ledgerConfirmCheck({ pr, repo: o['--repo'], head: facts.head, pathway: args.pathway, by: args.by, result: args.result, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : { problem: null, label: null };
   const problem = confirmProblem(args) ?? check.problem;
   if (problem) return refuse(problem);
   const record = confirmRecord(args);
@@ -1122,16 +1138,16 @@ function runConfirm(o) {
   // The PR is read BEFORE the tap is used (seat option A, CLI run 3). The paid row is then written in the very step that uses the tap up (decisionUse paidRound):
   // a drop of the taps that lands in between leaves no tap, so the confirm is refused and no row exists; a drop after the use removes the row. A pick is confirmed
   // while the PR is a draft (applyPathway needs that), so the draft state says nothing here. A failed read or a moved head: no paid row, the tap is still used.
-  const paidCheck = ledger && args.by === 'dave' ? paidYesCheck({ pr, head: facts.head, pathway: args.pathway, label: check.label }) : null;
+  const paidCheck = ledger && args.by === 'dave' ? paidYesCheck({ pr, repo: o['--repo'], head: facts.head, pathway: args.pathway, label: check.label }) : null;
   let used = null;
   if (ledger && args.by === 'dave') {
     // The tap must be the one that was read (label AND time), and its row must still be a row of the question at THIS clock (a free slot can go while the lock waits).
     const rowNow = (row) => askSpecOf(pr, args.result, '', consumeClock(o, facts)).values[row.label] === args.pathway;
-    used = ledgerUse({ pr, head: facts.head, label: check.label, at: check.at, check: rowNow, returnRow: true, paidRound: paidCheck?.ok === true });
+    used = ledgerUse({ pr, repo: o['--repo'], head: facts.head, label: check.label, at: check.at, check: rowNow, returnRow: true, paidRound: paidCheck?.ok === true });
     if (!used.ok) return refuse(`Dave's tap for ${args.pathway} on PR #${pr} could not be used up (${used.reason}). Nothing was recorded. Call pr_checkpoint {pr} again.`);
   }
   writeFileSync(path.join(stateDir, path.basename(PATHWAY_REL)), `${JSON.stringify(record, null, 2)}\n`);
-  if (ledger && args.by !== 'dave') ledgerUse({ pr, head: facts.head });
+  if (ledger && args.by !== 'dave') ledgerUse({ pr, repo: o['--repo'], head: facts.head });
   // A failure to store the paid yes leaves the record as it is and gives no yes (the model asks again for a paid post).
   const noYes = paidCheck === null ? null : paidCheck.ok ? (used.paid?.ok === true ? null : (used.paid?.reason ?? 'the paid row was not written')) : paidCheck.why;
   if (noYes) console.error(`pr-checkpoint: no paid yes was stored for PR #${pr}: ${noYes}`);
@@ -1144,10 +1160,10 @@ function runConfirm(o) {
  * picked head, or { ok: false, why } (GitHub cannot be read, or the head moved). The row itself is written by decisionUse in the step that uses the tap up, with the stamp
  * of that tap (no tapAt or entry stamp: no row).
  */
-export function paidYesCheck({ pr, head, pathway, label, gh = ghRunner(process.env, PAID_VIEW_TIMEOUT_MS) }) {
+export function paidYesCheck({ pr, repo, head, pathway, label, gh = ghRunner(process.env, PAID_VIEW_TIMEOUT_MS) }) {
   if (pathway !== 'coderabbit' && pathway !== 'both') return null;
   if (capCentsOfLabel(label) === null) return null;
-  const view = gh(['pr', 'view', String(pr), '--json', 'headRefOid,number', ...REPO_ARGS]);
+  const view = gh(['pr', 'view', String(pr), '--json', 'headRefOid,number', ...repoArgsOf(repo)]);
   let live = '';
   try { live = String(JSON.parse(view.stdout).headRefOid ?? '').toLowerCase(); } catch { /* unread */ }
   if (view.status !== 0 || !/^[0-9a-f]{40}$/.test(live)) return { ok: false, why: `the PR head could not be read from GitHub (${firstLine(view.stderr) || 'no answer'})` };
@@ -1162,7 +1178,8 @@ export function paidYesCheck({ pr, head, pathway, label, gh = ghRunner(process.e
  */
 function runDrop(o) {
   const pr = Number(o['--pr']);
-  const r = dropKey({ steps: ['review', 'paid-round'], key: decisionKey({ pr }) });
+  const repo = o['--repo'];
+  const r = dropKey({ steps: ['review', 'paid-round'], key: decisionKey(repo ? { repo, pr } : { pr }) });
   if (!r.ok) return refuse(`the taps of PR #${pr} could not be cleared (${r.reason}). Nothing was dropped.${r.reason === 'unreadable-store' && r.detail ? ` ${r.detail}.` : ''}`);
   console.log(JSON.stringify({ ok: true, dropped: r.dropped }));
 }
@@ -1171,7 +1188,7 @@ function runApply(o) {
   const stateDir = o['--state-dir'] ?? defaultStateDir();
   let record = null;
   try { record = JSON.parse(readFileSync(path.join(stateDir, path.basename(PATHWAY_REL)), 'utf8')); } catch { /* recordProblem names the missing record */ }
-  const r = applyPathway({ pr: o['--apply'], record, gh: ghRunner() });
+  const r = applyPathway({ pr: o['--apply'], record, gh: ghRunner(), repo: o['--repo'] });
   if (!r.ok) return refuse(r.error);
   console.log(`pr-checkpoint: PR #${o['--apply']} labelled ${record.label} and marked ready.`);
 }
@@ -1185,7 +1202,7 @@ function runRecommend(o) {
   const { facts, policy } = inputsOf(o, defaultStateDir(), o['--probe'] === true && o['--json'] === true);
   const result = recommend(facts, policy);
   const asks = o['--json'] && pr !== null && !o['--no-ledger'] && ledgerOn(policy);
-  const ledger = asks ? ledgerStep({ pr, result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : null;
+  const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : null;
   console.log(o['--json'] ? JSON.stringify(ledger ? { ...result, ledger } : result) : renderText(result));
 }
 
@@ -1193,7 +1210,7 @@ function main() {
   const parsed = parseArgs(process.argv.slice(2));
   const bad = parsed.error ?? usageProblem(parsed.opts);
   if (bad) {
-    console.error(`pr-checkpoint: usage: ${bad}. Modes: [--json] [--probe] [--no-ledger] [--ask-anyway] [--pr n] [--repick-since iso] [--dependabot] [--facts f] [--config c] | --confirm <pathway> --by <dave|default|auto> --body <file> [--pr n] [--repick-since iso] [--state-dir d] | --apply <pr> [--state-dir d] | --drop-taps --pr n.`);
+    console.error(`pr-checkpoint: usage: ${bad}. Modes: [--json] [--probe] [--no-ledger] [--ask-anyway] [--pr n] [--repick-since iso] [--dependabot] [--facts f] [--config c] | --confirm <pathway> --by <dave|default|auto> --body <file> [--pr n] [--repick-since iso] [--state-dir d] | --apply <pr> [--state-dir d] | --drop-taps --pr n; --repo owner/name goes with --json, --confirm, --apply and --drop-taps.`);
     process.exit(2);
   }
   const o = parsed.opts;

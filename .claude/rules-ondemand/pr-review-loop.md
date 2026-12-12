@@ -154,12 +154,12 @@ command. A script builds each question, so you do not choose the options or thei
 | Step | Header | Get the question | The first option runs |
 |---|---|---|---|
 | 1 Commit and push | `Commit`, or `Push` when nothing is staged | `node scripts/github/ship-ask.mjs commit-and-push --msg <file> --json` | `git commit -F <file> && pwsh -File scripts/git-safe.ps1 push fork <branch>` in one command. "Push only" runs the push alone |
-| 2 Open the PR | `Open PR` | `node scripts/github/ship-ask.mjs open-pr --json` | `gh api .../pulls -X POST -F draft=true -F body=@<file>` |
+| 2 Open the PR | `Open PR` | `node scripts/github/ship-ask.mjs open-pr --json` (after a gate deny: add `--gate-denied`) | `gh api .../pulls -X POST -F draft=true -F body=@<file>` |
 | 3 Review choice | `PR #<N>` | call `pr_checkpoint {pr}`; with `checkpoint.ledger` true it returns the question | the tool records his pick (call it again after the answer) |
 | 4 Paid round | `Paid round` | `node scripts/github/ship-ask.mjs paid-round --pr <N> --json` | nothing: the first option is "No, keep it free". A Yes row exists only on cr-paid ALLOW; ESCALATE or no verdict gives "No" and "Stop here" |
 | 5 Land | `Land` | `node scripts/github/ship-ask.mjs land --pr <N> --json` | `pwsh -File scripts/github/land-pr.ps1 -Pr <N>` |
 
-- A ship-ask exit code other than 0 means no question can be asked (the reason is on stderr). Do not ask.
+- A ship-ask exit code other than 0 means no question can be asked (the reason is on stderr). Do not ask. "No question needed" means run the draft create alone.
 - The `decision-ledger` hook records only an exact option label. Free text, Esc, a timeout, an empty answer or
   an array records nothing. The hook then says "re-ask n of 2". Ask again, at most 2 times. After that, say
   "Nothing was recorded" and stop. The PR stays a draft.
@@ -173,11 +173,14 @@ command. A script builds each question, so you do not choose the options or thei
 - Standing yes for a draft open (Dave, 12-08; CCv3 only): step 2 needs no tap when pre-pr passed on the seat's GO head. Run the create ALONE, from the
   checkout that holds the stamp, in this form: `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main
   -F body=@<file> -f title=<title>`. The body path is relative, a drive path or `/c/...`, never `/tmp/...`; PowerShell text holds no doubled quote.
+  The gate and `ship-ask.mjs` read the stamp of the folder that runs the call. Change to the card's own worktree in an earlier call.
+  The gate denies a create that runs from another card's worktree, because it reads that card's stamp.
   The gate then checks these, all at once:
   - The folder is a CCv3 checkout, and `fork/<branch>` is the head.
   - The stamp has a time with a zone, is under 24 hours old, and matches the head and the body file.
   - The stamp holds the result rows of a real pre-pr run, and its CLI review ran (or the branch is verified docs-only).
   - A `go` or `go-kept` row is at the head.
+  When the stamp names the head and a GO row is at it, `ship-ask open-pr --json` asks nothing. After a gate deny, ask with `ship-ask open-pr --gate-denied --json`.
   Anything else is denied as before: then ask the Open PR tap. That covers a chained command, `gh pr create`, a skipped review for another reason and a subagent.
   The allow is logged. Land keeps its tap. Known limits, shown to Dave at the Land tap:
   - The GO store and the stamp are plain files. The lock stops tool writes and plain shell text.

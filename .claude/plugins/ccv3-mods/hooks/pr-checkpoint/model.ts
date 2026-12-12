@@ -81,6 +81,26 @@ export const resolveBody = (root: string, body: string): string => (ABSOLUTE.tes
 
 export const engineArgv = (root: string, ...flags: string[]): string[] => ['node', `${root}/${ENGINE_REL}`, ...flags]
 
+/** The upstream owner. A checkout whose origin names it never gets a repo flag: that repo is not ours to act on. */
+const UPSTREAM_OWNER = 'parcadei'
+const ORIGIN_URL = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/
+
+/**
+ * The owner/name of a checkout's github origin url (https or ssh), or null. Null means "keep the default repo": an unreadable or
+ * foreign url, a dot name, the upstream owner, and the default repo itself (so a CCv3 checkout runs the same call as before).
+ */
+export const repoOfOrigin = (url: string): string | null => {
+  const found = ORIGIN_URL.exec(url.trim())
+  if (!found) return null
+  const [owner, name] = [found[1]!, found[2]!]
+  if (name === '.' || name === '..' || owner.toLowerCase() === UPSTREAM_OWNER) return null
+  const repo = `${owner}/${name}`
+  return repo.toLowerCase() === REPO.toLowerCase() ? null : repo
+}
+
+/** `--repo <owner/name>` for the engine's --apply; no repo: no flag. The repo comes from the checkout origin only, never from a tool argument. */
+export const repoFlags = (repo: string | null): string[] => (repo === null ? [] : ['--repo', repo])
+
 /**
  * The facts call of `prepare`: --no-ledger, so the engine writes no offer and counts no miss before the head check has passed.
  * `ledgerArgv` is the second call (after the head check and after a return to draft): it adds the ledger block. `askAnyway` asks the question for
@@ -111,7 +131,7 @@ export const repickSinceOf = (marker: unknown): string | null => {
 }
 
 /** The drop of the taps of a PR returned to draft (the engine deletes the review and paid-round taps, offers and misses of the PR). */
-export const dropTapsFlags = (pr: number): string[] => ['--drop-taps', '--pr', String(pr)]
+export const dropTapsFlags = (pr: number, repo: string | null = null): string[] => ['--drop-taps', '--pr', String(pr), ...repoFlags(repo)]
 export const dropFailedText = (pr: number, why: string): string => `The taps of PR #${pr} could not be cleared (${why}). Nothing was recorded. The PR stays a draft. Tell Dave.`
 /** The re-pick marker had no readable time and its repair could not be saved: the engine keeps rejecting old taps, so nothing is asked. A new call retries. */
 export const markerFailedText = (pr: number): string =>
@@ -127,7 +147,8 @@ export const cleanupOpenText = (pr: number, what: string[]): string =>
 export const cleanupUncheckedText = (pr: number, why: string): string =>
   `PR #${pr} could not be checked before the cleanup (${why}). Nothing was cleaned, asked or recorded. Call pr_checkpoint again.`
 
-export const viewArgv = (pr: number): string[] => ['gh', 'pr', 'view', String(pr), '--json', 'isDraft,headRefOid,headRefName,author,labels,number', '-R', REPO]
+/** The PR read. `repo` is the checkout origin's owner/name (repoOfOrigin); null keeps the CCv3 default. */
+export const viewArgv = (pr: number, repo: string | null = null): string[] => ['gh', 'pr', 'view', String(pr), '--json', 'isDraft,headRefOid,headRefName,author,labels,number', '-R', repo ?? REPO]
 
 /** Whether the `labels` of a gh pr view carry risk:high (the one label the band reads), or null when the list is absent or malformed. */
 export const riskHighOf = (labels: unknown): boolean | null =>
@@ -482,7 +503,7 @@ export const changeStopText = (pr: number): string => `No valid answer came back
 export const undoFailedText = (pr: number, why: string): string => `Could not return #${pr} to draft (${why}). Nothing was changed. Nothing was recorded.`
 export const notDraftText = (pr: number): string => `PR #${pr} is not a draft. The checkpoint applies to a draft PR only. Nothing was recorded.`
 /** `gh pr ready <n> --undo`, run by the mod itself (not a model tool call, so the locks do not see it). */
-export const undoArgv = (pr: number): string[] => ['gh', 'pr', 'ready', String(pr), '--undo', '-R', REPO]
+export const undoArgv = (pr: number, repo: string | null = null): string[] => ['gh', 'pr', 'ready', String(pr), '--undo', '-R', repo ?? REPO]
 /** The free-slot queue drop of a PR returned to draft: the queue must not post `@coderabbitai review` on it. `script` is the queue script path. */
 export const slotDropArgv = (script: string, pr: number): string[] => ['node', script, 'drop', '--pr', String(pr), '--reason', 'returned-to-draft', '--json']
 

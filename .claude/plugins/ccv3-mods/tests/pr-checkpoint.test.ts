@@ -162,8 +162,14 @@ type Opts = {
   viewSeq?: Reply[]
   /** What slot-queue.mjs prints. Unset: a good `add`. */
   slot?: Reply
+  /** What `git remote get-url origin` prints in the checkout. Unset: nothing (an unreadable origin). */
+  origin?: Reply
   /** Replies for the first `--apply` calls, in order; later calls answer by `apply`. */
   applySeq?: Reply[]
+  /** The origin stops reading once the mod has run an engine call with this flag: a later re-read fails. */
+  originLostAfter?: string
+  /** The origin stops reading once the mod has read the PR this many times. */
+  originLostAfterViews?: number
   /** What the mod's own call that returns a ready PR to draft answers. Unset: success. */
   undo?: Reply
   /** What the engine's `--drop-taps` answers (the tap drop of a PR returned to draft). Unset: success. */
@@ -344,6 +350,7 @@ const world = (on: On, opts: Opts = {}) => {
       return done(opts.comments?.shift() ?? OK)
     }
     if (argv[0] === 'gh' && argv[1] === 'pr' && argv[2] === 'ready') return done(opts.undo ?? OK)
+    if (argv[0] === 'git' && argv.includes('get-url')) return done(((opts.originLostAfter && seen.run.some(r => r.argv.includes(opts.originLostAfter!))) || (opts.originLostAfterViews !== undefined && seen.run.filter(r => r.argv[1] === 'pr' && r.argv[2] === 'view').length >= opts.originLostAfterViews) ? undefined : opts.origin) ?? { exitCode: 1, stdout: '', stderr: 'fatal: no such remote' })
     if (argv[0] === 'git' && argv.includes('worktree')) return done(opts.worktrees ?? OK)
     if (argv[0] === 'git' && argv.includes('rev-parse')) {
       const cwd = (e.init as { cwd?: string } | undefined)?.cwd ?? ''
@@ -478,10 +485,10 @@ const counts = (seen: { run: Run[] }) => ({
 })
 
 /** Calls the tool the way the model does and leaves the dialog open for the test to answer. `told` settles when the call ends. */
-const openPane = async ($: Engine) => {
+const openPane = async ($: Engine, input: Rec = {}) => {
   manualDefault = true
   await start($)
-  const told = callTool($, { pr: 7, body: 'pr-body.md' })
+  const told = callTool($, { pr: 7, body: 'pr-body.md', ...input })
   await waitFor(() => lastSeen!.dialogs.length > 0)
   const dialog = lastSeen!.dialogs[0]
   return {
@@ -2708,6 +2715,14 @@ describe('pr-checkpoint: the apply puts the PR in the free-slot queue (T1)', () 
   const withBand = (band: string | null) => ({ json: { stdout: JSON.stringify(engineJson({ auto: { eligible: false, band, reason: 'a person decides' } })) } })
   const ADD_HIGH = ['add', '--pr', '7', '--band', 'HIGH', '--head', HEAD, '--session', SESSION, '--json']
 
+  test('APC1 an app origin of band HIGH makes no queue entry and says why', async ($, on) => {
+    const { seen } = world(on, { ...withBand('HIGH'), origin: { stdout: 'https://github.com/Rev4nchist/factory-scratch-check.git\n' } })
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+    expect(slotRuns(seen)).toEqual([])
+    expect(seen.toasts.filter(text => text.includes('Rev4nchist/factory-scratch-check') && text.includes('CCv3 only')).length).toBe(1)
+  })
+
   test('T1 a HIGH coderabbit apply runs add --band HIGH on the record head, stores the band, and toasts the queue line', async ($, on) => {
     const { seen, store } = world(on, withBand('HIGH'))
     const { pane } = await openPane($)
@@ -3315,7 +3330,8 @@ describe('pr-checkpoint: the watcher raises its asks as dialogs', () => {
     expect(counts(w.seen).comments).toEqual([])
   })
 
-  test('T12 a closed ask is quiet at the next tick, comes back once after 30 minutes, and not after the second close', async ($, on) => {
+  // T12 runs 25 clock ticks through the engine: 811 ms idle, and it outran the kit's 5000 ms at load 76 to 94 (card hooks-vitest-load-timeouts).
+  test('T12 a closed ask is quiet at the next tick, comes back once after 30 minutes, and not after the second close', { timeoutMs: 30_000 }, async ($, on) => {
     const w = world(on, setup({ answer: 'dismiss' }))
     await start($)
     await w.clock.advance(TICK)
@@ -4483,6 +4499,13 @@ describe('pr-checkpoint PR 1 taps: the drop of the taps of a PR returned to draf
   const ledgerCalls = (seen: { run: Run[] }) => seen.run.filter(isLedgerCall).map(r => r.argv.slice(2).join(' '))
   const returned = (over: Parameters<typeof world>[1] = {}) => ({ files: LEDGER, json: autoJson(), store: { 'checkpoint:pr:7': RECORD }, viewSeq: [ready], answer: BACK, ledgerSeq: [ASK, ASK], ...over })
 
+  test('APA1 an app origin: the tap drop of a return to draft is --drop-taps --pr 7 --repo <owner/name>', async ($, on) => {
+    const w = world(on, returned({ origin: { stdout: 'https://github.com/Rev4nchist/factory-scratch-check.git\n' } }))
+    await start($)
+    await call($)
+    expect(drops(w.seen).map(r => r.argv.slice(2).join(' '))).toEqual(['--drop-taps --pr 7 --repo Rev4nchist/factory-scratch-check'])
+  })
+
   test('AM1 a return to draft in the mod: undo, then ONE --drop-taps --pr 7, then the question is built', async ($, on) => {
     const w = world(on, returned())
     await start($)
@@ -5009,6 +5032,24 @@ describe('pr-checkpoint PR 2 group A: the ten items', () => {
       expect(asksOf(w.store)).toEqual([])
     })
 
+    // A record with no repo is an older CCv3 record: the session that grants the round must not give it the identity of its own origin.
+    test('AD5d a round Yes from an app checkout on a record with no repo queues the round like the CCv3 default', async ($, on) => {
+      const w = world(on, round(stateView(), { origin: { stdout: 'https://github.com/Rev4nchist/factory-scratch-check.git\n' } }))
+      await start($)
+      await w.clock.advance(TICK)
+      expect((w.store.get(GRANT) as Rec).round).toBe(4)
+      expect(slotAdds(w.seen).length).toBe(1)
+      expect(asksOf(w.store)).toEqual([])
+    })
+
+    test('AD5e (control) a round Yes on a record that names an app repo queues nothing, wherever it is granted', async ($, on) => {
+      const w = world(on, round(stateView(), { store: { ...watchDoc, 'checkpoint:pr:7': record({ repo: 'Rev4nchist/factory-scratch-check' }) } }))
+      await start($)
+      await w.clock.advance(TICK)
+      expect((w.store.get(GRANT) as Rec).round).toBe(4)
+      expect(slotAdds(w.seen)).toEqual([])
+    })
+
     test('AD5b (control) an opening Yes on an open, same-head PR that is not a draft posts one review request', async ($, on) => {
       const w = world(on, opening(stateView()))
       await start($)
@@ -5387,4 +5428,264 @@ describe('pr-checkpoint PR 2 group A: the ten items', () => {
       expect(w.seen.dialogs.length).toBeGreaterThanOrEqual(1)
     })
   })
+})
+
+// ---- part 2b: the apply call names the repo of the checkout (decision-gate-origin-repo-aware) ----------------------------------------
+// R1 an app repo origin gives --apply <pr> --repo <owner/name>         R2 the upstream (parcadei) origin gives no flag
+// R3 an unreadable origin gives no flag (today's default)               R4 an ssh url is read like an https url
+// R5 an origin that is not github owner/name gives no flag               R6 a model argument never picks the repo
+// R7 the ready lock refuses a raw ready command in an app repo, with or without a repo flag
+describe('pr-checkpoint part 2b: the repo of the apply call comes from the checkout origin', () => {
+  const applyOf = (seen: { run: Run[] }) => seen.run.find(r => r.argv.includes('--apply'))!.argv.slice(2)
+  const press = async ($: Engine) => {
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+  }
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+
+  test('R1 an app repo origin: --apply 7 --repo <owner/name>', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await press($)
+    expect(applyOf(seen)).toEqual(['--apply', '7', '--repo', 'Rev4nchist/factory-scratch-check'])
+  })
+
+  test('R2 the upstream origin (parcadei) never becomes a flag', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: 'https://github.com/parcadei/Continuous-Claude-v3.git\n' } })
+    await press($)
+    expect(applyOf(seen)).toEqual(['--apply', '7'])
+  })
+
+  test("R3 an unreadable origin keeps today's call", async ($, on) => {
+    const { seen } = world(on)
+    await press($)
+    expect(applyOf(seen)).toEqual(['--apply', '7'])
+  })
+
+  test('R4 an ssh origin is read like an https origin', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: 'git@github.com:Rev4nchist/factory-scratch-check.git\n' } })
+    await press($)
+    expect(applyOf(seen)).toEqual(['--apply', '7', '--repo', 'Rev4nchist/factory-scratch-check'])
+  })
+
+  // One world per test: a second world in one test registers its hooks after the first call.
+  for (const [i, url] of ['https://evil.example/o/n.git', 'https://github.com/a/b/c', 'https://github.com/o/..', 'not a url', ''].entries()) {
+    test(`R5.${i + 1} an origin that is not github owner/name gives no flag (${JSON.stringify(url)})`, async ($, on) => {
+      const { seen } = world(on, { origin: { stdout: `${url}\n` } })
+      await press($)
+      expect(applyOf(seen)).toEqual(['--apply', '7'])
+    })
+  }
+
+  test('R6 a repo argument from the model changes nothing', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    manualDefault = true
+    await start($)
+    const told = callTool($, { pr: 7, body: 'pr-body.md', repo: 'evil/other' })
+    await waitFor(() => lastSeen!.dialogs.length > 0)
+    lastSeen!.dialogs[0]!.answer(/coderabbit/i)
+    await told
+    expect(seen.run.flatMap(r => r.argv)).not.toContain('evil/other')
+  })
+
+  test('R7 enforce: a raw ready command is denied in an app repo, with and without a repo flag', async ($, on) => {
+    const { seen } = world(on, { files: CONFIG_ENFORCE, origin: { stdout: APP } })
+    await start($)
+    for (const command of ['gh pr ready 7', 'gh pr ready 7 -R Rev4nchist/factory-scratch-check', 'gh pr ready 7 --repo Rev4nchist/factory-scratch-check']) {
+      const out = (await $.tool.call({ tool: 'Bash', command } as never)) as unknown as { deny?: string }
+      expect(LOCK_DENIED(out), command).toBe(true)
+    }
+    expect(seen.ran).toEqual([])
+  })
+})
+
+// ---- part 2c: the read of the pending checkpoint names the repo of the checkout (seat ruling 12-09, same card) ------------------------
+// V1 an app checkout reads its own PR     V2 the upstream origin keeps the CCv3 repo     V3 an unreadable origin keeps the CCv3 repo
+// V4 a repo argument from the model changes nothing     V5 /pathway reads the app repo too
+describe('pr-checkpoint part 2c: the PR read comes from the checkout origin', () => {
+  const APP_REPO = 'Rev4nchist/factory-scratch-check'
+  const CCV3_REPO = 'Rev4nchist/Continuous-Claude-v3'
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+  const viewRepos = (seen: { run: Run[] }) =>
+    seen.run.filter(r => r.argv[0] === 'gh' && r.argv[1] === 'pr' && r.argv[2] === 'view').map(r => r.argv[r.argv.indexOf('-R') + 1])
+  // A closed dialog is asked again; the press helper closes those too and waits for the call to end.
+  const open = async ($: Engine, input: Rec = {}) => {
+    const { pane } = await openPane($, input)
+    await pane.press({ key: 'dismiss' })
+  }
+
+  test('V1 an app checkout reads its own PR', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await open($)
+    expect(viewRepos(seen)).toEqual([APP_REPO])
+  })
+
+  test('V2 the upstream origin keeps the CCv3 repo', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: 'https://github.com/parcadei/Continuous-Claude-v3.git\n' } })
+    await open($)
+    expect(viewRepos(seen)).toEqual([CCV3_REPO])
+  })
+
+  test('V3 an unreadable origin keeps the CCv3 repo', async ($, on) => {
+    const { seen } = world(on)
+    await open($)
+    expect(viewRepos(seen)).toEqual([CCV3_REPO])
+  })
+
+  test('V4 a repo argument from the model changes nothing', async ($, on) => {
+    const { seen } = world(on)
+    await open($, { repo: 'evil/other' })
+    expect(viewRepos(seen)).toEqual([CCV3_REPO])
+  })
+
+  test('V5 /pathway reads the app repo too', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await start($)
+    await slash($, '7 none --body pr-body.md')
+    expect(viewRepos(seen).length).toBeGreaterThan(0)
+    expect(new Set(viewRepos(seen))).toEqual(new Set([APP_REPO]))
+  })
+})
+
+// ---- part 2e: the engine calls of the tool carry the repo too (seat ruling 12-09: the facts call is in this card) --------------------
+// E1 the facts call carries --repo for an app origin      E2 so does the confirm call      E3 so does the ledger call (checkpoint.ledger on)
+// E4 an upstream or unreadable origin: no engine call carries --repo (a CCv3 checkout is unchanged)
+describe('pr-checkpoint part 2e: the engine facts, ledger and confirm calls name the checkout origin repo', () => {
+  const APP_REPO = 'Rev4nchist/factory-scratch-check'
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+  const engineArgs = (seen: { run: Run[] }) => seen.run.filter(r => r.argv.some(a => a.includes('pr-checkpoint.mjs'))).map(r => r.argv.slice(2))
+  const withRepo = (args: string[]) => args.includes('--repo') && args[args.indexOf('--repo') + 1] === APP_REPO
+  const press = async ($: Engine) => {
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+  }
+
+  test('E1 the facts call carries --repo <owner/name>', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await press($)
+    const facts = engineArgs(seen).filter(a => a.includes('--no-ledger'))
+    expect(facts.length).toBeGreaterThan(0)
+    expect(facts.every(withRepo), JSON.stringify(facts)).toBe(true)
+  })
+
+  test('E2 the confirm call carries --repo <owner/name>', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await press($)
+    const confirm = engineArgs(seen).filter(a => a.includes('--confirm'))
+    expect(confirm.length).toBe(1)
+    expect(withRepo(confirm[0]!), JSON.stringify(confirm)).toBe(true)
+  })
+
+  test('E3 the ledger call carries --repo <owner/name>', async ($, on) => {
+    const LEDGER_ON = { [CONFIG]: JSON.stringify({ checkpoint: { enforce: false, ledger: true } }) }
+    const spec = {
+      header: 'PR #7',
+      question: 'PR #7, band MID, 7 files.\nRecommended: CodeRabbit review.',
+      options: [{ label: 'Keep as draft ($0)', description: 'b' }, { label: 'CodeRabbit review (may cost up to $1.75) (Recommended)', description: 'a' }],
+    }
+    const ledger = { state: 'ask', ask: spec, reasked: 0, text: 'ask' }
+    const { seen } = world(on, { files: LEDGER_ON, origin: { stdout: APP }, json: { stdout: JSON.stringify({ ...engineJson(), ledger }) } })
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    const ledgerCalls = engineArgs(seen).filter(a => a.includes('--json') && !a.includes('--no-ledger'))
+    expect(ledgerCalls.length).toBeGreaterThan(0)
+    expect(ledgerCalls.every(withRepo), JSON.stringify(ledgerCalls)).toBe(true)
+  })
+
+  for (const [name, origin] of [['upstream', 'https://github.com/parcadei/Continuous-Claude-v3.git\n'], ['unreadable', undefined]] as const) {
+    test(`E4 ${name} origin: no engine call carries --repo`, async ($, on) => {
+      const { seen } = world(on, origin ? { origin: { stdout: origin } } : {})
+      await press($)
+      expect(engineArgs(seen).filter(a => a.includes('--repo'))).toEqual([])
+    })
+  }
+})
+
+// ---- card pr-checkpoint-app-repo-ledger: the drop of the taps and the text plan name the checkout origin repo ------------------
+// APA1 a return to draft in an app checkout: --drop-taps carries --repo     APE1 the text plan call of an app checkout carries --repo
+describe('pr-checkpoint: an app checkout names its repo on the tap drop and the text plan', () => {
+  const APP_REPO = 'Rev4nchist/factory-scratch-check'
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+  const engine = (seen: { run: Run[] }) => seen.run.filter(r => r.argv.some(a => a.includes('pr-checkpoint.mjs'))).map(r => r.argv.slice(2))
+
+  test('APE1 a headless command: the text plan call carries --repo <owner/name>', async ($, on) => {
+    const { seen } = world(on, { origin: { stdout: APP } })
+    await start($, false)
+    await slash($, '7 none --body pr-body.md')
+    const calls = engine(seen)
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.every(a => a[a.indexOf('--repo') + 1] === APP_REPO), JSON.stringify(calls)).toBe(true)
+  })
+})
+
+// APB1 the pending checkpoint of an app PR whose origin cannot be read again records nothing     APB2 the same origin records as before
+// originRepoOf answers null for CCv3 AND for a failed read, so a re-read could silently take the CCv3 PR of the same number.
+describe('pr-checkpoint: a pending checkpoint keeps the repo it read', () => {
+  const APP = 'https://github.com/Rev4nchist/factory-scratch-check.git\n'
+  const pending = { pr: 7, body: 'pr-body.md', root: ROOT, result: engineJson(), covers: [], stamp: null, prHead: HEAD, at: NOW, repo: 'Rev4nchist/factory-scratch-check' }
+
+  test('APB3 an origin lost after the confirm: no apply call', async ($, on) => {
+    const w = world(on, { origin: { stdout: APP }, originLostAfter: '--confirm' })
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+    expect(counts(w.seen).confirm).toBe(1)
+    expect(w.seen.run.filter(r => r.argv.includes('--apply'))).toEqual([])
+  })
+
+  test('APB4 an origin lost after the facts call: no ledger call', async ($, on) => {
+    const w = world(on, { files: { [CONFIG]: JSON.stringify({ checkpoint: { enforce: false, ledger: true } }) }, origin: { stdout: APP }, originLostAfter: '--no-ledger' })
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.run.filter(r => r.argv.includes('--json') && !r.argv.includes('--no-ledger') && r.argv.some(a => a.includes('pr-checkpoint.mjs')))).toEqual([])
+  })
+
+  test('APB5 an origin lost after the second PR read: no confirm call', async ($, on) => {
+    const w = world(on, { origin: { stdout: APP }, originLostAfterViews: 2 })
+    const { pane } = await openPane($)
+    await pane.press({ key: 'opt-coderabbit' })
+    expect(counts(w.seen).confirm).toBe(0)
+  })
+
+  const APPLIED = { pr: 7, state: 'applied', head: HEAD, pathway: 'none', label: 'review:none', budget: [0, 0], decided_by: 'dave', via: 'dialog', session: SESSION, at: '2026-11-06T20:55:00.000Z', repo: 'Rev4nchist/factory-scratch-check' }
+  const ledgerOnFiles = { [CONFIG]: JSON.stringify({ checkpoint: { enforce: false, ledger: true } }) }
+  const back = () => ({ files: ledgerOnFiles, store: { 'checkpoint:pr:7': APPLIED }, viewSeq: [{ stdout: JSON.stringify({ isDraft: false, headRefOid: HEAD, headRefName: 'feat/x', author: { login: 'dave' }, labels: [], number: 7 }) }], answer: 'Return to draft and pick again' })
+
+  test('APR1 return to draft of an app PR: the undo and the tap drop name its repo, and no queue entry goes', async ($, on) => {
+    const w = world(on, { ...back(), origin: { stdout: APP } })
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    const undo = w.seen.run.filter(r => r.argv.includes('--undo'))
+    expect(undo.map(r => r.argv[r.argv.indexOf('-R') + 1])).toEqual(['Rev4nchist/factory-scratch-check'])
+    expect(w.seen.run.filter(r => r.argv.includes('--drop-taps')).map(r => r.argv.slice(2).join(' '))).toEqual(['--drop-taps --pr 7 --repo Rev4nchist/factory-scratch-check'])
+    expect(w.seen.run.filter(r => r.argv.includes('returned-to-draft'))).toEqual([])
+  })
+
+  test('APR2 an app record and an unreadable origin: no undo and no tap drop', async ($, on) => {
+    const w = world(on, back())
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.run.filter(r => r.argv.includes('--undo') || r.argv.includes('--drop-taps'))).toEqual([])
+  })
+
+  test('APR3 a stored app pending checkpoint and an unreadable origin: no cleanup runs', async ($, on) => {
+    const w = world(on, { store: { [PENDING]: pending, 'checkpoint:pr:7': APPLIED } })
+    await start($)
+    await slash($, '')
+    expect(w.seen.run.filter(r => r.argv.includes('--drop-taps'))).toEqual([])
+  })
+
+  test('APB6 control for APB4: with a readable origin the ledger call runs once', async ($, on) => {
+    const w = world(on, { files: ledgerOnFiles, origin: { stdout: APP } })
+    await start($)
+    await callTool($, { pr: 7, body: 'pr-body.md' })
+    expect(w.seen.run.filter(r => r.argv.includes('--json') && !r.argv.includes('--no-ledger') && r.argv.some(a => a.includes('pr-checkpoint.mjs'))).length).toBe(1)
+  })
+
+  for (const [name, origin, confirmed] of [['APB1 an unreadable origin', undefined, 0], ['APB2 the same origin', APP, 1]] as const) {
+    test(`${name}: ${confirmed} confirm calls`, async ($, on) => {
+      const w = world(on, { store: { [PENDING]: pending }, answer: /^CodeRabbit/, ...(origin ? { origin: { stdout: origin } } : {}) })
+      await start($)
+      await slash($, '') // the bare command asks about the STORED pending checkpoint; a typed word would read it all again
+      expect(counts(w.seen).confirm).toBe(confirmed)
+    })
+  }
 })

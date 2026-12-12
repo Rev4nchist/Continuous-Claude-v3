@@ -130,14 +130,15 @@ import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
 import { windowsTests } from './test-scripts-list.mjs';
-import { rerunAlone } from './lib/rerun-alone.mjs';
+import { rerunAlone, tapFailure } from './lib/rerun-alone.mjs';
+import { applyFlakeCap } from './lib/node-flake-cap.mjs';
 import { appendGateRows, gateLogPath, gateRows, logsDir } from './lib/gate-log.mjs';
 import { checkSummary } from './lib/pr-summary.mjs';
 import { classify, matchGlob } from './review-router.mjs';
 import { appContractFromMain, parseProof, proofProblems } from './review-status.mjs';
 import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservation, reserveCliSpend } from './cr-paid.mjs';
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
-import { claimCliRun2, noRun2TapText } from './lib/cli-run2.mjs';
+import { claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase, ownerRepo } from './lib/merge-base.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
@@ -490,9 +491,15 @@ export const SURFACES = [
   },
   {
     id: 'config',
-    globs: ['.coderabbit.yaml', 'review-router.config.json', '.claude/project-registry.json'],
+    // Every input of the two gates is listed, REVIEW.md too: it is the list the bot configs copy (card guards-wire-ci).
+    globs: ['.coderabbit.yaml', '.greptile/config.json', 'REVIEW.md', 'review-router.config.json'],
+    gates: [cheapGate('review-skip-sync', 'scripts/ratchets/review-skip-sync.mjs'), nodeTest('router-config-keys', 'scripts/github/review-router-config-keys.test.mjs', 2 * MIN)],
+  },
+  {
+    id: 'registry',
+    globs: ['.claude/project-registry.json'],
     gates: [],
-    manual: 'a config or registry file with no gate of its own: check it by hand (the review router classes it infra)',
+    manual: 'a registry file with no gate of its own: check it by hand (the review router classes it infra)',
   },
   { id: 'templates', globs: ['.claude/templates/**'], gates: [], manual: 'an always-loaded template: the context-budget gate runs anyway; the sync installs it' },
   // The github suite is the longest gate on this machine (real git, child processes and PowerShell).
@@ -536,7 +543,27 @@ export const SURFACES = [
   // Card prepr-tap-table-check. docs/coordination/seat-rules.md has rows generated from STORE_STEP (ship-ask.mjs) and STEPS (lib/decisions.mjs).
   // CI job coordination-db fails on a drifted row (tap-table.test.mjs R1, R18), but the 'coordination' surface above only fires on
   // scripts/coordination/**. PR 882 (c9657a21) passed pre-pr and failed CI for that reason. The check ends in well under a second.
-  { id: 'tap-table', globs: ['scripts/github/ship-ask.mjs', 'scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'], gates: [cheapGate('tap-table-check', 'scripts/coordination/tap-table.mjs', ['--check'])] },
+  // The built static guards (card guards-wire-ci). Each row lists the files its guard reads; CI runs the same commands.
+  { id: 'hook-contract', globs: ['.claude/hooks/src/**', '.claude/hooks/dist/**', '.claude/hooks/package.json', '.claude/settings.json.template', 'scripts/hooks/hook-contract-guard.mjs', 'scripts/hooks/trace-marker-check.mjs', 'scripts/ratchets/hook-contract-template.mjs'], gates: [cheapGate('hook-contract', 'scripts/ratchets/hook-contract-template.mjs')] },
+  {
+    id: 'liveness-predicate',
+    // The GUARDED list of the guard, and the guard itself.
+    globs: ['.claude/hooks/src/shared/db-utils-pg.ts', '.claude/hooks/src/lane-context.ts', 'scripts/coordination/lane.mjs', 'scripts/coordination/render-board.mjs',
+      'opc/scripts/dashboard/routers/file_claims.py', 'opc/scripts/core/cleanup_sessions.py', 'scripts/coordination/t3-to-seat.mjs', 'scripts/coordination/liveness-predicate-guard.mjs'],
+    gates: [cheapGate('liveness-predicate', 'scripts/coordination/liveness-predicate-guard.mjs')],
+  },
+  {
+    id: 'lane-path',
+    globs: ['CONTEXT.md', 'CLAUDE.md', 'COORDINATION.md', 'AGENTS.md', '.claude/hooks/src/**', '.claude/rules-src/**', '.claude/rules-ondemand/**', '.claude/skills/**', 'scripts/coordination/lane-path-guard*'],
+    gates: [cheapGate('lane-path', 'scripts/coordination/lane-path-guard.mjs')],
+  },
+  { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
+  {
+    id: 'opc-lint',
+    globs: ['opc/**', 'scripts/ratchets/opc-lint-*', 'scripts/ratchets/opc-ruff-baseline.json', 'scripts/ratchets/opc-mypy-baseline.json'],
+    gates: [nodeGate('opc-ruff', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'ruff'], { timeoutMs: 3 * MIN }), nodeGate('opc-mypy', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'mypy'], { timeoutMs: 10 * MIN })],
+  },
+  { id: 'tap-table', globs: ['scripts/github/ship-ask.mjs','scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'], gates: [cheapGate('tap-table-check', 'scripts/coordination/tap-table.mjs', ['--check'])] },
   { id: 'sync', globs: ['scripts/sync-to-active*', 'scripts/sync-claude.sh'], gates: [{ id: 'sync-cursor-test', cmd: 'bash', args: ['scripts/sync-to-active-cursor.test.sh'], cwd: '.', timeoutMs: 5 * MIN }] },
   {
     // The same files as the CI job coordination-db (.github/workflows/ccv3-checks.yml), named one by one: a missing file
@@ -1258,6 +1285,10 @@ export function runGate(gate, { root, exec, git }) {
       const env = envPrefix(clean, { primary: primaryRoot(root), status: r.status, summary: summaryLine(out) });
       return { ...result(step, 'FAIL', env ?? withAlso(`exit ${r.status}: ${summaryLine(out)}`, gate, clean), failNotes(clean, root)), ...base };
     }
+    // Card node-gate-tap-fail: a node --test gate that exits 0 still fails on a TAP failure (a describe body or an after hook that throws). The detail does not
+    // start with "exit N: ", so rerunAlone leaves it alone: a failure of a suite itself has no test to run alone.
+    const tapBad = gate.cmd === 'node' && gate.args[0] === '--test' ? tapFailure(clean) : null;
+    if (tapBad) return { ...result(step, 'FAIL', `TAP failure with exit 0: ${tapBad}`, failNotes(clean, root)), ...base };
     if (gate.postCheck) {
       const posts = gate.postCheck.argv.map((a) => git(a));
       const files = posts.flatMap((p) => p.stdout.split(/\r?\n/).filter(Boolean));
@@ -1882,6 +1913,39 @@ function savedReviewFor(e2e, short) {
   return existsSync(e2e) ? readdirSync(e2e).find((n) => new RegExp(`^\\d{4}-\\d{2}-\\d{2}-pre-pr-cr-${short}\\.txt$`).test(n)) : undefined;
 }
 
+/** A run that starts no CLI review: the skip flag, or an app whose contract does not ask for one. */
+const crSkipOf = ({ mode, app, skipCr }) => skipCr || (mode === 'app' && app?.contract?.cli_review !== true);
+
+/**
+ * Will this run ask for Dave's run-2 tap (card prepr-run2-peek)? It reads and writes nothing, and it never uses the tap. { needed, reason, tapped }.
+ * Needed is true only when every exit before the claim that it can read cheaply is ruled out; a read that throws gives 'unknown', and the claim in
+ * reviewUnderLock stays the fail-closed check. Not read here: the usage call (a rate limit, or an estimate over the daily cap).
+ */
+export function peekCliRun2({ root, branch, head, base = 'main', config = null, git = makeGit(root), skip = false, capOverride = null, now = new Date(), ledgerPath = null, guardPaths = undefined, bandDeps = {} }) {
+  try {
+    const paths = guardPaths === undefined ? bothSidePaths(git, `${resolveBaseCommit(git, base)}...HEAD`) : guardPaths;
+    const changed = () => changedFiles(git, base, resolveBaseCommit(git, base)).paths;
+    const noCli = skip
+      || Boolean(answerKeyCheck({ root, paths }))
+      || demotedDecision({ config, changedPaths: config ? changed() : [], head, branch, root, deps: bandDeps }).skip;
+    let runs = null;
+    try { runs = readCounter(crPaths(root, branch, base).counter, branch).runs; } catch { /* unknown */ }
+    const needed = run2Needed({
+      skip: noCli,
+      savedHead: Boolean(savedReviewFor(path.join(root, '.claude', 'cache', 'e2e'), head.slice(0, 7))),
+      runs,
+      newCode: runs ? carriesNewCode(makeGit(root), base, lastReviewedOf(runs), head, config) : true,
+      counted: runs ? countedRuns(runs) : 0,
+      limit: CR_RUN_LIMIT,
+      extraRun: capOverride?.extraRun === true,
+      usageBlocked: cliCapBlock(config ? cliCapOf(config, { override: capOverride?.usd }) : null, now, ledgerPath) !== null,
+    });
+    return { ...needed, tapped: hasRun2Tap({ branch, head }) };
+  } catch (err) {
+    return { needed: 'unknown', reason: String(err?.message ?? err).split('\n')[0], tapped: false };
+  }
+}
+
 /** The verdict of a saved review, as a PASS or FAIL step that says why no run was made. */
 function reusedReview({ root, e2e, saved, base, why }) {
   // The cost of the saved run was logged when it was paid. A reused line that said "billed" again would read as new spend.
@@ -2061,15 +2125,15 @@ function storeNote(store, before, { verdict, parsed, root }) {
  * preflight, a cap and a review_skipped result use none. Findings never fail the step. `log` gets a progress line each minute.
  * `runner` may be sync or async.
  */
-export async function runCodeRabbit({ root, branch, head, base, now, runner, skip = false, timeoutMs = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, cliCapUsd = null, ledgerPath = null, config = null, changedPaths = null, docsOnly = false, guardPaths = undefined, guardBase = undefined, headGit = null, baseCommit = undefined, crStore = liveCrStore(), onSpawned = undefined, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {} }) {
+export async function runCodeRabbit({ root, branch, head, base, now, runner, skip = false, timeoutMs = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, cliCapUsd = null, ledgerPath = null, config = null, changedPaths = null, docsOnly = false, guardPaths = undefined, guardBase = undefined, headGit = null, baseCommit = undefined, crStore = liveCrStore(), onSpawned = undefined, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false }) {
   try {
-    return await codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps });
+    return await codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early });
   } finally {
     onSpawned?.(); // the step ended without a review (a skip, a reuse, a cap, a failed preflight): the caller must not wait for a spawn
   }
 }
 
-async function codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps }) {
+async function codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early }) {
   if (skip) return skipped('flag', '--skip-cr: no CLI review was run (the pre-pr-gate hook denies a stamp that skipped it by flag)');
   const keyCheck = answerKeyCheck({ root, paths: guardPaths === undefined ? changedPaths : guardPaths });
   if (keyCheck) return answerKeyStep(keyCheck, guardBase, base);
@@ -2089,10 +2153,29 @@ async function codeRabbitStep({ root, branch, head, base, now, runner, skip, tim
   const lock = acquireLock(paths.lock, { pid: process.pid, head, at: now.toISOString() }, { nowMs: now.getTime(), staleMs: timeoutMs + 10 * MIN });
   if (!lock.ok) return result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${lock.pid ?? 'unknown'}${lock.head ? `, head ${String(lock.head).slice(0, 7)}` : ''}) on ${branch}: wait for it, then run pre-pr.mjs again. If no run is going, delete the lock file ${paths.lock}`);
   try {
-    return await reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit: pin, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps });
+    return await reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit: pin, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early });
   } finally {
     rmSync(paths.lock, { force: true });
   }
+}
+
+/** The live holder of the CLI lock of this branch, or null (card prepr-cli-early): an early review, or another pre-pr, still runs. A dead or unreadable lock is none. */
+function crLockHolder(root, branch, base) {
+  try {
+    const holder = JSON.parse(readFileSync(crPaths(root, branch, base).lock, 'utf8'));
+    return Number.isInteger(holder.pid) && pidAlive(holder.pid) && !(Date.now() - Date.parse(holder.at) > 40 * MIN) ? holder : null;
+  } catch { return null; }
+}
+
+/** A gate FAIL after an early review (card prepr-cli-early): its counter row names the gate, so the run 2 tap can say why. It stays run 1. Writes only when an early row exists. */
+export function markEarlyGateFail(counterFile, branch, gate, lockFile = null) {
+  try {
+    if (!readCounter(counterFile, branch).runs.some((r) => r.early === true)) return;
+    const t = new Date();
+    const lock = lockFile ? acquireLock(lockFile, { pid: process.pid, at: t.toISOString() }, { nowMs: t.getTime(), staleMs: 40 * MIN }) : null;
+    if (lock && !lock.ok) return; // another run holds the counter: the mark is information only, so it is dropped, never raced
+    try { updateCounter(counterFile, branch, (doc) => { for (const row of doc.runs) if (row.early === true) row.failedGate = gate; }); } finally { if (lock?.ok) rmSync(lockFile, { force: true }); }
+  } catch { /* a counter that cannot be written never stops the run */ }
 }
 
 /** The deps of the paid ledger helpers in cr-paid.mjs: the step's clock, and a ledger path when the caller gives one. */
@@ -2143,13 +2226,17 @@ function removeRunningFiles(running) {
   for (const file of [running, `${running}.err`]) { try { rmSync(file, { force: true }); } catch { /* held by a process: harmless */ } }
 }
 
-async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit, crStore, onSpawned, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {} }) {
+async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit, crStore, onSpawned, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false }) {
   const counterFile = paths.counter;
   let counter;
   try { counter = readCounter(counterFile, branch); } catch { return result('coderabbit', 'FAIL', `the run counter ${rel(root, counterFile)} is unreadable: repair the file, then re-run. A reset of the 2-run cap is for the seat or Dave to decide`); }
+  // The early review is run 1 only. A started row with no end is a run that was stopped or still runs: it counts here, with no cost to a normal run.
+  if (early && (countedRuns(counter.runs) > 0 || counter.runs.some((r) => r.early === true || r.complete === true || r.outcome === 'started'))) {
+    return result('coderabbit', 'FAIL', 'this branch has a CLI run already: the early review is run 1 only. No CLI run started');
+  }
   // The head the CLI last reviewed to the end. A head with no new code since then needs no review: its saved output is reused, with no
   // run and no slot (Dave, 2026-11-04). With no saved output the run goes on and uses no slot (the row says newCode false).
-  const lastReviewed = [...counter.runs].reverse().find((r) => r.complete === true)?.head ?? null;
+  const lastReviewed = lastReviewedOf(counter.runs);
   const newCode = carriesNewCode(makeGit(root), base, lastReviewed, head, config);
   const savedLast = !newCode && lastReviewed ? savedReviewFor(e2e, lastReviewed.slice(0, 7)) : undefined;
   if (savedLast) {
@@ -2194,7 +2281,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   }
   try {
     const storeBefore = snapshotStore(crStore);
-    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}) };
+    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}), ...(early ? { early: true } : {}) };
     // Every write re-reads the counter and changes only this run's row: the copy read at the start of the step is old, and writing it back
     // would erase a gateFailed mark that another run of this branch wrote in the meantime (see markRunGateFailed).
     // The first write always appends (a fixed clock gives an older row of the same head the same time); later writes find the LAST row of this head and time.
@@ -2213,7 +2300,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
     // Dave's tap for CLI run 2 (card coord-seat-run2-ask): a run after a finished one with new code since, below the run limit, starts only with the tap of this branch
     // and head. Claimed once, here, after the head check and before the cap tap, so a refusal costs no other tap. A counted run that never finished asks nothing (planOf in
     // ship-ask.mjs asks only after a finished run; the two agree). A refusal gives the slot back and starts no CLI.
-    if (lastReviewed && newCode && counted >= 1 && counted < CR_RUN_LIMIT) {
+    if (run2Needed({ runs: counter.runs, newCode, counted, limit: CR_RUN_LIMIT, extraRun }).needed === true) {
       const claim = claimRun2({ branch, head });
       if (!claim.ok) {
         giveBack();
@@ -2506,7 +2593,9 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
           const ran = withBase(gate, base);
           const first = await runGate(ran, { root, exec, git });
           // A failed node --test file runs alone once before the verdict (card prepr-rerun-alone). App gates stay as they are.
-          return mode === 'app' ? first : rerunAlone({ gate: ran, first, root, exec, log });
+          if (mode === 'app') return first;
+          // Card node-flake-ledger: a file that FLAKEd twice in 7 days (this run counts) fails, as the hooks-vitest ledger does.
+          return applyFlakeCap(await rerunAlone({ gate: ran, first, root, exec, log }), { logFile: gateLogFile ?? gateLogPath(), runId, now });
         });
     results.push(gateResult);
     if (ctl.cr && !ctl.cr.done && gateResult.status === 'FAIL' && !warnedGate) { warnedGate = true; log(gateFailedWhileReviewLine(gate.id)); }
@@ -2556,6 +2645,8 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
     ? skipped('earlier-step-failed', 'not run: an earlier step failed, so no CLI review run is spent on a head that cannot pass')
     : await runCodeRabbit({ ...crArgs(), onSpawned: (started) => { if (started) toCrPhase(); } })))); // serial mode: phase cr only when a review really starts
   const crStep = results[results.length - 1];
+  const failedGate = results.find((r) => r.status === 'FAIL' && String(r.step).startsWith('gate:'))?.step;
+  if (failedGate && branch) { const p = crPaths(root, branch, base); markEarlyGateFail(p.counter, branch, failedGate, p.lock); }
   // Q1: a review that ran early while any step failed (a gate, or a stale GREEN that the run could not settle, O3) is marked on its counter row,
   // so it uses no slot (the first of a Chicago day) and is no finished run.
   if (ctl.cr && crStep.runAt && results.some((r) => r !== crStep && r.status === 'FAIL')) markRunGateFailed(root, branch, base, head, crStep.runAt, crTimeout + 10 * MIN);
@@ -2599,7 +2690,7 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
  * stamp, a runs.jsonl row, a gate-log row or a counter row; it also leaves an old stamp alone (a real run removes one on a summary FAIL). A stale GREEN
  * that the run settles by itself after its gates is a NOTE here, as in the run. Returns { ok, results, lines, head, branch }.
  */
-export async function runPreflight({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, config, git = makeGit(root), exec = defaultExecAsync, envCheck = envStep, fetch = null, summaryCheck = checkSummary, log = () => {} }) {
+export async function runPreflight({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, config, skipCr = false, peek = peekCliRun2, git = makeGit(root), exec = defaultExecAsync, envCheck = envStep, fetch = null, summaryCheck = checkSummary, log = () => {} }) {
   const headRun = git(['rev-parse', 'HEAD']);
   const head = headRun.status === 0 ? headRun.stdout.trim() : null;
   const branch = git(['branch', '--show-current']).stdout.trim();
@@ -2639,6 +2730,12 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
       : cause ? result(`gate:${gate.id}`, 'SKIP', `not run: ${cause.step} failed, and a run stops at the first FAIL`)
         : await runGate(withBase(gate, base), { root, exec, git }));
   }
+  // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked.
+  const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() } }) : null;
+  if (run2?.needed === true && !run2.tapped) results.push(result('coderabbit:run2', 'NOTE', `CLI review run 2 will need Dave's tap: ask ship-ask cli-run2 before START (node scripts/github/ship-ask.mjs cli-run2 --branch ${branch} --json)`));
+  // A CLI review that still runs on this branch (cr-early.mjs) would fail the run at its CLI step, after the gates spent the slot.
+  const busy = branch && !crSkipOf({ mode, app, skipCr }) ? crLockHolder(root, branch, base) : null;
+  if (busy) results.push(result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${busy.pid}) on ${branch}: wait for it, then run pre-pr`));
   return done(results);
 }
 
@@ -2856,6 +2953,26 @@ export function summaryBeforeLock({ root, base = 'main', config, readFile = read
 }
 
 /**
+ * The run-2 tap check before the run lock (card prepr-run2-peek): a run that the claim would refuse must not hold a slot for its whole length.
+ * Returns the FAIL result, or null. It writes nothing: no counter row, no gate-log row. A refusal removes the old stamp. Only a certain need with no tap stops.
+ */
+export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract = undefined, config, git = makeGit(root), skipCr = false, capOverride = null, bandDeps = {}, peek = peekCliRun2 }) {
+  let cfg;
+  try { cfg = resolveConfig({ root, git, config }); } catch { return null; } // the run reports a bad config itself
+  const headRun = git(['rev-parse', 'HEAD']);
+  const head = headRun.status === 0 ? headRun.stdout.trim() : '';
+  const branch = git(['branch', '--show-current']).stdout.trim();
+  if (!head || !branch) return null;
+  const app = mode === 'app' ? appContract ?? appRunOf(git) : null;
+  const runGit = app?.contract ? onRemote(git, app.contract.remote) : git;
+  const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps });
+  if (run2.needed !== true || run2.tapped) return null;
+  // A run that is refused removes the stamp, and so does this stop before the lock (seat carry from PR 1032): an old stamp never stands for a refused head.
+  try { if (existsSync(path.join(root, STAMP_REL))) unlinkSync(path.join(root, STAMP_REL)); } catch { /* the gate hook still reads the head of the stamp */ }
+  return result('coderabbit', 'FAIL', noRun2TapText());
+}
+
+/**
  * The cap override of this run, read from the command line only (card coord-cap-override, PART B): null with no flag, else { usd, extraRun }.
  * Exits 1 before anything starts (no lock, no run spent) on a bad flag value, on a USD value that is not above the config cap, and on a flag
  * with no live tap of Dave's for this branch, head and flag set. The tap is only READ here; runCodeRabbit claims it once, just before the CLI starts.
@@ -2906,7 +3023,7 @@ async function main() {
   }
   const mode = modeOf(root); // 'ccv3' for this repo and its worktrees (every CCv3 gate), 'app' for any other repo (only the gates of its own config)
   if (args.includes('--preflight')) { // card prepr-preflight: the quick checks only, before the run lock, the cap flags and the CLI
-    const pf = await runPreflight({ root, mode, base: option(args, '--base') ?? 'main', bodyText, bodyPath: path.resolve(bodyPath), log: (line) => console.error(line) });
+    const pf = await runPreflight({ root, mode, base: option(args, '--base') ?? 'main', skipCr: args.includes('--skip-cr'), bodyText, bodyPath: path.resolve(bodyPath), log: (line) => console.error(line) });
     if (args.includes('--json')) console.log(JSON.stringify({ ok: pf.ok, preflight: true, head: pf.head, branch: pf.branch, results: pf.results.map(({ step, status, detail, notes }) => ({ step, status, detail, notes })) }));
     else console.log(pf.lines.join('\n'));
     process.exit(pf.ok ? 0 : 1);
@@ -2917,7 +3034,8 @@ async function main() {
   const capOverride = capOverrideOfArgs(args, root);
   const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
-  const earlyFail = summaryBeforeLock({ root, base });
+  const summaryFail = summaryBeforeLock({ root, base });
+  const earlyFail = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
   if (earlyFail) {
     if (args.includes('--json')) { // one document, the shape of every other run
       const g = makeGit(root);
@@ -2925,7 +3043,7 @@ async function main() {
       console.log(JSON.stringify({ ok: false, head: headRun.status === 0 ? headRun.stdout.trim() : null, branch: g(['branch', '--show-current']).stdout.trim(), logPath: null, stampPath: null, results: [{ step: earlyFail.step, status: earlyFail.status, detail: earlyFail.detail, notes: earlyFail.notes }] }));
     } else {
       console.log(formatLines([earlyFail]).join('\n'));
-      console.log('RESULT FAIL: no stamp (stopped before the run lock: the summary check failed)');
+      console.log(`RESULT FAIL: no stamp (stopped before the run lock: ${summaryFail ? 'the summary check failed' : 'CLI review run 2 has no tap'})`);
     }
     process.exit(1);
   }

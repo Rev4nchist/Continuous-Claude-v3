@@ -1292,3 +1292,52 @@ describe('W46 the GATE line names the receiver by its handle', () => {
     assert.match(gateLinesOf(c.logFile)[0], / to=#eeeeeeee /);
   });
 });
+
+// ---- card sendword-quiet-receiver: one unconfirmed QUIET receiver (no live wake-watch) does not fail the send ----
+//   Q1 a holder with no watcher is unconfirmed, every other receiver is confirmed        -> exit 0, the quiet one is named, its copy is still printed
+//   Q2 an unconfirmed receiver that HAS a live watcher                                   -> exit 1 (it should have answered)
+//   Q3 nobody confirmed the word (every receiver unconfirmed, all quiet)                 -> exit 1
+//   Q4 a say that FAILED (exit 3) for a quiet receiver                                   -> exit 1
+//   Q5 an unconfirmed quiet receiver and a confirmed one: one say each, never a resend   -> two say calls
+describe('Q a quiet receiver does not fail a send that reached the others', () => {
+  const BOARD_Q = [withId(lane('l-2', 'Beta'), SID_B1), withId(lane('l-3', 'Gamma'), SID_G), lane('l-5', 'Sender')];
+  const gamma = SID_G.slice(0, 8);
+  const beta = SID_B1.slice(0, 8);
+  async function watch(c, sid) {
+    const { realPidStart } = await import(pathToFileURL(path.join(HERE, 'run-lock.mjs')).href);
+    const { writeHeartbeat } = await import(pathToFileURL(path.join(HERE, 'lib', 'heartbeat.mjs')).href);
+    writeHeartbeat({ sid, pid: process.pid, pidStart: realPidStart(process.pid), now: Date.now() }, { dir: path.join(c.dir, 'wake-watch') });
+  }
+  const args = (c) => ['--file', c.file, '--to', 'holders', '--lane', 'x', '--log', c.logFile];
+  const envOf = (c, extra = {}) => ({ FAKE_BOARD: boardFile(c, BOARD_Q), ...extra });
+
+  it('Q1: exit 0 when only a quiet holder is unconfirmed, and its SendMessage copy is still printed', async () => {
+    const c = newCase('Word at TIME.\n');
+    await watch(c, SID_B1);
+    const r = run(c, args(c), envOf(c, { FAKE_SAY_FAIL: gamma }));
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /unconfirmed for Gamma/);
+    assert.match(r.err, /quiet/i);
+    assert.ok(r.out.startsWith(`${MARKER}\n`));
+    assert.match(fs.readFileSync(c.logFile, 'utf8'), /UNCONFIRMED: Gamma/);
+  });
+  it('Q2: exit 1 when the unconfirmed holder has a live watcher', async () => {
+    const c = newCase('Word at TIME.\n');
+    await watch(c, SID_B1);
+    await watch(c, SID_G);
+    assert.equal(run(c, args(c), envOf(c, { FAKE_SAY_FAIL: gamma })).code, 1);
+  });
+  it('Q3: exit 1 when nobody confirmed, though every receiver is quiet', () => {
+    const c = newCase('Word at TIME.\n');
+    assert.equal(run(c, args(c), envOf(c, { FAKE_SAY_FAIL: `${beta},${gamma}` })).code, 1);
+  });
+  it('Q4: exit 1 when the say of a quiet holder failed (exit 3), not unconfirmed', () => {
+    const c = newCase('Word at TIME.\n');
+    assert.equal(run(c, args(c), envOf(c, { FAKE_SAY_FAIL: gamma, FAKE_SAY_EXIT: '3' })).code, 1);
+  });
+  it('Q5: a quiet unconfirmed holder gets one say call, never a second one', () => {
+    const c = newCase('Word at TIME.\n');
+    run(c, args(c), envOf(c, { FAKE_SAY_FAIL: gamma }));
+    assert.equal(sayCalls(c).length, 2);
+  });
+});

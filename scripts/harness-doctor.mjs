@@ -210,7 +210,26 @@ function worktreeFolders(o) {
     : result('PASS', 'sync', 'worktrees', `every folder under ${dir} is a git worktree`);
 }
 
-const syncSection = (o) => [syncCursor(o), syncPending(o), syncQuarantine(o), worktreeFolders(o)];
+const REAPER_STALE_MS = 3 * HOUR; // the reaper task runs hourly: no run in 3 h means it is not running
+const REAPER_KEPT_MS = 3 * DAY; // a folder the reaper has kept this long needs a person
+
+/** Card worktree-reaper: reads the two state files reap-worktrees.mjs writes. Absent files are a PASS (the task may not be switched on yet). */
+function reaperState(o) {
+  const dir = join(o.home, '.claude', 'state', 'reaper');
+  const read = (name) => { try { return JSON.parse(readFileSync(join(dir, name), 'utf8')); } catch { return null; } };
+  const last = read('last-run.json');
+  if (!last) return absent('sync', 'reaper', join(dir, 'last-run.json'));
+  const now = Date.now();
+  const at = Date.parse(last.at);
+  if (!Number.isFinite(at) || now - at > REAPER_STALE_MS) return result('WARN', 'sync', 'reaper', `no reaper run in the last 3 h (last run ${last.at ?? 'unknown'}); see ~/.claude/logs/worktree-reaper/`);
+  const stuck = Object.entries(read('kept.json') ?? {}).filter(([, v]) => Number.isFinite(v?.since) && now - v.since > REAPER_KEPT_MS);
+  if (stuck.length) {
+    return result('WARN', 'sync', 'reaper', `${stuck.length} folder(s) kept by the reaper for more than 3 days: ${stuck.map(([n, v]) => `${n} (proof ${v.proof}: ${String(v.reason ?? '').slice(0, 80)})`).join('; ')}; dry run: node scripts/worktree/reap-worktrees.mjs`);
+  }
+  return result('PASS', 'sync', 'reaper', `last run ${last.at}: ${last.apply ? `${last.removed} removed` : `${last.wouldRemove ?? 0} would be removed (dry run)`}, ${last.kept} kept, ${last.errors} error(s)`);
+}
+
+const syncSection = (o) => [syncCursor(o), syncPending(o), syncQuarantine(o), worktreeFolders(o), reaperState(o)];
 
 // ---- logs ----
 /** The last MAX_LOG_BYTES of a file as text. A cut file drops its first, partial line. */

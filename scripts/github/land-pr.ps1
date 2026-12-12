@@ -34,11 +34,15 @@
   3. fetch fork --prune; fast-forward local main (never a reset; refuses if main diverged).
   4. Sync ~/.claude from main (scripts/sync-to-active.sh --changed, via Git Bash). It always syncs
      from a temporary detached worktree of main and removes it afterwards. The primary checkout is
-     never used or switched: another session can switch it mid-sync.
+     never used or switched: another session can switch it mid-sync. Right before the sync it reads the open runs again
+     (land-wrap.mjs --open-runs): an open run, or a read that fails, holds the sync and prints SYNC NOW pending (exit 1).
   5. Clean up: copy the worktree's gitignored .claude/cache/e2e/ to <repo>\.claudedocs\e2e-pr<N>
      (a differing file already there is never overwritten), then remove the PR's worktree (clean
      worktrees only; kept when the copy fails or conflicts; every junction and symlink in it is
-     unlinked first, and a link that cannot be unlinked keeps the worktree),
+     unlinked first, and a link that cannot be unlinked keeps the worktree). Before the unlink it
+     probes that nothing holds the folder (lock, rename away and back; $env:CCV3_LAND_HELD_RETRY_SEC,
+     60): a held folder or a failed remove is kept, and either a reaper marker is written
+     ($env:CCV3_REAPER_STATE) or the by-hand command is printed. Then
      delete the local branch with -d (merged-only), delete the remote branch on fork. When the primary
   checkout is on the PR branch, it keeps the primary AND the remote branch, and prints what to do.
   Every step is idempotent: re-running after a partial failure picks up where it stopped.
@@ -518,6 +522,30 @@ function Test-DecisionsEnforced {
   return ((Test-EnforceIn $RepoPath) -or (Test-EnforceIn (Join-Path $PSScriptRoot '..\..')))
 }
 
+# land.combined_check of review-router.config.json (card land-combined-check): 'enforce' refuses a PR whose merged tree fails the fast checks
+# and holds the sync until main CI is green; 'warn' (the default while the pilot runs) prints the same findings and never stops the land;
+# 'off' skips both. Of the two roots (-RepoPath and the checkout this script runs from) the stricter value wins; a value that is not one of
+# the three counts as 'enforce' (a typo must not switch a gate off). A missing or unreadable file gives the default 'warn'.
+function Get-CombinedCheckMode {
+  $rank = @{ off = 0; warn = 1; enforce = 2 }
+  $found = @()
+  foreach ($root in @($RepoPath, (Join-Path $PSScriptRoot '..\..'))) {
+    try {
+      $cfg = Join-Path $root 'review-router.config.json'
+      if (-not (Test-Path -LiteralPath $cfg)) { continue }
+      $value = (Get-Content -LiteralPath $cfg -Raw | ConvertFrom-Json).land.combined_check
+      if ($null -eq $value) { continue }
+      $word = "$value".ToLowerInvariant()
+      $found += $(if ($rank.ContainsKey($word)) { $word } else { 'enforce' })
+    } catch {
+      # A config that exists and cannot be read must not look like a quiet default. The other root, then the default 'warn', still decide.
+      Write-Host "  WARNING: land.combined_check: $cfg cannot be read ($("$($_.Exception.Message)".Split("`n")[0])). That root is ignored." -ForegroundColor Yellow
+    }
+  }
+  if (-not $found.Count) { return 'warn' }
+  return ($found | Sort-Object { $rank[$_] } | Select-Object -Last 1)
+}
+
 # Red CI checks on a head commit, one line each. Review bots are not CI: the Greptile app's check run and CodeRabbit's commit status
 # are review results, which -IgnoreReview skips (review-status.mjs reads them the same way). Red means a run that ended
 # failure, timed_out, startup_failure or action_required, or a commit status that is failure or error. Skipped, neutral,
@@ -674,6 +702,24 @@ if (-not $pull.merged -and -not $CleanupOnly) {
   if ($LASTEXITCODE) { Fail "migration gate refused #$Pr (exit $LASTEXITCODE). Nothing was merged. Apply the migration to the live database (drizzle-kit migrate, after reading the SQL), then re-run." }
   # One lander at a time: every check above is read-only and runs outside the lock. From here to the sync-cursor check only one run works.
   Hold-LandLock
+  # Combined check (card land-combined-check): two PRs that are green alone can break main once both are merged. Inside the lock the
+  # PR head is joined to the main tip in a throwaway worktree and the fast checks run there. Nothing is pushed or changed: the READY
+  # check, the Land tap and the stamp stay valid. A hung check is stopped at its time limit, so the lock is not held for ever.
+  $combinedMode = Get-CombinedCheckMode
+  if (-not $isCcv3Repo) {
+    Write-Host "  combined check skipped: it joins the PR head to the CCv3 main tip and runs the CCv3 checks, which do not fit $Repo"
+  }
+  if ($isCcv3Repo -and $combinedMode -ne 'off') {
+    Step "combined check for #$Pr ($combinedMode): the PR head joined to $Remote/main in a temp worktree"
+    $combinedOut = node (Join-Path $PSScriptRoot 'land-combined-check.mjs') --repo-path $RepoPath --remote $Remote --head $head --mode $combinedMode
+    $combinedCode = $LASTEXITCODE
+    $combinedOut | Out-Host
+    # Only enforce stops the land. In warn mode the helper itself exits 0 on a finding; a helper that did not run at all (node missing,
+    # a crash) is a warning too, so the pilot cannot strand a land.
+    if ($combinedCode -and $combinedMode -eq 'enforce') { Fail "combined check stopped #$Pr (exit $combinedCode). Nothing was merged. Read the line above: fix main or the PR, then re-run. land.combined_check = warn in review-router.config.json turns the stop into a warning." }
+    if ($combinedCode) { Write-Host "  WARNING (warn mode): the combined check did not run cleanly (exit $combinedCode). The land goes on." -ForegroundColor Yellow }
+    $done.Add("combined check ($combinedMode)")
+  }
   Step "merging #$Pr ($Method) pinned to head $($head.Substring(0,7))"
   $mergeCallAt = [DateTime]::UtcNow   # for the ledger's mergeCall
   $res = gh api "repos/$Repo/pulls/$Pr/merge" -X PUT -f "merge_method=$Method" -f "sha=$head" 2>&1
@@ -742,7 +788,38 @@ function Get-SyncStatus {
   [pscustomobject]@{ Ok = [bool](-not $err -and $cursor -and $cursor -eq $mainSha); Cursor = $cursor; Main = $mainSha; Error = $err }
 }
 if (-not $NoSync -and -not $syncWanted) { Write-Host "  sync skipped: not the CCv3 repo ($Repo)" }
-if ($syncWanted) {
+# Main CI gate (card land-combined-check): main goes live in ~/.claude only after the ccv3-checks workflow is green on the merge commit.
+# On red, on a timeout or on an unreadable answer the sync is HELD in enforce mode: the cursor stays where it was and the land exits 1
+# after the LANDED line, as for any unconfirmed sync. In warn mode the same finding is only a warning. It runs inside the held section,
+# so no second lander starts while it waits; the limit is 20 minutes (land-main-ci.mjs).
+$ciHold = ''
+$ciMode = Get-CombinedCheckMode
+if ($syncWanted -and $ciMode -ne 'off') {
+  $ciSha = if ($pull.merge_commit_sha) { "$($pull.merge_commit_sha)" } else { "$(git -C $RepoPath rev-parse main)".Trim() }
+  Step "wait for main CI on $($ciSha.Substring(0, [Math]::Min(7, $ciSha.Length))) before the sync ($ciMode)"
+  $ciOut = node (Join-Path $PSScriptRoot 'land-main-ci.mjs') --repo $Repo --sha $ciSha
+  $ciCode = $LASTEXITCODE
+  $ciOut | Out-Host
+  if ($ciCode) {
+    $ciWhy = "$($ciOut | Select-Object -Last 1)"
+    if (-not $ciWhy) { $ciWhy = "main CI is not green (exit $ciCode)" }
+    if ($ciMode -eq 'enforce') { $ciHold = $ciWhy }
+    else { Write-Host "  WARNING (warn mode): $ciWhy. The sync goes on." -ForegroundColor Yellow }
+  }
+}
+# Card land-sync-reread: the CI wait can take 20 minutes, and a run can start in it. Read the open runs again right before the sync.
+# Any non-zero exit holds the sync (fail closed): an open run, a torn lock, a run store that cannot be read, or a reader that did not start.
+$runHold = ''
+if ($syncWanted -and -not $ciHold) {
+  # Exit 0 alone is not proof that the reader ran (a reader that loaded and did nothing also exits 0): only its own "no open run" line lets the sync go on.
+  $runsOut = node (Join-Path $PSScriptRoot 'land-wrap.mjs') --open-runs
+  $runsCode = $LASTEXITCODE
+  $runsLast = "$($runsOut | Select-Object -Last 1)".Trim()
+  if ($runsCode -or $runsLast -ne 'no open run') {
+    $runHold = if ($runsLast -and $runsCode) { $runsLast } elseif ($runsCode) { "the open runs could not be read (exit $runsCode)" } else { 'the open runs reader gave no answer' }
+  }
+}
+if ($syncWanted -and -not $ciHold -and -not $runHold) {
     # Always sync from a throwaway detached worktree of main, never from the primary checkout.
     # Other sessions share the primary checkout: on 2026-10-24 one switched it to a feature branch
     # mid-sync, and 8 of 10 synced hooks came from that branch while the cursor said main.
@@ -843,11 +920,54 @@ function Save-E2eArtifacts([string]$Source, [string]$Destination) {
   }
 }
 
+# Card land-held-defer. Get-WorktreeHold: $null when the worktree folder can be renamed (nothing holds it), else the reason text.
+# It locks the worktree for the probe, renames the folder away and back, retries for $RetrySeconds, and unlocks the lock it took.
+function Get-WorktreeHold([string]$RepoPath, [string]$Path, [int]$RetrySeconds) {
+  $probe = "$Path.held-probe"
+  # A move onto an existing folder would nest the worktree inside it.
+  if (Test-Path -LiteralPath $probe) { return "a leftover $probe exists: remove or rename it by hand" }
+  $deadline = [DateTime]::UtcNow.AddSeconds($RetrySeconds)
+  # A lock that fails is somebody else's lock (a session, an agent, the reaper): never unlock it.
+  git -C $RepoPath worktree lock $Path 2>&1 | Out-Null
+  if ($LASTEXITCODE) { return 'git worktree lock failed (it is locked already)' }
+  $unlock = $true
+  try {
+    while ($true) {
+      $reason = $null
+      # Directory.Move is one rename or nothing. Never Move-Item: on "access denied" (a holder in a subfolder) it moves file by file and
+      # walks the junctions into other checkouts.
+      try { [System.IO.Directory]::Move($Path, $probe) } catch { $reason = ($_.Exception.Message -split "`r?`n")[0] }
+      if (-not $reason) {
+        $back = $false
+        for ($k = 0; $k -lt 10 -and -not $back; $k++) {
+          try { [System.IO.Directory]::Move($probe, $Path); $back = $true } catch { Start-Sleep -Seconds 1 }
+        }
+        if (-not $back) {
+          $unlock = $false   # the lock keeps a later prune from dropping the registration
+          throw "the probe renamed $Path to $probe and could not rename it back: rename it by hand, then run git worktree unlock $Path"
+        }
+        return $null
+      }
+      if ([DateTime]::UtcNow -ge $deadline) { return $reason }
+      Start-Sleep -Seconds 1
+    }
+  } finally { if ($unlock) { git -C $RepoPath worktree unlock $Path 2>&1 | Out-Null } }
+}
+# Write-ReaperMarker: ~/.claude/state/reaper/pending/<leaf>.json ($env:CCV3_REAPER_STATE replaces the state folder; tests use it). Returns the file.
+function Write-ReaperMarker([string]$Leaf, $Data) {
+  $dir = if ($env:CCV3_REAPER_STATE) { $env:CCV3_REAPER_STATE } else { Join-Path $HOME '.claude\state\reaper' }
+  $pending = Join-Path $dir 'pending'
+  New-Item -ItemType Directory -Force -Path $pending | Out-Null
+  $file = Join-Path $pending "$Leaf.json"
+  ($Data | ConvertTo-Json -Compress) | Set-Content -LiteralPath $file -Encoding utf8
+  $file
+}
+
 # The merge and the sync are done and the lock is released. A cleanup failure (for example 'Permission denied' on a
 # worktree that holds a copied node_modules) is a warning: it never changes the exit code and never blocks the next lander.
 try {
 $wtLines = git -C $RepoPath worktree list --porcelain
-$wtPath = $null; $primaryOnBranch = $false
+$wtPath = $null; $primaryOnBranch = $false; $deferred = $false
 for ($i = 0; $i -lt $wtLines.Count; $i++) {
   if ($wtLines[$i] -eq "branch refs/heads/$branch") { $wtPath = ($wtLines[$i - 2] -replace '^worktree ', '') }
 }
@@ -878,27 +998,68 @@ if ($wtPath) {
     if ($saveProblem) {
       Write-Host "  kept worktree $wtPath`: e2e artifacts not saved ($saveProblem)"
     } else {
-      # Unlink every junction and symlink first; git would delete through them (see Remove-WorktreeLinks).
-      # Tracked symlinks are left to git (it removes them as files). -TestFailUnlink is
-      # TEST-ONLY: when set, every unlink fails, so a test can reach the "link not removed" branch.
-      $tracked = Get-TrackedSymlinkPaths -Worktree $wtPath
-      $failUnlink = { param($info) throw 'unlink failure injected by -TestFailUnlink' }
-      $links = if ($tracked.Error) { [pscustomobject]@{ Removed = @(); Remaining = @(); Error = "cannot list tracked symlinks: $($tracked.Error)" } }
-        elseif ($TestFailUnlink) { Remove-WorktreeLinks -Path $wtPath -SkipPaths $tracked.Paths -Delete $failUnlink }
-        else { Remove-WorktreeLinks -Path $wtPath -SkipPaths $tracked.Paths }
-      if ($links.Remaining.Count -or $links.Error) {
-        $named = if ($links.Remaining.Count) { $links.Remaining -join ', ' } else { $links.Error }
-        Write-Host "  kept worktree $wtPath`: link not removed ($named)"
-      } else {
-        if ($links.Removed.Count) { $done.Add("unlinked $($links.Removed.Count) link(s) in the worktree") }
-        git -C $RepoPath worktree remove $wtPath 2>&1 | Out-Host
-        if ($LASTEXITCODE -eq 0) { $done.Add("removed worktree $wtPath") } else { Write-Host "  could not remove worktree $wtPath" }
+      # Card land-held-defer: a process that stands in the folder (a builder shell) makes Windows refuse the delete, and git then leaves
+      # an empty folder with the branch gone. Probe first, before the links go: a held worktree keeps them. A held folder, or a failed
+      # remove, is deferred: the worktree stays registered and a marker tells CCv3-Worktree-Reaper to retry it every hour.
+      $heldRetry = 60; if ($env:CCV3_LAND_HELD_RETRY_SEC -match '^\d+$') { $heldRetry = [int]$env:CCV3_LAND_HELD_RETRY_SEC }
+      $headSha = "$(git -C $wtPath rev-parse HEAD 2>$null)".Trim()
+      $holdReason = Get-WorktreeHold -RepoPath $RepoPath -Path $wtPath -RetrySeconds $heldRetry
+      $deferReason = $null
+      if ($holdReason) { $deferReason = "the folder is held: $holdReason" }
+      else {
+        # Unlink every junction and symlink first; git would delete through them (see Remove-WorktreeLinks).
+        # Tracked symlinks are left to git (it removes them as files). -TestFailUnlink is
+        # TEST-ONLY: when set, every unlink fails, so a test can reach the "link not removed" branch.
+        $tracked = Get-TrackedSymlinkPaths -Worktree $wtPath
+        $failUnlink = { param($info) throw 'unlink failure injected by -TestFailUnlink' }
+        $links = if ($tracked.Error) { [pscustomobject]@{ Removed = @(); Remaining = @(); Error = "cannot list tracked symlinks: $($tracked.Error)" } }
+          elseif ($TestFailUnlink) { Remove-WorktreeLinks -Path $wtPath -SkipPaths $tracked.Paths -Delete $failUnlink }
+          else { Remove-WorktreeLinks -Path $wtPath -SkipPaths $tracked.Paths }
+        if ($links.Remaining.Count -or $links.Error) {
+          $named = if ($links.Remaining.Count) { $links.Remaining -join ', ' } else { $links.Error }
+          Write-Host "  kept worktree $wtPath`: link not removed ($named)"
+        } else {
+          if ($links.Removed.Count) { $done.Add("unlinked $($links.Removed.Count) link(s) in the worktree") }
+          git -C $RepoPath worktree remove $wtPath 2>&1 | Out-Host
+          if ($LASTEXITCODE -eq 0) { $done.Add("removed worktree $wtPath") } else { Write-Host "  could not remove worktree $wtPath"; $deferReason = 'git worktree remove failed' }
+        }
+      }
+      if ($deferReason) {
+        # An unread list is not "gone": the folder may still hold its links, so it counts as registered.
+        $listed = @(git -C $RepoPath worktree list --porcelain)
+        $registered = ($LASTEXITCODE -ne 0) -or [bool]($listed -like 'worktree *' | Where-Object { (& $normWt $_) -ieq (& $normWt $wtPath) })
+        $deferred = $registered   # a branch stays only while a worktree holds it
+        # The reaper scans only <CCv3 primary>\.claude\worktrees and takes a head it finds in main (its own test: an ancestor, or
+        # every `git cherry` line is "-"), so promise a retry only then. Never decide from -Method: a web squash leaves it at merge.
+        $scanned = $isCcv3Repo -and ((& $normWt (Split-Path $wtPath -Parent)) -ieq (& $normWt (Join-Path $RepoPath '.claude\worktrees')))
+        $inMain = $false
+        foreach ($ref in 'main', "$Remote/main") { git -C $RepoPath merge-base --is-ancestor $headSha $ref 2>$null; if ($LASTEXITCODE -eq 0) { $inMain = $true } }
+        if (-not $inMain) {
+          $cherry = @(git -C $RepoPath cherry main $headSha 2>$null)
+          $inMain = ($LASTEXITCODE -eq 0) -and -not ($cherry -notlike '-*')
+        }
+        if (-not $registered) {
+          Write-Host "  kept folder $wtPath ($deferReason): it is no longer registered as a worktree. Delete it by hand."
+          $done.Add("kept unregistered folder $wtPath")
+        } elseif (-not $inMain -or -not $scanned) {
+          # Never print a plain remove: it deletes through the junctions the held folder still has. -CleanupOnly unlinks them first.
+          $where = if ($isCcv3Repo) { '' } else { " -Repo $Repo -RepoPath '$RepoPath'" }
+          Write-Host "  kept worktree $wtPath ($deferReason): the reaper cannot take it, so remove it by hand once nothing holds it: pwsh -NoProfile -File '$PSCommandPath' -Pr $Pr -CleanupOnly -NoSync$where (it unlinks the links first)"
+          $done.Add("kept worktree $wtPath")
+        } else {
+          $markerFile = Write-ReaperMarker -Leaf (Split-Path $wtPath -Leaf) -Data ([ordered]@{ path = $wtPath; branch = $branch; pr = $Pr; head = $headSha; at = (Get-Date -Format 'o'); reason = $deferReason })
+          $when = if ($deferReason -match 'lock failed') { 'retries it once the lock is gone' } else { 'retries it every hour' }
+          Write-Host "  DEFERRED worktree $wtPath ($deferReason): it stays registered and CCv3-Worktree-Reaper $when, and removes it only when its MODE file says apply (marker $markerFile). The local branch stays: after the folder is gone, run git branch -d $branch"
+          $done.Add("deferred worktree cleanup $wtPath to the reaper")
+        }
       }
     }
   }
 }
 if ($TestSwitchPrimary) { git -C $RepoPath checkout -q $branch 2>&1 | Out-Null }   # TEST-ONLY: another session switches the primary here
-if (git -C $RepoPath branch --list $branch) {
+if ($deferred) {
+  Write-Host "  kept local $branch (its worktree folder is kept)"   # never delete the local branch while its worktree is held; the merged remote branch still goes
+} elseif (git -C $RepoPath branch --list $branch) {
   git -C $RepoPath branch -d $branch 2>&1 | Out-Host
   if ($LASTEXITCODE -eq 0) { $done.Add("deleted local $branch") } else { Write-Host "  kept local $branch (git branch -d refused)" }
 }
@@ -920,6 +1081,12 @@ if ($remoteRef -and $primaryOnBranch) {
 }
 
 Write-Host "LANDED #${Pr}: $($done -join '; ')" -ForegroundColor Green
+if ($ciHold) { Write-Host "SYNC HELD: $ciHold. The sync cursor is unchanged. Fix main (or revert the merge), then sync by hand from a detached worktree of main (SYNC_MAIN_DETACHED=1, Git Bash) once CI is green." -ForegroundColor Red }
+if ($runHold) {
+  # No cursor verdict: the sync did not run, so "confirmed" or "not confirmed, sync before anyone else lands" would both mislead.
+  Write-Host "SYNC NOW pending: $runHold. The sync cursor is unchanged. After the run ends, sync by hand from a detached worktree of main (SYNC_MAIN_DETACHED=1, Git Bash)." -ForegroundColor Yellow
+  exit 1
+}
 if ($syncStatus) {
   $short = { param($s) if ($s) { $s.Substring(0, [Math]::Min(8, $s.Length)) } else { 'missing' } }
   if ($syncStatus.Ok) { Write-Host "SYNC CONFIRMED: cursor $(& $short $syncStatus.Cursor) equals main" -ForegroundColor Green }

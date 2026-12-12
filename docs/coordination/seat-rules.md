@@ -44,6 +44,6 @@ The check fails when a code step has no row, when a row is missing, changed or u
 | wrap | word | Wrap: Dave taps "Go: wrap all", which also confirms each outcome | .claudedocs/coordination/seat-standing-rules.md, Version 22 item 6 |
 | cli-run-2 | word | CLI run 2 after a fix push: Dave taps; ship-ask cli-run2 asks it (decision D1, built) | docs/coordination/standard.md, rule V7.11 |
 | headless-run | word | A headless run: his tap in the session that spends | .claudedocs/coordination/seat-standing-rules.md, Version 7 line on offline work |
-| spend | word | Every paid step (CodeRabbit CLI, paid review, headless run) | docs/coordination/standard.md, rule O3.5 |
+| spend | word | Every paid step (CodeRabbit CLI, paid review, headless run). Exception: calls through scripts/lib/api-credits.mjs under the pool cap need no per-call tap | docs/coordination/standard.md, rule O3.5 |
 | greptile | word | A Greptile review on a PR: Dave taps yes per PR, the tier is Plus | .claude/rules-src/on-demand-rules.md, decision list; .claudedocs/coordination/greptile-plan.md |
 <!-- tap-table:end -->
