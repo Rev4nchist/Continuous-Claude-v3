@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
+import { bestUnderLimit, EAS_LIMIT } from './speed-limit.js';
 
 const HOOK = fileURLToPath(new URL('../../dist/destructive-command-guard.mjs', import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), 'eas-built-'));
@@ -53,13 +54,9 @@ describe('counsel re-check on the built guard', () => {
     const slow: string[] = [];
     for (const [label, command] of Object.entries(inputs)) {
       for (const tool of ['Bash', 'PowerShell']) {
-        let best = Infinity;
-        for (let i = 0; i < 6 && best >= 50; i += 1) {
-          const start = performance.now();
-          classifyDestructive(command, 0, tool);
-          if (i > 0) best = Math.min(best, performance.now() - start);
-        }
-        if (best >= 50) slow.push(`${tool} ${label}: ${Math.round(best)} ms`);
+        // The 50 ms bar follows the load of the machine (card hooks-vitest-load-timeouts): it is the EAS_LIMIT floor.
+        const { best, limit } = bestUnderLimit(() => void classifyDestructive(command, 0, tool), EAS_LIMIT);
+        if (best >= limit) slow.push(`${tool} ${label}: ${Math.round(best)} ms (limit ${Math.round(limit)})`);
       }
     }
     expect(slow).toEqual([]);

@@ -3330,7 +3330,8 @@ describe('pr-checkpoint: the watcher raises its asks as dialogs', () => {
     expect(counts(w.seen).comments).toEqual([])
   })
 
-  test('T12 a closed ask is quiet at the next tick, comes back once after 30 minutes, and not after the second close', async ($, on) => {
+  // T12 runs 25 clock ticks through the engine: 811 ms idle, and it outran the kit's 5000 ms at load 76 to 94 (card hooks-vitest-load-timeouts).
+  test('T12 a closed ask is quiet at the next tick, comes back once after 30 minutes, and not after the second close', { timeoutMs: 30_000 }, async ($, on) => {
     const w = world(on, setup({ answer: 'dismiss' }))
     await start($)
     await w.clock.advance(TICK)
