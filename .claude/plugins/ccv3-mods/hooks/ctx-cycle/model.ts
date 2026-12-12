@@ -1,0 +1,175 @@
+// ctx-cycle model (card ctx-auto-cycle, plan v2: .claudedocs/e2e-ctx-auto-cycle/08-plan-v2.md). Pure parts only: no `$`, no clock, no engine.
+// The mod (index.ts) holds every engine call. A plugin cannot import outside its folder, so the ask rule is a copy of the Stop rule
+// (.claude/hooks/src/shared/handoff-ask.ts); the shared case table decide-cases.ts pins both copies (test D1).
+
+export const ASK_PCT = 50
+export const SECOND_PCT = 70
+export const REARM_PCT = 40
+export const DEFAULT_WINDOW = 1_000_000
+
+export type AskLevel = 0 | 50 | 70
+export type Decision = { action: 'none' } | { action: 'rearm' } | { action: 'ask'; level: 50 | 70; pct: number }
+
+/** The window: CCV3_CONTEXT_WINDOW when it is a positive number, else 1M. */
+export const windowOf = (env: Record<string, string | undefined>): number => {
+  const n = Number(env.CCV3_CONTEXT_WINDOW)
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_WINDOW
+}
+
+/** The ask rule. An absent, null, zero or negative count decides nothing and never re-arms. */
+export const decide = ({ tokens, level, window = DEFAULT_WINDOW }: { tokens: number | null | undefined; level: AskLevel; window?: number }): Decision => {
+  if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return { action: 'none' }
+  const pct = (tokens / window) * 100
+  if (pct < REARM_PCT) return level === 0 ? { action: 'none' } : { action: 'rearm' }
+  if (pct >= SECOND_PCT && level < SECOND_PCT) return { action: 'ask', level: 70, pct }
+  if (pct >= ASK_PCT && level < ASK_PCT) return { action: 'ask', level: 50, pct }
+  return { action: 'none' }
+}
+
+/** A re-arm needs a positive reading under 40 percent taken after a response that came after the last compact (tokens stay stale until then). */
+export const canRearm = ({ tokens, window, readAt, compactAt }: { tokens: number | null | undefined; window: number; readAt: number; compactAt: number | undefined }): boolean => {
+  if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return false
+  if ((tokens / window) * 100 >= REARM_PCT) return false
+  return compactAt === undefined || readAt > compactAt
+}
+
+// ---- phases ----
+
+export type Phase = 'idle' | 'asking' | 'handoff' | 'ready' | 'compacting' | 'resuming' | 'done' | 'failed'
+
+export type CycleRecord = {
+  v: 2
+  sessionId: string
+  lane: string | null
+  phase: Phase
+  level: AskLevel
+  phaseAt: number
+  loadToken: string
+  askedAt?: number
+  tapAt?: number
+  handoffTurns?: number
+  handoff?: { path: string; notionUrl: string | null; yamlPending: boolean }
+  compactTries?: number
+  compactAt?: number
+  resumeSentAt?: number
+  failReason?: string
+}
+
+const MOVES: Readonly<Record<Phase, readonly Phase[]>> = {
+  idle: ['asking'],
+  asking: ['handoff', 'idle'],
+  handoff: ['ready', 'handoff', 'failed'],
+  ready: ['compacting', 'failed'],
+  compacting: ['resuming', 'ready', 'failed'],
+  resuming: ['done', 'failed'],
+  done: ['idle'],
+  failed: ['idle'],
+}
+
+/** Only the moves of the plan table are legal. */
+export const canMove = (from: Phase, to: Phase): boolean => MOVES[from].includes(to)
+
+export type ActivePhase = 'asking' | 'handoff' | 'ready' | 'compacting' | 'resuming'
+
+/** The per-phase deadline, in milliseconds (plan 3.2). */
+export const DEADLINE_MS: Readonly<Record<ActivePhase, number>> = {
+  asking: 10 * 60_000,
+  handoff: 15 * 60_000,
+  ready: 10 * 60_000,
+  compacting: 5 * 60_000,
+  resuming: 5 * 60_000,
+}
+
+/** Where a phase goes when its deadline passes: an unanswered question goes back to idle; every other phase fails. */
+export const onDeadline = (phase: ActivePhase): Phase => (phase === 'asking' ? 'idle' : 'failed')
+
+export const STALE_MS = 30 * 60_000
+
+/** A tap in asking, handoff or ready that is older than 30 minutes is never acted on (a --resume days later keeps the session id). */
+export const isStale = (rec: CycleRecord, now: number): boolean =>
+  (rec.phase === 'asking' || rec.phase === 'handoff' || rec.phase === 'ready') && now - (rec.tapAt ?? rec.phaseAt) > STALE_MS
+
+/** What a freshly loaded copy of the mod does with the record it finds (plan 3.2 recovery rows). */
+export const recover = (rec: CycleRecord, now: number): CycleRecord => {
+  const to = (phase: Phase, failReason?: string): CycleRecord => ({ ...rec, phase, phaseAt: now, ...(failReason === undefined ? {} : { failReason }) })
+  switch (rec.phase) {
+    case 'asking':
+      return to('idle')
+    case 'resuming':
+      return rec.resumeSentAt === undefined ? to('failed', 'reload before the resume was sent; run the resume command yourself') : to('done')
+    case 'compacting':
+      return to('failed', 'state unclear after a reload; run /compact yourself')
+    case 'handoff':
+    case 'ready':
+      return isStale(rec, now) ? to('failed', 'the tap is older than 30 minutes; nothing was compacted') : rec
+    default:
+      return rec
+  }
+}
+
+// ---- the handoff file ----
+
+export const TERMINAL_STATUSES = ['complete', 'completed', 'done']
+export const TERMINAL_OUTCOMES = ['SUCCEEDED', 'FAILED']
+
+const frontmatter = (text: string): Record<string, string> => {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
+  const out: Record<string, string> = {}
+  if (m === null) return out
+  for (const line of m[1].split(/\r?\n/)) {
+    const i = line.indexOf(':')
+    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim().replace(/^["']|["']$/g, '')
+  }
+  return out
+}
+
+export type HandoffCheck = { ok: true; notionUrl: string | null; yamlPending: boolean } | { ok: false; reason: string }
+
+/** The file fact that proves the handoff: written after the tap, by this session, not terminal, with a Notion URL or a pending push. */
+export const verifyHandoff = (text: string, mtimeMs: number, ctx: { sessionId: string; tapAt: number }): HandoffCheck => {
+  if (text.trim() === '') return { ok: false, reason: 'no handoff file' }
+  if (mtimeMs < ctx.tapAt) return { ok: false, reason: 'the file is older than the tap' }
+  const f = frontmatter(text)
+  if (f.session_id !== ctx.sessionId) return { ok: false, reason: 'the file belongs to another session' }
+  if (TERMINAL_STATUSES.includes((f.status ?? '').toLowerCase())) return { ok: false, reason: 'the status is terminal' }
+  if (f.outcome !== 'PARTIAL_PLUS' && f.outcome !== 'PARTIAL_MINUS') return { ok: false, reason: 'the outcome is not PARTIAL_PLUS or PARTIAL_MINUS' }
+  if (/^https:\/\//.test(f.notion_url ?? '')) return { ok: true, notionUrl: f.notion_url, yamlPending: false }
+  if (f.notion === 'pending' && (f.notion_title ?? '') !== '') return { ok: true, notionUrl: null, yamlPending: true }
+  return { ok: false, reason: 'no Notion URL and no pending push' }
+}
+
+// ---- the guard answer ----
+
+export type GuardRaw = { rejected?: boolean; timedOut?: boolean; exitCode?: number; stdout?: string } | null
+
+/** Fail closed: only a clean exit with {"deferred":false} is clear. A reject, a timeout, a non-zero exit or any other output is deferred. */
+export const guardDeferred = (raw: GuardRaw): boolean => {
+  if (raw === null || raw.rejected === true || raw.timedOut === true || raw.exitCode !== 0) return true
+  try {
+    const j = JSON.parse(raw.stdout ?? '') as { deferred?: unknown }
+    return j.deferred !== false
+  } catch {
+    return true
+  }
+}
+
+// ---- the texts ----
+
+/** The one command name of the resume skill (probe P2: the command list holds the hyphenated name). */
+export const RESUME_COMMAND = 'resume-handoff'
+
+export const handoffText = ({ sessionId, hhmm }: { sessionId: string; hhmm: string }): string =>
+  `Context handoff (code-sent by ctx-cycle; Dave tapped Yes at ${hhmm}). Run /create_handoff in Auto mode now.\n` +
+  `No question to Dave. Write the YAML with session_id ${sessionId}, status: partial, outcome PARTIAL_PLUS or PARTIAL_MINUS.\n` +
+  'Then end the turn. Code checks the YAML, compacts this session, and starts the resume.'
+
+export const resumeText = ({ command, ref, lane }: { command: string; ref: string; lane: string | null }): string =>
+  `Context resume (code-sent by ctx-cycle after the compact). Run /${command} --same-session ${ref} now: use the ${command} skill in same-session mode on that handoff.\n` +
+  'No question to Dave. Do not run lane adopt or /rename. Do not spawn a research Task.\n' +
+  (lane === null ? '' : `Run node C:/Users/dkhay/.claude/scripts/lane.mjs mine and expect lane ${lane}. If it is missing, stop and tell Dave.\n`) +
+  'Rewrite your lane note now: WAITS ON the real next wait, NEXT from the handoff. The note must not say auto /compact.\n' +
+  'Start wake-watch only when none is live for this session: check for a running wake-watch.mjs first. Seat: run CronList and re-create the check timer.\n' +
+  'Then continue NEXT from the handoff.'
+
+export const compactText = ({ sessionId, ref }: { sessionId: string; ref: string }): string =>
+  `Context cycle: copy this line word for word: CTX-CYCLE ${sessionId.slice(0, 8)} ${ref}`
