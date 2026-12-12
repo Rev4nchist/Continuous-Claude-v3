@@ -6,7 +6,7 @@ import os from 'node:os';
 import { join } from 'node:path';
 import {
   familyOf, probeTree, aggregate, expectedFor, countHooks, readHotPrograms, readTraceRows,
-  verdictOf, compareRuns, FAMILIES, RESIDENT, MIN_CLAUDE, ANCHOR,
+  verdictOf, compareRuns, numArg, traceHorizonWaitMs, MATCH_WINDOW_MS, FAMILIES, RESIDENT, MIN_CLAUDE, ANCHOR,
 } from './fleet-load-probe.mjs';
 
 const GB = 2 ** 30;
@@ -119,7 +119,7 @@ test('V6 every family in FAMILIES is reported', () => {
 
 // ---- compare ----
 test('C1 two runs inside 15 percent agree; one family at 20 percent fails; a different claude count fails', () => {
-  const a = okAgg(), b = okAgg();
+  const a = { ...okAgg(), verdict: 'OK' }, b = { ...okAgg(), verdict: 'OK' };
   for (const r of [a, b]) { r.totalCpuSPerHr = 10000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 1000; }
   assert.equal(compareRuns(a, b).agree, true);
   b.families.MsMpEng.cpuSPerHr = 1250; // gap 20 percent and 250 absolute
@@ -130,7 +130,7 @@ test('C1 two runs inside 15 percent agree; one family at 20 percent fails; a dif
 });
 
 test('C2 a family passes on an absolute gap under 100 CPU-s/hr even above 15 percent; the total has no floor', () => {
-  const a = okAgg(), b = okAgg();
+  const a = { ...okAgg(), verdict: 'OK' }, b = { ...okAgg(), verdict: 'OK' };
   for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; }
   b.families['embedding-daemon'].cpuSPerHr = 180; // 44 percent relative, 80 absolute
   assert.equal(compareRuns(a, b).agree, true);
@@ -139,6 +139,26 @@ test('C2 a family passes on an absolute gap under 100 CPU-s/hr even above 15 per
   b.families['embedding-daemon'].cpuSPerHr = 100;
   a.totalCpuSPerHr = 50; b.totalCpuSPerHr = 90; // 40 absolute, 44 percent: the total has no floor
   assert.equal(compareRuns(a, b).agree, false);
+});
+
+test('C3 a REFUSED record never passes compare, even when every number agrees', () => {
+  const a = { ...okAgg(), verdict: 'OK' }, b = { ...okAgg(), verdict: 'REFUSED' };
+  for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; }
+  assert.equal(compareRuns(a, b).agree, false);
+  b.verdict = 'OK';
+  assert.equal(compareRuns(a, b).agree, true);
+});
+
+test('N1 a nonfinite, zero, negative or text --minutes or --interval is refused; a positive number and the default pass', () => {
+  for (const bad of ['abc', 'NaN', 'Infinity', '0', '-5', '']) assert.throws(() => numArg(['--minutes', bad], '--minutes', 10), /positive number/);
+  assert.equal(numArg(['--minutes', '30'], '--minutes', 10), 30);
+  assert.equal(numArg([], '--minutes', 10), 10);
+});
+
+test('N2 the trace is read only after the match window past the last sample; a late read waits zero', () => {
+  assert.equal(traceHorizonWaitMs(1000, 1000), MATCH_WINDOW_MS + 2000);
+  assert.equal(traceHorizonWaitMs(1000, 1000 + MATCH_WINDOW_MS + 2000), 0);
+  assert.equal(traceHorizonWaitMs(1000, 999999), 0);
 });
 
 // ---- the fail-open count, scratch HOME ----

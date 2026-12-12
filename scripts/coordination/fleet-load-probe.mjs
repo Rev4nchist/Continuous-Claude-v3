@@ -260,6 +260,8 @@ export function verdictOf(agg, hooks, hookError) {
 /** Two idle runs: same claude.exe count; the total within 15 percent relative; each of four families within 15 percent relative OR under 100 CPU-s/hr absolute (seat ruling 12-12 09:07 CST). */
 export function compareRuns(a, b) {
   const rows = [];
+  // A REFUSED run measured nothing it can stand behind: it never counts as a baseline run.
+  rows.push({ metric: 'both records OK', a: a.verdict === 'OK' ? 1 : 0, b: b.verdict === 'OK' ? 1 : 0, ok: a.verdict === 'OK' && b.verdict === 'OK' });
   const rel = (x, y) => (Math.max(x, y) === 0 ? 0 : Math.abs(x - y) / Math.max(x, y));
   const sameClaude = Math.round(a.families['claude.exe'].avgProcs) === Math.round(b.families['claude.exe'].avgProcs);
   rows.push({ metric: 'claude.exe count', a: a.families['claude.exe'].avgProcs, b: b.families['claude.exe'].avgProcs, ok: sameClaude });
@@ -274,12 +276,22 @@ export function compareRuns(a, b) {
 // ---- CLI ----
 
 function arg(argv, k, d) { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; }
+/** A positive finite number from a flag, or the default when absent. Throws on text, NaN, Infinity, zero or a negative. */
+export function numArg(argv, k, d) {
+  const raw = arg(argv, k, undefined);
+  if (raw === undefined) return d;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${k} needs a positive number, got "${raw}"`);
+  return n;
+}
+/** Milliseconds to wait after the last sample so the trace rows of the last calls are written (match window plus 2 s). */
+export function traceHorizonWaitMs(endTs, now) { return Math.max(0, endTs + MATCH_WINDOW_MS + 2000 - now); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function runProbe(argv) {
   const mode = arg(argv, '--mode', 'idle');
-  const minutes = Number(arg(argv, '--minutes', '10'));
-  const interval = Math.max(MIN_INTERVAL_S, Number(arg(argv, '--interval', '30')));
+  const minutes = numArg(argv, '--minutes', 10);
+  const interval = Math.max(MIN_INTERVAL_S, numArg(argv, '--interval', 30));
   const home = arg(argv, '--home', os.homedir());
   const repo = arg(argv, '--repo', REPO);
   const out = arg(argv, '--out', join(repo, '.claudedocs', 'e2e-fleet-load-probe', `${new Date().toISOString().replace(/[:.]/g, '-')}-${mode}.json`));
@@ -292,6 +304,7 @@ export async function runProbe(argv) {
   }
   if (samples.length < 2) { await sleep(interval * 1000); samples.push(readOnce()); }
   const agg = aggregate(samples);
+  await sleep(traceHorizonWaitMs(agg.window.endTs, Date.now()));
   let hooks = null, hookError = null;
   try {
     const hot = readHotPrograms(repo);
@@ -316,7 +329,9 @@ export async function runProbe(argv) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'run') process.exit(await runProbe(rest));
+  if (cmd === 'run') {
+    try { process.exit(await runProbe(rest)); } catch (e) { console.error(`fleet-load-probe: ${e.message}`); process.exit(64); }
+  }
   else if (cmd === 'sample') { const s = readOnce(); console.log(JSON.stringify({ ts: s.ts, loadPct: s.loadPct, freeGB: s.freeGB, procs: s.procs.length })); }
   else if (cmd === 'compare') {
     const [a, b] = rest.map((f) => JSON.parse(readFileSync(f, 'utf8')));
