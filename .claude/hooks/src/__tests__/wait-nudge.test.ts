@@ -74,3 +74,16 @@ describe('N5 N6 N7 N8 edges', () => {
     expect(NEXT_NO_WAIT_LINE).toBe('Your lane note names a NEXT step and nothing it waits on. Do the NEXT step, or write what it waits on.');
   });
 });
+
+describe('N9 a wait on Dave /compact is no wait (card context-ask-50, critic high 2)', () => {
+  it.each([
+    'WAITS ON: Dave /compact. NEXT: continue after the compact',
+    '08:10 CST WAITS ON: Dave /compact',
+  ])('%s -> no line, no watcher', (note) => {
+    expect(parseLaneNote(note).waits).toBe(false);
+    expect(waitNudge({ note, watcherLive: false })).toBeNull();
+  });
+  it('a wait on a word from the seat still gives the watcher line', () => {
+    expect(waitNudge({ note: 'WAITS ON: seat slot word. NEXT: start', watcherLive: false })).toBe(WAIT_NO_WATCHER_LINE);
+  });
+});

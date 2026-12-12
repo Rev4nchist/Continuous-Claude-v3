@@ -24,6 +24,26 @@ You are tasked with writing a handoff document to hand off your work to another 
   Step "Push pending first" below (run by every `/create_handoff` and `/resume_handoff`) creates the
   row from it.
 
+## Auto mode (context ask, card context-ask-50)
+
+Use this mode only when Dave tapped "Yes, write handoff (Recommended)" on the `Ctx handoff` question that the Stop gate asked at 50% or 70% of the 1M window. Run the normal steps below, with these changes:
+
+- Skip step 0c `/rename`, step 3 (artifact refresh) and the step 4 outcome tap. Pick the outcome yourself and give one reason in the row's Summary.
+- Notion down: put the YAML path in the url slot and keep `notion: pending`.
+- Write the lane note `WAITS ON: Dave /compact. NEXT: <next step>`. Keep the lane.
+- Send the seat by SendMessage, then by lane DM: `HANDOFF DONE <lane> <head> <Notion url> CTX <N>% continues after /compact`.
+- Print this resume prompt with the brackets filled in, then end the turn. Do not write "resume the handoff": those words start `resume_handoff`.
+
+```
+Continue after /compact (context handoff). Session <name> #<sid8>, lane <lane>, head <sha>.
+1. Set the Notion row "<exact title>" (<url>) to Status Done.
+2. Read the breakpoint the compact injected. Do not run resume_handoff or lane adopt: this session keeps its id and lane.
+3. Run node C:/Users/dkhay/.claude/scripts/lane.mjs mine and git -C <folder> rev-parse --short HEAD. Expect lane <lane> and head <sha>.
+4. Write the lane note again with the real WAITS ON. If the lane waits on a word, start node C:/Users/dkhay/continuous-claude/scripts/coordination/wake-watch.mjs with run_in_background.
+5. Continue NEXT: <next step>.
+If the breakpoint is missing, read the Notion row.
+```
+
 ## Process
 ### Push pending first (every run)
 
