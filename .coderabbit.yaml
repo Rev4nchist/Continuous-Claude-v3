@@ -99,9 +99,8 @@ reviews:
         Claude Code hook. Check: the settings.json matcher and the runtime tool_name check name the
         same tools, and those tools exist (the subagent tool is "Agent"). A guard fails CLOSED on parse
         doubt. An advisory hook fails OPEN: no stderr, exit 0. Flag the reverse. Flag any new
-        hand-written shell lexer. child_process never uses shell: true or a non-literal shell option.
-        Detached children use .claude/hooks/src/lib/spawn-hidden.ts. stdout carries only the hook JSON.
-        A new hook appears in .claude/settings.json.template in the same PR. Do not comment on dist/ freshness.
+        hand-written shell lexer. stdout carries only the hook JSON. Do not comment on dist/ freshness.
+        The shell option, detached spawn and hook registration rules run as Semgrep rules and the repo-shape ratchet.
     - path: ".claude/hooks/src/__tests__/**"
       instructions: "Tests import the real function. Flag logic copied into a test and tests that restate the code."
     - path: ".claude/{rules-src,rules-ondemand}/**"
@@ -121,9 +120,8 @@ reviews:
     - path: "scripts/github/**"
       instructions: |
         READY fails closed: missing data, rate-limit notices, "Review skipped" and "Review failed" never
-        count. CodeRabbit CLI output never satisfies READY. Never add a paid-usage or API-key flag to a
-        CodeRabbit command. API reads paginate. child_process never uses shell: true or a non-literal
-        shell option. An empty or unreadable lock file counts as held until it is stale.
+        count. CodeRabbit CLI output never satisfies READY. API reads paginate. An empty or unreadable
+        lock file counts as held until it is stale. A Semgrep rule checks paid-usage flags and the shell option.
     - path: ".github/workflows/**"
       instructions: "pull_request_target jobs never check out or run PR-head code. Actions pin to a SHA. Secrets are never echoed."
     - path: "**/*.ps1"

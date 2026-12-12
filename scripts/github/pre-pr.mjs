@@ -458,7 +458,8 @@ export const SURFACES = [
       'scripts/**/*.mjs', 'scripts/**/*.js', 'scripts/**/*.cjs', 'scripts/**/*.ts', 'scripts/ratchets/semgrep-ccv3/**',
       '.claude/plugins/ccv3-mods/hooks/**/*.ts', '.claude/plugins/ccv3-mods/hooks/**/*.tsx', '.claude/hooks/src/**/*.ts',
     ],
-    gates: [nodeGate('semgrep-ccv3', 'scripts/ratchets/semgrep-ccv3.mjs')],
+    // Six rules at 90 s per rule and file: one slow file can take 540 s, so the gate gets 10 minutes (card llm-rules-to-semgrep).
+    gates: [nodeGate('semgrep-ccv3', 'scripts/ratchets/semgrep-ccv3.mjs', [], { timeoutMs: 10 * MIN })],
   },
   {
     id: 'agentic-os-scrub',
@@ -557,6 +558,8 @@ export const SURFACES = [
     globs: ['CONTEXT.md', 'CLAUDE.md', 'COORDINATION.md', 'AGENTS.md', '.claude/hooks/src/**', '.claude/rules-src/**', '.claude/rules-ondemand/**', '.claude/skills/**', 'scripts/coordination/lane-path-guard*'],
     gates: [cheapGate('lane-path', 'scripts/coordination/lane-path-guard.mjs')],
   },
+  // Repo-state rules a bot prompt held before (card llm-rules-to-semgrep): the same command CI runs.
+  { id: 'repo-shape', globs: ['.claude/rules/**', '.claude/settings.json', '.claude/settings.json.template', '.claude/hooks/src/**', 'scripts/ratchets/repo-shape*'], gates: [cheapGate('repo-shape', 'scripts/ratchets/repo-shape.mjs')] },
   { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
   {
     id: 'opc-lint',
