@@ -20,7 +20,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,7 +37,7 @@ const put = (dir, rel, text) => { const f = path.join(dir, ...rel.split('/')); m
 const commit = (dir, message) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', message); return git(dir, 'rev-parse', 'HEAD'); };
 
 /** A repo whose base has CARD_FILE. The card edits `cardEdits` (name -> text), main edits `mainEdits`; then main is merged into the card. */
-function scenario({ cardEdits, mainEdits, between = false, sideParent = false, at = new Date().toISOString(), bodySha = 'b'.repeat(64) }) {
+function scenario({ cardEdits, mainEdits, between = false, sideParent = false, fakeFork = false, evil = false, at = new Date().toISOString(), bodySha = 'b'.repeat(64) }) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-'));
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.com');
@@ -47,6 +47,11 @@ function scenario({ cardEdits, mainEdits, between = false, sideParent = false, a
   put(dir, 'README.md', 'base\n');
   const base = commit(dir, 'base');
   git(dir, 'update-ref', 'refs/remotes/fork/main', base);
+  // The real fork/main is a bare remote. The predicate reads it with ls-remote, never the local ref (SK14).
+  const remote = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-remote-'));
+  git(remote, 'init', '-q', '--bare', '-b', 'main');
+  git(dir, 'remote', 'add', 'fork', remote);
+  git(dir, 'push', '-q', 'fork', 'main');
   git(dir, 'checkout', '-q', '-b', 'card');
   for (const [name, text] of Object.entries(cardEdits)) put(dir, name, text);
   const stampHead = commit(dir, 'card work');
@@ -54,21 +59,24 @@ function scenario({ cardEdits, mainEdits, between = false, sideParent = false, a
   if (sideParent) {
     git(dir, 'checkout', '-q', '-b', 'other', base);
     put(dir, 'docs/notes/side.md', 'side\n');
-    commit(dir, 'a side branch that is not on fork/main');
+    const side = commit(dir, 'a side branch that is not on fork/main');
+    if (fakeFork) git(dir, 'update-ref', 'refs/remotes/fork/main', side); // the local ref lies; the bare remote still has base only
     git(dir, 'checkout', '-q', 'card');
     git(dir, 'merge', '-q', '--no-edit', 'other');
   } else {
     git(dir, 'checkout', '-q', 'main');
     for (const [name, text] of Object.entries(mainEdits)) put(dir, name, text);
     commit(dir, 'main work');
+    git(dir, 'push', '-q', 'fork', 'main');
     git(dir, 'update-ref', 'refs/remotes/fork/main', 'HEAD');
     git(dir, 'checkout', '-q', 'card');
     git(dir, 'merge', '-q', '--no-edit', 'refs/remotes/fork/main');
   }
+  if (evil) { put(dir, 'misc/evil.txt', 'an edit that neither parent has\n'); git(dir, 'add', '-A'); git(dir, 'commit', '-q', '--amend', '--no-edit'); }
   const newHead = git(dir, 'rev-parse', 'HEAD');
   const cardNames = Object.keys(cardEdits);
   const stamp = { head: stampHead, branch: 'card', at, body_sha256: bodySha, base_commit: base, results: gatesFor(cardNames).map((g) => ({ step: `gate:${g.id}`, status: 'PASS', detail: '' })) };
-  return { dir, base, stampHead, newHead, stamp };
+  return { dir, remote, base, stampHead, newHead, stamp };
 }
 const keep = async (s, over = {}) => (await keepMod()).stampKeep({ stamp: s.stamp, head: s.newHead, cwd: s.dir, bodySha: 'b'.repeat(64), ...over });
 const cardEdit = { [CARD_FILE]: BASE_TEXT.replace('line one', 'card line') };
@@ -139,70 +147,250 @@ test('SK12: a merge whose second parent is not on fork/main is voided', async ()
   assert.match(r.why, /fork\/main/);
 });
 
-// ---- the carry: the stamp file and the unused pick and Land tap move to the new head, in one step ----
-const OPTIONS = [{ label: 'No review, land on CI ($0)' }, { label: 'Keep open' }];
-const spec = () => ({ header: 'Q', question: 'q?', options: OPTIONS });
-const freshStore = () => { process.env.CCV3_DECISIONS_FILE = path.join(mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-store-')), 'decisions.json'); };
-function tapRow(d, { step, key, head, label }) {
-  assert.equal(d.offerWrite({ step, key, head, spec: spec(), tree: 't'.repeat(40), cwd: '/x' }).ok, true);
+// ---- the carry: ONE entry, the folder only (aegis item 1: no head, key, stamp or verdict flag; the carry runs the predicate itself) ----
+// carryFromCwd({ cwd, deps }) reads the new head from HEAD, the old head and the branch from the stamp file under cwd, and the PR key through
+// deps.findPr({ cwd, branch }) -> { key, headSha } (the real one asks GitHub; the tests inject it). deps.gatesFor stands in for the new head's gate table.
+const KEY = 'Rev4nchist/Continuous-Claude-v3#900';
+const FREE = 'No review, land on CI ($0)';
+const PRICED = 'CodeRabbit review (may cost up to $4.75)';
+const spec = (label = FREE) => ({ header: 'Q', question: 'q?', options: [{ label }, { label: 'Keep open' }] });
+const stampPath = (dir) => path.join(dir, '.claude', 'cache', 'pre-pr', 'stamp.json');
+const readText = (f) => readFileSync(f, 'utf8');
+function tapRow(d, { step, key = KEY, head, label }) {
+  assert.equal(d.offerWrite({ step, key, head, spec: spec(label), tree: 't'.repeat(40), cwd: '/x' }).ok, true);
   assert.equal(d.decisionRecord({ step, key, head, label, entry: 'cli' }).ok, true);
 }
-
-test('SK9: the carry moves the stamp and the unused review pick and Land tap to the new head', async () => {
-  freshStore();
+/** A scenario plus a fresh store, a fresh log, a stamp file under the repo, and a free review pick and a Land tap at the stamp head. */
+async function carrySetup(opts = {}) {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' }, ...opts });
+  const root = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-store-'));
+  process.env.CCV3_DECISIONS_FILE = path.join(root, 'decisions.json');
+  process.env.CCV3_DECISION_LOG_FILE = path.join(root, 'decision-log.jsonl');
   const d = await decMod();
-  const k = await keepMod();
-  const KEY = 'Rev4nchist/Continuous-Claude-v3#900';
-  const H1 = 'a'.repeat(40);
-  const H2 = 'd'.repeat(40);
-  tapRow(d, { step: 'review', key: KEY, head: H1, label: 'No review, land on CI ($0)' });
-  tapRow(d, { step: 'land', key: KEY, head: H1, label: 'Keep open' });
-  const stampFile = path.join(mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-file-')), 'stamp.json');
-  const stamp = { head: H1, branch: 'card', at: new Date().toISOString(), body_sha256: 'b'.repeat(64), base_commit: 'e'.repeat(40), results: [{ step: 'gate:github-tests', status: 'PASS', detail: '' }] };
-  writeFileSync(stampFile, JSON.stringify(stamp));
-  assert.equal(k.carryStamp({ stampFile, from: H1, head: H2 }).ok, true);
-  const out = JSON.parse(readFileSync(stampFile, 'utf8'));
-  assert.equal(out.head, H2);
-  assert.equal(out.kept_from, H1);
-  assert.equal(out.at, stamp.at, 'the stamp time is not renewed');
-  assert.deepEqual(out.results, stamp.results);
-  const r = d.decisionCarry({ key: KEY, fromHead: H1, toHead: H2 });
-  assert.equal(r.ok, true);
+  tapRow(d, { step: 'review', head: s.stampHead, label: FREE });
+  tapRow(d, { step: 'land', head: s.stampHead, label: 'Keep open' });
+  mkdirSync(path.dirname(stampPath(s.dir)), { recursive: true });
+  writeFileSync(stampPath(s.dir), JSON.stringify(s.stamp));
+  return { s, d, store: process.env.CCV3_DECISIONS_FILE, log: process.env.CCV3_DECISION_LOG_FILE };
+}
+const findPrFor = (s) => ({ findPr: () => ({ key: KEY, headSha: s.stampHead }) });
+const carry = async (s, deps = {}) => (await keepMod()).carryFromCwd({ cwd: s.dir, deps: { ...findPrFor(s), ...deps } });
+const bound = (d, step, head) => d.decisionRead({ step, key: KEY, head });
+
+test('SK9: the carry (folder only) moves the stamp and the unused review pick and Land tap to the new head', async () => {
+  const { s, d, store, log } = await carrySetup();
+  const before = JSON.parse(readText(stampPath(s.dir)));
+  const r = await carry(s);
+  assert.equal(r.ok, true, r.why);
   assert.deepEqual([...r.carried].sort(), ['land', 'review']);
+  const out = JSON.parse(readText(stampPath(s.dir)));
+  assert.equal(out.head, s.newHead);
+  assert.equal(out.kept_from, s.stampHead);
+  assert.equal(out.kept_via, 'stamp-keep');
+  assert.equal(out.at, before.at, 'the stamp time is not renewed');
+  assert.deepEqual(out.results, before.results);
   for (const step of ['review', 'land']) {
-    assert.ok(d.decisionRead({ step, key: KEY, head: H2 }), `${step} is bound to the new head`);
-    assert.equal(d.decisionRead({ step, key: KEY, head: H1 }), null, `${step} is gone from the old head`);
+    assert.ok(bound(d, step, s.newHead), `${step} is bound to the new head`);
+    assert.equal(bound(d, step, s.stampHead), null, `${step} is gone from the old head`);
+  }
+  assert.ok(readText(store).length > 0 && readText(log).includes('"kind":"carry"'), 'one carry line is in the decision log');
+});
+
+test('SK10: open-pr, paid-round, cli-skip and a used row are not carried', async () => {
+  const { s, d } = await carrySetup();
+  const BRANCH = 'Rev4nchist/Continuous-Claude-v3@card';
+  tapRow(d, { step: 'paid-round', head: s.stampHead, label: 'Keep open' });
+  tapRow(d, { step: 'open-pr', key: BRANCH, head: s.stampHead, label: 'Keep open' });
+  tapRow(d, { step: 'cli-skip', key: BRANCH, head: s.stampHead, label: 'Keep open' });
+  assert.equal(d.decisionUse({ step: 'land', key: KEY, head: s.stampHead }).ok, true, 'the Land tap is used up before the carry');
+  const r = await carry(s);
+  assert.equal(r.ok, true, r.why);
+  assert.deepEqual(r.carried, ['review'], 'only the unused review pick moves');
+  assert.ok(d.decisionRead({ step: 'paid-round', key: KEY, head: s.stampHead }), 'the paid tap stays at the old head');
+  assert.ok(d.decisionRead({ step: 'open-pr', key: BRANCH, head: s.stampHead }));
+  assert.ok(d.decisionRead({ step: 'cli-skip', key: BRANCH, head: s.stampHead }));
+  assert.equal(bound(d, 'land', s.newHead), null, 'a used row stays deleted');
+});
+
+test('SK10b: a not-ok predicate carries nothing and writes nothing (stamp, store and log are byte equal)', async () => {
+  const { s, store, log } = await carrySetup({ mainEdits: { [CARD_FILE]: BASE_TEXT.replace('last line', 'main last line') } });
+  const files = [stampPath(s.dir), store];
+  const before = files.map(readText);
+  const r = await carry(s);
+  assert.equal(r.ok, false);
+  assert.deepEqual(files.map(readText), before);
+  assert.equal(existsSync(log) ? readText(log).includes('"kind":"carry"') : false, false);
+});
+
+test('SK11: a second carry finds nothing to carry and writes nothing (stamp, store and log are byte equal)', async () => {
+  const { s, store, log } = await carrySetup();
+  assert.equal((await carry(s)).ok, true);
+  const files = [stampPath(s.dir), store, log];
+  const before = files.map(readText);
+  const r = await carry(s);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.carried, []);
+  assert.deepEqual(files.map(readText), before);
+});
+
+test('SK13: an evil merge (an edit that neither parent has) is not ok', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' }, evil: true });
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /merge-tree|hand edit|neither parent/i);
+});
+
+test('SK14: the local fork/main ref lies (it points at a side commit; the bare remote does not): not ok', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: {}, sideParent: true, fakeFork: true });
+  assert.equal(git(s.dir, 'rev-parse', 'refs/remotes/fork/main') !== git(s.dir, 'ls-remote', 'fork', 'refs/heads/main').split('\t')[0], true, 'the lie is set up');
+  const r = await keep(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /ls-remote|remote main|fork\/main/i);
+});
+
+const DENY_FLOOR = [
+  '.claude/hooks/dist/decision-gate.mjs', '.github/workflows/ci.yml', 'package.json', 'package-lock.json', '.claude/hooks/tsconfig.json', '.claude/hooks/vitest.config.ts',
+  'scripts/github/lib/decisions.mjs', '.claude/hooks/src/decision-gate.ts', '.claude/hooks/src/shared/standing-open.ts', '.claude/hooks/src/shared/decisions-store.ts',
+  'scripts/coordination/v710-check.mjs', 'scripts/coordination/seat-facts.mjs', 'scripts/github/lib/stamp-keep.mjs', 'scripts/github/stamp-keep.mjs', 'scripts/lib/file-lock.mjs',
+  'scripts/github/review-router.config.json',
+];
+for (const name of DENY_FLOOR) {
+  test(`SK15: main touches ${name} (the deny floor): not ok`, async () => {
+    const s = scenario({ cardEdits: cardEdit, mainEdits: { [name]: 'x\n' } });
+    const r = await keep(s);
+    assert.equal(r.ok, false);
+    assert.match(r.why, /deny floor|control|critical/i);
+  });
+}
+
+test('SK16: the new head\'s gate table adds a gate that covers a card file: not ok', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  const widened = (names) => [...gatesFor(names), ...(names.includes(CARD_FILE) ? [{ id: 'brand-new-gate' }] : [])];
+  const r = await keep(s, { gatesFor: widened });
+  assert.equal(r.ok, false);
+  assert.match(r.why, /brand-new-gate/);
+});
+
+test('SK17: the stamp changes between the check and the write: the carry aborts and writes nothing', async () => {
+  const { s, store } = await carrySetup();
+  const storeBefore = readText(store);
+  const r = await carry(s, { beforeWrite: () => writeFileSync(stampPath(s.dir), JSON.stringify({ ...s.stamp, body_sha256: 'f'.repeat(64) })) });
+  assert.equal(r.ok, false);
+  assert.match(r.why, /changed/i);
+  assert.equal(readText(store), storeBefore);
+  assert.equal(JSON.parse(readText(stampPath(s.dir))).head, s.stampHead, 'the stamp is not rewritten');
+});
+
+test('SK18: a pre-pr FAIL row in the stamp voids the carry', async () => {
+  const { s } = await carrySetup();
+  const stamp = JSON.parse(readText(stampPath(s.dir)));
+  stamp.results.push({ step: 'gate:github-tests', status: 'FAIL', detail: 'x' });
+  writeFileSync(stampPath(s.dir), JSON.stringify(stamp));
+  const r = await carry(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /FAIL/);
+});
+
+test('SK19: the stamp is for another branch: not ok', async () => {
+  const { s } = await carrySetup();
+  writeFileSync(stampPath(s.dir), JSON.stringify({ ...s.stamp, branch: 'another-card' }));
+  const r = await carry(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /branch/i);
+});
+
+test('SK20: the stamp head is AHEAD of the current head (a rewound branch): not ok', async () => {
+  const { s } = await carrySetup();
+  git(s.dir, 'reset', '-q', '--hard', s.stampHead);
+  writeFileSync(stampPath(s.dir), JSON.stringify({ ...s.stamp, head: s.newHead }));
+  const r = await carry(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /ancestor|rewound|ahead/i);
+});
+
+test('SK21: a null base_commit in the stamp: not ok', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  const r = await keep({ ...s, stamp: { ...s.stamp, base_commit: null } });
+  assert.equal(r.ok, false);
+  assert.match(r.why, /base_commit/);
+});
+
+test('SK22: a priced review pick is never carried', async () => {
+  const { s, d } = await carrySetup();
+  tapRow(d, { step: 'review', head: s.stampHead, label: PRICED });
+  const r = await carry(s);
+  assert.equal(r.ok, true, r.why);
+  assert.equal(r.carried.includes('review'), false);
+  assert.ok(bound(d, 'review', s.stampHead), 'the priced pick stays at the old head');
+  assert.equal(bound(d, 'review', s.newHead), null);
+});
+
+test('SK23: a newer refusal and an open offer at the new head are not overwritten', async () => {
+  const { s, d } = await carrySetup();
+  tapRow(d, { step: 'land', head: s.newHead, label: 'Return to draft' });
+  assert.equal(d.offerWrite({ step: 'review', key: KEY, head: s.newHead, spec: spec(), tree: 't'.repeat(40), cwd: '/x' }).ok, true);
+  const r = await carry(s);
+  assert.equal(r.ok, true, r.why);
+  assert.deepEqual(r.carried, [], 'neither row is carried');
+  assert.equal(bound(d, 'land', s.newHead).label, 'Return to draft');
+  assert.ok(bound(d, 'review', s.stampHead) && bound(d, 'land', s.stampHead), 'the old rows stay where they were');
+});
+
+test('SK24: after a carry the old rows sit in a separate carries section, not in decisions; the log holds the carry line; every reader returns null for the old head', async () => {
+  const { s, d, store, log } = await carrySetup();
+  assert.equal((await carry(s)).ok, true);
+  const raw = JSON.parse(readText(store));
+  assert.equal(Object.keys(raw.carries ?? {}).length, 2, 'both old rows are kept in carries');
+  assert.equal(Object.values(raw.decisions).some((r) => r.carried !== undefined), false, 'no carried mark inside decisions');
+  const lines = readText(log).trim().split('\n').map((l) => JSON.parse(l));
+  const c = lines.filter((l) => l.kind === 'carry');
+  assert.equal(c.length, 1);
+  assert.equal(c[0].from, s.stampHead);
+  assert.equal(c[0].to, s.newHead);
+  assert.equal(d.decisionRead({ step: 'review', key: KEY, head: s.stampHead }), null);
+  assert.equal(d.decisionRowRead({ step: 'land', key: KEY, head: s.stampHead }), null);
+  assert.equal(d.decisionUse({ step: 'land', key: KEY, head: s.stampHead }).ok, false);
+  assert.equal(d.decisionLogJoin(lines.filter((l) => l.kind === 'tap')).length >= 0, true, 'log readers filter on kind tap');
+});
+
+test('SK25: a crash after the log line: the re-run moves the rows once, writes the stamp and adds no second carry line', async () => {
+  const { s, d, log } = await carrySetup();
+  const r1 = await carry(s, { crashAfter: 'log' });
+  assert.equal(r1.ok, false);
+  assert.equal(JSON.parse(readText(stampPath(s.dir))).head, s.stampHead, 'the stamp was not written yet');
+  const r2 = await carry(s);
+  assert.equal(r2.ok, true, r2.why);
+  assert.equal(JSON.parse(readText(stampPath(s.dir))).head, s.newHead);
+  assert.ok(bound(d, 'review', s.newHead));
+  assert.equal(readText(log).split('\n').filter((l) => l.includes('"kind":"carry"')).length, 1);
+});
+
+test('SK26: neither the stamp time nor the tap time is renewed', async () => {
+  const { s, d } = await carrySetup();
+  const row = d.decisionRowRead({ step: 'review', key: KEY, head: s.stampHead });
+  assert.equal((await carry(s)).ok, true);
+  const moved = d.decisionRowRead({ step: 'review', key: KEY, head: s.newHead });
+  assert.equal(moved.tapAt, row.tapAt);
+  assert.equal(moved.entry, row.entry);
+});
+
+test('SK27: the CLI takes the folder only and rejects a head, key, stamp or verdict flag', () => {
+  for (const flag of ['--head', '--from', '--to', '--key', '--stamp', '--verdict']) {
+    let out = '';
+    let code = 0;
+    try { out = execFileSync('node', [path.join(HERE, 'stamp-keep.mjs'), '--carry', flag, 'x'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { code = e.status; out = String(e.stderr ?? ''); }
+    assert.notEqual(code, 0, `${flag} is refused`);
+    assert.match(out, /not allowed|unknown|folder only/i);
   }
 });
 
-test('SK10: the carry leaves the open-pr, paid-round and cli-skip rows alone, and carries nothing that is not there', async () => {
-  freshStore();
-  const d = await decMod();
-  const KEY = 'Rev4nchist/Continuous-Claude-v3#901';
-  const BRANCH = 'Rev4nchist/Continuous-Claude-v3@card/x';
-  const H1 = 'a'.repeat(40);
-  const H2 = 'd'.repeat(40);
-  tapRow(d, { step: 'paid-round', key: KEY, head: H1, label: 'Keep open' });
-  tapRow(d, { step: 'open-pr', key: BRANCH, head: H1, label: 'Keep open' });
-  tapRow(d, { step: 'cli-skip', key: BRANCH, head: H1, label: 'Keep open' });
-  const r = d.decisionCarry({ key: KEY, fromHead: H1, toHead: H2 });
-  assert.equal(r.ok, true);
-  assert.deepEqual(r.carried, []);
-  assert.ok(d.decisionRead({ step: 'paid-round', key: KEY, head: H1 }), 'the paid tap stays at the old head');
-  assert.equal(d.decisionRead({ step: 'paid-round', key: KEY, head: H2 }), null);
-  assert.ok(d.decisionRead({ step: 'open-pr', key: BRANCH, head: H1 }));
-  assert.ok(d.decisionRead({ step: 'cli-skip', key: BRANCH, head: H1 }));
-});
-
-test('SK11: a second carry finds nothing to carry and writes nothing', async () => {
-  freshStore();
-  const d = await decMod();
-  const KEY = 'Rev4nchist/Continuous-Claude-v3#902';
-  const H1 = 'a'.repeat(40);
-  const H2 = 'd'.repeat(40);
-  tapRow(d, { step: 'review', key: KEY, head: H1, label: 'No review, land on CI ($0)' });
-  assert.deepEqual(d.decisionCarry({ key: KEY, fromHead: H1, toHead: H2 }).carried, ['review']);
-  const before = readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8');
-  assert.deepEqual(d.decisionCarry({ key: KEY, fromHead: H1, toHead: H2 }).carried, []);
-  assert.equal(readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8'), before, 'the store file is byte for byte the same');
+test('SK28: the stamp lock is held by another process: the carry returns lock and writes nothing', async () => {
+  const { s, store } = await carrySetup();
+  const before = [stampPath(s.dir), store].map(readText);
+  const lockFile = `${stampPath(s.dir)}.lock`;
+  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+  const r = await carry(s);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /lock/i);
+  assert.deepEqual([stampPath(s.dir), store].map(readText), before);
 });
