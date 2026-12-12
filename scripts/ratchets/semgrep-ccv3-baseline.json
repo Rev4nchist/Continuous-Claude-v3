@@ -1,8 +1,10 @@
 {
   "tool": "semgrep",
-  "reason": "Zero rule findings on 5812f64b plus the PR A fixes. The 2 scan-error keys are Semgrep PartialParsing on files its JavaScript grammar cannot fully parse (same two files as in semgrep-baseline.json, semgrep 1.179.0). Rules run on those files in part only; the regex rule is unaffected. Dave accepted both keys on 2026-11-01 (D-c). Kept on 2026-11-03 when the local ratchet moved to opengrep: opengrep parses both files fully and reports them as FIXED (not a failure), while CI still runs Docker Semgrep, which reports them.",
-  "total": 2,
+  "reason": "Zero rule findings on 5812f64b plus the PR A fixes. The 2 scan-error keys are Semgrep PartialParsing on files its JavaScript grammar cannot fully parse (same two files as in semgrep-baseline.json, semgrep 1.179.0). Rules run on those files in part only; the regex rule is unaffected. Dave accepted both keys on 2026-11-01 (D-c). Kept on 2026-11-03 when the local ratchet moved to opengrep: opengrep parses both files fully and reports them as FIXED (not a failure), while CI still runs Docker Semgrep, which reports them. Card llm-rules-to-semgrep (12-11): the shell and spawn rules read .claude/hooks/src, where opengrep parses memory-awareness.ts (an inline import() type) and package-install-guard.ts (an import attribute) in part only; planted violations in both files are still found. Dave accepted both keys on 2026-12-11.",
+  "total": 4,
   "counts": {
+    "scan-error|.claude/hooks/src/memory-awareness.ts": 1,
+    "scan-error|.claude/hooks/src/package-install-guard.ts": 1,
     "scan-error|.claude/skills/impeccable/scripts/live-accept.mjs": 1,
     "scan-error|scripts/github/review-status.mjs": 1
   }

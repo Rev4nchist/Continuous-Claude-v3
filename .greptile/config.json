@@ -4,18 +4,5 @@
   "strictness": 2,
   "ignorePatterns": "**/*.min.js\n**/*.lock\n**/package-lock.json\n**/dist/**\n.claude/hooks/dist/**\n.claude/cache/**\ndocs/reviews/**\nscripts/github/fixtures/**\ndocs/**\nthoughts/**\n.claude/skills/_vendor/**\nscripts/eval/review-eval/gold/**\nscripts/eval/review-eval/seeds/**\nscripts/eval/review-eval/rubrics/**\nscripts/eval/review-eval/linktype-labels.json",
   "instructions": "CCv3 is a Windows-first Claude Code harness. Many files exist as two copies (repo and ~/.claude, src and dist, settings.json and its template). Prefer findings about correctness, security and drift between the two copies over style.",
-  "rules": [
-    {
-      "id": "settings-template",
-      "scope": [".claude/settings.json", ".claude/settings.json.template"],
-      "severity": "high",
-      "rule": "A hook registration added to .claude/settings.json must also be added to .claude/settings.json.template, and the reverse."
-    },
-    {
-      "id": "no-rules-dir",
-      "scope": [".claude/**"],
-      "severity": "medium",
-      "rule": "Never add files under .claude/rules/. Rules live in .claude/rules-src/; a .claude/rules/ folder makes Claude Code load every rule twice."
-    }
-  ]
+  "rules": []
 }
