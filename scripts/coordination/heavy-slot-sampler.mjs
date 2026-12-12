@@ -8,6 +8,7 @@
  * It refuses nothing and changes no limit. It READS the run-lock files and never writes, moves or removes anything in that folder.
  * Seat ruling 2026-12-02: free memory is os.freemem(), the same number run-lock reads (freed-on-demand standby cache counts as
  * free, as Windows Available does). standbyGB is logged for reference only. The report judges the 3 GB floor on freeGB only.
+ * Since card runlock-sampler-wmi (2026-12-12) the sampler no longer reads the standby WMI counter: standbyGB is null in new rows. Old rows keep their numbers.
  *
  * A heavy run is a lock file whose kind is heavy in run-lock's KINDS and, for a pre-pr, whose phase is test (no phase counts
  * as test, as in run-lock). Wait records (phase wait), a pre-pr in phase cr, light kinds, gate.lock, files that are not
@@ -47,6 +48,7 @@ export const SAME_PROCESS_MS = 2_000;
 export const PID_START_UNKNOWN = 'unknown';
 /** A verified (pid, pidStart) pair is read again after this long. One read costs about 350 ms of PowerShell. */
 export const START_RECHECK_MS = 60_000;
+export const START_UNKNOWN_RETRY_MS = 30_000; // a start read that failed ('unknown') is read again after this long
 
 const MIN = 60_000;
 const TICK_MS = MIN;
@@ -86,11 +88,14 @@ export function heavyRuns({ lockDir = defaultLockDir(), pidAlive = realPidAlive,
       const key = `${rec.pid}:${rec.pidStart}`;
       const hit = verified?.get(key);
       let ok;
-      if (hit && now - hit.at < START_RECHECK_MS) ok = hit.ok;
+      if (hit && now - hit.at < (hit.unknown ? START_UNKNOWN_RETRY_MS : START_RECHECK_MS)) ok = hit.ok;
       else {
         const start = pidStart(rec.pid);
-        if (start === PID_START_UNKNOWN) ok = true;
-        else {
+        if (start === PID_START_UNKNOWN) {
+          // The run stays counted, as before. The failed read is tried again after START_UNKNOWN_RETRY_MS, not at every 5 s poll (card runlock-sampler-wmi).
+          ok = true;
+          verified?.set(key, { at: now, ok: true, unknown: true });
+        } else {
           ok = typeof start === 'number' && Math.abs(start - rec.pidStart) < SAME_PROCESS_MS;
           verified?.set(key, { at: now, ok });
         }
@@ -385,23 +390,28 @@ export function parseMemory(text) {
 }
 
 /** Free memory as run-lock reads it, the standby cache for reference, and the free commit (Win32_OperatingSystem FreeVirtualMemory). A failed read gives nulls. */
-export function realMemory() {
+export function realMemory(io = {}) {
+  const spawn = io.spawn || spawnSync;
   const freeGB = r2(os.freemem() / 2 ** 30);
   let extra = parseMemory('');
   try {
-    const cmd = "$m = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory; $o = Get-CimInstance Win32_OperatingSystem; '{0} {1}' -f ($m.StandbyCacheNormalPriorityBytes + $m.StandbyCacheReserveBytes + $m.StandbyCacheCoreBytes), $o.FreeVirtualMemory";
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 20_000 });
+    // One light read of Win32_OperatingSystem (card runlock-sampler-wmi). The standby counter class Win32_PerfFormattedData_PerfOS_Memory is gone: each call
+    // makes WmiPrvSE refresh its counters, and no gate reads standbyGB. The empty first field keeps the place of the standby number (it reads as null).
+    const cmd = "$o = Get-CimInstance Win32_OperatingSystem -Property FreeVirtualMemory; ' {0}' -f $o.FreeVirtualMemory";
+    const r = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 20_000 });
     if (r.status === 0) extra = parseMemory(r.stdout);
   } catch { /* nulls */ }
   return { freeGB, ...extra };
 }
 
 /** The process table: ids of every process, the command line of node processes only. null when the read fails (fail open). */
-export function realProcesses() {
-  if (process.platform !== 'win32') return null;
-  const cmd = "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; cmd = $(if ($_.Name -eq 'node.exe') { $_.CommandLine }) } } | ConvertTo-Json -Compress";
+export function realProcesses(io = {}) {
+  if ((io.platform || process.platform) !== 'win32') return null;
+  const spawn = io.spawn || spawnSync;
+  // -Property asks WMI for the four properties used here, not all of them (card runlock-sampler-wmi).
+  const cmd = "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; cmd = $(if ($_.Name -eq 'node.exe') { $_.CommandLine }) } } | ConvertTo-Json -Compress";
   try {
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
+    const r = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
     const list = r.status === 0 ? JSON.parse(r.stdout) : null;
     return Array.isArray(list) ? list : null;
   } catch { return null; }

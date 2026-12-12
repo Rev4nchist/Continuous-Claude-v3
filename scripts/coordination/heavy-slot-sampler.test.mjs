@@ -432,8 +432,8 @@ test("r: a poll with a failed start-time read writes no end row and no second st
   start = 'unknown'; clock.now = T0 + S.START_RECHECK_MS; S.poll(st, d);
   assert.equal(lookups, 2, "the failed ('unknown') read reaches pidStart");
   assert.equal(rows.filter((r) => r.event === 'end').length, 0, 'no false end row after the failed read');
-  start = T0; clock.now = T0 + S.START_RECHECK_MS + 5_000; S.poll(st, d);
-  assert.equal(lookups, 3, "an 'unknown' answer is not remembered: the next poll reads the start time again");
+  start = T0; clock.now = T0 + S.START_RECHECK_MS + S.START_UNKNOWN_RETRY_MS; S.poll(st, d);
+  assert.equal(lookups, 3, "an 'unknown' answer is read again after START_UNKNOWN_RETRY_MS (30 s), not at the next 5 s poll");
   assert.equal(rows.filter((r) => r.event === 'start').length, 1, 'no second start row');
   assert.equal(rows.filter((r) => r.event === 'end').length, 0, 'no false end row');
   rmSync(dir, { recursive: true, force: true });
@@ -464,7 +464,7 @@ test('s: a verified (pid, pidStart) pair is read once, then again after 60 s, no
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("s: a lock file with a new pidStart is read at once, and an 'unknown' read is tried again at the next poll", () => {
+test("s: a lock file with a new pidStart is read at once, and an 'unknown' read is tried again after 30 s", () => {
   const dir = tmp('s2');
   lock(dir, { pid: 9911, pidStart: T0, startedAt: T0 });
   const starts = { v: T0 };
@@ -485,7 +485,9 @@ test("s: a lock file with a new pidStart is read at once, and an 'unknown' read 
   clock.now = T0 + 10_000; S.poll(st, d);
   const afterFirstUnknown = reads;
   clock.now = T0 + 15_000; S.poll(st, d);
-  assert.equal(reads, afterFirstUnknown + 1, "an 'unknown' answer is not remembered");
+  assert.equal(reads, afterFirstUnknown, "an 'unknown' answer is not read again inside 30 s (card runlock-sampler-wmi)");
+  clock.now = T0 + 10_000 + S.START_UNKNOWN_RETRY_MS; S.poll(st, d);
+  assert.equal(reads, afterFirstUnknown + 1, "an 'unknown' answer is read again after 30 s");
   rmSync(dir, { recursive: true, force: true });
 });
 

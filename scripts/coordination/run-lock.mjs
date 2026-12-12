@@ -172,7 +172,7 @@ const WRAPPER_CMD = /(?:^|[\s"'\\/])run-wrap\.mjs(?:[\s"']|$)/;
 export function realPrePrProcs(io = {}) {
   const spawn = io.spawn || spawnSync;
   if ((io.platform || process.platform) === 'win32') {
-    const out = ps("Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -match 'scripts[\\\\/]github[\\\\/]pre-pr\\.mjs' } | ForEach-Object { \"$($_.ProcessId)|$($_.CreationDate.ToUniversalTime().ToString('o'))|$($_.CommandLine -replace '[\\r\\n]+',' ')\" }", spawn);
+    const out = ps("Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -Property ProcessId,CreationDate,CommandLine | Where-Object { $_.CommandLine -match 'scripts[\\\\/]github[\\\\/]pre-pr\\.mjs' } | ForEach-Object { \"$($_.ProcessId)|$($_.CreationDate.ToUniversalTime().ToString('o'))|$($_.CommandLine -replace '[\\r\\n]+',' ')\" }", spawn);
     return (out || '').split(/\r?\n/).filter(Boolean).map((l) => { const [pid, at, ...cmd] = l.split('|'); return { pid: Number(pid), start: Date.parse(at), cmd: cmd.join('|') }; })
       .filter((p) => p.pid > 0 && !WRAPPER_CMD.test(p.cmd)).map(({ pid, start }) => ({ pid, start }));
   }
@@ -211,20 +211,59 @@ function hookedSamples(env) {
   } catch { return null; }
 }
 
+const READ_CACHE_TTL_MS = 10 * MIN; // a cached start time is read again after this long (card runlock-sampler-wmi)
+const PROCS_MAX_AGE_MS = 5 * MIN; // a repeat ask reads the pre-pr process list again after this long, even when a refusal stands
+
+/** The pid exists. Signal 0 only tests; EPERM means it exists. A pid that is gone is the only false. */
+function osPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return Boolean(e) && e.code === 'EPERM'; }
+}
+
+/**
+ * The reads of ONE wait (card runlock-sampler-wmi). It holds only start times that are NUMBERS: the start time of a process never changes
+ * while that process lives. An entry answers only while the pid still exists (a signal 0 test) and is under ttlMs old. A pid that is gone, an
+ * 'unknown' read and a read that says null are never stored, and the cache never answers "not running": those go to a real read each time.
+ * `procs` holds the last pre-pr process list of this wait ({ list, at }), used only by the skip rule in acquire.
+ */
+export function createReadCache({ ttlMs = READ_CACHE_TTL_MS } = {}) {
+  const starts = new Map();
+  return {
+    procs: null,
+    get(pid, read, { pidAlive = osPidAlive, now = Date.now } = {}) {
+      const t = now();
+      const hit = starts.get(pid);
+      if (hit && t - hit.at < ttlMs && pidAlive(pid)) return hit.start;
+      starts.delete(pid);
+      const r = read(pid);
+      if (typeof r === 'number') starts.set(pid, { start: r, at: t });
+      return r;
+    },
+  };
+}
+
 function defaults(deps = {}) {
   const env = deps.env || process.env;
   const hook = deps.samples ? null : hookedSamples(env);
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const now = deps.now || Date.now;
+  const pidStart = deps.pidStart || realPidStart;
+  const pidAlive = deps.pidAlive || osPidAlive; // test seam: the cache answers only while this says the pid exists
+  const readCache = deps.readCache || null; // made by waitForGrant: one wait reads each process once, not at every ask
   return {
     env,
     timeZone: deps.timeZone,
     samplesHooked: !!hook,
     dir: deps.dir || defaultDir(),
-    now: deps.now || Date.now,
+    now,
     sleep,
     samples: deps.samples || (hook ? async () => hook : () => realSamples(sleep)),
-    pidStart: deps.pidStart || realPidStart,
+    pidStart,
+    // The start time of a pid for the ask loop: through the cache of this wait when there is one, else a plain read.
+    readPid: readCache ? (pid) => readCache.get(pid, pidStart, { pidAlive, now }) : (pid) => pidStart(pid),
     prePrProcs: deps.prePrProcs || realPrePrProcs,
+    pidAlive,
+    readCache,
     selfPid: deps.selfPid ?? process.pid,
     beforeGateBreak: deps.beforeGateBreak,
     afterGateRename: deps.afterGateRename,
@@ -273,11 +312,12 @@ function lockRecords(dir) {
  * or 'unknown' (read failed). The key is the FILE, not the pid: a new run that reuses a pid writes a new file, and a file
  * that is not here is unknown. startedAt tells a file that was rewritten under the same name.
  */
-function startsSnapshot(d) {
-  const byPid = new Map();
+function startsSnapshot(d, known = new Map()) {
+  // known: pids this ask already read (numbers only). The same pid is not read twice in one ask; a wait record of the caller is one of them.
+  const byPid = new Map(known);
   const starts = new Map();
   for (const { file, rec } of lockRecords(d.dir)) {
-    if (!byPid.has(rec.pid)) byPid.set(rec.pid, d.pidStart(rec.pid));
+    if (!byPid.has(rec.pid)) byPid.set(rec.pid, d.readPid(rec.pid));
     starts.set(file, { start: byPid.get(rec.pid), startedAt: rec.startedAt });
   }
   return starts;
@@ -511,30 +551,56 @@ function writeWaitRecord(d, opts, pid, start, own, now) {
   return file;
 }
 
+const RERUN = Symbol('rerun');
+
+/** The refusals of one ask in the order of the gate: load, the pre-pr counts, the floor. No side effect: it runs before the gate (the skip test) and inside it. */
+function refusalsOf({ opts, pid, kind, live, unlocked, own, now, freeGB, loadPct, limits }) {
+  const keys = [];
+  const reasons = [];
+  const refuse = (key, text) => { keys.push(key); reasons.push(text); };
+  if (loadPct >= kind.loadMax) refuse('load', `load ${loadPct} percent (limit ${kind.loadMax} percent for ${opts.kind})`);
+  if (opts.kind === 'pre-pr') prePrRefusals({ opts: { ...opts, pid }, live, unlocked, own, now, freeGB, refuse, limits });
+  floorRefusal({ opts, kind, live, freeGB, refuse });
+  return { keys, reasons };
+}
+
 /** Ask for a slot. Returns { granted, warned, lines, retryAt, reasons, file, freeGB, loadPct }. Throws on an unknown kind or a dead pid. opts.wait (grant mode, pre-pr): a refusal leaves a wait record. */
 export async function acquire(opts, deps) {
   const d = defaults(deps);
   const kind = knownKind(opts.kind);
   checkMinutes(opts.minutes);
   const pid = opts.pid ?? d.selfPid;
-  const start = d.pidStart(pid);
+  const start = d.readPid(pid);
   if (start === null) throw new Error(`pid ${pid} is not running`);
   const { freeGB, loadPct } = await machineRead(d, opts, kind);
-  const selfStart = pid === d.selfPid ? start : d.pidStart(d.selfPid);
-  const starts = startsSnapshot(d);
-  const procs = d.prePrProcs();
-  return withGate(d, selfStart, async () => {
+  const selfStart = pid === d.selfPid ? start : d.readPid(d.selfPid);
+  const starts = startsSnapshot(d, new Map(typeof start === 'number' ? [[pid, start]] : []));
+  const refusals = (live, unlocked, now) => refusalsOf({ opts, pid, kind, live, unlocked, own: live.find((r) => isWaiter(r) && r.pid === pid), now, freeGB, loadPct, limits: readLimits(d.dir) });
+  // The skip rule (card runlock-sampler-wmi). A repeat ask of a waiting pre-pr reads the process list only when it can change the answer. An unlocked run
+  // only ADDS refusals (it raises the test-phase and heavy counts; load, memory, queue and floor do not read it), so a refusal that stands with no
+  // unlocked run at all is final. The first ask of a wait always reads, and so does a repeat after PROCS_MAX_AGE_MS. When the gate then finds no refusal
+  // (a lock ended in between), the ask runs again with a fresh read: a grant never rests on a skipped read.
+  const waitAsk = d.readCache && opts.wait && opts.kind === 'pre-pr';
+  const last = waitAsk ? d.readCache.procs : null;
+  const skip = Boolean(last) && d.now() - last.at < PROCS_MAX_AGE_MS && readMode(d.dir) === 'grant'
+    && refusals(sweep(d, starts, false), [], d.now()).reasons.length > 0;
+  const decide = (useLast) => {
+    let procs;
+    if (useLast) procs = last.list;
+    else {
+      procs = d.prePrProcs();
+      if (waitAsk) d.readCache.procs = { list: procs, at: d.now() };
+    }
+    return askInGate(procs, useLast);
+  };
+  const askInGate = (procs, skipped) => withGate(d, selfStart, async () => {
     const now = d.now();
     const mode = readMode(d.dir);
     const live = sweep(d, starts);
     const unlocked = unlockedRuns(d, live, procs);
     const own = live.find((r) => isWaiter(r) && r.pid === pid);
-    const keys = [];
-    const reasons = [];
-    const refuse = (key, text) => { keys.push(key); reasons.push(text); };
-    if (loadPct >= kind.loadMax) refuse('load', `load ${loadPct} percent (limit ${kind.loadMax} percent for ${opts.kind})`);
-    if (opts.kind === 'pre-pr') prePrRefusals({ opts: { ...opts, pid }, live, unlocked, own, now, freeGB, refuse, limits: readLimits(d.dir) });
-    floorRefusal({ opts, kind, live, freeGB, refuse });
+    const { keys, reasons } = refusals(live, unlocked, now);
+    if (skipped && reasons.length === 0) return RERUN; // nothing was written yet: ask again with a fresh read
     const heavyLive = live.filter(takesSlot).length + unlocked.length;
     const retryAt = reasons.length ? now + RETRY_MS : now;
     const lines = unlocked.length ? [unlockedLine(unlocked)] : [];
@@ -557,6 +623,8 @@ export async function acquire(opts, deps) {
     lines.push(`GRANTED ${opts.kind}${slot} (free ${num(freeGB)} GB, load ${loadPct} percent, mode ${mode})`, CAVEAT);
     return { granted: true, warned: reasons.length > 0, lines, file, mode, reasons, keys, ...read };
   });
+  const first = await decide(skip);
+  return first === RERUN ? decide(false) : first;
 }
 
 /**
@@ -565,6 +633,7 @@ export async function acquire(opts, deps) {
  * opts may be a function: it is called at every attempt, so facts that change while we wait (the head, the heavy flag) are read again.
  */
 export async function waitForGrant(opts, deps, { maxMs = WAIT_LIMIT_MS } = {}) {
+  deps = { ...(deps || {}), readCache: deps?.readCache || createReadCache() }; // one cache for the whole wait (card runlock-sampler-wmi)
   const d = defaults(deps);
   const began = d.now();
   const late = () => d.now() - began >= maxMs;

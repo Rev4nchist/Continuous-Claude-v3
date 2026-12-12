@@ -2410,14 +2410,16 @@ async function waitOneHour(load) {
   return { r, counter, ctx };
 }
 
-test('RL-S1: one waiting hour behind a load refusal spawns 60 PowerShell reads or fewer (475 or more before the card)', async () => {
+test('RL-S1: one waiting hour behind a load refusal spawns 60 PowerShell reads or fewer (475 or more before the card)', async (t) => {
   const { r, counter } = await waitOneHour(95);
+  t.diagnostic(`RL-S1 spawns in the waiting hour: ${counter.n}`);
   assert.equal(r.timedOut, true, 'the wait ran the whole hour');
   assert.ok(counter.n <= 60, `${counter.n} PowerShell spawns in one waiting hour (limit 60)`);
 });
 
-test('RL-S1b: one waiting hour behind a full test phase spawns 60 PowerShell reads or fewer', async () => {
+test('RL-S1b: one waiting hour behind a full test phase spawns 60 PowerShell reads or fewer', async (t) => {
   const { r, counter } = await waitOneHour(10);
+  t.diagnostic(`RL-S1b spawns in the waiting hour: ${counter.n}`);
   assert.equal(r.timedOut, true, 'the wait ran the whole hour');
   assert.ok(counter.n <= 60, `${counter.n} PowerShell spawns in one waiting hour (limit 60)`);
 });
