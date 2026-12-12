@@ -145,6 +145,8 @@ export function aggregate(samples, probePid = process.pid) {
   out.load = { avg: loads.reduce((a, b) => a + b, 0) / (loads.length || 1), p95: loads[Math.floor(loads.length * 0.95)] ?? null, max: loads.at(-1) ?? null };
   out.freeGB = { min: Math.min(...perSample.map((p) => p.freeGB)), avg: perSample.reduce((a, p) => a + p.freeGB, 0) / perSample.length };
   out.window = { startTs: t0, endTs: t1 };
+  // One small row per sample so a later read can slice a sub-window (for example the pre-pr minutes) without a new run.
+  out.series = perSample.map((p) => ({ ts: p.ts, loadPct: p.loadPct, freeGB: Number(p.freeGB.toFixed(2)) }));
   return out;
 }
 

@@ -64,6 +64,13 @@ test('A3 the probe own CPU is a separate family and not in claude.exe', () => {
   assert.equal(a.families['claude.exe'].cpuSPerHr, 0);
 });
 
+test('A5 the series keeps one load and free-memory row per sample', () => {
+  const t0 = Date.parse('2026-12-12T13:00:00Z');
+  const a = aggregate([sample(t0, [proc(1, 'claude.exe')], { loadPct: 20 }), sample(t0 + 30_000, [proc(1, 'claude.exe')], { loadPct: 90 }), sample(t0 + 60_000, [proc(1, 'claude.exe')])], 9999);
+  assert.deepEqual(a.series.map((r) => r.loadPct), [20, 90, 10]);
+  assert.equal(a.series.length, a.samples);
+});
+
 test('A4 the System Idle Process (pid 0) is not counted: its CPU time is idle time, not load', () => {
   const t0 = Date.parse('2026-12-12T13:00:00Z');
   const idle = (c) => proc(0, 'System Idle Process', { cpu100ns: c * 1e7 });
