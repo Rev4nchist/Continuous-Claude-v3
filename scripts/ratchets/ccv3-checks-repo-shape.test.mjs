@@ -95,8 +95,10 @@ test('RS6: every file in the rule-pack folder is a rule or the fixture of a rule
 test('RS7: the generic Semgrep ratchet step counts the suppression comments', () => {
   const ratchet = step(job('semgrep'), 'Semgrep ratchet');
   assert.ok(live(ratchet, 'scripts/ratchets/scan-ratchet.mjs --tool semgrep'), 'the Semgrep ratchet step is missing or only in a comment');
-  assert.ok(live(ratchet, '--nosemgrep'), 'the generic ratchet does not pass --nosemgrep: a new suppression comment passes unseen');
-  assert.ok(!/\|\|\s*true|continue-on-error|set \+e/.test(ratchet), 'the step can pass on failure');
+  assert.ok(live(ratchet, '--suppressions'), 'the generic ratchet does not pass --suppressions: a new suppression comment passes unseen');
+  assert.ok(!/\|\|\s*(?:true|exit\s+0|:)|continue-on-error|set \+e|^\s*if:/m.test(ratchet), 'the step can pass on failure');
+  const scan = step(job('semgrep'), 'semgrep scan (p/default)');
+  assert.ok(live(scan, '--max-target-bytes 0'), 'the p/default scan skips files over 1 MB, and their suppression comments are never counted');
 });
 
 test('RS8: CodeRabbit is asked to flag a new suppression comment, a wider exclude and a growing baseline in the ratchet folder', () => {

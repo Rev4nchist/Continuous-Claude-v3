@@ -831,6 +831,10 @@ const RULE_RUNNER_FILES = [
   'scripts/ratchets/semgrep-ccv3-baseline.json',
   'scripts/ratchets/semgrep-baseline.json',
   'scripts/ratchets/scan-ratchet.mjs',
+  // Aegis on bd58b541 (H1): these feed or run the ratchets. A one-line edit to the changed-files list, the workflow step or the one file the detached rule skips turns a check off. The workflow is not listed: one row of the backtest fixture touches it (documented G 5), and RS1 and RS7 fail when its ratchet steps lose their flags.
+  'scripts/ratchets/changed-files.sh',
+  '.claude/hooks/src/lib/spawn-hidden.ts',
+  '.semgrepignore',
 ];
 test('B74: the Semgrep rule pack, its runner and baselines, and the repo-shape ratchet are on checkpoint.critical and matrix.control_plane; other ratchet files are not', () => {
   for (const f of [...RULE_GATE_FILES, ...RULE_RUNNER_FILES]) {

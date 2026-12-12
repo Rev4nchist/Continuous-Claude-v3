@@ -15,20 +15,14 @@ export const SHOUT = '--API-KEY=abc';
 // ruleid: ccv3-coderabbit-paid-flag
 export const PAID = '@coderabbitai review --use-credits';
 
-// Card semgrep-ccv3-followups, gap 4: ship-ask.mjs shows the paid comment in the tap question. The rule allows that one declaration, not the whole file.
-export function tapText(full) {
-  // ok: ccv3-coderabbit-paid-flag
-  const paidText = full ? '@coderabbitai full review --use-credits' : '@coderabbitai review --use-credits';
-  return paidText;
-}
-
-// The same text under another name, or in another place of that file, is still a finding.
-export function sameTextElsewhere(full, post) {
+// Card semgrep-ccv3-followups, gap 4: the one allowed declaration lives in ship-ask.mjs and is judged by ccv3-coderabbit-paid-flag-ship-ask.
+// Here, in every other file of scripts/github, the same declaration is a finding (critic and aegis on bd58b541).
+export function tapTextCopiedElsewhere(full, post) {
   // ruleid: ccv3-coderabbit-paid-flag
-  const body = full ? '@coderabbitai full review --use-credits' : '@coderabbitai review --use-credits';
+  const paidText = full ? '@coderabbitai full review --use-credits' : '@coderabbitai review --use-credits';
+  post(paidText);
   // ruleid: ccv3-coderabbit-paid-flag
   post('@coderabbitai review --use-credits');
-  return body;
 }
 
 export function good(args) {

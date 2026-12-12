@@ -174,3 +174,56 @@ test('RS16: a hook that reads stdin through a helper in another file reads stdin
   const quiet = run({ ...CLEAN, '.claude/hooks/src/shared/plain.ts': 'export const p = 1;\n', '.claude/hooks/src/f.ts': "import { p } from './shared/plain.js';\nconsole.log(p);\n" });
   assert.equal(quiet.code, 0, quiet.out);
 });
+
+// Critic and aegis on bd58b541 (card semgrep-ccv3-followups):
+//   RS17 a hook that reads stdin through a destructure, an optional chain, a require, a variable alias, a hex fd, a bracket chain or a dynamic import is not seen
+//   RS18 a file reached first by a long import path is never read again by a short one, so its stdin read is missed
+//   RS19 a tracked .semgrepignore removes files from every Semgrep scan and passes
+//   RS20 a word in a command that only prints a file name, or a second .mjs argument, registers a hook that never runs
+test('RS17: stdin reads through a destructure, an optional chain, a require, an alias, a hex fd, a bracket chain or a dynamic import are seen', () => {
+  const forms = {
+    destructure: 'const { stdin } = process;\nstdin.on("data", () => {});\n',
+    optional: 'process?.stdin?.on("data", () => {});\n',
+    required: "require('node:process').stdin.on('data', () => {});\n",
+    alias: 'const p = process;\np.stdin.on("data", () => {});\n',
+    hexfd: "import { readFileSync } from 'node:fs';\nreadFileSync(0x0, 'utf8');\n",
+    glob: 'globalThis["process"]["stdin"].on("data", () => {});\n',
+  };
+  for (const [name, body] of Object.entries(forms)) {
+    const r = run({ ...CLEAN, [`.claude/hooks/src/${name}.ts`]: body });
+    assert.equal(r.code, 1, `${name}: ${r.out}`);
+    assert.match(r.out, new RegExp(`NOT REGISTERED: ${name}`));
+  }
+  const dyn = run({ ...CLEAN, '.claude/hooks/src/shared/io.ts': 'export const io = () => process.stdin;\n', '.claude/hooks/src/dyn.ts': "const m = await import('./shared/io.js');\nm.io();\n" });
+  assert.equal(dyn.code, 1, dyn.out);
+  assert.match(dyn.out, /NOT REGISTERED: dyn/);
+});
+
+test('RS18: a file first reached by a long import path is read again by a shorter one', () => {
+  const files = { ...CLEAN, '.claude/hooks/src/shared/io.ts': 'export const io = () => process.stdin;\n' };
+  const chain = ['a', 'b', 'c', 'd', 'e'];
+  chain.forEach((n, i) => { files[`.claude/hooks/src/shared/${n}.ts`] = i < 4 ? `export * from './${chain[i + 1]}.js';\n` : "export * from './io.js';\n"; });
+  files['.claude/hooks/src/deep.ts'] = "import './shared/a.js';\nimport './shared/e.js';\n";
+  const r = run(files);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /NOT REGISTERED: deep/);
+});
+
+test('RS19: a tracked .semgrepignore fails', () => {
+  const r = run({ ...CLEAN, '.semgrepignore': '.claude/hooks/src/\n' });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /\.semgrepignore is tracked/);
+  const nested = run({ ...CLEAN, 'scripts/.SemgrepIgnore': 'x\n' });
+  assert.equal(nested.code, 1, nested.out);
+});
+
+test('RS20: a command that prints a file name, or a second .mjs argument, does not register a hook', () => {
+  const echo = run({ ...CLEAN, '.claude/settings.json.template': templateWith({}, [NODE_A, { type: 'command', command: 'echo dead-guard.mjs' }]), '.claude/hooks/src/dead-guard.ts': HOOK });
+  assert.equal(echo.code, 1, echo.out);
+  assert.match(echo.out, /NOT REGISTERED: dead-guard/);
+  const second = run({ ...CLEAN, '.claude/settings.json.template': templateWith({}, [NODE_A, { type: 'command', command: 'node', args: ['{{CLAUDE_HOME}}/hooks/dist/noop.mjs', 'my-guard.mjs'] }]), '.claude/hooks/src/my-guard.ts': HOOK });
+  assert.equal(second.code, 1, second.out);
+  assert.match(second.out, /NOT REGISTERED: my-guard/);
+  const notCommand = run({ ...CLEAN, '.claude/settings.json.template': templateWith({}, [NODE_A, { type: 'prompt', command: 'node later.mjs' }]), '.claude/hooks/src/later.ts': HOOK });
+  assert.equal(notCommand.code, 1, notCommand.out);
+});

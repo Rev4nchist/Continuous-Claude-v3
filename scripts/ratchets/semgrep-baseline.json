@@ -86,8 +86,8 @@
     "scan-error|scripts/sync-to-active.sh": 1,
     "scan-error|scripts/verify-rule-archive.mjs": 1
   },
-  "nosemgrep": {
-    "nosemgrep|.claude/hooks/src/__tests__/daemon-client-sync-node.test.ts": 1,
-    "nosemgrep|.claude/hooks/src/post-edit-diagnostics.ts": 1
+  "suppressions": {
+    "suppress|.claude/hooks/src/__tests__/daemon-client-sync-node.test.ts": 1,
+    "suppress|.claude/hooks/src/post-edit-diagnostics.ts": 1
   }
 }

@@ -36,22 +36,28 @@ const repo = path.resolve(valueOf('--repo', path.join(here, '..', '..')));
 const baselineFile = valueOf('--baseline', path.join(here, 'repo-shape-baseline.json'));
 const baseFile = valueOf('--base', null);
 // A hook reads stdin through process.stdin, a helper, fd 0, /dev/stdin, or a named import of stdin from node:process.
-const READS_STDIN = /process\s*(?:\.|\[\s*['"])\s*stdin|\breadStdin\b|\b(?:readFileSync|readSync)\(\s*0\b|\/dev\/stdin|\{[^}]*\bstdin\b[^}]*\}\s*from\s*['"](?:node:)?process['"]|process\.openStdin/;
-const PROCESS_ALIAS = /import\s+(?:\*\s+as\s+)?(\w+)\s*(?:,\s*\{[^}]*\})?\s*from\s*['"](?:node:)?process['"]/g;
-const RELATIVE_IMPORT = /(?:from|import|require\()\s*['"](\.[^'"]+)['"]/g;
+// Also (critic and aegis on bd58b541): a destructure of stdin from process, process?.stdin, require('node:process').stdin, ["process"]["stdin"] and fd 0 written as 0x0.
+const READS_STDIN = /process\s*(?:\?\.|\.|\[\s*['"])\s*stdin|\breadStdin\b|\b(?:readFileSync|readSync)\(\s*(?:0|0x0+)\b|\/dev\/stdin|\{[^}]*\bstdin\b[^}]*\}\s*from\s*['"](?:node:)?process['"]|\{[^}]*\bstdin\b[^}]*\}\s*=\s*(?:globalThis\.)?process\b|require\(\s*['"](?:node:)?process['"]\s*\)\s*(?:\?\.|\.|\[\s*['"])\s*stdin|\[\s*['"]process['"]\s*\]\s*(?:\?\.|\.|\[\s*['"])\s*stdin|process\.openStdin/;
+// A name for process: an import, or a variable that holds it (const p = process).
+const PROCESS_ALIAS = /import\s+(?:\*\s+as\s+)?(\w+)\s*(?:,\s*\{[^}]*\})?\s*from\s*['"](?:node:)?process['"]|\b(?:const|let|var)\s+(\w+)\s*=\s*(?:globalThis\.)?process\s*(?:;|$)/gm;
+const RELATIVE_IMPORT = /(?:from|import\s*\(?|require\()\s*['"](\.[^'"]+)['"]/g;
 
 // A relative import names a file: foo.js stands for foo.ts, a folder for its index.ts.
 function resolveRelative(from, spec) {
-  const base = path.join(path.dirname(from), spec.replace(/\.(?:js|ts|mjs)$/, ''));
-  return [`${base}.ts`, path.join(base, 'index.ts')].find((p) => existsSync(p)) ?? null;
+  const base = path.join(path.dirname(from), spec.replace(/\.(?:js|ts|mjs|tsx|jsx)$/, ''));
+  return ['.ts', '.tsx', '.mjs', '.js'].map((e) => `${base}${e}`).concat(['.ts', '.tsx', '.mjs', '.js'].map((e) => path.join(base, `index${e}`))).find((p) => existsSync(p)) ?? null;
 }
 
-function readsStdin(file, seen = new Set(), depth = 0) {
-  if (seen.has(file) || depth > 5) return false;
-  seen.add(file);
+// `seen` keeps the smallest depth at which each file was read: a file reached first by a long path is read again when a shorter path reaches it.
+function readsStdin(file, seen = new Map(), depth = 0) {
+  if (depth > 5 || (seen.has(file) && seen.get(file) <= depth)) return false;
+  seen.set(file, depth);
   const text = readFileSync(file, 'utf8');
   if (READS_STDIN.test(text)) return true;
-  for (const [, alias] of text.matchAll(PROCESS_ALIAS)) if (new RegExp(`\\b${alias}\\s*(?:\\.|\\[\\s*['"])\\s*stdin`).test(text)) return true;
+  for (const [, importAlias, varAlias] of text.matchAll(PROCESS_ALIAS)) {
+    const alias = importAlias ?? varAlias;
+    if (new RegExp(`\\b${alias}\\s*(?:\\?\\.|\\.|\\[\\s*['"])\\s*stdin`).test(text)) return true;
+  }
   for (const [, spec] of text.matchAll(RELATIVE_IMPORT)) {
     const next = resolveRelative(file, spec);
     if (next && readsStdin(next, seen, depth + 1)) return true;
@@ -64,7 +70,8 @@ function notChecked(message) {
   process.exit(1);
 }
 
-const git = spawnSync('git', ['ls-files', '-z', '--', ':(icase).claude/rules', ':(icase).claude/settings.json'], { cwd: repo, encoding: 'utf8', windowsHide: true });
+// A tracked .semgrepignore, at any depth, removes files from every Semgrep scan and from the suppression count (aegis on bd58b541).
+const git = spawnSync('git', ['ls-files', '-z', '--', ':(icase).claude/rules', ':(icase).claude/settings.json', ':(icase,glob)**/.semgrepignore'], { cwd: repo, encoding: 'utf8', windowsHide: true });
 if (git.status !== 0) notChecked(`git ls-files failed in ${repo}`);
 
 let hooks;
@@ -93,22 +100,28 @@ if (baseFile) {
   if (!Array.isArray(baseListed)) notChecked('the base baseline has no "unregistered" list');
 }
 
-// The files named by the hook entries: the command string and each arg, split into words and path parts. Only a whole file name counts.
+// The file a hook entry runs: the first .mjs word of its command string and args, split into words and path parts, for an entry of type command.
+// Only a whole file name counts. A later word (echo dead.mjs, a second argument) is data, not the script (aegis on bd58b541).
 const registeredNames = new Set();
 for (const groups of Object.values(template?.hooks ?? {})) {
   for (const group of Array.isArray(groups) ? groups : []) {
     for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
-      for (const text of [hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])]) {
-        if (typeof text !== 'string') continue;
-        for (const word of text.split(/[\s"'\\/]+/)) if (word.endsWith('.mjs')) registeredNames.add(word.slice(0, -4));
-      }
+      if (hook?.type !== undefined && hook.type !== 'command') continue;
+      const first = [hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])]
+        .filter((text) => typeof text === 'string')
+        .flatMap((text) => text.split(/[\s"'\\/]+/))
+        .find((word) => word.endsWith('.mjs'));
+      if (first && !/^echo\b/.test(String(hook?.command ?? '').trim())) registeredNames.add(first.slice(0, -4));
     }
   }
 }
 const registered = (name) => registeredNames.has(name);
 const bad = [];
 for (const file of git.stdout.split('\0').filter(Boolean)) {
-  bad.push(file.toLowerCase() === '.claude/settings.json' ? `${file} is tracked: register hooks in .claude/settings.json.template` : `${file}: rules live in .claude/rules-src/`);
+  const lower = file.toLowerCase();
+  bad.push(lower === '.claude/settings.json' ? `${file} is tracked: register hooks in .claude/settings.json.template`
+    : lower.endsWith('.semgrepignore') ? `${file} is tracked: it hides files from every Semgrep scan; list nothing there`
+    : `${file}: rules live in .claude/rules-src/`);
 }
 if (baseListed) for (const name of listed) if (!baseListed.includes(name)) bad.push(`GROWN: ${name}: the baseline may not grow against the base branch; register the hook in .claude/settings.json.template`);
 for (const name of hooks) if (!registered(name) && !listed.includes(name)) bad.push(`NOT REGISTERED: ${name}: add it to .claude/settings.json.template`);

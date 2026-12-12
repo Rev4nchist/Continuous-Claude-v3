@@ -15,6 +15,7 @@ export function viaWrapper(realSpawn, cmd, args) {
 }
 
 export function viaOptionsObject(cmd, args, choice) {
+  // ruleid: ccv3-shell-option-const
   const opts = { cwd: '.', shell: choice };
   // ruleid: ccv3-shell-option
   return spawnSync(cmd, args, opts);
@@ -43,6 +44,13 @@ export function viaSecondArgument(execFile, cmd, choice) {
   const cfg = { shell: choice, timeout: 5 };
   // ruleid: ccv3-shell-option
   return execFile(cmd, cfg);
+}
+
+// Critic and aegis on bd58b541: the taint rule alone dropped this shape, which the first version flagged by the variable name.
+export function viaWrapperAndName(runGit, args, choice) {
+  // ruleid: ccv3-shell-option-const
+  const execOpts = { shell: choice };
+  return runGit(args, execOpts);
 }
 
 // An object with a shell key that never reaches a child process is not a finding (the hook files that made the first draft too wide).

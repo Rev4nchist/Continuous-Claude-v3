@@ -128,7 +128,10 @@
       "scripts/ratchets/semgrep-ccv3.mjs",
       "scripts/ratchets/semgrep-ccv3-baseline.json",
       "scripts/ratchets/semgrep-baseline.json",
-      "scripts/ratchets/scan-ratchet.mjs"
+      "scripts/ratchets/scan-ratchet.mjs",
+      "scripts/ratchets/changed-files.sh",
+      ".claude/hooks/src/lib/spawn-hidden.ts",
+      ".semgrepignore"
     ],
     "parser": [
       ".claude/hooks/src/coderabbit-guard.ts",
@@ -184,7 +187,10 @@
       "scripts/ratchets/semgrep-ccv3.mjs",
       "scripts/ratchets/semgrep-ccv3-baseline.json",
       "scripts/ratchets/semgrep-baseline.json",
-      "scripts/ratchets/scan-ratchet.mjs"
+      "scripts/ratchets/scan-ratchet.mjs",
+      "scripts/ratchets/changed-files.sh",
+      ".claude/hooks/src/lib/spawn-hidden.ts",
+      ".semgrepignore"
     ],
     "security_tier": [
       ".claude/hooks/src/*-guard.ts",

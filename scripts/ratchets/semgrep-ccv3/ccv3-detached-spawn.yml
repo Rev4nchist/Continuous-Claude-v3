@@ -5,7 +5,8 @@ rules:
     message: >-
       A hook starts a detached child itself. On Windows this opens a console window or loses the child.
       Use spawnDetachedHidden from .claude/hooks/src/lib/spawn-hidden.ts.
-    # Any call whose name holds spawn, fork or exec (spawnFn, realSpawn, cp.fork, ...) and that is not the relay itself.
+    # Any call whose name holds spawn, fork or exec (spawnFn, realSpawn, cp.fork, ...) and that is not the relay itself (spawnDetachedHidden, by exact name:
+    # a name that only holds "hidden" is not exempt; aegis on bd58b541).
     # The options object may sit in the call or in a variable assigned earlier in the same scope; the call may carry more arguments (execFile's callback).
     # Not seen: an options object built in another function, or from two parts (spread, Object.assign).
     paths:
@@ -31,7 +32,7 @@ rules:
                   - pattern: "$O.$F($CMD, $OPTS, ...)"
       - metavariable-regex:
           metavariable: $F
-          regex: ^(?i)(?!.*hidden).*(spawn|fork|exec)
+          regex: ^(?i)(?!spawnDetachedHidden$).*(spawn|fork|exec)
       - metavariable-regex:
           metavariable: $D
           regex: ^(?!false$)

@@ -14,7 +14,7 @@
  *   node scripts/ratchets/scan-ratchet.mjs --tool osv     --report osv.json     --baseline scripts/ratchets/osv-baseline.json --root .
  *     (osv: one key per advisory group with max_severity >= 7 or unscored; --root turns the report's absolute lockfile paths into repo paths)
  *   add --update to write the current findings as the new baseline (needs a reason: --reason "<text>").
- *   add --nosemgrep (semgrep only) to count the suppression comments in the scanned files against the `nosemgrep` section of the baseline.
+ *   add --suppressions (semgrep only) to count the suppression comments in the scanned files against the `suppressions` section of the baseline.
  *   add --changed <file> (NUL-separated from `git diff --name-only -z`, or one path per line) on a PR: a new finding
  *   in a file the PR did not change is DRIFT (new CVE or rule against old code), printed, not blocking.
  *
@@ -89,28 +89,43 @@ export function semgrepCounts(report) {
 
 const slashes = (p) => String(p).replace(/\\/g, '/');
 
-// A suppression comment hides a finding the scan would report. The directive is a comment marker followed at once by the word:
-// a string or a comment that only names the word is not one. Comment forms: //, #, /*, <!--.
-const NOSEM_DIRECTIVE = /(?:\/\/|#|\/\*|<!--)\s*nosem(?:grep)?\b/;
-const NOSEM_MAX_BYTES = 5 * 1024 * 1024;
+// A suppression comment hides a finding the scan would report. Any comment line that holds the directive word counts, in any case,
+// with any text before it (an eslint-disable line, "ok, <word>") and with the block-comment forms. The count is wider than what the engine
+// honours on purpose: a prose line that names the word fails the gate and is reworded, which is safe; a form the count missed would hide a finding.
+// The directive word is built from parts so this file holds no directive line itself.
+const WORD = 'no(?:sem(?:' + 'grep)?|open' + 'grep)';
+const SUPPRESS_DIRECTIVE = new RegExp('(?:\\/\\/|#|\\/\\*|<!--|^\\s*\\*).*\\b' + WORD + '\\b', 'i');
+// A directive with rule ids names what it hides; a bare one hides every rule on the line. Widening one into the other is a new key.
+const SUPPRESS_WITH_IDS = new RegExp('\\b' + WORD + '\\b\\s*:\\s*[\\w.-]+', 'i');
+const SUPPRESS_MAX_BYTES = 5 * 1024 * 1024;
 
 /**
- * Semgrep report -> { 'nosemgrep|<path>': number of directive lines } for the files the scan listed in paths.scanned.
- * A listed file that is missing, too big or unreadable is skipped. Read from disk under `root`: a suppressed finding is not in the report.
+ * Semgrep report -> { 'suppress|<path>': directive lines, 'suppress-bare|<path>': directive lines with no rule id } for the files the scan listed in paths.scanned.
+ * A listed file that is missing, too big or unreadable is skipped; when none can be read the root is wrong and the run stops.
+ * Read from disk under `root`: a suppressed finding is not in the report.
  */
-export function nosemgrepCounts(report, root) {
+export function suppressionCounts(report, root) {
   const counts = {};
-  for (const file of report?.paths?.scanned ?? []) {
+  const listed = report?.paths?.scanned ?? [];
+  let readable = 0;
+  for (const file of listed) {
     const abs = path.resolve(root, file);
     let text;
     try {
-      if (!existsSync(abs) || statSync(abs).size > NOSEM_MAX_BYTES) continue;
+      if (!existsSync(abs)) continue;
+      if (statSync(abs).size > SUPPRESS_MAX_BYTES) { readable++; continue; }
       text = readFileSync(abs, 'utf8');
     } catch {
       continue;
     }
-    const n = text.split(/\r?\n/).filter((line) => NOSEM_DIRECTIVE.test(line)).length;
-    if (n) counts[`nosemgrep|${slashes(file)}`] = n;
+    readable++;
+    const lines = text.split(/\r?\n/).filter((line) => SUPPRESS_DIRECTIVE.test(line));
+    if (lines.length) counts[`suppress|${slashes(file)}`] = lines.length;
+    const bare = lines.filter((line) => !SUPPRESS_WITH_IDS.test(line)).length;
+    if (bare) counts[`suppress-bare|${slashes(file)}`] = bare;
+  }
+  if (listed.length > 0 && readable === 0) {
+    throw new InputError(`none of the ${listed.length} scanned files can be read under --root ${root}: the root is wrong, so the suppression count would be 0`);
   }
   return counts;
 }
@@ -231,7 +246,10 @@ function readChanged(path) {
   // `git diff --name-only -z` (CI) is NUL-separated and never quotes non-ASCII names: keep bytes as-is.
   // A hand-written list is one path per line.
   const paths = text.includes('\0') ? text.split('\0') : text.split(/\r?\n/).map((l) => l.trim());
-  return new Set(paths.filter(Boolean));
+  const set = new Set(paths.filter(Boolean));
+  // An empty list is truthy as a Set and would turn every new finding into drift: a broken diff must stop the run, not pass it.
+  if (set.size === 0) throw new InputError(`changed-files list is empty: ${path}`);
+  return set;
 }
 
 function readJson(path, what) {
@@ -244,18 +262,18 @@ function readJson(path, what) {
 }
 
 function parseArgs(argv) {
-  const opts = { update: false, nosemgrep: false };
+  const opts = { update: false, suppressions: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--update') opts.update = true;
-    else if (a === '--nosemgrep') opts.nosemgrep = true;
+    else if (a === '--suppressions') opts.suppressions = true;
     else if (['--tool', '--report', '--baseline', '--reason', '--changed', '--root'].includes(a)) opts[a.slice(2)] = argv[++i];
     else throw new InputError(`unknown argument: ${a}`);
   }
   if (!['trivy', 'semgrep', 'osv'].includes(opts.tool)) throw new InputError('--tool must be trivy, semgrep or osv');
   opts.root = path.resolve(opts.root || process.cwd());
   if (!opts.report || !opts.baseline) throw new InputError('--report and --baseline are required');
-  if (opts.nosemgrep && opts.tool !== 'semgrep') throw new InputError('--nosemgrep needs --tool semgrep');
+  if (opts.suppressions && opts.tool !== 'semgrep') throw new InputError('--suppressions needs --tool semgrep');
   if (opts.update && !opts.reason) throw new InputError('--update needs --reason "<why these findings are accepted>"');
   return opts;
 }
@@ -265,14 +283,14 @@ export function run(argv, log = console.log) {
   const report = readJson(opts.report, 'report');
   const osv = opts.tool === 'osv' ? osvReport(report, opts.root) : null;
   const current = osv ? osv.counts : opts.tool === 'trivy' ? trivyCounts(report) : semgrepCounts(report);
-  // --nosemgrep (the generic p/default step in CI): the suppression comments are a second set of keys with their own section in the baseline.
+  // --suppressions (the generic p/default step in CI): the suppression comments are a second set of keys with their own section in the baseline.
   // Without the flag nothing is counted, so the repo's own pack ratchet (semgrep-ccv3.mjs) and its baseline are unchanged.
-  const nosem = opts.nosemgrep ? nosemgrepCounts(report, opts.root) : null;
+  const nosem = opts.suppressions ? suppressionCounts(report, opts.root) : null;
   if (opts.update) {
     const keys = Object.keys(current).sort();
     const counts = Object.fromEntries(keys.map((k) => [k, current[k]]));
     const out = { tool: opts.tool, reason: opts.reason, total: keys.reduce((s, k) => s + counts[k], 0), counts };
-    if (nosem) out.nosemgrep = Object.fromEntries(Object.keys(nosem).sort().map((k) => [k, nosem[k]]));
+    if (nosem) out.suppressions = Object.fromEntries(Object.keys(nosem).sort().map((k) => [k, nosem[k]]));
     // osv: every id of each key, so a group that gains an id later still matches (remapOsvKeys).
     if (osv) out.ids = Object.fromEntries(keys.map((k) => [k, osv.ids[k]]));
     writeFileSync(opts.baseline, JSON.stringify(out, null, 2) + '\n', 'utf8');
@@ -286,9 +304,9 @@ export function run(argv, log = console.log) {
   const changed = opts.changed ? readChanged(opts.changed) : null;
   const matched = osv ? remapOsvKeys(current, osv.ids, base) : current;
   const { regressions, drift, fixed } = compare(matched, base.counts, changed);
-  // A nosemgrep comment in a file the PR did not change is not new: only a changed file blocks. A baseline with no section holds none.
+  // A suppression comment in a file the PR did not change is not new: only a changed file blocks. A baseline with no section holds none.
   if (nosem) {
-    const n = compare(nosem, base.nosemgrep && typeof base.nosemgrep === 'object' ? base.nosemgrep : {}, changed);
+    const n = compare(nosem, base.suppressions && typeof base.suppressions === 'object' ? base.suppressions : {}, changed);
     regressions.push(...n.regressions);
     drift.push(...n.drift);
     fixed.push(...n.fixed);

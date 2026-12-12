@@ -37,6 +37,12 @@ export function viaFourArgs(cp: any, cmd: string, args: string[], done: () => vo
   cp.execFile(cmd, args, { detached: true }, done);
 }
 
+export function viaHiddenLookalike(cmd: string, args: string[]) {
+  const hiddenSpawn = spawn;
+  // ruleid: ccv3-detached-spawn
+  hiddenSpawn(cmd, args, { detached: true });
+}
+
 export function goodPrebuilt(cmd: string, args: string[]) {
   const opts = { stdio: 'ignore' as const };
   // ok: ccv3-detached-spawn

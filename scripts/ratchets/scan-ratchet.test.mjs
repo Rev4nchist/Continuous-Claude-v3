@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { trivyCounts, semgrepCounts, nosemgrepCounts, osvCounts, osvReport, remapOsvKeys, relativeTo, keyFile, compare, run, InputError } from './scan-ratchet.mjs';
+import { trivyCounts, semgrepCounts, suppressionCounts, osvCounts, osvReport, remapOsvKeys, relativeTo, keyFile, compare, run, InputError } from './scan-ratchet.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./scan-ratchet.mjs', import.meta.url));
 
@@ -337,59 +337,101 @@ test('cli: --update refuses to record a baseline from a Semgrep scan of no files
   assert.equal(existsSync(base), false, 'a baseline was written from an empty scan');
 });
 
-// Card semgrep-ccv3-followups, gap 3 (counsel on llm-rules-to-semgrep): a nosemgrep comment hides a finding and no gate counted them.
-// Failure modes: a new directive passes unseen (N2); a prose mention counts and blocks (N1); a directive already in the baseline blocks (N3);
-// a baseline with no nosemgrep section lets every directive through (N4); a scanned file that is gone crashes the run (N5); --update drops the section (N6).
+// Card semgrep-ccv3-followups, gap 3 (counsel on llm-rules-to-semgrep): a suppression comment hides a finding and no gate counted them.
+// Failure modes: a new directive passes unseen (N2); a prose line without a comment marker counts and blocks (N1); a directive already in the baseline blocks (N3);
+// a baseline with no suppressions section lets every directive through (N4); a scanned file that is gone crashes the run (N5); --update drops the section (N6).
+// Critic and aegis on bd58b541 added: upper case, block-comment and text-before forms (N8), a rule-id directive widened to a bare one (N9),
+// an empty changed list (N10), a wrong --root (N11).
 const NS = 'no' + 'semgrep'; // the directive word, split so this test file holds no directive comment itself
-const nosemReport = (scanned) => ({ results: [], errors: [], paths: { scanned } });
-const nosemDir = (files, baseline) => {
-  const dir = tmp({ ...files, 'r.json': nosemReport(Object.keys(files)), 'base.json': { tool: 'semgrep', total: 0, counts: {}, ...(baseline ? { nosemgrep: baseline } : {}) } });
-  return { dir, args: ['--tool', 'semgrep', '--nosemgrep', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir] };
+const NSU = NS.toUpperCase();
+const suppressReport = (scanned) => ({ results: [], errors: [], paths: { scanned } });
+const suppressDir = (files, baseline) => {
+  const dir = tmp({ ...files, 'r.json': suppressReport(Object.keys(files)), 'base.json': { tool: 'semgrep', total: 0, counts: {}, ...(baseline ? { suppressions: baseline } : {}) } });
+  return { dir, args: ['--tool', 'semgrep', '--suppressions', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir] };
 };
 
-test('N1 nosemgrepCounts: counts the directive comment forms, not prose that names the word', () => {
+test('N1 suppressionCounts: counts the directive comment forms, not a line with no comment marker', () => {
   const dir = tmp({
     'a.js': `// ${NS}: rule.a\nconst x = 1; // ${NS}\n`,
-    'b.py': `# ${NS}: rule.b\nprint("a ${NS} mention in a string")\n# the ${NS} word inside prose does not count\n`,
+    'b.py': `# ${NS}: rule.b\nprint("a ${NS} mention in a string")\n`,
     'c.html': `<!-- ${NS} -->\n/* ${NS}: r */\n`,
   });
-  const c = nosemgrepCounts(nosemReport(['a.js', 'b.py', 'c.html']), dir);
-  assert.deepEqual(c, { 'nosemgrep|a.js': 2, 'nosemgrep|b.py': 1, 'nosemgrep|c.html': 2 });
+  const c = suppressionCounts(suppressReport(['a.js', 'b.py', 'c.html']), dir);
+  assert.deepEqual(c, { 'suppress|a.js': 2, 'suppress-bare|a.js': 1, 'suppress|b.py': 1, 'suppress|c.html': 2, 'suppress-bare|c.html': 1 });
 });
 
-test('N2 cli: a new nosemgrep comment fails and names the file', () => {
-  const { args } = nosemDir({ 'a.js': `spawn(x); // ${NS}: rule.a\n` }, {});
+test('N8 suppressionCounts: upper case, block comment, line-leading star and text before the word all count', () => {
+  const dir = tmp({
+    'a.js': [
+      `spawn(c, a, { shell: x }); // ${NSU}`,
+      `/** ${NS} */`,
+      `/*`,
+      ` * ${NS}: rule.a`,
+      ` */`,
+      `// eslint-disable-line x -- ${NS}: rule.b`,
+      `foo(); // ok, ${NS}`,
+      `const o = { shell: "${NS}" };`,
+    ].join('\n'),
+  });
+  const c = suppressionCounts(suppressReport(['a.js']), dir);
+  assert.equal(c['suppress|a.js'], 5);
+});
+
+test('N9 cli: a directive with a rule id widened into a bare one is a new key and fails', () => {
+  const { args } = suppressDir({ 'a.js': `spawn(x); // ${NS}\n` }, { 'suppress|a.js': 1 });
   const logs = [];
-  assert.equal(run(args, (l) => logs.push(l)), 1, logs.join('\n'));
-  assert.match(logs.join('\n'), /NEW\s+nosemgrep\|a\.js/);
+  assert.equal(run(args, (l) => logs.push(l)), 1);
+  assert.match(logs.join('\n'), /NEW\s+suppress-bare\|a\.js/);
+  const ok = suppressDir({ 'a.js': `spawn(x); // ${NS}: rule.a\n` }, { 'suppress|a.js': 1 });
+  assert.equal(run(ok.args, () => {}), 0);
 });
 
-test('N3 cli: a nosemgrep comment already in the baseline passes; a second one in the same file fails', () => {
-  const one = nosemDir({ 'a.js': `// ${NS}: rule.a\n` }, { 'nosemgrep|a.js': 1 });
+test('N10 cli: an empty changed-files list stops the run instead of turning every new finding into drift', () => {
+  const { dir, args } = suppressDir({ 'a.js': `// ${NS}: rule.a\n` }, {});
+  writeFileSync(join(dir, 'changed.txt'), '');
+  assert.throws(() => run([...args, '--changed', join(dir, 'changed.txt')], () => {}), /changed-files list is empty/);
+});
+
+test('N11 cli: a wrong --root stops the run instead of counting zero suppressions', () => {
+  const { dir, args } = suppressDir({ 'a.js': `// ${NS}: rule.a\n` }, {});
+  const wrong = args.slice();
+  wrong[wrong.indexOf('--root') + 1] = join(dir, 'nowhere');
+  assert.throws(() => run(wrong, () => {}), /none of the 1 scanned files can be read/);
+});
+
+test('N2 cli: a new suppression comment fails and names the file', () => {
+  const { args } = suppressDir({ 'a.js': `spawn(x); // ${NS}: rule.a\n` }, {});
+  const logs = [];
+  assert.equal(run(args, (l) => logs.push(l)), 1);
+  assert.match(logs.join('\n'), /NEW\s+suppress\|a\.js/);
+});
+
+test('N3 cli: a suppression comment already in the baseline passes; a second one in the same file fails', () => {
+  const one = suppressDir({ 'a.js': `// ${NS}: rule.a\n` }, { 'suppress|a.js': 1 });
   assert.equal(run(one.args, () => {}), 0);
-  const two = nosemDir({ 'a.js': `// ${NS}: rule.a\n// ${NS}: rule.b\n` }, { 'nosemgrep|a.js': 1 });
+  const two = suppressDir({ 'a.js': `// ${NS}: rule.a\n// ${NS}: rule.b\n` }, { 'suppress|a.js': 1 });
   assert.equal(run(two.args, () => {}), 1);
 });
 
-test('N4 cli: a baseline with no nosemgrep section treats every directive as new', () => {
-  const { args } = nosemDir({ 'a.js': `// ${NS}\n` }, null);
+test('N4 cli: a baseline with no suppressions section treats every directive as new', () => {
+  const { args } = suppressDir({ 'a.js': `// ${NS}: rule.a\n` }, null);
   assert.equal(run(args, () => {}), 1);
 });
 
 test('N5 cli: a scanned path that is not on disk is skipped, not a crash', () => {
-  const dir = tmp({ 'r.json': nosemReport(['gone.js']), 'base.json': { tool: 'semgrep', total: 0, counts: {}, nosemgrep: {} } });
-  assert.equal(run(['--tool', 'semgrep', '--nosemgrep', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir], () => {}), 0);
+  const dir = tmp({ 'ok.js': 'const a = 1;\n', 'r.json': suppressReport(['gone.js', 'ok.js']), 'base.json': { tool: 'semgrep', total: 0, counts: {}, suppressions: {} } });
+  assert.equal(run(['--tool', 'semgrep', '--suppressions', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir], () => {}), 0);
 });
 
-test('N6 cli: --update writes the nosemgrep section, and a plain run after it passes', () => {
-  const { dir, args } = nosemDir({ 'a.js': `// ${NS}: rule.a\n` }, {});
+test('N6 cli: --update writes the suppressions section, and a plain run after it passes', () => {
+  const { dir, args } = suppressDir({ 'a.js': `// ${NS}: rule.a\n` }, {});
   assert.equal(run([...args, '--update', '--reason', 'test'], () => {}), 0);
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'base.json'), 'utf8')).nosemgrep, { 'nosemgrep|a.js': 1 });
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'base.json'), 'utf8')).suppressions, { 'suppress|a.js': 1 });
   assert.equal(run(args, () => {}), 0);
 });
 
-test('N7 cli: without --nosemgrep nothing is counted (the pack ratchet and its baseline stay as they were); the flag needs --tool semgrep', () => {
-  const { args } = nosemDir({ 'a.js': `// ${NS}: rule.a\n` }, null);
-  assert.equal(run(args.filter((a) => a !== '--nosemgrep'), () => {}), 0);
-  assert.throws(() => run(['--tool', 'trivy', '--nosemgrep', '--report', 'x', '--baseline', 'y'], () => {}), InputError);
+test('N7 cli: without --suppressions nothing is counted (the pack ratchet and its baseline stay as they were); the flag needs --tool semgrep', () => {
+  const { args } = suppressDir({ 'a.js': `// ${NS}: rule.a\n` }, null);
+  assert.equal(run(args.filter((a) => a !== '--suppressions'), () => {}), 0);
+  assert.throws(() => run(['--tool', 'trivy', '--suppressions', '--report', 'x', '--baseline', 'y'], () => {}), /--suppressions needs --tool semgrep/);
 });

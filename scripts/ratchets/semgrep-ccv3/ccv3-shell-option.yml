@@ -39,3 +39,33 @@ rules:
           - focus-metavariable: $ARG
     metadata:
       source: ".coderabbit.yaml path_instructions (card llm-rules-to-semgrep)"
+  # Second rule, kept from the first version of this pack so the taint rule above only adds coverage (critic and aegis on bd58b541):
+  # an options object in a variable whose name holds opt, spawn or exec is a finding even when the call that uses it is not named
+  # spawn, exec or fork (a wrapper such as runGit) or sits in another function.
+  - id: ccv3-shell-option-const
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      An options object named opt, spawn or exec sets shell to something that is not fixed. If it reaches a child process,
+      the shell reads the arguments. Pass an argv array and no shell, or a fixed shell string.
+    paths:
+      include:
+        - ".claude/hooks/src/**"
+        - "scripts/github/**"
+      exclude:
+        - "**/__tests__/**"
+        - "*.test.mjs"
+        - "*.cases.mjs"
+    patterns:
+      - pattern-inside: const $X = ...
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i).*(opt|spawn|exec).*
+      - pattern: "{..., shell: $VALUE, ...}"
+      - pattern-not: "{..., shell: false, ...}"
+      - pattern-not: "{..., shell: undefined, ...}"
+      - pattern-not: "{..., shell: $C ? \"...\" : undefined, ...}"
+      - pattern-not: "{..., shell: $C ? \"...\" : false, ...}"
+      - pattern-not: "{..., shell: \"...\", ...}"
+    metadata:
+      source: ".coderabbit.yaml path_instructions (card llm-rules-to-semgrep)"

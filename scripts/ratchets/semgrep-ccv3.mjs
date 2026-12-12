@@ -69,6 +69,12 @@ export function limitInForce(env = process.env) {
  */
 export const NO_SIZE_LIMIT = ['--max-target-bytes', '0'];
 
+/**
+ * A suppression comment on a line hides the pack's finding there. The pack gate has no counter for them, so the engines report every finding and the comment changes nothing
+ * (critic and aegis on bd58b541, card semgrep-ccv3-followups). A suppression for a pack rule needs a baseline entry, which is a reviewed change.
+ */
+export const NO_SUPPRESSION = ['--disable-nosem'];
+
 export function dockerArgs({ root, rulesDir = RULES_DIR, image, timeoutS = PER_FILE_TIMEOUT_S }) {
   return [
     'run', '--rm',
@@ -76,7 +82,7 @@ export function dockerArgs({ root, rulesDir = RULES_DIR, image, timeoutS = PER_F
     '-v', `${rulesDir}:/rules:ro`,
     '-w', '/src',
     image,
-    'semgrep', 'scan', '--config', '/rules', '--metrics=off', '--json', '--quiet', '--timeout', String(timeoutS), '--time', ...NO_SIZE_LIMIT,
+    'semgrep', 'scan', '--config', '/rules', '--metrics=off', '--json', '--quiet', '--timeout', String(timeoutS), '--time', ...NO_SIZE_LIMIT, ...NO_SUPPRESSION,
     ...EXCLUDES.flatMap((e) => ['--exclude', e]),
   ];
 }
@@ -85,7 +91,7 @@ export const OPENGREP_EXE = 'opengrep_windows_x86.exe';
 
 /** opengrep flags: the Docker scan without --metrics=off (opengrep rejects it), plus .git. The run starts in the repo root. */
 export function opengrepArgs({ rulesDir = RULES_DIR, timeoutS = PER_FILE_TIMEOUT_S } = {}) {
-  return ['scan', '--config', rulesDir, '--json', '--quiet', '--timeout', String(timeoutS), '--time', ...NO_SIZE_LIMIT, ...[...EXCLUDES, '.git'].flatMap((e) => ['--exclude', e]), '.'];
+  return ['scan', '--config', rulesDir, '--json', '--quiet', '--timeout', String(timeoutS), '--time', ...NO_SIZE_LIMIT, ...NO_SUPPRESSION, ...[...EXCLUDES, '.git'].flatMap((e) => ['--exclude', e]), '.'];
 }
 
 const versionKey = (name) => (/\d+(?:\.\d+)*/.exec(name)?.[0] ?? '0').split('.').map(Number);

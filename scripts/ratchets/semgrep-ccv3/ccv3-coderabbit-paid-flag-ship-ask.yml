@@ -1,0 +1,21 @@
+rules:
+  - id: ccv3-coderabbit-paid-flag-ship-ask
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A string in ship-ask.mjs holds a CodeRabbit paid-usage or API-key flag, or the paid review comment, outside the one
+      allowed declaration. Only cr-paid.mjs posts a paid comment, on Dave's priced tap.
+    # ship-ask.mjs shows the paid comment in the tap question and never posts it (cr-paid.mjs does, after the tap).
+    # The allowance is that exact statement, not the file: the same text under another name, or a changed text, is a finding.
+    # It lives only in this rule, and this rule scans only ship-ask.mjs.
+    paths:
+      include:
+        - "scripts/github/ship-ask.mjs"
+    patterns:
+      - pattern-either:
+          - pattern: '"=~/(?i)^--(use-credits|api-key)\b/"'
+          - pattern: '"=~/(?i)^@coderabbitai\b.*--(use-credits|api-key)\b/"'
+      - pattern-not-inside: |
+          const paidText = $C ? "@coderabbitai full review --use-credits" : "@coderabbitai review --use-credits";
+    metadata:
+      source: ".coderabbit.yaml path_instructions, scripts/github/** (card llm-rules-to-semgrep)"
