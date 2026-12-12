@@ -171,16 +171,26 @@ test('C4 a window or build run is never an idle baseline, even when every number
   assert.equal(compareRuns(a, b).agree, true);
 });
 
-test('C5 two runs of a different fleet size do not compare, even when every number agrees (CLI run 2, line 266)', () => {
+test('C5 two runs on a different host do not compare, even when every number agrees (CLI run 2, line 266)', () => {
   const a = { ...okAgg(), verdict: 'OK', mode: 'idle' }, b = { ...okAgg(), verdict: 'OK', mode: 'idle' };
-  for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; }
+  for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; r.host = { cpus: 20, totalGB: 40 }; }
   assert.equal(compareRuns(a, b).agree, true);
-  b.families['desktop-commander'].avgProcs = a.families['desktop-commander'].avgProcs + 12; // one more session worth of MCP processes
+  b.host = { cpus: 8, totalGB: 16 };
   const c = compareRuns(a, b);
   assert.equal(c.agree, false);
-  assert.ok(c.rows.some((r) => /fleet size/.test(r.metric) && !r.ok));
-  b.families['desktop-commander'].avgProcs = a.families['desktop-commander'].avgProcs;
-  b.host = { cpus: 8, totalGB: 16 }; a.host = { cpus: 20, totalGB: 40 };
+  assert.ok(c.rows.some((r) => /host/.test(r.metric) && !r.ok));
+});
+
+test('C6 resident counts drift between idle runs (desktop-commander 35 against 34): they still compare; the counts print as an info row that never fails (seat 12-12 14:59)', () => {
+  const a = { ...okAgg(), verdict: 'OK', mode: 'idle' }, b = { ...okAgg(), verdict: 'OK', mode: 'idle' };
+  for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; r.host = { cpus: 20, totalGB: 40 }; }
+  a.families['desktop-commander'].avgProcs = 35; b.families['desktop-commander'].avgProcs = 34;
+  a.families['T3-Code'].avgProcs = 7; b.families['T3-Code'].avgProcs = 6;
+  const c = compareRuns(a, b);
+  assert.equal(c.agree, true);
+  const info = c.rows.find((r) => /resident counts/.test(r.metric));
+  assert.ok(info && info.ok === true && info.info === true);
+  b.families['claude.exe'].avgProcs = a.families['claude.exe'].avgProcs + 1; // the card gate: the same claude.exe count
   assert.equal(compareRuns(a, b).agree, false);
 });
 
