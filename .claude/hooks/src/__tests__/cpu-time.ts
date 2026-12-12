@@ -4,8 +4,10 @@
  * does not, because a busy machine gives the process fewer slices, not slower ones. Rows: cpu-time.test.ts.
  *
  * The CPU counter of Windows moves in ticks of 15.6 ms. A single call of a fast input reads 0 or 15.6. So the helper
- * times a batch of calls and divides: it doubles the batch until the batch holds at least four ticks of CPU.
- * The bar is per call. The helper stops at the first sample under the bar, so an idle machine pays one batch.
+ * times a batch of calls and divides: probes double the batch (from 2 calls) until it holds at least four ticks of CPU,
+ * then the helper measures full batches of that size. Probes are not measurements (a lucky tick in a probe of one or
+ * two calls failed B1 in 5 of 20 runs beside a burn, 2026-12-12). The bar is per call. The helper stops at the first
+ * batch under the bar, so an idle machine pays one measured batch.
  * The older helper, speed-limit.ts, stays for the rows that still time wall clock (segment-backstop G6 and H2).
  */
 
@@ -34,7 +36,7 @@ export interface CpuRun {
   maxWallMs?: number;
   /** A batch stops growing at this many calls. Default 4096. */
   maxCalls?: number;
-  /** The most batches timed. Default 3. */
+  /** The most batches measured. Default 5. */
   samples?: number;
 }
 
@@ -55,24 +57,25 @@ export function cpuBest(run: () => void, opts: CpuRun): CpuResult {
   const target = opts.targetMs ?? 4 * TICK_MS;
   const maxWall = opts.maxWallMs ?? 1000;
   const maxCalls = opts.maxCalls ?? 4096;
-  const samples = opts.samples ?? 3;
-  run();
-  let best = Infinity;
-  let taken = 0;
-  let calls = 1;
-  for (;;) {
+  const samples = opts.samples ?? 5;
+  const batch = (calls: number): { used: number; wall: number } => {
     const cpu0 = cpu();
     const wall0 = now();
     for (let i = 0; i < calls; i += 1) run();
-    const used = cpu() - cpu0;
-    const wall = now() - wall0;
-    if (used >= target || wall >= maxWall || calls >= maxCalls) {
-      if (used <= 0 && calls >= maxCalls) throw new Error('the CPU counter did not move over ' + calls + ' calls');
-      best = Math.min(best, used / calls);
-      taken += 1;
-      if (best < opts.limit || taken >= samples) return { best, limit: opts.limit };
-    } else {
-      calls = Math.min(maxCalls, calls * 2);
-    }
+    return { used: cpu() - cpu0, wall: now() - wall0 };
+  };
+  run();
+  // Calibrate: the batch size at which a batch holds the target. These probes are not measurements: a probe of one or two
+  // calls reads whole ticks, and one lucky tick would make it look slow. The size starts at 2 calls.
+  let calls = 2;
+  for (;;) {
+    const { used, wall } = batch(calls);
+    if (used >= target || wall >= maxWall) break;
+    if (calls >= maxCalls) throw new Error('the CPU counter did not move over ' + calls + ' calls');
+    calls = Math.min(maxCalls, calls * 2);
   }
+  // Measure: full batches of that size. The least per call counts, and the first batch under the bar ends the run.
+  let best = Infinity;
+  for (let taken = 0; taken < samples && !(best < opts.limit); taken += 1) best = Math.min(best, batch(calls).used / calls);
+  return { best, limit: opts.limit };
 }
