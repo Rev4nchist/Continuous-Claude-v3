@@ -257,11 +257,24 @@ export function verdictOf(agg, hooks, hookError) {
   return reasons.length ? { verdict: 'REFUSED', reasons } : { verdict: 'OK', reasons: [] };
 }
 
+/** The host of a record as text: two runs compare only on the same host. */
+export function hostKey(rec) { return `cpus=${rec.host?.cpus ?? '?'};gb=${Math.round(rec.host?.totalGB ?? -1)}`; }
+
+/** The resident process counts as text. Printed as an info row only: they drift between real idle runs (seat 12-12 14:59). */
+export function residentCounts(rec) {
+  return RESIDENT.map((f) => `${f}=${Math.round(rec.families?.[f]?.avgProcs ?? -1)}`).join(',');
+}
+
 /** Two idle runs: same claude.exe count; the total within 15 percent relative; each of four families within 15 percent relative OR under 100 CPU-s/hr absolute (seat ruling 12-12 09:07 CST). */
 export function compareRuns(a, b) {
   const rows = [];
   // A REFUSED run measured nothing it can stand behind: it never counts as a baseline run.
   rows.push({ metric: 'both records OK', a: a.verdict === 'OK' ? 1 : 0, b: b.verdict === 'OK' ? 1 : 0, ok: a.verdict === 'OK' && b.verdict === 'OK' });
+  // A window or build run holds a pre-pr or a hook build: it is never an idle baseline (CLI run 2, line 264).
+  rows.push({ metric: 'both runs are idle runs', a: a.mode === 'idle' ? 1 : 0, b: b.mode === 'idle' ? 1 : 0, ok: a.mode === 'idle' && b.mode === 'idle' });
+  // Same fleet size (CLI run 2, line 266): the same host here and the same claude.exe count below. Other resident counts only print.
+  rows.push({ metric: 'same host', a: hostKey(a), b: hostKey(b), ok: hostKey(a) === hostKey(b) });
+  rows.push({ metric: 'resident counts (info, never fails)', a: residentCounts(a), b: residentCounts(b), ok: true, info: true });
   const rel = (x, y) => (Math.max(x, y) === 0 ? 0 : Math.abs(x - y) / Math.max(x, y));
   const sameClaude = Math.round(a.families['claude.exe'].avgProcs) === Math.round(b.families['claude.exe'].avgProcs);
   rows.push({ metric: 'claude.exe count', a: a.families['claude.exe'].avgProcs, b: b.families['claude.exe'].avgProcs, ok: sameClaude });
@@ -336,7 +349,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   else if (cmd === 'compare') {
     const [a, b] = rest.map((f) => JSON.parse(readFileSync(f, 'utf8')));
     const c = compareRuns(a, b);
-    for (const r of c.rows) console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.metric}: ${Number(r.a).toFixed(1)} vs ${Number(r.b).toFixed(1)}${r.gap !== undefined ? ` (gap ${(r.gap * 100).toFixed(1)}%${r.absGap !== undefined ? `, ${r.absGap.toFixed(0)} CPU-s/hr` : ''})` : ''}`);
+    for (const r of c.rows) console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.metric}: ${typeof r.a === 'string' ? r.a : Number(r.a).toFixed(1)} vs ${typeof r.b === 'string' ? r.b : Number(r.b).toFixed(1)}${r.gap !== undefined ? ` (gap ${(r.gap * 100).toFixed(1)}%${r.absGap !== undefined ? `, ${r.absGap.toFixed(0)} CPU-s/hr` : ''})` : ''}`);
     process.exit(c.agree ? 0 : 1);
   } else { console.error('usage: fleet-load-probe.mjs run|sample|compare ...'); process.exit(64); }
 }
