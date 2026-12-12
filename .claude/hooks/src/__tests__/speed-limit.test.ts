@@ -9,7 +9,7 @@
  *   S4 the cap holds however slow the reference is
  *   S5 the loop stops at the first run under the limit, and tries up to six times otherwise
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { bestUnderLimit, EAS_LIMIT, limitFor } from './speed-limit.js';
 
 const EAS = EAS_LIMIT; // the constant the eas timing bars use: a change to it is a change to every row below
@@ -35,20 +35,26 @@ describe('speed-limit: the limit of a timing bar', () => {
     expect(1000).toBeGreaterThan(limitFor(10_000, EAS));
   });
 
-  it('S5: it stops at the first run under the limit, and tries six times when none is', () => {
-    let fast = 0;
-    const quick = bestUnderLimit(() => { fast += 1; }, { ...EAS, reference: () => 10 });
-    expect(fast).toBe(2); // the warm-up and one timed run
-    expect(quick.best).toBeLessThan(quick.limit);
+  // The clock is a fake that moves a fixed step at each reading, so a run costs exactly that step and a pause of the worker
+  // cannot change the count of runs (CLI review of 099e21bd: a real 60 ms spin could be joined by a real pause).
+  const withClock = (step: number, body: () => void): void => {
+    let now = 0;
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => { now += step; return now; });
+    try { body(); } finally { spy.mockRestore(); }
+  };
 
-    let slow = 0;
-    const spin = (): void => {
-      slow += 1;
-      const end = performance.now() + 60;
-      while (performance.now() < end) { /* a run that always costs 60 ms */ }
-    };
-    const late = bestUnderLimit(spin, { ...EAS, reference: () => 10 });
-    expect(slow).toBe(6);
-    expect(late.best).toBeGreaterThanOrEqual(late.limit);
-  }, 20_000);
+  it('S5: it stops at the first run under the limit, and tries six times when none is', () => {
+    withClock(1, () => {
+      let fast = 0;
+      const quick = bestUnderLimit(() => { fast += 1; }, { ...EAS, reference: () => 10 });
+      expect(fast).toBe(2); // the warm-up and one timed run
+      expect(quick.best).toBeLessThan(quick.limit);
+    });
+    withClock(60, () => {
+      let slow = 0;
+      const late = bestUnderLimit(() => { slow += 1; }, { ...EAS, reference: () => 10 });
+      expect(slow).toBe(6); // every timed run costs 60 ms, which is over the limit of 50
+      expect(late.best).toBeGreaterThanOrEqual(late.limit);
+    });
+  });
 });
