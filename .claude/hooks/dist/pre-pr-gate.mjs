@@ -1219,7 +1219,12 @@ function landRowFrom(store, { key, head, row }) {
   if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: "no-stamp: the tap has no tap time or entry point" };
   const landId = idOf({ step: "land", key, head });
   const older = store.decisions[landId];
-  if (older && older.label !== LAND_PICK_LABEL) return { ok: true, kept: true };
+  if (older && older.label !== LAND_PICK_LABEL && /^Land (?:now|when READY)\b/.test(String(older.label))) return { ok: true, kept: true };
+  if (older && older.label !== LAND_PICK_LABEL) {
+    const olderMs = Date.parse(older.tapAt ?? older.at);
+    const pickMs = Date.parse(stamp.tapAt);
+    if (!(pickMs > olderMs)) return { ok: false, reason: "refused-later: a Land refusal at this head is newer than the pick tap" };
+  }
   store.decisions[landId] = { label: LAND_PICK_LABEL, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
 }
