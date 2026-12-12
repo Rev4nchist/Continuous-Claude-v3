@@ -997,9 +997,12 @@ var accountHome = () => {
   }
 };
 var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 var repoSpelling = (repo) => {
-  if (typeof repo !== "string" || repo === "") return repo;
-  return repo.toLowerCase() === REPO.toLowerCase() ? REPO : repo.toLowerCase();
+  if (repo === null || repo === "") return REPO;
+  if (typeof repo !== "string") return repo;
+  if (repo.toLowerCase() === REPO.toLowerCase()) return REPO;
+  return PLAIN_OWNER_NAME.test(repo) ? repo.toLowerCase() : repo;
 };
 var decisionKey = ({ repo = REPO, pr, branch }) => {
   const r = repoSpelling(repo);
@@ -4803,7 +4806,7 @@ function appMergeIn(shape, deps, dir, cmd, place) {
   const sha = shape.sha ?? null;
   if (!sha) return deny("merge-no-head", appMergeNoHeadWhy(deps, dir, shape.pr, repo.offer));
   const key = decisionKey2({ repo: repo.key, pr: shape.pr });
-  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.head.toLowerCase() === sha);
+  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.label !== LAND_PICK_LABEL2 && r.head.toLowerCase() === sha);
   return ok ? ALLOW : deny("land", appMergeWhy(deps, dir, repo, shape.pr));
 }
 var isReadyLabel = (label) => /^Mark ready for review(?: \(Recommended\))?$/.test(label);

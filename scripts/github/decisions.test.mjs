@@ -417,6 +417,39 @@ test('PK2: the CCv3 key is byte for byte the same, whatever the spelling or no r
   assert.equal(d.decisionKey({ branch: 'card/x' }), 'Rev4nchist/Continuous-Claude-v3@card/x');
 });
 
+test('PK2b: decisionKey itself keeps the CCv3 key in every spelling, for a PR and for a branch (critic, round 1)', async () => {
+  const d = await load();
+  for (const repo of ['Rev4nchist/Continuous-Claude-v3', 'rev4nchist/continuous-claude-v3', 'REV4NCHIST/CONTINUOUS-CLAUDE-V3']) {
+    assert.equal(d.decisionKey({ repo, pr: 349 }), 'Rev4nchist/Continuous-Claude-v3#349', repo);
+    assert.equal(d.decisionKey({ repo, branch: 'card/x' }), 'Rev4nchist/Continuous-Claude-v3@card/x', repo);
+  }
+});
+
+test('PK4: a local: key keeps its case, so two targets that differ only in case stay two keys (aegis, round 1)', async () => {
+  const d = await load();
+  assert.notEqual(d.decisionKey({ repo: 'local:App:/srv/Git/App.git', pr: 5 }), d.decisionKey({ repo: 'local:App:/srv/git/app.git', pr: 5 }));
+  assert.notEqual(d.decisionKey({ repo: 'local:App', branch: 'feat' }), d.decisionKey({ repo: 'local:app', branch: 'feat' }));
+  assert.equal(d.decisionKey({ repo: 'local:App:/srv/Git/App.git', pr: 5 }), 'local:App:/srv/Git/App.git#5', 'as given');
+  assert.equal(d.repoSpelling('acme-org/Shop.App_1'), 'acme-org/shop.app_1');
+  assert.equal(d.repoSpelling('acme/app/extra'), 'acme/app/extra', 'not a plain owner/name: as given');
+  assert.equal(d.repoSpelling('acme/appK'), 'acme/appK', 'a non-ASCII name is not a plain owner/name: as given');
+});
+
+test('PK5: no repo is the CCv3 repo in decisionKey, as isCcv3Repo and prKeyOf read it (critic, round 1)', async () => {
+  const d = await load();
+  for (const repo of [null, '']) assert.equal(d.decisionKey({ repo, pr: 12 }), 'Rev4nchist/Continuous-Claude-v3#12', JSON.stringify(repo));
+  assert.equal(d.decisionKey({ pr: 12 }), 'Rev4nchist/Continuous-Claude-v3#12');
+});
+
+test('PK6: the decision log joins a land to its merge sha when the ledger spells the repo in another case (critic, round 1)', async () => {
+  fresh();
+  const d = await load();
+  const ledger = path.join(mkdtempSync(path.join(os.tmpdir(), 'plk-ledger-')), 'land-outcomes.jsonl');
+  writeFileSync(ledger, `${JSON.stringify({ repo: 'Acme-Org/Shop-App', pr: 9, headSha: HEAD, mergeCall: 'ok', mergeSha: 'b'.repeat(40) })}\n`);
+  const rows = [{ step: 'land', repo: 'acme-org/shop-app', pr: 9, head: HEAD }];
+  assert.equal(d.decisionLogJoin(rows, { ledger })[0].mergeSha, 'b'.repeat(40));
+});
+
 test('PK3: the branch key of an app repo has one spelling too, and the branch keeps its case', async () => {
   const d = await load();
   assert.equal(d.decisionKey({ repo: 'Acme-Org/Shop-App', branch: 'Card/MyFeature' }), d.decisionKey({ repo: 'acme-org/shop-app', branch: 'Card/MyFeature' }));

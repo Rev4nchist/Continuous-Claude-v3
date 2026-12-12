@@ -1108,9 +1108,12 @@ var accountHome = () => {
   }
 };
 var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 var repoSpelling = (repo) => {
-  if (typeof repo !== "string" || repo === "") return repo;
-  return repo.toLowerCase() === REPO.toLowerCase() ? REPO : repo.toLowerCase();
+  if (repo === null || repo === "") return REPO;
+  if (typeof repo !== "string") return repo;
+  if (repo.toLowerCase() === REPO.toLowerCase()) return REPO;
+  return PLAIN_OWNER_NAME.test(repo) ? repo.toLowerCase() : repo;
 };
 var decisionKey = ({ repo = REPO, pr, branch }) => {
   const r = repoSpelling(repo);

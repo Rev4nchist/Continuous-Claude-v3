@@ -15,7 +15,7 @@
     "coordination-notification.ts": "76379963710d3b82353c37de43e7e7ba484df05b0c1996ae8ef98c4aba2ff75c",
     "coordination-release.ts": "67367601f55b6df348588447f3a55fc6f76c94bb70e990318a55c0175c89e609",
     "dc-config-guard.ts": "0626f183b185020008505da78a626735bc21d57f9f5c8ffb4499a3f40ca9a434",
-    "decision-gate.ts": "152eaf20df748fbd72fb30767ded21ea4203a70c1fe7a888eeddf3e27de18b3e",
+    "decision-gate.ts": "d330f46197669581ab8c7521ede6150e324e78300ed6e107ad978504b2167801",
     "decision-ledger.ts": "0fe08f4b5def25b8e1fc5b41c7fbdb1b848987df04d3248641b6a19bf06b360d",
     "destructive-command-guard.ts": "e4aea4d640910e2952329751487ba03bb01b12449b768db7c3b65c2748cd946c",
     "epistemic-reminder.ts": "8f17424db2cfebe548bcca4400512f2565947f2b090fab337495de0ffb4aa311",
@@ -230,7 +230,7 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "2d966236581a1a96f1f2e9c289720c32ae66483ad148e2cb710af8d0f55d5ca9"
+      "sha256": "33252b17f2755d0ace178820a8483d40e5354a0f9e7749ab041eef54f3825577"
     },
     "scripts/github/lib/file-lock.mjs": {
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"

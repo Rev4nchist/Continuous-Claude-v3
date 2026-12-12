@@ -47,11 +47,16 @@ export const decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.j
 
 /**
  * One spelling of a repo for a key (card pick-ledger-key-repo, finding c of PR 1057): GitHub reads owner/name in any case as one repo. The CCv3 repo keeps its
- * canonical spelling, so every stored CCv3 key stays as it is. Any other repo is lower case. Not a string, or empty: as given (nothing else changes).
+ * canonical spelling, so every stored CCv3 key stays as it is. Any other plain owner/name is lower case. Everything else stays as given: a `local:<entry>:<target>`
+ * key (repo-identity.mjs keyRepo) names a path or a non-GitHub remote, where case can matter, so two such targets must never share a key (aegis, round 1).
+ * No repo (null or empty) is the CCv3 repo, as isCcv3Repo reads it.
  */
-const repoSpelling = (repo) => {
-  if (typeof repo !== 'string' || repo === '') return repo;
-  return repo.toLowerCase() === REPO.toLowerCase() ? REPO : repo.toLowerCase();
+const PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const repoSpelling = (repo) => {
+  if (repo === null || repo === '') return REPO;
+  if (typeof repo !== 'string') return repo;
+  if (repo.toLowerCase() === REPO.toLowerCase()) return REPO;
+  return PLAIN_OWNER_NAME.test(repo) ? repo.toLowerCase() : repo;
 };
 
 /** The key of a PR (`repo#12`) or of a branch (`repo@feat/x`). A PR number wins when both are given. The repo has one spelling (repoSpelling). */
@@ -196,10 +201,10 @@ export function decisionLogJoin(rows, { ledger = landLedgerPath() } = {}) {
     let l = null;
     try { l = JSON.parse(raw); } catch { continue; }
     if (isPlain(l) && (l.mergeCall === 'ok' || l.mergeCall === 'failed-but-merged') && isText(l.repo) && Number.isInteger(l.pr) && isText(l.headSha) && isText(l.mergeSha)) {
-      merges.set(`${l.repo}#${l.pr}\n${l.headSha.toLowerCase()}`, l.mergeSha);
+      merges.set(`${repoSpelling(l.repo)}#${l.pr}\n${l.headSha.toLowerCase()}`, l.mergeSha);
     }
   }
-  return rows.map((r) => ({ ...r, mergeSha: r.step === 'land' && isText(r.repo) && Number.isInteger(r.pr) ? merges.get(`${r.repo}#${r.pr}\n${String(r.head).toLowerCase()}`) ?? null : null }));
+  return rows.map((r) => ({ ...r, mergeSha: r.step === 'land' && isText(r.repo) && Number.isInteger(r.pr) ? merges.get(`${repoSpelling(r.repo)}#${r.pr}\n${String(r.head).toLowerCase()}`) ?? null : null }));
 }
 
 const empty = () => ({ version: 1, offers: {}, decisions: {}, misses: {} });

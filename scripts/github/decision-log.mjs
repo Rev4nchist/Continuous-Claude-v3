@@ -9,7 +9,7 @@
 // writes the log or the ledger. A missing log is not an error (exit 0). A usage error is exit 2.
 // A log line is evidence only. Do not use this output as an approval of anything.
 import { pathToFileURL } from 'node:url';
-import { decisionLogJoin, decisionLogPath, decisionLogRead, landLedgerPath } from './lib/decisions.mjs';
+import { decisionLogJoin, decisionLogPath, decisionLogRead, landLedgerPath, repoSpelling } from './lib/decisions.mjs';
 
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 
@@ -42,7 +42,7 @@ const lineOf = (r) => [
 /** The report for one PR. { text, data }. */
 export function show({ pr, repo, file, ledger }) {
   const read = decisionLogRead({ file });
-  const mine = read.rows.filter((r) => r.kind === 'tap' && r.pr === pr && r.repo === repo);
+  const mine = read.rows.filter((r) => r.kind === 'tap' && r.pr === pr && r.repo === repoSpelling(repo));
   const rows = decisionLogJoin(mine, { ledger });
   const data = { file, exists: read.exists, pr, repo, rows, skipped: read.skipped, firstSkip: read.firstSkip, unreadable: read.unreadable };
   const parts = [];
