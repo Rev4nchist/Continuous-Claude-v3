@@ -825,13 +825,25 @@ const RULE_GATE_FILES = [
   'scripts/ratchets/repo-shape.mjs',
   'scripts/ratchets/repo-shape-baseline.json',
 ];
-test('B74: the Semgrep rule pack and the repo-shape ratchet are on checkpoint.critical and matrix.control_plane; the generic scan baseline and other ratchets are not', () => {
-  for (const f of RULE_GATE_FILES) {
+// Seat ruling 12-12 16:42 CST (widening of the first step): a wrapper edit or a baseline edit weakens these checks as surely as a rule edit.
+const RULE_RUNNER_FILES = [
+  'scripts/ratchets/semgrep-ccv3.mjs',
+  'scripts/ratchets/semgrep-ccv3-baseline.json',
+  'scripts/ratchets/semgrep-baseline.json',
+  'scripts/ratchets/scan-ratchet.mjs',
+];
+test('B74: the Semgrep rule pack, its runner and baselines, and the repo-shape ratchet are on checkpoint.critical and matrix.control_plane; other ratchet files are not', () => {
+  for (const f of [...RULE_GATE_FILES, ...RULE_RUNNER_FILES]) {
     assert.ok(LIVE.checkpoint.critical.some((g) => matchGlob(g, f)), `${f} on checkpoint.critical`);
     assert.ok(LIVE.matrix.control_plane.some((g) => matchGlob(g, f)), `${f} on matrix.control_plane`);
     assert.deepEqual(bandOf([f], LIVE).gateFiles, [f], `${f} counts as a control-plane gate file`);
   }
-  for (const f of ['scripts/ratchets/semgrep-baseline.json', 'scripts/ratchets/scan-ratchet.mjs']) {
+  // A PR that touches only a baseline file gets the critical review: it is a gate file, so the band is above LOW.
+  for (const f of ['scripts/ratchets/semgrep-baseline.json', 'scripts/ratchets/semgrep-ccv3-baseline.json', 'scripts/ratchets/repo-shape-baseline.json']) {
+    assert.notEqual(bandOf([f], LIVE).band, 'LOW', `${f} alone is not a LOW PR`);
+  }
+  // The other ratchet baselines and scripts stay off the list: the card names the Semgrep and repo-shape checks only.
+  for (const f of ['scripts/ratchets/trivy-baseline.json', 'scripts/ratchets/osv-baseline.json', 'scripts/ratchets/opc-ruff-baseline.json', 'scripts/ratchets/no-codex.mjs']) {
     assert.ok(!LIVE.checkpoint.critical.some((g) => matchGlob(g, f)), `${f} not on checkpoint.critical`);
   }
   // A test file never counts as a gate file, even next to a gate glob (B2).

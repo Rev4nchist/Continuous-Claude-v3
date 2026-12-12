@@ -124,7 +124,11 @@
       "scripts/eval/review-eval/*.mjs",
       "scripts/eval/review-eval/rubrics/**",
       "scripts/ratchets/semgrep-ccv3/**",
-      "scripts/ratchets/repo-shape*"
+      "scripts/ratchets/repo-shape*",
+      "scripts/ratchets/semgrep-ccv3.mjs",
+      "scripts/ratchets/semgrep-ccv3-baseline.json",
+      "scripts/ratchets/semgrep-baseline.json",
+      "scripts/ratchets/scan-ratchet.mjs"
     ],
     "parser": [
       ".claude/hooks/src/coderabbit-guard.ts",
@@ -176,7 +180,11 @@
       "scripts/eval/review-eval/*.mjs",
       "scripts/eval/review-eval/rubrics/**",
       "scripts/ratchets/semgrep-ccv3/**",
-      "scripts/ratchets/repo-shape*"
+      "scripts/ratchets/repo-shape*",
+      "scripts/ratchets/semgrep-ccv3.mjs",
+      "scripts/ratchets/semgrep-ccv3-baseline.json",
+      "scripts/ratchets/semgrep-baseline.json",
+      "scripts/ratchets/scan-ratchet.mjs"
     ],
     "security_tier": [
       ".claude/hooks/src/*-guard.ts",
