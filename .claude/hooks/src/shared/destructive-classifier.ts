@@ -467,6 +467,36 @@ function matchWrapper(segment: string, tool: string = 'Bash'): { payload: string
   return null;
 }
 
+// The word as a command or a call, outside a quoted string: not part of a longer name, a variable, a parameter or a member (`$iex`, `-iex`, `a.iex`, `iexplorer`, `iex-x`).
+const IEX_WORD_AT = /(?<![\w.$-])(?:iex|Invoke-Expression)(?![\w-])/i;
+// What may follow `iex` when the payload comes down the pipe: parameters and their one plain value (`-ErrorAction Stop`, `-Command:x`), redirects blanked first.
+const IEX_PARAMS_ONLY = /^(?:\s+-\w+(?::\S+)?(?:\s+(?![-'"(])\S+)?)*\s*$/;
+/**
+ * Card guard-exe-iex-dash: `iex` and `Invoke-Expression` run their argument text as a command, like `eval` in a POSIX shell. PowerShell only (`iex` is no
+ * Bash command, and the other hooks that read wrapper payloads read them as Bash). Three payloads, all read as PowerShell text with the quotes deleted
+ * (fail closed, like a bare wrapper payload):
+ *   - the text after the first `iex` word of a segment, wherever the word stands (`$r = iex '..'`, `if ($x) { iex '..' }`, `(iex '..')`, `iex('..')`);
+ *     one tail per segment, so a long run of `iex` costs one read, not one per word; a word inside a quoted string is not read;
+ *   - when the last such segment takes only parameters (`'git reset --hard' | iex -ErrorAction Stop`), the text before it: the pipeline feeds it
+ *     (`| Out-String | iex`). The parser splits on `;` as well as `|`, so a `;` before `iex` asks the same way (accepted false ask).
+ */
+function iexPayloads(segments: string[], tool: string): string[] {
+  if (tool !== 'PowerShell') return [];
+  const out: string[] = [];
+  let lastPipeFed = -1;
+  segments.forEach((segment, i) => {
+    if (!/iex|Invoke-Expression/i.test(segment)) return;
+    const masked = segment.replace(PS_QUOTED, (m) => (ESCAPE_CHARS.includes(m[0]) ? m : ' '.repeat(m.length)));
+    const found = IEX_WORD_AT.exec(masked);
+    if (!found) return;
+    const tail = segment.slice(found.index + found[0].length);
+    if (tail.trim()) out.push(dropQuotes(tail));
+    if (IEX_PARAMS_ONLY.test(stripRedirects(tail, tool))) lastPipeFed = i;
+  });
+  if (lastPipeFed > 0) out.push(segments.slice(0, lastPipeFed).map(dropQuotes).join(' ; '));
+  return out;
+}
+
 /** Wrapper payloads tagged with the interpreter that runs them. */
 function taggedWrapperPayloads(segments: string[]): Array<{ payload: string; shell: WrapperShell }> {
   return segments.map((s) => matchWrapper(s)).filter((w): w is { payload: string; shell: WrapperShell } => w !== null);
@@ -1021,13 +1051,41 @@ function keepEscapedDash(text: string): string {
 /**
  * Every joined reading of one command, for the three places that read the shell text. A caller reads them with the unchanged text
  * (a Set in two places, an array in namesGuardedVerb), so a command with no split word pays for none of them. Bash: the text and its continuation-joined form, each joined once (2 readings).
- * PowerShell: those two, each also in mode apart, and the backtick-dash reading with its joins (up to 6).
+ * PowerShell: those two, each also in mode apart, and the backtick-dash reading with its joins (6 joined readings), then up to 3 more readings of each first-of-a-pair
+ * joined reading (programAndDashViews: the `.exe`-less text, the dash-fixed text, both; up to 9). Bash: the 2 joined readings, plus the `.exe`-less text of each (up to 2).
  */
 function splitViews(command: string, joined: string, tool: string): string[] {
   const ps = tool === 'PowerShell';
   const texts = ps ? [command, joined, keepEscapedDash(command)] : [command, joined];
   const modes: JoinMode[] = ps ? [{}, { apart: true }] : [{}];
-  return texts.flatMap((text) => modes.map((mode) => joinSplitWords(text, tool, mode)));
+  const views = texts.flatMap((text) => modes.map((mode) => joinSplitWords(text, tool, mode)));
+  // PowerShell: the two readings of each text differ only for a word that starts with a quoted piece, so the extra readings take the first of each pair
+  // (every extra reading is read again with each nested payload, and a long nested text paid 8 times main's cost with all six).
+  return [...new Set([...views, ...programAndDashViews(ps ? views.filter((_, i) => i % 2 === 0) : views, ps)])];
+}
+
+/**
+ * Card guard-exe-iex-dash: two more readings of each view, add-only (a reading that changes nothing adds nothing).
+ * A program word that ends in .exe runs the same program (`git.exe reset --hard`, `/usr/bin/git.exe`, `rm.exe -rf`), and the rows read the bare word.
+ * PowerShell reads U+2013, U+2014 and U+2015 as a hyphen before a parameter (`Remove-Item x –Recurse`), and the rows read the ASCII hyphen.
+ * Both run after the join, so a quoted `'git.exe'` is a plain word by then. A word that only ends like a program (`mygit.exe`, `git.exe.bak`, `-git.exe`) stays.
+ */
+// The five programs whose rows fail on the `.exe` spelling (`\bgit\s+`, `docker\s+`, `rm(?=\s)`, `dd\s+`, `truncate\s+-s`). The others (find, xargs, rsync, shred, mkfs, rd, rmdir, del, wipefs,
+// blkdiscard) match with a word boundary before the dot, so `rm.exe`-style spellings of them ask on main already. Same reading as the bare word, also in an argument
+// position (`Get-Command rm.exe -Force` asks as `Get-Command rm -Force` does on main).
+const EXE_WORD = /(?<=^|[\s;&|(){}`'"\\/])(git|docker|rm|dd|truncate)\.exe(?=[\s;&|<>(){}`'"]|$)/gi;
+const DASH_LOOKALIKE_PARAM = /(?<=[\s(;|&{,])[–—―](?=[A-Za-z])/g;
+function programAndDashViews(views: string[], ps: boolean): string[] {
+  const out: string[] = [];
+  for (const view of views) {
+    const dashed = ps ? view.replace(DASH_LOOKALIKE_PARAM, '-') : view;
+    for (const text of dashed === view ? [view] : [view, dashed]) {
+      const bare = /\.exe/i.test(text) ? text.replace(EXE_WORD, (_, word: string) => word.toLowerCase()) : text; // lower case: the git rows for -D and -B read case-sensitive
+      if (bare !== view) out.push(bare);
+      if (text !== view) out.push(text);
+    }
+  }
+  return out;
 }
 
 // Every segment row names one of these. A line without them is not read further.
@@ -1721,7 +1779,7 @@ export function classifyQuotesKept(command: string, tool: string = 'Bash'): stri
 }
 
 /**
- * Card guard-split-verb-reset: classifyShell reads one command in up to nine ways (PowerShell; Bash five), and most ways hold the same wrapper payload, so
+ * Card guard-split-verb-reset: classifyShell reads one command in up to nine ways (PowerShell; Bash five; card guard-exe-iex-dash adds up to nine more for PowerShell and two for Bash, only for a text that holds `.exe` or a dash lookalike), and most ways hold the same wrapper payload, so
  * each payload was read once per way and once per level (the cost grew with the product). The answer for one payload text at one depth
  * is the same in every way, so it is kept for the length of one depth-0 call. A throw is not kept, so it reaches the caller each time.
  */
@@ -1763,6 +1821,7 @@ function classifyText(command: string, depth: number, tool: string, heredocs = t
     const payloads = [
       ...wrapped.flatMap((w) => (w ? [{ text: w.payload, tool: w.shell === 'powershell' ? 'PowerShell' : tool }, ...(w.alt && w.alt !== w.payload ? [{ text: w.alt, tool }] : [])] : [])),
       ...substitutions.map((s) => ({ text: s, tool })),
+      ...iexPayloads(segments, tool).map((text) => ({ text, tool })),
     ];
     for (const payload of payloads) {
       const inner = readPayload(payload.text, depth + 1, payload.tool, heredocs);

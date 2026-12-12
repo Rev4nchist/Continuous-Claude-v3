@@ -35,6 +35,13 @@ const EXE_BOTH = [
   'git status || git.exe reset --hard',
   'docker.exe system prune -af',
   'docker.exe volume rm data',
+  'dd.exe if=/dev/zero of=disk.img', // of=/dev/sda asks on main already (the block-device row), so the row would not fail
+  'truncate.exe -s 0 x',
+  'GIT.EXE branch -D old',
+  'GIT.EXE checkout -B x main',
+  'Docker.EXE system prune -af',
+  'echo a\n\tgit.exe reset --hard',
+  'echo a\ngit.exe reset --hard',
 ];
 
 describe('E1: a .exe program word asks like the bare word, Bash and PowerShell', () => {
@@ -50,6 +57,13 @@ describe('E1: a .exe program word asks like the bare word, Bash and PowerShell',
     'bash -c "git.exe push --force origin main"',
     'rm.exe -rf /tmp/x',
     'rm.exe -r build',
+    'RM.EXE -rf /tmp/x',
+    // a redirect glued to the word: Git Bash runs `git.exe>/dev/null --version`, and `git>log reset --hard` asks on main
+    'git.exe>log reset --hard',
+    'git.exe>/dev/null push --force origin main',
+    'git.exe<in reset --hard',
+    'rm.exe>log -rf x',
+    'docker.exe>log system prune -af',
     'echo $(git.exe reset --hard)',
   ])('Bash asks (path, quote, wrapper): %s', (c) => { expect(asks(c, 'Bash')).toBe(true); });
   it.each([
@@ -60,7 +74,7 @@ describe('E1: a .exe program word asks like the bare word, Bash and PowerShell',
     '& "git.exe" reset --hard',
     "pwsh -Command 'git.exe reset --hard'",
     'git.exe reset `--hard',
-    'rm.exe -r C:\\x',
+    'C:\\Git\\usr\\bin\\rm.exe -r C:\\x',
   ])('PowerShell asks (path, quote, wrapper): %s', (c) => { expect(asks(c, 'PowerShell')).toBe(true); });
 });
 
@@ -85,6 +99,31 @@ const IEX_PS = [
   "Write-Output 'Remove-Item C:\\x -Recurse' | Invoke-Expression",
   "pwsh -Command \"iex 'git reset --hard'\"",
   "powershell -c 'iex \"git reset --hard\"'",
+  // the word is not first in its segment: an assignment, a block, parentheses, a call with no blank
+  "$r = iex 'git reset --hard'",
+  "if ($x) { iex 'git reset --hard' }",
+  "& { iex 'git reset --hard' }",
+  "(iex 'git reset --hard')",
+  "iex('git reset --hard')",
+  "Invoke-Expression('git reset --hard')",
+  "ForEach-Object { iex 'git reset --hard' }",
+  ". iex 'git reset --hard'",
+  "$x = Invoke-Expression 'git reset --hard'",
+  "[void](iex 'Remove-Item x -Recurse')",
+  "@(iex 'git reset --hard')",
+  "try { iex 'git reset --hard' } catch {}",
+  "1 | % { iex 'git reset --hard' }",
+  '& iex("git reset --hard")',
+  // the payload comes down a longer pipe, or iex takes parameters and a redirect
+  "'git reset --hard' | iex -ErrorAction Stop",
+  "'git reset --hard' | iex 2>$null",
+  "'git reset --hard' | iex -Verbose",
+  "'git reset --hard' | Invoke-Expression -Verbose",
+  "'git reset --hard' | Write-Output | iex",
+  "'git reset --hard' | Out-String | iex",
+  "'git reset --hard' | Out-String | Invoke-Expression -Verbose",
+  // a module-qualified name
+  "Microsoft.PowerShell.Utility\\Invoke-Expression 'git reset --hard'",
 ];
 
 describe('I1: iex and Invoke-Expression run their payload, so the payload asks (PowerShell)', () => {
@@ -110,7 +149,7 @@ const DASH_PS = [
   'del C:\\x \u2013Recurse',
   'rmdir C:\\x \u2013Recurse',
   'cd x; Remove-Item y \u2013Recurse',
-  'Get-ChildItem | Remove-Item \u2013Recurse',
+  'gci x | % { ri $_.FullName \u2013Recurse }',
   "pwsh -Command 'Remove-Item C:\\x \u2013Recurse'",
   "iex 'Remove-Item C:\\x \u2013Recurse'",
 ];
@@ -156,6 +195,12 @@ describe('A1: harmless calls stay allowed', () => {
     "'git status' | iex",
     "'Get-Date' | Invoke-Expression",
     "iexplorer 'git reset --hard'",
+    "$iex 'git reset --hard'",
+    'Get-Command iex',
+    'Get-Help Invoke-Expression -Full',
+    "Write-Output 'iex' 'git status'",
+    "iex-helper 'git reset --hard'",
+    "Get-Date | iex",
     "Write-Output 'iex git reset --hard'",
     'git commit -m "fix iex \'git reset --hard\'"',
     "Write-Output 'a \u2013 b'",
@@ -174,10 +219,24 @@ describe('A1: harmless calls stay allowed', () => {
   ])('Bash allows (iex and a dash are not Bash words): %s', (c) => { expect(asks(c, 'Bash')).toBe(false); });
 });
 
+describe('P1: named false asks, the same as the bare word on main', () => {
+  // `.exe` is read as the bare word, in an argument position too: `Get-Command rm -Force` asks on main (the rm row reads the -Force flag).
+  it.each([
+    'Get-Command rm.exe -ErrorAction SilentlyContinue',
+    'Get-Item C:\\Git\\usr\\bin\\rm.exe -Force',
+  ])('PowerShell asks like the bare word: %s', (c) => {
+    expect(asks(c.replace('rm.exe', 'rm'), 'PowerShell')).toBe(true);
+    expect(asks(c, 'PowerShell')).toBe(true);
+  });
+});
+
 describe('G1: named gaps, flip a row when a card closes one', () => {
   it.each([
     '[GAP] iex ("git " + "reset --hard")',
     '[GAP] iex $cmd',
+    "[GAP] 'git reset --hard' | % { iex $_ }",
+    '[GAP] Remove-Item (Get-Item x)–Recurse', // allows with the ASCII dash on main too: the delete row needs a blank before the dash
+    '[GAP] git --% reset --hard', // the stop-parsing token: allows on main
     '[GAP] $c = "git reset --hard"; iex $c',
     "[GAP] iex ('git re' + 'set --hard')",
     "[GAP] & 'C:\\Program Files\\Git\\cmd\\git.exe' reset --hard",
