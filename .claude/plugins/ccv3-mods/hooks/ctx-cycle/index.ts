@@ -5,7 +5,22 @@
 // Kill switches: CCV3_MODS_OFF=1 turns every mod off, CCV3_MOD_CTX_CYCLE_OFF=1 this one.
 import type { EngineInterface, On } from 'claude-code'
 
-import { canRearm, decide, guardDeferred, handoffText, recover, windowOf, type AskLevel, type CycleRecord } from './model'
+import {
+  DEADLINE_MS,
+  canRearm,
+  decide,
+  guardDeferred,
+  handoffText,
+  isStale,
+  onDeadline,
+  recover,
+  verifyHandoff,
+  windowOf,
+  type ActivePhase,
+  type AskLevel,
+  type CycleRecord,
+  type HandoffCheck,
+} from './model'
 
 const YES = 'Yes, run the cycle (Recommended)'
 const NOT_NOW = 'Not now'
@@ -65,6 +80,92 @@ const failCycle = async ($: EngineInterface, loaded: Loaded, reason: string, now
   await $.ui.toast(`Ctx cycle stopped: ${reason}`, { timeoutMs: 15_000 })
 }
 
+// ---- stage 2: the handoff file fact and the deadlines ----
+
+/** Three answer turns without a good file end the cycle: the model had its chances to write it. */
+const MAX_HANDOFF_TURNS = 3
+
+type Found = { path: string; text: string; mtimeMs: number }
+
+/** The newest handoff YAML named for this session (`_<sid8>_` in the name) under thoughts/shared/handoffs/<folder>/. Null when none can be read. */
+const findHandoff = async ($: EngineInterface, sessionId: string): Promise<Found | null> => {
+  const root = `${(await $.session.cwd()).replace(/\\/g, '/').replace(/\/$/, '')}/thoughts/shared/handoffs`
+  const tag = `_${sessionId.slice(0, 8)}_`
+  let best: Found | null = null
+  try {
+    for (const dir of await $.fs.list(root)) {
+      if (dir.kind !== 'dir') continue
+      for (const f of await $.fs.list(`${root}/${dir.name}`)) {
+        if (f.kind !== 'file' || !f.name.endsWith('.yaml') || !f.name.includes(tag)) continue
+        const path = `${root}/${dir.name}/${f.name}`
+        const mtimeMs = (await $.fs.stat(path, { resolve: false })).mtimeMs
+        if (best === null || mtimeMs > best.mtimeMs) best = { path, text: String(await $.fs.read(path)), mtimeMs }
+      }
+    }
+  } catch {
+    // An unreadable folder is no file: the check says so and the turn count rises.
+  }
+  return best
+}
+
+/** A phase deadline measured from the start of the phase. The timer stops itself when the record moved or another copy owns it. */
+const armDeadline = ($: EngineInterface, sessionId: string, loadToken: string, phase: ActivePhase, phaseAt: number, now: number): void => {
+  $.clock.after(Math.max(0, phaseAt + DEADLINE_MS[phase] - now), () => {
+    void onDeadlineFire($, sessionId, loadToken, phase, phaseAt).catch(() => undefined)
+  })
+}
+
+const DEADLINE_REASON: Record<ActivePhase, string> = {
+  asking: 'the question was not answered',
+  handoff: 'no handoff file after 15 minutes; run /create_handoff yourself',
+  ready: 'the session did not go idle within 10 minutes; nothing was compacted, run /compact yourself when ready',
+  compacting: 'the compact did not finish; check the session and run /compact yourself if needed',
+  resuming: 'the resume did not finish; run the resume command yourself',
+}
+
+const onDeadlineFire = async ($: EngineInterface, sessionId: string, loadToken: string, phase: ActivePhase, phaseAt: number): Promise<void> => {
+  const at = await load($, sessionId)
+  const rec = at.rec
+  if (rec === null || rec.phase !== phase || rec.loadToken !== loadToken || rec.phaseAt !== phaseAt) return
+  const now = await $.clock.now()
+  if (onDeadline(phase) === 'idle') await save($, { ...rec, phase: 'idle', phaseAt: now }, at.version)
+  else await failCycle($, at, DEADLINE_REASON[phase], now)
+}
+
+/** An answer turn while the phase is handoff: look for the file. A good one moves to ready; a bad one counts a turn; the third bad one fails. */
+const onHandoffTurn = async ($: EngineInterface, loadToken: string): Promise<void> => {
+  const sessionId = await $.session.id()
+  const at = await load($, sessionId)
+  const rec = at.rec
+  if (rec === null || rec.phase !== 'handoff' || rec.loadToken !== loadToken) return
+  const now = await $.clock.now()
+  if (isStale(rec, now)) {
+    await failCycle($, at, 'the tap is older than 30 minutes; nothing was compacted', now)
+    return
+  }
+  const found = await findHandoff($, sessionId)
+  const check: HandoffCheck = found === null ? { ok: false, reason: 'no handoff file' } : verifyHandoff(found.text, found.mtimeMs, { sessionId, tapAt: rec.tapAt ?? rec.phaseAt })
+  if (check.ok && found !== null) {
+    const moved = await save($, { ...rec, phase: 'ready', phaseAt: now, handoff: { path: found.path, notionUrl: check.notionUrl, yamlPending: check.yamlPending } }, at.version)
+    if (moved !== null) armDeadline($, sessionId, loadToken, 'ready', now, now)
+    return
+  }
+  const turns = (rec.handoffTurns ?? 0) + 1
+  if (turns >= MAX_HANDOFF_TURNS) {
+    await failCycle($, at, `handoff not found after ${turns} turns (${check.ok ? 'unknown' : check.reason}); run /create_handoff yourself`, now)
+    return
+  }
+  await save($, { ...rec, handoffTurns: turns }, at.version)
+}
+
+/** An aborted, refused or failed turn while the handoff is written: the file cannot be trusted, so the cycle ends. */
+const onBrokenTurn = async ($: EngineInterface, loadToken: string, reason: string): Promise<void> => {
+  const sessionId = await $.session.id()
+  const at = await load($, sessionId)
+  if (at.rec === null || at.rec.phase !== 'handoff' || at.rec.loadToken !== loadToken) return
+  await failCycle($, at, `the handoff turn ended as ${reason}; run /create_handoff yourself`, await $.clock.now())
+}
+
 /** The question, drawn outside any hook. Only the exact label starts the cycle. */
 const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, pct: number, tokens: number, window: number): Promise<void> => {
   let answer: unknown = null
@@ -82,6 +183,7 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
   }
   const moved = await save($, { ...at.rec, phase: 'handoff', phaseAt: now, tapAt: now, handoffTurns: 0 }, at.version)
   if (moved === null) return
+  armDeadline($, sessionId, loadToken, 'handoff', now, now)
   const sent = await $.prompt.submit({ text: handoffText({ sessionId, hhmm: hhmm(now) }), consent: 'Dave tapped "Yes, run the cycle" on the Ctx handoff question' })
   if ('drop' in (sent as object)) {
     const again = await load($, sessionId)
@@ -115,6 +217,7 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string): Promise<void
   }
   const moved = await save($, { ...cur, phase: 'asking', level: d.level as AskLevel, askedAt: now, phaseAt: now, loadToken }, at.version)
   if (moved === null) return
+  armDeadline($, sessionId, loadToken, 'asking', now, now)
   $.clock.after(1, () => {
     void askNow($, sessionId, loadToken, d.pct, tokens ?? 0, window).catch(() => undefined)
   })
@@ -137,6 +240,8 @@ export const ctxCycle = (on: On) => {
         const out = recover(at.rec, now)
         const next2 = { ...out, loadToken }
         const saved = await save($, next2, at.version)
+        // The timers die with the old copy; this copy counts the rest of the phase from phaseAt.
+        if (saved !== null && (out.phase === 'handoff' || out.phase === 'ready')) armDeadline($, sessionId, loadToken, out.phase, out.phaseAt, now)
         if (saved !== null && out.phase === 'failed' && at.rec.phase !== 'failed') {
           await $.env.set('CCV3_CTX_CYCLE_OWNER', '')
           await $.ui.toast(`Ctx cycle stopped: ${out.failReason ?? 'the cycle was cut off'}`, { timeoutMs: 15_000 })
@@ -150,7 +255,20 @@ export const ctxCycle = (on: On) => {
 
   on('turn.complete', { reason: 'answer' }, async ($, e, next) => {
     try {
-      if ((e as { agentId?: unknown }).agentId === undefined && interactive && !(await isOff($))) await onAnswerTurn($, loadToken)
+      if ((e as { agentId?: unknown }).agentId === undefined && interactive && !(await isOff($))) {
+        // The handoff check first: a good file moves handoff to ready, so the ask below sees a phase that is not idle.
+        await onHandoffTurn($, loadToken)
+        await onAnswerTurn($, loadToken)
+      }
+    } catch {
+      // A fault here never changes the turn.
+    }
+    return next(e)
+  })
+
+  on('turn.complete', { reason: ['aborted', 'error', 'refusal'] }, async ($, e, next) => {
+    try {
+      if ((e as { agentId?: unknown }).agentId === undefined && interactive && !(await isOff($))) await onBrokenTurn($, loadToken, String((e as { reason?: unknown }).reason))
     } catch {
       // A fault here never changes the turn.
     }

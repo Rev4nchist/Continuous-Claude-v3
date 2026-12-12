@@ -74,8 +74,10 @@ const world = (on: On, o: Opts = {}) => {
   })
   on('fs.exists', () => ({ value: true }))
   const disk = new Map<string, { text: string; mtimeMs: number }>()
+  // The engine hands a hook the path in the host's spelling (backslashes on Windows), so the mock disk reads it back with slashes.
+  const slash = (p: string): string => p.replace(/\\/g, '/')
   on('fs.list', (_$, e) => {
-    const prefix = `${e.path.replace(/\/$/, '')}/`
+    const prefix = `${slash(e.path).replace(/\/$/, '')}/`
     const seen2 = new Map<string, 'file' | 'dir'>()
     for (const p of disk.keys()) {
       if (!p.startsWith(prefix)) continue
@@ -86,12 +88,12 @@ const world = (on: On, o: Opts = {}) => {
     return { value: [...seen2.entries()].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0 })) } as never
   })
   on('fs.read', (_$, e) => {
-    const f = disk.get(e.path)
+    const f = disk.get(slash(e.path))
     if (f === undefined) throw new Error('ENOENT')
     return { value: f.text } as never
   })
   on('fs.stat', (_$, e) => {
-    const f = disk.get(e.path)
+    const f = disk.get(slash(e.path))
     if (f === undefined) throw new Error('ENOENT')
     return { value: { kind: 'file', size: f.text.length, mtimeMs: f.mtimeMs } } as never
   })
