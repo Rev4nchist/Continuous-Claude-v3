@@ -390,3 +390,35 @@ test('DU3: the old call shapes work as before: no label, a label only, a changed
   assert.deepEqual(d.decisionUse(triple()), { ok: true });
   assert.deepEqual(d.decisionUse(triple()), { ok: false, reason: 'no-decision' });
 });
+
+// Card pick-ledger-key-repo (finding c of the CLI review of PR 1057, code of PR 1047): GitHub reads an owner/name in any case as one repo,
+// so one factory app PR must have one key, however the --repo text is spelled. How the unit can fail, and the test that catches it:
+//   two spellings of one app repo give two keys, so the tap and the use read different rows   -> PK1
+//   the fix changes the CCv3 key, so every stored CCv3 decision stops matching                 -> PK2
+//   the fix covers PR keys but not the branch keys of an app repo push                          -> PK3
+test('PK1: one app repo spelled in two cases gives one PR key', async () => {
+  const d = await load();
+  const one = d.prKeyOf(12, 'Acme-Org/Shop-App');
+  assert.equal(d.prKeyOf(12, 'acme-org/shop-app'), one);
+  assert.equal(d.prKeyOf(12, 'ACME-ORG/SHOP-APP'), one);
+  assert.equal(d.decisionKey({ repo: 'Acme-Org/Shop-App', pr: 12 }), d.decisionKey({ repo: 'acme-org/shop-app', pr: 12 }));
+  assert.notEqual(d.prKeyOf(12, 'acme-org/shop-app'), d.prKeyOf(12, 'acme-org/other-app'), 'two repos stay two keys');
+  assert.notEqual(d.prKeyOf(12, 'acme-org/shop-app'), d.prKeyOf(13, 'acme-org/shop-app'), 'two PRs stay two keys');
+});
+
+test('PK2: the CCv3 key is byte for byte the same, whatever the spelling or no repo', async () => {
+  const d = await load();
+  const KEY349 = 'Rev4nchist/Continuous-Claude-v3#349';
+  for (const repo of [undefined, null, '', 'Rev4nchist/Continuous-Claude-v3', 'rev4nchist/continuous-claude-v3', 'REV4NCHIST/CONTINUOUS-CLAUDE-V3']) {
+    assert.equal(d.prKeyOf(349, repo), KEY349, JSON.stringify(repo));
+  }
+  assert.equal(d.decisionKey({ pr: 349 }), KEY349);
+  assert.equal(d.decisionKey({ repo: 'Rev4nchist/Continuous-Claude-v3', pr: 349 }), KEY349);
+  assert.equal(d.decisionKey({ branch: 'card/x' }), 'Rev4nchist/Continuous-Claude-v3@card/x');
+});
+
+test('PK3: the branch key of an app repo has one spelling too, and the branch keeps its case', async () => {
+  const d = await load();
+  assert.equal(d.decisionKey({ repo: 'Acme-Org/Shop-App', branch: 'Card/MyFeature' }), d.decisionKey({ repo: 'acme-org/shop-app', branch: 'Card/MyFeature' }));
+  assert.notEqual(d.decisionKey({ repo: 'acme-org/shop-app', branch: 'Card/MyFeature' }), d.decisionKey({ repo: 'acme-org/shop-app', branch: 'card/myfeature' }), 'a branch name is case sensitive');
+});
