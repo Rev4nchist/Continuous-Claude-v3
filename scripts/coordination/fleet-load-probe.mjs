@@ -42,6 +42,8 @@ export const MATCH_WINDOW_MS = 15_000;
 export const NEAR_FRACTION = 0.9;
 export const ANCHOR = 'lane-agent-tag';
 export const AGREE_FRACTION = 0.15;
+/** Seat ruling 12-12 09:07 CST: a family also passes when its absolute gap is under this many CPU-s per hour. The total has no floor. */
+export const AGREE_ABS_CPU_S_HR = 100;
 export const RESIDENT = ['claude.exe', 'T3-Code', 'embedding-daemon', 'desktop-commander', 'MsMpEng'];
 export const FAMILIES = ['probe', 'claude.exe', 'T3-Code', 'hook-node', 'embedding-daemon', 'desktop-commander', 'MsMpEng', 'WmiPrvSE', 'pollers', 'other'];
 const AGREE_FAMILIES = ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon'];
@@ -253,7 +255,7 @@ export function verdictOf(agg, hooks, hookError) {
   return reasons.length ? { verdict: 'REFUSED', reasons } : { verdict: 'OK', reasons: [] };
 }
 
-/** Two idle runs: same claude.exe count and a relative gap at or under 15 percent on the total and four families. */
+/** Two idle runs: same claude.exe count; the total within 15 percent relative; each of four families within 15 percent relative OR under 100 CPU-s/hr absolute (seat ruling 12-12 09:07 CST). */
 export function compareRuns(a, b) {
   const rows = [];
   const rel = (x, y) => (Math.max(x, y) === 0 ? 0 : Math.abs(x - y) / Math.max(x, y));
@@ -262,7 +264,7 @@ export function compareRuns(a, b) {
   rows.push({ metric: 'total CPU-s/hr', a: a.totalCpuSPerHr, b: b.totalCpuSPerHr, gap: rel(a.totalCpuSPerHr, b.totalCpuSPerHr), ok: rel(a.totalCpuSPerHr, b.totalCpuSPerHr) <= AGREE_FRACTION });
   for (const f of AGREE_FAMILIES) {
     const x = a.families[f].cpuSPerHr, y = b.families[f].cpuSPerHr;
-    rows.push({ metric: `${f} CPU-s/hr`, a: x, b: y, gap: rel(x, y), ok: rel(x, y) <= AGREE_FRACTION });
+    rows.push({ metric: `${f} CPU-s/hr`, a: x, b: y, gap: rel(x, y), absGap: Math.abs(x - y), ok: rel(x, y) <= AGREE_FRACTION || Math.abs(x - y) < AGREE_ABS_CPU_S_HR });
   }
   return { agree: rows.every((r) => r.ok), rows };
 }
@@ -317,7 +319,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   else if (cmd === 'compare') {
     const [a, b] = rest.map((f) => JSON.parse(readFileSync(f, 'utf8')));
     const c = compareRuns(a, b);
-    for (const r of c.rows) console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.metric}: ${Number(r.a).toFixed(1)} vs ${Number(r.b).toFixed(1)}${r.gap !== undefined ? ` (gap ${(r.gap * 100).toFixed(1)}%)` : ''}`);
+    for (const r of c.rows) console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.metric}: ${Number(r.a).toFixed(1)} vs ${Number(r.b).toFixed(1)}${r.gap !== undefined ? ` (gap ${(r.gap * 100).toFixed(1)}%${r.absGap !== undefined ? `, ${r.absGap.toFixed(0)} CPU-s/hr` : ''})` : ''}`);
     process.exit(c.agree ? 0 : 1);
   } else { console.error('usage: fleet-load-probe.mjs run|sample|compare ...'); process.exit(64); }
 }

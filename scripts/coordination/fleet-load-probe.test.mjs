@@ -113,12 +113,24 @@ test('V6 every family in FAMILIES is reported', () => {
 // ---- compare ----
 test('C1 two runs inside 15 percent agree; one family at 20 percent fails; a different claude count fails', () => {
   const a = okAgg(), b = okAgg();
-  for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; }
+  for (const r of [a, b]) { r.totalCpuSPerHr = 10000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 1000; }
   assert.equal(compareRuns(a, b).agree, true);
-  b.families.MsMpEng.cpuSPerHr = 125; // gap 20 percent of the larger
+  b.families.MsMpEng.cpuSPerHr = 1250; // gap 20 percent and 250 absolute
   assert.equal(compareRuns(a, b).agree, false);
-  b.families.MsMpEng.cpuSPerHr = 100;
+  b.families.MsMpEng.cpuSPerHr = 1000;
   b.families['claude.exe'].avgProcs = 7;
+  assert.equal(compareRuns(a, b).agree, false);
+});
+
+test('C2 a family passes on an absolute gap under 100 CPU-s/hr even above 15 percent; the total has no floor', () => {
+  const a = okAgg(), b = okAgg();
+  for (const r of [a, b]) { r.totalCpuSPerHr = 1000; for (const f of ['claude.exe', 'MsMpEng', 'WmiPrvSE', 'embedding-daemon']) r.families[f].cpuSPerHr = 100; }
+  b.families['embedding-daemon'].cpuSPerHr = 180; // 44 percent relative, 80 absolute
+  assert.equal(compareRuns(a, b).agree, true);
+  b.families['embedding-daemon'].cpuSPerHr = 220; // 120 absolute and 45 percent
+  assert.equal(compareRuns(a, b).agree, false);
+  b.families['embedding-daemon'].cpuSPerHr = 100;
+  a.totalCpuSPerHr = 50; b.totalCpuSPerHr = 90; // 40 absolute, 44 percent: the total has no floor
   assert.equal(compareRuns(a, b).agree, false);
 });
 
