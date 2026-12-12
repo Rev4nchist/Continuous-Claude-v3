@@ -6238,6 +6238,7 @@ async function stopHandoffAsk(payload, env, deps, now = Date.now()) {
     if (payload.agent_id !== void 0 && payload.agent_id !== null && payload.agent_id !== "") return none;
     const sid = payload.session_id;
     if (typeof sid !== "string" || sid === "") return none;
+    if (env.CCV3_CTX_CYCLE_OWNER === sid) return none;
     const tp = typeof payload.transcript_path === "string" ? payload.transcript_path : void 0;
     const cwd = typeof payload.cwd === "string" ? payload.cwd : void 0;
     const text = deps.readTranscript(tp);

@@ -57,6 +57,8 @@ export async function stopHandoffAsk(payload: unknown, env: Env, deps: AskDeps, 
     if (payload.agent_id !== undefined && payload.agent_id !== null && payload.agent_id !== '') return none;
     const sid = payload.session_id;
     if (typeof sid !== 'string' || sid === '') return none;
+    // Card ctx-auto-cycle: the ctx-cycle mod owns this session's ask while it holds the variable (its value is the session id). Any other value asks as before.
+    if (env.CCV3_CTX_CYCLE_OWNER === sid) return none;
     const tp = typeof payload.transcript_path === 'string' ? payload.transcript_path : undefined;
     const cwd = typeof payload.cwd === 'string' ? payload.cwd : undefined;
     const text = deps.readTranscript(tp);
