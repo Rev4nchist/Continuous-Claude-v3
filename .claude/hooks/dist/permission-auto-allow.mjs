@@ -1336,27 +1336,43 @@ function namesSegmentCall(command, tool) {
 }
 var DB_CLI = /(?<![\w.-])(?:Invoke-)?(?:psql|mysql|mariadb|sqlite3|sqlcmd|neonctl)(?:\.exe)?(?![\w-])/i;
 var DB_ANY = /psql|mysql|mariadb|sqlite3|sqlcmd|neonctl|dropdb/i;
-var DB_ADMIN_DROP = /(?<![\w.-])(?:dropdb(?:\.exe)?(?![\w-])|mysqladmin(?:\.exe)?(?![\w-])[^\n;&|]*\sdrop\b)/i;
-var DB_CD_WORD = /(?:^|[;&|\n({]\s*)(?:cd|pushd|chdir|sl|Set-Location|Push-Location)\s/i;
-var DB_DROP = /\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)\b|TRUNCATE(?:\s+(?!-)[\w"`[]|(?=["`[])))/i;
-var SQL_BLOCK_COMMENT = /\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\//g;
-var hasDbDrop = (sql) => DB_DROP.test(sql) || DB_DROP.test(sql.replace(SQL_BLOCK_COMMENT, " "));
+var DB_ADMIN_DROP = /(?<![\w.-])(?:dropdb(?:\.exe)?(?![\w-])|(?:mysqladmin|mariadb-admin)(?:\.exe)?(?![\w-])[^\n;&|]*\s["']?drop\b)/i;
+var DB_CD_WORD = /(?<![\w.-])(?:cd|pushd|chdir|sl|Set-Location|Push-Location)\s|\benv\s+-C\b|--chdir/i;
+var DB_DROP = /\b(?:DROP\s+(?:TABLES?|DATABASE|SCHEMA)\b|TRUNCATE(?:\s+(?!-)[\w"`[]|(?=["`[])))/i;
+function stripBlockComments(sql) {
+  let out = "";
+  let at = 0;
+  for (; ; ) {
+    const open = sql.indexOf("/*", at);
+    if (open < 0) return out + sql.slice(at);
+    const close = sql.indexOf("*/", open + 2);
+    out += sql.slice(at, open) + " ";
+    if (close < 0) return out + sql.slice(open + 2);
+    at = close + 2;
+  }
+}
+var hasDbDrop = (sql) => DB_DROP.test(sql) || DB_DROP.test(stripBlockComments(sql));
 var DB_DROP_PATTERN = "DB drop inside a DB CLI call (DROP TABLE, DROP DATABASE, DROP SCHEMA, TRUNCATE)";
 var DB_FILE_PATTERN = "DB CLI call that reads a SQL file with a drop, or a file the guard cannot read";
 var DB_FILE_MAX = 1048576;
 var DB_FILE_FLAGS = {
   // getopt: `-f x`, `-fx`, `-1f x` and `-Xf x` all read a file. `-F` (field separator) stays out: the match is case-sensitive.
   // A quoted flag (`"-f" x`) and a long-option prefix (`--fil=x`) read a file too.
-  psql: /\s["']?(?:-[A-Za-z0-9]*f|--fil(?:e)?)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
-  sqlcmd: /\s["']?(?:-[Ii]nput[Ff]ile|--input-file|-i)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
-  sqlite3: /\s["']?-init["']?(?:=|\s+)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g
+  // Only the psql short options that take no argument may stand before the f: `-Ufrank` is user "frank", not a file flag.
+  psql: /\s["']?(?:-[aAbeEnqsStxXwWl1]*f|--fil(?:e)?)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  // A sqlcmd list may quote each name: `-i "a.sql","b.sql"`.
+  sqlcmd: /\s["']?(?:-[Ii]nput[Ff]ile|--input-file|-i)["']?(?:=|\s*)("[^"]*"(?:,"[^"]*")*|'[^']*'(?:,'[^']*')*|[^\s;&|<>]+)/g,
+  sqlite3: /\s["']?-init["']?(?:=|\s+)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  // PowerShell parameters ignore case and take any unique prefix: -InputFile, -INPUTFILE, -Inp.
+  "invoke-sqlcmd": /\s["']?-inp(?:u(?:t(?:f(?:i(?:l(?:e)?)?)?)?)?)?["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/gi
 };
 var DB_CLI_ALL = new RegExp(DB_CLI.source, "gi");
-var DB_FILE_REDIRECT = /(?<![<1-9])<(?![<(&])\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g;
+var DB_FILE_REDIRECT = /(?<!<)<>?(?![<(&])\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g;
 var DB_FILES_MAX = 8;
 function dbFileAsks(arg, afterCd, budget) {
   const name = arg.replace(/^["']|["']$/g, "").trim();
-  if (name === "-" || name === "") return false;
+  if (name === "-") return false;
+  if (name === "") return true;
   if (/[$%`*?]/.test(name)) return true;
   if (afterCd && !/^(?:[a-zA-Z]:|[\\/]|~)/.test(name)) return true;
   if (/^[\\/]{2}/.test(name)) return true;
@@ -1377,17 +1393,31 @@ function dbFileAsks(arg, afterCd, budget) {
     return true;
   }
 }
-function blankQuoted(text) {
+function blankQuoted(text, ps) {
+  const esc = ps ? "`" : "\\";
   let out = "";
   let open = "";
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
     if (!open) {
-      if (c === '"' || c === "'") open = c;
-      out += c;
+      if (c === esc && i + 1 < text.length) {
+        out += c + text[i + 1];
+        i += 1;
+      } else if (c === "#" && (i === 0 || /\s/.test(text[i - 1]))) {
+        let end = i;
+        while (end < text.length && text[end] !== "\n") end += 1;
+        out += " ".repeat(end - i);
+        i = end - 1;
+      } else {
+        if (c === '"' || c === "'") open = c;
+        out += c;
+      }
     } else if (c === open) {
       open = "";
       out += c;
+    } else if (c === esc && open === '"' && i + 1 < text.length) {
+      out += "  ";
+      i += 1;
     } else {
       out += " ";
     }
@@ -1406,7 +1436,7 @@ function dbFileScan(view, orig, redirects, budget) {
   const hit = (m, at, afterCd, isRedirect, sqlcmd) => {
     const stop = at + (m.index ?? 0) + m[0].length;
     const arg = orig.slice(stop - m[1].length, stop);
-    if (isRedirect && redirects === "path" && !/[./\\$~]/.test(arg)) return false;
+    if (isRedirect && redirects === "path" && !/[\\/~$]|\.sql["']?$/i.test(arg)) return false;
     return (sqlcmd && !isRedirect ? arg.split(",") : [arg]).some((f) => dbFileAsks(f, afterCd, budget));
   };
   for (const [a, b] of bounds) {
@@ -1415,13 +1445,14 @@ function dbFileScan(view, orig, redirects, budget) {
     if (words.length === 0) continue;
     const afterCd = firstCd >= 0 && firstCd < a + (words[0].index ?? 0);
     for (const m of seg.matchAll(DB_FILE_REDIRECT)) if (hit(m, a, afterCd, true, false)) return true;
-    for (let w = 0; w < words.length; w += 1) {
-      const start = a + (words[w].index ?? 0);
-      const end = w + 1 < words.length ? a + (words[w + 1].index ?? 0) : b;
-      const program = words[w][0].toLowerCase().replace(/^invoke-/, "").replace(/\.exe$/, "");
+    const seen = /* @__PURE__ */ new Set();
+    for (const word of words) {
+      const program = word[0].toLowerCase().replace(/\.exe$/, "");
       const re = DB_FILE_FLAGS[program];
-      if (!re) continue;
-      for (const m of view.slice(start, end).matchAll(re)) if (hit(m, start, afterCd, false, program === "sqlcmd")) return true;
+      if (!re || seen.has(program)) continue;
+      seen.add(program);
+      const start = a + (word.index ?? 0);
+      for (const m of view.slice(start, b).matchAll(re)) if (hit(m, start, afterCd, false, program.endsWith("sqlcmd"))) return true;
     }
   }
   return false;
@@ -1434,7 +1465,7 @@ function namesDbDrop(command, tool) {
   const joined = text.replace(/[\\`]\r?\n/g, " ");
   if (hasDbDrop(text) || hasDbDrop(joined)) return DB_DROP_PATTERN;
   const budget = { names: /* @__PURE__ */ new Set(), bytes: 0 };
-  if (dbFileScan(blankQuoted(joined), joined, "all", budget) || dbFileScan(joined, joined, "path", budget)) return DB_FILE_PATTERN;
+  if (dbFileScan(blankQuoted(joined, tool === "PowerShell"), joined, "all", budget) || dbFileScan(joined, joined, "path", budget)) return DB_FILE_PATTERN;
   return null;
 }
 var PS_HERE_OPENER = /@['"](?:[^\S\r\n]|\u0085)*\r?\n/y;

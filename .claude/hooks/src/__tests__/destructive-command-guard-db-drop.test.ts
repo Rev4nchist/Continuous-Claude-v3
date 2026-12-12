@@ -53,6 +53,8 @@ let dropFile = '';
 let migrateFile = '';
 let bigFile = '';
 let midFile = '';
+let midFile2 = '';
+let midFile3 = '';
 let spacedDrop = '';
 let spacedOk = '';
 let dollarFile = '';
@@ -89,6 +91,10 @@ beforeAll(() => {
   for (const f of okFiles) writeFileSync(f, 'SELECT 1;\n');
   midFile = fwd(join(dir, 'mid.sql'));
   writeFileSync(midFile, 'SELECT 1;\n'.repeat(100_000));
+  midFile2 = fwd(join(dir, 'mid2.sql'));
+  midFile3 = fwd(join(dir, 'mid3.sql'));
+  writeFileSync(midFile2, 'SELECT 2;\n'.repeat(100_000));
+  writeFileSync(midFile3, 'SELECT 3;\n'.repeat(100_000));
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -139,7 +145,16 @@ describe('D: DB CLI drop forms', () => {
       `bash -c "psql mydb -f ${dropFile}"`,
       `bash -c "psql mydb < ${dropFile}"`,
       `psql mydb -f "${spacedDrop}"`, // a quoted path with a space
-      'cd db && psql mydb -f reset.sql', // a relative name after a cd
+      // a relative name after a cd: package.json exists and holds no drop, so only the cd rule makes this ask
+      'cd db && psql mydb -f package.json',
+      'bash -c "cd db && psql mydb -f package.json"',
+      'if [ -d db ]; then cd db; fi; psql mydb -f package.json',
+      `# don't skip this\npsql mydb -c "SELECT 1;" -f ${dropFile}`, // one apostrophe in a comment must not blank the rest
+      `psql mydb -c "SELECT '\\"'; SELECT 1;" -f ${dropFile}`, // an escaped quote inside a string
+      `sqlcmd -S srv -i "${migrateFile}","${dropFile}"`, // a quoted list: the second name holds the drop
+      `sqlcmd -S srv -i ${migrateFile},${dropFile}`, // an unquoted comma list
+      `psql app2<${dropFile}`, // a digit at the end of a word is no descriptor number
+      `psql ${[midFile, midFile2, midFile3].map((f) => `-f ${f}`).join(' ')}`, // three 1 MB files: over 2 MB in one command
       `psql mydb -f ${dollarFile}`, // a name with a $ asks, the file is harmless
       'mariadb -e "DROP DATABASE prod"',
       'dropdb -h localhost prod',
@@ -159,18 +174,43 @@ describe('D: DB CLI drop forms', () => {
       'psql -c "DROP/**/TABLE t"', // a SQL block comment between the words
       `psql -c 'TRUNCATE"t"'`,
       `psql mydb -f ${utf16File}`, // UTF-16: the drop is not readable as UTF-8
-      'psql mydb -f //10.255.255.1/share/x.sql', // a UNC path is never stat-ed
+      `psql -h mysql -f ${dropFile}`, // another DB word in the arguments must not cut the tail
+      `psql mydb -f psql.sql -f ${dropFile}`,
+      `sqlcmd -S mysql -i ${dropFile}`,
+      `psql mydb -f ''${dropFile}`, // an empty quote pair: the name cannot be read
+      `psql mydb <>${dropFile}`,
+      'env -C db psql mydb -f package.json',
+      'mariadb-admin -u root drop prod',
+      'mysql -e "DROP TABLES users"',
       `psql ${okFiles.map((f) => `-f ${f}`).join(' ')}`, // nine files
     ];
     expect(calls.filter((c) => !asks(c, 'Bash'))).toEqual([]);
-    const ps = ['Invoke-Sqlcmd -Query "DROP TABLE t"', `Invoke-Sqlcmd -InputFile ${dropFile}`, `sqlcmd -S srv -InputFile ${dropFile}`];
+    const ps = [
+      'Invoke-Sqlcmd -Query "DROP TABLE t"',
+      `Invoke-Sqlcmd -InputFile ${dropFile}`,
+      `Invoke-Sqlcmd -INPUTFILE ${dropFile}`, // PowerShell parameters ignore case
+      `Invoke-Sqlcmd -Inp ${dropFile}`, // and take a unique prefix
+      `sqlcmd -S srv -InputFile ${dropFile}`,
+    ];
     expect(ps.filter((c) => !asks(c, 'PowerShell'))).toEqual([]);
-    // the same file named many times is read once: the cap counts names, so a harmless repeat stays allowed and fast
-    const repeat = `psql ${Array.from({ length: 200 }, () => `-f ${migrateFile}`).join(' ')}`;
+    // a file with a drop and then 33000 unclosed `/*`: the comment strip is linear (a regex took 12 s here and the hook limit is 5 s)
+    const comments = fwd(join(dir, 'comments.sql'));
+    writeFileSync(comments, `DROP/**/TABLE t;\n${'/* '.repeat(33000)}`);
+    const t2 = performance.now();
+    expect(classifyDestructive(`psql mydb -f ${comments}`, 0, 'Bash')).not.toBeNull();
+    expect(performance.now() - t2).toBeLessThan(500);
+    // the same 1 MB file named 200 times is read once: the cap counts names and bytes once, so a harmless repeat stays allowed
+    // and fast. Without the dedupe it reads 200 MB and the 2 MB total makes it ask.
+    const repeat = `psql ${Array.from({ length: 200 }, () => `-f ${midFile}`).join(' ')}`;
     const t0 = performance.now();
     const verdict = classifyDestructive(repeat, 0, 'Bash');
     expect(verdict).toBeNull();
     expect(performance.now() - t0).toBeLessThan(100);
+    // a UNC path asks before any stat: statSync on an unreachable host blocks for seconds and no timer stops it
+    const t1 = performance.now();
+    expect(classifyDestructive('psql mydb -f \\\\10.255.255.1\\share\\x.sql', 0, 'Bash')).not.toBeNull();
+    expect(classifyDestructive('psql mydb -f //10.255.255.1/share/x.sql', 0, 'Bash')).not.toBeNull();
+    expect(performance.now() - t1).toBeLessThan(1000);
   });
   it('D5: harmless calls stay allowed', () => {
     const allowed: Array<[string, string]> = [
@@ -196,6 +236,9 @@ describe('D: DB CLI drop forms', () => {
       ['Bash', `psql mydb -f ${midFile}`],
       // a SQL comparison is no redirect; a ; inside quotes cuts nothing; an absolute file after a cd is read as named
       ['Bash', 'psql mydb -c "SELECT * FROM jobs WHERE attempts < 3"'],
+      ['Bash', 'psql mydb -c "SELECT * FROM a JOIN b ON a.id = b.id WHERE a.ts < b.ts"'],
+      ['Bash', 'psql mydb -c "SELECT * FROM scores WHERE score < 0.5"'],
+      ['Bash', 'psql -Ufrank mydb -c "SELECT 1"'], // -U takes the user name: the f is part of it
       ['Bash', `psql mydb -c "SELECT 1; SELECT 2" -f ${migrateFile}`],
       ['Bash', `cd /tmp && psql mydb -f ${migrateFile}`],
       ['Bash', `psql mydb -f "${spacedOk}"`],

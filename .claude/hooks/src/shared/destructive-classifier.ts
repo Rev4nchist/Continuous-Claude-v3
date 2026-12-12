@@ -791,13 +791,25 @@ const DB_CLI = /(?<![\w.-])(?:Invoke-)?(?:psql|mysql|mariadb|sqlite3|sqlcmd|neon
 // A substring gate: a command without one of these words holds no DB CLI call and costs one scan.
 const DB_ANY = /psql|mysql|mariadb|sqlite3|sqlcmd|neonctl|dropdb/i;
 // Programs that drop a database by name, with no SQL text: `dropdb prod`, `mysqladmin drop prod`. A mention asks too.
-const DB_ADMIN_DROP = /(?<![\w.-])(?:dropdb(?:\.exe)?(?![\w-])|mysqladmin(?:\.exe)?(?![\w-])[^\n;&|]*\sdrop\b)/i;
-// A directory change before the DB call: a relative file name then points somewhere the guard cannot see.
-const DB_CD_WORD = /(?:^|[;&|\n({]\s*)(?:cd|pushd|chdir|sl|Set-Location|Push-Location)\s/i;
-const DB_DROP = /\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)\b|TRUNCATE(?:\s+(?!-)[\w"`[]|(?=["`[])))/i;
-// A SQL block comment between the words (`DROP/**/TABLE`). The classic form with no nested quantifier: linear on any input.
-const SQL_BLOCK_COMMENT = /\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\//g;
-const hasDbDrop = (sql: string): boolean => DB_DROP.test(sql) || DB_DROP.test(sql.replace(SQL_BLOCK_COMMENT, ' '));
+const DB_ADMIN_DROP = /(?<![\w.-])(?:dropdb(?:\.exe)?(?![\w-])|(?:mysqladmin|mariadb-admin)(?:\.exe)?(?![\w-])[^\n;&|]*\s["']?drop\b)/i;
+// A directory change anywhere before the DB call (also after a quote, `then`, `do`, or as `env -C dir`): a relative file name
+// then points somewhere the guard cannot see. A word `cd` elsewhere only makes a relative name ask, which is the safe side.
+const DB_CD_WORD = /(?<![\w.-])(?:cd|pushd|chdir|sl|Set-Location|Push-Location)\s|\benv\s+-C\b|--chdir/i;
+const DB_DROP = /\b(?:DROP\s+(?:TABLES?|DATABASE|SCHEMA)\b|TRUNCATE(?:\s+(?!-)[\w"`[]|(?=["`[])))/i;
+/** The text with every SQL block comment replaced by a blank. indexOf only: a regex for this was quadratic on unclosed `/*`. */
+function stripBlockComments(sql: string): string {
+  let out = '';
+  let at = 0;
+  for (;;) {
+    const open = sql.indexOf('/*', at);
+    if (open < 0) return out + sql.slice(at);
+    const close = sql.indexOf('*/', open + 2);
+    out += sql.slice(at, open) + ' ';
+    if (close < 0) return out + sql.slice(open + 2); // an unclosed comment: the rest stays text, so a drop in it still counts
+    at = close + 2;
+  }
+}
+const hasDbDrop = (sql: string): boolean => DB_DROP.test(sql) || DB_DROP.test(stripBlockComments(sql));
 const DB_DROP_PATTERN = 'DB drop inside a DB CLI call (DROP TABLE, DROP DATABASE, DROP SCHEMA, TRUNCATE)';
 const DB_FILE_PATTERN = 'DB CLI call that reads a SQL file with a drop, or a file the guard cannot read';
 const DB_FILE_MAX = 1_048_576;
@@ -807,13 +819,17 @@ const DB_FILE_MAX = 1_048_576;
 const DB_FILE_FLAGS: Record<string, RegExp> = {
   // getopt: `-f x`, `-fx`, `-1f x` and `-Xf x` all read a file. `-F` (field separator) stays out: the match is case-sensitive.
   // A quoted flag (`"-f" x`) and a long-option prefix (`--fil=x`) read a file too.
-  psql: /\s["']?(?:-[A-Za-z0-9]*f|--fil(?:e)?)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
-  sqlcmd: /\s["']?(?:-[Ii]nput[Ff]ile|--input-file|-i)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  // Only the psql short options that take no argument may stand before the f: `-Ufrank` is user "frank", not a file flag.
+  psql: /\s["']?(?:-[aAbeEnqsStxXwWl1]*f|--fil(?:e)?)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  // A sqlcmd list may quote each name: `-i "a.sql","b.sql"`.
+  sqlcmd: /\s["']?(?:-[Ii]nput[Ff]ile|--input-file|-i)["']?(?:=|\s*)("[^"]*"(?:,"[^"]*")*|'[^']*'(?:,'[^']*')*|[^\s;&|<>]+)/g,
   sqlite3: /\s["']?-init["']?(?:=|\s+)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  // PowerShell parameters ignore case and take any unique prefix: -InputFile, -INPUTFILE, -Inp.
+  'invoke-sqlcmd': /\s["']?-inp(?:u(?:t(?:f(?:i(?:l(?:e)?)?)?)?)?)?["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/gi,
 };
 const DB_CLI_ALL = new RegExp(DB_CLI.source, 'gi');
 // A < redirect, not a heredoc (<<), a process substitution (<( ) or a descriptor copy (<&). `0<` is stdin: it counts.
-const DB_FILE_REDIRECT = /(?<![<1-9])<(?![<(&])\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g;
+const DB_FILE_REDIRECT = /(?<!<)<>?(?![<(&])\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g;
 // One command may name at most this many files and this many bytes of files: a long list of reads would run the hook out of time.
 const DB_FILES_MAX = 8;
 interface DbBudget { names: Set<string>; bytes: number; }
@@ -821,7 +837,8 @@ interface DbBudget { names: Set<string>; bytes: number; }
 /** true when the guard must ask about this file name: unreadable, a variable path, too large, or a drop inside. */
 function dbFileAsks(arg: string, afterCd: boolean, budget: DbBudget): boolean {
   const name = arg.replace(/^["']|["']$/g, '').trim();
-  if (name === '-' || name === '') return false;
+  if (name === '-') return false; // stdin
+  if (name === '') return true; // an empty quote pair (`-f ''drop.sql`): the name cannot be read
   if (/[$%`*?]/.test(name)) return true; // a variable, a command substitution or a glob: the file cannot be named
   if (afterCd && !/^(?:[a-zA-Z]:|[\\/]|~)/.test(name)) return true; // a relative name after a cd: the folder is not the hook's
   // A UNC path (`//host/share/x.sql`) can block in statSync on an unreachable host, and no timer stops a native call.
@@ -845,18 +862,36 @@ function dbFileAsks(arg: string, afterCd: boolean, budget: DbBudget): boolean {
   }
 }
 
-/** The text with the inside of every quoted string blanked (same length): a `;`, `|` or `<` in SQL splits nothing. */
-function blankQuoted(text: string): string {
+/**
+ * The text with the inside of every quoted string blanked (same length): a `;`, `|` or `<` in SQL splits nothing. A `#`
+ * comment is blanked to its line end, and an escaped character never opens or closes a string (`\` in Bash, a backtick in
+ * PowerShell): one apostrophe in a comment or one `\"` in a string would else blank the rest of the text.
+ */
+function blankQuoted(text: string, ps: boolean): string {
+  const esc = ps ? '`' : '\\';
   let out = '';
   let open = '';
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
     if (!open) {
-      if (c === '"' || c === "'") open = c;
-      out += c;
+      if (c === esc && i + 1 < text.length) {
+        out += c + text[i + 1];
+        i += 1;
+      } else if (c === '#' && (i === 0 || /\s/.test(text[i - 1]))) {
+        let end = i;
+        while (end < text.length && text[end] !== '\n') end += 1;
+        out += ' '.repeat(end - i);
+        i = end - 1;
+      } else {
+        if (c === '"' || c === "'") open = c;
+        out += c;
+      }
     } else if (c === open) {
       open = '';
       out += c;
+    } else if (c === esc && open === '"' && i + 1 < text.length) {
+      out += '  ';
+      i += 1;
     } else {
       out += ' ';
     }
@@ -881,7 +916,8 @@ function dbFileScan(view: string, orig: string, redirects: 'all' | 'path', budge
   const hit = (m: RegExpMatchArray, at: number, afterCd: boolean, isRedirect: boolean, sqlcmd: boolean): boolean => {
     const stop = at + (m.index ?? 0) + m[0].length;
     const arg = orig.slice(stop - m[1].length, stop);
-    if (isRedirect && redirects === 'path' && !/[./\\$~]/.test(arg)) return false; // `< 3` in SQL is a comparison
+    // Inside quotes a `<` is a SQL comparison (`< 3`, `< b.ts`, `< 0.5`) unless its target looks like a path.
+    if (isRedirect && redirects === 'path' && !/[\\/~$]|\.sql["']?$/i.test(arg)) return false;
     // only sqlcmd takes a comma list of files (-i a.sql,b.sql); a comma in another name is part of the name
     return (sqlcmd && !isRedirect ? arg.split(',') : [arg]).some((f) => dbFileAsks(f, afterCd, budget));
   };
@@ -892,13 +928,16 @@ function dbFileScan(view: string, orig: string, redirects: 'all' | 'path', budge
     const afterCd = firstCd >= 0 && firstCd < a + (words[0].index ?? 0);
     // A redirect may stand anywhere in the statement, before the program word too (`<drop.sql psql mydb`).
     for (const m of seg.matchAll(DB_FILE_REDIRECT)) if (hit(m, a, afterCd, true, false)) return true;
-    for (let w = 0; w < words.length; w += 1) {
-      const start = a + (words[w].index ?? 0);
-      const end = w + 1 < words.length ? a + (words[w + 1].index ?? 0) : b;
-      const program = words[w][0].toLowerCase().replace(/^invoke-/, '').replace(/\.exe$/, '');
+    // Each program's flags are read from its first word to the statement end, once per program: another DB word inside the
+    // arguments (`psql -h mysql -f drop.sql`) must not cut the tail. One pass per distinct program, so the cost stays linear.
+    const seen = new Set<string>();
+    for (const word of words) {
+      const program = word[0].toLowerCase().replace(/\.exe$/, '');
       const re = DB_FILE_FLAGS[program];
-      if (!re) continue;
-      for (const m of view.slice(start, end).matchAll(re)) if (hit(m, start, afterCd, false, program === 'sqlcmd')) return true;
+      if (!re || seen.has(program)) continue;
+      seen.add(program);
+      const start = a + (word.index ?? 0);
+      for (const m of view.slice(start, b).matchAll(re)) if (hit(m, start, afterCd, false, program.endsWith('sqlcmd'))) return true;
     }
   }
   return false;
@@ -915,7 +954,7 @@ function namesDbDrop(command: string, tool: string): string | null {
   const budget: DbBudget = { names: new Set(), bytes: 0 };
   // Two readings, added up: with the quoted text blanked (a `;` or `<` inside SQL cuts nothing) and as typed (a call inside
   // a `bash -c "..."` payload). A redirect inside quotes counts only when its target looks like a path.
-  if (dbFileScan(blankQuoted(joined), joined, 'all', budget) || dbFileScan(joined, joined, 'path', budget)) return DB_FILE_PATTERN;
+  if (dbFileScan(blankQuoted(joined, tool === 'PowerShell'), joined, 'all', budget) || dbFileScan(joined, joined, 'path', budget)) return DB_FILE_PATTERN;
   return null;
 }
 
