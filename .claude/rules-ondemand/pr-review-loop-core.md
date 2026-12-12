@@ -7,6 +7,7 @@ Read the matching section of the full rule with the Read tool BEFORE the open, t
 ## Decisions this page settles
 
 - The review pick is Dave's tap. Call `pr_checkpoint {pr, body}`. It returns his question: ask it with AskUserQuestion word for word, then call `pr_checkpoint` again with the same arguments. Never write your own review question. Never add a `review:` label by hand.
+- At HIGH and CRITICAL the pick screen also has "No review, land when READY ($0)": one tap records the none pick and Dave's Land decision for that head, and `ship-ask.mjs land --pr <N> --json` then asks nothing. Never write that decision yourself.
 - Below risk band HIGH the recommended pick is none (no bot review). The tool sets the recommendation, and most HIGH PRs get none too. Only his tap records a pick. Do not ask him "which review?" in chat.
 - Post a plain `@coderabbitai review` only when the `pr_watch` line says a round is left or Dave allowed round N, and never when the free-slot queue holds the PR. A paid round needs Dave's priced tap on the Paid round question. Post it only with `node scripts/github/cr-paid.mjs post --pr N`, never by hand.
 - Only Dave merges. Land only after his Land tap, with `pwsh -File scripts/github/land-pr.ps1 -Pr <N>`. Say "ready" only when `node scripts/github/review-status.mjs <N>` prints READY.
