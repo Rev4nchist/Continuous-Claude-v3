@@ -7,6 +7,7 @@ scripts/coordination/comms-pairing.test.mjs
 scripts/coordination/export-dash-data.test.mjs
 scripts/coordination/export-factory-data.test.mjs
 scripts/coordination/factory-rows.test.mjs
+scripts/coordination/fleet-load-probe.test.mjs
 scripts/coordination/fleetops-auto-core.test.mjs
 scripts/coordination/fleetops-auto-tick.test.mjs
 scripts/coordination/lane-dash-config.test.mjs
