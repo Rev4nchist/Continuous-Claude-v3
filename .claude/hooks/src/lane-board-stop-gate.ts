@@ -677,7 +677,12 @@ async function main(): Promise<void> {
   // (or names a NEXT step and nothing it waits on) gets one block per note text. Fail open: a slow read or any error gives no block.
   const { stopWaitNudge, realDeps } = await import('./shared/wait-nudge-run.js');
   const nudge = await stopWaitNudge(payload, process.env, realDeps());
-  if (nudge.output) console.log(JSON.stringify(nudge.output));
+  if (nudge.output) { console.log(JSON.stringify(nudge.output)); return; }
+  // Card context-ask-50, step 3: at 50% of the 1M window (again at 70%) the session asks Dave once to write a handoff.
+  // The runner fails open and writes its once-only record before it blocks. Design: .claudedocs/coordination/proposals/2026-12-11-context-50-handoff-proposal.md
+  const { stopHandoffAsk, realDeps: askDeps } = await import('./shared/handoff-ask-run.js');
+  const ask = await stopHandoffAsk(payload, process.env, askDeps());
+  if (ask.output) console.log(JSON.stringify(ask.output));
 }
 
 // Basename check, not only VITEST: the reminder hook imports this file, and its bundle must not run this

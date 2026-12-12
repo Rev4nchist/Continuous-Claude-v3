@@ -422,6 +422,7 @@ function parseLaneNote(note) {
   const text = typeof note === "string" ? note : "";
   const m = WAITS_RE.exec(text);
   const value = m ? m[1].replace(/^[\s.,;:-]+|[\s.,;:-]+$/g, "") : "";
+  if (COMPACT_WAIT_RE.test(value)) return { waits: false, hasWaitsOn: false, next: NEXT_RE.test(text) };
   const waits = m !== null && value !== "" && !NOTHING_RE.test(value);
   return { waits, hasWaitsOn: m !== null, next: NEXT_RE.test(text) };
 }
@@ -431,7 +432,7 @@ function waitNudge({ note, watcherLive }) {
   if (p.hasWaitsOn && p.next) return NEXT_NO_WAIT_LINE;
   return null;
 }
-var WAIT_NO_WATCHER_LINE, NEXT_NO_WAIT_LINE, WAITS_RE, NEXT_RE, NOTHING_RE;
+var WAIT_NO_WATCHER_LINE, NEXT_NO_WAIT_LINE, WAITS_RE, NEXT_RE, NOTHING_RE, COMPACT_WAIT_RE;
 var init_wait_nudge = __esm({
   "src/shared/wait-nudge.ts"() {
     "use strict";
@@ -441,6 +442,7 @@ var init_wait_nudge = __esm({
     WAITS_RE = /\bWAITS\s+ON\s*:\s*([\s\S]*?)(?=\bNEXT\s*:|$)/i;
     NEXT_RE = /\bNEXT\s*:\s*\S/i;
     NOTHING_RE = /^(?:nothing|none|n\/a)\b/i;
+    COMPACT_WAIT_RE = /^Dave\s+\/compact\b/i;
   }
 });
 
@@ -638,8 +640,8 @@ var require_postgres_date = __commonJS({
     function bcYearToNegativeYear(year) {
       return -(year - 1);
     }
-    function is0To99(num) {
-      return num >= 0 && num < 100;
+    function is0To99(num2) {
+      return num2 >= 0 && num2 < 100;
     }
   }
 });
@@ -2071,15 +2073,15 @@ var require_pg_connection_string = __commonJS({
       if (config.sslnegotiation === "direct" && config.ssl === void 0) {
         config.ssl = true;
       }
-      const fs8 = config.sslcert || config.sslkey || config.sslrootcert ? __require("fs") : null;
+      const fs11 = config.sslcert || config.sslkey || config.sslrootcert ? __require("fs") : null;
       if (config.sslcert) {
-        config.ssl.cert = fs8.readFileSync(config.sslcert).toString();
+        config.ssl.cert = fs11.readFileSync(config.sslcert).toString();
       }
       if (config.sslkey) {
-        config.ssl.key = fs8.readFileSync(config.sslkey).toString();
+        config.ssl.key = fs11.readFileSync(config.sslkey).toString();
       }
       if (config.sslrootcert) {
-        config.ssl.ca = fs8.readFileSync(config.sslrootcert).toString();
+        config.ssl.ca = fs11.readFileSync(config.sslrootcert).toString();
       }
       if (options.useLibpqCompat && config.uselibpqcompat) {
         throw new Error("Both useLibpqCompat and uselibpqcompat are set. Please use only one of them.");
@@ -2835,18 +2837,18 @@ var require_buffer_writer = __commonJS({
           oldBuffer.copy(this.buffer, 0, 0, this.offset);
         }
       }
-      addInt32(num) {
+      addInt32(num2) {
         this.ensure(4);
-        this.buffer[this.offset++] = num >>> 24 & 255;
-        this.buffer[this.offset++] = num >>> 16 & 255;
-        this.buffer[this.offset++] = num >>> 8 & 255;
-        this.buffer[this.offset++] = num >>> 0 & 255;
+        this.buffer[this.offset++] = num2 >>> 24 & 255;
+        this.buffer[this.offset++] = num2 >>> 16 & 255;
+        this.buffer[this.offset++] = num2 >>> 8 & 255;
+        this.buffer[this.offset++] = num2 >>> 0 & 255;
         return this;
       }
-      addInt16(num) {
+      addInt16(num2) {
         this.ensure(2);
-        this.buffer[this.offset++] = num >>> 8 & 255;
-        this.buffer[this.offset++] = num >>> 0 & 255;
+        this.buffer[this.offset++] = num2 >>> 8 & 255;
+        this.buffer[this.offset++] = num2 >>> 0 & 255;
         return this;
       }
       addCString(string) {
@@ -3921,7 +3923,7 @@ var require_helper = __commonJS({
   "node_modules/pgpass/lib/helper.js"(exports, module) {
     "use strict";
     init_trace_boot();
-    var path7 = __require("path");
+    var path9 = __require("path");
     var Stream = __require("stream").Stream;
     var split = require_split2();
     var util = __require("util");
@@ -3960,7 +3962,7 @@ var require_helper = __commonJS({
     };
     module.exports.getFileName = function(rawEnv) {
       var env = rawEnv || process.env;
-      var file = env.PGPASSFILE || (isWin ? path7.join(env.APPDATA || "./", "postgresql", "pgpass.conf") : path7.join(env.HOME || "./", ".pgpass"));
+      var file = env.PGPASSFILE || (isWin ? path9.join(env.APPDATA || "./", "postgresql", "pgpass.conf") : path9.join(env.HOME || "./", ".pgpass"));
       return file;
     };
     module.exports.usePgPass = function(stats, fname) {
@@ -4093,16 +4095,16 @@ var require_lib = __commonJS({
   "node_modules/pgpass/lib/index.js"(exports, module) {
     "use strict";
     init_trace_boot();
-    var path7 = __require("path");
-    var fs8 = __require("fs");
+    var path9 = __require("path");
+    var fs11 = __require("fs");
     var helper = require_helper();
     module.exports = function(connInfo, cb) {
       var file = helper.getFileName();
-      fs8.stat(file, function(err, stat) {
+      fs11.stat(file, function(err, stat) {
         if (err || !helper.usePgPass(stat, file)) {
           return cb(void 0);
         }
-        var st = fs8.createReadStream(file);
+        var st = fs11.createReadStream(file);
         helper.getPassword(connInfo, st, cb);
       });
     };
@@ -6059,10 +6061,260 @@ var init_wait_nudge_run = __esm({
   }
 });
 
+// src/shared/handoff-ask.ts
+function windowOf(env) {
+  const n = Number(env.CCV3_CONTEXT_WINDOW);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_WINDOW;
+}
+function decideHandoffAsk({ tokens, level, window = DEFAULT_WINDOW }) {
+  if (tokens === null || !Number.isFinite(tokens) || tokens <= 0) return { action: "none" };
+  const pct = tokens / window * 100;
+  if (pct < REARM_PCT) return level === 0 ? { action: "none" } : { action: "rearm" };
+  if (pct >= SECOND_PCT && level < SECOND_PCT) return { action: "ask", level: 70, pct };
+  if (pct >= ASK_PCT && level < ASK_PCT) return { action: "ask", level: 50, pct };
+  return { action: "none" };
+}
+function handoffAskReason(tokens, window = DEFAULT_WINDOW) {
+  const pct = Math.round(tokens / window * 100);
+  const k = Math.round(tokens / 1e3);
+  return `Context is at ${pct}% (${k}k of ${Math.round(window / 1e3)}k tokens). Ask Dave one AskUserQuestion now, before any other work. Header: "Ctx handoff". Question: "Context is at ${pct}% (${k}k of ${Math.round(window / 1e6)}M tokens). Write a handoff now? You then run /compact and paste the resume prompt." Option 1: "Yes, write handoff (Recommended)": Notion row + YAML, seat told, resume prompt printed. No second question. Option 2: "Not now": Ask again at 70%. On Yes run /create_handoff in Auto mode (no /rename ask, no artifact refresh, no outcome tap: pick the outcome yourself and give one reason). Send the seat HANDOFF DONE <lane> <head> <url> CTX ${pct}%. Print the resume prompt and end the turn. On Not now, carry on.`;
+}
+var ASK_PCT, SECOND_PCT, REARM_PCT, DEFAULT_WINDOW;
+var init_handoff_ask = __esm({
+  "src/shared/handoff-ask.ts"() {
+    "use strict";
+    init_trace_boot();
+    ASK_PCT = 50;
+    SECOND_PCT = 70;
+    REARM_PCT = 40;
+    DEFAULT_WINDOW = 1e6;
+  }
+});
+
+// src/shared/precompact-signals.ts
+import * as fs6 from "fs";
+import * as path5 from "path";
+function contextTokensOf(text) {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    if (!l.includes('"usage"')) continue;
+    try {
+      const e = JSON.parse(l);
+      if (e?.type !== "assistant") continue;
+      const u = e.message?.usage;
+      if (!u) continue;
+      if (!isNum(u.input_tokens) && !isNum(u.cache_read_input_tokens) && !isNum(u.cache_creation_input_tokens)) return null;
+      return num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
+    } catch {
+    }
+  }
+  return null;
+}
+function pendingTapFor(offers, cwd, nowMs) {
+  const mine = norm(cwd);
+  for (const o of offers) {
+    const offer = o;
+    if (!offer || offer.open !== true || typeof offer.cwd !== "string" || !offer.cwd) continue;
+    const at = typeof offer.at === "string" ? Date.parse(offer.at) : NaN;
+    if (!Number.isFinite(at) || nowMs - at >= PENDING_TAP_MAX_AGE_MS) continue;
+    const theirs = norm(offer.cwd);
+    if (mine === theirs || mine.startsWith(`${theirs}/`) || theirs.startsWith(`${mine}/`)) return true;
+  }
+  return false;
+}
+function runLockLiveFor(records, sid8, nowMs) {
+  if (!sid8) return false;
+  for (const r of records) {
+    const rec = r;
+    if (!rec || typeof rec.session !== "string" || typeof rec.expiresAt !== "number") continue;
+    if (rec.expiresAt > nowMs && rec.session.includes(`#${sid8}`)) return true;
+  }
+  return false;
+}
+function runLockStateFor(dir, sid8, nowMs) {
+  let names;
+  try {
+    names = fs6.readdirSync(dir);
+  } catch (e) {
+    return e?.code === "ENOENT" ? "safe" : "unreadable";
+  }
+  const records = [];
+  for (const n of names) {
+    if (!n.endsWith(".lock") || n === "gate.lock") continue;
+    try {
+      const rec = JSON.parse(fs6.readFileSync(path5.join(dir, n), "utf8"));
+      if (!rec || typeof rec !== "object" || Array.isArray(rec) || !("session" in rec) || typeof rec.session !== "string" && rec.session !== null || typeof rec.expiresAt !== "number") return "unreadable";
+      records.push(rec);
+    } catch {
+      return "unreadable";
+    }
+  }
+  return runLockLiveFor(records, sid8, nowMs) ? "unsafe" : "safe";
+}
+function landLockLive(mtimeMs, nowMs) {
+  return mtimeMs !== null && nowMs - mtimeMs < LAND_LOCK_MAX_AGE_MS;
+}
+var PENDING_TAP_MAX_AGE_MS, LAND_LOCK_MAX_AGE_MS, num, isNum, SCAN_CHUNK_BYTES, MAX_RECORD_BYTES, norm;
+var init_precompact_signals = __esm({
+  "src/shared/precompact-signals.ts"() {
+    "use strict";
+    init_trace_boot();
+    PENDING_TAP_MAX_AGE_MS = 2 * 60 * 60 * 1e3;
+    LAND_LOCK_MAX_AGE_MS = 30 * 60 * 1e3;
+    num = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
+    isNum = (v) => typeof v === "number" && Number.isFinite(v);
+    SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+    MAX_RECORD_BYTES = 16 * 1024 * 1024;
+    norm = (p) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  }
+});
+
+// src/shared/transcript-tail.ts
+import * as fs7 from "node:fs";
+function readTail(file, bytes = TAIL_BYTES) {
+  if (!file) return null;
+  try {
+    const fd = fs7.openSync(file, "r");
+    try {
+      const size = fs7.fstatSync(fd).size;
+      const len = Math.min(size, bytes);
+      const buf = Buffer.alloc(len);
+      fs7.readSync(fd, buf, 0, len, size - len);
+      return buf.toString("utf-8");
+    } finally {
+      fs7.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+function mainContextTokens(text) {
+  const main3 = text.split("\n").filter((l) => !/"isSidechain"\s*:\s*true/.test(l)).join("\n");
+  return contextTokensOf(main3);
+}
+var TAIL_BYTES;
+var init_transcript_tail = __esm({
+  "src/shared/transcript-tail.ts"() {
+    "use strict";
+    init_trace_boot();
+    init_precompact_signals();
+    TAIL_BYTES = 4 * 1024 * 1024;
+  }
+});
+
+// src/shared/handoff-ask-run.ts
+var handoff_ask_run_exports = {};
+__export(handoff_ask_run_exports, {
+  realDeps: () => realDeps2,
+  stopHandoffAsk: () => stopHandoffAsk
+});
+import * as fs8 from "node:fs";
+import * as os3 from "node:os";
+import * as path6 from "node:path";
+function readLevel(file) {
+  try {
+    const j = JSON.parse(fs8.readFileSync(file, "utf8"));
+    return j.level === 50 || j.level === 70 ? j.level : 0;
+  } catch {
+    return 0;
+  }
+}
+function writeRecord(dir, file, rec) {
+  try {
+    fs8.mkdirSync(dir, { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs8.writeFileSync(tmp, JSON.stringify(rec));
+    fs8.renameSync(tmp, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function stopHandoffAsk(payload, env, deps, now = Date.now()) {
+  const none = { output: null };
+  try {
+    if (!isObj4(payload) || payload.stop_hook_active === true || isSdk2(env)) return none;
+    if (payload.agent_id !== void 0 && payload.agent_id !== null && payload.agent_id !== "") return none;
+    const sid = payload.session_id;
+    if (typeof sid !== "string" || sid === "") return none;
+    const tp = typeof payload.transcript_path === "string" ? payload.transcript_path : void 0;
+    const cwd = typeof payload.cwd === "string" ? payload.cwd : void 0;
+    const text = deps.readTranscript(tp);
+    if (text === null) return none;
+    const tokens = mainContextTokens(text);
+    const file = path6.join(deps.stateDir, `${safeName2(sid)}.json`);
+    const level = readLevel(file);
+    const window = windowOf(env);
+    const d = decideHandoffAsk({ tokens, level, window });
+    if (d.action === "none") return none;
+    if (d.action === "rearm") {
+      writeRecord(deps.stateDir, file, { level: 0, askedAt: 0, tokens });
+      return none;
+    }
+    if (deps.deferred(sid, cwd, now)) return none;
+    if (!writeRecord(deps.stateDir, file, { level: d.level, askedAt: now, tokens })) return none;
+    return { output: { decision: "block", reason: handoffAskReason(tokens, window) } };
+  } catch {
+    return none;
+  }
+}
+function publishLockLive(file, sid8, now) {
+  try {
+    const rec = JSON.parse(fs8.readFileSync(file, "utf8"));
+    if (typeof rec.session !== "string" || !rec.session.startsWith(sid8)) return false;
+    const at = typeof rec.at === "number" ? rec.at : typeof rec.at === "string" ? Date.parse(rec.at) : NaN;
+    return Number.isFinite(at) && now - at < PUBLISH_LOCK_MAX_AGE_MS;
+  } catch {
+    return false;
+  }
+}
+function realDeps2(env = process.env) {
+  const home = env.HOME || env.USERPROFILE || os3.homedir();
+  const state = (...p) => path6.join(home, ".claude", "state", ...p);
+  return {
+    stateDir: env.HANDOFF_ASK_DIR || state("handoff-ask"),
+    readTranscript: (p) => readTail(p),
+    deferred: (sid, cwd, now) => {
+      const sid8 = sid.slice(0, 8);
+      try {
+        if (runLockStateFor(env.RUN_LOCK_DIR || state("run-locks"), sid8, now) === "unsafe") return true;
+        try {
+          if (landLockLive(fs8.statSync(env.CCV3_LAND_LOCK || state("land.lock")).mtimeMs, now)) return true;
+        } catch {
+        }
+        if (publishLockLive(env.WRAP_ALL_PUBLISH_LOCK || state("lane-dash", "publish.lock"), sid8, now)) return true;
+        try {
+          const j = JSON.parse(fs8.readFileSync(env.CCV3_DECISIONS_FILE || state("ccv3-mods", "decisions.json"), "utf8"));
+          if (cwd && pendingTapFor(Object.values(j.offers ?? {}), cwd, now)) return true;
+        } catch {
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    }
+  };
+}
+var PUBLISH_LOCK_MAX_AGE_MS, isObj4, isSdk2, safeName2;
+var init_handoff_ask_run = __esm({
+  "src/shared/handoff-ask-run.ts"() {
+    "use strict";
+    init_trace_boot();
+    init_handoff_ask();
+    init_precompact_signals();
+    init_transcript_tail();
+    PUBLISH_LOCK_MAX_AGE_MS = 20 * 60 * 1e3;
+    isObj4 = (v) => v !== null && typeof v === "object";
+    isSdk2 = (env) => (env.CLAUDE_CODE_ENTRYPOINT ?? "").startsWith("sdk");
+    safeName2 = (sid) => sid.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+  }
+});
+
 // src/lane-board-republish-reminder.ts
 init_trace_boot();
-import * as fs7 from "fs";
-import * as path6 from "path";
+import * as fs10 from "fs";
+import * as path8 from "path";
 
 // src/lib/spawn-hidden.ts
 init_trace_boot();
@@ -6080,8 +6332,8 @@ function spawnDetachedHidden(cmd, args, options = {}, spawnFn = spawn, platform 
 
 // src/lane-board-stop-gate.ts
 init_trace_boot();
-import * as fs6 from "fs";
-import * as path5 from "path";
+import * as fs9 from "fs";
+import * as path7 from "path";
 
 // src/shared/lane-board.ts
 init_trace_boot();
@@ -6495,8 +6747,8 @@ function sweepStalePending(env = process.env, now = Date.now()) {
 
 // src/lane-board-stop-gate.ts
 var UNRECORDED_PAGE_ID = "unrecorded-default-board-page";
-var isObj4 = (v) => v !== null && typeof v === "object";
-var isPlain = (v) => isObj4(v) && !Array.isArray(v);
+var isObj5 = (v) => v !== null && typeof v === "object";
+var isPlain = (v) => isObj5(v) && !Array.isArray(v);
 var ASK_VERBS = /* @__PURE__ */ new Set(["claim", "release", "done", "park"]);
 var VERB_CAP = 50;
 var ASK_WINDOW_MS = 10 * 6e4;
@@ -6513,8 +6765,8 @@ var BUSY_CODES = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
 var PENDING_SHAPE = 2;
 var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var isUuid = (s) => UUID_RE.test(s);
-var budgetDir = (env = process.env) => path5.join(pendingDir(env), "budget");
-var budgetFile = (sid, env = process.env) => path5.join(budgetDir(env), `${sid}.json`);
+var budgetDir = (env = process.env) => path7.join(pendingDir(env), "budget");
+var budgetFile = (sid, env = process.env) => path7.join(budgetDir(env), `${sid}.json`);
 var utcDay = (now) => new Date(now).toISOString().slice(0, 10);
 var emptyBudgetView = () => ({ total: 0, limit: false, lastPublish: /* @__PURE__ */ new Map(), lastAsk: /* @__PURE__ */ new Map() });
 function holdsAskVerb(p) {
@@ -6530,8 +6782,8 @@ function stampsOf(v, now) {
 }
 function readBudgetFile(file) {
   try {
-    if (fs6.statSync(file).size > MAX_BYTES) return null;
-    const d = JSON.parse(fs6.readFileSync(file, "utf8"));
+    if (fs9.statSync(file).size > MAX_BYTES) return null;
+    const d = JSON.parse(fs9.readFileSync(file, "utf8"));
     return isPlain(d) ? d : null;
   } catch {
     return null;
@@ -6555,8 +6807,8 @@ function readBudgets(env = process.env, now = Date.now()) {
   try {
     const dir = budgetDir(env);
     const today = utcDay(now);
-    for (const name of fs6.readdirSync(dir)) {
-      const d = name.endsWith(".json") ? readBudgetFile(path5.join(dir, name)) : null;
+    for (const name of fs9.readdirSync(dir)) {
+      const d = name.endsWith(".json") ? readBudgetFile(path7.join(dir, name)) : null;
       if (d) addToView(view, d, today, now);
     }
   } catch {
@@ -6576,7 +6828,7 @@ function loadBudget(file, now) {
     asked: Object.fromEntries(stampsOf(d.asked, now))
   };
 }
-var errCode = (err) => isObj4(err) ? err.code : void 0;
+var errCode = (err) => isObj5(err) ? err.code : void 0;
 function sleepMs(ms) {
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -6585,13 +6837,13 @@ function sleepMs(ms) {
 }
 function removeQuiet(file) {
   try {
-    fs6.rmSync(file, { force: true, maxRetries: 3, retryDelay: LOCK_STEP_MS });
+    fs9.rmSync(file, { force: true, maxRetries: 3, retryDelay: LOCK_STEP_MS });
   } catch {
   }
 }
 function lockIsStale(lock) {
   try {
-    return Date.now() - fs6.statSync(lock).mtimeMs > LOCK_STALE_MS;
+    return Date.now() - fs9.statSync(lock).mtimeMs > LOCK_STALE_MS;
   } catch {
     return false;
   }
@@ -6600,7 +6852,7 @@ function takeLock(lock) {
   const end = Date.now() + LOCK_WAIT_MS;
   for (; ; ) {
     try {
-      fs6.writeFileSync(lock, String(process.pid), { flag: "wx" });
+      fs9.writeFileSync(lock, String(process.pid), { flag: "wx" });
       return true;
     } catch (err) {
       const code = String(errCode(err));
@@ -6614,7 +6866,7 @@ function takeLock(lock) {
 function renameBusySafe(from, to) {
   for (let retry = 0; ; retry++) {
     try {
-      fs6.renameSync(from, to);
+      fs9.renameSync(from, to);
       return;
     } catch (err) {
       if (retry >= RENAME_RETRIES || !BUSY_CODES.has(String(errCode(err)))) throw err;
@@ -6628,7 +6880,7 @@ function updateBudget(sid, env, now, change) {
   const lock = `${file}.lock`;
   const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs6.mkdirSync(path5.dirname(file), { recursive: true });
+    fs9.mkdirSync(path7.dirname(file), { recursive: true });
   } catch {
     return false;
   }
@@ -6636,7 +6888,7 @@ function updateBudget(sid, env, now, change) {
   try {
     const b = loadBudget(file, now);
     change(b);
-    fs6.writeFileSync(tmp, JSON.stringify(b));
+    fs9.writeFileSync(tmp, JSON.stringify(b));
     renameBusySafe(tmp, file);
     return true;
   } catch {
@@ -6648,16 +6900,16 @@ function updateBudget(sid, env, now, change) {
 }
 function removeIfOld(file, now) {
   try {
-    const st = fs6.statSync(file);
-    if (st.isFile() && now - st.mtimeMs > BUDGET_MAX_AGE_MS) fs6.rmSync(file, { force: true });
+    const st = fs9.statSync(file);
+    if (st.isFile() && now - st.mtimeMs > BUDGET_MAX_AGE_MS) fs9.rmSync(file, { force: true });
   } catch {
   }
 }
 function sweepBudget(env = process.env, now = Date.now()) {
   try {
     const dir = budgetDir(env);
-    for (const name of fs6.readdirSync(dir)) {
-      if (/\.(json|tmp|lock)$/.test(name)) removeIfOld(path5.join(dir, name), now);
+    for (const name of fs9.readdirSync(dir)) {
+      if (/\.(json|tmp|lock)$/.test(name)) removeIfOld(path7.join(dir, name), now);
     }
   } catch {
   }
@@ -6672,12 +6924,12 @@ function blockReason(board, env = process.env, foreign = false) {
   const why = foreign ? `Another session changed the lane DB and did not publish. The lane board page for board ${board} is out of date. ` : `The lane board page for board ${board} is out of date: this session changed the lane DB and has not republished it. `;
   return why + `Other sessions update this page all day, so your held copy is old. In this order: 1. Read the live page with the Artifact tool, action read, url ${a.url}, without path (a read with path does not count). Do not open or paste the saved file. 2. Run ${renderBoardCmd(board, env)}. 3. At once publish ${primaryRepo(env)}/${a.publishFrom} with the Artifact tool to url ${a.url} (omit capabilities). If the publish is refused for any reason other than the daily publish limit, publish the same file again: the refusal counts as the read. If the refusal names the daily publish limit, do not publish again today. Then finish your turn.`;
 }
-var isSdk2 = (env) => (env.CLAUDE_CODE_ENTRYPOINT ?? "").startsWith("sdk");
+var isSdk3 = (env) => (env.CLAUDE_CODE_ENTRYPOINT ?? "").startsWith("sdk");
 function isHeadless2(env) {
-  return env.LANE_CONTEXT_HEADLESS !== "1" && isSdk2(env);
+  return env.LANE_CONTEXT_HEADLESS !== "1" && isSdk3(env);
 }
 function mayAsk(payload, env) {
-  if (!isObj4(payload) || payload.stop_hook_active === true || isHeadless2(env)) return false;
+  if (!isObj5(payload) || payload.stop_hook_active === true || isHeadless2(env)) return false;
   return typeof payload.session_id === "string" && payload.session_id !== "";
 }
 function askAtOf(p) {
@@ -6737,7 +6989,7 @@ function decideStop(payload, env, entries, ctx = {}) {
 }
 function mtimeOf(file) {
   try {
-    return fs6.statSync(file).mtimeMs;
+    return fs9.statSync(file).mtimeMs;
   } catch {
     return void 0;
   }
@@ -6763,7 +7015,7 @@ function foreignPending(sid, board, env = process.env) {
   const stem = pendingKey(sid, DEFAULT_BOARD);
   let names;
   try {
-    names = fs6.readdirSync(dir).sort();
+    names = fs9.readdirSync(dir).sort();
   } catch {
     return [];
   }
@@ -6771,19 +7023,19 @@ function foreignPending(sid, board, env = process.env) {
   for (const name of names) {
     const base = name.slice(0, -5);
     if (!name.endsWith(".json") || name.startsWith(".") || base === stem || base.startsWith(`${stem}@`)) continue;
-    const e = foreignEntry(path5.join(dir, name), base);
+    const e = foreignEntry(path7.join(dir, name), base);
     if (e && e.board === board) out.push(e);
   }
   return out;
 }
 function foreignFor(payload, sid, env) {
-  if (!isUuid(sid) || isSdk2(env)) return [];
+  if (!isUuid(sid) || isSdk3(env)) return [];
   const board = cwdBoard(payload, env);
   return board ? foreignPending(sid, board, env) : [];
 }
 function recordAsk(d, sid, own, env, now) {
   const uuid = isUuid(sid);
-  const stamps = uuid && !isSdk2(env);
+  const stamps = uuid && !isSdk3(env);
   let before;
   if (stamps && !updateBudget(sid, env, now, (b) => {
     before = b.asked[d.pageId];
@@ -6806,7 +7058,7 @@ function recordAsk(d, sid, own, env, now) {
     const fresh = readPending(hit.file);
     const was = hit.pending;
     if (!fresh || fresh.askAt !== was.askAt || fresh.verbs?.length !== was.verbs?.length) return unstamp();
-    fs6.writeFileSync(hit.file, JSON.stringify({ ...fresh, stopBlocked: true }));
+    fs9.writeFileSync(hit.file, JSON.stringify({ ...fresh, stopBlocked: true }));
     return true;
   } catch {
     return unstamp();
@@ -6823,7 +7075,7 @@ function stopGate(payload, env = process.env, now = Date.now()) {
   const entries = own.map(({ file, board, pending }) => ({ board, pending, mtimeMs: mtimeOf(file) }));
   const d = decideStop(payload, env, entries, { now, budget, foreign });
   if (d.action !== "block" || !recordAsk(d, sid, own, env, now)) return { output: null };
-  const line = isSdk2(env) ? "" : fleetopsLine(env, now);
+  const line = isSdk3(env) ? "" : fleetopsLine(env, now);
   return { output: { decision: "block", reason: line ? `${d.reason}
 ${line}` : d.reason } };
 }
@@ -6844,9 +7096,15 @@ async function main() {
     console.log(JSON.stringify(output));
     return;
   }
-  const { stopWaitNudge: stopWaitNudge2, realDeps: realDeps2 } = await Promise.resolve().then(() => (init_wait_nudge_run(), wait_nudge_run_exports));
-  const nudge = await stopWaitNudge2(payload, process.env, realDeps2());
-  if (nudge.output) console.log(JSON.stringify(nudge.output));
+  const { stopWaitNudge: stopWaitNudge2, realDeps: realDeps3 } = await Promise.resolve().then(() => (init_wait_nudge_run(), wait_nudge_run_exports));
+  const nudge = await stopWaitNudge2(payload, process.env, realDeps3());
+  if (nudge.output) {
+    console.log(JSON.stringify(nudge.output));
+    return;
+  }
+  const { stopHandoffAsk: stopHandoffAsk2, realDeps: askDeps } = await Promise.resolve().then(() => (init_handoff_ask_run(), handoff_ask_run_exports));
+  const ask = await stopHandoffAsk2(payload, process.env, askDeps());
+  if (ask.output) console.log(JSON.stringify(ask.output));
 }
 if (!process.env.VITEST && /(^|[\\/])lane-board-stop-gate\.(mjs|js|ts)$/.test(process.argv[1] || "")) {
   main().catch(() => {
@@ -6917,7 +7175,7 @@ var COMMAND_TOOLS = /* @__PURE__ */ new Set(["Bash", "PowerShell"]);
 var RENDER_DEBOUNCE_MS = 2e4;
 var RENDER_ONLY_EVERY_MS = 60 * 6e4;
 var NONE = { action: "none" };
-var isObj5 = (v) => v !== null && typeof v === "object";
+var isObj6 = (v) => v !== null && typeof v === "object";
 var stateDir = pendingDir;
 var stateFile = pendingFile;
 function reminder(verb, board) {
@@ -7016,12 +7274,12 @@ function isPublish(input) {
 }
 var isPagePublish = (input) => isPublish(input) && input.asset !== true;
 function decide(payload, pending, env = process.env, candidates = [DEFAULT_BOARD], ownedBoard = null) {
-  if (!isObj5(payload)) return NONE;
+  if (!isObj6(payload)) return NONE;
   const tool = payload.tool_name;
   if (typeof tool !== "string" || !HOOK_TOOLS.has(tool)) return NONE;
   if (typeof payload.session_id !== "string" || !payload.session_id) return NONE;
   const input = payload.tool_input;
-  if (!isObj5(input) || failed(payload)) return NONE;
+  if (!isObj6(input) || failed(payload)) return NONE;
   if (tool === "Artifact") {
     const board2 = isPagePublish(input) ? publishedBoard(input, candidates, env) : null;
     return board2 ? { action: "clear", board: board2 } : NONE;
@@ -7051,14 +7309,14 @@ function autoRender(board, env, deps) {
     const out = boardPageFile(board, env);
     if (!out) return false;
     const now = deps.now ?? Date.now();
-    const stamp = path6.join(pendingDir(env), `.render-${safeFile(board)}.json`);
+    const stamp = path8.join(pendingDir(env), `.render-${safeFile(board)}.json`);
     const prev = readPending(stamp) ?? {};
     const last = Number(prev.ts) || 0;
     const age = now - last;
     const inWindow = age >= 0 && age < RENDER_DEBOUNCE_MS;
     if (inWindow && prev.trailing) return false;
-    fs7.mkdirSync(path6.dirname(stamp), { recursive: true });
-    fs7.writeFileSync(stamp, JSON.stringify(inWindow ? { ts: last, trailing: true } : { ts: now }));
+    fs10.mkdirSync(path8.dirname(stamp), { recursive: true });
+    fs10.writeFileSync(stamp, JSON.stringify(inWindow ? { ts: last, trailing: true } : { ts: now }));
     const script = env.LANE_RENDER_SCRIPT || `${primaryRepo(env)}/scripts/coordination/render-board.mjs`;
     const render = [script, out, "--project", board];
     const args = inWindow ? ["-e", DELAYED_RENDER_SRC, String(RENDER_DEBOUNCE_MS - age), ...render] : render;
@@ -7072,11 +7330,11 @@ function autoRender(board, env, deps) {
 }
 function shouldSayRenderOnly(sid, board, env, now) {
   try {
-    const marker = path6.join(pendingDir(env), `.said-${safeFile(pendingKey(sid, board))}.json`);
+    const marker = path8.join(pendingDir(env), `.said-${safeFile(pendingKey(sid, board))}.json`);
     const last = Number(readPending(marker)?.ts) || 0;
     if (now - last < RENDER_ONLY_EVERY_MS) return false;
-    fs7.mkdirSync(path6.dirname(marker), { recursive: true });
-    fs7.writeFileSync(marker, JSON.stringify({ ts: now }));
+    fs10.mkdirSync(path8.dirname(marker), { recursive: true });
+    fs10.writeFileSync(marker, JSON.stringify({ ts: now }));
     return true;
   } catch {
     return false;
@@ -7091,9 +7349,9 @@ function boardOfPage(id, env) {
 }
 function countPublish(payload, sid, env, now) {
   try {
-    if (!isObj5(payload) || payload.tool_name !== "Artifact") return;
+    if (!isObj6(payload) || payload.tool_name !== "Artifact") return;
     const input = payload.tool_input;
-    if (!isObj5(input) || !isPagePublish(input) || failed(payload)) return;
+    if (!isObj6(input) || !isPagePublish(input) || failed(payload)) return;
     const id = typeof input.url === "string" ? artifactIdOf(input.url) : null;
     const page = id !== null && boardOfPage(id, env) !== null ? id : null;
     updateBudget(sid, env, now, (b) => {
@@ -7107,7 +7365,7 @@ function keptAskAt(file, prev) {
   if (typeof prev?.askAt === "number") return prev.askAt;
   if (!holdsAskVerb(prev)) return void 0;
   try {
-    return Math.round(fs7.statSync(file).mtimeMs);
+    return Math.round(fs10.statSync(file).mtimeMs);
   } catch {
     return void 0;
   }
@@ -7122,11 +7380,11 @@ function writePending(file, board, verb, now) {
   };
   const ask = ASK_VERBS.has(verb) ? { askAt: now } : kept;
   const shape = prev === null || prev.v === PENDING_SHAPE ? { v: PENDING_SHAPE } : {};
-  fs7.mkdirSync(path6.dirname(file), { recursive: true });
-  fs7.writeFileSync(file, JSON.stringify({ since: prev?.since ?? (/* @__PURE__ */ new Date()).toISOString(), verbs, board, ...shape, ...ask }));
+  fs10.mkdirSync(path8.dirname(file), { recursive: true });
+  fs10.writeFileSync(file, JSON.stringify({ since: prev?.since ?? (/* @__PURE__ */ new Date()).toISOString(), verbs, board, ...shape, ...ask }));
 }
 function handle(payload, env = process.env, deps = {}) {
-  const sid = isObj5(payload) && typeof payload.session_id === "string" ? payload.session_id : "";
+  const sid = isObj6(payload) && typeof payload.session_id === "string" ? payload.session_id : "";
   const now = deps.now ?? Date.now();
   countPublish(payload, sid, env, now);
   const candidates = sid ? [.../* @__PURE__ */ new Set([DEFAULT_BOARD, ...listPending(sid, env).map((e) => e.board)])] : [DEFAULT_BOARD];
@@ -7134,7 +7392,7 @@ function handle(payload, env = process.env, deps = {}) {
   const none = { output: null, decision: d };
   if (d.action === "none" || !d.board) return none;
   if (d.action === "clear") {
-    fs7.rmSync(pendingFile(sid, d.board, env), { force: true });
+    fs10.rmSync(pendingFile(sid, d.board, env), { force: true });
     return none;
   }
   if (d.action === "remind" || d.action === "mark") writePending(pendingFile(sid, d.board, env), d.board, d.verb, now);
@@ -7164,9 +7422,9 @@ var defaultOwnedRun = async (sql, params) => {
 };
 async function ownedLaneBoard(payload, env = process.env, run = defaultOwnedRun) {
   try {
-    if (!isObj5(payload) || typeof payload.tool_name !== "string" || !COMMAND_TOOLS.has(payload.tool_name)) return null;
+    if (!isObj6(payload) || typeof payload.tool_name !== "string" || !COMMAND_TOOLS.has(payload.tool_name)) return null;
     const input = payload.tool_input;
-    if (!isObj5(input) || typeof input.command !== "string" || failed(payload)) return null;
+    if (!isObj6(input) || typeof input.command !== "string" || failed(payload)) return null;
     const lc = laneChange(input.command, payload.tool_name);
     if (!lc || lc.project || !lc.laneId || !OWNER_KEYED_VERBS.has(lc.verb)) return null;
     if (cwdBoard2(payload, env)) return null;
