@@ -92,6 +92,13 @@ test('RS6: every file in the rule-pack folder is a rule or the fixture of a rule
   }
 });
 
+test('RS7: the generic Semgrep ratchet step counts the suppression comments', () => {
+  const ratchet = step(job('semgrep'), 'Semgrep ratchet');
+  assert.ok(live(ratchet, 'scripts/ratchets/scan-ratchet.mjs --tool semgrep'), 'the Semgrep ratchet step is missing or only in a comment');
+  assert.ok(live(ratchet, '--nosemgrep'), 'the generic ratchet does not pass --nosemgrep: a new suppression comment passes unseen');
+  assert.ok(!/\|\|\s*true|continue-on-error|set \+e/.test(ratchet), 'the step can pass on failure');
+});
+
 test('RS4: each moved rule has its enforcer in the tree', () => {
   for (const rel of [
     'scripts/ratchets/semgrep-ccv3/ccv3-shell-option.yml',

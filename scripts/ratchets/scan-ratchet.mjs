@@ -14,6 +14,7 @@
  *   node scripts/ratchets/scan-ratchet.mjs --tool osv     --report osv.json     --baseline scripts/ratchets/osv-baseline.json --root .
  *     (osv: one key per advisory group with max_severity >= 7 or unscored; --root turns the report's absolute lockfile paths into repo paths)
  *   add --update to write the current findings as the new baseline (needs a reason: --reason "<text>").
+ *   add --nosemgrep (semgrep only) to count the suppression comments in the scanned files against the `nosemgrep` section of the baseline.
  *   add --changed <file> (NUL-separated from `git diff --name-only -z`, or one path per line) on a PR: a new finding
  *   in a file the PR did not change is DRIFT (new CVE or rule against old code), printed, not blocking.
  *
@@ -243,16 +244,18 @@ function readJson(path, what) {
 }
 
 function parseArgs(argv) {
-  const opts = { update: false };
+  const opts = { update: false, nosemgrep: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--update') opts.update = true;
+    else if (a === '--nosemgrep') opts.nosemgrep = true;
     else if (['--tool', '--report', '--baseline', '--reason', '--changed', '--root'].includes(a)) opts[a.slice(2)] = argv[++i];
     else throw new InputError(`unknown argument: ${a}`);
   }
   if (!['trivy', 'semgrep', 'osv'].includes(opts.tool)) throw new InputError('--tool must be trivy, semgrep or osv');
   opts.root = path.resolve(opts.root || process.cwd());
   if (!opts.report || !opts.baseline) throw new InputError('--report and --baseline are required');
+  if (opts.nosemgrep && opts.tool !== 'semgrep') throw new InputError('--nosemgrep needs --tool semgrep');
   if (opts.update && !opts.reason) throw new InputError('--update needs --reason "<why these findings are accepted>"');
   return opts;
 }
@@ -262,8 +265,9 @@ export function run(argv, log = console.log) {
   const report = readJson(opts.report, 'report');
   const osv = opts.tool === 'osv' ? osvReport(report, opts.root) : null;
   const current = osv ? osv.counts : opts.tool === 'trivy' ? trivyCounts(report) : semgrepCounts(report);
-  // semgrep: the nosemgrep comments are a second set of keys with their own section in the baseline, so they never count as findings.
-  const nosem = opts.tool === 'semgrep' ? nosemgrepCounts(report, opts.root) : null;
+  // --nosemgrep (the generic p/default step in CI): the suppression comments are a second set of keys with their own section in the baseline.
+  // Without the flag nothing is counted, so the repo's own pack ratchet (semgrep-ccv3.mjs) and its baseline are unchanged.
+  const nosem = opts.nosemgrep ? nosemgrepCounts(report, opts.root) : null;
   if (opts.update) {
     const keys = Object.keys(current).sort();
     const counts = Object.fromEntries(keys.map((k) => [k, current[k]]));

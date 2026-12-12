@@ -344,7 +344,7 @@ const NS = 'no' + 'semgrep'; // the directive word, split so this test file hold
 const nosemReport = (scanned) => ({ results: [], errors: [], paths: { scanned } });
 const nosemDir = (files, baseline) => {
   const dir = tmp({ ...files, 'r.json': nosemReport(Object.keys(files)), 'base.json': { tool: 'semgrep', total: 0, counts: {}, ...(baseline ? { nosemgrep: baseline } : {}) } });
-  return { dir, args: ['--tool', 'semgrep', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir] };
+  return { dir, args: ['--tool', 'semgrep', '--nosemgrep', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir] };
 };
 
 test('N1 nosemgrepCounts: counts the directive comment forms, not prose that names the word', () => {
@@ -378,7 +378,7 @@ test('N4 cli: a baseline with no nosemgrep section treats every directive as new
 
 test('N5 cli: a scanned path that is not on disk is skipped, not a crash', () => {
   const dir = tmp({ 'r.json': nosemReport(['gone.js']), 'base.json': { tool: 'semgrep', total: 0, counts: {}, nosemgrep: {} } });
-  assert.equal(run(['--tool', 'semgrep', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir], () => {}), 0);
+  assert.equal(run(['--tool', 'semgrep', '--nosemgrep', '--report', join(dir, 'r.json'), '--baseline', join(dir, 'base.json'), '--root', dir], () => {}), 0);
 });
 
 test('N6 cli: --update writes the nosemgrep section, and a plain run after it passes', () => {
@@ -386,4 +386,10 @@ test('N6 cli: --update writes the nosemgrep section, and a plain run after it pa
   assert.equal(run([...args, '--update', '--reason', 'test'], () => {}), 0);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'base.json'), 'utf8')).nosemgrep, { 'nosemgrep|a.js': 1 });
   assert.equal(run(args, () => {}), 0);
+});
+
+test('N7 cli: without --nosemgrep nothing is counted (the pack ratchet and its baseline stay as they were); the flag needs --tool semgrep', () => {
+  const { args } = nosemDir({ 'a.js': `// ${NS}: rule.a\n` }, null);
+  assert.equal(run(args.filter((a) => a !== '--nosemgrep'), () => {}), 0);
+  assert.throws(() => run(['--tool', 'trivy', '--nosemgrep', '--report', 'x', '--baseline', 'y'], () => {}), InputError);
 });
