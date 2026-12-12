@@ -61,7 +61,8 @@ export function paidCountOf(size) {
 }
 
 /** The label of a pathway row, with its cost. The words are the mod's (model.ts labelFor): both copies must give one text. The land row ("No review, land when READY")
- *  is engine-only: the mod copy has no such row; with the ledger on it forwards the engine's question. */
+ *  is in both copies at HIGH and CRITICAL of a CCv3 PR (the mod copy adds it after "none" under the same 4-row limit); a test compares them (checkpoint-two-copy TC8).
+ *  Only the engine, with the ledger on, writes Dave's Land decision for it. */
 function labelOf(pathway, result, slot) {
   const up = usd(paidCountOf(result.size) * PER_FILE);
   if (pathway === 'none') return 'No review, land on CI ($0)';
@@ -134,7 +135,7 @@ export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefin
 
 const printable = ({ header, question, options }) => ({ header, question, options });
 /** `repo` is the PR's own repo (a factory app PR, card pr-checkpoint-app-repo-ledger). Unset: the CCv3 key, as before. */
-const keyOf = (pr, repo) => store.decisionKey(repo ? { repo, pr } : { pr });
+const keyOf = (pr, repo) => store.prKeyOf(pr, repo);
 /** The pathway of a tap: the offer's value map read at the tap's label, or null. */
 const valueOf = (triple, d, tap = d.decisionRead(triple)) => d.offerRead(triple)?.spec?.values?.[tap?.label] ?? null;
 

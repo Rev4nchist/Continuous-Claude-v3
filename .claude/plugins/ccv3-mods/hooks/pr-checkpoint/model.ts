@@ -446,11 +446,12 @@ const questionLines = (pr: number, result: CheckpointResultWithDrift, held: Chec
  * The checkpoint question, or null when there is nothing to choose: no recommendation (R0), or no open pathway. The question has 3 lines: the PR,
  * the recommendation with its reason, and the CodeRabbit slot (`now` is the clock in ms, for the minutes left). A second reason, a held pathway
  * and a warning each add a line below them: Dave must see them before he picks. The labels are 2 to 4:
- * the open pathways, one "Keep as draft", and "No review, land on CI" last when the engine offers it (rowsOf gives the order). When the recommendation
+ * the open pathways, one "Keep as draft", and "No review, land on CI" last when the engine offers it (rowsOf gives the order); at HIGH and CRITICAL of a CCv3 PR the row
+ * "No review, land when READY" follows it, as in the engine. When the recommendation
  * is open its row carries " (Recommended)". Row 0 is a $0 row (Keep as draft, or none when it is the recommendation). A paid row carries its price and is never row 0: the tap on it records the pick
  * (one question; a paid row shows its price). Every pick is `--by dave`. When the recommendation is held, Keep as draft is marked Recommended.
  */
-export const buildPathwayAsk = (pr: number, result: CheckpointResultWithDrift, now: number | null = null): PathwayAsk | null => {
+export const buildPathwayAsk = (pr: number, result: CheckpointResultWithDrift, now: number | null = null, repo: string | null = null): PathwayAsk | null => {
   const { buttons, held, recommendedFirst } = optionsInOrder(result)
   const open = buttons.filter(one => one.pathway !== 'wait')
   if (result.recommended === null || open.length === 0) return null
@@ -464,7 +465,8 @@ export const buildPathwayAsk = (pr: number, result: CheckpointResultWithDrift, n
   // fewer than 4 rows (scripts/github/lib/checkpoint-ledger.mjs rowsOf). A test compares the two copies. The row is the pick `none`; only the engine, with the ledger on,
   // also writes Dave's Land decision for it. With the ledger off the tap records `none` and the Land question comes at READY as before.
   const noneAt = choices.findIndex(one => one.pathway === 'none')
-  if (LAND_ROW_BANDS.includes(String(result.auto?.band ?? '')) && noneAt >= 0 && choices.length < MAX_ROWS) {
+  // A factory app repo PR (repo set: the checkout origin names another repo) gets no land row, as in the engine (askSpecOf): its land decision has its own key.
+  if (repo === null && LAND_ROW_BANDS.includes(String(result.auto?.band ?? '')) && noneAt >= 0 && choices.length < MAX_ROWS) {
     choices.splice(noneAt + 1, 0, { label: LAND_ROW_LABEL, pathway: 'none', by: 'dave' })
   }
   const question = questionLines(pr, result, held, recommendedFirst, now).join('\n')

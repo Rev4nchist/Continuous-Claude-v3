@@ -56,7 +56,7 @@ import { monthOf } from './cr-paid.mjs';
 import { answerKeyHitsOf } from './lib/answer-key.mjs';
 import { capacityFact, idleCapacity, parseRateLimitReply } from './lib/capacity-fact.mjs';
 import { askSpecOf, isLandRowLabel, ledgerConfirmCheck, ledgerStep, ledgerUse, slotStateOf } from './lib/checkpoint-ledger.mjs';
-import { DECISIONS_ENV, capCentsOfLabel, decisionKey, decisionsPath, dropKey, isCcv3Repo } from './lib/decisions.mjs';
+import { DECISIONS_ENV, capCentsOfLabel, decisionKey, decisionsPath, dropKey, isCcv3Repo, prKeyOf } from './lib/decisions.mjs';
 
 export { capacityFact, parseRateLimitReply };
 
@@ -1206,7 +1206,7 @@ function runDrop(o) {
   const repo = o['--repo'];
   // One update: the review and paid-round rows and the land decision of a "No review, land when READY" pick go together, at every head; a Land-screen tap stays
   // (card high-pick-land-when-ready). A failure leaves the store as it was.
-  const r = dropKey({ steps: ['review', 'paid-round'], key: decisionKey(repo ? { repo, pr } : { pr }), landPick: true });
+  const r = dropKey({ steps: ['review', 'paid-round'], key: prKeyOf(pr, repo), landPick: true });
   if (!r.ok) return refuse(`the taps of PR #${pr} could not be cleared (${r.reason}). Nothing was dropped.${r.reason === 'unreadable-store' && r.detail ? ` ${r.detail}.` : ''}`);
   console.log(JSON.stringify({ ok: true, dropped: r.dropped }));
 }

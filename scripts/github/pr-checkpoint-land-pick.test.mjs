@@ -10,6 +10,7 @@
 //   a moved PR head, an unreadable PR or a tap with no entry stamp still writes the land decision                    -> LP6, LP7
 //   a confirm that names another repo writes a land decision under the CCv3 key                                      -> LP13
 //   a later pick of another pathway leaves the earlier land decision; a drop is not one update                       -> LP11, LP12
+//   the land row shows for an app repo PR, a refusal is replaced by an older tap, or the key spelling splits          -> LP14, LP15, LP16, LP17
 //   --by auto or --by default writes a land decision                                                                -> LP8
 //   land-decision.mjs does not accept the row, or does not use it up                                                -> LP9
 //   a return to draft leaves the land decision of the pick, or removes a Land-screen tap                            -> LP10
@@ -225,14 +226,21 @@ test('LP11: a later pick of another pathway at the same head removes the land de
   assert.equal(D.decisionRowRead(land())?.label, 'Land now (Recommended)', 'the Land-screen tap stays');
 });
 
-test('LP13: a confirm that names another repo writes no land decision under the CCv3 key', () => {
+test('LP13: landYesCheck writes no land decision for another repo, even for the right label and band; the CCv3 repo reads the head', async () => {
+  const PC = await import(pathToFileURL(path.join(HERE, 'pr-checkpoint.mjs')).href);
+  const gh = () => ({ status: 0, stdout: JSON.stringify({ headRefOid: HEAD }), stderr: '' });
+  const args = { pr: PR, head: HEAD, pathway: 'none', label: 'No review, land when READY ($0)', band: 'HIGH', gh };
+  assert.deepEqual(PC.landYesCheck(args), { ok: true }, 'no repo: the CCv3 PR');
+  assert.deepEqual(PC.landYesCheck({ ...args, repo: DEFAULT_REPO.toLowerCase() }), { ok: true }, 'the CCv3 repo in another case');
+  assert.equal(PC.landYesCheck({ ...args, repo: 'acme/app-x' }), null, 'an app repo');
+  // The CLI: a confirm that names another repo reads the app key, so the tap under the CCv3 key is not used and no land row is written.
   const t = setup();
   tap(labelOf(t.ask(), ROW), 'cli');
   t.run(['--confirm', 'none', '--by', 'dave', '--body', t.bodyFile, '--pr', String(PR), '--repo', 'acme/app-x'], { FAKE_GH_HEAD: HEAD });
   assert.equal(D.decisionRowRead(land()), null, 'no land decision for an app repo PR number');
 });
 
-test('LP14 (CLI run 1, finding b): the question of an app repo PR has no land row; a CCv3 question has it', () => {
+test('LP14 (CLI run 1, finding b): the question of an app repo PR has no land row, in askSpecOf and in the engine run; a CCv3 question has it', () => {
   const result = {
     recommended: 'coderabbit', why: ['x'], size: { files: 5, total: 5 }, capacity: { state: 'unknown' }, auto: { band: 'HIGH' }, head: HEAD,
     options: ['none', 'wait', 'coderabbit'].map((pathway) => ({ pathway, available: true, reason: 'r' })),
@@ -241,10 +249,17 @@ test('LP14 (CLI run 1, finding b): the question of an app repo PR has no land ro
   assert.equal(has(LEDGER.askSpecOf(PR, result, 'unknown', Date.parse(NOW))), true, 'no repo: the CCv3 question');
   assert.equal(has(LEDGER.askSpecOf(PR, result, 'unknown', Date.parse(NOW), DEFAULT_REPO)), true, 'the CCv3 repo named');
   assert.equal(has(LEDGER.askSpecOf(PR, result, 'unknown', Date.parse(NOW), 'ACME/App-X')), false, 'an app repo');
+  // The engine run (ledgerStep): dropping the repo from the call would bring the row back for an app PR.
+  const t = setup();
+  const app = t.run(['--json', '--pr', String(PR), '--repo', 'acme/app-x']);
+  assert.equal(app.status, 0, `${app.stdout} ${app.stderr}`);
+  const appAsk = JSON.parse(app.stdout).ledger.ask;
+  assert.equal(has(appAsk), false, appAsk.options.map((o) => o.label).join(' | '));
+  assert.equal(has(t.ask()), true, 'the CCv3 run of the same facts has the row');
 });
 
-test('LP15 (CLI run 1, finding a): a later pick replaces a Keep open or Return to draft land answer at the same head, and keeps a Land now answer', () => {
-  for (const [label, kept] of [['Keep open', false], ['Return to draft', false], ['Land now (Recommended)', true]]) {
+test('LP15 (CLI run 1, finding a): a later pick replaces a Keep open or Return to draft land answer at the same head, and keeps a Land now or Land when READY answer', () => {
+  for (const [label, kept] of [['Keep open', false], ['Return to draft', false], ['Land now (Recommended)', true], ['Land when READY (Recommended)', true]]) {
     const t = setup();
     assert.equal(D.offerWrite({ step: 'land', key: KEY, head: HEAD, spec: { header: 'Land', question: 'q', options: [{ label }, { label: 'Stop here' }] } }).ok, true);
     assert.deepEqual(D.decisionRecord({ ...land(), label }), { ok: true });
@@ -252,6 +267,22 @@ test('LP15 (CLI run 1, finding a): a later pick replaces a Keep open or Return t
     assert.equal(t.confirm('none', { FAKE_GH_HEAD: HEAD }).status, 0);
     assert.equal(D.decisionRowRead(land())?.label, kept ? label : LAND_PICK_LABEL, label);
   }
+});
+
+test('LP16 (aegis delta L1): a Land refusal made AFTER the pick tap stays; the pick row is not written over a newer no', () => {
+  const t = setup();
+  tap(labelOf(t.ask(), ROW), 'cli');
+  assert.equal(D.offerWrite({ step: 'land', key: KEY, head: HEAD, spec: { header: 'Land', question: 'q', options: [{ label: 'Keep open' }, { label: 'Stop here' }] } }).ok, true);
+  assert.deepEqual(D.decisionRecord({ ...land(), label: 'Keep open' }), { ok: true });
+  const r = t.confirm('none', { FAKE_GH_HEAD: HEAD });
+  assert.equal(r.status, 0, `${r.stdout} ${r.stderr}`);
+  assert.match(r.stderr, /refused-later/);
+  assert.equal(D.decisionRowRead(land())?.label, 'Keep open', 'the newer refusal stays');
+});
+
+test('LP17 (aegis delta L2, critic 6): the PR key is canonical for the CCv3 repo in any spelling or none, and the app repo keeps its own', () => {
+  for (const repo of [undefined, null, '', DEFAULT_REPO, DEFAULT_REPO.toLowerCase(), DEFAULT_REPO.toUpperCase()]) assert.equal(D.prKeyOf(PR, repo), KEY, String(repo));
+  assert.equal(D.prKeyOf(PR, 'acme/app-x'), `acme/app-x#${PR}`);
 });
 
 test('LP12: dropKey with landPick removes review, paid-round and pick land rows in one update, and keeps a Land-screen tap', () => {

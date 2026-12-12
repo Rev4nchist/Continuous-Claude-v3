@@ -46,10 +46,13 @@ export const accountHome = () => {
 export const decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
 
 /** The key of a PR (`repo#12`) or of a branch (`repo@feat/x`). A PR number wins when both are given. */
-/** True for no repo or the CCv3 repo (any case): the PRs whose land decision lives under the plain CCv3 key. A factory app repo has its own key. */
-export const isCcv3Repo = (repo) => repo === undefined || repo === null || String(repo).toLowerCase() === REPO.toLowerCase();
-
 export const decisionKey = ({ repo = REPO, pr, branch }) => (pr !== undefined && pr !== null ? `${repo}#${pr}` : `${repo}@${branch}`);
+
+/** True for no repo, an empty repo or the CCv3 repo (any case): the PRs whose decisions live under the plain CCv3 key. A factory app repo has its own key. */
+export const isCcv3Repo = (repo) => repo === undefined || repo === null || repo === '' || String(repo).toLowerCase() === REPO.toLowerCase();
+
+/** The key of a PR for a repo that may be unset or spelled in another case: the CCv3 repo always gives the canonical key every reader builds (land-decision, ship-ask, decision-gate). */
+export const prKeyOf = (pr, repo) => decisionKey(isCcv3Repo(repo) ? { pr } : { repo, pr });
 
 // ---- The decision log -----------------------------------------------------------------------------------------------------------------------------
 
@@ -412,16 +415,23 @@ export const LAND_PICK_LABEL = 'Land when READY (from the review pick)';
 /**
  * Writes the land decision of a used review tap into the store under the lock the caller holds: step `land`, the key and head of the used tap, the label
  * LAND_PICK_LABEL, the tap's own tapAt and entry stamp. { ok: true } or { ok: false, reason }: no stamp, no yes (the same rule as the paid-round row).
- * It replaces an older pick row of the same key and head. An older land row of another label (a Land-screen tap, Dave's own) stays as it is and is never overwritten:
- * it already counts as the Land tap for this head, and a later drop must not remove it.
+ * It replaces an older pick row of the same key and head. An older land row that is a Land yes of Dave's own (a Land-screen "Land now" or "Land when READY") stays as it
+ * is: it already counts as the Land tap for this head, and a later drop must not remove it. An older refusal ("Keep open", "Return to draft") is replaced only when
+ * this pick tap is NEWER than it (compared by tapAt); a refusal made after the pick tap stays, and so does one whose time cannot be read.
  */
 function landRowFrom(store, { key, head, row }) {
   const stamp = stampedRow(row);
   if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: 'no-stamp: the tap has no tap time or entry point' };
   const landId = idOf({ step: 'land', key, head });
   const older = store.decisions[landId];
-  // A Land yes of Dave's own ("Land now", "Land when READY") stays. A refusal ("Keep open", "Return to draft", "Stop here") is replaced: the later pick says land.
+  // A Land yes of Dave's own ("Land now", "Land when READY") stays.
   if (older && older.label !== LAND_PICK_LABEL && /^Land (?:now|when READY)\b/.test(String(older.label))) return { ok: true, kept: true };
+  // A refusal made AFTER the pick tap is Dave's later word: it stays (no yes against a newer no).
+  if (older && older.label !== LAND_PICK_LABEL) {
+    const olderMs = Date.parse(older.tapAt ?? older.at);
+    const pickMs = Date.parse(stamp.tapAt);
+    if (!(pickMs > olderMs)) return { ok: false, reason: 'refused-later: a Land refusal at this head is newer than the pick tap' };
+  }
   store.decisions[landId] = { label: LAND_PICK_LABEL, at: new Date().toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
 }
