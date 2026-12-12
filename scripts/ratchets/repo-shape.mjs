@@ -6,6 +6,10 @@
  *  2. .claude/settings.json is not tracked: the template is the one repo copy of the hook registrations.
  *  3. A hook source that reads stdin is registered in .claude/settings.json.template, or named in the baseline.
  *     The baseline may only shrink: a name that is registered or gone must leave it.
+ *     Registered means: a .mjs file named in the command or the args of an entry under "hooks" of the template (the file is JSON).
+ *     A name elsewhere in the template (statusLine, env, a status message) is not a registration.
+ *     Reads stdin means: process.stdin or process["stdin"], a named, namespace or default import of stdin from node:process, readStdin,
+ *     readFileSync(0) or readSync(0), /dev/stdin, or an import of a relative module (up to 5 levels) that does.
  *
  * The paths of rules 1 and 2 match in any letter case: Windows opens .claude/Rules as .claude/rules, and a runner whose git
  * matches case would pass it.
@@ -16,7 +20,7 @@
  * Exit 0 = holds. Exit 1 = a rule is broken, or nothing could be checked.
  */
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,7 +36,28 @@ const repo = path.resolve(valueOf('--repo', path.join(here, '..', '..')));
 const baselineFile = valueOf('--baseline', path.join(here, 'repo-shape-baseline.json'));
 const baseFile = valueOf('--base', null);
 // A hook reads stdin through process.stdin, a helper, fd 0, /dev/stdin, or a named import of stdin from node:process.
-const READS_STDIN = /process\.stdin|readStdin|readFileSync\(0\b|\/dev\/stdin|\{[^}]*\bstdin\b[^}]*\}\s*from\s*['"](?:node:)?process['"]/;
+const READS_STDIN = /process\s*(?:\.|\[\s*['"])\s*stdin|\breadStdin\b|\b(?:readFileSync|readSync)\(\s*0\b|\/dev\/stdin|\{[^}]*\bstdin\b[^}]*\}\s*from\s*['"](?:node:)?process['"]|process\.openStdin/;
+const PROCESS_ALIAS = /import\s+(?:\*\s+as\s+)?(\w+)\s*(?:,\s*\{[^}]*\})?\s*from\s*['"](?:node:)?process['"]/g;
+const RELATIVE_IMPORT = /(?:from|import|require\()\s*['"](\.[^'"]+)['"]/g;
+
+// A relative import names a file: foo.js stands for foo.ts, a folder for its index.ts.
+function resolveRelative(from, spec) {
+  const base = path.join(path.dirname(from), spec.replace(/\.(?:js|ts|mjs)$/, ''));
+  return [`${base}.ts`, path.join(base, 'index.ts')].find((p) => existsSync(p)) ?? null;
+}
+
+function readsStdin(file, seen = new Set(), depth = 0) {
+  if (seen.has(file) || depth > 5) return false;
+  seen.add(file);
+  const text = readFileSync(file, 'utf8');
+  if (READS_STDIN.test(text)) return true;
+  for (const [, alias] of text.matchAll(PROCESS_ALIAS)) if (new RegExp(`\\b${alias}\\s*(?:\\.|\\[\\s*['"])\\s*stdin`).test(text)) return true;
+  for (const [, spec] of text.matchAll(RELATIVE_IMPORT)) {
+    const next = resolveRelative(file, spec);
+    if (next && readsStdin(next, seen, depth + 1)) return true;
+  }
+  return false;
+}
 
 function notChecked(message) {
   console.error(`repo-shape: not checked: ${message}`);
@@ -49,9 +74,9 @@ try {
   const src = path.join(repo, '.claude', 'hooks', 'src');
   hooks = readdirSync(src)
     .filter((f) => f.endsWith('.ts') && !f.endsWith('.d.ts'))
-    .filter((f) => READS_STDIN.test(readFileSync(path.join(src, f), 'utf8')))
+    .filter((f) => readsStdin(path.join(src, f)))
     .map((f) => f.slice(0, -3));
-  template = readFileSync(path.join(repo, '.claude', 'settings.json.template'), 'utf8');
+  template = JSON.parse(readFileSync(path.join(repo, '.claude', 'settings.json.template'), 'utf8'));
   listed = JSON.parse(readFileSync(baselineFile, 'utf8')).unregistered;
 } catch (e) {
   notChecked(e.message);
@@ -68,7 +93,19 @@ if (baseFile) {
   if (!Array.isArray(baseListed)) notChecked('the base baseline has no "unregistered" list');
 }
 
-const registered = (name) => new RegExp(`(?<![\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.mjs`).test(template);
+// The files named by the hook entries: the command string and each arg, split into words and path parts. Only a whole file name counts.
+const registeredNames = new Set();
+for (const groups of Object.values(template?.hooks ?? {})) {
+  for (const group of Array.isArray(groups) ? groups : []) {
+    for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+      for (const text of [hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])]) {
+        if (typeof text !== 'string') continue;
+        for (const word of text.split(/[\s"'\\/]+/)) if (word.endsWith('.mjs')) registeredNames.add(word.slice(0, -4));
+      }
+    }
+  }
+}
+const registered = (name) => registeredNames.has(name);
 const bad = [];
 for (const file of git.stdout.split('\0').filter(Boolean)) {
   bad.push(file.toLowerCase() === '.claude/settings.json' ? `${file} is tracked: register hooks in .claude/settings.json.template` : `${file}: rules live in .claude/rules-src/`);
