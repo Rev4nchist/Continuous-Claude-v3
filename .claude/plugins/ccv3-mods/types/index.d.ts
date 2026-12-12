@@ -302,6 +302,8 @@ export type CheckpointRecord = {
   appliedAt?: number
   /** The checkout the record's head came from (the PR branch worktree or the session root). Lock B reads HEAD there. */
   root?: string
+  /** The checkout origin repo at --confirm (null: CCv3). --apply refuses when a later read differs. Absent from older records. */
+  repo?: string | null
   /** The router band the engine printed at --confirm (result.auto.band), kept so the free-slot queue can enqueue the PR. Absent from older records. */
   band?: string | null
   /** Set when Dave said No to an ask. A grant or a new checkpoint clears it. */
