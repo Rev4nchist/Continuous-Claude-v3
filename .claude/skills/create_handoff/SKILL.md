@@ -26,13 +26,14 @@ You are tasked with writing a handoff document to hand off your work to another 
 
 ## Auto mode (context ask, card context-ask-50)
 
-Use this mode only when Dave tapped "Yes, write handoff (Recommended)" on the `Ctx handoff` question that the Stop gate asked at 50% or 70% of the 1M window. Run the normal steps below, with these changes:
+Use this mode only when Dave tapped "Yes, write handoff (Recommended)" on the `Ctx handoff` question that the Stop gate asked at 50% or 70% of the 1M window, or "Yes, run the cycle (Recommended)" on the same question asked by the ctx-cycle mod (its text then starts `Context handoff (code-sent by ctx-cycle`). Run the normal steps below, with these changes:
 
 - Skip step 0c `/rename`, step 3 (artifact refresh) and the step 4 outcome tap. Pick the outcome yourself and give one reason in the row's Summary.
 - Notion down: put the YAML path in the url slot and keep `notion: pending`.
 - Write the lane note `WAITS ON: Dave /compact. NEXT: <next step>`. Keep the lane.
 - Send the seat by SendMessage, then by lane DM: `HANDOFF DONE <lane> <head> <Notion url> CTX <N>% continues after /compact`.
-- Print this resume prompt with the brackets filled in, then end the turn. Do not write "resume the handoff": those words start `resume_handoff`.
+- ctx-cycle text only: write the lane note `WAITS ON: auto /compact (ctx-cycle). NEXT: <next step>`. Write the YAML with `session_id` of this session, `status: partial` and outcome PARTIAL_PLUS or PARTIAL_MINUS. Do not print the resume prompt below and do not ask Dave to type /compact: the mod checks the YAML, compacts and sends the resume itself. End the turn when the handoff is written.
+- Stop-gate tap only: print this resume prompt with the brackets filled in, then end the turn. Do not write "resume the handoff": those words start `resume_handoff`.
 
 ```
 Continue after /compact (context handoff). Session <name> #<sid8>, lane <lane>, head <sha>.

@@ -7,8 +7,8 @@ import { addRecord, compactBlock, keeperResultLine, markerKept, openCounts, sayR
 
 // Compact keeper (M4). A manual /compact asks the summarizer to keep this session's plan, open tasks, lane and
 // watched PRs, a fixed keep-list (decisions, paths, the failing test, the handoff, what was run), the facts
-// (git branch, session label, this session's newest handoff), and to copy one marker line. Only the person's /compact:
-// the mod never compacts by itself.
+// (git branch, session label, this session's newest handoff), and to copy one marker line. Only the person's /compact and the ctx-cycle
+// compact (trigger plugin): this mod never compacts by itself.
 // The atoms are the Agentic OS ones (declared there under the same keys); this module only reads them, except `compactions`:
 // after the compaction it records whether the summary (the first message of the result) kept the marker, and shows the person one toast with
 // the answer. The record and the toast are observers.
