@@ -13,6 +13,8 @@
 import { EAS_PATTERN, isOutwardEasCommand, namesOutwardEas } from './eas-command.js';
 import { blankDocHeredocBody } from './doc-heredoc.js';
 import { Script } from 'node:vm';
+import { readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 
 export interface DPattern { name: string; re: RegExp; }
 
@@ -185,8 +187,9 @@ export const POWERSHELL_PATTERNS: DPattern[] = [
   { name: 'PowerShell pipe into delete (| Remove-Item)', re: /\|\s*(?:Remove-Item|ri|rm|rmdir|rd|del|erase)\b/i },
 ];
 
-// NOTE: DB drops (psql/sqlite3 -c "DROP TABLE …") and, on the BASH tool, PowerShell
-// Remove-Item TEXT are intentionally NOT gated here. A real `powershell -Command "..."` call on the
+// NOTE: DB drops are gated by namesDbDrop below (card guard-db-drop): a DB CLI program word plus a drop verb in the raw
+// text asks. On the BASH tool, PowerShell
+// Remove-Item TEXT is intentionally NOT gated here. A real `powershell -Command "..."` call on the
 // Bash tool is: its payload is classified as PowerShell (2026-11-04). Their payload is inherently inside quotes, which
 // stripQuotedStrings() removes, and the same keywords appear constantly in
 // migration commit messages — gating them produces more false-positives than
@@ -781,6 +784,215 @@ function namesSegmentCall(command: string, tool: string): string | null {
   return null;
 }
 
+// Card guard-db-drop (seat ruling 12-10). A DB CLI program word plus a drop verb anywhere in the raw text asks, and so does a
+// named SQL file that holds a drop verb. The raw text is read, never a parsed view: the SQL sits inside quotes and heredocs.
+// Known limits: `neonctl branches delete` (no SQL), `cat file | psql`, a drop that a mysql `source` or a sqlite3 `.read` pulls in.
+const DB_CLI = /(?<![\w.-])(?:Invoke-)?(?:psql|mysql|mariadb|sqlite3|sqlcmd|neonctl)(?:\.exe)?(?![\w-])/i;
+// A substring gate: a command without one of these words holds no DB CLI call and costs one scan.
+const DB_ANY = /psql|mysql|mariadb|sqlite3|sqlcmd|neonctl|dropdb/i;
+// Programs that drop a database by name, with no SQL text: `dropdb prod`, `mysqladmin drop prod`. A mention asks too.
+// The scan after the program word is bounded: an unbounded `[^\n;&|]*` was quadratic on a line of repeated program words.
+const DB_ADMIN_DROP = /(?<![\w.-])(?:dropdb(?:\.exe)?(?![\w-])|(?:mysqladmin|mariadb-admin)(?:\.exe)?(?![\w-])[^\n;&|]{0,200}\s["']?drop\b)/i;
+// A directory change anywhere before the DB call (also after a quote, `then`, `do`, `cd;`, `cd..` or `env -C dir`): a
+// relative file name then points somewhere the guard cannot see. A word `cd` elsewhere only makes a relative name ask.
+const DB_CD_WORD = /(?<![\w.-])(?:cd|pushd|chdir|sl|Set-Location|Push-Location)(?=[\s;&|)]|$|\.\.)|\benv\b[^;&|\n]{0,80}\s-C|--chdir/i;
+const DB_DROP = /\b(?:DROP\s+(?:TABLES?|DATABASE|SCHEMA)\b|TRUNCATE(?:\s+(?!-)[\w"`[]|(?=["`[])))/i;
+/**
+ * The text with every SQL block comment replaced by a blank, in one linear pass. Three readings, each added to the plain text:
+ * 'plain' (the first `*` + `/` closes), 'nested' (Postgres and T-SQL nest block comments) and 'bang' (MySQL runs the text of
+ * a `/*!` comment, so its inner text stays). An unclosed comment leaves the rest as text: a drop in it still counts.
+ */
+function stripBlockComments(sql: string, mode: 'plain' | 'nested' | 'bang'): string {
+  let out = '';
+  let at = 0;
+  for (;;) {
+    const open = sql.indexOf('/*', at);
+    if (open < 0) return out + sql.slice(at);
+    out += sql.slice(at, open);
+    const keep = mode === 'bang' && sql[open + 2] === '!';
+    let depth = 1;
+    let i = open + 2;
+    for (; i < sql.length; i += 1) {
+      if (mode === 'nested' && sql[i] === '/' && sql[i + 1] === '*') { depth += 1; i += 1; }
+      else if (sql[i] === '*' && sql[i + 1] === '/') { depth -= 1; i += 1; if (depth === 0) break; }
+    }
+    if (depth !== 0) return out + ' ' + sql.slice(open + 2); // unclosed
+    out += keep ? ' ' + sql.slice(open + 3, i - 1) + ' ' : ' ';
+    at = i + 1;
+  }
+}
+/** A drop verb in SQL text: as written, or with its block comments read three ways. Cheap when the text holds no `/*`. */
+function hasDbDrop(sql: string): boolean {
+  if (DB_DROP.test(sql)) return true;
+  if (!sql.includes('/*')) return false;
+  return (['plain', 'nested', 'bang'] as const).some((mode) => DB_DROP.test(stripBlockComments(sql, mode)));
+}
+const DB_DROP_PATTERN = 'DB drop inside a DB CLI call (DROP TABLE, DROP DATABASE, DROP SCHEMA, TRUNCATE)';
+const DB_FILE_PATTERN = 'DB CLI call that reads a SQL file with a drop, or a file the guard cannot read';
+const DB_FILE_MAX = 1_048_576;
+// A file flag counts only AFTER its own program word: PowerShell's `-f` format operator, `docker compose -f` and
+// `docker exec -i` stand before it. psql reads -f/--file, sqlcmd reads -i/--input-file (case-sensitive: psql -F is a
+// field separator, mysql -f is --force).
+const DB_FILE_FLAGS: Record<string, RegExp> = {
+  // getopt: `-f x`, `-fx`, `-1f x` and `-Xf x` all read a file. `-F` (field separator) stays out: the match is case-sensitive.
+  // A quoted flag (`"-f" x`) and a long-option prefix (`--fil=x`) read a file too.
+  // Only the psql short options that take no argument may stand before the f: `-Ufrank` is user "frank", not a file flag.
+  psql: /\s["']?(?:-[aAbeEHnqsStxXwWlz01]*f|--fil(?:e)?)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  // A sqlcmd list may quote each name: `-i "a.sql","b.sql"`.
+  sqlcmd: /\s["']?(?:-[Ii]nput[Ff]ile|--input-file|-i)["']?(?:=|\s*)("[^"]*"(?:,"[^"]*")*|'[^']*'(?:,'[^']*')*|[^\s;&|<>]+)/g,
+  sqlite3: /\s["']?-init["']?(?:=|\s+)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  // PowerShell parameters ignore case and take any unique prefix: -InputFile, -INPUTFILE, -Inp.
+  'invoke-sqlcmd': /\s["']?-inp(?:u(?:t(?:f(?:i(?:l(?:e)?)?)?)?)?)?["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/gi,
+};
+const DB_CLI_ALL = new RegExp(DB_CLI.source, 'gi');
+// A < redirect, not a heredoc (<<), a process substitution (<( ) or a descriptor copy (<&). `0<` is stdin: it counts.
+const DB_FILE_REDIRECT = /(?<!<)<>?(?![<(&])\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g;
+// One command may name at most this many files and this many bytes of files: a long list of reads would run the hook out of time.
+const DB_FILES_MAX = 8;
+interface DbBudget { names: Set<string>; bytes: number; }
+
+/** true when the guard must ask about this file name: unreadable, a variable path, too large, or a drop inside. */
+function dbFileAsks(arg: string, afterCd: boolean, budget: DbBudget): boolean {
+  const name = arg.replace(/^["']|["']$/g, '').trim();
+  if (name === '-') return false; // stdin
+  if (name === '') return true; // an empty quote pair (`-f ''drop.sql`): the name cannot be read
+  if (/[$%`*?]/.test(name)) return true; // a variable, a command substitution or a glob: the file cannot be named
+  if (afterCd && !/^(?:[a-zA-Z]:|[\\/]|~)/.test(name)) return true; // a relative name after a cd: the folder is not the hook's
+  // A UNC path (`//host/share/x.sql`) can block in statSync on an unreachable host, and no timer stops a native call.
+  if (/^[\\/]{2}/.test(name)) return true;
+  // On Windows a `/tmp/x.sql` path from Git Bash is not `C:\tmp\x.sql`: only a `/<drive>/` path can be read here.
+  if (process.platform === 'win32' && /^\/(?![a-zA-Z]\/)/.test(name)) return true;
+  try {
+    let file = name.replace(/^~(?=[\\/])/, homedir());
+    if (process.platform === 'win32') file = file.replace(/^\/([a-zA-Z])\//, '$1:/');
+    if (budget.names.has(file)) return false; // read before in this call, and it held no drop
+    budget.names.add(file);
+    if (budget.names.size > DB_FILES_MAX) return true;
+    const info = statSync(file);
+    budget.bytes += info.size;
+    if (!info.isFile() || info.size > DB_FILE_MAX || budget.bytes > 2 * DB_FILE_MAX) return true;
+    const bytes = readFileSync(file);
+    if (bytes.includes(0)) return true; // a NUL byte: UTF-16 or binary, the drop text cannot be read here
+    return hasDbDrop(bytes.toString('utf8'));
+  } catch {
+    return true; // missing, unreadable or not text: fail closed
+  }
+}
+
+/**
+ * The text with the inside of every quoted string blanked (same length): a `;`, `|` or `<` in SQL splits nothing. An escaped
+ * character never opens or closes a string (`\` in Bash, a backtick in PowerShell), and the inside of a Bash `$'...'` string
+ * takes `\` escapes too. Comments are NOT read here: the caller passes the text with its comments already cut (`uncommented`)
+ * and also the text as typed, so a miss in one reading is covered by the other.
+ */
+function blankQuoted(text: string, ps: boolean, state?: { unbalanced: boolean }): string {
+  const esc = ps ? '`' : '\\';
+  let out = '';
+  let open = '';
+  let ansi = false;
+  const done = (): string => {
+    if (state) state.unbalanced = open !== '';
+    return out;
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (!open) {
+      if (c === esc && i + 1 < text.length) {
+        out += c + text[i + 1];
+        i += 1;
+      } else {
+        if (c === '"' || c === "'") {
+          open = c;
+          ansi = !ps && c === "'" && text[i - 1] === '$';
+        }
+        out += c;
+      }
+    } else if (c === open) {
+      open = '';
+      ansi = false;
+      out += c;
+    } else if (c === esc && (open === '"' || ansi) && i + 1 < text.length) {
+      out += '  ';
+      i += 1;
+    } else {
+      out += ' ';
+    }
+  }
+  return done();
+}
+
+/**
+ * One reading of the text: the statements, each DB program word, and the file flags or redirects after it. `view` and `orig`
+ * have the same length; `view` decides where a statement ends, `orig` gives the file name. A word owns the text up to the
+ * next DB program word, so the cost is one pass. `redirects`: 'all' reads every `<`, 'path' only one that names a path.
+ */
+function dbFileScan(view: string, orig: string, redirects: 'all' | 'path', budget: DbBudget, linesOnly = false): boolean {
+  const bounds: Array<[number, number]> = [];
+  let from = 0;
+  // `linesOnly`: a statement is a line. Used when the quotes do not balance (an apostrophe in a heredoc body, say): the text
+  // cannot be cut at a `;` that may sit inside a string, so a flag after one is still read. It can only add an ask.
+  for (const cut of view.matchAll(linesOnly ? /\r?\n/g : /\r?\n|;|&&|\|\||\|/g)) {
+    bounds.push([from, cut.index]);
+    from = cut.index + cut[0].length;
+  }
+  bounds.push([from, view.length]);
+  const firstCd = view.search(DB_CD_WORD); // one scan: a per-word prefix scan was quadratic on a line of DB words
+  const hit = (m: RegExpMatchArray, at: number, afterCd: boolean, isRedirect: boolean, sqlcmd: boolean): boolean => {
+    const stop = at + (m.index ?? 0) + m[0].length;
+    const arg = orig.slice(stop - m[1].length, stop);
+    // Inside quotes a `<` is a SQL comparison (`< 3`, `< b.ts`, `< 0.5`) unless its target looks like a path, and `<>` is
+    // SQL not-equal there (`<> '/tmp/a'`). The unquoted reading still reads `<>file` as a read-write redirect.
+    if (isRedirect && redirects === 'path' && (m[0].startsWith('<>') || !/[\\/~$]|\.sql(?!\w)/i.test(arg))) return false;
+    // only sqlcmd takes a comma list of files (-i a.sql,b.sql); a comma in another name is part of the name
+    return (sqlcmd && !isRedirect ? arg.split(',') : [arg]).some((f) => dbFileAsks(f, afterCd, budget));
+  };
+  for (const [a, b] of bounds) {
+    const seg = view.slice(a, b);
+    const words = [...seg.matchAll(DB_CLI_ALL)];
+    if (words.length === 0) continue;
+    const afterCd = firstCd >= 0 && firstCd < a + (words[0].index ?? 0);
+    // A redirect may stand anywhere in the statement, before the program word too (`<drop.sql psql mydb`).
+    for (const m of seg.matchAll(DB_FILE_REDIRECT)) if (hit(m, a, afterCd, true, false)) return true;
+    // Each program's flags are read from its first word to the statement end, once per program: another DB word inside the
+    // arguments (`psql -h mysql -f drop.sql`) must not cut the tail. One pass per distinct program, so the cost stays linear.
+    const seen = new Set<string>();
+    for (const word of words) {
+      const program = word[0].toLowerCase().replace(/\.exe$/, '');
+      const re = DB_FILE_FLAGS[program];
+      if (!re || seen.has(program)) continue;
+      seen.add(program);
+      const start = a + (word.index ?? 0);
+      for (const m of view.slice(start, b).matchAll(re)) if (hit(m, start, afterCd, false, program.endsWith('sqlcmd'))) return true;
+    }
+  }
+  return false;
+}
+
+function namesDbDrop(command: string, tool: string): string | null {
+  if (typeof command !== 'string' || !DB_ANY.test(command)) return null;
+  const text = tool === 'PowerShell' ? command : blankDocHeredocBody(command);
+  // A line continuation (`\` or a backtick, then a newline) puts a flag on its own line: join it with a blank.
+  const joinContinuations = (s: string): string => s.replace(/[\\`]\r?\n/g, ' ');
+  const joined = joinContinuations(text);
+  if (DB_ADMIN_DROP.test(text) || DB_ADMIN_DROP.test(joined)) return DB_DROP_PATTERN;
+  if (!DB_CLI.test(text)) return null;
+  if (hasDbDrop(text) || hasDbDrop(joined)) return DB_DROP_PATTERN;
+  const budget: DbBudget = { names: new Set(), bytes: 0 };
+  // Readings, added up. Text: as typed, and with its comments cut (the comments are cut BEFORE the continuations are joined:
+  // a `\` at the end of a comment line does not continue it). View: the quoted text blanked (a `;` or `<` inside SQL cuts
+  // nothing) and as is (a call inside a `bash -c "..."` payload). A redirect inside quotes counts only when its target looks
+  // like a path.
+  const ps = tool === 'PowerShell';
+  for (const t of new Set([joinContinuations(uncommented(text, tool)), joined])) {
+    const state = { unbalanced: false };
+    const view = blankQuoted(t, ps, state);
+    if (dbFileScan(view, t, 'all', budget) || dbFileScan(t, t, 'path', budget)) return DB_FILE_PATTERN;
+    // The quotes do not balance (an apostrophe in a heredoc body or a comment form the readings do not cut): read each line whole.
+    if (state.unbalanced && dbFileScan(t, t, 'all', budget, true)) return DB_FILE_PATTERN;
+  }
+  return null;
+}
+
 // A PowerShell here-string opener. PowerShell 7 and Windows PowerShell take any blank before the newline, NEL (U+0085)
 // included, which `\s` does not hold. Sticky: it reads at lastIndex only.
 const PS_HERE_OPENER = /@['"](?:[^\S\r\n]|\u0085)*\r?\n/y;
@@ -1064,7 +1276,7 @@ function readCommand(command: string, depth: number, tool: string, heredocs: boo
   // comment from the depth-0 reading. The other backstops read the whole raw text, payload included, at depth 0.
   if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
   // The backstops: the raw text, no parser, after every parsed reading found nothing.
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
+  return namesSegmentCall(command, tool) ?? namesDbDrop(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null)
     ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null)
     // Over the bar the extra reading did not run: a heredoc command that names a guarded verb asks on its raw text.
     ?? failed ?? (overBar && namesGuardedVerb(command, tool) ? BIG_HEREDOC_PATTERN : null)
