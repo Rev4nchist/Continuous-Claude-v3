@@ -676,3 +676,50 @@ test('cc2: an empty standby field keeps its place, so the commit value never mov
   assert.deepEqual(S.parseMemory(' 15728640\r\n'), { standbyGB: null, commitFreeGB: 15 });
   assert.deepEqual(S.parseMemory('10737418240 \r\n'), { standbyGB: 10, commitFreeGB: null });
 });
+
+// ---------- card runlock-sampler-wmi: fewer and lighter WMI reads ----------
+
+/** A fake powershell.exe that records its command text. */
+const fakePs = (stdout, status = 0) => { const calls = []; const spawn = (_exe, args) => { calls.push(String(args?.[3] ?? '')); return { status, stdout, stderr: '' }; }; return { spawn, calls }; };
+
+test('HS-S1: the memory read drops the standby performance counter class and keeps FreeVirtualMemory', () => {
+  const ps = fakePs(' 4194304\r\n');
+  const m = S.realMemory({ spawn: ps.spawn });
+  assert.equal(ps.calls.length, 1, 'one PowerShell call');
+  assert.doesNotMatch(ps.calls[0], /PerfOS_Memory|Standby/i, 'no performance counter class (it makes WmiPrvSE refresh its counters)');
+  assert.match(ps.calls[0], /Win32_OperatingSystem -Property FreeVirtualMemory/, 'one light read of the commit free memory');
+  assert.equal(m.commitFreeGB, 4, 'commitFreeGB still reads');
+  assert.equal(m.standbyGB, null, 'the standby reference number is gone: null, never 0');
+  assert.equal(typeof m.freeGB, 'number');
+});
+
+test('HS-S1b: a failed memory read gives nulls, never a number', () => {
+  const m = S.realMemory({ spawn: fakePs('', 1).spawn });
+  assert.equal(m.commitFreeGB, null);
+  assert.equal(m.standbyGB, null);
+});
+
+test('HS-S2: the process table read asks only for the four properties it uses', () => {
+  const ps = fakePs('[{"pid":1,"ppid":0,"cmd":null}]');
+  const list = S.realProcesses({ spawn: ps.spawn, platform: 'win32' });
+  assert.equal(ps.calls.length, 1);
+  assert.match(ps.calls[0], /Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine/);
+  assert.deepEqual(list, [{ pid: 1, ppid: 0, cmd: null }]);
+  assert.equal(S.realProcesses({ spawn: fakePs('x', 1).spawn, platform: 'win32' }), null, 'a failed read is null (unknown), never an empty list');
+  assert.equal(S.realProcesses({ spawn: ps.spawn, platform: 'linux' }), null, 'not Windows: null');
+});
+
+test('HS-S3: an unknown start read is tried again after 30 s, not at every 5 s poll, and the run stays counted', () => {
+  const dir = tmp('hs3');
+  lock(dir, { pid: 9921, pidStart: T0, startedAt: T0 });
+  let reads = 0;
+  const { d, rows, clock } = deps(dir, { pidStart: () => { reads += 1; return 'unknown'; } });
+  const st = S.createState();
+  for (let s = 0; s < 30; s += 5) { clock.now = T0 + s * 1000; S.poll(st, d); }
+  assert.equal(reads, 1, 'six polls inside 30 s read once');
+  assert.equal(rows.filter((r) => r.event === 'start').length, 1, 'the run is counted while the read is unknown');
+  assert.equal(rows.filter((r) => r.event === 'end').length, 0, 'an unknown read is never an end');
+  clock.now = T0 + 30_000; S.poll(st, d);
+  assert.equal(reads, 2, 'read again at 30 s');
+  rmSync(dir, { recursive: true, force: true });
+});
