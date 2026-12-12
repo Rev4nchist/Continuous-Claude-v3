@@ -475,7 +475,7 @@ const recordChoice = async ($: EngineInterface, pending: Pending, choice: Pathwa
  */
 const askCheckpoint = async ($: EngineInterface, pending: Pending): Promise<Asked> => {
   const { pr } = pending
-  const ask = buildPathwayAsk(pr, pending.result, await $.clock.now())
+  const ask = buildPathwayAsk(pr, pending.result, await $.clock.now(), pending.repo ?? null)
   if (!ask) return { text: noQuestionText(pr, pending.result.why[0]), recorded: null }
   await $.store.set(`${PENDING_PREFIX}${await sessionId($)}`, pending)
   const heard = await askUntil($, ask.question, ask.choices.map(one => one.label), ask.header, text => pathwayOfAnswer(text, ask))

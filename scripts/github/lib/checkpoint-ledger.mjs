@@ -20,6 +20,15 @@ const RECOMMENDED = ' (Recommended)';
 
 const NAMES = { none: 'No review, land on CI', coderabbit: 'CodeRabbit review', both: 'CodeRabbit + Greptile', wait: 'Keep as draft' };
 
+// Card high-pick-land-when-ready (plan D4): at HIGH and CRITICAL one more row records the pick `none` AND Dave's Land decision for the same head.
+// It is a row of the question, not a pathway of the engine: its value in the offer is `none`; pr-checkpoint.mjs reads the tapped label to see the row.
+const NONE_LAND = 'none-land';
+const LAND_ROW_LABEL = 'No review, land when READY ($0)';
+const LAND_BANDS = ['HIGH', 'CRITICAL'];
+const MAX_ROWS = 4;
+/** True when the tapped label is the row "No review, land when READY". */
+export const isLandRowLabel = (label) => /^No review, land when READY \(\$0\)/.test(String(label ?? ''));
+
 /** A free fact older than this is no longer a fact: the slot may have gone. The same figure as FREE_FACT_MAX_AGE_MS in the mod (model.ts). */
 const FREE_FACT_MAX_AGE_MS = 5 * 60_000;
 /** A checkedAt this far after the clock is clock skew and still fresh. Further ahead it cannot be trusted. The same figure as FUTURE_SKEW_MS in the mod. */
@@ -51,10 +60,13 @@ export function paidCountOf(size) {
   return Number.isInteger(size.total) && size.total >= 0 ? size.total : size.files;
 }
 
-/** The label of a pathway row, with its cost. The words are the mod's (model.ts labelFor): both copies must give one text. */
+/** The label of a pathway row, with its cost. The words are the mod's (model.ts labelFor): both copies must give one text. The land row ("No review, land when READY")
+ *  is in both copies at HIGH and CRITICAL of a CCv3 PR (the mod copy adds it after "none" under the same 4-row limit); a test compares them (checkpoint-two-copy TC8).
+ *  Only the engine, with the ledger on, writes Dave's Land decision for it. */
 function labelOf(pathway, result, slot) {
   const up = usd(paidCountOf(result.size) * PER_FILE);
   if (pathway === 'none') return 'No review, land on CI ($0)';
+  if (pathway === NONE_LAND) return LAND_ROW_LABEL;
   if (pathway === 'wait') return 'Keep as draft ($0)';
   if (pathway === 'both') return `CodeRabbit + Greptile (may cost up to ${up} + ${GREPTILE_CREDITS} credits)`;
   return slot === 'free' ? 'CodeRabbit now (free slot, $0)' : `CodeRabbit review (may cost up to ${up})`;
@@ -72,16 +84,22 @@ function recommendedOf(result) {
  * CodeRabbit row, then the paid rows (the recommendation first), then none. A paid row is never row 0. The free-slot and the paid CodeRabbit row
  * have different labels. The order depends only on the result and the clock, so a re-ask at the same time shows the same rows.
  */
-function rowsOf(result, slot) {
+function rowsOf(result, slot, repo) {
   const open = result.options.filter((o) => o.available && o.pathway !== 'wait').map((o) => o.pathway);
   const rec = recommendedOf(result);
   const crs = open.filter((p) => p !== 'none');
   const paid = crs.filter((p) => isPaid(p, slot)).sort((a, b) => Number(b === rec) - Number(a === rec));
   const lead = rec === 'none' ? ['none'] : [];
-  return [...new Set([...lead, 'wait', ...crs.filter((p) => !isPaid(p, slot)), ...paid, ...(open.includes('none') ? ['none'] : [])])];
+  const rows = [...new Set([...lead, 'wait', ...crs.filter((p) => !isPaid(p, slot)), ...paid, ...(open.includes('none') ? ['none'] : [])])];
+  // The land row follows "No review, land on CI", at HIGH and CRITICAL only, and only while the question stays within the 4 options a store offer holds.
+  // A factory app repo PR gets no land row: its land decision has its own key and the pick writes none for it (CLI run 1, finding b).
+  const at = rows.indexOf('none');
+  if (store.isCcv3Repo(repo) && LAND_BANDS.includes(result.auto?.band) && at >= 0 && rows.length < MAX_ROWS) rows.splice(at + 1, 0, NONE_LAND);
+  return rows;
 }
 
 function describe(pathway, result, first, slot) {
+  if (pathway === NONE_LAND) return 'Records the pick none and your Land decision for this head. The land runs once READY is true, with no Land question. A push voids both. No bot review, $0.';
   const o = result.options.find((x) => x.pathway === pathway);
   const base = pathway === 'wait' ? 'Records nothing. The PR stays a draft.' : one(o?.reason ?? '');
   const spend = isPaid(pathway, slot) ? ' This tap records it and can cost money.' : '';
@@ -106,18 +124,18 @@ function questionOf(pr, result, slotLine) {
  * The recommendation carries " (Recommended)" at its row. Row 0 is a $0 row (Keep as draft, or none when it is the recommendation). 2 to 4 options.
  * `now` is the clock in ms: the CodeRabbit slot is read at that time (slotStateOf). Tests inject it.
  */
-export function askSpecOf(pr, result, slotLine, now = Date.now()) {
+export function askSpecOf(pr, result, slotLine, now = Date.now(), repo = undefined) {
   const slot = slotStateOf(result.capacity, now);
-  const rows = rowsOf(result, slot);
+  const rows = rowsOf(result, slot, repo);
   const rec = recommendedOf(result);
   const options = rows.map((p, i) => ({ label: `${labelOf(p, result, slot)}${p === rec ? RECOMMENDED : ''}`, description: describe(p, result, i === 0, slot) }));
-  const values = Object.fromEntries(rows.map((p, i) => [options[i].label, p]));
+  const values = Object.fromEntries(rows.map((p, i) => [options[i].label, p === NONE_LAND ? 'none' : p]));
   return { header: clip(`PR #${pr}`, 12), question: questionOf(pr, result, slotLine), options, values };
 }
 
 const printable = ({ header, question, options }) => ({ header, question, options });
 /** `repo` is the PR's own repo (a factory app PR, card pr-checkpoint-app-repo-ledger). Unset: the CCv3 key, as before. */
-const keyOf = (pr, repo) => store.decisionKey(repo ? { repo, pr } : { pr });
+const keyOf = (pr, repo) => store.prKeyOf(pr, repo);
 /** The pathway of a tap: the offer's value map read at the tap's label, or null. */
 const valueOf = (triple, d, tap = d.decisionRead(triple)) => d.offerRead(triple)?.spec?.values?.[tap?.label] ?? null;
 
@@ -183,7 +201,7 @@ export function ledgerStep(args) {
   const { pr, repo, result, slotLine, askAnyway = false, now = Date.now(), repickSince = null, d = store, judged = 0 } = args;
   if (result.recommended === null || (result.auto?.eligible === true && askAnyway !== true) || result.options.length === 0) return { state: 'none', text: 'No question is needed.' };
   const triple = { step: 'review', key: keyOf(pr, repo), head: result.head };
-  const spec = askSpecOf(pr, result, slotLine, now);
+  const spec = askSpecOf(pr, result, slotLine, now, repo);
   const tapped = d.decisionRead(triple);
   const pathway = valueOf(triple, d, tapped);
   if (pathway === null) return askAgain(pr, triple, spec, d);
@@ -221,7 +239,7 @@ export function ledgerConfirmCheck({ pr, repo, head, pathway, by, result = null,
   if (valueOf(triple, d, tapped) !== pathway) return no(`No tap of Dave's for ${pathway} on PR #${pr} at ${String(head).slice(0, 7)}. Call pr_checkpoint {pr}: it asks Dave.`);
   if (isStale(tapped, repickSince)) return no(`${REPICK_NOTE} Call pr_checkpoint {pr}: it asks Dave again.`);
   if (result === null) return { problem: null, label: tapped.label, at: tapped.at };
-  const row = askSpecOf(pr, result, '', now).values[tapped.label];
+  const row = askSpecOf(pr, result, '', now, repo).values[tapped.label];
   return row === pathway ? { problem: null, label: tapped.label, at: tapped.at } : no(`Dave's tap for ${pathway} on PR #${pr} is no longer a row of the question (the CodeRabbit slot changed). Nothing was recorded. Call pr_checkpoint {pr}: it asks Dave again.`);
 }
 
@@ -237,8 +255,8 @@ export const ledgerConfirmProblem = (args) => ledgerConfirmCheck(args).problem;
  * `returnRow: true` adds the used row's { label, at, tapAt, entry } to an ok result, read inside the lock before the delete.
  * `paidRound: true` writes the paid-round row of the used tap in the same lock (the result then has `paid`, see decisionUse): the tap and its paid row are one step.
  */
-export function ledgerUse({ pr, repo, head, label, at, check, returnRow = false, paidRound = false, d = store }) {
-  return d.decisionUse({ step: 'review', key: keyOf(pr, repo), head, label, at, check, returnRow, paidRound });
+export function ledgerUse({ pr, repo, head, label, at, check, returnRow = false, paidRound = false, landRow = false, d = store }) {
+  return d.decisionUse({ step: 'review', key: keyOf(pr, repo), head, label, at, check, returnRow, paidRound, landRow });
 }
 
 /**
