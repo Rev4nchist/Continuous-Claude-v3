@@ -1245,6 +1245,8 @@ function paidRowFrom(store, { key, head, row }) {
   store.decisions[idOf({ step: "paid-round", key, head })] = { label: stamp.label, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
 }
+var CARRY_STEPS = Object.freeze(["review", "land"]);
+var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 
 // src/shared/decisions-store.ts
 var decisionRead2 = decisionRead;

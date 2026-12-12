@@ -990,6 +990,29 @@ describe('G4 the model writes the store', () => {
     expect(denied(pwsh(`Get-Content ${storeFile} -Raw`))).toBe(false);
     expect(denied(bash('rg decisionRecord scripts/github'))).toBe(false);
   });
+  // Card prepr-stamp-disjoint-merge (aegis item 3): the carry moves taps between heads. Code that imports its lib or calls its functions is store code; the script run is not.
+  it('SK29b: denies node code that imports lib/stamp-keep.mjs or calls decisionCarry, carryStamp or carryFromCwd; passes the script run and a read of the file', () => {
+    expect(denied(bash(`node -e "import('./scripts/github/lib/stamp-keep.mjs').then(m=>m.carryFromCwd({cwd:'.'}))"`))).toBe(true);
+    expect(denied(bash(`node -e "import('./scripts/github/lib/decisions.mjs').then(m=>m.decisionCarry({}))"`))).toBe(true);
+    expect(denied(bash(`node -e "const f='carryStamp';console.log(f)"`))).toBe(true);
+    expect(denied(bash('node scripts/github/stamp-keep.mjs --carry'))).toBe(false);
+    expect(denied(bash('node scripts/github/stamp-keep.mjs --check'))).toBe(false);
+    expect(denied(bash('rg carryFromCwd scripts/github'))).toBe(false);
+    expect(denied(bash('cat scripts/github/lib/stamp-keep.mjs'))).toBe(false);
+  });
+  it('SK29c: the land gate reads the decisions section only: a carried row in `carries` never counts at the old head', () => {
+    const H1 = 'a'.repeat(40);
+    const H2 = 'd'.repeat(40);
+    const key = prKey(12);
+    const row = { label: 'Land now (Recommended)', at: new Date().toISOString(), tree: null };
+    writeFileSync(storeFile, JSON.stringify({ version: 1, offers: {}, misses: {}, decisions: { [`land\n${key}\n${H2}`]: row }, carries: { [`land\n${key}\n${H1}`]: { ...row, carriedTo: H2, carriedAt: row.at } } }));
+    const heads = decisionRows({ CCV3_DECISIONS_FILE: storeFile }).map((r) => r.head);
+    expect(heads).toEqual([H2]);
+  });
+  it('SK29d: a node -e that names only a carry function (no lib path) is denied', () => {
+    expect(denied(bash(`node -e "const f=(m)=>m.carryFromCwd;console.log(f)"`))).toBe(true);
+    expect(denied(bash(`node -e "const f=(m)=>m.decisionCarry;console.log(f)"`))).toBe(true);
+  });
   it('passes a node -e that only READS the store, and still denies node code that can write it', () => {
     expect(denied(bash(`node -e "const d=require('${storeFile}');console.log(Object.keys(d))"`))).toBe(false);
     expect(denied(bash(`node -e "console.log(require('fs').readFileSync('${storeFile}','utf8').length)"`))).toBe(false);

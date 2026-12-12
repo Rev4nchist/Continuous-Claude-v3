@@ -662,6 +662,8 @@ function missBump({ step, key, head }) {
   });
   return r.ok === true ? r.count : MAX_REASKS + 1;
 }
+var CARRY_STEPS = Object.freeze(["review", "land"]);
+var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 function offerList() {
   return Object.values(readStore(decisionsPath()).offers).filter((o) => o?.open === true);
 }

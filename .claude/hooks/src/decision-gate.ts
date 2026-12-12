@@ -19,7 +19,9 @@
  *             move_file and write_pdf, by path or destination; a .. in the path is collapsed), and shell text that writes the
  *             store or runs its code (node -e ...). Shell text that uses a tap up (land-decision.mjs use) or loops
  *             pr-checkpoint.mjs --json --pr is denied too: the model must not burn taps from a shell. That text check is best
- *             effort (a loop built from variables is not seen). Only decision-ledger writes decisions. A plain read passes.
+ *             effort (a loop built from variables is not seen). Only decision-ledger writes decisions, and the stamp-keep carry moves an
+ *             unused review pick and Land tap to a new head after a clean merge of main (stamp-keep.mjs --carry, folder only; it runs its own
+ *             predicate and re-proves the heads inside the lock). Code that imports lib/stamp-keep.mjs or decisionCarry is denied like a store write. A plain read passes.
  *             The same lock holds the seat GO store (.claude/state/seat-facts), because a row there opens a draft with no tap: a tool
  *             write by path, and shell text that names the folder beside a write word. A run of seat-facts.mjs names no path and passes.
  *             The pre-pr stamp (.claude/cache/pre-pr/stamp.json) is locked the same way (pre-pr writes it from its own process).
@@ -652,8 +654,10 @@ function readCopyRe(deps: Deps): RegExp {
   const store = escRe(norm(decisionsPath(deps.env)));
   return new RegExp(`\\b(?:cp|copy|copy-item)\\s+(?:-(?:[frpavinu]{1,4}|-?(?:force|recurse|recursive|verbose|confirm|whatif))\\s+)*["']?(?:(?:[^\\s"';|&]*\\/)?ccv3-mods\\/+decisions\\.json|${store})["']?(?=\\s+[^\\s;|&])`, 'gi');
 }
-const STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
-const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
+// Card prepr-stamp-disjoint-merge: lib/stamp-keep.mjs and decisionCarry move a tap from one head to the next. They are store code too: a node -e import is denied.
+// The script run (`node scripts/github/stamp-keep.mjs --carry`) names neither, so it passes; it takes the folder only and runs the predicate itself.
+const STORE_CODE_RE = /[\\/]lib[\\/](?:decisions|stamp-keep)\.mjs/i;
+const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|carryStamp|carryFromCwd)\b/;
 // A > is a write unless it follows a digit other than 1 (2>/dev/null drops errors) or is an fd duplication (>&2, 1>&2, 2>&1).
 // A 1> is a plain redirect of stdout (counsel T5). &> and >& with a file name write a file (CLI run 1 of b4067202: the old lookbehind skipped every > after an &).
 const WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
@@ -749,7 +753,7 @@ function cwdStoreWrite(text: string, deps: Deps, cwd: string): boolean {
 const READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 const CODE_CAN_WRITE_RE = new RegExp([
   'write|append|copy|rename|unlink|\\brm|truncate|open|link|mkdir|chmod|chown|utimes|stream|child_process|spawn|exec|eval|\\bFunction\\b|import\\s*\\(|\\bflags?\\b|O_[A-Z]',
-  'process\\.binding|decisions\\.mjs|decisionRecord|offerWrite|decisionUse|missBump|fetch|https?:',
+  'process\\.binding|decisions\\.mjs|stamp-keep|decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|carryStamp|carryFromCwd|fetch|https?:',
   '\\brequire\\s*\\(\\s*(?!["\'](?:(?:node:)?fs|[^"\']*decisions\\.json)["\']\\s*\\))',
   '["\'`]\\s*\\+|\\+\\s*["\'`]|\\$\\{|\\[\\s*["\'`]',
 ].join('|'), 'i');
