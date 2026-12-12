@@ -42,7 +42,7 @@ const lineOf = (r) => [
 /** The report for one PR. { text, data }. */
 export function show({ pr, repo, file, ledger }) {
   const read = decisionLogRead({ file });
-  const mine = read.rows.filter((r) => r.kind === 'tap' && r.pr === pr && r.repo === repoSpelling(repo));
+  const mine = read.rows.filter((r) => r.kind === 'tap' && r.pr === pr && typeof r.repo === 'string' && repoSpelling(r.repo) === repoSpelling(repo));
   const rows = decisionLogJoin(mine, { ledger });
   const data = { file, exists: read.exists, pr, repo, rows, skipped: read.skipped, firstSkip: read.firstSkip, unreadable: read.unreadable };
   const parts = [];
