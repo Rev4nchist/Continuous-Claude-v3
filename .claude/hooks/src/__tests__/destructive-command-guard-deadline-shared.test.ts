@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const busy = (ms: number): void => { for (const end = performance.now() + ms; performance.now() < end;); };
 
 vi.mock('../shared/destructive-classifier.js', async (importActual) => {
-  const actual = await importActual<typeof import('../shared/destructive-classifier.js')>();
+  const actual = (await importActual()) as typeof import('../shared/destructive-classifier.js');
   return { ...actual, classifyDestructive: () => { busy(250); return null; } };
 });
 
