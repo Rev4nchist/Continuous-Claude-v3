@@ -28,21 +28,23 @@ const WAITS_RE = /\bWAITS\s+ON\s*:\s*([\s\S]*?)(?=\bNEXT\s*:|$)/i;
 const NEXT_RE = /\bNEXT\s*:\s*\S/i;
 const NOTHING_RE = /^(?:nothing|none|n\/a)\b/i;
 const COMPACT_WAIT_RE = /^Dave\s+\/compact\b/i;
+/** Card ctx-auto-cycle (W1): the ctx-cycle mod compacts by itself. The note is no wait only while its cycle runs (the caller reads the mirror file). */
+const AUTO_COMPACT_WAIT_RE = /^auto\s+\/compact\b/i;
 
 /** Read a lane note. The WAITS ON value ends at "NEXT:" (or the end of the note). "nothing", "nothing yet", "none" and an empty value are no wait. */
-export function parseLaneNote(note: string | null | undefined): ParsedNote {
+export function parseLaneNote(note: string | null | undefined, cycleActive = false): ParsedNote {
   const text = typeof note === 'string' ? note : '';
   const m = WAITS_RE.exec(text);
   const value = m ? m[1].replace(/^[\s.,;:-]+|[\s.,;:-]+$/g, '') : '';
   // Card context-ask-50: "WAITS ON: Dave /compact" ends when Dave types, no lane DM can end it: not a wait and not a missing one.
-  if (COMPACT_WAIT_RE.test(value)) return { waits: false, hasWaitsOn: false, next: NEXT_RE.test(text) };
+  if (COMPACT_WAIT_RE.test(value) || (cycleActive && AUTO_COMPACT_WAIT_RE.test(value))) return { waits: false, hasWaitsOn: false, next: NEXT_RE.test(text) };
   const waits = m !== null && value !== '' && !NOTHING_RE.test(value);
   return { waits, hasWaitsOn: m !== null, next: NEXT_RE.test(text) };
 }
 
 /** The line for this note, or null. `watcherLive` is the heartbeat flag of the holder session. */
-export function waitNudge({ note, watcherLive }: { note: string | null | undefined; watcherLive: boolean }): string | null {
-  const p = parseLaneNote(note);
+export function waitNudge({ note, watcherLive, cycleActive = false }: { note: string | null | undefined; watcherLive: boolean; cycleActive?: boolean }): string | null {
+  const p = parseLaneNote(note, cycleActive);
   if (p.waits) return watcherLive ? null : WAIT_NO_WATCHER_LINE;
   if (p.hasWaitsOn && p.next) return NEXT_NO_WAIT_LINE;
   return null;
