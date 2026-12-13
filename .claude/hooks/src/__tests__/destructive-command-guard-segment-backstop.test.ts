@@ -81,6 +81,58 @@ function bestUnderLimit(run: () => void): { best: number; limit: number } {
   return { best, limit };
 }
 
+type Classify = (command: string, tool: string) => unknown;
+const real: Classify = (command, tool) => classifyDestructive(command, 0, tool);
+/**
+ * A busy machine, made certain: the process is descheduled during a long call, so wall time grows and CPU time does not (a wait spends no CPU).
+ * Only a call on a text of minLength characters or more waits, as a long call is the one that a slice change hits.
+ */
+const stalled = (ms: number, minLength: number): Classify => (command, tool) => {
+  const verdict = real(command, tool);
+  if (command.length >= minLength) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  return verdict;
+};
+
+/** G6: the inputs that took more than their limit, as text. Empty is the pass. */
+function slowProblems(classify: Classify): string[] {
+  const inputs = ['curl '.repeat(4000), 'az rest '.repeat(2500), 'curl -X DELETE ' + 'management.azure.com/'.repeat(1000),
+    'fab stop ' + '.capacities'.repeat(2000), 'az resource delete ' + 'Microsoft.Fabric/'.repeat(1200), 'a\n'.repeat(10000),
+    'az fabric '.repeat(2000), '"'.repeat(20000)];
+  const slow: string[] = [];
+  for (const command of inputs) {
+    for (const tool of ['Bash', 'PowerShell']) {
+      const { best, limit } = bestUnderLimit(() => void classify(command, tool));
+      if (best >= limit) slow.push(`${tool} ${Math.round(best)} ms (limit ${Math.round(limit)}): ${command.slice(0, 24)}`);
+    }
+  }
+  return slow;
+}
+
+/** H2: the shapes whose time grew by 8 times or more for four times the openers, or took the cap or more on the full input. Empty is the pass. */
+function growthProblems(classify: Classify): string[] {
+  const openers = "cat <<'A'\nA\n";
+  const shapes: Array<[string, (n: number) => string]> = [
+    ['plain', (n) => openers.repeat(n)],
+    ['quote and line end', (n) => 'echo "\n' + openers.repeat(n) + 'echo >log \\\nhi'],
+  ];
+  const bestMs = (command: string, runs: number): number => {
+    let best = Infinity;
+    for (let i = 0; i <= runs; i += 1) {
+      const start = performance.now();
+      classify(command, 'Bash');
+      if (i > 0) best = Math.min(best, performance.now() - start); // the first run is a warm-up
+    }
+    return best;
+  };
+  const bad: string[] = [];
+  for (const [label, make] of shapes) {
+    const small = bestMs(make(415), 8);
+    const big = bestMs(make(1660), 5);
+    if (big / small >= 8 || big >= MAX_MS) bad.push(`${label}: ${small.toFixed(1)} ms to ${big.toFixed(1)} ms, ${(big / small).toFixed(1)} times`);
+  }
+  return bad;
+}
+
 // The rows of the limit itself, on made-up timings: they never depend on the load of this machine (card test-speed-limits-under-load).
 describe('S: the speed limit of G6 and H2', () => {
   it('S1: an idle machine keeps the 100 ms floor', () => {
@@ -97,6 +149,13 @@ describe('S: the speed limit of G6 and H2', () => {
   it('S4: the limit has a cap, so the 703 ms read fails however slow the machine is', () => {
     expect(703).toBeGreaterThan(limitFor(10_000));
   });
+  // S5 and S6 (card decision-gate-graphql-flake): a call that is stalled (the process descheduled on a busy machine) must not fail G6 or H2. The wait spends no CPU.
+  it('S5: H2 reads no growth in a long call that waits 120 ms', () => {
+    expect(growthProblems(stalled(120, 10_000))).toEqual([]);
+  }, 60000);
+  it('S6: G6 reads no slow input in a call that waits 150 ms', () => {
+    expect(slowProblems(stalled(150, 20_000))).toEqual([]);
+  }, 60000);
 });
 
 describe('G: segment-row backstop', () => {
@@ -124,17 +183,7 @@ describe('G: segment-row backstop', () => {
     expect(allowed.filter((c) => asks(c, 'Bash'))).toEqual([]);
   });
   it('G6: long lines stay under the speed limit', () => {
-    const inputs = ['curl '.repeat(4000), 'az rest '.repeat(2500), 'curl -X DELETE ' + 'management.azure.com/'.repeat(1000),
-      'fab stop ' + '.capacities'.repeat(2000), 'az resource delete ' + 'Microsoft.Fabric/'.repeat(1200), 'a\n'.repeat(10000),
-      'az fabric '.repeat(2000), '"'.repeat(20000)];
-    const slow: string[] = [];
-    for (const command of inputs) {
-      for (const tool of ['Bash', 'PowerShell']) {
-        const { best, limit } = bestUnderLimit(() => void classifyDestructive(command, 0, tool));
-        if (best >= limit) slow.push(`${tool} ${Math.round(best)} ms (limit ${Math.round(limit)}): ${command.slice(0, 24)}`);
-      }
-    }
-    expect(slow).toEqual([]);
+    expect(slowProblems(real)).toEqual([]);
   }, 60000);
 });
 
@@ -194,27 +243,7 @@ describe('H: counsel probes on the source', () => {
   // openers took 2.7 to 3.3 times as long, idle and under four busy loops. A linear read takes 4 times as long, a quadratic
   // read 16 times. The bar is 8 times. The 400 ms cap on the full input stays.
   it('H2: probe 9, many heredoc openers: four times the input takes less than eight times as long, and under the cap', () => {
-    const openers = "cat <<'A'\nA\n";
-    const shapes: Array<[string, (n: number) => string]> = [
-      ['plain', (n) => openers.repeat(n)],
-      ['quote and line end', (n) => 'echo "\n' + openers.repeat(n) + 'echo >log \\\nhi'],
-    ];
-    const bestMs = (command: string, runs: number): number => {
-      let best = Infinity;
-      for (let i = 0; i <= runs; i += 1) {
-        const start = performance.now();
-        classifyDestructive(command, 0, 'Bash');
-        if (i > 0) best = Math.min(best, performance.now() - start); // the first run is a warm-up
-      }
-      return best;
-    };
-    const bad: string[] = [];
-    for (const [label, make] of shapes) {
-      const small = bestMs(make(415), 8);
-      const big = bestMs(make(1660), 5);
-      if (big / small >= 8 || big >= MAX_MS) bad.push(`${label}: ${small.toFixed(1)} ms to ${big.toFixed(1)} ms, ${(big / small).toFixed(1)} times`);
-    }
-    expect(bad).toEqual([]);
+    expect(growthProblems(real)).toEqual([]);
   }, 60000);
   it('H3: probe 10, the anchored patterns are the ones of main', () => {
     const main = JSON.parse(readFileSync(new URL('./fixtures/segment-patterns.main.json', import.meta.url), 'utf8'));
