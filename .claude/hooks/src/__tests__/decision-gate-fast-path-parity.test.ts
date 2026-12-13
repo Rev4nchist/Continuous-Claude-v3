@@ -20,7 +20,9 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const payload = (tool_name: string, command: unknown, extra: Record<string, unknown> = {}): string =>
   JSON.stringify({ tool_name, tool_input: { command }, cwd: '/repo', session_id: 's1', ...extra });
 const base = { git: () => ({ status: 1, stdout: '' }), readFile: () => null, env: {}, home: '/h' } as unknown as Deps;
-const STORE_CWD = '/h/.claude/plugins/ccv3-mods';
+// The folders the gate calls store folders (STORE_DIR_RES in decision-gate.ts): the pre-pr cache and the seat-facts state. Under home /h of the stub deps.
+const STORE_CWD = '/h/.claude/cache/pre-pr';
+const STORE_CWDS = [STORE_CWD, '/h/.claude/state/seat-facts'];
 
 describe('FP10 the texts of the pre-slot review: the gate reacts, so they take the Worker', () => {
   const REVIEW_TEXTS = [
@@ -36,10 +38,17 @@ describe('FP10 the texts of the pre-slot review: the gate reacts, so they take t
       expect(skipsGateWorker(payload('PowerShell', c)), `pwsh: ${c}`).toBe(false);
     }
   });
+  it('CONTROL: the gate itself denies a write verb with the shell inside a store folder (so the cwd rows below test something real)', () => {
+    // Breaks when the stub deps or the folder names stop making cwdStoreWrite fire: then every store-cwd row would pass for nothing.
+    for (const cwd of STORE_CWDS) {
+      expect(handle(payload('Bash', 'cp a b', { cwd }), base), cwd).not.toBe('{}');
+      expect(handle(payload('Bash', 'cp a b', { cwd: '/repo' }), base)).toBe('{}'); // the same text elsewhere is allowed
+    }
+  });
   it('a write verb in an argument takes the Worker, also with the shell inside a store folder (the gate denies that write)', () => {
     // Breaks when the write verbs leave namesGateWord: cwdStoreWrite denies a write with the cwd in a store folder, and skipsWorker never reads a folder.
-    for (const c of ['ls cp', 'cat rm', 'ls mv', 'cat tee', 'ls sed', 'head -n 3 dd', 'ls truncate', 'ls ln']) {
-      expect(skipsGateWorker(payload('Bash', c, { cwd: STORE_CWD })), c).toBe(false);
+    for (const cwd of STORE_CWDS) for (const c of ['ls cp', 'cat rm', 'ls mv', 'cat tee', 'ls sed', 'head -n 3 dd', 'ls truncate', 'ls ln']) {
+      expect(skipsGateWorker(payload('Bash', c, { cwd })), `${c} @${cwd}`).toBe(false);
       expect(skipsGateWorker(payload('Bash', c)), c).toBe(false);
     }
   });
@@ -57,8 +66,8 @@ describe('FP11 generated differential: every text that skips answers {} in the w
     'land-pr.ps1', 'land-decision.mjs', 'use', 'push', 'merge', 'stamp.json', 'decisions.json', 'seat-facts', 'pre-pr/x', 'ccv3-mods/decisions.json', 'coderabbit', 'review', '--paid'];
   const corpus = JSON.parse(readFileSync(join(HERE, 'fixtures', 'decision-gate-needs-worker-corpus.json'), 'utf8')) as { files: string[]; bash: string[]; powershell: string[] };
   const corpusTokens = [...new Set([...corpus.bash, ...corpus.powershell].flatMap((t) => t.split(' ')))].filter((t) => /^[A-Za-z0-9_./:-]{1,40}$/.test(t)).sort();
-  const BASH_PROGRAMS = ['ls', 'cat', 'head', 'tail', 'wc', 'git status', 'git log', 'git diff', 'git show'];
-  const PWSH_PROGRAMS = ['Get-ChildItem', 'Get-Content', 'Test-Path', 'ls', 'cat', 'git status'];
+  const BASH_PROGRAMS = ['ls', 'cat', 'head', 'tail', 'wc'];
+  const PWSH_PROGRAMS = ['Get-ChildItem', 'Get-Content', 'Test-Path', 'ls', 'cat'];
 
   function texts(programs: string[], singles: string[], pairs: boolean, triples: number, seed: number): string[] {
     const out: string[] = [];
@@ -95,10 +104,12 @@ describe('FP11 generated differential: every text that skips answers {} in the w
 
   it('Bash with the shell inside a store folder: write-verb and store words', () => {
     // Breaks when a write with the cwd in a store folder reaches the early exit (cwdStoreWrite).
-    const list = texts(BASH_PROGRAMS, TRIGGERS, false, 1500, 23);
-    const r = differential('Bash', list, { cwd: STORE_CWD });
-    expect(r.bad.slice(0, 20)).toEqual([]);
-    expect(r.skipped).toBeGreaterThan(50);
+    for (const cwd of STORE_CWDS) {
+      const list = texts(BASH_PROGRAMS, TRIGGERS, false, 1500, 23);
+      const r = differential('Bash', list, { cwd });
+      expect(r.bad.slice(0, 20), cwd).toEqual([]);
+      expect(r.skipped, cwd).toBeGreaterThan(50);
+    }
   }, 240000);
 
   it('PowerShell: triggers, pairs', () => {

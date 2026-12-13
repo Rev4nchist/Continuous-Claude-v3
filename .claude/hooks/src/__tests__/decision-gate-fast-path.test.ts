@@ -3,7 +3,7 @@
  * that is not needed: the whole text is ONE simple command, the program is on a short fixed list of read-only programs, and no argument names a store or
  * guarded path. Everything else takes the Worker, so an unknown program or a check added later fails closed. Pure: no git, no file read.
  *   FP1  the allowed shapes skip                              FP2  every shell metacharacter takes the Worker
- *   FP3  a program that is not on the list takes the Worker   FP4  git: only status, log, diff, show, and no repo-moving or file-writing flag
+ *   FP3  a program that is not on the list takes the Worker   FP4  git never skips (the word git is a program word of the gate)
  *   FP5  an argument that names a store or guarded path       FP6  other tools, a subagent, unreadable input, a long text
  *   FP7  garbage in never throws and never skips              FP8  the corpus: no text an existing test expects to deny, warn or notice skips
  *   FP9  equivalence: for every skipped text, the whole gate (handle) answers {} too
@@ -23,9 +23,9 @@ const bash = (c: string): boolean => skipsWorker(payload('Bash', c));
 const pwsh = (c: string): boolean => skipsWorker(payload('PowerShell', c));
 const base = { git: () => ({ status: 1, stdout: '' }), readFile: () => null, env: {}, home: '/h' } as unknown as Deps;
 
-const BASH_OK = ['ls', 'ls -la', 'ls src', 'ls -la src/lib', 'pwd', 'cat README.md', 'head -n 5 notes.txt', 'tail -n 20 build.log', 'wc -l notes.txt',
-  'git status', 'git status --short', 'git log -n 5 --oneline', 'git diff --stat', 'git show HEAD', 'git show HEAD:README.md'];
-const PWSH_OK = ['Get-ChildItem', 'Get-ChildItem src', 'get-childitem src', 'Get-Content notes.txt', 'Test-Path src/lib', 'git status', 'git log -n 3', 'ls', 'pwd'];
+// git is not here on purpose: the word git is a program word of the gate (PROGRAM_WORDS), so a git read never skips (rows FP4).
+const BASH_OK = ['ls', 'ls -la', 'ls src', 'ls -la src/lib', 'pwd', 'cat README.md', 'head -n 5 notes.txt', 'tail -n 20 build.log', 'wc -l notes.txt', 'cat src/lib/notes.txt'];
+const PWSH_OK = ['Get-ChildItem', 'Get-ChildItem src', 'get-childitem src', 'Get-Content notes.txt', 'Test-Path src/lib', 'ls', 'pwd', 'cat notes.txt'];
 
 describe('FP1 the allowed shapes skip the Worker', () => {
   it('a plain read-only command skips, in the Bash tool', () => {
@@ -72,21 +72,16 @@ describe('FP3 a program that is not on the list takes the Worker', () => {
   });
 });
 
-describe('FP4 git: only status, log, diff and show, and no flag that moves the repo or writes a file', () => {
-  it('other git subcommands take the Worker', () => {
-    // Breaks when the git rule reads only "starts with git".
-    for (const c of ['git', 'git commit', 'git branch', 'git checkout main', 'git reset', 'git config a b', 'git stash', 'git fetch', 'git pull', 'git remote', 'git tag', 'git add x', 'git rebase', 'git clean', 'git merge x', 'git worktree list'])
-      expect(bash(c), c).toBe(false);
-  });
-  it('a global option before the subcommand takes the Worker', () => {
-    // Breaks when the subcommand is searched for anywhere in the arguments and not at the first position.
-    for (const c of ['git -C /x status', 'git -c a=b status', 'git --git-dir=/x status', 'git --work-tree=/x status', 'git --namespace=n status', 'git --exec-path status', 'git -p status', 'git --no-pager status'])
-      expect(bash(c), c).toBe(false);
-  });
-  it('a flag that writes a file or runs a program takes the Worker', () => {
-    // Breaks when the flag check is dropped: git diff --output writes a file, --ext-diff and --textconv run a configured program.
-    for (const c of ['git diff --output=x', 'git diff --output x', 'git log --output=x', 'git show --output=x', 'git diff --ext-diff', 'git diff --textconv', 'git log --exec x', 'git status -C', 'git log -c a=b', 'git diff -O x', 'git diff -Ox'])
-      expect(bash(c), c).toBe(false);
+describe('FP4 git never skips: the word git is a program word of the gate, so every git text takes the Worker', () => {
+  it('every git text, the reads of the first tree included, takes the Worker in both tools, with and without the gate predicates', () => {
+    // Breaks when git is put back on the program list: the gate judges the word git in its own checks (PROGRAM_WORDS), and the first tree's git rules were unreachable behind them.
+    const GIT = ['git', 'git status', 'git status --short', 'git log -n 5 --oneline', 'git diff --stat', 'git show HEAD', 'git show HEAD:README.md', 'git commit', 'git branch', 'git checkout main',
+      'git -C /x status', 'git --git-dir x status', 'git status --git-dir x', 'git diff --output x', 'git diff --ext-diff', 'git status -C', 'git diff -Ox', 'git worktree list'];
+    for (const c of GIT) {
+      expect(bash(c), `bash: ${c}`).toBe(false);
+      expect(pwsh(c), `pwsh: ${c}`).toBe(false);
+      expect(skipsGateWorker(payload('Bash', c)), `gate bash: ${c}`).toBe(false);
+    }
   });
 });
 
