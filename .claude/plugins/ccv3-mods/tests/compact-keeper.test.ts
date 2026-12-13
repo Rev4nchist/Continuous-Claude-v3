@@ -704,3 +704,80 @@ describe('compact keeper result shown (engine)', () => {
     expect(rec.toasts).toEqual([])
   })
 })
+
+// Dave, 12-12: the keeper keeps a snapshot at each manual or plugin compact (time, prompt count, files), so the Ctx handoff question can say
+// what changed since. After a manual compact it also writes one transcript line with the summary of the work before it. A failed snapshot never touches the compact.
+const SUM_KEY = 's1'
+const sumWorld = (on: On, o: { throwSet?: boolean; env?: Record<string, string>; markBefore?: unknown } = {}) => {
+  recordWorld(on, o.env ?? {})
+  const sum = { sets: [] as Array<{ key: string; value: unknown }>, logs: [] as string[], compacts: 0 }
+  on('session.turns', () => ({ value: 13 }) as never)
+  on('state.get', { plugin: 'ccv3-mods', key: 'files' } as never, (() => ({ value: [{ path: 'a/index.ts', state: 'edited', added: 3, removed: 1 }], version: 1 })) as never)
+  on('state.get', { plugin: 'ccv3-mods', key: 'brief' } as never, (() => ({ value: null, version: 1 })) as never)
+  on('store.get', (_$, e) => ({ value: e.key === `ctx-cycle:mark:${SUM_KEY}` ? o.markBefore : undefined }) as never)
+  on('store.set', (_$, e) => {
+    if (o.throwSet === true) throw new Error('store down')
+    sum.sets.push({ key: e.key, value: e.value })
+    return { value: undefined } as never
+  })
+  on('ui.log', (_$, e) => {
+    sum.logs.push(e.text)
+    return { value: undefined }
+  })
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  return sum
+}
+
+describe('compact keeper work-summary snapshot (engine)', () => {
+  test('KS1 a manual compaction saves the snapshot under the ctx-cycle mark key, and returns the compaction as it was', async ($, on) => {
+    const sum = sumWorld(on)
+    await twoTasks($)
+    const result = (await compact($, 'manual')) as { messages?: unknown }
+    expect(result.messages).toEqual(rec.messages)
+    expect(rec.calls).toBe(1)
+    expect(sum.sets).toEqual([{ key: `ctx-cycle:mark:${SUM_KEY}`, value: { v: 1, at: 1_000, trigger: 'manual', turns: 13, files: { 'a/index.ts': [4, 'edited'] } } }])
+  })
+
+  test('KS2 a manual compaction writes one transcript line with the work before it', async ($, on) => {
+    const sum = sumWorld(on, { markBefore: { v: 1, at: 500, trigger: 'manual', turns: 4, files: {} } })
+    await twoTasks($)
+    await compact($, 'manual')
+    expect(sum.logs.length).toBe(1)
+    expect(sum.logs[0]).toMatch(/compact: 9 prompts, 1 file changed/)
+  })
+
+  test('KS3 a plugin compaction (the ctx-cycle one) saves the snapshot and writes no transcript line', async ($, on) => {
+    const sum = sumWorld(on)
+    await twoTasks($)
+    await compact($, 'plugin')
+    expect(sum.sets.length).toBe(1)
+    expect(sum.logs).toEqual([])
+  })
+
+  test('KS4 a snapshot that cannot be saved never repeats or blocks the compaction', async ($, on) => {
+    const sum = sumWorld(on, { throwSet: true })
+    await twoTasks($)
+    const result = (await compact($, 'manual')) as { messages?: unknown }
+    expect(rec.calls).toBe(1)
+    expect(result.messages).toEqual(rec.messages)
+    expect(sum.sets).toEqual([])
+  })
+
+  test('KS5 an auto compaction, a subagent and a skip save nothing', async ($, on) => {
+    const sum = sumWorld(on)
+    await twoTasks($)
+    await compact($, 'auto')
+    await compact($, 'manual', { agentId: 'sub-1' })
+    rec.skip = 'a classic PreCompact hook said no'
+    await compact($, 'manual')
+    expect(sum.sets).toEqual([])
+    expect(sum.logs).toEqual([])
+  })
+
+  test('KS6 the kill switches save nothing', async ($, on) => {
+    const sum = sumWorld(on, { env: { CCV3_MODS_OFF: '1' } })
+    await twoTasks($)
+    await compact($, 'manual')
+    expect(sum.sets).toEqual([])
+  })
+})

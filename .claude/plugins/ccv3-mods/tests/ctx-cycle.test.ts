@@ -37,6 +37,8 @@ type Opts = {
   storeFail?: boolean
   infoThrowOnce?: boolean
   throwResume?: boolean
+  // The work summary on the ask: what the files atom, the brief atom, session.turns and git log answer.
+  sum?: { files?: Array<{ path: string; state: 'read' | 'edited' | 'committed'; added: number; removed: number }>; turns?: number | null; goal?: string; gitOut?: string; startedAt?: number; hang?: boolean; throwFacts?: boolean }
 }
 
 // Stage 2: the handoff file fact. The mock disk is a map of path to text and mtime.
@@ -49,7 +51,7 @@ const yamlOf = (o: { sid?: string; status?: string; outcome?: string; url?: stri
 const world = (on: On, o: Opts = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const env: Record<string, string> = { USERPROFILE: 'C:/home', ...(o.env ?? {}) }
-  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], logs: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[], order: [] as string[], guardArgv: [] as string[][] }
+  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], logs: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[], order: [] as string[], guardArgv: [] as string[][], gitArgv: [] as string[][] }
   on('env.get', (_$, e) => ({ value: env[e.name] }))
   on('env.set', (_$, e) => {
     env[e.name] = e.value ?? ''
@@ -59,7 +61,24 @@ const world = (on: On, o: Opts = {}) => {
   on('session.id', () => ({ value: SID }))
   on('session.cwd', () => ({ value: 'C:/r' }))
   on('session.root', () => ({ value: 'C:/r' }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000, ...(o.tokens === null ? {} : { tokens: o.tokens ?? 520_000 }) }, rateLimits: [] } as never }))
+  const sum = o.sum
+  const factsDown = async (): Promise<void> => {
+    if (sum?.hang === true) await new Promise(() => undefined)
+    if (sum?.throwFacts === true) throw new Error('facts down')
+  }
+  on('state.get', { plugin: 'ccv3-mods', key: 'files' } as never, (async () => {
+    await factsDown()
+    return { value: sum?.files ?? [], version: 1 }
+  }) as never)
+  on('state.get', { plugin: 'ccv3-mods', key: 'brief' } as never, (async () => {
+    await factsDown()
+    return { value: sum?.goal === undefined ? null : { goal: sum.goal, sources: {}, plan: [], ask: [] }, version: 1 }
+  }) as never)
+  on('session.turns', () => {
+    if (sum?.turns === null) throw new Error('no turns')
+    return { value: sum?.turns ?? 0 } as never
+  })
+  on('session.usage', () => ({ value: { startedAt: sum?.startedAt ?? 0, context: { window: 1_000_000, ...(o.tokens === null ? {} : { tokens: o.tokens ?? 520_000 }) }, rateLimits: [] } as never }))
   const live = { status: o.status ?? 'idle', compact: o.compact ?? 'ok', guard: o.guard ?? 'clear', infoThrow: o.infoThrowOnce === true }
   // session.info is newer than the repo's copy of the types, so the call is typed loosely here.
   ;(on as unknown as (name: string, h: () => unknown) => void)('session.info', () => {
@@ -132,6 +151,10 @@ const world = (on: On, o: Opts = {}) => {
     return { value: undefined }
   })
   on('process.run', (_$, e) => {
+    if (e.argv[0] === 'git') {
+      seen.gitArgv.push([...e.argv])
+      return { value: { exitCode: 0, stdout: sum?.gitOut ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (!e.argv.some(p => p.includes('ctx-cycle-guard'))) return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     seen.guardRuns += 1
     seen.guardArgv.push([...e.argv])
@@ -762,5 +785,91 @@ describe('ctx-cycle failures are shown to Dave (engine)', () => {
     expect(phaseOf(w)).toBe('failed')
     expect(w.seen.toasts.some(t => /Ctx cycle stopped/.test(t))).toBe(true)
     expect(w.seen.logs.some(t => /Ctx cycle stopped/.test(t))).toBe(true)
+  })
+})
+
+// Dave, 12-12: a short summary of the work since the last compact on the Ctx handoff question. A summary row is A. No model call; the ask never waits on it for long.
+const BASE_Q = 'Context is at 52% (520k of 1000k tokens). Hand off, compact and resume now?'
+const MARK_KEY = `ctx-cycle:mark:${SID}`
+const markAt = (at: number, turns: number, files: Record<string, [number, string]> = {}) => ({ v: 1, at, trigger: 'manual', turns, files })
+const asked = async ($: Engine, w: ReturnType<typeof world>) => {
+  await start($)
+  await turn($)
+  await settle(w)
+}
+
+describe('ctx-cycle work summary on the ask (engine)', () => {
+  test('A1 with a mark the question keeps today\'s sentence first and adds the counts and the goal', async ($, on) => {
+    const w = world(on, {
+      store: { [MARK_KEY]: markAt(NOW - 3_600_000, 4) },
+      sum: { turns: 13, files: [{ path: 'a/index.ts', state: 'edited', added: 3, removed: 1 }, { path: 'a/read.ts', state: 'read', added: 0, removed: 0 }], goal: 'ship the summary' },
+    })
+    await asked($, w)
+    const q = w.seen.asks[0] ?? ''
+    expect(q.startsWith(BASE_Q)).toBe(true)
+    expect(q).toMatch(/compact: 9 prompts, 1 file changed\./)
+    expect(q).toContain('Goal: ship the summary')
+    expect(q.length).toBeLessThanOrEqual(600)
+  })
+
+  test('A2 with no mark the label says where the count starts', async ($, on) => {
+    const w = world(on, { sum: { turns: 13, files: [{ path: 'a.ts', state: 'edited', added: 1, removed: 0 }] } })
+    await asked($, w)
+    expect(w.seen.asks[0]).toContain('This session: 13 prompts, 1 file changed.')
+  })
+
+  test('A3 a read that never answers: the ask shows today\'s text after 400 ms, not before', async ($, on) => {
+    const w = world(on, { sum: { hang: true } })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks).toEqual([])
+    await w.clock.advance(450)
+    expect(w.seen.asks).toEqual([BASE_Q])
+  })
+
+  test('A4 a read that throws: the ask shows today\'s text at once', async ($, on) => {
+    const w = world(on, { sum: { throwFacts: true } })
+    await asked($, w)
+    expect(w.seen.asks).toEqual([BASE_Q])
+  })
+
+  test('A5 the files mod off: no file count (never a false zero), the prompt count stays', async ($, on) => {
+    const w = world(on, { env: { CCV3_MOD_FILES_OFF: '1' }, sum: { turns: 7 } })
+    await asked($, w)
+    expect(w.seen.asks[0]).not.toContain('files changed')
+    expect(w.seen.asks[0]).not.toContain('file changed')
+    expect(w.seen.asks[0]).toContain('7 prompts')
+  })
+
+  test('A6 a mark from before the session start is ignored', async ($, on) => {
+    const w = world(on, { store: { [MARK_KEY]: markAt(NOW - 9_000_000, 4) }, sum: { turns: 13, startedAt: NOW - 3_600_000 } })
+    await asked($, w)
+    expect(w.seen.asks[0]).toContain('Since start')
+    expect(w.seen.asks[0]).toContain('13 prompts')
+    expect(w.seen.asks[0]).not.toContain('compact:')
+  })
+
+  test('A7 commit subjects since the mark become the Done line, from git log in the session folder', async ($, on) => {
+    const w = world(on, { store: { [MARK_KEY]: markAt(NOW - 3_600_000, 4) }, sum: { turns: 6, gitOut: 'fix: one\nfix: two\nfix: three\n' } })
+    await asked($, w)
+    expect(w.seen.asks[0]).toContain('Done: fix: one; fix: two')
+    expect(w.seen.asks[0]).not.toContain('fix: three')
+    expect(w.seen.gitArgv[0]?.[0]).toBe('git')
+    expect(w.seen.gitArgv[0]?.some(a => a.startsWith('--since'))).toBe(true)
+  })
+
+  test('A7 with no mark git is not asked (no boundary, no commits claimed)', async ($, on) => {
+    const w = world(on, { sum: { turns: 6, gitOut: 'fix: one\n' } })
+    await asked($, w)
+    expect(w.seen.gitArgv).toEqual([])
+    expect(w.seen.asks[0]).not.toContain('Done:')
+  })
+
+  test('A8 the header, the options and the tap path stay as they were: Yes still starts the handoff', async ($, on) => {
+    const w = world(on, { answer: YES, sum: { turns: 6 } })
+    await asked($, w)
+    expect(phaseOf(w)).toBe('handoff')
+    expect(w.seen.submits.some(s => s.text.startsWith('Context handoff'))).toBe(true)
   })
 })
