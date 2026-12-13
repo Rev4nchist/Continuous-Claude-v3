@@ -58,7 +58,7 @@ import { buildAppConfig } from '../factory/factory-init.mjs';
 import {
   globToRegExp, matchGlob, classify, creditsState, route, decide, previousClassFrom, stateFrom, builderOf,
   ROUTER_MARKER, renderComment, findRouterComment, planOps, applyOps, maskMarker, changedPaths, codeRabbitRateLimited, ledgerLine,
-  loadLive, COMPARE_FILE_CAP, renderPathwayMarker, confirmedPathways,
+  loadLive, COMPARE_FILE_CAP, renderPathwayMarker, confirmedPathways, bandOf,
 } from './review-router.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1533,4 +1533,23 @@ test('FR3: decide() passes the app reviewer policy to route()', () => {
   const app = decide('opened', pr, [], null, BASE, { reviewers: 'greptile' });
   assert.ok(ccv3.add.includes('review:coderabbit'), JSON.stringify(ccv3.add));
   assert.ok(!app.add.includes('review:coderabbit'), JSON.stringify(app.add));
+});
+
+// Card pbt-review-rows. Five gate files that are not logic, not config, not forced and not on a trust list: the whole score is the gate score.
+// Breaks if the HIGH check reads score > 10 instead of score >= 10 (the score is exactly the threshold), or the gate-score table moves.
+test('BR1: five non-logic gate files score exactly ten and are HIGH without a forced floor; four are ELEVATED', () => {
+  const rules = [1, 2, 3, 4, 5].map((i) => `scripts/ratchets/semgrep-ccv3/rule${i}.yml`);
+  const five = bandOf(rules, BASE);
+  assert.deepEqual([five.G, five.C, five.K, five.score, five.band, five.forcedHigh], [5, 0, 0, 10, 'HIGH', false]); // 10 is written out: the row breaks on purpose when the HIGH threshold or the gate-score table changes
+  const four = bandOf(rules.slice(0, 4), BASE);
+  assert.deepEqual([four.G, four.score, four.band], [4, 5, 'ELEVATED']);
+});
+
+// Breaks if a rename looks only at its new name: a path that leaves an r3 class (migrations, .sql) is still a migration PR.
+test('BR2: a rename out of an r3 path keeps the old band, and a rename into an r3 path takes it', () => {
+  const oldName = 'apps/x/migrations/001_init.sql';
+  const newName = 'docs/notes/init.md';
+  assert.equal(bandOf([newName], BASE).band, 'LOW', 'control: the new name alone is a docs file');
+  assert.equal(bandOf([{ filename: newName, previous_filename: oldName }], BASE).band, 'CRITICAL', 'out of r3');
+  assert.equal(bandOf([{ filename: oldName, previous_filename: newName }], BASE).band, 'CRITICAL', 'into r3');
 });

@@ -88,9 +88,9 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
     const target = targetOf(input, tool);
     if (target) entry.target = target;
     if (typeof opts.command === "string" && opts.command) entry.command = commandHead(opts.command);
-    const path4 = guardLogPath(env);
-    mkdirSync(dirname(path4), { recursive: true, mode: 448 });
-    appendFileSync(path4, JSON.stringify(entry) + "\n", { mode: 384 });
+    const path5 = guardLogPath(env);
+    mkdirSync(dirname(path5), { recursive: true, mode: 448 });
+    appendFileSync(path5, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
   }
 }
@@ -118,9 +118,9 @@ function logGuardError(hook, err, opts = {}) {
     const env = opts.env ?? process.env;
     if (!shouldWrite(env)) return;
     const entry = { ts: (/* @__PURE__ */ new Date()).toISOString(), hook, kind: "error", message: errorMessage(err), stack: firstFrame(err), source: guardSource(env) };
-    const path4 = guardLogPath(env);
-    mkdirSync(dirname(path4), { recursive: true, mode: 448 });
-    appendFileSync(path4, JSON.stringify(entry) + "\n", { mode: 384 });
+    const path5 = guardLogPath(env);
+    mkdirSync(dirname(path5), { recursive: true, mode: 448 });
+    appendFileSync(path5, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
   }
 }
@@ -882,7 +882,7 @@ init_trace_boot();
 import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync3, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import os from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 
 // ../../scripts/github/lib/file-lock.mjs
 init_trace_boot();
@@ -916,8 +916,8 @@ function staleContent(lock, lockStaleMs) {
   const pid = Number.parseInt(content.split(" ")[0], 10);
   return pidAlive(pid) ? null : content;
 }
-function createExclusive(path4, token) {
-  const fd = openSync(path4, "wx");
+function createExclusive(path5, token) {
+  const fd = openSync(path5, "wx");
   try {
     writeSync(fd, token);
   } finally {
@@ -983,6 +983,21 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
   }
 }
 
+// ../../scripts/github/lib/stamp-keep-git.mjs
+init_trace_boot();
+var NULL_FILE = process.platform === "win32" ? "NUL" : "/dev/null";
+
+// ../../scripts/github/lib/stamp-keep.mjs
+init_trace_boot();
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+var HERE = path.dirname(fileURLToPath(import.meta.url));
+var SCRIPT_ROOT = path.resolve(HERE, "..", "..", "..");
+var STAMP_MAX_AGE_MS = 24 * 3600 * 1e3;
+var FUTURE_SLACK_MS = 5 * 60 * 1e3;
+var require2 = createRequire(import.meta.url);
+
 // ../../scripts/github/lib/decisions.mjs
 var DECISIONS_ENV = "CCV3_DECISIONS_FILE";
 var STEPS = Object.freeze(["ship", "open-pr", "review", "land", "paid-round", "cli-skip", "ready"]);
@@ -996,7 +1011,7 @@ var accountHome = () => {
     return os.homedir();
   }
 };
-var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
 var PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 var repoSpelling = (repo) => {
   if (repo === null || repo === "") return REPO;
@@ -1046,6 +1061,12 @@ function prune(store, now) {
       if (!(now - Date.parse(row?.at) <= MAX_AGE_MS)) delete group[id];
     }
   }
+  if (isPlain(store.carries)) {
+    for (const [id, row] of Object.entries(store.carries)) {
+      if (!(now - Date.parse(row?.carriedAt) <= 24 * 3600 * 1e3)) delete store.carries[id];
+    }
+    if (Object.keys(store.carries).length === 0) delete store.carries;
+  }
 }
 function readStoreStrict(file) {
   let text;
@@ -1065,7 +1086,7 @@ function readStoreStrict(file) {
 }
 function update(fn, { strict = false } = {}) {
   const file = decisionsPath();
-  mkdirSync3(path.dirname(file), { recursive: true });
+  mkdirSync3(path2.dirname(file), { recursive: true });
   const locked = withLock(file, {}, () => {
     let store;
     if (strict) {
@@ -1134,6 +1155,8 @@ function paidRowFrom(store, { key, head, row }) {
   store.decisions[idOf({ step: "paid-round", key, head })] = { label: stamp.label, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
 }
+var CARRY_STEPS = Object.freeze(["review", "land"]);
+var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 
 // src/shared/decisions-store.ts
 var decisionRead2 = decisionRead;
@@ -1510,14 +1533,14 @@ init_trace_boot();
 import fs3 from "node:fs/promises";
 import { existsSync as existsSync3 } from "node:fs";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { createRequire as createRequire2 } from "node:module";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // node_modules/sh-syntax/lib/index.js
 init_trace_boot();
 import fs2 from "node:fs/promises";
-import path2 from "node:path";
-import { fileURLToPath } from "node:url";
+import path3 from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // node_modules/sh-syntax/lib/shim.js
 init_trace_boot();
@@ -1696,20 +1719,20 @@ var getProcessor = (getWasm) => {
 
 // node_modules/sh-syntax/lib/index.js
 var importMetaUrl = import.meta.url;
-var moduleDir = importMetaUrl ? path2.dirname(fileURLToPath(importMetaUrl)) : __dirname;
-var processor = getProcessor(() => fs2.readFile(path2.resolve(moduleDir, "../main.wasm")));
+var moduleDir = importMetaUrl ? path3.dirname(fileURLToPath2(importMetaUrl)) : __dirname;
+var processor = getProcessor(() => fs2.readFile(path3.resolve(moduleDir, "../main.wasm")));
 
 // src/shared/shell-ast.ts
-var HERE = fileURLToPath2(new URL(".", import.meta.url)).replace(/\\/g, "/");
-var SHIPPED_WASM = `${HERE}sh-syntax.wasm`;
-var SHIPPED_WASM_EXEC = `${HERE}sh-syntax-wasm_exec.cjs`;
+var HERE2 = fileURLToPath3(new URL(".", import.meta.url)).replace(/\\/g, "/");
+var SHIPPED_WASM = `${HERE2}sh-syntax.wasm`;
+var SHIPPED_WASM_EXEC = `${HERE2}sh-syntax-wasm_exec.cjs`;
 var SHIPPED = existsSync3(SHIPPED_WASM) && existsSync3(SHIPPED_WASM_EXEC);
-var WALKER = existsSync3(`${HERE}shell-ast-walk.ps1`) ? `${HERE}shell-ast-walk.ps1` : `${HERE}../shell-ast-walk.ps1`;
+var WALKER = existsSync3(`${HERE2}shell-ast-walk.ps1`) ? `${HERE2}shell-ast-walk.ps1` : `${HERE2}../shell-ast-walk.ps1`;
 var WALKER_BUDGET_MS = 6e3;
 function packageDir() {
   if (process.env.SH_SYNTAX_DIR) return process.env.SH_SYNTAX_DIR.replace(/\\/g, "/");
   try {
-    const pkg = createRequire(import.meta.url).resolve("sh-syntax/package.json");
+    const pkg = createRequire2(import.meta.url).resolve("sh-syntax/package.json");
     return pkg.replace(/\\/g, "/").replace(/\/package\.json$/, "");
   } catch {
     return "";
@@ -1734,7 +1757,7 @@ var MAX_NEST = 4;
 var processor2;
 function bashProcessor() {
   if (!processor2) {
-    createRequire(import.meta.url)(WASM_EXEC_PATH);
+    createRequire2(import.meta.url)(WASM_EXEC_PATH);
     processor2 = getProcessor(() => fs3.readFile(WASM_PATH));
   }
   return processor2;
@@ -2251,7 +2274,7 @@ async function parseCalls(text, dialect, opts = {}) {
 }
 
 // src/decision-gate.ts
-import { fileURLToPath as fileURLToPath3 } from "node:url";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 // src/shared/shell-judge.ts
@@ -2268,7 +2291,7 @@ var strip = (t) => t.replace(/["'`\\]/g, "");
 init_trace_boot();
 import * as fs4 from "fs";
 import * as os3 from "os";
-import * as path3 from "path";
+import * as path4 from "path";
 
 // ../../scripts/github/lib/repo-identity.mjs
 init_trace_boot();
@@ -2438,7 +2461,7 @@ function registryFile(opts) {
   if (opts.path) return opts.path;
   if (env.LANE_REGISTRY_PATH) return env.LANE_REGISTRY_PATH;
   const home = env.USERPROFILE || env.HOME || (opts.deps?.homedir ?? os3.homedir)();
-  return path3.join(home, ".claude", "project-registry.json");
+  return path4.join(home, ".claude", "project-registry.json");
 }
 var slugify = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 function entryOf(item) {
@@ -2522,7 +2545,7 @@ function rootOfGitFile(top, text, readFile) {
 }
 function joinPath(base, rel) {
   if (isAbsolute(rel)) return normPath2(rel);
-  return normPath2(path3.posix.normalize(`${normPath2(base)}/${rel.replace(/\\/g, "/")}`));
+  return normPath2(path4.posix.normalize(`${normPath2(base)}/${rel.replace(/\\/g, "/")}`));
 }
 function worktreeRootOf(dir, readFile) {
   let cur = normPath2(dir);
@@ -2654,14 +2677,18 @@ function resultsProve(results, docsOnly) {
 }
 var HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/;
 var MAX_AGE_MS2 = 24 * 36e5;
-var FUTURE_SLACK_MS = 5 * 6e4;
-function stampProves(raw, head, body, now) {
+var FUTURE_SLACK_MS2 = 5 * 6e4;
+function stampProves(raw, head, body, now, voidRaw = null) {
   if (raw === null || body === null) return false;
   try {
     const s = JSON.parse(raw);
+    if (voidRaw !== null) {
+      const m = JSON.parse(voidRaw);
+      if (m !== null && typeof m === "object" && m.void === true && !(Date.parse(String(s.at)) > Date.parse(String(m.at)))) return false;
+    }
     const age = now - Date.parse(String(s.at));
     const docsOnly = s.cr_skipped === true && s.cr_skip_reason === "docs-only" && s.cr_docs_only === true && s.docs_verified === true;
-    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly);
+    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS2 && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly);
   } catch {
     return false;
   }
@@ -2836,10 +2863,10 @@ function readCopyRe(deps) {
   const store = escRe(norm(decisionsPath2(deps.env)));
   return new RegExp(`\\b(?:cp|copy|copy-item)\\s+(?:-(?:[frpavinu]{1,4}|-?(?:force|recurse|recursive|verbose|confirm|whatif))\\s+)*["']?(?:(?:[^\\s"';|&]*\\/)?ccv3-mods\\/+decisions\\.json|${store})["']?(?=\\s+[^\\s;|&])`, "gi");
 }
-var STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
-var STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
+var STORE_CODE_RE = /[\\/]lib[\\/](?:decisions|stamp-keep)\.mjs/i;
+var STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|decisionDropCarried|writeCarriedStamp|carryPrepare|carryFromCwd)\b/;
 var WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
-var CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
+var CODE_SIGNAL_RE = /\b(?:node(?:\.exe)?|bun|tsx|ts-node)\b[^|;&\n]*?(?:\s["']?-e\b|\s["']?--eval\b|\s["']?-p\b|\s["']?--print\b|--input-type)|\bdeno(?:\.exe)?\s+(?:eval\b|run\s+-(?:\s|$))|\bnode(?:\.exe)?\s+-(?:\s|$)|\bimport\s*\(|\brequire\s*\(/i;
 var WRITE_VERB_RE = /\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 var COMMIT_MESSAGE_RE = /(?<=(?:^|[;&|\n(])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|"'`$]*[ \t]+)*)(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
 var STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*([^\s;&|<>()]*)/g;
@@ -2895,7 +2922,7 @@ function cwdStoreWrite(text, deps, cwd) {
 var READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 var CODE_CAN_WRITE_RE = new RegExp([
   "write|append|copy|rename|unlink|\\brm|truncate|open|link|mkdir|chmod|chown|utimes|stream|child_process|spawn|exec|eval|\\bFunction\\b|import\\s*\\(|\\bflags?\\b|O_[A-Z]",
-  "process\\.binding|decisions\\.mjs|decisionRecord|offerWrite|decisionUse|missBump|fetch|https?:",
+  "process\\.binding|decisions\\.mjs|stamp-keep|decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|decisionDropCarried|writeCarriedStamp|carryPrepare|carryFromCwd|fetch|https?:",
   `\\brequire\\s*\\(\\s*(?!["'](?:(?:node:)?fs|[^"']*decisions\\.json)["']\\s*\\))`,
   "[\"'`]\\s*\\+|\\+\\s*[\"'`]|\\$\\{|\\[\\s*[\"'`]"
 ].join("|"), "i");
@@ -3616,9 +3643,9 @@ var quotesToSpaces = (view) => view.replace(/["']/g, " ");
 var PLAIN_QUOTED_CD = /(^|[;&|\r\n(]\s*)((?:cd|chdir)\s+)"(?![A-Za-z]:)([^\s"'%$`^()&|;<>\r\n]+)"(?=\s*(?:$|[;&|\r\n)]))/gi;
 var plainCdUnquoted = (view) => {
   if (view.includes("^")) return view;
-  return view.replace(PLAIN_QUOTED_CD, (match, lead, cd, path4, offset) => {
+  return view.replace(PLAIN_QUOTED_CD, (match, lead, cd, path5, offset) => {
     const quotesBefore = (view.slice(0, offset).match(/"/g) ?? []).length;
-    return quotesBefore % 2 === 0 ? `${lead}${cd} ${path4} ` : match;
+    return quotesBefore % 2 === 0 ? `${lead}${cd} ${path5} ` : match;
   });
 };
 function pushCallsIn(raw, cmdExe = false, kinds = PUSH_KINDS, relax = false) {
@@ -4697,8 +4724,9 @@ function standingYes(input, deps, dir, branch, head) {
     const top = deps.git(dir, ["rev-parse", "--show-toplevel"]);
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return false;
     const body = deps.readFile(resolve3(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
-    const stamp = deps.readFile(join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json"));
-    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(head), head);
+    const stampFile = join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json");
+    const stamp = deps.readFile(stampFile);
+    return stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`)) && hasGoRow(deps.goRows(head), head);
   } catch {
     return false;
   }
@@ -4731,10 +4759,10 @@ function landRepoOf(text, deps, dir) {
   const repo = repos[0];
   if (hasUnexpandedPart(repo) || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repo)) return bad(`-Repo ${repo.slice(0, 60)} is not a literal owner/name`);
   if (repo === CCV3_REPO) return {};
-  for (const path4 of paths) {
-    if (hasUnexpandedPart(path4)) return bad("-RepoPath holds a variable or a glob");
-    const url = fetchUrlOf(deps, resolve3(dir, path4), "origin");
-    if (url === null || keyRepo2({ url }) !== repo) return bad(`the origin of -RepoPath ${path4.slice(0, 80)} does not name ${repo}`);
+  for (const path5 of paths) {
+    if (hasUnexpandedPart(path5)) return bad("-RepoPath holds a variable or a glob");
+    const url = fetchUrlOf(deps, resolve3(dir, path5), "origin");
+    if (url === null || keyRepo2({ url }) !== repo) return bad(`the origin of -RepoPath ${path5.slice(0, 80)} does not name ${repo}`);
   }
   return { repo };
 }
@@ -5828,7 +5856,7 @@ function runGate(run) {
     worker.on("exit", (code) => broke(`exit ${String(code)} with no answer`));
   });
 }
-function makeGit(opts = {}) {
+function makeGit2(opts = {}) {
   const now = opts.now ?? Date.now;
   const spawn2 = opts.spawn ?? ((_cmd, args, o) => spawnSync2("git", args, o));
   const exists = opts.exists ?? existsSync5;
@@ -5848,10 +5876,10 @@ function realDeps(opts = {}) {
   const clock = run.now ?? Date.now;
   let registry = null;
   return {
-    git: makeGit(run),
+    git: makeGit2(run),
     scanLeft: () => t0 + HOOK_BUDGET_MS - clock(),
     gateLeft: () => t0 + GATE_TOTAL_MS - clock(),
-    appGit: makeGit({ ...run, deadline: t0 + HOOK_BUDGET_MS }),
+    appGit: makeGit2({ ...run, deadline: t0 + HOOK_BUDGET_MS }),
     readFile: (p) => {
       try {
         return existsSync5(p) ? readFileSync8(p, "utf8") : null;
@@ -5863,7 +5891,7 @@ function realDeps(opts = {}) {
     home: homedir6(),
     tapScope: { registry: () => registry ??= readRegistry({ env: process.env }) },
     // The push scan: the ids come from the primary checkout of the folder being pushed (the dataset is git-ignored, so a worktree has none).
-    holdoutIds: (dir) => loadHoldoutIds(primaryRootOf(makeGit(run), dir)),
+    holdoutIds: (dir) => loadHoldoutIds(primaryRootOf(makeGit2(run), dir)),
     answerKeyHits: answerKeyHitsOf2,
     goRows: (head) => readGoRows(homedir6(), head)
   };
@@ -5941,7 +5969,7 @@ async function main2() {
     console.log(big);
     return;
   }
-  const text = await runGate({ raw, start, spawnWorker: (r, s) => new Worker(fileURLToPath3(import.meta.url), { workerData: { raw: r, start: s } }) });
+  const text = await runGate({ raw, start, spawnWorker: (r, s) => new Worker(fileURLToPath4(import.meta.url), { workerData: { raw: r, start: s } }) });
   process.stdout.write(`${text}
 `, () => process.exit(0));
 }
@@ -6008,7 +6036,7 @@ export {
   isPushOnlyLabel,
   isReadyLabel,
   isShipLabel,
-  makeGit,
+  makeGit2 as makeGit,
   parseErrorDenies,
   pushShapesOf,
   pwshWalkerNeeded,

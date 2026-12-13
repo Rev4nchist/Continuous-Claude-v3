@@ -22,6 +22,8 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { withLock } from './file-lock.mjs';
+import { makeGit, replaceRefusal } from './stamp-keep-git.mjs';
+import { carryPrepare, localForkMain, seamsOf, voidMarkerOf, writeCarriedStamp } from './stamp-keep.mjs';
 
 /** The env var that moves the store (tests). */
 export const DECISIONS_ENV = 'CCV3_DECISIONS_FILE';
@@ -238,6 +240,13 @@ function prune(store, now) {
     for (const [id, row] of Object.entries(group)) {
       if (!(now - Date.parse(row?.at) <= MAX_AGE_MS)) delete group[id];
     }
+  }
+  // The carries section (card prepr-stamp-disjoint-merge) has its own 24 hour cap, judged on every update of the store (counsel E1), not only on the next carry.
+  if (isPlain(store.carries)) {
+    for (const [id, row] of Object.entries(store.carries)) {
+      if (!(now - Date.parse(row?.carriedAt) <= 24 * 3600 * 1000)) delete store.carries[id];
+    }
+    if (Object.keys(store.carries).length === 0) delete store.carries;
   }
 }
 
@@ -529,6 +538,140 @@ export function dropKey({ steps, key, landPick = false } = {}) {
       }
     }
     return { ok: true, dropped };
+  }, { strict: true });
+}
+
+/** The steps a carry moves from one head to the next (card prepr-stamp-disjoint-merge). Never open-pr, paid-round or cli-skip. */
+const CARRY_STEPS = Object.freeze(['review', 'land']);
+const CARRY_MAX_AGE_MS = 24 * 3600 * 1000;
+
+/** The in-lock re-checks must finish inside this bound (counsel T5): the store lock serves every session's taps. A miss refuses the carry and releases the lock. */
+const IN_LOCK_DEADLINE_MS = 8000;
+
+/**
+ * decisionCarry({ cwd, fromHead, toHead, key?, bodySha?, deps? }) -> { ok: true, carried: [step] } | { ok: false, reason }. The writer of the carry (stamp-keep.mjs carryFromCwd calls it).
+ * It does NOT trust its caller. Two phases (counsel T2-B, E4, T5):
+ *   1. NO lock held: carryPrepare (stamp-keep.mjs) reads the stamp, the open PR on GitHub (the key is the PR number, the body hash is the hash of the PR body on GitHub), fork main (ls-remote,
+ *      GitHub and the local ref must agree) and runs the whole predicate: merge chain, merge-trees, second parents, card files, deny floor, import closure, gate table. A `key` or `bodySha` of
+ *      the caller is only a cross-check and must equal what was read. Any `mainSha` or verdict of the caller is ignored.
+ *   2. The stamp lock, then the store lock: only LOCAL re-checks, each git call bounded (5 s) and the whole phase bounded (IN_LOCK_DEADLINE_MS): HEAD, branch, no replace ref or merge driver, the local
+ *      fork/main ref still equals the pre-read, and no stamp.void marker newer than the stamp. Then the rows and the stamp move.
+ * A step is carried only when its row exists at `fromHead`, is not priced (capCentsOfLabel), has a tap time under 24 hours old (E1: a carry never renews a clock), and the new head has no row and no
+ * open offer for that step (a newer word of Dave stays). The old row moves WHOLE into the `carries` section (own age cap, read by no gate; pruned on every update); the row at the new head is a copy
+ * with the same `at`, `tapAt`, `entry`, `tree` and `nonce` plus `carriedFrom` (E-1: pre-pr drops it through decisionDropCarried when its own run at that head fails or voids). The log line
+ * (kind `carry`) is written BEFORE the rows move. Run twice, it moves nothing. `deps` are test seams, honored only inside node --test.
+ */
+export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: callerBody, deps = {} } = {}) {
+  const isHead = (h) => /^[0-9a-f]{40}$/.test(String(h));
+  if (!isHead(fromHead) || !isHead(toHead) || fromHead === toHead || !isText(cwd)) return { ok: false, reason: 'bad-carry: two different 40-hex heads and a folder are needed' };
+  const D = seamsOf(deps);
+  const prep = carryPrepare({ cwd, fromHead, toHead, deps });
+  if (!prep.ok) return { ok: false, reason: /^(?:not-|no stamp|the stamp file|no open PR|the PR head)/.test(prep.why) ? prep.why : `predicate: ${prep.why}` };
+  if (callerKey !== undefined && callerKey !== prep.key) return { ok: false, reason: `key: ${callerKey} is not the key of the open PR (${prep.key})` };
+  if (callerBody !== undefined && callerBody !== prep.bodySha) return { ok: false, reason: 'body: the body hash of the caller is not the hash of the PR body on GitHub' };
+  const key = prep.key;
+  (D.beforeLock ?? D.beforeWrite)?.(); // test seam: time passes between the pre-read and the locks
+  const locked = withLock(prep.stampFile, { lockWaitMs: D.lockWaitMs ?? 5000 }, () => {
+    let again;
+    try { again = readFileSync(prep.stampFile, 'utf8'); } catch { return { ok: false, reason: 'stamp-changed: the stamp is gone between the check and the lock' }; }
+    if (again !== prep.stampText) return { ok: false, reason: 'stamp-changed: the stamp changed between the check and the write' };
+    const moved = update((store) => {
+      const git = makeGit(cwd, { deadline: Date.now() + (D.inLockDeadlineMs ?? IN_LOCK_DEADLINE_MS) });
+      const failed = (r, what) => (r.ok ? null : { ok: false, reason: `${/deadline|timeout/.test(r.err ?? '') ? 'deadline' : 'git'}: ${what} (${r.err || 'failed'})` });
+      const headNow = git(['rev-parse', 'HEAD']);
+      if (failed(headNow, 'HEAD')) return failed(headNow, 'HEAD');
+      if (headNow.stdout.trim().toLowerCase() !== toHead) return { ok: false, reason: 'not-head: the folder HEAD is not the new head' };
+      const branch = git(['branch', '--show-current']);
+      if (failed(branch, 'branch')) return failed(branch, 'branch');
+      if (branch.stdout.trim() !== prep.stamp.branch) return { ok: false, reason: 'not-branch: the branch changed since the check' };
+      const refusal = replaceRefusal(git);
+      if (refusal) return { ok: false, reason: `predicate: git history cannot be trusted: ${refusal}` };
+      const local = localForkMain(git);
+      if (local !== prep.mainSha) return { ok: false, reason: `predicate: the local fork/main ref (${String(local).slice(0, 8)}) moved after the pre-read (${prep.mainSha.slice(0, 8)}): run again` };
+      // The marker is read again right before the rows move, after all git work (counsel T4-B): a pre-pr run that could not take the stamp lock voids this stamp.
+      const marker = voidMarkerOf(prep.stampFile);
+      if (marker && !(Date.parse(prep.stamp.at) > marker.at)) return { ok: false, reason: 'predicate: the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void)' };
+      const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
+      const now = Date.now();
+      const todo = [];
+      for (const step of CARRY_STEPS) {
+        const from = idOf({ step, key, head: fromHead });
+        const to = idOf({ step, key, head: toHead });
+        const row = store.decisions[from];
+        if (!row || typeof row.label !== 'string' || capCentsOfLabel(row.label) !== null) continue;
+        if (!(now - Date.parse(row.tapAt ?? row.at) <= CARRY_MAX_AGE_MS)) continue; // E1: a tap older than the stamp is not kept alive by a carry
+        if (store.decisions[to] || store.offers[to]?.open === true) continue;
+        todo.push({ step, from, to, row });
+      }
+      if (todo.length === 0) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: true, carried: [] }; }
+      const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, ...parseKey(key), from: fromHead, to: toHead, steps: todo.map((x) => x.step), merges: prep.merges, main: prep.mainSha });
+      if (logged.ok !== true) return { ok: false, reason: `carry-log: ${logged.reason}` };
+      for (const x of todo) {
+        carries[x.from] = { ...x.row, carriedTo: toHead, carriedAt: new Date(now).toISOString() };
+        store.decisions[x.to] = { ...x.row, carriedFrom: fromHead };
+        delete store.decisions[x.from];
+      }
+      return { ok: true, carried: todo.map((x) => x.step) };
+    }, { strict: true });
+    if (!moved.ok) return moved;
+    if (D.crashAfter === 'store') return { ok: false, reason: 'stopped after the store update (test)' };
+    // Seat review, item D: a stamp that cannot be written after the rows moved must not leave the Land tap at the new head and the stamp at the old one. The rows go back.
+    try {
+      if (D.failStampWrite) throw new Error('the stamp write failed (test)');
+      writeCarriedStamp({ stampFile: prep.stampFile, stamp: prep.stamp, head: toHead });
+    } catch (err) {
+      return { ok: false, reason: undoCarry({ key, fromHead, toHead, steps: moved.carried, err }) };
+    }
+    return moved;
+  });
+  if (locked?.ok === false && locked.reason === 'lock') return { ok: false, reason: 'the stamp lock is held by another process (lock)' };
+  return locked;
+}
+
+/**
+ * The undo of a carry whose stamp write failed (seat review, item D): the copies at the new head go and the whole rows come back from `carries` to the old head.
+ * Returns the reason text of the failed carry. When the undo itself fails, the carried rows at the new head are dropped as a last step and the text says so.
+ */
+function undoCarry({ key, fromHead, toHead, steps, err }) {
+  const what = `stamp-write: the stamp could not be written (${String(err?.message ?? err).split('\n')[0]})`;
+  let undone;
+  try {
+    undone = update((store) => {
+      for (const step of steps) {
+        const from = idOf({ step, key, head: fromHead });
+        const to = idOf({ step, key, head: toHead });
+        const kept = store.carries?.[from];
+        if (!kept || store.decisions[to]?.carriedFrom !== fromHead) continue;
+        const { carriedTo: _t, carriedAt: _a, ...row } = kept;
+        store.decisions[from] = row;
+        delete store.decisions[to];
+        delete store.carries[from];
+      }
+      if (isPlain(store.carries) && Object.keys(store.carries).length === 0) delete store.carries;
+      return { ok: true };
+    }, { strict: true });
+  } catch (e) { undone = { ok: false, reason: String(e?.message ?? e) }; }
+  if (undone?.ok === true) return `${what}; the rows are back at the old head: run --carry again`;
+  const dropped = decisionDropCarried({ head: toHead });
+  return `${what}; the rows could not be put back (${undone?.reason ?? 'no answer'}), ${dropped.ok ? 'the carried rows at the new head were dropped' : `the drop failed too (${dropped.reason})`}: tap again at the new head, or run --carry again`;
+}
+
+/**
+ * decisionDropCarried({ head }) -> { ok: true, dropped } | { ok: false, reason }. Removes the rows at `head` that a carry put there (they carry `carriedFrom`). pre-pr calls it when its own run at
+ * that head FAILs or cannot write the stamp (counsel E-1): a carried review pick or Land tap must not outlive a failing run at the head it was carried to. A row that Dave tapped at that head
+ * has no `carriedFrom` and stays.
+ */
+export function decisionDropCarried({ head } = {}) {
+  if (!/^[0-9a-f]{40}$/i.test(String(head))) return { ok: false, reason: 'bad-head' };
+  const h = String(head).toLowerCase();
+  const carriedAt = (store) => Object.keys(store.decisions).filter((id) => id.split('\n')[2] === h && isText(store.decisions[id]?.carriedFrom));
+  // Seat review, item A: a drop with nothing to drop must not lock or rewrite the store (every failing pre-pr run calls this, and the store is Dave's live one). An unreadable store still goes on to update(), which refuses it.
+  const peek = readStoreStrict(decisionsPath());
+  if (peek.store && carriedAt(peek.store).length === 0) return { ok: true, dropped: 0 };
+  return update((store) => {
+    const ids = carriedAt(store);
+    for (const id of ids) delete store.decisions[id];
+    return { ok: true, dropped: ids.length };
   }, { strict: true });
 }
 

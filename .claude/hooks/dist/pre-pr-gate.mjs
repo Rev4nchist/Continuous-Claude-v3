@@ -136,9 +136,9 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
     const target = targetOf(input, tool);
     if (target) entry.target = target;
     if (typeof opts.command === "string" && opts.command) entry.command = commandHead(opts.command);
-    const path2 = guardLogPath(env);
-    mkdirSync(dirname(path2), { recursive: true, mode: 448 });
-    appendFileSync(path2, JSON.stringify(entry) + "\n", { mode: 384 });
+    const path3 = guardLogPath(env);
+    mkdirSync(dirname(path3), { recursive: true, mode: 448 });
+    appendFileSync(path3, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
   }
 }
@@ -167,9 +167,9 @@ function logGuardError(hook, err, opts = {}) {
     const env = opts.env ?? process.env;
     if (!shouldWrite(env)) return;
     const entry = { ts: (/* @__PURE__ */ new Date()).toISOString(), hook, kind: "error", message: errorMessage(err), stack: firstFrame(err), source: guardSource(env) };
-    const path2 = guardLogPath(env);
-    mkdirSync(dirname(path2), { recursive: true, mode: 448 });
-    appendFileSync(path2, JSON.stringify(entry) + "\n", { mode: 384 });
+    const path3 = guardLogPath(env);
+    mkdirSync(dirname(path3), { recursive: true, mode: 448 });
+    appendFileSync(path3, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
   }
 }
@@ -994,7 +994,7 @@ function blankInertQuotesAround(command, tool, openHead) {
 import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync3, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import os from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 
 // ../../scripts/github/lib/file-lock.mjs
 import { randomUUID } from "node:crypto";
@@ -1027,8 +1027,8 @@ function staleContent(lock, lockStaleMs) {
   const pid = Number.parseInt(content.split(" ")[0], 10);
   return pidAlive(pid) ? null : content;
 }
-function createExclusive(path2, token) {
-  const fd = openSync(path2, "wx");
+function createExclusive(path3, token) {
+  const fd = openSync(path3, "wx");
   try {
     writeSync(fd, token);
   } finally {
@@ -1094,6 +1094,19 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
   }
 }
 
+// ../../scripts/github/lib/stamp-keep-git.mjs
+var NULL_FILE = process.platform === "win32" ? "NUL" : "/dev/null";
+
+// ../../scripts/github/lib/stamp-keep.mjs
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+var HERE = path.dirname(fileURLToPath(import.meta.url));
+var SCRIPT_ROOT = path.resolve(HERE, "..", "..", "..");
+var STAMP_MAX_AGE_MS = 24 * 3600 * 1e3;
+var FUTURE_SLACK_MS = 5 * 60 * 1e3;
+var require2 = createRequire(import.meta.url);
+
 // ../../scripts/github/lib/decisions.mjs
 var DECISIONS_ENV = "CCV3_DECISIONS_FILE";
 var STEPS = Object.freeze(["ship", "open-pr", "review", "land", "paid-round", "cli-skip", "ready"]);
@@ -1107,7 +1120,7 @@ var accountHome = () => {
     return os.homedir();
   }
 };
-var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
 var PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 var repoSpelling = (repo) => {
   if (repo === null || repo === "") return REPO;
@@ -1157,6 +1170,12 @@ function prune(store, now) {
       if (!(now - Date.parse(row?.at) <= MAX_AGE_MS)) delete group[id];
     }
   }
+  if (isPlain(store.carries)) {
+    for (const [id, row] of Object.entries(store.carries)) {
+      if (!(now - Date.parse(row?.carriedAt) <= 24 * 3600 * 1e3)) delete store.carries[id];
+    }
+    if (Object.keys(store.carries).length === 0) delete store.carries;
+  }
 }
 function readStoreStrict(file) {
   let text;
@@ -1176,7 +1195,7 @@ function readStoreStrict(file) {
 }
 function update(fn, { strict = false } = {}) {
   const file = decisionsPath();
-  mkdirSync3(path.dirname(file), { recursive: true });
+  mkdirSync3(path2.dirname(file), { recursive: true });
   const locked = withLock(file, {}, () => {
     let store;
     if (strict) {
@@ -1245,6 +1264,8 @@ function paidRowFrom(store, { key, head, row }) {
   store.decisions[idOf({ step: "paid-round", key, head })] = { label: stamp.label, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
 }
+var CARRY_STEPS = Object.freeze(["review", "land"]);
+var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 
 // src/shared/decisions-store.ts
 var decisionRead2 = decisionRead;
@@ -1289,7 +1310,7 @@ var STAMP_REL = ".claude/cache/pre-pr/stamp.json";
 var PATHWAY_REL = ".claude/cache/pre-pr/pathway.json";
 var CONFIG_REL2 = "review-router.config.json";
 var MAX_STAMP_AGE_MS = 24 * 36e5;
-var FUTURE_SLACK_MS = 5 * 6e4;
+var FUTURE_SLACK_MS2 = 5 * 6e4;
 var GIT_TIMEOUT_MS = 2e3;
 var ALLOWED_SKIP_REASONS = /* @__PURE__ */ new Set(["cli-missing", "cli-cap"]);
 var DC = "mcp__plugin_desktop-commander_desktop-commander__";
@@ -1434,8 +1455,8 @@ function bodyFilesOf(command) {
   return sources.flatMap((re) => [...command.matchAll(new RegExp(re.source, "g"))].map((m) => m.slice(1).find((g) => g !== void 0) ?? ""));
 }
 function bodyFileOf(command) {
-  const path2 = bodyFilesOf(command)[0];
-  return path2 !== void 0 && path2 !== "-" ? path2 : null;
+  const path3 = bodyFilesOf(command)[0];
+  return path3 !== void 0 && path3 !== "-" ? path3 : null;
 }
 var OPEN_HEAD = /^\s*gh\s+(?:pr\s+create|api)(?=\s|$)/i;
 var bodyViewOf = (command, tool) => blankInertQuotesAround(command, tool, OPEN_HEAD);
@@ -1498,13 +1519,13 @@ function stampRoots(deps, dir, root, branch) {
   const r = deps.git(dir, ["worktree", "list", "--porcelain"]);
   if (r.status !== 0) return roots;
   for (const block of r.stdout.split(/\r?\n\r?\n/)) {
-    const path2 = /^worktree (.+)$/m.exec(block)?.[1];
+    const path3 = /^worktree (.+)$/m.exec(block)?.[1];
     const ref = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
-    if (path2 && ref === branch && !roots.includes(path2.trim())) roots.push(path2.trim());
+    if (path3 && ref === branch && !roots.includes(path3.trim())) roots.push(path3.trim());
   }
   return roots;
 }
-function stampProblem(raw, head, now, body, flagDecided = () => false) {
+function stampProblem(raw, head, now, body, flagDecided = () => false, voidRaw = null) {
   if (raw === null) return "no stamp. The pre-PR check has not passed in this checkout";
   let s;
   try {
@@ -1518,7 +1539,18 @@ function stampProblem(raw, head, now, body, flagDecided = () => false) {
   if (!Number.isFinite(at)) return "the stamp has no valid time";
   if (o.head.toLowerCase() !== head.toLowerCase()) return `the stamp is for commit ${o.head.slice(0, 7)}, the head being opened is ${head.slice(0, 7)}`;
   if (now - at > MAX_STAMP_AGE_MS) return "the stamp is older than 24 hours";
-  if (at - now > FUTURE_SLACK_MS) return "the stamp time is in the future";
+  if (at - now > FUTURE_SLACK_MS2) return "the stamp time is in the future";
+  if (voidRaw !== null) {
+    let markerAt = Number.NaN;
+    let isMarker = true;
+    try {
+      const m = JSON.parse(voidRaw);
+      if (m === null || typeof m !== "object" || m.void !== true) isMarker = false;
+      else markerAt = Date.parse(String(m.at));
+    } catch {
+    }
+    if (isMarker && (!Number.isFinite(markerAt) || !(at > markerAt))) return "the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void). Run pre-pr.mjs again";
+  }
   const reason = String(o.cr_skip_reason);
   const waitKnown = reason === "rate-limited" && typeof o.cr_retry_minutes === "number" && o.cr_retry_minutes > 0;
   const capEarned = reason === "cap" && (typeof o.cr_finished_runs === "number" && o.cr_finished_runs >= 1 || Number.isInteger(o.cr_partial_earned) && o.cr_partial_earned >= 1);
@@ -1711,7 +1743,7 @@ function stampDenyIn(command, deps, ctx, dir) {
       }
       return false;
     };
-    return { problem: stampProblem(deps.readFile(join5(r, STAMP_REL)), head, deps.now(), body, decided), relied };
+    return { problem: stampProblem(deps.readFile(join5(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join5(r, STAMP_REL)}.void`)), relied };
   });
   const passed = checks.find((c) => c.problem === null);
   if (!passed) return rule("stamp", checks[0]?.problem ?? "no stamp");
@@ -1847,17 +1879,17 @@ var GIT_FIX = "Fix: install Git for Windows (https://git-scm.com/download/win) o
 function gitNotFound(detail) {
   return Object.assign(new Error(`git not found on PATH: ${detail}. ${GIT_FIX}`), { code: GIT_NOT_FOUND });
 }
-function runnableFile(path2, platform = process.platform) {
+function runnableFile(path3, platform = process.platform) {
   try {
-    if (!statSync3(path2).isFile()) return false;
-    if (platform !== "win32") accessSync(path2, constants.X_OK);
+    if (!statSync3(path3).isFile()) return false;
+    if (platform !== "win32") accessSync(path3, constants.X_OK);
     return true;
   } catch {
     return false;
   }
 }
 function resolveGit(env = process.env, exists, platform = process.platform) {
-  exists ??= (path2) => runnableFile(path2, platform);
+  exists ??= (path3) => runnableFile(path3, platform);
   const win = platform === "win32";
   const p = win ? win32 : posix;
   const exe = win ? "git.exe" : "git";
@@ -1878,7 +1910,7 @@ function resolveGit(env = process.env, exists, platform = process.platform) {
     }
   }) ?? null;
 }
-function makeGit(spawn = spawnSync, env = process.env, gitPath) {
+function makeGit2(spawn = spawnSync, env = process.env, gitPath) {
   const asked = Number(env.PRE_PR_GATE_GIT_TIMEOUT_MS);
   const timeout = Number.isFinite(asked) && asked > GIT_TIMEOUT_MS ? asked : GIT_TIMEOUT_MS;
   let resolved = gitPath;
@@ -1914,7 +1946,7 @@ function makeErrorLogger(env = process.env) {
 }
 function realDeps() {
   return {
-    git: makeGit(),
+    git: makeGit2(),
     readFile: (p) => {
       try {
         return readFileSync4(p, "utf8");
@@ -1960,7 +1992,7 @@ export {
   headBranchOf,
   isCcv3Remote,
   makeErrorLogger,
-  makeGit,
+  makeGit2 as makeGit,
   namedRepo,
   resolveGit,
   runnableFile

@@ -16,7 +16,7 @@
     "coordination-release.ts": "67367601f55b6df348588447f3a55fc6f76c94bb70e990318a55c0175c89e609",
     "ctx-cycle-guard.ts": "70604395d229137870c10a0bc974474a157050c94596929cc2bef9a93a278110",
     "dc-config-guard.ts": "0626f183b185020008505da78a626735bc21d57f9f5c8ffb4499a3f40ca9a434",
-    "decision-gate.ts": "d330f46197669581ab8c7521ede6150e324e78300ed6e107ad978504b2167801",
+    "decision-gate.ts": "64a39ce8274769aada9df5d2c810562e37ad90d24fdb377be97931cf35a05faa",
     "decision-ledger.ts": "0fe08f4b5def25b8e1fc5b41c7fbdb1b848987df04d3248641b6a19bf06b360d",
     "destructive-command-guard.ts": "e4aea4d640910e2952329751487ba03bb01b12449b768db7c3b65c2748cd946c",
     "epistemic-reminder.ts": "8f17424db2cfebe548bcca4400512f2565947f2b090fab337495de0ffb4aa311",
@@ -74,7 +74,7 @@
     "pre-compact-extract.ts": "9fab98493b62f439d622285a6ecdb1b37ba69279b2183a063d71c75016f1bee1",
     "pre-compact-lane-note.ts": "ddf03acf9e14381ed283c686e7e479273318ba6240eadc0a7d3ea6191a242574",
     "pre-plan-memory.ts": "70ef045af4710a7fdc2e23d507b3a61f1c97cbc46b8f475b59c70706a48f6e4a",
-    "pre-pr-gate.ts": "55278cac599fdbbe3542905239e8a873ad0c38ef4842bcfe9dd79bef584bbf12",
+    "pre-pr-gate.ts": "2a887e660ad733b75c88d4ecf90bdeb278d63270bc5821d1dfdebd72fd94405e",
     "pre-tool-knowledge.ts": "a350de11ca8b57fbc01a9bd5f9f5bcc7d7e3f92406deddb8b5288d51949cbded",
     "prompt-submit.ts": "f394447978a1cb1ca607d517a932c37af7690c30149b14c9003587a06f988a0d",
     "release-claim.ts": "72838b212ea4078c62c7a968f6be55af0763024b45e465dd0bd39d3e5b62d5ab",
@@ -112,7 +112,7 @@
     "shared/db-utils-pg.ts": "0fcf1b7ca2a369cbb6f4234e6d2c129b701cc7b606a35afe4d550977a9f2627d",
     "shared/db-utils.ts": "84cc10b397f44fd3ab2782463de896ea2f2ce0b232995be7b0c6a2a0ebb10a48",
     "shared/decisions-store.ts": "77b79db10ddf0bfc43c9a4c932d73b108e17176d9205cedc10edd77724315481",
-    "shared/destructive-classifier.ts": "a7bf9fa6a88dce0bd181ad7d208281e9eb38ba70a32698ebb4e1d78b2ade4653",
+    "shared/destructive-classifier.ts": "c75ec93889587e42b21f2aa40560899cb2d76e60d3a1ccdcbfee887a47373dd8",
     "shared/dist-freshness.ts": "81266efb6d6878c4297fe7c8c5c3c3e71cf9f62fbd183ef5772f60a30dd9dc73",
     "shared/doc-heredoc.ts": "8b21641c587f76b60828bca241f7fdeefbdb988fb5513f15c1114a5ece48c655",
     "shared/done-proof.ts": "cd8fbdb11a5b63ff68c44765fbf0272e2f2a7b85234827908a71c96f3b0b081c",
@@ -187,7 +187,7 @@
     "shared/skill-router-types.ts": "3c4f9be674b7a75273c983a249a90bb4e90d445fcb448e0b62bf953dfe8ccf9c",
     "shared/skill-usage.ts": "6ae31c8b1e69c2e137c9acb5d9534acb614c6e2230219665d4159c6a9695f205",
     "shared/spec-context.ts": "ac776eb62afb95abe765f209d872cf9bb0e83e760ed18431ccca2faa9165605f",
-    "shared/standing-open.ts": "ea05bdfda561f9c942598e3eb2b1fdf113405528e9679bf50364f5e898e713bf",
+    "shared/standing-open.ts": "866a9ca49ff4e1251cd7eeeede20c1f57e13101693014bc609eda545ada5d086",
     "shared/subagent-write.ts": "c3e2961980d3aefb78011085360b055db389de8833d3c52e5d38746afc3259b3",
     "shared/tap-scope.ts": "3796dfbee98250099a73b04ad7166bf6abda1e499b8ee3ea9197e08bde0e8fb1",
     "shared/task-detector.ts": "0670520cfd1e4006084e6a6bb168974323bed7b2c40c2276bdc57905a4f0aa2f",
@@ -229,7 +229,7 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "33252b17f2755d0ace178820a8483d40e5354a0f9e7749ab041eef54f3825577"
+      "sha256": "57854b2fc89823c124a7978920f691342ad171aba37044986f529a569af256a4"
     },
     "scripts/github/lib/file-lock.mjs": {
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"
@@ -239,6 +239,12 @@
     },
     "scripts/github/lib/repo-identity.mjs": {
       "sha256": "e0d573f05d6fe3dc403fe179f398fbef97c4c8273d2c58644c64e2a15357feb3"
+    },
+    "scripts/github/lib/stamp-keep-git.mjs": {
+      "sha256": "33e30f2d421124162c545ba5e693215bf541aac85d51619f58ff68406f9f65b4"
+    },
+    "scripts/github/lib/stamp-keep.mjs": {
+      "sha256": "560c43c8c2b29a896693ada6c31949b41c58f6de9e952b93589c92c833e3af43"
     },
     "scripts/ratchets/lib/review-md.mjs": {
       "sha256": "7aa0e85a921cd543a0dd42f2eef50b6a5c5d265d41ca01e7750fb47fad511cdc"
