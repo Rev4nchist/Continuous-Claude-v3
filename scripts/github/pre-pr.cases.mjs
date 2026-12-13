@@ -65,7 +65,7 @@ import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { closeSync, cpSync, existsSync,mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync, unlinkSync } from 'node:fs';
 import nodeFs from 'node:fs';
@@ -1299,6 +1299,27 @@ test('T2: the runner streams the child output to the log file as it arrives, rep
   assert.ok(ticks.length >= 1, 'a tick arrived while the child ran');
   assert.ok(ticks.some((t) => t.lastEvent === 'heartbeat' || t.lastEvent === 'review_context'), JSON.stringify(ticks));
   assert.ok(ticks.every((t) => typeof t.elapsedSec === 'number'));
+});
+
+test('T2b: the runner resolves only after the stream file holds the whole stream, even when its write stream commits a chunk one turn late', async () => {
+  // The race of T2 made certain, with no sleep and no retry: the stream commits each chunk in a later turn of the loop (setImmediate),
+  // and the child ends right after its last line. A runner that resolves when the child closes returns before the last chunk is committed.
+  const committed = [];
+  let lastWrite;
+  const written = new Promise((resolve) => { lastWrite = resolve; });
+  const slow = new Writable({
+    decodeStrings: false,
+    write(chunk, _enc, cb) { lastWrite(); setImmediate(() => { committed.push(String(chunk)); cb(); }); },
+  });
+  const child = fakeChild();
+  const run = defaultCrRunner({ cwd: os.tmpdir(), args: REVIEW, timeoutMs: 20_000, streamTo: 'x' }, { spawnFn: () => child, killer: () => {}, tickMs: 1000, openStream: () => slow });
+  child.stdout.write('{"type":"complete","status":"review_completed"}\n');
+  await written; // the runner has handed the last line to the stream
+  child.emit('close', 0);
+  const r = await run;
+  assert.equal(r.status, 0);
+  assert.equal(committed.join(''), r.stdout, 'the stream holds the whole output when the runner resolves');
+  assert.match(committed.join(''), /review_completed/);
 });
 
 test('T3: the hard timeout kills a child that does not end, and keeps the partial stream', async () => {
