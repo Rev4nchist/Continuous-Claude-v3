@@ -733,6 +733,22 @@ jobs:
         timeout-minutes: 8
         run: node --test scripts/checks/parser-fixtures.test.mjs
 
+  # Card prepr-stamp-disjoint-merge: the proof of the pre-pr stamp carry (stamp-keep) runs on Linux on the merged head. The file builds real
+  # throwaway git repos (about 100 rows), so it has its own job and a 15 minute bound. The counsel round named CI as the backstop of the carry.
+  stamp-keep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # this job never pushes; keep the git token off disk (zizmor artipacked)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: stamp-keep unit tests (real throwaway git repos)
+        timeout-minutes: 15
+        run: node --test scripts/github/stamp-keep.test.mjs
+
   trivy:
     runs-on: ubuntu-latest
     timeout-minutes: 15
