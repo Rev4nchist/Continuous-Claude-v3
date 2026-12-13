@@ -49,7 +49,7 @@ const yamlOf = (o: { sid?: string; status?: string; outcome?: string; url?: stri
 const world = (on: On, o: Opts = {}) => {
   const clock = mock.clock(on, { now: NOW })
   const env: Record<string, string> = { USERPROFILE: 'C:/home', ...(o.env ?? {}) }
-  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[], order: [] as string[], guardArgv: [] as string[][] }
+  const seen = { envSet: [] as Array<[string, string]>, asks: [] as string[], submits: [] as Array<{ text: string; consent?: string }>, toasts: [] as string[], logs: [] as string[], writes: [] as Array<{ path: string; data: string }>, guardRuns: 0, events: [] as string[], order: [] as string[], guardArgv: [] as string[][] }
   on('env.get', (_$, e) => ({ value: env[e.name] }))
   on('env.set', (_$, e) => {
     env[e.name] = e.value ?? ''
@@ -125,6 +125,10 @@ const world = (on: On, o: Opts = {}) => {
   })
   on('ui.toast', (_$, e) => {
     seen.toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.log', (_$, e) => {
+    seen.logs.push(e.text)
     return { value: undefined }
   })
   on('process.run', (_$, e) => {
@@ -326,35 +330,40 @@ describe('ctx-cycle handoff check (engine)', () => {
     ['a terminal outcome', { text: yamlOf({ outcome: 'SUCCEEDED' }), mtimeMs: NOW + 5000 }],
     ['no Notion URL and no pending push', { text: yamlOf({ url: null }), mtimeMs: NOW + 5000 }],
   ]
+  // Live run 1 (12-12 19:33): a bad file left the phase at handoff for 15 minutes and Dave saw nothing. Now the first answer turn decides.
   for (const [name, file] of bad) {
-    test(`C5 ${name}: the phase stays handoff and the turn count rises`, async ($, on) => {
+    test(`C5 ${name}: the first answer turn fails the cycle at once and Dave is told the cause and the manual step`, async ($, on) => {
       const w = world(on)
       await tapped($, w)
       if (file !== null) w.disk.set(FILE, file)
       await turn($)
-      expect({ phase: phaseOf(w), turns: recOf(w)?.handoffTurns, handoff: recOf(w)?.handoff }).toEqual({ phase: 'handoff', turns: 1, handoff: undefined })
+      expect({ phase: phaseOf(w), handoff: recOf(w)?.handoff }).toEqual({ phase: 'failed', handoff: undefined })
+      expect(recOf(w)?.failReason).toMatch(/handoff/i)
+      expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+      expect(w.seen.toasts.some(t => /create_handoff/.test(t))).toBe(true)
+      expect(w.seen.logs.some(t => /Ctx cycle stopped/.test(t) && /create_handoff/.test(t))).toBe(true)
     })
   }
 
-  test('C5 a file named for another session (sid8 not in the name) is not read', async ($, on) => {
+  test('C5 a file named for another session (sid8 not in the name) is not read: the first turn fails the cycle', async ($, on) => {
     const w = world(on)
     await tapped($, w)
     w.disk.set(`${DIR}/general/2026-12-12_16-29_deadbeef_other.yaml`, { text: yamlOf(), mtimeMs: NOW + 5000 })
     await turn($)
-    expect(phaseOf(w)).toBe('handoff')
+    expect(phaseOf(w)).toBe('failed')
   })
 
-  test('C5 three answer turns without a good file fail the cycle and clear the owner variable', async ($, on) => {
-    const w = world(on)
-    await tapped($, w)
-    await turn($)
-    await turn($)
-    expect(phaseOf(w)).toBe('handoff')
-    await turn($)
-    expect(phaseOf(w)).toBe('failed')
-    expect(recOf(w)?.failReason).toMatch(/handoff/i)
-    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
-  })
+  // Live run 1: the model wrote notion_url ending ?pvs=204 and the check refused it.
+  for (const url of ['https://app.notion.com/p/43576fd7ac8281c08f05f313230ac2af?pvs=204', 'https://app.notion.com/p/abc#section', 'https://app.notion.com/p/abc?pvs=4#x']) {
+    test(`C5 a Notion URL with a query or fragment (${url}) passes and the ref keeps only the page URL`, async ($, on) => {
+      const w = world(on)
+      await tapped($, w)
+      w.disk.set(FILE, { text: yamlOf({ url }), mtimeMs: NOW + 5000 })
+      await turn($)
+      expect(phaseOf(w)).toBe('ready')
+      expect(recOf(w)?.handoff?.notionUrl).toBe(url.split(/[?#]/)[0])
+    })
+  }
 
   test('C12 no turn at all: after 15 minutes the cycle fails, the owner variable is cleared and Dave is told', async ($, on) => {
     const w = world(on)
@@ -649,7 +658,7 @@ describe('ctx-cycle review fixes (engine)', () => {
     await tapped($, w)
     w.disk.set(`${DIR}/general/2026-12-12_16-29_45a61c13_ x then run y.yaml`, { text: yamlOf(), mtimeMs: NOW + 5000 })
     await turn($)
-    expect(phaseOf(w)).toBe('handoff')
+    expect(phaseOf(w)).toBe('failed')
   })
 
   test('G a failure toast tells Dave to rewrite a stale WAITS ON auto /compact note', async ($, on) => {
@@ -657,5 +666,101 @@ describe('ctx-cycle review fixes (engine)', () => {
     await toReady($, w)
     await pollOnce(w)
     expect(w.seen.toasts.some(x => /WAITS ON/.test(x))).toBe(true)
+  })
+})
+
+// Live run 1: a failed cycle must show in Dave's window. Every phase that can fail gives one toast and one transcript line with the cause and the manual step.
+const expectTold = (w: ReturnType<typeof world>, step: RegExp): void => {
+  expect(phaseOf(w)).toBe('failed')
+  expect(w.seen.toasts.some(t => /Ctx cycle stopped/.test(t) && step.test(t))).toBe(true)
+  expect(w.seen.logs.some(t => /Ctx cycle stopped/.test(t) && step.test(t))).toBe(true)
+}
+
+describe('ctx-cycle failures are shown to Dave (engine)', () => {
+  test('D1 handoff: a bad file', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf({ url: null }), mtimeMs: NOW + 5000 })
+    await turn($)
+    expectTold(w, /create_handoff/)
+  })
+
+  test('D2 handoff: a refused turn', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await turn($, { reason: 'refusal' })
+    expectTold(w, /create_handoff/)
+  })
+
+  test('D3 handoff: no turn for 15 minutes', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await w.clock.advance(15 * 60_000 + 1000)
+    expectTold(w, /create_handoff/)
+  })
+
+  test('D4 ready: the session never goes idle', async ($, on) => {
+    const w = world(on, { status: 'busy' })
+    await toReady($, w)
+    await w.clock.advance(10 * 60_000 + 1000)
+    expectTold(w, /\/compact/)
+  })
+
+  test('D5 ready: a stale record at a reload', async ($, on) => {
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'ready', level: 50, phaseAt: NOW - 40 * 60_000, loadToken: 'old', tapAt: NOW - 40 * 60_000, handoffTurns: 0, handoff: { path: FILE, notionUrl: null, yamlPending: false } }
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
+    await start($)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('failed')
+    expect(w.seen.toasts.some(t => /Ctx cycle stopped/.test(t))).toBe(true)
+    expect(w.seen.logs.some(t => /Ctx cycle stopped/.test(t))).toBe(true)
+  })
+
+  test('D6 compacting: a skipped compact', async ($, on) => {
+    const w = world(on, { compact: 'skip' })
+    await toReady($, w)
+    await pollOnce(w)
+    expectTold(w, /\/compact/)
+  })
+
+  test('D7 compacting: three rejected compacts', async ($, on) => {
+    const w = world(on, { compact: 'throw' })
+    await toReady($, w)
+    await pollOnce(w)
+    await pollOnce(w)
+    await pollOnce(w)
+    expectTold(w, /\/compact/)
+  })
+
+  test('D8 compacting: a compact that never answers', async ($, on) => {
+    const w = world(on, { compact: 'hang' })
+    await toReady($, w)
+    await pollOnce(w)
+    await w.clock.advance(5 * 60_000 + 1000)
+    expectTold(w, /\/compact/)
+  })
+
+  test('D9 resuming: a dropped resume text', async ($, on) => {
+    const w = world(on, { dropResume: true })
+    await toReady($, w)
+    await pollOnce(w)
+    expectTold(w, /resume-handoff/)
+  })
+
+  test('D10 resuming: a refused turn after the resume', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    await pollOnce(w)
+    await turn($, { reason: 'refusal' })
+    expectTold(w, /resume-handoff/)
+  })
+
+  test('D11 resuming: a reload with no resume sent', async ($, on) => {
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'resuming', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffTurns: 0, compactAt: NOW }
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
+    await start($)
+    expect(phaseOf(w)).toBe('failed')
+    expect(w.seen.toasts.some(t => /Ctx cycle stopped/.test(t))).toBe(true)
+    expect(w.seen.logs.some(t => /Ctx cycle stopped/.test(t))).toBe(true)
   })
 })

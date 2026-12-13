@@ -191,6 +191,11 @@ describe('verifyHandoff url (aegis MID-1)', () => {
     'https://app.notion.com/p/abc def',
     'https://app.notion.com/p/abc?x=1 and more',
     'http://app.notion.com/p/abc',
+    'https://app.notion.com/p/abc?x=http://evil.example',
+    'https://app.notion.com/p/abc?x=%0A',
+    'https://app.notion.com/p/abc#a b',
+    'https://app.notion.com/p/abc?x="y"',
+    'https://app.notion.com/p/abc?',
   ]) {
     test(`the Notion URL "${url}" is refused`, () => {
       expect(model.verifyHandoff(yaml({ notion_url: url }), TAP + 5000, ok).ok).toBe(false)
@@ -199,6 +204,13 @@ describe('verifyHandoff url (aegis MID-1)', () => {
   for (const url of ['https://app.notion.com/p/43476fd7ac8281e0b11ef4bb4222c63b', 'https://www.notion.so/Page-abc123', 'https://www.notion.so/ws/Page-abc123']) {
     test(`the Notion URL ${url} passes`, () => {
       expect(model.verifyHandoff(yaml({ notion_url: url }), TAP + 5000, ok).ok).toBe(true)
+    })
+  }
+  // Live run 1 (12-12 19:33): the Notion tool returned a URL ending ?pvs=204 and the old pattern refused it.
+  for (const url of ['https://app.notion.com/p/43576fd7ac8281c08f05f313230ac2af?pvs=204', 'https://app.notion.com/p/abc#section', 'https://app.notion.com/p/abc?pvs=4&x=1#y', 'https://www.notion.so/ws/Page-abc123?pvs=4']) {
+    test(`the Notion URL ${url} passes and the ref drops the query and fragment`, () => {
+      const r = model.verifyHandoff(yaml({ notion_url: url }), TAP + 5000, ok)
+      expect(r).toEqual({ ok: true, notionUrl: url.split(/[?#]/)[0], yamlPending: false })
     })
   }
 })
