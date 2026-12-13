@@ -21,7 +21,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -42,8 +42,11 @@ const put = (dir, rel, text) => { const f = path.join(dir, ...rel.split('/')); m
 const commit = (dir, message) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', message); return git(dir, 'rev-parse', 'HEAD'); };
 
 /** A repo whose base has CARD_FILE. The card edits `cardEdits` (name -> text), main edits `mainEdits`; then main is merged into the card. */
-function scenario({ cardEdits, mainEdits, between = false, sideParent = false, fakeFork = false, evil = false, at = new Date().toISOString(), bodySha = BODY_SHA }) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-'));
+// The base repo and its bare remote are built once and copied for every row: the git calls that build them cost seconds per row on this machine.
+let BASE = null;
+function baseRepo() {
+  if (BASE) return BASE;
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-base-'));
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.com');
   git(dir, 'config', 'user.name', 'T');
@@ -57,10 +60,21 @@ function scenario({ cardEdits, mainEdits, between = false, sideParent = false, f
   const base = commit(dir, 'base');
   git(dir, 'update-ref', 'refs/remotes/fork/main', base);
   // The real fork/main is a bare remote. The predicate reads it with ls-remote, never the local ref (SK14).
-  const remote = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-remote-'));
+  const remote = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-base-remote-'));
   git(remote, 'init', '-q', '--bare', '-b', 'main');
   git(dir, 'remote', 'add', 'fork', remote);
   git(dir, 'push', '-q', 'fork', 'main');
+  BASE = { dir, remote, base };
+  return BASE;
+}
+function scenario({ cardEdits, mainEdits, between = false, sideParent = false, fakeFork = false, evil = false, at = new Date().toISOString(), bodySha = BODY_SHA }) {
+  const b = baseRepo();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-'));
+  const remote = mkdtempSync(path.join(os.tmpdir(), 'stamp-keep-remote-'));
+  cpSync(b.dir, dir, { recursive: true });
+  cpSync(b.remote, remote, { recursive: true });
+  git(dir, 'remote', 'set-url', 'fork', remote);
+  const base = b.base;
   git(dir, 'checkout', '-q', '-b', 'card');
   for (const [name, text] of Object.entries(cardEdits)) put(dir, name, text);
   const stampHead = commit(dir, 'card work');
