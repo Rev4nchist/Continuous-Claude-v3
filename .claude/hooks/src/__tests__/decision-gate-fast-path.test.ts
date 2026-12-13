@@ -9,12 +9,12 @@
  *   FP9  equivalence: for every skipped text, the whole gate (handle) answers {} too
  * Each row names the change that breaks it.
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { handle, type Deps } from '../decision-gate.js';
-import { SKIP_TEXT_MAX, skipsWorker } from '../shared/gate-fast-path.js';
+import { handle, skipsGateWorker, type Deps } from '../decision-gate.js';
+import { GUARDED_WORDS, SKIP_TEXT_MAX, skipsWorker } from '../shared/gate-fast-path.js';
 
 const DC = 'mcp__plugin_desktop-commander_desktop-commander__';
 const payload = (tool_name: string, command: unknown, extra: Record<string, unknown> = {}): string =>
@@ -51,7 +51,7 @@ describe('FP2 a shell metacharacter takes the Worker', () => {
   });
   it('a NUL, a tab and other control characters take the Worker', () => {
     // Breaks when the charset is a deny list of a few characters and not an allow list.
-    for (const c of ['ls\u0000x', 'ls\tsrc', 'ls\u001bsrc', 'ls src', 'ls ‮src']) expect(bash(c), JSON.stringify(c)).toBe(false);
+    for (const c of ['ls\u0000x', 'ls\tsrc', 'ls\u001bsrc', 'ls\u00a0src', 'ls \u202esrc']) expect(bash(c), JSON.stringify(c)).toBe(false);
   });
 });
 
