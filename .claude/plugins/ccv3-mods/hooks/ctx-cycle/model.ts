@@ -1,6 +1,6 @@
 // ctx-cycle model (card ctx-auto-cycle, plan v2: .claudedocs/e2e-ctx-auto-cycle/08-plan-v2.md). Pure parts only: no `$`, no clock, no engine.
-// The mod (index.ts) holds every engine call. A plugin cannot import outside its folder, so the ask rule is a copy of the Stop rule
-// (.claude/hooks/src/shared/handoff-ask.ts); the shared case table decide-cases.ts pins both copies (test D1).
+// The mod (index.ts) holds every engine call. The ask rule lives here. The old Stop-gate rule (handoff-ask.ts) was removed 12-12
+// at Dave's word; the case table decide-cases.ts pins this rule (test D1).
 
 export const ASK_PCT = 50
 export const SECOND_PCT = 70

@@ -1,5 +1,5 @@
 // ctx-cycle: card ctx-auto-cycle (plan v2: .claudedocs/e2e-ctx-auto-cycle/08-plan-v2.md). One tap at 50 percent of the window runs the whole cycle in this session.
-// Stage 1 (this file so far): the ask, the tap, the record, the owner variable, and the handoff text. The later stages (handoff check, compact, resume) follow in the same file.
+// Stage 1 (this file so far): the ask, the tap, the record, and the handoff text. The later stages (handoff check, compact, resume) follow in the same file.
 // The record is the source of truth: $.store with a compare-and-set on every phase change, so a copy that a hot reload leaves behind cannot move a phase twice (probe P7).
 // Pure parts and every constant are in model.ts. A plugin cannot import outside its folder, so the ask rule there is a copy of the Stop rule (test D1).
 // Kill switches: CCV3_MODS_OFF=1 turns every mod off, CCV3_MOD_CTX_CYCLE_OFF=1 this one.
@@ -92,11 +92,10 @@ const runGuard = async ($: EngineInterface, sessionId: string): Promise<boolean>
 
 const hhmm = (ms: number): string => new Date(ms).toTimeString().slice(0, 5)
 
-/** The cycle ends in failed: the owner variable is cleared so the Stop fallback can ask again, and Dave is told once. */
+/** The cycle ends in failed and Dave is told once (toast and transcript line). The old Stop-gate ask is gone, so nothing else asks. */
 const failCycle = async ($: EngineInterface, loaded: Loaded, reason: string, now: number): Promise<void> => {
   // A lost compare-and-set means another copy moved the record: it owns the ending, so this one clears and says nothing.
   if (loaded.rec !== null && (await save($, { ...loaded.rec, phase: 'failed', phaseAt: now, failReason: reason }, loaded.version)) === null) return
-  await $.env.set('CCV3_CTX_CYCLE_OWNER', '')
   await tellDave($, `Ctx cycle stopped: ${reason}. If your lane note says WAITS ON: auto /compact, rewrite it.`)
 }
 
@@ -235,7 +234,7 @@ const pollReady = async ($: EngineInterface, sessionId: string, loadToken: strin
   const at = await load($, sessionId)
   const rec = at.rec
   if (rec === null || rec.phase !== 'ready' || rec.loadToken !== loadToken) return
-  // A kill switch turned on while the cycle waits stops it here; the ready deadline then ends the cycle and clears the owner.
+  // A kill switch turned on while the cycle waits stops it here; the ready deadline then ends the cycle.
   if (await isOff($)) return
   const now = await $.clock.now()
   if (isStale(rec, now)) {
@@ -364,13 +363,6 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string): Promise<void
     return
   }
   if (await runGuard($, sessionId)) return
-  // The Stop fallback record, written before the ask so the fallback stays silent even when the owner variable is lost.
-  try {
-    const home = await homeOf($)
-    if (home !== '') await $.fs.write(`${home}/.claude/state/handoff-ask/${safeName(sessionId)}.json`, JSON.stringify({ level: d.level, askedAt: now, tokens: tokens ?? null }))
-  } catch {
-    // The fallback may ask once more; nothing else breaks.
-  }
   const moved = await save($, { ...cur, phase: 'asking', level: d.level as AskLevel, askedAt: now, phaseAt: now, loadToken }, at.version)
   if (moved === null) return
   armDeadline($, sessionId, loadToken, 'asking', now, now)
@@ -383,22 +375,17 @@ export const ctxCycle = (on: On) => {
   const loadToken = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   let interactive = false
 
-  // An interactive start, or the restart a reload causes (probe P7): own the Stop fallback's ask for this session, and recover the record.
+  // An interactive start, or the restart a reload causes (probe P7): recover the record.
   on('session.start', { isInteractive: true }, async ($, e, next) => {
     try {
-      if (await isOff($)) {
-        await $.env.set('CCV3_CTX_CYCLE_OWNER', '')
-        return next(e)
-      }
+      if (await isOff($)) return next(e)
       interactive = true
       const sessionId = await $.session.id()
       const now = await $.clock.now()
-      // The record is read first: a store that cannot be read must leave the owner clear, so the Stop fallback asks.
       const at = await load($, sessionId)
-      await $.env.set('CCV3_CTX_CYCLE_OWNER', sessionId)
       if (at.rec !== null) {
         const recovered = recover(at.rec, now)
-        // A failed cycle of an earlier run ends here: idle again with the level reset, so the mod asks again and the Stop fallback stays quiet.
+        // A failed cycle of an earlier run ends here: idle again with the level reset, so the mod asks again.
         const out = recovered.phase === 'failed' && at.rec.phase === 'failed' ? { ...recovered, phase: 'idle' as const, level: 0 as const, failReason: undefined } : recovered
         const next2 = { ...out, loadToken }
         const saved = await save($, next2, at.version)
@@ -406,17 +393,11 @@ export const ctxCycle = (on: On) => {
         if (saved !== null && (out.phase === 'handoff' || out.phase === 'ready')) armDeadline($, sessionId, loadToken, out.phase, out.phaseAt, now)
         if (saved !== null && out.phase === 'ready') startPoll($, sessionId, loadToken)
         if (saved !== null && out.phase === 'failed' && at.rec.phase !== 'failed') {
-          await $.env.set('CCV3_CTX_CYCLE_OWNER', '')
           await tellDave($, `Ctx cycle stopped: ${out.failReason ?? 'the cycle was cut off'}`)
         }
       }
     } catch {
-      // A fault here leaves the Stop fallback to ask: the owner variable is cleared.
-      try {
-        await $.env.set('CCV3_CTX_CYCLE_OWNER', '')
-      } catch {
-        // Nothing more can be done.
-      }
+      // A fault here leaves the mod without a record: it asks nothing until the next start.
     }
     return next(e)
   })

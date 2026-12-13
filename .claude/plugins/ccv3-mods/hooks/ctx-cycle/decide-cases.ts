@@ -1,6 +1,5 @@
-// The one case table for the ask rule (card ctx-auto-cycle, test D1). The mod's `decide` (model.ts) and the Stop-gate rule
-// `decideHandoffAsk` (.claude/hooks/src/shared/handoff-ask.ts) both run it: a drift between the two copies fails one of the two tests.
-// Pure data. No imports: the plugin cannot import outside its folder, and the hooks test reads this file by a relative path.
+// The case table for the ask rule (card ctx-auto-cycle, test D1). The mod's `decide` (model.ts) runs it.
+// Pure data. No imports.
 
 export type DecideCase = {
   name: string
