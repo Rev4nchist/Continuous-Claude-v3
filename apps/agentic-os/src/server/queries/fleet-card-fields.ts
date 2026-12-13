@@ -9,6 +9,8 @@
 /** One lane a session holds. `leaseSecondsLeft` is negative when the lease has lapsed, null with no lease. */
 export type HeldLane = {
   id: string;
+  /** Board of this lane. A session can hold lanes outside its working directory. */
+  projectKey?: string;
   title: string | null;
   leaseSecondsLeft: number | null;
   /** `lane.claimed_at` in epoch seconds: set only when the lane is claimed, so it is the claim time, not the last touch. Null when unknown. */
@@ -109,6 +111,7 @@ export function groupHeldLanes(
     id: string;
     title: string | null;
     owner_session_id: string;
+    project_key?: string;
     lease_expires_epoch: number | null;
     claimed_at_epoch: number | null;
   }[],
@@ -119,6 +122,7 @@ export function groupHeldLanes(
     const held = byOwner.get(row.owner_session_id) ?? [];
     held.push({
       id: row.id,
+      ...(row.project_key ? { projectKey: row.project_key } : {}),
       title: row.title,
       leaseSecondsLeft: leaseSecondsLeft(
         row.lease_expires_epoch === null ? null : Number(row.lease_expires_epoch),

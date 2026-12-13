@@ -23,14 +23,15 @@
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createCancellation } from './cancel.mjs';
+import { seedKeel } from './keel-fixture.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = join(HERE, '..', '..');
@@ -79,6 +80,10 @@ function run(command, args, options) {
     child.on('close', (code) => resolve({ code, stdout }));
   });
 }
+
+// Match explicit spec paths only. Fleet regression runs may opt into the same live roster.
+const keel = process.env.AGENTIC_OS_KEEL_FIXTURE === '1' ||
+  passthrough.some(arg => /(?:^|[\\/])keel(?:-recovery)?\.spec\.ts(?::\d+){0,2}$/.test(arg));
 
 // --- the seed of e2e/readers-db.spec.ts: ids are fixed names, so the spec env can name them -------------------------
 const OWNER_SID = randomUUID(); // the full owner id: the spec asserts it never reaches the snapshot
@@ -204,8 +209,7 @@ async function seedInbox(client, nowMs) {
   return { count: 3, unread: 1, cursor: first, sentinel: second, senderA, startsWith: `Coord hooks #${senderA.slice(0, 8)} sent the seat a message,` };
 }
 
-function fixtureFiles(nowMs, inbox) {
-  const dir = join(tmpdir(), `agentic-os-rd-${randomUUID().slice(0, 8)}`);
+function fixtureFiles(nowMs, inbox, dir = join(tmpdir(), `agentic-os-rd-${randomUUID().slice(0, 8)}`)) {
   mkdirSync(dir, { recursive: true });
   const tasksFile = join(dir, 'tasks.json');
   const real = JSON.parse(readFileSync(join(ROOT, 'scripts', 'scheduled', 'tasks.json'), 'utf8'));
@@ -281,6 +285,7 @@ async function main() {
   if (await portBusy(PORT)) { out(`port ${PORT} is busy: stop. This script never stops a process it did not start.`); return 2; }
   const playwrightCli = createRequire(import.meta.url).resolve('@playwright/test/cli');
   let created = null;
+  let keelDir;
   let client = null;
   let child = null;
   let code = 1;
@@ -295,6 +300,10 @@ async function main() {
       u.pathname = '/postgres';
       await scratch.dropDatabase(u.toString(), created.name);
       out(`dropped: ${created.name}`);
+      if (keelDir && dirname(keelDir) === resolve(tmpdir()) && /^agentic-os-keel-[\w-]{6}$/.test(basename(keelDir))) {
+        rmSync(keelDir, { recursive: true, force: true });
+        out('KEEL temporary files removed');
+      }
       return true;
     } catch (error) {
       out(`DROP FAILED for ${created.name}: ${error.message}`);
@@ -321,9 +330,13 @@ async function main() {
     const compacts = await seedCompacts(client, nowMs);
     out('seeded');
     const inbox = await seedInbox(client, nowMs);
-    const files = fixtureFiles(nowMs, inbox);
+    if (keel) keelDir = mkdtempSync(join(resolve(tmpdir()), 'agentic-os-keel-'));
+    const files = fixtureFiles(nowMs, inbox, keelDir);
+    const keelEnv = keel ? await seedKeel(client, scratch.assertScratchUrl(url), OWNER_SID, keelDir, nowMs) : {};
+    if (keel) out('KEEL scratch schema checked. Seeded six active builders, Seat, quiet and ended controls.');
     const env = {
       ...process.env,
+      ...keelEnv,
       AGENTIC_OS_DATABASE_URL: url, AGENTIC_OS_INDEXER_DATABASE_URL: '', NEXT_TELEMETRY_DISABLED: '1',
       AGENTIC_OS_DECISIONS_FILE: files.decisionsFile, E2E_RD_DECISIONS_FILE: files.decisionsFile, AGENTIC_OS_TASKS_FILE: files.tasksFile,
       E2E_RD_OWNER_SID: OWNER_SID, AGENTIC_OS_LISTED_ID_ROOT: files.listRoot,
