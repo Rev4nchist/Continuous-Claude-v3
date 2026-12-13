@@ -5,7 +5,7 @@
  *   node dist/ctx-cycle-guard.mjs --session <id> --cwd <dir> [--home <dir>]   prints one JSON line {deferred, reasons[]}
  *
  * It is a CLI, not a registered hook. It fails closed: an unreadable run lock, land lock, publish lock or offers file, an unknown
- * lane board and any thrown error all give deferred true. (handoff-ask-run.ts realDeps().deferred fails open and is not used here.)
+ * lane board and any thrown error all give deferred true.
  * There is no background-agent scan: the mod already requires session status idle, which covers background agents.
  * The caller treats a reject, a non-zero exit, a timeout and unparsable output as deferred too.
  */
