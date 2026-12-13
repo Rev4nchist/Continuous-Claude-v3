@@ -111,6 +111,8 @@ export const recover = (rec: CycleRecord, now: number): CycleRecord => {
 
 export const TERMINAL_STATUSES = ['complete', 'completed', 'done']
 export const TERMINAL_OUTCOMES = ['SUCCEEDED', 'FAILED']
+/** The non-terminal statuses the create_handoff format defines (complete|partial|blocked). */
+export const OPEN_STATUSES = ['partial', 'blocked']
 
 const frontmatter = (text: string): Record<string, string> => {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
@@ -137,7 +139,10 @@ export const verifyHandoff = (text: string, mtimeMs: number, ctx: { sessionId: s
   if (mtimeMs < ctx.tapAt) return { ok: false, reason: 'the file is older than the tap' }
   const f = frontmatter(text)
   if (f.session_id !== ctx.sessionId) return { ok: false, reason: 'the file belongs to another session' }
-  if (TERMINAL_STATUSES.includes((f.status ?? '').toLowerCase())) return { ok: false, reason: 'the status is terminal' }
+  const status = (f.status ?? '').toLowerCase()
+  if (TERMINAL_STATUSES.includes(status)) return { ok: false, reason: 'the status is terminal' }
+  // A file with no status, or one the create_handoff format does not define, is not a handoff this cycle wrote (CLI major, model.ts).
+  if (!OPEN_STATUSES.includes(status)) return { ok: false, reason: 'the status is missing or not partial or blocked' }
   if (f.outcome !== 'PARTIAL_PLUS' && f.outcome !== 'PARTIAL_MINUS') return { ok: false, reason: 'the outcome is not PARTIAL_PLUS or PARTIAL_MINUS' }
   if (NOTION_URL_RE.test(f.notion_url ?? '')) return { ok: true, notionUrl: (f.notion_url ?? '').split(/[?#]/)[0] ?? null, yamlPending: false }
   if (f.notion === 'pending' && (f.notion_title ?? '') !== '') return { ok: true, notionUrl: null, yamlPending: true }

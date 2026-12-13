@@ -14,7 +14,9 @@ import * as stricterMod from './config-stricter.mjs';
 import { resolveConfig, runPrePr, summaryBeforeLock } from './pre-pr.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const CASES = JSON.parse(readFileSync(path.join(HERE, 'fixtures', 'stricter-config-cases.json'), 'utf8')).rows;
+// A failing runPrePr drops carried rows through the decision store; the account store is Dave's live one (seat review, item A).
+process.env.CCV3_DECISIONS_FILE = path.join(mkdtempSync(path.join(tmpdir(), 'stricter-decisions-env-')), 'decisions.json');
+const CASES =JSON.parse(readFileSync(path.join(HERE, 'fixtures', 'stricter-config-cases.json'), 'utf8')).rows;
 // Full ref names (fail-closed fix, CLI finding 1): an abbreviated fork/main can be shadowed by a local branch or a tag.
 const FORK_REF = 'refs/remotes/fork/main';
 const LOCAL_REF = 'refs/heads/main';

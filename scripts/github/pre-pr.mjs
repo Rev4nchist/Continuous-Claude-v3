@@ -126,6 +126,7 @@ import { findOsv as defaultFindOsv, osvAdvisory } from './lib/osv-advisory.mjs';
 import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.mjs';
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
 import { killTree, processChildren } from './lib/proc.mjs';
+import { withLock } from './lib/file-lock.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
@@ -1328,6 +1329,39 @@ const USAGE_TIMEOUT_MS = 60_000;
 export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
 
 /**
+ * Removes the stamp under its lock (card prepr-stamp-disjoint-merge). True when there is no stamp after the call; false when the lock stayed held (or any error), so the caller
+ * can say the old stamp stands. A refused head keeps no valid stamp today because the gate hook compares heads; the carry (stamp-keep.mjs) would be the only way to move one.
+ */
+export function removeStampLocked(stampPath) {
+  try {
+    if (!existsSync(stampPath)) return true;
+    for (let attempt = 0; attempt < 2; attempt += 1) { // a carry holds the lock for a moment: one more wait before the old stamp is reported as standing
+      const done = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { if (existsSync(stampPath)) unlinkSync(stampPath); clearVoidMarker(stampPath); return { ok: true }; });
+      if (done?.ok === true) return true;
+    }
+    writeVoidMarker(stampPath); // the old stamp could not be removed: the marker makes the gate hook refuse it (counsel T4, fail closed)
+    return false;
+  } catch { writeVoidMarker(stampPath); return false; }
+}
+
+/** How long a stamp write or removal waits for `<stamp>.lock`: 12 s (a carry holds it for about a second); PRE_PR_STAMP_LOCK_WAIT_MS sets it for a test. */
+export function stampLockWaitMs() {
+  const n = Number(process.env.PRE_PR_STAMP_LOCK_WAIT_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 12_000;
+}
+/**
+ * Counsel T4: a run that cannot take the stamp lock must not leave an older stamp standing. It writes `<stamp>.void` ({ at }) with no lock; the pre-pr-gate hook refuses any stamp
+ * that is not newer than the marker. A good stamp write removes the marker. Returns true when the marker is down, false when the write failed (seat review, item H):
+ * the caller names a false in its FAIL row, because an older stamp may then still stand.
+ */
+export function writeVoidMarker(stampPath, now = new Date()) {
+  try { mkdirSync(path.dirname(stampPath), { recursive: true }); writeFileSync(`${stampPath}.void`, JSON.stringify({ void: true, at: now.toISOString() })); return true; } catch { return false; }
+}
+function clearVoidMarker(stampPath) {
+  try { if (existsSync(`${stampPath}.void`)) unlinkSync(`${stampPath}.void`); } catch { /* a marker that stays only voids more */ }
+}
+
+/**
  * --committed: only the committed work (the gate needs a clean tree). The base is a PINNED commit (--base-commit, as cr-fix.mjs does), not a branch
  * name: the CLI reads the diff the guard checked, even when the base ref moves during the run.
  */
@@ -2523,9 +2557,47 @@ const gateFailedWhileReviewLine = (gateId) => `pre-pr: gate ${gateId} FAILED; wa
  * The CodeRabbit step starts BEFORE the first test gate when every fast step passed (summary, git, changes, evidence, env) and PRE_PR_SERIAL_CR is not 1;
  * the gates run beside it and the run waits for it before git:stable. A review that is alive when this function throws is stopped (H4).
  */
+/**
+ * Counsel T1-C (third read): the carried rows (a review pick and a Land tap that a carry moved to a head) must not outlive a failing run at that head, on ANY
+ * fail path: the early stops before the run lock, a HEAD that moved during the run, and a stamp that was not written. `heads` are the heads the run can name;
+ * a value that is not a full sha is skipped. A drop that fails (`{ ok: false }` or a throw) is returned in `failed`, never swallowed: the caller shows it as a FAIL detail.
+ * `drop` is a seam for tests (the real one is decisionDropCarried).
+ */
+export async function dropCarriedAtHeads(heads, { drop } = {}) {
+  const full = [...new Set(heads.filter((h) => /^[0-9a-f]{40}$/i.test(String(h ?? ''))).map((h) => String(h).toLowerCase()))];
+  if (full.length === 0) return { ok: true, failed: [] };
+  let dropFn = drop;
+  const failed = [];
+  try { dropFn ??= (await import('./lib/decisions.mjs')).decisionDropCarried; } catch (err) { return { ok: false, failed: [`the decision store did not load: ${String(err?.message ?? err).split('\n')[0]}`] }; }
+  for (const h of full) {
+    let r;
+    try { r = dropFn({ head: h }); } catch (err) { r = { ok: false, reason: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
+    if (r?.ok !== true) failed.push(`${h.slice(0, 7)}: ${r?.reason ?? 'no answer'}`);
+  }
+  return { ok: failed.length === 0, failed };
+}
+
+/** The FAIL text for a drop that failed (shared by the run and the early stops). */
+export const carriedDropFailText = (failed) => `the carried review pick and Land tap could not be dropped (${failed.join('; ')}): one may still stand at that head. Run pre-pr again, or tell the seat`;
+
+/** The early stops of main() (summary, run-2 tap): the stamp is already removed; the carried rows at the current HEAD go too. Returns the FAIL result, with the drop failure in its detail when the drop fails. */
+export async function dropCarriedOnEarlyFail({ root, earlyFail, drop } = {}) {
+  const headRun = makeGit(root)(['rev-parse', 'HEAD']);
+  const dropped = await dropCarriedAtHeads([headRun.status === 0 ? headRun.stdout.trim() : null], { drop });
+  return dropped.ok ? earlyFail : { ...earlyFail, detail: `${earlyFail.detail} (also: ${carriedDropFailText(dropped.failed)})` };
+}
+
 export async function runPrePr(opts) {
   const ctl = { cr: null };
-  try { return await runPrePrSteps(opts, ctl); } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
+  try { return await runPrePrSteps(opts, ctl); } catch (err) {
+    // Seat review, item C: a throw (resolveConfig, a log write, a step) ends the run with no result, so the failing-run drop never ran. The carried rows at HEAD go now and the error goes on.
+    try {
+      const headRun = (opts?.git ?? makeGit(opts?.root))(['rev-parse', 'HEAD']);
+      const dropped = await dropCarriedAtHeads([headRun.status === 0 ? headRun.stdout.trim() : null], { drop: opts?.dropCarried });
+      if (!dropped.ok && err instanceof Error) err.message = `${err.message} (also: ${carriedDropFailText(dropped.failed)})`;
+    } catch { /* the original error is the one to report */ }
+    throw err;
+  } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
 }
 
 /** The step result of a review that started early, with its wall time from its start to the moment it settled (cr.t1), not to this await after the gates. */
@@ -2554,7 +2626,7 @@ export function resolveConfig({ root, git, readFile = readFileSync, config }) {
   return config ?? loadStricterConfig({ root, git, readFile });
 }
 
-async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = null, ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined }, ctl) {
+async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = null, ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined, dropCarried = undefined }, ctl) {
   const serialCr = env.PRE_PR_SERIAL_CR === '1';
   const stampPath = path.join(root, STAMP_REL);
   const runId = randomUUID();
@@ -2692,20 +2764,42 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   // Card re-gate-shadow-run: one engine row before the stamp, and what main() starts after it. Never a FAIL, so it cannot change ok.
   const eng = engine === undefined ? null : engineStep({ engine, mode, base, head, branch, baseCommit, failed: results.some((r) => r.status === 'FAIL') });
   if (eng) results.push(eng.row);
-  const ok = head !== null && !results.some((r) => r.status === 'FAIL');
-  const lines = formatLines(results);
+  let ok = head !== null && !results.some((r) => r.status === 'FAIL');
+  let lines = formatLines(results);
   const bodySha = createHash('sha256').update(String(bodyText ?? '')).digest('hex');
   const logPath = head ? writeLog({ root, now, head, branch, base, bodySha, results, lines, remote: remoteOf(git) }) : null;
   // One row per step in the append-only gate log. A log problem is swallowed, so it cannot change a verdict or the stamp.
   try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results, durations, runId, now, branch, head: head ?? '', base, wallMs: Math.round(performance.now() - runT0) })); } catch { /* a log problem never stops the run */ }
+  // Card prepr-stamp-disjoint-merge: the stamp has one lock, `<stamp>.lock`. This write and the carry (stamp-keep.mjs) both hold it. Order: stamp lock, then the store lock.
+  mkdirSync(path.dirname(stampPath), { recursive: true });
+  const writeStampNow = () => {
   if (existsSync(stampPath)) unlinkSync(stampPath);
+  clearVoidMarker(stampPath); // a stamp for this run's head replaces the old one: an earlier marker no longer applies
   if (ok) {
-    mkdirSync(path.dirname(stampPath), { recursive: true });
     const slim = results.map(({ step, status, detail }) => ({ step, status, detail }));
     const flakes = results.flatMap((r) => r.flakes ?? []); // test files that failed in a suite and passed alone
     const cr = results.find((r) => r.step === 'coderabbit');
     const crSkipped = cr?.status === 'SKIP';
     writeFileSync(stampPath, JSON.stringify({ head, branch, at: now.toISOString(), body_sha256: bodySha, base_commit: baseCommit || null, summary_sha256: summary.sha ?? null, summary_ok: summary.ok === true, cr_finished_runs: crFinished, cr_partial_earned: partialSkip.earned, cr_unreviewed_files: partialSkip.unreviewed, cr_skipped: crSkipped, cr_skip_reason: crSkipped ? cr.skipReason ?? null : null, cr_docs_only: crSkipped && cr.skipReason === 'docs-only', cr_answer_key: crSkipped && cr.skipReason === 'answer-key', answer_key_paths: crSkipped && cr.skipReason === 'answer-key' ? cr.answerKeyPaths ?? 0 : 0, docs_verified: docsVerified, cr_retry_minutes: crSkipped ? cr.retryMinutes ?? null : null, ...(flakes.length ? { flakes } : {}), results: slim }, null, 2));
+  }
+  };
+  // A throw inside the lock (a full disk, a permission error) is a held lock for this purpose: the stamp on disk may be older, so the marker goes down too (counsel T4-B).
+  let stampLock;
+  try { stampLock = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { writeStampNow(); return { ok: true }; }); } catch (err) { stampLock = { ok: false, detail: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
+  // A held lock means a carry or another run is writing the stamp: no stamp is written and the run is a FAIL (a PASS with no stamp would be a lie).
+  if (stampLock?.ok === false) {
+    const markerDown = writeVoidMarker(stampPath); // counsel T4: the stamp already on disk (an older head) must not stand. The time is NOW, not the start of the run: a carry that finished meanwhile must be voided too.
+    const markerText = markerDown ? '' : ' The void marker could not be written either: an older stamp may still stand. Run pre-pr again, or tell the seat.';
+    results.push(result('stamp-lock', 'FAIL', `the stamp lock is held by another process (${stampLock.detail ?? 'lock'}): the stamp was not written. Run again.${markerText}`));
+    ok = false;
+    lines = formatLines(results);
+  }
+  // Counsel E-1: a review pick or Land tap that a carry moved to this head must not outlive a failing run at this head. A good run keeps them.
+  // Counsel T1-C: the start head AND the head the repo has now (it moves when a push or a merge lands during the run). A drop that fails is a FAIL row.
+  if (!ok) {
+    const nowRun = git(['rev-parse', 'HEAD']);
+    const dropped = await dropCarriedAtHeads([head, nowRun.status === 0 ? nowRun.stdout.trim() : null], { drop: dropCarried });
+    if (!dropped.ok) { results.push(result('carried-rows', 'FAIL', carriedDropFailText(dropped.failed))); lines = formatLines(results); }
   }
   return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null, shadow: eng?.shadow ?? null };
 }
@@ -2973,7 +3067,8 @@ export function summaryBeforeLock({ root, base = 'main', config, readFile = read
   const summary = summaryCheck({ root, head, branch, base, git, mode: cfg.pre_pr?.summary_mode === 'fail' ? 'fail' : 'note' });
   if (summary.result.status !== 'FAIL') return null;
   const stampPath = path.join(root, STAMP_REL);
-  try { if (existsSync(stampPath)) unlinkSync(stampPath); } catch { /* the run never trusts a stamp of another head */ }
+  const removed = removeStampLocked(stampPath);
+  if (!removed) summary.result = { ...summary.result, detail: `${summary.result.detail} (the stamp lock is held: the old stamp was not removed)` };
   try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results: [summary.result], durations: new WeakMap(), runId: randomUUID(), now, branch, head, base })); } catch { /* a log problem never changes the verdict */ }
   return summary.result;
 }
@@ -2994,8 +3089,8 @@ export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract
   const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps });
   if (run2.needed !== true || run2.tapped) return null;
   // A run that is refused removes the stamp, and so does this stop before the lock (seat carry from PR 1032): an old stamp never stands for a refused head.
-  try { if (existsSync(path.join(root, STAMP_REL))) unlinkSync(path.join(root, STAMP_REL)); } catch { /* the gate hook still reads the head of the stamp */ }
-  return result('coderabbit', 'FAIL', noRun2TapText());
+  const removed = removeStampLocked(path.join(root, STAMP_REL));
+  return result('coderabbit', 'FAIL', `${noRun2TapText()}${removed ? '' : ' (the stamp lock is held: the old stamp was not removed)'}`);
 }
 
 /**
@@ -3061,7 +3156,9 @@ async function main() {
   const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
   const summaryFail = summaryBeforeLock({ root, base });
-  const earlyFail = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
+  const earlyStop = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
+  // Counsel T1-C: the stamp is gone on an early stop; a review pick or Land tap that a carry moved to this HEAD goes too.
+  const earlyFail = earlyStop ? await dropCarriedOnEarlyFail({ root, earlyFail: earlyStop }) : null;
   if (earlyFail) {
     if (args.includes('--json')) { // one document, the shape of every other run
       const g = makeGit(root);

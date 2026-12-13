@@ -74,6 +74,9 @@ describe('verifyHandoff', () => {
       ['status complete', yaml({ status: 'complete' }), TAP + 5000],
       ['status completed', yaml({ status: 'completed' }), TAP + 5000],
       ['status done', yaml({ status: 'done' }), TAP + 5000],
+      // Card ctx-cycle-repo-root (CLI major, model.ts:140): a file with no status, or one the create_handoff format does not know, passed.
+      ['no status', yaml({ status: '' }), TAP + 5000],
+      ['unknown status', yaml({ status: 'draft' }), TAP + 5000],
       ['outcome SUCCEEDED', yaml({ outcome: 'SUCCEEDED' }), TAP + 5000],
       ['outcome FAILED', yaml({ outcome: 'FAILED' }), TAP + 5000],
       ['no outcome', yaml({ outcome: '' }), TAP + 5000],
@@ -85,6 +88,9 @@ describe('verifyHandoff', () => {
       const r = model.verifyHandoff(text, mtime, ok)
       expect({ name, ok: r.ok }).toEqual({ name, ok: false })
     }
+  })
+  test('C5 the statuses the create_handoff format allows and are not terminal pass: partial and blocked', () => {
+    for (const status of ['partial', 'blocked', 'PARTIAL']) expect({ status, ok: model.verifyHandoff(yaml({ status }), TAP + 5000, ok).ok }).toEqual({ status, ok: true })
   })
   test('C5 the terminal lists are the Stop rule lists', () => {
     expect(model.TERMINAL_STATUSES).toEqual(['complete', 'completed', 'done'])

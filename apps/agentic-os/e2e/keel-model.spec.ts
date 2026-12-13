@@ -4,19 +4,23 @@ import { planOf, progressOf, workOf } from '../src/server/queries/session-plan';
 import { at, card, sample, sessionState, ready } from './keel-sample';
 import { maskSnapshot } from '../src/lib/snapshot-mask';
 import { TOKEN, countListed } from '../src/lib/listed-id-mask';
-import { IDS, PR, SHA, KEY } from './listed-id-fixtures';
+import { IDS, IDS_WITH_WORD, PR, SHA, KEY, WORD_ID } from './listed-id-fixtures';
 
 test('the snapshot mask covers both work summary sources before the browser receives them', () => {
-  const subject = ['Check', 'PR', PR, KEY, SHA].join(' ');
+  // Card fleet-floor-card-step-ask: workOf now scrubs a sha, a PR number, a uuid and a link out of the step text itself, so a PR
+  // number or a sha never reaches the mask through this field. The mask still covers a listed id of the word form, which the scrub
+  // does not touch; this row keeps that proof. The scrub of the PR and sha forms is proved in card-step-ask.spec.ts (S5).
+  const subject = ['Check', 'PR', PR, KEY, SHA, WORD_ID].join(' ');
   const state = sessionState();
   state.brief!.plan = [{ id: '1', text: subject, status: 'doing' }];
   for (const source of ['brief', 'tasks']) {
     if (source === 'tasks') state.tasks = [{ id: '1', subject, status: 'in_progress' }];
     const summary = workOf(planOf(state), 'working')!;
     expect(summary.source).toBe(source);
-    expect(countListed(summary.text, IDS)).toBeGreaterThan(0);
+    expect(summary.text).not.toContain(SHA);
+    expect(countListed(summary.text, IDS_WITH_WORD)).toBeGreaterThan(0);
     const snapshot = sample([card('8', { workSummary: summary })]);
-    const result = maskSnapshot(snapshot, { ok: true, ids: IDS });
+    const result = maskSnapshot(snapshot, { ok: true, ids: IDS_WITH_WORD });
     const model = projectRoster(result.value, at);
     expect(result.masked).toBeGreaterThan(0);
     expect(model.builders[0].work.text).toContain(TOKEN);

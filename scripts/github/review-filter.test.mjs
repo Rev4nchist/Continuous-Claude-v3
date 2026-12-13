@@ -463,3 +463,39 @@ test('rangeTouched: a same-length replacement inside the range counts; context, 
   assert.equal(rangeTouched(insert, 'f.mjs', 5, 6), false, 'insert before the first line of the range');
   assert.equal(rangeTouched(insert, 'f.mjs', 3, 4), false, 'insert after the last line of the range');
 });
+
+// ---- card pbt-review-rows: mapLine with zero context ----
+// A default-context diff puts the lines next to a change in the context branch (review-filter.mjs, the hit lookup), so only a zero-context
+// diff sends a line past a hunk through the offset sum. Each row names its old and new file as unique labels. The expected new line number
+// is the label's place in the new file, never the sum of the offsets.
+const zeroCtx = (oldFile, newFile, hunks) => ({ h: parseHunks(['diff --git a/f b/f', '--- a/f', '+++ b/f', ...hunks, ''].join('\n')), oldFile, newFile });
+const expectMapped = ({ h, oldFile, newFile }, label) => {
+  const at = oldFile.indexOf(label) + 1;
+  const want = newFile.indexOf(label);
+  assert.deepEqual(mapLine(h, 'f', at), want < 0 ? { line: null, touched: true } : { line: want + 1, touched: false }, `${label}: old line ${at}`);
+};
+
+// Breaks if a negative hunk offset is clamped to zero, flipped in sign, or dropped: every line after a net deletion moves up.
+test('mapLine zero context: a net deletion moves every later line up, also at line 1 and across two hunks', () => {
+  const first = zeroCtx(['A', 'B', 'C'], ['B', 'C'], ['@@ -1 +0,0 @@', '-A']);
+  for (const label of ['A', 'B', 'C']) expectMapped(first, label);
+  const middle = zeroCtx(['A', 'B', 'C', 'D'], ['A', 'D'], ['@@ -2,2 +1,0 @@', '-B', '-C']);
+  for (const label of ['A', 'B', 'C', 'D']) expectMapped(middle, label);
+  const twice = zeroCtx(['A', 'B', 'C', 'D', 'E'], ['A', 'C', 'E'], ['@@ -2 +1,0 @@', '-B', '@@ -4 +2,0 @@', '-D']);
+  for (const label of ['A', 'B', 'C', 'D', 'E']) expectMapped(twice, label);
+});
+
+// Breaks if the offsets of an earlier deletion and a later insert do not add up: the clamp (offset never below zero) gives E one line too far.
+test('mapLine zero context: a deletion then an insertion sum their offsets', () => {
+  const m = zeroCtx(['A', 'B', 'C', 'D', 'E', 'F'], ['A', 'C', 'D', 'X', 'E', 'F'], ['@@ -2 +1,0 @@', '-B', '@@ -4,0 +4 @@', '+X']);
+  for (const label of ['A', 'B', 'C', 'D', 'E', 'F']) expectMapped(m, label);
+});
+
+// Breaks if the line right after a hunk (first + oldLines) is read as inside it: with zero context it is the first line past the change.
+test('mapLine zero context: the line after a hunk is shifted, the last line of a removed run is touched', () => {
+  const m = zeroCtx(['A', 'B', 'C', 'D'], ['A', 'D'], ['@@ -2,2 +1,0 @@', '-B', '-C']);
+  assert.deepEqual(mapLine(m.h, 'f', 3), { line: null, touched: true }, 'C is the last removed line');
+  assert.deepEqual(mapLine(m.h, 'f', 4), { line: 2, touched: false }, 'D is the line after the hunk');
+  const del = zeroCtx(['A', 'B', 'C'], ['A', 'C'], ['@@ -2 +1,0 @@', '-B']);
+  assert.deepEqual(mapLine(del.h, 'f', 3), { line: 2, touched: false }, 'one row past a one-line deletion');
+});
