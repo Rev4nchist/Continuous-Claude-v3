@@ -95,13 +95,20 @@ const failCycle = async ($: EngineInterface, loaded: Loaded, reason: string, now
   // A lost compare-and-set means another copy moved the record: it owns the ending, so this one clears and says nothing.
   if (loaded.rec !== null && (await save($, { ...loaded.rec, phase: 'failed', phaseAt: now, failReason: reason }, loaded.version)) === null) return
   await $.env.set('CCV3_CTX_CYCLE_OWNER', '')
-  await $.ui.toast(`Ctx cycle stopped: ${reason}. If your lane note says WAITS ON: auto /compact, rewrite it.`, { timeoutMs: 15_000 })
+  await tellDave($, `Ctx cycle stopped: ${reason}. If your lane note says WAITS ON: auto /compact, rewrite it.`)
+}
+
+/** A failed cycle shows twice: a toast for the moment and a transcript line that stays (live run 1: Dave saw nothing for 15 minutes). ui.log is newer than the repo's copy of the types, so the call is typed loosely. */
+const tellDave = async ($: EngineInterface, text: string): Promise<void> => {
+  try {
+    ;($ as unknown as { ui: { log: (t: string) => void } }).ui.log(text)
+  } catch {
+    // A transcript line that cannot be written (an engine without ui.log) must not hide the toast.
+  }
+  await $.ui.toast(text, { timeoutMs: 15_000 })
 }
 
 // ---- stage 2: the handoff file fact and the deadlines ----
-
-/** Three answer turns without a good file end the cycle: the model had its chances to write it. */
-const MAX_HANDOFF_TURNS = 3
 
 type Found = { path: string; text: string; mtimeMs: number }
 
@@ -175,12 +182,8 @@ const onHandoffTurn = async ($: EngineInterface, loadToken: string): Promise<voi
     }
     return
   }
-  const turns = (rec.handoffTurns ?? 0) + 1
-  if (turns >= MAX_HANDOFF_TURNS) {
-    await failCycle($, at, `handoff not found after ${turns} turns (${check.ok ? 'unknown' : check.reason}); run /create_handoff yourself`, now)
-    return
-  }
-  await save($, { ...rec, handoffTurns: turns }, at.version)
+  // The model's answer turn is its one chance (live run 1: a bad file waited 15 minutes for a deadline). Fail now and say why.
+  await failCycle($, at, `the handoff file failed the check (${check.ok ? 'unknown' : check.reason}); nothing was compacted; run /create_handoff yourself`, now)
 }
 
 /** An aborted, refused or failed turn while the handoff is written or the resume runs: the cycle ends. */
@@ -394,7 +397,7 @@ export const ctxCycle = (on: On) => {
         if (saved !== null && out.phase === 'ready') startPoll($, sessionId, loadToken)
         if (saved !== null && out.phase === 'failed' && at.rec.phase !== 'failed') {
           await $.env.set('CCV3_CTX_CYCLE_OWNER', '')
-          await $.ui.toast(`Ctx cycle stopped: ${out.failReason ?? 'the cycle was cut off'}`, { timeoutMs: 15_000 })
+          await tellDave($, `Ctx cycle stopped: ${out.failReason ?? 'the cycle was cut off'}`)
         }
       }
     } catch {
