@@ -70,6 +70,11 @@ const WRAPPERS: Wrapper[] = [
   { name: 'sep-pipe', tool: 'Bash', wrap: (s) => `true | ${s}` },
   { name: 'sep-newline', tool: 'Bash', wrap: (s) => `true\n${s}` },
   { name: 'cd-then-bash-c', tool: 'Bash', wrap: (s) => `cd /tmp && bash -c ${dq(s)}` },
+  // The other interpreters a Bash tool call can start (the hand rows for them are destructive-command-guard.test.ts:233-236).
+  { name: 'cmd-c', tool: 'Bash', wrap: (s) => `cmd /c ${dq(s)}` },
+  { name: 'cmd-exe-c', tool: 'Bash', wrap: (s) => `cmd.exe /c ${dq(s)}` },
+  { name: 'pwsh-c', tool: 'Bash', wrap: (s) => `pwsh -c ${dq(s)}` },
+  { name: 'powershell-command', tool: 'Bash', wrap: (s) => `powershell -Command ${dq(s)}` },
   { name: 'ps-pwsh-command', tool: 'PowerShell', wrap: (s) => `pwsh -NoProfile -Command ${dq(s)}` },
   { name: 'ps-powershell-c', tool: 'PowerShell', wrap: (s) => `powershell -c ${sq(s)}` },
   { name: 'ps-iex-pipe', tool: 'PowerShell', wrap: (s) => `${sq(s)} | iex` },
