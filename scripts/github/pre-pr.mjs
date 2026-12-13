@@ -1394,9 +1394,25 @@ function lastEventOfFile(file) {
 
 const readTextOrEmpty = (file) => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
 
+/** The most time defaultCrRunner waits for its stream file to finish after the child has ended, in ms. A stuck disk must not hold pre-pr. */
+const STREAM_FLUSH_MS = 5000;
+
+/** Resolves when a write stream that was ended has committed its last chunk (finish), closed, or failed. Never rejects. */
+function streamDone(stream) {
+  return new Promise((done) => {
+    if (stream.writableFinished || stream.destroyed) { done(); return; }
+    const cap = setTimeout(() => done(), STREAM_FLUSH_MS).unref();
+    const end = () => { clearTimeout(cap); done(); };
+    stream.once('finish', end);
+    stream.once('close', end);
+    stream.once('error', end);
+  });
+}
+
 /**
  * Runs `cr` as a child process and resolves when it ends. Stdout is streamed into `streamTo` as it arrives, so the file
- * is a live log, and `onTick({ elapsedSec, lastEvent })` runs every `tickMs`. The hard `timeoutMs` stops the child and its
+ * is a live log (it resolves only after the stream has committed its last chunk, at most STREAM_FLUSH_MS later),
+ * and `onTick({ elapsedSec, lastEvent })` runs every `tickMs`. The hard `timeoutMs` stops the child and its
  * whole process tree (killTree). A non-zero exit, a timeout and a spawn error are results, never throws; the partial stdout
  * is kept. Nothing is written to the stream file once the run has settled, and a stream error is returned as `streamError`.
  * With `fileStdio` (and a `streamTo`) the child gets FILES, not pipes: stdout is `streamTo`, stderr is `<streamTo>.err`. The OS writes them, so
@@ -1451,7 +1467,10 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
       file?.end();
       closeFds();
       if (useFiles) { stdout = readTextOrEmpty(streamTo); stderr = readTextOrEmpty(`${streamTo}.err`); }
-      resolve({ status, stdout, stderr, timedOut, error, errorCode, streamError });
+      // The stream commits its last chunk in a later turn: resolve after it has, so a reader of streamTo sees the whole stream.
+      const outcome = { status, stdout, stderr, timedOut, error, errorCode, streamError };
+      if (file) streamDone(file).then(() => resolve({ ...outcome, streamError: outcome.streamError ?? streamError }));
+      else resolve(outcome);
     }
     try {
       if (useFiles) { fds.push(openSync(streamTo, 'w')); fds.push(openSync(`${streamTo}.err`, 'w')); } // one push per open: a failed second open leaves the first for closeFds

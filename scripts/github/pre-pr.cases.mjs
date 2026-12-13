@@ -1377,7 +1377,7 @@ function fakeStream() {
   s.writes = [];
   s.ended = false;
   s.write = (x) => { s.writes.push(x); return true; };
-  s.end = () => { s.ended = true; };
+  s.end = () => { s.ended = true; queueMicrotask(() => s.emit('finish')); }; // a real stream reports finish after end
   return s;
 }
 
