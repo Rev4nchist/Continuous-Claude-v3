@@ -16,6 +16,9 @@ export default defineConfig({
     'safe-message*.spec.ts',
     'lane-coord-drift.spec.ts',
     'pr-feed-parse.spec.ts',
+    // card fleet-floor-v2-feed: the seat words, the heavy-run bay and the feed version
+    'seat-feed-parse.spec.ts',
+    'seat-feed-read.spec.ts',
     'tiles-truth-fold.spec.ts',
     // card agentic-os-readers: the pure reader specs (the DB twins stalls-db and clock-db run in the main config)
     'note-flags.spec.ts',
