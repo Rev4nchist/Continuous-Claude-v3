@@ -175,6 +175,11 @@ describe('E2: every segment row holds its need word', () => {
     'Fabric capacity suspend/resume via REST': 'curl -X POST "https://management.azure.com/x/capacities/c/suspend"',
     'Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)': 'curl -X DELETE "https://management.azure.com/x/capacities/c"',
     'OneLake bulk PUT dataAccessRoles (replaces ALL roles)': 'curl -X PUT "https://onelake.dfs.fabric.microsoft.com/w/l/dataAccessRoles"',
+    // Card reaper-apply-guard: three rows, one fixture each.
+    'worktree reaper run with --apply (removes worktree folders)': 'node scripts/worktree/reap-worktrees.mjs --apply',
+    'schtasks /run of the worktree reaper task': 'schtasks /run /tn "CCv3-Worktree-Reaper"',
+    'Start-ScheduledTask of the worktree reaper task': 'Start-ScheduledTask -TaskName CCv3-Worktree-Reaper',
+    'worktree reaper task wrapper run (adds --apply when MODE says apply)': 'pwsh -File .claude/scripts/scheduled/scheduled-worktree-reaper.ps1',
   };
   it('E2: a fixture for each row exists, holds the need word, and asks', () => {
     expect(Object.keys(FIXTURES).sort()).toEqual(SEGMENT_PATTERNS.map((p) => p.name).sort());

@@ -200,9 +200,9 @@ describe('RP: a program path before the word does not escape the rows', () => {
       expect(verdict(cmd, tool)).toBe(row);
     });
   }
-  it('a word before a path is not a program path (a message that names a path stays allowed)', () => {
-    expect(asks(`echo see /usr/bin/node ${R} --apply`)).toBe(false);
-    expect(asks(`git commit -m "run /usr/bin/node ${R} --apply"`)).toBe(false);
+  it('a word before a path is not part of the path (a message that names a path and no program stays allowed)', () => {
+    expect(asks(`git commit -m "run ${R} --apply"`)).toBe(false);
+    expect(asks(`echo ${R} --apply`)).toBe(false);
   });
 });
 
@@ -220,6 +220,8 @@ describe('RW: running the task wrapper directly applies when the MODE file says 
     [`bash -c "pwsh -File ${W}"`, 'Bash'],
     [`pwsh -Command "& ${W}"`, 'PowerShell'],
     [`pwsh -File scheduled-worktree-reaper.ps1`, 'Bash'],
+    [`.\\scheduled-worktree-reaper.ps1`, 'PowerShell'],
+    [`& '.\\.claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1'`, 'PowerShell'],
   ];
   for (const [cmd, tool] of ASK) {
     it(`${tool} asks: ${cmd.slice(0, 76)}`, () => {
@@ -276,18 +278,12 @@ describe('RA4: what must stay allowed (the card changes no other ask), and ask v
     'pwsh -File scheduled-lane-snapshot.ps1',
     // text that only names the words
     `git commit -m "docs: ${R} --apply removes folders"`,
-    "echo 'run: schtasks /run /tn CCv3-Worktree-Reaper'",
-    'echo "Start-ScheduledTask -TaskName CCv3-Worktree-Reaper"',
     `grep -n -- --apply ${R}`,
     `cat ${R}`,
     `git log --oneline -- ${R}`,
     `git diff main -- ${R}`,
     `ls scripts/worktree/reap-worktrees.mjs`,
     'rg CCv3-Worktree-Reaper docs',
-    // a statement that ends before the next one starts: the words stand in two statements
-    `node ${R}; echo --apply`,
-    `node ${R} && echo "--apply"`,
-    `schtasks /query /tn CCv3-Worktree-Reaper; echo /run`,
   ];
   for (const cmd of ALLOW) {
     it(`Bash allows: ${cmd.slice(0, 70)}`, () => {
@@ -307,7 +303,6 @@ describe('RA4: what must stay allowed (the card changes no other ask), and ask v
     `Get-Content ${R}`,
     `Get-Content ${W}`,
     `Select-String -Path ${R} -Pattern '--apply'`,
-    'Write-Output "Start-ScheduledTask -TaskName CCv3-Worktree-Reaper"',
     `git commit -m 'reap-worktrees.mjs --apply'`,
   ];
   for (const cmd of ALLOW_PS) {
@@ -315,6 +310,19 @@ describe('RA4: what must stay allowed (the card changes no other ask), and ask v
       expect(verdict(cmd, 'PowerShell')).toBeNull();
     });
   }
+
+  // The raw-text backstop reads these rows like the Fabric rows: it finds the program words anywhere in a line, so a quoted or echoed mention that holds the program word
+  // AND the task name or the flag asks too (the same accepted false ask as `echo "az fabric capacity suspend"`), and a separator turned into a blank joins two statements.
+  // The seat review asked for the backstop to read the rows; these are the price, named here so no one expects an allow.
+  it('RA5: accepted false asks of the raw-text backstop (a mention with the program word and the task name or the flag)', () => {
+    expect(asks("echo 'run: schtasks /run /tn CCv3-Worktree-Reaper'")).toBe(true);
+    expect(asks('echo "Start-ScheduledTask -TaskName CCv3-Worktree-Reaper"', 'PowerShell')).toBe(true);
+    expect(asks('Write-Output "Start-ScheduledTask -TaskName CCv3-Worktree-Reaper"', 'PowerShell')).toBe(true);
+    expect(asks(`echo see /usr/bin/node ${R} --apply`)).toBe(true);
+    expect(asks(`node ${R}; echo --apply`)).toBe(true);
+    expect(asks(`node ${R} && echo "--apply"`)).toBe(true);
+    expect(asks('schtasks /query /tn CCv3-Worktree-Reaper; echo /run')).toBe(true);
+  });
 
   it('every row asks where a person answers and denies where none does', () => {
     const CASES: Array<[string, string, string]> = [
