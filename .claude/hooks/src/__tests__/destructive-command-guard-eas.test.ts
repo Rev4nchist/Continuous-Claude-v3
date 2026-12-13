@@ -19,7 +19,7 @@ import { describe, expect, it } from 'vitest';
 import { decide } from '../destructive-command-guard.js';
 import { classifyDestructive, classifyQuotesKept, classifySegments } from '../shared/destructive-classifier.js';
 import { EAS_PATTERN, isOutwardEasCommand } from '../shared/eas-command.js';
-import { cpuBest, EAS_CPU_LIMIT_MS } from './cpu-time.js';
+import { cpuBest, EAS_CPU_LIMIT_MS, processCpuMs } from './cpu-time.js';
 
 const SHELLS = ['Bash', 'PowerShell'] as const;
 const verdict = (cmd: string, tool: string) => decide(cmd, { tool_name: tool, permission_mode: 'default' }, {}).decision;
@@ -126,13 +126,13 @@ describe('E: EAS and Expo cloud commands', () => {
 
   // The CPU time of one call, in ms, against the old 50 ms bar (card speed-tests-cpu-time). Wall time grows with the load of the
   // machine (F5 took 57.3 ms under load and 15 to 16 ms idle); the CPU time of the process does not. See cpu-time.ts.
-  const timed = (cmd: string, tool: string): { best: number; limit: number } =>
-    cpuBest(() => void classifyDestructive(cmd, 0, tool), { limit: EAS_CPU_LIMIT_MS });
+  const timed = (cmd: string, tool: string, cpu?: () => number): { best: number; limit: number } =>
+    cpuBest(() => void classifyDestructive(cmd, 0, tool), { limit: EAS_CPU_LIMIT_MS, cpu });
 
-  it('E10: long input stays under the CPU bar (50 ms), also when it holds a guard word', () => {
+  const e10Attacks = (): string[] => {
     const minified = 'node <<EOF\n' + 'f(a(b(c(1))))'.repeat(1500) + '\nEOF';
     const withWord = 'node <<EOF\nconst m = "expo"; ' + 'f(a(b(c(1))))'.repeat(1500) + '\nEOF';
-    const attacks = [
+    return [
       ...['(', '{', ')', '.'].flatMap((c) => [c.repeat(20000), c.repeat(20000) + ' eas.json', c.repeat(20000) + ' expo']),
       '(a'.repeat(10000) + ' eas', '<('.repeat(10000) + ' expo', minified, withWord,
       'env '.repeat(2000) + 'eas.json', 'npx ' + '--package=a '.repeat(2000) + 'eas.json', 'timeout 1 '.repeat(2000) + 'eas.json',
@@ -140,10 +140,27 @@ describe('E: EAS and Expo cloud commands', () => {
       'A="x" '.repeat(30) + 'zz eas', 'cross-env A=1 '.repeat(30) + 'zz eas', 'dotenv -e x -- '.repeat(30) + 'zz eas',
       'pnpm -C a '.repeat(30) + 'zz eas', 'npx -c '.repeat(3000) + 'eas.json', '"'.repeat(20000) + ' eas',
     ];
+  };
+
+  it('E10: long input stays under the CPU bar (50 ms), also when it holds a guard word', () => {
     const slow: string[] = [];
-    for (const cmd of attacks) {
+    for (const cmd of e10Attacks()) {
       for (const tool of SHELLS) {
         const { best, limit } = timed(cmd, tool);
+        if (best >= limit) slow.push(tool + ' ' + Math.round(best) + ' ms (limit ' + Math.round(limit) + '): ' + cmd.slice(0, 24));
+      }
+    }
+    expect(slow).toEqual([]);
+  }, 180000);
+
+  // RED (card guard-e10-cpu-row): the same row on a machine that is loaded. The CPU counter reads 5 times the work, as it did at
+  // 4.1 times in .claudedocs/e2e-guard-e10-cpu-row/02-drift.csv (the heaviest attack went from 11.5 ms idle to 47 ms of the 50 ms bar).
+  it('E10b: the same bar holds when load makes the CPU counter read 5 times the work', () => {
+    const loaded = (): number => processCpuMs() * 5;
+    const slow: string[] = [];
+    for (const cmd of e10Attacks()) {
+      for (const tool of SHELLS) {
+        const { best, limit } = timed(cmd, tool, loaded);
         if (best >= limit) slow.push(tool + ' ' + Math.round(best) + ' ms (limit ' + Math.round(limit) + '): ' + cmd.slice(0, 24));
       }
     }
