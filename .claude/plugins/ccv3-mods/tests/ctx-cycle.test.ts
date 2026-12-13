@@ -9,12 +9,11 @@ import * as model from '../hooks/ctx-cycle/model'
 // C2   an ask on a subagent turn.complete
 // C3   an ask while the guard is deferred, slow, non-zero, unparsable or throws
 // C4   "Not now", free text such as "Yes", or a dismiss starts the cycle
-// C11  a kill switch is on, yet the mod asks or sets the owner variable
+// C11  a kill switch is on, yet the mod asks
 // C14  CCV3_CONTEXT_WINDOW is ignored
-// C18  a {drop} of the handoff text leaves the cycle stuck, or the owner variable set
-// C22  a session with isInteractive false (desktop, -p) asks or sets the owner variable
-// O1   the owner variable is the session id, set at session.start and not before
-// R1   the backup record for the Stop fallback is written before the ask
+// C18  a {drop} of the handoff text leaves the cycle stuck
+// C22  a session with isInteractive false (desktop, -p) asks or sets anything
+// N1-N2 the mod sets no environment variable and writes no Stop-fallback record (the Stop-gate ask is gone)
 // H1   the handoff text goes out once, with consent, right after the tap
 
 const SID = '45a61c13-7739-4f3e-b80f-55c082105b49'
@@ -114,7 +113,6 @@ const world = (on: On, o: Opts = {}) => {
   })
   on('fs.write', (_$, e) => {
     seen.writes.push({ path: e.path, data: String(e.text) })
-    if (e.path.includes('handoff-ask')) seen.order.push('fallback-record')
     return { value: undefined } as never
   })
   on('fs.exists', () => ({ value: true }))
@@ -197,25 +195,37 @@ const phaseOf = (w: ReturnType<typeof world>): string | undefined => (w.kv.get(`
 const levelOf = (w: ReturnType<typeof world>): number | undefined => (w.kv.get(`ctx-cycle:${SID}`)?.value as { level?: number } | undefined)?.level
 
 describe('ctx-cycle ask (engine)', () => {
-  test('O1 session.start sets the owner variable to the session id', async ($, on) => {
-    const w = world(on)
+  // The Stop-gate ask is gone (Dave, 12-12): the mod no longer owns anything for it, so it sets no variable and writes no fallback record.
+  test('N1 the mod sets no environment variable in any path: start, tap, failure', async ($, on) => {
+    const w = world(on, { answer: YES, drop: true })
     await start($)
-    expect(w.seen.envSet).toContainEqual(['CCV3_CTX_CYCLE_OWNER', SID])
+    await turn($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('failed')
+    expect(w.seen.envSet).toEqual([])
+  })
+
+  test('N2 the ask writes no Stop-fallback record', async ($, on) => {
+    const w = world(on, { answer: 'Not now' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+    expect(w.seen.writes.some(x => x.path.includes('handoff-ask'))).toBe(false)
   })
 
   for (const off of ['CCV3_MODS_OFF', 'CCV3_MOD_CTX_CYCLE_OFF']) {
-    test(`C11 ${off}=1: no owner variable, no ask`, async ($, on) => {
+    test(`C11 ${off}=1: no ask`, async ($, on) => {
       const w = world(on, { env: { [off]: '1' } })
       await start($)
       await turn($)
       await settle(w)
-      expect(w.seen.envSet.filter(([k, v]) => k === 'CCV3_CTX_CYCLE_OWNER' && v !== '')).toEqual([])
-      expect(w.seen.envSet).toContainEqual(['CCV3_CTX_CYCLE_OWNER', ''])
+      expect(w.seen.envSet).toEqual([])
       expect(w.seen.asks).toEqual([])
     })
   }
 
-  test('C22 a session with isInteractive false sets no owner variable and asks nothing', async ($, on) => {
+  test('C22 a session with isInteractive false sets nothing and asks nothing', async ($, on) => {
     const w = world(on)
     await start($, false)
     await turn($)
@@ -278,50 +288,12 @@ describe('ctx-cycle ask (engine)', () => {
     expect(w.seen.asks.length).toBe(1)
   })
 
-  test('R1 the Stop fallback record is written before the ask is drawn', async ($, on) => {
-    const w = world(on, { answer: 'Not now' })
-    await start($)
-    await turn($)
-    await settle(w)
-    const rec = w.seen.writes.find(x => x.path.includes('handoff-ask'))
-    expect(rec).toBeDefined()
-    expect(w.seen.order.indexOf('fallback-record')).toBeGreaterThanOrEqual(0)
-    expect(w.seen.order.indexOf('fallback-record')).toBeLessThan(w.seen.order.indexOf('ask'))
-    expect(JSON.parse(rec?.data ?? '{}')).toMatchObject({ level: 50 })
-  })
-
-  for (const answer of ['Not now', 'Yes', 'yes, run the cycle (recommended)', 'dismiss']) {
-    test(`C4 the answer "${answer}" leaves idle with the level kept and submits nothing`, async ($, on) => {
-      const w = world(on, { answer })
-      await start($)
-      await turn($)
-      await settle(w)
-      expect({ submits: w.seen.submits.length, phase: phaseOf(w), level: levelOf(w) }).toEqual({ submits: 0, phase: 'idle', level: 50 })
-    })
-  }
-
-  test('H1 the exact label writes phase handoff and submits the handoff text once, naming this session', async ($, on) => {
-    const w = world(on, { answer: YES })
-    await start($)
-    await turn($)
-    await settle(w)
-    expect(phaseOf(w)).toBe('handoff')
-    expect(w.seen.submits.length).toBe(1)
-    expect(w.seen.submits[0]?.text).toContain(SID)
-    expect(w.seen.submits[0]?.text).toContain('ctx-cycle')
-    // The consent words are never given to a hook or the model (TYPES:14153), so no test can read them; the call passes them.
-    await turn($)
-    await settle(w)
-    expect(w.seen.asks.length).toBe(1)
-  })
-
-  test('C18 a dropped handoff text fails the cycle and clears the owner variable so the Stop fallback can ask', async ($, on) => {
+  test('C18 a dropped handoff text fails the cycle', async ($, on) => {
     const w = world(on, { answer: YES, drop: true })
     await start($)
     await turn($)
     await settle(w)
     expect(phaseOf(w)).toBe('failed')
-    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
     expect(w.seen.toasts.length).toBeGreaterThan(0)
   })
 })
@@ -362,7 +334,6 @@ describe('ctx-cycle handoff check (engine)', () => {
       await turn($)
       expect({ phase: phaseOf(w), handoff: recOf(w)?.handoff }).toEqual({ phase: 'failed', handoff: undefined })
       expect(recOf(w)?.failReason).toMatch(/handoff/i)
-      expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
       expect(w.seen.toasts.some(t => /create_handoff/.test(t))).toBe(true)
       expect(w.seen.logs.some(t => /Ctx cycle stopped/.test(t) && /create_handoff/.test(t))).toBe(true)
     })
@@ -388,14 +359,13 @@ describe('ctx-cycle handoff check (engine)', () => {
     })
   }
 
-  test('C12 no turn at all: after 15 minutes the cycle fails, the owner variable is cleared and Dave is told', async ($, on) => {
+  test('C12 no turn at all: after 15 minutes the cycle fails and Dave is told', async ($, on) => {
     const w = world(on)
     await tapped($, w)
     await w.clock.advance(15 * 60_000 - 10_000)
     expect(phaseOf(w)).toBe('handoff')
     await w.clock.advance(20_000)
     expect(phaseOf(w)).toBe('failed')
-    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
     expect(w.seen.toasts.some(t => /handoff/i.test(t))).toBe(true)
   })
 
@@ -406,7 +376,6 @@ describe('ctx-cycle handoff check (engine)', () => {
       w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
       await turn($, { reason, isAborted: reason === 'aborted' })
       expect(phaseOf(w)).toBe('failed')
-      expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
     })
   }
 
@@ -508,13 +477,12 @@ describe('ctx-cycle compact and resume (engine)', () => {
     expect(phaseOf(w)).toBe('idle')
   })
 
-  test('C8 a skipped compact fails the cycle: no resume, the owner variable cleared, Dave told', async ($, on) => {
+  test('C8 a skipped compact fails the cycle: no resume, Dave told', async ($, on) => {
     const w = world(on, { compact: 'skip' })
     await toReady($, w)
     await pollOnce(w)
     expect(w.seen.events).toEqual(['compact'])
     expect(phaseOf(w)).toBe('failed')
-    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
     expect(w.seen.toasts.some(t => /skipped/i.test(t))).toBe(true)
   })
 
@@ -543,12 +511,11 @@ describe('ctx-cycle compact and resume (engine)', () => {
     expect(resumes(w)).toEqual([])
   })
 
-  test('C18 a dropped resume text fails the cycle and clears the owner variable', async ($, on) => {
+  test('C18 a dropped resume text fails the cycle', async ($, on) => {
     const w = world(on, { dropResume: true })
     await toReady($, w)
     await pollOnce(w)
     expect(phaseOf(w)).toBe('failed')
-    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
   })
 
   test('C15 a refused turn after the resume was sent fails the cycle', async ($, on) => {
@@ -565,7 +532,6 @@ describe('ctx-cycle compact and resume (engine)', () => {
     await start($)
     expect(phaseOf(w)).toBe('failed')
     expect(resumes(w)).toEqual([])
-    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
   })
 
   test('C20 a ready record older than 30 minutes at a reload fails and never compacts', async ($, on) => {
@@ -608,18 +574,11 @@ describe('ctx-cycle review fixes (engine)', () => {
     expect({ r: now.resumeSentAt, t: now.compactTries, c: now.compactAt, f: now.failReason, h: now.handoff }).toEqual({ r: undefined, t: undefined, c: undefined, f: undefined, h: undefined })
   })
 
-  test('B a failed record at session.start goes back to idle with the level reset, and the mod keeps the owner variable', async ($, on) => {
+  test('B a failed record at session.start goes back to idle with the level reset', async ($, on) => {
     const w = world(on, { store: { [`ctx-cycle:${SID}`]: { ...OLD, phase: 'failed', level: 70, failReason: 'x' } } })
     await start($)
     expect(phaseOf(w)).toBe('idle')
     expect(levelOf(w)).toBe(0)
-    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', SID])
-  })
-
-  test('D a store that is down at session.start leaves the owner variable clear so the Stop fallback can ask', async ($, on) => {
-    const w = world(on, { storeFail: true })
-    await start($)
-    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
   })
 
   test('E a session.info that throws once does not end the poll: the compact still runs', async ($, on) => {
@@ -649,7 +608,6 @@ describe('ctx-cycle review fixes (engine)', () => {
     await toReady($, w)
     await pollOnce(w)
     expect(phaseOf(w)).toBe('failed')
-    expect(w.seen.envSet.at(-1)).toEqual(['CCV3_CTX_CYCLE_OWNER', ''])
   })
 
   test('K a kill switch turned on while the cycle waits in ready stops the compact', async ($, on) => {
