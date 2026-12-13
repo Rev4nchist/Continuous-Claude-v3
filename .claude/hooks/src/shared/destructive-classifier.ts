@@ -469,20 +469,21 @@ function matchWrapper(segment: string, tool: string = 'Bash'): { payload: string
 
 // The word as a command or a call, outside a quoted string: not part of a longer name, a variable, a parameter or a member (`$iex`, `-iex`, `a.iex`, `iexplorer`, `iex-x`).
 const IEX_WORD_AT = /(?<![\w.$-])(?:iex|Invoke-Expression)(?![\w-])/i;
-// What may follow `iex` when the payload comes down the pipe: nothing, or a parameter first (`-ErrorAction Stop`, `-ErrorAction ('Stop')`), redirects blanked first.
-// Card guard-iex-paren-param: the old test read every value, and a value it could not read (a parenthesis, a subexpression, a nested call) made the tail "not
-// parameters only", so the piped text was never classified. The text after the first parameter is not read now (fail closed on the raw text): a positional
-// payload starts the tail with a word, a quote or a parenthesis, never with a parameter, and it is read as the tail anyway.
-const IEX_PARAM_FIRST = /^-\w/;
+// What may follow `iex` when the payload comes down the pipe: nothing, or a parameter first (`-ErrorAction Stop`, `-ErrorAction ('Stop')`, `--`, a splat `@p`),
+// a closer that ends the enclosing block or call (`} catch {`, `).Count`, `)[0]`), or a redirect (`> ('o.txt')`), redirects with a plain target blanked first.
+// Card guard-iex-paren-param: the old test read every parameter value, and a value it could not read (a parenthesis, a subexpression, a nested call) made the
+// tail "not parameters only", so the piped text was never classified. The text after that first token is not read now (fail closed on the raw text).
+// A positional payload starts the tail with a word, a quote, `$var` or `(`, so it is not matched here; the tail is read as a payload anyway (line below).
+const IEX_PIPE_FED_START = /^(?:-|@\w|[)}\]]|[0-9*]*[<>])/;
 /**
  * Card guard-exe-iex-dash: `iex` and `Invoke-Expression` run their argument text as a command, like `eval` in a POSIX shell. PowerShell only (`iex` is no
  * Bash command, and the other hooks that read wrapper payloads read them as Bash). Three payloads, all read as PowerShell text with the quotes deleted
- * (fail closed, like a bare wrapper payload):
+ * (fail closed, like a bare wrapper payload). Two payloads:
  *   - the text after the first `iex` word of a segment, wherever the word stands (`$r = iex '..'`, `if ($x) { iex '..' }`, `(iex '..')`, `iex('..')`);
  *     one tail per segment, so a long run of `iex` costs one read, not one per word; a word inside a quoted string is not read;
- *   - when the last such segment takes nothing or starts with a parameter (`'git reset --hard' | iex -ErrorAction ('Stop')`), the text before it: the
- *     pipeline feeds it (`| Out-String | iex`). The value of a parameter is not read (card guard-iex-paren-param). The parser splits on `;` as well as
- *     `|`, so a `;` before `iex` asks the same way (accepted false ask).
+ *   - when the last segment with `iex` takes nothing after it or starts with a parameter, a closer or a redirect (`'git reset --hard' | iex -ErrorAction ('Stop')`,
+ *     `try { '..' | iex } catch { }`), the text before it: the pipeline feeds it (`| Out-String | iex`). What follows that first token is not read (card
+ *     guard-iex-paren-param). The parser splits on `;` as well as `|`, so a `;` before `iex` asks the same way (accepted false ask).
  */
 function iexPayloads(segments: string[], tool: string): string[] {
   if (tool !== 'PowerShell') return [];
@@ -501,7 +502,7 @@ function iexPayloads(segments: string[], tool: string): string[] {
     let end = kept.length;
     while (end > 0 && ' \t\r\n)};'.includes(kept[end - 1])) end -= 1;
     const rest = kept.slice(0, end).trimStart();
-    if (rest === '' || IEX_PARAM_FIRST.test(rest)) lastPipeFed = i;
+    if (rest === '' || IEX_PIPE_FED_START.test(rest)) lastPipeFed = i;
   });
   if (lastPipeFed > 0) out.push(segments.slice(0, lastPipeFed).map(dropQuotes).join(' ; '));
   return out;
