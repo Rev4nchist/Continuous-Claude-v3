@@ -19,9 +19,9 @@
 //   SK12 the fork/main ancestor test is removed; SK9 to SK11 decisionCarry or carryStamp is left empty, or carries every step.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -920,6 +920,53 @@ test('SK64: a merge whose second parent does not descend from stamp.base_commit 
   const r = await keep(s, { stamp: { ...stamp, base_commit: a }, head });
   assert.equal(r.ok, false, 'a base_commit later than the side branch');
   assert.match(r.why, /base_commit|descend/);
+});
+
+test('SK67: decisionDropCarried with nothing to drop neither locks nor rewrites the store, so a failing pre-pr test run cannot touch a live store (seat review, item A)', async () => {
+  // Breaks when: the drop goes straight into update(): every failing pre-pr run creates a lock, rewrites the file (here the compact bytes become pretty ones) and makes a store that was missing.
+  const root = mkdtempSync(path.join(os.tmpdir(), 'sk67-'));
+  const file = path.join(root, 'decisions.json');
+  const saved = process.env.CCV3_DECISIONS_FILE;
+  process.env.CCV3_DECISIONS_FILE = file;
+  try {
+    const d = await decMod();
+    assert.deepEqual(d.decisionDropCarried({ head: 'a'.repeat(40) }), { ok: true, dropped: 0 });
+    assert.deepEqual(readdirSync(root), [], 'a missing store stays missing: no file, no lock, no temp file');
+    const text = JSON.stringify({ offers: {}, decisions: { [`review\n${KEY}\n${'b'.repeat(40)}`]: { label: 'x', at: new Date().toISOString() } }, misses: {} });
+    writeFileSync(file, text);
+    assert.deepEqual(d.decisionDropCarried({ head: 'a'.repeat(40) }), { ok: true, dropped: 0 });
+    assert.equal(readText(file), text, 'the bytes of the store are untouched');
+    assert.deepEqual(readdirSync(root), ['decisions.json'], 'no lock file or temp file is left');
+    writeFileSync(file, '{ not json');
+    assert.equal(d.decisionDropCarried({ head: 'a'.repeat(40) }).ok, false, 'an unreadable store is still refused, not read as empty');
+  } finally { if (saved === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = saved; }
+});
+
+test('SK68: --check says it does not check the PR body on GitHub (seat review, item G)', () => {
+  // Breaks when: the --check line is dropped: a green --check reads as a full proof, but it hands the predicate the body hash of the stamp itself, so a PR body that changed on GitHub passes.
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sk68-'));
+  const r = spawnSync(process.execPath, [path.join(HERE, 'stamp-keep.mjs'), '--check'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 1, `not a checkout: the stamp is voided (${r.stderr})`);
+  assert.match(r.stderr, /--check does not check the PR body on GitHub; --carry does/);
+  const j = spawnSync(process.execPath, [path.join(HERE, 'stamp-keep.mjs'), '--check', '--json'], { cwd: dir, encoding: 'utf8' });
+  assert.doesNotMatch(j.stderr, /does not check the PR body/, '--json output stays a clean answer');
+});
+
+test('SK66: a stamp write that fails after the rows moved puts the rows back at the old head and says to run --carry again (seat review, item D)', async () => {
+  // Breaks when: decisionCarry moves the rows, then writeCarriedStamp throws and nothing undoes the move: the Land tap stands at the new head while the stamp stays at the old one.
+  const { s, d } = await carrySetup();
+  const bad = await carry(s, { failStampWrite: true });
+  assert.equal(bad.ok, false, 'a failed stamp write is a failed carry');
+  assert.match(bad.why, /run --carry again/);
+  assert.equal(bound(d, 'land', s.newHead), null, 'no Land tap stands at the new head');
+  assert.equal(bound(d, 'review', s.newHead), null, 'no review pick stands at the new head');
+  assert.ok(bound(d, 'land', s.stampHead), 'the Land tap is back at the old head');
+  assert.ok(bound(d, 'review', s.stampHead), 'the review pick is back at the old head');
+  assert.equal(JSON.parse(readText(stampPath(s.dir))).head, s.stampHead, 'the stamp was not changed');
+  const again = await carry(s);
+  assert.equal(again.ok, true, again.why);
+  assert.ok(bound(d, 'land', s.newHead), 'the second carry moves the rows');
+  assert.equal(JSON.parse(readText(stampPath(s.dir))).head, s.newHead);
 });
 
 test('SK65: the inherited line-end config is read inside the deadline: a deadline in the past spawns no git config (E-5)', async () => {

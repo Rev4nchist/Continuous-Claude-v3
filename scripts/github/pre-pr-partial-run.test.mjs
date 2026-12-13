@@ -18,8 +18,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -535,6 +535,74 @@ test('SKL4: an early stop before the run lock (summary FAIL, run-2 tap missing) 
     assert.match(failed.detail, /no summary file/);
     assert.match(failed.detail, /could not be dropped.*store-locked/s);
   } finally { restore(); }
+});
+
+test('SKL4b: the real command line, stopped by a missing summary, drops the carried rows at HEAD (T1-C, seat review item B)', async () => {
+  // Breaks when: main() stops on summaryBeforeLock and no longer calls dropCarriedOnEarlyFail (the call at pre-pr.mjs main()): SKL4 calls the function by hand and stays green, this row runs the command.
+  const { tap, read, restore } = await sklStore();
+  try {
+    const cfgText = readFileSync(path.join(REPO_ROOT, 'review-router.config.json'), 'utf8');
+    const repo = makeRepo({ files: { 'docs/a.md': 'hello\n', 'review-router.config.json': cfgText } });
+    tap('review', 'No review, land on CI ($0)', repo.head, { carried: true });
+    tap('land', 'Land now', repo.head, { carried: true });
+    tap('paid-round', 'Keep open', repo.head);
+    const scratch = mkdtempSync(path.join(os.tmpdir(), 'prepr-skl4b-'));
+    const body = path.join(scratch, 'body.md');
+    writeFileSync(body, 'Proof type: docs\n');
+    // A scratch run lock, gate log and counter: the command must never take a grant of the shared run lock.
+    const env = { ...process.env, PRE_PR_GATE_LOG: path.join(scratch, 'pre-pr-gates.jsonl'), RUN_LOCK_DIR: path.join(scratch, 'run-locks'), CLAUDE_PROJECT_DIR: '', CCV3_COUNTER_ROOT: '' };
+    const r = spawnSync(process.execPath, [path.join(HERE, 'pre-pr.mjs'), '--body', body], { cwd: repo.dir, encoding: 'utf8', env, timeout: 240_000 });
+    assert.match(r.stdout, /stopped before the run lock/, `the command took the early stop: ${r.stdout.slice(-300)} ${String(r.stderr).slice(0, 200)}`);
+    assert.notEqual(r.status, 0);
+    assert.equal(read('review', repo.head), null, 'the carried review pick is gone');
+    assert.equal(read('land', repo.head), null, 'the carried Land tap is gone');
+    assert.ok(read('paid-round', repo.head), 'a tap that no carry wrote stays');
+  } finally { restore(); }
+});
+
+test('SKL7: a throw inside the run still drops the carried rows at HEAD, and the error goes on (seat review, item C)', async () => {
+  // Breaks when: runPrePr has no catch: a throw from resolveConfig, a log write or a step leaves the carried Land tap at a head whose run died (exit 3).
+  const { tap, read, restore } = await sklStore();
+  try {
+    const repo = makeRepo();
+    tap('review', 'No review, land on CI ($0)', repo.head, { carried: true });
+    tap('land', 'Land now', repo.head, { carried: true });
+    tap('paid-round', 'Keep open', repo.head);
+    await assert.rejects(prePr(repo, { bodyText: 'Proof type: docs\n', summaryCheck: () => { throw new Error('boom in a step'); } }), /boom in a step/);
+    assert.equal(read('review', repo.head), null, 'the carried review pick is gone');
+    assert.equal(read('land', repo.head), null, 'the carried Land tap is gone');
+    assert.ok(read('paid-round', repo.head), 'a tap that no carry wrote stays');
+  } finally { restore(); }
+});
+
+test('SKL9: a void marker that cannot be written is named in the stamp-lock FAIL row (seat review, item H)', async () => {
+  // Breaks when: writeVoidMarker swallows its error and the row stays silent: the run says only "lock held" while an older stamp may still stand with no marker to void it.
+  const { restore } = await sklStore();
+  const repo = makeRepo();
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  mkdirSync(path.dirname(stampFile), { recursive: true });
+  writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
+  mkdirSync(`${stampFile}.void`); // a folder where the marker file must go: the write fails
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200';
+  try {
+    const { writeVoidMarker } = await import('./pre-pr.mjs');
+    assert.equal(writeVoidMarker(stampFile), false, 'a failed marker write answers false');
+    const bad = await prePr(repo, { bodyText: 'Proof type: docs\n' });
+    const row = bad.result.results.find((r) => r.step === 'stamp-lock');
+    assert.equal(row?.status, 'FAIL', bad.result.lines.join('\n'));
+    assert.match(row.detail, /void marker could not be written/);
+    const other = path.join(repo.dir, 'other', 'stamp.json');
+    assert.equal(writeVoidMarker(other), true, 'a good marker write answers true');
+  } finally { restore(); try { unlinkSync(`${stampFile}.lock`); } catch { /* the lock is gone */ } }
+});
+
+test('SKL8: every test file that runs pre-pr in this process or starts the command points the decision store at a temp file (seat review, item A)', () => {
+  // Breaks when: a harness calls runPrePr or the command with the account store: a failing run then reads, locks and may rewrite Dave live decisions.json (the account home ignores HOME).
+  const runs = /\brunPrePr(?:Steps)?\(|join\(HERE, 'pre-pr\.mjs'\), '--body'/;
+  const files = readdirSync(HERE).filter((f) => /\.(?:test|cases)\.mjs$/.test(f));
+  assert.ok(files.length > 20, 'the scan found the test files');
+  const bad = files.filter((f) => { const t = readFileSync(path.join(HERE, f), 'utf8'); return runs.test(t) && !/CCV3_DECISIONS_FILE|dropCarried/.test(t); });
+  assert.deepEqual(bad, [], `these files run pre-pr and name neither CCV3_DECISIONS_FILE nor a dropCarried seam: ${bad.join(', ')}`);
 });
 
 test('SKL5: HEAD moves during the run: the carried rows at the start head and at the new head are both dropped (T1-C)', async () => {

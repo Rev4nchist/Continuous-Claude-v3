@@ -7,7 +7,8 @@
 //                                          Local mode (`mainSha` given, the pre-read of network mode): it reads no network; the local fork/main ref must still equal that sha.
 //   carryFromCwd({ cwd })                  the ONLY writer of the stamp. It takes the folder and nothing else. It reads the new head from HEAD, the old head and the branch from the
 //                                          stamp, and the PR from GitHub, all BEFORE any lock (seat ruling: no network inside the decision store lock). Then, under the stamp lock, it calls
-//                                          decisionCarry (decisions.mjs), which runs this predicate again in local mode inside the store lock and moves the rows.
+//                                          decisionCarry (decisions.mjs). Inside the locks it runs only LOCAL re-checks (HEAD, branch, no replace ref, the local fork/main ref, the void marker),
+//                                          never the network, then moves the rows and the stamp. A stamp write that fails puts the rows back at the old head.
 // Every git read goes through stamp-keep-git.mjs: replace objects off, no GIT_* variable, refusal on grafts or refs/replace (counsel T1).
 // `deps` of carryFromCwd and setTestSeams are test seams. The CLI never passes them; setTestSeams does nothing outside `node --test`.
 import { spawnSync } from 'node:child_process';
@@ -350,7 +351,7 @@ export function writeCarriedStamp({ stampFile, stamp, head }) {
  * carryFromCwd({ cwd, deps? }) -> { ok: true, carried: [steps], noop? } | { ok: false, why }. Takes the folder only. Synchronous.
  * It reads the old head from the stamp and the new head from HEAD, then calls decisionCarry (decisions.mjs), which runs both phases: the heavy pre-lock phase (carryPrepare) and, under the
  * stamp lock and the store lock, the local re-checks and the move of the rows and the stamp.
- * deps (tests only, ignored outside node --test): findPr, ghMain, rootOfScript, beforeLock, crashAfter, lockWaitMs, inLockDeadlineMs.
+ * deps (tests only, ignored outside node --test): findPr, ghMain, rootOfScript, beforeLock, crashAfter, failStampWrite, lockWaitMs, inLockDeadlineMs.
  */
 export function carryFromCwd({ cwd, deps = {} }) {
   const D = seamsOf(deps);

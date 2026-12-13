@@ -657,7 +657,7 @@ function readCopyRe(deps: Deps): RegExp {
 // Card prepr-stamp-disjoint-merge: lib/stamp-keep.mjs and decisionCarry move a tap from one head to the next. They are store code too: a node -e import is denied.
 // The script run (`node scripts/github/stamp-keep.mjs --carry`) names neither, so it passes; it takes the folder only and runs the predicate itself.
 const STORE_CODE_RE = /[\\/]lib[\\/](?:decisions|stamp-keep)\.mjs/i;
-const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|carryStamp|carryFromCwd)\b/;
+const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|decisionDropCarried|writeCarriedStamp|carryPrepare|carryFromCwd)\b/;
 // A > is a write unless it follows a digit other than 1 (2>/dev/null drops errors) or is an fd duplication (>&2, 1>&2, 2>&1).
 // A 1> is a plain redirect of stdout (counsel T5). &> and >& with a file name write a file (CLI run 1 of b4067202: the old lookbehind skipped every > after an &).
 const WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
@@ -754,7 +754,7 @@ function cwdStoreWrite(text: string, deps: Deps, cwd: string): boolean {
 const READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 const CODE_CAN_WRITE_RE = new RegExp([
   'write|append|copy|rename|unlink|\\brm|truncate|open|link|mkdir|chmod|chown|utimes|stream|child_process|spawn|exec|eval|\\bFunction\\b|import\\s*\\(|\\bflags?\\b|O_[A-Z]',
-  'process\\.binding|decisions\\.mjs|stamp-keep|decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|carryStamp|carryFromCwd|fetch|https?:',
+  'process\\.binding|decisions\\.mjs|stamp-keep|decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|decisionDropCarried|writeCarriedStamp|carryPrepare|carryFromCwd|fetch|https?:',
   '\\brequire\\s*\\(\\s*(?!["\'](?:(?:node:)?fs|[^"\']*decisions\\.json)["\']\\s*\\))',
   '["\'`]\\s*\\+|\\+\\s*["\'`]|\\$\\{|\\[\\s*["\'`]',
 ].join('|'), 'i');

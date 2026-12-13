@@ -1351,10 +1351,11 @@ export function stampLockWaitMs() {
 }
 /**
  * Counsel T4: a run that cannot take the stamp lock must not leave an older stamp standing. It writes `<stamp>.void` ({ at }) with no lock; the pre-pr-gate hook refuses any stamp
- * that is not newer than the marker. A good stamp write removes the marker. A write that fails here is swallowed (the run already reports its FAIL).
+ * that is not newer than the marker. A good stamp write removes the marker. Returns true when the marker is down, false when the write failed (seat review, item H):
+ * the caller names a false in its FAIL row, because an older stamp may then still stand.
  */
 export function writeVoidMarker(stampPath, now = new Date()) {
-  try { mkdirSync(path.dirname(stampPath), { recursive: true }); writeFileSync(`${stampPath}.void`, JSON.stringify({ void: true, at: now.toISOString() })); } catch { /* reported by the caller's FAIL row */ }
+  try { mkdirSync(path.dirname(stampPath), { recursive: true }); writeFileSync(`${stampPath}.void`, JSON.stringify({ void: true, at: now.toISOString() })); return true; } catch { return false; }
 }
 function clearVoidMarker(stampPath) {
   try { if (existsSync(`${stampPath}.void`)) unlinkSync(`${stampPath}.void`); } catch { /* a marker that stays only voids more */ }
@@ -2588,7 +2589,15 @@ export async function dropCarriedOnEarlyFail({ root, earlyFail, drop } = {}) {
 
 export async function runPrePr(opts) {
   const ctl = { cr: null };
-  try { return await runPrePrSteps(opts, ctl); } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
+  try { return await runPrePrSteps(opts, ctl); } catch (err) {
+    // Seat review, item C: a throw (resolveConfig, a log write, a step) ends the run with no result, so the failing-run drop never ran. The carried rows at HEAD go now and the error goes on.
+    try {
+      const headRun = (opts?.git ?? makeGit(opts?.root))(['rev-parse', 'HEAD']);
+      const dropped = await dropCarriedAtHeads([headRun.status === 0 ? headRun.stdout.trim() : null], { drop: opts?.dropCarried });
+      if (!dropped.ok && err instanceof Error) err.message = `${err.message} (also: ${carriedDropFailText(dropped.failed)})`;
+    } catch { /* the original error is the one to report */ }
+    throw err;
+  } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
 }
 
 /** The step result of a review that started early, with its wall time from its start to the moment it settled (cr.t1), not to this await after the gates. */
@@ -2779,9 +2788,9 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   try { stampLock = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { writeStampNow(); return { ok: true }; }); } catch (err) { stampLock = { ok: false, detail: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
   // A held lock means a carry or another run is writing the stamp: no stamp is written and the run is a FAIL (a PASS with no stamp would be a lie).
   if (stampLock?.ok === false) {
-    writeVoidMarker(stampPath); // counsel T4: the stamp already on disk (an older head) must not stand. The time is NOW, not the start of the run: a carry that finished meanwhile must be voided too.
-
-    results.push(result('stamp-lock', 'FAIL', `the stamp lock is held by another process (${stampLock.detail ?? 'lock'}): the stamp was not written. Run again.`));
+    const markerDown = writeVoidMarker(stampPath); // counsel T4: the stamp already on disk (an older head) must not stand. The time is NOW, not the start of the run: a carry that finished meanwhile must be voided too.
+    const markerText = markerDown ? '' : ' The void marker could not be written either: an older stamp may still stand. Run pre-pr again, or tell the seat.';
+    results.push(result('stamp-lock', 'FAIL', `the stamp lock is held by another process (${stampLock.detail ?? 'lock'}): the stamp was not written. Run again.${markerText}`));
     ok = false;
     lines = formatLines(results);
   }

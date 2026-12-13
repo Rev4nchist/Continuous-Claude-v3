@@ -615,11 +615,45 @@ export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: 
     }, { strict: true });
     if (!moved.ok) return moved;
     if (D.crashAfter === 'store') return { ok: false, reason: 'stopped after the store update (test)' };
-    writeCarriedStamp({ stampFile: prep.stampFile, stamp: prep.stamp, head: toHead });
+    // Seat review, item D: a stamp that cannot be written after the rows moved must not leave the Land tap at the new head and the stamp at the old one. The rows go back.
+    try {
+      if (D.failStampWrite) throw new Error('the stamp write failed (test)');
+      writeCarriedStamp({ stampFile: prep.stampFile, stamp: prep.stamp, head: toHead });
+    } catch (err) {
+      return { ok: false, reason: undoCarry({ key, fromHead, toHead, steps: moved.carried, err }) };
+    }
     return moved;
   });
   if (locked?.ok === false && locked.reason === 'lock') return { ok: false, reason: 'the stamp lock is held by another process (lock)' };
   return locked;
+}
+
+/**
+ * The undo of a carry whose stamp write failed (seat review, item D): the copies at the new head go and the whole rows come back from `carries` to the old head.
+ * Returns the reason text of the failed carry. When the undo itself fails, the carried rows at the new head are dropped as a last step and the text says so.
+ */
+function undoCarry({ key, fromHead, toHead, steps, err }) {
+  const what = `stamp-write: the stamp could not be written (${String(err?.message ?? err).split('\n')[0]})`;
+  let undone;
+  try {
+    undone = update((store) => {
+      for (const step of steps) {
+        const from = idOf({ step, key, head: fromHead });
+        const to = idOf({ step, key, head: toHead });
+        const kept = store.carries?.[from];
+        if (!kept || store.decisions[to]?.carriedFrom !== fromHead) continue;
+        const { carriedTo: _t, carriedAt: _a, ...row } = kept;
+        store.decisions[from] = row;
+        delete store.decisions[to];
+        delete store.carries[from];
+      }
+      if (isPlain(store.carries) && Object.keys(store.carries).length === 0) delete store.carries;
+      return { ok: true };
+    }, { strict: true });
+  } catch (e) { undone = { ok: false, reason: String(e?.message ?? e) }; }
+  if (undone?.ok === true) return `${what}; the rows are back at the old head: run --carry again`;
+  const dropped = decisionDropCarried({ head: toHead });
+  return `${what}; the rows could not be put back (${undone?.reason ?? 'no answer'}), ${dropped.ok ? 'the carried rows at the new head were dropped' : `the drop failed too (${dropped.reason})`}: tap again at the new head, or run --carry again`;
 }
 
 /**
@@ -630,12 +664,14 @@ export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: 
 export function decisionDropCarried({ head } = {}) {
   if (!/^[0-9a-f]{40}$/i.test(String(head))) return { ok: false, reason: 'bad-head' };
   const h = String(head).toLowerCase();
+  const carriedAt = (store) => Object.keys(store.decisions).filter((id) => id.split('\n')[2] === h && isText(store.decisions[id]?.carriedFrom));
+  // Seat review, item A: a drop with nothing to drop must not lock or rewrite the store (every failing pre-pr run calls this, and the store is Dave's live one). An unreadable store still goes on to update(), which refuses it.
+  const peek = readStoreStrict(decisionsPath());
+  if (peek.store && carriedAt(peek.store).length === 0) return { ok: true, dropped: 0 };
   return update((store) => {
-    let dropped = 0;
-    for (const id of Object.keys(store.decisions)) {
-      if (id.split('\n')[2] === h && isText(store.decisions[id]?.carriedFrom)) { delete store.decisions[id]; dropped += 1; }
-    }
-    return { ok: true, dropped };
+    const ids = carriedAt(store);
+    for (const id of ids) delete store.decisions[id];
+    return { ok: true, dropped: ids.length };
   }, { strict: true });
 }
 

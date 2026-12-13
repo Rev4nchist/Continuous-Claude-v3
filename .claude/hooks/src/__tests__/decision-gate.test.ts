@@ -991,10 +991,15 @@ describe('G4 the model writes the store', () => {
     expect(denied(bash('rg decisionRecord scripts/github'))).toBe(false);
   });
   // Card prepr-stamp-disjoint-merge (aegis item 3): the carry moves taps between heads. Code that imports its lib or calls its functions is store code; the script run is not.
-  it('SK29b: denies node code that imports lib/stamp-keep.mjs or calls decisionCarry, carryStamp or carryFromCwd; passes the script run and a read of the file', () => {
+  it('SK29b: denies node code that imports lib/stamp-keep.mjs or calls decisionCarry, writeCarriedStamp, carryPrepare, decisionDropCarried or carryFromCwd; passes the script run and a read of the file', () => {
     expect(denied(bash(`node -e "import('./scripts/github/lib/stamp-keep.mjs').then(m=>m.carryFromCwd({cwd:'.'}))"`))).toBe(true);
     expect(denied(bash(`node -e "import('./scripts/github/lib/decisions.mjs').then(m=>m.decisionCarry({}))"`))).toBe(true);
-    expect(denied(bash(`node -e "const f='carryStamp';console.log(f)"`))).toBe(true);
+    // Seat review, item E: the three functions that carry code added after the first list, and the dead name carryStamp is gone.
+    for (const fn of ['writeCarriedStamp', 'carryPrepare', 'decisionDropCarried']) {
+      expect(denied(bash(`node -e "const f='${fn}';console.log(f)"`)), fn).toBe(true);
+      expect(denied(bash(`rg ${fn} scripts/github`)), `a search for ${fn} passes`).toBe(false);
+    }
+    expect(denied(bash(`node -e "const f='carryStamp';console.log(f)"`))).toBe(false);
     expect(denied(bash('node scripts/github/stamp-keep.mjs --carry'))).toBe(false);
     expect(denied(bash('node scripts/github/stamp-keep.mjs --check'))).toBe(false);
     expect(denied(bash('rg carryFromCwd scripts/github'))).toBe(false);

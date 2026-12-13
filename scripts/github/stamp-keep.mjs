@@ -33,6 +33,8 @@ try {
       out = stamp ? await stampKeep({ stamp, head, cwd, bodySha: stamp.body_sha256 }) : { ok: false, why: 'no stamp file' };
     }
   }
+  // Seat review, item G: --check passes the body hash of the stamp itself, so it cannot see a PR body that changed on GitHub. Only --carry reads the body there.
+  if (modes[0] === '--check' && !json) console.error('stamp-keep: --check does not check the PR body on GitHub; --carry does');
   if (!out.ok) { if (json) say(out); else console.error(`stamp-keep: the stamp is voided: ${out.why}`); process.exit(1); }
   say(out);
 } catch (err) {
