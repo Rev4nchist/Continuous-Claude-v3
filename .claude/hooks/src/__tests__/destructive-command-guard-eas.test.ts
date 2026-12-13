@@ -19,7 +19,7 @@ import { describe, expect, it } from 'vitest';
 import { decide } from '../destructive-command-guard.js';
 import { classifyDestructive, classifyQuotesKept, classifySegments } from '../shared/destructive-classifier.js';
 import { EAS_PATTERN, isOutwardEasCommand } from '../shared/eas-command.js';
-import { cpuBest, EAS_CPU_LIMIT_MS, processCpuMs } from './cpu-time.js';
+import { cpuBest, EAS_CPU_LIMIT_MS, processCpuMs, TICK_MS } from './cpu-time.js';
 
 const SHELLS = ['Bash', 'PowerShell'] as const;
 const verdict = (cmd: string, tool: string) => decide(cmd, { tool_name: tool, permission_mode: 'default' }, {}).decision;
@@ -142,30 +142,120 @@ describe('E: EAS and Expo cloud commands', () => {
     ];
   };
 
-  it('E10: long input stays under the CPU bar (50 ms), also when it holds a guard word', () => {
-    const slow: string[] = [];
-    for (const cmd of e10Attacks()) {
-      for (const tool of SHELLS) {
-        const { best, limit } = timed(cmd, tool);
-        if (best >= limit) slow.push(tool + ' ' + Math.round(best) + ' ms (limit ' + Math.round(limit) + '): ' + cmd.slice(0, 24));
-      }
-    }
-    expect(slow).toEqual([]);
-  }, 180000);
+  // The bar of E10 follows the load of the machine, so a loaded run does not fail a correct guard (card guard-e10-cpu-row).
+  // Load inflates the CPU time of every job in the process by one factor (drift run, 02-drift.csv: a fixed loop 0.97 to 3.41 ms,
+  // the heaviest attack 11.5 to 47 ms, they move together). So an attack that crosses the 50 ms bar is judged again against a reference
+  // job measured next to it: bar = 50 ms x (reference now / reference idle), never above E10_CEILING x 50 ms = 300 ms, and a factor over
+  // the ceiling fails closed (the machine is too loaded to judge, or the work is far slower than any load).
+  /** The reference job: a fixed loop of plain arithmetic, no guard code (E10 reference loop, 400000 steps). */
+  const refLoop = (): void => { let x = 0; for (let i = 0; i < 400000; i += 1) x = (x + i * 31) % 1000003; if (x === -1) throw new Error('unreachable'); };
+  const E10_REF_NAME = 'E10 reference loop (400000 steps)';
+  /** N: the reference job runs this many times before the attacks, and again every 4th attack. The least is the idle reference. */
+  const E10_REF_RUNS = 7;
+  /** The idle reference is never above this: the median CPU time of the loop in 40 samples on a quiet machine (02-drift.csv: least 0.97, median 1.59, most 3.41 ms). A load that lasts the whole row also slows the N runs; this cap keeps it visible. */
+  const E10_REF_NOMINAL_MS = 1.6;
+  const E10_CEILING = 6;
+  type Classify = (cmd: string, tool: string) => void;
 
-  // RED (card guard-e10-cpu-row): the same row on a machine that is loaded. The CPU counter reads 5 times the work, as it did at
-  // 4.1 times in .claudedocs/e2e-guard-e10-cpu-row/02-drift.csv (the heaviest attack went from 11.5 ms idle to 47 ms of the 50 ms bar).
-  it('E10b: the same bar holds when load makes the CPU counter read 5 times the work', () => {
-    const loaded = (): number => processCpuMs() * 5;
+  /**
+   * The attacks that stay slow after the calibration, each as one line that names the reference loop and the factor.
+   * `seam` is for the planted rows: another CPU counter (a loaded machine reads a multiple of the work, or a virtual clock), a batch
+   * target to match it, and another reference job.
+   */
+  interface Seam { cpu?: () => number; targetMs?: number; refJob?: () => void }
+  const loaded = (k: number): Seam => ({ cpu: () => processCpuMs() * k, targetMs: 4 * TICK_MS * k });
+  function e10Slow(attacks: string[], classify: Classify, seam: Seam = {}): string[] {
+    const { cpu, targetMs, refJob = refLoop } = seam;
+    const ref = (): number => cpuBest(refJob, { limit: 0, samples: 6, cpu, targetMs }).best;
+    const refs = Array.from({ length: E10_REF_RUNS }, () => ref()).filter((r) => r > 0);
     const slow: string[] = [];
-    for (const cmd of e10Attacks()) {
+    let n = 0;
+    for (const cmd of attacks) {
       for (const tool of SHELLS) {
-        const { best, limit } = timed(cmd, tool, loaded);
-        if (best >= limit) slow.push(tool + ' ' + Math.round(best) + ' ms (limit ' + Math.round(limit) + '): ' + cmd.slice(0, 24));
+        const { best, limit } = cpuBest(() => classify(cmd, tool), { limit: EAS_CPU_LIMIT_MS, cpu, targetMs });
+        n += 1;
+        if (n % 4 === 0) refs.push(ref());
+        if (best < limit) continue;
+        const now = ref();
+        if (now > 0) refs.push(now);
+        const idle = Math.min(E10_REF_NOMINAL_MS, ...refs.filter((r) => r > 0));
+        const factor = now > 0 ? Math.max(1, now / idle) : 1; // a reference read of 0 is a counter tick miss, not a fast machine
+        const bar = Math.min(limit * factor, limit * E10_CEILING);
+        const why = ' (' + E10_REF_NAME + ' now ' + now.toFixed(2) + ' ms, idle ' + idle.toFixed(2) + ' ms, factor ' + factor.toFixed(1) + ', ceiling ' + E10_CEILING + ')';
+        const text = tool + ' ' + Math.round(best) + ' ms (bar ' + Math.round(bar) + '): ' + cmd.slice(0, 24).replace(/\n/g, '\\n') + why;
+        if (factor > E10_CEILING) slow.push('fails closed, factor over the ceiling: ' + text);
+        else if (best >= bar) slow.push(text);
       }
     }
-    expect(slow).toEqual([]);
-  }, 180000);
+    return slow;
+  }
+  const guard: Classify = (cmd, tool) => void classifyDestructive(cmd, 0, tool);
+  /** A planted slow classifier: it burns CPU for `ms` per call and does nothing else. */
+  const burn = (ms: number): Classify => () => { const end = performance.now() + ms; while (performance.now() < end); };
+
+  it('E10: long input stays under the CPU bar (50 ms, calibrated by the reference loop), also when it holds a guard word', () => {
+    expect(e10Slow(e10Attacks(), guard)).toEqual([]);
+  }, 300000);
+
+  // RED: at 7382cc24 (old logic, real guard, CPU counter at 5 times) 3 attacks crossed the bar; 04-red-x4.txt: the same at 4 times, the most the
+  // drift run saw (4.1). The GREEN rows below use a virtual clock, not the real counter: a real counter at 4 times plus the real load of a busy
+  // machine (up to 2.7 times in 03 to 06) passes the ceiling of 6, so a seam on the real counter flips with the machine. The virtual clock
+  // makes the calibration itself exact: a guard that costs 30 ms idle (the heaviest attack, 11.5 to 47 ms in the drift run) and a reference
+  // loop that costs 1.2 ms idle, both scaled by the load.
+  const virtual = (load: number): { classify: Classify; seam: Seam } => {
+    let v = 0;
+    return { classify: () => { v += 30 * load; }, seam: { cpu: () => v, refJob: () => { v += 1.2 * load; } } };
+  };
+  it('E10b: a heavy attack passes at any load up to 5 times, by the virtual clock (30 ms idle reads 150 ms, bar 250 ms)', () => {
+    for (const load of [1, 2, 3.5, 4, 5]) {
+      const { classify, seam } = virtual(load);
+      expect(e10Slow(['x'], classify, seam), 'load ' + load).toEqual([]);
+    }
+  });
+
+  it('E10c: a planted slow classifier fails at the floor bar: 200 ms of CPU per call, no load', () => {
+    const slow = e10Slow(['x'], burn(200));
+    console.log('E10c planted 200 ms:\n' + slow.join('\n'));
+    expect(slow).toHaveLength(SHELLS.length);
+  }, 60000);
+
+  it('E10d: a planted slow classifier fails at the ceiling bar: 350 ms of CPU per call, over 300 ms', () => {
+    const slow = e10Slow(['x'], burn(350));
+    console.log('E10d planted 350 ms:\n' + slow.join('\n'));
+    expect(slow).toHaveLength(SHELLS.length);
+  }, 120000);
+
+  it('E10e: a planted slow classifier still fails when load makes the counter read 4 times: 100 ms reads 400 ms, over the 300 ms ceiling', () => {
+    const slow = e10Slow(['x'], burn(100), loaded(4));
+    console.log('E10e planted 100 ms at 4x:\n' + slow.join('\n'));
+    expect(slow).toHaveLength(SHELLS.length);
+  }, 120000);
+
+  it('E10g: a factor over the ceiling fails closed by the virtual clock: load 9 reads 10.8 ms for the loop, factor 6.75', () => {
+    const { classify, seam } = virtual(9);
+    const slow = e10Slow(['x'], classify, seam);
+    expect(slow).toHaveLength(SHELLS.length);
+    expect(slow[0]).toMatch(/fails closed, factor over the ceiling/);
+  });
+
+  it('E10h: at the ceiling bar the line is exact: a virtual guard of 290 ms passes, 310 ms fails (loop 9.5 ms, factor 5.94, bar 297 ms)', () => {
+    const at = (cost: number): string[] => {
+      let v = 0;
+      return e10Slow(['x'], () => { v += cost; }, { cpu: () => v, refJob: () => { v += 9.5; } });
+    };
+    expect(at(290)).toEqual([]);
+    const slow = at(310);
+    console.log('E10h planted 310 ms at the ceiling bar:\n' + slow.join('\n'));
+    expect(slow).toHaveLength(SHELLS.length);
+    expect(slow[0]).toMatch(/bar 297\)/);
+  });
+
+  it('E10f: a factor over the ceiling fails closed: a counter at 7 times the work, 20 ms of real CPU per call', () => {
+    const slow = e10Slow(['x'], burn(20), loaded(7));
+    console.log('E10f factor 7:\n' + slow.join('\n'));
+    expect(slow).toHaveLength(SHELLS.length);
+    expect(slow[0]).toMatch(/fails closed, factor over the ceiling/);
+  }, 120000);
 
   it('F5: a long run of lead-ins asks quickly, and over the fixed count it fails closed', () => {
     const long = '$a='.repeat(20000) + 'eas build';
