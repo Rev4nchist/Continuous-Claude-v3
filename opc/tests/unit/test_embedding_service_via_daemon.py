@@ -18,6 +18,8 @@ import asyncio
 import importlib.abc
 import importlib.machinery
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -39,6 +41,8 @@ class _FakeST(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def __init__(self):
         self.imports = 0
         self.constructed = []
+        self.threads = []  # thread id of each model construction
+        self.delay = 0.0  # seconds a construction takes (a slow model load)
 
     def find_spec(self, name, path, target=None):
         if name == "sentence_transformers":
@@ -55,6 +59,8 @@ class _FakeST(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         class _Model:
             def __init__(self, name, device=None):
                 owner.constructed.append((name, device))
+                owner.threads.append(threading.get_ident())
+                time.sleep(owner.delay)
                 self.dim = {"all-MiniLM-L6-v2": 384}.get(name, DIM)
 
             def get_sentence_embedding_dimension(self):
@@ -262,6 +268,68 @@ def test_the_model_loads_once_across_several_fallback_calls(st, daemon):
     _run(p.embed("a"))
     _run(p.embed_batch(["b", "c"]))
     assert len(st.constructed) == 1
+
+
+# ---------- the fallback load runs off the event loop (PR 1086 CLI minor) ----------
+
+
+def test_the_fallback_model_loads_off_the_event_loop_thread(st, daemon):
+    _alive_false(daemon)
+    p = es.LocalEmbeddingProvider()
+
+    async def go():
+        loop_thread = threading.get_ident()
+        await p.embed("a")
+        return loop_thread
+
+    loop_thread = asyncio.run(go())
+    assert st.threads and loop_thread not in st.threads
+
+
+def test_the_batch_fallback_model_loads_off_the_event_loop_thread(st, daemon):
+    _alive_false(daemon)
+    p = es.LocalEmbeddingProvider()
+
+    async def go():
+        loop_thread = threading.get_ident()
+        await p.embed_batch(["a", "b"])
+        return loop_thread
+
+    loop_thread = asyncio.run(go())
+    assert st.threads and loop_thread not in st.threads
+
+
+def test_two_concurrent_fallback_embeds_build_the_model_once(st, daemon):
+    _alive_false(daemon)
+    st.delay = 0.3  # both calls reach the load while the first one still builds
+    p = es.LocalEmbeddingProvider()
+
+    async def go():
+        return await asyncio.gather(p.embed("a"), p.embed_batch(["b", "c"]), p.embed("d"))
+
+    got = asyncio.run(go())
+    assert len(st.constructed) == 1
+    assert got[0] == LOCAL_VEC and got[1] == [LOCAL_VEC, LOCAL_VEC] and got[2] == LOCAL_VEC
+
+
+def test_the_event_loop_keeps_running_while_the_model_loads(st, daemon):
+    _alive_false(daemon)
+    st.delay = 0.5
+    p = es.LocalEmbeddingProvider()
+    stamps = []
+
+    async def ticker():
+        stamps.append(time.monotonic())  # the start counts: a load that blocks first shows a gap
+        for _ in range(40):
+            await asyncio.sleep(0.02)
+            stamps.append(time.monotonic())
+
+    async def go():
+        await asyncio.gather(p.embed("a"), ticker())
+
+    asyncio.run(go())
+    longest_gap = max(b - a for a, b in zip(stamps, stamps[1:]))
+    assert longest_gap < 0.25  # a blocked loop shows one gap of about 0.5 s
 
 
 # ---------- a bulk batch must not hold the daemon (CLI review of this card) ----------
