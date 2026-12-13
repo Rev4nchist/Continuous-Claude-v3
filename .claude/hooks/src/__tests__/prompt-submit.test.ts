@@ -92,6 +92,49 @@ function runInDist(body: string, home: string, extra: Record<string, string> = {
   });
 }
 
+interface SyncProfile {
+  prefix: Record<string, { spawns: number; cpuMs: number }>;
+  wall: Record<string, number>;
+}
+
+/**
+ * Run the real memory-awareness and user-confirmation-detector jobs (plus `extraJob`, a JS
+ * object literal, when given) and report what each job's sync prefix did. The sync prefix is
+ * the part before the job's first await: it holds the loop, so it must start no blocking child
+ * process (the old host-RAM probe spawned PowerShell, ~570 ms) and use little CPU. CPU time and
+ * a spawn count do not follow the speed of the machine; `skewMs` moves the clock inside each
+ * prefix, as a descheduled process looks under a full pre-pr run.
+ */
+function syncProfile(home: string, skewMs: number, extraJob = ''): SyncProfile {
+  const r = runInDist(`
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const calls = [];
+    for (const k of ['spawnSync', 'execSync', 'execFileSync']) {
+      const orig = cp[k];
+      cp[k] = (...a) => { calls.push(k); return orig(...a); };
+    }
+    syncBuiltinESMExports();
+    const realNow = Date.now; let skew = 0;
+    Date.now = () => realNow() + skew;
+    const prefix = {};
+    const picked = m.JOBS.filter((j) => j.name === 'memory-awareness' || j.name === 'user-confirmation-detector');
+    const all = ${extraJob ? `[...picked, ${extraJob}]` : 'picked'};
+    const jobs = all.map((j) => ({ ...j, run: (raw) => {
+      const c0 = calls.length; const u0 = process.cpuUsage();
+      const p = j.run(raw);
+      const u = process.cpuUsage(u0);
+      prefix[j.name] = { spawns: calls.length - c0, cpuMs: (u.user + u.system) / 1000 };
+      skew += ${skewMs};
+      return p;
+    } }));
+    const res = await m.runPromptSubmit(${JSON.stringify(UPS)}, jobs, 8000);
+    m.emitAndExit({ prefix, wall: Object.fromEntries(res.report.map((x) => [x.name, x.syncMs])) });
+  `, home, { CLAUDE_AGENT_ID: '' }, 20000);
+  expect(r.status, r.stderr).toBe(0);
+  return JSON.parse(r.stdout.trim()) as SyncProfile;
+}
+
 describe('mergeOutputs', () => {
   it('5: merges in the fixed order, even when lane-context resolves first', async () => {
     const { runPromptSubmit } = await load();
@@ -370,33 +413,36 @@ describe('the built prompt-submit.mjs, run as Claude Code runs it', () => {
 
   it('9: the real memory-awareness and user-confirmation-detector do no long sync work before their first await', () => {
     withHome((home) => {
-      const r = runInDist(`
-        const jobs = m.JOBS.filter((j) => j.name === 'memory-awareness' || j.name === 'user-confirmation-detector');
-        const res = await m.runPromptSubmit(${JSON.stringify(UPS)}, jobs, 8000);
-        m.emitAndExit({ sync: Object.fromEntries(res.report.map((x) => [x.name, x.syncMs])) });
-      `, home, { CLAUDE_AGENT_ID: '' }, 20000);
-      expect(r.status).toBe(0);
-      const { sync } = JSON.parse(r.stdout.trim());
-      expect(typeof sync['memory-awareness'], r.stderr).toBe('number');
-      expect(sync['memory-awareness'], 'memory-awareness blocked the loop (host RAM probe?)').toBeLessThan(200);
-      expect(sync['user-confirmation-detector']).toBeLessThan(200);
+      const { prefix } = syncProfile(home, 0);
+      for (const name of ['memory-awareness', 'user-confirmation-detector']) {
+        expect(typeof prefix[name]?.cpuMs, name).toBe('number');
+        expect(prefix[name].spawns, `${name} started a blocking child process in its sync prefix (host RAM probe?)`).toBe(0);
+        expect(prefix[name].cpuMs, `${name} held the loop with CPU work`).toBeLessThan(200);
+      }
     });
   });
 
   it('9b: a process that is descheduled for 300 ms inside the sync prefix gives test 9 the same verdict', () => {
     withHome((home) => {
-      const r = runInDist(`
-        const realNow = Date.now; let skew = 0;
-        Date.now = () => realNow() + skew;
-        const jobs = m.JOBS.filter((j) => j.name === 'memory-awareness' || j.name === 'user-confirmation-detector')
-          .map((j) => ({ ...j, run: (raw) => { const p = j.run(raw); skew += 300; return p; } }));
-        const res = await m.runPromptSubmit(${JSON.stringify(UPS)}, jobs, 8000);
-        m.emitAndExit({ sync: Object.fromEntries(res.report.map((x) => [x.name, x.syncMs])) });
-      `, home, { CLAUDE_AGENT_ID: '' }, 20000);
-      expect(r.status).toBe(0);
-      const { sync } = JSON.parse(r.stdout.trim());
-      expect(sync['memory-awareness'], 'memory-awareness blocked the loop (host RAM probe?)').toBeLessThan(200);
-      expect(sync['user-confirmation-detector']).toBeLessThan(200);
+      const { prefix, wall } = syncProfile(home, 300);
+      // The clock moved: the wall-clock syncMs now reads 300 ms or more. CPU time and spawns do not move.
+      expect(wall['memory-awareness']).toBeGreaterThanOrEqual(300);
+      for (const name of ['memory-awareness', 'user-confirmation-detector']) {
+        expect(prefix[name].spawns, name).toBe(0);
+        expect(prefix[name].cpuMs, name).toBeLessThan(200);
+      }
+    });
+  });
+
+  it('9c: the spawn count in the sync prefix is real: a job that runs spawnSync in its prefix shows 1', () => {
+    withHome((home) => {
+      const { prefix } = syncProfile(
+        home,
+        0,
+        "{ name: 'probe', run: () => { cp.spawnSync(process.execPath, ['-e', '0']); return Promise.resolve({}); } }",
+      );
+      expect(prefix['probe'].spawns).toBe(1);
+      expect(prefix['memory-awareness'].spawns).toBe(0);
     });
   });
 
