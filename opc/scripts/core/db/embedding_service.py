@@ -342,23 +342,31 @@ DAEMON_MODEL = "BAAI/bge-large-en-v1.5"  # the only model the daemon serves
 # caller loaded its own model and a hook ran past its budget.
 DAEMON_PING_TIMEOUT_S = 1.5
 DAEMON_EMBED_TIMEOUT_S = 5.0
-DAEMON_BATCH_TIMEOUT_S = 30.0
+# One daemon call per chunk. A recall waits at most 2.5 s for the daemon's single encode thread.
+# Measured 12-13: 8 short texts hold it 0.5 to 1.0 s, 100 texts hold it 5.4 to 5.8 s. A chunk of
+# 4 holds it well under a second, and one chunk call may wait for a busy daemon up to 10 s.
+DAEMON_BATCH_CHUNK = 4
+DAEMON_BATCH_TIMEOUT_S = 10.0
 _FALLBACK_LOGGED = False
 
 
 def _daemon_module():
-    """The embedding daemon client module, or None when it cannot be imported."""
+    """The embedding daemon client module, or None when it cannot be imported or set up.
+
+    Importing the module creates ~/.claude/run, so an import can raise OSError or PermissionError:
+    any failure here means "embed in-process", never a failed store.
+    """
     try:
         from core import embedding_daemon  # type: ignore[import-not-found]
 
         return embedding_daemon
-    except ImportError:
+    except Exception:  # noqa: BLE001
         pass
     try:
         from scripts.core import embedding_daemon  # type: ignore[import-not-found]
 
         return embedding_daemon
-    except ImportError:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -459,39 +467,53 @@ class LocalEmbeddingProvider(EmbeddingProvider):
             _log_fallback_once(reason)
         return vectors
 
+    def _daemon_not_usable(self, ed) -> str:
+        """The fallback reason when the daemon cannot serve this provider now, else ''."""
+        alive, info = ed.daemon_is_alive()
+        if not alive or not info:
+            return "daemon_not_alive"
+        ping = ed.ping_daemon(timeout_s=DAEMON_PING_TIMEOUT_S)
+        if not ping:
+            return "ping_failed"
+        if not ping.get("ready"):
+            return "model_not_ready"
+        if ping.get("model") != self.model_name:
+            return "daemon_model_mismatch"
+        if ping.get("dim") != self._dimension:
+            return "daemon_dim_mismatch"
+        return ""
+
     def _try_daemon(self, texts: list[str], single: bool) -> tuple[str, list[list[float]] | None]:
         ed = _daemon_module()
         if ed is None:
             return "daemon_import_error", None
+        vectors: list[list[float]] = []
         try:
-            alive, info = ed.daemon_is_alive()
-            if not alive or not info:
-                return "daemon_not_alive", None
-            ping = ed.ping_daemon(timeout_s=DAEMON_PING_TIMEOUT_S)
-            if not ping:
-                return "ping_failed", None
-            if not ping.get("ready"):
-                return "model_not_ready", None
-            if ping.get("model") != self.model_name:
-                return "daemon_model_mismatch", None
-            if ping.get("dim") != self._dimension:
-                return "daemon_dim_mismatch", None
-            if single:
-                resp = ed.embed_via_daemon(texts[0], timeout_s=DAEMON_EMBED_TIMEOUT_S)
-                key = "vector"
-            else:
-                resp = ed.embed_batch_via_daemon(texts, timeout_s=DAEMON_BATCH_TIMEOUT_S)
-                key = "vectors"
+            reason = self._daemon_not_usable(ed)
+            if reason:
+                return reason, None
+            # A batch goes in small chunks: the daemon encodes one request at a time, first in
+            # first out, so a recall that arrives between two chunks runs between them.
+            n = len(texts)
+            step = n if single else DAEMON_BATCH_CHUNK
+            for start in range(0, n, step):
+                chunk = texts[start : start + step]
+                if single:
+                    resp = ed.embed_via_daemon(chunk[0], timeout_s=DAEMON_EMBED_TIMEOUT_S)
+                else:
+                    resp = ed.embed_batch_via_daemon(chunk, timeout_s=DAEMON_BATCH_TIMEOUT_S)
+                if resp is None:
+                    return "embed_failed", None
+                key = "vector" if single else "vectors"
+                if key not in resp:
+                    return "embed_no_vector", None
+                got = [resp[key]] if single else resp[key]
+                if len(got) != len(chunk):
+                    return "embed_bad_vector", None
+                vectors.extend(got)
         except Exception:  # noqa: BLE001 - a store or index run must never fail on the daemon
             return "daemon_error", None
-        if resp is None:
-            return "embed_failed", None
-        if key not in resp:
-            return "embed_no_vector", None
-        vectors = [resp[key]] if single else resp[key]
-        if len(vectors) != len(texts) or any(
-            not isinstance(v, list) or len(v) != self._dimension for v in vectors
-        ):
+        if any(not isinstance(v, list) or len(v) != self._dimension for v in vectors):
             return "embed_bad_vector", None
         return "", vectors
 

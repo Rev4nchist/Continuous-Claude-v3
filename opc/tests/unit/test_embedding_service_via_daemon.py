@@ -85,6 +85,8 @@ class _Daemon:
         self.batch = None  # built from the texts when None
         self.calls = []
         self.raise_on = None
+        self.fail_on_batch_call = None  # 1-based number of the batch call that answers None
+        self.vec_for = None  # text -> vector, to tell the order of the answers
 
     def daemon_is_alive(self):
         self.calls.append("alive")
@@ -104,8 +106,13 @@ class _Daemon:
 
     def embed_batch_via_daemon(self, texts, timeout_s=60.0):
         self.calls.append(("batch", timeout_s, len(texts)))
+        n = sum(1 for c in self.calls if isinstance(c, tuple) and c[0] == "batch")
+        if self.fail_on_batch_call == n:
+            return None
         if self.batch is not None:
             return self.batch
+        if self.vec_for is not None:
+            return {"vectors": [self.vec_for(t) for t in texts]}
         return {"vectors": [DAEMON_VEC for _ in texts]}
 
 
@@ -255,6 +262,60 @@ def test_the_model_loads_once_across_several_fallback_calls(st, daemon):
     _run(p.embed("a"))
     _run(p.embed_batch(["b", "c"]))
     assert len(st.constructed) == 1
+
+
+# ---------- a bulk batch must not hold the daemon (CLI review of this card) ----------
+# The daemon encodes one request at a time, first in first out. A recall waits at most 2.5 s for it.
+# Measured: 100 short texts hold the daemon 5.4 to 5.8 s, 8 texts 0.5 to 1.0 s. So the daemon batch
+# path sends small chunks, and a recall that arrives between two chunks runs between them.
+
+
+def _batch_sizes(daemon):
+    return [c[2] for c in daemon.calls if isinstance(c, tuple) and c[0] == "batch"]
+
+
+def test_a_bulk_batch_goes_to_the_daemon_in_small_chunks(st, daemon):
+    texts = ["x" * (i + 1) for i in range(10)]
+    daemon.vec_for = lambda t: [float(len(t))] * DIM
+    out = _run(es.LocalEmbeddingProvider().embed_batch(texts))
+    sizes = _batch_sizes(daemon)
+    assert sum(sizes) == 10 and len(sizes) > 1 and max(sizes) <= 8
+    assert out == [[float(i + 1)] * DIM for i in range(10)]  # order kept across chunks
+    assert st.imports == 0
+
+
+def test_the_daemon_is_pinged_once_for_a_whole_batch(st, daemon):
+    _run(es.LocalEmbeddingProvider().embed_batch(["t"] * 30))
+    pings = [c for c in daemon.calls if isinstance(c, tuple) and c[0] == "ping"]
+    assert len(pings) == 1
+
+
+def test_a_failed_chunk_sends_the_whole_batch_in_process_and_stops_asking(st, daemon):
+    daemon.fail_on_batch_call = 2
+    texts = ["t"] * 30
+    out = _run(es.LocalEmbeddingProvider().embed_batch(texts))
+    assert out == [LOCAL_VEC] * 30
+    assert len(_batch_sizes(daemon)) == 2  # no third chunk after the failure
+    assert st.constructed == [(MODEL, None)]
+
+
+# ---------- the daemon import is inside the fallback boundary ----------
+
+
+def test_a_daemon_import_that_raises_is_a_fallback_not_a_failure(st, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if "embedding_daemon" in (fromlist or ()):
+            raise PermissionError("cannot create the run folder")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    assert es._daemon_module() is None
+    assert _run(es.LocalEmbeddingProvider().embed("hello")) == LOCAL_VEC
+    assert st.constructed == [(MODEL, None)]
 
 
 # ---------- the log line ----------
