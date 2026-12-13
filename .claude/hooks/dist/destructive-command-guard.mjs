@@ -1197,7 +1197,7 @@ function matchWrapper(segment, tool = "Bash") {
   return null;
 }
 var IEX_WORD_AT = /(?<![\w.$-])(?:iex|Invoke-Expression)(?![\w-])/i;
-var IEX_PARAMS_ONLY = /^(?:\s+-\w+(?::\S+)?(?:\s+(?![-'"(])\S+)?)*\s*$/;
+var IEX_PARAM_FIRST = /^-\w/;
 function iexPayloads(segments, tool) {
   if (tool !== "PowerShell") return [];
   const out = [];
@@ -1212,7 +1212,8 @@ function iexPayloads(segments, tool) {
     const kept = stripRedirects(tail, tool);
     let end = kept.length;
     while (end > 0 && " 	\r\n)};".includes(kept[end - 1])) end -= 1;
-    if (IEX_PARAMS_ONLY.test(kept.slice(0, end))) lastPipeFed = i;
+    const rest = kept.slice(0, end).trimStart();
+    if (rest === "" || IEX_PARAM_FIRST.test(rest)) lastPipeFed = i;
   });
   if (lastPipeFed > 0) out.push(segments.slice(0, lastPipeFed).map(dropQuotes).join(" ; "));
   return out;

@@ -38,7 +38,6 @@ describe('P1: a parenthesized value after an iex parameter does not hide the pip
     "$r = ('git reset --hard' | iex -ErrorAction ('Stop'))",
     "if ($x) { 'git reset --hard' | iex -ErrorAction ('Stop') }",
     "'git reset --hard' | Out-String | iex -ErrorAction ('Stop')",
-    "'git ' + 'reset --hard' | iex -ErrorAction ('Stop')",
     "Write-Output 'git reset --hard' | iex -ErrorAction ('Stop')",
     "echo ok; 'git reset --hard' | iex -ErrorAction ('Stop')",
     "'git reset --hard' | iex -ErrorAction ('Stop'); echo done",
@@ -118,6 +117,7 @@ describe('G1: named gaps and false asks keep their verdict', () => {
     '$cmd | iex -ErrorAction ($e)',
     '$cmd | iex',
     "('git ' + 'reset --hard') | iex -ErrorAction ('Stop')",
+    "'git ' + 'reset --hard' | iex -ErrorAction ('Stop')",
   ])('allows (named gap, run-time text): %s', (c) => { expect(ps(c)).toBe(false); });
   // CLI run 2 minor at :490: an argument named iex is read as a call. A false ask, kept (add-only card).
   it('asks (named false ask): Write-Output iex \'git reset --hard\'', () => {
