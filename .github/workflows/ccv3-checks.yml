@@ -753,6 +753,13 @@ jobs:
           test "${skipped:-missing}" = 0
           test "${cancelled:-missing}" = 0
 
+      # The check lines of the step above, run on fixture TAP summaries (CodeRabbit PR 1081, card prepr-stamp-followups): a clean run passes, and a failed, skipped, cancelled or missing row fails.
+      # A step that only pre-pr runs would leave the checks unproved in CI (gate-coverage names such a file in ciGaps).
+      - name: stamp-keep CI step checks (the lines above, on fixture summaries)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: node --test scripts/github/stamp-keep-ci-step.test.mjs
+
   trivy:
     runs-on: ubuntu-latest
     timeout-minutes: 15
