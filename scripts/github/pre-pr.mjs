@@ -1397,7 +1397,11 @@ const readTextOrEmpty = (file) => { try { return readFileSync(file, 'utf8'); } c
 /** The most time defaultCrRunner waits for its stream file to finish after the child has ended, in ms. A stuck disk must not hold pre-pr. */
 const STREAM_FLUSH_MS = 5000;
 
-/** Resolves when a write stream that was ended has committed its last chunk (finish), closed, or failed. Never rejects. */
+/**
+ * Resolves when a write stream that was ended has committed its last chunk (finish), closed, or failed. Never rejects.
+ * The cap timer is unref'd: a real file stream keeps the event loop alive until it reports one of the three events,
+ * and a stream that reports none holds the promise for at most STREAM_FLUSH_MS while the loop runs.
+ */
 function streamDone(stream) {
   return new Promise((done) => {
     if (stream.writableFinished || stream.destroyed) { done(); return; }

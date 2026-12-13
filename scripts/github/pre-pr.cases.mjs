@@ -1322,6 +1322,18 @@ test('T2b: the runner resolves only after the stream file holds the whole stream
   assert.match(committed.join(''), /review_completed/);
 });
 
+test('T2c: a stream that fails while it ends still resolves the runner, and the error reaches the result', async () => {
+  const stream = new EventEmitter();
+  stream.write = () => true;
+  stream.end = () => { queueMicrotask(() => stream.emit('error', new Error('disk full at end'))); };
+  const child = fakeChild();
+  const run = defaultCrRunner({ cwd: os.tmpdir(), args: REVIEW, timeoutMs: 20_000, streamTo: 'x' }, { spawnFn: () => child, killer: () => {}, tickMs: 1000, openStream: () => stream });
+  child.emit('close', 0);
+  const r = await run;
+  assert.equal(r.status, 0);
+  assert.match(r.streamError, /disk full at end/);
+});
+
 test('T3: the hard timeout kills a child that does not end, and keeps the partial stream', async () => {
   const script = fakeCr('setInterval(() => console.log(\'{"type":"heartbeat"}\'), 40);');
   const streamTo = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-stream-')), 'run.txt');
