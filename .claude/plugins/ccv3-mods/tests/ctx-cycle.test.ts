@@ -26,6 +26,10 @@ type Opts = {
   guard?: 'clear' | 'deferred' | 'exit1' | 'junk' | 'throw'
   answer?: string | 'dismiss'
   drop?: boolean
+  // Card ctx-cycle-repo-root: the session folder after a Set-Location, what `git rev-parse --show-toplevel` answers ('' = it fails) and the session root.
+  cwd?: string
+  top?: string
+  root?: string
   store?: Record<string, unknown>
   // Stage 3: the session state the idle poll reads, what the compact does, and what happens to the resume text.
   status?: 'idle' | 'busy' | 'waiting' | 'absent'
@@ -58,8 +62,8 @@ const world = (on: On, o: Opts = {}) => {
     return { value: {} as never }
   })
   on('session.id', () => ({ value: SID }))
-  on('session.cwd', () => ({ value: 'C:/r' }))
-  on('session.root', () => ({ value: 'C:/r' }))
+  on('session.cwd', () => ({ value: o.cwd ?? 'C:/r' }))
+  on('session.root', () => ({ value: o.root ?? 'C:/r' }))
   const sum = o.sum
   const factsDown = async (): Promise<void> => {
     if (sum?.hang === true) await new Promise(() => undefined)
@@ -151,6 +155,7 @@ const world = (on: On, o: Opts = {}) => {
   on('process.run', (_$, e) => {
     if (e.argv[0] === 'git') {
       seen.gitArgv.push([...e.argv])
+      if (e.argv.includes('rev-parse')) return { value: { exitCode: (o.top ?? '') === '' ? 128 : 0, stdout: o.top ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
       return { value: { exitCode: 0, stdout: sum?.gitOut ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     if (!e.argv.some(p => p.includes('ctx-cycle-guard'))) return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -315,6 +320,46 @@ describe('ctx-cycle handoff check (engine)', () => {
     await turn($)
     expect(phaseOf(w)).toBe('ready')
     expect(recOf(w)?.handoff).toMatchObject({ path: FILE, notionUrl: 'https://app.notion.com/p/abc' })
+  })
+
+  // Card ctx-cycle-repo-root. Live seat cycle 12-12 23:58: the session folder had moved to the opc subfolder, the handoff sat under the repo root, and the cycle stopped with no file.
+  // R1 the session folder is a subfolder of the repo: git's top level finds the file
+  // R2 git fails: the session root finds it
+  // R3 the file is under no folder tried: the failure names the folders searched
+  // R4 the file is under the session folder itself (no repo): still found
+  test('R1 the session folder is a subfolder of the repo: the handoff under the repo top level is found', async ($, on) => {
+    const w = world(on, { cwd: 'C:/r/opc', top: 'C:/r', root: 'C:/r/opc' })
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    expect(phaseOf(w)).toBe('ready')
+    expect(recOf(w)?.handoff).toMatchObject({ path: FILE })
+  })
+
+  test('R2 git cannot answer: the session root finds the handoff', async ($, on) => {
+    const w = world(on, { cwd: 'C:/r/opc', top: '', root: 'C:/r' })
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('R3 no file under any folder tried: the failure names the folders it searched', async ($, on) => {
+    const w = world(on, { cwd: 'C:/r/opc', top: 'C:/r', root: 'C:/r/opc' })
+    await tapped($, w)
+    await turn($)
+    expect(phaseOf(w)).toBe('failed')
+    expect(recOf(w)?.failReason).toContain('C:/r/thoughts/shared/handoffs')
+    expect(recOf(w)?.failReason).toContain('C:/r/opc/thoughts/shared/handoffs')
+  })
+
+  test('R4 the session folder is the repo top: the file is found and git is asked from the session folder', async ($, on) => {
+    const w = world(on, { cwd: 'C:/r', top: 'C:/r' })
+    await tapped($, w)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 5000 })
+    await turn($)
+    expect(phaseOf(w)).toBe('ready')
+    expect(w.seen.gitArgv.some(a => a.includes('rev-parse') && a.includes('C:/r'))).toBe(true)
   })
 
   const bad: Array<[string, { text: string; mtimeMs: number } | null]> = [
@@ -556,6 +601,16 @@ describe('ctx-cycle compact and resume (engine)', () => {
     const w = world(on)
     await toReady($, w)
     w.disk.set(FILE, { text: yamlOf({ status: 'complete' }), mtimeMs: NOW + 6000 })
+    await pollOnce(w)
+    expect(w.seen.events).toEqual([])
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  // Card ctx-cycle-repo-root (CLI major, index.ts:226): the compact was cleared by the newest file, while the resume text points at the file recorded at ready.
+  test('R5 a newer handoff file that appears after ready holds the compact: the resume would name another file', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.disk.set(`${DIR}/general/2026-12-12_16-40_45a61c13_ctx-newer.yaml`, { text: yamlOf(), mtimeMs: NOW + 9000 })
     await pollOnce(w)
     expect(w.seen.events).toEqual([])
     expect(phaseOf(w)).toBe('ready')

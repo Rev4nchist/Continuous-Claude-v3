@@ -526,7 +526,7 @@ function stampRoots(deps: Deps, dir: string, root: string, branch: string | null
 
 interface BodyCheck { path: string; sha: string | null }
 
-function stampProblem(raw: string | null, head: string, now: number, body: BodyCheck | null, flagDecided: () => boolean = () => false): string | null {
+function stampProblem(raw: string | null, head: string, now: number, body: BodyCheck | null, flagDecided: () => boolean = () => false, voidRaw: string | null = null): string | null {
   if (raw === null) return 'no stamp. The pre-PR check has not passed in this checkout';
   let s: unknown;
   try { s = JSON.parse(raw); } catch { return 'the stamp is not valid JSON'; }
@@ -537,6 +537,19 @@ function stampProblem(raw: string | null, head: string, now: number, body: BodyC
   if (o.head.toLowerCase() !== head.toLowerCase()) return `the stamp is for commit ${o.head.slice(0, 7)}, the head being opened is ${head.slice(0, 7)}`;
   if (now - at > MAX_STAMP_AGE_MS) return 'the stamp is older than 24 hours';
   if (at - now > FUTURE_SLACK_MS) return 'the stamp time is in the future';
+  // Card prepr-stamp-disjoint-merge (counsel T4): a pre-pr run that could not take the stamp lock writes `<stamp>.void` { at }. A stamp that is not NEWER than the marker is void,
+  // even when it says PASS: the run that failed could not remove it. A marker that does not parse voids too (fail closed). A stamp written after the marker is good.
+  // The marker says `void: true`: a file that parses and does not say so is not a marker (a reader that answers every path with the stamp text must not void the stamp).
+  if (voidRaw !== null) {
+    let markerAt = Number.NaN;
+    let isMarker = true;
+    try {
+      const m = JSON.parse(voidRaw) as { at?: unknown; void?: unknown } | null;
+      if (m === null || typeof m !== 'object' || m.void !== true) isMarker = false;
+      else markerAt = Date.parse(String(m.at));
+    } catch { /* unreadable: void */ }
+    if (isMarker && (!Number.isFinite(markerAt) || !(at > markerAt))) return 'the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void). Run pre-pr.mjs again';
+  }
   const reason = String(o.cr_skip_reason);
   const waitKnown = reason === 'rate-limited' && typeof o.cr_retry_minutes === 'number' && o.cr_retry_minutes > 0;
   const capEarned = reason === 'cap' && ((typeof o.cr_finished_runs === 'number' && o.cr_finished_runs >= 1) || (Number.isInteger(o.cr_partial_earned) && (o.cr_partial_earned as number) >= 1));
@@ -786,7 +799,7 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
       if (key !== null && label !== null) { relied = { key, head, label }; return true; }
       return false;
     };
-    return { problem: stampProblem(deps.readFile(join(r, STAMP_REL)), head, deps.now(), body, decided), relied };
+    return { problem: stampProblem(deps.readFile(join(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join(r, STAMP_REL)}.void`)), relied };
   });
   const passed = checks.find((c) => c.problem === null);
   if (!passed) return rule('stamp', checks[0]?.problem ?? 'no stamp');
