@@ -113,7 +113,7 @@ function floorGlobs(git, stampHead) {
  * The proof of a chain of merges from `from` (an ancestor) to `to`: every commit on the first-parent line is a merge of two parents, the second parent of each is an ancestor of
  * the main sha, and the merge tree of the two parents equals the tree of the merge (no hand edit). { chain } or { why }.
  */
-function proveChain(git, from, to, mainSha) {
+function proveChain(git, from, to, mainSha, baseCommit) {
   const chain = [];
   let cur = to;
   while (cur !== from) {
@@ -125,6 +125,8 @@ function proveChain(git, from, to, mainSha) {
     cur = parents[0];
   }
   for (const m of chain) {
+    // Counsel E-4: the second parent descends from the fork point of the card (an older side branch of main is not a merge the stamp ever saw).
+    if (git(['merge-base', '--is-ancestor', baseCommit, m.second], { okStatus: [0, 1] }).status !== 0) return { why: `shape: the second parent ${m.second.slice(0, 8)} of merge ${m.commit.slice(0, 8)} does not descend from the stamp base_commit` };
     if (git(['merge-base', '--is-ancestor', m.second, mainSha], { okStatus: [0, 1] }).status !== 0) return { why: `shape: the second parent ${m.second.slice(0, 8)} of merge ${m.commit.slice(0, 8)} is not an ancestor of fork/main (${mainSha.slice(0, 8)})` };
     const tree = git(['merge-tree', '--write-tree', m.first, m.second], { okStatus: [0, 1] });
     const own = git(['rev-parse', `${m.commit}^{tree}`]);
@@ -216,13 +218,13 @@ export function stampKeep({ stamp, head, cwd, bodySha, mainSha: preRead, rootOfS
   if (git(['merge-base', '--is-ancestor', stamp.base_commit, cardHead], { okStatus: [0, 1] }).status !== 0) return no('the stamp base_commit is not an ancestor of the card head');
 
   // 2. the merges: this carry, and (T3) the chain of an earlier carry that card_head stands for
-  const walk = proveChain(git, stamp.head, head, mainSha);
+  const walk = proveChain(git, stamp.head, head, mainSha, stamp.base_commit);
   if (walk.why) return no(walk.why);
   const chains = [...walk.chain];
   if (cardHead !== stamp.head) {
     if (stamp.kept_via !== 'stamp-keep') return no('the stamp names a card_head but was not written by a carry (kept_via)');
     if (git(['merge-base', '--is-ancestor', cardHead, stamp.head], { okStatus: [0, 1] }).status !== 0) return no('the stamp card_head is not an ancestor of the stamp head');
-    const earlier = proveChain(git, cardHead, stamp.head, mainSha);
+    const earlier = proveChain(git, cardHead, stamp.head, mainSha, stamp.base_commit);
     if (earlier.why) return no(`the earlier carry cannot be proved again: ${earlier.why}`);
     chains.push(...earlier.chain);
   }

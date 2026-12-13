@@ -17,12 +17,15 @@ export const GIT_CALL_TIMEOUT_MS = 5000;
 // The global and system git config are not read (a merge driver or an attributes file there would change what a merge keeps), but the line-end and file-system settings of the user
 // are passed on by name: without core.autocrlf a Windows checkout with CRLF files reads as modified wherever git must hash a file again, and the carry would never run.
 const INHERITED_KEYS = new Set(['core.autocrlf', 'core.eol', 'core.safecrlf', 'core.symlinks', 'core.ignorecase', 'core.protectntfs', 'core.longpaths', 'core.precomposeunicode']);
-function inheritedConfigArgs() {
+// `deadline` (epoch ms, optional): the git config reads run inside it too, so the in-lock phase of the carry has one bound (counsel E-5).
+export function inheritedConfigArgs(deadline = null) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
   const seen = new Set();
   const args = [];
   for (const scope of ['--global', '--system']) { // global wins over system
-    const r = spawnSync('git', ['config', scope, '--list', '-z'], { encoding: 'utf8', windowsHide: true, timeout: GIT_CALL_TIMEOUT_MS, env });
+    if (deadline !== null && Date.now() >= deadline) break;
+    const budget = deadline === null ? GIT_CALL_TIMEOUT_MS : Math.max(1, Math.min(GIT_CALL_TIMEOUT_MS, deadline - Date.now()));
+    const r = spawnSync('git', ['config', scope, '--list', '-z'], { encoding: 'utf8', windowsHide: true, timeout: budget, env });
     if (r.error || r.status !== 0) continue;
     for (const entry of String(r.stdout).split('\0')) {
       const nl = entry.indexOf('\n');
@@ -48,11 +51,11 @@ export function safeGitEnv(env = process.env) {
  */
 export function makeGit(cwd, { timeoutMs: defaultTimeout = GIT_CALL_TIMEOUT_MS, deadline = null } = {}) {
   let inherited = null;
-  return (args, { okStatus = [0], input, timeoutMs = defaultTimeout } = {}) => {
+  return (args, { okStatus = [0], input, timeoutMs = defaultTimeout, keepAttributes = false } = {}) => {
     if (deadline !== null && Date.now() >= deadline) return { ok: false, status: null, stdout: '', err: 'deadline: the carry ran out of time' }; // before any process, the config read included
-    inherited ??= inheritedConfigArgs();
+    inherited ??= inheritedConfigArgs(deadline);
     const budget = deadline === null ? timeoutMs : Math.max(1, Math.min(timeoutMs, deadline - Date.now()));
-    const r = spawnSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', ...inherited, '-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, input, env: safeGitEnv(), timeout: budget, killSignal: 'SIGKILL' });
+    const r = spawnSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', ...(keepAttributes ? [] : ['-c', `core.attributesFile=${NULL_FILE}`]), ...inherited, '-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, input, env: safeGitEnv(), timeout: budget, killSignal: 'SIGKILL' });
     if (r.error || !okStatus.includes(r.status)) return { ok: false, status: r.status, stdout: r.stdout ?? '', err: r.error?.code === 'ETIMEDOUT' ? `timeout: a git call ran longer than ${budget} ms` : String(r.stderr || r.error?.message || '').split('\n')[0] };
     return { ok: true, status: r.status, stdout: r.stdout };
   };
@@ -75,7 +78,7 @@ export function replaceRefusal(git) {
   const drivers = git(['config', '--get-regexp', '^merge\\..*\\.driver$'], { okStatus: [0, 1] });
   if (!drivers.ok) return 'git cannot read its config';
   if (drivers.stdout.trim() !== '') return `the repository config sets a custom merge driver (${drivers.stdout.trim().split('\n')[0]}): a merge can drop an edit with no conflict`;
-  const attrFile = git(['config', '--get', 'core.attributesFile'], { okStatus: [0, 1] });
+  const attrFile = git(['config', '--get', 'core.attributesFile'], { okStatus: [0, 1], keepAttributes: true }); // the override of makeGit would hide the repo's own value
   if (!attrFile.ok) return 'git cannot read its config';
   if (attrFile.stdout.trim() !== '') return `the repository config sets core.attributesFile (${attrFile.stdout.trim()}): its attributes can pick a merge driver`;
   const refs = git(['for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/']);

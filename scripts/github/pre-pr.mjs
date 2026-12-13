@@ -2556,6 +2556,36 @@ const gateFailedWhileReviewLine = (gateId) => `pre-pr: gate ${gateId} FAILED; wa
  * The CodeRabbit step starts BEFORE the first test gate when every fast step passed (summary, git, changes, evidence, env) and PRE_PR_SERIAL_CR is not 1;
  * the gates run beside it and the run waits for it before git:stable. A review that is alive when this function throws is stopped (H4).
  */
+/**
+ * Counsel T1-C (third read): the carried rows (a review pick and a Land tap that a carry moved to a head) must not outlive a failing run at that head, on ANY
+ * fail path: the early stops before the run lock, a HEAD that moved during the run, and a stamp that was not written. `heads` are the heads the run can name;
+ * a value that is not a full sha is skipped. A drop that fails (`{ ok: false }` or a throw) is returned in `failed`, never swallowed: the caller shows it as a FAIL detail.
+ * `drop` is a seam for tests (the real one is decisionDropCarried).
+ */
+export async function dropCarriedAtHeads(heads, { drop } = {}) {
+  const full = [...new Set(heads.filter((h) => /^[0-9a-f]{40}$/i.test(String(h ?? ''))).map((h) => String(h).toLowerCase()))];
+  if (full.length === 0) return { ok: true, failed: [] };
+  let dropFn = drop;
+  const failed = [];
+  try { dropFn ??= (await import('./lib/decisions.mjs')).decisionDropCarried; } catch (err) { return { ok: false, failed: [`the decision store did not load: ${String(err?.message ?? err).split('\n')[0]}`] }; }
+  for (const h of full) {
+    let r;
+    try { r = dropFn({ head: h }); } catch (err) { r = { ok: false, reason: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
+    if (r?.ok !== true) failed.push(`${h.slice(0, 7)}: ${r?.reason ?? 'no answer'}`);
+  }
+  return { ok: failed.length === 0, failed };
+}
+
+/** The FAIL text for a drop that failed (shared by the run and the early stops). */
+export const carriedDropFailText = (failed) => `the carried review pick and Land tap could not be dropped (${failed.join('; ')}): one may still stand at that head. Run pre-pr again, or tell the seat`;
+
+/** The early stops of main() (summary, run-2 tap): the stamp is already removed; the carried rows at the current HEAD go too. Returns the FAIL result, with the drop failure in its detail when the drop fails. */
+export async function dropCarriedOnEarlyFail({ root, earlyFail, drop } = {}) {
+  const headRun = makeGit(root)(['rev-parse', 'HEAD']);
+  const dropped = await dropCarriedAtHeads([headRun.status === 0 ? headRun.stdout.trim() : null], { drop });
+  return dropped.ok ? earlyFail : { ...earlyFail, detail: `${earlyFail.detail} (also: ${carriedDropFailText(dropped.failed)})` };
+}
+
 export async function runPrePr(opts) {
   const ctl = { cr: null };
   try { return await runPrePrSteps(opts, ctl); } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
@@ -2587,7 +2617,7 @@ export function resolveConfig({ root, git, readFile = readFileSync, config }) {
   return config ?? loadStricterConfig({ root, git, readFile });
 }
 
-async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = null, ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined }, ctl) {
+async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = null, ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined, dropCarried = undefined }, ctl) {
   const serialCr = env.PRE_PR_SERIAL_CR === '1';
   const stampPath = path.join(root, STAMP_REL);
   const runId = randomUUID();
@@ -2756,8 +2786,11 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
     lines = formatLines(results);
   }
   // Counsel E-1: a review pick or Land tap that a carry moved to this head must not outlive a failing run at this head. A good run keeps them.
-  if (!ok && head) {
-    try { (await import('./lib/decisions.mjs')).decisionDropCarried({ head }); } catch { /* the drop never changes a verdict */ }
+  // Counsel T1-C: the start head AND the head the repo has now (it moves when a push or a merge lands during the run). A drop that fails is a FAIL row.
+  if (!ok) {
+    const nowRun = git(['rev-parse', 'HEAD']);
+    const dropped = await dropCarriedAtHeads([head, nowRun.status === 0 ? nowRun.stdout.trim() : null], { drop: dropCarried });
+    if (!dropped.ok) { results.push(result('carried-rows', 'FAIL', carriedDropFailText(dropped.failed))); lines = formatLines(results); }
   }
   return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null, shadow: eng?.shadow ?? null };
 }
@@ -3114,7 +3147,9 @@ async function main() {
   const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
   const summaryFail = summaryBeforeLock({ root, base });
-  const earlyFail = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
+  const earlyStop = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
+  // Counsel T1-C: the stamp is gone on an early stop; a review pick or Land tap that a carry moved to this HEAD goes too.
+  const earlyFail = earlyStop ? await dropCarriedOnEarlyFail({ root, earlyFail: earlyStop }) : null;
   if (earlyFail) {
     if (args.includes('--json')) { // one document, the shape of every other run
       const g = makeGit(root);

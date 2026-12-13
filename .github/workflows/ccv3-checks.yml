@@ -739,11 +739,16 @@ jobs:
         timeout-minutes: 15
         run: |
           set -o pipefail
-          node --test scripts/github/stamp-keep.test.mjs | tee "$RUNNER_TEMP/stamp-keep.out"
+          node --test --test-reporter=tap scripts/github/stamp-keep.test.mjs | tee "$RUNNER_TEMP/stamp-keep.out"
           # node --test exits 0 for a file that registers no test, so a passing run must also show the row count (counsel P7).
+          # A skipped or cancelled row is not a proof either (counsel T2-C): both must be 0, and a missing summary line fails.
           pass=$(sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
-          echo "stamp-keep rows passed: ${pass:-0}"
+          skipped=$(sed -n 's/^# skipped \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
+          cancelled=$(sed -n 's/^# cancelled \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
+          echo "stamp-keep rows: pass ${pass:-0}, skipped ${skipped:-missing}, cancelled ${cancelled:-missing}"
           test "${pass:-0}" -ge 100
+          test "${skipped:-missing}" = 0
+          test "${cancelled:-missing}" = 0
 
   trivy:
     runs-on: ubuntu-latest

@@ -879,3 +879,59 @@ test('SK62: the seams of a direct call (findPr, ghMain, rootOfScript, beforeLock
   delete process.env.NODE_TEST_CONTEXT;
   try { assert.deepEqual(keepLib.seamsOf(fake), {}, 'outside node --test they are ignored'); } finally { if (saved !== undefined) process.env.NODE_TEST_CONTEXT = saved; }
 });
+
+// Counsel third read, optional cleanups E-4 and E-5.
+test('SK63: a default attributes file in the user XDG config (merge=union) does not reach the carry, and a repo core.attributesFile is still refused (E-4)', async () => {
+  const s = scenario({ cardEdits: cardEdit, mainEdits: mainEditOfCard });
+  const home = mkdtempSync(path.join(os.tmpdir(), 'gitxdg-'));
+  mkdirSync(path.join(home, 'xdg', 'git'), { recursive: true });
+  writeFileSync(path.join(home, 'xdg', 'git', 'attributes'), '* merge=union\n');
+  const homeEnv = { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, 'xdg') };
+  const plain = execFileSync('git', ['-C', s.dir, 'check-attr', 'merge', '--', CARD_FILE], { encoding: 'utf8', env: { ...process.env, ...homeEnv } });
+  assert.match(plain, /merge: union/, 'control: plain git applies the default attributes file of the user');
+  const { makeGit, replaceRefusal } = await gitMod();
+  const saved = Object.fromEntries(Object.keys(homeEnv).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, homeEnv);
+  try {
+    assert.match(makeGit(s.dir)(['check-attr', 'merge', '--', CARD_FILE]).stdout, /merge: unspecified/, 'the safe runner reads no default attributes file');
+  } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+  // The override must not hide the repo's own setting from replaceRefusal.
+  git(s.dir, 'config', 'core.attributesFile', path.join(s.dir, 'my-attributes'));
+  assert.match(replaceRefusal(makeGit(s.dir)) ?? '', /core\.attributesFile/);
+});
+
+test('SK64: a merge whose second parent does not descend from stamp.base_commit is refused (E-4)', async () => {
+  // Breaks when: proveChain checks only that the second parent is an ancestor of main: an older side-branch commit of main passes with a base_commit that is later than it.
+  const s = scenario({ cardEdits: cardEdit, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  const firstMerge = s.newHead; // the stamp is taken after the first merge (second parent: main's commit a)
+  const a = forkMain(s);
+  git(s.dir, 'checkout', '-q', '-b', 'side', s.base);
+  put(s.dir, 'docs/notes/side.md', 'side\n');
+  const side = commit(s.dir, 'a side branch of main that forks before a');
+  git(s.dir, 'checkout', '-q', 'main');
+  git(s.dir, 'merge', '-q', '--no-ff', '--no-edit', 'side');
+  git(s.dir, 'push', '-q', 'fork', 'main');
+  git(s.dir, 'update-ref', 'refs/remotes/fork/main', 'HEAD');
+  git(s.dir, 'checkout', '-q', 'card');
+  git(s.dir, 'merge', '-q', '--no-ff', '--no-edit', side);
+  const head = git(s.dir, 'rev-parse', 'HEAD');
+  const stamp = { ...s.stamp, head: firstMerge };
+  assert.equal((await keep(s, { stamp, head })).ok, true, 'control: with the honest base_commit the carry is kept');
+  const r = await keep(s, { stamp: { ...stamp, base_commit: a }, head });
+  assert.equal(r.ok, false, 'a base_commit later than the side branch');
+  assert.match(r.why, /base_commit|descend/);
+});
+
+test('SK65: the inherited line-end config is read inside the deadline: a deadline in the past spawns no git config (E-5)', async () => {
+  // Breaks when: inheritedConfigArgs ignores the deadline, so two 5 s git config calls run before the in-lock deadline of 8 s starts (a lock held for about 18 s).
+  const { inheritedConfigArgs } = await gitMod();
+  const home = mkdtempSync(path.join(os.tmpdir(), 'gitcfg-'));
+  writeFileSync(path.join(home, '.gitconfig'), '[core]\n\tautocrlf = true\n');
+  const homeEnv = { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, 'xdg') };
+  const saved = Object.fromEntries(Object.keys(homeEnv).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, homeEnv);
+  try {
+    assert.ok(inheritedConfigArgs(Date.now() + 60_000).includes('core.autocrlf=true'), 'control: with time left the global setting is passed on');
+    assert.deepEqual(inheritedConfigArgs(Date.now() - 1), [], 'past the deadline nothing is spawned and nothing is passed');
+  } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+});
