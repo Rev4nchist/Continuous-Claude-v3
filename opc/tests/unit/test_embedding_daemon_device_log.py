@@ -31,7 +31,7 @@ def _install_fake_model(monkeypatch, device):
     fake.SentenceTransformer = _Model
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
     monkeypatch.setattr(ed, "_MODEL", None)
-    # No thread cap here: the cap would import the real torch. test_embedding_daemon_threads.py covers it.
+    # No thread cap here: it would import the real torch. The threads test file covers the cap.
     monkeypatch.setenv("CCV3_EMBED_THREADS", "0")
     device_attr = device
 
