@@ -661,7 +661,8 @@ const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump|decisio
 // A > is a write unless it follows a digit other than 1 (2>/dev/null drops errors) or is an fd duplication (>&2, 1>&2, 2>&1).
 // A 1> is a plain redirect of stdout (counsel T5). &> and >& with a file name write a file (CLI run 1 of b4067202: the old lookbehind skipped every > after an &).
 const WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
-const CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
+// Counsel T2 (prepr-stamp-disjoint-merge): other runtimes run inline code too (bun -e, tsx -e, ts-node -e, deno eval), a quoted flag is the same flag (node "-e"), and `node -` reads the code from stdin.
+const CODE_SIGNAL_RE = /\b(?:node(?:\.exe)?|bun|tsx|ts-node)\b[^|;&\n]*?(?:\s["']?-e\b|\s["']?--eval\b|\s["']?-p\b|\s["']?--print\b|--input-type)|\bdeno(?:\.exe)?\s+(?:eval\b|run\s+-(?:\s|$))|\bnode(?:\.exe)?\s+-(?:\s|$)|\bimport\s*\(|\brequire\s*\(/i;
 
 // Card decision-gate-store-rule-quoted-text (CodeRabbit CLI run 2 on PR 1010): a store path that is only NAMED is not a write.
 // The GO store and the stamp are judged by their writes: a write verb, or a redirect whose target is not a plain absolute path elsewhere.

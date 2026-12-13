@@ -1009,6 +1009,24 @@ describe('G4 the model writes the store', () => {
     const heads = decisionRows({ CCV3_DECISIONS_FILE: storeFile }).map((r) => r.head);
     expect(heads).toEqual([H2]);
   });
+  it('SK29e (counsel T2): other runtimes, a quoted flag and stdin are code too: each shape that names the carry lib or a carry function is denied', () => {
+    const lib = './scripts/github/lib/stamp-keep.mjs';
+    const dec = './scripts/github/lib/decisions.mjs';
+    expect(denied(bash(`bun -e "import('${lib}').then(m=>m.carryFromCwd({}))"`))).toBe(true);
+    expect(denied(bash(`bun --eval "import('${dec}').then(m=>m.decisionCarry({}))"`))).toBe(true);
+    expect(denied(bash(`tsx -e "import('${lib}')"`))).toBe(true);
+    expect(denied(bash(`ts-node -e "require('${dec}').decisionCarry({})"`))).toBe(true);
+    expect(denied(bash(`deno eval "import('${lib}')"`))).toBe(true);
+    expect(denied(bash(`node "-e" "import('${lib}')"`))).toBe(true);
+    expect(denied(bash(`node '--eval' "import('${dec}')"`))).toBe(true);
+    expect(denied(bash(`echo "import { carryFromCwd } from '${lib}'; carryFromCwd({cwd:'.'})" | node -`))).toBe(true);
+    expect(denied(bash(`node - <<'EOF'\nimport { decisionCarry } from '${dec}';\nEOF`))).toBe(true);
+    // Controls: the shapes that name nothing of the store stay allowed, so the new signals are not a blanket deny.
+    expect(denied(bash('bun -e "console.log(1)"'))).toBe(false);
+    expect(denied(bash('echo hi | node -'))).toBe(false);
+    expect(denied(bash('node --check scripts/github/stamp-keep.mjs'))).toBe(false);
+    expect(denied(bash('deno eval "console.log(1)"'))).toBe(false);
+  });
   it('SK29d: a node -e that names only a carry function (no lib path) is denied', () => {
     expect(denied(bash(`node -e "const f=(m)=>m.carryFromCwd;console.log(f)"`))).toBe(true);
     expect(denied(bash(`node -e "const f=(m)=>m.decisionCarry;console.log(f)"`))).toBe(true);
