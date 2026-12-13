@@ -47,6 +47,7 @@ import { readListedIds } from '@/server/sources/listed-ids';
 import { readHomeLists, uncheckedHomeLists } from '@/server/sources/pages-inputs';
 import { readPrFeed, type PrFeedSnapshot } from '@/server/sources/pr-feed';
 import { safeMessage } from '@/server/sources/safe-message';
+import { readSeatFeed, type SeatFeed } from '@/server/sources/seat-feed-read';
 import { readSpendRollup } from '@/server/sources/spend-rollup';
 import { readStateFiles, type StateFiles, type StateSnapshot } from '@/server/sources/state-files';
 
@@ -173,6 +174,11 @@ export type MissionControlSnapshot = {
    * no `view` (the Overview and Sessions polls), else null, so the Board, Spend and Flow polls carry none of it.
    */
   prFeed: PrFeedSnapshot | null;
+  /**
+   * The Fleet Floor version 2 fields (card fleet-floor-v2-feed): the feed version, the seat words (one fixed sentence per lane and kind) and the
+   * heavy-run bay (the open run and the lanes that have a GO and no run since). Read only, on every poll, never throws: a missing store reads empty.
+   */
+  seatFeed: SeatFeed;
   /** The seat's compacts in 24 h, last compact and breakpoint time (card agentic-os-redesign, Phase D card 2b). Numbers only. */
   seat: ReadersSnapshot['seat'];
   /** Stalls, clock entries, open Question flags, the open offer count and the scheduled tasks (card agentic-os-readers). Every poll. */
@@ -297,7 +303,7 @@ export async function getMissionControlSnapshot(
   // The two core reads are settled like every other source (fault C11): one failed query used to throw out of
   // Promise.all and turn the whole poll into a 503 with no reason on screen. Now the snapshot still arrives, the
   // failed part reads empty, and `sources` names the failure.
-  const [databaseRaw, fleetRead, activeRead, files, lanes, heldLanes, board, flow, work, workCard, coordRead, prFeedRead] = await Promise.all([
+  const [databaseRaw, fleetRead, activeRead, files, lanes, heldLanes, board, flow, work, workCard, coordRead, prFeedRead, seatFeed] = await Promise.all([
     checkDatabaseReady(),
     settle(getFleetOverview),
     settle(getActiveSessions),
@@ -313,6 +319,8 @@ export async function getMissionControlSnapshot(
     // readPrFeed never throws: a missing file is "absent", a failed lane lookup shows dashes.
     // Read on every view: the Open PRs tile shows on every view and counts this feed. The table gets it on two views only.
     readPrFeed(),
+    // readSeatFeed never throws either: each of its two stores fails alone and says so in its status.
+    readSeatFeed(),
   ]);
 
   const database: MissionControlSnapshot['database'] = databaseRaw.ok
@@ -407,6 +415,7 @@ export async function getMissionControlSnapshot(
     spend,
     flow,
     prFeed: withPrFeed ? prFeedRead : null,
+    seatFeed,
     seat: readers.seat,
     stalls: readers.stalls,
     clock: readers.clock,

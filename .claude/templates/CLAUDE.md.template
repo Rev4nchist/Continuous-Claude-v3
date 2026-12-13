@@ -177,7 +177,7 @@ No database change without a query-plan check.
 - **Memory**: after any correction from me, store the pattern (`USER_PREFERENCE` or
   `FAILED_APPROACH`) if it is non-trivial. A `MEMORY MATCH` in context: use it when relevant, mention
   it in one line, do not list every match.
-- **Context**: manual compaction only; never auto-compact. Near the limit, save state to files.
+- **Context**: no engine auto-compact; one exception, the ctx-cycle compact after Dave taps Yes on the Ctx handoff question. Near the limit, save state to files.
 
 ## Quick wins
 

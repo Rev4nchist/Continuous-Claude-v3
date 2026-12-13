@@ -23,7 +23,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NEXT_NO_WAIT_LINE, WAIT_NO_WATCHER_LINE } from '../shared/wait-nudge.js';
-import { stopWaitNudge, type NudgeDeps } from '../shared/wait-nudge-run.js';
+import { cycleActiveFrom, stopWaitNudge, type NudgeDeps } from '../shared/wait-nudge-run.js';
 
 const SID = '0a92d79e-5580-4ea8-8e6c-2841d63bf1e8';
 const SID2 = '11111111-2222-3333-4444-555555555555';
@@ -110,5 +110,42 @@ describe('S8 S10 S11 S12 scope', () => {
   });
   it('S12 no WAITS ON, or WAITS ON nothing with no NEXT, never blocks', async () => {
     expect((await stop(deps([{ id: 'a', note: 'Built and pushed.' }, { id: 'b', note: 'WAITS ON: nothing.' }, { id: 'c', note: null }]))).output).toBeNull();
+  });
+});
+
+describe('W1 the runner passes the ctx-cycle state to the rule (card ctx-auto-cycle)', () => {
+  const CYCLE = [{ id: 'ctx-auto-cycle', note: 'WAITS ON: auto /compact (ctx-cycle). NEXT: continue after the resume' }];
+  it('W1 an active cycle: the auto /compact note gives no block and no record', async () => {
+    expect((await stop(deps(CYCLE, { cycleActive: () => true }))).output).toBeNull();
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+  it('W1 no cycle seam, or an inactive cycle: the stale note blocks once with the watcher line', async () => {
+    expect(reasonOf(await stop(deps(CYCLE)))?.reason).toContain(WAIT_NO_WATCHER_LINE);
+    expect(reasonOf(await stop(deps(CYCLE, { cycleActive: () => false }), { session_id: SID2 }))?.decision).toBe('block');
+  });
+  it('W1 a cycle read that throws counts as inactive and the hook still answers', async () => {
+    const r = reasonOf(await stop(deps(CYCLE, { cycleActive: () => { throw new Error('boom'); } })));
+    expect(r?.decision).toBe('block');
+  });
+});
+
+describe('W1 cycleActiveFrom reads the mirror file of the mod', () => {
+  const NOW = 1_800_000_000_000;
+  const rec = (phase: string, ageMs = 1000, sessionId = SID) => JSON.stringify({ sessionId, phase, phaseAt: NOW - ageMs });
+  it.each(['handoff', 'ready', 'compacting', 'resuming'])('%s is active', (phase) => {
+    expect(cycleActiveFrom(rec(phase), SID, NOW)).toBe(true);
+  });
+  it.each(['idle', 'asking', 'done', 'failed', 'bogus'])('%s is not active', (phase) => {
+    expect(cycleActiveFrom(rec(phase), SID, NOW)).toBe(false);
+  });
+  it('a record older than 20 minutes is not active (a crashed mod never keeps a note exempt)', () => {
+    expect(cycleActiveFrom(rec('handoff', 20 * 60_000 + 1), SID, NOW)).toBe(false);
+    expect(cycleActiveFrom(rec('handoff', 19 * 60_000), SID, NOW)).toBe(true);
+  });
+  it('another session, a missing file text, junk and a future time are not active', () => {
+    expect(cycleActiveFrom(rec('handoff', 1000, SID2), SID, NOW)).toBe(false);
+    expect(cycleActiveFrom(null, SID, NOW)).toBe(false);
+    expect(cycleActiveFrom('not json', SID, NOW)).toBe(false);
+    expect(cycleActiveFrom(rec('handoff', -60_000), SID, NOW)).toBe(false);
   });
 });

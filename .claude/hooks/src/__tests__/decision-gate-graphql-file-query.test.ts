@@ -16,7 +16,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+// Each row starts the built hook up to six times (a Node start plus its git reads). On a busy machine one row passed the 5 s default and timed out (5251 ms, 12-12), as the
+// setup limits in vitest.config.ts (60 s) already allow. A hang still fails: a stuck row waits 60 s, not forever. No assert changes.
+vi.setConfig({ testTimeout: 60_000 });
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = join(resolve(HERE, '..', '..', '..', '..'), '.claude', 'hooks', 'dist', 'decision-gate.mjs');
@@ -26,7 +30,7 @@ const OTHER_URL = 'https://github.com/acme/other-fg.git';
 
 let root = '';
 let home = '';
-const dirs: Record<'cc' | 'app' | 'plain', string> = { cc: '', app: '', plain: '' };
+const dirs: Record<'cc' | 'wt' | 'app' | 'plain', string> = { cc: '', wt: '', app: '', plain: '' };
 const git = (cwd: string, ...args: string[]): void => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
@@ -48,8 +52,11 @@ beforeAll(() => {
   dirs.cc = repo('cc', CCV3_URL);
   dirs.app = repo('app-fg', APP_URL);
   dirs.plain = repo('other-fg', OTHER_URL);
+  dirs.wt = join(dirs.cc, '.claude', 'worktrees', 'wt-fg'); // a folder under the CCv3 checkout, as a worktree of it is
+  mkdirSync(dirs.wt, { recursive: true });
   // Only app-fg is a registered, active project: that makes it a covered folder. other-fg is registered nowhere.
-  writeFileSync(join(root, 'project-registry.json'), JSON.stringify({ projects: [{ key: 'app-fg', path: dirs.app }] }));
+  // The CCv3 checkout is listed too, as on a real machine: its status then never rests on a 2 s git read that a busy machine can time out (card decision-gate-graphql-flake).
+  writeFileSync(join(root, 'project-registry.json'), JSON.stringify({ projects: [{ key: 'continuous-claude', path: dirs.cc }, { key: 'app-fg', path: dirs.app }] }));
   // A covered app folder reads decisions.enforce from the HOME copy only (homeFlags), so the child gets its own home: a clean machine (Hooks CI on Linux) has none.
   home = join(root, 'home');
   mkdirSync(join(home, 'continuous-claude'), { recursive: true });
@@ -59,10 +66,10 @@ afterAll(() => { if (root !== '') rmSync(root, { recursive: true, force: true })
 
 type Row = { hook: string; decision: string; reason: string; tool: string };
 /** The hook's stdout decision and the deny row it wrote. A hook that did not run is a test failure, never an allow. */
-function ask(command: string, where: keyof typeof dirs = 'cc', tool = 'Bash'): { denied: boolean; why: string; row?: Row } {
+function ask(command: string, where: keyof typeof dirs = 'cc', tool = 'Bash', extraEnv: NodeJS.ProcessEnv = {}): { denied: boolean; why: string; row?: Row } {
   const cwd = dirs[where];
   const log = join(root, `guard-${Math.random().toString(16).slice(2)}.jsonl`);
-  const env: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: join(root, 'decisions.json'), CCV3_GUARD_DECISIONS_LOG: log, LANE_REGISTRY_PATH: join(root, 'project-registry.json'), HOME: home, USERPROFILE: home };
+  const env: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: join(root, 'decisions.json'), CCV3_GUARD_DECISIONS_LOG: log, LANE_REGISTRY_PATH: join(root, 'project-registry.json'), HOME: home, USERPROFILE: home, ...extraEnv };
   delete env.VITEST;
   const r = spawnSync('node', [DIST], { input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd, session_id: 's-fgq' }), encoding: 'utf8', windowsHide: true, env });
   expect(r.error, 'the hook did not start').toBeUndefined();
@@ -148,6 +155,23 @@ describe('FG2c an unresolved folder change is unplaced (CLI run 1 finding 1)', (
   });
   it('a literal cd into an uncovered folder still passes', () => {
     expect(ask(`cd "${dirs.plain.replace(/\\/g, '/')}" && gh api graphql -F query=@q.graphql`, 'plain').denied).toBe(false);
+  });
+});
+
+// FG2d: the answer must not rest on a git read that can time out. The hook gives each git read 2 s; a busy machine passes that, the read throws, and the folder is
+// placed by the registry alone. GIT_DIR on a missing folder makes every git read fail at once, with no timing (what a timeout does to the hook). A folder under the
+// CCv3 root in the registry is CCv3 whatever git says (it denies); a folder no registry lists is outside the rule (seat ruling 12-12: accepted as designed, it allows).
+describe('FG2d git cannot be read: a registered CCv3 checkout and a worktree under it still deny, an unregistered folder is outside the rule', () => {
+  const noGit = (): NodeJS.ProcessEnv => ({ GIT_DIR: join(root, 'no-such-git-dir') });
+  it.each([
+    ['the CCv3 checkout', 'cc'],
+    ['a worktree under the CCv3 checkout', 'wt'],
+  ] as const)('%s: denied in the Bash and the PowerShell tool', (_n, where) => {
+    expect(ask('gh api graphql -F query=@q.graphql', where, 'Bash', noGit()).denied, 'Bash tool').toBe(true);
+    expect(ask('gh api graphql --input body.json', where, 'PowerShell', noGit()).denied, 'PowerShell tool').toBe(true);
+  });
+  it('an unregistered folder with no readable git is outside the rule (the named, accepted limit)', () => {
+    expect(ask('gh api graphql -F query=@q.graphql', 'plain', 'Bash', noGit()).denied).toBe(false);
   });
 });
 

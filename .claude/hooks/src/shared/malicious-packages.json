@@ -28680,6 +28680,30 @@
       "reason": "Malware in tvdeck-lite (GHSA-3jr2-jwwj-jm6r)",
       "date": "2026-12-10",
       "advisory": "https://github.com/advisories/GHSA-3jr2-jwwj-jm6r"
+    },
+    "@undefineds.co/xpod-darwin-arm64": {
+      "blocked_all": true,
+      "reason": "Malware in @undefineds.co/xpod-darwin-arm64 (GHSA-76h5-c8qf-952r)",
+      "date": "2026-12-13",
+      "advisory": "https://github.com/advisories/GHSA-76h5-c8qf-952r"
+    },
+    "dsh-blender-hud": {
+      "blocked_all": true,
+      "reason": "Malware in dsh-blender-hud (GHSA-42qq-v8qw-r2xv)",
+      "date": "2026-12-13",
+      "advisory": "https://github.com/advisories/GHSA-42qq-v8qw-r2xv"
+    },
+    "@piezas/mock-win32-x64": {
+      "blocked_all": true,
+      "reason": "Malware in @piezas/mock-win32-x64 (GHSA-4vhx-6c2m-55hv)",
+      "date": "2026-12-13",
+      "advisory": "https://github.com/advisories/GHSA-4vhx-6c2m-55hv"
+    },
+    "@yoonseoklee/lac": {
+      "blocked_all": true,
+      "reason": "Malware in @yoonseoklee/lac (GHSA-xvpp-4q24-p64r)",
+      "date": "2026-12-12",
+      "advisory": "https://github.com/advisories/GHSA-xvpp-4q24-p64r"
     }
   }
 }
