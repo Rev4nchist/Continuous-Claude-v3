@@ -1094,6 +1094,9 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
   }
 }
 
+// ../../scripts/github/lib/stamp-keep-git.mjs
+var NULL_FILE = process.platform === "win32" ? "NUL" : "/dev/null";
+
 // ../../scripts/github/lib/stamp-keep.mjs
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -1303,7 +1306,7 @@ function overrideLocked(input, env = process.env) {
 var OVERRIDE_IGNORED_NOTE = "A typed SKIP_ override is ignored in an unattended or bypass run. Ask Dave to run it, or leave bypass mode.";
 
 // src/pre-pr-gate.ts
-var STAMP_REL2 = ".claude/cache/pre-pr/stamp.json";
+var STAMP_REL = ".claude/cache/pre-pr/stamp.json";
 var PATHWAY_REL = ".claude/cache/pre-pr/pathway.json";
 var CONFIG_REL2 = "review-router.config.json";
 var MAX_STAMP_AGE_MS = 24 * 36e5;
@@ -1740,7 +1743,7 @@ function stampDenyIn(command, deps, ctx, dir) {
       }
       return false;
     };
-    return { problem: stampProblem(deps.readFile(join5(r, STAMP_REL2)), head, deps.now(), body, decided, deps.readFile(`${join5(r, STAMP_REL2)}.void`)), relied };
+    return { problem: stampProblem(deps.readFile(join5(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join5(r, STAMP_REL)}.void`)), relied };
   });
   const passed = checks.find((c) => c.problem === null);
   if (!passed) return rule("stamp", checks[0]?.problem ?? "no stamp");
@@ -1979,7 +1982,7 @@ export {
   GIT_TIMEOUT_MS,
   MAX_STAMP_AGE_MS,
   PATHWAY_REL,
-  STAMP_REL2 as STAMP_REL,
+  STAMP_REL,
   bodyFileOf,
   decide,
   fromGitBashPath,

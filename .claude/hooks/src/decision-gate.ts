@@ -3289,8 +3289,9 @@ function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, 
     const top = deps.git(dir, ['rev-parse', '--show-toplevel']);
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === '') return false;
     const body = deps.readFile(resolve(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
-    const stamp = deps.readFile(join(top.stdout.trim(), '.claude', 'cache', 'pre-pr', 'stamp.json'));
-    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(head), head);
+    const stampFile = join(top.stdout.trim(), '.claude', 'cache', 'pre-pr', 'stamp.json');
+    const stamp = deps.readFile(stampFile);
+    return stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`)) && hasGoRow(deps.goRows(head), head);
   } catch {
     return false;
   }

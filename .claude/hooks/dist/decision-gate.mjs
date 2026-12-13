@@ -985,6 +985,7 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
 
 // ../../scripts/github/lib/stamp-keep-git.mjs
 init_trace_boot();
+var NULL_FILE = process.platform === "win32" ? "NUL" : "/dev/null";
 
 // ../../scripts/github/lib/stamp-keep.mjs
 init_trace_boot();
@@ -2677,10 +2678,14 @@ function resultsProve(results, docsOnly) {
 var HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/;
 var MAX_AGE_MS2 = 24 * 36e5;
 var FUTURE_SLACK_MS2 = 5 * 6e4;
-function stampProves(raw, head, body, now) {
+function stampProves(raw, head, body, now, voidRaw = null) {
   if (raw === null || body === null) return false;
   try {
     const s = JSON.parse(raw);
+    if (voidRaw !== null) {
+      const m = JSON.parse(voidRaw);
+      if (m !== null && typeof m === "object" && m.void === true && !(Date.parse(String(s.at)) > Date.parse(String(m.at)))) return false;
+    }
     const age = now - Date.parse(String(s.at));
     const docsOnly = s.cr_skipped === true && s.cr_skip_reason === "docs-only" && s.cr_docs_only === true && s.docs_verified === true;
     return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS2 && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly);
@@ -4719,8 +4724,9 @@ function standingYes(input, deps, dir, branch, head) {
     const top = deps.git(dir, ["rev-parse", "--show-toplevel"]);
     if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return false;
     const body = deps.readFile(resolve3(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
-    const stamp = deps.readFile(join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json"));
-    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(head), head);
+    const stampFile = join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json");
+    const stamp = deps.readFile(stampFile);
+    return stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`)) && hasGoRow(deps.goRows(head), head);
   } catch {
     return false;
   }

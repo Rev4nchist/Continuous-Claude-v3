@@ -144,6 +144,24 @@ describe('R1 the stamp keeps the tap', () => {
   });
 });
 
+describe('R1v the void marker keeps the tap (counsel T4-B)', () => {
+  const MARK = '/repo/.claude/cache/pre-pr/stamp.json.void';
+  const marker = (at: number) => JSON.stringify({ void: true, at: new Date(at).toISOString() });
+  const stampAt = NOW - 60_000;
+  it('a marker newer than the stamp, an equal one and one that does not parse deny', () => {
+    row();
+    expect(verdict(bash(CREATE), { files: { [MARK]: marker(stampAt + 1000) } })).toBe('deny');
+    expect(verdict(bash(CREATE), { files: { [MARK]: marker(stampAt) } })).toBe('deny');
+    expect(verdict(bash(CREATE), { files: { [MARK]: '{torn' } })).toBe('deny');
+  });
+  it('an older marker, no marker and a file that is no marker do not change the verdict', () => {
+    row();
+    expect(verdict(bash(CREATE), { files: { [MARK]: marker(stampAt - 1000) } })).toBe('allow');
+    expect(verdict(bash(CREATE))).toBe('allow');
+    expect(verdict(bash(CREATE), { files: { [MARK]: JSON.stringify({ at: 'x' }) } })).toBe('allow');
+  });
+});
+
 describe('R2 the GO row keeps the tap', () => {
   it('no row at all (the stamp alone allows)', () => expect(verdict(bash(CREATE))).toBe('deny'));
   it('a row on another head (any row counts)', () => { row({ head: OTHER }); expect(verdict(bash(CREATE))).toBe('deny'); });

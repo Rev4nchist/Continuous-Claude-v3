@@ -15,7 +15,7 @@
     "coordination-notification.ts": "76379963710d3b82353c37de43e7e7ba484df05b0c1996ae8ef98c4aba2ff75c",
     "coordination-release.ts": "67367601f55b6df348588447f3a55fc6f76c94bb70e990318a55c0175c89e609",
     "dc-config-guard.ts": "0626f183b185020008505da78a626735bc21d57f9f5c8ffb4499a3f40ca9a434",
-    "decision-gate.ts": "00c2767381a21ad97511cf3e3053b915b97f479c6f20d81df392e28516849e8f",
+    "decision-gate.ts": "1bf06cf5eec951ce562bfb600de53ee01bce8f8ab819f391f786946c5db8bfad",
     "decision-ledger.ts": "0fe08f4b5def25b8e1fc5b41c7fbdb1b848987df04d3248641b6a19bf06b360d",
     "destructive-command-guard.ts": "e4aea4d640910e2952329751487ba03bb01b12449b768db7c3b65c2748cd946c",
     "epistemic-reminder.ts": "8f17424db2cfebe548bcca4400512f2565947f2b090fab337495de0ffb4aa311",
@@ -188,7 +188,7 @@
     "shared/skill-router-types.ts": "3c4f9be674b7a75273c983a249a90bb4e90d445fcb448e0b62bf953dfe8ccf9c",
     "shared/skill-usage.ts": "6ae31c8b1e69c2e137c9acb5d9534acb614c6e2230219665d4159c6a9695f205",
     "shared/spec-context.ts": "ac776eb62afb95abe765f209d872cf9bb0e83e760ed18431ccca2faa9165605f",
-    "shared/standing-open.ts": "ea05bdfda561f9c942598e3eb2b1fdf113405528e9679bf50364f5e898e713bf",
+    "shared/standing-open.ts": "866a9ca49ff4e1251cd7eeeede20c1f57e13101693014bc609eda545ada5d086",
     "shared/subagent-write.ts": "c3e2961980d3aefb78011085360b055db389de8833d3c52e5d38746afc3259b3",
     "shared/tap-scope.ts": "3796dfbee98250099a73b04ad7166bf6abda1e499b8ee3ea9197e08bde0e8fb1",
     "shared/task-detector.ts": "0670520cfd1e4006084e6a6bb168974323bed7b2c40c2276bdc57905a4f0aa2f",
@@ -230,7 +230,7 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "8e4bbc98f01af4878bcdd94e563aac4f211d832d1de7fb7809e2642e48fef80c"
+      "sha256": "dc0d60cc45795430d7020f36627d7a02ae2b8a4b611958e10eeaf03773fe13fc"
     },
     "scripts/github/lib/file-lock.mjs": {
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"
@@ -242,10 +242,10 @@
       "sha256": "e0d573f05d6fe3dc403fe179f398fbef97c4c8273d2c58644c64e2a15357feb3"
     },
     "scripts/github/lib/stamp-keep-git.mjs": {
-      "sha256": "2d191607e2f1ef1aedea62b4e79eb9a4bfb84d62f0b62c59d5d5fcde2159a0a4"
+      "sha256": "7fa2940f5f8bdef8ffd9b77bf07e1a8068ad12b46a40364332de16bdc087ae3e"
     },
     "scripts/github/lib/stamp-keep.mjs": {
-      "sha256": "ca851a368c1c353558180f1f7136c81c5d4f4e0693005180f814a3cda7eda1ac"
+      "sha256": "083a80bc24c17824872f53d33aca5320defe35fb74850dbd557c31e619756ac6"
     },
     "scripts/ratchets/lib/review-md.mjs": {
       "sha256": "7aa0e85a921cd543a0dd42f2eef50b6a5c5d265d41ca01e7750fb47fad511cdc"

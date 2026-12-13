@@ -135,10 +135,16 @@ const FUTURE_SLACK_MS = 5 * 60_000;
  * A pre-pr stamp for this head and this body, under 24 hours old, whose code review ran (or a verified docs-only branch). Narrower than
  * pre-pr-gate on purpose: every other skip reason keeps the tap.
  */
-export function stampProves(raw: string | null, head: string, body: string | null, now: number): boolean {
+export function stampProves(raw: string | null, head: string, body: string | null, now: number, voidRaw: string | null = null): boolean {
   if (raw === null || body === null) return false;
   try {
     const s = JSON.parse(raw) as Record<string, unknown>;
+    // Counsel T4-B: a pre-pr run that could not take the stamp lock writes `<stamp>.void` { void: true, at }. A stamp that is not newer than it is void for the standing yes too.
+    // A marker that does not parse voids (the catch below); a file that parses and does not say `void: true` is no marker (the same rule as pre-pr-gate.ts).
+    if (voidRaw !== null) {
+      const m = JSON.parse(voidRaw) as { at?: unknown; void?: unknown } | null;
+      if (m !== null && typeof m === 'object' && m.void === true && !(Date.parse(String(s.at)) > Date.parse(String(m.at)))) return false;
+    }
     const age = now - Date.parse(String(s.at));
     const docsOnly = s.cr_skipped === true && s.cr_skip_reason === 'docs-only' && s.cr_docs_only === true && s.docs_verified === true;
     return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS && age >= -FUTURE_SLACK_MS

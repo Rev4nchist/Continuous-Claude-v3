@@ -468,6 +468,9 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
   }
 }
 
+// ../../scripts/github/lib/stamp-keep-git.mjs
+var NULL_FILE = process.platform === "win32" ? "NUL" : "/dev/null";
+
 // ../../scripts/github/lib/stamp-keep.mjs
 import { createRequire } from "node:module";
 import path from "node:path";
