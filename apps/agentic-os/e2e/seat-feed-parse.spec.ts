@@ -205,4 +205,22 @@ test.describe('buildRunBay', () => {
     expect(bay.open?.kind).toBe('pre-pr');
     expect(bay.queue.map((q) => q.lane)).toEqual(['next-lane']);
   });
+
+  test('B10 a pre-pr run line has no kind field (the real writer omits it): it counts as kind pre-pr', () => {
+    // Breaks when a line without kind is dropped: the real log holds about 1700 such lines, so no pre-pr run ever showed as open and no ended run cleared its lane.
+    const real = (event: string, ageMin: number, extra: Record<string, unknown>) => JSON.stringify({ ts: NOW - ageMin * 60_000, event, pid: 54464, head: 'f8b7e3f7', ...extra });
+    const open = buildRunBay([real('start', 4, { heavy: false, free: 5.6, load: 59, mode: 'grant' })], [], NOW);
+    expect(open.open).toEqual({ kind: 'pre-pr', startedAt: new Date(NOW - 4 * 60_000).toISOString(), load: 59 });
+    const rows = [row('go', 'ran-lane', '2026-12-13T01:00:00.000Z', { head: 'f8b7e3f7'.padEnd(40, '0') })];
+    const ended = buildRunBay([real('start', 40, { load: 20 }), real('end', 30, { result: 'PASS', minutes: 10 })], rows, NOW);
+    expect(ended.open).toBeNull();
+    expect(ended.queue).toEqual([]);
+  });
+
+  test('B11 a timestamp that cannot be a date is skipped, never thrown out of the parser', () => {
+    // Breaks when toISOString runs on an invalid Date: one bad line in the log would reject every snapshot poll.
+    const lines = [JSON.stringify({ ts: 1e20, event: 'start', kind: 'pre-pr', pid: 5, head: 'aaaaaaaa' }), ev('start', 'hook-build', 6, 'bbbbbbbb', 2, { load: 10 })];
+    const bay = buildRunBay(lines, [], NOW);
+    expect(bay.open?.kind).toBe('hook-build');
+  });
 });
