@@ -1,5 +1,6 @@
 // Shared by session detail and cards. Input is the sanitized state reader result.
 import type { StateSnapshot, StatePlanStatus, StateBrief } from '@/server/sources/state-files';
+import { scrubAndCut, STEP_TEXT_LIMIT } from './card-step-ask';
 
 export type WorkSummary = {
   kind: 'blocked' | 'doing' | 'next';
@@ -45,12 +46,8 @@ export function workOf({ source, items }: SessionPlan, chip: string | null): Wor
       ? items.find((item) => item.status === 'blocked')
       : (items.find((item) => item.status === 'doing') ?? items.find((item) => item.status === 'todo'));
   if (!step || step.status === 'done') return null;
-  const text = step.text.replace(/\s+/gu, ' ').trim();
+  // Scrub (sha, PR number, uuid, link) and then cut at a word: card fleet-floor-card-step-ask.
+  const text = scrubAndCut(step.text, STEP_TEXT_LIMIT);
   if (!text) return null;
-  const prefix = text.slice(0, 159).replace(/[\uD800-\uDBFF]$/, '');
-  return {
-    kind: step.status === 'todo' ? 'next' : step.status,
-    source,
-    text: text.length > 160 ? prefix + '…' : text,
-  };
+  return { kind: step.status === 'todo' ? 'next' : step.status, source, text };
 }

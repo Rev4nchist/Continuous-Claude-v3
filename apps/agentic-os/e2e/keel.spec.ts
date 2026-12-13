@@ -1,7 +1,6 @@
 import { expect, type Page, type Request } from '@playwright/test';
 
 import { PR } from './listed-id-fixtures';
-import { TOKEN } from '../src/lib/listed-id-mask';
 import {
   api,
   artifact,
@@ -43,14 +42,17 @@ test('masked server paint joins six builders, a single Seat and independent requ
   expect(snapshot.ready.map((r: { sessionId: string }) => r.sessionId)).toEqual([ids.builders[0], ids.quiet]);
   expect(snapshot.ready[0].openAsks).toBe(2);
   expect(snapshot.ready[1].live).toBe(false);
-  expect(snapshot.cards.find((c: { id: string }) => c.id === ids.builders[5]).workSummary.text).toContain(TOKEN);
+  // Card fleet-floor-card-step-ask: the step text is scrubbed at the source, so the PR number is already "[pr]" before the mask runs.
+  const reviewCard = snapshot.cards.find((c: { id: string }) => c.id === ids.builders[5]);
+  expect(reviewCard.workSummary.text).toBe('Review [pr] parsing tests');
+  expect(reviewCard.stepText).toBe('Review [pr] parsing tests');
   expect(html.includes('Review PR ' + PR)).toBe(false);
   const server = await page.evaluate((source) => {
     const doc = new DOMParser().parseFromString(source, 'text/html');
     return Array.from(doc.querySelectorAll('[data-session]')).map((el) => el.textContent);
   }, html);
   expect(server).toHaveLength(7);
-  expect(server.join(' ')).toContain('Review PR ' + TOKEN);
+  expect(server.join(' ')).toContain('Review [pr] parsing tests');
   expect(server.join(' ')).toContain('Checking rules against changed files');
   await expect(rows(page)).toHaveCount(6);
   await expect(page.locator('button[data-session="' + ids.owner + '"]')).toHaveCount(1);
