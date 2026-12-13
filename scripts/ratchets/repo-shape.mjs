@@ -6,6 +6,10 @@
  *  2. .claude/settings.json is not tracked: the template is the one repo copy of the hook registrations.
  *  3. A hook source that reads stdin is registered in .claude/settings.json.template, or named in the baseline.
  *     The baseline may only shrink: a name that is registered or gone must leave it.
+ *     Registered means: a .mjs file named in the command or the args of an entry under "hooks" of the template (the file is JSON).
+ *     A name elsewhere in the template (statusLine, env, a status message) is not a registration.
+ *     Reads stdin means: process.stdin or process["stdin"], a named, namespace or default import of stdin from node:process, readStdin,
+ *     readFileSync(0) or readSync(0), /dev/stdin, or an import of a relative module (up to 5 levels) that does.
  *
  * The paths of rules 1 and 2 match in any letter case: Windows opens .claude/Rules as .claude/rules, and a runner whose git
  * matches case would pass it.
@@ -16,7 +20,7 @@
  * Exit 0 = holds. Exit 1 = a rule is broken, or nothing could be checked.
  */
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,14 +36,45 @@ const repo = path.resolve(valueOf('--repo', path.join(here, '..', '..')));
 const baselineFile = valueOf('--baseline', path.join(here, 'repo-shape-baseline.json'));
 const baseFile = valueOf('--base', null);
 // A hook reads stdin through process.stdin, a helper, fd 0, /dev/stdin, or a named import of stdin from node:process.
-const READS_STDIN = /process\.stdin|readStdin|readFileSync\(0\b|\/dev\/stdin|\{[^}]*\bstdin\b[^}]*\}\s*from\s*['"](?:node:)?process['"]/;
+// Also (critic and aegis on bd58b541): a destructure of stdin from process, process?.stdin, require('node:process').stdin, ["process"]["stdin"] and fd 0 written as 0x0.
+const READS_STDIN = /process\s*(?:\?\.|\.|\[\s*['"])\s*stdin|\breadStdin\b|\b(?:readFileSync|readSync)\(\s*(?:0|0x0+)\b|\/dev\/stdin|\{[^}]*\bstdin\b[^}]*\}\s*from\s*['"](?:node:)?process['"]|\{[^}]*\bstdin\b[^}]*\}\s*=\s*(?:globalThis\.)?process\b|require\(\s*['"](?:node:)?process['"]\s*\)\s*(?:\?\.|\.|\[\s*['"])\s*stdin|\[\s*['"]process['"]\s*\]\s*(?:\?\.|\.|\[\s*['"])\s*stdin|process\.openStdin/;
+// A name for process: an import, or a variable that holds it (const p = process).
+const PROCESS_ALIAS = /import\s+(?:\*\s+as\s+)?(\w+)\s*(?:,\s*\{[^}]*\})?\s*from\s*['"](?:node:)?process['"]|\b(?:const|let|var)\s+(\w+)\s*=\s*(?:globalThis\.)?process\s*(?:;|$)/gm;
+const TYPE_ONLY_STATEMENT = /\b(?:import|export)\s+type\b[^;]*?\bfrom\s*['"][^'"]+['"]\s*;?/g;
+const RELATIVE_IMPORT = /(?:from|import\s*\(?|require\()\s*['"](\.[^'"]+)['"]/g;
+
+// A relative import names a file: foo.js stands for foo.ts, a folder for its index.ts.
+function resolveRelative(from, spec) {
+  const base = path.join(path.dirname(from), spec.replace(/\.(?:js|ts|mjs|tsx|jsx)$/, ''));
+  return ['.ts', '.tsx', '.mjs', '.js'].map((e) => `${base}${e}`).concat(['.ts', '.tsx', '.mjs', '.js'].map((e) => path.join(base, `index${e}`))).find((p) => existsSync(p)) ?? null;
+}
+
+// `seen` keeps the smallest depth at which each file was read: a file reached first by a long path is read again when a shorter path reaches it.
+function readsStdin(file, seen = new Map(), depth = 0) {
+  if (depth > 5 || (seen.has(file) && seen.get(file) <= depth)) return false;
+  seen.set(file, depth);
+  const text = readFileSync(file, 'utf8');
+  if (READS_STDIN.test(text)) return true;
+  for (const [, importAlias, varAlias] of text.matchAll(PROCESS_ALIAS)) {
+    const alias = importAlias ?? varAlias;
+    if (new RegExp(`\\b${alias}\\s*(?:\\?\\.|\\.|\\[\\s*['"])\\s*stdin`).test(text)) return true;
+  }
+  // `import type` and `export type` are erased by TypeScript: they are no runtime dependency (CLI run 1 at 6c90d3d2).
+  const runtimeText = text.replace(TYPE_ONLY_STATEMENT, '');
+  for (const [, spec] of runtimeText.matchAll(RELATIVE_IMPORT)) {
+    const next = resolveRelative(file, spec);
+    if (next && readsStdin(next, seen, depth + 1)) return true;
+  }
+  return false;
+}
 
 function notChecked(message) {
   console.error(`repo-shape: not checked: ${message}`);
   process.exit(1);
 }
 
-const git = spawnSync('git', ['ls-files', '-z', '--', ':(icase).claude/rules', ':(icase).claude/settings.json'], { cwd: repo, encoding: 'utf8', windowsHide: true });
+// A tracked .semgrepignore, at any depth, removes files from every Semgrep scan and from the suppression count (aegis on bd58b541).
+const git = spawnSync('git', ['ls-files', '-z', '--', ':(icase).claude/rules', ':(icase).claude/settings.json', ':(icase,glob)**/.semgrepignore'], { cwd: repo, encoding: 'utf8', windowsHide: true });
 if (git.status !== 0) notChecked(`git ls-files failed in ${repo}`);
 
 let hooks;
@@ -49,9 +84,9 @@ try {
   const src = path.join(repo, '.claude', 'hooks', 'src');
   hooks = readdirSync(src)
     .filter((f) => f.endsWith('.ts') && !f.endsWith('.d.ts'))
-    .filter((f) => READS_STDIN.test(readFileSync(path.join(src, f), 'utf8')))
+    .filter((f) => readsStdin(path.join(src, f)))
     .map((f) => f.slice(0, -3));
-  template = readFileSync(path.join(repo, '.claude', 'settings.json.template'), 'utf8');
+  template = JSON.parse(readFileSync(path.join(repo, '.claude', 'settings.json.template'), 'utf8'));
   listed = JSON.parse(readFileSync(baselineFile, 'utf8')).unregistered;
 } catch (e) {
   notChecked(e.message);
@@ -68,10 +103,30 @@ if (baseFile) {
   if (!Array.isArray(baseListed)) notChecked('the base baseline has no "unregistered" list');
 }
 
-const registered = (name) => new RegExp(`(?<![\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.mjs`).test(template);
+// The file a hook entry runs: the first .mjs word of its command string and args, split into words and path parts, for an entry of type command.
+// Only a whole file name counts. A later word (echo dead.mjs, a second argument) is data, not the script (aegis on bd58b541).
+const registeredNames = new Set();
+for (const groups of Object.values(template?.hooks ?? {})) {
+  for (const group of Array.isArray(groups) ? groups : []) {
+    for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+      if (hook?.type !== undefined && hook.type !== 'command') continue;
+      const first = [hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])]
+        .filter((text) => typeof text === 'string')
+        .flatMap((text) => text.split(/[\s"'\\/]+/))
+        .find((word) => word.endsWith('.mjs'));
+      // echo prints the name and node --check or -c only parses the file: neither runs the hook.
+      const runs = !/^echo\b|\bnode(?:\.exe)?\s+(?:--check|-c)\b/.test(String(hook?.command ?? '').trim());
+      if (first && runs) registeredNames.add(first.slice(0, -4));
+    }
+  }
+}
+const registered = (name) => registeredNames.has(name);
 const bad = [];
 for (const file of git.stdout.split('\0').filter(Boolean)) {
-  bad.push(file.toLowerCase() === '.claude/settings.json' ? `${file} is tracked: register hooks in .claude/settings.json.template` : `${file}: rules live in .claude/rules-src/`);
+  const lower = file.toLowerCase();
+  bad.push(lower === '.claude/settings.json' ? `${file} is tracked: register hooks in .claude/settings.json.template`
+    : lower.endsWith('.semgrepignore') ? `${file} is tracked: it hides files from every Semgrep scan; list nothing there`
+    : `${file}: rules live in .claude/rules-src/`);
 }
 if (baseListed) for (const name of listed) if (!baseListed.includes(name)) bad.push(`GROWN: ${name}: the baseline may not grow against the base branch; register the hook in .claude/settings.json.template`);
 for (const name of hooks) if (!registered(name) && !listed.includes(name)) bad.push(`NOT REGISTERED: ${name}: add it to .claude/settings.json.template`);
