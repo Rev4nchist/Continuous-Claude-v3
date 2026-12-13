@@ -383,6 +383,23 @@ describe('the built prompt-submit.mjs, run as Claude Code runs it', () => {
     });
   });
 
+  it('9b: a process that is descheduled for 300 ms inside the sync prefix gives test 9 the same verdict', () => {
+    withHome((home) => {
+      const r = runInDist(`
+        const realNow = Date.now; let skew = 0;
+        Date.now = () => realNow() + skew;
+        const jobs = m.JOBS.filter((j) => j.name === 'memory-awareness' || j.name === 'user-confirmation-detector')
+          .map((j) => ({ ...j, run: (raw) => { const p = j.run(raw); skew += 300; return p; } }));
+        const res = await m.runPromptSubmit(${JSON.stringify(UPS)}, jobs, 8000);
+        m.emitAndExit({ sync: Object.fromEntries(res.report.map((x) => [x.name, x.syncMs])) });
+      `, home, { CLAUDE_AGENT_ID: '' }, 20000);
+      expect(r.status).toBe(0);
+      const { sync } = JSON.parse(r.stdout.trim());
+      expect(sync['memory-awareness'], 'memory-awareness blocked the loop (host RAM probe?)').toBeLessThan(200);
+      expect(sync['user-confirmation-detector']).toBeLessThan(200);
+    });
+  });
+
   it('16: main() takes the time already spent starting out of the deadline budget', async () => {
     const home = mkdtempSync(join(tmpdir(), 'ps-home-'));
     try {
