@@ -197,4 +197,12 @@ test.describe('buildRunBay', () => {
     const rows = [row('go', 'landed-yesterday', new Date(NOW - 13 * 3600_000).toISOString()), row('go', 'today', new Date(NOW - 3 * 3600_000).toISOString(), { head: '12121212'.padEnd(40, '0') })];
     expect(buildRunBay([], rows, NOW).queue.map((q) => q.lane)).toEqual(['today']);
   });
+
+  test('B9 the lane whose run is open now is in the bay, not in the list of lanes that wait', () => {
+    // Breaks when only ended runs count: a lane would show as waiting while its own run is open.
+    const rows = [row('go', 'running-lane', '2026-12-13T02:00:00.000Z', { head: 'abcdef12'.padEnd(40, '0') }), row('go', 'next-lane', '2026-12-13T02:05:00.000Z', { head: '99999999'.padEnd(40, '0') })];
+    const bay = buildRunBay([ev('start', 'pre-pr', 31, 'abcdef12', 3, { load: 40 })], rows, NOW);
+    expect(bay.open?.kind).toBe('pre-pr');
+    expect(bay.queue.map((q) => q.lane)).toEqual(['next-lane']);
+  });
 });
