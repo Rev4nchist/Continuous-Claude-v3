@@ -99,6 +99,20 @@ describe('FP5 an argument that names a store or a guarded path takes the Worker'
   });
 });
 
+describe('FP5b a pwsh or powershell word in an argument takes the Worker (the too-big refusal counts them)', () => {
+  it('the three probe texts: the gate refuses the first today, so none may skip', () => {
+    // Breaks when GUARDED_ARG loses pwsh and powershell: tooBigReason refuses a gated text with 20 such words, so a skip would turn that refusal into an allow.
+    const probes = ['git status ' + 'pwsh '.repeat(25).trim(), 'ls ' + 'pwsh '.repeat(25).trim(), 'cat ' + 'powershell '.repeat(22).trim()];
+    for (const c of probes) { expect(bash(c), `bash: ${c.slice(0, 16)}`).toBe(false); expect(pwsh(c), `pwsh: ${c.slice(0, 16)}`).toBe(false); }
+    expect(handle(payload('Bash', probes[0]), base)).not.toBe('{}');
+  });
+  it('a single pwsh or powershell word in an argument takes the Worker, in any case', () => {
+    // Breaks when the word list matches a whole argument only or ignores case.
+    for (const c of ['git status pwsh', 'ls PowerShell', 'cat x/pwsh.txt', 'head -n 3 mypowershell.log']) expect(bash(c), c).toBe(false);
+    for (const c of ['Get-ChildItem pwsh', 'Get-Content PowerShell.log', 'Test-Path pwsh']) expect(pwsh(c), c).toBe(false);
+  });
+});
+
 describe('FP6 other tools, a subagent, unreadable input and a long text take the Worker', () => {
   it('only the Bash and PowerShell tools can skip', () => {
     // Breaks when the tool check reads COMMAND_TOOLS (it holds the Desktop Commander tools) or WRITE_TOOLS.
