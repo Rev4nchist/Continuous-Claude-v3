@@ -25,6 +25,7 @@ export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
 const STAMP_MAX_AGE_MS = 24 * 3600 * 1000;
 const FUTURE_SLACK_MS = 5 * 60 * 1000; // the same slack as pre-pr-gate.ts
 const MAX_MERGES = 10;
+const PREDICATE_DEADLINE_MS = 120_000; // the heavy read-only predicate runs BEFORE any lock; past the deadline the carry refuses
 const HEX40 = /^[0-9a-f]{40}$/;
 const GH_REPO = 'Rev4nchist/Continuous-Claude-v3';
 const require = createRequire(import.meta.url);
@@ -71,7 +72,7 @@ export function importClosure(git, rev, entries, limit = 400) {
   const out = { files, unresolved: [], dynamic: [], truncated: false };
   const queue = [...entries];
   // One ls-tree answers every "does this file exist" question (a cat-file spawn per candidate cost seconds). A tree that cannot be listed leaves every import unresolved: the caller voids.
-  const listed = git(['ls-tree', '-r', '--name-only', '-z', rev]);
+  const listed = git(['ls-tree', '-r', '--full-tree', '--name-only', '-z', rev]);
   const tree = new Set(listed.ok ? listed.stdout.split('\0').filter(Boolean) : []);
   while (queue.length) {
     const file = queue.shift();
@@ -133,7 +134,7 @@ function proveChain(git, from, to, mainSha) {
 }
 
 /** The sha of fork main as the local ref names it (replace objects off). null when the ref is missing. */
-function localForkMain(git) {
+export function localForkMain(git) {
   const r = git(['rev-parse', '--verify', '--quiet', 'refs/remotes/fork/main^{commit}']);
   const sha = r.ok ? r.stdout.trim() : '';
   return HEX40.test(sha) ? sha : null;
@@ -141,7 +142,7 @@ function localForkMain(git) {
 
 /** The sha of fork main on the REMOTE by ls-remote (never only the local ref: `git fetch fork x:refs/remotes/fork/main` repoints it). */
 function lsRemoteMain(git) {
-  const r = git(['ls-remote', 'fork', 'refs/heads/main']);
+  const r = git(['ls-remote', 'fork', 'refs/heads/main'], { timeoutMs: 30_000 }); // the one network call of the predicate: its own bound
   const sha = r.ok ? r.stdout.trim().split(/\s+/)[0] : '';
   return HEX40.test(sha) ? sha : null;
 }
@@ -164,8 +165,8 @@ export function voidMarkerOf(stampFile) {
  * stampKeep({ stamp, head, cwd, bodySha?, mainSha?, rootOfScript?, gatesFor?, ghMain?, now? }) -> { ok: true, mainSha, merges, noop? } | { ok: false, why }. Reads only.
  * `rootOfScript` must be the top level of `cwd`: the gate table that runs is the one of the folder the verdict is for. `gatesFor` and `ghMain` are test seams.
  */
-export function stampKeep({ stamp, head, cwd, bodySha, mainSha: preRead, rootOfScript = scriptRoot(), gatesFor: gatesOverride = null, ghMain = ghMainReal, now = Date.now() }) {
-  const git = makeGit(cwd);
+export function stampKeep({ stamp, head, cwd, bodySha, mainSha: preRead, rootOfScript = scriptRoot(), gatesFor: gatesOverride = null, ghMain = ghMainReal, now = Date.now(), deadlineMs = PREDICATE_DEADLINE_MS }) {
+  const git = makeGit(cwd, { deadline: Date.now() + deadlineMs }); // every git call has its own 5 s bound and the whole predicate a deadline (T5)
   if (!stamp || !HEX40.test(String(stamp.head)) || typeof stamp.branch !== 'string' || !HEX40.test(String(head))) return no('the stamp has no head or branch, or the head is not 40 hex');
   if (!HEX40.test(String(stamp.base_commit))) return no('the stamp has no base_commit');
   const top = git(['rev-parse', '--show-toplevel']);
@@ -183,7 +184,9 @@ export function stampKeep({ stamp, head, cwd, bodySha, mainSha: preRead, rootOfS
   if (stampAt - now > FUTURE_SLACK_MS) return no('the stamp time is in the future');
   const marker = voidMarkerOf(path.join(top.stdout.trim(), ...STAMP_REL.split('/')));
   if (marker && !(stampAt > marker.at)) return no('the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void)');
-  if (typeof bodySha === 'string' && bodySha !== stamp.body_sha256) return no('the body hash changed since the stamp');
+  // bodySha is the sha256 of the PR body that the caller read (counsel E4): it is required, and it must be the hash that pre-pr stamped.
+  if (!/^[0-9a-f]{64}$/.test(String(bodySha ?? ''))) return no('bodySha is required: the sha256 of the PR body on GitHub');
+  if (bodySha !== stamp.body_sha256) return no('the body hash changed since the stamp');
   // PASS, NOTE and SKIP rows are what a good stamp holds (a skipped CodeRabbit run is a SKIP row). Anything else, a FAIL above all, voids.
   const bad = (stamp.results ?? []).find((r) => !['PASS', 'NOTE', 'SKIP'].includes(r?.status));
   if (bad) return no(`the stamp holds a result row that is not PASS (${bad.step}: ${bad.status})`);
@@ -207,22 +210,38 @@ export function stampKeep({ stamp, head, cwd, bodySha, mainSha: preRead, rootOfS
     if (local !== mainSha) return no(`the local fork/main ref (${local.slice(0, 8)}) is not the remote main (${mainSha.slice(0, 8)}) by ls-remote: fetch fork main first`);
   } else if (local !== mainSha) return no(`the local fork/main ref (${local.slice(0, 8)}) moved after the pre-read (${String(mainSha).slice(0, 8)}): run again`);
   if (!git(['cat-file', '-e', `${mainSha}^{commit}`]).ok) return no('fork main is not in this checkout: fetch fork main first');
+  // The card files are the diff base_commit..card_head, so base_commit must be a real fork point: an ancestor of main and of the card head. A base set to the stamp head would
+  // empty the card file set and let main's edit of a card file pass (counsel T3-B).
+  if (git(['merge-base', '--is-ancestor', stamp.base_commit, mainSha], { okStatus: [0, 1] }).status !== 0) return no('the stamp base_commit is not an ancestor of fork main');
+  if (git(['merge-base', '--is-ancestor', stamp.base_commit, cardHead], { okStatus: [0, 1] }).status !== 0) return no('the stamp base_commit is not an ancestor of the card head');
 
   // 2. the merges: this carry, and (T3) the chain of an earlier carry that card_head stands for
   const walk = proveChain(git, stamp.head, head, mainSha);
   if (walk.why) return no(walk.why);
+  const chains = [...walk.chain];
   if (cardHead !== stamp.head) {
     if (stamp.kept_via !== 'stamp-keep') return no('the stamp names a card_head but was not written by a carry (kept_via)');
     if (git(['merge-base', '--is-ancestor', cardHead, stamp.head], { okStatus: [0, 1] }).status !== 0) return no('the stamp card_head is not an ancestor of the stamp head');
     const earlier = proveChain(git, cardHead, stamp.head, mainSha);
     if (earlier.why) return no(`the earlier carry cannot be proved again: ${earlier.why}`);
+    chains.push(...earlier.chain);
   }
 
   // 3. the name sets, from git plumbing, before any import
-  const mDiff = git(['diff', '--name-only', '--no-renames', '-z', stamp.head, head]);
-  const cDiff = git(['diff', '--name-only', '--no-renames', '-z', stamp.base_commit, cardHead]);
+  const mDiff = git(['diff', '--no-relative', '--name-only', '--no-renames', '-z', stamp.head, head]);
+  const cDiff = git(['diff', '--no-relative', '--name-only', '--no-renames', '-z', stamp.base_commit, cardHead]);
   if (!mDiff.ok || !cDiff.ok) return no('git diff failed: the name sets cannot be read');
-  const M = names(mDiff.stdout);
+  // Counsel T1-B, defense in depth: main's own side of each merge (second parent against the merge base) counts as main's files too, so a merge that kept the card side of a file
+  // that main also edited cannot hide main's edit from the diff of the stamp head to HEAD. The driver and attributes refusal already stops the known way to do it.
+  const sideNames = [];
+  for (const m of chains) {
+    const mb = git(['merge-base', m.first, m.second]);
+    if (!mb.ok) return no(`git merge-base failed for merge ${m.commit.slice(0, 8)}: the name sets cannot be read`);
+    const side = git(['diff', '--no-relative', '--name-only', '--no-renames', '-z', mb.stdout.trim(), m.second]);
+    if (!side.ok) return no('git diff failed: the second-parent names cannot be read');
+    sideNames.push(...names(side.stdout));
+  }
+  const M = [...new Set([...names(mDiff.stdout), ...sideNames])];
   const C = names(cDiff.stdout);
   const cardSet = new Set(C.map((f) => f.toLowerCase())); // a Windows checkout ignores case
   const touched = M.filter((f) => cardSet.has(f.toLowerCase()));
@@ -283,54 +302,70 @@ function findPrReal({ branch }) {
   } catch { return null; }
 }
 
+/** The seams of a direct call (findPr, ghMain, rootOfScript, beforeLock, crashAfter, lockWaitMs, inLockDeadlineMs) are honored only inside `node --test`. */
+export const seamsOf = (deps) => (process.env.NODE_TEST_CONTEXT && deps && typeof deps === 'object' ? deps : {});
+
+/**
+ * Phase 1 of the carry, BEFORE any lock: everything heavy and everything on the network (seat ruling 12-12: no network and no long git work inside the decision store lock; counsel T5).
+ * Reads the stamp, the PR on GitHub (the key is the PR number, the body hash is the hash of the body on GitHub: counsel E4), fork main (ls-remote, GitHub and the local ref must agree) and runs
+ * the whole predicate. { ok: true, top, stampFile, stampText, stamp, key, bodySha, mainSha, merges } or { ok: false, why }. It writes nothing.
+ */
+export function carryPrepare({ cwd, fromHead, toHead, deps = {} }) {
+  const D = seamsOf(deps);
+  const rootOfScript = D.rootOfScript ?? scriptRoot();
+  const git = makeGit(cwd, { deadline: Date.now() + PREDICATE_DEADLINE_MS });
+  const top = git(['rev-parse', '--show-toplevel']);
+  if (!top.ok) return no('not-a-checkout: the folder is not a git checkout');
+  const stampFile = stampFileOf(top.stdout.trim());
+  let stampText;
+  try { stampText = readFileSync(stampFile, 'utf8'); } catch { return no('no stamp file to carry'); }
+  let stamp;
+  try { stamp = JSON.parse(stampText); } catch { return no('the stamp file does not parse'); }
+  // The old head must be the head of the pre-pr stamp of this checkout: a tap at any other ancestor head is not the stamped one.
+  if (String(stamp?.head ?? '').toLowerCase() !== fromHead) return no('not-stamp-head: the old head is not the head of the stamp of this folder');
+  if (git(['rev-parse', 'HEAD']).stdout.trim().toLowerCase() !== toHead) return no('not-head: the folder HEAD is not the new head');
+  const found = (D.findPr ?? findPrReal)({ cwd, branch: stamp.branch });
+  if (!found || !Number.isInteger(found.number)) return no('no open PR for the branch: the carry needs the PR key');
+  const key = `${GH_REPO}#${found.number}`;
+  const prHead = String(found.headSha ?? '').toLowerCase();
+  if (prHead !== stamp.head && prHead !== toHead) return no(`the PR head ${prHead.slice(0, 8)} is neither the stamp head nor the head`);
+  const bodySha = sha256(found.body); // the body on GitHub must be the body that pre-pr checked: stampKeep compares it with stamp.body_sha256
+  const verdict = stampKeep({ stamp, head: toHead, cwd, bodySha, rootOfScript, ghMain: D.ghMain ?? ghMainReal });
+  if (!verdict.ok) return verdict;
+  return { ok: true, top: top.stdout.trim(), stampFile, stampText, stamp, key, bodySha, mainSha: verdict.mainSha, merges: verdict.merges };
+}
+
+/** Rewrites the stamp for the new head: same time (no clock renewed), the first head kept as card_head and kept_from, the writer named. Atomic (tmp file, rename). The caller holds the stamp lock. */
+export function writeCarriedStamp({ stampFile, stamp, head }) {
+  const next = { ...stamp, head, card_head: stamp.card_head ?? stamp.head, kept_from: stamp.kept_from ?? stamp.head, kept_via: 'stamp-keep' };
+  const tmp = `${stampFile}.${process.pid}.tmp`;
+  mkdirSync(path.dirname(stampFile), { recursive: true });
+  writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+  renameSync(tmp, stampFile);
+}
+
 /**
  * carryFromCwd({ cwd, deps? }) -> { ok: true, carried: [steps], noop? } | { ok: false, why }. Takes the folder only. Synchronous.
- * deps (tests only): findPr, ghMain, rootOfScript, beforeWrite, crashAfter, lockWaitMs.
+ * It reads the old head from the stamp and the new head from HEAD, then calls decisionCarry (decisions.mjs), which runs both phases: the heavy pre-lock phase (carryPrepare) and, under the
+ * stamp lock and the store lock, the local re-checks and the move of the rows and the stamp.
+ * deps (tests only, ignored outside node --test): findPr, ghMain, rootOfScript, beforeLock, crashAfter, lockWaitMs, inLockDeadlineMs.
  */
 export function carryFromCwd({ cwd, deps = {} }) {
-  const rootOfScript = deps.rootOfScript ?? scriptRoot();
+  const D = seamsOf(deps);
   const prevSeams = testSeams;
-  if (deps.rootOfScript) setTestSeams({ ...testSeams, rootOfScript: deps.rootOfScript });
+  if (D.rootOfScript) setTestSeams({ ...testSeams, rootOfScript: D.rootOfScript });
   try {
     const git = makeGit(cwd);
     const top = git(['rev-parse', '--show-toplevel']);
     if (!top.ok) return no('not a git checkout');
-    const stampFile = stampFileOf(top.stdout.trim());
-    let text;
-    try { text = readFileSync(stampFile, 'utf8'); } catch { return no('no stamp file to carry'); }
     let stamp;
-    try { stamp = JSON.parse(text); } catch { return no('the stamp file does not parse'); }
+    try { stamp = JSON.parse(readFileSync(stampFileOf(top.stdout.trim()), 'utf8')); } catch { return no('no stamp file to carry'); }
     const head = git(['rev-parse', 'HEAD']).stdout.trim().toLowerCase();
-
-    // BEFORE any lock: the predicate in network mode, then the PR. The decision store lock serves every session; no network call runs inside it.
-    const verdict = stampKeep({ stamp, head, cwd, rootOfScript, ghMain: deps.ghMain ?? ghMainReal });
-    if (!verdict.ok) return verdict;
-    if (verdict.noop) return { ok: true, noop: true, carried: [] };
-    const found = (deps.findPr ?? findPrReal)({ cwd, branch: stamp.branch });
-    if (!found || (found.key === undefined && !Number.isInteger(found.number))) return no('no open PR for the branch: the carry needs the PR key');
-    const prHead = String(found.headSha ?? '').toLowerCase();
-    if (prHead !== stamp.head && prHead !== head) return no(`the PR head ${prHead.slice(0, 8)} is neither the stamp head nor the head`);
-    // The body of the PR on GitHub must be the body that pre-pr checked (E4): pre-pr-gate compares the same hash at the open.
-    if (sha256(found.body) !== stamp.body_sha256) return no('the body hash changed since the stamp: the PR body on GitHub is not the body pre-pr checked');
-
-    deps.beforeWrite?.();
+    if (!HEX40.test(String(stamp?.head)) || !HEX40.test(head)) return no('the stamp has no head, or HEAD cannot be read');
+    if (head === String(stamp.head).toLowerCase()) return { ok: true, noop: true, carried: [] };
     const dec = require('./decisions.mjs');
-    const key = found.key ?? dec.prKeyOf(found.number);
-    const locked = withLock(stampFile, { lockWaitMs: deps.lockWaitMs ?? 5000 }, () => {
-      let again;
-      try { again = readFileSync(stampFile, 'utf8'); } catch { return no('the stamp changed between the check and the write (gone)'); }
-      if (again !== text || git(['rev-parse', 'HEAD']).stdout.trim().toLowerCase() !== head) return no('the stamp or HEAD changed between the check and the write');
-      const moved = dec.decisionCarry({ key, fromHead: stamp.head, toHead: head, cwd, mainSha: verdict.mainSha, bodySha: stamp.body_sha256 });
-      if (!moved.ok) return no(`the store refused the carry: ${moved.reason}`);
-      if (deps.crashAfter === 'store') return no('stopped after the store update (test)');
-      const next = { ...stamp, head, card_head: stamp.card_head ?? stamp.head, kept_from: stamp.kept_from ?? stamp.head, kept_via: 'stamp-keep' };
-      const tmp = `${stampFile}.${process.pid}.tmp`;
-      mkdirSync(path.dirname(stampFile), { recursive: true });
-      writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
-      renameSync(tmp, stampFile);
-      return { ok: true, carried: moved.carried };
-    });
-    return locked?.ok === false && locked.reason === 'lock' ? no('the stamp lock is held by another process (lock)') : locked;
+    const moved = dec.decisionCarry({ cwd, fromHead: String(stamp.head).toLowerCase(), toHead: head, deps });
+    return moved.ok ? { ok: true, carried: moved.carried } : no(moved.reason);
   } finally {
     testSeams = prevSeams;
   }

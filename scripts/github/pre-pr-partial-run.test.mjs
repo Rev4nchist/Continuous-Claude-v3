@@ -430,3 +430,60 @@ test('SKL1: a held stamp lock makes the run a FAIL with no stamp; with no lock t
   assert.equal(existsSync(`${stampFile}.void`), false, 'a good stamp write removes the void marker');
   assert.equal(existsSync(`${stampFile}.lock`), false, 'the lock is released');
 });
+test('SKL2: the void marker has the time of the failure, not the start time of the run (counsel T4-B)', async () => {
+  // Breaks when: pre-pr writes the run start time into the marker: a run that started before the old stamp was written leaves a marker older than that stamp, and the stamp stands.
+  const repo = makeRepo();
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  mkdirSync(path.dirname(stampFile), { recursive: true });
+  writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
+  const oldAt = '2026-12-12T10:00:00.000Z';
+  writeFileSync(stampFile, JSON.stringify({ head: 'a'.repeat(40), branch: 'old', at: oldAt }));
+  const prior = process.env.PRE_PR_STAMP_LOCK_WAIT_MS;
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200';
+  try {
+    const held = await prePr(repo, { bodyText: 'Proof type: docs\n', now: new Date('2026-12-12T09:59:00.000Z') }); // the run "started" a minute before the old stamp was written
+    assert.equal(held.result.ok, false);
+  } finally { if (prior === undefined) delete process.env.PRE_PR_STAMP_LOCK_WAIT_MS; else process.env.PRE_PR_STAMP_LOCK_WAIT_MS = prior; unlinkSync(`${stampFile}.lock`); }
+  const marker = JSON.parse(readFileSync(`${stampFile}.void`, 'utf8'));
+  assert.ok(Date.parse(marker.at) > Date.parse(oldAt), 'the marker is newer than the old stamp although the run start time was older');
+  assert.ok(Date.now() - Date.parse(marker.at) < 120_000, 'the marker time is the time of the failure');
+});
+
+test('SKL3: a failing run at the head drops the review pick and Land tap that a carry put there, and keeps every other row (counsel E-1)', async () => {
+  // Breaks when: the carried rows stay after a run at their head fails: a Land tap would outlive a failing pre-pr.
+  const dec = await import(`./lib/decisions.mjs?skl3=${Date.now()}`);
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prepr-skl3-store-'));
+  const savedEnv = { d: process.env.CCV3_DECISIONS_FILE, l: process.env.CCV3_DECISION_LOG_FILE, w: process.env.PRE_PR_STAMP_LOCK_WAIT_MS };
+  process.env.CCV3_DECISIONS_FILE = path.join(root, 'decisions.json');
+  process.env.CCV3_DECISION_LOG_FILE = path.join(root, 'decision-log.jsonl');
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200';
+  const repo = makeRepo();
+  const key = 'Rev4nchist/Continuous-Claude-v3#900';
+  const tap = (step, label) => {
+    const spec = { header: 'Q', question: 'q?', options: [{ label }, { label: label === 'Keep open' ? 'Other' : 'Keep open' }] };
+    assert.equal(dec.offerWrite({ step, key, head: repo.head, spec, tree: 't'.repeat(40), cwd: '/x' }).ok, true);
+    assert.equal(dec.decisionRecord({ step, key, head: repo.head, label, entry: 'cli' }).ok, true);
+  };
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  try {
+    tap('review', 'No review, land on CI ($0)'); tap('land', 'Keep open'); tap('paid-round', 'Keep open');
+    const store = JSON.parse(readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8'));
+    for (const step of ['review', 'land']) store.decisions[`${step}\n${key}\n${repo.head}`].carriedFrom = 'b'.repeat(40); // what a carry writes
+    writeFileSync(process.env.CCV3_DECISIONS_FILE, JSON.stringify(store));
+    const read = (step) => dec.decisionRead({ step, key, head: repo.head });
+    // A good run keeps the carried rows.
+    const good = await prePr(repo, { bodyText: 'Proof type: docs\n' });
+    assert.equal(good.result.ok, true, good.result.lines.join('\n'));
+    assert.ok(read('review') && read('land'), 'a passing run keeps the carried rows');
+    // A failing run (the stamp lock is held) drops them and keeps the tap that was not carried.
+    writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
+    const bad = await prePr(repo, { bodyText: 'Proof type: docs\n' });
+    assert.equal(bad.result.ok, false);
+    assert.equal(read('review'), null, 'the carried review pick is gone');
+    assert.equal(read('land'), null, 'the carried Land tap is gone');
+    assert.ok(read('paid-round'), 'a row that no carry wrote stays');
+  } finally {
+    for (const [k, v] of [['CCV3_DECISIONS_FILE', savedEnv.d], ['CCV3_DECISION_LOG_FILE', savedEnv.l], ['PRE_PR_STAMP_LOCK_WAIT_MS', savedEnv.w]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    try { unlinkSync(`${stampFile}.lock`); } catch { /* the lock is gone */ }
+  }
+});

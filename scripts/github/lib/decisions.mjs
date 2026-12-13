@@ -22,8 +22,8 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { withLock } from './file-lock.mjs';
-import { makeGit } from './stamp-keep-git.mjs';
-import { STAMP_REL, stampKeep } from './stamp-keep.mjs';
+import { makeGit, replaceRefusal } from './stamp-keep-git.mjs';
+import { carryPrepare, localForkMain, seamsOf, voidMarkerOf, writeCarriedStamp } from './stamp-keep.mjs';
 
 /** The env var that moves the store (tests). */
 export const DECISIONS_ENV = 'CCV3_DECISIONS_FILE';
@@ -545,51 +545,97 @@ export function dropKey({ steps, key, landPick = false } = {}) {
 const CARRY_STEPS = Object.freeze(['review', 'land']);
 const CARRY_MAX_AGE_MS = 24 * 3600 * 1000;
 
+/** The in-lock re-checks must finish inside this bound (counsel T5): the store lock serves every session's taps. A miss refuses the carry and releases the lock. */
+const IN_LOCK_DEADLINE_MS = 8000;
+
 /**
- * decisionCarry({ key, fromHead, toHead, cwd, mainSha, bodySha }) -> { ok: true, carried: [step] } | { ok: false, reason }. The writer of the carry (stamp-keep.mjs carryFromCwd calls it).
- * It does NOT trust its caller. Inside the store lock it runs the WHOLE predicate (stampKeep, local mode) itself: the branch, the stamp, the merge chain with the merge-tree of every
- * merge, the second parents against fork/main, the card files, the deny floor, the import closure and the gate table. It computes the merge count itself and ignores any verdict of the caller.
- * `mainSha` is the pre-read of fork main that the caller took BEFORE the lock (seat ruling 12-12: no network inside this lock, which serves every session's taps). The predicate
- * demands that the local fork/main ref still equals it, with replace objects off. The lock holds a few seconds at most: about twenty local git calls and one load of the gate table.
- * A step is carried only when its row exists at `fromHead`, is not priced (capCentsOfLabel), has a tap time under 24 hours old (E1: a carry never renews a clock), and the new head has
- * no row and no open offer for that step (a newer word of Dave stays). The old row moves WHOLE into the `carries` section (own age cap, read by no gate; pruned on every update) and the
- * row at the new head is a copy with the same `at`, `tapAt`, `entry`, `tree` and `nonce`. The log line (kind `carry`) is written BEFORE the rows move. Run twice, it moves nothing.
+ * decisionCarry({ cwd, fromHead, toHead, key?, bodySha?, deps? }) -> { ok: true, carried: [step] } | { ok: false, reason }. The writer of the carry (stamp-keep.mjs carryFromCwd calls it).
+ * It does NOT trust its caller. Two phases (counsel T2-B, E4, T5):
+ *   1. NO lock held: carryPrepare (stamp-keep.mjs) reads the stamp, the open PR on GitHub (the key is the PR number, the body hash is the hash of the PR body on GitHub), fork main (ls-remote,
+ *      GitHub and the local ref must agree) and runs the whole predicate: merge chain, merge-trees, second parents, card files, deny floor, import closure, gate table. A `key` or `bodySha` of
+ *      the caller is only a cross-check and must equal what was read. Any `mainSha` or verdict of the caller is ignored.
+ *   2. The stamp lock, then the store lock: only LOCAL re-checks, each git call bounded (5 s) and the whole phase bounded (IN_LOCK_DEADLINE_MS): HEAD, branch, no replace ref or merge driver, the local
+ *      fork/main ref still equals the pre-read, and no stamp.void marker newer than the stamp. Then the rows and the stamp move.
+ * A step is carried only when its row exists at `fromHead`, is not priced (capCentsOfLabel), has a tap time under 24 hours old (E1: a carry never renews a clock), and the new head has no row and no
+ * open offer for that step (a newer word of Dave stays). The old row moves WHOLE into the `carries` section (own age cap, read by no gate; pruned on every update); the row at the new head is a copy
+ * with the same `at`, `tapAt`, `entry`, `tree` and `nonce` plus `carriedFrom` (E-1: pre-pr drops it through decisionDropCarried when its own run at that head fails or voids). The log line
+ * (kind `carry`) is written BEFORE the rows move. Run twice, it moves nothing. `deps` are test seams, honored only inside node --test.
  */
-export function decisionCarry({ key, fromHead, toHead, cwd, mainSha, bodySha } = {}) {
+export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: callerBody, deps = {} } = {}) {
   const isHead = (h) => /^[0-9a-f]{40}$/.test(String(h));
-  if (!isText(key) || !isHead(fromHead) || !isHead(toHead) || !isHead(mainSha) || fromHead === toHead || !isText(cwd)) return { ok: false, reason: 'bad-carry: key, two different 40-hex heads, the pre-read main sha and a folder are needed' };
+  if (!isHead(fromHead) || !isHead(toHead) || fromHead === toHead || !isText(cwd)) return { ok: false, reason: 'bad-carry: two different 40-hex heads and a folder are needed' };
+  const D = seamsOf(deps);
+  const prep = carryPrepare({ cwd, fromHead, toHead, deps });
+  if (!prep.ok) return { ok: false, reason: /^(?:not-|no stamp|the stamp file|no open PR|the PR head)/.test(prep.why) ? prep.why : `predicate: ${prep.why}` };
+  if (callerKey !== undefined && callerKey !== prep.key) return { ok: false, reason: `key: ${callerKey} is not the key of the open PR (${prep.key})` };
+  if (callerBody !== undefined && callerBody !== prep.bodySha) return { ok: false, reason: 'body: the body hash of the caller is not the hash of the PR body on GitHub' };
+  const key = prep.key;
+  (D.beforeLock ?? D.beforeWrite)?.(); // test seam: time passes between the pre-read and the locks
+  const locked = withLock(prep.stampFile, { lockWaitMs: D.lockWaitMs ?? 5000 }, () => {
+    let again;
+    try { again = readFileSync(prep.stampFile, 'utf8'); } catch { return { ok: false, reason: 'stamp-changed: the stamp is gone between the check and the lock' }; }
+    if (again !== prep.stampText) return { ok: false, reason: 'stamp-changed: the stamp changed between the check and the write' };
+    const moved = update((store) => {
+      const git = makeGit(cwd, { deadline: Date.now() + (D.inLockDeadlineMs ?? IN_LOCK_DEADLINE_MS) });
+      const failed = (r, what) => (r.ok ? null : { ok: false, reason: `${/deadline|timeout/.test(r.err ?? '') ? 'deadline' : 'git'}: ${what} (${r.err || 'failed'})` });
+      const headNow = git(['rev-parse', 'HEAD']);
+      if (failed(headNow, 'HEAD')) return failed(headNow, 'HEAD');
+      if (headNow.stdout.trim().toLowerCase() !== toHead) return { ok: false, reason: 'not-head: the folder HEAD is not the new head' };
+      const branch = git(['branch', '--show-current']);
+      if (failed(branch, 'branch')) return failed(branch, 'branch');
+      if (branch.stdout.trim() !== prep.stamp.branch) return { ok: false, reason: 'not-branch: the branch changed since the check' };
+      const refusal = replaceRefusal(git);
+      if (refusal) return { ok: false, reason: `predicate: git history cannot be trusted: ${refusal}` };
+      const local = localForkMain(git);
+      if (local !== prep.mainSha) return { ok: false, reason: `predicate: the local fork/main ref (${String(local).slice(0, 8)}) moved after the pre-read (${prep.mainSha.slice(0, 8)}): run again` };
+      // The marker is read again right before the rows move, after all git work (counsel T4-B): a pre-pr run that could not take the stamp lock voids this stamp.
+      const marker = voidMarkerOf(prep.stampFile);
+      if (marker && !(Date.parse(prep.stamp.at) > marker.at)) return { ok: false, reason: 'predicate: the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void)' };
+      const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
+      const now = Date.now();
+      const todo = [];
+      for (const step of CARRY_STEPS) {
+        const from = idOf({ step, key, head: fromHead });
+        const to = idOf({ step, key, head: toHead });
+        const row = store.decisions[from];
+        if (!row || typeof row.label !== 'string' || capCentsOfLabel(row.label) !== null) continue;
+        if (!(now - Date.parse(row.tapAt ?? row.at) <= CARRY_MAX_AGE_MS)) continue; // E1: a tap older than the stamp is not kept alive by a carry
+        if (store.decisions[to] || store.offers[to]?.open === true) continue;
+        todo.push({ step, from, to, row });
+      }
+      if (todo.length === 0) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: true, carried: [] }; }
+      const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, ...parseKey(key), from: fromHead, to: toHead, steps: todo.map((x) => x.step), merges: prep.merges, main: prep.mainSha });
+      if (logged.ok !== true) return { ok: false, reason: `carry-log: ${logged.reason}` };
+      for (const x of todo) {
+        carries[x.from] = { ...x.row, carriedTo: toHead, carriedAt: new Date(now).toISOString() };
+        store.decisions[x.to] = { ...x.row, carriedFrom: fromHead };
+        delete store.decisions[x.from];
+      }
+      return { ok: true, carried: todo.map((x) => x.step) };
+    }, { strict: true });
+    if (!moved.ok) return moved;
+    if (D.crashAfter === 'store') return { ok: false, reason: 'stopped after the store update (test)' };
+    writeCarriedStamp({ stampFile: prep.stampFile, stamp: prep.stamp, head: toHead });
+    return moved;
+  });
+  if (locked?.ok === false && locked.reason === 'lock') return { ok: false, reason: 'the stamp lock is held by another process (lock)' };
+  return locked;
+}
+
+/**
+ * decisionDropCarried({ head }) -> { ok: true, dropped } | { ok: false, reason }. Removes the rows at `head` that a carry put there (they carry `carriedFrom`). pre-pr calls it when its own run at
+ * that head FAILs or cannot write the stamp (counsel E-1): a carried review pick or Land tap must not outlive a failing run at the head it was carried to. A row that Dave tapped at that head
+ * has no `carriedFrom` and stays.
+ */
+export function decisionDropCarried({ head } = {}) {
+  if (!/^[0-9a-f]{40}$/i.test(String(head))) return { ok: false, reason: 'bad-head' };
+  const h = String(head).toLowerCase();
   return update((store) => {
-    const git = makeGit(cwd);
-    const top = git(['rev-parse', '--show-toplevel']);
-    if (!top.ok) return { ok: false, reason: 'not-a-checkout: the folder is not a git checkout' };
-    let stamp = null;
-    try { stamp = JSON.parse(readFileSync(path.join(top.stdout.trim(), ...STAMP_REL.split('/')), 'utf8')); } catch { /* no stamp */ }
-    // The old head must be the head of the pre-pr stamp of this checkout: a tap at any other ancestor head is not the stamped one.
-    if (String(stamp?.head ?? '').toLowerCase() !== fromHead) return { ok: false, reason: 'not-stamp-head: the old head is not the head of the stamp of this folder' };
-    if (git(['rev-parse', 'HEAD']).stdout.trim().toLowerCase() !== toHead) return { ok: false, reason: 'not-head: the folder HEAD is not the new head' };
-    const proof = stampKeep({ stamp, head: toHead, cwd, bodySha, mainSha });
-    if (!proof.ok) return { ok: false, reason: `predicate: ${proof.why}` };
-    const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
-    const now = Date.now();
-    const todo = [];
-    for (const step of CARRY_STEPS) {
-      const from = idOf({ step, key, head: fromHead });
-      const to = idOf({ step, key, head: toHead });
-      const row = store.decisions[from];
-      if (!row || typeof row.label !== 'string' || capCentsOfLabel(row.label) !== null) continue;
-      if (!(now - Date.parse(row.tapAt ?? row.at) <= CARRY_MAX_AGE_MS)) continue; // E1: a tap older than the stamp is not kept alive by a carry
-      if (store.decisions[to] || store.offers[to]?.open === true) continue;
-      todo.push({ step, from, to, row });
+    let dropped = 0;
+    for (const id of Object.keys(store.decisions)) {
+      if (id.split('\n')[2] === h && isText(store.decisions[id]?.carriedFrom)) { delete store.decisions[id]; dropped += 1; }
     }
-    if (todo.length === 0) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: true, carried: [] }; }
-    const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, ...parseKey(key), from: fromHead, to: toHead, steps: todo.map((t) => t.step), merges: proof.merges, main: proof.mainSha });
-    if (logged.ok !== true) return { ok: false, reason: `carry-log: ${logged.reason}` };
-    for (const t of todo) {
-      carries[t.from] = { ...t.row, carriedTo: toHead, carriedAt: new Date(now).toISOString() };
-      store.decisions[t.to] = { ...t.row };
-      delete store.decisions[t.from];
-    }
-    return { ok: true, carried: todo.map((t) => t.step) };
+    return { ok: true, dropped };
   }, { strict: true });
 }
 

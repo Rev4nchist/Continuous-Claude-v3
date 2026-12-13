@@ -737,7 +737,13 @@ jobs:
       - name: stamp-keep unit tests (real throwaway git repos)
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: node --test scripts/github/stamp-keep.test.mjs
+        run: |
+          set -o pipefail
+          node --test scripts/github/stamp-keep.test.mjs | tee "$RUNNER_TEMP/stamp-keep.out"
+          # node --test exits 0 for a file that registers no test, so a passing run must also show the row count (counsel P7).
+          pass=$(sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
+          echo "stamp-keep rows passed: ${pass:-0}"
+          test "${pass:-0}" -ge 100
 
   trivy:
     runs-on: ubuntu-latest

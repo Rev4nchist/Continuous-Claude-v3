@@ -2744,14 +2744,20 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
     writeFileSync(stampPath, JSON.stringify({ head, branch, at: now.toISOString(), body_sha256: bodySha, base_commit: baseCommit || null, summary_sha256: summary.sha ?? null, summary_ok: summary.ok === true, cr_finished_runs: crFinished, cr_partial_earned: partialSkip.earned, cr_unreviewed_files: partialSkip.unreviewed, cr_skipped: crSkipped, cr_skip_reason: crSkipped ? cr.skipReason ?? null : null, cr_docs_only: crSkipped && cr.skipReason === 'docs-only', cr_answer_key: crSkipped && cr.skipReason === 'answer-key', answer_key_paths: crSkipped && cr.skipReason === 'answer-key' ? cr.answerKeyPaths ?? 0 : 0, docs_verified: docsVerified, cr_retry_minutes: crSkipped ? cr.retryMinutes ?? null : null, ...(flakes.length ? { flakes } : {}), results: slim }, null, 2));
   }
   };
-  const stampLock = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { writeStampNow(); return { ok: true }; });
+  // A throw inside the lock (a full disk, a permission error) is a held lock for this purpose: the stamp on disk may be older, so the marker goes down too (counsel T4-B).
+  let stampLock;
+  try { stampLock = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { writeStampNow(); return { ok: true }; }); } catch (err) { stampLock = { ok: false, detail: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
   // A held lock means a carry or another run is writing the stamp: no stamp is written and the run is a FAIL (a PASS with no stamp would be a lie).
   if (stampLock?.ok === false) {
-    writeVoidMarker(stampPath, now); // counsel T4: the stamp already on disk (an older head) must not stand
+    writeVoidMarker(stampPath); // counsel T4: the stamp already on disk (an older head) must not stand. The time is NOW, not the start of the run: a carry that finished meanwhile must be voided too.
 
     results.push(result('stamp-lock', 'FAIL', `the stamp lock is held by another process (${stampLock.detail ?? 'lock'}): the stamp was not written. Run again.`));
     ok = false;
     lines = formatLines(results);
+  }
+  // Counsel E-1: a review pick or Land tap that a carry moved to this head must not outlive a failing run at this head. A good run keeps them.
+  if (!ok && head) {
+    try { (await import('./lib/decisions.mjs')).decisionDropCarried({ head }); } catch { /* the drop never changes a verdict */ }
   }
   return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null, shadow: eng?.shadow ?? null };
 }
