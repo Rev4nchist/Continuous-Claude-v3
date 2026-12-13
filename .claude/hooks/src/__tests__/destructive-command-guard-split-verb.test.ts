@@ -282,9 +282,7 @@ describe('V8 named gaps: a word built at run time still passes (flip these rows 
     ['PowerShell', "git @('reset','--hard')"], // an array splat
     ['PowerShell', "git ('re' + 'set') --hard"], // a joined string
     ['PowerShell', "$v='re'; git ${v}set --hard"], // a variable inside the word
-    ['PowerShell', "iex 'git reset --hard'"], // older gap: no split needed, iex payload text is not read
-    ['Bash', 'git.exe reset --hard'], // older gap, no split: the git rows need the literal word git, not git.exe (own card)
-    ['PowerShell', 'git.exe reset --hard'],
+    // Closed by card guard-exe-iex-dash (rows moved to destructive-command-guard-exe-iex-dash.test.ts): iex 'git reset --hard', git.exe reset --hard (Bash and PowerShell).
   ];
   for (const [tool, command] of GAPS) {
     it(`[GAP] ${tool} allows ${command}`, () => {

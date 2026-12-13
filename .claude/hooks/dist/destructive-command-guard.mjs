@@ -1196,6 +1196,27 @@ function matchWrapper(segment, tool = "Bash") {
   }
   return null;
 }
+var IEX_WORD_AT = /(?<![\w.$-])(?:iex|Invoke-Expression)(?![\w-])/i;
+var IEX_PARAMS_ONLY = /^(?:\s+-\w+(?::\S+)?(?:\s+(?![-'"(])\S+)?)*\s*$/;
+function iexPayloads(segments, tool) {
+  if (tool !== "PowerShell") return [];
+  const out = [];
+  let lastPipeFed = -1;
+  segments.forEach((segment, i) => {
+    if (!/iex|Invoke-Expression/i.test(segment)) return;
+    const masked = segment.replace(PS_QUOTED, (m) => ESCAPE_CHARS.includes(m[0]) ? m : " ".repeat(m.length));
+    const found = IEX_WORD_AT.exec(masked);
+    if (!found) return;
+    const tail = segment.slice(found.index + found[0].length);
+    if (tail.trim()) out.push(dropQuotes(tail));
+    const kept = stripRedirects(tail, tool);
+    let end = kept.length;
+    while (end > 0 && " 	\r\n)};".includes(kept[end - 1])) end -= 1;
+    if (IEX_PARAMS_ONLY.test(kept.slice(0, end))) lastPipeFed = i;
+  });
+  if (lastPipeFed > 0) out.push(segments.slice(0, lastPipeFed).map(dropQuotes).join(" ; "));
+  return out;
+}
 function taggedWrapperPayloads(segments) {
   return segments.map((s) => matchWrapper(s)).filter((w) => w !== null);
 }
@@ -1726,7 +1747,22 @@ function splitViews(command, joined, tool) {
   const ps = tool === "PowerShell";
   const texts = ps ? [command, joined, keepEscapedDash(command)] : [command, joined];
   const modes = ps ? [{}, { apart: true }] : [{}];
-  return texts.flatMap((text) => modes.map((mode) => joinSplitWords(text, tool, mode)));
+  const views = texts.flatMap((text) => modes.map((mode) => joinSplitWords(text, tool, mode)));
+  return [.../* @__PURE__ */ new Set([...views, ...programAndDashViews(views, ps)])];
+}
+var EXE_WORD = /(?<=^|[\s;&|(){}`'"\\/])(git|docker|rm|dd|truncate)\.exe(?=[\s;&|<>(){}`'"]|$)/gi;
+var DASH_LOOKALIKE_PARAM = /(?<=[\s(;|&{,])[–—―](?=[A-Za-z])/g;
+function programAndDashViews(views, ps) {
+  const out = [];
+  for (const view of views) {
+    const dashed = ps ? view.replace(DASH_LOOKALIKE_PARAM, "-") : view;
+    for (const text of dashed === view ? [view] : [view, dashed]) {
+      const bare2 = /\.exe/i.test(text) ? text.replace(EXE_WORD, (_, word) => word.toLowerCase()) : text;
+      if (bare2 !== view) out.push(bare2);
+      if (text !== view) out.push(text);
+    }
+  }
+  return out;
 }
 var SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
 function matchSegmentRow(part) {
@@ -2225,7 +2261,8 @@ function classifyText(command, depth, tool, heredocs = true) {
     if (interpHit) return interpHit;
     const payloads = [
       ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }, ...w.alt && w.alt !== w.payload ? [{ text: w.alt, tool }] : []] : []),
-      ...substitutions.map((s) => ({ text: s, tool }))
+      ...substitutions.map((s) => ({ text: s, tool })),
+      ...iexPayloads(segments, tool).map((text) => ({ text, tool }))
     ];
     for (const payload of payloads) {
       const inner = readPayload(payload.text, depth + 1, payload.tool, heredocs);
