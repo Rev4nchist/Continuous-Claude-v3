@@ -206,9 +206,10 @@ describe('memory-awareness: BLOCKER-2 host-memory-pressure', () => {
   }, TEST_TIMEOUT_MS);
 
   it('probe fail-open (no override) -> healthy path on a normal dev box', () => {
-    // RED: the same row on a machine with less free memory than the floor. The floor
-    // is set above any real RAM, as a host under 2 GiB free looks to the probe.
-    const env = { ...isolatedEnv(), CCV3_HOST_RAM_FLOOR_BYTES: String(1024 ** 4) };
+    // The real probe runs (no override). The floor is 1 byte, so the verdict is the same
+    // on a machine with 1 GiB or 64 GiB free: vitest workers cut the real free memory
+    // under the 2 GiB default during a full pre-pr run, and the row must not follow it.
+    const env = { ...isolatedEnv(), CCV3_HOST_RAM_FLOOR_BYTES: '1' };
     const result = runHook(
       {
         session_id: 'test-pressure-fail-open',
@@ -222,5 +223,27 @@ describe('memory-awareness: BLOCKER-2 host-memory-pressure', () => {
 
     const entry = readLastLogEntry();
     expect(entry.host_memory_pressure).toBe(false);
+  }, TEST_TIMEOUT_MS);
+
+  it('real probe (no override), floor above any RAM -> pressured: the floor decides, the machine only supplies the number', () => {
+    const env = { ...isolatedEnv(), CCV3_HOST_RAM_FLOOR_BYTES: String(1024 ** 4) };
+    const result = runHook(
+      {
+        session_id: 'test-pressure-real-probe-low-floor',
+        hook_event_name: 'UserPromptSubmit',
+        prompt: 'a query that gets past early exit guards and reaches the probe',
+        cwd: projectDir,
+      },
+      env,
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toMatch(/host RAM low/);
+
+    const entry = readLastLogEntry();
+    expect(entry.host_memory_pressure).toBe(true);
+    expect(entry.embed_fallback_reason).toBe('host_memory_pressure');
+    // The number came from the real probe: positive and finite (an override would be a round value).
+    expect(entry.free_ram_bytes).toBeGreaterThan(0);
+    expect(entry.free_ram_bytes).toBeLessThan(1024 ** 4);
   }, TEST_TIMEOUT_MS);
 });
