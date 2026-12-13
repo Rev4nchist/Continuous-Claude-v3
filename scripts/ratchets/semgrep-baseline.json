@@ -85,5 +85,9 @@
     "scan-error|scripts/sync-tasks-dashboard-deterministic.ps1": 1,
     "scan-error|scripts/sync-to-active.sh": 1,
     "scan-error|scripts/verify-rule-archive.mjs": 1
+  },
+  "suppressions": {
+    "suppress|.claude/hooks/src/__tests__/daemon-client-sync-node.test.ts": 1,
+    "suppress|.claude/hooks/src/post-edit-diagnostics.ts": 1
   }
 }

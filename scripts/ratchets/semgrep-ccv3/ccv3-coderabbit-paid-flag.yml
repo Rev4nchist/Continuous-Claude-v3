@@ -7,17 +7,19 @@ rules:
       comment, on Dave's priced tap.
     # String literals, any position: an array, a constant, a push, an upper case spelling. A sentence that only names the
     # flag ("never pass --use-credits") does not start with the flag, so it is not matched.
+    # No allowance here. ship-ask.mjs has its own rule (ccv3-coderabbit-paid-flag-ship-ask) with the one allowed declaration,
+    # so a copy of that declaration in any other file is a finding (critic and aegis on bd58b541).
     paths:
       include:
         - "scripts/github/**"
       exclude:
         - "scripts/github/cr-paid.mjs"
-        # ship-ask.mjs shows the paid comment text in the tap question (line 305). It never posts it: cr-paid.mjs does, after the tap.
         - "scripts/github/ship-ask.mjs"
         - "*.test.mjs"
         - "*.cases.mjs"
-    pattern-either:
-      - pattern: '"=~/(?i)^--(use-credits|api-key)\b/"'
-      - pattern: '"=~/(?i)^@coderabbitai\b.*--(use-credits|api-key)\b/"'
+    patterns:
+      - pattern-either:
+          - pattern: '"=~/(?i)^--(use-credits|api-key)\b/"'
+          - pattern: '"=~/(?i)^@coderabbitai\b.*--(use-credits|api-key)\b/"'
     metadata:
       source: ".coderabbit.yaml path_instructions, scripts/github/** (card llm-rules-to-semgrep)"

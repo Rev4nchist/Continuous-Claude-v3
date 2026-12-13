@@ -786,10 +786,10 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
-            semgrep scan --config p/default --exclude scripts/ratchets/semgrep-ccv3 --metrics=off --json --output /src/.semgrep.json --quiet
+            semgrep scan --config p/default --exclude scripts/ratchets/semgrep-ccv3 --max-target-bytes 0 --metrics=off --json --output /src/.semgrep.json --quiet
           mv .semgrep.json "$RUNNER_TEMP/semgrep.json"
       - name: Semgrep ratchet
-        run: node scripts/ratchets/scan-ratchet.mjs --tool semgrep --report "$RUNNER_TEMP/semgrep.json" --baseline scripts/ratchets/semgrep-baseline.json --changed "$RUNNER_TEMP/changed.txt"
+        run: node scripts/ratchets/scan-ratchet.mjs --tool semgrep --suppressions --report "$RUNNER_TEMP/semgrep.json" --baseline scripts/ratchets/semgrep-baseline.json --changed "$RUNNER_TEMP/changed.txt"
       # The repo's own rules (scripts/ratchets/semgrep-ccv3/), built from CodeRabbit Majors #44, #64 and #38.
       # Own baseline (semgrep-ccv3-baseline.json, target: empty) so the p/default baseline stays readable.
       - name: ccv3 rule pack is valid

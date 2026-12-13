@@ -312,6 +312,8 @@ test('SG14: both engines run with the size limit off, and the run says so', () =
   assert.equal(pair(d.calls[0].args, '--max-target-bytes'), '0', 'docker: no size limit');
   assert.equal(pair(sg.opengrepArgs(), '--max-target-bytes'), '0', 'opengrep: no size limit');
   assert.equal(pair(dockerArgs({ root: '/r', image: 'img' }), '--max-target-bytes'), '0', 'dockerArgs: no size limit');
+  assert.ok(sg.opengrepArgs().includes('--disable-nosem'), 'opengrep: a suppression comment must not hide a pack finding');
+  assert.ok(dockerArgs({ root: '/r', image: 'img' }).includes('--disable-nosem'), 'dockerArgs: a suppression comment must not hide a pack finding');
   const o = harness({ spawn: ok(report()) });
   assert.equal(main([], { ...o.deps, findOpengrep: () => 'og-test' }), 0);
   assert.equal(pair(o.calls[0].args, '--max-target-bytes'), '0', 'opengrep run: no size limit');
