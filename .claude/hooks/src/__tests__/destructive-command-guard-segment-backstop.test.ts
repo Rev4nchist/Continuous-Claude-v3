@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { classifyDestructive, SEGMENT_PATTERNS } from '../shared/destructive-classifier.js';
+import { cpuBest, processCpuMs, TICK_MS } from './cpu-time.js';
 
 const CAP = 'https://management.azure.com/subscriptions/1/resourceGroups/r/providers/Microsoft.Fabric/capacities/c';
 const ROLES = 'https://api.fabric.microsoft.com/v1/workspaces/w/items/i/dataAccessRoles';
@@ -55,30 +56,23 @@ const MAX_MS = 400;
 const RATIO = 4; // times the reference, which takes 15 to 20 ms in vitest on an idle machine here, so the floor rules there
 const limitFor = (referenceMs: number): number => Math.min(MAX_MS, Math.max(SLOW_MS, RATIO * referenceMs));
 
-/** A fixed, linear text workload of the same kind as the classifier's own. The best of two runs, in ms. */
+/**
+ * A fixed, linear text workload of the same kind as the classifier's own. The best of two batches, in ms of CPU time per call.
+ * CPU time, not wall time (cpu-time.ts): a busy machine stretches the wall time of a long call, not its CPU time. Card decision-gate-graphql-flake.
+ */
 function referenceMs(): number {
   const text = 'az rest curl -X DELETE '.repeat(2000);
-  let best = Infinity;
   let seen = 0;
-  for (let run = 0; run < 2; run += 1) {
-    const start = performance.now();
-    for (let i = 0; i < 15; i += 1) seen += text.split(/\s+/).length + (/curl\s+-X\s+PATCH/.test(text) ? 1 : 0);
-    best = Math.min(best, performance.now() - start);
-  }
+  const { best } = cpuBest(() => { for (let i = 0; i < 15; i += 1) seen += text.split(/\s+/).length + (/curl\s+-X\s+PATCH/.test(text) ? 1 : 0); }, { limit: 0, samples: 2 });
   expect(seen).toBeGreaterThan(0);
   return best;
 }
 
-/** The best time of up to five runs after a warm-up, and the limit in force for it. It stops at the first run under the limit. */
+/** The best CPU time per call of up to five batches after a warm-up, and the limit in force for it. It stops at the first batch under the limit. */
 function bestUnderLimit(run: () => void): { best: number; limit: number } {
   const limit = limitFor(referenceMs());
-  let best = Infinity;
-  for (let i = 0; i < 6 && best >= limit; i += 1) {
-    const start = performance.now();
-    run();
-    if (i > 0) best = Math.min(best, performance.now() - start);
-  }
-  return { best, limit };
+  // maxWallMs 200: a call that waits (a busy machine) must not make a batch grow for seconds; a slow call in CPU time still fails the limit.
+  return { best: cpuBest(run, { limit, samples: 5, maxWallMs: 200 }).best, limit };
 }
 
 type Classify = (command: string, tool: string) => unknown;
@@ -115,19 +109,24 @@ function growthProblems(classify: Classify): string[] {
     ['plain', (n) => openers.repeat(n)],
     ['quote and line end', (n) => 'echo "\n' + openers.repeat(n) + 'echo >log \\\nhi'],
   ];
-  const bestMs = (command: string, runs: number): number => {
+  // CPU time per call, not wall time: on a busy machine a long call is descheduled and a short one is not, so the wall-clock growth read 14.9 times at 0a3ce392
+  // where the work grew 4 times. A mean over batches of at least eight counter ticks (the counter moves in ticks of 15.6 ms), the least of three batches.
+  const bestMs = (command: string): number => {
+    classify(command, 'Bash'); // the first run is a warm-up
     let best = Infinity;
-    for (let i = 0; i <= runs; i += 1) {
-      const start = performance.now();
-      classify(command, 'Bash');
-      if (i > 0) best = Math.min(best, performance.now() - start); // the first run is a warm-up
+    for (let batch = 0; batch < 3; batch += 1) {
+      const cpu0 = processCpuMs();
+      const wall0 = performance.now();
+      let calls = 0;
+      do { classify(command, 'Bash'); calls += 1; } while (processCpuMs() - cpu0 < 8 * TICK_MS && performance.now() - wall0 < 5000);
+      best = Math.min(best, (processCpuMs() - cpu0) / calls);
     }
     return best;
   };
   const bad: string[] = [];
   for (const [label, make] of shapes) {
-    const small = bestMs(make(415), 8);
-    const big = bestMs(make(1660), 5);
+    const small = bestMs(make(415));
+    const big = bestMs(make(1660));
     if (big / small >= 8 || big >= MAX_MS) bad.push(`${label}: ${small.toFixed(1)} ms to ${big.toFixed(1)} ms, ${(big / small).toFixed(1)} times`);
   }
   return bad;
@@ -155,7 +154,7 @@ describe('S: the speed limit of G6 and H2', () => {
   }, 60000);
   it('S6: G6 reads no slow input in a call that waits 150 ms', () => {
     expect(slowProblems(stalled(150, 20_000))).toEqual([]);
-  }, 60000);
+  }, 120000);
 });
 
 describe('G: segment-row backstop', () => {
