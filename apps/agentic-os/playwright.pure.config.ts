@@ -15,6 +15,8 @@ export default defineConfig({
   testMatch: [
     'safe-message*.spec.ts',
     'lane-coord-drift.spec.ts',
+    // card fleet-floor-card-step-ask: the step text and the ask text of each card
+    'card-step-ask.spec.ts',
     'keel-model.spec.ts',
     'keel-history.spec.ts',
     'pr-feed-parse.spec.ts',

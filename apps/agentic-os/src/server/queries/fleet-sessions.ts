@@ -10,6 +10,7 @@ import type { StateFiles, StateSnapshot } from '@/server/sources/state-files';
 import { answeredOf, countedAsks, goalOf, groupHeldLanes, type Answered, type GoalSource, type HeldLane } from './fleet-card-fields';
 import { joinSnapshots, LOOKUP_LIMIT, type JoinStats, type LookupRow } from './fleet-join';
 import { laneOrderSql } from './lane-sort';
+import { askTextOf, stepTextOf } from './card-step-ask';
 import { planOf, progressOf, workOf, type WorkSummary } from './session-plan';
 import type { ActiveSession, ActiveSessions } from './sessions';
 
@@ -88,6 +89,10 @@ export type SessionCard = {
   goalSource: GoalSource;
   /** From the same sanitized plan as detail. Older desktop responses can omit it. */
   workSummary?: WorkSummary | null;
+  /** The current plan step (the workSummary rule), scrubbed and cut at 160 characters, or null (card fleet-floor-card-step-ask). */
+  stepText: string | null;
+  /** The oldest open ask (the list askOpen counts), scrubbed and cut at 200 characters, or null with none or a stale one. */
+  askText: string | null;
   branch: string | null;
   repo: string | null;
   hasBrief: boolean;
@@ -211,6 +216,7 @@ function buildCard(
   const asks = countedAsks(brief?.ask ?? [], snapshot?.chip ?? null, stateAgeOf(snapshot, nowMs));
   const stale = brief !== null && askAgeSeconds(brief.updatedAt, snapshot, nowMs) > STALE_ASK_SECONDS;
   const goal = goalOf(brief?.goal, brief?.goalSource, lanes);
+  const work = workOf(plan, snapshot?.chip ?? null);
 
   return {
     id: session.id,
@@ -227,7 +233,9 @@ function buildCard(
     repo: snapshot?.repo ?? null,
     hasBrief: brief !== null,
     ...progressOf(plan, brief?.proofs ?? []),
-    workSummary: workOf(plan, snapshot?.chip ?? null),
+    workSummary: work,
+    stepText: stepTextOf(work),
+    askText: askTextOf(asks, stale),
     askOpen: stale ? 0 : asks.length,
     askStale: stale ? asks.length : 0,
     answered: answeredOf(brief?.decisions ?? [], brief?.ask ?? [], nowMs),
