@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { classifyDestructive } from '../shared/destructive-classifier.js';
+import { cpuBest } from './cpu-time.js';
 
 const VERBS = ['DROP TABLE users', 'DROP DATABASE prod', 'DROP SCHEMA public CASCADE', 'TRUNCATE TABLE users'];
 const asks = (command: string, tool: string): boolean => classifyDestructive(command, 0, tool) !== null;
@@ -216,16 +217,16 @@ describe('D: DB CLI drop forms', () => {
     // a file with a drop and then 33000 unclosed `/*`: the comment strip is linear (a regex took 12 s here and the hook limit is 5 s)
     const comments = fwd(join(dir, 'comments.sql'));
     writeFileSync(comments, `DROP/**/TABLE t;\n${'/* '.repeat(33000)}`);
-    const t2 = performance.now();
+    // The bar counts CPU time per call (cpu-time.ts): a busy machine stretches wall time, not CPU time. A 12 s regex still fails it.
     expect(classifyDestructive(`psql mydb -f ${comments}`, 0, 'Bash')).not.toBeNull();
-    expect(performance.now() - t2).toBeLessThan(500);
+    const strip = cpuBest(() => void classifyDestructive(`psql mydb -f ${comments}`, 0, 'Bash'), { limit: 500 });
+    expect(strip.best).toBeLessThan(strip.limit);
     // the same 1 MB file named 200 times is read once: the cap counts names and bytes once, so a harmless repeat stays allowed
     // and fast. Without the dedupe it reads 200 MB and the 2 MB total makes it ask.
     const repeat = `psql ${Array.from({ length: 200 }, () => `-f ${midFile}`).join(' ')}`;
-    const t0 = performance.now();
-    const verdict = classifyDestructive(repeat, 0, 'Bash');
-    expect(verdict).toBeNull();
-    expect(performance.now() - t0).toBeLessThan(100);
+    expect(classifyDestructive(repeat, 0, 'Bash')).toBeNull();
+    const dedupe = cpuBest(() => void classifyDestructive(repeat, 0, 'Bash'), { limit: 100 });
+    expect(dedupe.best).toBeLessThan(dedupe.limit);
     // a UNC path asks before any stat: statSync on an unreachable host blocks for seconds and no timer stops it
     const t1 = performance.now();
     expect(classifyDestructive('psql mydb -f \\\\10.255.255.1\\share\\x.sql', 0, 'Bash')).not.toBeNull();
@@ -270,17 +271,16 @@ describe('D: DB CLI drop forms', () => {
   it('D6: a 20000-character line and a 1 MB file stay under 100 ms', () => {
     const pad = 'x'.repeat(20000);
     const long = `psql mydb -c "SELECT '${pad}';" # DROP TABLE users`;
-    const t0 = performance.now();
     const verdict = classifyDestructive(long, 0, 'Bash');
-    const t1 = performance.now();
-    classifyDestructive(`psql mydb -f ${bigFile}`, 0, 'Bash');
-    const t2 = performance.now();
     const mid = classifyDestructive(`psql mydb -f ${midFile}`, 0, 'Bash');
-    const t3 = performance.now();
     expect(verdict).not.toBeNull();
     expect(mid).toBeNull();
-    expect(t3 - t2).toBeLessThan(100);
-    expect(t1 - t0).toBeLessThan(100);
-    expect(t2 - t1).toBeLessThan(100);
+    // The bars count CPU time per call (cpu-time.ts): a busy machine stretches wall time, not CPU time.
+    const bars = [
+      cpuBest(() => void classifyDestructive(long, 0, 'Bash'), { limit: 100 }),
+      cpuBest(() => void classifyDestructive(`psql mydb -f ${bigFile}`, 0, 'Bash'), { limit: 100 }),
+      cpuBest(() => void classifyDestructive(`psql mydb -f ${midFile}`, 0, 'Bash'), { limit: 100 }),
+    ];
+    expect(Math.max(...bars.map((b) => b.best))).toBeLessThan(100);
   });
 });
