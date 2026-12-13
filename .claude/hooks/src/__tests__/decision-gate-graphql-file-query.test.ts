@@ -16,7 +16,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+// Each row starts the built hook up to six times (a Node start plus its git reads). On a busy machine one row passed the 5 s default and timed out (5251 ms, 12-12), as the
+// setup limits in vitest.config.ts (60 s) already allow. A hang still fails: a stuck row waits 60 s, not forever. No assert changes.
+vi.setConfig({ testTimeout: 60_000 });
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = join(resolve(HERE, '..', '..', '..', '..'), '.claude', 'hooks', 'dist', 'decision-gate.mjs');
@@ -51,7 +55,8 @@ beforeAll(() => {
   dirs.wt = join(dirs.cc, '.claude', 'worktrees', 'wt-fg'); // a folder under the CCv3 checkout, as a worktree of it is
   mkdirSync(dirs.wt, { recursive: true });
   // Only app-fg is a registered, active project: that makes it a covered folder. other-fg is registered nowhere.
-  writeFileSync(join(root, 'project-registry.json'), JSON.stringify({ projects: [{ key: 'app-fg', path: dirs.app }] }));
+  // The CCv3 checkout is listed too, as on a real machine: its status then never rests on a 2 s git read that a busy machine can time out (card decision-gate-graphql-flake).
+  writeFileSync(join(root, 'project-registry.json'), JSON.stringify({ projects: [{ key: 'continuous-claude', path: dirs.cc }, { key: 'app-fg', path: dirs.app }] }));
   // A covered app folder reads decisions.enforce from the HOME copy only (homeFlags), so the child gets its own home: a clean machine (Hooks CI on Linux) has none.
   home = join(root, 'home');
   mkdirSync(join(home, 'continuous-claude'), { recursive: true });
