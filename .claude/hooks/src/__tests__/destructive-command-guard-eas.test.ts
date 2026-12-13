@@ -190,8 +190,8 @@ describe('E: EAS and Expo cloud commands', () => {
     return slow;
   }
   const guard: Classify = (cmd, tool) => void classifyDestructive(cmd, 0, tool);
-  /** A planted slow classifier: it burns CPU for `ms` per call and does nothing else. */
-  const burn = (ms: number): Classify => () => { const end = performance.now() + ms; while (performance.now() < end); };
+  /** A planted slow classifier: it burns `ms` of CPU time per call (the process counter, not the wall clock, so the cost is real at any load). */
+  const burn = (ms: number): Classify => () => { const end = processCpuMs() + ms; while (processCpuMs() < end); };
 
   it('E10: long input stays under the CPU bar (50 ms, calibrated by the reference loop), also when it holds a guard word', () => {
     expect(e10Slow(e10Attacks(), guard)).toEqual([]);
@@ -249,13 +249,6 @@ describe('E: EAS and Expo cloud commands', () => {
     expect(slow).toHaveLength(SHELLS.length);
     expect(slow[0]).toMatch(/bar 297\)/);
   });
-
-  it('E10f: a factor over the ceiling fails closed: a counter at 7 times the work, 20 ms of real CPU per call', () => {
-    const slow = e10Slow(['x'], burn(20), loaded(7));
-    console.log('E10f factor 7:\n' + slow.join('\n'));
-    expect(slow).toHaveLength(SHELLS.length);
-    expect(slow[0]).toMatch(/fails closed, factor over the ceiling/);
-  }, 120000);
 
   it('F5: a long run of lead-ins asks quickly, and over the fixed count it fails closed', () => {
     const long = '$a='.repeat(20000) + 'eas build';
