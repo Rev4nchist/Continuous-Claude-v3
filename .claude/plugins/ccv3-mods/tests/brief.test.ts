@@ -500,6 +500,14 @@ describe('ask lifecycle', () => {
     // A real reply that merely mentions the word is still Dave.
     expect(isModSubmission('I pressed Land earlier, now fix the test')).toBe(false)
   })
+
+  test('B1 the ctx-cycle handoff and resume texts (hooks/ctx-cycle/model.ts) are not Dave either', () => {
+    expect(isModSubmission('Context handoff (code-sent by ctx-cycle; Dave tapped Yes at 16:40). Run /create_handoff in Auto mode now.')).toBe(true)
+    expect(isModSubmission('Context resume (code-sent by ctx-cycle after the compact). Run /resume-handoff --same-session x now.')).toBe(true)
+    // Dave's own words that start alike are still Dave.
+    expect(isModSubmission('Context handoff please, I will do it by hand')).toBe(false)
+    expect(isModSubmission('Context resume: what did we decide?')).toBe(false)
+  })
 })
 
 const ANSWER = [

@@ -28,6 +28,8 @@ export interface NudgeDeps {
   readNotes: (sessionId: string) => Promise<LaneNote[]>;
   /** A wake-watch heartbeat of this session is live. */
   watcherLive: (sessionId: string) => boolean;
+  /** Card ctx-auto-cycle (W1): the ctx-cycle mod runs a cycle for this session now. May throw: counted as not active. */
+  cycleActive?: (sessionId: string) => boolean;
   /** Folder of the once-only record. */
   stateDir: string;
   /** Total time for the read. Default 500 ms. */
@@ -82,8 +84,10 @@ export async function stopWaitNudge(payload: unknown, env: Env, deps: NudgeDeps,
     let notes: LaneNote[];
     try { notes = await withBudget(deps.readNotes(sid), deps.budgetMs ?? NUDGE_BUDGET_MS); } catch { return none; }
     const live = deps.watcherLive(sid);
+    let cycle = false;
+    try { cycle = deps.cycleActive?.(sid) === true; } catch { cycle = false; }
     for (const lane of notes) {
-      const line = waitNudge({ note: lane.note, watcherLive: live });
+      const line = waitNudge({ note: lane.note, watcherLive: live, cycleActive: cycle });
       if (!line) continue;
       const file = path.join(deps.stateDir, `${safeName(sid)}.json`);
       const seen = readSeen(file);
@@ -95,6 +99,21 @@ export async function stopWaitNudge(payload: unknown, env: Env, deps: NudgeDeps,
     }
     return none;
   } catch { return none; }
+}
+
+const CYCLE_ACTIVE_PHASES = ['handoff', 'ready', 'compacting', 'resuming'];
+/** No phase of the cycle lasts this long (the longest deadline is 15 minutes), so an older record is a crashed mod, not a live cycle. */
+const CYCLE_MAX_AGE_MS = 20 * 60_000;
+
+/** The mirror file of the ctx-cycle mod (state/ctx-cycle/<sid>.json, text or null): an active phase of this session, written under 20 minutes ago. */
+export function cycleActiveFrom(text: string | null, sessionId: string, now: number = Date.now()): boolean {
+  try {
+    if (text === null) return false;
+    const rec = JSON.parse(text) as { sessionId?: unknown; phase?: unknown; phaseAt?: unknown };
+    if (rec.sessionId !== sessionId || typeof rec.phase !== 'string' || typeof rec.phaseAt !== 'number') return false;
+    const age = now - rec.phaseAt;
+    return CYCLE_ACTIVE_PHASES.includes(rec.phase) && age >= -5_000 && age <= CYCLE_MAX_AGE_MS;
+  } catch { return false; }
 }
 
 /** A wake-watch heartbeat file of this session with a beat under 60 s old and a running pid. The file layout is lib/heartbeat.mjs. */
@@ -116,6 +135,11 @@ export function realDeps(env: Env = process.env): NudgeDeps {
   return {
     stateDir: env.WAIT_NUDGE_DIR || path.join(home, '.claude', 'state', 'wait-nudge'),
     watcherLive: (sid) => heartbeatLive(sid, env),
+    cycleActive: (sid) => {
+      // The mod resolves its home as USERPROFILE first, so the mirror file is read from the same folder.
+      const modHome = env.USERPROFILE || env.HOME || os.homedir();
+      try { return cycleActiveFrom(fs.readFileSync(path.join(modHome, '.claude', 'state', 'ctx-cycle', `${safeName(sid)}.json`), 'utf8'), sid); } catch { return false; }
+    },
     budgetMs: NUDGE_BUDGET_MS,
     readNotes: async (sid) => {
       const { value, degraded } = await withPgClientOrFallback<LaneNote[]>(
