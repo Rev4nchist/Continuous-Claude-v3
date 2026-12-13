@@ -2610,7 +2610,10 @@ export async function runPrePr(opts) {
       if (!dropped.ok && err instanceof Error) err.message = `${err.message} (also: ${carriedDropFailText(dropped.failed)})`;
     } catch { /* the original error is the one to report */ }
     throw err;
-  } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
+  } finally {
+    if (ctl.cr && !ctl.cr.done) killActiveCr();
+    activeRun = null; // the run is over: a late signal must not drop rows for a head this process no longer runs on (seat pre-slot review, should-fix)
+  }
 }
 
 /** The step result of a review that started early, with its wall time from its start to the moment it settled (cr.t1), not to this await after the gates. */
@@ -3028,10 +3031,13 @@ function dropCarriedForSignal(d = {}) {
     } catch (err) { warn(`pre-pr: ${carriedDropFailText([`the decision store did not load: ${String(err?.message ?? err).split('\n')[0]}`])}`); return; }
   }
   const failed = [];
+  let lockRefused = false;
   for (const head of heads) {
+    if (lockRefused) { failed.push(`${head.slice(0, 7)}: not tried, the store lock was refused for the first head and the process ends soon`); continue; }
     let r;
     try { r = drop({ head }); } catch (err) { r = { ok: false, reason: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
     if (r?.ok !== true) failed.push(`${head.slice(0, 7)}: ${r?.reason ?? 'no answer'}`);
+    if (r?.ok !== true && r?.reason === 'lock') lockRefused = true; // each further try would wait for the same lock again
   }
   if (failed.length > 0) warn(`pre-pr: ${carriedDropFailText(failed)}`);
 }
@@ -3073,9 +3079,11 @@ export function killActiveCr(killer = (c) => killTree(c.pid)) {
  * The 'exit' handler stops the same children again and frees the lock if the handler did not. Before this function runs no handler
  * exists, so a signal ends the process at once and a lock written by then stays. The next acquire drops it (dead pid).
  */
-export function installRunLockHandlers() {
+export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
+  const installed = [];
+  const on = (event, listener) => { process.on(event, listener); installed.push([event, listener]); };
   // An error exit, or any exit with a review alive, must stop the review first: a review left alone costs a slot and its output is lost.
-  process.on('exit', (code) => {
+  on('exit', (code) => {
     try { killActiveCr(); } catch { /* the child may be gone already */ }
     try { killActiveGates(); } catch { /* the child may be gone already */ }
     endRowAtExit(code); // START with no END (exit 3, a signal): one ERROR row, so the seat's END check never reads an open run
@@ -3087,8 +3095,10 @@ export function installRunLockHandlers() {
     // Order (seat ruling 11:56, card coord-prepr-close-in-gate): Windows ends node about 5 s after CTRL_CLOSE and the tree walk reads the process
     // table for about 5 s. So: 1. the live children by pid (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
     // The carried-row drop sits between 2 and 3 (handleRunSignal).
-    process.on(signal, () => handleRunSignal(code));
+    on(signal, () => handle(code));
   }
+  // The seam and the undo are for a test (SKL15): the CLI installs once and never removes them.
+  return () => { for (const [event, listener] of installed) process.off(event, listener); };
 }
 
 /** Stop the live CodeRabbit child and the live gate children by their own pid at once: a POSIX child leads a process group, so its group goes with it. Never throws. */

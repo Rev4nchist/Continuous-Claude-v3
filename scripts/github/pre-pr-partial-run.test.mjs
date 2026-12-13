@@ -649,7 +649,57 @@ test('SKL12: a handled signal drops the carried rows at the start head and at HE
     handleRunSignal(130, { ...stubs, exit: (c) => calls2.push(`exit ${c}`), drop: () => ({ ok: false, reason: 'store-locked' }), warn: (text) => warned.push(text) });
     assert.match(warned.join('\n'), /could not be dropped.*store-locked/s);
     assert.deepEqual(calls2.slice(-1), ['exit 130'], 'the process still exits with the signal code');
+    // After a lock refusal the second head is not tried: each try would wait for the lock again, and the process ends soon (seat pre-slot review, should-fix).
+    const tried = [];
+    handleRunSignal(129, { ...stubs, exit: () => {}, drop: ({ head }) => { tried.push(head.slice(0, 7)); return { ok: false, reason: 'lock' }; }, warn: () => {} });
+    assert.deepEqual(tried, [headA.slice(0, 7)], 'the second head is skipped after a lock refusal');
   } finally { restore(); }
+});
+
+test('SKL14: a handled signal in the middle of a real run drops the carried rows with no seam but the process actions (seat pre-slot review, must-fix 2)', async () => {
+  // Breaks when: runPrePrSteps never sets the run state the handler reads (activeRun), or the default drop (the createRequire load of decisions.mjs, the real store) does not work: SKL12 injects root, startHead and drop, so neither shows there.
+  const { tap, read, restore } = await sklStore();
+  try {
+    const repo = makeRepo();
+    tap('review', 'No review, land on CI ($0)', repo.head, { carried: true });
+    tap('land', 'Land now', repo.head, { carried: true });
+    tap('paid-round', 'Keep open', repo.head); // Dave's own tap: no carriedFrom
+    const { handleRunSignal } = await import('./pre-pr.mjs');
+    const exits = [];
+    let during = null;
+    const summaryCheck = () => { // runs after runPrePrSteps set its run state: a signal arrives now
+      handleRunSignal(143, { stopChildren: () => {}, endRow: () => {}, release: () => {}, killTrees: () => {}, exit: (c) => exits.push(c) });
+      during = { review: read('review', repo.head), land: read('land', repo.head), paid: read('paid-round', repo.head) }; // read BEFORE the run ends: the catch of runPrePr would drop them too
+      throw new Error('stop the run here');
+    };
+    await assert.rejects(prePr(repo, { bodyText: 'Proof type: docs\n', summaryCheck }), /stop the run here/);
+    assert.deepEqual(exits, [143], 'the handler exited with the signal code');
+    assert.equal(during.review, null, 'the carried review pick was dropped by the handler');
+    assert.equal(during.land, null, 'the carried Land tap was dropped by the handler');
+    assert.ok(during.paid, 'a tap that no carry wrote stays');
+  } finally { restore(); }
+});
+
+test('SKL15: installRunLockHandlers installs one handler per signal that calls handleRunSignal with the signal code, and removes them (seat pre-slot review, must-fix 2)', async () => {
+  // Breaks when: a handler is wired to anything but handleRunSignal, or loses its exit code. The listeners are called directly: emitting SIGINT on this process would reach the test runner too.
+  const { installRunLockHandlers } = await import('./pre-pr.mjs');
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const before = Object.fromEntries([...signals, 'exit'].map((s) => [s, process.listeners(s)]));
+  const seen = [];
+  const realExit = process.exit;
+  const exited = [];
+  process.exit = (code) => { exited.push(code); }; // a handler that ignores the `handle` seam would end this test process: it must fail the row instead
+  const uninstall = installRunLockHandlers({ handle: (code) => seen.push(code) });
+  try {
+    for (const signal of signals) {
+      const mine = process.listeners(signal).filter((l) => !before[signal].includes(l));
+      assert.equal(mine.length, 1, `one new ${signal} listener`);
+      mine[0]();
+    }
+  } finally { uninstall(); process.exit = realExit; }
+  assert.deepEqual(exited, [], 'no handler reached process.exit: each one called the injected handle');
+  assert.deepEqual(seen, [130, 143, 129], 'each handler passed its exit code to handleRunSignal');
+  for (const s of [...signals, 'exit']) assert.deepEqual(process.listeners(s), before[s], `${s}: the listeners are as they were after the uninstall`);
 });
 
 test('SKL13: an early refusal that can neither remove the old stamp nor write the void marker says the old stamp may still stand (CodeRabbit pre-pr.mjs:1342)', async () => {
@@ -705,7 +755,13 @@ test('SKL8: every test file that runs pre-pr in this process or starts the comma
   const files = readdirSync(HERE).filter((f) => /\.(?:test|cases)\.mjs$/.test(f));
   assert.ok(files.length > 20, 'the scan found the test files');
   // CodeRabbit pre-pr-partial-run.test.mjs:604: the word alone in a comment or a string is not a store setting. Only an assignment, an env entry or a dropCarried option counts.
-  const sets = /process\.env\.CCV3_DECISIONS_FILE\s*=(?!=)|\bCCV3_DECISIONS_FILE\s*:\s*\S|\[DECISIONS_ENV\]\s*:|\bdropCarried\s*:/;
+  // A setting needs a value: an empty string, undefined or null is no override (seat pre-slot review, should-fix).
+  const VALUE = '\\s*(?!(?:\'\'|""|``|undefined\\b|null\\b|[,;})]))\\S';
+  const sets = new RegExp(`process\\.env\\.CCV3_DECISIONS_FILE\\s*=(?!=)${VALUE}|\\bCCV3_DECISIONS_FILE\\s*:${VALUE}|\\[DECISIONS_ENV\\]\\s*:${VALUE}|\\bdropCarried\\s*:${VALUE}`, 'm');
+  for (const [text, want] of [
+    ["process.env.CCV3_DECISIONS_FILE = tmp('x', 'd.json');", true], ["env = { CCV3_DECISIONS_FILE: store }", true], ["const env = { [DECISIONS_ENV]: store };", true], ['await run({ dropCarried: () => ({ ok: true }) })', true],
+    ["process.env.CCV3_DECISIONS_FILE = '';", false], ['process.env.CCV3_DECISIONS_FILE = undefined;', false], ["env = { CCV3_DECISIONS_FILE: '' }", false], ['env = { CCV3_DECISIONS_FILE: null }', false], ['dropCarried: undefined', false], ['const x = 1;', false],
+  ]) assert.equal(sets.test(text), want, `the setting check on: ${text}`);
   const noComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''); // a setting that sits in a comment is not a setting
   const bad = files.filter((f) => { const t = noComments(readFileSync(path.join(HERE, f), 'utf8')); return runs.test(t) && !sets.test(t); });
   assert.deepEqual(bad, [], `these files run pre-pr and set neither a temp decision store nor a dropCarried seam: ${bad.join(', ')}`);

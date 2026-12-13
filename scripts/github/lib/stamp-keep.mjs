@@ -23,7 +23,7 @@ import { makeGit, replaceRefusal } from './stamp-keep-git.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_ROOT = path.resolve(HERE, '..', '..', '..');
 export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
-const STAMP_MAX_AGE_MS = 24 * 3600 * 1000;
+export const STAMP_MAX_AGE_MS = 24 * 3600 * 1000; // decisions.mjs reads the same limit again inside the locks
 const FUTURE_SLACK_MS = 5 * 60 * 1000; // the same slack as pre-pr-gate.ts
 const MAX_MERGES = 10;
 const PREDICATE_DEADLINE_MS = 120_000; // the heavy read-only predicate runs BEFORE any lock; past the deadline the carry refuses

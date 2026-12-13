@@ -1015,6 +1015,27 @@ test('SK71: a tap recorded at the old head while the stamp write fails survives 
   assert.doesNotMatch(bad.why, /the rows are back at the old head/, 'it must not claim that every row is back');
 });
 
+test('SK73: a rollback does not put a tap back live when the carried copy at the new head was already gone (seat pre-slot review, must-fix 1)', async () => {
+  // Breaks when: undoCarry restores the archived row at the old head although the copy at the new head is gone (a failing pre-pr dropped it, or Dave tapped again at the new head): the keep-less rule breaks, the tap is live again.
+  const { s, d } = await carrySetup();
+  const bad = await carry(s, { failStampWrite: true, afterStore: () => { assert.equal(d.decisionDropCarried({ head: s.newHead }).dropped, 2, 'a failing run drops both copies at the new head'); } });
+  assert.equal(bad.ok, false);
+  assert.equal(bound(d, 'land', s.stampHead), null, 'no Land tap is live at the old head');
+  assert.equal(bound(d, 'review', s.stampHead), null, 'no review pick is live at the old head');
+  assert.match(bad.why, /not restored \(the copy at the new head was already gone\): review, land/);
+  assert.doesNotMatch(bad.why, /back at the old head/);
+});
+
+test('SK74: a rollback of a stamp-only carry (no row moved) says so in plain words (seat pre-slot review, should-fix)', async () => {
+  // Breaks when: undoCarry builds its reason from an empty list: "...; ; run --carry again".
+  const { s, d } = await carrySetup();
+  for (const step of ['review', 'land']) assert.equal(d.decisionUse({ step, key: KEY, head: s.stampHead }).ok, true, `${step} is used up: nothing moves`);
+  const bad = await carry(s, { failStampWrite: true });
+  assert.equal(bad.ok, false);
+  assert.match(bad.why, /no row had moved: nothing to put back/);
+  assert.doesNotMatch(bad.why, /; ;/);
+});
+
 test('SK72: a rollback that finds the saved rows gone does not claim they are back (CodeRabbit decisions.mjs:654)', async () => {
   // Breaks when: undoCarry reports "back at the old head" for a step it could not restore. Here the `carries` section is gone when the rollback takes the lock (a prune or a cleanup), so nothing can be restored.
   const { s, d, store } = await carrySetup();
@@ -1029,11 +1050,14 @@ test('SK72: a rollback that finds the saved rows gone does not claim they are ba
 test('SK70: a stamp that turns 24 hours old while the carry waits for the locks is not carried; the same stamp with no wait is (CodeRabbit decisions.mjs:595)', async () => {
   // Breaks when: the age of the stamp is read only before the locks. A stamp 2 min under the limit passes the pre-lock read (and the control below, which runs a few seconds later); the in-lock clock
   // (the test-only seam `now`) is 200 s later, so the stamp is 80 s over.
-  const at = new Date(Date.now() - (24 * 3600 * 1000 - 120_000)).toISOString();
-  const { s, d } = await carrySetup({ at });
-  const late = await carry(s, { now: () => Date.now() + 200_000 });
+  const base = Date.now();
+  const at = new Date(base - (24 * 3600 * 1000 - 120_000)).toISOString();
+  const { s, d, store } = await carrySetup({ at });
+  const storeBefore = readText(store);
+  const late = await carry(s, { now: () => base + 200_000 }); // a pinned in-lock clock: the stamp is 80 s over, however long the test takes
   assert.equal(late.ok, false, 'the stamp is over 24 hours old by the in-lock clock');
-  assert.match(late.why, /24 hours/);
+  assert.match(late.why, /turned 24 hours old while the carry waited for the locks/, 'the reason is the in-lock one, not the pre-lock one');
+  assert.equal(readText(store), storeBefore, 'a refusal leaves the store byte for byte as it was (seat review: the age check sits above the carries section)');
   assert.equal(bound(d, 'land', s.newHead), null, 'no Land tap moved to the new head');
   assert.equal(bound(d, 'review', s.newHead), null, 'no review pick moved to the new head');
   assert.ok(bound(d, 'land', s.stampHead), 'the Land tap stays at the old head');

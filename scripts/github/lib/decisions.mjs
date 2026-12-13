@@ -23,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { withLock } from './file-lock.mjs';
 import { makeGit, replaceRefusal } from './stamp-keep-git.mjs';
-import { carryPrepare, localForkMain, seamsOf, voidMarkerOf, writeCarriedStamp } from './stamp-keep.mjs';
+import { carryPrepare, localForkMain, seamsOf, STAMP_MAX_AGE_MS, voidMarkerOf, writeCarriedStamp } from './stamp-keep.mjs';
 
 /** The env var that moves the store (tests). */
 export const DECISIONS_ENV = 'CCV3_DECISIONS_FILE';
@@ -544,8 +544,6 @@ export function dropKey({ steps, key, landPick = false } = {}) {
 /** The steps a carry moves from one head to the next (card prepr-stamp-disjoint-merge). Never open-pr, paid-round or cli-skip. */
 const CARRY_STEPS = Object.freeze(['review', 'land']);
 const CARRY_MAX_AGE_MS = 24 * 3600 * 1000;
-/** The 24 hour limit of a stamp (stamp-keep.mjs STAMP_MAX_AGE_MS). The carry reads it again inside the locks (CodeRabbit decisions.mjs:595). */
-const STAMP_MAX_AGE_MS = 24 * 3600 * 1000;
 
 /** The in-lock re-checks must finish inside this bound (counsel T5): the store lock serves every session's taps. A miss refuses the carry and releases the lock. */
 const IN_LOCK_DEADLINE_MS = 8000;
@@ -593,10 +591,11 @@ export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: 
       // The marker is read again right before the rows move, after all git work (counsel T4-B): a pre-pr run that could not take the stamp lock voids this stamp.
       const marker = voidMarkerOf(prep.stampFile);
       if (marker && !(Date.parse(prep.stamp.at) > marker.at)) return { ok: false, reason: 'predicate: the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void)' };
-      const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
       const now = (D.now ?? Date.now)(); // `now` is a test seam (inside node --test only): time passes while a lock is waited for
       // CodeRabbit round 1 (decisions.mjs:595): a stamp a few seconds under 24 hours old at the pre-lock read can be older when the locks are won. The stamp time is never renewed, so it is read again here.
+      // This check sits above the creation of the `carries` section, so a refusal leaves the store as it was (seat pre-slot review).
       if (!(now - Date.parse(prep.stamp.at) <= STAMP_MAX_AGE_MS)) return { ok: false, reason: 'predicate: the stamp turned 24 hours old while the carry waited for the locks' };
+      const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
       const todo = [];
       for (const step of CARRY_STEPS) {
         const from = idOf({ step, key, head: fromHead });
@@ -644,6 +643,7 @@ function undoCarry({ key, fromHead, toHead, steps, err }) {
   // what is back at the old head, what was kept because a newer tap stands there, and what could not be restored (the saved row is gone).
   const restored = [];
   const keptNewer = [];
+  const copyGone = [];
   const gone = [];
   try {
     undone = update((store) => {
@@ -651,7 +651,10 @@ function undoCarry({ key, fromHead, toHead, steps, err }) {
         const from = idOf({ step, key, head: fromHead });
         const to = idOf({ step, key, head: toHead });
         const kept = store.carries?.[from];
-        if (store.decisions[to]?.carriedFrom === fromHead) delete store.decisions[to]; // the copy of the failed carry goes in every case
+        // Seat pre-slot review, must-fix 1: a row goes back only when the copy of the failed carry at the new head is still there and is deleted now. A copy that is already gone was dropped by a
+        // failing pre-pr or replaced by a fresh tap: the saved row stays archived (as on main), or the keep-less rule would break and a Land tap would be live again at the old head.
+        if (store.decisions[to]?.carriedFrom !== fromHead) { copyGone.push(step); continue; }
+        delete store.decisions[to];
         if (store.decisions[from]) { keptNewer.push(step); if (kept) delete store.carries[from]; continue; }
         if (!kept) { gone.push(step); continue; }
         const { carriedTo: _t, carriedAt: _a, ...row } = kept;
@@ -667,7 +670,9 @@ function undoCarry({ key, fromHead, toHead, steps, err }) {
     const parts = [];
     if (restored.length) parts.push(`back at the old head: ${restored.join(', ')}`);
     if (keptNewer.length) parts.push(`kept as it is (a newer tap stands at the old head): ${keptNewer.join(', ')}`);
+    if (copyGone.length) parts.push(`not restored (the copy at the new head was already gone): ${copyGone.join(', ')}; tap again if you need it`);
     if (gone.length) parts.push(`not restored (the saved row is gone): ${gone.join(', ')}; tap again at the old head`);
+    if (parts.length === 0) parts.push('no row had moved: nothing to put back'); // a stamp-only carry
     return `${what}; ${parts.join('; ')}; run --carry again`;
   }
   const dropped = decisionDropCarried({ head: toHead });
