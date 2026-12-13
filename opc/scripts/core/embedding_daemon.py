@@ -154,7 +154,8 @@ def load_model() -> Any:
                 f"expected {EMBEDDING_DIM} for {MODEL_NAME}"
             )
         print(
-            f"[embedding] loaded {MODEL_NAME} (dim={actual_dim}) in {elapsed:.2f}s",
+            f"[embedding] loaded {MODEL_NAME} (dim={actual_dim}) in {elapsed:.2f}s "
+            f"on {getattr(model, 'device', 'unknown')}",
             file=sys.stderr,
             flush=True,
         )
