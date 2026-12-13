@@ -263,7 +263,8 @@ const startPoll = ($: EngineInterface, sessionId: string, loadToken: string, fai
 const canCompactNow = async ($: EngineInterface, rec: CycleRecord): Promise<boolean> => {
   if ((await sessionInfo($)).state?.status !== 'idle') return false
   const { found } = await findHandoff($, rec.sessionId)
-  if (found === null || !verifyHandoff(found.text, found.mtimeMs, { sessionId: rec.sessionId, tapAt: rec.tapAt ?? rec.phaseAt }).ok) return false
+  // The resume text names the file recorded at ready: a newer or other file found now would clear the compact for text it never checked.
+  if (found === null || (rec.handoff !== undefined && found.path !== rec.handoff.path) || !verifyHandoff(found.text, found.mtimeMs, { sessionId: rec.sessionId, tapAt: rec.tapAt ?? rec.phaseAt }).ok) return false
   if (await runGuard($, rec.sessionId)) return false
   // The guard can take seconds: read the state once more, so a prompt typed meanwhile is not compacted over.
   return (await sessionInfo($)).state?.status === 'idle'
