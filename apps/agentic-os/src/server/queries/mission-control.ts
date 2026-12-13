@@ -47,6 +47,8 @@ import { readListedIds } from '@/server/sources/listed-ids';
 import { readHomeLists, uncheckedHomeLists } from '@/server/sources/pages-inputs';
 import { readPrFeed, type PrFeedSnapshot } from '@/server/sources/pr-feed';
 import { safeMessage } from '@/server/sources/safe-message';
+import { laneNotesForSession, type LaneNoteView } from '@/server/queries/lane-notes-parse';
+import { readLaneNotes, type LaneNotesFeed } from '@/server/sources/lane-notes-read';
 import { readSeatFeed, type SeatFeed } from '@/server/sources/seat-feed-read';
 import { readSpendRollup } from '@/server/sources/spend-rollup';
 import { readStateFiles, type StateFiles, type StateSnapshot } from '@/server/sources/state-files';
@@ -153,8 +155,11 @@ export type MissionControlSnapshot = {
   sources: DataSource[];
   /** The health strip (card agentic-os-app-health): app process, auto-start word, each reader's last refresh and stale mark. */
   health: HealthStrip;
-  /** The asked session (`?session=<id>`), or null. Non-null only when it passes the availability rules. */
-  detail: SessionDetail | null;
+  /**
+   * The asked session (`?session=<id>`), or null. Non-null only when it passes the availability rules.
+   * `laneNotes` (card fleet-floor-lane-notes) holds the WAITS ON and NEXT texts of the lanes this session holds.
+   */
+  detail: (SessionDetail & { laneNotes: LaneNoteView[] }) | null;
   /** Set when a valid-format id was asked for and `detail` is null. */
   detailUnavailable: DetailUnavailable | null;
   /** PR rows of live sessions (max 20). Always present. */
@@ -179,6 +184,12 @@ export type MissionControlSnapshot = {
    * heavy-run bay (the open run and the lanes that have a GO and no run since). Read only, on every poll, never throws: a missing store reads empty.
    */
   seatFeed: SeatFeed;
+  /**
+   * The Fleet Floor version 3 field (card fleet-floor-lane-notes): per held lane its id, holder session, band, note time and the WAITS ON and NEXT
+   * texts of its note (about 300 characters each, scrubbed of shas, PR numbers, session uuids and Notion links). Read only, on every poll,
+   * never throws: a failed read is `status: 'failed'` with no lane.
+   */
+  laneNotes: LaneNotesFeed;
   /** The seat's compacts in 24 h, last compact and breakpoint time (card agentic-os-redesign, Phase D card 2b). Numbers only. */
   seat: ReadersSnapshot['seat'];
   /** Stalls, clock entries, open Question flags, the open offer count and the scheduled tasks (card agentic-os-readers). Every poll. */
@@ -303,7 +314,7 @@ export async function getMissionControlSnapshot(
   // The two core reads are settled like every other source (fault C11): one failed query used to throw out of
   // Promise.all and turn the whole poll into a 503 with no reason on screen. Now the snapshot still arrives, the
   // failed part reads empty, and `sources` names the failure.
-  const [databaseRaw, fleetRead, activeRead, files, lanes, heldLanes, board, flow, work, workCard, coordRead, prFeedRead, seatFeed] = await Promise.all([
+  const [databaseRaw, fleetRead, activeRead, files, lanes, heldLanes, board, flow, work, workCard, coordRead, prFeedRead, seatFeed, laneNotes] = await Promise.all([
     checkDatabaseReady(),
     settle(getFleetOverview),
     settle(getActiveSessions),
@@ -321,6 +332,8 @@ export async function getMissionControlSnapshot(
     readPrFeed(),
     // readSeatFeed never throws either: each of its two stores fails alone and says so in its status.
     readSeatFeed(),
+    // readLaneNotes never throws either: a failed query reads as status failed with no lane.
+    readLaneNotes(),
   ]);
 
   const database: MissionControlSnapshot['database'] = databaseRaw.ok
@@ -401,7 +414,9 @@ export async function getMissionControlSnapshot(
       appUpSinceMs: nowMs - process.uptime() * 1000,
       nowMs,
     }),
-    detail: detailResult?.ok ? detailResult.value.detail : null,
+    detail: detailResult?.ok && detailResult.value.detail
+      ? { ...detailResult.value.detail, laneNotes: laneNotesForSession(laneNotes.lanes, detailResult.value.detail.id) }
+      : null,
     // A detail read that throws shows as "unknown id", so the panel never waits on it forever.
     detailUnavailable: !detailResult
       ? null
@@ -416,6 +431,7 @@ export async function getMissionControlSnapshot(
     flow,
     prFeed: withPrFeed ? prFeedRead : null,
     seatFeed,
+    laneNotes,
     seat: readers.seat,
     stalls: readers.stalls,
     clock: readers.clock,
