@@ -206,7 +206,9 @@ describe('memory-awareness: BLOCKER-2 host-memory-pressure', () => {
   }, TEST_TIMEOUT_MS);
 
   it('probe fail-open (no override) -> healthy path on a normal dev box', () => {
-    const env = isolatedEnv();
+    // RED: the same row on a machine with less free memory than the floor. The floor
+    // is set above any real RAM, as a host under 2 GiB free looks to the probe.
+    const env = { ...isolatedEnv(), CCV3_HOST_RAM_FLOOR_BYTES: String(1024 ** 4) };
     const result = runHook(
       {
         session_id: 'test-pressure-fail-open',
