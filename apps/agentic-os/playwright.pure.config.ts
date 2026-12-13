@@ -75,6 +75,8 @@ export default defineConfig({
     // card agentic-os-ranked-list (card 2 of nine): the ranked list model (band, then age, heat steps) and the sticky-bar scroll test
     'ranked-waiting.spec.ts',
     'sticky-scroll.spec.ts',
+    // card fleet-floor-lane-notes: the WAITS ON and NEXT texts of held lanes (parse, cut, scrub)
+    'lane-notes-parse.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,
