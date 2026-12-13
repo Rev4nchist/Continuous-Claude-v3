@@ -1,4 +1,6 @@
-"""Tests for the store and index path using the running embedding daemon (card embed-store-via-daemon).
+"""Tests for the store and index path using the running embedding daemon.
+
+Card embed-store-via-daemon.
 
 Every store or index run (`EmbeddingService("local")`) used to load its own bge-large copy, about
 1.3 GB, while the daemon held the first. LocalEmbeddingProvider now tries the daemon first (alive,
@@ -16,7 +18,6 @@ import asyncio
 import importlib.abc
 import importlib.machinery
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -155,10 +156,12 @@ def test_dimension_is_known_without_a_load(st, daemon):
     assert st.imports == 0
 
 
-def test_ping_timeout_is_short_for_a_hook(st, daemon):
+def test_ping_timeout_matches_recall_not_a_tight_value(st, daemon):
+    # recall_learnings once pinged at 0.2 s; under load the ping timed out, the caller loaded its
+    # own model and a hook ran past its budget. 1.5 s is the value recall settled on.
     _run(es.LocalEmbeddingProvider().embed("x"))
     pings = [c for c in daemon.calls if isinstance(c, tuple) and c[0] == "ping"]
-    assert pings and pings[0][1] <= 0.5
+    assert pings and 1.0 <= pings[0][1] <= 3.0
 
 
 def test_empty_batch_asks_nobody(st, daemon):
