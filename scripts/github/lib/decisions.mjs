@@ -608,7 +608,7 @@ export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: 
       }
       if (todo.length === 0) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: true, carried: [] }; }
       const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, ...parseKey(key), from: fromHead, to: toHead, steps: todo.map((x) => x.step), merges: prep.merges, main: prep.mainSha });
-      if (logged.ok !== true) return { ok: false, reason: `carry-log: ${logged.reason}` };
+      if (logged.ok !== true) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: false, reason: `carry-log: ${logged.reason}` }; } // no empty carries section in a store the carry did not change (seat re-review, nit 4)
       for (const x of todo) {
         carries[x.from] = { ...x.row, carriedTo: toHead, carriedAt: new Date(now).toISOString() };
         store.decisions[x.to] = { ...x.row, carriedFrom: fromHead };

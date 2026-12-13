@@ -49,7 +49,7 @@ function runChecks(stepName, outName, output) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('CS1: the first step sets -euo pipefail and runs the stamp-keep file with the tap reporter, as its first command', () => {
+test('CS1: the first step sets -euo pipefail and has a line that runs the stamp-keep file with the tap reporter and tees its output', () => {
   const lines = stepLines(FIRST);
   assert.ok(lines.some((l) => /^set -euo pipefail$/.test(l)), 'set -euo pipefail: a failing node --test fails the step, and an unset variable is an error');
   assert.ok(lines.some((l) => /^node --test --test-reporter=tap scripts\/github\/stamp-keep\.test\.mjs \| tee "\$RUNNER_TEMP\/stamp-keep\.out"$/.test(l)), 'the run uses the tap reporter and tees to stamp-keep.out');

@@ -680,6 +680,39 @@ test('SKL14: a handled signal in the middle of a real run drops the carried rows
   } finally { restore(); }
 });
 
+test('SKL16: a signal that arrives after the run returned drops nothing (activeRun is cleared; seat re-review, nit 2)', async () => {
+  // Breaks when: runPrePr leaves the run state set: a late signal then drops the carried rows of a run that PASSED, and the stamp it wrote loses its Land tap.
+  const { tap, read, restore } = await sklStore();
+  try {
+    const repo = makeRepo();
+    tap('review', 'No review, land on CI ($0)', repo.head, { carried: true });
+    tap('land', 'Land now', repo.head, { carried: true });
+    const done = await prePr(repo, { bodyText: 'Proof type: docs\n' });
+    assert.equal(done.result.ok, true, `the run passed: ${done.result.lines.join('\n')}`);
+    assert.ok(read('land', repo.head), 'a good run keeps the carried Land tap');
+    const { handleRunSignal } = await import('./pre-pr.mjs');
+    const exits = [];
+    handleRunSignal(143, { stopChildren: () => {}, endRow: () => {}, release: () => {}, killTrees: () => {}, exit: (c) => exits.push(c) });
+    assert.deepEqual(exits, [143], 'the handler still exits');
+    assert.ok(read('land', repo.head), 'the carried Land tap of the passed run is still there after the late signal');
+    assert.ok(read('review', repo.head), 'and the review pick');
+  } finally { restore(); }
+});
+
+test('SKL17: the head read of a handled signal is bounded to 1 s and never throws (seat re-review, nit 1)', async () => {
+  // Breaks when: the head read in the signal drop has no timeout: a hung git holds the handler, and Windows ends node about 5 s after a closed console before the lock and the tree walk finish.
+  const { signalHeadNow } = await import('./pre-pr.mjs');
+  const repo = makeRepo();
+  assert.equal(signalHeadNow(repo.dir), repo.head, 'a real read returns the HEAD of the folder');
+  let seen = null;
+  const hung = (command, args, opts) => { seen = { command, args, opts }; return { status: null, error: new Error('spawnSync git ETIMEDOUT') }; };
+  assert.equal(signalHeadNow(repo.dir, hung), null, 'a timed-out read gives no head and no throw');
+  assert.equal(seen.opts.timeout, 1000, 'the read has a timeout of 1 s');
+  assert.deepEqual(seen.args, ['rev-parse', 'HEAD']);
+  assert.equal(signalHeadNow(repo.dir, () => { throw new Error('boom'); }), null, 'a throw gives no head');
+  assert.equal(signalHeadNow(null), null, 'no folder gives no head');
+});
+
 test('SKL15: installRunLockHandlers installs one handler per signal that calls handleRunSignal with the signal code, and removes them (seat pre-slot review, must-fix 2)', async () => {
   // Breaks when: a handler is wired to anything but handleRunSignal, or loses its exit code. The listeners are called directly: emitting SIGINT on this process would reach the test runner too.
   const { installRunLockHandlers } = await import('./pre-pr.mjs');

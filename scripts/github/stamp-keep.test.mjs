@@ -1036,6 +1036,21 @@ test('SK74: a rollback of a stamp-only carry (no row moved) says so in plain wor
   assert.doesNotMatch(bad.why, /; ;/);
 });
 
+test('SK75: a carry that cannot write its log leaves the store byte for byte as it was, with no empty carries section (seat re-review, nit 4)', async () => {
+  // Breaks when: the carries section is created before the log line is written and the refusal does not remove it: update() then writes `"carries": {}` into a store the carry did not change.
+  const { s, d, store } = await carrySetup();
+  const storeBefore = readText(store);
+  const savedLog = process.env.CCV3_DECISION_LOG_FILE;
+  process.env.CCV3_DECISION_LOG_FILE = path.join(store, 'unwritable.jsonl'); // a path under a FILE: the log line cannot be written
+  let bad;
+  try { bad = await carry(s); } finally { process.env.CCV3_DECISION_LOG_FILE = savedLog; }
+  assert.equal(bad.ok, false, 'a carry that cannot log its move is refused');
+  assert.match(bad.why, /carry-log/);
+  assert.equal(readText(store), storeBefore, 'the store is byte for byte as it was');
+  assert.equal('carries' in JSON.parse(readText(store)), false, 'no empty carries section');
+  assert.ok(bound(d, 'land', s.stampHead), 'the Land tap stays at the old head');
+});
+
 test('SK72: a rollback that finds the saved rows gone does not claim they are back (CodeRabbit decisions.mjs:654)', async () => {
   // Breaks when: undoCarry reports "back at the old head" for a step it could not restore. Here the `carries` section is gone when the rollback takes the lock (a prune or a cleanup), so nothing can be restored.
   const { s, d, store } = await carrySetup();

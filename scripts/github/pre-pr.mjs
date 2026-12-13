@@ -3010,6 +3010,18 @@ let activeRun = null;
 /** How long a handled signal waits for the decision store lock when it drops carried rows. Windows ends node about 5 s after CTRL_CLOSE, and the tree walk comes after the drop. */
 const SIGNAL_DROP_LOCK_WAIT_MS = 1500;
 
+/** How long a handled signal waits for `git rev-parse HEAD`. */
+const SIGNAL_GIT_TIMEOUT_MS = 1000;
+
+/** The HEAD of `root` for the signal drop, or null: no folder, a timeout, a git error or a throw. Never throws. `run` is a test seam (spawnSync). */
+export function signalHeadNow(root, run = spawnSync) {
+  try {
+    if (!root) return null;
+    const r = run('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: SIGNAL_GIT_TIMEOUT_MS });
+    return r?.status === 0 && !r.error ? String(r.stdout).trim() : null;
+  } catch { return null; }
+}
+
 /**
  * The carried rows (a review pick and a Land tap that a carry moved to a head) must not outlive a run that a handled signal ends (CodeRabbit pre-pr.mjs:3023-3031). Synchronous, bounded by the
  * lock wait above, and it never throws: the caller is a signal handler. The heads are the head the run started on and the HEAD now. A drop that fails is named on stderr, never swallowed.
@@ -3019,8 +3031,7 @@ function dropCarriedForSignal(d = {}) {
   const root = d.root ?? activeRun?.root ?? null;
   const startHead = d.startHead ?? activeRun?.head ?? null;
   const warn = d.warn ?? ((text) => { try { process.stderr.write(`${text}\n`); } catch { /* no stderr */ } });
-  let current = null;
-  try { if (root) { const r = makeGit(root)(['rev-parse', 'HEAD']); current = r.status === 0 ? r.stdout.trim() : null; } } catch { /* the start head is still dropped */ }
+  const current = signalHeadNow(root); // bounded to 1 s: a hung git must not hold the handler (seat re-review, nit 1)
   const heads = [...new Set([startHead, current].filter((h) => /^[0-9a-f]{40}$/i.test(String(h ?? ''))).map((h) => String(h).toLowerCase()))];
   if (heads.length === 0) return;
   let drop = d.drop;
