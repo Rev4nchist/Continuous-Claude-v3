@@ -124,6 +124,34 @@ DAEMON_INFO_PATH = _canonical_run_dir() / "ccv3-embedding.json"
 DAEMON_LOCK_PATH = _canonical_run_dir() / "ccv3-embedding-daemon.lock"
 
 
+# Thread cap (card mcp-and-embedding-trim). One 20-text batch used 8.98 CPU-s with no cap and
+# 2.69 CPU-s with 6 threads and a passive OpenMP wait, with the same vectors (max difference 0.0,
+# measured 12-13 on a 14-core machine). The cap leaves cores for builders. CCV3_EMBED_THREADS sets
+# the count; 0 turns the cap off (no env set, no torch call). A bad value uses the default.
+THREADS_ENV = "CCV3_EMBED_THREADS"
+THREADS_DEFAULT = 6
+_THREADS_WARNED = False
+
+
+def _embed_threads(env: Any = None) -> int:
+    """The thread count from THREADS_ENV, else the default (0 means no cap)."""
+    global _THREADS_WARNED
+    raw = (os.environ if env is None else env).get(THREADS_ENV)
+    if raw is None or str(raw).strip() == "":
+        return THREADS_DEFAULT
+    text = str(raw).strip()
+    if text.isascii() and text.isdigit():
+        return int(text)
+    if not _THREADS_WARNED:
+        _THREADS_WARNED = True
+        print(
+            f"[embedding] bad {THREADS_ENV} value; using {THREADS_DEFAULT}",
+            file=sys.stderr,
+            flush=True,
+        )
+    return THREADS_DEFAULT
+
+
 def load_model() -> Any:
     """Load the bge-large embedding model (cached at module level).
 
@@ -139,8 +167,19 @@ def load_model() -> Any:
             return _MODEL
         t0 = time.perf_counter()
         print(f"[embedding] loading {MODEL_NAME}...", file=sys.stderr, flush=True)
+        # The OpenMP runtime reads OMP_* when torch loads, so set them before the import.
+        # setdefault keeps any value the user already set.
+        threads = _embed_threads()
+        if threads > 0:
+            os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+            os.environ.setdefault("OMP_NUM_THREADS", str(threads))
         # Lazy imports so the module is cheap when only metadata is needed.
         from sentence_transformers import SentenceTransformer  # noqa: PLC0415
+
+        if threads > 0:
+            import torch  # noqa: PLC0415
+
+            torch.set_num_threads(threads)
 
         # device=None lets sentence-transformers pick (cuda > mps > cpu).
         # Matches what LocalEmbeddingProvider does when device is None.
