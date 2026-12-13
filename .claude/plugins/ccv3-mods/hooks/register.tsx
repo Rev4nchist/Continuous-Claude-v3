@@ -3,6 +3,7 @@ import type { Register } from 'claude-code'
 import { agentLedger } from './agent-ledger/index'
 import { agenticOs } from './agentic-os/index'
 import { compactKeeper } from './compact-keeper/index'
+import { ctxCycle } from './ctx-cycle/index'
 import { hudCapture } from './hud/index'
 import { prCheckpoint } from './pr-checkpoint/index'
 import { prLoop } from './pr-loop/index'
@@ -17,4 +18,5 @@ export const register: Register = on => {
   prLoop(on)
   prCheckpoint(on)
   compactKeeper(on)
+  ctxCycle(on)
 }
