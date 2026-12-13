@@ -605,6 +605,16 @@ describe('ctx-cycle compact and resume (engine)', () => {
     expect(w.seen.events).toEqual([])
     expect(phaseOf(w)).toBe('ready')
   })
+
+  // Card ctx-cycle-repo-root (CLI major, index.ts:226): the compact was cleared by the newest file, while the resume text points at the file recorded at ready.
+  test('R5 a newer handoff file that appears after ready holds the compact: the resume would name another file', async ($, on) => {
+    const w = world(on)
+    await toReady($, w)
+    w.disk.set(`${DIR}/general/2026-12-12_16-40_45a61c13_ctx-newer.yaml`, { text: yamlOf(), mtimeMs: NOW + 9000 })
+    await pollOnce(w)
+    expect(w.seen.events).toEqual([])
+    expect(phaseOf(w)).toBe('ready')
+  })
 })
 
 // Review fixes (aegis and critic, 12-12 17:27: .claudedocs/e2e-ctx-auto-cycle/10-aegis-review.md, 11-critic-review.md).
