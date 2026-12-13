@@ -10,6 +10,7 @@ import type { StateFiles, StateSnapshot } from '@/server/sources/state-files';
 import { answeredOf, countedAsks, goalOf, groupHeldLanes, type Answered, type GoalSource, type HeldLane } from './fleet-card-fields';
 import { joinSnapshots, LOOKUP_LIMIT, type JoinStats, type LookupRow } from './fleet-join';
 import { laneOrderSql } from './lane-sort';
+import { planOf, progressOf, workOf, type WorkSummary } from './session-plan';
 import type { ActiveSession, ActiveSessions } from './sessions';
 
 export type { JoinStats } from './fleet-join';
@@ -85,6 +86,8 @@ export type SessionCard = {
    */
   goal: string | null;
   goalSource: GoalSource;
+  /** From the same sanitized plan as detail. Older desktop responses can omit it. */
+  workSummary?: WorkSummary | null;
   branch: string | null;
   repo: string | null;
   hasBrief: boolean;
@@ -188,29 +191,8 @@ function buildPrRows(
     .slice(0, MAX_PR_ROWS);
 }
 
-type Step = { done: boolean; proven: boolean };
-
 export function chipOf(value: string | null): Chip | null {
   return (CHIPS as readonly string[]).includes(value ?? '') ? (value as Chip) : null;
-}
-
-/** Done steps of the task list when it has items, else of the brief plan (PRD 5.1). */
-function stepsOf(snapshot: StateSnapshot | undefined): Step[] {
-  if (!snapshot) return [];
-  const proofs = snapshot.brief?.proofs ?? [];
-  const proven = (id: string, subject: string, kind: 'task' | 'plan'): boolean =>
-    proofs.some((p) => p.id === id && p.subject === subject && p.kind === kind);
-
-  if (snapshot.tasks.length > 0) {
-    return snapshot.tasks.map((t) => ({
-      done: t.status === 'completed',
-      proven: proven(t.id, t.subject, 'task'),
-    }));
-  }
-  return (snapshot.brief?.plan ?? []).map((p) => ({
-    done: p.status === 'done',
-    proven: proven(p.id, p.text, 'plan'),
-  }));
 }
 
 export function cardName(projectKey: string | null, id: string, snapshot: StateSnapshot | undefined): string {
@@ -224,7 +206,7 @@ function buildCard(
   lanes: readonly HeldLane[],
   sessionName: string | null,
 ): SessionCard {
-  const steps = stepsOf(snapshot);
+  const plan = planOf(snapshot);
   const brief = snapshot?.brief ?? null;
   const asks = countedAsks(brief?.ask ?? [], snapshot?.chip ?? null, stateAgeOf(snapshot, nowMs));
   const stale = brief !== null && askAgeSeconds(brief.updatedAt, snapshot, nowMs) > STALE_ASK_SECONDS;
@@ -244,12 +226,11 @@ function buildCard(
     branch: snapshot?.branch ?? null,
     repo: snapshot?.repo ?? null,
     hasBrief: brief !== null,
-    planDone: steps.filter((s) => s.done).length,
-    planTotal: steps.length,
+    ...progressOf(plan, brief?.proofs ?? []),
+    workSummary: workOf(plan, snapshot?.chip ?? null),
     askOpen: stale ? 0 : asks.length,
     askStale: stale ? asks.length : 0,
     answered: answeredOf(brief?.decisions ?? [], brief?.ask ?? [], nowMs),
-    unproven: steps.filter((s) => s.done && !s.proven).length,
     ctxPct:
       snapshot?.ctx === null || snapshot?.ctx === undefined
         ? null
@@ -423,11 +404,12 @@ export async function getHeldLanes(): Promise<Map<string, HeldLane[]>> {
     id: string;
     title: string | null;
     owner_session_id: string;
+    project_key: string;
     lease_expires_epoch: number | null;
     claimed_at_epoch: number | null;
     db_now_epoch: number;
   }>(sql`
-    SELECT l.id, left(l.title, ${LANE_TITLE_CLIP}) AS title, l.owner_session_id,
+    SELECT l.id, l.project_key, left(l.title, ${LANE_TITLE_CLIP}) AS title, l.owner_session_id,
       EXTRACT(EPOCH FROM l.lease_expires_at)::float8 AS lease_expires_epoch,
       EXTRACT(EPOCH FROM l.claimed_at)::float8 AS claimed_at_epoch,
       EXTRACT(EPOCH FROM now())::float8 AS db_now_epoch

@@ -15,6 +15,8 @@ export default defineConfig({
   testMatch: [
     'safe-message*.spec.ts',
     'lane-coord-drift.spec.ts',
+    'keel-model.spec.ts',
+    'keel-history.spec.ts',
     'pr-feed-parse.spec.ts',
     // card fleet-floor-v2-feed: the seat words, the heavy-run bay and the feed version
     'seat-feed-parse.spec.ts',
