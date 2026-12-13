@@ -144,6 +144,94 @@ export const verifyHandoff = (text: string, mtimeMs: number, ctx: { sessionId: s
   return { ok: false, reason: 'no Notion URL and no pending push' }
 }
 
+// ---- the work summary on the question (Dave, 12-12) ----
+// No model call: only facts the session already holds. The mod builds lines from them and the ask shows them after today's sentence.
+
+export type FileRow = { path: string; state: 'read' | 'edited' | 'committed'; added: number; removed: number }
+
+/** A snapshot at a compact: when, which trigger, how many prompts, and each file's churn and state (path to [added + removed, state]). */
+export type Mark = { v: 1; at: number; trigger: string; turns: number; files: Record<string, [number, string]> }
+
+export const markOf = (i: { at: number; trigger: string; turns: number; files: FileRow[] }): Mark => {
+  const files: Record<string, [number, string]> = {}
+  for (const f of i.files) files[f.path] = [f.added + f.removed, f.state]
+  return { v: 1, at: i.at, trigger: i.trigger, turns: i.turns, files }
+}
+
+/** The files edited or committed since the mark: new, with other churn or in another state. A read row never counts. */
+export const changedSince = (mark: Mark | null, files: FileRow[]): FileRow[] =>
+  files.filter(f => {
+    if (f.state === 'read') return false
+    const old = mark !== null && Object.prototype.hasOwnProperty.call(mark.files, f.path) ? mark.files[f.path] : undefined
+    return old === undefined || old[0] !== f.added + f.removed || old[1] !== f.state
+  })
+
+export const promptsSince = (mark: Mark | null, turns: number | null): number | null => (turns === null ? null : mark === null ? turns : turns - mark.turns)
+
+/** A mark from before the session start (a /clear) or before the last cycle compact is stale: no mark is better than a wrong one. */
+export const usableMark = (mark: Mark | null, from: { startedAt?: number | null; compactAt?: number | null }): Mark | null => {
+  if (mark === null || mark.v !== 1) return null
+  if (typeof from.startedAt === 'number' && mark.at < from.startedAt) return null
+  if (typeof from.compactAt === 'number' && mark.at < from.compactAt) return null
+  return mark
+}
+
+export const summaryLabel = (i: { markAt: number | null; startedAt: number | null }, fmt: (ms: number) => string): string =>
+  i.markAt !== null ? `Since ${fmt(i.markAt)} compact` : i.startedAt !== null ? `Since start ${fmt(i.startedAt)}` : 'This session'
+
+const OPTION_WORDS = ['Yes, run the cycle', 'Not now', 'Recommended']
+const SECRET_RE = /\b(?:sk-|ghp_|gho_|xox[abpr]-|AKIA)[A-Za-z0-9_-]{8,}/g
+
+/** A fact goes into a dialog: control characters become spaces, a secret is masked, and text that holds an option label is dropped. */
+const clean = (s: string): string => {
+  const t = s
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(SECRET_RE, '[secret]')
+    .trim()
+  return OPTION_WORDS.some(w => t.includes(w)) ? '' : t
+}
+
+const cap = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`)
+const LINE_MAX = 70
+const BLOCK_MAX = 360
+const TEXT_MAX = 600
+const plural = (n: number, w: string): string => `${n} ${w}${n === 1 ? '' : 's'}`
+
+/** At most three lines: the counts, what was done (commit subjects, else changed file names), the goal. A fact that is not known adds no piece, and never a false zero. */
+export const summaryLines = (i: { label: string; prompts: number | null; changed: FileRow[] | null; goal: string | null; commits: string[] }): string[] => {
+  const lines: string[] = []
+  const parts: string[] = []
+  if (i.prompts !== null && i.prompts > 0) parts.push(plural(i.prompts, 'prompt'))
+  if (i.changed !== null) {
+    const committed = i.changed.filter(f => f.state === 'committed').length
+    parts.push(`${plural(i.changed.length, 'file')} changed${committed > 0 ? ` (${committed} committed)` : ''}`)
+  }
+  if (parts.length > 0) lines.push(`${i.label}: ${parts.join(', ')}.`)
+  const subjects = i.commits.map(clean).filter(s => s !== '').slice(0, 2)
+  if (subjects.length > 0) lines.push(`Done: ${subjects.join('; ')}`)
+  else if (i.changed !== null && i.changed.length > 0) {
+    const names = i.changed.map(f => clean(f.path.split(/[\\/]/).pop() ?? f.path)).filter(s => s !== '')
+    const extra = names.length - 3
+    if (names.length > 0) lines.push(`Changed: ${names.slice(0, 3).join(', ')}${extra > 0 ? `, +${extra}` : ''}`)
+  }
+  const goal = clean(i.goal ?? '')
+  if (goal !== '') lines.push(`Goal: ${goal}`)
+  const capped = lines.map(l => cap(l, LINE_MAX))
+  while (capped.length > 1 && capped.join('\n').length > BLOCK_MAX) capped.pop()
+  return capped
+}
+
+/** Today's sentence stays first, byte for byte; the lines follow while the whole text stays within 600 characters. */
+export const askQuestion = (base: string, lines: string[]): string => {
+  let out = base
+  for (const l of lines) {
+    if (out.length + 1 + l.length > TEXT_MAX) break
+    out += `\n${l}`
+  }
+  return out
+}
+
 // ---- the guard answer ----
 
 export type GuardRaw = { rejected?: boolean; timedOut?: boolean; exitCode?: number; stdout?: string } | null

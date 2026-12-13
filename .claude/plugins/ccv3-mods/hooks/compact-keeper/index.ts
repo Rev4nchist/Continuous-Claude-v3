@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
 import type { KeeperRecord, OsLane, OsPlan, OsTask, PrWatch } from '../../types'
+import { logLine, saveMark, summaryWithin, within } from '../ctx-cycle/summary'
 import { keeperFacts } from './facts'
 import { addRecord, compactBlock, keeperResultLine, markerKept, openCounts, sayResult } from './model'
 
@@ -57,6 +58,19 @@ export const compactKeeper = (on: On) => {
         await update($, compactions, list => addRecord(list, { at, sessionId, open, total, kept }))
       } catch {
         // The record is lost; the compaction stands.
+      }
+      // Dave, 12-12: the work summary. A manual compaction prints what was done before it (one transcript line); every manual or plugin compaction
+      // saves a snapshot, so the Ctx handoff question counts from here. Its own try and a time limit: a throw reaching the .catch below would compact twice.
+      try {
+        await within($, 1500, async () => {
+          if (e.trigger === 'manual') {
+            const lines = await summaryWithin($, sessionId)
+            if (lines.length > 0) logLine($, `Work before this compact:\n${lines.join('\n')}`)
+          }
+          await saveMark($, sessionId, e.trigger, await $.clock.now())
+        }, undefined)
+      } catch {
+        // No summary line and no snapshot; the compaction stands.
       }
     }
     return result

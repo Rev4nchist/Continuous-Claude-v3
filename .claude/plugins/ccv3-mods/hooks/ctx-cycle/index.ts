@@ -5,8 +5,10 @@
 // Kill switches: CCV3_MODS_OFF=1 turns every mod off, CCV3_MOD_CTX_CYCLE_OFF=1 this one.
 import type { EngineInterface, On } from 'claude-code'
 
+import { summaryWithin } from './summary'
 import {
   DEADLINE_MS,
+  askQuestion,
   canRearm,
   decide,
   guardDeferred,
@@ -309,8 +311,16 @@ const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, l
 /** The question, drawn outside any hook. Only the exact label starts the cycle. */
 const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, askedAt: number, pct: number, tokens: number, window: number): Promise<void> => {
   let answer: unknown = null
+  const base = `Context is at ${Math.round(pct)}% (${Math.round(tokens / 1000)}k of ${Math.round(window / 1000)}k tokens). Hand off, compact and resume now?`
+  // Dave, 12-12: the work since the last compact, after today's sentence. Own try and a 400 ms limit: the question always appears, with today's text when the facts fail.
+  let question = base
   try {
-    answer = await $.ui.ask(`Context is at ${Math.round(pct)}% (${Math.round(tokens / 1000)}k of ${Math.round(window / 1000)}k tokens). Hand off, compact and resume now?`, { header: HEADER, options: [YES, NOT_NOW] })
+    question = askQuestion(base, await summaryWithin($, sessionId))
+  } catch {
+    question = base
+  }
+  try {
+    answer = await $.ui.ask(question, { header: HEADER, options: [YES, NOT_NOW] })
   } catch {
     answer = null
   }

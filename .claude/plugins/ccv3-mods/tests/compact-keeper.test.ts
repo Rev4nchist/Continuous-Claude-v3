@@ -712,8 +712,8 @@ const sumWorld = (on: On, o: { throwSet?: boolean; env?: Record<string, string>;
   recordWorld(on, o.env ?? {})
   const sum = { sets: [] as Array<{ key: string; value: unknown }>, logs: [] as string[], compacts: 0 }
   on('session.turns', () => ({ value: 13 }) as never)
-  on('state.get', { plugin: 'ccv3-mods', key: 'files' } as never, (() => ({ value: [{ path: 'a/index.ts', state: 'edited', added: 3, removed: 1 }], version: 1 })) as never)
-  on('state.get', { plugin: 'ccv3-mods', key: 'brief' } as never, (() => ({ value: null, version: 1 })) as never)
+  on('state.get', { plugin: 'ccv3-mods', key: 'files' } as never, (() => ({ value: { value: [{ path: 'a/index.ts', state: 'edited', added: 3, removed: 1 }], version: 1 } })) as never)
+  on('state.get', { plugin: 'ccv3-mods', key: 'brief' } as never, (() => ({ value: { value: null, version: 1 } })) as never)
   on('store.get', (_$, e) => ({ value: e.key === `ctx-cycle:mark:${SUM_KEY}` ? o.markBefore : undefined }) as never)
   on('store.set', (_$, e) => {
     if (o.throwSet === true) throw new Error('store down')

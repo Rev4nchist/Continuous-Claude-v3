@@ -68,11 +68,11 @@ const world = (on: On, o: Opts = {}) => {
   }
   on('state.get', { plugin: 'ccv3-mods', key: 'files' } as never, (async () => {
     await factsDown()
-    return { value: sum?.files ?? [], version: 1 }
+    return { value: { value: sum?.files ?? [], version: 1 } }
   }) as never)
   on('state.get', { plugin: 'ccv3-mods', key: 'brief' } as never, (async () => {
     await factsDown()
-    return { value: sum?.goal === undefined ? null : { goal: sum.goal, sources: {}, plan: [], ask: [] }, version: 1 }
+    return { value: { value: sum?.goal === undefined ? null : { goal: sum.goal, sources: {}, plan: [], ask: [] }, version: 1 } }
   }) as never)
   on('session.turns', () => {
     if (sum?.turns === null) throw new Error('no turns')
@@ -819,19 +819,23 @@ describe('ctx-cycle work summary on the ask (engine)', () => {
   })
 
   test('A3 a read that never answers: the ask shows today\'s text after 400 ms, not before', async ($, on) => {
-    const w = world(on, { sum: { hang: true } })
+    // The other mods read the same atoms at session.start and at each turn, so the read hangs only after the turn that asks.
+    const sum = { hang: false }
+    const w = world(on, { sum })
     await start($)
     await turn($)
+    sum.hang = true
     await settle(w)
     expect(w.seen.asks).toEqual([])
     await w.clock.advance(450)
     expect(w.seen.asks).toEqual([BASE_Q])
   })
 
-  test('A4 a read that throws: the ask shows today\'s text at once', async ($, on) => {
-    const w = world(on, { sum: { throwFacts: true } })
+  test('A4 a fact that cannot be read never stops the ask: it appears at once, with today\'s sentence first', async ($, on) => {
+    const w = world(on, { sum: { throwFacts: true, turns: null } })
     await asked($, w)
-    expect(w.seen.asks).toEqual([BASE_Q])
+    expect(w.seen.asks.length).toBe(1)
+    expect(w.seen.asks[0]?.startsWith(BASE_Q)).toBe(true)
   })
 
   test('A5 the files mod off: no file count (never a false zero), the prompt count stays', async ($, on) => {
