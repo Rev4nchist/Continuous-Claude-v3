@@ -30,14 +30,17 @@ function parseEvent(line: string): RunEvent | null {
   }
   if (raw === null || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
-  if (typeof r.ts !== 'number' || !Number.isFinite(r.ts)) return null;
+  // A ts that cannot be a Date (1e20) would throw at toISOString and reject the whole snapshot: skip the line.
+  if (typeof r.ts !== 'number' || !Number.isFinite(r.ts) || Number.isNaN(new Date(r.ts).getTime())) return null;
   if (r.event !== 'start' && r.event !== 'end') return null;
-  if (typeof r.kind !== 'string' || !/^[a-z0-9-]{1,32}$/.test(r.kind)) return null;
+  // The pre-pr writer omits kind from its lines (about 1700 of 2500 in the real log); the hook build writer adds it. No kind means pre-pr.
+  const kind = r.kind === undefined ? 'pre-pr' : r.kind;
+  if (typeof kind !== 'string' || !/^[a-z0-9-]{1,32}$/.test(kind)) return null;
   if (typeof r.pid !== 'number') return null;
   return {
     ts: r.ts,
     event: r.event,
-    kind: r.kind,
+    kind,
     pid: r.pid,
     headKey: typeof r.head === 'string' ? r.head.slice(0, 8).toLowerCase() : '',
     load: typeof r.load === 'number' && Number.isFinite(r.load) ? Math.round(r.load) : null,
