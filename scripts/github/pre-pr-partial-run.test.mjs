@@ -18,8 +18,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -401,4 +401,254 @@ test('PA16: a user git setting that colors diffs (color.ui always) cannot hide a
   assert.equal((await paAtCap(repo, [row, PA_FILLER], head)).partialEarned, 1, 'line 11 was changed');
   const untouched = paPartial(repo.head, { findings: [{ file: 'src/a.ts', start: 15, end: 15 }] });
   assert.equal((await paAtCap(repo, [untouched, PA_FILLER], head)).partialEarned, 0, 'the control: line 15 was not changed');
+});
+
+// Card prepr-stamp-disjoint-merge: the stamp has one lock (`<stamp>.lock`), shared with the carry (stamp-keep.mjs).
+test('SKL1: a held stamp lock makes the run a FAIL with no stamp; with no lock the stamp is written and no lock file stays', async () => {
+  // Breaks when: pre-pr writes the stamp without the lock (a carry could write at the same time), or reports PASS when the lock stayed held.
+  const repo = makeRepo();
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  mkdirSync(path.dirname(stampFile), { recursive: true });
+  writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
+  // Counsel T4: an older stamp is on disk when the lock stays held. The run cannot replace it, so it must void it with the marker.
+  const oldAt = '2026-12-12T10:00:00.000Z';
+  writeFileSync(stampFile, JSON.stringify({ head: 'a'.repeat(40), branch: 'old', at: oldAt }));
+  const prior = process.env.PRE_PR_STAMP_LOCK_WAIT_MS;
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200'; // the real wait is 12 s
+  let held;
+  try { held = await prePr(repo, { bodyText: 'Proof type: docs\n' }); } finally { if (prior === undefined) delete process.env.PRE_PR_STAMP_LOCK_WAIT_MS; else process.env.PRE_PR_STAMP_LOCK_WAIT_MS = prior; }
+  assert.equal(held.result.ok, false, held.result.lines.join('\n'));
+  assert.match(held.result.results.find((r) => r.step === 'stamp-lock')?.detail ?? '', /stamp lock is held/);
+  assert.equal(JSON.parse(readFileSync(stampFile, 'utf8')).at, oldAt, 'the stamp of the locked run was not written: the old one is untouched');
+  const marker = JSON.parse(readFileSync(`${stampFile}.void`, 'utf8'));
+  assert.ok(Date.parse(marker.at) > Date.parse(oldAt), 'the void marker is newer than the old stamp, so the hook refuses the old stamp');
+  unlinkSync(`${stampFile}.lock`);
+  const free = await prePr(repo, { bodyText: 'Proof type: docs\n' });
+  assert.equal(free.result.ok, true, free.result.lines.join('\n'));
+  assert.equal(existsSync(stampFile), true);
+  assert.notEqual(JSON.parse(readFileSync(stampFile, 'utf8')).at, oldAt, 'a good run replaces the old stamp');
+  assert.equal(existsSync(`${stampFile}.void`), false, 'a good stamp write removes the void marker');
+  assert.equal(existsSync(`${stampFile}.lock`), false, 'the lock is released');
+});
+test('SKL2: the void marker has the time of the failure, not the start time of the run (counsel T4-B)', async () => {
+  // Breaks when: pre-pr writes the run start time into the marker: a run that started before the old stamp was written leaves a marker older than that stamp, and the stamp stands.
+  const repo = makeRepo();
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  mkdirSync(path.dirname(stampFile), { recursive: true });
+  writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
+  const oldAt = '2026-12-12T10:00:00.000Z';
+  writeFileSync(stampFile, JSON.stringify({ head: 'a'.repeat(40), branch: 'old', at: oldAt }));
+  const prior = process.env.PRE_PR_STAMP_LOCK_WAIT_MS;
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200';
+  try {
+    const held = await prePr(repo, { bodyText: 'Proof type: docs\n', now: new Date('2026-12-12T09:59:00.000Z') }); // the run "started" a minute before the old stamp was written
+    assert.equal(held.result.ok, false);
+  } finally { if (prior === undefined) delete process.env.PRE_PR_STAMP_LOCK_WAIT_MS; else process.env.PRE_PR_STAMP_LOCK_WAIT_MS = prior; unlinkSync(`${stampFile}.lock`); }
+  const marker = JSON.parse(readFileSync(`${stampFile}.void`, 'utf8'));
+  assert.ok(Date.parse(marker.at) > Date.parse(oldAt), 'the marker is newer than the old stamp although the run start time was older');
+  assert.ok(Date.now() - Date.parse(marker.at) < 120_000, 'the marker time is the time of the failure');
+});
+
+test('SKL3: a failing run at the head drops the review pick and Land tap that a carry put there, and keeps every other row (counsel E-1)', async () => {
+  // Breaks when: the carried rows stay after a run at their head fails: a Land tap would outlive a failing pre-pr.
+  const dec = await import(`./lib/decisions.mjs?skl3=${Date.now()}`);
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prepr-skl3-store-'));
+  const savedEnv = { d: process.env.CCV3_DECISIONS_FILE, l: process.env.CCV3_DECISION_LOG_FILE, w: process.env.PRE_PR_STAMP_LOCK_WAIT_MS };
+  process.env.CCV3_DECISIONS_FILE = path.join(root, 'decisions.json');
+  process.env.CCV3_DECISION_LOG_FILE = path.join(root, 'decision-log.jsonl');
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200';
+  const repo = makeRepo();
+  const key = 'Rev4nchist/Continuous-Claude-v3#900';
+  const tap = (step, label) => {
+    const spec = { header: 'Q', question: 'q?', options: [{ label }, { label: label === 'Keep open' ? 'Other' : 'Keep open' }] };
+    assert.equal(dec.offerWrite({ step, key, head: repo.head, spec, tree: 't'.repeat(40), cwd: '/x' }).ok, true);
+    assert.equal(dec.decisionRecord({ step, key, head: repo.head, label, entry: 'cli' }).ok, true);
+  };
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  try {
+    tap('review', 'No review, land on CI ($0)'); tap('land', 'Keep open'); tap('paid-round', 'Keep open');
+    const store = JSON.parse(readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8'));
+    for (const step of ['review', 'land']) store.decisions[`${step}\n${key}\n${repo.head}`].carriedFrom = 'b'.repeat(40); // what a carry writes
+    writeFileSync(process.env.CCV3_DECISIONS_FILE, JSON.stringify(store));
+    const read = (step) => dec.decisionRead({ step, key, head: repo.head });
+    // A good run keeps the carried rows.
+    const good = await prePr(repo, { bodyText: 'Proof type: docs\n' });
+    assert.equal(good.result.ok, true, good.result.lines.join('\n'));
+    assert.ok(read('review') && read('land'), 'a passing run keeps the carried rows');
+    // A failing run (the stamp lock is held) drops them and keeps the tap that was not carried.
+    writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
+    const bad = await prePr(repo, { bodyText: 'Proof type: docs\n' });
+    assert.equal(bad.result.ok, false);
+    assert.equal(read('review'), null, 'the carried review pick is gone');
+    assert.equal(read('land'), null, 'the carried Land tap is gone');
+    assert.ok(read('paid-round'), 'a row that no carry wrote stays');
+  } finally {
+    for (const [k, v] of [['CCV3_DECISIONS_FILE', savedEnv.d], ['CCV3_DECISION_LOG_FILE', savedEnv.l], ['PRE_PR_STAMP_LOCK_WAIT_MS', savedEnv.w]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    try { unlinkSync(`${stampFile}.lock`); } catch { /* the lock is gone */ }
+  }
+});
+
+// Counsel T1-C (third read): a carried review pick or Land tap must not outlive a failing run at its head on ANY fail path: the early stops before the run lock
+// (summary, run-2 tap), a HEAD that moved during the run, and a drop that fails (the failure is a FAIL detail, never swallowed).
+const KEY_C = 'Rev4nchist/Continuous-Claude-v3#900';
+async function sklStore() {
+  const dec = await import(`./lib/decisions.mjs?sklc=${Date.now()}${Math.random()}`);
+  const root = mkdtempSync(path.join(os.tmpdir(), 'prepr-sklc-store-'));
+  const saved = { d: process.env.CCV3_DECISIONS_FILE, l: process.env.CCV3_DECISION_LOG_FILE, w: process.env.PRE_PR_STAMP_LOCK_WAIT_MS };
+  process.env.CCV3_DECISIONS_FILE = path.join(root, 'decisions.json');
+  process.env.CCV3_DECISION_LOG_FILE = path.join(root, 'decision-log.jsonl');
+  const restore = () => { for (const [k, v] of [['CCV3_DECISIONS_FILE', saved.d], ['CCV3_DECISION_LOG_FILE', saved.l], ['PRE_PR_STAMP_LOCK_WAIT_MS', saved.w]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
+  const tap = (step, label, head, { carried = false } = {}) => {
+    const spec = { header: 'Q', question: 'q?', options: [{ label }, { label: label === 'Keep open' ? 'Other' : 'Keep open' }] };
+    assert.equal(dec.offerWrite({ step, key: KEY_C, head, spec, tree: 't'.repeat(40), cwd: '/x' }).ok, true);
+    assert.equal(dec.decisionRecord({ step, key: KEY_C, head, label, entry: 'cli' }).ok, true);
+    if (carried) { // what a carry writes
+      const store = JSON.parse(readFileSync(process.env.CCV3_DECISIONS_FILE, 'utf8'));
+      store.decisions[`${step}\n${KEY_C}\n${head}`].carriedFrom = 'b'.repeat(40);
+      writeFileSync(process.env.CCV3_DECISIONS_FILE, JSON.stringify(store));
+    }
+  };
+  const read = (step, head) => dec.decisionRead({ step, key: KEY_C, head });
+  return { dec, tap, read, restore };
+}
+
+test('SKL4: an early stop before the run lock (summary FAIL, run-2 tap missing) drops the carried pick and Land tap at HEAD and keeps a tap Dave gave directly (T1-C)', async () => {
+  // Breaks when: main() stops on summaryBeforeLock or run2BeforeLock and leaves the carried rows: land-decision.mjs check would still exit 0 for a head whose run failed.
+  const { tap, read, restore } = await sklStore();
+  try {
+    const repo = makeRepo();
+    tap('review', 'No review, land on CI ($0)', repo.head, { carried: true });
+    tap('land', 'Land now', repo.head, { carried: true });
+    tap('paid-round', 'Keep open', repo.head); // Dave's own tap at the same head: no carriedFrom
+    const { dropCarriedOnEarlyFail } = await import('./pre-pr.mjs');
+    for (const fail of [{ step: 'summary', status: 'FAIL', detail: 'no summary file', notes: [] }, { step: 'coderabbit', status: 'FAIL', detail: 'run 2 has no tap', notes: [] }]) {
+      tap('review', 'No review, land on CI ($0)', repo.head, { carried: true });
+      tap('land', 'Land now', repo.head, { carried: true });
+      const out = await dropCarriedOnEarlyFail({ root: repo.dir, earlyFail: fail });
+      assert.equal(out.detail, fail.detail, 'a good drop leaves the FAIL text as it was');
+      assert.equal(read('review', repo.head), null, `${fail.step}: the carried review pick is gone`);
+      assert.equal(read('land', repo.head), null, `${fail.step}: the carried Land tap is gone`);
+      assert.ok(read('paid-round', repo.head), `${fail.step}: a row that no carry wrote stays`);
+    }
+    // A drop that fails shows in the FAIL detail.
+    const failed = await dropCarriedOnEarlyFail({ root: repo.dir, earlyFail: { step: 'summary', status: 'FAIL', detail: 'no summary file', notes: [] }, drop: () => ({ ok: false, reason: 'store-locked' }) });
+    assert.match(failed.detail, /no summary file/);
+    assert.match(failed.detail, /could not be dropped.*store-locked/s);
+  } finally { restore(); }
+});
+
+test('SKL4b: the real command line, stopped by a missing summary, drops the carried rows at HEAD (T1-C, seat review item B)', async () => {
+  // Breaks when: main() stops on summaryBeforeLock and no longer calls dropCarriedOnEarlyFail (the call at pre-pr.mjs main()): SKL4 calls the function by hand and stays green, this row runs the command.
+  const { tap, read, restore } = await sklStore();
+  try {
+    const cfgText = readFileSync(path.join(REPO_ROOT, 'review-router.config.json'), 'utf8');
+    const repo = makeRepo({ files: { 'docs/a.md': 'hello\n', 'review-router.config.json': cfgText } });
+    tap('review', 'No review, land on CI ($0)', repo.head, { carried: true });
+    tap('land', 'Land now', repo.head, { carried: true });
+    tap('paid-round', 'Keep open', repo.head);
+    const scratch = mkdtempSync(path.join(os.tmpdir(), 'prepr-skl4b-'));
+    const body = path.join(scratch, 'body.md');
+    writeFileSync(body, 'Proof type: docs\n');
+    // A scratch run lock, gate log and counter: the command must never take a grant of the shared run lock.
+    const env = { ...process.env, PRE_PR_GATE_LOG: path.join(scratch, 'pre-pr-gates.jsonl'), RUN_LOCK_DIR: path.join(scratch, 'run-locks'), CLAUDE_PROJECT_DIR: '', CCV3_COUNTER_ROOT: '' };
+    const r = spawnSync(process.execPath, [path.join(HERE, 'pre-pr.mjs'), '--body', body], { cwd: repo.dir, encoding: 'utf8', env, timeout: 240_000 });
+    assert.match(r.stdout, /stopped before the run lock/, `the command took the early stop: ${r.stdout.slice(-300)} ${String(r.stderr).slice(0, 200)}`);
+    assert.notEqual(r.status, 0);
+    assert.equal(read('review', repo.head), null, 'the carried review pick is gone');
+    assert.equal(read('land', repo.head), null, 'the carried Land tap is gone');
+    assert.ok(read('paid-round', repo.head), 'a tap that no carry wrote stays');
+  } finally { restore(); }
+});
+
+test('SKL7: a throw inside the run still drops the carried rows at HEAD, and the error goes on (seat review, item C)', async () => {
+  // Breaks when: runPrePr has no catch: a throw from resolveConfig, a log write or a step leaves the carried Land tap at a head whose run died (exit 3).
+  const { tap, read, restore } = await sklStore();
+  try {
+    const repo = makeRepo();
+    tap('review', 'No review, land on CI ($0)', repo.head, { carried: true });
+    tap('land', 'Land now', repo.head, { carried: true });
+    tap('paid-round', 'Keep open', repo.head);
+    await assert.rejects(prePr(repo, { bodyText: 'Proof type: docs\n', summaryCheck: () => { throw new Error('boom in a step'); } }), /boom in a step/);
+    assert.equal(read('review', repo.head), null, 'the carried review pick is gone');
+    assert.equal(read('land', repo.head), null, 'the carried Land tap is gone');
+    assert.ok(read('paid-round', repo.head), 'a tap that no carry wrote stays');
+  } finally { restore(); }
+});
+
+test('SKL9: a void marker that cannot be written is named in the stamp-lock FAIL row (seat review, item H)', async () => {
+  // Breaks when: writeVoidMarker swallows its error and the row stays silent: the run says only "lock held" while an older stamp may still stand with no marker to void it.
+  const { restore } = await sklStore();
+  const repo = makeRepo();
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  mkdirSync(path.dirname(stampFile), { recursive: true });
+  writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
+  mkdirSync(`${stampFile}.void`); // a folder where the marker file must go: the write fails
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200';
+  try {
+    const { writeVoidMarker } = await import('./pre-pr.mjs');
+    assert.equal(writeVoidMarker(stampFile), false, 'a failed marker write answers false');
+    const bad = await prePr(repo, { bodyText: 'Proof type: docs\n' });
+    const row = bad.result.results.find((r) => r.step === 'stamp-lock');
+    assert.equal(row?.status, 'FAIL', bad.result.lines.join('\n'));
+    assert.match(row.detail, /void marker could not be written/);
+    const other = path.join(repo.dir, 'other', 'stamp.json');
+    assert.equal(writeVoidMarker(other), true, 'a good marker write answers true');
+  } finally { restore(); try { unlinkSync(`${stampFile}.lock`); } catch { /* the lock is gone */ } }
+});
+
+test('SKL8: every test file that runs pre-pr in this process or starts the command points the decision store at a temp file (seat review, item A)', () => {
+  // Breaks when: a harness calls runPrePr or the command with the account store: a failing run then reads, locks and may rewrite Dave live decisions.json (the account home ignores HOME).
+  const runs = /\brunPrePr(?:Steps)?\(|join\(HERE, 'pre-pr\.mjs'\), '--body'/;
+  const files = readdirSync(HERE).filter((f) => /\.(?:test|cases)\.mjs$/.test(f));
+  assert.ok(files.length > 20, 'the scan found the test files');
+  const bad = files.filter((f) => { const t = readFileSync(path.join(HERE, f), 'utf8'); return runs.test(t) && !/CCV3_DECISIONS_FILE|dropCarried/.test(t); });
+  assert.deepEqual(bad, [], `these files run pre-pr and name neither CCV3_DECISIONS_FILE nor a dropCarried seam: ${bad.join(', ')}`);
+});
+
+test('SKL5: HEAD moves during the run: the carried rows at the start head and at the new head are both dropped (T1-C)', async () => {
+  // Breaks when: runPrePrSteps drops only the start head: the run FAILs on git:stable, and a carried Land tap at the NEW head (the one the card now stands on) stays.
+  const { tap, read, restore } = await sklStore();
+  try {
+    const repo = makeRepo();
+    const startHead = repo.head;
+    tap('review', 'No review, land on CI ($0)', startHead, { carried: true });
+    tap('land', 'Land now', startHead, { carried: true });
+    let movedHead = null;
+    const envCheck = (o) => { // runs once, before git:stable: move HEAD like a push or a merge from another session would
+      git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'moved during the run');
+      movedHead = git(repo.dir, 'rev-parse', 'HEAD');
+      tap('review', 'No review, land on CI ($0)', movedHead, { carried: true });
+      tap('land', 'Land now', movedHead, { carried: true });
+      tap('paid-round', 'Keep open', movedHead);
+      return NO_ENV(o);
+    };
+    const run = await prePr(repo, { bodyText: 'Proof type: docs\n', envCheck });
+    assert.equal(run.result.ok, false);
+    assert.ok(run.result.results.some((r) => r.step === 'git:stable' && r.status === 'FAIL'), 'the run failed on the moved HEAD');
+    for (const h of [startHead, movedHead]) {
+      assert.equal(read('review', h), null, `the carried review pick at ${h.slice(0, 7)} is gone`);
+      assert.equal(read('land', h), null, `the carried Land tap at ${h.slice(0, 7)} is gone`);
+    }
+    assert.ok(read('paid-round', movedHead), 'a row that no carry wrote stays');
+  } finally { restore(); }
+});
+
+test('SKL6: a drop that fails is a FAIL detail of the run, not swallowed (T1-C)', async () => {
+  // Breaks when: the { ok: false } of decisionDropCarried is ignored (a try/catch around the call): the run reports no sign that a carried Land tap may still stand.
+  const { restore } = await sklStore();
+  const repo = makeRepo();
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  mkdirSync(path.dirname(stampFile), { recursive: true });
+  writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`); // a failing run
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200';
+  try {
+    const bad = await prePr(repo, { bodyText: 'Proof type: docs\n', dropCarried: () => ({ ok: false, reason: 'store-locked' }) });
+    assert.equal(bad.result.ok, false);
+    const row = bad.result.results.find((r) => r.step === 'carried-rows');
+    assert.equal(row?.status, 'FAIL', bad.result.lines.join('\n'));
+    assert.match(row.detail, /store-locked/);
+    // A drop that throws is the same.
+    const thrown = await prePr(repo, { bodyText: 'Proof type: docs\n', dropCarried: () => { throw new Error('boom'); } });
+    assert.match(thrown.result.results.find((r) => r.step === 'carried-rows')?.detail ?? '', /boom/);
+  } finally { restore(); try { unlinkSync(`${stampFile}.lock`); } catch { /* the lock is gone */ } }
 });

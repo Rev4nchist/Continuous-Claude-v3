@@ -28,6 +28,8 @@ const REVIEW_MD = readFileSync(path.join(REPO_ROOT, 'REVIEW.md'), 'utf8');
 const tmp = (prefix, file = '') => path.join(mkdtempSync(path.join(os.tmpdir(), prefix)), file);
 // Never write Dave's real gate log or paid ledger.
 process.env.PRE_PR_GATE_LOG = tmp('prepr-ra-gatelog-env-', 'pre-pr-gates.jsonl');
+// A failing run drops carried rows through the decision store; the account store is Dave's live one (seat review, item A).
+process.env.CCV3_DECISIONS_FILE = tmp('prepr-ra-decisions-env-', 'decisions.json');
 
 const ev = (...objs) => `${objs.map((o) => JSON.stringify(o)).join('\n')}\n`;
 const USAGE_OK = ev({ type: 'usage', remaining: 5, fullCapacityInMs: 0 });
