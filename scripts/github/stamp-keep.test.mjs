@@ -17,11 +17,11 @@
 //   SK1, SK6 stampKeep returns ok:false for any merge; SK2 the card-file test is removed; SK3 and SK4 the gate overlap test is removed;
 //   SK5 the context-budget input test is removed; SK7 the merge chain test is removed; SK8 the age or body test is removed;
 //   SK12 the fork/main ancestor test is removed; SK9 to SK11 decisionCarry or carryStamp is left empty, or carries every step.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync as realMkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,7 +37,14 @@ const BODY_SHA = createHash('sha256').update(PR_BODY).digest('hex');
 const REAL_CONFIG = readFileSync(path.join(HERE, '..', '..', 'review-router.config.json'), 'utf8');
 const CARD_FILE = 'scripts/github/lib/card-file.mjs';
 const BASE_TEXT = `${['line one', '', '', '', '', '', '', '', '', 'last line'].join('\n')}\n`;
-const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+// Every temp folder of this file is made through this wrapper and removed once, after the last test (CodeRabbit stamp-keep.test.mjs:74): the scenarios copy a repository and a bare remote each.
+const MADE = [];
+const mkdtempSync = (prefix) => { const dir = realMkdtempSync(prefix); MADE.push(dir); return dir; };
+after(() => { for (const dir of MADE) { try { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* a folder that stays is a temp folder */ } } });
+// The fixture git calls run with no GIT_* variable of the caller (CodeRabbit stamp-keep.test.mjs:40): a suite that a git hook starts would aim `git add` and `git commit` at the hook's repository.
+// The deliberate injection (SK42) goes to the code under test, which strips it again.
+const cleanGitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv() }).trim();
 const put = (dir, rel, text) => { const f = path.join(dir, ...rel.split('/')); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, text); };
 const commit = (dir, message) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', message); return git(dir, 'rev-parse', 'HEAD'); };
 
@@ -133,6 +140,30 @@ test('SK3: main touches a file that selects a gate the stamp ran (a github test 
   const r = await keep(s);
   assert.equal(r.ok, false);
   assert.match(r.why, /github-tests/);
+});
+
+// CodeRabbit round 1 on PR 1081, stamp-keep.mjs:286: `gatesFor(main files)` drops opc-pytest when main touches no OPC test file, so the stamp-gate check alone would keep a stamp that ran
+// opc-pytest across a main change to OPC code. The card claims "main selects no gate the stamp ran". These rows run the real gate table and pin the outcome, whichever gate does the voiding.
+const OPC_TEST = { 'opc/tests/unit/test_widget.py': 'def test_widget():\n    assert True\n' };
+test('SK69: the stamp ran opc-pytest; main changes OPC production code, a non-code OPC file or an OPC test: the stamp is voided each time (CodeRabbit 286)', async () => {
+  for (const [name, mainEdits] of [
+    ['production code', { 'opc/scripts/core/widget.py': 'x = 1\n' }],
+    ['a non-code OPC file', { 'opc/pyproject.toml': '[project]\nname = "opc"\n' }],
+    ['an OPC test file', { 'opc/tests/unit/test_other.py': 'def test_other():\n    assert True\n' }],
+  ]) {
+    const s = scenario({ cardEdits: { ...cardEdit, ...OPC_TEST }, mainEdits });
+    assert.ok(s.stamp.results.some((x) => x.step === 'gate:opc-pytest'), `${name}: the stamp ran opc-pytest`);
+    const r = await keep(s);
+    assert.equal(r.ok, false, `${name}: a main change under opc/ must void a stamp that ran opc-pytest`);
+    assert.match(r.why, /main selects a gate the stamp ran: .*opc-/, name);
+  }
+});
+
+test('SK69b: the same stamp, main changes only a doc: the stamp is kept, so the opc rule does not turn the carry off', async () => {
+  const s = scenario({ cardEdits: { ...cardEdit, ...OPC_TEST }, mainEdits: { 'docs/notes/x.md': 'a note\n' } });
+  assert.ok(s.stamp.results.some((x) => x.step === 'gate:opc-pytest'), 'the stamp ran opc-pytest');
+  const r = await keep(s);
+  assert.equal(r.ok, true, r.why);
 });
 
 test('SK4: the card changed a hook source file and main changes another one: the hooks gates overlap and the stamp is voided', async () => {
@@ -250,7 +281,7 @@ test('SK10: open-pr, paid-round, cli-skip and a used row are not carried', async
 
 test('SK10b: a not-ok predicate carries nothing and writes nothing (stamp, store and log are byte equal)', async () => {
   const { s, store, log } = await carrySetup({ mainEdits: { [CARD_FILE]: BASE_TEXT.replace('last line', 'main last line') } });
-  const files = [stampPath(s.dir), store];
+  const files = [stampPath(s.dir), store, log]; // the log too (CodeRabbit stamp-keep.test.mjs:258): a refused carry appends nothing to it
   const before = files.map(readText);
   const r = await carry(s);
   assert.equal(r.ok, false);
@@ -967,6 +998,49 @@ test('SK66: a stamp write that fails after the rows moved puts the rows back at 
   assert.equal(again.ok, true, again.why);
   assert.ok(bound(d, 'land', s.newHead), 'the second carry moves the rows');
   assert.equal(JSON.parse(readText(stampPath(s.dir))).head, s.newHead);
+});
+
+test('SK71: a tap recorded at the old head while the stamp write fails survives the rollback, and the reason names what is back and what is not (CodeRabbit decisions.mjs:646 and :654)', async () => {
+  // Breaks when: undoCarry writes the archived row over the live row at the old head (a newer tap is lost), or says "the rows are back" after it skipped one.
+  const { s, d } = await carrySetup();
+  const newer = 'Land now (Recommended)';
+  const bad = await carry(s, { failStampWrite: true, afterStore: () => tapRow(d, { step: 'land', head: s.stampHead, label: newer }) });
+  assert.equal(bad.ok, false, 'a failed stamp write is a failed carry');
+  assert.equal(d.decisionRowRead({ step: 'land', key: KEY, head: s.stampHead })?.label, newer, 'the newer tap at the old head is kept');
+  assert.equal(bound(d, 'land', s.newHead), null, 'the copy of the failed carry at the new head is removed');
+  assert.equal(bound(d, 'review', s.newHead), null, 'the review copy at the new head is removed');
+  assert.equal(d.decisionRowRead({ step: 'review', key: KEY, head: s.stampHead })?.label, FREE, 'the review pick is back at the old head');
+  assert.match(bad.why, /back at the old head: review/);
+  assert.match(bad.why, /newer tap stands at the old head\): land/);
+  assert.doesNotMatch(bad.why, /the rows are back at the old head/, 'it must not claim that every row is back');
+});
+
+test('SK72: a rollback that finds the saved rows gone does not claim they are back (CodeRabbit decisions.mjs:654)', async () => {
+  // Breaks when: undoCarry reports "back at the old head" for a step it could not restore. Here the `carries` section is gone when the rollback takes the lock (a prune or a cleanup), so nothing can be restored.
+  const { s, d, store } = await carrySetup();
+  const bad = await carry(s, { failStampWrite: true, afterStore: () => { const doc = JSON.parse(readText(store)); delete doc.carries; writeFileSync(store, JSON.stringify(doc)); } });
+  assert.equal(bad.ok, false);
+  assert.doesNotMatch(bad.why, /back at the old head/);
+  assert.match(bad.why, /not restored \(the saved row is gone\): review, land/);
+  assert.equal(bound(d, 'land', s.newHead), null, 'the copy of the failed carry at the new head is still removed');
+  assert.equal(bound(d, 'land', s.stampHead), null, 'nothing is invented at the old head');
+});
+
+test('SK70: a stamp that turns 24 hours old while the carry waits for the locks is not carried; the same stamp with no wait is (CodeRabbit decisions.mjs:595)', async () => {
+  // Breaks when: the age of the stamp is read only before the locks. A stamp 2 min under the limit passes the pre-lock read (and the control below, which runs a few seconds later); the in-lock clock
+  // (the test-only seam `now`) is 200 s later, so the stamp is 80 s over.
+  const at = new Date(Date.now() - (24 * 3600 * 1000 - 120_000)).toISOString();
+  const { s, d } = await carrySetup({ at });
+  const late = await carry(s, { now: () => Date.now() + 200_000 });
+  assert.equal(late.ok, false, 'the stamp is over 24 hours old by the in-lock clock');
+  assert.match(late.why, /24 hours/);
+  assert.equal(bound(d, 'land', s.newHead), null, 'no Land tap moved to the new head');
+  assert.equal(bound(d, 'review', s.newHead), null, 'no review pick moved to the new head');
+  assert.ok(bound(d, 'land', s.stampHead), 'the Land tap stays at the old head');
+  assert.equal(JSON.parse(readText(stampPath(s.dir))).head, s.stampHead, 'the stamp file is unchanged');
+  const control = await carry(s);
+  assert.equal(control.ok, true, `control: the same stamp with no wait carries (${control.why})`);
+  assert.ok(bound(d, 'land', s.newHead), 'control: the Land tap moved');
 });
 
 test('SK65: the inherited line-end config is read inside the deadline: a deadline in the past spawns no git config (E-5)', async () => {

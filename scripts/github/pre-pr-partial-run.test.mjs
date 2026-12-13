@@ -19,7 +19,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -411,7 +411,7 @@ test('SKL1: a held stamp lock makes the run a FAIL with no stamp; with no lock t
   mkdirSync(path.dirname(stampFile), { recursive: true });
   writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
   // Counsel T4: an older stamp is on disk when the lock stays held. The run cannot replace it, so it must void it with the marker.
-  const oldAt = '2026-12-12T10:00:00.000Z';
+  const oldAt = new Date(Date.now() - 3600_000).toISOString(); // an hour ago, from the clock (CodeRabbit pre-pr-partial-run.test.mjs:414: a fixed date fails on an earlier clock)
   writeFileSync(stampFile, JSON.stringify({ head: 'a'.repeat(40), branch: 'old', at: oldAt }));
   const prior = process.env.PRE_PR_STAMP_LOCK_WAIT_MS;
   process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200'; // the real wait is 12 s
@@ -436,12 +436,12 @@ test('SKL2: the void marker has the time of the failure, not the start time of t
   const stampFile = path.join(repo.dir, STAMP_REL);
   mkdirSync(path.dirname(stampFile), { recursive: true });
   writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
-  const oldAt = '2026-12-12T10:00:00.000Z';
+  const oldAt = new Date(Date.now() - 3600_000).toISOString(); // from the clock, not a fixed date
   writeFileSync(stampFile, JSON.stringify({ head: 'a'.repeat(40), branch: 'old', at: oldAt }));
   const prior = process.env.PRE_PR_STAMP_LOCK_WAIT_MS;
   process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '200';
   try {
-    const held = await prePr(repo, { bodyText: 'Proof type: docs\n', now: new Date('2026-12-12T09:59:00.000Z') }); // the run "started" a minute before the old stamp was written
+    const held = await prePr(repo, { bodyText: 'Proof type: docs\n', now: new Date(Date.parse(oldAt) - 60_000) }); // the run "started" a minute before the old stamp was written
     assert.equal(held.result.ok, false);
   } finally { if (prior === undefined) delete process.env.PRE_PR_STAMP_LOCK_WAIT_MS; else process.env.PRE_PR_STAMP_LOCK_WAIT_MS = prior; unlinkSync(`${stampFile}.lock`); }
   const marker = JSON.parse(readFileSync(`${stampFile}.void`, 'utf8'));
@@ -553,6 +553,8 @@ test('SKL4b: the real command line, stopped by a missing summary, drops the carr
     const env = { ...process.env, PRE_PR_GATE_LOG: path.join(scratch, 'pre-pr-gates.jsonl'), RUN_LOCK_DIR: path.join(scratch, 'run-locks'), CLAUDE_PROJECT_DIR: '', CCV3_COUNTER_ROOT: '' };
     const r = spawnSync(process.execPath, [path.join(HERE, 'pre-pr.mjs'), '--body', body], { cwd: repo.dir, encoding: 'utf8', env, timeout: 240_000 });
     assert.match(r.stdout, /stopped before the run lock/, `the command took the early stop: ${r.stdout.slice(-300)} ${String(r.stderr).slice(0, 200)}`);
+    // CodeRabbit pre-pr-partial-run.test.mjs:555: the run-2 early stop prints the same first words. Only the summary stop says why: this row must prove the summary path.
+    assert.match(r.stdout, /stopped before the run lock: the summary check failed/, 'the stop is the missing-summary stop, not the run-2 stop');
     assert.notEqual(r.status, 0);
     assert.equal(read('review', repo.head), null, 'the carried review pick is gone');
     assert.equal(read('land', repo.head), null, 'the carried Land tap is gone');
@@ -573,6 +575,107 @@ test('SKL7: a throw inside the run still drops the carried rows at HEAD, and the
     assert.equal(read('land', repo.head), null, 'the carried Land tap is gone');
     assert.ok(read('paid-round', repo.head), 'a tap that no carry wrote stays');
   } finally { restore(); }
+});
+
+test('SKL10: an early refusal while HEAD moves from A to B drops the carried rows at A and at B (CodeRabbit pre-pr.mjs:2586)', async () => {
+  // Breaks when: the early-stop cleanup reads only the HEAD of the moment: the stamp removal can wait for a lock for seconds, HEAD moves to B, and the carried Land tap at A, the head that failed, stays.
+  const { tap, read, restore } = await sklStore();
+  try {
+    const repo = makeRepo();
+    const headA = repo.head;
+    git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'moved during the stamp removal');
+    const headB = git(repo.dir, 'rev-parse', 'HEAD');
+    for (const h of [headA, headB]) { tap('review', 'No review, land on CI ($0)', h, { carried: true }); tap('land', 'Land now', h, { carried: true }); }
+    tap('paid-round', 'Keep open', headB); // Dave's own tap at B: no carriedFrom
+    const { dropCarriedOnEarlyFail } = await import('./pre-pr.mjs');
+    const fail = { step: 'summary', status: 'FAIL', detail: 'no summary file', notes: [] };
+    const out = await dropCarriedOnEarlyFail({ root: repo.dir, earlyFail: fail, startHead: headA });
+    assert.equal(out.detail, fail.detail, 'a good drop leaves the FAIL text as it was');
+    for (const h of [headA, headB]) {
+      assert.equal(read('review', h), null, `the carried review pick at ${h.slice(0, 7)} is gone`);
+      assert.equal(read('land', h), null, `the carried Land tap at ${h.slice(0, 7)} is gone`);
+    }
+    assert.ok(read('paid-round', headB), 'a tap that no carry wrote stays');
+  } finally { restore(); }
+});
+
+test('SKL11: a throw in a step after HEAD moved from A to B drops the carried rows at A and at B, and the error goes on (CodeRabbit pre-pr.mjs:2596)', async () => {
+  // Breaks when: the catch in runPrePr drops only the HEAD it reads after the throw (B): a run that started at A leaves A, the head it was checking, with its carried Land tap.
+  const { tap, read, restore } = await sklStore();
+  try {
+    const repo = makeRepo();
+    const headA = repo.head;
+    tap('review', 'No review, land on CI ($0)', headA, { carried: true });
+    tap('land', 'Land now', headA, { carried: true });
+    let headB = null;
+    const summaryCheck = () => { // runs after runPrePrSteps read its start head: move HEAD like a push from another session, then fail
+      git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'moved during the run');
+      headB = git(repo.dir, 'rev-parse', 'HEAD');
+      tap('review', 'No review, land on CI ($0)', headB, { carried: true });
+      tap('land', 'Land now', headB, { carried: true });
+      throw new Error('boom after the move');
+    };
+    await assert.rejects(prePr(repo, { bodyText: 'Proof type: docs\n', summaryCheck }), /boom after the move/);
+    for (const h of [headA, headB]) {
+      assert.equal(read('review', h), null, `the carried review pick at ${h.slice(0, 7)} is gone`);
+      assert.equal(read('land', h), null, `the carried Land tap at ${h.slice(0, 7)} is gone`);
+    }
+  } finally { restore(); }
+});
+
+test('SKL12: a handled signal drops the carried rows at the start head and at HEAD after the lock is freed and before the tree walk, and still exits (CodeRabbit pre-pr.mjs:3023-3031)', async () => {
+  // Breaks when: the handler ends the process with no cleanup (a closed console or Ctrl+C leaves a carried Land tap), or the drop moves before the END row and the lock: the old order is children, END row, lock, tree walk.
+  const { dec, tap, read, restore } = await sklStore();
+  try {
+    const repo = makeRepo();
+    const headA = repo.head;
+    git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'moved while the run was in a gate');
+    const headB = git(repo.dir, 'rev-parse', 'HEAD');
+    for (const h of [headA, headB]) { tap('review', 'No review, land on CI ($0)', h, { carried: true }); tap('land', 'Land now', h, { carried: true }); }
+    tap('paid-round', 'Keep open', headB); // Dave's own tap: no carriedFrom
+    const { handleRunSignal } = await import('./pre-pr.mjs');
+    const calls = [];
+    const stubs = { root: repo.dir, startHead: headA, stopChildren: () => calls.push('children'), endRow: (c) => calls.push(`end-row ${c}`), release: () => calls.push('lock'), killTrees: () => calls.push('trees'), exit: (c) => calls.push(`exit ${c}`) };
+    handleRunSignal(143, { ...stubs, drop: ({ head }) => { calls.push(`drop ${head.slice(0, 7)}`); return dec.decisionDropCarried({ head }); } });
+    assert.deepEqual(calls, ['children', 'end-row 143', 'lock', `drop ${headA.slice(0, 7)}`, `drop ${headB.slice(0, 7)}`, 'trees', 'exit 143'], 'the old order stays; the drop sits between the lock and the tree walk');
+    for (const h of [headA, headB]) {
+      assert.equal(read('review', h), null, `the carried review pick at ${h.slice(0, 7)} is gone`);
+      assert.equal(read('land', h), null, `the carried Land tap at ${h.slice(0, 7)} is gone`);
+    }
+    assert.ok(read('paid-round', headB), 'a tap that no carry wrote stays');
+    // A drop that fails is named on stderr and never stops the exit.
+    const warned = [];
+    const calls2 = [];
+    handleRunSignal(130, { ...stubs, exit: (c) => calls2.push(`exit ${c}`), drop: () => ({ ok: false, reason: 'store-locked' }), warn: (text) => warned.push(text) });
+    assert.match(warned.join('\n'), /could not be dropped.*store-locked/s);
+    assert.deepEqual(calls2.slice(-1), ['exit 130'], 'the process still exits with the signal code');
+  } finally { restore(); }
+});
+
+test('SKL13: an early refusal that can neither remove the old stamp nor write the void marker says the old stamp may still stand (CodeRabbit pre-pr.mjs:1342)', async () => {
+  // Breaks when: removeStampLocked drops the result of writeVoidMarker: the summary refusal then says only "the stamp lock is held" while no marker voids the old stamp.
+  const { restore } = await sklStore();
+  const repo = makeRepo();
+  const stampFile = path.join(repo.dir, STAMP_REL);
+  mkdirSync(path.dirname(stampFile), { recursive: true });
+  writeFileSync(stampFile, JSON.stringify({ head: 'a'.repeat(40) }));
+  writeFileSync(`${stampFile}.lock`, `${process.pid} held-by-the-test`);
+  mkdirSync(`${stampFile}.void`); // a folder where the marker file must go: the write fails
+  process.env.PRE_PR_STAMP_LOCK_WAIT_MS = '100';
+  try {
+    const { summaryBeforeLock } = await import('./pre-pr.mjs');
+    const summaryCheck = () => ({ result: { step: 'summary', status: 'FAIL', detail: 'no summary file', notes: [] }, sha: null });
+    const config = JSON.parse(readFileSync(path.join(REPO_ROOT, 'review-router.config.json'), 'utf8')); // the scratch repo has none, and a missing config ends the check before the stamp removal
+    const out = summaryBeforeLock({ root: repo.dir, config, summaryCheck, gateLogFile: path.join(repo.dir, 'gate-log.jsonl') });
+    assert.equal(out.status, 'FAIL');
+    assert.match(out.detail, /no summary file/);
+    assert.match(out.detail, /may still stand/);
+    // Control: only the lock is held (the marker can be written): the old text stays.
+    rmSync(`${stampFile}.void`, { recursive: true, force: true });
+    const out2 = summaryBeforeLock({ root: repo.dir, config, summaryCheck, gateLogFile: path.join(repo.dir, 'gate-log.jsonl') });
+    assert.match(out2.detail, /the stamp lock is held: the old stamp was not removed/);
+    assert.doesNotMatch(out2.detail, /may still stand/);
+  } finally { restore(); try { unlinkSync(`${stampFile}.lock`); } catch { /* the lock is gone */ } }
 });
 
 test('SKL9: a void marker that cannot be written is named in the stamp-lock FAIL row (seat review, item H)', async () => {
@@ -601,8 +704,11 @@ test('SKL8: every test file that runs pre-pr in this process or starts the comma
   const runs = /\brunPrePr(?:Steps)?\(|join\(HERE, 'pre-pr\.mjs'\), '--body'/;
   const files = readdirSync(HERE).filter((f) => /\.(?:test|cases)\.mjs$/.test(f));
   assert.ok(files.length > 20, 'the scan found the test files');
-  const bad = files.filter((f) => { const t = readFileSync(path.join(HERE, f), 'utf8'); return runs.test(t) && !/CCV3_DECISIONS_FILE|dropCarried/.test(t); });
-  assert.deepEqual(bad, [], `these files run pre-pr and name neither CCV3_DECISIONS_FILE nor a dropCarried seam: ${bad.join(', ')}`);
+  // CodeRabbit pre-pr-partial-run.test.mjs:604: the word alone in a comment or a string is not a store setting. Only an assignment, an env entry or a dropCarried option counts.
+  const sets = /process\.env\.CCV3_DECISIONS_FILE\s*=(?!=)|\bCCV3_DECISIONS_FILE\s*:\s*\S|\[DECISIONS_ENV\]\s*:|\bdropCarried\s*:/;
+  const noComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''); // a setting that sits in a comment is not a setting
+  const bad = files.filter((f) => { const t = noComments(readFileSync(path.join(HERE, f), 'utf8')); return runs.test(t) && !sets.test(t); });
+  assert.deepEqual(bad, [], `these files run pre-pr and set neither a temp decision store nor a dropCarried seam: ${bad.join(', ')}`);
 });
 
 test('SKL5: HEAD moves during the run: the carried rows at the start head and at the new head are both dropped (T1-C)', async () => {
