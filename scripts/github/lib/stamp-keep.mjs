@@ -283,6 +283,8 @@ export function stampKeep({ stamp, head, cwd, bodySha, mainSha: preRead, rootOfS
   const externals = typeof pre?.buildInputExternals === 'function' ? pre.buildInputExternals(top.stdout.trim()) : [];
   const always = new Set(alwaysGates.map((g) => g.id));
   const ran = new Set((stamp.results ?? []).map((r) => /^gate:(.+)$/.exec(String(r?.step))?.[1]).filter(Boolean));
+  // gatesFor drops a gate that needs a touched test path (opc-pytest has appendTouched) when main touches no such file. The carry is still safe, but only because the opc-lint surface
+  // shares the glob opc/**: any main change under opc/ selects opc-ruff and opc-mypy, and a stamp that ran opc-pytest ran both. SK69 and SK69b pin this: narrow that glob and SK69 fails.
   const fromMain = gf(M, externals, null).filter((g) => !always.has(g.id) && (g.scope ?? 'tree') === 'tree' && ran.has(g.id));
   if (fromMain.length) return no(`main selects a gate the stamp ran: ${fromMain.map((g) => g.id).join(', ')}`);
   const fromCard = gf(C, externals, null).filter((g) => !always.has(g.id) && !ran.has(g.id));
