@@ -116,26 +116,65 @@ type Found = { path: string; text: string; mtimeMs: number }
 const SAFE_NAME = /^[A-Za-z0-9_.-]+$/
 const SAFE_FILE = /^[A-Za-z0-9_.-]+\.yaml$/
 
-/** The newest handoff YAML named for this session (`_<sid8>_` in the name) under thoughts/shared/handoffs/<folder>/. Null when none can be read. */
-const findHandoff = async ($: EngineInterface, sessionId: string): Promise<Found | null> => {
-  const root = `${(await $.session.cwd()).replace(/\\/g, '/').replace(/\/$/, '')}/thoughts/shared/handoffs`
+const slashed = (p: string): string => p.replace(/\\/g, '/').replace(/\/$/, '')
+
+/**
+ * The handoff roots to search, in order: the git top level of the session folder (a Set-Location into a subfolder, seat cycle 12-12 23:58),
+ * the session root, then the session folder itself. Each holds thoughts/shared/handoffs. No duplicates; a folder that cannot be read is skipped.
+ */
+const handoffRoots = async ($: EngineInterface): Promise<string[]> => {
+  const out: string[] = []
+  const add = (p: string | null): void => {
+    const q = p === null ? '' : slashed(p.trim())
+    if (q !== '' && !out.some(o => o.toLowerCase() === q.toLowerCase())) out.push(q)
+  }
+  let cwd = ''
+  try {
+    cwd = slashed(await $.session.cwd())
+  } catch {
+    // No session folder: the other roots may still answer.
+  }
+  if (cwd !== '') {
+    try {
+      const run = await $.process.run(['git', '-C', cwd, 'rev-parse', '--show-toplevel'], { timeoutMs: 5_000 })
+      if (run.exitCode === 0) add(run.stdout.split(/\r?\n/)[0] ?? null)
+    } catch {
+      // Git cannot answer: the session root and the session folder follow.
+    }
+  }
+  try {
+    add(await $.session.root())
+  } catch {
+    // No session root.
+  }
+  add(cwd)
+  return out.map(r => `${r}/thoughts/shared/handoffs`)
+}
+
+type FindResult = { found: Found | null; searched: string[] }
+
+/** The newest handoff YAML named for this session (`_<sid8>_` in the name) under thoughts/shared/handoffs/<folder>/ of any root. `searched` lists the folders tried. */
+const findHandoff = async ($: EngineInterface, sessionId: string): Promise<FindResult> => {
+  const roots = await handoffRoots($)
   const tag = `_${sessionId.slice(0, 8)}_`
   let best: Found | null = null
-  try {
-    for (const dir of await $.fs.list(root)) {
-      if (dir.kind !== 'dir' || !SAFE_NAME.test(dir.name)) continue
-      for (const f of await $.fs.list(`${root}/${dir.name}`)) {
-        // A name with a space or any odd character never reaches the resume text (the path is its ref when the Notion push is pending).
-        if (f.kind !== 'file' || !SAFE_FILE.test(f.name) || !f.name.includes(tag)) continue
-        const path = `${root}/${dir.name}/${f.name}`
-        const mtimeMs = (await $.fs.stat(path, { resolve: false })).mtimeMs
-        if (best === null || mtimeMs > best.mtimeMs) best = { path, text: String(await $.fs.read(path)), mtimeMs }
+  for (const root of roots) {
+    try {
+      for (const dir of await $.fs.list(root)) {
+        if (dir.kind !== 'dir' || !SAFE_NAME.test(dir.name)) continue
+        for (const f of await $.fs.list(`${root}/${dir.name}`)) {
+          // A name with a space or any odd character never reaches the resume text (the path is its ref when the Notion push is pending).
+          if (f.kind !== 'file' || !SAFE_FILE.test(f.name) || !f.name.includes(tag)) continue
+          const path = `${root}/${dir.name}/${f.name}`
+          const mtimeMs = (await $.fs.stat(path, { resolve: false })).mtimeMs
+          if (best === null || mtimeMs > best.mtimeMs) best = { path, text: String(await $.fs.read(path)), mtimeMs }
+        }
       }
+    } catch {
+      // An unreadable root is no file here: the next root is tried, and the failure text names every root.
     }
-  } catch {
-    // An unreadable folder is no file: the check says so and the turn count rises.
   }
-  return best
+  return { found: best, searched: roots }
 }
 
 /** A phase deadline measured from the start of the phase. The timer stops itself when the record moved or another copy owns it. */
@@ -173,8 +212,8 @@ const onHandoffTurn = async ($: EngineInterface, loadToken: string): Promise<voi
     await failCycle($, at, 'the tap is older than 30 minutes; nothing was compacted', now)
     return
   }
-  const found = await findHandoff($, sessionId)
-  const check: HandoffCheck = found === null ? { ok: false, reason: 'no handoff file' } : verifyHandoff(found.text, found.mtimeMs, { sessionId, tapAt: rec.tapAt ?? rec.phaseAt })
+  const { found, searched } = await findHandoff($, sessionId)
+  const check: HandoffCheck = found === null ? { ok: false, reason: `no handoff file under ${searched.join(' or ')}` } : verifyHandoff(found.text, found.mtimeMs, { sessionId, tapAt: rec.tapAt ?? rec.phaseAt })
   if (check.ok && found !== null) {
     const moved = await save($, { ...rec, phase: 'ready', phaseAt: now, handoff: { path: found.path, notionUrl: check.notionUrl, yamlPending: check.yamlPending } }, at.version)
     if (moved !== null) {
@@ -223,7 +262,7 @@ const startPoll = ($: EngineInterface, sessionId: string, loadToken: string, fai
 /** Everything the compact needs, checked in order, the guard last so a lock that appears late still holds it back (C16). */
 const canCompactNow = async ($: EngineInterface, rec: CycleRecord): Promise<boolean> => {
   if ((await sessionInfo($)).state?.status !== 'idle') return false
-  const found = await findHandoff($, rec.sessionId)
+  const { found } = await findHandoff($, rec.sessionId)
   if (found === null || !verifyHandoff(found.text, found.mtimeMs, { sessionId: rec.sessionId, tapAt: rec.tapAt ?? rec.phaseAt }).ok) return false
   if (await runGuard($, rec.sessionId)) return false
   // The guard can take seconds: read the state once more, so a prompt typed meanwhile is not compacted over.
