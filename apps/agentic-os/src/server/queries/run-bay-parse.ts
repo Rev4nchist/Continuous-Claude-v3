@@ -58,6 +58,10 @@ export function buildRunBay(lines: readonly string[], seatRows: readonly unknown
     }
   }
 
+  // The lane whose run is open now is in the bay: it does not wait.
+  const openStart = open ? starts.find((e) => new Date(e.ts).toISOString() === open.startedAt && e.kind === open.kind) : undefined;
+  const openHeadKey = openStart?.headKey ?? '';
+
   const lastEndByHead = new Map<string, number>();
   for (const e of events) {
     if (e.event === 'end' && e.headKey) lastEndByHead.set(e.headKey, Math.max(lastEndByHead.get(e.headKey) ?? 0, e.ts));
@@ -68,6 +72,7 @@ export function buildRunBay(lines: readonly string[], seatRows: readonly unknown
   const queue: Array<QueuedLane & { goMs: number }> = [];
   for (const lane of lanes) {
     const mine = rows.filter((r) => r.lane === lane);
+    if (openHeadKey && mine.some((r) => r.headKey === openHeadKey)) continue;
     const gos = mine.filter((r) => r.kind === 'go' || r.kind === 'go-kept');
     if (gos.length === 0) continue;
     const goMs = Math.max(...gos.map((r) => r.atMs));
