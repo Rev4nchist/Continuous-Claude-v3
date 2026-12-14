@@ -3025,13 +3025,13 @@ export function signalHeadNow(root, run = spawnSync) {
 /**
  * The carried rows (a review pick and a Land tap that a carry moved to a head) must not outlive a run that a handled signal ends (CodeRabbit pre-pr.mjs:3023-3031). Synchronous, bounded by the
  * one deadline above, and it never throws: the caller is a signal handler. The heads are the head the run started on and the HEAD now. A drop that fails is named on stderr, never swallowed.
- * `d` holds the seams of a test: root, startHead, drop ({ head, lockWaitMs }) => { ok, reason }, warn (text) => void, now () => ms.
+ * `d` holds the seams of a test: root, startHead, drop ({ head, lockWaitMs }) => { ok, reason }, warn (text) => void, now () => ms, headNow (root) => sha.
  */
 function dropCarriedForSignal(d = {}) {
   const root = d.root ?? activeRun?.root ?? null;
   const startHead = d.startHead ?? activeRun?.head ?? null;
   const warn = d.warn ?? ((text) => { try { process.stderr.write(`${text}\n`); } catch { /* no stderr */ } });
-  const current = signalHeadNow(root); // bounded to 1 s: a hung git must not hold the handler (seat re-review, nit 1)
+  const current = (d.headNow ?? signalHeadNow)(root); // bounded to 1 s: a hung git must not hold the handler (seat re-review, nit 1)
   const heads = [...new Set([startHead, current].filter((h) => /^[0-9a-f]{40}$/i.test(String(h ?? ''))).map((h) => String(h).toLowerCase()))];
   if (heads.length === 0) return;
   let drop = d.drop;
@@ -3042,7 +3042,7 @@ function dropCarriedForSignal(d = {}) {
   }
   const failed = [];
   let lockRefused = false;
-  const now = d.now ?? Date.now;
+  const now = d.now ?? (() => performance.now()); // monotonic: a clock step never lengthens the wait
   const deadline = now() + SIGNAL_DROP_LOCK_WAIT_MS; // one deadline for all heads (CodeRabbit PR 1090)
   for (const head of heads) {
     if (lockRefused) { failed.push(`${head.slice(0, 7)}: not tried, the store lock was refused for the first head and the process ends soon`); continue; }

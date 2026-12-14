@@ -82,6 +82,7 @@ test('CS5: an apostrophe in the temp path does not break the clean-run check (Co
   assert.equal(ok.status, 0, `a clean run passes: exit ${ok.status}\n${ok.stdout}${ok.stderr}`);
   const bad = runChecks(FIRST, 'stamp-keep.out', summary({ pass: 129, fail: 1 }), "ci-step-o'brien-");
   assert.notEqual(bad.status, 0, 'a failed row still fails the step');
+  assert.doesNotMatch(bad.stderr, /syntax error|unexpected EOF/, 'and it fails on the check, not on the quote');
 });
 
 test('CS3: the real tap reporter prints the four count lines the checks read', () => {
