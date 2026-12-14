@@ -246,6 +246,7 @@ import { isAbsolute, join, posix, resolve } from 'path';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
 import { CCV3_REPO, commandRepo, fileFedGraphql, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
+import { skipsWorker } from './shared/gate-fast-path.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { HELD_LANES_TIMEOUT_MS, ownCardBranch, readHeldLanes } from './shared/held-lanes.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
@@ -4521,6 +4522,21 @@ function unreadableInput(): string {
 export const TOO_BIG = { pipes: 1500, depth: 100, pwshWords: 20, chars: 30000 } as const;
 const BIG_PWSH_RE = /\b(?:pwsh|powershell)\b/gi;
 const gatedWord = (t: string): boolean => PROGRAM_WORDS.test(t) || VERB_WORDS.test(t) || USE_TAP_RE.test(t) || STORE_CODE_RE.test(t) || STORE_FN_RE.test(t) || STORE_TEXT_RE.test(norm(t));
+/**
+ * Card hook-hotpath-cuts: the gate's OWN word predicates, called on the command text of a call that the allowlist of shared/gate-fast-path.ts accepted. True: some check of
+ * the gate may react to a word of the text, so the Worker runs. The predicates are the ones the checks use (the cap flag, a pull request create text, a store function name beside
+ * code, a checkpoint run with a loop, a write verb or signal, a store name, a ready shape, a file-fed graphql call, the paid mention, the gated words), not copies of their
+ * words, so a later change of a predicate reaches this fast path. A NEW check of the gate is NOT seen here: whoever adds a check that reads a word must add its predicate to
+ * this list by hand (the corpus row FP8 and the generated differential FP11 catch most misses, not all).
+ * A write verb is in the list because a write with the shell inside a store folder is a deny (cwdStoreWrite) and the folder is not read here.
+ */
+export function namesGateWord(text: string): boolean {
+  return gatedWord(text) || CAP_FLAG_RE.test(text) || isPrOpenText(text) || STORE_FN_RE.test(text) || CODE_SIGNAL_RE.test(text) ||
+    CHECKPOINT_RUN_RE.test(text) || LOOP_RE.test(text) || WRITE_VERB_RE.test(text) || WRITE_SIGNAL_RE.test(text) || STORE_NAME_RE.test(text) ||
+    isReadyShape(text) || fileFedGraphql(text) || PAID_MENTION_RE.test(text);
+}
+/** True when the raw hook input is one simple read-only command that no word predicate of the gate reacts to. main() answers {} at once for it. */
+export const skipsGateWorker = (raw: string): boolean => skipsWorker(raw, namesGateWord);
 export function tooBigReason(input: HookInput): string | null {
   try {
     const cmd = readShellCommand(input);
@@ -5040,6 +5056,8 @@ async function main(): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString('utf-8');
+  // Card hook-hotpath-cuts: one simple read-only command on a short fixed list needs no Worker (shared/gate-fast-path.ts, an allowlist: anything else runs the gate as before).
+  if (skipsGateWorker(raw)) { process.stdout.write('{}\n', () => process.exit(0)); return; }
   // Card coord-gate-timeout-hole: a gated text too big to judge in time is refused from the raw text, before the parse (no walker, no git read).
   // The deny row of the too-big refusal holds a command head too (card decision-gate-deny-command-log): the one git read runs only after the text is judged too big.
   const big = tooBigOut(raw, realDeps({ start }));

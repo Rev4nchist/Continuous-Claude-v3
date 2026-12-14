@@ -19,7 +19,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   HOT_PROGRAMS, TRACE_MARKER, traceModeFrom, shouldTrace, traceSource, extractPayloadFields,
-  classifyOut, buildRow, appendTraceRow, maskError, dayFileName,
+  classifyOut, buildRow, appendTraceRow, maskError, dayFileName, cpuUsageMs,
 } from '../lib/trace-boot.js';
 
 const HOOKS_ROOT = join(__dirname, '..', '..');
@@ -157,9 +157,12 @@ describe('stdout class', () => {
 
 describe('row', () => {
   const base = { ts: new Date('2026-11-09T10:00:00.000Z'), name: 'x', event: 'PreToolUse', tool: 'Bash', startupMs: 31.4, durationMs: 12.2, code: 0, sessionId: 's-1', out: 'allow' as const, error: null, source: 'live' as const };
-  it('has exactly the twelve keys, ISO ts, and exitCode 0 for code 0', () => {
+  it('has exactly the fourteen keys, ISO ts, and exitCode 0 for code 0', () => {
+    // Card hook-hotpath-cuts item 6: the two CPU keys join the twelve. A row built with no CPU input holds both as null.
     const row = buildRow(base);
-    expect(Object.keys(row).sort()).toEqual(['code', 'durationMs', 'error', 'event', 'exitCode', 'name', 'out', 'sessionId', 'source', 'startupMs', 'tool', 'ts']);
+    expect(Object.keys(row).sort()).toEqual(['code', 'cpuSysMs', 'cpuUserMs', 'durationMs', 'error', 'event', 'exitCode', 'name', 'out', 'sessionId', 'source', 'startupMs', 'tool', 'ts']);
+    expect(row.cpuUserMs).toBeNull();
+    expect(row.cpuSysMs).toBeNull();
     expect(row.ts).toBe('2026-11-09T10:00:00.000Z');
     expect(row.exitCode).toBe(0);
   });
@@ -177,6 +180,39 @@ describe('row', () => {
     const row = buildRow({ ...base, startupMs: 31.456789, durationMs: 12.2499 });
     expect(row.startupMs).toBe(31.5);
     expect(row.durationMs).toBe(12.2);
+  });
+  it('CPU1 rounds cpuUserMs and cpuSysMs to 0.1 ms', () => {
+    // Breaks when the CPU fields skip round1 or swap user and system.
+    const row = buildRow({ ...base, cpuUserMs: 12.3456, cpuSysMs: 5.678 });
+    expect(row.cpuUserMs).toBe(12.3);
+    expect(row.cpuSysMs).toBe(5.7);
+  });
+  it('CPU2 a CPU value that is not a finite number or is negative reads as null, never NaN', () => {
+    // Breaks when a bad reading reaches the row: JSON turns NaN into null by accident but a negative or a string would stay.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, undefined, null, '12' as unknown as number]) {
+      const row = buildRow({ ...base, cpuUserMs: bad as number, cpuSysMs: bad as number });
+      expect(row.cpuUserMs, String(bad)).toBeNull();
+      expect(row.cpuSysMs, String(bad)).toBeNull();
+    }
+  });
+  it('CPU3 cpuUsageMs turns microseconds into milliseconds', () => {
+    // Breaks when the unit is wrong: process.cpuUsage reports microseconds.
+    expect(cpuUsageMs(() => ({ user: 12345, system: 6789 }))).toEqual({ cpuUserMs: 12.3, cpuSysMs: 6.8 });
+  });
+  it('CPU4 cpuUsageMs never throws: a reader that throws, or gives odd values, reads as two nulls', () => {
+    // Breaks when the CPU read is not guarded: a trace field must never throw into a hook.
+    const nulls = { cpuUserMs: null, cpuSysMs: null };
+    expect(cpuUsageMs(() => { throw new Error('no cpu'); })).toEqual(nulls);
+    expect(cpuUsageMs(() => ({ user: Number.NaN, system: -5 }))).toEqual(nulls);
+    expect(cpuUsageMs(() => (null as unknown as NodeJS.CpuUsage))).toEqual(nulls);
+    expect(cpuUsageMs(() => ({ user: 1, system: 2 }) as NodeJS.CpuUsage).cpuUserMs).toBe(0);
+  });
+  it('CPU5 the real reader gives two finite numbers that are zero or more', () => {
+    // Breaks when the default reader is not process.cpuUsage or the conversion yields a string.
+    const c = cpuUsageMs();
+    expect(Number.isFinite(c.cpuUserMs)).toBe(true);
+    expect(Number.isFinite(c.cpuSysMs)).toBe(true);
+    expect(c.cpuUserMs as number).toBeGreaterThanOrEqual(0);
   });
 });
 

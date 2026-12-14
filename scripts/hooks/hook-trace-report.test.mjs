@@ -45,6 +45,35 @@ test('prints n, p50, p95 and max per hook from the day files', () => {
   assert.match(lineOf(r.stdout, 'guard-b'), /\b2\b/);
 });
 
+// Card hook-hotpath-cuts item 6: the report gains a cpu-p50 column, the p50 of cpuUserMs plus cpuSysMs over the rows that carry both.
+test('CPU1 prints the p50 of user plus system CPU per hook, from the rows that carry both, and a cpu-p50 header', () => {
+  // Breaks when the column is missing, sums the wrong fields, or counts a row without CPU as zero.
+  const dir = mkdtempSync(join(tmpdir(), 'htr-'));
+  writeFileSync(join(dir, `hook-trace-${dayName(0)}.jsonl`), jsonl([
+    row('cpu-hook', 100, { cpuUserMs: 5, cpuSysMs: 2 }), // 7
+    row('cpu-hook', 100, { cpuUserMs: 8, cpuSysMs: 3 }), // 11
+    row('cpu-hook', 100, { cpuUserMs: 15, cpuSysMs: 4 }), // 19
+    row('cpu-hook', 100), // an old row: no CPU fields, not a zero
+  ]));
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /cpu-p50/);
+  const line = lineOf(r.stdout, 'cpu-hook');
+  assert.match(line, /\b4\b/); // n counts all four rows
+  assert.match(line, /\b11(?:\.0)?\b/, line); // p50 of 7, 11, 19
+});
+
+test('CPU2 a hook with no CPU fields in any row prints a dash in the cpu-p50 column and the report still works', () => {
+  // Breaks when an old row (written before the CPU fields) makes the report throw or print NaN.
+  const dir = mkdtempSync(join(tmpdir(), 'htr-'));
+  writeFileSync(join(dir, `hook-trace-${dayName(0)}.jsonl`), jsonl([row('old-hook', 40), row('old-hook', 60), row('half-hook', 10, { cpuUserMs: null, cpuSysMs: 3 })]));
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /NaN|undefined/);
+  assert.match(lineOf(r.stdout, 'old-hook'), /-\s+err/); // the dash sits in the cpu-p50 column, before err
+  assert.match(lineOf(r.stdout, 'half-hook'), /-\s+err/); // one null field: the row does not count
+});
+
 test('skips test and probe rows and job rows', () => {
   const dir = mkdtempSync(join(tmpdir(), 'htr-'));
   writeFileSync(join(dir, `hook-trace-${dayName(0)}.jsonl`), jsonl([

@@ -265,6 +265,14 @@ function maskError(err) {
     return "Error";
   }
 }
+function cpuUsageMs(read = () => process.cpuUsage()) {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1e3), cpuSysMs: cpuField(u.system / 1e3) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
 function buildRow(i) {
   return {
     ts: i.ts.toISOString(),
@@ -278,7 +286,9 @@ function buildRow(i) {
     sessionId: i.sessionId,
     out: i.out,
     error: i.error,
-    source: i.source
+    source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs),
+    cpuSysMs: cpuField(i.cpuSysMs)
   };
 }
 function pruneOld(dir, day, days) {
@@ -421,7 +431,9 @@ function bootTrace(env = process.env, _bootCall) {
           sessionId: f.sessionId,
           out: classifyOut(stdoutText),
           error: errText,
-          source: traceSource(env, process.argv[1])
+          source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs()
         });
         appendTraceRow(row, { dir: traceDir(env) });
       } catch {
@@ -430,7 +442,7 @@ function bootTrace(env = process.env, _bootCall) {
   } catch {
   }
 }
-var TRACE_MARKER, HOT_PROGRAMS, DAY_CAP_BYTES, PRUNE_DAYS, STDIN_KEEP, STDOUT_KEEP, ERROR_MAX, realPath, caseKey, traceDir, SESSION_ID, EVENT_NAME, TOOL_NAME, pick, ERROR_WORD, ERROR_CODE, round1, DAY_FILE, keep;
+var TRACE_MARKER, HOT_PROGRAMS, DAY_CAP_BYTES, PRUNE_DAYS, STDIN_KEEP, STDOUT_KEEP, ERROR_MAX, realPath, caseKey, traceDir, SESSION_ID, EVENT_NAME, TOOL_NAME, pick, ERROR_WORD, ERROR_CODE, round1, cpuField, DAY_FILE, keep;
 var init_trace_boot = __esm({
   "src/lib/trace-boot.ts"() {
     "use strict";
@@ -490,6 +502,7 @@ var init_trace_boot = __esm({
     ERROR_WORD = /^[A-Za-z0-9_.]{1,40}$/;
     ERROR_CODE = /^[A-Za-z0-9_]{1,40}$/;
     round1 = (n) => Math.round(n * 10) / 10;
+    cpuField = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? round1(n) : null;
     DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
     keep = (cur, chunk, max) => {
       if (cur.length >= max) return cur;
@@ -872,6 +885,71 @@ function answerKeyHitsOf(paths, globs = ANSWER_KEY_GLOBS) {
 
 // src/shared/answer-paths-door.ts
 var answerKeyHitsOf2 = answerKeyHitsOf;
+
+// src/shared/gate-fast-path.ts
+init_trace_boot();
+var SKIP_TEXT_MAX = 300;
+var RAW_MAX = 2e4;
+var SAFE_TEXT = /^[A-Za-z0-9_ ./:-]+$/;
+var BASH_PROGRAMS = /* @__PURE__ */ new Set(["ls", "pwd", "cat", "head", "tail", "wc"]);
+var PWSH_EXACT = /* @__PURE__ */ new Set(["ls", "pwd", "cat"]);
+var PWSH_CMDLETS = /* @__PURE__ */ new Set(["get-childitem", "get-content", "test-path"]);
+var GUARDED_WORDS = [
+  "decision",
+  "ccv3",
+  "seat-facts",
+  "stamp",
+  ".claude",
+  "land",
+  "merge",
+  "push",
+  "creat",
+  "ship",
+  "review",
+  "coderabbit",
+  "pre-pr",
+  "paid",
+  "graphql",
+  "offer",
+  "ready",
+  "tap",
+  "cap-",
+  "pwsh",
+  "powershell",
+  "cli-",
+  "pulls",
+  "checkpoint",
+  "missbump",
+  "carry"
+];
+var GUARDED_ARG = new RegExp(GUARDED_WORDS.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i");
+var ARG_PROGRAM = /^(?:gh|git|node|node\.exe|bun|tsx|ts-node|deno|python|python3|pwsh|powershell|bash|sh|zsh|cmd|curl|wget|ssh|npm|npx|pip|uv|cargo|go|docker|eval|exec|sudo|env|xargs|find|sed|awk|tee|dd|ln|cp|mv|rm|del)$/i;
+function programAllowed(tool, tokens) {
+  const program = tokens[0] ?? "";
+  return tool === "Bash" ? BASH_PROGRAMS.has(program) : PWSH_EXACT.has(program) || PWSH_CMDLETS.has(program.toLowerCase());
+}
+function skipsWorker(raw, veto) {
+  try {
+    if (typeof raw !== "string" || raw.length === 0 || raw.length > RAW_MAX) return false;
+    const input = JSON.parse(raw);
+    if (input === null || typeof input !== "object" || Array.isArray(input)) return false;
+    const tool = input.tool_name;
+    if (tool !== "Bash" && tool !== "PowerShell") return false;
+    if (input.agent_id !== void 0) return false;
+    if (input.cwd !== void 0 && typeof input.cwd !== "string") return false;
+    const args = input.tool_input;
+    if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
+    const text = args.command;
+    if (typeof text !== "string" || text.length > SKIP_TEXT_MAX || !SAFE_TEXT.test(text)) return false;
+    const tokens = text.split(" ").filter((t) => t !== "");
+    if (tokens.length === 0) return false;
+    if (tokens.slice(1).some((arg) => GUARDED_ARG.test(arg) || ARG_PROGRAM.test(arg))) return false;
+    if (!programAllowed(tool, tokens)) return false;
+    return veto === void 0 || !veto(text);
+  } catch {
+    return false;
+  }
+}
 
 // src/shared/decisions-store.ts
 init_trace_boot();
@@ -5551,6 +5629,10 @@ function unreadableInput() {
 var TOO_BIG = { pipes: 1500, depth: 100, pwshWords: 20, chars: 3e4 };
 var BIG_PWSH_RE = /\b(?:pwsh|powershell)\b/gi;
 var gatedWord = (t) => PROGRAM_WORDS.test(t) || VERB_WORDS.test(t) || USE_TAP_RE.test(t) || STORE_CODE_RE.test(t) || STORE_FN_RE.test(t) || STORE_TEXT_RE.test(norm(t));
+function namesGateWord(text) {
+  return gatedWord(text) || CAP_FLAG_RE.test(text) || isPrOpenText(text) || STORE_FN_RE.test(text) || CODE_SIGNAL_RE.test(text) || CHECKPOINT_RUN_RE.test(text) || LOOP_RE.test(text) || WRITE_VERB_RE.test(text) || WRITE_SIGNAL_RE.test(text) || STORE_NAME_RE.test(text) || isReadyShape(text) || fileFedGraphql(text) || PAID_MENTION_RE.test(text);
+}
+var skipsGateWorker = (raw) => skipsWorker(raw, namesGateWord);
 function tooBigReason(input) {
   try {
     const cmd = readShellCommand(input);
@@ -5964,6 +6046,10 @@ async function main2() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf-8");
+  if (skipsGateWorker(raw)) {
+    process.stdout.write("{}\n", () => process.exit(0));
+    return;
+  }
   const big = tooBigOut(raw, realDeps({ start }));
   if (big !== null) {
     console.log(big);
@@ -6037,6 +6123,7 @@ export {
   isReadyLabel,
   isShipLabel,
   makeGit2 as makeGit,
+  namesGateWord,
   parseErrorDenies,
   pushShapesOf,
   pwshWalkerNeeded,
@@ -6044,6 +6131,7 @@ export {
   runGate,
   scriptRunnerDenies,
   scriptRunnerLateDenies,
+  skipsGateWorker,
   tooBigOut,
   tooBigReason,
   walkerTimeoutFor,
