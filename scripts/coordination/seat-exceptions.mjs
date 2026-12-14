@@ -278,7 +278,7 @@ export function snapshotOf(input) {
     const run = head ? open.find((r) => head8(r.head) === head8(head)) : null;
     const pr = l.branch ? prRows.find((p) => p.headRef === l.branch) : null;
     const updated = ms(l.updated_at);
-    const waits = waitsOnSeat(l.note) && updated !== null ? ageMin(nowMs, updated) : null;
+    const waits = !isParked(l, nowMs) && waitsOnSeat(l.note) && updated !== null ? ageMin(nowMs, updated) : null;
     // A tap before a PR exists has no pr: tapOwnerOf names its one builder, or none.
     const tapCount = (taps?.offers ?? []).filter((o) => (pr && o.pr === pr.pr)
       || (l.owner_session_id && String(o.session).startsWith(sid8(l.owner_session_id)))
@@ -602,7 +602,9 @@ function askCheckRun(args, env) {
   const lanes = boardLanes(env);
   if (!lanes) return { code: 0, out: 'ask-check not checked: the board could not be read, so the question passes', err: '' };
   const nowMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
-  const r = askBlockers({ nowMs, lanes, sessionId: seam(env, 'SEAT_QUEUE_SESSION_ID') || env.CLAUDE_CODE_SESSION_ID || '', question: words.join('\n') });
+  const payloadSession = typeof doc.session_id === 'string' ? doc.session_id : '';
+  const sessionId = seam(env, 'SEAT_QUEUE_SESSION_ID') || env.CLAUDE_CODE_SESSION_ID || payloadSession;
+  const r = askBlockers({ nowMs, lanes, sessionId, question: words.join('\n') });
   return { code: r.refuse ? 1 : 0, out: r.text || 'ask-check passed', err: '' };
 }
 
