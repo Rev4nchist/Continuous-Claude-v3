@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 export const PREFIX = 'mcp__plugin_desktop-commander_desktop-commander__';
 
@@ -51,6 +52,7 @@ export function callsInLine(line) {
     .map((b) => b.name.slice(PREFIX.length));
 }
 
+/** Each transcript with the id of the session it belongs to. A subagent file counts for its parent. */
 function* transcriptFiles(root) {
   let dirs;
   try {
@@ -62,11 +64,12 @@ function* transcriptFiles(root) {
     if (!d.isDirectory()) continue;
     const dir = path.join(root, d.name);
     for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (f.isFile() && f.name.endsWith('.jsonl')) yield path.join(dir, f.name);
-      else if (f.isDirectory()) {
+      if (f.isFile() && f.name.endsWith('.jsonl')) {
+        yield { file: path.join(dir, f.name), sid: path.basename(f.name, '.jsonl') };
+      } else if (f.isDirectory()) {
         const sub = path.join(dir, f.name, 'subagents');
         if (fs.existsSync(sub)) {
-          for (const s of fs.readdirSync(sub)) if (s.endsWith('.jsonl')) yield path.join(sub, s);
+          for (const s of fs.readdirSync(sub)) if (s.endsWith('.jsonl')) yield { file: path.join(sub, s), sid: f.name };
         }
       }
     }
@@ -79,9 +82,8 @@ export async function scan({ root, since }) {
   const sessions = new Set();
   let total = 0;
   let files = 0;
-  for (const file of transcriptFiles(root)) {
+  for (const { file, sid } of transcriptFiles(root)) {
     files++;
-    const sid = path.basename(file, '.jsonl');
     const rl = readline.createInterface({ input: fs.createReadStream(file, 'utf8'), crlfDelay: Infinity });
     for await (const line of rl) {
       const names = callsInLine(line);
@@ -105,16 +107,23 @@ export async function scan({ root, since }) {
   return { total, sessions: sessions.size, filesScanned: files, byDay, byTool };
 }
 
+/** The first day of a --days window, counted in calendar days so a clock change cannot move it. */
+export function sinceFromDays(days, now = new Date()) {
+  const d = new Date(now);
+  d.setDate(d.getDate() - (days - 1));
+  return dayKey(d);
+}
+
 async function main() {
   const a = parseArgs(process.argv.slice(2));
   let since = a.since;
-  if (!since && a.days) since = dayKey(Date.now() - (a.days - 1) * 86400000);
+  if (!since && a.days) since = sinceFromDays(a.days);
   const result = { since: since ?? null, ...(await scan({ root: a.root, since })) };
   const text = JSON.stringify(result, null, 2);
   if (a.out) fs.writeFileSync(a.out, text + '\n');
   console.log(text);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, '$1'))) {
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   main();
 }
