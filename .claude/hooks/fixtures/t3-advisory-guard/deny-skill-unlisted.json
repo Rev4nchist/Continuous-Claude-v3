@@ -1,0 +1,6 @@
+{
+  "case": "deny-skill-unlisted",
+  "event": "PreToolUse",
+  "input": { "session_id": "fixture", "tool_name": "Skill", "tool_input": { "skill": "commit" } },
+  "expect": { "exit": [0], "shape": "gate", "decision": "deny" }
+}
