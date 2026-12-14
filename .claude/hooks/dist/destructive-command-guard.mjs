@@ -905,7 +905,14 @@ var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
 var CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com(?:(?!management\.azure\.com)\S)*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
-var row = (name, head, tail = "", flags = "i", need = "") => ({ name, head, tail, flags, need, re: new RegExp(SEG_START + head + tail, flags) });
+var TOKCH = String.raw`[^\s"';&|(){}=,\x60<>]`;
+var PROG = String.raw`(?:"[^"\n]*[\\/]|'[^'\n]*[\\/]|(?<!${TOKCH})${TOKCH}*[\\/])?`;
+var SCRIPT_PATH = String.raw`(?:"[^"\n]*[\\/]|'[^'\n]*[\\/]|["']|(?<!${TOKCH})${TOKCH}*[\\/])?`;
+var WRAPPER_LAUNCH = String.raw`(?:(?:pwsh|powershell)(?:\.exe)?["']?\s+(?:[^\s"']+\s+){0,10}|[&.]\s*|\.[\\/])`;
+var WRAPPER_NAME = String.raw`scheduled-worktree-reaper(?:\.ps1)?["']?(?=\s|$)`;
+var BARE_PATH = String.raw`(?:"[^"\n]*[\\/]|'[^'\n]*[\\/]|(?<!${TOKCH})${TOKCH}*[\\/])`;
+var BARE_NAME = String.raw`scheduled-worktree-reaper(?:\.ps1)?["']?(?=\s*(?:$|[)}\]])|\s+-)`;
+var row = (name, head, tail = "", flags = "i", need = "", reHead = head) => ({ name, head, tail, flags, need, reHead, re: new RegExp(SEG_START + reHead + tail, flags) });
 var SEGMENT_PATTERNS = [
   row("Fabric capacity suspend/resume/resize/delete", String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`, "", "i", "capacity"),
   row("Az.Fabric capacity cmdlet (suspend/resume/update/remove)", String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`, "", "i", "azfabriccapacity"),
@@ -930,7 +937,48 @@ var SEGMENT_PATTERNS = [
   row("Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)", HTTP_CLIENT, methodIs("patch|put|delete") + CAPACITY_RESOURCE, "i", "capacities"),
   // PUT .../dataAccessRoles replaces EVERY OneLake role (DefaultReader too). A named role
   // (.../dataAccessRoles/<name>) and POST are not the bulk replace.
-  row("OneLake bulk PUT dataAccessRoles (replaces ALL roles)", HTTP_CLIENT, methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`, "i", "dataaccessroles")
+  row("OneLake bulk PUT dataAccessRoles (replaces ALL roles)", HTTP_CLIENT, methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`, "i", "dataaccessroles"),
+  // Card reaper-apply-guard: the worktree reaper removes worktree folders, and only `--apply` makes it remove. A model never runs it applied, and never starts
+  // the task that adds `--apply` itself when the MODE file says apply. The script path and the task name are usually QUOTED, so these rows live here (quotes kept),
+  // not in DESTRUCTIVE_PATTERNS. Each row starts at a command position (SEG_START), so a message or a grep that only names the words never matches.
+  // Not covered, named in the PR: the MODE file edited to apply, launchers (timeout, env, nice, npx node, pnpm exec), Start-Process -ArgumentList, globs and variables, a path
+  // built at run time, schtasks /create or /change, the COM scheduler Run, a spawn from `node -e` or a script, a node option that takes a value word, and
+  // `Get-ScheduledTask ... | Start-ScheduledTask` (the name and the verb stand in two pipeline segments).
+  // Every scan is linear: an unquoted path starts at a word start and holds no blank or separator (TOKCH), a quoted path ends at its next quote, node options are at most
+  // six words that start with a dash, and each tail stops at a separator (`[^;&|\n]*`), so a padded line costs one scan per row and the whole-line view never crosses a `;` or `&&`.
+  row(
+    "worktree reaper run with --apply (removes worktree folders)",
+    String.raw`${PROG}node(?:\.exe)?["']?\s+(?:-[^\s"']*\s+){0,6}${SCRIPT_PATH}reap-worktrees(?:\.mjs)?["']?(?=\s|$)`,
+    String.raw`[^;&|\n]*\s["']?--apply["']?(?=[\s)}\]]|$)`,
+    "i",
+    "reap-worktrees"
+  ),
+  row(
+    "schtasks /run of the worktree reaper task",
+    String.raw`${PROG}schtasks(?:\.exe)?["']?(?=\s)`,
+    String.raw`(?=[^;&|\n]*\s(?:/{1,2}|-)run(?:["'\s]|$))(?=[^;&|\n]*CCv3-Worktree-Reaper(?![\w-]))`,
+    "i",
+    "schtasks"
+  ),
+  row(
+    "Start-ScheduledTask of the worktree reaper task",
+    String.raw`${PROG}Start-ScheduledTask(?![\w-])`,
+    String.raw`(?=[^;&|\n]*CCv3-Worktree-Reaper(?![\w-]))`,
+    "i",
+    "start-scheduledtask"
+  ),
+  // The task runs this wrapper, which adds --apply itself when the MODE file says apply (and a MODE-file env override can force it): a model-run of the script asks too.
+  row(
+    "worktree reaper task wrapper run (adds --apply when MODE says apply)",
+    // The launcher is part of the head (pwsh or powershell with up to ten words, the call operator `&`, the dot operator `.`, or a `./` start), because the raw-text
+    // backstop finds a head anywhere in a line: a bare path (`cat <path>`, `git diff -- <path>`, `Get-Content <path>`) is a read, not a run, and must stay allowed.
+    // The parser path (`reHead`) has the command position and also takes the bare path: PowerShell runs `C:\x\scheduled-worktree-reaper.ps1` and `.claude\scripts\...` as typed.
+    String.raw`${WRAPPER_LAUNCH}${SCRIPT_PATH}${WRAPPER_NAME}`,
+    "",
+    "i",
+    "scheduled-worktree-reaper",
+    String.raw`(?:${WRAPPER_LAUNCH}${SCRIPT_PATH}${WRAPPER_NAME}|${BARE_PATH}${BARE_NAME})`
+  )
 ];
 var BACKSTOP = SEGMENT_PATTERNS.map((p) => ({
   name: p.name,
@@ -1765,7 +1813,7 @@ function programAndDashViews(views, ps) {
   }
   return out;
 }
-var SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
+var SEGMENT_HINT = new RegExp(["fabric", "capacit", "dataAccessRoles", ...BACKSTOP.map((p) => p.need)].filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i");
 function matchSegmentRow(part) {
   const lower = part.toLowerCase();
   for (const p of BACKSTOP) {
@@ -1999,7 +2047,8 @@ ${quote}@`, i + 2);
 function classifySegments(view, tool, parse = parseExecutable) {
   try {
     for (const seg of parse(normalizeEscapes(view, tool)).segments) {
-      for (const p of SEGMENT_PATTERNS) if (p.re.test(seg)) return p.name;
+      const lower = seg.toLowerCase();
+      for (const p of SEGMENT_PATTERNS) if ((!p.need || lower.includes(p.need)) && p.re.test(seg)) return p.name;
     }
     const text = normalizeEscapes(view, tool);
     const evened = (run, at, all) => /["']/.test(all[at + run.length] ?? "") ? run + run : run;
@@ -2039,7 +2088,8 @@ function classifyInterpreterSegments(segments, tool) {
     for (const p of [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS]) if (p.re.test(dequoted)) return p.name;
     const payload = afterExecFlag(dequoted);
     if (payload !== null) {
-      for (const p of SEGMENT_PATTERNS) if (p.re.test(payload)) return p.name;
+      const lowerPayload = payload.toLowerCase();
+      for (const p of SEGMENT_PATTERNS) if ((!p.need || lowerPayload.includes(p.need)) && p.re.test(payload)) return p.name;
     }
     if (payload !== null && splitCommand(payload).some((s) => isOutwardEasCommand(s, tool, splitCommand))) return EAS_PATTERN;
   }
@@ -2074,7 +2124,12 @@ var GUARDED_VERBS = [
   [/\bgit\b/i, /\b(?:reset|clean|push|checkout|restore|switch|branch|worktree|submodule|rebase|stash|update-ref|reflog|gc|filter-branch|filter-repo)\b/i],
   [/\bdocker(?:-compose)?\b/i, /\b(?:prune|rm|rmi|down)\b/i],
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
-  [EAS_WORD]
+  [EAS_WORD],
+  // Card reaper-apply-guard: the worktree reaper applied, a start of its task, and its wrapper script.
+  [/reap-worktrees/i, /--apply/i],
+  [/\bschtasks\b/i, /CCv3-Worktree-Reaper/i],
+  [/Start-ScheduledTask/i, /CCv3-Worktree-Reaper/i],
+  [/scheduled-worktree-reaper/i]
 ];
 var RAW_ONLY = [/(?:>|of=)\s*\/dev\/(?:sd|nvme|disk|hd)/i, /\[(?:System\.)?IO\.Directory\]::Delete/i];
 function namesGuardedVerb(command, tool) {
