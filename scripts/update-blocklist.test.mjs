@@ -18,6 +18,13 @@
 //   P13 --only pypi still reads or writes npm
 //   P14 the PyPI feed is read by page number, which GitHub ignores, so only the newest page is read
 //   P15 a cursor that repeats itself makes the run loop
+//   P16 a Link header sends gh to another host, or puts shell text into the command
+//   P17 an npm package named __proto__ or constructor freezes PyPI records or is lost
+//   P18 long or control-character advisory text reaches the list
+//   P19 a range the guard cannot match is stored as a version
+//   P20 a record from an advisory that is now withdrawn stays with no word
+//   P21 a whole-package record changes, or a curated reason is lost
+//   P22 one bad feed row stops every block of the run
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -46,7 +53,8 @@ const rows = JSON.stringify(cursor ? feeds[key + 'Next'] : (feeds[key] || []));
 if (!headers) console.log(rows);
 else {
   const next = (!cursor || feeds.loop) && feeds[key + 'Next'] ? 'Link: <https://api.github.com/advisories?type=malware&ecosystem=pip&per_page=100&after=Y3Vy%3D%3D>; rel="next"\\r\\n' : '';
-  process.stdout.write('HTTP/2.0 200 OK\\r\\n' + next + '\\r\\n' + rows);
+  const link = !cursor && feeds.link ? 'Link: <' + feeds.link + '>; rel="next"\\r\\n' : next;
+  process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + rows);
 }
 `;
 
@@ -140,9 +148,9 @@ test('P7 a withdrawn advisory adds nothing', () => {
 });
 
 test('P8 one PyPI name in two spellings stays one record', () => {
-  const r = run({ pypi: { 'foo-bar': { blocked_versions: ['1.0.0'], reason: 'curated' } } }, { pip: [pip('GHSA-p8', [['Foo_Bar', '= 2.0.0']])] });
-  assert.deepEqual(Object.keys(r.list.pypi), ['foo-bar'], r.log);
-  assert.deepEqual(r.list.pypi['foo-bar'].blocked_versions, ['1.0.0', '2.0.0']);
+  const r = run({ pypi: { Foo_Bar: { blocked_versions: ['1.0.0'], reason: 'curated' } } }, { pip: [pip('GHSA-p8', [['foo-bar', '= 2.0.0']])] });
+  assert.deepEqual(Object.keys(r.list.pypi), ['Foo_Bar'], r.log);
+  assert.deepEqual(r.list.pypi.Foo_Bar.blocked_versions, ['1.0.0', '2.0.0']);
 });
 
 test('P9 reviewed advisories are not asked and make no record', () => {
@@ -155,9 +163,18 @@ test('P9 reviewed advisories are not asked and make no record', () => {
 
 test('P10 npm output is unchanged', () => {
   const curated = { blocked_versions: ['3.3.6'], reason: 'curated' };
-  const r = run({ npm: { 'event-stream': curated } }, { npm: [advisory('GHSA-n1', 'npm', [['evil-npm', '>= 0']])] });
+  const feed = [
+    advisory('GHSA-n1', 'npm', [['evil-npm', '>= 0']]),
+    advisory('GHSA-n2', 'npm', [['listed-npm', '= 1.2.3']]),
+    advisory('GHSA-n3', 'npm', [['one-version-npm', '= 9.9.9']]),
+    advisory('GHSA-n4', 'npm', [['pulled-npm', '>= 0']], { withdrawn_at: '2026-12-01T00:00:00Z' }),
+  ];
+  const r = run({ npm: { 'event-stream': curated, 'listed-npm': { blocked_versions: ['1.0.0'] } } }, { npm: feed });
   assert.deepEqual(r.list.npm['event-stream'], curated, r.log);
   assert.equal(r.list.npm['evil-npm'].blocked_all, true);
+  assert.equal(r.list.npm['listed-npm'].blocked_all, true);
+  assert.equal(r.list.npm['one-version-npm'].blocked_all, true);
+  assert.equal(r.list.npm['pulled-npm']?.blocked_all, true, 'npm reads a withdrawn advisory as main does');
 });
 
 test('P11 a second run leaves the file as it is', () => {
@@ -171,6 +188,11 @@ test('P11 a second run leaves the file as it is', () => {
 
 test('P12 a page that fails every retry exits 1', () => {
   const r = run({}, { npm: [advisory('GHSA-n12', 'npm', [['evil-npm', '>= 0']])] }, { env: { GH_FAIL: 'pip' } });
+  assert.equal(r.status, 1, r.log);
+});
+
+test('P12b a failed npm page exits 1', () => {
+  const r = run({}, { pip: [pip('GHSA-p12b', [['bad-all', '> 0']])] }, { env: { GH_FAIL: 'npm' } });
   assert.equal(r.status, 1, r.log);
 });
 
@@ -196,4 +218,72 @@ test('P15 a cursor that repeats itself stops the run with a named error', () => 
   assert.equal(r.status, 1, r.log);
   assert.match(r.log, /\[CURSOR-LOOP\]/);
   assert.ok(r.asked.split('\n').filter((u) => u.includes('ecosystem=pip')).length <= 2, r.asked);
+});
+
+const HOSTILE_LINKS = [
+  ['another host', 'https://evil.example/advisories?after=abc'],
+  ['another path', 'https://api.github.com/user?after=abc'],
+  ['shell text', 'https://api.github.com/advisories?after=x" & echo pwned & rem "'],
+  ['no cursor', 'https://api.github.com/advisories?type=malware'],
+];
+for (const [label, link] of HOSTILE_LINKS) {
+  test(`P16 a next link with ${label} is not followed`, () => {
+    const r = run({}, { pip: [pip('GHSA-p16', [['newest', '> 0']])], link });
+    assert.equal(r.status, 1, r.log);
+    assert.match(r.log, /\[CURSOR-BAD\]/);
+    assert.equal(r.asked.split('\n').filter((u) => u.includes('ecosystem=pip') || u.includes('evil') || u.includes('/user')).length, 1, r.asked);
+  });
+}
+
+test('P17 npm names __proto__ and constructor freeze nothing and pollute nothing', () => {
+  const lightning = { blocked_versions: ['1.0.0'], reason: 'curated' };
+  const r = run({ pypi: { lightning } }, {
+    npm: [advisory('GHSA-n17', 'npm', [['__proto__', '>= 0']]), advisory('GHSA-n18', 'npm', [['constructor', '>= 0']])],
+    pip: [pip('GHSA-p17', [['lightning', '= 2.6.2']])],
+  });
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(r.list.pypi.lightning.blocked_versions, ['1.0.0', '2.6.2'], r.log);
+  assert.ok(Object.hasOwn(r.list.npm, 'constructor'), r.log);
+  assert.equal(r.list.npm.constructor.blocked_all, true);
+});
+
+test('P18 advisory text is stored short and without control characters', () => {
+  const summary = 'Malicious code in x\r\n\u001b[31m NOTE ' + 'y'.repeat(600);
+  const r = run({}, { pip: [pip('GHSA-p18', [['noisy', '> 0']], { summary })] });
+  const { reason } = r.list.pypi.noisy;
+  assert.ok(reason.length <= 160, String(reason.length));
+  assert.doesNotMatch(reason, /[\u0000-\u001f\u007f]/);
+  assert.match(reason, /\(GHSA-p18\)$/);
+});
+
+test('P19 a range the guard cannot match is not stored; > 0.0 is the whole package', () => {
+  const r = run({}, { pip: [pip('GHSA-p19', [['odd-one', '=1.0,=2.0'], ['odd-two', '==1.0'], ['all-zero', '> 0.0']])] });
+  assert.equal(r.list.pypi['odd-one'], undefined, r.log);
+  assert.equal(r.list.pypi['odd-two'], undefined, r.log);
+  assert.equal(r.list.pypi['all-zero']?.blocked_all, true, r.log);
+  assert.match(r.log, /\[SKIPPED-RANGE\].*odd-two/);
+});
+
+test('P20 a listed record whose advisory is now withdrawn is named and left alone', () => {
+  const fim = { blocked_versions: ['1.1.0'], reason: 'r', date: '2026-12-13', advisory: 'https://github.com/advisories/GHSA-p20' };
+  const r = run({ pypi: { 'argus-fim': fim } }, { pip: [pip('GHSA-p20', [['argus-fim', '= 1.1.0']], { withdrawn_at: '2026-12-14T06:30:00Z' })] });
+  assert.match(r.log, /\[WITHDRAWN-LISTED\].*argus-fim/);
+  assert.deepEqual(r.list.pypi['argus-fim'], fim);
+});
+
+test('P21 a whole-package record stays; a whole-package row keeps a curated reason', () => {
+  const all = { blocked_all: true, reason: 'curated all' };
+  const some = { blocked_versions: ['1.0.0'], reason: 'curated some' };
+  const r = run({ pypi: { all, some } }, { pip: [pip('GHSA-p21', [['all', '= 3.0.0'], ['some', '> 0']])] });
+  assert.deepEqual(r.list.pypi.all, all, r.log);
+  assert.equal(r.list.pypi.some.blocked_all, true);
+  assert.equal(r.list.pypi.some.reason, 'curated some');
+});
+
+test('P22 a row with a bad name does not stop the other rows', () => {
+  const bad = pip('GHSA-p22', [['x', '> 0']]);
+  bad.vulnerabilities[0].package.name = 5;
+  const r = run({}, { pip: [bad, pip('GHSA-p22b', [['bad-all', '> 0']])] });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(r.list.pypi['bad-all']?.blocked_all, true, r.log);
 });
