@@ -630,10 +630,10 @@ function readStoreStrict(file) {
     return { unreadable: true };
   }
 }
-function update(fn, { strict = false } = {}) {
+function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
   mkdirSync(path2.dirname(file), { recursive: true });
-  const locked = withLock(file, {}, () => {
+  const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
     let store;
     if (strict) {
       const read = readStoreStrict(file);
