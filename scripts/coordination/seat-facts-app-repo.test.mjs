@@ -132,3 +132,10 @@ test('A6: --repo naming a folder that is no git repo is refused with a message, 
   assert.equal(w.rows().length, 0);
   assert.doesNotMatch(r.out, /GO recorded/);
 });
+
+test('F8: go --repo compares the list with the fork/main of the app repo (control of card seat-approval-checks)', () => {
+  const w = world();
+  const bad = w.run(['go', '--lane', LANE, '--head', w.app.head, '--files', 'card.mjs,base.txt', '--repo', w.app.dir]);
+  assert.equal(bad.status, 1, bad.out);
+  assert.equal(w.rows().length, 0);
+});

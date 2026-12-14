@@ -832,3 +832,107 @@ test('Q30: resume prints the view after the read line, and an unread PR list is 
   const unread = resumeText(base({ openPrs: null }));
   assert.match(unread, /open PRs in this view: not read/);
 });
+
+// ---------- card seat-approval-checks, check 2 and the two faults of rules 10 and 11 ----------
+const noted = (note, over = {}) => {
+  const lanes = base().lanes;
+  lanes[1] = { ...lanes[1], note, updated_at: iso(ago(12)), lease_expires_at: iso(NOW + 60 * MIN), ...over };
+  return lanes;
+};
+const ask = (over = {}) => mod.askBlockers({ nowMs: NOW, sessionId: SEAT_SID, lanes: noted('WAITS ON: seat MERGE NOW. NEXT: merge.'), question: 'Which band for the new card?', ...over });
+const waitsFor = (note, over) => kindsOf(base({ lanes: noted(note, over) })).includes('note-waits-on-seat');
+
+test('W1: the slot and merge wordings are a wait on the seat', () => {
+  for (const w of ['seat MERGE NOW', 'seat slot word', 'the HOOK BUILD slot word', 'seat pre-pr slot word']) {
+    assert.equal(waitsFor(`WAITS ON: ${w}. NEXT: go.`), true, w);
+  }
+});
+
+test('W2: a clause that starts with nothing or none is no wait', () => {
+  for (const n of ['WAITS ON: nothing for the plan; a seat ruling before any hook. NEXT: plan.', 'WAITS ON: none, the seat word came. NEXT: run.']) {
+    assert.equal(waitsFor(n), false, n);
+  }
+});
+
+test('W3: the seat as a place or a source is no wait (control)', () => {
+  for (const n of ['WAITS ON: my reply to the seat. NEXT: x.', 'WAITS ON: the seat page render. NEXT: x.', 'WAITS ON: seat answer slots. NEXT: x.']) {
+    assert.equal(waitsFor(n), false, n);
+  }
+});
+
+test('W4: a held lane in state review or ready with a live wait counts', () => {
+  for (const state of ['review', 'ready']) assert.equal(waitsFor('WAITS ON: the seat ruling. NEXT: go.', { state }), true, state);
+});
+
+test('W5: a parked lane is no wait (state review and a lease far ahead)', () => {
+  assert.equal(waitsFor('WAITS ON: the seat ruling. NEXT: go.', { state: 'review', lease_expires_at: iso(NOW + 24 * 60 * MIN) }), false);
+});
+
+test('W6: a GATE line to the session handle answers a note (rule 11) and counts for rule 10', () => {
+  const word = { timeMs: ago(11), kind: 'GO', to: `#${BLD_SID.slice(0, 8)}`, head: '-', askMs: null };
+  assert.deepEqual(kindsOf(base({ lanes: noted('WAITS ON: the seat ruling. NEXT: go.'), gateLines: [word] })).filter((k) => k === 'note-waits-on-seat'), []);
+  const lanes = base().lanes;
+  lanes[1] = { ...lanes[1], updated_at: iso(ago(40)) };
+  assert.ok(kindsOf(base({ gateLines: [word], lanes })).includes('seat-word-no-event'));
+});
+
+test('W7: a GATE line to the session name still answers a note (control)', () => {
+  const word = { timeMs: ago(11), kind: 'GO', to: 'Coord_standard', head: '-', askMs: null };
+  assert.equal(kindsOf(base({ lanes: noted('WAITS ON: the seat ruling. NEXT: go.'), gateLines: [word] })).includes('note-waits-on-seat'), false);
+});
+
+test('W8: a queued wait does not refuse a question', () => {
+  const r = ask({ lanes: noted('WAITS ON: QUEUED MERGE NOW after the PR-A2 LAND DONE. NEXT: merge.') });
+  assert.equal(r.refuse, false);
+  assert.deepEqual(r.waiting, []);
+});
+
+test('A1: a planted waiting note refuses the question and names the builder', () => {
+  const r = ask();
+  assert.equal(r.refuse, true);
+  assert.deepEqual(r.waiting.map((w) => w.lane), ['card-a']);
+  assert.match(r.text, /card-a/);
+  assert.match(r.text, /Coord standard/);
+});
+
+test('A2: a question that names the waiting builder passes (lane id, name or handle)', () => {
+  for (const question of ['Land card-a now?', 'Does coord standard get the merge word?', `Answer for #${BLD_SID.slice(0, 8)}?`]) {
+    assert.equal(ask({ question }).refuse, false, question);
+  }
+});
+
+test('A3: a session that does not hold re-program is never refused', () => {
+  assert.equal(ask({ sessionId: BLD_SID }).refuse, false);
+});
+
+test('A4: with two waiting builders, a question that names one passes and the text names the other', () => {
+  const lanes = noted('WAITS ON: seat MERGE NOW. NEXT: merge.');
+  lanes.push({ ...lanes[1], id: 'card-b', owner_session_id: '99999999-0000-4000-8000-000000000003', owner_name: 'Other builder' });
+  const r = ask({ lanes, question: 'Merge card-a now?' });
+  assert.equal(r.refuse, false);
+  assert.match(r.text, /card-b/);
+});
+
+// The verb: a question file, the board from the seam, exit 1 for a refusal.
+function askCheck(board, sessionId = SEAT_SID) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'seat-ask-'));
+  const q = path.join(dir, 'question.json');
+  const b = path.join(dir, 'board.json');
+  writeFileSync(q, JSON.stringify({ questions: [{ question: 'Which band for the new card?', header: 'Band', options: [{ label: 'P1', description: 'now' }] }] }));
+  if (board !== null) writeFileSync(b, JSON.stringify(board));
+  const env = { ...process.env, SEAT_QUEUE_ALLOW_ENV: '1', SEAT_QUEUE_BOARD: b, SEAT_QUEUE_SESSION_ID: sessionId, SEAT_VIEW_DIR: path.join(dir, 'view'), SEAT_QUEUE_NOW: iso(NOW) };
+  const r = spawnSync(process.execPath, [SCRIPT, 'ask-check', '--file', q], { encoding: 'utf8', env, timeout: 60_000 });
+  return { status: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+test('A1b: ask-check exits 1 and names the builder for a waiting note', () => {
+  const r = askCheck(noted('WAITS ON: seat MERGE NOW. NEXT: merge.'));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /card-a/);
+});
+
+test('A5: ask-check passes with a notice when the board cannot be read', () => {
+  const r = askCheck(null);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /not checked/);
+});

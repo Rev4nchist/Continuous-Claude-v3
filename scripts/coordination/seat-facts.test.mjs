@@ -606,7 +606,9 @@ test('E5: check-go never calls the lane CLI (no lane, note or message), and go c
 
 test('E7: the files of a go row are stored exactly: trimmed, de-duplicated, in the order given', () => {
   const repo = makeRepo(); const e = makeEnv(repo);
-  const r = e.run(['go', '--lane', LANE, '--head', repo.G, '--files', ' card.test.mjs, card.mjs ,card.mjs,docs/a b.md']);
+  write(repo.dir, 'docs/a b.md', 'doc\n');
+  const H = commit(repo.dir, 'a file name with a space');
+  const r = e.run(['go', '--lane', LANE, '--head', H, '--files', ' card.test.mjs, card.mjs ,card.mjs,docs/a b.md']);
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(e.rowsOf('go')[0].row.files, ['card.test.mjs', 'card.mjs', 'docs/a b.md']);
 });
@@ -748,7 +750,7 @@ async function writeRowHere(e, row, tag) {
 
 test('C1: a rename of a control-plane file to a named next file is NO GO (renames are not detected)', () => {
   const { repo, P } = repoWithControlFile(); const e = makeEnv(repo);
-  assert.equal(go(e, P, ['--next-files', 'renamed.mjs', '--next-max-lines', '50']).status, 0);
+  assert.equal(go(e, P, ['--next-files', 'renamed.mjs', '--next-max-lines', '50', '--files', `${FILES},scripts/github/pre-pr.mjs`]).status, 0);
   git(repo.dir, 'mv', 'scripts/github/pre-pr.mjs', 'renamed.mjs');
   const N = commit(repo.dir, 'rename a control-plane file');
   const r = checkGo(e, N);
@@ -776,7 +778,8 @@ test('C2b: a go row that sits only on a second parent does not block the valid r
   const repo = makeRepo(); const e = makeEnv(repo);
   go(e, repo.G);
   const M = repo.mainStep();
-  assert.equal(go(e, M).status, 0, 'a go row at a fork/main commit (newest name)');
+  // go refuses a head with no change against main, so the row on the second parent is written directly.
+  await writeRowHere(e, { kind: 'go', lane: LANE, head: M, files: ['card.mjs'], result: 'PASS', facts: {}, writer: 'w' }, 'c2b');
   const H = repo.mergeMain();
   const r = checkGo(e, H);
   assert.equal(r.status, 0, r.out);
@@ -925,7 +928,7 @@ test('A2: git diff.relative true and a check-go run from a subfolder do not hide
   const repo = makeRepo(); const e = makeEnv(repo);
   write(repo.dir, 'sub/card.mjs', lines(5, 's'));
   const P = commit(repo.dir, 'sub file');
-  assert.equal(go(e, P, ['--next-files', 'sub/card.mjs', '--next-max-lines', '50']).status, 0);
+  assert.equal(go(e, P, ['--next-files', 'sub/card.mjs', '--next-max-lines', '50', '--files', `${FILES},sub/card.mjs`]).status, 0);
   write(repo.dir, 'scripts/github/pre-pr.mjs', lines(3, 'p'));
   const N = commit(repo.dir, 'edit a control file');
   git(repo.dir, 'config', 'diff.relative', 'true');
@@ -989,4 +992,79 @@ test('A7: a go-kept row records the fork/main sha it was checked against', () =>
   repo.mainStep(); const H = repo.mergeMain();
   assert.equal(checkGo(e, H).status, 0);
   assert.equal(e.rowsOf('go-kept')[0].row.facts.forkMain, git(repo.dir, 'rev-parse', 'refs/remotes/fork/main'));
+});
+
+// ---------- card seat-approval-checks, check 1: the file list of go is the card's real diff against fork/main ----------
+//   F1 a list without one changed file is accepted            F2 a list with an unchanged file is accepted
+//   F3 a deleted or renamed file drops out of the diff        F4 a backslash or ./ spelling refuses a right list
+//   F5 main merged into the branch adds main's files          F6 no fork/main ref gives a pass
+//   F7 a head with no change against main gets a row          F9 an old local fork/main refuses with no fetch hint
+const goList = (e, head, files) => e.run(['go', '--lane', LANE, '--head', head, '--files', files]);
+const refused = (e, r, status = 1) => {
+  assert.equal(r.status, status, r.out);
+  assert.deepEqual(e.rows(), [], 'nothing is written');
+};
+
+test('F1: go refuses a list that leaves out a changed file, and names it', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const r = goList(e, repo.G, 'card.mjs');
+  refused(e, r);
+  assert.match(r.out, /missing from --files: card\.test\.mjs/);
+});
+
+test('F2: go refuses a list with a file that did not change, and names it', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const r = goList(e, repo.G, `${FILES},base.txt`);
+  refused(e, r);
+  assert.match(r.out, /not in the card diff: base\.txt/);
+});
+
+test('F3: a renamed file needs both of its paths', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  git(repo.dir, 'mv', 'base.txt', 'moved.txt');
+  const H = commit(repo.dir, 'move a main file');
+  const r = goList(e, H, `${FILES},moved.txt`);
+  refused(e, r);
+  assert.match(r.out, /missing from --files: base\.txt/);
+  assert.equal(goList(e, H, `${FILES},moved.txt,base.txt`).status, 0);
+});
+
+test('F4: a backslash or ./ spelling of a right list is accepted and stored with forward slashes', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  write(repo.dir, 'sub/x.mjs', 'x\n');
+  const H = commit(repo.dir, 'sub file');
+  const r = goList(e, H, './card.mjs,card.test.mjs,sub\\x.mjs');
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(e.rowsOf('go')[0].row.files, ['card.mjs', 'card.test.mjs', 'sub/x.mjs']);
+});
+
+test('F5: after a merge of main the list is still the card files only', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  repo.mainStep(); const H = repo.mergeMain();
+  const r = goList(e, H, FILES);
+  assert.equal(r.status, 0, r.out);
+});
+
+test('F6: with no fork/main ref go exits 2 and writes no row', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  git(repo.dir, 'update-ref', '-d', 'refs/remotes/fork/main');
+  const r = goList(e, repo.G, FILES);
+  refused(e, r, 2);
+  assert.match(r.out, /fork\/main/);
+});
+
+test('F7: a head with no change against fork/main gets no row', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  const r = goList(e, repo.A, FILES);
+  refused(e, r);
+  assert.match(r.out, /no change against fork\/main/);
+});
+
+test('F9: a local fork/main older than the merged main refuses the list and says to fetch', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  repo.mainStep(); const H = repo.mergeMain();
+  git(repo.dir, 'update-ref', 'refs/remotes/fork/main', repo.A);
+  const r = goList(e, H, FILES);
+  refused(e, r);
+  assert.match(r.out, /git fetch fork main/);
 });
