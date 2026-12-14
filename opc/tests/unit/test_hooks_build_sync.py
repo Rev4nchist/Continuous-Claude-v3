@@ -34,6 +34,7 @@ from scripts.setup.hooks_build import build_and_sync_hooks, manual_steps  # noqa
 
 COPIED_TOP_LEVEL = ["run.sh", "hook.py", "mod.mjs", "start.ps1", "package.json", "tsconfig.json"]
 NOT_COPIED_TOP_LEVEL = ["README.md", "notes.txt", "vitest.config.ts"]
+BLOCKLIST_JSON = '{"npm":{"evil":{"blocked_all":true}},"pypi":{}}\n'
 
 
 @pytest.fixture
@@ -53,6 +54,10 @@ def layout(tmp_path):
     (hooks / "dist" / "a.mjs.map").write_text("map")
     (hooks / "dist" / "inputs.json").write_text("{}")
     (hooks / "src" / "x.ts").write_text("export {}")
+    # The package-install-guard reads dist/malicious-packages.json at run time (hook-hotpath-cuts PR-A2): the build copies it from src.
+    (hooks / "src" / "shared").mkdir()
+    (hooks / "src" / "shared" / "malicious-packages.json").write_text(BLOCKLIST_JSON)
+    (hooks / "dist" / "malicious-packages.json").write_text(BLOCKLIST_JSON)
     (hooks / "node_modules" / "pkg" / "i.js").write_text("module")
     home = tmp_path / "home"
     claude_dir = home / ".claude"
@@ -108,7 +113,7 @@ def test_good_build_copies_exactly_the_sync_list(layout):
     _repo, _opc, claude_dir = layout
     ok, msg = run_helper(layout, Runner())
     assert ok, msg
-    expected = {*COPIED_TOP_LEVEL, "dist/a.mjs", "dist/b.mjs"}
+    expected = {*COPIED_TOP_LEVEL, "dist/a.mjs", "dist/b.mjs", "dist/malicious-packages.json"}
     found = relative_files(claude_dir / "hooks")
     assert expected <= found
     # the only extra file allowed is the hidden deps stamp
@@ -159,6 +164,74 @@ def test_changed_file_is_overwritten(layout):
     (opc_source / "hooks" / "dist" / "a.mjs").write_text("dist a v2")
     run_helper(layout, Runner())
     assert (claude_dir / "hooks" / "dist" / "a.mjs").read_text() == "dist a v2"
+
+
+def test_blocklist_json_reaches_active_dist_and_other_dist_json_does_not(layout):
+    """Aegis (19:35 CST 12-13): a fresh install got the lazy bundle without its blocklist, so every install asked."""
+    _repo, _opc, claude_dir = layout
+    ok, msg = run_helper(layout, Runner())
+    assert ok, msg
+    assert (claude_dir / "hooks" / "dist" / "malicious-packages.json").read_text() == BLOCKLIST_JSON
+    assert not (claude_dir / "hooks" / "dist" / "inputs.json").exists()
+
+
+def test_a_stale_active_blocklist_is_replaced(layout):
+    """Aegis: update.py kept an old JSON for good, so a newly listed package read as not listed."""
+    _repo, opc_source, claude_dir = layout
+    run_helper(layout, Runner())
+    newer = '{"npm":{"evil":{"blocked_all":true},"worse":{"blocked_all":true}},"pypi":{}}\n'
+    (opc_source / "hooks" / "src" / "shared" / "malicious-packages.json").write_text(newer)
+    (opc_source / "hooks" / "dist" / "malicious-packages.json").write_text(newer)
+    run_helper(layout, Runner())
+    assert (claude_dir / "hooks" / "dist" / "malicious-packages.json").read_text() == newer
+
+
+def test_a_missing_dist_blocklist_stops_setup_with_the_manual_steps(layout):
+    repo, opc_source, claude_dir = layout
+    (opc_source / "hooks" / "dist" / "malicious-packages.json").unlink()
+    ok, msg = run_helper(layout, Runner())
+    assert not ok
+    assert "malicious-packages.json" in msg
+    assert msg.endswith(manual_steps(repo))
+    assert not (claude_dir / "hooks").exists(), "nothing is copied when the build output is incomplete"
+
+
+def test_a_stale_dist_blocklist_stops_setup_with_the_manual_steps(layout):
+    repo, opc_source, claude_dir = layout
+    (opc_source / "hooks" / "src" / "shared" / "malicious-packages.json").write_text('{"npm":{},"pypi":{"new":{"blocked_all":true}}}\n')
+    ok, msg = run_helper(layout, Runner())
+    assert not ok
+    assert "malicious-packages.json" in msg
+    assert "stale" in msg.lower()
+    assert msg.endswith(manual_steps(repo))
+    assert not (claude_dir / "hooks").exists()
+
+
+def test_line_endings_alone_do_not_make_the_dist_blocklist_stale(layout):
+    _repo, opc_source, _claude = layout
+    (opc_source / "hooks" / "dist" / "malicious-packages.json").write_bytes(BLOCKLIST_JSON.replace("\n", "\r\n").encode())
+    ok, msg = run_helper(layout, Runner())
+    assert ok, msg
+
+
+def test_a_repo_with_no_blocklist_source_is_not_stopped(layout):
+    """A hooks tree without src/shared/malicious-packages.json (another layout) builds and copies as before."""
+    _repo, opc_source, claude_dir = layout
+    (opc_source / "hooks" / "src" / "shared" / "malicious-packages.json").unlink()
+    (opc_source / "hooks" / "dist" / "malicious-packages.json").unlink()
+    ok, msg = run_helper(layout, Runner())
+    assert ok, msg
+    assert not (claude_dir / "hooks" / "dist" / "malicious-packages.json").exists()
+
+
+def test_the_blocklist_failure_message_style(layout):
+    _repo, opc_source, _claude = layout
+    (opc_source / "hooks" / "dist" / "malicious-packages.json").unlink()
+    ok, msg = run_helper(layout, Runner())
+    assert not ok
+    first_part = msg.split("Manual steps:")[0]
+    for bad in (";", "(", ")", " - "):
+        assert bad not in first_part
 
 
 def test_symlink_flag_skips_copy(layout):
@@ -326,6 +399,7 @@ def test_manual_steps_text(tmp_path):
     assert lines[1] == "npm install"
     assert lines[2] == "npm run build"
     assert "dist/*.mjs" in lines[3]
+    assert "dist/malicious-packages.json" in lines[3]
     assert "~/.claude/hooks/dist" in lines[3]
     assert len(lines) == 4
     assert "sync-to-active" not in text

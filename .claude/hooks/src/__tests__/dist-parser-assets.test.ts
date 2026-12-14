@@ -5,7 +5,7 @@
  * Failure list (one test each):
  *   A1 the committed dist copy of a file differs from its source (a stale copy: the wasm, the exec glue or the walker)
  *   A2 the build manifest does not hash the walker, so an edit of src/shell-ast-walk.ps1 without a rebuild looks fresh
- *   A3 the copy script writes a file that differs from its source, or one of the three is missing
+ *   A3 the copy script writes a file that differs from its source, or one of the four is missing (the blocklist joined in hook-hotpath-cuts PR-A2)
  *   A4 a missing source does not stop the build (exit 0): a dist without it would fail closed on every review text
  */
 import { describe, it, expect } from 'vitest';
@@ -73,7 +73,7 @@ describe('scripts/copy-parser-assets.mjs', () => {
     return r;
   }
 
-  it('A3 copies all three files, the wasm byte for byte', () => {
+  it('A3 copies all four files, the wasm byte for byte', () => {
     const r = root(true);
     try {
       const run = spawnSync('node', [script, r], { encoding: 'utf8' });

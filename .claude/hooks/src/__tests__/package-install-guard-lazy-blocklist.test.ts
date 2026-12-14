@@ -33,7 +33,8 @@ const GOOD = JSON.stringify({ npm: { 'event-stream': { blocked_versions: ['3.3.6
 afterEach(() => { if (typeof resetBlocklistForTest === 'function') resetBlocklistForTest(null); });
 
 describe('lazy read, in process (reader seam)', () => {
-  it('L1 the module load reads nothing: the reader is called by the first check, not before', () => {
+  // L1 (the module load reads nothing) moved to package-install-guard-lazy-load.test.ts: a seam set after the import cannot see a load-time read.
+  it('L1 a reader set before the first check is called by that check, once', () => {
     let calls = 0;
     resetBlocklistForTest(() => { calls++; return GOOD; });
     expect(calls).toBe(0);
@@ -68,7 +69,8 @@ describe('lazy read, in process (reader seam)', () => {
     expect(checkMaliciousPackage('requests', '2.0.0', 'pypi').unavailable).toMatch(/ENOENT/);
   });
 
-  it.each(['null', '[]', '"text"', '{"npm": 5}', '{}'])('L6 the text %s is not a blocklist: unavailable', (text) => {
+  // The two npm-only and pypi-null inputs fail if the pypi clause of the shape check is deleted (critic, 19:35 CST 12-13).
+  it.each(['null', '[]', '"text"', '{"npm": 5}', '{}', '{"npm":{}}', '{"npm":{},"pypi":null}', '{"npm":{},"pypi":[]}', '{"pypi":{}}'])('L6 the text %s is not a blocklist: unavailable', (text) => {
     resetBlocklistForTest(() => text);
     expect(checkMaliciousPackage('left-pad', undefined, 'npm').unavailable).toBeDefined();
   });
@@ -107,7 +109,7 @@ describe('the built hook', () => {
     return dir;
   }
 
-  function run(dir: string, command: string): { decision?: string; reason: string } {
+  function run(dir: string, command: string, opts: { env?: Record<string, string>; extra?: Record<string, unknown> } = {}): { decision?: string; reason: string } {
     const rcHome = mkdtempSync(join(tmpdir(), 'pig-lazy-rc-'));
     const cwd = mkdtempSync(join(tmpdir(), 'pig-lazy-cwd-'));
     dirs.push(rcHome, cwd);
@@ -122,8 +124,13 @@ describe('the built hook', () => {
     };
     delete env.VITEST;
     delete env.VITEST_WORKER_ID;
+    // A run that has no person to answer comes from these three variables; start every row as an attended session.
+    delete env.CLAUDE_CODE_SESSION_ATTENDED;
+    delete env.CLAUDE_AGENT_ID;
+    delete env.CI;
+    Object.assign(env, opts.env);
     const res = spawnSync(process.execPath, ['-r', netStub, join(dir, 'package-install-guard.mjs')], {
-      input: JSON.stringify({ session_id: 'test-session', tool_name: 'Bash', tool_input: { command }, cwd }),
+      input: JSON.stringify({ session_id: 'test-session', tool_name: 'Bash', tool_input: { command }, cwd, ...opts.extra }),
       encoding: 'utf8', timeout: 20_000, env,
     });
     expect(res.status).toBe(0);
@@ -156,6 +163,50 @@ describe('the built hook', () => {
     const dir = stage(false);
     writeFileSync(join(dir, 'malicious-packages.json'), '{"npm": ');
     expect(['ask', 'deny']).toContain(run(dir, 'npm install left-pad@1.3.0').decision);
+  });
+
+  // Aegis (19:35 CST 12-13): the ask must become a deny where no person can answer. isUnattended misses a headless run
+  // (CLAUDE_CODE_SESSION_ATTENDED=0) and a subagent that has agent_id in the payload but no CLAUDE_AGENT_ID in its env.
+  it('L11 an attended session with the file gone gets an ask (not a deny)', () => {
+    expect(run(stage(false), 'npm install left-pad@1.3.0').decision).toBe('ask');
+  });
+
+  it('L12 a headless session (CLAUDE_CODE_SESSION_ATTENDED=0) with the file gone gets a deny', () => {
+    const r = run(stage(false), 'npm install left-pad@1.3.0', { env: { CLAUDE_CODE_SESSION_ATTENDED: '0' } });
+    expect(r.decision).toBe('deny');
+    expect(r.reason).toMatch(/blocklist/i);
+  });
+
+  it('L13 a subagent call (agent_id in the payload) with the file gone gets a deny', () => {
+    expect(run(stage(false), 'npm install left-pad@1.3.0', { extra: { agent_id: 'agent-1' } }).decision).toBe('deny');
+  });
+
+  it('L14 a bypass-permissions session with the file gone gets a deny', () => {
+    expect(run(stage(false), 'npm install left-pad@1.3.0', { extra: { permission_mode: 'bypassPermissions' } }).decision).toBe('deny');
+  });
+
+  it('L15 an unrelated ask in a headless session stays an ask (only the blocklist ask follows overrideLocked)', () => {
+    const r = run(stage(true), 'npm install left-pad@1.3.0 --registry https://example.org/', { env: { CLAUDE_CODE_SESSION_ATTENDED: '0' } });
+    expect(r.decision).toBe('ask');
+    expect(r.reason).toMatch(/Custom package index/);
+  });
+
+  it('L16 the remedy names the repo checkout and forbids ~/.claude/hooks', () => {
+    const r = run(stage(false), 'npm install left-pad@1.3.0');
+    expect(r.reason).toContain('~/continuous-claude/.claude/hooks');
+    expect(r.reason).toContain('never in ~/.claude/hooks');
+  });
+
+  it('L17 two install segments give the blocklist ask once, and it names no package', () => {
+    const r = run(stage(false), 'npm install left-pad@1.3.0 && npm install is-odd@3.0.1');
+    expect(r.reason.split('could not be read').length - 1).toBe(1);
+    expect(r.reason).not.toMatch(/whether (left-pad|is-odd)/);
+  });
+
+  it('L9d2 a file that is not JSON names the blocklist in the reason', () => {
+    const dir = stage(false);
+    writeFileSync(join(dir, 'malicious-packages.json'), '{"npm": ');
+    expect(run(dir, 'npm install left-pad@1.3.0').reason).toMatch(/blocklist/i);
   });
 
   it('L10 with the file beside the bundle, a listed version is denied as known malicious', () => {
