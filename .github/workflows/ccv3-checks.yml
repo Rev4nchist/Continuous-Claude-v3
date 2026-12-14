@@ -445,6 +445,7 @@ jobs:
           scripts/coordination/open-taps.test.mjs
           scripts/coordination/learning-counts.test.mjs
           scripts/coordination/board-mask.test.mjs
+          scripts/coordination/desktop-commander-use-log.test.mjs
           scripts/coordination/board-done-view.test.mjs
           scripts/coordination/board-scheduled-view.test.mjs
           scripts/coordination/portfolio.test.mjs

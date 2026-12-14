@@ -87,7 +87,7 @@ def test_default_is_six_when_unset():
     assert ed._embed_threads({}) == 6
 
 
-@pytest.mark.parametrize("raw,want", [("4", 4), (" 12 ", 12), ("0", 0), ("", 6), ("   ", 6)])
+@pytest.mark.parametrize("raw,want", [("4", 4), (" 2 ", 2), ("0", 0), ("", 6), ("   ", 6)])
 def test_env_value_is_read(raw, want):
     assert ed._embed_threads({ENV: raw}) == want
 
@@ -99,6 +99,32 @@ def test_bad_value_uses_default_and_logs_once(raw, capsys):
     err = capsys.readouterr().err
     assert err.count(ENV) == 1
     assert raw not in err  # the bad value itself is never echoed
+
+
+@pytest.mark.parametrize("raw", ["9999", "1000000000", "99999999999999999999"])
+def test_a_value_above_the_core_count_is_capped_and_logged_once(raw, monkeypatch, capsys):
+    monkeypatch.setattr(ed, "_cpu_count", lambda: 8, raising=False)
+    assert ed._embed_threads({ENV: raw}) == 8
+    assert ed._embed_threads({ENV: raw}) == 8
+    err = capsys.readouterr().err
+    assert err.count(ENV) == 1
+    assert raw not in err  # the value itself is never echoed
+
+
+def test_a_value_at_or_below_the_core_count_is_not_capped_and_logs_nothing(monkeypatch, capsys):
+    monkeypatch.setattr(ed, "_cpu_count", lambda: 8, raising=False)
+    assert ed._embed_threads({ENV: "8"}) == 8
+    assert ed._embed_threads({ENV: "3"}) == 3
+    assert capsys.readouterr().err == ""
+
+
+def test_zero_stays_zero_whatever_the_core_count(monkeypatch):
+    monkeypatch.setattr(ed, "_cpu_count", lambda: 2, raising=False)
+    assert ed._embed_threads({ENV: "0"}) == 0
+
+
+def test_the_core_count_is_at_least_one():
+    assert ed._cpu_count() >= 1
 
 
 def test_reads_process_env_when_no_mapping_given(monkeypatch):
