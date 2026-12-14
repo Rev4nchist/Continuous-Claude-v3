@@ -992,8 +992,8 @@ describe('cloudflare eval bypasses (F08-F15)', { timeout: 30_000 }, () => {
   const attended = { CLAUDE_AGENT_ID: '', CI: '' };
 
   // ----- 2026-11-05 F3 residual: a package the registry answers 404 for is not allowed silently -----
-  // Dave's decision: a real HTTP 404 from npm or PyPI is an ASK. A timeout, a socket error, any other
-  // status and a 200 with a body that is not JSON stay fail-open, as before.
+  // Dave's decision: a real HTTP 404 from npm or PyPI is an ASK. A socket error, any other status and a
+  // 200 with a body that is not JSON stay fail-open. A timeout is "not checked" and asks (install-guard-local-first).
   // CLAUDE_AGENT_ID and CI are blanked: an unattended session turns every ask into a deny.
   describe('registry 404 asks (F3 residual)', () => {
     const NOT_FOUND = /was not found on the registry \(404\)/;
@@ -1039,16 +1039,23 @@ describe('cloudflare eval bypasses (F08-F15)', { timeout: 30_000 }, () => {
       expect(reason).toMatch(NOT_FOUND);
     });
 
-    // Fail-open stays: only a real 404 asks.
-    const notFourOhFour = ['500', '502', '503', '403', '429', '301', '302', '401', 'garbage', 'timeout', 'error'];
+    // Fail-open stays for an answer that came back fast: only a real 404 asks.
+    const notFourOhFour = ['500', '502', '503', '403', '429', '301', '302', '401', 'garbage', 'error'];
     it.each(notFourOhFour)('npm: registry answer "%s" stays allowed, with no 404 ask', async (mode) => {
       const { decision, reason } = await run('npm install zz-fake-pkg-a1', mode);
       expect(decision).toBeUndefined();
       expect(reason).not.toMatch(NOT_FOUND);
     });
-    it.each(['500', '403', '429', 'garbage', 'timeout', 'error'])('pypi: registry answer "%s" stays allowed, with no 404 ask', async (mode) => {
+    it.each(['500', '403', '429', 'garbage', 'error'])('pypi: registry answer "%s" stays allowed, with no 404 ask', async (mode) => {
       const { decision, reason } = await run('pip install zz-fake-pkg-a1==1.0.0', mode);
       expect(decision).toBeUndefined();
+      expect(reason).not.toMatch(NOT_FOUND);
+    });
+
+    it.each(['npm install zz-fake-pkg-a1', 'pip install zz-fake-pkg-a1==1.0.0'])('a registry lookup that times out asks and names the package: %s', async (cmd) => {
+      const { decision, reason } = await run(cmd, 'timeout');
+      expect(decision).toBe('ask');
+      expect(reason).toContain('These packages were not checked: zz-fake-pkg-a1');
       expect(reason).not.toMatch(NOT_FOUND);
     });
 

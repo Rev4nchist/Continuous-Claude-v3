@@ -1467,6 +1467,9 @@ var INSTALL_PATTERNS = [
   installPattern(String.raw`gem\s+install${END}`, "gem"),
   installPattern(String.raw`composer\s+require${END}`, "composer")
 ];
+var DEADLINE_MS = 7e3;
+var LOOKUP_CONCURRENCY = 8;
+var NOT_CHECKED = "These packages were not checked";
 var EXACT_PIN = /^[A-Za-z0-9_.-]+(?:\[[^\]]*\])?===?[^=<>~!*,;\s]+$/;
 var PIP_VALUE = [
   // uv global options (uvx --directory DIR tool, uvx --color never tool)
@@ -2380,8 +2383,24 @@ function resetBlocklistForTest(reader) {
   blocklistReader = reader;
   blocklistCache = null;
 }
+var PEP440 = /^v?(\d+!)?(\d+(?:\.\d+)*)(?:[-_.]?(alpha|a|beta|b|preview|pre|c|rc)[-_.]?(\d+)?)?(?:-(\d+)|[-_.]?(post|rev|r)[-_.]?(\d+)?)?(?:[-_.]?(dev)[-_.]?(\d+)?)?(\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$/;
+var PRE_LETTER = { alpha: "a", a: "a", beta: "b", b: "b", preview: "rc", pre: "rc", c: "rc", rc: "rc" };
+var noLeadingZeros = (n = "0") => n.replace(/^0+(?=\d)/, "");
 function pep440Key(v) {
-  return v.toLowerCase().replace(/^v/, "").replace(/^(\d+(?:\.\d+)*)/, (rel) => rel.split(".").map((n) => n.replace(/^0+(?=\d)/, "")).join(".").replace(/(\.0+)+$/, ""));
+  const lower = v.trim().toLowerCase();
+  const m = lower.match(PEP440);
+  if (!m) return lower.replace(/^v/, "");
+  const [, epoch, release, pre, preN, implicitPost, post, postN, dev, devN, local] = m;
+  const segments = release.split(".").map((n) => noLeadingZeros(n));
+  while (segments.length > 1 && segments[segments.length - 1] === "0") segments.pop();
+  let key = segments.join(".");
+  const epochNumber = noLeadingZeros(epoch?.slice(0, -1));
+  if (epochNumber !== "0") key = `${epochNumber}!${key}`;
+  if (pre) key += PRE_LETTER[pre] + noLeadingZeros(preN);
+  if (implicitPost !== void 0 || post) key += `.post${noLeadingZeros(implicitPost ?? postN)}`;
+  if (dev) key += `.dev${noLeadingZeros(devN)}`;
+  if (local) key += local.replace(/[-_]/g, ".");
+  return key;
 }
 function canonicalVersion(version, ecosystem) {
   if (!version) return void 0;
@@ -2398,6 +2417,7 @@ async function checkOsvAdvisory(name, version, ecosystem) {
   try {
     const known = version !== void 0 && (ecosystem === "pypi" || EXACT_SEMVER.test(version));
     const vulns = await queryOsv(name, known ? version : void 0, osvEcosystem);
+    if (vulns === null) return { blocked: false, timedOut: true };
     const scope = known ? "" : " The version to install is unknown (no exact version in the command), so this advisory may not apply to it.";
     const malware = vulns.find((v) => v.id?.startsWith("MAL-"));
     if (malware) {
@@ -2448,7 +2468,7 @@ function queryOsv(name, version, ecosystem) {
       body.version = version;
     }
     const postData = JSON.stringify(body);
-    const timer = setTimeout(() => resolve3([]), 5e3);
+    const timer = setTimeout(() => resolve3(null), 5e3);
     const req = https.request(
       {
         hostname: "api.osv.dev",
@@ -2483,7 +2503,7 @@ function queryOsv(name, version, ecosystem) {
     req.on("timeout", () => {
       req.destroy();
       clearTimeout(timer);
-      resolve3([]);
+      resolve3(null);
     });
     req.write(postData);
     req.end();
@@ -2494,7 +2514,10 @@ async function checkPackageAge(name, ecosystem, requestedVersion) {
     return { ageHours: null, blocked: false };
   }
   try {
-    const { date: publishDate, notFound } = await fetchPublishDate(name, ecosystem, requestedVersion);
+    const { date: publishDate, notFound, timedOut } = await fetchPublishDate(name, ecosystem, requestedVersion);
+    if (timedOut) {
+      return { ageHours: null, blocked: false, timedOut: true };
+    }
     if (notFound) {
       return { ageHours: null, blocked: false, notFound: true };
     }
@@ -2527,9 +2550,9 @@ function publishDateFromRegistryJson(json, ecosystem, requestedVersion) {
   const doc = json;
   if (!doc) return null;
   if (ecosystem === "pypi") {
-    const exact2 = requestedVersion && /^v?\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?$/i.test(requestedVersion) ? requestedVersion.replace(/^v/, "") : void 0;
-    const norm = pep440Key;
-    const releaseKey = exact2 ? doc.releases?.[exact2] ? exact2 : Object.keys(doc.releases ?? {}).find((k) => norm(k) === norm(exact2)) : void 0;
+    const exact2 = requestedVersion && PEP440.test(requestedVersion.toLowerCase()) ? requestedVersion.replace(/^v/i, "") : void 0;
+    const wanted = exact2 ? pep440Key(exact2) : void 0;
+    const releaseKey = exact2 ? doc.releases?.[exact2] ? exact2 : Object.keys(doc.releases ?? {}).find((k) => pep440Key(k) === wanted) : void 0;
     const version2 = releaseKey ?? doc.info?.version;
     let newest = null;
     for (const file of doc.releases?.[version2] ?? []) {
@@ -2538,7 +2561,8 @@ function publishDateFromRegistryJson(json, ecosystem, requestedVersion) {
     }
     return newest;
   }
-  const exact = requestedVersion && /^v?\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/.test(requestedVersion) ? requestedVersion.replace(/^v/, "") : void 0;
+  const pin = requestedVersion?.replace(/^=+/, "");
+  const exact = pin && /^v?\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/.test(pin) ? pin.replace(/^v/, "") : void 0;
   const tags = doc["dist-tags"] ?? {};
   const tagged = requestedVersion && Object.prototype.hasOwnProperty.call(tags, requestedVersion) ? tags[requestedVersion] : void 0;
   let version = exact && doc.time?.[exact] ? exact : tagged ?? tags.latest;
@@ -2560,8 +2584,9 @@ function fetchPublishDate(name, ecosystem, requestedVersion) {
   return new Promise((resolve3) => {
     const unknown = { date: null, notFound: false };
     const url = ecosystem === "pypi" ? `https://pypi.org/pypi/${encodeURIComponent(name)}/json` : `https://registry.npmjs.org/${encodeURIComponent(name)}`;
+    const late = { ...unknown, timedOut: true };
     const timer = setTimeout(() => {
-      resolve3(unknown);
+      resolve3(late);
     }, 5e3);
     const req = https.get(url, { timeout: 5e3 }, (res) => {
       let data = "";
@@ -2588,7 +2613,7 @@ function fetchPublishDate(name, ecosystem, requestedVersion) {
     req.on("timeout", () => {
       req.destroy();
       clearTimeout(timer);
-      resolve3(unknown);
+      resolve3(late);
     });
   });
 }
@@ -2832,7 +2857,7 @@ function localCheck(name, version, ecosystem, checks = {}) {
     return { unavailable: `local check failed for "${name}": ${errorText(err)}` };
   }
 }
-async function checkInstall(segment, cwd, tool) {
+function checkLocal(segment, cwd, tool) {
   const install = analyzeInstall(segment);
   const asks = asksFor(segment, install, cwd, tool);
   const advisories = [];
@@ -2841,33 +2866,82 @@ async function checkInstall(segment, cwd, tool) {
   const trailingAt = /\S@(?=\s|$)/.test(segment);
   const packages = install.packages.filter((p) => p !== install.localBin || cwd === null || trailingAt || !hasLocalBin(p.name, cwd));
   const faults = [];
+  const lookups = [];
   for (const pkg of packages) {
-    const local = localCheck(pkg.name, pkg.version, ecosystem);
+    const raw = install.named.find((n) => n.pkg === pkg)?.raw ?? "";
+    const exact = ecosystem !== "pypi" || EXACT_PIN.test(pipSpec(raw));
+    let local = localCheck(pkg.name, pkg.version, ecosystem);
+    if (!local.deny && !exact) local = localCheck(pkg.name, void 0, ecosystem);
     if (local.deny) return { asks, advisories, deny: local.deny };
     if (local.warning) advisories.push(local.warning);
     if (local.unavailable) faults.push(local.unavailable);
+    lookups.push({
+      name: pkg.name,
+      ecosystem,
+      // A range is named as typed: litellm@1.0 would read as a pin.
+      shown: exact ? `${pkg.name}${pkg.version ? "@" + pkg.version : ""}` : pipSpec(raw),
+      osvVersion: exact ? pkg.version : void 0,
+      // F15 repair: npm install --tag next x installs the next tag, so age that one.
+      ageVersion: pkg.version ?? install.tag
+    });
   }
   const unpinned = unpinnedPipPackages(segment);
   if (unpinned.length > 0) {
     return { asks, advisories, deny: `PACKAGE SECURITY: Unpinned pip install. Every pip install needs an exact == pin. Unpinned: ${unpinned.join(", ")}. Pin each one, for example ${unpinned[0]}==<version>, with a version at least 7 days old on PyPI.` };
   }
-  for (const pkg of packages) {
-    const raw = install.named.find((n) => n.pkg === pkg)?.raw ?? "";
-    const osvVersion = ecosystem === "pypi" && !EXACT_PIN.test(pipSpec(raw)) ? void 0 : pkg.version;
-    const osvResult = await checkOsvAdvisory(pkg.name, osvVersion, ecosystem);
-    if (osvResult.blocked) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: ${osvResult.warning} Advisory: ${osvResult.advisoryId}. Package: ${pkg.name}${pkg.version ? "@" + pkg.version : ""}. ${OVERRIDE}` };
+  return { asks, advisories, faults, lookups };
+}
+async function runLookup(lookup, into, denied) {
+  const osv = checkOsvAdvisory(lookup.name, lookup.osvVersion, lookup.ecosystem).then((r) => {
+    if (r.blocked) {
+      into.deny = `PACKAGE SECURITY: ${r.warning} Advisory: ${r.advisoryId}. Package: ${lookup.shown}. ${OVERRIDE}`;
+      denied();
+    } else if (r.ask) into.osvAsk = `${r.warning} Advisory: ${r.advisoryId}. Package: ${lookup.shown}. Pin an exact version to check it, or confirm.`;
+    else if (r.warning) into.osvNote = `OSV ADVISORY: ${r.warning}`;
+    return r.timedOut;
+  });
+  const age = checkPackageAge(lookup.name, lookup.ecosystem, lookup.ageVersion).then((r) => {
+    if (r.blocked) {
+      into.deny ??= `PACKAGE SECURITY: ${r.warning} Package: ${lookup.name}. ${OVERRIDE}`;
+      denied();
+    } else if (r.warning) into.ageNote = `PACKAGE ADVISORY: ${r.warning}`;
+    if (r.notFound) into.ageAsk = `Package "${lookup.name}" was not found on the registry (404). Check the name or confirm.`;
+    return r.timedOut;
+  });
+  const [osvLate, ageLate] = await Promise.all([osv, age]);
+  into.unchecked = Boolean(osvLate || ageLate);
+}
+async function runLookups(lookups, budgetMs) {
+  const results = lookups.map(() => ({ unchecked: true }));
+  if (lookups.length === 0 || budgetMs <= 0) return results;
+  let next = 0;
+  let stopped = false;
+  let denied;
+  const firstDeny = new Promise((resolve3) => {
+    denied = () => {
+      stopped = true;
+      resolve3();
+    };
+  });
+  const worker = async () => {
+    while (!stopped && next < lookups.length) {
+      const i = next++;
+      try {
+        await runLookup(lookups[i], results[i], denied);
+      } catch (err) {
+        logGuardError("package-install-guard", err);
+      }
     }
-    if (osvResult.ask) asks.push(`${osvResult.warning} Advisory: ${osvResult.advisoryId}. Package: ${pkg.name}${pkg.version ? "@" + pkg.version : ""}. Pin an exact version to check it, or confirm.`);
-    else if (osvResult.warning) advisories.push(`OSV ADVISORY: ${osvResult.warning}`);
-    const ageResult = await checkPackageAge(pkg.name, ecosystem, pkg.version ?? install.tag);
-    if (ageResult.blocked) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: ${ageResult.warning} Package: ${pkg.name}. ${OVERRIDE}` };
-    }
-    if (ageResult.warning) advisories.push(`PACKAGE ADVISORY: ${ageResult.warning}`);
-    if (ageResult.notFound) asks.push(`Package "${pkg.name}" was not found on the registry (404). Check the name or confirm.`);
-  }
-  return { asks, advisories, faults };
+  };
+  let timer;
+  const deadline = new Promise((resolve3) => {
+    timer = setTimeout(resolve3, budgetMs);
+  });
+  const workers = Array.from({ length: Math.min(LOOKUP_CONCURRENCY, lookups.length) }, worker);
+  await Promise.race([Promise.all(workers), firstDeny, deadline]);
+  stopped = true;
+  clearTimeout(timer);
+  return results;
 }
 async function main() {
   let input;
@@ -2933,16 +3007,30 @@ async function main() {
   const advisories = [];
   const asks = [];
   const faults = /* @__PURE__ */ new Set();
+  const lookups = /* @__PURE__ */ new Map();
+  const deny = (reason) => {
+    logGuardDecision("package-install-guard", input, "deny", reason.replace(/^PACKAGE SECURITY:\s*/, "").split(/\.\s/)[0], { command });
+    outputDeny(reason);
+  };
   for (const { segment, cwd, tool } of checked) {
-    const result = await checkInstall(segment, cwd, tool);
-    if (result.deny) {
-      logGuardDecision("package-install-guard", input, "deny", result.deny.replace(/^PACKAGE SECURITY:\s*/, "").split(/\.\s/)[0], { command });
-      outputDeny(result.deny);
-      return;
-    }
+    const result = checkLocal(segment, cwd, tool);
+    if (result.deny) return deny(result.deny);
     asks.push(...result.asks);
     result.faults?.forEach((f) => faults.add(f));
     advisories.push(...result.advisories);
+    result.lookups?.forEach((l) => lookups.set(JSON.stringify([l.ecosystem, l.name, l.osvVersion, l.ageVersion]), l));
+  }
+  const wanted = [...lookups.values()];
+  const results = await runLookups(wanted, DEADLINE_MS - process.uptime() * 1e3);
+  const networkDeny = results.find((r) => r.deny)?.deny;
+  if (networkDeny) return deny(networkDeny);
+  for (const result of results) {
+    for (const ask of [result.osvAsk, result.ageAsk]) if (ask) asks.push(ask);
+    for (const note of [result.osvNote, result.ageNote]) if (note) advisories.push(note);
+  }
+  const unchecked = [...new Set(wanted.filter((_, i) => results[i].unchecked).map((l) => l.shown))];
+  if (unchecked.length > 0) {
+    asks.push(`${NOT_CHECKED}: ${unchecked.join(", ")}. The OSV or registry lookup did not answer in time (the guard answers within ${DEADLINE_MS / 1e3} seconds). Confirm, or install fewer packages in one command.`);
   }
   if (faults.size > 0) asks.push(blocklistAsk([...faults]));
   const scanText = [command, ...shell.dialects.flatMap((dialect) => decodedTexts(command, dialect))].join("\n");
@@ -2954,8 +3042,8 @@ async function main() {
     asks.push(`Registry or index set in an rc file on disk: ${rcMarkers.join(", ")}. The checks read the public PyPI or npm registry, not this one.`);
   }
   if (asks.length > 0) {
-    const blocklistDown = asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE));
-    const decision = isUnattended(input) || blocklistDown && overrideLockedRun ? "deny" : "ask";
+    const cannotCheck = asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE) || a.startsWith(NOT_CHECKED));
+    const decision = isUnattended(input) || cannotCheck && overrideLockedRun ? "deny" : "ask";
     logGuardDecision("package-install-guard", input, decision, asks[0].split(/\.\s/)[0], { command });
     outputDeny(`PACKAGE SECURITY: ${asks.join(" ")} ${OVERRIDE}`, decision);
     return;
@@ -2970,9 +3058,10 @@ if (!process.env.VITEST && /(^|[\\/])package-install-guard\.(mjs|js|ts)$/.test(p
   main().catch((err) => {
     logGuardError("package-install-guard", err);
     outputContinue();
-  });
+  }).finally(() => process.stdout.write("", () => process.exit(0)));
 }
 export {
+  DEADLINE_MS,
   checkMaliciousPackage,
   checkOsvAdvisory,
   checkOverride,
