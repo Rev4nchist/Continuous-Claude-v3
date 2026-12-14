@@ -656,6 +656,38 @@ test('SKL12: a handled signal drops the carried rows at the start head and at HE
   } finally { restore(); }
 });
 
+// The clock is a seam of the test: no row here reads the wall clock, so machine load cannot change the result.
+const signalDropStubs = (root, startHead) => ({ root, startHead, stopChildren: () => {}, endRow: () => {}, release: () => {}, killTrees: () => {}, exit: () => {} });
+const twoHeads = () => {
+  const repo = makeRepo();
+  const headA = repo.head;
+  git(repo.dir, 'commit', '-q', '--allow-empty', '-m', 'moved while the run was in a gate');
+  return { repo, headA };
+};
+
+test('SKL18: the drops of a handled signal share one deadline: the second head gets only the time that the first one left (CodeRabbit PR 1090, pre-pr.mjs:3052)', async () => {
+  // Breaks when: each drop gets the full lock wait again: two heads then wait twice, and Windows ends node about 5 s after a closed console, before the tree walk.
+  const { handleRunSignal } = await import('./pre-pr.mjs');
+  const { repo, headA } = twoHeads();
+  let clock = 10_000;
+  const waits = [];
+  handleRunSignal(143, { ...signalDropStubs(repo.dir, headA), now: () => clock, drop: ({ lockWaitMs }) => { waits.push(lockWaitMs); clock += 1200; return { ok: true }; } });
+  assert.deepEqual(waits, [1500, 300], 'the first drop may wait 1.5 s, the second only what is left of that');
+});
+
+test('SKL19: with no time left the next head is not dropped and is named on stderr; a wait of 0 is never passed on (decisionDropCarried reads 0 as its 5 s default)', async () => {
+  // Breaks when: a used-up deadline still calls the drop: with a wait of 0 the store then waits its default 5 s, longer than before the deadline.
+  const { handleRunSignal } = await import('./pre-pr.mjs');
+  const { repo, headA } = twoHeads();
+  const headB = git(repo.dir, 'rev-parse', 'HEAD');
+  let clock = 10_000;
+  const tried = [];
+  const warned = [];
+  handleRunSignal(143, { ...signalDropStubs(repo.dir, headA), now: () => clock, warn: (text) => warned.push(text), drop: ({ head }) => { tried.push(head); clock += 1500; return { ok: true }; } });
+  assert.deepEqual(tried, [headA], 'only the first head is tried');
+  assert.match(warned.join('\n'), new RegExp(`could not be dropped.*${headB.slice(0, 7)}: not tried`, 's'));
+});
+
 test('SKL14: a handled signal in the middle of a real run drops the carried rows with no seam but the process actions (seat pre-slot review, must-fix 2)', async () => {
   // Breaks when: runPrePrSteps never sets the run state the handler reads (activeRun), or the default drop (the createRequire load of decisions.mjs, the real store) does not work: SKL12 injects root, startHead and drop, so neither shows there.
   const { tap, read, restore } = await sklStore();
