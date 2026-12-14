@@ -23,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { withLock } from './file-lock.mjs';
 import { makeGit, replaceRefusal } from './stamp-keep-git.mjs';
-import { carryPrepare, localForkMain, seamsOf, voidMarkerOf, writeCarriedStamp } from './stamp-keep.mjs';
+import { carryPrepare, localForkMain, seamsOf, STAMP_MAX_AGE_MS, voidMarkerOf, writeCarriedStamp } from './stamp-keep.mjs';
 
 /** The env var that moves the store (tests). */
 export const DECISIONS_ENV = 'CCV3_DECISIONS_FILE';
@@ -271,10 +271,10 @@ function readStoreStrict(file) {
  * `strict` (opt-in; every old call is unchanged): a store that exists but cannot be read is refused, nothing is written: { ok: false, reason: 'unreadable-store' }.
  * The other writers keep the design of the header: an unreadable store reads as empty and their write repairs it.
  */
-function update(fn, { strict = false } = {}) {
+function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
   mkdirSync(path.dirname(file), { recursive: true });
-  const locked = withLock(file, {}, () => {
+  const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
     let store;
     if (strict) {
       const read = readStoreStrict(file);
@@ -591,8 +591,11 @@ export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: 
       // The marker is read again right before the rows move, after all git work (counsel T4-B): a pre-pr run that could not take the stamp lock voids this stamp.
       const marker = voidMarkerOf(prep.stampFile);
       if (marker && !(Date.parse(prep.stamp.at) > marker.at)) return { ok: false, reason: 'predicate: the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void)' };
+      const now = (D.now ?? Date.now)(); // `now` is a test seam (inside node --test only): time passes while a lock is waited for
+      // CodeRabbit round 1 (decisions.mjs:595): a stamp a few seconds under 24 hours old at the pre-lock read can be older when the locks are won. The stamp time is never renewed, so it is read again here.
+      // This check sits above the creation of the `carries` section, so a refusal leaves the store as it was (seat pre-slot review).
+      if (!(now - Date.parse(prep.stamp.at) <= STAMP_MAX_AGE_MS)) return { ok: false, reason: 'predicate: the stamp turned 24 hours old while the carry waited for the locks' };
       const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
-      const now = Date.now();
       const todo = [];
       for (const step of CARRY_STEPS) {
         const from = idOf({ step, key, head: fromHead });
@@ -605,7 +608,7 @@ export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: 
       }
       if (todo.length === 0) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: true, carried: [] }; }
       const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, ...parseKey(key), from: fromHead, to: toHead, steps: todo.map((x) => x.step), merges: prep.merges, main: prep.mainSha });
-      if (logged.ok !== true) return { ok: false, reason: `carry-log: ${logged.reason}` };
+      if (logged.ok !== true) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: false, reason: `carry-log: ${logged.reason}` }; } // no empty carries section in a store the carry did not change (seat re-review, nit 4)
       for (const x of todo) {
         carries[x.from] = { ...x.row, carriedTo: toHead, carriedAt: new Date(now).toISOString() };
         store.decisions[x.to] = { ...x.row, carriedFrom: fromHead };
@@ -614,6 +617,7 @@ export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: 
       return { ok: true, carried: todo.map((x) => x.step) };
     }, { strict: true });
     if (!moved.ok) return moved;
+    D.afterStore?.(); // test seam: a word of Dave lands between the store update and the stamp write
     if (D.crashAfter === 'store') return { ok: false, reason: 'stopped after the store update (test)' };
     // Seat review, item D: a stamp that cannot be written after the rows moved must not leave the Land tap at the new head and the stamp at the old one. The rows go back.
     try {
@@ -635,23 +639,42 @@ export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: 
 function undoCarry({ key, fromHead, toHead, steps, err }) {
   const what = `stamp-write: the stamp could not be written (${String(err?.message ?? err).split('\n')[0]})`;
   let undone;
+  // CodeRabbit round 1 (decisions.mjs:646 and :654): a tap that Dave records at the old head while the stamp write fails is newer than the archived row and stays. The reason names, per step,
+  // what is back at the old head, what was kept because a newer tap stands there, and what could not be restored (the saved row is gone).
+  const restored = [];
+  const keptNewer = [];
+  const copyGone = [];
+  const gone = [];
   try {
     undone = update((store) => {
       for (const step of steps) {
         const from = idOf({ step, key, head: fromHead });
         const to = idOf({ step, key, head: toHead });
         const kept = store.carries?.[from];
-        if (!kept || store.decisions[to]?.carriedFrom !== fromHead) continue;
+        // Seat pre-slot review, must-fix 1: a row goes back only when the copy of the failed carry at the new head is still there and is deleted now. A copy that is already gone was dropped by a
+        // failing pre-pr or replaced by a fresh tap: the saved row stays archived (as on main), or the keep-less rule would break and a Land tap would be live again at the old head.
+        if (store.decisions[to]?.carriedFrom !== fromHead) { copyGone.push(step); continue; }
+        delete store.decisions[to];
+        if (store.decisions[from]) { keptNewer.push(step); if (kept) delete store.carries[from]; continue; }
+        if (!kept) { gone.push(step); continue; }
         const { carriedTo: _t, carriedAt: _a, ...row } = kept;
         store.decisions[from] = row;
-        delete store.decisions[to];
         delete store.carries[from];
+        restored.push(step);
       }
       if (isPlain(store.carries) && Object.keys(store.carries).length === 0) delete store.carries;
       return { ok: true };
     }, { strict: true });
   } catch (e) { undone = { ok: false, reason: String(e?.message ?? e) }; }
-  if (undone?.ok === true) return `${what}; the rows are back at the old head: run --carry again`;
+  if (undone?.ok === true) {
+    const parts = [];
+    if (restored.length) parts.push(`back at the old head: ${restored.join(', ')}`);
+    if (keptNewer.length) parts.push(`kept as it is (a newer tap stands at the old head): ${keptNewer.join(', ')}`);
+    if (copyGone.length) parts.push(`not restored (the copy at the new head was already gone): ${copyGone.join(', ')}; tap again if you need it`);
+    if (gone.length) parts.push(`not restored (the saved row is gone): ${gone.join(', ')}; tap again at the old head`);
+    if (parts.length === 0) parts.push('no row had moved: nothing to put back'); // a stamp-only carry
+    return `${what}; ${parts.join('; ')}; run --carry again`;
+  }
   const dropped = decisionDropCarried({ head: toHead });
   return `${what}; the rows could not be put back (${undone?.reason ?? 'no answer'}), ${dropped.ok ? 'the carried rows at the new head were dropped' : `the drop failed too (${dropped.reason})`}: tap again at the new head, or run --carry again`;
 }
@@ -661,7 +684,7 @@ function undoCarry({ key, fromHead, toHead, steps, err }) {
  * that head FAILs or cannot write the stamp (counsel E-1): a carried review pick or Land tap must not outlive a failing run at the head it was carried to. A row that Dave tapped at that head
  * has no `carriedFrom` and stays.
  */
-export function decisionDropCarried({ head } = {}) {
+export function decisionDropCarried({ head, lockWaitMs = null } = {}) {
   if (!/^[0-9a-f]{40}$/i.test(String(head))) return { ok: false, reason: 'bad-head' };
   const h = String(head).toLowerCase();
   const carriedAt = (store) => Object.keys(store.decisions).filter((id) => id.split('\n')[2] === h && isText(store.decisions[id]?.carriedFrom));
@@ -672,7 +695,7 @@ export function decisionDropCarried({ head } = {}) {
     const ids = carriedAt(store);
     for (const id of ids) delete store.decisions[id];
     return { ok: true, dropped: ids.length };
-  }, { strict: true });
+  }, { strict: true, lockWaitMs }); // a handled signal passes a short wait (pre-pr.mjs handleRunSignal): the process ends soon
 }
 
 /** The open offers: [{ nonce, step, key, head, tree, cwd, spec, labels, at }]. The AskUserQuestion hook matches an answer against them. */
