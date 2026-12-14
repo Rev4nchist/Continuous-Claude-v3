@@ -72,7 +72,7 @@ These commands are never intercepted:
 | Layer | Check | Source | Speed | Action on Fail |
 |-------|-------|--------|-------|---------------|
 | 1 | **Typosquat detection** — misspelling of a popular package? | Local curated list + Levenshtein | <1ms | BLOCK |
-| 2 | **Known-malicious blocklist** — confirmed compromised package/version? | Local `dist/malicious-packages.json`, read at the first pypi or npm check | about 11ms once (1.2 MB: read 3ms, parse 8ms) | BLOCK. ASK when the file is missing, unreadable or not a blocklist |
+| 2 | **Known-malicious blocklist** — confirmed compromised package/version? | Local `dist/malicious-packages.json`, read at the first pypi or npm check | about 70ms once (4.2 MB: read, parse and index 70 to 74ms, measured 12-14) | BLOCK. ASK when the file is missing, unreadable or not a blocklist |
 | 3 | **OSV.dev real-time query** — malware advisory (MAL-) or CRITICAL CVE? | Google OSV API (no auth) | ~300ms | BLOCK (MAL-/CRITICAL), WARN (HIGH) |
 | 4 | **Package age** — published <24h ago? <7d ago? | PyPI/npm registry API | ~500ms | BLOCK (<24h), WARN (<7d) |
 
@@ -121,7 +121,7 @@ node scripts/update-blocklist.mjs --apply --rebuild   # Write + rebuild hooks + 
 
 This fetches from:
 - GitHub Advisory API — npm malware advisories (`type=malware`)
-- GitHub Advisory API — PyPI critical CVEs (`type=reviewed, severity=critical`)
+- GitHub Advisory API — PyPI malware advisories (`type=malware`, `ecosystem=pip`)
 
 Requires `gh` CLI authenticated (`gh auth status`).
 
