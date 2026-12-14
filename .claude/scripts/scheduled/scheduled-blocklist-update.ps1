@@ -18,7 +18,8 @@
   2. git worktree add --detach %TEMP%\blocklist-update-<pid> <Remote>/<Branch>
   3. Link the primary checkout's .claude/hooks/node_modules into the worktree (junction).
   4. node scripts/update-blocklist.mjs --apply, then npm run build in .claude/hooks.
-  5. If malicious-packages.json or dist/package-install-guard.mjs changed: commit them and
+  5. If malicious-packages.json, dist/malicious-packages.json (the copy the live guard reads), the build manifest or
+     dist/package-install-guard.mjs changed: commit them and
      git push <Remote> HEAD:refs/heads/<Branch>. If nothing changed, skip only this step.
      The build is slow, so <Remote>/<Branch> can move before the push. A rejected push is handled so:
      git fetch <Remote> <Branch>. If the tip did not move since this attempt started, exit 1 at once
@@ -97,7 +98,8 @@ function Invoke-Attempt {
 
   # A failed add (an index.lock, say) would leave nothing staged and read as "no changes": check it.
   # The build manifest hashes the json (write-build-inputs.mjs), so a blocklist change changes it: stage it too.
-  $addOut = & git add -- .claude/hooks/src/shared/malicious-packages.json .claude/hooks/dist/package-install-guard.mjs .claude/hooks/dist/.build-inputs.json 2>&1
+  # The guard reads dist/malicious-packages.json at run time (hook-hotpath-cuts item 3): stage that copy, or the live guard keeps yesterday's list.
+  $addOut = & git add -- .claude/hooks/src/shared/malicious-packages.json .claude/hooks/dist/malicious-packages.json .claude/hooks/dist/package-install-guard.mjs .claude/hooks/dist/.build-inputs.json 2>&1
   if ($LASTEXITCODE -ne 0) { Log "[ERROR] git add failed: $addOut"; return 1 }
   & git diff --cached --quiet
   if ($LASTEXITCODE -eq 0) { Log 'No blocklist changes detected; nothing to commit or push'; return 0 }
