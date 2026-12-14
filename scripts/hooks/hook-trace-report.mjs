@@ -65,16 +65,18 @@ export function summarize(rows, by = []) {
   return [...groups.values()].map(({ key, rows: g }) => {
     const dur = g.map((r) => r.durationMs).filter(Number.isFinite);
     const startup = g.map((r) => r.startupMs).filter(Number.isFinite);
+    // Card hook-hotpath-cuts item 6: CPU time (user plus system) from the rows that carry both fields; an older row or a null field does not count.
+    const cpu = g.filter((r) => Number.isFinite(r.cpuUserMs) && Number.isFinite(r.cpuSysMs)).map((r) => r.cpuUserMs + r.cpuSysMs);
     const out = {};
     for (const r of g) out[r.out ?? 'none'] = (out[r.out ?? 'none'] ?? 0) + 1;
     const errors = g.filter((r) => (Number.isFinite(r.code) ? r.code !== 0 : r.exitCode !== 0)).length;
-    return { key, n: g.length, p50: percentile(dur, 50), p95: percentile(dur, 95), max: percentile(dur, 100), startupP50: percentile(startup, 50), errPct: Math.round((100 * errors) / g.length), out };
+    return { key, n: g.length, p50: percentile(dur, 50), p95: percentile(dur, 95), max: percentile(dur, 100), startupP50: percentile(startup, 50), cpuP50: percentile(cpu, 50), errPct: Math.round((100 * errors) / g.length), out };
   }).sort((a, b) => (b.p95 ?? 0) - (a.p95 ?? 0));
 }
 
 function render(summary, by) {
-  const head = ['name', ...by, 'n', 'p50', 'p95', 'max', 'startup-p50', 'err', 'out'];
-  const lines = summary.map((s) => [...s.key, s.n, fmt(s.p50), fmt(s.p95), fmt(s.max), fmt(s.startupP50), `err ${s.errPct}%`,
+  const head = ['name', ...by, 'n', 'p50', 'p95', 'max', 'startup-p50', 'cpu-p50', 'err', 'out'];
+  const lines = summary.map((s) => [...s.key, s.n, fmt(s.p50), fmt(s.p95), fmt(s.max), fmt(s.startupP50), fmt(s.cpuP50), `err ${s.errPct}%`,
     Object.entries(s.out).sort().map(([k, v]) => `${k}:${v}`).join(' ')].map(String));
   const widths = head.map((h, i) => Math.max(h.length, ...lines.map((l) => l[i].length)));
   const pad = (cells) => cells.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd();
