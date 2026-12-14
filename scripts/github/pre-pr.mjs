@@ -118,6 +118,7 @@
  * Known limits: the stamp and the hook stop an accident, not a forged stamp or a PR opened another way.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -1332,17 +1333,25 @@ export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
  * Removes the stamp under its lock (card prepr-stamp-disjoint-merge). True when there is no stamp after the call; false when the lock stayed held (or any error), so the caller
  * can say the old stamp stands. A refused head keeps no valid stamp today because the gate hook compares heads; the carry (stamp-keep.mjs) would be the only way to move one.
  */
-export function removeStampLocked(stampPath) {
+export function removeStampLocked(stampPath, info = {}) {
   try {
     if (!existsSync(stampPath)) return true;
     for (let attempt = 0; attempt < 2; attempt += 1) { // a carry holds the lock for a moment: one more wait before the old stamp is reported as standing
       const done = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { if (existsSync(stampPath)) unlinkSync(stampPath); clearVoidMarker(stampPath); return { ok: true }; });
       if (done?.ok === true) return true;
     }
-    writeVoidMarker(stampPath); // the old stamp could not be removed: the marker makes the gate hook refuse it (counsel T4, fail closed)
+    info.markerDown = writeVoidMarker(stampPath); // the old stamp could not be removed: the marker makes the gate hook refuse it (counsel T4, fail closed)
     return false;
-  } catch { writeVoidMarker(stampPath); return false; }
+  } catch { info.markerDown = writeVoidMarker(stampPath); return false; }
 }
+
+/**
+ * The text an early refusal adds when removeStampLocked returned false (CodeRabbit pre-pr.mjs:1342). `info.markerDown` is the result of the void marker write: when it is false too,
+ * nothing voids the old stamp, and the refusal says so (the run path says the same in its stamp-lock row).
+ */
+const stampNotRemovedText = (info) => (info?.markerDown === false
+  ? 'the stamp lock is held and the void marker could not be written either: the old stamp may still stand. Run pre-pr again, or tell the seat'
+  : 'the stamp lock is held: the old stamp was not removed');
 
 /** How long a stamp write or removal waits for `<stamp>.lock`: 12 s (a carry holds it for about a second); PRE_PR_STAMP_LOCK_WAIT_MS sets it for a test. */
 export function stampLockWaitMs() {
@@ -2580,10 +2589,13 @@ export async function dropCarriedAtHeads(heads, { drop } = {}) {
 /** The FAIL text for a drop that failed (shared by the run and the early stops). */
 export const carriedDropFailText = (failed) => `the carried review pick and Land tap could not be dropped (${failed.join('; ')}): one may still stand at that head. Run pre-pr again, or tell the seat`;
 
-/** The early stops of main() (summary, run-2 tap): the stamp is already removed; the carried rows at the current HEAD go too. Returns the FAIL result, with the drop failure in its detail when the drop fails. */
-export async function dropCarriedOnEarlyFail({ root, earlyFail, drop } = {}) {
+/**
+ * The early stops of main() (summary, run-2 tap): the stamp is already removed; the carried rows at the head that failed (`startHead`) and at the current HEAD go. The stamp removal can wait
+ * for a lock for seconds, and HEAD can move meanwhile (CodeRabbit pre-pr.mjs:2586). Returns the FAIL result, with the drop failure in its detail when the drop fails.
+ */
+export async function dropCarriedOnEarlyFail({ root, earlyFail, drop, startHead = null } = {}) {
   const headRun = makeGit(root)(['rev-parse', 'HEAD']);
-  const dropped = await dropCarriedAtHeads([headRun.status === 0 ? headRun.stdout.trim() : null], { drop });
+  const dropped = await dropCarriedAtHeads([startHead, headRun.status === 0 ? headRun.stdout.trim() : null], { drop });
   return dropped.ok ? earlyFail : { ...earlyFail, detail: `${earlyFail.detail} (also: ${carriedDropFailText(dropped.failed)})` };
 }
 
@@ -2592,12 +2604,16 @@ export async function runPrePr(opts) {
   try { return await runPrePrSteps(opts, ctl); } catch (err) {
     // Seat review, item C: a throw (resolveConfig, a log write, a step) ends the run with no result, so the failing-run drop never ran. The carried rows at HEAD go now and the error goes on.
     try {
+      // The head the run started on (ctl.head) and the head the repo has now: HEAD can move during a run (CodeRabbit pre-pr.mjs:2596).
       const headRun = (opts?.git ?? makeGit(opts?.root))(['rev-parse', 'HEAD']);
-      const dropped = await dropCarriedAtHeads([headRun.status === 0 ? headRun.stdout.trim() : null], { drop: opts?.dropCarried });
+      const dropped = await dropCarriedAtHeads([ctl.head, headRun.status === 0 ? headRun.stdout.trim() : null], { drop: opts?.dropCarried });
       if (!dropped.ok && err instanceof Error) err.message = `${err.message} (also: ${carriedDropFailText(dropped.failed)})`;
     } catch { /* the original error is the one to report */ }
     throw err;
-  } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
+  } finally {
+    if (ctl.cr && !ctl.cr.done) killActiveCr();
+    activeRun = null; // the run is over: a late signal must not drop rows for a head this process no longer runs on (seat pre-slot review, should-fix)
+  }
 }
 
 /** The step result of a review that started early, with its wall time from its start to the moment it settled (cr.t1), not to this await after the gates. */
@@ -2637,6 +2653,8 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   const measureAsync = async (fn) => { const t0 = performance.now(); const r = await fn(); if (r && typeof r === 'object') durations.set(r, Math.round(performance.now() - t0)); return r; };
   const headRun = git(['rev-parse', 'HEAD']);
   const head = headRun.status === 0 ? headRun.stdout.trim() : null;
+  if (ctl) ctl.head = head; // the head this run started on: the catch in runPrePr drops the carried rows there too (CodeRabbit pre-pr.mjs:2596)
+  activeRun = { root, head }; // read by the signal handler (handleRunSignal): a handled signal drops the carried rows at this head and at HEAD (CodeRabbit pre-pr.mjs:3023-3031)
   const branch = git(['branch', '--show-current']).stdout.trim();
   // The fetch comes first: the config is read after it, so the stricter rule sees the fork/main that the fetch brought (coord-cap-override PR A).
   // An app compares with its contract remote and runs the CodeRabbit CLI only when the contract says so.
@@ -2986,6 +3004,69 @@ export function endRowAtExit(code, { state = runLog, lock = LIVE_LOCK, now = Dat
  */
 let activeCr = null;
 
+/** The root and the start head of the run in this process, or null: set by runPrePrSteps, read by the signal handler (handleRunSignal). */
+let activeRun = null;
+
+/** How long a handled signal waits for the decision store lock when it drops carried rows. Windows ends node about 5 s after CTRL_CLOSE, and the tree walk comes after the drop. */
+const SIGNAL_DROP_LOCK_WAIT_MS = 1500;
+
+/** How long a handled signal waits for `git rev-parse HEAD`. */
+const SIGNAL_GIT_TIMEOUT_MS = 1000;
+
+/** The HEAD of `root` for the signal drop, or null: no folder, a timeout, a git error or a throw. Never throws. `run` is a test seam (spawnSync). */
+export function signalHeadNow(root, run = spawnSync) {
+  try {
+    if (!root) return null;
+    const r = run('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: SIGNAL_GIT_TIMEOUT_MS });
+    return r?.status === 0 && !r.error ? String(r.stdout).trim() : null;
+  } catch { return null; }
+}
+
+/**
+ * The carried rows (a review pick and a Land tap that a carry moved to a head) must not outlive a run that a handled signal ends (CodeRabbit pre-pr.mjs:3023-3031). Synchronous, bounded by the
+ * lock wait above, and it never throws: the caller is a signal handler. The heads are the head the run started on and the HEAD now. A drop that fails is named on stderr, never swallowed.
+ * `d` holds the seams of a test: root, startHead, drop ({ head }) => { ok, reason }, warn (text) => void.
+ */
+function dropCarriedForSignal(d = {}) {
+  const root = d.root ?? activeRun?.root ?? null;
+  const startHead = d.startHead ?? activeRun?.head ?? null;
+  const warn = d.warn ?? ((text) => { try { process.stderr.write(`${text}\n`); } catch { /* no stderr */ } });
+  const current = signalHeadNow(root); // bounded to 1 s: a hung git must not hold the handler (seat re-review, nit 1)
+  const heads = [...new Set([startHead, current].filter((h) => /^[0-9a-f]{40}$/i.test(String(h ?? ''))).map((h) => String(h).toLowerCase()))];
+  if (heads.length === 0) return;
+  let drop = d.drop;
+  if (!drop) {
+    try {
+      const dec = createRequire(import.meta.url)('./lib/decisions.mjs');
+      drop = ({ head }) => dec.decisionDropCarried({ head, lockWaitMs: SIGNAL_DROP_LOCK_WAIT_MS });
+    } catch (err) { warn(`pre-pr: ${carriedDropFailText([`the decision store did not load: ${String(err?.message ?? err).split('\n')[0]}`])}`); return; }
+  }
+  const failed = [];
+  let lockRefused = false;
+  for (const head of heads) {
+    if (lockRefused) { failed.push(`${head.slice(0, 7)}: not tried, the store lock was refused for the first head and the process ends soon`); continue; }
+    let r;
+    try { r = drop({ head }); } catch (err) { r = { ok: false, reason: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
+    if (r?.ok !== true) failed.push(`${head.slice(0, 7)}: ${r?.reason ?? 'no answer'}`);
+    if (r?.ok !== true && r?.reason === 'lock') lockRefused = true; // each further try would wait for the same lock again
+  }
+  if (failed.length > 0) warn(`pre-pr: ${carriedDropFailText(failed)}`);
+}
+
+/**
+ * What a handled signal does (SIGINT, SIGTERM, SIGHUP, SIGBREAK). The old order stays (seat ruling 11:56, card coord-prepr-close-in-gate): 1. the live children by pid, 2. the END row and the lock
+ * (file work, milliseconds), then the carried-row drop (bounded, never throws), 3. the tree walk, then the exit. `d` holds the seams of a test: the five actions, exit and the drop seams.
+ */
+export function handleRunSignal(code, d = {}) {
+  const { stopChildren = stopLiveChildren, endRow = endRowAtExit, release = () => releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }), killTrees = () => { killActiveCr(); killActiveGates(); }, exit = (c) => process.exit(c) } = d;
+  stopChildren();
+  endRow(code);
+  try { release(); } catch { /* the store is gone */ }
+  try { dropCarriedForSignal(d); } catch { /* a drop never stops the exit */ }
+  killTrees();
+  exit(code);
+}
+
 /**
  * Stop the live CodeRabbit child and its process tree, then forget it. Returns false when none runs. Never throws: the caller
  * is a signal handler and must reach process.exit. killer is a test seam.
@@ -3009,9 +3090,11 @@ export function killActiveCr(killer = (c) => killTree(c.pid)) {
  * The 'exit' handler stops the same children again and frees the lock if the handler did not. Before this function runs no handler
  * exists, so a signal ends the process at once and a lock written by then stays. The next acquire drops it (dead pid).
  */
-export function installRunLockHandlers() {
+export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
+  const installed = [];
+  const on = (event, listener) => { process.on(event, listener); installed.push([event, listener]); };
   // An error exit, or any exit with a review alive, must stop the review first: a review left alone costs a slot and its output is lost.
-  process.on('exit', (code) => {
+  on('exit', (code) => {
     try { killActiveCr(); } catch { /* the child may be gone already */ }
     try { killActiveGates(); } catch { /* the child may be gone already */ }
     endRowAtExit(code); // START with no END (exit 3, a signal): one ERROR row, so the seat's END check never reads an open run
@@ -3020,17 +3103,13 @@ export function installRunLockHandlers() {
   // SIGHUP: a closed terminal (CTRL_CLOSE on Windows). SIGBREAK: Ctrl+Break, Windows only (128 + 21).
   const signals = [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(process.platform === 'win32' ? [['SIGBREAK', 149]] : [])];
   for (const [signal, code] of signals) {
-    process.on(signal, () => {
-      // Order (seat ruling 11:56, card coord-prepr-close-in-gate): Windows ends node about 5 s after CTRL_CLOSE and the tree walk reads the process
-      // table for about 5 s. So: 1. the live children by pid (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
-      stopLiveChildren();
-      endRowAtExit(code);
-      try { releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }); } catch { /* the store is gone */ }
-      killActiveCr();
-      killActiveGates();
-      process.exit(code);
-    });
+    // Order (seat ruling 11:56, card coord-prepr-close-in-gate): Windows ends node about 5 s after CTRL_CLOSE and the tree walk reads the process
+    // table for about 5 s. So: 1. the live children by pid (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
+    // The carried-row drop sits between 2 and 3 (handleRunSignal).
+    on(signal, () => handle(code));
   }
+  // The seam and the undo are for a test (SKL15): the CLI installs once and never removes them.
+  return () => { for (const [event, listener] of installed) process.off(event, listener); };
 }
 
 /** Stop the live CodeRabbit child and the live gate children by their own pid at once: a POSIX child leads a process group, so its group goes with it. Never throws. */
@@ -3067,8 +3146,9 @@ export function summaryBeforeLock({ root, base = 'main', config, readFile = read
   const summary = summaryCheck({ root, head, branch, base, git, mode: cfg.pre_pr?.summary_mode === 'fail' ? 'fail' : 'note' });
   if (summary.result.status !== 'FAIL') return null;
   const stampPath = path.join(root, STAMP_REL);
-  const removed = removeStampLocked(stampPath);
-  if (!removed) summary.result = { ...summary.result, detail: `${summary.result.detail} (the stamp lock is held: the old stamp was not removed)` };
+  const info = {};
+  const removed = removeStampLocked(stampPath, info);
+  if (!removed) summary.result = { ...summary.result, detail: `${summary.result.detail} (${stampNotRemovedText(info)})` };
   try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results: [summary.result], durations: new WeakMap(), runId: randomUUID(), now, branch, head, base })); } catch { /* a log problem never changes the verdict */ }
   return summary.result;
 }
@@ -3089,8 +3169,9 @@ export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract
   const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps });
   if (run2.needed !== true || run2.tapped) return null;
   // A run that is refused removes the stamp, and so does this stop before the lock (seat carry from PR 1032): an old stamp never stands for a refused head.
-  const removed = removeStampLocked(path.join(root, STAMP_REL));
-  return result('coderabbit', 'FAIL', `${noRun2TapText()}${removed ? '' : ' (the stamp lock is held: the old stamp was not removed)'}`);
+  const info = {};
+  const removed = removeStampLocked(path.join(root, STAMP_REL), info);
+  return result('coderabbit', 'FAIL', `${noRun2TapText()}${removed ? '' : ` (${stampNotRemovedText(info)})`}`);
 }
 
 /**
@@ -3155,10 +3236,12 @@ async function main() {
   const capOverride = capOverrideOfArgs(args, root);
   const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
+  const startHeadRun = makeGit(root)(['rev-parse', 'HEAD']); // the head the early checks run on: the stamp removal can wait for a lock while HEAD moves (CodeRabbit pre-pr.mjs:2586)
+  const startHead = startHeadRun.status === 0 ? startHeadRun.stdout.trim() : null;
   const summaryFail = summaryBeforeLock({ root, base });
   const earlyStop = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
-  // Counsel T1-C: the stamp is gone on an early stop; a review pick or Land tap that a carry moved to this HEAD goes too.
-  const earlyFail = earlyStop ? await dropCarriedOnEarlyFail({ root, earlyFail: earlyStop }) : null;
+  // Counsel T1-C: the stamp is gone on an early stop; a review pick or Land tap that a carry moved to this head, or to HEAD now, goes too.
+  const earlyFail = earlyStop ? await dropCarriedOnEarlyFail({ root, earlyFail: earlyStop, startHead }) : null;
   if (earlyFail) {
     if (args.includes('--json')) { // one document, the shape of every other run
       const g = makeGit(root);

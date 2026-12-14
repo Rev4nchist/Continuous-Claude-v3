@@ -120,7 +120,7 @@ function deps(over: { stamp?: string | null; remotes?: string; gitFail?: boolean
   };
 }
 
-const input = (command: string, extra: Record<string, unknown> = {}) => ({ tool_name: 'Bash', tool_input: { command }, cwd: ROOT, ...extra });
+const input = (command: string, extra: Record<string, unknown> = {}) => ({ session_id: 'test-session', tool_name: 'Bash', tool_input: { command }, cwd: ROOT, ...extra });
 
 // Every create names the default body file: the hook allows a create only when it can hash the body.
 const CREATE = [

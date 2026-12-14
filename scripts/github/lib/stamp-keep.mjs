@@ -23,7 +23,7 @@ import { makeGit, replaceRefusal } from './stamp-keep-git.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_ROOT = path.resolve(HERE, '..', '..', '..');
 export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
-const STAMP_MAX_AGE_MS = 24 * 3600 * 1000;
+export const STAMP_MAX_AGE_MS = 24 * 3600 * 1000; // decisions.mjs reads the same limit again inside the locks
 const FUTURE_SLACK_MS = 5 * 60 * 1000; // the same slack as pre-pr-gate.ts
 const MAX_MERGES = 10;
 const PREDICATE_DEADLINE_MS = 120_000; // the heavy read-only predicate runs BEFORE any lock; past the deadline the carry refuses
@@ -283,6 +283,8 @@ export function stampKeep({ stamp, head, cwd, bodySha, mainSha: preRead, rootOfS
   const externals = typeof pre?.buildInputExternals === 'function' ? pre.buildInputExternals(top.stdout.trim()) : [];
   const always = new Set(alwaysGates.map((g) => g.id));
   const ran = new Set((stamp.results ?? []).map((r) => /^gate:(.+)$/.exec(String(r?.step))?.[1]).filter(Boolean));
+  // gatesFor drops a gate that needs a touched test path (opc-pytest has appendTouched) when main touches no such file. The carry is still safe, but only because the opc-lint surface
+  // shares the glob opc/**: any main change under opc/ selects opc-ruff and opc-mypy, and a stamp that ran opc-pytest ran both. SK69 and SK69b pin this: narrow that glob and SK69 fails.
   const fromMain = gf(M, externals, null).filter((g) => !always.has(g.id) && (g.scope ?? 'tree') === 'tree' && ran.has(g.id));
   if (fromMain.length) return no(`main selects a gate the stamp ran: ${fromMain.map((g) => g.id).join(', ')}`);
   const fromCard = gf(C, externals, null).filter((g) => !always.has(g.id) && !ran.has(g.id));
