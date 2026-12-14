@@ -2,7 +2,7 @@
 // multi-megabyte list itself (ConvertTo-Json would reformat it).
 //
 //   node blocklist-gate.mjs merge <worktree> <baseSha> <branchSha> <mainSha>
-//   node blocklist-gate.mjs check <worktree> <mainSha> <startListFile> <overlayPath> <protectedNamesFile|-> <statsFile>
+//   node blocklist-gate.mjs check <worktree> <mainSha> <startListFile> <overlayPath> <protectedNamesFile|-> <statsFile> <guardListFile>
 //   node blocklist-gate.mjs dist  <worktree>
 //   node blocklist-gate.mjs body  <statsFile> <mainSha> <headSha> <outFile>
 //
@@ -40,7 +40,8 @@ function merge(worktree, baseSha, branchSha, mainSha) {
       const all = raised(was, record);
       if (was !== undefined && !more.length && !all) continue;
       const now = own(main[eco], name);
-      if (now === undefined) { main[eco][name] = record; continue; }
+      // defineProperty: a plain assignment drops a key named __proto__.
+      if (now === undefined) { Object.defineProperty(main[eco], name, { value: record, enumerable: true, writable: true, configurable: true }); continue; }
       if (all) now.blocked_all = true;
       if (more.length) now.blocked_versions = [...new Set([...versions(now), ...more])];
     }
@@ -78,13 +79,26 @@ function protectedNames(worktree, file) {
   return { npm: new Set(names.npm.map((n) => norm(n, 'npm'))), pypi: new Set(names.pypi.map((n) => norm(n, 'pypi'))) };
 }
 
-function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile) {
+/** The list the guard reads. Unreadable reads as empty, so the overlay then holds the whole list. */
+function guardList(file) {
+  try {
+    const list = readJson(file);
+    if (ECOSYSTEMS.every((eco) => list[eco] && typeof list[eco] === 'object')) return list;
+    throw new Error('it has no npm and pypi objects');
+  } catch (err) {
+    console.log(`[WARN] cannot read the guard list ${file} (${err.message}): the overlay holds the whole list`);
+    return { npm: {}, pypi: {} };
+  }
+}
+
+function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile, guardListFile) {
   const after = readJson(join(worktree, SRC));
   const main = listAt(worktree, mainSha);
   mustKeep(main, after, 'main');
   // The list as the updater found it: after a merge, so an entry that main removed is not counted as lost.
   mustKeep(readJson(startFile), after, 'the list before the update');
   const common = protectedNames(worktree, namesFile);
+  const guard = guardList(guardListFile);
   const overlay = { npm: {}, pypi: {} };
   const stats = { added: 0, raised: 0, removed: 0, held: [] };
   for (const eco of ECOSYSTEMS) {
@@ -92,15 +106,22 @@ function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile) 
       const was = own(main[eco], name);
       const more = added(was, record);
       const all = raised(was, record);
-      if (!more.length && !all) continue;
-      stats[was === undefined ? 'added' : 'raised'] += 1;
+      // A common package: a block of every version that main does not have waits for review, a block of named
+      // versions does not. The counts and this rule compare with main.
+      const hold = all && common[eco].has(norm(name, eco));
+      if (more.length || all) {
+        stats[was === undefined ? 'added' : 'raised'] += 1;
+        if (hold) stats.held.push(`${eco}:${name}`);
+      }
+      // What goes into the overlay compares with the guard's list: a reviewed entry not yet synced is in it.
+      const seen = own(guard[eco], name);
+      const fresh = added(seen, record);
+      if (!fresh.length && !raised(seen, record)) continue;
       let entry = record;
-      // A common package: a block of every version waits for review, a block of named versions does not.
-      if (all && common[eco].has(norm(name, eco))) {
-        stats.held.push(`${eco}:${name}`);
-        if (!more.length) continue;
+      if (hold) {
+        if (!fresh.length) continue;
         const { blocked_all: _held, ...rest } = record;
-        entry = { ...rest, blocked_versions: more };
+        entry = { ...rest, blocked_versions: fresh };
       }
       Object.defineProperty(overlay[eco], name, { value: entry, enumerable: true });
     }

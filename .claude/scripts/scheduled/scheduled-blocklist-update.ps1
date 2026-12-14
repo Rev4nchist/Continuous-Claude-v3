@@ -17,21 +17,25 @@
   1. git fetch <Remote> <Branch>, and auto/blocklist when the remote has it.
   2. git worktree add --detach %TEMP%\blocklist-update-<pid> <Remote>/<Branch>
   3. Link the primary checkout's .claude/hooks/node_modules into the worktree (junction).
-  4. When auto/blocklist holds commits that <Branch> lacks: every commit must be the job's
-     ([HUMAN-COMMIT] stops it) and only the three list files may differ ([GATE]). The job continues
-     on that branch and merges <Branch> into it. Otherwise it starts from <Branch>.
-  5. node scripts/update-blocklist.mjs --apply, then the gate: nothing removed or weakened.
-  6. Write the overlay (the entries <Branch> lacks) for the guard to read. A whole-package block of a
-     common name is left out and named in the pull request.
-  7. npm run build in .claude/hooks, commit the three list files, push auto/blocklist. Never forced.
-  8. Open a draft pull request, or update the body of the open one.
-  9. Advance local <Branch> (reviewed commits only). A fresh read of the checked-out branch decides
+  4. Advance local <Branch> (reviewed commits only). A fresh read of the checked-out branch decides
      how: exactly <Branch> -> merge --ff-only; anything else -> git fetch <Remote> <Branch>:<Branch>.
-  10. Sync ~/.claude from the worktree (SYNC_MAIN_DETACHED=1), then compare ~/.claude/state/sync-cursor
-     with local <Branch>. -NoSync waives only this step.
+  5. Sync ~/.claude from the worktree (SYNC_MAIN_DETACHED=1), then compare ~/.claude/state/sync-cursor
+     with local <Branch>. -NoSync waives only this step. Steps 4 and 5 run while the worktree is still
+     clean at <Branch>, so a later failure cannot hold them back or put a refused list into ~/.claude.
+  6. When auto/blocklist holds commits that <Branch> lacks: every commit that is not a merge must be
+     the job's ([HUMAN-COMMIT] stops it) and only the three list files may differ ([GATE]). The job
+     continues on that branch and merges <Branch> into it. Otherwise it starts from <Branch>.
+  7. node scripts/update-blocklist.mjs --apply, then the gate: nothing removed or weakened.
+  8. Write the overlay (the entries the guard's own list lacks). A whole-package block of a common
+     name that <Branch> does not have is left out and named in the pull request.
+  9. npm run build in .claude/hooks, commit the three list files, push auto/blocklist. Never forced.
+  10. When the list differs from <Branch>: open a draft pull request, or update a body that does not
+     name the head. A pull request closed by hand is opened again: the updater adds the entries again
+     from the advisory feed, so a close cannot reject them.
   11. Always: unlink the junction, remove the worktree.
 
-  Exit 0 = success or nothing to do. Exit 1 = a step failed (the log names it; nothing was pushed).
+  Exit 0 = success or nothing to do. Exit 1 = a step failed (the log names it). The branch is pushed
+  only when the log says Pushed.
   Exit 2 = local main or ~/.claude did not follow the remote (log line [NOT-SYNCED]).
   Exit 3 = auto/blocklist is pushed but has no pull request (log line [PUSHED-NO-PR]).
   PowerShell 5.1 compatible (Task Scheduler runs powershell.exe), ASCII only.
@@ -71,6 +75,7 @@ if (-not $NodeModules) { $NodeModules = Join-Path $RepoPath '.claude\hooks\node_
 if (-not $SyncCursor) { $SyncCursor = Join-Path $HOME '.claude\state\sync-cursor' }
 if (-not $OverlayPath) { $OverlayPath = Join-Path $HOME '.claude\state\blocklist\overlay.json' }
 if (-not $ProtectedNamesFile) { $ProtectedNamesFile = '-' }
+if (-not $GuardListPath) { $GuardListPath = Join-Path $HOME '.claude\hooks\dist\malicious-packages.json' }
 # Use the personal gh account when its own config folder exists, as the old .bat did: a GH_CONFIG_DIR
 # inherited from the task's environment must not switch the account update-blocklist.mjs uses.
 # When the folder is absent (a machine with one gh login), clear any inherited value so gh falls back
@@ -102,7 +107,7 @@ function Run-Gate { & node $gate @args | Out-Host; return $LASTEXITCODE }
 # Put the temp worktree where today's run starts. Returns @{ merging; tip } or $null on a refusal.
 function Set-StartPoint([string]$main) {
   $start = @{ merging = $false; tip = '' }
-  $found = @(& git ls-remote --heads $Remote $prBranch)
+  $found = @(& git ls-remote --heads $Remote "refs/heads/$prBranch")
   if ($LASTEXITCODE -ne 0) { Log "[ERROR] git ls-remote $Remote failed"; return $null }
   if (-not $found) { return $start }
   GitPrimary fetch $Remote "+refs/heads/${prBranch}:refs/remotes/$Remote/$prBranch" | ForEach-Object { Log "  $_" }
@@ -111,7 +116,8 @@ function Set-StartPoint([string]$main) {
   $ahead = @(& git log --format=%s "$main..$tip")
   # Landed: nothing on the branch that main lacks, so this run starts from main (a fast-forward of the branch).
   if (-not $ahead) { $start.tip = $tip; return $start }
-  $other = @($ahead | Where-Object { $_ -cne $subject -and $_ -cne $mergeSubject })
+  # A merge commit ("Update branch" on the web) is not an edit: the file list and the gate still judge it.
+  $other = @(& git log --no-merges --format=%s "$main..$tip" | Where-Object { $_ -cne $subject -and $_ -cne $mergeSubject })
   if ($other) { Log "[HUMAN-COMMIT] $prBranch holds commits the job did not make: $($other -join '; '). Nothing was pushed."; return $null }
   $extra = @(& git diff --name-only "$main...$tip" | Where-Object { $listFiles -notcontains $_ })
   if ($extra) { Log "[GATE] $prBranch changes files the job does not own: $($extra -join ', ')"; return $null }
@@ -124,14 +130,16 @@ function Set-StartPoint([string]$main) {
   $base = "$(& git merge-base $main $tip)".Trim()
   # A conflict is expected in the list files: the merge step below writes them again.
   & git merge --no-ff --no-commit $main 2>&1 | ForEach-Object { Log "  $_" }
+  & git rev-parse --quiet --verify MERGE_HEAD | Out-Null
+  if ($LASTEXITCODE -ne 0) { Log "[ERROR] the merge of $Branch did not start"; return $null }
   if ((Run-Gate merge $wt $base $tip $main) -ne 0) { return $null }
   $start.merging = $true
   return $start
 }
 
-# Update, gate, write the overlay, build, commit and push. Returns @{ rc; ahead; pushed }.
+# Update, gate, write the overlay, build, commit and push. Returns @{ rc; ahead; head }.
 function Update-Branch([string]$main) {
-  $result = @{ rc = 1; ahead = $false; pushed = $false }
+  $result = @{ rc = 1; ahead = $false; head = '' }
   $at = Set-StartPoint $main
   if ($null -eq $at) { return $result }
 
@@ -141,7 +149,7 @@ function Update-Branch([string]$main) {
   & node $UpdateScript --apply | Out-Host
   if ($LASTEXITCODE -ne 0) { Log '[ERROR] Blocklist update failed'; return $result }
   # Before the build: the guard gets the new entries even when the build or the push fails.
-  if ((Run-Gate check $wt $main $startFile $OverlayPath $ProtectedNamesFile $statsFile) -ne 0) { return $result }
+  if ((Run-Gate check $wt $main $startFile $OverlayPath $ProtectedNamesFile $statsFile $GuardListPath) -ne 0) { return $result }
 
   Log 'Rebuilding hooks...'
   Push-Location (Join-Path $wt '.claude\hooks')
@@ -165,13 +173,16 @@ function Update-Branch([string]$main) {
   }
 
   $head = "$(& git rev-parse HEAD)".Trim()
-  $result.ahead = @(& git rev-list "$main..$head").Count -gt 0
+  $result.head = $head
+  # The list, not the commit count: after a squash land the old commits still count as ahead.
+  & git diff --quiet $main $head -- '.claude/hooks/src/shared/malicious-packages.json'
+  if ($LASTEXITCODE -gt 1) { Log "[ERROR] cannot compare the list with $Branch"; return $result }
+  $result.ahead = $LASTEXITCODE -eq 1
   if ($result.ahead -and $head -ne $at.tip) {
     # HEAD:refs/heads/<name> names the target explicitly. Never forced.
     & $gitSafe -C $wt push $Remote "HEAD:refs/heads/$prBranch" | ForEach-Object { Log "  $_" }
     if ($LASTEXITCODE -ne 0) { Log "[ERROR] push to $Remote/$prBranch failed; the next run retries"; return $result }
     Log "Pushed $($head.Substring(0,7)) to $Remote/$prBranch"
-    $result.pushed = $true
   }
   if ((Run-Gate body $statsFile $main $head $bodyFile) -ne 0) { return $result }
   $result.rc = 0
@@ -179,7 +190,7 @@ function Update-Branch([string]$main) {
 }
 
 # One open draft PR for auto/blocklist. Returns $true when it exists and its body is current.
-function Publish-Request([bool]$pushed) {
+function Publish-Request([string]$head) {
   $repo = $GhRepo
   if (-not $repo) {
     $url = "$(& git -C $RepoPath remote get-url $Remote)".Trim()
@@ -190,13 +201,15 @@ function Publish-Request([bool]$pushed) {
   $listArgs = @('api', "repos/$repo/pulls", '-X', 'GET', '-f', 'state=open', '-f', "head=${owner}:$prBranch")
   $found = & $GhCommand @listArgs
   if ($LASTEXITCODE -ne 0) { Log '[ERROR] gh could not list the pull requests'; return $false }
-  $open = @(("$found" | ConvertFrom-Json) | Where-Object { $_ })
+  try { $open = @(("$found" | ConvertFrom-Json -ErrorAction Stop) | Where-Object { $_ }) }
+  catch { Log '[ERROR] gh did not answer with JSON'; return $false }
   if (-not $open) {
     $createArgs = @('api', "repos/$repo/pulls", '-X', 'POST', '-f', "title=$subject", '-f', "head=$prBranch", '-f', "base=$Branch", '-F', 'draft=true', '-F', "body=@$bodyFile")
     & $GhCommand @createArgs | Out-Null
     if ($LASTEXITCODE -ne 0) { Log '[ERROR] gh could not create the pull request'; return $false }
     Log 'Opened a draft pull request'
-  } elseif ($pushed) {
+  } elseif ("$($open[0].body)" -notlike "*@ $head*") {
+    # Compared with the head, so a failed update is retried by a run that pushes nothing.
     $patchArgs = @('api', "repos/$repo/pulls/$($open[0].number)", '-X', 'PATCH', '-F', "body=@$bodyFile")
     & $GhCommand @patchArgs | Out-Null
     if ($LASTEXITCODE -ne 0) { Log '[ERROR] gh could not update the pull request'; return $false }
@@ -273,25 +286,26 @@ function Invoke-Body {
   Push-Location $wt
   try {
     $main = "$base".Trim()
+    # First, while the worktree is clean at <Branch>: it follows the reviewed commits on the remote, and
+    # the overlay is then computed against the list the guard has after this sync.
+    $followed = @(Update-LocalBranch)[-1]
+    $synced = $followed
+    if ($followed) {
+      if ($NoSync) { Log 'Sync skipped (-NoSync)' }
+      else { $synced = @(Sync-Active)[-1] }
+    } else {
+      Log "Sync skipped: local $Branch is not at $Remote/$Branch"
+    }
+
     $result = @(Update-Branch $main)[-1]
-    if ($result.rc -ne 0) { return 1 }
     $published = $true
-    if ($result.ahead) { $published = @(Publish-Request $result.pushed)[-1] }
-    # The sync runs from this worktree and needs it at <Branch>. A plain checkout is enough: the two
-    # commits differ only in committed list files.
-    & git checkout --quiet --detach $main 2>&1 | ForEach-Object { Log "  $_" }
-    if ($LASTEXITCODE -ne 0) { Log "[ERROR] could not return the temp worktree to $Branch"; return 1 }
+    if ($result.rc -eq 0 -and $result.ahead) { $published = @(Publish-Request $result.head)[-1] }
   }
   finally { Pop-Location }
 
-  # Always runs, also when nothing changed: it follows the reviewed commits on the remote.
-  $followed = @(Update-LocalBranch)[-1]
-  $synced = $followed
-  if ($followed) {
-    if ($NoSync) { Log 'Sync skipped (-NoSync)' }
-    else { $synced = @(Sync-Active)[-1] }
-  } else {
-    Log "Sync skipped: local $Branch is not at $Remote/$Branch"
+  if ($result.rc -ne 0) {
+    if (-not $synced) { Log '[NOT-SYNCED] local main or ~/.claude is behind the remote' }
+    return 1
   }
   if (-not $published) { Log "[PUSHED-NO-PR] $prBranch is pushed with no current pull request; the next run retries"; return 3 }
   # Exit 2 keeps the gap visible in Task Scheduler's Last Result: local main or ~/.claude did not follow.
