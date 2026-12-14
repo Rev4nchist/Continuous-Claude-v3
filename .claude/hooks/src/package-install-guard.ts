@@ -62,7 +62,7 @@ interface MaliciousCheckResult {
   reason?: string;
   warning?: string;
   /**
-   * Why the blocklist could not be read. `blocked: false` here does NOT mean "not listed": the check did not run.
+   * Why the blocklist, or the record for this package, could not be read. `blocked: false` here does NOT mean "not listed": the check did not run.
    * A caller must ask (deny where no person can answer), never allow. checkInstall does; any new caller must read this field.
    */
   unavailable?: string;
@@ -1372,37 +1372,37 @@ export function checkMaliciousPackage(
 
   const list = loadBlocklist();
   if ('unavailable' in list) return { blocked: false, unavailable: list.unavailable };
-  const entry = list[ecosystemKey].get(normalizeName(name, ecosystemKey));
-  if (!entry) return { blocked: false };
+  const records = list[ecosystemKey].get(normalizeName(name, ecosystemKey));
+  if (!records) return { blocked: false };
   // F15: compare versions in canonical form. A range or tag is not a pin, so it gets the warning.
-  version = canonicalVersion(version, ecosystemKey);
+  const pinned = canonicalVersion(version, ecosystemKey);
+  // Two keys that normalise to one name keep the stricter verdict: blocked, then unavailable, then warning.
+  const results = records.map((record) => checkRecord(record, name, pinned, ecosystemKey));
+  return results.find((r) => r.blocked) ?? results.find((r) => r.unavailable) ?? results.find((r) => r.warning) ?? { blocked: false };
+}
+
+const RECORD_FAULT = 'blocklist record for';
+
+/** One record's verdict. A clear block signal (blocked_all true, or a listed version) wins over a malformed sibling field. */
+function checkRecord(entry: unknown, name: string, version: string | undefined, ecosystem: 'pypi' | 'npm'): MaliciousCheckResult {
+  const malformed = (why: string): MaliciousCheckResult => ({ blocked: false, unavailable: `${RECORD_FAULT} "${name}" is malformed: ${why}` });
+  if (!isRegistry(entry)) return malformed('the record is not an object');
+  const pins = Array.isArray(entry.blocked_versions) ? entry.blocked_versions.filter((v: unknown): v is string => typeof v === 'string') : [];
+  // Only a string is a reason: an object with no usable toString threw in the deny text, and the crash allowed the install.
+  const reason = typeof entry.reason === 'string' && entry.reason ? entry.reason : undefined;
 
   // blocked_all = true means ALL versions are blocked
-  if (entry.blocked_all === true) {
-    return {
-      blocked: true,
-      reason: entry.reason || `Package "${name}" is entirely blocked`,
-    };
+  if (entry.blocked_all === true) return { blocked: true, reason: reason ?? `Package "${name}" is entirely blocked` };
+  if (version && pins.some((v) => canonicalVersion(v, ecosystem) === version)) {
+    return { blocked: true, reason: reason ?? `Version ${version} of "${name}" is known malicious` };
   }
+  const problem = recordProblem(entry);
+  if (problem) return malformed(problem);
 
-  // Check specific version blocks
-  if (entry.blocked_versions && Array.isArray(entry.blocked_versions)) {
-    if (version && entry.blocked_versions.some((v: string) => canonicalVersion(v, ecosystemKey) === version)) {
-      return {
-        blocked: true,
-        reason: entry.reason || `Version ${version} of "${name}" is known malicious`,
-      };
-    }
-
-    // No version specified but package has known-bad versions -> warn
-    if (!version && entry.blocked_versions.length > 0) {
-      return {
-        blocked: false,
-        warning: `Package "${name}" has known malicious versions: ${entry.blocked_versions.join(', ')}. Ensure you are installing a safe version.`,
-      };
-    }
+  // No version specified but package has known-bad versions -> warn
+  if (!version && pins.length > 0) {
+    return { blocked: false, warning: `Package "${name}" has known malicious versions: ${pins.join(', ')}. Ensure you are installing a safe version.` };
   }
-
   return { blocked: false };
 }
 
@@ -1418,7 +1418,7 @@ function normalizeName(name: string, ecosystem: 'pypi' | 'npm'): string {
  * (scripts/copy-parser-assets.mjs). A read error, a parse error or a wrong shape never reads as "not listed": the result
  * is `unavailable` and checkInstall asks.
  */
-type Blocklist = { npm: Map<string, any>; pypi: Map<string, any> } | { unavailable: string };
+type Blocklist = { npm: Map<string, unknown[]>; pypi: Map<string, unknown[]> } | { unavailable: string };
 
 let blocklistReader: (() => string) | null = null;
 let blocklistCache: Blocklist | null = null;
@@ -1442,6 +1442,21 @@ function isRegistry(value: unknown): value is Record<string, any> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Why one blocklist record cannot be trusted, or null when it can. A record has blocked_all (a boolean), blocked_versions (an array
+ * of strings), or both; a record with neither is malformed. A bad record makes only its own package unavailable: one bad row must
+ * not make every install ask.
+ */
+function recordProblem(entry: Record<string, any>): string | null {
+  const { blocked_all: all, blocked_versions: versions } = entry;
+  if (all === undefined && versions === undefined) return 'it has neither blocked_all nor blocked_versions';
+  if (all !== undefined && typeof all !== 'boolean') return 'blocked_all is not a boolean';
+  if (versions !== undefined && (!Array.isArray(versions) || versions.some((v) => typeof v !== 'string'))) {
+    return 'blocked_versions is not an array of strings';
+  }
+  return null;
+}
+
 /** The blocklist keyed by normalised name, so a mixed-case key (jeIlyfish) still matches. */
 function loadBlocklist(): Blocklist {
   if (blocklistCache) return blocklistCache;
@@ -1460,8 +1475,16 @@ function loadBlocklist(): Blocklist {
   if (!isRegistry(parsed) || !isRegistry(parsed.npm) || !isRegistry(parsed.pypi)) {
     return (blocklistCache = { unavailable: 'blocklist has the wrong shape (expected an object with npm and pypi)' });
   }
-  const index = (registry: Record<string, any>, ecosystem: 'pypi' | 'npm') =>
-    new Map(Object.entries(registry).map(([k, v]) => [normalizeName(k, ecosystem), v]));
+  const index = (registry: Record<string, any>, ecosystem: 'pypi' | 'npm') => {
+    const byName = new Map<string, unknown[]>();
+    for (const [key, record] of Object.entries(registry)) {
+      const name = normalizeName(key, ecosystem);
+      const same = byName.get(name);
+      if (same) same.push(record);
+      else byName.set(name, [record]);
+    }
+    return byName;
+  };
   return (blocklistCache = { npm: index(parsed.npm, 'npm'), pypi: index(parsed.pypi, 'pypi') });
 }
 
@@ -1936,7 +1959,7 @@ let OVERRIDE = OVERRIDE_HINT;
  * Run every check on one install segment. The local checks (typosquat, blocklist, pin) run
  * before the network checks (OSV, package age), so a deny on them costs no request.
  */
-interface InstallVerdict { deny?: string; asks: string[]; advisories: string[] }
+interface InstallVerdict { deny?: string; asks: string[]; advisories: string[]; faults?: string[] }
 
 /**
  * The reasons a segment must ask: the checks cannot vouch for what it installs (fail closed).
@@ -2130,6 +2153,39 @@ function hasLocalBin(name: string, cwd: string): boolean {
 
 const BLOCKLIST_UNAVAILABLE = 'The malicious-package blocklist could not be read';
 
+/** The one blocklist ask for a command: it names every fault, and the fix for a bad record is its source row. */
+function blocklistAsk(faults: string[]): string {
+  const remedy = faults.some((f) => f.startsWith(RECORD_FAULT))
+    ? 'Confirm, or correct the named record in .claude/hooks/src/shared/malicious-packages.json, run npm run build in ~/continuous-claude/.claude/hooks (never in ~/.claude/hooks), then sync.'
+    : 'Confirm, or restore dist/malicious-packages.json: run npm run build in ~/continuous-claude/.claude/hooks (never in ~/.claude/hooks), then sync.';
+  return `${BLOCKLIST_UNAVAILABLE} (${faults.join('; ')}). The guard cannot tell whether this install is listed as malicious. ${remedy}`;
+}
+
+/**
+ * The checks that read only local lists, for one package. A throw here must not reach main().catch, which allows:
+ * it makes this package unavailable instead. `checks` is the test seam.
+ */
+export function localCheck(
+  name: string,
+  version: string | undefined,
+  ecosystem: 'pypi' | 'npm',
+  checks: { typo?: typeof checkTyposquat; malicious?: typeof checkMaliciousPackage } = {}
+): { deny?: string; warning?: string; unavailable?: string } {
+  try {
+    const typo = (checks.typo ?? checkTyposquat)(name, ecosystem);
+    if (typo.isTyposquat) {
+      return { deny: `PACKAGE SECURITY: Suspected typosquat. "${name}" looks like "${typo.similarTo}". ${typo.reason}. Package: ${name}. ${OVERRIDE}` };
+    }
+    const mal = (checks.malicious ?? checkMaliciousPackage)(name, version, ecosystem);
+    if (mal.blocked) {
+      return { deny: `PACKAGE SECURITY: Known malicious package/version. ${mal.reason}. Package: ${name}${version ? '@' + version : ''}. ${OVERRIDE}` };
+    }
+    return { warning: mal.warning, unavailable: mal.unavailable };
+  } catch (err) {
+    return { unavailable: `local check failed for "${name}": ${errorText(err)}` };
+  }
+}
+
 async function checkInstall(segment: string, cwd: string | null, tool: string): Promise<InstallVerdict> {
   const install = analyzeInstall(segment);
   const asks = asksFor(segment, install, cwd, tool);
@@ -2142,20 +2198,13 @@ async function checkInstall(segment: string, cwd: string | null, tool: string): 
   const trailingAt = /\S@(?=\s|$)/.test(segment);
   const packages = install!.packages.filter((p) => p !== install!.localBin || cwd === null || trailingAt || !hasLocalBin(p.name, cwd));
 
+  const faults: string[] = [];
   for (const pkg of packages) {
-    const typo = checkTyposquat(pkg.name, ecosystem);
-    if (typo.isTyposquat) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: Suspected typosquat. "${pkg.name}" looks like "${typo.similarTo}". ${typo.reason}. Package: ${pkg.name}. ${OVERRIDE}` };
-    }
-    const malCheck = checkMaliciousPackage(pkg.name, pkg.version, ecosystem);
-    if (malCheck.blocked) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: Known malicious package/version. ${malCheck.reason}. Package: ${pkg.name}${pkg.version ? '@' + pkg.version : ''}. ${OVERRIDE}` };
-    }
-    if (malCheck.warning) advisories.push(malCheck.warning);
-    // The blocklist could not be read: the guard cannot tell whether an install is listed. Ask once for the segment (main() keeps one for the command).
-    if (malCheck.unavailable && !asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE))) {
-      asks.push(`${BLOCKLIST_UNAVAILABLE} (${malCheck.unavailable}). The guard cannot tell whether this install is listed as malicious. Confirm, or restore dist/malicious-packages.json: run npm run build in ~/continuous-claude/.claude/hooks (never in ~/.claude/hooks), then sync.`);
-    }
+    const local = localCheck(pkg.name, pkg.version, ecosystem);
+    if (local.deny) return { asks, advisories, deny: local.deny };
+    if (local.warning) advisories.push(local.warning);
+    // The list or a record could not be read: main() asks once for the command and names every fault.
+    if (local.unavailable) faults.push(local.unavailable);
   }
 
   const unpinned = unpinnedPipPackages(segment);
@@ -2182,7 +2231,7 @@ async function checkInstall(segment: string, cwd: string | null, tool: string): 
     if (ageResult.warning) advisories.push(`PACKAGE ADVISORY: ${ageResult.warning}`);
     if (ageResult.notFound) asks.push(`Package "${pkg.name}" was not found on the registry (404). Check the name or confirm.`);
   }
-  return { asks, advisories };
+  return { asks, advisories, faults };
 }
 
 async function main() {
@@ -2272,6 +2321,7 @@ async function main() {
 
   const advisories: string[] = [];
   const asks: string[] = [];
+  const faults = new Set<string>();
   for (const { segment, cwd, tool } of checked) {
     const result = await checkInstall(segment, cwd, tool);
     if (result.deny) {
@@ -2279,13 +2329,12 @@ async function main() {
       outputDeny(result.deny);
       return;
     }
-    // One blocklist-unavailable ask for the whole command, however many install segments it holds.
-    for (const ask of result.asks) {
-      if (ask.startsWith(BLOCKLIST_UNAVAILABLE) && asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE))) continue;
-      asks.push(ask);
-    }
+    asks.push(...result.asks);
+    result.faults?.forEach((f) => faults.add(f));
     advisories.push(...result.advisories);
   }
+  // One blocklist-unavailable ask for the whole command, however many packages or install segments it holds.
+  if (faults.size > 0) asks.push(blocklistAsk([...faults]));
 
   // F11 repair: an index or config set anywhere in the command (an earlier export, $env:, npm config
   // set) applies to the install segment too. A segment-level ask already names an inline one.

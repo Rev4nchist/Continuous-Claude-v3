@@ -32,7 +32,8 @@ _DEPS_FILES = ("package.json", "package-lock.json")
 _TOP_LEVEL_SUFFIXES = (".sh", ".py", ".mjs", ".ps1")
 _TOP_LEVEL_NAMES = ("package.json", "package-lock.json", "tsconfig.json")
 
-# The one non-bundle file in dist/ that a hook reads at run time (package-install-guard, hook-hotpath-cuts PR-A2).
+# The one non-bundle file in dist/ that a hook reads at run time
+# (package-install-guard, hook-hotpath-cuts PR-A2).
 BLOCKLIST_NAME = "malicious-packages.json"
 
 
@@ -44,7 +45,8 @@ def manual_steps(repo_root: Path) -> str:
             f'cd "{hooks_dir}"',
             "npm install",
             "npm run build",
-            f"Then copy {hooks_dir.as_posix()}/dist/*.mjs and dist/{BLOCKLIST_NAME} to ~/.claude/hooks/dist",
+            f"Then copy {hooks_dir.as_posix()}/dist/*.mjs and dist/{BLOCKLIST_NAME} "
+            "to ~/.claude/hooks/dist",
         ]
     )
 
@@ -109,7 +111,8 @@ def _files_to_copy(repo_hooks: Path) -> list[tuple[Path, Path]]:
         for src in sorted(dist.glob("*.mjs")):
             if src.is_file():
                 pairs.append((src, Path("dist") / src.name))
-        # The package-install-guard reads this file at run time, beside its bundle. Without it every install asks.
+        # The package-install-guard reads this file at run time, beside its bundle.
+        # Without it every install asks.
         blocklist = dist / BLOCKLIST_NAME
         if blocklist.is_file():
             pairs.append((blocklist, Path("dist") / BLOCKLIST_NAME))
@@ -119,14 +122,18 @@ def _files_to_copy(repo_hooks: Path) -> list[tuple[Path, Path]]:
 def _blocklist_problem(repo_hooks: Path) -> str | None:
     """Return a message when the build left no blocklist copy or a stale one. None when it is fine.
 
-    Only a tree that holds the blocklist source is checked. Line endings do not count as a difference.
+    Only a tree that holds the blocklist source is checked.
+    Line endings do not count as a difference.
     """
     source = repo_hooks / "src" / "shared" / BLOCKLIST_NAME
     if not source.is_file():
         return None
     built = repo_hooks / "dist" / BLOCKLIST_NAME
     if not built.is_file():
-        return f"The build left no dist/{BLOCKLIST_NAME}. The package guard would ask on every install."
+        return (
+            f"The build left no dist/{BLOCKLIST_NAME}. "
+            "The package guard would ask on every install."
+        )
     if _text_without_cr(source) != _text_without_cr(built):
         return f"dist/{BLOCKLIST_NAME} is stale and differs from src/shared/{BLOCKLIST_NAME}."
     return None

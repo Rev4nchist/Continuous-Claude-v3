@@ -85,6 +85,12 @@ The forward sync (`--changed` and the full mirror), `post-land.mjs` and the dail
 they carry the bundles. A read error, a parse error or a wrong shape never means "not listed": the guard asks
 (an unattended run denies) and names the file. The build ledger (`dist/.build-inputs.json`) hashes the source file.
 
+A record is read the same way. It needs `blocked_all` (a boolean), `blocked_versions` (an array of strings), or both.
+A record with neither, or with a wrong type, is malformed: the guard asks (an unattended run denies), names every such
+package, and says to correct the row in the source file. Only that package is affected. `blocked_all: true` or a listed
+version still blocks when another field of the record is bad. Two keys that normalise to one name keep the stricter
+record. A `reason` that is not a string is replaced by the default text.
+
 ## Override
 
 If you need to bypass the guard for a known-good install:

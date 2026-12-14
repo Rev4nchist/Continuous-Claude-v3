@@ -2294,28 +2294,26 @@ function checkMaliciousPackage(name, version, ecosystem) {
   const ecosystemKey = ecosystem;
   const list = loadBlocklist();
   if ("unavailable" in list) return { blocked: false, unavailable: list.unavailable };
-  const entry = list[ecosystemKey].get(normalizeName(name, ecosystemKey));
-  if (!entry) return { blocked: false };
-  version = canonicalVersion(version, ecosystemKey);
-  if (entry.blocked_all === true) {
-    return {
-      blocked: true,
-      reason: entry.reason || `Package "${name}" is entirely blocked`
-    };
+  const records = list[ecosystemKey].get(normalizeName(name, ecosystemKey));
+  if (!records) return { blocked: false };
+  const pinned = canonicalVersion(version, ecosystemKey);
+  const results = records.map((record) => checkRecord(record, name, pinned, ecosystemKey));
+  return results.find((r) => r.blocked) ?? results.find((r) => r.unavailable) ?? results.find((r) => r.warning) ?? { blocked: false };
+}
+var RECORD_FAULT = "blocklist record for";
+function checkRecord(entry, name, version, ecosystem) {
+  const malformed = (why) => ({ blocked: false, unavailable: `${RECORD_FAULT} "${name}" is malformed: ${why}` });
+  if (!isRegistry(entry)) return malformed("the record is not an object");
+  const pins = Array.isArray(entry.blocked_versions) ? entry.blocked_versions.filter((v) => typeof v === "string") : [];
+  const reason = typeof entry.reason === "string" && entry.reason ? entry.reason : void 0;
+  if (entry.blocked_all === true) return { blocked: true, reason: reason ?? `Package "${name}" is entirely blocked` };
+  if (version && pins.some((v) => canonicalVersion(v, ecosystem) === version)) {
+    return { blocked: true, reason: reason ?? `Version ${version} of "${name}" is known malicious` };
   }
-  if (entry.blocked_versions && Array.isArray(entry.blocked_versions)) {
-    if (version && entry.blocked_versions.some((v) => canonicalVersion(v, ecosystemKey) === version)) {
-      return {
-        blocked: true,
-        reason: entry.reason || `Version ${version} of "${name}" is known malicious`
-      };
-    }
-    if (!version && entry.blocked_versions.length > 0) {
-      return {
-        blocked: false,
-        warning: `Package "${name}" has known malicious versions: ${entry.blocked_versions.join(", ")}. Ensure you are installing a safe version.`
-      };
-    }
+  const problem = recordProblem(entry);
+  if (problem) return malformed(problem);
+  if (!version && pins.length > 0) {
+    return { blocked: false, warning: `Package "${name}" has known malicious versions: ${pins.join(", ")}. Ensure you are installing a safe version.` };
   }
   return { blocked: false };
 }
@@ -2340,6 +2338,15 @@ var errorText = (err) => (err instanceof Error ? err.message : String(err)).slic
 function isRegistry(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+function recordProblem(entry) {
+  const { blocked_all: all, blocked_versions: versions } = entry;
+  if (all === void 0 && versions === void 0) return "it has neither blocked_all nor blocked_versions";
+  if (all !== void 0 && typeof all !== "boolean") return "blocked_all is not a boolean";
+  if (versions !== void 0 && (!Array.isArray(versions) || versions.some((v) => typeof v !== "string"))) {
+    return "blocked_versions is not an array of strings";
+  }
+  return null;
+}
 function loadBlocklist() {
   if (blocklistCache) return blocklistCache;
   let text;
@@ -2357,7 +2364,16 @@ function loadBlocklist() {
   if (!isRegistry(parsed) || !isRegistry(parsed.npm) || !isRegistry(parsed.pypi)) {
     return blocklistCache = { unavailable: "blocklist has the wrong shape (expected an object with npm and pypi)" };
   }
-  const index = (registry, ecosystem) => new Map(Object.entries(registry).map(([k, v]) => [normalizeName(k, ecosystem), v]));
+  const index = (registry, ecosystem) => {
+    const byName = /* @__PURE__ */ new Map();
+    for (const [key, record] of Object.entries(registry)) {
+      const name = normalizeName(key, ecosystem);
+      const same = byName.get(name);
+      if (same) same.push(record);
+      else byName.set(name, [record]);
+    }
+    return byName;
+  };
   return blocklistCache = { npm: index(parsed.npm, "npm"), pypi: index(parsed.pypi, "pypi") };
 }
 function resetBlocklistForTest(reader) {
@@ -2797,6 +2813,25 @@ function hasLocalBin(name, cwd) {
   return false;
 }
 var BLOCKLIST_UNAVAILABLE = "The malicious-package blocklist could not be read";
+function blocklistAsk(faults) {
+  const remedy = faults.some((f) => f.startsWith(RECORD_FAULT)) ? "Confirm, or correct the named record in .claude/hooks/src/shared/malicious-packages.json, run npm run build in ~/continuous-claude/.claude/hooks (never in ~/.claude/hooks), then sync." : "Confirm, or restore dist/malicious-packages.json: run npm run build in ~/continuous-claude/.claude/hooks (never in ~/.claude/hooks), then sync.";
+  return `${BLOCKLIST_UNAVAILABLE} (${faults.join("; ")}). The guard cannot tell whether this install is listed as malicious. ${remedy}`;
+}
+function localCheck(name, version, ecosystem, checks = {}) {
+  try {
+    const typo = (checks.typo ?? checkTyposquat)(name, ecosystem);
+    if (typo.isTyposquat) {
+      return { deny: `PACKAGE SECURITY: Suspected typosquat. "${name}" looks like "${typo.similarTo}". ${typo.reason}. Package: ${name}. ${OVERRIDE}` };
+    }
+    const mal = (checks.malicious ?? checkMaliciousPackage)(name, version, ecosystem);
+    if (mal.blocked) {
+      return { deny: `PACKAGE SECURITY: Known malicious package/version. ${mal.reason}. Package: ${name}${version ? "@" + version : ""}. ${OVERRIDE}` };
+    }
+    return { warning: mal.warning, unavailable: mal.unavailable };
+  } catch (err) {
+    return { unavailable: `local check failed for "${name}": ${errorText(err)}` };
+  }
+}
 async function checkInstall(segment, cwd, tool) {
   const install = analyzeInstall(segment);
   const asks = asksFor(segment, install, cwd, tool);
@@ -2805,19 +2840,12 @@ async function checkInstall(segment, cwd, tool) {
   if (ecosystem !== "pypi" && ecosystem !== "npm") return { asks, advisories };
   const trailingAt = /\S@(?=\s|$)/.test(segment);
   const packages = install.packages.filter((p) => p !== install.localBin || cwd === null || trailingAt || !hasLocalBin(p.name, cwd));
+  const faults = [];
   for (const pkg of packages) {
-    const typo = checkTyposquat(pkg.name, ecosystem);
-    if (typo.isTyposquat) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: Suspected typosquat. "${pkg.name}" looks like "${typo.similarTo}". ${typo.reason}. Package: ${pkg.name}. ${OVERRIDE}` };
-    }
-    const malCheck = checkMaliciousPackage(pkg.name, pkg.version, ecosystem);
-    if (malCheck.blocked) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: Known malicious package/version. ${malCheck.reason}. Package: ${pkg.name}${pkg.version ? "@" + pkg.version : ""}. ${OVERRIDE}` };
-    }
-    if (malCheck.warning) advisories.push(malCheck.warning);
-    if (malCheck.unavailable && !asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE))) {
-      asks.push(`${BLOCKLIST_UNAVAILABLE} (${malCheck.unavailable}). The guard cannot tell whether this install is listed as malicious. Confirm, or restore dist/malicious-packages.json: run npm run build in ~/continuous-claude/.claude/hooks (never in ~/.claude/hooks), then sync.`);
-    }
+    const local = localCheck(pkg.name, pkg.version, ecosystem);
+    if (local.deny) return { asks, advisories, deny: local.deny };
+    if (local.warning) advisories.push(local.warning);
+    if (local.unavailable) faults.push(local.unavailable);
   }
   const unpinned = unpinnedPipPackages(segment);
   if (unpinned.length > 0) {
@@ -2839,7 +2867,7 @@ async function checkInstall(segment, cwd, tool) {
     if (ageResult.warning) advisories.push(`PACKAGE ADVISORY: ${ageResult.warning}`);
     if (ageResult.notFound) asks.push(`Package "${pkg.name}" was not found on the registry (404). Check the name or confirm.`);
   }
-  return { asks, advisories };
+  return { asks, advisories, faults };
 }
 async function main() {
   let input;
@@ -2904,6 +2932,7 @@ async function main() {
   }
   const advisories = [];
   const asks = [];
+  const faults = /* @__PURE__ */ new Set();
   for (const { segment, cwd, tool } of checked) {
     const result = await checkInstall(segment, cwd, tool);
     if (result.deny) {
@@ -2911,12 +2940,11 @@ async function main() {
       outputDeny(result.deny);
       return;
     }
-    for (const ask of result.asks) {
-      if (ask.startsWith(BLOCKLIST_UNAVAILABLE) && asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE))) continue;
-      asks.push(ask);
-    }
+    asks.push(...result.asks);
+    result.faults?.forEach((f) => faults.add(f));
     advisories.push(...result.advisories);
   }
+  if (faults.size > 0) asks.push(blocklistAsk([...faults]));
   const scanText = [command, ...shell.dialects.flatMap((dialect) => decodedTexts(command, dialect))].join("\n");
   const config = [.../* @__PURE__ */ new Set([...indexConfigMarkers(scanText), ...shell.dialects.flatMap((dialect) => persistentConfigMarkers(command, dialect)), ...rawConfigMarkers(scanText)])];
   if (config.length > 0 && !asks.some((a) => a.startsWith("Custom package index"))) {
@@ -2953,6 +2981,7 @@ export {
   installPlans,
   installSegments,
   isPackageInstallCommand,
+  localCheck,
   mayInstall,
   parseEcosystem,
   publishDateFromRegistryJson,
