@@ -1,0 +1,150 @@
+// The list logic of scheduled-blocklist-update.ps1: merge, gate, overlay and PR body. PowerShell must not rewrite the
+// multi-megabyte list itself (ConvertTo-Json would reformat it).
+//
+//   node blocklist-gate.mjs merge <worktree> <baseSha> <branchSha> <mainSha>
+//   node blocklist-gate.mjs check <worktree> <mainSha> <startListFile> <overlayPath> <protectedNamesFile|-> <statsFile>
+//   node blocklist-gate.mjs dist  <worktree>
+//   node blocklist-gate.mjs body  <statsFile> <mainSha> <headSha> <outFile>
+//
+// Exit 0 = done. Exit 1 = the step failed; a refused list prints a [GATE] line.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+const SRC = '.claude/hooks/src/shared/malicious-packages.json';
+const DIST = '.claude/hooks/dist/malicious-packages.json';
+const POPULAR_FILE = '.claude/hooks/src/shared/typosquat-detect.ts';
+const ECOSYSTEMS = ['npm', 'pypi'];
+
+const fail = (why) => { console.log(`[GATE] ${why}`); process.exit(1); };
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const own = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined);
+const versions = (record) => (Array.isArray(record?.blocked_versions) ? record.blocked_versions : []);
+const norm = (name, eco) => (eco === 'pypi' ? name.toLowerCase().replace(/[-_.]+/g, '-') : name.toLowerCase());
+const added = (before, after) => versions(after).filter((v) => !versions(before).includes(v));
+const raised = (before, after) => after?.blocked_all === true && before?.blocked_all !== true;
+
+function listAt(worktree, sha) {
+  const r = spawnSync('git', ['-C', worktree, 'show', `${sha}:${SRC}`], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true });
+  if (r.status !== 0) throw new Error(`cannot read the list at ${sha}: ${r.stderr.trim()}`);
+  return JSON.parse(r.stdout);
+}
+
+/** main plus what the branch added since the split, so an entry removed on main stays removed. */
+function merge(worktree, baseSha, branchSha, mainSha) {
+  const [base, branch, main] = [baseSha, branchSha, mainSha].map((sha) => listAt(worktree, sha));
+  for (const eco of ECOSYSTEMS) {
+    for (const [name, record] of Object.entries(branch[eco])) {
+      const was = own(base[eco], name);
+      const more = added(was, record);
+      const all = raised(was, record);
+      if (was !== undefined && !more.length && !all) continue;
+      const now = own(main[eco], name);
+      if (now === undefined) { main[eco][name] = record; continue; }
+      if (all) now.blocked_all = true;
+      if (more.length) now.blocked_versions = [...new Set([...versions(now), ...more])];
+    }
+  }
+  writeFileSync(join(worktree, SRC), `${JSON.stringify(main, null, 2)}\n`);
+}
+
+/** No entry, whole-package block or listed version may disappear. */
+function mustKeep(before, after, from) {
+  for (const eco of ECOSYSTEMS) {
+    for (const [name, record] of Object.entries(before[eco])) {
+      const now = own(after[eco], name);
+      if (now === undefined) fail(`${eco} ${name} was removed (compared with ${from})`);
+      if (record.blocked_all === true && now.blocked_all !== true) fail(`${eco} ${name} lost blocked_all (compared with ${from})`);
+      const lost = versions(record).filter((v) => !versions(now).includes(v));
+      if (lost.length) fail(`${eco} ${name} lost version ${lost.join(', ')} (compared with ${from})`);
+    }
+  }
+}
+
+/** The common names, by ecosystem. An empty list would switch the rule off with no sign, so it fails the run. */
+function protectedNames(worktree, file) {
+  const names = { npm: [], pypi: [] };
+  if (file !== '-') {
+    const flat = readJson(file);
+    for (const eco of ECOSYSTEMS) names[eco] = flat;
+  } else {
+    let text = '';
+    try { text = readFileSync(join(worktree, POPULAR_FILE), 'utf8'); } catch { fail(`cannot read ${POPULAR_FILE}`); }
+    for (const [, eco, body] of text.matchAll(/const POPULAR_(PYPI|NPM): string\[\] = \[([\s\S]*?)\];/g)) {
+      names[eco.toLowerCase()] = [...body.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    }
+  }
+  for (const eco of ECOSYSTEMS) if (!names[eco].length) fail(`no protected ${eco} names`);
+  return { npm: new Set(names.npm.map((n) => norm(n, 'npm'))), pypi: new Set(names.pypi.map((n) => norm(n, 'pypi'))) };
+}
+
+function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile) {
+  const after = readJson(join(worktree, SRC));
+  const main = listAt(worktree, mainSha);
+  mustKeep(main, after, 'main');
+  // The list as the updater found it: after a merge, so an entry that main removed is not counted as lost.
+  mustKeep(readJson(startFile), after, 'the list before the update');
+  const common = protectedNames(worktree, namesFile);
+  const overlay = { npm: {}, pypi: {} };
+  const stats = { added: 0, raised: 0, removed: 0, held: [] };
+  for (const eco of ECOSYSTEMS) {
+    for (const [name, record] of Object.entries(after[eco])) {
+      const was = own(main[eco], name);
+      const more = added(was, record);
+      const all = raised(was, record);
+      if (!more.length && !all) continue;
+      stats[was === undefined ? 'added' : 'raised'] += 1;
+      let entry = record;
+      // A common package: a block of every version waits for review, a block of named versions does not.
+      if (all && common[eco].has(norm(name, eco))) {
+        stats.held.push(`${eco}:${name}`);
+        if (!more.length) continue;
+        const { blocked_all: _held, ...rest } = record;
+        entry = { ...rest, blocked_versions: more };
+      }
+      Object.defineProperty(overlay[eco], name, { value: entry, enumerable: true });
+    }
+  }
+  mkdirSync(dirname(overlayPath), { recursive: true });
+  writeFileSync(`${overlayPath}.tmp`, `${JSON.stringify(overlay)}\n`);
+  renameSync(`${overlayPath}.tmp`, overlayPath);
+  writeFileSync(statsFile, JSON.stringify(stats));
+  console.log(`gate PASS: added ${stats.added}, raised ${stats.raised}, removed 0, held for review ${stats.held.length}`);
+}
+
+function distMatches(worktree) {
+  const [src, dist] = [SRC, DIST].map((file) => JSON.stringify(readJson(join(worktree, file))));
+  if (src !== dist) fail('the dist list differs from the source list');
+}
+
+function body(statsFile, mainSha, headSha, outFile) {
+  const s = readJson(statsFile);
+  const counts = `added: ${s.added}\nraised: ${s.raised}\nremoved: ${s.removed}`;
+  const fence = '```';
+  writeFileSync(outFile, [
+    'The daily blocklist job found new malicious-package entries. The guard on this machine already reads them from its local overlay.',
+    '',
+    `## Counts against main\n${counts}`,
+    '',
+    s.held.length
+      ? `## Held for your review\nThese common names get a block of every version. The overlay does not hold that block until this lands:\n${s.held.map((n) => `- ${n}`).join('\n')}`
+      : '## Held for your review\nNone.',
+    '',
+    '## Evidence',
+    '',
+    'Proof type: refactor',
+    '',
+    `BEFORE: \`node blocklist-gate.mjs check\` @ ${mainSha}\n${fence}text\nthe list on main\n${fence}`,
+    '',
+    `GREEN: \`node blocklist-gate.mjs check\` @ ${headSha}\n${fence}text\n${counts.replace(/\n/g, ', ')}\n${fence}`,
+    '',
+    'CI: not verified by the job.',
+    '',
+  ].join('\n'));
+}
+
+const [command, ...args] = process.argv.slice(2);
+const commands = { merge, check, dist: distMatches, body };
+if (!Object.hasOwn(commands, command)) { console.log(`unknown command: ${command}`); process.exit(1); }
+try { commands[command](...args); }
+catch (err) { console.log(`[ERROR] ${err.message}`); process.exit(1); }

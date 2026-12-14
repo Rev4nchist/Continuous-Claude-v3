@@ -1,21 +1,22 @@
-// End-to-end tests for .claude/scripts/scheduled/scheduled-blocklist-update.ps1, the push race. Each test runs the real
-// script the way Task Scheduler runs a .ps1 (powershell.exe -NoProfile -ExecutionPolicy Bypass -File) against a temp
-// bare remote, a "fork" clone (the primary checkout), a racer clone and a stub updater. The stub updater pushes a
-// competing commit through the racer while the job is mid-run, so the job's own push meets a remote that moved.
-// No test touches the real ~/.claude, the real fork remote or the primary checkout: every run points -RepoPath at the
-// fixture, TMP and TEMP at the fixture, and GIT_CONFIG_GLOBAL, GIT_SAFE_LOG and MSYS_EVENT_LOG at fixture files.
+// End-to-end tests for .claude/scripts/scheduled/scheduled-blocklist-update.ps1. Each test runs the real script the way
+// Task Scheduler runs a .ps1 (powershell.exe -NoProfile -ExecutionPolicy Bypass -File) against a temp bare remote, a
+// "fork" clone (the primary checkout), a second clone that acts as another person, a stub updater and a stub gh.
+// No test touches the real ~/.claude, gh, the real fork remote or the primary checkout: every run points -RepoPath,
+// -OverlayPath and -GhCommand at the fixture, TMP and TEMP at the fixture, and GIT_CONFIG_GLOBAL, GIT_SAFE_LOG and
+// MSYS_EVENT_LOG at fixture files.
 //
-// How the job can fail, one test each below:
-//   F1  race on another file  the push is rejected non-fast-forward and the job exits 1 (the original bug)
-//   F2  race on a build input guard source changed upstream: a rebase would leave a stale dist bundle
-//   F3  race on the same JSON a different entry upstream: a rebase conflicts, or the re-run drops the racer's entry
-//   F4  race with the same change the identical change upstream: a cherry-pick stops on an empty commit
-//   F5  a second race         the job gives up after one retry
-//   F6  retry cap             the remote moves on every attempt: the job must stop after 3 attempts and say so
-//   F7  push fails, no race   a hook rejects the push but the remote did not move: exit 1 at once, no retry
-//   F8  force push            any force would rewrite the remote: every racer commit must stay in its history
-//   F9  follow-up and clean   local main is not the remote tip, the temp worktree stays, or the node_modules link is followed
-//   F10 no race               a regression in the plain path: exit 0, one updater call, one new commit
+// How the job can fail, one row or more each:
+//   F7  a rejected push still reports success, or retries
+//   F9  local main is left behind, the temp worktree stays, or the node_modules link is followed
+//   F10 a plain run makes no commit or more than one
+//   F11 F12 F14 the commit leaves the build manifest or the dist list stale, or changes the bundle
+//   R1 R2 R13   main is written
+//   R3 R6 R15   no draft PR, a second PR, or a stale body
+//   R5 R14      an empty or forced push
+//   R8 R9 R19   an entry is removed or weakened, or a file the job does not own reaches the PR
+//   R10 R10b R20 R21  a block of a whole common package reaches the guard with no review, or the common-name list is empty
+//   R7 R11 R12  a failed step still pushes, or the overlay is lost
+//   R16 R17 R18 the rolling branch loses an entry, overwrites a person's commit, or brings back a removed entry
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -35,18 +36,16 @@ const SUBJECT = 'chore(security): daily blocklist update [automated]';
 const STUB_ENTRY = 'stub-pkg';
 
 // The stub updater. It does what the production one does to its own checkout (resolve the JSON from its own
-// location, add an entry), then plays the racer step for this call number: another process pushes to the remote.
+// location, add an entry). STUB_MUTATE makes it misbehave.
 const STUB_UPDATER = `
-import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const jsonPath = resolve(here, '../.claude/hooks/src/shared/malicious-packages.json');
-const counter = process.env.RACE_COUNTER;
-const n = (existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0) + 1;
-writeFileSync(counter, String(n));
+const counter = process.env.CALL_COUNTER;
+writeFileSync(counter, String((existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0) + 1));
 
 const obj = JSON.parse(readFileSync(jsonPath, 'utf8'));
 obj.npm[process.env.STUB_ENTRY] = { blocked_all: true };
@@ -58,43 +57,7 @@ if (mutation === 'dropversion') obj.npm[target] = { blocked_versions: [] };
 if (mutation === 'add') obj.npm[target] = { blocked_all: true };
 if (mutation === 'addver') obj.npm[target] = { blocked_versions: ['9.9.9'] };
 writeFileSync(jsonPath, JSON.stringify(obj, null, 2) + '\\n');
-
-const step = (process.env.RACE_PLAN || 'none').split(',')[n - 1] || 'none';
-const racer = process.env.RACER_DIR;
-const git = (...a) => {
-  const r = spawnSync('git', ['-C', racer, ...a], { encoding: 'utf8', windowsHide: true });
-  if (r.status !== 0) { console.error('racer git ' + a.join(' ') + ': ' + r.stdout + r.stderr); process.exit(9); }
-  return r.stdout.trim();
-};
-const build = () => {
-  const r = spawnSync('node', ['build.mjs'], { cwd: join(racer, '.claude', 'hooks'), encoding: 'utf8', windowsHide: true });
-  if (r.status !== 0) { console.error('racer build: ' + r.stderr); process.exit(9); }
-};
-const racerJson = join(racer, '.claude', 'hooks', 'src', 'shared', 'malicious-packages.json');
-const racerSrc = join(racer, '.claude', 'hooks', 'src', 'package-install-guard.ts');
-const addPaths = ['.claude/hooks/src', '.claude/hooks/dist'];
-if (step !== 'none') {
-  git('pull', '--ff-only', '-q');
-  if (step === 'other') writeFileSync(join(racer, 'other-' + n + '.txt'), 'race ' + n + '\\n');
-  if (step === 'json' || step === 'same') {
-    const o = JSON.parse(readFileSync(racerJson, 'utf8'));
-    if (step === 'json') o.npm['RACE_' + n] = { blocked_all: true };
-    else o.npm[process.env.STUB_ENTRY] = { blocked_all: true };
-    writeFileSync(racerJson, JSON.stringify(o, null, 2) + '\\n');
-    build();
-  }
-  if (step === 'src') {
-    const lines = readFileSync(racerSrc, 'utf8').split('\\n');
-    lines[0] = '// racer source change ' + n;
-    writeFileSync(racerSrc, lines.join('\\n'));
-    build();
-  }
-  git('add', '-A', '.');
-  git('commit', '-q', '-m', 'racer ' + n + ' (' + step + ')');
-  git('push', '-q', 'origin', 'main');
-  appendFileSync(process.env.RACER_LOG, git('rev-parse', 'HEAD') + '\\n');
-}
-console.log('stub updater call ' + n + ', race step ' + step);
+console.log('stub updater ran');
 `;
 
 // Stand-in for the esbuild bundle. hook-hotpath-cuts PR-A2: the guard reads the blocklist at run time, so the bundle is a function of the
@@ -132,7 +95,6 @@ function fixture() {
     nm: join(root, 'nm'),
     tmp: join(root, 'tmp'),
     counter: join(root, 'counter.txt'),
-    racerLog: join(root, 'racers.txt'),
   };
   mkdirSync(fx.tmp, { recursive: true });
   const env = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig };
@@ -156,6 +118,7 @@ function seed(fx) {
   put(join(p, '.claude', 'hooks', 'build.mjs'), BUILD_MJS);
   put(join(p, '.claude', 'hooks', 'src', 'package-install-guard.ts'), '// seed source\nexport {};\n');
   put(join(p, '.claude', 'hooks', 'src', 'shared', 'malicious-packages.json'), JSON.stringify({ npm: { seeded: { blocked_versions: ['1.0.0'] }, 'seeded-all': { blocked_all: true } }, pypi: {} }, null, 2) + '\n');
+  put(join(p, '.claude', 'hooks', 'src', 'shared', 'typosquat-detect.ts'), "const POPULAR_PYPI: string[] = [\n  'requests',\n];\nconst POPULAR_NPM: string[] = [\n  'react',\n];\n");
   put(join(p, 'scripts', 'update-blocklist.mjs'), STUB_UPDATER);
   const r = spawnSync('node', ['build.mjs'], { cwd: join(p, '.claude', 'hooks'), encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
@@ -169,138 +132,41 @@ function seed(fx) {
   writeFileSync(join(fx.nm, 'esbuild', 'keep.txt'), 'keep\n');
 }
 
-function build(plan, { rejectHook = false } = {}) {
-  const fx = fixture();
-  seed(fx);
-  if (rejectHook) {
-    put(join(fx.remote, 'hooks', 'pre-receive'), '#!/bin/sh\necho "pre-receive: rejected on purpose" >&2\nexit 1\n');
-  }
-  fx.seedSha = fx.git(fx.primary, ['rev-parse', 'HEAD']);
-  const env = {
-    ...process.env,
-    GIT_CONFIG_GLOBAL: fx.gitconfig,
-    TMP: fx.tmp, TEMP: fx.tmp,
-    GIT_SAFE_LOG: join(fx.root, 'msys-crash.jsonl'),
-    MSYS_EVENT_LOG: join(fx.root, 'msys-events.jsonl'),
-    RACE_PLAN: plan, RACE_COUNTER: fx.counter, RACER_DIR: fx.racer, RACER_LOG: fx.racerLog, STUB_ENTRY,
-  };
-  const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT,
-    '-RepoPath', fx.primary, '-Remote', 'fork', '-Branch', 'main', '-NodeModules', fx.nm, '-NoSync'];
-  const r = spawnSync('powershell.exe', args, { env, encoding: 'utf8', windowsHide: true, timeout: 180000 });
-  fx.status = r.status;
-  fx.log = (r.stdout ?? '') + (r.stderr ?? '');
+// One plain run of the job, for the rows that look at what it pushed.
+function build({ rejectHook = false } = {}) {
+  const fx = job();
+  if (rejectHook) put(join(fx.remote, 'hooks', 'pre-receive'), '#!/bin/sh\necho "pre-receive: rejected on purpose" >&2\nexit 1\n');
+  fx.seedSha = rev(fx, 'main');
+  Object.assign(fx, fx.run());
   fx.calls = existsSync(fx.counter) ? Number(readFileSync(fx.counter, 'utf8')) : 0;
-  fx.racers = existsSync(fx.racerLog) ? readFileSync(fx.racerLog, 'utf8').split('\n').filter(Boolean) : [];
-  fx.tip = fx.git(fx.root, ['-C', fx.remote, 'rev-parse', 'main']);
   return fx;
 }
 
-const msg = (fx) => `exit ${fx.status}; calls ${fx.calls}; racers ${fx.racers.length}; log:\n${fx.log}`;
-const tipFile = (fx, path) => fx.git(fx.root, ['-C', fx.remote, 'show', `main:${path}`]);
-const tipJson = (fx) => JSON.parse(tipFile(fx, '.claude/hooks/src/shared/malicious-packages.json'));
-
-function assertRaced(fx, count) {
-  assert.equal(fx.racers.length, count, `the stub must play ${count} race(s); ${msg(fx)}`);
-}
-
-function assertNoForce(fx) {
-  for (const sha of fx.racers) {
-    const r = spawnSync('git', ['-C', fx.remote, 'merge-base', '--is-ancestor', sha, fx.tip], { env: { ...process.env, GIT_CONFIG_GLOBAL: fx.gitconfig }, windowsHide: true });
-    assert.equal(r.status, 0, `racer commit ${sha} must stay in the remote history (no force push); ${msg(fx)}`);
-  }
-}
+const msg = (fx) => `exit ${fx.status}; calls ${fx.calls}; log:\n${fx.log}`;
+const tipFile = (fx, path) => fx.git(fx.root, ['-C', fx.remote, 'show', `auto/blocklist:${path}`]);
 
 // F9: breaks when local main stays behind (the later sync would skip and exit 2), when the temp worktree stays,
 // or when the cleanup follows the node_modules junction and empties the real folder.
 function assertFollowedAndClean(fx) {
-  assert.equal(fx.git(fx.primary, ['rev-parse', 'refs/heads/main']), fx.tip, `local main must equal the remote tip; ${msg(fx)}`);
+  assert.equal(fx.git(fx.primary, ['rev-parse', 'refs/heads/main']), rev(fx, 'main'), `local main must equal the remote main; ${msg(fx)}`);
   const left = readdirSync(fx.tmp).filter((n) => n.startsWith('blocklist-update-'));
   assert.deepEqual(left, [], `temp worktree and message file must be gone; ${msg(fx)}`);
   assert.ok(existsSync(join(fx.nm, 'esbuild', 'keep.txt')), 'the real node_modules must survive the cleanup');
   assert.equal(fx.git(fx.primary, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree ')).length, 1, 'no worktree may stay registered');
 }
 
-test('F1 a race on another file: the job rebuilds on the new tip, pushes, and exits 0', win, () => {
-  const fx = build('other');
-  assert.equal(fx.status, 0, msg(fx));
-  assertRaced(fx, 1);
-  assertNoForce(fx);
-  assert.equal(fx.calls, 2, 'the updater runs again on the new tip');
-  assert.ok(tipJson(fx).npm[STUB_ENTRY], 'the job entry must be on the remote');
-  assert.equal(fx.git(fx.root, ['-C', fx.remote, 'log', '-1', '--format=%s', 'main']), SUBJECT);
-  assertFollowedAndClean(fx);
-});
-
-test('F2 a race on guard source: the pushed dist is built from the tip source, not merged text', win, () => {
-  const fx = build('src');
-  assert.equal(fx.status, 0, msg(fx));
-  assertRaced(fx, 1);
-  assertNoForce(fx);
-  const dist = tipFile(fx, '.claude/hooks/dist/package-install-guard.mjs');
-  assert.match(dist, /racer source change 1/, 'the dist must carry the racer source line');
-  assert.ok(JSON.parse(tipFile(fx, '.claude/hooks/dist/malicious-packages.json')).npm[STUB_ENTRY], 'the dist blocklist must carry the job entry');
-  const check = join(fx.root, 'tipcheck');
-  fx.git(fx.root, ['clone', '-q', fx.remote, check]);
-  const r = spawnSync('node', ['build.mjs'], { cwd: join(check, '.claude', 'hooks'), encoding: 'utf8', windowsHide: true });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(readFileSync(join(check, '.claude', 'hooks', 'dist', 'package-install-guard.mjs'), 'utf8').replace(/\r\n/g, '\n').trim(), dist.replace(/\r\n/g, '\n').trim(), 'the tip dist must equal a fresh build of the tip tree');
-  assert.equal(readFileSync(join(check, '.claude', 'hooks', 'dist', 'malicious-packages.json'), 'utf8').replace(/\r\n/g, '\n').trim(), tipFile(fx, '.claude/hooks/dist/malicious-packages.json').replace(/\r\n/g, '\n').trim(), 'the tip dist blocklist must equal a fresh build of the tip tree');
-  assertFollowedAndClean(fx);
-});
-
-test('F3 a race on the same JSON with another entry: both entries reach the remote', win, () => {
-  const fx = build('json');
-  assert.equal(fx.status, 0, msg(fx));
-  assertRaced(fx, 1);
-  assertNoForce(fx);
-  const npm = tipJson(fx).npm;
-  assert.ok(npm.RACE_1, 'the racer entry must stay');
-  assert.ok(npm[STUB_ENTRY], 'the job entry must be added');
-  assertFollowedAndClean(fx);
-});
-
-test('F4 a race with the identical change: no empty commit, exit 0, remote tip is the racer commit', win, () => {
-  const fx = build('same');
-  assert.equal(fx.status, 0, msg(fx));
-  assertRaced(fx, 1);
-  assert.equal(fx.tip, fx.racers[0], 'the job adds no commit of its own');
-  assert.match(fx.log, /No blocklist changes detected/);
-  assert.equal(fx.calls, 2);
-  assertFollowedAndClean(fx);
-});
-
-test('F5 a second race during the retry: the third attempt pushes', win, () => {
-  const fx = build('other,other');
-  assert.equal(fx.status, 0, msg(fx));
-  assertRaced(fx, 2);
-  assertNoForce(fx);
-  assert.equal(fx.calls, 3);
-  assert.ok(tipJson(fx).npm[STUB_ENTRY]);
-  assertFollowedAndClean(fx);
-});
-
-test('F6 the remote moves on every attempt: stop after 3 attempts, exit 1, name the cap, no push of ours', win, () => {
-  const fx = build('other,other,other');
-  assert.equal(fx.status, 1, msg(fx));
-  assertRaced(fx, 3);
-  assert.equal(fx.calls, 3, 'exactly 3 attempts');
-  assert.match(fx.log, /moved on each of 3 attempts/);
-  assert.equal(fx.tip, fx.racers[2], 'the remote tip is the last racer commit');
-  assertNoForce(fx);
-  assert.deepEqual(readdirSync(fx.tmp).filter((n) => n.startsWith('blocklist-update-')), [], 'cleanup runs after a failure');
-});
-
-test('F7 a push rejected while the remote did not move: exit 1 at once, one attempt, no retry', win, () => {
-  const fx = build('none', { rejectHook: true });
+test('F7 a rejected push: exit 1 at once, one updater call, main unchanged', win, () => {
+  const fx = build({ rejectHook: true });
   assert.equal(fx.status, 1, msg(fx));
   assert.equal(fx.calls, 1, 'no retry');
-  assert.match(fx.log, /did not move/);
-  assert.equal(fx.tip, fx.seedSha, 'the remote is unchanged');
+  assert.match(fx.log, /push to fork.auto.blocklist failed/);
+  assert.equal(rev(fx, 'main'), fx.seedSha, 'the remote is unchanged');
+  assert.equal(hasBranch(fx), false);
   assert.deepEqual(readdirSync(fx.tmp).filter((n) => n.startsWith('blocklist-update-')), [], 'cleanup runs after a failure');
 });
 
 test('F11 the job commit carries the build manifest, which hashes the changed json (else the next session-start check and the CI dist diff go stale)', win, () => {
-  const fx = build('none');
+  const fx = build();
   assert.equal(fx.status, 0, msg(fx));
   const manifest = JSON.parse(tipFile(fx, '.claude/hooks/dist/.build-inputs.json'));
   const jsonText = tipFile(fx, '.claude/hooks/src/shared/malicious-packages.json');
@@ -312,38 +178,29 @@ test('F11 the job commit carries the build manifest, which hashes the changed js
 const lf = (text) => text.replace(/\r\n/g, '\n').trim();
 
 test('F12 no race: the pushed dist blocklist equals the pushed src blocklist and holds the job entry (break: the job stages only src and the bundle)', win, () => {
-  const fx = build('none');
+  const fx = build();
   assert.equal(fx.status, 0, msg(fx));
   const dist = tipFile(fx, '.claude/hooks/dist/malicious-packages.json');
   assert.equal(lf(dist), lf(tipFile(fx, '.claude/hooks/src/shared/malicious-packages.json')), 'dist blocklist must equal src blocklist at the tip');
   assert.ok(JSON.parse(dist).npm[STUB_ENTRY], 'the dist blocklist must hold the job entry');
 });
 
-test('F13 a race on the same JSON: the pushed dist blocklist holds both entries (break: the retry commits a stale dist copy)', win, () => {
-  const fx = build('json');
-  assert.equal(fx.status, 0, msg(fx));
-  const dist = JSON.parse(tipFile(fx, '.claude/hooks/dist/malicious-packages.json')).npm;
-  assert.ok(dist.RACE_1, 'the racer entry must be in the dist blocklist');
-  assert.ok(dist[STUB_ENTRY], 'the job entry must be in the dist blocklist');
-});
-
 test('F14 the job commit changes the dist blocklist, not the bundle (break: the bundle is staged but the asset is not)', win, () => {
-  const fx = build('none');
+  const fx = build();
   assert.equal(fx.status, 0, msg(fx));
-  const files = fx.git(fx.root, ['-C', fx.remote, 'diff', '--name-only', `${fx.seedSha}`, 'main']).split('\n').filter(Boolean).sort();
+  const files = fx.git(fx.root, ['-C', fx.remote, 'diff', '--name-only', `${fx.seedSha}`, 'auto/blocklist']).split('\n').filter(Boolean).sort();
   assert.ok(files.includes('.claude/hooks/dist/malicious-packages.json'), `the commit must carry the dist blocklist; got ${files.join(', ')}`);
   assert.ok(files.includes('.claude/hooks/src/shared/malicious-packages.json'));
   assert.ok(!files.includes('.claude/hooks/dist/package-install-guard.mjs'), 'a blocklist change no longer changes the bundle');
 });
 
-test('F10 no race: exit 0, one updater call, exactly one new commit', win, () => {
-  const fx = build('none');
+test('F10 a plain run: exit 0, one updater call, one new commit on auto/blocklist', win, () => {
+  const fx = build();
   assert.equal(fx.status, 0, msg(fx));
-  assertRaced(fx, 0);
   assert.equal(fx.calls, 1);
-  assert.equal(fx.git(fx.root, ['-C', fx.remote, 'rev-list', '--count', 'main']), '2', 'seed plus one job commit');
-  assert.equal(fx.git(fx.root, ['-C', fx.remote, 'log', '-1', '--format=%s', 'main']), SUBJECT);
-  assert.ok(tipJson(fx).npm[STUB_ENTRY]);
+  assert.equal(fx.git(fx.root, ['-C', fx.remote, 'rev-list', '--count', 'main..auto/blocklist']), '1');
+  assert.equal(fx.git(fx.root, ['-C', fx.remote, 'log', '-1', '--format=%s', 'auto/blocklist']), SUBJECT);
+  assert.ok(JSON.parse(tipFile(fx, '.claude/hooks/src/shared/malicious-packages.json')).npm[STUB_ENTRY]);
   assertFollowedAndClean(fx);
 });
 
@@ -389,10 +246,10 @@ function job(opts = {}) {
   fx.run = (env = {}) => {
     const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT,
       '-RepoPath', fx.primary, '-Remote', 'fork', '-Branch', 'main', '-NodeModules', fx.nm, '-NoSync',
-      '-GhCommand', fx.gh, '-GhRepo', 'o/r', '-OverlayPath', fx.overlay, '-ProtectedNamesFile', fx.protected], {
+      '-GhCommand', fx.gh, '-GhRepo', 'o/r', '-OverlayPath', fx.overlay, ...(opts.defaultNames ? [] : ['-ProtectedNamesFile', fx.protected])], {
       env: { ...process.env, GIT_CONFIG_GLOBAL: fx.gitconfig, TMP: fx.tmp, TEMP: fx.tmp,
         GIT_SAFE_LOG: join(fx.root, 'msys-crash.jsonl'), MSYS_EVENT_LOG: join(fx.root, 'msys-events.jsonl'),
-        RACE_PLAN: 'none', RACE_COUNTER: fx.counter, RACER_DIR: fx.racer, RACER_LOG: fx.racerLog, STUB_ENTRY,
+        CALL_COUNTER: fx.counter, STUB_ENTRY,
         GH_LOG: join(fx.root, 'gh.log'), GH_STATE: join(fx.root, 'gh-state.json'), ...env },
       encoding: 'utf8', windowsHide: true, timeout: 180000 });
     return { status: r.status, log: (r.stdout ?? '') + (r.stderr ?? '') };
@@ -508,6 +365,7 @@ test('R18 main changed the list since the branch: the job merges, keeps both, ne
   fx.git(fx.root, ['-C', fx.remote, 'merge-base', '--is-ancestor', first, BRANCH]);
   const npm = branchList(fx);
   assert.ok(npm['from-main'] && npm[STUB_ENTRY] && npm['second-pkg']);
+  assert.equal(npm.seeded, undefined, 'an entry that main removed stays removed');
 });
 
 test('R19 a fourth file in the PR diff stops the job with [GATE]', win, () => {
@@ -604,4 +462,20 @@ test('R14 no change: no branch, no PR, empty overlay', win, () => {
   assert.equal(hasBranch(fx), false);
   assert.equal(calls(fx, 'POST').length, 0);
   assert.deepEqual(overlayNpm(fx), {});
+});
+
+test('R20 with no names file the job reads the popular lists of the guard', win, () => {
+  const fx = job({ defaultNames: true });
+  const r = fx.run({ STUB_MUTATE: 'add:react' });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(overlayNpm(fx).react, undefined);
+  assert.ok(overlayNpm(fx)[STUB_ENTRY]);
+});
+
+test('R21 an empty common-name list stops the job with [GATE]', win, () => {
+  const fx = job({ protected: [] });
+  const r = fx.run();
+  assert.equal(r.status, 1, r.log);
+  assert.match(r.log, /\[GATE\] no protected/);
+  assert.equal(hasBranch(fx), false);
 });
