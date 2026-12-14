@@ -84,6 +84,77 @@ let fetchWasCapped = false;
  */
 const MAX_PAGES = Number(process.env.BLOCKLIST_MAX_PAGES || 200);
 
+/** One gh call with retries. `parse` reads the trimmed output. Returns null when every try failed. */
+function ghFetch(command, page, { retries, timeoutMs }, parse) {
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      const result = execSync(command, {
+        encoding: 'utf-8',
+        maxBuffer: 50 * 1024 * 1024, // 50MB per page
+        timeout: timeoutMs,
+      });
+      return parse(result.trim());
+    } catch (err) {
+      const isBuffer = err.message?.includes('ENOBUFS') || err.message?.includes('maxBuffer');
+      const isTimeout = err.message?.includes('ETIMEDOUT') || err.killed;
+      const reason = isBuffer ? 'BUFFER_OVERFLOW' : isTimeout ? 'TIMEOUT' : err.message?.slice(0, 80);
+      console.error(`  Page ${page} attempt ${attempt}/${retries}: ${reason}`);
+      if (attempt < retries) {
+        sleepSync(attempt * 3000);
+      }
+    }
+  }
+  return null;
+}
+
+/** The output of `gh api -i`: status line and headers, a blank line, the JSON body. next is the Link rel="next" URL. */
+function readHeadersAndBody(text) {
+  const gap = /\r?\n\r?\n/.exec(text);
+  if (!gap) throw new Error('gh api -i gave no header block');
+  const next = /^link:.*?<([^>]+)>;\s*rel="next"/im.exec(text.slice(0, gap.index));
+  const rows = JSON.parse(text.slice(gap.index + gap[0].length));
+  if (!Array.isArray(rows)) throw new Error('the feed page is not a list');
+  return { rows, next: next ? next[1] : null };
+}
+
+/**
+ * The advisories feed pages by an "after" cursor in the Link header and ignores page=. Read by page number, every
+ * "page" is the newest one again. A cursor that repeats, or a page that fails, marks the fetch incomplete (exit 1).
+ */
+function ghApiByCursor(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
+  const allResults = [];
+  const asked = new Set();
+  let url = `${endpoint}&sort=published&direction=desc`;
+  let page = 0;
+
+  while (url !== null) {
+    if (asked.has(url)) {
+      fetchWasIncomplete = true;
+      console.error(`  [CURSOR-LOOP] page ${page + 1} names a page that was already read. Stopping with ${allResults.length} results.`);
+      break;
+    }
+    if (page >= MAX_PAGES) {
+      fetchWasCapped = true;
+      console.error(`\n  Reached MAX_PAGES=${MAX_PAGES} (${allResults.length} advisories). Stopping.`);
+      break;
+    }
+    asked.add(url);
+    page++;
+    const fetched = ghFetch(`gh api -i "${url}"`, page, { retries, timeoutMs }, readHeadersAndBody);
+    if (fetched === null) {
+      fetchWasIncomplete = true;
+      console.error(`  Giving up on page ${page} after ${retries} attempts. Returning ${allResults.length} results so far.`);
+      break;
+    }
+    allResults.push(...fetched.rows);
+    process.stdout.write(`  Page ${page}: +${fetched.rows.length} (total: ${allResults.length})\r`);
+    url = fetched.next;
+  }
+
+  console.log(`  Fetched ${allResults.length} advisories across ${page} pages`);
+  return allResults;
+}
+
 function ghApiPaginated(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
   // Fetch page-by-page to avoid ENOBUFS on large datasets (npm malware = 100+ pages)
   const allResults = [];
@@ -97,29 +168,7 @@ function ghApiPaginated(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
 
   while (true) {
     const url = `${endpoint}${perPage}${order}${separator}page=${page}`;
-    let pageData = null;
-
-    for (let attempt = 1; attempt <= retries; attempt++) {
-      try {
-        const result = execSync(`gh api "${url}"`, {
-          encoding: 'utf-8',
-          maxBuffer: 50 * 1024 * 1024, // 50MB per page
-          timeout: timeoutMs,
-        });
-        const trimmed = result.trim();
-        if (!trimmed) { pageData = []; break; }
-        pageData = JSON.parse(trimmed);
-        break;
-      } catch (err) {
-        const isBuffer = err.message?.includes('ENOBUFS') || err.message?.includes('maxBuffer');
-        const isTimeout = err.message?.includes('ETIMEDOUT') || err.killed;
-        const reason = isBuffer ? 'BUFFER_OVERFLOW' : isTimeout ? 'TIMEOUT' : err.message?.slice(0, 80);
-        console.error(`  Page ${page} attempt ${attempt}/${retries}: ${reason}`);
-        if (attempt < retries) {
-          sleepSync(attempt * 3000);
-        }
-      }
-    }
+    const pageData = ghFetch(`gh api "${url}"`, page, { retries, timeoutMs }, (text) => (text ? JSON.parse(text) : []));
 
     if (pageData === null) {
       // Partial data is NOT a success. The merge below is additive, so a short
@@ -321,9 +370,10 @@ async function main() {
   console.log(`Current blocklist: ${existingNpm} npm + ${existingPypi} PyPI = ${existingNpm + existingPypi} packages\n`);
 
   // Fetch advisories
-  const feed = (section, label) => (ONLY === null || ONLY === section ? ghApiPaginated(`/advisories?type=malware&ecosystem=${label}&per_page=100`) : []);
-  const npmAdvisories = feed('npm', 'npm');
-  const pypiAdvisories = feed('pypi', 'pip');
+  // npm still reads by page number, so it sees the newest page only. Card blocklist-npm-feed: its merge rule must change first.
+  const feed = (section, label, read) => (ONLY === null || ONLY === section ? read(`/advisories?type=malware&ecosystem=${label}&per_page=100`) : []);
+  const npmAdvisories = feed('npm', 'npm', ghApiPaginated);
+  const pypiAdvisories = feed('pypi', 'pip', ghApiByCursor);
 
   console.log(`  npm malware advisories found: ${npmAdvisories.length}`);
   console.log(`  PyPI malware advisories found: ${pypiAdvisories.length}\n`);
