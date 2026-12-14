@@ -165,11 +165,7 @@ describe('RB: the raw-text backstop reads the new rows (a quote mark in a commen
       expect(verdict(cmd, tool)).toBe(row);
     });
   }
-  it('the heredoc and unparsed-redirect fallbacks name the words too', () => {
-    expect(asks(`ls >$(a $(b $(c))); node ${R} --apply`)).toBe(true);
-    expect(asks(`ls >$(a $(b $(c))); schtasks /run /tn CCv3-Worktree-Reaper`)).toBe(true);
-    expect(asks(`ls >$(a $(b $(c)))`)).toBe(false);
-  });
+  // The unparsed-redirect fallback has its own group, RU.
 });
 
 describe('RS: a padded line costs one linear read per row, not a backtracking one', () => {
@@ -304,6 +300,27 @@ describe('RC: a closer after --apply does not defeat the row', () => {
       expect(verdict(cmd, tool)).toBe(REAP);
     });
   }
+});
+
+describe('RH: a text line that starts with the wrapper path is no command (a heredoc or commit body line; seat second re-review item 1)', () => {
+  const WP = '.claude/scripts/scheduled/scheduled-worktree-reaper.ps1';
+  const ALLOW: Array<[string, string]> = [
+    [`git commit -m "$(cat <<'EOF'\nfix the log\n\n${WP} now logs\nEOF\n)"`, 'Bash'],
+    [`git commit -F - <<'EOF'\nfix the log\n\n${WP} now logs\nEOF`, 'Bash'],
+    [`git commit -F - <<'EOF'\n${WP} now logs the mode\nEOF`, 'Bash'],
+    [`git commit -m "$(cat <<'EOF'\nfix\n\n${WP} now logs\nEOF\n)"`, 'PowerShell'],
+    [`scheduled-worktree-reaper.ps1 now logs`, 'Bash'],
+  ];
+  for (const [cmd, tool] of ALLOW) {
+    it(`${tool} allows: ${cmd.replace(/\n/g, ' / ').slice(0, 76)}`, () => {
+      expect(verdict(cmd, tool)).toBeNull();
+    });
+  }
+  it('the bare path still asks as a whole command, with a closer, or with a dash parameter', () => {
+    for (const cmd of [WP.replace(/\//g, '\\'), `(${WP.replace(/\//g, '\\')})`, `${WP.replace(/\//g, '\\')} -Verbose`, `& "${WP}"`]) {
+      expect(verdict(cmd, 'PowerShell'), cmd).toBe(WRAP);
+    }
+  });
 });
 
 describe('RU: an unparsed redirect target hides the next word, so a text with the card words asks (the GUARDED_VERBS rows)', () => {
