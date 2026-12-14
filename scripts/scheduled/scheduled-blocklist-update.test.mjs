@@ -120,7 +120,7 @@ function seed(fx) {
   put(join(p, '.claude', 'hooks', 'src', 'shared', 'malicious-packages.json'), JSON.stringify({ npm: { seeded: { blocked_versions: ['1.0.0'] }, 'seeded-all': { blocked_all: true } }, pypi: {} }, null, 2) + '\n');
   put(join(p, '.claude', 'hooks', 'src', 'shared', 'typosquat-detect.ts'), "const POPULAR_PYPI: string[] = [\n  'requests',\n];\nconst POPULAR_NPM: string[] = [\n  'react',\n];\n");
   put(join(p, 'scripts', 'update-blocklist.mjs'), STUB_UPDATER);
-  put(join(p, 'scripts', 'sync-to-active.sh'), '#!/bin/sh\ngit rev-parse HEAD > "$STUB_CURSOR"\n');
+  put(join(p, 'scripts', 'sync-to-active.sh'), '#!/bin/sh\nL=.claude/hooks/src/shared/malicious-packages.json\ncp "$L" "$STUB_CURSOR.list"\ngit rev-parse HEAD > "$STUB_CURSOR"\nif [ "$STUB_SYNC_DIRTY" = 1 ]; then printf "\\n" >> "$L"; fi\n');
   const r = spawnSync('node', ['build.mjs'], { cwd: join(p, '.claude', 'hooks'), encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
   fx.git(p, ['add', '-A']);
@@ -320,6 +320,7 @@ test('R5 two runs the same day: one PR, no second commit, no forced push', win, 
   assert.equal(r.status, 0, r.log);
   assert.equal(rev(fx, BRANCH), tip);
   assert.equal(calls(fx, 'POST').length, 1);
+  assert.equal(calls(fx, 'PATCH').length, 0, 'a body that names the head gets no update');
 });
 
 test('R15 a second day adds to the open PR and updates its body', win, () => {
@@ -582,3 +583,25 @@ test('R29 the merge of main keeps a branch record named __proto__', win, () => {
   assert.equal(r.status, 0, r.log);
   assert.ok(Object.hasOwn(branchList(fx), '__proto__'), r.log);
 });
+
+test('R30 an entry that the guard list holds and main lacks stays in the overlay', win, () => {
+  const fx = job();
+  writeFileSync(fx.guardList, listText({ ...SEEDED, [STUB_ENTRY]: { blocked_all: true } }));
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  assert.ok(overlayNpm(fx)[STUB_ENTRY], 'the next sync of main would remove it from the guard');
+});
+
+// The sync can write into the worktree it runs from (the agent .json files). The stub does that to the list file.
+for (const mutate of ['', 'remove:seeded']) {
+  test(`R31 a sync that writes into the worktree: the branch step still runs, the sync saw main (${mutate || 'plain'})`, win, () => {
+    const fx = job({ sync: true });
+    assert.equal(fx.run().status, 0);
+    actorCommit(fx, 'main', 'other.txt', 'x\n', 'another PR');
+    const r = fx.run({ STUB_ENTRY: 'second-pkg', STUB_MUTATE: mutate, STUB_SYNC_DIRTY: '1' });
+    assert.equal(r.status, mutate ? 1 : 0, r.log);
+    if (mutate) assert.match(r.log, /\[GATE\]/);
+    else assert.ok(branchList(fx)['second-pkg']);
+    assert.equal(lf(readFileSync(`${fx.cursor}.list`, 'utf8')), lf(fx.git(fx.root, ['-C', fx.remote, 'show', `main:${LIST}`])));
+  });
+}
