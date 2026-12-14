@@ -137,7 +137,17 @@ describe('row fields', () => {
     expect(row.startupMs).toBeGreaterThan(0);
     expect(row.startupMs).toBeLessThan(5000);
     expect(row.durationMs).toBeGreaterThanOrEqual(140);
-    expect(Object.keys(row).sort()).toEqual(['code', 'durationMs', 'error', 'event', 'exitCode', 'name', 'out', 'sessionId', 'source', 'startupMs', 'tool', 'ts']);
+    // Card hook-hotpath-cuts item 6: the two CPU keys join the twelve.
+    expect(Object.keys(row).sort()).toEqual(['code', 'cpuSysMs', 'cpuUserMs', 'durationMs', 'error', 'event', 'exitCode', 'name', 'out', 'sessionId', 'source', 'startupMs', 'tool', 'ts']);
+  });
+  it('a spawned hook writes its real CPU time: two finite numbers of zero or more, under two seconds for a quiet hook', async () => {
+    // Breaks when the exit handler does not read process.cpuUsage, reads it in the wrong unit, or the fields never reach the row.
+    const idle = (await run('fx-quiet', { stdin: payload() })).rows[0];
+    for (const k of ['cpuUserMs', 'cpuSysMs'] as const) {
+      expect(Number.isFinite(idle[k]), k).toBe(true);
+      expect(idle[k], k).toBeGreaterThanOrEqual(0);
+    }
+    expect(idle.cpuUserMs + idle.cpuSysMs).toBeLessThan(2000);
   });
   it('a hook that never reads stdin has sessionId, event and tool null', async () => {
     const quiet = await run('fx-quiet', { stdin: payload() });
