@@ -38,6 +38,7 @@ const STUB_ENTRY = 'stub-pkg';
 // The stub updater. It does what the production one does to its own checkout (resolve the JSON from its own
 // location, add an entry). STUB_MUTATE makes it misbehave.
 const STUB_UPDATER = `
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,7 +57,20 @@ if (mutation === 'unblock') obj.npm[target] = { blocked_all: false };
 if (mutation === 'dropversion') obj.npm[target] = { blocked_versions: [] };
 if (mutation === 'add') Object.defineProperty(obj.npm, target, { value: { blocked_all: true }, enumerable: true, writable: true, configurable: true });
 if (mutation === 'addver') obj.npm[target] = { blocked_versions: ['9.9.9'] };
+if (mutation === 'addpypi') obj.pypi[target] = { blocked_all: true };
+if (mutation === 'addboth') obj.npm[target] = { blocked_all: true, blocked_versions: ['9.9.9'] };
 writeFileSync(jsonPath, JSON.stringify(obj, null, 2) + '\\n');
+// Another actor pushes to the job's branch while the job runs.
+if (process.env.STUB_RACE) {
+  const at = process.env.STUB_RACE;
+  const git = (...a) => execFileSync('git', ['-C', at, ...a], { windowsHide: true });
+  git('fetch', '-q', 'origin');
+  git('switch', '-q', '-C', 'auto/blocklist', 'origin/auto/blocklist');
+  writeFileSync(resolve(at, 'raced.txt'), 'x\\n');
+  git('add', 'raced.txt');
+  git('commit', '-q', '-m', 'actor');
+  git('push', '-q', 'origin', 'auto/blocklist');
+}
 console.log('stub updater ran');
 `;
 
@@ -321,6 +335,7 @@ test('R5 two runs the same day: one PR, no second commit, no forced push', win, 
   assert.equal(rev(fx, BRANCH), tip);
   assert.equal(calls(fx, 'POST').length, 1);
   assert.equal(calls(fx, 'PATCH').length, 0, 'a body that names the head gets no update');
+  assert.doesNotMatch(r.log, /\[CARRY\]/, 'nothing is lacking, so nothing is carried');
 });
 
 test('R15 a second day adds to the open PR and updates its body', win, () => {
@@ -605,3 +620,95 @@ for (const mutate of ['', 'remove:seeded']) {
     assert.equal(lf(readFileSync(`${fx.cursor}.list`, 'utf8')), lf(fx.git(fx.root, ['-C', fx.remote, 'show', `main:${LIST}`])));
   });
 }
+
+test('R10c a whole-package block on a protected PyPI name stays out of the overlay', win, () => {
+  const fx = job({ defaultNames: true });
+  const r = fx.run({ STUB_MUTATE: 'addpypi:requests' });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(JSON.parse(readFileSync(fx.overlay, 'utf8')).pypi.requests, undefined);
+});
+
+test('R10d a held name keeps its version block in the overlay and loses blocked_all there', win, () => {
+  const fx = job();
+  const r = fx.run({ STUB_MUTATE: 'addboth:react' });
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(overlayNpm(fx).react?.blocked_versions, ['9.9.9']);
+  assert.notEqual(overlayNpm(fx).react?.blocked_all, true);
+});
+
+// Day one adds an entry and the build fails. The npm feed reads its newest page only, so day two may not see it again.
+for (const branchExists of [false, true]) {
+  test(`R32 an entry that never reached the branch goes back the next day (branch ${branchExists ? 'exists' : 'absent'})`, win, () => {
+    const fx = job();
+    if (branchExists) assert.equal(fx.run().status, 0);
+    assert.equal(fx.run({ STUB_ENTRY: 'day-one', BUILD_FAIL: '1' }).status, 1);
+    const r = fx.run({ STUB_ENTRY: 'day-two' });
+    assert.equal(r.status, 0, r.log);
+    assert.match(r.log, /\[CARRY\] npm day-one/);
+    assert.ok(branchList(fx)['day-one'] && branchList(fx)['day-two'], r.log);
+    assert.ok(overlayNpm(fx)['day-one'] && overlayNpm(fx)['day-two']);
+  });
+}
+
+test('R32c a quiet feed still commits the carried entry and opens the pull request', win, () => {
+  const fx = job();
+  fx.run({ STUB_ENTRY: 'day-one', BUILD_FAIL: '1' });
+  const r = fx.run({ STUB_ENTRY: 'seeded-all' });
+  assert.equal(r.status, 0, r.log);
+  assert.ok(branchList(fx)['day-one'], r.log);
+  assert.equal(calls(fx, 'POST').length, 1);
+});
+
+test('R33 a held block is carried too: into the branch, not into the overlay, named in the body', win, () => {
+  const fx = job();
+  assert.equal(fx.run({ STUB_MUTATE: 'add:react', BUILD_FAIL: '1' }).status, 1);
+  const r = fx.run({ STUB_ENTRY: 'seeded-all' });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(branchList(fx).react?.blocked_all, true, r.log);
+  assert.equal(overlayNpm(fx).react, undefined);
+  assert.match(calls(fx, 'POST')[0].fields.body, /npm:react/);
+});
+
+test('R34 an old overlay that is not JSON is ignored with a log line', win, () => {
+  const fx = job();
+  put(fx.overlay, '{"npm": {');
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.log, /\[CARRY\].*ignored/);
+  assert.ok(overlayNpm(fx)[STUB_ENTRY]);
+});
+
+test('R34b a bad record is skipped, a good one beside it is carried clean', win, () => {
+  const fx = job();
+  put(fx.overlay, JSON.stringify({ npm: {
+    broken: null, wrong: { blocked_all: 'yes' }, Seeded: { blocked_versions: ['2.0.0'] },
+    good: { blocked_all: true, reason: 'line\nbreak', date: '2026-12-14', extra: 'x' },
+  }, pypi: {} }));
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  const npm = branchList(fx);
+  assert.deepEqual(npm.good, { blocked_all: true, reason: 'line break', date: '2026-12-14' });
+  assert.equal(npm.broken, undefined);
+  assert.equal(npm.wrong, undefined);
+  assert.equal(npm.Seeded, undefined, 'one key per name');
+  assert.deepEqual(npm.seeded.blocked_versions, ['1.0.0', '2.0.0']);
+  assert.match(r.log, /\[CARRY\].*broken/);
+});
+
+test('R35 a commit pushed to the branch during the run is never overwritten', win, () => {
+  const fx = job();
+  // The remote must allow a forced update here, so only what the job itself sends decides.
+  fx.git(fx.root, ['-C', fx.remote, 'config', 'receive.denyNonFastForwards', 'false']);
+  assert.equal(fx.run().status, 0);
+  const r = fx.run({ STUB_ENTRY: 'second-pkg', STUB_RACE: fx.racer });
+  assert.equal(r.status, 1, r.log);
+  assert.equal(fx.git(fx.root, ['-C', fx.remote, 'log', '-1', '--format=%s', BRANCH]), 'actor');
+});
+
+test('R36 the updater removes an entry that only the branch holds: [GATE]', win, () => {
+  const fx = job();
+  assert.equal(fx.run().status, 0);
+  const r = fx.run({ STUB_ENTRY: 'second-pkg', STUB_MUTATE: `remove:${STUB_ENTRY}` });
+  assert.equal(r.status, 1, r.log);
+  assert.match(r.log, /\[GATE\].*the list before the update/);
+});
