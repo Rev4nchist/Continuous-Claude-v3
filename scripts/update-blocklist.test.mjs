@@ -16,6 +16,8 @@
 //   P11 a second run changes the file again
 //   P12 a failed page exits 0
 //   P13 --only pypi still reads or writes npm
+//   P14 the PyPI feed is read by page number, which GitHub ignores, so only the newest page is read
+//   P15 a cursor that repeats itself makes the run loop
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -31,13 +33,21 @@ const GH_STUB = `
 import { appendFileSync, readFileSync } from 'node:fs';
 const a = process.argv.slice(2);
 if (a[0] === 'auth') process.exit(0);
-const url = a[1] || '';
+const headers = a[1] === '-i';
+const url = a[headers ? 2 : 1] || '';
 appendFileSync(process.env.GH_LOG, url + '\\n');
 const q = new URLSearchParams(url.slice(url.indexOf('?') + 1));
 const key = q.get('type') === 'malware' ? q.get('ecosystem') : 'reviewed';
 if (process.env.GH_FAIL === key) { console.error('gh stub: failed on purpose'); process.exit(1); }
 const feeds = JSON.parse(readFileSync(process.env.GH_FEEDS, 'utf8'));
-console.log(JSON.stringify(q.get('page') === '1' ? (feeds[key] || []) : []));
+// Real GitHub ignores page= and pages by an "after" cursor that it names in the Link header (-i shows headers).
+const cursor = q.get('after');
+const rows = JSON.stringify(cursor ? feeds[key + 'Next'] : (feeds[key] || []));
+if (!headers) console.log(rows);
+else {
+  const next = (!cursor || feeds.loop) && feeds[key + 'Next'] ? 'Link: <https://api.github.com/advisories?type=malware&ecosystem=pip&per_page=100&after=Y3Vy%3D%3D>; rel="next"\\r\\n' : '';
+  process.stdout.write('HTTP/2.0 200 OK\\r\\n' + next + '\\r\\n' + rows);
+}
 `;
 
 /** One advisory. rows: [package name, vulnerable_version_range]. */
@@ -169,4 +179,21 @@ test('P13 --only pypi does not read or write npm', () => {
   assert.equal(r.list.pypi['bad-all']?.blocked_all, true, r.log);
   assert.deepEqual(r.list.npm, {});
   assert.doesNotMatch(r.asked, /ecosystem=npm/);
+});
+
+test('P14 the second PyPI page is read through the cursor in the Link header', () => {
+  const r = run({}, { pip: [pip('GHSA-p14a', [['newest', '> 0']])], pipNext: [pip('GHSA-p14b', [['older', '> 0']])] });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(r.list.pypi.newest?.blocked_all, true, r.log);
+  assert.equal(r.list.pypi.older?.blocked_all, true, r.log);
+  assert.match(r.log, /PyPI malware advisories found: 2\b/);
+  assert.match(r.asked, /after=Y3Vy%3D%3D/);
+  assert.doesNotMatch(r.asked, /ecosystem=pip[^\n]*[?&]page=/);
+});
+
+test('P15 a cursor that repeats itself stops the run with a named error', () => {
+  const r = run({}, { pip: [pip('GHSA-p15a', [['newest', '> 0']])], pipNext: [pip('GHSA-p15b', [['older', '> 0']])], loop: true });
+  assert.equal(r.status, 1, r.log);
+  assert.match(r.log, /\[CURSOR-LOOP\]/);
+  assert.ok(r.asked.split('\n').filter((u) => u.includes('ecosystem=pip')).length <= 2, r.asked);
 });
