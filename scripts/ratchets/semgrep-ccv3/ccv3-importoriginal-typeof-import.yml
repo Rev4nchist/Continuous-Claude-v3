@@ -1,0 +1,15 @@
+rules:
+  - id: ccv3-importoriginal-typeof-import
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      The CI Semgrep scan cannot parse importOriginal<typeof import('x')>() and counts the file as a new finding.
+      Write (await importOriginal()) as typeof import('x').
+    paths:
+      include:
+        - "*.ts"
+        - "*.tsx"
+    pattern-regex: '(?m)^(?![ \t]*(?://|/\*|\*))[^\n]*\bimportOriginal\s*<\s*typeof\s+import\b'
+    metadata:
+      source: "PR 536 (twice) and PR 1093: CI failed after a local pass"
+      scope: "Only the importOriginal call. A comment line may name the form."
