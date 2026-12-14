@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,10 +49,17 @@ function runChecks(stepName, outName, output, prefix = 'ci-step-') {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('CS1: the first step sets -euo pipefail and has a line that runs the stamp-keep file with the tap reporter and tees its output', () => {
+// The stamp-keep rows are in these files (card stamp-keep-test-speed). The step must run each one: a file that is not on its line is not proved on Linux.
+const ROW_FILES = ['', '-carry', '-floor-a', '-floor-b', '-guards', '-counsel', '-rollback'].map((s) => `stamp-keep${s}.test.mjs`);
+
+test('CS1: the first step sets -euo pipefail and has a line that runs every stamp-keep row file with the tap reporter and tees its output', () => {
   const lines = stepLines(FIRST);
   assert.ok(lines.some((l) => /^set -euo pipefail$/.test(l)), 'set -euo pipefail: a failing node --test fails the step, and an unset variable is an error');
-  assert.ok(lines.some((l) => /^node --test --test-reporter=tap scripts\/github\/stamp-keep\.test\.mjs \| tee "\$RUNNER_TEMP\/stamp-keep\.out"$/.test(l)), 'the run uses the tap reporter and tees to stamp-keep.out');
+  const run = `node --test --test-reporter=tap ${ROW_FILES.map((f) => `scripts/github/${f}`).join(' ')} | tee "$RUNNER_TEMP/stamp-keep.out"`;
+  assert.ok(lines.includes(run), `the run line names all ${ROW_FILES.length} files and tees to stamp-keep.out: ${run}`);
+  // Breaks when: a new row file is added to the folder and not to the list: it would run at pre-pr only.
+  const onDisk = readdirSync(HERE).filter((f) => /^stamp-keep(-[a-z-]+)?\.test\.mjs$/.test(f) && f !== 'stamp-keep-ci-step.test.mjs');
+  assert.deepEqual(onDisk.sort(), [...ROW_FILES].sort(), 'the folder holds these row files and no other');
 });
 
 const CASES = (floor) => [
@@ -69,7 +76,7 @@ const CASES = (floor) => [
 
 test('CS2: the checks of the first step pass a clean run and fail every run that is not a clean proof', { skip: SKIP }, () => {
   // Breaks when: a check line is dropped, or `set -e` is missing from the step text. Each case names the line whose removal lets it through.
-  for (const [name, output, wantOk] of CASES(100)) {
+  for (const [name, output, wantOk] of CASES(140)) {
     const r = runChecks(FIRST, 'stamp-keep.out', output);
     assert.equal(r.status === 0, wantOk, `${name}: exit ${r.status} (wanted ${wantOk ? '0' : 'non-zero'})\n${r.stdout}${r.stderr}`);
   }
@@ -77,10 +84,10 @@ test('CS2: the checks of the first step pass a clean run and fail every run that
 
 test('CS5: an apostrophe in the temp path does not break the clean-run check (CodeRabbit PR 1090, stamp-keep-ci-step.test.mjs:47)', { skip: SKIP }, () => {
   // Breaks when: the path is put between single quotes with no escape: bash then stops at a syntax error, so a clean run fails and every bad run "fails" for the wrong reason.
-  const [, clean] = CASES(100)[0];
+  const [, clean] = CASES(140)[0];
   const ok = runChecks(FIRST, 'stamp-keep.out', clean, "ci-step-o'brien-");
   assert.equal(ok.status, 0, `a clean run passes: exit ${ok.status}\n${ok.stdout}${ok.stderr}`);
-  const bad = runChecks(FIRST, 'stamp-keep.out', summary({ pass: 129, fail: 1 }), "ci-step-o'brien-");
+  const bad = runChecks(FIRST, 'stamp-keep.out', summary({ pass: 169, fail: 1 }), "ci-step-o'brien-");
   assert.notEqual(bad.status, 0, 'a failed row still fails the step');
   assert.doesNotMatch(bad.stderr, /syntax error|unexpected EOF/, 'and it fails on the check, not on the quote');
 });
