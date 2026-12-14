@@ -78,6 +78,57 @@ describe('lazy read, in process (reader seam)', () => {
     expect(checkMaliciousPackage('left-pad', undefined, 'npm').unavailable).toBeDefined();
   });
 
+  // CodeRabbit CLI run 1 on c7a4ffc1 and the seat (21:39 CST 12-13): a record that is null, a string, or has a wrong field type read as "not listed".
+  // The ruling is per record: a matched bad record gives unavailable for that package, and a good record beside it still blocks.
+  const withNpm = (npm: Record<string, unknown>) => JSON.stringify({ npm, pypi: {} });
+  it.each([
+    ['null', null],
+    ['a string', 'event-stream'],
+    ['an array', ['3.3.6']],
+    ['a number', 7],
+    ['blocked_versions that is not an array', { blocked_versions: '3.3.6' }],
+    ['blocked_versions with a number inside', { blocked_versions: ['3.3.5', 3] }],
+    ['blocked_versions with a null inside', { blocked_versions: [null] }],
+    ['blocked_all that is not a boolean', { blocked_all: 'yes' }],
+    ['blocked_all that is 1', { blocked_all: 1 }],
+  ])('L19 a matched record that is %s gives unavailable for that package, never a clean result', (_label, record) => {
+    resetBlocklistForTest(() => withNpm({ 'event-stream': record }));
+    const r = checkMaliciousPackage('event-stream', '3.3.6', 'npm');
+    expect(r.blocked).toBe(false);
+    expect(r.unavailable).toMatch(/event-stream/);
+    expect(r.unavailable).toMatch(/malformed/i);
+  });
+
+  it('L19b a malformed record also gives unavailable when no version is asked for', () => {
+    resetBlocklistForTest(() => withNpm({ 'event-stream': null }));
+    expect(checkMaliciousPackage('event-stream', undefined, 'npm').unavailable).toBeDefined();
+  });
+
+  it('L20 one bad record does not make every install ask: a good record beside it blocks, an unlisted name is clean', () => {
+    resetBlocklistForTest(() => withNpm({ 'event-stream': null, 'flatmap-stream': { blocked_versions: ['0.1.1'] }, 'evil-all': { blocked_all: true } }));
+    expect(checkMaliciousPackage('flatmap-stream', '0.1.1', 'npm')).toMatchObject({ blocked: true });
+    expect(checkMaliciousPackage('evil-all', '1.0.0', 'npm')).toMatchObject({ blocked: true });
+    expect(checkMaliciousPackage('left-pad', '1.3.0', 'npm')).toEqual({ blocked: false });
+    expect(checkMaliciousPackage('event-stream', '3.3.6', 'npm').unavailable).toBeDefined();
+  });
+
+  it('L21 a record with no fields is valid and blocks nothing (as before)', () => {
+    resetBlocklistForTest(() => withNpm({ 'empty-one': {} }));
+    expect(checkMaliciousPackage('empty-one', '1.0.0', 'npm')).toEqual({ blocked: false });
+  });
+
+  it('L22 every record of the real blocklist is well formed (a bad row from the daily job would fail here)', () => {
+    resetBlocklistForTest(null);
+    const real = JSON.parse(readFileSync(srcJson, 'utf8')) as Record<'npm' | 'pypi', Record<string, unknown>>;
+    const bad: string[] = [];
+    for (const eco of ['npm', 'pypi'] as const) {
+      for (const name of Object.keys(real[eco])) {
+        if (checkMaliciousPackage(name, undefined, eco).unavailable) bad.push(`${eco}:${name}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
   it('L7 cargo and go never read the file and are never unavailable', () => {
     let calls = 0;
     resetBlocklistForTest(() => { calls++; throw new Error('should not be read'); });
@@ -240,6 +291,38 @@ describe('the built hook', () => {
     const dir = stage(false);
     writeFileSync(join(dir, 'malicious-packages.json'), '{"npm": ');
     expect(run(dir, 'npm install left-pad@1.3.0').reason).toMatch(/blocklist/i);
+  });
+
+  // The built hook with a null record (CLI run 1, seat 21:39): ask when attended, deny when not; a good record beside it still denies.
+  const NULL_RECORD_FILE = '{"npm":{"event-stream":null,"flatmap-stream":{"blocked_versions":["0.1.1"]}},"pypi":{}}';
+
+  it('L23 a null record for the installed package: ask when attended, not allow', () => {
+    const dir = stage(false);
+    writeFileSync(join(dir, 'malicious-packages.json'), NULL_RECORD_FILE);
+    const r = run(dir, 'npm install event-stream@3.3.6');
+    expect(r.decision).toBe('ask');
+    expect(r.reason).toMatch(/malformed/i);
+    expect(r.reason).not.toMatch(/Known malicious/);
+  });
+
+  it('L24 a null record for the installed package: deny when headless', () => {
+    const dir = stage(false);
+    writeFileSync(join(dir, 'malicious-packages.json'), NULL_RECORD_FILE);
+    expect(run(dir, 'npm install event-stream@3.3.6', { env: { CLAUDE_CODE_SESSION_ATTENDED: '0' } }).decision).toBe('deny');
+  });
+
+  it('L25 a good record beside the null one still denies its own package as known malicious', () => {
+    const dir = stage(false);
+    writeFileSync(join(dir, 'malicious-packages.json'), NULL_RECORD_FILE);
+    const r = run(dir, 'npm install flatmap-stream@0.1.1');
+    expect(r.decision).toBe('deny');
+    expect(r.reason).toMatch(/Known malicious/);
+  });
+
+  it('L25b with the null record present, an unlisted install is not asked about the blocklist', () => {
+    const dir = stage(false);
+    writeFileSync(join(dir, 'malicious-packages.json'), NULL_RECORD_FILE);
+    expect(run(dir, 'npm install left-pad@1.3.0').reason).not.toMatch(/blocklist/i);
   });
 
   it('L10 with the file beside the bundle, a listed version is denied as known malicious', () => {
