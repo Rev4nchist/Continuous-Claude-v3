@@ -263,7 +263,7 @@ import { defaultEntry, PROGRAM_WORDS, strip, VERB_WORDS } from './shared/shell-j
 import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
-import { draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
+import { bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
@@ -375,6 +375,9 @@ const deny = (pattern: string, why: string, scope: Scope = 'other'): Deny => ({ 
 /** The CCv3 text of base main 7a0e2f34, byte for byte for every branch (seat condition G4, fixer G). F2 is for the app texts only. */
 const openPrWhy = (branch: string, head: string): string =>
   `no "open-pr" decision from Dave for ${branch} at ${head.slice(0, 7)}. Ask him first: run node scripts/github/ship-ask.mjs open-pr --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then open the PR only if he taps "Open draft PR".`;
+/** Added to the open-pr text of a gh api draft only (the G4 text of gh pr create stays). It names a check and never quotes a stamp, a row or a body. */
+const standingWhy = (check: string): string =>
+  ` standing yes: ${check} did not pass. The no-tap form, run alone from the card's own worktree: gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title> (one quoted --jq field list is allowed, as --jq '.number,.html_url').`;
 /** `repo`: the app repo the land named, from landRepoOf (the same value the key is read with); absent for CCv3. */
 const landWhy = (pr: string, repo?: string): string =>
   `no "land" decision from Dave for PR #${pr}${repo ? ` of ${repo}` : ''}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr}${repo ? ` --repo ${repo}` : ''} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr}${repo ? ` -Repo ${repo} -RepoPath <clone of ${repo}>` : ''} -CleanupOnly.`;
@@ -3270,31 +3273,42 @@ const ALLOW: Decision = { action: 'allow' };
 const STANDING = new WeakMap<Deps, string>();
 /**
  * The standing yes: the whole command is one plain `gh api` draft create of CCv3 (unmodelled refuses a second command, a pipe or a
- * redirect), its head is the pushed head, and a pre-pr stamp, the body file and a seat GO row all match it. Any doubt or error: false.
+ * redirect), its head is the pushed head, and a pre-pr stamp, the body file and a seat GO row all match it. Null: every check passed.
+ * Else the name of the check that did not (the deny text prints it). Any doubt or error keeps the tap.
  */
-function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, head: string): boolean {
+function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, head: string): string | null {
+  let check = 'command form';
   try {
     const tool = input.tool_name || input.tool;
     const raw = String(input.tool_input?.command ?? '').trim();
-    if ((tool !== 'Bash' && tool !== 'PowerShell') || input.agent_id || !deps.goRows || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return false;
+    if (input.agent_id) return 'main session only';
+    if (!deps.goRows) return 'seat GO row';
+    if ((tool !== 'Bash' && tool !== 'PowerShell') || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return check;
     const rest = raw.replace(/^gh\s+api\s/, '');
     const pwsh = tool === 'PowerShell';
     // Counsel T1: PowerShell reads '' inside '...' (and "" inside "...") as one literal quote; pairedWords joins the pieces instead. Deny, never parse.
-    if (pwsh && /''|""/.test(rest)) return false;
+    if (pwsh && /''|""/.test(rest)) return check;
     const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
     const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
-    if (create === null || create.head !== branch) return false;
+    if (create === null || create.head !== branch) return check;
     // CLI run 1 (minor): the create names CCv3, but the folder must be a CCv3 checkout too. A git failure throws and the catch denies.
-    if (!isCcv3Checkout(deps, dir)) return false;
+    check = 'checkout';
+    if (!isCcv3Checkout(deps, dir)) return check;
+    check = 'pushed head';
     const pushed = deps.git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/fork/${branch}^{commit}`]);
     const top = deps.git(dir, ['rev-parse', '--show-toplevel']);
-    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === '') return false;
+    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === '') return check;
+    check = 'body file';
     const body = deps.readFile(resolve(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
     const stampFile = join(top.stdout.trim(), '.claude', 'cache', 'pre-pr', 'stamp.json');
+    if (body === null) return check;
+    check = 'pre-pr stamp';
     const stamp = deps.readFile(stampFile);
-    return stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`)) && hasGoRow(deps.goRows(head), head);
+    if (!stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`))) return bodyDiffers(stamp, head, body) ? 'body file' : check;
+    check = 'seat GO row';
+    return hasGoRow(deps.goRows(head), head) ? null : check;
   } catch {
-    return false;
+    return check;
   }
 }
 
@@ -3316,7 +3330,12 @@ function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: Hoo
   const head = r.stdout.trim();
   const d = decisionRead({ step: 'open-pr', key: decisionKey({ branch }), head });
   if (d && isOpenPrLabel(d.label)) return ALLOW;
-  if (!standingYes(input, deps, dir, branch, head)) return deny('open-pr', openPrWhy(branch, head));
+  const failed = standingYes(input, deps, dir, branch, head);
+  if (failed !== null) {
+    const text = String(input.tool_input?.command ?? '');
+    const hint = /\bgh\s+api\b[\s\S]*\/pulls\b/.test(text) && !/\bgh\s+pr\s+(?:create|new)\b/.test(text) ? standingWhy(failed) : '';
+    return deny('open-pr', openPrWhy(branch, head) + hint);
+  }
   STANDING.set(deps, `standing open-pr yes: ${branch} at ${head.slice(0, 7)} (pre-pr stamp and seat GO row), no tap`);
   return ALLOW;
 }
