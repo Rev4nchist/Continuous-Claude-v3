@@ -19,7 +19,7 @@ import * as path from 'node:path';
 // this suite still exercise that clause independently, per "covering EVERY
 // gate clause", rather than leaving it as untested belt-and-suspenders.
 vi.mock('../shared/roadmap-sync-guards.js', async (importOriginal) => {
-  const actual = (await importOriginal()) as typeof import('../shared/roadmap-sync-guards.js');
+  const actual = await importOriginal<typeof import('../shared/roadmap-sync-guards.js')>();
   return {
     ...actual,
     isPathInsideProject: vi.fn(actual.isPathInsideProject),

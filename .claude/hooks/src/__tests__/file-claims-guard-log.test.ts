@@ -21,7 +21,7 @@ vi.mock('../shared/db-utils-pg.js', () => ({ resolveFileClaim: async () => claim
 // Card coord-file-guard-named-file: a deny asks the lane table for a hint; no test reaches a real database.
 vi.mock('../shared/holder-lane.js', () => ({ holderHoldsOpenLane: async () => null }));
 vi.mock('fs', async (importOriginal) => {
-  const real = (await importOriginal()) as typeof import('fs');
+  const real = await importOriginal<typeof import('fs')>();
   return {
     ...real,
     readFileSync: ((p: unknown, ...rest: unknown[]) =>
