@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const reads: string[] = [];
 
 vi.mock('fs', async (importOriginal) => {
-  const real = await importOriginal<typeof import('fs')>();
+  const real = (await importOriginal()) as typeof import('fs');
   return {
     ...real,
     default: real,
