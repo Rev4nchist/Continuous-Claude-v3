@@ -750,7 +750,7 @@ async function writeRowHere(e, row, tag) {
 
 test('C1: a rename of a control-plane file to a named next file is NO GO (renames are not detected)', () => {
   const { repo, P } = repoWithControlFile(); const e = makeEnv(repo);
-  assert.equal(go(e, P, ['--next-files', 'renamed.mjs', '--next-max-lines', '50']).status, 0);
+  assert.equal(go(e, P, ['--next-files', 'renamed.mjs', '--next-max-lines', '50', '--files', `${FILES},scripts/github/pre-pr.mjs`]).status, 0);
   git(repo.dir, 'mv', 'scripts/github/pre-pr.mjs', 'renamed.mjs');
   const N = commit(repo.dir, 'rename a control-plane file');
   const r = checkGo(e, N);
@@ -928,7 +928,7 @@ test('A2: git diff.relative true and a check-go run from a subfolder do not hide
   const repo = makeRepo(); const e = makeEnv(repo);
   write(repo.dir, 'sub/card.mjs', lines(5, 's'));
   const P = commit(repo.dir, 'sub file');
-  assert.equal(go(e, P, ['--next-files', 'sub/card.mjs', '--next-max-lines', '50']).status, 0);
+  assert.equal(go(e, P, ['--next-files', 'sub/card.mjs', '--next-max-lines', '50', '--files', `${FILES},sub/card.mjs`]).status, 0);
   write(repo.dir, 'scripts/github/pre-pr.mjs', lines(3, 'p'));
   const N = commit(repo.dir, 'edit a control file');
   git(repo.dir, 'config', 'diff.relative', 'true');
