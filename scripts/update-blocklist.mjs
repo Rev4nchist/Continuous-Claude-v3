@@ -82,7 +82,8 @@ let fetchWasCapped = false;
  * supply-chain guard actually needs -- instead of an arbitrary slice. Hitting
  * the cap is reported and is NOT treated as a clean run.
  */
-const MAX_PAGES = Number(process.env.BLOCKLIST_MAX_PAGES || 200);
+const pageCap = Number(process.env.BLOCKLIST_MAX_PAGES || 200);
+const MAX_PAGES = Number.isInteger(pageCap) && pageCap > 0 ? pageCap : 200;
 
 /** One gh call with retries. `parse` reads the trimmed output. Returns null when every try failed. */
 function ghFetch(command, page, { retries, timeoutMs }, parse) {
@@ -111,10 +112,27 @@ function ghFetch(command, page, { retries, timeoutMs }, parse) {
 function readHeadersAndBody(text) {
   const gap = /\r?\n\r?\n/.exec(text);
   if (!gap) throw new Error('gh api -i gave no header block');
-  const next = /^link:.*?<([^>]+)>;\s*rel="next"/im.exec(text.slice(0, gap.index));
+  const linkLine = /^link:[^\n]*/im.exec(text.slice(0, gap.index))?.[0] ?? '';
+  const next = /<([^<>]*)>\s*;\s*rel="?next"?/i.exec(linkLine);
   const rows = JSON.parse(text.slice(gap.index + gap[0].length));
   if (!Array.isArray(rows)) throw new Error('the feed page is not a list');
   return { rows, next: next ? next[1] : null };
+}
+
+/**
+ * The next page to ask, built from our own endpoint plus the cursor of the link. The link goes into a shell command,
+ * so its text is never used: another host, another path or an odd cursor gives null.
+ */
+function cursorUrl(first, link) {
+  let parsed;
+  try {
+    parsed = new URL(link);
+  } catch {
+    return null;
+  }
+  const after = parsed.searchParams.get('after') ?? '';
+  if (parsed.origin !== 'https://api.github.com' || parsed.pathname !== '/advisories') return null;
+  return /^[A-Za-z0-9+/=_-]{1,512}$/.test(after) ? `${first}&after=${encodeURIComponent(after)}` : null;
 }
 
 /**
@@ -124,7 +142,8 @@ function readHeadersAndBody(text) {
 function ghApiByCursor(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
   const allResults = [];
   const asked = new Set();
-  let url = `${endpoint}&sort=published&direction=desc`;
+  const first = `${endpoint}&sort=published&direction=desc`;
+  let url = first;
   let page = 0;
 
   while (url !== null) {
@@ -148,7 +167,11 @@ function ghApiByCursor(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
     }
     allResults.push(...fetched.rows);
     process.stdout.write(`  Page ${page}: +${fetched.rows.length} (total: ${allResults.length})\r`);
-    url = fetched.next;
+    url = fetched.next === null ? null : cursorUrl(first, fetched.next);
+    if (fetched.next !== null && url === null) {
+      fetchWasIncomplete = true;
+      console.error(`  [CURSOR-BAD] page ${page} names a next page that is not a GitHub advisories cursor. Stopping with ${allResults.length} results.`);
+    }
   }
 
   console.log(`  Fetched ${allResults.length} advisories across ${page} pages`);
@@ -203,8 +226,6 @@ function ghApiPaginated(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
   return allResults;
 }
 
-// fetchNpmMalware and fetchPypiCritical removed — ghApiPaginated called directly in main()
-
 // ---------------------------------------------------------------------------
 // Parse advisories into blocklist entries
 // ---------------------------------------------------------------------------
@@ -217,17 +238,21 @@ function pep503(name) {
   return name.toLowerCase().replace(/[-_.]+/g, '-');
 }
 
+/** Feed text reaches the model in the guard's deny message: no control characters, and short. */
+const plain = (value, max) => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, max);
+
 function parseAdvisory(advisory, ecosystem) {
-  const ghsaId = advisory.ghsa_id || advisory.id || 'unknown';
-  const summary = advisory.summary || '';
-  const publishedAt = advisory.published_at || new Date().toISOString();
+  const ghsaId = plain(advisory.ghsa_id || advisory.id || 'unknown', 30);
+  const summary = plain(advisory.summary, 120);
+  const publishedAt = String(advisory.published_at || new Date().toISOString());
   const date = publishedAt.split('T')[0];
-  const htmlUrl = advisory.html_url || `https://github.com/advisories/${ghsaId}`;
+  const ownUrl = String(advisory.html_url ?? '').startsWith('https://github.com/advisories/');
+  const htmlUrl = ownUrl ? plain(advisory.html_url, 200) : `https://github.com/advisories/${ghsaId}`;
 
   // Extract affected package names and versions
   const entries = [];
-  // A withdrawn advisory was wrong. It adds nothing.
-  if (advisory.withdrawn_at) return entries;
+  // A withdrawn advisory was wrong. For PyPI it adds nothing and names a record it made earlier. npm reads as before.
+  const withdrawn = ecosystem === 'pypi' && Boolean(advisory.withdrawn_at);
 
   const vulnerabilities = advisory.vulnerabilities || [];
   for (const vuln of vulnerabilities) {
@@ -239,15 +264,19 @@ function parseAdvisory(advisory, ecosystem) {
     if (label && (LIST_SECTION[label] ?? label) !== ecosystem) continue;
 
     const name = pkg.name;
-    if (!name) continue;
+    if (typeof name !== 'string' || !name || name.toLowerCase() === '__proto__') {
+      console.log(`  [SKIPPED-ROW] ${ecosystem} ${ghsaId}: no usable package name`);
+      continue;
+    }
 
     // Extract version range
-    const range = vuln.vulnerable_version_range || '';
+    const range = String(vuln.vulnerable_version_range ?? '');
 
     entries.push({
       name: ecosystem === 'pypi' ? pep503(name) : name.toLowerCase(),
       ecosystem,
       range,
+      withdrawn,
       reason: `${summary} (${ghsaId})`,
       date,
       advisory: htmlUrl,
@@ -262,8 +291,8 @@ function parseAdvisory(advisory, ecosystem) {
 // ---------------------------------------------------------------------------
 
 /** `> 0` and `>= 0` mean every version. `= V` means that version. The list can hold nothing else. */
-const WHOLE_PACKAGE = /^(?:>\s*0|>=\s*0(?:\.0)*)$/;
-const EXACT_VERSION = /^=\s*(\S+)$/;
+const WHOLE_PACKAGE = /^>=?\s*0(?:\.0)*$/;
+const EXACT_VERSION = /^=\s*(\d[0-9A-Za-z.!+_-]*)$/;
 
 const hasBlock = (record) => record.blocked_all === true || (record.blocked_versions?.length ?? 0) > 0;
 
@@ -286,6 +315,12 @@ function mergePypi(section, entries) {
   const added = new Set();
   const updated = new Set();
   for (const entry of entries) {
+    if (entry.withdrawn) {
+      const listed = keys.get(entry.name);
+      // The updater never removes a block: a person decides.
+      if (listed !== undefined && section[listed].advisory === entry.advisory) console.log(`  [WITHDRAWN-LISTED] pypi ${listed} (${entry.advisory}) is withdrawn and still listed`);
+      continue;
+    }
     const range = entry.range.trim();
     const version = EXACT_VERSION.exec(range)?.[1] ?? null;
     if (version === null && !WHOLE_PACKAGE.test(range)) {
@@ -313,7 +348,8 @@ function mergeIntoBlocklist(blocklist, entries) {
     const section = entry.ecosystem;
     if (!blocklist[section]) blocklist[section] = {};
 
-    const existing = blocklist[section][entry.name];
+    // Own keys only: a package may be named "constructor".
+    const existing = Object.hasOwn(blocklist[section], entry.name) ? blocklist[section][entry.name] : undefined;
 
     if (!existing) {
       // New package. npm advisories come from the malware feed only.
@@ -338,8 +374,7 @@ function mergeIntoBlocklist(blocklist, entries) {
   }
 
   const pypiEntries = entries.filter((e) => e.ecosystem === 'pypi');
-  if (pypiEntries.length > 0) blocklist.pypi ??= {};
-  const pypi = mergePypi(blocklist.pypi ?? {}, pypiEntries);
+  const pypi = pypiEntries.length > 0 ? mergePypi((blocklist.pypi ??= {}), pypiEntries) : { newPackages: 0, updatedPackages: 0 };
   return { newPackages: newPackages + pypi.newPackages, updatedPackages: updatedPackages + pypi.updatedPackages };
 }
 
@@ -464,10 +499,9 @@ main()
     if (fetchWasCapped) {
       console.error(
         `\n[WARN] Advisory fetch hit MAX_PAGES=${MAX_PAGES}. The newest advisories WERE\n` +
-        '       fetched and merged (results are sorted newest-first), so the blocklist is\n' +
-        '       current; the older tail of the feed was not read. This is a bounded,\n' +
-        '       deliberate truncation and is logged rather than hidden -- a silent cap is\n' +
-        '       the defect this whole exercise is about. Exiting 0.');
+        '       fetched and merged; older advisories were not read. npm is read by page\n' +
+        '       number, which GitHub ignores, so npm holds the newest page only (card\n' +
+        '       blocklist-npm-feed). Exiting 0.');
     }
   })
   .catch(err => {
