@@ -1,0 +1,171 @@
+/**
+ * hook-hotpath-cuts PR-A2 (item 3): package-install-guard reads the blocklist lazily, from dist/malicious-packages.json
+ * (copied there by the build), not from a JSON import that esbuild bundles into every start of the hook.
+ *
+ * Failure list (one row each):
+ *   L1  loading the module reads the blocklist (the cost this card removes)
+ *   L2  the first pypi or npm check does not read it, or later checks read it again
+ *   L3  a read error gives anything but `unavailable` (an error must never read as "not listed")
+ *   L4  a parse error gives anything but `unavailable`
+ *   L5  a missing file gives anything but `unavailable`
+ *   L6  a parsed value that is not an object with the two ecosystems reads as an empty list
+ *   L7  another ecosystem (cargo, go) reads the file or gives `unavailable`
+ *   L8  a good file stops blocking a listed package
+ *   L9  the built bundle still holds the blocklist (not lazy), or the built hook allows an install when the file is gone
+ *   L10 the built hook stops denying a listed package when the file sits beside it
+ * L9 and L10 read dist/package-install-guard.mjs: they pass after `npm run build` in .claude/hooks.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { checkMaliciousPackage, resetBlocklistForTest } from '../package-install-guard.js';
+
+const hooksRoot = fileURLToPath(new URL('../../', import.meta.url));
+const dist = join(hooksRoot, 'dist', 'package-install-guard.mjs');
+const netStub = fileURLToPath(new URL('./package-guard-net-stub.cjs', import.meta.url));
+const srcJson = join(hooksRoot, 'src', 'shared', 'malicious-packages.json');
+const GOOD = JSON.stringify({ npm: { 'event-stream': { blocked_versions: ['3.3.6'], reason: 'flatmap-stream' } }, pypi: { litellm: { blocked_versions: ['1.82.8'] } } });
+
+// The typeof guard keeps a missing seam from hiding the built-hook rows behind a cleanup error.
+afterEach(() => { if (typeof resetBlocklistForTest === 'function') resetBlocklistForTest(null); });
+
+describe('lazy read, in process (reader seam)', () => {
+  it('L1 the module load reads nothing: the reader is called by the first check, not before', () => {
+    let calls = 0;
+    resetBlocklistForTest(() => { calls++; return GOOD; });
+    expect(calls).toBe(0);
+    checkMaliciousPackage('event-stream', '3.3.6', 'npm');
+    expect(calls).toBe(1);
+  });
+
+  it('L2 a second and a third check reuse the one read', () => {
+    let calls = 0;
+    resetBlocklistForTest(() => { calls++; return GOOD; });
+    checkMaliciousPackage('event-stream', '3.3.6', 'npm');
+    checkMaliciousPackage('litellm', '1.82.8', 'pypi');
+    checkMaliciousPackage('left-pad', undefined, 'npm');
+    expect(calls).toBe(1);
+  });
+
+  it('L3 a read error gives unavailable, never blocked and never a clean pass', () => {
+    resetBlocklistForTest(() => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); });
+    const r = checkMaliciousPackage('event-stream', '3.3.6', 'npm');
+    expect(r.blocked).toBe(false);
+    expect(r.unavailable).toMatch(/EACCES/);
+  });
+
+  it('L4 a parse error gives unavailable', () => {
+    resetBlocklistForTest(() => '{"npm": {');
+    expect(checkMaliciousPackage('left-pad', undefined, 'npm').unavailable).toMatch(/parse|JSON/i);
+  });
+
+  it('L5 a missing file gives unavailable, for an unlisted name too', () => {
+    resetBlocklistForTest(() => { throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }); });
+    expect(checkMaliciousPackage('left-pad', undefined, 'npm').unavailable).toMatch(/ENOENT/);
+    expect(checkMaliciousPackage('requests', '2.0.0', 'pypi').unavailable).toMatch(/ENOENT/);
+  });
+
+  it.each(['null', '[]', '"text"', '{"npm": 5}', '{}'])('L6 the text %s is not a blocklist: unavailable', (text) => {
+    resetBlocklistForTest(() => text);
+    expect(checkMaliciousPackage('left-pad', undefined, 'npm').unavailable).toBeDefined();
+  });
+
+  it('L7 cargo and go never read the file and are never unavailable', () => {
+    let calls = 0;
+    resetBlocklistForTest(() => { calls++; throw new Error('should not be read'); });
+    expect(checkMaliciousPackage('serde', '1.0.0', 'cargo' as never)).toEqual({ blocked: false });
+    expect(checkMaliciousPackage('gin', undefined, 'go' as never)).toEqual({ blocked: false });
+    expect(calls).toBe(0);
+  });
+
+  it('L8 a good file still blocks a listed version and warns on an unpinned listed name', () => {
+    resetBlocklistForTest(() => GOOD);
+    expect(checkMaliciousPackage('event-stream', '3.3.6', 'npm')).toMatchObject({ blocked: true });
+    expect(checkMaliciousPackage('litellm', undefined, 'pypi').warning).toMatch(/1\.82\.8/);
+    expect(checkMaliciousPackage('left-pad', undefined, 'npm')).toEqual({ blocked: false });
+  });
+
+  it('L8b with no seam the reader finds the real file: a listed package blocks', () => {
+    resetBlocklistForTest(null);
+    expect(checkMaliciousPackage('event-stream', '3.3.6', 'npm').blocked).toBe(true);
+  });
+});
+
+describe('the built hook', () => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+  /** A temp folder holding a copy of the bundle, and the JSON beside it only when asked. */
+  function stage(withJson: boolean): string {
+    const dir = mkdtempSync(join(tmpdir(), 'pig-lazy-'));
+    dirs.push(dir);
+    copyFileSync(dist, join(dir, 'package-install-guard.mjs'));
+    if (withJson) copyFileSync(srcJson, join(dir, 'malicious-packages.json'));
+    return dir;
+  }
+
+  function run(dir: string, command: string): { decision?: string; reason: string } {
+    const rcHome = mkdtempSync(join(tmpdir(), 'pig-lazy-rc-'));
+    const cwd = mkdtempSync(join(tmpdir(), 'pig-lazy-cwd-'));
+    dirs.push(rcHome, cwd);
+    mkdirSync(join(rcHome, 'AppData', 'Roaming'), { recursive: true });
+    writeFileSync(join(cwd, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CCV3_GUARD_DECISIONS_LOG: join(rcHome, 'guard-decisions.jsonl'),
+      PIG_STUB_AGE_HOURS: '2400', PIG_STUB_NEXT_HOURS: '2400', PIG_STUB_OSV_MAL: '', PIG_STUB_OSV_CRIT: '',
+      PIG_STUB_REGISTRY_MODE: '', PIG_STUB_REGISTRY_ONLY: '',
+      CCV3_GUARD_RC_HOME: rcHome, APPDATA: join(rcHome, 'AppData', 'Roaming'),
+    };
+    delete env.VITEST;
+    delete env.VITEST_WORKER_ID;
+    const res = spawnSync(process.execPath, ['-r', netStub, join(dir, 'package-install-guard.mjs')], {
+      input: JSON.stringify({ session_id: 'test-session', tool_name: 'Bash', tool_input: { command }, cwd }),
+      encoding: 'utf8', timeout: 20_000, env,
+    });
+    expect(res.status).toBe(0);
+    const out = JSON.parse(res.stdout.trim().split('\n').pop()!);
+    return { decision: out.hookSpecificOutput?.permissionDecision, reason: out.hookSpecificOutput?.permissionDecisionReason ?? '' };
+  }
+
+  it('L9a the bundle no longer holds the blocklist text (it is read at run time)', () => {
+    expect(existsSync(dist)).toBe(true);
+    const bundle = readFileSync(dist, 'utf8');
+    const names = Object.keys((JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, Record<string, unknown>>).pypi ?? {});
+    expect(names.length).toBeGreaterThan(5);
+    expect(names.filter((n) => bundle.includes(`"${n}"`)).length).toBe(0);
+  });
+
+  it('L9b with the file gone, a listed install is asked or denied, never allowed, and the reason names the blocklist', () => {
+    const r = run(stage(false), 'npm install event-stream@3.3.6');
+    expect(['ask', 'deny']).toContain(r.decision);
+    expect(r.reason).toMatch(/blocklist/i);
+    expect(r.reason).not.toMatch(/Known malicious/);
+  });
+
+  it('L9c with the file gone, an unlisted install is also asked or denied (the guard cannot tell)', () => {
+    const r = run(stage(false), 'npm install left-pad@1.3.0');
+    expect(['ask', 'deny']).toContain(r.decision);
+    expect(r.reason).toMatch(/blocklist/i);
+  });
+
+  it('L9d with a file that is not JSON, the install is asked or denied', () => {
+    const dir = stage(false);
+    writeFileSync(join(dir, 'malicious-packages.json'), '{"npm": ');
+    expect(['ask', 'deny']).toContain(run(dir, 'npm install left-pad@1.3.0').decision);
+  });
+
+  it('L10 with the file beside the bundle, a listed version is denied as known malicious', () => {
+    const r = run(stage(true), 'npm install event-stream@3.3.6');
+    expect(r.decision).toBe('deny');
+    expect(r.reason).toMatch(/Known malicious/);
+  });
+
+  it('L10b with the file beside the bundle, an unlisted pinned install is not stopped by the blocklist', () => {
+    const r = run(stage(true), 'npm install left-pad@1.3.0');
+    expect(r.reason).not.toMatch(/blocklist/i);
+  });
+});

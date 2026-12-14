@@ -36,6 +36,17 @@ describe('the committed dist copies match their sources', () => {
     expect(text(join(hooksRoot, 'dist', 'shell-ast-walk.ps1'))).toBe(text(join(hooksRoot, 'src', 'shell-ast-walk.ps1')));
   });
 
+  // hook-hotpath-cuts PR-A2 (item 3): the guard reads dist/malicious-packages.json at run time, so it is a fourth asset.
+  it('A1b malicious-packages.json in dist is the blocklist of src (line endings aside)', () => {
+    expect(text(join(hooksRoot, 'dist', 'malicious-packages.json'))).toBe(text(join(hooksRoot, 'src', 'shared', 'malicious-packages.json')));
+  });
+
+  it('A2b the build manifest hashes the blocklist, with the same CR-stripped hash', () => {
+    const manifest = JSON.parse(readFileSync(join(hooksRoot, 'dist', '.build-inputs.json'), 'utf8'));
+    const entry = manifest.external['.claude/hooks/src/shared/malicious-packages.json'];
+    expect(entry?.sha256).toBe(createHash('sha256').update(text(join(hooksRoot, 'src', 'shared', 'malicious-packages.json'))).digest('hex'));
+  });
+
   it('A2 the build manifest hashes the walker, with the same CR-stripped hash as every other external input', () => {
     const manifest = JSON.parse(readFileSync(join(hooksRoot, 'dist', '.build-inputs.json'), 'utf8'));
     const entry = manifest.external['.claude/hooks/src/shell-ast-walk.ps1'];
@@ -44,7 +55,7 @@ describe('the committed dist copies match their sources', () => {
 });
 
 describe('scripts/copy-parser-assets.mjs', () => {
-  function root(withSources: boolean): string {
+  function root(withSources: boolean, withBlocklist = true): string {
     const r = mkdtempSync(join(tmpdir(), 'copy-parser-assets-'));
     writeFileSync(join(r, 'package.json'), '{"name":"fixture","version":"0.0.0"}\n');
     mkdirSync(join(r, 'src'), { recursive: true });
@@ -54,6 +65,10 @@ describe('scripts/copy-parser-assets.mjs', () => {
       writeFileSync(join(r, 'node_modules', 'sh-syntax', 'main.wasm'), Buffer.from([0, 97, 115, 109, 0, 1, 255, 0]));
       writeFileSync(join(r, 'node_modules', 'sh-syntax', 'vendors', 'wasm_exec.cjs'), 'glue\n');
       writeFileSync(join(r, 'src', 'shell-ast-walk.ps1'), 'walker\n');
+      if (withBlocklist) {
+        mkdirSync(join(r, 'src', 'shared'), { recursive: true });
+        writeFileSync(join(r, 'src', 'shared', 'malicious-packages.json'), '{"npm":{},"pypi":{}}\n');
+      }
     }
     return r;
   }
@@ -66,6 +81,18 @@ describe('scripts/copy-parser-assets.mjs', () => {
       expect(readFileSync(join(r, 'dist', 'sh-syntax.wasm')).equals(Buffer.from([0, 97, 115, 109, 0, 1, 255, 0]))).toBe(true);
       expect(readFileSync(join(r, 'dist', 'sh-syntax-wasm_exec.cjs'), 'utf8')).toBe('glue\n');
       expect(readFileSync(join(r, 'dist', 'shell-ast-walk.ps1'), 'utf8')).toBe('walker\n');
+      expect(readFileSync(join(r, 'dist', 'malicious-packages.json'), 'utf8')).toBe('{"npm":{},"pypi":{}}\n');
+    } finally {
+      rmSync(r, { recursive: true, force: true });
+    }
+  });
+
+  it('A4b a missing blocklist alone stops the build with exit 1 and names it (a dist without it asks on every install)', () => {
+    const r = root(true, false);
+    try {
+      const run = spawnSync('node', [script, r], { encoding: 'utf8' });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toMatch(/source missing.*malicious-packages\.json/);
     } finally {
       rmSync(r, { recursive: true, force: true });
     }
