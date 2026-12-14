@@ -2,8 +2,9 @@
 
 The repo owns the hooks source. The build runs in <repo>/.claude/hooks.
 The copy covers the files that the repo sync script copies for hooks.
-Those are the top-level hook scripts, package.json, package-lock.json, tsconfig.json
-and dist/*.mjs.
+Those are the top-level hook scripts, package.json, package-lock.json, tsconfig.json,
+dist/*.mjs and dist/malicious-packages.json (the package guard reads it at run time).
+The build must leave that file and it must match src/shared/malicious-packages.json.
 The copy never includes hooks/src or node_modules.
 
 Used by scripts/setup/wizard.py and scripts/setup/update.py.
@@ -31,6 +32,10 @@ _DEPS_FILES = ("package.json", "package-lock.json")
 _TOP_LEVEL_SUFFIXES = (".sh", ".py", ".mjs", ".ps1")
 _TOP_LEVEL_NAMES = ("package.json", "package-lock.json", "tsconfig.json")
 
+# The one non-bundle file in dist/ that a hook reads at run time
+# (package-install-guard, hook-hotpath-cuts PR-A2).
+BLOCKLIST_NAME = "malicious-packages.json"
+
 
 def manual_steps(repo_root: Path) -> str:
     """Return the commands a user runs by hand when setup cannot finish."""
@@ -40,7 +45,8 @@ def manual_steps(repo_root: Path) -> str:
             f'cd "{hooks_dir}"',
             "npm install",
             "npm run build",
-            f"Then copy {hooks_dir.as_posix()}/dist/*.mjs to ~/.claude/hooks/dist",
+            f"Then copy {hooks_dir.as_posix()}/dist/*.mjs and dist/{BLOCKLIST_NAME} "
+            "to ~/.claude/hooks/dist",
         ]
     )
 
@@ -105,7 +111,36 @@ def _files_to_copy(repo_hooks: Path) -> list[tuple[Path, Path]]:
         for src in sorted(dist.glob("*.mjs")):
             if src.is_file():
                 pairs.append((src, Path("dist") / src.name))
+        # The package-install-guard reads this file at run time, beside its bundle.
+        # Without it every install asks.
+        blocklist = dist / BLOCKLIST_NAME
+        if blocklist.is_file():
+            pairs.append((blocklist, Path("dist") / BLOCKLIST_NAME))
     return pairs
+
+
+def _blocklist_problem(repo_hooks: Path) -> str | None:
+    """Return a message when the build left no blocklist copy or a stale one. None when it is fine.
+
+    Only a tree that holds the blocklist source is checked.
+    Line endings do not count as a difference.
+    """
+    source = repo_hooks / "src" / "shared" / BLOCKLIST_NAME
+    if not source.is_file():
+        return None
+    built = repo_hooks / "dist" / BLOCKLIST_NAME
+    if not built.is_file():
+        return (
+            f"The build left no dist/{BLOCKLIST_NAME}. "
+            "The package guard would ask on every install."
+        )
+    if _text_without_cr(source) != _text_without_cr(built):
+        return f"dist/{BLOCKLIST_NAME} is stale and differs from src/shared/{BLOCKLIST_NAME}."
+    return None
+
+
+def _text_without_cr(path: Path) -> str:
+    return path.read_bytes().decode("utf-8", errors="replace").replace("\r", "")
 
 
 def _copy_hooks(repo_hooks: Path, active_hooks: Path) -> int:
@@ -196,6 +231,9 @@ def build_and_sync_hooks(
 
     try:
         error = _build_in_repo(repo_hooks, npm_cmd, log)
+        if error:
+            return _fail(error, steps)
+        error = _blocklist_problem(repo_hooks)
         if error:
             return _fail(error, steps)
 

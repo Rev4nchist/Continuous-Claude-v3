@@ -727,6 +727,27 @@ chk "(b) full mirror: sh-syntax-wasm_exec.cjs arrives" "$(has "$ACT/hooks/dist/s
 chk "(b) full mirror: shell-ast-walk.ps1 arrives with the latest text" "$( [ "$(cat "$ACT/hooks/dist/shell-ast-walk.ps1" 2>/dev/null)" = 'walker-v2' ] && echo 1 || echo 0)"
 chk "(e) full mirror: a nested dist file does not arrive" "$(not "$ACT/hooks/dist/sub")"
 
+echo "=== T21: hooks/dist/malicious-packages.json reaches ~/.claude/hooks/dist in both sync modes (hook-hotpath-cuts PR-A2) ==="
+# The package-install-guard reads dist/malicious-packages.json at run time instead of bundling it. Failure modes: (a) --changed maps no path for it,
+# so a commit of the file (the daily blocklist job) never reaches the live guard, (b) the full mirror skips it, (c) an edit does not update the
+# active copy, (d) another json under dist/ arrives (the case names this one file), (e) a nested copy arrives.
+printf '{"npm":{},"pypi":{}}\n' > "$REPO/.claude/hooks/dist/malicious-packages.json"
+printf '{"x":1}\n' > "$REPO/.claude/hooks/dist/other.json"
+printf '{"nested":1}\n' > "$REPO/.claude/hooks/dist/sub/malicious-packages.json"
+commit t21-blocklist-json
+sync --changed >/dev/null
+chk "(a) --changed: malicious-packages.json arrives" "$( [ "$(cat "$ACT/hooks/dist/malicious-packages.json" 2>/dev/null)" = '{"npm":{},"pypi":{}}' ] && echo 1 || echo 0)"
+chk "(d) --changed: another dist json does not arrive" "$(not "$ACT/hooks/dist/other.json")"
+chk "(e) --changed: a nested blocklist copy does not arrive" "$(not "$ACT/hooks/dist/sub")"
+printf '{"npm":{"evil":{"blocked_all":true}},"pypi":{}}\n' > "$REPO/.claude/hooks/dist/malicious-packages.json"; commit t21-blocklist-v2
+sync --changed >/dev/null
+chk "(c) --changed: an edited blocklist updates the active copy" "$( grep -q '"evil"' "$ACT/hooks/dist/malicious-packages.json" 2>/dev/null && echo 1 || echo 0)"
+rm -f "$ACT/hooks/dist/malicious-packages.json"
+sync >/dev/null
+chk "(b) full mirror: malicious-packages.json arrives with the latest text" "$( grep -q '"evil"' "$ACT/hooks/dist/malicious-packages.json" 2>/dev/null && echo 1 || echo 0)"
+chk "(d) full mirror: another dist json does not arrive" "$(not "$ACT/hooks/dist/other.json")"
+chk "(e) full mirror: a nested blocklist copy does not arrive" "$(not "$ACT/hooks/dist/sub")"
+
 echo
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

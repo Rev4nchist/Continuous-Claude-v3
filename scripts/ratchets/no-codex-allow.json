@@ -4,8 +4,8 @@
     "reason": "Do-not list forbids edits under .claude/hooks/archive. Historical hook source."
   },
   {
-    "path": ".claude/hooks/dist/package-install-guard.mjs",
-    "reason": "Built bundle of the security blocklist. Only these four package-name strings are allowed, at these counts.",
+    "path": ".claude/hooks/dist/malicious-packages.json",
+    "reason": "Built copy of the security blocklist (the guard reads it at run time, no longer bundled). Only these four package-name strings are allowed, at these counts.",
     "tokens": [
       {
         "text": "h2-codex",

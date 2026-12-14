@@ -37,14 +37,14 @@ const summary = ({ pass, fail = 0, skipped = 0, cancelled = 0 }) => `TAP version
  * Runs the step text in bash on a fixture summary: the `set` lines of the step, then the lines after its `| tee` line (the checks). The `node --test ... | tee` line itself is not run here (it runs the
  * suite); CS1 and CS4 read it. No flag is added to bash, so a missing `set -e` in the text would let a failed `test` line pass.
  */
-function runChecks(stepName, outName, output) {
+function runChecks(stepName, outName, output, prefix = 'ci-step-') {
   const lines = stepLines(stepName);
   const teeAt = lines.findIndex((l) => l.includes('| tee'));
   assert.ok(teeAt >= 0, 'the step pipes the test run to tee');
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'ci-step-'));
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
   try {
     writeFileSync(path.join(dir, outName), output);
-    const script = `${lines.slice(0, teeAt).filter((l) => /^set /.test(l)).join('\n')}\nRUNNER_TEMP='${dir.replace(/\\/g, '/')}'\n${lines.slice(teeAt + 1).join('\n')}`;
+    const script = `${lines.slice(0, teeAt).filter((l) => /^set /.test(l)).join('\n')}\nRUNNER_TEMP='${dir.replace(/\\/g, '/').replace(/'/g, "'\\''")}'\n${lines.slice(teeAt + 1).join('\n')}`;
     return spawnSync(BASH, ['--noprofile', '--norc', '-c', script], { encoding: 'utf8' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -73,6 +73,16 @@ test('CS2: the checks of the first step pass a clean run and fail every run that
     const r = runChecks(FIRST, 'stamp-keep.out', output);
     assert.equal(r.status === 0, wantOk, `${name}: exit ${r.status} (wanted ${wantOk ? '0' : 'non-zero'})\n${r.stdout}${r.stderr}`);
   }
+});
+
+test('CS5: an apostrophe in the temp path does not break the clean-run check (CodeRabbit PR 1090, stamp-keep-ci-step.test.mjs:47)', { skip: SKIP }, () => {
+  // Breaks when: the path is put between single quotes with no escape: bash then stops at a syntax error, so a clean run fails and every bad run "fails" for the wrong reason.
+  const [, clean] = CASES(100)[0];
+  const ok = runChecks(FIRST, 'stamp-keep.out', clean, "ci-step-o'brien-");
+  assert.equal(ok.status, 0, `a clean run passes: exit ${ok.status}\n${ok.stdout}${ok.stderr}`);
+  const bad = runChecks(FIRST, 'stamp-keep.out', summary({ pass: 129, fail: 1 }), "ci-step-o'brien-");
+  assert.notEqual(bad.status, 0, 'a failed row still fails the step');
+  assert.doesNotMatch(bad.stderr, /syntax error|unexpected EOF/, 'and it fails on the check, not on the quote');
 });
 
 test('CS3: the real tap reporter prints the four count lines the checks read', () => {
