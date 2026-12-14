@@ -526,11 +526,10 @@ var READ_ROOT_DIRS = [
 var READ_ROOT_FILES = ["AGENTS.md", "CLAUDE.md", "CONTEXT.md", "README.md", ".claude/settings.json.template"];
 var READ_DENY_DIRS = ["scripts/eval", "opc/.venv"];
 var AGENT_TYPES = /* @__PURE__ */ new Set(["scout", "critic", "judge", "surveyor", "plan-reviewer", "principal-reviewer", "liaison"]);
-var SKILL_NAMES = /* @__PURE__ */ new Set(["workflow-authoring", "explore", "research", "premortem", "security"]);
+var SKILL_NAMES = /* @__PURE__ */ new Set(["research", "premortem"]);
 var MODELS = /* @__PURE__ */ new Set(["opus", "fable", "sonnet"]);
 var AGENT_KEYS = ["description", "prompt", "subagent_type", "model", "run_in_background", "name"];
 var SKILL_KEYS = ["skill", "args"];
-var WORKFLOW_KEYS = ["script", "args", "description", "title", "resumeFromRunId"];
 var BANNED_SEGMENTS = /* @__PURE__ */ new Set(["review-eval", "holdout", "gold", ".ssh", ".aws", ".gnupg", ".credentials.json", ".env"]);
 var ANSWER_KEY_PATHS = [
   ".claudedocs/2026-11-01-pr-review-dataset.json",
@@ -540,6 +539,7 @@ var ANSWER_KEY_PATHS = [
 var RAW_DENY = [...BANNED_SEGMENTS, ...ANSWER_KEY_PATHS, "2026-11-01-pr-review-dataset.json"].map((s) => s.toLowerCase());
 var deny = (reason) => ({ allow: false, reason });
 var ok = (reason) => ({ allow: true, reason });
+var isChild = (input) => input.agent_id !== void 0;
 function isRecord(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -660,7 +660,10 @@ function shellDecision(input, env) {
   if (tokens.length > MAX_TOKENS) return deny("shell: too many tokens");
   if (tokens[0] === "git") return gitRow(tokens);
   if (tokens[0] === "node" && tokens[1] === LANE_SCRIPT) return laneRow(tokens.slice(2));
-  if (tokens[0] === "node" && tokens[1] === SEAT_SCRIPT) return seatRow(tokens.slice(2), input, env);
+  if (tokens[0] === "node" && tokens[1] === SEAT_SCRIPT) {
+    if (isChild(input)) return deny("t3-to-seat.mjs: a child call may not send to the Program Seat");
+    return seatRow(tokens.slice(2), input, env);
+  }
   return deny("shell: no row for this command");
 }
 function pathFormOk(text) {
@@ -777,10 +780,11 @@ function isEditableBrief(text) {
 function newBriefOk(content) {
   return !/dave-reviewed:\s*yes/i.test(content) && !dispositionFilled(content);
 }
-function briefResultOk(text) {
+function briefResultOk(text, child) {
   if (dispositionFilled(text)) return false;
   const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  return flags.length === 1 && /^Dave-Reviewed: (pending|yes)[ \t]*$/.test(flags[0]);
+  if (flags.length !== 1) return false;
+  return (child ? /^Dave-Reviewed: pending[ \t]*$/ : /^Dave-Reviewed: (pending|yes)[ \t]*$/).test(flags[0]);
 }
 function editResult(text, ti) {
   const o = ti.old_string;
@@ -830,7 +834,8 @@ function writeDecision(name, input, env) {
   if (!isEditableBrief(text)) return deny("write: the brief is no longer pending (reviewed or ruled)");
   const after = name === "Write" ? typeof ti.content === "string" ? ti.content : null : editResult(text, ti);
   if (after === null) return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique)`);
-  return briefResultOk(after) ? ok("write-pending-brief") : deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header`);
+  if (briefResultOk(after, isChild(input))) return ok("write-pending-brief");
+  return deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header (a child keeps it pending)`);
 }
 var KEY_TEXTS = [...ANSWER_KEY_PATHS, "2026-11-01-pr-review-dataset.json"].map((s) => s.toLowerCase());
 function namesAnswerKey(text) {
@@ -855,19 +860,6 @@ function skillDecision(ti) {
   if (!optionalText(ti.args)) return deny("skill: args is not text");
   if (String(ti.args ?? "").includes("`")) return deny("skill: args holds a backtick (command syntax)");
   return namesAnswerKey(String(ti.args ?? "")) ? deny("skill: args names an answer-key path") : ok("skill");
-}
-function workflowDecision(ti) {
-  if (otherKey(ti, WORKFLOW_KEYS)) return deny("workflow: only script, args, description, title and resumeFromRunId (no scriptPath, no name)");
-  const { script, args } = ti;
-  if (typeof script !== "string" || script === "") return deny("workflow: no script text to read");
-  if (!optionalText(ti.description) || !optionalText(ti.title) || !optionalText(ti.resumeFromRunId)) return deny("workflow: a field is not text");
-  const both = `${script}
-${args === void 0 ? "" : JSON.stringify(args)}`;
-  const lower = both.toLowerCase();
-  if (lower.includes("isolation") || lower.includes("haiku")) return deny("workflow: the script or args names isolation or haiku");
-  if (lower.includes("agenttype")) return deny("workflow: no agentType (a workflow child takes the default type; use the Agent tool for a listed type)");
-  if (/\bworkflow\b/.test(script)) return deny("workflow: the script holds the word workflow, so it could run a script this guard has not read");
-  return namesAnswerKey(both) ? deny("workflow: the script or args names an answer-key path") : ok("workflow");
 }
 function decide(input, env) {
   try {
@@ -894,8 +886,6 @@ function decide(input, env) {
         return agentDecision(input.tool_input);
       case "Skill":
         return skillDecision(input.tool_input);
-      case "Workflow":
-        return workflowDecision(input.tool_input);
       default:
         return MCP_ALLOW.has(name) ? ok("mcp-read-only") : deny(`tool not on the list: ${name.slice(0, 60)}`);
     }

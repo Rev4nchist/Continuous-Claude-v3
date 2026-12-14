@@ -1,6 +1,6 @@
 {
   "case": "allow-skill",
   "event": "PreToolUse",
-  "input": { "session_id": "fixture", "tool_name": "Skill", "tool_input": { "skill": "workflow-authoring" } },
+  "input": { "session_id": "fixture", "tool_name": "Skill", "tool_input": { "skill": "research" } },
   "expect": { "exit": [0], "shape": "empty" }
 }

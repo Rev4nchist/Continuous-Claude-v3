@@ -32,21 +32,21 @@
  *   Dave-Reviewed: pending and its Seat Disposition is empty. A new file may not hold Dave-Reviewed: yes or a filled Seat Disposition; an Edit
  *   may flip pending to yes and may not change Seat Disposition text (checked on the text after the edit).
  *   ToolSearch, and an exact list of read-only MCP tool names. No wildcard. Every other tool name is denied.
- * Delegation (Dave's word in T3, 2026-12-14; card t3-seat-delegation). The G0 probe proved that this hook sees the calls of Agent children,
- * Workflow children (worktree isolation too) and context:fork skills. Every child is read-only under the same rows.
+ * A child call (the payload has an agent_id key, any value) gets two rules more (red-team 2026-12-14, F1): no t3-to-seat row, and the brief
+ * header must still say pending after its Write or Edit. So only a call of the seat itself sends to the Program Seat.
+ * Delegation (Dave's word in T3, 2026-12-14; card t3-seat-delegation). The G0 probe proved that this hook sees the calls of Agent children
+ * and context:fork skills. Every child is read-only under the same rows.
  *   Agent: a closed field list (so no isolation in any form), agent types in AGENT_TYPES (an agent file can set isolation, hooks or
  *   permissionMode by itself; a test reads every repo agent file), models opus, fable and sonnet, and no answer-key path in the prompt.
  *   Skill: exact names in SKILL_NAMES. A command in SKILL.md runs while the skill loads and no PreToolUse hook sees it (G0 row 6), so a test
- *   reads each listed repo skill. workflow-authoring is bundled with Claude Code and has no repo file.
- *   Workflow: the script text this guard has read (no scriptPath, no saved name), with no isolation, haiku, agentType or answer-key path, and
- *   without the word workflow (an alias of workflow() would run a script on disk).
+ *   reads each listed repo skill.
+ *   Workflow: denied (Dave, 2026-12-14). A separate card must first settle what its script can reach. That question is open, not failed.
  * Denied still: delegate_task (its children run on Codex or Cursor, with no Claude hooks), SendMessage and TaskStop (the charter bans direct
  * messages to builders, and this hook cannot tell a subagent from a builder session).
  *
  * The hook prints a deny and prints {} for an allow (the normal permission flow still decides). An unreadable payload is a deny.
- * Known limits (see the PR body): the agent can still flip its own header from pending to yes, so Dave-Reviewed stays a procedural gate.
- * The Workflow rules read raw text: a key built from parts or written with an escape passes them (the engine refused remote isolation in the
- * G0 build, and a worktree child still runs this hook). An env file below the first level of a search root is not seen by the root check.
+ * Known limits (see the PR body): the seat itself can still flip its own header from pending to yes, so Dave-Reviewed stays a procedural gate.
+ * An env file below the first level of a search root is not seen by the root check.
  * Files under scripts/ and .claude/rules-ondemand/ name past PR numbers and stay readable: no extra folder is denied (seat ruling R2,
  * 2026-12-14). The eval sets, the answer keys, opc/.venv and env files stay denied.
  */
@@ -61,6 +61,7 @@ export interface GuardInput {
   tool_input?: unknown;
   cwd?: unknown;
   session_id?: unknown;
+  agent_id?: unknown;
 }
 export interface GuardEnv { primary: string }
 export interface Decision { allow: boolean; reason: string }
@@ -107,11 +108,10 @@ const READ_ROOT_FILES: readonly string[] = ['AGENTS.md', 'CLAUDE.md', 'CONTEXT.m
 const READ_DENY_DIRS: readonly string[] = ['scripts/eval', 'opc/.venv'];
 
 export const AGENT_TYPES: ReadonlySet<string> = new Set(['scout', 'critic', 'judge', 'surveyor', 'plan-reviewer', 'principal-reviewer', 'liaison']);
-export const SKILL_NAMES: ReadonlySet<string> = new Set(['workflow-authoring', 'explore', 'research', 'premortem', 'security']);
+export const SKILL_NAMES: ReadonlySet<string> = new Set(['research', 'premortem']);
 const MODELS = new Set(['opus', 'fable', 'sonnet']);
 const AGENT_KEYS = ['description', 'prompt', 'subagent_type', 'model', 'run_in_background', 'name'];
 const SKILL_KEYS = ['skill', 'args'];
-const WORKFLOW_KEYS = ['script', 'args', 'description', 'title', 'resumeFromRunId'];
 
 /** Path segments no read tool may touch: the answer-key folders (M4.13) and secret stores. */
 const BANNED_SEGMENTS = new Set(['review-eval', 'holdout', 'gold', '.ssh', '.aws', '.gnupg', '.credentials.json', '.env']);
@@ -131,6 +131,8 @@ const RAW_DENY = [...BANNED_SEGMENTS, ...ANSWER_KEY_PATHS, '2026-11-01-pr-review
 
 const deny = (reason: string): Decision => ({ allow: false, reason });
 const ok = (reason: string): Decision => ({ allow: true, reason });
+/** Claude Code sets agent_id on the calls of a subagent only (G0 log). A present key of any value is a child: fail closed. */
+const isChild = (input: GuardInput): boolean => input.agent_id !== undefined;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -261,7 +263,10 @@ function shellDecision(input: GuardInput, env: GuardEnv): Decision {
   if (tokens.length > MAX_TOKENS) return deny('shell: too many tokens');
   if (tokens[0] === 'git') return gitRow(tokens);
   if (tokens[0] === 'node' && tokens[1] === LANE_SCRIPT) return laneRow(tokens.slice(2));
-  if (tokens[0] === 'node' && tokens[1] === SEAT_SCRIPT) return seatRow(tokens.slice(2), input, env);
+  if (tokens[0] === 'node' && tokens[1] === SEAT_SCRIPT) {
+    if (isChild(input)) return deny('t3-to-seat.mjs: a child call may not send to the Program Seat');
+    return seatRow(tokens.slice(2), input, env);
+  }
   return deny('shell: no row for this command');
 }
 
@@ -426,12 +431,13 @@ function newBriefOk(content: string): boolean {
 
 /**
  * The text of a pending brief after a Write or an Edit: it must keep exactly one header line `Dave-Reviewed:` that says pending or yes (the flip
- * is allowed, after Dave's word in T3), and its Seat Disposition must stay empty (only the seat fills it).
+ * is allowed, after Dave's word in T3, for the seat itself only), and its Seat Disposition must stay empty (only the seat fills it).
  */
-function briefResultOk(text: string): boolean {
+function briefResultOk(text: string, child: boolean): boolean {
   if (dispositionFilled(text)) return false;
   const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  return flags.length === 1 && /^Dave-Reviewed: (pending|yes)[ \t]*$/.test(flags[0]);
+  if (flags.length !== 1) return false;
+  return (child ? /^Dave-Reviewed: pending[ \t]*$/ : /^Dave-Reviewed: (pending|yes)[ \t]*$/).test(flags[0]);
 }
 
 /** The text an Edit would produce, or null when the strings are missing, the old text is not there, or it is not unique without replace_all. */
@@ -476,7 +482,8 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
   if (!isEditableBrief(text)) return deny('write: the brief is no longer pending (reviewed or ruled)');
   const after = name === 'Write' ? (typeof ti.content === 'string' ? ti.content : null) : editResult(text, ti);
   if (after === null) return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique)`);
-  return briefResultOk(after) ? ok('write-pending-brief') : deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header`);
+  if (briefResultOk(after, isChild(input))) return ok('write-pending-brief');
+  return deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header (a child keeps it pending)`);
 }
 
 // ---------- delegation ----------
@@ -510,19 +517,6 @@ function skillDecision(ti: Record<string, unknown>): Decision {
   return namesAnswerKey(String(ti.args ?? '')) ? deny('skill: args names an answer-key path') : ok('skill');
 }
 
-function workflowDecision(ti: Record<string, unknown>): Decision {
-  if (otherKey(ti, WORKFLOW_KEYS)) return deny('workflow: only script, args, description, title and resumeFromRunId (no scriptPath, no name)');
-  const { script, args } = ti;
-  if (typeof script !== 'string' || script === '') return deny('workflow: no script text to read');
-  if (!optionalText(ti.description) || !optionalText(ti.title) || !optionalText(ti.resumeFromRunId)) return deny('workflow: a field is not text');
-  const both = `${script}\n${args === undefined ? '' : JSON.stringify(args)}`;
-  const lower = both.toLowerCase();
-  if (lower.includes('isolation') || lower.includes('haiku')) return deny('workflow: the script or args names isolation or haiku');
-  if (lower.includes('agenttype')) return deny('workflow: no agentType (a workflow child takes the default type; use the Agent tool for a listed type)');
-  if (/\bworkflow\b/.test(script)) return deny('workflow: the script holds the word workflow, so it could run a script this guard has not read');
-  return namesAnswerKey(both) ? deny('workflow: the script or args names an answer-key path') : ok('workflow');
-}
-
 // ---------- entry ----------
 
 /** Pure decision. Never throws: any error is a deny. */
@@ -550,8 +544,6 @@ export function decide(input: GuardInput, env: GuardEnv): Decision {
         return agentDecision(input.tool_input);
       case 'Skill':
         return skillDecision(input.tool_input);
-      case 'Workflow':
-        return workflowDecision(input.tool_input);
       default:
         return MCP_ALLOW.has(name) ? ok('mcp-read-only') : deny(`tool not on the list: ${name.slice(0, 60)}`);
     }

@@ -47,11 +47,11 @@ You are Dave's **Advisory, Red-Team, Planning, and Risky-PR Review** seat. Termi
 
 ## Delegation from the ClaudeMax seat
 
-- The seat may run `Agent`, `Workflow` and `Skill`. It may not use `isolation` or Haiku.
-- An `Agent` model is `opus`, `fable` or `sonnet`. Only listed agent types and listed skills run. The lists are in `.claude/hooks/src/t3-advisory-guard.ts` (`AGENT_TYPES`, `SKILL_NAMES`).
-- A `Workflow` sends its script as text. The script may not set `agentType` or use the word `workflow`.
+- The seat may run `Agent` and the listed skills (`research`, `premortem`). It may not use `isolation` or Haiku. `Workflow` is denied.
+- An `Agent` model is `opus`, `fable` or `sonnet`. A named agent type and a skill must be on a list. A call with no type runs the built-in general-purpose agent under the same guard. The lists are in `.claude/hooks/src/t3-advisory-guard.ts` (`AGENT_TYPES`, `SKILL_NAMES`).
 - Every child is read-only under the same guard. A child returns text, or writes a flat `.md` brief with `Dave-Reviewed: pending`.
 - The round cap and the ban on AI-to-AI loops apply to children too.
+- A child may not run `t3-to-seat.mjs` and may not set `Dave-Reviewed` to `yes`. The seat does both after Dave's word.
 - `delegate_task` stays a Terminal-seat tool for ClaudeMax.
 - The guard relies on hooks seeing child calls. After a Claude Code update, ask the Terminal seat to run `.claudedocs/e2e-t3-seat-delegation/probe/run.ps1` again.
 

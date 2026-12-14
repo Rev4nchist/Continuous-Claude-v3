@@ -767,12 +767,13 @@ describe('D1 Agent: a closed field list, closed agent types and models', () => {
 });
 
 describe('D2 Skill: a closed list of exact names', () => {
-  it.each([['workflow-authoring'], ['research'], ['premortem']])('allows the skill %s', (skill) => {
+  it.each([['research'], ['premortem']])('allows the skill %s', (skill) => {
     expect(allowed(tool('Skill', { skill }))).toBe(true);
     expect(allowed(tool('Skill', { skill, args: 'the hooks folder' }))).toBe(true);
   });
   it.each([
     ['an unlisted skill', { skill: 'commit' }],
+    ['workflow-authoring, which serves Workflow only', { skill: 'workflow-authoring' }],
     ['explore, which spawns an unlisted agent', { skill: 'explore' }],
     ['security, which spawns unlisted agents', { skill: 'security' }],
     ['a slash form', { skill: '/research' }],
@@ -790,13 +791,9 @@ describe('D2 Skill: a closed list of exact names', () => {
   });
   it('at most nine names, and no listed repo skill runs a command while it loads or sets hooks', () => {
     // change that turns it red: list a skill with a load-time command or frontmatter hooks, or add one to a listed skill
-    expect(SKILL_NAMES.has('workflow-authoring')).toBe(true);
+    expect([...SKILL_NAMES].sort()).toEqual(['premortem', 'research']);
     expect(SKILL_NAMES.size).toBeLessThanOrEqual(9);
     for (const name of SKILL_NAMES) {
-      if (name === 'workflow-authoring') { // bundled with Claude Code: a repo folder of that name would go unread
-        expect(fs.existsSync(path.join(REPO_ROOT, '.claude', 'skills', name))).toBe(false);
-        continue;
-      }
       const dir = path.join(REPO_ROOT, '.claude', 'skills', name);
       expect(fs.existsSync(path.join(dir, 'SKILL.md')), name).toBe(true);
       const head = frontmatter(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'));
@@ -823,40 +820,10 @@ describe('D2 Skill: the files a listed skill names are covered too', () => {
   });
 });
 
-describe('D3 Workflow: a script this guard has read', () => {
-  const script = "export const meta = { name: 'x', description: 'y' }\nawait agent('Read AGENTS.md', { model: 'opus' })";
-  it.each([
-    ['a script', {}],
-    ['args, a description and a title', { args: { a: ['docs'] }, description: 'd', title: 't' }],
-    ['a resume with its script', { resumeFromRunId: 'wf_abc-123' }],
-    ['a path under .github/workflows', { script: `${script}\n// .github/workflows` }],
-  ])('allows %s', (_name, extra) => {
-    expect(allowed(tool('Workflow', { script, ...extra }))).toBe(true);
-  });
-  it.each([
-    ['a script path', { scriptPath: 'x.js' }],
-    ['a saved name', { name: 'x' }],
-    ['an unknown key', { cwd: 'x' }],
-    ['isolation in the script', { script: `${script}\nagent('a', { isolation: 'remote' })` }],
-    ['isolation in capitals', { script: `${script}\n// ISOLATION` }],
-    ['haiku in the script', { script: `${script}\nagent('a', { model: 'haiku' })` }],
-    ['an agent type in the script', { script: `${script}\nawait agent('a', { agentType: 'Explore' })` }],
-    ['an agent type in another case', { script: `${script}\nconst AgentType = 1` }],
-    ['an agent type in args', { args: { agentType: 'scout' } }],
-    ['an aliased workflow call', { script: `${script}\nconst w = workflow\nawait w('saved')` }],
-    ['an optional workflow call', { script: `${script}\nawait workflow?.('saved')` }],
-    ['a wrapped workflow call', { script: `${script}\nawait (workflow)('saved')` }],
-    ['a nested workflow call', { script: `${script}\nawait workflow('saved')` }],
-    ['a nested call with a space and a line break', { script: `${script}\nawait workflow \n('saved')` }],
-    ['isolation in args', { args: { isolation: 'worktree' } }],
-    ['haiku in args', { args: 'haiku' }],
-    ['an answer-key path in the script', { script: `${script}\n// ${ANSWER_KEY_PATHS[1]}` }],
-    ['the dataset name in args', { args: [DATASET_NAME] }],
-    ['a script that is not text', { script: 1 }],
-    ['a resume with no script', { script: undefined, resumeFromRunId: 'wf_abc-123' }],
-  ])('denies %s', (_name, extra) => {
-    // change that turns it red: allow Workflow by name, or drop one of the text rules
-    expect(allowed(tool('Workflow', { script, ...extra }))).toBe(false);
+describe('D3 Workflow stays denied (Dave 12-14: land without Workflow)', () => {
+  it('denies a Workflow call with a plain script', () => {
+    // change that turns it red: add a Workflow case to the guard before a card settles what its script can reach
+    expect(allowed(tool('Workflow', { script: "export const meta = { name: 'x', description: 'y' }\nawait agent('Read AGENTS.md')" }))).toBe(false);
   });
 });
 
