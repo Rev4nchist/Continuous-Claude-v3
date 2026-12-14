@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { isReadyShape, readyCalls, readyCallsAcrossShells } from '../shared/checkpoint-shapes.js';
+import { cpuBest, cpuTimed } from './helpers/cpu-time.js';
 
 // Built at run time: a file that spells the identifier whole would trip the ready lock when an agent runs rg on it.
 const MUTATION = 'mark' + 'PullRequestReadyForReview';
@@ -115,9 +116,10 @@ describe('RF6 a continuation joins the call for a reader that does not know the 
 describe('RF8 one long line of gh and pr words is read in linear-ish time', () => {
   it.each([['gh pr ', 2000], ['gh -R a/b ', 2000], ['gh pr list ', 2000], ['gh pr x ', 2000]])('%j repeated %i times reads in under 1.5 s and is no ready', (unit, n) => {
     const line = unit.repeat(n);
-    const t0 = Date.now();
-    const calls = readyCalls(line);
-    expect(Date.now() - t0, 'ms').toBeLessThan(1500);
+    // CPU time, the least of 3: wall time grew with the load of the machine (1777 ms under a full run) although the code did not change.
+    let calls: ReturnType<typeof readyCalls> | undefined;
+    const ms = cpuBest(() => cpuTimed(() => { calls = readyCalls(line); }).ms);
+    expect(ms, 'CPU ms').toBeLessThan(1500);
     expect(calls).toEqual({ total: 0, open: 0 });
   });
   it('the same line with a ready at the end is still one ready', () => {
