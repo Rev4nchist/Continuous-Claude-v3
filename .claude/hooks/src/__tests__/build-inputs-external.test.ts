@@ -156,6 +156,37 @@ describe('build manifest: external inputs (item 14)', () => {
     expect(r.staleExternal).toEqual([JSON_KEY]);
   }));
 
+  // hook-hotpath-cuts PR-A2: the guard reads the blocklist at run time, so esbuild no longer lists it in the metafile.
+  // The writer must still hash it (as it does the PowerShell walker), or an edit of the blocklist without a rebuild looks fresh.
+  const BLOCKLIST_KEY = '.claude/hooks/src/shared/malicious-packages.json';
+  const withLazyBlocklist = (f: Fixture) => {
+    mkdirSync(join(f.src, 'shared'), { recursive: true });
+    writeFileSync(join(f.src, 'shared', 'malicious-packages.json'), '{"npm":{},"pypi":{}}\n');
+    writeMeta(f, ALL_INPUTS); // the metafile does not list the json
+  };
+
+  it('G3. the blocklist is recorded in external although the metafile does not list it (break: only the metafile feeds external)', () => withFixture((f) => {
+    withLazyBlocklist(f);
+    expect(runWriter(f).status).toBe(0);
+    expect(manifest(f).external[BLOCKLIST_KEY]?.sha256).toMatch(/^[0-9a-f]{64}$/);
+  }));
+
+  it('G4. editing the blocklist without a rebuild makes the tree stale and names it', () => withFixture((f) => {
+    withLazyBlocklist(f);
+    runWriter(f);
+    expect(assessTreeFreshness(f.src, f.dist, f.repo).state).toBe('fresh');
+    writeFileSync(join(f.src, 'shared', 'malicious-packages.json'), '{"npm":{"evil":{"blocked_all":true}},"pypi":{}}\n');
+    const r = assessTreeFreshness(f.src, f.dist, f.repo);
+    expect(r.state).toBe('stale');
+    expect(r.staleExternal).toEqual([BLOCKLIST_KEY]);
+  }));
+
+  it('G5. no blocklist file in src adds no key and does not stop the writer', () => withFixture((f) => {
+    writeMeta(f, ALL_INPUTS);
+    expect(runWriter(f).status).toBe(0);
+    expect(Object.keys(manifest(f).external)).not.toContain(BLOCKLIST_KEY);
+  }));
+
   it('Wiring. the build script writes the metafile the writer reads (break: --metafile dropped from package.json)', async () => {
     const scripts = JSON.parse(readFileSync(join(hooksRoot, 'package.json'), 'utf8')).scripts;
     // The line that runs esbuild: scripts.build, or build:raw behind the run-lock wrapper. One helper for every reader (scripts/hooks/trace-marker-check.mjs).

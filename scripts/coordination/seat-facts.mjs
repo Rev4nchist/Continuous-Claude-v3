@@ -17,6 +17,8 @@
  * CCv3 checkout does not have. The seat check still reads the CCv3 board):
  *   go --lane L --head <40 hex> --files a,b [--repo <folder>] [--next-files x,y --next-max-lines N] [--allow-control-plane]
  *       The seat records GO for a head and the exact card files. Exit 4 for a session that does not hold re-program (nothing written).
+ *       --files must equal the card diff, fork/main...<head> of that checkout (card seat-approval-checks): else exit 1 with the missing
+ *       and the extra names. Exit 2 with no fork/main ref. --next-files are files of a later commit and stay outside the compare.
  *       A go row names no next files by default. --next-files needs --next-max-lines. A control-plane or critical file in --next-files is
  *       refused (exit 3) without --allow-control-plane.
  *   check-go --lane L --head <40 hex>
@@ -279,6 +281,8 @@ function parseArgs(argv) {
 }
 
 const listOf = (text) => [...new Set(String(text ?? '').split(',').map((s) => s.trim()).filter(Boolean))];
+/** A file name as git prints it: forward slashes, no leading ./ */
+const gitPaths = (names) => [...new Set(names.map((f) => f.replaceAll('\\', '/').replace(/^(\.\/)+/, '')))];
 
 /** The full commit sha of a 40-hex head in this checkout, or throws a UsageError. */
 function fullHead(git, head) {
@@ -289,11 +293,29 @@ function fullHead(git, head) {
   return sha;
 }
 
+// ---------- the card diff ----------
+
+const FORK_MAIN = 'refs/remotes/fork/main';
+
+/** Why the list is not the card diff (empty: it is). The diff is the one v710-check.mjs reads: fork/main...head, renames as delete and add. */
+function listProblems(git, head, files) {
+  if (!git(['rev-parse', '--verify', '--quiet', FORK_MAIN], [0, 1]).stdout.trim()) throw new UsageError('this checkout has no fork/main ref, so the file list cannot be checked (git fetch fork main)');
+  const diff = git(['diff', '--no-renames', '--no-relative', '--name-only', '-z', `${FORK_MAIN}...${head}`]).stdout.split('\0').filter(Boolean);
+  if (!diff.length) return [`head ${head.slice(0, 8)} has no change against fork/main`];
+  const missing = diff.filter((f) => !files.includes(f));
+  const extra = files.filter((f) => !diff.includes(f));
+  const out = [];
+  if (missing.length) out.push(`missing from --files: ${missing.join(', ')}`);
+  if (extra.length) out.push(`not in the card diff: ${extra.join(', ')}`);
+  if (out.length) out.push('If main was merged into this branch, run "git fetch fork main", then run go again.');
+  return out;
+}
+
 // ---------- verbs ----------
 
 function goVerb(opts, ctx) {
   const lane = opts.lane;
-  const files = listOf(opts.files);
+  const files = gitPaths(listOf(opts.files));
   if (!lane) throw new UsageError('go needs --lane');
   if (!files.length) throw new UsageError('go needs --files a,b (the exact card files)');
   const nextFiles = listOf(opts['next-files']);
@@ -309,6 +331,8 @@ function goVerb(opts, ctx) {
   if (control.length && !opts['allow-control-plane']) {
     return { exitCode: 3, lines: [`go refused: control-plane or critical file(s) in --next-files: ${control.join(', ')}. Add --allow-control-plane to name them. Nothing was written.`] };
   }
+  const wrong = listProblems(ctx.git, head, files);
+  if (wrong.length) return { exitCode: 1, lines: [`go refused: --files is not the diff of ${head.slice(0, 8)} against fork/main. Nothing was written.`, ...wrong.map((w) => `  ${w}`)] };
   const written = writeRow({
     kind: 'go', lane, head, files, result: 'PASS', writer: writerLabel(ctx.env, holder.sessionId),
     facts: { sessionId: holder.sessionId, nextFiles, nextMaxLines: maxLines, allowControlPlane: Boolean(opts['allow-control-plane']) },

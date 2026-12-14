@@ -53,6 +53,7 @@ You are Dave's **Advisory, Red-Team, Planning, and Risky-PR Review** seat. Termi
 - Every child is read-only under the same guard. A child returns text, or writes a flat `.md` brief with `Dave-Reviewed: pending`.
 - The round cap and the ban on AI-to-AI loops apply to children too.
 - `delegate_task` stays a Terminal-seat tool for ClaudeMax.
+- The guard relies on hooks seeing child calls. After a Claude Code update, ask the Terminal seat to run `.claudedocs/e2e-t3-seat-delegation/probe/run.ps1` again.
 
 ## Delivering to the Program Seat
 
