@@ -19,7 +19,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { denyCommandHead, realDeps } from '../decision-gate.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const DIST = join(resolve(HERE, '..', '..', '..', '..'), '.claude', 'hooks', 'dist', 'decision-gate.mjs');
+// DGL_DIST points the run at another built hook: the mutation proof of the card deny-command-head-flake feeds a hook that always drops the command.
+const DIST = process.env.DGL_DIST ?? join(resolve(HERE, '..', '..', '..', '..'), '.claude', 'hooks', 'dist', 'decision-gate.mjs');
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 const LISTED = '12345678'; // a made-up listed comment id: eight digits, so it counts anywhere in a text
 const MERGE = `gh pr merge 4242 --squash --repo ${REPO}`;
@@ -31,7 +32,9 @@ const gitIn = (...args: string[]): void => {
   const r = spawnSync('git', args, { cwd: probe, encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
 };
+let probeHasIdList = false;
 function makeProbe(withIdList: boolean): void {
+  probeHasIdList = withIdList;
   probe = mkdtempSync(join(tmpdir(), 'dgl-probe-'));
   gitIn('init', '-q', '-b', 'probe/deny-head');
   gitIn('config', 'user.email', 't@example.invalid');
@@ -73,10 +76,28 @@ function ask(command: string, tool = 'Bash'): { denied: boolean; why: string; ro
 }
 const denyRow = (rows: Row[]): Row | undefined => rows.find((r) => r.hook === 'decision-gate' && r.decision === 'deny');
 
+/**
+ * Card deny-command-head-flake: under a full pre-pr the hook child's git rev-parse can pass its 2000 ms bound (decision-gate.ts:277), holdoutIds throws and the deny row
+ * is written with no command (the designed fail-closed path, DL5). Only a deny row that EXISTS, in a probe that HAS an id list, with NO command is run again, at most
+ * RETRY_RUNS runs in all. Any other answer is returned at once, and a command missing on every run is returned as it is, so the test still fails.
+ */
+const RETRY_RUNS = 3;
+function retryForHead<T extends { rows: Row[] }>(run: () => T, hasIdList: boolean, tag: string, log: (line: string) => void = console.log): T {
+  for (let attempt = 1; ; attempt++) {
+    const t0 = Date.now();
+    const got = run();
+    const row = denyRow(got.rows);
+    if (!hasIdList || row === undefined || row.command !== undefined || attempt >= RETRY_RUNS) return got;
+    log(`${tag} retry ${attempt} of ${RETRY_RUNS - 1} after ${Date.now() - t0} ms: the deny row has no command`);
+  }
+}
+/** ask() for a test that expects a command in the deny row (DL1, DL2, DL3, DL7). DL4 and DL5 expect none and call ask() once. */
+const askHead = (command: string, tag: string): ReturnType<typeof ask> => retryForHead(() => ask(command), probeHasIdList, tag);
+
 describe('DL1 a deny row holds a command head, digit runs written N', () => {
   it('a merge with no tap is denied and the row names the command with N for the PR number', () => {
     makeProbe(true);
-    const a = ask(MERGE);
+    const a = askHead(MERGE, 'DL1');
     expect(a.denied, `the merge must be denied: ${a.why}`).toBe(true);
     const row = denyRow(a.rows);
     expect(row, 'a deny row').toBeDefined();
@@ -93,7 +114,7 @@ describe('DL2 a hex run of 7 to 40 characters is written <sha>', () => {
     ['ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12', '***'],
   ])('a sha in the command never reaches the log: %s', (sha, written) => {
     makeProbe(true);
-    const a = ask(`gh pr merge 4242 --match-head-commit ${sha}`);
+    const a = askHead(`gh pr merge 4242 --match-head-commit ${sha}`, 'DL2');
     expect(a.denied).toBe(true);
     expect(denyRow(a.rows)?.command).toBe(`gh pr merge N --match-head-commit ${written}`);
     expect(a.text).not.toContain(sha.slice(0, 12));
@@ -103,7 +124,7 @@ describe('DL2 a hex run of 7 to 40 characters is written <sha>', () => {
 describe('DL3 the head is at most 80 characters (guard-log cut)', () => {
   it('a long command is cut', () => {
     makeProbe(true);
-    const a = ask(`${MERGE} --body ${'long words here '.repeat(20)}`);
+    const a = askHead(`${MERGE} --body ${'long words here '.repeat(20)}`, 'DL3');
     expect(a.denied).toBe(true);
     const cmd = denyRow(a.rows)?.command;
     expect(cmd, 'a head').toBeDefined();
@@ -171,7 +192,7 @@ describe('DL6 the deny and its reason are unchanged; an allow writes no row; a s
 describe('DL7 the too-big deny row holds a head too', () => {
   it('a text over the character limit that names a merge is denied and the row has a head', () => {
     makeProbe(true);
-    const a = ask(`${MERGE} --body ${'x'.repeat(31000)}`);
+    const a = askHead(`${MERGE} --body ${'x'.repeat(31000)}`, 'DL7');
     expect(a.denied).toBe(true);
     expect(a.why).toContain('too big');
     const row = a.rows.find((r) => r.hook === 'decision-gate' && r.decision === 'deny' && r.reason === 'too-big');
