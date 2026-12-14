@@ -90,17 +90,18 @@ if (step !== 'none') {
 console.log('stub updater call ' + n + ', race step ' + step);
 `;
 
-// Stand-in for the esbuild bundle: the dist file is a pure function of the guard source and the JSON.
+// Stand-in for the esbuild bundle. hook-hotpath-cuts PR-A2: the guard reads the blocklist at run time, so the bundle is a function of the
+// guard source only, and the build copies the JSON beside it (scripts/copy-parser-assets.mjs) to dist/malicious-packages.json.
 const BUILD_MJS = `
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, 'src', 'package-install-guard.ts'), 'utf8').split('\\n')[0];
-const json = JSON.parse(readFileSync(join(here, 'src', 'shared', 'malicious-packages.json'), 'utf8'));
 mkdirSync(join(here, 'dist'), { recursive: true });
-writeFileSync(join(here, 'dist', 'package-install-guard.mjs'), '// ' + src + '\\nexport default ' + JSON.stringify(json) + '\\n');
+writeFileSync(join(here, 'dist', 'package-install-guard.mjs'), '// ' + src + '\\nexport default {}\\n');
+copyFileSync(join(here, 'src', 'shared', 'malicious-packages.json'), join(here, 'dist', 'malicious-packages.json'));
 // Stand-in for write-build-inputs.mjs: the real manifest hashes the json too (PR 656 follow-up), so a blocklist change changes it.
 const jsonText = readFileSync(join(here, 'src', 'shared', 'malicious-packages.json'), 'utf8');
 writeFileSync(join(here, 'dist', '.build-inputs.json'), JSON.stringify({ json: createHash('sha256').update(jsonText.replace(/\\r/g, '').trimEnd()).digest('hex') }) + '\\n');
@@ -229,12 +230,13 @@ test('F2 a race on guard source: the pushed dist is built from the tip source, n
   assertNoForce(fx);
   const dist = tipFile(fx, '.claude/hooks/dist/package-install-guard.mjs');
   assert.match(dist, /racer source change 1/, 'the dist must carry the racer source line');
-  assert.ok(dist.includes(STUB_ENTRY), 'the dist must carry the job entry');
+  assert.ok(JSON.parse(tipFile(fx, '.claude/hooks/dist/malicious-packages.json')).npm[STUB_ENTRY], 'the dist blocklist must carry the job entry');
   const check = join(fx.root, 'tipcheck');
   fx.git(fx.root, ['clone', '-q', fx.remote, check]);
   const r = spawnSync('node', ['build.mjs'], { cwd: join(check, '.claude', 'hooks'), encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readFileSync(join(check, '.claude', 'hooks', 'dist', 'package-install-guard.mjs'), 'utf8').replace(/\r\n/g, '\n').trim(), dist.replace(/\r\n/g, '\n').trim(), 'the tip dist must equal a fresh build of the tip tree');
+  assert.equal(readFileSync(join(check, '.claude', 'hooks', 'dist', 'malicious-packages.json'), 'utf8').replace(/\r\n/g, '\n').trim(), tipFile(fx, '.claude/hooks/dist/malicious-packages.json').replace(/\r\n/g, '\n').trim(), 'the tip dist blocklist must equal a fresh build of the tip tree');
   assertFollowedAndClean(fx);
 });
 
@@ -295,6 +297,35 @@ test('F11 the job commit carries the build manifest, which hashes the changed js
   const manifest = JSON.parse(tipFile(fx, '.claude/hooks/dist/.build-inputs.json'));
   const jsonText = tipFile(fx, '.claude/hooks/src/shared/malicious-packages.json');
   assert.equal(manifest.json, createHash('sha256').update(jsonText.replace(/\r/g, '').trimEnd()).digest('hex'), 'the pushed manifest must hash the pushed json');
+});
+
+// hook-hotpath-cuts PR-A2: the live guard reads dist/malicious-packages.json. A job commit that updates only the src JSON leaves the live guard on
+// yesterday's list, and nothing fails. Each way the pushed dist copy can drift from the pushed src JSON is one row.
+const lf = (text) => text.replace(/\r\n/g, '\n').trim();
+
+test('F12 no race: the pushed dist blocklist equals the pushed src blocklist and holds the job entry (break: the job stages only src and the bundle)', win, () => {
+  const fx = build('none');
+  assert.equal(fx.status, 0, msg(fx));
+  const dist = tipFile(fx, '.claude/hooks/dist/malicious-packages.json');
+  assert.equal(lf(dist), lf(tipFile(fx, '.claude/hooks/src/shared/malicious-packages.json')), 'dist blocklist must equal src blocklist at the tip');
+  assert.ok(JSON.parse(dist).npm[STUB_ENTRY], 'the dist blocklist must hold the job entry');
+});
+
+test('F13 a race on the same JSON: the pushed dist blocklist holds both entries (break: the retry commits a stale dist copy)', win, () => {
+  const fx = build('json');
+  assert.equal(fx.status, 0, msg(fx));
+  const dist = JSON.parse(tipFile(fx, '.claude/hooks/dist/malicious-packages.json')).npm;
+  assert.ok(dist.RACE_1, 'the racer entry must be in the dist blocklist');
+  assert.ok(dist[STUB_ENTRY], 'the job entry must be in the dist blocklist');
+});
+
+test('F14 the job commit changes the dist blocklist, not the bundle (break: the bundle is staged but the asset is not)', win, () => {
+  const fx = build('none');
+  assert.equal(fx.status, 0, msg(fx));
+  const files = fx.git(fx.root, ['-C', fx.remote, 'diff', '--name-only', `${fx.seedSha}`, 'main']).split('\n').filter(Boolean).sort();
+  assert.ok(files.includes('.claude/hooks/dist/malicious-packages.json'), `the commit must carry the dist blocklist; got ${files.join(', ')}`);
+  assert.ok(files.includes('.claude/hooks/src/shared/malicious-packages.json'));
+  assert.ok(!files.includes('.claude/hooks/dist/package-install-guard.mjs'), 'a blocklist change no longer changes the bundle');
 });
 
 test('F10 no race: exit 0, one updater call, exactly one new commit', win, () => {

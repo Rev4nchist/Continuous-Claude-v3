@@ -16,7 +16,7 @@
     "coordination-release.ts": "67367601f55b6df348588447f3a55fc6f76c94bb70e990318a55c0175c89e609",
     "ctx-cycle-guard.ts": "70604395d229137870c10a0bc974474a157050c94596929cc2bef9a93a278110",
     "dc-config-guard.ts": "0626f183b185020008505da78a626735bc21d57f9f5c8ffb4499a3f40ca9a434",
-    "decision-gate.ts": "64a39ce8274769aada9df5d2c810562e37ad90d24fdb377be97931cf35a05faa",
+    "decision-gate.ts": "0fafe308ccd15231ad34ed548a81c36f40e020de487d93f0581a931c2ad9a5b2",
     "decision-ledger.ts": "0fe08f4b5def25b8e1fc5b41c7fbdb1b848987df04d3248641b6a19bf06b360d",
     "destructive-command-guard.ts": "e4aea4d640910e2952329751487ba03bb01b12449b768db7c3b65c2748cd946c",
     "epistemic-reminder.ts": "8f17424db2cfebe548bcca4400512f2565947f2b090fab337495de0ffb4aa311",
@@ -38,7 +38,7 @@
     "lib/run-command.ts": "e224fc5c77934ea845fbce88c7c42379901f155670ddf33a8c0038b81ce746be",
     "lib/skill-validation-prompt.ts": "418211d39d35d9955b4e6eaea3bacc1b209f7b28038427623c76ee8d1494f386",
     "lib/spawn-hidden.ts": "d948c649f15a486a6da5e5807ed5e9cee18aac9bf4c04098080a371d19aa5610",
-    "lib/trace-boot.ts": "b5a3c1d77c447fdc620eb3c25f2eff8d1dc9cd6b575fad70b93f34c97974a875",
+    "lib/trace-boot.ts": "5c25833f92484a5ab57ee7f0d1e4486c3f7467cc519b36e86ff1b5dd1946b62a",
     "lib/transcript-parser.ts": "561e3b405f7b9e245a68c7d7a0a33dc397a6b58d1297c00b34901d3a2c81a785",
     "linear-branch-context.ts": "2606d2b4673e20578e60bda30bd1f973fa0f53f0572ca9c1bca71fa103eb9346",
     "mcp-activity-tracker.ts": "0ca80468de7242925b84036eee99e62fc531a78f860d7050fee1ba896eb246ed",
@@ -46,7 +46,7 @@
     "msys-crash-capture.ts": "b465bbe4929fdcd3680e4e5860690720b502dc6012586fac872e4f69447f463d",
     "navigator-validate.ts": "838f8a918d6784d3e5d7dc5dbd9cb7d91f1b4b58e212b828bef464fa8b56d728",
     "no-haiku-enforcer.ts": "b3b70182285d45f34b7f1c308c5a41ecfc0f87b6f643535a4c1fa82818202b7e",
-    "package-install-guard.ts": "b1233d25d9caa3c764e53862e4e3eb1bed2f497a9e5367e391c812d77ac4409d",
+    "package-install-guard.ts": "46eea2c86be201b2fe6b7880fa014f2613511941c98beef70fd35baf5e1ea4bc",
     "pageindex-watch.ts": "22c2ea3aae22a6600c06ce4041c3733864bc694b062bb9278f05a31290fb0196",
     "patterns/adversarial.ts": "603ed1c809091d0b3f3e31af5c1c3b4fe81b8b1f36d90bdc1b847feceeacb770",
     "patterns/blackboard.ts": "a272b110664d69d176753e69200070e20adf7de599fb5381b3a5ed5c480c5a3a",
@@ -122,6 +122,7 @@
     "shared/erotetic-questions.ts": "402b6d6c37a78c30fd348f0a7a36195d55e9af8854766a75e750c977e63042c4",
     "shared/erotetic-termination.ts": "88e63e4b82db97f3ac5dd3a028db1d9d14a9c374530eab78840697649660d039",
     "shared/extraction-state.ts": "144b96c680814697c9f0b6e32d76bd82cb085b3982b3a8dfe1c9df5a0860a941",
+    "shared/gate-fast-path.ts": "4bef986caa893305d3ad4da5e3198a528c371626c3a90b8c905b861aedfb2f73",
     "shared/gh-open-prefix.ts": "26b6f1942105e1a1dbeecc21c4be5e847726a6e88024a21540b9c503576cf540",
     "shared/git-call.ts": "0cc724dbec4f1c13f95bc8d47961e7a96d8777a76368d702b42b35953709e77b",
     "shared/git-head.ts": "6cea04b8914ff6e0059a56832420b7cf5dd8bd2e978d4f43611ae39da15ba6db",
@@ -229,7 +230,7 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "57854b2fc89823c124a7978920f691342ad171aba37044986f529a569af256a4"
+      "sha256": "61d8fdcfe2a1ab8645173ab494f670657ad959598dfc05ad02c38855de65bb19"
     },
     "scripts/github/lib/file-lock.mjs": {
       "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"
@@ -244,7 +245,7 @@
       "sha256": "33e30f2d421124162c545ba5e693215bf541aac85d51619f58ff68406f9f65b4"
     },
     "scripts/github/lib/stamp-keep.mjs": {
-      "sha256": "560c43c8c2b29a896693ada6c31949b41c58f6de9e952b93589c92c833e3af43"
+      "sha256": "4058c0dc218d763969e8fed7213cf56266217749543336350aabafb74d590b4c"
     },
     "scripts/ratchets/lib/review-md.mjs": {
       "sha256": "7aa0e85a921cd543a0dd42f2eef50b6a5c5d265d41ca01e7750fb47fad511cdc"

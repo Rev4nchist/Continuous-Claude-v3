@@ -739,15 +739,37 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: |
-          set -o pipefail
+          set -euo pipefail
           node --test --test-reporter=tap scripts/github/stamp-keep.test.mjs | tee "$RUNNER_TEMP/stamp-keep.out"
           # node --test exits 0 for a file that registers no test, so a passing run must also show the row count (counsel P7).
           # A skipped or cancelled row is not a proof either (counsel T2-C): both must be 0, and a missing summary line fails.
+          # A failed row is not a proof, whatever the exit code says (CodeRabbit PR 1081): `# fail` must be 0 too.
           pass=$(sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
+          fail=$(sed -n 's/^# fail \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
           skipped=$(sed -n 's/^# skipped \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
           cancelled=$(sed -n 's/^# cancelled \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
-          echo "stamp-keep rows: pass ${pass:-0}, skipped ${skipped:-missing}, cancelled ${cancelled:-missing}"
+          echo "stamp-keep rows: pass ${pass:-0}, fail ${fail:-missing}, skipped ${skipped:-missing}, cancelled ${cancelled:-missing}"
           test "${pass:-0}" -ge 100
+          test "${fail:-missing}" = 0
+          test "${skipped:-missing}" = 0
+          test "${cancelled:-missing}" = 0
+
+      # The check lines of the step above, run on fixture TAP summaries (CodeRabbit PR 1081, card prepr-stamp-followups): a clean run passes, and a failed, skipped, cancelled or missing row fails.
+      # A step that only pre-pr runs would leave the checks unproved in CI (gate-coverage names such a file in ciGaps).
+      - name: stamp-keep CI step checks (the lines above, on fixture summaries)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap scripts/github/stamp-keep-ci-step.test.mjs | tee "$RUNNER_TEMP/stamp-keep-ci-step.out"
+          # The same count checks as the step above: node --test exits 0 for a file that registers no test, and a failed, skipped or cancelled row is no proof (seat pre-slot review).
+          pass=$(sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep-ci-step.out" | tail -n 1)
+          fail=$(sed -n 's/^# fail \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep-ci-step.out" | tail -n 1)
+          skipped=$(sed -n 's/^# skipped \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep-ci-step.out" | tail -n 1)
+          cancelled=$(sed -n 's/^# cancelled \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep-ci-step.out" | tail -n 1)
+          echo "stamp-keep-ci-step rows: pass ${pass:-0}, fail ${fail:-missing}, skipped ${skipped:-missing}, cancelled ${cancelled:-missing}"
+          test "${pass:-0}" -ge 4
+          test "${fail:-missing}" = 0
           test "${skipped:-missing}" = 0
           test "${cancelled:-missing}" = 0
 
