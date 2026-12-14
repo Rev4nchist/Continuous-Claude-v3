@@ -91,6 +91,24 @@ package, and says to correct the row in the source file. Only that package is af
 version still blocks when another field of the record is bad. Two keys that normalise to one name keep the stricter
 record. A `reason` that is not a string is replaced by the default text.
 
+A PyPI version compares in its PEP 440 normal form, so `1.0.0-post1` matches a listed `1.0.0.post1`. A range
+(`pkg>=1.0`) is not a pin: unless it names a listed version, it gets the warning that lists the bad versions.
+
+### Order and the deadline
+
+Claude Code cancels a PreToolUse hook at its registered limit and then runs the command (measured 2026-12-14, 2.1.346).
+A late verdict is therefore an allow. The guard handles this in three ways:
+
+1. Every local verdict (typosquat, blocklist, unpinned pip) for every segment comes before the first request.
+2. Lookups run for eight packages at a time, OSV and the registry side by side, and stop at `DEADLINE_MS` (7 s),
+   counted from process start.
+   A package whose lookup did not finish, or hit its own 5 s limit, is named in an ask. It is a deny where no person
+   can answer.
+3. The three registrations carry `timeout: 60`, well above the deadline.
+
+Known limit: a fast network error still reads as clean, so offline gives no verdict from OSV or the registry for a
+package that is not on the local list.
+
 ## Override
 
 If you need to bypass the guard for a known-good install:
