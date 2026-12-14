@@ -102,8 +102,8 @@ function row(input: RowInput = {}): string {
   return writeRow({ kind: input.kind ?? 'go', lane: input.lane ?? 'card-x', head: input.head ?? HEAD, files: ['a.ts'], result: input.result ?? 'PASS', facts: input.facts ?? {}, writer: 'seat' }, { env }).name;
 }
 
-const bash = (command: string, extra: Record<string, unknown> = {}) => ({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo', ...extra });
-const pwsh = (command: string) => ({ tool_name: 'PowerShell', tool_input: { command }, cwd: '/repo' });
+const bash = (command: string, extra: Record<string, unknown> = {}) => ({ session_id: 'test-session', tool_name: 'Bash', tool_input: { command }, cwd: '/repo', ...extra });
+const pwsh = (command: string) => ({ session_id: 'test-session', tool_name: 'PowerShell', tool_input: { command }, cwd: '/repo' });
 const judge = (input: object, w?: World) => decide(input, deps(w)) as { action: string; audit?: string };
 const verdict = (input: object, w?: World) => judge(input, w).action;
 

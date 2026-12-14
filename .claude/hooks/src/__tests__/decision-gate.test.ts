@@ -109,8 +109,8 @@ function tap(step: Step, key: string, head: string, label: string, tree?: string
   expect(decisionRecord({ step, key, head, label })).toEqual({ ok: true });
 }
 
-const bash = (command: string, extra: Record<string, unknown> = {}) => ({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo', ...extra });
-const pwsh = (command: string, extra: Record<string, unknown> = {}) => ({ tool_name: 'PowerShell', tool_input: { command }, cwd: '/repo', ...extra });
+const bash = (command: string, extra: Record<string, unknown> = {}) => ({ session_id: 'test-session', tool_name: 'Bash', tool_input: { command }, cwd: '/repo', ...extra });
+const pwsh = (command: string, extra: Record<string, unknown> = {}) => ({ session_id: 'test-session', tool_name: 'PowerShell', tool_input: { command }, cwd: '/repo', ...extra });
 const denied = (input: object, w?: World) => decide(input, deps(w)).action === 'deny';
 const reasonOf = (input: object, w?: World): string => { const d = decide(input, deps(w)); return d.action === 'deny' ? d.reason : ''; };
 
