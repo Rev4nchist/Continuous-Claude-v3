@@ -392,6 +392,10 @@
   ],
   "ciGaps": [
     {
+      "path": "scripts/update-blocklist.test.mjs",
+      "reason": "pre-pr gate test-scripts only; CI has no step, and its Linux result is not known (card blocklist-pypi-gap)"
+    },
+    {
       "path": ".claude/plugins/ccv3-mods/tests/**",
       "reason": "plugin tests: pre-pr runs them through scripts/mods/validate-mods.mjs (claude plugin test); CI has no claude binary and no step. Open item: plugin tests in CI."
     },
