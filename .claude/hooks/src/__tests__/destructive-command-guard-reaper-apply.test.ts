@@ -14,14 +14,20 @@
  * Seat review 2026-12-13 (aegis plus critic) found five must-fix points; rows RB (backstop), RS (speed), RP (a program path before the word), RW (the wrapper
  * script) and RC (a closing parenthesis) are the RED rows for them, and RA4 holds the nits (word boundaries, ask versus deny).
  *
+ * Seat re-review 2026-12-13 (second pass, aegis plus critic): RS now reads growth (a 10 s read of 9,990 characters), RA2 holds `//run` (Git Bash), RW holds the bare
+ * wrapper path and `&"<path>"` on the PowerShell tool, and RU holds the four GUARDED_VERBS rows of this card.
+ *
  * Add-only: the allow rows (the dry run, a query, another task, text that only names the words) never ask, and the asks of every other row stay.
  * Known limits, named in the PR body: the MODE file edited to apply; launchers (timeout, env, nice, npx node, pnpm exec); Start-Process -ArgumentList;
  * globs and variables; a path built at run time; schtasks /create or /change; the COM scheduler Run; `node -e` or a script that spawns the reaper;
- * `Get-ScheduledTask -TaskName CCv3-Worktree-Reaper | Start-ScheduledTask` (the name and the verb stand in two pipeline segments).
+ * `Get-ScheduledTask -TaskName CCv3-Worktree-Reaper | Start-ScheduledTask` (the name and the verb stand in two pipeline segments); Invoke-Expression of the wrapper path;
+ * `PowerShell ("--apply")` and `@("--apply")` (a flag inside a call). Accepted false asks (RA5): a mention with the program word, and the wrapper launcher reads up to ten
+ * words, so `pwsh -Command Get-Content <wrapper>` and `pwsh -File run.ps1 -Filter <wrapper name>` ask.
  */
 import { describe, expect, it } from 'vitest';
 import { decide } from '../destructive-command-guard.js';
 import { classifyDestructive } from '../shared/destructive-classifier.js';
+import { cpuBest } from './cpu-time.js';
 
 const REAP = 'worktree reaper run with --apply (removes worktree folders)';
 const SCH = 'schtasks /run of the worktree reaper task';
@@ -100,6 +106,11 @@ describe('RA2: schtasks /run of the reaper task asks', () => {
     'bash -c "schtasks /run /tn CCv3-Worktree-Reaper"',
     'cmd /c "schtasks /run /tn CCv3-Worktree-Reaper"',
     'echo go; schtasks /run /tn "CCv3-Worktree-Reaper"',
+    // Git Bash turns a lone /run into a path, so `//run` is the spelling that works there (seat re-review item 3).
+    'schtasks //run //tn CCv3-Worktree-Reaper',
+    'schtasks.exe //Run //TN "CCv3-Worktree-Reaper"',
+    'schtasks //tn CCv3-Worktree-Reaper //run',
+    'schtasks -run -tn CCv3-Worktree-Reaper',
   ];
   for (const cmd of ASK) {
     it(`Bash asks: ${cmd.slice(0, 70)}`, () => {
@@ -161,24 +172,63 @@ describe('RB: the raw-text backstop reads the new rows (a quote mark in a commen
   });
 });
 
-describe('RS: a padded line costs a substring check, not a backtracking read', () => {
-  const cost = (command: string, tool = 'Bash'): number => {
-    const t0 = Date.now();
-    verdict(command, tool);
-    return Date.now() - t0;
+describe('RS: a padded line costs one linear read per row, not a backtracking one', () => {
+  // The seat re-review measured 10.0 s on 9,990 characters (a run of slashes, the card words, a real reaper line): the hook then times out and the command runs.
+  // So no bar on wall time: each shape is read at two sizes (4 times apart) and the CPU time per call must grow by less than 8 times (a linear read grows 4 times,
+  // a quadratic one 16). H2 of destructive-command-guard-segment-backstop.test.ts reads growth the same way. The sizes stay under 10,000 characters, the longest text with no deadline.
+  const SMALL = 2000;
+  const BIG = 8000;
+  const shapes: Array<[string, (n: number) => string]> = [
+    ['slash run, card words', (n) => '/'.repeat(n) + ' reap-worktrees --apply x schtasks /run CCv3-Worktree-Reaper-x Start-ScheduledTask scheduled-worktree-reaper'],
+    ['slash run, then a real line', (n) => '/'.repeat(n) + '\nnode scripts/worktree/reap-worktrees.mjs --apply'],
+    ['word and slash pairs', (n) => 'a/'.repeat(n / 2) + ' schtasks /run CCv3-Worktree-Reaper-x'],
+    ['backslash pairs', (n) => 'a\\'.repeat(n / 2) + ' Start-ScheduledTask CCv3-Worktree-Reaper-x'],
+    ['open parens then a slash', (n) => '('.repeat(n) + '/reap-worktrees'],
+    ['dots then a slash', (n) => '.'.repeat(n) + '/reap-worktrees --apply'],
+    ['call run then a slash', (n) => 'call'.repeat(n / 4) + '/node reap-worktrees'],
+    ['nohup run then a slash', (n) => 'nohup'.repeat(n / 5) + '/node reap-worktrees'],
+    ['equals and slash pairs', (n) => '=/'.repeat(n / 2) + ' node reap-worktrees'],
+    ['ampersand run then a path', (n) => '& '.repeat(n / 2) + 'x/scheduled-worktree-reaper'],
+    ['quote and slash pairs', (n) => '"/'.repeat(n / 2) + ' reap-worktrees'],
+    ['single quote and slash pairs', (n) => "'/".repeat(n / 2) + ' schtasks'],
+    ['node words', (n) => 'node '.repeat(n / 5) + 'reap-worktrees'],
+    ['node option words', (n) => 'node ' + '-a '.repeat(n / 3) + 'reap-worktrees'],
+    ['pwsh words', (n) => 'pwsh '.repeat(n / 5) + 'scheduled-worktree-reaper'],
+    ['pwsh path words', (n) => 'pwsh ' + 'a/'.repeat(n / 2) + 'scheduled-worktree-reaper'],
+    ['schtasks words', (n) => 'schtasks '.repeat(n / 9) + '/run'],
+    ['run words', (n) => 'schtasks ' + ' /run'.repeat(n / 5)],
+    ['task name words', (n) => 'Start-ScheduledTask ' + ' CCv3-Worktree-Reaper-'.repeat(n / 22)],
+    ['reaper script words', (n) => 'node reap-worktrees.mjs x '.repeat(n / 25)],
+  ];
+  const cpuPerCall = (command: string, tool: string): number => cpuBest(() => void classifyDestructive(command, 0, tool), { limit: 0, samples: 3 }).best;
+  const problems = (tool: string): string[] => {
+    const bad: string[] = [];
+    for (const [label, make] of shapes) {
+      const small = cpuPerCall(make(SMALL), tool);
+      const big = cpuPerCall(make(BIG), tool);
+      // The floor of 0.5 ms keeps a timer tick on a very fast shape from reading as growth. A growth of 8 times counts only above 40 ms: the lead-in words of SEG_START
+      // (`call`, `nohup`, `sudo`, shared by every row since before this card) cost a little more than linear on a run of 8,000 characters and stay near 15 ms.
+      // The 10 s case of the seat re-review is far over both limits.
+      if ((big >= 8 * Math.max(small, 0.5) && big >= 40) || big >= 250) bad.push(`${tool} ${label}: ${small.toFixed(2)} ms to ${big.toFixed(2)} ms`);
+    }
+    return bad;
   };
-  it('RS1: many option words before the script name (585 repeats took 0.55 s)', () => {
-    expect(cost('node ' + '-/reap-worktrees '.repeat(2000))).toBeLessThan(250);
-    expect(cost('node ' + '-/reap-worktrees '.repeat(2000), 'PowerShell')).toBeLessThan(250);
-  });
-  it('RS2: a long line that holds the need words but no row', () => {
-    expect(cost(('node a/reap-worktrees.mjs x ').repeat(1500))).toBeLessThan(250);
-    expect(cost('schtasks ' + '/tn x '.repeat(3000))).toBeLessThan(250);
-    expect(cost('Start-ScheduledTask ' + '-TaskName x '.repeat(3000), 'PowerShell')).toBeLessThan(250);
-  });
-  it('RS3: a long padded line that does hold a row still asks', () => {
+  it('RS1: no shape grows 8 times for 4 times the text, on the Bash tool', () => {
+    expect(problems('Bash')).toEqual([]);
+  }, 120000);
+  it('RS2: no shape grows 8 times for 4 times the text, on the PowerShell tool', () => {
+    expect(problems('PowerShell')).toEqual([]);
+  }, 120000);
+  it('RS3: a word before the script name is not an option (allowed); padding between the script and --apply still asks', () => {
     expect(verdict('node ' + 'x '.repeat(3000) + `${R} --apply`)).toBeNull();
     expect(verdict(`node ${R} ` + 'x '.repeat(3000) + '--apply')).toBe(REAP);
+  });
+  it('RS4: padding that holds the card words hides no real line (the 10 s input of the seat re-review)', () => {
+    const pad = '/'.repeat(9000) + ' reap-worktrees --apply x schtasks /run CCv3-Worktree-Reaper-x';
+    expect(verdict(`${pad}\nnode ${R} --apply`)).toBe(REAP);
+    expect(verdict(`${pad}\nnode ${R} --apply`, 'PowerShell')).toBe(REAP);
+    expect(verdict(`${pad}\nschtasks /run /tn CCv3-Worktree-Reaper`)).toBe(SCH);
+    expect(verdict(`${pad}\npwsh -File ${W}`)).toBe(WRAP);
   });
 });
 
@@ -222,6 +272,15 @@ describe('RW: running the task wrapper directly applies when the MODE file says 
     [`pwsh -File scheduled-worktree-reaper.ps1`, 'Bash'],
     [`.\\scheduled-worktree-reaper.ps1`, 'PowerShell'],
     [`& '.\\.claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1'`, 'PowerShell'],
+    // Seat re-review item 2: PowerShell runs a script from its path as typed. Each of these ran the wrapper and was allowed.
+    ['C:\\Users\\dkhay\\continuous-claude\\.claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1', 'PowerShell'],
+    ['.claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1', 'PowerShell'],
+    ['&"C:\\Users\\dkhay\\continuous-claude\\.claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1"', 'PowerShell'],
+    ["&'C:\\Users\\dkhay\\continuous-claude\\.claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1'", 'PowerShell'],
+    ['&.claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1', 'PowerShell'],
+    ["$env:CCV3_WORKTREE_REAPER_MODE_FILE='C:\\t\\MODE'; C:\\Users\\dkhay\\continuous-claude\\.claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1", 'PowerShell'],
+    ["$env:CCV3_WORKTREE_REAPER_MODE_FILE='C:\\t\\MODE'; .claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1", 'PowerShell'],
+    ['C:/Users/dkhay/continuous-claude/.claude/scripts/scheduled/scheduled-worktree-reaper.ps1', 'PowerShell'],
   ];
   for (const [cmd, tool] of ASK) {
     it(`${tool} asks: ${cmd.slice(0, 76)}`, () => {
@@ -245,6 +304,34 @@ describe('RC: a closer after --apply does not defeat the row', () => {
       expect(verdict(cmd, tool)).toBe(REAP);
     });
   }
+});
+
+describe('RU: an unparsed redirect target hides the next word, so a text with the card words asks (the GUARDED_VERBS rows)', () => {
+  // `>$(a $(b $(c)))` is a redirect target that stripRedirects cannot take whole, so the parser cannot place the words after it. Each input below has NO program word in a
+  // place the segment rows read (a launcher that the backstop would find), so only `unparsedRedirect` and the four GUARDED_VERBS rows of this card can ask.
+  // Remove a row and its case fails. The cases name the row that decides.
+  const HIDE = '>$(a $(b $(c)))';
+  const UNPARSED = 'unparsed redirect target';
+  const CASES: Array<[string, string]> = [
+    ['reap-worktrees with --apply', `node ${HIDE} ${R} --apply`],
+    // The segment row needs `/run`, and the GUARDED_VERBS row does not, so `/query` is a vehicle only the GUARDED_VERBS row asks on.
+    ['schtasks with the task name', `schtasks ${HIDE} /query /tn CCv3-Worktree-Reaper`],
+    // The segment row reads the task name after the verb on one statement: here the name stands before a `;`, so only the GUARDED_VERBS row asks.
+    ['Start-ScheduledTask with the task name', `echo CCv3-Worktree-Reaper; Start-ScheduledTask ${HIDE} -TaskName x`],
+    ['the wrapper script name', `cat ${HIDE} ${W}`],
+  ];
+  for (const [label, cmd] of CASES) {
+    it(`asks (unparsed redirect): ${label}`, () => {
+      expect(verdict(cmd)).toBe(UNPARSED);
+      expect(verdict(cmd, 'PowerShell')).toBe(UNPARSED);
+    });
+  }
+  it('stays allowed without the card words: a redirect that hides nothing guarded', () => {
+    expect(asks(`ls ${HIDE}`)).toBe(false);
+    expect(asks(`node ${HIDE} ${R} --json`)).toBe(false);
+    expect(asks(`schtasks ${HIDE} /query /tn SomeOtherTask`)).toBe(false);
+    expect(asks(`Start-ScheduledTask ${HIDE} -TaskName SomeOtherTask`, 'PowerShell')).toBe(false);
+  });
 });
 
 describe('RA4: what must stay allowed (the card changes no other ask), and ask versus deny', () => {
@@ -302,6 +389,11 @@ describe('RA4: what must stay allowed (the card changes no other ask), and ask v
     'Disable-ScheduledTask -TaskName CCv3-Worktree-Reaper',
     `Get-Content ${R}`,
     `Get-Content ${W}`,
+    // A read of the wrapper by its full path stays allowed although the bare path itself runs it (the bare path asks only at a command position).
+    'Get-Content C:\\Users\\dkhay\\continuous-claude\\.claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1',
+    'cat .claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1',
+    'Get-Content -Raw .claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1',
+    'git diff main -- .claude\\scripts\\scheduled\\scheduled-worktree-reaper.ps1',
     `Select-String -Path ${R} -Pattern '--apply'`,
     `git commit -m 'reap-worktrees.mjs --apply'`,
   ];
