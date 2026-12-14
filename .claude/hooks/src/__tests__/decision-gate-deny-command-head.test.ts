@@ -20,7 +20,8 @@ import { denyCommandHead, realDeps } from '../decision-gate.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // DGL_DIST points the run at another built hook: the mutation proof of the card deny-command-head-flake feeds a hook that always drops the command.
-const DIST = process.env.DGL_DIST ?? join(resolve(HERE, '..', '..', '..', '..'), '.claude', 'hooks', 'dist', 'decision-gate.mjs');
+const BUILT_HOOK = join(resolve(HERE, '..', '..', '..', '..'), '.claude', 'hooks', 'dist', 'decision-gate.mjs');
+const hookPath = (): string => process.env.DGL_DIST ?? BUILT_HOOK; // read at each run: DL9's real-path row feeds a stub hook
 const REPO = 'Rev4nchist/Continuous-Claude-v3';
 const LISTED = '12345678'; // a made-up listed comment id: eight digits, so it counts anywhere in a text
 const MERGE = `gh pr merge 4242 --squash --repo ${REPO}`;
@@ -66,7 +67,7 @@ function ask(command: string, tool = 'Bash'): { denied: boolean; why: string; ro
   const payload = JSON.stringify({ tool_name: tool, tool_input: { command }, cwd: probe, session_id: 's-deny-head' });
   const env: NodeJS.ProcessEnv = { ...process.env, CCV3_DECISIONS_FILE: storeFile, CCV3_GUARD_DECISIONS_LOG: logFile };
   delete env.VITEST;
-  const r = spawnSync('node', [DIST], { input: payload, encoding: 'utf8', windowsHide: true, env });
+  const r = spawnSync('node', [hookPath()], { input: payload, encoding: 'utf8', windowsHide: true, env });
   expect(r.error, 'the hook did not start').toBeUndefined();
   expect(r.status, `exit code; stderr: ${r.stderr}`).toBe(0);
   const out = JSON.parse(r.stdout) as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
@@ -92,7 +93,8 @@ function retryForHead<T extends { rows: Row[] }>(run: () => T, hasIdList: boolea
   }
 }
 /** ask() for a test that expects a command in the deny row (DL1, DL2, DL3, DL7). DL4 and DL5 expect none and call ask() once. */
-const askHead = (command: string, tag: string): ReturnType<typeof ask> => retryForHead(() => ask(command), probeHasIdList, tag);
+// The guard log is cleared before each run: every run appends to it and denyRow reads the first deny row, so a retry would keep reading the first run's row (CLI review, run 1).
+const askHead = (command: string, tag: string): ReturnType<typeof ask> => retryForHead(() => { rmSync(logFile, { force: true }); return ask(command); }, probeHasIdList, tag);
 
 describe('DL1 a deny row holds a command head, digit runs written N', () => {
   it('a merge with no tap is denied and the row names the command with N for the PR number', () => {
@@ -211,10 +213,12 @@ describe('DL7 the too-big deny row holds a head too', () => {
 describe('DL8 a git read that times out drops the command (the cause of the ledger rows)', () => {
   it('denyCommandHead returns undefined when the rev-parse times out, and the head when it does not', () => {
     makeProbe(true);
-    const input = { tool_name: 'Bash', tool_input: { command: MERGE }, cwd: probe };
+    const input = { tool_name: 'Bash', tool_input: { command: MERGE }, cwd: probe, session_id: 's-deny-head' };
     const timedOut = realDeps({ spawn: () => ({ status: null, stdout: '', error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }) }) });
     expect(denyCommandHead(input, timedOut), 'a timed-out git read: no command (fail closed)').toBeUndefined();
-    expect(denyCommandHead(input, realDeps()), 'the same call with a git that answers').toBe('gh pr merge N --squash --repo RevNnchist/Continuous-Claude-vN');
+    // The control gets an injected git answer (the probe's own .git dir), never a real git start: a real one can pass the 2000 ms bound under load (CLI review, run 1).
+    const answers = realDeps({ spawn: () => ({ status: 0, stdout: `${join(probe, '.git')}\n` }) });
+    expect(denyCommandHead(input, answers), 'the same call with a git that answers').toBe('gh pr merge N --squash --repo RevNnchist/Continuous-Claude-vN');
   });
 });
 
@@ -238,6 +242,32 @@ describe('DL9 a row that lost its command is run again, one line per retry', () 
     expect(denyRow(got.rows)?.command, 'the loss is not hidden').toBeUndefined();
     expect(n).toBe(3);
     expect(lines).toHaveLength(2);
+  });
+  // CR minor 3 (run 1, head a70bf6fb): the rows above feed retryForHead stubs. This one runs the real ask() and askHead through a stub hook that appends its rows to the
+  // guard log, as the built hook does: run 1 writes a deny row with no command, run 2 one with a command. A log that is not cleared between runs keeps the first row first.
+  it('the real ask() path: a hook that recovers on the second run gives the recovered row alone', () => {
+    makeProbe(true);
+    const stub = join(dirname(logFile), 'stub-hook.cjs');
+    writeFileSync(stub, [
+      "const fs = require('fs');",
+      "const log = process.env.CCV3_GUARD_DECISIONS_LOG; const counter = log + '.n';",
+      "let n = 0; try { n = Number(fs.readFileSync(counter, 'utf8')); } catch { n = 0; }",
+      "n += 1; fs.writeFileSync(counter, String(n));",
+      "const row = { hook: 'decision-gate', decision: 'deny', reason: 'merge-no-tap', tool: 'Bash', source: 'live' };",
+      "if (n >= 2) row.command = 'gh pr merge N';",
+      "fs.appendFileSync(log, JSON.stringify(row) + '\\n');",
+      "process.stdout.write(JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'BLOCKED (decision-gate): stub' } }));",
+    ].join('\n'));
+    const before = process.env.DGL_DIST;
+    process.env.DGL_DIST = stub;
+    try {
+      const got = askHead(MERGE, 'DL9');
+      expect(denyRow(got.rows)?.command, 'the recovered command is read').toBe('gh pr merge N');
+      expect(got.rows, 'the answer holds the rows of its own run only').toHaveLength(1);
+      expect(readFileSync(`${logFile}.n`, 'utf8')).toBe('2');
+    } finally {
+      if (before === undefined) delete process.env.DGL_DIST; else process.env.DGL_DIST = before;
+    }
   });
 });
 
