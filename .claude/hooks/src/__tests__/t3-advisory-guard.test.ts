@@ -760,7 +760,7 @@ describe('D1 Agent: a closed field list, closed agent types and models', () => {
     for (const f of filesUnder(dir).filter((n) => n.endsWith('.md'))) {
       const head = frontmatter(fs.readFileSync(f, 'utf8'));
       expect(head, path.basename(f)).not.toBe('');
-      expect(head, path.basename(f)).not.toMatch(/^(isolation|hooks|permissionMode|skills)\s*:/m);
+      expect(head, path.basename(f)).not.toMatch(/^(isolation|hooks|permissionMode|skills|mcpServers)\s*:/m);
     }
     expect(fs.existsSync(path.join(dir, 'general-purpose.md'))).toBe(false);
   });
