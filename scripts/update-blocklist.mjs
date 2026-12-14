@@ -4,12 +4,14 @@
  *
  * Sources:
  *   A. GitHub Advisory API — type=malware, ecosystem=npm (confirmed malware)
- *   B. GitHub Advisory API — type=reviewed, ecosystem=pip, severity=critical
+ *   B. GitHub Advisory API — type=malware, ecosystem=pip (confirmed malware; GitHub says "pip", the list says "pypi")
+ * Reviewed (vulnerability) advisories are not read: the list has no version ranges, and the guard asks OSV.dev for those.
  *
  * Usage:
  *   node scripts/update-blocklist.mjs                     # Dry run — show what would change
  *   node scripts/update-blocklist.mjs --apply             # Write changes to malicious-packages.json
  *   node scripts/update-blocklist.mjs --apply --rebuild   # Write + rebuild hooks
+ *   node scripts/update-blocklist.mjs --apply --only pypi # Read and write one ecosystem (npm or pypi)
  *
  * Requires: gh CLI authenticated (gh auth status)
  */
@@ -29,6 +31,11 @@ const BLOCKLIST_PATH = resolve(__dirname, '../.claude/hooks/src/shared/malicious
 const args = process.argv.slice(2);
 const APPLY = args.includes('--apply');
 const REBUILD = args.includes('--rebuild');
+const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
+if (ONLY !== null && ONLY !== 'npm' && ONLY !== 'pypi') {
+  console.error('Error: --only takes npm or pypi');
+  process.exit(1);
+}
 
 // ---------------------------------------------------------------------------
 // GitHub Advisory API queries
@@ -153,6 +160,14 @@ function ghApiPaginated(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
 // Parse advisories into blocklist entries
 // ---------------------------------------------------------------------------
 
+/** GitHub's ecosystem label -> the section of the list. */
+const LIST_SECTION = { npm: 'npm', pip: 'pypi' };
+
+/** PyPI names compare after PEP 503 normalisation, as the guard does (Foo.Bar == foo_bar == foo-bar). */
+function pep503(name) {
+  return name.toLowerCase().replace(/[-_.]+/g, '-');
+}
+
 function parseAdvisory(advisory, ecosystem) {
   const ghsaId = advisory.ghsa_id || advisory.id || 'unknown';
   const summary = advisory.summary || '';
@@ -162,6 +177,8 @@ function parseAdvisory(advisory, ecosystem) {
 
   // Extract affected package names and versions
   const entries = [];
+  // A withdrawn advisory was wrong. It adds nothing.
+  if (advisory.withdrawn_at) return entries;
 
   const vulnerabilities = advisory.vulnerabilities || [];
   for (const vuln of vulnerabilities) {
@@ -169,25 +186,19 @@ function parseAdvisory(advisory, ecosystem) {
     if (!pkg) continue;
 
     // Skip packages from other ecosystems (multi-ecosystem advisories include all)
-    const pkgEcosystem = (pkg.ecosystem || '').toLowerCase();
-    if (pkgEcosystem && pkgEcosystem !== ecosystem) continue;
+    const label = (pkg.ecosystem || '').toLowerCase();
+    if (label && (LIST_SECTION[label] ?? label) !== ecosystem) continue;
 
     const name = pkg.name;
     if (!name) continue;
 
     // Extract version range
     const range = vuln.vulnerable_version_range || '';
-    const firstPatched = vuln.first_patched_version?.identifier;
-
-    // For malware, we want to block ALL versions (the package itself is malicious)
-    const isMalware = advisory.type === 'malware';
 
     entries.push({
-      name: name.toLowerCase(),
+      name: ecosystem === 'pypi' ? pep503(name) : name.toLowerCase(),
       ecosystem,
-      isMalware,
       range,
-      firstPatched,
       reason: `${summary} (${ghsaId})`,
       date,
       advisory: htmlUrl,
@@ -201,37 +212,72 @@ function parseAdvisory(advisory, ecosystem) {
 // Merge into existing blocklist
 // ---------------------------------------------------------------------------
 
+/** `> 0` and `>= 0` mean every version. `= V` means that version. The list can hold nothing else. */
+const WHOLE_PACKAGE = /^(?:>\s*0|>=\s*0(?:\.0)*)$/;
+const EXACT_VERSION = /^=\s*(\S+)$/;
+
+const hasBlock = (record) => record.blocked_all === true || (record.blocked_versions?.length ?? 0) > 0;
+
+/** Put the block of one PyPI malware row on a record. Returns true when the record changed. */
+function applyPypiBlock(record, entry, version) {
+  if (record.blocked_all === true) return false;
+  if (version !== null && record.blocked_versions?.includes(version)) return false;
+  // A record that blocked nothing described something else (an old vulnerability): take the malware text with its first block.
+  if (!hasBlock(record)) Object.assign(record, { reason: entry.reason, date: entry.date, advisory: entry.advisory });
+  if (version === null) record.blocked_all = true;
+  else record.blocked_versions = [...(record.blocked_versions ?? []), version];
+  return true;
+}
+
+/**
+ * PyPI: one bad version never blocks a package. A range the list cannot hold is named in the log and not stored.
+ */
+function mergePypi(section, entries) {
+  const keys = new Map(Object.keys(section).map((key) => [pep503(key), key]));
+  const added = new Set();
+  const updated = new Set();
+  for (const entry of entries) {
+    const range = entry.range.trim();
+    const version = EXACT_VERSION.exec(range)?.[1] ?? null;
+    if (version === null && !WHOLE_PACKAGE.test(range)) {
+      console.log(`  [SKIPPED-RANGE] pypi ${entry.name} ${range} (${entry.advisory})`);
+      continue;
+    }
+    const key = keys.get(entry.name);
+    if (key === undefined) {
+      const block = version === null ? { blocked_all: true } : { blocked_versions: [version] };
+      section[entry.name] = { ...block, reason: entry.reason, date: entry.date, advisory: entry.advisory };
+      keys.set(entry.name, entry.name);
+      added.add(entry.name);
+    } else if (applyPypiBlock(section[key], entry, version) && !added.has(key)) {
+      updated.add(key);
+    }
+  }
+  return { newPackages: added.size, updatedPackages: updated.size };
+}
+
 function mergeIntoBlocklist(blocklist, entries) {
   let newPackages = 0;
   let updatedPackages = 0;
 
-  for (const entry of entries) {
-    const section = entry.ecosystem; // 'npm' or 'pypi'
+  for (const entry of entries.filter((e) => e.ecosystem === 'npm')) {
+    const section = entry.ecosystem;
     if (!blocklist[section]) blocklist[section] = {};
 
     const existing = blocklist[section][entry.name];
 
     if (!existing) {
-      // New package
-      if (entry.isMalware) {
-        blocklist[section][entry.name] = {
-          blocked_all: true,
-          reason: entry.reason,
-          date: entry.date,
-          advisory: entry.advisory,
-        };
-      } else {
-        blocklist[section][entry.name] = {
-          blocked_versions: [],
-          reason: entry.reason,
-          date: entry.date,
-          advisory: entry.advisory,
-        };
-      }
+      // New package. npm advisories come from the malware feed only.
+      blocklist[section][entry.name] = {
+        blocked_all: true,
+        reason: entry.reason,
+        date: entry.date,
+        advisory: entry.advisory,
+      };
       newPackages++;
     } else {
       // Existing package — update if we have new info
-      if (entry.isMalware && !existing.blocked_all) {
+      if (!existing.blocked_all) {
         existing.blocked_all = true;
         existing.reason = entry.reason;
         existing.date = entry.date;
@@ -242,7 +288,10 @@ function mergeIntoBlocklist(blocklist, entries) {
     }
   }
 
-  return { newPackages, updatedPackages };
+  const pypiEntries = entries.filter((e) => e.ecosystem === 'pypi');
+  if (pypiEntries.length > 0) blocklist.pypi ??= {};
+  const pypi = mergePypi(blocklist.pypi ?? {}, pypiEntries);
+  return { newPackages: newPackages + pypi.newPackages, updatedPackages: updatedPackages + pypi.updatedPackages };
 }
 
 // ---------------------------------------------------------------------------
@@ -272,11 +321,12 @@ async function main() {
   console.log(`Current blocklist: ${existingNpm} npm + ${existingPypi} PyPI = ${existingNpm + existingPypi} packages\n`);
 
   // Fetch advisories
-  const npmAdvisories = ghApiPaginated('/advisories?type=malware&ecosystem=npm&per_page=100');
-  const pypiAdvisories = ghApiPaginated('/advisories?type=reviewed&ecosystem=pip&severity=critical&per_page=100');
+  const feed = (section, label) => (ONLY === null || ONLY === section ? ghApiPaginated(`/advisories?type=malware&ecosystem=${label}&per_page=100`) : []);
+  const npmAdvisories = feed('npm', 'npm');
+  const pypiAdvisories = feed('pypi', 'pip');
 
   console.log(`  npm malware advisories found: ${npmAdvisories.length}`);
-  console.log(`  PyPI critical advisories found: ${pypiAdvisories.length}\n`);
+  console.log(`  PyPI malware advisories found: ${pypiAdvisories.length}\n`);
 
   // Parse into entries
   const npmEntries = npmAdvisories.flatMap(a => parseAdvisory(a, 'npm'));
