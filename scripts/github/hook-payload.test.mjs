@@ -137,7 +137,7 @@ test('HP6 planFixtures: src, shared, dist and docs paths', () => {
 });
 
 test('HP7 a changed guard with no fixture fails; a changed hook outside the list does not', async () => {
-  assert.deepEqual([...REQUIRES_FIXTURE].sort(), ['coderabbit-guard', 'decision-gate', 'destructive-command-guard', 'package-install-guard', 'pre-pr-gate']);
+  assert.deepEqual([...REQUIRES_FIXTURE].sort(), ['coderabbit-guard', 'decision-gate', 'destructive-command-guard', 'package-install-guard', 'pre-pr-gate', 't3-advisory-guard']);
   const plan = planFixtures(['.claude/hooks/src/decision-gate.ts', '.claude/hooks/src/other.ts'], { fixtureHooks: [] });
   assert.deepEqual(plan.missing, ['decision-gate']);
   const root = makeRoot({ 'decision-gate': { dist: GATE_ALLOW } });
