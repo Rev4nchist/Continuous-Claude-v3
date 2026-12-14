@@ -767,21 +767,23 @@ describe('D1 Agent: a closed field list, closed agent types and models', () => {
 });
 
 describe('D2 Skill: a closed list of exact names', () => {
-  it.each([['workflow-authoring'], ['explore'], ['research']])('allows the skill %s', (skill) => {
+  it.each([['workflow-authoring'], ['research'], ['premortem']])('allows the skill %s', (skill) => {
     expect(allowed(tool('Skill', { skill }))).toBe(true);
     expect(allowed(tool('Skill', { skill, args: 'the hooks folder' }))).toBe(true);
   });
   it.each([
     ['an unlisted skill', { skill: 'commit' }],
-    ['a slash form', { skill: '/explore' }],
-    ['a plugin form', { skill: 'x:explore' }],
-    ['another case', { skill: 'Explore' }],
-    ['a trailing space', { skill: 'explore ' }],
+    ['explore, which spawns an unlisted agent', { skill: 'explore' }],
+    ['security, which spawns unlisted agents', { skill: 'security' }],
+    ['a slash form', { skill: '/research' }],
+    ['a plugin form', { skill: 'x:research' }],
+    ['another case', { skill: 'Research' }],
+    ['a trailing space', { skill: 'research ' }],
     ['no skill', {}],
-    ['an unknown key', { skill: 'explore', mode: 'x' }],
-    ['args that are not text', { skill: 'explore', args: 1 }],
-    ['args with a backtick', { skill: 'explore', args: 'x !' + String.fromCharCode(96) + 'whoami' + String.fromCharCode(96) }],
-    ['args that name the dataset', { skill: 'explore', args: DATASET_NAME }],
+    ['an unknown key', { skill: 'research', mode: 'x' }],
+    ['args that are not text', { skill: 'research', args: 1 }],
+    ['args with a backtick', { skill: 'research', args: 'x !' + String.fromCharCode(96) + 'whoami' + String.fromCharCode(96) }],
+    ['args that name the dataset', { skill: 'research', args: DATASET_NAME }],
   ])('denies %s', (_name, input) => {
     // change that turns it red: allow Skill by a character set instead of the list
     expect(allowed(tool('Skill', input))).toBe(false);
@@ -855,6 +857,43 @@ describe('D3 Workflow: a script this guard has read', () => {
   ])('denies %s', (_name, extra) => {
     // change that turns it red: allow Workflow by name, or drop one of the text rules
     expect(allowed(tool('Workflow', { script, ...extra }))).toBe(false);
+  });
+});
+
+describe('F1 a child never reaches the Program Seat (red-team 2026-12-14)', () => {
+  // A child call carries agent_id; a call of the seat itself has no such key (G0 log). Any present value counts as a child.
+  const IDS: Array<[string, unknown]> = [['a string', 'a1b2c3'], ['an empty string', ''], ['a number', 5], ['null', null], ['an object', {}]];
+  const SEAT_GOOD = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`;
+  const asChild = (i: GuardInput, id: unknown = 'a1b2c3'): GuardInput => ({ ...i, agent_id: id }) as GuardInput;
+  const file = () => path.join(adv, 'pending.md');
+  const flipEdit = () => tool('Edit', { file_path: file(), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' });
+  const flipWrite = () => tool('Write', { file_path: file(), content: 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n' });
+
+  it.each(IDS)('denies the seat row when agent_id is %s', (_name, id) => {
+    // change that turns it red: the guard ignores agent_id, or counts only a non-empty string
+    expect(decide(asChild(shell(SEAT_GOOD), id), env())).toMatchObject({ allow: false, reason: expect.stringContaining('child') });
+  });
+  it('denies the seat row of a child in PowerShell and with --dry-run', () => {
+    expect(allowed(asChild(shell(SEAT_GOOD, 'PowerShell')))).toBe(false);
+    expect(allowed(asChild(shell(`${SEAT_GOOD} --dry-run`)))).toBe(false);
+  });
+  it.each(IDS)('denies an Edit that flips the header when agent_id is %s', (_name, id) => {
+    expect(allowed(asChild(flipEdit(), id))).toBe(false);
+  });
+  it('denies a Write of a child that flips the header', () => {
+    expect(allowed(asChild(flipWrite()))).toBe(false);
+  });
+  it('allows the seat itself to send and to flip', () => {
+    // change that turns it red: deny the seat row or the flip for every caller
+    expect(allowed(shell(SEAT_GOOD))).toBe(true);
+    expect(allowed(flipEdit())).toBe(true);
+    expect(allowed(flipWrite())).toBe(true);
+  });
+  it('allows a child to edit and to create a pending brief, and to run a read row', () => {
+    // change that turns it red: deny every child write or every child shell row
+    expect(allowed(asChild(tool('Edit', { file_path: file(), old_string: '# Body', new_string: '# Body 2' })))).toBe(true);
+    expect(allowed(asChild(tool('Write', { file_path: path.join(adv, 'child-new.md'), content: PENDING })))).toBe(true);
+    expect(allowed(asChild(shell('git log -n 1')))).toBe(true);
   });
 });
 
