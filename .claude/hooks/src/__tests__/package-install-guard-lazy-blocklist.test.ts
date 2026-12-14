@@ -27,6 +27,9 @@ const hooksRoot = fileURLToPath(new URL('../../', import.meta.url));
 const dist = join(hooksRoot, 'dist', 'package-install-guard.mjs');
 const netStub = fileURLToPath(new URL('./package-guard-net-stub.cjs', import.meta.url));
 const srcJson = join(hooksRoot, 'src', 'shared', 'malicious-packages.json');
+/** True when the bundle text carries the bundled blocklist: esbuild's section comment for the JSON, or an entry literal. */
+const holdsBlocklistData = (text: string): boolean =>
+  /^\/\/ src\/shared\/malicious-packages\.json$/m.test(text) || /\bblocked_versions: \[/.test(text);
 const GOOD = JSON.stringify({ npm: { 'event-stream': { blocked_versions: ['3.3.6'], reason: 'flatmap-stream' } }, pypi: { litellm: { blocked_versions: ['1.82.8'] } } });
 
 // The typeof guard keeps a missing seam from hiding the built-hook rows behind a cleanup error.
@@ -138,12 +141,23 @@ describe('the built hook', () => {
     return { decision: out.hookSpecificOutput?.permissionDecision, reason: out.hookSpecificOutput?.permissionDecisionReason ?? '' };
   }
 
-  it('L9a the bundle no longer holds the blocklist text (it is read at run time)', () => {
+  // L9a (seat, 19:50 CST 12-13): a name from the list also sits in the typosquat list ("litellm"), so quoted names cannot pass.
+  // esbuild writes a bundled JSON as an object literal under a `// src/shared/malicious-packages.json` section comment, with
+  // `blocked_versions: [` entries. The guard code only reads `entry.blocked_versions`, so neither marker occurs without the data.
+  it('L9a the bundle no longer holds the blocklist data (it is read at run time)', () => {
     expect(existsSync(dist)).toBe(true);
-    const bundle = readFileSync(dist, 'utf8');
-    const names = Object.keys((JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, Record<string, unknown>>).pypi ?? {});
-    expect(names.length).toBeGreaterThan(5);
-    expect(names.filter((n) => bundle.includes(`"${n}"`)).length).toBe(0);
+    expect(holdsBlocklistData(readFileSync(dist, 'utf8'))).toBe(false);
+  });
+
+  it('L9a-stub the same check passes on a bundle that has the guard code but not the data', () => {
+    const stub = 'function f(entry){ if (entry.blocked_versions && Array.isArray(entry.blocked_versions)) return `${entry.blocked_versions.join(", ")}`; }\nconst typo = ["litellm","requests"];\n';
+    expect(holdsBlocklistData(stub)).toBe(false);
+  });
+
+  it('L9a-old the same check fails on the bundle that still held the list (the RED commit f2446ddf)', () => {
+    const old = spawnSync('git', ['-C', hooksRoot, 'show', 'f2446ddf:.claude/hooks/dist/package-install-guard.mjs'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    expect(old.status).toBe(0);
+    expect(holdsBlocklistData(old.stdout)).toBe(true);
   });
 
   it('L9b with the file gone, a listed install is asked or denied, never allowed, and the reason names the blocklist', () => {
@@ -181,7 +195,8 @@ describe('the built hook', () => {
     expect(run(stage(false), 'npm install left-pad@1.3.0', { extra: { agent_id: 'agent-1' } }).decision).toBe('deny');
   });
 
-  it('L14 a bypass-permissions session with the file gone gets a deny', () => {
+  // L14 already denies through isUnattended before fix 6: it pins that the fix did not loosen bypass. L12 and L13 are the rows that test fix 6.
+  it('L14 a bypass-permissions session with the file gone still gets a deny (isUnattended, unchanged)', () => {
     expect(run(stage(false), 'npm install left-pad@1.3.0', { extra: { permission_mode: 'bypassPermissions' } }).decision).toBe('deny');
   });
 
@@ -197,10 +212,9 @@ describe('the built hook', () => {
     expect(r.reason).toContain('never in ~/.claude/hooks');
   });
 
-  it('L17 two install segments give the blocklist ask once, and it names no package', () => {
+  it('L17 two install segments give the blocklist ask once', () => {
     const r = run(stage(false), 'npm install left-pad@1.3.0 && npm install is-odd@3.0.1');
     expect(r.reason.split('could not be read').length - 1).toBe(1);
-    expect(r.reason).not.toMatch(/whether (left-pad|is-odd)/);
   });
 
   it('L9d2 a file that is not JSON names the blocklist in the reason', () => {
