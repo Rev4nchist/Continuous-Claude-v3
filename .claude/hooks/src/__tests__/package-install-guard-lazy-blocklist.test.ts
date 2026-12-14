@@ -154,10 +154,29 @@ describe('the built hook', () => {
     expect(holdsBlocklistData(stub)).toBe(false);
   });
 
-  it('L9a-old the same check fails on the bundle that still held the list (the RED commit f2446ddf)', () => {
-    const old = spawnSync('git', ['-C', hooksRoot, 'show', 'f2446ddf:.claude/hooks/dist/package-install-guard.mjs'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-    expect(old.status).toBe(0);
-    expect(holdsBlocklistData(old.stdout)).toBe(true);
+  // The old shape, inline (CI checks out at depth 1, so no git call): the section line and one entry literal as esbuild wrote them on main.
+  const OLD_SHAPE = [
+    'function checkMaliciousPackage() {}',
+    '// src/shared/malicious-packages.json',
+    'var malicious_packages_default = {',
+    '  pypi: {',
+    '    litellm: {',
+    '      blocked_versions: [',
+    '        "1.82.7",',
+    '        "1.82.8"',
+    '      ],',
+    '    },',
+    '  },',
+    '};',
+  ].join('\n');
+
+  it('L9a-old the same check fails on the old bundle shape (section line and an entry literal)', () => {
+    expect(holdsBlocklistData(OLD_SHAPE)).toBe(true);
+  });
+
+  it('L9a-old-section the section comment alone is enough, and so is an entry literal alone', () => {
+    expect(holdsBlocklistData('// src/shared/malicious-packages.json\nvar x = {};')).toBe(true);
+    expect(holdsBlocklistData('var x = { blocked_versions: [ "1.0.0" ] };')).toBe(true);
   });
 
   it('L9b with the file gone, a listed install is asked or denied, never allowed, and the reason names the blocklist', () => {
