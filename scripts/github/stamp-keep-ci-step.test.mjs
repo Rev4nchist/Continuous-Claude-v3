@@ -44,7 +44,7 @@ function runChecks(stepName, outName, output, prefix = 'ci-step-') {
   const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
   try {
     writeFileSync(path.join(dir, outName), output);
-    const script = `${lines.slice(0, teeAt).filter((l) => /^set /.test(l)).join('\n')}\nRUNNER_TEMP='${dir.replace(/\\/g, '/')}'\n${lines.slice(teeAt + 1).join('\n')}`;
+    const script = `${lines.slice(0, teeAt).filter((l) => /^set /.test(l)).join('\n')}\nRUNNER_TEMP='${dir.replace(/\\/g, '/').replace(/'/g, "'\\''")}'\n${lines.slice(teeAt + 1).join('\n')}`;
     return spawnSync(BASH, ['--noprofile', '--norc', '-c', script], { encoding: 'utf8' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

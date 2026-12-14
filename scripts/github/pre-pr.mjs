@@ -3007,7 +3007,7 @@ let activeCr = null;
 /** The root and the start head of the run in this process, or null: set by runPrePrSteps, read by the signal handler (handleRunSignal). */
 let activeRun = null;
 
-/** How long a handled signal waits for the decision store lock when it drops carried rows. Windows ends node about 5 s after CTRL_CLOSE, and the tree walk comes after the drop. */
+/** How long a handled signal waits for the decision store lock, for all its drops of carried rows together. Windows ends node about 5 s after CTRL_CLOSE, and the tree walk comes after the drop. */
 const SIGNAL_DROP_LOCK_WAIT_MS = 1500;
 
 /** How long a handled signal waits for `git rev-parse HEAD`. */
@@ -3024,8 +3024,8 @@ export function signalHeadNow(root, run = spawnSync) {
 
 /**
  * The carried rows (a review pick and a Land tap that a carry moved to a head) must not outlive a run that a handled signal ends (CodeRabbit pre-pr.mjs:3023-3031). Synchronous, bounded by the
- * lock wait above, and it never throws: the caller is a signal handler. The heads are the head the run started on and the HEAD now. A drop that fails is named on stderr, never swallowed.
- * `d` holds the seams of a test: root, startHead, drop ({ head }) => { ok, reason }, warn (text) => void.
+ * one deadline above, and it never throws: the caller is a signal handler. The heads are the head the run started on and the HEAD now. A drop that fails is named on stderr, never swallowed.
+ * `d` holds the seams of a test: root, startHead, drop ({ head, lockWaitMs }) => { ok, reason }, warn (text) => void, now () => ms.
  */
 function dropCarriedForSignal(d = {}) {
   const root = d.root ?? activeRun?.root ?? null;
@@ -3037,16 +3037,20 @@ function dropCarriedForSignal(d = {}) {
   let drop = d.drop;
   if (!drop) {
     try {
-      const dec = createRequire(import.meta.url)('./lib/decisions.mjs');
-      drop = ({ head }) => dec.decisionDropCarried({ head, lockWaitMs: SIGNAL_DROP_LOCK_WAIT_MS });
+      drop = createRequire(import.meta.url)('./lib/decisions.mjs').decisionDropCarried;
     } catch (err) { warn(`pre-pr: ${carriedDropFailText([`the decision store did not load: ${String(err?.message ?? err).split('\n')[0]}`])}`); return; }
   }
   const failed = [];
   let lockRefused = false;
+  const now = d.now ?? Date.now;
+  const deadline = now() + SIGNAL_DROP_LOCK_WAIT_MS; // one deadline for all heads (CodeRabbit PR 1090)
   for (const head of heads) {
     if (lockRefused) { failed.push(`${head.slice(0, 7)}: not tried, the store lock was refused for the first head and the process ends soon`); continue; }
+    const lockWaitMs = deadline - now();
+    // Never pass 0 on: decisionDropCarried reads 0 as its 5 s default.
+    if (lockWaitMs <= 0) { failed.push(`${head.slice(0, 7)}: not tried, the time for the drops is used up and the process ends soon`); continue; }
     let r;
-    try { r = drop({ head }); } catch (err) { r = { ok: false, reason: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
+    try { r = drop({ head, lockWaitMs }); } catch (err) { r = { ok: false, reason: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
     if (r?.ok !== true) failed.push(`${head.slice(0, 7)}: ${r?.reason ?? 'no answer'}`);
     if (r?.ok !== true && r?.reason === 'lock') lockRefused = true; // each further try would wait for the same lock again
   }
