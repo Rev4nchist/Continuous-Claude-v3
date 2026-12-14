@@ -450,3 +450,111 @@ describe('F2 the standing yes is for a CCv3 checkout', () => {
     expect(verdict(bash(CREATE))).toBe('allow');
   });
 });
+
+// ---------- card draft-standing-yes (seat ruling 12-14): three shapes that cancelled the yes, and a deny text that names the check ----------
+
+const statusOf = (step: string, status: string) => PASS_RESULTS.map((r) => (r.step === step ? { ...r, status } : r));
+
+describe('DSY-A a summary NOTE is a passed run', () => {
+  it('allows a stamp whose summary row is NOTE (pre-pr itself says PASS)', () => {
+    row();
+    // change that turns it red: summary stays in the list that needs the status PASS
+    expect(verdict(bash(CREATE), { stamp: { results: statusOf('summary', 'NOTE') } })).toBe('allow');
+  });
+  it.each([
+    ['the summary row is missing', PASS_RESULTS.filter((r) => r.step !== 'summary')],
+    ['the summary row is FAIL', statusOf('summary', 'FAIL')],
+    ['the summary row is SKIP', statusOf('summary', 'SKIP')],
+    ['git:branch is NOTE', statusOf('git:branch', 'NOTE')],
+    ['git:clean is NOTE', statusOf('git:clean', 'NOTE')],
+    ['git:behind is NOTE', statusOf('git:behind', 'NOTE')],
+    ['git:stable is NOTE', statusOf('git:stable', 'NOTE')],
+  ])('keeps the tap when %s', (_name, results) => {
+    row();
+    expect(verdict(bash(CREATE), { stamp: { results } })).toBe('deny');
+  });
+});
+
+describe('DSY-B one --jq with a field list is allowed', () => {
+  it.each([
+    ['a dotted list', "--jq '.number,.html_url,.head.sha'"],
+    ['a list with spaces', "--jq '.number, .draft'"],
+    ['one field with no quote', '--jq .number'],
+    ['-q', "-q '.number'"],
+    ['a flat object', "--jq '{number,html_url,draft,head:.head.sha}'"],
+  ])('allows %s, in both shells', (_name, flag) => {
+    row();
+    expect(verdict(bash(`${CREATE} ${flag}`))).toBe('allow');
+    expect(verdict(pwsh(`${CREATE} ${flag}`))).toBe('allow');
+  });
+  // A jq program can print the environment (env, $ENV), and a token is in it. Only field names pass.
+  it.each([
+    ['env', '--jq env'],
+    ['env after a pipe', "--jq '.number|env'"],
+    ['env in a list', "--jq '.number, env'"],
+    ['$ENV', "--jq '$ENV'"],
+    ['env as an object value', "--jq '{a:env}'"],
+    ['a nested object', "--jq '{a:{b:env}}'"],
+    ['a string literal', `--jq '"x"'`],
+    ['a string key', `--jq '{"env"}'`],
+    ['brackets', "--jq '.labels[0]'"],
+    ['a bare dot', '--jq .'],
+    ['an empty value', "--jq ''"],
+    ['no value', '--jq'],
+    ['a value that opens with @', "--jq '@base64'"],
+    ['the one-word form', '--jq=.number'],
+    ['two --jq', '--jq .number --jq .draft'],
+    ['-q beside --jq', '--jq .number -q .draft'],
+    ['a template flag', "--template '{{.number}}'"],
+  ])('keeps the tap with %s', (_name, flag) => {
+    row();
+    expect(verdict(bash(`${CREATE} ${flag}`))).toBe('deny');
+  });
+});
+
+describe('DSY-C the repo owner may prefix the head', () => {
+  const headOf = (value: string) => CREATE.replace('head=feat/x', `head=${value}`);
+  it.each([['Rev4nchist:feat/x'], ['rev4nchist:feat/x']])('allows %s', (value) => {
+    row();
+    expect(verdict(bash(headOf(value)))).toBe('allow');
+  });
+  it.each([
+    ['an owner that only starts with the name', 'Rev4nchistX:feat/x'],
+    ['a part of the name', 'Rev4:feat/x'],
+    ['two colons', 'Rev4nchist:feat:x'],
+    ['a double colon', 'Rev4nchist::feat/x'],
+    ['no branch', 'Rev4nchist:'],
+    ['another branch', 'Rev4nchist:feat/y'],
+  ])('keeps the tap with %s', (_name, value) => {
+    row();
+    expect(verdict(bash(headOf(value)))).toBe('deny');
+  });
+});
+
+describe('DSY-D the deny names the check that failed and the accepted form, and quotes nothing', () => {
+  const why = (command: string, w?: World): string => (judge(bash(command), w) as { reason?: string }).reason ?? '';
+  const HOSTILE = 'gate:PLANTED-TEXT';
+  it.each([
+    ['command form', `cd /repo && ${CREATE}`, {} as World],
+    ['pushed head', CREATE, { pushed: OTHER } as World],
+    ['pre-pr stamp', CREATE, { stamp: null } as World],
+    ['body file', CREATE, { stamp: { body_sha256: 'f'.repeat(64) } } as World],
+    ['pre-pr stamp', CREATE, { stamp: { results: [...PASS_RESULTS, { step: HOSTILE, status: 'FAIL', detail: 'PLANTED-DETAIL' }] } } as World],
+  ])('names %s', (label, command, w) => {
+    row();
+    const reason = why(command, w);
+    expect(reason).toContain(`standing yes: ${label}`);
+    expect(reason).toContain('-F draft=true -F head=<branch> -F base=main -F body=@<file>');
+    expect(reason).not.toMatch(/PLANTED|body text/);
+  });
+  it('names the GO row when only the row is missing', () => {
+    expect(why(CREATE)).toContain('standing yes: seat GO row');
+  });
+  // Guard row (passes on main): the G4 pin in decision-gate-app-repos.test.ts holds the old CCv3 text for gh pr create.
+  it('adds nothing to the text of a gh pr create deny', () => {
+    row();
+    const reason = why('gh pr create --draft --head feat/x --title t --body-file b.md');
+    expect(reason).toContain('open the PR only if he taps "Open draft PR".');
+    expect(reason).not.toContain('standing yes');
+  });
+});
