@@ -53,7 +53,7 @@ function externalFiles() {
     if (posix(abs).split('/').includes('node_modules')) continue;
     const inSrc = relative(srcRoot, abs);
     // A .ts file under src is in `inputs`. Any other src file the bundler read (a json import such as
-    // src/shared/malicious-packages.json, which the daily blocklist job edits) has no other hash: keep it here.
+    // a data file the bundler read) has no other hash: keep it here. The blocklist is no longer bundled: it is added by hand below.
     if (!inSrc.startsWith('..') && !isAbsolute(inSrc) && abs.endsWith('.ts')) continue;
     const key = posix(relative(repoRoot, abs));
     if (key.startsWith('..') || isAbsolute(key)) continue;
@@ -63,6 +63,10 @@ function externalFiles() {
   // lists it. Record it, so an edit of src/shell-ast-walk.ps1 without a rebuild shows as a stale dist.
   const walker = join(srcRoot, 'shell-ast-walk.ps1');
   if (existsSync(walker)) keys.add(posix(relative(repoRoot, walker)));
+  // The blocklist is read at run time from dist/malicious-packages.json (the guard no longer imports it), so the metafile does not list it
+  // either. The daily blocklist job edits it: record it, so an edit without a rebuild shows as a stale dist.
+  const blocklist = join(srcRoot, 'shared', 'malicious-packages.json');
+  if (existsSync(blocklist)) keys.add(posix(relative(repoRoot, blocklist)));
   return [...keys].sort();
 }
 

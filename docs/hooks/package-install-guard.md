@@ -72,9 +72,18 @@ These commands are never intercepted:
 | Layer | Check | Source | Speed | Action on Fail |
 |-------|-------|--------|-------|---------------|
 | 1 | **Typosquat detection** — misspelling of a popular package? | Local curated list + Levenshtein | <1ms | BLOCK |
-| 2 | **Known-malicious blocklist** — confirmed compromised package/version? | Local `malicious-packages.json` | <1ms | BLOCK |
+| 2 | **Known-malicious blocklist** — confirmed compromised package/version? | Local `dist/malicious-packages.json`, read at the first pypi or npm check | about 11ms once (1.2 MB: read 3ms, parse 8ms) | BLOCK. ASK when the file is missing, unreadable or not a blocklist |
 | 3 | **OSV.dev real-time query** — malware advisory (MAL-) or CRITICAL CVE? | Google OSV API (no auth) | ~300ms | BLOCK (MAL-/CRITICAL), WARN (HIGH) |
 | 4 | **Package age** — published <24h ago? <7d ago? | PyPI/npm registry API | ~500ms | BLOCK (<24h), WARN (<7d) |
+
+### Where the blocklist lives at run time
+
+The source is `.claude/hooks/src/shared/malicious-packages.json`. The guard does not bundle it. `npm run build`
+copies it to `dist/malicious-packages.json` (`.claude/hooks/scripts/copy-parser-assets.mjs`; a missing source stops
+the build). The guard reads the dist copy at its first pypi or npm check, so a hook start that checks no install reads nothing.
+The forward sync (`--changed` and the full mirror), `post-land.mjs` and the daily job carry that file the same way
+they carry the bundles. A read error, a parse error or a wrong shape never means "not listed": the guard asks
+(an unattended run denies) and names the file. The build ledger (`dist/.build-inputs.json`) hashes the source file.
 
 ## Override
 
@@ -120,8 +129,8 @@ The job never touches the primary checkout's branch or working tree. It works in
 worktree of `fork/main` and:
 1. Fetches `fork main`
 2. Fetches latest advisories from GitHub and updates `malicious-packages.json`
-3. Rebuilds hooks
-4. Commits to `main` and pushes `HEAD:refs/heads/main` to fork, if changes found
+3. Rebuilds hooks (this copies the blocklist to `dist/malicious-packages.json`)
+4. Commits the source blocklist, `dist/malicious-packages.json`, the guard bundle and the build ledger to `main` and pushes `HEAD:refs/heads/main` to fork, if changes found
 5. Fast-forwards local `main` (also when step 4 found nothing, so an earlier partial run catches up), then syncs to `~/.claude/` from the temp worktree and checks `~/.claude/state/sync-cursor` equals local `main`
 6. Removes the temp worktree
 

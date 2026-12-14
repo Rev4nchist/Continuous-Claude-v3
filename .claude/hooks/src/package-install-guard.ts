@@ -32,7 +32,7 @@ import { isUnattended, overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/un
 import { checkTyposquat } from './shared/typosquat-detect.js';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
 import { readShellCommand, mayRunUnderCmd } from './shared/shell-tools.js';
-import maliciousPackages from './shared/malicious-packages.json' with { type: 'json' };
+import { fileURLToPath } from 'url';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -61,6 +61,11 @@ interface MaliciousCheckResult {
   blocked: boolean;
   reason?: string;
   warning?: string;
+  /**
+   * Why the blocklist could not be read. `blocked: false` here does NOT mean "not listed": the check did not run.
+   * A caller must ask (deny where no person can answer), never allow. checkInstall does; any new caller must read this field.
+   */
+  unavailable?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -1365,7 +1370,9 @@ export function checkMaliciousPackage(
   }
   const ecosystemKey = ecosystem;
 
-  const entry = blocklistIndex(ecosystemKey).get(normalizeName(name, ecosystemKey));
+  const list = loadBlocklist();
+  if ('unavailable' in list) return { blocked: false, unavailable: list.unavailable };
+  const entry = list[ecosystemKey].get(normalizeName(name, ecosystemKey));
   if (!entry) return { blocked: false };
   // F15: compare versions in canonical form. A range or tag is not a pin, so it gets the warning.
   version = canonicalVersion(version, ecosystemKey);
@@ -1405,17 +1412,63 @@ function normalizeName(name: string, ecosystem: 'pypi' | 'npm'): string {
   return ecosystem === 'pypi' ? lower.replace(/[-_.]+/g, '-') : lower;
 }
 
-const blocklistCache = new Map<string, Map<string, any>>();
+/**
+ * The blocklist is read at the first pypi or npm check, not when the hook starts (hook-hotpath-cuts item 3): a start that
+ * checks no install used to parse about 1.2 MB of JSON (read 3 ms, parse 8 ms, measured 12-13) that esbuild had bundled. The build copies the file beside the bundle
+ * (scripts/copy-parser-assets.mjs). A read error, a parse error or a wrong shape never reads as "not listed": the result
+ * is `unavailable` and checkInstall asks.
+ */
+type Blocklist = { npm: Map<string, any>; pypi: Map<string, any> } | { unavailable: string };
+
+let blocklistReader: (() => string) | null = null;
+let blocklistCache: Blocklist | null = null;
+
+/** Beside the bundle (dist/), then beside the source (src/shared/, for vitest). The first error is the one reported. */
+function readBlocklistFile(): string {
+  let first: unknown;
+  for (const rel of ['./malicious-packages.json', './shared/malicious-packages.json']) {
+    try {
+      return readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    } catch (err) {
+      first ??= err;
+    }
+  }
+  throw first;
+}
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200);
+
+function isRegistry(value: unknown): value is Record<string, any> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /** The blocklist keyed by normalised name, so a mixed-case key (jeIlyfish) still matches. */
-function blocklistIndex(ecosystem: 'pypi' | 'npm'): Map<string, any> {
-  let index = blocklistCache.get(ecosystem);
-  if (!index) {
-    const registry = (maliciousPackages as Record<string, Record<string, any>>)[ecosystem] ?? {};
-    index = new Map(Object.entries(registry).map(([k, v]) => [normalizeName(k, ecosystem), v]));
-    blocklistCache.set(ecosystem, index);
+function loadBlocklist(): Blocklist {
+  if (blocklistCache) return blocklistCache;
+  let text: string;
+  try {
+    text = (blocklistReader ?? readBlocklistFile)();
+  } catch (err) {
+    return (blocklistCache = { unavailable: `blocklist unreadable: ${errorText(err)}` });
   }
-  return index;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return (blocklistCache = { unavailable: `blocklist parse error: ${errorText(err)}` });
+  }
+  if (!isRegistry(parsed) || !isRegistry(parsed.npm) || !isRegistry(parsed.pypi)) {
+    return (blocklistCache = { unavailable: 'blocklist has the wrong shape (expected an object with npm and pypi)' });
+  }
+  const index = (registry: Record<string, any>, ecosystem: 'pypi' | 'npm') =>
+    new Map(Object.entries(registry).map(([k, v]) => [normalizeName(k, ecosystem), v]));
+  return (blocklistCache = { npm: index(parsed.npm, 'npm'), pypi: index(parsed.pypi, 'pypi') });
+}
+
+/** Test seam: a reader that returns the blocklist text, or null for the real file. Clears the cache. */
+export function resetBlocklistForTest(reader: (() => string) | null): void {
+  blocklistReader = reader;
+  blocklistCache = null;
 }
 
 /**
@@ -2075,6 +2128,8 @@ function hasLocalBin(name: string, cwd: string): boolean {
   return false;
 }
 
+const BLOCKLIST_UNAVAILABLE = 'The malicious-package blocklist could not be read';
+
 async function checkInstall(segment: string, cwd: string | null, tool: string): Promise<InstallVerdict> {
   const install = analyzeInstall(segment);
   const asks = asksFor(segment, install, cwd, tool);
@@ -2097,6 +2152,10 @@ async function checkInstall(segment: string, cwd: string | null, tool: string): 
       return { asks, advisories, deny: `PACKAGE SECURITY: Known malicious package/version. ${malCheck.reason}. Package: ${pkg.name}${pkg.version ? '@' + pkg.version : ''}. ${OVERRIDE}` };
     }
     if (malCheck.warning) advisories.push(malCheck.warning);
+    // The blocklist could not be read: the guard cannot tell whether an install is listed. Ask once for the segment (main() keeps one for the command).
+    if (malCheck.unavailable && !asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE))) {
+      asks.push(`${BLOCKLIST_UNAVAILABLE} (${malCheck.unavailable}). The guard cannot tell whether this install is listed as malicious. Confirm, or restore dist/malicious-packages.json: run npm run build in ~/continuous-claude/.claude/hooks (never in ~/.claude/hooks), then sync.`);
+    }
   }
 
   const unpinned = unpinnedPipPackages(segment);
@@ -2220,7 +2279,11 @@ async function main() {
       outputDeny(result.deny);
       return;
     }
-    asks.push(...result.asks);
+    // One blocklist-unavailable ask for the whole command, however many install segments it holds.
+    for (const ask of result.asks) {
+      if (ask.startsWith(BLOCKLIST_UNAVAILABLE) && asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE))) continue;
+      asks.push(ask);
+    }
     advisories.push(...result.advisories);
   }
 
@@ -2239,7 +2302,10 @@ async function main() {
 
   // The checks could not vouch for part of the install: ask, or deny where no human can answer.
   if (asks.length > 0) {
-    const decision = isUnattended(input) ? 'deny' : 'ask';
+    // The blocklist-unavailable ask follows overrideLocked, which also sees a headless run (CLAUDE_CODE_SESSION_ATTENDED=0) and a subagent
+    // whose payload carries agent_id: where no person can answer, a missing blocklist must not leave a listed install to an ask.
+    const blocklistDown = asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE));
+    const decision = isUnattended(input) || (blocklistDown && overrideLockedRun) ? 'deny' : 'ask';
     logGuardDecision('package-install-guard', input, decision, asks[0].split(/\.\s/)[0], { command });
     outputDeny(`PACKAGE SECURITY: ${asks.join(' ')} ${OVERRIDE}`, decision);
     return;
