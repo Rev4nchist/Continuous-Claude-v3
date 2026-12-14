@@ -55,7 +55,9 @@ param(
   [string]$GhRepo = '',
   [string]$OverlayPath = '',
   # A JSON array of common names. Default: the popular lists of the guard's typosquat check.
-  [string]$ProtectedNamesFile = ''
+  [string]$ProtectedNamesFile = '',
+  # The list the guard reads. The overlay holds what this file lacks.
+  [string]$GuardListPath = ''
 )
 
 # Continue, not Stop: in Windows PowerShell 5.1 a native command's stderr becomes a terminating

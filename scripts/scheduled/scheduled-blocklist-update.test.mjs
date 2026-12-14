@@ -54,7 +54,7 @@ if (mutation === 'fail') process.exit(1);
 if (mutation === 'remove') delete obj.npm[target];
 if (mutation === 'unblock') obj.npm[target] = { blocked_all: false };
 if (mutation === 'dropversion') obj.npm[target] = { blocked_versions: [] };
-if (mutation === 'add') obj.npm[target] = { blocked_all: true };
+if (mutation === 'add') Object.defineProperty(obj.npm, target, { value: { blocked_all: true }, enumerable: true, writable: true, configurable: true });
 if (mutation === 'addver') obj.npm[target] = { blocked_versions: ['9.9.9'] };
 writeFileSync(jsonPath, JSON.stringify(obj, null, 2) + '\\n');
 console.log('stub updater ran');
@@ -120,6 +120,7 @@ function seed(fx) {
   put(join(p, '.claude', 'hooks', 'src', 'shared', 'malicious-packages.json'), JSON.stringify({ npm: { seeded: { blocked_versions: ['1.0.0'] }, 'seeded-all': { blocked_all: true } }, pypi: {} }, null, 2) + '\n');
   put(join(p, '.claude', 'hooks', 'src', 'shared', 'typosquat-detect.ts'), "const POPULAR_PYPI: string[] = [\n  'requests',\n];\nconst POPULAR_NPM: string[] = [\n  'react',\n];\n");
   put(join(p, 'scripts', 'update-blocklist.mjs'), STUB_UPDATER);
+  put(join(p, 'scripts', 'sync-to-active.sh'), '#!/bin/sh\ngit rev-parse HEAD > "$STUB_CURSOR"\n');
   const r = spawnSync('node', ['build.mjs'], { cwd: join(p, '.claude', 'hooks'), encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
   fx.git(p, ['add', '-A']);
@@ -206,6 +207,7 @@ test('F10 a plain run: exit 0, one updater call, one new commit on auto/blocklis
 
 // Reviewed delivery (card blocklist-job-reviewed): the job opens a draft PR and writes an add-only overlay. It never writes main.
 const BRANCH = 'auto/blocklist';
+const LIST = '.claude/hooks/src/shared/malicious-packages.json';
 const BRANCH_FILES = [
   '.claude/hooks/dist/.build-inputs.json',
   '.claude/hooks/dist/malicious-packages.json',
@@ -228,7 +230,8 @@ const method = a.includes('-X') ? a[a.indexOf('-X') + 1] : 'GET';
 const path = a[1];
 appendFileSync(GH_LOG, JSON.stringify({ method, path, fields }) + '\\n');
 const prs = existsSync(GH_STATE) ? JSON.parse(readFileSync(GH_STATE, 'utf8')) : [];
-if (GH_FAIL === 'all' || (GH_FAIL === 'create' && method === 'POST')) { console.error('gh stub: failed on purpose'); process.exit(1); }
+if (GH_FAIL === 'garbage' && method === 'GET') { console.log('not json'); process.exit(0); }
+if (GH_FAIL === 'all' || (GH_FAIL === 'create' && method === 'POST') || (GH_FAIL === 'patch' && method === 'PATCH')) { console.error('gh stub: failed on purpose'); process.exit(1); }
 if (method === 'POST') { const pr = { number: prs.length + 1, state: 'open', draft: fields.draft === 'true', head: fields.head, base: fields.base, body: fields.body }; prs.push(pr); writeFileSync(GH_STATE, JSON.stringify(prs)); console.log(JSON.stringify(pr)); }
 else if (method === 'PATCH') { const pr = prs.find((p) => path.endsWith('/' + p.number)); Object.assign(pr, fields); writeFileSync(GH_STATE, JSON.stringify(prs)); console.log(JSON.stringify(pr)); }
 else console.log(JSON.stringify(prs.filter((p) => p.state === 'open')));
@@ -243,13 +246,17 @@ function job(opts = {}) {
   fx.overlay = join(fx.root, 'state', 'overlay.json');
   fx.protected = join(fx.root, 'protected.json');
   put(fx.protected, JSON.stringify(opts.protected ?? ['react']));
+  fx.cursor = join(fx.root, 'sync-cursor');
+  fx.guardList = join(fx.root, 'guard-list.json');
+  copyFileSync(join(fx.primary, LIST), fx.guardList);
   fx.run = (env = {}) => {
     const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT,
-      '-RepoPath', fx.primary, '-Remote', 'fork', '-Branch', 'main', '-NodeModules', fx.nm, '-NoSync',
+      '-RepoPath', fx.primary, '-Remote', 'fork', '-Branch', 'main', '-NodeModules', fx.nm, ...(opts.sync ? [] : ['-NoSync']),
+      '-SyncCursor', fx.cursor, '-GuardListPath', fx.guardList,
       '-GhCommand', fx.gh, '-GhRepo', 'o/r', '-OverlayPath', fx.overlay, ...(opts.defaultNames ? [] : ['-ProtectedNamesFile', fx.protected])], {
       env: { ...process.env, GIT_CONFIG_GLOBAL: fx.gitconfig, TMP: fx.tmp, TEMP: fx.tmp,
         GIT_SAFE_LOG: join(fx.root, 'msys-crash.jsonl'), MSYS_EVENT_LOG: join(fx.root, 'msys-events.jsonl'),
-        CALL_COUNTER: fx.counter, STUB_ENTRY,
+        CALL_COUNTER: fx.counter, STUB_ENTRY, STUB_CURSOR: fx.cursor,
         GH_LOG: join(fx.root, 'gh.log'), GH_STATE: join(fx.root, 'gh-state.json'), ...env },
       encoding: 'utf8', windowsHide: true, timeout: 180000 });
     return { status: r.status, log: (r.stdout ?? '') + (r.stderr ?? '') };
@@ -337,6 +344,7 @@ for (const keep of [true, false]) {
     fx.git(fx.racer, ['push', '-q', 'origin', 'main']);
     if (!keep) fx.git(fx.racer, ['push', '-q', 'origin', `:${BRANCH}`]);
     writeFileSync(join(fx.root, 'gh-state.json'), '[]');
+    writeFileSync(fx.guardList, fx.git(fx.racer, ['show', `HEAD:${LIST}`]));
     const r = fx.run({ STUB_ENTRY: 'after-land' });
     assert.equal(r.status, 0, r.log);
     assert.deepEqual(diffFiles(fx), BRANCH_FILES);
@@ -478,4 +486,99 @@ test('R21 an empty common-name list stops the job with [GATE]', win, () => {
   assert.equal(r.status, 1, r.log);
   assert.match(r.log, /\[GATE\] no protected/);
   assert.equal(hasBranch(fx), false);
+});
+
+const SEEDED = { seeded: { blocked_versions: ['1.0.0'] }, 'seeded-all': { blocked_all: true } };
+const listText = (npm) => JSON.stringify({ npm, pypi: {} }, null, 2) + '\n';
+const prState = (fx) => JSON.parse(readFileSync(join(fx.root, 'gh-state.json'), 'utf8'));
+
+test('R22 a squash land with the branch kept opens no empty PR', win, () => {
+  const fx = job();
+  fx.run();
+  const tip = rev(fx, BRANCH);
+  fx.git(fx.racer, ['fetch', '-q', 'origin']);
+  fx.git(fx.racer, ['merge', '-q', '--squash', `origin/${BRANCH}`]);
+  fx.git(fx.racer, ['commit', '-q', '-m', 'land (#1)']);
+  fx.git(fx.racer, ['push', '-q', 'origin', 'main']);
+  writeFileSync(join(fx.root, 'gh-state.json'), '[]');
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  assert.equal(rev(fx, BRANCH), tip, 'no push');
+  assert.equal(calls(fx, 'POST').length, 1, 'no second PR');
+});
+
+test('R23 an "Update branch" merge commit on the branch is not a human commit', win, () => {
+  const fx = job();
+  fx.run();
+  actorCommit(fx, 'main', 'other.txt', 'x\n', 'another PR');
+  fx.git(fx.racer, ['fetch', '-q', 'origin']);
+  fx.git(fx.racer, ['checkout', '-q', '-B', BRANCH, `origin/${BRANCH}`]);
+  fx.git(fx.racer, ['merge', '-q', '--no-ff', '-m', "Merge branch 'main' into auto/blocklist", 'origin/main']);
+  fx.git(fx.racer, ['push', '-q', 'origin', BRANCH]);
+  const r = fx.run({ STUB_ENTRY: 'second-pkg' });
+  assert.equal(r.status, 0, r.log);
+  assert.ok(branchList(fx)[STUB_ENTRY] && branchList(fx)['second-pkg']);
+});
+
+test('R24 a failed branch step still updates local main and syncs main, not the branch', win, () => {
+  const fx = job({ sync: true });
+  assert.equal(fx.run().status, 0);
+  actorCommit(fx, BRANCH, LIST, listText({}), 'hand edit');
+  actorCommit(fx, 'main', 'other.txt', 'x\n', 'another PR');
+  const r = fx.run({ STUB_ENTRY: 'second-pkg' });
+  assert.equal(r.status, 1, r.log);
+  assert.equal(fx.git(fx.primary, ['rev-parse', 'refs/heads/main']), rev(fx, 'main'), r.log);
+  assert.equal(readFileSync(fx.cursor, 'utf8').trim(), rev(fx, 'main'), r.log);
+});
+
+test('R25 the overlay holds what the guard list lacks, a reviewed block of a common name included', win, () => {
+  const fx = job();
+  actorCommit(fx, 'main', LIST, listText({ ...SEEDED, 'from-main': { blocked_all: true }, react: { blocked_all: true } }), 'another PR');
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(Object.keys(overlayNpm(fx)).sort(), ['from-main', 'react', STUB_ENTRY]);
+});
+
+test('R25b an unreadable guard list puts the whole list in the overlay and says so', win, () => {
+  const fx = job();
+  writeFileSync(fx.guardList, 'not json');
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.log, /\[WARN\].*guard list/);
+  assert.deepEqual(Object.keys(overlayNpm(fx)).sort(), ['seeded', 'seeded-all', STUB_ENTRY]);
+});
+
+test('R26 a failed body update is retried by a run that pushes nothing', win, () => {
+  const fx = job();
+  fx.run();
+  const failed = fx.run({ STUB_ENTRY: 'second-pkg', GH_FAIL: 'patch' });
+  assert.equal(failed.status, 3, failed.log);
+  const tip = rev(fx, BRANCH);
+  const r = fx.run({ STUB_ENTRY: 'second-pkg' });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(rev(fx, BRANCH), tip);
+  assert.ok(prState(fx)[0].body.includes(`@ ${tip}`), 'the body names the pushed head');
+});
+
+test('R27 a branch that only ends in the same name is ignored', win, () => {
+  const fx = job();
+  fx.git(fx.racer, ['push', '-q', 'origin', `main:refs/heads/x/${BRANCH}`]);
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+});
+
+test('R28 an unreadable gh answer is [PUSHED-NO-PR], not a crash', win, () => {
+  const fx = job();
+  const r = fx.run({ GH_FAIL: 'garbage' });
+  assert.equal(r.status, 3, r.log);
+  assert.match(r.log, /\[PUSHED-NO-PR\]/);
+});
+
+test('R29 the merge of main keeps a branch record named __proto__', win, () => {
+  const fx = job();
+  assert.equal(fx.run({ STUB_MUTATE: 'add:__proto__' }).status, 0);
+  actorCommit(fx, 'main', LIST, listText({ ...SEEDED, 'from-main': { blocked_all: true } }), 'another PR');
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  assert.ok(Object.hasOwn(branchList(fx), '__proto__'), r.log);
 });
