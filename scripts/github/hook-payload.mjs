@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** Guards whose change must come with a fixture (seat ruling 2026-11-22, Q2). The list lands in the same PR as their fixtures. */
-export const REQUIRES_FIXTURE = ['decision-gate', 'pre-pr-gate', 'coderabbit-guard', 'destructive-command-guard', 'package-install-guard'];
+export const REQUIRES_FIXTURE = ['decision-gate', 'pre-pr-gate', 'coderabbit-guard', 'destructive-command-guard', 'package-install-guard', 't3-advisory-guard'];
 
 /** Env keys the runner sets for every run. A fixture env may not name them. */
 export const ISOLATION_KEYS = ['CCV3_GUARD_DECISIONS_LOG', 'HOME', 'USERPROFILE', 'CCV3_DECISIONS_FILE', 'LANE_REGISTRY_PATH', 'CCV3_FILE_CLAIMS_STATE_DIR', 'CCV3_HOOK_TRACE'];

@@ -23,7 +23,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 
-import { decide, type GuardInput } from '../t3-advisory-guard.js';
+import { decide, AGENT_TYPES, ANSWER_KEY_PATHS, SKILL_NAMES, type GuardInput } from '../t3-advisory-guard.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -51,6 +51,13 @@ beforeAll(() => {
     fs.writeFileSync(path.join(primary, rel, 'x.md'), 'x\n');
   }
   for (const f of ['AGENTS.md', 'CLAUDE.md', 'CONTEXT.md']) fs.writeFileSync(path.join(primary, f), 'x\n');
+  // card t3-seat-delegation: the wider roots, the deny folders inside them, and env files a search root could hold
+  for (const rel of ['.claude/agents', '.claude/rules-ondemand', '.claude/hooks/fixtures', '.github/workflows', 'scripts/hooks', 'opc/scripts', 'opc/.venv', 'docs/envdir', 'docs/envrcdir']) {
+    fs.mkdirSync(path.join(primary, rel), { recursive: true });
+    fs.writeFileSync(path.join(primary, rel, 'x.md'), 'x\n');
+  }
+  for (const f of ['.claude/settings.json.template', '.claude/settings.json', '.claude/settings.local.json']) fs.writeFileSync(path.join(primary, f), '{}\n');
+  for (const f of ['opc/.env', 'opc/.env.bak', 'docs/envdir/.env.local', 'docs/envrcdir/.envrc']) fs.writeFileSync(path.join(primary, f), 'SECRET=1\n');
   // folders and files outside the list: the answer keys, a worktree copy of them, and ordinary files
   for (const rel of ['scripts/eval/review-eval/gold', '.claude/worktrees/t3g/scripts/eval/review-eval/gold', 'scripts/lib']) fs.mkdirSync(path.join(primary, rel), { recursive: true });
   fs.writeFileSync(path.join(primary, '.claudedocs', '2026-11-01-pr-review-dataset.json'), '{}\n');
@@ -244,7 +251,7 @@ describe('T7 tools: explicit list, no wildcards, .md writes only', () => {
     // seat 11:50 (E2): these take a path or a URL that the hook does not inspect, so they leave the list until a live sub2 trace shows their inputs
     'mcp__t3-code__html_preview',
     'mcp__t3-code__html_render',
-    'Agent', 'Task', 'WebFetch', 'WebSearch', 'NotebookEdit', 'Skill', 'SendMessage', 'FooTool', '',
+    'Task', 'TaskStop', 'WebFetch', 'WebSearch', 'NotebookEdit', 'SendMessage', 'FooTool', '',
   ])('denies tool %s', (name) => { expect(allowed(tool(name, {}))).toBe(false); });
 
   it.each([
@@ -508,6 +515,7 @@ describe('reads: the ALLOW list and the path form (F4 T2, T3)', () => {
     ['Read', { file_path: at('.claude', 'skills', 'x.md') }],
     ['Read', { file_path: at('scripts', 'coordination', 'x.md') }],
     ['Read', { file_path: at('scripts', 'github', 'x.md') }],
+    ['Read', { file_path: at('scripts', 'lib', 'x.mjs') }],
     ['Read', { file_path: 'docs/x.md' }],
     ['Read', { file_path: fwd(at('docs', 'x.md')) }],
     ['Grep', { pattern: 'x', path: at('docs') }],
@@ -524,7 +532,6 @@ describe('reads: the ALLOW list and the path form (F4 T2, T3)', () => {
   it.each([
     // folders and files outside the list, the answer keys among them (by absence from the list)
     ['Read', { file_path: at('package.json') }],
-    ['Read', { file_path: at('scripts', 'lib', 'x.mjs') }],
     ['Read', { file_path: at('scripts', 'eval', 'review-eval', 'config.json') }],
     ['Read', { file_path: at('.claudedocs', '2026-11-01-pr-review-dataset.json') }],
     ['Read', { file_path: at('.env') }],
@@ -689,5 +696,210 @@ describe('M the Max settings fixture', () => {
     for (const banned of ['decision-gate', 'file-claims', 'lane-context', 'session-register', 'permission-auto-allow']) {
       expect(text.includes(banned), banned).toBe(false);
     }
+  });
+});
+
+// ---------- card t3-seat-delegation: Agent, Skill, Workflow and the wider read roots (seat ruling 12-14) ----------
+
+const REPO_ROOT = path.join(HERE, '..', '..', '..', '..');
+const DATASET_NAME = '2026-11-01-pr-review-dataset.json';
+const KEY_TEXTS = [...ANSWER_KEY_PATHS, ANSWER_KEY_PATHS[2].replace(/\//g, '\\'), DATASET_NAME, DATASET_NAME.toUpperCase()];
+/** The frontmatter of a markdown file: the lines between the first two --- marks, else ''. */
+const frontmatter = (s: string): string => /^---\r?\n([\s\S]*?)\r?\n---/.exec(s.charCodeAt(0) === 0xfeff ? s.slice(1) : s)?.[1] ?? '';
+const filesUnder = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true })
+  .flatMap((e) => (e.isDirectory() ? filesUnder(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+/** The markdown files that a skill file names by path and that exist, from the skill folder or from the repo root. */
+const referencesOf = (file: string, skillDir: string): string[] =>
+  [...fs.readFileSync(file, 'utf8').matchAll(/[A-Za-z0-9_.][A-Za-z0-9_./-]*\.md/g)]
+    .flatMap(([ref]) => [path.join(skillDir, ref), path.join(REPO_ROOT, ref)])
+    .filter((f) => fs.existsSync(f) && fs.statSync(f).isFile());
+
+describe('D1 Agent: a closed field list, closed agent types and models', () => {
+  const base = { description: 'review', prompt: 'Read AGENTS.md and report.' };
+  it.each([
+    ['a plain call', {}],
+    ['model opus', { model: 'opus' }],
+    ['model fable', { model: 'fable' }],
+    ['model sonnet', { model: 'sonnet' }],
+    ['a listed agent type', { subagent_type: 'scout' }],
+    ['background and name', { run_in_background: true, name: 'r1' }],
+    ['a prompt that says golden task set', { prompt: 'Design the golden task set.' }],
+  ])('allows %s', (_name, extra) => {
+    // change that turns it red: Agent stays on the default deny, or the prompt is scanned for the bare word gold
+    expect(allowed(tool('Agent', { ...base, ...extra }))).toBe(true);
+  });
+  it.each([
+    ['isolation remote', { isolation: 'remote' }],
+    ['isolation worktree', { isolation: 'worktree' }],
+    ['model haiku', { model: 'haiku' }],
+    ['a haiku model id', { model: 'claude-haiku-5-5' }],
+    ['an unknown key', { effort: 'high' }],
+    ['the agent type Explore', { subagent_type: 'Explore' }],
+    ['an unlisted agent type', { subagent_type: 'kraken' }],
+    ['an agent type in another case', { subagent_type: 'Scout' }],
+    ['a prompt that is not text', { prompt: 1 }],
+    ['no prompt', { prompt: undefined }],
+    ['a background flag that is not a boolean', { run_in_background: 'yes' }],
+  ])('denies %s', (_name, extra) => {
+    // change that turns it red: allow Agent by name, with no input check
+    expect(allowed(tool('Agent', { ...base, ...extra }))).toBe(false);
+  });
+  it.each(KEY_TEXTS)('denies a prompt or a description that names %s', (key) => {
+    expect(allowed(tool('Agent', { ...base, prompt: `Read ${key} first.` }))).toBe(false);
+    expect(allowed(tool('Agent', { ...base, description: key }))).toBe(false);
+  });
+  it.each(['//', '/./'])('denies a prompt that names an answer-key path joined by %s', (sep) => {
+    expect(allowed(tool('Agent', { ...base, prompt: `Read ${ANSWER_KEY_PATHS[1].split('/').join(sep)} first.` }))).toBe(false);
+  });
+  it('every listed agent type has a repo file, and no repo agent file sets isolation, hooks or permissionMode', () => {
+    // change that turns it red: list a name with no file, list Explore, or add one of the three keys to any agent file
+    expect([...AGENT_TYPES]).not.toContain('Explore');
+    expect(AGENT_TYPES.size).toBeGreaterThan(0);
+    const dir = path.join(REPO_ROOT, '.claude', 'agents');
+    for (const name of AGENT_TYPES) expect(fs.existsSync(path.join(dir, `${name}.md`)), name).toBe(true);
+    for (const f of filesUnder(dir).filter((n) => n.endsWith('.md'))) {
+      const head = frontmatter(fs.readFileSync(f, 'utf8'));
+      expect(head, path.basename(f)).not.toBe('');
+      expect(head, path.basename(f)).not.toMatch(/^(isolation|hooks|permissionMode|skills|mcpServers)\s*:/m);
+    }
+    expect(fs.existsSync(path.join(dir, 'general-purpose.md'))).toBe(false);
+  });
+});
+
+describe('D2 Skill: a closed list of exact names', () => {
+  it.each([['research'], ['premortem']])('allows the skill %s', (skill) => {
+    expect(allowed(tool('Skill', { skill }))).toBe(true);
+    expect(allowed(tool('Skill', { skill, args: 'the hooks folder' }))).toBe(true);
+  });
+  it.each([
+    ['an unlisted skill', { skill: 'commit' }],
+    ['workflow-authoring, which serves Workflow only', { skill: 'workflow-authoring' }],
+    ['explore, which spawns an unlisted agent', { skill: 'explore' }],
+    ['security, which spawns unlisted agents', { skill: 'security' }],
+    ['a slash form', { skill: '/research' }],
+    ['a plugin form', { skill: 'x:research' }],
+    ['another case', { skill: 'Research' }],
+    ['a trailing space', { skill: 'research ' }],
+    ['no skill', {}],
+    ['an unknown key', { skill: 'research', mode: 'x' }],
+    ['args that are not text', { skill: 'research', args: 1 }],
+    ['args with a backtick', { skill: 'research', args: 'x !' + String.fromCharCode(96) + 'whoami' + String.fromCharCode(96) }],
+    ['args that name the dataset', { skill: 'research', args: DATASET_NAME }],
+  ])('denies %s', (_name, input) => {
+    // change that turns it red: allow Skill by a character set instead of the list
+    expect(allowed(tool('Skill', input))).toBe(false);
+  });
+  it('at most nine names, and no listed repo skill runs a command while it loads or sets hooks', () => {
+    // change that turns it red: list a skill with a load-time command or frontmatter hooks, or add one to a listed skill
+    expect([...SKILL_NAMES].sort()).toEqual(['premortem', 'research']);
+    expect(SKILL_NAMES.size).toBeLessThanOrEqual(9);
+    for (const name of SKILL_NAMES) {
+      const dir = path.join(REPO_ROOT, '.claude', 'skills', name);
+      expect(fs.existsSync(path.join(dir, 'SKILL.md')), name).toBe(true);
+      const head = frontmatter(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'));
+      expect(head, name).not.toBe('');
+      expect(head, name).not.toMatch(/^(context|agent)\s*:/m);
+      const own = filesUnder(dir).filter((n) => n.endsWith('.md'));
+      for (const f of new Set([...own, ...own.flatMap((n) => referencesOf(n, dir))])) {
+        const s = fs.readFileSync(f, 'utf8');
+        expect(s, f).not.toContain('!\u0060');
+        expect(s, f).not.toMatch(/^\s*\u0060\u0060\u0060!/m);
+        expect(frontmatter(s), f).not.toMatch(/^hooks\s*:/m);
+      }
+    }
+  });
+});
+
+describe('D2 Skill: the files a listed skill names are covered too', () => {
+  it('the reference walk reaches the skill folder and files outside it', () => {
+    // change that turns it red: referencesOf reads only the skill folder, so a command in a referenced agent file is not seen
+    const dir = path.join(REPO_ROOT, '.claude', 'skills', 'premortem');
+    const found = referencesOf(path.join(dir, 'SKILL.md'), dir).map((f) => path.relative(REPO_ROOT, f).replace(/\\/g, '/'));
+    expect(found).toContain('.claude/agents/grok-adversary.md');
+    expect(found).toContain('.claude/skills/premortem/references/example-session.md');
+  });
+});
+
+describe('D3 Workflow stays denied (Dave 12-14: land without Workflow)', () => {
+  it('denies a Workflow call with a plain script', () => {
+    // change that turns it red: add a Workflow case to the guard before a card settles what its script can reach
+    expect(allowed(tool('Workflow', { script: "export const meta = { name: 'x', description: 'y' }\nawait agent('Read AGENTS.md')" }))).toBe(false);
+  });
+});
+
+describe('F1 a child never reaches the Program Seat (red-team 2026-12-14)', () => {
+  // A child call carries agent_id; a call of the seat itself has no such key (G0 log). Any present value counts as a child.
+  const IDS: Array<[string, unknown]> = [['a string', 'a1b2c3'], ['an empty string', ''], ['a number', 5], ['null', null], ['an object', {}]];
+  const SEAT_GOOD = `${SEAT} --kind plan --file .claudedocs/adversarial/pending.md --summary-file .claudedocs/adversarial/sum.md`;
+  const asChild = (i: GuardInput, id: unknown = 'a1b2c3'): GuardInput => ({ ...i, agent_id: id }) as GuardInput;
+  const file = () => path.join(adv, 'pending.md');
+  const flipEdit = () => tool('Edit', { file_path: file(), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' });
+  const flipWrite = () => tool('Write', { file_path: file(), content: 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n' });
+
+  it.each(IDS)('denies the seat row when agent_id is %s', (_name, id) => {
+    // change that turns it red: the guard ignores agent_id, or counts only a non-empty string
+    expect(decide(asChild(shell(SEAT_GOOD), id), env())).toMatchObject({ allow: false, reason: expect.stringContaining('child') });
+  });
+  it('denies the seat row of a child in PowerShell and with --dry-run', () => {
+    expect(allowed(asChild(shell(SEAT_GOOD, 'PowerShell')))).toBe(false);
+    expect(allowed(asChild(shell(`${SEAT_GOOD} --dry-run`)))).toBe(false);
+  });
+  it.each(IDS)('denies an Edit that flips the header when agent_id is %s', (_name, id) => {
+    expect(allowed(asChild(flipEdit(), id))).toBe(false);
+  });
+  it('denies a Write of a child that flips the header', () => {
+    expect(allowed(asChild(flipWrite()))).toBe(false);
+  });
+  it('allows the seat itself to send and to flip', () => {
+    // change that turns it red: deny the seat row or the flip for every caller
+    expect(allowed(shell(SEAT_GOOD))).toBe(true);
+    expect(allowed(flipEdit())).toBe(true);
+    expect(allowed(flipWrite())).toBe(true);
+  });
+  it('allows a child to edit and to create a pending brief, and to run a read row', () => {
+    // change that turns it red: deny every child write or every child shell row
+    expect(allowed(asChild(tool('Edit', { file_path: file(), old_string: '# Body', new_string: '# Body 2' })))).toBe(true);
+    expect(allowed(asChild(tool('Write', { file_path: path.join(adv, 'child-new.md'), content: PENDING })))).toBe(true);
+    expect(allowed(asChild(shell('git log -n 1')))).toBe(true);
+  });
+});
+
+describe('D4 reads: the wider roots, the deny folders and env files (R1)', () => {
+  const at = (...segs: string[]) => path.join(primary, ...segs);
+  const fwd = (p: string) => p.replace(/\\/g, '/');
+  it.each([
+    ['Read', { file_path: at('.claude', 'agents', 'x.md') }],
+    ['Read', { file_path: at('.claude', 'rules-ondemand', 'x.md') }],
+    ['Read', { file_path: at('.claude', 'hooks', 'fixtures', 'x.md') }],
+    ['Read', { file_path: at('.github', 'workflows', 'x.md') }],
+    ['Read', { file_path: at('scripts', 'hooks', 'x.md') }],
+    ['Read', { file_path: at('opc', 'scripts', 'x.md') }],
+    ['Read', { file_path: at('.claude', 'settings.json.template') }],
+    ['Grep', { pattern: 'x', path: at('opc', 'scripts') }],
+    ['Grep', { pattern: 'x', path: at('scripts', 'hooks') }],
+    ['Glob', { pattern: '**/*.md', path: at('.claude', 'agents') }],
+  ])('allows %s %j', (name, input) => {
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(true);
+  });
+  it.each([
+    ['Read', { file_path: at('.claude', 'settings.json') }],
+    ['Read', { file_path: at('.claude', 'settings.local.json') }],
+    ['Read', { file_path: at('opc', '.env') }],
+    ['Read', { file_path: at('opc', '.env.bak') }],
+    ['Read', { file_path: at('opc', '.env-local') }],
+    ['Read', { file_path: at('opc', '.envrc') }],
+    ['Grep', { pattern: 'x', path: at('docs', 'envrcdir') }],
+    ['Read', { file_path: at('opc', '.venv', 'x.md') }],
+    ['Read', { file_path: at('scripts', 'eval', 'review-eval', 'config.json') }],
+    ['Grep', { pattern: 'x', path: at('scripts') }],
+    ['Grep', { pattern: 'x', path: at('opc') }],
+    ['Glob', { pattern: '**/*', path: at('opc') }],
+    ['Grep', { pattern: 'x', path: at('opc', '.venv') }],
+    ['Grep', { pattern: 'x', path: at('docs', 'envdir') }],
+    ['Grep', { pattern: 'x', path: at('.claude') }],
+    ['Glob', { pattern: `${fwd(at('scripts'))}/eval/**`, path: at('scripts', 'hooks') }],
+  ])('denies %s %j', (name, input) => {
+    // change that turns it red: a Grep or Glob root that holds an env file or a deny folder passes
+    expect(allowed(tool(name, input as Record<string, unknown>))).toBe(false);
   });
 });

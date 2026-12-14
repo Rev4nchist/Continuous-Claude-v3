@@ -24,7 +24,7 @@
  *   The raw text of every shell command is also denied when it holds a banned word, an answer-key path or the dataset file name anywhere,
  *   a git ref:path tail included (seat ruling 2026-12-05, V7.6 round 1). The hook reads no git syntax for that.
  * Tools: Read, Glob, Grep through an ALLOW list (Dave's tap "Allow-list reads", seat word 2026-12-05): the written path AND its real path must lie
- *   inside READ_ROOTS under the real primary checkout. Everything else is denied by absence: .claude/worktrees, scripts/eval, .claudedocs outside
+ *   inside READ_ROOTS under the real primary checkout. Denied by name: scripts/eval, opc/.venv, env files and the answer keys. Denied by absence: .claude/worktrees, .claudedocs outside
  *   adversarial/, every ordinary file. A Glob or Grep needs an explicit path. The path text has a closed form: no leading \\ or // (UNC, device),
  *   no colon after the drive letter (NTFS streams), no `..` in a path, pattern or glob. The banned-segment check and the answer-key ancestor rule
  *   stay on top, on the written and the real path.
@@ -32,12 +32,25 @@
  *   Dave-Reviewed: pending and its Seat Disposition is empty. A new file may not hold Dave-Reviewed: yes or a filled Seat Disposition; an Edit
  *   may flip pending to yes and may not change Seat Disposition text (checked on the text after the edit).
  *   ToolSearch, and an exact list of read-only MCP tool names. No wildcard. Every other tool name is denied.
+ * A child call (the payload has an agent_id key, any value) gets two rules more (red-team 2026-12-14, F1): no t3-to-seat row, and the brief
+ * header must still say pending after its Write or Edit. So only a call of the seat itself sends to the Program Seat.
+ * Delegation (Dave's word in T3, 2026-12-14; card t3-seat-delegation). The G0 probe proved that this hook sees the calls of Agent children
+ * and context:fork skills. Every child is read-only under the same rows.
+ *   Agent: a closed field list (so no isolation in any form), agent types in AGENT_TYPES (an agent file can set isolation, hooks or
+ *   permissionMode by itself; a test reads every repo agent file), models opus, fable and sonnet, and no answer-key path in the prompt.
+ *   Skill: exact names in SKILL_NAMES. A command in SKILL.md runs while the skill loads and no PreToolUse hook sees it (G0 row 6), so a test
+ *   reads each listed repo skill.
+ *   Workflow: denied (Dave, 2026-12-14). A separate card must first settle what its script can reach. That question is open, not failed.
+ * Denied still: delegate_task (its children run on Codex or Cursor, with no Claude hooks), SendMessage and TaskStop (the charter bans direct
+ * messages to builders, and this hook cannot tell a subagent from a builder session).
  *
  * The hook prints a deny and prints {} for an allow (the normal permission flow still decides). An unreadable payload is a deny.
- * Known limits (see the PR body): the agent can still flip its own header from pending to yes, so Dave-Reviewed stays a procedural gate;
- * delegate_task is denied, so panels run from the Terminal seat.
+ * Known limits (see the PR body): the seat itself can still flip its own header from pending to yes, so Dave-Reviewed stays a procedural gate.
+ * An env file below the first level of a search root is not seen by the root check.
+ * Files under scripts/ and .claude/rules-ondemand/ name past PR numbers and stay readable: no extra folder is denied (seat ruling R2,
+ * 2026-12-14). The eval sets, the answer keys, opc/.venv and env files stay denied.
  */
-import { lstatSync, readFileSync, realpathSync, statSync } from 'fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
 import * as nodePath from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
@@ -48,6 +61,7 @@ export interface GuardInput {
   tool_input?: unknown;
   cwd?: unknown;
   session_id?: unknown;
+  agent_id?: unknown;
 }
 export interface GuardEnv { primary: string }
 export interface Decision { allow: boolean; reason: string }
@@ -73,7 +87,8 @@ const MCP_ALLOW = new Set([
 
 /**
  * What Read, Glob and Grep may touch, relative to the real primary checkout: these folders and these root files. A match needs the written
- * path AND the real path inside. The answer keys, .claude/worktrees and every other folder are denied by absence (seat word 2026-12-05).
+ * path AND the real path inside. .claude/worktrees and every other folder are denied by absence (seat word 2026-12-05). The answer keys and
+ * READ_DENY_DIRS sit inside the roots and are denied by name.
  */
 const READ_ROOT_DIRS: readonly string[] = [
   'docs',
@@ -81,10 +96,22 @@ const READ_ROOT_DIRS: readonly string[] = [
   '.claude/hooks/src',
   '.claude/rules-src',
   '.claude/skills',
-  'scripts/coordination',
-  'scripts/github',
+  '.claude/agents',
+  '.claude/rules-ondemand',
+  '.claude/hooks/fixtures',
+  '.github/workflows',
+  'scripts',
+  'opc',
 ];
-const READ_ROOT_FILES: readonly string[] = ['AGENTS.md', 'CLAUDE.md', 'CONTEXT.md', 'README.md'];
+const READ_ROOT_FILES: readonly string[] = ['AGENTS.md', 'CLAUDE.md', 'CONTEXT.md', 'README.md', '.claude/settings.json.template'];
+/** Folders inside the roots that no read tool may touch or hold: the eval sets and the Python environment. */
+const READ_DENY_DIRS: readonly string[] = ['scripts/eval', 'opc/.venv'];
+
+export const AGENT_TYPES: ReadonlySet<string> = new Set(['scout', 'critic', 'judge', 'surveyor', 'plan-reviewer', 'principal-reviewer', 'liaison']);
+export const SKILL_NAMES: ReadonlySet<string> = new Set(['research', 'premortem']);
+const MODELS = new Set(['opus', 'fable', 'sonnet']);
+const AGENT_KEYS = ['description', 'prompt', 'subagent_type', 'model', 'run_in_background', 'name'];
+const SKILL_KEYS = ['skill', 'args'];
 
 /** Path segments no read tool may touch: the answer-key folders (M4.13) and secret stores. */
 const BANNED_SEGMENTS = new Set(['review-eval', 'holdout', 'gold', '.ssh', '.aws', '.gnupg', '.credentials.json', '.env']);
@@ -104,6 +131,8 @@ const RAW_DENY = [...BANNED_SEGMENTS, ...ANSWER_KEY_PATHS, '2026-11-01-pr-review
 
 const deny = (reason: string): Decision => ({ allow: false, reason });
 const ok = (reason: string): Decision => ({ allow: true, reason });
+/** Claude Code sets agent_id on the calls of a subagent only (G0 log). A present key of any value is a child: fail closed. */
+const isChild = (input: GuardInput): boolean => input.agent_id !== undefined;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -115,7 +144,7 @@ export function hasBannedSegment(text: string): boolean {
     const seg = raw.toLowerCase();
     if (!seg) continue;
     if (BANNED_SEGMENTS.has(seg)) return true;
-    if (seg.startsWith('.env.')) return true;
+    if (seg.startsWith('.env')) return true;
     const dot = seg.lastIndexOf('.');
     if (dot > 0 && BANNED_SEGMENTS.has(seg.slice(0, dot))) return true;
   }
@@ -234,7 +263,10 @@ function shellDecision(input: GuardInput, env: GuardEnv): Decision {
   if (tokens.length > MAX_TOKENS) return deny('shell: too many tokens');
   if (tokens[0] === 'git') return gitRow(tokens);
   if (tokens[0] === 'node' && tokens[1] === LANE_SCRIPT) return laneRow(tokens.slice(2));
-  if (tokens[0] === 'node' && tokens[1] === SEAT_SCRIPT) return seatRow(tokens.slice(2), input, env);
+  if (tokens[0] === 'node' && tokens[1] === SEAT_SCRIPT) {
+    if (isChild(input)) return deny('t3-to-seat.mjs: a child call may not send to the Program Seat');
+    return seatRow(tokens.slice(2), input, env);
+  }
   return deny('shell: no row for this command');
 }
 
@@ -311,11 +343,21 @@ function below(base: string, cand: string): string {
   return within(base, cand) ? nodePath.relative(nodePath.resolve(base), nodePath.resolve(cand)) : '';
 }
 
+/** True when the folder holds an env file (any name that starts .env) directly in it: a search of the folder would read it. A file or a missing path: false. */
+function holdsEnvFile(dir: string): boolean {
+  try {
+    return readdirSync(dir).some((n) => /^\.env/i.test(n));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Read, Glob and Grep through an ALLOW list (Dave's tap "Allow-list reads", seat word 2026-12-05; F4 T2 and T3).
  * A target is allowed only when it passes all of these, on the WRITTEN path and on its REAL path (a junction or a link cannot lead out):
  *   - its text has the closed form (pathFormOk), and holds no banned segment;
- *   - it lies in READ_ROOT_DIRS or is a READ_ROOT_FILES file under the primary checkout: .claude/worktrees, scripts/eval and every other folder are denied by absence;
+ *   - it lies in READ_ROOT_DIRS or is a READ_ROOT_FILES file under the primary checkout: .claude/worktrees and every other folder are denied by absence;
+ *   - it is not in, and holds no, READ_DENY_DIRS folder (scripts/eval, opc/.venv);
  *   - it does not equal, lie inside or contain one of the three answer-key paths (kept on top of the list).
  * A Glob or Grep needs an explicit path. A relative glob is confined by that path. An absolute glob is checked through its literal base.
  */
@@ -345,7 +387,7 @@ function readDecision(name: string, input: GuardInput, env: GuardEnv): Decision 
   const realPrimary = real(env.primary);
   if (!realPrimary) return deny(`${name.toLowerCase()}: the primary checkout cannot be resolved`);
   const lexicalBase = nodePath.resolve(env.primary);
-  const keyPaths = [lexicalBase, realPrimary].flatMap((b) => ANSWER_KEY_PATHS.map((rel) => nodePath.join(b, rel)));
+  const keyPaths = [lexicalBase, realPrimary].flatMap((b) => [...ANSWER_KEY_PATHS, ...READ_DENY_DIRS].map((rel) => nodePath.join(b, rel)));
   for (const t of targets as string[]) {
     const r = realResolve(t);
     if (!r) return deny(`${name.toLowerCase()}: the path cannot be resolved`);
@@ -355,7 +397,8 @@ function readDecision(name: string, input: GuardInput, env: GuardEnv): Decision 
       return deny(`${name.toLowerCase()}: the real path holds a banned segment`);
     }
     for (const cand of new Set([t, r])) {
-      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path`);
+      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path or a denied folder`);
+      if (name !== 'Read' && holdsEnvFile(cand)) return deny(`${name.toLowerCase()}: the search root holds an env file; search a subfolder`);
     }
   }
   return ok('read-allow-list');
@@ -388,12 +431,13 @@ function newBriefOk(content: string): boolean {
 
 /**
  * The text of a pending brief after a Write or an Edit: it must keep exactly one header line `Dave-Reviewed:` that says pending or yes (the flip
- * is allowed, after Dave's word in T3), and its Seat Disposition must stay empty (only the seat fills it).
+ * is allowed, after Dave's word in T3, for the seat itself only), and its Seat Disposition must stay empty (only the seat fills it).
  */
-function briefResultOk(text: string): boolean {
+function briefResultOk(text: string, child: boolean): boolean {
   if (dispositionFilled(text)) return false;
   const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  return flags.length === 1 && /^Dave-Reviewed: (pending|yes)[ \t]*$/.test(flags[0]);
+  if (flags.length !== 1) return false;
+  return (child ? /^Dave-Reviewed: pending[ \t]*$/ : /^Dave-Reviewed: (pending|yes)[ \t]*$/).test(flags[0]);
 }
 
 /** The text an Edit would produce, or null when the strings are missing, the old text is not there, or it is not unique without replace_all. */
@@ -438,7 +482,39 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
   if (!isEditableBrief(text)) return deny('write: the brief is no longer pending (reviewed or ruled)');
   const after = name === 'Write' ? (typeof ti.content === 'string' ? ti.content : null) : editResult(text, ti);
   if (after === null) return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique)`);
-  return briefResultOk(after) ? ok('write-pending-brief') : deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header`);
+  if (briefResultOk(after, isChild(input))) return ok('write-pending-brief');
+  return deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header (a child keeps it pending)`);
+}
+
+// ---------- delegation ----------
+
+const KEY_TEXTS = [...ANSWER_KEY_PATHS, '2026-11-01-pr-review-dataset.json'].map((s) => s.toLowerCase());
+/** True when the text names an answer-key path or the dataset file, with either slash, doubled or dot segments, and in any case. */
+function namesAnswerKey(text: string): boolean {
+  const flat = text.toLowerCase().replace(/[\\/]+/g, '/').replace(/\/(\.\/)+/g, '/');
+  return KEY_TEXTS.some((k) => flat.includes(k));
+}
+
+const otherKey = (ti: Record<string, unknown>, keys: string[]): boolean => Object.keys(ti).some((k) => !keys.includes(k));
+const optionalText = (v: unknown): boolean => v === undefined || typeof v === 'string';
+
+function agentDecision(ti: Record<string, unknown>): Decision {
+  if (otherKey(ti, AGENT_KEYS)) return deny('agent: a field outside the closed list (isolation is never allowed)');
+  const { prompt, description, name, model, subagent_type: type, run_in_background: background } = ti;
+  if (typeof prompt !== 'string' || !optionalText(description) || !optionalText(name)) return deny('agent: the prompt, description or name is not text');
+  if (background !== undefined && typeof background !== 'boolean') return deny('agent: run_in_background is not true or false');
+  if (model !== undefined && !(typeof model === 'string' && MODELS.has(model))) return deny('agent: the model is opus, fable or sonnet');
+  if (type !== undefined && !(typeof type === 'string' && AGENT_TYPES.has(type))) return deny('agent: the agent type is not on the list');
+  if (namesAnswerKey(prompt) || namesAnswerKey(String(description ?? ''))) return deny('agent: the text names an answer-key path');
+  return ok('agent');
+}
+
+function skillDecision(ti: Record<string, unknown>): Decision {
+  if (otherKey(ti, SKILL_KEYS)) return deny('skill: a field outside the closed list');
+  if (typeof ti.skill !== 'string' || !SKILL_NAMES.has(ti.skill)) return deny('skill: the name is not on the list');
+  if (!optionalText(ti.args)) return deny('skill: args is not text');
+  if (String(ti.args ?? '').includes('`')) return deny('skill: args holds a backtick (command syntax)');
+  return namesAnswerKey(String(ti.args ?? '')) ? deny('skill: args names an answer-key path') : ok('skill');
 }
 
 // ---------- entry ----------
@@ -464,6 +540,10 @@ export function decide(input: GuardInput, env: GuardEnv): Decision {
       case 'Write':
       case 'Edit':
         return writeDecision(name, input, env);
+      case 'Agent':
+        return agentDecision(input.tool_input);
+      case 'Skill':
+        return skillDecision(input.tool_input);
       default:
         return MCP_ALLOW.has(name) ? ok('mcp-read-only') : deny(`tool not on the list: ${name.slice(0, 60)}`);
     }

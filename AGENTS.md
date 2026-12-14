@@ -45,6 +45,16 @@ You are Dave's **Advisory, Red-Team, Planning, and Risky-PR Review** seat. Termi
 - Never use `>` blockquotes for text Dave will copy elsewhere.
 - **End every response with a `## Next steps` block** (numbered actions for Dave, or `None — waiting on <X>.`).
 
+## Delegation from the ClaudeMax seat
+
+- The seat may run `Agent` and the listed skills (`research`, `premortem`). It may not use `isolation` or Haiku. `Workflow` is denied.
+- An `Agent` model is `opus`, `fable` or `sonnet`. A named agent type and a skill must be on a list. A call with no type runs the built-in general-purpose agent under the same guard. The lists are in `.claude/hooks/src/t3-advisory-guard.ts` (`AGENT_TYPES`, `SKILL_NAMES`).
+- Every child is read-only under the same guard. A child returns text, or writes a flat `.md` brief with `Dave-Reviewed: pending`.
+- The round cap and the ban on AI-to-AI loops apply to children too.
+- A child may not run `t3-to-seat.mjs` and may not set `Dave-Reviewed` to `yes`. The seat does both after Dave's word.
+- `delegate_task` stays a Terminal-seat tool for ClaudeMax.
+- The guard relies on hooks seeing child calls. After a Claude Code update, ask the Terminal seat to run `.claudedocs/e2e-t3-seat-delegation/probe/run.ps1` again.
+
 ## Delivering to the Program Seat
 
 1. Write the full brief to `.claudedocs/adversarial/<YYYY-MM-DD>-<slug>.md` with header fields: `Kind`, `Target`, `Reviewed-At-SHA`, `Summary`, `Dave-Reviewed`.
