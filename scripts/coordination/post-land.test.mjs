@@ -510,6 +510,11 @@ describe('the sync path table and its drift test', () => {
     assert.equal(mapToLive('.claude/rules-src/a.md', '/live'), path.join('/live', 'rules/a.md'));
     assert.equal(mapToLive('.claude/commands-src/c.md', '/live'), path.join('/live', 'commands/c.md'));
     assert.equal(mapToLive('.claude/hooks/dist/decision-gate.mjs', '/live'), path.join('/live', 'hooks/dist/decision-gate.mjs'));
+    // hook-hotpath-cuts PR-A2: the guard reads dist/malicious-packages.json at run time, so SYNC NOW must carry it to the live hooks folder.
+    assert.equal(mapToLive('.claude/hooks/dist/malicious-packages.json', '/live'), path.join('/live', 'hooks/dist/malicious-packages.json'));
+    assert.equal(mapToLive('.claude/hooks/dist/sub/malicious-packages.json', '/live'), null, 'top-level dist only, also for the blocklist');
+    assert.equal(mapToLive('.claude/hooks/dist/other.json', '/live'), null, 'only the blocklist json, not any dist json');
+    assert.equal(mapToLive('.claude/hooks/dist/x.mjs', '/live'), path.join('/live', 'hooks/dist/x.mjs'));
     assert.equal(mapToLive('.claude/hooks/dist/sub/x.mjs', '/live'), null, 'top-level dist only');
     assert.equal(mapToLive('.claude/hooks/src/decision-gate.ts', '/live'), null, 'hook source is never synced');
     assert.equal(mapToLive('.claude/templates/CLAUDE.md.template', '/live'), path.join('/live', 'CLAUDE.md'));
