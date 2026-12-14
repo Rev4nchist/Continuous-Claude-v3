@@ -2350,6 +2350,25 @@ function recordProblem(entry) {
   }
   return null;
 }
+function readOverlay() {
+  const file = process.env.CCV3_BLOCKLIST_OVERLAY || join3(homedir3(), ".claude", "state", "blocklist", "overlay.json");
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    if (isRegistry(parsed)) return parsed;
+    console.error("[package-install-guard] blocklist overlay ignored: it is not an object");
+  } catch (err) {
+    if (err.code !== "ENOENT") console.error(`[package-install-guard] blocklist overlay ignored: ${errorText(err)}`);
+  }
+  return null;
+}
+function overlayBlock(record, name) {
+  const problem = isRegistry(record) ? recordProblem(record) : "the record is not an object";
+  if (problem) console.error(`[package-install-guard] blocklist overlay record "${name}" is malformed: ${problem}`);
+  if (!isRegistry(record)) return null;
+  const all = record.blocked_all === true;
+  const pins = Array.isArray(record.blocked_versions) ? record.blocked_versions.filter((v) => typeof v === "string") : [];
+  return all || pins.length ? { blocked_all: all, blocked_versions: pins, reason: record.reason } : null;
+}
 function loadBlocklist() {
   if (blocklistCache) return blocklistCache;
   let text;
@@ -2377,7 +2396,19 @@ function loadBlocklist() {
     }
     return byName;
   };
-  return blocklistCache = { npm: index(parsed.npm, "npm"), pypi: index(parsed.pypi, "pypi") };
+  const lists = { npm: index(parsed.npm, "npm"), pypi: index(parsed.pypi, "pypi") };
+  const overlay = readOverlay();
+  for (const ecosystem of ["npm", "pypi"]) {
+    const added = overlay?.[ecosystem];
+    if (!isRegistry(added)) continue;
+    for (const [key, record] of Object.entries(added)) {
+      const block = overlayBlock(record, key);
+      if (!block) continue;
+      const name = normalizeName(key, ecosystem);
+      lists[ecosystem].set(name, [...lists[ecosystem].get(name) ?? [], block]);
+    }
+  }
+  return blocklistCache = lists;
 }
 function resetBlocklistForTest(reader) {
   blocklistReader = reader;

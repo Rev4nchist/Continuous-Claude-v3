@@ -91,6 +91,11 @@ package, and says to correct the row in the source file. Only that package is af
 version still blocks when another field of the record is bad. Two keys that normalise to one name keep the stricter
 record. A `reason` that is not a string is replaced by the default text.
 
+The guard also reads an overlay, `~/.claude/state/blocklist/overlay.json` (`CCV3_BLOCKLIST_OVERLAY` names another
+file). The daily job writes it: the entries its pull request holds and `main` does not. So a new entry protects this
+machine before the pull request lands. The overlay only adds blocks. A missing or bad file leaves the shipped list in
+force, and a bad record is logged and ignored. It never makes an install ask.
+
 A PyPI version compares in its PEP 440 normal form, so `1.0.0-post1` matches a listed `1.0.0.post1`. A range
 (`pkg>=1.0`) is not a pin: unless it names a listed version, it gets the warning that lists the bad versions.
 
