@@ -80,18 +80,34 @@ const TYPED_FLAGS = new Set(['-F', '--field']);
 const FIELD_KEYS = new Set(['head', 'base', 'title', 'body', 'draft']);
 
 export interface DraftCreate { head: string; bodyPath: string }
+/** Output filters of gh api. They change what gh prints, never the request. */
+const JQ_FLAGS = new Set(['--jq', '-q']);
+// A jq program can print the environment (env, $ENV), and a token is in it. So only field names pass: a list of dotted paths, or one flat
+// object of names with dotted paths. A bare name as a value is a jq function call, so every value starts with a dot.
+const JQ_NAME = '[A-Za-z_][A-Za-z0-9_]*';
+const JQ_PATH = `(?:\\.${JQ_NAME})+`;
+const JQ_ITEM = `${JQ_NAME}(?: *: *${JQ_PATH})?`;
+const JQ_FIELDS = new RegExp(`^(?:${JQ_PATH}(?: *, *${JQ_PATH})*|\\{ *${JQ_ITEM}(?: *, *${JQ_ITEM})* *\\})$`);
+/** The branch of a head value: bare, or prefixed by the owner of `repo` (the same branch of the same repo). Null for any other colon. */
+function branchOf(head: string, repo: string): string | null {
+  const parts = head.split(':');
+  if (parts.length === 1) return head || null;
+  return parts.length === 2 && parts[0].toLowerCase() === repo.split('/')[0].toLowerCase() ? parts[1] || null : null;
+}
 /**
- * The words after `gh api`, read whole: one endpoint (the pulls of `repo`), an optional POST, and the five fields, each at most once.
- * Null for any other word, a draft that is not the typed `true`, a body that is not a typed @file, or a head with an owner prefix.
+ * The words after `gh api`, read whole: one endpoint (the pulls of `repo`), an optional POST, the five fields, each at most once, and at most
+ * one field-list --jq. Null for any other word, a draft that is not the typed `true`, a body that is not a typed @file, or a head of another owner.
  */
 export function draftCreateOf(words: string[], repo: string): DraftCreate | null {
   const fields = new Map<string, { value: string; typed: boolean }>();
   let endpoint = false;
+  let jq = false;
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     // GitHub reads owner and repo names without case, and CCV3_REPO is lower case.
     if (w.toLowerCase() === `repos/${repo}/pulls`.toLowerCase() && !endpoint) { endpoint = true; continue; }
     if ((w === '-X' || w === '--method') && words[i + 1] === 'POST') { i++; continue; }
+    if (JQ_FLAGS.has(w) && !jq && JQ_FIELDS.test(words[i + 1] ?? '')) { jq = true; i++; continue; }
     if (!FIELD_FLAGS.has(w)) return null;
     const pair = words[++i] ?? '';
     const eq = pair.indexOf('=');
@@ -101,8 +117,8 @@ export function draftCreateOf(words: string[], repo: string): DraftCreate | null
   }
   const draft = fields.get('draft');
   const body = fields.get('body');
-  const head = fields.get('head')?.value ?? '';
-  if (!endpoint || draft?.value !== 'true' || !draft.typed || head === '' || head.includes(':')) return null;
+  const head = branchOf(fields.get('head')?.value ?? '', repo);
+  if (!endpoint || draft?.value !== 'true' || !draft.typed || head === null) return null;
   // Seat ruling P2: a draft for another base is another change.
   if (fields.get('base')?.value !== 'main') return null;
   if (!body || !body.typed || !body.value.startsWith('@') || body.value.length < 2 || body.value === '@-') return null;
@@ -117,20 +133,32 @@ export function draftCreateOf(words: string[], repo: string): DraftCreate | null
 /** The statuses a passed pre-pr run can hold (a FAIL row means no stamp is written, so a stamp with one was not made by pre-pr). */
 const OK_STATUS = new Set(['PASS', 'NOTE', 'SKIP']);
 /** Steps that every stamp written by pre-pr holds as PASS (its own names, scripts/github/pre-pr.mjs). */
-const MUST_PASS = ['summary', 'git:branch', 'git:clean', 'git:behind', 'evidence', 'git:stable'];
+const MUST_PASS = ['git:branch', 'git:clean', 'git:behind', 'evidence', 'git:stable'];
 /** Seat ruling T5: the stamp holds the result rows of a real run. A hand-written stamp that skips them keeps the tap. Not a lock: see the file header. */
-function resultsProve(results: unknown, docsOnly: boolean): boolean {
+function resultsProve(results: unknown, docsOnly: boolean, summaryOk: boolean): boolean {
   if (!Array.isArray(results) || results.length === 0) return false;
   const rows = results as { step?: unknown; status?: unknown }[];
   if (!rows.every((r) => r !== null && typeof r === 'object' && typeof r.step === 'string' && typeof r.status === 'string' && OK_STATUS.has(r.status))) return false;
   const passes = (step: string): boolean => rows.some((r) => r.step === step && r.status === 'PASS');
-  return MUST_PASS.every(passes) && (docsOnly || passes('coderabbit'));
+  // A NOTE counts only when the stamp says summary_ok (a word count, an older Head). A NOTE that hides a missing or unchecked file has no
+  // summary_ok: the same rule as ship-ask.mjs.
+  const summary = passes('summary') || (summaryOk && rows.some((r) => r.step === 'summary' && r.status === 'NOTE'));
+  return summary && MUST_PASS.every(passes) && (docsOnly || passes('coderabbit'));
 }
 /** A time with Z or an offset: a bare time is read in the zone of the machine. */
 const HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/;
 
 const MAX_AGE_MS = 24 * 3_600_000;
 const FUTURE_SLACK_MS = 5 * 60_000;
+/** True when a stamp of this head was made for another body. Another head or a torn stamp gives false: then the stamp is the fault. */
+export function bodyDiffers(raw: string | null, head: string, body: string): boolean {
+  try {
+    const s = JSON.parse(raw ?? '') as { head?: unknown; body_sha256?: unknown };
+    return s.head === head && typeof s.body_sha256 === 'string' && s.body_sha256 !== sha256(body);
+  } catch {
+    return false;
+  }
+}
 /**
  * A pre-pr stamp for this head and this body, under 24 hours old, whose code review ran (or a verified docs-only branch). Narrower than
  * pre-pr-gate on purpose: every other skip reason keeps the tap.
@@ -148,7 +176,7 @@ export function stampProves(raw: string | null, head: string, body: string | nul
     const age = now - Date.parse(String(s.at));
     const docsOnly = s.cr_skipped === true && s.cr_skip_reason === 'docs-only' && s.cr_docs_only === true && s.docs_verified === true;
     return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS && age >= -FUTURE_SLACK_MS
-      && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly);
+      && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly, s.summary_ok === true);
   } catch {
     return false;
   }
