@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { denyCommandHead, realDeps } from '../decision-gate.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = join(resolve(HERE, '..', '..', '..', '..'), '.claude', 'hooks', 'dist', 'decision-gate.mjs');
@@ -177,5 +178,59 @@ describe('DL7 the too-big deny row holds a head too', () => {
     expect(row, 'a too-big row').toBeDefined();
     expect(row?.command).toContain('gh pr merge N');
     expect((row?.command ?? '').length).toBeLessThanOrEqual(80);
+  });
+});
+
+// Card deny-command-head-flake (seat ruling 12-13): DL1, DL2, DL3 and DL7 lost the command of the deny row under a full pre-pr (4 ledger rows in 7 days, retry pass 10.7 to 13.6 s,
+// 1.3 s alone). The built hook gives its git rev-parse GIT_TIMEOUT_MS = 2000 (decision-gate.ts:277, :4914); a slow git start throws in makeGit (:4920), holdoutIds throws and denyCommandHead returns undefined (:4551).
+// The test cannot lengthen the child's bound, so these groups run the hook again, at most 3 runs, only for a deny row WITH NO command in a probe that HAS an id list.
+//   DL8 the cause: a git read that times out drops the command                              -> realDeps or denyCommandHead stops failing closed on a git timeout
+//   DL9 the retry: a row that lost its command is run again, one printed line per retry     -> retryForHead never retries, or retries silently
+//   DL10 the limits: no row, a row with a command, or a probe with no id list run once      -> the retry widens (it would hide DL4 or DL5)
+describe('DL8 a git read that times out drops the command (the cause of the ledger rows)', () => {
+  it('denyCommandHead returns undefined when the rev-parse times out, and the head when it does not', () => {
+    makeProbe(true);
+    const input = { tool_name: 'Bash', tool_input: { command: MERGE }, cwd: probe };
+    const timedOut = realDeps({ spawn: () => ({ status: null, stdout: '', error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }) }) });
+    expect(denyCommandHead(input, timedOut), 'a timed-out git read: no command (fail closed)').toBeUndefined();
+    expect(denyCommandHead(input, realDeps()), 'the same call with a git that answers').toBe('gh pr merge N --squash --repo RevNnchist/Continuous-Claude-vN');
+  });
+});
+
+describe('DL9 a row that lost its command is run again, one line per retry', () => {
+  const row = (command?: string): Row => ({ hook: 'decision-gate', decision: 'deny', reason: 'merge-no-tap', tool: 'Bash', source: 'live', ...(command === undefined ? {} : { command }) });
+  it('two runs without a command, the third with one: three runs, two printed lines, the third answer', () => {
+    const answers = [[row()], [row()], [row('gh pr merge N')]];
+    const lines: string[] = [];
+    let n = 0;
+    const got = retryForHead(() => ({ rows: answers[n++] }), true, 'DL9', (l) => lines.push(l));
+    expect(n).toBe(3);
+    expect(denyRow(got.rows)?.command).toBe('gh pr merge N');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^DL9 retry 1 of 2 after \d+ ms: the deny row has no command$/);
+    expect(lines[1]).toMatch(/^DL9 retry 2 of 2 after \d+ ms: the deny row has no command$/);
+  });
+  it('a command missing on all 3 runs is returned as it is, so the test still fails (mutation: the hook always drops it)', () => {
+    let n = 0;
+    const lines: string[] = [];
+    const got = retryForHead(() => { n++; return { rows: [row()] }; }, true, 'DL9', (l) => lines.push(l));
+    expect(denyRow(got.rows)?.command, 'the loss is not hidden').toBeUndefined();
+    expect(n).toBe(3);
+    expect(lines).toHaveLength(2);
+  });
+});
+
+describe('DL10 the retry never widens', () => {
+  const base: Row = { hook: 'decision-gate', decision: 'deny', reason: 'merge-no-tap', tool: 'Bash', source: 'live' };
+  it.each([
+    ['no deny row at all', true, [] as Row[]],
+    ['a deny row with a command', true, [{ ...base, command: 'gh pr merge N' }]],
+    ['a probe with no id list (DL5)', false, [base]],
+  ])('%s: one run, no line', (_name, hasIdList, rows) => {
+    let n = 0;
+    const lines: string[] = [];
+    retryForHead(() => { n++; return { rows }; }, hasIdList, 'DL10', (l) => lines.push(l));
+    expect(n).toBe(1);
+    expect(lines).toEqual([]);
   });
 });
