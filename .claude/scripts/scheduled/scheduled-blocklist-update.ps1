@@ -94,7 +94,8 @@ $msgFile = Join-Path ([System.IO.Path]::GetTempPath()) ('blocklist-update-msg-' 
 $statsFile = Join-Path ([System.IO.Path]::GetTempPath()) ('blocklist-update-stats-' + $PID + '.json')
 $bodyFile = Join-Path ([System.IO.Path]::GetTempPath()) ('blocklist-update-body-' + $PID + '.md')
 $startFile = Join-Path ([System.IO.Path]::GetTempPath()) ('blocklist-update-start-' + $PID + '.json')
-$gate = Join-Path $PSScriptRoot 'blocklist-gate.mjs'
+# A copy taken before the sync: the sync can replace the helper beside this script, and this run has the old arguments.
+$gate = Join-Path ([System.IO.Path]::GetTempPath()) ('blocklist-update-gate-' + $PID + '.mjs')
 $prBranch = 'auto/blocklist'
 $subject = 'chore(security): daily blocklist update [automated]'
 $mergeSubject = 'chore(security): merge main into the blocklist branch [automated]'
@@ -218,9 +219,18 @@ function Publish-Request([string]$head) {
   return $true
 }
 
+# The temp worktree at <Remote>/<Branch> with the node_modules junction. Returns $true when both exist.
+function New-TempWorktree([string]$main) {
+  GitPrimary worktree add --quiet --detach $wt $main | ForEach-Object { Log "  $_" }
+  if ($LASTEXITCODE -ne 0) { Log "[ERROR] could not create the temp worktree $wt"; return $false }
+  New-Item -ItemType Junction -Path $wtNodeModules -Target $NodeModules | Out-Null
+  if (-not (Test-Path $wtNodeModules)) { Log "[ERROR] could not link node_modules"; return $false }
+  return $true
+}
+
 # Advance local <Branch> to <Remote>/<Branch>. Decided from a fresh read of the checked-out branch,
-# taken immediately before acting: the fetch and build above are slow and the primary checkout can
-# change meanwhile. Returns $true when local <Branch> followed.
+# taken immediately before acting: the primary checkout can change at any time. Returns $true when
+# local <Branch> followed.
 function Update-LocalBranch {
   $now = "$(& git -C $RepoPath symbolic-ref --quiet --short HEAD 2>$null)".Trim()
   if ($now -eq $Branch) {
@@ -274,18 +284,16 @@ function Invoke-Body {
   GitPrimary fetch $Remote $Branch | ForEach-Object { Log "  $_" }
   if ($LASTEXITCODE -ne 0) { Log "[ERROR] git fetch $Remote $Branch failed"; return 1 }
 
-  GitPrimary worktree prune | Out-Null
-  $base = (git -C $RepoPath rev-parse "refs/remotes/$Remote/$Branch")
-  GitPrimary worktree add --quiet --detach $wt "refs/remotes/$Remote/$Branch" | ForEach-Object { Log "  $_" }
-  if ($LASTEXITCODE -ne 0) { Log "[ERROR] could not create the temp worktree $wt"; return 1 }
-  Log "Temp worktree $wt at $Remote/$Branch ($($base.Substring(0,7)))"
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'blocklist-gate.mjs') -Destination $gate -ErrorAction SilentlyContinue
+  if (-not (Test-Path -LiteralPath $gate)) { Log '[ERROR] cannot copy blocklist-gate.mjs'; return 1 }
 
-  New-Item -ItemType Junction -Path $wtNodeModules -Target $NodeModules | Out-Null
-  if (-not (Test-Path $wtNodeModules)) { Log "[ERROR] could not link node_modules"; return 1 }
+  GitPrimary worktree prune | Out-Null
+  $main = "$(& git -C $RepoPath rev-parse "refs/remotes/$Remote/$Branch")".Trim()
+  if (-not (New-TempWorktree $main)) { return 1 }
+  Log "Temp worktree $wt at $Remote/$Branch ($($main.Substring(0,7)))"
 
   Push-Location $wt
   try {
-    $main = "$base".Trim()
     # First, while the worktree is clean at <Branch>: it follows the reviewed commits on the remote, and
     # the overlay is then computed against the list the guard has after this sync.
     $followed = @(Update-LocalBranch)[-1]
@@ -295,6 +303,16 @@ function Invoke-Body {
       else { $synced = @(Sync-Active)[-1] }
     } else {
       Log "Sync skipped: local $Branch is not at $Remote/$Branch"
+    }
+
+    # The sync can write into the worktree it runs from (the agent .json files), and a checkout then refuses.
+    if (@(& git status --porcelain)) {
+      Log '[WARN] the sync left changes in the temp worktree: making it again'
+      Pop-Location
+      Remove-TempWorktree
+      $made = New-TempWorktree $main
+      Push-Location $(if ($made) { $wt } else { $RepoPath })
+      if (-not $made) { return 1 }
     }
 
     $result = @(Update-Branch $main)[-1]
@@ -346,5 +364,8 @@ function Remove-TempWorktree {
 $rc = 1
 try { $rc = @(Invoke-Body)[-1] }
 catch { Log "[ERROR] $($_.Exception.Message)"; $rc = 1 }
-finally { Remove-TempWorktree }
+finally {
+  Remove-TempWorktree
+  if (Test-Path -LiteralPath $gate) { Remove-Item -LiteralPath $gate -Force -ErrorAction SilentlyContinue }
+}
 exit $rc

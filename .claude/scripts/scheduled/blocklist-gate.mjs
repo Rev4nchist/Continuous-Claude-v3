@@ -113,10 +113,11 @@ function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile, 
         stats[was === undefined ? 'added' : 'raised'] += 1;
         if (hold) stats.held.push(`${eco}:${name}`);
       }
-      // What goes into the overlay compares with the guard's list: a reviewed entry not yet synced is in it.
+      // The overlay holds what main or the guard's list lacks. A reviewed entry not yet synced is in it, and so is
+      // an entry that only the guard's list holds: the next sync of main would remove it.
       const seen = own(guard[eco], name);
-      const fresh = added(seen, record);
-      if (!fresh.length && !raised(seen, record)) continue;
+      const fresh = [...new Set([...more, ...added(seen, record)])];
+      if (!fresh.length && !all && !raised(seen, record)) continue;
       let entry = record;
       if (hold) {
         if (!fresh.length) continue;
