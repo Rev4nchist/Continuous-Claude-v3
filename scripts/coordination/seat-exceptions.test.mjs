@@ -914,13 +914,14 @@ test('A4: with two waiting builders, a question that names one passes and the te
 });
 
 // The verb: a question file, the board from the seam, exit 1 for a refusal.
-function askCheck(board, sessionId = SEAT_SID) {
+function askCheck(board, sessionId = SEAT_SID, payload = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'seat-ask-'));
   const q = path.join(dir, 'question.json');
   const b = path.join(dir, 'board.json');
-  writeFileSync(q, JSON.stringify({ questions: [{ question: 'Which band for the new card?', header: 'Band', options: [{ label: 'P1', description: 'now' }] }] }));
+  writeFileSync(q, JSON.stringify({ ...payload, questions: [{ question: 'Which band for the new card?', header: 'Band', options: [{ label: 'P1', description: 'now' }] }] }));
   if (board !== null) writeFileSync(b, JSON.stringify(board));
   const env = { ...process.env, SEAT_QUEUE_ALLOW_ENV: '1', SEAT_QUEUE_BOARD: b, SEAT_QUEUE_SESSION_ID: sessionId, SEAT_VIEW_DIR: path.join(dir, 'view'), SEAT_QUEUE_NOW: iso(NOW) };
+  delete env.CLAUDE_CODE_SESSION_ID; // the session under test comes from the seam or the payload, never from the runner
   const r = spawnSync(process.execPath, [SCRIPT, 'ask-check', '--file', q], { encoding: 'utf8', env, timeout: 60_000 });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
@@ -935,4 +936,15 @@ test('A5: ask-check passes with a notice when the board cannot be read', () => {
   const r = askCheck(null);
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /not checked/);
+});
+
+test('A6: with no session id in the environment, ask-check reads session_id from the hook payload', () => {
+  const r = askCheck(noted('WAITS ON: seat MERGE NOW. NEXT: merge.'), '', { session_id: SEAT_SID });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /card-a/);
+});
+
+test('A7: the snapshot shows no wait age for a parked lane', () => {
+  const lanes = noted('WAITS ON: the seat ruling. NEXT: go.', { state: 'review', lease_expires_at: iso(NOW + 24 * 60 * MIN) });
+  assert.equal(snapshotOf(base({ lanes })).builders[0].waitsOnAgeMin, null);
 });
