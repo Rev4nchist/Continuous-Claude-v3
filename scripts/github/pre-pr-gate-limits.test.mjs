@@ -269,26 +269,11 @@ test('TT3: the gate runs the real check from the repo root, and the script exist
   assert.ok(existsSync(path.join(ROOT, gate.args[0])), 'the script is gone');
 });
 
-// Card prepr-worker-caps (fleet card 1). A local pre-pr runs Vitest with one worker per core and every node --test gate with its own default
-// concurrency, so a loaded window peaks the whole machine and hooks time out or fail open (fleet brief, card 1). The card caps both on this
-// machine only. Ways it can fail:
+// Card prepr-worker-caps (fleet card 1). A local pre-pr runs Vitest with one worker per core, so the hooks-vitest window peaks the whole
+// machine (fleet brief, card 1). The card caps Vitest on this machine only. Ways it can fail:
 //   WC1 vitest.config.ts has no local cap, or caps CI too, or adds a pool key (forks is the default and helpers/cpu-time.ts relies on it);
-//   WC2 a local node --test gate runs without --test-concurrency=4, or the flag moves args[0] so the TAP check no longer fires;
-//   WC3 a node gate that is not a --test run (a script) gets the flag;  WC4 CI sets a worker count (CI keeps its own).
-const LOCAL_CAP = '--test-concurrency=4';
-const allGates = () => {
-  const byId = new Map();
-  for (const g of [...SURFACES.flatMap((s) => s.gates ?? []), ...PrePr.gatesFor(['scripts/eval/review-eval/engine-version.test.mjs'])]) byId.set(g.id, g);
-  return [...byId.values()];
-};
-const nodeTestGates = () => allGates().filter((g) => g.cmd === 'node' && g.args?.[0] === '--test');
-// The args a gate really sends to exec: runGate hands them over after any local cap is applied.
-const sentArgs = (gate) => {
-  let sent = null;
-  runGate(gate, { root: ROOT, git: () => ({ status: 0, stdout: '' }), exec: (call) => { sent = call.args; return { status: 0, stdout: 'ok', stderr: '' }; } });
-  return sent;
-};
-
+//   WC4 CI sets a worker count (CI keeps its own).
+// A node --test file cap (WC2, WC3) was tried and removed on 12-14: the github-tests peak did not fall and the gate passed its time limit.
 test('WC1: vitest.config.ts caps workers at 4 only when CI is unset, adds no pool key and keeps the hookTimeout line', () => {
   const cfg = readFileSync(path.join(ROOT, '.claude/hooks/vitest.config.ts'), 'utf8');
   const lines = cfg.split(/\r?\n/); // the tree mixes CRLF and LF
@@ -298,27 +283,6 @@ test('WC1: vitest.config.ts caps workers at 4 only when CI is unset, adds no poo
   assert.match(cap[0], /\b4\b/, `the cap is 4: ${cap[0]}`);
   assert.ok(!/^\s*pool\s*:/m.test(cfg), 'a pool key is added (forks is the default; helpers/cpu-time.ts relies on it)');
   assert.ok(lines.includes('    hookTimeout: 60_000,'),'the hookTimeout line changed (vitest-load-timeouts.test.ts reads it by name)');
-});
-
-test('WC2: every local node --test gate sends --test-concurrency=4 right after --test, and the TAP check still sees --test first', () => {
-  const gates = nodeTestGates();
-  assert.ok(gates.length >= 15, `only ${gates.length} node --test gates found: the walk is empty or wrong`);
-  for (const g of gates) {
-    const sent = sentArgs(g);
-    assert.equal(sent[0], '--test', `${g.id}: args[0] is ${sent[0]}`);
-    assert.equal(sent[1], LOCAL_CAP, `${g.id}: args[1] is ${sent[1]}`);
-    assert.equal(sent.filter((a) => a === LOCAL_CAP).length, 1, `${g.id}: the flag appears more than once`);
-    assert.deepEqual(sent.slice(2), g.args.slice(1), `${g.id}: the other args changed`);
-  }
-});
-
-test('WC3: a node gate that is not a --test run keeps its args, and a gate that sets its own concurrency keeps it', () => {
-  const script = { id: 'wc3-script', cmd: 'node', args: ['scripts/coordination/tap-table.mjs', '--check'], cwd: '.', timeoutMs: MIN };
-  assert.deepEqual(sentArgs(script), script.args);
-  const own = { id: 'wc3-own', cmd: 'node', args: ['--test', '--test-concurrency=1', 'x.test.mjs'], cwd: '.', timeoutMs: MIN };
-  assert.deepEqual(sentArgs(own), own.args);
-  const npx = { id: 'wc3-npx', cmd: 'npx', args: ['vitest', 'run'], cwd: '.claude/hooks', timeoutMs: MIN };
-  assert.deepEqual(sentArgs(npx), npx.args);
 });
 
 test('WC4: CI sets no worker count (the cap is local only)', () => {

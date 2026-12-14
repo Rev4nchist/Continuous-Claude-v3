@@ -1270,25 +1270,12 @@ function fileUrlPath(url) {
 }
 
 /**
- * Card prepr-worker-caps (fleet card 1): a local node --test gate runs at most 4 test files at once. Node's default is one per core, and a full
- * pre-pr with several of these gates peaked the whole machine. The flag goes right after --test, so args[0] stays '--test' (the TAP check in
- * runGate reads it). A gate that is not a --test run, or that sets its own concurrency, keeps its args. CI runs its own commands, not this table.
- */
-export const NODE_TEST_CONCURRENCY = '--test-concurrency=4';
-export function cappedArgs(gate) {
-  if (gate.cmd !== 'node' || gate.args[0] !== '--test') return gate.args;
-  if (gate.args.some((a) => a.startsWith('--test-concurrency'))) return gate.args;
-  return ['--test', NODE_TEST_CONCURRENCY, ...gate.args.slice(1)];
-}
-
-/**
  * Run one gate. PASS on exit 0 (and an empty post-check). The summary line is the runner's own.
  * A sync exec gives the result at once. An exec that returns a promise (defaultExecAsync, card coord-prepr-close-in-gate) gives a promise of the same result.
  */
 export function runGate(gate, { root, exec, git }) {
   const step = `gate:${gate.id}`;
-  const args = cappedArgs(gate);
-  const shown = `${gate.cmd} ${args.join(' ')} (in ${gate.cwd})`;
+  const shown = `${gate.cmd} ${gate.args.join(' ')} (in ${gate.cwd})`;
   const finish = (r) => {
     const out = outputOf(r);
     const base = { output: out, command: shown };
@@ -1314,7 +1301,7 @@ export function runGate(gate, { root, exec, git }) {
     }
     return { ...result(step, 'PASS', withAlso(summaryLine(out), gate, clean)), ...base };
   };
-  const r = exec({ id: gate.id, cmd: gate.cmd, args, cwd: path.join(root, gate.cwd), timeoutMs: gate.timeoutMs, root });
+  const r = exec({ id: gate.id, cmd: gate.cmd, args: gate.args, cwd: path.join(root, gate.cwd), timeoutMs: gate.timeoutMs, root });
   return typeof r?.then === 'function' ? r.then(finish) : finish(r);
 }
 
