@@ -459,7 +459,16 @@ describe('DSY-A a summary NOTE is a passed run', () => {
   it('allows a stamp whose summary row is NOTE (pre-pr itself says PASS)', () => {
     row();
     // change that turns it red: summary stays in the list that needs the status PASS
-    expect(verdict(bash(CREATE), { stamp: { results: statusOf('summary', 'NOTE') } })).toBe('allow');
+    expect(verdict(bash(CREATE), { stamp: { results: statusOf('summary', 'NOTE'), summary_ok: true } })).toBe('allow');
+  });
+  it.each([
+    ['summary_ok is false (a missing or unchecked summary file)', false],
+    ['summary_ok is absent', undefined],
+    ['summary_ok is a string', 'true'],
+  ])('keeps the tap when the NOTE stamp says %s', (_name, summaryOk) => {
+    row();
+    // change that turns it red: any summary NOTE counts
+    expect(verdict(bash(CREATE), { stamp: { results: statusOf('summary', 'NOTE'), summary_ok: summaryOk } })).toBe('deny');
   });
   it.each([
     ['the summary row is missing', PASS_RESULTS.filter((r) => r.step !== 'summary')],
@@ -469,9 +478,10 @@ describe('DSY-A a summary NOTE is a passed run', () => {
     ['git:clean is NOTE', statusOf('git:clean', 'NOTE')],
     ['git:behind is NOTE', statusOf('git:behind', 'NOTE')],
     ['git:stable is NOTE', statusOf('git:stable', 'NOTE')],
+    ['evidence is NOTE', statusOf('evidence', 'NOTE')],
   ])('keeps the tap when %s', (_name, results) => {
     row();
-    expect(verdict(bash(CREATE), { stamp: { results } })).toBe('deny');
+    expect(verdict(bash(CREATE), { stamp: { results, summary_ok: true } })).toBe('deny');
   });
 });
 
@@ -482,6 +492,8 @@ describe('DSY-B one --jq with a field list is allowed', () => {
     ['one field with no quote', '--jq .number'],
     ['-q', "-q '.number'"],
     ['a flat object', "--jq '{number,html_url,draft,head:.head.sha}'"],
+    // {env} is the jq shorthand for {env: .env}: a field read of the answer, not the env builtin.
+    ['the object shorthand env', "--jq '{env}'"],
   ])('allows %s, in both shells', (_name, flag) => {
     row();
     expect(verdict(bash(`${CREATE} ${flag}`))).toBe('allow');
@@ -499,6 +511,7 @@ describe('DSY-B one --jq with a field list is allowed', () => {
     ['a string key', `--jq '{"env"}'`],
     ['brackets', "--jq '.labels[0]'"],
     ['a bare dot', '--jq .'],
+    ['an unquoted list', '--jq .number,.html_url'],
     ['an empty value', "--jq ''"],
     ['no value', '--jq'],
     ['a value that opens with @', "--jq '@base64'"],
@@ -546,6 +559,14 @@ describe('DSY-D the deny names the check that failed and the accepted form, and 
     expect(reason).toContain(`standing yes: ${label}`);
     expect(reason).toContain('-F draft=true -F head=<branch> -F base=main -F body=@<file>');
     expect(reason).not.toMatch(/PLANTED|body text/);
+  });
+  it('names the stamp, not the body, when the stamp is for another head and another body', () => {
+    row();
+    expect(why(CREATE, { stamp: { head: OTHER, body_sha256: 'f'.repeat(64) } })).toContain('standing yes: pre-pr stamp');
+  });
+  it.each(['create', 'new'])('adds nothing to a gh pr %s whose title quotes a gh api pulls call', (verb) => {
+    row();
+    expect(why(`gh pr ${verb} --draft --head feat/x --title "gh api x/pulls" --body-file b.md`)).not.toContain('standing yes');
   });
   it('names the GO row when only the row is missing', () => {
     expect(why(CREATE)).toContain('standing yes: seat GO row');
