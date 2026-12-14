@@ -21,7 +21,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkMaliciousPackage, resetBlocklistForTest } from '../package-install-guard.js';
+import { checkMaliciousPackage, localCheck, resetBlocklistForTest } from '../package-install-guard.js';
 
 const hooksRoot = fileURLToPath(new URL('../../', import.meta.url));
 const dist = join(hooksRoot, 'dist', 'package-install-guard.mjs');
@@ -91,6 +91,8 @@ describe('lazy read, in process (reader seam)', () => {
     ['blocked_versions with a null inside', { blocked_versions: [null] }],
     ['blocked_all that is not a boolean', { blocked_all: 'yes' }],
     ['blocked_all that is 1', { blocked_all: 1 }],
+    ['blocked_all that is null', { blocked_all: null }],
+    ['blocked_versions that is null', { blocked_versions: null }],
   ])('L19 a matched record that is %s gives unavailable for that package, never a clean result', (_label, record) => {
     resetBlocklistForTest(() => withNpm({ 'event-stream': record }));
     const r = checkMaliciousPackage('event-stream', '3.3.6', 'npm');
@@ -112,9 +114,72 @@ describe('lazy read, in process (reader seam)', () => {
     expect(checkMaliciousPackage('event-stream', '3.3.6', 'npm').unavailable).toBeDefined();
   });
 
-  it('L21 a record with no fields is valid and blocks nothing (as before)', () => {
-    resetBlocklistForTest(() => withNpm({ 'empty-one': {} }));
-    expect(checkMaliciousPackage('empty-one', '1.0.0', 'npm')).toEqual({ blocked: false });
+  // Seat ruling part 2 (12-14), item 3: all 4,781 real records have blocked_all or blocked_versions (L22), so a record with neither is bad.
+  it.each([
+    ['empty', {}],
+    ['a reason only', { reason: 'malware' }],
+    ['a misspelt field', { blockedAll: true }],
+  ])('L21 a matched record that is %s has no block field: unavailable, never clean', (_label, record) => {
+    resetBlocklistForTest(() => withNpm({ 'no-field': record }));
+    const r = checkMaliciousPackage('no-field', '1.0.0', 'npm');
+    expect(r.blocked).toBe(false);
+    expect(r.unavailable).toMatch(/malformed/i);
+  });
+
+  // Seat ruling parts 1 and 2 (12-14). Item 1: a reason that is not a string crashed the guard, and the crash allowed the install.
+  it.each([
+    ['an object with no toString', { toString: 0 }],
+    ['a plain object', { a: 1 }],
+    ['a number', 5],
+  ])('L26 a blocking record whose reason is %s still blocks, with the default text', (_label, reason) => {
+    for (const record of [{ blocked_all: true, reason }, { blocked_versions: ['1.0.0'], reason }]) {
+      resetBlocklistForTest(() => withNpm({ 'evil-x': record }));
+      const r = checkMaliciousPackage('evil-x', '1.0.0', 'npm');
+      expect(r.blocked).toBe(true);
+      expect(typeof r.reason).toBe('string');
+      expect(r.reason).toMatch(/evil-x/);
+    }
+  });
+
+  it('L28 a throw inside a local check gives unavailable for that package, never a clean result', () => {
+    const boom = () => { throw new TypeError('boom'); };
+    const r = localCheck('evil-x', '1.0.0', 'npm', { malicious: boom });
+    expect(r.deny).toBeUndefined();
+    expect(r.unavailable).toMatch(/evil-x.*boom/);
+  });
+
+  // Item 2: a clear block signal wins over a malformed sibling field.
+  it.each([
+    ['blocked_all true beside blocked_versions that is a string', { blocked_all: true, blocked_versions: '1.0.0' }],
+    ['blocked_all true beside blocked_versions null', { blocked_all: true, blocked_versions: null }],
+    ['a matching version beside a null', { blocked_versions: ['1.0.0', null] }],
+    ['a matching version beside blocked_all that is a string', { blocked_all: 'no', blocked_versions: ['1.0.0'] }],
+  ])('L29 %s: blocked', (_label, record) => {
+    resetBlocklistForTest(() => withNpm({ 'evil-x': record }));
+    expect(checkMaliciousPackage('evil-x', '1.0.0', 'npm').blocked).toBe(true);
+  });
+
+  // Item 4: two keys that normalise to one name keep the stricter record, in either order.
+  const ALL = { blocked_all: true };
+  const NONE = { blocked_versions: [] as string[] };
+  it.each([
+    ['block then clean', ALL, NONE],
+    ['clean then block', NONE, ALL],
+    ['one version then another', { blocked_versions: ['1.0.0'] }, { blocked_versions: ['2.0.0'] }],
+    ['another version then this one', { blocked_versions: ['2.0.0'] }, { blocked_versions: ['1.0.0'] }],
+    ['null then block', null, ALL],
+  ])('L30 colliding keys, %s: blocked', (_label, first, second) => {
+    resetBlocklistForTest(() => JSON.stringify({ npm: { 'Evil-X': first, 'evil-x': second }, pypi: { 'evil-x': first, evil_x: second } }));
+    expect(checkMaliciousPackage('evil-x', '1.0.0', 'npm').blocked).toBe(true);
+    expect(checkMaliciousPackage('evil.x', '1.0.0', 'pypi').blocked).toBe(true);
+  });
+
+  it.each([
+    ['null then clean', null, NONE],
+    ['clean then null', NONE, null],
+  ])('L30b colliding keys, %s: unavailable', (_label, first, second) => {
+    resetBlocklistForTest(() => JSON.stringify({ npm: { 'Evil-X': first, 'evil-x': second }, pypi: {} }));
+    expect(checkMaliciousPackage('evil-x', '1.0.0', 'npm').unavailable).toMatch(/malformed/i);
   });
 
   it('L22 every record of the real blocklist is well formed (a bad row from the daily job would fail here)', () => {
@@ -163,7 +228,7 @@ describe('the built hook', () => {
     return dir;
   }
 
-  function run(dir: string, command: string, opts: { env?: Record<string, string>; extra?: Record<string, unknown> } = {}): { decision?: string; reason: string } {
+  function run(dir: string, command: string, opts: { env?: Record<string, string>; extra?: Record<string, unknown> } = {}): { decision?: string; reason: string; crashes: string[] } {
     const rcHome = mkdtempSync(join(tmpdir(), 'pig-lazy-rc-'));
     const cwd = mkdtempSync(join(tmpdir(), 'pig-lazy-cwd-'));
     dirs.push(rcHome, cwd);
@@ -189,7 +254,10 @@ describe('the built hook', () => {
     });
     expect(res.status).toBe(0);
     const out = JSON.parse(res.stdout.trim().split('\n').pop()!);
-    return { decision: out.hookSpecificOutput?.permissionDecision, reason: out.hookSpecificOutput?.permissionDecisionReason ?? '' };
+    // A crashed guard allows (main().catch), so the decision alone cannot show a crash: read the error rows of its log.
+    const log = join(rcHome, 'guard-decisions.jsonl');
+    const crashes = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => l.includes('"kind":"error"')) : [];
+    return { decision: out.hookSpecificOutput?.permissionDecision, reason: out.hookSpecificOutput?.permissionDecisionReason ?? '', crashes };
   }
 
   // L9a (seat, 19:50 CST 12-13): a name from the list also sits in the typosquat list ("litellm"), so quoted names cannot pass.
@@ -322,7 +390,42 @@ describe('the built hook', () => {
   it('L25b with the null record present, an unlisted install is not asked about the blocklist', () => {
     const dir = stage(false);
     writeFileSync(join(dir, 'malicious-packages.json'), NULL_RECORD_FILE);
-    expect(run(dir, 'npm install left-pad@1.3.0').reason).not.toMatch(/blocklist/i);
+    const r = run(dir, 'npm install left-pad@1.3.0');
+    expect(r.reason).not.toMatch(/blocklist/i);
+    expect(r.crashes).toEqual([]);
+  });
+
+  const withFile = (npm: Record<string, unknown>): string => {
+    const dir = stage(false);
+    writeFileSync(join(dir, 'malicious-packages.json'), JSON.stringify({ npm, pypi: {} }));
+    return dir;
+  };
+
+  it.each([
+    ['attended', {}],
+    ['headless', { CLAUDE_CODE_SESSION_ATTENDED: '0' }],
+  ])('L27 a blocking record with a reason that is not a string denies, %s, and does not crash', (_label, env) => {
+    const r = run(withFile({ 'evil-x': { blocked_all: true, reason: { toString: 0 } } }), 'npm install evil-x@1.0.0', { env });
+    expect(r.crashes).toEqual([]);
+    expect(r.decision).toBe('deny');
+    expect(r.reason).toMatch(/Known malicious/);
+  });
+
+  it('L29b blocked_all true beside a bad blocked_versions denies when attended', () => {
+    const r = run(withFile({ 'evil-x': { blocked_all: true, blocked_versions: null } }), 'npm install evil-x@1.0.0');
+    expect(r.decision).toBe('deny');
+  });
+
+  it.each([
+    ['one command', 'npm install evil-x@1.0.0 evil-y@1.0.0'],
+    ['two segments', 'npm install evil-x@1.0.0 && npm install evil-y@1.0.0'],
+  ])('L31 the ask names every malformed package and says to correct the record, %s', (_label, command) => {
+    const r = run(withFile({ 'evil-x': null, 'evil-y': {} }), command);
+    expect(r.decision).toBe('ask');
+    expect(r.reason).toContain('record for "evil-x"');
+    expect(r.reason).toContain('record for "evil-y"');
+    expect(r.reason).toMatch(/correct .*src\/shared\/malicious-packages\.json/i);
+    expect(r.reason.split('could not be read').length - 1).toBe(1);
   });
 
   it('L10 with the file beside the bundle, a listed version is denied as known malicious', () => {
@@ -334,5 +437,6 @@ describe('the built hook', () => {
   it('L10b with the file beside the bundle, an unlisted pinned install is not stopped by the blocklist', () => {
     const r = run(stage(true), 'npm install left-pad@1.3.0');
     expect(r.reason).not.toMatch(/blocklist/i);
+    expect(r.crashes).toEqual([]);
   });
 });
