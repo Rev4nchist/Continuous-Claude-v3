@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import threading
 from abc import ABC, abstractmethod
 
 import httpx
@@ -429,6 +430,9 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         self.model_name = model
         self._device = device
         self._model = None
+        # The fallback load runs in an executor thread, so two concurrent calls can reach it
+        # together. The lock makes them build one model.
+        self._load_lock = threading.Lock()
         self._dimension = self.MODELS.get(model)
         if not self._daemon_eligible() or self._dimension is None:
             self._load_model()
@@ -440,19 +444,27 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         return self._device is None and self.model_name == DAEMON_MODEL
 
     def _load_model(self):
-        """Load the in-process model once and learn its dimension."""
+        """Load the in-process model once and learn its dimension.
+
+        Blocking: an async caller runs it in an executor. The lock lets concurrent callers
+        wait for one load instead of starting their own.
+        """
         if self._model is not None:
             return self._model
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError:
-            raise ImportError(
-                "sentence-transformers required for local embeddings. "
-                "Install with: pip install sentence-transformers torch"
-            )
-        self._model = SentenceTransformer(self.model_name, device=self._device)
-        self._dimension = self._model.get_sentence_embedding_dimension()
-        return self._model
+        with self._load_lock:
+            if self._model is not None:
+                return self._model
+            try:
+                from sentence_transformers import SentenceTransformer
+            except ImportError:
+                raise ImportError(
+                    "sentence-transformers required for local embeddings. "
+                    "Install with: pip install sentence-transformers torch"
+                )
+            model = SentenceTransformer(self.model_name, device=self._device)
+            self._dimension = model.get_sentence_embedding_dimension()
+            self._model = model  # set last: another thread reads it without the lock
+            return model
 
     def _daemon_vectors(self, texts: list[str], single: bool) -> list[list[float]] | None:
         """Embed through the running daemon. None means: fall back to the in-process model.
@@ -523,7 +535,7 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         via_daemon = await loop.run_in_executor(None, lambda: self._daemon_vectors([text], True))
         if via_daemon is not None:
             return via_daemon[0]
-        model = self._load_model()
+        model = await loop.run_in_executor(None, self._load_model)
         embedding = await loop.run_in_executor(
             None, lambda: model.encode(text, convert_to_numpy=True).tolist()
         )
@@ -538,7 +550,7 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         via_daemon = await loop.run_in_executor(None, lambda: self._daemon_vectors(texts, False))
         if via_daemon is not None:
             return via_daemon
-        model = self._load_model()
+        model = await loop.run_in_executor(None, self._load_model)
         embeddings = await loop.run_in_executor(
             None, lambda: model.encode(texts, convert_to_numpy=True).tolist()
         )
