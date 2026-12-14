@@ -5,12 +5,9 @@
  *   node scripts/coordination/seat-exceptions.mjs [--json]          the screen: the read count first, then each exception once
  *   node scripts/coordination/seat-exceptions.mjs resume            a block for a new seat: each builder (lane, label, head, wait, last fact, run, READY, taps), the open PRs, the exceptions and what was or was not checked
  *   node scripts/coordination/seat-exceptions.mjs ack <row name>    mark one self-certified fact row as audited by the seat
- *   node scripts/coordination/seat-exceptions.mjs ask-check --file <question json>    may the seat ask Dave this? (card seat-approval-checks)
- *       The file is an AskUserQuestion input or hook payload. Exit 1: a builder waits on a seat word and the question names none that waits.
- *       Exit 0: pass, also with a "not checked" line when the board cannot be read. It reads only the board.
  *
- * A wait on the seat is a WAITS ON clause that asks for a seat word. "WAITS ON: nothing|none ..." is none. "WAITS ON: QUEUED <word> after
- * <event>" is a wait the seat has put in a line: ask-check does not count it. A parked lane (PARKED note, or a lease far ahead) never counts.
+ * A wait on the seat is a WAITS ON clause that asks for a seat word. "WAITS ON: nothing|none ..." is none. A parked lane (PARKED note, or a
+ * lease far ahead) never counts.
  *
  * It reads: the board (lane.mjs board --json, a child process), the seat-facts rows (import of readRows), runs.jsonl and the .lock files
  * of the run-lock folder (parsed here, never run-lock.mjs list(), which can sweep a lock), open-prs.json, the open taps (import of
@@ -23,8 +20,7 @@
  * A kind that cannot be tested is printed as "not checked: ...", never as clean. Part 2 (--watch, stats) is a later card step.
  *
  * Test seams, read ONLY when SEAT_QUEUE_ALLOW_ENV is exactly "1": SEAT_VIEW_DIR (the state folder), SEAT_QUEUE_BOARD, SEAT_QUEUE_OPEN_PRS,
- * SEAT_QUEUE_TAPS, SEAT_QUEUE_CI (json files), SEAT_QUEUE_GATE_LOG (a log file), SEAT_QUEUE_FREE_GB, SEAT_QUEUE_NOW (an ISO time),
- * SEAT_QUEUE_SESSION_ID (ask-check).
+ * SEAT_QUEUE_TAPS, SEAT_QUEUE_CI (json files), SEAT_QUEUE_GATE_LOG (a log file), SEAT_QUEUE_FREE_GB, SEAT_QUEUE_NOW (an ISO time).
  * The facts store and the run-lock folder follow their own seams (SEAT_FACTS_ALLOW_ENV with SEAT_FACTS_DIR, RUN_LOCK_DIR).
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, realpathSync, rmSync, statSync, utimesSync } from 'node:fs';
@@ -50,9 +46,8 @@ const REPO = 'Rev4nchist/Continuous-Claude-v3';
 
 // COPY of the WAITS ON clause of apps/agentic-os/src/lib/note-flags.ts (stall-watch.mjs:89): only the clause counts, "seat" only as the actor.
 const WAITS_ON_SEAT = /WAITS ON:(?:(?!NEXT:|MS:|\bthen\b)[^|])*(?:(?<!\bto )(?<!\bfrom )\bthe seat\b(?![- ]page)|\bseat's\b|\bseat\s+(?:GO|word|ruling|read|reply|land|line|switch|answer\b(?! slots))|(?<!\bto )(?<!\bfrom )\bseat\b(?![- ]page)(?! answer slots)[^.;,()|]{0,25}?\b(?:slot|word|MERGE NOW)\b|\bslot word\b)/i;
-// A clause that starts with nothing or none is no wait. A clause that starts with QUEUED is a wait the seat has already put in a line.
+// A clause that starts with nothing or none is no wait.
 const NO_WAIT = /WAITS ON:\s*(?:nothing|none)\b/i;
-const QUEUED_WAIT = /WAITS ON:\s*QUEUED\b/i;
 const waitsOnSeat = (note) => WAITS_ON_SEAT.test(String(note ?? '')) && !NO_WAIT.test(String(note ?? ''));
 const START_KINDS = ['PRE-PR', 'HOOK BUILD'];
 
@@ -240,28 +235,6 @@ function tapOwnerOf(offer, builders) {
   if (strong.length) return strong.length === 1 ? strong[0].id : null;
   const weak = withBranch.filter((l) => String(l.branch).split('/').pop().slice(0, 40) === s || l.id === s);
   return weak.length === 1 ? weak[0].id : null;
-}
-
-/** True when the text names this waiting builder: its lane id, its #sid8 or its session name, each as a whole word. */
-const namesBuilder = (text, w) => [w.lane, `#${w.sid8}`, w.name].some((n) => n && n !== 'unnamed'
-  && new RegExp(`(?<![\\w-])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(text));
-
-/**
- * May the seat ask Dave this question (card seat-approval-checks, check 2)? Only the holder of re-program is ever refused. It is refused when
- * a builder waits on a seat word and the question names no waiting builder. { refuse, waiting: [{ lane, name, sid8 }], text }. Pure.
- */
-export function askBlockers({ nowMs, lanes = [], sessionId = '', question = '' }) {
-  if (!sessionId || sessionId !== seatHolder(lanes)) return { refuse: false, waiting: [], text: '' };
-  const waiting = builderLanes(lanes)
-    .filter((l) => l.state !== 'done' && !isParked(l, nowMs) && waitsOnSeat(l.note) && !QUEUED_WAIT.test(String(l.note)))
-    .map((l) => ({ lane: l.id, name: l.owner_name || 'unnamed', sid8: sid8(l.owner_session_id) }));
-  const unnamed = waiting.filter((w) => !namesBuilder(question, w));
-  const refuse = waiting.length > 0 && unnamed.length === waiting.length;
-  const list = unnamed.map((w) => `${w.name} #${w.sid8} (lane ${w.lane})`).join(', ');
-  let text = '';
-  if (refuse) text = `Do not ask Dave yet: ${list} ${unnamed.length > 1 ? 'wait' : 'waits'} on a seat word. Send that word first, or name a waiting builder in the question.`;
-  else if (unnamed.length) text = `Notice: ${list} also waits on a seat word.`;
-  return { refuse, waiting, text };
 }
 
 /** One row per builder (a lane with a holder, not the seat). */
@@ -590,25 +563,7 @@ async function loadInput(env, opts = {}) {
   };
 }
 
-/** ask-check --file <json>: exit 1 refused, 0 pass (also when not checked), 2 usage. Reads the board only. */
-function askCheckRun(args, env) {
-  if (args.length !== 2 || args[0] !== '--file') return { code: 2, out: '', err: `ask-check needs --file <question json>\n${USAGE}` };
-  const doc = readJson(args[1]);
-  const questions = doc?.tool_input?.questions ?? doc?.questions;
-  if (!Array.isArray(questions)) return { code: 2, out: '', err: 'seat-exceptions: the question file has no questions list' };
-  const words = [];
-  const walk = (v) => { if (typeof v === 'string') words.push(v); else if (v && typeof v === 'object') Object.values(v).forEach(walk); };
-  walk(questions);
-  const lanes = boardLanes(env);
-  if (!lanes) return { code: 0, out: 'ask-check not checked: the board could not be read, so the question passes', err: '' };
-  const nowMs = seam(env, 'SEAT_QUEUE_NOW') ? ms(env.SEAT_QUEUE_NOW) : Date.now();
-  const payloadSession = typeof doc.session_id === 'string' ? doc.session_id : '';
-  const sessionId = seam(env, 'SEAT_QUEUE_SESSION_ID') || env.CLAUDE_CODE_SESSION_ID || payloadSession;
-  const r = askBlockers({ nowMs, lanes, sessionId, question: words.join('\n') });
-  return { code: r.refuse ? 1 : 0, out: r.text || 'ask-check passed', err: '' };
-}
-
-const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name> | ask-check --file <json> | stats [--since <90m|6h|2d|ISO time>] [--json] | --watch [--interval S] [--max-ticks N]';
+const USAGE = 'usage: node scripts/coordination/seat-exceptions.mjs [--json] | resume | ack <row name> | stats [--since <90m|6h|2d|ISO time>] [--json] | --watch [--interval S] [--max-ticks N]';
 
 export const WATCH_REPEAT_MIN = 60;
 export const WATCH_CI_EVERY_MIN = 5;
@@ -721,9 +676,8 @@ export async function run(argv, env = process.env, emit = null) {
   let intervalS = null;
   let maxTicks = null;
   if (args[0] && !args[0].startsWith('--')) cmd = args.shift();
-  if (!['screen', 'resume', 'ack', 'stats', 'ask-check'].includes(cmd)) return { code: 2, out: '', err: `unknown command "${cmd.slice(0, 20)}"\n${USAGE}` };
+  if (!['screen', 'resume', 'ack', 'stats'].includes(cmd)) return { code: 2, out: '', err: `unknown command "${cmd.slice(0, 20)}"\n${USAGE}` };
   if (cmd === 'stats') return statsRun(args, env);
-  if (cmd === 'ask-check') return askCheckRun(args, env);
   if (cmd === 'screen') {
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--watch') { watch = true; args.splice(i--, 1); } else if (args[i] === '--interval' && i + 1 < args.length) { intervalS = Number(args[i + 1]); args.splice(i--, 2); } else if (args[i] === '--max-ticks' && i + 1 < args.length) { maxTicks = Number(args[i + 1]); args.splice(i--, 2); }
