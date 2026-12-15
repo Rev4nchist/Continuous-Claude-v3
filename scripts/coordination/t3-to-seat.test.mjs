@@ -14,10 +14,12 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isApproved } from './brief-header.mjs';
+import { markOldApprovals } from './t3-old-approvals.mjs';
 import { assertDaveReviewed, resolveSummary } from './t3-to-seat.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -156,5 +158,103 @@ describe('the real script (stops before any database connection)', () => {
   it('refuses both summary flags together', () => {
     const r = run([...base, '--file', '.claudedocs/adversarial/yes.md', '--summary', 'x', '--summary-file', '.claudedocs/adversarial/sum.md']);
     assert.equal(r.status, 1);
+  });
+});
+
+// Card t3-old-approvals: briefs approved under the old header rule (R2 of the t3-guard-send-flow review). The migration marks each
+// approved brief "old-approval"; the sender then refuses it until Dave changes the word back to yes by hand.
+describe('old approvals', () => {
+  const OLD = 'Dave-Reviewed: old-approval';
+  let dir;
+  const snapshot = (d) => Object.fromEntries(readdirSync(d).map((n) => [n, readFileSync(join(d, n), 'utf8')]));
+  const make = (files) => {
+    dir = mkdtempSync(join(tmpdir(), 't3o-'));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    return dir;
+  };
+  after(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
+
+  it('the sender refuses an old-approval header with exit 1 and says why, with no brief text', () => {
+    let msg = '';
+    try { assertDaveReviewed(brief(OLD)); } catch (e) { msg = e.message; assert.equal(e.exitCode, 1); }
+    assert.match(msg, /old rule/i);
+    assert.match(msg, /by hand/i);
+    assert.ok(!msg.includes(MARK));
+  });
+  it('the sender sends it again after Dave changes the word to yes by hand', () => {
+    assert.doesNotThrow(() => assertDaveReviewed(brief(OLD).replace('old-approval', 'yes')));
+  });
+  it('a dry run lists the approved briefs and writes nothing', () => {
+    const d = make({ 'a.md': brief('Dave-Reviewed: yes'), 'b.md': brief('Dave-Reviewed: pending') });
+    const before = snapshot(d);
+    const r = markOldApprovals(d, { apply: false });
+    assert.deepEqual(r.found, ['a.md']);
+    assert.deepEqual(r.changed, []);
+    assert.deepEqual(snapshot(d), before);
+  });
+  it('apply rewrites only the header word of each approved brief; the sender then refuses it', () => {
+    const body = `# Body ${MARK}\nDave-Reviewed: yes\n`;
+    const d = make({ 'a.md': `Kind: plan\nDave-Reviewed: yes\n\n${body}` });
+    const r = markOldApprovals(d, { apply: true });
+    assert.deepEqual(r.changed, ['a.md']);
+    const after1 = readFileSync(join(d, 'a.md'), 'utf8');
+    assert.equal(after1, `Kind: plan\n${OLD}\n\n${body}`);
+    assert.equal(isApproved(after1), false);
+    assert.equal(stopCode(() => assertDaveReviewed(after1)), 1);
+  });
+  it('keeps CRLF line ends, a byte order mark, a title line and trailing blanks', () => {
+    const crlf = '﻿# Plan\r\n\r\nKind: plan\r\nDave-Reviewed: yes  \r\n\r\nbody\r\n';
+    const d = make({ 'c.md': crlf });
+    markOldApprovals(d, { apply: true });
+    assert.equal(readFileSync(join(d, 'c.md'), 'utf8'), crlf.replace('Dave-Reviewed: yes  ', OLD));
+  });
+  it('leaves pending, headerless, two-review-line and summary files and non-md files byte for byte', () => {
+    const d = make({
+      'p.md': brief('Dave-Reviewed: pending'),
+      'none.md': '# Body only\nDave-Reviewed: yes\n',
+      'two.md': 'Kind: x\nDave-Reviewed: yes\nDave-Reviewed: pending\n\nbody\n',
+      'x-summary.md': 'one line\n',
+      'x-summary2.md': 'Dave-Reviewed: yes\n',
+      'note.txt': 'Dave-Reviewed: yes\n',
+      'ok.md': brief('Dave-Reviewed: yes'),
+    });
+    const before = snapshot(d);
+    const r = markOldApprovals(d, { apply: true });
+    assert.deepEqual(r.changed, ['ok.md']);
+    const after2 = snapshot(d);
+    for (const name of Object.keys(before)) if (name !== 'ok.md') assert.equal(after2[name], before[name], name);
+  });
+  it('a second apply changes nothing', () => {
+    const d = make({ 'a.md': brief('Dave-Reviewed: yes') });
+    markOldApprovals(d, { apply: true });
+    const once = snapshot(d);
+    const r = markOldApprovals(d, { apply: true });
+    assert.deepEqual(r.changed, []);
+    assert.deepEqual(snapshot(d), once);
+  });
+  it('leaves no temp file in the folder', () => {
+    const d = make({ 'a.md': brief('Dave-Reviewed: yes'), 'b.md': brief('Dave-Reviewed: yes') });
+    markOldApprovals(d, { apply: true });
+    assert.deepEqual(readdirSync(d).sort(), ['a.md', 'b.md']);
+  });
+  it('runs once: a second apply with the same ledger refuses, so a yes Dave typed by hand stays', () => {
+    const d = make({ 'a.md': brief('Dave-Reviewed: yes') });
+    const ledger = join(tmpdir(), `t3o-ledger-${process.pid}-a.json`);
+    markOldApprovals(d, { apply: true, ledger });
+    assert.deepEqual(JSON.parse(readFileSync(ledger, 'utf8')).changed, ['a.md']);
+    writeFileSync(join(d, 'a.md'), brief(OLD).replace('old-approval', 'yes'));
+    const handApproved = readFileSync(join(d, 'a.md'), 'utf8');
+    assert.equal(stopCode(() => markOldApprovals(d, { apply: true, ledger })), 1);
+    assert.equal(readFileSync(join(d, 'a.md'), 'utf8'), handApproved);
+    rmSync(ledger, { force: true });
+  });
+  it('a dry run with a ledger present still lists and writes nothing', () => {
+    const d = make({ 'a.md': brief('Dave-Reviewed: yes') });
+    const ledger = join(tmpdir(), `t3o-ledger-${process.pid}-b.json`);
+    writeFileSync(ledger, '{}');
+    const r = markOldApprovals(d, { apply: false, ledger });
+    assert.deepEqual(r.found, ['a.md']);
+    assert.equal(readFileSync(join(d, 'a.md'), 'utf8'), brief('Dave-Reviewed: yes'));
+    rmSync(ledger, { force: true });
   });
 });
