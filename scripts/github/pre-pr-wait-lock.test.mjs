@@ -14,7 +14,15 @@
 //   W8   a refused grant, a timeout or a lock error leaves the lane and the seat silent (T8)
 //   W9   a plain run (no --wait-lock) writes lane lines
 //   W10  END FAIL or an ERROR exit writes a lane line that says push (T7), or writes none (T8)
-//   W11  a lock error in warn mode starts the run with no START line (T6)
+//   W11  a lock error in warn mode starts the run with no START line (T6), or returns no held run so no END line follows
+//   W14  a lock error in warn mode skips the fork/main re-read
+//   W15  a plain run in warn mode gets a held run or a lane line
+//   W16  the START text is one the wrap table does not count as open, or END and VOID do not close it
+//   W17  a refusal before the wait is silent on the lane and the seat; a pass writes a line
+//   W18  a git error from the ancestor check reads as "does not contain"
+//   W19  readMainTip reads a failed fetch, a bad ref or a short answer as a tip, or refuses a 64 hex name
+//   W20  a timed-out grant leaves the lane silent
+//   W21  main() does not build the reporter first, use prepareWait, or report an early stop (wiring)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as prePr from './pre-pr.mjs';
@@ -151,12 +159,13 @@ test('W10: END FAIL and an ERROR exit each write one END line with no push text'
 test('W12: why a head is new: first, same, merge of main, new commits, rewritten', async () => {
   const { whyNewHead } = await wait();
   const gitOf = ({ ancestor = true, ownCommits = '' }) => (args) => (args[0] === 'merge-base' ? { status: ancestor ? 0 : 1, stdout: '' } : { status: 0, stdout: ownCommits });
-  const why = (lastHead, git = gitOf({})) => whyNewHead({ lastHead, head: 'b', git });
+  const why = (lastHead, git = gitOf({})) => whyNewHead({ lastHead, head: B, git });
   assert.equal(why(null), 'first');
-  assert.equal(why('b'), 'same-head');
-  assert.equal(why('a'), 'merge-main');
-  assert.equal(why('a', gitOf({ ownCommits: 'c0ffee\n' })), 'new-commits');
-  assert.equal(why('a', gitOf({ ancestor: false })), 'rewritten');
+  assert.equal(why(B), 'same-head');
+  assert.equal(why(A), 'merge-main');
+  assert.equal(why(A, gitOf({ ownCommits: 'c0ffee\n' })), 'new-commits');
+  assert.equal(why(A, gitOf({ ancestor: false })), 'rewritten');
+  assert.equal(why('--output=x'), 'first', 'a log value that is no object name never reaches git');
 });
 
 test('W13: the START row names why the head is new', async () => {
@@ -165,9 +174,111 @@ test('W13: the START row names why the head is new', async () => {
   assert.equal(calls.find((c) => c[0] === 'log' && c[1].event === 'start')[1].why, 'merge-main');
 });
 
-test('W11: a lock error in warn mode starts the run and reports START with the reason', async () => {
-  const r = await take({ lockOpts: { error: new Error('store gone'), mode: 'warn' } });
-  assert.deepEqual(r.exits, []);
-  assert.deepEqual(r.events.map((e) => e.word), ['START']);
-  assert.match(r.events[0].note ?? '', /no run lock/);
+test('W11: a lock error in warn mode starts the run, reports START, and returns a run that reports its END', async () => {
+  const calls = [];
+  const events = [];
+  const held = await prePr.takeRunLock({
+    bodyPath: 'body.md', wait: true, factsOf: () => ({ head: 'ccccccc3', heavy: false }),
+    lock: fakeLock(calls, { error: new Error('store gone'), mode: 'warn' }), say: () => {}, install: () => {}, exit: () => {}, sleep: async () => {}, pid: 101,
+    watch: { report: (e) => events.push(e), tip: { before: A, read: () => A } },
+  });
+  assert.deepEqual(events.map((e) => e.word), ['START']);
+  assert.match(events[0].note ?? '', /no run lock/);
+  // main() writes the END only for a run it holds: START with no END would stay open on the lane and the seat's stall check.
+  assert.ok(held, 'a run that reported START returns a held run, so reportRunEnd runs');
+  assert.equal(typeof held.onPhase, 'function');
+  assert.doesNotThrow(() => held.onPhase('test'));
+});
+
+test('W14: a lock error in warn mode still reads fork/main again; a moved main stops the run (VOID, 75, no START)', async () => {
+  const calls = [];
+  const events = [];
+  const exits = [];
+  await prePr.takeRunLock({
+    bodyPath: 'body.md', wait: true, factsOf: () => ({ head: 'ccccccc3', heavy: false }),
+    lock: fakeLock(calls, { error: new Error('store gone'), mode: 'warn' }), say: () => {}, install: () => {}, exit: (c) => exits.push(c), sleep: async () => {}, pid: 101,
+    watch: { report: (e) => events.push(e), tip: { before: A, read: () => B } },
+  });
+  assert.deepEqual(exits, [75]);
+  assert.deepEqual(events.map((e) => e.word), ['VOID']);
+  assert.match(events[0].reason, /moved/);
+});
+
+test('W15: a plain run in warn mode with a lock error returns no held run and writes no lane line', async () => {
+  const events = [];
+  const held = await prePr.takeRunLock({
+    bodyPath: 'body.md', wait: false, factsOf: () => ({ head: 'ccccccc3', heavy: false }),
+    lock: fakeLock([], { error: new Error('store gone'), mode: 'warn' }), say: () => {}, install: () => {}, exit: () => {}, sleep: async () => {}, pid: 101,
+  });
+  assert.equal(held, undefined);
+  assert.deepEqual(events, []);
+});
+
+test('W16: the START text of the script is one the wrap table counts as an open run, and END or VOID closes it', async () => {
+  const { noteText } = await wait();
+  const { noteSignals } = await import('../coordination/wrap-all-table.mjs');
+  const at = new Date('2026-12-15T22:00:00Z');
+  assert.equal(noteSignals(noteText({ word: 'START', head: 'abc12345', now: at })).prePrOpen, true, 'a START with no END is open');
+  const both = `${noteText({ word: 'START', head: 'abc12345', now: at })} ${noteText({ word: 'END', result: 'PASS', head: 'abc12345', now: at })}`;
+  assert.equal(noteSignals(both).prePrOpen, false);
+});
+
+test('W17: before the wait, a refusal reports VOID to the lane and the seat; a pass writes nothing and returns the watch', async () => {
+  const { prepareWait } = await wait();
+  const gitOf = (status) => (args) => (args[0] === 'merge-base' ? { status, stdout: '' } : { status: 0, stdout: '' });
+  const make = (status, tip = A) => {
+    const events = [];
+    const report = (e) => events.push(e);
+    const r = prepareWait({ git: gitOf(status), fetch: () => ({ state: 'ok' }), readTip: () => tip, head: 'ccccccc3', report });
+    return { r, events, report };
+  };
+  const missing = make(1);
+  assert.match(missing.r.refused, /merge fork\/main/);
+  assert.deepEqual(missing.events.map((e) => e.word), ['VOID']);
+  assert.match(missing.events[0].reason, /merge fork\/main/);
+  const unread = make(0, null);
+  assert.match(unread.r.refused, /could not be read/);
+  assert.deepEqual(unread.events.map((e) => e.word), ['VOID']);
+  const ok = make(0);
+  assert.equal(ok.r.refused, null);
+  assert.deepEqual(ok.events, [], 'a pass writes no line: the START comes at the grant');
+  assert.equal(ok.r.watch.tip.before, A);
+  assert.equal(ok.r.watch.report, ok.report);
+  assert.equal(ok.r.watch.tip.read(), A);
+});
+
+test('W18: a git error (exit 128) from the ancestor check is "could not be read", not "does not contain"', async () => {
+  const { prepareWait } = await wait();
+  const git = (args) => (args[0] === 'merge-base' ? { status: 128, stdout: '' } : { status: 0, stdout: '' });
+  const r = prepareWait({ git, fetch: () => ({ state: 'ok' }), readTip: () => A, head: 'ccccccc3', report: () => {} });
+  assert.match(r.refused, /could not be read/);
+  assert.doesNotMatch(r.refused, /merge fork\/main/);
+});
+
+test('W19: readMainTip returns null for a failed fetch, a bad ref and a short answer, and takes a 40 or 64 hex name', async () => {
+  const { readMainTip } = await wait();
+  const rev = (status, stdout) => () => ({ status, stdout });
+  const read = (fetch, git) => readMainTip({ git, fetch: () => fetch });
+  assert.equal(read({ state: 'failed' }, rev(0, `${A}\n`)), null);
+  assert.equal(read({ state: 'ok' }, rev(128, '')), null);
+  assert.equal(read({ state: 'ok' }, rev(0, 'abc\n')), null);
+  assert.equal(read({ state: 'ok' }, rev(0, `${A}\n`)), A);
+  const long = 'a'.repeat(64);
+  assert.equal(read({ state: 'ok' }, rev(0, `${long}\n`)), long);
+  assert.equal(readMainTip({ git: rev(0, `${A}\n`), fetch: () => { throw new Error('boom'); } }), null);
+});
+
+test('W20: a grant that timed out reports VOID and exits 75', async () => {
+  const r = await take({ lockOpts: { grant: { granted: false, timedOut: true, lines: [], file: null, mode: 'grant' } } });
+  assert.deepEqual(r.exits, [75]);
+  assert.deepEqual(r.events.map((e) => e.word), ['VOID']);
+});
+
+test('W21: main() builds the reporter and the refusal before the wait (wiring)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('./pre-pr.mjs', import.meta.url), 'utf8');
+  const main = src.slice(src.indexOf('async function main'));
+  assert.match(main, /prepareWait\(/, 'main() uses prepareWait before the wait');
+  assert.ok(main.indexOf('laneReporter(') < main.indexOf('summaryBeforeLock('), 'the reporter exists before the early stops');
+  assert.match(main, /earlyFail[\s\S]{0,400}word: 'VOID'/, 'an early stop on a --wait-lock run reports VOID');
 });
