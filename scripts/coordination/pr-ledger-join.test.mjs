@@ -284,3 +284,22 @@ describe('the findings of the CLI review', () => {
     assert.deepEqual(join(f, ['--lands', '2']).doc.rows.map((r) => r.pr), [11, 12]);
   });
 });
+
+describe('the unreadable transcript count', () => {
+  it('16: a transcript that cannot be read is counted in the baseline and in the printed summary, and the run still succeeds', () => {
+    const f = fixture();
+    fs.mkdirSync(path.join(f.transcripts, 'folder-named.jsonl')); // readFileSync throws on it, as on a file too big for one string
+    const { doc, byPr, stdout } = join(f);
+    assert.equal(doc.sources.asks.unreadable, 1);
+    assert.match(stdout, /asks: read \d+, matched \d+ of \d+ lands; unreadable transcripts: 1/);
+    assert.equal(byPr[11].asks.count, 2); // the readable transcripts still join
+    assert.ok(!JSON.stringify(doc).includes('folder-named') && !stdout.includes('folder-named'), 'no file name reaches the output');
+  });
+
+  it('16b: with every transcript readable the count is 0, and the other sources have no such field', () => {
+    const { doc, stdout } = join(fixture());
+    assert.equal(doc.sources.asks.unreadable, 0);
+    assert.match(stdout, /unreadable transcripts: 0/);
+    assert.equal('unreadable' in doc.sources.runs, false);
+  });
+});
