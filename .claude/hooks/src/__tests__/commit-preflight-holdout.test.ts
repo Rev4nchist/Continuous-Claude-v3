@@ -144,4 +144,17 @@ describe('CH: the default staged reader', () => {
     stage(w.repo, 'euro.txt', `${'€'.repeat(600_000)}\n`);
     expect(stagedHoldoutCount(w.repo, w.mainRoot)).toBe('too-large');
   });
+
+  it('CH11: the reader works in a process that is already old, as a late test worker is (card deny-guard-deadline)', () => {
+    // Breaks when: the git limit counts from process start outside the hook, so git gets 1 ms and the read is silent.
+    const w = world(GOOD);
+    stage(w.repo, 'p.txt', `+ ${CID}\n`);
+    const realUptime = process.uptime;
+    process.uptime = () => 600;
+    try {
+      expect(stagedHoldoutCount(w.repo, w.mainRoot)).toBe(1);
+    } finally {
+      process.uptime = realUptime;
+    }
+  });
 });

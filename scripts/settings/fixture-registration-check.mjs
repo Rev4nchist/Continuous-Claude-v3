@@ -29,6 +29,11 @@ export const KNOWN_GAPS = [
     tool_name: null,
     reason: 'unregistered on purpose (commit ee2b14e1, "stop new installs registering the unvetted coderabbit-guard"); delete this entry if the hook is registered again',
   },
+  {
+    hook: 't3-advisory-guard',
+    tool_name: null,
+    reason: 'registered only in the T3 settings (.claude-sub2/settings.json), which Dave installs by hand, never in the template; delete this entry if the template registers it',
+  },
 ];
 
 const posix = (p) => String(p).replace(/\\/g, '/');
