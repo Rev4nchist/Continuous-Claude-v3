@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -31,40 +30,6 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).parent))
 
 from knowledge_tree import generate_tree
-
-# os.replace tries before a Windows reader that holds the file open wins.
-_REPLACE_TRIES = 8
-
-
-def _atomic_write_json(path: Path, obj: Any) -> None:
-    """Write obj as JSON so a reader never sees a partial file.
-
-    Fill a temp file in the same folder, flush it to disk, then swap it in
-    with os.replace. On any error the temp file is removed and the old file
-    stays as it was. Windows refuses the swap while a reader holds the file
-    open, so retry a few times before giving up.
-    """
-    text = json.dumps(obj, indent=2, ensure_ascii=False)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        for attempt in range(_REPLACE_TRIES):
-            try:
-                os.replace(tmp_name, path)
-                return
-            except PermissionError:
-                if attempt == _REPLACE_TRIES - 1:
-                    raise
-                time.sleep(0.02 * (attempt + 1))
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
 
 
 def get_tree_path(project_dir: str) -> Path:
@@ -128,7 +93,7 @@ def regenerate_tree(project_dir: str) -> dict[str, Any] | None:
         tree_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Write tree
-        _atomic_write_json(tree_path, tree)
+        tree_path.write_text(json.dumps(tree, indent=2, ensure_ascii=False), encoding='utf-8')
 
         return tree
     except Exception as e:
@@ -168,7 +133,10 @@ def invalidate_tree(project_dir: str) -> bool:
     existing["_invalidated_at"] = invalidated_at
 
     try:
-        _atomic_write_json(tree_path, existing)
+        tree_path.write_text(
+            json.dumps(existing, indent=2, ensure_ascii=False),
+            encoding='utf-8',
+        )
         return True
     except OSError:
         return False
