@@ -12,7 +12,13 @@
 //   P7  a withdrawn advisory adds a block
 //   P8  two spellings of one PyPI name make two records
 //   P9  reviewed (not malware) advisories still add records
-//   P10 the npm path changes
+//   P10 the npm path blocks a whole package for one bad version, or stops reading a withdrawn npm row
+//   N1  a curated npm record loses a version or its reason when an advisory adds versions
+//   N2  a whole npm record is narrowed by an exact row, or a whole row does not set blocked_all on a version record
+//   N3  an open or two-sided npm range is stored or promoted, or dropped with no log line
+//   N4  two exact rows lose a version, or the same version is stored twice
+//   N5  a whole row and an exact row of one package give versions only, or the name keeps its case
+//   N6  a second npm run changes the file again
 //   P11 a second run changes the file again
 //   P12 a failed page exits 0
 //   P13 --only pypi still reads or writes npm
@@ -161,7 +167,7 @@ test('P9 reviewed advisories are not asked and make no record', () => {
   assert.doesNotMatch(r.asked, /type=reviewed/);
 });
 
-test('P10 npm output is unchanged', () => {
+test('P10 npm: a whole-package row blocks all, one version blocks that version, a withdrawn npm row still counts', () => {
   const curated = { blocked_versions: ['3.3.6'], reason: 'curated' };
   const feed = [
     advisory('GHSA-n1', 'npm', [['evil-npm', '>= 0']]),
@@ -172,9 +178,69 @@ test('P10 npm output is unchanged', () => {
   const r = run({ npm: { 'event-stream': curated, 'listed-npm': { blocked_versions: ['1.0.0'] } } }, { npm: feed });
   assert.deepEqual(r.list.npm['event-stream'], curated, r.log);
   assert.equal(r.list.npm['evil-npm'].blocked_all, true);
-  assert.equal(r.list.npm['listed-npm'].blocked_all, true);
-  assert.equal(r.list.npm['one-version-npm'].blocked_all, true);
+  assert.deepEqual(r.list.npm['listed-npm'].blocked_versions, ['1.0.0', '1.2.3'], r.log);
+  assert.notEqual(r.list.npm['listed-npm'].blocked_all, true);
+  assert.deepEqual(r.list.npm['one-version-npm']?.blocked_versions, ['9.9.9'], r.log);
+  assert.notEqual(r.list.npm['one-version-npm']?.blocked_all, true);
   assert.equal(r.list.npm['pulled-npm']?.blocked_all, true, 'npm reads a withdrawn advisory as main does');
+});
+
+// N1 to N6: the npm merge rule (card blocklist-npm-feed, PR 1). The feed is still read as before: the newest page only.
+const npm = (id, rows, extra) => advisory(id, 'npm', rows, extra);
+
+test('N1 a curated npm record gains the exact versions of an advisory and keeps its reason', () => {
+  const stream = { blocked_versions: ['3.3.6'], reason: 'curated', date: '2018-11-26', advisory: 'https://example.invalid/a' };
+  const r = run({ npm: { 'event-stream': stream } }, { npm: [npm('GHSA-n21', [['event-stream', '= 3.3.7'], ['event-stream', '= 3.3.8']])] });
+  assert.deepEqual(r.list.npm['event-stream'], { ...stream, blocked_versions: ['3.3.6', '3.3.7', '3.3.8'] }, r.log);
+});
+
+test('N2 a record that blocks all stays whole; a whole row on a version record sets blocked_all and keeps the curated reason', () => {
+  const all = { blocked_all: true, reason: 'curated all' };
+  const some = { blocked_versions: ['1.0.0'], reason: 'curated some' };
+  const r = run({ npm: { all, some } }, { npm: [npm('GHSA-n22', [['all', '= 3.0.0'], ['some', '> 0']])] });
+  assert.deepEqual(r.list.npm.all, all, r.log);
+  assert.equal(r.list.npm.some.blocked_all, true);
+  assert.equal(r.list.npm.some.reason, 'curated some');
+});
+
+test('N3 an open or two-sided npm range is named and never stored or promoted', () => {
+  const kept = { blocked_versions: ['1.0.0'], reason: 'curated' };
+  const r = run({ npm: { kept } }, { npm: [
+    npm('GHSA-n23', [['open-from', '>= 1.0.0']]),
+    npm('GHSA-n23b', [['two-sided', '>= 1.0.0, < 2.0.0']]),
+    npm('GHSA-n23c', [['kept', '>= 5.0.0']]),
+    npm('GHSA-n23d', [['bad-all', '> 0']]),
+  ] });
+  assert.equal(r.list.npm['bad-all']?.blocked_all, true, r.log);
+  assert.equal(r.list.npm['open-from'], undefined, r.log);
+  assert.equal(r.list.npm['two-sided'], undefined, r.log);
+  assert.deepEqual(r.list.npm.kept, kept);
+  assert.match(r.log, /\[SKIPPED-RANGE\] npm open-from/);
+  assert.match(r.log, /\[SKIPPED-RANGE\] npm two-sided/);
+});
+
+test('N4 two exact rows give two versions, and the same version twice is stored once', () => {
+  const r = run({}, { npm: [
+    npm('GHSA-n24', [['pair-pkg', '= 1.0.0'], ['pair-pkg', '= 1.0.1']]),
+    npm('GHSA-n24b', [['pair-pkg', '= 1.0.1']]),
+  ] });
+  assert.deepEqual(r.list.npm['pair-pkg']?.blocked_versions, ['1.0.0', '1.0.1'], r.log);
+  assert.notEqual(r.list.npm['pair-pkg'].blocked_all, true);
+});
+
+test('N5 a package with a whole row and an exact row in one run is blocked whole; the name is stored in lower case', () => {
+  const r = run({}, { npm: [npm('GHSA-n25', [['Mixed-Pkg', '= 2.0.0'], ['Mixed-Pkg', '>= 0']])] });
+  assert.equal(r.list.npm['mixed-pkg']?.blocked_all, true, r.log);
+  assert.equal(r.list.npm['Mixed-Pkg'], undefined);
+});
+
+test('N6 a second npm run leaves the file as it is', () => {
+  const feeds = { npm: [npm('GHSA-n26', [['one-ver', '= 4.4.4']]), npm('GHSA-n26b', [['evil-npm', '>= 0']])] };
+  const first = run({}, feeds);
+  assert.deepEqual(first.list.npm['one-ver']?.blocked_versions, ['4.4.4'], first.log);
+  const second = run({}, feeds, { tree: first.root });
+  assert.equal(second.status, 0, second.log);
+  assert.equal(second.text, first.text);
 });
 
 test('P11 a second run leaves the file as it is', () => {
