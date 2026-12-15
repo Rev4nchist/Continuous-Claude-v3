@@ -5,13 +5,15 @@ import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { judge, type JudgeOpts, type Verdict } from '../shared/shell-judge.js';
 import { BASH_KINDS_NOTE, BASH_KINDS_EXTRA, PWSH_KINDS } from '../shared/shell-ast.js';
+import { ROW_WALKER_BUDGET_MS } from './helpers/walker-budget.js';
 
 vi.setConfig({ testTimeout: 60000 });
 
 // Stand-in for a guard's entry test: trigger programs, guarded verbs, and the dynamic-call signs of note 02 section 2.
 const ENTRY = (t: string): boolean => /\b(git|gh|cr|coderabbit|git-safe|git-for|land-pr|push|review|pulls|iex|Invoke-Expression|Start-Process|cmd|bash|sh|pwsh|powershell)\b|\bpr\s+(create|merge)\b|(^|\s)&\s|-EncodedCommand/i.test(t);
 type D = 'bash' | 'pwsh' | 'unknown';
-const J = (t: string, d: D = 'bash', o?: JudgeOpts): Promise<Verdict> => judge(t, d, ENTRY, o);
+// Every row reads with the row budget; a row that passes timeoutMs keeps its own value.
+const J = (t: string, d: D = 'bash', o?: JudgeOpts): Promise<Verdict> => judge(t, d, ENTRY, { timeoutMs: ROW_WALKER_BUDGET_MS, ...o });
 const deny = async (t: string, rule: string, d: D = 'bash', o?: JudgeOpts): Promise<Verdict> => {
   const r = await J(t, d, o);
   assert.equal(r.verdict, 'deny', `${t} -> ${JSON.stringify(r)}`);
