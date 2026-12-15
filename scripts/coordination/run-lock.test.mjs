@@ -669,7 +669,7 @@ test('list prints the mode, each live lock and any unlocked run', async () => {
   assert.match(out.lines.join('\n'), /UNLOCKED RUN seen/);
 });
 
-test('the caveat about a move of main is in every output: granted, waiting and warn', async () => {
+test('the caveat about a move of HEAD (not of main, V7.11) is in every output: granted, waiting and warn', async () => {
   const granted = setup();
   granted.mode('grant');
   live(granted, 100);
@@ -682,7 +682,10 @@ test('the caveat about a move of main is in every output: granted, waiting and w
   live(warn, 100);
   const c = await acquire({ kind: 'pre-pr', pid: 100, holder: 't' }, warn.d);
   for (const r of [a, b, c]) assert.ok(r.lines.includes(CAVEAT), r.lines.join('\n'));
-  assert.match(CAVEAT, /not safe from a move of main/);
+  // pre-pr.mjs pins the base commit once after the fetch (V7.11), so a move of main fails nothing. git:stable fails on a move of HEAD.
+  assert.match(CAVEAT, /not safe from a move of HEAD/);
+  assert.match(CAVEAT, /move of main does not fail it/);
+  assert.doesNotMatch(CAVEAT, /fails a CodeRabbit CLI run if main moves/);
 });
 
 test('a refusal names the reason and the earliest time to try again', async () => {

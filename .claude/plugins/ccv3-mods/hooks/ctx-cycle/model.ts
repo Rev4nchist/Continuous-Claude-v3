@@ -46,6 +46,8 @@ export type CycleRecord = {
   phaseAt: number
   loadToken: string
   askedAt?: number
+  /** The level before the question was drawn. An unanswered question goes back to it, so the question comes again (card ctx-cycle-failed-unmute). */
+  prevLevel?: AskLevel
   tapAt?: number
   handoffTurns?: number
   /** The id of the turn that began with the handoff text. Only that turn is the answer. Unset until it starts. */
@@ -88,6 +90,18 @@ export const DEADLINE_MS: Readonly<Record<ActivePhase, number>> = {
 
 /** Where a phase goes when its deadline passes: an unanswered question goes back to idle; every other phase fails. */
 export const onDeadline = (phase: ActivePhase): Phase => (phase === 'asking' ? 'idle' : 'failed')
+
+/**
+ * A question nobody answered: the record goes to idle with the level it had before the question, so the next answer turn can ask again.
+ * "Not now" is an answer and keeps the level (index.ts). Before this card the level stayed raised and the mod stayed silent until 70 percent.
+ */
+export const afterNoAnswer = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, level: rec.prevLevel ?? 0, prevLevel: undefined })
+
+/**
+ * A failed record on a later answer turn: idle, the reason cleared, the level kept. Before this card only a session start ended a failed cycle,
+ * so a failure at 12:39 left the mod silent at 71 percent until the next reload (findings of 12-15).
+ */
+export const afterFailed = (rec: CycleRecord, now: number): CycleRecord => ({ ...rec, phase: 'idle', phaseAt: now, failReason: undefined })
 
 export const STALE_MS = 30 * 60_000
 
