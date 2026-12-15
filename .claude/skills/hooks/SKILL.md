@@ -10,15 +10,14 @@ metadata:
 When working with files in `.claude/hooks/`:
 
 ## Pattern
-Shell wrapper (.sh) → TypeScript (.ts) via `npx tsx`
+TypeScript source in `.claude/hooks/src/<name>.ts` builds to `.claude/hooks/dist/<name>.mjs`. Claude Code runs the built file with `node`. No shell wrapper and no `tsx` run at hook time.
 
-## Shell Wrapper Template
-```bash
-#!/bin/bash
-set -e
-cd "$CLAUDE_PROJECT_DIR/.claude/hooks"
-cat | npx tsx <handler>.ts
+## Build and Run
+```powershell
+Set-Location -LiteralPath '<repo>\.claude\hooks'
+npm run build
 ```
+The build script is `npm run build` in `.claude/hooks`. It takes a lock, so two builds do not race. Run it in the repo, never in `~/.claude/hooks`. Registration (below) points `node` at `dist/<name>.mjs`.
 
 ## TypeScript Handler Pattern
 ```typescript
@@ -49,9 +48,9 @@ async function main() {
 - **Stop** - When agent finishes
 
 ## Testing
-Test hooks manually:
-```bash
-echo '{"type": "resume"}' | .claude/hooks/session-start-continuity.sh
+Test a hook manually: build it, then pipe a real payload into the built file:
+```powershell
+Get-Content payload.json -Raw | node .claude/hooks/dist/<name>.mjs
 ```
 
 A bare worktree gets `pg` through the shared resolver (scripts/lib/resolve-deps.mjs) and NODE_PATH. The shared store link (`.claude/worktrees/node_modules`) serves vitest, the hooks build and the bins from every nested worktree. Run `node scripts/worktree/shared-deps.mjs --check` in the primary. The one-time `--apply` needs Dave's yes. Run it in the primary, never in a worktree. pre-pr names a missing package in one ENV line.
@@ -71,7 +70,8 @@ Add hooks to `.claude/settings.json`:
       "matcher": ["pattern"],  // Optional
       "hooks": [{
         "type": "command",
-        "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook.sh"
+        "command": "node",
+        "args": ["{{CLAUDE_HOME}}/hooks/dist/hook.mjs"]
       }]
     }]
   }
