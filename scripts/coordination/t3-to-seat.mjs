@@ -137,7 +137,7 @@ export function assertNoListedId(primary, texts, read = readIdList) {
 
 /**
  * The Dave-Reviewed gate. The header (brief-header.mjs, the same rule as the guard of the T3 seat) must hold exactly one
- * line `Dave-Reviewed: yes` (case as written; trailing blanks and a CR allowed) and no other Dave-Reviewed line. A line in
+ * line `Dave-Reviewed: yes` (case as written; trailing blanks and CRLF line ends allowed) and no other Dave-Reviewed line. A line in
  * the body does not count. The message names no text of the brief.
  */
 export function assertDaveReviewed(text) {
