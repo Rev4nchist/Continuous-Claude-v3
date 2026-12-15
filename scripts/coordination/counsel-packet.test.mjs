@@ -289,7 +289,7 @@ test('P15: a Suggested batch of a guard card and a plan card splits into one pac
 test('P16: an unknown lens or a card id with a path part is refused', async () => {
   const r = rig();
   try {
-    const lens = await buildPacket({ cards: ['alpha'], lens: 'Architecture and plan (Recommended)', depth: 'Full diff inline' }, r.deps);
+    const lens = await buildPacket({ cards: ['alpha'], lens: 'Architecture plan', depth: 'Full diff inline' }, r.deps);
     assert.equal(lens.ok, false);
     assert.match(lens.error, /lens/);
     for (const id of ['a/../../x', '..', 'a\\b', 'x y']) {

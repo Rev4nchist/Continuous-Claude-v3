@@ -202,5 +202,5 @@ async function main(argv) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(`counsel-candidates: ${String(e.message).split('\n')[0]} (git failed: no candidates were read)`); process.exitCode = 2; });
+  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(`counsel-candidates: ${String(e.message).split('\n')[0]}`); process.exitCode = 2; });
 }

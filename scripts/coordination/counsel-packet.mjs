@@ -4,7 +4,7 @@
  * The script, not the model, inlines the diff, so no diff text passes through model output.
  *
  * Usage: node scripts/coordination/counsel-packet.mjs --choice <choice.json>
- *        node scripts/coordination/counsel-packet.mjs --mark-sent   (turns the prepared rows of the newest build into sent rows)
+ *        node scripts/coordination/counsel-packet.mjs --mark-sent [<packet name> ...]   (turns the prepared rows of the newest build, or the named packets, into sent rows; the row keeps the build time)
  *   choice.json: { cards: [card ids], lens: "Suggested" | "Red team" | "Code and tests" | "Architecture and plan", depth: "Full diff inline" | "Risk files only" | "Summary and file list" | "Plan and evidence only" }
  * It prints progress lines and ends with one paste line per packet: /counsel <full path>. Exit 0 when it wrote a packet, 1 when it refused, 2 for a usage error.
  *
@@ -26,6 +26,9 @@ const DOC_FILE = /\.md$|^docs\//;
 const KIND = { 'Red team': 'redteam', 'Code and tests': 'redteam', 'Architecture and plan': 'plan', Premortem: 'premortem' };
 
 const LENSES = ['Suggested', ...Object.keys(KIND)];
+const DEPTHS = ['Full diff inline', 'Risk files only', 'Summary and file list', 'Plan and evidence only'];
+/** An option label of the skill as the choice value: no "(Recommended)" ending, "Suggested per card" is "Suggested". */
+const normOption = (s) => String(s ?? '').replace(/\s*\(Recommended\)\s*$/i, '').trim().replace(/^Suggested per card$/i, 'Suggested');
 const CARD_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 /** The return kind of one card under the chosen lens. */
 const kindOfCard = (card, choice) => KIND[choice.lens === 'Suggested' ? (card.lens ?? 'Code and tests') : choice.lens] ?? 'redteam';
@@ -104,7 +107,9 @@ export async function buildPacket(choice, deps) {
   const fail = (error) => ({ ok: false, error, files: [], pasteLines: [] });
   const ids = choice.cards ?? [];
   if (!ids.length) return fail('no cards chosen');
+  choice = { ...choice, lens: normOption(choice.lens), depth: normOption(choice.depth) };
   if (!LENSES.includes(choice.lens)) return fail(`unknown lens: ${String(choice.lens).slice(0, 60)}`);
+  if (!DEPTHS.includes(choice.depth)) return fail(`unknown depth: ${String(choice.depth).slice(0, 60)}`);
   const badId = ids.find((id) => typeof id !== 'string' || !CARD_ID.test(id));
   if (badId !== undefined) return fail(`bad card id: ${String(badId).slice(0, 60)}`);
   const cards = [];
@@ -129,8 +134,11 @@ export async function buildPacket(choice, deps) {
     if (Buffer.byteLength(probe.text) > cap && list.length > 1) for (const c of list) groups.push({ k, cards: [c] });
     else groups.push({ k, cards: list });
   }
-  const packets = groups.map((g) => {
-    const name = nameFor(slugFor(g.cards, g.k));
+  const usedNames = new Set();
+  const packets = groups.map((g, gi) => {
+    let name = nameFor(slugFor(g.cards, g.k));
+    if (usedNames.has(name)) name = name.replace(/-packet\.md$/, `-${gi + 1}-packet.md`);
+    usedNames.add(name);
     let r = render(g.cards, choice, { name, label }, { riskOnly: false });
     if (Buffer.byteLength(r.text) > cap) r = render(g.cards, choice, { name, label }, { riskOnly: true });
     return { name, cards: g.cards, ...r };
@@ -173,7 +181,7 @@ export async function buildPacket(choice, deps) {
 }
 
 /** Turn the prepared rows of the newest build into "sent" rows. The rows of one build share their time. */
-export function markSent(sendsFile, now) {
+export function markSent(sendsFile, now, names = []) {
   if (!existsSync(sendsFile)) return { ok: false, error: 'no send record' };
   const rows = [];
   for (const line of readFileSync(sendsFile, 'utf8').split('\n')) {
@@ -182,9 +190,9 @@ export function markSent(sendsFile, now) {
   }
   const sent = new Set(rows.filter((r) => r.state === 'sent' && r.packet).map((r) => r.packet));
   const waiting = rows.filter((r) => r.state === 'prepared' && r.packet && !sent.has(r.packet));
-  if (!waiting.length) return { ok: false, error: 'no prepared packet waits for a paste' };
-  const newest = waiting[waiting.length - 1].at;
-  const marks = waiting.filter((r) => r.at === newest).map((r) => ({ ...r, state: 'sent', at: now.toISOString() }));
+  const pick = names.length ? waiting.filter((r) => names.includes(r.packet)) : waiting.filter((r) => r.at === waiting[waiting.length - 1]?.at);
+  if (!pick.length) return { ok: false, error: names.length ? 'none of the named packets waits for a paste' : 'no prepared packet waits for a paste' };
+  const marks = pick.map((r) => ({ ...r, state: 'sent', sentAt: now.toISOString() }));
   appendFileSync(sendsFile, marks.map((r) => `${JSON.stringify(r)}\n`).join(''));
   return { ok: true, packets: marks.map((r) => r.packet) };
 }
@@ -235,7 +243,7 @@ const realSecretScan = (file) => {
 
 async function main(argv) {
   if (argv.includes('--mark-sent')) {
-    const res = markSent(path.join(homedir(), '.claude', 'state', 'counsel', 'sends.jsonl'), new Date());
+    const res = markSent(path.join(homedir(), '.claude', 'state', 'counsel', 'sends.jsonl'), new Date(), argv.filter((a) => a.endsWith('-packet.md')));
     if (!res.ok) { console.error(`counsel-packet: ${res.error}`); return 1; }
     console.log(`marked as sent: ${res.packets.join(', ')}`);
     return 0;
