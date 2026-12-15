@@ -764,6 +764,14 @@ describe('D1 Agent: a closed field list, closed agent types and models', () => {
     }
     expect(fs.existsSync(path.join(dir, 'general-purpose.md'))).toBe(false);
   });
+  it.each([...AGENT_TYPES])('the agent file of %s names one model: sonnet, opus or fable', (name) => {
+    // change that turns it red: the file says haiku or inherit, or loses its model line
+    // the guard checks only the model field of a call; a call without one takes the model of this file
+    const head = frontmatter(fs.readFileSync(path.join(REPO_ROOT, '.claude', 'agents', `${name}.md`), 'utf8'));
+    const models = head.match(/^model\s*:.*$/gm) ?? [];
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatch(/^model\s*:\s*(sonnet|opus|fable)\s*$/);
+  });
 });
 
 describe('D2 Skill: a closed list of exact names', () => {

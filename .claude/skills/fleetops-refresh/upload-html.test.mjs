@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { upload } from './upload-html.mjs';
@@ -103,4 +103,16 @@ test('U7 no output or error text holds a header value', async (t) => {
     await run(folder(t, { url: `https://evil.example/${KEY}` })),
   ];
   for (const r of runs) assert.ok(!r.text.includes('k3y-VALUE'), r.text);
+});
+
+test('U8 a good upload records its time and source; a failed one leaves no record of an older upload', async (t) => {
+  const dir = folder(t);
+  const before = Date.now();
+  assert.equal((await run(dir)).code, 0);
+  const record = JSON.parse(readFileSync(join(dir, 'upload.json'), 'utf8'));
+  assert.equal(record.source, SOURCE);
+  assert.ok(Date.parse(record.uploadedAt) >= before - 1000 && Date.parse(record.uploadedAt) <= Date.now() + 1000, record.uploadedAt);
+  writeFileSync(join(dir, 'upload-spec.json'), JSON.stringify({ upload_url: URL_OK, upload_headers: { authorization: KEY } }));
+  assert.equal((await run(dir, async () => reply({}, false, 500))).code, 1);
+  assert.equal(existsSync(join(dir, 'upload.json')), false);
 });

@@ -1328,3 +1328,80 @@ describe('follow-ups (coord-hooks-followups PR B): the put-back never overwrites
     assert.equal(existsSync(f), false);
   }));
 });
+
+// Card fleetops-verify-link (seat ruling 2026-12-14): the byte check reads the file text that notion-get-file-content left in the session transcript.
+describe('--verify-result', () => {
+  const SID = '0f0f0f0f-1111-2222-3333-444444444444';
+  const SRC = 'notion-file-block://aaaaaaaa-0000-4000-8000-000000000001/bbbbbbbb-0000-4000-8000-000000000002?space_id=cccc&name=board.html';
+  const OTHER = SRC.replace('000000000002', '000000000003');
+  const TOOL = 'mcp__notion__notion-get-file-content';
+  const HTML = '<!doctype html>\n<p>board é 1</p>\n';
+  const AFTER = '2026-12-14T13:10:00.000Z';
+  const BEFORE = '2026-12-14T13:00:00.000Z';
+  const UPLOADED = '2026-12-14T13:05:00.000Z';
+  const sha256 = (s) => createHash('sha256').update(Buffer.from(s, 'utf8')).digest('hex');
+  const use = (id, { name = TOOL, file = SRC, ts = AFTER } = {}) => ({ type: 'assistant', timestamp: ts, message: { content: [{ type: 'tool_use', id, name, input: { file } }] } });
+  const result = (id, { body = HTML, source = SRC, ts = AFTER, extra = {}, content } = {}) => ({
+    type: 'user', timestamp: ts, message: { content: [{ type: 'tool_result', tool_use_id: id, content: content ?? [{ type: 'text', text: `[Resource from notion at ${source}] ${body}` }], ...extra }] },
+  });
+  /** Run the CLI on a scratch home that holds `lines` as this session's transcript (null: no transcript). */
+  const run = (lines, { env, argv, uploaded = JSON.stringify({ uploadedAt: UPLOADED }) } = {}) => {
+    const d = tmp();
+    const projects = join(d, 'home', '.claude', 'projects', 'p');
+    mkdirSync(projects, { recursive: true });
+    if (lines) writeFileSync(join(projects, `${SID}.jsonl`), `${lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n')}\n`);
+    writeFileSync(join(d, 'manifest.json'), JSON.stringify({ sha256Html: sha256(HTML), htmlBytes: Buffer.byteLength(HTML) }));
+    if (uploaded !== null) writeFileSync(join(d, 'upload.json'), uploaded);
+    const { log, deps } = quiet({ env: env ?? { CLAUDE_CODE_SESSION_ID: SID, USERPROFILE: join(d, 'home'), HOME: join(d, 'home') } });
+    const code = main(argv ?? ['--verify-result', SRC, '--manifest', join(d, 'manifest.json'), '--uploaded', join(d, 'upload.json')], deps);
+    rmSync(d, { recursive: true, force: true });
+    return { code, text: [...log.out, ...log.err].join('\n') };
+  };
+  const refused = (r, reason) => {
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, reason);
+    assert.ok(!r.text.includes('notion-file-block') && !r.text.includes('<p>'), `output leaks the source or content: ${r.text}`);
+  };
+
+  it('passes on the result of this call: sha ok and the byte count', () => {
+    const r = run([use('t1'), result('t1')]);
+    assert.equal(r.code, 0, r.text);
+    assert.equal(r.text, `verify-result: sha ok, bytes ${Buffer.byteLength(HTML)}`);
+  });
+  it('passes when the same result is in the transcript twice with the same bytes', () => {
+    assert.equal(run([use('t1'), result('t1'), use('t2'), result('t2')]).code, 0);
+  });
+  it('says MISMATCH for changed bytes and for a result that is cut short', () => {
+    for (const body of [HTML.replace('1', '2'), HTML.slice(0, 20), `${HTML}\n`]) {
+      refused(run([use('t1'), result('t1', { body })]), new RegExp(`verify-result: MISMATCH, bytes ${Buffer.byteLength(body)}`));
+    }
+  });
+  it('takes only the result of notion-get-file-content for this source (bar 1)', () => {
+    const none = /verify-result: FAILED, no result of this call/;
+    refused(run([use('t1', { name: 'Read' }), result('t1')]), none);
+    refused(run([use('t1', { name: 'mcp__claude_ai_Notion__notion-get-file-content' }), result('t1')]), none);
+    refused(run([use('t1', { file: OTHER }), result('t1', { source: OTHER })]), none);
+    refused(run([result('t1')]), none);
+    refused(run([use('t1'), { ...result('t1'), type: 'api-request-blob' }]), none);
+    refused(run([use('t1')]), none);
+  });
+  it('refuses a call made before the upload of this refresh (bar 2)', () => {
+    refused(run([use('t0', { ts: BEFORE }), result('t0', { ts: BEFORE })]), /verify-result: FAILED, no result of this call/);
+  });
+  it('refuses two different results, an error result and an unknown shape (bar 3)', () => {
+    refused(run([use('t1'), result('t1'), use('t2'), result('t2', { body: `${HTML}x` })]), /verify-result: FAILED, the results differ/);
+    refused(run([use('t1'), result('t1', { extra: { is_error: true } })]), /verify-result: FAILED, the call answered an error/);
+    const shapes = [HTML, [{ type: 'image' }], [{ type: 'text', text: HTML }], [{ type: 'text', text: `[Resource from notion at ${SRC}] ${HTML}` }, { type: 'text', text: 'more' }]];
+    for (const content of shapes) refused(run([use('t1'), result('t1', { content })]), /verify-result: FAILED, unknown result shape/);
+  });
+  it('needs the transcript of this session, from the environment only (bar 4)', () => {
+    refused(run(null), /verify-result: FAILED, no transcript/);
+    refused(run([use('t1'), result('t1')], { env: {} }), /verify-result: FAILED, no session id/);
+    refused(run([use('t1'), result('t1')], { env: { CLAUDE_CODE_SESSION_ID: '../p' } }), /verify-result: FAILED, no session id/);
+    for (const flag of ['--session', '--transcript']) refused(run([use('t1'), result('t1')], { argv: ['--verify-result', SRC, '--manifest', 'm.json', '--uploaded', 'u.json', flag, 'x'] }), /unknown flag|takes a source/);
+  });
+  it('refuses when the upload time or the manifest cannot be read', () => {
+    for (const uploaded of [null, '{}', 'not json', JSON.stringify({ uploadedAt: 'soon' })]) refused(run([use('t1'), result('t1')], { uploaded }), /verify-result: FAILED, no upload time/);
+    refused(run([use('t1'), result('t1')], { argv: ['--verify-result', SRC, '--manifest', 'no-such.json', '--uploaded', 'u.json'] }), /manifest/);
+  });
+});

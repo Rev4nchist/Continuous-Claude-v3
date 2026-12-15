@@ -13,6 +13,10 @@
  *     (@file: the url is read from that file and the file is deleted, so a signed url never stands on a command line)
  *     the one NETWORKED mode: fetches the url (the signed download url of the uploaded file), compares its sha256 with sha256Html of the manifest and
  *     prints `verify-upload: sha ok|MISMATCH, bytes N`; exit 0 only on a match. The render and the check never touch the network.
+ *   node scripts/coordination/fleetops-html.mjs --verify-result <embed source> --manifest <manifest.json> --uploaded <upload.json>
+ *     the byte check of a refresh. It sends nothing. It reads this session's transcript (id from CLAUDE_CODE_SESSION_ID only) and takes the
+ *     file text of a notion-get-file-content call for that source, made after the upload. Prints `verify-result: sha ok|MISMATCH, bytes N`
+ *     or `verify-result: FAILED, <reason>`; exit 0 only on a match. The --verify-upload link needs a Notion sign-in since 2026-12-14.
  * Exit 1 and no output file at all: a usage error, a file missing or from another export, the id list absent, bad or empty, or a listed id left in
  * the display text. The old outputs are deleted first, the new ones are written to temp files and renamed at the end.
  *
@@ -24,7 +28,7 @@
  *     backslashes and code spans removed).
  * maskListed cannot mask a string id such as "PRRC_x": the render REFUSES when one is left.
  */
-import { closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -726,7 +730,7 @@ const ISO_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 const MAX_DOWNLOAD_BYTES = 2000000;
 
 function parseArgs(argv) {
-  const o = { dir: null, out: null, check: null, stamp: null, verify: null, manifest: null, idsRoot: resolve(HERE, '..', '..') };
+  const o = { dir: null, out: null, check: null, stamp: null, verify: null, manifest: null, result: null, uploaded: null, idsRoot: resolve(HERE, '..', '..') };
   const value = (i, flag) => {
     const v = argv[i];
     if (v === undefined || v.startsWith('--')) throw usageError(`${flag} needs a value`);
@@ -740,11 +744,16 @@ function parseArgs(argv) {
     else if (a === '--stamp') o.stamp = value(++i, a);
     else if (a === '--verify-upload') o.verify = value(++i, a);
     else if (a === '--manifest') o.manifest = value(++i, a);
+    else if (a === '--verify-result') o.result = value(++i, a);
+    else if (a === '--uploaded') o.uploaded = value(++i, a);
     else if (a.startsWith('--')) throw usageError(`unknown flag ${a}`);
     else if (!o.dir) o.dir = a;
     else throw usageError('one folder only');
   }
-  if (o.verify) {
+  if (o.result) {
+    if (!o.manifest || !o.uploaded || o.verify || o.dir || o.out || o.check || o.stamp) throw usageError('--verify-result takes a source, --manifest and --uploaded only');
+  } else if (o.uploaded) throw usageError('--uploaded goes with --verify-result');
+  else if (o.verify) {
     if (!o.manifest || o.dir || o.out || o.check || o.stamp) throw usageError('--verify-upload takes a url and --manifest only');
     if (!/^https?:\/\//i.test(o.verify) && !/^@./.test(o.verify)) throw usageError('the url must be http or https, or @<file that holds it>');
   } else if (o.manifest) throw usageError('--manifest goes with --verify-upload');
@@ -799,12 +808,81 @@ function urlOf(arg) {
   return url;
 }
 
-/** The upload check: the bytes of the url against sha256Html of the manifest. No url or answer text goes into a message. */
-async function runVerify(o, out) {
+/** sha256Html of the manifest file. */
+function wantedSha(path) {
   let manifest;
-  try { manifest = JSON.parse(readFileSync(o.manifest, 'utf8')); } catch { throw new Error('the manifest could not be read'); }
+  try { manifest = JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error('the manifest could not be read'); }
   const want = manifest?.sha256Html;
   if (typeof want !== 'string' || !/^[0-9a-f]{64}$/.test(want)) throw new Error('the manifest has no sha256Html');
+  return want;
+}
+
+const READ_TOOL = 'mcp__notion__notion-get-file-content';
+const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** The upload time of this refresh, in ms. */
+function uploadTime(path) {
+  let at;
+  try { at = JSON.parse(readFileSync(path, 'utf8')).uploadedAt; } catch { at = null; }
+  if (typeof at !== 'string' || !ISO_STAMP.test(at)) throw new Error('no upload time');
+  return Date.parse(at);
+}
+
+/** The one transcript of this session. The id comes from the environment, never from a flag. */
+function transcriptOf(env) {
+  const sid = env.CLAUDE_CODE_SESSION_ID;
+  if (typeof sid !== 'string' || !SESSION_ID.test(sid)) throw new Error('no session id');
+  const projects = join(env.CLAUDE_CONFIG_DIR || join(env.USERPROFILE || env.HOME || '', '.claude'), 'projects');
+  const dirs = existsSync(projects) ? readdirSync(projects) : [];
+  const found = dirs.map((d) => join(projects, d, `${sid}.jsonl`)).filter((f) => existsSync(f));
+  if (found.length !== 1) throw new Error('no transcript');
+  return found[0];
+}
+
+/** The file text of one result block, or a throw. The shape is closed: one text part that starts with the header of this source. */
+function resultText(block, header) {
+  if (block.is_error) throw new Error('the call answered an error');
+  const part = Array.isArray(block.content) && block.content.length === 1 ? block.content[0] : null;
+  if (part?.type !== 'text' || typeof part.text !== 'string' || !part.text.startsWith(header)) throw new Error('unknown result shape');
+  return part.text.slice(header.length);
+}
+
+/**
+ * The file texts that notion-get-file-content returned for `source` after `since`. A tool_result counts only when the tool_use with its id
+ * is that tool with that source. Only assistant and user lines count: the transcript also holds copies of the blocks in other line types.
+ */
+function readBacks(transcript, source, since) {
+  const header = `[Resource from notion at ${source}] `;
+  const calls = new Set();
+  const texts = [];
+  for (const line of readFileSync(transcript, 'utf8').split('\n')) {
+    let row;
+    try { row = JSON.parse(line); } catch { continue; } // a line being written; a missing result fails below
+    const content = row?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (row.type === 'assistant' && block?.type === 'tool_use' && block.name === READ_TOOL && block.input?.file === source && Date.parse(row.timestamp) > since) calls.add(block.id);
+      if (row.type === 'user' && block?.type === 'tool_result' && calls.has(block.tool_use_id)) texts.push(resultText(block, header));
+    }
+  }
+  return texts;
+}
+
+/** The byte check of a refresh. No source, content or path goes into a message. */
+function runResult(o, env, out) {
+  const want = wantedSha(o.manifest);
+  const since = uploadTime(o.uploaded);
+  const texts = readBacks(transcriptOf(env), o.result, since);
+  if (!texts.length) throw new Error('no result of this call');
+  if (new Set(texts).size > 1) throw new Error('the results differ');
+  const match = sha(texts[0]) === want;
+  out(`verify-result: ${match ? 'sha ok' : 'MISMATCH'}, bytes ${Buffer.byteLength(texts[0])}`);
+  return match ? 0 : 1;
+}
+
+/** The upload check: the bytes of the url against sha256Html of the manifest. No url or answer text goes into a message. */
+async function runVerify(o, out) {
+  const want = wantedSha(o.manifest);
   const url = urlOf(o.verify);
   let res;
   try { res = await fetch(url, { signal: AbortSignal.timeout(30000) }); } catch { throw new Error('the url could not be fetched'); }
@@ -829,6 +907,9 @@ export function main(argv, deps = {}) {
   try {
     const o = parseArgs(argv);
     if (o.verify) throw usageError('--verify-upload needs the async entry');
+    if (o.result) {
+      try { return runResult(o, d.env, out); } catch (e) { err(`verify-result: FAILED, ${e.message}`); return 1; }
+    }
     return o.check ? runCheck(o, out) : runRender(o, build, template, err);
   } catch (e) {
     err(`fleetops-html: ${e.message}${e.usage || argv.includes('--check') ? '' : '; nothing written'}`);
