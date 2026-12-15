@@ -17,6 +17,11 @@
 //   N2  a whole npm record is narrowed by an exact row, or a whole row does not set blocked_all on a version record
 //   N3  an open or two-sided npm range does not block the whole package, or leaves no log line, or an exact row beside it narrows it
 //   N7  the npm range rule leaks into PyPI, which still names an open range and stores nothing
+//   N8  an npm exact row the guard cannot match (1.0, 1.2.3.4) is stored as a version that never blocks
+//   N9  an upper-case curated npm key gets a second, lower-case record
+//   N10 a second run logs the same range row again
+//   N11 a null record in the list stops the run
+//   N12 a line break in a range forges a log line
 //   N4  two exact rows lose a version, or the same version is stored twice
 //   N5  a whole row and an exact row of one package give versions only, or the name keeps its case
 //   N6  a second npm run changes the file again
@@ -186,7 +191,7 @@ test('P10 npm: a whole-package row blocks all, one version blocks that version, 
   assert.equal(r.list.npm['pulled-npm']?.blocked_all, true, 'npm reads a withdrawn advisory as main does');
 });
 
-// N1 to N6: the npm merge rule (card blocklist-npm-feed, PR 1). The feed is still read as before: the newest page only.
+// N1 to N12: the npm merge rule (card blocklist-npm-feed, PR 1). The feed is still read as before: the newest page only.
 const npm = (id, rows, extra) => advisory(id, 'npm', rows, extra);
 
 test('N1 a curated npm record gains the exact versions of an advisory and keeps its reason', () => {
@@ -225,6 +230,7 @@ test('N3 an open or two-sided npm range blocks the whole package and logs one li
   assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm two-sided >= 1\.0\.0, < 2\.0\.0 \(\S*GHSA-n23b\)/);
   assert.equal(r.log.split('\n').filter((l) => l.includes('[RANGE-BLOCK-ALL] npm open-from')).length, 1, 'one line per range row');
   assert.doesNotMatch(r.log, /\[SKIPPED-RANGE\] npm/);
+  assert.doesNotMatch(r.log, /\[RANGE-BLOCK-ALL\] npm bad-all/, 'a whole-package row is not a range');
 });
 
 test('N7 a PyPI open range is still named and not stored, even when an npm open range blocks all in the same run', () => {
@@ -232,6 +238,46 @@ test('N7 a PyPI open range is still named and not stored, even when an npm open 
   assert.equal(r.list.pypi['py-open'], undefined, r.log);
   assert.equal(r.list.npm['npm-open']?.blocked_all, true, r.log);
   assert.match(r.log, /\[SKIPPED-RANGE\] pypi py-open/);
+});
+
+// N8 to N12: review findings on PR 1 (aegis L1 and L2, critic minors and nits), 2026-12-15.
+test('N8 an npm exact row the guard cannot match (not X.Y.Z) blocks the whole package; a full version still blocks that version', () => {
+  const r = run({}, { npm: [
+    npm('GHSA-n28', [['short-ver', '= 1.0'], ['four-part', '= 1.2.3.4'], ['rc-ver', '= 1.0.0-rc.1'], ['plain-ver', '= 2.0.0']]),
+  ] });
+  assert.equal(r.list.npm['short-ver']?.blocked_all, true, r.log);
+  assert.equal(r.list.npm['four-part']?.blocked_all, true, r.log);
+  assert.deepEqual(r.list.npm['rc-ver']?.blocked_versions, ['1.0.0-rc.1'], r.log);
+  assert.deepEqual(r.list.npm['plain-ver']?.blocked_versions, ['2.0.0'], r.log);
+  assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm short-ver = 1\.0 /);
+});
+
+test('N9 a curated npm key in upper case takes the exact row of the lower-case feed name; no second record', () => {
+  const r = run({ npm: { 'Mixed-Pkg': { blocked_versions: ['1.0.0'], reason: 'curated' } } }, { npm: [npm('GHSA-n29', [['Mixed-Pkg', '= 2.0.0']])] });
+  assert.deepEqual(Object.keys(r.list.npm), ['Mixed-Pkg'], r.log);
+  assert.deepEqual(r.list.npm['Mixed-Pkg'].blocked_versions, ['1.0.0', '2.0.0']);
+});
+
+test('N10 a second run logs no [RANGE-BLOCK-ALL] line for a package that is already blocked', () => {
+  const feeds = { npm: [npm('GHSA-n30', [['open-twice', '>= 1.0.0']])] };
+  const first = run({}, feeds);
+  assert.match(first.log, /\[RANGE-BLOCK-ALL\] npm open-twice/);
+  const second = run({}, feeds, { tree: first.root });
+  assert.equal(second.status, 0, second.log);
+  assert.equal(second.text, first.text);
+  assert.doesNotMatch(second.log, /\[RANGE-BLOCK-ALL\]/);
+});
+
+test('N11 a null npm record in the list is replaced by the block, and the run exits 0', () => {
+  const r = run({ npm: { broken: null } }, { npm: [npm('GHSA-n31', [['broken', '>= 0']])] });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(r.list.npm.broken?.blocked_all, true, r.log);
+});
+
+test('N12 a range with a line break cannot forge a second log line', () => {
+  const r = run({}, { npm: [npm('GHSA-n32', [['forge-pkg', '>= 1.0.0\n  [WITHDRAWN-LISTED] npm victim (x)']])] });
+  assert.equal(r.list.npm['forge-pkg']?.blocked_all, true, r.log);
+  assert.doesNotMatch(r.log, /^ {2}\[WITHDRAWN-LISTED\] npm victim/m);
 });
 
 test('N4 two exact rows give two versions, and the same version twice is stored once', () => {
