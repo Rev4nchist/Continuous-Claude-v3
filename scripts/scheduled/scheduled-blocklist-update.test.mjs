@@ -59,7 +59,10 @@ if (mutation === 'add') Object.defineProperty(obj.npm, target, { value: { blocke
 if (mutation === 'addver') obj.npm[target] = { blocked_versions: ['9.9.9'] };
 if (mutation === 'addpypi') obj.pypi[target] = { blocked_all: true };
 if (mutation === 'addboth') obj.npm[target] = { blocked_all: true, blocked_versions: ['9.9.9'] };
+if (mutation === 'pushver') obj.npm[target].blocked_versions.push('2.0.0');
 writeFileSync(jsonPath, JSON.stringify(obj, null, 2) + '\\n');
+// An incomplete fetch: the list is written, then the updater exits 1.
+if (mutation === 'partial') process.exit(1);
 // Another actor pushes to the job's branch while the job runs.
 if (process.env.STUB_RACE) {
   const at = process.env.STUB_RACE;
@@ -248,7 +251,7 @@ if (GH_FAIL === 'garbage' && method === 'GET') { console.log('not json'); proces
 if (GH_FAIL === 'all' || (GH_FAIL === 'create' && method === 'POST') || (GH_FAIL === 'patch' && method === 'PATCH')) { console.error('gh stub: failed on purpose'); process.exit(1); }
 if (method === 'POST') { const pr = { number: prs.length + 1, state: 'open', draft: fields.draft === 'true', head: fields.head, base: fields.base, body: fields.body }; prs.push(pr); writeFileSync(GH_STATE, JSON.stringify(prs)); console.log(JSON.stringify(pr)); }
 else if (method === 'PATCH') { const pr = prs.find((p) => path.endsWith('/' + p.number)); Object.assign(pr, fields); writeFileSync(GH_STATE, JSON.stringify(prs)); console.log(JSON.stringify(pr)); }
-else console.log(JSON.stringify(prs.filter((p) => p.state === 'open')));
+else console.log(JSON.stringify(prs.filter((p) => p.state === 'open' && (!fields.base || p.base === fields.base))));
 `;
 
 function job(opts = {}) {
@@ -267,7 +270,7 @@ function job(opts = {}) {
     const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT,
       '-RepoPath', fx.primary, '-Remote', 'fork', '-Branch', 'main', '-NodeModules', fx.nm, ...(opts.sync ? [] : ['-NoSync']),
       '-SyncCursor', fx.cursor, '-GuardListPath', fx.guardList,
-      '-GhCommand', fx.gh, '-GhRepo', 'o/r', '-OverlayPath', fx.overlay, ...(opts.defaultNames ? [] : ['-ProtectedNamesFile', fx.protected])], {
+      '-GhCommand', fx.gh, '-GhRepo', 'o/r', ...(opts.envOverlay ? [] : ['-OverlayPath', fx.overlay]), ...(opts.defaultNames ? [] : ['-ProtectedNamesFile', fx.protected])], {
       env: { ...process.env, GIT_CONFIG_GLOBAL: fx.gitconfig, TMP: fx.tmp, TEMP: fx.tmp,
         GIT_SAFE_LOG: join(fx.root, 'msys-crash.jsonl'), MSYS_EVENT_LOG: join(fx.root, 'msys-events.jsonl'),
         CALL_COUNTER: fx.counter, STUB_ENTRY, STUB_CURSOR: fx.cursor,
@@ -457,7 +460,7 @@ test('R10b a version block on a protected name goes into the overlay', win, () =
 
 test('R11 the updater fails: old overlay stays, no push', win, () => {
   const fx = job();
-  put(fx.overlay, JSON.stringify({ npm: { old: { blocked_all: true } }, pypi: {} }));
+  put(fx.overlay, JSON.stringify({ npm: { old: { blocked_all: true } }, pypi: {}, pending: { npm: { old: { blocked_all: true } }, pypi: {} } }));
   const r = fx.run({ STUB_MUTATE: 'fail' });
   assert.equal(r.status, 1, r.log);
   assert.equal(hasBranch(fx), false);
@@ -680,10 +683,10 @@ test('R34 an old overlay that is not JSON is ignored with a log line', win, () =
 
 test('R34b a bad record is skipped, a good one beside it is carried clean', win, () => {
   const fx = job();
-  put(fx.overlay, JSON.stringify({ npm: {
+  put(fx.overlay, JSON.stringify({ npm: {}, pypi: {}, pending: { npm: {
     broken: null, wrong: { blocked_all: 'yes' }, Seeded: { blocked_versions: ['2.0.0'] },
     good: { blocked_all: true, reason: 'line\nbreak', date: '2026-12-14', extra: 'x' },
-  }, pypi: {} }));
+  }, pypi: {} } }));
   const r = fx.run();
   assert.equal(r.status, 0, r.log);
   const npm = branchList(fx);
@@ -711,4 +714,63 @@ test('R36 the updater removes an entry that only the branch holds: [GATE]', win,
   const r = fx.run({ STUB_ENTRY: 'second-pkg', STUB_MUTATE: `remove:${STUB_ENTRY}` });
   assert.equal(r.status, 1, r.log);
   assert.match(r.log, /\[GATE\].*the list before the update/);
+});
+
+// An incomplete fetch writes the list and exits 1: the guard still gets the entries, and nothing is pushed.
+test('R37 an updater that writes and then fails still gives the guard the overlay', win, () => {
+  const fx = job();
+  const r = fx.run({ STUB_MUTATE: 'partial' });
+  assert.equal(r.status, 1, r.log);
+  assert.ok(overlayNpm(fx)[STUB_ENTRY], r.log);
+  assert.equal(hasBranch(fx), false);
+});
+
+const seededWith = (versions) => listText({ ...SEEDED, seeded: { blocked_versions: versions } });
+const pins = (fx) => [...(branchList(fx).seeded?.blocked_versions ?? [])].sort();
+
+test('R38 main removed a record: the merge adds only what the branch added', win, () => {
+  const fx = job();
+  assert.equal(fx.run({ STUB_MUTATE: 'pushver:seeded' }).status, 0);
+  actorCommit(fx, 'main', LIST, listText({ 'seeded-all': { blocked_all: true } }), 'remove seeded');
+  put(fx.overlay, '{"npm": {}, "pypi": {}}');
+  const r = fx.run({ STUB_ENTRY: 'second-pkg' });
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(pins(fx), ['2.0.0'], r.log);
+});
+
+test('R39 main removed a version: the carry does not put it back', win, () => {
+  const fx = job();
+  assert.equal(fx.run({ STUB_MUTATE: 'pushver:seeded' }).status, 0);
+  actorCommit(fx, 'main', LIST, seededWith(['3.0.0']), 'another version');
+  const r = fx.run({ STUB_ENTRY: 'second-pkg' });
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(pins(fx), ['2.0.0', '3.0.0'], r.log);
+});
+
+test('R39b an entry that landed and was then removed on main is not carried back', win, () => {
+  const fx = job();
+  assert.equal(fx.run().status, 0);
+  fx.git(fx.racer, ['fetch', '-q', 'origin']);
+  fx.git(fx.racer, ['merge', '-q', '--no-ff', '-m', 'land', `origin/${BRANCH}`]);
+  fx.git(fx.racer, ['push', '-q', 'origin', 'main']);
+  actorCommit(fx, 'main', LIST, listText(SEEDED), 'remove the false positive');
+  const r = fx.run({ STUB_ENTRY: 'second-pkg' });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(branchList(fx)[STUB_ENTRY], undefined, r.log);
+  assert.ok(branchList(fx)['second-pkg']);
+});
+
+test('R40 an open pull request against another base does not count', win, () => {
+  const fx = job();
+  writeFileSync(join(fx.root, 'gh-state.json'), JSON.stringify([{ number: 7, state: 'open', base: 'release', head: BRANCH, body: '' }]));
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  assert.equal(calls(fx, 'POST').length, 1, r.log);
+});
+
+test('R41 with no -OverlayPath the job writes the file the guard reads from CCV3_BLOCKLIST_OVERLAY', win, () => {
+  const fx = job({ envOverlay: true });
+  const r = fx.run({ CCV3_BLOCKLIST_OVERLAY: fx.overlay, HOME: fx.root, USERPROFILE: fx.root });
+  assert.equal(r.status, 0, r.log);
+  assert.ok(overlayNpm(fx)[STUB_ENTRY], r.log);
 });

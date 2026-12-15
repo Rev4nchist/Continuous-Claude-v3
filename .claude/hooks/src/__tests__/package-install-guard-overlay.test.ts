@@ -68,6 +68,7 @@ describe('blocklist overlay', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     overlay({ broken: null, wrong: { blocked_all: 'yes' }, 'fresh-bad': { blocked_all: true } });
     expect(checkMaliciousPackage('broken', '1.0.0', 'npm')).toEqual({ blocked: false });
+    expect(checkMaliciousPackage('wrong', '1.0.0', 'npm')).toEqual({ blocked: false });
     expect(checkMaliciousPackage('fresh-bad', '1.0.0', 'npm').blocked).toBe(true);
     expect(checkMaliciousPackage('left-pad', '1.0.0', 'npm')).toEqual({ blocked: false });
     expect(log).toHaveBeenCalled();
