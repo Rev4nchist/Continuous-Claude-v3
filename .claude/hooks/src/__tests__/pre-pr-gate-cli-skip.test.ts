@@ -214,6 +214,45 @@ describe('KT: a tap is used up only when the create can run (card tap-used-on-re
     expect(text).toMatch(/--branch feat\/x/);
     expect(text).not.toMatch(/<branch>/);
     expect(text).not.toMatch(/without --skip-cr/);
+    // Counsel T1: deny() appends "Run this from the repo root ... pre-pr.mjs --body-file <file> ... runs one CodeRabbit CLI review". A held tap must not carry that footer.
+    expect(text).not.toMatch(/pre-pr\.mjs --body/);
+    expect(text).not.toMatch(/Run this from the repo root/);
+    expect(text).not.toMatch(/runs one CodeRabbit CLI review/);
+  });
+
+  it('KT8: a create with one real head and the text --head in its title is not refused as two heads, and the tap is used once', () => {
+    // Breaks when: the head count reads the title (counsel T2): a valid create is refused and the false claim "decision-gate refuses it too" is printed.
+    for (const command of [`gh pr create --draft --head feat/x --title "Fix --head parsing" --body-file ${BODY_ARG}`, `gh pr create --draft --head feat/x --head feat/x --body-file ${BODY_ARG}`, `gh pr list --head feat/x && gh pr create --draft --head feat/x --body-file ${BODY_ARG}`]) {
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+      const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt8', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
+      expect(out.hookSpecificOutput?.permissionDecision, command).not.toBe('deny');
+      expect(s.used, command).toEqual([tap()]);
+    }
+  });
+
+  it('KT9: two different heads in any spelling deny and leave the tap unused (counsel T3 and T4)', () => {
+    // Breaks when: --field=head=, --raw-field=head= or a clustered -dH is not read as a head, so a second head slips past.
+    const R = 'Rev4nchist/Continuous-Claude-v3';
+    for (const command of [
+      `gh pr create --draft --head feat/x -dH feat/y --body-file ${BODY_ARG}`,
+      `gh api repos/${R}/pulls -X POST -f head=feat/x --field=head=feat/y -F body=@${BODY_ARG}`,
+      `gh api repos/${R}/pulls -X POST --field=head=feat/x --raw-field=head=feat/y -F body=@${BODY_ARG}`,
+    ]) {
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+      const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt9', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
+      expect(out.hookSpecificOutput?.permissionDecision, command).toBe('deny');
+      expect(s.used, command).toEqual([]);
+    }
+  });
+
+  it('KT10: a head named only by --field=head= is the head the taps are looked up for', () => {
+    // Breaks when: the gate reads the checkout branch while decision-gate reads feat/y (counsel T3): the taps of feat/x would pay for a create of feat/y.
+    const R = 'Rev4nchist/Continuous-Claude-v3';
+    const command = `gh api repos/${R}/pulls -X POST --field=head=feat/y -F body=@${BODY_ARG}`;
+    const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+    const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt10', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
+    expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(s.used).toEqual([]);
   });
 });
 
