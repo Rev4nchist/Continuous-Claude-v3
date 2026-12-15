@@ -249,6 +249,7 @@ const COORDINATION_TESTS = [
   'land-word',
   'post-land',
   'seat-exceptions',
+  'desktop-commander-use-log',
   'land-cascade',
   'run-probes',
   'tracker-page',
