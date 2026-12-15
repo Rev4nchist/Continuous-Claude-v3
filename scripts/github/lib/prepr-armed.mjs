@@ -59,7 +59,7 @@ export const laneOfBranch = (branch) => (/^card\/([A-Za-z0-9._][A-Za-z0-9._-]*)$
 const clock = (now) => now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
 
 /** A lane command that never blocks the run: Windows ends node about 5 s after a terminal closes, and a spawnSync of up to 30 s would hold the END row and the lock release. */
-const startDetached = (cmd, args) => spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+export const startDetached = (cmd, args, spawnFn = spawn) => spawnFn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
 
 /**
  * The lane note and the seat line of an armed run. The words PRE-PR START and PRE-PR END are the ones land-wrap and the seat read.
@@ -82,6 +82,8 @@ export function laneReporter({ lane, say, start = startDetached, now = () => new
       : `${clock(now())} PRE-PR END ${result} ${head} (armed run). NEXT: push the head, then Open PR.`;
     send(['note', lane, text]);
     send(['say', `lane ${lane}: ${text}`, '--to', SEAT]);
+    // The process can end before a failed command reports back: the END text is always printed, so the builder can send it by hand.
+    if (word === 'END') say(`pre-pr: the END lane line, send it by hand if it was not written: ${text}`);
   };
 }
 
@@ -97,6 +99,8 @@ export function grantRefusal({ armed, now }) {
 }
 
 const TRUST_FILES = new Set(['review-router.config.json']);
+// Folders whose files run as scripts or gates. Compared in lower case: Windows keeps one folder under two spellings.
+const TRUST_DIRS = ['scripts/', '.claude/scripts/'];
 
 /**
  * Why main may not be merged at the grant: what main changed since the merge base touches scripts/**, the router config, a guard, a gate or a
@@ -106,8 +110,9 @@ const TRUST_FILES = new Set(['review-router.config.json']);
 export function mergeRefusal({ paths, band }) {
   if (!Array.isArray(paths)) return 'the files that main changed could not be read';
   if (paths.length === 0) return null;
-  const trust = paths.find((p) => p.startsWith('scripts/') || TRUST_FILES.has(p));
-  if (trust) return `main changed ${trust} (scripts/** and the router config are never merged at the grant)`;
+  // A path that git printed in quotes (a non-ASCII name) is never read as safe.
+  const trust = paths.find((p) => p.startsWith('"') || TRUST_DIRS.some((d) => p.toLowerCase().startsWith(d)) || TRUST_FILES.has(p.toLowerCase()));
+  if (trust) return `main changed ${trust} (scripts/**, .claude/scripts/** and the router config are never merged at the grant)`;
   if (!band?.band) return 'the risk band of what main changed is not known';
   if (band.band === 'HIGH' || band.band === 'CRITICAL') return `what main changed is risk band ${band.band}`;
   for (const [key, label] of [['tapFiles', 'a guard'], ['gateFiles', 'a gate file'], ['trustFiles', 'a trust file'], ['forceHighFiles', 'a forced-high file']]) {
@@ -121,7 +126,7 @@ export function mergeRefusal({ paths, band }) {
  * decides there). Every read is a seam for a test.
  */
 export async function guardedMerge({ armed, readNow, incoming, bandOf, merge }) {
-  const stop = (reason) => ({ ok: false, lines: [`pre-pr: main is not merged: ${reason}. The slot is freed; run pre-pr the usual way.`] });
+  const stop = (reason) => ({ ok: false, merged: false, lines: [`pre-pr: main is not merged: ${reason}. The slot is freed; run pre-pr the usual way.`] });
   let now = null;
   try { now = readNow(); } catch { /* unread: grantRefusal says so */ }
   const moved = grantRefusal({ armed, now });
@@ -133,4 +138,22 @@ export async function guardedMerge({ armed, readNow, incoming, bandOf, merge }) 
   const touched = mergeRefusal({ paths, band });
   if (touched) return stop(touched);
   return merge();
+}
+
+/**
+ * What fork/main changed since the merge base of HEAD, read ONCE, and the commit it was read at: { paths, tip }, or null when any read fails.
+ * The full ref name (a local branch called fork/main would win over the bare name), no path quoting and NUL-split output (a non-ASCII name stays one
+ * plain path). The caller merges that same commit, so a main commit that lands after this read is never merged unread.
+ */
+export function incomingPaths({ git, fork, base, fetch }) {
+  if (fetch({ base })?.state !== 'ok') return null;
+  const tipRun = git(['rev-parse', '--verify', `refs/remotes/${fork}/${base}`]);
+  const tip = tipRun.status === 0 ? tipRun.stdout.trim() : '';
+  if (!/^[0-9a-f]{7,40}$/.test(tip)) return null;
+  const mb = git(['merge-base', 'HEAD', tip]);
+  const from = mb.status === 0 ? mb.stdout.trim() : '';
+  if (!from) return null;
+  const diff = git(['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', '-z', `${from}..${tip}`]);
+  if (diff.status !== 0) return null;
+  return { paths: diff.stdout.split('\0').filter(Boolean), tip };
 }

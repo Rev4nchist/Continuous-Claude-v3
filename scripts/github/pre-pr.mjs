@@ -142,7 +142,7 @@ import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservatio
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
 import { claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase, ownerRepo } from './lib/merge-base.mjs';
-import { QUEUE_WAIT_MS, guardedMerge, laneOfBranch, laneReporter, lastGateHead, queueRefusal, whyNewHead } from './lib/prepr-armed.mjs';
+import { QUEUE_WAIT_MS, guardedMerge, incomingPaths, laneOfBranch, laneReporter, lastGateHead, queueRefusal, whyNewHead } from './lib/prepr-armed.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
 import { stateRoot } from './local-review/record.mjs';
@@ -2968,7 +2968,7 @@ export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE
     try { merged = await queue.merge(); } catch (err) { merged = { ok: false, lines: [`pre-pr: the merge of main stopped: ${String(err?.message ?? err).split('\n')[0]}`] }; }
     for (const line of merged.lines ?? []) say(line);
     if (!merged.ok) {
-      say('pre-pr: no run. The lock is freed. A merged head stays as it is: send the seat the lines above.');
+      say(merged.merged === false ? 'pre-pr: no run. The lock is freed. Nothing was merged: the branch is as it was.' : 'pre-pr: no run. The lock is freed. A merged head stays as it is: send the seat the lines above.');
       exit(1);
       return undefined;
     }
@@ -3012,8 +3012,9 @@ export function endRowAtExit(code, { state = runLog, lock = LIVE_LOCK, now = Dat
     if (!state.started || state.ended) return false;
     state.ended = true;
     const { pid, head, at, report } = state.started;
-    try { report?.({ word: 'END', head: head ?? 'none', result: 'ERROR' }); } catch { /* the END row below still goes */ }
+    // The END row first: the lane lines are started after it and never hold it.
     lock.logRun({ event: 'end', pid, head: head ?? null, result: 'ERROR', failing: null, exitCode: code, minutes: Number(((now - at) / MIN).toFixed(1)) });
+    try { report?.({ word: 'END', head: head ?? 'none', result: 'ERROR' }); } catch { /* the row above is written */ }
     return true;
   } catch { return false; }
 }
@@ -3318,6 +3319,32 @@ async function main() {
 }
 
 /**
+ * The merge of an armed run at its grant, behind the checks of guardedMerge. fork/main is fetched and read ONCE (incomingPaths); the guard and the merge use
+ * that one commit (mergeBase with a pin and the armed head as the expected head), so a main commit that lands in between is never merged unread.
+ * Every dependency is a seam for a test. Returns the function the lock calls after the grant: { ok, merged, lines }.
+ */
+export function queueMergeFor({ git, base, fork = FORK, branch, head, bandOf, fetch, openPr, keeps }) {
+  let pinned = null;
+  const incoming = () => {
+    const r = incomingPaths({ git, fork, base, fetch });
+    pinned = r?.tip ?? null;
+    return r ? r.paths : null;
+  };
+  const doMerge = async () => {
+    // The fetch was done by incoming(): no second one.
+    const merged = mergeBase({ git, base, fork, fetch: () => ({ state: 'ok', detail: 'read once by the guard' }), openPr, pin: pinned, expectedHead: head });
+    if (!merged.ok) return { ...merged, merged: false };
+    const check = keeps(merged.newHead);
+    return { ok: check.exitCode === 0, merged: true, lines: [...merged.lines.filter((l) => !/keep a seat GO|then push/.test(l)), ...check.lines] };
+  };
+  return () => guardedMerge({
+    armed: { branch, head },
+    readNow: () => ({ branch: git(['branch', '--show-current']).stdout.trim(), head: git(['rev-parse', 'HEAD']).stdout.trim() }),
+    incoming, bandOf, merge: doMerge,
+  });
+}
+
+/**
  * The arm step of --queue: { refusal } or { queue }. It takes no place. The seat facts and the V7.10 check are loaded here, not at the top:
  * v710-check.mjs imports this file.
  */
@@ -3344,24 +3371,9 @@ async function armQueue({ root, base, mode, bodyText, bodyPath, capOverride, ski
   const quick = await runPreflight({ root, mode, base, bodyText, bodyPath });
   const failed = quick.results.find((r) => r.status === 'FAIL' && r.step !== 'git:behind');
   if (failed) return { refusal: `${failed.step} fails: ${failed.detail}` };
-  const doMerge = async () => {
-    const merged = mergeBase({ git, base, fork: FORK, fetch: (a) => fetchBase(root, a.base), openPr: ({ branch: b }) => defaultOpenPr({ git, fork: FORK, branch: b }) });
-    if (!merged.ok) return merged;
-    const check = keeps(merged.newHead);
-    return { ok: check.exitCode === 0, lines: [...merged.lines.filter((l) => !/keep a seat GO|then push/.test(l)), ...check.lines] };
-  };
-  // What main changed since the merge base, read before any merge: a null is a failed read and merges nothing.
-  const incoming = () => {
-    if (fetchBase(root, base)?.state !== 'ok') return null;
-    const mb = git(['merge-base', 'HEAD', `${FORK}/${base}`]);
-    if (mb.status !== 0) return null;
-    const diff = git(['diff', '--name-only', '--no-renames', `${mb.stdout.trim()}..${FORK}/${base}`]);
-    return diff.status === 0 ? diff.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : null;
-  };
-  const merge = () => guardedMerge({
-    armed: { branch, head },
-    readNow: () => ({ branch: git(['branch', '--show-current']).stdout.trim(), head: git(['rev-parse', 'HEAD']).stdout.trim() }),
-    incoming, bandOf: (paths) => bandOf(paths, config), merge: doMerge,
+  const merge = queueMergeFor({
+    git, base, branch, head, bandOf: (paths) => bandOf(paths, config), keeps,
+    fetch: (a) => fetchBase(root, a.base), openPr: ({ branch: b }) => defaultOpenPr({ git, fork: FORK, branch: b }),
   });
   console.error(`pre-pr: armed ${branch} at ${head.slice(0, 8)} (GO ${goRow.head.slice(0, 8)}). It waits up to ${QUEUE_WAIT_MS / 3_600_000} hours. Do not change the branch.`);
   return { queue: { maxWaitMs: QUEUE_WAIT_MS, merge, report: laneReporter({ lane, say: (l) => console.error(l) }) } };
