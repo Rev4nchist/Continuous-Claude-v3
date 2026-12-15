@@ -11,6 +11,7 @@
  */
 
 import { logGuardDecision } from './shared/guard-log.js';
+import { answerLate, decideInTime } from './shared/guard-deadline.js';
 
 export interface HookInput {
   tool?: string;
@@ -71,6 +72,10 @@ async function main(): Promise<void> {
     return;
   }
 
+  decideInTime('explore-to-scout', () => judge(input), () => answerLate('explore-to-scout', input));
+}
+
+function judge(input: HookInput): void {
   const output = decide(input);
   if (output) logGuardDecision('explore-to-scout', input, 'deny', 'explore-agent-blocked');
   console.log(output ? JSON.stringify(output) : '{}');

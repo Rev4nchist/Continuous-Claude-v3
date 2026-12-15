@@ -238,19 +238,19 @@ var realPath = (p) => {
   }
 };
 var caseKey = (p) => process.platform === "win32" ? p.toLowerCase() : p;
-function underLiveDist(script, home) {
-  if (!script) return false;
+function underLiveDist(script2, home) {
+  if (!script2) return false;
   try {
-    return caseKey(realPath(script)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
+    return caseKey(realPath(script2)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
   } catch {
     return false;
   }
 }
-function traceSource(env, script = process.argv[1], home = homedir2()) {
+function traceSource(env, script2 = process.argv[1], home = homedir2()) {
   const g = guardSource(env);
   if (g !== "live") return g;
   if (env.CCV3_HOOK_TRACE_DIR) return "probe";
-  return underLiveDist(script, home) ? "live" : "probe";
+  return underLiveDist(script2, home) ? "live" : "probe";
 }
 var traceDir = (env) => env.CCV3_HOOK_TRACE_DIR || join2(homedir2(), ".claude", "cache");
 var SESSION_ID = /^[A-Za-z0-9._:-]{1,100}$/;
@@ -1051,6 +1051,86 @@ var UNPARSED_REDIRECT_RE = new RegExp(
   "g"
 );
 
+// src/shared/guard-deadline.ts
+import { writeSync } from "fs";
+import { Script } from "vm";
+
+// src/shared/unattended.ts
+function isUnattended(input, env = process.env) {
+  if (input.permission_mode === "bypassPermissions") return true;
+  if (env.CLAUDE_AGENT_ID) return true;
+  if (env.CI === "true" || env.CI === "1") return true;
+  return false;
+}
+function overrideLocked(input, env = process.env) {
+  if (typeof input.agent_id === "string" && input.agent_id !== "") return true;
+  return isUnattended(input, env) || env.CLAUDE_CODE_SESSION_ATTENDED === "0";
+}
+
+// src/shared/guard-deadline.ts
+var GUARD_DEADLINE_MS = {
+  "destructive-command-guard": 45e3,
+  "pre-pr-gate": 12e3,
+  "file-claims": 7e3,
+  "commit-preflight": 3500,
+  "dc-config-guard": 3500,
+  "explore-to-scout": 3500,
+  "no-haiku-enforcer": 3500,
+  "plan-mode-approval-gate": 3500,
+  "rule-router": 3500,
+  "scan-scope-guard": 3500
+};
+function leftMs(guard) {
+  return Math.max(0, Math.floor(GUARD_DEADLINE_MS[guard] - process.uptime() * 1e3));
+}
+function lateReason(guard, decision = "deny") {
+  const lead = decision === "deny" ? "BLOCKED" : "CHECK NOT FINISHED";
+  return `${lead} (${guard}): the check did not finish inside its time limit of ${GUARD_DEADLINE_MS[guard] / 1e3} s, so this call is not cleared. A busy machine can cause it. Run it again.`;
+}
+function answerLate(guard, input, decision) {
+  const chosen = decision ?? (overrideLocked(input ?? {}) ? "deny" : "ask");
+  writeSync(1, `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: chosen, permissionDecisionReason: lateReason(guard, chosen) } })}
+`);
+  logGuardDecision(guard, { session_id: input?.session_id, tool_name: input?.tool_name, tool: input?.tool, agent_id: input?.agent_id }, chosen, "time limit");
+  process.exit(0);
+}
+var SLOT = "__ccv3GuardRun";
+var script;
+function checkInTime(ms, work) {
+  const slots = globalThis;
+  const before = slots[SLOT];
+  let out = null;
+  slots[SLOT] = () => {
+    out = { value: work() };
+  };
+  script ??= new Script(`globalThis.${SLOT}()`);
+  try {
+    script.runInThisContext({ timeout: Math.max(1, Math.floor(ms)) });
+  } catch (err) {
+    if (err?.code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw err;
+  } finally {
+    slots[SLOT] = before;
+  }
+  return out;
+}
+function decideInTime(guard, work, late) {
+  const ms = leftMs(guard);
+  if (ms < 1) return late();
+  const real = console.log;
+  const held = [];
+  console.log = (...args) => {
+    held.push(args);
+  };
+  let done = null;
+  try {
+    done = checkInTime(ms, work);
+  } finally {
+    console.log = real;
+    for (const args of held) real(...args);
+  }
+  if (!done && held.length === 0) late();
+}
+
 // src/rule-router.ts
 var REARM_SOURCES = /* @__PURE__ */ new Set(["compact", "clear"]);
 var COMMAND_TOOLS = /* @__PURE__ */ new Set(["Bash", "PowerShell"]);
@@ -1200,12 +1280,24 @@ function pointerIds(input, toShow, dir) {
 function isSubagent(input) {
   return !!(input.agent_id || process.env.CLAUDE_AGENT_ID);
 }
+var claimed = [];
+function releaseClaims() {
+  for (const path of claimed.splice(0)) {
+    try {
+      unlinkSync(path);
+    } catch {
+    }
+  }
+}
 function claim(dir, id) {
+  const path = join3(dir, id);
   try {
     mkdirSync2(dir, { recursive: true });
-    closeSync(openSync(join3(dir, id), "wx"));
+    claimed.push(path);
+    closeSync(openSync(path, "wx"));
     return true;
   } catch {
+    if (claimed[claimed.length - 1] === path) claimed.pop();
     return false;
   }
 }
@@ -1214,11 +1306,11 @@ function ruleText(entry, dir) {
 ${readFileSync(join3(dir, f), "utf8").trim()}`).join("\n\n");
 }
 function falseFireFooter(ids) {
-  const script = join3(process.env.CCV3_REPO || join3(homedir3(), "continuous-claude"), "scripts", "rules", "rule-router-false-fires.mjs").replace(/\\/g, "/");
+  const script2 = join3(process.env.CCV3_REPO || join3(homedir3(), "continuous-claude"), "scripts", "rules", "rule-router-false-fires.mjs").replace(/\\/g, "/");
   return `
 
 ----- If a rule above is NOT about this call -----
-Record the false fire, then carry on: \`node ${script} add --rule <${ids.join("|")}> --what "<first words of the call>" --note "<why it does not apply>" --source agent\``;
+Record the false fire, then carry on: \`node ${script2} add --rule <${ids.join("|")}> --what "<first words of the call>" --note "<why it does not apply>" --source agent\``;
 }
 function decide(matched, seen, dir, pointers = /* @__PURE__ */ new Set()) {
   const unseen = matched.filter((r) => !seen.includes(r.id));
@@ -1254,8 +1346,8 @@ function triggerWords(input, fired) {
   const seg = hit ?? segs[0] ?? "";
   const [cmd = "", arg] = plain(seg).split(/\s+/);
   const words = arg === void 0 ? cmd : `${cmd} ${/^[-\w.]+$/.test(arg) ? arg : "<arg>"}`;
-  const script = /(?:^|[\s"'\\/])([\w.-]+\.(?:ps1|mjs|cjs|js|py|sh|bat))(?=["'\s]|$)/i.exec(seg)?.[1];
-  return script && !words.includes(script) ? `${words} ${script}` : words;
+  const script2 = /(?:^|[\s"'\\/])([\w.-]+\.(?:ps1|mjs|cjs|js|py|sh|bat))(?=["'\s]|$)/i.exec(seg)?.[1];
+  return script2 && !words.includes(script2) ? `${words} ${script2}` : words;
 }
 function logFire(input, d, fired, extra = {}) {
   try {
@@ -1418,9 +1510,25 @@ function run(raw) {
     console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: d.text } }));
   }
 }
+function lateInput(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
 function main() {
   try {
-    run(readFileSync(0, "utf8"));
+    const raw = readFileSync(0, "utf8");
+    const input = lateInput(raw);
+    if (input?.hook_event_name === "SessionStart") {
+      run(raw);
+      return;
+    }
+    decideInTime("rule-router", () => run(raw), () => {
+      releaseClaims();
+      answerLate("rule-router", input);
+    });
   } catch (err) {
     logGuardError("rule-router", err);
     outputContinue();

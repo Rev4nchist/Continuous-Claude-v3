@@ -18,6 +18,9 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const load = async () => (await import('./cancelled-hooks.mjs')).cancelledHooks;
 
@@ -89,4 +92,32 @@ test('H8: the rows carry no command text and no tool output', async () => {
   const rows = (await load())([use, cancelled(20, 5000), RAN], registrations);
   assert.equal(rows.length, 1);
   assert.doesNotMatch(JSON.stringify(rows), /SECRETMARK/);
+});
+
+test('H9: a command that failed on its own did run', async () => {
+  const rows = (await load())([cancelled(20, 5000), result('Exit code 1\nPreToolUse: text in the output', true)], registrations);
+  assert.equal(rows[0].ran, true);
+});
+
+test('H10: cancelledSince reads the transcripts of a home, subagent files too, and each record once', async () => {
+  const { cancelledSince } = await import('./cancelled-hooks.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'cancelled-hooks-'));
+  try {
+    const project = join(home, '.claude', 'projects', 'p');
+    mkdirSync(join(project, 's', 'subagents'), { recursive: true });
+    const now = { timestamp: new Date().toISOString() };
+    const fresh = (line) => JSON.stringify({ ...JSON.parse(line), ...now });
+    writeFileSync(join(project, 's.jsonl'), `${fresh(cancelled(21, 3000))}\n${RAN}\n`);
+    writeFileSync(join(project, 'resumed.jsonl'), `${fresh(cancelled(21, 3000))}\n`);
+    writeFileSync(join(project, 's', 'subagents', 'a.jsonl'), `${fresh(cancelled(12, 5000))}\n`);
+    const rows = cancelledSince(home, Date.now() - 3_600_000, registrations);
+    assert.deepEqual(rows.map((r) => r.hook).sort(), [12, 21]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('H11: a call that the person rejected did not run', async () => {
+  const rows = (await load())([cancelled(20, 5000), result("The user doesn't want to proceed with this tool use. The tool use was rejected.", true)], registrations);
+  assert.equal(rows[0].ran, false);
 });

@@ -23,6 +23,7 @@
 import { readFileSync } from 'fs';
 import { outputContinue, outputDeny } from './shared/output.js';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
+import { answerLate, decideInTime } from './shared/guard-deadline.js';
 
 interface PreToolUseInput {
   session_id: string;
@@ -96,7 +97,10 @@ function main(): void {
     outputContinue();
     return;
   }
+  decideInTime('scan-scope-guard', () => judge(input), () => answerLate('scan-scope-guard', input));
+}
 
+function judge(input: PreToolUseInput): void {
   if (!COMMAND_TOOLS.has(input.tool_name)) {
     outputContinue();
     return;

@@ -1,7 +1,8 @@
 // Test preload for guard-deadline.test.ts, loaded only with `node --import <this file>`.
 // It plants lateness and slowness from OUTSIDE the built hook. No hook source reads any of these values.
 //   GUARD_TEST_UPTIME_S   seconds added to process.uptime(): the hook looks late. It can only add time.
-//   GUARD_TEST_SPIN_MARK  the first regex run on a text holding this mark busy-loops for GUARD_TEST_SPIN_MS (synchronous work).
+//   GUARD_TEST_SPIN_MARK  every regex run on a text holding this mark busy-loops for GUARD_TEST_SPIN_MS (synchronous work).
+//   GUARD_TEST_STALL_OPEN after a file whose path holds this mark is opened with 'wx', busy-loop for GUARD_TEST_SPIN_MS.
 //   GUARD_TEST_GIT_MS     every git spawnSync takes this long, and honours its own `timeout` option.
 //   GUARD_TEST_GIT_LOG    a file that gets one line per git call.
 import { appendFileSync } from 'node:fs';
@@ -16,15 +17,28 @@ process.uptime = () => realUptime() + added;
 const mark = env.GUARD_TEST_SPIN_MARK;
 if (mark) {
   const realExec = RegExp.prototype.exec;
-  let spun = false;
   RegExp.prototype.exec = function exec(text) {
-    if (!spun && typeof text === 'string' && text.includes(mark)) {
-      spun = true;
+    if (typeof text === 'string' && text.includes(mark)) {
       const end = Date.now() + Number(env.GUARD_TEST_SPIN_MS ?? 20000);
       while (Date.now() < end) { /* synchronous work that no timer can interrupt */ }
     }
     return realExec.call(this, text);
   };
+}
+
+const stall = env.GUARD_TEST_STALL_OPEN;
+if (stall) {
+  const fsModule = createRequire(import.meta.url)('node:fs');
+  const realOpenSync = fsModule.openSync;
+  fsModule.openSync = function openSync(path, flags, mode) {
+    const fd = realOpenSync.call(this, path, flags, mode);
+    if (flags === 'wx' && String(path).includes(stall)) {
+      const end = Date.now() + Number(env.GUARD_TEST_SPIN_MS ?? 20000);
+      while (Date.now() < end) { /* the hook holds a marker and has printed nothing */ }
+    }
+    return fd;
+  };
+  syncBuiltinESMExports();
 }
 
 const gitMs = Number(env.GUARD_TEST_GIT_MS ?? 0);

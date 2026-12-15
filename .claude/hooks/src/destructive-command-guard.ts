@@ -72,6 +72,7 @@ import { scopedCleanupKind, type ScopedCleanupDeps, type ScopedKind } from './sh
 import { readShellCommand, dialectsFor, mayRunUnderCmd } from './shared/shell-tools.js';
 import { blankDocHeredocBody } from './shared/doc-heredoc.js';
 import { EAS_PATTERN, namesOutwardEas } from './shared/eas-command.js';
+import { answerLate, decideInTime } from './shared/guard-deadline.js';
 
 // Re-exported so existing imports (and the test file) keep working.
 export { classifyDestructive, stripQuotedStrings, parseExecutable, extractShellWrapperPayloads, normalizeGitGlobalOptions };
@@ -220,6 +221,10 @@ async function main(): Promise<void> {
     return;
   }
 
+  decideInTime(HOOK, () => judge(input), () => answerLate(HOOK, input));
+}
+
+function judge(input: HookInput): void {
   // Bash, PowerShell (P42, 2026-09-23) and the shell-running MCP tools (F07, 2026-11-03).
   // The list and each tool's command field live in shared/shell-tools.ts.
   const shell = readShellCommand(input);

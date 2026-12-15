@@ -6,11 +6,12 @@
  * so no source seam exists for it. Each late row has a control row: the same payload, not late, says no "time limit".
  */
 import { spawnSync } from 'child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { afterAll, describe, expect, it } from 'vitest';
+import { GUARD_DEADLINE_MS } from '../shared/guard-deadline.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOKS = resolve(HERE, '..', '..');
@@ -35,11 +36,13 @@ function run(hook: string, payload: Record<string, unknown>, opts: { late?: bool
   delete env.VITEST;
   delete env.CLAUDE_CODE_SESSION_ID;
   delete env.CLAUDE_CODE_SESSION_ATTENDED;
+  delete env.CLAUDE_AGENT_ID;
+  delete env.CI;
   if (opts.unattended) env.CLAUDE_CODE_SESSION_ATTENDED = '0';
   // `late`: far past any deadline. `plant`: the values of the preload, for a run that becomes late while it works.
   const plant = opts.late ? { GUARD_TEST_UPTIME_S: '600' } : opts.plant;
   if (plant) Object.assign(env, plant, { GUARD_TEST_GIT_LOG: gitLog });
-  const dist = join(HOOKS, 'dist', `${hook}.mjs`);
+  const dist = join(process.env.GUARD_DEADLINE_DIST || join(HOOKS, 'dist'), `${hook}.mjs`);
   const started = Date.now();
   const r = spawnSync(process.execPath, [...(plant ? ['--import', PRELOAD] : []), dist], {
     input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'guard-deadline-test', cwd: ROOT, ...payload }),
@@ -51,6 +54,7 @@ function run(hook: string, payload: Record<string, unknown>, opts: { late?: bool
   });
   let decision: string | undefined;
   let reason = '';
+  if (opts.late || opts.plant) expect(String(r.stdout).split(/\r?\n/).filter(Boolean).length).toBeLessThanOrEqual(1);
   for (const line of String(r.stdout).split(/\r?\n/)) {
     try {
       const out = JSON.parse(line)?.hookSpecificOutput;
@@ -114,8 +118,7 @@ describe('pre-pr-gate past its deadline', () => {
  * The deadlines of the design, in seconds from process start: below the registered limit of each guard.
  * The rows start a hook two seconds short of its deadline and then give it more work than that.
  */
-const DEADLINE_S = { 'destructive-command-guard': 45, 'pre-pr-gate': 12 } as const;
-const twoSecondsShort = (hook: keyof typeof DEADLINE_S) => String(DEADLINE_S[hook] - 2);
+const twoSecondsShort = (hook: keyof typeof GUARD_DEADLINE_MS) => String(GUARD_DEADLINE_MS[hook] / 1000 - 2);
 
 describe('slow work that is under way when the deadline passes', () => {
   it('destructive-command-guard stops its own synchronous read and asks', () => {
@@ -161,6 +164,19 @@ describe('file-claims past its deadline', () => {
   });
 });
 
+describe('each deadline sits below every registered limit of its guard', () => {
+  const template = JSON.parse(readFileSync(join(ROOT, '.claude', 'settings.json.template'), 'utf8')) as {
+    hooks: { PreToolUse: { hooks: { args?: string[]; timeout?: number }[] }[] };
+  };
+  const all = template.hooks.PreToolUse.flatMap((g) => g.hooks);
+
+  it.each(Object.entries(GUARD_DEADLINE_MS))('%s', (name, deadline) => {
+    const limits = all.filter((h) => (h.args ?? []).join(' ').includes(`/${name}.mjs`)).map((h) => h.timeout ?? 0);
+    expect(limits.length).toBeGreaterThan(0);
+    for (const seconds of limits) expect(seconds * 1000).toBeGreaterThanOrEqual(deadline + 1_500);
+  });
+});
+
 describe('the template keeps the live limits', () => {
   const template = JSON.parse(readFileSync(join(ROOT, '.claude', 'settings.json.template'), 'utf8')) as {
     hooks: { PreToolUse: { hooks: { command?: string; args?: string[]; timeout?: number }[] }[] };
@@ -171,5 +187,46 @@ describe('the template keeps the live limits', () => {
     const limits = all.filter((h) => `${h.command} ${(h.args ?? []).join(' ')}`.includes(`${name}.mjs`)).map((h) => h.timeout);
     expect(limits.length).toBeGreaterThan(0);
     expect(limits.filter((t) => t !== 60)).toEqual([]);
+  });
+});
+
+describe('a late stop leaves nothing half done', () => {
+  const rules = join(HOME, 'rules');
+  const state = join(HOME, 'rule-state');
+  mkdirSync(rules, { recursive: true });
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(rules, 'manifest.json'), JSON.stringify({ rules: [{ id: 'zz-stall-rule', files: ['r.md'], mode: 'deny-first', command: ['^alpha'] }] }));
+  writeFileSync(join(rules, 'r.md'), 'RULE-BODY');
+  const env = { CLAUDE_RULES_ONDEMAND_DIR: rules, CLAUDE_RULE_ROUTER_STATE_DIR: state };
+
+  it('rule-router gives back the marker of a rule it never showed', () => {
+    const payload = { ...bash('alpha one'), session_id: 'stall-1' };
+    const first = run('rule-router', payload, {
+      plant: { ...env, GUARD_TEST_UPTIME_S: twoSecondsShort('rule-router'), GUARD_TEST_STALL_OPEN: 'zz-stall-rule' },
+    });
+    expect(first.decision).toBe('ask');
+    const second = run('rule-router', payload, { plant: env });
+    expect(second.decision).toBe('deny');
+    expect(second.reason).toMatch(/RULE-BODY/);
+  }, 40_000);
+
+  it('rule-router gives a late SessionStart no PreToolUse answer', () => {
+    const r = run('rule-router', { hook_event_name: 'SessionStart', source: 'compact' }, { plant: { ...env, GUARD_TEST_UPTIME_S: '600' } });
+    expect(r.decision).toBeUndefined();
+    expect(r.status).toBe(0);
+  });
+
+  it('pre-pr-gate past its deadline does not spend more time on a text that is slow to read', () => {
+    const r = run('pre-pr-gate', bash(`${PR_CREATE} ; echo SLOWMARK`), {
+      plant: { GUARD_TEST_UPTIME_S: '600', GUARD_TEST_SPIN_MARK: 'SLOWMARK', GUARD_TEST_SPIN_MS: '20000' },
+    });
+    expect(r.decision).toBe('deny');
+    expect(r.ms).toBeLessThan(8_000);
+  }, 40_000);
+
+  it('commit-preflight asks for a late commit through git-safe', () => {
+    const r = run('commit-preflight', bash('pwsh -NoProfile -File scripts/git-safe.ps1 commit -m x'), { late: true });
+    expect(r.decision).toBe('ask');
+    expect(r.reason).toMatch(/time limit/i);
   });
 });

@@ -14,6 +14,7 @@
  */
 import { isUnattended } from './shared/unattended.js';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
+import { answerLate, decideInTime } from './shared/guard-deadline.js';
 
 const HOOK = 'dc-config-guard';
 
@@ -74,6 +75,10 @@ async function main(): Promise<void> {
     console.log('{}'); // fail-open on malformed input, like the other guards
     return;
   }
+  decideInTime(HOOK, () => judge(input), () => answerLate(HOOK, input));
+}
+
+function judge(input: Parameters<typeof decideConfig>[0]): void {
   const d = decideConfig(input);
   if (d.decision === 'allow') { console.log('{}'); return; }
   logGuardDecision(HOOK, input, d.decision, d.reason, { command: d.detail });
