@@ -1068,3 +1068,14 @@ test('F9: a local fork/main older than the merged main refuses the list and says
   refused(e, r);
   assert.match(r.out, /git fetch fork main/);
 });
+
+test('F10: a changed submodule pointer is part of the list even when the repo sets diff.ignoreSubmodules', () => {
+  const repo = makeRepo(); const e = makeEnv(repo);
+  git(repo.dir, 'update-index', '--add', '--cacheinfo', `160000,${repo.G},vendor/sub`);
+  git(repo.dir, 'commit', '-q', '-m', 'add a submodule pointer');
+  const H = git(repo.dir, 'rev-parse', 'HEAD');
+  git(repo.dir, 'config', 'diff.ignoreSubmodules', 'all');
+  const r = goList(e, H, FILES);
+  refused(e, r);
+  assert.match(r.out, /missing from --files: vendor\/sub/);
+});

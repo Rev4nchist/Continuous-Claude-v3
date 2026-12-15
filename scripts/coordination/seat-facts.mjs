@@ -300,7 +300,7 @@ const FORK_MAIN = 'refs/remotes/fork/main';
 /** Why the list is not the card diff (empty: it is). The diff is the one v710-check.mjs reads: fork/main...head, renames as delete and add. */
 function listProblems(git, head, files) {
   if (!git(['rev-parse', '--verify', '--quiet', FORK_MAIN], [0, 1]).stdout.trim()) throw new UsageError('this checkout has no fork/main ref, so the file list cannot be checked (git fetch fork main)');
-  const diff = git(['diff', '--no-renames', '--no-relative', '--name-only', '-z', `${FORK_MAIN}...${head}`]).stdout.split('\0').filter(Boolean);
+  const diff = git(['diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--name-only', '-z', `${FORK_MAIN}...${head}`]).stdout.split('\0').filter(Boolean);
   if (!diff.length) return [`head ${head.slice(0, 8)} has no change against fork/main`];
   const missing = diff.filter((f) => !files.includes(f));
   const extra = files.filter((f) => !diff.includes(f));
