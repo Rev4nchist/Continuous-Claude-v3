@@ -9,6 +9,7 @@
  *   - the decision opens a skip of another reason (cap with no earn)                 -> K6
  *   - the decision is not used up at the allow (one tap opens two PRs)               -> K7
  *   - the allow path never reads the decision (the new rule does nothing)            -> K1
+ *   - the tap is used up when decision-gate denies the same create (no open-pr tap)  -> KT1 to KT5 (card tap-used-on-refused-create)
  */
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -33,8 +34,10 @@ const flagStamp = (over: Record<string, unknown> = {}) => stampJson({ cr_skipped
 
 type Row = { label: string };
 /** A store of decisions keyed "step\nkey\nhead", the shape of decisions.mjs. `unreadable` makes every read throw. */
-function store(rows: Record<string, Row> = {}, unreadable = false) {
+function store(rows: Record<string, Row> = {}, unreadable = false, autoOpenPr = true) {
   const used: string[] = [];
+  // A flag skip needs Dave's open-pr tap too (decision-gate denies a create without it). The old rows model a complete pair; the KT rows pass autoOpenPr = false.
+  if (autoOpenPr && Object.keys(rows).some((k) => k.startsWith(`cli-skip\n${KEY}\n`))) rows[`open-pr\n${KEY}\n${HEAD}`] = rows[`open-pr\n${KEY}\n${HEAD}`] ?? { label: 'Open draft PR (Recommended)' };
   const idOf = (t: { step: string; key: string; head: string }) => `${t.step}\n${t.key}\n${t.head.toLowerCase()}`;
   return {
     used,
@@ -143,6 +146,54 @@ describe('KS: a CLI skip that Dave decided', () => {
     const none = store();
     handle(raw, deps(flagStamp(), none));
     expect(none.used).toEqual([]);
+  });
+});
+
+describe('KT: a tap is used up only when the create can run (card tap-used-on-refused-create)', () => {
+  const OPEN_PR = `open-pr\n${KEY}\n${HEAD}`;
+  const OPEN_LABEL = 'Open draft PR (Recommended)';
+  const rawCreate = JSON.stringify(payload);
+  const verdictOf = (s: ReturnType<typeof store>): string => JSON.parse(handle(rawCreate, deps(flagStamp(), s)) || '{}').hookSpecificOutput?.permissionDecision ?? 'allow';
+
+  it('KT1: a flag stamp with the cli-skip tap but no open-pr tap denies and leaves the cli-skip tap unused', () => {
+    // Breaks when: pre-pr-gate allows and uses the tap while decision-gate denies the same command (PR 1114: Dave tapped cli-skip twice).
+    const s = store({ [tap()]: { label: SKIP_LABEL } }, false, false);
+    expect(verdictOf(s)).toBe('deny');
+    expect(s.used).toEqual([]);
+    const d = run(flagStamp(), store({ [tap()]: { label: SKIP_LABEL } }, false, false));
+    expect(reasonOf(d)).toMatch(/open-pr/);
+  });
+
+  it('KT2: with both taps the create is allowed and only the cli-skip tap is used by this gate', () => {
+    // Breaks when: the new check blocks the pair, or this gate uses the open-pr tap (decision-gate owns that one).
+    const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+    expect(verdictOf(s)).toBe('allow');
+    expect(s.used).toEqual([tap()]);
+  });
+
+  it('KT3: an open-pr tap with another label does not count', () => {
+    // Breaks when: any recorded open-pr row counts, "Stop here" and "Show the PR body first" included.
+    for (const label of ['Stop here', 'Show the PR body first', '']) {
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label } }, false, false);
+      expect(verdictOf(s), label).toBe('deny');
+      expect(s.used, label).toEqual([]);
+    }
+  });
+
+  it('KT4: an open-pr tap for another head or another branch does not count, and the tap stays unused', () => {
+    // Breaks when: the open-pr lookup ignores the head or the key.
+    for (const id of [`open-pr\n${KEY}\n${OTHER_HEAD}`, `open-pr\nRev4nchist/Continuous-Claude-v3@feat/other\n${HEAD}`]) {
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [id]: { label: OPEN_LABEL } }, false, false);
+      expect(verdictOf(s), id).toBe('deny');
+      expect(s.used, id).toEqual([]);
+    }
+  });
+
+  it('KT5: an unreadable store denies and uses nothing', () => {
+    // Breaks when: an open-pr read error counts as "present".
+    const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, true, false);
+    expect(verdictOf(s)).toBe('deny');
+    expect(s.used).toEqual([]);
   });
 });
 
@@ -285,12 +336,18 @@ describe('KR: the tap is used up through the REAL store (CodeRabbit nitpick, PR 
         expect(real.offerWrite({ step: 'cli-skip', key: KEY, head: HEAD, spec }).ok).toBe(true);
         expect(real.decisionRecord({ step: 'cli-skip', key: KEY, head: HEAD, label })).toEqual({ ok: true });
       };
+      const recordOpenPr = () => {
+        const openSpec = { header: 'Open PR', question: 'Q?', options: [{ label: 'Open draft PR (Recommended)' }, { label: 'Stop here' }] };
+        expect(real.offerWrite({ step: 'open-pr', key: KEY, head: HEAD, spec: openSpec }).ok).toBe(true);
+        expect(real.decisionRecord({ step: 'open-pr', key: KEY, head: HEAD, label: 'Open draft PR (Recommended)' })).toEqual({ ok: true });
+      };
       const realDeps = (): Deps => ({ ...deps(flagStamp()), decisionRead: real.decisionRead, decisionUse: real.decisionUse } as Deps);
       const raw = JSON.stringify({ tool_name: 'Bash', session_id: 'ks-k8-session', tool_input: { command: CREATE }, cwd: ROOT });
       const verdictOf = (): string => JSON.parse(handle(raw, realDeps()) || '{}').hookSpecificOutput?.permissionDecision ?? 'allow';
       record('Keep the CLI review');
       expect(verdictOf()).toBe('deny');
       record(SKIP_LABEL);
+      recordOpenPr();
       expect(verdictOf()).toBe('allow');
       expect(verdictOf()).toBe('deny');
     } finally {
