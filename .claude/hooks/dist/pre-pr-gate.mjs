@@ -1381,6 +1381,12 @@ function decisionSettle(a) {
   }
 }
 
+// src/pre-pr-gate.ts
+import { homedir as homedir4 } from "os";
+
+// src/shared/open-pr-label.ts
+var OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
+
 // src/shared/shell-tools.ts
 var BOTH = ["Bash", "PowerShell"];
 var SHELL_TOOLS = /* @__PURE__ */ new Map([
@@ -1981,13 +1987,20 @@ function cliSkipLabelOf(deps, key, head) {
     return null;
   }
 }
-var OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
 function openPrDecided(deps, key, head) {
   try {
     const d = deps.decisionRead?.({ step: "open-pr", key, head }) ?? null;
     return d !== null && typeof d.label === "string" && OPEN_PR_LABEL.test(d.label);
   } catch {
     return false;
+  }
+}
+function decisionsEnforced(deps, dir) {
+  try {
+    const home = deps.env.USERPROFILE || deps.env.HOME || homedir4();
+    return routerFlag(dir, deps.readFile, home, "decisions", "enforce");
+  } catch {
+    return true;
   }
 }
 var heldTapText = (branch) => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it with node scripts/github/ship-ask.mjs open-pr --branch ${branch} --gate-denied --json, pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
@@ -2014,7 +2027,7 @@ function stampDenyIn(command, deps, ctx, dir) {
       const key = cliSkipKey(deps, top, branch);
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
       if (key === null || label === null) return false;
-      if (!openPrDecided(deps, key, head)) {
+      if (decisionsEnforced(deps, dir) && !openPrDecided(deps, key, head)) {
         held = heldTapText(key.slice(key.indexOf("@") + 1));
         return false;
       }

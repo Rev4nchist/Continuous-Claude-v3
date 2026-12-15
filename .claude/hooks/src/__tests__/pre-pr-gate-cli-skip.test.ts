@@ -70,7 +70,8 @@ function deps(stamp: string, s = store()): Deps {
       if (args[0] === 'rev-parse' && args[1]?.endsWith('^{commit}')) return { status: 0, stdout: `${HEAD}\n` };
       return { status: 1, stdout: '' };
     },
-    readFile: (p) => (p === BODY_PATH ? BODY_TEXT : stamp),
+    // The config of the folder of the command: decisions.enforce true, as in the live repo. pre-pr-gate demands the open-pr tap only then (card tap-spend-after-create, E3).
+    readFile: (p) => (p === BODY_PATH ? BODY_TEXT : p.replace(/\\/g, '/').endsWith(`${ROOT}/review-router.config.json`) ? JSON.stringify({ decisions: { enforce: true } }) : stamp),
     now: () => NOW,
     env: {},
     decisionRead: s.decisionRead,

@@ -30,8 +30,9 @@ describe('E4: one open-pr label matcher', () => {
     // Breaks when: a script renames its open option and the matcher is not updated (the tap would then never count).
     for (const spec of [ship, app]) {
       const [open, ...others] = labelsOf(spec);
+      // opt() already adds " (Recommended)" to the first option.
       expect(isOpenPrLabel(open)).toBe(true);
-      expect(isOpenPrLabel(`${open} (Recommended)`)).toBe(true);
+      expect(isOpenPrLabel(open.replace(/ \(Recommended\)$/, ''))).toBe(true);
       for (const other of others) expect(isOpenPrLabel(other), other).toBe(false);
     }
   });

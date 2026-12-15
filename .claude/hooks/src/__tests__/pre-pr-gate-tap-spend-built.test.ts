@@ -34,7 +34,8 @@ const git = (cwd: string, ...args: string[]): string => {
   return r.stdout.trim();
 };
 
-async function setup() {
+async function setup(opts: { enforce?: boolean; openPrTap?: boolean } = {}) {
+  const { enforce = true, openPrTap = true } = opts;
   const real = await import('../shared/decisions-store.js');
   const dir = mkdtempSync(join(tmpdir(), 'tap-spend-'));
   const savedStore = process.env.CCV3_DECISIONS_FILE;
@@ -47,7 +48,7 @@ async function setup() {
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.invalid');
   git(dir, 'config', 'user.name', 't');
-  writeFileSync(join(dir, 'review-router.config.json'), JSON.stringify({ checkpoint: { enforce: true }, decisions: { enforce: true } }));
+  writeFileSync(join(dir, 'review-router.config.json'), JSON.stringify({ checkpoint: { enforce: true }, decisions: { enforce } }));
   git(dir, 'add', '.');
   git(dir, 'commit', '-q', '-m', 'main');
   git(dir, 'remote', 'add', 'fork', `https://github.com/${R}.git`);
@@ -61,7 +62,7 @@ async function setup() {
   writeFileSync(join(dir, STAMP_REL), JSON.stringify({ head: headX, branch: 'feat/x', at: new Date().toISOString(), body_sha256: sha256(BODY), cr_skipped: true, cr_skip_reason: 'flag', cr_finished_runs: 0, results: [] }));
   const file = join(dir, 'decisions.json');
   const spec = (label: string) => ({ header: 'Q', question: 'Q?', options: [{ label }, { label: 'Other' }] });
-  for (const [step, label] of [['cli-skip', SKIP_LABEL], ['open-pr', OPEN_LABEL]] as const) {
+  for (const [step, label] of ([['cli-skip', SKIP_LABEL], ['open-pr', OPEN_LABEL]] as const).filter(([s]) => openPrTap || s !== 'open-pr')) {
     expect(real.offerWrite({ step, key: keyOf('feat/x'), head: headX, spec: spec(label) }).ok).toBe(true);
     expect(real.decisionRecord({ step, key: keyOf('feat/x'), head: headX, label })).toEqual({ ok: true });
   }
@@ -137,6 +138,25 @@ describe('TB: built hooks, tool_use_id payloads, a temp store (card tap-spend-af
       expect(state.reservation).toMatch(/toolu_2/);
       expect(state.reservation).not.toMatch(/toolu_1/);
     } finally { t.done(); }
+  });
+
+  it('TB5 (E3): decisions.enforce false and no open-pr tap: the built pre-pr-gate allows and reserves; with enforce true it holds the tap', async () => {
+    const off = await setup({ enforce: false, openPrTap: false });
+    try {
+      const allow = off.pre('pre-pr-gate', 'toolu_1');
+      save('tb5-enforce-false', { allow, reservation: off.reservation() });
+      expect(allow.out.permissionDecision, JSON.stringify(allow.out)).not.toBe('deny');
+      expect(off.reservation()).toMatch(/toolu_1/);
+    } finally { off.done(); }
+    const on = await setup({ enforce: true, openPrTap: false });
+    try {
+      const held = on.pre('pre-pr-gate', 'toolu_1');
+      save('tb5-enforce-true', { held, reservation: on.reservation() });
+      expect(held.out.permissionDecision).toBe('deny');
+      expect(held.out.permissionDecisionReason ?? '').toMatch(/open-pr/);
+      expect(on.tapKept()).toBe(true);
+      expect(on.reservation()).not.toMatch(/toolu_1/);
+    } finally { on.done(); }
   });
 
   it('TB4: two creates with no deny logged and no Post: the second is denied', async () => {

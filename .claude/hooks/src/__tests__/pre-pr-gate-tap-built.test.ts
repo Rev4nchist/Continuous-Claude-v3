@@ -36,7 +36,7 @@ describe('TB: the built gate, a real repo, a flag stamp and the real store', () 
     git(dir, 'init', '-q', '-b', 'main');
     git(dir, 'config', 'user.email', 't@example.invalid');
     git(dir, 'config', 'user.name', 't');
-    writeFileSync(join(dir, 'review-router.config.json'), JSON.stringify({ checkpoint: { enforce: false } }));
+    writeFileSync(join(dir, 'review-router.config.json'), JSON.stringify({ checkpoint: { enforce: false }, decisions: { enforce: true } }));
     git(dir, 'add', '.');
     git(dir, 'commit', '-q', '-m', 'main');
     git(dir, 'remote', 'add', 'fork', 'https://github.com/Rev4nchist/Continuous-Claude-v3.git');

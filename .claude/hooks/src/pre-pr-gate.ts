@@ -90,6 +90,9 @@ import { blankInertQuotes, blankInertQuotesAround } from './shared/inert-quotes.
 import { maskQuoted } from './shared/mask-quotes.js';
 import { decisionKey, decisionRead, decisionUse, type Step } from './shared/decisions-store.js';
 import { decisionReserve, decisionSettle } from './shared/cli-skip-reserve.js';
+import { homedir } from 'os';
+import { OPEN_PR_LABEL } from './shared/open-pr-label.js';
+import { routerFlag } from './shared/router-config.js';
 import { readShellCommand } from './shared/shell-tools.js';
 import { overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/unattended.js';
 import { answerLate, checkInTime, decideInTime, leftMs } from './shared/guard-deadline.js';
@@ -849,13 +852,21 @@ function cliSkipLabelOf(deps: Deps, key: string, head: string): string | null {
 
 /** The tap of `ship-ask.mjs open-pr --json`. A flag stamp is denied by decision-gate without it, so a cli-skip tap must not be used up before it exists.
  *  decision-gate has its own open label test (isOpenPrLabel, a prefix test); this one is anchored and so stricter: a mismatch only refuses more, never less. Keep the two in step. */
-export const OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
+export { OPEN_PR_LABEL };
 /** True when Dave's open-pr tap for this key and head is recorded with the open label. Any read problem is false (fail closed). */
 function openPrDecided(deps: Deps, key: string, head: string): boolean {
   try {
     const d = deps.decisionRead?.({ step: 'open-pr', key, head }) ?? null;
     return d !== null && typeof d.label === 'string' && OPEN_PR_LABEL.test(d.label);
   } catch { return false; }
+}
+
+/** decisions.enforce, read with routerFlag (shared/router-config.ts), the reader decision-gate uses. Only a literal true enforces; a read problem is true here (the safe side: the open-pr tap is then demanded). */
+function decisionsEnforced(deps: Deps, dir: string): boolean {
+  try {
+    const home = deps.env.USERPROFILE || deps.env.HOME || homedir();
+    return routerFlag(dir, deps.readFile, home, 'decisions', 'enforce');
+  } catch { return true; }
 }
 
 /** Said when Dave's cli-skip tap is recorded but his open-pr tap is not: the tap stays unused and the create must ask the second question first. */
@@ -892,7 +903,8 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
       if (key === null || label === null) return false;
       // The tap counts only when the open-pr tap is there too: decision-gate denies the same create without it, and a tap used on a refused create is lost.
-      if (!openPrDecided(deps, key, head)) { held = heldTapText(key.slice(key.indexOf('@') + 1)); return false; }
+      // decision-gate demands the open-pr tap only where decisions.enforce is the literal true (E3): the same reader, the config of the folder of the command.
+      if (decisionsEnforced(deps, dir) && !openPrDecided(deps, key, head)) { held = heldTapText(key.slice(key.indexOf('@') + 1)); return false; }
       relied = { key, head, label };
       return true;
     };

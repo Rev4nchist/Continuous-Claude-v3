@@ -1584,6 +1584,11 @@ function blankSpans(command, bash, pwsh) {
   return out3;
 }
 
+// src/shared/open-pr-label.ts
+init_trace_boot();
+var OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
+var isOpenPrLabel = (label) => typeof label === "string" && OPEN_PR_LABEL.test(label);
+
 // src/shared/shell-tools.ts
 init_trace_boot();
 var BOTH = ["Bash", "PowerShell"];
@@ -2807,7 +2812,6 @@ var COMMAND_TOOLS2 = /* @__PURE__ */ new Set(["Bash", "PowerShell", `${DC}start_
 var WRITE_TOOLS = /* @__PURE__ */ new Set(["Write", "Edit", "NotebookEdit", `${DC}write_file`, `${DC}edit_block`, `${DC}move_file`, `${DC}write_pdf`]);
 var PATH_FIELDS = ["file_path", "notebook_path", "path", "destination", "source", "outputPath"];
 var GIT_TIMEOUT_MS = 2e3;
-var isOpenPrLabel = (label) => /^Open draft PR\b/.test(label);
 var isLandLabel = (label) => /^Land (?:now|when READY)\b/.test(label);
 var LAND_PICK_LABEL2 = "Land when READY (from the review pick)";
 var isShipLabel = (label) => /^Commit and push\b/.test(label);
