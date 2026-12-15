@@ -461,3 +461,29 @@ test('P27: the head is masked for the prose scan and stays in the packet', async
     assert.ok(readFileSync(res.files[0], 'utf8').includes(`Head: ${head}`));
   } finally { r.cleanup(); }
 });
+
+// ---------- rows added after CodeRabbit CLI run 1 on f045fe3b (2 major findings) ----------
+// P28: many passing lines must not push the failure lines and the final counts out of the excerpt. Breaks when the excerpt takes the first twelve kept lines.
+// P29: only the card's own head is masked for the scan; any other long hex word (a protected sha in a summary) must reach the scan. Breaks when every hex word is masked.
+test('P28: failure lines and counts survive a long run of passing lines', async () => {
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const log = [...Array.from({ length: 14 }, (_, i) => `ok ${i + 1} - row ${i + 1} passed`), 'not ok 15 - broken row', '# tests 15', '# pass 14', '# fail 1'].join('\n');
+  const out = evidenceExcerpt(log);
+  assert.match(out, /not ok 15 - broken row/);
+  assert.match(out, /# fail 1/);
+  assert.match(out, /# pass 14/);
+  assert.ok(out.split('\n').length <= 12);
+});
+
+test('P29: a protected sha in a card summary is not masked and stops that card', async () => {
+  const other = '9876543210'.repeat(4);
+  const r = rig({ scanListed: (f) => (/\d{5,}/.test(readFileSync(f, 'utf8')) ? 1 : 0) });
+  try {
+    r.cards.alpha.head = '1234567890'.repeat(4);
+    r.cards.alpha.summary = `Mentions the commit ${other} in prose.`;
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, false, 'the other sha reaches the scan, so the card is dropped and no card is left');
+    assert.match(res.error, /alpha/);
+    assert.deepEqual(packets(r), []);
+  } finally { r.cleanup(); }
+});
