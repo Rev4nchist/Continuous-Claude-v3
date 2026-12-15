@@ -252,6 +252,8 @@ const COORDINATION_TESTS = [
   'land-cascade',
   'run-probes',
   'tracker-page',
+  'counsel-candidates',
+  'counsel-packet',
   'wake-watch',
   'seat-assign',
   'factory-waste',
