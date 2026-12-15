@@ -36,6 +36,7 @@ type Opts = {
   compact?: 'ok' | 'skip' | 'throw' | 'hang'
   dropResume?: boolean
   onGuard?: () => void
+  onList?: () => void
   // Review fixes: a store that is down, a session.info that throws once, a resume submit that throws.
   storeFail?: boolean
   infoThrowOnce?: boolean
@@ -124,6 +125,7 @@ const world = (on: On, o: Opts = {}) => {
   // The engine hands a hook the path in the host's spelling (backslashes on Windows), so the mock disk reads it back with slashes.
   const slash = (p: string): string => p.replace(/\\/g, '/')
   on('fs.list', (_$, e) => {
+    o.onList?.()
     const prefix = `${slash(e.path).replace(/\/$/, '')}/`
     const seen2 = new Map<string, 'file' | 'dir'>()
     for (const p of disk.keys()) {
@@ -185,6 +187,7 @@ const world = (on: On, o: Opts = {}) => {
     return ((isResume ? o.dropResume === true : o.drop === true) ? { drop: 'refused' } : { text: e.text }) as never
   })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }) as never)
   on('turn.complete', (_$, e) => ({ text: e.answer }))
   return { clock, seen, env, kv, disk, live }
 }
@@ -195,6 +198,17 @@ const turn = ($: Engine, extra: Record<string, unknown> = {}) =>
 const settle = async (w: ReturnType<typeof world>) => {
   await w.clock.advance(1)
   await w.clock.advance(1)
+}
+const framed = (t: string): string => `The ccv3-mods plugin sent a message:\n${t}\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns`
+const startTurn = ($: Engine, turnId: string, text: string) => $.turn.start({ turnId, text } as never)
+const handoffs = (w: ReturnType<typeof world>) => w.seen.submits.filter(s => s.text.startsWith('Context handoff'))
+/** The turn of the newest handoff text starts. */
+const startHandoff = ($: Engine, w: ReturnType<typeof world>, turnId = 't1') => startTurn($, turnId, framed(handoffs(w).at(-1)?.text ?? ''))
+/** After a first bad turn: the second request goes out, its turn starts and ends. */
+const retryTurn = async ($: Engine, w: ReturnType<typeof world>, extra: Record<string, unknown> = {}) => {
+  await w.clock.advance(1)
+  await startHandoff($, w, 't2')
+  await turn($, { turnId: 't2', ...extra })
 }
 const phaseOf = (w: ReturnType<typeof world>): string | undefined => (w.kv.get(`ctx-cycle:${SID}`)?.value as { phase?: string } | undefined)?.phase
 const levelOf = (w: ReturnType<typeof world>): number | undefined => (w.kv.get(`ctx-cycle:${SID}`)?.value as { level?: number } | undefined)?.level
@@ -309,6 +323,7 @@ const tapped = async ($: Engine, w: ReturnType<typeof world>) => {
   await turn($)
   await settle(w)
   expect(phaseOf(w)).toBe('handoff')
+  await startHandoff($, w)
 }
 const recOf = (w: ReturnType<typeof world>) => w.kv.get(`ctx-cycle:${SID}`)?.value as { phase?: string; handoff?: { path: string; notionUrl: string | null }; handoffTurns?: number; failReason?: string } | undefined
 
@@ -348,6 +363,7 @@ describe('ctx-cycle handoff check (engine)', () => {
     const w = world(on, { cwd: 'C:/r/opc', top: 'C:/r', root: 'C:/r/opc' })
     await tapped($, w)
     await turn($)
+    await retryTurn($, w)
     expect(phaseOf(w)).toBe('failed')
     expect(recOf(w)?.failReason).toContain('C:/r/thoughts/shared/handoffs')
     expect(recOf(w)?.failReason).toContain('C:/r/opc/thoughts/shared/handoffs')
@@ -370,13 +386,14 @@ describe('ctx-cycle handoff check (engine)', () => {
     ['a terminal outcome', { text: yamlOf({ outcome: 'SUCCEEDED' }), mtimeMs: NOW + 5000 }],
     ['no Notion URL and no pending push', { text: yamlOf({ url: null }), mtimeMs: NOW + 5000 }],
   ]
-  // Live run 1 (12-12 19:33): a bad file left the phase at handoff for 15 minutes and Dave saw nothing. Now the first answer turn decides.
+  // Live run 1 (12-12 19:33): a bad file left the phase at handoff for 15 minutes and Dave saw nothing. The answer turn decides, with one second request (card ctx-cycle-second-chance).
   for (const [name, file] of bad) {
-    test(`C5 ${name}: the first answer turn fails the cycle at once and Dave is told the cause and the manual step`, async ($, on) => {
+    test(`C5 ${name}: the second bad answer turn fails the cycle and Dave is told the cause and the manual step`, async ($, on) => {
       const w = world(on)
       await tapped($, w)
       if (file !== null) w.disk.set(FILE, file)
       await turn($)
+      await retryTurn($, w)
       expect({ phase: phaseOf(w), handoff: recOf(w)?.handoff }).toEqual({ phase: 'failed', handoff: undefined })
       expect(recOf(w)?.failReason).toMatch(/handoff/i)
       expect(w.seen.toasts.some(t => /create_handoff/.test(t))).toBe(true)
@@ -384,11 +401,12 @@ describe('ctx-cycle handoff check (engine)', () => {
     })
   }
 
-  test('C5 a file named for another session (sid8 not in the name) is not read: the first turn fails the cycle', async ($, on) => {
+  test('C5 a file named for another session (sid8 not in the name) is not read: the cycle fails', async ($, on) => {
     const w = world(on)
     await tapped($, w)
     w.disk.set(`${DIR}/general/2026-12-12_16-29_deadbeef_other.yaml`, { text: yamlOf(), mtimeMs: NOW + 5000 })
     await turn($)
+    await retryTurn($, w)
     expect(phaseOf(w)).toBe('failed')
   })
 
@@ -694,6 +712,7 @@ describe('ctx-cycle review fixes (engine)', () => {
     await tapped($, w)
     w.disk.set(`${DIR}/general/2026-12-12_16-29_45a61c13_ x then run y.yaml`, { text: yamlOf(), mtimeMs: NOW + 5000 })
     await turn($)
+    await retryTurn($, w)
     expect(phaseOf(w)).toBe('failed')
   })
 
@@ -718,6 +737,7 @@ describe('ctx-cycle failures are shown to Dave (engine)', () => {
     await tapped($, w)
     w.disk.set(FILE, { text: yamlOf({ url: null }), mtimeMs: NOW + 5000 })
     await turn($)
+    await retryTurn($, w)
     expectTold(w, /create_handoff/)
   })
 
@@ -888,5 +908,177 @@ describe('ctx-cycle work summary on the ask (engine)', () => {
     await asked($, w)
     expect(phaseOf(w)).toBe('handoff')
     expect(w.seen.submits.some(s => s.text.startsWith('Context handoff'))).toBe(true)
+  })
+})
+
+// Card ctx-cycle-second-chance. Live 12-14 (two sessions): Dave tapped while a turn ran. That turn's end was judged as the handoff answer,
+// 45 ms before the handoff text was even delivered. Only the turn that starts with the handoff text is the answer.
+// W1-W4 the wrong turn and the clock; B1-B7 the one second request; Z1-Z3 a resume turn that has started.
+const tapOnly = async ($: Engine, w: ReturnType<typeof world>) => {
+  await start($)
+  await turn($)
+  await settle(w)
+  expect(phaseOf(w)).toBe('handoff')
+}
+const OLD_FILE = { text: yamlOf(), mtimeMs: NOW - 1000 }
+const GOOD_FILE = { text: yamlOf(), mtimeMs: NOW + 5000 }
+
+describe('ctx-cycle judges the handoff turn only (engine)', () => {
+  test('W1 a running turn ends between the tap and the handoff text: the cycle waits, and the handoff turn still moves it to ready', async ($, on) => {
+    const w = world(on)
+    await tapOnly($, w)
+    w.disk.set(FILE, OLD_FILE)
+    await turn($, { turnId: 'running' })
+    expect({ phase: phaseOf(w), toasts: w.seen.toasts }).toEqual({ phase: 'handoff', toasts: [] })
+    await startHandoff($, w, 'h1')
+    w.disk.set(FILE, GOOD_FILE)
+    await turn($, { turnId: 'h1' })
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  for (const reason of ['aborted', 'error', 'refusal']) {
+    test(`W2 another turn that ends as ${reason} never moves the phase`, async ($, on) => {
+      const w = world(on)
+      await tapOnly($, w)
+      await turn($, { turnId: 'running', reason, isAborted: reason === 'aborted' })
+      expect(phaseOf(w)).toBe('handoff')
+    })
+  }
+
+  test('W3 a tap that waits 16 minutes: the 15 minutes start with the handoff turn, and the mirror phaseAt is new for create_handoff', async ($, on) => {
+    const w = world(on)
+    await tapOnly($, w)
+    await w.clock.advance(16 * 60_000)
+    expect(phaseOf(w)).toBe('handoff')
+    await startHandoff($, w, 'h1')
+    const mirror = JSON.parse(w.seen.writes.filter(x => x.path.includes('ctx-cycle')).at(-1)?.data ?? '{}') as { phase?: string; phaseAt?: number }
+    expect(mirror).toMatchObject({ phase: 'handoff', phaseAt: NOW + 16 * 60_000 + 2 })
+    await w.clock.advance(10 * 60_000)
+    w.disk.set(FILE, { text: yamlOf(), mtimeMs: NOW + 20 * 60_000 })
+    await turn($, { turnId: 'h1' })
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('W4 no handoff turn at all: the 30 minute tap age ends the cycle, not before', async ($, on) => {
+    const w = world(on)
+    await tapOnly($, w)
+    await w.clock.advance(30 * 60_000 - 10_000)
+    expect(phaseOf(w)).toBe('handoff')
+    await w.clock.advance(20_000)
+    expectTold(w, /create_handoff/)
+  })
+})
+
+describe('ctx-cycle second request (engine)', () => {
+  test('B1 a bad handoff turn sends one second request that names what is missing, and the cycle stays in handoff', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await turn($)
+    await w.clock.advance(1)
+    expect({ phase: phaseOf(w), sent: handoffs(w).length, toasts: w.seen.toasts }).toEqual({ phase: 'handoff', sent: 2, toasts: [] })
+    expect(handoffs(w)[1]?.text).toContain('no handoff file')
+    expect(handoffs(w)[1]?.text).toContain(SID)
+    expect(handoffs(w)[1]?.text).toContain('/create_handoff')
+  })
+
+  test('B2 a good file in the second turn moves the cycle to ready', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await turn($)
+    await w.clock.advance(1)
+    await startHandoff($, w, 't2')
+    w.disk.set(FILE, GOOD_FILE)
+    await turn($, { turnId: 't2' })
+    expect(phaseOf(w)).toBe('ready')
+  })
+
+  test('B3 a second bad turn fails the cycle, and no third request goes out', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await turn($)
+    await retryTurn($, w)
+    await w.clock.advance(1)
+    expect({ phase: phaseOf(w), sent: handoffs(w).length }).toEqual({ phase: 'failed', sent: 2 })
+    expectTold(w, /create_handoff/)
+  })
+
+  test('B4 an aborted handoff turn gets no second request', async ($, on) => {
+    const w = world(on)
+    await tapped($, w)
+    await turn($, { reason: 'aborted', isAborted: true })
+    await w.clock.advance(1)
+    expect({ phase: phaseOf(w), sent: handoffs(w).length }).toEqual({ phase: 'failed', sent: 1 })
+  })
+
+  test('B5 a reload after the retry was recorded sends nothing again', async ($, on) => {
+    const rec = { v: 2, sessionId: SID, lane: null, phase: 'handoff', level: 50, phaseAt: NOW, loadToken: 'old', tapAt: NOW, handoffRetried: true }
+    const w = world(on, { store: { [`ctx-cycle:${SID}`]: rec } })
+    await start($)
+    await turn($)
+    await w.clock.advance(1)
+    expect({ phase: phaseOf(w), sent: handoffs(w).length }).toEqual({ phase: 'handoff', sent: 0 })
+  })
+
+  test('B6 a bad turn on a tap older than 30 minutes gets no second request', async ($, on) => {
+    const w = world(on)
+    await tapOnly($, w)
+    await w.clock.advance(29 * 60_000)
+    await startHandoff($, w, 'h1')
+    await w.clock.advance(2 * 60_000)
+    await turn($, { turnId: 'h1' })
+    await w.clock.advance(1)
+    expect(handoffs(w).length).toBe(1)
+    expect(phaseOf(w)).toBe('failed')
+  })
+
+  test('B7 another copy that writes the record while the file is read wins: this copy sends nothing', async ($, on) => {
+    let bump = false
+    const w = world(on, {
+      onList: () => {
+        const row = w.kv.get(`ctx-cycle:${SID}`)
+        if (bump && row !== undefined) w.kv.set(`ctx-cycle:${SID}`, { value: row.value, version: row.version + 1 })
+        bump = false
+      },
+    })
+    await tapped($, w)
+    w.disk.set(`${DIR}/general/2026-12-12_16-29_deadbeef_other.yaml`, GOOD_FILE)
+    bump = true
+    await turn($)
+    await w.clock.advance(1)
+    expect(handoffs(w).length).toBe(1)
+  })
+})
+
+describe('ctx-cycle resume turn (engine)', () => {
+  const toResuming = async ($: Engine, w: ReturnType<typeof world>) => {
+    await toReady($, w)
+    await pollOnce(w)
+    expect(phaseOf(w)).toBe('resuming')
+  }
+
+  test('Z1 a resume turn that has started is not failed by the 5 minute deadline; its end closes the cycle', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await startTurn($, 'r1', framed(resumes(w)[0]?.text ?? ''))
+    await w.clock.advance(6 * 60_000)
+    expect(phaseOf(w)).toBe('resuming')
+    await turn($, { turnId: 'r1' })
+    expect(phaseOf(w)).toBe('done')
+  })
+
+  test('Z2 a resume text whose turn never starts still fails after 5 minutes', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await w.clock.advance(5 * 60_000 + 1000)
+    expectTold(w, /resume command/)
+  })
+
+  test('Z3 another turn that ends does not close or fail a started resume', async ($, on) => {
+    const w = world(on)
+    await toResuming($, w)
+    await startTurn($, 'r1', framed(resumes(w)[0]?.text ?? ''))
+    await turn($, { turnId: 'other', reason: 'aborted', isAborted: true })
+    await turn($, { turnId: 'other' })
+    expect(phaseOf(w)).toBe('resuming')
   })
 })

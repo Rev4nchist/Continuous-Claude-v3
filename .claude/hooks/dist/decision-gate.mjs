@@ -2713,9 +2713,20 @@ function hasGoRow(files, head) {
 var FIELD_FLAGS = /* @__PURE__ */ new Set(["-F", "--field", "-f", "--raw-field"]);
 var TYPED_FLAGS = /* @__PURE__ */ new Set(["-F", "--field"]);
 var FIELD_KEYS = /* @__PURE__ */ new Set(["head", "base", "title", "body", "draft"]);
+var JQ_FLAGS = /* @__PURE__ */ new Set(["--jq", "-q"]);
+var JQ_NAME = "[A-Za-z_][A-Za-z0-9_]*";
+var JQ_PATH = `(?:\\.${JQ_NAME})+`;
+var JQ_ITEM = `${JQ_NAME}(?: *: *${JQ_PATH})?`;
+var JQ_FIELDS = new RegExp(`^(?:${JQ_PATH}(?: *, *${JQ_PATH})*|\\{ *${JQ_ITEM}(?: *, *${JQ_ITEM})* *\\})$`);
+function branchOf(head, repo) {
+  const parts = head.split(":");
+  if (parts.length === 1) return head || null;
+  return parts.length === 2 && parts[0].toLowerCase() === repo.split("/")[0].toLowerCase() ? parts[1] || null : null;
+}
 function draftCreateOf(words, repo) {
   const fields = /* @__PURE__ */ new Map();
   let endpoint = false;
+  let jq = false;
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     if (w.toLowerCase() === `repos/${repo}/pulls`.toLowerCase() && !endpoint) {
@@ -2723,6 +2734,11 @@ function draftCreateOf(words, repo) {
       continue;
     }
     if ((w === "-X" || w === "--method") && words[i + 1] === "POST") {
+      i++;
+      continue;
+    }
+    if (JQ_FLAGS.has(w) && !jq && JQ_FIELDS.test(words[i + 1] ?? "")) {
+      jq = true;
       i++;
       continue;
     }
@@ -2735,8 +2751,8 @@ function draftCreateOf(words, repo) {
   }
   const draft = fields.get("draft");
   const body = fields.get("body");
-  const head = fields.get("head")?.value ?? "";
-  if (!endpoint || draft?.value !== "true" || !draft.typed || head === "" || head.includes(":")) return null;
+  const head = branchOf(fields.get("head")?.value ?? "", repo);
+  if (!endpoint || draft?.value !== "true" || !draft.typed || head === null) return null;
   if (fields.get("base")?.value !== "main") return null;
   if (!body || !body.typed || !body.value.startsWith("@") || body.value.length < 2 || body.value === "@-") return null;
   if ([...fields].some(([key, f]) => key !== "body" && f.typed && f.value.startsWith("@"))) return null;
@@ -2745,17 +2761,26 @@ function draftCreateOf(words, repo) {
   return { head, bodyPath };
 }
 var OK_STATUS = /* @__PURE__ */ new Set(["PASS", "NOTE", "SKIP"]);
-var MUST_PASS = ["summary", "git:branch", "git:clean", "git:behind", "evidence", "git:stable"];
-function resultsProve(results, docsOnly) {
+var MUST_PASS = ["git:branch", "git:clean", "git:behind", "evidence", "git:stable"];
+function resultsProve(results, docsOnly, summaryOk) {
   if (!Array.isArray(results) || results.length === 0) return false;
   const rows = results;
   if (!rows.every((r) => r !== null && typeof r === "object" && typeof r.step === "string" && typeof r.status === "string" && OK_STATUS.has(r.status))) return false;
   const passes = (step) => rows.some((r) => r.step === step && r.status === "PASS");
-  return MUST_PASS.every(passes) && (docsOnly || passes("coderabbit"));
+  const summary = passes("summary") || summaryOk && rows.some((r) => r.step === "summary" && r.status === "NOTE");
+  return summary && MUST_PASS.every(passes) && (docsOnly || passes("coderabbit"));
 }
 var HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/;
 var MAX_AGE_MS2 = 24 * 36e5;
 var FUTURE_SLACK_MS2 = 5 * 6e4;
+function bodyDiffers(raw, head, body) {
+  try {
+    const s = JSON.parse(raw ?? "");
+    return s.head === head && typeof s.body_sha256 === "string" && s.body_sha256 !== sha256(body);
+  } catch {
+    return false;
+  }
+}
 function stampProves(raw, head, body, now, voidRaw = null) {
   if (raw === null || body === null) return false;
   try {
@@ -2766,7 +2791,7 @@ function stampProves(raw, head, body, now, voidRaw = null) {
     }
     const age = now - Date.parse(String(s.at));
     const docsOnly = s.cr_skipped === true && s.cr_skip_reason === "docs-only" && s.cr_docs_only === true && s.docs_verified === true;
-    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS2 && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly);
+    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS2 && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly, s.summary_ok === true);
   } catch {
     return false;
   }
@@ -2788,6 +2813,7 @@ var isPushOnlyLabel = (label) => /^Push only(?: \(Recommended\))?$/.test(label);
 var isMergeNowLabel = (label) => /^Merge now \(no READY check\)(?: \(Recommended\))?$/.test(label);
 var deny = (pattern, why, scope = "other") => ({ action: "deny", pattern, scope, reason: `BLOCKED (decision-gate): ${why}` });
 var openPrWhy = (branch, head) => `no "open-pr" decision from Dave for ${branch} at ${head.slice(0, 7)}. Ask him first: run node scripts/github/ship-ask.mjs open-pr --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then open the PR only if he taps "Open draft PR".`;
+var standingWhy = (check) => ` standing yes: ${check} did not pass. The no-tap form, run alone from the card's own worktree: gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title> (one quoted --jq field list is allowed, as --jq '.number,.html_url').`;
 var landWhy = (pr, repo) => `no "land" decision from Dave for PR #${pr}${repo ? ` of ${repo}` : ""}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr}${repo ? ` --repo ${repo}` : ""} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr}${repo ? ` -Repo ${repo} -RepoPath <clone of ${repo}>` : ""} -CleanupOnly.`;
 var pushWhy = (branch) => `no "ship" decision from Dave for the tree you push to ${branch}. Ask him first: run node scripts/github/ship-ask.mjs commit-and-push --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then push only after he taps "Commit and push" (files staged) or "Push only" (nothing staged). The tap is bound to one tree: the staged tree, or HEAD's tree for "Push only". A change after the tap (a merge, a new commit) needs a new tap. Run the ship as a bare commit && push: no redirect, no pipe, no trailing command. Report the result in a separate command.`;
 var PUSH_UNSAFE_WHY = "a force, delete, mirror, all-branch or tag push can rewrite or remove remote refs, so it stays blocked even with Dave's tap. Push without that option. If it is really needed, ask Dave to run it himself.";
@@ -4787,26 +4813,36 @@ var shellOf = (input) => (input.tool_name || input.tool) === "PowerShell" ? "pws
 var ALLOW = { action: "allow" };
 var STANDING = /* @__PURE__ */ new WeakMap();
 function standingYes(input, deps, dir, branch, head) {
+  let check = "command form";
   try {
     const tool = input.tool_name || input.tool;
     const raw = String(input.tool_input?.command ?? "").trim();
-    if (tool !== "Bash" && tool !== "PowerShell" || input.agent_id || !deps.goRows || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return false;
+    if (input.agent_id) return "main session only";
+    if (!deps.goRows) return "seat GO row";
+    if (tool !== "Bash" && tool !== "PowerShell" || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return check;
     const rest = raw.replace(/^gh\s+api\s/, "");
     const pwsh = tool === "PowerShell";
-    if (pwsh && /''|""/.test(rest)) return false;
+    if (pwsh && /''|""/.test(rest)) return check;
     const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
     const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
-    if (create === null || create.head !== branch) return false;
-    if (!isCcv3Checkout(deps, dir)) return false;
+    if (create === null || create.head !== branch) return check;
+    check = "checkout";
+    if (!isCcv3Checkout(deps, dir)) return check;
+    check = "pushed head";
     const pushed = deps.git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/fork/${branch}^{commit}`]);
     const top = deps.git(dir, ["rev-parse", "--show-toplevel"]);
-    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return false;
+    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return check;
+    check = "body file";
     const body = deps.readFile(resolve3(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
     const stampFile = join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json");
+    if (body === null) return check;
+    check = "pre-pr stamp";
     const stamp = deps.readFile(stampFile);
-    return stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`)) && hasGoRow(deps.goRows(head), head);
+    if (!stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`))) return bodyDiffers(stamp, head, body) ? "body file" : check;
+    check = "seat GO row";
+    return hasGoRow(deps.goRows(head), head) ? null : check;
   } catch {
-    return false;
+    return check;
   }
 }
 function judgeCreate(s, deps, dir, cmd, input) {
@@ -4824,7 +4860,12 @@ function judgeCreate(s, deps, dir, cmd, input) {
   const head = r.stdout.trim();
   const d = decisionRead2({ step: "open-pr", key: decisionKey2({ branch }), head });
   if (d && isOpenPrLabel(d.label)) return ALLOW;
-  if (!standingYes(input, deps, dir, branch, head)) return deny("open-pr", openPrWhy(branch, head));
+  const failed = standingYes(input, deps, dir, branch, head);
+  if (failed !== null) {
+    const text = String(input.tool_input?.command ?? "");
+    const hint = /\bgh\s+api\b[\s\S]*\/pulls\b/.test(text) && !/\bgh\s+pr\s+(?:create|new)\b/.test(text) ? standingWhy(failed) : "";
+    return deny("open-pr", openPrWhy(branch, head) + hint);
+  }
   STANDING.set(deps, `standing open-pr yes: ${branch} at ${head.slice(0, 7)} (pre-pr stamp and seat GO row), no tap`);
   return ALLOW;
 }

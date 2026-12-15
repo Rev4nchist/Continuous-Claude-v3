@@ -97,9 +97,9 @@ entry protects this machine before the pull request lands, and before a later sy
 missing or bad file leaves the shipped list in force, and a bad record is logged and ignored. It never makes an install
 ask.
 
-A block of every version of a common package waits for review and stays out of the overlay. "Common" means only the 30
-npm and 30 PyPI names of the typosquat check (`typosquat-detect.ts`). A new block on any other name protects this
-machine before a person reads it.
+Only one kind of new block waits for review and stays out of the overlay: a block of every version of a common package.
+"Common" means the 30 npm and 30 PyPI names of the typosquat check (`typosquat-detect.ts`). Any other new block, a
+version block on a common name included, works on this machine at once, before a person reads it.
 
 A PyPI version compares in its PEP 440 normal form, so `1.0.0-post1` matches a listed `1.0.0.post1`. A range
 (`pkg>=1.0`) is not a pin: unless it names a listed version, it gets the warning that lists the bad versions.

@@ -173,6 +173,7 @@ command. A script builds each question, so you do not choose the options or thei
 - Standing yes for a draft open (Dave, 12-08; CCv3 only): step 2 needs no tap when pre-pr passed on the seat's GO head. Run the create ALONE, from the
   checkout that holds the stamp, in this form: `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main
   -F body=@<file> -f title=<title>`. The body path is relative, a drive path or `/c/...`, never `/tmp/...`; PowerShell text holds no doubled quote.
+  One `--jq` (or `-q`) with a quoted field list is allowed (`'.number,.html_url'` or one flat `'{...}'`). The head may carry the `Rev4nchist:` owner.
   The gate and `ship-ask.mjs` read the stamp of the folder that runs the call. Change to the card's own worktree in an earlier call.
   The gate denies a create that runs from another card's worktree, because it reads that card's stamp.
   The gate then checks these, all at once:
