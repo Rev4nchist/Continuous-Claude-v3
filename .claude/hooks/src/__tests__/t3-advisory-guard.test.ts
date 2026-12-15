@@ -17,8 +17,9 @@
  *  F  an unreadable payload                           -> fail open
  *  M  the Max settings fixture                        -> a matcher that skips a tool name
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import * as fs from 'fs';
+import { createHash } from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -1218,5 +1219,174 @@ describe('L1 payload key names (round 3 probe: does a T3 payload carry transcrip
   it('a payload that is not an object gives no keys', () => {
     expect(payloadKeyNames(null)).toEqual({ keys: [], transcriptShape: false });
     expect(payloadKeyNames('x')).toEqual({ keys: [], transcriptShape: false });
+  });
+});
+
+// ---------- card t3-guard-send-flow, round 3: approval by tap (seat ruling 2026-12-15 17:10) ----------
+// Dave's tap on an AskUserQuestion that names the brief is the approval. The guard reads it from the caller's own transcript.
+// The contract text, the options and the hash are written out here on purpose: they are what the seat shows Dave.
+
+describe('K2 approval by tap', () => {
+  const SID = 'sess-tap-1';
+  const trRoot = path.join(root, '.claude-sub2', 'projects');
+  const trDir = path.join(trRoot, 'p');
+  const tp = path.join(trDir, `${SID}.jsonl`);
+  const ledger = path.join(root, 'tap-used.jsonl');
+  const env2 = () => ({ primary, transcriptRoots: [trRoot], tapLedger: ledger });
+  const decide2 = (i: GuardInput) => decide(i, env2() as never);
+  const file = (name: string) => path.join(adv, name);
+  const BODY = 'Kind: plan\nTarget: x\nDave-Reviewed: pending\n\n# Body\n';
+  const hash12 = (text: string) => createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex').slice(0, 12);
+  const APPROVE = 'Yes, approve this brief';
+  const question = (name: string, hash: string) => `Approve the T3 brief ${name} (content id ${hash}) for the Program Seat? Your yes lets the seat change its header line to Dave-Reviewed: yes. The brief text does not change.`;
+  const canonical = (name: string, hash: string) => ({
+    question: question(name, hash),
+    header: 'T3 brief',
+    multiSelect: false,
+    options: [
+      { label: APPROVE, description: 'The seat may now change the header line to Dave-Reviewed: yes.' },
+      { label: 'No, not yet', description: 'The brief stays pending.' },
+    ],
+  });
+  type Tap = { id?: string; name?: string; hash?: string; answer?: string | null; form?: 'object' | 'string'; questionObj?: Record<string, unknown>; toolName?: string };
+  const writeTap = (t: Tap = {}) => {
+    const id = t.id ?? 'toolu_tap_ok';
+    const name = t.name ?? 'k2-pending.md';
+    const hash = t.hash ?? hash12(BODY);
+    const q = t.questionObj ?? canonical(name, hash);
+    const lines: unknown[] = [{ type: 'user', message: { content: 'hello' } },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: t.toolName ?? 'AskUserQuestion', input: { questions: [q] } }] } }];
+    const answer = t.answer === undefined ? APPROVE : t.answer;
+    if (answer !== null) {
+      const qt = String((q as { question: string }).question);
+      lines.push({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content: `Your questions have been answered: "${qt}"="${answer}". You can now continue with these answers in mind.` }] },
+        ...(t.form === 'string' ? {} : { toolUseResult: { questions: [q], answers: { [qt]: answer } } }),
+      });
+    }
+    fs.mkdirSync(trDir, { recursive: true });
+    fs.writeFileSync(tp, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  };
+  const flip = (extra: Record<string, unknown> = {}, name = 'k2-pending.md'): GuardInput => ({
+    ...tool('Edit', { file_path: file(name), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' }),
+    session_id: SID, transcript_path: tp, ...extra,
+  }) as GuardInput;
+  beforeEach(() => {
+    fs.writeFileSync(file('k2-pending.md'), BODY);
+    fs.writeFileSync(file('k2-other.md'), BODY);
+    fs.rmSync(ledger, { force: true });
+    fs.rmSync(tp, { force: true });
+  });
+
+  // The first try is denied, and the deny text hands the seat the exact question to ask.
+  it('denies the flip with no transcript_path and names the exact question', () => {
+    const { transcript_path: _t, ...noPath } = flip() as Record<string, unknown>;
+    const d = decide2(noPath as GuardInput);
+    expect(d.allow).toBe(false);
+    expect(d.reason).toContain(question('k2-pending.md', hash12(BODY)));
+    expect(d.reason).toContain('AskUserQuestion');
+  });
+  it('denies the flip when the transcript holds no tap yet, and names the question again', () => {
+    writeTap({ answer: null });
+    const d = decide2(flip());
+    expect(d.allow).toBe(false);
+    expect(d.reason).toContain(question('k2-pending.md', hash12(BODY)));
+  });
+
+  it('allows the flip after Dave taps yes, and reports the tap id so the hook can record it', () => {
+    writeTap();
+    const d = decide2(flip());
+    expect(d.allow).toBe(true);
+    expect((d as unknown as { tapId?: string }).tapId).toBe('toolu_tap_ok');
+  });
+  it('allows the flip when the answer sits only in the tool_result text (no toolUseResult field)', () => {
+    writeTap({ form: 'string' });
+    expect(decide2(flip()).allow).toBe(true);
+  });
+
+  it('denies the flip when Dave answered No', () => {
+    writeTap({ answer: 'No, not yet' });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies the flip when the tap named another brief', () => {
+    writeTap({ name: 'k2-other.md' });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies the flip when the brief body changed after the tap (the hash no longer matches)', () => {
+    writeTap();
+    fs.writeFileSync(file('k2-pending.md'), `${BODY}\nOne more line.\n`);
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies a flip that also changes the body, even with a tap for the old body', () => {
+    writeTap();
+    const w = { ...tool('Write', { file_path: file('k2-pending.md'), content: 'Kind: plan\nTarget: x\nDave-Reviewed: yes\n\n# Body 2\n' }), session_id: SID, transcript_path: tp } as GuardInput;
+    expect(decide2(w).allow).toBe(false);
+  });
+  it('allows a Write that changes only the review line, with a tap', () => {
+    writeTap();
+    const w = { ...tool('Write', { file_path: file('k2-pending.md'), content: BODY.replace('Dave-Reviewed: pending', 'Dave-Reviewed: yes') }), session_id: SID, transcript_path: tp } as GuardInput;
+    expect(decide2(w).allow).toBe(true);
+  });
+
+  it('denies a tap whose id is already in the used list (single use)', () => {
+    writeTap();
+    fs.writeFileSync(ledger, `${JSON.stringify({ tool_use_id: 'toolu_tap_ok', brief: 'k2-pending.md', at: '2026-12-15T00:00:00Z' })}\n`);
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies a child call even with a valid tap', () => {
+    writeTap();
+    expect(decide2(flip({ agent_id: 'a1b2c3' })).allow).toBe(false);
+  });
+  it('denies a tap whose question options were changed from the canonical ones', () => {
+    const q = canonical('k2-pending.md', hash12(BODY));
+    writeTap({ questionObj: { ...q, options: [{ label: APPROVE, description: 'Anything.' }, { label: 'No, not yet', description: 'x' }] } });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies an answer that belongs to another tool than AskUserQuestion', () => {
+    writeTap({ toolName: 'Bash' });
+    expect(decide2(flip()).allow).toBe(false);
+  });
+  it('denies a transcript outside the transcript roots, and one whose name is not <session_id>.jsonl', () => {
+    writeTap();
+    const outside = path.join(root, 'elsewhere', `${SID}.jsonl`);
+    fs.mkdirSync(path.dirname(outside), { recursive: true });
+    fs.copyFileSync(tp, outside);
+    expect(decide2(flip({ transcript_path: outside })).allow).toBe(false);
+    const wrongName = path.join(trDir, 'other-session.jsonl');
+    fs.copyFileSync(tp, wrongName);
+    expect(decide2(flip({ transcript_path: wrongName })).allow).toBe(false);
+  });
+  it('a flip of a file named *-summary is still denied, with a tap', () => {
+    fs.writeFileSync(file('k2-legacy-summary.md'), BODY);
+    writeTap({ name: 'k2-legacy-summary.md' });
+    expect(decide2(flip({}, 'k2-legacy-summary.md')).allow).toBe(false);
+  });
+  it('a pending-brief edit that keeps pending needs no tap', () => {
+    const e = { ...tool('Edit', { file_path: file('k2-pending.md'), old_string: '# Body', new_string: '# Body 2' }), session_id: SID } as GuardInput;
+    expect(decide2(e).allow).toBe(true);
+  });
+
+  // AskUserQuestion and send_to_user: the seat's two ways to reach Dave. A child gets neither.
+  const ask = (questions: unknown, extra: Record<string, unknown> = {}): GuardInput => tool('AskUserQuestion', { questions, ...extra });
+  const oneQ = [{ question: 'Send the brief now?', header: 'Send', multiSelect: false, options: [{ label: 'Yes', description: 'a' }, { label: 'No', description: 'b' }] }];
+  it('allows AskUserQuestion for the seat and denies it for a child', () => {
+    expect(decide2(ask(oneQ)).allow).toBe(true);
+    expect(decide2({ ...ask(oneQ), agent_id: 'a1b2c3' } as GuardInput).allow).toBe(false);
+  });
+  it.each([
+    ['a key outside the list', () => ask(oneQ, { answers: { a: 'b' } })],
+    ['questions that are not an array', () => ask('x')],
+    ['more than four questions', () => ask([...oneQ, ...oneQ, ...oneQ, ...oneQ, ...oneQ])],
+    ['no questions', () => ask([])],
+    ['an answer-key path in the text', () => ask([{ ...oneQ[0], question: 'Read scripts/eval/review-eval/gold now?' }])],
+  ])('denies AskUserQuestion with %s', (_label, make) => {
+    expect(decide2(make()).allow).toBe(false);
+  });
+  it('allows mcp__t3-code__send_to_user for the seat and denies it for a child and for an answer-key path', () => {
+    const send = (text: string, extra: Record<string, unknown> = {}): GuardInput => ({ ...tool('mcp__t3-code__send_to_user', { message: text }), ...extra }) as GuardInput;
+    expect(decide2(send('The brief is ready.')).allow).toBe(true);
+    expect(decide2(send('The brief is ready.', { agent_id: 'a1b2c3' })).allow).toBe(false);
+    expect(decide2(send('see scripts/eval/review-eval/gold')).allow).toBe(false);
   });
 });
