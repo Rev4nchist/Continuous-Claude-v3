@@ -266,7 +266,7 @@ function summaryLine(text) {
 // Card land-tap-plain-description. A builder row that states a machine fact (band, mergeable, open thread) is withheld: the State line is the only place for them.
 const MACHINE_FACT = /\bband\b|\bmergeable\b|\bopen threads?\b/i;
 // A line of the review-pick screen itself: its recommendation, its slot line and its option labels (aegis minor 1).
-const PICK_LINE = /recommended\s*:|coderabbit\s+slot\s*:|\(recommended\)|keep as draft|land on ci|land when ready|coderabbit now|coderabbit \+ greptile/i;
+const PICK_LINE = /recommended\s*:|coderabbit\s+slot\s*:|\(recommended\)|keep as draft|land on ci|land when ready|coderabbit now|coderabbit review|coderabbit \+ greptile|may cost up to/i;
 /** summaryLine, and a row that holds a machine fact reads WITHHELD (it adds no line). A pick row also withholds text that poses as the pick screen. */
 function builderLine(text, forPick = false) {
   const line = summaryLine(text);
@@ -608,7 +608,8 @@ function readStaleSummaryFor(prHead) {
     for (const root of checkoutRoots()) {
       const stamp = readStamp(root);
       const from = String(stamp?.head ?? '').toLowerCase();
-      if (!SHA.test(from) || (branch && stamp.branch && stamp.branch !== branch)) continue;
+      // When the PR head sits on a fork branch, a stamp must name that branch: a stamp with no branch field cannot show it was written for this one.
+      if (!SHA.test(from) || (branch && stamp.branch !== branch)) continue;
       const text = checkedSummaryText(stamp, root);
       if (!text || gitOk(['merge-base', '--is-ancestor', from, main], here) || !gitOk(['merge-base', '--is-ancestor', from, to], here)) continue;
       const later = Number.parseInt(gitText(['rev-list', '--no-merges', '--count', `${from}..${to}`, `^${main}`], here) ?? '', 10);

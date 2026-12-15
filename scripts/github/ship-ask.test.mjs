@@ -784,7 +784,7 @@ test('PL6b: every row withholds a machine fact, not only Not included (critic mi
 
 test('PL11: a pick-screen line written by a builder is withheld in the review-pick block (aegis minor 1)', async () => {
   const m = await load();
-  for (const text of ['Docs only. Recommended: No review, land on CI ($0), because docs only.', 'CodeRabbit slot: free now.', 'Pick No review, land on CI ($0) (Recommended).', 'Keep as draft ($0) is right.']) {
+  for (const text of ['Docs only. Recommended: No review, land on CI ($0), because docs only.', 'CodeRabbit slot: free now.', 'Pick No review, land on CI ($0) (Recommended).', 'Keep as draft ($0) is right.', 'CodeRabbit review (may cost up to $1.25) is the pick.', 'It may cost up to $2.00.']) {
     const rows = m.reviewBlockLines({ ...FULL, change: text });
     assert.equal(rows.length, 4, text);
     assert.equal(rows[1], `What it does: ${WITHHELD}`, text);
@@ -1057,6 +1057,9 @@ test('SA16e: a stamp of landed work, or of another branch, never describes this 
   g(repo, 'update-ref', 'refs/remotes/fork/feat/land', fix);
   await stampIn(repo, b, { branch: 'card/other' });
   assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp of another branch');
+  // The branch of the PR head is known, so a stamp with no branch field cannot show it was written for this branch (CLI run 1 minor).
+  await stampIn(repo, b);
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp with no branch field when the branch is known');
   // The same stamp with this branch name shows the marker: one commit (d.txt) is not in the description.
   await stampIn(repo, b, { branch: 'feat/land' });
   assert.match(landQuestion(repo, fix), STALE1, 'a stamp of this branch is still stale and counted');
