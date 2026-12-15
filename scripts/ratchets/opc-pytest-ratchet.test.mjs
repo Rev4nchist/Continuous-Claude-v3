@@ -211,3 +211,64 @@ test('R11: a missing report fails the gate', () => {
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /report/i);
 });
+
+// Card opc-pytest-core-collect, E2-13: with CI's dead database url every database test skips, so a whole TEST FILE can start to skip and the run still
+// meets minExecuted. A file whose every case is skipped must be on the baseline's skippedWhole list (with a reason), else the gate fails.
+//   a non-baseline file that skips whole passes while executed stays at or above the floor           -> R15
+//   a file on skippedWhole that skips whole passes                                                   -> R16
+//   a skippedWhole entry whose file now runs a test is left in the list (stale: it hides a re-skip)  -> R17
+//   a file with one case skipped and another run is flagged as whole                                 -> R18
+//   skippedWhole grows against the base branch baseline (--prev), or an entry has no reason          -> R19
+const S1 = { cls: 'scripts.core.tests.test_db_only', name: 'test_needs_db', skipped: true };
+const S2 = { cls: 'scripts.core.tests.test_db_only', name: 'test_needs_db_too', skipped: true };
+const skipBaseline = (whole, minExecuted = 1) => JSON.stringify({ count: 0, minExecuted, failing: [], skippedWhole: whole });
+const wholeEntry = (module, reason = 'needs a database: CI has none (dead url)') => ({ module, reason });
+
+test('R15: a file that skips whole and is not on the baseline list fails the gate, even above the executed floor', () => {
+  const r = gate(junit([{ ...A }, { ...B }, S1, S2]), baselineOf([], 2));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /SKIPPED WHOLE/);
+  assert.match(r.out, /scripts\.core\.tests\.test_db_only/);
+});
+
+test('R16: a file on the skippedWhole list that skips whole passes', () => {
+  const r = gate(junit([{ ...A }, { ...B }, S1, S2]), skipBaseline([wholeEntry('scripts.core.tests.test_db_only')], 2));
+  assert.equal(r.status, 0, r.out);
+});
+
+test('R17: a skippedWhole entry whose file now runs a test fails as STALE (remove it in the same pull request)', () => {
+  const ran = { cls: 'scripts.core.tests.test_db_only', name: 'test_runs_now' };
+  const r = gate(junit([{ ...A }, { ...B }, ran, S2]), skipBaseline([wholeEntry('scripts.core.tests.test_db_only')], 2));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /STALE/);
+  assert.match(r.out, /scripts\.core\.tests\.test_db_only/);
+});
+
+test('R18: a file with one skipped case and one case that ran is not flagged', () => {
+  const ran = { cls: 'scripts.core.tests.test_mixed', name: 'test_runs' };
+  const skipped = { cls: 'scripts.core.tests.test_mixed', name: 'test_skips', skipped: true };
+  const r = gate(junit([{ ...A }, { ...B }, ran, skipped]), baselineOf([], 2));
+  assert.equal(r.status, 0, r.out);
+});
+
+test('R18b: a class name after the file name does not split one file into two (a class of skipped cases beside a function that ran)', () => {
+  const ran = { cls: 'scripts.core.tests.test_mixed', name: 'test_runs' };
+  const skippedInClass = { cls: 'scripts.core.tests.test_mixed.TestDb', name: 'test_skips', skipped: true };
+  const r = gate(junit([{ ...A }, { ...B }, ran, skippedInClass]), baselineOf([], 2));
+  assert.equal(r.status, 0, r.out);
+});
+
+test('R19: with --prev, a skippedWhole entry that is new to the list fails, and an entry with no reason fails the baseline', () => {
+  const report = junit([{ ...A }, { ...B }, S1, S2]);
+  const withEntry = skipBaseline([wholeEntry('scripts.core.tests.test_db_only')], 2);
+  const grew = run({ 'report.xml': report, 'baseline.json': withEntry, 'prev.json': skipBaseline([], 2) },
+    ['--report', (p) => p['report.xml'], '--baseline', (p) => p['baseline.json'], '--prev', (p) => p['prev.json']]);
+  assert.equal(grew.status, 1, grew.out);
+  assert.match(grew.out, /SKIPPED-WHOLE LIST GREW/);
+  const same = run({ 'report.xml': report, 'baseline.json': withEntry, 'prev.json': withEntry },
+    ['--report', (p) => p['report.xml'], '--baseline', (p) => p['baseline.json'], '--prev', (p) => p['prev.json']]);
+  assert.equal(same.status, 0, same.out);
+  const noReason = gate(report, skipBaseline([{ module: 'scripts.core.tests.test_db_only', reason: '  ' }], 2));
+  assert.equal(noReason.status, 1, noReason.out);
+  assert.match(noReason.out, /BASELINE/);
+});
