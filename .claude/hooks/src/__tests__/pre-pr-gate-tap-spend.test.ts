@@ -33,7 +33,7 @@ const flagStamp = JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NO
 type Reservation = { toolUseId: string; at: number };
 /** A store with one tap and a reservation slot. The tap is gone only after a spend. */
 function store() {
-  const s = { tapLeft: true, reserved: null as Reservation | null, spent: 0, released: 0, now: NOW };
+  const s = { tapLeft: true, reserved: null as Reservation | null, spent: 0, released: 0, now: NOW, denied: new Set<string>() };
   const tapId = `cli-skip\n${KEY}\n${HEAD}`;
   return {
     s,
@@ -45,9 +45,11 @@ function store() {
     },
     // The old spend-at-allow seam must not be used any more.
     decisionUse: () => { throw new Error('spent at the allow'); },
-    decisionReserve: (t: { toolUseId: string; now: number }) => {
+    // Seat ruling 17:37: the guard decision log says whether any PreToolUse hook denied that tool_use_id. The test double answers from a set.
+    guardDenied: (toolUseId: string) => s.denied.has(toolUseId),
+    decisionReserve: (t: { toolUseId: string; now: number; voidIf?: (id: string) => boolean }) => {
       if (!s.tapLeft) return { ok: false };
-      if (s.reserved && t.now - s.reserved.at < TEN_MIN) return { ok: false };
+      if (s.reserved && t.now - s.reserved.at < TEN_MIN && !(t.voidIf?.(s.reserved.toolUseId) ?? false)) return { ok: false };
       s.reserved = { toolUseId: t.toolUseId, at: t.now };
       return { ok: true };
     },
@@ -81,6 +83,7 @@ function deps(st: ReturnType<typeof store>): Deps {
     decisionUse: st.decisionUse,
     decisionReserve: st.decisionReserve,
     decisionSettle: st.decisionSettle,
+    guardDenied: st.guardDenied,
   } as unknown as Deps;
 }
 
@@ -136,6 +139,33 @@ describe('TS: the cli-skip tap is spent after the create (card tap-spend-after-c
     expect(verdict(pre('t2'), st)).toBe('allow');
     expect(st.s.reserved?.toolUseId).toBe('t2');
     expect(st.s.spent).toBe(0);
+  });
+
+  it('S10: a deny is logged for the reserved tool_use_id (decision-gate refused the create): the retry reserves fresh', () => {
+    // Breaks when: a refused create (no PostToolUse ever fires) keeps the tap reserved for 10 minutes (the E1 case).
+    const st = store();
+    expect(verdict(pre('t1'), st)).toBe('allow');
+    st.s.denied.add('t1');
+    expect(verdict(pre('t2'), st)).toBe('allow');
+    expect(st.s.reserved?.toolUseId).toBe('t2');
+    expect(st.s.spent).toBe(0);
+  });
+
+  it('S11: no deny logged and no Post: a retry inside 10 minutes denies', () => {
+    // Breaks when: the void rule treats a missing log row as a deny.
+    const st = store();
+    verdict(pre('t1'), st);
+    st.s.now = NOW + TEN_MIN - 1000;
+    expect(verdict(pre('t2'), st)).toBe('deny');
+  });
+
+  it('S12: a deny logged for a different tool_use_id does not void the reservation', () => {
+    // Breaks when: any logged deny voids any reservation.
+    const st = store();
+    verdict(pre('t1'), st);
+    st.s.denied.add('someone-else');
+    expect(verdict(pre('t2'), st)).toBe('deny');
+    expect(st.s.reserved?.toolUseId).toBe('t1');
   });
 
   it('S9: a Post for another tool_use_id settles nothing', () => {
