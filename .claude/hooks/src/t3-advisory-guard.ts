@@ -30,10 +30,12 @@
  *   no colon after the drive letter (NTFS streams), no `..` in a path, pattern or glob. The banned-segment check and the answer-key ancestor rule
  *   stay on top, on the written and the real path.
  *   Write and Edit: flat .md files in <primary>/.claudedocs/adversarial/ only, real paths. An existing file changes only while its header says
- *   Dave-Reviewed: pending and its Seat Disposition is empty, and it still says so after the change: the seat never sets yes, Dave does (card
- *   t3-guard-send-flow). The header rule is scripts/coordination/brief-header.mjs, the same one the sender reads; a quote in the body is not
- *   a header. A -summary.md or -summaryN.md file with no header can change, and no change may give it a Dave-Reviewed line.
- *   Read also opens .claudedocs/e2e-<id>/result.md: Read only, a plain file, no link.
+ *   Dave-Reviewed: pending and its Seat Disposition is empty. After the change it says pending, or the seat (not a child) has changed it to
+ *   yes: Dave's ruling of 2026-12-15 is that his word "send to seat" is the approval and the seat flips the line (card t3-guard-send-flow).
+ *   A new file never says yes, and a brief that says yes is frozen. The header rule is scripts/coordination/brief-header.mjs, the same one the
+ *   sender reads; a quote in the body is not a header. A -summary.md or -summaryN.md file with no header can change, and no change may give
+ *   it a Dave-Reviewed line; a child never writes one. An Edit whose new_string holds a dollar sign is refused (use Write).
+ *   Read also opens .claudedocs/e2e-<id>/result.md: Read only, a plain file with one link, no junction, and no null byte or UTF-16 mark.
  *   ToolSearch, and an exact list of read-only MCP tool names. No wildcard. Every other tool name is denied.
  * A child call (the payload has an agent_id key, any value) gets one rule more (red-team 2026-12-14, F1): no t3-to-seat row. So only a call of
  * the seat itself sends to the Program Seat.
@@ -58,7 +60,7 @@ import * as nodePath from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
-import { isPending, isSummaryName, mentionsReviewLine, reviewLines } from '../../../scripts/coordination/brief-header.mjs';
+import { isApproved, isPending, isSummaryName, mentionsReviewLine, reviewLines } from '../../../scripts/coordination/brief-header.mjs';
 
 export interface GuardInput {
   tool_name?: unknown;
@@ -353,12 +355,13 @@ const E2E_RESULT = /^\.claudedocs\/e2e-[a-z0-9][a-z0-9._-]*\/result\.md$/;
 
 /**
  * True for the one evidence file the seat may Read: <primary>/.claudedocs/e2e-<id>/result.md, a plain file that resolves to
- * itself (no link and no junction). The other e2e files hold answer-key words. The content is not checked at read time.
+ * itself (no link, no junction and no second hard link: an NTFS hard link at this name could point at any file, so the link
+ * count must be 1; counsel T2, 2026-12-15). The other e2e files hold answer-key words. holdsDeniedWord checks the content.
  */
 function isE2eResult(target: string, lexicalBase: string, realPrimary: string): boolean {
   const rel = (below(lexicalBase, target) || below(realPrimary, target)).split(nodePath.sep).join('/');
   if (!E2E_RESULT.test(rel)) return false;
-  try { if (!lstatSync(target).isFile()) return false; } catch { return false; }
+  try { const st = lstatSync(target); if (!st.isFile() || st.nlink !== 1) return false; } catch { return false; }
   const r = real(target);
   return r !== null && sameDir(r, nodePath.join(realPrimary, ...rel.split('/')));
 }
@@ -368,8 +371,12 @@ function isE2eResult(target: string, lexicalBase: string, realPrimary: string): 
  * (seat ruling 2026-12-14). Like the shell rule it over-denies: a word inside a longer word counts.
  */
 function holdsDeniedWord(file: string): boolean {
-  let text: string;
-  try { text = readFileSync(file, 'utf8'); } catch { return true; }
+  let bytes: Buffer;
+  try { bytes = readFileSync(file); } catch { return true; }
+  // A UTF-16 or UTF-32 file (Windows PowerShell 5.1 redirection writes UTF-16LE) puts null bytes between the letters, so the word
+  // check would miss them while the Read tool shows them: a null byte or a UTF-16 byte order mark denies (counsel T1, 2026-12-15).
+  if (bytes.includes(0) || (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)) return true;
+  const text = bytes.toString('utf8');
   const flat = text.toLowerCase().replace(/[\\/]+/g, '/').replace(/\/(\.\/)+/g, '/');
   return RAW_DENY.some((w) => flat.includes(w));
 }
@@ -450,8 +457,12 @@ export function isEditableBrief(text: string): boolean {
   return isPending(text) && !dispositionFilled(text);
 }
 
-/** A new brief: its header says pending or holds no Dave-Reviewed line, and its Seat Disposition is empty (F4 T5). */
-function newBriefOk(content: string): boolean {
+/**
+ * A new file. A summary file holds no Dave-Reviewed line anywhere and no Seat Disposition (counsel T6). A brief says pending or
+ * holds no Dave-Reviewed line, and its Seat Disposition is empty (F4 T5). A new file never says yes: the flip is an Edit of a pending brief.
+ */
+function newBriefOk(content: string, name: string): boolean {
+  if (isSummaryName(name)) return !mentionsReviewLine(content) && !dispositionFilled(content);
   return (reviewLines(content).length === 0 || isPending(content)) && !dispositionFilled(content);
 }
 
@@ -468,6 +479,9 @@ function isHeaderlessSummary(name: string, text: string): boolean {
  */
 function editResult(source: string, ti: Record<string, unknown>): string | null {
   if (typeof ti.old_string !== 'string' || typeof ti.new_string !== 'string' || ti.old_string === '' || ti.new_string === '') return null;
+  // A dollar sign: if the Edit tool passes new_string to String.replace, "$`", "$'" and "$&" expand into other parts of the file and
+  // could move a body line into the header. The guard cannot prove the tool does not, so it refuses one; a Write covers the case (counsel T5).
+  if (ti.new_string.includes('$')) return null;
   const [text, o, n] = [source, ti.old_string, ti.new_string].map((s) => s.replace(/\r\n/g, '\n'));
   if ([text, o, n].some((s) => s.includes('\r'))) return null;
   const parts = text.split(o);
@@ -487,6 +501,8 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
   const target = nodePath.resolve(base, file);
   const name1 = nodePath.basename(target);
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$/.test(name1) || hasBannedSegment(name1)) return deny('write: only flat .md files');
+  // The DM summary line is read from this file at send time, so a child never writes one (counsel E1, 2026-12-15).
+  if (isChild(input) && isSummaryName(name1)) return deny('write: a child call may not write a summary file');
   const realPrimary = real(env.primary);
   const advReal = realPrimary ? real(nodePath.join(realPrimary, '.claudedocs', 'adversarial')) : null;
   if (!advReal) return deny('write: the carrier folder is missing');
@@ -498,7 +514,7 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
     if (name === 'Edit') return deny('edit: the file does not exist');
     const content = ti.content;
     if (typeof content !== 'string') return deny('write: no content text');
-    return newBriefOk(content) ? ok('write-new-brief') : deny('write: a new file holds no header review line or exactly Dave-Reviewed: pending, and an empty Seat Disposition; Dave sets yes by hand');
+    return newBriefOk(content, name1) ? ok('write-new-brief') : deny('write: a new brief holds no header review line or exactly Dave-Reviewed: pending, a new summary file holds no review line, and neither holds a filled Seat Disposition; the flip to yes is an Edit of a pending brief');
   }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny('write: the real path is outside the carrier folder');
@@ -519,7 +535,9 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
       ? ok('write-summary') : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
   }
   if (isEditableBrief(after)) return ok('write-pending-brief');
-  return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending and an empty Seat Disposition; Dave changes the line to yes by hand`);
+  // Dave's ruling (chat, 2026-12-15): his word "send to seat" is the approval and the ClaudeMax seat flips pending to yes. A child never does.
+  if (!isChild(input) && isApproved(after) && !dispositionFilled(after)) return ok('seat-flips-pending-to-yes');
+  return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending (the seat may change it to yes, a child may not) and an empty Seat Disposition`);
 }
 
 // ---------- delegation ----------

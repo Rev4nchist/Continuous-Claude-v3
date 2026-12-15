@@ -143,6 +143,16 @@ test('P6: the packet holds the contract, the result names and the diff, and no f
   } finally { r.cleanup(); }
 });
 
+test('P6b (counsel T7): the header instruction puts Dave-Reviewed: pending on its own line, never at the end of line 1', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    const text = readFileSync(res.files[0], 'utf8');
+    assert.doesNotMatch(text, /Line 1 of the result brief[^\n]*ends with/);
+    assert.match(text, /header block[^\n]*Dave-Reviewed: pending[^\n]*own line/);
+  } finally { r.cleanup(); }
+});
+
 test('P7: the last output line is the paste line with the full path', async () => {
   const r = rig();
   try {

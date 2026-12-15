@@ -97,7 +97,7 @@ function render(cards, choice, ctx, { riskOnly }) {
     '- Verdict: GO, GO with follow-up, or HOLD.',
     '- Each finding is a TIGER (real risk), a PAPER TIGER (looks scary, is fine) or an ELEPHANT (nobody says it), with file and line.',
     '- Add one end-to-end check design for the riskiest change.',
-    `- Write the result brief to \`${base}-result.md\` and a one-paragraph summary to \`${base}-summary.md\` in the same folder. Line 1 of the result brief follows the T3 header rule and ends with \`Dave-Reviewed: pending\`.`,
+    `- Write the result brief to \`${base}-result.md\` and a one-paragraph summary to \`${base}-summary.md\` in the same folder. The result brief starts with a header block, one field per line (Kind, Target, Reviewed-At-SHA, Summary), with \`Dave-Reviewed: pending\` on its own line, then a blank line.`,
     `- Return it with \`node C:/Users/dkhay/continuous-claude/scripts/coordination/t3-to-seat.mjs --kind ${kind} --file <result file> --summary-file <summary file>${kind === 'redteam' ? ' --sha <head>' : ''}\`.`,
     '- Standing rules: one pass, read-only, no listed ids, no credentials, no delegate loops.',
   ].join('\n');

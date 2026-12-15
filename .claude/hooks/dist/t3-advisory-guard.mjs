@@ -517,6 +517,7 @@ var isOnly = (text, pattern) => {
   return found.length === 1 && pattern.test(found[0]);
 };
 var isPending = (text) => isOnly(text, /^Dave-Reviewed: pending[ \t]*$/);
+var isApproved = (text) => isOnly(text, /^Dave-Reviewed: yes[ \t]*$/);
 var mentionsReviewLine = (text) => String(text).split(/\r?\n|\r/).some((line) => REVIEW_LINE.test(line.replace(/^[\s﻿]+/, "")));
 var isSummaryName = (name) => /-summary[0-9]*\.md$/.test(String(name));
 
@@ -745,7 +746,8 @@ function isE2eResult(target, lexicalBase, realPrimary) {
   const rel = (below(lexicalBase, target) || below(realPrimary, target)).split(nodePath.sep).join("/");
   if (!E2E_RESULT.test(rel)) return false;
   try {
-    if (!lstatSync(target).isFile()) return false;
+    const st = lstatSync(target);
+    if (!st.isFile() || st.nlink !== 1) return false;
   } catch {
     return false;
   }
@@ -753,12 +755,14 @@ function isE2eResult(target, lexicalBase, realPrimary) {
   return r !== null && sameDir(r, nodePath.join(realPrimary, ...rel.split("/")));
 }
 function holdsDeniedWord(file) {
-  let text;
+  let bytes;
   try {
-    text = readFileSync(file, "utf8");
+    bytes = readFileSync(file);
   } catch {
     return true;
   }
+  if (bytes.includes(0) || bytes[0] === 255 && bytes[1] === 254 || bytes[0] === 254 && bytes[1] === 255) return true;
+  const text = bytes.toString("utf8");
   const flat = text.toLowerCase().replace(/[\\/]+/g, "/").replace(/\/(\.\/)+/g, "/");
   return RAW_DENY.some((w) => flat.includes(w));
 }
@@ -822,7 +826,8 @@ function dispositionFilled(text) {
 function isEditableBrief(text) {
   return isPending(text) && !dispositionFilled(text);
 }
-function newBriefOk(content) {
+function newBriefOk(content, name) {
+  if (isSummaryName(name)) return !mentionsReviewLine(content) && !dispositionFilled(content);
   return (reviewLines(content).length === 0 || isPending(content)) && !dispositionFilled(content);
 }
 function isHeaderlessSummary(name, text) {
@@ -830,6 +835,7 @@ function isHeaderlessSummary(name, text) {
 }
 function editResult(source, ti) {
   if (typeof ti.old_string !== "string" || typeof ti.new_string !== "string" || ti.old_string === "" || ti.new_string === "") return null;
+  if (ti.new_string.includes("$")) return null;
   const [text, o, n] = [source, ti.old_string, ti.new_string].map((s) => s.replace(/\r\n/g, "\n"));
   if ([text, o, n].some((s) => s.includes("\r"))) return null;
   const parts = text.split(o);
@@ -848,6 +854,7 @@ function writeDecision(name, input, env) {
   const target = nodePath.resolve(base, file);
   const name1 = nodePath.basename(target);
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.md$/.test(name1) || hasBannedSegment(name1)) return deny("write: only flat .md files");
+  if (isChild(input) && isSummaryName(name1)) return deny("write: a child call may not write a summary file");
   const realPrimary = real(env.primary);
   const advReal = realPrimary ? real(nodePath.join(realPrimary, ".claudedocs", "adversarial")) : null;
   if (!advReal) return deny("write: the carrier folder is missing");
@@ -863,7 +870,7 @@ function writeDecision(name, input, env) {
     if (name === "Edit") return deny("edit: the file does not exist");
     const content = ti.content;
     if (typeof content !== "string") return deny("write: no content text");
-    return newBriefOk(content) ? ok("write-new-brief") : deny("write: a new file holds no header review line or exactly Dave-Reviewed: pending, and an empty Seat Disposition; Dave sets yes by hand");
+    return newBriefOk(content, name1) ? ok("write-new-brief") : deny("write: a new brief holds no header review line or exactly Dave-Reviewed: pending, a new summary file holds no review line, and neither holds a filled Seat Disposition; the flip to yes is an Edit of a pending brief");
   }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny("write: the real path is outside the carrier folder");
@@ -887,7 +894,8 @@ function writeDecision(name, input, env) {
     return !mentionsReviewLine(after) && !dispositionFilled(after) ? ok("write-summary") : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
   }
   if (isEditableBrief(after)) return ok("write-pending-brief");
-  return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending and an empty Seat Disposition; Dave changes the line to yes by hand`);
+  if (!isChild(input) && isApproved(after) && !dispositionFilled(after)) return ok("seat-flips-pending-to-yes");
+  return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending (the seat may change it to yes, a child may not) and an empty Seat Disposition`);
 }
 var KEY_TEXTS = [...ANSWER_KEY_PATHS, "2026-11-01-pr-review-dataset.json"].map((s) => s.toLowerCase());
 function namesAnswerKey(text) {

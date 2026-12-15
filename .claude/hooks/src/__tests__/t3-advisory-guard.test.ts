@@ -593,8 +593,8 @@ describe('reads: the ALLOW list and the path form (F4 T2, T3)', () => {
 });
 
 /**
- * Write and Edit content rules (F4 T5): no header block of a new or edited file may say yes (card t3-guard-send-flow: Dave flips the header by
- * hand), and an Edit may never add or change Seat Disposition text. Checked on the text after the edit. A quote in the body is not a header.
+ * Write and Edit content rules (F4 T5): no header block of a new file may say yes, and only the seat (never a child) may flip an existing pending
+ * brief to yes (card t3-guard-send-flow; Dave's ruling 2026-12-15). An Edit may never add or change Seat Disposition text. Checked on the text after the edit. A quote in the body is not a header.
  * Breaks when: the content of a Write is never read, or an Edit is checked on its new_string alone.
  */
 describe('write content rules (F4 T5)', () => {

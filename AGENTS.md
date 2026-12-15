@@ -51,14 +51,14 @@ You are Dave's **Advisory, Red-Team, Planning, and Risky-PR Review** seat. Termi
 - An `Agent` model is `opus`, `fable` or `sonnet`. A named agent type and a skill must be on a list. A call with no type runs the built-in general-purpose agent under the same guard. The lists are in `.claude/hooks/src/t3-advisory-guard.ts` (`AGENT_TYPES`, `SKILL_NAMES`).
 - Every child is read-only under the same guard. A child returns text, or writes a flat `.md` brief with `Dave-Reviewed: pending`.
 - The round cap and the ban on AI-to-AI loops apply to children too.
-- A child may not run `t3-to-seat.mjs`. No T3 session sets `Dave-Reviewed` to `yes`: the guard denies that edit for the seat and for every child. Dave sets `yes` by hand in the brief, after he reads the summary.
+- A child may not run `t3-to-seat.mjs`, may not change `Dave-Reviewed` to `yes` and may not write a summary file. The ClaudeMax guard denies each of these for a child. Only the seat flips `pending` to `yes`, and only after Dave says "send to seat" in chat.
 - `delegate_task` stays a Terminal-seat tool for ClaudeMax.
 - The guard relies on hooks seeing child calls. After a Claude Code update, ask the Terminal seat to run `.claudedocs/e2e-t3-seat-delegation/probe/run.ps1` again.
 
 ## Delivering to the Program Seat
 
 1. Write the full brief to `.claudedocs/adversarial/<YYYY-MM-DD>-<slug>.md` with header fields: `Kind`, `Target`, `Reviewed-At-SHA`, `Summary`, `Dave-Reviewed`.
-2. Show Dave the summary. Dave changes `Dave-Reviewed: pending` to `yes` in the brief by hand. Wait for that before sending: the sender refuses a brief that does not say `yes`.
+2. Show Dave the summary. Wait for his chat word "send to seat". Then change `Dave-Reviewed: pending` to `Dave-Reviewed: yes` in the brief with an Edit. Never flip it before that word. A brief that says `yes` is frozen, and the sender refuses a brief that does not say `yes`.
 3. Write the one-line summary in a second flat `.md` file in the same folder. Then run this from the primary checkout, with no quotes. A `redteam` needs `--sha`. Only the seat sends; a child never does.
    `node scripts/coordination/t3-to-seat.mjs --kind <premortem|redteam|plan> --file .claudedocs/adversarial/<name>.md --summary-file .claudedocs/adversarial/<name>-summary.md --sha <sha>`
 4. Read the Seat's `## Seat Disposition` block in that same carrier file when Dave asks for follow-up.
