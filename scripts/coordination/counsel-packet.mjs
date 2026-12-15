@@ -1,0 +1,203 @@
+#!/usr/bin/env node
+/**
+ * counsel-packet -- builds the packet file for the T3 counsel session (card counsel-package). The /counsel-package skill calls it.
+ * The script, not the model, inlines the diff, so no diff text passes through model output.
+ *
+ * Usage: node scripts/coordination/counsel-packet.mjs --choice <choice.json>
+ *   choice.json: { cards: [card ids], lens: "Suggested" | "Red team" | "Code and tests" | "Architecture and plan", depth: "Full diff inline" | "Risk files only" | "Summary and file list" | "Plan and evidence only" }
+ * It prints progress lines and ends with one paste line per packet: /counsel <full path>. Exit 0 when it wrote a packet, 1 when it refused, 2 for a usage error.
+ *
+ * Order (all or nothing): resolve the cards, refuse a credential or answer-key path, build each packet in memory, split per card over the cap, write each packet to a scratch
+ * folder, run the scans on the scratch files (strict listed-id scan on the prose, gate listed-id scan on the diff, secret scan on the whole file), then create the final file
+ * with the exclusive flag (an existing name is an error) and only then append one "prepared" row per packet to the send record. A failed scan leaves no packet and no row.
+ */
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, '..', '..');
+const FORBIDDEN_PATH = /(^|\/)\.env(\.[\w-]+)?$|(^|\/)\.ssh\/|credentials|\.pem$|\bid_(rsa|ed25519)\b|(^|\/)scripts\/eval\/|answer-key|(^|\/)\.aws\/|(^|\/)\.azure\//i;
+const DOC_FILE = /\.md$|^docs\//;
+const KIND = { 'Red team': 'redteam', 'Code and tests': 'redteam', 'Architecture and plan': 'plan', Premortem: 'premortem' };
+
+const posix = (p) => p.replaceAll('\\', '/');
+
+/** { date, hhmm } of an instant in Central time. */
+function central(d) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hhmm: `${p.hour}${p.minute}`, label: `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} CST` };
+}
+
+/** The diff blocks of a combined diff, as [{ file, text }]. */
+function diffBlocks(diff) {
+  const blocks = [];
+  for (const part of diff.split(/^(?=diff --git )/m)) {
+    if (!part.trim()) continue;
+    const m = /^diff --git a\/(.+?) b\//.exec(part);
+    blocks.push({ file: m ? m[1] : '', text: part });
+  }
+  return blocks;
+}
+
+const slugOf = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+function cardSection(card, depth, { riskOnly }) {
+  const lines = [`### ${card.id}`, `Head: ${card.head}. Expected risk band: ${card.band}.`, '', card.summary ?? 'No summary written.', '', 'Files:', ...card.files.map((f) => `- ${f}`)];
+  if (depth === 'Plan and evidence only') return { prose: lines.join('\n'), diff: '' };
+  if (depth === 'Summary and file list') return { prose: lines.join('\n'), diff: '' };
+  const blocks = diffBlocks(card.diff ?? '');
+  const risk = new Set(card.riskFiles ?? card.files.filter((f) => !DOC_FILE.test(f) && !/(\.test\.|\.spec\.)/.test(f)));
+  const keep = riskOnly || depth === 'Risk files only' ? blocks.filter((b) => risk.has(b.file)) : blocks;
+  const dropped = blocks.filter((b) => !keep.includes(b)).map((b) => b.file);
+  const diffText = keep.map((b) => b.text).join('\n');
+  const tail = dropped.length ? ['', 'Files not shown in full (name only):', ...dropped.map((f) => `- ${f}`), card.nameStatus ? `Name-status:\n${card.nameStatus}` : ''] : [];
+  return { prose: [...lines, ...tail].join('\n'), diff: `#### Diff of ${card.id}\n\n\`\`\`diff\n${diffText}\n\`\`\`` };
+}
+
+function render(cards, choice, ctx, { riskOnly }) {
+  const lens = choice.lens === 'Suggested' ? [...new Set(cards.map((c) => c.lens ?? 'Code and tests'))].join(', ') : choice.lens;
+  const kind = KIND[choice.lens === 'Suggested' ? (cards[0].lens ?? 'Code and tests') : choice.lens] ?? 'redteam';
+  const base = ctx.name.replace(/-packet\.md$/, '');
+  const sections = cards.map((c) => cardSection(c, choice.depth, { riskOnly }));
+  const prose = [
+    `# Counsel packet: ${cards.map((c) => c.id).join(', ')}`,
+    `Made by the Program Seat on ${ctx.label}. Input file: do not edit it.`,
+    '',
+    `Lens: ${lens}. Return kind: ${kind}. Bench: the full bench (Neon chair, Grok 4.7, ClaudeMax Opus 5.5, Fable 5.2 when you add it). Depth: ${choice.depth}.`,
+    '',
+    '## What changed',
+    ...sections.map((s) => s.prose),
+    '',
+    '## Evidence',
+    ...cards.map((c) => `### ${c.id}\n${c.evidence ?? 'No evidence file.'}`),
+    '',
+    '## Known and accepted, do not report',
+    '- Files and rows named in the evidence above as accepted by the seat.',
+    '',
+    '## Work in progress, do not report',
+    '- Other open card branches of the fork. Report only what is in this packet.',
+    '',
+    '## Answer contract',
+    '- Verdict: GO, GO with follow-up, or HOLD.',
+    '- Each finding is a TIGER (real risk), a PAPER TIGER (looks scary, is fine) or an ELEPHANT (nobody says it), with file and line.',
+    '- Add one end-to-end check design for the riskiest change.',
+    `- Write the result brief to \`${base}-result.md\` and a one-paragraph summary to \`${base}-summary.md\` in the same folder. Line 1 of the result brief follows the T3 header rule and ends with \`Dave-Reviewed: pending\`.`,
+    `- Return it with \`node C:/Users/dkhay/continuous-claude/scripts/coordination/t3-to-seat.mjs --kind ${kind} --file <result file> --summary-file <summary file>${kind === 'redteam' ? ' --sha <head>' : ''}\`.`,
+    '- Standing rules: one pass, read-only, no listed ids, no credentials, no delegate loops.',
+  ].join('\n');
+  const diff = sections.map((s) => s.diff).filter(Boolean).join('\n\n');
+  return { prose, diff, text: diff ? `${prose}\n\n## Diff\n\n${diff}\n` : `${prose}\n` };
+}
+
+/** Build, scan and write the packet files. deps: { outDir, sendsFile, now, capBytes, resolveCard, scanListed, secretScan }. */
+export async function buildPacket(choice, deps) {
+  const fail = (error) => ({ ok: false, error, files: [], pasteLines: [] });
+  const ids = choice.cards ?? [];
+  if (!ids.length) return fail('no cards chosen');
+  const cards = [];
+  for (const id of ids) {
+    const c = await deps.resolveCard(id);
+    if (!c) return fail(`card not found: ${id}`);
+    const bad = c.files.find((f) => FORBIDDEN_PATH.test(posix(f)));
+    if (bad) return fail(`refused path in ${id}: ${bad}`);
+    cards.push(c);
+  }
+  const { date, hhmm, label } = central(deps.now);
+  const nameFor = (slug) => `${date}-counsel-${hhmm}-${slugOf(slug)}-packet.md`;
+  const cap = deps.capBytes;
+  // One packet for the whole choice; over the cap, one per card; one card over the cap, risk files in full only.
+  const plan = [{ cards, riskOnly: false }];
+  let one = render(cards, choice, { name: nameFor(cards.length === 1 ? cards[0].id : 'batch'), label }, { riskOnly: false });
+  if (Buffer.byteLength(one.text) > cap && cards.length > 1) {
+    plan.length = 0;
+    for (const c of cards) plan.push({ cards: [c], riskOnly: false });
+  }
+  const packets = plan.map((p) => {
+    const name = nameFor(p.cards.length === 1 ? p.cards[0].id : 'batch');
+    let r = render(p.cards, choice, { name, label }, { riskOnly: false });
+    if (Buffer.byteLength(r.text) > cap) r = render(p.cards, choice, { name, label }, { riskOnly: true });
+    return { name, cards: p.cards, ...r };
+  });
+  mkdirSync(deps.outDir, { recursive: true });
+  for (const p of packets) if (existsSync(path.join(deps.outDir, p.name))) return fail(`packet name exists: ${p.name}`);
+  // Scans on scratch files. The final file does not exist yet.
+  const scratch = mkdtempSync(path.join(tmpdir(), 'counsel-scratch-'));
+  try {
+    for (const p of packets) {
+      const proseFile = path.join(scratch, `${p.name}.prose.txt`);
+      const diffFile = path.join(scratch, `${p.name}.diff.txt`);
+      const allFile = path.join(scratch, `${p.name}.all.txt`);
+      writeFileSync(proseFile, p.prose);
+      writeFileSync(diffFile, p.diff || '(no diff)');
+      writeFileSync(allFile, p.text);
+      if ((await deps.scanListed(proseFile, { gateOnly: false })) !== 0) return fail(`listed-id scan hit in the prose of ${p.name}: no packet written`);
+      if ((await deps.scanListed(diffFile, { gateOnly: true })) !== 0) return fail(`listed-id scan hit in the diff of ${p.name}: no packet written`);
+      if ((await deps.secretScan(allFile)) !== 0) return fail(`secret scan hit in ${p.name}: no packet written`);
+    }
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+  const files = [];
+  const rows = [];
+  for (const p of packets) {
+    const file = path.join(deps.outDir, p.name);
+    try { writeFileSync(file, p.text, { flag: 'wx' }); } catch (e) { return fail(e.code === 'EEXIST' ? `packet name exists: ${p.name}` : e.message); }
+    files.push(file);
+    rows.push({ at: deps.now.toISOString(), state: 'prepared', packet: p.name, cards: p.cards.map((c) => c.id), heads: Object.fromEntries(p.cards.map((c) => [c.id, c.head])), lens: choice.lens, kind: KIND[choice.lens] ?? 'suggested', depth: choice.depth, bytes: Buffer.byteLength(p.text), scans: { listed: 'clean', secret: 'clean' } });
+  }
+  mkdirSync(path.dirname(deps.sendsFile), { recursive: true });
+  appendFileSync(deps.sendsFile, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const pasteLines = [...files.map((f) => `Packet written: ${posix(f)} (${rows[files.indexOf(f)].bytes} bytes, scans clean)`), ...files.map((f) => `/counsel ${posix(f)}`)];
+  return { ok: true, files, pasteLines };
+}
+
+// ---------- real seams ----------
+
+const run = (cmd, args, opt = {}) => spawnSync(cmd, args, { encoding: 'utf8', cwd: REPO, ...opt });
+
+function realResolveCard(id) {
+  const ref = `fork/card/${id}`;
+  let head;
+  try { head = execFileSync('git', ['rev-parse', '--verify', '-q', ref], { cwd: REPO, encoding: 'utf8' }).trim(); } catch { return null; }
+  const git = (args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 });
+  const files = git(['diff', '--name-only', `fork/main...${head}`]).split('\n').filter(Boolean);
+  const evDir = path.join(REPO, '.claudedocs', `e2e-${id}`);
+  let summary = null;
+  let evidence = null;
+  if (existsSync(evDir)) {
+    const names = readdirSync(evDir);
+    const body = names.find((n) => /pr-body\.md$/.test(n));
+    if (body) summary = readFileSync(path.join(evDir, body), 'utf8').split('\n\n')[0];
+    evidence = names.filter((n) => /(red|green)/i.test(n) && n.endsWith('.txt')).slice(0, 4).map((n) => `${n}:\n${readFileSync(path.join(evDir, n), 'utf8').split('\n').slice(-8).join('\n')}`).join('\n\n') || null;
+  }
+  return { id, head, band: 'MID', files, diff: git(['diff', `fork/main...${head}`]), nameStatus: git(['diff', '--name-status', `fork/main...${head}`]).trim(), summary, evidence };
+}
+
+const realScanListed = (file, { gateOnly }) => run(process.execPath, [path.join(HERE, 'scan-listed.mjs'), ...(gateOnly ? ['--gate-only'] : []), file]).status ?? 2;
+const realSecretScan = (file) => {
+  const r = run('gitleaks', ['dir', '--no-banner', '--redact', file]);
+  return r.error ? 2 : (r.status ?? 2);
+};
+
+async function main(argv) {
+  const i = argv.indexOf('--choice');
+  if (i < 0 || !argv[i + 1]) { console.error('counsel-packet: usage: --choice <choice.json>'); return 2; }
+  const choice = JSON.parse(readFileSync(argv[i + 1], 'utf8'));
+  const { bandOf } = await import('../github/review-router.mjs');
+  const config = JSON.parse(readFileSync(path.join(REPO, 'review-router.config.json'), 'utf8'));
+  const res = await buildPacket(choice, {
+    outDir: path.join(REPO, '.claudedocs', 'adversarial'),
+    sendsFile: path.join(homedir(), '.claude', 'state', 'counsel', 'sends.jsonl'),
+    now: new Date(), capBytes: 120 * 1024,
+    resolveCard: (id) => { const c = realResolveCard(id); if (c) c.band = bandOf(c.files, config)?.band ?? 'MID'; return c; },
+    scanListed: realScanListed, secretScan: realSecretScan,
+  });
+  if (!res.ok) { console.error(`counsel-packet: ${res.error}`); return 1; }
+  for (const l of res.pasteLines) console.log(l);
+  return 0;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(`counsel-packet: ${e.message}`); process.exitCode = 2; });
+}
