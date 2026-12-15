@@ -34,7 +34,7 @@ const flagStamp = (over: Record<string, unknown> = {}) => stampJson({ cr_skipped
 
 type Row = { label: string };
 /** A store of decisions keyed "step\nkey\nhead", the shape of decisions.mjs. `unreadable` makes every read throw. */
-function store(rows: Record<string, Row> = {}, unreadable = false, autoOpenPr = true) {
+function store(rows: Record<string, Row> = {}, unreadable: boolean | 'open-pr' = false, autoOpenPr = true) {
   const used: string[] = [];
   // A flag skip needs Dave's open-pr tap too (decision-gate denies a create without it). The old rows model a complete pair; the KT rows pass autoOpenPr = false.
   if (autoOpenPr && Object.keys(rows).some((k) => k.startsWith(`cli-skip\n${KEY}\n`))) rows[`open-pr\n${KEY}\n${HEAD}`] = rows[`open-pr\n${KEY}\n${HEAD}`] ?? { label: 'Open draft PR (Recommended)' };
@@ -42,7 +42,7 @@ function store(rows: Record<string, Row> = {}, unreadable = false, autoOpenPr = 
   return {
     used,
     decisionRead: (t: { step: string; key: string; head: string }): Row | null => {
-      if (unreadable) throw new Error('store unreadable');
+      if (unreadable === true || (unreadable === 'open-pr' && t.step === 'open-pr')) throw new Error('store unreadable');
       return rows[idOf(t)] ?? null;
     },
     decisionUse: (t: { step: string; key: string; head: string }): { ok: boolean } => {
@@ -189,11 +189,31 @@ describe('KT: a tap is used up only when the create can run (card tap-used-on-re
     }
   });
 
-  it('KT5: an unreadable store denies and uses nothing', () => {
-    // Breaks when: an open-pr read error counts as "present".
-    const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, true, false);
+  it('KT5: a store that fails to read the open-pr row denies and uses nothing', () => {
+    // Breaks when: an open-pr read error counts as "present". The cli-skip read works, so only the open-pr catch is tested.
+    const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, 'open-pr', false);
     expect(verdictOf(s)).toBe('deny');
     expect(s.used).toEqual([]);
+  });
+
+  it('KT6: a create that names two heads denies and leaves the cli-skip tap unused (decision-gate denies two heads too)', () => {
+    // Breaks when: pre-pr-gate reads only the first head, allows, and uses the tap while decision-gate refuses the create.
+    for (const command of [`gh pr create --head feat/x --head feat/y --body-file ${BODY_ARG}`, `gh pr create -H feat/x -H feat/y --body-file ${BODY_ARG}`]) {
+      const s = store({ [tap()]: { label: SKIP_LABEL }, [OPEN_PR]: { label: OPEN_LABEL } }, false, false);
+      const out = JSON.parse(handle(JSON.stringify({ tool_name: 'Bash', session_id: 'ks-kt6', tool_input: { command }, cwd: ROOT }), deps(flagStamp(), s)) || '{}');
+      expect(out.hookSpecificOutput?.permissionDecision, command).toBe('deny');
+      expect(s.used, command).toEqual([]);
+    }
+  });
+
+  it('KT7: the denial for a held tap names the open-pr question and the real branch, and does not send the builder back to a CLI run', () => {
+    // Breaks when: the text ends with "Run pre-pr.mjs again without --skip-cr" (a paid run the case does not need) or prints a <branch> placeholder.
+    const d = run(flagStamp(), store({ [tap()]: { label: SKIP_LABEL } }, false, false));
+    const text = reasonOf(d);
+    expect(text).toMatch(/open-pr/);
+    expect(text).toMatch(/--branch feat\/x/);
+    expect(text).not.toMatch(/<branch>/);
+    expect(text).not.toMatch(/without --skip-cr/);
   });
 });
 

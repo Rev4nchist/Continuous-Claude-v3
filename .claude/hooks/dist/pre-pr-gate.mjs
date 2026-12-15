@@ -1408,6 +1408,11 @@ function headBranchOf(command) {
   const m = /(?:^|\s)(?:-[fF]|--(?:raw-)?field)\s*["']?head=["']?([^\s"';&|]+)/.exec(command) ?? (/\bgh\s+pr\s+create\b/i.test(command) ? /(?:^|\s)(?:--head(?:\s+|=)|-H\s*)["']?([^\s"';&|]+)/.exec(command) : null);
   return m ? m[1].replace(/^[^:\s]+:/, "").replace(/["']+$/, "") : null;
 }
+function headCountOf(command) {
+  const fields = command.match(/(?:^|\s)(?:-[fF]|--(?:raw-)?field)\s*["']?head=["']?[^\s"';&|]+/g)?.length ?? 0;
+  const flags = /\bgh\s+pr\s+create\b/i.test(command) ? command.match(/(?:^|\s)(?:--head(?:\s+|=)|-H\s*)["']?[^\s"';&|]+/g)?.length ?? 0 : 0;
+  return fields + flags;
+}
 function isCcv3Remote(url) {
   const m = /github\.com[:/]+([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(url.trim());
   return m !== null && m[1].toLowerCase() === CCV3_REPO;
@@ -1798,6 +1803,16 @@ function cliSkipLabelOf(deps, key, head) {
     return null;
   }
 }
+var OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
+function openPrDecided(deps, key, head) {
+  try {
+    const d = deps.decisionRead?.({ step: "open-pr", key, head }) ?? null;
+    return d !== null && typeof d.label === "string" && OPEN_PR_LABEL.test(d.label);
+  } catch {
+    return false;
+  }
+}
+var heldTapText = (branch) => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it with node scripts/github/ship-ask.mjs open-pr --branch ${branch} --gate-denied --json, pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
 function stampDenyIn(command, deps, ctx, dir) {
   const { named, shell } = ctx;
   const rule = (pattern, why) => deny(pattern, ctx.dirs.length > 1 ? `${why}. The command can run in more than one folder. A cd joined by ; or || or a line end can fail. The shell then stays in its folder. This check is for ${dir}. Join the cd to the PR command with && to name one folder` : why);
@@ -1809,25 +1824,30 @@ function stampDenyIn(command, deps, ctx, dir) {
   const bodyPath = whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, shell)) ? whole : null;
   if (bodyPath === null) return rule("body", BODY_UNVERIFIABLE);
   const branch = headBranchOf(command);
+  if (headCountOf(command) > 1) return rule("two-heads", "this create names more than one head. Name one head: decision-gate refuses it too");
   const headRun = deps.git(top, ["rev-parse", branch ? `${branch}^{commit}` : "HEAD"]);
   if (headRun.status !== 0) return rule("head-unresolved", `cannot resolve the head ${branch ?? "HEAD"} in ${top}`);
   const head = headRun.stdout.trim();
   const body = { path: bodyPath, sha: sha256Of(deps.readFile(resolve2(dir, shell === "bash" ? fromGitBashPath(bodyPath) : bodyPath))) };
   const checks = stampRoots(deps, dir, top, branch).map((r) => {
     let relied = null;
+    let held = null;
     const decided = () => {
       const key = cliSkipKey(deps, top, branch);
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
-      if (key !== null && label !== null) {
-        relied = { key, head, label };
-        return true;
+      if (key === null || label === null) return false;
+      if (!openPrDecided(deps, key, head)) {
+        held = heldTapText(key.slice(key.indexOf("@") + 1));
+        return false;
       }
-      return false;
+      relied = { key, head, label };
+      return true;
     };
-    return { problem: stampProblem(deps.readFile(join5(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join5(r, STAMP_REL)}.void`)), relied };
+    const problem = stampProblem(deps.readFile(join5(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join5(r, STAMP_REL)}.void`));
+    return { problem: problem !== null && held !== null ? held : problem, held: held !== null, relied };
   });
   const passed = checks.find((c) => c.problem === null);
-  if (!passed) return rule("stamp", checks[0]?.problem ?? "no stamp");
+  if (!passed) return rule("stamp", checks.find((c) => c.held)?.problem ?? checks[0]?.problem ?? "no stamp");
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
   const pushed = pushedProblem(deps, top, branch, head);
   return pushed ? rule("pushed-head", pushed) : null;
@@ -2095,6 +2115,7 @@ export {
   GIT_NOT_FOUND,
   GIT_TIMEOUT_MS,
   MAX_STAMP_AGE_MS,
+  OPEN_PR_LABEL,
   PATHWAY_REL,
   STAMP_REL,
   bodyFileOf,
@@ -2104,6 +2125,7 @@ export {
   hasOverride,
   hasUnexpandedPart,
   headBranchOf,
+  headCountOf,
   isCcv3Remote,
   makeErrorLogger,
   makeGit2 as makeGit,

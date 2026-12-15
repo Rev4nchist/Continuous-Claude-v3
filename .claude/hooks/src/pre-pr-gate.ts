@@ -171,6 +171,13 @@ export function headBranchOf(command: string): string | null {
   return m ? m[1].replace(/^[^:\s]+:/, '').replace(/["']+$/, '') : null;
 }
 
+/** How many heads a create names (`--head`, `-H`, `-f head=`). decision-gate refuses more than one, so a tap must not be used on such a command. */
+export function headCountOf(command: string): number {
+  const fields = command.match(/(?:^|\s)(?:-[fF]|--(?:raw-)?field)\s*["']?head=["']?[^\s"';&|]+/g)?.length ?? 0;
+  const flags = /\bgh\s+pr\s+create\b/i.test(command) ? (command.match(/(?:^|\s)(?:--head(?:\s+|=)|-H\s*)["']?[^\s"';&|]+/g)?.length ?? 0) : 0;
+  return fields + flags;
+}
+
 /** True for a git remote URL that points at the CCv3 fork. Exact: no suffix, no other owner. */
 export function isCcv3Remote(url: string): boolean {
   const m = /github\.com[:/]+([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(url.trim());
@@ -775,6 +782,20 @@ function cliSkipLabelOf(deps: Deps, key: string, head: string): string | null {
   } catch { return null; }
 }
 
+/** The tap of `ship-ask.mjs open-pr --json`. A flag stamp is denied by decision-gate without it, so a cli-skip tap must not be used up before it exists.
+ *  decision-gate has its own open label test (isOpenPrLabel, a prefix test); this one is anchored and so stricter: a mismatch only refuses more, never less. Keep the two in step. */
+export const OPEN_PR_LABEL = /^Open draft PR(?: \(Recommended\))?$/;
+/** True when Dave's open-pr tap for this key and head is recorded with the open label. Any read problem is false (fail closed). */
+function openPrDecided(deps: Deps, key: string, head: string): boolean {
+  try {
+    const d = deps.decisionRead?.({ step: 'open-pr', key, head }) ?? null;
+    return d !== null && typeof d.label === 'string' && OPEN_PR_LABEL.test(d.label);
+  } catch { return false; }
+}
+
+/** Said when Dave's cli-skip tap is recorded but his open-pr tap is not: the tap stays unused and the create must ask the second question first. */
+const heldTapText = (branch: string): string => `the stamp skipped the CodeRabbit CLI review by flag, and Dave's cli-skip tap for this head is recorded and kept unused. This create also needs his open-pr tap, because decision-gate refuses it without that tap. Ask it with node scripts/github/ship-ask.mjs open-pr --branch ${branch} --gate-denied --json, pass the question to AskUserQuestion word for word, then run the create alone. Do not run pre-pr.mjs again: the stamp is fine`;
+
 /** The stamp rules for one folder. A folder that is not a CCv3 checkout (and no CCv3 signal names the repo) is no concern of the stamp. */
 function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decision | null {
   const { named, shell } = ctx;
@@ -792,22 +813,30 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
   const bodyPath = whole !== null && whole === singleBodyFile(openSegmentOf(ctx.bodyView, shell)) ? whole : null;
   if (bodyPath === null) return rule('body', BODY_UNVERIFIABLE);
   const branch = headBranchOf(command);
+  // decision-gate refuses a create that names two heads. Allowing it here would use up Dave's cli-skip tap on a command that cannot run.
+  if (headCountOf(command) > 1) return rule('two-heads', 'this create names more than one head. Name one head: decision-gate refuses it too');
   const headRun = deps.git(top, ['rev-parse', branch ? `${branch}^{commit}` : 'HEAD']);
   if (headRun.status !== 0) return rule('head-unresolved', `cannot resolve the head ${branch ?? 'HEAD'} in ${top}`);
   const head = headRun.stdout.trim();
   const body = { path: bodyPath, sha: sha256Of(deps.readFile(resolve(dir, shell === 'bash' ? fromGitBashPath(bodyPath) : bodyPath))) };
   const checks = stampRoots(deps, dir, top, branch).map((r) => {
     let relied: { key: string; head: string; label: string } | null = null;
+    let held: string | null = null;
     const decided = (): boolean => {
       const key = cliSkipKey(deps, top, branch);
       const label = key === null ? null : cliSkipLabelOf(deps, key, head);
-      if (key !== null && label !== null) { relied = { key, head, label }; return true; }
-      return false;
+      if (key === null || label === null) return false;
+      // The tap counts only when the open-pr tap is there too: decision-gate denies the same create without it, and a tap used on a refused create is lost.
+      if (!openPrDecided(deps, key, head)) { held = heldTapText(key.slice(key.indexOf('@') + 1)); return false; }
+      relied = { key, head, label };
+      return true;
     };
-    return { problem: stampProblem(deps.readFile(join(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join(r, STAMP_REL)}.void`)), relied };
+    const problem = stampProblem(deps.readFile(join(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join(r, STAMP_REL)}.void`));
+    // A held tap says only what to do about the tap: the old text sends the builder back to a paid CLI run the case does not need.
+    return { problem: problem !== null && held !== null ? held : problem, held: held !== null, relied };
   });
   const passed = checks.find((c) => c.problem === null);
-  if (!passed) return rule('stamp', checks[0]?.problem ?? 'no stamp');
+  if (!passed) return rule('stamp', checks.find((c) => c.held)?.problem ?? checks[0]?.problem ?? 'no stamp');
   // A skip that rests on Dave's tap is used up at the allow (handle), once the whole decision is an allow.
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
   const pushed = pushedProblem(deps, top, branch, head);
