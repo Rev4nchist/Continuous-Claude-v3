@@ -471,6 +471,7 @@ jobs:
           scripts/coordination/coord-drill-2/scenarios.test.mjs
           scripts/coordination/lib/heartbeat.test.mjs
           scripts/coordination/wake-watch.test.mjs
+          scripts/coordination/factory-waste.test.mjs
           scripts/coordination/tracker-page.test.mjs
           scripts/coordination/seat-assign.test.mjs
           scripts/coordination/counsel-candidates.test.mjs

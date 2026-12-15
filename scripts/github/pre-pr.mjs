@@ -256,6 +256,7 @@ const COORDINATION_TESTS = [
   'counsel-packet',
   'wake-watch',
   'seat-assign',
+  'factory-waste',
   't3-to-seat',
   't3-verify-sub2-settings',
 ];
