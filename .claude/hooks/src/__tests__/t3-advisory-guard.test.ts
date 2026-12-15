@@ -626,11 +626,16 @@ describe('write content rules (F4 T5)', () => {
     expect(allowed(tool('Write', { file_path: file('t5-new-d.md') }))).toBe(false);
     expect(allowed(tool('Write', { file_path: file('t5-new-d.md'), content: 5 }))).toBe(false);
   });
-  it('denies an Edit that flips the header from pending to yes: Dave flips it by hand', () => {
-    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(false);
+  // Dave's ruling (chat, 2026-12-15, tapped to confirm): his word "send to seat" is the approval, and the ClaudeMax seat may flip a
+  // pending brief to yes. A child may not (the F1 group below). A flip never comes with a filled Seat Disposition.
+  it('allows the seat to flip a pending brief to yes by Edit (Dave\'s ruling, 2026-12-15)', () => {
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(true);
   });
-  it('denies an overwrite of a pending brief that flips the header', () => {
-    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n'))).toBe(false);
+  it('allows the seat to overwrite a pending brief with a yes header and an empty Seat Disposition', () => {
+    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n'))).toBe(true);
+  });
+  it('denies a flip that comes with a filled Seat Disposition', () => {
+    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\nGO\n'))).toBe(false);
   });
   it('allows a new brief and an Edit that quote the approved line in the body (hurdle 9)', () => {
     expect(allowed(W('t5-quote.md', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\nDave-Reviewed: yes\n'))).toBe(true);
@@ -865,11 +870,11 @@ describe('F1 a child never reaches the Program Seat (red-team 2026-12-14)', () =
   it('denies a Write of a child that flips the header', () => {
     expect(allowed(asChild(flipWrite()))).toBe(false);
   });
-  it('allows the seat itself to send, and denies its flip', () => {
-    // change that turns it red: deny the seat row for every caller, or let the seat set yes (card t3-guard-send-flow)
+  it('allows the seat itself to send and to flip a pending brief (Dave\'s ruling, 2026-12-15)', () => {
+    // change that turns it red: deny the seat row for every caller, or deny the seat's flip
     expect(allowed(shell(SEAT_GOOD))).toBe(true);
-    expect(allowed(flipEdit())).toBe(false);
-    expect(allowed(flipWrite())).toBe(false);
+    expect(allowed(flipEdit())).toBe(true);
+    expect(allowed(flipWrite())).toBe(true);
   });
   it('allows a child to edit and to create a pending brief, and to run a read row', () => {
     // change that turns it red: deny every child write or every child shell row
@@ -942,8 +947,9 @@ describe('G1 one header rule: a title line above the header', () => {
   it('allows an Edit of a pending brief that starts with a title', () => {
     expect(allowed(E('g1-titled.md', '# Body', '# Body 2'))).toBe(true);
   });
-  it('denies the flip on a brief that starts with a title', () => {
-    expect(allowed(E('g1-titled.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(false);
+  it('lets the seat flip a brief that starts with a title, and denies a child the same flip', () => {
+    expect(allowed(E('g1-titled.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(true);
+    expect(allowed({ ...E('g1-titled.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'), agent_id: 'a1b2c3' } as GuardInput)).toBe(false);
   });
   it.each([['g1-run-summary.md'], ['g1-run-summary2.md']])('allows an Edit of the summary file %s, which has no header', (name) => {
     expect(allowed(E(name, 'one line', 'one better line'))).toBe(true);
@@ -1040,5 +1046,91 @@ describe('G3 an Edit is checked on the text the Edit tool writes (aegis 2026-12-
   });
   it('allows an Edit of a CRLF pending brief with LF text, as the Edit tool does', () => {
     expect(edit('g3-h.md', 'Kind: plan\r\nDave-Reviewed: pending\r\n\r\nbody\r\n', 'pending\n\nbody', 'pending\n\ntext')).toBe(true);
+  });
+});
+
+// ---------- card t3-guard-send-flow, round 2: T3 counsel HOLD at a187bfeb (T1, T2, T5, T6, E1) ----------
+
+describe('J1 counsel HOLD fixes', () => {
+  const file = (name: string) => path.join(adv, name);
+  const e2e = (...parts: string[]) => path.join(primary, '.claudedocs', ...parts);
+  const asChild = (i: GuardInput): GuardInput => ({ ...i, agent_id: 'a1b2c3' }) as GuardInput;
+  const readResult = (id: string) => tool('Read', { file_path: e2e(id, 'result.md') });
+  const utf16 = (text: string, bom = true) => Buffer.concat([bom ? Buffer.from([0xff, 0xfe]) : Buffer.alloc(0), Buffer.from(text, 'utf16le')]);
+  beforeAll(() => {
+    fs.writeFileSync(file('j1-pending.md'), 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n');
+    fs.writeFileSync(file('j1-approved.md'), 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n');
+    fs.writeFileSync(file('j1-note-summary.md'), 'one line\n');
+    for (const id of ['e2e-j1-utf16', 'e2e-j1-nul', 'e2e-j1-link', 'e2e-j1-plain', 'e2e-j1-bom8']) fs.mkdirSync(e2e(id), { recursive: true });
+  });
+
+  // T1: a result.md that is not plain UTF-8 text hides its words from the word check (PowerShell 5.1 redirection writes UTF-16LE).
+  it('T1 denies a UTF-16LE result.md that holds a banned word, with or without a byte order mark', () => {
+    fs.writeFileSync(e2e('e2e-j1-utf16', 'result.md'), utf16('the holdout set\n'));
+    expect(allowed(readResult('e2e-j1-utf16'))).toBe(false);
+    fs.writeFileSync(e2e('e2e-j1-utf16', 'result.md'), utf16('the holdout set\n', false));
+    expect(allowed(readResult('e2e-j1-utf16'))).toBe(false);
+  });
+  it('T1 denies a result.md with a null byte, and a UTF-16 or UTF-32 byte order mark', () => {
+    for (const bytes of [Buffer.from('ok\0text\n'), Buffer.from([0xfe, 0xff, 0x00, 0x6f]), Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x6f, 0x00, 0x00, 0x00])]) {
+      fs.writeFileSync(e2e('e2e-j1-nul', 'result.md'), bytes);
+      expect(allowed(readResult('e2e-j1-nul'))).toBe(false);
+    }
+  });
+  it('T1 still allows a clean UTF-8 result.md, with or without a UTF-8 byte order mark', () => {
+    fs.writeFileSync(e2e('e2e-j1-plain', 'result.md'), 'a plain line\n');
+    fs.writeFileSync(e2e('e2e-j1-bom8', 'result.md'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('a plain line\n')]));
+    expect(allowed(readResult('e2e-j1-plain'))).toBe(true);
+    expect(allowed(readResult('e2e-j1-bom8'))).toBe(true);
+  });
+
+  // T2: on NTFS a hard link at e2e-<id>/result.md can point at any file. A plain file has one link.
+  it('T2 denies a result.md that is a hard link to a file outside the allowed folders', (ctx) => {
+    const outside = path.join(root, 'j1-outside.txt');
+    fs.writeFileSync(outside, 'ok\n');
+    try { fs.linkSync(outside, e2e('e2e-j1-link', 'result.md')); } catch { ctx.skip(); }
+    expect(fs.statSync(e2e('e2e-j1-link', 'result.md')).nlink).toBe(2);
+    expect(allowed(readResult('e2e-j1-link'))).toBe(false);
+  });
+
+  // T5: the real Edit tool may expand a dollar sequence in new_string. The guard cannot model it, so it refuses one and the seat uses Write.
+  it.each([['$`'], ["$'"], ['$&'], ['price $5']])('T5 denies an Edit of a pending brief whose new_string holds %s', (text) => {
+    expect(allowed(tool('Edit', { file_path: file('j1-pending.md'), old_string: '# Body', new_string: `# Body ${text}` }))).toBe(false);
+  });
+  it('T5 allows the same Edit without a dollar sign, and a Write that holds one', () => {
+    expect(allowed(tool('Edit', { file_path: file('j1-pending.md'), old_string: '# Body', new_string: '# Body 2' }))).toBe(true);
+    expect(allowed(tool('Write', { file_path: file('j1-write-dollar.md'), content: 'Kind: plan\nDave-Reviewed: pending\n\nprice $5\n' }))).toBe(true);
+  });
+
+  // T6: a new summary file takes the same content rule as an existing one.
+  it.each([
+    ['a review line in the body', 'one line\n\nDave-Reviewed: yes\n'],
+    ['a review line on line 1', 'Dave-Reviewed: pending\n'],
+    ['a filled Seat Disposition', 'one line\n\n## Seat Disposition\n\nGO\n'],
+  ])('T6 denies a new summary file with %s', (_label, content) => {
+    expect(allowed(tool('Write', { file_path: file('j1-new-summary.md'), content }))).toBe(false);
+  });
+
+  // E1: a child never writes a summary file; the seat still does.
+  it('E1 denies a child Edit of an existing summary file, a child Write over it and a child new summary file', () => {
+    expect(allowed(asChild(tool('Edit', { file_path: file('j1-note-summary.md'), old_string: 'one line', new_string: 'two lines' })))).toBe(false);
+    expect(allowed(asChild(tool('Write', { file_path: file('j1-note-summary.md'), content: 'one line\n' })))).toBe(false);
+    expect(allowed(asChild(tool('Write', { file_path: file('j1-child-new-summary.md'), content: 'one line\n' })))).toBe(false);
+  });
+  it('E1 still lets the seat edit and create a summary file', () => {
+    expect(allowed(tool('Edit', { file_path: file('j1-note-summary.md'), old_string: 'one line', new_string: 'two lines' }))).toBe(true);
+    expect(allowed(tool('Write', { file_path: file('j1-seat-new-summary.md'), content: 'one line\n' }))).toBe(true);
+  });
+
+  // The flip has bounds: pending to yes only, never an approved brief, never a child, never with a filled disposition.
+  it('lets the seat flip j1-pending but freezes a brief that already says yes', () => {
+    expect(allowed(tool('Edit', { file_path: file('j1-pending.md'), old_string: 'Dave-Reviewed: pending', new_string: 'Dave-Reviewed: yes' }))).toBe(true);
+    expect(allowed(tool('Edit', { file_path: file('j1-approved.md'), old_string: '# Body', new_string: '# Body 2' }))).toBe(false);
+    expect(allowed(tool('Edit', { file_path: file('j1-approved.md'), old_string: 'Dave-Reviewed: yes', new_string: 'Dave-Reviewed: pending' }))).toBe(false);
+  });
+  it('denies a child that writes a new brief with yes, and a seat that does the same', () => {
+    const content = 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n';
+    expect(allowed(tool('Write', { file_path: file('j1-new-yes.md'), content }))).toBe(false);
+    expect(allowed(asChild(tool('Write', { file_path: file('j1-new-yes.md'), content })))).toBe(false);
   });
 });
