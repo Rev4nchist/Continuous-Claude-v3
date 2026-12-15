@@ -461,7 +461,7 @@ test('P26: timing tokens on a kept line are removed', async () => {
 // P27 (found on the real batch: blocklist-job-reviewed): a 40-hex head can hold a digit run that equals a listed id. The strict scan must see a placeholder, the packet must keep the full head.
 test('P27: the head is masked for the prose scan and stays in the packet', async () => {
   const head = '1234567890'.repeat(4);
-  const r = rig({ scanListed: (f) => (/\d{5,}/.test(readFileSync(f, 'utf8')) ? 1 : 0) });
+  const r = rig({ scanListed: (f, { gateOnly }) => (!gateOnly && /\d{5,}/.test(readFileSync(f, 'utf8')) ? 1 : 0) }); // strict prose scan only; the head alone goes through the gate scan (P31)
   try {
     r.cards.alpha.head = head;
     const res = await buildPacket(choice(['alpha']), r.deps);
