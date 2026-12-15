@@ -32,7 +32,7 @@
  * It works only when RUN_LOCK_DIR is set to a test store: not unset, and not the default store. An output line says when it
  * is used. A bad value is ignored.
  *
- * GRANTED is not safe from a move of main (see CAVEAT). A run on old code holds no lock, so an UNLOCKED RUN seen
+ * GRANTED is not safe from a move of HEAD (see CAVEAT). A run on old code holds no lock, so an UNLOCKED RUN seen
  * (a running pre-pr.mjs with no lock file) is counted against the pre-pr limits in grant mode, but only when it started more than 2 minutes
  * ago: a younger one may still be in its own acquire.
  *
@@ -69,7 +69,7 @@ const GATE_CHECK_EVERY = 10; // a waiter checks whether the gate holder is dead 
 const SAME_PROCESS_MS = 2_000; // a start time within this of the recorded one is the same process
 const UNKNOWN = 'unknown'; // a process read that failed. It is not "no such process": the lock stays.
 
-export const CAVEAT = 'NOTE GRANTED is not safe from a move of main: pre-pr.mjs fails a CodeRabbit CLI run if main moves during it. The lock holds no merge tap and no blocklist commit.';
+export const CAVEAT = 'NOTE GRANTED is not safe from a move of HEAD: pre-pr.mjs fails git:stable if HEAD or a tracked file changes during the run. A move of main does not fail it: the base commit is pinned after the fetch (V7.11). The lock holds no merge tap and no blocklist commit.';
 
 /** Run kinds. heavy: the 3 GB floor (V7.3) and the load bar apply. A light kind needs only the load bar. loadMax: refused at a median load at or above it. */
 export const KINDS = {
