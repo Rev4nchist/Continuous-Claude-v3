@@ -576,6 +576,7 @@ async function main() {
     console.log("{}");
     return;
   }
+  if (!/(^|[\\/])explore-to-scout\.mjs$/.test(process.argv[1] || "")) return judge(input);
   decideInTime("explore-to-scout", () => judge(input), () => answerLate("explore-to-scout", input));
 }
 function judge(input) {

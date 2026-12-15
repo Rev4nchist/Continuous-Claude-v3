@@ -888,10 +888,11 @@ function decideInTime(guard, work, late) {
 var COMMAND_TOOLS = /* @__PURE__ */ new Set(["Bash", "PowerShell"]);
 var PROTECTED_BRANCHES = /* @__PURE__ */ new Set(["main", "master"]);
 var FEAT_OR_FIX = /^(feat|fix)(\(|:|!)/;
+var AS_HOOK = /(^|[\\/])commit-preflight\.mjs$/.test(process.argv[1] || "");
 var STAGED_MAX_BYTES = 15e5;
 function stagedHoldoutCount(dir, mainRoot) {
   try {
-    const r = spawnSync("git", ["diff", "--cached", "--unified=0", "--no-color", "--no-renames"], { cwd: dir, encoding: "utf8", windowsHide: true, maxBuffer: STAGED_MAX_BYTES * 2, timeout: Math.max(1, Math.min(5e3, leftMs("commit-preflight"))) });
+    const r = spawnSync("git", ["diff", "--cached", "--unified=0", "--no-color", "--no-renames"], { cwd: dir, encoding: "utf8", windowsHide: true, maxBuffer: STAGED_MAX_BYTES * 2, timeout: AS_HOOK ? Math.max(1, Math.min(5e3, leftMs("commit-preflight"))) : 5e3 });
     if (r.error?.code === "ENOBUFS" || typeof r.stdout === "string" && Buffer.byteLength(r.stdout, "utf8") > STAGED_MAX_BYTES) return "too-large";
     if (r.status !== 0 || typeof r.stdout !== "string") return null;
     const added = r.stdout.split("\n").filter((l) => l.startsWith("+")).join("\n");

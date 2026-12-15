@@ -616,6 +616,7 @@ async function main() {
     console.log("{}");
     return;
   }
+  if (!/(^|[\\/])no-haiku-enforcer\.mjs$/.test(process.argv[1] || "")) return judge(input);
   decideInTime("no-haiku-enforcer", () => judge(input), () => answerLate("no-haiku-enforcer", input));
 }
 function judge(input) {
