@@ -98,7 +98,8 @@ test('R4: a collection error counts as a failure', () => {
 });
 
 test('R4b: a skipped test is not a failure', () => {
-  const r = gate(junit([{ ...A, skipped: true }, { ...B }]), baselineOf([]));
+  // A second case of the same file runs, so the file does not skip whole (that is R15).
+  const r = gate(junit([{ ...A, skipped: true }, { cls: A.cls, name: 'test_other' }, { ...B }]), baselineOf([]));
   assert.equal(r.status, 0, r.out);
 });
 
@@ -168,7 +169,8 @@ test('R12: a baseline test that is not in the report at all (GONE) fails the gat
 
 test('R13: a run that executed fewer tests than the baseline floor fails; skipped tests do not count as executed', () => {
   // A module-level skip or an -x style option can truncate the suite and still leave one passing case (counsel T3).
-  const skipped = (n) => Array.from({ length: n }, (_, i) => ({ cls: 'tests.unit.test_s', name: `test_s${i}`, skipped: true }));
+  // The skipped cases sit in test_a, a file that also runs a test (A), so no file skips whole here (that is R15).
+  const skipped = (n) => Array.from({ length: n }, (_, i) => ({ cls: A.cls, name: `test_s${i}`, skipped: true }));
   const mostlySkipped = junit([{ ...A }, ...skipped(3)]);
   const low = gate(mostlySkipped, baselineOf([], 2));
   assert.equal(low.status, 1, low.out);
