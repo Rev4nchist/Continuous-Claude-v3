@@ -133,13 +133,16 @@ test('C12: the skill fetches all fork branches, not only main', async () => {
 
 // C13 (CLI run 2 finding 3): a git failure must not read as "no candidates". Breaks when the collector swallows the error and exits 0 with an empty list.
 // C14 (finding 7): the skill says the packet is gitignored, so the repo .gitignore must say so too (the local info/exclude is not in the repo).
-test('C13: a git failure makes the collector exit 2 and print nothing on stdout', () => {
+test('C13: a git failure makes the collector exit 2, print nothing on stdout and name git itself', async () => {
+  const { copyFileSync } = await import('node:fs');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'counsel-c-'));
   try {
+    // The router config is copied in, so the run reaches git: an empty folder is not a repository.
+    copyFileSync(path.join(HERE, '..', '..', 'review-router.config.json'), path.join(dir, 'review-router.config.json'));
     const res = spawnSync(process.execPath, [SCRIPT, '--json', '--repo', dir, '--sends', path.join(dir, 'none.jsonl'), '--now', String(NOW)], { encoding: 'utf8' });
     assert.equal(res.status, 2, res.stderr);
     assert.equal(res.stdout.trim(), '');
-    assert.match(res.stderr, /git/i);
+    assert.match(res.stderr, /not a git repository/i);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -148,4 +151,11 @@ test('C14: the repo .gitignore ignores the counsel packets and not the plan file
   const lines = readFileSync(path.join(HERE, '..', '..', '.gitignore'), 'utf8').split('\n').map((l) => l.trim());
   assert.ok(lines.includes('.claudedocs/adversarial/*-counsel-*-packet.md'));
   assert.ok(!lines.includes('.claudedocs/adversarial/'));
+});
+
+// C15 (critic finding 6): the skill must say what to do with exit 2 of the collector, or an empty stdout reads as "Nothing new".
+test('C15: the skill tells the model what to do when the collector exits 2', async () => {
+  const { readFileSync } = await import('node:fs');
+  const skill = readFileSync(path.join(HERE, '..', '..', '.claude', 'skills', 'counsel-package', 'SKILL.md'), 'utf8');
+  assert.match(skill, /exit 2/i);
 });

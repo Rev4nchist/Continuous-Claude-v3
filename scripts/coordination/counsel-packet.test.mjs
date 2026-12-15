@@ -253,7 +253,8 @@ test('P13: markSent writes a sent row from the newest prepared row, and the coll
     const rows = sendRows(r);
     const last = rows[rows.length - 1];
     assert.equal(last.state, 'sent');
-    assert.equal(last.at, '2026-12-15T19:00:00.000Z');
+    assert.equal(last.at, NOW.toISOString(), 'the sent row keeps the build time, so cards pushed after the build stay candidates');
+    assert.equal(last.sentAt, '2026-12-15T19:00:00.000Z');
     assert.deepEqual(last.heads, { alpha: H('a') });
     assert.equal(last.packet, path.basename(res.files[0]));
     assert.deepEqual(rankCards([r.cards.alpha, r.cards.beta], { sends: readSends(r.sends) }).map((c) => c.id), ['beta']);
@@ -308,5 +309,62 @@ test('P2b: a listed-id hit in the diff alone leaves no packet file and no send r
     assert.match(res.error, /diff/);
     assert.deepEqual(packets(r), []);
     assert.deepEqual(sendRows(r), []);
+  } finally { r.cleanup(); }
+});
+
+// ---------- rows added after the critic pass on 695076d1 ----------
+// P17 (finding 2): the option labels of the skill (with "(Recommended)", "Suggested per card") must be accepted as lens and depth.
+// P18 (finding 5): an unknown depth is refused, it must not fall through to the full diff.
+// P19 (finding 4): --mark-sent can name one packet; the others stay prepared.
+// P20 (finding 7): two card ids that make the same slug get two different packet names in one over-cap split.
+test('P17: the option labels of the skill are accepted as lens and depth', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket({ cards: ['alpha'], lens: 'Suggested per card (Recommended)', depth: 'Full diff inline (Recommended)' }, r.deps);
+    assert.equal(res.ok, true, res.error);
+    const row = sendRows(r)[0];
+    assert.equal(row.lens, 'Suggested');
+    assert.equal(row.depth, 'Full diff inline');
+  } finally { r.cleanup(); }
+});
+
+test('P18: an unknown depth is refused and no file is written', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket({ cards: ['alpha'], lens: 'Suggested', depth: 'Summary and files' }, r.deps);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /depth/);
+    assert.deepEqual(packets(r), []);
+  } finally { r.cleanup(); }
+});
+
+test('P19: markSent with a packet name marks only that packet', async () => {
+  const { markSent } = await import('./counsel-packet.mjs');
+  const r = rig();
+  try {
+    r.cards.alpha.files = ['.claude/hooks/src/t3-advisory-guard.ts'];
+    r.cards.beta.files = ['apps/agentic-os/drizzle/0007_x.sql'];
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.files.length, 2);
+    const first = path.basename(res.files[0]);
+    const done = markSent(r.sends, new Date('2026-12-15T19:00:00Z'), [first]);
+    assert.equal(done.ok, true, done.error);
+    assert.deepEqual(done.packets, [first]);
+    const states = sendRows(r).map((x) => [x.packet, x.state]);
+    assert.ok(states.some(([n, s]) => n === first && s === 'sent'));
+    assert.ok(states.some(([n, s]) => n !== first && s === 'prepared'));
+    assert.equal(markSent(r.sends, new Date('2026-12-15T19:01:00Z'), ['nope-packet.md']).ok, false);
+  } finally { r.cleanup(); }
+});
+
+test('P20: card ids that make one slug get distinct packet names', async () => {
+  const big = 'x'.repeat(70 * 1024);
+  const r = rig({ capBytes: 100 * 1024 });
+  try {
+    r.cards['a.b'] = { ...r.cards.alpha, id: 'a.b', diff: `diff --git a/a.mjs b/a.mjs\n+${big}\n` };
+    r.cards.a_b = { ...r.cards.beta, id: 'a_b', diff: `diff --git a/b.mjs b/b.mjs\n+${big}\n` };
+    const res = await buildPacket(choice(['a.b', 'a_b']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.equal(new Set(res.files.map((f) => path.basename(f))).size, 2);
   } finally { r.cleanup(); }
 });
