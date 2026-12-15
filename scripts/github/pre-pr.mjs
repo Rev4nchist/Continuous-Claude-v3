@@ -142,7 +142,7 @@ import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservatio
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
 import { claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase, ownerRepo } from './lib/merge-base.mjs';
-import { QUEUE_WAIT_MS, laneOfBranch, laneReporter, lastGateHead, queueRefusal, whyNewHead } from './lib/prepr-armed.mjs';
+import { QUEUE_WAIT_MS, guardedMerge, laneOfBranch, laneReporter, lastGateHead, queueRefusal, whyNewHead } from './lib/prepr-armed.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
 import { stateRoot } from './local-review/record.mjs';
@@ -2993,7 +2993,7 @@ const runLog = newRunLogState();
 export function reportRunEnd({ pid, head, run, startedAt, now = Date.now(), lock = LIVE_LOCK, say = console.error, state = runLog }) {
   const failing = run.results.find((x) => x.status === 'FAIL')?.step ?? null;
   const result = run.ok ? 'PASS' : 'FAIL';
-  // The same start time as the error END row (endRowAtExit): the grant, not the call of main, which came before a wait of up to 60 minutes.
+  // The same start time as the error END row (endRowAtExit): the grant, not the call of main, which came before a wait of up to 60 minutes (4 hours when armed).
   const minutes = Number(((now - (state.started?.at ?? startedAt)) / MIN).toFixed(1));
   state.ended = true;
   say(`PRE-PR END pid ${pid} head ${head ?? 'none'} ${result} ${failing ?? '-'} ${minutes.toFixed(1)}`);
@@ -3278,9 +3278,11 @@ async function main() {
     }
     process.exit(1);
   }
-  const armed = queued ? await armQueue({ root, base, mode, bodyText, bodyPath: path.resolve(bodyPath), capOverride }) : null;
+  const armed = queued ? await armQueue({ root, base, mode, bodyText, bodyPath: path.resolve(bodyPath), capOverride, skipCr: args.includes('--skip-cr') }) : null;
   if (armed?.refusal) {
-    console.log(`RESULT FAIL: not armed (${armed.refusal}). Nothing was queued; run pre-pr the usual way.`);
+    // Under --json stdout stays one JSON document, as for every other early stop.
+    if (args.includes('--json')) console.log(JSON.stringify({ ok: false, armed: false, refusal: armed.refusal }));
+    else console.log(`RESULT FAIL: not armed (${armed.refusal}). Nothing was queued; run pre-pr the usual way.`);
     process.exit(1);
   }
   const why = () => {
@@ -3293,7 +3295,7 @@ async function main() {
     const remote = mode === 'app' ? appRunOf(git).contract?.remote : null;
     return runFacts(root, base, remote ? onRemote(git, remote) : git);
   } });
-  // The wait can take up to 60 minutes: read the body again after the grant (L1).
+  // The wait can take up to 60 minutes (4 hours for an armed --queue run): read the body again after the grant (L1).
   try { bodyText = readFileSync(path.resolve(bodyPath), 'utf8'); } catch (err) { console.error(`pre-pr: cannot read the body file ${bodyPath} after the wait (${String(err.message).split('\n')[0]})`); process.exit(2); }
   const run = await runPrePr({
     root, mode, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
@@ -3319,7 +3321,7 @@ async function main() {
  * The arm step of --queue: { refusal } or { queue }. It takes no place. The seat facts and the V7.10 check are loaded here, not at the top:
  * v710-check.mjs imports this file.
  */
-async function armQueue({ root, base, mode, bodyText, bodyPath, capOverride }) {
+async function armQueue({ root, base, mode, bodyText, bodyPath, capOverride, skipCr = false }) {
   if (mode !== 'ccv3') return { refusal: '--queue is for this repo only' };
   const git = makeGit(root);
   const branch = git(['branch', '--show-current']).stdout.trim();
@@ -3332,20 +3334,35 @@ async function armQueue({ root, base, mode, bodyText, bodyPath, capOverride }) {
   const keeps = (newHead) => v710Check({ cwd: root, go: goRow.head, head: newHead, files: goRow.files });
   const baseCommit = resolveBaseCommit(git, base);
   const config = resolveConfig({ root, git });
-  const band = baseCommit ? bandOf(changedFiles(git, base, baseCommit).paths, config) : null;
-  const run2 = peekCliRun2({ root, branch, head, base, config, git, capOverride });
-  const refusal = queueRefusal({ band, goRow, v710Exit: goRow ? keeps(head).exitCode : 1, capFlag: capOverride !== null, run2: run2.needed !== false });
+  // A change-set read that failed gives no paths: that is an unknown band (refused), never LOW.
+  const changes = baseCommit ? changedFiles(git, base, baseCommit) : null;
+  const band = changes && changes.result.status === 'PASS' ? bandOf(changes.paths, config) : null;
+  const run2 = peekCliRun2({ root, branch, head, base, config, git, capOverride, skip: skipCr });
+  const refusal = queueRefusal({ band, goRow, v710Exit: goRow ? keeps(head).exitCode : 1, capFlag: capOverride !== null, run2: run2.needed !== false, base });
   if (refusal) return { refusal };
   // The quick checks of the run, now: a FAIL found after the grant costs the slot. git:behind is not one of them, the merge settles it.
   const quick = await runPreflight({ root, mode, base, bodyText, bodyPath });
   const failed = quick.results.find((r) => r.status === 'FAIL' && r.step !== 'git:behind');
   if (failed) return { refusal: `${failed.step} fails: ${failed.detail}` };
-  const merge = async () => {
+  const doMerge = async () => {
     const merged = mergeBase({ git, base, fork: FORK, fetch: (a) => fetchBase(root, a.base), openPr: ({ branch: b }) => defaultOpenPr({ git, fork: FORK, branch: b }) });
     if (!merged.ok) return merged;
     const check = keeps(merged.newHead);
     return { ok: check.exitCode === 0, lines: [...merged.lines.filter((l) => !/keep a seat GO|then push/.test(l)), ...check.lines] };
   };
+  // What main changed since the merge base, read before any merge: a null is a failed read and merges nothing.
+  const incoming = () => {
+    if (fetchBase(root, base)?.state !== 'ok') return null;
+    const mb = git(['merge-base', 'HEAD', `${FORK}/${base}`]);
+    if (mb.status !== 0) return null;
+    const diff = git(['diff', '--name-only', '--no-renames', `${mb.stdout.trim()}..${FORK}/${base}`]);
+    return diff.status === 0 ? diff.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : null;
+  };
+  const merge = () => guardedMerge({
+    armed: { branch, head },
+    readNow: () => ({ branch: git(['branch', '--show-current']).stdout.trim(), head: git(['rev-parse', 'HEAD']).stdout.trim() }),
+    incoming, bandOf: (paths) => bandOf(paths, config), merge: doMerge,
+  });
   console.error(`pre-pr: armed ${branch} at ${head.slice(0, 8)} (GO ${goRow.head.slice(0, 8)}). It waits up to ${QUEUE_WAIT_MS / 3_600_000} hours. Do not change the branch.`);
   return { queue: { maxWaitMs: QUEUE_WAIT_MS, merge, report: laneReporter({ lane, say: (l) => console.error(l) }) } };
 }
