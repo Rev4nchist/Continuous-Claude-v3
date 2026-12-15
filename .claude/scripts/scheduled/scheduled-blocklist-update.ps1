@@ -74,6 +74,8 @@ if (-not $RepoPath) { $RepoPath = $paths.RepoRoot }
 if (-not $GitBash) { $GitBash = $paths.GitBash }
 if (-not $NodeModules) { $NodeModules = Join-Path $RepoPath '.claude\hooks\node_modules' }
 if (-not $SyncCursor) { $SyncCursor = Join-Path $HOME '.claude\state\sync-cursor' }
+# The guard reads CCV3_BLOCKLIST_OVERLAY first, so the job writes that file too.
+if (-not $OverlayPath) { $OverlayPath = $env:CCV3_BLOCKLIST_OVERLAY }
 if (-not $OverlayPath) { $OverlayPath = Join-Path $HOME '.claude\state\blocklist\overlay.json' }
 if (-not $ProtectedNamesFile) { $ProtectedNamesFile = '-' }
 if (-not $GuardListPath) { $GuardListPath = Join-Path $HOME '.claude\hooks\dist\malicious-packages.json' }
@@ -146,14 +148,16 @@ function Update-Branch([string]$main) {
   if ($null -eq $at) { return $result }
 
   # Before the copy, so the gate also protects a carried entry from the updater.
-  if ((Run-Gate carry $wt $OverlayPath) -ne 0) { return $result }
+  if ((Run-Gate carry $wt $OverlayPath $main) -ne 0) { return $result }
   Copy-Item -LiteralPath (Join-Path $wt '.claude\hooks\src\shared\malicious-packages.json') -Destination $startFile -ErrorAction SilentlyContinue
   if (-not (Test-Path -LiteralPath $startFile)) { Log '[ERROR] cannot copy the list before the update'; return $result }
   Log 'Fetching advisories from GitHub...'
   & node $UpdateScript --apply | Out-Host
-  if ($LASTEXITCODE -ne 0) { Log '[ERROR] Blocklist update failed'; return $result }
-  # Before the build: the guard gets the new entries even when the build or the push fails.
+  $updaterRc = $LASTEXITCODE
+  # Before the build, and after a failed updater too (an incomplete fetch writes what it got, then exits 1): the
+  # guard gets the new entries even when the fetch, the build or the push fails.
   if ((Run-Gate check $wt $main $startFile $OverlayPath $ProtectedNamesFile $statsFile $GuardListPath) -ne 0) { return $result }
+  if ($updaterRc -ne 0) { Log '[ERROR] Blocklist update failed. The overlay holds what it wrote. Nothing was pushed.'; return $result }
 
   Log 'Rebuilding hooks...'
   Push-Location (Join-Path $wt '.claude\hooks')
@@ -202,7 +206,7 @@ function Publish-Request([string]$head) {
     else { Log "[ERROR] cannot read owner/name from the URL of $Remote"; return $false }
   }
   $owner = $repo.Split('/')[0]
-  $listArgs = @('api', "repos/$repo/pulls", '-X', 'GET', '-f', 'state=open', '-f', "head=${owner}:$prBranch")
+  $listArgs = @('api', "repos/$repo/pulls", '-X', 'GET', '-f', 'state=open', '-f', "head=${owner}:$prBranch", '-f', "base=$Branch")
   $found = & $GhCommand @listArgs
   if ($LASTEXITCODE -ne 0) { Log '[ERROR] gh could not list the pull requests'; return $false }
   try { $open = @(("$found" | ConvertFrom-Json -ErrorAction Stop) | Where-Object { $_ }) }

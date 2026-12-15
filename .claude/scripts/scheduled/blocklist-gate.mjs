@@ -2,7 +2,7 @@
 // multi-megabyte list itself (ConvertTo-Json would reformat it).
 //
 //   node blocklist-gate.mjs merge <worktree> <baseSha> <branchSha> <mainSha>
-//   node blocklist-gate.mjs carry <worktree> <overlayPath>
+//   node blocklist-gate.mjs carry <worktree> <overlayPath> <mainSha>
 //   node blocklist-gate.mjs check <worktree> <mainSha> <startListFile> <overlayPath> <protectedNamesFile|-> <statsFile> <guardListFile>
 //   node blocklist-gate.mjs dist  <worktree>
 //   node blocklist-gate.mjs body  <statsFile> <mainSha> <headSha> <outFile>
@@ -31,7 +31,13 @@ function listAt(worktree, sha) {
   return JSON.parse(r.stdout);
 }
 
-/** main plus what the branch added since the split, so an entry removed on main stays removed. */
+/** A record that holds only these blocks, with the text of the source record. */
+function only(record, all, pins) {
+  const { blocked_all: _all, blocked_versions: _pins, ...text } = record;
+  return { ...(all ? { blocked_all: true } : {}), ...(pins.length ? { blocked_versions: pins } : {}), ...text };
+}
+
+/** main plus what the branch added since the split, so an entry or a version removed on main stays removed. */
 function merge(worktree, baseSha, branchSha, mainSha) {
   const [base, branch, main] = [baseSha, branchSha, mainSha].map((sha) => listAt(worktree, sha));
   for (const eco of ECOSYSTEMS) {
@@ -42,7 +48,12 @@ function merge(worktree, baseSha, branchSha, mainSha) {
       if (was !== undefined && !more.length && !all) continue;
       const now = own(main[eco], name);
       // defineProperty: a plain assignment drops a key named __proto__.
-      if (now === undefined) { Object.defineProperty(main[eco], name, { value: record, enumerable: true, writable: true, configurable: true }); continue; }
+      if (now === undefined) {
+        // main removed a record that the split had: only what the branch added comes back.
+        const value = was === undefined ? record : only(record, all, more);
+        Object.defineProperty(main[eco], name, { value, enumerable: true, writable: true, configurable: true });
+        continue;
+      }
       if (all) now.blocked_all = true;
       if (more.length) now.blocked_versions = [...new Set([...versions(now), ...more])];
     }
@@ -113,11 +124,33 @@ function carryOne(section, keys, eco, name, record) {
   return key;
 }
 
+/** Every list that main has had since the last run, so a block that landed and was then removed is not carried. */
+function listsSince(worktree, fromSha, mainSha) {
+  if (!/^[0-9a-f]{40}$/.test(fromSha ?? '')) return [];
+  const r = spawnSync('git', ['-C', worktree, 'log', '--full-history', '--format=%H', `${fromSha}..${mainSha}`, '--', SRC], { encoding: 'utf8', windowsHide: true });
+  if (r.status !== 0) { console.log(`[CARRY] cannot read what main had since ${fromSha}: carrying all`); return []; }
+  return r.stdout.split('\n').filter(Boolean).map((sha) => listAt(worktree, sha));
+}
+
+/** The blocks of `record` that no list in `lists` ever held, or null. */
+function unseen(lists, eco, name, record) {
+  let all = record.blocked_all === true;
+  let pins = versions(record);
+  for (const list of lists) {
+    const key = Object.keys(list[eco]).find((k) => norm(k, eco) === norm(name, eco));
+    if (key === undefined) continue;
+    const had = list[eco][key];
+    if (had.blocked_all === true) all = false;
+    pins = pins.filter((v) => !versions(had).includes(v));
+  }
+  return all || pins.length ? only(record, all, pins) : null;
+}
+
 /**
  * The npm feed reads its newest page only, so an entry of a failed run may not come back from the updater. What the
- * last overlay holds and the list lacks goes back into the list. A bad old overlay is named and never stops the job.
+ * last run left pending and the list lacks goes back into the list. A bad old overlay is named and never stops the job.
  */
-function carry(worktree, overlayPath) {
+function carry(worktree, overlayPath, mainSha) {
   let old;
   try {
     old = readJson(overlayPath);
@@ -127,18 +160,20 @@ function carry(worktree, overlayPath) {
     return;
   }
   const list = readJson(join(worktree, SRC));
+  const had = listsSince(worktree, old.main, mainSha);
   let changed = 0;
   for (const eco of ECOSYSTEMS) {
     const keys = new Map(Object.keys(list[eco]).map((key) => [norm(key, eco), key]));
-    for (const from of [old[eco], old.held?.[eco]]) {
-      for (const [name, record] of Object.entries(isObject(from) ? from : {})) {
-        const clean = name && name.toLowerCase() !== '__proto__' ? carried(record) : null;
-        if (!clean) { console.log(`[CARRY] ${eco} ${plain(name, 100)}: skipped, no usable name or block`); continue; }
-        const key = carryOne(list[eco], keys, eco, name, clean);
-        if (key === null) continue;
-        changed += 1;
-        console.log(`[CARRY] ${eco} ${plain(key, 100)}: back from the last overlay`);
-      }
+    const from = old.pending?.[eco];
+    for (const [name, record] of Object.entries(isObject(from) ? from : {})) {
+      const clean = name && name.toLowerCase() !== '__proto__' ? carried(record) : null;
+      if (!clean) { console.log(`[CARRY] ${eco} ${plain(name, 100)}: skipped, no usable name or block`); continue; }
+      const block = unseen(had, eco, name, clean);
+      if (!block) { console.log(`[CARRY] ${eco} ${plain(name, 100)}: main had it since the last run, left out`); continue; }
+      const key = carryOne(list[eco], keys, eco, name, block);
+      if (key === null) continue;
+      changed += 1;
+      console.log(`[CARRY] ${eco} ${plain(key, 100)}: back from the last run`);
     }
   }
   if (changed) writeFileSync(join(worktree, SRC), `${JSON.stringify(list, null, 2)}\n`);
@@ -164,8 +199,8 @@ function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile, 
   mustKeep(readJson(startFile), after, 'the list before the update');
   const common = protectedNames(worktree, namesFile);
   const guard = guardList(guardListFile);
-  // `held` is for the next run only: the guard reads npm and pypi.
-  const overlay = { npm: {}, pypi: {}, held: { npm: {}, pypi: {} } };
+  // The guard reads npm and pypi. `pending` and `main` are for the next run's carry.
+  const overlay = { npm: {}, pypi: {}, main: mainSha, pending: { npm: {}, pypi: {} } };
   const stats = { added: 0, raised: 0, removed: 0, held: [] };
   for (const eco of ECOSYSTEMS) {
     for (const [name, record] of Object.entries(after[eco])) {
@@ -179,19 +214,17 @@ function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile, 
         stats[was === undefined ? 'added' : 'raised'] += 1;
         if (hold) stats.held.push(`${eco}:${name}`);
       }
-      if (hold) Object.defineProperty(overlay.held[eco], name, { value: record, enumerable: true });
       // The overlay holds what main or the guard's list lacks. A reviewed entry not yet synced is in it, and so is
       // an entry that only the guard's list holds: the next sync of main would remove it.
       const seen = own(guard[eco], name);
+      // Carried later: only what both lack. A block that main holds is never carried, so a removal on main stays.
+      const pins = more.filter((v) => !versions(seen).includes(v));
+      const whole = all && seen?.blocked_all !== true;
+      if (whole || pins.length) Object.defineProperty(overlay.pending[eco], name, { value: only(record, whole, pins), enumerable: true });
       const fresh = [...new Set([...more, ...added(seen, record)])];
-      if (!fresh.length && !all && !raised(seen, record)) continue;
-      let entry = record;
-      if (hold) {
-        if (!fresh.length) continue;
-        const { blocked_all: _held, ...rest } = record;
-        entry = { ...rest, blocked_versions: fresh };
-      }
-      Object.defineProperty(overlay[eco], name, { value: entry, enumerable: true });
+      const block = !hold && (all || raised(seen, record));
+      if (!fresh.length && !block) continue;
+      Object.defineProperty(overlay[eco], name, { value: only(record, block, fresh), enumerable: true });
     }
   }
   mkdirSync(dirname(overlayPath), { recursive: true });
