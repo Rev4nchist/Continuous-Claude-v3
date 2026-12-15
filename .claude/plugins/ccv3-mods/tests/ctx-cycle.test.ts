@@ -116,12 +116,14 @@ const world = (on: On, o: Opts = {}) => {
     kv.set(e.key, { value: JSON.parse(JSON.stringify(e.value)), version })
     return { value: cond !== undefined ? { isSet: true, version } : undefined } as never
   })
+  const disk = new Map<string, { text: string; mtimeMs: number }>()
   on('fs.write', (_$, e) => {
     seen.writes.push({ path: e.path, data: String(e.text) })
+    // A written file reads back: the outcome log is a read, append, write.
+    disk.set(e.path.replace(/\\/g, '/'), { text: String(e.text), mtimeMs: NOW })
     return { value: undefined } as never
   })
   on('fs.exists', () => ({ value: true }))
-  const disk = new Map<string, { text: string; mtimeMs: number }>()
   // The engine hands a hook the path in the host's spelling (backslashes on Windows), so the mock disk reads it back with slashes.
   const slash = (p: string): string => p.replace(/\\/g, '/')
   on('fs.list', (_$, e) => {
@@ -172,10 +174,12 @@ const world = (on: On, o: Opts = {}) => {
     if (reply === 'deferred') return out(0, '{"deferred":true,"reasons":["run-lock live"]}')
     return out(0, '{"deferred":false,"reasons":[]}')
   })
-  on('tool.call', { tool: 'AskUserQuestion' }, (_$, e) => {
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_$, e) => {
     const question = String((e as unknown as { questions: { question: string }[] }).questions[0]?.question)
     seen.asks.push(question)
     seen.order.push('ask')
+    // Card ctx-cycle-failed-unmute: a question Dave never answers.
+    if (o.answer === 'hang') await new Promise(() => undefined)
     if (o.answer === 'dismiss') return { deny: 'dismissed' }
     return { result: { questions: [], answers: { [question]: o.answer ?? YES } } }
   })
@@ -1080,5 +1084,135 @@ describe('ctx-cycle resume turn (engine)', () => {
     await turn($, { turnId: 'other', reason: 'aborted', isAborted: true })
     await turn($, { turnId: 'other' })
     expect(phaseOf(w)).toBe('resuming')
+  })
+})
+
+// Card ctx-cycle-failed-unmute (findings .claudedocs/coordination/ctx-ask-miss-2026-12-15.md). A failed cycle used to mute the mod until the next
+// session start, and an unanswered question used up its level. The rows below name the failure each one catches.
+// U1  a failed record at level 50 and a 71 percent turn: the question comes back at level 70 (the seat missed 71.9 and 70.1 percent for hours)
+// U2  a failed record is reset on the first later answer turn even when no ask follows: idle, reason cleared, level kept
+// U3  a record that fails on THIS turn is not reset on the same turn (the failure stays shown until a later turn)
+// U4  an asking deadline at level 50 and a 55 percent turn: the question comes again
+// U5  "Not now" still keeps the level: no second question at the same level
+// L1-L5 one line per ask outcome in ~/.claude/state/ctx-cycle/<sid>.log.jsonl, with no question text
+describe('ctx-cycle a failed cycle no longer mutes the question (engine)', () => {
+  const FAILED = { v: 2, sessionId: SID, lane: null, phase: 'failed', level: 50, phaseAt: NOW - 60_000, loadToken: 'old', failReason: 'the handoff request was refused', tapAt: NOW - 120_000 }
+  // The record fails during the session: set it after the start (a start of a later run resets it by design, test B).
+  const failedWorld = async ($: Engine, w: ReturnType<typeof world>, rec: Record<string, unknown> = FAILED) => {
+    await start($)
+    w.kv.set(`ctx-cycle:${SID}`, { value: rec, version: 9 })
+  }
+  const logOf = (w: ReturnType<typeof world>): Array<Record<string, unknown>> =>
+    (w.disk.get(`C:/home/.claude/state/ctx-cycle/${SID}.log.jsonl`)?.text ?? '').split('\n').filter(l => l.trim() !== '').map(l => JSON.parse(l) as Record<string, unknown>)
+
+  test('U1 a failed record at level 50 and a 71 percent turn: the question comes at level 70', async ($, on) => {
+    const w = world(on, { tokens: 710_000, answer: 'Not now' })
+    await failedWorld($, w)
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+    expect(levelOf(w)).toBe(70)
+  })
+
+  test('U2 a failed record with no ask due goes to idle on the next answer turn: reason cleared, level kept', async ($, on) => {
+    const w = world(on, { tokens: 550_000, answer: 'Not now' })
+    await failedWorld($, w)
+    await turn($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('idle')
+    expect(levelOf(w)).toBe(50)
+    expect((recOf(w) as { failReason?: string }).failReason).toBeUndefined()
+    expect(w.seen.asks).toEqual([])
+  })
+
+  test('U3 a cycle that fails on this very turn stays failed until a later turn', async ($, on) => {
+    const w = world(on, { tokens: 710_000, answer: YES, drop: true })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(phaseOf(w)).toBe('failed')
+    expect(w.seen.asks.length).toBe(1)
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(phaseOf(w)).not.toBe('failed')
+  })
+
+  test('U4 a question that nobody answers for 10 minutes comes again at the next answer turn', async ($, on) => {
+    const w = world(on, { tokens: 550_000, answer: 'hang' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+    await w.clock.advance(10 * 60_000 + 1000)
+    expect(phaseOf(w)).toBe('idle')
+    expect(levelOf(w)).toBe(0)
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(w.seen.asks.length).toBe(2)
+  })
+
+  test('U5 Not now keeps the level: no second question at the same level', async ($, on) => {
+    const w = world(on, { tokens: 550_000, answer: 'Not now' })
+    await start($)
+    await turn($)
+    await settle(w)
+    await turn($, { turnId: 't2' })
+    await settle(w)
+    expect(w.seen.asks.length).toBe(1)
+    expect(levelOf(w)).toBe(50)
+  })
+
+  test('L1 a question shown and answered Not now leaves asked, then not-now', async ($, on) => {
+    const w = world(on, { tokens: 550_000, answer: 'Not now' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(logOf(w).map(l => l.outcome)).toEqual(['asked', 'not-now'])
+    expect(logOf(w)[0]).toMatchObject({ level: 50 })
+  })
+
+  test('L2 a deferred guard leaves one deferred line and asks nothing', async ($, on) => {
+    const w = world(on, { tokens: 550_000, guard: 'deferred' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(logOf(w).map(l => l.outcome)).toEqual(['deferred'])
+    expect(w.seen.asks).toEqual([])
+  })
+
+  test('L3 a Yes leaves asked, then yes', async ($, on) => {
+    const w = world(on, { tokens: 550_000, answer: YES })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(logOf(w).map(l => l.outcome)).toEqual(['asked', 'yes'])
+  })
+
+  test('L4 a question nobody answers leaves asked, then no-answer at the deadline', async ($, on) => {
+    const w = world(on, { tokens: 550_000, answer: 'hang' })
+    await start($)
+    await turn($)
+    await settle(w)
+    await w.clock.advance(10 * 60_000 + 1000)
+    expect(logOf(w).map(l => l.outcome)).toEqual(['asked', 'no-answer'])
+  })
+
+  test('L5 a question that throws leaves asked, then throw', async ($, on) => {
+    const w = world(on, { tokens: 550_000, answer: 'dismiss' })
+    await start($)
+    await turn($)
+    await settle(w)
+    expect(logOf(w).map(l => l.outcome)).toEqual(['asked', 'throw'])
+  })
+
+  test('L6 the log holds numbers and fixed words only: no question text, no session id in a line', async ($, on) => {
+    const w = world(on, { tokens: 550_000, answer: 'Not now' })
+    await start($)
+    await turn($)
+    await settle(w)
+    const text = w.disk.get(`C:/home/.claude/state/ctx-cycle/${SID}.log.jsonl`)?.text ?? ''
+    expect(text).not.toContain('Hand off')
+    expect(text).not.toContain(SID)
+    expect(text.length).toBeGreaterThan(0)
   })
 })
