@@ -17,7 +17,9 @@ Read the matching section of the full rule with the Read tool BEFORE the open, t
 
 Each tap is an AskUserQuestion that a script builds. Pass its JSON word for word. Act only on the label he taps.
 1. Commit and push: `node scripts/github/ship-ask.mjs commit-and-push --msg <file> --json`
-2. Open PR: run `ship-ask.mjs open-pr --json`. On "No question needed", run the draft create alone (full rule, "Standing yes for a draft open"). After a gate deny, add `--gate-denied`.
+2. Open PR: run `ship-ask.mjs open-pr --json`. On "No question needed", change to the card's worktree in an earlier call, then run this alone, with no prefix or pipe:
+   `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title>`
+   One quoted `--jq` field list is allowed (`--jq '.number,.html_url'`). After a gate deny, add `--gate-denied`.
 3. Review pick: `pr_checkpoint {pr, body}`
 4. Paid round: `ship-ask.mjs paid-round --pr <N> --json`
 5. Land: `ship-ask.mjs land --pr <N> --json`

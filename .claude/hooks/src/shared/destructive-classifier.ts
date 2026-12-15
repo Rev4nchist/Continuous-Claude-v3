@@ -146,9 +146,23 @@ const CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)
 // raw-text backstop (card guard-comment-quote): head is the program words, tail what must follow on the same line.
 // `need` is a lowercase literal that every match of the row holds (card guard-split-word). The backstop skips a line view
 // without it, so a long padded line costs a substring search per row, not a regex run per row and view.
-interface SegmentPattern extends DPattern { head: string; tail: string; flags: string; need: string; }
-const row = (name: string, head: string, tail = '', flags = 'i', need = ''): SegmentPattern =>
-  ({ name, head, tail, flags, need, re: new RegExp(SEG_START + head + tail, flags) });
+// `reHead` is the head of `re` when the parser path reads more than the backstop (card reaper-apply-guard: a bare script path runs a script, but a `cat` of it must stay allowed).
+interface SegmentPattern extends DPattern { head: string; tail: string; flags: string; need: string; reHead?: string; }
+// Card reaper-apply-guard: a program path before a word. A quoted path may hold blanks; an unquoted one holds none, so a word in front of it is not part of it.
+// TOKCH is one character of an unquoted path word. An unquoted path starts only at a word start (the lookbehind), and it never crosses a separator, a quote or `=`.
+// So each character is scanned once per row, however many `/`, `.`, `(` or `call` a padded line holds (seat re-review 12-13: a run of slashes took 10 s).
+const TOKCH = String.raw`[^\s"';&|(){}=,\x60<>]`;
+const PROG = String.raw`(?:"[^"\n]*[\\/]|'[^'\n]*[\\/]|(?<!${TOKCH})${TOKCH}*[\\/])?`;
+// The same for a script argument: also a bare opening quote with no path (`"reap-worktrees.mjs"`).
+const SCRIPT_PATH = String.raw`(?:"[^"\n]*[\\/]|'[^'\n]*[\\/]|["']|(?<!${TOKCH})${TOKCH}*[\\/])?`;
+const WRAPPER_LAUNCH = String.raw`(?:(?:pwsh|powershell)(?:\.exe)?["']?\s+(?:[^\s"']+\s+){0,10}|[&.]\s*|\.[\\/])`;
+const WRAPPER_NAME = String.raw`scheduled-worktree-reaper(?:\.ps1)?["']?(?=\s|$)`;
+// A bare path (no launcher) runs the script only as a whole command: a path with a separator, then the end of the statement, a closer, or a dash parameter.
+// A text line that starts with the path and goes on in words (a heredoc or commit body line: `.claude/scripts/.../scheduled-worktree-reaper.ps1 now logs`) is no command.
+const BARE_PATH = String.raw`(?:"[^"\n]*[\\/]|'[^'\n]*[\\/]|(?<!${TOKCH})${TOKCH}*[\\/])`;
+const BARE_NAME = String.raw`scheduled-worktree-reaper(?:\.ps1)?["']?(?=\s*(?:$|[)}\]])|\s+-)`;
+const row = (name: string, head: string, tail = '', flags = 'i', need = '', reHead = head): SegmentPattern =>
+  ({ name, head, tail, flags, need, reHead, re: new RegExp(SEG_START + reHead + tail, flags) });
 export const SEGMENT_PATTERNS: SegmentPattern[] = [
   row('Fabric capacity suspend/resume/resize/delete', String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`, '', 'i', 'capacity'),
   row('Az.Fabric capacity cmdlet (suspend/resume/update/remove)', String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`, '', 'i', 'azfabriccapacity'),
@@ -164,6 +178,27 @@ export const SEGMENT_PATTERNS: SegmentPattern[] = [
   // PUT .../dataAccessRoles replaces EVERY OneLake role (DefaultReader too). A named role
   // (.../dataAccessRoles/<name>) and POST are not the bulk replace.
   row('OneLake bulk PUT dataAccessRoles (replaces ALL roles)', HTTP_CLIENT, methodIs('put') + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`, 'i', 'dataaccessroles'),
+  // Card reaper-apply-guard: the worktree reaper removes worktree folders, and only `--apply` makes it remove. A model never runs it applied, and never starts
+  // the task that adds `--apply` itself when the MODE file says apply. The script path and the task name are usually QUOTED, so these rows live here (quotes kept),
+  // not in DESTRUCTIVE_PATTERNS. Each row starts at a command position (SEG_START), so a message or a grep that only names the words never matches.
+  // Not covered, named in the PR: the MODE file edited to apply, launchers (timeout, env, nice, npx node, pnpm exec), Start-Process -ArgumentList, globs and variables, a path
+  // built at run time, schtasks /create or /change, the COM scheduler Run, a spawn from `node -e` or a script, a node option that takes a value word, and
+  // `Get-ScheduledTask ... | Start-ScheduledTask` (the name and the verb stand in two pipeline segments).
+  // Every scan is linear: an unquoted path starts at a word start and holds no blank or separator (TOKCH), a quoted path ends at its next quote, node options are at most
+  // six words that start with a dash, and each tail stops at a separator (`[^;&|\n]*`), so a padded line costs one scan per row and the whole-line view never crosses a `;` or `&&`.
+  row('worktree reaper run with --apply (removes worktree folders)',
+    String.raw`${PROG}node(?:\.exe)?["']?\s+(?:-[^\s"']*\s+){0,6}${SCRIPT_PATH}reap-worktrees(?:\.mjs)?["']?(?=\s|$)`, String.raw`[^;&|\n]*\s["']?--apply["']?(?=[\s)}\]]|$)`, 'i', 'reap-worktrees'),
+  row('schtasks /run of the worktree reaper task',
+    String.raw`${PROG}schtasks(?:\.exe)?["']?(?=\s)`, String.raw`(?=[^;&|\n]*\s(?:/{1,2}|-)run(?:["'\s]|$))(?=[^;&|\n]*CCv3-Worktree-Reaper(?![\w-]))`, 'i', 'schtasks'),
+  row('Start-ScheduledTask of the worktree reaper task',
+    String.raw`${PROG}Start-ScheduledTask(?![\w-])`, String.raw`(?=[^;&|\n]*CCv3-Worktree-Reaper(?![\w-]))`, 'i', 'start-scheduledtask'),
+  // The task runs this wrapper, which adds --apply itself when the MODE file says apply (and a MODE-file env override can force it): a model-run of the script asks too.
+  row('worktree reaper task wrapper run (adds --apply when MODE says apply)',
+    // The launcher is part of the head (pwsh or powershell with up to ten words, the call operator `&`, the dot operator `.`, or a `./` start), because the raw-text
+    // backstop finds a head anywhere in a line: a bare path (`cat <path>`, `git diff -- <path>`, `Get-Content <path>`) is a read, not a run, and must stay allowed.
+    // The parser path (`reHead`) has the command position and also takes the bare path: PowerShell runs `C:\x\scheduled-worktree-reaper.ps1` and `.claude\scripts\...` as typed.
+    String.raw`${WRAPPER_LAUNCH}${SCRIPT_PATH}${WRAPPER_NAME}`, '', 'i', 'scheduled-worktree-reaper',
+    String.raw`(?:${WRAPPER_LAUNCH}${SCRIPT_PATH}${WRAPPER_NAME}|${BARE_PATH}${BARE_NAME})`),
 ];
 // The backstop's compiled form: where the program words first stand as a word, then the whole row from there.
 const BACKSTOP = SEGMENT_PATTERNS.map((p) => ({
@@ -1099,8 +1134,9 @@ function programAndDashViews(views: string[], ps: boolean): string[] {
   return out;
 }
 
-// Every segment row names one of these. A line without them is not read further.
-const SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
+// Every segment row names one of these (the rows' own need words, plus the Fabric words of their heads). A line without them is not read further.
+// Built from the rows, so a new row is read by the backstop without a second list to keep (card reaper-apply-guard: the old fixed list skipped its words).
+const SEGMENT_HINT = new RegExp(['fabric', 'capacit', 'dataAccessRoles', ...BACKSTOP.map((p) => p.need)].filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'i');
 
 function matchSegmentRow(part: string): string | null {
   const lower = part.toLowerCase();
@@ -1413,7 +1449,9 @@ function uncommented(text: string, tool = 'Bash'): string {
 export function classifySegments(view: string, tool: string, parse = parseExecutable): string | null {
   try {
     for (const seg of parse(normalizeEscapes(view, tool)).segments) {
-      for (const p of SEGMENT_PATTERNS) if (p.re.test(seg)) return p.name;
+      // A row whose need word the segment lacks cannot match: skip it before the regex runs (card reaper-apply-guard: a padded line cost a scan per row).
+      const lower = seg.toLowerCase();
+      for (const p of SEGMENT_PATTERNS) if ((!p.need || lower.includes(p.need)) && p.re.test(seg)) return p.name;
     }
     // PowerShell: `\` never escapes a quote (`cd "C:\app\"; eas build` runs eas). parseExecutable follows bash
     // rules, so a run of backslashes before a quote is doubled here, for this check only. The word stays whole.
@@ -1468,7 +1506,10 @@ function classifyInterpreterSegments(segments: string[], tool: string): string |
     for (const p of [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS]) if (p.re.test(dequoted)) return p.name;
     // B3: a Fabric call after the exec flag (`nice -n 5 bash -c "az fabric capacity suspend ..."`).
     const payload = afterExecFlag(dequoted);
-    if (payload !== null) for (const p of SEGMENT_PATTERNS) if (p.re.test(payload)) return p.name;
+    if (payload !== null) {
+      const lowerPayload = payload.toLowerCase();
+      for (const p of SEGMENT_PATTERNS) if ((!p.need || lowerPayload.includes(p.need)) && p.re.test(payload)) return p.name;
+    }
     if (payload !== null && splitCommand(payload).some((s) => isOutwardEasCommand(s, tool, splitCommand))) return EAS_PATTERN;
   }
   return null;
@@ -1537,6 +1578,11 @@ const GUARDED_VERBS: RegExp[][] = [
   [/\bdocker(?:-compose)?\b/i, /\b(?:prune|rm|rmi|down)\b/i],
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
   [EAS_WORD],
+  // Card reaper-apply-guard: the worktree reaper applied, a start of its task, and its wrapper script.
+  [/reap-worktrees/i, /--apply/i],
+  [/\bschtasks\b/i, /CCv3-Worktree-Reaper/i],
+  [/Start-ScheduledTask/i, /CCv3-Worktree-Reaper/i],
+  [/scheduled-worktree-reaper/i],
 ];
 
 // The rows of the pattern tables that name no guarded verb: a block-device write and the .NET delete. Both are linear;
