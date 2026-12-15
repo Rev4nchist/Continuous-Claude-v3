@@ -350,3 +350,6 @@ opc/tests/recall_eval_v2_report.json
 docs/self-improvement/audits/rule-router-*.md
 .claudedocs/*-session-review*.md
 .claudedocs/*-session-review*.html
+
+# counsel-package: packets hold full diffs of unmerged cards
+.claudedocs/adversarial/*-counsel-*-packet.md

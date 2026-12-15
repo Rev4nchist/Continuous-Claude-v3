@@ -4,6 +4,7 @@
  * The script, not the model, inlines the diff, so no diff text passes through model output.
  *
  * Usage: node scripts/coordination/counsel-packet.mjs --choice <choice.json>
+ *        node scripts/coordination/counsel-packet.mjs --mark-sent   (turns the prepared rows of the newest build into sent rows)
  *   choice.json: { cards: [card ids], lens: "Suggested" | "Red team" | "Code and tests" | "Architecture and plan", depth: "Full diff inline" | "Risk files only" | "Summary and file list" | "Plan and evidence only" }
  * It prints progress lines and ends with one paste line per packet: /counsel <full path>. Exit 0 when it wrote a packet, 1 when it refused, 2 for a usage error.
  *
@@ -24,12 +25,17 @@ const FORBIDDEN_PATH = /(^|\/)\.env(\.[\w-]+)?$|(^|\/)\.ssh\/|credentials|\.pem$
 const DOC_FILE = /\.md$|^docs\//;
 const KIND = { 'Red team': 'redteam', 'Code and tests': 'redteam', 'Architecture and plan': 'plan', Premortem: 'premortem' };
 
+const LENSES = ['Suggested', ...Object.keys(KIND)];
+const CARD_ID = /^[a-z0-9][a-z0-9._-]*$/i;
+/** The return kind of one card under the chosen lens. */
+const kindOfCard = (card, choice) => KIND[choice.lens === 'Suggested' ? (card.lens ?? 'Code and tests') : choice.lens] ?? 'redteam';
+
 const posix = (p) => p.replaceAll('\\', '/');
 
 /** { date, hhmm } of an instant in Central time. */
 function central(d) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value]));
-  return { date: `${p.year}-${p.month}-${p.day}`, hhmm: `${p.hour}${p.minute}`, label: `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} CST` };
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' }).formatToParts(d).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hhmm: `${p.hour}${p.minute}`, label: `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${p.timeZoneName}` };
 }
 
 /** The diff blocks of a combined diff, as [{ file, text }]. */
@@ -60,7 +66,7 @@ function cardSection(card, depth, { riskOnly }) {
 
 function render(cards, choice, ctx, { riskOnly }) {
   const lens = choice.lens === 'Suggested' ? [...new Set(cards.map((c) => c.lens ?? 'Code and tests'))].join(', ') : choice.lens;
-  const kind = KIND[choice.lens === 'Suggested' ? (cards[0].lens ?? 'Code and tests') : choice.lens] ?? 'redteam';
+  const kind = kindOfCard(cards[0], choice);
   const base = ctx.name.replace(/-packet\.md$/, '');
   const sections = cards.map((c) => cardSection(c, choice.depth, { riskOnly }));
   const prose = [
@@ -98,6 +104,9 @@ export async function buildPacket(choice, deps) {
   const fail = (error) => ({ ok: false, error, files: [], pasteLines: [] });
   const ids = choice.cards ?? [];
   if (!ids.length) return fail('no cards chosen');
+  if (!LENSES.includes(choice.lens)) return fail(`unknown lens: ${String(choice.lens).slice(0, 60)}`);
+  const badId = ids.find((id) => typeof id !== 'string' || !CARD_ID.test(id));
+  if (badId !== undefined) return fail(`bad card id: ${String(badId).slice(0, 60)}`);
   const cards = [];
   for (const id of ids) {
     const c = await deps.resolveCard(id);
@@ -110,18 +119,21 @@ export async function buildPacket(choice, deps) {
   const { date, hhmm, label } = central(deps.now);
   const nameFor = (slug) => `${date}-counsel-${hhmm}-${slugOf(slug)}-packet.md`;
   const cap = deps.capBytes;
-  // One packet for the whole choice; over the cap, one per card; one card over the cap, risk files in full only.
-  const plan = [{ cards, riskOnly: false }];
-  let one = render(cards, choice, { name: nameFor(cards.length === 1 ? cards[0].id : 'batch'), label }, { riskOnly: false });
-  if (Buffer.byteLength(one.text) > cap && cards.length > 1) {
-    plan.length = 0;
-    for (const c of cards) plan.push({ cards: [c], riskOnly: false });
+  // One packet per return kind (the packet tells the reviewer one kind); over the cap, one per card; one card over the cap, risk files in full only.
+  const byKind = new Map();
+  for (const c of cards) { const k = kindOfCard(c, choice); if (!byKind.has(k)) byKind.set(k, []); byKind.get(k).push(c); }
+  const slugFor = (list, k) => (list.length === 1 ? list[0].id : byKind.size > 1 ? `batch-${k}` : 'batch');
+  const groups = [];
+  for (const [k, list] of byKind) {
+    const probe = render(list, choice, { name: nameFor(slugFor(list, k)), label }, { riskOnly: false });
+    if (Buffer.byteLength(probe.text) > cap && list.length > 1) for (const c of list) groups.push({ k, cards: [c] });
+    else groups.push({ k, cards: list });
   }
-  const packets = plan.map((p) => {
-    const name = nameFor(p.cards.length === 1 ? p.cards[0].id : 'batch');
-    let r = render(p.cards, choice, { name, label }, { riskOnly: false });
-    if (Buffer.byteLength(r.text) > cap) r = render(p.cards, choice, { name, label }, { riskOnly: true });
-    return { name, cards: p.cards, ...r };
+  const packets = groups.map((g) => {
+    const name = nameFor(slugFor(g.cards, g.k));
+    let r = render(g.cards, choice, { name, label }, { riskOnly: false });
+    if (Buffer.byteLength(r.text) > cap) r = render(g.cards, choice, { name, label }, { riskOnly: true });
+    return { name, cards: g.cards, ...r };
   });
   mkdirSync(deps.outDir, { recursive: true });
   for (const p of packets) if (existsSync(path.join(deps.outDir, p.name))) return fail(`packet name exists: ${p.name}`);
@@ -158,6 +170,23 @@ export async function buildPacket(choice, deps) {
   }
   const pasteLines = [...files.map((f) => `Packet written: ${posix(f)} (${rows[files.indexOf(f)].bytes} bytes, scans clean)`), ...files.map((f) => `/counsel ${posix(f)}`)];
   return { ok: true, files, pasteLines };
+}
+
+/** Turn the prepared rows of the newest build into "sent" rows. The rows of one build share their time. */
+export function markSent(sendsFile, now) {
+  if (!existsSync(sendsFile)) return { ok: false, error: 'no send record' };
+  const rows = [];
+  for (const line of readFileSync(sendsFile, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try { const r = JSON.parse(line); if (r && typeof r === 'object') rows.push(r); } catch { /* skip */ }
+  }
+  const sent = new Set(rows.filter((r) => r.state === 'sent' && r.packet).map((r) => r.packet));
+  const waiting = rows.filter((r) => r.state === 'prepared' && r.packet && !sent.has(r.packet));
+  if (!waiting.length) return { ok: false, error: 'no prepared packet waits for a paste' };
+  const newest = waiting[waiting.length - 1].at;
+  const marks = waiting.filter((r) => r.at === newest).map((r) => ({ ...r, state: 'sent', at: now.toISOString() }));
+  appendFileSync(sendsFile, marks.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  return { ok: true, packets: marks.map((r) => r.packet) };
 }
 
 // ---------- real seams ----------
@@ -205,6 +234,12 @@ const realSecretScan = (file) => {
 };
 
 async function main(argv) {
+  if (argv.includes('--mark-sent')) {
+    const res = markSent(path.join(homedir(), '.claude', 'state', 'counsel', 'sends.jsonl'), new Date());
+    if (!res.ok) { console.error(`counsel-packet: ${res.error}`); return 1; }
+    console.log(`marked as sent: ${res.packets.join(', ')}`);
+    return 0;
+  }
   const i = argv.indexOf('--choice');
   if (i < 0 || !argv[i + 1]) { console.error('counsel-packet: usage: --choice <choice.json>'); return 2; }
   const choice = JSON.parse(readFileSync(argv[i + 1], 'utf8'));

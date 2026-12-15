@@ -16,7 +16,7 @@ Card: `counsel-package`. Design: the `counsel-command-design` file in `.claudedo
 - none: the window is the time since the last confirmed send.
 - `day`: the window is the whole work day.
 - `<card-id>`: skip question 1 and package that card.
-- `sent`: mark the newest prepared packet as sent. Ask nothing.
+- `sent`: run the step 5 script with `--mark-sent`. Ask nothing.
 - a path ending `.md`: Dave typed the T3 line in the wrong window. Print "Paste this line in T3 Code" and stop.
 
 ## Steps

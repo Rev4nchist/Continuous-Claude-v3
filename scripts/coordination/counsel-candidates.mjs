@@ -8,7 +8,7 @@
  *   --day         the window is the whole work day (pickDay and dayBounds of scripts/pages/collect-facts.mjs)
  *   --cards-file  read the cards from a JSON list instead of git (the tests use it). A card: { id, head, files[], band, trust, go, evidence }
  *   --sends       the send record (default ~/.claude/state/counsel/sends.jsonl)
- * Always exit 0. A broken line in the send record is skipped.
+ * Exit 0 with a report (an empty list is a real answer). Exit 2 when git fails: stdout stays empty and stderr says why. A broken line in the send record is skipped.
  *
  * Window start: the time of the newest "sent" row. A "prepared" row never moves it. With no sent row: the newest packet file of the last 36 hours,
  * else 24 hours back. A head with a "sent" row is not a candidate (the T3 skill allows one pass per head). A new head of the same card is.
@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REPO = path.resolve(HERE, '..', '..');
+let REPO = path.resolve(HERE, '..', '..'); // --repo changes it (tests)
 const HOUR = 3600 * 1000;
 const WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
 const BAND_SCORE = { CRITICAL: 4, HIGH: 3, ELEVATED: 1, MID: 0, LOW: 0 };
@@ -120,7 +120,7 @@ export function buildReport({ cards, sends, packetMtimes, nowMs }) {
 // ---------- real inputs (git, the GO rows, the evidence folders) ----------
 
 const git = (args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim();
-const gitLines = (args) => { try { return git(args).split('\n').filter(Boolean); } catch { return []; } };
+const gitLines = (args) => git(args).split('\n').filter(Boolean); // a git failure is an error, never "no candidates"
 
 async function loadRouter() {
   const { bandOf } = await import('../github/review-router.mjs');
@@ -185,6 +185,7 @@ async function main(argv) {
     else if (a === '--now') opt.now = Number(argv[++i]);
     else if (a === '--sends') opt.sends = argv[++i];
     else if (a === '--cards-file') opt.cardsFile = argv[++i];
+    else if (a === '--repo') REPO = path.resolve(argv[++i]);
   }
   const sends = readSends(opt.sends);
   const packetMtimes = packetMtimesIn(path.join(REPO, '.claudedocs', 'adversarial'), sends);
@@ -201,5 +202,5 @@ async function main(argv) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(`counsel-candidates: ${e.message}`); process.exitCode = 0; });
+  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(`counsel-candidates: ${String(e.message).split('\n')[0]} (git failed: no candidates were read)`); process.exitCode = 2; });
 }
