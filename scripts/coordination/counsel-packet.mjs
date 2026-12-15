@@ -33,8 +33,8 @@ const CARD_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 /** The return kind of one card under the chosen lens. */
 const kindOfCard = (card, choice) => KIND[choice.lens === 'Suggested' ? (card.lens ?? 'Code and tests') : choice.lens] ?? 'redteam';
 
-/** The text for the listed-id scan: a long hex word (a head) is a placeholder. Its digit runs are not ids, and the packet keeps the real head. */
-const forScan = (text) => String(text).replace(/\b[0-9a-f]{12,40}\b/gi, 'HEXHEAD');
+/** The text for the listed-id scan: the card's own head is a placeholder (its digit runs are not ids; the packet keeps the real head). Every other hex word reaches the scan. */
+const forScan = (text, heads = []) => heads.reduce((t, h) => (h ? t.split(h).join('HEXHEAD') : t), String(text));
 
 const posix = (p) => p.replaceAll('\\', '/');
 
@@ -132,7 +132,7 @@ export async function buildPacket(choice, deps) {
     for (const c of cards) {
       const proseFile = path.join(cardScratch, `${c.id}.prose.txt`);
       const diffFile = path.join(cardScratch, `${c.id}.diff.txt`);
-      writeFileSync(proseFile, forScan(`${cardSection(c, choice.depth, { riskOnly: false }).prose}\n${c.evidence ?? ''}`));
+      writeFileSync(proseFile, forScan(`${cardSection(c, choice.depth, { riskOnly: false }).prose}\n${c.evidence ?? ''}`, [c.head]));
       writeFileSync(diffFile, c.diff || '(no diff)');
       if ((await deps.scanListed(proseFile, { gateOnly: false })) !== 0) dropped.push({ id: c.id, reason: 'listed-id scan hit in its text' });
       else if ((await deps.scanListed(diffFile, { gateOnly: true })) !== 0) dropped.push({ id: c.id, reason: 'listed-id scan hit in its diff' });
@@ -172,7 +172,7 @@ export async function buildPacket(choice, deps) {
       const proseFile = path.join(scratch, `${p.name}.prose.txt`);
       const diffFile = path.join(scratch, `${p.name}.diff.txt`);
       const allFile = path.join(scratch, `${p.name}.all.txt`);
-      writeFileSync(proseFile, forScan(p.prose));
+      writeFileSync(proseFile, forScan(p.prose, p.cards.map((c) => c.head)));
       writeFileSync(diffFile, p.diff || '(no diff)');
       writeFileSync(allFile, p.text);
       if ((await deps.scanListed(proseFile, { gateOnly: false })) !== 0) return fail(`listed-id scan hit in the prose of ${p.name}: no packet written`);
@@ -223,9 +223,13 @@ const run = (cmd, args, opt = {}) => spawnSync(cmd, args, { encoding: 'utf8', cw
 
 /** The result lines of a test log: counts and pass or fail words. Timing and other numbers stay out, they only add noise and can trip the listed-id scan. */
 export function evidenceExcerpt(text) {
-  const keep = (l) => /^\s*#\s*(tests|pass|fail|skipped|todo|cancelled)\b/i.test(l) || /\b(passed|failed|PASS|FAIL|GREEN|RED)\b|^\s*not ok\b/.test(l);
   const noTiming = (l) => l.replace(/\s*\[?\b\d+(?:\.\d+)?\s*ms\]?/gi, '').trimEnd();
-  return String(text).split('\n').filter((l) => keep(l) && !/duration/i.test(l)).map(noTiming).slice(0, 12).join('\n');
+  const lines = String(text).split('\n').filter((l) => !/duration/i.test(l));
+  const counts = lines.filter((l) => /^\s*#\s*(tests|pass|fail|skipped|todo|cancelled)\b/i.test(l));
+  const fails = lines.filter((l) => !counts.includes(l) && (/^\s*not ok\b/.test(l) || /\b(FAIL|FAILED|failed)\b/.test(l)));
+  const rest = lines.filter((l) => !counts.includes(l) && !fails.includes(l) && /\b(passed|PASS|GREEN|RED)\b/.test(l));
+  // Counts and failures come first, so a long run of passing lines cannot push them out of the twelve lines.
+  return [...counts, ...fails, ...rest].slice(0, 12).map(noTiming).join('\n');
 }
 
 /** The card as the packet needs it. A card still on the fork diffs its branch head against fork/main; a card already merged is found through its merge commit on fork/main. */
