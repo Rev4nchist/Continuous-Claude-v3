@@ -368,3 +368,75 @@ test('P20: card ids that make one slug get distinct packet names', async () => {
     assert.equal(new Set(res.files.map((f) => path.basename(f))).size, 2);
   } finally { r.cleanup(); }
 });
+
+// ---------- rows added after the first live run (seat finding 13:01): a merged card with a saved test log could not build ----------
+// The evidence excerpt copied test timing lines ("duration_ms 569.3764") into the prose; the strict listed-id scan counts the decimal part as a bare long integer.
+// P21: the excerpt keeps result lines and drops timing and other numbers. Breaks when the excerpt is the raw tail of the log.
+// P22: the real scan-listed accepts a packet built from a real-looking test log (this is the live failure). Breaks when timing lines stay in the prose.
+// P23: a card whose own text hits a scan is dropped with a printed line and the others still build. Breaks when one hit stops the whole batch.
+// P24: when every card is dropped, nothing is written and the error names each card.
+// P25: a hit in the diff of one card drops that card too.
+const TIMING_LOG = ['TAP version 13', 'ok 1 - W1: three slow behind runs', '  duration_ms: 95.4629', '# tests 9', '# suites 0', '# pass 9', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0', '# duration_ms 569.3764'].join('\n');
+
+test('P21: the evidence excerpt keeps result lines and drops timing', async () => {
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const out = evidenceExcerpt(TIMING_LOG);
+  assert.match(out, /# pass 9/);
+  assert.match(out, /# fail 0/);
+  assert.doesNotMatch(out, /duration/i);
+  assert.doesNotMatch(out, /569|95\.46/);
+});
+
+test('P22: a packet from a real-looking test log passes the real listed-id scan', async () => {
+  const { evidenceExcerpt, realScanListed } = await import('./counsel-packet.mjs');
+  const r = rig({ scanListed: realScanListed });
+  try {
+    r.cards.alpha.evidence = evidenceExcerpt(TIMING_LOG);
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, true, res.error);
+  } finally { r.cleanup(); }
+});
+
+const hitOn = (marker) => (file) => (readFileSync(file, 'utf8').includes(marker) ? 1 : 0);
+
+test('P23: a card whose own text hits a scan is dropped with a printed line; the others still build', async () => {
+  const r = rig({ scanListed: hitOn('LISTED-MARK') });
+  try {
+    r.cards.beta.summary = 'Adds b. LISTED-MARK';
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.deepEqual(res.dropped.map((d) => d.id), ['beta']);
+    assert.ok(res.pasteLines.some((l) => /^Dropped: beta\b/.test(l)));
+    assert.equal(res.pasteLines[res.pasteLines.length - 1].startsWith('/counsel '), true, 'the paste line stays last');
+    const text = readFileSync(res.files[0], 'utf8');
+    assert.ok(text.includes('### alpha'));
+    assert.ok(!text.includes('### beta'));
+    assert.deepEqual(sendRows(r)[0].cards, ['alpha']);
+  } finally { r.cleanup(); }
+});
+
+test('P24: when every card is dropped nothing is written and the error names each card', async () => {
+  const r = rig({ scanListed: hitOn('LISTED-MARK') });
+  try {
+    r.cards.alpha.summary = 'LISTED-MARK';
+    r.cards.beta.summary = 'LISTED-MARK';
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /alpha/);
+    assert.match(res.error, /beta/);
+    assert.match(res.error, /listed/);
+    assert.deepEqual(packets(r), []);
+    assert.deepEqual(sendRows(r), []);
+  } finally { r.cleanup(); }
+});
+
+test('P25: a hit in the diff of one card drops that card', async () => {
+  const r = rig({ scanListed: hitOn('LISTED-MARK') });
+  try {
+    r.cards.beta.diff = 'diff --git a/b.mjs b/b.mjs\n+LISTED-MARK\n';
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.deepEqual(res.dropped.map((d) => d.id), ['beta']);
+    assert.match(res.dropped[0].reason, /diff/);
+  } finally { r.cleanup(); }
+});
