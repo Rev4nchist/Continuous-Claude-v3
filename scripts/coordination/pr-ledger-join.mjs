@@ -12,6 +12,8 @@
  * Output: our PR numbers, ISO times, counts, durations and fixed words. No free text, session id or sha.
  * A land whose number is listed is dropped and counted. A listed id in any string field refuses the whole output.
  * Plain counts are not checked: a count can equal an id by chance.
+ * sources.asks.unreadable counts the transcripts the ask ledger could not read. It is shown in the summary and never stops the run:
+ * one file too big to read would otherwise block every run. A per-PR ask count can be too low by what those files held.
  * Exit: 0 ok | 1 usage | 2 a store is missing, unreadable, empty or (runs, decisions, asks) joins no land | 3 the listed-id list is not
  * readable, or an id reached a string field | 4 internal error.
  */
@@ -132,7 +134,9 @@ function askRows(a, root, since) {
   if (a.transcripts) args.push('--dir', a.transcripts);
   try {
     const out = execFileSync(process.execPath, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 });
-    return JSON.parse(out).rows;
+    const j = JSON.parse(out);
+    // A transcript the ledger could not read (too big for one string, no access) is counted, never named. The run does not stop on it.
+    return { rows: j.rows, unreadable: Number.isInteger(j.unreadable) && j.unreadable >= 0 ? j.unreadable : 0 };
   } catch (e) {
     if (e.status === 3) throw new Refusal(3, 'asks: the ask ledger refused its output (listed ids)');
     throw new Refusal(2, 'asks: the ask ledger gave no row');
@@ -219,7 +223,7 @@ export function build(a, now = Date.now()) {
 
   const joined = lands.map((land) => ({ land, runs: runsOf(stores.runs.rows, branchCommits(root, land)), ...decisionsOf(stores.decisions.rows, land) }));
   const starts = joined.map((j) => Date.parse(j.runs?.firstStartAt)).filter(Number.isFinite);
-  const asked = starts.length ? askRows(a, root, Math.min(...starts)) : [];
+  const { rows: asked, unreadable } = starts.length ? askRows(a, root, Math.min(...starts)) : { rows: [], unreadable: 0 };
   const uses = new Map();
   for (const j of joined) {
     j.asks = asksInWindow(asked, j);
@@ -232,7 +236,7 @@ export function build(a, now = Date.now()) {
     lands: { read: stores.lands.rows.length, matched: rows.length },
     runs: { read: stores.runs.rows.length, matched: matched((r) => r.runs) },
     decisions: { read: stores.decisions.rows.length, matched: matched((r) => r.decisions) },
-    asks: { read: asked.length, matched: matched((r) => r.asks && r.asks.count > 0) },
+    asks: { read: asked.length, matched: matched((r) => r.asks && r.asks.count > 0), unreadable },
     spend: { read: stores.spend.rows.length, matched: matched((r) => r.spend) },
     escapes: { read: stores.escapes.rows.length, matched: matched((r) => r.escapes.all > 0) },
   };
@@ -253,7 +257,9 @@ export function main(argv) {
     const { doc, out } = build(parseArgs(argv));
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, `${JSON.stringify(doc, null, 1)}\n`);
-    for (const [name, s] of Object.entries(doc.sources)) console.log(`${name}: read ${s.read}, matched ${s.matched} of ${doc.rows.length} lands`);
+    for (const [name, s] of Object.entries(doc.sources)) {
+      console.log(`${name}: read ${s.read}, matched ${s.matched} of ${doc.rows.length} lands${'unreadable' in s ? `; unreadable transcripts: ${s.unreadable}` : ''}`);
+    }
     console.log(`excluded: ${doc.excluded}; saved: ${path.basename(out)}`);
     return 0;
   } catch (e) {

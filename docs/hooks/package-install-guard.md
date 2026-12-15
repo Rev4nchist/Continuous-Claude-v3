@@ -72,9 +72,52 @@ These commands are never intercepted:
 | Layer | Check | Source | Speed | Action on Fail |
 |-------|-------|--------|-------|---------------|
 | 1 | **Typosquat detection** — misspelling of a popular package? | Local curated list + Levenshtein | <1ms | BLOCK |
-| 2 | **Known-malicious blocklist** — confirmed compromised package/version? | Local `malicious-packages.json` | <1ms | BLOCK |
+| 2 | **Known-malicious blocklist** — confirmed compromised package/version? | Local `dist/malicious-packages.json`, read at the first pypi or npm check | about 70ms once (4.2 MB: read, parse and index 70 to 74ms, measured 12-14) | BLOCK. ASK when the file is missing, unreadable or not a blocklist |
 | 3 | **OSV.dev real-time query** — malware advisory (MAL-) or CRITICAL CVE? | Google OSV API (no auth) | ~300ms | BLOCK (MAL-/CRITICAL), WARN (HIGH) |
 | 4 | **Package age** — published <24h ago? <7d ago? | PyPI/npm registry API | ~500ms | BLOCK (<24h), WARN (<7d) |
+
+### Where the blocklist lives at run time
+
+The source is `.claude/hooks/src/shared/malicious-packages.json`. The guard does not bundle it. `npm run build`
+copies it to `dist/malicious-packages.json` (`.claude/hooks/scripts/copy-parser-assets.mjs`; a missing source stops
+the build). The guard reads the dist copy at its first pypi or npm check, so a hook start that checks no install reads nothing.
+The forward sync (`--changed` and the full mirror), `post-land.mjs` and the daily job carry that file the same way
+they carry the bundles. A read error, a parse error or a wrong shape never means "not listed": the guard asks
+(an unattended run denies) and names the file. The build ledger (`dist/.build-inputs.json`) hashes the source file.
+
+A record is read the same way. It needs `blocked_all` (a boolean), `blocked_versions` (an array of strings), or both.
+A record with neither, or with a wrong type, is malformed: the guard asks (an unattended run denies), names every such
+package, and says to correct the row in the source file. Only that package is affected. `blocked_all: true` or a listed
+version still blocks when another field of the record is bad. Two keys that normalise to one name keep the stricter
+record. A `reason` that is not a string is replaced by the default text.
+
+The guard also reads an overlay, `~/.claude/state/blocklist/overlay.json` (`CCV3_BLOCKLIST_OVERLAY` names another
+file). The daily job writes it: the entries of its new list that `main` or the guard's own list file lacks. So a new
+entry protects this machine before the pull request lands, and before a later sync. The overlay only adds blocks. A
+missing or bad file leaves the shipped list in force, and a bad record is logged and ignored. It never makes an install
+ask.
+
+Only one kind of new block waits for review and stays out of the overlay: a block of every version of a common package.
+"Common" means the 30 npm and 30 PyPI names of the typosquat check (`typosquat-detect.ts`). Any other new block, a
+version block on a common name included, works on this machine at once, before a person reads it.
+
+A PyPI version compares in its PEP 440 normal form, so `1.0.0-post1` matches a listed `1.0.0.post1`. A range
+(`pkg>=1.0`) is not a pin: unless it names a listed version, it gets the warning that lists the bad versions.
+
+### Order and the deadline
+
+Claude Code cancels a PreToolUse hook at its registered limit and then runs the command (measured 2026-12-14, 2.1.346).
+A late verdict is therefore an allow. The guard handles this in three ways:
+
+1. Every local verdict (typosquat, blocklist, unpinned pip) for every segment comes before the first request.
+2. Lookups run for eight packages at a time, OSV and the registry side by side, and stop at `DEADLINE_MS` (7 s),
+   counted from process start.
+   A package whose lookup did not finish, or hit its own 5 s limit, is named in an ask. It is a deny where no person
+   can answer.
+3. The three registrations carry `timeout: 60`, well above the deadline.
+
+Known limit: a fast network error still reads as clean, so offline gives no verdict from OSV or the registry for a
+package that is not on the local list.
 
 ## Override
 
@@ -106,7 +149,7 @@ node scripts/update-blocklist.mjs --apply --rebuild   # Write + rebuild hooks + 
 
 This fetches from:
 - GitHub Advisory API — npm malware advisories (`type=malware`)
-- GitHub Advisory API — PyPI critical CVEs (`type=reviewed, severity=critical`)
+- GitHub Advisory API — PyPI malware advisories (`type=malware`, `ecosystem=pip`)
 
 Requires `gh` CLI authenticated (`gh auth status`).
 
@@ -120,8 +163,8 @@ The job never touches the primary checkout's branch or working tree. It works in
 worktree of `fork/main` and:
 1. Fetches `fork main`
 2. Fetches latest advisories from GitHub and updates `malicious-packages.json`
-3. Rebuilds hooks
-4. Commits to `main` and pushes `HEAD:refs/heads/main` to fork, if changes found
+3. Rebuilds hooks (this copies the blocklist to `dist/malicious-packages.json`)
+4. Commits the source blocklist, `dist/malicious-packages.json`, the guard bundle and the build ledger to `main` and pushes `HEAD:refs/heads/main` to fork, if changes found
 5. Fast-forwards local `main` (also when step 4 found nothing, so an earlier partial run catches up), then syncs to `~/.claude/` from the temp worktree and checks `~/.claude/state/sync-cursor` equals local `main`
 6. Removes the temp worktree
 

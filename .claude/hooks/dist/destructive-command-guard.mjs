@@ -238,19 +238,19 @@ var realPath = (p) => {
   }
 };
 var caseKey = (p) => process.platform === "win32" ? p.toLowerCase() : p;
-function underLiveDist(script, home) {
-  if (!script) return false;
+function underLiveDist(script2, home) {
+  if (!script2) return false;
   try {
-    return caseKey(realPath(script)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
+    return caseKey(realPath(script2)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
   } catch {
     return false;
   }
 }
-function traceSource(env, script = process.argv[1], home = homedir2()) {
+function traceSource(env, script2 = process.argv[1], home = homedir2()) {
   const g = guardSource(env);
   if (g !== "live") return g;
   if (env.CCV3_HOOK_TRACE_DIR) return "probe";
-  return underLiveDist(script, home) ? "live" : "probe";
+  return underLiveDist(script2, home) ? "live" : "probe";
 }
 var traceDir = (env) => env.CCV3_HOOK_TRACE_DIR || join2(homedir2(), ".claude", "cache");
 var SESSION_ID = /^[A-Za-z0-9._:-]{1,100}$/;
@@ -306,6 +306,15 @@ function maskError(err) {
   }
 }
 var round1 = (n) => Math.round(n * 10) / 10;
+var cpuField = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? round1(n) : null;
+function cpuUsageMs(read = () => process.cpuUsage()) {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1e3), cpuSysMs: cpuField(u.system / 1e3) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
 function buildRow(i) {
   return {
     ts: i.ts.toISOString(),
@@ -319,7 +328,9 @@ function buildRow(i) {
     sessionId: i.sessionId,
     out: i.out,
     error: i.error,
-    source: i.source
+    source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs),
+    cpuSysMs: cpuField(i.cpuSysMs)
   };
 }
 var DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
@@ -468,7 +479,9 @@ function bootTrace(env = process.env, _bootCall) {
           sessionId: f.sessionId,
           out: classifyOut(stdoutText),
           error: errText,
-          source: traceSource(env, process.argv[1])
+          source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs()
         });
         appendTraceRow(row2, { dir: traceDir(env) });
       } catch {
@@ -804,6 +817,9 @@ function blankDocHeredocBody(command) {
 }
 
 // src/shared/destructive-classifier.ts
+import { Script } from "node:vm";
+import { readFileSync, statSync } from "node:fs";
+import { homedir as homedir3 } from "node:os";
 var abbrev = (word, min) => word.slice(0, min) + [...word.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, "");
 var gitFlag = (sub, flags) => new RegExp(String.raw`\bgit\s+${sub}\b[^;&|\n]*\s(?:${flags})`, "i");
 var CHECKOUT_SWITCH_OPTIONS = String.raw`(?:track|no-track|detach|orphan)`;
@@ -902,7 +918,14 @@ var SEG_START = String.raw`^\s*(?:${LEAD_ITEM}\s*)*`;
 var HTTP_CLIENT = String.raw`(?:az(?:\.cmd|\.exe)?\s+rest|fab(?:\.exe)?\s+api|curl(?:\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\b`;
 var methodIs = (verbs) => String.raw`(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\w*)[\s=:]+["']?(?:${verbs})\b|\s-[Xm]\s*["']?(?:${verbs})\b))`;
 var CAPACITY_RESOURCE = String.raw`.*(?:Microsoft\.(?:Fabric|PowerBIDedicated)/|management\.azure\.com(?:(?!management\.azure\.com)\S)*/)capacities/[^/\s"'?#]+/?(?:[?#"'\s]|$)`;
-var row = (name, head, tail = "", flags = "i", need = "") => ({ name, head, tail, flags, need, re: new RegExp(SEG_START + head + tail, flags) });
+var TOKCH = String.raw`[^\s"';&|(){}=,\x60<>]`;
+var PROG = String.raw`(?:"[^"\n]*[\\/]|'[^'\n]*[\\/]|(?<!${TOKCH})${TOKCH}*[\\/])?`;
+var SCRIPT_PATH = String.raw`(?:"[^"\n]*[\\/]|'[^'\n]*[\\/]|["']|(?<!${TOKCH})${TOKCH}*[\\/])?`;
+var WRAPPER_LAUNCH = String.raw`(?:(?:pwsh|powershell)(?:\.exe)?["']?\s+(?:[^\s"']+\s+){0,10}|[&.]\s*|\.[\\/])`;
+var WRAPPER_NAME = String.raw`scheduled-worktree-reaper(?:\.ps1)?["']?(?=\s|$)`;
+var BARE_PATH = String.raw`(?:"[^"\n]*[\\/]|'[^'\n]*[\\/]|(?<!${TOKCH})${TOKCH}*[\\/])`;
+var BARE_NAME = String.raw`scheduled-worktree-reaper(?:\.ps1)?["']?(?=\s*(?:$|[)}\]])|\s+-)`;
+var row = (name, head, tail = "", flags = "i", need = "", reHead = head) => ({ name, head, tail, flags, need, reHead, re: new RegExp(SEG_START + reHead + tail, flags) });
 var SEGMENT_PATTERNS = [
   row("Fabric capacity suspend/resume/resize/delete", String.raw`az(?:\.cmd|\.exe)?\s+fabric\s+capacity\s+(?:suspend|resume|update|delete)\b`, "", "i", "capacity"),
   row("Az.Fabric capacity cmdlet (suspend/resume/update/remove)", String.raw`(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b`, "", "i", "azfabriccapacity"),
@@ -927,7 +950,48 @@ var SEGMENT_PATTERNS = [
   row("Fabric capacity SKU change or delete via REST (PATCH/PUT/DELETE)", HTTP_CLIENT, methodIs("patch|put|delete") + CAPACITY_RESOURCE, "i", "capacities"),
   // PUT .../dataAccessRoles replaces EVERY OneLake role (DefaultReader too). A named role
   // (.../dataAccessRoles/<name>) and POST are not the bulk replace.
-  row("OneLake bulk PUT dataAccessRoles (replaces ALL roles)", HTTP_CLIENT, methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`, "i", "dataaccessroles")
+  row("OneLake bulk PUT dataAccessRoles (replaces ALL roles)", HTTP_CLIENT, methodIs("put") + String.raw`.*/dataAccessRoles/?(?:[?#"'\s]|$)`, "i", "dataaccessroles"),
+  // Card reaper-apply-guard: the worktree reaper removes worktree folders, and only `--apply` makes it remove. A model never runs it applied, and never starts
+  // the task that adds `--apply` itself when the MODE file says apply. The script path and the task name are usually QUOTED, so these rows live here (quotes kept),
+  // not in DESTRUCTIVE_PATTERNS. Each row starts at a command position (SEG_START), so a message or a grep that only names the words never matches.
+  // Not covered, named in the PR: the MODE file edited to apply, launchers (timeout, env, nice, npx node, pnpm exec), Start-Process -ArgumentList, globs and variables, a path
+  // built at run time, schtasks /create or /change, the COM scheduler Run, a spawn from `node -e` or a script, a node option that takes a value word, and
+  // `Get-ScheduledTask ... | Start-ScheduledTask` (the name and the verb stand in two pipeline segments).
+  // Every scan is linear: an unquoted path starts at a word start and holds no blank or separator (TOKCH), a quoted path ends at its next quote, node options are at most
+  // six words that start with a dash, and each tail stops at a separator (`[^;&|\n]*`), so a padded line costs one scan per row and the whole-line view never crosses a `;` or `&&`.
+  row(
+    "worktree reaper run with --apply (removes worktree folders)",
+    String.raw`${PROG}node(?:\.exe)?["']?\s+(?:-[^\s"']*\s+){0,6}${SCRIPT_PATH}reap-worktrees(?:\.mjs)?["']?(?=\s|$)`,
+    String.raw`[^;&|\n]*\s["']?--apply["']?(?=[\s)}\]]|$)`,
+    "i",
+    "reap-worktrees"
+  ),
+  row(
+    "schtasks /run of the worktree reaper task",
+    String.raw`${PROG}schtasks(?:\.exe)?["']?(?=\s)`,
+    String.raw`(?=[^;&|\n]*\s(?:/{1,2}|-)run(?:["'\s]|$))(?=[^;&|\n]*CCv3-Worktree-Reaper(?![\w-]))`,
+    "i",
+    "schtasks"
+  ),
+  row(
+    "Start-ScheduledTask of the worktree reaper task",
+    String.raw`${PROG}Start-ScheduledTask(?![\w-])`,
+    String.raw`(?=[^;&|\n]*CCv3-Worktree-Reaper(?![\w-]))`,
+    "i",
+    "start-scheduledtask"
+  ),
+  // The task runs this wrapper, which adds --apply itself when the MODE file says apply (and a MODE-file env override can force it): a model-run of the script asks too.
+  row(
+    "worktree reaper task wrapper run (adds --apply when MODE says apply)",
+    // The launcher is part of the head (pwsh or powershell with up to ten words, the call operator `&`, the dot operator `.`, or a `./` start), because the raw-text
+    // backstop finds a head anywhere in a line: a bare path (`cat <path>`, `git diff -- <path>`, `Get-Content <path>`) is a read, not a run, and must stay allowed.
+    // The parser path (`reHead`) has the command position and also takes the bare path: PowerShell runs `C:\x\scheduled-worktree-reaper.ps1` and `.claude\scripts\...` as typed.
+    String.raw`${WRAPPER_LAUNCH}${SCRIPT_PATH}${WRAPPER_NAME}`,
+    "",
+    "i",
+    "scheduled-worktree-reaper",
+    String.raw`(?:${WRAPPER_LAUNCH}${SCRIPT_PATH}${WRAPPER_NAME}|${BARE_PATH}${BARE_NAME})`
+  )
 ];
 var BACKSTOP = SEGMENT_PATTERNS.map((p) => ({
   name: p.name,
@@ -1146,6 +1210,37 @@ function unwrapPayload(raw) {
   return s;
 }
 var dropQuotes = (s) => s.replace(/["']/g, "");
+function unquoteWords(s) {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "'") {
+      const close = s.indexOf("'", i + 1);
+      out += s.slice(i + 1, close < 0 ? s.length : close);
+      i = close < 0 ? s.length : close + 1;
+    } else if (c === '"') {
+      let k = i + 1;
+      for (; k < s.length && s[k] !== '"'; k += 1) {
+        if (s[k] === "\\" && k + 1 < s.length && '"\\$`'.includes(s[k + 1])) k += 1;
+        out += s[k];
+      }
+      i = k + 1;
+    } else if (c === "$" && s[i + 1] === "'") {
+      let k = i + 2;
+      while (k < s.length && s[k] !== "'") k += s[k] === "\\" ? 2 : 1;
+      out += decodeAnsiC(s.slice(i + 2, k)) ?? s.slice(i + 2, k);
+      i = k + 1;
+    } else if (c === "\\" && i + 1 < s.length) {
+      out += s[i + 1];
+      i += 2;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
 function matchWrapper(segment, tool = "Bash") {
   const seg = stripRedirects(segment, tool);
   for (const { shell, re } of WRAPPER_RES) {
@@ -1153,13 +1248,36 @@ function matchWrapper(segment, tool = "Bash") {
     if (!m || !(m[1] || m[3])) continue;
     if (!m[1]) {
       const dequote = shell === "posix" || shell === "eval" || /^["']/.test(m[3]);
-      return { payload: dequote ? dropQuotes(m[3]) : unwrapPayload(m[3]), shell };
+      const alt = (shell === "posix" || shell === "eval") && /\\/.test(m[3]) ? unquoteWords(m[3]) : void 0;
+      return { payload: dequote ? dropQuotes(m[3]) : unwrapPayload(m[3]), shell, alt };
     }
     if (!m[2]?.trim()) return { payload: unwrapPayload(m[1]), shell };
     const join4 = shell === "posix" ? " ; " : " ";
     return { payload: unwrapPayload(m[1]) + join4 + dropQuotes(m[2]), shell };
   }
   return null;
+}
+var IEX_WORD_AT = /(?<![\w.$-])(?:iex|Invoke-Expression)(?![\w-])/i;
+var IEX_PIPE_FED_START = /^(?:-|@\w|[)}\]]|[0-9*]*[<>])/;
+function iexPayloads(segments, tool) {
+  if (tool !== "PowerShell") return [];
+  const out = [];
+  let lastPipeFed = -1;
+  segments.forEach((segment, i) => {
+    if (!/iex|Invoke-Expression/i.test(segment)) return;
+    const masked = segment.replace(PS_QUOTED, (m) => ESCAPE_CHARS.includes(m[0]) ? m : " ".repeat(m.length));
+    const found = IEX_WORD_AT.exec(masked);
+    if (!found) return;
+    const tail = segment.slice(found.index + found[0].length);
+    if (tail.trim()) out.push(dropQuotes(tail));
+    const kept = stripRedirects(tail, tool);
+    let end = kept.length;
+    while (end > 0 && " 	\r\n)};".includes(kept[end - 1])) end -= 1;
+    const rest = kept.slice(0, end).trimStart();
+    if (rest === "" || IEX_PIPE_FED_START.test(rest)) lastPipeFed = i;
+  });
+  if (lastPipeFed > 0) out.push(segments.slice(0, lastPipeFed).map(dropQuotes).join(" ; "));
+  return out;
 }
 function taggedWrapperPayloads(segments) {
   return segments.map((s) => matchWrapper(s)).filter((w) => w !== null);
@@ -1273,6 +1391,158 @@ function executableView(command, tool) {
   if (end) flush();
   return out.join("\n");
 }
+function heredocTag(text, from) {
+  let i = from;
+  while (text[i] === " " || text[i] === "	") i += 1;
+  let tag = "";
+  let quoted = false;
+  while (i < text.length && !/[\s;&|<>()]/.test(text[i])) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      const close = text.indexOf(c, i + 1);
+      if (close < 0) break;
+      tag += text.slice(i + 1, close);
+      quoted = true;
+      i = close + 1;
+    } else if (c === "\\") {
+      tag += text[i + 1] ?? "";
+      quoted = true;
+      i += 2;
+    } else {
+      tag += c;
+      i += 1;
+    }
+  }
+  return { tag, quoted, end: i };
+}
+function closeOnLine(line, at) {
+  const quote = line[at];
+  for (let i = at + 1; i < line.length; i += 1) {
+    if (line[i] === "\\" && quote !== "'") i += 1;
+    else if (line[i] === quote) return i;
+  }
+  return -1;
+}
+function blankUnpaired(line) {
+  const out = line.split("");
+  const none = /* @__PURE__ */ new Set();
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (c === "\\") {
+      if (i + 1 >= line.length || /["'`]/.test(line[i + 1])) out[i] = " ";
+      if (/["'`]/.test(line[i + 1] ?? "")) out[i + 1] = " ";
+      i += 1;
+    } else if (c === '"' || c === "'" || c === "`") {
+      const close = none.has(c) ? -1 : closeOnLine(line, i);
+      if (close < 0) {
+        none.add(c);
+        out[i] = " ";
+      } else i = close;
+    }
+  }
+  return out.join("");
+}
+function neutralizeHeredocBodies(command) {
+  if (!/<<(?!<)/.test(command)) return command;
+  const pending = [];
+  const edits = [];
+  const stack = [];
+  let quote = "";
+  let depth = 0;
+  let i = 0;
+  const n = command.length;
+  const lineEnd = (from) => {
+    const at2 = command.indexOf("\n", from);
+    return at2 < 0 ? n : at2;
+  };
+  const readBodies = () => {
+    while (pending.length && i < n) {
+      const { tag, dash, quoted } = pending[0];
+      let logical = "";
+      let more = true;
+      while (more && i < n) {
+        const end = lineEnd(i);
+        const line = command.slice(i, end);
+        more = !quoted && /(?:^|[^\\])(?:\\\\)*\\$/.test(line);
+        logical += more ? line.slice(0, -1) : line;
+        const blank = blankUnpaired(line);
+        if (blank !== line) edits.push({ from: i, to: end, text: blank });
+        i = end + 1;
+      }
+      if ((dash ? logical.replace(/^\t+/, "") : logical) === tag) {
+        while (edits.length && edits[edits.length - 1].from >= command.lastIndexOf("\n", i - 2) + 1) edits.pop();
+        pending.shift();
+      }
+    }
+  };
+  while (i < n) {
+    const c = command[i];
+    if (c === "\\" && quote !== "'") {
+      i += 2;
+      continue;
+    }
+    if (quote === "'" || quote === "$'") {
+      if (c === "'") quote = "";
+      i += 1;
+      continue;
+    }
+    if (c === "$" && command[i + 1] === "(") {
+      stack.push({ quote, depth });
+      quote = "";
+      depth = 0;
+      i += 2;
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') quote = "";
+      i += 1;
+      continue;
+    }
+    if (c === "'") {
+      quote = command[i - 1] === "$" ? "$'" : "'";
+      i += 1;
+      continue;
+    }
+    if (c === '"') {
+      quote = '"';
+      i += 1;
+      continue;
+    }
+    if (c === "(") depth += 1;
+    else if (c === ")") {
+      if (depth > 0) depth -= 1;
+      else if (stack.length) ({ quote, depth } = stack.pop());
+    } else if (c === "#" && (i === 0 || /[\s;&|(]/.test(command[i - 1]))) {
+      i = lineEnd(i);
+      continue;
+    } else if (c === "<" && command[i + 1] === "<") {
+      if (command[i + 2] === "<") {
+        i += 3;
+        continue;
+      }
+      const dash = command[i + 2] === "-";
+      const { tag, quoted, end } = heredocTag(command, i + (dash ? 3 : 2));
+      if (tag || quoted) pending.push({ tag, dash, quoted });
+      i = Math.max(end, i + 2);
+      continue;
+    }
+    i += 1;
+    if (c === "\n" && pending.length) readBodies();
+  }
+  if (!edits.length) return command;
+  let out = "";
+  let at = 0;
+  for (const e of edits) {
+    out += command.slice(at, e.from) + e.text;
+    at = e.to;
+  }
+  return out + command.slice(at);
+}
+var HEREDOC_SIZE_BAR = 2e4;
+var BIG_HEREDOC_PATTERN = "large command with a heredoc";
+var wholeCommandOverBar = false;
+var wholeCommandStart = 0;
+var lineDeadline = 0;
 var splitCommand = (command) => parseExecutable(command).segments;
 var EAS_WORD = /(?<![-\w.])(?:eas|eas-cli|expo|expo-cli|testflight|submit-expo-feedback)(?:\.cmd|\.exe|\.ps1|\.bat)?(?![-\w.])/i;
 function normalizeEscapes(s, tool) {
@@ -1282,7 +1552,281 @@ function normalizeEscapes(s, tool) {
 function spaceJoined(s, tool) {
   return tool === "PowerShell" ? normalizeEscapes(s, tool) : s.replace(/\\\r?\n/g, " ");
 }
-var SEGMENT_HINT = /fabric|capacit|dataAccessRoles/i;
+var SPLIT_SAFE = /^[\w.\-/=:@+,%~^]*$/;
+var SPLIT_BREAK = /[\s;&|()<>]/;
+var HEREDOC_MARK = /<<-?$/;
+var CURLY_SINGLE = /[\u2018\u2019\u201a\u201b]/g;
+var CURLY_DOUBLE = /[\u201c\u201d\u201e\u201f]/g;
+var ANSI_C_SIMPLE = { a: "\x07", b: "\b", e: "\x1B", E: "\x1B", f: "\f", n: "\n", r: "\r", t: "	", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+var PS_ESCAPES = { "0": "\0", a: "\x07", b: "\b", e: "\x1B", f: "\f", n: "\n", r: "\r", t: "	", v: "\v" };
+var NESTING_LIMIT = 32;
+var OPEN_LIMIT = 64;
+var OPEN = { end: -1, exact: null, lenient: null };
+var plain = (value) => value !== null && SPLIT_SAFE.test(value) ? value : null;
+var bare = (body) => body.replace(/['"\\`]/g, "");
+function decodeAnsiC(body) {
+  let out = "";
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (c !== "\\") {
+      out += c;
+      continue;
+    }
+    const n = body[i + 1];
+    if (n === void 0) return null;
+    if (n in ANSI_C_SIMPLE) {
+      out += ANSI_C_SIMPLE[n];
+      i += 1;
+      continue;
+    }
+    const hex = /^(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))/.exec(body.slice(i + 1, i + 10));
+    if (hex) {
+      const code = parseInt(hex[1] ?? hex[2] ?? hex[3], 16);
+      if (code === 0) return out;
+      if (code > 1114111) return null;
+      out += String.fromCodePoint(code);
+      i += hex[0].length;
+      continue;
+    }
+    const oct = /^[0-7]{1,3}/.exec(body.slice(i + 1, i + 4));
+    if (oct) {
+      const code = parseInt(oct[0], 8) & 255;
+      if (code === 0) return out;
+      out += String.fromCharCode(code);
+      i += oct[0].length;
+      continue;
+    }
+    return null;
+  }
+  return out;
+}
+function decodePsDouble(body) {
+  let out = "";
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (c === "$") return null;
+    if (c !== "`") {
+      out += c;
+      continue;
+    }
+    const n = body[i + 1];
+    if (n === void 0) return null;
+    if (n === "u" && body[i + 2] === "{") {
+      const close = body.indexOf("}", i + 3);
+      const hex = close < 0 ? "" : body.slice(i + 3, close);
+      if (!/^[0-9a-fA-F]{1,6}$/.test(hex)) return null;
+      const code = parseInt(hex, 16);
+      if (code === 0 || code > 1114111) return null;
+      out += String.fromCodePoint(code);
+      i = close;
+      continue;
+    }
+    out += PS_ESCAPES[n] ?? n;
+    i += 1;
+  }
+  return out;
+}
+function endOfParen(text, from, esc, depth) {
+  let level = 1;
+  let k = from;
+  while (k < text.length && level > 0) {
+    const c = text[k];
+    if (c === "'") {
+      const e = text.indexOf("'", k + 1);
+      k = e < 0 ? text.length : e + 1;
+      continue;
+    }
+    if (c === '"') {
+      const e = endOfDouble(text, k, esc, depth + 1);
+      k = e < 0 ? text.length : e + 1;
+      continue;
+    }
+    if (c === esc) {
+      k += 2;
+      continue;
+    }
+    if (c === "#" && (k === from || /\s/.test(text[k - 1]))) {
+      const e = text.indexOf("\n", k);
+      k = e < 0 ? text.length : e;
+      continue;
+    }
+    if (esc === "\\" && c === "$" && text[k + 1] === "'") {
+      k += 2;
+      while (k < text.length && text[k] !== "'") k += text[k] === "\\" ? 2 : 1;
+      k += 1;
+      continue;
+    }
+    if (esc === "\\" && c === "`") {
+      const e = text.indexOf("`", k + 1);
+      k = e < 0 ? text.length : e + 1;
+      continue;
+    }
+    if (c === "(") level += 1;
+    else if (c === ")") level -= 1;
+    k += 1;
+  }
+  return k;
+}
+function endOfDouble(text, open, esc, depth) {
+  if (depth > NESTING_LIMIT) return -1;
+  let k = open + 1;
+  while (k < text.length) {
+    const c = text[k];
+    if (c === '"') return k;
+    if (c === esc) {
+      k += 2;
+      continue;
+    }
+    if (c === "$" && text[k + 1] === "(") {
+      k = endOfParen(text, k + 2, esc, depth);
+      continue;
+    }
+    if (c === "`" && esc === "\\") {
+      const e = text.indexOf("`", k + 1);
+      if (e < 0) return -1;
+      k = e + 1;
+      continue;
+    }
+    k += 1;
+  }
+  return -1;
+}
+function readSingle(text, i) {
+  const close = text.indexOf("'", i + 1);
+  if (close < 0) return OPEN;
+  const body = text.slice(i + 1, close);
+  return { end: close + 1, exact: plain(body), lenient: plain(bare(body)) };
+}
+function readDouble(text, open, bash) {
+  const close = endOfDouble(text, open, bash ? "\\" : "`", 0);
+  if (close < 0) return OPEN;
+  const body = text.slice(open + 1, close);
+  return { end: close + 1, exact: plain(bash ? body : decodePsDouble(body)), lenient: plain(bare(body)) };
+}
+function readAnsiC(text, i) {
+  let k = i + 2;
+  while (k < text.length && text[k] !== "'") k += text[k] === "\\" ? 2 : 1;
+  if (k >= text.length) return OPEN;
+  const body = text.slice(i + 2, k);
+  return { end: k + 1, exact: plain(decodeAnsiC(body)), lenient: plain(bare(decodeAnsiC(body) ?? body)) };
+}
+function readHereString(text, i) {
+  const quote = text[i + 1];
+  if (text[i] !== "@" || quote !== "'" && quote !== '"') return null;
+  let nl = i + 2;
+  while (text[nl] === " " || text[nl] === "	") nl += 1;
+  if (text[nl] === "\r") nl += 1;
+  if (text[nl] !== "\n") return null;
+  const close = text.indexOf(`
+${quote}@`, nl);
+  if (close < 0) return OPEN;
+  const body = text.slice(nl + 1, close).replace(/\r$/, "");
+  return { end: close + 3, exact: plain(quote === '"' && body.includes("$") ? null : body), lenient: plain(bare(body)) };
+}
+function readEscape(text, i) {
+  const next = i + 1 < text.length ? text[i + 1] : null;
+  return { end: i + 2, exact: next === null ? null : plain(next), lenient: next === null ? null : plain(/['"\\]/.test(next) ? "" : next) };
+}
+function followsHeredocMark(text, start) {
+  let j = start;
+  while (j > 0 && (text[j - 1] === " " || text[j - 1] === "	")) j -= 1;
+  return HEREDOC_MARK.test(text.slice(Math.max(0, j - 3), j));
+}
+function readPiece(text, i, first, bash) {
+  const c = text[i];
+  if (c === "'") return readSingle(text, i);
+  if (c === '"') return readDouble(text, i, bash);
+  if (bash && c === "$" && text[i + 1] === '"') return readDouble(text, i + 1, bash);
+  if (bash && c === "$" && text[i + 1] === "'") return readAnsiC(text, i);
+  if (!bash && c === "@" && (first || "=:,".includes(text[i - 1]))) {
+    const here = readHereString(text, i);
+    if (here) return here;
+  }
+  if (bash && c === "\\") return readEscape(text, i);
+  return null;
+}
+function joinSplitWords(input, tool, mode = {}) {
+  if (typeof input !== "string") return input;
+  const bash = tool !== "PowerShell";
+  const text = bash ? input : input.replace(CURLY_SINGLE, "'").replace(CURLY_DOUBLE, '"');
+  if (!/['"\\]/.test(text)) return text;
+  const out = [];
+  const n = text.length;
+  let i = 0;
+  let opens = 0;
+  while (i < n) {
+    if (SPLIT_BREAK.test(text[i])) {
+      out.push(text[i]);
+      i += 1;
+      continue;
+    }
+    const start = i;
+    let exact = followsHeredocMark(text, start) ? null : "";
+    let lenient = exact;
+    let touched = false;
+    let apartAfter = false;
+    while (i < n && !SPLIT_BREAK.test(text[i])) {
+      const at = i;
+      const piece = readPiece(text, at, at === start, bash);
+      if (piece === null) {
+        const ch = plain(text[at]);
+        exact = exact === null || ch === null ? null : exact + ch;
+        lenient = lenient === null || ch === null ? null : lenient + ch;
+        i += 1;
+        continue;
+      }
+      touched = true;
+      if (piece.end < 0) {
+        exact = null;
+        lenient = null;
+        opens += 1;
+        if (opens > OPEN_LIMIT) {
+          i = n;
+          break;
+        }
+        i = at + 1;
+        continue;
+      }
+      exact = exact === null || piece.exact === null ? null : exact + piece.exact;
+      lenient = lenient === null || piece.lenient === null ? null : lenient + piece.lenient;
+      i = piece.end;
+      const leadingQuote = at === start && (text[at] === "'" || text[at] === '"');
+      if (mode.apart && !bash && leadingQuote && i < n && !SPLIT_BREAK.test(text[i])) {
+        apartAfter = true;
+        break;
+      }
+    }
+    const value = exact ?? lenient;
+    out.push(!touched || value === null ? text.slice(start, Math.min(i, n)) : value);
+    if (apartAfter) out.push(" ");
+  }
+  return out.join("");
+}
+function keepEscapedDash(text) {
+  return text.replace(/`\r?\n/g, " ").replace(/`([\w.\-])/g, "$1").replace(/`./g, "");
+}
+function splitViews(command, joined, tool) {
+  const ps = tool === "PowerShell";
+  const texts = ps ? [command, joined, keepEscapedDash(command)] : [command, joined];
+  const modes = ps ? [{}, { apart: true }] : [{}];
+  const views = texts.flatMap((text) => modes.map((mode) => joinSplitWords(text, tool, mode)));
+  return [.../* @__PURE__ */ new Set([...views, ...programAndDashViews(views, ps)])];
+}
+var EXE_WORD = /(?<=^|[\s;&|(){}`'"\\/])(git|docker|rm|dd|truncate)\.exe(?=[\s;&|<>(){}`'"]|$)/gi;
+var DASH_LOOKALIKE_PARAM = /(?<=[\s(;|&{,])[–—―](?=[A-Za-z])/g;
+function programAndDashViews(views, ps) {
+  const out = [];
+  for (const view of views) {
+    const dashed = ps ? view.replace(DASH_LOOKALIKE_PARAM, "-") : view;
+    for (const text of dashed === view ? [view] : [view, dashed]) {
+      const bare2 = /\.exe/i.test(text) ? text.replace(EXE_WORD, (_, word) => word.toLowerCase()) : text;
+      if (bare2 !== view) out.push(bare2);
+      if (text !== view) out.push(text);
+    }
+  }
+  return out;
+}
+var SEGMENT_HINT = new RegExp(["fabric", "capacit", "dataAccessRoles", ...BACKSTOP.map((p) => p.need)].filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i");
 function matchSegmentRow(part) {
   const lower = part.toLowerCase();
   for (const p of BACKSTOP) {
@@ -1311,6 +1855,169 @@ function namesSegmentCall(command, tool) {
   }
   return null;
 }
+var DB_CLI = /(?<![\w.-])(?:Invoke-)?(?:psql|mysql|mariadb|sqlite3|sqlcmd|neonctl)(?:\.exe)?(?![\w-])/i;
+var DB_ANY = /psql|mysql|mariadb|sqlite3|sqlcmd|neonctl|dropdb/i;
+var DB_ADMIN_DROP = /(?<![\w.-])(?:dropdb(?:\.exe)?(?![\w-])|(?:mysqladmin|mariadb-admin)(?:\.exe)?(?![\w-])[^\n;&|]{0,200}\s["']?drop\b)/i;
+var DB_CD_WORD = /(?<![\w.-])(?:cd|pushd|chdir|sl|Set-Location|Push-Location)(?=[\s;&|)]|$|\.\.)|\benv\b[^;&|\n]{0,80}\s-C|--chdir/i;
+var DB_DROP = /\b(?:DROP\s+(?:TABLES?|DATABASE|SCHEMA)\b|TRUNCATE(?:\s+(?!-)[\w"`[]|(?=["`[])))/i;
+function stripBlockComments(sql, mode) {
+  let out = "";
+  let at = 0;
+  for (; ; ) {
+    const open = sql.indexOf("/*", at);
+    if (open < 0) return out + sql.slice(at);
+    out += sql.slice(at, open);
+    const keep2 = mode === "bang" && sql[open + 2] === "!";
+    let depth = 1;
+    let i = open + 2;
+    for (; i < sql.length; i += 1) {
+      if (mode === "nested" && sql[i] === "/" && sql[i + 1] === "*") {
+        depth += 1;
+        i += 1;
+      } else if (sql[i] === "*" && sql[i + 1] === "/") {
+        depth -= 1;
+        i += 1;
+        if (depth === 0) break;
+      }
+    }
+    if (depth !== 0) return out + " " + sql.slice(open + 2);
+    out += keep2 ? " " + sql.slice(open + 3, i - 1) + " " : " ";
+    at = i + 1;
+  }
+}
+function hasDbDrop(sql) {
+  if (DB_DROP.test(sql)) return true;
+  if (!sql.includes("/*")) return false;
+  return ["plain", "nested", "bang"].some((mode) => DB_DROP.test(stripBlockComments(sql, mode)));
+}
+var DB_DROP_PATTERN = "DB drop inside a DB CLI call (DROP TABLE, DROP DATABASE, DROP SCHEMA, TRUNCATE)";
+var DB_FILE_PATTERN = "DB CLI call that reads a SQL file with a drop, or a file the guard cannot read";
+var DB_FILE_MAX = 1048576;
+var DB_FILE_FLAGS = {
+  // getopt: `-f x`, `-fx`, `-1f x` and `-Xf x` all read a file. `-F` (field separator) stays out: the match is case-sensitive.
+  // A quoted flag (`"-f" x`) and a long-option prefix (`--fil=x`) read a file too.
+  // Only the psql short options that take no argument may stand before the f: `-Ufrank` is user "frank", not a file flag.
+  psql: /\s["']?(?:-[aAbeEHnqsStxXwWlz01]*f|--fil(?:e)?)["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  // A sqlcmd list may quote each name: `-i "a.sql","b.sql"`.
+  sqlcmd: /\s["']?(?:-[Ii]nput[Ff]ile|--input-file|-i)["']?(?:=|\s*)("[^"]*"(?:,"[^"]*")*|'[^']*'(?:,'[^']*')*|[^\s;&|<>]+)/g,
+  sqlite3: /\s["']?-init["']?(?:=|\s+)("[^"]*"|'[^']*'|[^\s;&|<>]+)/g,
+  // PowerShell parameters ignore case and take any unique prefix: -InputFile, -INPUTFILE, -Inp.
+  "invoke-sqlcmd": /\s["']?-inp(?:u(?:t(?:f(?:i(?:l(?:e)?)?)?)?)?)?["']?(?:=|\s*)("[^"]*"|'[^']*'|[^\s;&|<>]+)/gi
+};
+var DB_CLI_ALL = new RegExp(DB_CLI.source, "gi");
+var DB_FILE_REDIRECT = /(?<!<)<>?(?![<(&])\s*("[^"]*"|'[^']*'|[^\s;&|<>]+)/g;
+var DB_FILES_MAX = 8;
+function dbFileAsks(arg, afterCd, budget) {
+  const name = arg.replace(/^["']|["']$/g, "").trim();
+  if (name === "-") return false;
+  if (name === "") return true;
+  if (/[$%`*?]/.test(name)) return true;
+  if (afterCd && !/^(?:[a-zA-Z]:|[\\/]|~)/.test(name)) return true;
+  if (/^[\\/]{2}/.test(name)) return true;
+  if (process.platform === "win32" && /^\/(?![a-zA-Z]\/)/.test(name)) return true;
+  try {
+    let file = name.replace(/^~(?=[\\/])/, homedir3());
+    if (process.platform === "win32") file = file.replace(/^\/([a-zA-Z])\//, "$1:/");
+    if (budget.names.has(file)) return false;
+    budget.names.add(file);
+    if (budget.names.size > DB_FILES_MAX) return true;
+    const info = statSync(file);
+    budget.bytes += info.size;
+    if (!info.isFile() || info.size > DB_FILE_MAX || budget.bytes > 2 * DB_FILE_MAX) return true;
+    const bytes = readFileSync(file);
+    if (bytes.includes(0)) return true;
+    return hasDbDrop(bytes.toString("utf8"));
+  } catch {
+    return true;
+  }
+}
+function blankQuoted(text, ps, state) {
+  const esc = ps ? "`" : "\\";
+  let out = "";
+  let open = "";
+  let ansi = false;
+  const done = () => {
+    if (state) state.unbalanced = open !== "";
+    return out;
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (!open) {
+      if (c === esc && i + 1 < text.length) {
+        out += c + text[i + 1];
+        i += 1;
+      } else {
+        if (c === '"' || c === "'") {
+          open = c;
+          ansi = !ps && c === "'" && text[i - 1] === "$";
+        }
+        out += c;
+      }
+    } else if (c === open) {
+      open = "";
+      ansi = false;
+      out += c;
+    } else if (c === esc && (open === '"' || ansi) && i + 1 < text.length) {
+      out += "  ";
+      i += 1;
+    } else {
+      out += " ";
+    }
+  }
+  return done();
+}
+function dbFileScan(view, orig, redirects, budget, linesOnly = false) {
+  const bounds = [];
+  let from = 0;
+  for (const cut of view.matchAll(linesOnly ? /\r?\n/g : /\r?\n|;|&&|\|\||\|/g)) {
+    bounds.push([from, cut.index]);
+    from = cut.index + cut[0].length;
+  }
+  bounds.push([from, view.length]);
+  const firstCd = view.search(DB_CD_WORD);
+  const hit = (m, at, afterCd, isRedirect, sqlcmd) => {
+    const stop = at + (m.index ?? 0) + m[0].length;
+    const arg = orig.slice(stop - m[1].length, stop);
+    if (isRedirect && redirects === "path" && (m[0].startsWith("<>") || !/[\\/~$]|\.sql(?!\w)/i.test(arg))) return false;
+    return (sqlcmd && !isRedirect ? arg.split(",") : [arg]).some((f) => dbFileAsks(f, afterCd, budget));
+  };
+  for (const [a, b] of bounds) {
+    const seg = view.slice(a, b);
+    const words = [...seg.matchAll(DB_CLI_ALL)];
+    if (words.length === 0) continue;
+    const afterCd = firstCd >= 0 && firstCd < a + (words[0].index ?? 0);
+    for (const m of seg.matchAll(DB_FILE_REDIRECT)) if (hit(m, a, afterCd, true, false)) return true;
+    const seen = /* @__PURE__ */ new Set();
+    for (const word of words) {
+      const program = word[0].toLowerCase().replace(/\.exe$/, "");
+      const re = DB_FILE_FLAGS[program];
+      if (!re || seen.has(program)) continue;
+      seen.add(program);
+      const start = a + (word.index ?? 0);
+      for (const m of view.slice(start, b).matchAll(re)) if (hit(m, start, afterCd, false, program.endsWith("sqlcmd"))) return true;
+    }
+  }
+  return false;
+}
+function namesDbDrop(command, tool) {
+  if (typeof command !== "string" || !DB_ANY.test(command)) return null;
+  const text = tool === "PowerShell" ? command : blankDocHeredocBody(command);
+  const joinContinuations = (s) => s.replace(/[\\`]\r?\n/g, " ");
+  const joined = joinContinuations(text);
+  if (DB_ADMIN_DROP.test(text) || DB_ADMIN_DROP.test(joined)) return DB_DROP_PATTERN;
+  if (!DB_CLI.test(text)) return null;
+  if (hasDbDrop(text) || hasDbDrop(joined)) return DB_DROP_PATTERN;
+  const budget = { names: /* @__PURE__ */ new Set(), bytes: 0 };
+  const ps = tool === "PowerShell";
+  for (const t of /* @__PURE__ */ new Set([joinContinuations(uncommented(text, tool)), joined])) {
+    const state = { unbalanced: false };
+    const view = blankQuoted(t, ps, state);
+    if (dbFileScan(view, t, "all", budget) || dbFileScan(t, t, "path", budget)) return DB_FILE_PATTERN;
+    if (state.unbalanced && dbFileScan(t, t, "all", budget, true)) return DB_FILE_PATTERN;
+  }
+  return null;
+}
+var PS_HERE_OPENER = /@['"](?:[^\S\r\n]|\u0085)*\r?\n/y;
 function uncommented(text, tool = "Bash") {
   const ps = tool === "PowerShell";
   const escape = ps ? "`" : "\\";
@@ -1326,7 +2033,8 @@ function uncommented(text, tool = "Bash") {
         out += " ";
         continue;
       }
-      if (c === "@" && /^@['"]\r?\n/.test(text.slice(i, i + 4))) {
+      PS_HERE_OPENER.lastIndex = i;
+      if (c === "@" && PS_HERE_OPENER.test(text)) {
         const quote = text[i + 1];
         const close = text.indexOf(`
 ${quote}@`, i + 2);
@@ -1352,7 +2060,8 @@ ${quote}@`, i + 2);
 function classifySegments(view, tool, parse = parseExecutable) {
   try {
     for (const seg of parse(normalizeEscapes(view, tool)).segments) {
-      for (const p of SEGMENT_PATTERNS) if (p.re.test(seg)) return p.name;
+      const lower = seg.toLowerCase();
+      for (const p of SEGMENT_PATTERNS) if ((!p.need || lower.includes(p.need)) && p.re.test(seg)) return p.name;
     }
     const text = normalizeEscapes(view, tool);
     const evened = (run, at, all) => /["']/.test(all[at + run.length] ?? "") ? run + run : run;
@@ -1392,7 +2101,8 @@ function classifyInterpreterSegments(segments, tool) {
     for (const p of [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS]) if (p.re.test(dequoted)) return p.name;
     const payload = afterExecFlag(dequoted);
     if (payload !== null) {
-      for (const p of SEGMENT_PATTERNS) if (p.re.test(payload)) return p.name;
+      const lowerPayload = payload.toLowerCase();
+      for (const p of SEGMENT_PATTERNS) if ((!p.need || lowerPayload.includes(p.need)) && p.re.test(payload)) return p.name;
     }
     if (payload !== null && splitCommand(payload).some((s) => isOutwardEasCommand(s, tool, splitCommand))) return EAS_PATTERN;
   }
@@ -1402,10 +2112,10 @@ var REDIR_OPS = String.raw`&>>?|<<<|>>|>\||>&|<&|<>|>(?!\()|(?<!<)<(?![<(])`;
 var redirectRegex = (tool) => {
   const ps = tool === "PowerShell";
   const quoted = (ps ? PS_QUOTED : BASH_QUOTED).source;
-  const plain = ps ? String.raw`(?:[^\s;&|<>()'"\x60$]|\$(?![({]))` : String.raw`(?:[^\s;&|<>()'"\\\x60$]|\$(?![({]))`;
+  const plain2 = ps ? String.raw`(?:[^\s;&|<>()'"\x60$]|\$(?![({]))` : String.raw`(?:[^\s;&|<>()'"\\\x60$]|\$(?![({]))`;
   const fd = String.raw`(?:(?<![^\s;&|(])${ps ? String.raw`(?:\d+|\*)` : String.raw`(?:\d+|\{\w+\})`})?`;
   const subst = String.raw`\$\((?:[^()]|\([^()]*\)){0,300}\)|\$\{[^{}\s]*\}` + (ps ? "" : "|`[^`]{0,300}`");
-  return new RegExp(`(${quoted})|${fd}(?:${REDIR_OPS})[ \\t]*(?=((?:${quoted}|${subst}|${plain})+))\\2(?![$\\x60(])`, "g");
+  return new RegExp(`(${quoted})|${fd}(?:${REDIR_OPS})[ \\t]*(?=((?:${quoted}|${subst}|${plain2})+))\\2(?![$\\x60(])`, "g");
 };
 var REDIRECT_RES = { Bash: redirectRegex("Bash"), PowerShell: redirectRegex("PowerShell") };
 var heredocRegex = (tool) => {
@@ -1427,34 +2137,119 @@ var GUARDED_VERBS = [
   [/\bgit\b/i, /\b(?:reset|clean|push|checkout|restore|switch|branch|worktree|submodule|rebase|stash|update-ref|reflog|gc|filter-branch|filter-repo)\b/i],
   [/\bdocker(?:-compose)?\b/i, /\b(?:prune|rm|rmi|down)\b/i],
   [/\b(?:az|fab|curl|irm|iwr)(?:\.exe|\.cmd)?\b|\bInvoke-\w+|\b(?:Suspend|Resume|Update|Remove)-AzFabricCapacity\b/i, /capacit|dataAccessRoles/i],
-  [EAS_WORD]
+  [EAS_WORD],
+  // Card reaper-apply-guard: the worktree reaper applied, a start of its task, and its wrapper script.
+  [/reap-worktrees/i, /--apply/i],
+  [/\bschtasks\b/i, /CCv3-Worktree-Reaper/i],
+  [/Start-ScheduledTask/i, /CCv3-Worktree-Reaper/i],
+  [/scheduled-worktree-reaper/i]
 ];
-function unparsedRedirect(bare) {
+var RAW_ONLY = [/(?:>|of=)\s*\/dev\/(?:sd|nvme|disk|hd)/i, /\[(?:System\.)?IO\.Directory\]::Delete/i];
+function namesGuardedVerb(command, tool) {
+  const joined = normalizeEscapes(command, tool);
+  return [command, joined, ...splitViews(command, joined, tool)].some((view) => GUARDED_VERBS.some((words) => words.every((w) => w.test(view))) || RAW_ONLY.some((p) => p.test(view)));
+}
+function unparsedRedirect(bare2) {
   let found = false;
-  bare.replace(UNPARSED_REDIRECT_RE, (m, quoted) => {
+  bare2.replace(UNPARSED_REDIRECT_RE, (m, quoted) => {
     if (quoted === void 0) found = true;
     return m;
   });
-  if (!found || !GUARDED_VERBS.some((words) => words.every((w) => w.test(bare)))) return null;
+  if (!found || !GUARDED_VERBS.some((words) => words.every((w) => w.test(bare2)))) return null;
   return "unparsed redirect target";
 }
-function classifyDestructive(command, depth = 0, tool = "Bash") {
+function classifyDestructive(command, depth = 0, tool = "Bash", heredocs = true) {
+  if (depth > 0) return readCommand(command, depth, tool, heredocs);
+  return readUnderDeadline(command, () => readCommand(command, depth, tool, heredocs));
+}
+var DEADLINE_MIN_CHARS = 1e4;
+var deadlineMs = 3e3;
+var underDeadline = false;
+var DEADLINE_PATTERN = "command too slow to read";
+function readUnderDeadline(command, read, always = false) {
+  if (underDeadline || typeof command !== "string" || command.length < DEADLINE_MIN_CHARS && !always) return read();
+  underDeadline = true;
+  try {
+    return runWithTimeout(read);
+  } finally {
+    underDeadline = false;
+  }
+}
+var READ_SLOT = "__ccv3ClassifierRead";
+var runReadScript;
+function runWithTimeout(read) {
+  const slots = globalThis;
+  const before = slots[READ_SLOT];
+  slots[READ_SLOT] = read;
+  runReadScript ??= new Script(`globalThis.${READ_SLOT}()`);
+  try {
+    return runReadScript.runInThisContext({ timeout: deadlineMs });
+  } catch (err) {
+    if (err?.code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw err;
+    return DEADLINE_PATTERN;
+  } finally {
+    slots[READ_SLOT] = before;
+  }
+}
+function readCommand(command, depth, tool, heredocs) {
   let hit = null;
   let failed = null;
+  if (depth === 0) lineDeadline = 0;
+  if (depth === 0) payloadMemo.clear();
+  if (depth > 0 && lineDeadline && performance.now() > lineDeadline) return LINE_BUDGET_PATTERN;
+  const overBar = depth === 0 && typeof command === "string" && command.length > HEREDOC_SIZE_BAR && /<<(?!<)/.test(command);
+  if (depth === 0) wholeCommandOverBar = overBar;
+  if (depth === 0) wholeCommandStart = performance.now();
   try {
-    hit = classifyShell(command, depth, tool);
+    hit = classifyShell(command, depth, tool, heredocs);
   } catch (err) {
     failed = parseErrorPattern(err);
   }
   if (hit || typeof command !== "string") return hit ?? failed;
-  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? failed;
-  return namesSegmentCall(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? failed;
+  if (depth > 0) return classifyUncommented(command, tool, failed, depth) ?? (heredocs ? classifyNeutralized(command, tool, failed, depth) : null) ?? failed;
+  return namesSegmentCall(command, tool) ?? namesDbDrop(command, tool) ?? (namesOutwardEas(command) ? EAS_PATTERN : null) ?? classifyUncommented(command, tool, failed) ?? (heredocs ? classifyNeutralized(command, tool, failed) : null) ?? failed ?? (overBar && namesGuardedVerb(command, tool) ? BIG_HEREDOC_PATTERN : null) ?? namesLineCall(command, tool);
 }
-function classifyUncommented(command, tool, failed, depth = 0) {
-  const bare = uncommented(command, tool);
-  if (bare === command) return null;
+var LOST_STATE_HINTS = [[/(?<!<)<<(?!<)/], [/\bcase\b/, /\besac\b/], [/\$'(?:[^'\\]|\\[\s\S])*\\'/]];
+var lostState = (text) => LOST_STATE_HINTS.some((all) => all.every((w) => w.test(text)));
+var LINE_DEADLINE_MS = 2500;
+var LINE_BUDGET_PATTERN = "command too large to read line by line";
+function namesLineCall(command, tool) {
+  if (wholeCommandOverBar || tool === "PowerShell") return null;
+  const joined = normalizeEscapes(command, tool);
+  if (!lostState(joined)) return null;
+  const text = blankDocHeredocBody(command);
+  const whole = normalizeEscapes(text, tool);
+  const lines = /* @__PURE__ */ new Set([...text.split("\n"), ...whole.split("\n")]);
+  lines.delete(command);
+  lines.delete(whole);
+  const stopAt = wholeCommandStart + LINE_DEADLINE_MS;
+  lineDeadline = stopAt;
   try {
-    return classifyShell(bare, depth, tool);
+    for (const line of lines) {
+      if (line.length > HEREDOC_SIZE_BAR) return LINE_BUDGET_PATTERN;
+      const hit = classifyDestructive(line, 1, tool, false);
+      if (hit) return hit;
+    }
+    return null;
+  } finally {
+    lineDeadline = 0;
+  }
+}
+function classifyNeutralized(command, tool, failed, depth = 0) {
+  if (tool === "PowerShell" || wholeCommandOverBar) return null;
+  const bare2 = neutralizeHeredocBodies(command);
+  if (bare2 === command) return null;
+  try {
+    return classifyShell(bare2, depth, tool, false) ?? classifyUncommented(bare2, tool, failed, depth, false);
+  } catch (err) {
+    return failed ?? parseErrorPattern(err);
+  }
+}
+function classifyUncommented(command, tool, failed, depth = 0, heredocs = true) {
+  const bare2 = uncommented(command, tool);
+  if (bare2 === command) return null;
+  try {
+    return classifyShell(bare2, depth, tool, heredocs);
   } catch (err) {
     return failed ?? parseErrorPattern(err);
   }
@@ -1465,31 +2260,40 @@ function parseErrorPattern(err) {
   const cause = error.message.slice(error.message.lastIndexOf("/: ") + 1).replace(/^: /, "").slice(-60);
   return `${PARSE_ERROR_PREFIX} (${error.name}: ${cause})`;
 }
-function classifyShell(command, depth, tool) {
-  const hit = classifyText(command, depth, tool);
+function classifyShell(command, depth, tool, heredocs = true) {
+  const hit = classifyText(command, depth, tool, heredocs);
   if (hit || typeof command !== "string") return hit;
   const joined = normalizeEscapes(command, tool);
-  const variants = [.../* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)])];
+  const oldVariants = /* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)]);
+  const variants = [.../* @__PURE__ */ new Set([...oldVariants, ...splitViews(command, joined, tool)])];
   for (const text of variants.slice(1)) {
-    const joinedHit = classifyText(text, depth, tool);
+    const joinedHit = classifyText(text, depth, tool, heredocs);
     if (joinedHit) return joinedHit;
   }
   if (!/[<>]/.test(command)) return null;
   let lastBare = command;
+  const joinBares = [];
   for (const text of variants) {
-    const bare = stripRedirects(text, tool);
-    if (bare === text) continue;
-    lastBare = bare;
-    const bareHit = classifyText(bare, depth, tool);
+    const bare2 = stripRedirects(text, tool);
+    if (bare2 === text) continue;
+    if (oldVariants.has(text)) lastBare = bare2;
+    else joinBares.push(bare2);
+    const bareHit = classifyText(bare2, depth, tool, heredocs);
     if (bareHit) return bareHit;
   }
-  return unparsedRedirect(lastBare);
+  const unparsed = unparsedRedirect(lastBare);
+  if (unparsed) return unparsed;
+  for (const bare2 of joinBares) {
+    const hit2 = unparsedRedirect(bare2);
+    if (hit2) return hit2;
+  }
+  return null;
 }
 function classifyQuotesKept(command, tool = "Bash") {
   if (!command || typeof command !== "string") return null;
   const patterns = tool === "PowerShell" ? [...DESTRUCTIVE_PATTERNS, ...POWERSHELL_PATTERNS] : DESTRUCTIVE_PATTERNS;
   const joined = normalizeEscapes(command, tool);
-  for (const text of /* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool)])) {
+  for (const text of /* @__PURE__ */ new Set([command, joined, spaceJoined(command, tool), ...splitViews(command, joined, tool)])) {
     const scan = normalizeGitGlobalOptions(normalizeGitWrappers(text));
     for (const p of patterns) if (p.re.test(scan)) return p.name;
     for (const mark of [";", " "]) {
@@ -1499,7 +2303,15 @@ function classifyQuotesKept(command, tool = "Bash") {
   }
   return null;
 }
-function classifyText(command, depth, tool) {
+var payloadMemo = /* @__PURE__ */ new Map();
+function readPayload(text, depth, tool, heredocs) {
+  const key = `${depth}\0${tool}\0${heredocs ? 1 : 0}\0${text}`;
+  if (payloadMemo.has(key)) return payloadMemo.get(key) ?? null;
+  const hit = classifyDestructive(text, depth, tool, heredocs);
+  payloadMemo.set(key, hit);
+  return hit;
+}
+function classifyText(command, depth, tool, heredocs = true) {
   if (!command || typeof command !== "string") return null;
   if (wrapperForcePush(command)) return "git push --force";
   let scan = normalizeGitGlobalOptions(normalizeGitWrappers(stripQuotedStrings(command, tool)));
@@ -1517,11 +2329,12 @@ function classifyText(command, depth, tool) {
     const interpHit = classifyInterpreterSegments(segments.filter((_, i) => wrapped[i] === null), tool);
     if (interpHit) return interpHit;
     const payloads = [
-      ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }] : []),
-      ...substitutions.map((s) => ({ text: s, tool }))
+      ...wrapped.flatMap((w) => w ? [{ text: w.payload, tool: w.shell === "powershell" ? "PowerShell" : tool }, ...w.alt && w.alt !== w.payload ? [{ text: w.alt, tool }] : []] : []),
+      ...substitutions.map((s) => ({ text: s, tool })),
+      ...iexPayloads(segments, tool).map((text) => ({ text, tool }))
     ];
     for (const payload of payloads) {
-      const inner = classifyDestructive(payload.text, depth + 1, payload.tool);
+      const inner = readPayload(payload.text, depth + 1, payload.tool, heredocs);
       if (inner) return inner;
     }
   }
@@ -1543,7 +2356,7 @@ var OVERRIDE_IGNORED_NOTE = "A typed SKIP_ override is ignored in an unattended 
 
 // src/shared/scoped-cleanup.ts
 import { execFileSync } from "child_process";
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
+import { lstatSync, readdirSync, readFileSync as readFileSync2, realpathSync, statSync as statSync2 } from "fs";
 import { tmpdir } from "os";
 import * as nodePath from "path";
 var BASH_RM = /^rm[ \t]+(?:-rf|-fr|-r[ \t]+-f|-f[ \t]+-r)[ \t]+(?:'([^']*)'|"([^"]*)"|([^\s'"]+))$/;
@@ -1554,10 +2367,10 @@ var SESSION_ID2 = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
 function bashRmPath(command) {
   const m = BASH_RM.exec(command);
   if (!m) return null;
-  const [, single, double, bare] = m;
-  if (bare !== void 0 && bare.includes("\\")) return null;
+  const [, single, double, bare2] = m;
+  if (bare2 !== void 0 && bare2.includes("\\")) return null;
   if (double !== void 0 && /\\[\\$`"]|\\$/.test(double)) return null;
-  return single ?? double ?? bare ?? null;
+  return single ?? double ?? bare2 ?? null;
 }
 function powershellPath(command) {
   const head = PS_HEAD.exec(command);
@@ -1707,8 +2520,8 @@ function realOf(p, ctx) {
 function readSmall(p) {
   if (kindOf(p) !== "file") return null;
   try {
-    if (statSync(p).size > 4096) return null;
-    const text = readFileSync(p, "utf8");
+    if (statSync2(p).size > 4096) return null;
+    const text = readFileSync2(p, "utf8");
     return text.includes("\0") ? null : text;
   } catch {
     return null;
@@ -1862,6 +2675,72 @@ function dialectsFor(tool) {
   return tool && SHELL_TOOLS.get(tool)?.dialects || ["Bash"];
 }
 
+// src/shared/guard-deadline.ts
+import { writeSync } from "fs";
+import { Script as Script2 } from "vm";
+var GUARD_DEADLINE_MS = {
+  "destructive-command-guard": 45e3,
+  "pre-pr-gate": 12e3,
+  "file-claims": 7e3,
+  "commit-preflight": 3500,
+  "dc-config-guard": 3500,
+  "explore-to-scout": 3500,
+  "no-haiku-enforcer": 3500,
+  "plan-mode-approval-gate": 3500,
+  "rule-router": 3500,
+  "scan-scope-guard": 3500
+};
+function leftMs(guard) {
+  return Math.max(0, Math.floor(GUARD_DEADLINE_MS[guard] - process.uptime() * 1e3));
+}
+function lateReason(guard, decision = "deny") {
+  const lead = decision === "deny" ? "BLOCKED" : "CHECK NOT FINISHED";
+  return `${lead} (${guard}): the check did not finish inside its time limit of ${GUARD_DEADLINE_MS[guard] / 1e3} s, so this call is not cleared. A busy machine can cause it. Run it again.`;
+}
+function answerLate(guard, input, decision) {
+  const chosen = decision ?? (overrideLocked(input ?? {}) ? "deny" : "ask");
+  writeSync(1, `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: chosen, permissionDecisionReason: lateReason(guard, chosen) } })}
+`);
+  logGuardDecision(guard, { session_id: input?.session_id, tool_name: input?.tool_name, tool: input?.tool, agent_id: input?.agent_id }, chosen, "time limit");
+  process.exit(0);
+}
+var SLOT = "__ccv3GuardRun";
+var script;
+function checkInTime(ms, work) {
+  const slots = globalThis;
+  const before = slots[SLOT];
+  let out = null;
+  slots[SLOT] = () => {
+    out = { value: work() };
+  };
+  script ??= new Script2(`globalThis.${SLOT}()`);
+  try {
+    script.runInThisContext({ timeout: Math.max(1, Math.floor(ms)) });
+  } catch (err) {
+    if (err?.code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw err;
+  } finally {
+    slots[SLOT] = before;
+  }
+  return out;
+}
+function decideInTime(guard, work, late) {
+  const ms = leftMs(guard);
+  if (ms < 1) return late();
+  const real = console.log;
+  const held = [];
+  console.log = (...args) => {
+    held.push(args);
+  };
+  let done = null;
+  try {
+    done = checkInTime(ms, work);
+  } finally {
+    console.log = real;
+    for (const args of held) real(...args);
+  }
+  if (!done && held.length === 0) late();
+}
+
 // src/destructive-command-guard.ts
 var HOOK = "destructive-command-guard";
 var UNREADABLE_PATTERN = "unreadable command text";
@@ -1872,21 +2751,23 @@ function decide(command, input, env = process.env, scopedDeps) {
   const locked = overrideLocked(input, env);
   const overridden = typedOverride && !locked;
   const ignored = typedOverride && locked ? { overrideIgnored: true } : {};
-  let pattern = null;
   const toolName = input.tool_name || input.tool;
-  const scanned = toolName === "Bash" ? blankDocHeredocBody(command) : command;
-  for (const dialect of dialectsFor(toolName)) {
-    pattern = classifyDestructive(scanned, 0, dialect);
-    if (pattern) break;
-  }
-  if (!pattern && mayRunUnderCmd(toolName)) {
+  const pattern = readUnderDeadline(command, () => {
+    let found = null;
+    const scanned = toolName === "Bash" ? blankDocHeredocBody(command) : command;
     for (const dialect of dialectsFor(toolName)) {
-      if (stripQuotedStrings(scanned, dialect) === scanned) continue;
-      pattern = classifyQuotesKept(scanned, dialect);
-      if (pattern) break;
+      found = classifyDestructive(scanned, 0, dialect);
+      if (found) break;
     }
-  }
-  if (!pattern && namesOutwardEas(command)) pattern = EAS_PATTERN;
+    if (!found && mayRunUnderCmd(toolName)) {
+      for (const dialect of dialectsFor(toolName)) {
+        if (stripQuotedStrings(scanned, dialect) === scanned) continue;
+        found = classifyQuotesKept(scanned, dialect);
+        if (found) break;
+      }
+    }
+    return found ?? (namesOutwardEas(command) ? EAS_PATTERN : null);
+  }, dialectsFor(toolName).length > 1);
   if (overridden) return pattern ? { decision: "allow", pattern, override: true } : { decision: "allow" };
   if (!pattern) return { decision: "allow", ...ignored };
   const scoped = SCOPED_PATTERNS.has(pattern) ? scopedCleanupKind(command, input, scopedDeps) : null;
@@ -1925,6 +2806,9 @@ async function main() {
     console.log("{}");
     return;
   }
+  decideInTime(HOOK, () => judge(input), () => answerLate(HOOK, input));
+}
+function judge(input) {
   const shell = readShellCommand(input);
   if (shell.kind === "not-shell") {
     console.log("{}");

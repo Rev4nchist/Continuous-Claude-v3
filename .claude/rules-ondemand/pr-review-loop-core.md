@@ -7,6 +7,7 @@ Read the matching section of the full rule with the Read tool BEFORE the open, t
 ## Decisions this page settles
 
 - The review pick is Dave's tap. Call `pr_checkpoint {pr, body}`. It returns his question: ask it with AskUserQuestion word for word, then call `pr_checkpoint` again with the same arguments. Never write your own review question. Never add a `review:` label by hand.
+- At HIGH and CRITICAL the pick screen also has "No review, land when READY ($0)": one tap records the none pick and Dave's Land decision for that head, and `ship-ask.mjs land --pr <N> --json` then asks nothing. Never write that decision yourself.
 - Below risk band HIGH the recommended pick is none (no bot review). The tool sets the recommendation, and most HIGH PRs get none too. Only his tap records a pick. Do not ask him "which review?" in chat.
 - Post a plain `@coderabbitai review` only when the `pr_watch` line says a round is left or Dave allowed round N, and never when the free-slot queue holds the PR. A paid round needs Dave's priced tap on the Paid round question. Post it only with `node scripts/github/cr-paid.mjs post --pr N`, never by hand.
 - Only Dave merges. Land only after his Land tap, with `pwsh -File scripts/github/land-pr.ps1 -Pr <N>`. Say "ready" only when `node scripts/github/review-status.mjs <N>` prints READY.
@@ -16,7 +17,9 @@ Read the matching section of the full rule with the Read tool BEFORE the open, t
 
 Each tap is an AskUserQuestion that a script builds. Pass its JSON word for word. Act only on the label he taps.
 1. Commit and push: `node scripts/github/ship-ask.mjs commit-and-push --msg <file> --json`
-2. Open PR: `ship-ask.mjs open-pr --json`. No tap is needed when the standing yes holds (full rule, "Standing yes for a draft open").
+2. Open PR: run `ship-ask.mjs open-pr --json`. On "No question needed", change to the card's worktree in an earlier call, then run this alone, with no prefix or pipe:
+   `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title>`
+   One quoted `--jq` field list is allowed (`--jq '.number,.html_url'`). After a gate deny, add `--gate-denied`.
 3. Review pick: `pr_checkpoint {pr, body}`
 4. Paid round: `ship-ask.mjs paid-round --pr <N> --json`
 5. Land: `ship-ask.mjs land --pr <N> --json`

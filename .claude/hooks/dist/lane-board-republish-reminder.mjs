@@ -182,6 +182,14 @@ function maskError(err) {
     return "Error";
   }
 }
+function cpuUsageMs(read = () => process.cpuUsage()) {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1e3), cpuSysMs: cpuField(u.system / 1e3) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
 function buildRow(i) {
   return {
     ts: i.ts.toISOString(),
@@ -195,7 +203,9 @@ function buildRow(i) {
     sessionId: i.sessionId,
     out: i.out,
     error: i.error,
-    source: i.source
+    source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs),
+    cpuSysMs: cpuField(i.cpuSysMs)
   };
 }
 function pruneOld(dir, day, days) {
@@ -338,7 +348,9 @@ function bootTrace(env = process.env, _bootCall) {
           sessionId: f.sessionId,
           out: classifyOut(stdoutText),
           error: errText,
-          source: traceSource(env, process.argv[1])
+          source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs()
         });
         appendTraceRow(row, { dir: traceDir(env) });
       } catch {
@@ -347,7 +359,7 @@ function bootTrace(env = process.env, _bootCall) {
   } catch {
   }
 }
-var TRACE_MARKER, HOT_PROGRAMS, DAY_CAP_BYTES, PRUNE_DAYS, STDIN_KEEP, STDOUT_KEEP, ERROR_MAX, realPath, caseKey, traceDir, SESSION_ID, EVENT_NAME, TOOL_NAME, pick, ERROR_WORD, ERROR_CODE, round1, DAY_FILE, keep;
+var TRACE_MARKER, HOT_PROGRAMS, DAY_CAP_BYTES, PRUNE_DAYS, STDIN_KEEP, STDOUT_KEEP, ERROR_MAX, realPath, caseKey, traceDir, SESSION_ID, EVENT_NAME, TOOL_NAME, pick, ERROR_WORD, ERROR_CODE, round1, cpuField, DAY_FILE, keep;
 var init_trace_boot = __esm({
   "src/lib/trace-boot.ts"() {
     "use strict";
@@ -407,6 +419,7 @@ var init_trace_boot = __esm({
     ERROR_WORD = /^[A-Za-z0-9_.]{1,40}$/;
     ERROR_CODE = /^[A-Za-z0-9_]{1,40}$/;
     round1 = (n) => Math.round(n * 10) / 10;
+    cpuField = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? round1(n) : null;
     DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
     keep = (cur, chunk, max) => {
       if (cur.length >= max) return cur;
@@ -418,20 +431,21 @@ var init_trace_boot = __esm({
 });
 
 // src/shared/wait-nudge.ts
-function parseLaneNote(note) {
+function parseLaneNote(note, cycleActive = false) {
   const text = typeof note === "string" ? note : "";
   const m = WAITS_RE.exec(text);
   const value = m ? m[1].replace(/^[\s.,;:-]+|[\s.,;:-]+$/g, "") : "";
+  if (COMPACT_WAIT_RE.test(value) || cycleActive && AUTO_COMPACT_WAIT_RE.test(value)) return { waits: false, hasWaitsOn: false, next: NEXT_RE.test(text) };
   const waits = m !== null && value !== "" && !NOTHING_RE.test(value);
   return { waits, hasWaitsOn: m !== null, next: NEXT_RE.test(text) };
 }
-function waitNudge({ note, watcherLive }) {
-  const p = parseLaneNote(note);
+function waitNudge({ note, watcherLive, cycleActive = false }) {
+  const p = parseLaneNote(note, cycleActive);
   if (p.waits) return watcherLive ? null : WAIT_NO_WATCHER_LINE;
   if (p.hasWaitsOn && p.next) return NEXT_NO_WAIT_LINE;
   return null;
 }
-var WAIT_NO_WATCHER_LINE, NEXT_NO_WAIT_LINE, WAITS_RE, NEXT_RE, NOTHING_RE;
+var WAIT_NO_WATCHER_LINE, NEXT_NO_WAIT_LINE, WAITS_RE, NEXT_RE, NOTHING_RE, COMPACT_WAIT_RE, AUTO_COMPACT_WAIT_RE;
 var init_wait_nudge = __esm({
   "src/shared/wait-nudge.ts"() {
     "use strict";
@@ -441,6 +455,8 @@ var init_wait_nudge = __esm({
     WAITS_RE = /\bWAITS\s+ON\s*:\s*([\s\S]*?)(?=\bNEXT\s*:|$)/i;
     NEXT_RE = /\bNEXT\s*:\s*\S/i;
     NOTHING_RE = /^(?:nothing|none|n\/a)\b/i;
+    COMPACT_WAIT_RE = /^Dave\s+\/compact\b/i;
+    AUTO_COMPACT_WAIT_RE = /^auto\s+\/compact\b/i;
   }
 });
 
@@ -5941,6 +5957,7 @@ var wait_nudge_run_exports = {};
 __export(wait_nudge_run_exports, {
   NOTES_SQL: () => NOTES_SQL,
   NUDGE_BUDGET_MS: () => NUDGE_BUDGET_MS,
+  cycleActiveFrom: () => cycleActiveFrom,
   heartbeatLive: () => heartbeatLive,
   realDeps: () => realDeps,
   stopWaitNudge: () => stopWaitNudge
@@ -5993,8 +6010,14 @@ async function stopWaitNudge(payload, env, deps, now = Date.now()) {
       return none;
     }
     const live = deps.watcherLive(sid);
+    let cycle = false;
+    try {
+      cycle = deps.cycleActive?.(sid) === true;
+    } catch {
+      cycle = false;
+    }
     for (const lane of notes) {
-      const line = waitNudge({ note: lane.note, watcherLive: live });
+      const line = waitNudge({ note: lane.note, watcherLive: live, cycleActive: cycle });
       if (!line) continue;
       const file = path4.join(deps.stateDir, `${safeName(sid)}.json`);
       const seen = readSeen(file);
@@ -6007,6 +6030,17 @@ async function stopWaitNudge(payload, env, deps, now = Date.now()) {
     return none;
   } catch {
     return none;
+  }
+}
+function cycleActiveFrom(text, sessionId, now = Date.now()) {
+  try {
+    if (text === null) return false;
+    const rec = JSON.parse(text);
+    if (rec.sessionId !== sessionId || typeof rec.phase !== "string" || typeof rec.phaseAt !== "number") return false;
+    const age = now - rec.phaseAt;
+    return CYCLE_ACTIVE_PHASES.includes(rec.phase) && age >= -5e3 && age <= CYCLE_MAX_AGE_MS;
+  } catch {
+    return false;
   }
 }
 function heartbeatLive(sessionId, env, now = Date.now()) {
@@ -6028,6 +6062,14 @@ function realDeps(env = process.env) {
   return {
     stateDir: env.WAIT_NUDGE_DIR || path4.join(home, ".claude", "state", "wait-nudge"),
     watcherLive: (sid) => heartbeatLive(sid, env),
+    cycleActive: (sid) => {
+      const modHome = env.USERPROFILE || env.HOME || os2.homedir();
+      try {
+        return cycleActiveFrom(fs5.readFileSync(path4.join(modHome, ".claude", "state", "ctx-cycle", `${safeName(sid)}.json`), "utf8"), sid);
+      } catch {
+        return false;
+      }
+    },
     budgetMs: NUDGE_BUDGET_MS,
     readNotes: async (sid) => {
       const { value, degraded } = await withPgClientOrFallback(
@@ -6041,7 +6083,7 @@ function realDeps(env = process.env) {
     }
   };
 }
-var NUDGE_BUDGET_MS, SEEN_CAP, HEARTBEAT_MAX_AGE_MS, NOTES_SQL, isObj3, isSdk, safeName, hashOf;
+var NUDGE_BUDGET_MS, SEEN_CAP, HEARTBEAT_MAX_AGE_MS, NOTES_SQL, isObj3, isSdk, safeName, hashOf, CYCLE_ACTIVE_PHASES, CYCLE_MAX_AGE_MS;
 var init_wait_nudge_run = __esm({
   "src/shared/wait-nudge-run.ts"() {
     "use strict";
@@ -6056,6 +6098,8 @@ var init_wait_nudge_run = __esm({
     isSdk = (env) => (env.CLAUDE_CODE_ENTRYPOINT ?? "").startsWith("sdk");
     safeName = (sid) => sid.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
     hashOf = (text) => crypto.createHash("sha1").update(text).digest("hex").slice(0, 16);
+    CYCLE_ACTIVE_PHASES = ["handoff", "ready", "compacting", "resuming"];
+    CYCLE_MAX_AGE_MS = 20 * 6e4;
   }
 });
 
@@ -6846,7 +6890,10 @@ async function main() {
   }
   const { stopWaitNudge: stopWaitNudge2, realDeps: realDeps2 } = await Promise.resolve().then(() => (init_wait_nudge_run(), wait_nudge_run_exports));
   const nudge = await stopWaitNudge2(payload, process.env, realDeps2());
-  if (nudge.output) console.log(JSON.stringify(nudge.output));
+  if (nudge.output) {
+    console.log(JSON.stringify(nudge.output));
+    return;
+  }
 }
 if (!process.env.VITEST && /(^|[\\/])lane-board-stop-gate\.(mjs|js|ts)$/.test(process.argv[1] || "")) {
   main().catch(() => {

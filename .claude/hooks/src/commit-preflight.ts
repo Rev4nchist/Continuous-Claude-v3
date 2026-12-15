@@ -42,6 +42,7 @@ import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
 import { maskQuoted } from './shared/mask-quotes.js';
 import { isUnattended } from './shared/unattended.js';
 import { logGuardDecision } from './shared/guard-log.js';
+import { answerLate, decideInTime, leftMs } from './shared/guard-deadline.js';
 
 const COMMAND_TOOLS = new Set(['Bash', 'PowerShell']);
 const PROTECTED_BRANCHES = new Set(['main', 'master']);
@@ -61,12 +62,16 @@ export interface PreflightOptions {
 }
 
 /** Staged added lines above this size are not read: the warning says so, and the push check reads them (it has its own bound). */
+// The deadline counts from process start, so it limits git only where this file is the program. A test calls the
+// reader from a process that is already old.
+const AS_HOOK = /(^|[\\/])commit-preflight\.mjs$/.test(process.argv[1] || '');
+
 const STAGED_MAX_BYTES = 1_500_000;
 
 /** Default for PreflightOptions.stagedHoldout: one git read of the index. A count only; never an id. Fail open (null). */
 export function stagedHoldoutCount(dir: string, mainRoot: string): number | null | 'too-large' {
   try {
-    const r = spawnSync('git', ['diff', '--cached', '--unified=0', '--no-color', '--no-renames'], { cwd: dir, encoding: 'utf8', windowsHide: true, maxBuffer: STAGED_MAX_BYTES * 2, timeout: 5000 });
+    const r = spawnSync('git', ['diff', '--cached', '--unified=0', '--no-color', '--no-renames'], { cwd: dir, encoding: 'utf8', windowsHide: true, maxBuffer: STAGED_MAX_BYTES * 2, timeout: AS_HOOK ? Math.max(1, Math.min(5000, leftMs('commit-preflight'))) : 5000 });
     if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS' || (typeof r.stdout === 'string' && Buffer.byteLength(r.stdout, 'utf8') > STAGED_MAX_BYTES)) return 'too-large';
     if (r.status !== 0 || typeof r.stdout !== 'string') return null;
     // Item 12 (card coord-decision-gate-round3-content-scan): every line that starts with + counts. An added line whose content starts with ++
@@ -341,6 +346,15 @@ function main(): void {
     console.log('{}');
     return;
   }
+  // Late: only a git commit asks. Every other call passes, as it does on time.
+  decideInTime('commit-preflight', () => printPreflight(input), () => {
+    // A plain word test: it costs nothing on any length, and it covers every spelling of a commit (git-safe, git.exe).
+    if (/commit/i.test(String(input.tool_input?.command ?? ''))) answerLate('commit-preflight', input);
+    console.log('{}');
+  });
+}
+
+function printPreflight(input: HookInput): void {
   const out = preflight(input);
   if (out?.hookSpecificOutput.permissionDecision === 'ask') {
     // A holdout row logs the rule name only: no command, no count, no id.

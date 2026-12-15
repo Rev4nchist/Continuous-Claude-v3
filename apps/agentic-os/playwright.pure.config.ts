@@ -15,7 +15,14 @@ export default defineConfig({
   testMatch: [
     'safe-message*.spec.ts',
     'lane-coord-drift.spec.ts',
+    // card fleet-floor-card-step-ask: the step text and the ask text of each card
+    'card-step-ask.spec.ts',
+    'keel-model.spec.ts',
+    'keel-history.spec.ts',
     'pr-feed-parse.spec.ts',
+    // card fleet-floor-v2-feed: the seat words, the heavy-run bay and the feed version
+    'seat-feed-parse.spec.ts',
+    'seat-feed-read.spec.ts',
     'tiles-truth-fold.spec.ts',
     // card agentic-os-readers: the pure reader specs (the DB twins stalls-db and clock-db run in the main config)
     'note-flags.spec.ts',
@@ -72,6 +79,8 @@ export default defineConfig({
     // card agentic-os-ranked-list (card 2 of nine): the ranked list model (band, then age, heat steps) and the sticky-bar scroll test
     'ranked-waiting.spec.ts',
     'sticky-scroll.spec.ts',
+    // card fleet-floor-lane-notes: the WAITS ON and NEXT texts of held lanes (parse, cut, scrub)
+    'lane-notes-parse.spec.ts',
   ],
   timeout: 30_000,
   retries: 0,

@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import threading
 from abc import ABC, abstractmethod
 
 import httpx
@@ -334,6 +335,57 @@ class VoyageEmbeddingProvider(EmbeddingProvider):
         return self._dimension
 
 
+# Store and index runs use the running embedding daemon (card embed-store-via-daemon) instead of
+# loading a second copy of the model. CCV3_EMBED_VIA_DAEMON=0 keeps the old in-process load.
+DAEMON_SWITCH_ENV = "CCV3_EMBED_VIA_DAEMON"
+DAEMON_MODEL = "BAAI/bge-large-en-v1.5"  # the only model the daemon serves
+# The ping value is the one recall_learnings settled on: a 0.2 s ping timed out under load, the
+# caller loaded its own model and a hook ran past its budget.
+DAEMON_PING_TIMEOUT_S = 1.5
+DAEMON_EMBED_TIMEOUT_S = 5.0
+# One daemon call per chunk. A recall waits at most 2.5 s for the daemon's single encode thread.
+# Measured 12-13: 8 short texts hold it 0.5 to 1.0 s, 100 texts hold it 5.4 to 5.8 s. A chunk of
+# 4 holds it well under a second, and one chunk call may wait for a busy daemon up to 10 s.
+DAEMON_BATCH_CHUNK = 4
+DAEMON_BATCH_TIMEOUT_S = 10.0
+_FALLBACK_LOGGED = False
+
+
+def _daemon_module():
+    """The embedding daemon client module, or None when it cannot be imported or set up.
+
+    Importing the module creates ~/.claude/run, so an import can raise OSError or PermissionError:
+    any failure here means "embed in-process", never a failed store.
+    """
+    try:
+        from core import embedding_daemon  # type: ignore[import-not-found]
+
+        return embedding_daemon
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from scripts.core import embedding_daemon  # type: ignore[import-not-found]
+
+        return embedding_daemon
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _log_fallback_once(reason: str) -> None:
+    """Say once per process why the store path embeds in-process. Never logs the text."""
+    global _FALLBACK_LOGGED
+    if _FALLBACK_LOGGED:
+        return
+    _FALLBACK_LOGGED = True
+    import sys
+
+    print(
+        f"[embedding] daemon not used ({reason}); embedding in-process",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 class LocalEmbeddingProvider(EmbeddingProvider):
     """Local embedding provider using sentence-transformers.
 
@@ -366,29 +418,126 @@ class LocalEmbeddingProvider(EmbeddingProvider):
     ):
         """Initialize local embedding provider.
 
+        The model loads lazily when the running embedding daemon can serve this model: a store or
+        index run then never holds a second 1.3 GB copy. It loads at once (today's behaviour) when
+        CCV3_EMBED_VIA_DAEMON=0, when a device is set, when the model is not the daemon's model, or
+        when the dimension is not known without a load.
+
         Args:
             model: Model name from sentence-transformers
             device: Device to use ('cpu', 'cuda', 'mps', or None for auto)
         """
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError:
-            raise ImportError(
-                "sentence-transformers required for local embeddings. "
-                "Install with: pip install sentence-transformers torch"
-            )
-
         self.model_name = model
-        self._model = SentenceTransformer(model, device=device)
-        self._dimension = self._model.get_sentence_embedding_dimension()
+        self._device = device
+        self._model = None
+        # The fallback load runs in an executor thread, so two concurrent calls can reach it
+        # together. The lock makes them build one model.
+        self._load_lock = threading.Lock()
+        self._dimension = self.MODELS.get(model)
+        if not self._daemon_eligible() or self._dimension is None:
+            self._load_model()
+
+    def _daemon_eligible(self) -> bool:
+        """True when the daemon may serve this provider (switch on, default device, its model)."""
+        if os.environ.get(DAEMON_SWITCH_ENV, "1").strip() == "0":
+            return False
+        return self._device is None and self.model_name == DAEMON_MODEL
+
+    def _load_model(self):
+        """Load the in-process model once and learn its dimension.
+
+        Blocking: an async caller runs it in an executor. The lock lets concurrent callers
+        wait for one load instead of starting their own.
+        """
+        if self._model is not None:
+            return self._model
+        with self._load_lock:
+            if self._model is not None:
+                return self._model
+            try:
+                from sentence_transformers import SentenceTransformer
+            except ImportError:
+                raise ImportError(
+                    "sentence-transformers required for local embeddings. "
+                    "Install with: pip install sentence-transformers torch"
+                )
+            model = SentenceTransformer(self.model_name, device=self._device)
+            self._dimension = model.get_sentence_embedding_dimension()
+            self._model = model  # set last: another thread reads it without the lock
+            return model
+
+    def _daemon_vectors(self, texts: list[str], single: bool) -> list[list[float]] | None:
+        """Embed through the running daemon. None means: fall back to the in-process model.
+
+        Blocking socket calls: run this in an executor. The first failure of a process logs its
+        reason once (never the text).
+        """
+        if not self._daemon_eligible():
+            return None
+        reason, vectors = self._try_daemon(texts, single)
+        if vectors is None:
+            _log_fallback_once(reason)
+        return vectors
+
+    def _daemon_not_usable(self, ed) -> str:
+        """The fallback reason when the daemon cannot serve this provider now, else ''."""
+        alive, info = ed.daemon_is_alive()
+        if not alive or not info:
+            return "daemon_not_alive"
+        ping = ed.ping_daemon(timeout_s=DAEMON_PING_TIMEOUT_S)
+        if not ping:
+            return "ping_failed"
+        if not ping.get("ready"):
+            return "model_not_ready"
+        if ping.get("model") != self.model_name:
+            return "daemon_model_mismatch"
+        if ping.get("dim") != self._dimension:
+            return "daemon_dim_mismatch"
+        return ""
+
+    def _try_daemon(self, texts: list[str], single: bool) -> tuple[str, list[list[float]] | None]:
+        ed = _daemon_module()
+        if ed is None:
+            return "daemon_import_error", None
+        vectors: list[list[float]] = []
+        try:
+            reason = self._daemon_not_usable(ed)
+            if reason:
+                return reason, None
+            # A batch goes in small chunks: the daemon encodes one request at a time, first in
+            # first out, so a recall that arrives between two chunks runs between them.
+            n = len(texts)
+            step = n if single else DAEMON_BATCH_CHUNK
+            for start in range(0, n, step):
+                chunk = texts[start : start + step]
+                if single:
+                    resp = ed.embed_via_daemon(chunk[0], timeout_s=DAEMON_EMBED_TIMEOUT_S)
+                else:
+                    resp = ed.embed_batch_via_daemon(chunk, timeout_s=DAEMON_BATCH_TIMEOUT_S)
+                if resp is None:
+                    return "embed_failed", None
+                key = "vector" if single else "vectors"
+                if key not in resp:
+                    return "embed_no_vector", None
+                got = [resp[key]] if single else resp[key]
+                if len(got) != len(chunk):
+                    return "embed_bad_vector", None
+                vectors.extend(got)
+        except Exception:  # noqa: BLE001 - a store or index run must never fail on the daemon
+            return "daemon_error", None
+        if any(not isinstance(v, list) or len(v) != self._dimension for v in vectors):
+            return "embed_bad_vector", None
+        return "", vectors
 
     async def embed(self, text: str) -> list[float]:
         """Generate embedding for a single text."""
-        import asyncio
-
         loop = asyncio.get_event_loop()
+        via_daemon = await loop.run_in_executor(None, lambda: self._daemon_vectors([text], True))
+        if via_daemon is not None:
+            return via_daemon[0]
+        model = await loop.run_in_executor(None, self._load_model)
         embedding = await loop.run_in_executor(
-            None, lambda: self._model.encode(text, convert_to_numpy=True).tolist()
+            None, lambda: model.encode(text, convert_to_numpy=True).tolist()
         )
         return embedding
 
@@ -397,11 +546,13 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         if not texts:
             return []
 
-        import asyncio
-
         loop = asyncio.get_event_loop()
+        via_daemon = await loop.run_in_executor(None, lambda: self._daemon_vectors(texts, False))
+        if via_daemon is not None:
+            return via_daemon
+        model = await loop.run_in_executor(None, self._load_model)
         embeddings = await loop.run_in_executor(
-            None, lambda: self._model.encode(texts, convert_to_numpy=True).tolist()
+            None, lambda: model.encode(texts, convert_to_numpy=True).tolist()
         )
         return embeddings
 

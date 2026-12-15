@@ -1,0 +1,6 @@
+{
+  "case": "deny-workflow",
+  "event": "PreToolUse",
+  "input": { "session_id": "fixture", "tool_name": "Workflow", "tool_input": { "script": "await agent(1)" } },
+  "expect": { "exit": [0], "shape": "gate", "decision": "deny" }
+}

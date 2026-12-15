@@ -19,7 +19,9 @@
  *             move_file and write_pdf, by path or destination; a .. in the path is collapsed), and shell text that writes the
  *             store or runs its code (node -e ...). Shell text that uses a tap up (land-decision.mjs use) or loops
  *             pr-checkpoint.mjs --json --pr is denied too: the model must not burn taps from a shell. That text check is best
- *             effort (a loop built from variables is not seen). Only decision-ledger writes decisions. A plain read passes.
+ *             effort (a loop built from variables is not seen). Only decision-ledger writes decisions, and the stamp-keep carry moves an
+ *             unused review pick and Land tap to a new head after a clean merge of main (stamp-keep.mjs --carry, folder only; it runs its own
+ *             predicate and re-proves the heads inside the lock). Code that imports lib/stamp-keep.mjs or decisionCarry is denied like a store write. A plain read passes.
  *             The same lock holds the seat GO store (.claude/state/seat-facts), because a row there opens a draft with no tap: a tool
  *             write by path, and shell text that names the folder beside a write word. A run of seat-facts.mjs names no path and passes.
  *             The pre-pr stamp (.claude/cache/pre-pr/stamp.json) is locked the same way (pre-pr writes it from its own process).
@@ -244,6 +246,7 @@ import { isAbsolute, join, posix, resolve } from 'path';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
 import { CCV3_REPO, commandRepo, fileFedGraphql, hasNonLiteralRepo, isReadyShape, namedRepo, priorGhRepo, readyCallsAcrossShells } from './shared/checkpoint-shapes.js';
 import { answerKeyHitsOf } from './shared/answer-paths-door.js';
+import { skipsWorker } from './shared/gate-fast-path.js';
 import { decisionKey, decisionRead, decisionRows, decisionUse, decisionsPath } from './shared/decisions-store.js';
 import { HELD_LANES_TIMEOUT_MS, ownCardBranch, readHeldLanes } from './shared/held-lanes.js';
 import { countIdsIn, loadHoldoutIds } from './shared/holdout-ids.js';
@@ -260,7 +263,7 @@ import { defaultEntry, PROGRAM_WORDS, strip, VERB_WORDS } from './shared/shell-j
 import {
   coverageOf, ghKey, ghRemote, keyRepo, needsGithubField, oneLine, openPrKey, pushDefaults, pushKey, readRegistry, underLiveRoot, type GitRun, type Registry,
 } from './shared/tap-scope.js';
-import { draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
+import { bodyDiffers, draftCreateOf, hasGoRow, readGoRows, stampProves, type GoRowFile } from './shared/standing-open.js';
 // @ts-ignore TS7016: repo-identity.mjs has no declaration file (tap-scope.ts imports it the same way; esbuild bundles it).
 import { stripCredentials } from '../../../scripts/github/lib/repo-identity.mjs';
 
@@ -358,6 +361,8 @@ interface HookInput { tool_name?: string; tool?: string; tool_input?: Record<str
 /** The label of a decision that lets the action run. Any other label (Keep open, Stop here, Show ..., a re-run) does not. */
 export const isOpenPrLabel = (label: string): boolean => /^Open draft PR\b/.test(label);
 export const isLandLabel = (label: string): boolean => /^Land (?:now|when READY)\b/.test(label);
+/** The label of the land row that a review pick writes (scripts/github/lib/decisions.mjs LAND_PICK_LABEL). A raw merge does not accept it. */
+const LAND_PICK_LABEL = 'Land when READY (from the review pick)';
 export const isShipLabel = (label: string): boolean => /^Commit and push\b/.test(label);
 /** The tap of ship-ask when nothing is staged. Anchored: "Push only now" is not this label. */
 export const isPushOnlyLabel = (label: string): boolean => /^Push only(?: \(Recommended\))?$/.test(label);
@@ -370,8 +375,12 @@ const deny = (pattern: string, why: string, scope: Scope = 'other'): Deny => ({ 
 /** The CCv3 text of base main 7a0e2f34, byte for byte for every branch (seat condition G4, fixer G). F2 is for the app texts only. */
 const openPrWhy = (branch: string, head: string): string =>
   `no "open-pr" decision from Dave for ${branch} at ${head.slice(0, 7)}. Ask him first: run node scripts/github/ship-ask.mjs open-pr --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then open the PR only if he taps "Open draft PR".`;
-const landWhy = (pr: string): string =>
-  `no "land" decision from Dave for PR #${pr}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr} -CleanupOnly.`;
+/** Added to the open-pr text of a gh api draft only (the G4 text of gh pr create stays). It names a check and never quotes a stamp, a row or a body. */
+const standingWhy = (check: string): string =>
+  ` standing yes: ${check} did not pass. The no-tap form, run alone from the card's own worktree: gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title> (one quoted --jq field list is allowed, as --jq '.number,.html_url').`;
+/** `repo`: the app repo the land named, from landRepoOf (the same value the key is read with); absent for CCv3. */
+const landWhy = (pr: string, repo?: string): string =>
+  `no "land" decision from Dave for PR #${pr}${repo ? ` of ${repo}` : ''}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr}${repo ? ` --repo ${repo}` : ''} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr}${repo ? ` -Repo ${repo} -RepoPath <clone of ${repo}>` : ''} -CleanupOnly.`;
 const pushWhy = (branch: string): string =>
   `no "ship" decision from Dave for the tree you push to ${branch}. Ask him first: run node scripts/github/ship-ask.mjs commit-and-push --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then push only after he taps "Commit and push" (files staged) or "Push only" (nothing staged). The tap is bound to one tree: the staged tree, or HEAD's tree for "Push only". A change after the tap (a merge, a new commit) needs a new tap. Run the ship as a bare commit && push: no redirect, no pipe, no trailing command. Report the result in a separate command.`;
 const PUSH_UNSAFE_WHY = 'a force, delete, mirror, all-branch or tag push can rewrite or remove remote refs, so it stays blocked even with Dave\'s tap. Push without that option. If it is really needed, ask Dave to run it himself.';
@@ -649,12 +658,15 @@ function readCopyRe(deps: Deps): RegExp {
   const store = escRe(norm(decisionsPath(deps.env)));
   return new RegExp(`\\b(?:cp|copy|copy-item)\\s+(?:-(?:[frpavinu]{1,4}|-?(?:force|recurse|recursive|verbose|confirm|whatif))\\s+)*["']?(?:(?:[^\\s"';|&]*\\/)?ccv3-mods\\/+decisions\\.json|${store})["']?(?=\\s+[^\\s;|&])`, 'gi');
 }
-const STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
-const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
+// Card prepr-stamp-disjoint-merge: lib/stamp-keep.mjs and decisionCarry move a tap from one head to the next. They are store code too: a node -e import is denied.
+// The script run (`node scripts/github/stamp-keep.mjs --carry`) names neither, so it passes; it takes the folder only and runs the predicate itself.
+const STORE_CODE_RE = /[\\/]lib[\\/](?:decisions|stamp-keep)\.mjs/i;
+const STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|decisionDropCarried|writeCarriedStamp|carryPrepare|carryFromCwd)\b/;
 // A > is a write unless it follows a digit other than 1 (2>/dev/null drops errors) or is an fd duplication (>&2, 1>&2, 2>&1).
 // A 1> is a plain redirect of stdout (counsel T5). &> and >& with a file name write a file (CLI run 1 of b4067202: the old lookbehind skipped every > after an &).
 const WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
-const CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
+// Counsel T2 (prepr-stamp-disjoint-merge): other runtimes run inline code too (bun -e, tsx -e, ts-node -e, deno eval), a quoted flag is the same flag (node "-e"), and `node -` reads the code from stdin.
+const CODE_SIGNAL_RE = /\b(?:node(?:\.exe)?|bun|tsx|ts-node)\b[^|;&\n]*?(?:\s["']?-e\b|\s["']?--eval\b|\s["']?-p\b|\s["']?--print\b|--input-type)|\bdeno(?:\.exe)?\s+(?:eval\b|run\s+-(?:\s|$))|\bnode(?:\.exe)?\s+-(?:\s|$)|\bimport\s*\(|\brequire\s*\(/i;
 
 // Card decision-gate-store-rule-quoted-text (CodeRabbit CLI run 2 on PR 1010): a store path that is only NAMED is not a write.
 // The GO store and the stamp are judged by their writes: a write verb, or a redirect whose target is not a plain absolute path elsewhere.
@@ -746,7 +758,7 @@ function cwdStoreWrite(text: string, deps: Deps, cwd: string): boolean {
 const READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 const CODE_CAN_WRITE_RE = new RegExp([
   'write|append|copy|rename|unlink|\\brm|truncate|open|link|mkdir|chmod|chown|utimes|stream|child_process|spawn|exec|eval|\\bFunction\\b|import\\s*\\(|\\bflags?\\b|O_[A-Z]',
-  'process\\.binding|decisions\\.mjs|decisionRecord|offerWrite|decisionUse|missBump|fetch|https?:',
+  'process\\.binding|decisions\\.mjs|stamp-keep|decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|decisionDropCarried|writeCarriedStamp|carryPrepare|carryFromCwd|fetch|https?:',
   '\\brequire\\s*\\(\\s*(?!["\'](?:(?:node:)?fs|[^"\']*decisions\\.json)["\']\\s*\\))',
   '["\'`]\\s*\\+|\\+\\s*["\'`]|\\$\\{|\\[\\s*["\'`]',
 ].join('|'), 'i');
@@ -3261,30 +3273,42 @@ const ALLOW: Decision = { action: 'allow' };
 const STANDING = new WeakMap<Deps, string>();
 /**
  * The standing yes: the whole command is one plain `gh api` draft create of CCv3 (unmodelled refuses a second command, a pipe or a
- * redirect), its head is the pushed head, and a pre-pr stamp, the body file and a seat GO row all match it. Any doubt or error: false.
+ * redirect), its head is the pushed head, and a pre-pr stamp, the body file and a seat GO row all match it. Null: every check passed.
+ * Else the name of the check that did not (the deny text prints it). Any doubt or error keeps the tap.
  */
-function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, head: string): boolean {
+function standingYes(input: HookInput, deps: Deps, dir: string, branch: string, head: string): string | null {
+  let check = 'command form';
   try {
     const tool = input.tool_name || input.tool;
     const raw = String(input.tool_input?.command ?? '').trim();
-    if ((tool !== 'Bash' && tool !== 'PowerShell') || input.agent_id || !deps.goRows || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return false;
+    if (input.agent_id) return 'main session only';
+    if (!deps.goRows) return 'seat GO row';
+    if ((tool !== 'Bash' && tool !== 'PowerShell') || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return check;
     const rest = raw.replace(/^gh\s+api\s/, '');
     const pwsh = tool === 'PowerShell';
     // Counsel T1: PowerShell reads '' inside '...' (and "" inside "...") as one literal quote; pairedWords joins the pieces instead. Deny, never parse.
-    if (pwsh && /''|""/.test(rest)) return false;
+    if (pwsh && /''|""/.test(rest)) return check;
     const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
     const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
-    if (create === null || create.head !== branch) return false;
+    if (create === null || create.head !== branch) return check;
     // CLI run 1 (minor): the create names CCv3, but the folder must be a CCv3 checkout too. A git failure throws and the catch denies.
-    if (!isCcv3Checkout(deps, dir)) return false;
+    check = 'checkout';
+    if (!isCcv3Checkout(deps, dir)) return check;
+    check = 'pushed head';
     const pushed = deps.git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/fork/${branch}^{commit}`]);
     const top = deps.git(dir, ['rev-parse', '--show-toplevel']);
-    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === '') return false;
+    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === '') return check;
+    check = 'body file';
     const body = deps.readFile(resolve(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
-    const stamp = deps.readFile(join(top.stdout.trim(), '.claude', 'cache', 'pre-pr', 'stamp.json'));
-    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(head), head);
+    const stampFile = join(top.stdout.trim(), '.claude', 'cache', 'pre-pr', 'stamp.json');
+    if (body === null) return check;
+    check = 'pre-pr stamp';
+    const stamp = deps.readFile(stampFile);
+    if (!stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`))) return bodyDiffers(stamp, head, body) ? 'body file' : check;
+    check = 'seat GO row';
+    return hasGoRow(deps.goRows(head), head) ? null : check;
   } catch {
-    return false;
+    return check;
   }
 }
 
@@ -3306,7 +3330,12 @@ function judgeCreate(s: Shape, deps: Deps, dir: string, cmd: CmdRepo, input: Hoo
   const head = r.stdout.trim();
   const d = decisionRead({ step: 'open-pr', key: decisionKey({ branch }), head });
   if (d && isOpenPrLabel(d.label)) return ALLOW;
-  if (!standingYes(input, deps, dir, branch, head)) return deny('open-pr', openPrWhy(branch, head));
+  const failed = standingYes(input, deps, dir, branch, head);
+  if (failed !== null) {
+    const text = String(input.tool_input?.command ?? '');
+    const hint = /\bgh\s+api\b[\s\S]*\/pulls\b/.test(text) && !/\bgh\s+pr\s+(?:create|new)\b/.test(text) ? standingWhy(failed) : '';
+    return deny('open-pr', openPrWhy(branch, head) + hint);
+  }
   STANDING.set(deps, `standing open-pr yes: ${branch} at ${head.slice(0, 7)} (pre-pr stamp and seat GO row), no tap`);
   return ALLOW;
 }
@@ -3349,8 +3378,10 @@ function judgeLand(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, landText
   const target = shape.kind === 'land' ? landRepoOf(landText, deps, dir) : {};
   if ('action' in target) return target;
   const key = decisionKey({ ...target, pr: shape.pr });
-  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && (!sha || r.head.toLowerCase() === sha));
-  return ok ? ALLOW : deny('land', landWhy(shape.pr));
+  // The land row that a review pick writes (card high-pick-land-when-ready) licenses land-pr.ps1 only. A raw merge has no READY check, no CI wait and no seat go,
+  // so it needs a Land-screen tap. Keep this label equal to LAND_PICK_LABEL in scripts/github/lib/decisions.mjs.
+  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && isLandLabel(r.label) && !(shape.kind === 'merge' && r.label === LAND_PICK_LABEL) && (!sha || r.head.toLowerCase() === sha));
+  return ok ? ALLOW : deny('land', landWhy(shape.pr, 'repo' in target ? target.repo : undefined));
 }
 
 /** Create in a folder outside CCv3: when covered, "Open draft PR" for (key repo, branch, head). Unlike CCv3, a create from main needs a tap too. */
@@ -3424,7 +3455,9 @@ function appMergeIn(shape: Shape, deps: Deps, dir: string, cmd: CmdRepo, place: 
   if (!sha) return deny('merge-no-head', appMergeNoHeadWhy(deps, dir, shape.pr, repo.offer));
   const key = decisionKey({ repo: repo.key, pr: shape.pr });
   // Part B (seat ruling 3): a ship-ask "Land now" or "Land when READY" tap under owner/name#pr counts too, for a raw merge that names the tapped head.
-  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.head.toLowerCase() === sha);
+  // Card pick-ledger-key-repo (aegis, round 1): the land row of a review pick (LAND_PICK_LABEL) licenses land-pr.ps1 only, as in judgeLand: a raw merge has no READY check,
+  // no CI wait and no seat go. A repo key that reads as the CCv3 key (a folder whose remote is an alias of CCv3) must not turn the pick row into a licence for a raw merge.
+  const ok = decisionRows(deps.env).some((r) => r.step === 'land' && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.label !== LAND_PICK_LABEL && r.head.toLowerCase() === sha);
   return ok ? ALLOW : deny('land', appMergeWhy(deps, dir, repo, shape.pr));
 }
 
@@ -4508,6 +4541,21 @@ function unreadableInput(): string {
 export const TOO_BIG = { pipes: 1500, depth: 100, pwshWords: 20, chars: 30000 } as const;
 const BIG_PWSH_RE = /\b(?:pwsh|powershell)\b/gi;
 const gatedWord = (t: string): boolean => PROGRAM_WORDS.test(t) || VERB_WORDS.test(t) || USE_TAP_RE.test(t) || STORE_CODE_RE.test(t) || STORE_FN_RE.test(t) || STORE_TEXT_RE.test(norm(t));
+/**
+ * Card hook-hotpath-cuts: the gate's OWN word predicates, called on the command text of a call that the allowlist of shared/gate-fast-path.ts accepted. True: some check of
+ * the gate may react to a word of the text, so the Worker runs. The predicates are the ones the checks use (the cap flag, a pull request create text, a store function name beside
+ * code, a checkpoint run with a loop, a write verb or signal, a store name, a ready shape, a file-fed graphql call, the paid mention, the gated words), not copies of their
+ * words, so a later change of a predicate reaches this fast path. A NEW check of the gate is NOT seen here: whoever adds a check that reads a word must add its predicate to
+ * this list by hand (the corpus row FP8 and the generated differential FP11 catch most misses, not all).
+ * A write verb is in the list because a write with the shell inside a store folder is a deny (cwdStoreWrite) and the folder is not read here.
+ */
+export function namesGateWord(text: string): boolean {
+  return gatedWord(text) || CAP_FLAG_RE.test(text) || isPrOpenText(text) || STORE_FN_RE.test(text) || CODE_SIGNAL_RE.test(text) ||
+    CHECKPOINT_RUN_RE.test(text) || LOOP_RE.test(text) || WRITE_VERB_RE.test(text) || WRITE_SIGNAL_RE.test(text) || STORE_NAME_RE.test(text) ||
+    isReadyShape(text) || fileFedGraphql(text) || PAID_MENTION_RE.test(text);
+}
+/** True when the raw hook input is one simple read-only command that no word predicate of the gate reacts to. main() answers {} at once for it. */
+export const skipsGateWorker = (raw: string): boolean => skipsWorker(raw, namesGateWord);
 export function tooBigReason(input: HookInput): string | null {
   try {
     const cmd = readShellCommand(input);
@@ -5027,6 +5075,8 @@ async function main(): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString('utf-8');
+  // Card hook-hotpath-cuts: one simple read-only command on a short fixed list needs no Worker (shared/gate-fast-path.ts, an allowlist: anything else runs the gate as before).
+  if (skipsGateWorker(raw)) { process.stdout.write('{}\n', () => process.exit(0)); return; }
   // Card coord-gate-timeout-hole: a gated text too big to judge in time is refused from the raw text, before the parse (no walker, no git read).
   // The deny row of the too-big refusal holds a command head too (card decision-gate-deny-command-log): the one git read runs only after the text is judged too big.
   const big = tooBigOut(raw, realDeps({ start }));

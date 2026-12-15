@@ -32,7 +32,7 @@ import { isUnattended, overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/un
 import { checkTyposquat } from './shared/typosquat-detect.js';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
 import { readShellCommand, mayRunUnderCmd } from './shared/shell-tools.js';
-import maliciousPackages from './shared/malicious-packages.json' with { type: 'json' };
+import { fileURLToPath } from 'url';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -61,6 +61,11 @@ interface MaliciousCheckResult {
   blocked: boolean;
   reason?: string;
   warning?: string;
+  /**
+   * Why the blocklist, or the record for this package, could not be read. `blocked: false` here does NOT mean "not listed": the check did not run.
+   * A caller must ask (deny where no person can answer), never allow. checkLocal and main() do; any new caller must read this field.
+   */
+  unavailable?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +209,15 @@ const INSTALL_PATTERNS: InstallPattern[] = [
   installPattern(String.raw`gem\s+install${END}`, 'gem'),
   installPattern(String.raw`composer\s+require${END}`, 'composer'),
 ];
+
+/**
+ * Claude Code cancels a hook at its registered limit and then RUNS the command (measured 12-14, 2.1.346), so a late
+ * verdict is no verdict. The guard answers within this time, counted from process start. Every registration's timeout
+ * in settings.json.template must stay well above it.
+ */
+export const DEADLINE_MS = 7_000;
+const LOOKUP_CONCURRENCY = 8;
+const NOT_CHECKED = 'These packages were not checked';
 
 /** An exact pip pin: name==1.2.3 or name===1.2.3, extras allowed, no wildcard or second clause. */
 const EXACT_PIN = /^[A-Za-z0-9_.-]+(?:\[[^\]]*\])?===?[^=<>~!*,;\s]+$/;
@@ -1365,37 +1379,39 @@ export function checkMaliciousPackage(
   }
   const ecosystemKey = ecosystem;
 
-  const entry = blocklistIndex(ecosystemKey).get(normalizeName(name, ecosystemKey));
-  if (!entry) return { blocked: false };
+  const list = loadBlocklist();
+  if ('unavailable' in list) return { blocked: false, unavailable: list.unavailable };
+  const records = list[ecosystemKey].get(normalizeName(name, ecosystemKey));
+  if (!records) return { blocked: false };
   // F15: compare versions in canonical form. A range or tag is not a pin, so it gets the warning.
-  version = canonicalVersion(version, ecosystemKey);
+  const pinned = canonicalVersion(version, ecosystemKey);
+  // Two keys that normalise to one name keep the stricter verdict: blocked, then unavailable, then warning.
+  const results = records.map((record) => checkRecord(record, name, pinned, ecosystemKey));
+  return results.find((r) => r.blocked) ?? results.find((r) => r.unavailable) ?? results.find((r) => r.warning) ?? { blocked: false };
+}
+
+const RECORD_FAULT = 'blocklist record for';
+
+/** One record's verdict. A clear block signal (blocked_all true, or a listed version) wins over a malformed sibling field. */
+function checkRecord(entry: unknown, name: string, version: string | undefined, ecosystem: 'pypi' | 'npm'): MaliciousCheckResult {
+  const malformed = (why: string): MaliciousCheckResult => ({ blocked: false, unavailable: `${RECORD_FAULT} "${name}" is malformed: ${why}` });
+  if (!isRegistry(entry)) return malformed('the record is not an object');
+  const pins = Array.isArray(entry.blocked_versions) ? entry.blocked_versions.filter((v: unknown): v is string => typeof v === 'string') : [];
+  // Only a string is a reason: an object with no usable toString threw in the deny text, and the crash allowed the install.
+  const reason = typeof entry.reason === 'string' && entry.reason ? entry.reason : undefined;
 
   // blocked_all = true means ALL versions are blocked
-  if (entry.blocked_all === true) {
-    return {
-      blocked: true,
-      reason: entry.reason || `Package "${name}" is entirely blocked`,
-    };
+  if (entry.blocked_all === true) return { blocked: true, reason: reason ?? `Package "${name}" is entirely blocked` };
+  if (version && pins.some((v) => canonicalVersion(v, ecosystem) === version)) {
+    return { blocked: true, reason: reason ?? `Version ${version} of "${name}" is known malicious` };
   }
+  const problem = recordProblem(entry);
+  if (problem) return malformed(problem);
 
-  // Check specific version blocks
-  if (entry.blocked_versions && Array.isArray(entry.blocked_versions)) {
-    if (version && entry.blocked_versions.some((v: string) => canonicalVersion(v, ecosystemKey) === version)) {
-      return {
-        blocked: true,
-        reason: entry.reason || `Version ${version} of "${name}" is known malicious`,
-      };
-    }
-
-    // No version specified but package has known-bad versions -> warn
-    if (!version && entry.blocked_versions.length > 0) {
-      return {
-        blocked: false,
-        warning: `Package "${name}" has known malicious versions: ${entry.blocked_versions.join(', ')}. Ensure you are installing a safe version.`,
-      };
-    }
+  // No version specified but package has known-bad versions -> warn
+  if (!version && pins.length > 0) {
+    return { blocked: false, warning: `Package "${name}" has known malicious versions: ${pins.join(', ')}. Ensure you are installing a safe version.` };
   }
-
   return { blocked: false };
 }
 
@@ -1405,26 +1421,153 @@ function normalizeName(name: string, ecosystem: 'pypi' | 'npm'): string {
   return ecosystem === 'pypi' ? lower.replace(/[-_.]+/g, '-') : lower;
 }
 
-const blocklistCache = new Map<string, Map<string, any>>();
+/**
+ * The blocklist is read at the first pypi or npm check, not when the hook starts (hook-hotpath-cuts item 3): a start that
+ * checks no install used to parse the whole list, which esbuild had bundled. The build copies the file beside the bundle
+ * (scripts/copy-parser-assets.mjs). A read error, a parse error or a wrong shape never reads as "not listed": the result
+ * is `unavailable` and main() asks.
+ */
+type Blocklist = { npm: Map<string, unknown[]>; pypi: Map<string, unknown[]> } | { unavailable: string };
 
-/** The blocklist keyed by normalised name, so a mixed-case key (jeIlyfish) still matches. */
-function blocklistIndex(ecosystem: 'pypi' | 'npm'): Map<string, any> {
-  let index = blocklistCache.get(ecosystem);
-  if (!index) {
-    const registry = (maliciousPackages as Record<string, Record<string, any>>)[ecosystem] ?? {};
-    index = new Map(Object.entries(registry).map(([k, v]) => [normalizeName(k, ecosystem), v]));
-    blocklistCache.set(ecosystem, index);
+let blocklistReader: (() => string) | null = null;
+let blocklistCache: Blocklist | null = null;
+
+/** Beside the bundle (dist/), then beside the source (src/shared/, for vitest). The first error is the one reported. */
+function readBlocklistFile(): string {
+  let first: unknown;
+  for (const rel of ['./malicious-packages.json', './shared/malicious-packages.json']) {
+    try {
+      return readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    } catch (err) {
+      first ??= err;
+    }
   }
-  return index;
+  throw first;
+}
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200);
+
+function isRegistry(value: unknown): value is Record<string, any> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
- * PEP 440 equality for a release: lower case, no leading v, no leading zeros in a number,
- * no trailing .0 segments. 01.82.7.0 and v1.82.7 both give 1.82.7.
+ * Why one blocklist record cannot be trusted, or null when it can. A record has blocked_all (a boolean), blocked_versions (an array
+ * of strings), or both; a record with neither is malformed. A bad record makes only its own package unavailable: one bad row must
+ * not make every install ask.
+ */
+function recordProblem(entry: Record<string, any>): string | null {
+  const { blocked_all: all, blocked_versions: versions } = entry;
+  if (all === undefined && versions === undefined) return 'it has neither blocked_all nor blocked_versions';
+  if (all !== undefined && typeof all !== 'boolean') return 'blocked_all is not a boolean';
+  if (versions !== undefined && (!Array.isArray(versions) || versions.some((v) => typeof v !== 'string'))) {
+    return 'blocked_versions is not an array of strings';
+  }
+  return null;
+}
+
+/**
+ * The daily job's overlay (scheduled-blocklist-update.ps1): entries that main or the guard's own list file lacks, so a change
+ * that waits for review or for a sync still protects this machine. CCV3_BLOCKLIST_OVERLAY names another file. It only adds blocks, so a missing or bad
+ * file leaves the shipped list in force and never makes an install ask.
+ */
+function readOverlay(): Record<string, any> | null {
+  const file = process.env.CCV3_BLOCKLIST_OVERLAY || join(homedir(), '.claude', 'state', 'blocklist', 'overlay.json');
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (isRegistry(parsed)) return parsed;
+    console.error('[package-install-guard] blocklist overlay ignored: it is not an object');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`[package-install-guard] blocklist overlay ignored: ${errorText(err)}`);
+  }
+  return null;
+}
+
+/** One overlay record as a block and nothing else, or null. A bad record is logged; a clear block in it still counts. */
+function overlayBlock(record: unknown, name: string): Record<string, unknown> | null {
+  const problem = isRegistry(record) ? recordProblem(record) : 'the record is not an object';
+  if (problem) console.error(`[package-install-guard] blocklist overlay record "${name}" is malformed: ${problem}`);
+  if (!isRegistry(record)) return null;
+  const all = record.blocked_all === true;
+  const pins = Array.isArray(record.blocked_versions) ? record.blocked_versions.filter((v: unknown) => typeof v === 'string') : [];
+  return all || pins.length ? { blocked_all: all, blocked_versions: pins, reason: record.reason } : null;
+}
+
+/** The blocklist keyed by normalised name, so a mixed-case key (jeIlyfish) still matches. */
+function loadBlocklist(): Blocklist {
+  if (blocklistCache) return blocklistCache;
+  let text: string;
+  try {
+    text = (blocklistReader ?? readBlocklistFile)();
+  } catch (err) {
+    return (blocklistCache = { unavailable: `blocklist unreadable: ${errorText(err)}` });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return (blocklistCache = { unavailable: `blocklist parse error: ${errorText(err)}` });
+  }
+  if (!isRegistry(parsed) || !isRegistry(parsed.npm) || !isRegistry(parsed.pypi)) {
+    return (blocklistCache = { unavailable: 'blocklist has the wrong shape (expected an object with npm and pypi)' });
+  }
+  const index = (registry: Record<string, any>, ecosystem: 'pypi' | 'npm') => {
+    const byName = new Map<string, unknown[]>();
+    for (const [key, record] of Object.entries(registry)) {
+      const name = normalizeName(key, ecosystem);
+      const same = byName.get(name);
+      if (same) same.push(record);
+      else byName.set(name, [record]);
+    }
+    return byName;
+  };
+  const lists = { npm: index(parsed.npm, 'npm'), pypi: index(parsed.pypi, 'pypi') };
+  // Added after the shipped records, so the shipped reason wins when both block.
+  const overlay = readOverlay();
+  for (const ecosystem of ['npm', 'pypi'] as const) {
+    const added = overlay?.[ecosystem];
+    if (!isRegistry(added)) continue;
+    for (const [key, record] of Object.entries(added)) {
+      const block = overlayBlock(record, key);
+      if (!block) continue;
+      const name = normalizeName(key, ecosystem);
+      lists[ecosystem].set(name, [...(lists[ecosystem].get(name) ?? []), block]);
+    }
+  }
+  return (blocklistCache = lists);
+}
+
+/** Test seam: a reader that returns the blocklist text, or null for the real file. Clears the cache. */
+export function resetBlocklistForTest(reader: (() => string) | null): void {
+  blocklistReader = reader;
+  blocklistCache = null;
+}
+
+/** PEP 440 "Normalization": every accepted spelling of epoch, release, pre, post, dev and local parts. */
+const PEP440 = /^v?(\d+!)?(\d+(?:\.\d+)*)(?:[-_.]?(alpha|a|beta|b|preview|pre|c|rc)[-_.]?(\d+)?)?(?:-(\d+)|[-_.]?(post|rev|r)[-_.]?(\d+)?)?(?:[-_.]?(dev)[-_.]?(\d+)?)?(\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$/;
+const PRE_LETTER: Record<string, string> = { alpha: 'a', a: 'a', beta: 'b', b: 'b', preview: 'rc', pre: 'rc', c: 'rc', rc: 'rc' };
+const noLeadingZeros = (n = '0'): string => n.replace(/^0+(?=\d)/, '');
+
+/**
+ * PEP 440 equality: the normal form of a version, with no trailing .0 release segments. 01.82.7.0 and v1.82.7 both
+ * give 1.82.7; 1.0.0-post1 gives 1.post1. Text that is not a version comes back lower case, with no leading v.
  */
 function pep440Key(v: string): string {
-  return v.toLowerCase().replace(/^v/, '').replace(/^(\d+(?:\.\d+)*)/, (rel) =>
-    rel.split('.').map((n) => n.replace(/^0+(?=\d)/, '')).join('.').replace(/(\.0+)+$/, ''));
+  const lower = v.trim().toLowerCase();
+  const m = lower.match(PEP440);
+  if (!m) return lower.replace(/^v/, '');
+  const [, epoch, release, pre, preN, implicitPost, post, postN, dev, devN, local] = m;
+  // Trailing zeros are popped one by one: a regex anchored at the end is quadratic on a long run of them.
+  const segments = release.split('.').map((n) => noLeadingZeros(n));
+  while (segments.length > 1 && segments[segments.length - 1] === '0') segments.pop();
+  let key = segments.join('.');
+  const epochNumber = noLeadingZeros(epoch?.slice(0, -1));
+  if (epochNumber !== '0') key = `${epochNumber}!${key}`;
+  if (pre) key += PRE_LETTER[pre] + noLeadingZeros(preN);
+  if (implicitPost !== undefined || post) key += `.post${noLeadingZeros(implicitPost ?? postN)}`;
+  if (dev) key += `.dev${noLeadingZeros(devN)}`;
+  if (local) key += local.replace(/[-_]/g, '.');
+  return key;
 }
 
 /**
@@ -1442,7 +1585,7 @@ function canonicalVersion(version: string | undefined, ecosystem: 'pypi' | 'npm'
 // OSV.dev real-time vulnerability check
 // ---------------------------------------------------------------------------
 
-// An exact npm version. checkInstall passes a pypi version only for an exact == or === pin.
+// An exact npm version. checkLocal passes a pypi version to OSV only for an exact == or === pin.
 const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:[-+].*)?$/;
 
 interface OsvResult {
@@ -1451,6 +1594,8 @@ interface OsvResult {
   ask?: boolean;
   warning?: string;
   advisoryId?: string;
+  /** The lookup hit its own time limit: nothing was learned. A fast network error stays fail-open and unmarked. */
+  timedOut?: boolean;
 }
 
 export async function checkOsvAdvisory(
@@ -1469,6 +1614,7 @@ export async function checkOsvAdvisory(
     // G6b: an npm tag or range (latest, next, ^1.0.0) is not a version. Query every version, as with no version.
     const known = version !== undefined && (ecosystem === 'pypi' || EXACT_SEMVER.test(version));
     const vulns = await queryOsv(name, known ? version : undefined, osvEcosystem);
+    if (vulns === null) return { blocked: false, timedOut: true };
 
     // Check for MAL- prefixed IDs (confirmed malware from OSSF)
     // No version: OSV lists the advisories of every version. Say so; the advisory may not apply to what installs.
@@ -1527,7 +1673,7 @@ function queryOsv(
   name: string,
   version: string | undefined,
   ecosystem: string
-): Promise<any[]> {
+): Promise<any[] | null> {
   return new Promise((resolve) => {
     const body: any = {
       package: { name, ecosystem },
@@ -1537,7 +1683,7 @@ function queryOsv(
     }
 
     const postData = JSON.stringify(body);
-    const timer = setTimeout(() => resolve([]), 5000);
+    const timer = setTimeout(() => resolve(null), 5000);
 
     const req = https.request(
       {
@@ -1566,7 +1712,7 @@ function queryOsv(
     );
 
     req.on('error', () => { clearTimeout(timer); resolve([]); });
-    req.on('timeout', () => { req.destroy(); clearTimeout(timer); resolve([]); });
+    req.on('timeout', () => { req.destroy(); clearTimeout(timer); resolve(null); });
     req.write(postData);
     req.end();
   });
@@ -1583,6 +1729,8 @@ interface AgeCheckResult {
   error?: string;
   /** The registry answered HTTP 404: the package does not exist there. */
   notFound?: boolean;
+  /** The lookup hit its own time limit: the age is unknown because nothing answered. */
+  timedOut?: boolean;
 }
 
 export async function checkPackageAge(
@@ -1595,7 +1743,10 @@ export async function checkPackageAge(
   }
 
   try {
-    const { date: publishDate, notFound } = await fetchPublishDate(name, ecosystem, requestedVersion);
+    const { date: publishDate, notFound, timedOut } = await fetchPublishDate(name, ecosystem, requestedVersion);
+    if (timedOut) {
+      return { ageHours: null, blocked: false, timedOut: true };
+    }
     if (notFound) {
       return { ageHours: null, blocked: false, notFound: true };
     }
@@ -1653,15 +1804,15 @@ export function publishDateFromRegistryJson(
     // PEP 440 public versions, which npm's semver pattern rejects: 1.9.0rc1, 2.0, 1.0.post1,
     // 3.1.dev4. A rejected pin fell back to info.version, so a brand-new pre-release could be
     // aged by an older stable release's date and pass.
-    const exact = requestedVersion && /^v?\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?$/i.test(requestedVersion)
-      ? requestedVersion.replace(/^v/, '')
+    const exact = requestedVersion && PEP440.test(requestedVersion.toLowerCase())
+      ? requestedVersion.replace(/^v/i, '')
       : undefined;
     // PEP 440 treats trailing zero release segments as equal (1.8 == 1.8.0), but PyPI keys the
     // release dict by the published string. Match on the normalized form so a shortened pin
     // does not fall back to info.version and age-check the wrong release.
-    const norm = pep440Key;
+    const wanted = exact ? pep440Key(exact) : undefined;
     const releaseKey = exact
-      ? (doc.releases?.[exact] ? exact : Object.keys(doc.releases ?? {}).find((k) => norm(k) === norm(exact)))
+      ? (doc.releases?.[exact] ? exact : Object.keys(doc.releases ?? {}).find((k) => pep440Key(k) === wanted))
       : undefined;
     const version = releaseKey ?? doc.info?.version;
     // A release is several files uploaded separately, and pip may pick a wheel added long after
@@ -1674,8 +1825,10 @@ export function publishDateFromRegistryJson(
     return newest;
   }
 
-  const exact = requestedVersion && /^v?\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/.test(requestedVersion)
-    ? requestedVersion.replace(/^v/, '')
+  // npm reads =1.2.4 and v1.2.4 as the pin 1.2.4.
+  const pin = requestedVersion?.replace(/^=+/, '');
+  const exact = pin && /^v?\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/.test(pin)
+    ? pin.replace(/^v/, '')
     : undefined;
   // F15: a tag pin (@next, @beta) installs that tag's version, so age that one, not latest.
   const tags = doc['dist-tags'] ?? {};
@@ -1704,6 +1857,7 @@ function newestNpmVersion(time: Record<string, string> | undefined): string | un
 interface PublishLookup {
   date: Date | null;
   notFound: boolean;
+  timedOut?: boolean;
 }
 
 function fetchPublishDate(
@@ -1717,8 +1871,9 @@ function fetchPublishDate(
       ? `https://pypi.org/pypi/${encodeURIComponent(name)}/json`
       : `https://registry.npmjs.org/${encodeURIComponent(name)}`;
 
+    const late: PublishLookup = { ...unknown, timedOut: true };
     const timer = setTimeout(() => {
-      resolve(unknown);
+      resolve(late);
     }, 5000);
 
     const req = https.get(url, { timeout: 5000 }, (res) => {
@@ -1747,7 +1902,7 @@ function fetchPublishDate(
     req.on('timeout', () => {
       req.destroy();
       clearTimeout(timer);
-      resolve(unknown);
+      resolve(late);
     });
   });
 }
@@ -1879,11 +2034,7 @@ const OVERRIDE_HINT = 'To override: prefix command with SKIP_PACKAGE_GUARD=1';
 // main() swaps in the ignored-override note for a locked run: the hint would be wrong there.
 let OVERRIDE = OVERRIDE_HINT;
 
-/**
- * Run every check on one install segment. The local checks (typosquat, blocklist, pin) run
- * before the network checks (OSV, package age), so a deny on them costs no request.
- */
-interface InstallVerdict { deny?: string; asks: string[]; advisories: string[] }
+interface InstallVerdict { deny?: string; asks: string[]; advisories: string[]; faults?: string[]; lookups?: Lookup[] }
 
 /**
  * The reasons a segment must ask: the checks cannot vouch for what it installs (fail closed).
@@ -2075,7 +2226,56 @@ function hasLocalBin(name: string, cwd: string): boolean {
   return false;
 }
 
-async function checkInstall(segment: string, cwd: string | null, tool: string): Promise<InstallVerdict> {
+const BLOCKLIST_UNAVAILABLE = 'The malicious-package blocklist could not be read';
+
+/** The one blocklist ask for a command: it names every fault, and the fix for a bad record is its source row. */
+function blocklistAsk(faults: string[]): string {
+  const remedy = faults.some((f) => f.startsWith(RECORD_FAULT))
+    ? 'Confirm, or correct the named record in .claude/hooks/src/shared/malicious-packages.json, run npm run build in ~/continuous-claude/.claude/hooks (never in ~/.claude/hooks), then sync.'
+    : 'Confirm, or restore dist/malicious-packages.json: run npm run build in ~/continuous-claude/.claude/hooks (never in ~/.claude/hooks), then sync.';
+  return `${BLOCKLIST_UNAVAILABLE} (${faults.join('; ')}). The guard cannot tell whether this install is listed as malicious. ${remedy}`;
+}
+
+/**
+ * The checks that read only local lists, for one package. A throw here must not reach main().catch, which allows:
+ * it makes this package unavailable instead. `checks` is the test seam.
+ */
+export function localCheck(
+  name: string,
+  version: string | undefined,
+  ecosystem: 'pypi' | 'npm',
+  checks: { typo?: typeof checkTyposquat; malicious?: typeof checkMaliciousPackage } = {}
+): { deny?: string; warning?: string; unavailable?: string } {
+  try {
+    const typo = (checks.typo ?? checkTyposquat)(name, ecosystem);
+    if (typo.isTyposquat) {
+      return { deny: `PACKAGE SECURITY: Suspected typosquat. "${name}" looks like "${typo.similarTo}". ${typo.reason}. Package: ${name}. ${OVERRIDE}` };
+    }
+    const mal = (checks.malicious ?? checkMaliciousPackage)(name, version, ecosystem);
+    if (mal.blocked) {
+      return { deny: `PACKAGE SECURITY: Known malicious package/version. ${mal.reason}. Package: ${name}${version ? '@' + version : ''}. ${OVERRIDE}` };
+    }
+    return { warning: mal.warning, unavailable: mal.unavailable };
+  } catch (err) {
+    return { unavailable: `local check failed for "${name}": ${errorText(err)}` };
+  }
+}
+
+/** One package's network checks (OSV, then registry age). */
+interface Lookup {
+  name: string;
+  ecosystem: 'pypi' | 'npm';
+  /** name or name@version, as the messages print it. */
+  shown: string;
+  osvVersion?: string;
+  ageVersion?: string;
+}
+
+/** Filled as each of the two calls ends, so a lookup the deadline cuts keeps what it already learned. */
+interface LookupResult { deny?: string; osvAsk?: string; osvNote?: string; ageAsk?: string; ageNote?: string; unchecked: boolean }
+
+/** The checks of one segment that need no network (typosquat, blocklist, pin). A deny here costs no request. */
+function checkLocal(segment: string, cwd: string | null, tool: string): InstallVerdict {
   const install = analyzeInstall(segment);
   const asks = asksFor(segment, install, cwd, tool);
   const advisories: string[] = [];
@@ -2087,43 +2287,86 @@ async function checkInstall(segment: string, cwd: string | null, tool: string): 
   const trailingAt = /\S@(?=\s|$)/.test(segment);
   const packages = install!.packages.filter((p) => p !== install!.localBin || cwd === null || trailingAt || !hasLocalBin(p.name, cwd));
 
+  const faults: string[] = [];
+  const lookups: Lookup[] = [];
   for (const pkg of packages) {
-    const typo = checkTyposquat(pkg.name, ecosystem);
-    if (typo.isTyposquat) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: Suspected typosquat. "${pkg.name}" looks like "${typo.similarTo}". ${typo.reason}. Package: ${pkg.name}. ${OVERRIDE}` };
-    }
-    const malCheck = checkMaliciousPackage(pkg.name, pkg.version, ecosystem);
-    if (malCheck.blocked) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: Known malicious package/version. ${malCheck.reason}. Package: ${pkg.name}${pkg.version ? '@' + pkg.version : ''}. ${OVERRIDE}` };
-    }
-    if (malCheck.warning) advisories.push(malCheck.warning);
+    // A pypi version is exact only with == or ===: x>=1.0 may install any later version.
+    const raw = install!.named.find((n) => n.pkg === pkg)?.raw ?? '';
+    const exact = ecosystem !== 'pypi' || EXACT_PIN.test(pipSpec(raw));
+    let local = localCheck(pkg.name, pkg.version, ecosystem);
+    // A range that names no listed version still gets the listed versions as a warning, like a bare name.
+    if (!local.deny && !exact) local = localCheck(pkg.name, undefined, ecosystem);
+    if (local.deny) return { asks, advisories, deny: local.deny };
+    if (local.warning) advisories.push(local.warning);
+    // The list or a record could not be read: main() asks once for the command and names every fault.
+    if (local.unavailable) faults.push(local.unavailable);
+    lookups.push({
+      name: pkg.name,
+      ecosystem,
+      // A range is named as typed: litellm@1.0 would read as a pin.
+      shown: exact ? `${pkg.name}${pkg.version ? '@' + pkg.version : ''}` : pipSpec(raw),
+      osvVersion: exact ? pkg.version : undefined,
+      // F15 repair: npm install --tag next x installs the next tag, so age that one.
+      ageVersion: pkg.version ?? install!.tag,
+    });
   }
 
   const unpinned = unpinnedPipPackages(segment);
   if (unpinned.length > 0) {
     return { asks, advisories, deny: `PACKAGE SECURITY: Unpinned pip install. Every pip install needs an exact == pin. Unpinned: ${unpinned.join(', ')}. Pin each one, for example ${unpinned[0]}==<version>, with a version at least 7 days old on PyPI.` };
   }
+  return { asks, advisories, faults, lookups };
+}
 
-  for (const pkg of packages) {
-    // A pypi version is known only with an exact == or === pin: x>=1.0 may install any later version.
-    const raw = install!.named.find((n) => n.pkg === pkg)?.raw ?? '';
-    const osvVersion = ecosystem === 'pypi' && !EXACT_PIN.test(pipSpec(raw)) ? undefined : pkg.version;
-    const osvResult = await checkOsvAdvisory(pkg.name, osvVersion, ecosystem);
-    if (osvResult.blocked) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: ${osvResult.warning} Advisory: ${osvResult.advisoryId}. Package: ${pkg.name}${pkg.version ? '@' + pkg.version : ''}. ${OVERRIDE}` };
-    }
-    if (osvResult.ask) asks.push(`${osvResult.warning} Advisory: ${osvResult.advisoryId}. Package: ${pkg.name}${pkg.version ? '@' + pkg.version : ''}. Pin an exact version to check it, or confirm.`);
-    else if (osvResult.warning) advisories.push(`OSV ADVISORY: ${osvResult.warning}`);
+/** OSV and the registry age of one package, side by side: one after the other, two slow answers spend the whole budget. */
+async function runLookup(lookup: Lookup, into: LookupResult, denied: () => void): Promise<void> {
+  const osv = checkOsvAdvisory(lookup.name, lookup.osvVersion, lookup.ecosystem).then((r) => {
+    if (r.blocked) {
+      into.deny = `PACKAGE SECURITY: ${r.warning} Advisory: ${r.advisoryId}. Package: ${lookup.shown}. ${OVERRIDE}`;
+      denied();
+    } else if (r.ask) into.osvAsk = `${r.warning} Advisory: ${r.advisoryId}. Package: ${lookup.shown}. Pin an exact version to check it, or confirm.`;
+    else if (r.warning) into.osvNote = `OSV ADVISORY: ${r.warning}`;
+    return r.timedOut;
+  });
+  const age = checkPackageAge(lookup.name, lookup.ecosystem, lookup.ageVersion).then((r) => {
+    if (r.blocked) {
+      into.deny ??= `PACKAGE SECURITY: ${r.warning} Package: ${lookup.name}. ${OVERRIDE}`;
+      denied();
+    } else if (r.warning) into.ageNote = `PACKAGE ADVISORY: ${r.warning}`;
+    if (r.notFound) into.ageAsk = `Package "${lookup.name}" was not found on the registry (404). Check the name or confirm.`;
+    return r.timedOut;
+  });
+  const [osvLate, ageLate] = await Promise.all([osv, age]);
+  into.unchecked = Boolean(osvLate || ageLate);
+}
 
-    // F15 repair: npm install --tag next x installs the next tag, so age that one.
-    const ageResult = await checkPackageAge(pkg.name, ecosystem, pkg.version ?? install!.tag);
-    if (ageResult.blocked) {
-      return { asks, advisories, deny: `PACKAGE SECURITY: ${ageResult.warning} Package: ${pkg.name}. ${OVERRIDE}` };
+/** Run the lookups, a few at a time, until all end, one denies, or the budget ends. A missing result is not checked. */
+async function runLookups(lookups: Lookup[], budgetMs: number): Promise<LookupResult[]> {
+  const results: LookupResult[] = lookups.map(() => ({ unchecked: true }));
+  if (lookups.length === 0 || budgetMs <= 0) return results;
+  let next = 0;
+  let stopped = false;
+  let denied!: () => void;
+  const firstDeny = new Promise<void>((resolve) => {
+    denied = () => { stopped = true; resolve(); };
+  });
+  const worker = async (): Promise<void> => {
+    while (!stopped && next < lookups.length) {
+      const i = next++;
+      try {
+        await runLookup(lookups[i], results[i], denied);
+      } catch (err) {
+        logGuardError('package-install-guard', err);
+      }
     }
-    if (ageResult.warning) advisories.push(`PACKAGE ADVISORY: ${ageResult.warning}`);
-    if (ageResult.notFound) asks.push(`Package "${pkg.name}" was not found on the registry (404). Check the name or confirm.`);
-  }
-  return { asks, advisories };
+  };
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, budgetMs); });
+  const workers = Array.from({ length: Math.min(LOOKUP_CONCURRENCY, lookups.length) }, worker);
+  await Promise.race([Promise.all(workers), firstDeny, deadline]);
+  stopped = true;
+  clearTimeout(timer);
+  return results;
 }
 
 async function main() {
@@ -2213,16 +2456,36 @@ async function main() {
 
   const advisories: string[] = [];
   const asks: string[] = [];
+  const faults = new Set<string>();
+  const lookups = new Map<string, Lookup>();
+  const deny = (reason: string): void => {
+    logGuardDecision('package-install-guard', input, 'deny', reason.replace(/^PACKAGE SECURITY:\s*/, '').split(/\.\s/)[0], { command });
+    outputDeny(reason);
+  };
+  // Every local verdict of every segment comes before the first request: a listed package never waits for a lookup.
   for (const { segment, cwd, tool } of checked) {
-    const result = await checkInstall(segment, cwd, tool);
-    if (result.deny) {
-      logGuardDecision('package-install-guard', input, 'deny', result.deny.replace(/^PACKAGE SECURITY:\s*/, '').split(/\.\s/)[0], { command });
-      outputDeny(result.deny);
-      return;
-    }
+    const result = checkLocal(segment, cwd, tool);
+    if (result.deny) return deny(result.deny);
     asks.push(...result.asks);
+    result.faults?.forEach((f) => faults.add(f));
     advisories.push(...result.advisories);
+    result.lookups?.forEach((l) => lookups.set(JSON.stringify([l.ecosystem, l.name, l.osvVersion, l.ageVersion]), l));
   }
+
+  const wanted = [...lookups.values()];
+  const results = await runLookups(wanted, DEADLINE_MS - process.uptime() * 1000);
+  const networkDeny = results.find((r) => r.deny)?.deny;
+  if (networkDeny) return deny(networkDeny);
+  for (const result of results) {
+    for (const ask of [result.osvAsk, result.ageAsk]) if (ask) asks.push(ask);
+    for (const note of [result.osvNote, result.ageNote]) if (note) advisories.push(note);
+  }
+  const unchecked = [...new Set(wanted.filter((_, i) => results[i].unchecked).map((l) => l.shown))];
+  if (unchecked.length > 0) {
+    asks.push(`${NOT_CHECKED}: ${unchecked.join(', ')}. The OSV or registry lookup did not answer in time (the guard answers within ${DEADLINE_MS / 1000} seconds). Confirm, or install fewer packages in one command.`);
+  }
+  // One blocklist-unavailable ask for the whole command, however many packages or install segments it holds.
+  if (faults.size > 0) asks.push(blocklistAsk([...faults]));
 
   // F11 repair: an index or config set anywhere in the command (an earlier export, $env:, npm config
   // set) applies to the install segment too. A segment-level ask already names an inline one.
@@ -2239,7 +2502,11 @@ async function main() {
 
   // The checks could not vouch for part of the install: ask, or deny where no human can answer.
   if (asks.length > 0) {
-    const decision = isUnattended(input) ? 'deny' : 'ask';
+    // The blocklist-unavailable ask follows overrideLocked, which also sees a headless run (CLAUDE_CODE_SESSION_ATTENDED=0) and a subagent
+    // whose payload carries agent_id: where no person can answer, a missing blocklist must not leave a listed install to an ask.
+    // A lookup that did not finish follows the same rule: an unchecked install is not left to an ask no one can answer.
+    const cannotCheck = asks.some((a) => a.startsWith(BLOCKLIST_UNAVAILABLE) || a.startsWith(NOT_CHECKED));
+    const decision = isUnattended(input) || (cannotCheck && overrideLockedRun) ? 'deny' : 'ask';
     logGuardDecision('package-install-guard', input, decision, asks[0].split(/\.\s/)[0], { command });
     outputDeny(`PACKAGE SECURITY: ${asks.join(' ')} ${OVERRIDE}`, decision);
     return;
@@ -2258,9 +2525,13 @@ async function main() {
 // argv[1]. Without the second gate that import reads stdin and logs a crash row to the real log.
 // The pattern accepts / and \ separators and the .mjs dist file, like heartbeat.ts.
 if (!process.env.VITEST && /(^|[\\/])package-install-guard\.(mjs|js|ts)$/.test(process.argv[1] || '')) {
-  main().catch((err) => {
-    // Fail-open: if the hook itself crashes, allow the command. Log the crash first.
-    logGuardError('package-install-guard', err);
-    outputContinue();
-  });
+  main()
+    .catch((err) => {
+      // Fail-open: if the hook itself crashes, allow the command. Log the crash first.
+      logGuardError('package-install-guard', err);
+      outputContinue();
+    })
+    // An abandoned lookup keeps its socket open, and a hook that has answered but still runs at the limit is
+    // cancelled like a silent one. Exit as soon as the answer is written.
+    .finally(() => process.stdout.write('', () => process.exit(0)));
 }

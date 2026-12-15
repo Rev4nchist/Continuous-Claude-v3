@@ -100,6 +100,8 @@ function makeEnv(sessions) {
   const env = { root, projects: join(root, 'projects'), state: join(root, 'state'), e2e: join(root, 'e2e'), runState: join(root, 'cache', 'run-state.json') };
   mkdirSync(env.state, { recursive: true });
   mkdirSync(env.e2e, { recursive: true });
+  // Healthy API pool ledgers (nothing spent), beside the state folder: an unconfigured pool is a warn.
+  for (const pool of ['A', 'B']) writeFileSync(join(root, `api-credits-pool-${pool}.json`), JSON.stringify({ version: 1, rows: [], open: [], console: { usd: 0, at: new Date().toISOString() } }));
   for (const s of sessions) {
     const main = join(env.projects, 'proj', `${s.sid}.jsonl`);
     writeJsonl(main, [...(s.main ?? []), ...(s.ledger ?? [])]);
@@ -424,6 +426,31 @@ test('E1 a run leaves the projects folder as it was and --no-run-state writes no
   assert.equal(snapshot(env.projects), before);
   assert.equal(existsSync(env.runState), false);
   assert.equal(kinds(lines, 'summary').length, 1);
+});
+
+test('A1 reconcile() reports the API pool ledgers: a line per pool, a warn at 80 percent exits 10, a fail at 90 exits 1', () => {
+  const env = makeEnv([cleanSession(1)]);
+  const apiState = join(env.root, 'api-state');
+  mkdirSync(apiState, { recursive: true });
+  const ledger = (pool, microUsd) => writeFileSync(join(apiState, `api-credits-pool-${pool}.json`), JSON.stringify({ version: 1, open: [], console: { usd: microUsd / 1e6, at: new Date(Date.now() + 1000 - 2000).toISOString() }, rows: microUsd ? [{ microUsd, at: new Date(Date.now() - 5000).toISOString(), settledAt: new Date(Date.now() - 5000).toISOString() }] : [] }));
+  ledger('A', 0);
+  const seed = (microUsd) => ledger('B', microUsd);
+  for (const [microUsd, level, exit] of [[80_000_000, 'warn', 10], [90_000_000, 'fail', 1]]) {
+    seed(microUsd);
+    const { lines, exitCode } = reconcile(opts(env, { apiState }));
+    assert.equal(kinds(lines, 'api-pool').find((l) => l.pool === 'B').spentUsd, microUsd / 1e6);
+    assert.equal(kinds(lines, 'finding').find((f) => f.code === 'api-pool').level, level);
+    assert.equal(exitCode, exit);
+  }
+});
+
+test('A2 reconcile() fails both pools when --api-state names a folder with no ledger', () => {
+  const env = makeEnv([cleanSession(1)]);
+  const apiState = join(env.root, 'empty-api-state');
+  mkdirSync(apiState, { recursive: true });
+  const { lines, exitCode } = reconcile(opts(env, { apiState }));
+  assert.deepEqual(kinds(lines, 'finding').filter((f) => f.code === 'api-ledger').map((f) => [f.pool, f.level]), [['A', 'fail'], ['B', 'fail']]);
+  assert.equal(exitCode, 1);
 });
 
 test('E5 the fake clean session gives the hand-made residual per model and per session', () => {

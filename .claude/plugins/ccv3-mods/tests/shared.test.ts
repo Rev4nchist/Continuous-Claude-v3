@@ -155,10 +155,11 @@ describe('shared price, exact model id', () => {
     expect(advisorCost(tokens({ iterations: [{ type: 'advisor_message', model: 'gpt-x', input_tokens: M, output_tokens: M }] }))).toBe(0)
   })
 
-  test('S16 fast mode: Opus 5.5 8/40, Opus 4.8 and Opus 5 10/50; cache multipliers stack on top', () => {
+  test('S16 fast mode: Opus 5.5 8/40, Opus 5 10/50, Opus 4.8 has none and prices at standard; cache multipliers stack on top', () => {
     const io = tokens({ input_tokens: M, output_tokens: M, speed: 'fast' })
     expect(near(estimate(io, 'claude-opus-5-5'), 48)).toBe(true)
-    expect(near(estimate(io, 'claude-opus-4-8'), 60)).toBe(true)
+    // The 2026-12 pricing page lists fast mode for Opus 5 only: Opus 4.8 prices at its standard 5/25.
+    expect(near(estimate(io, 'claude-opus-4-8'), 30)).toBe(true)
     expect(near(estimate(io, 'claude-opus-5'), 60)).toBe(true)
     expect(near(estimate({ ...io, speed: 'standard' }, 'claude-opus-5-5'), 24)).toBe(true)
     // write 8 x 1.25 = 10, read 8 x 0.05 = 0.40

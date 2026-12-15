@@ -52,8 +52,69 @@ jobs:
         run: node --test scripts/ratchets/review-skip-sync.test.mjs
       - name: review-router unit tests
         run: node --test scripts/github/review-router.test.mjs
+      # Repo-state rules a bot prompt held before (card llm-rules-to-semgrep). pre-pr runs the same command for the files it reads.
+      # The baseline of unregistered hooks may not grow against the base branch. The first PR that adds the baseline has no base copy: nothing to compare.
+      - name: repo shape (no tracked rules folder or settings.json, every stdin hook registered, the baseline may not grow)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # This job checks out one commit: fetch the base commit. A pull request that cannot read it fails.
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --quiet --depth=1 origin "$BASE_SHA" || echo "the base commit was not fetched"
+          fi
+          base=()
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if git cat-file -e "${BASE_SHA}:scripts/ratchets/repo-shape-baseline.json" 2>/dev/null; then
+              git show "${BASE_SHA}:scripts/ratchets/repo-shape-baseline.json" > "$RUNNER_TEMP/repo-shape-base.json"
+              base=(--base "$RUNNER_TEMP/repo-shape-base.json")
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check cannot run."
+            exit 1
+          else
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check is SKIPPED on this push."
+          fi
+          node scripts/ratchets/repo-shape.mjs "${base[@]}"
+      - name: repo-shape unit tests and wiring test
+        run: node --test scripts/ratchets/repo-shape.test.mjs scripts/ratchets/ccv3-checks-repo-shape.test.mjs
+      # The built static guards (card guards-wire-ci). pre-pr runs the same commands for the files each one reads.
+      - name: hook contract guard (the registrations of the repo template; a runner has no live settings)
+        timeout-minutes: 3
+        run: node scripts/ratchets/hook-contract-template.mjs
+      - name: liveness predicate guard
+        run: node scripts/coordination/liveness-predicate-guard.mjs
+      # The guard reads the baseline of this checkout, and that baseline may not grow against the base branch.
+      - name: lane path guard (no bare relative lane.mjs in model-run text)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # This job checks out one commit: fetch the base commit. A pull request that cannot read it fails.
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --quiet --depth=1 origin "$BASE_SHA" || echo "the base commit was not fetched"
+          fi
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if git cat-file -e "${BASE_SHA}:scripts/coordination/lane-path-guard.baseline.json" 2>/dev/null; then
+              git show "${BASE_SHA}:scripts/coordination/lane-path-guard.baseline.json" > "$RUNNER_TEMP/lane-path-base.json"
+              node scripts/ratchets/baseline-no-growth.mjs --base "$RUNNER_TEMP/lane-path-base.json" --own scripts/coordination/lane-path-guard.baseline.json
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check cannot run."
+            exit 1
+          else
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check is SKIPPED on this push."
+          fi
+          node scripts/coordination/lane-path-guard.mjs
+      - name: migration SQL stays in the agentic_os schema
+        run: node apps/agentic-os/scripts/check-migration-sql.mjs
+      - name: guard wiring and opc lint ratchet unit tests
+        timeout-minutes: 5
+        run: node --test scripts/ratchets/opc-lint-ratchet.test.mjs scripts/ratchets/ccv3-checks-guards-wire.test.mjs scripts/github/pre-pr-config-surface.test.mjs
       - name: tdd skill tidy unit tests
-        run: node --test scripts/skills/tdd-tidy.test.mjs
+        run: node --test scripts/skills/tdd-tidy.test.mjs scripts/skills/hooks-skill-template.test.mjs
       - name: fleetops-refresh upload unit tests
         run: node --test .claude/skills/fleetops-refresh/upload-html.test.mjs
       - name: review-status unit tests
@@ -79,7 +140,7 @@ jobs:
         run: node --test apps/agentic-os/scripts/dev-server-notice-check.test.mjs
       - name: cr-paid unit tests
         timeout-minutes: 5
-        run: node --test scripts/github/cr-paid.test.mjs scripts/github/cr-paid-post.test.mjs scripts/github/cr-paid-unledgered.test.mjs scripts/github/cr-paid-merge-head.test.mjs scripts/github/paid-guard-confirm.test.mjs scripts/github/paid-guard-decisions.test.mjs scripts/github/ship-ask-paid-price.test.mjs
+        run: node --test scripts/github/cr-paid.test.mjs scripts/github/cr-paid-post.test.mjs scripts/github/cr-paid-unledgered.test.mjs scripts/github/cr-paid-merge-head.test.mjs scripts/github/paid-guard-confirm.test.mjs scripts/github/paid-guard-decisions.test.mjs scripts/github/ship-ask-paid-price.test.mjs scripts/github/pr-checkpoint-land-pick.test.mjs
       - name: cr-fix unit tests
         timeout-minutes: 5
         run: node --test scripts/github/cr-fix.test.mjs
@@ -91,7 +152,7 @@ jobs:
         run: node --test scripts/github/open-prs.test.mjs
       - name: shared lib unit tests (file lock)
         timeout-minutes: 5
-        run: node --test scripts/github/lib/file-lock.test.mjs
+        run: node --test scripts/github/lib/file-lock.test.mjs scripts/lib/cancelled-hooks.test.mjs
       # Review engine P1 (units A, B, C). Each test builds its own temp git repos and injects the agent, gh and the clock: no network,
       # no cursor-agent, no Windows-only binary (the tldr.exe test injects its platform). Glob patterns are in single quotes, so Node 22
       # expands them; bash reads ** as * and would drop the top-level files.
@@ -310,11 +371,11 @@ jobs:
   # The lane board tests build a throwaway database (scripts/coordination/scratch-db.mjs) and run the real render-board.mjs
   # and lane.mjs against it. Before this job no workflow ran them: two render-board tests sat red on main (PR #312, 2026-11-05)
   # while every check was green. Separate job: the ratchets job has a 10 minute budget and already hit it once on a slow checkout.
-  # 25 minutes: the lane-context gate may use 8 minutes after the test steps and must reach its database drop; the probe steps add
+  # 45 minutes: the lane-context gate may use 8 minutes after the test steps and must reach its database drop; the probe steps add
   # up to 3 (start Postgres) and 8 (run) minutes after it. The probes themselves take about 20 seconds.
   coordination-db:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     services:
       postgres:
         # pgvector 0.8.7 on Postgres 16, built 2026-10-01: the same bits as the dev database in docker/docker-compose.yml.
@@ -410,6 +471,7 @@ jobs:
           scripts/coordination/coord-drill-2/scenarios.test.mjs
           scripts/coordination/lib/heartbeat.test.mjs
           scripts/coordination/wake-watch.test.mjs
+          scripts/coordination/factory-waste.test.mjs
           scripts/coordination/tracker-page.test.mjs
           scripts/coordination/seat-assign.test.mjs
           scripts/coordination/t3-to-seat.test.mjs
@@ -513,7 +575,7 @@ jobs:
       # The tests run with no database: the steps set a dead url in every database variable (the job-level url above points at the
       # service and must not reach them), so the baseline holds what fails without a database. The suite takes about 7 minutes on a
       # laptop, and the job's earlier steps about 2.5 minutes on a runner. The opc step budgets add up to 28 minutes, so the job has
-      # 35 (it had 25). The 3 GB torch and CUDA download is the unknown: the sync logs df -h / before and after, and the first CI run measures it.
+      # 45, with the ruff, mypy and parser fixture steps. The 3 GB torch and CUDA download is the unknown: the sync logs df -h / before and after, and the first CI run measures it.
       - name: opc scope (opc, the opc ratchet or this workflow changed)
         id: opc-scope
         if: ${{ !cancelled() }}
@@ -523,11 +585,11 @@ jobs:
         run: |
           bash scripts/ratchets/changed-files.sh "$BASE_SHA" > "$RUNNER_TEMP/opc-changed.txt"
           # Besides opc/: the files outside it that passing opc tests read (counsel T1) and the script that lists the changed files.
-          if grep -zqE '^(opc/|scripts/ratchets/opc-pytest-|scripts/ratchets/changed-files\.sh$|docker/init-schema\.sql$|scripts/sync-to-active\.sh$|scripts/verify-setup\.sh$|\.claude/settings\.json\.template$|\.claude/templates/|\.github/workflows/ccv3-checks\.yml$)' "$RUNNER_TEMP/opc-changed.txt"; then
+          if grep -zqE '^(opc/|scripts/ratchets/opc-pytest-|scripts/ratchets/opc-lint-|scripts/ratchets/opc-ruff-|scripts/ratchets/opc-mypy-|scripts/ratchets/changed-files\.sh$|docker/init-schema\.sql$|scripts/sync-to-active\.sh$|scripts/verify-setup\.sh$|\.claude/settings\.json\.template$|\.claude/templates/|\.github/workflows/ccv3-checks\.yml$)' "$RUNNER_TEMP/opc-changed.txt"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "No change under opc/, in the opc ratchet or in ccv3-checks.yml: opc pytest skipped."
+            echo "No change under opc/, in the opc ratchet or in ccv3-checks.yml: opc pytest, ruff and mypy skipped."
           fi
       # The probe Postgres of the steps above holds memory and a port, and the opc tests need neither (counsel T4).
       - name: Stop the probe Postgres (the opc tests run with no database)
@@ -628,6 +690,88 @@ jobs:
             exit 1
           fi
           node scripts/ratchets/opc-pytest-ratchet.mjs --report "$RUNNER_TEMP/opc-junit.xml" --baseline scripts/ratchets/opc-pytest-baseline.json "${prev[@]}"
+      - name: opc ruff ratchet (new findings fail, the baseline may only shrink)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' && steps.opc-sync.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          prev=()
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if git cat-file -e "${BASE_SHA}:scripts/ratchets/opc-ruff-baseline.json" 2>/dev/null; then
+              git show "${BASE_SHA}:scripts/ratchets/opc-ruff-baseline.json" > "$RUNNER_TEMP/opc-base-ruff.json"
+              prev=(--prev "$RUNNER_TEMP/opc-base-ruff.json")
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check cannot run."
+            exit 1
+          fi
+          node scripts/ratchets/opc-lint-run.mjs --tool ruff "${prev[@]}"
+      - name: opc mypy ratchet (new findings fail, the baseline may only shrink)
+        if: ${{ !cancelled() && steps.opc-scope.outputs.run == 'true' && steps.opc-sync.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          prev=()
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if git cat-file -e "${BASE_SHA}:scripts/ratchets/opc-mypy-baseline.json" 2>/dev/null; then
+              git show "${BASE_SHA}:scripts/ratchets/opc-mypy-baseline.json" > "$RUNNER_TEMP/opc-base-mypy.json"
+              prev=(--prev "$RUNNER_TEMP/opc-base-mypy.json")
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "The base commit ${BASE_SHA} is not in the checkout: the baseline growth check cannot run."
+            exit 1
+          fi
+          node scripts/ratchets/opc-lint-run.mjs --tool mypy "${prev[@]}"
+      # parser-fixtures drives every registered parser with its inputs: about 3 minutes, too long for the ratchets job.
+      - name: parser fixtures
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: node --test scripts/checks/parser-fixtures.test.mjs
+      # Card prepr-stamp-disjoint-merge: the proof of the pre-pr stamp carry runs on Linux on the merged head (the counsel round named CI as its backstop).
+      # The file builds real throwaway git repos (about 100 rows, minutes on a busy machine), so it has its own step and bound. A step, not a job: a new job is a new required check (GW4).
+      - name: stamp-keep unit tests (real throwaway git repos)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap scripts/github/stamp-keep.test.mjs scripts/github/stamp-keep-carry.test.mjs scripts/github/stamp-keep-floor-a.test.mjs scripts/github/stamp-keep-floor-b.test.mjs scripts/github/stamp-keep-guards.test.mjs scripts/github/stamp-keep-counsel.test.mjs scripts/github/stamp-keep-rollback.test.mjs | tee "$RUNNER_TEMP/stamp-keep.out"
+          # node --test exits 0 for a file that registers no test, so a passing run must also show the row count (counsel P7).
+          # A skipped or cancelled row is not a proof either (counsel T2-C): both must be 0, and a missing summary line fails.
+          # A failed row is not a proof, whatever the exit code says (CodeRabbit PR 1081): `# fail` must be 0 too.
+          pass=$(sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
+          fail=$(sed -n 's/^# fail \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
+          skipped=$(sed -n 's/^# skipped \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
+          cancelled=$(sed -n 's/^# cancelled \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep.out" | tail -n 1)
+          echo "stamp-keep rows: pass ${pass:-0}, fail ${fail:-missing}, skipped ${skipped:-missing}, cancelled ${cancelled:-missing}"
+          test "${pass:-0}" -ge 140
+          test "${fail:-missing}" = 0
+          test "${skipped:-missing}" = 0
+          test "${cancelled:-missing}" = 0
+
+      # The check lines of the step above, run on fixture TAP summaries (CodeRabbit PR 1081, card prepr-stamp-followups): a clean run passes, and a failed, skipped, cancelled or missing row fails.
+      # A step that only pre-pr runs would leave the checks unproved in CI (gate-coverage names such a file in ciGaps).
+      - name: stamp-keep CI step checks (the lines above, on fixture summaries)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap scripts/github/stamp-keep-ci-step.test.mjs | tee "$RUNNER_TEMP/stamp-keep-ci-step.out"
+          # The same count checks as the step above: node --test exits 0 for a file that registers no test, and a failed, skipped or cancelled row is no proof (seat pre-slot review).
+          pass=$(sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep-ci-step.out" | tail -n 1)
+          fail=$(sed -n 's/^# fail \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep-ci-step.out" | tail -n 1)
+          skipped=$(sed -n 's/^# skipped \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep-ci-step.out" | tail -n 1)
+          cancelled=$(sed -n 's/^# cancelled \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/stamp-keep-ci-step.out" | tail -n 1)
+          echo "stamp-keep-ci-step rows: pass ${pass:-0}, fail ${fail:-missing}, skipped ${skipped:-missing}, cancelled ${cancelled:-missing}"
+          test "${pass:-0}" -ge 4
+          test "${fail:-missing}" = 0
+          test "${skipped:-missing}" = 0
+          test "${cancelled:-missing}" = 0
 
   trivy:
     runs-on: ubuntu-latest
@@ -682,10 +826,10 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
-            semgrep scan --config p/default --metrics=off --json --output /src/.semgrep.json --quiet
+            semgrep scan --config p/default --exclude scripts/ratchets/semgrep-ccv3 --max-target-bytes 0 --metrics=off --json --output /src/.semgrep.json --quiet
           mv .semgrep.json "$RUNNER_TEMP/semgrep.json"
       - name: Semgrep ratchet
-        run: node scripts/ratchets/scan-ratchet.mjs --tool semgrep --report "$RUNNER_TEMP/semgrep.json" --baseline scripts/ratchets/semgrep-baseline.json --changed "$RUNNER_TEMP/changed.txt"
+        run: node scripts/ratchets/scan-ratchet.mjs --tool semgrep --suppressions --report "$RUNNER_TEMP/semgrep.json" --baseline scripts/ratchets/semgrep-baseline.json --changed "$RUNNER_TEMP/changed.txt"
       # The repo's own rules (scripts/ratchets/semgrep-ccv3/), built from CodeRabbit Majors #44, #64 and #38.
       # Own baseline (semgrep-ccv3-baseline.json, target: empty) so the p/default baseline stays readable.
       - name: ccv3 rule pack is valid

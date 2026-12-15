@@ -267,6 +267,14 @@ function maskError(err) {
     return "Error";
   }
 }
+function cpuUsageMs(read = () => process.cpuUsage()) {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1e3), cpuSysMs: cpuField(u.system / 1e3) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
 function buildRow(i) {
   return {
     ts: i.ts.toISOString(),
@@ -280,7 +288,9 @@ function buildRow(i) {
     sessionId: i.sessionId,
     out: i.out,
     error: i.error,
-    source: i.source
+    source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs),
+    cpuSysMs: cpuField(i.cpuSysMs)
   };
 }
 function pruneOld(dir, day, days) {
@@ -423,7 +433,9 @@ function bootTrace(env = process.env, _bootCall) {
           sessionId: f.sessionId,
           out: classifyOut(stdoutText),
           error: errText,
-          source: traceSource(env, process.argv[1])
+          source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs()
         });
         appendTraceRow(row, { dir: traceDir(env) });
       } catch {
@@ -432,7 +444,7 @@ function bootTrace(env = process.env, _bootCall) {
   } catch {
   }
 }
-var TRACE_MARKER, HOT_PROGRAMS, DAY_CAP_BYTES, PRUNE_DAYS, STDIN_KEEP, STDOUT_KEEP, ERROR_MAX, realPath, caseKey, traceDir, SESSION_ID, EVENT_NAME, TOOL_NAME, pick, ERROR_WORD, ERROR_CODE, round1, DAY_FILE, keep;
+var TRACE_MARKER, HOT_PROGRAMS, DAY_CAP_BYTES, PRUNE_DAYS, STDIN_KEEP, STDOUT_KEEP, ERROR_MAX, realPath, caseKey, traceDir, SESSION_ID, EVENT_NAME, TOOL_NAME, pick, ERROR_WORD, ERROR_CODE, round1, cpuField, DAY_FILE, keep;
 var init_trace_boot = __esm({
   "src/lib/trace-boot.ts"() {
     "use strict";
@@ -492,6 +504,7 @@ var init_trace_boot = __esm({
     ERROR_WORD = /^[A-Za-z0-9_.]{1,40}$/;
     ERROR_CODE = /^[A-Za-z0-9_]{1,40}$/;
     round1 = (n) => Math.round(n * 10) / 10;
+    cpuField = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? round1(n) : null;
     DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
     keep = (cur, chunk, max) => {
       if (cur.length >= max) return cur;
@@ -5854,7 +5867,7 @@ var require_lib2 = __commonJS({
 
 // src/file-claims.ts
 init_trace_boot();
-import { existsSync as existsSync4, readdirSync as readdirSync3, readFileSync as readFileSync5 } from "fs";
+import { existsSync as existsSync4, readdirSync as readdirSync3, readFileSync as readFileSync5, writeSync } from "fs";
 import { homedir as homedir6, tmpdir } from "os";
 import { basename as basename3, isAbsolute as isAbsolute2, join as join7, relative as relative2, resolve as resolvePath } from "path";
 
@@ -7082,6 +7095,43 @@ function logPayloadIfMarked(rawInput) {
   }
 }
 
+// src/shared/guard-deadline.ts
+init_trace_boot();
+init_guard_log();
+
+// src/shared/unattended.ts
+init_trace_boot();
+
+// src/shared/guard-deadline.ts
+var GUARD_DEADLINE_MS = {
+  "destructive-command-guard": 45e3,
+  "pre-pr-gate": 12e3,
+  "file-claims": 7e3,
+  "commit-preflight": 3500,
+  "dc-config-guard": 3500,
+  "explore-to-scout": 3500,
+  "no-haiku-enforcer": 3500,
+  "plan-mode-approval-gate": 3500,
+  "rule-router": 3500,
+  "scan-scope-guard": 3500
+};
+function leftMs(guard) {
+  return Math.max(0, Math.floor(GUARD_DEADLINE_MS[guard] - process.uptime() * 1e3));
+}
+function armDeadline(guard, late) {
+  const real2 = console.log;
+  const timer = setTimeout(() => {
+    console.log = real2;
+    late();
+  }, leftMs(guard));
+  const disarm = () => clearTimeout(timer);
+  console.log = (...args) => {
+    disarm();
+    real2(...args);
+  };
+  return disarm;
+}
+
 // src/file-claims.ts
 var STALE_THRESHOLD_MS = 5 * 60 * 1e3;
 var BREAK_GLASS = process.env.COORDINATION_BREAK_GLASS === "1";
@@ -7201,12 +7251,27 @@ function subagentJudged(rawInput) {
   }
   return false;
 }
+var AS_HOOK = /(^|[\\/])file-claims\.mjs$/.test(process.argv[1] || "");
+var verdictKnown = () => {
+};
+function claimInTime(input) {
+  if (!AS_HOOK) return;
+  const late = () => {
+    writeSync(1, `${JSON.stringify({ result: "continue" })}
+`);
+    logGuardDecision("file-claims", input, "warn", "time limit: the file claim was not checked");
+    process.exit(0);
+  };
+  if (leftMs("file-claims") < 1) late();
+  verdictKnown = armDeadline("file-claims", late);
+}
 async function mainDirect(input, paths) {
   if (paths.length === 0) {
     console.log(JSON.stringify({ result: "continue" }));
     return;
   }
   const sessionId = resolveSessionId(input.session_id);
+  claimInTime(input);
   let keep2 = { result: "continue" };
   for (const filePath of paths) {
     const r = await claimOne(input, filePath, sessionId);
@@ -7291,6 +7356,7 @@ async function mainShell(input, cmd) {
   const cwd = resolvePath(typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd());
   const ctx = resolveRepoContext(cwd);
   const sessionId = resolveSessionId(input.session_id);
+  claimInTime(input);
   const { claims: allClaims, degraded } = await listBlockingClaims(sessionId, STALE_THRESHOLD_MS);
   const claims = allClaims.filter((c) => !isIndexRow(c));
   if (degraded || claims.length === 0) {
@@ -7319,6 +7385,7 @@ async function mainShell(input, cmd) {
   }));
   const verdict = classifyShellText(cmd.text, held, FOLDS_CASE2, cmd.tool === "PowerShell");
   if (verdict.kind === "deny" && !BREAK_GLASS) {
+    verdictKnown();
     console.log(JSON.stringify(await shellDeny(input, verdict.filePath, verdict.holder ?? "another session", verdict.cue, verdict.project)));
     return;
   }
@@ -7371,6 +7438,7 @@ every time they touch the file.`;
         leaseLine = `Their ${decision.leaseClass} lease is still live, and it renews every time they
 touch the file.`;
       }
+      verdictKnown();
       const blockMessage = `\u26A0\uFE0F FILE CONFLICT BLOCKED
 
 "${fileName}" is held by session ${decision.holder}${decision.holder ? await holderLines(decision.holder, fileName, keyIsAbsolute, project) : ""}

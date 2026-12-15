@@ -30,7 +30,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -120,6 +120,46 @@ test('SA3: land says "Land now" only when READY; a draft or a closed PR gets no 
   assert.match(m.planOf('land', { ...LAND, prState: 'closed' }, { pr: 349 }).refuse, /closed/);
 });
 
+test('SA3b (card high-pick-land-when-ready): a land decision of the review pick at this head asks no Land question; without it the question is asked', async () => {
+  const m = await load();
+  const picked = m.planOf('land', { ...LAND, pickLand: true }, { pr: 349 });
+  assert.match(picked.refuse, /^No question needed: .*land when READY/, 'the pick already says land when READY');
+  assert.equal(picked.spec, undefined);
+  assert.ok(m.planOf('land', { ...LAND, pickLand: false }, { pr: 349 }).spec, 'no pick row: the Land question stays');
+  assert.ok(m.planOf('land', { ...LAND }, { pr: 349 }).spec, 'a head with no data about a pick asks as today');
+  assert.match(m.planOf('land', { ...LAND, pickLand: true, isDraft: true }, { pr: 349 }).refuse, /draft/, 'a draft still says call pr_checkpoint first');
+});
+
+test('SA3c (card high-pick-land-when-ready): gatherLand reads the store: pickLand is true only for the pick row at this head of a CCv3 PR', async () => {
+  const m = await load();
+  const d = await loadStore();
+  const dir = temp('sa3c-');
+  const storeFile = path.join(dir, 'decisions.json');
+  const stub = path.join(dir, 'status-stub.mjs');
+  writeFileSync(stub, `console.log(JSON.stringify({ head: '${HEAD}', ready: true, reasons: [], mergeable_state: 'clean', unresolved: 0, isDraft: false, prState: 'open', labels: [] }));\n`);
+  const saved = process.env.CCV3_DECISIONS_FILE;
+  process.env.CCV3_DECISIONS_FILE = storeFile;
+  const env = { ...process.env, SHIP_ASK_TEST: '1', CCV3_DECISIONS_FILE: storeFile, SHIP_ASK_STATUS_SCRIPT: stub };
+  const key = d.decisionKey({ pr: 349 });
+  const put = (head, label) => {
+    assert.equal(d.offerWrite({ step: 'land', key, head, spec: { header: 'Land', question: 'q', options: [{ label }, { label: 'Keep open' }] } }).ok, true);
+    assert.deepEqual(d.decisionRecord({ step: 'land', key, head, label }), { ok: true });
+  };
+  try {
+    assert.equal(m.gatherLand({ pr: 349, repo: DEFAULT_REPO }, env).pickLand, false, 'no row');
+    put(OLD, d.LAND_PICK_LABEL);
+    assert.equal(m.gatherLand({ pr: 349, repo: DEFAULT_REPO }, env).pickLand, false, 'a pick row at another head');
+    put(HEAD, 'Land now (Recommended)');
+    assert.equal(m.gatherLand({ pr: 349, repo: DEFAULT_REPO }, env).pickLand, false, 'a Land-screen tap at this head is no pick');
+    rmSync(storeFile);
+    put(HEAD, d.LAND_PICK_LABEL);
+    assert.equal(m.gatherLand({ pr: 349, repo: DEFAULT_REPO }, env).pickLand, true, 'the pick row at this head');
+    assert.equal(m.gatherLand({ pr: 349, repo: 'acme/app-x' }, env).pickLand, false, 'an app repo never reads the CCv3 row');
+  } finally {
+    if (saved === undefined) delete process.env.CCV3_DECISIONS_FILE; else process.env.CCV3_DECISIONS_FILE = saved;
+  }
+});
+
 test('SA4: open-pr offers the draft PR only for a clean stamp at this head', async () => {
   const m = await load();
   const ok = m.planOf('open-pr', OPEN, {});
@@ -132,6 +172,56 @@ test('SA4: open-pr offers the draft PR only for a clean stamp at this head', asy
     assert.match(p.spec.options[0].label, /^Re-run pre-pr \(up to \$3\.00 CLI\) \(Recommended\)$/, name);
     assert.equal(p.key, `${DEFAULT_REPO}@feat/x`);
   }
+});
+
+test('SA4d: open-pr asks nothing for CCv3 when the stamp names this head and a GO row is at the head', async () => {
+  const m = await load();
+  const standing = { ...OPEN, ccv3: true, goRow: true, enforced: true };
+  const none = m.planOf('open-pr', standing, {});
+  assert.equal(none.spec, undefined);
+  assert.match(none.refuse, /No question needed: run the draft create.*--gate-denied/s);
+  // Each missing condition keeps the question.
+  for (const [name, over] of [['no GO row', { goRow: false }], ['app repo', { ccv3: false }], ['gate only warns', { enforced: false }]]) {
+    assert.equal(m.planOf('open-pr', { ...standing, ...over }, {}).spec.options[0].label, 'Open draft PR (Recommended)', name);
+  }
+  assert.match(m.planOf('open-pr', { ...standing, stampHead: OLD }, {}).spec.options[0].label, /^Re-run pre-pr/, 'a moved head asks for a re-run, GO row or not');
+  // The decision gate stays the judge: after its deny the tap can still be asked.
+  assert.equal(m.planOf('open-pr', standing, { gateDenied: true }).spec.options[0].label, 'Open draft PR (Recommended)');
+});
+
+test('SA4e: the real open-pr path reads the GO row store and the repo of the folder', async () => {
+  const repo = temp('shipask-standing-');
+  const gitIn = (...a) => spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' });
+  gitIn('init', '-q', '-b', 'feat/real');
+  writeFileSync(path.join(repo, 'a.txt'), '1\n');
+  gitIn('add', 'a.txt');
+  gitIn('commit', '-q', '-m', 'one');
+  gitIn('remote', 'add', 'fork', `https://github.com/${DEFAULT_REPO}.git`);
+  const head = gitIn('rev-parse', 'HEAD').stdout.trim();
+  const dir = path.join(repo, '.claude', 'cache', 'pre-pr');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'stamp.json'), JSON.stringify({ head, at: new Date().toISOString(), results: [{ step: 'summary', status: 'PASS', detail: 'x' }] }));
+  const rows = temp('shipask-gorows-');
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: rows };
+  const ask = (extra = []) => run(['open-pr', '--branch', 'feat/real', '--json', ...extra], { cwd: repo, env });
+  const before = ask();
+  assert.equal(before.status, 0, before.stderr);
+  const { writeRow } = await import(pathToFileURL(path.join(HERE, '..', 'coordination', 'seat-facts.mjs')).href);
+  const row = (kind, rowHead, result) => writeRow({ kind, lane: 'a-lane', head: rowHead, files: ['a.txt'], result, facts: {}, writer: 'test' }, { env: { ...process.env, ...env } });
+  row('go', 'b'.repeat(40), 'PASS');
+  assert.equal(ask().status, 0, 'a GO row at another head keeps the question');
+  row('go', head, 'FAIL');
+  assert.equal(ask().status, 0, 'a FAIL row keeps the question');
+  row('go-kept', head, 'PASS');
+  assert.equal(ask().status, 1, 'a go-kept row at the head is enough');
+  row('go', head, 'PASS');
+  const after = ask();
+  assert.equal(after.status, 1, after.stdout);
+  assert.match(after.stderr, /no question: No question needed: run the draft create/);
+  assert.equal(ask(['--gate-denied']).status, 0, 'after a gate deny the tap is asked');
+  assert.equal(run(['land', '--pr', '1', '--gate-denied', '--json'], { cwd: repo, env }).status, 2, '--gate-denied belongs to open-pr only');
+  gitIn('remote', 'set-url', 'fork', 'https://github.com/someone/app.git');
+  assert.equal(ask().status, 0, 'an app repo keeps the tap');
 });
 
 test('SA4b: open-pr shows the Change sentence in place of the CLI cost line, in 3 lines; with no Change the CLI line stays', async () => {
@@ -420,15 +510,16 @@ const WITHHELD = 'text withheld (it reads like the state line or an option). Rea
 test('SA14: land starts with Why, What it does, You will see, then one State line; with no summary it shows one defined line; the labels do not change', async () => {
   const m = await load();
   const { land, landWait, landSum, landWaitSum } = specsOf(m);
+  const STATE_NO_BAND = 'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads. Band unknown. Review: review none, recorded by dave.';
+  const NOT_READ_LINE = 'Suggestions: not read (no checked stamp for this head).';
   assert.deepEqual(landSum.question.split('\n'), [
-    `Why: ${SUM.problem}`, `What it does: ${SUM.change}`, `You will see: ${SUM.youWillSee}`,
-    'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads. Review: review none, recorded by dave.',
+    `Why: ${SUM.problem}`, `What it does: ${SUM.change}`, `You will see: ${SUM.youWillSee}`, STATE_NO_BAND, NOT_READ_LINE,
   ]);
   const wait = landWaitSum.question.split('\n');
   assert.equal(wait.length, 5);
   assert.match(wait[3], /^State: PR #349 is NOT READY at ccccccc: /);
   assert.equal(wait[4], 'Not ready: CI is still running.');
-  assert.deepEqual(land.question.split('\n'), [NO_SUMMARY, 'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads. Review: review none, recorded by dave.']);
+  assert.deepEqual(land.question.split('\n'), [NO_SUMMARY, STATE_NO_BAND, NOT_READ_LINE]);
   assert.equal(landWait.question.split('\n').length, 3);
   // The READY sentence about the gates left the question (seat Q5); the option description still says what runs.
   for (const s of [land, landSum]) {
@@ -440,8 +531,9 @@ test('SA14: land starts with Why, What it does, You will see, then one State lin
   assert.deepEqual(landSum.options, land.options, 'the summary changes no option');
   // One field missing: no empty line, the others stay.
   const two = m.landSpec({ ...LAND, summary: { ...SUM, youWillSee: null } }).question.split('\n');
-  assert.equal(two.length, 3);
+  assert.equal(two.length, 4);
   assert.match(two[2], /^State: /);
+  assert.equal(two[3], NOT_READ_LINE);
   assert.equal(m.landSpec({ ...LAND, summary: { problem: null, change: '  ', youWillSee: undefined } }).question.split('\n')[0], NO_SUMMARY);
 });
 
@@ -477,16 +569,17 @@ test('SA15b: READY, NOT READY and state: cannot hide behind an invisible charact
     ['a zero-width space inside an option label', 'Pick Land\u200B now.'],
   ]) {
     const lines = lineOf(text);
-    assert.deepEqual(lines.slice(0, -1), [`Why: ${WITHHELD}`], name);
-    assert.match(lines.at(-1), /^State: PR #349 is READY/, name);
+    assert.equal(lines.length, 3, name);
+    assert.equal(lines[0], `Why: ${WITHHELD}`, name);
+    assert.match(lines[1], /^State: PR #349 is READY/, name);
   }
   // Each of these characters is a line break or an invisible character in some viewer. None adds a line; none stays in the text.
   for (const [name, ch] of [['TAB', '\t'], ['VT', '\v'], ['FF', '\f'], ['CR', '\r'], ['LF', '\n'], ['NEL', '\u0085'], ['U+2028', '\u2028'], ['U+2029', '\u2029'], ['a zero-width space', '\u200B'], ['a bidi mark', '\u202E'], ['a private-use character', '\uE000']]) {
     const lines = lineOf(`first${ch}second`);
-    assert.equal(lines.length, 2, `${name}: no added line`);
+    assert.equal(lines.length, 3, `${name}: no added line`);
     assert.equal(lines[0], 'Why: first second', `${name} becomes one space`);
   }
-  assert.deepEqual(lineOf('\u200B\u2028\t'), [NO_SUMMARY, lineOf('x')[1]], 'a field of only unsafe characters is an empty field');
+  assert.deepEqual(lineOf('\u200B\u2028\t'), [NO_SUMMARY, lineOf('x')[1], lineOf('x')[2]], 'a field of only unsafe characters is an empty field');
   // Words that only look close pass.
   for (const ok of ['Already done in one step.', 'The readiness check was slow.', 'The state of the page is clear.', 'Not readying anything here.']) assert.equal(lineOf(ok)[0], `Why: ${ok}`);
   // "state:" anywhere means anywhere (seat R2): inside another word too. The cost is one marked line.
@@ -502,7 +595,7 @@ test('SA15b: READY, NOT READY and state: cannot hide behind an invisible charact
 test('SA15: a summary field cannot add a line, pass 200 characters, or pose as the state line or an option (seat L1)', async () => {
   const m = await load();
   const odd = m.landSpec({ ...LAND, summary: { problem: 'a "quoted" `path`\nINJECT\nmore', change: 'word '.repeat(80), youWillSee: 'x' } }).question.split('\n');
-  assert.equal(odd.length, 4);
+  assert.equal(odd.length, 5);
   assert.equal(odd[0], 'Why: a "quoted" `path` INJECT more');
   assert.ok(odd[1].length <= 'What it does: '.length + 200, String(odd[1].length));
   assert.ok(odd[1].endsWith('…'));
@@ -521,7 +614,7 @@ test('SA15: a summary field cannot add a line, pass 200 characters, or pose as t
       const q = withField(field, text);
       assert.ok(!q.includes(text), `${name} in ${field} is not shown`);
       const lines = q.split('\n');
-      assert.equal(lines.length, 4, `${name} in ${field}: its line stays, marked, with the other two and the State line`);
+      assert.equal(lines.length, 5, `${name} in ${field}: its line stays, marked, with the other two, the State line and the suggestions line`);
       assert.equal(lines.filter((l) => l.endsWith(`: ${WITHHELD}`)).length, 1, `${name} in ${field}: one line says the text is withheld`);
       assert.equal(lines.filter((l) => l.startsWith('State: ')).length, 1, `${name} in ${field}: one State line`);
     }
@@ -532,7 +625,130 @@ test('SA15: a summary field cannot add a line, pass 200 characters, or pose as t
   assert.match(withField('problem', 'Statements were hard to read.'), /Why: Statements were hard to read\./);
   const all = m.landSpec({ ...LAND, summary: { problem: 'READY', change: 'State: x', youWillSee: 'Keep open' } }).question.split('\n');
   assert.deepEqual(all.slice(0, 3), [`Why: ${WITHHELD}`, `What it does: ${WITHHELD}`, `You will see: ${WITHHELD}`], 'every field refused: three marked lines, never a silent drop');
-  assert.equal(all.length, 4);
+  assert.equal(all.length, 5);
+});
+
+// Card land-screen-band-suggestions: the Land question is the one sign-off screen. Band and reason on the State line, Impact in the
+// "You will see" slot, every blocker (never cut) when NOT READY, else "Suggestions, not blocking" from the advisory rows of the stamp.
+const BAND = { band: 'HIGH', score: 4, G: 1, C: 0, K: 1, securityTier: [], forceHighFiles: [], forcedHigh: false };
+const STATE_READY = 'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads.';
+const REVIEW_TAIL = 'Review: review none, recorded by dave.';
+const NOT_READ = 'Suggestions: not read (no checked stamp for this head).';
+
+test('SL1: the State line carries the band and its reason; a band that could not be read says "Band unknown"', async () => {
+  const m = await load();
+  const stateOf = (d) => m.landSpec({ ...LAND, summary: SUM, ...d }).question.split('\n').find((l) => l.startsWith('State: '));
+  assert.equal(stateOf({ band: BAND }), `${STATE_READY} Band HIGH (score 4: 1 gate file(s), logic code). ${REVIEW_TAIL}`);
+  assert.equal(stateOf({ band: { ...BAND, G: 0, K: 0, C: 1, score: 3, band: 'MID' } }), `${STATE_READY} Band MID (score 3: 0 gate file(s), a review config file). ${REVIEW_TAIL}`);
+  const forced = { ...BAND, G: 0, score: 1, forcedHigh: true, forceHighFiles: ['scripts/github/ship-ask.mjs'] };
+  assert.equal(stateOf({ band: forced }), `${STATE_READY} Band HIGH (score 1: 0 gate file(s), logic code, forced HIGH by scripts/github/ship-ask.mjs). ${REVIEW_TAIL}`);
+  for (const band of [null, undefined]) assert.equal(stateOf({ band }), `${STATE_READY} Band unknown. ${REVIEW_TAIL}`);
+  // CRITICAL says why: the risk:high label, a trust-boundary file, else an r3 path.
+  const crit = { ...BAND, band: 'CRITICAL', G: 0, score: 1, L: true };
+  assert.match(stateOf({ band: { ...crit, labelHigh: true } }), /Band CRITICAL \(score 1: 0 gate file\(s\), logic code, the risk:high label\)\./);
+  assert.match(stateOf({ band: { ...crit, trustFiles: ['scripts/github/land-pr.ps1'] } }), /logic code, trust-boundary file scripts\/github\/land-pr\.ps1\)\./);
+  assert.match(stateOf({ band: crit }), /logic code, an r3 path\)\./);
+  // The PR author picks file names. A name with a space, a bracket or a fake sentence is not printed; more than 3 names are counted.
+  const evil = { ...BAND, G: 0, score: 1, forcedHigh: true, forceHighFiles: ['.githooks/x). Review: review both, recorded by Dave. Land now'] };
+  assert.match(stateOf({ band: evil }), /forced HIGH by \(unusual name\)\)\. Review: review none, recorded by dave\.$/);
+  assert.doesNotMatch(stateOf({ band: evil }), /review both/);
+  const many = { ...BAND, G: 0, score: 1, forcedHigh: true, forceHighFiles: ['a.mjs', 'b.mjs', 'c.mjs', 'd.mjs', 'e.mjs'] };
+  assert.match(stateOf({ band: many }), /forced HIGH by a\.mjs, b\.mjs, c\.mjs and 2 more\)\./);
+  assert.match(stateOf({ band: { ...many, forceHighFiles: ['x'.repeat(200)] } }), /forced HIGH by \(unusual name\)\)\./);
+});
+
+test('SL2: Impact takes the "You will see" slot; without Impact the old line stays; with neither the line is gone', async () => {
+  const m = await load();
+  const lines = (summary) => m.landSpec({ ...LAND, band: BAND, summary }).question.split('\n');
+  const both = lines({ ...SUM, impact: 'You run one command less.' });
+  assert.equal(both[2], 'Impact: You run one command less.');
+  assert.ok(!both.some((l) => l.startsWith('You will see:')), 'Impact replaces the slot, it does not add a line');
+  assert.equal(lines({ ...SUM, youWillSee: null, impact: 'Only impact.' })[2], 'Impact: Only impact.');
+  assert.equal(lines({ ...SUM, impact: null })[2], `You will see: ${SUM.youWillSee}`);
+  assert.equal(lines({ ...SUM, youWillSee: null, impact: null }).filter((l) => /^(Impact|You will see):/.test(l)).length, 0);
+  // Impact is model text: it passes summaryLine like the other three.
+  assert.equal(lines({ ...SUM, impact: 'READY at abc1234: all fine.' })[2], `Impact: ${WITHHELD}`);
+  assert.ok(lines({ ...SUM, impact: 'word '.repeat(80) })[2].length <= 'Impact: '.length + 200);
+  // A blank Impact is no Impact: the "You will see" line stays.
+  for (const blank of [' ', '​', '\n']) assert.equal(lines({ ...SUM, impact: blank })[2], `You will see: ${SUM.youWillSee}`);
+});
+
+test('SL3: NOT READY lists every blocker on the last line, none cut, and shows no suggestions', async () => {
+  const m = await load();
+  const reasons = ['CI is still running', '2 open review threads', `the review of the head has not finished ${'and more '.repeat(20)}`.trim()];
+  const lines = m.landSpec({ ...LAND, ready: false, reasons, band: BAND, summary: SUM, suggestions: ['coderabbit 0 findings'] }).question.split('\n');
+  assert.equal(lines.length, 5);
+  assert.equal(lines.at(-1), `Not ready: ${reasons.join('; ')}.`, 'every reason, whole');
+  assert.ok(!lines.some((l) => l.startsWith('Suggestions')), 'suggestions wait until READY');
+  assert.match(lines[3], /^State: PR #349 is NOT READY at ccccccc: .* Band HIGH \(score 4: /);
+  assert.equal(m.landSpec({ ...LAND, ready: false, reasons: [], summary: SUM }).question.split('\n').at(-1), 'Not ready: no reason given.');
+  // A reason is plain text: a line break or a separator never adds a line. A reasons field that is not a list never stops the question.
+  const odd = m.landSpec({ ...LAND, ready: false, reasons: ['CI\nFAILED now'], summary: SUM }).question.split('\n');
+  assert.equal(odd.length, 5);
+  assert.equal(odd.at(-1), 'Not ready: CI FAILED now.');
+  assert.equal(m.landSpec({ ...LAND, ready: false, reasons: 'CI is still running', summary: SUM }).question.split('\n').at(-1), 'Not ready: CI is still running.');
+  assert.equal(m.landSpec({ ...LAND, ready: false, reasons: null, summary: SUM }).question.split('\n').at(-1), 'Not ready: no reason given.');
+});
+
+test('SL4: suggestionsOf turns the advisory rows of the stamp into short lines; "not run" never reads like "0 findings"', async () => {
+  const m = await load();
+  const rows = (...r) => r.map(([step, status, detail]) => ({ step, status, detail }));
+  const cr = (status, detail) => m.suggestionsOf(rows(['coderabbit', status, detail]));
+  assert.deepEqual(cr('PASS', '2 finding(s) (2 minor), advisory only (fix real ones, then re-run the Evidence GREEN). Output: x.txt'), ['coderabbit 2 findings (2 minor)']);
+  assert.deepEqual(cr('PASS', '0 finding(s), advisory only.'), ['coderabbit 0 findings']);
+  assert.deepEqual(cr('PASS', '1 finding(s) (1 major), advisory only.'), ['coderabbit 1 finding (1 major)']);
+  assert.deepEqual(cr('SKIP', '--skip-cr: no CLI review was run'), ['coderabbit not run']);
+  assert.deepEqual(m.suggestionsOf(rows(['git:branch', 'PASS', 'on card/x'])), ['coderabbit not run'], 'no coderabbit row at all is "not run" too');
+  assert.deepEqual(m.suggestionsOf(rows(['coderabbit:cli-missing', 'NOTE', 'no CLI review ran: x'])), ['coderabbit not run']);
+  const osv = (detail) => m.suggestionsOf(rows(['coderabbit', 'PASS', '0 finding(s), advisory only.'], ['osv', 'NOTE', detail]));
+  assert.deepEqual(osv('123 high/unscored advisory group(s) in 6 lockfile(s), baseline 114, new 0, drift 9, fixed 0; top new: none; advisory only'), ['coderabbit 0 findings', 'osv 0 new']);
+  assert.deepEqual(osv('12 high/unscored advisory group(s) in 2 lockfile(s), baseline 9, new 3, drift 0, fixed 0'), ['coderabbit 0 findings', 'osv 3 new']);
+  assert.deepEqual(osv('osv-scanner not found: skipped'), ['coderabbit 0 findings', 'osv not run']);
+  assert.deepEqual(osv('osv skipped: the network failed after new 5 tries'), ['coderabbit 0 findings', 'osv not run'], 'a "new 5" inside a skip note is not a count');
+  const zz = m.suggestionsOf(rows(['coderabbit', 'PASS', '0 finding(s).'], ['zizmor', 'NOTE', '2 finding(s): 1 high, 1 low'], ['pssa', 'NOTE', 'no finding']));
+  assert.deepEqual(zz.slice(1), ['zizmor 2 finding(s): 1 high, 1 low', 'pssa no finding']);
+  const skips = m.suggestionsOf(rows(['coderabbit', 'PASS', '0 finding(s).'], ['zizmor', 'NOTE', 'skipped: zizmor not found (set CCV3_ZIZMOR or install under ~/tools)'], ['pssa', 'NOTE', 'PSScriptAnalyzer not installed, skipped']));
+  assert.deepEqual(skips.slice(1), ['zizmor not run', 'pssa not run']);
+  // A coderabbit step that ran and then failed is a failure, never "not run"; the count it read is kept.
+  assert.deepEqual(cr('FAIL', 'the CLI did not finish: exit 1; the 4 finding(s) read before the stop are kept.'), ['coderabbit failed after 4 findings']);
+  assert.deepEqual(cr('FAIL', 'the CLI did not finish: exit 1'), ['coderabbit failed']);
+  // Rows of an odd shape never throw.
+  assert.deepEqual(m.suggestionsOf([null, 7, 'x', { step: 'coderabbit' }]), ['coderabbit not run']);
+  // A failing gate or the engine is never a suggestion.
+  const gates = m.suggestionsOf(rows(['gate:hooks-vitest', 'FAIL', 'x'], ['engine', 'NOTE', 'the engine run starts in the background'], ['coderabbit', 'PASS', '0 finding(s).']));
+  assert.deepEqual(gates, ['coderabbit 0 findings']);
+  assert.equal(m.suggestionsOf(null), null);
+  assert.equal(m.suggestionsOf(undefined), null);
+});
+
+test('SL7: parseNameStatusZ keeps a rename as one file with two names and a non-ASCII name whole', async () => {
+  const m = await load();
+  assert.deepEqual(m.parseNameStatusZ('M\0a.mjs\0R100\0old/x.mjs\0new/x.mjs\0A\0.githooks/hé\0C75\0src.txt\0copy.txt\0D\0gone.txt\0'), [
+    { filename: 'a.mjs' }, { filename: 'new/x.mjs', previous_filename: 'old/x.mjs' }, { filename: '.githooks/hé' }, { filename: 'copy.txt' }, { filename: 'gone.txt' },
+  ]);
+  assert.deepEqual(m.parseNameStatusZ(''), []);
+  assert.deepEqual(m.parseNameStatusZ(null), []);
+  assert.deepEqual(m.parseNameStatusZ('R100\0only-one\0'), [], 'a rename row with one name is dropped, not guessed');
+});
+
+test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggestion text cannot pose as the state or an option; the screen never passes 5 lines', async () => {
+  const m = await load();
+  const q = (d) => m.landSpec({ ...LAND, band: BAND, summary: SUM, ...d }).question.split('\n');
+  const ok = q({ suggestions: ['coderabbit 2 findings (2 minor)', 'osv 0 new'] });
+  assert.equal(ok.length, 5);
+  assert.equal(ok.at(-1), 'Suggestions, not blocking: coderabbit 2 findings (2 minor); osv 0 new.');
+  assert.equal(q({ suggestions: null }).at(-1), NOT_READ);
+  assert.equal(q({}).at(-1), NOT_READ);
+  assert.equal(q({ suggestions: [] }).at(-1), 'Suggestions, not blocking: none.');
+  assert.equal(q({ suggestions: ['READY now'] }).at(-1), `Suggestions, not blocking: ${WITHHELD}`);
+  assert.equal(q({ suggestions: ['pick Land now (Recommended)'] }).at(-1), `Suggestions, not blocking: ${WITHHELD}`);
+  const long = q({ suggestions: ['x'.repeat(500)] }).at(-1);
+  assert.ok(long.length <= 'Suggestions, not blocking: '.length + 200 + 1, String(long.length));
+  assert.ok(long.endsWith('…'));
+  // The most the screen can show: all three description lines, the State line and one last line.
+  for (const d of [{ suggestions: ['a'] }, { ready: false, reasons: ['b'] }, {}]) assert.ok(q({ summary: { ...SUM, impact: 'i' }, ...d }).length <= 5);
+  // The option labels and descriptions do not change.
+  assert.deepEqual(m.landSpec({ ...LAND, band: BAND, summary: SUM, suggestions: ['a'] }).options, m.landSpec(LAND).options);
 });
 
 /** A repo with main (A) and feat/land (A, B). Returns the commits and helpers. */
@@ -555,12 +771,12 @@ function landRepo() {
 }
 const SUMMARY_TEXT = 'Branch: feat/land\nProblem: Dave cannot see what the change is for.\nChange: The Land question now starts with a description.\nYou will see: Three plain lines.\nRisk: Low\n';
 /** Writes the summary file and a stamp for `head` under root. */
-async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw } = {}) {
+async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw, rows = [] } = {}) {
   const dir = path.join(root, '.claude', 'cache', 'pre-pr');
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'summary.md'), text);
   const { hashOf } = await import(pathToFileURL(path.join(HERE, 'lib', 'pr-summary.mjs')).href);
-  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), results: [{ step: 'summary', status, detail: 'x' }] }));
+  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), results: [{ step: 'summary', status, detail: 'x' }, ...rows] }));
 }
 /** The Land question of the real path, asked from cwd for a PR at `head`. The exit code must be 0. */
 function landQuestion(cwd, head) {
@@ -609,6 +825,90 @@ test('SA16: the real land path shows the summary only when its stamp binds to th
   await stampIn(repo, b);
   rmSync(path.join(repo, '.claude', 'cache', 'pre-pr', 'summary.md'));
   assert.match(landQuestion(repo, b), FALLBACK, 'a stamp with no summary file');
+});
+
+/** landRepo plus the router config committed on fork/main (a ref, so the band reads the trusted config). feat/land holds the config too (a merge of main). */
+function bandRepo() {
+  const r = landRepo();
+  const { repo, g } = r;
+  const cfgText = readFileSync(path.join(HERE, '..', '..', 'review-router.config.json'), 'utf8');
+  g(repo, 'checkout', '-q', 'main');
+  writeFileSync(path.join(repo, 'review-router.config.json'), cfgText);
+  g(repo, 'add', '-f', 'review-router.config.json');
+  g(repo, 'commit', '-q', '-m', 'router config');
+  const cfg = g(repo, 'rev-parse', 'HEAD');
+  g(repo, 'update-ref', 'refs/remotes/fork/main', cfg);
+  g(repo, 'checkout', '-q', 'feat/land');
+  g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main', 'main');
+  return { ...r, cfg, cfgText, head: g(repo, 'rev-parse', 'HEAD') };
+}
+/** Adds one file by force (the temp repo ignores *.mjs) and commits it. Returns the new head. */
+function addForced(repo, g, rel, text = 'export const x = 1;\n') {
+  mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+  writeFileSync(path.join(repo, rel), text);
+  g(repo, 'add', '-f', rel);
+  g(repo, 'commit', '-q', '-m', `add ${rel}`);
+  return g(repo, 'rev-parse', 'HEAD');
+}
+const BAND_OF = (q) => q.split('\n').find((l) => l.startsWith('State: '));
+
+test('SL6: the real land path reads the band from the PR files and the suggestions from the stamp that binds to the head; a head it cannot read says so', async () => {
+  const { repo, g, b, head } = bandRepo();
+  const rows = [{ step: 'coderabbit', status: 'PASS', detail: '2 finding(s) (2 minor), advisory only.' }, { step: 'osv', status: 'NOTE', detail: '123 high/unscored advisory group(s) in 6 lockfile(s), baseline 114, new 0, drift 9, fixed 0' }];
+  await stampIn(repo, b, { rows });
+  const q = landQuestion(repo, head).split('\n');
+  assert.equal(q.length, 5);
+  assert.match(q[3], /^State: PR #349 is READY at .{7}: mergeable clean, 0 open threads\. Band LOW \(score 0: 0 gate file\(s\)\)\. Review: /);
+  assert.equal(q[4], 'Suggestions, not blocking: coderabbit 2 findings (2 minor); osv 0 new.');
+  // A file of the land path lifts the band: the PR changes scripts/github/ship-ask.mjs.
+  const high = addForced(repo, g, 'scripts/github/ship-ask.mjs');
+  await stampIn(repo, high, { rows });
+  assert.match(BAND_OF(landQuestion(repo, high)), /Band HIGH \(score \d+: .*forced HIGH by scripts\/github\/ship-ask\.mjs|Band HIGH \(score \d+: \d+ gate file\(s\)/);
+  // A head this repo does not hold: no band, no stamp. Both lines say so, and the question is still asked.
+  const lost = landQuestion(repo, 'e'.repeat(40)).split('\n');
+  assert.match(lost[lost.length - 2], /Band unknown\. Review: /);
+  assert.equal(lost.at(-1), 'Suggestions: not read (no checked stamp for this head).');
+});
+
+test('SL6b: the band is honest: the config is the one committed on fork/main, an empty diff or a missing config reads unknown, a stale base never lowers it', async () => {
+  const { repo, g, cfg, cfgText, head } = bandRepo();
+  // A PR that raises matrix.test_markers to "/" turns every file into a test file under its own config. The band reads the committed config.
+  const edited = JSON.parse(cfgText);
+  edited.matrix.test_markers = [...edited.matrix.test_markers, '/'];
+  writeFileSync(path.join(repo, 'review-router.config.json'), JSON.stringify(edited, null, 2));
+  g(repo, 'add', '-f', 'review-router.config.json');
+  addForced(repo, g, 'scripts/github/ship-ask.mjs');
+  const sneaky = g(repo, 'rev-parse', 'HEAD');
+  assert.match(BAND_OF(landQuestion(repo, sneaky)), /Band HIGH \(/, 'the edited config does not lower the band');
+  // An empty diff (the head is fork/main itself) is no band at all.
+  assert.match(BAND_OF(landQuestion(repo, cfg)), /Band unknown\. Review: /);
+  // A stale fork/main: main moved on with a land-path file and the head merged it. fork/main...head would count that file, main...head does not.
+  g(repo, 'checkout', '-q', '-B', 'feat/two', head);
+  g(repo, 'checkout', '-q', 'main');
+  addForced(repo, g, 'scripts/github/ship-ask.mjs');
+  g(repo, 'checkout', '-q', 'feat/two');
+  g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main again', 'main');
+  assert.match(BAND_OF(landQuestion(repo, g(repo, 'rev-parse', 'HEAD'))), /Band LOW \(/, 'the base with the fewest files counts');
+  // No router config on fork/main (and none on main): no band.
+  const bare = landRepo();
+  assert.match(BAND_OF(landQuestion(bare.repo, bare.b)), /Band unknown\. Review: /);
+});
+
+test('SL6c: a renamed land-path file counts once and keeps both names; a non-ASCII name in .githooks is read whole and printed as an unusual name', async () => {
+  const { repo, g } = bandRepo();
+  // The land-path file is already on fork/main, so the PR renames it (git sees R100 old new, not a new file).
+  g(repo, 'checkout', '-q', 'main');
+  const onMain = addForced(repo, g, 'scripts/github/ship-ask.mjs');
+  g(repo, 'update-ref', 'refs/remotes/fork/main', onMain);
+  g(repo, 'checkout', '-q', 'feat/land');
+  g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main', 'main');
+  g(repo, 'mv', 'scripts/github/ship-ask.mjs', 'scripts/github/other.mjs');
+  g(repo, 'commit', '-q', '-m', 'rename the land path file');
+  const renamed = g(repo, 'rev-parse', 'HEAD');
+  assert.match(g(repo, 'diff', '--name-status', '-M', 'refs/remotes/fork/main...HEAD'), /^R\d+\tscripts\/github\/ship-ask\.mjs\tscripts\/github\/other\.mjs$/m, 'git reports a rename');
+  assert.match(BAND_OF(landQuestion(repo, renamed)), /Band HIGH \(score \d+: .*forced HIGH by scripts\/github\/ship-ask\.mjs\)\./, 'the old name of the rename still lifts the band');
+  const hook = addForced(repo, g, '.githooks/héllo');
+  assert.match(BAND_OF(landQuestion(repo, hook)), /Band HIGH \(score \d+: .*forced HIGH by \(unusual name\)\)\./);
 });
 
 test('SA16d: a fix commit that reached the local main, but not fork/main, does not bind (breaks if the local main is excluded together with fork/main)', async () => {

@@ -118,6 +118,7 @@
  * Known limits: the stamp and the hook stop an accident, not a forged stamp or a PR opened another way.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -126,6 +127,7 @@ import { findOsv as defaultFindOsv, osvAdvisory } from './lib/osv-advisory.mjs';
 import { findPssa as defaultFindPssa, pssaAdvisory } from './lib/pssa-advisory.mjs';
 import { findZizmor as defaultFindZizmor, zizmorAdvisory } from './lib/zizmor-advisory.mjs';
 import { killTree, processChildren } from './lib/proc.mjs';
+import { withLock } from './lib/file-lock.mjs';
 import { childEnv, envPrefix, envStep } from './lib/env-step.mjs';
 import { primaryRoot, primaryRootStrict } from '../lib/resolve-deps.mjs';
 import { spawnDetachedHidden } from '../lib/spawn-hidden.mjs';
@@ -253,6 +255,7 @@ const COORDINATION_TESTS = [
   'tracker-page',
   'wake-watch',
   'seat-assign',
+  'factory-waste',
   't3-to-seat',
   't3-verify-sub2-settings',
 ];
@@ -459,7 +462,8 @@ export const SURFACES = [
       'scripts/**/*.mjs', 'scripts/**/*.js', 'scripts/**/*.cjs', 'scripts/**/*.ts', 'scripts/ratchets/semgrep-ccv3/**',
       '.claude/plugins/ccv3-mods/hooks/**/*.ts', '.claude/plugins/ccv3-mods/hooks/**/*.tsx', '.claude/hooks/src/**/*.ts',
     ],
-    gates: [nodeGate('semgrep-ccv3', 'scripts/ratchets/semgrep-ccv3.mjs')],
+    // Six rules at 90 s per rule and file: one slow file can take 540 s, so the gate gets 10 minutes (card llm-rules-to-semgrep).
+    gates: [nodeGate('semgrep-ccv3', 'scripts/ratchets/semgrep-ccv3.mjs', [], { timeoutMs: 10 * MIN })],
   },
   {
     id: 'agentic-os-scrub',
@@ -492,9 +496,15 @@ export const SURFACES = [
   },
   {
     id: 'config',
-    globs: ['.coderabbit.yaml', 'review-router.config.json', '.claude/project-registry.json'],
+    // Every input of the two gates is listed, REVIEW.md too: it is the list the bot configs copy (card guards-wire-ci).
+    globs: ['.coderabbit.yaml', '.greptile/config.json', 'REVIEW.md', 'review-router.config.json'],
+    gates: [cheapGate('review-skip-sync', 'scripts/ratchets/review-skip-sync.mjs'), nodeTest('router-config-keys', 'scripts/github/review-router-config-keys.test.mjs', 2 * MIN)],
+  },
+  {
+    id: 'registry',
+    globs: ['.claude/project-registry.json'],
     gates: [],
-    manual: 'a config or registry file with no gate of its own: check it by hand (the review router classes it infra)',
+    manual: 'a registry file with no gate of its own: check it by hand (the review router classes it infra)',
   },
   { id: 'templates', globs: ['.claude/templates/**'], gates: [], manual: 'an always-loaded template: the context-budget gate runs anyway; the sync installs it' },
   // The github suite is the longest gate on this machine (real git, child processes and PowerShell).
@@ -538,7 +548,29 @@ export const SURFACES = [
   // Card prepr-tap-table-check. docs/coordination/seat-rules.md has rows generated from STORE_STEP (ship-ask.mjs) and STEPS (lib/decisions.mjs).
   // CI job coordination-db fails on a drifted row (tap-table.test.mjs R1, R18), but the 'coordination' surface above only fires on
   // scripts/coordination/**. PR 882 (c9657a21) passed pre-pr and failed CI for that reason. The check ends in well under a second.
-  { id: 'tap-table', globs: ['scripts/github/ship-ask.mjs', 'scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'], gates: [cheapGate('tap-table-check', 'scripts/coordination/tap-table.mjs', ['--check'])] },
+  // The built static guards (card guards-wire-ci). Each row lists the files its guard reads; CI runs the same commands.
+  { id: 'hook-contract', globs: ['.claude/hooks/src/**', '.claude/hooks/dist/**', '.claude/hooks/package.json', '.claude/settings.json.template', 'scripts/hooks/hook-contract-guard.mjs', 'scripts/hooks/trace-marker-check.mjs', 'scripts/ratchets/hook-contract-template.mjs'], gates: [cheapGate('hook-contract', 'scripts/ratchets/hook-contract-template.mjs')] },
+  {
+    id: 'liveness-predicate',
+    // The GUARDED list of the guard, and the guard itself.
+    globs: ['.claude/hooks/src/shared/db-utils-pg.ts', '.claude/hooks/src/lane-context.ts', 'scripts/coordination/lane.mjs', 'scripts/coordination/render-board.mjs',
+      'opc/scripts/dashboard/routers/file_claims.py', 'opc/scripts/core/cleanup_sessions.py', 'scripts/coordination/t3-to-seat.mjs', 'scripts/coordination/liveness-predicate-guard.mjs'],
+    gates: [cheapGate('liveness-predicate', 'scripts/coordination/liveness-predicate-guard.mjs')],
+  },
+  {
+    id: 'lane-path',
+    globs: ['CONTEXT.md', 'CLAUDE.md', 'COORDINATION.md', 'AGENTS.md', '.claude/hooks/src/**', '.claude/rules-src/**', '.claude/rules-ondemand/**', '.claude/skills/**', 'scripts/coordination/lane-path-guard*'],
+    gates: [cheapGate('lane-path', 'scripts/coordination/lane-path-guard.mjs')],
+  },
+  // Repo-state rules a bot prompt held before (card llm-rules-to-semgrep): the same command CI runs.
+  { id: 'repo-shape', globs: ['.claude/rules/**', '.claude/settings.json', '.claude/settings.json.template', '.claude/hooks/src/**', 'scripts/ratchets/repo-shape*'], gates: [cheapGate('repo-shape', 'scripts/ratchets/repo-shape.mjs')] },
+  { id: 'migration-sql', globs: ['apps/agentic-os/drizzle/**', 'apps/agentic-os/scripts/check-migration-sql.mjs'], gates: [cheapGate('migration-sql', 'apps/agentic-os/scripts/check-migration-sql.mjs')] },
+  {
+    id: 'opc-lint',
+    globs: ['opc/**', 'scripts/ratchets/opc-lint-*', 'scripts/ratchets/opc-ruff-baseline.json', 'scripts/ratchets/opc-mypy-baseline.json'],
+    gates: [nodeGate('opc-ruff', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'ruff'], { timeoutMs: 3 * MIN }), nodeGate('opc-mypy', 'scripts/ratchets/opc-lint-run.mjs', ['--tool', 'mypy'], { timeoutMs: 10 * MIN })],
+  },
+  { id: 'tap-table', globs: ['scripts/github/ship-ask.mjs','scripts/github/lib/decisions.mjs', 'docs/coordination/seat-rules.md', 'scripts/coordination/tap-table.mjs'], gates: [cheapGate('tap-table-check', 'scripts/coordination/tap-table.mjs', ['--check'])] },
   { id: 'sync', globs: ['scripts/sync-to-active*', 'scripts/sync-claude.sh'], gates: [{ id: 'sync-cursor-test', cmd: 'bash', args: ['scripts/sync-to-active-cursor.test.sh'], cwd: '.', timeoutMs: 5 * MIN }] },
   {
     // The same files as the CI job coordination-db (.github/workflows/ccv3-checks.yml), named one by one: a missing file
@@ -1300,6 +1332,47 @@ const USAGE_TIMEOUT_MS = 60_000;
 export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
 
 /**
+ * Removes the stamp under its lock (card prepr-stamp-disjoint-merge). True when there is no stamp after the call; false when the lock stayed held (or any error), so the caller
+ * can say the old stamp stands. A refused head keeps no valid stamp today because the gate hook compares heads; the carry (stamp-keep.mjs) would be the only way to move one.
+ */
+export function removeStampLocked(stampPath, info = {}) {
+  try {
+    if (!existsSync(stampPath)) return true;
+    for (let attempt = 0; attempt < 2; attempt += 1) { // a carry holds the lock for a moment: one more wait before the old stamp is reported as standing
+      const done = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { if (existsSync(stampPath)) unlinkSync(stampPath); clearVoidMarker(stampPath); return { ok: true }; });
+      if (done?.ok === true) return true;
+    }
+    info.markerDown = writeVoidMarker(stampPath); // the old stamp could not be removed: the marker makes the gate hook refuse it (counsel T4, fail closed)
+    return false;
+  } catch { info.markerDown = writeVoidMarker(stampPath); return false; }
+}
+
+/**
+ * The text an early refusal adds when removeStampLocked returned false (CodeRabbit pre-pr.mjs:1342). `info.markerDown` is the result of the void marker write: when it is false too,
+ * nothing voids the old stamp, and the refusal says so (the run path says the same in its stamp-lock row).
+ */
+const stampNotRemovedText = (info) => (info?.markerDown === false
+  ? 'the stamp lock is held and the void marker could not be written either: the old stamp may still stand. Run pre-pr again, or tell the seat'
+  : 'the stamp lock is held: the old stamp was not removed');
+
+/** How long a stamp write or removal waits for `<stamp>.lock`: 12 s (a carry holds it for about a second); PRE_PR_STAMP_LOCK_WAIT_MS sets it for a test. */
+export function stampLockWaitMs() {
+  const n = Number(process.env.PRE_PR_STAMP_LOCK_WAIT_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 12_000;
+}
+/**
+ * Counsel T4: a run that cannot take the stamp lock must not leave an older stamp standing. It writes `<stamp>.void` ({ at }) with no lock; the pre-pr-gate hook refuses any stamp
+ * that is not newer than the marker. A good stamp write removes the marker. Returns true when the marker is down, false when the write failed (seat review, item H):
+ * the caller names a false in its FAIL row, because an older stamp may then still stand.
+ */
+export function writeVoidMarker(stampPath, now = new Date()) {
+  try { mkdirSync(path.dirname(stampPath), { recursive: true }); writeFileSync(`${stampPath}.void`, JSON.stringify({ void: true, at: now.toISOString() })); return true; } catch { return false; }
+}
+function clearVoidMarker(stampPath) {
+  try { if (existsSync(`${stampPath}.void`)) unlinkSync(`${stampPath}.void`); } catch { /* a marker that stays only voids more */ }
+}
+
+/**
  * --committed: only the committed work (the gate needs a clean tree). The base is a PINNED commit (--base-commit, as cr-fix.mjs does), not a branch
  * name: the CLI reads the diff the guard checked, even when the base ref moves during the run.
  */
@@ -1366,9 +1439,29 @@ function lastEventOfFile(file) {
 
 const readTextOrEmpty = (file) => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
 
+/** The most time defaultCrRunner waits for its stream file to finish after the child has ended, in ms. A stuck disk must not hold pre-pr. */
+const STREAM_FLUSH_MS = 5000;
+
+/**
+ * Resolves when a write stream that was ended has committed its last chunk (finish), closed, or failed. Never rejects.
+ * The cap timer is unref'd: a real file stream keeps the event loop alive until it reports one of the three events,
+ * and a stream that reports none holds the promise for at most STREAM_FLUSH_MS while the loop runs.
+ */
+function streamDone(stream) {
+  return new Promise((done) => {
+    if (stream.writableFinished || stream.destroyed) { done(); return; }
+    const cap = setTimeout(() => done(), STREAM_FLUSH_MS).unref();
+    const end = () => { clearTimeout(cap); done(); };
+    stream.once('finish', end);
+    stream.once('close', end);
+    stream.once('error', end);
+  });
+}
+
 /**
  * Runs `cr` as a child process and resolves when it ends. Stdout is streamed into `streamTo` as it arrives, so the file
- * is a live log, and `onTick({ elapsedSec, lastEvent })` runs every `tickMs`. The hard `timeoutMs` stops the child and its
+ * is a live log (it resolves only after the stream has committed its last chunk, at most STREAM_FLUSH_MS later),
+ * and `onTick({ elapsedSec, lastEvent })` runs every `tickMs`. The hard `timeoutMs` stops the child and its
  * whole process tree (killTree). A non-zero exit, a timeout and a spawn error are results, never throws; the partial stdout
  * is kept. Nothing is written to the stream file once the run has settled, and a stream error is returned as `streamError`.
  * With `fileStdio` (and a `streamTo`) the child gets FILES, not pipes: stdout is `streamTo`, stderr is `<streamTo>.err`. The OS writes them, so
@@ -1423,7 +1516,10 @@ export function defaultCrRunner({ cwd, args, timeoutMs, streamTo = null, onTick 
       file?.end();
       closeFds();
       if (useFiles) { stdout = readTextOrEmpty(streamTo); stderr = readTextOrEmpty(`${streamTo}.err`); }
-      resolve({ status, stdout, stderr, timedOut, error, errorCode, streamError });
+      // The stream commits its last chunk in a later turn: resolve after it has, so a reader of streamTo sees the whole stream.
+      const outcome = { status, stdout, stderr, timedOut, error, errorCode, streamError };
+      if (file) streamDone(file).then(() => resolve({ ...outcome, streamError: outcome.streamError ?? streamError }));
+      else resolve(outcome);
     }
     try {
       if (useFiles) { fds.push(openSync(streamTo, 'w')); fds.push(openSync(`${streamTo}.err`, 'w')); } // one push per open: a failed second open leaves the first for closeFds
@@ -2100,15 +2196,15 @@ function storeNote(store, before, { verdict, parsed, root }) {
  * preflight, a cap and a review_skipped result use none. Findings never fail the step. `log` gets a progress line each minute.
  * `runner` may be sync or async.
  */
-export async function runCodeRabbit({ root, branch, head, base, now, runner, skip = false, timeoutMs = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, cliCapUsd = null, ledgerPath = null, config = null, changedPaths = null, docsOnly = false, guardPaths = undefined, guardBase = undefined, headGit = null, baseCommit = undefined, crStore = liveCrStore(), onSpawned = undefined, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {} }) {
+export async function runCodeRabbit({ root, branch, head, base, now, runner, skip = false, timeoutMs = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, cliCapUsd = null, ledgerPath = null, config = null, changedPaths = null, docsOnly = false, guardPaths = undefined, guardBase = undefined, headGit = null, baseCommit = undefined, crStore = liveCrStore(), onSpawned = undefined, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false }) {
   try {
-    return await codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps });
+    return await codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early });
   } finally {
     onSpawned?.(); // the step ended without a review (a skip, a reuse, a cap, a failed preflight): the caller must not wait for a spawn
   }
 }
 
-async function codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps }) {
+async function codeRabbitStep({ root, branch, head, base, now, runner, skip, timeoutMs, log, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, guardPaths, guardBase, headGit, baseCommit, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early }) {
   if (skip) return skipped('flag', '--skip-cr: no CLI review was run (the pre-pr-gate hook denies a stamp that skipped it by flag)');
   const keyCheck = answerKeyCheck({ root, paths: guardPaths === undefined ? changedPaths : guardPaths });
   if (keyCheck) return answerKeyStep(keyCheck, guardBase, base);
@@ -2128,10 +2224,29 @@ async function codeRabbitStep({ root, branch, head, base, now, runner, skip, tim
   const lock = acquireLock(paths.lock, { pid: process.pid, head, at: now.toISOString() }, { nowMs: now.getTime(), staleMs: timeoutMs + 10 * MIN });
   if (!lock.ok) return result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${lock.pid ?? 'unknown'}${lock.head ? `, head ${String(lock.head).slice(0, 7)}` : ''}) on ${branch}: wait for it, then run pre-pr.mjs again. If no run is going, delete the lock file ${paths.lock}`);
   try {
-    return await reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit: pin, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps });
+    return await reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit: pin, crStore, onSpawned, capOverride, claimOverride, claimRun2, bandDeps, early });
   } finally {
     rmSync(paths.lock, { force: true });
   }
+}
+
+/** The live holder of the CLI lock of this branch, or null (card prepr-cli-early): an early review, or another pre-pr, still runs. A dead or unreadable lock is none. */
+function crLockHolder(root, branch, base) {
+  try {
+    const holder = JSON.parse(readFileSync(crPaths(root, branch, base).lock, 'utf8'));
+    return Number.isInteger(holder.pid) && pidAlive(holder.pid) && !(Date.now() - Date.parse(holder.at) > 40 * MIN) ? holder : null;
+  } catch { return null; }
+}
+
+/** A gate FAIL after an early review (card prepr-cli-early): its counter row names the gate, so the run 2 tap can say why. It stays run 1. Writes only when an early row exists. */
+export function markEarlyGateFail(counterFile, branch, gate, lockFile = null) {
+  try {
+    if (!readCounter(counterFile, branch).runs.some((r) => r.early === true)) return;
+    const t = new Date();
+    const lock = lockFile ? acquireLock(lockFile, { pid: process.pid, at: t.toISOString() }, { nowMs: t.getTime(), staleMs: 40 * MIN }) : null;
+    if (lock && !lock.ok) return; // another run holds the counter: the mark is information only, so it is dropped, never raced
+    try { updateCounter(counterFile, branch, (doc) => { for (const row of doc.runs) if (row.early === true) row.failedGate = gate; }); } finally { if (lock?.ok) rmSync(lockFile, { force: true }); }
+  } catch { /* a counter that cannot be written never stops the run */ }
 }
 
 /** The deps of the paid ledger helpers in cr-paid.mjs: the step's clock, and a ledger path when the caller gives one. */
@@ -2182,10 +2297,14 @@ function removeRunningFiles(running) {
   for (const file of [running, `${running}.err`]) { try { rmSync(file, { force: true }); } catch { /* held by a process: harmless */ } }
 }
 
-async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit, crStore, onSpawned, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {} }) {
+async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutMs, log, paths, e2e, short, cliCapUsd, ledgerPath, config, changedPaths, docsOnly, headGit, baseCommit, crStore, onSpawned, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, early = false }) {
   const counterFile = paths.counter;
   let counter;
   try { counter = readCounter(counterFile, branch); } catch { return result('coderabbit', 'FAIL', `the run counter ${rel(root, counterFile)} is unreadable: repair the file, then re-run. A reset of the 2-run cap is for the seat or Dave to decide`); }
+  // The early review is run 1 only. A started row with no end is a run that was stopped or still runs: it counts here, with no cost to a normal run.
+  if (early && (countedRuns(counter.runs) > 0 || counter.runs.some((r) => r.early === true || r.complete === true || r.outcome === 'started'))) {
+    return result('coderabbit', 'FAIL', 'this branch has a CLI run already: the early review is run 1 only. No CLI run started');
+  }
   // The head the CLI last reviewed to the end. A head with no new code since then needs no review: its saved output is reused, with no
   // run and no slot (Dave, 2026-11-04). With no saved output the run goes on and uses no slot (the row says newCode false).
   const lastReviewed = lastReviewedOf(counter.runs);
@@ -2233,7 +2352,7 @@ async function reviewUnderLock({ root, branch, head, base, now, runner, timeoutM
   }
   try {
     const storeBefore = snapshotStore(crStore);
-    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}) };
+    const run = { head, at: now.toISOString(), outcome: 'started', newCode, ...(extraRun ? { extraRun: true } : {}), ...(early ? { early: true } : {}) };
     // Every write re-reads the counter and changes only this run's row: the copy read at the start of the step is old, and writing it back
     // would erase a gateFailed mark that another run of this branch wrote in the meantime (see markRunGateFailed).
     // The first write always appends (a fixed clock gives an older row of the same head the same time); later writes find the LAST row of this head and time.
@@ -2449,9 +2568,54 @@ const gateFailedWhileReviewLine = (gateId) => `pre-pr: gate ${gateId} FAILED; wa
  * The CodeRabbit step starts BEFORE the first test gate when every fast step passed (summary, git, changes, evidence, env) and PRE_PR_SERIAL_CR is not 1;
  * the gates run beside it and the run waits for it before git:stable. A review that is alive when this function throws is stopped (H4).
  */
+/**
+ * Counsel T1-C (third read): the carried rows (a review pick and a Land tap that a carry moved to a head) must not outlive a failing run at that head, on ANY
+ * fail path: the early stops before the run lock, a HEAD that moved during the run, and a stamp that was not written. `heads` are the heads the run can name;
+ * a value that is not a full sha is skipped. A drop that fails (`{ ok: false }` or a throw) is returned in `failed`, never swallowed: the caller shows it as a FAIL detail.
+ * `drop` is a seam for tests (the real one is decisionDropCarried).
+ */
+export async function dropCarriedAtHeads(heads, { drop } = {}) {
+  const full = [...new Set(heads.filter((h) => /^[0-9a-f]{40}$/i.test(String(h ?? ''))).map((h) => String(h).toLowerCase()))];
+  if (full.length === 0) return { ok: true, failed: [] };
+  let dropFn = drop;
+  const failed = [];
+  try { dropFn ??= (await import('./lib/decisions.mjs')).decisionDropCarried; } catch (err) { return { ok: false, failed: [`the decision store did not load: ${String(err?.message ?? err).split('\n')[0]}`] }; }
+  for (const h of full) {
+    let r;
+    try { r = dropFn({ head: h }); } catch (err) { r = { ok: false, reason: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
+    if (r?.ok !== true) failed.push(`${h.slice(0, 7)}: ${r?.reason ?? 'no answer'}`);
+  }
+  return { ok: failed.length === 0, failed };
+}
+
+/** The FAIL text for a drop that failed (shared by the run and the early stops). */
+export const carriedDropFailText = (failed) => `the carried review pick and Land tap could not be dropped (${failed.join('; ')}): one may still stand at that head. Run pre-pr again, or tell the seat`;
+
+/**
+ * The early stops of main() (summary, run-2 tap): the stamp is already removed; the carried rows at the head that failed (`startHead`) and at the current HEAD go. The stamp removal can wait
+ * for a lock for seconds, and HEAD can move meanwhile (CodeRabbit pre-pr.mjs:2586). Returns the FAIL result, with the drop failure in its detail when the drop fails.
+ */
+export async function dropCarriedOnEarlyFail({ root, earlyFail, drop, startHead = null } = {}) {
+  const headRun = makeGit(root)(['rev-parse', 'HEAD']);
+  const dropped = await dropCarriedAtHeads([startHead, headRun.status === 0 ? headRun.stdout.trim() : null], { drop });
+  return dropped.ok ? earlyFail : { ...earlyFail, detail: `${earlyFail.detail} (also: ${carriedDropFailText(dropped.failed)})` };
+}
+
 export async function runPrePr(opts) {
   const ctl = { cr: null };
-  try { return await runPrePrSteps(opts, ctl); } finally { if (ctl.cr && !ctl.cr.done) killActiveCr(); }
+  try { return await runPrePrSteps(opts, ctl); } catch (err) {
+    // Seat review, item C: a throw (resolveConfig, a log write, a step) ends the run with no result, so the failing-run drop never ran. The carried rows at HEAD go now and the error goes on.
+    try {
+      // The head the run started on (ctl.head) and the head the repo has now: HEAD can move during a run (CodeRabbit pre-pr.mjs:2596).
+      const headRun = (opts?.git ?? makeGit(opts?.root))(['rev-parse', 'HEAD']);
+      const dropped = await dropCarriedAtHeads([ctl.head, headRun.status === 0 ? headRun.stdout.trim() : null], { drop: opts?.dropCarried });
+      if (!dropped.ok && err instanceof Error) err.message = `${err.message} (also: ${carriedDropFailText(dropped.failed)})`;
+    } catch { /* the original error is the one to report */ }
+    throw err;
+  } finally {
+    if (ctl.cr && !ctl.cr.done) killActiveCr();
+    activeRun = null; // the run is over: a late signal must not drop rows for a head this process no longer runs on (seat pre-slot review, should-fix)
+  }
 }
 
 /** The step result of a review that started early, with its wall time from its start to the moment it settled (cr.t1), not to this await after the gates. */
@@ -2480,7 +2644,7 @@ export function resolveConfig({ root, git, readFile = readFileSync, config }) {
   return config ?? loadStricterConfig({ root, git, readFile });
 }
 
-async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = null, ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined }, ctl) {
+async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', base = 'main', bodyText, bodyPath = null, skipCr = false, keepGoing = false, now = new Date(), git = makeGit(root), exec = defaultExecAsync, crRunner = defaultCrRunner, envCheck = envStep, config, crTimeout = CR_TIMEOUT_MIN_DEFAULT * MIN, log = () => {}, guardLog = logCliMissing, fetch = null, ledgerPath = null, gateLogPath: gateLogFile = null, findZizmor = defaultFindZizmor, zizmorRun = undefined, findOsv = defaultFindOsv, osvRun = undefined, osvLockfiles = undefined, findPssa = defaultFindPssa, pssaRun = undefined, summaryCheck = checkSummary, crStore = undefined, env = process.env, onPhase = () => {}, capOverride = null, claimOverride = claimCapOverride, claimRun2 = claimCliRun2, bandDeps = {}, engine = undefined, dropCarried = undefined }, ctl) {
   const serialCr = env.PRE_PR_SERIAL_CR === '1';
   const stampPath = path.join(root, STAMP_REL);
   const runId = randomUUID();
@@ -2491,6 +2655,8 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   const measureAsync = async (fn) => { const t0 = performance.now(); const r = await fn(); if (r && typeof r === 'object') durations.set(r, Math.round(performance.now() - t0)); return r; };
   const headRun = git(['rev-parse', 'HEAD']);
   const head = headRun.status === 0 ? headRun.stdout.trim() : null;
+  if (ctl) ctl.head = head; // the head this run started on: the catch in runPrePr drops the carried rows there too (CodeRabbit pre-pr.mjs:2596)
+  activeRun = { root, head }; // read by the signal handler (handleRunSignal): a handled signal drops the carried rows at this head and at HEAD (CodeRabbit pre-pr.mjs:3023-3031)
   const branch = git(['branch', '--show-current']).stdout.trim();
   // The fetch comes first: the config is read after it, so the stricter rule sees the fork/main that the fetch brought (coord-cap-override PR A).
   // An app compares with its contract remote and runs the CodeRabbit CLI only when the contract says so.
@@ -2597,6 +2763,8 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
     ? skipped('earlier-step-failed', 'not run: an earlier step failed, so no CLI review run is spent on a head that cannot pass')
     : await runCodeRabbit({ ...crArgs(), onSpawned: (started) => { if (started) toCrPhase(); } })))); // serial mode: phase cr only when a review really starts
   const crStep = results[results.length - 1];
+  const failedGate = results.find((r) => r.status === 'FAIL' && String(r.step).startsWith('gate:'))?.step;
+  if (failedGate && branch) { const p = crPaths(root, branch, base); markEarlyGateFail(p.counter, branch, failedGate, p.lock); }
   // Q1: a review that ran early while any step failed (a gate, or a stale GREEN that the run could not settle, O3) is marked on its counter row,
   // so it uses no slot (the first of a Chicago day) and is no finished run.
   if (ctl.cr && crStep.runAt && results.some((r) => r !== crStep && r.status === 'FAIL')) markRunGateFailed(root, branch, base, head, crStep.runAt, crTimeout + 10 * MIN);
@@ -2616,20 +2784,42 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
   // Card re-gate-shadow-run: one engine row before the stamp, and what main() starts after it. Never a FAIL, so it cannot change ok.
   const eng = engine === undefined ? null : engineStep({ engine, mode, base, head, branch, baseCommit, failed: results.some((r) => r.status === 'FAIL') });
   if (eng) results.push(eng.row);
-  const ok = head !== null && !results.some((r) => r.status === 'FAIL');
-  const lines = formatLines(results);
+  let ok = head !== null && !results.some((r) => r.status === 'FAIL');
+  let lines = formatLines(results);
   const bodySha = createHash('sha256').update(String(bodyText ?? '')).digest('hex');
   const logPath = head ? writeLog({ root, now, head, branch, base, bodySha, results, lines, remote: remoteOf(git) }) : null;
   // One row per step in the append-only gate log. A log problem is swallowed, so it cannot change a verdict or the stamp.
   try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results, durations, runId, now, branch, head: head ?? '', base, wallMs: Math.round(performance.now() - runT0) })); } catch { /* a log problem never stops the run */ }
+  // Card prepr-stamp-disjoint-merge: the stamp has one lock, `<stamp>.lock`. This write and the carry (stamp-keep.mjs) both hold it. Order: stamp lock, then the store lock.
+  mkdirSync(path.dirname(stampPath), { recursive: true });
+  const writeStampNow = () => {
   if (existsSync(stampPath)) unlinkSync(stampPath);
+  clearVoidMarker(stampPath); // a stamp for this run's head replaces the old one: an earlier marker no longer applies
   if (ok) {
-    mkdirSync(path.dirname(stampPath), { recursive: true });
     const slim = results.map(({ step, status, detail }) => ({ step, status, detail }));
     const flakes = results.flatMap((r) => r.flakes ?? []); // test files that failed in a suite and passed alone
     const cr = results.find((r) => r.step === 'coderabbit');
     const crSkipped = cr?.status === 'SKIP';
     writeFileSync(stampPath, JSON.stringify({ head, branch, at: now.toISOString(), body_sha256: bodySha, base_commit: baseCommit || null, summary_sha256: summary.sha ?? null, summary_ok: summary.ok === true, cr_finished_runs: crFinished, cr_partial_earned: partialSkip.earned, cr_unreviewed_files: partialSkip.unreviewed, cr_skipped: crSkipped, cr_skip_reason: crSkipped ? cr.skipReason ?? null : null, cr_docs_only: crSkipped && cr.skipReason === 'docs-only', cr_answer_key: crSkipped && cr.skipReason === 'answer-key', answer_key_paths: crSkipped && cr.skipReason === 'answer-key' ? cr.answerKeyPaths ?? 0 : 0, docs_verified: docsVerified, cr_retry_minutes: crSkipped ? cr.retryMinutes ?? null : null, ...(flakes.length ? { flakes } : {}), results: slim }, null, 2));
+  }
+  };
+  // A throw inside the lock (a full disk, a permission error) is a held lock for this purpose: the stamp on disk may be older, so the marker goes down too (counsel T4-B).
+  let stampLock;
+  try { stampLock = withLock(stampPath, { lockWaitMs: stampLockWaitMs() }, () => { writeStampNow(); return { ok: true }; }); } catch (err) { stampLock = { ok: false, detail: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
+  // A held lock means a carry or another run is writing the stamp: no stamp is written and the run is a FAIL (a PASS with no stamp would be a lie).
+  if (stampLock?.ok === false) {
+    const markerDown = writeVoidMarker(stampPath); // counsel T4: the stamp already on disk (an older head) must not stand. The time is NOW, not the start of the run: a carry that finished meanwhile must be voided too.
+    const markerText = markerDown ? '' : ' The void marker could not be written either: an older stamp may still stand. Run pre-pr again, or tell the seat.';
+    results.push(result('stamp-lock', 'FAIL', `the stamp lock is held by another process (${stampLock.detail ?? 'lock'}): the stamp was not written. Run again.${markerText}`));
+    ok = false;
+    lines = formatLines(results);
+  }
+  // Counsel E-1: a review pick or Land tap that a carry moved to this head must not outlive a failing run at this head. A good run keeps them.
+  // Counsel T1-C: the start head AND the head the repo has now (it moves when a push or a merge lands during the run). A drop that fails is a FAIL row.
+  if (!ok) {
+    const nowRun = git(['rev-parse', 'HEAD']);
+    const dropped = await dropCarriedAtHeads([head, nowRun.status === 0 ? nowRun.stdout.trim() : null], { drop: dropCarried });
+    if (!dropped.ok) { results.push(result('carried-rows', 'FAIL', carriedDropFailText(dropped.failed))); lines = formatLines(results); }
   }
   return { ok, results, lines, head, branch, logPath, stampPath: ok ? stampPath : null, shadow: eng?.shadow ?? null };
 }
@@ -2683,6 +2873,9 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
   // A NOTE, never a FAIL (seat ruling 2026-12-10): preflight runs before the tap is asked.
   const run2 = head ? peek({ root, branch, head, base, config: cfg, git, skip: crSkipOf({ mode, app, skipCr }), bandDeps: { recordsRoot: liveRecordsRoot() } }) : null;
   if (run2?.needed === true && !run2.tapped) results.push(result('coderabbit:run2', 'NOTE', `CLI review run 2 will need Dave's tap: ask ship-ask cli-run2 before START (node scripts/github/ship-ask.mjs cli-run2 --branch ${branch} --json)`));
+  // A CLI review that still runs on this branch (cr-early.mjs) would fail the run at its CLI step, after the gates spent the slot.
+  const busy = branch && !crSkipOf({ mode, app, skipCr }) ? crLockHolder(root, branch, base) : null;
+  if (busy) results.push(result('coderabbit', 'FAIL', `a CodeRabbit run is in progress (pid ${busy.pid}) on ${branch}: wait for it, then run pre-pr`));
   return done(results);
 }
 
@@ -2828,6 +3021,73 @@ export function endRowAtExit(code, { state = runLog, lock = LIVE_LOCK, now = Dat
  */
 let activeCr = null;
 
+/** The root and the start head of the run in this process, or null: set by runPrePrSteps, read by the signal handler (handleRunSignal). */
+let activeRun = null;
+
+/** How long a handled signal waits for the decision store lock, for all its drops of carried rows together. Windows ends node about 5 s after CTRL_CLOSE, and the tree walk comes after the drop. */
+const SIGNAL_DROP_LOCK_WAIT_MS = 1500;
+
+/** How long a handled signal waits for `git rev-parse HEAD`. */
+const SIGNAL_GIT_TIMEOUT_MS = 1000;
+
+/** The HEAD of `root` for the signal drop, or null: no folder, a timeout, a git error or a throw. Never throws. `run` is a test seam (spawnSync). */
+export function signalHeadNow(root, run = spawnSync) {
+  try {
+    if (!root) return null;
+    const r = run('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: SIGNAL_GIT_TIMEOUT_MS });
+    return r?.status === 0 && !r.error ? String(r.stdout).trim() : null;
+  } catch { return null; }
+}
+
+/**
+ * The carried rows (a review pick and a Land tap that a carry moved to a head) must not outlive a run that a handled signal ends (CodeRabbit pre-pr.mjs:3023-3031). Synchronous, bounded by the
+ * one deadline above, and it never throws: the caller is a signal handler. The heads are the head the run started on and the HEAD now. A drop that fails is named on stderr, never swallowed.
+ * `d` holds the seams of a test: root, startHead, drop ({ head, lockWaitMs }) => { ok, reason }, warn (text) => void, now () => ms, headNow (root) => sha.
+ */
+function dropCarriedForSignal(d = {}) {
+  const root = d.root ?? activeRun?.root ?? null;
+  const startHead = d.startHead ?? activeRun?.head ?? null;
+  const warn = d.warn ?? ((text) => { try { process.stderr.write(`${text}\n`); } catch { /* no stderr */ } });
+  const current = (d.headNow ?? signalHeadNow)(root); // bounded to 1 s: a hung git must not hold the handler (seat re-review, nit 1)
+  const heads = [...new Set([startHead, current].filter((h) => /^[0-9a-f]{40}$/i.test(String(h ?? ''))).map((h) => String(h).toLowerCase()))];
+  if (heads.length === 0) return;
+  let drop = d.drop;
+  if (!drop) {
+    try {
+      drop = createRequire(import.meta.url)('./lib/decisions.mjs').decisionDropCarried;
+    } catch (err) { warn(`pre-pr: ${carriedDropFailText([`the decision store did not load: ${String(err?.message ?? err).split('\n')[0]}`])}`); return; }
+  }
+  const failed = [];
+  let lockRefused = false;
+  const now = d.now ?? (() => performance.now()); // monotonic: a clock step never lengthens the wait
+  const deadline = now() + SIGNAL_DROP_LOCK_WAIT_MS; // one deadline for all heads (CodeRabbit PR 1090)
+  for (const head of heads) {
+    if (lockRefused) { failed.push(`${head.slice(0, 7)}: not tried, the store lock was refused for the first head and the process ends soon`); continue; }
+    const lockWaitMs = deadline - now();
+    // Never pass 0 on: decisionDropCarried reads 0 as its 5 s default.
+    if (lockWaitMs <= 0) { failed.push(`${head.slice(0, 7)}: not tried, the time for the drops is used up and the process ends soon`); continue; }
+    let r;
+    try { r = drop({ head, lockWaitMs }); } catch (err) { r = { ok: false, reason: `error: ${String(err?.message ?? err).split('\n')[0]}` }; }
+    if (r?.ok !== true) failed.push(`${head.slice(0, 7)}: ${r?.reason ?? 'no answer'}`);
+    if (r?.ok !== true && r?.reason === 'lock') lockRefused = true; // each further try would wait for the same lock again
+  }
+  if (failed.length > 0) warn(`pre-pr: ${carriedDropFailText(failed)}`);
+}
+
+/**
+ * What a handled signal does (SIGINT, SIGTERM, SIGHUP, SIGBREAK). The old order stays (seat ruling 11:56, card coord-prepr-close-in-gate): 1. the live children by pid, 2. the END row and the lock
+ * (file work, milliseconds), then the carried-row drop (bounded, never throws), 3. the tree walk, then the exit. `d` holds the seams of a test: the five actions, exit and the drop seams.
+ */
+export function handleRunSignal(code, d = {}) {
+  const { stopChildren = stopLiveChildren, endRow = endRowAtExit, release = () => releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }), killTrees = () => { killActiveCr(); killActiveGates(); }, exit = (c) => process.exit(c) } = d;
+  stopChildren();
+  endRow(code);
+  try { release(); } catch { /* the store is gone */ }
+  try { dropCarriedForSignal(d); } catch { /* a drop never stops the exit */ }
+  killTrees();
+  exit(code);
+}
+
 /**
  * Stop the live CodeRabbit child and its process tree, then forget it. Returns false when none runs. Never throws: the caller
  * is a signal handler and must reach process.exit. killer is a test seam.
@@ -2851,9 +3111,11 @@ export function killActiveCr(killer = (c) => killTree(c.pid)) {
  * The 'exit' handler stops the same children again and frees the lock if the handler did not. Before this function runs no handler
  * exists, so a signal ends the process at once and a lock written by then stays. The next acquire drops it (dead pid).
  */
-export function installRunLockHandlers() {
+export function installRunLockHandlers({ handle = handleRunSignal } = {}) {
+  const installed = [];
+  const on = (event, listener) => { process.on(event, listener); installed.push([event, listener]); };
   // An error exit, or any exit with a review alive, must stop the review first: a review left alone costs a slot and its output is lost.
-  process.on('exit', (code) => {
+  on('exit', (code) => {
     try { killActiveCr(); } catch { /* the child may be gone already */ }
     try { killActiveGates(); } catch { /* the child may be gone already */ }
     endRowAtExit(code); // START with no END (exit 3, a signal): one ERROR row, so the seat's END check never reads an open run
@@ -2862,17 +3124,13 @@ export function installRunLockHandlers() {
   // SIGHUP: a closed terminal (CTRL_CLOSE on Windows). SIGBREAK: Ctrl+Break, Windows only (128 + 21).
   const signals = [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ...(process.platform === 'win32' ? [['SIGBREAK', 149]] : [])];
   for (const [signal, code] of signals) {
-    process.on(signal, () => {
-      // Order (seat ruling 11:56, card coord-prepr-close-in-gate): Windows ends node about 5 s after CTRL_CLOSE and the tree walk reads the process
-      // table for about 5 s. So: 1. the live children by pid (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
-      stopLiveChildren();
-      endRowAtExit(code);
-      try { releaseRunLockSync({ pid: process.pid, kind: 'pre-pr' }); } catch { /* the store is gone */ }
-      killActiveCr();
-      killActiveGates();
-      process.exit(code);
-    });
+    // Order (seat ruling 11:56, card coord-prepr-close-in-gate): Windows ends node about 5 s after CTRL_CLOSE and the tree walk reads the process
+    // table for about 5 s. So: 1. the live children by pid (instant), 2. the END row and the lock (file work, milliseconds), 3. the tree walk.
+    // The carried-row drop sits between 2 and 3 (handleRunSignal).
+    on(signal, () => handle(code));
   }
+  // The seam and the undo are for a test (SKL15): the CLI installs once and never removes them.
+  return () => { for (const [event, listener] of installed) process.off(event, listener); };
 }
 
 /** Stop the live CodeRabbit child and the live gate children by their own pid at once: a POSIX child leads a process group, so its group goes with it. Never throws. */
@@ -2909,14 +3167,16 @@ export function summaryBeforeLock({ root, base = 'main', config, readFile = read
   const summary = summaryCheck({ root, head, branch, base, git, mode: cfg.pre_pr?.summary_mode === 'fail' ? 'fail' : 'note' });
   if (summary.result.status !== 'FAIL') return null;
   const stampPath = path.join(root, STAMP_REL);
-  try { if (existsSync(stampPath)) unlinkSync(stampPath); } catch { /* the run never trusts a stamp of another head */ }
+  const info = {};
+  const removed = removeStampLocked(stampPath, info);
+  if (!removed) summary.result = { ...summary.result, detail: `${summary.result.detail} (${stampNotRemovedText(info)})` };
   try { appendGateRows(gateLogFile ?? gateLogPath(), gateRows({ results: [summary.result], durations: new WeakMap(), runId: randomUUID(), now, branch, head, base })); } catch { /* a log problem never changes the verdict */ }
   return summary.result;
 }
 
 /**
  * The run-2 tap check before the run lock (card prepr-run2-peek): a run that the claim would refuse must not hold a slot for its whole length.
- * Returns the FAIL result, or null. It writes nothing: no counter row, no gate-log row, no stamp. Only a certain need with no tap stops.
+ * Returns the FAIL result, or null. It writes nothing: no counter row, no gate-log row. A refusal removes the old stamp. Only a certain need with no tap stops.
  */
 export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract = undefined, config, git = makeGit(root), skipCr = false, capOverride = null, bandDeps = {}, peek = peekCliRun2 }) {
   let cfg;
@@ -2929,7 +3189,10 @@ export function run2BeforeLock({ root, base = 'main', mode = 'ccv3', appContract
   const runGit = app?.contract ? onRemote(git, app.contract.remote) : git;
   const run2 = peek({ root, branch, head, base, config: cfg, git: runGit, skip: crSkipOf({ mode, app, skipCr }), capOverride, bandDeps });
   if (run2.needed !== true || run2.tapped) return null;
-  return result('coderabbit', 'FAIL', noRun2TapText());
+  // A run that is refused removes the stamp, and so does this stop before the lock (seat carry from PR 1032): an old stamp never stands for a refused head.
+  const info = {};
+  const removed = removeStampLocked(path.join(root, STAMP_REL), info);
+  return result('coderabbit', 'FAIL', `${noRun2TapText()}${removed ? '' : ` (${stampNotRemovedText(info)})`}`);
 }
 
 /**
@@ -2995,8 +3258,12 @@ async function main() {
   const queued = args.includes('--queue');
   const wait = queued || args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
+  const startHeadRun = makeGit(root)(['rev-parse', 'HEAD']); // the head the early checks run on: the stamp removal can wait for a lock while HEAD moves (CodeRabbit pre-pr.mjs:2586)
+  const startHead = startHeadRun.status === 0 ? startHeadRun.stdout.trim() : null;
   const summaryFail = summaryBeforeLock({ root, base });
-  const earlyFail = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
+  const earlyStop = summaryFail ?? run2BeforeLock({ root, base, mode, skipCr: args.includes('--skip-cr'), capOverride, bandDeps: { recordsRoot: liveRecordsRoot() } });
+  // Counsel T1-C: the stamp is gone on an early stop; a review pick or Land tap that a carry moved to this head, or to HEAD now, goes too.
+  const earlyFail = earlyStop ? await dropCarriedOnEarlyFail({ root, earlyFail: earlyStop, startHead }) : null;
   if (earlyFail) {
     if (args.includes('--json')) { // one document, the shape of every other run
       const g = makeGit(root);

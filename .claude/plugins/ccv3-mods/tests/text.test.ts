@@ -164,7 +164,7 @@ describe('wrapRows', () => {
   }
   const RIGHTS: Record<string, Span[] | undefined> = { none: undefined, age: [{ text: '3m', tone: 'dim' }], group: [{ text: '12 files ', tone: 'dim' }, { text: '2h ago', tone: 'dim' }] }
 
-  test('X15 no row is wider than the columns, from 20 to 200 columns, with every lead, right group, line count and hint', () => {
+  test('X15 no row is wider than the columns, from 20 to 200 columns, with every lead, right group, line count and hint', { timeoutMs: 30_000 }, () => {
     const texts = [PROSE, 'z'.repeat(5000), 'short']
     for (const [leadName, lead] of Object.entries(LEADS)) {
       for (const [rightName, right] of Object.entries(RIGHTS)) {

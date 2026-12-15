@@ -66,6 +66,11 @@ export type TraceSource = 'live' | 'test' | 'probe';
 export interface TraceRow {
   ts: string; name: string; event: string | null; tool: string | null; startupMs: number; durationMs: number;
   exitCode: 0 | 1; code: number; sessionId: string | null; out: OutClass; error: string | null; source: TraceSource;
+  /**
+   * CPU time of the hook process in ms (process.cpuUsage, user and system), rounded to 0.1. Null when unreadable (card hook-hotpath-cuts, item 6).
+   * A row written before this card has no such key: hook-trace-report.mjs counts only rows that carry both fields (cpu-p50).
+   */
+  cpuUserMs: number | null; cpuSysMs: number | null;
 }
 
 // ---- mode ----
@@ -181,10 +186,28 @@ export function maskError(err: unknown): string {
 
 const round1 = (n: number): number => Math.round(n * 10) / 10;
 
-export function buildRow(i: { ts: Date; name: string; event: string | null; tool: string | null; startupMs: number; durationMs: number; code: number; sessionId: string | null; out: OutClass; error: string | null; source: TraceSource }): TraceRow {
+/** A CPU reading as a row value: a finite number of zero or more, rounded to 0.1 ms; anything else is null. */
+const cpuField = (n: unknown): number | null => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? round1(n) : null);
+
+/**
+ * The CPU time this process has used so far, in ms. process.cpuUsage reports microseconds, counted from the process start: it includes node start-up and the
+ * bundle load, so it is the whole CPU cost of one hook call, not the time of the hook body (durationMs starts later). Never throws: a trace field must not be able to
+ * throw into a hook, so a reader that throws or returns odd values gives two nulls. `read` is a seam for the test.
+ */
+export function cpuUsageMs(read: () => NodeJS.CpuUsage = () => process.cpuUsage()): { cpuUserMs: number | null; cpuSysMs: number | null } {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1000), cpuSysMs: cpuField(u.system / 1000) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
+
+export function buildRow(i: { ts: Date; name: string; event: string | null; tool: string | null; startupMs: number; durationMs: number; code: number; sessionId: string | null; out: OutClass; error: string | null; source: TraceSource; cpuUserMs?: number | null; cpuSysMs?: number | null }): TraceRow {
   return {
     ts: i.ts.toISOString(), name: i.name, event: i.event, tool: i.tool, startupMs: round1(i.startupMs), durationMs: round1(i.durationMs),
     exitCode: i.code === 0 ? 0 : 1, code: i.code, sessionId: i.sessionId, out: i.out, error: i.error, source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs), cpuSysMs: cpuField(i.cpuSysMs),
   };
 }
 
@@ -302,6 +325,8 @@ export function bootTrace(env: NodeJS.ProcessEnv = process.env, _bootCall?: stri
         const row = buildRow({
           ts: new Date(), name, event: f.event, tool: f.tool, startupMs, durationMs: performance.now() - t0,
           code: typeof code === 'number' ? code : 0, sessionId: f.sessionId, out: classifyOut(stdoutText), error: errText, source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs(),
         });
         appendTraceRow(row, { dir: traceDir(env) });
       } catch { /* a trace bug must never change a hook */ }

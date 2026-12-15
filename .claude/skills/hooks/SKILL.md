@@ -10,15 +10,15 @@ metadata:
 When working with files in `.claude/hooks/`:
 
 ## Pattern
-Shell wrapper (.sh) → TypeScript (.ts) via `npx tsx`
+TypeScript source in `.claude/hooks/src/<name>.ts` builds to `.claude/hooks/dist/<name>.mjs`. Claude Code runs the built file with `node`. No shell wrapper and no `tsx` run at hook time.
 
-## Shell Wrapper Template
-```bash
-#!/bin/bash
-set -e
-cd "$CLAUDE_PROJECT_DIR/.claude/hooks"
-cat | npx tsx <handler>.ts
+## Build and Run
+```powershell
+Push-Location -LiteralPath '<repo>/.claude/hooks'
+npm run build
+Pop-Location
 ```
+The build writes a run record in the run lock but does not stop a second build. Run one build at a time. Run it in the repo, never in `~/.claude/hooks`. `Pop-Location` returns you to the repo root, where the test command below expects to run. Registration (below) points `node` at `dist/<name>.mjs`.
 
 ## TypeScript Handler Pattern
 ```typescript
@@ -49,9 +49,9 @@ async function main() {
 - **Stop** - When agent finishes
 
 ## Testing
-Test hooks manually:
-```bash
-echo '{"type": "resume"}' | .claude/hooks/session-start-continuity.sh
+Test a hook manually: build it, then pipe a real payload into the built file:
+```powershell
+Get-Content payload.json -Raw | node .claude/hooks/dist/<name>.mjs
 ```
 
 A bare worktree gets `pg` through the shared resolver (scripts/lib/resolve-deps.mjs) and NODE_PATH. The shared store link (`.claude/worktrees/node_modules`) serves vitest, the hooks build and the bins from every nested worktree. Run `node scripts/worktree/shared-deps.mjs --check` in the primary. The one-time `--apply` needs Dave's yes. Run it in the primary, never in a worktree. pre-pr names a missing package in one ENV line.
@@ -63,7 +63,7 @@ Use the hand junction only for a worktree outside the primary. Link `.claude/hoo
 The build uses `--preserve-symlinks`. With a Windows junction and this repo's flat npm `node_modules`, the link changes no `dist/*.mjs` file. The POSIX symlink case is untested. After a worktree build, check `git status` for `dist/` changes.
 
 ## Registration
-Add hooks to `.claude/settings.json`:
+Register a hook in `.claude/settings.json.template`. `{{CLAUDE_HOME}}` is the template token: the render fills it when it writes `~/.claude/settings.json`. Applying the registration to the live file needs Dave's yes (`apply-registrations.mjs --apply --only <hook>`):
 ```json
 {
   "hooks": {
@@ -71,7 +71,8 @@ Add hooks to `.claude/settings.json`:
       "matcher": ["pattern"],  // Optional
       "hooks": [{
         "type": "command",
-        "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/hook.sh"
+        "command": "node",
+        "args": ["{{CLAUDE_HOME}}/hooks/dist/hook.mjs"]
       }]
     }]
   }

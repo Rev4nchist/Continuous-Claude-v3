@@ -88,9 +88,9 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
     const target = targetOf(input, tool);
     if (target) entry.target = target;
     if (typeof opts.command === "string" && opts.command) entry.command = commandHead(opts.command);
-    const path4 = guardLogPath(env);
-    mkdirSync(dirname(path4), { recursive: true, mode: 448 });
-    appendFileSync(path4, JSON.stringify(entry) + "\n", { mode: 384 });
+    const path5 = guardLogPath(env);
+    mkdirSync(dirname(path5), { recursive: true, mode: 448 });
+    appendFileSync(path5, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
   }
 }
@@ -118,9 +118,9 @@ function logGuardError(hook, err, opts = {}) {
     const env = opts.env ?? process.env;
     if (!shouldWrite(env)) return;
     const entry = { ts: (/* @__PURE__ */ new Date()).toISOString(), hook, kind: "error", message: errorMessage(err), stack: firstFrame(err), source: guardSource(env) };
-    const path4 = guardLogPath(env);
-    mkdirSync(dirname(path4), { recursive: true, mode: 448 });
-    appendFileSync(path4, JSON.stringify(entry) + "\n", { mode: 384 });
+    const path5 = guardLogPath(env);
+    mkdirSync(dirname(path5), { recursive: true, mode: 448 });
+    appendFileSync(path5, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
   }
 }
@@ -265,6 +265,14 @@ function maskError(err) {
     return "Error";
   }
 }
+function cpuUsageMs(read = () => process.cpuUsage()) {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1e3), cpuSysMs: cpuField(u.system / 1e3) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
 function buildRow(i) {
   return {
     ts: i.ts.toISOString(),
@@ -278,7 +286,9 @@ function buildRow(i) {
     sessionId: i.sessionId,
     out: i.out,
     error: i.error,
-    source: i.source
+    source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs),
+    cpuSysMs: cpuField(i.cpuSysMs)
   };
 }
 function pruneOld(dir, day, days) {
@@ -421,7 +431,9 @@ function bootTrace(env = process.env, _bootCall) {
           sessionId: f.sessionId,
           out: classifyOut(stdoutText),
           error: errText,
-          source: traceSource(env, process.argv[1])
+          source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs()
         });
         appendTraceRow(row, { dir: traceDir(env) });
       } catch {
@@ -430,7 +442,7 @@ function bootTrace(env = process.env, _bootCall) {
   } catch {
   }
 }
-var TRACE_MARKER, HOT_PROGRAMS, DAY_CAP_BYTES, PRUNE_DAYS, STDIN_KEEP, STDOUT_KEEP, ERROR_MAX, realPath, caseKey, traceDir, SESSION_ID, EVENT_NAME, TOOL_NAME, pick, ERROR_WORD, ERROR_CODE, round1, DAY_FILE, keep;
+var TRACE_MARKER, HOT_PROGRAMS, DAY_CAP_BYTES, PRUNE_DAYS, STDIN_KEEP, STDOUT_KEEP, ERROR_MAX, realPath, caseKey, traceDir, SESSION_ID, EVENT_NAME, TOOL_NAME, pick, ERROR_WORD, ERROR_CODE, round1, cpuField, DAY_FILE, keep;
 var init_trace_boot = __esm({
   "src/lib/trace-boot.ts"() {
     "use strict";
@@ -490,6 +502,7 @@ var init_trace_boot = __esm({
     ERROR_WORD = /^[A-Za-z0-9_.]{1,40}$/;
     ERROR_CODE = /^[A-Za-z0-9_]{1,40}$/;
     round1 = (n) => Math.round(n * 10) / 10;
+    cpuField = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? round1(n) : null;
     DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
     keep = (cur, chunk, max) => {
       if (cur.length >= max) return cur;
@@ -873,6 +886,71 @@ function answerKeyHitsOf(paths, globs = ANSWER_KEY_GLOBS) {
 // src/shared/answer-paths-door.ts
 var answerKeyHitsOf2 = answerKeyHitsOf;
 
+// src/shared/gate-fast-path.ts
+init_trace_boot();
+var SKIP_TEXT_MAX = 300;
+var RAW_MAX = 2e4;
+var SAFE_TEXT = /^[A-Za-z0-9_ ./:-]+$/;
+var BASH_PROGRAMS = /* @__PURE__ */ new Set(["ls", "pwd", "cat", "head", "tail", "wc"]);
+var PWSH_EXACT = /* @__PURE__ */ new Set(["ls", "pwd", "cat"]);
+var PWSH_CMDLETS = /* @__PURE__ */ new Set(["get-childitem", "get-content", "test-path"]);
+var GUARDED_WORDS = [
+  "decision",
+  "ccv3",
+  "seat-facts",
+  "stamp",
+  ".claude",
+  "land",
+  "merge",
+  "push",
+  "creat",
+  "ship",
+  "review",
+  "coderabbit",
+  "pre-pr",
+  "paid",
+  "graphql",
+  "offer",
+  "ready",
+  "tap",
+  "cap-",
+  "pwsh",
+  "powershell",
+  "cli-",
+  "pulls",
+  "checkpoint",
+  "missbump",
+  "carry"
+];
+var GUARDED_ARG = new RegExp(GUARDED_WORDS.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i");
+var ARG_PROGRAM = /^(?:gh|git|node|node\.exe|bun|tsx|ts-node|deno|python|python3|pwsh|powershell|bash|sh|zsh|cmd|curl|wget|ssh|npm|npx|pip|uv|cargo|go|docker|eval|exec|sudo|env|xargs|find|sed|awk|tee|dd|ln|cp|mv|rm|del)$/i;
+function programAllowed(tool, tokens) {
+  const program = tokens[0] ?? "";
+  return tool === "Bash" ? BASH_PROGRAMS.has(program) : PWSH_EXACT.has(program) || PWSH_CMDLETS.has(program.toLowerCase());
+}
+function skipsWorker(raw, veto) {
+  try {
+    if (typeof raw !== "string" || raw.length === 0 || raw.length > RAW_MAX) return false;
+    const input = JSON.parse(raw);
+    if (input === null || typeof input !== "object" || Array.isArray(input)) return false;
+    const tool = input.tool_name;
+    if (tool !== "Bash" && tool !== "PowerShell") return false;
+    if (input.agent_id !== void 0) return false;
+    if (input.cwd !== void 0 && typeof input.cwd !== "string") return false;
+    const args = input.tool_input;
+    if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
+    const text = args.command;
+    if (typeof text !== "string" || text.length > SKIP_TEXT_MAX || !SAFE_TEXT.test(text)) return false;
+    const tokens = text.split(" ").filter((t) => t !== "");
+    if (tokens.length === 0) return false;
+    if (tokens.slice(1).some((arg) => GUARDED_ARG.test(arg) || ARG_PROGRAM.test(arg))) return false;
+    if (!programAllowed(tool, tokens)) return false;
+    return veto === void 0 || !veto(text);
+  } catch {
+    return false;
+  }
+}
+
 // src/shared/decisions-store.ts
 init_trace_boot();
 import { readFileSync as readFileSync4 } from "fs";
@@ -882,13 +960,14 @@ init_trace_boot();
 import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync3, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import os from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 
 // ../../scripts/github/lib/file-lock.mjs
 init_trace_boot();
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync as readFileSync2, statSync, unlinkSync as unlinkSync2, writeSync } from "node:fs";
 var MUTEX_STALE_MS = 2e3;
+var HELD_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES"]);
 var sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 var readLock = (lock) => {
   try {
@@ -915,8 +994,8 @@ function staleContent(lock, lockStaleMs) {
   const pid = Number.parseInt(content.split(" ")[0], 10);
   return pidAlive(pid) ? null : content;
 }
-function createExclusive(path4, token) {
-  const fd = openSync(path4, "wx");
+function createExclusive(path5, token) {
+  const fd = openSync(path5, "wx");
   try {
     writeSync(fd, token);
   } finally {
@@ -951,19 +1030,24 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
   const lock = `${file}.lock`;
   const token = `${process.pid} ${randomUUID()}`;
   const began = Date.now();
+  let seen = false;
   for (; ; ) {
     try {
       createExclusive(lock, token);
       break;
     } catch (err) {
-      if (err.code !== "EEXIST") throw err;
+      if (!HELD_CODES.has(err.code)) throw err;
+      seen ||= err.code === "EEXIST";
       let taken = false;
       try {
         taken = staleContent(lock, lockStaleMs) !== null && takeOver(lock, lockStaleMs);
       } catch {
       }
       if (taken) continue;
-      if (Date.now() - began >= lockWaitMs) return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      if (Date.now() - began >= lockWaitMs) {
+        if (!seen && readLock(lock) === null) throw err;
+        return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      }
       sleepSync(25);
     }
   }
@@ -976,6 +1060,21 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
     }
   }
 }
+
+// ../../scripts/github/lib/stamp-keep-git.mjs
+init_trace_boot();
+var NULL_FILE = process.platform === "win32" ? "NUL" : "/dev/null";
+
+// ../../scripts/github/lib/stamp-keep.mjs
+init_trace_boot();
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+var HERE = path.dirname(fileURLToPath(import.meta.url));
+var SCRIPT_ROOT = path.resolve(HERE, "..", "..", "..");
+var STAMP_MAX_AGE_MS = 24 * 3600 * 1e3;
+var FUTURE_SLACK_MS = 5 * 60 * 1e3;
+var require2 = createRequire(import.meta.url);
 
 // ../../scripts/github/lib/decisions.mjs
 var DECISIONS_ENV = "CCV3_DECISIONS_FILE";
@@ -990,8 +1089,18 @@ var accountHome = () => {
     return os.homedir();
   }
 };
-var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
-var decisionKey = ({ repo = REPO, pr, branch }) => pr !== void 0 && pr !== null ? `${repo}#${pr}` : `${repo}@${branch}`;
+var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+var repoSpelling = (repo) => {
+  if (repo === null || repo === "") return REPO;
+  if (typeof repo !== "string") return repo;
+  if (repo.toLowerCase() === REPO.toLowerCase()) return REPO;
+  return PLAIN_OWNER_NAME.test(repo) ? repo.toLowerCase() : repo;
+};
+var decisionKey = ({ repo = REPO, pr, branch }) => {
+  const r = repoSpelling(repo);
+  return pr !== void 0 && pr !== null ? `${r}#${pr}` : `${r}@${branch}`;
+};
 var LOG_MAX_BYTES = 5 * 1024 * 1024;
 var empty = () => ({ version: 1, offers: {}, decisions: {}, misses: {} });
 var idOf = ({ step, key, head }) => `${step}
@@ -1030,6 +1139,12 @@ function prune(store, now) {
       if (!(now - Date.parse(row?.at) <= MAX_AGE_MS)) delete group[id];
     }
   }
+  if (isPlain(store.carries)) {
+    for (const [id, row] of Object.entries(store.carries)) {
+      if (!(now - Date.parse(row?.carriedAt) <= 24 * 3600 * 1e3)) delete store.carries[id];
+    }
+    if (Object.keys(store.carries).length === 0) delete store.carries;
+  }
 }
 function readStoreStrict(file) {
   let text;
@@ -1047,10 +1162,10 @@ function readStoreStrict(file) {
     return { unreadable: true };
   }
 }
-function update(fn, { strict = false } = {}) {
+function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
-  mkdirSync3(path.dirname(file), { recursive: true });
-  const locked = withLock(file, {}, () => {
+  mkdirSync3(path2.dirname(file), { recursive: true });
+  const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
     let store;
     if (strict) {
       const read = readStoreStrict(file);
@@ -1075,7 +1190,7 @@ function capCentsOfLabel(label) {
   const cents = m ? Math.round(Number(m[1]) * 100) : 0;
   return cents > 0 ? cents : null;
 }
-function decisionUse({ step, key, head, label, at: at2, check, returnRow = false, paidRound = false }) {
+function decisionUse({ step, key, head, label, at: at2, check, returnRow = false, paidRound = false, landRow = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: "no-decision" };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -1088,8 +1203,28 @@ function decisionUse({ step, key, head, label, at: at2, check, returnRow = false
     delete store.misses[id];
     if (!row) return { ok: false, reason: "no-decision" };
     const paid = paidRound === true ? paidRowFrom(store, { key, head, row }) : null;
-    return { ok: true, ...returnRow === true ? { row: stampedRow(row) } : {}, ...paid ? { paid } : {} };
+    const land = landRow === true ? landRowFrom(store, { key, head, row }) : null;
+    if (step === "review" && landRow !== true) {
+      const landId2 = idOf({ step: "land", key, head });
+      if (store.decisions[landId2]?.label === LAND_PICK_LABEL) delete store.decisions[landId2];
+    }
+    return { ok: true, ...returnRow === true ? { row: stampedRow(row) } : {}, ...paid ? { paid } : {}, ...land ? { land } : {} };
   });
+}
+var LAND_PICK_LABEL = "Land when READY (from the review pick)";
+function landRowFrom(store, { key, head, row }) {
+  const stamp = stampedRow(row);
+  if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: "no-stamp: the tap has no tap time or entry point" };
+  const landId2 = idOf({ step: "land", key, head });
+  const older = store.decisions[landId2];
+  if (older && older.label !== LAND_PICK_LABEL && /^Land (?:now|when READY)\b/.test(String(older.label))) return { ok: true, kept: true };
+  if (older && older.label !== LAND_PICK_LABEL) {
+    const olderMs = Date.parse(older.tapAt ?? older.at);
+    const pickMs = Date.parse(stamp.tapAt);
+    if (!(pickMs > olderMs)) return { ok: false, reason: "refused-later: a Land refusal at this head is newer than the pick tap" };
+  }
+  store.decisions[landId2] = { label: LAND_PICK_LABEL, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
+  return { ok: true };
 }
 function paidRowFrom(store, { key, head, row }) {
   const stamp = stampedRow(row);
@@ -1098,6 +1233,8 @@ function paidRowFrom(store, { key, head, row }) {
   store.decisions[idOf({ step: "paid-round", key, head })] = { label: stamp.label, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
 }
+var CARRY_STEPS = Object.freeze(["review", "land"]);
+var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 
 // src/shared/decisions-store.ts
 var decisionRead2 = decisionRead;
@@ -1474,14 +1611,14 @@ init_trace_boot();
 import fs3 from "node:fs/promises";
 import { existsSync as existsSync3 } from "node:fs";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { createRequire as createRequire2 } from "node:module";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // node_modules/sh-syntax/lib/index.js
 init_trace_boot();
 import fs2 from "node:fs/promises";
-import path2 from "node:path";
-import { fileURLToPath } from "node:url";
+import path3 from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // node_modules/sh-syntax/lib/shim.js
 init_trace_boot();
@@ -1660,20 +1797,20 @@ var getProcessor = (getWasm) => {
 
 // node_modules/sh-syntax/lib/index.js
 var importMetaUrl = import.meta.url;
-var moduleDir = importMetaUrl ? path2.dirname(fileURLToPath(importMetaUrl)) : __dirname;
-var processor = getProcessor(() => fs2.readFile(path2.resolve(moduleDir, "../main.wasm")));
+var moduleDir = importMetaUrl ? path3.dirname(fileURLToPath2(importMetaUrl)) : __dirname;
+var processor = getProcessor(() => fs2.readFile(path3.resolve(moduleDir, "../main.wasm")));
 
 // src/shared/shell-ast.ts
-var HERE = fileURLToPath2(new URL(".", import.meta.url)).replace(/\\/g, "/");
-var SHIPPED_WASM = `${HERE}sh-syntax.wasm`;
-var SHIPPED_WASM_EXEC = `${HERE}sh-syntax-wasm_exec.cjs`;
+var HERE2 = fileURLToPath3(new URL(".", import.meta.url)).replace(/\\/g, "/");
+var SHIPPED_WASM = `${HERE2}sh-syntax.wasm`;
+var SHIPPED_WASM_EXEC = `${HERE2}sh-syntax-wasm_exec.cjs`;
 var SHIPPED = existsSync3(SHIPPED_WASM) && existsSync3(SHIPPED_WASM_EXEC);
-var WALKER = existsSync3(`${HERE}shell-ast-walk.ps1`) ? `${HERE}shell-ast-walk.ps1` : `${HERE}../shell-ast-walk.ps1`;
+var WALKER = existsSync3(`${HERE2}shell-ast-walk.ps1`) ? `${HERE2}shell-ast-walk.ps1` : `${HERE2}../shell-ast-walk.ps1`;
 var WALKER_BUDGET_MS = 6e3;
 function packageDir() {
   if (process.env.SH_SYNTAX_DIR) return process.env.SH_SYNTAX_DIR.replace(/\\/g, "/");
   try {
-    const pkg = createRequire(import.meta.url).resolve("sh-syntax/package.json");
+    const pkg = createRequire2(import.meta.url).resolve("sh-syntax/package.json");
     return pkg.replace(/\\/g, "/").replace(/\/package\.json$/, "");
   } catch {
     return "";
@@ -1698,7 +1835,7 @@ var MAX_NEST = 4;
 var processor2;
 function bashProcessor() {
   if (!processor2) {
-    createRequire(import.meta.url)(WASM_EXEC_PATH);
+    createRequire2(import.meta.url)(WASM_EXEC_PATH);
     processor2 = getProcessor(() => fs3.readFile(WASM_PATH));
   }
   return processor2;
@@ -2215,7 +2352,7 @@ async function parseCalls(text, dialect, opts = {}) {
 }
 
 // src/decision-gate.ts
-import { fileURLToPath as fileURLToPath3 } from "node:url";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 // src/shared/shell-judge.ts
@@ -2232,7 +2369,7 @@ var strip = (t) => t.replace(/["'`\\]/g, "");
 init_trace_boot();
 import * as fs4 from "fs";
 import * as os3 from "os";
-import * as path3 from "path";
+import * as path4 from "path";
 
 // ../../scripts/github/lib/repo-identity.mjs
 init_trace_boot();
@@ -2402,7 +2539,7 @@ function registryFile(opts) {
   if (opts.path) return opts.path;
   if (env.LANE_REGISTRY_PATH) return env.LANE_REGISTRY_PATH;
   const home = env.USERPROFILE || env.HOME || (opts.deps?.homedir ?? os3.homedir)();
-  return path3.join(home, ".claude", "project-registry.json");
+  return path4.join(home, ".claude", "project-registry.json");
 }
 var slugify = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 function entryOf(item) {
@@ -2486,7 +2623,7 @@ function rootOfGitFile(top, text, readFile) {
 }
 function joinPath(base, rel) {
   if (isAbsolute(rel)) return normPath2(rel);
-  return normPath2(path3.posix.normalize(`${normPath2(base)}/${rel.replace(/\\/g, "/")}`));
+  return normPath2(path4.posix.normalize(`${normPath2(base)}/${rel.replace(/\\/g, "/")}`));
 }
 function worktreeRootOf(dir, readFile) {
   let cur = normPath2(dir);
@@ -2576,9 +2713,20 @@ function hasGoRow(files, head) {
 var FIELD_FLAGS = /* @__PURE__ */ new Set(["-F", "--field", "-f", "--raw-field"]);
 var TYPED_FLAGS = /* @__PURE__ */ new Set(["-F", "--field"]);
 var FIELD_KEYS = /* @__PURE__ */ new Set(["head", "base", "title", "body", "draft"]);
+var JQ_FLAGS = /* @__PURE__ */ new Set(["--jq", "-q"]);
+var JQ_NAME = "[A-Za-z_][A-Za-z0-9_]*";
+var JQ_PATH = `(?:\\.${JQ_NAME})+`;
+var JQ_ITEM = `${JQ_NAME}(?: *: *${JQ_PATH})?`;
+var JQ_FIELDS = new RegExp(`^(?:${JQ_PATH}(?: *, *${JQ_PATH})*|\\{ *${JQ_ITEM}(?: *, *${JQ_ITEM})* *\\})$`);
+function branchOf(head, repo) {
+  const parts = head.split(":");
+  if (parts.length === 1) return head || null;
+  return parts.length === 2 && parts[0].toLowerCase() === repo.split("/")[0].toLowerCase() ? parts[1] || null : null;
+}
 function draftCreateOf(words, repo) {
   const fields = /* @__PURE__ */ new Map();
   let endpoint = false;
+  let jq = false;
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     if (w.toLowerCase() === `repos/${repo}/pulls`.toLowerCase() && !endpoint) {
@@ -2586,6 +2734,11 @@ function draftCreateOf(words, repo) {
       continue;
     }
     if ((w === "-X" || w === "--method") && words[i + 1] === "POST") {
+      i++;
+      continue;
+    }
+    if (JQ_FLAGS.has(w) && !jq && JQ_FIELDS.test(words[i + 1] ?? "")) {
+      jq = true;
       i++;
       continue;
     }
@@ -2598,8 +2751,8 @@ function draftCreateOf(words, repo) {
   }
   const draft = fields.get("draft");
   const body = fields.get("body");
-  const head = fields.get("head")?.value ?? "";
-  if (!endpoint || draft?.value !== "true" || !draft.typed || head === "" || head.includes(":")) return null;
+  const head = branchOf(fields.get("head")?.value ?? "", repo);
+  if (!endpoint || draft?.value !== "true" || !draft.typed || head === null) return null;
   if (fields.get("base")?.value !== "main") return null;
   if (!body || !body.typed || !body.value.startsWith("@") || body.value.length < 2 || body.value === "@-") return null;
   if ([...fields].some(([key, f]) => key !== "body" && f.typed && f.value.startsWith("@"))) return null;
@@ -2608,24 +2761,37 @@ function draftCreateOf(words, repo) {
   return { head, bodyPath };
 }
 var OK_STATUS = /* @__PURE__ */ new Set(["PASS", "NOTE", "SKIP"]);
-var MUST_PASS = ["summary", "git:branch", "git:clean", "git:behind", "evidence", "git:stable"];
-function resultsProve(results, docsOnly) {
+var MUST_PASS = ["git:branch", "git:clean", "git:behind", "evidence", "git:stable"];
+function resultsProve(results, docsOnly, summaryOk) {
   if (!Array.isArray(results) || results.length === 0) return false;
   const rows = results;
   if (!rows.every((r) => r !== null && typeof r === "object" && typeof r.step === "string" && typeof r.status === "string" && OK_STATUS.has(r.status))) return false;
   const passes = (step) => rows.some((r) => r.step === step && r.status === "PASS");
-  return MUST_PASS.every(passes) && (docsOnly || passes("coderabbit"));
+  const summary = passes("summary") || summaryOk && rows.some((r) => r.step === "summary" && r.status === "NOTE");
+  return summary && MUST_PASS.every(passes) && (docsOnly || passes("coderabbit"));
 }
 var HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/;
 var MAX_AGE_MS2 = 24 * 36e5;
-var FUTURE_SLACK_MS = 5 * 6e4;
-function stampProves(raw, head, body, now) {
+var FUTURE_SLACK_MS2 = 5 * 6e4;
+function bodyDiffers(raw, head, body) {
+  try {
+    const s = JSON.parse(raw ?? "");
+    return s.head === head && typeof s.body_sha256 === "string" && s.body_sha256 !== sha256(body);
+  } catch {
+    return false;
+  }
+}
+function stampProves(raw, head, body, now, voidRaw = null) {
   if (raw === null || body === null) return false;
   try {
     const s = JSON.parse(raw);
+    if (voidRaw !== null) {
+      const m = JSON.parse(voidRaw);
+      if (m !== null && typeof m === "object" && m.void === true && !(Date.parse(String(s.at)) > Date.parse(String(m.at)))) return false;
+    }
     const age = now - Date.parse(String(s.at));
     const docsOnly = s.cr_skipped === true && s.cr_skip_reason === "docs-only" && s.cr_docs_only === true && s.docs_verified === true;
-    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly);
+    return s.head === head && HAS_ZONE.test(String(s.at)) && Number.isFinite(age) && age <= MAX_AGE_MS2 && age >= -FUTURE_SLACK_MS2 && (s.cr_skipped === false || docsOnly) && s.body_sha256 === sha256(body) && resultsProve(s.results, docsOnly, s.summary_ok === true);
   } catch {
     return false;
   }
@@ -2641,12 +2807,14 @@ var PATH_FIELDS = ["file_path", "notebook_path", "path", "destination", "source"
 var GIT_TIMEOUT_MS = 2e3;
 var isOpenPrLabel = (label) => /^Open draft PR\b/.test(label);
 var isLandLabel = (label) => /^Land (?:now|when READY)\b/.test(label);
+var LAND_PICK_LABEL2 = "Land when READY (from the review pick)";
 var isShipLabel = (label) => /^Commit and push\b/.test(label);
 var isPushOnlyLabel = (label) => /^Push only(?: \(Recommended\))?$/.test(label);
 var isMergeNowLabel = (label) => /^Merge now \(no READY check\)(?: \(Recommended\))?$/.test(label);
 var deny = (pattern, why, scope = "other") => ({ action: "deny", pattern, scope, reason: `BLOCKED (decision-gate): ${why}` });
 var openPrWhy = (branch, head) => `no "open-pr" decision from Dave for ${branch} at ${head.slice(0, 7)}. Ask him first: run node scripts/github/ship-ask.mjs open-pr --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then open the PR only if he taps "Open draft PR".`;
-var landWhy = (pr) => `no "land" decision from Dave for PR #${pr}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr} -CleanupOnly.`;
+var standingWhy = (check) => ` standing yes: ${check} did not pass. The no-tap form, run alone from the card's own worktree: gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main -F body=@<file> -f title=<title> (one quoted --jq field list is allowed, as --jq '.number,.html_url').`;
+var landWhy = (pr, repo) => `no "land" decision from Dave for PR #${pr}${repo ? ` of ${repo}` : ""}. Ask him first: run node scripts/github/ship-ask.mjs land --pr ${pr}${repo ? ` --repo ${repo}` : ""} --json, pass its JSON to AskUserQuestion word for word. Only "Land now" or "Land when READY" lets a land run. If the PR already merged, run land-pr.ps1 -Pr ${pr}${repo ? ` -Repo ${repo} -RepoPath <clone of ${repo}>` : ""} -CleanupOnly.`;
 var pushWhy = (branch) => `no "ship" decision from Dave for the tree you push to ${branch}. Ask him first: run node scripts/github/ship-ask.mjs commit-and-push --branch ${branch} --json, pass its JSON to AskUserQuestion word for word, then push only after he taps "Commit and push" (files staged) or "Push only" (nothing staged). The tap is bound to one tree: the staged tree, or HEAD's tree for "Push only". A change after the tap (a merge, a new commit) needs a new tap. Run the ship as a bare commit && push: no redirect, no pipe, no trailing command. Report the result in a separate command.`;
 var PUSH_UNSAFE_WHY = "a force, delete, mirror, all-branch or tag push can rewrite or remove remote refs, so it stays blocked even with Dave's tap. Push without that option. If it is really needed, ask Dave to run it himself.";
 var PUSH_REFSPEC_WHY = "a refspec that names a ref outside refs/heads and refs/tags, or holds a wildcard, can send refs that must stay local (refs/eval/*). Push one branch by name: git push fork <branch>.";
@@ -2799,10 +2967,10 @@ function readCopyRe(deps) {
   const store = escRe(norm(decisionsPath2(deps.env)));
   return new RegExp(`\\b(?:cp|copy|copy-item)\\s+(?:-(?:[frpavinu]{1,4}|-?(?:force|recurse|recursive|verbose|confirm|whatif))\\s+)*["']?(?:(?:[^\\s"';|&]*\\/)?ccv3-mods\\/+decisions\\.json|${store})["']?(?=\\s+[^\\s;|&])`, "gi");
 }
-var STORE_CODE_RE = /[\\/]lib[\\/]decisions\.mjs/i;
-var STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump)\b/;
+var STORE_CODE_RE = /[\\/]lib[\\/](?:decisions|stamp-keep)\.mjs/i;
+var STORE_FN_RE = /\b(?:decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|decisionDropCarried|writeCarriedStamp|carryPrepare|carryFromCwd)\b/;
 var WRITE_SIGNAL_RE = /(?<![02-9])>(?!&[0-9-])|\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
-var CODE_SIGNAL_RE = /\bnode(?:\.exe)?\b[^|;&\n]*?(?:\s-e\b|\s--eval\b|\s-p\b|\s--print\b|--input-type)|\bimport\s*\(|\brequire\s*\(/i;
+var CODE_SIGNAL_RE = /\b(?:node(?:\.exe)?|bun|tsx|ts-node)\b[^|;&\n]*?(?:\s["']?-e\b|\s["']?--eval\b|\s["']?-p\b|\s["']?--print\b|--input-type)|\bdeno(?:\.exe)?\s+(?:eval\b|run\s+-(?:\s|$))|\bnode(?:\.exe)?\s+-(?:\s|$)|\bimport\s*\(|\brequire\s*\(/i;
 var WRITE_VERB_RE = /\b(?:Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|tee|sed|mv|cp|rm|del|truncate|dd|ln)\b|\b(?:writeFile|appendFile|writeFileSync|rename)/i;
 var COMMIT_MESSAGE_RE = /(?<=(?:^|[;&|\n(])[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|"'`$]*[ \t]+)*)(\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*?\s(?:-[a-zA-Z]*m|--message)(?:\s+|=))("[^"$`]*"|'[^']*')/g;
 var STORE_REDIRECT_RE = /(?<![02-9])>(?!&[0-9-])>?\s*([^\s;&|<>()]*)/g;
@@ -2858,7 +3026,7 @@ function cwdStoreWrite(text, deps, cwd) {
 var READ_ONLY_CODE_RE = /\b(?:readFileSync|readFile)\s*\(|\brequire\s*\(\s*["'][^"']*decisions\.json["']\s*\)/;
 var CODE_CAN_WRITE_RE = new RegExp([
   "write|append|copy|rename|unlink|\\brm|truncate|open|link|mkdir|chmod|chown|utimes|stream|child_process|spawn|exec|eval|\\bFunction\\b|import\\s*\\(|\\bflags?\\b|O_[A-Z]",
-  "process\\.binding|decisions\\.mjs|decisionRecord|offerWrite|decisionUse|missBump|fetch|https?:",
+  "process\\.binding|decisions\\.mjs|stamp-keep|decisionRecord|offerWrite|decisionUse|missBump|decisionCarry|decisionDropCarried|writeCarriedStamp|carryPrepare|carryFromCwd|fetch|https?:",
   `\\brequire\\s*\\(\\s*(?!["'](?:(?:node:)?fs|[^"']*decisions\\.json)["']\\s*\\))`,
   "[\"'`]\\s*\\+|\\+\\s*[\"'`]|\\$\\{|\\[\\s*[\"'`]"
 ].join("|"), "i");
@@ -3579,9 +3747,9 @@ var quotesToSpaces = (view) => view.replace(/["']/g, " ");
 var PLAIN_QUOTED_CD = /(^|[;&|\r\n(]\s*)((?:cd|chdir)\s+)"(?![A-Za-z]:)([^\s"'%$`^()&|;<>\r\n]+)"(?=\s*(?:$|[;&|\r\n)]))/gi;
 var plainCdUnquoted = (view) => {
   if (view.includes("^")) return view;
-  return view.replace(PLAIN_QUOTED_CD, (match, lead, cd, path4, offset) => {
+  return view.replace(PLAIN_QUOTED_CD, (match, lead, cd, path5, offset) => {
     const quotesBefore = (view.slice(0, offset).match(/"/g) ?? []).length;
-    return quotesBefore % 2 === 0 ? `${lead}${cd} ${path4} ` : match;
+    return quotesBefore % 2 === 0 ? `${lead}${cd} ${path5} ` : match;
   });
 };
 function pushCallsIn(raw, cmdExe = false, kinds = PUSH_KINDS, relax = false) {
@@ -4645,25 +4813,36 @@ var shellOf = (input) => (input.tool_name || input.tool) === "PowerShell" ? "pws
 var ALLOW = { action: "allow" };
 var STANDING = /* @__PURE__ */ new WeakMap();
 function standingYes(input, deps, dir, branch, head) {
+  let check = "command form";
   try {
     const tool = input.tool_name || input.tool;
     const raw = String(input.tool_input?.command ?? "").trim();
-    if (tool !== "Bash" && tool !== "PowerShell" || input.agent_id || !deps.goRows || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return false;
+    if (input.agent_id) return "main session only";
+    if (!deps.goRows) return "seat GO row";
+    if (tool !== "Bash" && tool !== "PowerShell" || !/^gh\s+api\s/.test(raw) || /[\r\n]/.test(raw)) return check;
     const rest = raw.replace(/^gh\s+api\s/, "");
     const pwsh = tool === "PowerShell";
-    if (pwsh && /''|""/.test(rest)) return false;
+    if (pwsh && /''|""/.test(rest)) return check;
     const words = unmodelled(rest, pwsh) ? null : pairedWords(rest, pwsh);
     const create = words === null ? null : draftCreateOf(words, CCV3_REPO);
-    if (create === null || create.head !== branch) return false;
-    if (!isCcv3Checkout(deps, dir)) return false;
+    if (create === null || create.head !== branch) return check;
+    check = "checkout";
+    if (!isCcv3Checkout(deps, dir)) return check;
+    check = "pushed head";
     const pushed = deps.git(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/fork/${branch}^{commit}`]);
     const top = deps.git(dir, ["rev-parse", "--show-toplevel"]);
-    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return false;
+    if (pushed.status !== 0 || pushed.stdout.trim() !== head || top.status !== 0 || top.stdout.trim() === "") return check;
+    check = "body file";
     const body = deps.readFile(resolve3(dir, pwsh ? create.bodyPath : gitBashPath(create.bodyPath)));
-    const stamp = deps.readFile(join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json"));
-    return stampProves(stamp, head, body, (deps.now ?? Date.now)()) && hasGoRow(deps.goRows(head), head);
+    const stampFile = join8(top.stdout.trim(), ".claude", "cache", "pre-pr", "stamp.json");
+    if (body === null) return check;
+    check = "pre-pr stamp";
+    const stamp = deps.readFile(stampFile);
+    if (!stampProves(stamp, head, body, (deps.now ?? Date.now)(), deps.readFile(`${stampFile}.void`))) return bodyDiffers(stamp, head, body) ? "body file" : check;
+    check = "seat GO row";
+    return hasGoRow(deps.goRows(head), head) ? null : check;
   } catch {
-    return false;
+    return check;
   }
 }
 function judgeCreate(s, deps, dir, cmd, input) {
@@ -4681,7 +4860,12 @@ function judgeCreate(s, deps, dir, cmd, input) {
   const head = r.stdout.trim();
   const d = decisionRead2({ step: "open-pr", key: decisionKey2({ branch }), head });
   if (d && isOpenPrLabel(d.label)) return ALLOW;
-  if (!standingYes(input, deps, dir, branch, head)) return deny("open-pr", openPrWhy(branch, head));
+  const failed = standingYes(input, deps, dir, branch, head);
+  if (failed !== null) {
+    const text = String(input.tool_input?.command ?? "");
+    const hint = /\bgh\s+api\b[\s\S]*\/pulls\b/.test(text) && !/\bgh\s+pr\s+(?:create|new)\b/.test(text) ? standingWhy(failed) : "";
+    return deny("open-pr", openPrWhy(branch, head) + hint);
+  }
   STANDING.set(deps, `standing open-pr yes: ${branch} at ${head.slice(0, 7)} (pre-pr stamp and seat GO row), no tap`);
   return ALLOW;
 }
@@ -4694,10 +4878,10 @@ function landRepoOf(text, deps, dir) {
   const repo = repos[0];
   if (hasUnexpandedPart(repo) || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repo)) return bad(`-Repo ${repo.slice(0, 60)} is not a literal owner/name`);
   if (repo === CCV3_REPO) return {};
-  for (const path4 of paths) {
-    if (hasUnexpandedPart(path4)) return bad("-RepoPath holds a variable or a glob");
-    const url = fetchUrlOf(deps, resolve3(dir, path4), "origin");
-    if (url === null || keyRepo2({ url }) !== repo) return bad(`the origin of -RepoPath ${path4.slice(0, 80)} does not name ${repo}`);
+  for (const path5 of paths) {
+    if (hasUnexpandedPart(path5)) return bad("-RepoPath holds a variable or a glob");
+    const url = fetchUrlOf(deps, resolve3(dir, path5), "origin");
+    if (url === null || keyRepo2({ url }) !== repo) return bad(`the origin of -RepoPath ${path5.slice(0, 80)} does not name ${repo}`);
   }
   return { repo };
 }
@@ -4712,8 +4896,8 @@ function judgeLand(shape, deps, dir, cmd, landText = "") {
   const target = shape.kind === "land" ? landRepoOf(landText, deps, dir) : {};
   if ("action" in target) return target;
   const key = decisionKey2({ ...target, pr: shape.pr });
-  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && isLandLabel(r.label) && (!sha || r.head.toLowerCase() === sha));
-  return ok ? ALLOW : deny("land", landWhy(shape.pr));
+  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && isLandLabel(r.label) && !(shape.kind === "merge" && r.label === LAND_PICK_LABEL2) && (!sha || r.head.toLowerCase() === sha));
+  return ok ? ALLOW : deny("land", landWhy(shape.pr, "repo" in target ? target.repo : void 0));
 }
 function judgeAppCreate(text, pwsh, deps, dir, cmd, read) {
   return homeRead(inApp(deps, () => appCreate(text, pwsh, deps, dir, cmd, read)));
@@ -4769,7 +4953,7 @@ function appMergeIn(shape, deps, dir, cmd, place) {
   const sha = shape.sha ?? null;
   if (!sha) return deny("merge-no-head", appMergeNoHeadWhy(deps, dir, shape.pr, repo.offer));
   const key = decisionKey2({ repo: repo.key, pr: shape.pr });
-  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.head.toLowerCase() === sha);
+  const ok = decisionRows(deps.env).some((r) => r.step === "land" && r.key === key && (isMergeNowLabel(r.label) || isLandLabel(r.label)) && r.label !== LAND_PICK_LABEL2 && r.head.toLowerCase() === sha);
   return ok ? ALLOW : deny("land", appMergeWhy(deps, dir, repo, shape.pr));
 }
 var isReadyLabel = (label) => /^Mark ready for review(?: \(Recommended\))?$/.test(label);
@@ -5486,6 +5670,10 @@ function unreadableInput() {
 var TOO_BIG = { pipes: 1500, depth: 100, pwshWords: 20, chars: 3e4 };
 var BIG_PWSH_RE = /\b(?:pwsh|powershell)\b/gi;
 var gatedWord = (t) => PROGRAM_WORDS.test(t) || VERB_WORDS.test(t) || USE_TAP_RE.test(t) || STORE_CODE_RE.test(t) || STORE_FN_RE.test(t) || STORE_TEXT_RE.test(norm(t));
+function namesGateWord(text) {
+  return gatedWord(text) || CAP_FLAG_RE.test(text) || isPrOpenText(text) || STORE_FN_RE.test(text) || CODE_SIGNAL_RE.test(text) || CHECKPOINT_RUN_RE.test(text) || LOOP_RE.test(text) || WRITE_VERB_RE.test(text) || WRITE_SIGNAL_RE.test(text) || STORE_NAME_RE.test(text) || isReadyShape(text) || fileFedGraphql(text) || PAID_MENTION_RE.test(text);
+}
+var skipsGateWorker = (raw) => skipsWorker(raw, namesGateWord);
 function tooBigReason(input) {
   try {
     const cmd = readShellCommand(input);
@@ -5791,7 +5979,7 @@ function runGate(run) {
     worker.on("exit", (code) => broke(`exit ${String(code)} with no answer`));
   });
 }
-function makeGit(opts = {}) {
+function makeGit2(opts = {}) {
   const now = opts.now ?? Date.now;
   const spawn2 = opts.spawn ?? ((_cmd, args, o) => spawnSync2("git", args, o));
   const exists = opts.exists ?? existsSync5;
@@ -5811,10 +5999,10 @@ function realDeps(opts = {}) {
   const clock = run.now ?? Date.now;
   let registry = null;
   return {
-    git: makeGit(run),
+    git: makeGit2(run),
     scanLeft: () => t0 + HOOK_BUDGET_MS - clock(),
     gateLeft: () => t0 + GATE_TOTAL_MS - clock(),
-    appGit: makeGit({ ...run, deadline: t0 + HOOK_BUDGET_MS }),
+    appGit: makeGit2({ ...run, deadline: t0 + HOOK_BUDGET_MS }),
     readFile: (p) => {
       try {
         return existsSync5(p) ? readFileSync8(p, "utf8") : null;
@@ -5826,7 +6014,7 @@ function realDeps(opts = {}) {
     home: homedir6(),
     tapScope: { registry: () => registry ??= readRegistry({ env: process.env }) },
     // The push scan: the ids come from the primary checkout of the folder being pushed (the dataset is git-ignored, so a worktree has none).
-    holdoutIds: (dir) => loadHoldoutIds(primaryRootOf(makeGit(run), dir)),
+    holdoutIds: (dir) => loadHoldoutIds(primaryRootOf(makeGit2(run), dir)),
     answerKeyHits: answerKeyHitsOf2,
     goRows: (head) => readGoRows(homedir6(), head)
   };
@@ -5899,12 +6087,16 @@ async function main2() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf-8");
+  if (skipsGateWorker(raw)) {
+    process.stdout.write("{}\n", () => process.exit(0));
+    return;
+  }
   const big = tooBigOut(raw, realDeps({ start }));
   if (big !== null) {
     console.log(big);
     return;
   }
-  const text = await runGate({ raw, start, spawnWorker: (r, s) => new Worker(fileURLToPath3(import.meta.url), { workerData: { raw: r, start: s } }) });
+  const text = await runGate({ raw, start, spawnWorker: (r, s) => new Worker(fileURLToPath4(import.meta.url), { workerData: { raw: r, start: s } }) });
   process.stdout.write(`${text}
 `, () => process.exit(0));
 }
@@ -5971,7 +6163,8 @@ export {
   isPushOnlyLabel,
   isReadyLabel,
   isShipLabel,
-  makeGit,
+  makeGit2 as makeGit,
+  namesGateWord,
   parseErrorDenies,
   pushShapesOf,
   pwshWalkerNeeded,
@@ -5979,6 +6172,7 @@ export {
   runGate,
   scriptRunnerDenies,
   scriptRunnerLateDenies,
+  skipsGateWorker,
   tooBigOut,
   tooBigReason,
   walkerTimeoutFor,

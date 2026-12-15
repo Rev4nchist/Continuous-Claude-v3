@@ -5,7 +5,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '@/db';
 
 import { readSessionNames } from '@/server/sources/identity-names';
-import type { StateFiles, StateSnapshot } from '@/server/sources/state-files';
+import type { StateFiles, StatePlanStatus, StateSnapshot } from '@/server/sources/state-files';
 
 import {
   askAgeSeconds,
@@ -15,6 +15,7 @@ import {
   STALE_ASK_SECONDS,
   type Chip,
 } from './fleet-sessions';
+import { planOf, proofOf } from './session-plan';
 
 /**
  * The detail of one session (PRD 5.1, the six sections of the terminal Pane).
@@ -44,7 +45,7 @@ const MAX_DECISIONS = 5;
 const MAX_PRS = 10;
 const MAX_LANES = 5;
 
-export type PlanStatus = 'todo' | 'doing' | 'done' | 'blocked';
+export type PlanStatus = StatePlanStatus;
 
 export type SessionDetail = {
   id: string;
@@ -149,42 +150,6 @@ async function lookupSession(id: string): Promise<SessionRow | null> {
   };
 }
 
-type PlanItem = {
-  id: string;
-  text: string;
-  status: PlanStatus;
-  kind: 'task' | 'plan';
-};
-
-const TASK_TO_PLAN: Record<StateSnapshot['tasks'][number]['status'], PlanStatus> = {
-  pending: 'todo',
-  in_progress: 'doing',
-  completed: 'done',
-};
-
-/** The task list when it has items (PRD 5.1), else the brief plan. */
-function planOf(snapshot: StateSnapshot): { source: SessionDetail['planSource']; items: PlanItem[] } {
-  if (snapshot.tasks.length > 0) {
-    return {
-      source: 'tasks',
-      items: snapshot.tasks.map((t) => ({
-        id: t.id,
-        text: t.subject,
-        status: TASK_TO_PLAN[t.status],
-        kind: 'task' as const,
-      })),
-    };
-  }
-  const plan = snapshot.brief?.plan ?? [];
-  if (plan.length > 0) {
-    return {
-      source: 'brief',
-      items: plan.map((p) => ({ id: p.id, text: p.text, status: p.status, kind: 'plan' as const })),
-    };
-  }
-  return { source: 'none', items: [] };
-}
-
 const seconds = (nowMs: number, stamp: number): number => Math.max(0, Math.round((nowMs - stamp) / 1000));
 const money = (value: number): number => Math.round(value * 10_000) / 10_000;
 
@@ -231,12 +196,9 @@ function buildDetail(
   const brief = snapshot.brief;
   const plan = planOf(snapshot);
   const proofs = brief?.proofs ?? [];
-  const proofOf = (item: PlanItem) =>
-    proofs.find((p) => p.id === item.id && p.subject === item.text && p.kind === item.kind) ?? null;
-
   const doneItems = plan.items.filter((item) => item.status === 'done');
   const done = doneItems.map((item) => {
-    const proof = proofOf(item);
+    const proof = proofOf(item, proofs);
     return {
       id: item.id,
       text: item.text,

@@ -11,16 +11,17 @@
     "bus-tool-populator.ts": "649dc81dd70324d5c27b16cffab90acf9f2a14bdd08448a65d8979fbfd38f976",
     "checkpoint-shapes-cli.ts": "66d80bbd43e3fb84c782b1343c1913e616ab5e1247d3e80871657bda732c7e53",
     "coderabbit-guard.ts": "99f71904846930406a9c4970ca8767f8738262874bf42d2d40239291d22552c1",
-    "commit-preflight.ts": "75ef489700483d973115a24ad6a4cbe23daf7e4add8955846ac9d287497bf345",
+    "commit-preflight.ts": "455e355954c56f812b61208e1883b88a70014b9d0a2ec32940a8d36734a787ac",
     "coordination-notification.ts": "76379963710d3b82353c37de43e7e7ba484df05b0c1996ae8ef98c4aba2ff75c",
     "coordination-release.ts": "67367601f55b6df348588447f3a55fc6f76c94bb70e990318a55c0175c89e609",
-    "dc-config-guard.ts": "0626f183b185020008505da78a626735bc21d57f9f5c8ffb4499a3f40ca9a434",
-    "decision-gate.ts": "9554685dc9d676ce834a73a4099007e0ad09f512fe94ae78116a3c38365c251f",
+    "ctx-cycle-guard.ts": "70604395d229137870c10a0bc974474a157050c94596929cc2bef9a93a278110",
+    "dc-config-guard.ts": "20486ff691a6ba7340eedecd464b8b367dd3157d9f1ce9f2c52d49091b69ec0a",
+    "decision-gate.ts": "baa36b11fa13fb256a37a8fbc8b3c75c7b69c2a0320c8e13b056f7627e3edd95",
     "decision-ledger.ts": "0fe08f4b5def25b8e1fc5b41c7fbdb1b848987df04d3248641b6a19bf06b360d",
-    "destructive-command-guard.ts": "9b1fa89eef504b016bfc4df3612ac66edd8ca2274d9dc0c6237e296f6e8c1f54",
+    "destructive-command-guard.ts": "d50dc17a3bf97e1bf2c8de5cb16c8314446df4a46f032d47842060255aa17f0c",
     "epistemic-reminder.ts": "8f17424db2cfebe548bcca4400512f2565947f2b090fab337495de0ffb4aa311",
-    "explore-to-scout.ts": "d76b8366046a2061755672bbf6bef26d8bf53d8f24e66d464563972ddc06f87a",
-    "file-claims.ts": "d8783a9ed3a30f9f052e77da55485ed7294668ca64b0ab2eb3ba66581d39b09f",
+    "explore-to-scout.ts": "54d199d3d0d4e069ce4b22fa11d007ba4e955543e186148105b83ed22db3f343",
+    "file-claims.ts": "26abd81b04a04638e3c230cb734f224918241347fd69c88950d549a769c55ecc",
     "git-auto-commit.ts": "8b2b2bd9db1d4febe0ec58074c161001dbf67bbaf84afdcab6c8a613c190202c",
     "git-commit-roadmap.ts": "66e2466a9784743c9001237082e8606236c10c60e1f62cbe8e4477e5833e280d",
     "heartbeat.ts": "dc5f2c41d775e92e00cb8dcb5faa0a4569655ba5ef6cb62d12804c25dec9fae5",
@@ -30,22 +31,22 @@
     "import-validator.ts": "600f9de83b644f87da2e0de75609a5d6807fa69b0cafeabcb584d22afceb72b6",
     "lane-agent-tag.ts": "17f4c254e853a58437dace859e2e7870a875e2a9b30690dace77f72100ba6b37",
     "lane-board-republish-reminder.ts": "598efa5485f929874d354ef0bb677f3c2dcdab0997c279366b2ecefde90efd96",
-    "lane-board-stop-gate.ts": "36087a6dd21c9806696cc3d475982500069dbd390d792ee073f96e668d004b1b",
+    "lane-board-stop-gate.ts": "465d62436a237fbc672cf06cf04862ca8f73cc3a11da03be30dd91192ec5a7ba",
     "lane-context.ts": "fac44754696cd32ccd2ad18ab701923bb170782d724d2729d859dbd570ccf106",
     "lib/daemon-client.ts": "8d99290f70017e422c3cb012fe77aa08f0d8bbe4b49426fdcdac700bb6ee2f06",
     "lib/hook-trace.ts": "952444338793fa5c1b17150c4ce11042f66d5d85daa2bd564d0d75cfc5be6813",
     "lib/run-command.ts": "e224fc5c77934ea845fbce88c7c42379901f155670ddf33a8c0038b81ce746be",
     "lib/skill-validation-prompt.ts": "418211d39d35d9955b4e6eaea3bacc1b209f7b28038427623c76ee8d1494f386",
     "lib/spawn-hidden.ts": "d948c649f15a486a6da5e5807ed5e9cee18aac9bf4c04098080a371d19aa5610",
-    "lib/trace-boot.ts": "b5a3c1d77c447fdc620eb3c25f2eff8d1dc9cd6b575fad70b93f34c97974a875",
+    "lib/trace-boot.ts": "5c25833f92484a5ab57ee7f0d1e4486c3f7467cc519b36e86ff1b5dd1946b62a",
     "lib/transcript-parser.ts": "561e3b405f7b9e245a68c7d7a0a33dc397a6b58d1297c00b34901d3a2c81a785",
     "linear-branch-context.ts": "2606d2b4673e20578e60bda30bd1f973fa0f53f0572ca9c1bca71fa103eb9346",
     "mcp-activity-tracker.ts": "0ca80468de7242925b84036eee99e62fc531a78f860d7050fee1ba896eb246ed",
     "memory-awareness.ts": "3320be83a7e081cd27f778b10aaecfedfc0a5552c433d9c3c8d5b1f165d6a02d",
     "msys-crash-capture.ts": "b465bbe4929fdcd3680e4e5860690720b502dc6012586fac872e4f69447f463d",
     "navigator-validate.ts": "838f8a918d6784d3e5d7dc5dbd9cb7d91f1b4b58e212b828bef464fa8b56d728",
-    "no-haiku-enforcer.ts": "b3b70182285d45f34b7f1c308c5a41ecfc0f87b6f643535a4c1fa82818202b7e",
-    "package-install-guard.ts": "b1233d25d9caa3c764e53862e4e3eb1bed2f497a9e5367e391c812d77ac4409d",
+    "no-haiku-enforcer.ts": "ce43e3c5a2f29b4384b5e39450eef35303c9bef465230e38ad68ead1f20ce7fa",
+    "package-install-guard.ts": "41a56c09e2c42a89a4a0dac08d1dc05aa966ab4835071f7919304cd6e49cda3f",
     "pageindex-watch.ts": "22c2ea3aae22a6600c06ce4041c3733864bc694b062bb9278f05a31290fb0196",
     "patterns/adversarial.ts": "603ed1c809091d0b3f3e31af5c1c3b4fe81b8b1f36d90bdc1b847feceeacb770",
     "patterns/blackboard.ts": "a272b110664d69d176753e69200070e20adf7de599fb5381b3a5ed5c480c5a3a",
@@ -62,7 +63,7 @@
     "periodic-extract.ts": "62f022f52766883f561fa4bfde5b8660f5a6187839587979c7bc6c723c337b1d",
     "permission-auto-allow.ts": "789a74e7ea94c1c68a57a44907a777a0b020abe04e67b8c86eeb5a9e1ba1f683",
     "plan-exit-premortem-prompt.ts": "12c1932b34567dc94cb9b589f28318919aa7be5295f636a7eb1430cc2e854d9b",
-    "plan-mode-approval-gate.ts": "59fa06b59f4b98d820d2cee35dd3fb7b1a50065b29ea45fd9fe9d32d9b150ba0",
+    "plan-mode-approval-gate.ts": "5df993a982c3564210d4cf266fb38fc8b9f6ffd4e1347a928f6a8c042bd403ec",
     "post-edit-diagnostics.ts": "58fbb497b31fde8832c3c90c9188dea858370eb48acdbaf3ea92229c95147568",
     "post-plan-roadmap.ts": "8eb52dc2f408e31e36b18f76291314d293d2df9dcd796a54f9b4635328bb88d7",
     "pr-opened-review-loop.ts": "50b2b7f335c6585882e6872947e7134d73d3499a5d29b8069499f8377227c9a5",
@@ -73,14 +74,14 @@
     "pre-compact-extract.ts": "9fab98493b62f439d622285a6ecdb1b37ba69279b2183a063d71c75016f1bee1",
     "pre-compact-lane-note.ts": "ddf03acf9e14381ed283c686e7e479273318ba6240eadc0a7d3ea6191a242574",
     "pre-plan-memory.ts": "70ef045af4710a7fdc2e23d507b3a61f1c97cbc46b8f475b59c70706a48f6e4a",
-    "pre-pr-gate.ts": "55278cac599fdbbe3542905239e8a873ad0c38ef4842bcfe9dd79bef584bbf12",
+    "pre-pr-gate.ts": "29982432b67b60ee68896684e1f579c3773717c0a20de4b5ebf12f598f79adaf",
     "pre-tool-knowledge.ts": "a350de11ca8b57fbc01a9bd5f9f5bcc7d7e3f92406deddb8b5288d51949cbded",
     "prompt-submit.ts": "f394447978a1cb1ca607d517a932c37af7690c30149b14c9003587a06f988a0d",
     "release-claim.ts": "72838b212ea4078c62c7a968f6be55af0763024b45e465dd0bd39d3e5b62d5ab",
     "roadmap-completion.ts": "884c8e29c26531bb87e3419a2f5547f868f5c1fec8cd307d6f193997868f8764",
     "roadmap-reconcile.ts": "4ade04153071cd542050b3d8247016185fed23d9334f29044203c13991b395eb",
-    "rule-router.ts": "e28f34c6d34bdf4573da11cfbe926ff998d5d9828fc0122cac1fbbe567912233",
-    "scan-scope-guard.ts": "3a0943ed5a3d4b6a6f35525f04b66cfb3ecda37f45d9b4728919d79d1dda6238",
+    "rule-router.ts": "8ee08b9604c05ecbca5fdd0fbd3f5cd076070a0d17f88f72cf6735de2bbbcc72",
+    "scan-scope-guard.ts": "99af34882aa981ea78ace75e2905e5b8c466121ab7df0a3fc016f9e481072310",
     "sentry-deploy-release.ts": "8b769f2843e4c8db9f9ca1bca8ab6433443ca3e6ac264bead0ca61a946982814",
     "sentry-error-context.ts": "189200909ba63ab8a0be171e09972383ce21eae55b49eb4d053ef1c1c123c968",
     "session-end-breakpoint.ts": "b090b81b69fa7b4e5a8677229233d23ecc8ef9b137d546319f64bf2421920b3b",
@@ -111,7 +112,7 @@
     "shared/db-utils-pg.ts": "0fcf1b7ca2a369cbb6f4234e6d2c129b701cc7b606a35afe4d550977a9f2627d",
     "shared/db-utils.ts": "84cc10b397f44fd3ab2782463de896ea2f2ce0b232995be7b0c6a2a0ebb10a48",
     "shared/decisions-store.ts": "77b79db10ddf0bfc43c9a4c932d73b108e17176d9205cedc10edd77724315481",
-    "shared/destructive-classifier.ts": "2008bc5333d0c03dcb3ec7df8dea3026d517e7a72b6fa0e5726c5b0b4cd03f4e",
+    "shared/destructive-classifier.ts": "f4f0e0909d1b7e3df67cbf1142677137f38da7a57c62eec999e08223092a46a3",
     "shared/dist-freshness.ts": "81266efb6d6878c4297fe7c8c5c3c3e71cf9f62fbd183ef5772f60a30dd9dc73",
     "shared/doc-heredoc.ts": "8b21641c587f76b60828bca241f7fdeefbdb988fb5513f15c1114a5ece48c655",
     "shared/done-proof.ts": "cd8fbdb11a5b63ff68c44765fbf0272e2f2a7b85234827908a71c96f3b0b081c",
@@ -121,10 +122,12 @@
     "shared/erotetic-questions.ts": "402b6d6c37a78c30fd348f0a7a36195d55e9af8854766a75e750c977e63042c4",
     "shared/erotetic-termination.ts": "88e63e4b82db97f3ac5dd3a028db1d9d14a9c374530eab78840697649660d039",
     "shared/extraction-state.ts": "144b96c680814697c9f0b6e32d76bd82cb085b3982b3a8dfe1c9df5a0860a941",
+    "shared/gate-fast-path.ts": "4bef986caa893305d3ad4da5e3198a528c371626c3a90b8c905b861aedfb2f73",
     "shared/gh-open-prefix.ts": "26b6f1942105e1a1dbeecc21c4be5e847726a6e88024a21540b9c503576cf540",
     "shared/git-call.ts": "0cc724dbec4f1c13f95bc8d47961e7a96d8777a76368d702b42b35953709e77b",
     "shared/git-head.ts": "6cea04b8914ff6e0059a56832420b7cf5dd8bd2e978d4f43611ae39da15ba6db",
     "shared/gold-ids.ts": "ca8f8fbd6ab58069f534f7bb1f347bb0d7f04d58d5c7f2e633531ed36055d656",
+    "shared/guard-deadline.ts": "a6b11c9ac1d021a74c7269df6226e80b2c986b5098dccc57627af0f5294622f5",
     "shared/guard-log.ts": "5ee9e9fee9ffdebd5b6e1ced392bb947d2c30047b6aacbc2d4634e1ee4901281",
     "shared/handoff-select.ts": "47663a88da961b112c399ac34749dde9a7e3a06ff5b49cc4e5bdf22005f35a90",
     "shared/health-alert.ts": "b965223443f44a96f65f690ecddf9252c85912cce4db822ba8c19664130e5074",
@@ -186,23 +189,24 @@
     "shared/skill-router-types.ts": "3c4f9be674b7a75273c983a249a90bb4e90d445fcb448e0b62bf953dfe8ccf9c",
     "shared/skill-usage.ts": "6ae31c8b1e69c2e137c9acb5d9534acb614c6e2230219665d4159c6a9695f205",
     "shared/spec-context.ts": "ac776eb62afb95abe765f209d872cf9bb0e83e760ed18431ccca2faa9165605f",
-    "shared/standing-open.ts": "ea05bdfda561f9c942598e3eb2b1fdf113405528e9679bf50364f5e898e713bf",
+    "shared/standing-open.ts": "65b5672296ecea01378f17d65133a21fdf14c92e0c0d73d6df580352d353b85d",
     "shared/subagent-write.ts": "c3e2961980d3aefb78011085360b055db389de8833d3c52e5d38746afc3259b3",
     "shared/tap-scope.ts": "3796dfbee98250099a73b04ad7166bf6abda1e499b8ee3ea9197e08bde0e8fb1",
     "shared/task-detector.ts": "0670520cfd1e4006084e6a6bb168974323bed7b2c40c2276bdc57905a4f0aa2f",
     "shared/test-run-state.ts": "ce51e59f0f10c3bfeb6131a9097583235e72a7e2a089a5d74ef5bd6ab3ca18ee",
     "shared/tool-error.ts": "3daf913cb119171a75575cbe0f6cfca0c635d6e0bb773cfdca4b0873f48fdc5b",
+    "shared/transcript-tail.ts": "ee98dde69993e1edaefeac24d7470a84042ea4b1860db407918b41a663143640",
     "shared/ts-diagnostics.ts": "a23f9d0b533f79ced318855de7770f490f29a95f169a7a416c85dd5611eeae89",
     "shared/types.ts": "32b94d67a71f48cf6251eb0899fc7f057f8892851e270c6afeaa2364f49f50dd",
     "shared/typosquat-detect.ts": "de230bf68115184b77c0d436f0e54d49a07af7a8d31e48afb10b75cd1c82d6c7",
     "shared/unattended.ts": "5ec646749f60c0da1358aeb864a6754b53a222365b84f11a30d7701d2f98ade9",
-    "shared/wait-nudge-run.ts": "5535ca1cf383e1a2a6f43f940388ab16a76d8adbab7abe56011a3edd9313bdd0",
-    "shared/wait-nudge.ts": "777abec15b79ad4462421cc1e7bc0b8943d2b4b554395f2feba71242b11c73cf",
+    "shared/wait-nudge-run.ts": "d5001c85653b4403bc8ae9ef346538df8c8d3f6cf8ce5c8349d40622384c0a7b",
+    "shared/wait-nudge.ts": "ef0126662f3b95aaa1830fd81c3214fa814ecf760dea3bf7aafc0d32f4c69dd9",
     "shared/workflow-erotetic.ts": "a01be82382755aa4bef033a52c838835f4e0a6bc2e27318f3ae4881f5151152a",
     "shared/write-targets.ts": "162203b4acdad3ef810fa801997abd1678896e28d4a16824b41d3301fddf8025",
     "smart-search-router.ts": "4a4895f3cacf8901e16ecff3f5b7adad74bfb31e427d15a781be79b68f5f75eb",
     "smarter-everyday.ts": "74ff5c873c7736d6726e7f0f1a626a09ba0e518e512b0313d7f96dea86f8c262",
-    "t3-advisory-guard.ts": "a633a6d9bd859b8165ad04ab64c4c6be8e8eae32898aa78dfc40c4effffbf66c",
+    "t3-advisory-guard.ts": "5ba0511216800362236883ba9013be9c09eb32cfce376b916567e1fed3e20563",
     "task-router.ts": "1c9cf6849ac178df8364e74030c010a2e1b7a2d274f9007b4bf951df4cb69de4",
     "telemetry-tracker.ts": "74ab1981af57bd95b2bd901174d18cba3b2db99e562cd9854197d0f53ddb5c3d",
     "test-before-done.ts": "4e1c6b02c553d7e5d364c48012c80ca28da030190847434892bd6ba2199a3e3a",
@@ -215,7 +219,7 @@
   },
   "external": {
     ".claude/hooks/src/shared/malicious-packages.json": {
-      "sha256": "f8b0d144d8c7447247bc653733c213b4a16e8b04ccb41a307184cbd050584e9e"
+      "sha256": "35bc251db622ef84a882fdd811d6ff34d89ad6d8df4b7b22ce3e4b580882fc32"
     },
     ".claude/hooks/src/shell-ast-walk.ps1": {
       "sha256": "e75cb941647a46cc4860057df3662f4b07349abdb30959572b0eb73895aefbbb"
@@ -227,16 +231,22 @@
       "sha256": "e75f807c902a4fc1a192412f184d346e6b55c05c7b3ac96f46f9a00d722bda15"
     },
     "scripts/github/lib/decisions.mjs": {
-      "sha256": "6af683b9091dfd0f82142274d91ecd033599335a3ebe0c1b1a622766e0215102"
+      "sha256": "61d8fdcfe2a1ab8645173ab494f670657ad959598dfc05ad02c38855de65bb19"
     },
     "scripts/github/lib/file-lock.mjs": {
-      "sha256": "d7eb5d1a2106f9ade33806ad084d45b6aa727e267cca5ffcfbef3cfe0b275c41"
+      "sha256": "919e371d4b10bbfff7904a1e84933ccc02b34379a2072f827e297fffc5c30927"
     },
     "scripts/github/lib/holdout-ids.mjs": {
       "sha256": "a8f80cb8f5c71450a533ccdaee9789d9789385f259d38705ef2a36c1df8f7fef"
     },
     "scripts/github/lib/repo-identity.mjs": {
       "sha256": "e0d573f05d6fe3dc403fe179f398fbef97c4c8273d2c58644c64e2a15357feb3"
+    },
+    "scripts/github/lib/stamp-keep-git.mjs": {
+      "sha256": "33e30f2d421124162c545ba5e693215bf541aac85d51619f58ff68406f9f65b4"
+    },
+    "scripts/github/lib/stamp-keep.mjs": {
+      "sha256": "4058c0dc218d763969e8fed7213cf56266217749543336350aabafb74d590b4c"
     },
     "scripts/ratchets/lib/review-md.mjs": {
       "sha256": "7aa0e85a921cd543a0dd42f2eef50b6a5c5d265d41ca01e7750fb47fad511cdc"

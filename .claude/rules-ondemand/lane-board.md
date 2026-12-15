@@ -35,7 +35,7 @@ Life cycle (reference: Lane life cycle):
 
 Ownership (reference: Ownership):
 - One writer per file set. Work on your own branch. On a card you hold, commit and push your own branch and make its worktree with no question. Commit only your own files, one commit run at a time. A `re-` card keeps Dave's yes for each commit and push.
-- Open PR, land, new card, band and every paid step keep Dave's yes on every card. A push to `origin` is a hard block.
+- Open PR, land, new card, band and every paid step keep Dave's yes on every card. Calls through scripts/lib/api-credits.mjs under the pool cap (90% local stop, Console hard cap, auto-reload off) need no per-call tap (Dave, 2026-12-10). A push to `origin` is a hard block.
 - One standing yes (Dave, 12-08, CCv3): a draft PR opens with no tap when pre-pr passed on the seat's GO head. Form and limits: `pr-review-loop.md` "Ship flow: five taps". `decision-gate` denies any tool write to the GO row store.
 - Run a `*-probe.mjs` only with `CONTINUOUS_CLAUDE_DB_URL` set to a scratch database. Stage `.claude/hooks/dist/*` only for your own hook build.
 
@@ -44,7 +44,8 @@ Messages (reference: Messages and ids):
 - A lane DM never wakes an idle session. A builder that waits runs `node C:/Users/dkhay/continuous-claude/scripts/coordination/wake-watch.mjs [--total N]` with `run_in_background`, first after adopt, resume or compact. Wait on a background command, then send READY or the failure to the seat. Never end a turn in prose when you named a next step.
 - A held or unanswered message is not a reply. Do other work, not the shared resource. No reply after that: ask Dave.
 - Message form: plain text with names, SHAs and paths, the first sentence says what it is, at most 5 numbered items, the last sentence is "Reply once" or "No reply needed". Never put a holdout or gold PR id or a secret in a message.
-- Milestone DM: at a claim, adopt, write-set change, commit or PR others build on, decision, finding, block, done or park, send one DM to each holder of a RELATES TO lane. The DM carries the items. A file `.claudedocs/coordination/milestones/<lane-id>.md` is optional: write one only when the seat or Dave names a log for the lane. Keep `MS: <path>` last in your lane note only when you wrote a file.
+- Milestone DM: at a claim, adopt, write-set change, commit or PR others build on, decision, finding, block, done or park, send one DM to each holder of a RELATES TO lane. Write `.claudedocs/coordination/milestones/<lane-id>.md` only when the seat or Dave names a log; then keep `MS: <path>` last in your note.
+- `HANDOFF DONE <lane> <head> <url> CTX <N>%` is for information. The lane stays held. The seat records the outcome.
 
 Shared pages (reference: Shared pages):
 - Read the live phone page (Artifact tool, action `read`, no `path`), render with the primary checkout's `render-board.mjs --project <key>`, publish at once to that board's own url with no `capabilities`. Never pass `force: true` unless Dave asks.

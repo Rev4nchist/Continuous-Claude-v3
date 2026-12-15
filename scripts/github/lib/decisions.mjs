@@ -22,6 +22,8 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { withLock } from './file-lock.mjs';
+import { makeGit, replaceRefusal } from './stamp-keep-git.mjs';
+import { carryPrepare, localForkMain, seamsOf, STAMP_MAX_AGE_MS, voidMarkerOf, writeCarriedStamp } from './stamp-keep.mjs';
 
 /** The env var that moves the store (tests). */
 export const DECISIONS_ENV = 'CCV3_DECISIONS_FILE';
@@ -45,8 +47,31 @@ export const accountHome = () => {
 /** The store file: $CCV3_DECISIONS_FILE, else <account home>/.claude/state/ccv3-mods/decisions.json. */
 export const decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), '.claude', 'state', 'ccv3-mods', 'decisions.json');
 
-/** The key of a PR (`repo#12`) or of a branch (`repo@feat/x`). A PR number wins when both are given. */
-export const decisionKey = ({ repo = REPO, pr, branch }) => (pr !== undefined && pr !== null ? `${repo}#${pr}` : `${repo}@${branch}`);
+/**
+ * One spelling of a repo for a key (card pick-ledger-key-repo, finding c of PR 1057): GitHub reads owner/name in any case as one repo. The CCv3 repo keeps its
+ * canonical spelling, so every stored CCv3 key stays as it is. Any other plain owner/name is lower case. Everything else stays as given: a `local:<entry>:<target>`
+ * key (repo-identity.mjs keyRepo) names a path or a non-GitHub remote, where case can matter, so two such targets must never share a key (aegis, round 1).
+ * No repo (null or empty) is the CCv3 repo, as isCcv3Repo reads it.
+ */
+const PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const repoSpelling = (repo) => {
+  if (repo === null || repo === '') return REPO;
+  if (typeof repo !== 'string') return repo;
+  if (repo.toLowerCase() === REPO.toLowerCase()) return REPO;
+  return PLAIN_OWNER_NAME.test(repo) ? repo.toLowerCase() : repo;
+};
+
+/** The key of a PR (`repo#12`) or of a branch (`repo@feat/x`). A PR number wins when both are given. The repo has one spelling (repoSpelling). */
+export const decisionKey = ({ repo = REPO, pr, branch }) => {
+  const r = repoSpelling(repo);
+  return pr !== undefined && pr !== null ? `${r}#${pr}` : `${r}@${branch}`;
+};
+
+/** True for no repo, an empty repo or the CCv3 repo (any case): the PRs whose decisions live under the plain CCv3 key. A factory app repo has its own key. */
+export const isCcv3Repo = (repo) => repo === undefined || repo === null || repo === '' || String(repo).toLowerCase() === REPO.toLowerCase();
+
+/** The key of a PR for a repo that may be unset or spelled in another case: the CCv3 repo always gives the canonical key every reader builds (land-decision, ship-ask, decision-gate). */
+export const prKeyOf = (pr, repo) => decisionKey(isCcv3Repo(repo) ? { pr } : { repo, pr });
 
 // ---- The decision log -----------------------------------------------------------------------------------------------------------------------------
 
@@ -178,10 +203,10 @@ export function decisionLogJoin(rows, { ledger = landLedgerPath() } = {}) {
     let l = null;
     try { l = JSON.parse(raw); } catch { continue; }
     if (isPlain(l) && (l.mergeCall === 'ok' || l.mergeCall === 'failed-but-merged') && isText(l.repo) && Number.isInteger(l.pr) && isText(l.headSha) && isText(l.mergeSha)) {
-      merges.set(`${l.repo}#${l.pr}\n${l.headSha.toLowerCase()}`, l.mergeSha);
+      merges.set(`${repoSpelling(l.repo)}#${l.pr}\n${l.headSha.toLowerCase()}`, l.mergeSha);
     }
   }
-  return rows.map((r) => ({ ...r, mergeSha: r.step === 'land' && isText(r.repo) && Number.isInteger(r.pr) ? merges.get(`${r.repo}#${r.pr}\n${String(r.head).toLowerCase()}`) ?? null : null }));
+  return rows.map((r) => ({ ...r, mergeSha: r.step === 'land' && isText(r.repo) && Number.isInteger(r.pr) ? merges.get(`${repoSpelling(r.repo)}#${r.pr}\n${String(r.head).toLowerCase()}`) ?? null : null }));
 }
 
 const empty = () => ({ version: 1, offers: {}, decisions: {}, misses: {} });
@@ -216,6 +241,13 @@ function prune(store, now) {
       if (!(now - Date.parse(row?.at) <= MAX_AGE_MS)) delete group[id];
     }
   }
+  // The carries section (card prepr-stamp-disjoint-merge) has its own 24 hour cap, judged on every update of the store (counsel E1), not only on the next carry.
+  if (isPlain(store.carries)) {
+    for (const [id, row] of Object.entries(store.carries)) {
+      if (!(now - Date.parse(row?.carriedAt) <= 24 * 3600 * 1000)) delete store.carries[id];
+    }
+    if (Object.keys(store.carries).length === 0) delete store.carries;
+  }
 }
 
 /**
@@ -239,10 +271,10 @@ function readStoreStrict(file) {
  * `strict` (opt-in; every old call is unchanged): a store that exists but cannot be read is refused, nothing is written: { ok: false, reason: 'unreadable-store' }.
  * The other writers keep the design of the header: an unreadable store reads as empty and their write repairs it.
  */
-function update(fn, { strict = false } = {}) {
+function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
   mkdirSync(path.dirname(file), { recursive: true });
-  const locked = withLock(file, {}, () => {
+  const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
     let store;
     if (strict) {
       const read = readStoreStrict(file);
@@ -371,8 +403,10 @@ export function paidRoundWrite({ key, head, label, tapAt, entry }) {
  * `paidRound` (card prflow-paid-run-guard, seat option A): in the SAME lock that uses the tap up, the paid-round row of the same key and head is written from the used
  * row (its label, tapAt and entry stamp). The tap and its paid row are one step: a drop of the taps before the use leaves no tap and so no row; a drop after it removes the
  * row. The result then carries `paid`: { ok: true } or { ok: false, reason } (no price, no stamp: the tap is still used up and no row is written).
+ * `landRow` (card high-pick-land-when-ready): the same for the land decision of the pick "No review, land when READY": step `land`, label LAND_PICK_LABEL, the tap's stamp;
+ * the result carries `land`. A review use WITHOUT landRow removes an earlier pick land row of the same key and head in the same lock; a Land-screen tap stays.
  */
-export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false }) {
+export function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: 'no-decision' };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -385,9 +419,64 @@ export function decisionUse({ step, key, head, label, at, check, returnRow = fal
     delete store.misses[id];
     if (!row) return { ok: false, reason: 'no-decision' };
     const paid = paidRound === true ? paidRowFrom(store, { key, head, row }) : null;
+    const land = landRow === true ? landRowFrom(store, { key, head, row }) : null;
+    // A review tap that is NOT the land pick replaces an earlier land pick at this head (the same lock): the pick that said "land when READY" is no longer the pick.
+    // A Land-screen tap (another label) stays. Only a review step can have written a pick row.
+    if (step === 'review' && landRow !== true) {
+      const landId = idOf({ step: 'land', key, head });
+      if (store.decisions[landId]?.label === LAND_PICK_LABEL) delete store.decisions[landId];
+    }
     // `returnRow`: the used row's stamp, taken inside the lock before the delete (a paid confirm copies it; no other caller asks for it).
-    return { ok: true, ...(returnRow === true ? { row: stampedRow(row) } : {}), ...(paid ? { paid } : {}) };
+    return { ok: true, ...(returnRow === true ? { row: stampedRow(row) } : {}), ...(paid ? { paid } : {}), ...(land ? { land } : {}) };
   });
+}
+
+/**
+ * The label of the land decision that a review pick writes (card high-pick-land-when-ready). land-decision.mjs and decision-gate.ts read the step `land` with
+ * a label that starts "Land when READY", so this one counts as Dave's Land tap for that head. Only a row with exactly this label is the pick's: dropLandPick
+ * removes those and leaves a Land-screen tap alone.
+ */
+export const LAND_PICK_LABEL = 'Land when READY (from the review pick)';
+
+/**
+ * Writes the land decision of a used review tap into the store under the lock the caller holds: step `land`, the key and head of the used tap, the label
+ * LAND_PICK_LABEL, the tap's own tapAt and entry stamp. { ok: true } or { ok: false, reason }: no stamp, no yes (the same rule as the paid-round row).
+ * It replaces an older pick row of the same key and head. An older land row that is a Land yes of Dave's own (a Land-screen "Land now" or "Land when READY") stays as it
+ * is: it already counts as the Land tap for this head, and a later drop must not remove it. An older refusal ("Keep open", "Return to draft") is replaced only when
+ * this pick tap is NEWER than it (compared by tapAt); a refusal made after the pick tap stays, and so does one whose time cannot be read.
+ */
+function landRowFrom(store, { key, head, row }) {
+  const stamp = stampedRow(row);
+  if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: 'no-stamp: the tap has no tap time or entry point' };
+  const landId = idOf({ step: 'land', key, head });
+  const older = store.decisions[landId];
+  // A Land yes of Dave's own ("Land now", "Land when READY") stays.
+  if (older && older.label !== LAND_PICK_LABEL && /^Land (?:now|when READY)\b/.test(String(older.label))) return { ok: true, kept: true };
+  // A refusal made AFTER the pick tap is Dave's later word: it stays (no yes against a newer no).
+  if (older && older.label !== LAND_PICK_LABEL) {
+    const olderMs = Date.parse(older.tapAt ?? older.at);
+    const pickMs = Date.parse(stamp.tapAt);
+    if (!(pickMs > olderMs)) return { ok: false, reason: 'refused-later: a Land refusal at this head is newer than the pick tap' };
+  }
+  store.decisions[landId] = { label: LAND_PICK_LABEL, at: new Date().toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
+  return { ok: true };
+}
+
+/**
+ * dropLandPick({ key }) -> { ok: true, dropped } | { ok: false, reason }. Removes the land decisions of the key, at ALL heads, whose label is LAND_PICK_LABEL, in ONE
+ * locked update. A land row of another label (a Land-screen tap) stays. Used when a PR goes back to draft: the pick that said "land when READY" is no longer
+ * the pick. An unreadable store is refused and left as it was, like dropKey.
+ */
+export function dropLandPick({ key } = {}) {
+  if (!isText(key)) return { ok: false, reason: 'bad-drop: a key is needed' };
+  const prefix = `land\n${key}\n`;
+  return update((store) => {
+    let dropped = 0;
+    for (const id of Object.keys(store.decisions)) {
+      if (id.startsWith(prefix) && store.decisions[id]?.label === LAND_PICK_LABEL) { delete store.decisions[id]; dropped += 1; }
+    }
+    return { ok: true, dropped };
+  }, { strict: true });
 }
 
 /** Writes the paid-round row of a used tap into the store under the lock the caller holds. { ok: true } or { ok: false, reason }: the same refusals as paidRoundWrite (no price, no stamp). */
@@ -431,9 +520,10 @@ export function missBump({ step, key, head }) {
  * would lose the taps of every other PR. A store that is not there is a good empty drop.
  * Used when a PR goes back to draft: a tap Dave made for the old question must not record for the new one (card prflow-paid-run-guard).
  */
-export function dropKey({ steps, key } = {}) {
+export function dropKey({ steps, key, landPick = false } = {}) {
   if (!Array.isArray(steps) || steps.length === 0 || !steps.every((s) => STEPS.includes(s)) || !isText(key)) return { ok: false, reason: 'bad-drop: steps and key are needed' };
   const prefixes = steps.map((step) => `${step}\n${key}\n`); // the id of idOf, up to the head
+  const landPrefix = `land\n${key}\n`;
   return update((store) => {
     let dropped = 0;
     for (const group of [store.offers, store.decisions, store.misses]) {
@@ -441,8 +531,171 @@ export function dropKey({ steps, key } = {}) {
         if (prefixes.some((prefix) => id.startsWith(prefix))) { delete group[id]; dropped += 1; }
       }
     }
+    // `landPick`: in the SAME update, the land decisions of the key whose label is LAND_PICK_LABEL go too (a Land-screen tap stays). One lock, no half drop.
+    if (landPick === true) {
+      for (const id of Object.keys(store.decisions)) {
+        if (id.startsWith(landPrefix) && store.decisions[id]?.label === LAND_PICK_LABEL) { delete store.decisions[id]; dropped += 1; }
+      }
+    }
     return { ok: true, dropped };
   }, { strict: true });
+}
+
+/** The steps a carry moves from one head to the next (card prepr-stamp-disjoint-merge). Never open-pr, paid-round or cli-skip. */
+const CARRY_STEPS = Object.freeze(['review', 'land']);
+const CARRY_MAX_AGE_MS = 24 * 3600 * 1000;
+
+/** The in-lock re-checks must finish inside this bound (counsel T5): the store lock serves every session's taps. A miss refuses the carry and releases the lock. */
+const IN_LOCK_DEADLINE_MS = 8000;
+
+/**
+ * decisionCarry({ cwd, fromHead, toHead, key?, bodySha?, deps? }) -> { ok: true, carried: [step] } | { ok: false, reason }. The writer of the carry (stamp-keep.mjs carryFromCwd calls it).
+ * It does NOT trust its caller. Two phases (counsel T2-B, E4, T5):
+ *   1. NO lock held: carryPrepare (stamp-keep.mjs) reads the stamp, the open PR on GitHub (the key is the PR number, the body hash is the hash of the PR body on GitHub), fork main (ls-remote,
+ *      GitHub and the local ref must agree) and runs the whole predicate: merge chain, merge-trees, second parents, card files, deny floor, import closure, gate table. A `key` or `bodySha` of
+ *      the caller is only a cross-check and must equal what was read. Any `mainSha` or verdict of the caller is ignored.
+ *   2. The stamp lock, then the store lock: only LOCAL re-checks, each git call bounded (5 s) and the whole phase bounded (IN_LOCK_DEADLINE_MS): HEAD, branch, no replace ref or merge driver, the local
+ *      fork/main ref still equals the pre-read, and no stamp.void marker newer than the stamp. Then the rows and the stamp move.
+ * A step is carried only when its row exists at `fromHead`, is not priced (capCentsOfLabel), has a tap time under 24 hours old (E1: a carry never renews a clock), and the new head has no row and no
+ * open offer for that step (a newer word of Dave stays). The old row moves WHOLE into the `carries` section (own age cap, read by no gate; pruned on every update); the row at the new head is a copy
+ * with the same `at`, `tapAt`, `entry`, `tree` and `nonce` plus `carriedFrom` (E-1: pre-pr drops it through decisionDropCarried when its own run at that head fails or voids). The log line
+ * (kind `carry`) is written BEFORE the rows move. Run twice, it moves nothing. `deps` are test seams, honored only inside node --test.
+ */
+export function decisionCarry({ cwd, fromHead, toHead, key: callerKey, bodySha: callerBody, deps = {} } = {}) {
+  const isHead = (h) => /^[0-9a-f]{40}$/.test(String(h));
+  if (!isHead(fromHead) || !isHead(toHead) || fromHead === toHead || !isText(cwd)) return { ok: false, reason: 'bad-carry: two different 40-hex heads and a folder are needed' };
+  const D = seamsOf(deps);
+  const prep = carryPrepare({ cwd, fromHead, toHead, deps });
+  if (!prep.ok) return { ok: false, reason: /^(?:not-|no stamp|the stamp file|no open PR|the PR head)/.test(prep.why) ? prep.why : `predicate: ${prep.why}` };
+  if (callerKey !== undefined && callerKey !== prep.key) return { ok: false, reason: `key: ${callerKey} is not the key of the open PR (${prep.key})` };
+  if (callerBody !== undefined && callerBody !== prep.bodySha) return { ok: false, reason: 'body: the body hash of the caller is not the hash of the PR body on GitHub' };
+  const key = prep.key;
+  (D.beforeLock ?? D.beforeWrite)?.(); // test seam: time passes between the pre-read and the locks
+  const locked = withLock(prep.stampFile, { lockWaitMs: D.lockWaitMs ?? 5000 }, () => {
+    let again;
+    try { again = readFileSync(prep.stampFile, 'utf8'); } catch { return { ok: false, reason: 'stamp-changed: the stamp is gone between the check and the lock' }; }
+    if (again !== prep.stampText) return { ok: false, reason: 'stamp-changed: the stamp changed between the check and the write' };
+    const moved = update((store) => {
+      const git = makeGit(cwd, { deadline: Date.now() + (D.inLockDeadlineMs ?? IN_LOCK_DEADLINE_MS) });
+      const failed = (r, what) => (r.ok ? null : { ok: false, reason: `${/deadline|timeout/.test(r.err ?? '') ? 'deadline' : 'git'}: ${what} (${r.err || 'failed'})` });
+      const headNow = git(['rev-parse', 'HEAD']);
+      if (failed(headNow, 'HEAD')) return failed(headNow, 'HEAD');
+      if (headNow.stdout.trim().toLowerCase() !== toHead) return { ok: false, reason: 'not-head: the folder HEAD is not the new head' };
+      const branch = git(['branch', '--show-current']);
+      if (failed(branch, 'branch')) return failed(branch, 'branch');
+      if (branch.stdout.trim() !== prep.stamp.branch) return { ok: false, reason: 'not-branch: the branch changed since the check' };
+      const refusal = replaceRefusal(git);
+      if (refusal) return { ok: false, reason: `predicate: git history cannot be trusted: ${refusal}` };
+      const local = localForkMain(git);
+      if (local !== prep.mainSha) return { ok: false, reason: `predicate: the local fork/main ref (${String(local).slice(0, 8)}) moved after the pre-read (${prep.mainSha.slice(0, 8)}): run again` };
+      // The marker is read again right before the rows move, after all git work (counsel T4-B): a pre-pr run that could not take the stamp lock voids this stamp.
+      const marker = voidMarkerOf(prep.stampFile);
+      if (marker && !(Date.parse(prep.stamp.at) > marker.at)) return { ok: false, reason: 'predicate: the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void)' };
+      const now = (D.now ?? Date.now)(); // `now` is a test seam (inside node --test only): time passes while a lock is waited for
+      // CodeRabbit round 1 (decisions.mjs:595): a stamp a few seconds under 24 hours old at the pre-lock read can be older when the locks are won. The stamp time is never renewed, so it is read again here.
+      // This check sits above the creation of the `carries` section, so a refusal leaves the store as it was (seat pre-slot review).
+      if (!(now - Date.parse(prep.stamp.at) <= STAMP_MAX_AGE_MS)) return { ok: false, reason: 'predicate: the stamp turned 24 hours old while the carry waited for the locks' };
+      const carries = isPlain(store.carries) ? store.carries : (store.carries = {});
+      const todo = [];
+      for (const step of CARRY_STEPS) {
+        const from = idOf({ step, key, head: fromHead });
+        const to = idOf({ step, key, head: toHead });
+        const row = store.decisions[from];
+        if (!row || typeof row.label !== 'string' || capCentsOfLabel(row.label) !== null) continue;
+        if (!(now - Date.parse(row.tapAt ?? row.at) <= CARRY_MAX_AGE_MS)) continue; // E1: a tap older than the stamp is not kept alive by a carry
+        if (store.decisions[to] || store.offers[to]?.open === true) continue;
+        todo.push({ step, from, to, row });
+      }
+      if (todo.length === 0) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: true, carried: [] }; }
+      const logged = appendLogLine(decisionLogPath(), { v: LOG_VERSION, kind: 'carry', id: randomUUID(), at: new Date(now).toISOString(), key, ...parseKey(key), from: fromHead, to: toHead, steps: todo.map((x) => x.step), merges: prep.merges, main: prep.mainSha });
+      if (logged.ok !== true) { if (Object.keys(carries).length === 0) delete store.carries; return { ok: false, reason: `carry-log: ${logged.reason}` }; } // no empty carries section in a store the carry did not change (seat re-review, nit 4)
+      for (const x of todo) {
+        carries[x.from] = { ...x.row, carriedTo: toHead, carriedAt: new Date(now).toISOString() };
+        store.decisions[x.to] = { ...x.row, carriedFrom: fromHead };
+        delete store.decisions[x.from];
+      }
+      return { ok: true, carried: todo.map((x) => x.step) };
+    }, { strict: true });
+    if (!moved.ok) return moved;
+    D.afterStore?.(); // test seam: a word of Dave lands between the store update and the stamp write
+    if (D.crashAfter === 'store') return { ok: false, reason: 'stopped after the store update (test)' };
+    // Seat review, item D: a stamp that cannot be written after the rows moved must not leave the Land tap at the new head and the stamp at the old one. The rows go back.
+    try {
+      if (D.failStampWrite) throw new Error('the stamp write failed (test)');
+      writeCarriedStamp({ stampFile: prep.stampFile, stamp: prep.stamp, head: toHead });
+    } catch (err) {
+      return { ok: false, reason: undoCarry({ key, fromHead, toHead, steps: moved.carried, err }) };
+    }
+    return moved;
+  });
+  if (locked?.ok === false && locked.reason === 'lock') return { ok: false, reason: 'the stamp lock is held by another process (lock)' };
+  return locked;
+}
+
+/**
+ * The undo of a carry whose stamp write failed (seat review, item D): the copies at the new head go and the whole rows come back from `carries` to the old head.
+ * Returns the reason text of the failed carry. When the undo itself fails, the carried rows at the new head are dropped as a last step and the text says so.
+ */
+function undoCarry({ key, fromHead, toHead, steps, err }) {
+  const what = `stamp-write: the stamp could not be written (${String(err?.message ?? err).split('\n')[0]})`;
+  let undone;
+  // CodeRabbit round 1 (decisions.mjs:646 and :654): a tap that Dave records at the old head while the stamp write fails is newer than the archived row and stays. The reason names, per step,
+  // what is back at the old head, what was kept because a newer tap stands there, and what could not be restored (the saved row is gone).
+  const restored = [];
+  const keptNewer = [];
+  const copyGone = [];
+  const gone = [];
+  try {
+    undone = update((store) => {
+      for (const step of steps) {
+        const from = idOf({ step, key, head: fromHead });
+        const to = idOf({ step, key, head: toHead });
+        const kept = store.carries?.[from];
+        // Seat pre-slot review, must-fix 1: a row goes back only when the copy of the failed carry at the new head is still there and is deleted now. A copy that is already gone was dropped by a
+        // failing pre-pr or replaced by a fresh tap: the saved row stays archived (as on main), or the keep-less rule would break and a Land tap would be live again at the old head.
+        if (store.decisions[to]?.carriedFrom !== fromHead) { copyGone.push(step); continue; }
+        delete store.decisions[to];
+        if (store.decisions[from]) { keptNewer.push(step); if (kept) delete store.carries[from]; continue; }
+        if (!kept) { gone.push(step); continue; }
+        const { carriedTo: _t, carriedAt: _a, ...row } = kept;
+        store.decisions[from] = row;
+        delete store.carries[from];
+        restored.push(step);
+      }
+      if (isPlain(store.carries) && Object.keys(store.carries).length === 0) delete store.carries;
+      return { ok: true };
+    }, { strict: true });
+  } catch (e) { undone = { ok: false, reason: String(e?.message ?? e) }; }
+  if (undone?.ok === true) {
+    const parts = [];
+    if (restored.length) parts.push(`back at the old head: ${restored.join(', ')}`);
+    if (keptNewer.length) parts.push(`kept as it is (a newer tap stands at the old head): ${keptNewer.join(', ')}`);
+    if (copyGone.length) parts.push(`not restored (the copy at the new head was already gone): ${copyGone.join(', ')}; tap again if you need it`);
+    if (gone.length) parts.push(`not restored (the saved row is gone): ${gone.join(', ')}; tap again at the old head`);
+    if (parts.length === 0) parts.push('no row had moved: nothing to put back'); // a stamp-only carry
+    return `${what}; ${parts.join('; ')}; run --carry again`;
+  }
+  const dropped = decisionDropCarried({ head: toHead });
+  return `${what}; the rows could not be put back (${undone?.reason ?? 'no answer'}), ${dropped.ok ? 'the carried rows at the new head were dropped' : `the drop failed too (${dropped.reason})`}: tap again at the new head, or run --carry again`;
+}
+
+/**
+ * decisionDropCarried({ head }) -> { ok: true, dropped } | { ok: false, reason }. Removes the rows at `head` that a carry put there (they carry `carriedFrom`). pre-pr calls it when its own run at
+ * that head FAILs or cannot write the stamp (counsel E-1): a carried review pick or Land tap must not outlive a failing run at the head it was carried to. A row that Dave tapped at that head
+ * has no `carriedFrom` and stays.
+ */
+export function decisionDropCarried({ head, lockWaitMs = null } = {}) {
+  if (!/^[0-9a-f]{40}$/i.test(String(head))) return { ok: false, reason: 'bad-head' };
+  const h = String(head).toLowerCase();
+  const carriedAt = (store) => Object.keys(store.decisions).filter((id) => id.split('\n')[2] === h && isText(store.decisions[id]?.carriedFrom));
+  // Seat review, item A: a drop with nothing to drop must not lock or rewrite the store (every failing pre-pr run calls this, and the store is Dave's live one). An unreadable store still goes on to update(), which refuses it.
+  const peek = readStoreStrict(decisionsPath());
+  if (peek.store && carriedAt(peek.store).length === 0) return { ok: true, dropped: 0 };
+  return update((store) => {
+    const ids = carriedAt(store);
+    for (const id of ids) delete store.decisions[id];
+    return { ok: true, dropped: ids.length };
+  }, { strict: true, lockWaitMs }); // a handled signal passes a short wait (pre-pr.mjs handleRunSignal): the process ends soon
 }
 
 /** The open offers: [{ nonce, step, key, head, tree, cwd, spec, labels, at }]. The AskUserQuestion hook matches an answer against them. */

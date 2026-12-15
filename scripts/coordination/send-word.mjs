@@ -32,7 +32,8 @@
  * send one say call per receiver, append the log line, print the marker line and the filled text whole as the LAST output.
  * Status and errors go to stderr, before the text. The SendMessage copy is pasted from the block after the marker, never typed.
  *
- * Exit 0 sent. Exit 1 the scan stopped the send, or a say failed or is UNCONFIRMED, or the log write failed after the sends (the receivers or the log
+ * Exit 0 sent, also when every unconfirmed receiver is QUIET (a known session id with no live wake-watch) and at least one receiver is confirmed.
+ * Exit 1 the scan stopped the send, or a say failed, or a receiver that is not quiet is UNCONFIRMED, or nobody confirmed, or the log write failed after the sends (the receivers or the log
  * error are named on stderr; the scanned text is still printed). UNCONFIRMED: the say exited 1 (lane.mjs M4.1 "not confirmed") or timed out; the DM may
  * already be on the board, so check it before you resend. FAILED: the say could not start or exited with another code.
  * Exit 2 a refusal: wrong flags, a missing file, no TIME token, a typed clock time, a text that starts with two hyphens, a say command line over 32000
@@ -553,7 +554,12 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
 
     const sentText = sent.length ? names(sent) : 'nobody';
     if (failed.length) io.err(`send-word: say failed for ${names(failed)}; sent to ${sentText}\n`);
-    if (unconfirmed.length) io.err(`send-word: say unconfirmed for ${names(unconfirmed)}: it may already be on the board, so check the board before you resend; sent to ${sentText}\n`);
+    // Card sendword-quiet-receiver: a QUIET receiver (its session id is known and it has no live wake-watch) that does not confirm is not a reason to fail
+    // a word the others confirmed. It is named, it may already have the DM, and it is never resent. A receiver with no known session id counts as live.
+    const quiet = unconfirmed.filter((r) => r.sid8 && !isLive(r.sid8, { dir: heartbeatDir(env) }).live);
+    const loud = unconfirmed.filter((r) => !quiet.includes(r));
+    if (loud.length) io.err(`send-word: say unconfirmed for ${names(loud)}: it may already be on the board, so check the board before you resend; sent to ${sentText}\n`);
+    if (quiet.length) io.err(`send-word: say unconfirmed for ${names(quiet)} (quiet: no live wake-watch): it may already be on the board; not resent; sent to ${sentText}\n`);
     if (!failed.length && !unconfirmed.length) io.err(`send-word: sent to ${names(sent)}\n`);
     if (logError) io.err(`send-word: the log line was NOT written (${logError}); the sends above are done\n`);
 
@@ -573,7 +579,8 @@ export function main(argv, env = process.env, io = { out: (s) => process.stdout.
       io.err(needsMessage.length ? `send-word: SendMessage: ${names(needsMessage)}\n` : 'send-word: no SendMessage needed: every receiver has a live heartbeat\n');
     }
     if (needsMessage.length > 0) io.out(`${MARKER}\n${filled}\n`);
-    return failed.length || unconfirmed.length || logError ? 1 : 0;
+    // A word that nobody confirmed still fails, even when every receiver is quiet.
+    return failed.length || loud.length || logError || (quiet.length && sent.length === 0) ? 1 : 0;
   } catch (err) {
     if (!(err instanceof Refusal)) { io.err(`send-word: internal error: ${err.message}\n`); return 1; }
     io.err(`${err.message}\n`);

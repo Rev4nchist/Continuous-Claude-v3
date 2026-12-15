@@ -159,6 +159,9 @@ try {
       @($r.Removed).Count -eq 1 -and @($r.Remaining).Count -eq 0 -and (Test-Path -LiteralPath (Join-Path $t 'keep.txt')))
   }
 
+  # No row may write a reaper marker to ~/.claude or wait the default 60 s.
+  $env:CCV3_REAPER_STATE = Join-Path $work 'rows-reaper'; $env:CCV3_LAND_HELD_RETRY_SEC = '1'
+
   # --- wiring: land-pr.ps1 as a child process, worktree removed through git ------------------------
   $stub = Join-Path $work 'stub'
   $branch = 'fix/links-wiring'
@@ -293,6 +296,117 @@ try {
   Check 'W6 wiring: land-pr exits 0 and the old FAIL_UNLINK env var injects no failure (the worktree is removed)' ($run6.Code -eq 0 -and -not (Test-Path -LiteralPath $fx6.Worktree) -and $run6.Text -notmatch 'link not removed')
   Check 'W6 wiring: the old SWITCH_PRIMARY env var does not switch the primary (still on main)' ((git -C $fx6.Repo branch --show-current) -eq 'main')
   if ($fail) { Write-Host '---- w6 land-pr output ----'; Write-Host $run6.Text; Write-Host '---- end ----' }
+
+  # W7 (card land-held-defer): a process holds the worktree folder (its working folder). Windows refuses the delete, so the land
+  # must NOT remove it: the worktree stays whole and registered, the branch stays, a marker for the reaper is written and the
+  # output says DEFERRED. A forced or half remove would leave an empty folder with the branch gone (the 12-09 leftovers).
+  $fx7 = New-Fixture 'w7'
+  git -C $fx7.Repo push -q fork $branch 2>&1 | Out-Null
+  $holder = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 600') -WorkingDirectory $fx7.Worktree -PassThru -WindowStyle Hidden
+  try {
+    Start-Sleep -Seconds 2
+    $reapHome = Join-Path $work 'reaper-home'
+    $env:CCV3_REAPER_STATE = Join-Path $reapHome '.claude\state\reaper'; $env:CCV3_LAND_HELD_RETRY_SEC = '2'
+    $run7 = Invoke-Land $fx7.Repo
+    $marker = Join-Path $env:CCV3_REAPER_STATE 'pending\wiring.json'
+    $registered = [bool](git -C $fx7.Repo worktree list --porcelain | Where-Object { $_ -like '*worktrees/wiring' -or $_ -like '*worktrees\wiring' })
+    $note = $null; if (Test-Path -LiteralPath $marker) { try { $note = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json } catch { } }
+    Check 'W7 harness: a live process holds the worktree folder' ((-not $holder.HasExited) -and (Test-Path -LiteralPath $fx7.Worktree))
+    Check 'W7 wiring: land-pr exits 0 (a deferred cleanup is no failure)' ($run7.Code -eq 0)
+    Check 'W7 wiring: the worktree folder is whole (its files are still there)' (Test-Path -LiteralPath (Join-Path $fx7.Worktree 'README.md'))
+    Check 'W7 wiring: the worktree is still registered with git' $registered
+    Check 'W7 wiring: the local branch is kept (git branch -d was not tried against a held worktree)' ([bool](git -C $fx7.Repo branch --list $branch))
+    Check 'W7 wiring: a marker names the folder, the branch and the PR' ($null -ne $note -and "$($note.branch)" -eq $branch -and "$($note.path)" -like '*wiring' -and [int]$note.pr -eq 7 -and "$($note.reason)" -ne '')
+    Check 'W7 wiring: the output says DEFERRED and names the reaper' ($run7.Text -match 'DEFERRED' -and $run7.Text -match 'CCv3-Worktree-Reaper')
+    Check 'W7 wiring: the DEFERRED line says the reaper removes only in apply mode and how the local branch goes' ($run7.Text -match 'MODE file says apply' -and $run7.Text -match "git branch -d $([regex]::Escape($branch))")
+    Check 'W7 wiring: no removal is reported' ($run7.Text -notmatch 'removed worktree')
+    Check 'W7 wiring: a deferred worktree keeps its links (its holder still uses them)' (Test-Path -LiteralPath (Join-Path $fx7.Worktree 'node_modules'))
+    # The PR is merged: the remote branch goes. Only the local branch stays with its worktree.
+    Check 'W7 wiring: the remote branch is deleted as in any land' (-not (git -C $fx7.Repo ls-remote --heads fork $branch))
+    if ($fail) { Write-Host '---- w7 land-pr output ----'; Write-Host $run7.Text; Write-Host '---- end ----' }
+
+    # W8: the reaper takes the deferred folder. It reads the marker W7 wrote, so the folder needs no 24 h of quiet. Its CLI refuses --apply from a
+    # card branch, so run() is called on this throwaway fixture repo, with an empty lane list and an empty process list.
+    $reaper = ([Uri](Join-Path $PSScriptRoot '..\worktree\reap-worktrees.mjs')).AbsoluteUri
+    $reapJs = Join-Path $work 'reap-w8.mjs'
+    Set-Content -LiteralPath $reapJs -Encoding utf8 -Value @(
+      "import { run } from '$reaper';",
+      'const [root, home] = process.argv.slice(2);',
+      "const res = run({ root, home, apply: true, lanes: [], procLines: [], landRunning: false });",
+      "console.log(JSON.stringify(res.rows.find((r) => r.name === 'wiring') ?? null));")
+    $held = (& node $reapJs $fx7.Repo $reapHome | Select-Object -Last 1) | ConvertFrom-Json
+    Check 'W8 control: while the holder lives the reaper keeps the folder as held' ($held.action -eq 'keep' -and $held.proof -eq 'hold' -and (Test-Path -LiteralPath (Join-Path $fx7.Worktree 'README.md')))
+    Stop-Process -Id $holder.Id -ErrorAction SilentlyContinue
+    [void]$holder.WaitForExit(10000)
+    $gone = (& node $reapJs $fx7.Repo $reapHome | Select-Object -Last 1) | ConvertFrom-Json
+    Check 'W8 wiring: after the holder exits the reaper removes the folder' ($gone.action -eq 'removed' -and -not (Test-Path -LiteralPath $fx7.Worktree))
+    Check 'W8 wiring: the marker is gone and the branch is still there' (-not (Test-Path -LiteralPath $marker) -and [bool](git -C $fx7.Repo branch --list $branch))
+    Check 'W8 wiring: the junction target and its file survive' (Test-Path -LiteralPath $fx7.TargetFile)
+    if ($fail) { Write-Host '---- w8 reaper rows ----'; Write-Host ($held | ConvertTo-Json -Compress); Write-Host ($gone | ConvertTo-Json -Compress); Write-Host '---- end ----' }
+  } finally {
+    try { Stop-Process -Id $holder.Id -ErrorAction SilentlyContinue } catch { }
+    Remove-Item Env:\CCV3_REAPER_STATE, Env:\CCV3_LAND_HELD_RETRY_SEC -ErrorAction SilentlyContinue
+  }
+
+  # W9: a worktree somebody else locked stays locked and in place. The probe takes its own lock only when it can.
+  $env:CCV3_REAPER_STATE = Join-Path $work 'w9-reaper'; $env:CCV3_LAND_HELD_RETRY_SEC = '1'
+  $fx9 = New-Fixture 'w9'
+  git -C $fx9.Repo worktree lock --reason keep-me $fx9.Worktree 2>&1 | Out-Null
+  $run9 = Invoke-Land $fx9.Repo
+  $list9 = (git -C $fx9.Repo worktree list --porcelain) -join "`n"
+  Check 'W9 wiring: a worktree locked by another party is kept, with its files' ($run9.Code -eq 0 -and (Test-Path -LiteralPath (Join-Path $fx9.Worktree 'README.md')))
+  Check 'W9 wiring: the lock and its reason stay' ($list9 -match 'locked keep-me')
+  Check 'W9 wiring: the output says the reaper waits for the lock' ($run9.Text -match 'once the lock is gone')
+  if ($fail) { Write-Host '---- w9 land-pr output ----'; Write-Host $run9.Text; Write-Host '---- end ----' }
+
+  # W10: a folder already sits at the probe name. A move would nest the worktree inside it.
+  $fx10 = New-Fixture 'w10'
+  New-Item -ItemType Directory -Force -Path "$($fx10.Worktree).held-probe" | Out-Null
+  $run10 = Invoke-Land $fx10.Repo
+  Check 'W10 wiring: the worktree is not moved into a leftover probe folder' ($run10.Code -eq 0 -and (Test-Path -LiteralPath (Join-Path $fx10.Worktree 'README.md')) -and -not (Test-Path -LiteralPath (Join-Path "$($fx10.Worktree).held-probe" 'wiring')))
+  Check 'W10 wiring: the output names the leftover probe folder as the reason' ($run10.Text -match 'a leftover .*held-probe exists')
+  if ($fail) { Write-Host '---- w10 land-pr output ----'; Write-Host $run10.Text; Write-Host '---- end ----' }
+
+  # W11: the branch head is not in main (a squash merge, also one made on the web with no -Method here). The reaper keeps such a
+  # folder, so no retry is promised and no marker is written. The printed command never deletes through the links.
+  $env:CCV3_REAPER_STATE = Join-Path $work 'w11-reaper'
+  $fx11 = New-Fixture 'w11'
+  Set-Content -LiteralPath (Join-Path $fx11.Worktree 'only-on-branch.txt') -Value 'x'
+  git -C $fx11.Worktree add only-on-branch.txt 2>&1 | Out-Null
+  git -C $fx11.Worktree @gitq commit -q -m branch-only 2>&1 | Out-Null
+  git -C $fx11.Repo worktree lock $fx11.Worktree 2>&1 | Out-Null
+  $run11 = Invoke-Land $fx11.Repo
+  Check 'W11 wiring: a head that is not in main gets remove it by hand and no marker' ($run11.Text -match 'remove it by hand' -and $run11.Text -notmatch 'retries it' -and -not (Test-Path -LiteralPath (Join-Path $env:CCV3_REAPER_STATE 'pending\wiring.json')))
+  Check 'W11 wiring: the by-hand command is -CleanupOnly, never a plain remove or a forced branch delete' ($run11.Text -match '-CleanupOnly' -and $run11.Text -notmatch 'git worktree remove' -and $run11.Text -notmatch 'branch -D')
+  if ($fail) { Write-Host '---- w11 land-pr output ----'; Write-Host $run11.Text; Write-Host '---- end ----' }
+
+  # W12: the holder stands in a SUBFOLDER, so the rename is refused as access denied, not as a sharing violation. The probe must not
+  # fall back to a file-by-file move: that walks the node_modules junction into another checkout.
+  $env:CCV3_REAPER_STATE = Join-Path $work 'w12-reaper'
+  $fx12 = New-Fixture 'w12'
+  $sub = Join-Path $fx12.Worktree 'sub'; New-Item -ItemType Directory -Force -Path $sub | Out-Null
+  $holder12 = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 600') -WorkingDirectory $sub -PassThru -WindowStyle Hidden
+  try {
+    Start-Sleep -Seconds 2
+    $run12 = Invoke-Land $fx12.Repo
+    Check 'W12 wiring: the junction target keeps its files' (Test-Path -LiteralPath $fx12.TargetFile)
+    Check 'W12 wiring: the worktree is whole and no probe folder is left' ((Test-Path -LiteralPath (Join-Path $fx12.Worktree 'README.md')) -and (Test-Path -LiteralPath (Join-Path $fx12.Worktree 'node_modules')) -and -not (Test-Path -LiteralPath "$($fx12.Worktree).held-probe"))
+    if ($fail) { Write-Host '---- w12 land-pr output ----'; Write-Host $run12.Text; Write-Host '---- end ----' }
+  } finally { try { Stop-Process -Id $holder12.Id -ErrorAction SilentlyContinue } catch { } }
+
+  # W13: a worktree nested under another worktree is not one the reaper scans: no promise, no marker.
+  $env:CCV3_REAPER_STATE = Join-Path $work 'w13-reaper'
+  $fx13 = New-Fixture 'w13'
+  $nested = Join-Path $fx13.Repo '.claude\worktrees\outer\.claude\worktrees\wiring'
+  New-Item -ItemType Directory -Force -Path (Split-Path $nested) | Out-Null
+  git -C $fx13.Repo worktree move $fx13.Worktree $nested 2>&1 | Out-Null
+  git -C $fx13.Repo worktree lock $nested 2>&1 | Out-Null
+  $run13 = Invoke-Land $fx13.Repo
+  Check 'W13 harness: the nested worktree exists' (Test-Path -LiteralPath (Join-Path $nested 'README.md'))
+  Check 'W13 wiring: a nested worktree gets remove it by hand and no marker' ($run13.Text -match 'remove it by hand' -and -not (Test-Path -LiteralPath (Join-Path $env:CCV3_REAPER_STATE 'pending\wiring.json')))
+  Check 'W13 wiring: the by-hand command is -CleanupOnly, never a plain remove or a forced branch delete' ($run13.Text -match '-CleanupOnly' -and $run13.Text -notmatch 'git worktree remove' -and $run13.Text -notmatch 'branch -D')
+  if ($fail) { Write-Host '---- w13 land-pr output ----'; Write-Host $run13.Text; Write-Host '---- end ----' }
+  Remove-Item Env:\CCV3_REAPER_STATE, Env:\CCV3_LAND_HELD_RETRY_SEC -ErrorAction SilentlyContinue
 }
 finally {
   $env:PATH = $oldPath

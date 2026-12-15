@@ -5,7 +5,7 @@
  *   - a call on the closing line of a text block passes                      -> G3, built
  *   - a split spelling passes                                                -> G4
  *   - a read, or a document that cat writes, now asks                        -> G5
- *   - a long line takes more than 50 ms                                      -> G6
+ *   - a long line takes more than the speed limit                            -> G6 (the limit itself: S1 to S4)
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { classifyDestructive, SEGMENT_PATTERNS } from '../shared/destructive-classifier.js';
+import { cpuBest, processCpuMs, TICK_MS } from './cpu-time.js';
 
 const CAP = 'https://management.azure.com/subscriptions/1/resourceGroups/r/providers/Microsoft.Fabric/capacities/c';
 const ROLES = 'https://api.fabric.microsoft.com/v1/workspaces/w/items/i/dataAccessRoles';
@@ -46,9 +47,115 @@ const asks = (command: string, tool: string): boolean => classifyDestructive(com
 const missed = (calls: string[], wraps: Array<(c: string) => string>, tool: string): string[] =>
   calls.flatMap((c) => wraps.map((w) => w(c))).filter((c) => !asks(c, tool));
 
-// Wall-clock limit of G6 and H2. In the full parallel suite the inputs took 50 to 61 ms (2026-12-08), and 10 to 43 ms alone.
-// The quadratic quote read that H2 guards took 145 ms and 703 ms alone, so 100 ms still fails it.
+// Wall-clock limit of G6 (H2 is a growth row, see below). In the full parallel suite the inputs took 50 to 61 ms (2026-12-08) and up to 130 ms
+// (2026-12-10), and 10 to 43 ms alone. The quadratic quote read that H2 guards took 145 ms and 703 ms alone.
+// A fixed number loses to load, so the limit follows a reference workload timed next to the input: both slow down
+// together. It never goes under SLOW_MS, and never over MAX_MS, so the 703 ms read fails on any machine.
 const SLOW_MS = 100;
+const MAX_MS = 400;
+const RATIO = 4; // times the reference, which takes 15 to 20 ms in vitest on an idle machine here, so the floor rules there
+const limitFor = (referenceMs: number): number => Math.min(MAX_MS, Math.max(SLOW_MS, RATIO * referenceMs));
+
+/**
+ * A fixed, linear text workload of the same kind as the classifier's own. The best of two batches, in ms of CPU time per call.
+ * CPU time, not wall time (cpu-time.ts): a busy machine stretches the wall time of a long call, not its CPU time. Card decision-gate-graphql-flake.
+ */
+function referenceMs(): number {
+  const text = 'az rest curl -X DELETE '.repeat(2000);
+  let seen = 0;
+  const { best } = cpuBest(() => { for (let i = 0; i < 15; i += 1) seen += text.split(/\s+/).length + (/curl\s+-X\s+PATCH/.test(text) ? 1 : 0); }, { limit: 0, samples: 2 });
+  expect(seen).toBeGreaterThan(0);
+  return best;
+}
+
+/** The best CPU time per call of up to five batches after a warm-up, and the limit in force for it. It stops at the first batch under the limit. */
+function bestUnderLimit(run: () => void): { best: number; limit: number } {
+  const limit = limitFor(referenceMs());
+  // maxWallMs 200: a call that waits (a busy machine) must not make a batch grow for seconds; a slow call in CPU time still fails the limit.
+  return { best: cpuBest(run, { limit, samples: 5, maxWallMs: 200 }).best, limit };
+}
+
+type Classify = (command: string, tool: string) => unknown;
+const real: Classify = (command, tool) => classifyDestructive(command, 0, tool);
+/**
+ * A busy machine, made certain: the process is descheduled during a long call, so wall time grows and CPU time does not (a wait spends no CPU).
+ * Only a call on a text of minLength characters or more waits, as a long call is the one that a slice change hits.
+ */
+const stalled = (ms: number, minLength: number): Classify => (command, tool) => {
+  const verdict = real(command, tool);
+  if (command.length >= minLength) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  return verdict;
+};
+
+/** G6: the inputs that took more than their limit, as text. Empty is the pass. */
+function slowProblems(classify: Classify): string[] {
+  const inputs = ['curl '.repeat(4000), 'az rest '.repeat(2500), 'curl -X DELETE ' + 'management.azure.com/'.repeat(1000),
+    'fab stop ' + '.capacities'.repeat(2000), 'az resource delete ' + 'Microsoft.Fabric/'.repeat(1200), 'a\n'.repeat(10000),
+    'az fabric '.repeat(2000), '"'.repeat(20000)];
+  const slow: string[] = [];
+  for (const command of inputs) {
+    for (const tool of ['Bash', 'PowerShell']) {
+      const { best, limit } = bestUnderLimit(() => void classify(command, tool));
+      if (best >= limit) slow.push(`${tool} ${Math.round(best)} ms (limit ${Math.round(limit)}): ${command.slice(0, 24)}`);
+    }
+  }
+  return slow;
+}
+
+/** H2: the shapes whose time grew by 8 times or more for four times the openers, or took the cap or more on the full input. Empty is the pass. */
+function growthProblems(classify: Classify): string[] {
+  const openers = "cat <<'A'\nA\n";
+  const shapes: Array<[string, (n: number) => string]> = [
+    ['plain', (n) => openers.repeat(n)],
+    ['quote and line end', (n) => 'echo "\n' + openers.repeat(n) + 'echo >log \\\nhi'],
+  ];
+  // CPU time per call, not wall time: on a busy machine a long call is descheduled and a short one is not, so the wall-clock growth read 14.9 times at 0a3ce392
+  // where the work grew 4 times. A mean over batches of at least eight counter ticks (the counter moves in ticks of 15.6 ms), the least of three batches.
+  const bestMs = (command: string): number => {
+    classify(command, 'Bash'); // the first run is a warm-up
+    let best = Infinity;
+    for (let batch = 0; batch < 3; batch += 1) {
+      const cpu0 = processCpuMs();
+      const wall0 = performance.now();
+      let calls = 0;
+      do { classify(command, 'Bash'); calls += 1; } while (processCpuMs() - cpu0 < 8 * TICK_MS && performance.now() - wall0 < 5000);
+      best = Math.min(best, (processCpuMs() - cpu0) / calls);
+    }
+    return best;
+  };
+  const bad: string[] = [];
+  for (const [label, make] of shapes) {
+    const small = bestMs(make(415));
+    const big = bestMs(make(1660));
+    if (big / small >= 8 || big >= MAX_MS) bad.push(`${label}: ${small.toFixed(1)} ms to ${big.toFixed(1)} ms, ${(big / small).toFixed(1)} times`);
+  }
+  return bad;
+}
+
+// The rows of the limit itself, on made-up timings: they never depend on the load of this machine (card test-speed-limits-under-load).
+describe('S: the speed limit of G6 and H2', () => {
+  it('S1: an idle machine keeps the 100 ms floor', () => {
+    expect(limitFor(10)).toBe(100);
+    expect(limitFor(20)).toBe(100);
+  });
+  it('S2: a slow machine gets a longer limit: the 130 ms of 2026-12-10 passes at three times the idle reference', () => {
+    expect(limitFor(55)).toBeGreaterThan(130);
+  });
+  it('S3: the quadratic quote read (145 ms idle) still fails, idle and at three times the load', () => {
+    expect(145).toBeGreaterThan(limitFor(20));
+    expect(145 * 3).toBeGreaterThan(limitFor(60));
+  });
+  it('S4: the limit has a cap, so the 703 ms read fails however slow the machine is', () => {
+    expect(703).toBeGreaterThan(limitFor(10_000));
+  });
+  // S5 and S6 (card decision-gate-graphql-flake): a call that is stalled (the process descheduled on a busy machine) must not fail G6 or H2. The wait spends no CPU.
+  it('S5: H2 reads no growth in a long call that waits 120 ms', () => {
+    expect(growthProblems(stalled(120, 10_000))).toEqual([]);
+  }, 60000);
+  it('S6: G6 reads no slow input in a call that waits 150 ms', () => {
+    expect(slowProblems(stalled(150, 20_000))).toEqual([]);
+  }, 120000);
+});
 
 describe('G: segment-row backstop', () => {
   it('G1: Bash comment and heredoc', () => {
@@ -74,23 +181,8 @@ describe('G: segment-row backstop', () => {
     ];
     expect(allowed.filter((c) => asks(c, 'Bash'))).toEqual([]);
   });
-  it('G6: long lines stay under 100 ms', () => {
-    const inputs = ['curl '.repeat(4000), 'az rest '.repeat(2500), 'curl -X DELETE ' + 'management.azure.com/'.repeat(1000),
-      'fab stop ' + '.capacities'.repeat(2000), 'az resource delete ' + 'Microsoft.Fabric/'.repeat(1200), 'a\n'.repeat(10000),
-      'az fabric '.repeat(2000), '"'.repeat(20000)];
-    const slow: string[] = [];
-    for (const command of inputs) {
-      for (const tool of ['Bash', 'PowerShell']) {
-        let best = Infinity;
-        for (let i = 0; i < 6 && best >= SLOW_MS; i += 1) {
-          const start = performance.now();
-          classifyDestructive(command, 0, tool);
-          if (i > 0) best = Math.min(best, performance.now() - start);
-        }
-        if (best >= SLOW_MS) slow.push(`${tool} ${Math.round(best)} ms: ${command.slice(0, 24)}`);
-      }
-    }
-    expect(slow).toEqual([]);
+  it('G6: long lines stay under the speed limit', () => {
+    expect(slowProblems(real)).toEqual([]);
   }, 60000);
 });
 
@@ -144,19 +236,13 @@ describe('H: counsel probes on the source', () => {
     expect(COUNSEL.filter(([, tool, c]) => !asks(c, tool)).map(([id, tool]) => `${id} ${tool}`)).toEqual([]);
     expect(CONTROLS.filter(([tool, c]) => asks(c, tool))).toEqual([]);
   });
-  it('H2: probe 9, many heredoc openers stay under 100 ms', () => {
-    const openers = "cat <<'A'\nA\n";
-    const slow: string[] = [];
-    for (const command of [openers.repeat(1666), 'echo "\n' + openers.repeat(1660) + 'echo >log \\\nhi']) {
-      let best = Infinity;
-      for (let i = 0; i < 6 && best >= SLOW_MS; i += 1) {
-        const start = performance.now();
-        classifyDestructive(command, 0, 'Bash');
-        if (i > 0) best = Math.min(best, performance.now() - start);
-      }
-      if (best >= SLOW_MS) slow.push(`${Math.round(best)} ms`);
-    }
-    expect(slow).toEqual([]);
+  // H2 reads the growth of the time, not the time. A fixed multiple of a reference workload lost to the load twice on 2026-12-11
+  // (127 ms against 113 and 290 ms against 277: this input costs 5.3 to 5.6 times the reference in the parallel suite), and a
+  // larger multiple would pass the quadratic read too. The growth does not follow the load: on this machine four times the
+  // openers took 2.7 to 3.3 times as long, idle and under four busy loops. A linear read takes 4 times as long, a quadratic
+  // read 16 times. The bar is 8 times. The 400 ms cap on the full input stays.
+  it('H2: probe 9, many heredoc openers: four times the input takes less than eight times as long, and under the cap', () => {
+    expect(growthProblems(real)).toEqual([]);
   }, 60000);
   it('H3: probe 10, the anchored patterns are the ones of main', () => {
     const main = JSON.parse(readFileSync(new URL('./fixtures/segment-patterns.main.json', import.meta.url), 'utf8'));

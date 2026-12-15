@@ -154,12 +154,12 @@ command. A script builds each question, so you do not choose the options or thei
 | Step | Header | Get the question | The first option runs |
 |---|---|---|---|
 | 1 Commit and push | `Commit`, or `Push` when nothing is staged | `node scripts/github/ship-ask.mjs commit-and-push --msg <file> --json` | `git commit -F <file> && pwsh -File scripts/git-safe.ps1 push fork <branch>` in one command. "Push only" runs the push alone |
-| 2 Open the PR | `Open PR` | `node scripts/github/ship-ask.mjs open-pr --json` | `gh api .../pulls -X POST -F draft=true -F body=@<file>` |
+| 2 Open the PR | `Open PR` | `node scripts/github/ship-ask.mjs open-pr --json` (after a gate deny: add `--gate-denied`) | `gh api .../pulls -X POST -F draft=true -F body=@<file>` |
 | 3 Review choice | `PR #<N>` | call `pr_checkpoint {pr}`; with `checkpoint.ledger` true it returns the question | the tool records his pick (call it again after the answer) |
 | 4 Paid round | `Paid round` | `node scripts/github/ship-ask.mjs paid-round --pr <N> --json` | nothing: the first option is "No, keep it free". A Yes row exists only on cr-paid ALLOW; ESCALATE or no verdict gives "No" and "Stop here" |
 | 5 Land | `Land` | `node scripts/github/ship-ask.mjs land --pr <N> --json` | `pwsh -File scripts/github/land-pr.ps1 -Pr <N>` |
 
-- A ship-ask exit code other than 0 means no question can be asked (the reason is on stderr). Do not ask.
+- A ship-ask exit code other than 0 means no question can be asked (the reason is on stderr). Do not ask. "No question needed" depends on the step. For open-pr it means run the draft create alone. For land it means the review pick "No review, land when READY" already recorded the Land tap for this head: wait for READY and the seat's go, then run `land-pr.ps1`.
 - The `decision-ledger` hook records only an exact option label. Free text, Esc, a timeout, an empty answer or
   an array records nothing. The hook then says "re-ask n of 2". Ask again, at most 2 times. After that, say
   "Nothing was recorded" and stop. The PR stays a draft.
@@ -173,13 +173,17 @@ command. A script builds each question, so you do not choose the options or thei
 - Standing yes for a draft open (Dave, 12-08; CCv3 only): step 2 needs no tap when pre-pr passed on the seat's GO head. Run the create ALONE, from the
   checkout that holds the stamp, in this form: `gh api repos/Rev4nchist/Continuous-Claude-v3/pulls -X POST -F draft=true -F head=<branch> -F base=main
   -F body=@<file> -f title=<title>`. The body path is relative, a drive path or `/c/...`, never `/tmp/...`; PowerShell text holds no doubled quote.
+  One `--jq` (or `-q`) with a quoted field list is allowed (`'.number,.html_url'` or one flat `'{...}'`). The head may carry the `Rev4nchist:` owner.
+  The gate and `ship-ask.mjs` read the stamp of the folder that runs the call. Change to the card's own worktree in an earlier call.
+  The gate denies a create that runs from another card's worktree, because it reads that card's stamp.
   The gate then checks these, all at once:
   - The folder is a CCv3 checkout, and `fork/<branch>` is the head.
   - The stamp has a time with a zone, is under 24 hours old, and matches the head and the body file.
   - The stamp holds the result rows of a real pre-pr run, and its CLI review ran (or the branch is verified docs-only).
   - A `go` or `go-kept` row is at the head.
+  When the stamp names the head and a GO row is at it, `ship-ask open-pr --json` asks nothing. After a gate deny, ask with `ship-ask open-pr --gate-denied --json`.
   Anything else is denied as before: then ask the Open PR tap. That covers a chained command, `gh pr create`, a skipped review for another reason and a subagent.
-  The allow is logged. Land keeps its tap. Known limits, shown to Dave at the Land tap:
+  The allow is logged. Land keeps its tap, except when the HIGH or CRITICAL review pick "No review, land when READY" recorded it for this head. Known limits, shown to Dave at the Land tap:
   - The GO store and the stamp are plain files. The lock stops tool writes and plain shell text.
   - It does not stop code that imports `writeRow`, a set `CLAUDE_CODE_SESSION_ID`, a path built in code, or a junction.
   - A GO row never expires and has no revoke row. The 24 hour stamp age bounds it.
@@ -281,7 +285,7 @@ Spec: `.claudedocs/2026-11-01-review-matrix.md`. Dave chose option A.
 
 - `bandOf()` in `review-router.mjs` computes the band from the changed files. The numbers live in the `matrix` block of `review-router.config.json`.
 - Bands: LOW, MID, ELEVATED, HIGH, CRITICAL. HIGH is 5 or more control-plane files (`matrix.control_plane`). CRITICAL is a `risk:high` label or an r3 path.
-- LOW, MID and ELEVATED: `/pathway` recommends `none`. HIGH and CRITICAL: it recommends `coderabbit` at `matrix.bot_budget` only under the interim CodeRabbit rule below. Every band also offers "No review, land on CI ($0)" (`none`). At HIGH and CRITICAL only Dave's tap records it (`--by dave`, also when `none` is the recommendation). It adds `review:none`, so the router adds no review label when the PR leaves draft.
+- LOW, MID and ELEVATED: `/pathway` recommends `none`. HIGH and CRITICAL: it recommends `coderabbit` at `matrix.bot_budget` only under the interim CodeRabbit rule below. Every band also offers "No review, land on CI ($0)" (`none`). At HIGH and CRITICAL only Dave's tap records it (`--by dave`, also when `none` is the recommendation). It adds `review:none`, so the router adds no review label when the PR leaves draft. At HIGH and CRITICAL the question also has the row "No review, land when READY ($0)" (card high-pick-land-when-ready, Dave 12-10 D4), after "No review, land on CI", while the question has fewer than 4 rows. It records the same `none` pick and writes Dave's Land decision for that head ("Land when READY (from the review pick)", the same tap stamp, in the step that uses the tap up, only when the PR head on GitHub is the picked head). `ship-ask.mjs land --pr <N> --json` then says "No question needed". `land-pr.ps1`, READY, the seat's land word and go still apply. A push voids it; a return to draft removes it.
 - Dave can still press CodeRabbit on any band. That is an escalation.
 - **Interim CodeRabbit rule (Dave, 2026-11-04).** CodeRabbit is scarce: $0.25 a file, $50 a month. `/pathway` recommends the CodeRabbit PR bot only when one of these holds:
   - The PR has the `risk:high` label.

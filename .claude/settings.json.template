@@ -140,7 +140,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/package-install-guard.mjs"
             ]
@@ -148,7 +148,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/destructive-command-guard.mjs"
             ]
@@ -164,7 +164,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/decision-gate.mjs"
             ]
@@ -193,7 +193,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/destructive-command-guard.mjs"
             ]
@@ -209,7 +209,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/decision-gate.mjs"
             ]
@@ -217,7 +217,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/package-install-guard.mjs"
             ]
@@ -246,7 +246,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 5,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/destructive-command-guard.mjs"
             ]
@@ -254,7 +254,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/package-install-guard.mjs"
             ]
@@ -270,7 +270,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/decision-gate.mjs"
             ]
@@ -296,7 +296,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/decision-gate.mjs"
             ]
@@ -322,7 +322,7 @@
           {
             "type": "command",
             "command": "node",
-            "timeout": 10,
+            "timeout": 60,
             "args": [
               "{{CLAUDE_HOME}}/hooks/dist/decision-gate.mjs"
             ]

@@ -59,6 +59,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { primaryRoot, resolveDep } from './lib/resolve-deps.mjs';
+import { cancelledSince, preToolUseOf } from './lib/cancelled-hooks.mjs';
 import { checkStore } from './worktree/shared-deps.mjs';
 import { artifactIdOf, boardArtifact, boardArtifactProblem, loadRegistry, normalizeRoot } from './coordination/lane-board.mjs';
 import { checkLanePaths } from './coordination/lane-path-guard.mjs';
@@ -151,7 +152,30 @@ function buildInputs(o) {
 }
 
 // hooksRenderCheck and hooksDistParity are defined in the lane propagation block below; they run when the section runs.
-const hooksSection = (o) => [...HOOK_CHECKS.map(([n, rel]) => runRepoCheck(o, n, rel)), baselineClean(o), buildInputs(o), hooksRenderCheck(o), hooksDistParity(o), hookTraceFresh(o)];
+/** PreToolUse hooks that Claude Code cancelled at their limit in the last 24 hours. The call ran unless a hook refused it. */
+function cancelledHooksCheck(o) {
+  const name = 'cancelled-hooks';
+  let registrations = [];
+  try { registrations = preToolUseOf(join(o.home, '.claude', 'settings.json')); } catch { /* no settings: no names */ }
+  let rows;
+  try { rows = cancelledSince(o.home, Date.now() - 24 * 3_600_000, registrations); } catch (err) { return result('WARN', 'hooks', name, `the transcripts could not be read: ${msg(err)}`); }
+  if (!rows.length) return result('PASS', 'hooks', name, 'no cancelled PreToolUse hook in the last 24 h');
+  const groups = new Map();
+  for (const r of rows) {
+    // More than one name means the whole group was cancelled, so it is "and".
+    const who = r.likely.length ? `likely ${r.likely.join(' and ')}` : `hook ${r.hook ?? '?'}`;
+    const key = `${who} on ${r.tool} (limit ${r.limitMs / 1000} s)`;
+    const group = groups.get(key) ?? { total: 0, ran: 0, unknown: 0 };
+    group.total++;
+    if (r.ran === true) group.ran++;
+    if (r.ran === null) group.unknown++;
+    groups.set(key, group);
+  }
+  const list = [...groups].map(([key, g]) => `${g.total}x ${key}, call ran ${g.ran}${g.unknown ? `, not known ${g.unknown}` : ''}`).join('; ');
+  return result('WARN', 'hooks', name, `${rows.length} cancelled PreToolUse hook(s) in the last 24 h: ${list}`);
+}
+
+const hooksSection = (o) => [...HOOK_CHECKS.map(([n, rel]) => runRepoCheck(o, n, rel)), baselineClean(o), buildInputs(o), hooksRenderCheck(o), hooksDistParity(o), hookTraceFresh(o), cancelledHooksCheck(o)];
 
 // ---- sync ----
 function syncCursor(o) {

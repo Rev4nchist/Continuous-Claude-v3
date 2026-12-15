@@ -677,7 +677,7 @@ async function main(): Promise<void> {
   // (or names a NEXT step and nothing it waits on) gets one block per note text. Fail open: a slow read or any error gives no block.
   const { stopWaitNudge, realDeps } = await import('./shared/wait-nudge-run.js');
   const nudge = await stopWaitNudge(payload, process.env, realDeps());
-  if (nudge.output) console.log(JSON.stringify(nudge.output));
+  if (nudge.output) { console.log(JSON.stringify(nudge.output)); return; }
 }
 
 // Basename check, not only VITEST: the reminder hook imports this file, and its bundle must not run this

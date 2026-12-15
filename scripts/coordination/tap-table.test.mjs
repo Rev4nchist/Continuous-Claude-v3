@@ -213,3 +213,10 @@ test('R23: no code row is left with "no asker known": the step ready is asked by
   assert.deepEqual(codeSteps().find((s) => s.step === 'ready')?.askedBy, ['app-ask ready']);
   assert.ok(readFileSync(REAL_DOC, 'utf8').split('\n').some((l) => l.startsWith('| ready | code | app-ask ready |')), 'the doc has no ready row');
 });
+
+test('R30: the spend row keeps the three paid steps and names the one no-tap exception, in the code and in the real doc', () => {
+  const row = readFileSync(REAL_DOC, 'utf8').split(/\r?\n/).find((l) => l.startsWith('| spend |')) ?? '';
+  for (const text of ['CodeRabbit CLI', 'paid review', 'headless run', 'scripts/lib/api-credits.mjs', 'no per-call tap']) {
+    assert.ok(row.includes(text), `the spend row lost: ${text}`);
+  }
+});

@@ -65,7 +65,7 @@ import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { closeSync, cpSync, existsSync,mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync, unlinkSync } from 'node:fs';
 import nodeFs from 'node:fs';
@@ -104,6 +104,8 @@ const REVIEW_MD = readFileSync(path.join(REPO_ROOT, 'REVIEW.md'), 'utf8');
 // Never read or write Dave's real paid ledger: every run here that could touch it gets a temp one.
 // Safety net: a run that forgets gateLogPath still writes to a temp file, never to Dave's real pre-pr-gates.jsonl.
 process.env.PRE_PR_GATE_LOG = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-gatelog-env-')), 'pre-pr-gates.jsonl');
+// A failing run drops carried rows through the decision store; the account store is Dave's live one (seat review, item A). Children inherit it.
+process.env.CCV3_DECISIONS_FILE = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-decisions-env-')), 'decisions.json');
 // Same net for the run lock: a spawned pre-pr.mjs (X1, R3) takes the lock and logs START to runs.jsonl. It must reach a temp store, never
 // the live ~/.claude/state/run-locks (seat finding 14:30 CST 11-18: X1 children left START rows there). Children inherit process.env.
 process.env.RUN_LOCK_DIR = mkdtempSync(path.join(os.tmpdir(), 'prepr-runlock-env-'));
@@ -167,16 +169,19 @@ test('S1: every node script and cwd named in the surface table exists', async ()
 test('S2: hooks source runs tsc, the build with a dist check, the payload gate, vitest, the Semgrep pack and the always gate', async () => {
   const got = gatesFor(['.claude/hooks/src/pre-pr-gate.ts'], REPO_ROOT);
   // hooks-vitest-git is the second pass of the same suite (card prepr-hooks-git-heavy): the eleven serial files, one at a time.
-  assert.deepEqual(ids(got).sort(), ['context-budget', 'hook-payload', 'hooks-build', 'hooks-tsc', 'hooks-vitest', 'hooks-vitest-git', 'semgrep-ccv3']);
+  // hook-contract and lane-path are the built static guards (card guards-wire-ci): the hook sources are files they read.
+  // repo-shape (card llm-rules-to-semgrep) reads the hook sources to find the ones that read stdin.
+  assert.deepEqual(ids(got).sort(), ['context-budget', 'hook-contract', 'hook-payload', 'hooks-build', 'hooks-tsc', 'hooks-vitest', 'hooks-vitest-git', 'lane-path', 'repo-shape', 'semgrep-ccv3']);
   const build = got.find((g) => g.id === 'hooks-build');
   assert.ok(build.postCheck.argv.every((a) => a.includes('.claude/hooks/dist')));
   assert.deepEqual(build.postCheck.argv.map((a) => a[0]), ['diff', 'ls-files'], 'content changes and new files; never git status');
 });
 
 test('S3: rules, skills, agents each run their own gates', async () => {
-  assert.deepEqual(ids(gatesFor(['.claude/rules-ondemand/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe', 'system-map-check']);
-  assert.deepEqual(ids(gatesFor(['.claude/rules-src/x.md'], REPO_ROOT)).sort(), ['context-budget', 'ondemand-index', 'rule-router-probe', 'system-map-check']);
-  assert.deepEqual(ids(gatesFor(['.claude/skills/tdd/SKILL.md'], REPO_ROOT)).sort(), ['audit-skills', 'context-budget', 'system-map-check']);
+  // lane-path (card guards-wire-ci) reads the rule and skill text for a bare relative lane.mjs path.
+  assert.deepEqual(ids(gatesFor(['.claude/rules-ondemand/x.md'], REPO_ROOT)).sort(), ['context-budget', 'lane-path', 'ondemand-index', 'rule-router-probe', 'system-map-check']);
+  assert.deepEqual(ids(gatesFor(['.claude/rules-src/x.md'], REPO_ROOT)).sort(), ['context-budget', 'lane-path', 'ondemand-index', 'rule-router-probe', 'system-map-check']);
+  assert.deepEqual(ids(gatesFor(['.claude/skills/tdd/SKILL.md'], REPO_ROOT)).sort(), ['audit-skills', 'context-budget', 'lane-path', 'system-map-check']);
   assert.deepEqual(ids(gatesFor(['.claude/agents/kraken.md'], REPO_ROOT)).sort(), ['agent-body', 'agent-model-drift', 'context-budget', 'system-map-check']);
 });
 
@@ -339,10 +344,15 @@ test('GR4: no gate id appears twice when one diff reaches the same gate through 
 });
 
 test('S10: config, registry and always-loaded files get a NOTE row; rules, skills and agents add the claude -p behaviour check', async () => {
-  for (const p of ['.coderabbit.yaml', 'review-router.config.json', '.claude/project-registry.json', '.claude/templates/CLAUDE.md.template']) {
+  for (const p of ['.claude/project-registry.json', '.claude/templates/CLAUDE.md.template']) {
     const notes = notesFor([p], CONFIG);
     assert.ok(notes.some((n) => n.status === 'NOTE' && n.step.startsWith('manual:')), p);
     assert.equal(notes.some((n) => n.step.startsWith('unowned:')), false, `${p} is owned by a NOTE row`);
+  }
+  // The review config files have gates since card guards-wire-ci: no NOTE row, and still owned.
+  for (const p of ['.coderabbit.yaml', 'review-router.config.json']) {
+    assert.deepEqual(ids(gatesFor([p], REPO_ROOT)).sort(), ['context-budget', 'review-skip-sync', 'router-config-keys'], p);
+    assert.equal(notesFor([p], CONFIG).some((n) => n.step.startsWith('unowned:')), false, `${p} is owned by a gate`);
   }
   assert.match(notesFor(['.claude/templates/CLAUDE.md.template'], CONFIG).map((n) => n.detail).join(' '), /context-budget/);
   for (const p of ['.claude/rules-ondemand/x.md', '.claude/rules-src/x.md', '.claude/skills/tdd/SKILL.md', '.claude/agents/kraken.md']) {
@@ -1293,6 +1303,39 @@ test('T2: the runner streams the child output to the log file as it arrives, rep
   assert.ok(ticks.every((t) => typeof t.elapsedSec === 'number'));
 });
 
+test('T2b: the runner resolves only after the stream file holds the whole stream, even when its write stream commits a chunk one turn late', async () => {
+  // The race of T2 made certain, with no sleep and no retry: the stream commits each chunk in a later turn of the loop (setImmediate),
+  // and the child ends right after its last line. A runner that resolves when the child closes returns before the last chunk is committed.
+  const committed = [];
+  let lastWrite;
+  const written = new Promise((resolve) => { lastWrite = resolve; });
+  const slow = new Writable({
+    decodeStrings: false,
+    write(chunk, _enc, cb) { lastWrite(); setImmediate(() => { committed.push(String(chunk)); cb(); }); },
+  });
+  const child = fakeChild();
+  const run = defaultCrRunner({ cwd: os.tmpdir(), args: REVIEW, timeoutMs: 20_000, streamTo: 'x' }, { spawnFn: () => child, killer: () => {}, tickMs: 1000, openStream: () => slow });
+  child.stdout.write('{"type":"complete","status":"review_completed"}\n');
+  await written; // the runner has handed the last line to the stream
+  child.emit('close', 0);
+  const r = await run;
+  assert.equal(r.status, 0);
+  assert.equal(committed.join(''), r.stdout, 'the stream holds the whole output when the runner resolves');
+  assert.match(committed.join(''), /review_completed/);
+});
+
+test('T2c: a stream that fails while it ends still resolves the runner, and the error reaches the result', async () => {
+  const stream = new EventEmitter();
+  stream.write = () => true;
+  stream.end = () => { queueMicrotask(() => stream.emit('error', new Error('disk full at end'))); };
+  const child = fakeChild();
+  const run = defaultCrRunner({ cwd: os.tmpdir(), args: REVIEW, timeoutMs: 20_000, streamTo: 'x' }, { spawnFn: () => child, killer: () => {}, tickMs: 1000, openStream: () => stream });
+  child.emit('close', 0);
+  const r = await run;
+  assert.equal(r.status, 0);
+  assert.match(r.streamError, /disk full at end/);
+});
+
 test('T3: the hard timeout kills a child that does not end, and keeps the partial stream', async () => {
   const script = fakeCr('setInterval(() => console.log(\'{"type":"heartbeat"}\'), 40);');
   const streamTo = path.join(mkdtempSync(path.join(os.tmpdir(), 'prepr-stream-')), 'run.txt');
@@ -1348,7 +1391,7 @@ function fakeStream() {
   s.writes = [];
   s.ended = false;
   s.write = (x) => { s.writes.push(x); return true; };
-  s.end = () => { s.ended = true; };
+  s.end = () => { s.ended = true; queueMicrotask(() => s.emit('finish')); }; // a real stream reports finish after end
   return s;
 }
 
@@ -3175,7 +3218,7 @@ test('FB3: --keep-going on a behind head starts no zizmor advisory and no CLI re
 
 test('FF3: cheap gates come before the costly ones, in every change set', () => {
   const got = ids(gatesFor(['.claude/hooks/src/a.ts', '.claude/rules-src/a.md', '.claude/skills/x/SKILL.md', '.claude/agents/a.md', 'scripts/github/x.mjs']));
-  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup', 'system-map-check'];
+  const cheap = ['context-budget', 'ondemand-index', 'audit-skills', 'agent-model-drift', 'agent-body', 'no-pg-lookup', 'system-map-check', 'hook-contract', 'lane-path', 'repo-shape'];
   for (const id of cheap) assert.ok(got.includes(id), id);
   const lastCheap = Math.max(...cheap.map((id) => got.indexOf(id)));
   const firstCostly = Math.min(...got.map((id, i) => (cheap.includes(id) ? Infinity : i)));
@@ -3187,7 +3230,9 @@ test('FF4: a failing cheap gate stops the costly gates; each is a SKIP line that
   const runs = [];
   const { result } = await prePr(repo, { bodyText: featureBody(repo.head), skipCr: true, exec: recordingExec(runs, ['context-budget']) });
   assert.equal(result.ok, false);
-  assert.deepEqual(runs, ['context-budget'], 'only the cheap gate ran');
+  // hook-contract and lane-path are cheap gates too (card guards-wire-ci) and sit before context-budget in the table.
+  // repo-shape (card llm-rules-to-semgrep) is a cheap gate too and sits after lane-path.
+  assert.deepEqual(runs, ['hook-contract', 'lane-path', 'repo-shape', 'context-budget'], 'only the cheap gates ran');
   assert.ok(result.lines.some((l) => /^FAIL gate:context-budget/.test(l)));
   assert.ok(result.lines.some((l) => /^SKIP gate:hooks-vitest - not run: .*gate:context-budget/.test(l)), result.lines.join('\n'));
 });

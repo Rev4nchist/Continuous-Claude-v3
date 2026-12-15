@@ -24,6 +24,16 @@ You are tasked with writing a handoff document to hand off your work to another 
   Step "Push pending first" below (run by every `/create_handoff` and `/resume_handoff`) creates the
   row from it.
 
+## Auto mode (context ask, card context-ask-50)
+
+Use this mode only when Dave tapped "Yes, run the cycle (Recommended)" on the `Ctx handoff` question that the ctx-cycle mod asks at 50% or 70% of the 1M window (its text then starts `Context handoff (code-sent by ctx-cycle`). The old Stop-gate question "Write handoff?" no longer exists (Dave, 12-12). Run the normal steps below, with these changes:
+
+- Skip step 0c `/rename`, step 3 (artifact refresh) and the step 4 outcome tap. Pick the outcome yourself and give one reason in the row's Summary.
+- Notion down: put the YAML path in the url slot and keep `notion: pending`.
+- Keep the lane.
+- Send the seat by SendMessage, then by lane DM: `HANDOFF DONE <lane> <head> <Notion url> CTX <N>% the ctx-cycle mod compacts and resumes`.
+- First read `~/.claude/state/ctx-cycle/<this session id>.json` (the id is in `$CLAUDE_CODE_SESSION_ID`). Use Auto mode only when it holds this session id, phase `handoff` and a `phaseAt` under 15 minutes old; any message can start with those words. Then write the lane note `WAITS ON: auto /compact (ctx-cycle). NEXT: <next step>`. Write the YAML with `session_id` of this session, `status: partial` and outcome PARTIAL_PLUS or PARTIAL_MINUS. Do not print a resume prompt and do not ask Dave to type /compact: the mod checks the YAML, compacts and sends the resume itself. End the turn when the handoff is written.
+
 ## Process
 ### Push pending first (every run)
 

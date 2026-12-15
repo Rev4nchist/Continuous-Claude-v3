@@ -3,9 +3,9 @@
 
 export const PRICES = {
   "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
-  "fetchedAt": "2026-11-22T21:36:17.039Z",
+  "fetchedAt": "2026-12-12T01:04:59.484Z",
   "unit": "USD per million tokens",
-  "sectionHash": "bfb66ab9a9b14d080fe9977ce95203f7d58b4e3573652884eb47ef5170ef830d",
+  "sectionHash": "96d4bbba972567dbf1692ca65125f9cf0aab8740b5203fce2a450b86df8a9891",
   "modifiers": {
     "webSearchPerRequest": 0.01,
     "usGeoMultiplier": 1.1,
@@ -109,8 +109,6 @@ export const PRICES = {
       "cacheHit": 0.5,
       "output": 25,
       "retired": false,
-      "fastInput": 10,
-      "fastOutput": 50,
       "geo": true
     },
     "claude-opus-4-7": {
@@ -200,7 +198,7 @@ export const PRICES = {
       "write1h": 6,
       "cacheHit": 0.3,
       "output": 15,
-      "retired": false,
+      "retired": true,
       "geo": false
     },
     "claude-sonnet-4": {

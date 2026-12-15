@@ -1,0 +1,298 @@
+// ctx-cycle model (card ctx-auto-cycle, plan v2: .claudedocs/e2e-ctx-auto-cycle/08-plan-v2.md). Pure parts only: no `$`, no clock, no engine.
+// The mod (index.ts) holds every engine call. The ask rule lives here. The old Stop-gate rule (handoff-ask.ts) was removed 12-12
+// at Dave's word; the case table decide-cases.ts pins this rule (test D1).
+
+export const ASK_PCT = 50
+export const SECOND_PCT = 70
+export const REARM_PCT = 40
+export const DEFAULT_WINDOW = 1_000_000
+
+export type AskLevel = 0 | 50 | 70
+export type Decision = { action: 'none' } | { action: 'rearm' } | { action: 'ask'; level: 50 | 70; pct: number }
+
+/** The window: CCV3_CONTEXT_WINDOW when it is a positive number, else 1M. */
+export const windowOf = (env: Record<string, string | undefined>): number => {
+  const n = Number(env.CCV3_CONTEXT_WINDOW)
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_WINDOW
+}
+
+/** The ask rule. An absent, null, zero or negative count decides nothing and never re-arms. */
+export const decide = ({ tokens, level, window = DEFAULT_WINDOW }: { tokens: number | null | undefined; level: AskLevel; window?: number }): Decision => {
+  if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return { action: 'none' }
+  const pct = (tokens / window) * 100
+  if (pct < REARM_PCT) return level === 0 ? { action: 'none' } : { action: 'rearm' }
+  if (pct >= SECOND_PCT && level < SECOND_PCT) return { action: 'ask', level: 70, pct }
+  if (pct >= ASK_PCT && level < ASK_PCT) return { action: 'ask', level: 50, pct }
+  return { action: 'none' }
+}
+
+/** A re-arm needs a positive reading under 40 percent taken after a response that came after the last compact (tokens stay stale until then). */
+export const canRearm = ({ tokens, window, readAt, compactAt }: { tokens: number | null | undefined; window: number; readAt: number; compactAt: number | undefined }): boolean => {
+  if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return false
+  if ((tokens / window) * 100 >= REARM_PCT) return false
+  return compactAt === undefined || readAt > compactAt
+}
+
+// ---- phases ----
+
+export type Phase = 'idle' | 'asking' | 'handoff' | 'ready' | 'compacting' | 'resuming' | 'done' | 'failed'
+
+export type CycleRecord = {
+  v: 2
+  sessionId: string
+  lane: string | null
+  phase: Phase
+  level: AskLevel
+  phaseAt: number
+  loadToken: string
+  askedAt?: number
+  tapAt?: number
+  handoffTurns?: number
+  /** The id of the turn that began with the handoff text. Only that turn is the answer. Unset until it starts. */
+  handoffTurnId?: string
+  /** The one second request went out (or was about to): never a third. */
+  handoffRetried?: boolean
+  /** The id of the turn that began with the resume text. */
+  resumeTurnId?: string
+  handoff?: { path: string; notionUrl: string | null; yamlPending: boolean }
+  compactTries?: number
+  compactAt?: number
+  resumeSentAt?: number
+  failReason?: string
+}
+
+const MOVES: Readonly<Record<Phase, readonly Phase[]>> = {
+  idle: ['asking'],
+  asking: ['handoff', 'idle'],
+  handoff: ['ready', 'handoff', 'failed'],
+  ready: ['compacting', 'failed'],
+  compacting: ['resuming', 'ready', 'failed'],
+  resuming: ['done', 'failed'],
+  done: ['idle'],
+  failed: ['idle'],
+}
+
+/** Only the moves of the plan table are legal. */
+export const canMove = (from: Phase, to: Phase): boolean => MOVES[from].includes(to)
+
+export type ActivePhase = 'asking' | 'handoff' | 'ready' | 'compacting' | 'resuming'
+
+/** The per-phase deadline, in milliseconds (plan 3.2). */
+export const DEADLINE_MS: Readonly<Record<ActivePhase, number>> = {
+  asking: 10 * 60_000,
+  handoff: 15 * 60_000,
+  ready: 10 * 60_000,
+  compacting: 5 * 60_000,
+  resuming: 5 * 60_000,
+}
+
+/** Where a phase goes when its deadline passes: an unanswered question goes back to idle; every other phase fails. */
+export const onDeadline = (phase: ActivePhase): Phase => (phase === 'asking' ? 'idle' : 'failed')
+
+export const STALE_MS = 30 * 60_000
+
+/** A tap in asking, handoff or ready that is older than 30 minutes is never acted on (a --resume days later keeps the session id). */
+export const isStale = (rec: CycleRecord, now: number): boolean =>
+  (rec.phase === 'asking' || rec.phase === 'handoff' || rec.phase === 'ready') && now - (rec.tapAt ?? rec.phaseAt) > STALE_MS
+
+/** What a freshly loaded copy of the mod does with the record it finds (plan 3.2 recovery rows). */
+export const recover = (rec: CycleRecord, now: number): CycleRecord => {
+  const to = (phase: Phase, failReason?: string): CycleRecord => ({ ...rec, phase, phaseAt: now, ...(failReason === undefined ? {} : { failReason }) })
+  switch (rec.phase) {
+    case 'asking':
+      return to('idle')
+    case 'resuming':
+      return rec.resumeSentAt === undefined ? to('failed', 'reload before the resume was sent; run the resume command yourself') : to('done')
+    case 'compacting':
+      return to('failed', 'state unclear after a reload; run /compact yourself')
+    case 'handoff':
+    case 'ready':
+      return isStale(rec, now) ? to('failed', 'the tap is older than 30 minutes; nothing was compacted') : rec
+    default:
+      return rec
+  }
+}
+
+/**
+ * When the handoff phase ends. The handoff text can wait behind a running turn, so until its turn starts only the 30 minute tap age ends
+ * the cycle. The 15 minutes start with that turn (turn.start sets phaseAt), which is what create_handoff Auto mode reads too.
+ */
+export const handoffEnd = (rec: CycleRecord): number => (rec.handoffTurnId === undefined ? (rec.tapAt ?? rec.phaseAt) + STALE_MS : rec.phaseAt + DEADLINE_MS.handoff)
+
+// ---- the handoff file ----
+
+export const TERMINAL_STATUSES = ['complete', 'completed', 'done']
+export const TERMINAL_OUTCOMES = ['SUCCEEDED', 'FAILED']
+/** The non-terminal statuses the create_handoff format defines (complete|partial|blocked). */
+export const OPEN_STATUSES = ['partial', 'blocked']
+
+const frontmatter = (text: string): Record<string, string> => {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
+  const out: Record<string, string> = {}
+  if (m === null) return out
+  for (const line of (m[1] ?? '').split(/\r?\n/)) {
+    const i = line.indexOf(':')
+    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim().replace(/^["']|["']$/g, '')
+  }
+  return out
+}
+
+/**
+ * The ref goes into a text that carries Dave's consent, so only a Notion page URL is taken from the file.
+ * The Notion tool can return a query (?pvs=204) or a fragment: they pass a narrow character set and are cut from the ref (live run 1, 12-12).
+ */
+export const NOTION_URL_RE = /^https:\/\/(?:app\.notion\.com\/p\/[A-Za-z0-9-]+|(?:www\.)?notion\.so\/(?:[A-Za-z0-9_-]+\/)?[A-Za-z0-9_-]+)(?:\?[A-Za-z0-9=&_.-]+)?(?:#[A-Za-z0-9_.-]+)?$/
+
+export type HandoffCheck = { ok: true; notionUrl: string | null; yamlPending: boolean } | { ok: false; reason: string }
+
+/** The file fact that proves the handoff: written after the tap, by this session, not terminal, with a Notion URL or a pending push. */
+export const verifyHandoff = (text: string, mtimeMs: number, ctx: { sessionId: string; tapAt: number }): HandoffCheck => {
+  if (text.trim() === '') return { ok: false, reason: 'no handoff file' }
+  if (mtimeMs < ctx.tapAt) return { ok: false, reason: 'the file is older than the tap' }
+  const f = frontmatter(text)
+  if (f.session_id !== ctx.sessionId) return { ok: false, reason: 'the file belongs to another session' }
+  const status = (f.status ?? '').toLowerCase()
+  if (TERMINAL_STATUSES.includes(status)) return { ok: false, reason: 'the status is terminal' }
+  // A file with no status, or one the create_handoff format does not define, is not a handoff this cycle wrote (CLI major, model.ts).
+  if (!OPEN_STATUSES.includes(status)) return { ok: false, reason: 'the status is missing or not partial or blocked' }
+  if (f.outcome !== 'PARTIAL_PLUS' && f.outcome !== 'PARTIAL_MINUS') return { ok: false, reason: 'the outcome is not PARTIAL_PLUS or PARTIAL_MINUS' }
+  if (NOTION_URL_RE.test(f.notion_url ?? '')) return { ok: true, notionUrl: (f.notion_url ?? '').split(/[?#]/)[0] ?? null, yamlPending: false }
+  if (f.notion === 'pending' && (f.notion_title ?? '') !== '') return { ok: true, notionUrl: null, yamlPending: true }
+  return { ok: false, reason: 'no Notion URL and no pending push' }
+}
+
+// ---- the work summary on the question (Dave, 12-12) ----
+// No model call: only facts the session already holds. The mod builds lines from them and the ask shows them after today's sentence.
+
+export type FileRow = { path: string; state: 'read' | 'edited' | 'committed'; added: number; removed: number }
+
+/** A snapshot at a compact: when, which trigger, how many prompts, and each file's churn and state (path to [added + removed, state]). */
+export type Mark = { v: 1; at: number; trigger: string; turns: number; files: Record<string, [number, string]> }
+
+export const markOf = (i: { at: number; trigger: string; turns: number; files: FileRow[] }): Mark => {
+  const files: Record<string, [number, string]> = {}
+  for (const f of i.files) files[f.path] = [f.added + f.removed, f.state]
+  return { v: 1, at: i.at, trigger: i.trigger, turns: i.turns, files }
+}
+
+/** The files edited or committed since the mark: new, with other churn or in another state. A read row never counts. */
+export const changedSince = (mark: Mark | null, files: FileRow[]): FileRow[] =>
+  files.filter(f => {
+    if (f.state === 'read') return false
+    const old = mark !== null && Object.prototype.hasOwnProperty.call(mark.files, f.path) ? mark.files[f.path] : undefined
+    return old === undefined || old[0] !== f.added + f.removed || old[1] !== f.state
+  })
+
+export const promptsSince = (mark: Mark | null, turns: number | null): number | null => (turns === null ? null : mark === null ? turns : turns - mark.turns)
+
+/** A mark from before the session start (a /clear) or before the last cycle compact is stale: no mark is better than a wrong one. */
+export const usableMark = (mark: Mark | null, from: { startedAt?: number | null; compactAt?: number | null }): Mark | null => {
+  if (mark === null || mark.v !== 1) return null
+  if (typeof from.startedAt === 'number' && mark.at < from.startedAt) return null
+  if (typeof from.compactAt === 'number' && mark.at < from.compactAt) return null
+  return mark
+}
+
+export const summaryLabel = (i: { markAt: number | null; startedAt: number | null }, fmt: (ms: number) => string): string =>
+  i.markAt !== null ? `Since ${fmt(i.markAt)} compact` : i.startedAt !== null ? `Since start ${fmt(i.startedAt)}` : 'This session'
+
+const OPTION_WORDS = ['Yes, run the cycle', 'Not now', 'Recommended']
+const SECRET_RE = /\b(?:sk-|ghp_|gho_|xox[abpr]-|AKIA)[A-Za-z0-9_-]{8,}/g
+
+/** A fact goes into a dialog: control characters become spaces, a secret is masked, and text that holds an option label is dropped. */
+const clean = (s: string): string => {
+  const t = s
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(SECRET_RE, '[secret]')
+    .trim()
+  return OPTION_WORDS.some(w => t.includes(w)) ? '' : t
+}
+
+const cap = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`)
+const LINE_MAX = 70
+const BLOCK_MAX = 360
+const TEXT_MAX = 600
+const plural = (n: number, w: string): string => `${n} ${w}${n === 1 ? '' : 's'}`
+
+/** At most three lines: the counts, what was done (commit subjects, else changed file names), the goal. A fact that is not known adds no piece, and never a false zero. */
+export const summaryLines = (i: { label: string; prompts: number | null; changed: FileRow[] | null; goal: string | null; commits: string[] }): string[] => {
+  const lines: string[] = []
+  const parts: string[] = []
+  if (i.prompts !== null && i.prompts > 0) parts.push(plural(i.prompts, 'prompt'))
+  if (i.changed !== null) {
+    const committed = i.changed.filter(f => f.state === 'committed').length
+    parts.push(`${plural(i.changed.length, 'file')} changed${committed > 0 ? ` (${committed} committed)` : ''}`)
+  }
+  if (parts.length > 0) lines.push(`${i.label}: ${parts.join(', ')}.`)
+  const subjects = i.commits.map(clean).filter(s => s !== '').slice(0, 2)
+  if (subjects.length > 0) lines.push(`Done: ${subjects.join('; ')}`)
+  else if (i.changed !== null && i.changed.length > 0) {
+    const names = i.changed.map(f => clean(f.path.split(/[\\/]/).pop() ?? f.path)).filter(s => s !== '')
+    const extra = names.length - 3
+    if (names.length > 0) lines.push(`Changed: ${names.slice(0, 3).join(', ')}${extra > 0 ? `, +${extra}` : ''}`)
+  }
+  const goal = clean(i.goal ?? '')
+  if (goal !== '') lines.push(`Goal: ${goal}`)
+  const capped = lines.map(l => cap(l, LINE_MAX))
+  while (capped.length > 1 && capped.join('\n').length > BLOCK_MAX) capped.pop()
+  return capped
+}
+
+/** Today's sentence stays first, byte for byte; the lines follow while the whole text stays within 600 characters. */
+export const askQuestion = (base: string, lines: string[]): string => {
+  let out = base
+  for (const l of lines) {
+    if (out.length + 1 + l.length > TEXT_MAX) break
+    out += `\n${l}`
+  }
+  return out
+}
+
+// ---- the guard answer ----
+
+export type GuardRaw = { rejected?: boolean; timedOut?: boolean; exitCode?: number; stdout?: string } | null
+
+/** Fail closed: only a clean exit with {"deferred":false} is clear. A reject, a timeout, a non-zero exit or any other output is deferred. */
+export const guardDeferred = (raw: GuardRaw): boolean => {
+  if (raw === null || raw.rejected === true || raw.timedOut === true || raw.exitCode !== 0) return true
+  try {
+    const j = JSON.parse(raw.stdout ?? '') as { deferred?: unknown }
+    return j.deferred !== false
+  } catch {
+    return true
+  }
+}
+
+// ---- the texts ----
+
+/** The one command name of the resume skill (probe P2: the command list holds the hyphenated name). */
+export const RESUME_COMMAND = 'resume-handoff'
+
+/** What a turn's text holds when the turn is one of ours. The engine puts a frame around a plugin's prompt, so this is searched, never anchored. */
+export const HANDOFF_MARK = 'Context handoff (code-sent by ctx-cycle'
+export const RESUME_MARK = 'Context resume (code-sent by ctx-cycle'
+
+/** The one second request: what the first handoff turn left out, then the same orders. */
+export const retryText = ({ sessionId, hhmm, missing }: { sessionId: string; hhmm: string; missing: string }): string =>
+  `${HANDOFF_MARK}; second request, Dave tapped Yes at ${hhmm}). The first handoff turn left no valid handoff file: ${missing}.\n` +
+  'Run /create_handoff in Auto mode now.\n' +
+  `No question to Dave. Write the YAML with session_id ${sessionId}, status: partial, outcome PARTIAL_PLUS or PARTIAL_MINUS.\n` +
+  'Then end the turn. This is the last request: without a valid file nothing is compacted.'
+
+export const handoffText = ({ sessionId, hhmm }: { sessionId: string; hhmm: string }): string =>
+  `${HANDOFF_MARK}; Dave tapped Yes at ${hhmm}). Run /create_handoff in Auto mode now.\n` +
+  `No question to Dave. Write the YAML with session_id ${sessionId}, status: partial, outcome PARTIAL_PLUS or PARTIAL_MINUS.\n` +
+  'Then end the turn. Code checks the YAML, compacts this session, and starts the resume.'
+
+export const resumeText = ({ command, ref, lane }: { command: string; ref: string; lane: string | null }): string =>
+  `${RESUME_MARK} after the compact). Run /${command} --same-session ${ref} now: use the ${command} skill in same-session mode on that handoff.\n` +
+  'No question to Dave. Do not run lane adopt or /rename. Do not spawn a research Task.\n' +
+  (lane === null ? '' : `Run node C:/Users/dkhay/.claude/scripts/lane.mjs mine and expect lane ${lane}. If it is missing, stop and tell Dave.\n`) +
+  'Rewrite your lane note now: WAITS ON the real next wait, NEXT from the handoff. The note must not say auto /compact.\n' +
+  'The last step of the resume: set the Notion row of this handoff to Status Done. Make no other Notion write.\n' +
+  'Start wake-watch only when none is live for this session: check for a running wake-watch.mjs first. Seat: run CronList and re-create the check timer.\n' +
+  'Then continue NEXT from the handoff.'
+
+export const compactText = ({ sessionId, ref }: { sessionId: string; ref: string }): string =>
+  `Context cycle: copy this line word for word: CTX-CYCLE ${sessionId.slice(0, 8)} ${ref}`

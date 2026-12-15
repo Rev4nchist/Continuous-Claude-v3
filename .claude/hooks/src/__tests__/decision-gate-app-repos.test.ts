@@ -2379,6 +2379,15 @@ describe('PB repo-from-folder part B: the app land key and the app ready tap', (
     tap('land', 'acme/app-x#7', HEAD, 'Keep open');
     expect(denyOf(bash(MERGE))?.pattern, 'a label that does not land').toBe('land');
   });
+  // Card pick-ledger-key-repo (aegis, round 1). Change that breaks it: appMergeIn drops the LAND_PICK_LABEL test, so the land row of a review pick licenses a raw merge.
+  it('PB1b the land row of a review pick does not license a raw merge in a covered folder (judgeLand denies it too)', () => {
+    tap('land', 'acme/app-x#7', HEAD, 'Land when READY (from the review pick)');
+    expect(denyOf(bash(MERGE))?.pattern).toBe('land');
+    expect(denyOf(bash(`gh api -X PUT repos/acme/app-x/pulls/7/merge -f sha=${HEAD}`))?.pattern).toBe('land');
+    rmSync(storeFile, { force: true });
+    tap('land', 'acme/app-x#7', HEAD, 'Land now (Recommended)');
+    expect(passes(bash(MERGE)), 'the Land-screen tap still licenses it').toBe(true);
+  });
   // Change that breaks it: decision-gate.ts has no ready shape, or its text names a relative or CCv3 script.
   it('PB2 a ready in a covered folder is denied with no tap, and the deny names the full path of app-ask.mjs and the PR', () => {
     const d = denyOf(bash(READY));

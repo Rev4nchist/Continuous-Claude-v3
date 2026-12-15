@@ -19,15 +19,11 @@ import { fileURLToPath } from 'node:url';
 const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'drizzle');
 const ALLOWED_SCHEMA = 'agentic_os';
 
-if (!existsSync(migrationsDir)) {
-  console.log('[db:check] no drizzle/ directory yet — nothing to verify.');
-  process.exit(0);
-}
-
-const files = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
+// A gate that checked nothing must not pass (card guards-wire-ci): the app has migrations, so none found is a broken path.
+const files = existsSync(migrationsDir) ? readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort() : [];
 if (files.length === 0) {
-  console.log('[db:check] no .sql migrations yet — nothing to verify.');
-  process.exit(0);
+  console.error('[db:check] not checked: no .sql migration in drizzle/.');
+  process.exit(1);
 }
 
 /** Statements that mutate schema and therefore must be scoped. */

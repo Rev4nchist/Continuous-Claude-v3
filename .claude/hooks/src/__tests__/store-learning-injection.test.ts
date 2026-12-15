@@ -65,7 +65,7 @@ const execSyncMock = vi.fn(() => '');
 const spawnMock = vi.fn(() => ({ pid: 4321, unref: () => {} }) as any);
 
 vi.mock('child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('child_process')>();
+  const actual = (await importOriginal()) as typeof import('child_process');
   return {
     ...actual,
     spawnSync: spawnSyncMock,

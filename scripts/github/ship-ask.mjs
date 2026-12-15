@@ -3,7 +3,8 @@
  * ship-ask.mjs: builds the AskUserQuestion spec of one ship step and writes the offer to the decision store (pathway-flow-v2, design N1).
  * Tests: scripts/github/ship-ask.test.mjs. Store: scripts/github/lib/decisions.mjs.
  *
- * Usage: node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] (--json | --text) [--facts f.json]
+ * --gate-denied (open-pr only): ask the Open PR tap after decision-gate denied a standing create.
+ * Usage: node scripts/github/ship-ask.mjs <commit-and-push|open-pr|land|paid-round|cli-skip|cap-override|cli-run2> [--pr N | --branch B] [--msg file] [--usd N] [--extra-run] [--gate-denied] (--json | --text) [--facts f.json]
  *   cap-override: Dave decides to lift the CLI cap for ONE run. --usd N is the USD cap of that run (above the config cap), --extra-run lifts the per-branch
  *   run count; give one or both. The tap binds branch + head + the flag set + N and is used once by pre-pr.mjs or cr-fix.mjs (lib/cap-override.mjs).
  *   commit-and-push, open-pr, cli-skip: --branch B (default: the current branch). --msg is the commit message file (commit-and-push only).
@@ -33,10 +34,12 @@ import { loadStricterConfig, readMainConfig, stricterFromRead, viewOf } from './
 import { cliCapOf } from './cr-paid.mjs';
 import { CAP_KEEP_LABEL, CAP_LIFT_LABEL, CAP_STEP, FLAG_EXTRA, FLAG_USD, capOverrideKey, takeCapFlags } from './lib/cap-override.mjs';
 import { CLI_RUN2_KEEP_LABEL, CLI_RUN2_LABEL, run2Key } from './lib/cli-run2.mjs';
-import { DECISIONS_ENV, decisionKey, decisionsPath, offerWrite } from './lib/decisions.mjs';
+import { DECISIONS_ENV, LAND_PICK_LABEL, decisionKey, decisionRowRead, decisionsPath, offerWrite } from './lib/decisions.mjs';
+import { bandOf } from './review-router.mjs';
 import { CR_CENTS_PER_FILE, CR_RUN_LIMIT, carriesNewCode, crPaths, makeGit, runUsesSlot } from './pre-pr.mjs';
 import { SUMMARY_REL, changeOf, hashOf, summaryFieldsOf } from './lib/pr-summary.mjs';
 import { canonRepo, repoOfFolder } from './lib/repo-of-folder.mjs';
+import { readRows } from '../coordination/seat-facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -259,22 +262,97 @@ function summaryLine(text) {
   return poses ? WITHHELD : clipPoints(t, SUMMARY_MAX);
 }
 
-/** The description lines of the Land question: Why, What it does, You will see. With no field at all: the one NO_SUMMARY line. */
+/**
+ * The description lines of the Land question: Why, What it does, then Impact or You will see. Impact takes the third slot when the summary has it
+ * (card land-screen-band-suggestions). With no field at all: the one NO_SUMMARY line.
+ */
 function describeLines(summary) {
-  const rows = [['Why', summary?.problem], ['What it does', summary?.change], ['You will see', summary?.youWillSee]];
+  const third = summaryLine(summary?.impact) ? ['Impact', summary.impact] : ['You will see', summary?.youWillSee];
+  const rows = [['Why', summary?.problem], ['What it does', summary?.change], third];
   const lines = rows.map(([label, text]) => [label, summaryLine(text)]).filter(([, text]) => text).map(([label, text]) => `${label}: ${text}`);
   return lines.length > 0 ? lines : [NO_SUMMARY];
 }
 
-/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary }. summary is { problem, change, youWillSee } of the pre-pr summary that binds to this head, or null. */
+// A file name goes on the State line only when it is made of plain path characters. The PR author picks file names (.githooks/** is a forced-HIGH path),
+// so a name with a space, a quote, a bracket or a dot-space can not carry a fake sentence onto the screen.
+const PLAIN_PATH = /^[A-Za-z0-9._\-/@+]{1,80}$/;
+const NAMED_MAX = 3;
+
+/** At most NAMED_MAX plain file names, then "and N more". A name that is not plain reads "(unusual name)". */
+function namedFiles(names) {
+  const all = [...new Set(names)].map((n) => (PLAIN_PATH.test(String(n)) ? String(n) : '(unusual name)'));
+  const shown = all.slice(0, NAMED_MAX).join(', ');
+  return all.length > NAMED_MAX ? `${shown} and ${all.length - NAMED_MAX} more` : shown;
+}
+
+/** Why a CRITICAL band is CRITICAL: the risk:high label, a trust-boundary file, or else an r3 path. */
+function criticalWhy(b) {
+  if (b.labelHigh) return ', the risk:high label';
+  if (b.trustFiles?.length) return `, trust-boundary file ${namedFiles(b.trustFiles)}`;
+  return ', an r3 path';
+}
+
+/** The band of a PR on the State line, from a bandOf result: band, score and what raised it. A missing band reads "Band unknown." */
+function bandText(b) {
+  if (!b?.band) return 'Band unknown.';
+  const named = namedFiles([...(b.securityTier ?? []), ...(b.forceHighFiles ?? [])]);
+  const forced = b.forcedHigh && named ? `, forced HIGH by ${named}` : '';
+  const critical = b.band === 'CRITICAL' && b.L ? criticalWhy(b) : '';
+  return `Band ${plainOf(b.band)} (score ${plainOf(b.score)}: ${plainOf(b.G ?? 0)} gate file(s)${b.C ? ', a review config file' : ''}${b.K ? ', logic code' : ''}${forced}${critical}).`;
+}
+
+const SUGGEST_NOT_READ = 'Suggestions: not read (no checked stamp for this head).';
+
+/** The last line of a READY screen: the advisory findings, or a defined line when none were read. Each item passes summaryLine, then the joined line is cut at SUMMARY_MAX. */
+function suggestionLine(suggestions) {
+  if (!Array.isArray(suggestions)) return SUGGEST_NOT_READ;
+  const items = suggestions.filter((s) => typeof s === 'string').map(summaryLine).filter(Boolean);
+  if (items.length === 0) return 'Suggestions, not blocking: none.';
+  const text = clipPoints(items.join('; '), SUMMARY_MAX);
+  return `Suggestions, not blocking: ${text}${/[.…]$/.test(text) ? '' : '.'}`;
+}
+
+/**
+ * The advisory rows of a pre-pr stamp as short lines: coderabbit, osv, zizmor, pssa. null when the stamp has no rows to read. A step that did not run reads
+ * "not run", never "0 findings". A failing gate and the engine row are never suggestions: only these four advisory steps are.
+ */
+export function suggestionsOf(results) {
+  if (!Array.isArray(results)) return null;
+  const rowOf = (step) => results.find((r) => r?.step === step);
+  const detailOf = (row) => String(row?.detail ?? '');
+  const out = [];
+  // coderabbit: PASS with a count is the count; FAIL is "failed" (the CLI ran and stopped, with the count it read when the detail holds one); a SKIP or no row is "not run".
+  const cr = rowOf('coderabbit');
+  const count = /^(?:the CLI did not finish[^;]*; the )?(\d+) finding\(s\)(?: \(([^)]*)\))?/.exec(detailOf(cr));
+  const found = count ? `${count[1]} finding${count[1] === '1' ? '' : 's'}${count[2] ? ` (${count[2]})` : ''}` : null;
+  if (cr?.status === 'PASS') out.push(found ? `coderabbit ${found}` : 'coderabbit ran (read the stamp)');
+  else if (cr?.status === 'FAIL') out.push(found ? `coderabbit failed after ${found}` : 'coderabbit failed');
+  else out.push('coderabbit not run');
+  // osv: the "new N" of its own line only ("N high/unscored advisory group(s) in M lockfile(s), baseline B, new N, ..."). Any other detail is a skip note.
+  const osv = rowOf('osv');
+  if (osv) {
+    const fresh = /^\d+ high\/unscored advisory group\(s\) in \d+ lockfile\(s\), baseline \d+, new (\d+)\b/.exec(detailOf(osv))?.[1];
+    out.push(fresh === undefined ? 'osv not run' : `osv ${fresh} new`);
+  }
+  // zizmor and pssa: a skip note reads "not run"; any other detail is shown cut to 60 characters.
+  for (const step of ['zizmor', 'pssa']) {
+    const row = rowOf(step);
+    if (!row) continue;
+    out.push(/^(skipped|skip)\b|\bnot found\b|\bnot installed\b/i.test(detailOf(row).trim()) ? `${step} not run` : `${step} ${clip(plainOf(row.detail), 60)}`);
+  }
+  return out;
+}
+
+/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact } of the pre-pr summary that binds to this head, or null. band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
 export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
   const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
-  // The description first, then the machine facts on one line that starts with "State:". At most 5 lines.
+  // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 5 lines.
+  const blockers = [].concat(d.reasons ?? []).map(plainOf).filter(Boolean);
   const lines = [
     ...describeLines(d.summary),
-    `State: PR #${d.pr} is ${state} at ${String(d.head).slice(0, 7)}: mergeable ${d.mergeable ?? 'unknown'}, ${plural(d.unresolved ?? 0, 'open thread')}. Review: ${review}.`,
-    ...(d.ready ? [] : [`Not ready: ${clip((d.reasons ?? [])[0] ?? 'no reason given', 110)}.`]),
+    `State: PR #${d.pr} is ${state} at ${String(d.head).slice(0, 7)}: mergeable ${d.mergeable ?? 'unknown'}, ${plural(d.unresolved ?? 0, 'open thread')}. ${bandText(d.band)} Review: ${review}.`,
+    d.ready ? suggestionLine(d.suggestions) : `Not ready: ${blockers.length ? blockers.join('; ') : 'no reason given'}.`,
   ];
   const go = d.ready ? opt('Land now', 'Runs land-pr.ps1 for this head. A push voids this answer.', true) : opt('Land when READY', 'Run land-pr.ps1 once READY is true for this head. A push voids this answer.', true);
   return { header: 'Land', question: lines.join('\n'), options: [go, opt('Keep open', 'Nothing runs. The PR stays open.'), opt('Return to draft', 'Runs gh pr ready --undo. The review pick starts again.')] };
@@ -452,17 +530,99 @@ function readSummaryFor(prHead) {
   return null;
 }
 
-/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now } for open-pr. */
+/**
+ * The suggestions of the stamp that binds to prHead: suggestionsOf of its result rows, or null when no checkout holds a stamp for that head.
+ * Never throws: a read error is null, and the screen says the suggestions were not read.
+ */
+function readSuggestionsFor(prHead) {
+  try {
+    for (const root of checkoutRoots()) {
+      const stamp = readStamp(root);
+      if (stamp && bindsTo(stamp.head, prHead, root)) return suggestionsOf(stamp.results);
+    }
+  } catch { /* the screen says the suggestions were not read */ }
+  return null;
+}
+
+/**
+ * The rows of `git diff --name-status -M -z`: tokens split on NUL, a rename or copy row "R100 old new" keeps both names. Same result shape as
+ * pr-checkpoint.mjs parseNameStatus (a rename is one file with two names), but -z keeps a non-ASCII or quoted name whole.
+ */
+export function parseNameStatusZ(text) {
+  const tokens = String(text ?? '').split('\0');
+  const out = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const status = tokens[i];
+    if (!status) continue;
+    if (/^[RC]/.test(status)) {
+      const [from, to] = [tokens[i + 1], tokens[i + 2]];
+      i += 2;
+      if (to) out.push({ filename: to, ...(status[0] === 'R' && from ? { previous_filename: from } : {}) });
+    } else {
+      const name = tokens[i + 1];
+      i += 1;
+      if (name) out.push({ filename: name });
+    }
+  }
+  return out;
+}
+
+const HEAD_SHA = /^[0-9a-f]{7,40}$/i;
+
+/**
+ * The bandOf result for the files the PR changes at prHead, or null. The same call pr-checkpoint makes (renames kept as one file), with the labels of the PR.
+ * Two rules keep the band honest: the router config is the one COMMITTED on fork/main (readMainConfig), never the checkout file, because a PR that edits
+ * its own config must not lower its own band; and a base that cannot be read, a list of no file, or a config with no matrix is null.
+ * Of the bases fork/main and main, the one with the fewest changed files counts: a base that is behind only adds files, so the band can read too
+ * high on a stale ref, never too low. Any read problem is null: the screen says "Band unknown." and never skips the word.
+ */
+function readBandFor(prHead, labels) {
+  try {
+    if (!HEAD_SHA.test(String(prHead))) return null;
+    const cwd = topOf();
+    const gitIn = (args) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 }); return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }; };
+    const { config } = readMainConfig({ git: gitIn });
+    if (!config?.matrix) return null;
+    let files = null;
+    for (const base of ['fork/main', 'main']) {
+      const r = gitIn(['diff', '--name-status', '-M', '-z', `${base}...${prHead}`]);
+      if (r.status !== 0) continue;
+      const rows = parseNameStatusZ(r.stdout);
+      if (rows.length > 0 && (files === null || rows.length < files.length)) files = rows;
+    }
+    return files === null ? null : bandOf(files, config, { labels: labels ?? [] });
+  } catch { /* the screen says "Band unknown." */ }
+  return null;
+}
+
+/** True when a go or go-kept row of the seat is at exactly this head. Any read error is false: the question is then asked. */
+function goRowAt(head) {
+  try { return Boolean(head) && readRows({ head }).some(({ row }) => ['go', 'go-kept'].includes(row.kind) && row.result === 'PASS'); } catch { return false; }
+}
+
+/** True when decisions.enforce is true. With the flag false the gate only warns, so the question is then asked. */
+function isEnforced() {
+  try { return JSON.parse(readFileSync(path.join(ROOT, 'review-router.config.json'), 'utf8'))?.decisions?.enforce === true; } catch { return false; }
+}
+
+/** True when the folder is a CCv3 checkout (the standing yes is for CCv3 only). An unreadable folder is false. */
+function isCcv3Folder() {
+  try { return canonRepo(repoOfFolder(process.cwd(), { ccv3Root: ROOT, defaultRepo: DEFAULT_REPO }), DEFAULT_REPO) === DEFAULT_REPO; } catch { return false; }
+}
+
+/** { branch, head, stampHead, stampAt, rows, fails, change, cliDetail, costUsd, capLeftUsd, now, ccv3, goRow, enforced } for open-pr. */
 export async function gatherOpenPr({ branch }) {
   const t = branchTarget(branch, process.cwd());
   const stamp = readStamp();
   const results = Array.isArray(stamp?.results) ? stamp.results : [];
   const cli = results.find((r) => r.step === 'coderabbit');
   const left = await capLeft();
+  const ccv3 = isCcv3Folder();
+  const goRow = ccv3 && stamp?.head === t.head && goRowAt(t.head); // the store scan is slow: only when the skip can happen
   return {
     branch: t.name, head: t.head, missing: t.missing === true, stampHead: stamp?.head ?? null, stampAt: stamp?.at ?? null,
     rows: results.length, fails: results.filter((r) => r.status === 'FAIL').length, change: readChange(stamp), cliDetail: cli?.detail ?? null, costUsd: costOfDetail(cli?.detail),
-    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(),
+    capLeftUsd: left.usd, capWhy: left.why, now: new Date().toISOString(), ccv3, goRow, enforced: isEnforced(),
   };
 }
 
@@ -592,7 +752,13 @@ export function gatherLand({ pr, repo }, env = process.env) {
   // The record holds a head and no repo (written by pr-checkpoint for a CCv3 PR). It speaks for the CCv3 target only: the same head can stand in an app repo too.
   const mine = repoName === DEFAULT_REPO && record && String(record.head).toLowerCase() === String(s.head).toLowerCase() ? record : null;
   const label = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).find((n) => String(n).startsWith('review:'));
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  // Card high-pick-land-when-ready: a review pick "No review, land when READY" left a land decision at this head (CCv3 only). The Land question has nothing to add.
+  const pickLand = repoName === DEFAULT_REPO && decisionRowRead({ step: 'land', key: decisionKey({ pr }), head: s.head })?.label === LAND_PICK_LABEL;
+  // The band and the stamp rows are CCv3 facts: another repo has no config or stamp here, so its screen says "Band unknown." and "not read".
+  const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
+  const band = repoName === DEFAULT_REPO && isCcv3Folder() ? readBandFor(s.head, labelNames) : null;
+  const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head) : null;
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {
@@ -619,6 +785,11 @@ export function planOf(step, data, args) {
   }
   if (step === 'open-pr') {
     const ok = data.stampHead && data.fails === 0 && String(data.stampHead).toLowerCase() === String(data.head).toLowerCase();
+    // The standing yes (Dave, 12-08): decision-gate allows the create with no tap. A question here would spend a tap it does not need.
+    // This is no check: decision-gate stays the only judge, and after its deny --gate-denied asks the tap.
+    if (ok && data.ccv3 === true && data.goRow === true && data.enforced === true && args?.gateDenied !== true) {
+      return { refuse: 'No question needed: run the draft create alone (the form is in "Standing yes for a draft open"). Ask only if decision-gate denies it, with ship-ask open-pr --gate-denied --json.' };
+    }
     return { spec: ok ? openPrSpec(data) : rerunPrePrSpec(data), key: decisionKey({ branch: data.branch }), head: data.head, tree: null };
   }
   if (step === 'cli-skip') {
@@ -641,6 +812,7 @@ export function planOf(step, data, args) {
   if (step === 'paid-round') return { spec: paidRoundSpec(data), key, head: data.head, tree: null };
   if (data.isDraft) return { refuse: `PR #${args.pr} is a draft. Call pr_checkpoint {pr} first: land needs a ready PR.` };
   if (data.prState && data.prState !== 'open') return { refuse: `PR #${args.pr} is ${data.prState}, not open.` };
+  if (data.pickLand === true) return { refuse: `No question needed: Dave's review pick for PR #${args.pr} at ${String(data.head).slice(0, 7)} already says "land when READY". Land once READY is true, with the seat's go. A push voids it and the Land question comes back.` };
   return { spec: landSpec(data), key, head: data.head, tree: null };
 }
 
@@ -656,6 +828,7 @@ function parseArgs(argv) {
     if (rest[i] === '--json') { o.json = true; continue; }
     if (rest[i] === '--text') { o.text = true; continue; }
     if (rest[i] === '--extra-run') { o.extraRun = true; continue; }
+    if (rest[i] === '--gate-denied') { o.gateDenied = true; continue; }
     if (!VALUE_FLAGS.includes(rest[i]) || rest[i + 1] === undefined || rest[i + 1].startsWith('--')) return { error: `bad argument ${rest[i]}` };
     o[rest[i].slice(2)] = rest[++i];
   }
@@ -663,6 +836,7 @@ function parseArgs(argv) {
   const byPr = step === 'land' || step === 'paid-round';
   if (byPr && !/^[1-9]\d*$/.test(o.pr ?? '')) return { error: `${step} needs --pr N` };
   if (!byPr && o.pr !== undefined) return { error: `${step} takes --branch, not --pr` };
+  if (step !== 'open-pr' && o.gateDenied) return { error: '--gate-denied is an open-pr flag' };
   if (step !== 'commit-and-push' && o.msg !== undefined) return { error: '--msg is a commit-and-push flag' };
   if (o.repo !== undefined && (step !== 'land' || !/^[\w.-]+\/[\w.-]+$/.test(o.repo))) return { error: '--repo owner/name is a land flag' };
   if (step !== 'cap-override' && (o.usd !== undefined || o.extraRun)) return { error: '--usd and --extra-run are cap-override flags' };

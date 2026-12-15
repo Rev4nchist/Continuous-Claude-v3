@@ -237,19 +237,19 @@ var realPath = (p) => {
   }
 };
 var caseKey = (p) => process.platform === "win32" ? p.toLowerCase() : p;
-function underLiveDist(script, home) {
-  if (!script) return false;
+function underLiveDist(script2, home) {
+  if (!script2) return false;
   try {
-    return caseKey(realPath(script)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
+    return caseKey(realPath(script2)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
   } catch {
     return false;
   }
 }
-function traceSource(env, script = process.argv[1], home = homedir2()) {
+function traceSource(env, script2 = process.argv[1], home = homedir2()) {
   const g = guardSource(env);
   if (g !== "live") return g;
   if (env.CCV3_HOOK_TRACE_DIR) return "probe";
-  return underLiveDist(script, home) ? "live" : "probe";
+  return underLiveDist(script2, home) ? "live" : "probe";
 }
 var traceDir = (env) => env.CCV3_HOOK_TRACE_DIR || join2(homedir2(), ".claude", "cache");
 var SESSION_ID = /^[A-Za-z0-9._:-]{1,100}$/;
@@ -305,6 +305,15 @@ function maskError(err) {
   }
 }
 var round1 = (n) => Math.round(n * 10) / 10;
+var cpuField = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? round1(n) : null;
+function cpuUsageMs(read = () => process.cpuUsage()) {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1e3), cpuSysMs: cpuField(u.system / 1e3) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
 function buildRow(i) {
   return {
     ts: i.ts.toISOString(),
@@ -318,7 +327,9 @@ function buildRow(i) {
     sessionId: i.sessionId,
     out: i.out,
     error: i.error,
-    source: i.source
+    source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs),
+    cpuSysMs: cpuField(i.cpuSysMs)
   };
 }
 var DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
@@ -467,7 +478,9 @@ function bootTrace(env = process.env, _bootCall) {
           sessionId: f.sessionId,
           out: classifyOut(stdoutText),
           error: errText,
-          source: traceSource(env, process.argv[1])
+          source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs()
         });
         appendTraceRow(row, { dir: traceDir(env) });
       } catch {
@@ -484,6 +497,76 @@ function isUnattended(input, env = process.env) {
   if (env.CLAUDE_AGENT_ID) return true;
   if (env.CI === "true" || env.CI === "1") return true;
   return false;
+}
+function overrideLocked(input, env = process.env) {
+  if (typeof input.agent_id === "string" && input.agent_id !== "") return true;
+  return isUnattended(input, env) || env.CLAUDE_CODE_SESSION_ATTENDED === "0";
+}
+
+// src/shared/guard-deadline.ts
+import { writeSync } from "fs";
+import { Script } from "vm";
+var GUARD_DEADLINE_MS = {
+  "destructive-command-guard": 45e3,
+  "pre-pr-gate": 12e3,
+  "file-claims": 7e3,
+  "commit-preflight": 3500,
+  "dc-config-guard": 3500,
+  "explore-to-scout": 3500,
+  "no-haiku-enforcer": 3500,
+  "plan-mode-approval-gate": 3500,
+  "rule-router": 3500,
+  "scan-scope-guard": 3500
+};
+function leftMs(guard) {
+  return Math.max(0, Math.floor(GUARD_DEADLINE_MS[guard] - process.uptime() * 1e3));
+}
+function lateReason(guard, decision = "deny") {
+  const lead = decision === "deny" ? "BLOCKED" : "CHECK NOT FINISHED";
+  return `${lead} (${guard}): the check did not finish inside its time limit of ${GUARD_DEADLINE_MS[guard] / 1e3} s, so this call is not cleared. A busy machine can cause it. Run it again.`;
+}
+function answerLate(guard, input, decision) {
+  const chosen = decision ?? (overrideLocked(input ?? {}) ? "deny" : "ask");
+  writeSync(1, `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: chosen, permissionDecisionReason: lateReason(guard, chosen) } })}
+`);
+  logGuardDecision(guard, { session_id: input?.session_id, tool_name: input?.tool_name, tool: input?.tool, agent_id: input?.agent_id }, chosen, "time limit");
+  process.exit(0);
+}
+var SLOT = "__ccv3GuardRun";
+var script;
+function checkInTime(ms, work) {
+  const slots = globalThis;
+  const before = slots[SLOT];
+  let out = null;
+  slots[SLOT] = () => {
+    out = { value: work() };
+  };
+  script ??= new Script(`globalThis.${SLOT}()`);
+  try {
+    script.runInThisContext({ timeout: Math.max(1, Math.floor(ms)) });
+  } catch (err) {
+    if (err?.code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw err;
+  } finally {
+    slots[SLOT] = before;
+  }
+  return out;
+}
+function decideInTime(guard, work, late) {
+  const ms = leftMs(guard);
+  if (ms < 1) return late();
+  const real = console.log;
+  const held = [];
+  console.log = (...args) => {
+    held.push(args);
+  };
+  let done = null;
+  try {
+    done = checkInTime(ms, work);
+  } finally {
+    console.log = real;
+    for (const args of held) real(...args);
+  }
+  if (!done && held.length === 0) late();
 }
 
 // src/dc-config-guard.ts
@@ -525,6 +608,9 @@ async function main() {
     console.log("{}");
     return;
   }
+  decideInTime(HOOK, () => judge(input), () => answerLate(HOOK, input));
+}
+function judge(input) {
   const d = decideConfig(input);
   if (d.decision === "allow") {
     console.log("{}");

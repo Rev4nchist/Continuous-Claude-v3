@@ -73,7 +73,7 @@ export const PATH_TABLE = [
     map: (p) => stripPrefix(p, '.claude/'),
   },
   {
-    cases: ['.claude/hooks/dist/*.mjs', '.claude/hooks/dist/sh-syntax.wasm', '.claude/hooks/dist/sh-syntax-wasm_exec.cjs', '.claude/hooks/dist/shell-ast-walk.ps1'],
+    cases: ['.claude/hooks/dist/*.mjs', '.claude/hooks/dist/sh-syntax.wasm', '.claude/hooks/dist/sh-syntax-wasm_exec.cjs', '.claude/hooks/dist/shell-ast-walk.ps1', '.claude/hooks/dist/malicious-packages.json'],
     map: (p) => { const rest = topLevel(stripPrefix(p, '.claude/hooks/dist/')); return rest && `hooks/dist/${rest}`; },
   },
   {

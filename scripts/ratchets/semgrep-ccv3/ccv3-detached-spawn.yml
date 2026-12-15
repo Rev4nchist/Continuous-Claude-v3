@@ -1,0 +1,40 @@
+rules:
+  - id: ccv3-detached-spawn
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A hook starts a detached child itself. On Windows this opens a console window or loses the child.
+      Use spawnDetachedHidden from .claude/hooks/src/lib/spawn-hidden.ts.
+    # Any call whose name holds spawn, fork or exec (spawnFn, realSpawn, cp.fork, ...) and that is not the relay itself (spawnDetachedHidden, by exact name:
+    # a name that only holds "hidden" is not exempt; aegis on bd58b541).
+    # The options object may sit in the call or in a variable assigned earlier in the same scope; the call may carry more arguments (execFile's callback).
+    # Not seen: an options object built in another function, or from two parts (spread, Object.assign).
+    paths:
+      include:
+        - ".claude/hooks/src/**"
+      exclude:
+        - ".claude/hooks/src/lib/spawn-hidden.ts"
+        - "**/__tests__/**"
+    patterns:
+      - pattern-either:
+          - pattern: "$F($CMD, $ARGS, {..., detached: $D, ...}, ...)"
+          - pattern: "$F($CMD, {..., detached: $D, ...}, ...)"
+          - pattern: "$O.$F($CMD, $ARGS, {..., detached: $D, ...}, ...)"
+          - pattern: "$O.$F($CMD, {..., detached: $D, ...}, ...)"
+          - patterns:
+              - pattern-inside: |
+                  $OPTS = {..., detached: $D, ...};
+                  ...
+              - pattern-either:
+                  - pattern: "$F($CMD, $ARGS, $OPTS, ...)"
+                  - pattern: "$F($CMD, $OPTS, ...)"
+                  - pattern: "$O.$F($CMD, $ARGS, $OPTS, ...)"
+                  - pattern: "$O.$F($CMD, $OPTS, ...)"
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(?i)(?!spawnDetachedHidden$).*(spawn|fork|exec)
+      - metavariable-regex:
+          metavariable: $D
+          regex: ^(?!false$)
+    metadata:
+      source: ".coderabbit.yaml path_instructions (card llm-rules-to-semgrep)"

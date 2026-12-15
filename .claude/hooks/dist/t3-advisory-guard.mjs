@@ -306,6 +306,15 @@ function maskError(err) {
   }
 }
 var round1 = (n) => Math.round(n * 10) / 10;
+var cpuField = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? round1(n) : null;
+function cpuUsageMs(read = () => process.cpuUsage()) {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1e3), cpuSysMs: cpuField(u.system / 1e3) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
 function buildRow(i) {
   return {
     ts: i.ts.toISOString(),
@@ -319,7 +328,9 @@ function buildRow(i) {
     sessionId: i.sessionId,
     out: i.out,
     error: i.error,
-    source: i.source
+    source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs),
+    cpuSysMs: cpuField(i.cpuSysMs)
   };
 }
 var DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
@@ -468,7 +479,9 @@ function bootTrace(env = process.env, _bootCall) {
           sessionId: f.sessionId,
           out: classifyOut(stdoutText),
           error: errText,
-          source: traceSource(env, process.argv[1])
+          source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs()
         });
         appendTraceRow(row, { dir: traceDir(env) });
       } catch {
@@ -480,7 +493,7 @@ function bootTrace(env = process.env, _bootCall) {
 if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_TRACE_BOOT_V1__");
 
 // src/t3-advisory-guard.ts
-import { lstatSync, readFileSync, realpathSync, statSync } from "fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
 import * as nodePath from "path";
 import { homedir as homedir3 } from "os";
 import { fileURLToPath } from "url";
@@ -503,10 +516,20 @@ var READ_ROOT_DIRS = [
   ".claude/hooks/src",
   ".claude/rules-src",
   ".claude/skills",
-  "scripts/coordination",
-  "scripts/github"
+  ".claude/agents",
+  ".claude/rules-ondemand",
+  ".claude/hooks/fixtures",
+  ".github/workflows",
+  "scripts",
+  "opc"
 ];
-var READ_ROOT_FILES = ["AGENTS.md", "CLAUDE.md", "CONTEXT.md", "README.md"];
+var READ_ROOT_FILES = ["AGENTS.md", "CLAUDE.md", "CONTEXT.md", "README.md", ".claude/settings.json.template"];
+var READ_DENY_DIRS = ["scripts/eval", "opc/.venv"];
+var AGENT_TYPES = /* @__PURE__ */ new Set(["scout", "critic", "judge", "surveyor", "plan-reviewer", "principal-reviewer", "liaison"]);
+var SKILL_NAMES = /* @__PURE__ */ new Set(["research", "premortem"]);
+var MODELS = /* @__PURE__ */ new Set(["opus", "fable", "sonnet"]);
+var AGENT_KEYS = ["description", "prompt", "subagent_type", "model", "run_in_background", "name"];
+var SKILL_KEYS = ["skill", "args"];
 var BANNED_SEGMENTS = /* @__PURE__ */ new Set(["review-eval", "holdout", "gold", ".ssh", ".aws", ".gnupg", ".credentials.json", ".env"]);
 var ANSWER_KEY_PATHS = [
   ".claudedocs/2026-11-01-pr-review-dataset.json",
@@ -516,6 +539,7 @@ var ANSWER_KEY_PATHS = [
 var RAW_DENY = [...BANNED_SEGMENTS, ...ANSWER_KEY_PATHS, "2026-11-01-pr-review-dataset.json"].map((s) => s.toLowerCase());
 var deny = (reason) => ({ allow: false, reason });
 var ok = (reason) => ({ allow: true, reason });
+var isChild = (input) => input.agent_id !== void 0;
 function isRecord(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -524,7 +548,7 @@ function hasBannedSegment(text) {
     const seg = raw.toLowerCase();
     if (!seg) continue;
     if (BANNED_SEGMENTS.has(seg)) return true;
-    if (seg.startsWith(".env.")) return true;
+    if (seg.startsWith(".env")) return true;
     const dot = seg.lastIndexOf(".");
     if (dot > 0 && BANNED_SEGMENTS.has(seg.slice(0, dot))) return true;
   }
@@ -636,7 +660,10 @@ function shellDecision(input, env) {
   if (tokens.length > MAX_TOKENS) return deny("shell: too many tokens");
   if (tokens[0] === "git") return gitRow(tokens);
   if (tokens[0] === "node" && tokens[1] === LANE_SCRIPT) return laneRow(tokens.slice(2));
-  if (tokens[0] === "node" && tokens[1] === SEAT_SCRIPT) return seatRow(tokens.slice(2), input, env);
+  if (tokens[0] === "node" && tokens[1] === SEAT_SCRIPT) {
+    if (isChild(input)) return deny("t3-to-seat.mjs: a child call may not send to the Program Seat");
+    return seatRow(tokens.slice(2), input, env);
+  }
   return deny("shell: no row for this command");
 }
 function pathFormOk(text) {
@@ -687,6 +714,13 @@ function inReadRoots(cand, base) {
 function below(base, cand) {
   return within(base, cand) ? nodePath.relative(nodePath.resolve(base), nodePath.resolve(cand)) : "";
 }
+function holdsEnvFile(dir) {
+  try {
+    return readdirSync(dir).some((n) => /^\.env/i.test(n));
+  } catch {
+    return false;
+  }
+}
 function readDecision(name, input, env) {
   const ti = input.tool_input;
   const globKey = name === "Glob" ? "pattern" : "glob";
@@ -713,7 +747,7 @@ function readDecision(name, input, env) {
   const realPrimary = real(env.primary);
   if (!realPrimary) return deny(`${name.toLowerCase()}: the primary checkout cannot be resolved`);
   const lexicalBase = nodePath.resolve(env.primary);
-  const keyPaths = [lexicalBase, realPrimary].flatMap((b) => ANSWER_KEY_PATHS.map((rel) => nodePath.join(b, rel)));
+  const keyPaths = [lexicalBase, realPrimary].flatMap((b) => [...ANSWER_KEY_PATHS, ...READ_DENY_DIRS].map((rel) => nodePath.join(b, rel)));
   for (const t of targets) {
     const r = realResolve(t);
     if (!r) return deny(`${name.toLowerCase()}: the path cannot be resolved`);
@@ -723,7 +757,8 @@ function readDecision(name, input, env) {
       return deny(`${name.toLowerCase()}: the real path holds a banned segment`);
     }
     for (const cand of /* @__PURE__ */ new Set([t, r])) {
-      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path`);
+      if (keyPaths.some((k) => nested(cand, k))) return deny(`${name.toLowerCase()}: the target holds or is an answer-key path or a denied folder`);
+      if (name !== "Read" && holdsEnvFile(cand)) return deny(`${name.toLowerCase()}: the search root holds an env file; search a subfolder`);
     }
   }
   return ok("read-allow-list");
@@ -745,10 +780,11 @@ function isEditableBrief(text) {
 function newBriefOk(content) {
   return !/dave-reviewed:\s*yes/i.test(content) && !dispositionFilled(content);
 }
-function briefResultOk(text) {
+function briefResultOk(text, child) {
   if (dispositionFilled(text)) return false;
   const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  return flags.length === 1 && /^Dave-Reviewed: (pending|yes)[ \t]*$/.test(flags[0]);
+  if (flags.length !== 1) return false;
+  return (child ? /^Dave-Reviewed: pending[ \t]*$/ : /^Dave-Reviewed: (pending|yes)[ \t]*$/).test(flags[0]);
 }
 function editResult(text, ti) {
   const o = ti.old_string;
@@ -798,7 +834,32 @@ function writeDecision(name, input, env) {
   if (!isEditableBrief(text)) return deny("write: the brief is no longer pending (reviewed or ruled)");
   const after = name === "Write" ? typeof ti.content === "string" ? ti.content : null : editResult(text, ti);
   if (after === null) return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique)`);
-  return briefResultOk(after) ? ok("write-pending-brief") : deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header`);
+  if (briefResultOk(after, isChild(input))) return ok("write-pending-brief");
+  return deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header (a child keeps it pending)`);
+}
+var KEY_TEXTS = [...ANSWER_KEY_PATHS, "2026-11-01-pr-review-dataset.json"].map((s) => s.toLowerCase());
+function namesAnswerKey(text) {
+  const flat = text.toLowerCase().replace(/[\\/]+/g, "/").replace(/\/(\.\/)+/g, "/");
+  return KEY_TEXTS.some((k) => flat.includes(k));
+}
+var otherKey = (ti, keys) => Object.keys(ti).some((k) => !keys.includes(k));
+var optionalText = (v) => v === void 0 || typeof v === "string";
+function agentDecision(ti) {
+  if (otherKey(ti, AGENT_KEYS)) return deny("agent: a field outside the closed list (isolation is never allowed)");
+  const { prompt, description, name, model, subagent_type: type, run_in_background: background } = ti;
+  if (typeof prompt !== "string" || !optionalText(description) || !optionalText(name)) return deny("agent: the prompt, description or name is not text");
+  if (background !== void 0 && typeof background !== "boolean") return deny("agent: run_in_background is not true or false");
+  if (model !== void 0 && !(typeof model === "string" && MODELS.has(model))) return deny("agent: the model is opus, fable or sonnet");
+  if (type !== void 0 && !(typeof type === "string" && AGENT_TYPES.has(type))) return deny("agent: the agent type is not on the list");
+  if (namesAnswerKey(prompt) || namesAnswerKey(String(description ?? ""))) return deny("agent: the text names an answer-key path");
+  return ok("agent");
+}
+function skillDecision(ti) {
+  if (otherKey(ti, SKILL_KEYS)) return deny("skill: a field outside the closed list");
+  if (typeof ti.skill !== "string" || !SKILL_NAMES.has(ti.skill)) return deny("skill: the name is not on the list");
+  if (!optionalText(ti.args)) return deny("skill: args is not text");
+  if (String(ti.args ?? "").includes("`")) return deny("skill: args holds a backtick (command syntax)");
+  return namesAnswerKey(String(ti.args ?? "")) ? deny("skill: args names an answer-key path") : ok("skill");
 }
 function decide(input, env) {
   try {
@@ -821,6 +882,10 @@ function decide(input, env) {
       case "Write":
       case "Edit":
         return writeDecision(name, input, env);
+      case "Agent":
+        return agentDecision(input.tool_input);
+      case "Skill":
+        return skillDecision(input.tool_input);
       default:
         return MCP_ALLOW.has(name) ? ok("mcp-read-only") : deny(`tool not on the list: ${name.slice(0, 60)}`);
     }
@@ -875,7 +940,9 @@ if (isDirectRun()) {
   }
 }
 export {
+  AGENT_TYPES,
   ANSWER_KEY_PATHS,
+  SKILL_NAMES,
   decide,
   dispositionFilled,
   hasBannedSegment,

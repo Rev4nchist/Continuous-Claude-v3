@@ -1,0 +1,71 @@
+rules:
+  - id: ccv3-shell-option
+    languages: [javascript, typescript]
+    severity: ERROR
+    mode: taint
+    message: >-
+      An options object sets shell to something that is not fixed and reaches a child process call. The shell then reads
+      the arguments. Pass an argv array and no shell, or a fixed shell string.
+    # The scope of the CodeRabbit instruction this rule replaces: hook sources and scripts/github. Other scripts are not in it.
+    # Taint mode: the source is an object with a shell key that is not fixed; the sink is an argument of a call whose name holds
+    # spawn, exec or fork (spawnFn, realSpawn, cp.execSync). The object may sit in the call or in any variable, const, let or var,
+    # or be assigned later. An object with a shell key that never reaches such a call is not a finding.
+    # Not seen: an object stored in a field (this.opts) or built in another function, and a call whose name holds none of the words.
+    paths:
+      include:
+        - ".claude/hooks/src/**"
+        - "scripts/github/**"
+      exclude:
+        - "**/__tests__/**"
+        - "*.test.mjs"
+        - "*.cases.mjs"
+    pattern-sources:
+      - patterns:
+          - pattern: "{..., shell: $VALUE, ...}"
+          - pattern-not: "{..., shell: false, ...}"
+          - pattern-not: "{..., shell: undefined, ...}"
+          # A choice between a fixed string and none is fixed too (pre-plan-memory.ts picks cmd.exe on Windows).
+          - pattern-not: "{..., shell: $C ? \"...\" : undefined, ...}"
+          - pattern-not: "{..., shell: $C ? \"...\" : false, ...}"
+          - pattern-not: "{..., shell: \"...\", ...}"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "$F(..., $ARG, ...)"
+              - pattern: "$O.$F(..., $ARG, ...)"
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i).*(spawn|exec|fork).*
+          - focus-metavariable: $ARG
+    metadata:
+      source: ".coderabbit.yaml path_instructions (card llm-rules-to-semgrep)"
+  # Second rule, kept from the first version of this pack so the taint rule above only adds coverage (critic and aegis on bd58b541):
+  # an options object in a variable whose name holds opt, spawn or exec is a finding even when the call that uses it is not named
+  # spawn, exec or fork (a wrapper such as runGit) or sits in another function.
+  - id: ccv3-shell-option-const
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      An options object named opt, spawn or exec sets shell to something that is not fixed. If it reaches a child process,
+      the shell reads the arguments. Pass an argv array and no shell, or a fixed shell string.
+    paths:
+      include:
+        - ".claude/hooks/src/**"
+        - "scripts/github/**"
+      exclude:
+        - "**/__tests__/**"
+        - "*.test.mjs"
+        - "*.cases.mjs"
+    patterns:
+      - pattern-inside: const $X = ...
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i).*(opt|spawn|exec).*
+      - pattern: "{..., shell: $VALUE, ...}"
+      - pattern-not: "{..., shell: false, ...}"
+      - pattern-not: "{..., shell: undefined, ...}"
+      - pattern-not: "{..., shell: $C ? \"...\" : undefined, ...}"
+      - pattern-not: "{..., shell: $C ? \"...\" : false, ...}"
+      - pattern-not: "{..., shell: \"...\", ...}"
+    metadata:
+      source: ".coderabbit.yaml path_instructions (card llm-rules-to-semgrep)"

@@ -136,9 +136,9 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
     const target = targetOf(input, tool);
     if (target) entry.target = target;
     if (typeof opts.command === "string" && opts.command) entry.command = commandHead(opts.command);
-    const path2 = guardLogPath(env);
-    mkdirSync(dirname(path2), { recursive: true, mode: 448 });
-    appendFileSync(path2, JSON.stringify(entry) + "\n", { mode: 384 });
+    const path3 = guardLogPath(env);
+    mkdirSync(dirname(path3), { recursive: true, mode: 448 });
+    appendFileSync(path3, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
   }
 }
@@ -167,9 +167,9 @@ function logGuardError(hook, err, opts = {}) {
     const env = opts.env ?? process.env;
     if (!shouldWrite(env)) return;
     const entry = { ts: (/* @__PURE__ */ new Date()).toISOString(), hook, kind: "error", message: errorMessage(err), stack: firstFrame(err), source: guardSource(env) };
-    const path2 = guardLogPath(env);
-    mkdirSync(dirname(path2), { recursive: true, mode: 448 });
-    appendFileSync(path2, JSON.stringify(entry) + "\n", { mode: 384 });
+    const path3 = guardLogPath(env);
+    mkdirSync(dirname(path3), { recursive: true, mode: 448 });
+    appendFileSync(path3, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
   }
 }
@@ -238,19 +238,19 @@ var realPath = (p) => {
   }
 };
 var caseKey = (p) => process.platform === "win32" ? p.toLowerCase() : p;
-function underLiveDist(script, home) {
-  if (!script) return false;
+function underLiveDist(script2, home) {
+  if (!script2) return false;
   try {
-    return caseKey(realPath(script)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
+    return caseKey(realPath(script2)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
   } catch {
     return false;
   }
 }
-function traceSource(env, script = process.argv[1], home = homedir2()) {
+function traceSource(env, script2 = process.argv[1], home = homedir2()) {
   const g = guardSource(env);
   if (g !== "live") return g;
   if (env.CCV3_HOOK_TRACE_DIR) return "probe";
-  return underLiveDist(script, home) ? "live" : "probe";
+  return underLiveDist(script2, home) ? "live" : "probe";
 }
 var traceDir = (env) => env.CCV3_HOOK_TRACE_DIR || join2(homedir2(), ".claude", "cache");
 var SESSION_ID = /^[A-Za-z0-9._:-]{1,100}$/;
@@ -306,6 +306,15 @@ function maskError(err) {
   }
 }
 var round1 = (n) => Math.round(n * 10) / 10;
+var cpuField = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? round1(n) : null;
+function cpuUsageMs(read = () => process.cpuUsage()) {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1e3), cpuSysMs: cpuField(u.system / 1e3) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
 function buildRow(i) {
   return {
     ts: i.ts.toISOString(),
@@ -319,7 +328,9 @@ function buildRow(i) {
     sessionId: i.sessionId,
     out: i.out,
     error: i.error,
-    source: i.source
+    source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs),
+    cpuSysMs: cpuField(i.cpuSysMs)
   };
 }
 var DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
@@ -468,7 +479,9 @@ function bootTrace(env = process.env, _bootCall) {
           sessionId: f.sessionId,
           out: classifyOut(stdoutText),
           error: errText,
-          source: traceSource(env, process.argv[1])
+          source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs()
         });
         appendTraceRow(row, { dir: traceDir(env) });
       } catch {
@@ -994,12 +1007,13 @@ function blankInertQuotesAround(command, tool, openHead) {
 import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync3, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import os from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 
 // ../../scripts/github/lib/file-lock.mjs
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync as readFileSync2, statSync, unlinkSync as unlinkSync2, writeSync } from "node:fs";
 var MUTEX_STALE_MS = 2e3;
+var HELD_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES"]);
 var sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 var readLock = (lock) => {
   try {
@@ -1026,8 +1040,8 @@ function staleContent(lock, lockStaleMs) {
   const pid = Number.parseInt(content.split(" ")[0], 10);
   return pidAlive(pid) ? null : content;
 }
-function createExclusive(path2, token) {
-  const fd = openSync(path2, "wx");
+function createExclusive(path3, token) {
+  const fd = openSync(path3, "wx");
   try {
     writeSync(fd, token);
   } finally {
@@ -1062,19 +1076,24 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
   const lock = `${file}.lock`;
   const token = `${process.pid} ${randomUUID()}`;
   const began = Date.now();
+  let seen = false;
   for (; ; ) {
     try {
       createExclusive(lock, token);
       break;
     } catch (err) {
-      if (err.code !== "EEXIST") throw err;
+      if (!HELD_CODES.has(err.code)) throw err;
+      seen ||= err.code === "EEXIST";
       let taken = false;
       try {
         taken = staleContent(lock, lockStaleMs) !== null && takeOver(lock, lockStaleMs);
       } catch {
       }
       if (taken) continue;
-      if (Date.now() - began >= lockWaitMs) return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      if (Date.now() - began >= lockWaitMs) {
+        if (!seen && readLock(lock) === null) throw err;
+        return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      }
       sleepSync(25);
     }
   }
@@ -1087,6 +1106,19 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
     }
   }
 }
+
+// ../../scripts/github/lib/stamp-keep-git.mjs
+var NULL_FILE = process.platform === "win32" ? "NUL" : "/dev/null";
+
+// ../../scripts/github/lib/stamp-keep.mjs
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+var HERE = path.dirname(fileURLToPath(import.meta.url));
+var SCRIPT_ROOT = path.resolve(HERE, "..", "..", "..");
+var STAMP_MAX_AGE_MS = 24 * 3600 * 1e3;
+var FUTURE_SLACK_MS = 5 * 60 * 1e3;
+var require2 = createRequire(import.meta.url);
 
 // ../../scripts/github/lib/decisions.mjs
 var DECISIONS_ENV = "CCV3_DECISIONS_FILE";
@@ -1101,8 +1133,18 @@ var accountHome = () => {
     return os.homedir();
   }
 };
-var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
-var decisionKey = ({ repo = REPO, pr, branch }) => pr !== void 0 && pr !== null ? `${repo}#${pr}` : `${repo}@${branch}`;
+var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var PLAIN_OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+var repoSpelling = (repo) => {
+  if (repo === null || repo === "") return REPO;
+  if (typeof repo !== "string") return repo;
+  if (repo.toLowerCase() === REPO.toLowerCase()) return REPO;
+  return PLAIN_OWNER_NAME.test(repo) ? repo.toLowerCase() : repo;
+};
+var decisionKey = ({ repo = REPO, pr, branch }) => {
+  const r = repoSpelling(repo);
+  return pr !== void 0 && pr !== null ? `${r}#${pr}` : `${r}@${branch}`;
+};
 var LOG_MAX_BYTES = 5 * 1024 * 1024;
 var empty = () => ({ version: 1, offers: {}, decisions: {}, misses: {} });
 var idOf = ({ step, key, head }) => `${step}
@@ -1141,6 +1183,12 @@ function prune(store, now) {
       if (!(now - Date.parse(row?.at) <= MAX_AGE_MS)) delete group[id];
     }
   }
+  if (isPlain(store.carries)) {
+    for (const [id, row] of Object.entries(store.carries)) {
+      if (!(now - Date.parse(row?.carriedAt) <= 24 * 3600 * 1e3)) delete store.carries[id];
+    }
+    if (Object.keys(store.carries).length === 0) delete store.carries;
+  }
 }
 function readStoreStrict(file) {
   let text;
@@ -1158,10 +1206,10 @@ function readStoreStrict(file) {
     return { unreadable: true };
   }
 }
-function update(fn, { strict = false } = {}) {
+function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
-  mkdirSync3(path.dirname(file), { recursive: true });
-  const locked = withLock(file, {}, () => {
+  mkdirSync3(path2.dirname(file), { recursive: true });
+  const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
     let store;
     if (strict) {
       const read = readStoreStrict(file);
@@ -1186,7 +1234,7 @@ function capCentsOfLabel(label) {
   const cents = m ? Math.round(Number(m[1]) * 100) : 0;
   return cents > 0 ? cents : null;
 }
-function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false }) {
+function decisionUse({ step, key, head, label, at, check, returnRow = false, paidRound = false, landRow = false }) {
   if (!STEPS.includes(step) || !isText(key) || !isText(head)) return { ok: false, reason: "no-decision" };
   return update((store) => {
     const id = idOf({ step, key, head });
@@ -1199,8 +1247,28 @@ function decisionUse({ step, key, head, label, at, check, returnRow = false, pai
     delete store.misses[id];
     if (!row) return { ok: false, reason: "no-decision" };
     const paid = paidRound === true ? paidRowFrom(store, { key, head, row }) : null;
-    return { ok: true, ...returnRow === true ? { row: stampedRow(row) } : {}, ...paid ? { paid } : {} };
+    const land = landRow === true ? landRowFrom(store, { key, head, row }) : null;
+    if (step === "review" && landRow !== true) {
+      const landId = idOf({ step: "land", key, head });
+      if (store.decisions[landId]?.label === LAND_PICK_LABEL) delete store.decisions[landId];
+    }
+    return { ok: true, ...returnRow === true ? { row: stampedRow(row) } : {}, ...paid ? { paid } : {}, ...land ? { land } : {} };
   });
+}
+var LAND_PICK_LABEL = "Land when READY (from the review pick)";
+function landRowFrom(store, { key, head, row }) {
+  const stamp = stampedRow(row);
+  if (!isText(stamp.tapAt) || !isText(stamp.entry)) return { ok: false, reason: "no-stamp: the tap has no tap time or entry point" };
+  const landId = idOf({ step: "land", key, head });
+  const older = store.decisions[landId];
+  if (older && older.label !== LAND_PICK_LABEL && /^Land (?:now|when READY)\b/.test(String(older.label))) return { ok: true, kept: true };
+  if (older && older.label !== LAND_PICK_LABEL) {
+    const olderMs = Date.parse(older.tapAt ?? older.at);
+    const pickMs = Date.parse(stamp.tapAt);
+    if (!(pickMs > olderMs)) return { ok: false, reason: "refused-later: a Land refusal at this head is newer than the pick tap" };
+  }
+  store.decisions[landId] = { label: LAND_PICK_LABEL, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
+  return { ok: true };
 }
 function paidRowFrom(store, { key, head, row }) {
   const stamp = stampedRow(row);
@@ -1209,6 +1277,8 @@ function paidRowFrom(store, { key, head, row }) {
   store.decisions[idOf({ step: "paid-round", key, head })] = { label: stamp.label, at: (/* @__PURE__ */ new Date()).toISOString(), tapAt: stamp.tapAt, entry: stamp.entry, tree: null, nonce: null };
   return { ok: true };
 }
+var CARRY_STEPS = Object.freeze(["review", "land"]);
+var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 
 // src/shared/decisions-store.ts
 var decisionRead2 = decisionRead;
@@ -1248,13 +1318,80 @@ function overrideLocked(input, env = process.env) {
 }
 var OVERRIDE_IGNORED_NOTE = "A typed SKIP_ override is ignored in an unattended or bypass run. Ask Dave to run it, or leave bypass mode.";
 
+// src/shared/guard-deadline.ts
+import { writeSync as writeSync2 } from "fs";
+import { Script } from "vm";
+var GUARD_DEADLINE_MS = {
+  "destructive-command-guard": 45e3,
+  "pre-pr-gate": 12e3,
+  "file-claims": 7e3,
+  "commit-preflight": 3500,
+  "dc-config-guard": 3500,
+  "explore-to-scout": 3500,
+  "no-haiku-enforcer": 3500,
+  "plan-mode-approval-gate": 3500,
+  "rule-router": 3500,
+  "scan-scope-guard": 3500
+};
+function leftMs(guard) {
+  return Math.max(0, Math.floor(GUARD_DEADLINE_MS[guard] - process.uptime() * 1e3));
+}
+function lateReason(guard, decision = "deny") {
+  const lead = decision === "deny" ? "BLOCKED" : "CHECK NOT FINISHED";
+  return `${lead} (${guard}): the check did not finish inside its time limit of ${GUARD_DEADLINE_MS[guard] / 1e3} s, so this call is not cleared. A busy machine can cause it. Run it again.`;
+}
+function answerLate(guard, input, decision) {
+  const chosen = decision ?? (overrideLocked(input ?? {}) ? "deny" : "ask");
+  writeSync2(1, `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: chosen, permissionDecisionReason: lateReason(guard, chosen) } })}
+`);
+  logGuardDecision(guard, { session_id: input?.session_id, tool_name: input?.tool_name, tool: input?.tool, agent_id: input?.agent_id }, chosen, "time limit");
+  process.exit(0);
+}
+var SLOT = "__ccv3GuardRun";
+var script;
+function checkInTime(ms, work) {
+  const slots = globalThis;
+  const before = slots[SLOT];
+  let out = null;
+  slots[SLOT] = () => {
+    out = { value: work() };
+  };
+  script ??= new Script(`globalThis.${SLOT}()`);
+  try {
+    script.runInThisContext({ timeout: Math.max(1, Math.floor(ms)) });
+  } catch (err) {
+    if (err?.code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw err;
+  } finally {
+    slots[SLOT] = before;
+  }
+  return out;
+}
+function decideInTime(guard, work, late) {
+  const ms = leftMs(guard);
+  if (ms < 1) return late();
+  const real = console.log;
+  const held = [];
+  console.log = (...args) => {
+    held.push(args);
+  };
+  let done = null;
+  try {
+    done = checkInTime(ms, work);
+  } finally {
+    console.log = real;
+    for (const args of held) real(...args);
+  }
+  if (!done && held.length === 0) late();
+}
+
 // src/pre-pr-gate.ts
 var STAMP_REL = ".claude/cache/pre-pr/stamp.json";
 var PATHWAY_REL = ".claude/cache/pre-pr/pathway.json";
 var CONFIG_REL2 = "review-router.config.json";
 var MAX_STAMP_AGE_MS = 24 * 36e5;
-var FUTURE_SLACK_MS = 5 * 6e4;
+var FUTURE_SLACK_MS2 = 5 * 6e4;
 var GIT_TIMEOUT_MS = 2e3;
+var HOOK_DEADLINE = "HOOK_DEADLINE";
 var ALLOWED_SKIP_REASONS = /* @__PURE__ */ new Set(["cli-missing", "cli-cap"]);
 var DC = "mcp__plugin_desktop-commander_desktop-commander__";
 var COMMAND_TOOLS2 = /* @__PURE__ */ new Set(["Bash", "PowerShell", `${DC}start_process`, `${DC}interact_with_process`]);
@@ -1398,8 +1535,8 @@ function bodyFilesOf(command) {
   return sources.flatMap((re) => [...command.matchAll(new RegExp(re.source, "g"))].map((m) => m.slice(1).find((g) => g !== void 0) ?? ""));
 }
 function bodyFileOf(command) {
-  const path2 = bodyFilesOf(command)[0];
-  return path2 !== void 0 && path2 !== "-" ? path2 : null;
+  const path3 = bodyFilesOf(command)[0];
+  return path3 !== void 0 && path3 !== "-" ? path3 : null;
 }
 var OPEN_HEAD = /^\s*gh\s+(?:pr\s+create|api)(?=\s|$)/i;
 var bodyViewOf = (command, tool) => blankInertQuotesAround(command, tool, OPEN_HEAD);
@@ -1453,6 +1590,7 @@ function isCcv3Dir(deps, dir) {
     return isCcv3Checkout(deps, dir);
   } catch (err) {
     if (err?.code === CD_UNEXPANDED) throw err;
+    if (err?.code === HOOK_DEADLINE) throw err;
     return false;
   }
 }
@@ -1462,13 +1600,13 @@ function stampRoots(deps, dir, root, branch) {
   const r = deps.git(dir, ["worktree", "list", "--porcelain"]);
   if (r.status !== 0) return roots;
   for (const block of r.stdout.split(/\r?\n\r?\n/)) {
-    const path2 = /^worktree (.+)$/m.exec(block)?.[1];
+    const path3 = /^worktree (.+)$/m.exec(block)?.[1];
     const ref = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
-    if (path2 && ref === branch && !roots.includes(path2.trim())) roots.push(path2.trim());
+    if (path3 && ref === branch && !roots.includes(path3.trim())) roots.push(path3.trim());
   }
   return roots;
 }
-function stampProblem(raw, head, now, body, flagDecided = () => false) {
+function stampProblem(raw, head, now, body, flagDecided = () => false, voidRaw = null) {
   if (raw === null) return "no stamp. The pre-PR check has not passed in this checkout";
   let s;
   try {
@@ -1482,7 +1620,18 @@ function stampProblem(raw, head, now, body, flagDecided = () => false) {
   if (!Number.isFinite(at)) return "the stamp has no valid time";
   if (o.head.toLowerCase() !== head.toLowerCase()) return `the stamp is for commit ${o.head.slice(0, 7)}, the head being opened is ${head.slice(0, 7)}`;
   if (now - at > MAX_STAMP_AGE_MS) return "the stamp is older than 24 hours";
-  if (at - now > FUTURE_SLACK_MS) return "the stamp time is in the future";
+  if (at - now > FUTURE_SLACK_MS2) return "the stamp time is in the future";
+  if (voidRaw !== null) {
+    let markerAt = Number.NaN;
+    let isMarker = true;
+    try {
+      const m = JSON.parse(voidRaw);
+      if (m === null || typeof m !== "object" || m.void !== true) isMarker = false;
+      else markerAt = Date.parse(String(m.at));
+    } catch {
+    }
+    if (isMarker && (!Number.isFinite(markerAt) || !(at > markerAt))) return "the stamp was voided by a pre-pr run that could not take the stamp lock (stamp.void). Run pre-pr.mjs again";
+  }
   const reason = String(o.cr_skip_reason);
   const waitKnown = reason === "rate-limited" && typeof o.cr_retry_minutes === "number" && o.cr_retry_minutes > 0;
   const capEarned = reason === "cap" && (typeof o.cr_finished_runs === "number" && o.cr_finished_runs >= 1 || Number.isInteger(o.cr_partial_earned) && o.cr_partial_earned >= 1);
@@ -1675,7 +1824,7 @@ function stampDenyIn(command, deps, ctx, dir) {
       }
       return false;
     };
-    return { problem: stampProblem(deps.readFile(join5(r, STAMP_REL)), head, deps.now(), body, decided), relied };
+    return { problem: stampProblem(deps.readFile(join5(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join5(r, STAMP_REL)}.void`)), relied };
   });
   const passed = checks.find((c) => c.problem === null);
   if (!passed) return rule("stamp", checks[0]?.problem ?? "no stamp");
@@ -1724,6 +1873,24 @@ function errorContext(err, input) {
   const cwd = input?.cwd;
   return { ...typeof code === "string" && code ? { code } : {}, ...typeof cwd === "string" && cwd ? { cwd } : {} };
 }
+function isGatedCall(input, seen, tool) {
+  return isPrOpenCommand(seen) || ["bash", "pwsh"].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? s : shellOf(input)))));
+}
+var LATE_CHECK_MS = 1e3;
+function answerAtDeadline(raw) {
+  let input = {};
+  const gated = checkInTime(LATE_CHECK_MS, () => {
+    try {
+      input = JSON.parse(raw.trim() || "{}");
+      const tool = input.tool_name || input.tool || "";
+      return COMMAND_TOOLS2.has(tool) && isGatedCall(input, blankInertQuotes(commandOf(input), tool), tool);
+    } catch {
+      return isPrOpenCommand(raw);
+    }
+  });
+  if (gated === null || gated.value) answerLate("pre-pr-gate", input, "deny");
+  console.log("{}");
+}
 function handle(raw, deps) {
   let input = {};
   let command = "";
@@ -1749,7 +1916,7 @@ The stamp comes from: ${RUN}`;
     command = commandOf(input);
     const seen = blankInertQuotes(command, tool);
     create = isPrOpenCommand(seen);
-    gated = create || ["bash", "pwsh"].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? s : shellOf(input)))));
+    gated = create || isGatedCall(input, seen, tool);
     const d = decide(input, deps);
     if (d.action === "override") logGuardDecision(HOOK, input, "override", "SKIP_PRE_PR_GATE", { command });
     if (d.action === "deny" && d.overrideIgnored) logGuardDecision(HOOK, input, "warn", "override-ignored: SKIP_PRE_PR_GATE", { command });
@@ -1811,17 +1978,17 @@ var GIT_FIX = "Fix: install Git for Windows (https://git-scm.com/download/win) o
 function gitNotFound(detail) {
   return Object.assign(new Error(`git not found on PATH: ${detail}. ${GIT_FIX}`), { code: GIT_NOT_FOUND });
 }
-function runnableFile(path2, platform = process.platform) {
+function runnableFile(path3, platform = process.platform) {
   try {
-    if (!statSync3(path2).isFile()) return false;
-    if (platform !== "win32") accessSync(path2, constants.X_OK);
+    if (!statSync3(path3).isFile()) return false;
+    if (platform !== "win32") accessSync(path3, constants.X_OK);
     return true;
   } catch {
     return false;
   }
 }
 function resolveGit(env = process.env, exists, platform = process.platform) {
-  exists ??= (path2) => runnableFile(path2, platform);
+  exists ??= (path3) => runnableFile(path3, platform);
   const win = platform === "win32";
   const p = win ? win32 : posix;
   const exe = win ? "git.exe" : "git";
@@ -1842,15 +2009,19 @@ function resolveGit(env = process.env, exists, platform = process.platform) {
     }
   }) ?? null;
 }
-function makeGit(spawn = spawnSync, env = process.env, gitPath) {
+function makeGit2(spawn = spawnSync, env = process.env, gitPath, left) {
   const asked = Number(env.PRE_PR_GATE_GIT_TIMEOUT_MS);
   const timeout = Number.isFinite(asked) && asked > GIT_TIMEOUT_MS ? asked : GIT_TIMEOUT_MS;
   let resolved = gitPath;
   return (cwd, args) => {
     if (resolved === void 0) resolved = resolveGit(env);
     if (resolved === null) throw gitNotFound("no git program in PATH or in the standard install folders");
-    const r = spawn(resolved, args, { cwd, encoding: "utf8", timeout, windowsHide: true });
+    const late = () => Object.assign(new Error(`the time limit of the hook passed before git ${args[0] ?? ""} could answer`), { code: HOOK_DEADLINE });
+    const ms = left ? Math.min(timeout, left()) : timeout;
+    if (ms < 1) throw late();
+    const r = spawn(resolved, args, { cwd, encoding: "utf8", timeout: ms, windowsHide: true });
     if (r.error) {
+      if (left && left() < 1) throw late();
       if (r.error.code === "ENOENT") {
         if (!existsSync3(resolved)) throw gitNotFound(r.error.message);
         if (!existsSync3(cwd)) throw Object.assign(new Error(`directory not found: ${cwd}`), { code: DIR_NOT_FOUND });
@@ -1878,7 +2049,7 @@ function makeErrorLogger(env = process.env) {
 }
 function realDeps() {
   return {
-    git: makeGit(),
+    git: makeGit2(void 0, process.env, void 0, () => leftMs("pre-pr-gate")),
     readFile: (p) => {
       try {
         return readFileSync4(p, "utf8");
@@ -1896,7 +2067,18 @@ function realDeps() {
 async function main2() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  console.log(handle(Buffer.concat(chunks).toString("utf-8"), realDeps()));
+  const raw = Buffer.concat(chunks).toString("utf-8");
+  const deps = realDeps();
+  const use = deps.decisionUse;
+  let tapUsed = false;
+  if (use) {
+    deps.decisionUse = (args) => {
+      const used = use(args);
+      if (used?.ok === true) tapUsed = true;
+      return used;
+    };
+  }
+  decideInTime("pre-pr-gate", () => console.log(handle(raw, deps)), () => tapUsed ? console.log("{}") : answerAtDeadline(raw));
 }
 if (!process.env.VITEST) {
   main2().catch((err) => {
@@ -1924,7 +2106,7 @@ export {
   headBranchOf,
   isCcv3Remote,
   makeErrorLogger,
-  makeGit,
+  makeGit2 as makeGit,
   namedRepo,
   resolveGit,
   runnableFile

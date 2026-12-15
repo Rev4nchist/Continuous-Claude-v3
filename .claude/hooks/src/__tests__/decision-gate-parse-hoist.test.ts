@@ -10,6 +10,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { withParsed, type Deps } from '../decision-gate.js';
+import { parserState } from './helpers/parser-state.js';
 
 vi.setConfig({ testTimeout: 60000 });
 const DC = 'mcp__plugin_desktop-commander_desktop-commander__';
@@ -54,6 +55,6 @@ describe('withParsed (step 1 of the PR B port)', () => {
   });
   it('H5: a Desktop Commander start_process text is parsed as both dialects', async () => {
     const d = await withParsed(payload(`${DC}start_process`, `git ${P} fork feat/x`), base);
-    expect(Object.keys(d.parsed?.byDialect ?? {}).sort()).toEqual(['bash', 'pwsh']);
+    expect(Object.keys(d.parsed?.byDialect ?? {}).sort(), parserState(d)).toEqual(['bash', 'pwsh']);
   });
 });

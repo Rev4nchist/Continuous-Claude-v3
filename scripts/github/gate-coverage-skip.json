@@ -90,6 +90,14 @@
       "reason": "needs a running app (apps/agentic-os/playwright.config.ts: server and database); CI and pre-pr run only the pure config; run through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs"
     },
     {
+      "path": "apps/agentic-os/e2e/keel.spec.ts",
+      "reason": "needs a running app (apps/agentic-os/playwright.config.ts: server and database); CI and pre-pr run only the pure config; run through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs"
+    },
+    {
+      "path": "apps/agentic-os/e2e/keel-recovery.spec.ts",
+      "reason": "needs a running app (apps/agentic-os/playwright.config.ts: server and database); CI and pre-pr run only the pure config; run through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs"
+    },
+    {
       "path": "apps/agentic-os/e2e/seat-compacts-db.spec.ts",
       "reason": "needs a running app (apps/agentic-os/playwright.config.ts: server and database); CI and pre-pr run only the pure config; run through the scratch harness apps/agentic-os/e2e/harness/run-scratch.mjs"
     },
@@ -384,6 +392,10 @@
   ],
   "ciGaps": [
     {
+      "path": "scripts/update-blocklist.test.mjs",
+      "reason": "pre-pr gate test-scripts only; CI has no step, and its Linux result is not known (card blocklist-pypi-gap)"
+    },
+    {
       "path": ".claude/plugins/ccv3-mods/tests/**",
       "reason": "plugin tests: pre-pr runs them through scripts/mods/validate-mods.mjs (claude plugin test); CI has no claude binary and no step. Open item: plugin tests in CI."
     },
@@ -416,12 +428,12 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
-      "path": "scripts/checks/parser-fixtures.test.mjs",
+      "path": "scripts/checks/typecheck-changed.test.mjs",
       "reason": "pre-pr gate only; CI has no step"
     },
     {
-      "path": "scripts/checks/typecheck-changed.test.mjs",
-      "reason": "pre-pr gate only; CI has no step"
+      "path": "scripts/coordination/fleet-load-probe.test.mjs",
+      "reason": "pre-pr gate only, like its coordination neighbours; CI has no step (card fleet-load-probe)"
     },
     {
       "path": "scripts/coordination/comms-pairing.test.mjs",
@@ -966,6 +978,10 @@
     {
       "path": "scripts/github/pr-checkpoint-repo.test.mjs",
       "reason": "pre-pr gate github-tests only; CI has no step; the file was run alone at the head (card decision-gate-origin-repo-aware)"
+    },
+    {
+      "path": "scripts/github/cr-early.test.mjs",
+      "reason": "pre-pr gate github-tests only; CI has no step (card prepr-cli-early)"
     }
   ],
   "deadGates": []

@@ -120,7 +120,7 @@ function deps(over: { stamp?: string | null; remotes?: string; gitFail?: boolean
   };
 }
 
-const input = (command: string, extra: Record<string, unknown> = {}) => ({ tool_name: 'Bash', tool_input: { command }, cwd: ROOT, ...extra });
+const input = (command: string, extra: Record<string, unknown> = {}) => ({ session_id: 'test-session', tool_name: 'Bash', tool_input: { command }, cwd: ROOT, ...extra });
 
 // Every create names the default body file: the hook allows a create only when it can hash the body.
 const CREATE = [
@@ -322,6 +322,25 @@ describe('D: the stamp decides', () => {
     expect(decide(input(CREATE[0]), deps({ stamp: stampJson({ at: at(-60_000) }) })).action).toBe('allow');
   });
 
+  it('D4v: a stamp.void marker newer than the stamp denies; an older one, none, or a file that is no marker allows; an unparsable marker denies (counsel T4)', () => {
+    // Breaks when: the hook ignores the marker (an old stamp stands after a pre-pr run could not take the stamp lock), or reads the stamp text as a marker.
+    const stampAt = NOW - 3_600_000;
+    const withMarker = (marker: string | null): Deps => {
+      const base = deps({ stamp: stampJson() });
+      return { ...base, readFile: (p) => (p.replace(/\\/g, '/').endsWith('/stamp.json.void') ? marker : base.readFile(p)) };
+    };
+    const verdict = (marker: string | null) => decide(input(CREATE[0]), withMarker(marker));
+    expect(verdict(null).action).toBe('allow');
+    const newer = verdict(JSON.stringify({ void: true, at: new Date(stampAt + 1000).toISOString() }));
+    expect(newer.action).toBe('deny');
+    expect((newer as { reason: string }).reason).toMatch(/stamp\.void/);
+    expect(verdict(JSON.stringify({ void: true, at: new Date(stampAt).toISOString() })).action, 'equal is not newer: voided').toBe('deny');
+    expect(verdict(JSON.stringify({ void: true, at: new Date(stampAt - 1000).toISOString() })).action).toBe('allow');
+    expect(verdict('{torn').action, 'an unparsable marker voids').toBe('deny');
+    expect(verdict(JSON.stringify({ void: true, at: 'yesterday' })).action, 'a marker with no usable time voids').toBe('deny');
+    expect(verdict(stampJson()).action, 'a parsable file that does not say void:true is no marker').toBe('allow');
+  });
+
   it('D5: a malformed stamp is a deny, not a crash and not an allow', () => {
     for (const s of ['{not json', '[]', 'null', '"x"', stampJson({ head: 5 }), stampJson({ head: '' }), stampJson({ at: 'yesterday' }), stampJson({ at: undefined }), JSON.stringify({ branch: 'x' })]) {
       const d = decide(input(CREATE[0]), deps({ stamp: s }));
@@ -346,7 +365,7 @@ describe('D: the stamp decides', () => {
     const seen: string[] = [];
     const d = deps({ stamp: stampJson() });
     // PR B: a non-draft create also reads review-router.config.json (the warn or enforce switch). This test is about where the STAMP is read.
-    const spy: Deps = { ...d, readFile: (p) => { if (p === DEFAULT_BODY_PATH) return DEFAULT_BODY_TEXT; if (p.endsWith('review-router.config.json')) return WARN_CONFIG[join(ROOT, 'review-router.config.json')]; seen.push(p.replace(/\\/g, '/')); return stampJson(); } };
+    const spy: Deps = { ...d, readFile: (p) => { if (p === DEFAULT_BODY_PATH) return DEFAULT_BODY_TEXT; if (p.endsWith('review-router.config.json')) return WARN_CONFIG[join(ROOT, 'review-router.config.json')]; if (!p.endsWith('.void')) seen.push(p.replace(/\\/g, '/')); return stampJson(); } }; // the void marker read (counsel T4) is not a stamp read
     decide(input(CREATE[0]), spy);
     expect(seen).toEqual([`${ROOT}/${STAMP_REL}`]);
     seen.length = 0;
@@ -2433,14 +2452,14 @@ describe.skipIf(process.platform !== 'win32')('pre-pr-gate: Git Bash /c/ paths',
   it('a cd to /c/Users/... resolves to C:/Users/... before the stamp and the checkout are read', () => {
     const seen: string[] = [];
     const d = deps({ stamp: stampJson() });
-    const spy: Deps = { ...d, readFile: (p) => { if (p === DEFAULT_BODY_PATH) return DEFAULT_BODY_TEXT; if (p.endsWith('review-router.config.json')) return WARN_CONFIG[join(ROOT, 'review-router.config.json')]; seen.push(p.replace(/\\/g, '/')); return stampJson(); } };
+    const spy: Deps = { ...d, readFile: (p) => { if (p === DEFAULT_BODY_PATH) return DEFAULT_BODY_TEXT; if (p.endsWith('review-router.config.json')) return WARN_CONFIG[join(ROOT, 'review-router.config.json')]; if (!p.endsWith('.void')) seen.push(p.replace(/\\/g, '/')); return stampJson(); } }; // the void marker read (counsel T4) is not a stamp read
     decide(input(`cd /c/Users/dkhay/work && ${CREATE[0]}`), spy);
     // A Windows drive letter is case-insensitive: compare lower case.
     expect(seen.map((p) => p.toLowerCase())).toEqual([`c:/users/dkhay/work/${STAMP_REL}`]);
   });
   it('a PowerShell cd /c/... and a PowerShell body at /c/... keep the path as written (PowerShell reads it from the drive root)', () => {
     const seen: string[] = [];
-    const spy: Deps = { ...deps({ stamp: stampJson() }), readFile: (p) => { if (p === DEFAULT_BODY_PATH) return DEFAULT_BODY_TEXT; if (p.endsWith('review-router.config.json')) return WARN_CONFIG[join(ROOT, 'review-router.config.json')]; seen.push(p.replace(/\\/g, '/')); return stampJson(); } };
+    const spy: Deps = { ...deps({ stamp: stampJson() }), readFile: (p) => { if (p === DEFAULT_BODY_PATH) return DEFAULT_BODY_TEXT; if (p.endsWith('review-router.config.json')) return WARN_CONFIG[join(ROOT, 'review-router.config.json')]; if (!p.endsWith('.void')) seen.push(p.replace(/\\/g, '/')); return stampJson(); } }; // the void marker read (counsel T4) is not a stamp read
     // `&&`, not `;`: a cd joined by `;` can fail, so the cwd stamp is read too (the W rows). This test is about the path of the cd folder.
     decide(input(`Set-Location /c/Users/dkhay/work && ${CREATE[0]}`, { tool_name: 'PowerShell' }), spy);
     expect(seen.map((p) => p.toLowerCase())).toEqual([`/c/users/dkhay/work/${STAMP_REL}`]);
@@ -2458,7 +2477,7 @@ describe.skipIf(process.platform !== 'win32')('pre-pr-gate: Git Bash /c/ paths',
   });
   it('a cd to a multi-letter first folder such as /other/ is left alone', () => {
     const seen: string[] = [];
-    const spy: Deps = { ...deps({ stamp: stampJson() }), readFile: (p) => { if (p === DEFAULT_BODY_PATH) return DEFAULT_BODY_TEXT; if (p.endsWith('review-router.config.json')) return WARN_CONFIG[join(ROOT, 'review-router.config.json')]; seen.push(p.replace(/\\/g, '/')); return stampJson(); } };
+    const spy: Deps = { ...deps({ stamp: stampJson() }), readFile: (p) => { if (p === DEFAULT_BODY_PATH) return DEFAULT_BODY_TEXT; if (p.endsWith('review-router.config.json')) return WARN_CONFIG[join(ROOT, 'review-router.config.json')]; if (!p.endsWith('.void')) seen.push(p.replace(/\\/g, '/')); return stampJson(); } }; // the void marker read (counsel T4) is not a stamp read
     decide(input(`cd /other/checkout && ${CREATE[0]}`), spy);
     expect(seen).toEqual([`/other/checkout/${STAMP_REL}`]);
   });

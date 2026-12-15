@@ -185,6 +185,15 @@ function maskError(err) {
   }
 }
 var round1 = (n) => Math.round(n * 10) / 10;
+var cpuField = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? round1(n) : null;
+function cpuUsageMs(read = () => process.cpuUsage()) {
+  try {
+    const u = read();
+    return { cpuUserMs: cpuField(u.user / 1e3), cpuSysMs: cpuField(u.system / 1e3) };
+  } catch {
+    return { cpuUserMs: null, cpuSysMs: null };
+  }
+}
 function buildRow(i) {
   return {
     ts: i.ts.toISOString(),
@@ -198,7 +207,9 @@ function buildRow(i) {
     sessionId: i.sessionId,
     out: i.out,
     error: i.error,
-    source: i.source
+    source: i.source,
+    cpuUserMs: cpuField(i.cpuUserMs),
+    cpuSysMs: cpuField(i.cpuSysMs)
   };
 }
 var DAY_FILE = /^hook-trace-(\d{4}-\d{2}-\d{2})\.(?:jsonl|dropped)$/;
@@ -347,7 +358,9 @@ function bootTrace(env = process.env, _bootCall) {
           sessionId: f.sessionId,
           out: classifyOut(stdoutText),
           error: errText,
-          source: traceSource(env, process.argv[1])
+          source: traceSource(env, process.argv[1]),
+          // Read in the exit handler, as the last step before the row: the number covers the whole run. A failed read gives two nulls and the row is still written.
+          ...cpuUsageMs()
         });
         appendTraceRow(row, { dir: traceDir(env) });
       } catch {
@@ -368,12 +381,13 @@ import { join as join2 } from "path";
 import { appendFileSync, closeSync as closeSync2, existsSync, mkdirSync, openSync as openSync2, readFileSync as readFileSync2, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync2, writeFileSync } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import os from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 
 // ../../scripts/github/lib/file-lock.mjs
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 var MUTEX_STALE_MS = 2e3;
+var HELD_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES"]);
 var sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 var readLock = (lock) => {
   try {
@@ -400,8 +414,8 @@ function staleContent(lock, lockStaleMs) {
   const pid = Number.parseInt(content.split(" ")[0], 10);
   return pidAlive(pid) ? null : content;
 }
-function createExclusive(path2, token) {
-  const fd = openSync(path2, "wx");
+function createExclusive(path3, token) {
+  const fd = openSync(path3, "wx");
   try {
     writeSync(fd, token);
   } finally {
@@ -436,19 +450,24 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
   const lock = `${file}.lock`;
   const token = `${process.pid} ${randomUUID()}`;
   const began = Date.now();
+  let seen = false;
   for (; ; ) {
     try {
       createExclusive(lock, token);
       break;
     } catch (err) {
-      if (err.code !== "EEXIST") throw err;
+      if (!HELD_CODES.has(err.code)) throw err;
+      seen ||= err.code === "EEXIST";
       let taken = false;
       try {
         taken = staleContent(lock, lockStaleMs) !== null && takeOver(lock, lockStaleMs);
       } catch {
       }
       if (taken) continue;
-      if (Date.now() - began >= lockWaitMs) return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      if (Date.now() - began >= lockWaitMs) {
+        if (!seen && readLock(lock) === null) throw err;
+        return { ok: false, reason: "lock", detail: `the lock ${lock} is held by another session` };
+      }
       sleepSync(25);
     }
   }
@@ -461,6 +480,19 @@ function withLock(file, { lockWaitMs = 5e3, lockStaleMs = 3e4 } = {}, fn) {
     }
   }
 }
+
+// ../../scripts/github/lib/stamp-keep-git.mjs
+var NULL_FILE = process.platform === "win32" ? "NUL" : "/dev/null";
+
+// ../../scripts/github/lib/stamp-keep.mjs
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+var HERE = path.dirname(fileURLToPath(import.meta.url));
+var SCRIPT_ROOT = path.resolve(HERE, "..", "..", "..");
+var STAMP_MAX_AGE_MS = 24 * 3600 * 1e3;
+var FUTURE_SLACK_MS = 5 * 60 * 1e3;
+var require2 = createRequire(import.meta.url);
 
 // ../../scripts/github/lib/decisions.mjs
 var DECISIONS_ENV = "CCV3_DECISIONS_FILE";
@@ -476,12 +508,12 @@ var accountHome = () => {
     return os.homedir();
   }
 };
-var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
+var decisionsPath = (env = process.env) => env[DECISIONS_ENV] || path2.join(accountHome(), ".claude", "state", "ccv3-mods", "decisions.json");
 var DECISION_LOG_ENV = "CCV3_DECISION_LOG_FILE";
 var DECISION_LOG_MAX_ENV = "CCV3_DECISION_LOG_MAX_BYTES";
 var LOG_MAX_BYTES = 5 * 1024 * 1024;
 var LOG_VERSION = 1;
-var decisionLogPath = (env = process.env) => env[DECISION_LOG_ENV] || path.join(path.dirname(decisionsPath(env)), "decision-log.jsonl");
+var decisionLogPath = (env = process.env) => env[DECISION_LOG_ENV] || path2.join(path2.dirname(decisionsPath(env)), "decision-log.jsonl");
 var logMaxBytes = (env = process.env) => {
   const n = Number(env[DECISION_LOG_MAX_ENV]);
   return Number.isInteger(n) && n > 0 ? n : LOG_MAX_BYTES;
@@ -497,7 +529,7 @@ function cleanAudit(audit) {
 }
 var archiveStamp = (now = /* @__PURE__ */ new Date()) => now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 function archivePath(file) {
-  const base = path.join(path.dirname(file), path.basename(file, ".jsonl"));
+  const base = path2.join(path2.dirname(file), path2.basename(file, ".jsonl"));
   const stamp = archiveStamp();
   let candidate = `${base}.${stamp}.jsonl`;
   for (let n = 1; existsSync(candidate); n += 1) candidate = `${base}.${stamp}-${n}.jsonl`;
@@ -515,7 +547,7 @@ var endsWithLf = (file, size) => {
 };
 function appendLogLine(file, line, env = process.env) {
   try {
-    mkdirSync(path.dirname(file), { recursive: true });
+    mkdirSync(path2.dirname(file), { recursive: true });
     const done = withLock(file, {}, () => {
       let size = 0;
       try {
@@ -575,6 +607,12 @@ function prune(store, now) {
       if (!(now - Date.parse(row?.at) <= MAX_AGE_MS)) delete group[id];
     }
   }
+  if (isPlain(store.carries)) {
+    for (const [id, row] of Object.entries(store.carries)) {
+      if (!(now - Date.parse(row?.carriedAt) <= 24 * 3600 * 1e3)) delete store.carries[id];
+    }
+    if (Object.keys(store.carries).length === 0) delete store.carries;
+  }
 }
 function readStoreStrict(file) {
   let text;
@@ -592,10 +630,10 @@ function readStoreStrict(file) {
     return { unreadable: true };
   }
 }
-function update(fn, { strict = false } = {}) {
+function update(fn, { strict = false, lockWaitMs = null } = {}) {
   const file = decisionsPath();
-  mkdirSync(path.dirname(file), { recursive: true });
-  const locked = withLock(file, {}, () => {
+  mkdirSync(path2.dirname(file), { recursive: true });
+  const locked = withLock(file, lockWaitMs ? { lockWaitMs } : {}, () => {
     let store;
     if (strict) {
       const read = readStoreStrict(file);
@@ -656,6 +694,8 @@ function missBump({ step, key, head }) {
   });
   return r.ok === true ? r.count : MAX_REASKS + 1;
 }
+var CARRY_STEPS = Object.freeze(["review", "land"]);
+var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 function offerList() {
   return Object.values(readStore(decisionsPath()).offers).filter((o) => o?.open === true);
 }

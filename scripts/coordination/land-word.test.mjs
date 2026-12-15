@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { landWord } from './land-word.mjs';
+import { landWord, parseArgs } from './land-word.mjs';
 import { readRows, writeRow } from './seat-facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -43,7 +43,7 @@ function fixture(world = {}) {
     throw new Error(`unexpected gh call ${endpoint}`);
   };
   const run = (file, args) => {
-    calls.run.push({ file: path.basename(file), args });
+    calls.run.push({ file: path.basename(file), full: file, args });
     if (/land-decision/.test(file)) return { status: w.tap, stdout: w.tap === 0 ? 'LAND TAP OK' : 'no land tap for this head', stderr: '' };
     if (/send-word/.test(file)) {
       const f = args[args.indexOf('--file') + 1];
@@ -54,6 +54,8 @@ function fixture(world = {}) {
       if (w.sendStatus) return { status: w.sendStatus, stdout: `=== SEND-WORD TEXT (copy this into SendMessage, nothing else) ===\n${body}\n`, stderr: 'send-word: say failed for Builder; sent to nobody' };
       return { status: 0, stdout: `=== SEND-WORD TEXT (copy this into SendMessage, nothing else) ===\n${body}\n`, stderr: '' };
     }
+    // The review:none pick check (card land-precheck-none-pick). Default: it needs no record.
+    if (/land-none-check/.test(file)) return { status: w.noneStatus === undefined ? 0 : w.noneStatus, stdout: w.noneOut ?? 'land-none-check: PR #807 needs no record (band MID needs no record)', stderr: w.noneErr ?? '' };
     throw new Error(`unexpected child ${file}`);
   };
   const go = (head = GO_HEAD, lane = LANE) => writeRow({ kind: 'go', lane, head, files: ['a.mjs'], result: 'PASS', facts: {}, writer: 'seat' }, { env });
@@ -363,5 +365,122 @@ describe('command line', () => {
     assert.equal(a.status, 2);
     assert.match(a.stderr, /usage: node scripts\/coordination\/land-word.mjs/);
     assert.equal(run(['precheck']).status, 2);
+  });
+});
+
+// Card land-precheck-none-pick: the review:none pick check ran only inside the land step, after Dave's Land tap (7 stops since 12-01).
+// The precheck spawns the land-none-check.mjs entry (never an import of its core): exit 0 holds, exit 1 and any other exit are causes.
+const noneCalls = (f) => f.calls.run.filter((c) => c.file === 'land-none-check.mjs');
+const REFUSAL = 'REFUSED: PR #807 review:none at band HIGH has no record of a pick: the record is for head 21a84a4';
+
+describe('precheck: the review:none pick', () => {
+  const pre = (f, repo = REPO) => landWord({ mode: 'precheck', pr: 807, lane: LANE, repo }, f.deps);
+
+  test('N1 the entry is spawned with the PR, the repo and the PR head, and exit 0 passes', () => {
+    const f = fixture(); f.go();
+    const r = pre(f);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.deepEqual(noneCalls(f).map((c) => c.args), [['807', '--repo', REPO, '--head', GO_HEAD]]);
+  });
+
+  test('N2 exit 1 is a cause with the check line and the next step, and the row says FAIL', () => {
+    const f = fixture({ noneStatus: 1, noneOut: REFUSAL }); f.go();
+    const r = pre(f);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.match(text(r), /review:none pick check refused: .*record is for head 21a84a4/);
+    assert.match(text(r), /pr_checkpoint/);
+    assert.equal(readRows({ kind: 'land-precheck' }, { env: f.env })[0].row.result, 'FAIL');
+  });
+
+  test('N3 exit 2 and a spawn that dies fail closed', () => {
+    for (const noneStatus of [2, null]) {
+      const f = fixture({ noneStatus, noneOut: 'land-none-check: could not determine (gh read failed)' }); f.go();
+      const r = pre(f);
+      assert.equal(r.exitCode, 1, `${noneStatus}: ${text(r)}`);
+      assert.match(text(r), /review:none pick check could not decide/);
+    }
+  });
+
+  test('N4 a merged or closed PR is not checked', () => {
+    const f = fixture({ pull: { state: 'closed', merged: true, head: { sha: GO_HEAD } } }); f.go();
+    pre(f);
+    assert.deepEqual(noneCalls(f), []);
+  });
+
+  test('N5 a PR of another repo takes the CCv3 base for the band code', () => {
+    const f = fixture(); f.go();
+    pre(f, 'Rev4nchist/some-app');
+    assert.deepEqual(noneCalls(f)[0].args, ['807', '--repo', 'Rev4nchist/some-app', '--head', GO_HEAD, '--band-base', 'main']);
+  });
+
+  test('N6 go mode stops at a refused pick: no tap read, no land-go row', () => {
+    const f = fixture({ noneStatus: 1, noneOut: REFUSAL }); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO }, f.deps);
+    assert.equal(r.exitCode, 1, text(r));
+    assert.equal(f.calls.run.some((c) => /land-decision|send-word/.test(c.file)), false);
+    assert.equal(readRows({ kind: 'land-go' }, { env: f.env }).length, 0);
+  });
+
+  // CLI finding at a3eba0f: land-pr -IgnoreReview only warns on this check, so the seat go of such a land must not stop on it.
+  test('N7 a go with the seat waiver warns on a refused pick and goes on, and prints the check line', () => {
+    const f = fixture({ noneStatus: 1, noneOut: REFUSAL }); f.go();
+    const r = landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, ignoreReview: true }, f.deps);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(text(r), /WARN review:none pick check refused: .*record is for head 21a84a4/);
+    assert.equal(readRows({ kind: 'land-go' }, { env: f.env }).length, 1);
+  });
+});
+
+// Pre-slot review of b92a603b (critic 1 high and mediums, aegis 1 low).
+describe('precheck: the review:none pick, after the review pass', () => {
+  const run = (f, extra) => landWord({ mode: 'precheck', pr: 807, lane: LANE, repo: REPO, ...extra }, f.deps);
+  const goRun = (f, extra) => landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, ...extra }, f.deps);
+
+  test('N8 the entry of the primary checkout runs, so a card worktree behind main is not judged by its own band code', () => {
+    const f = fixture(); f.go();
+    run(f);
+    const git = spawnSync('git', ['-C', HERE, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+    assert.equal(path.resolve(noneCalls(f)[0].full), path.resolve(path.dirname(git.stdout.trim()), 'scripts', 'github', 'land-none-check.mjs'));
+  });
+
+  test('N9 a band-code refusal names the checkout, not a new pick; exit 1 with no REFUSED line is not a refusal', () => {
+    const code = fixture({ noneStatus: 1, noneOut: 'REFUSED: band code differs from the base branch: review-router.mjs' }); code.go();
+    const first = run(code);
+    assert.match(text(first), /checkout of main/);
+    assert.doesNotMatch(text(first), /pr_checkpoint/);
+    const crash = fixture({ noneStatus: 1, noneOut: '', noneErr: 'Error: Cannot find module' }); crash.go();
+    const second = run(crash);
+    assert.match(text(second), /could not decide \(exit 1\): Error: Cannot find module/);
+    assert.doesNotMatch(text(second), /pr_checkpoint/);
+  });
+
+  test('N10 the seat waiver only warns for every child exit, and the warning stays on a go that fails', () => {
+    for (const noneStatus of [1, 2, null]) {
+      const f = fixture({ noneStatus, noneOut: REFUSAL }); f.go();
+      const r = goRun(f, { ignoreReview: true });
+      assert.equal(r.exitCode, 0, `${noneStatus}: ${text(r)}`);
+      assert.equal(readRows({ kind: 'land-precheck' }, { env: f.env })[0].row.facts.warns.length, 1);
+    }
+    for (const world of [{ tap: 1 }, { sendRefused: true }]) {
+      const f = fixture({ noneStatus: 1, noneOut: REFUSAL, ...world }); f.go();
+      const r = goRun(f, { ignoreReview: true });
+      assert.equal(r.exitCode, 1, text(r));
+      assert.match(text(r), /WARN review:none pick check refused/, JSON.stringify(world));
+    }
+  });
+
+  test('N11 the waiver is a go option only, and --repo is owner/name', () => {
+    const base = ['--pr', '807', '--lane', LANE];
+    assert.equal(parseArgs(['go', ...base, '--ignore-review']).ignoreReview, true);
+    for (const mode of ['precheck', 'word']) assert.throws(() => parseArgs([mode, ...base, '--ignore-review']), /--ignore-review/, mode);
+    assert.throws(() => parseArgs(['precheck', ...base, '--repo', '--warn']), /--repo/);
+    const f = fixture({ noneStatus: 1, noneOut: REFUSAL }); f.go();
+    assert.equal(run(f, { ignoreReview: true }).exitCode, 1, 'precheck mode never takes the waiver');
+  });
+
+  test('N12 another letter case of the CCv3 repo takes no app base', () => {
+    const f = fixture(); f.go();
+    run(f, { repo: REPO.toLowerCase() });
+    assert.deepEqual(noneCalls(f)[0].args, ['807', '--repo', REPO.toLowerCase(), '--head', GO_HEAD]);
   });
 });
