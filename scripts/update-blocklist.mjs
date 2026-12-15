@@ -4,12 +4,14 @@
  *
  * Sources:
  *   A. GitHub Advisory API — type=malware, ecosystem=npm (confirmed malware)
- *   B. GitHub Advisory API — type=reviewed, ecosystem=pip, severity=critical
+ *   B. GitHub Advisory API — type=malware, ecosystem=pip (confirmed malware; GitHub says "pip", the list says "pypi")
+ * Reviewed (vulnerability) advisories are not read: the list has no version ranges, and the guard asks OSV.dev for those.
  *
  * Usage:
  *   node scripts/update-blocklist.mjs                     # Dry run — show what would change
  *   node scripts/update-blocklist.mjs --apply             # Write changes to malicious-packages.json
  *   node scripts/update-blocklist.mjs --apply --rebuild   # Write + rebuild hooks
+ *   node scripts/update-blocklist.mjs --apply --only pypi # Read and write one ecosystem (npm or pypi)
  *
  * Requires: gh CLI authenticated (gh auth status)
  */
@@ -29,6 +31,11 @@ const BLOCKLIST_PATH = resolve(__dirname, '../.claude/hooks/src/shared/malicious
 const args = process.argv.slice(2);
 const APPLY = args.includes('--apply');
 const REBUILD = args.includes('--rebuild');
+const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
+if (ONLY !== null && ONLY !== 'npm' && ONLY !== 'pypi') {
+  console.error('Error: --only takes npm or pypi');
+  process.exit(1);
+}
 
 // ---------------------------------------------------------------------------
 // GitHub Advisory API queries
@@ -75,7 +82,101 @@ let fetchWasCapped = false;
  * supply-chain guard actually needs -- instead of an arbitrary slice. Hitting
  * the cap is reported and is NOT treated as a clean run.
  */
-const MAX_PAGES = Number(process.env.BLOCKLIST_MAX_PAGES || 200);
+const pageCap = Number(process.env.BLOCKLIST_MAX_PAGES || 200);
+const MAX_PAGES = Number.isInteger(pageCap) && pageCap > 0 ? pageCap : 200;
+
+/** One gh call with retries. `parse` reads the trimmed output. Returns null when every try failed. */
+function ghFetch(command, page, { retries, timeoutMs }, parse) {
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      const result = execSync(command, {
+        encoding: 'utf-8',
+        maxBuffer: 50 * 1024 * 1024, // 50MB per page
+        timeout: timeoutMs,
+      });
+      return parse(result.trim());
+    } catch (err) {
+      const isBuffer = err.message?.includes('ENOBUFS') || err.message?.includes('maxBuffer');
+      const isTimeout = err.message?.includes('ETIMEDOUT') || err.killed;
+      const reason = isBuffer ? 'BUFFER_OVERFLOW' : isTimeout ? 'TIMEOUT' : err.message?.slice(0, 80);
+      console.error(`  Page ${page} attempt ${attempt}/${retries}: ${reason}`);
+      if (attempt < retries) {
+        sleepSync(attempt * 3000);
+      }
+    }
+  }
+  return null;
+}
+
+/** The output of `gh api -i`: status line and headers, a blank line, the JSON body. next is the Link rel="next" URL. */
+function readHeadersAndBody(text) {
+  const gap = /\r?\n\r?\n/.exec(text);
+  if (!gap) throw new Error('gh api -i gave no header block');
+  const linkLine = /^link:[^\n]*/im.exec(text.slice(0, gap.index))?.[0] ?? '';
+  const next = /<([^<>]*)>\s*;\s*rel="?next"?/i.exec(linkLine);
+  const rows = JSON.parse(text.slice(gap.index + gap[0].length));
+  if (!Array.isArray(rows)) throw new Error('the feed page is not a list');
+  return { rows, next: next ? next[1] : null };
+}
+
+/**
+ * The next page to ask, built from our own endpoint plus the cursor of the link. The link goes into a shell command,
+ * so its text is never used: another host, another path or an odd cursor gives null.
+ */
+function cursorUrl(first, link) {
+  let parsed;
+  try {
+    parsed = new URL(link);
+  } catch {
+    return null;
+  }
+  const after = parsed.searchParams.get('after') ?? '';
+  if (parsed.origin !== 'https://api.github.com' || parsed.pathname !== '/advisories') return null;
+  return /^[A-Za-z0-9+/=_-]{1,512}$/.test(after) ? `${first}&after=${encodeURIComponent(after)}` : null;
+}
+
+/**
+ * The advisories feed pages by an "after" cursor in the Link header and ignores page=. Read by page number, every
+ * "page" is the newest one again. A cursor that repeats, or a page that fails, marks the fetch incomplete (exit 1).
+ */
+function ghApiByCursor(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
+  const allResults = [];
+  const asked = new Set();
+  const first = `${endpoint}&sort=published&direction=desc`;
+  let url = first;
+  let page = 0;
+
+  while (url !== null) {
+    if (asked.has(url)) {
+      fetchWasIncomplete = true;
+      console.error(`  [CURSOR-LOOP] page ${page + 1} names a page that was already read. Stopping with ${allResults.length} results.`);
+      break;
+    }
+    if (page >= MAX_PAGES) {
+      fetchWasCapped = true;
+      console.error(`\n  Reached MAX_PAGES=${MAX_PAGES} (${allResults.length} advisories). Stopping.`);
+      break;
+    }
+    asked.add(url);
+    page++;
+    const fetched = ghFetch(`gh api -i "${url}"`, page, { retries, timeoutMs }, readHeadersAndBody);
+    if (fetched === null) {
+      fetchWasIncomplete = true;
+      console.error(`  Giving up on page ${page} after ${retries} attempts. Returning ${allResults.length} results so far.`);
+      break;
+    }
+    allResults.push(...fetched.rows);
+    process.stdout.write(`  Page ${page}: +${fetched.rows.length} (total: ${allResults.length})\r`);
+    url = fetched.next === null ? null : cursorUrl(first, fetched.next);
+    if (fetched.next !== null && url === null) {
+      fetchWasIncomplete = true;
+      console.error(`  [CURSOR-BAD] page ${page} names a next page that is not a GitHub advisories cursor. Stopping with ${allResults.length} results.`);
+    }
+  }
+
+  console.log(`  Fetched ${allResults.length} advisories across ${page} pages`);
+  return allResults;
+}
 
 function ghApiPaginated(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
   // Fetch page-by-page to avoid ENOBUFS on large datasets (npm malware = 100+ pages)
@@ -90,29 +191,7 @@ function ghApiPaginated(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
 
   while (true) {
     const url = `${endpoint}${perPage}${order}${separator}page=${page}`;
-    let pageData = null;
-
-    for (let attempt = 1; attempt <= retries; attempt++) {
-      try {
-        const result = execSync(`gh api "${url}"`, {
-          encoding: 'utf-8',
-          maxBuffer: 50 * 1024 * 1024, // 50MB per page
-          timeout: timeoutMs,
-        });
-        const trimmed = result.trim();
-        if (!trimmed) { pageData = []; break; }
-        pageData = JSON.parse(trimmed);
-        break;
-      } catch (err) {
-        const isBuffer = err.message?.includes('ENOBUFS') || err.message?.includes('maxBuffer');
-        const isTimeout = err.message?.includes('ETIMEDOUT') || err.killed;
-        const reason = isBuffer ? 'BUFFER_OVERFLOW' : isTimeout ? 'TIMEOUT' : err.message?.slice(0, 80);
-        console.error(`  Page ${page} attempt ${attempt}/${retries}: ${reason}`);
-        if (attempt < retries) {
-          sleepSync(attempt * 3000);
-        }
-      }
-    }
+    const pageData = ghFetch(`gh api "${url}"`, page, { retries, timeoutMs }, (text) => (text ? JSON.parse(text) : []));
 
     if (pageData === null) {
       // Partial data is NOT a success. The merge below is additive, so a short
@@ -147,21 +226,33 @@ function ghApiPaginated(endpoint, { retries = 3, timeoutMs = 60000 } = {}) {
   return allResults;
 }
 
-// fetchNpmMalware and fetchPypiCritical removed — ghApiPaginated called directly in main()
-
 // ---------------------------------------------------------------------------
 // Parse advisories into blocklist entries
 // ---------------------------------------------------------------------------
 
+/** GitHub's ecosystem label -> the section of the list. */
+const LIST_SECTION = { npm: 'npm', pip: 'pypi' };
+
+/** PyPI names compare after PEP 503 normalisation, as the guard does (Foo.Bar == foo_bar == foo-bar). */
+function pep503(name) {
+  return name.toLowerCase().replace(/[-_.]+/g, '-');
+}
+
+/** Feed text reaches the model in the guard's deny message: no control characters, and short. */
+const plain = (value, max) => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, max);
+
 function parseAdvisory(advisory, ecosystem) {
-  const ghsaId = advisory.ghsa_id || advisory.id || 'unknown';
-  const summary = advisory.summary || '';
-  const publishedAt = advisory.published_at || new Date().toISOString();
+  const ghsaId = plain(advisory.ghsa_id || advisory.id || 'unknown', 30);
+  const summary = plain(advisory.summary, 120);
+  const publishedAt = String(advisory.published_at || new Date().toISOString());
   const date = publishedAt.split('T')[0];
-  const htmlUrl = advisory.html_url || `https://github.com/advisories/${ghsaId}`;
+  const ownUrl = String(advisory.html_url ?? '').startsWith('https://github.com/advisories/');
+  const htmlUrl = ownUrl ? plain(advisory.html_url, 200) : `https://github.com/advisories/${ghsaId}`;
 
   // Extract affected package names and versions
   const entries = [];
+  // A withdrawn advisory was wrong. For PyPI it adds nothing and names a record it made earlier. npm reads as before.
+  const withdrawn = ecosystem === 'pypi' && Boolean(advisory.withdrawn_at);
 
   const vulnerabilities = advisory.vulnerabilities || [];
   for (const vuln of vulnerabilities) {
@@ -169,25 +260,23 @@ function parseAdvisory(advisory, ecosystem) {
     if (!pkg) continue;
 
     // Skip packages from other ecosystems (multi-ecosystem advisories include all)
-    const pkgEcosystem = (pkg.ecosystem || '').toLowerCase();
-    if (pkgEcosystem && pkgEcosystem !== ecosystem) continue;
+    const label = (pkg.ecosystem || '').toLowerCase();
+    if (label && (LIST_SECTION[label] ?? label) !== ecosystem) continue;
 
     const name = pkg.name;
-    if (!name) continue;
+    if (typeof name !== 'string' || !name || name.toLowerCase() === '__proto__') {
+      console.log(`  [SKIPPED-ROW] ${ecosystem} ${ghsaId}: no usable package name`);
+      continue;
+    }
 
     // Extract version range
-    const range = vuln.vulnerable_version_range || '';
-    const firstPatched = vuln.first_patched_version?.identifier;
-
-    // For malware, we want to block ALL versions (the package itself is malicious)
-    const isMalware = advisory.type === 'malware';
+    const range = String(vuln.vulnerable_version_range ?? '');
 
     entries.push({
-      name: name.toLowerCase(),
+      name: ecosystem === 'pypi' ? pep503(name) : name.toLowerCase(),
       ecosystem,
-      isMalware,
       range,
-      firstPatched,
+      withdrawn,
       reason: `${summary} (${ghsaId})`,
       date,
       advisory: htmlUrl,
@@ -201,37 +290,79 @@ function parseAdvisory(advisory, ecosystem) {
 // Merge into existing blocklist
 // ---------------------------------------------------------------------------
 
+/** `> 0` and `>= 0` mean every version. `= V` means that version. The list can hold nothing else. */
+const WHOLE_PACKAGE = /^>=?\s*0(?:\.0)*$/;
+const EXACT_VERSION = /^=\s*(\d[0-9A-Za-z.!+_-]*)$/;
+
+const hasBlock = (record) => record.blocked_all === true || (record.blocked_versions?.length ?? 0) > 0;
+
+/** Put the block of one PyPI malware row on a record. Returns true when the record changed. */
+function applyPypiBlock(record, entry, version) {
+  if (record.blocked_all === true) return false;
+  if (version !== null && record.blocked_versions?.includes(version)) return false;
+  // A record that blocked nothing described something else (an old vulnerability): take the malware text with its first block.
+  if (!hasBlock(record)) Object.assign(record, { reason: entry.reason, date: entry.date, advisory: entry.advisory });
+  if (version === null) record.blocked_all = true;
+  else record.blocked_versions = [...(record.blocked_versions ?? []), version];
+  return true;
+}
+
+/**
+ * PyPI: one bad version never blocks a package. A range the list cannot hold is named in the log and not stored.
+ */
+function mergePypi(section, entries) {
+  const keys = new Map(Object.keys(section).map((key) => [pep503(key), key]));
+  const added = new Set();
+  const updated = new Set();
+  for (const entry of entries) {
+    if (entry.withdrawn) {
+      const listed = keys.get(entry.name);
+      // The updater never removes a block: a person decides.
+      if (listed !== undefined && section[listed].advisory === entry.advisory) console.log(`  [WITHDRAWN-LISTED] pypi ${listed} (${entry.advisory}) is withdrawn and still listed`);
+      continue;
+    }
+    const range = entry.range.trim();
+    const version = EXACT_VERSION.exec(range)?.[1] ?? null;
+    if (version === null && !WHOLE_PACKAGE.test(range)) {
+      console.log(`  [SKIPPED-RANGE] pypi ${entry.name} ${range} (${entry.advisory})`);
+      continue;
+    }
+    const key = keys.get(entry.name);
+    if (key === undefined) {
+      const block = version === null ? { blocked_all: true } : { blocked_versions: [version] };
+      section[entry.name] = { ...block, reason: entry.reason, date: entry.date, advisory: entry.advisory };
+      keys.set(entry.name, entry.name);
+      added.add(entry.name);
+    } else if (applyPypiBlock(section[key], entry, version) && !added.has(key)) {
+      updated.add(key);
+    }
+  }
+  return { newPackages: added.size, updatedPackages: updated.size };
+}
+
 function mergeIntoBlocklist(blocklist, entries) {
   let newPackages = 0;
   let updatedPackages = 0;
 
-  for (const entry of entries) {
-    const section = entry.ecosystem; // 'npm' or 'pypi'
+  for (const entry of entries.filter((e) => e.ecosystem === 'npm')) {
+    const section = entry.ecosystem;
     if (!blocklist[section]) blocklist[section] = {};
 
-    const existing = blocklist[section][entry.name];
+    // Own keys only: a package may be named "constructor".
+    const existing = Object.hasOwn(blocklist[section], entry.name) ? blocklist[section][entry.name] : undefined;
 
     if (!existing) {
-      // New package
-      if (entry.isMalware) {
-        blocklist[section][entry.name] = {
-          blocked_all: true,
-          reason: entry.reason,
-          date: entry.date,
-          advisory: entry.advisory,
-        };
-      } else {
-        blocklist[section][entry.name] = {
-          blocked_versions: [],
-          reason: entry.reason,
-          date: entry.date,
-          advisory: entry.advisory,
-        };
-      }
+      // New package. npm advisories come from the malware feed only.
+      blocklist[section][entry.name] = {
+        blocked_all: true,
+        reason: entry.reason,
+        date: entry.date,
+        advisory: entry.advisory,
+      };
       newPackages++;
     } else {
       // Existing package — update if we have new info
-      if (entry.isMalware && !existing.blocked_all) {
+      if (!existing.blocked_all) {
         existing.blocked_all = true;
         existing.reason = entry.reason;
         existing.date = entry.date;
@@ -242,7 +373,9 @@ function mergeIntoBlocklist(blocklist, entries) {
     }
   }
 
-  return { newPackages, updatedPackages };
+  const pypiEntries = entries.filter((e) => e.ecosystem === 'pypi');
+  const pypi = pypiEntries.length > 0 ? mergePypi((blocklist.pypi ??= {}), pypiEntries) : { newPackages: 0, updatedPackages: 0 };
+  return { newPackages: newPackages + pypi.newPackages, updatedPackages: updatedPackages + pypi.updatedPackages };
 }
 
 // ---------------------------------------------------------------------------
@@ -272,11 +405,13 @@ async function main() {
   console.log(`Current blocklist: ${existingNpm} npm + ${existingPypi} PyPI = ${existingNpm + existingPypi} packages\n`);
 
   // Fetch advisories
-  const npmAdvisories = ghApiPaginated('/advisories?type=malware&ecosystem=npm&per_page=100');
-  const pypiAdvisories = ghApiPaginated('/advisories?type=reviewed&ecosystem=pip&severity=critical&per_page=100');
+  // npm still reads by page number, so it sees the newest page only. Card blocklist-npm-feed: its merge rule must change first.
+  const feed = (section, label, read) => (ONLY === null || ONLY === section ? read(`/advisories?type=malware&ecosystem=${label}&per_page=100`) : []);
+  const npmAdvisories = feed('npm', 'npm', ghApiPaginated);
+  const pypiAdvisories = feed('pypi', 'pip', ghApiByCursor);
 
   console.log(`  npm malware advisories found: ${npmAdvisories.length}`);
-  console.log(`  PyPI critical advisories found: ${pypiAdvisories.length}\n`);
+  console.log(`  PyPI malware advisories found: ${pypiAdvisories.length}\n`);
 
   // Parse into entries
   const npmEntries = npmAdvisories.flatMap(a => parseAdvisory(a, 'npm'));
@@ -364,10 +499,9 @@ main()
     if (fetchWasCapped) {
       console.error(
         `\n[WARN] Advisory fetch hit MAX_PAGES=${MAX_PAGES}. The newest advisories WERE\n` +
-        '       fetched and merged (results are sorted newest-first), so the blocklist is\n' +
-        '       current; the older tail of the feed was not read. This is a bounded,\n' +
-        '       deliberate truncation and is logged rather than hidden -- a silent cap is\n' +
-        '       the defect this whole exercise is about. Exiting 0.');
+        '       fetched and merged; older advisories were not read. npm is read by page\n' +
+        '       number, which GitHub ignores, so npm holds the newest page only (card\n' +
+        '       blocklist-npm-feed). Exiting 0.');
     }
   })
   .catch(err => {

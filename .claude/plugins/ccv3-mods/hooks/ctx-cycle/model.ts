@@ -48,6 +48,12 @@ export type CycleRecord = {
   askedAt?: number
   tapAt?: number
   handoffTurns?: number
+  /** The id of the turn that began with the handoff text. Only that turn is the answer. Unset until it starts. */
+  handoffTurnId?: string
+  /** The one second request went out (or was about to): never a third. */
+  handoffRetried?: boolean
+  /** The id of the turn that began with the resume text. */
+  resumeTurnId?: string
   handoff?: { path: string; notionUrl: string | null; yamlPending: boolean }
   compactTries?: number
   compactAt?: number
@@ -106,6 +112,12 @@ export const recover = (rec: CycleRecord, now: number): CycleRecord => {
       return rec
   }
 }
+
+/**
+ * When the handoff phase ends. The handoff text can wait behind a running turn, so until its turn starts only the 30 minute tap age ends
+ * the cycle. The 15 minutes start with that turn (turn.start sets phaseAt), which is what create_handoff Auto mode reads too.
+ */
+export const handoffEnd = (rec: CycleRecord): number => (rec.handoffTurnId === undefined ? (rec.tapAt ?? rec.phaseAt) + STALE_MS : rec.phaseAt + DEADLINE_MS.handoff)
 
 // ---- the handoff file ----
 
@@ -257,13 +269,24 @@ export const guardDeferred = (raw: GuardRaw): boolean => {
 /** The one command name of the resume skill (probe P2: the command list holds the hyphenated name). */
 export const RESUME_COMMAND = 'resume-handoff'
 
+/** What a turn's text holds when the turn is one of ours. The engine puts a frame around a plugin's prompt, so this is searched, never anchored. */
+export const HANDOFF_MARK = 'Context handoff (code-sent by ctx-cycle'
+export const RESUME_MARK = 'Context resume (code-sent by ctx-cycle'
+
+/** The one second request: what the first handoff turn left out, then the same orders. */
+export const retryText = ({ sessionId, hhmm, missing }: { sessionId: string; hhmm: string; missing: string }): string =>
+  `${HANDOFF_MARK}; second request, Dave tapped Yes at ${hhmm}). The first handoff turn left no valid handoff file: ${missing}.\n` +
+  'Run /create_handoff in Auto mode now.\n' +
+  `No question to Dave. Write the YAML with session_id ${sessionId}, status: partial, outcome PARTIAL_PLUS or PARTIAL_MINUS.\n` +
+  'Then end the turn. This is the last request: without a valid file nothing is compacted.'
+
 export const handoffText = ({ sessionId, hhmm }: { sessionId: string; hhmm: string }): string =>
-  `Context handoff (code-sent by ctx-cycle; Dave tapped Yes at ${hhmm}). Run /create_handoff in Auto mode now.\n` +
+  `${HANDOFF_MARK}; Dave tapped Yes at ${hhmm}). Run /create_handoff in Auto mode now.\n` +
   `No question to Dave. Write the YAML with session_id ${sessionId}, status: partial, outcome PARTIAL_PLUS or PARTIAL_MINUS.\n` +
   'Then end the turn. Code checks the YAML, compacts this session, and starts the resume.'
 
 export const resumeText = ({ command, ref, lane }: { command: string; ref: string; lane: string | null }): string =>
-  `Context resume (code-sent by ctx-cycle after the compact). Run /${command} --same-session ${ref} now: use the ${command} skill in same-session mode on that handoff.\n` +
+  `${RESUME_MARK} after the compact). Run /${command} --same-session ${ref} now: use the ${command} skill in same-session mode on that handoff.\n` +
   'No question to Dave. Do not run lane adopt or /rename. Do not spawn a research Task.\n' +
   (lane === null ? '' : `Run node C:/Users/dkhay/.claude/scripts/lane.mjs mine and expect lane ${lane}. If it is missing, stop and tell Dave.\n`) +
   'Rewrite your lane note now: WAITS ON the real next wait, NEXT from the handoff. The note must not say auto /compact.\n' +

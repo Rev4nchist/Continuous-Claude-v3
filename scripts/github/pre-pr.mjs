@@ -254,6 +254,7 @@ const COORDINATION_TESTS = [
   'tracker-page',
   'wake-watch',
   'seat-assign',
+  'factory-waste',
   't3-to-seat',
   't3-verify-sub2-settings',
 ];

@@ -11,6 +11,7 @@
  */
 
 import { logGuardDecision } from './shared/guard-log.js';
+import { answerLate, decideInTime } from './shared/guard-deadline.js';
 
 export interface HookInput {
   tool?: string;
@@ -71,6 +72,12 @@ async function main(): Promise<void> {
     return;
   }
 
+  // The deadline counts from process start, so it applies only where this file is the program. A test imports it.
+  if (!/(^|[\\/])explore-to-scout\.mjs$/.test(process.argv[1] || '')) return judge(input);
+  decideInTime('explore-to-scout', () => judge(input), () => answerLate('explore-to-scout', input));
+}
+
+function judge(input: HookInput): void {
   const output = decide(input);
   if (output) logGuardDecision('explore-to-scout', input, 'deny', 'explore-agent-blocked');
   console.log(output ? JSON.stringify(output) : '{}');

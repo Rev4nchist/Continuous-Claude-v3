@@ -1,10 +1,11 @@
 // Send the rendered FleetOps file from disk to the Notion upload address.
 // Usage: node upload-html.mjs <out folder>
 // The folder holds fleetops.html, manifest.json and upload-spec.json ({upload_url, upload_headers}).
+// A good upload writes upload.json ({uploadedAt, source}); the byte check takes only a read-back made after that time.
 // upload-spec.json holds a one-time key: it is deleted before anything else happens, and no line
 // this script prints comes from it or from an error that could quote it.
 import { createHash } from 'node:crypto';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -59,10 +60,13 @@ async function send({ url, headers }, bytes, fetchImpl) {
 
 /** Exit code 0 or 1. Every printed line is fixed text, a number or a checked source. */
 export async function upload(dir, { fetchImpl = fetch, log = console.log } = {}) {
+  const record = join(dir, 'upload.json');
   try {
+    rmSync(record, { force: true });
     const spec = parseSpec(takeSpec(join(dir, 'upload-spec.json')));
     const bytes = renderedFile(dir);
     const source = await send(spec, bytes, fetchImpl);
+    writeFileSync(record, `${JSON.stringify({ uploadedAt: new Date().toISOString(), source })}\n`);
     log(`upload-html: uploaded ${bytes.length} bytes, source ${source}`);
     return 0;
   } catch (err) {

@@ -56,6 +56,7 @@ import { homedir } from 'os';
 import { createLogger } from './shared/logger.js';
 import { logHook } from './shared/session-activity.js';
 import { logGuardDecision } from './shared/guard-log.js';
+import { answerLate, decideInTime } from './shared/guard-deadline.js';
 
 const log = createLogger('plan-mode-approval-gate');
 
@@ -342,6 +343,16 @@ function main(): void {
       emitAllow();
       return;
     }
+
+    decideInTime('plan-mode-approval-gate', () => judge(input), () => answerLate('plan-mode-approval-gate', input, 'deny'));
+  } catch (err) {
+    log.error('Unexpected error, failing open', { error: String(err) });
+    emitAllow();
+  }
+}
+
+function judge(input: HookInput): void {
+  try {
 
     const sessionId = input.session_id || '';
     const bypassEnv = process.env.BYPASS_PLAN_GATE === '1';
