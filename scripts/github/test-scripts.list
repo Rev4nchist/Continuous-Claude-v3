@@ -90,5 +90,6 @@ scripts/scoreboard/ccv3-speed.test.mjs
 scripts/settings/apply-registrations.test.mjs
 scripts/settings/fixture-registration-check.test.mjs
 scripts/settings/remove-registrations.test.mjs
+scripts/update-blocklist.test.mjs
 scripts/worktree/reap-worktrees.e2e.test.mjs
 scripts/worktree/shared-deps.test.mjs ci

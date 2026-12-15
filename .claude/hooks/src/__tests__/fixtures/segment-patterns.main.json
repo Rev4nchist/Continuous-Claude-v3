@@ -26,5 +26,21 @@
   [
     "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:az(?:\\.cmd|\\.exe)?\\s+rest|fab(?:\\.exe)?\\s+api|curl(?:\\.exe)?|Invoke-RestMethod|Invoke-WebRequest|Invoke-AzRestMethod|irm|iwr)\\b(?=.*(?:(?:--method|--request|-(?:Custom)?Meth\\w*)[\\s=:]+[\"']?(?:put)\\b|\\s-[Xm]\\s*[\"']?(?:put)\\b)).*\\/dataAccessRoles\\/?(?:[?#\"'\\s]|$)",
     "i"
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:\"[^\"\\n]*[\\\\/]|'[^'\\n]*[\\\\/]|(?<![^\\s\"';&|(){}=,\\x60<>])[^\\s\"';&|(){}=,\\x60<>]*[\\\\/])?node(?:\\.exe)?[\"']?\\s+(?:-[^\\s\"']*\\s+){0,6}(?:\"[^\"\\n]*[\\\\/]|'[^'\\n]*[\\\\/]|[\"']|(?<![^\\s\"';&|(){}=,\\x60<>])[^\\s\"';&|(){}=,\\x60<>]*[\\\\/])?reap-worktrees(?:\\.mjs)?[\"']?(?=\\s|$)[^;&|\\n]*\\s[\"']?--apply[\"']?(?=[\\s)}\\]]|$)",
+    "i"
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:\"[^\"\\n]*[\\\\/]|'[^'\\n]*[\\\\/]|(?<![^\\s\"';&|(){}=,\\x60<>])[^\\s\"';&|(){}=,\\x60<>]*[\\\\/])?schtasks(?:\\.exe)?[\"']?(?=\\s)(?=[^;&|\\n]*\\s(?:\\/{1,2}|-)run(?:[\"'\\s]|$))(?=[^;&|\\n]*CCv3-Worktree-Reaper(?![\\w-]))",
+    "i"
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:\"[^\"\\n]*[\\\\/]|'[^'\\n]*[\\\\/]|(?<![^\\s\"';&|(){}=,\\x60<>])[^\\s\"';&|(){}=,\\x60<>]*[\\\\/])?Start-ScheduledTask(?![\\w-])(?=[^;&|\\n]*CCv3-Worktree-Reaper(?![\\w-]))",
+    "i"
+  ],
+  [
+    "^\\s*(?:(?:[A-Za-z_]\\w*=\\S*(?=\\s|$)|\\$\\w+\\s*=|\\[\\w+\\]|\\(|\\{|\\)|&|\\.|sudo|time(?=\\s|\\()|nohup|call|(?:try|else|finally|do|ForEach-Object|ForEach|Where-Object|%)\\s*\\{|(?:if|elseif|foreach|while|switch)\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\{)\\s*)*(?:(?:(?:pwsh|powershell)(?:\\.exe)?[\"']?\\s+(?:[^\\s\"']+\\s+){0,10}|[&.]\\s*|\\.[\\\\/])(?:\"[^\"\\n]*[\\\\/]|'[^'\\n]*[\\\\/]|[\"']|(?<![^\\s\"';&|(){}=,\\x60<>])[^\\s\"';&|(){}=,\\x60<>]*[\\\\/])?scheduled-worktree-reaper(?:\\.ps1)?[\"']?(?=\\s|$)|(?:\"[^\"\\n]*[\\\\/]|'[^'\\n]*[\\\\/]|(?<![^\\s\"';&|(){}=,\\x60<>])[^\\s\"';&|(){}=,\\x60<>]*[\\\\/])scheduled-worktree-reaper(?:\\.ps1)?[\"']?(?=\\s*(?:$|[)}\\]])|\\s+-))",
+    "i"
   ]
 ]
