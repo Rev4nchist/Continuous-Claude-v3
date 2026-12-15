@@ -14,10 +14,11 @@ TypeScript source in `.claude/hooks/src/<name>.ts` builds to `.claude/hooks/dist
 
 ## Build and Run
 ```powershell
-Set-Location -LiteralPath '<repo>\.claude\hooks'
+Push-Location -LiteralPath '<repo>/.claude/hooks'
 npm run build
+Pop-Location
 ```
-The build script is `npm run build` in `.claude/hooks`. It takes a lock, so two builds do not race. Run it in the repo, never in `~/.claude/hooks`. Registration (below) points `node` at `dist/<name>.mjs`.
+The build writes a run record in the run lock but does not stop a second build. Run one build at a time. Run it in the repo, never in `~/.claude/hooks`. `Pop-Location` returns you to the repo root, where the test command below expects to run. Registration (below) points `node` at `dist/<name>.mjs`.
 
 ## TypeScript Handler Pattern
 ```typescript
@@ -62,7 +63,7 @@ Use the hand junction only for a worktree outside the primary. Link `.claude/hoo
 The build uses `--preserve-symlinks`. With a Windows junction and this repo's flat npm `node_modules`, the link changes no `dist/*.mjs` file. The POSIX symlink case is untested. After a worktree build, check `git status` for `dist/` changes.
 
 ## Registration
-Add hooks to `.claude/settings.json`:
+Register a hook in `.claude/settings.json.template`. `{{CLAUDE_HOME}}` is the template token: the render fills it when it writes `~/.claude/settings.json`. Applying the registration to the live file needs Dave's yes (`apply-registrations.mjs --apply --only <hook>`):
 ```json
 {
   "hooks": {
