@@ -270,10 +270,11 @@ function parseAdvisory(advisory, ecosystem) {
     }
 
     // Extract version range
-    const range = String(vuln.vulnerable_version_range ?? '');
+    // Feed text reaches the job log: no control characters, and short.
+    const range = plain(vuln.vulnerable_version_range, 100);
 
     entries.push({
-      name: ecosystem === 'pypi' ? pep503(name) : name.toLowerCase(),
+      name: ecosystem === 'pypi' ? pep503(plain(name, 214)) : plain(name, 214).toLowerCase(),
       ecosystem,
       range,
       withdrawn,
@@ -293,6 +294,8 @@ function parseAdvisory(advisory, ecosystem) {
 /** `> 0` and `>= 0` mean every version. `= V` means that version. The list can hold nothing else. */
 const WHOLE_PACKAGE = /^>=?\s*0(?:\.0)*$/;
 const EXACT_VERSION = /^=\s*(\d[0-9A-Za-z.!+_-]*)$/;
+/** The npm versions the install guard can match (package-install-guard.ts canonicalVersion). */
+const NPM_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 const hasBlock = (record) => record.blocked_all === true || (record.blocked_versions?.length ?? 0) > 0;
 
@@ -313,6 +316,7 @@ function applyBlock(record, entry, version) {
  * package and logs one line. `fold` is how the ecosystem compares names. An existing block is never narrowed: a person decides that.
  */
 function mergeVersioned(section, entries, fold, rangeBlocksAll) {
+  // Own keys only: a package may be named "constructor".
   const keys = new Map(Object.keys(section).map((key) => [fold(key), key]));
   const added = new Set();
   const updated = new Set();
@@ -320,28 +324,33 @@ function mergeVersioned(section, entries, fold, rangeBlocksAll) {
     if (entry.withdrawn) {
       const listed = keys.get(entry.name);
       // The updater never removes a block: a person decides.
-      if (listed !== undefined && section[listed].advisory === entry.advisory) console.log(`  [WITHDRAWN-LISTED] ${entry.ecosystem} ${listed} (${entry.advisory}) is withdrawn and still listed`);
+      if (listed !== undefined && section[listed]?.advisory === entry.advisory) console.log(`  [WITHDRAWN-LISTED] ${entry.ecosystem} ${listed} (${entry.advisory}) is withdrawn and still listed`);
       continue;
     }
     const range = entry.range.trim();
-    const version = EXACT_VERSION.exec(range)?.[1] ?? null;
-    if (version === null && !WHOLE_PACKAGE.test(range)) {
-      if (!rangeBlocksAll) {
-        console.log(`  [SKIPPED-RANGE] ${entry.ecosystem} ${entry.name} ${range} (${entry.advisory})`);
-        continue;
-      }
-      // npm (Dave, 2026-12-15): a range the list cannot hold as versions blocks the whole package, as before.
-      console.log(`  [RANGE-BLOCK-ALL] ${entry.ecosystem} ${entry.name} ${range} (${entry.advisory})`);
+    let version = EXACT_VERSION.exec(range)?.[1] ?? null;
+    // npm: the guard matches only X.Y.Z[-pre]. A version it can never match would block nothing, so it counts as a range.
+    if (rangeBlocksAll && version !== null && !NPM_VERSION.test(version)) version = null;
+    const held = version !== null || WHOLE_PACKAGE.test(range);
+    if (!held && !rangeBlocksAll) {
+      console.log(`  [SKIPPED-RANGE] ${entry.ecosystem} ${entry.name} ${range} (${entry.advisory})`);
+      continue;
     }
     const key = keys.get(entry.name);
-    if (key === undefined) {
+    let changed;
+    if (key === undefined || section[key] === null || typeof section[key] !== 'object') {
+      // No record, or a broken one (null): the block makes a new record.
       const block = version === null ? { blocked_all: true } : { blocked_versions: [version] };
-      section[entry.name] = { ...block, reason: entry.reason, date: entry.date, advisory: entry.advisory };
-      keys.set(entry.name, entry.name);
-      added.add(entry.name);
-    } else if (applyBlock(section[key], entry, version) && !added.has(key)) {
-      updated.add(key);
+      section[key ?? entry.name] = { ...block, reason: entry.reason, date: entry.date, advisory: entry.advisory };
+      keys.set(entry.name, key ?? entry.name);
+      added.add(key ?? entry.name);
+      changed = true;
+    } else {
+      changed = applyBlock(section[key], entry, version);
+      if (changed && !added.has(key)) updated.add(key);
     }
+    // npm (Dave, 2026-12-15): a range the list cannot hold as versions blocks the whole package, as before. One line, when it changes the list.
+    if (!held && changed) console.log(`  [RANGE-BLOCK-ALL] ${entry.ecosystem} ${entry.name} ${range} (${entry.advisory})`);
   }
   return { newPackages: added.size, updatedPackages: updated.size };
 }
@@ -355,7 +364,6 @@ function mergeIntoBlocklist(blocklist, entries) {
   for (const ecosystem of ['npm', 'pypi']) {
     const own = entries.filter((e) => e.ecosystem === ecosystem);
     if (own.length === 0) continue;
-    // Own keys only: a package may be named "constructor".
     const merged = mergeVersioned((blocklist[ecosystem] ??= {}), own, NAME_FOLD[ecosystem], ecosystem === 'npm');
     newPackages += merged.newPackages;
     updatedPackages += merged.updatedPackages;
