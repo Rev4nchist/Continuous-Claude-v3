@@ -102,12 +102,30 @@ def test_g7_a_clean_session_passes(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-@pytest.mark.skipif(not (OPC_ROOT / ".env").exists(), reason="needs opc/.env: the real override is only there on a machine that has it")
+def _opc_root_with_dotenv():
+    """The opc folder that holds an opc/.env: this checkout, else the primary checkout (a card worktree has no .env, it is not tracked). None when no machine file exists."""
+    if (OPC_ROOT / ".env").exists():
+        return OPC_ROOT
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(OPC_ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    candidate = Path(common).parent / "opc"
+    return candidate if (candidate / ".env").exists() else None
+
+
+_DOTENV_OPC = _opc_root_with_dotenv()
+
+
+@pytest.mark.skipif(_DOTENV_OPC is None, reason="needs an opc/.env (this checkout or the primary one): the real override is only there on a machine that has it")
 def test_g8_the_real_dotenv_override_of_recall_learnings_is_caught(tmp_path):
     body = (
         "import sys\n"
-        f"sys.path.insert(0, {str(OPC_ROOT / 'scripts' / 'core')!r})\n"
-        f"sys.path.insert(0, {str(OPC_ROOT)!r})\n"
+        f"sys.path.insert(0, {str(_DOTENV_OPC / 'scripts' / 'core')!r})\n"
+        f"sys.path.insert(0, {str(_DOTENV_OPC)!r})\n"
         "import recall_learnings\n\n"
         "def test_ok():\n    assert True\n"
     )
