@@ -31,6 +31,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
 import { countListed, readIdList } from './board-mask.mjs';
+import { isApproved } from './brief-header.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
 import { assertScratchUrl } from './scratch-db.mjs';
@@ -135,17 +136,12 @@ export function assertNoListedId(primary, texts, read = readIdList) {
 }
 
 /**
- * The Dave-Reviewed gate. The header is the block of lines above the first blank line. It must hold exactly one line
- * `Dave-Reviewed: yes` (case as written; trailing blanks and a CR allowed) and no other Dave-Reviewed line. A line in the body does not count.
- * The message names no text of the brief.
+ * The Dave-Reviewed gate. The header (brief-header.mjs, the same rule as the guard of the T3 seat) must hold exactly one
+ * line `Dave-Reviewed: yes` (case as written; trailing blanks and a CR allowed) and no other Dave-Reviewed line. A line in
+ * the body does not count. The message names no text of the brief.
  */
 export function assertDaveReviewed(text) {
-  const header = String(text).split(/\r?\n/);
-  const end = header.findIndex((l) => l.trim() === '');
-  const lines = (end === -1 ? header : header.slice(0, end)).filter((l) => /^dave-reviewed\b/i.test(l));
-  if (lines.length !== 1 || !/^Dave-Reviewed: yes[ \t]*$/.test(lines[0])) {
-    stop(1, 'REFUSED: the brief header must hold exactly one line "Dave-Reviewed: yes"; nothing sent');
-  }
+  if (!isApproved(text)) stop(1, 'REFUSED: the brief header must hold exactly one line "Dave-Reviewed: yes"; nothing sent');
 }
 
 /**

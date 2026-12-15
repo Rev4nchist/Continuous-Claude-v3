@@ -105,6 +105,8 @@ Add these three fields to every tiger and paper tiger in the output formats belo
 
 ## Workflow
 
+**In the T3 advisory seat** (the T3 Code app, where a guard keeps the session read-only): skip the Grok pass (Step 2.5), every AskUserQuestion call (Steps 1 and 3), the plan update (Step 5) and the telemetry (Step 6). Report the verified list in the reply or in the brief, with the line `Cross-model pass: skipped (seat)`.
+
 ### Step 1: Detect Context & Depth
 
 ```python

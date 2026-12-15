@@ -76,6 +76,12 @@ describe('assertDaveReviewed', () => {
     assert.equal(stopCode(() => assertDaveReviewed('Kind: plan\nDave-Reviewed: pending\n\n# Body\nDave-Reviewed: yes\n')), 1);
     assert.equal(stopCode(() => assertDaveReviewed('Kind: plan\n\nDave-Reviewed: yes\n')), 1);
   });
+  it('reads the header under one title line, with or without a byte order mark', () => {
+    assert.doesNotThrow(() => assertDaveReviewed('# A plan\n\nKind: plan\nDave-Reviewed: yes\n\n# Body\n'));
+    assert.doesNotThrow(() => assertDaveReviewed('﻿# A plan\n\n\nDave-Reviewed: yes\n'));
+    assert.equal(stopCode(() => assertDaveReviewed('# A plan\n\nDave-Reviewed: pending\n\nDave-Reviewed: yes\n')), 1);
+    assert.equal(stopCode(() => assertDaveReviewed('## A plan\n\nDave-Reviewed: yes\n')), 1);
+  });
   it('names no brief text in the refusal', () => {
     try { assertDaveReviewed(brief('Dave-Reviewed: pending')); } catch (e) { assert.ok(!e.message.includes(MARK)); return; }
     assert.fail('no refusal');
