@@ -169,9 +169,11 @@ export async function gatherCards(startMs) {
   return [...found.values()];
 }
 
-function packetMtimesIn(dir) {
+/** Modify times of the packet files. A packet with a prepared row is left out: preparing it must not start the window of a first run. */
+export function packetMtimesIn(dir, sends = []) {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((n) => n.endsWith('-packet.md')).map((n) => statSync(path.join(dir, n)).mtimeMs);
+  const prepared = new Set(sends.filter((r) => r.state === 'prepared' && r.packet).map((r) => r.packet));
+  return readdirSync(dir).filter((n) => n.endsWith('-packet.md') && !prepared.has(n)).map((n) => statSync(path.join(dir, n)).mtimeMs);
 }
 
 async function main(argv) {
@@ -185,7 +187,7 @@ async function main(argv) {
     else if (a === '--cards-file') opt.cardsFile = argv[++i];
   }
   const sends = readSends(opt.sends);
-  const packetMtimes = packetMtimesIn(path.join(REPO, '.claudedocs', 'adversarial'));
+  const packetMtimes = packetMtimesIn(path.join(REPO, '.claudedocs', 'adversarial'), sends);
   let startMs = windowStartMs({ sends, packetMtimes, nowMs: opt.now });
   if (opt.day) {
     const { pickDay, dayBounds } = await import('../pages/collect-facts.mjs');

@@ -12,10 +12,11 @@
  * with the exclusive flag (an existing name is an error) and only then append one "prepared" row per packet to the send record. A failed scan leaves no packet and no row.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { lensFor } from './counsel-candidates.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
@@ -103,6 +104,7 @@ export async function buildPacket(choice, deps) {
     if (!c) return fail(`card not found: ${id}`);
     const bad = c.files.find((f) => FORBIDDEN_PATH.test(posix(f)));
     if (bad) return fail(`refused path in ${id}: ${bad}`);
+    c.lens ??= lensFor(c.files, c.band);
     cards.push(c);
   }
   const { date, hhmm, label } = central(deps.now);
@@ -140,14 +142,20 @@ export async function buildPacket(choice, deps) {
   } finally { rmSync(scratch, { recursive: true, force: true }); }
   const files = [];
   const rows = [];
-  for (const p of packets) {
-    const file = path.join(deps.outDir, p.name);
-    try { writeFileSync(file, p.text, { flag: 'wx' }); } catch (e) { return fail(e.code === 'EEXIST' ? `packet name exists: ${p.name}` : e.message); }
-    files.push(file);
-    rows.push({ at: deps.now.toISOString(), state: 'prepared', packet: p.name, cards: p.cards.map((c) => c.id), heads: Object.fromEntries(p.cards.map((c) => [c.id, c.head])), lens: choice.lens, kind: KIND[choice.lens] ?? 'suggested', depth: choice.depth, bytes: Buffer.byteLength(p.text), scans: { listed: 'clean', secret: 'clean' } });
+  const undo = () => { for (const f of files) { try { unlinkSync(f); } catch { /* gone */ } } };
+  try {
+    for (const p of packets) {
+      const file = path.join(deps.outDir, p.name);
+      writeFileSync(file, p.text, { flag: 'wx' });
+      files.push(file);
+      rows.push({ at: deps.now.toISOString(), state: 'prepared', packet: p.name, cards: p.cards.map((c) => c.id), heads: Object.fromEntries(p.cards.map((c) => [c.id, c.head])), lens: choice.lens, kind: KIND[choice.lens] ?? 'suggested', depth: choice.depth, bytes: Buffer.byteLength(p.text), scans: { listed: 'clean', secret: 'clean' } });
+    }
+    mkdirSync(path.dirname(deps.sendsFile), { recursive: true });
+    appendFileSync(deps.sendsFile, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  } catch (e) {
+    undo();
+    return fail(e.code === 'EEXIST' ? 'packet name exists: a packet of this call was removed' : `write failed, packets of this call removed: ${e.message}`);
   }
-  mkdirSync(path.dirname(deps.sendsFile), { recursive: true });
-  appendFileSync(deps.sendsFile, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
   const pasteLines = [...files.map((f) => `Packet written: ${posix(f)} (${rows[files.indexOf(f)].bytes} bytes, scans clean)`), ...files.map((f) => `/counsel ${posix(f)}`)];
   return { ok: true, files, pasteLines };
 }
@@ -156,12 +164,26 @@ export async function buildPacket(choice, deps) {
 
 const run = (cmd, args, opt = {}) => spawnSync(cmd, args, { encoding: 'utf8', cwd: REPO, ...opt });
 
-function realResolveCard(id) {
-  const ref = `fork/card/${id}`;
-  let head;
-  try { head = execFileSync('git', ['rev-parse', '--verify', '-q', ref], { cwd: REPO, encoding: 'utf8' }).trim(); } catch { return null; }
-  const git = (args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 });
-  const files = git(['diff', '--name-only', `fork/main...${head}`]).split('\n').filter(Boolean);
+/** The card as the packet needs it. A card still on the fork diffs its branch head against fork/main; a card already merged is found through its merge commit on fork/main. */
+export function resolveCardIn(repo, id) {
+  const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 });
+  const lines = (s) => s.split('\n').filter(Boolean);
+  let head = null;
+  let range = null;
+  let files = [];
+  try { head = git(['rev-parse', '--verify', '-q', `fork/card/${id}`]).trim(); range = `fork/main...${head}`; files = lines(git(['diff', '--name-only', range])); } catch { head = null; }
+  if (!files.length) {
+    head = null;
+    for (const line of lines(git(['log', 'fork/main', '--first-parent', '--merges', '-n', '400', '--format=%H%x09%P%x09%s']))) {
+      const [, parents, subject] = line.split('\t');
+      if (!(subject ?? '').endsWith(`/card/${id}`)) continue;
+      const [first, second] = (parents ?? '').split(' ');
+      if (!first || !second) continue;
+      head = second; range = `${first}...${second}`; files = lines(git(['diff', '--name-only', range]));
+      break;
+    }
+  }
+  if (!head || !files.length) return null;
   const evDir = path.join(REPO, '.claudedocs', `e2e-${id}`);
   let summary = null;
   let evidence = null;
@@ -171,8 +193,10 @@ function realResolveCard(id) {
     if (body) summary = readFileSync(path.join(evDir, body), 'utf8').split('\n\n')[0];
     evidence = names.filter((n) => /(red|green)/i.test(n) && n.endsWith('.txt')).slice(0, 4).map((n) => `${n}:\n${readFileSync(path.join(evDir, n), 'utf8').split('\n').slice(-8).join('\n')}`).join('\n\n') || null;
   }
-  return { id, head, band: 'MID', files, diff: git(['diff', `fork/main...${head}`]), nameStatus: git(['diff', '--name-status', `fork/main...${head}`]).trim(), summary, evidence };
+  return { id, head, band: 'MID', files, diff: git(['diff', range]), nameStatus: git(['diff', '--name-status', range]).trim(), summary, evidence };
 }
+
+const realResolveCard = (id) => resolveCardIn(REPO, id);
 
 const realScanListed = (file, { gateOnly }) => run(process.execPath, [path.join(HERE, 'scan-listed.mjs'), ...(gateOnly ? ['--gate-only'] : []), file]).status ?? 2;
 const realSecretScan = (file) => {

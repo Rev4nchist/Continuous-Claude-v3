@@ -22,7 +22,7 @@ Card: `counsel-package`. Design: the `counsel-command-design` file in `.claudedo
 ## Steps
 
 0. Seat check. Run `node C:/Users/dkhay/.claude/scripts/lane.mjs whoami`. If this session does not hold `re-program`, stop and say so. The skill is project scope, so a T3 thread in this repo can load it too.
-1. Run `git fetch fork main` as its own step.
+1. Run `git fetch fork` as its own step.
 2. Run the collector as a numbered Bash step: `node C:/Users/dkhay/continuous-claude/scripts/coordination/counsel-candidates.mjs --json` (add `--day` for the day window). Never use `!` injection. The collector prints card ids only: no PR number, no sha.
 3. No candidates: ask nothing. Print "Nothing new since <time>. Type /counsel-package day for the whole day." and stop. A prepared packet that waits for a paste shows as one line: "Packet <name> waits for your paste."
 4. Ask Dave in one AskUserQuestion call with three questions. Pass each text exactly as the collector gives it. A closed dialog writes nothing.
