@@ -233,3 +233,80 @@ test('P12: a failed send-record write removes the packet files of this call', as
     assert.equal(retry.ok, true, retry.error);
   } finally { r.cleanup(); }
 });
+
+// ---------- rows added after CLI run 2 on c5334cf6 ----------
+// P13 (finding 1, major): nothing wrote the "sent" row; the skill told the model to hand-write JSON. markSent must turn the newest prepared row into a sent row, and the collector must then drop its heads.
+// P14 (finding 2): the label said CST all year. In July Chicago is on CDT.
+// P15 (finding 4): one packet tells the reviewer one return kind; a batch of a guard card and a plan card must split by kind.
+// P16 (finding 5): an unknown lens or a card id with a path part is refused before any card is read.
+// P2b (finding 6): a listed-id hit in the diff alone must stop the build.
+test('P13: markSent writes a sent row from the newest prepared row, and the collector then drops the head', async () => {
+  const { markSent } = await import('./counsel-packet.mjs');
+  const { rankCards, readSends } = await import('./counsel-candidates.mjs');
+  const r = rig();
+  try {
+    assert.equal(markSent(r.sends, new Date('2026-12-15T19:00:00Z')).ok, false, 'no prepared row yet');
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    const done = markSent(r.sends, new Date('2026-12-15T19:00:00Z'));
+    assert.equal(done.ok, true, done.error);
+    const rows = sendRows(r);
+    const last = rows[rows.length - 1];
+    assert.equal(last.state, 'sent');
+    assert.equal(last.at, '2026-12-15T19:00:00.000Z');
+    assert.deepEqual(last.heads, { alpha: H('a') });
+    assert.equal(last.packet, path.basename(res.files[0]));
+    assert.deepEqual(rankCards([r.cards.alpha, r.cards.beta], { sends: readSends(r.sends) }).map((c) => c.id), ['beta']);
+    assert.equal(markSent(r.sends, new Date('2026-12-15T19:05:00Z')).ok, false, 'nothing left to mark');
+  } finally { r.cleanup(); }
+});
+
+test('P14: the time label uses the Chicago zone name of the day, CDT in July', async () => {
+  const r = rig({ now: new Date('2026-07-15T18:42:00Z') });
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    const text = readFileSync(res.files[0], 'utf8');
+    assert.match(text, /on 2026-07-15 13:42 CDT\./);
+    assert.doesNotMatch(text, /CST/);
+  } finally { r.cleanup(); }
+});
+
+test('P15: a Suggested batch of a guard card and a plan card splits into one packet per return kind', async () => {
+  const r = rig();
+  try {
+    r.cards.alpha.files = ['.claude/hooks/src/t3-advisory-guard.ts'];
+    r.cards.beta.files = ['apps/agentic-os/drizzle/0007_x.sql'];
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.files.length, 2);
+    const kinds = res.files.map((f) => /Return kind: (\w+)/.exec(readFileSync(f, 'utf8'))[1]).sort();
+    assert.deepEqual(kinds, ['plan', 'redteam']);
+  } finally { r.cleanup(); }
+});
+
+test('P16: an unknown lens or a card id with a path part is refused', async () => {
+  const r = rig();
+  try {
+    const lens = await buildPacket({ cards: ['alpha'], lens: 'Architecture and plan (Recommended)', depth: 'Full diff inline' }, r.deps);
+    assert.equal(lens.ok, false);
+    assert.match(lens.error, /lens/);
+    for (const id of ['a/../../x', '..', 'a\\b', 'x y']) {
+      const res = await buildPacket(choice([id]), r.deps);
+      assert.equal(res.ok, false, id);
+      assert.match(res.error, /card id/, id);
+    }
+    assert.deepEqual(packets(r), []);
+  } finally { r.cleanup(); }
+});
+
+test('P2b: a listed-id hit in the diff alone leaves no packet file and no send row', async () => {
+  const r = rig({ scanListed: (_f, { gateOnly }) => (gateOnly ? 1 : 0) });
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /diff/);
+    assert.deepEqual(packets(r), []);
+    assert.deepEqual(sendRows(r), []);
+  } finally { r.cleanup(); }
+});

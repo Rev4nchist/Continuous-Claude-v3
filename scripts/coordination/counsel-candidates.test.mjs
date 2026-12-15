@@ -130,3 +130,22 @@ test('C12: the skill fetches all fork branches, not only main', async () => {
   assert.match(skill, /git fetch fork`/);
   assert.doesNotMatch(skill, /git fetch fork main/);
 });
+
+// C13 (CLI run 2 finding 3): a git failure must not read as "no candidates". Breaks when the collector swallows the error and exits 0 with an empty list.
+// C14 (finding 7): the skill says the packet is gitignored, so the repo .gitignore must say so too (the local info/exclude is not in the repo).
+test('C13: a git failure makes the collector exit 2 and print nothing on stdout', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'counsel-c-'));
+  try {
+    const res = spawnSync(process.execPath, [SCRIPT, '--json', '--repo', dir, '--sends', path.join(dir, 'none.jsonl'), '--now', String(NOW)], { encoding: 'utf8' });
+    assert.equal(res.status, 2, res.stderr);
+    assert.equal(res.stdout.trim(), '');
+    assert.match(res.stderr, /git/i);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('C14: the repo .gitignore ignores the counsel packets and not the plan files', async () => {
+  const { readFileSync } = await import('node:fs');
+  const lines = readFileSync(path.join(HERE, '..', '..', '.gitignore'), 'utf8').split('\n').map((l) => l.trim());
+  assert.ok(lines.includes('.claudedocs/adversarial/*-counsel-*-packet.md'));
+  assert.ok(!lines.includes('.claudedocs/adversarial/'));
+});
