@@ -440,3 +440,24 @@ test('P25: a hit in the diff of one card drops that card', async () => {
     assert.match(res.dropped[0].reason, /diff/);
   } finally { r.cleanup(); }
 });
+
+// P26: timing tokens such as "[2113.56ms]" or "4963ms" on a result line must not reach the prose (found on a real merged card, ctx-cycle-failed-unmute).
+test('P26: timing tokens on a kept line are removed', async () => {
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const out = evidenceExcerpt(['  ok 5 - level reset passed [2113.56ms]', 'tests failed 0 in 4963ms', '# pass 3'].join('\n'));
+  assert.doesNotMatch(out, /\d\s*ms\b/i);
+  assert.match(out, /level reset passed/);
+  assert.match(out, /# pass 3/);
+});
+
+// P27 (found on the real batch: blocklist-job-reviewed): a 40-hex head can hold a digit run that equals a listed id. The strict scan must see a placeholder, the packet must keep the full head.
+test('P27: the head is masked for the prose scan and stays in the packet', async () => {
+  const head = '1234567890'.repeat(4);
+  const r = rig({ scanListed: (f) => (/\d{5,}/.test(readFileSync(f, 'utf8')) ? 1 : 0) });
+  try {
+    r.cards.alpha.head = head;
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.ok(readFileSync(res.files[0], 'utf8').includes(`Head: ${head}`));
+  } finally { r.cleanup(); }
+});
