@@ -302,7 +302,7 @@ test('P16: an unknown lens or a card id with a path part is refused', async () =
 });
 
 test('P2b: a listed-id hit in the diff alone leaves no packet file and no send row', async () => {
-  const r = rig({ scanListed: (_f, { gateOnly }) => (gateOnly ? 1 : 0) });
+  const r = rig({ scanListed: (f, { gateOnly }) => (gateOnly && f.endsWith('.diff.txt') ? 1 : 0) });
   try {
     const res = await buildPacket(choice(['alpha']), r.deps);
     assert.equal(res.ok, false);
@@ -366,5 +366,167 @@ test('P20: card ids that make one slug get distinct packet names', async () => {
     const res = await buildPacket(choice(['a.b', 'a_b']), r.deps);
     assert.equal(res.ok, true, res.error);
     assert.equal(new Set(res.files.map((f) => path.basename(f))).size, 2);
+  } finally { r.cleanup(); }
+});
+
+// ---------- rows added after the first live run (seat finding 13:01): a merged card with a saved test log could not build ----------
+// The evidence excerpt copied test timing lines ("duration_ms 569.3764") into the prose; the strict listed-id scan counts the decimal part as a bare long integer.
+// P21: the excerpt keeps result lines and drops timing and other numbers. Breaks when the excerpt is the raw tail of the log.
+// P22: a packet built from a real-looking test log carries no timing number (this is the live failure; a stub scan, because CI has no listed-id dataset). Breaks when timing lines stay in the prose.
+// P23: a card whose own text hits a scan is dropped with a printed line and the others still build. Breaks when one hit stops the whole batch.
+// P24: when every card is dropped, nothing is written and the error names each card.
+// P25: a hit in the diff of one card drops that card too.
+const TIMING_LOG = ['TAP version 13', 'ok 1 - W1: three slow behind runs', '  duration_ms: 95.4629', '# tests 9', '# suites 0', '# pass 9', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0', '# duration_ms 569.3764'].join('\n');
+
+test('P21: the evidence excerpt keeps result lines and drops timing', async () => {
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const out = evidenceExcerpt(TIMING_LOG);
+  assert.match(out, /# pass 9/);
+  assert.match(out, /# fail 0/);
+  assert.doesNotMatch(out, /duration/i);
+  assert.doesNotMatch(out, /569|95\.46/);
+});
+
+test('P22: no timing number reaches the scanned prose of a real-looking test log', async () => {
+  // The real scan-listed needs a dataset that exists only on the seat machine (CI cannot run it), so a stub reads the text the way the strict rule does:
+  // a long decimal part or a millisecond value is a hit. The real scan runs in the saved proof, .claudedocs/e2e-counsel-package/26-real-merged-batch-after-cli.txt.
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const r = rig({ scanListed: (f) => (/\d+\.\d{3,}|\d\s*ms\b/i.test(readFileSync(f, 'utf8')) ? 1 : 0) });
+  try {
+    r.cards.alpha.evidence = evidenceExcerpt(TIMING_LOG);
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    const raw = rig({ scanListed: (f) => (/\d+\.\d{3,}|\d\s*ms\b/i.test(readFileSync(f, 'utf8')) ? 1 : 0) });
+    try {
+      raw.cards.alpha.evidence = TIMING_LOG;
+      const bad = await buildPacket(choice(['alpha']), raw.deps);
+      assert.equal(bad.ok, false, 'the raw log would be refused: the stub is a real check');
+    } finally { raw.cleanup(); }
+  } finally { r.cleanup(); }
+});
+
+const hitOn = (marker) => (file) => (readFileSync(file, 'utf8').includes(marker) ? 1 : 0);
+
+test('P23: a card whose own text hits a scan is dropped with a printed line; the others still build', async () => {
+  const r = rig({ scanListed: hitOn('LISTED-MARK') });
+  try {
+    r.cards.beta.summary = 'Adds b. LISTED-MARK';
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.deepEqual(res.dropped.map((d) => d.id), ['beta']);
+    assert.ok(res.pasteLines.some((l) => /^Dropped: beta\b/.test(l)));
+    assert.equal(res.pasteLines[res.pasteLines.length - 1].startsWith('/counsel '), true, 'the paste line stays last');
+    const text = readFileSync(res.files[0], 'utf8');
+    assert.ok(text.includes('### alpha'));
+    assert.ok(!text.includes('### beta'));
+    assert.deepEqual(sendRows(r)[0].cards, ['alpha']);
+  } finally { r.cleanup(); }
+});
+
+test('P24: when every card is dropped nothing is written and the error names each card', async () => {
+  const r = rig({ scanListed: hitOn('LISTED-MARK') });
+  try {
+    r.cards.alpha.summary = 'LISTED-MARK';
+    r.cards.beta.summary = 'LISTED-MARK';
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /alpha/);
+    assert.match(res.error, /beta/);
+    assert.match(res.error, /listed/);
+    assert.deepEqual(packets(r), []);
+    assert.deepEqual(sendRows(r), []);
+  } finally { r.cleanup(); }
+});
+
+test('P25: a hit in the diff of one card drops that card', async () => {
+  const r = rig({ scanListed: hitOn('LISTED-MARK') });
+  try {
+    r.cards.beta.diff = 'diff --git a/b.mjs b/b.mjs\n+LISTED-MARK\n';
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.deepEqual(res.dropped.map((d) => d.id), ['beta']);
+    assert.match(res.dropped[0].reason, /diff/);
+  } finally { r.cleanup(); }
+});
+
+// P26: timing tokens such as "[2113.56ms]" or "4963ms" on a result line must not reach the prose (found on a real merged card, ctx-cycle-failed-unmute).
+test('P26: timing tokens on a kept line are removed', async () => {
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const out = evidenceExcerpt(['  ok 5 - level reset passed [2113.56ms]', 'tests failed 0 in 4963ms', '# pass 3'].join('\n'));
+  assert.doesNotMatch(out, /\d\s*ms\b/i);
+  assert.match(out, /level reset passed/);
+  assert.match(out, /# pass 3/);
+});
+
+// P27 (found on the real batch: blocklist-job-reviewed): a 40-hex head can hold a digit run that equals a listed id. The strict scan must see a placeholder, the packet must keep the full head.
+test('P27: the head is masked for the prose scan and stays in the packet', async () => {
+  const head = '1234567890'.repeat(4);
+  const r = rig({ scanListed: (f, { gateOnly }) => (!gateOnly && /\d{5,}/.test(readFileSync(f, 'utf8')) ? 1 : 0) }); // strict prose scan only; the head alone goes through the gate scan (P31)
+  try {
+    r.cards.alpha.head = head;
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.ok(readFileSync(res.files[0], 'utf8').includes(`Head: ${head}`));
+  } finally { r.cleanup(); }
+});
+
+// ---------- rows added after CodeRabbit CLI run 1 on f045fe3b (2 major findings) ----------
+// P28: many passing lines must not push the failure lines and the final counts out of the excerpt. Breaks when the excerpt takes the first twelve kept lines.
+// P29: only the card's own head is masked for the scan; any other long hex word (a protected sha in a summary) must reach the scan. Breaks when every hex word is masked.
+test('P28: failure lines and counts survive a long run of passing lines', async () => {
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const log = [...Array.from({ length: 14 }, (_, i) => `ok ${i + 1} - row ${i + 1} passed`), 'not ok 15 - broken row', '# tests 15', '# pass 14', '# fail 1'].join('\n');
+  const out = evidenceExcerpt(log);
+  assert.match(out, /not ok 15 - broken row/);
+  assert.match(out, /# fail 1/);
+  assert.match(out, /# pass 14/);
+  assert.ok(out.split('\n').length <= 12);
+});
+
+test('P29: a protected sha in a card summary is not masked and stops that card', async () => {
+  const other = '9876543210'.repeat(4);
+  const r = rig({ scanListed: (f) => (/\d{5,}/.test(readFileSync(f, 'utf8')) ? 1 : 0) });
+  try {
+    r.cards.alpha.head = '1234567890'.repeat(4);
+    r.cards.alpha.summary = `Mentions the commit ${other} in prose.`;
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, false, 'the other sha reaches the scan, so the card is dropped and no card is left');
+    assert.match(res.error, /alpha/);
+    assert.deepEqual(packets(r), []);
+  } finally { r.cleanup(); }
+});
+
+// ---------- card counsel-packet-hardening: the three CodeRabbit CLI run 2 findings on the scan fix (rows P30 to P32) ----------
+// P30: a failing test whose NAME holds the word duration keeps its line; only timing values are dropped. Breaks when the filter drops every line with "duration".
+// P31: a head that is itself a listed id is found by a gate scan of the head alone, before it is masked. Breaks when the head is masked first and never scanned.
+// P32: a hit that sits only in a diff the depth never emits does not drop the card. Breaks when the card scan reads the full diff at every depth.
+test('P30: a failing test named with duration keeps its line, timing values go', async () => {
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const out = evidenceExcerpt(['not ok 1 - rejects negative duration', '  duration_ms: 12.3456', '# duration_ms 569.3764', '# fail 1'].join('\n'));
+  assert.match(out, /not ok 1 - rejects negative duration/);
+  assert.match(out, /# fail 1/);
+  assert.doesNotMatch(out, /12\.3456|569\.3764/);
+});
+
+test('P31: a head that is a listed id drops the card, found before the head is masked', async () => {
+  const r = rig({ scanListed: (f, { gateOnly }) => (gateOnly && readFileSync(f, 'utf8').includes('LISTEDHEAD') ? 1 : 0) });
+  try {
+    r.cards.alpha.head = `${'a'.repeat(30)}LISTEDHEAD`;
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.deepEqual(res.dropped.map((d) => d.id), ['alpha']);
+    assert.match(res.dropped[0].reason, /head/);
+    assert.ok(!readFileSync(res.files[0], 'utf8').includes('LISTEDHEAD'));
+  } finally { r.cleanup(); }
+});
+
+test('P32: a hit only in a diff the depth never emits does not drop the card', async () => {
+  const r = rig({ scanListed: (f) => (readFileSync(f, 'utf8').includes('LISTED-MARK') ? 1 : 0) });
+  try {
+    r.cards.alpha.diff = 'diff --git a/a.mjs b/a.mjs\n+LISTED-MARK\n';
+    const res = await buildPacket({ cards: ['alpha'], lens: 'Suggested', depth: 'Summary and file list' }, r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.deepEqual(res.dropped, []);
+    assert.ok(!readFileSync(res.files[0], 'utf8').includes('LISTED-MARK'));
   } finally { r.cleanup(); }
 });
