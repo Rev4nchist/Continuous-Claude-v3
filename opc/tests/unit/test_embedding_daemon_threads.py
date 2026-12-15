@@ -89,7 +89,8 @@ def test_default_is_six_when_unset():
 
 @pytest.mark.parametrize("raw,want", [("4", 4), (" 2 ", 2), ("0", 0), ("", 6), ("   ", 6)])
 def test_env_value_is_read(raw, want, monkeypatch):
-    monkeypatch.setattr(ed, "_cpu_count", lambda: 64, raising=False)  # the cap must not depend on the host
+    # The cap must not depend on the host: pretend it has many cores.
+    monkeypatch.setattr(ed, "_cpu_count", lambda: 64, raising=False)
     assert ed._embed_threads({ENV: raw}) == want
 
 
@@ -129,7 +130,8 @@ def test_the_core_count_is_at_least_one():
 
 
 def test_reads_process_env_when_no_mapping_given(monkeypatch):
-    monkeypatch.setattr(ed, "_cpu_count", lambda: 64, raising=False)  # the cap must not depend on the host
+    # The cap must not depend on the host: pretend it has many cores.
+    monkeypatch.setattr(ed, "_cpu_count", lambda: 64, raising=False)
     monkeypatch.setenv(ENV, "3")
     assert ed._embed_threads() == 3
 
@@ -148,7 +150,8 @@ def test_torch_thread_count_is_set_after_import(fakes):
 
 
 def test_env_value_sets_the_count(fakes, monkeypatch):
-    monkeypatch.setattr(ed, "_cpu_count", lambda: 64, raising=False)  # the cap must not depend on the host
+    # The cap must not depend on the host: pretend it has many cores.
+    monkeypatch.setattr(ed, "_cpu_count", lambda: 64, raising=False)
     monkeypatch.setenv(ENV, "4")
     ed.load_model()
     assert fakes.finder.env_at_import["OMP_NUM_THREADS"] == "4"
