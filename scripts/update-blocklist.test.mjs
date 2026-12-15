@@ -15,7 +15,8 @@
 //   P10 the npm path blocks a whole package for one bad version, or stops reading a withdrawn npm row
 //   N1  a curated npm record loses a version or its reason when an advisory adds versions
 //   N2  a whole npm record is narrowed by an exact row, or a whole row does not set blocked_all on a version record
-//   N3  an open or two-sided npm range is stored or promoted, or dropped with no log line
+//   N3  an open or two-sided npm range does not block the whole package, or leaves no log line, or an exact row beside it narrows it
+//   N7  the npm range rule leaks into PyPI, which still names an open range and stores nothing
 //   N4  two exact rows lose a version, or the same version is stored twice
 //   N5  a whole row and an exact row of one package give versions only, or the name keeps its case
 //   N6  a second npm run changes the file again
@@ -203,20 +204,34 @@ test('N2 a record that blocks all stays whole; a whole row on a version record s
   assert.equal(r.list.npm.some.reason, 'curated some');
 });
 
-test('N3 an open or two-sided npm range is named and never stored or promoted', () => {
+// Dave, 2026-12-15 ("Block all on a range"): an npm range the list cannot hold as versions blocks the whole package, as before,
+// and logs one line. Only a whole-package row or an exact `= V` row is read as such. PyPI keeps its own rule (rows P5, P6, P19).
+test('N3 an open or two-sided npm range blocks the whole package and logs one line; an exact row beside it does not narrow it', () => {
   const kept = { blocked_versions: ['1.0.0'], reason: 'curated' };
   const r = run({ npm: { kept } }, { npm: [
     npm('GHSA-n23', [['open-from', '>= 1.0.0']]),
     npm('GHSA-n23b', [['two-sided', '>= 1.0.0, < 2.0.0']]),
     npm('GHSA-n23c', [['kept', '>= 5.0.0']]),
     npm('GHSA-n23d', [['bad-all', '> 0']]),
+    npm('GHSA-n23e', [['mixed-range', '= 2.0.0'], ['mixed-range', '>= 3.0.0']]),
   ] });
   assert.equal(r.list.npm['bad-all']?.blocked_all, true, r.log);
-  assert.equal(r.list.npm['open-from'], undefined, r.log);
-  assert.equal(r.list.npm['two-sided'], undefined, r.log);
-  assert.deepEqual(r.list.npm.kept, kept);
-  assert.match(r.log, /\[SKIPPED-RANGE\] npm open-from/);
-  assert.match(r.log, /\[SKIPPED-RANGE\] npm two-sided/);
+  assert.equal(r.list.npm['open-from']?.blocked_all, true, r.log);
+  assert.equal(r.list.npm['two-sided']?.blocked_all, true, r.log);
+  assert.equal(r.list.npm['mixed-range']?.blocked_all, true, r.log);
+  assert.equal(r.list.npm.kept.blocked_all, true, r.log);
+  assert.equal(r.list.npm.kept.reason, 'curated', 'a curated reason is kept');
+  assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm open-from >= 1\.0\.0 \(GHSA-n23\)/);
+  assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm two-sided >= 1\.0\.0, < 2\.0\.0 \(GHSA-n23b\)/);
+  assert.equal(r.log.split('\n').filter((l) => l.includes('[RANGE-BLOCK-ALL] npm open-from')).length, 1, 'one line per range row');
+  assert.doesNotMatch(r.log, /\[SKIPPED-RANGE\] npm/);
+});
+
+test('N7 a PyPI open range is still named and not stored, even when an npm open range blocks all in the same run', () => {
+  const r = run({}, { pip: [pip('GHSA-n27', [['py-open', '>= 1.0.0']])], npm: [npm('GHSA-n27b', [['npm-open', '>= 1.0.0']])] });
+  assert.equal(r.list.pypi['py-open'], undefined, r.log);
+  assert.equal(r.list.npm['npm-open']?.blocked_all, true, r.log);
+  assert.match(r.log, /\[SKIPPED-RANGE\] pypi py-open/);
 });
 
 test('N4 two exact rows give two versions, and the same version twice is stored once', () => {
