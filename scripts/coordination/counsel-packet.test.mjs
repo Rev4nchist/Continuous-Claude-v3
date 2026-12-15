@@ -302,7 +302,7 @@ test('P16: an unknown lens or a card id with a path part is refused', async () =
 });
 
 test('P2b: a listed-id hit in the diff alone leaves no packet file and no send row', async () => {
-  const r = rig({ scanListed: (_f, { gateOnly }) => (gateOnly ? 1 : 0) });
+  const r = rig({ scanListed: (f, { gateOnly }) => (gateOnly && f.endsWith('.diff.txt') ? 1 : 0) });
   try {
     const res = await buildPacket(choice(['alpha']), r.deps);
     assert.equal(res.ok, false);
@@ -493,5 +493,40 @@ test('P29: a protected sha in a card summary is not masked and stops that card',
     assert.equal(res.ok, false, 'the other sha reaches the scan, so the card is dropped and no card is left');
     assert.match(res.error, /alpha/);
     assert.deepEqual(packets(r), []);
+  } finally { r.cleanup(); }
+});
+
+// ---------- card counsel-packet-hardening: the three CodeRabbit CLI run 2 findings on the scan fix (rows P30 to P32) ----------
+// P30: a failing test whose NAME holds the word duration keeps its line; only timing values are dropped. Breaks when the filter drops every line with "duration".
+// P31: a head that is itself a listed id is found by a gate scan of the head alone, before it is masked. Breaks when the head is masked first and never scanned.
+// P32: a hit that sits only in a diff the depth never emits does not drop the card. Breaks when the card scan reads the full diff at every depth.
+test('P30: a failing test named with duration keeps its line, timing values go', async () => {
+  const { evidenceExcerpt } = await import('./counsel-packet.mjs');
+  const out = evidenceExcerpt(['not ok 1 - rejects negative duration', '  duration_ms: 12.3456', '# duration_ms 569.3764', '# fail 1'].join('\n'));
+  assert.match(out, /not ok 1 - rejects negative duration/);
+  assert.match(out, /# fail 1/);
+  assert.doesNotMatch(out, /12\.3456|569\.3764/);
+});
+
+test('P31: a head that is a listed id drops the card, found before the head is masked', async () => {
+  const r = rig({ scanListed: (f, { gateOnly }) => (gateOnly && readFileSync(f, 'utf8').includes('LISTEDHEAD') ? 1 : 0) });
+  try {
+    r.cards.alpha.head = `${'a'.repeat(30)}LISTEDHEAD`;
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.deepEqual(res.dropped.map((d) => d.id), ['alpha']);
+    assert.match(res.dropped[0].reason, /head/);
+    assert.ok(!readFileSync(res.files[0], 'utf8').includes('LISTEDHEAD'));
+  } finally { r.cleanup(); }
+});
+
+test('P32: a hit only in a diff the depth never emits does not drop the card', async () => {
+  const r = rig({ scanListed: (f) => (readFileSync(f, 'utf8').includes('LISTED-MARK') ? 1 : 0) });
+  try {
+    r.cards.alpha.diff = 'diff --git a/a.mjs b/a.mjs\n+LISTED-MARK\n';
+    const res = await buildPacket({ cards: ['alpha'], lens: 'Suggested', depth: 'Summary and file list' }, r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.deepEqual(res.dropped, []);
+    assert.ok(!readFileSync(res.files[0], 'utf8').includes('LISTED-MARK'));
   } finally { r.cleanup(); }
 });
