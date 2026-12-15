@@ -1252,7 +1252,7 @@ function main() {
     if (o['--drop-taps'] === true) runDrop(o);
     else if (o['--apply'] !== undefined) runApply(o);
     else if (o['--confirm'] !== undefined) runConfirm(o);
-    else runRecommend(o).catch((e) => { console.error(e?.stack ?? String(e)); process.exitCode = 1; });
+    else runRecommend(o).catch((e) => { console.error(`pr-checkpoint: could not determine (${String(e?.message ?? e).split('\n')[0].slice(0, 160)})`); process.exitCode = 3; });
   } catch (err) {
     console.error(`pr-checkpoint: could not determine (${String(err.message).split('\n')[0]})`);
     process.exit(3);

@@ -284,7 +284,7 @@ test('PS15: changeOf returns the Change sentence, or null', () => {
   assert.equal(changeOf('Change:   \n'), null);
 });
 
-test('PS19: summaryFieldsOf returns Problem, Change and You will see, each the first value of its label, or null', () => {
+test('PS19: summaryFieldsOf returns Problem, Change, You will see, Impact and Not included, each the first value of its label, or null', () => {
   assert.deepEqual(summaryFieldsOf(textOf(FIELDS('abc1234'))), {
     problem: 'Dave cannot see what a pull request does before it opens.',
     change: 'Pre-pr now reads a short plain summary and prints it first.',

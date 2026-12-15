@@ -723,6 +723,7 @@ test('PL5: the new rows keep the line cap of seven, a 200-character field and on
   const sep = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, notIncluded: 'one INJECT' }, suggestions: ['a'] }).question.split('\n');
   assert.equal(sep.length, 7);
   assert.ok(!sep.some((l) => l.startsWith('INJECT')), 'a separator adds no line');
+  assert.equal(sep[4], 'What it does not do: one INJECT', 'the separator became one space');
 });
 
 test('PL6: a builder row that states a machine fact (band, mergeable, open thread) is withheld, and the real State line stays', async () => {
@@ -770,6 +771,33 @@ test('PL10: reviewBlockLines gives the four rows of the review-pick question (no
   const withheld = m.reviewBlockLines({ ...FULL, notIncluded: 'Band LOW, mergeable clean.' });
   assert.equal(withheld.length, 4, 'a withheld row adds no line');
   assert.equal(withheld[3], `What it does not do: ${WITHHELD}`);
+});
+
+test('PL6b: every row withholds a machine fact, not only Not included (critic minor)', async () => {
+  const m = await load();
+  for (const field of ['problem', 'change', 'youWillSee', 'impact', 'notIncluded']) {
+    const lines = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, [field]: 'Band LOW, mergeable clean.' } }).question.split('\n');
+    assert.equal(lines.filter((l) => l.endsWith(`: ${WITHHELD}`)).length, 1, `${field} is withheld`);
+    assert.equal(lines.filter((l) => l.startsWith('State: ')).length, 1, `${field}: one State line`);
+  }
+});
+
+test('PL11: a pick-screen line written by a builder is withheld in the review-pick block (aegis minor 1)', async () => {
+  const m = await load();
+  for (const text of ['Docs only. Recommended: No review, land on CI ($0), because docs only.', 'CodeRabbit slot: free now.', 'Pick No review, land on CI ($0) (Recommended).', 'Keep as draft ($0) is right.']) {
+    const rows = m.reviewBlockLines({ ...FULL, change: text });
+    assert.equal(rows.length, 4, text);
+    assert.equal(rows[1], `What it does: ${WITHHELD}`, text);
+  }
+  assert.equal(m.reviewBlockLines({ ...FULL, change: 'The use log counts days right.' })[1], 'What it does: The use log counts days right.');
+});
+
+test('PL12: blank-looking characters cannot pad a row (aegis minor 2)', async () => {
+  const m = await load();
+  for (const [name, ch] of [['braille blank U+2800', '⠀'], ['Hangul filler U+3164', 'ㅤ'], ['Hangul choseong filler U+115F', 'ᅟ'], ['halfwidth Hangul filler U+FFA0', 'ﾠ']]) {
+    const q = m.landSpec({ ...LAND, band: BAND, summary: { ...FULL, change: `first${ch.repeat(150)}second` } }).question;
+    assert.match(q, /What it does: first second\n/, name);
+  }
 });
 
 test('PL7: the label of the third row is "How you use it", and the old "You will see:" label is gone from the question', async () => {
@@ -837,7 +865,7 @@ test('SL7: parseNameStatusZ keeps a rename as one file with two names and a non-
   assert.deepEqual(m.parseNameStatusZ('R100\0only-one\0'), [], 'a rename row with one name is dropped, not guessed');
 });
 
-test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggestion text cannot pose as the state or an option; the screen never passes 5 lines', async () => {
+test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggestion text cannot pose as the state or an option; the screen never passes 7 lines', async () => {
   const m = await load();
   const q = (d) => m.landSpec({ ...LAND, band: BAND, summary: SUM, ...d }).question.split('\n');
   const ok = q({ suggestions: ['coderabbit 2 findings (2 minor)', 'osv 0 new'] });
@@ -877,12 +905,12 @@ function landRepo() {
 }
 const SUMMARY_TEXT = 'Branch: feat/land\nProblem: Dave cannot see what the change is for.\nChange: The Land question now starts with a description.\nYou will see: Three plain lines.\nRisk: Low\n';
 /** Writes the summary file and a stamp for `head` under root. */
-async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw, rows = [] } = {}) {
+async function stampIn(root, head, { text = SUMMARY_TEXT, sha, status = 'PASS', ok, raw, rows = [], branch } = {}) {
   const dir = path.join(root, '.claude', 'cache', 'pre-pr');
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'summary.md'), text);
   const { hashOf } = await import(pathToFileURL(path.join(HERE, 'lib', 'pr-summary.mjs')).href);
-  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), results: [{ step: 'summary', status, detail: 'x' }, ...rows] }));
+  writeFileSync(path.join(dir, 'stamp.json'), raw ?? JSON.stringify({ head, at: new Date().toISOString(), summary_sha256: sha ?? hashOf(text), ...(ok === undefined ? {} : { summary_ok: ok }), ...(branch === undefined ? {} : { branch }), results: [{ step: 'summary', status, detail: 'x' }, ...rows] }));
 }
 /** The Land question of the real path, asked from cwd for a PR at `head`. The exit code must be 0. */
 function landQuestion(cwd, head) {
@@ -1017,6 +1045,21 @@ test('SL6c: a renamed land-path file counts once and keeps both names; a non-ASC
   assert.match(BAND_OF(landQuestion(repo, renamed)), /Band HIGH \(score \d+: .*forced HIGH by scripts\/github\/ship-ask\.mjs\)\./, 'the old name of the rename still lifts the band');
   const hook = addForced(repo, g, '.githooks/héllo');
   assert.match(BAND_OF(landQuestion(repo, hook)), /Band HIGH \(score \d+: .*forced HIGH by \(unusual name\)\)\./);
+});
+
+test('SA16e: a stamp of landed work, or of another branch, never describes this PR (critic and aegis major, card land-tap-plain-description)', async () => {
+  const { repo, g, commit, a, b } = landRepo();
+  // A stamp whose head is already on main is landed work: its description is another PR's.
+  await stampIn(repo, a);
+  const fix = commit(repo, 'd.txt');
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp head that is on main');
+  // The PR head sits on fork/feat/land. A stamp that names another branch is not this PR's, even when its head is an ancestor.
+  g(repo, 'update-ref', 'refs/remotes/fork/feat/land', fix);
+  await stampIn(repo, b, { branch: 'card/other' });
+  assert.match(landQuestion(repo, fix), FALLBACK, 'a stamp of another branch');
+  // The same stamp with this branch name shows the marker: one commit (d.txt) is not in the description.
+  await stampIn(repo, b, { branch: 'feat/land' });
+  assert.match(landQuestion(repo, fix), STALE1, 'a stamp of this branch is still stale and counted');
 });
 
 test('SA16d: a fix commit that reached the local main, but not fork/main, does not bind (breaks if the local main is excluded together with fork/main)', async () => {

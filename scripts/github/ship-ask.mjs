@@ -237,7 +237,8 @@ const WITHHELD = 'text withheld (it reads like the state line or an option). Rea
 
 // Control, format, private-use and lone surrogate characters, and the line and paragraph separators. None may reach the question:
 // a zero-width or bidi character can hide the start of a field, and a separator can add a line.
-const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu;
+// Also the blank-looking letters (braille blank, Hangul fillers) that draw as nothing and could pad a row (aegis minor 2, card land-tap-plain-description).
+const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}⠀ᅟᅠㅤﾠ]/gu;
 /** Text in one plain form: NFKC (full-width letters become ASCII), no unsafe character, one line, single spaces. */
 const plainOf = (text) => one(String(text ?? '').normalize('NFKC').replace(UNSAFE_CHARS, ' '));
 // READY or NOT READY as the first word, after any run of characters that are not letters or digits ("**READY**", "- NOT READY").
@@ -264,27 +265,30 @@ function summaryLine(text) {
 
 // Card land-tap-plain-description. A builder row that states a machine fact (band, mergeable, open thread) is withheld: the State line is the only place for them.
 const MACHINE_FACT = /\bband\b|\bmergeable\b|\bopen threads?\b/i;
-/** summaryLine, and a row that holds a machine fact reads WITHHELD (it adds no line). */
-function builderLine(text) {
+// A line of the review-pick screen itself: its recommendation, its slot line and its option labels (aegis minor 1).
+const PICK_LINE = /recommended\s*:|coderabbit\s+slot\s*:|\(recommended\)|keep as draft|land on ci|land when ready|coderabbit now|coderabbit \+ greptile/i;
+/** summaryLine, and a row that holds a machine fact reads WITHHELD (it adds no line). A pick row also withholds text that poses as the pick screen. */
+function builderLine(text, forPick = false) {
   const line = summaryLine(text);
-  return line && line !== WITHHELD && MACHINE_FACT.test(plainOf(text)) ? WITHHELD : line;
+  const plain = plainOf(text);
+  return line && line !== WITHHELD && (MACHINE_FACT.test(plain) || (forPick && PICK_LINE.test(plain))) ? WITHHELD : line;
 }
 /** Not included: n/a, tbd and a dash read "not written"; "none" reads "nothing named."; any other text is a builder row. */
-function notIncludedLine(text) {
+function notIncludedLine(text, forPick = false) {
   const t = plainOf(text);
   if (!t) return null;
   if (/^(?:n\/a|tbd|-)$/i.test(t)) return 'not written';
   if (/^none\.?$/i.test(t)) return 'nothing named.';
-  return builderLine(text);
+  return builderLine(text, forPick);
 }
 const LAND_ROWS = [['Why', 'problem'], ['What it does', 'change'], ['How you use it', 'youWillSee'], ['Impact', 'impact'], ['What it does not do', 'notIncluded']];
 const PICK_ROWS = LAND_ROWS.filter(([, key]) => key !== 'impact');
 /** The line that takes the Why place when the checked summary is older than the head: written at sha7, N later commits. */
 const staleMarker = (s) => `Description written at ${String(s.at).slice(0, 7)}; ${s.later} later ${s.later === 1 ? 'commit is' : 'commits are'} not in it.`;
 /** The rows of the plain block, one line each, in order. A row with no text is not there. A stale summary puts the marker where Why was. */
-function blockRows(summary, stale, keys) {
+function blockRows(summary, stale, keys, forPick = false) {
   const rows = keys.map(([label, key]) => {
-    const text = key === 'notIncluded' ? notIncludedLine(summary?.[key]) : builderLine(summary?.[key]);
+    const text = key === 'notIncluded' ? notIncludedLine(summary?.[key], forPick) : builderLine(summary?.[key], forPick);
     return text ? `${label}: ${text}` : null;
   });
   if (stale) rows[0] = staleMarker(stale);
@@ -302,7 +306,7 @@ function describeLines(summary, stale) {
 
 /** The four rows of the review-pick question (Why, What it does, How you use it, What it does not do), or none when no summary was read. */
 export function reviewBlockLines(summary, stale) {
-  return blockRows(summary, stale, PICK_ROWS);
+  return blockRows(summary, stale, PICK_ROWS, true);
 }
 
 /** reviewBlockLines for a PR head, read from the checked pre-pr summary of this repo's checkouts. Never throws: any error is no block. */
@@ -383,7 +387,7 @@ export function suggestionsOf(results) {
   return out;
 }
 
-/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, band, suggestions }. summary is { problem, change, youWillSee, impact } of the pre-pr summary that binds to this head, or null. band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
+/** land. data: { pr, head, ready, reasons, mergeable, unresolved, pathway, by, summary, summaryStale, band, suggestions }. summary is { problem, change, youWillSee, impact, notIncluded } of the pre-pr summary that binds to this head, or null. summaryStale is { at, later } when the summary is older than the head (the marker takes the Why place). band is the bandOf result for the PR files, or null. suggestions is suggestionsOf of the stamp, or null. */
 export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
   const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
@@ -578,23 +582,36 @@ function readSummaryFor(prHead) {
   return null;
 }
 
+/** The fork branch whose tip is prHead (one name), or null when none or several. The PR head sits on fork/<branch> once it is pushed. */
+function branchOfHead(prHead, cwd) {
+  const out = gitText(['for-each-ref', '--points-at', prHead, '--format=%(refname)', 'refs/remotes/fork'], cwd) ?? '';
+  const names = out.split(/\r?\n/).map((r) => r.trim().replace(/^refs\/remotes\/fork\//, '')).filter((n) => n && n !== 'HEAD' && n !== 'main');
+  return names.length === 1 ? names[0] : null;
+}
+
 /**
  * A checked summary that is older than prHead: { fields, at, later }, or null. `at` is the head the summary was checked at. `later` counts the commits after it that
  * are not merges and not on main (the same set bindsTo refuses). Only when the stamp head is an ancestor of prHead and later is 1 or more; any other case, and any
  * read or git error, is null (the question then shows NO_SUMMARY, as before). The suggestions never read a stale stamp.
+ * It is called only after the bound lookup found nothing, so it never asks bindsTo again. Two guards keep another PR's description out (critic and aegis major):
+ * a stamp head that is already on main is landed work, and a stamp that names another branch than the one prHead sits on is not this PR's.
+ * Every git call runs in this checkout (worktrees share one object store), and the cheap checks come first: the lookup visits every worktree.
  */
 function readStaleSummaryFor(prHead) {
   try {
     const to = String(prHead ?? '').toLowerCase();
     if (!SHA.test(to)) return null;
+    const here = topOf();
+    const main = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], here));
+    if (!main) return null;
+    const branch = branchOfHead(to, here);
     for (const root of checkoutRoots()) {
       const stamp = readStamp(root);
-      const text = checkedSummaryText(stamp, root);
       const from = String(stamp?.head ?? '').toLowerCase();
-      if (!text || !SHA.test(from) || bindsTo(from, to, root)) continue;
-      const main = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root));
-      if (!main || !gitOk(['merge-base', '--is-ancestor', from, to], root)) continue;
-      const later = Number.parseInt(gitText(['rev-list', '--no-merges', '--count', `${from}..${to}`, `^${main}`], root) ?? '', 10);
+      if (!SHA.test(from) || (branch && stamp.branch && stamp.branch !== branch)) continue;
+      const text = checkedSummaryText(stamp, root);
+      if (!text || gitOk(['merge-base', '--is-ancestor', from, main], here) || !gitOk(['merge-base', '--is-ancestor', from, to], here)) continue;
+      const later = Number.parseInt(gitText(['rev-list', '--no-merges', '--count', `${from}..${to}`, `^${main}`], here) ?? '', 10);
       if (Number.isInteger(later) && later > 0) return { fields: summaryFieldsOf(text), at: from, later };
     }
   } catch { /* the question shows the NO_SUMMARY line */ }
