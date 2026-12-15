@@ -50,6 +50,12 @@ class Unreadable extends Error {}
 const seam = (env, name) => (env.LAND_WORD_ALLOW_ENV === '1' ? env[name] || '' : '');
 const lockPath = (env) => seam(env, 'LAND_WORD_LOCK') || env.CCV3_LAND_LOCK || path.join(os.homedir(), '.claude', 'state', 'land.lock');
 const flagsPath = (env) => seam(env, 'LAND_WORD_FLAGS') || path.join(os.homedir(), '.claude', 'state', 'seat-flags.json');
+const runLocksDir = (env) => seam(env, 'LAND_WORD_RUN_LOCKS') || env.RUN_LOCK_DIR || path.join(os.homedir(), '.claude', 'state', 'run-locks');
+
+/** True when a process with this pid runs. EPERM means it runs under another user. A pid that is not a whole number is not checked: the caller fails closed. */
+function pidRuns(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
 
 /** seat.<name> from seat-flags.json: off unless the file says exactly true. */
 export function seatFlag(name, env = process.env) {
@@ -164,7 +170,7 @@ export function precheck({ pr, lane, repo, ignoreReview = false }, deps) {
 function renderWord(name, fields) {
   const file = path.join(HERE, 'words', name);
   // The tree mixes CRLF and LF: the sent text never carries a carriage return or a trailing newline.
-  return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim().replace(/\{(PR|HEAD8|LANE)\}/g, (_, k) => String(fields[k]));
+  return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim().replace(/\{(PR|HEAD8|LANE|NOSYNC|NOSYNCNOTE)\}/g, (_, k) => String(fields[k] ?? ''));
 }
 
 /** The primary checkout: the milestone log lives there, not in a worktree. */
@@ -200,12 +206,19 @@ function sendText(text, { to, lane, senderLane, kind, head }, deps) {
  * no land-recheck row, it is under 30 minutes old, and its PR is still open and not merged on GitHub (seat ruling): a land that failed or finished
  * never blocks a later go for ever.
  */
-function landInFlight(deps, pr, head, repo) {
+function landInFlight(deps, pr, head, repo, notes = []) {
   const lock = lockPath(deps.env);
   if (fs.existsSync(lock)) {
     let who = '';
-    try { const l = JSON.parse(fs.readFileSync(lock, 'utf8')); who = ` (PR ${l.pr ?? '?'}, ${l.who ?? 'unknown'})`; } catch { who = ' (lock file present)'; }
-    return `another land is in flight${who}`;
+    try {
+      const l = JSON.parse(fs.readFileSync(lock, 'utf8'));
+      // A land lock of THIS machine whose pid is gone is a land that was stopped: it holds nothing (card land-word-nosync). Any other lock keeps the wait:
+      // another machine, no pid or an unreadable file cannot be checked, so the check fails closed.
+      if (Number.isInteger(l.pid) && l.pid > 0 && String(l.host ?? '').toLowerCase() === os.hostname().toLowerCase() && !deps.alive(l.pid)) {
+        notes.push(`NOTE the land lock of PR ${l.pr ?? '?'} (pid ${l.pid}) is not running: a stopped land, so it is not a land in flight`);
+      } else who = ` (PR ${l.pr ?? '?'}, ${l.who ?? 'unknown'})`;
+    } catch { who = ' (lock file present)'; }
+    if (who) return `another land is in flight${who}`;
   }
   const rechecked = new Set(readRows({ kind: 'land-recheck' }, { env: deps.env }).map(({ row }) => row.head));
   const blocks = (row) => {
@@ -216,6 +229,24 @@ function landInFlight(deps, pr, head, repo) {
   };
   const open = readRows({ kind: 'land-go' }, { env: deps.env }).map(({ row }) => row).find(blocks);
   return open ? `another land is in flight (PR ${open.facts?.pr ?? '?'}, a land-go row under 30 minutes old with no land-recheck row)` : null;
+}
+
+/**
+ * The run locks held now, as a count (card land-word-nosync). A pre-pr or build run holds one file `*.lock` in the run-lock store. A file whose pid runs,
+ * and a file that cannot be read, count as held: -NoSync is the safe side, it only moves the sync to the seat's SYNC NOW. No store folder means none.
+ */
+function heldRunLocks(deps) {
+  const dir = runLocksDir(deps.env);
+  let names;
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.lock')); } catch { return 0; }
+  let held = 0;
+  for (const n of names) {
+    try {
+      const rec = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'));
+      if (!Number.isInteger(rec.pid) || rec.pid < 1 || deps.alive(rec.pid)) held += 1;
+    } catch { held += 1; }
+  }
+  return held;
 }
 
 function tapOnRecord({ pr, repo, head }, deps) {
@@ -233,11 +264,15 @@ function goMode(o, deps) {
   const tap = tapOnRecord({ pr, repo, head: pre.head }, deps);
   if (tap === 2) throw new Unreadable('land-decision check could not read the tap store');
   if (tap !== 0) return { exitCode: 1, lines: [`FAIL go PR ${pr}: no Land tap on record for this head ${short(pre.head)}`, ...warned] };
-  const flight = landInFlight(deps, pr, pre.head, repo);
+  const lockNotes = [];
+  const flight = landInFlight(deps, pr, pre.head, repo, lockNotes);
   if (flight) return { exitCode: 3, lines: [`WAIT go PR ${pr}: ${flight}`, ...warned] };
+  warned.push(...lockNotes);
+  const held = heldRunLocks(deps);
   // The row goes first: the go is given once the precheck and the tap pass, so a failed send must still show a land in flight (card coord-word-receiver-fix).
   writeRow({ kind: 'land-go', lane, head: pre.head, files: [], result: 'PASS', facts: { pr }, writer: `land-word go PR ${pr}` }, { env: deps.env, now: deps.now().toISOString() });
-  const goText = renderWord('land-go.txt', { PR: pr, HEAD8: short(pre.head), LANE: lane });
+  const goText = renderWord('land-go.txt', { PR: pr, HEAD8: short(pre.head), LANE: lane, NOSYNC: held ? ' -NoSync' : '', NOSYNCNOTE: held ? ` ${held} run lock${held === 1 ? ' is' : 's are'} held, so the land skips the sync (-NoSync): the seat sends SYNC NOW after the runs END.` : '' });
+  if (held) warned.push(`NOTE ${held} run lock${held === 1 ? '' : 's'} held: the go text says -NoSync`);
   const sent = sendText(goText, { ...o, kind: 'GO', head: pre.head }, deps);
   if (!sent.ok) {
     const block = blockLines(sent.out);
@@ -280,7 +315,7 @@ function wordMode(o, deps) {
 /** { exitCode, lines }. opts: { mode, pr, lane, repo, to, self, ignoreReview, senderLane, items }. deps: { gh, run, env, now }. */
 export function landWord(opts, deps) {
   const o = { repo: DEFAULT_REPO, ...opts };
-  const d = { gh: realGh, run: realRun, env: process.env, now: () => new Date(), ...deps };
+  const d = { gh: realGh, run: realRun, env: process.env, now: () => new Date(), alive: pidRuns, ...deps };
   try {
     if (o.mode === 'precheck') { const p = precheck({ pr: o.pr, lane: o.lane, repo: o.repo }, d); return { exitCode: p.ok ? 0 : 1, lines: p.lines }; }
     if (o.mode === 'go') return goMode(o, d);

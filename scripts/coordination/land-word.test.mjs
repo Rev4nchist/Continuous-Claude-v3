@@ -23,7 +23,7 @@ afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop(), { recursive: true, f
 function fixture(world = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'land-word-'));
   dirs.push(dir);
-  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: path.join(dir, 'rows'), LAND_WORD_ALLOW_ENV: '1', LAND_WORD_LOCK: path.join(dir, 'land.lock'), LAND_WORD_FLAGS: path.join(dir, 'seat-flags.json'), LAND_WORD_LOG: path.join(dir, 're-program.md') };
+  const env = { SEAT_FACTS_ALLOW_ENV: '1', SEAT_FACTS_DIR: path.join(dir, 'rows'), LAND_WORD_ALLOW_ENV: '1', LAND_WORD_LOCK: path.join(dir, 'land.lock'), LAND_WORD_RUN_LOCKS: path.join(dir, 'run-locks'), LAND_WORD_FLAGS: path.join(dir, 'seat-flags.json'), LAND_WORD_LOG: path.join(dir, 're-program.md') };
   const w = {
     pull: { state: 'open', merged: false, mergeable_state: 'clean', head: { sha: GO_HEAD } },
     runs: [{ name: 'ccv3-checks', status: 'completed', conclusion: 'success' }],
@@ -59,7 +59,9 @@ function fixture(world = {}) {
     throw new Error(`unexpected child ${file}`);
   };
   const go = (head = GO_HEAD, lane = LANE) => writeRow({ kind: 'go', lane, head, files: ['a.mjs'], result: 'PASS', facts: {}, writer: 'seat' }, { env });
-  return { dir, env, w, calls, deps: { gh, run, env, now: () => new Date('2026-11-28T20:00:00Z') }, go };
+  // alive: a pid is alive unless the world lists the live ones and it is not there (card land-word-nosync).
+  const alive = (pid) => (w.alivePids ? w.alivePids.includes(pid) : true);
+  return { dir, env, w, calls, deps: { gh, run, env, alive, now: () => new Date('2026-11-28T20:00:00Z') }, go };
 }
 
 const text = (r) => r.lines.join('\n');
@@ -482,5 +484,79 @@ describe('precheck: the review:none pick, after the review pass', () => {
     const f = fixture(); f.go();
     run(f, { repo: REPO.toLowerCase() });
     assert.deepEqual(noneCalls(f)[0].args, ['807', '--repo', REPO.toLowerCase(), '--head', GO_HEAD]);
+  });
+});
+
+// Card land-word-nosync (seat ruling 12-15): the go adds -NoSync when a run lock is held, and a land lock whose process is gone is not a land in flight.
+// Why: PR 1115 landed from a go with no -NoSync while a pre-pr run was open, and a land stopped by hand left a dead land.lock that blocked the PR 1116 go.
+describe('go: run locks and a dead land lock', () => {
+  const runLock = (f, name, rec) => {
+    fs.mkdirSync(f.env.LAND_WORD_RUN_LOCKS, { recursive: true });
+    fs.writeFileSync(path.join(f.env.LAND_WORD_RUN_LOCKS, name), JSON.stringify({ kind: 'pre-pr', head: 'abcd1234', ...rec }));
+  };
+  const goOnce = (f) => landWord({ mode: 'go', pr: 807, lane: LANE, repo: REPO, to: ['Builder'] }, f.deps);
+
+  test('NS1 a live run lock puts -NoSync in the land command of the go text and says why in the result', () => {
+    const f = fixture(); f.go();
+    runLock(f, 'pre-pr-4242-1.lock', { pid: 4242 });
+    const r = goOnce(f);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(f.calls.texts[0], /land-pr\.ps1 -Pr 807 -NoSync now/);
+    assert.match(f.calls.texts[0], /SYNC NOW/);
+    assert.match(text(r), /run lock/i);
+    assert.match(text(r), /-NoSync/);
+  });
+
+  test('NS2 no run lock: the go text has no -NoSync (a fixed -NoSync would stop the sync for every land)', () => {
+    const f = fixture(); f.go();
+    const r = goOnce(f);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(f.calls.texts[0], /land-pr\.ps1 -Pr 807 now/);
+    assert.doesNotMatch(f.calls.texts[0], /-NoSync/);
+  });
+
+  test('NS3 a run lock whose process is gone does not count: no -NoSync', () => {
+    const f = fixture({ alivePids: [] }); f.go();
+    runLock(f, 'pre-pr-4242-1.lock', { pid: 4242 });
+    const r = goOnce(f);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.doesNotMatch(f.calls.texts[0], /-NoSync/);
+  });
+
+  test('NS3b a run lock file that cannot be read counts as held (the safe side is -NoSync)', () => {
+    const f = fixture(); f.go();
+    fs.mkdirSync(f.env.LAND_WORD_RUN_LOCKS, { recursive: true });
+    fs.writeFileSync(path.join(f.env.LAND_WORD_RUN_LOCKS, 'pre-pr-9-1.lock'), '{not json');
+    const r = goOnce(f);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.match(f.calls.texts[0], /-Pr 807 -NoSync now/);
+  });
+
+  test('NS4 a land lock of this machine whose pid is gone is stale: the go is sent, and the result names the dead lock', () => {
+    const f = fixture({ alivePids: [] }); f.go();
+    fs.writeFileSync(f.env.LAND_WORD_LOCK, JSON.stringify({ pid: 31337, host: os.hostname(), pr: 1115, started: '2026-11-28T19:30:00Z' }));
+    const r = goOnce(f);
+    assert.equal(r.exitCode, 0, text(r));
+    assert.equal(f.calls.texts.length, 1);
+    assert.match(text(r), /land lock.*PR 1115.*pid 31337.*not running/i);
+  });
+
+  test('NS5 a land lock whose pid still runs keeps the WAIT', () => {
+    const f = fixture({ alivePids: [31337] }); f.go();
+    fs.writeFileSync(f.env.LAND_WORD_LOCK, JSON.stringify({ pid: 31337, host: os.hostname(), pr: 1115, started: '2026-11-28T19:30:00Z' }));
+    const r = goOnce(f);
+    assert.equal(r.exitCode, 3);
+    assert.match(text(r), /another land is in flight/);
+    assert.equal(f.calls.texts.length, 0);
+  });
+
+  test('NS6 a land lock of another machine, or with no pid, keeps the WAIT (fail closed: the pid cannot be checked)', () => {
+    for (const rec of [{ pid: 31337, host: 'SOME-OTHER-MACHINE', pr: 1115 }, { pr: 1115, who: 'old format' }]) {
+      const f = fixture({ alivePids: [] }); f.go();
+      fs.writeFileSync(f.env.LAND_WORD_LOCK, JSON.stringify(rec));
+      const r = goOnce(f);
+      assert.equal(r.exitCode, 3, text(r));
+      assert.equal(f.calls.texts.length, 0);
+    }
   });
 });
