@@ -1,0 +1,112 @@
+// pre-pr --wait-lock (card prepr-wait-queue, round 4: Dave 12-15 "Simpler design", counsel HOLD at f39b8171).
+// The run keeps its four slots. Before the wait the head must contain fork/main. After the grant fork/main is read again: a moved main stops
+// the run before any gate (VOID: nothing ran). The script writes the START, END and VOID lane lines and the seat line itself, so a builder
+// no longer types them. The script never merges and never pushes. pre-pr.mjs passes in what it already reads.
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const SEAT = 'RE Program Seat';
+
+/** The lane of a card branch ("card/x" is lane "x"), or null. A name that starts with a dash would read as a flag of the lane command. */
+export const laneOfBranch = (branch) => (/^card\/([A-Za-z0-9._][A-Za-z0-9._-]*)$/.exec(String(branch))?.[1] ?? null);
+
+const clock = (now) => now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+const short = (h) => (h ? String(h).slice(0, 8) : 'none');
+
+/**
+ * The text of one lane note and seat line. START and END are the words land-wrap and the seat read; VOID says nothing ran.
+ * Only END PASS tells the builder to push. A FAIL, an ERROR or a VOID never does (counsel T7).
+ */
+export function noteText({ word, head, result, failing, reason, now = new Date() }) {
+  const at = clock(now);
+  if (word === 'START') return `${at} PRE-PR START ${short(head)} (--wait-lock run). WAITS ON: the run. NEXT: the END line.`;
+  if (word === 'VOID') return `${at} PRE-PR VOID ${short(head)} (${reason ?? 'no reason given'}): nothing ran. NEXT: merge fork/main if it moved, then run pre-pr --wait-lock again.`;
+  const failed = failing ? ` (${failing})` : '';
+  if (result === 'PASS') return `${at} PRE-PR END PASS ${short(head)}. NEXT: push the head, then Open PR.`;
+  if (result === 'FAIL') return `${at} PRE-PR END FAIL ${short(head)}${failed}. Nothing was stamped. NEXT: read the log, fix the failing step, run pre-pr again.`;
+  return `${at} PRE-PR END ${result ?? 'ERROR'} ${short(head)}${failed}. Nothing was stamped. NEXT: read the log, then run pre-pr again.`;
+}
+
+/** A lane command that never blocks the run: Windows ends node about 5 s after a terminal closes, and a spawnSync of up to 30 s would hold the END row and the lock release. */
+export const startDetached = (cmd, args, spawnFn = spawn) => spawnFn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+
+/**
+ * The reporter of one run: ({ word, head, result, failing, reason, note }) writes a lane note and a seat line. Both commands are only started: the run
+ * goes on at once. A line that cannot be written never stops the run: it is printed when its command ends, so the builder sends it by hand.
+ * The END and VOID text is always printed too, because the process can end before a failed command reports back.
+ * Without a lane (a branch that is not card/x) the text is printed only.
+ */
+export function laneReporter({ lane, say, start = startDetached, now = () => new Date(), cli = path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs') }) {
+  const send = (args) => {
+    const failed = () => say(`pre-pr: this lane line was not written, send it by hand: ${args.join(' ')}`);
+    try {
+      const child = start(process.execPath, [cli, ...args]);
+      child.on('error', failed);
+      child.on('exit', (code) => { if (code !== 0) failed(); });
+      child.unref?.();
+    } catch { failed(); }
+  };
+  return (event) => {
+    const text = `${noteText({ ...event, now: now() })}${event.note ? ` (${event.note})` : ''}`;
+    if (lane) {
+      send(['note', lane, text]);
+      send(['say', `lane ${lane}: ${text}`, '--to', SEAT]);
+    }
+    if (event.word !== 'START') say(`pre-pr: the ${event.word} lane line${lane ? ', send it by hand if it was not written' : ' (this branch is no card lane: nothing was written)'}: ${text}`);
+  };
+}
+
+/** Why fork/main must not be read as unchanged at the grant, or null. A tip that was never read before the wait, or cannot be read now, is a reason: fail closed. */
+export function mainMovedReason({ before, now }) {
+  if (!before) return 'the fork/main tip was not read before the wait';
+  if (!now) return 'the fork/main tip could not be read after the grant';
+  if (before === now) return null;
+  return `fork/main moved while the run waited (${short(before)} to ${short(now)})`;
+}
+
+/** Why the run must not start to wait, or null: the head has not merged fork/main (git:behind would refuse it after the wait), or the tip is unread. */
+export function beforeWaitRefusal({ tip, contains }) {
+  if (!tip || contains === null || contains === undefined) return 'the fork/main tip could not be read: nothing waited';
+  if (contains !== true) return 'the head does not contain fork/main: merge fork/main into the branch (V7.10), then run pre-pr --wait-lock again';
+  return null;
+}
+
+/**
+ * The tip of fork/<base> after one fetch, or null. The full ref name (a local branch called fork/main would win over the bare name).
+ * `fetch({ base })` returns { state: 'ok' } on success.
+ */
+export function readMainTip({ git, fork = 'fork', base = 'main', fetch }) {
+  try {
+    if (fetch({ base })?.state !== 'ok') return null;
+    const run = git(['rev-parse', '--verify', `refs/remotes/${fork}/${base}`]);
+    const tip = run.status === 0 ? run.stdout.trim() : '';
+    return /^[0-9a-f]{40}$/.test(tip) ? tip : null;
+  } catch { return null; }
+}
+
+/** Why `head` is new since `lastHead`, the head of the newest gate-log row of this branch. A read that fails never says "only a merge". */
+export function whyNewHead({ lastHead, head, git }) {
+  if (!lastHead) return 'first';
+  if (lastHead === head) return 'same-head';
+  if (git(['merge-base', '--is-ancestor', lastHead, head]).status !== 0) return 'rewritten';
+  const own = git(['log', '--first-parent', '--no-merges', '--format=%H', `${lastHead}..${head}`]);
+  if (own.status !== 0) return 'new-commits';
+  return own.stdout.trim() ? 'new-commits' : 'merge-main';
+}
+
+/** The head of the newest gate-log row of this branch, or null. A torn line is skipped. */
+export function lastGateHead(file, branch) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return null; }
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (!lines[i].includes(branch)) continue;
+    try {
+      const row = JSON.parse(lines[i]);
+      if (row.branch === branch && row.head) return row.head;
+    } catch { /* a torn line */ }
+  }
+  return null;
+}

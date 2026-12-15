@@ -524,17 +524,11 @@ function prePrRefusals({ opts, live, unlocked, own, now, freeGB, refuse, limits 
   const inTest = tests.length + unlocked.length;
   const heavyTest = tests.filter(heavyOf).length + unlocked.length;
   if (freeGB < PRE_PR_MIN_FREE_GB && !live.some((r) => r.kind === 'loop')) refuse('memory', `free memory ${num(freeGB)} GB under ${PRE_PR_MIN_FREE_GB} GB`);
-  // An armed run (pre-pr --queue, card prepr-wait-queue) asks for its own, lower limit: it must not start beside a running one.
-  const armed = Number.isInteger(opts.maxRunning) && opts.maxRunning >= 1 && opts.maxRunning < limits.test;
-  const most = armed ? opts.maxRunning : limits.test;
-  if (inTest >= most) refuse('slots', `${inTest} pre-pr runs in the test phase, the limit in force is ${most} (${armed ? 'this run asks for it' : limits.source})`);
+  if (inTest >= limits.test) refuse('slots', `${inTest} pre-pr runs in the test phase, the limit in force is ${limits.test} (${limits.source})`);
   if (opts.heavy === true && heavyTest >= limits.heavy) refuse('heavy', `${heavyTest} heavy pre-pr run in the test phase (it runs the hooks-vitest gate), the heavy limit in force is ${limits.heavy} (${limits.source})`);
   const since = own?.waitSince ?? now;
   const orderOf = (r) => r.waitSince ?? r.startedAt;
-  // An armed waiter that only its own lower limit holds (the global limit has room) is not a place ahead of a newer run: the newer run would be
-  // granted if the armed one were not there. The record carries maxRunning for this reading.
-  const heldByOwnLimit = (r) => Number.isInteger(r.maxRunning) && r.maxRunning >= 1 && r.maxRunning < limits.test && inTest >= r.maxRunning && inTest < limits.test;
-  const older = live.filter((r) => isWaiter(r) && r.expiresAt > now && r.pid !== opts.pid && !heldByOwnLimit(r) && (orderOf(r) < since || (orderOf(r) === since && r.pid < opts.pid)));
+  const older = live.filter((r) => isWaiter(r) && r.expiresAt > now && r.pid !== opts.pid && (orderOf(r) < since || (orderOf(r) === since && r.pid < opts.pid)));
   if (older.length) refuse('queue', `${older.length} older waiter(s) come first (pid ${older.map((r) => r.pid).join(', ')})`);
 }
 
@@ -553,7 +547,7 @@ function floorRefusal({ opts, kind, live, freeGB, refuse }) {
 /** The wait record of a refused pre-pr in grant mode: it takes no place, it holds the queue order. Same file name as the lock it becomes. */
 function writeWaitRecord(d, opts, pid, start, own, now) {
   const file = `pre-pr-${pid}-${start}.lock`;
-  const rec = { kind: 'pre-pr', pid, pidStart: start, holder: opts.holder || 'unknown', head: opts.head || null, session: sessionLabel(opts, d), startedAt: now, expiresAt: now + WAIT_RECORD_MIN * MIN, heavy: opts.heavy === true, phase: 'wait', waitSince: own?.waitSince ?? now, ...(Number.isInteger(opts.maxRunning) ? { maxRunning: opts.maxRunning } : {}) };
+  const rec = { kind: 'pre-pr', pid, pidStart: start, holder: opts.holder || 'unknown', head: opts.head || null, session: sessionLabel(opts, d), startedAt: now, expiresAt: now + WAIT_RECORD_MIN * MIN, heavy: opts.heavy === true, phase: 'wait', waitSince: own?.waitSince ?? now };
   writeFileSync(join(d.dir, file), JSON.stringify(rec, null, 1));
   // After a failed start read the first record has the name "unknown": remove the other WAIT records of this pid. Never a test or cr record.
   for (const other of lockRecords(d.dir)) {

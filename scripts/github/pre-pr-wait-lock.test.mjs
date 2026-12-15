@@ -79,8 +79,9 @@ test('W3: the reporter writes one lane note and one seat line, and names a lane 
   const { laneReporter } = await wait();
   const started = [];
   const said = [];
+  // The reporter starts `node <lane cli> note|say ...`: args[0] is the lane CLI path.
   const child = (code) => ({ on: (ev, fn) => { if (ev === 'exit') queueMicrotask(() => fn(code)); }, unref: () => {} });
-  const report = laneReporter({ lane: 'x', say: (t) => said.push(t), start: (cmd, args) => { started.push(args); return child(args[0] === 'say' ? 1 : 0); }, now: () => new Date('2026-12-15T22:00:00Z'), cli: 'lane.mjs' });
+  const report = laneReporter({ lane: 'x', say: (t) => said.push(t), start: (cmd, args) => { started.push(args.slice(1)); return child(args[1] === 'say' ? 1 : 0); }, now: () => new Date('2026-12-15T22:00:00Z'), cli: 'lane.mjs' });
   report({ word: 'START', head: 'abc12345' });
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(started.map((a) => a[0]), ['note', 'say']);
@@ -144,6 +145,24 @@ test('W10: END FAIL and an ERROR exit each write one END line with no push text'
   const state = { started: { pid: 7, head: 'abc12345', at: Date.now() }, ended: false };
   assert.equal(prePr.endRowAtExit(3, { state, lock, report: (e) => errEvents.push(e) }), true);
   assert.deepEqual(errEvents.map((e) => [e.word, e.result]), [['END', 'ERROR']]);
+});
+
+// The why-new-head field of the card (plan item 1): the START row says why the head is new.
+test('W12: why a head is new: first, same, merge of main, new commits, rewritten', async () => {
+  const { whyNewHead } = await wait();
+  const gitOf = ({ ancestor = true, ownCommits = '' }) => (args) => (args[0] === 'merge-base' ? { status: ancestor ? 0 : 1, stdout: '' } : { status: 0, stdout: ownCommits });
+  const why = (lastHead, git = gitOf({})) => whyNewHead({ lastHead, head: 'b', git });
+  assert.equal(why(null), 'first');
+  assert.equal(why('b'), 'same-head');
+  assert.equal(why('a'), 'merge-main');
+  assert.equal(why('a', gitOf({ ownCommits: 'c0ffee\n' })), 'new-commits');
+  assert.equal(why('a', gitOf({ ancestor: false })), 'rewritten');
+});
+
+test('W13: the START row names why the head is new', async () => {
+  const calls = [];
+  await prePr.takeRunLock({ bodyPath: 'body.md', why: () => 'merge-main', factsOf: () => ({ head: 'aaaaaaa1', heavy: false }), lock: fakeLock(calls), say: () => {}, install: () => {}, pid: 101 });
+  assert.equal(calls.find((c) => c[0] === 'log' && c[1].event === 'start')[1].why, 'merge-main');
 });
 
 test('W11: a lock error in warn mode starts the run and reports START with the reason', async () => {

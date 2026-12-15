@@ -142,13 +142,13 @@ import { cliCapCheck, cliCapLine, cliCapOf, recordCliSpend, releaseCliReservatio
 import { FLAG_USD, capFlagText, claimCapOverride, hasCapOverride, noTapText, takeCapFlags } from './lib/cap-override.mjs';
 import { claimCliRun2, hasRun2Tap, lastReviewedOf, noRun2TapText, run2Needed } from './lib/cli-run2.mjs';
 import { defaultOpenPr, mergeBase, ownerRepo } from './lib/merge-base.mjs';
-import { QUEUE_WAIT_MS, guardedMerge, incomingPaths, laneOfBranch, laneReporter, lastGateHead, queueRefusal, whyNewHead } from './lib/prepr-armed.mjs';
 import { loadStricterConfig } from './config-stricter.mjs';
 import { ANSWER_KEY_GLOBS, answerKeyGlobs, answerKeyCheck, slashLower } from './lib/answer-paths.mjs';
 import { stateRoot } from './local-review/record.mjs';
 import { BAND_SET_FILES, REVIEWER_SET_DIR, REVIEWER_SET_FILES } from '../eval/review-eval/engine-version.mjs';
 import { demotedDecision, liveRecordsRoot, savePair } from '../eval/review-eval/band-state.mjs';
 import { acquire as acquireRunLock, lockMode, logRun, releaseSync as releaseRunLockSync, setHeavy, setPhase, waitForGrant } from '../coordination/run-lock.mjs';
+import { beforeWaitRefusal, laneOfBranch, laneReporter, lastGateHead, mainMovedReason, readMainTip, whyNewHead } from './lib/prepr-wait.mjs';
 
 // killTree and processChildren moved to lib/proc.mjs so cursor-review.mjs need not import this file. Kept here for existing importers.
 export { killTree, processChildren };
@@ -2884,7 +2884,7 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
 
 // ---------- CLI ----------
 
-const USAGE = 'usage: node scripts/github/pre-pr.mjs --body <evidence-draft.md> [--base main] [--skip-cr] [--keep-going] [--cr-timeout-min N] [--wait-lock] [--queue] [--json] [--cli-cap-usd N] [--cli-extra-run] [--preflight]\n       node scripts/github/pre-pr.mjs --merge-base [--base main]   (merges fork/<base> into the branch and stops: no gates, no lock, no CLI, no push)';
+const USAGE = 'usage: node scripts/github/pre-pr.mjs --body <evidence-draft.md> [--base main] [--skip-cr] [--keep-going] [--cr-timeout-min N] [--wait-lock] [--json] [--cli-cap-usd N] [--cli-extra-run] [--preflight]\n       node scripts/github/pre-pr.mjs --merge-base [--base main]   (merges fork/<base> into the branch and stops: no gates, no lock, no CLI, no push)';
 
 function option(args, name) {
   const i = args.indexOf(name);
@@ -2937,47 +2937,54 @@ export function runFacts(root, base, git = makeGit(root)) {
  * place in turn, then exits 75. A lock error: in warn mode the run goes on; in grant mode it is tried 3 more times, 10 s apart, then exit 75 (M6).
  * The lock is freed at exit. GRANTED is not safe from a change of main: the pin keeps the run on its base, and git:behind is a check at the start.
  * Returns { file, onPhase } on a grant: onPhase(phase) writes the phase of this lock (test, then cr). Every dep is a seam for a test.
- * `queue` (--queue) is an armed run: { maxWaitMs, merge(), report(event) }. It asks for one running pre-pr only, merges main after the grant and
- * before the START row, and writes its own START line. `why()` names why the head is new, for the START row.
  */
-export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE_LOCK, say = console.error, exit = process.exit, sleep = sleepMs, install = installRunLockHandlers, pid = process.pid, queue = null, why = null }) {
+export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE_LOCK, say = console.error, exit = process.exit, sleep = sleepMs, install = installRunLockHandlers, pid = process.pid, watch = null, why = null }) {
   install(); // before a wait: a wait record is freed at exit and on a signal
   const holder = `pre-pr ${path.basename(bodyPath)}`;
+  // Card prepr-wait-queue: a --wait-lock run (`watch`) writes its own START, END and VOID lane lines. `watch.report(event)` writes them, and `watch.tip` ({ before, read })
+  // is fork/main as read before the wait and now. A line that cannot be written never stops the run.
+  const lane = (event) => {
+    if (!watch) return;
+    try { watch.report({ head: (() => { try { return factsOf().head; } catch { return null; } })(), ...event }); } catch { /* a lane line never stops the run */ }
+  };
   let askedHeavy = false; // the heavy flag of the last ask: the lock was granted with it
-  const optsNow = () => { const o = { kind: 'pre-pr', pid, holder, ...factsOf(), ...(queue ? { maxRunning: 1 } : {}) }; askedHeavy = o.heavy === true; return o; };
+  const optsNow = () => { const o = { kind: 'pre-pr', pid, holder, ...factsOf() }; askedHeavy = o.heavy === true; return o; };
   let r;
   for (let attempt = 0; r === undefined; attempt += 1) {
     try {
-      r = wait ? await lock.waitForGrant(optsNow, undefined, queue ? { maxMs: queue.maxWaitMs } : undefined) : await lock.acquire(optsNow());
+      r = wait ? await lock.waitForGrant(optsNow) : await lock.acquire(optsNow());
     } catch (err) {
-      const why = String(err?.message ?? err).split('\n')[0];
-      if (lock.mode() !== 'grant') { say(`pre-pr: the run lock is not available (${why}); the run goes on`); return undefined; }
-      if (attempt >= LOCK_ERROR_RETRIES) { say(`pre-pr: the run lock is not available (${why}) after ${attempt + 1} tries, in grant mode: stopped before any gate`); exit(EXIT_LOCK_WAIT); return undefined; }
-      say(`pre-pr: the run lock is not available (${why}); trying again in ${LOCK_ERROR_GAP_MS / 1000} s`);
+      const cause = String(err?.message ?? err).split('\n')[0];
+      if (lock.mode() !== 'grant') { say(`pre-pr: the run lock is not available (${cause}); the run goes on`); lane({ word: 'START', note: 'no run lock' }); return undefined; }
+      if (attempt >= LOCK_ERROR_RETRIES) { say(`pre-pr: the run lock is not available (${cause}) after ${attempt + 1} tries, in grant mode: stopped before any gate`); lane({ word: 'VOID', reason: `the run lock is not available (${cause})` }); exit(EXIT_LOCK_WAIT); return undefined; }
+      say(`pre-pr: the run lock is not available (${cause}); trying again in ${LOCK_ERROR_GAP_MS / 1000} s`);
       await sleep(LOCK_ERROR_GAP_MS);
     }
   }
   for (const line of r.lines ?? []) say(`run-lock: ${line}`);
   if (!r.granted) {
     say('pre-pr: stopped before any gate (the run lock said wait); run it again after the time above');
+    lane({ word: 'VOID', reason: `the run lock said wait: no place within the wait${(r.lines ?? []).length ? ` (${r.lines.join(' ').slice(0, 120)})` : ''}` });
     exit(EXIT_LOCK_WAIT);
     return undefined;
   }
-  if (queue) {
-    let merged;
-    try { merged = await queue.merge(); } catch (err) { merged = { ok: false, lines: [`pre-pr: the merge of main stopped: ${String(err?.message ?? err).split('\n')[0]}`] }; }
-    for (const line of merged.lines ?? []) say(line);
-    if (!merged.ok) {
-      say(merged.merged === false ? 'pre-pr: no run. The lock is freed. Nothing was merged: the branch is as it was.' : 'pre-pr: no run. The lock is freed. A merged head stays as it is: send the seat the lines above.');
-      exit(1);
+  // A moved main stops the run before any gate: the head was merged with an older main, and the checks and the stamp are for it. The lock is freed at exit.
+  if (watch?.tip) {
+    let nowTip = null;
+    try { nowTip = watch.tip.read(); } catch { /* unread: the reason says so */ }
+    const moved = mainMovedReason({ before: watch.tip.before, now: nowTip });
+    if (moved) {
+      say(`pre-pr: ${moved}: stopped before any gate, nothing ran. Merge fork/main into the branch (V7.10) and run pre-pr --wait-lock again.`);
+      lane({ word: 'VOID', reason: moved });
+      exit(EXIT_LOCK_WAIT);
       return undefined;
     }
   }
   const facts = factsOf();
   say(`PRE-PR START pid ${pid} head ${facts.head ?? 'none'} ${facts.heavy ? 'heavy' : 'light'} free ${r.freeGB} load ${r.loadPct} mode ${r.mode}`);
   lock.logRun({ event: 'start', pid, head: facts.head, heavy: facts.heavy, free: r.freeGB, load: r.loadPct, mode: r.mode, ...(why ? { why: why() } : {}) });
-  queue?.report({ word: 'START', head: facts.head });
-  if (lock === LIVE_LOCK) runLog.started = { pid, head: facts.head ?? null, at: Date.now(), report: queue?.report }; // a test's fake lock leaves the process state alone
+  if (lock === LIVE_LOCK) runLog.started = { pid, head: facts.head ?? null, at: Date.now() }; // a test's fake lock leaves the process state alone
+  lane({ word: 'START' });
   if (facts.heavy && !askedHeavy) {
     // A commit in the read window: the grant read light, this run's own change read finds the hooks-vitest gate. The lock turns heavy for the next ask; no limit is checked again.
     try { if (lock.setHeavy({ file: r.file, pid }).changed) say('NOTE pre-pr: the change set runs the hooks-vitest gate, so the run lock is now marked heavy (the grant read it as light)'); } catch (err) { say(`pre-pr: could not set the run lock to heavy (${String(err?.message ?? err).split('\n')[0]}); the run goes on`); }
@@ -2988,33 +2995,34 @@ export async function takeRunLock({ bodyPath, wait = false, factsOf, lock = LIVE
 /** The START/END state of this process's row pair: started ({ pid, head, at }) once START is logged, ended once END is logged. */
 export const newRunLogState = () => ({ started: null, ended: false });
 const runLog = newRunLogState();
+/** The lane reporter of this process: set only by a --wait-lock run (card prepr-wait-queue), so a plain run writes no lane line. */
+const laneState = { report: null };
 
 /** The END line and its row in runs.jsonl: result, the first failing step and the wall time in minutes (one decimal), so the seat reads one file. */
-export function reportRunEnd({ pid, head, run, startedAt, now = Date.now(), lock = LIVE_LOCK, say = console.error, state = runLog }) {
+export function reportRunEnd({ pid, head, run, startedAt, now = Date.now(), lock = LIVE_LOCK, say = console.error, state = runLog, report = laneState.report }) {
   const failing = run.results.find((x) => x.status === 'FAIL')?.step ?? null;
   const result = run.ok ? 'PASS' : 'FAIL';
-  // The same start time as the error END row (endRowAtExit): the grant, not the call of main, which came before a wait of up to 60 minutes (4 hours when armed).
+  // The same start time as the error END row (endRowAtExit): the grant, not the call of main, which came before a wait of up to 60 minutes.
   const minutes = Number(((now - (state.started?.at ?? startedAt)) / MIN).toFixed(1));
   state.ended = true;
   say(`PRE-PR END pid ${pid} head ${head ?? 'none'} ${result} ${failing ?? '-'} ${minutes.toFixed(1)}`);
   const flakes = run.results.flatMap((x) => x.flakes ?? []);
   for (const file of flakes) say(`pre-pr: FLAKE ${file} (failed in the suite, passed alone)`);
   try { lock.logRun({ event: 'end', pid, head: head ?? null, result, failing, minutes, ...(flakes.length ? { flakes } : {}) }); } catch { /* a log problem never stops the run */ }
-  try { state.started?.report?.({ word: 'END', head: head ?? 'none', result }); } catch { /* the line is printed by the reporter; it never stops the run */ }
+  try { report?.({ word: 'END', head, result, failing }); } catch { /* a lane line never stops the run */ }
 }
 
 /**
  * At exit: the END row of a run that logged START and no END (an error exit 3, a signal stop 130 or 143, any other process.exit). Result ERROR
  * with the exit code. Synchronous (an 'exit' handler waits for no promise) and never throws. Returns true when it wrote the row.
  */
-export function endRowAtExit(code, { state = runLog, lock = LIVE_LOCK, now = Date.now() } = {}) {
+export function endRowAtExit(code, { state = runLog, lock = LIVE_LOCK, now = Date.now(), report = laneState.report } = {}) {
   try {
     if (!state.started || state.ended) return false;
     state.ended = true;
-    const { pid, head, at, report } = state.started;
-    // The END row first: the lane lines are started after it and never hold it.
+    const { pid, head, at } = state.started;
     lock.logRun({ event: 'end', pid, head: head ?? null, result: 'ERROR', failing: null, exitCode: code, minutes: Number(((now - at) / MIN).toFixed(1)) });
-    try { report?.({ word: 'END', head: head ?? 'none', result: 'ERROR' }); } catch { /* the row above is written */ }
+    try { report?.({ word: 'END', head: head ? String(head).slice(0, 8) : null, result: 'ERROR' }); } catch { /* a lane line never stops the run */ }
     return true;
   } catch { return false; }
 }
@@ -3259,8 +3267,7 @@ async function main() {
   if (timeoutProblem) console.error(`pre-pr: ${timeoutProblem}`);
   const base = option(args, '--base') ?? 'main';
   const capOverride = capOverrideOfArgs(args, root);
-  const queued = args.includes('--queue');
-  const wait = queued || args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
+  const wait = args.includes('--wait-lock') || process.env.PRE_PR_WAIT_LOCK === '1';
   const startedAt = Date.now();
   const startHeadRun = makeGit(root)(['rev-parse', 'HEAD']); // the head the early checks run on: the stamp removal can wait for a lock while HEAD moves (CodeRabbit pre-pr.mjs:2586)
   const startHead = startHeadRun.status === 0 ? startHeadRun.stdout.trim() : null;
@@ -3279,24 +3286,34 @@ async function main() {
     }
     process.exit(1);
   }
-  const armed = queued ? await armQueue({ root, base, mode, bodyText, bodyPath: path.resolve(bodyPath), capOverride, skipCr: args.includes('--skip-cr') }) : null;
-  if (armed?.refusal) {
-    // Under --json stdout stays one JSON document, as for every other early stop.
-    if (args.includes('--json')) console.log(JSON.stringify({ ok: false, armed: false, refusal: armed.refusal }));
-    else console.log(`RESULT FAIL: not armed (${armed.refusal}). Nothing was queued; run pre-pr the usual way.`);
-    process.exit(1);
+  // Card prepr-wait-queue: a --wait-lock run needs fork/main merged in before the wait, reads its tip, and writes its own START, END and VOID lane lines.
+  let watch = null;
+  if (wait && mode === 'ccv3') { // another repo has its own remote and base: its runs keep the plain wait
+    const watchGit = makeGit(root);
+    const tipBefore = readMainTip({ git: watchGit, fork: FORK, base, fetch: (a) => fetchBase(root, a.base) });
+    const contains = tipBefore ? watchGit(['merge-base', '--is-ancestor', tipBefore, 'HEAD']).status === 0 : null;
+    const refused = beforeWaitRefusal({ tip: tipBefore, contains });
+    if (refused) {
+      console.error(`pre-pr: ${refused}`);
+      if (args.includes('--json')) console.log(JSON.stringify({ ok: false, waited: false, refusal: refused }));
+      else console.log(`RESULT FAIL: no stamp, nothing waited (${refused})`);
+      process.exit(1);
+    }
+    const report = laneReporter({ lane: laneOfBranch(watchGit(['branch', '--show-current']).stdout.trim()), say: (l) => console.error(l) });
+    laneState.report = report;
+    watch = { report, tip: { before: tipBefore, read: () => readMainTip({ git: watchGit, fork: FORK, base, fetch: (a) => fetchBase(root, a.base) }) } };
   }
   const why = () => {
     const git = makeGit(root);
     const headRun = git(['rev-parse', 'HEAD']);
     return whyNewHead({ lastHead: lastGateHead(gateLogPath(), git(['branch', '--show-current']).stdout.trim()), head: headRun.stdout.trim(), git });
   };
-  const held = await takeRunLock({ bodyPath, wait, why, queue: armed?.queue ?? null, factsOf: () => {
+  const held = await takeRunLock({ bodyPath, wait, watch, why, factsOf: () => {
     const git = makeGit(root);
     const remote = mode === 'app' ? appRunOf(git).contract?.remote : null;
     return runFacts(root, base, remote ? onRemote(git, remote) : git);
   } });
-  // The wait can take up to 60 minutes (4 hours for an armed --queue run): read the body again after the grant (L1).
+  // The wait can take up to 60 minutes: read the body again after the grant (L1).
   try { bodyText = readFileSync(path.resolve(bodyPath), 'utf8'); } catch (err) { console.error(`pre-pr: cannot read the body file ${bodyPath} after the wait (${String(err.message).split('\n')[0]})`); process.exit(2); }
   const run = await runPrePr({
     root, mode, base, bodyText, bodyPath: path.resolve(bodyPath), skipCr: args.includes('--skip-cr'),
@@ -3317,69 +3334,6 @@ async function main() {
   }
   process.exit(run.ok ? 0 : 1);
 }
-
-/**
- * The merge of an armed run at its grant, behind the checks of guardedMerge. fork/main is fetched and read ONCE (incomingPaths); the guard and the merge use
- * that one commit (mergeBase with a pin and the armed head as the expected head), so a main commit that lands in between is never merged unread.
- * Every dependency is a seam for a test. Returns the function the lock calls after the grant: { ok, merged, lines }.
- */
-export function queueMergeFor({ git, base, fork = FORK, branch, head, bandOf, fetch, openPr, keeps }) {
-  let pinned = null;
-  const incoming = () => {
-    const r = incomingPaths({ git, fork, base, fetch });
-    pinned = r?.tip ?? null;
-    return r ? r.paths : null;
-  };
-  const doMerge = async () => {
-    // The fetch was done by incoming(): no second one.
-    const merged = mergeBase({ git, base, fork, fetch: () => ({ state: 'ok', detail: 'read once by the guard' }), openPr, pin: pinned, expectedHead: head });
-    if (!merged.ok) return { ...merged, merged: false };
-    const check = keeps(merged.newHead);
-    return { ok: check.exitCode === 0, merged: true, lines: [...merged.lines.filter((l) => !/keep a seat GO|then push/.test(l)), ...check.lines] };
-  };
-  return () => guardedMerge({
-    armed: { branch, head },
-    readNow: () => ({ branch: git(['branch', '--show-current']).stdout.trim(), head: git(['rev-parse', 'HEAD']).stdout.trim() }),
-    incoming, bandOf, merge: doMerge,
-  });
-}
-
-/**
- * The arm step of --queue: { refusal } or { queue }. It takes no place. The seat facts and the V7.10 check are loaded here, not at the top:
- * v710-check.mjs imports this file.
- */
-async function armQueue({ root, base, mode, bodyText, bodyPath, capOverride, skipCr = false }) {
-  if (mode !== 'ccv3') return { refusal: '--queue is for this repo only' };
-  const git = makeGit(root);
-  const branch = git(['branch', '--show-current']).stdout.trim();
-  const lane = laneOfBranch(branch);
-  if (!lane) return { refusal: `the branch ${branch || '(none)'} is not a card branch` };
-  if (fetchBase(root, base)?.state !== 'ok') return { refusal: `the fetch of ${FORK}/${base} failed` };
-  const [{ readRows }, { v710Check }, { bandOf }] = await Promise.all([import('../coordination/seat-facts.mjs'), import('../coordination/v710-check.mjs'), import('./review-router.mjs')]);
-  const goRow = readRows({ kind: 'go', lane }).map(({ row }) => row).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1) ?? null;
-  const head = git(['rev-parse', 'HEAD']).stdout.trim();
-  const keeps = (newHead) => v710Check({ cwd: root, go: goRow.head, head: newHead, files: goRow.files });
-  const baseCommit = resolveBaseCommit(git, base);
-  const config = resolveConfig({ root, git });
-  // A change-set read that failed gives no paths: that is an unknown band (refused), never LOW.
-  const changes = baseCommit ? changedFiles(git, base, baseCommit) : null;
-  const band = changes && changes.result.status === 'PASS' ? bandOf(changes.paths, config) : null;
-  const run2 = peekCliRun2({ root, branch, head, base, config, git, capOverride, skip: skipCr });
-  const refusal = queueRefusal({ band, goRow, v710Exit: goRow ? keeps(head).exitCode : 1, capFlag: capOverride !== null, run2: run2.needed !== false, base });
-  if (refusal) return { refusal };
-  // The quick checks of the run, now: a FAIL found after the grant costs the slot. git:behind is not one of them, the merge settles it.
-  const quick = await runPreflight({ root, mode, base, bodyText, bodyPath });
-  const failed = quick.results.find((r) => r.status === 'FAIL' && r.step !== 'git:behind');
-  if (failed) return { refusal: `${failed.step} fails: ${failed.detail}` };
-  const merge = queueMergeFor({
-    git, base, branch, head, bandOf: (paths) => bandOf(paths, config), keeps,
-    fetch: (a) => fetchBase(root, a.base), openPr: ({ branch: b }) => defaultOpenPr({ git, fork: FORK, branch: b }),
-  });
-  console.error(`pre-pr: armed ${branch} at ${head.slice(0, 8)} (GO ${goRow.head.slice(0, 8)}). It waits up to ${QUEUE_WAIT_MS / 3_600_000} hours. Do not change the branch.`);
-  return { queue: { maxWaitMs: QUEUE_WAIT_MS, merge, report: laneReporter({ lane, say: (l) => console.error(l) }) } };
-}
-
-export { queueRefusal, whyNewHead };
 
 function isDirectRun() {
   if (!process.argv[1]) return false;

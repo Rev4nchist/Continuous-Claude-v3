@@ -652,7 +652,7 @@
       "reason": "pre-pr gate only; CI has no step"
     },
     {
-      "path": "scripts/github/pre-pr-queue.test.mjs",
+      "path": "scripts/github/pre-pr-wait-lock.test.mjs",
       "reason": "pre-pr gate github-tests only; CI has no step (card prepr-wait-queue)"
     },
     {

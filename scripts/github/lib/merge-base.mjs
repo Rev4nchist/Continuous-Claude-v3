@@ -43,11 +43,9 @@ function defaultFetch({ git, fork, base }) {
  * Merge `<fork>/<base>` into the current branch, or refuse.
  * { git, base, fork, openPr, fetch }: `git(args)` is the repo's runner ({ status, stdout, stderr }); `openPr({ branch })` is { open, number } or throws;
  * `fetch({ base })` is { state, detail } and only "ok" lets the merge go (pre-pr passes its own fetchBase: timeout, no prompt, pinned refspec).
- * `pin` (a commit sha) merges that commit and refuses when refs/remotes/<fork>/<base> no longer shows it, so a commit that lands after a caller read the
- * ref is never merged unread. `expectedHead` refuses a checkout whose head is not the one the caller checked (card prepr-wait-queue, armed runs).
  * Returns { ok, lines, oldHead, newHead }. A merge, never a rebase: the CLI cap keys on the first own commit, which a rebase rewrites.
  */
-export function mergeBase({ git, base = 'main', fork = 'fork', openPr, fetch = (a) => defaultFetch({ git, fork, base: a.base }), pin = null, expectedHead = null }) {
+export function mergeBase({ git, base = 'main', fork = 'fork', openPr, fetch = (a) => defaultFetch({ git, fork, base: a.base }) }) {
   const refuse = (...lines) => ({ ok: false, lines: lines.map((l) => `merge-base: REFUSED ${l}`) });
   if (!plainRef(String(base))) return refuse(`"${base}" is not a plain branch name (letters, digits, . _ - and /): it could reach git as an option or a refspec`);
   if (git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status === 0) return refuse('a merge is already in progress (MERGE_HEAD exists): finish or abort it by hand first; this mode leaves it alone');
@@ -55,8 +53,6 @@ export function mergeBase({ git, base = 'main', fork = 'fork', openPr, fetch = (
   if (!branch) return refuse('the head is detached (no branch): check out the card branch first');
   if (branch === base) return refuse(`${branch} is the base branch: this mode merges ${fork}/${base} into a card branch`);
   const oldHead = git(['rev-parse', 'HEAD']).stdout.trim();
-  if (expectedHead && oldHead !== expectedHead) return refuse(`the head is ${oldHead}, not the checked head ${expectedHead}: nothing is merged`);
-  if (pin !== null && !/^[0-9a-f]{7,40}$/.test(String(pin))) return refuse(`the pin "${pin}" is not a commit sha`);
   const dirty = git(['status', '--porcelain']);
   if (dirty.status !== 0) return refuse(`cannot read the tree (${clip(dirty.stderr)})`);
   if (dirty.stdout.trim()) return refuse('the working tree is not clean (uncommitted or untracked files): commit or move them, then run it again');
@@ -65,13 +61,7 @@ export function mergeBase({ git, base = 'main', fork = 'fork', openPr, fetch = (
   // The full name: a local branch called "fork/main" would win over the bare name and the count, the diff and the merge would read the wrong tip.
   const ref = `refs/remotes/${fork}/${base}`;
   const shown = `${fork}/${base}`;
-  if (pin !== null) {
-    const tip = git(['rev-parse', '--verify', ref]);
-    if (tip.status !== 0 || tip.stdout.trim() !== pin) return refuse(`${shown} moved: it shows ${tip.stdout.trim() || 'nothing'}, the commit that was read is ${pin}. Nothing is merged: run it again`);
-  }
-  // With a pin the commit itself is counted, diffed and merged: the ref cannot move under the merge.
-  const target = pin ?? ref;
-  const counted = git(['rev-list', '--count', `HEAD..${target}`]);
+  const counted = git(['rev-list', '--count', `HEAD..${ref}`]);
   if (counted.status !== 0 || !/^\d+$/.test(counted.stdout.trim())) return refuse(`cannot count the commits behind ${shown} (${clip(counted.stderr)})`);
   const behind = Number(counted.stdout.trim());
   // The fetch can take a long time and another process can switch or move the checkout meanwhile: read the branch and the head again before ANY success line, the "nothing to merge" one too.
@@ -89,10 +79,10 @@ export function mergeBase({ git, base = 'main', fork = 'fork', openPr, fetch = (
   // The PR check can take a long time too: read both again right before the merge.
   const movedLate = checkoutMoved();
   if (movedLate) return refuse(movedLate);
-  const own = git(['diff', '--name-only', `${target}...HEAD`]);
+  const own = git(['diff', '--name-only', `${ref}...HEAD`]);
   const files = own.status === 0 ? own.stdout.split(/\r?\n/).filter(Boolean).join(',') : '';
   // --commit and --no-squash: a branch.<name>.mergeOptions of --no-commit or --squash must not leave a pending merge that reads as a success.
-  const merged = git(['merge', '--no-edit', '--commit', '--no-squash', target]);
+  const merged = git(['merge', '--no-edit', '--commit', '--no-squash', ref]);
   if (merged.status !== 0) {
     // Abort only a merge that this run started. With no MERGE_HEAD the merge never began (merge.ff=only, unrelated histories): nothing to abort.
     if (git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status !== 0) return refuse(`git merge did not start (${clip(merged.stderr || merged.stdout)})`, 'nothing changed: the branch is as it was');
