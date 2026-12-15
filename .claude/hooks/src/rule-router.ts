@@ -32,6 +32,7 @@ import { join, dirname } from 'path';
 import { outputContinue, outputDeny } from './shared/output.js';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
 import { stripQuotedStrings, parseExecutable, extractShellWrapperPayloads } from './shared/destructive-classifier.js';
+import { answerLate, decideInTime } from './shared/guard-deadline.js';
 
 export interface RuleEntry {
   id: string;
@@ -271,12 +272,24 @@ function isSubagent(input: HookInput): boolean {
  * Atomically claim a rule for this session: the 'wx' flag creates the marker only if it does not
  * exist, so when parallel tool calls race, exactly one of them emits the rule.
  */
+/** The markers this run made. A late stop gives them back: the rule they stand for was never shown. */
+const claimed: string[] = [];
+
+function releaseClaims(): void {
+  for (const path of claimed.splice(0)) { try { unlinkSync(path); } catch { /* already gone */ } }
+}
+
 function claim(dir: string, id: string): boolean {
+  const path = join(dir, id);
   try {
     mkdirSync(dir, { recursive: true });
-    closeSync(openSync(join(dir, id), 'wx'));
+    // Noted before the open: a stop between the two must not leave a marker behind.
+    claimed.push(path);
+    closeSync(openSync(path, 'wx'));
     return true;
   } catch {
+    // The marker is another run's (EEXIST) or was never made: it is not ours to give back.
+    if (claimed[claimed.length - 1] === path) claimed.pop();
     return false;
   }
 }
@@ -489,9 +502,17 @@ export function run(raw: string): void {
   }
 }
 
+function lateInput(raw: string): { session_id?: string; tool_name?: string; hook_event_name?: string } | null {
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
 function main(): void {
   try {
-    run(readFileSync(0, 'utf8'));
+    const raw = readFileSync(0, 'utf8');
+    const input = lateInput(raw);
+    // SessionStart is no tool call: it refuses nothing, so it has no deadline and gets no PreToolUse answer.
+    if (input?.hook_event_name === 'SessionStart') { run(raw); return; }
+    decideInTime('rule-router', () => run(raw), () => { releaseClaims(); answerLate('rule-router', input); });
   } catch (err) {
     logGuardError('rule-router', err);
     outputContinue(); // fail open: a router bug must never block a tool call
