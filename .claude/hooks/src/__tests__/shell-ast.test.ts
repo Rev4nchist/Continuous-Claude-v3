@@ -3,10 +3,14 @@
 // a missing pwsh fails them loudly (a skip would hide a broken walker); CI ubuntu-latest lists PowerShell 7.6 (note 02 section 2).
 import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
-import { parseCalls, PWSH_KINDS, type Call, type ParseResult } from '../shared/shell-ast.js';
+import { parseCalls as parseCallsLive, PWSH_KINDS, type Call, type ParseOpts, type ParseResult } from '../shared/shell-ast.js';
+import { ROW_WALKER_BUDGET_MS } from './helpers/walker-budget.js';
 
 // A PowerShell row starts a pwsh child (0.4 to 1 s cold, more under load). The vitest default of 5 s failed one row at 5,009 ms while other sessions ran pre-pr.
 vi.setConfig({ testTimeout: 60000 });
+
+// Every row reads with the row budget; a row that passes timeoutMs keeps its own value.
+const parseCalls = (text: string, dialect: string, opts: ParseOpts = {}): Promise<ParseResult> => parseCallsLive(text, dialect, { timeoutMs: ROW_WALKER_BUDGET_MS, ...opts });
 
 const P = 'pu' + 'sh';
 const lits = (c: Call): (string | null)[] => c.words.map((w) => w.lit);

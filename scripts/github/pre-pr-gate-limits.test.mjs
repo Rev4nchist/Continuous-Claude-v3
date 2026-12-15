@@ -268,3 +268,24 @@ test('TT3: the gate runs the real check from the repo root, and the script exist
   assert.equal(gate.cwd, '.');
   assert.ok(existsSync(path.join(ROOT, gate.args[0])), 'the script is gone');
 });
+
+// Card prepr-worker-caps (fleet card 1). A local pre-pr runs Vitest with one worker per core, so the hooks-vitest window peaks the whole
+// machine (fleet brief, card 1). The card caps Vitest on this machine only. Ways it can fail:
+//   WC1 vitest.config.ts has no local cap, or caps CI too, or adds a pool key (forks is the default and helpers/cpu-time.ts relies on it);
+//   WC4 CI sets a worker count (CI keeps its own).
+// A node --test file cap (WC2, WC3) was tried and removed on 12-14: the github-tests peak did not fall and the gate passed its time limit.
+test('WC1: vitest.config.ts caps workers at 4 only when CI is unset, adds no pool key and keeps the hookTimeout line', () => {
+  const cfg = readFileSync(path.join(ROOT, '.claude/hooks/vitest.config.ts'), 'utf8');
+  const lines = cfg.split(/\r?\n/); // the tree mixes CRLF and LF
+  const cap = lines.filter((l) => /maxWorkers/.test(l) && !l.trim().startsWith('//'));
+  assert.equal(cap.length, 1, `maxWorkers lines: ${cap.length}`);
+  assert.match(cap[0], /process\.env\.CI/, `the cap must test process.env.CI on its own line: ${cap[0]}`);
+  assert.match(cap[0], /\b4\b/, `the cap is 4: ${cap[0]}`);
+  assert.ok(!/^\s*pool\s*:/m.test(cfg), 'a pool key is added (forks is the default; helpers/cpu-time.ts relies on it)');
+  assert.ok(lines.includes('    hookTimeout: 60_000,'),'the hookTimeout line changed (vitest-load-timeouts.test.ts reads it by name)');
+});
+
+test('WC4: CI sets no worker count (the cap is local only)', () => {
+  const yml = readFileSync(path.join(ROOT, '.github/workflows/ccv3-checks.yml'), 'utf8');
+  assert.ok(!/maxWorkers|--max-workers|--test-concurrency/.test(yml), 'ccv3-checks.yml sets a worker count');
+});

@@ -124,10 +124,8 @@ describe('E: EAS and Expo cloud commands', () => {
     expect(classifyQuotesKept('eas build:list')).toBeNull();
   });
 
-  // The CPU time of one call, in ms, against the old 50 ms bar (card speed-tests-cpu-time). Wall time grows with the load of the
-  // machine (F5 took 57.3 ms under load and 15 to 16 ms idle); the CPU time of the process does not. See cpu-time.ts.
-  const timed = (cmd: string, tool: string, cpu?: () => number): { best: number; limit: number } =>
-    cpuBest(() => void classifyDestructive(cmd, 0, tool), { limit: EAS_CPU_LIMIT_MS, cpu });
+  // The speed rows of this block read CPU time (card speed-tests-cpu-time; see cpu-time.ts) and judge it with e10Slow below: a fixed
+  // 50 ms bar failed F15 at 55 and 62.5 ms under a full run although the guard did not change (card hooks-flaky-files).
 
   const e10Attacks = (): string[] => {
     const minified = 'node <<EOF\n' + 'f(a(b(c(1))))'.repeat(1500) + '\nEOF';
@@ -254,12 +252,11 @@ describe('E: EAS and Expo cloud commands', () => {
     const long = '$a='.repeat(20000) + 'eas build';
     for (const tool of SHELLS) {
       expect(verdict(long, tool), tool).toBe('ask');
-      const { best, limit } = timed(long, tool);
-      expect(best, tool + ' ms (limit ' + Math.round(limit) + ')').toBeLessThanOrEqual(limit);
     }
+    expect(e10Slow([long], guard)).toEqual([]);
     expectBoth(['$a='.repeat(7000) + 'eas build', 'env '.repeat(70) + 'eas whoami', '$a='.repeat(70) + 'eas whoami'], 'ask');
     expectBoth(['nohup '.repeat(10) + 'eas whoami', '$a='.repeat(10) + 'eas whoami'], 'allow');
-  });
+  }, 120000);
 
   it('F6: env wrappers, sudo value flags and yarn workspace run do not hide the call', () => {
     expectBoth(['doppler run -- eas build']);
@@ -367,15 +364,10 @@ describe('E: EAS and Expo cloud commands', () => {
     ], 'allow');
   });
 
-  it('F15: backstop speed stays under the CPU bar (50 ms)', () => {
+  it('F15: backstop speed stays under the CPU bar (50 ms, calibrated by the reference loop)', () => {
     const inputs = ['a:'.repeat(10000) + ' eas', 'eas ' + '-'.repeat(20000), '"'.repeat(20000) + 'eas', '\\'.repeat(20000) + ' expo',
       'eas '.repeat(5000), 'build '.repeat(3400) + 'eas.json'];
-    for (const command of inputs) {
-      for (const tool of SHELLS) {
-        const { best, limit } = timed(command, tool);
-        expect(best, command.slice(0, 20) + ' (limit ' + Math.round(limit) + ')').toBeLessThan(limit);
-      }
-    }
+    expect(e10Slow(inputs, guard)).toEqual([]);
   }, 120000);
 
   it('F1 (T2): quoted, commented and message text that names an outward call asks (backstop)', () => {
