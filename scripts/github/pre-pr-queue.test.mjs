@@ -152,11 +152,15 @@ test('the START row names why the head is new', async () => {
 test('the lane lines are the words land-wrap reads, and a failed write is printed', () => {
   const sent = [];
   const said = [];
-  const report = laneReporter({ lane: 'card-x', say: (l) => said.push(l), run: (cmd, args) => { sent.push(args.slice(1)); return { status: sent.length === 2 ? 1 : 0 }; } });
+  const handles = [];
+  const start = (cmd, args) => { sent.push(args.slice(1)); const h = { on: (ev, fn) => { h[ev] = fn; }, unref: () => {} }; handles.push(h); return h; };
+  const report = laneReporter({ lane: 'card-x', say: (l) => said.push(l), start });
   report({ word: 'START', head: 'bbbbbbb2' });
   assert.equal(openStarts([{ id: 'card-x', state: 'active', note: sent[0][2] }]).length, 1, 'START reads as an open run');
   assert.equal(sent[1][0], 'say');
-  assert.equal(said.length, 1, 'the failed say is printed');
+  handles[0].exit(0);
+  handles[1].exit(1);
+  assert.equal(said.length, 1, 'the failed say is printed when its command ends');
   report({ word: 'END', head: 'bbbbbbb2', result: 'PASS' });
   assert.deepEqual(openStarts([{ id: 'card-x', state: 'active', note: sent[2][2] }]), [], 'END closes it');
 });

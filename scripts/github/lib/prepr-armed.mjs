@@ -1,7 +1,7 @@
 // The armed pre-pr run (card prepr-wait-queue, `pre-pr.mjs --queue`): a builder arms a ready head and the run does the steps
 // at the grant by hand today: merge fork/main, the V7.10 check, the START and END lines. The script never pushes.
 // Only the refusals, the head's cause and the lane lines live here. pre-pr.mjs passes in what it already reads.
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +14,9 @@ const SEAT = 'RE Program Seat';
  * Why this head may not be armed, or null. A refused head keeps today's flow. A merge on grant makes a new head, so a head whose
  * tap or review keys on the head is refused, and so are guard and gate files. An unknown band is refused (fail closed).
  */
-export function queueRefusal({ band, goRow, v710Exit, capFlag, run2 }) {
+export function queueRefusal({ band, goRow, v710Exit, capFlag, run2, base }) {
+  // V7.10 and the grant merge always use fork/main: a run armed for another base would be checked against the wrong tree.
+  if (base !== undefined && base !== 'main') return `the base ${base} is not main: --queue merges fork/main`;
   if (!band?.band) return 'the risk band of the change set is not known';
   if (band.band === 'HIGH' || band.band === 'CRITICAL') return `risk band ${band.band}: a merge after the grant is not allowed for it`;
   if (!Array.isArray(band.tapFiles) || band.tapFiles.length > 0) return `a guard or gate file changes (${band.tapFiles?.[0] ?? 'list unknown'})`;
@@ -51,18 +53,28 @@ export function lastGateHead(file, branch) {
 }
 
 /** The lane of a card branch ("card/x" is lane "x"), or null. */
-export const laneOfBranch = (branch) => (/^card\/([A-Za-z0-9._-]+)$/.exec(String(branch))?.[1] ?? null);
+// A name that starts with a dash would read as a flag of the lane command.
+export const laneOfBranch = (branch) => (/^card\/([A-Za-z0-9._][A-Za-z0-9._-]*)$/.exec(String(branch))?.[1] ?? null);
 
 const clock = (now) => now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
 
+/** A lane command that never blocks the run: Windows ends node about 5 s after a terminal closes, and a spawnSync of up to 30 s would hold the END row and the lock release. */
+const startDetached = (cmd, args) => spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+
 /**
  * The lane note and the seat line of an armed run. The words PRE-PR START and PRE-PR END are the ones land-wrap and the seat read.
- * A line that cannot be written never stops the run: it is printed so the builder sends it by hand.
+ * Both commands are only started here: the run goes on at once. A line that cannot be written never stops the run: it is printed when
+ * its command ends, so the builder sends it by hand.
  */
-export function laneReporter({ lane, say, run = spawnSync, now = () => new Date(), cli = path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs') }) {
+export function laneReporter({ lane, say, start = startDetached, now = () => new Date(), cli = path.join(os.homedir(), '.claude', 'scripts', 'lane.mjs') }) {
   const send = (args) => {
-    const r = run(process.execPath, [cli, ...args], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
-    if (r.error || r.status !== 0) say(`pre-pr: this lane line was not written, send it by hand: ${args.join(' ')}`);
+    const failed = () => say(`pre-pr: this lane line was not written, send it by hand: ${args.join(' ')}`);
+    try {
+      const child = start(process.execPath, [cli, ...args]);
+      child.on('error', failed);
+      child.on('exit', (code) => { if (code !== 0) failed(); });
+      child.unref?.();
+    } catch { failed(); }
   };
   return ({ word, head, result }) => {
     const text = word === 'START'
@@ -71,4 +83,54 @@ export function laneReporter({ lane, say, run = spawnSync, now = () => new Date(
     send(['note', lane, text]);
     send(['say', `lane ${lane}: ${text}`, '--to', SEAT]);
   };
+}
+
+/**
+ * Why the grant must not merge: the branch or the head is no longer the one that was armed (a commit, a checkout or a rebase during the wait),
+ * or it cannot be read. The GO, the V7.10 check and the preflight were all made for the armed head.
+ */
+export function grantRefusal({ armed, now }) {
+  if (!now?.branch || !now?.head) return 'the branch and head could not be read at the grant';
+  if (now.branch !== armed.branch) return `the branch is ${now.branch} now, it was ${armed.branch} when armed`;
+  if (now.head !== armed.head) return `the head moved during the wait (${String(armed.head).slice(0, 8)} to ${String(now.head).slice(0, 8)}); the GO and the checks were for the armed head`;
+  return null;
+}
+
+const TRUST_FILES = new Set(['review-router.config.json']);
+
+/**
+ * Why main may not be merged at the grant: what main changed since the merge base touches scripts/**, the router config, a guard, a gate or a
+ * critical file (the gate list, the band and the GO row were read before the wait, and a merge would stamp the merged head). `paths` is null
+ * when the read failed, and then nothing is merged: a failed read is never "main changed nothing". Seat ruling B, 12-15.
+ */
+export function mergeRefusal({ paths, band }) {
+  if (!Array.isArray(paths)) return 'the files that main changed could not be read';
+  if (paths.length === 0) return null;
+  const trust = paths.find((p) => p.startsWith('scripts/') || TRUST_FILES.has(p));
+  if (trust) return `main changed ${trust} (scripts/** and the router config are never merged at the grant)`;
+  if (!band?.band) return 'the risk band of what main changed is not known';
+  if (band.band === 'HIGH' || band.band === 'CRITICAL') return `what main changed is risk band ${band.band}`;
+  for (const [key, label] of [['tapFiles', 'a guard'], ['gateFiles', 'a gate file'], ['trustFiles', 'a trust file'], ['forceHighFiles', 'a forced-high file']]) {
+    if (Array.isArray(band[key]) && band[key].length > 0) return `main changed ${label} (${band[key][0]})`;
+  }
+  return null;
+}
+
+/**
+ * The merge at the grant, behind both checks. A refusal merges nothing and says why; the builder runs pre-pr the usual way (git:behind
+ * decides there). Every read is a seam for a test.
+ */
+export async function guardedMerge({ armed, readNow, incoming, bandOf, merge }) {
+  const stop = (reason) => ({ ok: false, lines: [`pre-pr: main is not merged: ${reason}. The slot is freed; run pre-pr the usual way.`] });
+  let now = null;
+  try { now = readNow(); } catch { /* unread: grantRefusal says so */ }
+  const moved = grantRefusal({ armed, now });
+  if (moved) return stop(moved);
+  let paths = null;
+  try { paths = incoming(); } catch { /* unread: mergeRefusal says so */ }
+  let band = null;
+  if (Array.isArray(paths) && paths.length > 0) { try { band = bandOf(paths); } catch { /* an unknown band refuses */ } }
+  const touched = mergeRefusal({ paths, band });
+  if (touched) return stop(touched);
+  return merge();
 }
