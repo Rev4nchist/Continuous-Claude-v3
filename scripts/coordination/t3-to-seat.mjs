@@ -149,6 +149,11 @@ export function assertDaveReviewed(text) {
  * same containment as --file: inside <primary>/.claudedocs/adversarial/ after links are resolved. One of the two flags, not both.
  * Returns { summary, text }; text is the raw file text for the listed-id scan ('' for --summary).
  */
+/** STUB for the RED commit (round 3, counsel E1): the DM line will come from the brief header. Reads nothing yet. */
+export function summaryFromBrief() {
+  return null;
+}
+
 export function resolveSummary(flags, primary, cwd = process.cwd()) {
   const file = flags['summary-file'];
   if (file === undefined) return { summary: flags.summary, text: '' };

@@ -14,11 +14,11 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertDaveReviewed, resolveSummary } from './t3-to-seat.mjs';
+import { assertDaveReviewed, resolveSummary, summaryFromBrief } from './t3-to-seat.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 't3-to-seat.mjs');
@@ -157,4 +157,43 @@ describe('the real script (stops before any database connection)', () => {
     const r = run([...base, '--file', '.claudedocs/adversarial/yes.md', '--summary', 'x', '--summary-file', '.claudedocs/adversarial/sum.md']);
     assert.equal(r.status, 1);
   });
+});
+
+// Round 3 (counsel round 2, E1 and E4): the DM line is the Summary line of the approved brief header, so Dave's yes binds it, and the
+// header holds no raw invisible byte order mark.
+describe('summaryFromBrief (E1)', () => {
+  const head = (extra) => `Kind: plan\nTarget: x\n${extra}Dave-Reviewed: yes\n\nbody\n`;
+  it('returns the one Summary line of the header', () => {
+    assert.equal(summaryFromBrief(head('Summary: one short line\n')), 'one short line');
+  });
+  it('reads the header under one title line and with CRLF', () => {
+    assert.equal(summaryFromBrief('# A plan\n\nKind: plan\nSummary: titled\nDave-Reviewed: yes\n\nbody\n'), 'titled');
+    assert.equal(summaryFromBrief(head('Summary: crlf line\n').replace(/\n/g, '\r\n')), 'crlf line');
+  });
+  for (const [name, text] of [
+    ['no Summary line', head('')],
+    ['an empty Summary line', head('Summary:\n')],
+    ['two Summary lines', head('Summary: a\nSummary: b\n')],
+    ['a Summary line that sits in the body', 'Kind: plan\nDave-Reviewed: yes\n\nSummary: not a header\n'],
+    ['a Summary line over 400 characters', head(`Summary: ${'x'.repeat(401)}\n`)],
+  ]) {
+    it(`refuses ${name} with exit 1`, () => {
+      assert.equal(stopCode(() => summaryFromBrief(text)), 1);
+    });
+  }
+  it('the real script refuses a --summary-file flag with exit 1 and no brief text', () => {
+    const r = spawnSync(process.execPath, [SCRIPT, '--kind', 'plan', '--file', '.claudedocs/adversarial/yes.md', '--summary-file', '.claudedocs/adversarial/sum.md'],
+      { cwd: primary, env: { ...process.env, CCV3_USER_HOME: home, CONTINUOUS_CLAUDE_DB_URL: 'postgresql://x:y@127.0.0.1:1/lanes_pr1_t3s_unit' }, encoding: 'utf8', timeout: 20000 });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /summary-file/);
+    assert.ok(!(r.stdout + r.stderr).includes(MARK));
+  });
+});
+
+describe('no raw invisible byte order mark in the header rule or its test (E4)', () => {
+  for (const name of ['brief-header.mjs', 't3-to-seat.test.mjs']) {
+    it(`${name} writes U+FEFF as an escape`, () => {
+      assert.ok(!readFileSync(join(HERE, name), 'utf8').includes(String.fromCharCode(0xfeff)));
+    });
+  }
 });

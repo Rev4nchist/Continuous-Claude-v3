@@ -153,6 +153,19 @@ test('P6b (counsel T7): the header instruction puts Dave-Reviewed: pending on it
   } finally { r.cleanup(); }
 });
 
+test('P6c (counsel round 2 T2): the return command is the relative sender path with no summary file, and it says to stop for Dave', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    const text = readFileSync(res.files[0], 'utf8');
+    assert.match(text, /node scripts\/coordination\/t3-to-seat\.mjs --kind \w+ --file /);
+    assert.doesNotMatch(text, /C:\/Users\//);
+    assert.doesNotMatch(text, /--summary-file/);
+    assert.doesNotMatch(text, /-summary\.md/);
+    assert.match(text, /send to seat/i);
+  } finally { r.cleanup(); }
+});
+
 test('P7: the last output line is the paste line with the full path', async () => {
   const r = rig();
   try {
