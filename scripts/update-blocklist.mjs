@@ -296,8 +296,8 @@ const EXACT_VERSION = /^=\s*(\d[0-9A-Za-z.!+_-]*)$/;
 
 const hasBlock = (record) => record.blocked_all === true || (record.blocked_versions?.length ?? 0) > 0;
 
-/** Put the block of one PyPI malware row on a record. Returns true when the record changed. */
-function applyPypiBlock(record, entry, version) {
+/** Put the block of one malware row (a version, or null for the whole package) on a record. Returns true when the record changed. */
+function applyBlock(record, entry, version) {
   if (record.blocked_all === true) return false;
   if (version !== null && record.blocked_versions?.includes(version)) return false;
   // A record that blocked nothing described something else (an old vulnerability): take the malware text with its first block.
@@ -308,23 +308,25 @@ function applyPypiBlock(record, entry, version) {
 }
 
 /**
- * PyPI: one bad version never blocks a package. A range the list cannot hold is named in the log and not stored.
+ * One bad version never blocks a package (npm and PyPI alike). A whole-package range blocks all versions, `= V` blocks that
+ * version, and a range the list cannot hold is named in the log and not stored. `fold` is how the ecosystem compares names.
+ * An existing block is never narrowed: a person decides that.
  */
-function mergePypi(section, entries) {
-  const keys = new Map(Object.keys(section).map((key) => [pep503(key), key]));
+function mergeVersioned(section, entries, fold) {
+  const keys = new Map(Object.keys(section).map((key) => [fold(key), key]));
   const added = new Set();
   const updated = new Set();
   for (const entry of entries) {
     if (entry.withdrawn) {
       const listed = keys.get(entry.name);
       // The updater never removes a block: a person decides.
-      if (listed !== undefined && section[listed].advisory === entry.advisory) console.log(`  [WITHDRAWN-LISTED] pypi ${listed} (${entry.advisory}) is withdrawn and still listed`);
+      if (listed !== undefined && section[listed].advisory === entry.advisory) console.log(`  [WITHDRAWN-LISTED] ${entry.ecosystem} ${listed} (${entry.advisory}) is withdrawn and still listed`);
       continue;
     }
     const range = entry.range.trim();
     const version = EXACT_VERSION.exec(range)?.[1] ?? null;
     if (version === null && !WHOLE_PACKAGE.test(range)) {
-      console.log(`  [SKIPPED-RANGE] pypi ${entry.name} ${range} (${entry.advisory})`);
+      console.log(`  [SKIPPED-RANGE] ${entry.ecosystem} ${entry.name} ${range} (${entry.advisory})`);
       continue;
     }
     const key = keys.get(entry.name);
@@ -333,49 +335,28 @@ function mergePypi(section, entries) {
       section[entry.name] = { ...block, reason: entry.reason, date: entry.date, advisory: entry.advisory };
       keys.set(entry.name, entry.name);
       added.add(entry.name);
-    } else if (applyPypiBlock(section[key], entry, version) && !added.has(key)) {
+    } else if (applyBlock(section[key], entry, version) && !added.has(key)) {
       updated.add(key);
     }
   }
   return { newPackages: added.size, updatedPackages: updated.size };
 }
 
+/** npm names compare in lower case (the parser already lower-cases them); PyPI names after PEP 503. */
+const NAME_FOLD = { npm: (name) => name.toLowerCase(), pypi: pep503 };
+
 function mergeIntoBlocklist(blocklist, entries) {
   let newPackages = 0;
   let updatedPackages = 0;
-
-  for (const entry of entries.filter((e) => e.ecosystem === 'npm')) {
-    const section = entry.ecosystem;
-    if (!blocklist[section]) blocklist[section] = {};
-
+  for (const ecosystem of ['npm', 'pypi']) {
+    const own = entries.filter((e) => e.ecosystem === ecosystem);
+    if (own.length === 0) continue;
     // Own keys only: a package may be named "constructor".
-    const existing = Object.hasOwn(blocklist[section], entry.name) ? blocklist[section][entry.name] : undefined;
-
-    if (!existing) {
-      // New package. npm advisories come from the malware feed only.
-      blocklist[section][entry.name] = {
-        blocked_all: true,
-        reason: entry.reason,
-        date: entry.date,
-        advisory: entry.advisory,
-      };
-      newPackages++;
-    } else {
-      // Existing package — update if we have new info
-      if (!existing.blocked_all) {
-        existing.blocked_all = true;
-        existing.reason = entry.reason;
-        existing.date = entry.date;
-        existing.advisory = entry.advisory;
-        updatedPackages++;
-      }
-      // Don't overwrite manually curated entries with less specific data
-    }
+    const merged = mergeVersioned((blocklist[ecosystem] ??= {}), own, NAME_FOLD[ecosystem]);
+    newPackages += merged.newPackages;
+    updatedPackages += merged.updatedPackages;
   }
-
-  const pypiEntries = entries.filter((e) => e.ecosystem === 'pypi');
-  const pypi = pypiEntries.length > 0 ? mergePypi((blocklist.pypi ??= {}), pypiEntries) : { newPackages: 0, updatedPackages: 0 };
-  return { newPackages: newPackages + pypi.newPackages, updatedPackages: updatedPackages + pypi.updatedPackages };
+  return { newPackages, updatedPackages };
 }
 
 // ---------------------------------------------------------------------------
@@ -405,7 +386,7 @@ async function main() {
   console.log(`Current blocklist: ${existingNpm} npm + ${existingPypi} PyPI = ${existingNpm + existingPypi} packages\n`);
 
   // Fetch advisories
-  // npm still reads by page number, so it sees the newest page only. Card blocklist-npm-feed: its merge rule must change first.
+  // npm still reads by page number, so it sees the newest page only. Card blocklist-npm-feed: PR 1 is the merge rule (now on); PR 2 moves npm to the cursor.
   const feed = (section, label, read) => (ONLY === null || ONLY === section ? read(`/advisories?type=malware&ecosystem=${label}&per_page=100`) : []);
   const npmAdvisories = feed('npm', 'npm', ghApiPaginated);
   const pypiAdvisories = feed('pypi', 'pip', ghApiByCursor);
