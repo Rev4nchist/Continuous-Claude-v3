@@ -11,6 +11,7 @@
  */
 
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
+import { answerLate, decideInTime } from './shared/guard-deadline.js';
 
 export interface HookInput {
   tool?: string;
@@ -88,6 +89,12 @@ async function main(): Promise<void> {
     return;
   }
 
+  // The deadline counts from process start, so it applies only where this file is the program. A test imports it.
+  if (!/(^|[\\/])no-haiku-enforcer\.mjs$/.test(process.argv[1] || '')) return judge(input);
+  decideInTime('no-haiku-enforcer', () => judge(input), () => answerLate('no-haiku-enforcer', input));
+}
+
+function judge(input: HookInput): void {
   const output = decide(input);
   if (output) {
     logGuardDecision('no-haiku-enforcer', input, 'deny', output.hookSpecificOutput.permissionDecisionReason.split('\n')[0]);

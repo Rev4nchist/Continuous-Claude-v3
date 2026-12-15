@@ -91,6 +91,7 @@ import { maskQuoted } from './shared/mask-quotes.js';
 import { decisionKey, decisionRead, decisionUse, type Step } from './shared/decisions-store.js';
 import { readShellCommand } from './shared/shell-tools.js';
 import { overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/unattended.js';
+import { answerLate, checkInTime, decideInTime, leftMs } from './shared/guard-deadline.js';
 
 export { CCV3_REPO, namedRepo };
 export const STAMP_REL = '.claude/cache/pre-pr/stamp.json';
@@ -105,6 +106,8 @@ const FUTURE_SLACK_MS = 5 * 60_000;
  * A text with cds can name more folders (ctx.dirs). The stamp check stops at the first folder that denies.
  */
 export const GIT_TIMEOUT_MS = 2000;
+/** The code of the error for a git call that the deadline of the hook refused. No catch may read it as "not CCv3". */
+const HOOK_DEADLINE = 'HOOK_DEADLINE';
 /**
  * The reasons a stamp may have skipped the CodeRabbit CLI review (pre-pr.mjs: cr_skip_reason). Allowed: "cli-missing" (cr is not installed); "cli-cap" (today's paid CLI spend reached the daily cap; no run was spent); "cap" only with cr_finished_runs >= 1 or cr_partial_earned >= 1 (a partial run whose findings the branch changed); "rate-limited" only with a known retry time. "flag" (--skip-cr),
  * "no-changes" (the CLI saw an empty scope) and "earlier-step-failed" are not allowed. "docs-only" (every changed file is docs, so the CLI had
@@ -506,6 +509,8 @@ function isCcv3Dir(deps: Deps, dir: string): boolean {
   try { return isCcv3Checkout(deps, dir); } catch (err) {
     // A folder the hook cannot expand is not "not a checkout": the gate does not know which folder it is.
     if ((err as { code?: string } | null)?.code === CD_UNEXPANDED) throw err;
+    // Out of time is not "not a checkout" either.
+    if ((err as { code?: string } | null)?.code === HOOK_DEADLINE) throw err;
     return false;
   }
 }
@@ -861,6 +866,30 @@ function errorContext(err: unknown, input: HookInput | null): ErrorContext {
   return { ...(typeof code === 'string' && code ? { code } : {}), ...(typeof cwd === 'string' && cwd ? { cwd } : {}) };
 }
 
+/** A call of a gated PR-create shape, read from the text alone (no git). */
+function isGatedCall(input: HookInput, seen: string, tool: string): boolean {
+  return isPrOpenCommand(seen) || ['bash', 'pwsh'].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? (s as 'bash' | 'pwsh') : shellOf(input)))));
+}
+
+/** The most time the late text check may take. A text that is slower to read counts as gated. */
+const LATE_CHECK_MS = 1_000;
+
+/** The answer at the deadline: a gated call is denied, as on a git timeout. Every other call passes. */
+function answerAtDeadline(raw: string): void {
+  let input: HookInput = {};
+  const gated = checkInTime(LATE_CHECK_MS, () => {
+    try {
+      input = JSON.parse(raw.trim() || '{}') as HookInput;
+      const tool = input.tool_name || input.tool || '';
+      return COMMAND_TOOLS.has(tool) && isGatedCall(input, blankInertQuotes(commandOf(input), tool), tool);
+    } catch {
+      return isPrOpenCommand(raw); // unreadable input: the raw text decides, as handle() does
+    }
+  });
+  if (gated === null || gated.value) answerLate('pre-pr-gate', input, 'deny');
+  console.log('{}');
+}
+
 /** The whole hook: raw stdin text in, stdout text out. Never throws. */
 export function handle(raw: string, deps: Deps): string {
   let input: HookInput = {};
@@ -885,7 +914,7 @@ export function handle(raw: string, deps: Deps): string {
     // Known before anything can throw: an error on a gated shape must not let the command through unchecked.
     const seen = blankInertQuotes(command, tool);
     create = isPrOpenCommand(seen);
-    gated = create || ['bash', 'pwsh'].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? (s as 'bash' | 'pwsh') : shellOf(input)))));
+    gated = create || isGatedCall(input, seen, tool);
     const d = decide(input, deps);
     if (d.action === 'override') logGuardDecision(HOOK, input, 'override', 'SKIP_PRE_PR_GATE', { command });
     if (d.action === 'deny' && d.overrideIgnored) logGuardDecision(HOOK, input, 'warn', 'override-ignored: SKIP_PRE_PR_GATE', { command });
@@ -998,6 +1027,7 @@ export function makeGit(
   spawn: SpawnFn = spawnSync as unknown as SpawnFn,
   env: NodeJS.ProcessEnv = process.env,
   gitPath?: string | null,
+  left?: () => number,
 ): Deps['git'] {
   // PRE_PR_GATE_GIT_TIMEOUT_MS can only raise the limit: the end-to-end tests set it when the machine is busy.
   const asked = Number(env.PRE_PR_GATE_GIT_TIMEOUT_MS);
@@ -1006,8 +1036,13 @@ export function makeGit(
   return (cwd, args) => {
     if (resolved === undefined) resolved = resolveGit(env);
     if (resolved === null) throw gitNotFound('no git program in PATH or in the standard install folders');
-    const r = spawn(resolved, args, { cwd, encoding: 'utf8', timeout, windowsHide: true });
+    // With `left` (the hook run), no git call may pass the deadline of the whole hook.
+    const late = () => Object.assign(new Error(`the time limit of the hook passed before git ${args[0] ?? ''} could answer`), { code: HOOK_DEADLINE });
+    const ms = left ? Math.min(timeout, left()) : timeout;
+    if (ms < 1) throw late();
+    const r = spawn(resolved, args, { cwd, encoding: 'utf8', timeout: ms, windowsHide: true });
     if (r.error) {
+      if (left && left() < 1) throw late();
       if ((r.error as NodeJS.ErrnoException).code === 'ENOENT') {
         // spawn also fails with ENOENT when the cwd is missing. Name the real cause.
         if (!existsSync(resolved)) throw gitNotFound(r.error.message);
@@ -1041,7 +1076,7 @@ export function makeErrorLogger(env: NodeJS.ProcessEnv = process.env): NonNullab
 
 function realDeps(): Deps {
   return {
-    git: makeGit(),
+    git: makeGit(undefined, process.env, undefined, () => leftMs('pre-pr-gate')),
     readFile: (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } },
     now: () => Date.now(),
     env: process.env,
@@ -1054,7 +1089,19 @@ function realDeps(): Deps {
 async function main(): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  console.log(handle(Buffer.concat(chunks).toString('utf-8'), realDeps()));
+  const raw = Buffer.concat(chunks).toString('utf-8');
+  // Dave's cli-skip tap is single use. Once it is used up, the allow it paid for stands, also when time runs out.
+  const deps = realDeps();
+  const use = deps.decisionUse;
+  let tapUsed = false;
+  if (use) {
+    deps.decisionUse = (args) => {
+      const used = use(args);
+      if (used?.ok === true) tapUsed = true;
+      return used;
+    };
+  }
+  decideInTime('pre-pr-gate', () => console.log(handle(raw, deps)), () => (tapUsed ? console.log('{}') : answerAtDeadline(raw)));
 }
 
 // Auto-run only as a hook; VITEST imports the pure functions above.

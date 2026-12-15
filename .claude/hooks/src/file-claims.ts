@@ -18,7 +18,7 @@
  * Part of the coordination layer architecture (Phase 3).
  */
 
-import { existsSync, readdirSync, readFileSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, writeSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { basename, isAbsolute, join, relative, resolve as resolvePath } from 'path';
 import { judgeDirect, judgeShell, type SubagentDeps, type Verdict } from './shared/subagent-write.js';
@@ -34,6 +34,7 @@ import { firstWarning, wasWarned } from './shared/claim-warned.js';
 import type { PreToolUseInput, HookOutput } from './shared/types.js';
 import { logGuardDecision } from './shared/guard-log.js';
 import { logPayloadIfMarked, logUnknownAgentType } from './shared/payload-log.js';
+import { armDeadline, leftMs } from './shared/guard-deadline.js';
 
 // Stale session threshold (5 minutes). This is only ONE HALF of the reclamation
 // rule -- the lease must ALSO have expired. See resolveFileClaim.
@@ -219,6 +220,29 @@ function subagentJudged(rawInput: PreToolUseInput): boolean {
   return false;
 }
 
+// The deadline counts from process start, so it holds only where this file is the program. A test imports main() into
+// a process that is already old.
+const AS_HOOK = /(^|[\\/])file-claims\.mjs$/.test(process.argv[1] || '');
+
+/** Stops the deadline timer: called once a refusal is decided and only its text is still to come. */
+let verdictKnown = (): void => {};
+
+/**
+ * The refusals above need no database and are decided by now. The claim check does: when it cannot answer by the
+ * deadline, the call passes, as on a degraded database, and the guard log gets a row.
+ */
+function claimInTime(input: PreToolUseInput): void {
+  if (!AS_HOOK) return;
+  const late = (): never => {
+    // writeSync: the process ends here, and the line must be out first.
+    writeSync(1, `${JSON.stringify({ result: 'continue' })}\n`);
+    logGuardDecision('file-claims', input, 'warn', 'time limit: the file claim was not checked');
+    process.exit(0);
+  };
+  if (leftMs('file-claims') < 1) late();
+  verdictKnown = armDeadline('file-claims', late);
+}
+
 /** Group A: one claim per named path. The first deny wins; else the first takeover message. */
 async function mainDirect(input: PreToolUseInput, paths: string[]): Promise<void> {
   if (paths.length === 0) {
@@ -226,6 +250,7 @@ async function mainDirect(input: PreToolUseInput, paths: string[]): Promise<void
     return;
   }
   const sessionId = resolveSessionId(input.session_id);
+  claimInTime(input);
   let keep: any = { result: 'continue' };
   for (const filePath of paths) {
     const r = await claimOne(input, filePath, sessionId);
@@ -348,6 +373,7 @@ async function mainShell(input: PreToolUseInput, cmd: ReturnType<typeof readShel
   // a command can name a file by absolute path. So the query covers every project.
   const ctx = resolveRepoContext(cwd);
   const sessionId = resolveSessionId(input.session_id);
+  claimInTime(input);
   // Database down: continue with NO text (a warning on every shell call would bury the banner).
   const { claims: allClaims, degraded } = await listBlockingClaims(sessionId, STALE_THRESHOLD_MS);
   // An old row for a memory index (card coord-file-claims-memory-index) blocks no shell write.
@@ -385,6 +411,7 @@ async function mainShell(input: PreToolUseInput, cmd: ReturnType<typeof readShel
   // may run cmd.exe or bash, so it keeps every backtick as a risk sign.
   const verdict = classifyShellText(cmd.text, held, FOLDS_CASE, cmd.tool === 'PowerShell');
   if (verdict.kind === 'deny' && !BREAK_GLASS) {
+    verdictKnown();
     console.log(JSON.stringify(await shellDeny(input, verdict.filePath, verdict.holder ?? 'another session', verdict.cue, verdict.project)));
     return;
   }
@@ -476,6 +503,7 @@ async function claimOne(input: PreToolUseInput, filePath: string, sessionId: str
           `touch the file.`;
       }
 
+      verdictKnown();
       const blockMessage = `⚠️ FILE CONFLICT BLOCKED
 
 "${fileName}" is held by session ${decision.holder}${decision.holder ? await holderLines(decision.holder, fileName, keyIsAbsolute, project) : ''}

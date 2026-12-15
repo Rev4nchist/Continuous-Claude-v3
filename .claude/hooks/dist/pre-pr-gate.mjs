@@ -238,19 +238,19 @@ var realPath = (p) => {
   }
 };
 var caseKey = (p) => process.platform === "win32" ? p.toLowerCase() : p;
-function underLiveDist(script, home) {
-  if (!script) return false;
+function underLiveDist(script2, home) {
+  if (!script2) return false;
   try {
-    return caseKey(realPath(script)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
+    return caseKey(realPath(script2)).startsWith(caseKey(realPath(join2(home, ".claude", "hooks", "dist"))) + sep);
   } catch {
     return false;
   }
 }
-function traceSource(env, script = process.argv[1], home = homedir2()) {
+function traceSource(env, script2 = process.argv[1], home = homedir2()) {
   const g = guardSource(env);
   if (g !== "live") return g;
   if (env.CCV3_HOOK_TRACE_DIR) return "probe";
-  return underLiveDist(script, home) ? "live" : "probe";
+  return underLiveDist(script2, home) ? "live" : "probe";
 }
 var traceDir = (env) => env.CCV3_HOOK_TRACE_DIR || join2(homedir2(), ".claude", "cache");
 var SESSION_ID = /^[A-Za-z0-9._:-]{1,100}$/;
@@ -1318,6 +1318,72 @@ function overrideLocked(input, env = process.env) {
 }
 var OVERRIDE_IGNORED_NOTE = "A typed SKIP_ override is ignored in an unattended or bypass run. Ask Dave to run it, or leave bypass mode.";
 
+// src/shared/guard-deadline.ts
+import { writeSync as writeSync2 } from "fs";
+import { Script } from "vm";
+var GUARD_DEADLINE_MS = {
+  "destructive-command-guard": 45e3,
+  "pre-pr-gate": 12e3,
+  "file-claims": 7e3,
+  "commit-preflight": 3500,
+  "dc-config-guard": 3500,
+  "explore-to-scout": 3500,
+  "no-haiku-enforcer": 3500,
+  "plan-mode-approval-gate": 3500,
+  "rule-router": 3500,
+  "scan-scope-guard": 3500
+};
+function leftMs(guard) {
+  return Math.max(0, Math.floor(GUARD_DEADLINE_MS[guard] - process.uptime() * 1e3));
+}
+function lateReason(guard, decision = "deny") {
+  const lead = decision === "deny" ? "BLOCKED" : "CHECK NOT FINISHED";
+  return `${lead} (${guard}): the check did not finish inside its time limit of ${GUARD_DEADLINE_MS[guard] / 1e3} s, so this call is not cleared. A busy machine can cause it. Run it again.`;
+}
+function answerLate(guard, input, decision) {
+  const chosen = decision ?? (overrideLocked(input ?? {}) ? "deny" : "ask");
+  writeSync2(1, `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: chosen, permissionDecisionReason: lateReason(guard, chosen) } })}
+`);
+  logGuardDecision(guard, { session_id: input?.session_id, tool_name: input?.tool_name, tool: input?.tool, agent_id: input?.agent_id }, chosen, "time limit");
+  process.exit(0);
+}
+var SLOT = "__ccv3GuardRun";
+var script;
+function checkInTime(ms, work) {
+  const slots = globalThis;
+  const before = slots[SLOT];
+  let out = null;
+  slots[SLOT] = () => {
+    out = { value: work() };
+  };
+  script ??= new Script(`globalThis.${SLOT}()`);
+  try {
+    script.runInThisContext({ timeout: Math.max(1, Math.floor(ms)) });
+  } catch (err) {
+    if (err?.code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw err;
+  } finally {
+    slots[SLOT] = before;
+  }
+  return out;
+}
+function decideInTime(guard, work, late) {
+  const ms = leftMs(guard);
+  if (ms < 1) return late();
+  const real = console.log;
+  const held = [];
+  console.log = (...args) => {
+    held.push(args);
+  };
+  let done = null;
+  try {
+    done = checkInTime(ms, work);
+  } finally {
+    console.log = real;
+    for (const args of held) real(...args);
+  }
+  if (!done && held.length === 0) late();
+}
+
 // src/pre-pr-gate.ts
 var STAMP_REL = ".claude/cache/pre-pr/stamp.json";
 var PATHWAY_REL = ".claude/cache/pre-pr/pathway.json";
@@ -1325,6 +1391,7 @@ var CONFIG_REL2 = "review-router.config.json";
 var MAX_STAMP_AGE_MS = 24 * 36e5;
 var FUTURE_SLACK_MS2 = 5 * 6e4;
 var GIT_TIMEOUT_MS = 2e3;
+var HOOK_DEADLINE = "HOOK_DEADLINE";
 var ALLOWED_SKIP_REASONS = /* @__PURE__ */ new Set(["cli-missing", "cli-cap"]);
 var DC = "mcp__plugin_desktop-commander_desktop-commander__";
 var COMMAND_TOOLS2 = /* @__PURE__ */ new Set(["Bash", "PowerShell", `${DC}start_process`, `${DC}interact_with_process`]);
@@ -1523,6 +1590,7 @@ function isCcv3Dir(deps, dir) {
     return isCcv3Checkout(deps, dir);
   } catch (err) {
     if (err?.code === CD_UNEXPANDED) throw err;
+    if (err?.code === HOOK_DEADLINE) throw err;
     return false;
   }
 }
@@ -1805,6 +1873,24 @@ function errorContext(err, input) {
   const cwd = input?.cwd;
   return { ...typeof code === "string" && code ? { code } : {}, ...typeof cwd === "string" && cwd ? { cwd } : {} };
 }
+function isGatedCall(input, seen, tool) {
+  return isPrOpenCommand(seen) || ["bash", "pwsh"].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? s : shellOf(input)))));
+}
+var LATE_CHECK_MS = 1e3;
+function answerAtDeadline(raw) {
+  let input = {};
+  const gated = checkInTime(LATE_CHECK_MS, () => {
+    try {
+      input = JSON.parse(raw.trim() || "{}");
+      const tool = input.tool_name || input.tool || "";
+      return COMMAND_TOOLS2.has(tool) && isGatedCall(input, blankInertQuotes(commandOf(input), tool), tool);
+    } catch {
+      return isPrOpenCommand(raw);
+    }
+  });
+  if (gated === null || gated.value) answerLate("pre-pr-gate", input, "deny");
+  console.log("{}");
+}
 function handle(raw, deps) {
   let input = {};
   let command = "";
@@ -1830,7 +1916,7 @@ The stamp comes from: ${RUN}`;
     command = commandOf(input);
     const seen = blankInertQuotes(command, tool);
     create = isPrOpenCommand(seen);
-    gated = create || ["bash", "pwsh"].some((s) => isGated(shapesOf(joinContinuations(seen, isDesktopCommander(input) ? s : shellOf(input)))));
+    gated = create || isGatedCall(input, seen, tool);
     const d = decide(input, deps);
     if (d.action === "override") logGuardDecision(HOOK, input, "override", "SKIP_PRE_PR_GATE", { command });
     if (d.action === "deny" && d.overrideIgnored) logGuardDecision(HOOK, input, "warn", "override-ignored: SKIP_PRE_PR_GATE", { command });
@@ -1923,15 +2009,19 @@ function resolveGit(env = process.env, exists, platform = process.platform) {
     }
   }) ?? null;
 }
-function makeGit2(spawn = spawnSync, env = process.env, gitPath) {
+function makeGit2(spawn = spawnSync, env = process.env, gitPath, left) {
   const asked = Number(env.PRE_PR_GATE_GIT_TIMEOUT_MS);
   const timeout = Number.isFinite(asked) && asked > GIT_TIMEOUT_MS ? asked : GIT_TIMEOUT_MS;
   let resolved = gitPath;
   return (cwd, args) => {
     if (resolved === void 0) resolved = resolveGit(env);
     if (resolved === null) throw gitNotFound("no git program in PATH or in the standard install folders");
-    const r = spawn(resolved, args, { cwd, encoding: "utf8", timeout, windowsHide: true });
+    const late = () => Object.assign(new Error(`the time limit of the hook passed before git ${args[0] ?? ""} could answer`), { code: HOOK_DEADLINE });
+    const ms = left ? Math.min(timeout, left()) : timeout;
+    if (ms < 1) throw late();
+    const r = spawn(resolved, args, { cwd, encoding: "utf8", timeout: ms, windowsHide: true });
     if (r.error) {
+      if (left && left() < 1) throw late();
       if (r.error.code === "ENOENT") {
         if (!existsSync3(resolved)) throw gitNotFound(r.error.message);
         if (!existsSync3(cwd)) throw Object.assign(new Error(`directory not found: ${cwd}`), { code: DIR_NOT_FOUND });
@@ -1959,7 +2049,7 @@ function makeErrorLogger(env = process.env) {
 }
 function realDeps() {
   return {
-    git: makeGit2(),
+    git: makeGit2(void 0, process.env, void 0, () => leftMs("pre-pr-gate")),
     readFile: (p) => {
       try {
         return readFileSync4(p, "utf8");
@@ -1977,7 +2067,18 @@ function realDeps() {
 async function main2() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  console.log(handle(Buffer.concat(chunks).toString("utf-8"), realDeps()));
+  const raw = Buffer.concat(chunks).toString("utf-8");
+  const deps = realDeps();
+  const use = deps.decisionUse;
+  let tapUsed = false;
+  if (use) {
+    deps.decisionUse = (args) => {
+      const used = use(args);
+      if (used?.ok === true) tapUsed = true;
+      return used;
+    };
+  }
+  decideInTime("pre-pr-gate", () => console.log(handle(raw, deps)), () => tapUsed ? console.log("{}") : answerAtDeadline(raw));
 }
 if (!process.env.VITEST) {
   main2().catch((err) => {
