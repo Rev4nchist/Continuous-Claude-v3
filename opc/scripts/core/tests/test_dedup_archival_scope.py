@@ -32,6 +32,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from scripts.core.tests.db_reachable import requires_database
 
 
 # ---------------------------------------------------------------------------
@@ -203,12 +204,7 @@ def cleanup_db(canary_prefix):
         )
 
 
-@pytest.mark.skipif(
-    not (
-        os.environ.get("OPC_POSTGRES_URL") or os.environ.get("DATABASE_URL")
-    ),
-    reason="DATABASE_URL not set; skipping integration test",
-)
+@requires_database
 def test_fetch_pairs_does_not_cluster_cross_project_rows(
     dedup_mod, canary_prefix, cleanup_db
 ):
@@ -309,12 +305,7 @@ def test_fetch_pairs_does_not_cluster_cross_project_rows(
     )
 
 
-@pytest.mark.skipif(
-    not (
-        os.environ.get("OPC_POSTGRES_URL") or os.environ.get("DATABASE_URL")
-    ),
-    reason="DATABASE_URL not set; skipping integration test",
-)
+@requires_database
 def test_fetch_pairs_does_cluster_same_project_rows(
     dedup_mod, canary_prefix, cleanup_db
 ):

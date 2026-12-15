@@ -30,6 +30,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from scripts.core.tests.db_reachable import requires_database
 
 # Ensure scripts/core is importable as a package
 _CORE_DIR = Path(__file__).resolve().parent.parent
@@ -151,10 +152,7 @@ async def _seed_two_projects(canary_prefix: str) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(
-    not os.environ.get("DATABASE_URL"),
-    reason="DATABASE_URL not set; skipping recall isolation integration test",
-)
+@requires_database
 def test_recall_filters_by_project_scope(
     canary_prefix, cleanup_db, reset_postgres_pool
 ):
@@ -200,10 +198,7 @@ def test_recall_filters_by_project_scope(
     asyncio.run(_run())
 
 
-@pytest.mark.skipif(
-    not os.environ.get("DATABASE_URL"),
-    reason="DATABASE_URL not set; skipping recall isolation integration test",
-)
+@requires_database
 def test_recall_text_only_filters_by_project_scope(
     canary_prefix, cleanup_db, reset_postgres_pool
 ):
