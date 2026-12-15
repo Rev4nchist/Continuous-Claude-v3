@@ -166,3 +166,111 @@ test('a run stopped by an error still writes its END line', () => {
   prePr.endRowAtExit(3, { state: { started: { pid: 1, head: 'bbbbbbb2', at: T0, report: (e) => lines.push(e) }, ended: false }, lock: { logRun: () => {} } });
   assert.deepEqual(lines, [{ word: 'END', head: 'bbbbbbb2', result: 'ERROR' }]);
 });
+
+// Card prepr-wait-queue, round 2 (review 2026-12-11, Dave's yes 12-15, seat ruling B). Each row names the failure it catches.
+//   own-limit block   an armed waiter that only its own maxRunning 1 holds keeps every newer plain pre-pr behind it
+//   queue order       the fix above must not let a newer run pass an older waiter that the global limit holds
+//   moved head        the grant merges main although the branch or head is no longer the armed one
+//   touched file      the grant merges main although main changed scripts, the router config, a guard or a critical file
+//   blind read        a change-set read that failed reads as "nothing touched"
+//   blocking lane     two lane calls of up to 30 s each run before the END row and the lock release
+//   bad lane name     a branch card/-x is read as lane -x
+//   other base        --queue arms against a base other than main, but V7.10 always uses fork/main
+import * as armedLib from './lib/prepr-armed.mjs';
+
+test('an armed waiter that only its own limit of 1 holds does not block a newer plain pre-pr', async () => {
+  const s = store();
+  s.alive.set(102, 1102);
+  assert.equal((await acquire({ kind: 'pre-pr', pid: 100, holder: 'running' }, s.d)).granted, true);
+  const armed = await acquire({ kind: 'pre-pr', pid: 101, holder: 'armed', maxRunning: 1, wait: true }, s.d);
+  assert.equal(armed.granted, false, 'the armed run waits for its own limit');
+  const plain = await acquire({ kind: 'pre-pr', pid: 102, holder: 'plain', wait: true }, s.d);
+  assert.equal(plain.granted, true, 'LIMITS allows 4 and one run is in its test phase: the plain run is granted');
+});
+
+test('a plain waiter that the global limit holds still keeps its place ahead of a newer run', async () => {
+  const s = store();
+  s.alive.set(102, 1102);
+  writeFileSync(join(s.dir, 'LIMITS'), '{"test":1,"heavy":4}');
+  assert.equal((await acquire({ kind: 'pre-pr', pid: 100, holder: 'running' }, s.d)).granted, true);
+  assert.equal((await acquire({ kind: 'pre-pr', pid: 101, holder: 'older', wait: true }, s.d)).granted, false);
+  const newer = await acquire({ kind: 'pre-pr', pid: 102, holder: 'newer', wait: true }, s.d);
+  assert.equal(newer.granted, false, 'the older waiter comes first');
+  assert.ok(newer.keys?.includes('queue') || /older waiter/.test((newer.lines ?? []).join('\n')), 'the refusal names the queue');
+});
+
+const ARMED = { branch: 'card/x', head: 'aaaaaaa1' };
+
+test('grant check: the same branch and head pass, a moved branch or head is refused with a reason', () => {
+  assert.equal(typeof armedLib.grantRefusal, 'function', 'prepr-armed.mjs exports grantRefusal');
+  assert.equal(armedLib.grantRefusal({ armed: ARMED, now: { ...ARMED } }), null);
+  assert.equal(typeof armedLib.grantRefusal({ armed: ARMED, now: { ...ARMED, branch: 'card/y' } }), 'string', 'another branch');
+  assert.equal(typeof armedLib.grantRefusal({ armed: ARMED, now: { ...ARMED, head: 'ccccccc3' } }), 'string', 'a commit during the wait');
+  assert.equal(typeof armedLib.grantRefusal({ armed: ARMED, now: { branch: '', head: '' } }), 'string', 'a read that failed');
+});
+
+const LOW = { band: 'LOW', tapFiles: [], gateFiles: [], trustFiles: [], forceHighFiles: [] };
+
+test('merge check: what main changed decides, scripts, the router config, guards and critical files refuse', () => {
+  assert.equal(typeof armedLib.mergeRefusal, 'function', 'prepr-armed.mjs exports mergeRefusal');
+  const refuse = (paths, band = LOW) => armedLib.mergeRefusal({ paths, band });
+  assert.equal(refuse([], LOW), null, 'main brought nothing');
+  assert.equal(refuse(['docs/a.md']), null, 'a doc is not a trust change');
+  assert.equal(typeof refuse(['scripts/github/x.mjs']), 'string', 'scripts/**');
+  assert.equal(typeof refuse(['review-router.config.json']), 'string', 'the router config');
+  assert.equal(typeof refuse(['a.md'], { ...LOW, tapFiles: ['.claude/hooks/src/x-guard.ts'] }), 'string', 'a guard on the tap list');
+  assert.equal(typeof refuse(['a.md'], { ...LOW, gateFiles: ['.claude/hooks/src/decision-gate.ts'] }), 'string', 'a gate file');
+  assert.equal(typeof refuse(['a.md'], { ...LOW, band: 'HIGH' }), 'string', 'a HIGH band');
+  assert.equal(typeof refuse(['a.md'], { ...LOW, band: 'CRITICAL' }), 'string', 'a CRITICAL band');
+  assert.equal(typeof refuse(null, null), 'string', 'a failed read is never "nothing touched"');
+  assert.equal(typeof refuse(['a.md'], null), 'string', 'no band is never LOW');
+});
+
+test('guarded merge: a moved head or a touched trust file stops before the merge and says why', async () => {
+  assert.equal(typeof armedLib.guardedMerge, 'function', 'prepr-armed.mjs exports guardedMerge');
+  const run = async ({ now = ARMED, paths = ['docs/a.md'], band = LOW } = {}) => {
+    const calls = [];
+    const r = await armedLib.guardedMerge({
+      armed: ARMED, readNow: () => now, incoming: () => paths, bandOf: () => band,
+      merge: async () => { calls.push('merge'); return { ok: true, lines: ['merged'] }; },
+    });
+    return { r, calls };
+  };
+  const ok = await run();
+  assert.deepEqual([ok.r.ok, ok.calls], [true, ['merge']], 'a quiet main is merged');
+  const moved = await run({ now: { ...ARMED, head: 'ccccccc3' } });
+  assert.deepEqual([moved.r.ok, moved.calls], [false, []], 'a moved head is not merged');
+  assert.match(moved.r.lines.join('\n'), /head|branch/i);
+  const touched = await run({ paths: ['scripts/github/pre-pr.mjs'] });
+  assert.deepEqual([touched.r.ok, touched.calls], [false, []], 'a touched script is not merged');
+  assert.match(touched.r.lines.join('\n'), /scripts/);
+  const blind = await run({ paths: null });
+  assert.deepEqual([blind.r.ok, blind.calls], [false, []], 'a failed read is not merged');
+});
+
+test('the lane lines are started without waiting for the lane command', () => {
+  const started = [];
+  const said = [];
+  const handles = [];
+  const report = armedLib.laneReporter({
+    lane: 'card-x', say: (l) => said.push(l),
+    run: () => { throw new Error('a blocking run must not be used before the END row'); },
+    start: (cmd, args) => { started.push(args.slice(1)); const h = { on: (ev, fn) => { h[ev] = fn; }, unref: () => {} }; handles.push(h); return h; },
+  });
+  report({ word: 'START', head: 'bbbbbbb2' });
+  assert.equal(started.length, 2, 'the note and the say are both started at once');
+  assert.deepEqual(said, [], 'nothing printed while the commands run');
+  handles[1].exit?.(1);
+  assert.equal(said.length, 1, 'a failed lane line is printed when its command ends');
+});
+
+test('a branch name that starts with a dash is not a lane', () => {
+  assert.equal(armedLib.laneOfBranch('card/x'), 'x');
+  assert.equal(armedLib.laneOfBranch('card/-x'), null);
+  assert.equal(armedLib.laneOfBranch('card/--help'), null);
+});
+
+test('arm refusal: a base other than main is refused (the V7.10 check always uses fork/main)', () => {
+  assert.equal(prePr.queueRefusal({ ...SAFE, base: 'main' }), null);
+  assert.equal(typeof prePr.queueRefusal({ ...SAFE, base: 'dev' }), 'string');
+});
