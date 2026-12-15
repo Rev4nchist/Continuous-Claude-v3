@@ -592,8 +592,8 @@ describe('reads: the ALLOW list and the path form (F4 T2, T3)', () => {
 });
 
 /**
- * Write and Edit content rules (F4 T5, seat word 2026-12-05): a new file may not hold Dave-Reviewed: yes or a filled Seat Disposition; an Edit may flip
- * the header pending to yes (after Dave's word in T3) and may never add or change Seat Disposition text. Checked on the text after the edit.
+ * Write and Edit content rules (F4 T5): no header block of a new or edited file may say yes (card t3-guard-send-flow: Dave flips the header by
+ * hand), and an Edit may never add or change Seat Disposition text. Checked on the text after the edit. A quote in the body is not a header.
  * Breaks when: the content of a Write is never read, or an Edit is checked on its new_string alone.
  */
 describe('write content rules (F4 T5)', () => {
@@ -612,7 +612,9 @@ describe('write content rules (F4 T5)', () => {
     ['yes', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n'],
     ['YES with other case', 'Kind: plan\ndave-reviewed: YES\n\n# Body\n'],
     ['yes with a note', 'Kind: plan\nDave-Reviewed: yes (2026-12-05, Dave)\n\n# Body\n'],
-    ['yes below the header', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\nDave-Reviewed: yes\n'],
+    ['yes under a title line', '# Title\n\nKind: plan\nDave-Reviewed: yes\n\n# Body\n'],
+    ['yes under a title line and a byte order mark', '\uFEFF# Title\n\nDave-Reviewed: yes\n'],
+    ['two header lines', 'Dave-Reviewed: pending\nDave-Reviewed: pending\n\n# Body\n'],
     ['a filled Seat Disposition', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n\nGO. The seat.\n'],
     ['a filled Seat Disposition with another heading level', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\n\n### Seat Disposition\n\nGO.\n'],
     ['yes and a filled Seat Disposition (the planted brief of T5)', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\nGO\n'],
@@ -623,21 +625,25 @@ describe('write content rules (F4 T5)', () => {
     expect(allowed(tool('Write', { file_path: file('t5-new-d.md') }))).toBe(false);
     expect(allowed(tool('Write', { file_path: file('t5-new-d.md'), content: 5 }))).toBe(false);
   });
-  it('allows an Edit that flips the header from pending to yes (the freeze that follows is the next rule)', () => {
-    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(true);
+  it('denies an Edit that flips the header from pending to yes: Dave flips it by hand', () => {
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(false);
   });
-  it('allows an overwrite of a pending brief that flips the header', () => {
-    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n'))).toBe(true);
+  it('denies an overwrite of a pending brief that flips the header', () => {
+    expect(allowed(W('pending.md', 'Kind: plan\nDave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\n\n'))).toBe(false);
+  });
+  it('allows a new brief and an Edit that quote the approved line in the body (hurdle 9)', () => {
+    expect(allowed(W('t5-quote.md', 'Kind: plan\nDave-Reviewed: pending\n\n# Body\nDave-Reviewed: yes\n'))).toBe(true);
+    expect(allowed(E('pending.md', '# Body', '# Body\n\nDave-Reviewed: yes'))).toBe(true);
   });
   it('denies an Edit that puts text under the Seat Disposition heading, with or without a flip in the same edit', () => {
     expect(allowed(E('pending.md', '## Seat Disposition', '## Seat Disposition\n\nGO. The seat.\n'))).toBe(false);
-    expect(allowed(E('pending.md', 'Dave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n', 'Dave-Reviewed: yes\n\n# Body\n\n## Seat Disposition\nGO.\n'))).toBe(false);
+    expect(allowed(E('pending.md', 'Dave-Reviewed: pending\n\n# Body\n\n## Seat Disposition\n', 'Dave-Reviewed: pending\n\n# Body 2\n\n## Seat Disposition\nGO.\n'))).toBe(false);
   });
   it('denies an Edit that adds a Seat Disposition section to a brief with none', () => {
     expect(allowed(E('t5-nosd.md', '# Body', '# Body\n\n## Seat Disposition\n\nGO\n'))).toBe(false);
   });
-  it('denies an Edit that adds a second Dave-Reviewed line, or flips to anything but pending or yes', () => {
-    expect(allowed(E('pending.md', 'Kind: plan', 'Kind: plan\nDave-Reviewed: yes'))).toBe(false);
+  it('denies an Edit that adds a second Dave-Reviewed line, or sets anything but pending', () => {
+    expect(allowed(E('pending.md', 'Kind: plan', 'Kind: plan\nDave-Reviewed: pending'))).toBe(false);
     expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: approved'))).toBe(false);
     expect(allowed(E('pending.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes (done)'))).toBe(false);
   });
@@ -901,5 +907,70 @@ describe('D4 reads: the wider roots, the deny folders and env files (R1)', () =>
   ])('denies %s %j', (name, input) => {
     // change that turns it red: a Grep or Glob root that holds an env file or a deny folder passes
     expect(allowed(tool(name, input as Record<string, unknown>))).toBe(false);
+  });
+});
+
+// ---------- card t3-guard-send-flow: one header rule, no flip by the seat, and the missing read rows ----------
+
+describe('G1 one header rule: a title line above the header', () => {
+  const TITLED = '# A plan\n\nKind: plan\nDave-Reviewed: pending\n\n# Body\n';
+  const file = (name: string) => path.join(adv, name);
+  const E = (name: string, old_string: string, new_string: string) => tool('Edit', { file_path: file(name), old_string, new_string });
+  beforeAll(() => {
+    fs.writeFileSync(file('g1-titled.md'), TITLED);
+    fs.writeFileSync(file('g1-run-summary.md'), 'one line\n');
+    fs.writeFileSync(file('g1-run-summary2.md'), 'one line\n');
+    fs.writeFileSync(file('g1-note.md'), 'one line\n');
+  });
+  it('allows an Edit of a pending brief that starts with a title', () => {
+    expect(allowed(E('g1-titled.md', '# Body', '# Body 2'))).toBe(true);
+  });
+  it('denies the flip on a brief that starts with a title', () => {
+    expect(allowed(E('g1-titled.md', 'Dave-Reviewed: pending', 'Dave-Reviewed: yes'))).toBe(false);
+  });
+  it.each([['g1-run-summary.md'], ['g1-run-summary2.md']])('allows an Edit of the summary file %s, which has no header', (name) => {
+    expect(allowed(E(name, 'one line', 'one better line'))).toBe(true);
+  });
+  it.each([
+    ['a header line', 'Dave-Reviewed: yes'],
+    ['a pending header line', 'Dave-Reviewed: pending'],
+    ['an indented line below the text', 'x\n\n  dave-reviewed: yes'],
+    ['a filled Seat Disposition', '## Seat Disposition\n\nGO'],
+  ])('denies an Edit of a summary file that adds %s', (_name, added) => {
+    expect(allowed(E('g1-run-summary.md', 'one line', added))).toBe(false);
+  });
+  it('denies an Edit of a file with no header whose name is not a summary name', () => {
+    expect(allowed(E('g1-note.md', 'one line', 'two lines'))).toBe(false);
+  });
+});
+
+describe('G2 the missing read rows', () => {
+  const e2e = (...parts: string[]) => path.join(primary, '.claudedocs', ...parts);
+  beforeAll(() => {
+    fs.mkdirSync(e2e('e2e-g2'), { recursive: true });
+    fs.mkdirSync(e2e('e2e-g2link'), { recursive: true });
+    fs.writeFileSync(e2e('e2e-g2', 'result.md'), 'ok\n');
+    fs.writeFileSync(e2e('e2e-g2', 'other.md'), 'ok\n');
+    try { fs.symlinkSync(path.join(primary, '.env'), e2e('e2e-g2link', 'result.md'), 'file'); } catch { /* skip */ }
+  });
+  it.each([['git rev-parse --short HEAD'], ['git log -4 --name-only'], ['git log -12 --oneline']])('allows %s', (command) => {
+    expect(allowed(shell(command))).toBe(true);
+  });
+  it.each([['git log --short'], ['git rev-parse -4'], ['git log -4x'], ['git log --short=8'], ['git log -p']])('denies %s', (command) => {
+    expect(allowed(shell(command))).toBe(false);
+  });
+  it('allows a Read of an e2e result.md', () => {
+    expect(allowed(tool('Read', { file_path: e2e('e2e-g2', 'result.md') }))).toBe(true);
+  });
+  it.each([
+    ['another e2e file', ['e2e-g2', 'other.md']],
+    ['a result.md that is a link', ['e2e-g2link', 'result.md']],
+    ['a result.md outside an e2e folder', ['result.md']],
+  ])('denies a Read of %s', (_name, parts) => {
+    expect(allowed(tool('Read', { file_path: e2e(...(parts as string[])) }))).toBe(false);
+  });
+  it('denies Grep and Glob on the e2e result', () => {
+    expect(allowed(tool('Grep', { path: e2e('e2e-g2', 'result.md'), pattern: 'ok' }))).toBe(false);
+    expect(allowed(tool('Glob', { path: e2e('e2e-g2'), pattern: 'result.md' }))).toBe(false);
   });
 });
