@@ -1287,6 +1287,14 @@ describe('K2 approval by tap', () => {
     expect(d.reason).toContain(question('k2-pending.md', hash12(BODY)));
     expect(d.reason).toContain('AskUserQuestion');
   });
+  // Found by the built-hook proof: the seat can only make a tap the guard accepts if the deny text gives the whole canonical input
+  // (the option descriptions are part of the match), and a tap that Dave just made may not be in the transcript yet.
+  it('the deny text carries the exact AskUserQuestion input and tells the seat to repeat once if Dave already tapped', () => {
+    const { transcript_path: _t, ...noPath } = flip() as Record<string, unknown>;
+    const d = decide2(noPath as GuardInput);
+    expect(d.reason).toContain(JSON.stringify({ questions: [canonical('k2-pending.md', hash12(BODY))] }));
+    expect(d.reason).toMatch(/already tapped.*repeat/i);
+  });
   it('denies the flip when the transcript holds no tap yet, and names the question again', () => {
     writeTap({ answer: null });
     const d = decide2(flip());

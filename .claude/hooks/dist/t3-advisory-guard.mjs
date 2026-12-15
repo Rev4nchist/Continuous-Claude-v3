@@ -979,7 +979,7 @@ function flipDecision(name1, text, after, tool, input, env) {
   const hash = briefHash(text);
   const id = findTap(input, env, name1, hash);
   if (id === null) {
-    return deny(`${tool}: the flip to yes needs Dave's tap on record in your transcript. Ask Dave with AskUserQuestion, one question, exactly this text: "${tapQuestionText(name1, hash)}" with exactly two options, "${APPROVE_LABEL}" and "${DECLINE_LABEL}", header "T3 brief", multiSelect false. Then repeat this ${tool.toLowerCase()} once. A tap is used once and covers this text only`);
+    return deny(`${tool}: the flip to yes needs Dave's tap on record in your transcript. Ask Dave with AskUserQuestion, one call, with exactly this input: ${JSON.stringify({ questions: [tapQuestion(name1, hash)] })} Then repeat this ${tool.toLowerCase()} once. If Dave already tapped, repeat it once more: the transcript may lag a moment. A tap is used once and covers this text only`);
   }
   return { allow: true, reason: "seat-flips-pending-to-yes-after-tap", tapId: id, tapBrief: name1 };
 }
