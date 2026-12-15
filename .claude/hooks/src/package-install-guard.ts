@@ -1467,8 +1467,8 @@ function recordProblem(entry: Record<string, any>): string | null {
 }
 
 /**
- * The daily job's overlay (scheduled-blocklist-update.ps1): entries that main does not hold yet, so a change that waits for
- * review still protects this machine. CCV3_BLOCKLIST_OVERLAY names another file. It only adds blocks, so a missing or bad
+ * The daily job's overlay (scheduled-blocklist-update.ps1): entries that main or the guard's own list file lacks, so a change
+ * that waits for review or for a sync still protects this machine. CCV3_BLOCKLIST_OVERLAY names another file. It only adds blocks, so a missing or bad
  * file leaves the shipped list in force and never makes an install ask.
  */
 function readOverlay(): Record<string, any> | null {

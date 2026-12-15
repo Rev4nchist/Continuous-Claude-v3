@@ -7,7 +7,7 @@
 //   G1 an overlay-only name installs        G2 the overlay weakens a shipped block
 //   G3 a bad overlay file breaks installs   G4 no overlay changes an answer
 //   G5 the overlay hides a lost shipped list  G6 one bad overlay record makes every install ask, or drops the others
-//   G7 the overlay is read when no install is checked
+//   G7 a PyPI key in another spelling installs   G8 one bad field drops a clear block
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -74,8 +74,16 @@ describe('blocklist overlay', () => {
     log.mockRestore();
   });
 
-  it('G7 another ecosystem reads no overlay', () => {
-    overlay({ 'fresh-bad': { blocked_all: true } });
-    expect(checkMaliciousPackage('fresh-bad', '1.0.0', 'cargo' as never)).toEqual({ blocked: false });
+  it('G7 a PyPI overlay key matches by its normalised name', () => {
+    overlay({}, { Fresh_Bad: { blocked_all: true } });
+    expect(checkMaliciousPackage('fresh-bad', '1.0.0', 'pypi').blocked).toBe(true);
+  });
+
+  it('G8 a clear block beside a bad field still blocks', () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    overlay({ 'half-bad': { blocked_all: true, blocked_versions: 'x' } });
+    expect(checkMaliciousPackage('half-bad', '1.0.0', 'npm').blocked).toBe(true);
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
   });
 });

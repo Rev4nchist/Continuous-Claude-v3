@@ -2,6 +2,7 @@
 // multi-megabyte list itself (ConvertTo-Json would reformat it).
 //
 //   node blocklist-gate.mjs merge <worktree> <baseSha> <branchSha> <mainSha>
+//   node blocklist-gate.mjs carry <worktree> <overlayPath>
 //   node blocklist-gate.mjs check <worktree> <mainSha> <startListFile> <overlayPath> <protectedNamesFile|-> <statsFile> <guardListFile>
 //   node blocklist-gate.mjs dist  <worktree>
 //   node blocklist-gate.mjs body  <statsFile> <mainSha> <headSha> <outFile>
@@ -79,6 +80,70 @@ function protectedNames(worktree, file) {
   return { npm: new Set(names.npm.map((n) => norm(n, 'npm'))), pypi: new Set(names.pypi.map((n) => norm(n, 'pypi'))) };
 }
 
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const plain = (value, max) => String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, max);
+const TEXT_FIELDS = { reason: 200, date: 10, advisory: 200 };
+
+/** A record from the old overlay, rebuilt from known fields, or null when it holds no clear block. It can reach main. */
+function carried(record) {
+  if (!isObject(record)) return null;
+  const clean = {};
+  if (record.blocked_all === true) clean.blocked_all = true;
+  const pins = Array.isArray(record.blocked_versions) ? record.blocked_versions.filter((v) => typeof v === 'string').map((v) => plain(v, 100)) : [];
+  if (pins.length) clean.blocked_versions = pins;
+  if (!clean.blocked_all && !pins.length) return null;
+  for (const [field, max] of Object.entries(TEXT_FIELDS)) if (typeof record[field] === 'string') clean[field] = plain(record[field], max);
+  return clean;
+}
+
+/** Put one carried block on the section. Returns the key it changed, or null when the list already holds it. */
+function carryOne(section, keys, eco, name, record) {
+  const key = keys.get(norm(name, eco));
+  if (key === undefined) {
+    Object.defineProperty(section, name, { value: record, enumerable: true, writable: true, configurable: true });
+    keys.set(norm(name, eco), name);
+    return name;
+  }
+  const now = section[key];
+  const all = raised(now, record);
+  const more = added(now, record);
+  if (!all && !more.length) return null;
+  if (all) now.blocked_all = true;
+  if (more.length) now.blocked_versions = [...versions(now), ...more];
+  return key;
+}
+
+/**
+ * The npm feed reads its newest page only, so an entry of a failed run may not come back from the updater. What the
+ * last overlay holds and the list lacks goes back into the list. A bad old overlay is named and never stops the job.
+ */
+function carry(worktree, overlayPath) {
+  let old;
+  try {
+    old = readJson(overlayPath);
+    if (!isObject(old)) throw new Error('it is not an object');
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.log(`[CARRY] the old overlay is ignored: ${plain(err.message, 200)}`);
+    return;
+  }
+  const list = readJson(join(worktree, SRC));
+  let changed = 0;
+  for (const eco of ECOSYSTEMS) {
+    const keys = new Map(Object.keys(list[eco]).map((key) => [norm(key, eco), key]));
+    for (const from of [old[eco], old.held?.[eco]]) {
+      for (const [name, record] of Object.entries(isObject(from) ? from : {})) {
+        const clean = name && name.toLowerCase() !== '__proto__' ? carried(record) : null;
+        if (!clean) { console.log(`[CARRY] ${eco} ${plain(name, 100)}: skipped, no usable name or block`); continue; }
+        const key = carryOne(list[eco], keys, eco, name, clean);
+        if (key === null) continue;
+        changed += 1;
+        console.log(`[CARRY] ${eco} ${plain(key, 100)}: back from the last overlay`);
+      }
+    }
+  }
+  if (changed) writeFileSync(join(worktree, SRC), `${JSON.stringify(list, null, 2)}\n`);
+}
+
 /** The list the guard reads. Unreadable reads as empty, so the overlay then holds the whole list. */
 function guardList(file) {
   try {
@@ -99,7 +164,8 @@ function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile, 
   mustKeep(readJson(startFile), after, 'the list before the update');
   const common = protectedNames(worktree, namesFile);
   const guard = guardList(guardListFile);
-  const overlay = { npm: {}, pypi: {} };
+  // `held` is for the next run only: the guard reads npm and pypi.
+  const overlay = { npm: {}, pypi: {}, held: { npm: {}, pypi: {} } };
   const stats = { added: 0, raised: 0, removed: 0, held: [] };
   for (const eco of ECOSYSTEMS) {
     for (const [name, record] of Object.entries(after[eco])) {
@@ -113,6 +179,7 @@ function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile, 
         stats[was === undefined ? 'added' : 'raised'] += 1;
         if (hold) stats.held.push(`${eco}:${name}`);
       }
+      if (hold) Object.defineProperty(overlay.held[eco], name, { value: record, enumerable: true });
       // The overlay holds what main or the guard's list lacks. A reviewed entry not yet synced is in it, and so is
       // an entry that only the guard's list holds: the next sync of main would remove it.
       const seen = own(guard[eco], name);
@@ -128,8 +195,10 @@ function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile, 
     }
   }
   mkdirSync(dirname(overlayPath), { recursive: true });
-  writeFileSync(`${overlayPath}.tmp`, `${JSON.stringify(overlay)}\n`);
-  renameSync(`${overlayPath}.tmp`, overlayPath);
+  // The process id: a run by hand beside the scheduled run must not share the temp file.
+  const temp = `${overlayPath}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(overlay)}\n`);
+  renameSync(temp, overlayPath);
   writeFileSync(statsFile, JSON.stringify(stats));
   console.log(`gate PASS: added ${stats.added}, raised ${stats.raised}, removed 0, held for review ${stats.held.length}`);
 }
@@ -166,7 +235,7 @@ function body(statsFile, mainSha, headSha, outFile) {
 }
 
 const [command, ...args] = process.argv.slice(2);
-const commands = { merge, check, dist: distMatches, body };
+const commands = { merge, carry, check, dist: distMatches, body };
 if (!Object.hasOwn(commands, command)) { console.log(`unknown command: ${command}`); process.exit(1); }
 try { commands[command](...args); }
 catch (err) { console.log(`[ERROR] ${err.message}`); process.exit(1); }

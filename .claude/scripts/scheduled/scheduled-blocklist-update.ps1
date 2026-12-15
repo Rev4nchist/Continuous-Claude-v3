@@ -25,7 +25,8 @@
   6. When auto/blocklist holds commits that <Branch> lacks: every commit that is not a merge must be
      the job's ([HUMAN-COMMIT] stops it) and only the three list files may differ ([GATE]). The job
      continues on that branch and merges <Branch> into it. Otherwise it starts from <Branch>.
-  7. node scripts/update-blocklist.mjs --apply, then the gate: nothing removed or weakened.
+  7. Put back what the last overlay holds and the list lacks ([CARRY] lines): the npm feed reads its newest page
+     only. Then node scripts/update-blocklist.mjs --apply, then the gate: nothing removed or weakened.
   8. Write the overlay (the entries the guard's own list lacks). A whole-package block of a common
      name that <Branch> does not have is left out and named in the pull request.
   9. npm run build in .claude/hooks, commit the three list files, push auto/blocklist. Never forced.
@@ -144,6 +145,8 @@ function Update-Branch([string]$main) {
   $at = Set-StartPoint $main
   if ($null -eq $at) { return $result }
 
+  # Before the copy, so the gate also protects a carried entry from the updater.
+  if ((Run-Gate carry $wt $OverlayPath) -ne 0) { return $result }
   Copy-Item -LiteralPath (Join-Path $wt '.claude\hooks\src\shared\malicious-packages.json') -Destination $startFile -ErrorAction SilentlyContinue
   if (-not (Test-Path -LiteralPath $startFile)) { Log '[ERROR] cannot copy the list before the update'; return $result }
   Log 'Fetching advisories from GitHub...'
@@ -312,7 +315,10 @@ function Invoke-Body {
       Remove-TempWorktree
       $made = New-TempWorktree $main
       Push-Location $(if ($made) { $wt } else { $RepoPath })
-      if (-not $made) { return 1 }
+      if (-not $made) {
+        if (-not $synced) { Log '[NOT-SYNCED] local main or ~/.claude is behind the remote' }
+        return 1
+      }
     }
 
     $result = @(Update-Branch $main)[-1]
@@ -321,13 +327,11 @@ function Invoke-Body {
   }
   finally { Pop-Location }
 
-  if ($result.rc -ne 0) {
-    if (-not $synced) { Log '[NOT-SYNCED] local main or ~/.claude is behind the remote' }
-    return 1
-  }
+  if (-not $synced) { Log '[NOT-SYNCED] local main or ~/.claude is behind the remote' }
+  if ($result.rc -ne 0) { return 1 }
   if (-not $published) { Log "[PUSHED-NO-PR] $prBranch is pushed with no current pull request; the next run retries"; return 3 }
   # Exit 2 keeps the gap visible in Task Scheduler's Last Result: local main or ~/.claude did not follow.
-  if (-not $synced) { Log '[NOT-SYNCED] local main or ~/.claude is behind the remote'; return 2 }
+  if (-not $synced) { return 2 }
   Log 'Blocklist update complete'
   return 0
 }
