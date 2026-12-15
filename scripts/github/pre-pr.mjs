@@ -2827,6 +2827,33 @@ async function runPrePrSteps({ root, appContract = undefined, mode = 'ccv3', bas
 }
 
 /**
+ * The twin check of the two coordination test lists, as a preflight step (card prepr-preflight-cheap-checks): the test files that CI job coordination-db
+ * runs, against the files of the coordination gates (COORDINATION_TESTS and COORDINATION_DB_TESTS). Test CO1 holds the same rule, but it runs inside the
+ * github-tests gate, minutes into a run (12-15: it failed two runs after 23 and 32 minutes). Null when this branch changes neither list's file, or when the
+ * repo has no such CI job. A FAIL names every file that is in one list only and both list names.
+ */
+function coordinationTwinStep({ root, paths }) {
+  if (!paths.some((p) => ['.github/workflows/ccv3-checks.yml', 'scripts/github/pre-pr.mjs'].includes(norm(p)))) return null;
+  let wf;
+  try { wf = readFileSync(path.join(root, '.github/workflows/ccv3-checks.yml'), 'utf8'); } catch { return null; }
+  const start = wf.indexOf('\n  coordination-db:');
+  if (start < 0) return null;
+  const rest = wf.slice(start + 1);
+  const next = rest.slice(1).search(/\n  [\w-]+:/);
+  const job = (next < 0 ? rest : rest.slice(0, next + 1)).split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n'); // drop YAML and shell comments
+  const ci = new Set([...job.matchAll(/scripts\/coordination\/[\w-]+\.test\.mjs/g)].map((m) => m[0]));
+  const ours = new Set(gatesFor(['scripts/coordination/lane.mjs']).filter((g) => g.id.startsWith('coordination-')).flatMap((g) => g.args.slice(1)));
+  const ciOnly = [...ci].filter((f) => !ours.has(f)).sort();
+  const gateOnly = [...ours].filter((f) => !ci.has(f)).sort();
+  if (!ciOnly.length && !gateOnly.length) return result('coordination-twin', 'PASS', `CI job coordination-db and the coordination gates hold the same ${ci.size} test files`);
+  const notes = [
+    ...ciOnly.map((f) => `${f}: in CI job coordination-db (.github/workflows/ccv3-checks.yml) but not in COORDINATION_TESTS or COORDINATION_DB_TESTS (scripts/github/pre-pr.mjs)`),
+    ...gateOnly.map((f) => `${f}: in COORDINATION_TESTS or COORDINATION_DB_TESTS (scripts/github/pre-pr.mjs) but not in CI job coordination-db (.github/workflows/ccv3-checks.yml)`),
+  ];
+  return result('coordination-twin', 'FAIL', `CI job coordination-db and the coordination gates differ in ${ciOnly.length + gateOnly.length} test file(s): add each to both lists (test CO1 fails a run on this after the gates ran)`, notes);
+}
+
+/**
  * --preflight (card prepr-preflight): only the checks that end a run in under a minute, with the run's own functions: the summary, the three git checks,
  * the change set, the evidence block, the env step and the cheap gates. It never takes the run lock, never starts the CLI review and never writes a
  * stamp, a runs.jsonl row, a gate-log row or a counter row; it also leaves an old stamp alone (a real run removes one on a summary FAIL). A stale GREEN
@@ -2866,7 +2893,11 @@ export async function runPreflight({ root, appContract = undefined, mode = 'ccv3
   const envRes = envCheck({ root, gates: gateSet.gates, changed: changes.paths });
   if (envRes.fail) results.push(result('env', 'FAIL', envRes.fail, envRes.others));
   if (envRes.note) results.push(result('env', 'NOTE', envRes.note));
-  for (const gate of envRes.gates.filter((g) => g.cheap)) {
+  // Card prepr-preflight-cheap-checks: two checks that take seconds but failed runs 23 to 32 minutes in (12-15). The twin check of the two coordination
+  // test lists (test CO1 does the same late), and the opc ruff ratchet (about 2 s; opc-mypy takes minutes and stays out). Only in the preflight: the run's gate list does not change.
+  const twin = mode === 'ccv3' && changes.paths.length ? coordinationTwinStep({ root, paths: changes.paths }) : null;
+  if (twin) results.push(twin);
+  for (const gate of envRes.gates.filter((g) => g.cheap || g.id === 'opc-ruff')) {
     const cause = results.find((r) => r.status === 'FAIL');
     results.push(envRes.blocked.has(gate.id) ? result(`gate:${gate.id}`, 'SKIP', 'not run: env failed, a package this gate needs is missing (see the env line)')
       : cause ? result(`gate:${gate.id}`, 'SKIP', `not run: ${cause.step} failed, and a run stops at the first FAIL`)
