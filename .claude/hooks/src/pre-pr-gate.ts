@@ -85,10 +85,11 @@ import { GH_OPT_PREFIX } from './shared/gh-open-prefix.js';
 import { isPrOpenCommand, isPrOpenText, joinContinuations, normalizeGh, squashQuotes } from './pr-opened-review-loop.js';
 import { CCV3_REPO, isGated, namedRepo, shapesOf, type LabelShape, type Shapes } from './shared/checkpoint-shapes.js';
 import { mainConfigOf, stricterConfig, viewOf } from './shared/config-stricter.js';
-import { guardLogPath, logGuardDecision, logGuardError, maskSecrets, shouldWrite } from './shared/guard-log.js';
+import { guardDeniedFor, guardLogPath, logGuardDecision, logGuardError, maskSecrets, shouldWrite } from './shared/guard-log.js';
 import { blankInertQuotes, blankInertQuotesAround } from './shared/inert-quotes.js';
 import { maskQuoted } from './shared/mask-quotes.js';
 import { decisionKey, decisionRead, decisionUse, type Step } from './shared/decisions-store.js';
+import { decisionReserve, decisionSettle } from './shared/cli-skip-reserve.js';
 import { readShellCommand } from './shared/shell-tools.js';
 import { overrideLocked, OVERRIDE_IGNORED_NOTE } from './shared/unattended.js';
 import { answerLate, checkInTime, decideInTime, leftMs } from './shared/guard-deadline.js';
@@ -136,6 +137,11 @@ export interface Deps {
   /** The decision store (rule B: a CLI skip that Dave decided). Missing in a test that does not use it: then no skip is decided. */
   decisionRead?: (t: { step: Step; key: string; head: string }) => { label: string } | null;
   decisionUse?: (t: { step: Step; key: string; head: string; label?: string }) => { ok: boolean };
+  /** Card tap-spend-after-create: the cli-skip tap is reserved at the allow and spent at PostToolUse. Missing: the tap is spent at the allow, as before. */
+  decisionReserve?: (t: { step: Step; key: string; head: string; label?: string; toolUseId: string; now: number; voidIf?: (toolUseId: string) => boolean }) => { ok: boolean };
+  decisionSettle?: (t: { toolUseId: string; outcome: 'spend' | 'release' }) => { ok: boolean };
+  /** True when a PreToolUse hook logged a deny for this tool_use_id (the guard decision log). */
+  guardDenied?: (toolUseId: string) => boolean;
 }
 
 /** The tap of `ship-ask.mjs cli-skip --json` that opens a flag skip. The recommended option carries a suffix (ship-ask opt()). Anchored: no other text. */
@@ -151,7 +157,7 @@ export type Decision =
   | { action: 'override' }
   | { action: 'deny'; reason: string; pattern: string; soft?: boolean; overrideIgnored?: true };
 
-interface HookInput { tool_name?: string; tool?: string; tool_input?: Record<string, unknown>; cwd?: string; session_id?: string; agent_id?: string; permission_mode?: string }
+interface HookInput { tool_name?: string; tool?: string; tool_input?: Record<string, unknown>; cwd?: string; session_id?: string; agent_id?: string; permission_mode?: string; tool_use_id?: string; hook_event_name?: string; tool_response?: unknown; error?: unknown }
 
 /** The command text of a shell tool call (Bash and PowerShell: `command`; Desktop Commander: `command` or `input`). Empty for any other tool or an unreadable field: there is no command to judge. */
 const commandOf = (input: HookInput): string => {
@@ -1014,7 +1020,13 @@ export function handle(raw: string, deps: Deps): string {
     if (d.action === 'allow' && d.warn) logGuardDecision(HOOK, input, 'warn', d.warn, { command });
     // Rule B: a skip that Dave decided is used up at the allow. A decision that cannot be used up (a lock, a missing row) is no allow.
     if (d.action === 'allow' && d.usedCliSkip) {
-      const used = deps.decisionUse?.({ step: 'cli-skip', key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label });
+      // The tap is reserved here and spent at PostToolUse when the create made a PR. Without a tool_use_id or a reserve seam it is spent now (single use stays).
+      const toolUseId = typeof input.tool_use_id === 'string' ? input.tool_use_id : '';
+      const reserve = deps.decisionReserve;
+      const tap = { step: 'cli-skip' as const, key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label };
+      const used = reserve && toolUseId
+        ? reserve({ ...tap, toolUseId, now: deps.now(), voidIf: deps.guardDenied })
+        : deps.decisionUse?.(tap);
       if (used?.ok !== true) {
         logGuardDecision(HOOK, input, 'deny', 'cli-skip-not-used', { command });
         return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'BLOCKED (pre-pr-gate): Dave\'s cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json.' } });
@@ -1167,6 +1179,44 @@ export function makeErrorLogger(env: NodeJS.ProcessEnv = process.env): NonNullab
   };
 }
 
+const PR_URL = /https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/;
+
+/** The text a shell tool response holds: a string, or the string fields of an object. */
+function responseText(response: unknown): string {
+  if (typeof response === 'string') return response;
+  if (typeof response !== 'object' || response === null) return '';
+  return Object.values(response as Record<string, unknown>).filter((v): v is string => typeof v === 'string').join('\n');
+}
+
+/** A non-zero exit code in the response, when it carries one under a known name. */
+function exitFailed(response: unknown): boolean {
+  if (typeof response !== 'object' || response === null) return false;
+  const r = response as Record<string, unknown>;
+  const code = r.exit_code ?? r.exitCode ?? r.returncode;
+  return typeof code === 'number' && code !== 0;
+}
+
+/**
+ * PostToolUse and PostToolUseFailure: the create ran. Exit 0, or a PR URL in the output, spends the reserved cli-skip tap; any other end releases it.
+ * Another call's reservation is never touched (settle matches the tool_use_id). A PostToolUse that never arrives leaves the reservation to expire (ten minutes).
+ * Always answers `{}`: this hook never blocks a finished call.
+ */
+export function handlePost(raw: string, deps: Deps): string {
+  try {
+    const input = JSON.parse(raw.trim() || '{}') as HookInput;
+    const tool = input.tool_name || input.tool || '';
+    const id = typeof input.tool_use_id === 'string' ? input.tool_use_id : '';
+    if (!COMMAND_TOOLS.has(tool) || !id || !deps.decisionSettle) return '{}';
+    if (!isPrOpenCommand(blankInertQuotes(commandOf(input), tool))) return '{}';
+    const failed = input.hook_event_name === 'PostToolUseFailure' || exitFailed(input.tool_response);
+    const made = PR_URL.test(`${responseText(input.tool_response)}\n${typeof input.error === 'string' ? input.error : ''}`);
+    deps.decisionSettle({ toolUseId: id, outcome: made || !failed ? 'spend' : 'release' });
+  } catch (err) {
+    try { deps.logError?.(String((err as Error)?.message ?? err), errorContext(err, null)); } catch { /* the log never blocks */ }
+  }
+  return '{}';
+}
+
 function realDeps(): Deps {
   return {
     git: makeGit(undefined, process.env, undefined, () => leftMs('pre-pr-gate')),
@@ -1176,6 +1226,9 @@ function realDeps(): Deps {
     logError: makeErrorLogger(process.env),
     decisionRead,
     decisionUse,
+    decisionReserve: (t) => decisionReserve(t),
+    decisionSettle: (t) => decisionSettle(t),
+    guardDenied: (id) => guardDeniedFor(id),
   };
 }
 
@@ -1185,13 +1238,24 @@ async function main(): Promise<void> {
   const raw = Buffer.concat(chunks).toString('utf-8');
   // Dave's cli-skip tap is single use. Once it is used up, the allow it paid for stands, also when time runs out.
   const deps = realDeps();
+  // PostToolUse and PostToolUseFailure settle the reservation of the create that just ran. They never block.
+  if (/"hook_event_name"\s*:\s*"PostToolUse(?:Failure)?"/.test(raw)) { console.log(handlePost(raw, deps)); return; }
   const use = deps.decisionUse;
+  const reserve = deps.decisionReserve;
   let tapUsed = false;
   if (use) {
     deps.decisionUse = (args) => {
       const used = use(args);
       if (used?.ok === true) tapUsed = true;
       return used;
+    };
+  }
+  // A reserved tap counts as used for the deadline answer too: the allow it paid for stands.
+  if (reserve) {
+    deps.decisionReserve = (args) => {
+      const reserved = reserve(args);
+      if (reserved?.ok === true) tapUsed = true;
+      return reserved;
     };
   }
   decideInTime('pre-pr-gate', () => console.log(handle(raw, deps)), () => (tapUsed ? console.log('{}') : answerAtDeadline(raw)));

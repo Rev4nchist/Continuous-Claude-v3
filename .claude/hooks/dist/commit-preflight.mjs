@@ -8,7 +8,7 @@ import { basename, join as join2, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
-import { appendFileSync, mkdirSync } from "fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 var COMMAND_HEAD_CHARS = 80;
@@ -129,6 +129,8 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
+    const toolUseId = pathText(input?.tool_use_id, 80);
+    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -467,7 +469,7 @@ import { readFileSync as readFileSync4 } from "fs";
 import { isAbsolute as isAbsolute2, resolve as resolve4 } from "path";
 
 // src/shared/done-proof.ts
-import { existsSync, readdirSync, readFileSync, statSync } from "fs";
+import { existsSync, readdirSync, readFileSync, statSync as statSync2 } from "fs";
 import { homedir as homedir3 } from "os";
 import { join as join4, resolve as resolve2 } from "path";
 
@@ -517,7 +519,7 @@ function latestSidecar(repoRoot) {
   }
   const newest = names.map((n) => {
     try {
-      return { n, t: statSync(join4(dir, n)).mtimeMs };
+      return { n, t: statSync2(join4(dir, n)).mtimeMs };
     } catch {
       return { n, t: 0 };
     }
@@ -626,7 +628,7 @@ var isGitToken = (raw) => /(?:^|[\\/"'])git(?:\.exe)?["']?$/i.test(raw);
 var isSafeToken = (raw, wrappers = "git-safe") => new RegExp(`(?:${wrappers})\\.ps1`, "i").test(raw);
 
 // src/shared/git-head.ts
-import { existsSync as existsSync2, readFileSync as readFileSync2, statSync as statSync2 } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2, statSync as statSync3 } from "fs";
 import { basename as basename2, dirname as dirname2, isAbsolute, join as join5, resolve as resolve3 } from "path";
 var SHA_RE = /^[0-9a-f]{40}$/i;
 function read(path2) {
@@ -647,11 +649,11 @@ function findDotGit(start) {
 }
 function gitDirOf(root) {
   const dotGit = join5(root, ".git");
-  if (statSync2(dotGit).isDirectory()) return dotGit;
+  if (statSync3(dotGit).isDirectory()) return dotGit;
   const m = (read(dotGit) ?? "").match(/^gitdir:\s*(.+?)\s*$/m);
   if (!m) return null;
   const target = isAbsolute(m[1]) ? m[1] : resolve3(root, m[1]);
-  return statSync2(target).isDirectory() ? target : null;
+  return statSync3(target).isDirectory() ? target : null;
 }
 function commonDirOf(gitDir) {
   const rel = read(join5(gitDir, "commondir"))?.trim();

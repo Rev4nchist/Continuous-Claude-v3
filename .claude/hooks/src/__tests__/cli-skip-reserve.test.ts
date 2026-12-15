@@ -1,0 +1,86 @@
+/**
+ * cli-skip-reserve: the real reservation file and the real decision store, in a temp folder (card tap-spend-after-create).
+ * The pre-pr-gate rows use a double; these rows prove the code behind it. Never touches the live store: CCV3_DECISIONS_FILE points into a temp folder.
+ */
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { decisionReserve, decisionSettle, reservePath, RESERVE_TTL_MS } from '../shared/cli-skip-reserve.js';
+import { decisionRead, decisionRecord, offerWrite } from '../shared/decisions-store.js';
+
+const KEY = 'Rev4nchist/Continuous-Claude-v3@feat/x';
+const HEAD = 'c'.repeat(40);
+const LABEL = 'Skip the CLI review for this head';
+const T0 = 1_800_000_000_000;
+let dir = '';
+let env: NodeJS.ProcessEnv;
+const tap = { step: 'cli-skip' as const, key: KEY, head: HEAD, label: LABEL };
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'cli-skip-reserve-'));
+  env = { ...process.env, CCV3_DECISIONS_FILE: join(dir, 'decisions.json') };
+  process.env.CCV3_DECISIONS_FILE = env.CCV3_DECISIONS_FILE;
+  // The store records a tap only for an open offer. Both the store and its decision log sit in the temp folder (the log follows the store file).
+  const spec = { header: 'CLI run', question: 'Skip?', options: [{ label: LABEL }, { label: 'Keep the CLI review' }] };
+  expect(offerWrite({ step: tap.step, key: tap.key, head: tap.head, spec }).ok).toBe(true);
+  expect(decisionRecord({ ...tap, entry: 'test' }).ok).toBe(true);
+});
+afterEach(() => {
+  delete process.env.CCV3_DECISIONS_FILE;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('R: the reservation file', () => {
+  it('R0: the test store is the temp one, never the live store', () => {
+    // Breaks when: a test writes to ~/.claude/state (the 7 inert rows slip of 12-15).
+    expect(reservePath(env).startsWith(dir)).toBe(true);
+    expect(decisionRead(tap)?.label).toBe(LABEL);
+  });
+
+  it('R1: reserving leaves the tap in the store; a second call is refused while the first holds', () => {
+    // Breaks when: reserve spends the tap, or two creates can hold one tap.
+    expect(decisionReserve({ ...tap, toolUseId: 'a', now: T0, env })).toEqual({ ok: true });
+    expect(decisionRead(tap)).not.toBeNull();
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env }).ok).toBe(false);
+  });
+
+  it('R2: spend uses the decision up; a later reserve and a second spend find nothing', () => {
+    // Breaks when: settle(spend) does not go through decisionUse (one tap, two PRs).
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend', env })).toEqual({ ok: true });
+    expect(decisionRead(tap)).toBeNull();
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'spend', env }).ok).toBe(false);
+  });
+
+  it('R3: release frees the tap for the next create and spends nothing', () => {
+    // Breaks when: release keeps the row or removes the decision.
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    expect(decisionSettle({ toolUseId: 'a', outcome: 'release', env })).toEqual({ ok: true });
+    expect(decisionRead(tap)).not.toBeNull();
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, env }).ok).toBe(true);
+  });
+
+  it('R4: a reservation expires after ten minutes; a void one (a logged deny) is replaced at once', () => {
+    // Breaks when: the age or the voidIf test is missing.
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + RESERVE_TTL_MS - 1, env }).ok).toBe(false);
+    expect(decisionReserve({ ...tap, toolUseId: 'b', now: T0 + 1000, voidIf: (id) => id === 'a', env }).ok).toBe(true);
+    expect(decisionReserve({ ...tap, toolUseId: 'c', now: T0 + 1000 + RESERVE_TTL_MS + 1, env }).ok).toBe(true);
+  });
+
+  it('R5: another call cannot settle this reservation', () => {
+    // Breaks when: settle matches on the tap and not on the tool_use_id.
+    decisionReserve({ ...tap, toolUseId: 'a', now: T0, env });
+    expect(decisionSettle({ toolUseId: 'other', outcome: 'spend', env }).ok).toBe(false);
+    expect(decisionRead(tap)).not.toBeNull();
+  });
+
+  it('R6: a corrupt reservation file refuses (fail closed) and is not overwritten', () => {
+    // Breaks when: a parse error counts as an empty list and a second create gets through.
+    writeFileSync(reservePath(env), '{not json');
+    expect(decisionReserve({ ...tap, toolUseId: 'a', now: T0, env }).ok).toBe(false);
+    expect(readFileSync(reservePath(env), 'utf8')).toBe('{not json');
+    expect(existsSync(`${reservePath(env)}.lock`)).toBe(false);
+  });
+});

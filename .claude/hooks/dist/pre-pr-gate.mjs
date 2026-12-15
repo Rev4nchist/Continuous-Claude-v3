@@ -8,7 +8,7 @@ import { basename, join as join2, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
-import { appendFileSync, mkdirSync } from "fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 var COMMAND_HEAD_CHARS = 80;
@@ -129,6 +129,8 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
+    const toolUseId = pathText(input?.tool_use_id, 80);
+    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -140,6 +142,33 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
     mkdirSync(dirname(path3), { recursive: true, mode: 448 });
     appendFileSync(path3, JSON.stringify(entry) + "\n", { mode: 384 });
   } catch {
+  }
+}
+var DENIED_TAIL_BYTES = 262144;
+function guardDeniedFor(toolUseId, env = process.env) {
+  if (!toolUseId) return false;
+  try {
+    const path3 = guardLogPath(env);
+    const size = statSync(path3).size;
+    const len = Math.min(size, DENIED_TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    const fd = openSync(path3, "r");
+    try {
+      readSync(fd, buf, 0, len, size - len);
+    } finally {
+      closeSync(fd);
+    }
+    return buf.toString("utf8").split("\n").some((line) => {
+      if (!line.includes(toolUseId)) return false;
+      try {
+        const row = JSON.parse(line);
+        return row.tool_use_id === toolUseId && row.decision === "deny";
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
   }
 }
 var ERROR_FIELD_CHARS = 200;
@@ -495,8 +524,8 @@ if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_T
 // src/pre-pr-gate.ts
 import { spawnSync } from "child_process";
 import { createHash } from "crypto";
-import { accessSync, appendFileSync as appendFileSync3, constants, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, statSync as statSync3 } from "fs";
-import { dirname as dirname3, isAbsolute, join as join5, posix, resolve as resolve2, win32 } from "path";
+import { accessSync, appendFileSync as appendFileSync3, constants, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync5, statSync as statSync4 } from "fs";
+import { dirname as dirname4, isAbsolute, join as join6, posix, resolve as resolve2, win32 } from "path";
 
 // src/shared/gh-open-prefix.ts
 var GH_OPT_PREFIX = String.raw`(?:[^\S\r\n]+[\w.\/:=@-]+){1,6}?`;
@@ -1004,14 +1033,14 @@ function blankInertQuotesAround(command, tool, openHead) {
 }
 
 // ../../scripts/github/lib/decisions.mjs
-import { appendFileSync as appendFileSync2, closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readFileSync as readFileSync3, readSync, readdirSync, renameSync, statSync as statSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { appendFileSync as appendFileSync2, closeSync as closeSync3, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync3, readFileSync as readFileSync3, readSync as readSync2, readdirSync, renameSync, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import os from "node:os";
 import path2 from "node:path";
 
 // ../../scripts/github/lib/file-lock.mjs
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync as readFileSync2, statSync, unlinkSync as unlinkSync2, writeSync } from "node:fs";
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync2, statSync as statSync2, unlinkSync as unlinkSync2, writeSync } from "node:fs";
 var MUTEX_STALE_MS = 2e3;
 var HELD_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES"]);
 var sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -1032,7 +1061,7 @@ function pidAlive(pid) {
   }
 }
 function staleContent(lock, lockStaleMs) {
-  const st = statSync(lock);
+  const st = statSync2(lock);
   if (Date.now() - st.mtimeMs <= lockStaleMs) return null;
   if (!st.isFile()) return null;
   const content = readLock(lock);
@@ -1041,11 +1070,11 @@ function staleContent(lock, lockStaleMs) {
   return pidAlive(pid) ? null : content;
 }
 function createExclusive(path3, token) {
-  const fd = openSync(path3, "wx");
+  const fd = openSync2(path3, "wx");
   try {
     writeSync(fd, token);
   } finally {
-    closeSync(fd);
+    closeSync2(fd);
   }
 }
 function clearDeadMutex(mutex) {
@@ -1284,6 +1313,73 @@ var CARRY_MAX_AGE_MS = 24 * 3600 * 1e3;
 var decisionRead2 = decisionRead;
 var decisionUse2 = decisionUse;
 var decisionKey2 = decisionKey;
+var decisionsPath2 = decisionsPath;
+
+// src/shared/cli-skip-reserve.ts
+import { dirname as dirname3, join as join5 } from "path";
+import { readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "fs";
+var RESERVE_TTL_MS = 10 * 6e4;
+var LOCK_WAIT_MS = 1500;
+var reservePath = (env = process.env) => join5(dirname3(decisionsPath2(env)), "cli-skip-reservations.json");
+var idOf2 = (t) => `${t.step}
+${t.key}
+${t.head.toLowerCase()}`;
+function readRows(file) {
+  let text;
+  try {
+    text = readFileSync4(file, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return {};
+    throw err;
+  }
+  const parsed = JSON.parse(text);
+  const rows = parsed?.rows;
+  if (typeof rows !== "object" || rows === null || Array.isArray(rows)) throw new Error("reservation file is corrupt");
+  return rows;
+}
+function writeRows(file, rows) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync3(tmp, JSON.stringify({ rows }), { mode: 384 });
+  renameSync2(tmp, file);
+}
+function decisionReserve(a) {
+  const file = reservePath(a.env);
+  try {
+    const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
+      const rows = readRows(file);
+      const id = idOf2(a);
+      const held = rows[id];
+      if (held && held.toolUseId !== a.toolUseId && a.now - held.at < RESERVE_TTL_MS && !(a.voidIf?.(held.toolUseId) ?? false)) return { ok: false, reason: "reserved" };
+      rows[id] = { toolUseId: a.toolUseId, at: a.now, step: a.step, key: a.key, head: a.head, ...a.label ? { label: a.label } : {} };
+      writeRows(file, rows);
+      return { ok: true };
+    });
+    return out.ok === true ? { ok: true } : { ok: false, reason: out.reason ?? "lock" };
+  } catch {
+    return { ok: false, reason: "store" };
+  }
+}
+function decisionSettle(a) {
+  const file = reservePath(a.env);
+  try {
+    const out = withLock(file, { lockWaitMs: LOCK_WAIT_MS }, () => {
+      const rows = readRows(file);
+      const hit = Object.entries(rows).find(([, r]) => r.toolUseId === a.toolUseId);
+      if (!hit) return { ok: false, reason: "no-reservation" };
+      const [id, row] = hit;
+      if (a.outcome === "spend") {
+        const used = decisionUse2({ step: row.step, key: row.key, head: row.head, ...row.label ? { label: row.label } : {} });
+        if (used.ok !== true) return { ok: false, reason: "no-decision" };
+      }
+      delete rows[id];
+      writeRows(file, rows);
+      return { ok: true };
+    });
+    return out.ok === true ? { ok: true } : { ok: false, reason: out.reason ?? "lock" };
+  } catch {
+    return { ok: false, reason: "store" };
+  }
+}
 
 // src/shared/shell-tools.ts
 var BOTH = ["Bash", "PowerShell"];
@@ -1805,7 +1901,7 @@ function makeCtx(input, command, deps, shapes, plan, bodyView) {
   };
 }
 function enforceIn(deps, top) {
-  const text = top === null ? null : deps.readFile(join5(top, CONFIG_REL2));
+  const text = top === null ? null : deps.readFile(join6(top, CONFIG_REL2));
   if (top === null || text === null) return null;
   let branch;
   try {
@@ -1925,7 +2021,7 @@ function stampDenyIn(command, deps, ctx, dir) {
       relied = { key, head, label };
       return true;
     };
-    const problem = stampProblem(deps.readFile(join5(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join5(r, STAMP_REL)}.void`));
+    const problem = stampProblem(deps.readFile(join6(r, STAMP_REL)), head, deps.now(), body, decided, deps.readFile(`${join6(r, STAMP_REL)}.void`));
     return { problem: problem !== null && held !== null ? held : problem, held: held !== null, relied };
   });
   const passed = checks.find((c) => c.problem === null);
@@ -1961,7 +2057,7 @@ function labelAllowed(label, deps, ctx) {
 }
 function pathwayLabel(deps, ctx, dir) {
   const top = ctx.top(dir);
-  const text = top === null ? null : deps.readFile(join5(top, PATHWAY_REL));
+  const text = top === null ? null : deps.readFile(join6(top, PATHWAY_REL));
   const head = top === null ? null : deps.git(top, ["rev-parse", "HEAD"]);
   if (text === null || head === null || head.status !== 0) return null;
   let p;
@@ -2028,7 +2124,10 @@ The stamp comes from: ${RUN}`;
     if (d.action === "deny" && d.overrideIgnored) logGuardDecision(HOOK, input, "warn", "override-ignored: SKIP_PRE_PR_GATE", { command });
     if (d.action === "allow" && d.warn) logGuardDecision(HOOK, input, "warn", d.warn, { command });
     if (d.action === "allow" && d.usedCliSkip) {
-      const used = deps.decisionUse?.({ step: "cli-skip", key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label });
+      const toolUseId = typeof input.tool_use_id === "string" ? input.tool_use_id : "";
+      const reserve = deps.decisionReserve;
+      const tap = { step: "cli-skip", key: d.usedCliSkip.key, head: d.usedCliSkip.head, label: d.usedCliSkip.label };
+      const used = reserve && toolUseId ? reserve({ ...tap, toolUseId, now: deps.now(), voidIf: deps.guardDenied }) : deps.decisionUse?.(tap);
       if (used?.ok !== true) {
         logGuardDecision(HOOK, input, "deny", "cli-skip-not-used", { command });
         return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "BLOCKED (pre-pr-gate): Dave's cli-skip decision for this branch and head could not be used up (the decision store was busy or the decision is gone). Run the command again. If it keeps failing, ask Dave with node scripts/github/ship-ask.mjs cli-skip --branch <branch> --json." } });
@@ -2086,7 +2185,7 @@ function gitNotFound(detail) {
 }
 function runnableFile(path3, platform = process.platform) {
   try {
-    if (!statSync3(path3).isFile()) return false;
+    if (!statSync4(path3).isFile()) return false;
     if (platform !== "win32") accessSync(path3, constants.X_OK);
     return true;
   } catch {
@@ -2140,8 +2239,8 @@ function makeGit2(spawn = spawnSync, env = process.env, gitPath, left) {
 function makeErrorLogger(env = process.env) {
   return (message, ctx = {}) => {
     if (!shouldWrite(env)) return;
-    const file = join5(dirname3(guardLogPath(env)), "pre-pr-gate-errors.jsonl");
-    mkdirSync4(dirname3(file), { recursive: true, mode: 448 });
+    const file = join6(dirname4(guardLogPath(env)), "pre-pr-gate-errors.jsonl");
+    mkdirSync4(dirname4(file), { recursive: true, mode: 448 });
     const cwd = ctx.cwd ?? null;
     let cwdExists = false;
     try {
@@ -2153,12 +2252,43 @@ function makeErrorLogger(env = process.env) {
 `, { mode: 384 });
   };
 }
+var PR_URL2 = /https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/;
+function responseText2(response) {
+  if (typeof response === "string") return response;
+  if (typeof response !== "object" || response === null) return "";
+  return Object.values(response).filter((v) => typeof v === "string").join("\n");
+}
+function exitFailed(response) {
+  if (typeof response !== "object" || response === null) return false;
+  const r = response;
+  const code = r.exit_code ?? r.exitCode ?? r.returncode;
+  return typeof code === "number" && code !== 0;
+}
+function handlePost(raw, deps) {
+  try {
+    const input = JSON.parse(raw.trim() || "{}");
+    const tool = input.tool_name || input.tool || "";
+    const id = typeof input.tool_use_id === "string" ? input.tool_use_id : "";
+    if (!COMMAND_TOOLS2.has(tool) || !id || !deps.decisionSettle) return "{}";
+    if (!isPrOpenCommand(blankInertQuotes(commandOf(input), tool))) return "{}";
+    const failed = input.hook_event_name === "PostToolUseFailure" || exitFailed(input.tool_response);
+    const made = PR_URL2.test(`${responseText2(input.tool_response)}
+${typeof input.error === "string" ? input.error : ""}`);
+    deps.decisionSettle({ toolUseId: id, outcome: made || !failed ? "spend" : "release" });
+  } catch (err) {
+    try {
+      deps.logError?.(String(err?.message ?? err), errorContext(err, null));
+    } catch {
+    }
+  }
+  return "{}";
+}
 function realDeps() {
   return {
     git: makeGit2(void 0, process.env, void 0, () => leftMs("pre-pr-gate")),
     readFile: (p) => {
       try {
-        return readFileSync4(p, "utf8");
+        return readFileSync5(p, "utf8");
       } catch {
         return null;
       }
@@ -2167,7 +2297,10 @@ function realDeps() {
     env: process.env,
     logError: makeErrorLogger(process.env),
     decisionRead: decisionRead2,
-    decisionUse: decisionUse2
+    decisionUse: decisionUse2,
+    decisionReserve: (t) => decisionReserve(t),
+    decisionSettle: (t) => decisionSettle(t),
+    guardDenied: (id) => guardDeniedFor(id)
   };
 }
 async function main2() {
@@ -2175,13 +2308,25 @@ async function main2() {
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf-8");
   const deps = realDeps();
+  if (/"hook_event_name"\s*:\s*"PostToolUse(?:Failure)?"/.test(raw)) {
+    console.log(handlePost(raw, deps));
+    return;
+  }
   const use = deps.decisionUse;
+  const reserve = deps.decisionReserve;
   let tapUsed = false;
   if (use) {
     deps.decisionUse = (args) => {
       const used = use(args);
       if (used?.ok === true) tapUsed = true;
       return used;
+    };
+  }
+  if (reserve) {
+    deps.decisionReserve = (args) => {
+      const reserved = reserve(args);
+      if (reserved?.ok === true) tapUsed = true;
+      return reserved;
     };
   }
   decideInTime("pre-pr-gate", () => console.log(handle(raw, deps)), () => tapUsed ? console.log("{}") : answerAtDeadline(raw));
@@ -2209,6 +2354,7 @@ export {
   decide,
   fromGitBashPath,
   handle,
+  handlePost,
   hasOverride,
   hasUnexpandedPart,
   headBranchOf,

@@ -8,7 +8,7 @@ import { basename, join as join2, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
-import { appendFileSync, mkdirSync } from "fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 var COMMAND_HEAD_CHARS = 80;
@@ -129,6 +129,8 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
+    const toolUseId = pathText(input?.tool_use_id, 80);
+    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -493,7 +495,7 @@ function bootTrace(env = process.env, _bootCall) {
 if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_TRACE_BOOT_V1__");
 
 // src/rule-router.ts
-import { readFileSync, readdirSync, appendFileSync as appendFileSync2, mkdirSync as mkdirSync2, openSync, closeSync, unlinkSync, writeFileSync, rmSync } from "fs";
+import { readFileSync, readdirSync, appendFileSync as appendFileSync2, mkdirSync as mkdirSync2, openSync as openSync2, closeSync as closeSync2, unlinkSync, writeFileSync, rmSync } from "fs";
 import { homedir as homedir3, tmpdir } from "os";
 import { join as join3, dirname as dirname2 } from "path";
 
@@ -1294,7 +1296,7 @@ function claim(dir, id) {
   try {
     mkdirSync2(dir, { recursive: true });
     claimed.push(path);
-    closeSync(openSync(path, "wx"));
+    closeSync2(openSync2(path, "wx"));
     return true;
   } catch {
     if (claimed[claimed.length - 1] === path) claimed.pop();

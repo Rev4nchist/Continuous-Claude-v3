@@ -8,7 +8,7 @@ import { basename, join as join2, resolve, sep } from "path";
 import { syncBuiltinESMExports } from "module";
 
 // src/shared/guard-log.ts
-import { appendFileSync, mkdirSync } from "fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 var COMMAND_HEAD_CHARS = 80;
@@ -129,6 +129,8 @@ function logGuardDecision(hook, input, decision, reason, opts = {}) {
       source: guardSource(env)
     };
     if (agent) entry.agent_id = agent;
+    const toolUseId = pathText(input?.tool_use_id, 80);
+    if (toolUseId) entry.tool_use_id = toolUseId;
     const cwd = maskedPath(input?.cwd);
     if (cwd) entry.cwd = cwd;
     const mode = pathText(input?.permission_mode, 40);
@@ -493,7 +495,7 @@ function bootTrace(env = process.env, _bootCall) {
 if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_TRACE_BOOT_V1__");
 
 // src/package-install-guard.ts
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "fs";
+import { closeSync as closeSync2, existsSync, openSync as openSync2, readFileSync, readSync as readSync2, statSync as statSync2 } from "fs";
 import { homedir as homedir3 } from "os";
 import { dirname as dirname2, join as join3, resolve as resolve2 } from "path";
 import https from "https";
@@ -2828,14 +2830,14 @@ var RC_LINE = /^\s*["']?([^\s=:"']+(?::[^\s=:"']+)?)["']?\s*[=:]\s*(.*)$/;
 var URL_IN_VALUE = /[a-z][a-z0-9+.-]*:\/\/[^\s"',}]+/i;
 function readRcFile(path) {
   try {
-    const st = statSync(path);
+    const st = statSync2(path);
     if (!st.isFile()) return null;
-    const fd = openSync(path, "r");
+    const fd = openSync2(path, "r");
     try {
       const buf = Buffer.alloc(RC_MAX_BYTES);
-      return { text: buf.toString("utf8", 0, readSync(fd, buf, 0, RC_MAX_BYTES, 0)), truncated: st.size > RC_MAX_BYTES };
+      return { text: buf.toString("utf8", 0, readSync2(fd, buf, 0, RC_MAX_BYTES, 0)), truncated: st.size > RC_MAX_BYTES };
     } finally {
-      closeSync(fd);
+      closeSync2(fd);
     }
   } catch {
     return null;
@@ -2908,7 +2910,7 @@ function hasLocalBin(name, cwd) {
   let dir = resolve2(cwd);
   for (let level = 0; level < LOCAL_BIN_MAX_LEVELS; level++) {
     try {
-      if (statSync(join3(dir, "node_modules", ".bin", name)).isFile() && (level === 0 || statSync(join3(dir, "node_modules", ".package-lock.json")).isFile())) return true;
+      if (statSync2(join3(dir, "node_modules", ".bin", name)).isFile() && (level === 0 || statSync2(join3(dir, "node_modules", ".package-lock.json")).isFile())) return true;
     } catch {
     }
     const parent = dirname2(dir);
