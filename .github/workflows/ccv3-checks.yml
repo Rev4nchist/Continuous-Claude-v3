@@ -114,7 +114,7 @@ jobs:
         timeout-minutes: 5
         run: node --test scripts/ratchets/opc-lint-ratchet.test.mjs scripts/ratchets/ccv3-checks-guards-wire.test.mjs scripts/github/pre-pr-config-surface.test.mjs
       - name: tdd skill tidy unit tests
-        run: node --test scripts/skills/tdd-tidy.test.mjs
+        run: node --test scripts/skills/tdd-tidy.test.mjs scripts/skills/hooks-skill-template.test.mjs
       - name: fleetops-refresh upload unit tests
         run: node --test .claude/skills/fleetops-refresh/upload-html.test.mjs
       - name: review-status unit tests
