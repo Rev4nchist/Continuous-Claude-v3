@@ -497,6 +497,30 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "fs
 import * as nodePath from "path";
 import { homedir as homedir3 } from "os";
 import { fileURLToPath } from "url";
+
+// ../../scripts/coordination/brief-header.mjs
+var REVIEW_LINE = /^dave-reviewed\b/i;
+function headerLines(text) {
+  const lines = String(text).replace(/^﻿/, "").split(/\r?\n/);
+  const blank = (line) => line.trim() === "";
+  let start = 0;
+  if (/^# /.test(lines[0] ?? "") && blank(lines[1] ?? "")) {
+    start = 1;
+    while (start < lines.length && blank(lines[start])) start++;
+  }
+  const end = lines.findIndex((line, i) => i >= start && blank(line));
+  return lines.slice(start, end === -1 ? lines.length : end);
+}
+var reviewLines = (text) => headerLines(text).filter((line) => REVIEW_LINE.test(line));
+var isOnly = (text, pattern) => {
+  const found = reviewLines(text);
+  return found.length === 1 && pattern.test(found[0]);
+};
+var isPending = (text) => isOnly(text, /^Dave-Reviewed: pending[ \t]*$/);
+var mentionsReviewLine = (text) => String(text).split(/\r?\n|\r/).some((line) => REVIEW_LINE.test(line.replace(/^[\s﻿]+/, "")));
+var isSummaryName = (name) => /-summary[0-9]*\.md$/.test(String(name));
+
+// src/t3-advisory-guard.ts
 var HOOK = "t3-advisory-guard";
 var LANE_SCRIPT = "C:/Users/dkhay/.claude/scripts/lane.mjs";
 var SEAT_SCRIPT = "scripts/coordination/t3-to-seat.mjs";
@@ -597,6 +621,8 @@ function gitRow(tokens) {
       continue;
     }
     if (sub !== "rev-parse" && GIT_FLAGS.has(t)) continue;
+    if (sub === "log" && /^-[0-9]{1,4}$/.test(t)) continue;
+    if (sub === "rev-parse" && t === "--short") continue;
     if (t.startsWith("-")) return deny("git: flag not on the closed list");
     if (!refTokenOk(t)) return deny("git: ref or path token refused");
   }
@@ -714,6 +740,28 @@ function inReadRoots(cand, base) {
 function below(base, cand) {
   return within(base, cand) ? nodePath.relative(nodePath.resolve(base), nodePath.resolve(cand)) : "";
 }
+var E2E_RESULT = /^\.claudedocs\/e2e-[a-z0-9][a-z0-9._-]*\/result\.md$/;
+function isE2eResult(target, lexicalBase, realPrimary) {
+  const rel = (below(lexicalBase, target) || below(realPrimary, target)).split(nodePath.sep).join("/");
+  if (!E2E_RESULT.test(rel)) return false;
+  try {
+    if (!lstatSync(target).isFile()) return false;
+  } catch {
+    return false;
+  }
+  const r = real(target);
+  return r !== null && sameDir(r, nodePath.join(realPrimary, ...rel.split("/")));
+}
+function holdsDeniedWord(file) {
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return true;
+  }
+  const flat = text.toLowerCase().replace(/[\\/]+/g, "/").replace(/\/(\.\/)+/g, "/");
+  return RAW_DENY.some((w) => flat.includes(w));
+}
 function holdsEnvFile(dir) {
   try {
     return readdirSync(dir).some((n) => /^\.env/i.test(n));
@@ -748,6 +796,9 @@ function readDecision(name, input, env) {
   if (!realPrimary) return deny(`${name.toLowerCase()}: the primary checkout cannot be resolved`);
   const lexicalBase = nodePath.resolve(env.primary);
   const keyPaths = [lexicalBase, realPrimary].flatMap((b) => [...ANSWER_KEY_PATHS, ...READ_DENY_DIRS].map((rel) => nodePath.join(b, rel)));
+  if (name === "Read" && isE2eResult(targets[0], lexicalBase, realPrimary)) {
+    return holdsDeniedWord(targets[0]) ? deny("read: the result file names an answer-key or secret path, or cannot be read") : ok("read-e2e-result");
+  }
   for (const t of targets) {
     const r = realResolve(t);
     if (!r) return deny(`${name.toLowerCase()}: the path cannot be resolved`);
@@ -763,33 +814,24 @@ function readDecision(name, input, env) {
   }
   return ok("read-allow-list");
 }
-function headerLines(text) {
-  const lines = text.split(/\r?\n/);
-  const end = lines.findIndex((l) => l.trim() === "");
-  return end === -1 ? lines : lines.slice(0, end);
-}
 function dispositionFilled(text) {
   const lines = text.split(/\r?\n/);
   const at = lines.findIndex((l) => /^#{1,6}\s+seat disposition\s*$/i.test(l));
   return at !== -1 && lines.slice(at + 1).some((l) => l.trim() !== "");
 }
 function isEditableBrief(text) {
-  const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  return flags.length === 1 && /^Dave-Reviewed: pending[ \t]*$/.test(flags[0]) && !dispositionFilled(text);
+  return isPending(text) && !dispositionFilled(text);
 }
 function newBriefOk(content) {
-  return !/dave-reviewed:\s*yes/i.test(content) && !dispositionFilled(content);
+  return (reviewLines(content).length === 0 || isPending(content)) && !dispositionFilled(content);
 }
-function briefResultOk(text, child) {
-  if (dispositionFilled(text)) return false;
-  const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  if (flags.length !== 1) return false;
-  return (child ? /^Dave-Reviewed: pending[ \t]*$/ : /^Dave-Reviewed: (pending|yes)[ \t]*$/).test(flags[0]);
+function isHeaderlessSummary(name, text) {
+  return isSummaryName(name) && reviewLines(text).length === 0 && !dispositionFilled(text);
 }
-function editResult(text, ti) {
-  const o = ti.old_string;
-  const n = ti.new_string;
-  if (typeof o !== "string" || typeof n !== "string" || o === "") return null;
+function editResult(source, ti) {
+  if (typeof ti.old_string !== "string" || typeof ti.new_string !== "string" || ti.old_string === "" || ti.new_string === "") return null;
+  const [text, o, n] = [source, ti.old_string, ti.new_string].map((s) => s.replace(/\r\n/g, "\n"));
+  if ([text, o, n].some((s) => s.includes("\r"))) return null;
   const parts = text.split(o);
   if (parts.length === 1) return null;
   if (parts.length > 2 && ti.replace_all !== true) return null;
@@ -821,7 +863,7 @@ function writeDecision(name, input, env) {
     if (name === "Edit") return deny("edit: the file does not exist");
     const content = ti.content;
     if (typeof content !== "string") return deny("write: no content text");
-    return newBriefOk(content) ? ok("write-new-brief") : deny("write: a new brief may not say Dave-Reviewed: yes or hold a filled Seat Disposition");
+    return newBriefOk(content) ? ok("write-new-brief") : deny("write: a new file holds no header review line or exactly Dave-Reviewed: pending, and an empty Seat Disposition; Dave sets yes by hand");
   }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny("write: the real path is outside the carrier folder");
@@ -831,11 +873,21 @@ function writeDecision(name, input, env) {
   } catch {
     return deny("write: the file cannot be read");
   }
-  if (!isEditableBrief(text)) return deny("write: the brief is no longer pending (reviewed or ruled)");
+  const summary = isHeaderlessSummary(name1, text);
+  if (!summary && !isEditableBrief(text)) {
+    if (dispositionFilled(text)) return deny("write: the Seat Disposition is filled");
+    if (reviewLines(text).length === 0) return deny("write: no header block holds a Dave-Reviewed line, and only a -summary.md or -summaryN.md file can change without one");
+    return deny("write: the header is not Dave-Reviewed: pending");
+  }
   const after = name === "Write" ? typeof ti.content === "string" ? ti.content : null : editResult(text, ti);
-  if (after === null) return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique)`);
-  if (briefResultOk(after, isChild(input))) return ok("write-pending-brief");
-  return deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header (a child keeps it pending)`);
+  if (after === null) {
+    return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique, an empty new_string or a lone CR); write the whole file with Write`);
+  }
+  if (summary) {
+    return !mentionsReviewLine(after) && !dispositionFilled(after) ? ok("write-summary") : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
+  }
+  if (isEditableBrief(after)) return ok("write-pending-brief");
+  return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending and an empty Seat Disposition; Dave changes the line to yes by hand`);
 }
 var KEY_TEXTS = [...ANSWER_KEY_PATHS, "2026-11-01-pr-review-dataset.json"].map((s) => s.toLowerCase());
 function namesAnswerKey(text) {

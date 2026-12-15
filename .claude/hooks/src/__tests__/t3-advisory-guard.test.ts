@@ -24,6 +24,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 
 import { decide, AGENT_TYPES, ANSWER_KEY_PATHS, SKILL_NAMES, type GuardInput } from '../t3-advisory-guard.js';
+import { isApproved } from '../../../../scripts/coordination/brief-header.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -858,17 +859,17 @@ describe('F1 a child never reaches the Program Seat (red-team 2026-12-14)', () =
     expect(allowed(asChild(shell(SEAT_GOOD, 'PowerShell')))).toBe(false);
     expect(allowed(asChild(shell(`${SEAT_GOOD} --dry-run`)))).toBe(false);
   });
-  it.each(IDS)('denies an Edit that flips the header when agent_id is %s', (_name, id) => {
+  it.each(IDS)('denies a flip by a child too (the deny is for every caller), agent_id %s', (_name, id) => {
     expect(allowed(asChild(flipEdit(), id))).toBe(false);
   });
   it('denies a Write of a child that flips the header', () => {
     expect(allowed(asChild(flipWrite()))).toBe(false);
   });
-  it('allows the seat itself to send and to flip', () => {
-    // change that turns it red: deny the seat row or the flip for every caller
+  it('allows the seat itself to send, and denies its flip', () => {
+    // change that turns it red: deny the seat row for every caller, or let the seat set yes (card t3-guard-send-flow)
     expect(allowed(shell(SEAT_GOOD))).toBe(true);
-    expect(allowed(flipEdit())).toBe(true);
-    expect(allowed(flipWrite())).toBe(true);
+    expect(allowed(flipEdit())).toBe(false);
+    expect(allowed(flipWrite())).toBe(false);
   });
   it('allows a child to edit and to create a pending brief, and to run a read row', () => {
     // change that turns it red: deny every child write or every child shell row
@@ -930,6 +931,14 @@ describe('G1 one header rule: a title line above the header', () => {
     fs.writeFileSync(file('g1-run-summary2.md'), 'one line\n');
     fs.writeFileSync(file('g1-note.md'), 'one line\n');
   });
+  it('lets no new brief through that the sender would read as approved', () => {
+    // change that turns it red: the guard and the sender read the header by two rules
+    const lines = ['Dave-Reviewed: yes', 'Dave-Reviewed: pending', ' Dave-Reviewed: yes', 'Kind: plan', '# T', '## T', '', '   ', '\uFEFF# T'];
+    const texts = lines.flatMap((a) => lines.flatMap((b) => lines.flatMap((c) => ['\n', '\r\n'].map((nl) => [a, b, c, 'Dave-Reviewed: yes'].join(nl)))));
+    const through = texts.filter((content, i) => allowed(tool('Write', { file_path: file(`g1-table-${i}.md`), content })));
+    expect(through.length).toBeGreaterThan(0);
+    expect(through.filter((content) => isApproved(content))).toEqual([]);
+  });
   it('allows an Edit of a pending brief that starts with a title', () => {
     expect(allowed(E('g1-titled.md', '# Body', '# Body 2'))).toBe(true);
   });
@@ -960,6 +969,12 @@ describe('G2 the missing read rows', () => {
     fs.writeFileSync(e2e('e2e-g2', 'result.md'), 'ok\n');
     fs.writeFileSync(e2e('e2e-g2', 'other.md'), 'ok\n');
     try { fs.symlinkSync(path.join(primary, '.env'), e2e('e2e-g2link', 'result.md'), 'file'); } catch { /* skip */ }
+    fs.writeFileSync(e2e('result.md'), 'ok\n');
+    fs.mkdirSync(e2e('e2e-g2', 'sub'), { recursive: true });
+    fs.writeFileSync(e2e('e2e-g2', 'sub', 'result.md'), 'ok\n');
+    fs.mkdirSync(path.join(root, 'g2-outside'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'g2-outside', 'result.md'), 'ok\n');
+    fs.symlinkSync(path.join(root, 'g2-outside'), e2e('e2e-g2junction'), 'junction');
   });
   it.each([['git rev-parse --short HEAD'], ['git log -4 --name-only'], ['git log -12 --oneline']])('allows %s', (command) => {
     expect(allowed(shell(command))).toBe(true);
@@ -972,13 +987,58 @@ describe('G2 the missing read rows', () => {
   });
   it.each([
     ['another e2e file', ['e2e-g2', 'other.md']],
-    ['a result.md that is a link', ['e2e-g2link', 'result.md']],
+    ['a result.md reached through a junction', ['e2e-g2junction', 'result.md']],
+    ['a result.md one folder deeper', ['e2e-g2', 'sub', 'result.md']],
     ['a result.md outside an e2e folder', ['result.md']],
   ])('denies a Read of %s', (_name, parts) => {
     expect(allowed(tool('Read', { file_path: e2e(...(parts as string[])) }))).toBe(false);
   });
+  it('denies a Read of a result.md that is a file link', (ctx) => {
+    if (!fs.existsSync(e2e('e2e-g2link', 'result.md'))) ctx.skip(); // Windows may refuse the file link
+    expect(allowed(tool('Read', { file_path: e2e('e2e-g2link', 'result.md') }))).toBe(false);
+  });
+  // The result file is checked with the word list of the shell rows (seat ruling 2026-12-14). The real file that
+  // showed the need is local and not in git, so the payload proof of the card reads it through the built guard.
+  it.each([
+    ['an answer-key path with backslashes', 'see scripts\\eval\\review-eval\\config.json\n'],
+    ['the dataset file name', 'file 2026-11-01-PR-Review-Dataset.json\n'],
+    ['a banned word of the shell list', 'the holdout set\n'],
+  ])('denies a Read of a result.md that holds %s', (_label, body) => {
+    fs.writeFileSync(e2e('e2e-g2', 'result.md'), body);
+    const read = tool('Read', { file_path: e2e('e2e-g2', 'result.md') });
+    expect(decide(read, env())).toMatchObject({ allow: false, reason: expect.stringContaining('answer-key') });
+    fs.writeFileSync(e2e('e2e-g2', 'result.md'), 'ok\n');
+    expect(allowed(read)).toBe(true);
+  });
   it('denies Grep and Glob on the e2e result', () => {
     expect(allowed(tool('Grep', { path: e2e('e2e-g2', 'result.md'), pattern: 'ok' }))).toBe(false);
     expect(allowed(tool('Glob', { path: e2e('e2e-g2'), pattern: 'result.md' }))).toBe(false);
+  });
+});
+
+describe('G3 an Edit is checked on the text the Edit tool writes (aegis 2026-12-14)', () => {
+  const file = (name: string) => path.join(adv, name);
+  const edit = (name: string, content: string, old_string: string, new_string: string, replace_all = false) => {
+    fs.writeFileSync(file(name), content);
+    return allowed(tool('Edit', { file_path: file(name), old_string, new_string, replace_all }));
+  };
+  // The Edit tool removes old_string plus its newline when new_string is empty, and it reads CRLF as LF.
+  it.each([
+    ['a removed newline joins a pending brief', 'g3-a.md', 'qZZ\nDave-Reviewed: pending\nDave-ZZ\nReviewed: yes\n\nbody\n', 'ZZ', true],
+    ['a removed newline joins a summary file', 'g3-b-summary.md', 'Kind: plan\nDave-Q\nReviewed: yes\n\nbody\n', 'Q', false],
+    ['a removed blank line moves a body line into the header', 'g3-c-summary.md', 'Kind: plane\n\nDave-Reviewed: yes\n', 'e', true],
+    ['removed blank lines under a title', 'g3-d.md', '# T\n \u00a0\nDave-Reviewed: pending\n\u00a0\nDave-Reviewed: yes\n', '\u00a0', true],
+    ['a newline removed from a CRLF file', 'g3-e-summary.md', 'Dave-\r\nReviewed: yes\r\n\r\nbody\r\n', '\n', true],
+  ])('denies an Edit with an empty new_string: %s', (_label, name, content, old_string, all) => {
+    expect(edit(name, content, old_string, '', all)).toBe(false);
+  });
+  it('denies an Edit that joins two CRLF lines with a new text', () => {
+    expect(edit('g3-f-summary.md', 'Dave-\r\nReviewed: yes\r\n', '-\r\nR', '-R')).toBe(false);
+  });
+  it('denies an Edit of a file that holds a lone CR', () => {
+    expect(edit('g3-g.md', 'Kind: plan\rDave-Reviewed: pending\n\nbody\n', 'body', 'text')).toBe(false);
+  });
+  it('allows an Edit of a CRLF pending brief with LF text, as the Edit tool does', () => {
+    expect(edit('g3-h.md', 'Kind: plan\r\nDave-Reviewed: pending\r\n\r\nbody\r\n', 'pending\n\nbody', 'pending\n\ntext')).toBe(true);
   });
 });

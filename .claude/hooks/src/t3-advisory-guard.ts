@@ -13,7 +13,8 @@
  * Anything that matches no row is denied. The guard never splits a command into pipelines or reads quoting.
  *
  * Rows (Bash and PowerShell read the same text):
- *   git (log|rev-parse)             closed flags: -n N, --oneline, --stat, --name-only, --name-status, --no-patch, --;
+ *   git log                         closed flags: -n N, -<n>, --oneline, --stat, --name-only, --name-status, --no-patch, --;
+ *   git rev-parse                   one flag, --short, and --;
  *                                   then ref and path tokens that do not start with a dash. No --output, -c, -U, -p or --patch.
  *                                   git show and git diff are not rows at all: they print patch text, and the raw-text deny reads the command,
  *                                   not its output (Dave's tap "Drop git show/diff", seat word 2026-12-05). T3 reads PR diffs through the GitHub tool.
@@ -25,15 +26,17 @@
  *   a git ref:path tail included (seat ruling 2026-12-05, V7.6 round 1). The hook reads no git syntax for that.
  * Tools: Read, Glob, Grep through an ALLOW list (Dave's tap "Allow-list reads", seat word 2026-12-05): the written path AND its real path must lie
  *   inside READ_ROOTS under the real primary checkout. Denied by name: scripts/eval, opc/.venv, env files and the answer keys. Denied by absence: .claude/worktrees, .claudedocs outside
- *   adversarial/, every ordinary file. A Glob or Grep needs an explicit path. The path text has a closed form: no leading \\ or // (UNC, device),
+ *   adversarial/ (except a Read of .claudedocs/e2e-<id>/result.md), every ordinary file. A Glob or Grep needs an explicit path. The path text has a closed form: no leading \\ or // (UNC, device),
  *   no colon after the drive letter (NTFS streams), no `..` in a path, pattern or glob. The banned-segment check and the answer-key ancestor rule
  *   stay on top, on the written and the real path.
- *   Write and Edit: flat .md files in <primary>/.claudedocs/adversarial/ only, real paths, and only while the file header says
- *   Dave-Reviewed: pending and its Seat Disposition is empty. A new file may not hold Dave-Reviewed: yes or a filled Seat Disposition; an Edit
- *   may flip pending to yes and may not change Seat Disposition text (checked on the text after the edit).
+ *   Write and Edit: flat .md files in <primary>/.claudedocs/adversarial/ only, real paths. An existing file changes only while its header says
+ *   Dave-Reviewed: pending and its Seat Disposition is empty, and it still says so after the change: the seat never sets yes, Dave does (card
+ *   t3-guard-send-flow). The header rule is scripts/coordination/brief-header.mjs, the same one the sender reads; a quote in the body is not
+ *   a header. A -summary.md or -summaryN.md file with no header can change, and no change may give it a Dave-Reviewed line.
+ *   Read also opens .claudedocs/e2e-<id>/result.md: Read only, a plain file, no link.
  *   ToolSearch, and an exact list of read-only MCP tool names. No wildcard. Every other tool name is denied.
- * A child call (the payload has an agent_id key, any value) gets two rules more (red-team 2026-12-14, F1): no t3-to-seat row, and the brief
- * header must still say pending after its Write or Edit. So only a call of the seat itself sends to the Program Seat.
+ * A child call (the payload has an agent_id key, any value) gets one rule more (red-team 2026-12-14, F1): no t3-to-seat row. So only a call of
+ * the seat itself sends to the Program Seat.
  * Delegation (Dave's word in T3, 2026-12-14; card t3-seat-delegation). The G0 probe proved that this hook sees the calls of Agent children
  * and context:fork skills. Every child is read-only under the same rows.
  *   Agent: a closed field list (so no isolation in any form), agent types in AGENT_TYPES (an agent file can set isolation, hooks or
@@ -45,7 +48,7 @@
  * messages to builders, and this hook cannot tell a subagent from a builder session).
  *
  * The hook prints a deny and prints {} for an allow (the normal permission flow still decides). An unreadable payload is a deny.
- * Known limits (see the PR body): the seat itself can still flip its own header from pending to yes, so Dave-Reviewed stays a procedural gate.
+ * Known limits (see the PR body): a result.md is checked for the shell word list only; the sender does not tie the summary line to Dave's yes.
  * An env file below the first level of a search root is not seen by the root check.
  * Files under scripts/ and .claude/rules-ondemand/ name past PR numbers and stay readable: no extra folder is denied (seat ruling R2,
  * 2026-12-14). The eval sets, the answer keys, opc/.venv and env files stay denied.
@@ -55,6 +58,7 @@ import * as nodePath from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
 import { logGuardDecision, logGuardError } from './shared/guard-log.js';
+import { isPending, isSummaryName, mentionsReviewLine, reviewLines } from '../../../scripts/coordination/brief-header.mjs';
 
 export interface GuardInput {
   tool_name?: unknown;
@@ -197,6 +201,8 @@ function gitRow(tokens: string[]): Decision {
       continue;
     }
     if (sub !== 'rev-parse' && GIT_FLAGS.has(t)) continue;
+    if (sub === 'log' && /^-[0-9]{1,4}$/.test(t)) continue;
+    if (sub === 'rev-parse' && t === '--short') continue;
     if (t.startsWith('-')) return deny('git: flag not on the closed list');
     if (!refTokenOk(t)) return deny('git: ref or path token refused');
   }
@@ -343,6 +349,31 @@ function below(base: string, cand: string): string {
   return within(base, cand) ? nodePath.relative(nodePath.resolve(base), nodePath.resolve(cand)) : '';
 }
 
+const E2E_RESULT = /^\.claudedocs\/e2e-[a-z0-9][a-z0-9._-]*\/result\.md$/;
+
+/**
+ * True for the one evidence file the seat may Read: <primary>/.claudedocs/e2e-<id>/result.md, a plain file that resolves to
+ * itself (no link and no junction). The other e2e files hold answer-key words. The content is not checked at read time.
+ */
+function isE2eResult(target: string, lexicalBase: string, realPrimary: string): boolean {
+  const rel = (below(lexicalBase, target) || below(realPrimary, target)).split(nodePath.sep).join('/');
+  if (!E2E_RESULT.test(rel)) return false;
+  try { if (!lstatSync(target).isFile()) return false; } catch { return false; }
+  const r = real(target);
+  return r !== null && sameDir(r, nodePath.join(realPrimary, ...rel.split('/')));
+}
+
+/**
+ * True when a result file holds a word of RAW_DENY, the list of the shell rows (with either slash), or cannot be read
+ * (seat ruling 2026-12-14). Like the shell rule it over-denies: a word inside a longer word counts.
+ */
+function holdsDeniedWord(file: string): boolean {
+  let text: string;
+  try { text = readFileSync(file, 'utf8'); } catch { return true; }
+  const flat = text.toLowerCase().replace(/[\\/]+/g, '/').replace(/\/(\.\/)+/g, '/');
+  return RAW_DENY.some((w) => flat.includes(w));
+}
+
 /** True when the folder holds an env file (any name that starts .env) directly in it: a search of the folder would read it. A file or a missing path: false. */
 function holdsEnvFile(dir: string): boolean {
   try {
@@ -388,6 +419,9 @@ function readDecision(name: string, input: GuardInput, env: GuardEnv): Decision 
   if (!realPrimary) return deny(`${name.toLowerCase()}: the primary checkout cannot be resolved`);
   const lexicalBase = nodePath.resolve(env.primary);
   const keyPaths = [lexicalBase, realPrimary].flatMap((b) => [...ANSWER_KEY_PATHS, ...READ_DENY_DIRS].map((rel) => nodePath.join(b, rel)));
+  if (name === 'Read' && isE2eResult(targets[0] as string, lexicalBase, realPrimary)) {
+    return holdsDeniedWord(targets[0] as string) ? deny('read: the result file names an answer-key or secret path, or cannot be read') : ok('read-e2e-result');
+  }
   for (const t of targets as string[]) {
     const r = realResolve(t);
     if (!r) return deny(`${name.toLowerCase()}: the path cannot be resolved`);
@@ -404,13 +438,6 @@ function readDecision(name: string, input: GuardInput, env: GuardEnv): Decision 
   return ok('read-allow-list');
 }
 
-/** The header is the lines above the first blank line. */
-function headerLines(text: string): string[] {
-  const lines = text.split(/\r?\n/);
-  const end = lines.findIndex((l) => l.trim() === '');
-  return end === -1 ? lines : lines.slice(0, end);
-}
-
 /** A Seat Disposition heading (any level) followed by any non-blank line: the section is filled. Only the seat fills it. */
 export function dispositionFilled(text: string): boolean {
   const lines = text.split(/\r?\n/);
@@ -420,31 +447,29 @@ export function dispositionFilled(text: string): boolean {
 
 /** A brief can change only while its header says exactly one `Dave-Reviewed: pending` and its Seat Disposition is empty. */
 export function isEditableBrief(text: string): boolean {
-  const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  return flags.length === 1 && /^Dave-Reviewed: pending[ \t]*$/.test(flags[0]) && !dispositionFilled(text);
+  return isPending(text) && !dispositionFilled(text);
 }
 
-/** A new brief may not say Dave-Reviewed: yes anywhere, and may not carry a filled Seat Disposition (F4 T5). */
+/** A new brief: its header says pending or holds no Dave-Reviewed line, and its Seat Disposition is empty (F4 T5). */
 function newBriefOk(content: string): boolean {
-  return !/dave-reviewed:\s*yes/i.test(content) && !dispositionFilled(content);
+  return (reviewLines(content).length === 0 || isPending(content)) && !dispositionFilled(content);
+}
+
+/** A summary file with no header. It stays editable, and no Edit may give it a Dave-Reviewed line or a disposition. */
+function isHeaderlessSummary(name: string, text: string): boolean {
+  return isSummaryName(name) && reviewLines(text).length === 0 && !dispositionFilled(text);
 }
 
 /**
- * The text of a pending brief after a Write or an Edit: it must keep exactly one header line `Dave-Reviewed:` that says pending or yes (the flip
- * is allowed, after Dave's word in T3, for the seat itself only), and its Seat Disposition must stay empty (only the seat fills it).
+ * The text an Edit would produce, or null when it cannot be predicted: strings missing, an empty new_string, a lone CR, old text
+ * not there, or not unique without replace_all. The Edit tool reads CRLF as LF and, for an empty new_string, also removes the
+ * newline after old_string (aegis 2026-12-14). The guard must check the text the tool writes, so it reads CRLF as LF and refuses
+ * the other two forms; a Write of the whole file does the same job.
  */
-function briefResultOk(text: string, child: boolean): boolean {
-  if (dispositionFilled(text)) return false;
-  const flags = headerLines(text).filter((l) => /^dave-reviewed\b/i.test(l));
-  if (flags.length !== 1) return false;
-  return (child ? /^Dave-Reviewed: pending[ \t]*$/ : /^Dave-Reviewed: (pending|yes)[ \t]*$/).test(flags[0]);
-}
-
-/** The text an Edit would produce, or null when the strings are missing, the old text is not there, or it is not unique without replace_all. */
-function editResult(text: string, ti: Record<string, unknown>): string | null {
-  const o = ti.old_string;
-  const n = ti.new_string;
-  if (typeof o !== 'string' || typeof n !== 'string' || o === '') return null;
+function editResult(source: string, ti: Record<string, unknown>): string | null {
+  if (typeof ti.old_string !== 'string' || typeof ti.new_string !== 'string' || ti.old_string === '' || ti.new_string === '') return null;
+  const [text, o, n] = [source, ti.old_string, ti.new_string].map((s) => s.replace(/\r\n/g, '\n'));
+  if ([text, o, n].some((s) => s.includes('\r'))) return null;
   const parts = text.split(o);
   if (parts.length === 1) return null;
   if (parts.length > 2 && ti.replace_all !== true) return null;
@@ -473,17 +498,28 @@ function writeDecision(name: string, input: GuardInput, env: GuardEnv): Decision
     if (name === 'Edit') return deny('edit: the file does not exist');
     const content = ti.content;
     if (typeof content !== 'string') return deny('write: no content text');
-    return newBriefOk(content) ? ok('write-new-brief') : deny('write: a new brief may not say Dave-Reviewed: yes or hold a filled Seat Disposition');
+    return newBriefOk(content) ? ok('write-new-brief') : deny('write: a new file holds no header review line or exactly Dave-Reviewed: pending, and an empty Seat Disposition; Dave sets yes by hand');
   }
   const targetReal = real(target);
   if (!targetReal || !sameDir(nodePath.dirname(targetReal), advReal)) return deny('write: the real path is outside the carrier folder');
   let text: string;
   try { text = readFileSync(targetReal, 'utf8'); } catch { return deny('write: the file cannot be read'); }
-  if (!isEditableBrief(text)) return deny('write: the brief is no longer pending (reviewed or ruled)');
+  const summary = isHeaderlessSummary(name1, text);
+  if (!summary && !isEditableBrief(text)) {
+    if (dispositionFilled(text)) return deny('write: the Seat Disposition is filled');
+    if (reviewLines(text).length === 0) return deny('write: no header block holds a Dave-Reviewed line, and only a -summary.md or -summaryN.md file can change without one');
+    return deny('write: the header is not Dave-Reviewed: pending');
+  }
   const after = name === 'Write' ? (typeof ti.content === 'string' ? ti.content : null) : editResult(text, ti);
-  if (after === null) return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique)`);
-  if (briefResultOk(after, isChild(input))) return ok('write-pending-brief');
-  return deny(`${name.toLowerCase()}: the new text would fill the Seat Disposition or break the Dave-Reviewed header (a child keeps it pending)`);
+  if (after === null) {
+    return deny(`${name.toLowerCase()}: the new text cannot be computed (strings missing, not found or not unique, an empty new_string or a lone CR); write the whole file with Write`);
+  }
+  if (summary) {
+    return !mentionsReviewLine(after) && !dispositionFilled(after)
+      ? ok('write-summary') : deny(`${name.toLowerCase()}: a summary file holds no Dave-Reviewed line and no Seat Disposition`);
+  }
+  if (isEditableBrief(after)) return ok('write-pending-brief');
+  return deny(`${name.toLowerCase()}: the new text must keep one header line Dave-Reviewed: pending and an empty Seat Disposition; Dave changes the line to yes by hand`);
 }
 
 // ---------- delegation ----------
