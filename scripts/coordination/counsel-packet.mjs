@@ -130,11 +130,15 @@ export async function buildPacket(choice, deps) {
   const cardScratch = mkdtempSync(path.join(tmpdir(), 'counsel-card-'));
   try {
     for (const c of cards) {
+      const section = cardSection(c, choice.depth, { riskOnly: false });
       const proseFile = path.join(cardScratch, `${c.id}.prose.txt`);
       const diffFile = path.join(cardScratch, `${c.id}.diff.txt`);
-      writeFileSync(proseFile, forScan(`${cardSection(c, choice.depth, { riskOnly: false }).prose}\n${c.evidence ?? ''}`, [c.head]));
-      writeFileSync(diffFile, c.diff || '(no diff)');
-      if ((await deps.scanListed(proseFile, { gateOnly: false })) !== 0) dropped.push({ id: c.id, reason: 'listed-id scan hit in its text' });
+      const headFile = path.join(cardScratch, `${c.id}.head.txt`);
+      writeFileSync(proseFile, forScan(`${section.prose}\n${c.evidence ?? ''}`, [c.head]));
+      writeFileSync(diffFile, section.diff || '(no diff)'); // only the diff this depth puts in the packet
+      writeFileSync(headFile, String(c.head));
+      if ((await deps.scanListed(headFile, { gateOnly: true })) !== 0) dropped.push({ id: c.id, reason: 'listed-id scan hit in its head' });
+      else if ((await deps.scanListed(proseFile, { gateOnly: false })) !== 0) dropped.push({ id: c.id, reason: 'listed-id scan hit in its text' });
       else if ((await deps.scanListed(diffFile, { gateOnly: true })) !== 0) dropped.push({ id: c.id, reason: 'listed-id scan hit in its diff' });
       else live.push(c);
     }
@@ -224,7 +228,7 @@ const run = (cmd, args, opt = {}) => spawnSync(cmd, args, { encoding: 'utf8', cw
 /** The result lines of a test log: counts and pass or fail words. Timing and other numbers stay out, they only add noise and can trip the listed-id scan. */
 export function evidenceExcerpt(text) {
   const noTiming = (l) => l.replace(/\s*\[?\b\d+(?:\.\d+)?\s*ms\]?/gi, '').trimEnd();
-  const lines = String(text).split('\n').filter((l) => !/duration/i.test(l));
+  const lines = String(text).split('\n').filter((l) => !/^\s*#?\s*duration(?:_ms)?\s*[:=]?\s*[\d.]+\s*(?:ms)?\s*$/i.test(l));
   const counts = lines.filter((l) => /^\s*#\s*(tests|pass|fail|skipped|todo|cancelled)\b/i.test(l));
   const fails = lines.filter((l) => !counts.includes(l) && (/^\s*not ok\b/.test(l) || /\b(FAIL|FAILED|failed)\b/.test(l)));
   const rest = lines.filter((l) => !counts.includes(l) && !fails.includes(l) && /\b(passed|PASS|GREEN|RED)\b/.test(l));
