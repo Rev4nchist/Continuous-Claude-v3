@@ -1,0 +1,176 @@
+// Tests for counsel-packet.mjs (card counsel-package): builds the packet file for the T3 counsel session, scans it and records the send.
+// Run: node --test scripts/coordination/counsel-packet.test.mjs
+// Every row calls buildPacket with injected seams (card reader, scans, clock, folders). No row runs git, a scan binary or a network tool.
+//
+// How the builder can fail, and the test that catches it (written before the code):
+//   a packet name that exists is overwritten                                                                  -> P1
+//   a listed-id hit in the prose or the diff still leaves a packet file or a send row                           -> P2
+//   a credential or answer-key path in the diff still leaves a packet file                                      -> P3
+//   a batch over the size cap is not split per card, or one card over the cap keeps every file in full           -> P4
+//   the send row is written before the file, or has no state, packet, cards, heads, lens, depth and bytes        -> P5
+//   the packet lacks the answer contract, the result file names, "do not edit", or has the five-field header     -> P6
+//   the last output line is not the paste line "/counsel <full path>"                                           -> P7
+//   a secret scan hit still leaves a packet file or a send row                                                  -> P8
+//   the scans run on the final file name (a failed scan would leave the file) instead of a scratch file          -> P9
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { buildPacket } from './counsel-packet.mjs';
+
+const NOW = new Date('2026-12-15T18:42:00Z'); // 12:42 in Central time
+const H = (c) => c.repeat(40);
+
+function rig(over = {}) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'counsel-p-'));
+  const out = path.join(dir, 'adversarial');
+  const sends = path.join(dir, 'state', 'sends.jsonl');
+  const cards = {
+    alpha: { id: 'alpha', head: H('a'), band: 'MID', files: ['scripts/coordination/a.mjs', 'scripts/coordination/a.test.mjs'], diff: 'diff --git a/a.mjs b/a.mjs\n+const a = 1;\n', nameStatus: 'A\tscripts/coordination/a.mjs', summary: 'Adds a.', evidence: 'RED 1 failed\nGREEN 1 passed' },
+    beta: { id: 'beta', head: H('b'), band: 'MID', files: ['scripts/coordination/b.mjs'], diff: 'diff --git a/b.mjs b/b.mjs\n+const b = 2;\n', nameStatus: 'A\tscripts/coordination/b.mjs', summary: 'Adds b.', evidence: 'GREEN ok' },
+  };
+  const calls = { scanned: [], secret: [] };
+  const deps = {
+    outDir: out, sendsFile: sends, now: NOW, capBytes: 120 * 1024,
+    resolveCard: (id) => cards[id],
+    scanListed: (file, { gateOnly }) => { calls.scanned.push({ file, gateOnly, finalExists: existsSync(path.join(out, path.basename(file))) }); return 0; },
+    secretScan: (file) => { calls.secret.push({ file, exists: existsSync(file) }); return 0; },
+    ...over,
+  };
+  return { dir, out, sends, cards, calls, deps, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+const choice = (ids, extra = {}) => ({ cards: ids, lens: 'Suggested', depth: 'Full diff inline', ...extra });
+const packets = (r) => (existsSync(r.out) ? readdirSync(r.out).filter((n) => n.endsWith('-packet.md')) : []);
+const sendRows = (r) => (existsSync(r.sends) ? readFileSync(r.sends, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+test('P1: an existing packet name is refused and the old file is not changed', async () => {
+  const r = rig();
+  try {
+    const first = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(first.ok, true, first.error);
+    const file = first.files[0];
+    const before = readFileSync(file, 'utf8');
+    const again = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(again.ok, false);
+    assert.match(again.error, /exists/);
+    assert.equal(readFileSync(file, 'utf8'), before);
+    assert.equal(sendRows(r).length, 1);
+  } finally { r.cleanup(); }
+});
+
+test('P2: a listed-id hit leaves no packet file and no send row', async () => {
+  const r = rig({ scanListed: () => 1 });
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /listed/);
+    assert.deepEqual(packets(r), []);
+    assert.deepEqual(sendRows(r), []);
+  } finally { r.cleanup(); }
+});
+
+test('P3: a credential or answer-key path in the files stops the build', async () => {
+  for (const bad of ['.env', 'apps/x/.env.local', '.ssh/config', 'scripts/eval/review-eval/gold/a.json', 'config/credentials.json']) {
+    const r = rig();
+    try {
+      r.cards.alpha.files = ['scripts/coordination/a.mjs', bad];
+      const res = await buildPacket(choice(['alpha']), r.deps);
+      assert.equal(res.ok, false, bad);
+      assert.match(res.error, /path/);
+      assert.deepEqual(packets(r), [], bad);
+      assert.deepEqual(sendRows(r), [], bad);
+    } finally { r.cleanup(); }
+  }
+});
+
+test('P4: over the cap the batch splits per card; one card over the cap keeps risk files in full only', async () => {
+  const big = 'x'.repeat(70 * 1024);
+  const r = rig({ capBytes: 100 * 1024 });
+  try {
+    r.cards.alpha.diff = `diff --git a/a.mjs b/a.mjs\n+${big}\n`;
+    r.cards.beta.diff = `diff --git a/b.mjs b/b.mjs\n+${big}\n`;
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.files.length, 2);
+  } finally { r.cleanup(); }
+  const one = rig({ capBytes: 20 * 1024 });
+  try {
+    one.cards.alpha.files = ['scripts/coordination/guard.mjs', 'docs/readme.md'];
+    one.cards.alpha.diff = `diff --git a/scripts/coordination/guard.mjs b/scripts/coordination/guard.mjs\n+${'y'.repeat(30 * 1024)}\n` + 'diff --git a/docs/readme.md b/docs/readme.md\n+SMALLDOC\n';
+    one.cards.alpha.riskFiles = ['scripts/coordination/guard.mjs'];
+    const res = await buildPacket(choice(['alpha']), one.deps);
+    assert.equal(res.ok, true, res.error);
+    const text = readFileSync(res.files[0], 'utf8');
+    assert.match(text, /docs\/readme\.md/);
+    assert.doesNotMatch(text, /SMALLDOC/);
+  } finally { one.cleanup(); }
+});
+
+test('P5: the send row is written after the file and holds the record fields', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket(choice(['alpha', 'beta']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    const rows = sendRows(r);
+    assert.equal(rows.length, 1);
+    const row = rows[0];
+    assert.equal(row.state, 'prepared');
+    assert.equal(row.at, NOW.toISOString());
+    assert.deepEqual(row.cards, ['alpha', 'beta']);
+    assert.deepEqual(row.heads, { alpha: H('a'), beta: H('b') });
+    assert.equal(row.lens, 'Suggested');
+    assert.equal(row.depth, 'Full diff inline');
+    assert.equal(row.packet, path.basename(res.files[0]));
+    assert.ok(row.bytes > 0);
+    assert.ok(existsSync(res.files[0]));
+  } finally { r.cleanup(); }
+});
+
+test('P6: the packet holds the contract, the result names and the diff, and no five-field header', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    const text = readFileSync(res.files[0], 'utf8');
+    const first = text.split('\n')[0];
+    assert.match(first, /^# /);
+    assert.doesNotMatch(first, /\|/);
+    assert.match(text, /do not edit/i);
+    for (const w of ['GO with follow-up', 'HOLD', 'TIGER', 'PAPER TIGER', 'ELEPHANT', 'Dave-Reviewed: pending', '-summary.md', 'Known and accepted', 'Work in progress']) assert.ok(text.includes(w), w);
+    assert.ok(text.includes('+const a = 1;'));
+    assert.ok(text.lastIndexOf('+const a = 1;') > text.indexOf('Answer contract'), 'the diff comes after the contract');
+    assert.match(path.basename(res.files[0]), /^2026-12-15-counsel-1242-alpha-packet\.md$/);
+  } finally { r.cleanup(); }
+});
+
+test('P7: the last output line is the paste line with the full path', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    const last = res.pasteLines[res.pasteLines.length - 1];
+    assert.equal(last, `/counsel ${res.files[0].replaceAll('\\', '/')}`);
+  } finally { r.cleanup(); }
+});
+
+test('P8: a secret scan hit leaves no packet file and no send row', async () => {
+  const r = rig({ secretScan: () => 1 });
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /secret/);
+    assert.deepEqual(packets(r), []);
+    assert.deepEqual(sendRows(r), []);
+  } finally { r.cleanup(); }
+});
+
+test('P9: both scans run on a scratch file, before the final file exists', async () => {
+  const r = rig();
+  try {
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.ok(r.calls.scanned.length >= 2, 'strict on the prose and gate-only on the diff');
+    assert.ok(r.calls.scanned.some((c) => c.gateOnly) && r.calls.scanned.some((c) => !c.gateOnly));
+    assert.ok(r.calls.scanned.every((c) => !c.finalExists));
+    assert.ok(r.calls.secret.every((c) => !c.file.endsWith('-packet.md') && c.exists));
+  } finally { r.cleanup(); }
+});
