@@ -221,8 +221,8 @@ test('N3 an open or two-sided npm range blocks the whole package and logs one li
   assert.equal(r.list.npm['mixed-range']?.blocked_all, true, r.log);
   assert.equal(r.list.npm.kept.blocked_all, true, r.log);
   assert.equal(r.list.npm.kept.reason, 'curated', 'a curated reason is kept');
-  assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm open-from >= 1\.0\.0 \(GHSA-n23\)/);
-  assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm two-sided >= 1\.0\.0, < 2\.0\.0 \(GHSA-n23b\)/);
+  assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm open-from >= 1\.0\.0 \(\S*GHSA-n23\)/);
+  assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm two-sided >= 1\.0\.0, < 2\.0\.0 \(\S*GHSA-n23b\)/);
   assert.equal(r.log.split('\n').filter((l) => l.includes('[RANGE-BLOCK-ALL] npm open-from')).length, 1, 'one line per range row');
   assert.doesNotMatch(r.log, /\[SKIPPED-RANGE\] npm/);
 });

@@ -308,11 +308,11 @@ function applyBlock(record, entry, version) {
 }
 
 /**
- * One bad version never blocks a package (npm and PyPI alike). A whole-package range blocks all versions, `= V` blocks that
- * version, and a range the list cannot hold is named in the log and not stored. `fold` is how the ecosystem compares names.
- * An existing block is never narrowed: a person decides that.
+ * One bad version never blocks a package (npm and PyPI alike). A whole-package range blocks all versions and `= V` blocks that
+ * version. A range the list cannot hold: PyPI names it in the log and stores nothing; npm (`rangeBlocksAll`) blocks the whole
+ * package and logs one line. `fold` is how the ecosystem compares names. An existing block is never narrowed: a person decides that.
  */
-function mergeVersioned(section, entries, fold) {
+function mergeVersioned(section, entries, fold, rangeBlocksAll) {
   const keys = new Map(Object.keys(section).map((key) => [fold(key), key]));
   const added = new Set();
   const updated = new Set();
@@ -326,8 +326,12 @@ function mergeVersioned(section, entries, fold) {
     const range = entry.range.trim();
     const version = EXACT_VERSION.exec(range)?.[1] ?? null;
     if (version === null && !WHOLE_PACKAGE.test(range)) {
-      console.log(`  [SKIPPED-RANGE] ${entry.ecosystem} ${entry.name} ${range} (${entry.advisory})`);
-      continue;
+      if (!rangeBlocksAll) {
+        console.log(`  [SKIPPED-RANGE] ${entry.ecosystem} ${entry.name} ${range} (${entry.advisory})`);
+        continue;
+      }
+      // npm (Dave, 2026-12-15): a range the list cannot hold as versions blocks the whole package, as before.
+      console.log(`  [RANGE-BLOCK-ALL] ${entry.ecosystem} ${entry.name} ${range} (${entry.advisory})`);
     }
     const key = keys.get(entry.name);
     if (key === undefined) {
@@ -352,7 +356,7 @@ function mergeIntoBlocklist(blocklist, entries) {
     const own = entries.filter((e) => e.ecosystem === ecosystem);
     if (own.length === 0) continue;
     // Own keys only: a package may be named "constructor".
-    const merged = mergeVersioned((blocklist[ecosystem] ??= {}), own, NAME_FOLD[ecosystem]);
+    const merged = mergeVersioned((blocklist[ecosystem] ??= {}), own, NAME_FOLD[ecosystem], ecosystem === 'npm');
     newPackages += merged.newPackages;
     updatedPackages += merged.updatedPackages;
   }
