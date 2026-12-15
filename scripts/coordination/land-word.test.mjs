@@ -532,6 +532,22 @@ describe('go: run locks and a dead land lock', () => {
     assert.match(f.calls.texts[0], /-Pr 807 -NoSync now/);
   });
 
+  // Counsel E1 (PR 1122): a pre-pr --wait-lock waiter holds a record under the name of its future lock, phase "wait", for up to 60 minutes. It holds no place and runs nothing,
+  // so it must not stop the sync of a land.
+  test('NS6 a wait record (phase wait) whose process runs is not a held run lock: no -NoSync; a running record still counts', () => {
+    const f = fixture(); f.go();
+    runLock(f, 'pre-pr-4242-1.lock', { pid: 4242, phase: 'wait' });
+    const waiting = goOnce(f);
+    assert.equal(waiting.exitCode, 0, text(waiting));
+    assert.doesNotMatch(f.calls.texts[0], /-NoSync/);
+    const g = fixture(); g.go();
+    runLock(g, 'pre-pr-4242-1.lock', { pid: 4242, phase: 'wait' });
+    runLock(g, 'pre-pr-4243-1.lock', { pid: 4242, phase: 'test' });
+    const running = goOnce(g);
+    assert.equal(running.exitCode, 0, text(running));
+    assert.match(g.calls.texts[0], /-Pr 807 -NoSync now/);
+  });
+
   test('NS4 a land lock of this machine whose pid is gone is stale: the go is sent, and the result names the dead lock', () => {
     const f = fixture({ alivePids: [] }); f.go();
     fs.writeFileSync(f.env.LAND_WORD_LOCK, JSON.stringify({ pid: 31337, host: os.hostname(), pr: 1115, started: '2026-11-28T19:30:00Z' }));
