@@ -152,7 +152,7 @@ jobs:
         run: node --test scripts/github/open-prs.test.mjs
       - name: shared lib unit tests (file lock)
         timeout-minutes: 5
-        run: node --test scripts/github/lib/file-lock.test.mjs
+        run: node --test scripts/github/lib/file-lock.test.mjs scripts/lib/cancelled-hooks.test.mjs
       # Review engine P1 (units A, B, C). Each test builds its own temp git repos and injects the agent, gh and the clock: no network,
       # no cursor-agent, no Windows-only binary (the tldr.exe test injects its platform). Glob patterns are in single quotes, so Node 22
       # expands them; bash reads ** as * and would drop the top-level files.
