@@ -38,6 +38,9 @@
 // E4  an unknown id in the ledger exits 1; a clean run exits 0
 // E6  warn exits 10, a fail exits 1 beside a warn, a clean run exits 0
 // E7  two nights over the same window: warn, not fail
+// X1  only the two no-ledger warns (api-unconfigured): exit 0, both still printed
+// X2  a real warn beside the no-ledger warns: exit 10 (the exemption is for that one code only)
+// X3  a fail beside the no-ledger warns: exit 1
 // V1  an empty state folder, or transcripts that are all missing, exits 2 (a vacuous pass); a quiet day (no session in the window) exits 0
 // E5  the per-model residual of the fake clean session equals the hand-made value
 import { after, test } from 'node:test';
@@ -514,6 +517,34 @@ test('E6 a warn finding exits 10, a fail beside a warn exits 1, a clean run exit
   const both = makeEnv([opusSession(1, { speed: 'fast', cost: 5.408 }), opusSession(2, { cost: 2.0 })]);
   assert.equal(reconcile(opts(both)).exitCode, 1);
   assert.equal(reconcile(opts(makeEnv([cleanSession(1)]))).exitCode, 0);
+});
+
+// X1 to X3: a pool with no ledger (api-unconfigured) is a note, not a reason to exit 10. Any other warn or fail keeps its code.
+const noLedgers = (env) => { for (const pool of ['A', 'B']) rmSync(join(env.root, `api-credits-pool-${pool}.json`)); };
+const codesOf = (lines) => kinds(lines, 'finding').map((f) => f.code);
+
+test('X1 only the two no-ledger warns: exit 0, both warns still printed, the summary says exit 0', () => {
+  const env = makeEnv([cleanSession(1)]);
+  noLedgers(env);
+  const { lines, exitCode } = reconcile(opts(env));
+  assert.deepEqual(kinds(lines, 'finding').filter((f) => f.code === 'api-unconfigured').map((f) => [f.pool, f.level]), [['A', 'warn'], ['B', 'warn']]);
+  assert.equal(exitCode, 0);
+  assert.equal(kinds(lines, 'summary')[0].exitCode, 0);
+});
+
+test('X2 a real warn beside the no-ledger warns still exits 10', () => {
+  const env = makeEnv([opusSession(1, { speed: 'fast', cost: 5.408 })]);
+  noLedgers(env);
+  const { lines, exitCode } = reconcile(opts(env));
+  assert.ok(codesOf(lines).includes('rule-unproven'));
+  assert.ok(codesOf(lines).includes('api-unconfigured'));
+  assert.equal(exitCode, 10);
+});
+
+test('X3 a fail beside the no-ledger warns still exits 1', () => {
+  const env = makeEnv([opusSession(1, { cost: 2.0 })]);
+  noLedgers(env);
+  assert.equal(reconcile(opts(env)).exitCode, 1);
 });
 
 test('E7 two nights over the same window warn; they do not fail', () => {

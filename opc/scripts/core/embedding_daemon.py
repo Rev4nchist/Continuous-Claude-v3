@@ -133,23 +133,37 @@ THREADS_DEFAULT = 6
 _THREADS_WARNED = False
 
 
+def _cpu_count() -> int:
+    """The logical core count, at least 1."""
+    return os.cpu_count() or 1
+
+
 def _embed_threads(env: Any = None) -> int:
-    """The thread count from THREADS_ENV, else the default (0 means no cap)."""
+    """The thread count from THREADS_ENV, else the default (0 means no cap).
+
+    A value above the core count is lowered to the core count and logged once. Measured with
+    torch 12-13: set_num_threads(10**9) is accepted and sizes a huge pool, and 2**31 or more
+    raises ValueError, which would fail the model load.
+    """
     global _THREADS_WARNED
     raw = (os.environ if env is None else env).get(THREADS_ENV)
     if raw is None or str(raw).strip() == "":
         return THREADS_DEFAULT
     text = str(raw).strip()
     if text.isascii() and text.isdigit():
-        return int(text)
+        cores = _cpu_count()
+        value = int(text)
+        if value <= cores:
+            return value
+        message = f"[embedding] {THREADS_ENV} is above the core count; using {cores}"
+        result = cores
+    else:
+        message = f"[embedding] bad {THREADS_ENV} value; using {THREADS_DEFAULT}"
+        result = THREADS_DEFAULT
     if not _THREADS_WARNED:
         _THREADS_WARNED = True
-        print(
-            f"[embedding] bad {THREADS_ENV} value; using {THREADS_DEFAULT}",
-            file=sys.stderr,
-            flush=True,
-        )
-    return THREADS_DEFAULT
+        print(message, file=sys.stderr, flush=True)
+    return result
 
 
 def load_model() -> Any:

@@ -30,7 +30,7 @@
  *   --now <iso>          the clock (tests)
  * Population: the sessions that have a state file in --state (the agentic-os ledger state), not every transcript with cost-state rows.
  *   Headless sessions have no state file and are not checked.
- * Exit: 0 ok. 10 ok with a warn finding. 1 a fail finding (it wins over 10). 2 the inputs cannot be read, or the check saw nothing it could
+ * Exit: 0 ok. 10 ok with a warn finding (a pool with no ledger, api-unconfigured, is printed but gives 0). 1 a fail finding (it wins over 10). 2 the inputs cannot be read, or the check saw nothing it could
  *   check: an empty state folder, or no transcript for any state file (a moved or renamed folder). A quiet day, with no session in
  *   the --since-hours window, is exit 0.
  */
@@ -303,8 +303,11 @@ export function reconcile(o) {
   findings.push(...api.findings);
   const failing = findings.filter((f) => f.level === 'fail');
   summary.findings = { fail: failing.length, warn: findings.filter((f) => f.level === 'warn').length, info: findings.filter((f) => f.level === 'info').length };
-  summary.status = failing.length ? 'fail' : summary.findings.warn ? 'warn' : 'ok';
-  const exitCode = failing.length ? 1 : summary.findings.warn ? WARN_EXIT : 0;
+  // A pool with no ledger (api-unconfigured) is printed and counted above, but it is not a reason to exit 10:
+  // nothing was checked, so nothing is off. Every other warn still gives exit 10.
+  const signalWarns = findings.filter((f) => f.level === 'warn' && f.code !== 'api-unconfigured');
+  summary.status = failing.length ? 'fail' : signalWarns.length ? 'warn' : 'ok';
+  const exitCode = failing.length ? 1 : signalWarns.length ? WARN_EXIT : 0;
   summary.exitCode = exitCode;
   lines.push(...findings, summary);
   return { lines, exitCode };
