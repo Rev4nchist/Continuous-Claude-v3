@@ -8,6 +8,10 @@ export default defineConfig({
     environment: 'node',
     include: ['src/__tests__/**/*.test.ts'],
     exclude: ['**/node_modules/**'],
+    // Local runs only: at most 4 workers (card prepr-worker-caps). A full local pre-pr with one worker per core peaked the whole machine and
+    // timed hooks out beside other sessions. CI keeps its own count (process.env.CI is set there). No pool key: forks is the default
+    // and helpers/cpu-time.ts relies on it. pre-pr-gate-limits.test.mjs WC1 pins this line.
+    ...(process.env.CI ? {} : { maxWorkers: 4 }),
     // A setup step (the esbuild bundle in a beforeAll) and a worker stop run slower under load, and the 10 s defaults failed two
     // pre-pr runs of guard-raw-text-backstop (card hooks-vitest-load-timeouts). A hang still fails: a stuck step waits 60 s, not forever.
     // vitest-load-timeouts.test.ts reads hookTimeout from this file by name, so keep the key and the number on one line.
