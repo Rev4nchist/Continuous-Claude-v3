@@ -1404,14 +1404,96 @@ var commandOf = (input) => {
   return c.kind === "command" ? c.text : "";
 };
 var isDesktopCommander = (input) => (input.tool_name || input.tool || "").startsWith(DC);
+var SEP = "\0";
+function shellWords(command) {
+  const out = [];
+  let cur = "";
+  let open = false;
+  let quote = null;
+  const flush = () => {
+    if (open) out.push(cur);
+    cur = "";
+    open = false;
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else cur += c;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      open = true;
+      continue;
+    }
+    if (c === " " || c === "	" || c === "\r") {
+      flush();
+      continue;
+    }
+    if (c === "\n" || c === ";") {
+      flush();
+      out.push(SEP);
+      continue;
+    }
+    if (c === "&" || c === "|") {
+      flush();
+      while (command[i + 1] === c) i++;
+      out.push(SEP);
+      continue;
+    }
+    cur += c;
+    open = true;
+  }
+  flush();
+  return out;
+}
+var CREATE_BOOL_SHORT = /* @__PURE__ */ new Set(["d", "f", "w", "e"]);
+function createHeadsOf(command) {
+  const words = shellWords(command);
+  const segments = [[]];
+  for (const w of words) {
+    if (w === SEP) segments.push([]);
+    else segments[segments.length - 1].push(w);
+  }
+  const isCreate = (s) => s.some((w, i) => w === "pr" && s[i + 1] === "create");
+  const isApi = (s) => s.includes("api") && s.some((w) => /\/pulls\/?$/.test(w));
+  const seg = segments.find(isCreate) ?? segments.find(isApi) ?? words.filter((w) => w !== SEP);
+  const create = isCreate(seg);
+  const heads = [];
+  const add = (v) => {
+    if (v) heads.push(v.replace(/^[^:\s]+:/, ""));
+  };
+  const fieldHead = (v) => {
+    if (v !== void 0 && v.startsWith("head=")) add(v.slice(5));
+  };
+  for (let i = 0; i < seg.length; i++) {
+    const w = seg[i];
+    if (w === "--head") add(seg[i + 1]);
+    else if (w.startsWith("--head=")) add(w.slice(7));
+    else if (w === "--field" || w === "--raw-field") fieldHead(seg[i + 1]);
+    else if (w.startsWith("--field=")) fieldHead(w.slice(8));
+    else if (w.startsWith("--raw-field=")) fieldHead(w.slice(12));
+    else if (/^-[A-Za-z]/.test(w) && !w.startsWith("--")) {
+      for (let k = 1; k < w.length; k++) {
+        const letter = w[k];
+        if (create && CREATE_BOOL_SHORT.has(letter)) continue;
+        if (!create && letter !== "f" && letter !== "F") break;
+        const rest = w.slice(k + 1);
+        const value = rest !== "" ? rest : seg[i + 1];
+        if (create && letter === "H") add(value);
+        if (!create) fieldHead(value);
+        break;
+      }
+    }
+  }
+  return [...new Set(heads)];
+}
 function headBranchOf(command) {
-  const m = /(?:^|\s)(?:-[fF]|--(?:raw-)?field)\s*["']?head=["']?([^\s"';&|]+)/.exec(command) ?? (/\bgh\s+pr\s+create\b/i.test(command) ? /(?:^|\s)(?:--head(?:\s+|=)|-H\s*)["']?([^\s"';&|]+)/.exec(command) : null);
-  return m ? m[1].replace(/^[^:\s]+:/, "").replace(/["']+$/, "") : null;
+  return createHeadsOf(command)[0] ?? null;
 }
 function headCountOf(command) {
-  const fields = command.match(/(?:^|\s)(?:-[fF]|--(?:raw-)?field)\s*["']?head=["']?[^\s"';&|]+/g)?.length ?? 0;
-  const flags = /\bgh\s+pr\s+create\b/i.test(command) ? command.match(/(?:^|\s)(?:--head(?:\s+|=)|-H\s*)["']?[^\s"';&|]+/g)?.length ?? 0 : 0;
-  return fields + flags;
+  return createHeadsOf(command).length;
 }
 function isCcv3Remote(url) {
   const m = /github\.com[:/]+([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(url.trim());
@@ -1847,7 +1929,11 @@ function stampDenyIn(command, deps, ctx, dir) {
     return { problem: problem !== null && held !== null ? held : problem, held: held !== null, relied };
   });
   const passed = checks.find((c) => c.problem === null);
-  if (!passed) return rule("stamp", checks.find((c) => c.held)?.problem ?? checks[0]?.problem ?? "no stamp");
+  if (!passed) {
+    const heldCheck = checks.find((c) => c.held);
+    if (heldCheck?.problem) return { action: "deny", pattern: "held-tap", reason: `BLOCKED (pre-pr-gate): ${heldCheck.problem}` };
+    return rule("stamp", checks[0]?.problem ?? "no stamp");
+  }
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
   const pushed = pushedProblem(deps, top, branch, head);
   return pushed ? rule("pushed-head", pushed) : null;
@@ -2119,6 +2205,7 @@ export {
   PATHWAY_REL,
   STAMP_REL,
   bodyFileOf,
+  createHeadsOf,
   decide,
   fromGitBashPath,
   handle,

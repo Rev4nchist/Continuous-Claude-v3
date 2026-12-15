@@ -162,20 +162,79 @@ const isDesktopCommander = (input: HookInput): boolean => (input.tool_name || in
 
 // ---------- raw-text readers (narrow on purpose) ----------
 
-/** The head branch a PR-create command names (`--head`, `-H`, `-f head=`), without an `owner:` prefix. */
-export function headBranchOf(command: string): string | null {
-  // -H is a header for gh api and the head only for gh pr create.
-  // A shell separator ends the word: `--head feat/x; cd B` names feat/x, not `feat/x;`.
-  const m = /(?:^|\s)(?:-[fF]|--(?:raw-)?field)\s*["']?head=["']?([^\s"';&|]+)/.exec(command)
-    ?? (/\bgh\s+pr\s+create\b/i.test(command) ? /(?:^|\s)(?:--head(?:\s+|=)|-H\s*)["']?([^\s"';&|]+)/.exec(command) : null);
-  return m ? m[1].replace(/^[^:\s]+:/, '').replace(/["']+$/, '') : null;
+const SEP = '\u0000';
+
+/** The words of a shell line. Quotes group a word and are dropped; every separator (; && || | & and a line end) is one SEP word. A quoted text is one word, so a title that holds "--head" is not an option. */
+function shellWords(command: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let open = false;
+  let quote: string | null = null;
+  const flush = (): void => { if (open) out.push(cur); cur = ''; open = false; };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) { if (c === quote) quote = null; else cur += c; continue; }
+    if (c === '"' || c === "'") { quote = c; open = true; continue; }
+    if (c === ' ' || c === '\t' || c === '\r') { flush(); continue; }
+    if (c === '\n' || c === ';') { flush(); out.push(SEP); continue; }
+    if (c === '&' || c === '|') { flush(); while (command[i + 1] === c) i++; out.push(SEP); continue; }
+    cur += c; open = true;
+  }
+  flush();
+  return out;
 }
 
-/** How many heads a create names (`--head`, `-H`, `-f head=`). decision-gate refuses more than one, so a tap must not be used on such a command. */
+/** Short flags of `gh pr create` that take no value. Any other letter in a cluster takes the rest of the word, or the next word, as its value. */
+const CREATE_BOOL_SHORT = new Set(['d', 'f', 'w', 'e']);
+
+/**
+ * The distinct heads the create call of a command names, without an `owner:` prefix: `--head`, `-H`, a clustered `-dH`, and for gh api `-f`, `-F`, `--field`,
+ * `--raw-field` with `head=`. Only the words of the create call count (the segment between separators that holds `gh pr create` or `gh api .../pulls`),
+ * and a quoted title or body is one word. Counsel HOLD on PR 1126 (T2, T3, T4): the old reader scanned the raw text.
+ */
+export function createHeadsOf(command: string): string[] {
+  const words = shellWords(command);
+  const segments: string[][] = [[]];
+  for (const w of words) { if (w === SEP) segments.push([]); else segments[segments.length - 1].push(w); }
+  const isCreate = (s: string[]): boolean => s.some((w, i) => w === 'pr' && s[i + 1] === 'create');
+  const isApi = (s: string[]): boolean => s.includes('api') && s.some((w) => /\/pulls\/?$/.test(w));
+  const seg = segments.find(isCreate) ?? segments.find(isApi) ?? words.filter((w) => w !== SEP);
+  const create = isCreate(seg);
+  const heads: string[] = [];
+  const add = (v: string | undefined): void => { if (v) heads.push(v.replace(/^[^:\s]+:/, '')); };
+  const fieldHead = (v: string | undefined): void => { if (v !== undefined && v.startsWith('head=')) add(v.slice(5)); };
+  for (let i = 0; i < seg.length; i++) {
+    const w = seg[i];
+    if (w === '--head') add(seg[i + 1]);
+    else if (w.startsWith('--head=')) add(w.slice(7));
+    else if (w === '--field' || w === '--raw-field') fieldHead(seg[i + 1]);
+    else if (w.startsWith('--field=')) fieldHead(w.slice(8));
+    else if (w.startsWith('--raw-field=')) fieldHead(w.slice(12));
+    else if (/^-[A-Za-z]/.test(w) && !w.startsWith('--')) {
+      // A short cluster. gh pr create: -d, -f, -w, -e are flags; the first other letter takes the rest of the word or the next word. gh api: -f and -F take a field.
+      for (let k = 1; k < w.length; k++) {
+        const letter = w[k];
+        if (create && CREATE_BOOL_SHORT.has(letter)) continue;
+        if (!create && letter !== 'f' && letter !== 'F') break;
+        const rest = w.slice(k + 1);
+        const value = rest !== '' ? rest : seg[i + 1];
+        if (create && letter === 'H') add(value);
+        if (!create) fieldHead(value);
+        break;
+      }
+    }
+  }
+  return [...new Set(heads)];
+}
+
+/** The head branch a PR-create command names, without an `owner:` prefix, or null. The first head, when it names more than one. */
+export function headBranchOf(command: string): string | null {
+  return createHeadsOf(command)[0] ?? null;
+}
+
+/** How many distinct heads a create names. decision-gate refuses more than one, so a tap must not be used on such a command. */
 export function headCountOf(command: string): number {
-  const fields = command.match(/(?:^|\s)(?:-[fF]|--(?:raw-)?field)\s*["']?head=["']?[^\s"';&|]+/g)?.length ?? 0;
-  const flags = /\bgh\s+pr\s+create\b/i.test(command) ? (command.match(/(?:^|\s)(?:--head(?:\s+|=)|-H\s*)["']?[^\s"';&|]+/g)?.length ?? 0) : 0;
-  return fields + flags;
+  return createHeadsOf(command).length;
 }
 
 /** True for a git remote URL that points at the CCv3 fork. Exact: no suffix, no other owner. */
@@ -836,7 +895,12 @@ function stampDenyIn(command: string, deps: Deps, ctx: Ctx, dir: string): Decisi
     return { problem: problem !== null && held !== null ? held : problem, held: held !== null, relied };
   });
   const passed = checks.find((c) => c.problem === null);
-  if (!passed) return rule('stamp', checks.find((c) => c.held)?.problem ?? checks[0]?.problem ?? 'no stamp');
+  if (!passed) {
+    // A held tap gets its own denial: deny() would add "run pre-pr.mjs --body-file ..." and send the builder back to a paid CLI run (counsel T1).
+    const heldCheck = checks.find((c) => c.held);
+    if (heldCheck?.problem) return { action: 'deny', pattern: 'held-tap', reason: `BLOCKED (pre-pr-gate): ${heldCheck.problem}` };
+    return rule('stamp', checks[0]?.problem ?? 'no stamp');
+  }
   // A skip that rests on Dave's tap is used up at the allow (handle), once the whole decision is an allow.
   if (passed.relied) ctx.cliSkipUsed = passed.relied;
   const pushed = pushedProblem(deps, top, branch, head);
