@@ -22,6 +22,11 @@
 //   N10 a second run logs the same range row again
 //   N11 a null record in the list stops the run
 //   N12 a line break in a range forges a log line
+//   N13 an exact version over 100 characters is cut before it is read, and the cut version is stored (counsel T1)
+//   N14 an exact row after a range or whole row is dropped, so the order of the feed decides the block (counsel T2)
+//   N15 an array record or a blocked_versions that is not a list drops the block in silence or stops the run (counsel T3)
+//   N16 a version record widens to blocked_all with the old reason only and no log line (counsel E1, Dave's ruling)
+//   N17 an exact npm version with +build metadata is blocked whole, or stored with the metadata the guard strips (counsel E4)
 //   N4  two exact rows lose a version, or the same version is stored twice
 //   N5  a whole row and an exact row of one package give versions only, or the name keeps its case
 //   N6  a second npm run changes the file again
@@ -191,7 +196,7 @@ test('P10 npm: a whole-package row blocks all, one version blocks that version, 
   assert.equal(r.list.npm['pulled-npm']?.blocked_all, true, 'npm reads a withdrawn advisory as main does');
 });
 
-// N1 to N12: the npm merge rule (card blocklist-npm-feed, PR 1). The feed is still read as before: the newest page only.
+// N1 to N17: the npm merge rule (card blocklist-npm-feed, PR 1). The feed is still read as before: the newest page only.
 const npm = (id, rows, extra) => advisory(id, 'npm', rows, extra);
 
 test('N1 a curated npm record gains the exact versions of an advisory and keeps its reason', () => {
@@ -206,7 +211,7 @@ test('N2 a record that blocks all stays whole; a whole row on a version record s
   const r = run({ npm: { all, some } }, { npm: [npm('GHSA-n22', [['all', '= 3.0.0'], ['some', '> 0']])] });
   assert.deepEqual(r.list.npm.all, all, r.log);
   assert.equal(r.list.npm.some.blocked_all, true);
-  assert.equal(r.list.npm.some.reason, 'curated some');
+  assert.ok(r.list.npm.some.reason.startsWith('curated some'), 'the curated reason stays first (the widening id is appended, row N16)');
 });
 
 // Dave, 2026-12-15 ("Block all on a range"): an npm range the list cannot hold as versions blocks the whole package, as before,
@@ -225,7 +230,7 @@ test('N3 an open or two-sided npm range blocks the whole package and logs one li
   assert.equal(r.list.npm['two-sided']?.blocked_all, true, r.log);
   assert.equal(r.list.npm['mixed-range']?.blocked_all, true, r.log);
   assert.equal(r.list.npm.kept.blocked_all, true, r.log);
-  assert.equal(r.list.npm.kept.reason, 'curated', 'a curated reason is kept');
+  assert.ok(r.list.npm.kept.reason.startsWith('curated'), 'a curated reason is kept first');
   assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm open-from >= 1\.0\.0 \(\S*GHSA-n23\)/);
   assert.match(r.log, /\[RANGE-BLOCK-ALL\] npm two-sided >= 1\.0\.0, < 2\.0\.0 \(\S*GHSA-n23b\)/);
   assert.equal(r.log.split('\n').filter((l) => l.includes('[RANGE-BLOCK-ALL] npm open-from')).length, 1, 'one line per range row');
@@ -302,6 +307,73 @@ test('N6 a second npm run leaves the file as it is', () => {
   const second = run({}, feeds, { tree: first.root });
   assert.equal(second.status, 0, second.log);
   assert.equal(second.text, first.text);
+});
+
+// N13 to N15: counsel HOLD on PR 1125 at ca120be8 (T1, T2, T3), 2026-12-15.
+test('N13 an exact version longer than 100 characters is stored whole; only the log text is cut', () => {
+  const version = `1.2.3-${'a'.repeat(120)}`;
+  const r = run({}, { npm: [npm('GHSA-n33', [['long-ver', `= ${version}`]])], pip: [pip('GHSA-n33p', [['long-py', `= ${'1'.repeat(130)}`]])] });
+  assert.deepEqual(r.list.npm['long-ver']?.blocked_versions, [version], r.log);
+  assert.notEqual(r.list.npm['long-ver']?.blocked_all, true);
+  assert.deepEqual(r.list.pypi['long-py']?.blocked_versions, ['1'.repeat(130)], r.log);
+});
+
+test('N14 an exact version of a package keeps its block when a range or whole row comes first, in either order', () => {
+  const orders = {
+    'react-a': [['react-a', '>= 45.0.0'], ['react-a', '= 32.1.0']],
+    'react-b': [['react-b', '= 32.1.0'], ['react-b', '>= 45.0.0']],
+    'react-c': [['react-c', '> 0'], ['react-c', '= 32.1.0']],
+  };
+  const r = run({}, { npm: Object.values(orders).map((rows, i) => npm(`GHSA-n34${i}`, rows)) });
+  for (const name of Object.keys(orders)) {
+    assert.equal(r.list.npm[name]?.blocked_all, true, `${name}: ${r.log}`);
+    assert.deepEqual(r.list.npm[name]?.blocked_versions, ['32.1.0'], `${name}: ${r.log}`);
+  }
+  assert.deepEqual(r.list.npm['react-a'].blocked_versions, r.list.npm['react-b'].blocked_versions, 'the order changes nothing');
+});
+
+test('N14b a record that blocked all before the run is still left as it is by an exact row', () => {
+  const all = { blocked_all: true, reason: 'curated all' };
+  const r = run({ npm: { all } }, { npm: [npm('GHSA-n34x', [['all', '>= 2.0.0'], ['all', '= 3.0.0']])] });
+  assert.deepEqual(r.list.npm.all, all, r.log);
+});
+
+test('N15 a record that is an array, or has a blocked_versions that is not a list, blocks all with one log line and stops nothing', () => {
+  const r = run({ npm: { arr: [], 'obj-versions': { blocked_versions: {} }, 'str-versions': { blocked_versions: '1.0.0' } } }, { npm: [
+    npm('GHSA-n35', [['arr', '= 1.0.0'], ['obj-versions', '= 1.0.0'], ['str-versions', '= 1.0.0'], ['other-pkg', '= 2.0.0']]),
+  ] });
+  assert.equal(r.status, 0, r.log);
+  for (const name of ['arr', 'obj-versions', 'str-versions']) {
+    assert.equal(r.list.npm[name].blocked_all, true, `${name}: ${r.log}`);
+    assert.match(r.log, new RegExp(`\\[MALFORMED-RECORD\\] npm ${name}\\b`));
+  }
+  assert.deepEqual(r.list.npm['other-pkg']?.blocked_versions, ['2.0.0'], r.log);
+});
+
+// N16 and N17: Dave's ruling on PR 1125 (E1, E4), 2026-12-15 16:57 CST.
+test('N16 an npm record that widens to blocked_all keeps its reason, gains the advisory id, and logs one [WIDENED] line', () => {
+  const stream = { blocked_versions: ['3.3.6'], reason: 'curated', date: '2018-11-26', advisory: 'https://example.invalid/a' };
+  const r = run({ npm: { 'event-stream': stream, quiet: { blocked_all: true, reason: 'curated all' } } }, { npm: [
+    npm('GHSA-n36', [['event-stream', '> 0'], ['quiet', '>= 1.0.0']]),
+    npm('GHSA-n36b', [['same-adv', '= 1.0.0'], ['same-adv', '>= 2.0.0']]),
+  ] });
+  const rec = r.list.npm['event-stream'];
+  assert.equal(rec.blocked_all, true, r.log);
+  assert.deepEqual(rec.blocked_versions, ['3.3.6'], r.log);
+  assert.ok(rec.reason.startsWith('curated'), rec.reason);
+  assert.match(rec.reason, /GHSA-n36\b/, 'the widening advisory id is in the reason');
+  assert.equal(r.log.split('\n').filter((l) => l.includes('[WIDENED] npm event-stream')).length, 1, r.log);
+  assert.deepEqual(r.list.npm.quiet, { blocked_all: true, reason: 'curated all' }, 'a record that blocked all before is not widened');
+  assert.doesNotMatch(r.log, /\[WIDENED\] npm quiet/);
+  assert.doesNotMatch(r.log, /\[WIDENED\] npm same-adv/, 'one advisory that names a version and a range makes a new record, not a widening');
+});
+
+test('N17 an npm exact version with build metadata is stored without it, as the guard reads it, and is not blocked whole', () => {
+  const r = run({}, { npm: [npm('GHSA-n37', [['meta-pkg', '= 2.3.4+build.1'], ['meta-pre', '= 1.0.0-rc.1+sha.abc']])] });
+  assert.deepEqual(r.list.npm['meta-pkg']?.blocked_versions, ['2.3.4'], r.log);
+  assert.notEqual(r.list.npm['meta-pkg']?.blocked_all, true);
+  assert.deepEqual(r.list.npm['meta-pre']?.blocked_versions, ['1.0.0-rc.1'], r.log);
+  assert.doesNotMatch(r.log, /RANGE-BLOCK-ALL/);
 });
 
 test('P11 a second run leaves the file as it is', () => {
