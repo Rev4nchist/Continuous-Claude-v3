@@ -1466,6 +1466,33 @@ function recordProblem(entry: Record<string, any>): string | null {
   return null;
 }
 
+/**
+ * The daily job's overlay (scheduled-blocklist-update.ps1): entries that main or the guard's own list file lacks, so a change
+ * that waits for review or for a sync still protects this machine. CCV3_BLOCKLIST_OVERLAY names another file. It only adds blocks, so a missing or bad
+ * file leaves the shipped list in force and never makes an install ask.
+ */
+function readOverlay(): Record<string, any> | null {
+  const file = process.env.CCV3_BLOCKLIST_OVERLAY || join(homedir(), '.claude', 'state', 'blocklist', 'overlay.json');
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (isRegistry(parsed)) return parsed;
+    console.error('[package-install-guard] blocklist overlay ignored: it is not an object');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`[package-install-guard] blocklist overlay ignored: ${errorText(err)}`);
+  }
+  return null;
+}
+
+/** One overlay record as a block and nothing else, or null. A bad record is logged; a clear block in it still counts. */
+function overlayBlock(record: unknown, name: string): Record<string, unknown> | null {
+  const problem = isRegistry(record) ? recordProblem(record) : 'the record is not an object';
+  if (problem) console.error(`[package-install-guard] blocklist overlay record "${name}" is malformed: ${problem}`);
+  if (!isRegistry(record)) return null;
+  const all = record.blocked_all === true;
+  const pins = Array.isArray(record.blocked_versions) ? record.blocked_versions.filter((v: unknown) => typeof v === 'string') : [];
+  return all || pins.length ? { blocked_all: all, blocked_versions: pins, reason: record.reason } : null;
+}
+
 /** The blocklist keyed by normalised name, so a mixed-case key (jeIlyfish) still matches. */
 function loadBlocklist(): Blocklist {
   if (blocklistCache) return blocklistCache;
@@ -1494,7 +1521,20 @@ function loadBlocklist(): Blocklist {
     }
     return byName;
   };
-  return (blocklistCache = { npm: index(parsed.npm, 'npm'), pypi: index(parsed.pypi, 'pypi') });
+  const lists = { npm: index(parsed.npm, 'npm'), pypi: index(parsed.pypi, 'pypi') };
+  // Added after the shipped records, so the shipped reason wins when both block.
+  const overlay = readOverlay();
+  for (const ecosystem of ['npm', 'pypi'] as const) {
+    const added = overlay?.[ecosystem];
+    if (!isRegistry(added)) continue;
+    for (const [key, record] of Object.entries(added)) {
+      const block = overlayBlock(record, key);
+      if (!block) continue;
+      const name = normalizeName(key, ecosystem);
+      lists[ecosystem].set(name, [...(lists[ecosystem].get(name) ?? []), block]);
+    }
+  }
+  return (blocklistCache = lists);
 }
 
 /** Test seam: a reader that returns the blocklist text, or null for the real file. Clears the cache. */
