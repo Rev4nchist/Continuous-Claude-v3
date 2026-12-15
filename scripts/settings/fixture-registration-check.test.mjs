@@ -98,15 +98,16 @@ test('K4 a known gap with tool_name null covers every fixture of the hook, and g
   assert.match(on.failures[0], /stale/i);
 });
 
-test('E1 end to end: the real template and the real fixtures are green; the notes are the two listed gaps and nothing else', () => {
+test('E1 end to end: the real template and the real fixtures are green; the notes are the three listed gaps and nothing else', () => {
   const r = spawnSync(process.execPath, [CLI, '--root', ROOT], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /fixtures: \d+ of \d+ matched/);
   assert.match(r.stdout, /NOTE no-haiku-enforcer\/deny-haiku-agent\.json/);
   assert.match(r.stdout, /NOTE coderabbit-guard\//);
-  assert.equal(KNOWN_GAPS.length, 2);
+  assert.match(r.stdout, /NOTE t3-advisory-guard\//);
+  assert.equal(KNOWN_GAPS.length, 3);
   const hooks = new Set(r.stdout.split('\n').filter((l) => l.startsWith('NOTE ')).map((l) => l.slice(5).split('/')[0]));
-  assert.deepEqual([...hooks].sort(), ['coderabbit-guard', 'no-haiku-enforcer']);
+  assert.deepEqual([...hooks].sort(), ['coderabbit-guard', 'no-haiku-enforcer', 't3-advisory-guard']);
 });
 
 test('E2 end to end: delete one registration in a temp copy of the template and the CLI exits 1 naming the hook', () => {
