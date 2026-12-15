@@ -290,9 +290,10 @@ test('PS19: summaryFieldsOf returns Problem, Change and You will see, each the f
     change: 'Pre-pr now reads a short plain summary and prints it first.',
     youWillSee: 'A new summary line at the top of the pre-pr output.',
     impact: 'You read one line less.',
+    notIncluded: 'The fail mode and the model-written summary.',
   });
-  assert.deepEqual(summaryFieldsOf('- **Problem:** p1\n* You will see: y1\nProblem: p2\nChange:   \n'), { problem: 'p1', change: null, youWillSee: 'y1', impact: null });
-  for (const bad of [null, undefined, 7, '']) assert.deepEqual(summaryFieldsOf(bad), { problem: null, change: null, youWillSee: null, impact: null });
+  assert.deepEqual(summaryFieldsOf('- **Problem:** p1\n* You will see: y1\nProblem: p2\nChange:   \n'), { problem: 'p1', change: null, youWillSee: 'y1', impact: null, notIncluded: null });
+  for (const bad of [null, undefined, 7, '']) assert.deepEqual(summaryFieldsOf(bad), { problem: null, change: null, youWillSee: null, impact: null, notIncluded: null });
   assert.equal(summaryFieldsOf(textOf(FIELDS('abc1234'))).change, changeOf(textOf(FIELDS('abc1234'))), 'one parser: the Change equals changeOf');
 });
 

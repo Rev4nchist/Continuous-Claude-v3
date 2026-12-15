@@ -1220,7 +1220,13 @@ function runApply(o) {
   console.log(`pr-checkpoint: PR #${o['--apply']} labelled ${record.label} and marked ready.`);
 }
 
-function runRecommend(o) {
+/** The plain block above the review question (card land-tap-plain-description): HIGH and CRITICAL PRs only. A dynamic import: ship-ask.mjs reaches this file through cr-paid.mjs. */
+async function blockOf(result) {
+  if (!['HIGH', 'CRITICAL'].includes(result.auto?.band) || typeof result.head !== 'string') return [];
+  try { return (await import('./ship-ask.mjs')).reviewBlockFor(result.head); } catch { return []; }
+}
+
+async function runRecommend(o) {
   const pr = o['--pr'] === undefined ? null : Number(o['--pr']);
   // The ledger step (an offer, a miss, a use of a tap) is refused for a fixture run outside test mode, even with the ledger flag off in the fixture config.
   // It comes BEFORE the facts are read: the probe inside inputsOf can post a comment, and a refused run must post nothing.
@@ -1229,7 +1235,8 @@ function runRecommend(o) {
   const { facts, policy } = inputsOf(o, defaultStateDir(), o['--probe'] === true && o['--json'] === true);
   const result = recommend(facts, policy);
   const asks = o['--json'] && pr !== null && !o['--no-ledger'] && ledgerOn(policy);
-  const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null }) : null;
+  const block = asks ? await blockOf(result) : [];
+  const ledger = asks ? ledgerStep({ pr, repo: o['--repo'], result, slotLine: slotText(result.capacity, clockMs(facts)), askAnyway: o['--ask-anyway'] === true, now: clockMs(facts), repickSince: o['--repick-since'] ?? null, block }) : null;
   console.log(o['--json'] ? JSON.stringify(ledger ? { ...result, ledger } : result) : renderText(result));
 }
 
@@ -1245,7 +1252,7 @@ function main() {
     if (o['--drop-taps'] === true) runDrop(o);
     else if (o['--apply'] !== undefined) runApply(o);
     else if (o['--confirm'] !== undefined) runConfirm(o);
-    else runRecommend(o);
+    else runRecommend(o).catch((e) => { console.error(e?.stack ?? String(e)); process.exitCode = 1; });
   } catch (err) {
     console.error(`pr-checkpoint: could not determine (${String(err.message).split('\n')[0]})`);
     process.exit(3);

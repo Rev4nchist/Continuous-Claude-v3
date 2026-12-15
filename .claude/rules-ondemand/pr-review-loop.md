@@ -69,6 +69,9 @@ name an event that runs it, or give `na` with the reason.
 0. Write the plain summary first. Save it as `.claude/cache/pre-pr/summary.md`, one label per line: `Branch`,
    `Head` (the head sha), `Base`, `Problem`, `Change`, `You will see`, `Risk` (starts with Low, Medium or High)
    and `Not included`. Write each as a plain line like `Problem: <one sentence>`, with no bullet and no bold.
+   `You will see` shows in the Land and review questions as "How you use it": say what Dave does or sees after the change.
+   `Not included` shows as "What it does not do": name what this PR leaves out. Write no band, mergeable or open-thread
+   fact in any line: the question withholds a line that holds one. Write `none` only when nothing is left out.
    Use 80 words or fewer in all, and 20 words or fewer in a sentence. Name only files in the
    diff. Mark a reason that is not in the diff or from Dave with `[inferred]`. Use plain words, no harness terms.
    Paste the same text to Dave in chat as plain text, then start pre-pr in the background. An older Head is fine: pre-pr

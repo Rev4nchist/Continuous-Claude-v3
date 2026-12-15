@@ -262,15 +262,55 @@ function summaryLine(text) {
   return poses ? WITHHELD : clipPoints(t, SUMMARY_MAX);
 }
 
+// Card land-tap-plain-description. A builder row that states a machine fact (band, mergeable, open thread) is withheld: the State line is the only place for them.
+const MACHINE_FACT = /\bband\b|\bmergeable\b|\bopen threads?\b/i;
+/** summaryLine, and a row that holds a machine fact reads WITHHELD (it adds no line). */
+function builderLine(text) {
+  const line = summaryLine(text);
+  return line && line !== WITHHELD && MACHINE_FACT.test(plainOf(text)) ? WITHHELD : line;
+}
+/** Not included: n/a, tbd and a dash read "not written"; "none" reads "nothing named."; any other text is a builder row. */
+function notIncludedLine(text) {
+  const t = plainOf(text);
+  if (!t) return null;
+  if (/^(?:n\/a|tbd|-)$/i.test(t)) return 'not written';
+  if (/^none\.?$/i.test(t)) return 'nothing named.';
+  return builderLine(text);
+}
+const LAND_ROWS = [['Why', 'problem'], ['What it does', 'change'], ['How you use it', 'youWillSee'], ['Impact', 'impact'], ['What it does not do', 'notIncluded']];
+const PICK_ROWS = LAND_ROWS.filter(([, key]) => key !== 'impact');
+/** The line that takes the Why place when the checked summary is older than the head: written at sha7, N later commits. */
+const staleMarker = (s) => `Description written at ${String(s.at).slice(0, 7)}; ${s.later} later ${s.later === 1 ? 'commit is' : 'commits are'} not in it.`;
+/** The rows of the plain block, one line each, in order. A row with no text is not there. A stale summary puts the marker where Why was. */
+function blockRows(summary, stale, keys) {
+  const rows = keys.map(([label, key]) => {
+    const text = key === 'notIncluded' ? notIncludedLine(summary?.[key]) : builderLine(summary?.[key]);
+    return text ? `${label}: ${text}` : null;
+  });
+  if (stale) rows[0] = staleMarker(stale);
+  return rows.filter(Boolean);
+}
+
 /**
- * The description lines of the Land question: Why, What it does, then Impact or You will see. Impact takes the third slot when the summary has it
- * (card land-screen-band-suggestions). With no field at all: the one NO_SUMMARY line.
+ * The description lines of the Land question: Why, What it does, How you use it, Impact, What it does not do (card land-tap-plain-description).
+ * At most five lines, so the State line and the last line make seven. With no field at all: the one NO_SUMMARY line.
  */
-function describeLines(summary) {
-  const third = summaryLine(summary?.impact) ? ['Impact', summary.impact] : ['You will see', summary?.youWillSee];
-  const rows = [['Why', summary?.problem], ['What it does', summary?.change], third];
-  const lines = rows.map(([label, text]) => [label, summaryLine(text)]).filter(([, text]) => text).map(([label, text]) => `${label}: ${text}`);
+function describeLines(summary, stale) {
+  const lines = blockRows(summary, stale, LAND_ROWS);
   return lines.length > 0 ? lines : [NO_SUMMARY];
+}
+
+/** The four rows of the review-pick question (Why, What it does, How you use it, What it does not do), or none when no summary was read. */
+export function reviewBlockLines(summary, stale) {
+  return blockRows(summary, stale, PICK_ROWS);
+}
+
+/** reviewBlockLines for a PR head, read from the checked pre-pr summary of this repo's checkouts. Never throws: any error is no block. */
+export function reviewBlockFor(prHead) {
+  try {
+    const { summary, summaryStale } = summaryOf(prHead);
+    return reviewBlockLines(summary, summaryStale);
+  } catch { return []; }
 }
 
 // A file name goes on the State line only when it is made of plain path characters. The PR author picks file names (.githooks/** is a forced-HIGH path),
@@ -347,10 +387,10 @@ export function suggestionsOf(results) {
 export function landSpec(d) {
   const state = d.ready ? 'READY' : 'NOT READY';
   const review = d.pathway ? `review ${d.pathway}${d.by ? `, recorded by ${d.by}` : ''}` : 'no review recorded';
-  // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 5 lines.
+  // The description first, then the machine facts on one line that starts with "State:", then one last line: every blocker (never cut) or the suggestions. At most 7 lines.
   const blockers = [].concat(d.reasons ?? []).map(plainOf).filter(Boolean);
   const lines = [
-    ...describeLines(d.summary),
+    ...describeLines(d.summary, d.summaryStale),
     `State: PR #${d.pr} is ${state} at ${String(d.head).slice(0, 7)}: mergeable ${d.mergeable ?? 'unknown'}, ${plural(d.unresolved ?? 0, 'open thread')}. ${bandText(d.band)} Review: ${review}.`,
     d.ready ? suggestionLine(d.suggestions) : `Not ready: ${blockers.length ? blockers.join('; ') : 'no reason given'}.`,
   ];
@@ -518,13 +558,44 @@ function checkoutRoots() {
   return [here, ...listed].filter((root) => { const k = path.resolve(root).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
-/** { problem, change, youWillSee } of the checked pre-pr summary whose stamp binds to prHead, or null. Never throws: any read error is null. */
+/** { summary, summaryStale } for a PR head: the bound summary, else the older checked summary with its marker (card land-tap-plain-description), else summary null. */
+function summaryOf(prHead) {
+  const bound = readSummaryFor(prHead);
+  if (bound) return { summary: bound };
+  const old = readStaleSummaryFor(prHead);
+  return old ? { summary: old.fields, summaryStale: { at: old.at, later: old.later } } : { summary: null };
+}
+
+/** { problem, change, youWillSee, impact, notIncluded } of the checked pre-pr summary whose stamp binds to prHead, or null. Never throws: any read error is null. */
 function readSummaryFor(prHead) {
   try {
     for (const root of checkoutRoots()) {
       const stamp = readStamp(root);
       const text = checkedSummaryText(stamp, root);
       if (text && bindsTo(stamp.head, prHead, root)) return summaryFieldsOf(text);
+    }
+  } catch { /* the question shows the NO_SUMMARY line */ }
+  return null;
+}
+
+/**
+ * A checked summary that is older than prHead: { fields, at, later }, or null. `at` is the head the summary was checked at. `later` counts the commits after it that
+ * are not merges and not on main (the same set bindsTo refuses). Only when the stamp head is an ancestor of prHead and later is 1 or more; any other case, and any
+ * read or git error, is null (the question then shows NO_SUMMARY, as before). The suggestions never read a stale stamp.
+ */
+function readStaleSummaryFor(prHead) {
+  try {
+    const to = String(prHead ?? '').toLowerCase();
+    if (!SHA.test(to)) return null;
+    for (const root of checkoutRoots()) {
+      const stamp = readStamp(root);
+      const text = checkedSummaryText(stamp, root);
+      const from = String(stamp?.head ?? '').toLowerCase();
+      if (!text || !SHA.test(from) || bindsTo(from, to, root)) continue;
+      const main = ['refs/remotes/fork/main', 'refs/heads/main'].find((ref) => gitOk(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root));
+      if (!main || !gitOk(['merge-base', '--is-ancestor', from, to], root)) continue;
+      const later = Number.parseInt(gitText(['rev-list', '--no-merges', '--count', `${from}..${to}`, `^${main}`], root) ?? '', 10);
+      if (Number.isInteger(later) && later > 0) return { fields: summaryFieldsOf(text), at: from, later };
     }
   } catch { /* the question shows the NO_SUMMARY line */ }
   return null;
@@ -758,7 +829,7 @@ export function gatherLand({ pr, repo }, env = process.env) {
   const labelNames = (s.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean);
   const band = repoName === DEFAULT_REPO && isCcv3Folder() ? readBandFor(s.head, labelNames) : null;
   const suggestions = repoName === DEFAULT_REPO ? readSuggestionsFor(s.head) : null;
-  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, summary: readSummaryFor(s.head), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
+  return { pr, head: s.head, ready: s.ready === true, reasons: s.reasons ?? [], mergeable: s.mergeable_state, unresolved: s.unresolved, isDraft: s.isDraft === true, prState: s.prState, pathway: mine?.pathway ?? PATHWAY_OF_LABEL[label] ?? null, by: mine?.decided_by ?? null, ...summaryOf(s.head), band, suggestions, pickLand, ...(repoName === DEFAULT_REPO ? {} : { repo: repoName }) };
 }
 
 function readJson(file) {

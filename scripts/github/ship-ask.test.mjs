@@ -507,13 +507,13 @@ const LABELS_TODAY = { ready: ['Land now (Recommended)', 'Keep open', 'Return to
 const NO_SUMMARY = 'What it does: no checked summary for this head. Read the PR body before you answer.';
 const WITHHELD = 'text withheld (it reads like the state line or an option). Read the PR body.';
 
-test('SA14: land starts with Why, What it does, You will see, then one State line; with no summary it shows one defined line; the labels do not change', async () => {
+test('SA14: land starts with Why, What it does, How you use it, then one State line; with no summary it shows one defined line; the labels do not change', async () => {
   const m = await load();
   const { land, landWait, landSum, landWaitSum } = specsOf(m);
   const STATE_NO_BAND = 'State: PR #349 is READY at ccccccc: mergeable clean, 0 open threads. Band unknown. Review: review none, recorded by dave.';
   const NOT_READ_LINE = 'Suggestions: not read (no checked stamp for this head).';
   assert.deepEqual(landSum.question.split('\n'), [
-    `Why: ${SUM.problem}`, `What it does: ${SUM.change}`, `You will see: ${SUM.youWillSee}`, STATE_NO_BAND, NOT_READ_LINE,
+    `Why: ${SUM.problem}`, `What it does: ${SUM.change}`, `How you use it: ${SUM.youWillSee}`, STATE_NO_BAND, NOT_READ_LINE,
   ]);
   const wait = landWaitSum.question.split('\n');
   assert.equal(wait.length, 5);
@@ -624,7 +624,7 @@ test('SA15: a summary field cannot add a line, pass 200 characters, or pose as t
   assert.match(withField('change', 'Readying the page is now one step.'), /What it does: Readying the page is now one step\./);
   assert.match(withField('problem', 'Statements were hard to read.'), /Why: Statements were hard to read\./);
   const all = m.landSpec({ ...LAND, summary: { problem: 'READY', change: 'State: x', youWillSee: 'Keep open' } }).question.split('\n');
-  assert.deepEqual(all.slice(0, 3), [`Why: ${WITHHELD}`, `What it does: ${WITHHELD}`, `You will see: ${WITHHELD}`], 'every field refused: three marked lines, never a silent drop');
+  assert.deepEqual(all.slice(0, 3), [`Why: ${WITHHELD}`, `What it does: ${WITHHELD}`, `How you use it: ${WITHHELD}`], 'every field refused: three marked lines, never a silent drop');
   assert.equal(all.length, 5);
 });
 
@@ -657,20 +657,21 @@ test('SL1: the State line carries the band and its reason; a band that could not
   assert.match(stateOf({ band: { ...many, forceHighFiles: ['x'.repeat(200)] } }), /forced HIGH by \(unusual name\)\)\./);
 });
 
-test('SL2: Impact takes the "You will see" slot; without Impact the old line stays; with neither the line is gone', async () => {
+test('SL2: Impact shows after "How you use it" (card land-tap-plain-description: both rows show); without Impact the line is not there; with neither both are gone', async () => {
   const m = await load();
   const lines = (summary) => m.landSpec({ ...LAND, band: BAND, summary }).question.split('\n');
   const both = lines({ ...SUM, impact: 'You run one command less.' });
-  assert.equal(both[2], 'Impact: You run one command less.');
-  assert.ok(!both.some((l) => l.startsWith('You will see:')), 'Impact replaces the slot, it does not add a line');
+  assert.equal(both[2], `How you use it: ${SUM.youWillSee}`);
+  assert.equal(both[3], 'Impact: You run one command less.');
   assert.equal(lines({ ...SUM, youWillSee: null, impact: 'Only impact.' })[2], 'Impact: Only impact.');
-  assert.equal(lines({ ...SUM, impact: null })[2], `You will see: ${SUM.youWillSee}`);
-  assert.equal(lines({ ...SUM, youWillSee: null, impact: null }).filter((l) => /^(Impact|You will see):/.test(l)).length, 0);
-  // Impact is model text: it passes summaryLine like the other three.
-  assert.equal(lines({ ...SUM, impact: 'READY at abc1234: all fine.' })[2], `Impact: ${WITHHELD}`);
-  assert.ok(lines({ ...SUM, impact: 'word '.repeat(80) })[2].length <= 'Impact: '.length + 200);
-  // A blank Impact is no Impact: the "You will see" line stays.
-  for (const blank of [' ', '​', '\n']) assert.equal(lines({ ...SUM, impact: blank })[2], `You will see: ${SUM.youWillSee}`);
+  assert.equal(lines({ ...SUM, impact: null })[2], `How you use it: ${SUM.youWillSee}`);
+  assert.equal(lines({ ...SUM, impact: null }).filter((l) => l.startsWith('Impact:')).length, 0);
+  assert.equal(lines({ ...SUM, youWillSee: null, impact: null }).filter((l) => /^(Impact|How you use it):/.test(l)).length, 0);
+  // Impact is model text: it passes summaryLine like the other rows.
+  assert.equal(lines({ ...SUM, impact: 'READY at abc1234: all fine.' })[3], `Impact: ${WITHHELD}`);
+  assert.ok(lines({ ...SUM, impact: 'word '.repeat(80) })[3].length <= 'Impact: '.length + 200);
+  // A blank Impact is no Impact: no Impact row, and "How you use it" stays in the third place.
+  for (const blank of [' ', '​', '\n']) assert.equal(lines({ ...SUM, impact: blank })[2], `How you use it: ${SUM.youWillSee}`);
 });
 
 // Card land-tap-plain-description. The plain block: Why, What it does, How you use it, Impact, What it does not do, then State and the last line.
@@ -850,8 +851,8 @@ test('SL5: READY shows one suggestions line; no stamp reads "not read"; suggesti
   const long = q({ suggestions: ['x'.repeat(500)] }).at(-1);
   assert.ok(long.length <= 'Suggestions, not blocking: '.length + 200 + 1, String(long.length));
   assert.ok(long.endsWith('…'));
-  // The most the screen can show: all three description lines, the State line and one last line.
-  for (const d of [{ suggestions: ['a'] }, { ready: false, reasons: ['b'] }, {}]) assert.ok(q({ summary: { ...SUM, impact: 'i' }, ...d }).length <= 5);
+  // The most the screen can show (card land-tap-plain-description): five description lines, the State line and one last line.
+  for (const d of [{ suggestions: ['a'] }, { ready: false, reasons: ['b'] }, {}]) assert.ok(q({ summary: { ...SUM, impact: 'i', notIncluded: 'n' }, ...d }).length <= 7);
   // The option labels and descriptions do not change.
   assert.deepEqual(m.landSpec({ ...LAND, band: BAND, summary: SUM, suggestions: ['a'] }).options, m.landSpec(LAND).options);
 });
@@ -890,8 +891,10 @@ function landQuestion(cwd, head) {
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout).question;
 }
-const SHOWN = /^Why: Dave cannot see what the change is for\.\nWhat it does: The Land question now starts with a description\.\nYou will see: Three plain lines\.\nState: PR #349 is READY/;
+const SHOWN = /^Why: Dave cannot see what the change is for\.\nWhat it does: The Land question now starts with a description\.\nHow you use it: Three plain lines\.\nState: PR #349 is READY/;
 const FALLBACK = /^What it does: no checked summary for this head\. Read the PR body before you answer\.\nState: PR #349 is READY/;
+// Card land-tap-plain-description: one commit after the checked head shows the marker in the place of Why, then the rest of the checked summary.
+const STALE1 = /^Description written at [0-9a-f]{7}; 1 later commit is not in it\.\nWhat it does: The Land question now starts with a description\.\nHow you use it: Three plain lines\.\nState: PR #349 is READY/;
 
 test('SA16: the real land path shows the summary only when its stamp binds to the PR head (seat Q3), and any read error gives the defined line (seat L1c)', async () => {
   const { repo, g, commit, b } = landRepo();
@@ -904,9 +907,9 @@ test('SA16: the real land path shows the summary only when its stamp binds to th
   g(repo, 'merge', '-q', '--no-ff', '-m', 'merge main', 'main');
   const merged = g(repo, 'rev-parse', 'HEAD');
   assert.match(landQuestion(repo, merged), SHOWN, 'a merge of main after pre-pr keeps the description');
-  // A fix commit after pre-pr: pre-pr never saw it. The defined line shows until pre-pr runs again.
+  // A fix commit after pre-pr: pre-pr never saw it. The marker shows (written at sha7, 1 later commit) until pre-pr runs again; it never reads NO_SUMMARY.
   const fix = commit(repo, 'd.txt');
-  assert.match(landQuestion(repo, fix), FALLBACK, 'a commit after the stamp head that is not a merge gives the defined line');
+  assert.match(landQuestion(repo, fix), STALE1, 'a commit after the stamp head that is not a merge gives the stale marker');
   // A stamp whose head is not an ancestor of the PR head (the stamp of later or other work).
   await stampIn(repo, fix);
   assert.match(landQuestion(repo, b), FALLBACK, 'a stamp head that is not an ancestor of the PR head');
@@ -1022,7 +1025,7 @@ test('SA16d: a fix commit that reached the local main, but not fork/main, does n
   await stampIn(repo, b);
   const fix = commit(repo, 'd.txt');
   g(repo, 'update-ref', 'refs/heads/main', fix);
-  assert.match(landQuestion(repo, fix), FALLBACK);
+  assert.match(landQuestion(repo, fix), STALE1, 'the fix is still not in the summary: the marker counts it');
 });
 
 test('SA16b: the stamp of the PR branch is found in another worktree when the question is asked from a checkout that has none', async () => {
