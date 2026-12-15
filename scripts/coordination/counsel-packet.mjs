@@ -33,6 +33,9 @@ const CARD_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 /** The return kind of one card under the chosen lens. */
 const kindOfCard = (card, choice) => KIND[choice.lens === 'Suggested' ? (card.lens ?? 'Code and tests') : choice.lens] ?? 'redteam';
 
+/** The text for the listed-id scan: the card's own head is a placeholder (its digit runs are not ids; the packet keeps the real head). Every other hex word reaches the scan. */
+const forScan = (text, heads = []) => heads.reduce((t, h) => (h ? t.split(h).join('HEXHEAD') : t), String(text));
+
 const posix = (p) => p.replaceAll('\\', '/');
 
 /** { date, hhmm } of an instant in Central time. */
@@ -121,6 +124,23 @@ export async function buildPacket(choice, deps) {
     c.lens ??= lensFor(c.files, c.band);
     cards.push(c);
   }
+  // A card whose own text or diff hits a listed-id scan is dropped, with a printed line; the others still build.
+  const dropped = [];
+  const live = [];
+  const cardScratch = mkdtempSync(path.join(tmpdir(), 'counsel-card-'));
+  try {
+    for (const c of cards) {
+      const proseFile = path.join(cardScratch, `${c.id}.prose.txt`);
+      const diffFile = path.join(cardScratch, `${c.id}.diff.txt`);
+      writeFileSync(proseFile, forScan(`${cardSection(c, choice.depth, { riskOnly: false }).prose}\n${c.evidence ?? ''}`, [c.head]));
+      writeFileSync(diffFile, c.diff || '(no diff)');
+      if ((await deps.scanListed(proseFile, { gateOnly: false })) !== 0) dropped.push({ id: c.id, reason: 'listed-id scan hit in its text' });
+      else if ((await deps.scanListed(diffFile, { gateOnly: true })) !== 0) dropped.push({ id: c.id, reason: 'listed-id scan hit in its diff' });
+      else live.push(c);
+    }
+  } finally { rmSync(cardScratch, { recursive: true, force: true }); }
+  if (!live.length) return fail(`no card left, every card was dropped: ${dropped.map((d) => `${d.id} (${d.reason})`).join('; ')}`);
+  cards.splice(0, cards.length, ...live);
   const { date, hhmm, label } = central(deps.now);
   const nameFor = (slug) => `${date}-counsel-${hhmm}-${slugOf(slug)}-packet.md`;
   const cap = deps.capBytes;
@@ -152,7 +172,7 @@ export async function buildPacket(choice, deps) {
       const proseFile = path.join(scratch, `${p.name}.prose.txt`);
       const diffFile = path.join(scratch, `${p.name}.diff.txt`);
       const allFile = path.join(scratch, `${p.name}.all.txt`);
-      writeFileSync(proseFile, p.prose);
+      writeFileSync(proseFile, forScan(p.prose, p.cards.map((c) => c.head)));
       writeFileSync(diffFile, p.diff || '(no diff)');
       writeFileSync(allFile, p.text);
       if ((await deps.scanListed(proseFile, { gateOnly: false })) !== 0) return fail(`listed-id scan hit in the prose of ${p.name}: no packet written`);
@@ -168,7 +188,7 @@ export async function buildPacket(choice, deps) {
       const file = path.join(deps.outDir, p.name);
       writeFileSync(file, p.text, { flag: 'wx' });
       files.push(file);
-      rows.push({ at: deps.now.toISOString(), state: 'prepared', packet: p.name, cards: p.cards.map((c) => c.id), heads: Object.fromEntries(p.cards.map((c) => [c.id, c.head])), lens: choice.lens, kind: KIND[choice.lens] ?? 'suggested', depth: choice.depth, bytes: Buffer.byteLength(p.text), scans: { listed: 'clean', secret: 'clean' } });
+      rows.push({ at: deps.now.toISOString(), state: 'prepared', packet: p.name, cards: p.cards.map((c) => c.id), heads: Object.fromEntries(p.cards.map((c) => [c.id, c.head])), lens: choice.lens, kind: KIND[choice.lens] ?? 'suggested', depth: choice.depth, bytes: Buffer.byteLength(p.text), scans: { listed: 'clean', secret: 'clean' }, dropped: dropped.map((d) => d.id) });
     }
     mkdirSync(path.dirname(deps.sendsFile), { recursive: true });
     appendFileSync(deps.sendsFile, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
@@ -176,8 +196,8 @@ export async function buildPacket(choice, deps) {
     undo();
     return fail(e.code === 'EEXIST' ? 'packet name exists: a packet of this call was removed' : `write failed, packets of this call removed: ${e.message}`);
   }
-  const pasteLines = [...files.map((f) => `Packet written: ${posix(f)} (${rows[files.indexOf(f)].bytes} bytes, scans clean)`), ...files.map((f) => `/counsel ${posix(f)}`)];
-  return { ok: true, files, pasteLines };
+  const pasteLines = [...dropped.map((d) => `Dropped: ${d.id} (${d.reason}); it is not in the packet`), ...files.map((f) => `Packet written: ${posix(f)} (${rows[files.indexOf(f)].bytes} bytes, scans clean)`), ...files.map((f) => `/counsel ${posix(f)}`)];
+  return { ok: true, files, pasteLines, dropped };
 }
 
 /** Turn the prepared rows of the newest build into "sent" rows. The rows of one build share their time. */
@@ -201,6 +221,17 @@ export function markSent(sendsFile, now, names = []) {
 
 const run = (cmd, args, opt = {}) => spawnSync(cmd, args, { encoding: 'utf8', cwd: REPO, ...opt });
 
+/** The result lines of a test log: counts and pass or fail words. Timing and other numbers stay out, they only add noise and can trip the listed-id scan. */
+export function evidenceExcerpt(text) {
+  const noTiming = (l) => l.replace(/\s*\[?\b\d+(?:\.\d+)?\s*ms\]?/gi, '').trimEnd();
+  const lines = String(text).split('\n').filter((l) => !/duration/i.test(l));
+  const counts = lines.filter((l) => /^\s*#\s*(tests|pass|fail|skipped|todo|cancelled)\b/i.test(l));
+  const fails = lines.filter((l) => !counts.includes(l) && (/^\s*not ok\b/.test(l) || /\b(FAIL|FAILED|failed)\b/.test(l)));
+  const rest = lines.filter((l) => !counts.includes(l) && !fails.includes(l) && /\b(passed|PASS|GREEN|RED)\b/.test(l));
+  // Counts and failures come first, so a long run of passing lines cannot push them out of the twelve lines.
+  return [...counts, ...fails, ...rest].slice(0, 12).map(noTiming).join('\n');
+}
+
 /** The card as the packet needs it. A card still on the fork diffs its branch head against fork/main; a card already merged is found through its merge commit on fork/main. */
 export function resolveCardIn(repo, id) {
   const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 });
@@ -221,21 +252,21 @@ export function resolveCardIn(repo, id) {
     }
   }
   if (!head || !files.length) return null;
-  const evDir = path.join(REPO, '.claudedocs', `e2e-${id}`);
+  const evDir = path.join(repo, '.claudedocs', `e2e-${id}`);
   let summary = null;
   let evidence = null;
   if (existsSync(evDir)) {
     const names = readdirSync(evDir);
     const body = names.find((n) => /pr-body\.md$/.test(n));
     if (body) summary = readFileSync(path.join(evDir, body), 'utf8').split('\n\n')[0];
-    evidence = names.filter((n) => /(red|green)/i.test(n) && n.endsWith('.txt')).slice(0, 4).map((n) => `${n}:\n${readFileSync(path.join(evDir, n), 'utf8').split('\n').slice(-8).join('\n')}`).join('\n\n') || null;
+    evidence = names.filter((n) => /(red|green)/i.test(n) && n.endsWith('.txt')).slice(0, 4).map((n) => `${n}:\n${evidenceExcerpt(readFileSync(path.join(evDir, n), 'utf8'))}`).join('\n\n') || null;
   }
   return { id, head, band: 'MID', files, diff: git(['diff', range]), nameStatus: git(['diff', '--name-status', range]).trim(), summary, evidence };
 }
 
 const realResolveCard = (id) => resolveCardIn(REPO, id);
 
-const realScanListed = (file, { gateOnly }) => run(process.execPath, [path.join(HERE, 'scan-listed.mjs'), ...(gateOnly ? ['--gate-only'] : []), file]).status ?? 2;
+export const realScanListed = (file, { gateOnly }) => run(process.execPath, [path.join(HERE, 'scan-listed.mjs'), ...(gateOnly ? ['--gate-only'] : []), file]).status ?? 2;
 const realSecretScan = (file) => {
   const r = run('gitleaks', ['dir', '--no-banner', '--redact', file]);
   return r.error ? 2 : (r.status ?? 2);

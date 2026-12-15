@@ -11,6 +11,8 @@ import {
   HANDOFF_MARK,
   RESUME_MARK,
   STALE_MS,
+  afterFailed,
+  afterNoAnswer,
   askQuestion,
   canRearm,
   decide,
@@ -78,6 +80,28 @@ const save = async ($: EngineInterface, rec: CycleRecord, version: number): Prom
     // The mirror is lost; the cycle stands.
   }
   return r.version
+}
+
+const OUTCOME_LOG_LINES = 200
+
+type Outcome = 'deferred' | 'asked' | 'yes' | 'not-now' | 'no-answer' | 'throw'
+
+/**
+ * One line per step of an ask in ~/.claude/state/ctx-cycle/<session id>.log.jsonl, the newest 200 kept (findings of 12-15: two misses could not be
+ * explained because nothing recorded why no question came). Fixed words and numbers only: no question text, no session id in a line.
+ * The fs API has no append, so two copies that write at one moment can lose a line: accepted. A failed write never touches the cycle.
+ */
+const logOutcome = async ($: EngineInterface, sessionId: string, outcome: Outcome, level: number, pct: number | null, at: number): Promise<void> => {
+  try {
+    const home = await homeOf($)
+    if (home === '') return
+    const path = `${home}/.claude/state/ctx-cycle/${safeName(sessionId)}.log.jsonl`
+    const old = await $.fs.read(path).then(t => (typeof t === 'string' ? t : ''), () => '')
+    const kept = old.split('\n').filter(l => l.trim() !== '').slice(-(OUTCOME_LOG_LINES - 1))
+    await $.fs.write(path, `${[...kept, JSON.stringify({ at, outcome, level, ...(pct === null ? {} : { pct: Math.round(pct * 10) / 10 }) })].join('\n')}\n`)
+  } catch {
+    // Diagnostics only.
+  }
 }
 
 /** The guard CLI: a reject, a non-zero exit, a timeout, a missing script or unparsable output all mean deferred (fail closed). */
@@ -204,8 +228,10 @@ const onDeadlineFire = async ($: EngineInterface, sessionId: string, loadToken: 
   // A resume turn that runs is not stuck: its own end closes the cycle (live 12-14: a resume turn went on working past five minutes).
   if (phase === 'resuming' && rec.resumeTurnId !== undefined) return
   const now = await $.clock.now()
-  if (onDeadline(phase) === 'idle') await save($, { ...rec, phase: 'idle', phaseAt: now }, at.version)
-  else await failCycle($, at, phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : DEADLINE_REASON[phase], now)
+  if (onDeadline(phase) === 'idle') {
+    // An unanswered question gives its level back, so the question comes again at the next answer turn (card ctx-cycle-failed-unmute).
+    if ((await save($, afterNoAnswer(rec, now), at.version)) !== null) await logOutcome($, sessionId, 'no-answer', rec.level, null, now)
+  } else await failCycle($, at, phase === 'handoff' && rec.handoffTurnId === undefined ? NOT_STARTED_REASON : DEADLINE_REASON[phase], now)
 }
 
 const NOT_STARTED_REASON = 'the handoff turn did not start within 30 minutes of the tap; run /create_handoff yourself'
@@ -397,8 +423,11 @@ const sendResume = async ($: EngineInterface, after: Loaded, cur: CycleRecord, l
 }
 
 /** The question, drawn outside any hook. Only the exact label starts the cycle. */
-const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, askedAt: number, pct: number, tokens: number, window: number): Promise<void> => {
+const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, askedAt: number, pct: number, tokens: number, window: number, level: number): Promise<void> => {
   let answer: unknown = null
+  let threw = false
+  await logOutcome($, sessionId, 'asked', level, pct, askedAt)
+  // Dave's answer is logged only when the record still names this question (a late answer to a timed-out question is not an outcome).
   const base = `Context is at ${Math.round(pct)}% (${Math.round(tokens / 1000)}k of ${Math.round(window / 1000)}k tokens). Hand off, compact and resume now?`
   // Dave, 12-12: the work since the last compact, after today's sentence. Own try and a 400 ms limit: the question always appears, with today's text when the facts fail.
   let question = base
@@ -411,15 +440,20 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
     answer = await $.ui.ask(question, { header: HEADER, options: [YES, NOT_NOW] })
   } catch {
     answer = null
+    threw = true
   }
   const now = await $.clock.now()
   const at = await load($, sessionId)
   // A late answer to a question that timed out must not move the record of a newer one: askedAt names this question.
   if (at.rec === null || at.rec.phase !== 'asking' || at.rec.loadToken !== loadToken || at.rec.askedAt !== askedAt) return
   if (answer !== YES) {
-    await save($, { ...at.rec, phase: 'idle', phaseAt: now }, at.version)
+    // Not now, a dismissal or a failed question keep the level raised: only a question that nobody answers gives it back (the deadline).
+    if ((await save($, { ...at.rec, phase: 'idle', phaseAt: now, prevLevel: undefined }, at.version)) !== null) {
+      await logOutcome($, sessionId, threw ? 'throw' : answer === NOT_NOW ? 'not-now' : 'no-answer', level, pct, now)
+    }
     return
   }
+  await logOutcome($, sessionId, 'yes', level, pct, now)
   const moved = await save($, { ...at.rec, phase: 'handoff', phaseAt: now, tapAt: now, handoffTurns: 0, handoff: undefined, compactTries: undefined, compactAt: undefined, resumeSentAt: undefined, failReason: undefined, handoffTurnId: undefined, handoffRetried: undefined, resumeTurnId: undefined }, at.version)
   if (moved === null) return
   armDeadline($, sessionId, loadToken, 'handoff', now, now, STALE_MS)
@@ -431,15 +465,24 @@ const askNow = async ($: EngineInterface, sessionId: string, loadToken: string, 
 }
 
 /** Idle phase of a main turn: read the usage, decide, run the guard, record, then ask outside the hook. */
-const onAnswerTurn = async ($: EngineInterface, loadToken: string): Promise<void> => {
+const onAnswerTurn = async ($: EngineInterface, loadToken: string, failedBefore: boolean): Promise<void> => {
   const sessionId = await $.session.id()
   const now = await $.clock.now()
-  const at = await load($, sessionId)
-  const cur = at.rec ?? fresh(sessionId, now, loadToken)
+  let at = await load($, sessionId)
+  let cur = at.rec ?? fresh(sessionId, now, loadToken)
   if (cur.phase === 'done' && cur.loadToken === loadToken) {
     // The cycle ended on an earlier turn: back to idle, the level kept, so the re-arm rule decides the next ask.
     await save($, { ...cur, phase: 'idle', phaseAt: now }, at.version)
     return
+  }
+  if (cur.phase === 'failed' && failedBefore) {
+    // A failed cycle of an earlier turn ends here: idle, the level kept, so this turn can ask (card ctx-cycle-failed-unmute: it used to mute the mod
+    // until the next session start). A cycle that failed on THIS turn is not reset: its failure stays shown until a later turn.
+    const next = { ...afterFailed(cur, now), loadToken }
+    const saved = await save($, next, at.version)
+    if (saved === null) return
+    at = { rec: next, version: saved }
+    cur = next
   }
   if (cur.phase !== 'idle') return
   const usage = await $.session.usage()
@@ -451,12 +494,15 @@ const onAnswerTurn = async ($: EngineInterface, loadToken: string): Promise<void
     if (canRearm({ tokens, window, readAt: now, compactAt: cur.compactAt })) await save($, { ...cur, level: 0, phaseAt: now, loadToken }, at.version)
     return
   }
-  if (await runGuard($, sessionId)) return
-  const moved = await save($, { ...cur, phase: 'asking', level: d.level as AskLevel, askedAt: now, phaseAt: now, loadToken }, at.version)
+  if (await runGuard($, sessionId)) {
+    await logOutcome($, sessionId, 'deferred', d.level, d.pct, now)
+    return
+  }
+  const moved = await save($, { ...cur, phase: 'asking', level: d.level as AskLevel, prevLevel: cur.level, askedAt: now, phaseAt: now, loadToken }, at.version)
   if (moved === null) return
   armDeadline($, sessionId, loadToken, 'asking', now, now)
   $.clock.after(1, () => {
-    void askNow($, sessionId, loadToken, now, d.pct, tokens ?? 0, window).catch(() => undefined)
+    void askNow($, sessionId, loadToken, now, d.pct, tokens ?? 0, window, d.level).catch(() => undefined)
   })
 }
 
@@ -504,10 +550,12 @@ export const ctxCycle = (on: On) => {
   on('turn.complete', { reason: 'answer' }, async ($, e, next) => {
     try {
       if ((e as { agentId?: unknown }).agentId === undefined && interactive && !(await isOff($))) {
+        // A record that is already failed when the turn ends failed on an earlier turn: only that one is reset below.
+        const failedBefore = (await load($, await $.session.id())).rec?.phase === 'failed'
         // The handoff check first: a good file moves handoff to ready, so the ask below sees a phase that is not idle.
         await onHandoffTurn($, loadToken, e.turnId)
         // The turn that closes the cycle asks nothing; a later one returns done to idle.
-        if (!(await onResumeTurn($, loadToken, e.turnId))) await onAnswerTurn($, loadToken)
+        if (!(await onResumeTurn($, loadToken, e.turnId))) await onAnswerTurn($, loadToken, failedBefore)
       }
     } catch {
       // A fault here never changes the turn.
