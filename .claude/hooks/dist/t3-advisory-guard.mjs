@@ -493,7 +493,7 @@ function bootTrace(env = process.env, _bootCall) {
 if (!Object.hasOwn(process.env, "VITEST")) bootTrace(process.env, "__CCV3_HOOK_TRACE_BOOT_V1__");
 
 // src/t3-advisory-guard.ts
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
+import { appendFileSync as appendFileSync2, lstatSync, mkdirSync as mkdirSync2, readdirSync, readFileSync, realpathSync, statSync } from "fs";
 import * as nodePath from "path";
 import { homedir as homedir3 } from "os";
 import { fileURLToPath } from "url";
@@ -953,6 +953,20 @@ function decide(input, env) {
     return deny(`guard error: ${e.message.slice(0, 80)}`);
   }
 }
+function payloadKeyNames(input) {
+  if (!isRecord(input)) return { keys: [], transcriptShape: false };
+  const tp = input.transcript_path;
+  const sid = input.session_id;
+  const transcriptShape = typeof tp === "string" && typeof sid === "string" && sid !== "" && /[\\/]/.test(tp) && tp.endsWith(`${sid}.jsonl`);
+  return { keys: Object.keys(input).sort(), transcriptShape };
+}
+function logPayloadKeys(input, decision) {
+  const shape = payloadKeyNames(input);
+  const tool = isRecord(input) && typeof input.tool_name === "string" ? input.tool_name.slice(0, 80) : "";
+  const dir = nodePath.join(homedir3(), ".claude", "logs");
+  mkdirSync2(dir, { recursive: true });
+  appendFileSync2(nodePath.join(dir, "t3-payload-keys.jsonl"), JSON.stringify({ ts: (/* @__PURE__ */ new Date()).toISOString(), hook: HOOK, tool, decision, ...shape }) + "\n");
+}
 function denyOutput(reason) {
   return JSON.stringify({
     hookSpecificOutput: {
@@ -971,6 +985,10 @@ function main() {
     return;
   }
   const d = decide(input, { primary: nodePath.join(homedir3(), "continuous-claude") });
+  try {
+    logPayloadKeys(input, d.allow ? "allow" : "deny");
+  } catch {
+  }
   if (!d.allow) {
     try {
       logGuardDecision(HOOK, input, "deny", d.reason);
@@ -1006,5 +1024,6 @@ export {
   decide,
   dispositionFilled,
   hasBannedSegment,
-  isEditableBrief
+  isEditableBrief,
+  payloadKeyNames
 };

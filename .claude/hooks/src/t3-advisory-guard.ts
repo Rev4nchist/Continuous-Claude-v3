@@ -55,7 +55,7 @@
  * Files under scripts/ and .claude/rules-ondemand/ name past PR numbers and stay readable: no extra folder is denied (seat ruling R2,
  * 2026-12-14). The eval sets, the answer keys, opc/.venv and env files stay denied.
  */
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
+import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
 import * as nodePath from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
@@ -606,6 +606,26 @@ export function decide(input: GuardInput, env: GuardEnv): Decision {
   }
 }
 
+/**
+ * Round 3 probe (card t3-guard-send-flow): which keys does a T3 payload carry? Key NAMES only, never a value.
+ * The one derived fact is whether transcript_path ends with <session_id>.jsonl, so the next build can trust that shape.
+ */
+export function payloadKeyNames(input: unknown): { keys: string[]; transcriptShape: boolean } {
+  if (!isRecord(input)) return { keys: [], transcriptShape: false };
+  const tp = input.transcript_path;
+  const sid = input.session_id;
+  const transcriptShape = typeof tp === 'string' && typeof sid === 'string' && sid !== '' && /[\\/]/.test(tp) && tp.endsWith(`${sid}.jsonl`);
+  return { keys: Object.keys(input).sort(), transcriptShape };
+}
+
+function logPayloadKeys(input: unknown, decision: 'allow' | 'deny'): void {
+  const shape = payloadKeyNames(input);
+  const tool = isRecord(input) && typeof input.tool_name === 'string' ? input.tool_name.slice(0, 80) : '';
+  const dir = nodePath.join(homedir(), '.claude', 'logs');
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(nodePath.join(dir, 't3-payload-keys.jsonl'), JSON.stringify({ ts: new Date().toISOString(), hook: HOOK, tool, decision, ...shape }) + '\n');
+}
+
 function denyOutput(reason: string): string {
   return JSON.stringify({
     hookSpecificOutput: {
@@ -625,6 +645,7 @@ function main(): void {
     return;
   }
   const d = decide(input, { primary: nodePath.join(homedir(), 'continuous-claude') });
+  try { logPayloadKeys(input, d.allow ? 'allow' : 'deny'); } catch { /* the log never blocks */ }
   if (!d.allow) {
     try { logGuardDecision(HOOK, input as never, 'deny', d.reason); } catch { /* the log never blocks */ }
     console.log(denyOutput(d.reason));

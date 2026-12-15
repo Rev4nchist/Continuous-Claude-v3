@@ -23,7 +23,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 
-import { decide, AGENT_TYPES, ANSWER_KEY_PATHS, SKILL_NAMES, type GuardInput } from '../t3-advisory-guard.js';
+import { decide, payloadKeyNames, AGENT_TYPES, ANSWER_KEY_PATHS, SKILL_NAMES, type GuardInput } from '../t3-advisory-guard.js';
 import { isApproved } from '../../../../scripts/coordination/brief-header.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1201,5 +1201,22 @@ describe('K1 round 3 counsel fixes', () => {
   ])('denies %s into a transcript folder, for the seat and for a child', (_label, make) => {
     expect(allowed(make())).toBe(false);
     expect(allowed(asChild(make()))).toBe(false);
+  });
+});
+
+describe('L1 payload key names (round 3 probe: does a T3 payload carry transcript_path?)', () => {
+  it('lists key names only, sorted, never a value', () => {
+    const r = payloadKeyNames({ tool_name: 'Read', tool_input: { file_path: 'SECRET' }, session_id: 's1', cwd: 'C:/x' });
+    expect(r.keys).toEqual(['cwd', 'session_id', 'tool_input', 'tool_name']);
+    expect(JSON.stringify(r)).not.toContain('SECRET');
+  });
+  it('transcriptShape is true only when transcript_path ends with <session_id>.jsonl', () => {
+    expect(payloadKeyNames({ session_id: 'abc', transcript_path: 'C:/p/abc.jsonl' }).transcriptShape).toBe(true);
+    expect(payloadKeyNames({ session_id: 'abc', transcript_path: 'C:/p/other.jsonl' }).transcriptShape).toBe(false);
+    expect(payloadKeyNames({ session_id: 'abc' }).transcriptShape).toBe(false);
+  });
+  it('a payload that is not an object gives no keys', () => {
+    expect(payloadKeyNames(null)).toEqual({ keys: [], transcriptShape: false });
+    expect(payloadKeyNames('x')).toEqual({ keys: [], transcriptShape: false });
   });
 });
