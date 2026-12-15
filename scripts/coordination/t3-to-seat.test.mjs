@@ -211,7 +211,7 @@ describe('old approvals', () => {
   it('leaves pending, headerless, two-review-line and summary files and non-md files byte for byte', () => {
     const d = make({
       'p.md': brief('Dave-Reviewed: pending'),
-      'none.md': '# Body only\nDave-Reviewed: yes\n',
+      'none.md': 'Kind: x\n\nDave-Reviewed: yes\n',
       'two.md': 'Kind: x\nDave-Reviewed: yes\nDave-Reviewed: pending\n\nbody\n',
       'x-summary.md': 'one line\n',
       'x-summary2.md': 'Dave-Reviewed: yes\n',

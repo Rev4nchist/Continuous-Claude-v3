@@ -31,7 +31,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireDep } from '../lib/resolve-deps.mjs';
 import { countListed, readIdList } from './board-mask.mjs';
-import { isApproved } from './brief-header.mjs';
+import { isApproved, reviewLines } from './brief-header.mjs';
 import { repoPath } from './canon-home.mjs';
 import { DEFAULT_BOARD, resolveBoard } from './lane-board.mjs';
 import { assertScratchUrl } from './scratch-db.mjs';
@@ -141,7 +141,12 @@ export function assertNoListedId(primary, texts, read = readIdList) {
  * the body does not count. The message names no text of the brief.
  */
 export function assertDaveReviewed(text) {
-  if (!isApproved(text)) stop(1, 'REFUSED: the brief header must hold exactly one line "Dave-Reviewed: yes"; nothing sent');
+  if (isApproved(text)) return;
+  const lines = reviewLines(text);
+  if (lines.length === 1 && /^Dave-Reviewed: old-approval[ \t]*$/.test(lines[0])) {
+    stop(1, 'REFUSED: this brief was approved under the old rule; Dave re-approves it by hand (change old-approval to yes); nothing sent');
+  }
+  stop(1, 'REFUSED: the brief header must hold exactly one line "Dave-Reviewed: yes"; nothing sent');
 }
 
 /**
