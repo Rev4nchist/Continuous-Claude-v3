@@ -1042,3 +1042,66 @@ describe('G3 an Edit is checked on the text the Edit tool writes (aegis 2026-12-
     expect(edit('g3-h.md', 'Kind: plan\r\nDave-Reviewed: pending\r\n\r\nbody\r\n', 'pending\n\nbody', 'pending\n\ntext')).toBe(true);
   });
 });
+
+// ---------- card t3-guard-hardening: critic C1 to C3 and the latent aegis rows on t3-guard-send-flow head a187bfeb ----------
+
+describe('H1 guard hardening', () => {
+  const file = (name: string) => path.join(adv, name);
+  const W = (name: string, content: string) => tool('Write', { file_path: file(name), content });
+  const e2e = (...parts: string[]) => path.join(primary, '.claudedocs', ...parts);
+  beforeAll(() => {
+    fs.writeFileSync(file('h1-pending.md'), 'Kind: plan\nDave-Reviewed: pending\n\nbody\n');
+    fs.writeFileSync(file('h1-cr-body.md'), 'Kind: plan\nDave-Reviewed: pending\n\nbody\n');
+  });
+
+  // C3: a Write with a lone CR can hide a review line or a filled disposition from a parser that splits on LF only.
+  it.each([
+    ['a yes line behind a lone CR in the header', 'Kind: plan\rDave-Reviewed: yes\n\nbody\n'],
+    ['a pending line and a yes line joined by a lone CR', 'Kind: plan\nDave-Reviewed: pending\rDave-Reviewed: yes\n\nbody\n'],
+  ])('C3 denies a new brief with %s', (_label, content) => {
+    expect(allowed(W('h1-c3-new.md', content))).toBe(false);
+  });
+  it('C3 denies a Write over a pending brief that hides a filled Seat Disposition behind a lone CR', () => {
+    expect(allowed(W('h1-pending.md', 'Kind: plan\nDave-Reviewed: pending\n\nbody\n\n## Seat Disposition\rGO\n'))).toBe(false);
+  });
+  it('C3 reads a lone CR as a line end, as the sender does', () => {
+    expect(isApproved('Kind: plan\rDave-Reviewed: yes\n\nbody\n')).toBe(true);
+  });
+
+  // C2: a new brief with no review line can never change again and never sends. Refuse it at creation.
+  it.each([
+    ['empty content', ''],
+    ['a title above the header and no review line', '# T\n\nKind: plan\n\nbody\n'],
+    ['a leading blank line', '\nKind: plan\nDave-Reviewed: pending\n\nbody\n'],
+    ['a header with no review line', 'Kind: plan\nTarget: x\n\nbody\n'],
+  ])('C2 denies a new non-summary file with %s', (_label, content) => {
+    expect(allowed(W('h1-c2-new.md', content))).toBe(false);
+  });
+  it('C2 still allows a new pending brief and a new summary file', () => {
+    expect(allowed(W('h1-ok-new.md', 'Kind: plan\nDave-Reviewed: pending\n\nbody\n'))).toBe(true);
+    expect(allowed(W('h1-ok-new-summary.md', 'one line\n'))).toBe(true);
+  });
+
+  // nit: a new summary file may not hold a review line below a blank line either.
+  it('denies a new summary file that holds a review line in its body', () => {
+    expect(allowed(W('h1-new-summary.md', 'one line\n\nDave-Reviewed: yes\n'))).toBe(false);
+  });
+
+  // C1: the lone-CR Edit rule must have a row that fails without it. Header valid and pending, the CR only in the body.
+  it('C1 denies an Edit of a pending brief whose body holds a lone CR, and allows the same Edit without it', () => {
+    fs.writeFileSync(file('h1-cr-body.md'), 'Kind: plan\nDave-Reviewed: pending\n\nbody\rmore\n');
+    expect(allowed(tool('Edit', { file_path: file('h1-cr-body.md'), old_string: 'body', new_string: 'text' }))).toBe(false);
+    fs.writeFileSync(file('h1-cr-body.md'), 'Kind: plan\nDave-Reviewed: pending\n\nbody\nmore\n');
+    expect(allowed(tool('Edit', { file_path: file('h1-cr-body.md'), old_string: 'body', new_string: 'text' }))).toBe(true);
+  });
+
+  // aegis latent: a result.md that is not UTF-8 would hide its words from the word check.
+  it('denies a Read of a UTF-16 result.md, and allows the same text as UTF-8', () => {
+    fs.mkdirSync(e2e('e2e-h1'), { recursive: true });
+    const text = 'the holdout set\n';
+    fs.writeFileSync(e2e('e2e-h1', 'result.md'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]));
+    expect(allowed(tool('Read', { file_path: e2e('e2e-h1', 'result.md') }))).toBe(false);
+    fs.writeFileSync(e2e('e2e-h1', 'result.md'), 'a plain line\n');
+    expect(allowed(tool('Read', { file_path: e2e('e2e-h1', 'result.md') }))).toBe(true);
+  });
+});
