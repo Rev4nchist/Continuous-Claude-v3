@@ -100,7 +100,8 @@ function carried(record) {
   if (!isObject(record)) return null;
   const clean = {};
   if (record.blocked_all === true) clean.blocked_all = true;
-  const pins = Array.isArray(record.blocked_versions) ? record.blocked_versions.filter((v) => typeof v === 'string').map((v) => plain(v, 100)) : [];
+  // A version is never cut: a shorter text matches nothing.
+  const pins = Array.isArray(record.blocked_versions) ? record.blocked_versions.filter((v) => typeof v === 'string').map((v) => plain(v)) : [];
   if (pins.length) clean.blocked_versions = pins;
   if (!clean.blocked_all && !pins.length) return null;
   for (const [field, max] of Object.entries(TEXT_FIELDS)) if (typeof record[field] === 'string') clean[field] = plain(record[field], max);
@@ -217,10 +218,8 @@ function check(worktree, mainSha, startFile, overlayPath, namesFile, statsFile, 
       // The overlay holds what main or the guard's list lacks. A reviewed entry not yet synced is in it, and so is
       // an entry that only the guard's list holds: the next sync of main would remove it.
       const seen = own(guard[eco], name);
-      // Carried later: only what both lack. A block that main holds is never carried, so a removal on main stays.
-      const pins = more.filter((v) => !versions(seen).includes(v));
-      const whole = all && seen?.blocked_all !== true;
-      if (whole || pins.length) Object.defineProperty(overlay.pending[eco], name, { value: only(record, whole, pins), enumerable: true });
+      // Carried later: what main lacks, also when the guard's list holds it. The carry reads main's history, so a removal there stays.
+      if (all || more.length) Object.defineProperty(overlay.pending[eco], name, { value: only(record, all, more), enumerable: true });
       const fresh = [...new Set([...more, ...added(seen, record)])];
       const block = !hold && (all || raised(seen, record));
       if (!fresh.length && !block) continue;

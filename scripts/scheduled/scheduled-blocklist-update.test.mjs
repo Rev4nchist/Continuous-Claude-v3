@@ -251,7 +251,11 @@ if (GH_FAIL === 'garbage' && method === 'GET') { console.log('not json'); proces
 if (GH_FAIL === 'all' || (GH_FAIL === 'create' && method === 'POST') || (GH_FAIL === 'patch' && method === 'PATCH')) { console.error('gh stub: failed on purpose'); process.exit(1); }
 if (method === 'POST') { const pr = { number: prs.length + 1, state: 'open', draft: fields.draft === 'true', head: fields.head, base: fields.base, body: fields.body }; prs.push(pr); writeFileSync(GH_STATE, JSON.stringify(prs)); console.log(JSON.stringify(pr)); }
 else if (method === 'PATCH') { const pr = prs.find((p) => path.endsWith('/' + p.number)); Object.assign(pr, fields); writeFileSync(GH_STATE, JSON.stringify(prs)); console.log(JSON.stringify(pr)); }
-else console.log(JSON.stringify(prs.filter((p) => p.state === 'open' && (!fields.base || p.base === fields.base))));
+else {
+  // GitHub filters head only in the owner:branch form and ignores a bare branch name. The stub does the same.
+  const head = fields.head?.includes(':') ? fields.head : null;
+  console.log(JSON.stringify(prs.filter((p) => p.state === 'open' && (!fields.base || p.base === fields.base) && (!head || head === 'o:' + p.head))));
+}
 `;
 
 function job(opts = {}) {
@@ -773,4 +777,30 @@ test('R41 with no -OverlayPath the job writes the file the guard reads from CCV3
   const r = fx.run({ CCV3_BLOCKLIST_OVERLAY: fx.overlay, HOME: fx.root, USERPROFILE: fx.root });
   assert.equal(r.status, 0, r.log);
   assert.ok(overlayNpm(fx)[STUB_ENTRY], r.log);
+});
+
+test('R42 an entry that only the guard list holds still goes back the next day: main lacks it', win, () => {
+  const fx = job();
+  writeFileSync(fx.guardList, listText({ ...SEEDED, 'day-one': { blocked_all: true } }));
+  assert.equal(fx.run({ STUB_ENTRY: 'day-one', BUILD_FAIL: '1' }).status, 1);
+  const r = fx.run({ STUB_ENTRY: 'day-two' });
+  assert.equal(r.status, 0, r.log);
+  assert.ok(branchList(fx)['day-one'], r.log);
+});
+
+test('R43 an open pull request from another head does not count', win, () => {
+  const fx = job();
+  writeFileSync(join(fx.root, 'gh-state.json'), JSON.stringify([{ number: 7, state: 'open', base: 'main', head: 'card/other', body: '' }]));
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  assert.equal(calls(fx, 'POST').length, 1, r.log);
+});
+
+test('R44 a carried version longer than 100 characters is kept whole', win, () => {
+  const fx = job();
+  const long = `1.0.0+${'a'.repeat(150)}`;
+  put(fx.overlay, JSON.stringify({ npm: {}, pypi: {}, pending: { npm: { 'long-pin': { blocked_versions: [long] } }, pypi: {} } }));
+  const r = fx.run();
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(branchList(fx)['long-pin']?.blocked_versions, [long], r.log);
 });
