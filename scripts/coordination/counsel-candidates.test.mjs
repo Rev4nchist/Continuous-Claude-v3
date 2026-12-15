@@ -109,3 +109,24 @@ test('C10: a broken line in the sends file is skipped', () => {
     assert.deepEqual(JSON.parse(res.stdout).candidates.map((c) => c.id), ['alpha']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// C11 (CLI run 1 finding 5): a packet that was prepared and never sent must not start the window of a first run. Breaks when packetMtimesIn counts every packet file.
+test('C11: packets with a prepared row do not count for the first-run window', async () => {
+  const { packetMtimesIn } = await import('./counsel-candidates.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'counsel-c-'));
+  try {
+    writeFileSync(path.join(dir, 'a-packet.md'), 'x');
+    writeFileSync(path.join(dir, 'b-packet.md'), 'x');
+    const kept = packetMtimesIn(dir, [{ state: 'prepared', packet: 'a-packet.md' }]);
+    assert.equal(kept.length, 1);
+    assert.equal(packetMtimesIn(dir, []).length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// C12 (CLI run 1 finding 1): the skill must fetch every fork branch before it collects, not only fork/main. Breaks when step 1 of the skill names "git fetch fork main".
+test('C12: the skill fetches all fork branches, not only main', async () => {
+  const { readFileSync } = await import('node:fs');
+  const skill = readFileSync(path.join(HERE, '..', '..', '.claude', 'skills', 'counsel-package', 'SKILL.md'), 'utf8');
+  assert.match(skill, /git fetch fork`/);
+  assert.doesNotMatch(skill, /git fetch fork main/);
+});

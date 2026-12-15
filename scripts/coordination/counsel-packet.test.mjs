@@ -14,7 +14,7 @@
 //   the scans run on the final file name (a failed scan would leave the file) instead of a scratch file          -> P9
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildPacket } from './counsel-packet.mjs';
@@ -172,5 +172,64 @@ test('P9: both scans run on a scratch file, before the final file exists', async
     assert.ok(r.calls.scanned.some((c) => c.gateOnly) && r.calls.scanned.some((c) => !c.gateOnly));
     assert.ok(r.calls.scanned.every((c) => !c.finalExists));
     assert.ok(r.calls.secret.every((c) => !c.file.endsWith('-packet.md') && c.exists));
+  } finally { r.cleanup(); }
+});
+
+// ---------- rows added after CLI run 1 on c10a6a9e (findings 2, 3, 4) ----------
+// P10: a "Suggested" lens must follow the files of each card; the resolver sets no lens. Breaks when buildPacket keeps "Code and tests" for every card.
+// P11: a card already merged into fork/main must still give its files and its diff, also when its branch ref is gone. Breaks when the resolver diffs the branch head against fork/main.
+// P12: a failed send-record write must remove the packet files this call made, so a retry is not blocked by its own names.
+test('P10: the Suggested lens follows the files: a guard card gets Red team, a plan card gets the plan kind', async () => {
+  const r = rig();
+  try {
+    r.cards.alpha.files = ['.claude/hooks/src/t3-advisory-guard.ts'];
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, true, res.error);
+    const text = readFileSync(res.files[0], 'utf8');
+    assert.match(text, /Lens: Red team\. Return kind: redteam/);
+  } finally { r.cleanup(); }
+  const p = rig();
+  try {
+    p.cards.alpha.files = ['apps/agentic-os/drizzle/0007_x.sql'];
+    const res = await buildPacket(choice(['alpha']), p.deps);
+    assert.equal(res.ok, true, res.error);
+    assert.match(readFileSync(res.files[0], 'utf8'), /Lens: Architecture and plan\. Return kind: plan/);
+  } finally { p.cleanup(); }
+});
+
+test('P11: a card merged into fork/main still gives its files and diff, with no branch ref', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolveCardIn } = await import('./counsel-packet.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'counsel-git-'));
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' });
+  try {
+    git('init', '-q', '-b', 'main');
+    writeFileSync(path.join(dir, 'base.txt'), 'base\n');
+    git('add', '.'); git('commit', '-q', '-m', 'base');
+    git('checkout', '-q', '-b', 'card/zed');
+    writeFileSync(path.join(dir, 'zed.mjs'), 'export const zed = 1;\n');
+    git('add', '.'); git('commit', '-q', '-m', 'zed work');
+    git('checkout', '-q', 'main');
+    git('merge', '--no-ff', '-q', 'card/zed', '-m', 'Merge pull request #5 from Rev4nchist/card/zed');
+    git('branch', '-D', 'card/zed');
+    git('update-ref', 'refs/remotes/fork/main', 'main');
+    const card = resolveCardIn(dir, 'zed');
+    assert.ok(card, 'the card is found through its merge commit');
+    assert.deepEqual(card.files, ['zed.mjs']);
+    assert.match(card.diff, /export const zed = 1;/);
+    assert.match(card.head, /^[0-9a-f]{40}$/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('P12: a failed send-record write removes the packet files of this call', async () => {
+  const r = rig();
+  try {
+    mkdirSync(r.sends, { recursive: true }); // the record path is a folder: the append fails
+    const res = await buildPacket(choice(['alpha']), r.deps);
+    assert.equal(res.ok, false);
+    assert.deepEqual(packets(r), []);
+    const again = rig({ outDir: r.out, sendsFile: path.join(r.dir, 'ok', 'sends.jsonl') });
+    const retry = await buildPacket(choice(['alpha']), again.deps);
+    assert.equal(retry.ok, true, retry.error);
   } finally { r.cleanup(); }
 });
