@@ -254,7 +254,7 @@ test('CO1: a scripts/coordination change runs the same coordination test files a
   assert.ok(start >= 0, 'the workflow has the coordination-db job');
   const rest = wf.slice(start + 1);
   const next = rest.slice(1).search(/\n  [\w-]+:/);
-  const job = (next < 0 ? rest : rest.slice(0, next + 1)).split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n'); // drop YAML and shell comments
+  const job = (next < 0 ? rest : rest.slice(0, next + 1)).split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n'); // drop YAML and shell comments
   const ci = [...job.matchAll(/scripts\/coordination\/[\w-]+\.test\.mjs/g)].map((m) => m[0]);
   assert.ok(ci.length > 0, 'the CI job lists coordination test files');
   for (const p of ['scripts/coordination/lane.mjs', 'scripts/coordination/render-board.test.mjs', '.claude/scripts/lane.mjs', 'docker/init-schema.sql', 'apps/agentic-os/drizzle/0004_x.sql']) {
@@ -280,7 +280,7 @@ test('CO2: reminder-sync.test.mjs runs in the pre-pr coordination-tests gate and
   assert.ok(start >= 0, 'the workflow has the coordination-db job');
   const rest = wf.slice(start + 1);
   const next = rest.slice(1).search(/\n  [\w-]+:/);
-  const job = (next < 0 ? rest : rest.slice(0, next + 1)).split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n');
+  const job = (next < 0 ? rest : rest.slice(0, next + 1)).split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n');
   assert.ok(job.includes(file), `a step of CI job coordination-db runs ${file}`);
 });
 
