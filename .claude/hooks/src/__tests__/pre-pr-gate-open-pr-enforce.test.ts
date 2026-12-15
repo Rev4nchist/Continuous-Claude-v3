@@ -1,0 +1,76 @@
+/**
+ * pre-pr-gate: the open-pr tap is demanded only where decision-gate enforces it (card tap-spend-after-create, counsel E3, seat ruling 12-15 17:45).
+ * decision-gate denies a create without an open-pr tap only when decisions.enforce is the literal true (shared/router-config.ts routerFlag).
+ * pre-pr-gate must read the same flag with the same reader: a copy would drift.
+ *
+ *   E3a decisions.enforce true, cli-skip tap, no open-pr tap  -> held-tap deny, tap kept
+ *   E3b decisions.enforce false                               -> allow
+ *   E3c no decisions block in the config                      -> allow
+ * The config of the folder of the command is the one read (fork/main serves enforce true here, so a reader that looks there fails E3b and E3c).
+ */
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { decide, type Deps } from '../pre-pr-gate.js';
+
+const NOW = Date.parse('2026-12-15T12:00:00Z');
+const HEAD = 'a'.repeat(40);
+const ROOT = '/work/ccv3';
+const REMOTES = 'fork\thttps://github.com/Rev4nchist/Continuous-Claude-v3.git (fetch)\nfork\thttps://github.com/Rev4nchist/Continuous-Claude-v3.git (push)\n';
+const BODY_TEXT = 'default body\n';
+const BODY_PATH = resolve('/work/default-body.md');
+const BODY_ARG = BODY_PATH.replace(/\\/g, '/');
+const CREATE = `gh pr create --body-file ${BODY_ARG}`;
+const SKIP_LABEL = 'Skip the CLI review for this head';
+const KEY = 'Rev4nchist/Continuous-Claude-v3@feat/x';
+const sha256 = (t: string) => createHash('sha256').update(t).digest('hex');
+const stamp = JSON.stringify({ head: HEAD, branch: 'feat/x', at: new Date(NOW - 3_600_000).toISOString(), body_sha256: sha256(BODY_TEXT), results: [], cr_skipped: true, cr_skip_reason: 'flag', cr_finished_runs: 0 });
+
+/** One cli-skip tap, no open-pr tap. `config` is the text of review-router.config.json in the folder of the command. */
+function run(config: string | null): { action: string; pattern?: string } {
+  const rows: Record<string, { label: string }> = { [`cli-skip\n${KEY}\n${HEAD}`]: { label: SKIP_LABEL } };
+  const d = {
+    git: (cwd: string, args: string[]) => {
+      const key = args.join(' ');
+      if (key === 'rev-parse --verify --quiet refs/remotes/fork/main') return { status: 0, stdout: '' };
+      // fork/main serves a config with enforce true on purpose: the flag must come from the folder of the command, not from here.
+      if (key === 'show refs/remotes/fork/main:review-router.config.json') return { status: 0, stdout: JSON.stringify({ decisions: { enforce: true } }) };
+      if (key === 'rev-parse --show-toplevel') return { status: 0, stdout: `${cwd}\n` };
+      if (key === 'remote -v') return { status: 0, stdout: REMOTES };
+      if (key === 'worktree list --porcelain') return { status: 0, stdout: '' };
+      if (key === 'rev-parse HEAD') return { status: 0, stdout: `${HEAD}\n` };
+      if (key === 'branch --show-current') return { status: 0, stdout: 'feat/x\n' };
+      if (args[0] === 'rev-parse' && args[1]?.endsWith('^{commit}')) return { status: 0, stdout: `${HEAD}\n` };
+      return { status: 1, stdout: '' };
+    },
+    readFile: (p: string) => {
+      if (p === BODY_PATH) return BODY_TEXT;
+      if (p.replace(/\\/g, '/').endsWith('/review-router.config.json') && !p.replace(/\\/g, '/').includes('/.claude/')) return config;
+      return stamp;
+    },
+    now: () => NOW,
+    env: {},
+    decisionRead: (t: { step: string; key: string; head: string }) => rows[`${t.step}\n${t.key}\n${t.head.toLowerCase()}`] ?? null,
+    decisionUse: () => ({ ok: true }),
+  } as unknown as Deps;
+  return decide({ tool_name: 'Bash', tool_input: { command: CREATE }, cwd: ROOT }, d) as { action: string; pattern?: string };
+}
+
+describe('E3: the open-pr tap is demanded only where decisions.enforce is true', () => {
+  it('E3a: enforce true, cli-skip tap, no open-pr tap: held-tap deny', () => {
+    // Breaks when: the open-pr demand is dropped for every config (decision-gate would then refuse the create and use the tap up).
+    const out = run(JSON.stringify({ decisions: { enforce: true } }));
+    expect(out.action).toBe('deny');
+    expect(out.pattern).toBe('held-tap');
+  });
+
+  it('E3b: enforce false: no open-pr tap is demanded', () => {
+    // Breaks when: openPrDecided ignores decisions.enforce (rollback of the open-pr gate then needs a code revert).
+    expect(run(JSON.stringify({ decisions: { enforce: false } })).action).toBe('allow');
+  });
+
+  it('E3c: a config with no decisions block: decision-gate warns, so no open-pr tap is demanded', () => {
+    // Breaks when: an absent flag counts as enforcing (decision-gate reads only a literal true).
+    expect(run(JSON.stringify({ checkpoint: { enforce: true } })).action).toBe('allow');
+  });
+});
